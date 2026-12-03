@@ -1088,7 +1088,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     return vp && vp.type === 'audio' ? vp : null;
   };
 
-  it('⌘3 の面にすると頼みに spectro（出力・分ける・カーソルから）が載り、段の中身を描かない。波形に戻すと載らない', async () => {
+  it('⌘3 の面にすると頼みに spectro（出力・分ける・カーソルのチャンクから）が載り、段の中身を描かない。波形に戻すと載らない', async () => {
     await open();
     setCursor(1000);
     setAudioFace('spectrogram');
@@ -1097,7 +1097,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
       node: null,
       side: 'output',
       channels: { type: 'split' },
-      anchor: 1000,
+      anchor: 0,
     });
     expect(audioController()?.spectrogramMode).toBe(true);
     expect(audioController()?.stripMode).toBe(false);

@@ -16,6 +16,7 @@
  */
 
 import type {
+  EditAudioNodeDto,
   EditAudioView,
   EditSpecChannelDto,
   EditSpecSideDto,
@@ -67,6 +68,36 @@ export interface SpectroPort {
 }
 
 export const OUTPUT_PORT: SpectroPort = { node: null, side: 'output' };
+
+/** 見る所が文書にあるか（ノードが消えた・外したら出力に戻す。見る所の札とメニューは有効なノードだけを並べる）。 */
+export function usablePort(port: SpectroPort, nodes: readonly EditAudioNodeDto[]): SpectroPort {
+  if (port.node === null) return OUTPUT_PORT;
+  return nodes.some((n) => n.id === port.node && n.enabled) ? port : OUTPUT_PORT;
+}
+
+/**
+ * 応えのチャンネル（`channels`）が、チャンネルの選び方 `sel` への応えか（分けるならポートのチャンネルの番号の並び、1 つならその
+ * チャンネルか、選べなければ空）。選び方を替えた直後に届いた古い応えを当てないため。
+ */
+export function answersChannels(
+  sel: EditSpectroChannelsDto,
+  info: Pick<EditSpectroDto, 'channels' | 'portChannels'>,
+): boolean {
+  if (sel.type === 'split') {
+    return (
+      info.channels.length === info.portChannels &&
+      info.channels.every((c, i) => c.type === 'index' && c.index === i)
+    );
+  }
+  const [only, ...rest] = info.channels;
+  if (!only) return true;
+  const want = sel.channel;
+  return (
+    rest.length === 0 &&
+    only.type === want.type &&
+    (only.type !== 'index' || (want.type === 'index' && only.index === want.index))
+  );
+}
 
 /** 描く領域と時間の窓（波形の面から。CSS px）。 */
 export interface SpectroGeometry {
@@ -491,6 +522,10 @@ export class SpectrogramController {
 
   /** 色の段（`--spectro-0`〜`4` を読んだもの）と段の地。 */
   setColors(stops: readonly Rgba[], background: string): void {
+    // 面を開き直しただけ（同じ色）なら塗り直さない
+    if (background === this.background && JSON.stringify(stops) === JSON.stringify(this.stops)) {
+      return;
+    }
     this.stops = stops;
     this.background = background;
     this.relut();
@@ -506,9 +541,15 @@ export class SpectrogramController {
     this.invalidate();
   }
 
-  /** 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。 */
+  /**
+   * 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。チャンクの頭に丸める（Rust はチャンクでしか使わない。
+   * 再生中に位置が進むたびに頼みが替わり、表示の頼みが出続けないように）。
+   */
   setAnchor(frame: number | null): void {
-    this.anchor = frame === null ? null : Math.max(0, Math.round(frame));
+    this.anchor =
+      frame === null
+        ? null
+        : Math.floor(Math.max(0, frame) / SPEC_CHUNK_FRAMES) * SPEC_CHUNK_FRAMES;
   }
 
   /** 表示の頼みの `spectro`。 */
@@ -541,8 +582,8 @@ export class SpectrogramController {
 
   applyView(view: EditAudioView): void {
     if (this.disposed) return;
-    // ノードが消えた：出力に戻す
-    if (this.port.node !== null && !view.nodes.some((n) => n.id === this.port.node)) {
+    // ノードが消えた・外された：出力に戻す（見る所の札とメニューは有効なノードだけを並べる）
+    if (this.port.node !== null && usablePort(this.port, view.nodes).node === null) {
       this.port = OUTPUT_PORT;
       this.info = null;
       this.prev = null;
@@ -558,6 +599,11 @@ export class SpectrogramController {
       (next.node !== null && next.side !== this.port.side)
     ) {
       // 頼んだポートと違う（替えた直後の古い応え）：前の状態のまま
+      this.waitingView.clear();
+      return;
+    }
+    if (!answersChannels(this.settings.channels, next)) {
+      // 頼んだチャンネルの選び方と違う（替えた直後の古い応え）：前の状態のまま
       this.waitingView.clear();
       return;
     }
@@ -742,8 +788,11 @@ export class SpectrogramController {
     for (const t of visibleTiles(info, level, g.window)) {
       info.channels.forEach((ch, lane) => {
         if (lane >= lanes) return;
-        const e = this.cache.get(SpectroBitmapCache.key(info.key, ch, level, t));
+        const k = SpectroBitmapCache.key(info.key, ch, level, t);
+        const e = this.cache.get(k);
         if (!e) return;
+        // 下限・色を替える前に塗ったもの（埋めに使うほかの段・前の鍵の絵も）：塗り直すまでは前の色で描く
+        if (e.lut !== this.lutVersion) this.repaint(k, e.tile);
         for (const p of placeTile(info, level, t, g.window, g.inner.w)) {
           draws.push({ bitmap: e.bitmap, sh: e.tile.bands, lane, ...p });
         }

@@ -164,6 +164,15 @@ impl PortMeta {
 /// 置き場が形を覚えるポートの数。
 const MAX_PORT_METAS: usize = 16;
 
+/// 置き場の 1 項目の、列のほかの量（2 つの BTreeMap の項目・`Arc` の頭・確保の丸め。見積もり。段 3 の列は 491 バイトなので、
+/// 数えないと量を 3〜4 割少なく数える）。
+const ENTRY_OVERHEAD: u64 = 160;
+
+/// 置き場の 1 項目の量（列 ＋ [`ENTRY_OVERHEAD`]）。
+fn entry_bytes(columns: &[u8]) -> u64 {
+    columns.len() as u64 + ENTRY_OVERHEAD
+}
+
 /// 公開の置き場（`Published` の中。配信は錠を待たずにここを読む）。使った順の LRU。
 #[derive(Default)]
 pub(crate) struct SpecStore {
@@ -235,10 +244,10 @@ impl SpecStore {
     pub(crate) fn put(&mut self, key: LevelKey, bytes: Arc<Vec<u8>>) {
         if let Some((t, b)) = self.tiles.remove(&key) {
             self.order.remove(&t);
-            self.bytes = self.bytes.saturating_sub(b.len() as u64);
+            self.bytes = self.bytes.saturating_sub(entry_bytes(&b));
         }
         self.tick += 1;
-        self.bytes = self.bytes.saturating_add(bytes.len() as u64);
+        self.bytes = self.bytes.saturating_add(entry_bytes(&bytes));
         self.order.insert(self.tick, key);
         self.tiles.insert(key, (self.tick, bytes));
         while self.bytes > SPEC_STORE_BYTES {
@@ -246,7 +255,7 @@ impl SpecStore {
                 break;
             };
             if let Some((_, b)) = self.tiles.remove(&k) {
-                self.bytes = self.bytes.saturating_sub(b.len() as u64);
+                self.bytes = self.bytes.saturating_sub(entry_bytes(&b));
             }
         }
     }
@@ -384,18 +393,25 @@ impl Dirty {
     }
 }
 
+/// 部分の作り直しで、変わった区間の前後に足す量（4N − hop。長い窓が掛かる所）。
+fn lineage_pad(params: &SpecParams) -> u64 {
+    (params.n() * kura_engine::audio::spec::LONG - params.hop()) as u64
+}
+
 /// 出力のポートの鍵の移り（部分の作り直し）。
 #[derive(Debug, Clone)]
 struct Lineage {
-    /// タイルを作った鍵。
-    base: [u8; 16],
+    /// タイルを作った鍵と、その鍵からの変わった区間（新しい順。[`MAX_BASES`] まで）。前の元も残すのは、拡大して編集し
+    /// （作ったのは見えている所だけ）、全体に戻したときに、頼んだチャンクの外の列を前の元から写すため。
+    bases: Vec<([u8; 16], Dirty)>,
     /// 今の鍵。
     cur: [u8; 16],
-    /// base からの変わった区間。
-    dirty: Dirty,
     /// 今の形（レート・チャンネル・長さ）。
     shape: (u32, u16, u64),
 }
+
+/// 鍵の移りが覚える、タイルを作った鍵の数。
+const MAX_BASES: usize = 4;
 
 /// セッションのスペクトルの仕事（`AudioState`）。
 #[derive(Default)]
@@ -475,21 +491,24 @@ impl SpecJob {
         match self.lineage.as_mut() {
             None => {
                 self.lineage = Some(Lineage {
-                    base: key,
+                    bases: vec![(key, Dirty::Spans(Vec::new()))],
                     cur: key,
-                    dirty: Dirty::Spans(Vec::new()),
                     shape,
                 });
             }
             Some(l) if l.cur == key => {}
             Some(l) => {
-                if (l.shape.0, l.shape.1) != (shape.0, shape.1) {
-                    l.dirty = Dirty::All;
-                } else {
-                    l.dirty.add(changed);
-                    if l.shape.2 != shape.2 {
-                        let span = (l.shape.2.min(shape.2), l.shape.2.max(shape.2));
-                        l.dirty.add(&ChangedSpans::Spans(vec![span]));
+                let all = (l.shape.0, l.shape.1) != (shape.0, shape.1);
+                let grown = (l.shape.2 != shape.2)
+                    .then(|| (l.shape.2.min(shape.2), l.shape.2.max(shape.2)));
+                for (_, dirty) in &mut l.bases {
+                    if all {
+                        *dirty = Dirty::All;
+                        continue;
+                    }
+                    dirty.add(changed);
+                    if let Some(span) = grown {
+                        dirty.add(&ChangedSpans::Spans(vec![span]));
                     }
                 }
                 l.cur = key;
@@ -778,7 +797,7 @@ impl Editor {
             .same_key(req.node, req.side, req.channel, key);
         let may_build = !avp.interacting || same_key;
         // 部分の作り直し（文書の出力だけ）：前の鍵のタイルのうち、変わった区間に掛からないものを写す
-        self.inherit_tiles(st, &port, &params, &[code], &wanted);
+        self.inherit_tiles(st, &port, &params, &[code], &wanted, 0..1);
         let missing: Vec<u64> = {
             let p = self.lock_published();
             wanted
@@ -841,9 +860,11 @@ impl Editor {
         if built_any {
             Self::rebase_lineage(st, &port);
         }
-        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）
+        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）。配信が引けるよう、ポートの形を
+        // 新しいものとして覚え直す（ほかのポートの形に追い出されていても、列が残っていれば配れる）
         let (ready, pending) = {
-            let p = self.lock_published();
+            let mut p = self.lock_published();
+            p.spec.note_port(key, PortMeta::of(&params, port.frames));
             let have: Vec<u64> = wanted
                 .iter()
                 .copied()
@@ -870,7 +891,8 @@ impl Editor {
     }
 
     /// 部分の作り直し（文書の出力だけ）：タイルを作った鍵の列のうち、変わった区間 ±(4N − hop) に掛からないチャンク `chunks`
-    /// のものを、今の鍵へ写す（チャンネルの符号 `codes`・全段。値は同じ）。ポートの形も写す。
+    /// のものを、今の鍵へ写す（チャンネルの符号 `codes`・段 `levels`。値は同じ）。今の鍵の形も覚える（前の鍵の形は長さが
+    /// 違うことがあるので写さない。写しだけで作らない手が続いても、配信が形を引ける）。
     pub(super) fn inherit_tiles(
         &self,
         st: &State,
@@ -878,39 +900,47 @@ impl Editor {
         params: &SpecParams,
         codes: &[u16],
         chunks: &[u64],
+        levels: std::ops::Range<u8>,
     ) {
         let lineage = st
             .audio
             .as_ref()
             .and_then(|a| a.spec.lineage.as_ref())
-            .filter(|l| port.node.is_none() && l.cur == port.key && l.base != port.key);
+            .filter(|l| port.node.is_none() && l.cur == port.key);
         let Some(l) = lineage else {
             return;
         };
-        let (key, base) = (port.key, l.base);
-        let pad = (params.n() * kura_engine::audio::spec::LONG - params.hop()) as u64;
+        let key = port.key;
+        let pad = lineage_pad(params);
         let mut p = self.lock_published();
-        if let Some(meta) = p.spec.port(&base) {
-            p.spec.note_port(key, meta);
-        }
+        p.spec.note_port(key, PortMeta::of(params, port.frames));
         for &c in chunks {
-            if l.dirty.touches(c, pad) {
-                continue;
-            }
             for &code in codes {
-                for level in 0..params.levels() {
-                    if p.spec.contains(&(key, code, level, c)) {
+                for level in levels.clone() {
+                    let want = (key, code, level, c);
+                    if p.spec.contains(&want) {
                         continue;
                     }
-                    if let Some(bytes) = p.spec.get(&(base, code, level, c)) {
-                        p.spec.put((key, code, level, c), bytes);
+                    // 新しい元から：変わった区間は新しい元ほど狭いので、掛かったら古い元も掛かる
+                    for (base, dirty) in &l.bases {
+                        if *base == key {
+                            continue;
+                        }
+                        if dirty.touches(c, pad) {
+                            break;
+                        }
+                        if let Some(bytes) = p.spec.get(&(*base, code, level, c)) {
+                            p.spec.put(want, bytes);
+                            break;
+                        }
                     }
                 }
             }
         }
     }
 
-    /// 文書の出力のポートでタイルを作った：その鍵を部分の作り直しの元にする。
+    /// 文書の出力のポートでタイルを作った：その鍵を部分の作り直しの新しい元にする（前の元は [`MAX_BASES`] まで残し、頼んだ
+    /// チャンクの外の列はそこから写す）。
     pub(super) fn rebase_lineage(st: &mut State, port: &Port) {
         if port.node.is_some() {
             return;
@@ -921,8 +951,9 @@ impl Editor {
             .and_then(|a| a.spec.lineage.as_mut())
             .filter(|l| l.cur == port.key)
         {
-            l.base = port.key;
-            l.dirty = Dirty::Spans(Vec::new());
+            l.bases.retain(|(k, _)| *k != port.key);
+            l.bases.insert(0, (port.key, Dirty::Spans(Vec::new())));
+            l.bases.truncate(MAX_BASES);
         }
     }
 
@@ -1177,7 +1208,7 @@ mod tests {
     fn store_is_an_lru() {
         let mut s = SpecStore::default();
         let tile = |n: usize| Arc::new(vec![0u8; n]);
-        let big = (SPEC_STORE_BYTES / 4) as usize;
+        let big = (SPEC_STORE_BYTES / 4 - ENTRY_OVERHEAD) as usize;
         for c in 0..4 {
             s.put(([0; 16], 0, 0, c), tile(big));
         }

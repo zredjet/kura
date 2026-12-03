@@ -27,14 +27,13 @@ export const SPECTRO_FLOORS = [-60, -90, -120] as const;
 export type SpectroFloor = (typeof SPECTRO_FLOORS)[number];
 export const DEFAULT_SPECTRO_FLOOR: SpectroFloor = -90;
 
-/** 色を読めないとき（テスト）の段：黒から白への無彩色。 */
-export const DEFAULT_SPECTRO_STOPS: readonly Rgba[] = [
-  [0, 0, 0, 255],
-  [38, 38, 38, 255],
-  [85, 85, 85, 255],
-  [140, 140, 140, 255],
-  [235, 235, 235, 255],
-];
+/**
+ * 色を読めないとき（テスト）の段：黒から白へ等しく分けた無彩色（トークンの値は写さない。色の正本はトークン）。
+ */
+export const DEFAULT_SPECTRO_STOPS: readonly Rgba[] = [0, 0.25, 0.5, 0.75, 1].map((v): Rgba => {
+  const c = Math.round(255 * v);
+  return [c, c, c, 255];
+});
 
 const BLACK: Rgba = [0, 0, 0, 255];
 

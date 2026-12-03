@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ja } from '../../../i18n/ja';
 import type { EditAudioNodeDto, EditSpectroDto } from '../../../ipc/edit';
-import { OUTPUT_PORT } from './spectrogramController';
+import { OUTPUT_PORT, usablePort } from './spectrogramController';
 import {
   channelValid,
   channelsLabel,
@@ -13,7 +13,6 @@ import {
   spectroPortLabel,
   spectroPortNodes,
   spectroPortShape,
-  usablePort,
   usableSpectroChannels,
 } from './spectrogramModel';
 import { specBands } from './spectrumMath';

@@ -523,7 +523,9 @@ impl Editor {
         }
         // スペクトログラム（M17 段 8）：波形の段・計りが残っていれば、裏の仕事の区切りの半分を使う
         // （頼みがあるときだけ切り出し、使い残しは戻す）
+        // 操作中は波形の段・計りを進めないので分けない
         let share = avp.spectro.is_some()
+            && !avp.interacting
             && st
                 .audio
                 .as_ref()

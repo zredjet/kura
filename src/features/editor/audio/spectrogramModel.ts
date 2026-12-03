@@ -20,7 +20,6 @@ import { SPECTRO_FLOORS } from './spectroLut';
 import { BANDS_PER_OCTAVE, LOW_HZ } from './spectrumMath';
 import {
   DEFAULT_SPECTRO_SETTINGS,
-  OUTPUT_PORT,
   type SpectroPort,
   type SpectroSettings,
 } from './spectrogramController';
@@ -177,12 +176,6 @@ export function spectroPortLabel(port: SpectroPort, nodes: readonly EditAudioNod
   if (port.node === null) return tg.portOutput;
   const n = spectroPortNodes(nodes).find((x) => x.id === port.node);
   return n ? tg.portOf(n.name, port.side) : tg.portOutput;
-}
-
-/** 見る所が文書にあるか（ノードが消えた・外したら出力に戻す）。 */
-export function usablePort(port: SpectroPort, nodes: readonly EditAudioNodeDto[]): SpectroPort {
-  if (port.node === null) return OUTPUT_PORT;
-  return nodes.some((n) => n.id === port.node && n.enabled) ? port : OUTPUT_PORT;
 }
 
 /** 段の左の周波数の目盛り（100・1k・10k のうちナイキストより下のもの）と、段の中の高さの割合（下が 0）。 */

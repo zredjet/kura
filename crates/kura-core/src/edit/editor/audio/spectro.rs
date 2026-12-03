@@ -33,7 +33,8 @@ use super::super::view::AudioViewport;
 use super::super::{Editor, State};
 use super::slice::{Limit, Pace, WorkProgress};
 use super::spec::{
-    INLINE_CHUNKS, Port, SPEC_STORE_BYTES, SpecSide, chan_code, group_chunks, key_hex, runs,
+    INLINE_CHUNKS, Port, PortMeta, SPEC_STORE_BYTES, SpecSide, chan_code, group_chunks, key_hex,
+    runs,
 };
 use super::timeline::SourcePiece;
 
@@ -223,9 +224,15 @@ impl Editor {
             .and_then(|x| port.to_port(&[(x, x.saturating_add(1))]).first().copied())
             .or_else(|| spans.first().copied())
             .map_or(0, |s| s.0);
+        // タイルの割り方はフロントと同じ：標本 x は中心が近いフレームの列（x + hop/2 のチャンク）に入る
+        let half = params.hop() as u64 / 2;
+        let tiled: Vec<(u64, u64)> = spans
+            .iter()
+            .map(|&(a, b)| (a.saturating_add(half), b.saturating_add(half)))
+            .collect();
         let (level, f, tiles) = plan_tiles(
             &params,
-            &spans,
+            &tiled,
             req.width,
             total,
             from / size,
@@ -247,8 +254,8 @@ impl Editor {
             .spectro
             .same_key(req.node, req.side, key);
         let may_build = !avp.interacting || same_key;
-        // 部分の作り直し（文書の出力だけ）：前の鍵の列のうち、変わった区間に掛からないものを写す
-        self.inherit_tiles(st, &port, &params, &codes, &wanted);
+        // 部分の作り直し（文書の出力だけ）：前の鍵の列のうち、変わった区間に掛からないものを写す（頼む段以上だけ）
+        self.inherit_tiles(st, &port, &params, &codes, &wanted, level..params.levels());
         let has = |p: &super::super::Published, c: u64| {
             codes
                 .iter()
@@ -320,9 +327,11 @@ impl Editor {
         if built_any {
             Self::rebase_lineage(st, &port);
         }
-        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）
+        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）。配信が引けるよう、ポートの形を
+        // 新しいものとして覚え直す
         let (ready, built) = {
-            let p = self.lock_published();
+            let mut p = self.lock_published();
+            p.spec.note_port(key, PortMeta::of(&params, port.frames));
             let ready: Vec<u64> = if codes.is_empty() {
                 Vec::new()
             } else {

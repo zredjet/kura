@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { EditSpectroDto } from '../../../ipc/edit';
 import { editSpecUrl } from '../../../ipc/media';
+import { DEFAULT_SPECTRO_STOPS } from './spectroLut';
 import {
   type SpectroBitmap,
   type SpectroScene,
   SpectrogramController,
+  answersChannels,
   outToPort,
   placeTile,
   tileSamples,
@@ -162,16 +164,21 @@ describe('スペクトログラムの写し', () => {
 });
 
 describe('スペクトログラムの面の制御', () => {
-  it('頼みはポート・チャンネルの選び方・幅・作り始める所', () => {
+  it('頼みはポート・チャンネルの選び方・幅・作り始める所（チャンクの頭に丸める）', () => {
     const { c, onRequest } = setup();
-    c.setAnchor(12_345.6);
+    c.setAnchor(3 * C + 12_345.6);
     expect(c.request()).toEqual({
       node: null,
       side: 'output',
       channels: { type: 'split' },
       width: 1000,
-      anchor: 12_346,
+      anchor: 3 * C,
     });
+    // 再生中に位置が同じチャンクの中で進んでも、頼みは替わらない
+    c.setAnchor(3 * C + 40_000);
+    expect(c.request().anchor).toBe(3 * C);
+    c.setAnchor(null);
+    expect(c.request().anchor).toBeNull();
     c.setPort({ node: 3, side: 'input' });
     c.setSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -60 });
     expect(c.request()).toMatchObject({ node: 3, side: 'input', channels: { type: 'one' } });
@@ -332,6 +339,91 @@ describe('スペクトログラムの面の制御', () => {
     expect(onFallback).toHaveBeenCalledWith('port');
     expect(c.currentPort).toEqual({ node: null, side: 'output' });
     expect(onRequest).toHaveBeenCalled();
+    // 外したノードも戻す（Rust は外したノードのポートも描くが、見る所の札とメニューは有効なノードだけを並べる）
+    c.setPort({ node: 5, side: 'input' });
+    onFallback.mockClear();
+    const off = {
+      id: 5,
+      op: 'audio.eq',
+      enabled: false,
+      inRate: RATE,
+      inFrames: FRAMES,
+      inChannels: 2,
+      marks: null,
+    };
+    c.applyView(
+      audioView({
+        rate: RATE,
+        frames: FRAMES,
+        nodes: [off],
+        spectro: info({ node: 5, side: 'input' }),
+      }),
+    );
+    expect(onFallback).toHaveBeenCalledWith('port');
+    expect(c.currentPort).toEqual({ node: null, side: 'output' });
+    // 有効なら戻さない
+    c.setPort({ node: 5, side: 'input' });
+    onFallback.mockClear();
+    c.applyView(
+      audioView({
+        rate: RATE,
+        frames: FRAMES,
+        nodes: [{ ...off, enabled: true }],
+        spectro: info({ node: 5, side: 'input' }),
+      }),
+    );
+    expect(onFallback).not.toHaveBeenCalled();
+    expect(c.state?.node).toBe(5);
+  });
+
+  it('チャンネルの選び方を替えた直後の古い応え（前の選び方のもの）は当てない', () => {
+    const { c } = setup();
+    c.applyView(audioView({ rate: RATE, frames: FRAMES, spectro: info() }));
+    c.setSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -90 });
+    c.applyView(audioView({ rate: RATE, frames: FRAMES, spectro: info() }));
+    expect(c.state).toBeNull();
+    c.applyView(
+      audioView({ rate: RATE, frames: FRAMES, spectro: info({ channels: [{ type: 'mid' }] }) }),
+    );
+    expect(c.state?.channels).toEqual([{ type: 'mid' }]);
+    const split = { type: 'split' } as const;
+    const mid = { type: 'one', channel: { type: 'mid' } } as const;
+    const second = { type: 'one', channel: { type: 'index', index: 1 } } as const;
+    expect(answersChannels(split, info())).toBe(true);
+    expect(answersChannels(split, info({ channels: [{ type: 'mid' }] }))).toBe(false);
+    expect(answersChannels(split, info({ portChannels: 3 }))).toBe(false);
+    expect(answersChannels(mid, info({ channels: [] }))).toBe(true);
+    expect(answersChannels(mid, info({ channels: [{ type: 'side' }] }))).toBe(false);
+    expect(answersChannels(second, info({ channels: [{ type: 'index', index: 1 }] }))).toBe(true);
+    expect(answersChannels(second, info({ channels: [{ type: 'index', index: 0 }] }))).toBe(false);
+  });
+
+  it('下限を替えたら、埋めに使うほかの段のタイルも塗り直す。同じ色を渡し直しても塗り直さない', async () => {
+    const { c, io, clock, bitmaps } = setup();
+    c.applyView(
+      audioView({
+        rate: RATE,
+        frames: FRAMES,
+        spectro: info({ level: 2, perColumn: 16, ready: [{ start: 0, end: 3 }] }),
+      }),
+    );
+    await serveAll(io);
+    clock.flushFrames();
+    // 段 1 にズーム（タイルはまだ）：段 2 で埋める
+    c.applyView(audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [] }) }));
+    clock.flushFrames();
+    await settle();
+    const before = bitmaps.length;
+    // 面を開き直した（同じ色）：塗り直さない
+    c.setColors(DEFAULT_SPECTRO_STOPS, 'black');
+    clock.flushFrames();
+    await settle();
+    expect(bitmaps.length).toBe(before);
+    c.setSettings({ channels: { type: 'split' }, floor: -60 });
+    clock.flushFrames();
+    await settle();
+    expect(bitmaps.length).toBe(before + 2);
+    expect(io.pending()).toEqual([]);
   });
 
   it('波形の面と同じ描く時刻に描ける（待っている描き直しはやめる）', () => {

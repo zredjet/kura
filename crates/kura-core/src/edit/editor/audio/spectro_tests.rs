@@ -250,11 +250,12 @@ fn interacting_keeps_the_old_key() {
         ],
         &spans(&[(0, C)]),
     );
-    // 16 チャンクを 1,000 画素で：段 1。タイル 4〜7（チャンク 16〜31）
+    // 16 チャンクを 1,000 画素で：段 1。タイル 4〜7（チャンク 16〜31）と、窓の右端の半列（チャンク 32 の頭のフレームの列）の
+    // タイル 8
     let visible = (16 * C, 32 * C);
     let r = req(SpectroChannels::Split, 1_000, None);
     let before = build_all(&env, &s, &vp(visible, r.clone(), true, false), 8);
-    assert_eq!((before.level, before.ready.clone()), (1, vec![(4, 8)]));
+    assert_eq!((before.level, before.ready.clone()), (1, vec![(4, 9)]));
     // 尾のフェードを 2 チャンクに（操作中）：鍵は変わるが、見えている所は写す
     let out = env.step(
         &s,
@@ -263,7 +264,7 @@ fn interacting_keeps_the_old_key() {
     );
     let after = spectro(&out);
     assert_ne!(after.key, before.key);
-    assert_eq!(after.ready, vec![(4, 8)], "操作中でも写したものは出す");
+    assert_eq!(after.ready, vec![(4, 9)], "操作中でも写したものは出す");
     assert!(!after.pending);
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 1)
@@ -324,7 +325,7 @@ fn node_ports_pick_levels_in_port_frames() {
     let info = build_all(&env, &s, &vp((40 * C, 56 * C), r, true, false), 8);
     assert_eq!((info.rate, info.frames, info.level), (8_000, frames, 1));
     assert_eq!((info.map[0].in_rate, info.map[0].out_rate), (8_000, 16_000));
-    assert_eq!(info.ready, vec![(5, 7)]);
+    assert_eq!(info.ready, vec![(5, 8)], "窓の右端の半列のタイル 7 も");
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, gain, 1).unwrap();
     let chan = SpecChannel::Index(0);
@@ -359,6 +360,11 @@ fn slices_are_shared_with_the_peaks() {
     script(&env, &s, 8);
     let info = spectro(&env.step(&s, Vec::new(), &vp(visible, r.clone(), true, false)));
     assert_eq!(info.built, 4, "波形の段と半分ずつ");
+    // 操作中は波形の段・計りを進めないので分けない（鍵が同じなら全部使って作る）
+    script(&env, &s, 8);
+    let out = env.step(&s, Vec::new(), &vp(visible, r.clone(), true, true));
+    assert!(shown_audio(&out.view).peaks.pending);
+    assert_eq!(spectro(&out).built, 12, "操作中は分けない");
     // 短い音声（波形の段は開いたときにそろう）：全部使う
     let bytes = noise_wav(8_000, 2, 30 * C, 66);
     let id = add_audio(&env.lib, &bytes, "wav");
@@ -367,4 +373,86 @@ fn slices_are_shared_with_the_peaks() {
     let out = env.step(&s, Vec::new(), &vp(visible, r, true, false));
     assert!(!shown_audio(&out.view).peaks.pending);
     assert_eq!(spectro(&out).built, 8);
+}
+
+/// 見直しの直し：写しだけで作らない手（操作中のドラッグ）が、置き場がポートの形を覚える数（16）を超えて続いても、`ready` の
+/// タイルは配れる（形を前の鍵から写すだけだったので、前の鍵の形が追い出されると 404 が続いた）。
+#[test]
+fn copied_tiles_stay_servable_over_many_hands() {
+    let env = Env::new();
+    let frames = 140 * C;
+    let bytes = noise_wav(8_000, 1, frames, 67);
+    let id = add_audio(&env.lib, &bytes, "wav");
+    let s = env.open_with(id, spans(&[(0, C)])).session.clone();
+    let fade = |out: u64| json!({ "fadeIn": 0, "fadeOut": out, "curve": "linear" });
+    env.step(&s, vec![add(0, "audio.fade", fade(C))], &spans(&[(0, C)]));
+    let visible = (16 * C, 32 * C);
+    let r = req(SpectroChannels::Split, 1_000, None);
+    build_all(&env, &s, &vp(visible, r.clone(), true, false), 8);
+    let chan = SpecChannel::Index(0);
+    for k in 2..24 {
+        // 尾のフェード（見えている所の外）を操作中に変える：鍵は替わるが、作らずに前の鍵から写す
+        let out = env.step(
+            &s,
+            vec![set(1, fade(k * C))],
+            &vp(visible, r.clone(), false, true),
+        );
+        let info = spectro(&out);
+        assert_eq!(info.built, info.wanted, "{k}: 写した");
+        assert!(!info.ready.is_empty());
+        for &(t0, t1) in &info.ready {
+            for t in t0..t1 {
+                assert!(
+                    served(&env, &s, &info.key, chan, info.level, t).is_some(),
+                    "{k}: タイル {t} を配れる"
+                );
+            }
+        }
+    }
+}
+
+/// 見直しの直し：拡大して編集し（作るのは見えている所だけ）、全体に戻したとき、頼んだチャンクの外の列も前の元から写し、
+/// 作り直すのは変わった所だけ（元を 1 つしか覚えず、作った鍵を元にした時点で外の列を写せなくなり、全体を作り直していた）。
+/// 写して組んだタイルは全体の描画にかけたものと同じ。
+#[test]
+fn zooming_out_after_an_edit_copies_from_older_bases() {
+    let env = Env::new();
+    let frames = 140 * C;
+    let bytes = noise_wav(8_000, 1, frames, 68);
+    let id = add_audio(&env.lib, &bytes, "wav");
+    let s = env.open_with(id, spans(&[(0, C)])).session.clone();
+    let fade = |len: u64| json!({ "fadeIn": len, "fadeOut": 0, "curve": "linear" });
+    env.step(&s, vec![add(0, "audio.fade", fade(C))], &spans(&[(0, C)]));
+    // 全体（100 画素：いちばん粗い段）を作る
+    let whole = (0, frames);
+    let wide = req(SpectroChannels::Split, 100, None);
+    let all = build_all(&env, &s, &vp(whole, wide.clone(), true, false), 64);
+    // 頭の 16 チャンクに拡大して作り、頭のフェードを 2 チャンクにして作り直す
+    let near = (0, 16 * C);
+    let fine = req(SpectroChannels::Split, 1_000, None);
+    build_all(&env, &s, &vp(near, fine.clone(), true, false), 8);
+    env.step(
+        &s,
+        vec![set(1, fade(2 * C))],
+        &vp(near, fine.clone(), false, false),
+    );
+    let zoomed = build_all(&env, &s, &vp(near, fine, true, false), 8);
+    assert_ne!(zoomed.key, all.key);
+    // 全体に戻す（操作中の頼み）：全部そろっている
+    let out = env.step(&s, Vec::new(), &vp(whole, wide, false, true));
+    let back = spectro(&out);
+    assert_eq!(
+        (back.key.as_str(), back.level),
+        (zoomed.key.as_str(), all.level)
+    );
+    assert_eq!(back.built, back.wanted, "{back:?}");
+    assert!(!back.pending);
+    let mut g = Graph::new_single();
+    g.push_linear("audio.fade", 1, fade(2 * C), 1).unwrap();
+    let chan = SpecChannel::Index(0);
+    let want = want_tiles(&bytes, &g, chan, back.level, &[0]);
+    assert_eq!(
+        served(&env, &s, &back.key, chan, back.level, 0).unwrap(),
+        want[0]
+    );
 }
