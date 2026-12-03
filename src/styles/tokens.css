@@ -96,6 +96,13 @@
   --eq-band-fill: color-mix(in srgb, var(--accent) 16%, transparent);            /* 選んだバンドが効く帯 */
   --h-spec-strip-lane: 52px;  /* スペクトルの面の上の細い波形の帯（目盛りの下の 1 段） */
 
+  /* ---- スペクトログラム（M17 段 8。弱い → 強い。メディアの表示として扱い、アクセントを含めない無彩色の明るさの段） ---- */
+  --spectro-0: var(--bg-media);
+  --spectro-1: #26262B;
+  --spectro-2: #55555E;
+  --spectro-3: var(--text-tertiary);
+  --spectro-4: var(--text-primary);
+
   /* ---- 角丸 ---- */
   --radius-xs: 5px;    /* kbd */
   --radius-sm: 7px;    /* タグ、トークン、小さなサムネ */

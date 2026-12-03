@@ -72,6 +72,7 @@ export const ja = {
     editorInfo: '情報',
     editorWave: '波形',
     editorSpectrum: 'スペクトル',
+    editorSpectrogram: 'スペクトログラム',
     save: '保存',
     saveAs: '別名で保存…',
   },
@@ -1383,8 +1384,35 @@ export const ja = {
       },
       // スペクトルの面（M17 段 5）
       faces: '表示',
-      faceNames: { wave: '波形', spectrum: 'スペクトル' },
-      faceKeys: { wave: '⌘1', spectrum: '⌘2' },
+      faceNames: { wave: '波形', spectrum: 'スペクトル', spectrogram: 'スペクトログラム' },
+      faceKeys: { wave: '⌘1', spectrum: '⌘2', spectrogram: '⌘3' },
+      // スペクトログラムの面（M17 段 8）
+      spectrogram: {
+        /** 面の読み上げ（`title` はアイテムの名前）。 */
+        of: (title: string) => `${title}のスペクトログラム`,
+        face: 'スペクトログラム',
+        /** 左下：見えている所のタイルを作っている間。 */
+        building: (percent: string) => `スペクトログラムを作っています… ${percent}`,
+        /** 面の右上の札。 */
+        port: '見る所',
+        portOutput: '出力',
+        portSide: { input: '前', output: '後' },
+        portOf: (name: string, side: 'input' | 'output') =>
+          `${name}の${side === 'input' ? '前' : '後'}`,
+        /** 同じ操作が 2 つ以上あるときの名前（「イコライザ 2」。`n` が 0 なら番号を付けない）。 */
+        nodeName: (name: string, n: number) => (n > 0 ? `${name} ${n}` : name),
+        channels: 'チャンネル',
+        split: 'チャンネルを分ける',
+        floor: '下限',
+        floorValue: (v: number) => `下限 ${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
+        floorChoice: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
+        /** 色の凡例（「−90」［色の帯］「0 dB」）。 */
+        legendLow: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)}`,
+        legendHigh: '0 dB',
+        legendLabel: (v: number) => `色の凡例：${v < 0 ? '−' : ''}${Math.abs(v)} dB から 0 dB`,
+        /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
+        freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
+      },
       spectrum: {
         face: 'スペクトルの面',
         /** 左下：アナライザが出しているもの。 */

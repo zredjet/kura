@@ -391,6 +391,116 @@ describe('スペクトルの面（M17 段 5）', () => {
   });
 });
 
+describe('スペクトログラムの面（M17 段 8）', () => {
+  it('切り替えの 3 つ目（⌘3）。右下は表示の幅、下の段は選択の欄、左下に作っている進み', () => {
+    openState([node(5, 'audio.eq')]);
+    render(<Editor />);
+    const faces = screen.getByRole('group', { name: a.faces });
+    const spectro = within(faces).getByRole('button', { name: a.faceNames.spectrogram });
+    expect(spectro).toHaveAttribute('title', t.withKey(a.faceNames.spectrogram, '⌘3'));
+    fireEvent.click(spectro);
+    expect(useAudioStore.getState().face).toBe('spectrogram');
+    expect(screen.getByRole('img', { name: a.spectrogram.of('loop.wav') })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: a.zoomIn })).toBeInTheDocument();
+    expect(screen.queryByText(a.spectrum.analyzerCursor)).toBeNull();
+    // 道具は選択なので、下の段は選択の欄（切り詰める・ループにする）
+    expect(screen.getByRole('button', { name: a.selectionToLoop })).toBeInTheDocument();
+    act(() =>
+      useAudioStore.setState({
+        spectroState: {
+          node: null,
+          side: 'output',
+          rate: 48_000,
+          portChannels: 2,
+          building: true,
+          percent: 42,
+        },
+      }),
+    );
+    expect(screen.getByText(a.spectrogram.building('42%'))).toBeInTheDocument();
+  });
+
+  it('右上の札：見る所（出力・操作 ▸ 前｜後）・チャンネル・下限と、押せない色の凡例', () => {
+    openState([node(5, 'audio.eq'), node(6, 'audio.gain')]);
+    useAudioStore.setState({ face: 'spectrogram', spectroPort: { node: null, side: 'output' } });
+    render(<Editor />);
+    const tg = a.spectrogram;
+    const eq = t.ops['audio.eq']?.name ?? 'audio.eq';
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.port, tg.portOutput) }),
+    );
+    const entries = useMenuStore.getState().menu?.entries ?? [];
+    expect(entries.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      tg.portOutput,
+      '-',
+      eq,
+      t.ops['audio.gain']?.name ?? 'audio.gain',
+    ]);
+    const eqEntry = entries[2];
+    if (!eqEntry || eqEntry === 'separator' || !('submenu' in eqEntry)) {
+      throw new Error('操作の項目がない');
+    }
+    expect(eqEntry.submenu.map((e) => e.label)).toEqual([tg.portSide.input, tg.portSide.output]);
+    act(() => eqEntry.submenu[1]?.onSelect());
+    useMenuStore.getState().close();
+    expect(useAudioStore.getState().spectroPort).toEqual({ node: 5, side: 'output' });
+    expect(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.port, tg.portOf(eq, 'output')) }),
+    ).toBeInTheDocument();
+    // チャンネル（ステレオ：分ける・和・L・R・M・S）
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.channels, tg.split) }),
+    );
+    const channels = useMenuStore.getState().menu?.entries ?? [];
+    expect(channels.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      tg.split,
+      '和',
+      'L',
+      'R',
+      'M',
+      'S',
+    ]);
+    useMenuStore.getState().close();
+    // 下限
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.floor, tg.floorValue(-90)) }),
+    );
+    const floors = useMenuStore.getState().menu?.entries ?? [];
+    expect(floors.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      '−60 dB',
+      '−90 dB',
+      '−120 dB',
+    ]);
+    const deep = floors[2];
+    if (!deep || deep === 'separator' || !('onSelect' in deep)) throw new Error('下限がない');
+    act(() => deep.onSelect());
+    useMenuStore.getState().close();
+    expect(useAudioStore.getState().spectrogram.floor).toBe(-120);
+    const legend = screen.getByRole('img', { name: tg.legendLabel(-120) });
+    expect(within(legend).queryByRole('button')).toBeNull();
+    act(() =>
+      useAudioStore.setState({
+        spectrogram: { channels: { type: 'split' }, floor: -90 },
+      }),
+    );
+  });
+
+  it('モノラルはチャンネルの札を押せない', () => {
+    openState();
+    useAudioStore.setState({
+      face: 'spectrogram',
+      source: { ...useAudioStore.getState().source!, channels: 1 },
+      view: { ...useAudioStore.getState().view!, channels: 1 },
+    });
+    render(<Editor />);
+    expect(
+      screen.getByRole('button', {
+        name: a.spectrum.valueLabel(a.spectrogram.channels, a.spectrogram.split),
+      }),
+    ).toBeDisabled();
+  });
+});
+
 describe('イコライザのバンドの表とキー（M17 段 5）', () => {
   const eqNode = (bands: unknown[]): EditNodeDto =>
     ({

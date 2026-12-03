@@ -24,6 +24,7 @@ import { noteOf } from './spectrumMath';
 import { DEFAULT_SPECTRUM_COLORS, type SpectrumColors } from './drawSpectrum';
 import { targetNode } from './handles';
 import { SPECTRUM_CHOICES } from './spectrumController';
+import { SpectrogramStage } from './SpectrogramStage';
 import { measureWaveInsets, readWaveMetrics, WaveStage } from './WaveStage';
 
 const t = ja.editor.audio;
@@ -441,8 +442,10 @@ export function SpectrumStage() {
   );
 }
 
-/** 音声エディタの舞台：面が波形なら波形、スペクトルならスペクトルの面。 */
+/** 音声エディタの舞台：面が波形なら波形、スペクトルならスペクトルの面、スペクトログラムならスペクトログラムの面。 */
 export function AudioStage() {
   const face = useAudioStore((s) => s.face);
-  return face === 'spectrum' ? <SpectrumStage /> : <WaveStage />;
+  if (face === 'spectrum') return <SpectrumStage />;
+  if (face === 'spectrogram') return <SpectrogramStage />;
+  return <WaveStage />;
 }

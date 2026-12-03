@@ -522,3 +522,49 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ===== スペクトログラムの面（M17 段 8。波形の舞台の canvas の下に面の canvas、右上に表示の設定） ===== */
+
+/* 右上の表示の設定（最初の段の上端から。測れるまでは舞台の上端から。右は段の名前をあける） */
+.spectroControls {
+  position: absolute;
+  top: var(--space-2);
+  right: calc(var(--space-4) + var(--space-6));
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+/* メディアの上の札（明るい所でも読めるように地を --scrim に） */
+.onMedia {
+  background: var(--scrim);
+}
+
+/* 色の凡例（押せない。枠なし、地だけ） */
+.spectroLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--h-chip);
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill);
+  background: var(--scrim);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.spectroBar {
+  width: calc(var(--space-6) * 4);
+  height: var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-xs);
+  background: linear-gradient(
+    90deg,
+    var(--spectro-0),
+    var(--spectro-1),
+    var(--spectro-2),
+    var(--spectro-3),
+    var(--spectro-4)
+  );
+}

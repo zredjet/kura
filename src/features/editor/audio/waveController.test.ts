@@ -750,3 +750,85 @@ describe('スペクトルの面の頼みと細い波形の帯（M17 段 5）', (
     expect(c.window).toEqual(zoomed);
   });
 });
+
+describe('スペクトログラムの面（M17 段 8）', () => {
+  const req = {
+    node: null,
+    side: 'output' as const,
+    channels: { type: 'split' as const },
+    width: 1000,
+    anchor: 0,
+  };
+  const labels = { names: ['L', 'R'], bands: 491, nyquist: 24_000 };
+
+  it('段の中身を描かず、段の数は名前の数。見えている区間の段と PCM は取らず、全体図の段だけ', async () => {
+    const { c, io } = setup();
+    c.setSpectrogram({ ...labels, names: ['和'] });
+    c.applyView(audioView({ peaks: { rev: 3 } }));
+    expect(c.spectrogramMode).toBe(true);
+    expect(c.layout().lanes).toHaveLength(1);
+    // 深く拡大しても PCM で描かず、PCM の区間も頼まない
+    for (let i = 0; i < 12; i++) c.zoomStep(1);
+    expect(c.viewport().spans).toEqual([]);
+    io.resolve(peaksUrl(3, 65536, 0), tileBytes(65536, 0, TOTAL, 2, 100));
+    await settle();
+    expect(io.calls.every((u) => u === peaksUrl(3, 65536, 0))).toBe(true);
+    const scene = c.scene();
+    expect(scene.spectro?.names).toEqual(['和']);
+    expect(scene.mode).toBe('empty');
+    expect(Array.from(scene.has.subarray(0, scene.columns)).every((h) => h === 0)).toBe(true);
+    // 全体図は最も粗い段で、出力のチャンネルの数のまま
+    expect(scene.overviewHas[0]).toBe(1);
+    expect(scene.channels).toBe(2);
+    // 戻すと PCM の区間を頼む
+    c.setSpectrogram(null);
+    expect(c.layout().lanes).toHaveLength(2);
+    expect(c.viewport().spans.length).toBeGreaterThan(0);
+  });
+
+  it('頼みに spectro を載せ、変わったら止まって 150 ms で頼む。同じなら頼み直さない', () => {
+    const { c, clock, idle } = setup();
+    c.applyView(audioView({ work: true }));
+    expect('spectro' in c.viewport()).toBe(false);
+    c.setSpectro(req);
+    expect(c.viewport().spectro).toEqual(req);
+    clock.advance(WAVE_IDLE_MS);
+    const last = idle[idle.length - 1]?.[0];
+    expect(last?.spectro).toEqual(req);
+    expect(last?.work).toBe(true);
+    const n = idle.length;
+    c.setSpectro({ ...req });
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle.length).toBe(n);
+    // 再生の頼みにも載る
+    c.setPlaybackSpans([{ start: 0, end: 131_072 }]);
+    expect(idle[idle.length - 1]?.[0].spectro).toEqual(req);
+    c.setSpectro(null);
+    expect('spectro' in c.viewport()).toBe(false);
+  });
+
+  it('描くたびに onRender で同じ窓と割り付けを渡す', () => {
+    const clock = fakeClock();
+    const rendered: WaveScene[] = [];
+    const c = new WaveController({
+      draw: () => undefined,
+      scheduler: clock.scheduler,
+      now: clock.now,
+      fetch: fakeFetch().fetch,
+      onRender: (scene) => rendered.push(scene),
+    });
+    c.attach(document.createElement('canvas'));
+    c.resize(1000, 300, 2);
+    c.setSession(S);
+    c.setShape({ rate: 48_000, channels: 2, frames: TOTAL });
+    c.setSpectrogram(labels);
+    clock.flushFrames();
+    c.zoomStep(1);
+    clock.flushFrames();
+    const last = rendered[rendered.length - 1];
+    expect(last?.spectro).toEqual(labels);
+    expect(last?.window).toEqual(c.window);
+    expect(last?.layout).toEqual(c.layout());
+    expect(last?.inner).toEqual(c.inner());
+  });
+});

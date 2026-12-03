@@ -325,7 +325,8 @@ export function AudioCapsule() {
       </div>
       <div className={styles.toolFields}>
         {face === 'spectrum' && <SpectrumFields />}
-        {face === 'wave' && tool === 'select' && <SelectFields rate={rate} frames={frames} />}
+        {/* スペクトログラムの面は選択の欄だけ（道具は「選択」。M17 段 8） */}
+        {face !== 'spectrum' && tool === 'select' && <SelectFields rate={rate} frames={frames} />}
         {face === 'wave' && tool === 'trim' && <TrimFields rate={rate} />}
         {face === 'wave' && tool === 'fade' && <FadeFields rate={rate} frames={frames} />}
         {face === 'wave' && tool === 'loop' && <LoopFields rate={rate} frames={frames} />}

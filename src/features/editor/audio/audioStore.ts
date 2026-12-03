@@ -12,6 +12,8 @@
  * - ラウドネスは、仮でない結果が届いたときに、今の出力（`samplesId`）を計っていなければ `edit_measure` で頼む。計って
  *   いる間・古い間は前の値を出す（`loudnessFresh` が偽）。長い音声を計っている間（Measuring）は、計りが進むよう
  *   work: true で頼み続ける。一時的な誤り（Busy）は覚えずに頼み直す。
+ * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）の段の中身を、下に敷いた `SpectrogramController` が描く。
+ *   表示の設定（チャンネル・下限）は localStorage、見る所は開いている間だけ覚える。
  */
 
 import { create } from 'zustand';
@@ -77,6 +79,22 @@ import {
   SpectrumController,
   type SpectrumSettings,
 } from './spectrumController';
+import {
+  OUTPUT_PORT,
+  SpectrogramController,
+  type SpectroPort,
+  type SpectroSettings,
+} from './spectrogramController';
+import {
+  parseSpectroSettings,
+  type PortShapeOf,
+  SPECTRO_SETTINGS_KEY,
+  samePort,
+  spectroLaneNames,
+  spectroPortShape,
+  usableSpectroChannels,
+} from './spectrogramModel';
+import { specBands } from './spectrumMath';
 import { fromSource, toSource } from './timeline';
 import { trimFrameOf } from './trim';
 import { EMPTY_OVERLAY, type FetchBytes, WaveController, type WaveOverlay } from './waveController';
@@ -128,8 +146,9 @@ export interface AudioLocal {
   loop?: FrameSpan | null;
 }
 
-/** 舞台の面（文書に入らない。開くと毎回波形から。M17 段 5）。 */
-export type AudioFace = 'wave' | 'spectrum';
+/** 舞台の面（文書に入らない。開くと毎回波形から。M17 段 5・8）。 */
+export const AUDIO_FACES = ['wave', 'spectrum', 'spectrogram'] as const;
+export type AudioFace = (typeof AUDIO_FACES)[number];
 
 /** 表示の設定を覚える所（見た目の設定なので localStorage。ライブラリのデータではない）。 */
 const SPECTRUM_SETTINGS_KEY = 'kura.audioSpectrum.v1';
@@ -171,12 +190,35 @@ export function loadSpectrumSettings(): SpectrumSettings {
   }
 }
 
+/** 覚えたスペクトログラムの表示の設定（M17 段 8。読めなければ既定）。 */
+export function loadSpectroSettings(): SpectroSettings {
+  try {
+    return parseSpectroSettings(localStorage.getItem(SPECTRO_SETTINGS_KEY));
+  } catch {
+    return parseSpectroSettings(null);
+  }
+}
+
+function saveSpectroSettings(settings: SpectroSettings): void {
+  try {
+    localStorage.setItem(SPECTRO_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // 覚えられなくても表示は続ける
+  }
+}
+
 function saveSpectrumSettings(settings: SpectrumSettings): void {
   try {
     localStorage.setItem(SPECTRUM_SETTINGS_KEY, JSON.stringify(settings));
   } catch {
     // 覚えられなくても表示は続ける
   }
+}
+
+/** スペクトログラムの応えのうち画面に出すもの（見る所とその形・作っている様子。M17 段 8）。 */
+export interface SpectroState extends PortShapeOf {
+  building: boolean;
+  percent: number;
 }
 
 /** 再生の状態。 */
@@ -209,10 +251,16 @@ export interface AudioEditorState {
   loudnessTarget: number;
   /** ループの旗を離したらゼロ交差に寄せる。 */
   snapZero: boolean;
-  /** 舞台の面（波形・スペクトル）。 */
+  /** 舞台の面（波形・スペクトル・スペクトログラム）。 */
   face: AudioFace;
   /** スペクトルの面の表示の設定。 */
   spectrum: SpectrumSettings;
+  /** スペクトログラムの面の表示の設定（M17 段 8。localStorage に覚える）。 */
+  spectrogram: SpectroSettings;
+  /** スペクトログラムの見る所（開いている間だけ覚える。ノードが消えたら出力）。 */
+  spectroPort: SpectroPort;
+  /** スペクトログラムの応え（札の選択肢・左下の「作っています」。まだなければ null）。 */
+  spectroState: SpectroState | null;
   /** 面と右パネルで選んだイコライザのバンド（番号）とポインタを載せたバンド。 */
   eqBand: number | null;
   eqHover: number | null;
@@ -252,7 +300,10 @@ export interface AudioEditorState {
 const IDLE_PLAY: AudioPlayState = { status: 'idle', mode: 'cursor' };
 
 function initialState(
-  keep?: Pick<AudioEditorState, 'loudnessTarget' | 'snapZero' | 'spectrum' | 'matchOn'>,
+  keep?: Pick<
+    AudioEditorState,
+    'loudnessTarget' | 'snapZero' | 'spectrum' | 'spectrogram' | 'matchOn'
+  >,
 ): AudioEditorState {
   return {
     view: null,
@@ -282,6 +333,9 @@ function initialState(
     matchOn: keep?.matchOn ?? false,
     matchInfo: null,
     spectrum: keep?.spectrum ?? loadSpectrumSettings(),
+    spectrogram: keep?.spectrogram ?? loadSpectroSettings(),
+    spectroPort: OUTPUT_PORT,
+    spectroState: null,
   };
 }
 
@@ -347,7 +401,10 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
   // 0 と出力の長さ
   const inStart = fadeNode === null ? 0 : (marks?.inStart ?? null);
   const outEnd = fadeNode === null ? total : (marks?.outEnd ?? null);
-  const showFade = s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total));
+  // スペクトログラムの面はフェードの曲線を出さない（M17 段 8。F で波形に戻して直す）
+  const showFade =
+    s.face !== 'spectrogram' &&
+    (s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total)));
   const loop = s.local && 'loop' in s.local ? (s.local.loop ?? null) : view.loop;
   return {
     cursor: Math.min(total, Math.max(0, s.cursor)),
@@ -386,6 +443,8 @@ interface AudioRuntime {
   controller: WaveController;
   /** スペクトルの面（M17 段 5）。 */
   spectrum: SpectrumController;
+  /** スペクトログラムの面（M17 段 8）。 */
+  spectrogram: SpectrogramController;
   feed: PcmFeed;
   player: EditorPlayer;
   patch: Partial<AudioEditorState>;
@@ -455,6 +514,7 @@ export interface AudioCheck {
     player: EditorPlayer;
     controller: WaveController;
     spectrum: SpectrumController;
+    spectrogram: SpectrogramController;
     session: () => string | null;
   }): void;
   sent?(seq: number, steps: readonly EditStepDto[]): void;
@@ -497,13 +557,21 @@ export function spectrumController(): SpectrumController | null {
   return live()?.spectrum ?? null;
 }
 
+/** 今のスペクトログラムの面（開いていなければ null。M17 段 8）。 */
+export function spectrogramController(): SpectrogramController | null {
+  return live()?.spectrogram ?? null;
+}
+
 /** 面の見るイコライザ：選んだイコライザ、なければ最後のイコライザ（なければ null）。 */
 export function spectrumTarget(): number | null {
   const { doc, selected } = useEditorStore.getState();
   return targetNode(doc, selected, 'audio.eq');
 }
 
-/** 面を替える（スペクトルへ替えるときは切り詰め・フェード・ループの道具を片付けて「選択」に戻す）。 */
+/**
+ * 面を替える（スペクトル・スペクトログラムへ替えるときは切り詰め・フェード・ループの道具を片付けて「選択」に戻す。どちらの
+ * 面でも切り詰め・フェード・ループは波形に戻して行う）。
+ */
 export function setAudioFace(face: AudioFace): void {
   const s = useAudioStore.getState();
   if (s.face === face) return;
@@ -511,7 +579,7 @@ export function setAudioFace(face: AudioFace): void {
   if (live()?.dragging) return;
   // 外して聞くのはスペクトルの面のイコライザだけ（M17 段 6）：面を替えたらやめる
   if (s.bypass !== null) useAudioStore.setState({ bypass: null });
-  if (face === 'spectrum') {
+  if (face !== 'wave') {
     if (s.trim) cancelTrim();
     useAudioStore.setState({ face, tool: 'select', local: null });
   } else {
@@ -664,6 +732,20 @@ export function setSpectrumSettings(patch: Partial<SpectrumSettings>): void {
   useAudioStore.setState({ spectrum: next });
 }
 
+/** スペクトログラムの表示の設定を替える（M17 段 8。見た目の設定なので localStorage に覚える）。 */
+export function setSpectrogramSettings(patch: Partial<SpectroSettings>): void {
+  const next = { ...useAudioStore.getState().spectrogram, ...patch };
+  saveSpectroSettings(next);
+  useAudioStore.setState({ spectrogram: next });
+}
+
+/** スペクトログラムの見る所を替える（M17 段 8。開いている間だけ覚える）。 */
+export function setSpectroPort(port: SpectroPort): void {
+  const now = useAudioStore.getState().spectroPort;
+  if (samePort(now, port)) return;
+  useAudioStore.setState({ spectroPort: port.node === null ? OUTPUT_PORT : port });
+}
+
 /** 選んでよいチャンネルにする（入力のチャンネル数で選べないものは和に）。 */
 export function usableChannel(
   channel: SpectrumSettings['channel'],
@@ -751,6 +833,16 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
+    // スペクトログラムの面（M17 段 8）：波形の面が描いた同じ描く時刻に、同じ窓と割り付けで下の canvas を描く
+    onRender: (scene) => {
+      if (!scene.spectro) return;
+      spectrogram.setGeometry({
+        inner: scene.inner,
+        lanes: scene.layout.lanes,
+        window: scene.window,
+      });
+      spectrogram.drawNow();
+    },
   });
   const feed = new PcmFeed({
     fetch: fetchTimed,
@@ -808,6 +900,53 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     },
     onWork: (on) => controller.setExtraWork(on, 'specAverage'),
   });
+  const spectrogram = new SpectrogramController({
+    fetch: fetchTimed,
+    onStale: () => {
+      if (ctx.current()) ctx.requestView(controller.viewport(), true);
+    },
+    onRequest: () => {
+      if (useAudioStore.getState().face === 'spectrogram') {
+        controller.setSpectro(spectrogram.request());
+      }
+    },
+    onFallback: (what) => {
+      // 見ていたノードが消えた：見る所を出力に戻す（結果を受け終えてから当てる）
+      if (what === 'port') rt.patch.spectroPort = OUTPUT_PORT;
+    },
+  });
+  /**
+   * スペクトログラムの面の入力（見る所・チャンネル・下限・作り始める所・段の目盛り）を渡し、頼みの spectro を替える
+   * （M17 段 8）。チャンネルは見る所のチャンネルの数で選べるものにする（選べなければ分ける。覚えた設定は変えない）。
+   */
+  const syncSpectrogram = () => {
+    const s = useAudioStore.getState();
+    if (s.face !== 'spectrogram') {
+      controller.setSpectrogram(null);
+      controller.setSpectro(null);
+      return;
+    }
+    const view = rt.lastView;
+    // 結果を受けている間に出力へ戻した見る所（まだストアに当てていない）を先に見る
+    const port = rt.patch.spectroPort ?? s.spectroPort;
+    const output = {
+      rate: view?.rate ?? s.source?.rate ?? 48_000,
+      channels: view?.channels ?? s.source?.channels ?? 2,
+    };
+    const shape = spectroPortShape(port, view?.nodes ?? [], output, view?.spectro ?? null);
+    const channels = usableSpectroChannels(s.spectrogram.channels, shape.channels);
+    spectrogram.setPort(port);
+    spectrogram.setSettings({ channels, floor: s.spectrogram.floor });
+    // 作り始める所：鳴らしていれば再生位置、止まっていればカーソル
+    spectrogram.setAnchor(s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor);
+    const info = spectrogram.state;
+    controller.setSpectrogram({
+      names: spectroLaneNames(channels, shape.channels),
+      bands: info?.bands ?? specBands(shape.rate).length,
+      nyquist: (info?.rate ?? shape.rate) / 2,
+    });
+    controller.setSpectro(spectrogram.request());
+  };
   // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
   let stillTimer: ReturnType<typeof setTimeout> | null = null;
   /** 見るノードとチャンネル（入力のチャンネル数で選べるもの）を渡す（表示の結果が届くたびにも：上流でチャンネルの数が変わる）。 */
@@ -982,6 +1121,16 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ) {
       syncSpectrum(false);
     }
+    // スペクトログラム（M17 段 8。細い波形の帯を戻したあとで）
+    if (
+      s.face !== before.face ||
+      s.spectrogram !== before.spectrogram ||
+      s.spectroPort !== before.spectroPort ||
+      s.play.status !== before.play.status ||
+      (s.face === 'spectrogram' && s.cursor !== before.cursor)
+    ) {
+      syncSpectrogram();
+    }
   });
   // 選んだ操作・文書が変わったら、フェードの印を出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
   // ときは、波形からスペクトルへ替える（↑↓ でたどって通っただけでは替えない）
@@ -1021,6 +1170,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ctx,
     controller,
     spectrum,
+    spectrogram,
     feed,
     player,
     patch: {},
@@ -1040,7 +1190,13 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     unsubscribe,
   };
   current = rt;
-  checkHook?.attach({ player, controller, spectrum, session: () => ctx.session() });
+  checkHook?.attach({
+    player,
+    controller,
+    spectrum,
+    spectrogram,
+    session: () => ctx.session(),
+  });
   return {
     begin() {
       const s = useAudioStore.getState();
@@ -1057,6 +1213,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     opened(o) {
       controller.setSession(o.session);
       spectrum.setSession(o.session);
+      spectrogram.setSession(o.session);
       feed.setSession(o.session);
       const audio = o.source.audio;
       if (audio) {
@@ -1101,6 +1258,21 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (useAudioStore.getState().face === 'spectrum') {
         syncTarget();
         controller.setSpec(spectrum.specRequests());
+      }
+      // スペクトログラム（M17 段 8）：見る所の形・段・置き場のタイルを受け、札と左下の様子を替える
+      spectrogram.applyView(view);
+      syncSpectrogram();
+      const spectroState: SpectroState | null = view.spectro
+        ? {
+            node: view.spectro.node,
+            side: view.spectro.side,
+            rate: view.spectro.rate,
+            portChannels: view.spectro.portChannels,
+            ...spectrogram.status(),
+          }
+        : null;
+      if (JSON.stringify(spectroState) !== JSON.stringify(s.spectroState)) {
+        rt.patch.spectroState = spectroState;
       }
       refreshEq();
       feed.setView(view, view.changed);
@@ -1177,6 +1349,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       feed.dispose();
       controller.dispose();
       spectrum.dispose();
+      spectrogram.dispose();
       if (current === rt) current = null;
       if (closing) {
         const s = useAudioStore.getState();

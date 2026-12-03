@@ -20,6 +20,10 @@
  *   列ごとの [min, max] は使い回す型付きの配列に入れる。
  * - 公開されている段の長さが今の出力と違う間（尾を作り直している）は、重なる所だけ描く（段の長さで切る）。レートが
  *   違う間（レートを変えた直後）は、段を時刻で写して描き、タイルも時刻で写した区間で選ぶ。
+ * - スペクトログラムの面（M17 段 8。`setSpectrogram`）：段の中身は下に敷いた canvas（`SpectrogramController`）が描き、ここは
+ *   目盛り・全体図・選択・旗・カーソルと、段の周波数の目盛り・名前だけを描く。段の数はスペクトログラムのチャンネルの数。見えて
+ *   いる区間の段と PCM は取らない（全体図の最も粗い段だけ）。頼みに `spectro` を載せ、描くたびに `onRender` で下の面に同じ
+ *   窓と割り付けを渡す。
  * - 描く関数・取得・時計は差し込める（テスト）。
  */
 
@@ -30,6 +34,7 @@ import type {
   EditPeaksInfoDto,
   EditSpanDto,
   EditSpecRequestDto,
+  EditSpectroRequestDto,
 } from '../../../ipc/edit';
 import { editPcmUrl, editPeaksUrl } from '../../../ipc/media';
 import { readPcmWav } from '../../../lib/asset/wav';
@@ -124,6 +129,8 @@ export interface WaveColors {
   label: string;
   overviewWindow: string;
   overviewFrame: string;
+  /** メディアの上の文字（スペクトログラムの段の周波数と名前。M17 段 8）。 */
+  mediaText: string;
 }
 
 /** 描く大きさ（CSS px）と文字。 */
@@ -155,6 +162,15 @@ export interface WaveOverlay {
   /** ループの旗をつかめるか（ループの道具）。 */
   loopFlags: boolean;
   markers: readonly EditMarkerDto[];
+}
+
+/** スペクトログラムの段の目盛り（M17 段 8。段の中身は描かず、周波数とチャンネルの名前だけ）。 */
+export interface SpectroLabels {
+  /** 段の名前（右上。段の数）。 */
+  names: readonly string[];
+  /** 帯の数とポートのナイキスト（Hz）：周波数の目盛りの位置。 */
+  bands: number;
+  nyquist: number;
 }
 
 export const EMPTY_OVERLAY: WaveOverlay = {
@@ -197,6 +213,8 @@ export interface WaveScene {
   overlay: WaveOverlay;
   colors: WaveColors;
   metrics: WaveMetrics;
+  /** スペクトログラムの面なら段の目盛り（段の中身を描かない）。 */
+  spectro: SpectroLabels | null;
 }
 
 export type DrawWave = (canvas: HTMLCanvasElement, scene: WaveScene) => void;
@@ -262,6 +280,8 @@ export interface WaveOptions {
   onInfo?(info: WaveInfo): void;
   /** 表示の範囲を頼む（`force` は同じビューポートでも送る：裏の仕事）。 */
   onIdle?(viewport: EditAudioViewport, force: boolean): void;
+  /** 描いた（スペクトログラムの面が同じ描く時刻に同じ窓で描く。M17 段 8）。 */
+  onRender?(scene: WaveScene): void;
 }
 
 /** テストと、色を読めないときの既定（CSS の変数の名前。canvas はそのまま色にできないので、面がつなぐときに読む）。 */
@@ -277,6 +297,7 @@ export const DEFAULT_COLORS: WaveColors = {
   label: 'gray',
   overviewWindow: 'gray',
   overviewFrame: 'gray',
+  mediaText: 'white',
 };
 
 export const DEFAULT_METRICS: WaveMetrics = { ruler: 20, overview: 24, font: '11px sans-serif' };
@@ -331,6 +352,9 @@ export class WaveController {
   /** 細い波形の帯（スペクトルの面の上。曲の全体・1 段にまとめる・ズームしない）と、入る前の区間。 */
   private strip = false;
   private beforeStrip: { w: WaveWindow; fit: boolean } | null = null;
+  /** スペクトログラムの面の段の目盛りと頼み（M17 段 8）。 */
+  private spectroLabels: SpectroLabels | null = null;
+  private spectroReq: EditSpectroRequestDto | null = null;
   private stripLanes = new Float32Array(0);
   private stripHas = new Uint8Array(0);
   private tileLoads = 0;
@@ -548,6 +572,37 @@ export class WaveController {
     return this.strip;
   }
 
+  /**
+   * スペクトログラムの面にする（M17 段 8）：段の中身を描かず、段の数は `labels.names` の数。見えている区間の段と PCM は取らない
+   * （全体図の最も粗い段だけ）。null で波形に戻す。
+   */
+  setSpectrogram(labels: SpectroLabels | null): void {
+    if (JSON.stringify(labels) === JSON.stringify(this.spectroLabels)) return;
+    const toggled = (labels === null) !== (this.spectroLabels === null);
+    this.spectroLabels = labels === null ? null : { ...labels, names: [...labels.names] };
+    this.invalidate();
+    if (toggled) {
+      // PCM の区間を頼む・頼まないが替わる
+      this.pump();
+      if (!this.interacting || this.solving) this.scheduleIdle();
+    }
+  }
+
+  /** スペクトログラムの面か。 */
+  get spectrogramMode(): boolean {
+    return this.spectroLabels !== null;
+  }
+
+  /**
+   * スペクトログラムの頼み（M17 段 8）：手・再生・裏の仕事のすべての頼みに載せる。変わったら止まって 150 ms で頼む。null なら
+   * 載せない。
+   */
+  setSpectro(req: EditSpectroRequestDto | null): void {
+    if (JSON.stringify(req) === JSON.stringify(this.spectroReq)) return;
+    this.spectroReq = req === null ? null : { ...req };
+    if (!this.interacting || this.solving) this.scheduleIdle();
+  }
+
   /** 出力の長さ（フレーム）。 */
   get total(): number {
     return this.shape?.frames ?? 0;
@@ -584,9 +639,14 @@ export class WaveController {
 
   /** 縦の割り付け（描く領域の中の CSS px）。 */
   layout(): LaneLayout {
+    const lanes = this.strip
+      ? 1
+      : this.spectroLabels
+        ? Math.max(1, this.spectroLabels.names.length)
+        : Math.max(1, this.channels);
     return laneLayout(
       this.inner().h,
-      this.strip ? 1 : Math.max(1, this.channels),
+      lanes,
       this.metrics.ruler,
       this.strip ? 0 : this.metrics.overview,
     );
@@ -709,12 +769,13 @@ export class WaveController {
       focus: this.focusNode,
       work: false,
     };
-    // spec・audition は頼むときだけ載せる（今までと同じ頼み：同じものを送らない比べが崩れない）
+    // spec・spectro・audition は頼むときだけ載せる（今までと同じ頼み：同じものを送らない比べが崩れない）
     const withSpec = this.spec ? { ...vp, spec: this.spec } : vp;
+    const withSpectro = this.spectroReq ? { ...withSpec, spectro: this.spectroReq } : withSpec;
     return this.auditionBypass === null
-      ? withSpec
+      ? withSpectro
       : {
-          ...withSpec,
+          ...withSpectro,
           audition: { bypass: this.auditionBypass, spans: this.extraSpans.slice(0, MAX_SPANS) },
         };
   }
@@ -828,6 +889,8 @@ export class WaveController {
 
   /** 1 列が 256 フレームより細かく、見えているチャンクが PCM の表に収まるので PCM で描くか。 */
   private pcmMode(): boolean {
+    // スペクトログラムの面は波形の列を描かない
+    if (this.spectroLabels) return false;
     const columns = Math.max(1, Math.round(this.inner().w * this.dpr));
     return this.w.span / columns < PCM_BELOW && this.pcmFits();
   }
@@ -879,9 +942,9 @@ export class WaveController {
         for (let t = a; t < b; t++) wants.push([coarsest, t]);
       }
       const { chosen, order } = this.binsToTry();
-      // PCM で描くときも、届くまで埋める最も細かい段を取る
+      // PCM で描くときも、届くまで埋める最も細かい段を取る（スペクトログラムの面は全体図の段だけ）
       const bin = chosen ?? order[0];
-      if (bin !== undefined && bin !== coarsest) {
+      if (!this.spectroLabels && bin !== undefined && bin !== coarsest) {
         const k = this.peaksScale();
         const [a, b] = tileRange(
           this.w.start * k,
@@ -1067,7 +1130,9 @@ export class WaveController {
       // 段のフレームで読む（レートが違う間は時刻で写す）。公開されている段の長さが今の出力と違う間は、重なる所だけ描く
       const k = this.peaksScale();
       const frames = Math.min(peaks.frames, Math.round(total * k));
-      if (chosen === null && this.view) {
+      if (this.spectroLabels) {
+        // スペクトログラムの面：段の中身は下の canvas（全体図だけ埋める）
+      } else if (chosen === null && this.view) {
         mode = 'pcm';
         const filled = fillPcmColumns(
           {
@@ -1186,6 +1251,7 @@ export class WaveController {
       overlay: this.overlay,
       colors: this.colors,
       metrics: this.metrics,
+      spectro: this.spectroLabels,
     };
   }
 
@@ -1249,6 +1315,7 @@ export class WaveController {
     const t0 = probe ? performance.now() : 0;
     const scene = this.scene();
     if (this.canvas) this.draw(this.canvas, scene);
+    this.options.onRender?.(scene);
     if (probe) probe(performance.now() - t0);
   }
 

@@ -56,7 +56,11 @@ function meta(e: KeyboardEvent, key: string): boolean {
     setAudioFace('spectrum');
     return true;
   }
-  // スペクトルの面では波形の拡大の窓を動かさない（押しても何もしない）
+  if (key === '3' || e.code === 'Digit3') {
+    setAudioFace('spectrogram');
+    return true;
+  }
+  // スペクトルの面では波形の拡大の窓を動かさない（押しても何もしない。スペクトログラムは波形と同じ窓で動く）
   const spectrum = useAudioStore.getState().face === 'spectrum';
   if (key === '0') {
     if (!spectrum) audioFit();

@@ -12,7 +12,7 @@ import {
   type SubmenuOptions,
 } from '@tauri-apps/api/menu';
 
-import { type AudioFace, useAudioStore } from '../features/editor/audio/audioStore';
+import { AUDIO_FACES, type AudioFace, useAudioStore } from '../features/editor/audio/audioStore';
 import { editorSelectAll } from '../features/editor/editorKeys';
 import { canSaveEditor, useEditorStore } from '../features/editor/editorStore';
 import { EDITOR_KINDS, type EditorKind } from '../features/editor/kindTraits';
@@ -234,7 +234,7 @@ type EditorViewItems = (MenuItemOptions | PredefinedMenuItemOptions)[];
  *
  * - 画像：⌘0 全体を表示・⌘1 実際のサイズ（100%）・⌘+ 拡大・⌘− 縮小・⌘I 情報。
  * - 音声：⌘0 全体を表示・⌘+ 拡大・⌘− 縮小・⌘I 情報（M13。⌘1 の 100% はない）。先頭に面の切り替え（波形 ⌘1・スペクトル
- *   ⌘2）のチェック項目を足す（M17 段 5。チェック項目は実体で作るので `audioFaceItemOptions`）。
+ *   ⌘2・スペクトログラム ⌘3）のチェック項目を足す（M17 段 5・8。チェック項目は実体で作るので `audioFaceItemOptions`）。
  */
 const EDITOR_VIEW_ITEMS: Readonly<Record<EditorKind, (run: RunMenuAction) => EditorViewItems>> = {
   image: (run) => {
@@ -269,7 +269,7 @@ export function editorViewItemOptions(run: RunMenuAction, kind: EditorKind): Edi
   return EDITOR_VIEW_ITEMS[kind](run);
 }
 
-/** 音声エディタの表示の面の切り替え（波形 ⌘1・スペクトル ⌘2。チェック項目。M17 段 5）。 */
+/** 音声エディタの表示の面の切り替え（波形 ⌘1・スペクトル ⌘2・スペクトログラム ⌘3。チェック項目。M17 段 5・8）。 */
 export function audioFaceItemOptions(
   run: RunMenuAction,
   face: AudioFace,
@@ -288,16 +288,23 @@ export function audioFaceItemOptions(
   return {
     wave: item('wave', '1', ja.appMenu.editorWave),
     spectrum: item('spectrum', '2', ja.appMenu.editorSpectrum),
+    spectrogram: item('spectrogram', '3', ja.appMenu.editorSpectrogram),
   };
 }
 
-/** 音声エディタの表示メニューの、面で替わる部品（切り替えのチェックと、波形のときだけ押せる全体・拡大・縮小）。 */
+/**
+ * 音声エディタの表示メニューの、面で替わる部品（切り替えのチェックと、時間の窓のある面（波形・スペクトログラム）のときだけ
+ * 押せる全体・拡大・縮小）。
+ */
 export interface AudioFaceMenuItems {
   faces: Record<AudioFace, Pick<CheckMenuItem, 'setChecked'>>;
-  waveOnly: readonly Pick<MenuItem, 'setEnabled'>[];
+  zoomable: readonly Pick<MenuItem, 'setEnabled'>[];
 }
 
-/** 面の切り替えのチェックと、波形のときだけ押せる項目を今の面に合わせる関数（`force` は押したあと：自分で反転するので）。 */
+/**
+ * 面の切り替えのチェックと、時間の窓のある面のときだけ押せる項目を今の面に合わせる関数（`force` は押したあと：自分で反転
+ * するので）。
+ */
 export function audioFaceSyncer(
   items: AudioFaceMenuItems,
   shown: AudioFace,
@@ -308,9 +315,8 @@ export function audioFaceSyncer(
     const face = read();
     if (!force && face === last) return;
     last = face;
-    void items.faces.wave.setChecked(face === 'wave');
-    void items.faces.spectrum.setChecked(face === 'spectrum');
-    for (const item of items.waveOnly) void item.setEnabled(face === 'wave');
+    for (const f of AUDIO_FACES) void items.faces[f].setChecked(face === f);
+    for (const item of items.zoomable) void item.setEnabled(face !== 'spectrum');
   };
 }
 
@@ -712,6 +718,7 @@ export async function installAppMenu(): Promise<void> {
       const objects = await toMenuObjects(editorViewItemOptions(run, kind));
       if (kind === 'audio') {
         // 面の切り替え（チェック項目の実体）を先頭に足し、全体・拡大・縮小（先頭の 3 つ）を面に合わせて押せなくする
+        // （スペクトルの面には時間の窓がない）
         const face = useAudioStore.getState().face;
         const faceOptions = audioFaceItemOptions(
           (action) => {
@@ -724,11 +731,18 @@ export async function installAppMenu(): Promise<void> {
         const faces = {
           wave: await CheckMenuItem.new(faceOptions.wave),
           spectrum: await CheckMenuItem.new(faceOptions.spectrum),
+          spectrogram: await CheckMenuItem.new(faceOptions.spectrogram),
         };
-        const waveOnly = objects.slice(0, 3).filter((o): o is MenuItem => o instanceof MenuItem);
-        syncAudioFace = audioFaceSyncer({ faces, waveOnly }, face);
+        const zoomable = objects.slice(0, 3).filter((o): o is MenuItem => o instanceof MenuItem);
+        syncAudioFace = audioFaceSyncer({ faces, zoomable }, face);
         const separator = await PredefinedMenuItem.new({ item: 'Separator' });
-        editorViews.set(kind, [faces.wave, faces.spectrum, separator, ...objects]);
+        editorViews.set(kind, [
+          faces.wave,
+          faces.spectrum,
+          faces.spectrogram,
+          separator,
+          ...objects,
+        ]);
       } else {
         editorViews.set(kind, objects);
       }

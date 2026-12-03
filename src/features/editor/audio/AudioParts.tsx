@@ -13,7 +13,14 @@ import { FormatOutputRow, OpsPanel, type ParamFieldOverrides, type ParamTime } f
 import { outputChoice } from '../formats';
 import styles from './Audio.module.css';
 import { AUDIO_FORMATS, type AudioCaps, capsOf, lossesFor, type AudioLoss } from './audioFormats';
-import { type AudioFace, audioZoom, setAudioFace, useAudioStore, useEqPort } from './audioStore';
+import {
+  AUDIO_FACES,
+  type AudioFace,
+  audioZoom,
+  setAudioFace,
+  useAudioStore,
+  useEqPort,
+} from './audioStore';
 import { freqParts } from './spectrumMath';
 import { EqBandsField } from './EqBandsField';
 import { EqPhaseNote } from './EqPhaseNote';
@@ -39,12 +46,12 @@ const EQ_FIELDS: ParamFieldOverrides = {
 
 const t = ja.editor.audio;
 
-/** 表示の切り替えの並び（M17 段 5。スペクトログラムは段 8 で足す）。 */
-const FACES: readonly AudioFace[] = ['wave', 'spectrum'];
+/** 表示の切り替えの並び（M17 段 5・8）。 */
+const FACES: readonly AudioFace[] = AUDIO_FACES;
 
 /**
- * 上部の中央：表示の切り替え「波形｜スペクトル」（⌘1・⌘2。ADR-232 の ADR-177 の改訂）。道具の切り替えは、欄と並べて
- * 下のカプセルの上の段に置く（`AudioToolSwitch`）。
+ * 上部の中央：表示の切り替え「波形｜スペクトル｜スペクトログラム」（⌘1・⌘2・⌘3。ADR-232 の ADR-177 の改訂）。道具の切り替えは、
+ * 欄と並べて下のカプセルの上の段に置く（`AudioToolSwitch`）。
  */
 export function AudioTopTools() {
   const face = useAudioStore((s) => s.face);
@@ -128,6 +135,7 @@ export function AudioStatus() {
   const solving = useAudioStore((s) => s.view?.solving ?? null);
   const face = useAudioStore((s) => s.face);
   const playing = useAudioStore((s) => s.play.status === 'playing');
+  const spectro = useAudioStore((s) => (s.face === 'spectrogram' ? s.spectroState : null));
   if (!open) return null;
   const spectrum = face === 'spectrum';
   const where =
@@ -145,6 +153,11 @@ export function AudioStatus() {
         {solving !== null ? (
           <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="polite">
             {t.solving(`${Math.floor(solving * 100)}%`)}
+          </span>
+        ) : spectro?.building ? (
+          // スペクトログラムの見えている所を作っている間（M17 段 8。前の絵を出し続ける）
+          <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="off">
+            {t.spectrogram.building(`${spectro.percent}%`)}
           </span>
         ) : (
           (pending || building) && (

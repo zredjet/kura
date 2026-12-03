@@ -47,6 +47,10 @@ import {
   setEqBand,
   setSelection,
   setSpectrumSettings,
+  setSpectrogramSettings,
+  setSpectroPort,
+  loadSpectroSettings,
+  spectrogramController,
   spectrumController,
   toggleBypass,
   toggleLoudnessMatch,
@@ -1041,6 +1045,137 @@ describe('スペクトルの面（M17 段 5）', () => {
     expect(usableChannel({ type: 'mid' }, 1)).toEqual({ type: 'sum' });
     expect(usableChannel({ type: 'side' }, 2)).toEqual({ type: 'side' });
     expect(usableChannel({ type: 'index', index: 2 }, 2)).toEqual({ type: 'sum' });
+  });
+});
+
+describe('スペクトログラムの面（M17 段 8）', () => {
+  const nodes = [
+    {
+      id: 5,
+      op: 'audio.eq',
+      enabled: true,
+      inRate: 48_000,
+      inFrames: TOTAL,
+      inChannels: 2,
+      marks: null,
+    },
+  ];
+  const spectro = (over: Partial<NonNullable<EditAudioView['spectro']>> = {}) => ({
+    node: null,
+    side: 'output' as const,
+    portChannels: 2,
+    channels: [
+      { type: 'index' as const, index: 0 },
+      { type: 'index' as const, index: 1 },
+    ],
+    key: '11'.repeat(16),
+    rate: 48_000,
+    frames: TOTAL,
+    n: 4096,
+    hop: 1024,
+    bands: 491,
+    map: [{ outStart: 0, outEnd: TOTAL, inStart: 0, inRate: 48_000, outRate: 48_000 }],
+    level: 0,
+    perColumn: 1,
+    ready: [],
+    pending: true,
+    wanted: 4,
+    built: 1,
+    ...over,
+  });
+  const lastViewport = () => {
+    const vp = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    return vp && vp.type === 'audio' ? vp : null;
+  };
+
+  it('⌘3 の面にすると頼みに spectro（出力・分ける・カーソルから）が載り、段の中身を描かない。波形に戻すと載らない', async () => {
+    await open();
+    setCursor(1000);
+    setAudioFace('spectrogram');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(lastViewport()?.spectro).toMatchObject({
+      node: null,
+      side: 'output',
+      channels: { type: 'split' },
+      anchor: 1000,
+    });
+    expect(audioController()?.spectrogramMode).toBe(true);
+    expect(audioController()?.stripMode).toBe(false);
+    expect(lastViewport()?.spec).toBeUndefined();
+    setAudioFace('wave');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(audioController()?.spectrogramMode).toBe(false);
+    expect(audioController()?.viewport().spectro).toBeUndefined();
+  });
+
+  it('切り詰め・フェード・ループの道具を選ぶと波形に戻る。替えると道具は選択に戻る。イコライザを選んでも替わらない', async () => {
+    await open();
+    selectAudioTool('fade');
+    setAudioFace('spectrogram');
+    expect(useAudioStore.getState().tool).toBe('select');
+    // フェードの曲線は出さない
+    expect(overlayOf(useAudioStore.getState()).fade).toBeNull();
+    useEditorStore.setState({
+      doc: {
+        order: [5],
+        nodes: { 5: { id: 5, op: 'audio.eq', v: 1, enabled: true, params: { bands: [] } } },
+        outputs: [],
+      } as never,
+      selected: 5,
+      selectedBy: 'created',
+    });
+    expect(useAudioStore.getState().face).toBe('spectrogram');
+    selectAudioTool('trim');
+    expect(useAudioStore.getState().face).toBe('wave');
+  });
+
+  it('応えから札と左下の様子を出す。見ていたノードが消えたら出力に戻す', async () => {
+    const shown = view({ nodes, spectro: spectro() });
+    await open(shown, shown);
+    setAudioFace('spectrogram');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(useAudioStore.getState().spectroState).toMatchObject({
+      node: null,
+      portChannels: 2,
+      building: true,
+      percent: 25,
+    });
+    setSpectroPort({ node: 5, side: 'input' });
+    await flush(WAVE_IDLE_MS + 200);
+    expect(lastViewport()?.spectro).toMatchObject({ node: 5, side: 'input' });
+    // ノード 5 が消えた表示
+    const gone = view({ rev: 2, nodes: [], spectro: spectro({ node: 5, side: 'input' }) });
+    vi.mocked(viewEdit).mockImplementation(async () => result(gone));
+    vi.mocked(stepEdit).mockResolvedValueOnce(result(gone));
+    pushEditorSteps([{ type: 'undo' }]);
+    await flush(WAVE_IDLE_MS + 200);
+    expect(useAudioStore.getState().spectroPort).toEqual({ node: null, side: 'output' });
+    expect(spectrogramController()?.currentPort).toEqual({ node: null, side: 'output' });
+    expect(lastViewport()?.spectro).toMatchObject({ node: null, side: 'output' });
+  });
+
+  it('チャンネルと下限は覚え、見る所は開き直すと出力に戻る。選べないチャンネルは分けるで頼む', async () => {
+    setSpectrogramSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -60 });
+    expect(loadSpectroSettings()).toEqual({
+      channels: { type: 'one', channel: { type: 'mid' } },
+      floor: -60,
+    });
+    const mono = view({ channels: 1, spectro: spectro({ portChannels: 1, channels: [] }) });
+    await open(mono, mono);
+    setAudioFace('spectrogram');
+    await flush(WAVE_IDLE_MS + 200);
+    // モノラルでは M を選べない：覚えた設定は変えずに、分けるで頼む
+    expect(lastViewport()?.spectro?.channels).toEqual({ type: 'split' });
+    expect(useAudioStore.getState().spectrogram.channels).toEqual({
+      type: 'one',
+      channel: { type: 'mid' },
+    });
+    setSpectroPort({ node: 5, side: 'output' });
+    await closeEditor();
+    await open();
+    expect(useAudioStore.getState().spectroPort).toEqual({ node: null, side: 'output' });
+    expect(useAudioStore.getState().spectrogram.floor).toBe(-60);
+    setSpectrogramSettings({ channels: { type: 'split' }, floor: -90 });
   });
 });
 
