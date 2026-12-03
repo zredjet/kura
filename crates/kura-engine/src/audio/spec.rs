@@ -15,6 +15,9 @@
 //! - チャンネル：番号・M = (L+R)/2・S = (L−R)/2（ステレオだけ。L・R の複素スペクトルの和と差から）・和（各チャンネルの
 //!   パワーの和）。
 //! - タイルの量子化：u8 で dB = q/2 − 120（偶数への丸め、範囲の外は端で止める。P ≤ 0 は 0）。
+//! - 時間の縮小の段（M17 段 8。スペクトログラム）：段 l の 1 列は f_l = min(4^l, 1 チャンクのフレームの数) フレーム。列の
+//!   値は、その列のフレームの P のパワーの平均（フレームの順に足して数で割る）を量子化したもの。列はチャンクの中で閉じる
+//!   ので、区切り方によらない。最後の段は 1 チャンク＝1 列（`quantize(sum / frames)`）。
 
 use std::sync::Arc;
 
@@ -238,6 +241,22 @@ impl SpecParams {
         (AUDIO_CHUNK / self.hop) as u64
     }
 
+    /// 時間の縮小の段の数（段 0 を含む）：f_l = min(4^l, 1 チャンクのフレームの数) が 1 チャンクに届く段まで。
+    /// 48 kHz（1 チャンク 64 フレーム）で 4（1・4・16・64）、96 kHz で 4（1・4・16・32）、192 kHz で 3。
+    pub fn levels(&self) -> u8 {
+        let per = self.frames_per_chunk();
+        let mut l = 0u8;
+        while level_factor(l, per) < per {
+            l += 1;
+        }
+        l + 1
+    }
+
+    /// 段 `level` の 1 列のフレームの数（段の外は None）。
+    pub fn level_frames(&self, level: u8) -> Option<u64> {
+        (level < self.levels()).then(|| level_factor(level, self.frames_per_chunk()))
+    }
+
     /// チャンク [c0, c1) のタイルを作るのに要る標本の区間（長さ `len` の内。前後に長い窓の半分 2N）。
     pub fn needed_span(&self, c0: u64, c1: u64, len: u64) -> (u64, u64) {
         let per = self.frames_per_chunk();
@@ -440,6 +459,12 @@ pub fn dequantize(q: u8) -> f64 {
     f64::from(q) * DB_STEP + DB_FLOOR
 }
 
+/// 段 `level` の 1 列のフレームの数 min(4^l, per)。
+fn level_factor(level: u8, per: u64) -> u64 {
+    let f = 1u64.checked_shl(2 * u32::from(level)).unwrap_or(u64::MAX);
+    f.min(per)
+}
+
 /// 流した標本（チャンネル × 区間）。`start` は planes の頭の絶対位置、`len` はポートの長さ。区間の外は 0（呼び手が
 /// 長さの外を読ませない）。
 #[derive(Debug, Clone)]
@@ -475,6 +500,9 @@ pub struct SpecChunk {
     /// 帯ごとの P の和（f64。フレームの順に足す）と最大。区間の平均に使う。
     pub sum: Vec<f64>,
     pub max: Vec<f64>,
+    /// 段 1 以降の列（`levels[l − 1]` が段 l。列 × 帯の u8、列が外）。列 i はチャンクのフレーム [i·f_l, (i+1)·f_l) の P の
+    /// 平均（尾の列は短い）。
+    pub levels: Vec<Vec<u8>>,
 }
 
 impl SpecParams {
@@ -517,6 +545,10 @@ impl SpecParams {
                     max[k] = math::max(max[k], p);
                 }
             }
+            let chunk_rows = &rows[(a - j0) as usize..(b - j0) as usize];
+            let levels = (1..self.levels())
+                .map(|l| reduce_rows(chunk_rows, level_factor(l, per) as usize, bands))
+                .collect();
             out.push(SpecChunk {
                 chunk: c,
                 first_frame: a,
@@ -524,10 +556,29 @@ impl SpecParams {
                 data,
                 sum,
                 max,
+                levels,
             });
         }
         Ok(out)
     }
+}
+
+/// 行（フレーム × 帯の P）を `f` フレームずつの列にし、列ごとに帯の P の平均（フレームの順に足して数で割る）を量子化する。
+fn reduce_rows(rows: &[Vec<f64>], f: usize, bands: usize) -> Vec<u8> {
+    let f = f.max(1);
+    let mut out = Vec::with_capacity(rows.len().div_ceil(f) * bands);
+    let mut acc = vec![0.0f64; bands];
+    for col in rows.chunks(f) {
+        acc.iter_mut().for_each(|v| *v = 0.0);
+        for row in col {
+            for (a, &p) in acc.iter_mut().zip(row) {
+                *a += p;
+            }
+        }
+        let n = col.len() as f64;
+        out.extend(acc.iter().map(|&a| quantize(a / n)));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -785,6 +836,91 @@ mod tests {
                 .frame_bands(&whole, SpecChannel::Sum, j0, j1, &NoMonitor)
                 .unwrap();
             assert_eq!(some, want, "{j0}..{j1}");
+        }
+    }
+
+    /// 時間の縮小の段：段の数と 1 列のフレームの数はレートで決まり、列はチャンクのフレームの P の平均を量子化したもの
+    /// （尾の列は短い）。いちばん粗い列は `quantize(sum / frames)`。区切り方によらない。
+    #[test]
+    fn time_levels() {
+        let cases = [
+            (8_000u32, 6u8, vec![1u64, 4, 16, 64, 256, 512]),
+            (44_100, 4, vec![1, 4, 16, 64]),
+            (48_000, 4, vec![1, 4, 16, 64]),
+            (96_000, 4, vec![1, 4, 16, 32]),
+            (192_000, 3, vec![1, 4, 16]),
+        ];
+        for (rate, count, factors) in cases {
+            let p = SpecParams::for_rate(rate).unwrap();
+            assert_eq!(p.levels(), count, "{rate}");
+            let got: Vec<u64> = (0..count).map(|l| p.level_frames(l).unwrap()).collect();
+            assert_eq!(got, factors, "{rate}");
+            assert_eq!(p.level_frames(count), None, "{rate}");
+            // いちばん粗い段は 1 チャンク＝1 列
+            assert_eq!(*factors.last().unwrap(), p.frames_per_chunk(), "{rate}");
+        }
+        // 48 kHz ステレオ・2 チャンクと少し（尾のチャンクは 1,000 フレーム＝0.98 フレームの列を含む）
+        let rate = 48_000u32;
+        let p = SpecParams::for_rate(rate).unwrap();
+        let len = 2 * AUDIO_CHUNK + 1_000;
+        let full = vec![
+            sine(rate, 440.0, 0.4, len)
+                .iter()
+                .zip(noise(len, 3, 0.05))
+                .map(|(a, b)| a + b)
+                .collect::<Vec<f32>>(),
+            noise(len, 9, 0.2),
+        ];
+        let whole = SpecInput {
+            start: 0,
+            len: len as u64,
+            planes: &full,
+        };
+        let total = p.frames(len as u64);
+        let bands = p.bands().len();
+        for chan in [SpecChannel::Index(1), SpecChannel::Mid, SpecChannel::Sum] {
+            let all = p.chunks(&whole, chan, 0, 3, &NoMonitor).unwrap();
+            assert_eq!(all.len(), 3);
+            let rows = p.frame_bands(&whole, chan, 0, total, &NoMonitor).unwrap();
+            for c in &all {
+                assert_eq!(c.levels.len(), usize::from(p.levels()) - 1);
+                for l in 1..p.levels() {
+                    let f = p.level_frames(l).unwrap();
+                    let cols = u64::from(c.frames).div_ceil(f);
+                    let got = &c.levels[usize::from(l) - 1];
+                    assert_eq!(got.len() as u64, cols * bands as u64, "段 {l}");
+                    for i in 0..cols {
+                        let a = c.first_frame + i * f;
+                        let b = (a + f).min(c.first_frame + u64::from(c.frames));
+                        for k in 0..bands {
+                            let s = (a..b).fold(0.0, |acc, j| acc + rows[j as usize][k]);
+                            let want = quantize(s / (b - a) as f64);
+                            assert_eq!(got[(i as usize) * bands + k], want, "段 {l} 列 {i} 帯 {k}");
+                        }
+                    }
+                }
+                // いちばん粗い段は 1 チャンク＝1 列で、要約の和から作ったものと同じ
+                let last = c.levels.last().unwrap();
+                assert_eq!(last.len(), bands);
+                for (k, (&q, &sum)) in last.iter().zip(&c.sum).enumerate() {
+                    assert_eq!(q, quantize(sum / f64::from(c.frames)), "帯 {k}");
+                }
+            }
+            // 区切り方によらない（1 チャンクずつ、要る区間だけを渡しても同じ）
+            for c in 0..3u64 {
+                let (a, b) = p.needed_span(c, c + 1, len as u64);
+                let part: Vec<Vec<f32>> = full
+                    .iter()
+                    .map(|ch| ch[a as usize..b as usize].to_vec())
+                    .collect();
+                let input = SpecInput {
+                    start: a,
+                    len: len as u64,
+                    planes: &part,
+                };
+                let one = p.chunks(&input, chan, c, c + 1, &NoMonitor).unwrap();
+                assert_eq!(one[0].levels, all[c as usize].levels, "チャンク {c}");
+            }
         }
     }
 

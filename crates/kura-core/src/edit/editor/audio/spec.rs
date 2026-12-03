@@ -1044,6 +1044,7 @@ mod tests {
                     .collect(),
                 sum: Vec::new(),
                 max: Vec::new(),
+                levels: Vec::new(),
             };
             assert_eq!(n("firstFrame"), n("chunk") * p.frames_per_chunk());
             assert_eq!(
