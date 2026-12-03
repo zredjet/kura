@@ -241,20 +241,14 @@ impl SpecParams {
         (AUDIO_CHUNK / self.hop) as u64
     }
 
-    /// 時間の縮小の段の数（段 0 を含む）：f_l = min(4^l, 1 チャンクのフレームの数) が 1 チャンクに届く段まで。
-    /// 48 kHz（1 チャンク 64 フレーム）で 4（1・4・16・64）、96 kHz で 4（1・4・16・32）、192 kHz で 3。
+    /// 時間の縮小の段の数（段 0 を含む。[`levels_for`]）。
     pub fn levels(&self) -> u8 {
-        let per = self.frames_per_chunk();
-        let mut l = 0u8;
-        while level_factor(l, per) < per {
-            l += 1;
-        }
-        l + 1
+        levels_for(self.frames_per_chunk())
     }
 
-    /// 段 `level` の 1 列のフレームの数（段の外は None）。
+    /// 段 `level` の 1 列のフレームの数（段の外は None。[`level_frames_for`]）。
     pub fn level_frames(&self, level: u8) -> Option<u64> {
-        (level < self.levels()).then(|| level_factor(level, self.frames_per_chunk()))
+        level_frames_for(self.frames_per_chunk(), level)
     }
 
     /// チャンク [c0, c1) のタイルを作るのに要る標本の区間（長さ `len` の内。前後に長い窓の半分 2N）。
@@ -463,6 +457,22 @@ pub fn dequantize(q: u8) -> f64 {
 fn level_factor(level: u8, per: u64) -> u64 {
     let f = 1u64.checked_shl(2 * u32::from(level)).unwrap_or(u64::MAX);
     f.min(per)
+}
+
+/// 1 チャンクのフレームの数が `per` のときの時間の縮小の段の数（段 0 を含む）：f_l = min(4^l, per) が `per` に届く段まで。
+/// 48 kHz（1 チャンク 64 フレーム）で 4（1・4・16・64）、96 kHz で 4（1・4・16・32）、192 kHz で 3。
+pub fn levels_for(per: u64) -> u8 {
+    let per = per.max(1);
+    let mut l = 0u8;
+    while level_factor(l, per) < per {
+        l += 1;
+    }
+    l + 1
+}
+
+/// 1 チャンクのフレームの数が `per` のときの、段 `level` の 1 列のフレームの数（段の外は None）。
+pub fn level_frames_for(per: u64, level: u8) -> Option<u64> {
+    (level < levels_for(per)).then(|| level_factor(level, per.max(1)))
 }
 
 /// 流した標本（チャンネル × 区間）。`start` は planes の頭の絶対位置、`len` はポートの長さ。区間の外は 0（呼び手が

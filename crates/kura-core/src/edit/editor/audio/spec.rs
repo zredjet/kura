@@ -5,9 +5,11 @@
 //! - 表示の頼み（`AudioViewport::spec`。2 つまで：前と後）が、ポート（ノードの入力・出力。なければ出力）・チャンネル・出力の
 //!   フレームの区間を指す。表示の計画（流し解きの間は握る計画）で、そのポートの区間に掛かるチャンクのタイルを作る。区間は
 //!   出力のフレームで受け、時間の写しでポートのフレームに写す（応えに写しの区分を返す）。
-//! - 作ったタイルは公開の置き場（`SpecStore`。`Published` の中、16 MiB の LRU）に置き、配信（`/edit/{s}/spec/{key}/{ch}/{chunk}`）
-//!   はそれを読むだけ（描かない・状態の錠を待たない）。鍵はポートの指紋の頭 16 バイトとチャンネルとチャンクで、中身は
-//!   変わらない（immutable）。追い出されたら 404 で、フロントは頼み直す。
+//! - 作ったタイルは公開の置き場（`SpecStore`。`Published` の中、16 MiB の LRU）に置き、配信（`/edit/{s}/spec/{key}/{ch}/{段}/{番号}`）
+//!   はそれを読んで束ねるだけ（描かない・状態の錠を待たない）。置き場はチャンクごと・時間の縮小の段（M17 段 8。
+//!   `kura-spec/1` の段 l の 1 列は f_l フレーム）ごとの列で持ち、段 l のタイル t はチャンク [t·f_l, (t+1)·f_l) の列を
+//!   束ねたもの（1 チャンクのフレームの数ぶんの列。段 0 はチャンク 1 つ）。鍵はポートの指紋の頭 16 バイトとチャンネルと段と
+//!   チャンクで、中身は変わらない（immutable）。1 つでも欠けていれば（追い出された・作っていない）404 で、フロントは頼み直す。
 //! - 1 回の頼みで作る量：裏の仕事の頼み（`work`）は区切りの締め切りの残りで（流し解きのあと、波形の段の前）、ほかの頼み
 //!   （手・表示）は `INLINE_CHUNKS` チャンクまで。操作中は向きが出力のポート（手ごとに鍵が変わる「後」）は作らない（画面は
 //!   前 ＋ 曲線で描く）。残りは `pending` で知らせ、フロントは裏の仕事を頼む。
@@ -24,7 +26,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kura_engine::audio::source::read_through;
-use kura_engine::audio::spec::{SPEC_VERSION, SpecChannel, SpecChunk, SpecInput, SpecParams};
+use kura_engine::audio::spec::{
+    SPEC_VERSION, SpecChannel, SpecChunk, SpecInput, SpecParams, level_frames_for,
+};
 use kura_engine::audio::stream::{AudioSink, StreamInfo};
 use kura_engine::doc::{NodeId, PortRef};
 use kura_engine::render::Plan;
@@ -116,21 +120,63 @@ pub struct SpecPortInfo {
     pub pending: bool,
 }
 
-/// タイルの鍵：（ポートの鍵, チャンネルの符号, チャンク）。
+/// チャンクの鍵：（ポートの鍵, チャンネルの符号, チャンク）（チャンクの要約）。
 pub(crate) type TileKey = ([u8; 16], u16, u64);
+
+/// 置き場の鍵：（ポートの鍵, チャンネルの符号, 段, チャンク）。中身はそのチャンクの段の列（列 × 帯の u8。頭なし）。
+pub(crate) type LevelKey = ([u8; 16], u16, u8, u64);
+
+/// 置き場が覚えるポートの形（配るときにタイルの頭を書き、束ねる範囲を決める）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PortMeta {
+    pub(crate) rate: u32,
+    pub(crate) n: u32,
+    pub(crate) hop: u32,
+    pub(crate) bands: u16,
+    /// STFT のフレームの数。
+    pub(crate) frames: u64,
+}
+
+impl PortMeta {
+    /// 式 `p` で長さ `len`（標本）のポート。
+    pub(crate) fn of(p: &SpecParams, len: u64) -> Self {
+        Self {
+            rate: p.rate(),
+            n: p.n() as u32,
+            hop: p.hop() as u32,
+            bands: p.bands().len() as u16,
+            frames: p.frames(len),
+        }
+    }
+
+    /// 1 チャンクのフレームの数。
+    fn per_chunk(&self) -> u64 {
+        AUDIO_CHUNK as u64 / u64::from(self.hop.max(1))
+    }
+
+    /// チャンクの数。
+    fn chunks(&self) -> u64 {
+        self.frames.div_ceil(self.per_chunk().max(1))
+    }
+}
+
+/// 置き場が形を覚えるポートの数。
+const MAX_PORT_METAS: usize = 16;
 
 /// 公開の置き場（`Published` の中。配信は錠を待たずにここを読む）。使った順の LRU。
 #[derive(Default)]
 pub(crate) struct SpecStore {
-    tiles: BTreeMap<TileKey, (u64, Arc<Vec<u8>>)>,
-    order: BTreeMap<u64, TileKey>,
+    tiles: BTreeMap<LevelKey, (u64, Arc<Vec<u8>>)>,
+    order: BTreeMap<u64, LevelKey>,
+    /// ポートの形（新しいものが後）。
+    ports: Vec<([u8; 16], PortMeta)>,
     tick: u64,
     bytes: u64,
 }
 
 impl SpecStore {
-    /// タイル（使った順を新しくする）。
-    pub(crate) fn get(&mut self, key: &TileKey) -> Option<Arc<Vec<u8>>> {
+    /// チャンクの段の列（使った順を新しくする）。
+    pub(crate) fn get(&mut self, key: &LevelKey) -> Option<Arc<Vec<u8>>> {
         let (old, bytes) = self.tiles.get(key).map(|(t, b)| (*t, b.clone()))?;
         self.order.remove(&old);
         self.tick += 1;
@@ -141,12 +187,51 @@ impl SpecStore {
         Some(bytes)
     }
 
-    pub(crate) fn contains(&self, key: &TileKey) -> bool {
+    pub(crate) fn contains(&self, key: &LevelKey) -> bool {
         self.tiles.contains_key(key)
     }
 
+    /// ポートの形を覚える（新しいものとして）。
+    pub(crate) fn note_port(&mut self, key: [u8; 16], meta: PortMeta) {
+        self.ports.retain(|(k, _)| *k != key);
+        self.ports.push((key, meta));
+        if self.ports.len() > MAX_PORT_METAS {
+            self.ports.remove(0);
+        }
+    }
+
+    /// 覚えているポートの形。
+    pub(crate) fn port(&self, key: &[u8; 16]) -> Option<PortMeta> {
+        self.ports.iter().find(|(k, _)| k == key).map(|(_, m)| *m)
+    }
+
+    /// 段 `level` のタイル `tile` のバイト列（`kst1`）：束ねるチャンクの列がすべて置き場にあるときだけ。
+    pub(crate) fn tile(
+        &mut self,
+        key: &[u8; 16],
+        code: u16,
+        level: u8,
+        tile: u64,
+    ) -> Option<Vec<u8>> {
+        let meta = self.port(key)?;
+        let (c0, c1) = tile_chunks(&meta, level, tile)?;
+        let f = level_frames_for(meta.per_chunk(), level)?;
+        let mut parts = Vec::with_capacity((c1 - c0) as usize);
+        for c in c0..c1 {
+            parts.push(self.get(&(*key, code, level, c))?);
+        }
+        let len: usize = parts.iter().map(|p| p.len()).sum();
+        let columns = len / usize::from(meta.bands.max(1));
+        let mut out = tile_header(&meta, code, f as u16, c0 * meta.per_chunk(), columns as u32);
+        out.reserve(len);
+        for p in &parts {
+            out.extend_from_slice(p);
+        }
+        Some(out)
+    }
+
     /// 入れて、上限まで古い順に追い出す。
-    pub(crate) fn put(&mut self, key: TileKey, bytes: Arc<Vec<u8>>) {
+    pub(crate) fn put(&mut self, key: LevelKey, bytes: Arc<Vec<u8>>) {
         if let Some((t, b)) = self.tiles.remove(&key) {
             self.order.remove(&t);
             self.bytes = self.bytes.saturating_sub(b.len() as u64);
@@ -226,25 +311,47 @@ pub fn parse_key_hex(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// タイルのバイト列（`kst1`。リトルエンディアン）：印・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
-/// hop（u32）・帯の数（u16）・1 列のフレーム数（u16。今は 1）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）、
+/// 段 `level` のタイル `tile` が束ねるチャンクの区間 [t·f_l, (t+1)·f_l)（長さで切る。段の外・長さの外は None）。
+fn tile_chunks(meta: &PortMeta, level: u8, tile: u64) -> Option<(u64, u64)> {
+    let f = level_frames_for(meta.per_chunk(), level)?;
+    let c0 = tile.checked_mul(f)?;
+    let total = meta.chunks();
+    (c0 < total).then(|| (c0, c0.saturating_add(f).min(total)))
+}
+
+/// タイルの頭（`kst1`。リトルエンディアン）：印・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
+/// hop（u32）・帯の数（u16）・1 列のフレーム数（u16。段 l で f_l）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）。
 /// 続けて列 × 帯の u8（列が外）。
-pub fn tile_bytes(p: &SpecParams, chan: SpecChannel, chunk: &SpecChunk) -> Vec<u8> {
-    let bands = p.bands().len();
-    let mut out = Vec::with_capacity(TILE_HEADER + chunk.data.len());
+fn tile_header(meta: &PortMeta, code: u16, per_column: u16, first: u64, columns: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(TILE_HEADER);
     out.extend_from_slice(TILE_MAGIC);
     out.extend_from_slice(&SPEC_VERSION.to_le_bytes());
-    out.extend_from_slice(&chan_code(chan).to_le_bytes());
-    out.extend_from_slice(&p.rate().to_le_bytes());
-    out.extend_from_slice(&(p.n() as u32).to_le_bytes());
-    out.extend_from_slice(&(p.hop() as u32).to_le_bytes());
-    out.extend_from_slice(&(bands as u16).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&chunk.first_frame.to_le_bytes());
-    out.extend_from_slice(&chunk.frames.to_le_bytes());
+    out.extend_from_slice(&code.to_le_bytes());
+    out.extend_from_slice(&meta.rate.to_le_bytes());
+    out.extend_from_slice(&meta.n.to_le_bytes());
+    out.extend_from_slice(&meta.hop.to_le_bytes());
+    out.extend_from_slice(&meta.bands.to_le_bytes());
+    out.extend_from_slice(&per_column.to_le_bytes());
+    out.extend_from_slice(&first.to_le_bytes());
+    out.extend_from_slice(&columns.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
+/// 段 0 のタイル（チャンク 1 つ。`kst1`）のバイト列。
+pub fn tile_bytes(p: &SpecParams, chan: SpecChannel, chunk: &SpecChunk) -> Vec<u8> {
+    let meta = PortMeta::of(p, 0);
+    let mut out = tile_header(&meta, chan_code(chan), 1, chunk.first_frame, chunk.frames);
     out.extend_from_slice(&chunk.data);
     out
+}
+
+/// チャンク `chunk` の段 `level` の列（段 0 は `data`）。
+fn level_columns(chunk: &SpecChunk, level: u8) -> Option<&[u8]> {
+    match level {
+        0 => Some(&chunk.data),
+        l => chunk.levels.get(usize::from(l) - 1).map(Vec::as_slice),
+    }
 }
 
 /// 変わった区間（タイルを作った鍵から）。
@@ -665,12 +772,20 @@ impl Editor {
         if let Some(l) = lineage.filter(|l| l.cur == key && l.base != key) {
             let pad = (params.n() * kura_engine::audio::spec::LONG - params.hop()) as u64;
             let mut p = self.lock_published();
+            if let Some(meta) = p.spec.port(&l.base) {
+                p.spec.note_port(key, meta);
+            }
             for &c in &wanted {
-                if p.spec.contains(&(key, code, c)) || l.dirty.touches(c, pad) {
+                if l.dirty.touches(c, pad) {
                     continue;
                 }
-                if let Some(bytes) = p.spec.get(&(l.base, code, c)) {
-                    p.spec.put((key, code, c), bytes);
+                for level in 0..params.levels() {
+                    if p.spec.contains(&(key, code, level, c)) {
+                        continue;
+                    }
+                    if let Some(bytes) = p.spec.get(&(l.base, code, level, c)) {
+                        p.spec.put((key, code, level, c), bytes);
+                    }
                 }
             }
         }
@@ -679,7 +794,7 @@ impl Editor {
             wanted
                 .iter()
                 .copied()
-                .filter(|c| !p.spec.contains(&(key, code, *c)))
+                .filter(|c| !p.spec.contains(&(key, code, 0, *c)))
                 .collect()
         };
         let mut built_any = false;
@@ -742,7 +857,7 @@ impl Editor {
             let have: Vec<u64> = wanted
                 .iter()
                 .copied()
-                .filter(|c| p.spec.contains(&(key, code, *c)))
+                .filter(|c| p.spec.contains(&(key, code, 0, *c)))
                 .collect();
             let pending = have.len() < wanted.len();
             (runs(have), pending)
@@ -788,7 +903,7 @@ impl Editor {
         let chunks = self
             .runtime
             .preview(|_| params.chunks(&input, chan, c0, c1, mon))?;
-        self.keep_chunks(st, params, chan, port.key, &chunks, true);
+        self.keep_chunks(st, params, chan, port, &chunks, Some(0..1));
         Ok(())
     }
 
@@ -848,22 +963,27 @@ impl Editor {
         Ok(sink.planes)
     }
 
-    /// 作ったチャンクの要約を覚え、`tiles` なら公開の置き場にタイルを入れる。
+    /// 作ったチャンクの要約を覚え、`levels` の段の列を公開の置き場に入れる（None は入れない）。
     pub(super) fn keep_chunks(
         &self,
         st: &mut State,
         params: &SpecParams,
         chan: SpecChannel,
-        key: [u8; 16],
+        port: &Port,
         chunks: &[SpecChunk],
-        tiles: bool,
+        levels: Option<std::ops::Range<u8>>,
     ) {
-        let code = chan_code(chan);
-        if tiles {
+        let (key, code) = (port.key, chan_code(chan));
+        if let Some(levels) = levels {
             let mut p = self.lock_published();
+            p.spec.note_port(key, PortMeta::of(params, port.frames));
             for c in chunks {
-                p.spec
-                    .put((key, code, c.chunk), Arc::new(tile_bytes(params, chan, c)));
+                for level in levels.clone() {
+                    if let Some(cols) = level_columns(c, level) {
+                        p.spec
+                            .put((key, code, level, c.chunk), Arc::new(cols.to_vec()));
+                    }
+                }
             }
         }
         if let Some(a) = st.audio.as_mut() {
@@ -943,27 +1063,29 @@ impl Editor {
         Ok(sink.planes)
     }
 
-    /// 公開の置き場のタイル（配信用。なければ None）。
+    /// 公開の置き場の段 `level` のタイル `tile`（配信用。束ねるチャンクが 1 つでもなければ None）。
     pub fn published_spec(
         &self,
         key: &[u8; 16],
         chan: SpecChannel,
-        chunk: u64,
-    ) -> Option<Arc<Vec<u8>>> {
+        level: u8,
+        tile: u64,
+    ) -> Option<Vec<u8>> {
         self.lock_published()
             .spec
-            .get(&(*key, chan_code(chan), chunk))
+            .tile(key, chan_code(chan), level, tile)
     }
 }
 
-/// 配信（`/edit/{s}/spec/{key}/{ch}/{chunk}`）：公開したタイルのバイト列。
+/// 配信（`/edit/{s}/spec/{key}/{ch}/{段}/{番号}`）：公開したチャンクの列を束ねたタイルのバイト列。
 pub fn serve_spec(
     engine: &crate::edit::EngineServices,
     session: &str,
     key: &str,
     channel: &str,
-    chunk: u64,
-) -> Result<Arc<Vec<u8>>, super::super::tile::TileError> {
+    level: u8,
+    tile: u64,
+) -> Result<Vec<u8>, super::super::tile::TileError> {
     use super::super::tile::TileError;
     let editor = engine
         .editor_for(session)
@@ -972,8 +1094,8 @@ pub fn serve_spec(
     let chan = parse_chan_token(channel)
         .ok_or_else(|| TileError::NotFound(format!("チャンネル {channel}")))?;
     editor
-        .published_spec(&key, chan, chunk)
-        .ok_or_else(|| TileError::NotFound(format!("スペクトルのタイル {chunk}")))
+        .published_spec(&key, chan, level, tile)
+        .ok_or_else(|| TileError::NotFound(format!("スペクトルのタイル {level}/{tile}")))
 }
 
 #[cfg(test)]
@@ -1010,13 +1132,16 @@ mod tests {
         let tile = |n: usize| Arc::new(vec![0u8; n]);
         let big = (SPEC_STORE_BYTES / 4) as usize;
         for c in 0..4 {
-            s.put(([0; 16], 0, c), tile(big));
+            s.put(([0; 16], 0, 0, c), tile(big));
         }
         assert_eq!(s.bytes(), SPEC_STORE_BYTES);
-        assert!(s.get(&([0; 16], 0, 0)).is_some());
-        s.put(([0; 16], 0, 9), tile(big));
-        assert!(s.contains(&([0; 16], 0, 0)), "引いたものは残る");
-        assert!(!s.contains(&([0; 16], 0, 1)), "いちばん古いものを追い出す");
+        assert!(s.get(&([0; 16], 0, 0, 0)).is_some());
+        s.put(([0; 16], 0, 0, 9), tile(big));
+        assert!(s.contains(&([0; 16], 0, 0, 0)), "引いたものは残る");
+        assert!(
+            !s.contains(&([0; 16], 0, 0, 1)),
+            "いちばん古いものを追い出す"
+        );
         assert!(s.bytes() <= SPEC_STORE_BYTES);
     }
 
@@ -1051,6 +1176,69 @@ mod tests {
                 crate::library::hex(&tile_bytes(&p, chan, &chunk)),
                 t["hex"].as_str().unwrap()
             );
+        }
+    }
+
+    /// 段つきのタイルは、置き場のチャンクの列を束ねたもので、共有のベクタ（`tests/vectors/edit/spec_tile_levels.json`。
+    /// フロントの読み手と照らす）と同じ。束ねるチャンクが 1 つでも欠けていれば、段の外・長さの外・形を知らないポートは None。
+    #[test]
+    fn level_tiles_match_the_shared_vector() {
+        let raw = include_str!("../../../../tests/vectors/edit/spec_tile_levels.json");
+        let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let tiles = v["tiles"].as_array().unwrap();
+        assert_eq!(tiles.len(), 4);
+        for t in tiles {
+            let n = |k: &str| t[k].as_u64().unwrap();
+            let rate = n("rate") as u32;
+            let p = SpecParams::for_rate(rate).unwrap();
+            assert_eq!((p.n() as u64, p.hop() as u64), (n("n"), n("hop")));
+            assert_eq!(p.bands().len() as u64, n("bands"));
+            let level = n("level") as u8;
+            assert_eq!(p.level_frames(level), Some(n("perColumn")));
+            let chan = parse_chan_token(t["token"].as_str().unwrap()).unwrap();
+            let code = chan_code(chan);
+            assert_eq!(u64::from(code), n("channel"));
+            let meta = PortMeta {
+                rate,
+                n: p.n() as u32,
+                hop: p.hop() as u32,
+                bands: p.bands().len() as u16,
+                frames: n("frames"),
+            };
+            let per = p.frames_per_chunk();
+            let f = n("perColumn");
+            let key = [7u8; 16];
+            let mut store = SpecStore::default();
+            assert_eq!(store.tile(&key, code, level, n("tile")), None);
+            store.note_port(key, meta);
+            let (c0, c1) = tile_chunks(&meta, level, n("tile")).unwrap();
+            assert_eq!(
+                [c0, c1],
+                [
+                    t["chunks"][0].as_u64().unwrap(),
+                    t["chunks"][1].as_u64().unwrap()
+                ]
+            );
+            let bands = p.bands().len() as u64;
+            let cols_of = |c: u64| (meta.frames - c * per).min(per).div_ceil(f);
+            for c in c0..c1 {
+                let data: Vec<u8> = (0..cols_of(c))
+                    .flat_map(|i| {
+                        (0..bands).map(move |k| ((c * 101 + i * 37 + k * 11 + 5) % 256) as u8)
+                    })
+                    .collect();
+                store.put((key, code, level, c), Arc::new(data));
+            }
+            let bytes = store.tile(&key, code, level, n("tile")).unwrap();
+            assert_eq!(crate::library::hex(&bytes), t["hex"].as_str().unwrap());
+            // ほかの段・チャンネル・長さの外・段の外はない
+            assert_eq!(store.tile(&key, code, level + 1, n("tile")), None);
+            assert_eq!(store.tile(&key, code ^ 1, level, n("tile")), None);
+            assert_eq!(store.tile(&key, code, level, meta.chunks()), None);
+            assert_eq!(store.tile(&key, code, p.levels(), 0), None);
+            // 1 つ欠けると None
+            store.tiles.remove(&(key, code, level, c1 - 1));
+            assert_eq!(store.tile(&key, code, level, n("tile")), None);
         }
     }
 

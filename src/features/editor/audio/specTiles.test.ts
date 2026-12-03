@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import levelsText from '../../../../crates/kura-core/tests/vectors/edit/spec_tile_levels.json?raw';
 import vectorText from '../../../../crates/kura-core/tests/vectors/edit/spec_tile.json?raw';
 import { editSpecUrl } from '../../../ipc/media';
 import {
   SPEC_TILE_HEADER,
   SpecTileCache,
   isReady,
+  levelCount,
+  levelFrames,
   parseEditSpecTile,
   specChunkRange,
   specDb,
@@ -27,6 +30,25 @@ interface VectorTile {
 }
 
 const vector = JSON.parse(vectorText) as { tiles: VectorTile[] };
+
+interface LevelTile {
+  rate: number;
+  n: number;
+  hop: number;
+  bands: number;
+  channel: number;
+  token: string;
+  frames: number;
+  level: number;
+  perColumn: number;
+  tile: number;
+  firstFrame: number;
+  columns: number;
+  chunks: [number, number];
+  hex: string;
+}
+
+const levels = JSON.parse(levelsText) as { tiles: LevelTile[] };
 
 function bytesOf(hex: string): ArrayBuffer {
   const out = new Uint8Array(hex.length / 2);
@@ -52,10 +74,54 @@ describe('スペクトルのタイル（kst1）', () => {
     expect(got.data.length).toBe(t.frames * t.bands);
     expect(Array.from(got.data.slice(0, 4))).toEqual([11, 48, 85, 122]);
     expect(got.data[got.data.length - 1]).toBe(((got.data.length - 1) * 37 + 11) % 256);
+    expect([got.level, got.perColumn]).toEqual([0, 1]);
     // URL のチャンネルの綴り
     expect(
-      editSpecUrl('ab', '0123456789abcdef0123456789abcdef', got.channel, got.chunk).split('/')[7],
+      editSpecUrl('ab', '0123456789abcdef0123456789abcdef', got.channel, 0, got.chunk).split(
+        '/',
+      )[7],
     ).toBe(t.token);
+  });
+
+  it.each(levels.tiles)('段つきの共有のベクタ 段 $level・$tile を読む', (t) => {
+    const got = parseEditSpecTile(bytesOf(t.hex));
+    if (!got) throw new Error('読めません');
+    expect([got.level, got.perColumn, got.chunk]).toEqual([t.level, t.perColumn, t.tile]);
+    expect([got.firstFrame, got.frames, got.bands]).toEqual([t.firstFrame, t.columns, t.bands]);
+    // 列 j は束ねたチャンクの順：チャンク c の中の列 i（チャンクごとに ⌈フレーム数 / f⌉ 列）
+    const perChunk = 65_536 / t.hop;
+    const full = perChunk / t.perColumn;
+    for (let j = 0; j < got.frames; j++) {
+      const c = t.chunks[0] + Math.floor(j / full);
+      const i = j % full;
+      for (const k of [0, 1, t.bands - 1]) {
+        expect(got.data[j * t.bands + k]).toBe((c * 101 + i * 37 + k * 11 + 5) % 256);
+      }
+    }
+    expect(levelFrames(perChunk, t.level)).toBe(t.perColumn);
+  });
+
+  it('段の数と 1 列のフレームの数（Rust の levels_for・level_frames_for）', () => {
+    expect([16, 32, 64, 512].map(levelCount)).toEqual([3, 4, 4, 6]);
+    expect([0, 1, 2, 3, 4].map((l) => levelFrames(64, l))).toEqual([1, 4, 16, 64, null]);
+    expect([0, 1, 2, 3].map((l) => levelFrames(32, l))).toEqual([1, 4, 16, 32]);
+    expect([0, 1, 2, 3].map((l) => levelFrames(16, l))).toEqual([1, 4, 16, null]);
+    expect(levelFrames(64, -1)).toBeNull();
+    expect(levelFrames(64, 0.5)).toBeNull();
+  });
+
+  it('段つきのタイルの壊れたものは読まない', () => {
+    const t = levels.tiles[0];
+    if (!t) throw new Error('ベクタが空です');
+    const bad: ArrayBuffer[] = [
+      // どの段にも当たらない 1 列のフレームの数
+      mutate(t.hex, 22, (v) => v.setUint16(0, 2, true)),
+      mutate(t.hex, 22, (v) => v.setUint16(0, 128, true)),
+      mutate(t.hex, 22, (v) => v.setUint16(0, 0, true)),
+      // 最初のフレームがタイルの頭（f × 1 チャンクのフレーム数の倍数）でない
+      mutate(t.hex, 24, (v) => v.setBigUint64(0, 64n, true)),
+    ];
+    for (const buf of bad) expect(parseEditSpecTile(buf)).toBeNull();
   });
 
   it('壊れたタイルは読まない', () => {
@@ -114,6 +180,8 @@ describe('スペクトルのタイル（kst1）', () => {
       n: 512,
       hop: 128,
       bands: 10,
+      level: 0,
+      perColumn: 1,
       chunk,
       firstFrame: chunk * 512,
       frames: 1,

@@ -543,7 +543,8 @@ impl Editor {
                     .runtime
                     .preview(|_| params.chunks(&input, chan, c, c1, mon))?;
                 // 要約だけを覚える（タイルを置くと、見えている所のタイルを追い出す）
-                self.keep_chunks(st, &params, chan, key, &chunks, false);
+                let port = run.port.clone();
+                self.keep_chunks(st, &params, chan, &port, &chunks, None);
                 for ch in &chunks {
                     let closed = run.add_to_group(g, &ch.sum, &ch.max, u64::from(ch.frames));
                     keep_group(st, closed);

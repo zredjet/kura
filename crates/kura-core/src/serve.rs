@@ -111,15 +111,20 @@ pub enum Route {
         bin: u32,
         tile: u32,
     },
-    /// 音声のエディタのスペクトルのタイル（M17 段 4）：ポートの鍵（32 字の 16 進）・チャンネル（`0` から・`m`・`s`・`sum`）・
-    /// チャンク。(セッション, 鍵, チャンネル, チャンク) の中身は変わらない。
+    /// 音声のエディタのスペクトルのタイル（M17 段 4・8）：ポートの鍵（32 字の 16 進）・チャンネル（`0` から・`m`・`s`・`sum`）・
+    /// 時間の縮小の段（0〜[`MAX_SPEC_LEVEL`]）・タイルの番号（段 0 はチャンク）。(セッション, 鍵, チャンネル, 段, 番号) の中身は
+    /// 変わらない。
     EditSpec {
         session: String,
         key: String,
         channel: String,
-        chunk: u64,
+        level: u8,
+        tile: u64,
     },
 }
+
+/// スペクトルのタイルの段の上限（`kura-spec/1` の段は 1 チャンクのフレームの数で決まり、多くて 6。読める綴りの上限）。
+pub const MAX_SPEC_LEVEL: u8 = 15;
 
 /// 中身が変わらないものの `Cache-Control`。
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -210,12 +215,12 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
         crate::edit::editor::audio::spec::parse_key_hex(key)?;
         let channel = parts.next()?;
         crate::edit::editor::audio::spec::parse_chan_token(channel)?;
-        // チャンクの番号は頭に 0 を付けない（immutable なので、同じ中身を指す別の URL を作らない。チャンネルの綴りと揃える）
-        let chunk_text = parts.next()?;
-        if chunk_text.len() > 1 && chunk_text.starts_with('0') {
-            return None;
-        }
-        let chunk = parse_decimal(chunk_text)?;
+        // 段と番号は頭に 0 を付けない（immutable なので、同じ中身を指す別の URL を作らない。チャンネルの綴りと揃える）
+        let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
+        let level = u8::try_from(canonical(parts.next()?)?)
+            .ok()
+            .filter(|l| *l <= MAX_SPEC_LEVEL)?;
+        let tile = canonical(parts.next()?)?;
         if parts.next().is_some() {
             return None;
         }
@@ -223,7 +228,8 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
             session,
             key: key.to_string(),
             channel: channel.to_string(),
-            chunk,
+            level,
+            tile,
         });
     }
     if second == "audition" {
@@ -734,15 +740,23 @@ mod tests {
         }
         // スペクトルのタイル（M17 段 4）：鍵は小文字の 16 進 32 字、チャンネルは番号・m・s・sum
         let key = "0123456789abcdef0123456789abcdef";
-        for (ch, chunk) in [("0", 0), ("17", 3), ("m", 12), ("s", 1), ("sum", 99)] {
-            let route = parse_route(&format!("/edit/3fa9c0de/spec/{key}/{ch}/{chunk}")).unwrap();
+        for (ch, level, tile) in [
+            ("0", 0, 0),
+            ("17", 0, 3),
+            ("m", 1, 12),
+            ("s", 3, 1),
+            ("sum", 15, 99),
+        ] {
+            let route =
+                parse_route(&format!("/edit/3fa9c0de/spec/{key}/{ch}/{level}/{tile}")).unwrap();
             assert_eq!(
                 route,
                 Route::EditSpec {
                     session: "3fa9c0de".into(),
                     key: key.into(),
                     channel: ch.into(),
-                    chunk,
+                    level,
+                    tile,
                 }
             );
             assert!(route.immutable());
@@ -750,14 +764,19 @@ mod tests {
         }
         for bad in [
             format!("/edit/3fa9c0de/spec/{key}/0"),
-            format!("/edit/3fa9c0de/spec/{key}/0/1/2"),
-            format!("/edit/3fa9c0de/spec/{key}/01/1"),
-            format!("/edit/3fa9c0de/spec/{key}/M/1"),
-            format!("/edit/3fa9c0de/spec/{key}/sum/-1"),
-            format!("/edit/3fa9c0de/spec/{}/0/1", key.to_uppercase()),
-            format!("/edit/3fa9c0de/spec/{}/0/1", &key[..30]),
-            format!("/edit/3fa9c0de/7/spec/{key}/0/1"),
-            format!("/edit/3fa9c0de/spec/{key}/0/007"),
+            format!("/edit/3fa9c0de/spec/{key}/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/0/1/2/3"),
+            format!("/edit/3fa9c0de/spec/{key}/01/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/M/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/0/-1"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/-1/0"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/16/0"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/256/0"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/01/0"),
+            format!("/edit/3fa9c0de/spec/{}/0/0/1", key.to_uppercase()),
+            format!("/edit/3fa9c0de/spec/{}/0/0/1", &key[..30]),
+            format!("/edit/3fa9c0de/7/spec/{key}/0/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/0/0/007"),
         ] {
             assert_eq!(parse_route(&bad), None, "{bad}");
         }

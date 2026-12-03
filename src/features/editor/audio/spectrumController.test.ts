@@ -118,7 +118,7 @@ describe('スペクトルの面の制御', () => {
         spec: [port({ ready: [{ start: 1, end: 2 }] })],
       }),
     );
-    const url = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 1);
+    const url = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 1);
     expect(io.pending()).toEqual([url]);
     io.resolve(
       url,
@@ -133,7 +133,7 @@ describe('スペクトルの面の制御', () => {
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spec: [port({ ready: [{ start: 0, end: 1 }] })] }),
     );
-    io.reject(editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0), { status: 404 });
+    io.reject(editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0), { status: 404 });
     await settle();
     expect(onStale).toHaveBeenCalled();
   });
@@ -144,7 +144,7 @@ describe('スペクトルの面の制御', () => {
     c.applyView(audioView({ rate: RATE, frames: FRAMES, spec: [port({})] }));
     c.setPlaying(true);
     c.tickPlaying();
-    const url0 = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0);
+    const url0 = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0);
     // フレーム 3 だけ大きい（遅れて 0 → 5 へ飛んだら、間の 3 を拾う）
     io.resolve(
       url0,
@@ -258,7 +258,7 @@ describe('見直しで見つかった穴（M17 段 5）', () => {
       spec: [port({ ready: [{ start: 0, end: 1 }] })],
     });
     c.applyView(view);
-    const url = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0);
+    const url = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0);
     expect(io.pending()).toEqual([url]);
     io.reject(url, { status: 404 });
     await settle();
@@ -316,7 +316,7 @@ describe('見直しで見つかった穴（M17 段 5）', () => {
     c.setPlaying(true);
     c.tickPlaying();
     io.resolve(
-      editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0),
+      editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0),
       tile(0, (j) => (j === 3 ? 220 : 100)),
     );
     await settle();
@@ -395,11 +395,11 @@ describe('イコライザの重ね（M17 段 5）', () => {
       }),
     );
     io.resolve(
-      editSpecUrl(SESSION, KEY_PRE, { type: 'sum' }, 0),
+      editSpecUrl(SESSION, KEY_PRE, { type: 'sum' }, 0, 0),
       tile(0, () => 160),
     );
     io.resolve(
-      editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0),
+      editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0),
       tile(0, () => 100),
     );
     await settle();

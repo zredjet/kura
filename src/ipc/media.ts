@@ -209,23 +209,35 @@ export function specChannelToken(channel: EditSpecChannelDto): string | null {
   }
 }
 
+/** スペクトルのタイルの段の上限（Rust の `serve::MAX_SPEC_LEVEL`）。 */
+const MAX_SPEC_LEVEL = 15;
+
 /**
- * 音声エディタのスペクトルのタイル：`/edit/{session}/spec/{key}/{channel}/{chunk}`（immutable。M17 段 4）。`key` は表示の結果の
- * `spec[].key`（ポートの指紋の頭。32 字の小文字の 16 進）、`channel` はそのポートのチャンネル、`chunk` はポートのチャンク
- * （65,536 フレーム）の番号。並びは `src/features/editor/audio/specTiles.ts` の `parseEditSpecTile`。置き場から追い出された
- * タイルは 404 なので、表示を頼み直す。形が合わなければ RangeError。
+ * 音声エディタのスペクトルのタイル：`/edit/{session}/spec/{key}/{channel}/{level}/{tile}`（immutable。M17 段 4・8）。`key` は
+ * 表示の結果のポートの鍵（ポートの指紋の頭。32 字の小文字の 16 進）、`channel` はそのポートのチャンネル、`level` は時間の
+ * 縮小の段（アナライザは 0）、`tile` は段のタイルの番号（段 0 はポートのチャンク（65,536 フレーム）の番号）。並びは
+ * `src/features/editor/audio/specTiles.ts` の `parseEditSpecTile`。置き場から追い出されたタイルは 404 なので、表示を
+ * 頼み直す。形が合わなければ RangeError。
  */
 export function editSpecUrl(
   session: string,
   key: string,
   channel: EditSpecChannelDto,
-  chunk: number,
+  level: number,
+  tile: number,
 ): string {
   const token = specChannelToken(channel);
-  if (!SESSION_ID.test(session) || !SPEC_KEY.test(key) || token === null || !isCount(chunk)) {
+  if (
+    !SESSION_ID.test(session) ||
+    !SPEC_KEY.test(key) ||
+    token === null ||
+    !isCount(level) ||
+    level > MAX_SPEC_LEVEL ||
+    !isCount(tile)
+  ) {
     throw new RangeError(
-      `スペクトルのタイルの指定が正しくありません：${session}/${key}/${token ?? '?'}/${chunk}`,
+      `スペクトルのタイルの指定が正しくありません：${session}/${key}/${token ?? '?'}/${level}/${tile}`,
     );
   }
-  return `${BASE}/edit/${session}/spec/${key}/${token}/${chunk}`;
+  return `${BASE}/edit/${session}/spec/${key}/${token}/${level}/${tile}`;
 }

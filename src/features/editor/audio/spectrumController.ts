@@ -9,7 +9,7 @@
  * - 止まっているとき：選択があれば区間の平均（`edit_spec_average`。前・後）。頼みとそのときのポートの鍵を覚え、表示の
  *   `specAverage` と今の鍵を比べて頼み直す（同じ組は 1 回）。計っている間は前の平均を薄く出す。選択がなければカーソルの
  *   位置のフレーム。
- * - タイル：`/edit/{s}/spec/{key}/{ch}/{chunk}`（置き場にあるもの＝`ready` だけを取る）。404 は表示を頼み直す。
+ * - タイル：`/edit/{s}/spec/{key}/{ch}/0/{chunk}`（段 0。置き場にあるもの＝`ready` だけを取る）。404 は表示を頼み直す。
  */
 
 import type {
@@ -647,7 +647,7 @@ export class SpectrumController {
           continue;
         }
         this.loading.add(key);
-        const url = editSpecUrl(session, port.key, port.channel, chunk);
+        const url = editSpecUrl(session, port.key, port.channel, 0, chunk);
         this.fetch(url)
           .then((buf) => {
             this.loading.delete(key);

@@ -178,17 +178,18 @@ fn answer(
         session,
         key,
         channel,
-        chunk,
+        level,
+        tile,
     } = &route
     {
         let Some(engine) = served.engine else {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         };
         return match kura_core::edit::editor::audio::spec::serve_spec(
-            engine, session, key, channel, *chunk,
+            engine, session, key, channel, *level, *tile,
         ) {
             Ok(body) => bytes_response(
-                body.as_ref().clone(),
+                body,
                 "application/octet-stream",
                 route.cache_control(),
                 head,
@@ -1241,7 +1242,7 @@ mod tests {
             }
             other => panic!("音声を表示できませんでした: {other:?}"),
         };
-        let tile = get(&with, format!("/edit/{s}/spec/{key}/sum/1"));
+        let tile = get(&with, format!("/edit/{s}/spec/{key}/sum/0/1"));
         assert_eq!(tile.status(), StatusCode::OK);
         assert_eq!(&tile.body()[..4], b"kst1");
         assert_eq!(
@@ -1252,18 +1253,21 @@ mod tests {
         assert_decorated(&tile, &origin, "spec");
         let spec_head = reply(
             Some(&with),
-            &request("HEAD", &format!("/edit/{s}/spec/{key}/sum/0"), &[]),
+            &request("HEAD", &format!("/edit/{s}/spec/{key}/sum/0/0"), &[]),
             &origin,
             true,
         );
         assert_eq!(spec_head.status(), StatusCode::OK);
         assert!(spec_head.body().is_empty());
         for path in [
-            format!("/edit/{s}/spec/{key}/sum/2"),
-            format!("/edit/{s}/spec/{key}/0/0"),
-            format!("/edit/{s}/spec/{}/sum/0", "0".repeat(32)),
-            format!("/edit/abc/spec/{key}/sum/0"),
-            format!("/edit/{s}/spec/{key}/sum/00"),
+            format!("/edit/{s}/spec/{key}/sum/0/2"),
+            format!("/edit/{s}/spec/{key}/0/0/0"),
+            format!("/edit/{s}/spec/{}/sum/0/0", "0".repeat(32)),
+            format!("/edit/abc/spec/{key}/sum/0/0"),
+            format!("/edit/{s}/spec/{key}/sum/0/00"),
+            format!("/edit/{s}/spec/{key}/sum/00/0"),
+            // 段の入らない古い形
+            format!("/edit/{s}/spec/{key}/sum/0"),
         ] {
             assert_eq!(
                 get(&with, path.clone()).status(),
@@ -1276,7 +1280,7 @@ mod tests {
             engine: None,
         };
         assert_eq!(
-            get(&no_engine, format!("/edit/{s}/spec/{key}/sum/0")).status(),
+            get(&no_engine, format!("/edit/{s}/spec/{key}/sum/0/0")).status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
         let head = reply(

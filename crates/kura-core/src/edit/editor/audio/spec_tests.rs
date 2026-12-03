@@ -72,9 +72,7 @@ fn want_tiles(bytes: &[u8], graph: &Graph, chan: SpecChannel, cs: &[u64]) -> Vec
 }
 
 fn served(env: &Env, s: &str, key: &str, chan: SpecChannel, c: u64) -> Option<Vec<u8>> {
-    serve_spec(&env.engine, s, key, &chan_token(chan), c)
-        .ok()
-        .map(|b| b.as_ref().clone())
+    serve_spec(&env.engine, s, key, &chan_token(chan), 0, c).ok()
 }
 
 /// A28：長い音声の表示の頼みに出力のスペクトルを添えると、頼んだ区間のチャンクのタイルを作って公開する（手・表示の頼み
