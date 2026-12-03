@@ -55,6 +55,7 @@ export function audioView(over: AudioViewOver = {}): EditAudioView {
     ms: 1,
     solving: null,
     spec: [],
+    spectro: null,
     specAverage: [],
     ...over,
     peaks,
@@ -200,6 +201,8 @@ export function specTileBytes(t: {
   code: number;
   firstFrame: number;
   frames: number;
+  /** 1 列のフレームの数（時間の縮小の段の f_l。省けば 1）。 */
+  perColumn?: number;
   value: (frame: number, band: number) => number;
 }): ArrayBuffer {
   const buf = new ArrayBuffer(40 + t.frames * t.bands);
@@ -211,7 +214,7 @@ export function specTileBytes(t: {
   v.setUint32(12, t.n, true);
   v.setUint32(16, t.hop, true);
   v.setUint16(20, t.bands, true);
-  v.setUint16(22, 1, true);
+  v.setUint16(22, t.perColumn ?? 1, true);
   v.setBigUint64(24, BigInt(t.firstFrame), true);
   v.setUint32(32, t.frames, true);
   v.setUint32(36, 0, true);
