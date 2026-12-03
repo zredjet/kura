@@ -21,7 +21,7 @@
 //! - 部分の作り直し：文書の出力は「タイルを作った鍵」からの変わった区間を貯め（形が変われば全体）、新しい鍵では、貯めた
 //!   区間 ±(4N − hop) に掛からないチャンクのタイルを前の鍵から写す（値は同じ）。ノードのポートは作り直す。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -42,6 +42,7 @@ use super::super::view::AudioViewport;
 use super::super::{Editor, State, settle};
 use super::slice::{Limit, Pace, WorkProgress};
 use super::spec_average::{AverageJob, GroupStore, Summary, SummaryStore};
+use super::spectro::SpectroJob;
 use super::timeline::{self, SourcePiece};
 use super::{ChangedSpans, audio_shape};
 
@@ -409,8 +410,11 @@ pub(crate) struct SpecJob {
     pub(crate) groups: GroupStore,
     /// 区間の平均の予約と結果。
     pub(crate) average: AverageJob,
-    /// 前の頼みのポートごとの鍵（操作中に、鍵が変わったポートを作らないため）。
-    last_keys: Vec<(Option<NodeId>, SpecSide, [u8; 16])>,
+    /// 前の頼みのポート・チャンネルごとの鍵（操作中に、鍵が変わったポートを作らないため。同じポートの L と R を別に
+    /// 頼んでも、どちらも前の頼みと比べる）。
+    last_keys: Vec<(Option<NodeId>, SpecSide, SpecChannel, [u8; 16])>,
+    /// スペクトログラムの仕事（M17 段 8）。
+    pub(crate) spectro: SpectroJob,
 }
 
 impl SpecJob {
@@ -422,20 +426,26 @@ impl SpecJob {
             .fold(0, u64::saturating_add)
     }
 
-    /// ポートの前の鍵を `key` に替え、前の鍵と同じだったか（初めてなら偽）。
-    fn same_key(&mut self, node: Option<NodeId>, side: SpecSide, key: [u8; 16]) -> bool {
+    /// ポート・チャンネルの前の鍵を `key` に替え、前の鍵と同じだったか（初めてなら偽）。
+    fn same_key(
+        &mut self,
+        node: Option<NodeId>,
+        side: SpecSide,
+        chan: SpecChannel,
+        key: [u8; 16],
+    ) -> bool {
         match self
             .last_keys
             .iter_mut()
-            .find(|(n, s, _)| *n == node && *s == side)
+            .find(|(n, s, c, _)| *n == node && *s == side && *c == chan)
         {
             Some(e) => {
-                let same = e.2 == key;
-                e.2 = key;
+                let same = e.3 == key;
+                e.3 = key;
                 same
             }
             None => {
-                self.last_keys.push((node, side, key));
+                self.last_keys.push((node, side, chan, key));
                 if self.last_keys.len() > 2 * MAX_SPEC_PORTS {
                     self.last_keys.remove(0);
                 }
@@ -527,14 +537,14 @@ impl AudioSink for Collect {
 /// 頼んだ区間（ポートのフレーム）に掛かるチャンクを、頼みの順に重ねずに並べる（長さ `frames` の内）。
 fn wanted_chunks(spans: &[(u64, u64)], frames: u64) -> Vec<u64> {
     let size = AUDIO_CHUNK as u64;
-    let mut out: Vec<u64> = Vec::new();
+    let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
     for &(a, b) in spans {
         let (a, b) = (a.min(frames), b.min(frames));
         if a >= b {
             continue;
         }
         for c in a / size..b.div_ceil(size) {
-            if !out.contains(&c) {
+            if seen.insert(c) {
                 out.push(c);
             }
         }
@@ -543,7 +553,7 @@ fn wanted_chunks(spans: &[(u64, u64)], frames: u64) -> Vec<u64> {
 }
 
 /// チャンクの番号の並び（昇順にしたもの）を半開区間の列に。
-fn runs(mut chunks: Vec<u64>) -> Vec<(u64, u64)> {
+pub(super) fn runs(mut chunks: Vec<u64>) -> Vec<(u64, u64)> {
     chunks.sort_unstable();
     chunks.dedup();
     let mut out: Vec<(u64, u64)> = Vec::new();
@@ -761,34 +771,14 @@ impl Editor {
         let group = group_chunks(&params, port.channels);
         // 操作中は、前の頼みから鍵が変わったポート（ドラッグしているノードより下流。後は手ごとに変わる）を作らない（画面は
         // 前 ＋ 曲線で描く）
-        let same_key = st.audio.as_mut()?.spec.same_key(req.node, req.side, key);
+        let same_key = st
+            .audio
+            .as_mut()?
+            .spec
+            .same_key(req.node, req.side, req.channel, key);
         let may_build = !avp.interacting || same_key;
         // 部分の作り直し（文書の出力だけ）：前の鍵のタイルのうち、変わった区間に掛からないものを写す
-        let lineage = st
-            .audio
-            .as_ref()
-            .and_then(|a| a.spec.lineage.clone())
-            .filter(|_| port.node.is_none());
-        if let Some(l) = lineage.filter(|l| l.cur == key && l.base != key) {
-            let pad = (params.n() * kura_engine::audio::spec::LONG - params.hop()) as u64;
-            let mut p = self.lock_published();
-            if let Some(meta) = p.spec.port(&l.base) {
-                p.spec.note_port(key, meta);
-            }
-            for &c in &wanted {
-                if l.dirty.touches(c, pad) {
-                    continue;
-                }
-                for level in 0..params.levels() {
-                    if p.spec.contains(&(key, code, level, c)) {
-                        continue;
-                    }
-                    if let Some(bytes) = p.spec.get(&(l.base, code, level, c)) {
-                        p.spec.put((key, code, level, c), bytes);
-                    }
-                }
-            }
-        }
+        self.inherit_tiles(st, &port, &params, &[code], &wanted);
         let missing: Vec<u64> = {
             let p = self.lock_published();
             wanted
@@ -798,8 +788,14 @@ impl Editor {
                 .collect()
         };
         let mut built_any = false;
-        let mut left = missing.clone();
-        while may_build && !left.is_empty() {
+        let mut left: BTreeSet<u64> = missing.iter().copied().collect();
+        for &c0 in &missing {
+            if !may_build {
+                break;
+            }
+            if !left.contains(&c0) {
+                continue;
+            }
             let want = match limit.as_deref_mut() {
                 Some(l) => {
                     let pace = st.audio.as_ref().map(|a| a.spec.pace).unwrap_or_default();
@@ -811,7 +807,6 @@ impl Editor {
                 break;
             }
             // 先頭のチャンクから続いたものを want まで
-            let c0 = left[0];
             let mut c1 = c0 + 1;
             while c1 - c0 < want && left.contains(&c1) {
                 c1 += 1;
@@ -828,7 +823,9 @@ impl Editor {
                     if let Some(a) = st.audio.as_mut() {
                         a.spec.pace.note(n, started.elapsed());
                     }
-                    left.retain(|c| *c < c0 || *c >= c1);
+                    for c in c0..c1 {
+                        left.remove(&c);
+                    }
                 }
                 Err(e) if matches!(e.root(), EngineError::Canceled) => break,
                 Err(err) => {
@@ -841,15 +838,8 @@ impl Editor {
                 }
             }
         }
-        if built_any
-            && port.node.is_none()
-            && let Some(a) = st.audio.as_mut()
-        {
-            // 作った鍵を部分の作り直しの元にする
-            if let Some(l) = a.spec.lineage.as_mut().filter(|l| l.cur == key) {
-                l.base = key;
-                l.dirty = Dirty::Spans(Vec::new());
-            }
+        if built_any {
+            Self::rebase_lineage(st, &port);
         }
         // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）
         let (ready, pending) = {
@@ -877,6 +867,63 @@ impl Editor {
             ready,
             pending,
         })
+    }
+
+    /// 部分の作り直し（文書の出力だけ）：タイルを作った鍵の列のうち、変わった区間 ±(4N − hop) に掛からないチャンク `chunks`
+    /// のものを、今の鍵へ写す（チャンネルの符号 `codes`・全段。値は同じ）。ポートの形も写す。
+    pub(super) fn inherit_tiles(
+        &self,
+        st: &State,
+        port: &Port,
+        params: &SpecParams,
+        codes: &[u16],
+        chunks: &[u64],
+    ) {
+        let lineage = st
+            .audio
+            .as_ref()
+            .and_then(|a| a.spec.lineage.as_ref())
+            .filter(|l| port.node.is_none() && l.cur == port.key && l.base != port.key);
+        let Some(l) = lineage else {
+            return;
+        };
+        let (key, base) = (port.key, l.base);
+        let pad = (params.n() * kura_engine::audio::spec::LONG - params.hop()) as u64;
+        let mut p = self.lock_published();
+        if let Some(meta) = p.spec.port(&base) {
+            p.spec.note_port(key, meta);
+        }
+        for &c in chunks {
+            if l.dirty.touches(c, pad) {
+                continue;
+            }
+            for &code in codes {
+                for level in 0..params.levels() {
+                    if p.spec.contains(&(key, code, level, c)) {
+                        continue;
+                    }
+                    if let Some(bytes) = p.spec.get(&(base, code, level, c)) {
+                        p.spec.put((key, code, level, c), bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 文書の出力のポートでタイルを作った：その鍵を部分の作り直しの元にする。
+    pub(super) fn rebase_lineage(st: &mut State, port: &Port) {
+        if port.node.is_some() {
+            return;
+        }
+        if let Some(l) = st
+            .audio
+            .as_mut()
+            .and_then(|a| a.spec.lineage.as_mut())
+            .filter(|l| l.cur == port.key)
+        {
+            l.base = port.key;
+            l.dirty = Dirty::Spans(Vec::new());
+        }
     }
 
     /// ポートのチャンク [c0, c1) のタイルを作って公開の置き場に入れ、チャンクの要約を覚える。

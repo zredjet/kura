@@ -46,6 +46,9 @@ pub mod spec;
 pub mod spec_average;
 #[cfg(test)]
 mod spec_tests;
+pub mod spectro;
+#[cfg(test)]
+mod spectro_tests;
 pub mod timeline;
 #[cfg(test)]
 mod work_tests;
@@ -135,8 +138,11 @@ pub struct AudioViewInfo {
     /// 流し解きの進み（0〜1）。頭の文書の流し解きを裏で進めていて、この表示は最後に公開した rev（`rev`）の計画で描いた
     /// もの（頭より古い）。解き終えると新しい rev の表示になる（M17 段 3。docs/editing.md §18.3）。
     pub solving: Option<f64>,
-    /// 頼んだスペクトルのポートの状態（M17 段 4。`/edit/{s}/spec/{key}/{ch}/{chunk}` で取る）。
+    /// 頼んだスペクトルのポートの状態（M17 段 4。`/edit/{s}/spec/{key}/{ch}/0/{chunk}` で取る）。
     pub spec: Vec<spec::SpecPortInfo>,
+    /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ None。`/edit/{s}/spec/{key}/{ch}/{段}/{タイル}`
+    /// で取る）。
+    pub spectro: Option<spectro::SpectroInfo>,
     /// 最後に頼んだスペクトルの区間の平均の状態（`edit_spec_average`。値は載せない）。
     pub spec_average: Vec<spec_average::SpecAverageStatus>,
     /// 鳴らす音の指紋（M17 段 6。試聴の重ねがなければ `samplesId`。外して聞いている間は試聴の計画の出力の指紋で、
@@ -515,6 +521,31 @@ impl Editor {
                 a.measure.retarget(&id);
             }
         }
+        // スペクトログラム（M17 段 8）：波形の段・計りが残っていれば、裏の仕事の区切りの半分を使う
+        // （頼みがあるときだけ切り出し、使い残しは戻す）
+        let share = avp.spectro.is_some()
+            && st
+                .audio
+                .as_ref()
+                .is_some_and(|a| a.peaks.pending() || a.measure.has_work(&id));
+        let mut half = limit.as_mut().filter(|_| share).map(slice::Limit::split);
+        let spectro_limit = match half.as_mut() {
+            Some(h) => Some(h),
+            None => limit.as_mut(),
+        };
+        let spectro = self.advance_spectro(
+            st,
+            &plan,
+            &value,
+            &avp,
+            frames,
+            spectro_limit,
+            progress,
+            ticket,
+        );
+        if let (Some(l), Some(h)) = (limit.as_mut(), half) {
+            l.give_back(h);
+        }
         // 裏の仕事の区切りの残り（操作中は波形の段・計りを進めない）：波形の段を先に、残った時間で長い音声の計りを進める。
         // 窓の途中でもチャンクごとに締め切りを見る（`slice`）
         if avp.interacting {
@@ -540,6 +571,7 @@ impl Editor {
                 let work = info.pending
                     || a.measure.has_work(&id)
                     || spec.iter().any(|s| s.pending)
+                    || spectro.as_ref().is_some_and(|s| s.pending)
                     || a.spec.average.running();
                 (info, work, a.measure.state(&id))
             }
@@ -581,6 +613,7 @@ impl Editor {
             ms: started.elapsed().as_secs_f64() * 1000.0,
             solving: None,
             spec,
+            spectro,
             spec_average: st
                 .audio
                 .as_ref()
@@ -681,6 +714,16 @@ impl Editor {
             &mut slice::WorkProgress::default(),
             ticket,
         );
+        let spectro = self.advance_spectro(
+            st,
+            &plan,
+            &value,
+            avp,
+            frames,
+            None,
+            &mut slice::WorkProgress::default(),
+            ticket,
+        );
         let solving = st
             .audio
             .as_ref()
@@ -731,6 +774,7 @@ impl Editor {
             ms: started.elapsed().as_secs_f64() * 1000.0,
             solving: Some(solving),
             spec,
+            spectro,
             spec_average: st
                 .audio
                 .as_ref()

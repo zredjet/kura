@@ -1405,8 +1405,13 @@ export type EditAudioViewDto = {
 	 *  頼み続ける（ドラッグ中も手が止まったら）。解き終えると新しい rev の表示になる。
 	 */
 	solving: number | null,
-	/**  頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/{chunk}` でタイルを取る）。 */
+	/**  頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。 */
 	spec: EditSpecPortDto[],
+	/**
+	 *  スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ null で、フロントは出力に戻す。
+	 *  `/edit/{session}/spec/{key}/{channel}/{level}/{tile}` でタイルを取る）。
+	 */
+	spectro: EditSpectroDto | null,
 	/**
 	 *  最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
 	 *  頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
@@ -1437,6 +1442,8 @@ export type EditAudioViewportDto = {
 	work: boolean,
 	/**  スペクトルの頼み（2 つまで：前と後。M17 段 4。省けば頼まない）。 */
 	spec?: EditSpecRequestDto[],
+	/**  スペクトログラムの頼み（M17 段 8。見えている区間 `visible` を時間の縮小の段で作る。省けば頼まない）。 */
+	spectro?: EditSpectroRequestDto | null,
 	/**  試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。 */
 	audition?: EditAuditionRequestDto | null,
 };
@@ -2012,6 +2019,56 @@ export type EditSpecRequestDto = {
 
 /**  スペクトルのポートの向き（ノードの入力＝前・出力＝後）。 */
 export type EditSpecSideDto = "input" | "output";
+
+/**  スペクトログラムのチャンネルの選び方（M17 段 8）。 */
+export type EditSpectroChannelsDto = 
+/**  チャンネルごとの段（波形と同じ。モノラルは 1 段）。 */
+{ type: "split" } | 
+/**  1 つ（和・M・S・各チャンネル）。 */
+{ type: "one"; channel: EditSpecChannelDto };
+
+/**  スペクトログラムの状態（M17 段 8）。 */
+export type EditSpectroDto = {
+	node: number | null,
+	side: EditSpecSideDto,
+	/**  ポートのチャンネルの数。 */
+	portChannels: number,
+	/**  作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを頼むと空で、何も作らない（フロントが選び直す）。 */
+	channels: EditSpecChannelDto[],
+	/**  ポートの鍵（32 字の 16 進。URL に入れる）。 */
+	key: string,
+	/**  ポートのレート・長さ（フレーム）。 */
+	rate: number,
+	frames: number,
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯の数。 */
+	n: number,
+	hop: number,
+	bands: number,
+	/**  出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。 */
+	map: EditSourcePieceDto[],
+	/**  選んだ時間の縮小の段と、その 1 列の STFT のフレームの数 f（段のタイル 1 枚は f チャンク）。 */
+	level: number,
+	perColumn: number,
+	/**  置き場にある段のタイルの番号の区間（半開。どのチャンネルもそろったもの）。 */
+	ready: EditSpanDto[],
+	/**  まだ作っていないタイルがある（フロントは `work: true` を頼む）。 */
+	pending: boolean,
+	/**  頼んだチャンクの数と、そのうちそろっている数（「作っています… n%」）。 */
+	wanted: number,
+	built: number,
+};
+
+/**  スペクトログラムの頼み（M17 段 8）。 */
+export type EditSpectroRequestDto = {
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	node: number | null,
+	side: EditSpecSideDto,
+	channels: EditSpectroChannelsDto,
+	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。 */
+	width: number,
+	/**  作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。 */
+	anchor: number | null,
+};
 
 /**  エディタの状態。 */
 export type EditStatusDto = {

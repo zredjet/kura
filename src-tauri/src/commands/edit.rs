@@ -85,6 +85,9 @@ pub struct EditAudioViewportDto {
     /// スペクトルの頼み（2 つまで：前と後。M17 段 4。省けば頼まない）。
     #[serde(default)]
     pub spec: Vec<EditSpecRequestDto>,
+    /// スペクトログラムの頼み（M17 段 8。見えている区間 `visible` を時間の縮小の段で作る。省けば頼まない）。
+    #[serde(default)]
+    pub spectro: Option<EditSpectroRequestDto>,
     /// 試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。
     #[serde(default)]
     pub audition: Option<EditAuditionRequestDto>,
@@ -239,6 +242,39 @@ pub struct EditSpecRequestDto {
     pub spans: Vec<EditSpanDto>,
 }
 
+/// スペクトログラムのチャンネルの選び方（M17 段 8）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditSpectroChannelsDto {
+    /// チャンネルごとの段（波形と同じ。モノラルは 1 段）。
+    Split {},
+    /// 1 つ（和・M・S・各チャンネル）。
+    One { channel: EditSpecChannelDto },
+}
+
+impl From<EditSpectroChannelsDto> for kura_core::edit::editor::audio::spectro::SpectroChannels {
+    fn from(c: EditSpectroChannelsDto) -> Self {
+        match c {
+            EditSpectroChannelsDto::Split {} => Self::Split,
+            EditSpectroChannelsDto::One { channel } => Self::One(channel.into()),
+        }
+    }
+}
+
+/// スペクトログラムの頼み（M17 段 8）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditSpectroRequestDto {
+    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。
+    pub node: Option<u32>,
+    pub side: EditSpecSideDto,
+    pub channels: EditSpectroChannelsDto,
+    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。
+    pub width: u32,
+    /// 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。
+    pub anchor: Option<u64>,
+}
+
 /// 画像の表示の要求。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -281,6 +317,15 @@ impl From<EditViewportDto> for Viewport {
                         spans: r.spans.into_iter().map(|s| (s.start, s.end)).collect(),
                     })
                     .collect(),
+                spectro: v.spectro.map(|r| {
+                    kura_core::edit::editor::audio::spectro::SpectroRequest {
+                        node: r.node.map(NodeId),
+                        side: r.side.into(),
+                        channels: r.channels.into(),
+                        width: r.width,
+                        anchor: r.anchor,
+                    }
+                }),
                 audition: v.audition.map(|a| {
                     kura_core::edit::editor::audio::audition::AuditionRequest {
                         bypass: NodeId(a.bypass),
@@ -876,8 +921,11 @@ pub struct EditAudioViewDto {
     /// 公開した rev の計画で描いた頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
     /// 頼み続ける（ドラッグ中も手が止まったら）。解き終えると新しい rev の表示になる。
     pub solving: Option<f64>,
-    /// 頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/{chunk}` でタイルを取る）。
+    /// 頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。
     pub spec: Vec<EditSpecPortDto>,
+    /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ null で、フロントは出力に戻す。
+    /// `/edit/{session}/spec/{key}/{channel}/{level}/{tile}` でタイルを取る）。
+    pub spectro: Option<EditSpectroDto>,
     /// 最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
     /// 頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
     pub spec_average: Vec<EditSpecAverageStatusDto>,
@@ -1051,6 +1099,63 @@ impl From<kura_core::edit::editor::audio::spec::SpecPortInfo> for EditSpecPortDt
     }
 }
 
+/// スペクトログラムの状態（M17 段 8）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSpectroDto {
+    pub node: Option<u32>,
+    pub side: EditSpecSideDto,
+    /// ポートのチャンネルの数。
+    pub port_channels: u16,
+    /// 作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを頼むと空で、何も作らない（フロントが選び直す）。
+    pub channels: Vec<EditSpecChannelDto>,
+    /// ポートの鍵（32 字の 16 進。URL に入れる）。
+    pub key: String,
+    /// ポートのレート・長さ（フレーム）。
+    pub rate: u32,
+    pub frames: u64,
+    /// 式 `kura-spec/1` の窓の大きさ・hop・帯の数。
+    pub n: u32,
+    pub hop: u32,
+    pub bands: u32,
+    /// 出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。
+    pub map: Vec<EditSourcePieceDto>,
+    /// 選んだ時間の縮小の段と、その 1 列の STFT のフレームの数 f（段のタイル 1 枚は f チャンク）。
+    pub level: u8,
+    pub per_column: u64,
+    /// 置き場にある段のタイルの番号の区間（半開。どのチャンネルもそろったもの）。
+    pub ready: Vec<EditSpanDto>,
+    /// まだ作っていないタイルがある（フロントは `work: true` を頼む）。
+    pub pending: bool,
+    /// 頼んだチャンクの数と、そのうちそろっている数（「作っています… n%」）。
+    pub wanted: u64,
+    pub built: u64,
+}
+
+impl From<kura_core::edit::editor::audio::spectro::SpectroInfo> for EditSpectroDto {
+    fn from(p: kura_core::edit::editor::audio::spectro::SpectroInfo) -> Self {
+        Self {
+            node: p.node.map(|n| n.0),
+            side: p.side.into(),
+            port_channels: p.port_channels,
+            channels: p.channels.into_iter().map(Into::into).collect(),
+            key: p.key,
+            rate: p.rate,
+            frames: p.frames,
+            n: p.n,
+            hop: p.hop,
+            bands: p.bands,
+            map: p.map.into_iter().map(Into::into).collect(),
+            level: p.level,
+            per_column: p.per_column,
+            ready: p.ready.into_iter().map(span).collect(),
+            pending: p.pending,
+            wanted: p.wanted,
+            built: p.built,
+        }
+    }
+}
+
 impl From<AudioViewInfo> for EditAudioViewDto {
     fn from(v: AudioViewInfo) -> Self {
         Self {
@@ -1081,6 +1186,7 @@ impl From<AudioViewInfo> for EditAudioViewDto {
             ms: v.ms,
             solving: v.solving,
             spec: v.spec.into_iter().map(Into::into).collect(),
+            spectro: v.spectro.map(Into::into),
             spec_average: v.spec_average.into_iter().map(Into::into).collect(),
             audition_id: v.audition_id,
             audition: v.audition.map(Into::into),
@@ -2054,6 +2160,7 @@ mod tests {
         SpecAveragePhase, SpecAverageRequest, SpecAverageState, SpecAverageStatus,
         SpecAverageValues,
     };
+    use kura_core::edit::editor::audio::spectro::{SpectroChannels, SpectroInfo, SpectroRequest};
     use kura_engine::audio::spec::SpecChannel;
     use serde_json::json;
 
@@ -2158,6 +2265,7 @@ mod tests {
                 focus: None,
                 work: true,
                 spec: Vec::new(),
+                spectro: None,
                 audition: None,
             })
         );
@@ -2221,6 +2329,43 @@ mod tests {
         ] {
             assert!(
                 serde_json::from_value::<EditSpecRequestDto>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        // スペクトログラムの頼み（M17 段 8）
+        let vp: EditViewportDto = serde_json::from_value(json!({
+            "type": "audio", "visible": { "start": 0, "end": 480000 }, "spans": [], "interacting": false,
+            "focus": null, "work": true,
+            "spectro": { "node": 2, "side": "input", "channels": { "type": "one", "channel": { "type": "mid" } },
+                         "width": 1200, "anchor": 96000 }
+        }))
+        .unwrap();
+        let Viewport::Audio(a) = Viewport::from(vp) else {
+            panic!("音声の頼みではありません");
+        };
+        assert_eq!(
+            a.spectro,
+            Some(SpectroRequest {
+                node: Some(NodeId(2)),
+                side: SpecSide::Input,
+                channels: SpectroChannels::One(SpecChannel::Mid),
+                width: 1200,
+                anchor: Some(96_000),
+            })
+        );
+        let split: EditSpectroRequestDto = serde_json::from_value(json!({
+            "node": null, "side": "output", "channels": { "type": "split" }, "width": 0, "anchor": null
+        }))
+        .unwrap();
+        assert_eq!(split.channels, EditSpectroChannelsDto::Split {});
+        for bad in [
+            json!({ "node": null, "side": "output", "channels": { "type": "split", "x": 1 }, "width": 1, "anchor": null }),
+            json!({ "node": null, "side": "output", "channels": { "type": "one" }, "width": 1, "anchor": null }),
+            json!({ "node": null, "side": "output", "channels": { "type": "split" }, "width": -1, "anchor": null }),
+            json!({ "node": null, "side": "output", "channels": { "type": "split" }, "width": 1, "anchor": null, "x": 0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<EditSpectroRequestDto>(bad.clone()).is_err(),
                 "{bad}"
             );
         }
@@ -2455,6 +2600,25 @@ mod tests {
                     ready: vec![(0, 2)],
                     pending: false,
                 }],
+                spectro: Some(SpectroInfo {
+                    node: Some(NodeId(2)),
+                    side: SpecSide::Input,
+                    port_channels: 2,
+                    channels: vec![SpecChannel::Index(0), SpecChannel::Index(1)],
+                    key: "00112233445566778899aabbccddeeff".into(),
+                    rate: 48_000,
+                    frames: 96_000,
+                    n: 4096,
+                    hop: 1024,
+                    bands: 491,
+                    map: Vec::new(),
+                    level: 2,
+                    per_column: 16,
+                    ready: vec![(0, 1)],
+                    pending: true,
+                    wanted: 2,
+                    built: 1,
+                }),
                 spec_average: vec![SpecAverageStatus {
                     request: SpecAverageRequest {
                         node: None,
@@ -2486,6 +2650,14 @@ mod tests {
                      "key": "00112233445566778899aabbccddeeff", "rate": 48000, "frames": 96000, "n": 4096,
                      "hop": 1024, "bands": 491, "map": [], "maxChunks": 135, "ready": [{ "start": 0, "end": 2 }],
                      "pending": false }])
+        );
+        assert_eq!(
+            json["view"]["spectro"],
+            json!({ "node": 2, "side": "input", "portChannels": 2,
+                    "channels": [{ "type": "index", "index": 0 }, { "type": "index", "index": 1 }],
+                    "key": "00112233445566778899aabbccddeeff", "rate": 48000, "frames": 96000, "n": 4096,
+                    "hop": 1024, "bands": 491, "map": [], "level": 2, "perColumn": 16,
+                    "ready": [{ "start": 0, "end": 1 }], "pending": true, "wanted": 2, "built": 1 })
         );
         assert_eq!(
             json["view"]["specAverage"],

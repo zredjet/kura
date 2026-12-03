@@ -193,6 +193,46 @@ fn interacting_does_not_build_changed_ports() {
     assert!(shown_audio(&out.view).spec.is_empty());
 }
 
+/// A33 の直し（M17 段 8）：同じポートの L と R を別の頼みにしても、操作中に鍵が変わればどちらも作らない（前の頼みとの比べは
+/// チャンネルごと）。
+#[test]
+fn interacting_checks_each_channel() {
+    let env = Env::new();
+    let id = add_audio(&env.lib, &noise_wav(8_000, 2, 140 * C, 54), "wav");
+    let view = [(0, C)];
+    let both = |interacting: bool| {
+        let req = |chan| SpecRequest {
+            node: None,
+            side: SpecSide::Output,
+            channel: chan,
+            spans: vec![(0, C)],
+        };
+        Viewport::Audio(AudioViewport {
+            spans: view.to_vec(),
+            interacting,
+            work: false,
+            spec: vec![req(SpecChannel::Index(0)), req(SpecChannel::Index(1))],
+            ..AudioViewport::idle()
+        })
+    };
+    let s = env.open_with(id, both(false)).session.clone();
+    let out = env.step(
+        &s,
+        vec![add(0, "audio.gain", json!({ "db": -1.0 }))],
+        &both(true),
+    );
+    let info = shown_audio(&out.view);
+    assert_eq!(info.spec.len(), 2);
+    for p in &info.spec {
+        assert!(p.ready.is_empty() && p.pending, "{:?}", p.channel);
+    }
+    // 鍵が前の頼みと同じなら、操作中でもどちらも作る
+    let out = env.step(&s, Vec::new(), &both(true));
+    for p in &shown_audio(&out.view).spec {
+        assert_eq!(p.ready, vec![(0, 1)], "{:?}", p.channel);
+    }
+}
+
 /// A30：部分の作り直し：出力の後ろだけを変える手（尾のフェードの長さ）では、変わった区間 ±(4N − hop) に掛からないチャンクの
 /// タイルを前の鍵から写す（作り直さずに同じ値。操作中でも出す）。全体を変える手（gain）では写さない。
 #[test]
