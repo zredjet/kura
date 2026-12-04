@@ -21,6 +21,12 @@
 //! 別のテスト `audio_editor_60min_stays_within_n`（`#[ignore]`。`--release` で回す）にした。判定は N（保存の N ＋ 持ち続ける分の
 //! 上限 70 MiB）と、エディタの見積もり（キャッシュ ＋ 確保の見積もりのピーク ＋ 持ち続ける分）× 1.25 ＋ 4 MiB。
 //!
+//! M17 段 9：小さいケースに最小位相のイコライザ（状態の表の道）の `wav-eq-minimum-flac` を足した。重いケースは、60 分の保存の
+//! 文書の正規化の前に 8 段のイコライザ（最小位相・直線位相）を挟んだ `audio_60min_eq_save_stays_within_n`（判定は保存と同じ）と、
+//! 60 分のエディタの通しのあとにイコライザを足して流し解き、アナライザのタイルとスペクトログラムの全体を頼み切る
+//! `audio_editor_60min_eq_stays_within_n`（判定はエディタと同じで、N と持ち続ける分の上限にスペクトルの置き場 16 MiB を足す。
+//! 持ち続ける分は 86 MiB 以下。ADR-241）。どれも `#[ignore]`。`--release` で回す。
+//!
 //! 子プロセスは、このテストのバイナリ自身を `--exact mem_smoke::tests::child --ignored` で起こす（環境変数でケースと段を
 //! 渡す）。`/usr/bin/time -l` がない・peak memory footprint を出さない環境（Linux）では確かめずに通す（CI の Linux の job は
 //! kura-devtools を回さない）。
@@ -247,6 +253,44 @@ mod tests {
                     .unwrap()
                 },
                 format_out: "wav",
+                opts: || json!({}),
+            },
+            // WAV の読み・最小位相のイコライザ（8 段。M/S・左右の帯を含む。状態の表の道：流し解きの表と区切りの状態。M17 段 9）・
+            // FLAC の書き
+            Case {
+                name: "wav-eq-minimum-flac",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::AudioNoise {
+                            rate: 48_000,
+                            channels: 2,
+                            frames: 48_000 * 4,
+                            seed: 5,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({}),
+                },
+                format_in: "wav",
+                graph: || {
+                    single_node_graph(
+                        "audio.eq",
+                        1,
+                        json!({ "bands": [
+                            { "type": "lowCut", "freq": 40.0, "slope": 24 },
+                            { "type": "lowShelf", "freq": 150.0, "gainDb": 4.0, "q": 0.707 },
+                            { "type": "bell", "freq": 600.0, "gainDb": -6.0, "q": 2.0, "channel": "mid" },
+                            { "type": "highShelf", "freq": 2_500.0, "gainDb": 3.0, "q": 0.707, "channel": "side" },
+                            { "type": "bell", "freq": 1_200.0, "gainDb": 2.5, "q": 1.0, "channel": "left" },
+                            { "type": "bell", "freq": 5_000.0, "gainDb": -3.0, "q": 0.7 },
+                            { "type": "bell", "freq": 9_000.0, "gainDb": 2.0, "q": 1.2, "channel": "right" },
+                            { "type": "highCut", "freq": 16_000.0, "slope": 12 }
+                        ], "phase": "minimum", "gainDb": -1.0 }),
+                    )
+                    .unwrap()
+                },
+                format_out: "flac",
                 opts: || json!({}),
             },
             // 層の多いアニメの aseprite の読み（ファイル全体 ＋ リンクが指すセル ＋ キャンバス）・反転・APNG の書き
@@ -1043,8 +1087,24 @@ mod tests {
     /// （M13 段 7。設定なしでは FLAC 163・ogg 196・WAV 158 MiB、ありでは 25.5・34.5・25.4 MiB。ADR-183）。
     const SAVE_N: u64 = AUDIO_LRU + 128 * MIB;
 
-    /// 保存の見積もり（60 分の合成の源を遅延の入力に、trim → fade → normalize → gain → set_loop を `format` に流して書く）。
-    fn save_estimate(format: &str, opts: &serde_json::Value) -> u64 {
+    /// 子プロセスに渡すイコライザの位相（`minimum`・`linear`。なければイコライザなし。M17 段 9）。
+    const EQ_ENV: &str = "KURA_MEM_SMOKE_EQ";
+
+    /// 保存の文書：イコライザなしは [`audio_document`]、ありは正規化の前に 8 段のイコライザ（`phase`）を挟んだもの（bench edit の
+    /// NFR-22 と同じ文書）。
+    fn save_graph(frames: u64, eq: Option<&str>) -> Graph {
+        match eq {
+            None => audio_document(frames, -2.0),
+            Some(phase) => {
+                crate::bench_edit::eq::save_document(AUDIO_RATE as u32, frames, Some(phase))
+                    .unwrap()
+            }
+        }
+    }
+
+    /// 保存の見積もり（60 分の合成の源を遅延の入力に、trim → fade → （イコライザ）→ normalize → gain → set_loop を `format` に
+    /// 流して書く）。
+    fn save_estimate(format: &str, opts: &serde_json::Value, eq: Option<&str>) -> u64 {
         let frames = AUDIO_SECONDS * AUDIO_RATE;
         let engine = Engine::new().unwrap();
         let codecs = CodecSet::pinned();
@@ -1055,7 +1115,7 @@ mod tests {
         };
         let plan = engine
             .compile(
-                &audio_document(frames, -2.0),
+                &save_graph(frames, eq),
                 &BTreeMap::from([(InputId(0), shape)]),
             )
             .unwrap();
@@ -1081,7 +1141,7 @@ mod tests {
 
     /// 保存の通し：60 分・48 kHz ステレオの合成の源（LRU 64 MiB）を遅延の入力にして、計画の出力を `format` に流して書く
     /// （書き先は一時のファイル）。返すのは書いたバイト数。
-    fn save_flow(format: &str, opts: &serde_json::Value, out: &Path) -> u64 {
+    fn save_flow(format: &str, opts: &serde_json::Value, eq: Option<&str>, out: &Path) -> u64 {
         use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
         use kura_engine::testing::source::SyntheticSource;
         use kura_engine::value::{Audio, AudioMeta};
@@ -1108,9 +1168,7 @@ mod tests {
                 fingerprint: Fingerprint(Digest([2; 32])),
             },
         )]);
-        let plan = engine
-            .compile(&audio_document(frames, -2.0), &shapes)
-            .unwrap();
+        let plan = engine.compile(&save_graph(frames, eq), &shapes).unwrap();
         let mut cache = NodeCache::new(0);
         let mut stream = engine
             .output_stream(&plan, &inputs, &mut cache, OutputId(0), &NoMonitor)
@@ -1146,16 +1204,83 @@ mod tests {
         }
         let path = std::path::PathBuf::from(std::env::var(FILE_ENV).unwrap());
         let format = std::env::var(FORMAT_ENV).unwrap_or_else(|_| "flac".into());
+        let eq = std::env::var(EQ_ENV).ok();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(TASKS)
             .build()
             .unwrap();
         let t = std::time::Instant::now();
-        let n = pool.install(|| save_flow(&format, &save_opts(&format), &path));
+        let n = pool.install(|| save_flow(&format, &save_opts(&format), eq.as_deref(), &path));
         eprintln!(
-            "{name}・{format}: {n} バイト・{:.2} 秒",
+            "{name}・{format}・イコライザ {}: {n} バイト・{:.2} 秒",
+            eq.as_deref().unwrap_or("なし"),
             t.elapsed().as_secs_f64()
         );
+    }
+
+    /// 保存の子プロセスを基準と通しの 2 回起こし、ピークの差を N と見積もりに照らして、外れたら `failed` に足す。
+    /// `/usr/bin/time -l` が使えなければ false。
+    fn check_save(dir: &Path, format: &str, eq: Option<&str>, failed: &mut Vec<String>) -> bool {
+        let est = save_estimate(format, &save_opts(format), eq);
+        let tag = eq.map_or_else(
+            || format.to_string(),
+            |p| format!("{format}・イコライザ {p}"),
+        );
+        let path = dir.join(format!("out.{format}"));
+        let exe = std::env::current_exe().unwrap();
+        let run = |stage: &str| -> Option<(u64, String)> {
+            let mut cmd = time_l();
+            cmd.arg(&exe)
+                .args([
+                    "--exact",
+                    "mem_smoke::tests::save_child",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                    "-q",
+                ])
+                .env(CASE_ENV, format!("{SAVE_CASE}:{stage}"))
+                .env(FILE_ENV, &path)
+                .env(FORMAT_ENV, format);
+            if let Some(p) = eq {
+                cmd.env(EQ_ENV, p);
+            }
+            let out = cmd.output().ok()?;
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            let footprint = stderr
+                .lines()
+                .find(|l| l.contains("peak memory footprint"))
+                .and_then(|l| l.split_whitespace().next())
+                .and_then(|n| n.parse().ok())?;
+            assert!(out.status.success(), "{stage}: {stderr}");
+            Some((footprint, stderr))
+        };
+        let (Some((base, _)), Some((peak, log))) = (run("base"), run("run")) else {
+            eprintln!("/usr/bin/time -l が使えないので、保存のメモリの煙のテストを見送ります");
+            return false;
+        };
+        let used = peak.saturating_sub(base);
+        let line = log
+            .lines()
+            .find(|l| l.contains(SAVE_CASE))
+            .unwrap_or("")
+            .to_string();
+        eprintln!(
+            "{SAVE_CASE}・{tag}: 通し {:.1} MiB（N {:.1}・見積もり {:.1}）・基準 {:.1} MiB・{line}",
+            mib(used),
+            mib(SAVE_N),
+            mib(est),
+            mib(base),
+        );
+        if used > SAVE_N {
+            failed.push(format!("{tag}: 実測 {used} バイト > N {SAVE_N}"));
+        }
+        if used > bound(est) {
+            failed.push(format!(
+                "{tag}: 実測 {used} バイト > 見積もり {est} × 1.25 ＋ 4 MiB"
+            ));
+        }
+        true
     }
 
     /// M13 段 3（E7）：60 分・48 kHz ステレオの合成の源を FLAC・ogg q5 に流して書く子プロセスのピークから基準を引いた量が、
@@ -1168,58 +1293,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut failed: Vec<String> = Vec::new();
         for format in ["flac", "ogg", "wav"] {
-            let est = save_estimate(format, &save_opts(format));
-            let path = dir.path().join(format!("out.{format}"));
-            let exe = std::env::current_exe().unwrap();
-            let run = |stage: &str| -> Option<(u64, String)> {
-                let out = time_l()
-                    .arg(&exe)
-                    .args([
-                        "--exact",
-                        "mem_smoke::tests::save_child",
-                        "--ignored",
-                        "--nocapture",
-                        "--test-threads=1",
-                        "-q",
-                    ])
-                    .env(CASE_ENV, format!("{SAVE_CASE}:{stage}"))
-                    .env(FILE_ENV, &path)
-                    .env(FORMAT_ENV, format)
-                    .output()
-                    .ok()?;
-                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-                let footprint = stderr
-                    .lines()
-                    .find(|l| l.contains("peak memory footprint"))
-                    .and_then(|l| l.split_whitespace().next())
-                    .and_then(|n| n.parse().ok())?;
-                assert!(out.status.success(), "{stage}: {stderr}");
-                Some((footprint, stderr))
-            };
-            let (Some((base, _)), Some((peak, log))) = (run("base"), run("run")) else {
-                eprintln!("/usr/bin/time -l が使えないので、保存のメモリの煙のテストを見送ります");
+            if !check_save(dir.path(), format, None, &mut failed) {
                 return;
-            };
-            let used = peak.saturating_sub(base);
-            let line = log
-                .lines()
-                .find(|l| l.contains(SAVE_CASE))
-                .unwrap_or("")
-                .to_string();
-            eprintln!(
-                "{SAVE_CASE}・{format}: 通し {:.1} MiB（N {:.1}・見積もり {:.1}）・基準 {:.1} MiB・{line}",
-                mib(used),
-                mib(SAVE_N),
-                mib(est),
-                mib(base),
-            );
-            if used > SAVE_N {
-                failed.push(format!("{format}: 実測 {used} バイト > N {SAVE_N}"));
             }
-            if used > bound(est) {
-                failed.push(format!(
-                    "{format}: 実測 {used} バイト > 見積もり {est} × 1.25 ＋ 4 MiB"
-                ));
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// M17 段 9（NFR-22 の通しのメモリ）：60 分・48 kHz ステレオの合成の源を、正規化の前に 8 段のイコライザ（最小位相・直線位相）を
+    /// 挟んで FLAC に流して書く子プロセスのピークから基準を引いた量が、N（源の LRU ＋ 128 MiB）以下で、保存の見積もり × 1.25 ＋
+    /// 4 MiB 以下。最小位相は状態の表（区切りの状態）を、直線位相は FFT の作業列と H を持つ。重いので、ふだんは回さない：
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_60min_eq_save -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn audio_60min_eq_save_stays_within_n() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut failed: Vec<String> = Vec::new();
+        for phase in ["minimum", "linear"] {
+            if !check_save(dir.path(), "flac", Some(phase), &mut failed) {
+                return;
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
@@ -1229,6 +1321,9 @@ mod tests {
 
     /// 子プロセスに渡すエディタのケース。
     const EDITOR_CASE: &str = "audio-editor-60min";
+    /// 同じ通しのあとに、8 段の最小位相のイコライザを足して流し解き、アナライザのタイル（48 チャンク）とスペクトログラムの全体を
+    /// 頼み切るケース（M17 段 9）。
+    const EDITOR_EQ_CASE: &str = "audio-editor-60min-eq";
     /// 子プロセスに渡すアイテムの ID（`FILE_ENV` はライブラリの場所）。
     const ITEM_ENV: &str = "KURA_MEM_SMOKE_ITEM";
     /// 子プロセスが結果の JSON の行の頭に付ける印。
@@ -1239,6 +1334,9 @@ mod tests {
     const EDITOR_N: u64 = SAVE_N + 70 * MIB;
     /// 持ち続ける分（`CacheLease::extra`）の上限（A18 と同じ）。
     const EDITOR_EXTRA: u64 = 70 * MIB;
+    /// スペクトル・スペクトログラムを出しているときに extra に足す分：アナライザとスペクトログラムが分け合う置き場
+    /// （`SpecStore` の LRU。M17 段 9 の利用者の決定で、上限は 70 ＋ 16 ＝ 86 MiB、N も同じだけ足す。ADR-241）。
+    const SPEC_STORE: u64 = kura_core::edit::editor::audio::spec::SPEC_STORE_BYTES;
     /// 子が種類ごとに当てる手の数。
     const EDITOR_STEPS: usize = 8;
 
@@ -1246,8 +1344,9 @@ mod tests {
     /// 区間（48 チャンク）の表示で開き、文書（trim → fade → gain → set_loop）を作って裏の仕事（波形の段・ラウドネス）を
     /// 済ませ、フェードインの終わり・trim の終わり・ループ点・gain の手を種類ごとに当て、gain のあとの裏の仕事を済ませて
     /// 閉じる。エディタの数（キャッシュ・持ち続ける分・確保の見積もりのピークの最大）を 1 行の JSON で標準出力に書く。
+    /// [`EDITOR_EQ_CASE`] では、閉じる前にイコライザ・アナライザ・スペクトログラムを足す（[`EDITOR_EQ_CASE`] の説明）。
     #[test]
-    #[ignore = "audio_editor_60min_stays_within_n が子プロセスとして起こす"]
+    #[ignore = "audio_editor_60min_stays_within_n・audio_editor_60min_eq_stays_within_n が子プロセスとして起こす"]
     fn editor_child() {
         use crate::bench_edit::audio::{self, AudioEditor, Kind};
         let Ok(spec) = std::env::var(CASE_ENV) else {
@@ -1256,9 +1355,10 @@ mod tests {
         let Some((name, stage)) = spec.split_once(':') else {
             return;
         };
-        if name != EDITOR_CASE {
+        if name != EDITOR_CASE && name != EDITOR_EQ_CASE {
             return;
         }
+        let with_eq = name == EDITOR_EQ_CASE;
         let lib = std::path::PathBuf::from(std::env::var(FILE_ENV).unwrap());
         let item: i64 = std::env::var(ITEM_ENV).unwrap().parse().unwrap();
         let session = kura_core::library::LibrarySession::open(
@@ -1283,27 +1383,57 @@ mod tests {
         let meter = crate::ALLOC.meter();
         meter.start(u64::MAX);
         let mut heap = Vec::new();
-        let mut phase = |name: &str| {
+        // 持ち続ける分（extra）も段ごとに：段の終わりの値と、そこまでの最大
+        let mut extras: Vec<(String, u64, u64)> = Vec::new();
+        let mut phase = |name: &str, ed: &crate::bench_edit::audio::AudioEditor<'_>| {
             heap.push((name.to_string(), meter.peak()));
             meter.reset_peak();
+            let now = ed.counts().map_or(0, |c| c.extra);
+            extras.push((name.to_string(), now, ed.held.max_extra));
         };
         let t = std::time::Instant::now();
         let mut ed = AudioEditor::open(&session, item, frames).unwrap();
         let open_ms = ed.open_ns as f64 / 1e6;
         let input = ed.opened.cache_bytes;
-        phase("open");
+        phase("open", &ed);
         ed.setup().unwrap();
-        phase("setup");
+        phase("setup", &ed);
         let first = ed.settle(true).unwrap();
-        phase("work-setup");
+        phase("work-setup", &ed);
         for kind in Kind::ALL {
             for i in 0..EDITOR_STEPS {
                 ed.step(kind, i).unwrap();
             }
-            phase(kind.key());
+            phase(kind.key(), &ed);
         }
         let after = ed.settle(true).unwrap();
-        phase("work-gain");
+        phase("work-gain", &ed);
+        let mut eq = serde_json::Value::Null;
+        if with_eq {
+            use crate::bench_edit::eq::{drive_spectrum, eq_params};
+            let t = std::time::Instant::now();
+            let info = ed
+                .add_eq(eq_params(AUDIO_RATE as u32, 3.0, "minimum"))
+                .unwrap();
+            assert!(
+                info.solving.is_some(),
+                "60 分のイコライザが裏の仕事になりません"
+            );
+            let (slices, _) = ed.solve().unwrap();
+            let solve_ms = t.elapsed().as_secs_f64() * 1e3;
+            phase("eq-solve", &ed);
+            ed.settle(true).unwrap();
+            phase("work-eq", &ed);
+            let r = drive_spectrum(&mut ed, frames).unwrap();
+            phase("spectrum", &ed);
+            eq = json!({
+                "solve_ms": solve_ms,
+                "slices": slices.len(),
+                "tiles_ms": r.tiles as f64 / 1e6,
+                "spectro_ms": r.spectro as f64 / 1e6,
+                "spectro_level": r.level,
+            });
+        }
         let peak = ed.take_admitted_peak().unwrap();
         let held = ed.held;
         let (restored, _, work_files) = ed.close().unwrap();
@@ -1325,6 +1455,8 @@ mod tests {
                 "work_files": work_files,
                 "seconds": t.elapsed().as_secs_f64(),
                 "heap_peaks": heap,
+                "extra_by_phase": extras,
+                "eq": eq,
             })
         );
     }
@@ -1339,6 +1471,22 @@ mod tests {
     #[test]
     #[ignore = "重い（--release で --ignored を付けて回す）"]
     fn audio_editor_60min_stays_within_n() {
+        editor_60min(EDITOR_CASE);
+    }
+
+    /// M17 段 9（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、8 段の最小位相のイコライザを足して
+    /// 流し解き、アナライザのタイル（48 チャンク）とスペクトログラムの全体（幅 1,200 px・分ける）を頼み切る。判定は同じ
+    /// （N・見積もり × 1.25 ＋ 4 MiB・閉じたら戻る）で、N と持ち続ける分の上限にはスペクトルの置き場の 16 MiB を足す
+    /// （[`SPEC_STORE`]。持ち続ける分は 86 MiB 以下）。重いので、ふだんは回さない：
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min_eq -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn audio_editor_60min_eq_stays_within_n() {
+        editor_60min(EDITOR_EQ_CASE);
+    }
+
+    /// エディタの煙のテストの本体（ケース `case` の子を基準と通しの 2 回起こして照らす）。
+    fn editor_60min(case: &str) {
         use crate::bench_edit::audio;
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
@@ -1355,7 +1503,7 @@ mod tests {
         // ライブラリが写しを持つので、元の WAV は消す
         std::fs::remove_dir_all(&src).unwrap();
         eprintln!(
-            "{EDITOR_CASE}: WAV を書いて取り込んだ（{:.1} 秒）",
+            "{case}: WAV を書いて取り込んだ（{:.1} 秒）",
             t.elapsed().as_secs_f64()
         );
         let exe = std::env::current_exe().unwrap();
@@ -1370,7 +1518,7 @@ mod tests {
                     "--test-threads=1",
                     "-q",
                 ])
-                .env(CASE_ENV, format!("{EDITOR_CASE}:{stage}"))
+                .env(CASE_ENV, format!("{case}:{stage}"))
                 .env(FILE_ENV, &lib)
                 .env(ITEM_ENV, item.to_string())
                 .output()
@@ -1404,12 +1552,19 @@ mod tests {
             field("admitted_peak_bytes"),
         );
         let est = cache + extra + admitted;
+        // スペクトル・スペクトログラムを出すケースは、置き場の分だけ上限を足す
+        let store = if case == EDITOR_EQ_CASE {
+            SPEC_STORE
+        } else {
+            0
+        };
+        let (n, extra_cap) = (EDITOR_N + store, EDITOR_EXTRA + store);
         eprintln!(
-            "{EDITOR_CASE}: 通し {:.1} MiB（N {:.1}・見積もり {:.1} ＝ キャッシュ {:.1}（入力の源の LRU {:.1} を含む）＋ 確保の見積もりの\
+            "{case}: 通し {:.1} MiB（N {:.1}・見積もり {:.1} ＝ キャッシュ {:.1}（入力の源の LRU {:.1} を含む）＋ 確保の見積もりの\
              ピーク {:.1} ＋ 持ち続ける分 {:.1}。見積もり × 1.25 ＋ 4 MiB を {:+.1} MiB）・基準 {:.1} MiB・開く {:.1} ms・\
              裏の仕事 {:.0} ms（文書を作ったあと）／{:.0} ms（gain のあと）・予算 {:.0} MiB・子 {:.1} 秒",
             mib(used),
-            mib(EDITOR_N),
+            mib(n),
             mib(est),
             mib(cache),
             mib(field("input_cache_bytes")),
@@ -1432,9 +1587,27 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
+        if !got["eq"].is_null() {
+            eprintln!("{case}: イコライザ・スペクトル {}", got["eq"]);
+        }
+        // 見立て：持ち続ける分（段の終わり・そこまでの最大。MiB）
+        if let Some(a) = got["extra_by_phase"].as_array() {
+            eprintln!(
+                "{case}: 持ち続ける分（段の終わり／そこまでの最大） {}",
+                a.iter()
+                    .filter_map(|p| Some(format!(
+                        "{} {:.1}／{:.1}",
+                        p[0].as_str()?,
+                        mib(p[1].as_u64()?),
+                        mib(p[2].as_u64()?)
+                    )))
+                    .collect::<Vec<_>>()
+                    .join("・")
+            );
+        }
         let heap_max = heap.iter().map(|(_, b)| *b).max().unwrap_or(0);
         eprintln!(
-            "{EDITOR_CASE}: 生きている確保の山 {:.1} MiB（{}）・通しとの差 {:.1} MiB",
+            "{case}: 生きている確保の山 {:.1} MiB（{}）・通しとの差 {:.1} MiB",
             mib(heap_max),
             heap.iter()
                 .map(|(n, b)| format!("{n} {:.1}", mib(*b)))
@@ -1443,16 +1616,19 @@ mod tests {
             (used as f64 - heap_max as f64) / MIB as f64,
         );
         let mut failed: Vec<String> = Vec::new();
-        if used > EDITOR_N {
-            failed.push(format!("実測 {used} バイト > N {EDITOR_N}"));
+        if used > n {
+            failed.push(format!("実測 {used} バイト > N {n}"));
         }
         if used > bound(est) {
             failed.push(format!(
                 "実測 {used} バイト > 見積もり {est} × 1.25 ＋ 4 MiB"
             ));
         }
-        if extra > EDITOR_EXTRA {
-            failed.push(format!("持ち続ける分 {extra} バイト > 70 MiB"));
+        if extra > extra_cap {
+            failed.push(format!(
+                "持ち続ける分 {extra} バイト > {:.0} MiB",
+                mib(extra_cap)
+            ));
         }
         if got["restored"] != true || got["work_files"] != 0 {
             failed.push(format!(

@@ -33,6 +33,7 @@
 pub(crate) mod audio;
 pub(crate) mod batch;
 mod editor;
+pub(crate) mod eq;
 mod mem;
 mod report;
 
@@ -157,8 +158,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                         .trim_start_matches("NFR-")
                         .parse::<u8>()
                         .ok()
-                        .filter(|n| (11..=17).contains(n))
-                        .ok_or_else(|| format!("--only は 11〜17 です: {list}"))?;
+                        .filter(|n| (11..=17).contains(n) || (19..=22).contains(n))
+                        .ok_or_else(|| format!("--only は 11〜17・19〜22 です: {list}"))?;
                     o.only.insert(nfr);
                 }
             }
@@ -215,6 +216,15 @@ pub(crate) struct Sizes {
     pub mem_strokes: usize,
     pub limit_save_budget: u64,
     pub limit_editor_budget: u64,
+    /// イコライザ（M17 段 9）：手ごとに正で描く短い音声の長さ（秒。8 段の境 約 18.6 秒の内）。
+    pub eq_short_secs: u64,
+    /// 手間の大きい音声の長さ（秒。quick の 8 kHz でも境の外になる長さ）と NFR-20 の目標のケース。
+    pub eq_long: Vec<(u64, &'static str)>,
+    /// 長い音声で引数を変えて解き終えるまでを測る回数。
+    pub eq_rounds: usize,
+    /// 保存（NFR-22）の長さ（秒）と回数。
+    pub eq_save_secs: u64,
+    pub eq_save_n: usize,
 }
 
 impl Sizes {
@@ -247,6 +257,11 @@ impl Sizes {
                 mem_strokes: 2,
                 limit_save_budget: 16 << 10,
                 limit_editor_budget: 8 << 10,
+                eq_short_secs: 2,
+                eq_long: vec![(150, "eq-settle-5min")],
+                eq_rounds: 1,
+                eq_save_secs: 30,
+                eq_save_n: 1,
             }
         } else {
             Self {
@@ -278,6 +293,11 @@ impl Sizes {
                 mem_strokes: 20,
                 limit_save_budget: 128 * MIB,
                 limit_editor_budget: 64 * MIB,
+                eq_short_secs: 15,
+                eq_long: vec![(300, "eq-settle-5min"), (3600, "eq-settle-60min")],
+                eq_rounds: 5,
+                eq_save_secs: 3600,
+                eq_save_n: 3,
             }
         }
     }
@@ -309,7 +329,8 @@ pub(crate) struct Ctx {
     synthetic: Option<Photo>,
     real: Option<Photo>,
     /// 音声のエディタのライブラリ（場所・アイテム・レートと長さ。はじめの 1 回だけ作る）。
-    audio_lib: Option<(PathBuf, i64, u32, u64)>,
+    /// 取り込んだ音声のライブラリ（レート・フレームの数ごと。回をまたいで使い回す）。
+    audio_libs: Vec<(PathBuf, i64, u32, u64)>,
 }
 
 impl Ctx {
@@ -384,8 +405,10 @@ impl Ctx {
 
     /// 音声のエディタのライブラリ（`ctx.tmp` の下。レート `rate`・長さ `frames` の WAV を書いて取り込む。はじめの 1 回だけ）。
     pub fn audio_library(&mut self, rate: u32, frames: u64) -> Result<(PathBuf, i64), String> {
-        if let Some((lib, item, r, f)) = &self.audio_lib
-            && (*r, *f) == (rate, frames)
+        if let Some((lib, item, _, _)) = self
+            .audio_libs
+            .iter()
+            .find(|(_, _, r, f)| (*r, *f) == (rate, frames))
         {
             return Ok((lib.clone(), *item));
         }
@@ -402,7 +425,7 @@ impl Ctx {
             "音声のエディタ：{frames} フレームの WAV を書いて取り込んだ（{:.1} 秒）",
             started.elapsed().as_secs_f64()
         ));
-        self.audio_lib = Some((lib.clone(), item, rate, frames));
+        self.audio_libs.push((lib.clone(), item, rate, frames));
         Ok((lib, item))
     }
 
@@ -571,7 +594,7 @@ fn run_all(opts: Opts, tmp: &Path) -> Result<(), String> {
         tmp: tmp.to_path_buf(),
         synthetic: None,
         real,
-        audio_lib: None,
+        audio_libs: Vec::new(),
     };
     let budget = ctx.budget_total();
     let env = env_json(&ctx.opts, budget);
@@ -636,6 +659,10 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     }
     if ctx.wants(11) {
         audio::bench(ctx)?;
+    }
+    // イコライザ（M17 段 9）：短い音声の手（NFR-11）・長い音声の手（NFR-20）・保存（NFR-22）とスペクトルの記録
+    if ctx.wants(11) || ctx.wants(20) || ctx.wants(22) {
+        eq::bench(ctx)?;
     }
     if ctx.wants(12) || check {
         editor::paint(ctx, ctx.wants(12), check)?;
@@ -714,7 +741,7 @@ mod tests {
             tmp: PathBuf::new(),
             synthetic: None,
             real: None,
-            audio_lib: None,
+            audio_libs: Vec::new(),
         };
         assert_eq!(ctx.preview_set(), vec![3, 4, 16]);
         assert_eq!(ctx.bulk_set(), vec![4, 12, 16]);

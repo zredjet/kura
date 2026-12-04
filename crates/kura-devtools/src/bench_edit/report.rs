@@ -298,7 +298,7 @@ impl Report {
             _ => "不明".into(),
         };
         let mut out = format!(
-            "M10 の実測（NFR-11〜17。`kura-devtools bench edit`。{}（{} コア）、{} GB、{}ビルド、プレビューのプール {}・一括のプール {}、\
+            "実測（NFR-11〜17・20〜22。`kura-devtools bench edit`。{}（{} コア）、{} GB、{}ビルド、プレビューのプール {}・一括のプール {}、\
              予算 {} MiB、ロードアベレージ {} で測った。{} 回の幅{}）：\n\n",
             env["cpu"].as_str().unwrap_or("不明"),
             env["cores"],
