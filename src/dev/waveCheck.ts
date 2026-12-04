@@ -15,11 +15,14 @@
  * 6. スペクトログラム（`edit-spectrogram`。M17 段 8）：面を出して devtools で `__kuraSpectrogramCheck()`：続けてパン・ズーム
  *    したときの 1 フレームの描く時間（波形の面と下の面の合計。p95 ≤ 16.7 ms）・描いたタイルの数・タイル 1 枚を塗る時間・
  *    取ったタイル。タイルを取る時間は `edit-fetch`（kind: spec）に出す。
+ * 7. 面の点検のキー（M17 段 9）：リリースのビルドでは devtools を開けないので、⌃⌥⇧M で今の面の点検（波形 `edit-wave`・
+ *    スペクトル `edit-spectrum`・スペクトログラム `edit-spectrogram`）を回す。
  */
 
 import { audioRuntime } from '../features/asset/audioRuntime';
 import {
   type AudioCheck,
+  type AudioFace,
   eqTargetParams,
   useAudioStore,
 } from '../features/editor/audio/audioStore';
@@ -274,6 +277,20 @@ export async function runSpectrogramBench(
   };
 }
 
+/** 面の点検のキー（⌃⌥⇧M。⌘ は押さない）か。 */
+export function isCheckKey(
+  e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>,
+): boolean {
+  return e.code === 'KeyM' && e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
+}
+
+/** 面ごとの点検の名前（`bench_report` の名前）。 */
+export function checkNameOf(face: AudioFace): 'edit-wave' | 'edit-spectrum' | 'edit-spectrogram' {
+  if (face === 'spectrum') return 'edit-spectrum';
+  if (face === 'spectrogram') return 'edit-spectrogram';
+  return 'edit-wave';
+}
+
 /** 音声エディタの自己点検を作る（`audioStore.ts` が開くたびに `attach` する）。 */
 export function createAudioCheck(): AudioCheck {
   const trips = new RoundTrips();
@@ -282,6 +299,7 @@ export function createAudioCheck(): AudioCheck {
   let seamChecks = 0;
   let benched = false;
   let parts: { player: EditorPlayer; controller: WaveController } | null = null;
+  let onKey: ((e: KeyboardEvent) => void) | null = null;
 
   const flushRun = () => {
     const records = run;
@@ -309,6 +327,32 @@ export function createAudioCheck(): AudioCheck {
         runSpectrumBench(p.spectrum).then((r) => send('edit-spectrum', r));
       w.__kuraSpectrogramCheck = () =>
         runSpectrogramBench(p.controller, p.spectrogram).then((r) => send('edit-spectrogram', r));
+      if (onKey) window.removeEventListener('keydown', onKey, true);
+      let running = false;
+      onKey = (e) => {
+        if (!isCheckKey(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (running) return;
+        running = true;
+        const name = checkNameOf(useAudioStore.getState().face);
+        const run =
+          name === 'edit-spectrum'
+            ? runSpectrumBench(p.spectrum)
+            : name === 'edit-spectrogram'
+              ? runSpectrogramBench(p.controller, p.spectrogram)
+              : runWaveBench(p.controller);
+        void run
+          .then(
+            (r) => send(name, r),
+            (error: unknown) =>
+              send(name, { error: error instanceof Error ? error.message : String(error) }),
+          )
+          .finally(() => {
+            running = false;
+          });
+      };
+      window.addEventListener('keydown', onKey, true);
     },
     sent(seq, steps) {
       if (steps.some(docStep)) trips.sent(seq, stepKind(steps), performance.now());

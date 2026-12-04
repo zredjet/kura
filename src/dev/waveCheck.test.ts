@@ -5,7 +5,15 @@ import type { EditorPlayer, PlacedRecord } from '../features/editor/audio/playba
 import { ContextPool } from '../lib/assetAudio';
 import { fakeFactory } from '../test/fakeAudio';
 import { runEditorSeamCheck } from './seamCheck';
-import { benchSteps, contextCheck, createAudioCheck, RoundTrips, stepKind } from './waveCheck';
+import {
+  benchSteps,
+  checkNameOf,
+  contextCheck,
+  createAudioCheck,
+  isCheckKey,
+  RoundTrips,
+  stepKind,
+} from './waveCheck';
 
 vi.mock('./seamCheck', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./seamCheck')>()),
@@ -36,6 +44,19 @@ describe('文脈の自己点検', () => {
       release();
       setAudioRuntimeForTest(null);
     }
+  });
+});
+
+describe('面の点検のキー（M17 段 9）', () => {
+  it('⌃⌥⇧M だけで、今の面の点検を選ぶ', () => {
+    const key = { code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true, metaKey: false };
+    expect(isCheckKey(key)).toBe(true);
+    expect(isCheckKey({ ...key, metaKey: true })).toBe(false);
+    expect(isCheckKey({ ...key, shiftKey: false })).toBe(false);
+    expect(isCheckKey({ ...key, code: 'KeyN' })).toBe(false);
+    expect(checkNameOf('wave')).toBe('edit-wave');
+    expect(checkNameOf('spectrum')).toBe('edit-spectrum');
+    expect(checkNameOf('spectrogram')).toBe('edit-spectrogram');
   });
 });
 
