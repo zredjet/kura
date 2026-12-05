@@ -11,6 +11,7 @@ use crate::library::Library;
 use crate::media::NoBackend;
 use crate::tools::set_overrides;
 
+/// ジョブの終わり・状態を待つ上限（止まり続けないための見張り。かかる時間を確かめるものではない）。
 const WAIT: Duration = Duration::from_secs(30);
 
 /// ツールの場所の指定はアプリ全体で 1 つなので、指定を使うテストは順に動かす。
@@ -24,7 +25,10 @@ struct Env {
     /// 一時フォルダ（テストの終わりまで残す）。
     _dir: tempfile::TempDir,
     library: Arc<Library>,
-    events: Arc<Mutex<Vec<JobEvent>>>,
+    /// 作った時刻（[`Env::explain`] の時刻の起点）。
+    created: Instant,
+    /// 届いたイベントと、届いた時刻。
+    events: Arc<Mutex<Vec<(Instant, JobEvent)>>>,
     jobs: JobManager,
 }
 
@@ -40,7 +44,8 @@ impl Env {
         let library = Arc::new(Library::create(&dir.path().join("L.kuralib")).unwrap());
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink_events = events.clone();
-        let sink: EventSink = Arc::new(move |e| sink_events.lock().unwrap().push(e));
+        let sink: EventSink =
+            Arc::new(move |e| sink_events.lock().unwrap().push((Instant::now(), e)));
         let jobs = JobManager::new(
             library.clone(),
             vec![(
@@ -54,6 +59,7 @@ impl Env {
         Self {
             _dir: dir,
             library,
+            created: Instant::now(),
             events,
             jobs,
         }
@@ -78,8 +84,9 @@ impl Env {
     }
 
     fn finish_with(&self, url: &str, redownload: bool) -> (JobRecord, DownloadResult) {
+        let since = Instant::now();
         let id = self.enqueue_with(url, redownload);
-        assert!(self.jobs.wait_idle(WAIT));
+        self.wait_idle(id, since);
         let record = self.jobs.get(id).unwrap();
         let result = record
             .result_json
@@ -104,12 +111,55 @@ impl Env {
             .unwrap()
     }
 
+    /// ジョブ `id`（`since` に積んだ・積み直した）が終わって、待ちも実行中もなくなるまで待つ。
+    fn wait_idle(&self, id: JobId, since: Instant) {
+        assert!(
+            self.jobs.wait_idle(WAIT),
+            "{WAIT:?} で終わりません\n{}",
+            self.explain(id, since)
+        );
+    }
+
     fn wait_for(&self, id: JobId, state: JobState) {
         let started = Instant::now();
         while self.jobs.get(id).unwrap().state != state {
-            assert!(started.elapsed() < WAIT, "{state:?} になりません");
+            assert!(
+                started.elapsed() < WAIT,
+                "{state:?} になりません\n{}",
+                self.explain(id, started)
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// 待ちが [`WAIT`] を過ぎたときの説明：ジョブ `id` のイベントを届いた時刻（[`Env`] を作ってから）つきで並べ、今の状態と
+    /// ジョブのログ（時刻は UTC。照らし合わせ用に今の UTC も添える）を添える。どこで止まったか（起動して最初の出力が来る
+    /// まで・出力のあと終わるまで）を、負荷をかけて再現しなくても見分けられるように。
+    fn explain(&self, id: JobId, since: Instant) -> String {
+        let at = |t: Instant| t.saturating_duration_since(self.created).as_secs_f64();
+        let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        let lines: Vec<String> = events
+            .iter()
+            .filter(|(_, e)| e.id == id)
+            .map(|(t, e)| {
+                format!(
+                    "  +{:.3}s {:?} 進捗 {:?} {:?}",
+                    at(*t),
+                    e.state,
+                    e.progress,
+                    e.message
+                )
+            })
+            .collect();
+        let state = self.jobs.get(id).map(|r| r.state);
+        let log = self.jobs.log_text(id, 64 * 1024).unwrap_or_default();
+        format!(
+            "ジョブ {id}：待ち始め +{:.3}s、今 +{:.3}s（{}）、状態 {state:?}\nイベント:\n{}\nログ:\n{log}",
+            at(since),
+            at(Instant::now()),
+            crate::time::format_utc(crate::time::now_ms()),
+            lines.join("\n")
+        )
     }
 }
 
@@ -166,7 +216,7 @@ fn ytdlp_download_is_registered_with_tags() {
     assert!(!env.work(record.id).exists());
     // 題名がわかった時点で一覧に出せるよう、結果つきの進捗が届く
     let events = env.events.lock().unwrap();
-    assert!(events.iter().any(|e| {
+    assert!(events.iter().any(|(_, e)| {
         e.state == JobState::Running
             && e.result_json
                 .as_deref()
@@ -317,8 +367,9 @@ exit 4
     assert_eq!(env.query::<i64>("SELECT count(*) FROM items"), vec![1]);
     assert!(!env.work(record.id).join("5_p0.jpg").exists());
     // 再試行すると待ち行列に戻る（同じ失敗で終わる）
+    let since = Instant::now();
     env.jobs.retry(record.id).unwrap();
-    assert!(env.jobs.wait_idle(WAIT));
+    env.wait_idle(record.id, since);
     let again = env.jobs.get(record.id).unwrap();
     assert_eq!(again.state, JobState::Failed);
     let log = env.jobs.log_text(record.id, 64 * 1024).unwrap();
@@ -344,7 +395,7 @@ sleep 30
     // 進捗が届くまで待ってから止める
     let started = Instant::now();
     while !env.work(id).join("slow.mp4.part").exists() {
-        assert!(started.elapsed() < WAIT);
+        assert!(started.elapsed() < WAIT, "{}", env.explain(id, started));
         std::thread::sleep(Duration::from_millis(20));
     }
     env.jobs.pause(id).unwrap();
