@@ -39,6 +39,7 @@ pub mod cache;
 pub mod conformance;
 pub mod decode_stream;
 pub mod delta;
+pub mod dynamics;
 pub mod e29;
 pub mod e4;
 pub mod encode_stream;
