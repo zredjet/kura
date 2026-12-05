@@ -240,11 +240,11 @@ fn stateful_streamed_encode_equals_encode_bytes() {
         let input = random_audio_input(&mut r).generate().unwrap();
         let len = 1 + below(&mut r, 3) as usize;
         let g = random_stateful_chain(&engine, &mut r, &input.shape(), len);
-        with_state += usize::from(
-            g.nodes
-                .iter()
-                .any(|n| n.op == kura_engine::testing::stateful::OP_ID || n.op == "audio.eq"),
-        );
+        with_state += usize::from(g.nodes.iter().any(|n| {
+            n.op == kura_engine::testing::stateful::OP_ID
+                || n.op == kura_engine::testing::dynamics::OP_ID
+                || n.op == "audio.eq"
+        }));
         checked += check_doc(
             &engine,
             &codecs,

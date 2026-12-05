@@ -23,8 +23,8 @@ use serde_json::json;
 
 use crate::analysis::Need;
 use crate::analysis::audio::eq_state::{EqState, EqStateParams};
-use crate::audio::biquad::{self, Section};
-use crate::audio::state::{STATE_GRID, Stateful, StatefulKernel, stateful_work};
+use crate::audio::biquad::{self, Section, df1};
+use crate::audio::state::{Feed, Outs, STATE_GRID, Stateful, StatefulKernel, stateful_work};
 use crate::audio::{AudioKernel, Identity, render_all};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::mapping::{SpaceMap, TimeMap};
@@ -470,17 +470,6 @@ impl EqMachine {
     }
 }
 
-/// DF-I の 1 標本（凍結した演算の順）。
-#[inline]
-fn step(s: &Section, st: &mut [f64], x: f64) -> f64 {
-    let y = s.b0 * x + s.b1 * st[0] + s.b2 * st[1] - s.a1 * st[2] - s.a2 * st[3];
-    st[1] = st[0];
-    st[0] = x;
-    st[3] = st[2];
-    st[2] = y;
-    y
-}
-
 impl Stateful for EqMachine {
     fn channels(&self) -> usize {
         self.channels
@@ -507,17 +496,18 @@ impl Stateful for EqMachine {
         lane: usize,
         st: &mut [f64],
         _pos: u64,
-        input: &[&[f32]],
-        mut out: Option<&mut [&mut [f32]]>,
+        input: &Feed<'_>,
+        out: &mut Outs<'_, '_>,
     ) {
         let Some(bands) = self.lanes.get(lane) else {
             return;
         };
-        let m = input.first().map_or(0, |x| x.len());
-        let w = self.width;
+        let m = input.len();
+        let w = self.width.min(2);
+        let xs = [input.eaten(0), input.eaten(1)];
         let mut v = [0f64; 2];
         for t in 0..m {
-            for (c, x) in input.iter().enumerate().take(w) {
+            for (c, x) in xs.iter().enumerate().take(w) {
                 v[c] = f64::from(x[t]);
             }
             let mut ms = false;
@@ -535,7 +525,7 @@ impl Stateful for EqMachine {
                 }
                 for slot in &b.slots {
                     let x = v[slot.signal];
-                    v[slot.signal] = step(&slot.section, &mut st[slot.at..slot.at + 4], x);
+                    v[slot.signal] = df1(&slot.section, &mut st[slot.at..slot.at + 4], x);
                 }
             }
             if ms {
@@ -543,7 +533,7 @@ impl Stateful for EqMachine {
                 v[0] = x0 + x1;
                 v[1] = x0 - x1;
             }
-            if let Some(o) = out.as_mut() {
+            if let Some(o) = out.audio.as_mut() {
                 for (c, plane) in o.iter_mut().enumerate().take(w) {
                     plane[t] = (v[c] * self.gain) as f32;
                 }
@@ -828,6 +818,7 @@ impl Op for Eq {
                     m.width as u64,
                     (channels / m.width.max(1)) as u64,
                     m.state_len as u64,
+                    0,
                 )
             }
             _ => crate::audio::render_all_work(out),

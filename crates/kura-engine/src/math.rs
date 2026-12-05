@@ -120,6 +120,67 @@ pub fn gain_to_db(gain: f64) -> f64 {
     }
 }
 
+/// 2 を底とする対数の近似（M18 段 1。ダイナミクスの検出の dB。docs/editing.md §18.8）。IEEE の四則とビット操作だけで決まる
+/// （`mul_add` を使わない）：x = m·2^e（m は [√½, √2)）、s = (m − 1)/(m + 1)、ln m = 2s(1 + s²/3 + s⁴/5 + s⁶/7)。
+/// 誤差は 5·10⁻⁸ 以下（dB で 3·10⁻⁷）。0 は −∞、負・NaN は NaN、+∞ は +∞。式は凍結する（変えるなら使う操作の版を上げる）。
+pub fn log2_approx(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x.is_infinite() {
+        return f64::INFINITY;
+    }
+    // サブノーマルは 2⁵⁴ 倍して正規化する（正確）
+    let (x, bias) = if x < f64::MIN_POSITIVE {
+        (x * 18_014_398_509_481_984.0, 54i64)
+    } else {
+        (x, 0)
+    };
+    let bits = x.to_bits();
+    let mut e = ((bits >> 52) & 0x7FF) as i64 - 1023 - bias;
+    let mut m = f64::from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000);
+    if m > std::f64::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    let s = (m - 1.0) / (m + 1.0);
+    let z = s * s;
+    let p = 1.0 + z * (1.0 / 3.0 + z * (0.2 + z * (1.0 / 7.0)));
+    e as f64 + 2.0 * s * p * std::f64::consts::LOG2_E
+}
+
+/// 2 の y 乗の近似（M18 段 1。ダイナミクスの利得の倍率。docs/editing.md §18.8）。IEEE の四則とビット操作だけで決まる
+/// （`mul_add` を使わない）：y = n + f（n は最も近い整数・f は [−½, ½)）、2^f = e^z（z = f·ln 2）の 7 次の Taylor、2^n は
+/// 指数のビット。相対誤差は 10⁻⁸ 以下（dB で 10⁻⁷）。y < −1022 は 0、y ≥ 1024 は +∞、NaN は NaN。式は凍結する。
+pub fn exp2_approx(y: f64) -> f64 {
+    if y.is_nan() {
+        return f64::NAN;
+    }
+    if y >= 1024.0 {
+        return f64::INFINITY;
+    }
+    if y < -1022.0 {
+        return 0.0;
+    }
+    let n = (y + 0.5).floor();
+    let z = (y - n) * std::f64::consts::LN_2;
+    let p = 1.0
+        + z * (1.0
+            + z * (0.5
+                + z * (1.0 / 6.0
+                    + z * (1.0 / 24.0
+                        + z * (1.0 / 120.0 + z * (1.0 / 720.0 + z * (1.0 / 5_040.0)))))));
+    // n は [−1022, 1024]。1024 は 2¹⁰²³·2 で表す
+    let n = n as i64;
+    if n > 1023 {
+        return p * 2.0 * f64::from_bits(((1023 + 1023) as u64) << 52);
+    }
+    p * f64::from_bits(((n + 1023) as u64) << 52)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +285,41 @@ mod tests {
         }
         assert_eq!(db_to_gain(0.0), 1.0);
         assert_eq!(gain_to_db(0.0), f64::NEG_INFINITY);
+    }
+
+    /// 近似の log2・exp2：正確な値との差の上限、端の値、サブノーマル。
+    #[test]
+    fn approximations_hold_their_bounds() {
+        let mut worst = 0.0f64;
+        let mut x = 1e-300f64;
+        while x < 1e300 {
+            let d = (log2_approx(x) - libm::log2(x)).abs();
+            worst = max(worst, d);
+            x *= 1.000_37;
+        }
+        assert!(worst < 5e-8, "log2 {worst}");
+        for k in -1074..1024 {
+            let x = ldexp(1.0, k);
+            assert_eq!(log2_approx(x), f64::from(k), "{k}");
+        }
+        assert!((log2_approx(f64::from_bits(1)) + 1074.0).abs() < 1e-9);
+        assert_eq!(log2_approx(0.0), f64::NEG_INFINITY);
+        assert!(log2_approx(-1.0).is_nan() && log2_approx(f64::NAN).is_nan());
+        assert_eq!(log2_approx(f64::INFINITY), f64::INFINITY);
+        let mut worst = 0.0f64;
+        let mut y = -1000.0f64;
+        while y < 1000.0 {
+            let want = libm::exp2(y);
+            worst = max(worst, ((exp2_approx(y) - want) / want).abs());
+            y += 0.000_731;
+        }
+        assert!(worst < 1e-8, "exp2 {worst}");
+        for k in -1022..1024 {
+            assert_eq!(exp2_approx(f64::from(k)), ldexp(1.0, k), "{k}");
+        }
+        assert_eq!(exp2_approx(-1023.0), 0.0);
+        assert_eq!(exp2_approx(1024.0), f64::INFINITY);
+        assert!(exp2_approx(f64::NAN).is_nan());
+        assert!((exp2_approx(1023.4) / libm::exp2(1023.4) - 1.0).abs() < 1e-8);
     }
 }

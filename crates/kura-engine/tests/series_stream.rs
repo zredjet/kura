@@ -1,0 +1,392 @@
+//! M18 段 1（E54）：表示だけの系列を流す口（`Engine::stream_node_series`）。docs/editing.md §18.8・§17。
+//!
+//! - series_stream_like_the_reference：gain → `test.dyn` → gain の鎖で、`test.dyn` のノードの系列（圧縮量）を全体と区間
+//!   （チャンクの途中から・境の 2 フレーム・離れた 2 つ・最後の半端なチャンク）で流した値が、ノードの入力（gain まで描いた値）に
+//!   素朴な参照を当てた系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
+//!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・形 ④ の 2 つの引数で。
+//! - series_waits_for_the_table：表がキャッシュにないと流さずに `Unsupported`（`missing_port_solves` の出力の仕事に表が 1 つ）、
+//!   `PresolveJob` で解いたあとは流せる。
+//! - nodes_without_series_refuse：系列を出さないノード（gain・`test.iir1`・何も変えない `test.dyn`・外した `test.dyn`）は
+//!   `Unsupported`。
+//! - series_estimates_count_the_node：系列の見積もり（`EstimateSpec::series_area`）は、ノードの出力のポートの見積もりより
+//!   小さくなく、ノードの出力がキャッシュにあっても、ノードを描く分を数える（出力のポートの見積もりは当たりで小さくなるが、
+//!   系列の流れはノードの核をいつも作る）。
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use kura_engine::audio::stream::{AudioSink, StreamInfo, stream_windows};
+use kura_engine::doc::{Graph, InputId, NodeId};
+use kura_engine::ops::audio::eq::{BandType, band};
+use kura_engine::render::cache::{FingerprintedInput, NodeCache, RenderOptions};
+use kura_engine::render::estimate::{CacheProbe, EstimateSpec, Source};
+use kura_engine::render::port::PortSide;
+use kura_engine::render::presolve::PresolveJob;
+use kura_engine::render::region::{Area, Spans};
+use kura_engine::render::{Engine, InputValue, Plan};
+use kura_engine::testgen::InputGen;
+use kura_engine::testing::dynamics::{DynParams, DynStateParams, GainForm, OP_ID, reference};
+use kura_engine::testing::stateful::engine as stateful_engine;
+use kura_engine::value::AUDIO_CHUNK;
+use kura_engine::{Digest, EngineError, Monitor, NoMonitor, Value};
+use serde_json::json;
+
+const C: u64 = AUDIO_CHUNK as u64;
+/// 入力の長さ（4 チャンク。最後は半端）。
+const FRAMES: u64 = 3 * C + 123;
+
+fn noise(channels: u16, frames: u64, seed: u64) -> Value {
+    InputGen::AudioNoise {
+        rate: 8_000,
+        channels,
+        frames,
+        seed,
+    }
+    .generate()
+    .unwrap()
+}
+
+/// リンク 50%・先読み 37・C を割り切らない格子（3·4,096）・RMS。
+fn linked() -> DynParams {
+    DynParams {
+        detection: kura_engine::audio::dynamics::Detection::Rms,
+        rms_ms: 3.0,
+        attack_ms: 1.0,
+        release_ms: 60.0,
+        threshold_db: -14.0,
+        knee_db: 6.0,
+        link: 0.5,
+        lookahead: 37,
+        grid: 3 * 4_096,
+        makeup_db: 2.0,
+        ..DynParams::of(&DynStateParams::default())
+    }
+}
+
+/// M/S・サイドチェーン・形 ④・格子は実物（C）。
+fn mid_side() -> DynParams {
+    DynParams {
+        mid_side: true,
+        sidechain: vec![band(BandType::LowCut, 150.0, 0.0, 0.707)],
+        form: GainForm::Decimate,
+        threshold_db: -10.0,
+        attack_ms: 0.5,
+        release_ms: 40.0,
+        lookahead: 20,
+        ..DynParams::of(&DynStateParams::default())
+    }
+}
+
+/// gain → test.dyn → gain の文書（`dyn_enabled` が偽なら test.dyn を外す）。test.dyn のノードは 1 番目。
+fn doc(p: &DynParams, dyn_enabled: bool) -> Graph {
+    let mut g = Graph::new_single();
+    g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
+        .unwrap();
+    g.push_linear(OP_ID, 1, serde_json::to_value(p).unwrap(), 2)
+        .unwrap();
+    g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 3)
+        .unwrap();
+    g.nodes[1].enabled = dyn_enabled;
+    g
+}
+
+fn compile(engine: &Engine, g: &Graph, input: &Value) -> Plan {
+    engine
+        .compile(g, &BTreeMap::from([(InputId(0), input.shape())]))
+        .unwrap()
+}
+
+fn fin(input: &Value) -> BTreeMap<InputId, FingerprintedInput> {
+    BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(input.clone(), Digest([4; 32])).unwrap(),
+    )])
+}
+
+/// test.dyn の入力（先頭の gain まで描いた値）に参照を当てた系列。
+fn want_series(engine: &Engine, input: &Value, p: &DynParams) -> Vec<Vec<f32>> {
+    let mut g = Graph::new_single();
+    g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
+        .unwrap();
+    let plan = compile(engine, &g, input);
+    let plain = BTreeMap::from([(
+        InputId(0),
+        InputValue {
+            value: input.clone(),
+            source: Digest([4; 32]),
+        },
+    )]);
+    let v = engine
+        .render(&plan, &plain, &NoMonitor)
+        .unwrap()
+        .outputs
+        .swap_remove(0)
+        .value;
+    let Value::Audio(a) = v else {
+        panic!("音声ではありません")
+    };
+    reference(p, &a).unwrap().1
+}
+
+/// 流れを集める。
+#[derive(Default)]
+struct Collect {
+    info: Option<StreamInfo>,
+    windows: Vec<(u64, Vec<Vec<f32>>)>,
+    finished: bool,
+}
+
+impl AudioSink for Collect {
+    fn begin(&mut self, info: &StreamInfo) -> Result<(), EngineError> {
+        assert!(self.info.is_none(), "begin が 2 度");
+        self.info = Some(info.clone());
+        Ok(())
+    }
+
+    fn feed(
+        &mut self,
+        start: u64,
+        planes: &[&[f32]],
+        _mon: &dyn Monitor,
+    ) -> Result<(), EngineError> {
+        self.windows
+            .push((start, planes.iter().map(|p| p.to_vec()).collect()));
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), EngineError> {
+        self.finished = true;
+        Ok(())
+    }
+}
+
+fn series(
+    engine: &Engine,
+    plan: &Plan,
+    input: &Value,
+    cache: &mut NodeCache,
+    node: NodeId,
+    spans: Option<&Spans>,
+) -> Result<(Collect, u64), EngineError> {
+    let mut sink = Collect::default();
+    let stats =
+        engine.stream_node_series(plan, &fin(input), cache, node, spans, &mut sink, &NoMonitor)?;
+    assert_eq!(stats.windows, sink.windows.len() as u64, "渡した窓の数");
+    Ok((sink, stats.area.presolved))
+}
+
+/// ノードの出力の仕事（ノード自身の表を含む）をすべて解く。
+fn solve(engine: &Engine, plan: &Plan, input: &Value, cache: &mut NodeCache, node: NodeId) {
+    let m = engine
+        .missing_port_solves(plan, &fin(input), cache, node, PortSide::Output)
+        .unwrap();
+    let mut job = PresolveJob::new(m);
+    let mut steps = 0;
+    while !job.is_done() {
+        job.step(engine, plan, &fin(input), cache, 2, &NoMonitor)
+            .unwrap();
+        steps += 1;
+        assert!(steps < 1_000, "終わらない");
+    }
+}
+
+fn spans_list() -> Vec<(&'static str, Option<Spans>)> {
+    let mut two = Spans::one(5, 6);
+    two.push(2 * C + 100, 3 * C + 50);
+    vec![
+        ("全体", None),
+        (
+            "チャンクの途中からまたぐ",
+            Some(Spans::one(C / 2, C + C / 3)),
+        ),
+        ("境の 2 フレーム", Some(Spans::one(2 * C - 1, 2 * C + 1))),
+        ("離れた 2 つ", Some(two)),
+        (
+            "最後の半端なチャンク",
+            Some(Spans::one(3 * C + 7, 3 * C + 9)),
+        ),
+    ]
+}
+
+#[test]
+fn series_stream_like_the_reference() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, FRAMES, 31);
+    for (name, p) in [("リンク", linked()), ("M/S", mid_side())] {
+        let g = doc(&p, true);
+        let plan = compile(&engine, &g, &input);
+        let node = g.nodes[1].id;
+        let want = want_series(&engine, &input, &p);
+        assert!(
+            want.iter().flatten().any(|y| *y < -1.0),
+            "{name}：圧縮が掛かっていない"
+        );
+        let mut cache = NodeCache::new(512 << 20);
+        solve(&engine, &plan, &input, &mut cache, node);
+        let fp = engine
+            .port_fingerprint(&plan, &fin(&input), node, PortSide::Output)
+            .unwrap();
+        for (what, spans) in spans_list() {
+            let (sink, presolved) =
+                series(&engine, &plan, &input, &mut cache, node, spans.as_ref())
+                    .unwrap_or_else(|e| panic!("{name}・{what}：{e}"));
+            assert_eq!(presolved, 0, "{name}・{what}：窓の中で解き直した");
+            assert!(sink.finished, "{name}・{what}：finish がない");
+            let info = sink.info.as_ref().unwrap();
+            assert_eq!(
+                (info.rate, info.channels, info.frames),
+                (8_000, want.len(), FRAMES),
+                "{name}・{what}：形"
+            );
+            let got: Vec<(u64, u64)> = sink
+                .windows
+                .iter()
+                .map(|(s, p)| (*s, s + p[0].len() as u64))
+                .collect();
+            assert_eq!(
+                got,
+                stream_windows(FRAMES, spans.as_ref()),
+                "{name}・{what}：窓"
+            );
+            for (s, planes) in &sink.windows {
+                for (ch, plane) in planes.iter().enumerate() {
+                    let w = &want[ch][*s as usize..*s as usize + plane.len()];
+                    if let Some(i) = plane
+                        .iter()
+                        .zip(w)
+                        .position(|(x, y)| x.to_bits() != y.to_bits())
+                    {
+                        panic!(
+                            "{name}・{what}：系列 {ch} のフレーム {} が違う（{} と {}）",
+                            s + i as u64,
+                            plane[i],
+                            w[i]
+                        );
+                    }
+                }
+            }
+            assert!(
+                !cache.contains(&fp),
+                "{name}・{what}：ノードの出力をキャッシュに入れた"
+            );
+        }
+    }
+}
+
+#[test]
+fn series_waits_for_the_table() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, FRAMES, 32);
+    let g = doc(&linked(), true);
+    let plan = compile(&engine, &g, &input);
+    let node = g.nodes[1].id;
+    let mut cache = NodeCache::new(512 << 20);
+    let m = engine
+        .missing_port_solves(&plan, &fin(&input), &cache, node, PortSide::Output)
+        .unwrap();
+    assert_eq!(m.tasks.len(), 1, "test.dyn の表");
+    let err = series(&engine, &plan, &input, &mut cache, node, None).err();
+    assert!(matches!(err, Some(EngineError::Unsupported(_))), "{err:?}");
+    solve(&engine, &plan, &input, &mut cache, node);
+    series(&engine, &plan, &input, &mut cache, node, None).unwrap();
+}
+
+#[test]
+fn nodes_without_series_refuse() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, 2 * C, 33);
+    let unsupported = |g: &Graph, at: usize| {
+        let plan = compile(&engine, g, &input);
+        let mut cache = NodeCache::new(512 << 20);
+        let node = g.nodes[at].id;
+        solve(&engine, &plan, &input, &mut cache, node);
+        let err = series(&engine, &plan, &input, &mut cache, node, None).err();
+        let found = match &err {
+            Some(EngineError::Unsupported(_)) => true,
+            Some(EngineError::AtNode { source, .. }) => {
+                matches!(source.as_ref(), EngineError::Unsupported(_))
+            }
+            _ => false,
+        };
+        assert!(found, "{} の {at}：{err:?}", g.nodes[at].op);
+    };
+    let g = doc(&linked(), true);
+    unsupported(&g, 0);
+    unsupported(&g, 2);
+    unsupported(&doc(&linked(), false), 1);
+    let identity = DynParams {
+        ratio: 1.0,
+        ..DynParams::of(&DynStateParams::default())
+    };
+    unsupported(&doc(&identity, true), 1);
+    let mut iir = Graph::new_single();
+    iir.push_linear(
+        kura_engine::testing::stateful::OP_ID,
+        1,
+        json!({ "b0": 0.3, "b1": 0.2, "a1": -0.6, "lookahead": 0, "link": false, "grid": C, "wet": 1.0, "gainDb": 0.0 }),
+        1,
+    )
+    .unwrap();
+    unsupported(&iir, 0);
+}
+
+#[test]
+fn series_estimates_count_the_node() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, FRAMES, 34);
+    let g = doc(&linked(), true);
+    let plan = compile(&engine, &g, &input);
+    let node = g.nodes[1].id;
+    let area = Area::span(C / 2, C + 10);
+    let spec = || EstimateSpec::new(2).all_inputs(&plan, Source::Held);
+    let port = engine
+        .estimate(
+            &plan,
+            &spec().port_area(
+                plan.node_port(node, PortSide::Output).unwrap(),
+                area.clone(),
+            ),
+            None,
+        )
+        .unwrap();
+    let est = engine
+        .estimate(&plan, &spec().series_area(node, area.clone()), None)
+        .unwrap();
+    assert!(est.peak >= port.peak, "{} < {}", est.peak, port.peak);
+    // ノードの出力がキャッシュにあっても、系列の見積もりはノードを描く分を数える
+    let mut cache = NodeCache::new(512 << 20);
+    let inputs = fin(&input);
+    engine
+        .render_cached(
+            &plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let probe = || CacheProbe {
+        inputs: &inputs,
+        cache: &cache,
+    };
+    let port_hit = engine
+        .estimate(
+            &plan,
+            &spec().port_area(
+                plan.node_port(node, PortSide::Output).unwrap(),
+                area.clone(),
+            ),
+            Some(probe()),
+        )
+        .unwrap();
+    let hit = engine
+        .estimate(&plan, &spec().series_area(node, area), Some(probe()))
+        .unwrap();
+    assert!(
+        hit.peak > port_hit.peak,
+        "{} と {}",
+        hit.peak,
+        port_hit.peak
+    );
+}

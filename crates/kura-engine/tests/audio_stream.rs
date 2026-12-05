@@ -129,11 +129,11 @@ fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize
         } else {
             random_audio_chain(&engine, &mut r, &input.shape(), len)
         };
-        with_state += usize::from(
-            g.nodes
-                .iter()
-                .any(|n| n.op == kura_engine::testing::stateful::OP_ID || n.op == "audio.eq"),
-        );
+        with_state += usize::from(g.nodes.iter().any(|n| {
+            n.op == kura_engine::testing::stateful::OP_ID
+                || n.op == kura_engine::testing::dynamics::OP_ID
+                || n.op == "audio.eq"
+        }));
         let Some(plan) = compile(&engine, &g, &input) else {
             continue;
         };
@@ -822,6 +822,8 @@ fn audio_analyses(engine: &Engine) -> Vec<std::sync::Arc<dyn kura_engine::analys
         kura_engine::testing::stateful::STATE_ID,
         // M17 段 2：イコライザの状態の表（内部用でカタログに出ないので、下の見張りでは気づけない）
         "audio.eq_state",
+        // M18 段 1：試験のダイナミクスの操作の状態の表（内部用）
+        kura_engine::testing::dynamics::STATE_ID,
     ];
     let all: Vec<_> = ids
         .iter()

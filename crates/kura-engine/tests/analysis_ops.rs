@@ -593,6 +593,13 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "identity",
         "wet 0・gain 0 dB は入力のまま（Identity）で、状態の表を申告しない",
     ),
+    // M18 段 1：試験のダイナミクスの操作。比 1・makeup 0 dB・mix 1 は入力のまま（Identity）
+    (
+        kura_engine::testing::dynamics::OP_ID,
+        1,
+        "identity",
+        "比 1・makeup 0 dB・mix 1 は入力のまま（Identity）で、状態の表を申告しない",
+    ),
 ];
 
 /// 構造の網：登録したすべての操作（旧版を含む）の例で、申告した解析を計画どおりに解き、実行器が渡した値＝別に求めた値、

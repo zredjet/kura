@@ -9,6 +9,7 @@
 
 pub mod biquad;
 pub mod digest;
+pub mod dynamics;
 pub mod fft;
 pub mod fir;
 pub mod resample;
@@ -67,6 +68,24 @@ pub trait AudioKernel: Send + Sync {
     /// （`MetaAccess::Map`）は None（実行器が入力 0 のメタデータを写す）。既定は None。
     fn meta(&self) -> Option<AudioMeta> {
         None
+    }
+    /// 組ごとの表示だけの系列の数（M18 段 1。docs/editing.md §18.8：圧縮量など、出力の値ではなく操作の内部の値）。系列の
+    /// チャンネル k·s + i は組 k の i 本目（s はこの値。組は [`AudioKernel::lane_width`] と同じ）。既定 0（系列を出さない）。
+    fn series_width(&self) -> usize {
+        0
+    }
+    /// 組 `lane` の系列を、フレーム `start` から `outs[i].len()` フレームずつ描く（`outs` は系列の順で長さは
+    /// [`AudioKernel::series_width`]、どれも同じ長さ）。出力と同じ位置の値で、同じ位置にはいつも同じ値（区間の切り方・
+    /// 出力の音を描いたかによらない）。既定は `Unsupported`。
+    fn render_series(
+        &self,
+        _lane: usize,
+        _start: u64,
+        _outs: &mut [&mut [f32]],
+    ) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported(
+            "この操作は表示だけの系列を出しません".into(),
+        ))
     }
 }
 
@@ -225,6 +244,64 @@ pub fn render_chunks(
         }
     }
     Ok((Audio::from_chunks(k.rate(), frames, table, meta)?, shared))
+}
+
+/// 核の表示だけの系列の [start, end)（出力の長さで切る）を描いて、系列のチャンネルの順の平面にする（M18 段 1。
+/// docs/editing.md §18.8）。（組, チャンク）ごとに `par_blocks` で描く（値は分け方によらない。核の約束）。系列を出さない核は
+/// `Unsupported`。
+pub fn render_series_span(
+    k: &dyn AudioKernel,
+    start: u64,
+    end: u64,
+    mon: &dyn Monitor,
+) -> Result<Vec<Vec<f32>>, EngineError> {
+    let s = k.series_width();
+    if s == 0 {
+        return Err(EngineError::Unsupported(
+            "この操作は表示だけの系列を出しません".into(),
+        ));
+    }
+    let (_, lanes) = lanes_of(k)?;
+    let end = end.min(k.frames());
+    let start = start.min(end);
+    let len =
+        usize::try_from(end - start).map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
+    let c = AUDIO_CHUNK as u64;
+    let first = start / c;
+    let count = usize::try_from(end.div_ceil(c).saturating_sub(first))
+        .map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
+    let tasks = lanes
+        .checked_mul(count)
+        .ok_or_else(|| EngineError::Limit("音声が長すぎます".into()))?;
+    let drawn = par_blocks(tasks, mon, |t| {
+        let (lane, j) = (t / count.max(1), (t % count.max(1)) as u64);
+        let a = ((first + j) * c).max(start);
+        let b = ((first + j + 1) * c).min(end);
+        let n = usize::try_from(b.saturating_sub(a)).unwrap_or(0);
+        let mut outs: Vec<Vec<f32>> = (0..s)
+            .map(|_| crate::codec::try_vec(n, 0f32))
+            .collect::<Result<_, _>>()?;
+        if n > 0 {
+            let mut refs: Vec<&mut [f32]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
+            k.render_series(lane, a, &mut refs)?;
+        }
+        Ok(outs)
+    })?;
+    let mut planes: Vec<Vec<f32>> = (0..lanes * s)
+        .map(|_| {
+            let mut p = Vec::new();
+            p.try_reserve_exact(len)
+                .map_err(|_| EngineError::Limit("系列が大きすぎます".into()))?;
+            Ok(p)
+        })
+        .collect::<Result<_, EngineError>>()?;
+    for (t, group) in drawn.into_iter().enumerate() {
+        let lane = t / count.max(1);
+        for (i, part) in group.into_iter().enumerate() {
+            planes[lane * s + i].extend_from_slice(&part);
+        }
+    }
+    Ok(planes)
 }
 
 /// [`render_all`] が出力の値のほかに使う作業領域（`Op::work_bytes`）：並列の仕事（チャンク 1 つ）ごとの核の作業列

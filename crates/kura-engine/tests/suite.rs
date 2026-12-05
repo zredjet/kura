@@ -61,6 +61,7 @@ pub mod recipe;
 pub mod region;
 pub mod relative_ops;
 pub mod rules;
+pub mod series_stream;
 pub mod session;
 pub mod sprite_vectors;
 pub mod stateful;

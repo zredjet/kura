@@ -39,7 +39,8 @@ pub const STATE_GRID: u64 = 65_536;
 /// 状態の NaN を揃えるビット列（quiet NaN、符号なし）。
 pub const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
 
-/// 組 1 つの状態の語の数の上限（表の読み手が断る大きさ。M18 の先読みの列を含めても足りる）。
+/// 組 1 つの状態の語の数の上限（表の読み手が断る大きさ）。先読みの列は状態に持たず、入力を読み直す（[`Stateful::history`]。
+/// M18 段 1）。
 pub const MAX_STATE_LEN: usize = 1 << 20;
 
 /// 正規の形の頭の印。
@@ -53,6 +54,81 @@ const FLAG_NON_FINITE: u32 = 1;
 /// 入力を読んで食べる区切り（フレーム。値に効かない）。
 const BLOCK: usize = 4_096;
 
+/// 処理に渡す入力の窓（組のチャンネルの順の平面。M18 段 1）。どの平面も [pos − past, pos + m) の標本で、処理は後ろの m 個
+/// （[pos, pos + m)）を食べ、前の past 個（読み直した過去）は読むだけ。past は処理の [`Stateful::history`]。0 より前の位置と
+/// 有限でない標本は 0 にしてある。
+#[derive(Clone, Copy)]
+pub struct Feed<'a> {
+    planes: &'a [&'a [f32]],
+    past: usize,
+    len: usize,
+}
+
+impl<'a> Feed<'a> {
+    /// 窓を作る（どの平面も長さ past 以上で同じ長さ。違えば None）。
+    pub fn new(planes: &'a [&'a [f32]], past: usize) -> Option<Self> {
+        let n = planes.first().map_or(past, |p| p.len());
+        if n < past || planes.iter().any(|p| p.len() != n) {
+            return None;
+        }
+        Some(Self {
+            planes,
+            past,
+            len: n - past,
+        })
+    }
+
+    /// 食べる標本の数（m）。
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// 食べる標本がないか。
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// 組の幅（平面の数）。
+    pub fn width(&self) -> usize {
+        self.planes.len()
+    }
+
+    /// 過去の長さ（past）。
+    pub fn past(&self) -> usize {
+        self.past
+    }
+
+    /// 組のチャンネル `c` の食べる標本（[pos, pos + m)）。
+    pub fn eaten(&self, c: usize) -> &'a [f32] {
+        self.planes.get(c).map_or(&[], |p| &p[self.past..])
+    }
+
+    /// 組のチャンネル `c` の過去を含む平面（[pos − past, pos + m)。添字 past + t が食べる標本 t、past + t − d が d 前の標本）。
+    pub fn with_past(&self, c: usize) -> &'a [f32] {
+        self.planes.get(c).map_or(&[], |p| p)
+    }
+}
+
+/// 処理が書く出力（M18 段 1）。`audio` は t 番目の入力を食べたときの出力（位置 pos + t − after）を組のチャンネルの順に、
+/// `series` は同じ位置の表示だけの系列（組の [`Stateful::series`] 本）を書く。どれも長さ m。None は書かない（表を作るときは
+/// どちらも None）。
+pub struct Outs<'o, 'p> {
+    /// 出力の音（組のチャンネルの順）。
+    pub audio: Option<&'o mut [&'p mut [f32]]>,
+    /// 表示だけの系列（圧縮量など）。
+    pub series: Option<&'o mut [&'p mut [f32]]>,
+}
+
+impl Outs<'_, '_> {
+    /// 何も書かない。
+    pub fn none() -> Self {
+        Self {
+            audio: None,
+            series: None,
+        }
+    }
+}
+
 /// 状態を運ぶ処理（組ごと）。組 k はチャンネル [k·w, (k+1)·w)（w は [`Stateful::lane_width`]）。
 pub trait Stateful: Send + Sync {
     /// チャンネルの数（入力と出力で同じ）。
@@ -63,31 +139,46 @@ pub trait Stateful: Send + Sync {
     fn state_len(&self) -> usize;
     /// 先読み（フレーム）。出力 i は入力 i + after を食べたときに出る。
     fn after(&self) -> u64;
+    /// 読み直す過去（フレーム。M18 段 1）：`run` が、食べる位置より前のこの長さの入力を読める（[`Feed`]）。遅らせた入力
+    /// （先読みの列）は状態に持たず、ここから読む。`after` 以下（核は格子の頭 kG + after からこの長さ戻った kG 以降しか
+    /// 読まないので、届く範囲 `Aligned { before: 0, after }` のまま覆える）。既定 0。
+    fn history(&self) -> u64 {
+        0
+    }
+    /// 組ごとの表示だけの系列の数（M18 段 1。圧縮量など。出力の値ではなく処理の内部の値）。既定 0。
+    fn series(&self) -> usize {
+        0
+    }
     /// 組 `lane` の初めの状態（入力を何も食べていない状態）を `st` に書く。
     fn init(&self, lane: usize, st: &mut [f64]);
-    /// 組 `lane` の入力（絶対位置 `pos` から、組のチャンネルの順の平面。どれも同じ長さ m。有限でない標本は 0 に替えてある）を
-    /// 食べて状態 `st` を進める。`out` があれば、t 番目の入力を食べたときの出力（位置 pos + t − after）を `out[c][t]` に書く
-    /// （長さ m）。区切り方によらない（[p, q) と [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力）。
-    fn run(
-        &self,
-        lane: usize,
-        st: &mut [f64],
-        pos: u64,
-        input: &[&[f32]],
-        out: Option<&mut [&mut [f32]]>,
-    );
+    /// 組 `lane` の入力の窓（食べる標本は絶対位置 `pos` から m 個。[`Feed`]）を食べて状態 `st` を進め、`out` の書く先
+    /// （[`Outs`]）に t 番目の入力を食べたときの出力・系列（位置 pos + t − after）を書く。区切り方によらない（[p, q) と
+    /// [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力・系列）。
+    fn run(&self, lane: usize, st: &mut [f64], pos: u64, input: &Feed<'_>, out: &mut Outs<'_, '_>);
 }
 
-/// 組の数（チャンネルの数 ÷ 幅。幅が 0・割り切れなければ内部の誤り）。
+/// 組の数（チャンネルの数 ÷ 幅。幅が 0・割り切れない・状態が大きすぎる・過去が先読みより長ければ内部の誤り）。
 fn lane_count(m: &dyn Stateful) -> Result<usize, EngineError> {
     let (c, w) = (m.channels(), m.lane_width());
-    if w == 0 || c % w != 0 || m.state_len() > MAX_STATE_LEN {
+    if w == 0
+        || c % w != 0
+        || m.state_len() > MAX_STATE_LEN
+        || m.history() > m.after()
+        || usize::try_from(m.history()).is_err()
+    {
         return Err(EngineError::Internal(format!(
-            "状態を運ぶ処理の組の形が正しくありません（{c} チャンネル・幅 {w}・状態 {}）",
-            m.state_len()
+            "状態を運ぶ処理の組の形が正しくありません（{c} チャンネル・幅 {w}・状態 {}・過去 {}・先読み {}）",
+            m.state_len(),
+            m.history(),
+            m.after()
         )));
     }
     Ok(c / w)
+}
+
+/// 処理の過去の長さ（`lane_count` で確かめたあとに使う）。
+fn past_of(m: &dyn Stateful) -> usize {
+    usize::try_from(m.history()).unwrap_or(0)
 }
 
 /// 状態の NaN を揃える。
@@ -319,12 +410,14 @@ impl AnalysisOutput for StateTable {
     }
 }
 
-/// 組 1 つの作りかけ：今の状態と、書いた格子の状態。
+/// 組 1 つの作りかけ：今の状態と、書いた格子の状態と、窓をまたぐ過去。
 struct LaneBuild {
     st: Vec<f64>,
     entries: Vec<f64>,
     /// 書いた格子の数。
     written: u64,
+    /// 組のチャンネルごとの、食べた所の直前の過去（長さ past。有限でない標本は 0。作業領域で表には入れない）。
+    tail: Vec<Vec<f32>>,
 }
 
 /// 状態の表を頭から順に流して作る（`Analysis::run` と `Analysis::stream` が使う）。組は `par_blocks` で並べる。
@@ -345,6 +438,7 @@ impl TableBuilder {
         let lanes = lane_count(machine.as_ref())?;
         let grid = grid.max(1);
         let len = machine.state_len();
+        let (w, past) = (machine.lane_width(), past_of(machine.as_ref()));
         let mut list = Vec::with_capacity(lanes);
         for lane in 0..lanes {
             let mut st = crate::codec::try_vec(len, 0f64)?;
@@ -353,6 +447,9 @@ impl TableBuilder {
                 st,
                 entries: Vec::new(),
                 written: 0,
+                tail: (0..w)
+                    .map(|_| crate::codec::try_vec(past, 0f32))
+                    .collect::<Result<_, _>>()?,
             }));
         }
         Ok(Self {
@@ -424,11 +521,12 @@ impl TableBuilder {
             .filter(|e| *e <= self.frames.max())
             .ok_or_else(|| EngineError::Internal("状態の表の流れが長さを超えました".into()))?;
         let w = self.machine.lane_width();
+        let past = past_of(self.machine.as_ref());
         let flags = par_blocks(self.lanes.len(), cx.mon, |lane| {
             let chans = &planes[lane * w..(lane + 1) * w];
-            // 有限でない標本を 0 にした写しは BLOCK ずつ（窓まるごとは写さない）
-            let mut clean: Vec<Vec<f32>> = (0..w)
-                .map(|_| crate::codec::try_vec(m.min(BLOCK), 0f32))
+            // 過去と、有限でない標本を 0 にした写しの窓は BLOCK ずつ（窓まるごとは写さない）
+            let mut win: Vec<Vec<f32>> = (0..w)
+                .map(|_| crate::codec::try_vec(past + m.min(BLOCK), 0f32))
                 .collect::<Result<_, _>>()?;
             let mut bad = false;
             let mut lb = self.lanes[lane]
@@ -437,8 +535,8 @@ impl TableBuilder {
             let mut t = 0usize;
             while t < m {
                 let n = (m - t).min(BLOCK);
-                for (c, p) in clean.iter_mut().zip(chans) {
-                    for (o, x) in c[..n].iter_mut().zip(&p[t..t + n]) {
+                for (c, p) in win.iter_mut().zip(chans) {
+                    for (o, x) in c[past..past + n].iter_mut().zip(&p[t..t + n]) {
                         if x.is_finite() {
                             *o = *x;
                         } else {
@@ -447,8 +545,7 @@ impl TableBuilder {
                         }
                     }
                 }
-                let refs: Vec<&[f32]> = clean.iter().map(|c| &c[..n]).collect();
-                self.consume(lane, &mut lb, start + t as u64, Some(&refs), n)?;
+                self.consume(lane, &mut lb, start + t as u64, &mut win, n)?;
                 t += n;
             }
             Ok(bad)
@@ -458,26 +555,23 @@ impl TableBuilder {
         Ok(())
     }
 
-    /// 組 `lane` で、絶対位置 `pos` から `m` 個の入力（None は 0）を食べ、格子の境（kG + after）に来るたびに状態を書く。
+    /// 組 `lane` で、絶対位置 `pos` から `n` 個の入力（`win[c][past..past + n]`。前の past 個はここで過去を入れる）を食べ、
+    /// 格子の境（kG + after）に来るたびに状態を書く。終わったら過去を食べた所の直前に進める。
     fn consume(
         &self,
         lane: usize,
         lb: &mut LaneBuild,
         pos: u64,
-        input: Option<&[&[f32]]>,
-        m: usize,
+        win: &mut [Vec<f32>],
+        n: usize,
     ) -> Result<(), EngineError> {
         let after = self.machine.after();
-        let w = self.machine.lane_width();
-        let zeros: Vec<Vec<f32>> = if input.is_none() {
-            (0..w)
-                .map(|_| crate::codec::try_vec(m.min(BLOCK), 0f32))
-                .collect::<Result<_, _>>()?
-        } else {
-            Vec::new()
-        };
+        let past = past_of(self.machine.as_ref());
+        for (c, tail) in win.iter_mut().zip(&lb.tail) {
+            c[..past].copy_from_slice(tail);
+        }
         let mut t = 0usize;
-        while t < m {
+        while t < n {
             let p = pos + t as u64;
             let next = self.boundary(lb.written, after)?;
             if p == next {
@@ -486,21 +580,16 @@ impl TableBuilder {
             }
             // 次の境の手前まで（境は p より後ろ）
             let room = usize::try_from(next - p).unwrap_or(usize::MAX);
-            let mut seg = (m - t).min(room);
-            if input.is_none() {
-                seg = seg.min(BLOCK);
-            }
-            match input {
-                Some(planes) => {
-                    let refs: Vec<&[f32]> = planes.iter().map(|q| &q[t..t + seg]).collect();
-                    self.machine.run(lane, &mut lb.st, p, &refs, None);
-                }
-                None => {
-                    let refs: Vec<&[f32]> = zeros.iter().map(|q| &q[..seg]).collect();
-                    self.machine.run(lane, &mut lb.st, p, &refs, None);
-                }
-            }
+            let seg = (n - t).min(room);
+            let refs: Vec<&[f32]> = win.iter().map(|q| &q[t..past + t + seg]).collect();
+            let feed = Feed::new(&refs, past)
+                .ok_or_else(|| EngineError::Internal("状態の表の窓の形が違います".into()))?;
+            self.machine
+                .run(lane, &mut lb.st, p, &feed, &mut Outs::none());
             t += seg;
+        }
+        for (c, tail) in win.iter().zip(lb.tail.iter_mut()) {
+            tail.copy_from_slice(&c[n..n + past]);
         }
         Ok(())
     }
@@ -539,19 +628,29 @@ impl TableBuilder {
         let need = grid_count(n, self.grid);
         let after = self.machine.after();
         let lanes = self.lanes.len();
+        let (w, past) = (self.machine.lane_width(), past_of(self.machine.as_ref()));
         // 入力の中の境（kG + after < n）は流す間に書いてある。残りの境（先読みで入力の終わりより後ろ）まで 0 を食べて書く
+        // （過去は入力の終わりの標本から続く）
         let built = par_blocks(lanes, cx.mon, |lane| {
             let mut lb = self.lanes[lane]
                 .lock()
                 .map_err(|_| EngineError::Internal("状態の表の作りかけの錠が壊れました".into()))?;
+            let mut win: Vec<Vec<f32>> = Vec::new();
             let mut pos = self.consumed;
             while lb.written < need {
                 let target = self.boundary(lb.written, after)?;
-                if pos < target {
-                    let m = usize::try_from(target - pos)
-                        .map_err(|_| EngineError::Limit("先読みが長すぎます".into()))?;
-                    self.consume(lane, &mut lb, pos, None, m)?;
-                    pos = target;
+                while pos < target {
+                    let m = usize::try_from((target - pos).min(BLOCK as u64)).unwrap_or(BLOCK);
+                    if win.is_empty() {
+                        win = (0..w)
+                            .map(|_| crate::codec::try_vec(past + BLOCK, 0f32))
+                            .collect::<Result<_, _>>()?;
+                    }
+                    for c in win.iter_mut() {
+                        c[past..].fill(0.0);
+                    }
+                    self.consume(lane, &mut lb, pos, &mut win, m)?;
+                    pos += m as u64;
                 }
                 if pos != target {
                     return Err(EngineError::Internal(
@@ -659,6 +758,13 @@ pub fn table_estimate(
     }
 }
 
+/// 核が描くもの（出力の音か、表示だけの系列か）。どちらでも状態の進み方は同じなので、覚えは分け合う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Draw {
+    Audio,
+    Series,
+}
+
 /// 覚え：組の直前の描画が終わった位置と、そのときの状態（格子の区間 `interval` の中で流したもの）。
 struct Memo {
     interval: u64,
@@ -708,56 +814,83 @@ impl StatefulKernel {
         })
     }
 
-    /// 組 `lane` の入力 [from, to)（絶対位置。終わりの後ろは 0）を食べて `st` を進め、`out` があれば出力を書く
-    /// （`out[c][off..]` に、食べた順に）。
+    /// 組 `lane` の入力 [from, to)（絶対位置。終わりの後ろは 0）を、過去（[`Stateful::history`]。0 より前は 0）を読み直して
+    /// 食べ、`st` を進める。`out` があれば、その種類（音か系列）を `out[c][off..]` に食べた順に書く。
     fn eat(
         &self,
         lane: usize,
         st: &mut [f64],
         from: u64,
         to: u64,
-        mut out: Option<(&mut [&mut [f32]], usize)>,
+        mut out: Option<(Draw, &mut [&mut [f32]], usize)>,
     ) -> Result<(), EngineError> {
         let w = self.machine.lane_width();
+        let past = past_of(self.machine.as_ref());
         let len = usize::try_from(to.saturating_sub(from)).map_or(BLOCK, |l| l.min(BLOCK));
         let mut bufs: Vec<Vec<f32>> = (0..w)
-            .map(|_| crate::codec::try_vec(len, 0f32))
+            .map(|_| crate::codec::try_vec(past + len, 0f32))
             .collect::<Result<_, _>>()?;
         let mut p = from;
         while p < to {
             let m = usize::try_from((to - p).min(len as u64)).unwrap_or(len);
+            // 読む区間 [p − past, p + m)。0 より前は 0
+            let lead = usize::try_from(p.min(past as u64)).unwrap_or(0);
+            let zero = past - lead;
             for (c, b) in bufs.iter_mut().enumerate() {
-                self.input.read(lane * w + c, p, &mut b[..m])?;
-                for x in b[..m].iter_mut() {
+                b[..zero].fill(0.0);
+                self.input
+                    .read(lane * w + c, p - lead as u64, &mut b[zero..past + m])?;
+                for x in b[..past + m].iter_mut() {
                     if !x.is_finite() {
                         *x = 0.0;
                     }
                 }
             }
-            let refs: Vec<&[f32]> = bufs.iter().map(|b| &b[..m]).collect();
+            let refs: Vec<&[f32]> = bufs.iter().map(|b| &b[..past + m]).collect();
+            let feed = Feed::new(&refs, past)
+                .ok_or_else(|| EngineError::Internal("核の入力の窓の形が違います".into()))?;
             match out.as_mut() {
-                Some((outs, off)) => {
+                Some((kind, outs, off)) => {
                     let mut slices: Vec<&mut [f32]> =
                         outs.iter_mut().map(|o| &mut o[*off..*off + m]).collect();
-                    self.machine
-                        .run(lane, st, p, &refs, Some(slices.as_mut_slice()));
+                    let mut o = match kind {
+                        Draw::Audio => Outs {
+                            audio: Some(slices.as_mut_slice()),
+                            series: None,
+                        },
+                        Draw::Series => Outs {
+                            audio: None,
+                            series: Some(slices.as_mut_slice()),
+                        },
+                    };
+                    self.machine.run(lane, st, p, &feed, &mut o);
                     *off += m;
                 }
-                None => self.machine.run(lane, st, p, &refs, None),
+                None => self.machine.run(lane, st, p, &feed, &mut Outs::none()),
             }
             p += m as u64;
         }
         Ok(())
     }
 
-    /// 組 `lane` の出力 [a, a + m) を描く（`outs` は組のチャンネルの順・長さ m）。
-    fn draw(&self, lane: usize, a: u64, outs: &mut [&mut [f32]]) -> Result<(), EngineError> {
+    /// 組 `lane` の出力 [a, a + m) を描く（`outs` は組のチャンネルの順か系列の順・長さ m。`kind` が音か系列か）。
+    fn draw(
+        &self,
+        lane: usize,
+        a: u64,
+        kind: Draw,
+        outs: &mut [&mut [f32]],
+    ) -> Result<(), EngineError> {
         let m = outs.first().map_or(0, |o| o.len());
         let slot = self
             .memo
             .get(lane)
             .ok_or_else(|| EngineError::Internal(format!("核に組 {lane} はありません")))?;
-        if outs.len() != self.machine.lane_width() || outs.iter().any(|o| o.len() != m) {
+        let width = match kind {
+            Draw::Audio => self.machine.lane_width(),
+            Draw::Series => self.machine.series(),
+        };
+        if width == 0 || outs.len() != width || outs.iter().any(|o| o.len() != m) {
             return Err(EngineError::Internal(
                 "組の出力の数が幅と違うか、長さがそろっていません".into(),
             ));
@@ -803,13 +936,13 @@ impl StatefulKernel {
                 &mut st,
                 sa,
                 e.saturating_add(after),
-                Some((&mut *outs, usize::try_from(s - a).unwrap_or(0))),
+                Some((kind, &mut *outs, usize::try_from(s - a).unwrap_or(0))),
             )?;
             last = Some((k, e));
             s = e;
         }
-        // 有限でない入力の位置は、元の値をそのまま出す
-        if self.table.non_finite() {
+        // 有限でない入力の位置は、元の値をそのまま出す（音だけ。系列はそのまま）
+        if kind == Draw::Audio && self.table.non_finite() {
             let w = self.machine.lane_width();
             let mut raw = crate::codec::try_vec(m, 0f32)?;
             for (c, o) in outs.iter_mut().enumerate() {
@@ -856,7 +989,7 @@ impl AudioKernel for StatefulKernel {
         }
         let (lane, at) = (ch / w, ch % w);
         if w == 1 {
-            return self.draw(lane, start, &mut [out]);
+            return self.draw(lane, start, Draw::Audio, &mut [out]);
         }
         let mut others: Vec<Vec<f32>> = (0..w)
             .map(|c| crate::codec::try_vec(if c == at { 0 } else { out.len() }, 0f32))
@@ -872,7 +1005,7 @@ impl AudioKernel for StatefulKernel {
                 outs.push(o.as_mut_slice());
             }
         }
-        self.draw(lane, start, &mut outs)
+        self.draw(lane, start, Draw::Audio, &mut outs)
     }
 
     fn render_lane(
@@ -881,13 +1014,37 @@ impl AudioKernel for StatefulKernel {
         start: u64,
         outs: &mut [&mut [f32]],
     ) -> Result<(), EngineError> {
-        self.draw(lane, start, outs)
+        self.draw(lane, start, Draw::Audio, outs)
+    }
+
+    fn series_width(&self) -> usize {
+        self.machine.series()
+    }
+
+    fn render_series(
+        &self,
+        lane: usize,
+        start: u64,
+        outs: &mut [&mut [f32]],
+    ) -> Result<(), EngineError> {
+        if self.machine.series() == 0 {
+            return Err(EngineError::Unsupported(
+                "この操作は表示だけの系列を出しません".into(),
+            ));
+        }
+        self.draw(lane, start, Draw::Series, outs)
     }
 }
 
-/// 状態を運ぶ操作の作業領域（`Op::work_bytes`）：組ごとの覚え（`shared`）と、仕事ごとの読みの列（幅 × [`BLOCK`] × 4）・
-/// 組のほかのチャンネルの出力（幅 × チャンク × 4）・核の描き手の分（`render_all_work` の幅倍）。
-pub fn stateful_work(out: &Shape, width: u64, lanes: u64, state_len: u64) -> crate::op::Work {
+/// 状態を運ぶ操作の作業領域（`Op::work_bytes`）：組ごとの覚え（`shared`）と、仕事ごとの読みの列（幅 × ([`BLOCK`] ＋ 過去
+/// `history`) × 4 × 2）・組のほかのチャンネルの出力（幅 × チャンク × 4）・核の描き手の分（`render_all_work` の幅倍）。
+pub fn stateful_work(
+    out: &Shape,
+    width: u64,
+    lanes: u64,
+    state_len: u64,
+    history: u64,
+) -> crate::op::Work {
     let base = crate::audio::render_all_work(out);
     let chunk = match out {
         Shape::Audio { frames, .. } => frames.max().min(AUDIO_CHUNK as u64),
@@ -898,7 +1055,11 @@ pub fn stateful_work(out: &Shape, width: u64, lanes: u64, state_len: u64) -> cra
         per_task: base
             .per_task
             .saturating_mul(width.max(1))
-            .saturating_add(width.saturating_mul(BLOCK as u64 * 4 * 2))
+            .saturating_add(
+                width
+                    .saturating_mul((BLOCK as u64).saturating_add(history))
+                    .saturating_mul(4 * 2),
+            )
             .saturating_add(width.saturating_mul(chunk).saturating_mul(4))
             .saturating_add(state_len.saturating_mul(8)),
     }
@@ -1138,16 +1299,16 @@ mod tests {
                 _: usize,
                 st: &mut [f64],
                 pos: u64,
-                input: &[&[f32]],
-                mut out: Option<&mut [&mut [f32]]>,
+                input: &Feed<'_>,
+                out: &mut Outs<'_, '_>,
             ) {
-                for (t, x) in input[0].iter().enumerate() {
+                for (t, x) in input.eaten(0).iter().enumerate() {
                     if pos + t as u64 == 50 {
                         st[0] = f64::from_bits(0x7FF8_0000_0000_0042);
                     } else {
                         st[0] = st[0] * 0.5 + f64::from(*x);
                     }
-                    if let Some(o) = out.as_mut() {
+                    if let Some(o) = out.audio.as_mut() {
                         o[0][t] = st[0] as f32;
                     }
                 }
@@ -1325,16 +1486,143 @@ mod tests {
                 0
             }
             fn init(&self, _: usize, _: &mut [f64]) {}
+            fn run(&self, _: usize, _: &mut [f64], _: u64, _: &Feed<'_>, _: &mut Outs<'_, '_>) {}
+        }
+        assert!(TableBuilder::new(Arc::new(Odd), 10, Dim::Exact(5)).is_err());
+        // 過去が先読みより長い処理は作れない（核は格子の頭より前を読めない）
+        struct Long;
+        impl Stateful for Long {
+            fn channels(&self) -> usize {
+                1
+            }
+            fn lane_width(&self) -> usize {
+                1
+            }
+            fn state_len(&self) -> usize {
+                1
+            }
+            fn after(&self) -> u64 {
+                3
+            }
+            fn history(&self) -> u64 {
+                4
+            }
+            fn init(&self, _: usize, _: &mut [f64]) {}
+            fn run(&self, _: usize, _: &mut [f64], _: u64, _: &Feed<'_>, _: &mut Outs<'_, '_>) {}
+        }
+        assert!(TableBuilder::new(Arc::new(Long), 10, Dim::Exact(5)).is_err());
+        // 系列を出さない処理の系列は断る
+        assert!(matches!(
+            k.render_series(0, 0, &mut [&mut x[..]]),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(k.series_width(), 0);
+        // 窓の形が違えば作らない
+        let (p3, p4) = ([0f32; 3], [0f32; 4]);
+        assert!(Feed::new(&[&p3[..], &p4[..]], 0).is_none());
+        assert!(Feed::new(&[&p3[..]], 4).is_none());
+        let one = [&p4[..]];
+        let f = Feed::new(&one, 1).unwrap();
+        assert_eq!((f.len(), f.past(), f.width()), (3, 1, 1));
+        assert!(f.eaten(1).is_empty() && f.with_past(1).is_empty());
+    }
+
+    /// 過去を読む処理：出力は食べた標本と d 前の標本の差。表から再開しても、区間を順不同・1・7 フレームずつ描いても、
+    /// 先頭から順に流した素朴な参照とビット一致（格子より長い過去・C を割り切らない格子・入力の頭と終わりをまたぐ過去）。
+    #[test]
+    fn history_is_read_back_across_windows_and_grids() {
+        struct Diff {
+            d: u64,
+        }
+        impl Stateful for Diff {
+            fn channels(&self) -> usize {
+                2
+            }
+            fn lane_width(&self) -> usize {
+                1
+            }
+            fn state_len(&self) -> usize {
+                1
+            }
+            fn after(&self) -> u64 {
+                self.d
+            }
+            fn history(&self) -> u64 {
+                self.d
+            }
+            fn init(&self, _: usize, st: &mut [f64]) {
+                st[0] = 0.0;
+            }
             fn run(
                 &self,
                 _: usize,
-                _: &mut [f64],
+                st: &mut [f64],
                 _: u64,
-                _: &[&[f32]],
-                _: Option<&mut [&mut [f32]]>,
+                input: &Feed<'_>,
+                out: &mut Outs<'_, '_>,
             ) {
+                let (x, all, past) = (input.eaten(0), input.with_past(0), input.past());
+                for t in 0..input.len() {
+                    let old = f64::from(all[past + t - self.d as usize]);
+                    st[0] = st[0] * 0.75 + f64::from(x[t]) - old;
+                    if let Some(o) = out.audio.as_mut() {
+                        o[0][t] = (st[0] + old) as f32;
+                    }
+                }
             }
         }
-        assert!(TableBuilder::new(Arc::new(Odd), 10, Dim::Exact(5)).is_err());
+        let limits = crate::Limits::default();
+        let cx = AnalyzeCx {
+            mon: &NoMonitor,
+            limits: &limits,
+        };
+        for (d, grid, frames) in [
+            (0, 5, 300),
+            (1, 1, 200),
+            (9, 4, 500),
+            (700, 300, 2_100),
+            (64, 4_096, 9_001),
+        ] {
+            let a = noise(8_000, 2, frames, d ^ grid);
+            let n = frames as usize;
+            // 参照：入力 q（q ≥ n は 0）を順に食べ、出力 q − d を書く
+            let mut want = vec![vec![0f32; n]; 2];
+            for (ch, w) in want.iter_mut().enumerate() {
+                let mut x = vec![0f32; n];
+                a.read(ch, 0, &mut x).unwrap();
+                let at = |q: i64| {
+                    if q < 0 || q >= n as i64 {
+                        0.0
+                    } else {
+                        f64::from(x[q as usize])
+                    }
+                };
+                let mut s = 0.0f64;
+                for q in 0..(n as i64 + d as i64) {
+                    let old = at(q - d as i64);
+                    s = s * 0.75 + at(q) - old;
+                    if q >= d as i64 {
+                        w[(q - d as i64) as usize] = (s + old) as f32;
+                    }
+                }
+            }
+            let m = Arc::new(Diff { d });
+            let t = Arc::new(
+                TableBuilder::solve(m.clone(), grid, &Value::Audio(a.clone()), &cx).unwrap(),
+            );
+            let k = StatefulKernel::new(m, grid, t, a.clone()).unwrap();
+            let want = bits(&want);
+            assert_eq!(bits(&draw(&k, &[(0, frames)])), want, "全体 {d} {grid}");
+            for step in [1u64, 7] {
+                let spans: Vec<(u64, u64)> = (0..frames)
+                    .step_by(step as usize)
+                    .map(|s| (s, (s + step).min(frames)))
+                    .collect();
+                assert_eq!(bits(&draw(&k, &spans)), want, "{step} ずつ {d} {grid}");
+                let mut back = spans.clone();
+                back.reverse();
+                assert_eq!(bits(&draw(&k, &back)), want, "{step} ずつ逆順 {d} {grid}");
+            }
+        }
     }
 }

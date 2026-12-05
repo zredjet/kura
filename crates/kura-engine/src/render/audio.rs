@@ -852,9 +852,9 @@ impl Engine {
         sink.finish()
     }
 
-    /// 流れの窓 1 つ（`area`）を描いた音声（量子化を当てたもの）。
+    /// 流れの窓 1 つ（`area`）を描いた音声（量子化を当てたもの）。系列の流れ（`render/series.rs`）も入力の窓を描くのに使う。
     #[allow(clippy::too_many_arguments)]
-    fn window_value(
+    pub(super) fn window_value(
         &self,
         cx: &PassCx<'_>,
         cache: &mut NodeCache,

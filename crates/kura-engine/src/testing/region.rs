@@ -1281,6 +1281,8 @@ pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serd
 
 /// 試験の状態を運ぶ操作（`testing::stateful` の `test.iir1`。登録しない）のランダムな引数（M17 段 1）。格子は実物（C）・C を
 /// 割り切らない値（3·4,096・777）・C より大きい値（2C）・4,096、先読みは 0・1・37・300、ときどき何も変えない引数（Identity）。
+/// b1 の引きが 4 の倍数なら、同じ引きから試験のダイナミクスの操作（`testing::dynamics` の `test.dyn`。M18 段 1）の引数を作る
+/// （乱数の列は変えない）。
 pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Value) {
     let c = crate::value::AUDIO_CHUNK as u64;
     let grid = [c, 3 * 4_096, 777, 2 * c, 4_096][below(r, 5) as usize];
@@ -1293,18 +1295,76 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
             [0.0, -3.0, 2.5][below(r, 3) as usize],
         ),
     };
+    let (b0, b1, a1) = (below(r, 300), below(r, 200), below(r, 190));
+    let link = below(r, 2) == 0;
+    if b1.is_multiple_of(4) {
+        return random_dyn_op(b0, a1, link, grid, lookahead, wet, gain);
+    }
     (
         crate::testing::stateful::OP_ID,
         json!({
-            "b0": below(r, 300) as f64 / 100.0 - 1.5,
-            "b1": below(r, 200) as f64 / 100.0 - 1.0,
-            "a1": below(r, 190) as f64 / 100.0 - 0.95,
+            "b0": b0 as f64 / 100.0 - 1.5,
+            "b1": b1 as f64 / 100.0 - 1.0,
+            "a1": a1 as f64 / 100.0 - 0.95,
             "lookahead": lookahead,
-            "link": below(r, 2) == 0,
+            "link": link,
             "grid": grid,
             "wet": wet,
             "gainDb": gain,
         }),
+    )
+}
+
+/// 試験のダイナミクスの操作の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：検出・ニー・しきい値は b0、
+/// 比・比 ∞・帰還型・利得の計算の形は a1、リンクは `link`（50%）、mix・makeup は wet・gain（wet 0・gain 0 は比 1 で
+/// 何も変えない）。M/S はチャンネルの数を知らないので使わない（推論で断られると乱数の列が変わる）。
+fn random_dyn_op(
+    b0: u64,
+    a1: u64,
+    link: bool,
+    grid: u64,
+    lookahead: u64,
+    wet: f64,
+    gain: f64,
+) -> (&'static str, serde_json::Value) {
+    use crate::audio::dynamics::Detection;
+    use crate::testing::dynamics::{DynParams, DynStateParams, GainForm, OP_ID};
+    let identity = wet == 0.0 && gain == 0.0;
+    let p = DynParams {
+        detection: if b0.is_multiple_of(2) {
+            Detection::Peak
+        } else {
+            Detection::Rms
+        },
+        rms_ms: 3.0,
+        attack_ms: [0.0, 0.5, 5.0][(b0 % 3) as usize],
+        release_ms: [20.0, 80.0][(a1 % 2) as usize],
+        hold_ms: if a1.is_multiple_of(6) { 1.0 } else { 0.0 },
+        knee_db: [0.0, 6.0][(b0 / 2 % 2) as usize],
+        threshold_db: -3.0 - (b0 % 30) as f64,
+        ratio: if identity {
+            1.0
+        } else {
+            [2.0, 4.0, 10.0][(a1 % 3) as usize]
+        },
+        limit: !identity && a1.is_multiple_of(7),
+        feedback: a1.is_multiple_of(5),
+        form: [
+            GainForm::Exact,
+            GainForm::Skip,
+            GainForm::Approx,
+            GainForm::Decimate,
+        ][(a1 % 4) as usize],
+        link: if link { 0.5 } else { 0.0 },
+        lookahead,
+        grid,
+        makeup_db: gain,
+        mix: if wet == 0.0 { 1.0 } else { wet },
+        ..DynParams::of(&DynStateParams::default())
+    };
+    (
+        OP_ID,
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
     )
 }
 

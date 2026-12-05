@@ -5,9 +5,9 @@
 //! - 組（独立なら各チャンネル、`link` なら全チャンネルが 1 組）ごとに、入力 x を食べるたびに
 //!   u = x ＋（link なら 0.5 · 組の平均）、v = b0·u + b1·u₋₁ − a1·v₋₁（f64）。
 //! - 出力 i = gain · (wet · v(i + L) + (1 − wet) · x(i))。v(i + L) は入力 i + L を食べたときの v、x(i) は遅らせた入力で、
-//!   先読みの列（L 個。絶対位置 p の入力を p mod L に置く）として状態に持つ（M18 のリミッターの形の下地）。入力の終わりの
-//!   後ろは 0。
-//! - 状態は組の各チャンネルの (u₋₁, v₋₁, 先読みの列) で、表の解析の引数は状態に効くもの（b0・b1・a1・lookahead・link・
+//!   状態には持たず、読み直す過去（`Stateful::history` = L。M18 段 1）から読む（M18 のコンプの先読みの形の下地）。入力の
+//!   終わりの後ろは 0。
+//! - 状態は組の各チャンネルの (u₋₁, v₋₁) で、表の解析の引数は状態に効くもの（b0・b1・a1・lookahead・link・
 //!   grid）だけ。wet・gain は表に入れない（それだけを動かしても表を解き直さない）。
 //! - wet が 0 で gain が 0 dB なら入力のまま（`Identity`。解析を申告しない）。
 //! - `grid` は表の格子（実物は `STATE_GRID`）。`AUDIO_CHUNK` を割り切らない・より大きい格子を試すために選べる。
@@ -22,8 +22,8 @@ use crate::analysis::{
     Analysis, AnalysisExample, AnalysisRegistry, AnalyzeCx, AudioStream, Estimate, Need,
 };
 use crate::audio::state::{
-    STATE_GRID, StateTable, Stateful, StatefulKernel, TableBuilder, stateful_work, table_estimate,
-    table_stream,
+    Feed, Outs, STATE_GRID, StateTable, Stateful, StatefulKernel, TableBuilder, stateful_work,
+    table_estimate, table_stream,
 };
 use crate::audio::{AudioKernel, Identity, render_all};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
@@ -263,7 +263,7 @@ impl Iir1 {
     }
 
     fn per_channel(&self) -> usize {
-        2 + self.p.lookahead as usize
+        2
     }
 }
 
@@ -288,24 +288,28 @@ impl Stateful for Iir1 {
         st.fill(0.0);
     }
 
+    fn history(&self) -> u64 {
+        self.p.lookahead
+    }
+
     fn run(
         &self,
         _lane: usize,
         st: &mut [f64],
-        pos: u64,
-        input: &[&[f32]],
-        mut out: Option<&mut [&mut [f32]]>,
+        _pos: u64,
+        input: &Feed<'_>,
+        out: &mut Outs<'_, '_>,
     ) {
-        let w = input.len();
+        let w = input.width();
         let per = self.per_channel();
-        let l = self.p.lookahead;
-        let m = input.first().map_or(0, |x| x.len());
+        let l = self.p.lookahead as usize;
+        let past = input.past();
+        let m = input.len();
         for t in 0..m {
-            let p = pos + t as u64;
             let mean = if self.p.link {
                 let mut s = 0.0f64;
-                for x in input {
-                    s += f64::from(x[t]);
+                for c in 0..w {
+                    s += f64::from(input.eaten(c)[t]);
                 }
                 s / w as f64
             } else {
@@ -313,20 +317,14 @@ impl Stateful for Iir1 {
             };
             for c in 0..w {
                 let s = &mut st[c * per..(c + 1) * per];
-                let x = f64::from(input[c][t]);
+                let x = f64::from(input.eaten(c)[t]);
                 let u = if self.p.link { x + 0.5 * mean } else { x };
                 let v = self.p.b0 * u + self.p.b1 * s[0] - self.p.a1 * s[1];
                 s[0] = u;
                 s[1] = v;
-                let delayed = if l == 0 {
-                    x
-                } else {
-                    let slot = 2 + (p % l) as usize;
-                    let d = s[slot];
-                    s[slot] = x;
-                    d
-                };
-                if let Some(o) = out.as_mut() {
+                // 遅らせた入力：食べる位置の L 前（過去の読み。0 より前は 0）
+                let delayed = f64::from(input.with_past(c)[past + t - l]);
+                if let Some(o) = out.audio.as_mut() {
                     o[c][t] = (self.gain * (self.wet * v + (1.0 - self.wet) * delayed)) as f32;
                 }
             }
@@ -517,7 +515,13 @@ impl Op for Iir1Op {
             .map_or(1, |(_, c, _)| usize::from(c));
         let m = Iir1::new(channels, &p.state(), 1.0, 1.0);
         let w = m.width().max(1);
-        stateful_work(out, w as u64, (channels / w) as u64, m.state_len() as u64)
+        stateful_work(
+            out,
+            w as u64,
+            (channels / w) as u64,
+            m.state_len() as u64,
+            p.lookahead,
+        )
     }
 
     fn reach(p: &Iir1Params, inputs: &[Shape]) -> Reach {
@@ -657,7 +661,8 @@ impl Op for Iir1Op {
     }
 }
 
-/// 試験用のエンジン：今の登録表に `test.iir1` と `test.iir1_state` を足したもの。
+/// 試験用のエンジン：今の登録表に試験の操作と表の解析（`test.iir1`・`test.iir1_state`、M18 段 1 の `test.dyn`・
+/// `test.dyn_state`）を足したもの。
 pub fn engine() -> Result<Engine, EngineError> {
     engine_with(Limits::default())
 }
@@ -672,9 +677,14 @@ pub fn engine_with(limits: Limits) -> Result<Engine, EngineError> {
 pub fn registries() -> Result<(Registry, AnalysisRegistry), EngineError> {
     let mut ops = crate::ops::registry().map_err(EngineError::Internal)?;
     ops.add_current::<Iir1Op>().map_err(EngineError::Internal)?;
+    ops.add_current::<super::dynamics::DynOp>()
+        .map_err(EngineError::Internal)?;
     let mut analyses = crate::analysis::registry().map_err(EngineError::Internal)?;
     analyses
         .add_current::<Iir1State>()
+        .map_err(EngineError::Internal)?;
+    analyses
+        .add_current::<super::dynamics::DynState>()
         .map_err(EngineError::Internal)?;
     Ok((ops, analyses))
 }

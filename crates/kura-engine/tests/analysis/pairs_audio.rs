@@ -81,6 +81,15 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: iir_matches_the_sequential_reference,
     },
+    // M18 段 1：試験のダイナミクスの操作（登録しない）。表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: kura_engine::testing::dynamics::OP_ID,
+        op_v: 1,
+        analysis: kura_engine::testing::dynamics::STATE_ID,
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: dyn_matches_the_sequential_reference,
+    },
 ];
 
 /// 対のない解析（どの操作とも意味の対を持たないもの）と理由。
@@ -107,6 +116,19 @@ pub const FAKES: &[(&str, &[FakeField])] = &[
     ),
     (
         kura_engine::testing::stateful::STATE_ID,
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
+        kura_engine::testing::dynamics::STATE_ID,
         &[
             FakeField {
                 field: "states",
@@ -278,6 +300,31 @@ fn iir_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(),
     Ok(())
 }
 
+/// 試験のダイナミクスの操作（M18 段 1）：どの例（何も変えない例を含む）でも、出力は先頭から順に流した参照とビット一致する。
+fn dyn_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::testing::dynamics::{DynParams, reference};
+    for ex in p.examples(engine)? {
+        let input = ex.inputs[0].generate().map_err(err)?;
+        let out = p.apply(engine, ex.params.clone(), &input)?;
+        let params: DynParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
+        let Value::Audio(a) = &input else {
+            return Err(format!("{}：音声ではない", ex.name));
+        };
+        let Value::Audio(got) = &out else {
+            return Err(format!("{}：出力が音声ではない", ex.name));
+        };
+        let (want, _) = reference(&params, a).map_err(err)?;
+        for (ch, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; got.frames()];
+            got.read(ch, 0, &mut g).map_err(err)?;
+            if g.iter().zip(w).any(|(x, y)| x.to_bits() != y.to_bits()) || g.len() != w.len() {
+                return Err(format!("{}：チャンネル {ch} が参照と違う", ex.name));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 小数（`Real`）を +1 する。有限でない（"nan"・"-inf"）なら −20 にする。
 fn bump_real(v: &mut serde_json::Value) {
     *v = match v.as_f64() {
@@ -328,6 +375,9 @@ pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
         ("audio.eq", 1) => r.add_current::<KernelOf<kura_engine::ops::audio::eq::Eq>>(),
         (kura_engine::testing::stateful::OP_ID, 1) => {
             r.add_current::<KernelOf<kura_engine::testing::stateful::Iir1Op>>()
+        }
+        (kura_engine::testing::dynamics::OP_ID, 1) => {
+            r.add_current::<KernelOf<kura_engine::testing::dynamics::DynOp>>()
         }
         _ => return None,
     };

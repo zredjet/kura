@@ -1,6 +1,7 @@
 //! テスト・ゴールデン・devtools で使う補助：操作 1 つの文書を作って描く。
 
 pub mod bench;
+pub mod dynamics;
 pub mod eq_args;
 pub mod platform;
 pub mod preview;

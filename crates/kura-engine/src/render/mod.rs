@@ -25,6 +25,7 @@ pub mod port;
 pub mod presolve;
 pub mod preview;
 pub mod region;
+pub mod series;
 pub mod view;
 
 use std::collections::BTreeMap;

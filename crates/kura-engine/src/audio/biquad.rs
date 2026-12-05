@@ -31,6 +31,18 @@
 
 use crate::math;
 
+/// DF-I の 1 標本（凍結した演算の順。`audio.eq` の段とダイナミクスのサイドチェーンのフィルタが使う。M18 段 1 で `eq.rs` から
+/// 移した）。`st` は [x[n−1], x[n−2], u[n−1], u[n−2]]。
+#[inline]
+pub fn df1(s: &Section, st: &mut [f64], x: f64) -> f64 {
+    let y = s.b0 * x + s.b1 * st[0] + s.b2 * st[1] - s.a1 * st[2] - s.a2 * st[3];
+    st[1] = st[0];
+    st[0] = x;
+    st[3] = st[2];
+    st[2] = y;
+    y
+}
+
 /// 段の係数（f64）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Section {

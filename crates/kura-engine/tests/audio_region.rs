@@ -200,11 +200,11 @@ fn region_on_random_documents(
             shared += got.stats.shared_chunks;
             quantized += usize::from(g.outputs[0].quantize.is_some());
             lazy_runs += usize::from(!resident);
-            with_state += usize::from(
-                g.nodes
-                    .iter()
-                    .any(|n| n.op == kura_engine::testing::stateful::OP_ID || n.op == "audio.eq"),
-            );
+            with_state += usize::from(g.nodes.iter().any(|n| {
+                n.op == kura_engine::testing::stateful::OP_ID
+                    || n.op == kura_engine::testing::dynamics::OP_ID
+                    || n.op == "audio.eq"
+            }));
             checked += 1;
         }
     }
@@ -470,8 +470,11 @@ fn audio_region_declarations_match() {
             }
             continue;
         }
-        // 状態を運ぶ操作（M17 段 1）：変わった範囲は Prefix、核の読みは表の格子に揃えた Aligned（何も変えない引数は SameTime）
-        if (op.id() == kura_engine::testing::stateful::OP_ID || op.id() == "audio.eq")
+        // 状態を運ぶ操作（M17 段 1・M18 段 1）：変わった範囲は Prefix、核の読みは表の格子に揃えた Aligned（何も変えない引数は
+        // SameTime）
+        if (op.id() == kura_engine::testing::stateful::OP_ID
+            || op.id() == kura_engine::testing::dynamics::OP_ID
+            || op.id() == "audio.eq")
             && reach != Reach::SameTime
         {
             assert!(
@@ -495,6 +498,7 @@ fn audio_region_declarations_match() {
             "audio.resample",
             "audio.set_loop",
             "audio.trim",
+            kura_engine::testing::dynamics::OP_ID,
             kura_engine::testing::stateful::OP_ID,
         ]
     );
