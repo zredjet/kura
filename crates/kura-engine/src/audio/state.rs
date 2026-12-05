@@ -107,6 +107,16 @@ impl<'a> Feed<'a> {
     pub fn with_past(&self, c: usize) -> &'a [f32] {
         self.planes.get(c).map_or(&[], |p| p)
     }
+
+    /// 組のチャンネル `c` の、食べる t 番目の標本より `d` 前の標本（窓の外（d が past + t より大きい・t が m 以上・c が幅以上）
+    /// は 0）。
+    pub fn back(&self, c: usize, t: usize, d: usize) -> f32 {
+        (self.past + t)
+            .checked_sub(d)
+            .and_then(|i| self.with_past(c).get(i))
+            .copied()
+            .unwrap_or(0.0)
+    }
 }
 
 /// 処理が書く出力（M18 段 1）。`audio` は t 番目の入力を食べたときの出力（位置 pos + t − after）を組のチャンネルの順に、
@@ -153,7 +163,9 @@ pub trait Stateful: Send + Sync {
     fn init(&self, lane: usize, st: &mut [f64]);
     /// 組 `lane` の入力の窓（食べる標本は絶対位置 `pos` から m 個。[`Feed`]）を食べて状態 `st` を進め、`out` の書く先
     /// （[`Outs`]）に t 番目の入力を食べたときの出力・系列（位置 pos + t − after）を書く。区切り方によらない（[p, q) と
-    /// [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力・系列）。
+    /// [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力・系列）。状態の進み方は `out` に何を頼んだか（なし・
+    /// 音・系列・両方）によらない（表の作り手は何も書かせずに流し、核は音と系列で続きの覚えを分け合う。出力によって状態を
+    /// 変える処理は、この約束の外）。
     fn run(&self, lane: usize, st: &mut [f64], pos: u64, input: &Feed<'_>, out: &mut Outs<'_, '_>);
 }
 
@@ -1525,6 +1537,16 @@ mod tests {
         let f = Feed::new(&one, 1).unwrap();
         assert_eq!((f.len(), f.past(), f.width()), (3, 1, 1));
         assert!(f.eaten(1).is_empty() && f.with_past(1).is_empty());
+        // d 前の標本（窓の外は 0）
+        let q = [1f32, 2.0, 3.0, 4.0];
+        let one = [&q[..]];
+        let f = Feed::new(&one, 1).unwrap();
+        assert_eq!(f.back(0, 0, 0), 2.0);
+        assert_eq!(f.back(0, 2, 1), 3.0);
+        assert_eq!(f.back(0, 0, 1), 1.0);
+        assert_eq!(f.back(0, 0, 2), 0.0);
+        assert_eq!(f.back(0, 3, 0), 0.0);
+        assert_eq!(f.back(1, 0, 0), 0.0);
     }
 
     /// 過去を読む処理：出力は食べた標本と d 前の標本の差。表から再開しても、区間を順不同・1・7 フレームずつ描いても、

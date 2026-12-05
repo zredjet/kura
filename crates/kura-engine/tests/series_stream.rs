@@ -3,7 +3,11 @@
 //! - series_stream_like_the_reference：gain → `test.dyn` → gain の鎖で、`test.dyn` のノードの系列（圧縮量）を全体と区間
 //!   （チャンクの途中から・境の 2 フレーム・離れた 2 つ・最後の半端なチャンク）で流した値が、ノードの入力（gain まで描いた値）に
 //!   素朴な参照を当てた系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
-//!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・形 ④ の 2 つの引数で。
+//!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・実物の格子の 2 つの引数で。
+//! - series_keeps_the_upstream_tables：上流に状態を運ぶノード（`test.iir1`）がある鎖で、流す前に解いた表（上流の iir1 の表と
+//!   `test.dyn` の表）を窓の中で解き直さない（表を解いた数が流す前後で同じ）。キャッシュの上限が小さく、全体の窓の値で
+//!   窓を描く途中に表が追い出されるときも同じ（要る結果はこの流れの表に入れて持つ。追い出された表は、次の流れの前に
+//!   呼び手が解き直す）。値は参照とビット一致。
 //! - series_waits_for_the_table：表がキャッシュにないと流さずに `Unsupported`（`missing_port_solves` の出力の仕事に表が 1 つ）、
 //!   `PresolveJob` で解いたあとは流せる。
 //! - nodes_without_series_refuse：系列を出さないノード（gain・`test.iir1`・何も変えない `test.dyn`・外した `test.dyn`）は
@@ -26,8 +30,9 @@ use kura_engine::render::presolve::PresolveJob;
 use kura_engine::render::region::{Area, Spans};
 use kura_engine::render::{Engine, InputValue, Plan};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::dynamics::{DynParams, DynStateParams, GainForm, OP_ID, reference};
+use kura_engine::testing::dynamics::{DynParams, DynStateParams, OP_ID, reference, solves};
 use kura_engine::testing::stateful::engine as stateful_engine;
+use kura_engine::testing::stateful::{Iir1Params, OP_ID as IIR_ID, solves as iir_solves};
 use kura_engine::value::AUDIO_CHUNK;
 use kura_engine::{Digest, EngineError, Monitor, NoMonitor, Value};
 use serde_json::json;
@@ -64,12 +69,11 @@ fn linked() -> DynParams {
     }
 }
 
-/// M/S・サイドチェーン・形 ④・格子は実物（C）。
+/// M/S・サイドチェーン・格子は実物（C）。
 fn mid_side() -> DynParams {
     DynParams {
         mid_side: true,
         sidechain: vec![band(BandType::LowCut, 150.0, 0.0, 0.707)],
-        form: GainForm::Decimate,
         threshold_db: -10.0,
         attack_ms: 0.5,
         release_ms: 40.0,
@@ -109,7 +113,12 @@ fn want_series(engine: &Engine, input: &Value, p: &DynParams) -> Vec<Vec<f32>> {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
         .unwrap();
-    let plan = compile(engine, &g, input);
+    want_series_after(engine, input, &g, p)
+}
+
+/// test.dyn の入力（文書 `head` を全体で描いた値）に参照を当てた系列。
+fn want_series_after(engine: &Engine, input: &Value, g: &Graph, p: &DynParams) -> Vec<Vec<f32>> {
+    let plan = compile(engine, g, input);
     let plain = BTreeMap::from([(
         InputId(0),
         InputValue {
@@ -270,6 +279,81 @@ fn series_stream_like_the_reference() {
                 !cache.contains(&fp),
                 "{name}・{what}：ノードの出力をキャッシュに入れた"
             );
+        }
+    }
+}
+
+/// 上流の表を窓の中で解き直さない（`series_keeps_the_upstream_tables`。冒頭の説明）。
+#[test]
+fn series_keeps_the_upstream_tables() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, FRAMES, 34);
+    let p = DynParams {
+        threshold_db: -9.0,
+        ..linked()
+    };
+    let iir = Iir1Params {
+        b0: 0.75,
+        b1: 0.125,
+        a1: -0.375,
+        lookahead: 3,
+        link: false,
+        grid: 5_000,
+        wet: 1.0,
+        gain_db: 0.0,
+    };
+    let mut head = Graph::new_single();
+    head.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
+        .unwrap();
+    head.push_linear(IIR_ID, 1, serde_json::to_value(&iir).unwrap(), 2)
+        .unwrap();
+    let want = want_series_after(&engine, &input, &head, &p);
+    assert!(
+        want.iter().flatten().any(|y| *y < -1.0),
+        "圧縮が掛かっていない"
+    );
+    let mut g = head.clone();
+    g.push_linear(OP_ID, 1, serde_json::to_value(&p).unwrap(), 3)
+        .unwrap();
+    g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 4)
+        .unwrap();
+    let node = g.nodes[2].id;
+    let plan = compile(&engine, &g, &input);
+    // 512 MiB は窓の値も入る。3 MiB は全体の窓（1 つの窓が全体を覆い、上流のノードの値が全体の値としてキャッシュに入る。
+    // 1 つ約 1.6 MiB）の値で、窓を描く途中に表が追い出される（ノード自身の表はこの流れの表に入れてあるので核を作れる。
+    // 次の流れの前に呼び手が解き直す）。64 KiB は窓の値が入らない。区間だけの窓の値（部分の値）はキャッシュに入らない
+    for limit in [512u64 << 20, 3 << 20, 64 << 10] {
+        let mut cache = NodeCache::new(limit);
+        solve(&engine, &plan, &input, &mut cache, node);
+        let left = engine
+            .missing_port_solves(&plan, &fin(&input), &cache, node, PortSide::Output)
+            .unwrap();
+        assert!(
+            left.tasks.is_empty(),
+            "上限 {limit}：解いた表がキャッシュにない"
+        );
+        for (what, spans) in spans_list() {
+            // 前の流れの窓の値で表が追い出されていれば、呼び手のとおり解き直してから流す
+            solve(&engine, &plan, &input, &mut cache, node);
+            let before = (iir_solves(&iir.state()), solves(&p.state()));
+            let (sink, presolved) =
+                series(&engine, &plan, &input, &mut cache, node, spans.as_ref())
+                    .unwrap_or_else(|e| panic!("上限 {limit}・{what}：{e}"));
+            assert_eq!(presolved, 0, "上限 {limit}・{what}：窓の中で解き直した");
+            assert_eq!(
+                (iir_solves(&iir.state()), solves(&p.state())),
+                before,
+                "上限 {limit}・{what}：表を解き直した"
+            );
+            for (s, planes) in &sink.windows {
+                for (ch, plane) in planes.iter().enumerate() {
+                    let w = &want[ch][*s as usize..*s as usize + plane.len()];
+                    assert!(
+                        plane.iter().zip(w).all(|(x, y)| x.to_bits() == y.to_bits()),
+                        "上限 {limit}・{what}：系列 {ch} が参照と違う"
+                    );
+                }
+            }
         }
     }
 }

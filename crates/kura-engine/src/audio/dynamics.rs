@@ -1,10 +1,11 @@
 //! 包絡線の部品（M18 段 1。docs/editing.md §18.8）：検出・経路（リンク・M/S）・サイドチェーンのフィルタ・利得の計算（静的な
 //! 曲線）・平滑（attack・release・hold・入力に応じた release）。どれも f64 の標本ごとの部品で、状態は呼び手が `f64` の列で
 //! 持つ（状態の表 `audio::state` に載せる）。超越関数は作るときに 1 度だけ `crate::math` で求め、標本ごとの計算は四則と
-//! IEEE の `sqrt`（と、利得の計算の形によって `math` の log10・pow かその近似）だけ。
+//! IEEE の `sqrt` と、近似の log2・exp2（`math::log2_approx`・`exp2_approx`。四則だけで書いた凍結する多項式）だけ。
 //!
 //! 式は**原案**で、凍結は M18 段 2（`audio.compress` v1 を登録するとき）。それまでは試験の操作 `test.dyn`（登録しない）だけが
-//! 使う。
+//! 使う。利得の計算の形（毎標本・間引かない・近似の対数・しきい値の下と圧縮量 0 で省く）と小さい圧縮量を 0 にする境
+//! [`SNAP_DB`] は、段 1 の実測で決めた（docs/editing.md §18.8 の「段 1 で作ったもの」。ADR-243）。
 //!
 //! - 時定数 t（秒）の係数 α = exp(−1/(t·レート))（t ≤ 0 は 0：すぐ追う）。1 次の平滑 y ← α·y + (1 − α)·x のステップの応答は
 //!   t 秒で 1 − 1/e。
@@ -14,9 +15,11 @@
 //!   (1 − 1/R)(x − T)。range（圧縮量の上限）で止める。
 //! - 平滑（対数の領域の滑らかな分岐）：x_L が今の y より大きければ attack（y ← α_A·y + (1 − α_A)·x_L）で hold を数え直し、
 //!   小さければ hold を数え終えてから release。入力に応じた release（オプトの原案）は、y が深いほど速い α・浅いほど遅い α
-//!   （y / depth で 2 つの α の間を直線で補う。標本ごとの exp なし）。y が `snap` より小さく x_L が 0 なら y を 0 にする
-//!   （release の尾を細らせ続けない。0 は使わない）。
-//! - 利得 g = 10^(−y/20)。
+//!   （y / depth で 2 つの α の間を直線で補う。標本ごとの exp なし）。release の 1 歩の y が [`SNAP_DB`] より小さく x_L が 0
+//!   なら y を 0 にする（release の尾を細らせ続けない。サブノーマルも出ない）。
+//! - 水準の dB は 20·log10(2)·log2 の近似（[`level_db`]）、利得 g = 10^(−y/20) は 2^(−y·log2(10)/20) の近似
+//!   （[`reduction_gain`]）。どちらも正確な式と 1e-4 dB より近い。水準がニーの下端の倍率以下なら dB を求めずに x_L = 0
+//!   （[`Curve::reduction_of`]）、y = 0 なら g = 1。
 
 use serde::{Deserialize, Serialize};
 
@@ -156,6 +159,8 @@ pub struct Curve {
     range: f64,
     /// 圧縮が掛かり始める水準（T − W/2。dB）。
     onset: f64,
+    /// `onset` の倍率（これ以下の線形の水準は dB を求めずに圧縮量 0）。
+    onset_gain: f64,
 }
 
 impl Curve {
@@ -169,12 +174,14 @@ impl Curve {
             0.0
         };
         let knee = math::max(knee_db, 0.0);
+        let onset = threshold_db - 0.5 * knee;
         Self {
             threshold: threshold_db,
             knee,
             slope,
             range: math::max(range_db, 0.0),
-            onset: threshold_db - 0.5 * knee,
+            onset,
+            onset_gain: math::db_to_gain(onset),
         }
     }
 
@@ -202,7 +209,20 @@ impl Curve {
         };
         if r > self.range { self.range } else { r }
     }
+
+    /// 線形の水準 e（0 以上）の圧縮量：e がニーの下端の倍率以下なら dB を求めずに 0、ほかは `reduction(level_db(e))`。
+    #[inline]
+    pub fn reduction_of(&self, e: f64) -> f64 {
+        if e <= self.onset_gain {
+            0.0
+        } else {
+            self.reduction(level_db(e))
+        }
+    }
 }
+
+/// 小さい圧縮量を 0 にする境（dB。凍結）：release の 1 歩の y がこれより小さく、x_L が 0 なら y = 0。
+pub const SNAP_DB: f64 = 1e-4;
 
 /// 平滑（対数の領域の滑らかな分岐・hold・入力に応じた release）。状態は 2 語（y・hold の残り）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -215,15 +235,14 @@ pub struct Smoother {
     /// 深さ（dB。0 は入力に応じない）。
     depth: f64,
     hold: f64,
-    snap: f64,
 }
 
 impl Smoother {
     /// 状態の語の数。
     pub const STATE: usize = 2;
 
-    /// attack・release（秒）・hold（フレーム）・小さい圧縮量を 0 にする境（dB。0 は使わない）から作る。
-    pub fn new(attack: f64, release: f64, hold: u64, snap_db: f64, rate: u32) -> Self {
+    /// attack・release（秒）・hold（フレーム）から作る。
+    pub fn new(attack: f64, release: f64, hold: u64, rate: u32) -> Self {
         let r = coeff(release, rate);
         Self {
             attack: coeff(attack, rate),
@@ -231,7 +250,6 @@ impl Smoother {
             release_deep: r,
             depth: 0.0,
             hold: hold as f64,
-            snap: math::max(snap_db, 0.0),
         }
     }
 
@@ -264,28 +282,16 @@ impl Smoother {
                 self.release
             };
             let v = a * y + (1.0 - a) * x_l;
-            if x_l == 0.0 && v < self.snap { 0.0 } else { v }
+            if x_l == 0.0 && v < SNAP_DB { 0.0 } else { v }
         };
         st[0] = next;
         next
     }
 }
 
-/// 線形の水準を dB にする（20·log10。0 以下は −∞）。
+/// 線形の水準を dB にする（20·log10(2)·log2 の近似。[`math::log2_approx`]。0 以下は −∞）。
 #[inline]
 pub fn level_db(e: f64) -> f64 {
-    math::gain_to_db(e)
-}
-
-/// 圧縮量（dB）を倍率にする（10^(−y/20)）。
-#[inline]
-pub fn reduction_gain(y: f64) -> f64 {
-    math::db_to_gain(-y)
-}
-
-/// 線形の水準を dB にする近似（20·log10(2)·log2 の近似。[`math::log2_approx`]）。
-#[inline]
-pub fn level_db_approx(e: f64) -> f64 {
     if e > 0.0 {
         DB_PER_OCTAVE * math::log2_approx(e)
     } else {
@@ -293,10 +299,14 @@ pub fn level_db_approx(e: f64) -> f64 {
     }
 }
 
-/// 圧縮量（dB）を倍率にする近似（2^(−y·log2(10)/20)。[`math::exp2_approx`]）。
+/// 圧縮量 y（dB）を倍率にする（2^(−y·log2(10)/20) の近似。[`math::exp2_approx`]。y = 0 は 1）。
 #[inline]
-pub fn reduction_gain_approx(y: f64) -> f64 {
-    math::exp2_approx(-y * OCTAVES_PER_DB)
+pub fn reduction_gain(y: f64) -> f64 {
+    if y == 0.0 {
+        1.0
+    } else {
+        math::exp2_approx(-y * OCTAVES_PER_DB)
+    }
 }
 
 /// 20·log10(2)。
@@ -364,7 +374,7 @@ mod tests {
     #[test]
     fn smoothing_holds_and_releases() {
         let rate = 1_000;
-        let s = Smoother::new(0.0, 0.1, 5, 0.0, rate);
+        let s = Smoother::new(0.0, 0.1, 5, rate);
         let mut st = [0.0f64; 2];
         assert_eq!(s.step(&mut st, 10.0), 10.0);
         for _ in 0..5 {
@@ -376,22 +386,29 @@ mod tests {
         s.step(&mut st, 20.0);
         assert_eq!(s.step(&mut st, 0.0), 20.0);
         // 入力に応じた release：深い所は速く、浅い所は元の速さ
-        let p = Smoother::new(0.0, 1.0, 0, 0.0, rate).with_program_release(0.01, 10.0, rate);
+        let p = Smoother::new(0.0, 1.0, 0, rate).with_program_release(0.01, 10.0, rate);
         let mut deep = [20.0f64, 0.0];
         let mut shallow = [1.0f64, 0.0];
         let d = 20.0 - p.step(&mut deep, 0.0);
         let sh = 1.0 - p.step(&mut shallow, 0.0);
         assert!(d / 20.0 > sh * 5.0, "{d} {sh}");
-        // snap
-        let z = Smoother::new(0.0, 0.1, 0, 1e-3, rate);
-        let mut st = [2e-3f64, 0.0];
+        // 小さい圧縮量は 0 に（境の手前の値は残り、x_L が 0 でなければ 0 にしない）
+        let z = Smoother::new(0.0, 0.1, 0, rate);
+        let mut st = [2.0 * SNAP_DB, 0.0];
         let mut n = 0;
         while st[0] > 0.0 {
-            z.step(&mut st, 0.0);
+            let before = st[0];
+            let y = z.step(&mut st, 0.0);
+            assert!(y == 0.0 || y >= SNAP_DB, "{before} → {y}");
             n += 1;
             assert!(n < 1_000);
         }
         assert_eq!(st[0], 0.0);
+        let mut st = [2.0 * SNAP_DB, 0.0];
+        for _ in 0..1_000 {
+            z.step(&mut st, 1e-9);
+        }
+        assert!(st[0] > 0.0);
     }
 
     /// リンク 0 は独立、1 は全チャンネルの最大。M/S は行って戻ると元の値。
@@ -454,23 +471,41 @@ mod tests {
         assert_eq!(id.step(&mut [], 0.25), 0.25);
     }
 
-    /// 近似の dB と倍率は、正確な式と 1e-4 dB より近い（60 dB の幅を細かく見る）。
+    /// 近似の dB と倍率は、正確な式（`math` の log10・pow）と 1e-4 dB より近い（−150〜+30 dB・圧縮量 0〜120 dB を細かく見る）。
     #[test]
     fn approximations_are_close() {
         let mut worst = 0.0f64;
         for i in 0..200_000 {
             let e = math::db_to_gain(-150.0 + f64::from(i) * 0.000_9);
-            worst = math::max(worst, (level_db_approx(e) - level_db(e)).abs());
+            worst = math::max(worst, (level_db(e) - math::gain_to_db(e)).abs());
         }
         assert!(worst < 1e-4, "{worst}");
         let mut worst = 0.0f64;
         for i in 0..200_000 {
             let y = f64::from(i) * 0.000_6;
-            let (a, b) = (reduction_gain_approx(y), reduction_gain(y));
-            worst = math::max(worst, (level_db(a) - level_db(b)).abs());
+            let (a, b) = (reduction_gain(y), math::db_to_gain(-y));
+            worst = math::max(worst, (math::gain_to_db(a) - math::gain_to_db(b)).abs());
         }
         assert!(worst < 1e-4, "{worst}");
-        assert_eq!(level_db_approx(0.0), f64::NEG_INFINITY);
-        assert_eq!(reduction_gain_approx(0.0), 1.0);
+        assert_eq!(level_db(0.0), f64::NEG_INFINITY);
+        assert_eq!(level_db(-1.0), f64::NEG_INFINITY);
+        assert_eq!(reduction_gain(0.0), 1.0);
+    }
+
+    /// 線形の水準の圧縮量：ニーの下端の倍率以下は 0、上は dB の曲線のまま。
+    #[test]
+    fn reduction_of_skips_below_the_knee() {
+        let c = Curve::new(-20.0, 4.0, 6.0, 100.0);
+        let low = math::db_to_gain(-23.0);
+        assert_eq!(c.reduction_of(low), 0.0);
+        assert_eq!(c.reduction_of(0.0), 0.0);
+        for db in [-22.9, -20.0, -10.0, 0.0, 6.0] {
+            let e = math::db_to_gain(db);
+            assert_eq!(
+                c.reduction_of(e).to_bits(),
+                c.reduction(level_db(e)).to_bits(),
+                "{db}"
+            );
+        }
     }
 }

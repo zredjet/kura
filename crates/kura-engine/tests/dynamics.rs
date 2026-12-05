@@ -1,6 +1,7 @@
 //! M18 段 1 の測り（どれも `#[ignore]`。`cargo test --release -p kura-engine --test suite dynamics:: -- --ignored --nocapture`）。
-//! 試験のダイナミクスの操作 `test.dyn`（`testing::dynamics`）で、利得の計算の形 ①〜④・鎖の流し解き・表の大きさを測り、
-//! docs/editing.md §18.8・§18.9 の決めごと（利得の計算の形・鎖をまとめて解く口・「コンプ 1 つ」「鎖」の目標）に使う。
+//! 試験のダイナミクスの操作 `test.dyn`（`testing::dynamics`）で、標本あたりの時間・鎖の流し解き・表の大きさを測る
+//! （docs/editing.md §18.8・§18.9。段 1 で、利得の計算の形・鎖をまとめて解く口・「コンプ 1 つ」「鎖」の目標を決めた。
+//! 形 ①〜④ を比べた測りはコミット fc68d59 の版。段 6 の計測でここを使う）。
 //!
 //! - dynamics_sample_timings：処理を直に流す標本あたりの時間（表の流し解き＝出力なし、核の描画＝出力あり）。
 //! - dynamics_single_timings：コンプ 1 つ（長さは `KURA_DYN_SECS`、既定 300 秒）の流し解き・表示 16 秒・全体の流し。
@@ -25,9 +26,7 @@ use kura_engine::render::presolve::PresolveJob;
 use kura_engine::render::region::Area;
 use kura_engine::render::view::ViewRequest;
 use kura_engine::render::{Engine, Plan};
-use kura_engine::testing::dynamics::{
-    Dyn, DynParams, DynState, DynStateParams, GainForm, OP_ID, solves,
-};
+use kura_engine::testing::dynamics::{Dyn, DynParams, DynState, DynStateParams, OP_ID, solves};
 use kura_engine::testing::source::SyntheticSource;
 use kura_engine::testing::stateful::engine as stateful_engine;
 use kura_engine::value::{AUDIO_CHUNK, Audio, AudioMeta};
@@ -82,24 +81,16 @@ fn value(planes: &[Vec<f32>]) -> Value {
 }
 
 /// 典型的なコンプ（ピーク・attack 5 ms・release 100 ms・しきい値 −18 dB・比 4・ニー 6 dB）。
-fn comp(form: GainForm) -> DynParams {
+fn comp() -> DynParams {
     DynParams {
         attack_ms: 5.0,
         release_ms: 100.0,
         threshold_db: -18.0,
         ratio: 4.0,
         knee_db: 6.0,
-        form,
         ..DynParams::of(&DynStateParams::default())
     }
 }
-
-const FORMS: [(&str, GainForm); 4] = [
-    ("①", GainForm::Exact),
-    ("②", GainForm::Skip),
-    ("③", GainForm::Approx),
-    ("④", GainForm::Decimate),
-];
 
 /// 処理を直に流す標本あたりの時間（ns / チャンネルの標本）：表の流し解き（`TableBuilder::solve`。出力を作らない）と、
 /// 核の描画（`render_all`。表から区間を描く。出力あり）。10 秒の 48 kHz ステレオ。
@@ -140,47 +131,37 @@ fn dynamics_sample_timings() {
         drop(out);
         (solve, draw, busy)
     };
-    eprintln!("| 形 | 検出 | 経路 | SC | 先読み | 流し解き ns | 描画 ns | 圧縮の割合 |");
-    eprintln!("|---|---|---|---|---|---|---|---|");
-    for (fname, form) in FORMS {
-        for det in [Detection::Peak, Detection::Rms] {
-            for (rname, link, ms) in routes {
-                for sc in [false, true] {
-                    for la in [0u64, 240] {
-                        let p = DynParams {
-                            detection: det,
-                            link,
-                            mid_side: ms,
-                            sidechain: if sc { side.clone() } else { Vec::new() },
-                            lookahead: la,
-                            ..comp(form)
-                        };
-                        let (solve, draw, busy) = per(&p, &vw);
-                        eprintln!(
-                            "| {fname} | {det:?} | {rname} | {} | {} | {solve:.1} | {draw:.1} | {:.0}% |",
-                            if sc { "2 段" } else { "なし" },
-                            if la == 0 { "0" } else { "5 ms" },
-                            busy * 100.0
-                        );
-                    }
+    eprintln!("| 検出 | 経路 | SC | 先読み | 流し解き ns | 描画 ns | 圧縮の割合 |");
+    eprintln!("|---|---|---|---|---|---|---|");
+    for det in [Detection::Peak, Detection::Rms] {
+        for (rname, link, ms) in routes {
+            for sc in [false, true] {
+                for la in [0u64, 240] {
+                    let p = DynParams {
+                        detection: det,
+                        link,
+                        mid_side: ms,
+                        sidechain: if sc { side.clone() } else { Vec::new() },
+                        lookahead: la,
+                        ..comp()
+                    };
+                    let (solve, draw, busy) = per(&p, &vw);
+                    eprintln!(
+                        "| {det:?} | {rname} | {} | {} | {solve:.1} | {draw:.1} | {:.0}% |",
+                        if sc { "2 段" } else { "なし" },
+                        if la == 0 { "0" } else { "5 ms" },
+                        busy * 100.0
+                    );
                 }
             }
         }
     }
-    eprintln!("\n{tname}（release の尾。{wname} と比べる）：");
-    for (fname, form) in FORMS {
-        for snap in [0.0, 1e-4] {
-            let p = DynParams {
-                snap_db: snap,
-                ..comp(form)
-            };
-            let (solve, draw, _) = per(&p, &vt);
-            let (ws, wd, _) = per(&p, &vw);
-            eprintln!(
-                "{fname} snap {snap}：流し解き {solve:.1} ns（揺らした雑音 {ws:.1}）・描画 {draw:.1} ns（{wd:.1}）"
-            );
-        }
-    }
+    let p = comp();
+    let (solve, draw, _) = per(&p, &vt);
+    let (ws, wd, _) = per(&p, &vw);
+    eprintln!(
+        "\n{tname}（release の尾）：流し解き {solve:.1} ns（{wname} {ws:.1}）・描画 {draw:.1} ns（{wd:.1}）"
+    );
 }
 
 /// 合成の源（48 kHz ステレオ・`frames`）の入力。
@@ -267,7 +248,7 @@ fn measure(engine: &Engine, name: &str, g: &Graph, frames: u64) -> (f64, f64) {
     (solve, save)
 }
 
-/// コンプ 1 つ（trim → test.dyn。形 ①〜④）。
+/// コンプ 1 つ（trim → test.dyn。独立・リンク）。
 #[test]
 #[ignore = "測り（--release -- --ignored --nocapture）"]
 fn dynamics_single_timings() {
@@ -275,23 +256,21 @@ fn dynamics_single_timings() {
     let frames = secs * u64::from(RATE);
     let engine = stateful_engine().unwrap();
     eprintln!("{secs} 秒・48 kHz ステレオ・コンプ 1 つ（ピーク・独立）");
-    eprintln!("| 形 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
     eprintln!("|---|---|---|---|---|");
-    for (fname, form) in FORMS {
-        for (lname, link) in [("独立", 0.0), ("リンク", 1.0)] {
-            let mut g = Graph::new_single();
-            g.push_linear(
-                "audio.trim",
-                1,
-                json!({ "start": 123, "end": frames - 77 }),
-                1,
-            )
+    for (lname, link) in [("独立", 0.0), ("リンク", 1.0)] {
+        let mut g = Graph::new_single();
+        g.push_linear(
+            "audio.trim",
+            1,
+            json!({ "start": 123, "end": frames - 77 }),
+            1,
+        )
+        .unwrap();
+        let p = DynParams { link, ..comp() };
+        g.push_linear(OP_ID, 1, serde_json::to_value(&p).unwrap(), 2)
             .unwrap();
-            let p = DynParams { link, ..comp(form) };
-            g.push_linear(OP_ID, 1, serde_json::to_value(&p).unwrap(), 2)
-                .unwrap();
-            measure(&engine, &format!("{fname} {lname}"), &g, frames);
-        }
+        measure(&engine, lname, &g, frames);
     }
 }
 
@@ -313,19 +292,13 @@ fn eq8() -> serde_json::Value {
 }
 
 /// 鎖の測り：trim → audio.eq（8 段）→ test.dyn（クリーン：RMS・リンク・比 3）→ test.dyn（リミッターの代わり：ピーク・
-/// 先読み 1.5 ms・attack 0.1 ms・比 ∞）→ gain。形は `KURA_DYN_FORM`（exact・skip・approx・decimate。既定 skip）。
+/// 先読み 1.5 ms・attack 0.1 ms・比 ∞）→ gain。
 /// 5 分なら、各ノードの表をその入力の値（全体を描いたもの）に直に解いた時間の和（まとめて解いたときの見込みの下限）も出す。
 #[test]
 #[ignore = "測り（--release -- --ignored --nocapture）"]
 fn dynamics_chain_timings() {
     let secs = secs();
     let frames = secs * u64::from(RATE);
-    let form = match std::env::var("KURA_DYN_FORM").as_deref() {
-        Ok("exact") => GainForm::Exact,
-        Ok("approx") => GainForm::Approx,
-        Ok("decimate") => GainForm::Decimate,
-        _ => GainForm::Skip,
-    };
     let engine = stateful_engine().unwrap();
     let clean = DynParams {
         detection: Detection::Rms,
@@ -336,7 +309,6 @@ fn dynamics_chain_timings() {
         ratio: 3.0,
         knee_db: 6.0,
         link: 1.0,
-        form,
         ..DynParams::of(&DynStateParams::default())
     };
     let limit = DynParams {
@@ -346,7 +318,6 @@ fn dynamics_chain_timings() {
         limit: true,
         lookahead: 72,
         link: 1.0,
-        form,
         ..DynParams::of(&DynStateParams::default())
     };
     let mut g = Graph::new_single();
@@ -364,7 +335,7 @@ fn dynamics_chain_timings() {
         .unwrap();
     g.push_linear("audio.gain", 1, json!({ "db": -0.5 }), 5)
         .unwrap();
-    eprintln!("{secs} 秒・48 kHz ステレオ・鎖（形 {form:?}）");
+    eprintln!("{secs} 秒・48 kHz ステレオ・鎖");
     eprintln!("| 鎖 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
     eprintln!("|---|---|---|---|---|");
     let before = (solves(&clean.state()), solves(&limit.state()));
@@ -435,7 +406,7 @@ fn dynamics_table_sizes() {
             let p = DynParams {
                 lookahead: la,
                 link,
-                ..comp(GainForm::Skip)
+                ..comp()
             };
             let frames = 3_600 * u64::from(rate);
             let shape = kura_engine::shape::Shape::Audio {

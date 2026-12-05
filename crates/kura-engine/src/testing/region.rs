@@ -1316,7 +1316,7 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
 }
 
 /// 試験のダイナミクスの操作の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：検出・ニー・しきい値は b0、
-/// 比・比 ∞・帰還型・利得の計算の形は a1、リンクは `link`（50%）、mix・makeup は wet・gain（wet 0・gain 0 は比 1 で
+/// 比・比 ∞・帰還型・release・hold は a1、リンクは `link`（50%）、mix・makeup は wet・gain（wet 0・gain 0 は比 1 で
 /// 何も変えない）。M/S はチャンネルの数を知らないので使わない（推論で断られると乱数の列が変わる）。
 fn random_dyn_op(
     b0: u64,
@@ -1328,7 +1328,7 @@ fn random_dyn_op(
     gain: f64,
 ) -> (&'static str, serde_json::Value) {
     use crate::audio::dynamics::Detection;
-    use crate::testing::dynamics::{DynParams, DynStateParams, GainForm, OP_ID};
+    use crate::testing::dynamics::{DynParams, DynStateParams, OP_ID};
     let identity = wet == 0.0 && gain == 0.0;
     let p = DynParams {
         detection: if b0.is_multiple_of(2) {
@@ -1349,12 +1349,6 @@ fn random_dyn_op(
         },
         limit: !identity && a1.is_multiple_of(7),
         feedback: a1.is_multiple_of(5),
-        form: [
-            GainForm::Exact,
-            GainForm::Skip,
-            GainForm::Approx,
-            GainForm::Decimate,
-        ][(a1 % 4) as usize],
         link: if link { 0.5 } else { 0.0 },
         lookahead,
         grid,

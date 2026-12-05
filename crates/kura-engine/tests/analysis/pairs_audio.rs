@@ -377,7 +377,7 @@ pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
             r.add_current::<KernelOf<kura_engine::testing::stateful::Iir1Op>>()
         }
         (kura_engine::testing::dynamics::OP_ID, 1) => {
-            r.add_current::<KernelOf<kura_engine::testing::dynamics::DynOp>>()
+            r.add_current::<KernelOf<kura_engine::testing::dynamics::TestDynOp>>()
         }
         _ => return None,
     };

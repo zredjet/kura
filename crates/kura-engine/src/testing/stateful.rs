@@ -303,7 +303,6 @@ impl Stateful for Iir1 {
         let w = input.width();
         let per = self.per_channel();
         let l = self.p.lookahead as usize;
-        let past = input.past();
         let m = input.len();
         for t in 0..m {
             let mean = if self.p.link {
@@ -323,7 +322,7 @@ impl Stateful for Iir1 {
                 s[0] = u;
                 s[1] = v;
                 // 遅らせた入力：食べる位置の L 前（過去の読み。0 より前は 0）
-                let delayed = f64::from(input.with_past(c)[past + t - l]);
+                let delayed = f64::from(input.back(c, t, l));
                 if let Some(o) = out.audio.as_mut() {
                     o[c][t] = (self.gain * (self.wet * v + (1.0 - self.wet) * delayed)) as f32;
                 }
@@ -677,7 +676,7 @@ pub fn engine_with(limits: Limits) -> Result<Engine, EngineError> {
 pub fn registries() -> Result<(Registry, AnalysisRegistry), EngineError> {
     let mut ops = crate::ops::registry().map_err(EngineError::Internal)?;
     ops.add_current::<Iir1Op>().map_err(EngineError::Internal)?;
-    ops.add_current::<super::dynamics::DynOp>()
+    ops.add_current::<super::dynamics::TestDynOp>()
         .map_err(EngineError::Internal)?;
     let mut analyses = crate::analysis::registry().map_err(EngineError::Internal)?;
     analyses

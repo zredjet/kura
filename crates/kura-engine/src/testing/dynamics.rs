@@ -1,19 +1,17 @@
 //! 試験用のダイナミクスの操作（M18 段 1。登録しない。docs/editing.md §18.8）：`test.dyn` v1 と、その状態の表の内部用の解析
-//! `test.dyn_state` v1。包絡線の部品（`audio::dynamics`）を状態の表に載せ、読み直す過去（先読み）・表示だけの系列（圧縮量）・
-//! 利得の計算の形（測りのための ①〜④）を、実物の `audio.compress`（段 2）の前に確かめて測るためのもの。
+//! `test.dyn_state` v1。包絡線の部品（`audio::dynamics`）を状態の表に載せ、読み直す過去（先読み）・表示だけの系列（圧縮量）を、
+//! 実物の `audio.compress`（段 2）の前に確かめて測るためのもの。
 //!
 //! - 組：M/S（2 チャンネルだけ）なら 2 チャンネルが 1 組で検出の信号は M・S、リンク（λ > 0）なら全チャンネルが 1 組、ほかは
 //!   チャンネルごと。
 //! - 検出の信号ごとに、食べた入力 x（M/S なら M・S）から s = サイドチェーンのフィルタ(x)（帰還型は s ← g₋₁·s）、
-//!   e = 検出(s)、組の e をリンクし、x_L = 曲線(dB(e))、y = 平滑(x_L)、g = 10^(−y/20)。
+//!   e = 検出(s)、組の e をリンクし、x_L = 曲線(dB(e))、y = 平滑(x_L)、g = 10^(−y/20)。dB と g は近似の log2・exp2 で、
+//!   e がニーの下端の倍率以下なら x_L = 0、y = 0 なら g = 1、release の尾は y < 1e-4 dB で 0（段 1 の実測で決めた形。
+//!   測った 4 つの形（毎標本 log10・pow／省く／近似／16 フレームの間引き）はコミット fc68d59 の `GainForm`）。
 //! - 出力 i（入力 i + L を食べたとき）= mix·(makeup·x(i)·g) + (1 − mix)·x(i)。x(i) は遅らせた入力で、読み直す過去
 //!   （`Stateful::history` = L）から読む。M/S は M・S に掛けて L・R に戻す。系列 i = 0 − y（dB。検出の信号ごと）。
-//! - 利得の計算の形（[`GainForm`]）：① `exact` は毎標本 `math` の log10・pow、② `skip` はしきい値・ニーの下（e が
-//!   10^(onset/20) 以下）で log を、y = 0 で pow を省く、③ `approx` は ② ＋ `math::log2_approx`・`exp2_approx`、④ `decimate`
-//!   は絶対位置の 16 フレームの格子ごとに、格子の中の e の最大から x_L・y（係数は 16 倍の時間で）・g を求め、次の格子で前の
-//!   g から直線で補う（最大 32 フレーム遅れる）。
-//! - 状態は検出の信号ごとの (RMS の 2 乗平均, y, hold の残り, g₋₁, 格子の e の最大, 補う g の始め, 終わり, サイドチェーンの
-//!   段の状態) で、表の解析の引数は状態に効くもの（makeup・mix のほかすべて）。
+//! - 状態は検出の信号ごとの (RMS の 2 乗平均, y, hold の残り, g₋₁, サイドチェーンの段の状態) で、表の解析の引数は状態に
+//!   効くもの（makeup・mix のほかすべて）。
 //! - 比 1（`limit` でない）・makeup 0 dB・mix 1 なら入力のまま（`Identity`。解析を申告しない）。
 //! - [`reference`] は全体を先頭から順に流す素朴な参照（テストの正。`audio::state`・`audio::dynamics` を使わずに書いた）。
 
@@ -25,8 +23,8 @@ use serde_json::json;
 use crate::analysis::{Analysis, AnalysisExample, AnalyzeCx, AudioStream, Estimate, Need};
 use crate::audio::biquad::{Section, df1};
 use crate::audio::dynamics::{
-    Curve, Detection, Detector, SideFilter, Smoother, frames_of, from_ms, level_db,
-    level_db_approx, link, reduction_gain, reduction_gain_approx, to_ms,
+    Curve, Detection, Detector, SideFilter, Smoother, frames_of, from_ms, link, reduction_gain,
+    to_ms,
 };
 use crate::audio::state::{
     Feed, Outs, STATE_GRID, StateTable, Stateful, StatefulKernel, TableBuilder, stateful_work,
@@ -51,9 +49,6 @@ use crate::value::{AUDIO_CHUNK, Audio, Value};
 pub const OP_ID: &str = "test.dyn";
 /// 表の解析の ID。
 pub const STATE_ID: &str = "test.dyn_state";
-
-/// ④ の格子（フレーム。絶対位置）。
-pub const DECIMATE: u64 = 16;
 
 /// 表を解いた回数（状態に効く引数の正規の JSON ごと）。測り（鎖の流し解きの数）とテストが使う。
 static SOLVES: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
@@ -104,21 +99,6 @@ impl AudioStream for Counted {
     }
 }
 
-/// 利得の計算の形（測りのため。段 2 で 1 つに決める）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GainForm {
-    /// ① 毎標本 `math` の log10・pow。
-    #[default]
-    Exact,
-    /// ② しきい値・ニーの下と圧縮量 0 で省く。
-    Skip,
-    /// ③ ② ＋ 近似の log2・exp2。
-    Approx,
-    /// ④ 16 フレームの格子ごとに求めて補う。
-    Decimate,
-}
-
 /// 状態に効く引数（表の解析の引数）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -148,9 +128,6 @@ pub struct DynStateParams {
     pub range_db: f64,
     /// 帰還型（1 標本前の利得を検出の信号に掛ける）。
     pub feedback: bool,
-    pub form: GainForm,
-    /// 小さい圧縮量を 0 にする境（dB。0 は使わない）。
-    pub snap_db: f64,
     /// 表の格子（フレーム）。
     pub grid: u64,
 }
@@ -175,8 +152,6 @@ impl Default for DynStateParams {
             knee_db: 0.0,
             range_db: 100.0,
             feedback: false,
-            form: GainForm::Exact,
-            snap_db: 0.0,
             grid: STATE_GRID,
         }
     }
@@ -228,15 +203,6 @@ fn state_specs() -> Vec<crate::op::ParamSpec> {
         spec("rangeDb", f(0.0, 100.0, 0.1), Unit::Db, json!(100.0)),
         spec("feedback", ParamKind::Bool, Unit::None, json!(false)),
         spec(
-            "form",
-            ParamKind::Enum {
-                values: &["exact", "skip", "approx", "decimate"],
-            },
-            Unit::None,
-            json!("exact"),
-        ),
-        spec("snapDb", f(0.0, 1.0, 0.000_001), Unit::Db, json!(0.0)),
-        spec(
             "grid",
             ParamKind::Int {
                 min: 1,
@@ -278,8 +244,6 @@ pub struct DynParams {
     pub knee_db: f64,
     pub range_db: f64,
     pub feedback: bool,
-    pub form: GainForm,
-    pub snap_db: f64,
     pub grid: u64,
     /// 出力の利得（dB。表の外）。
     pub makeup_db: f64,
@@ -308,8 +272,6 @@ impl DynParams {
             knee_db: s.knee_db,
             range_db: s.range_db,
             feedback: s.feedback,
-            form: s.form,
-            snap_db: s.snap_db,
             grid: s.grid,
             makeup_db: 0.0,
             mix: 1.0,
@@ -336,8 +298,6 @@ impl DynParams {
             knee_db: self.knee_db,
             range_db: self.range_db,
             feedback: self.feedback,
-            form: self.form,
-            snap_db: self.snap_db,
             grid: self.grid,
         }
     }
@@ -382,10 +342,7 @@ const MS: usize = 0;
 const Y: usize = 1;
 const HOLD: usize = 2;
 const GFB: usize = 3;
-const BMAX: usize = 4;
-const G0: usize = 5;
-const G1: usize = 6;
-const BASE: usize = 7;
+const BASE: usize = 4;
 
 /// 状態を運ぶ処理（`audio::state::Stateful`）。
 pub struct Dyn {
@@ -396,10 +353,7 @@ pub struct Dyn {
     det: Detector,
     side: SideFilter,
     curve: Curve,
-    onset: f64,
     smooth: Smoother,
-    smooth16: Smoother,
-    form: GainForm,
     feedback: bool,
     lookahead: u64,
     makeup: f64,
@@ -427,13 +381,10 @@ impl Dyn {
         let curve = Curve::new(p.threshold_db, ratio, p.knee_db, p.range_db);
         let hold = frames_of(p.hold_ms / 1_000.0, rate);
         let (a, r) = (p.attack_ms / 1_000.0, p.release_ms / 1_000.0);
-        let mut smooth = Smoother::new(a, r, hold, p.snap_db, rate);
-        let d = DECIMATE as f64;
-        let mut smooth16 = Smoother::new(a / d, r / d, hold / DECIMATE, p.snap_db, rate);
+        let mut smooth = Smoother::new(a, r, hold, rate);
         if p.program_release_ms > 0.0 {
             let fast = p.program_release_ms / 1_000.0;
             smooth = smooth.with_program_release(fast, p.program_depth_db, rate);
-            smooth16 = smooth16.with_program_release(fast / d, p.program_depth_db, rate);
         }
         Ok(Self {
             channels,
@@ -443,10 +394,7 @@ impl Dyn {
             det: Detector::new(p.detection, p.rms_ms / 1_000.0, rate),
             side: SideFilter::new(sections),
             curve,
-            onset: math::db_to_gain(curve.onset_db()),
             smooth,
-            smooth16,
-            form: p.form,
             feedback: p.feedback,
             lookahead: p.lookahead,
             makeup,
@@ -463,55 +411,13 @@ impl Dyn {
         BASE + self.side.state_len()
     }
 
-    /// 1 つの検出の信号の利得の計算（x_L → y → g。④ は絶対位置 `p` の格子で）。`st` はその信号の状態。
+    /// 1 つの検出の信号の利得の計算（e → x_L → y → g）。`st` はその信号の状態。
     #[inline]
-    fn gain(&self, st: &mut [f64], e: f64, p: u64) -> (f64, f64) {
-        match self.form {
-            GainForm::Exact => {
-                let xl = self.curve.reduction(level_db(e));
-                let y = self.smooth.step(&mut st[Y..=HOLD], xl);
-                (y, reduction_gain(y))
-            }
-            GainForm::Skip => {
-                let xl = if e <= self.onset {
-                    0.0
-                } else {
-                    self.curve.reduction(level_db(e))
-                };
-                let y = self.smooth.step(&mut st[Y..=HOLD], xl);
-                (y, if y == 0.0 { 1.0 } else { reduction_gain(y) })
-            }
-            GainForm::Approx => {
-                let xl = if e <= self.onset {
-                    0.0
-                } else {
-                    self.curve.reduction(level_db_approx(e))
-                };
-                let y = self.smooth.step(&mut st[Y..=HOLD], xl);
-                (
-                    y,
-                    if y == 0.0 {
-                        1.0
-                    } else {
-                        reduction_gain_approx(y)
-                    },
-                )
-            }
-            GainForm::Decimate => {
-                st[BMAX] = math::max(st[BMAX], e);
-                let phase = p % DECIMATE;
-                let k = (phase + 1) as f64 / DECIMATE as f64;
-                let g = st[G0] + (st[G1] - st[G0]) * k;
-                if phase == DECIMATE - 1 {
-                    let xl = self.curve.reduction(level_db(st[BMAX]));
-                    let y = self.smooth16.step(&mut st[Y..=HOLD], xl);
-                    st[G0] = st[G1];
-                    st[G1] = reduction_gain(y);
-                    st[BMAX] = 0.0;
-                }
-                (st[Y], g)
-            }
-        }
+    fn gain(&self, st: &mut [f64], e: f64) -> (f64, f64) {
+        let y = self
+            .smooth
+            .step(&mut st[Y..=HOLD], self.curve.reduction_of(e));
+        (y, reduction_gain(y))
     }
 }
 
@@ -546,8 +452,6 @@ impl Stateful for Dyn {
         for c in 0..self.width {
             let s = &mut st[c * per..(c + 1) * per];
             s[GFB] = 1.0;
-            s[G0] = 1.0;
-            s[G1] = 1.0;
         }
     }
 
@@ -555,20 +459,18 @@ impl Stateful for Dyn {
         &self,
         _lane: usize,
         st: &mut [f64],
-        pos: u64,
+        _pos: u64,
         input: &Feed<'_>,
         out: &mut Outs<'_, '_>,
     ) {
         let w = input.width();
         let per = self.per();
         let l = self.lookahead as usize;
-        let past = input.past();
         let mut v = vec![0f64; w];
         let mut e = vec![0f64; w];
         let mut y = vec![0f64; w];
         let mut g = vec![0f64; w];
         for t in 0..input.len() {
-            let p = pos + t as u64;
             for (c, x) in v.iter_mut().enumerate() {
                 *x = f64::from(input.eaten(c)[t]);
             }
@@ -586,12 +488,12 @@ impl Stateful for Dyn {
             link(&mut e, self.link);
             for c in 0..w {
                 let s = &mut st[c * per..(c + 1) * per];
-                (y[c], g[c]) = self.gain(s, e[c], p);
+                (y[c], g[c]) = self.gain(s, e[c]);
                 s[GFB] = g[c];
             }
             if let Some(o) = out.audio.as_mut() {
                 for (c, x) in v.iter_mut().enumerate() {
-                    *x = f64::from(input.with_past(c)[past + t - l]);
+                    *x = f64::from(input.back(c, t, l));
                 }
                 let dry = [
                     v.first().copied().unwrap_or(0.0),
@@ -609,7 +511,7 @@ impl Stateful for Dyn {
                     let x = if self.ms {
                         dry[c]
                     } else {
-                        f64::from(input.with_past(c)[past + t - l])
+                        f64::from(input.back(c, t, l))
                     };
                     plane[t] = (self.mix * (self.makeup * v[c]) + (1.0 - self.mix) * x) as f32;
                 }
@@ -660,7 +562,7 @@ impl Analysis for DynState {
     }
 
     fn examples() -> Vec<AnalysisExample<DynStateParams>> {
-        DynOp::examples()
+        TestDynOp::examples()
             .into_iter()
             .filter(|e| !e.params.is_identity())
             .map(|e| AnalysisExample {
@@ -684,9 +586,9 @@ impl Analysis for DynState {
 }
 
 /// 操作。
-pub struct DynOp;
+pub struct TestDynOp;
 
-impl DynOp {
+impl TestDynOp {
     /// 核（表を申告して受け取る。何も変えない引数は `Identity`）。
     fn kernel(
         p: &DynParams,
@@ -728,7 +630,7 @@ impl DynOp {
     }
 }
 
-impl Op for DynOp {
+impl Op for TestDynOp {
     const ID: &'static str = OP_ID;
     const VERSION: u16 = 1;
     type Params = DynParams;
@@ -973,38 +875,22 @@ impl Op for DynOp {
                     ],
                 },
             ),
-            // 利得の計算の形 ②〜④（④ は 16 を割り切らない格子で絶対位置の格子を確かめる）
+            // 衝撃のあとの無音：release の尾が境（1e-4 dB）で 0 に落ち、次の衝撃でまた圧縮する（格子をまたいで）
             ex(
-                "form-skip-snap",
+                "release-tail-snaps",
                 DynParams {
-                    form: GainForm::Skip,
-                    snap_db: 0.001,
+                    release_ms: 5.0,
+                    lookahead: 4,
                     grid: 7_000,
                     ..base.clone()
                 },
-                noise(48_000, 2, 15_000, 99),
-            ),
-            ex(
-                "form-approx",
-                DynParams {
-                    form: GainForm::Approx,
-                    detection: Detection::Rms,
-                    lookahead: 11,
-                    grid: 6_000,
-                    ..base.clone()
+                InputGen::Bursts {
+                    rate: 48_000,
+                    channels: 2,
+                    frames: 20_000,
+                    period: 6_000,
+                    seed: 99,
                 },
-                noise(48_000, 2, 15_000, 100),
-            ),
-            ex(
-                "form-decimate",
-                DynParams {
-                    form: GainForm::Decimate,
-                    lookahead: 20,
-                    grid: 1_000,
-                    hold_ms: 1.0,
-                    ..base.clone()
-                },
-                noise(8_000, 1, 10_000, 101),
             ),
             // 何も変えない（Identity。申告しない）
             ex(
@@ -1052,31 +938,21 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
             0.0
         }
     };
-    let dec = p.form == GainForm::Decimate;
-    let tdiv = if dec { DECIMATE as f64 } else { 1.0 };
     let a_rms = alpha(p.rms_ms / 1_000.0);
-    let a_att = alpha(p.attack_ms / 1_000.0 / tdiv);
-    let a_rel = alpha(p.release_ms / 1_000.0 / tdiv);
+    let a_att = alpha(p.attack_ms / 1_000.0);
+    let a_rel = alpha(p.release_ms / 1_000.0);
     let (a_deep, depth) = if p.program_release_ms > 0.0 {
-        (
-            alpha(p.program_release_ms / 1_000.0 / tdiv),
-            p.program_depth_db,
-        )
+        (alpha(p.program_release_ms / 1_000.0), p.program_depth_db)
     } else {
         (a_rel, 0.0)
     };
-    let hold_frames = {
+    let hold = {
         let k = p.hold_ms / 1_000.0 * fs;
         if k.is_finite() && k > 0.0 {
             math::min(k.floor(), 9.0e15) as u64
         } else {
             0
         }
-    };
-    let hold = if dec {
-        hold_frames / DECIMATE
-    } else {
-        hold_frames
     } as f64;
     let slope = if p.limit {
         1.0
@@ -1087,7 +963,8 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
     };
     let knee = math::max(p.knee_db, 0.0);
     let range = math::max(p.range_db, 0.0);
-    let snap = math::max(p.snap_db, 0.0);
+    // 小さい圧縮量を 0 にする境（dB。`audio::dynamics::SNAP_DB` と同じ値を独立に書く）
+    let snap = 1e-4;
     let onset_db = p.threshold_db - 0.5 * knee;
     let onset = math::db_to_gain(onset_db);
     let curve = |lv: f64| {
@@ -1103,13 +980,6 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
         if r > range { range } else { r }
     };
     let to_db = |e: f64| {
-        if e <= 0.0 {
-            f64::NEG_INFINITY
-        } else {
-            20.0 * math::log10(e)
-        }
-    };
-    let to_db_approx = |e: f64| {
         if e > 0.0 {
             6.020_599_913_279_624 * math::log2_approx(e)
         } else {
@@ -1126,9 +996,6 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
         let mut yv = vec![0f64; w];
         let mut hv = vec![0f64; w];
         let mut gfb = vec![1f64; w];
-        let mut bmax = vec![0f64; w];
-        let mut g0 = vec![1f64; w];
-        let mut g1 = vec![1f64; w];
         let mut side = vec![vec![[0f64; 4]; sections.len()]; w];
         let at = |c: usize, q: usize| -> f64 {
             let v = if q < n { x[c][q] } else { 0.0 };
@@ -1188,42 +1055,17 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
                         if xl == 0.0 && r < snap { 0.0 } else { r }
                     }
                 };
-                match p.form {
-                    GainForm::Exact => {
-                        yv[c] = smooth(yv[c], &mut hv[c], curve(to_db(e[c])));
-                        g[c] = math::db_to_gain(-yv[c]);
-                    }
-                    GainForm::Skip | GainForm::Approx => {
-                        let approx = p.form == GainForm::Approx;
-                        let xl = if e[c] <= onset {
-                            0.0
-                        } else if approx {
-                            curve(to_db_approx(e[c]))
-                        } else {
-                            curve(to_db(e[c]))
-                        };
-                        yv[c] = smooth(yv[c], &mut hv[c], xl);
-                        g[c] = if yv[c] == 0.0 {
-                            1.0
-                        } else if approx {
-                            math::exp2_approx(-yv[c] * 0.166_096_404_744_368_13)
-                        } else {
-                            math::db_to_gain(-yv[c])
-                        };
-                    }
-                    GainForm::Decimate => {
-                        bmax[c] = math::max(bmax[c], e[c]);
-                        let phase = q as u64 % DECIMATE;
-                        let k = (phase + 1) as f64 / DECIMATE as f64;
-                        g[c] = g0[c] + (g1[c] - g0[c]) * k;
-                        if phase == DECIMATE - 1 {
-                            yv[c] = smooth(yv[c], &mut hv[c], curve(to_db(bmax[c])));
-                            g0[c] = g1[c];
-                            g1[c] = math::db_to_gain(-yv[c]);
-                            bmax[c] = 0.0;
-                        }
-                    }
-                }
+                let xl = if e[c] <= onset {
+                    0.0
+                } else {
+                    curve(to_db(e[c]))
+                };
+                yv[c] = smooth(yv[c], &mut hv[c], xl);
+                g[c] = if yv[c] == 0.0 {
+                    1.0
+                } else {
+                    math::exp2_approx(-yv[c] * 0.166_096_404_744_368_13)
+                };
                 gfb[c] = g[c];
             }
             if q < l {
@@ -1296,7 +1138,7 @@ mod tests {
     /// 圧縮が掛かっている（系列が 0 でない所がある）。
     #[test]
     fn examples_match_the_reference() {
-        for ex in DynOp::examples() {
+        for ex in TestDynOp::examples() {
             if ex.params.is_identity() {
                 continue;
             }
@@ -1318,16 +1160,30 @@ mod tests {
                 "{} 圧縮が掛かっていない",
                 ex.name
             );
-            // 7 フレームずつ逆順（覚えの使えない道）
-            if n <= 40_000 {
-                let s = k.series_width();
-                let lanes = a.channels() / k.lane_width();
-                let mut back = vec![vec![f32::NAN; a.frames()]; lanes * s];
-                let mut starts: Vec<u64> = (0..n).step_by(7).collect();
-                starts.reverse();
-                for lane in 0..lanes {
+            // 7 フレームずつ逆順（覚えの使えない道）。長い例は格子とチャンクの境の前後 42 フレームずつ
+            let s = k.series_width();
+            let lanes = a.channels() / k.lane_width();
+            let mut back = vec![vec![f32::NAN; a.frames()]; lanes * s];
+            let mut ranges: Vec<(u64, u64)> = if n <= 40_000 {
+                vec![(0, n)]
+            } else {
+                let grid = ex.params.grid.max(1);
+                let c = AUDIO_CHUNK as u64;
+                let mut edges: Vec<u64> = (0..=n / grid).map(|k| k * grid).collect();
+                edges.extend((0..=n / c).map(|k| k * c));
+                edges.push(n);
+                edges
+                    .iter()
+                    .map(|b| (b.saturating_sub(21), (b + 21).min(n)))
+                    .collect()
+            };
+            ranges.reverse();
+            for lane in 0..lanes {
+                for &(from, to) in &ranges {
+                    let mut starts: Vec<u64> = (from..to).step_by(7).collect();
+                    starts.reverse();
                     for &st in &starts {
-                        let e = (st + 7).min(n) as usize;
+                        let e = (st + 7).min(to) as usize;
                         let mut refs: Vec<&mut [f32]> = back[lane * s..(lane + 1) * s]
                             .iter_mut()
                             .map(|b| &mut b[st as usize..e])
@@ -1335,8 +1191,84 @@ mod tests {
                         k.render_series(lane, st, &mut refs).unwrap();
                     }
                 }
-                assert_eq!(bits(&back), bits(&want_series), "{} 系列 7 ずつ", ex.name);
             }
+            for &(from, to) in &ranges {
+                let (f, t) = (from as usize, to as usize);
+                for (i, (got, want)) in back.iter().zip(&want_series).enumerate() {
+                    assert_eq!(
+                        bits(&[got[f..t].to_vec()]),
+                        bits(&[want[f..t].to_vec()]),
+                        "{} 系列 {i} の [{from}, {to}) 7 ずつ",
+                        ex.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// 同じ核で、続く区間を音（`render_lane`）と系列（`render_series`）で交互に描いても参照と同じ（2 つが続きの覚えを分け合う
+    /// 道。区間の長さは格子をまたぐ 997 フレーム）。
+    #[test]
+    fn audio_and_series_share_the_memo() {
+        for ex in TestDynOp::examples() {
+            if ex.params.is_identity() {
+                continue;
+            }
+            let a = audio(&ex.inputs[0].generate().unwrap());
+            let (want, want_series) = reference(&ex.params, &a).unwrap();
+            let k = kernel(&ex.params, &a);
+            let n = a.frames() as u64;
+            let (w, s) = (k.lane_width(), k.series_width());
+            let lanes = a.channels() / w;
+            let mut out = vec![vec![f32::NAN; a.frames()]; a.channels()];
+            let mut ser = vec![vec![f32::NAN; a.frames()]; lanes * s];
+            for lane in 0..lanes {
+                let mut at = 0u64;
+                let mut audio_turn = lane % 2 == 0;
+                while at < n {
+                    let e = (at + 997).min(n);
+                    let (f, t) = (at as usize, e as usize);
+                    if audio_turn {
+                        let mut refs: Vec<&mut [f32]> = out[lane * w..(lane + 1) * w]
+                            .iter_mut()
+                            .map(|b| &mut b[f..t])
+                            .collect();
+                        k.render_lane(lane, at, &mut refs).unwrap();
+                    } else {
+                        let mut refs: Vec<&mut [f32]> = ser[lane * s..(lane + 1) * s]
+                            .iter_mut()
+                            .map(|b| &mut b[f..t])
+                            .collect();
+                        k.render_series(lane, at, &mut refs).unwrap();
+                    }
+                    audio_turn = !audio_turn;
+                    at = e;
+                }
+                // 残りを逆の種類で描く（音を描いた区間の系列・系列を描いた区間の音）
+                let mut at = 0u64;
+                let mut audio_turn = lane % 2 != 0;
+                while at < n {
+                    let e = (at + 997).min(n);
+                    let (f, t) = (at as usize, e as usize);
+                    if audio_turn {
+                        let mut refs: Vec<&mut [f32]> = out[lane * w..(lane + 1) * w]
+                            .iter_mut()
+                            .map(|b| &mut b[f..t])
+                            .collect();
+                        k.render_lane(lane, at, &mut refs).unwrap();
+                    } else {
+                        let mut refs: Vec<&mut [f32]> = ser[lane * s..(lane + 1) * s]
+                            .iter_mut()
+                            .map(|b| &mut b[f..t])
+                            .collect();
+                        k.render_series(lane, at, &mut refs).unwrap();
+                    }
+                    audio_turn = !audio_turn;
+                    at = e;
+                }
+            }
+            assert_eq!(bits(&out), bits(&want), "{} 音", ex.name);
+            assert_eq!(bits(&ser), bits(&want_series), "{} 系列", ex.name);
         }
     }
 
@@ -1389,9 +1321,9 @@ mod tests {
         }
     }
 
-    /// 形 ②・③ は ① に近く（出力の差は小さい）、④ は遅れるぶん違う。どれも圧縮の量はおおむね同じ。
+    /// 近似の対数の形は、正確な式（毎標本 `math` の log10・pow。参照の中で書き直す）と出力の差が小さい（1e-4 dB の近似）。
     #[test]
-    fn gain_forms_are_close_to_the_exact_form() {
+    fn the_approximate_form_is_close_to_the_exact_form() {
         let a = audio(
             &InputGen::AudioNoise {
                 rate: 48_000,
@@ -1402,37 +1334,33 @@ mod tests {
             .generate()
             .unwrap(),
         );
-        let base = DynParams {
+        let p = DynParams {
             threshold_db: -12.0,
             knee_db: 6.0,
             attack_ms: 1.0,
             release_ms: 50.0,
             ..DynParams::of(&DynStateParams::default())
         };
-        let (exact, ys) = reference(&base, &a).unwrap();
-        for (form, tol) in [
-            (GainForm::Skip, 1e-6f32),
-            (GainForm::Approx, 1e-4),
-            (GainForm::Decimate, 0.5),
-        ] {
-            let p = DynParams {
-                form,
-                ..base.clone()
-            };
-            let (got, gs) = reference(&p, &a).unwrap();
-            let worst = exact[0]
-                .iter()
-                .zip(&got[0])
-                .map(|(a, b)| (a - b).abs())
-                .fold(0f32, math::max32);
-            assert!(worst < tol, "{form:?} {worst}");
-            let mean = |s: &[f32]| s.iter().map(|y| f64::from(*y)).sum::<f64>() / s.len() as f64;
-            let (me, mg) = (mean(&ys[0]), mean(&gs[0]));
-            assert!(
-                (me - mg).abs() < 0.2 * math::max(me.abs(), 0.1),
-                "{form:?} {me} {mg}"
-            );
+        let (got, ys) = reference(&p, &a).unwrap();
+        // 正確な式で同じ流れを書き直す（ピーク・独立・先読みなし・サイドチェーンなし）
+        let c = Curve::new(p.threshold_db, p.ratio, p.knee_db, p.range_db);
+        let s = Smoother::new(p.attack_ms / 1_000.0, p.release_ms / 1_000.0, 0, 48_000);
+        let mut st = [0.0f64; 2];
+        let mut x = vec![0f32; a.frames()];
+        a.read(0, 0, &mut x).unwrap();
+        let mut worst = 0f32;
+        let mut worst_y = 0f64;
+        for (i, v) in x.iter().enumerate() {
+            let e = f64::from(*v).abs();
+            let y = s.step(&mut st, c.reduction(math::gain_to_db(e)));
+            let want = (f64::from(*v) * math::db_to_gain(-y)) as f32;
+            worst = math::max32(worst, (want - got[0][i]).abs());
+            worst_y = math::max(worst_y, (y + f64::from(ys[0][i])).abs());
         }
+        assert!(worst < 1e-4, "{worst}");
+        // 系列は f32 に丸めるので、その分（10 dB で約 5e-7）を含めて 1e-5 dB
+        assert!(worst_y < 1e-5, "{worst_y}");
+        assert!(ys[0].iter().any(|y| *y < -1.0));
     }
 
     /// M/S は 2 チャンネルだけ、サイドチェーンのバンドの誤りは推論で断る。何も変えない引数は申告しない。
@@ -1449,16 +1377,16 @@ mod tests {
         };
         let limits = Limits::default();
         let cx = InferCx { limits: &limits };
-        assert!(DynOp::infer(&p, &[mono], &cx).is_err());
+        assert!(TestDynOp::infer(&p, &[mono], &cx).is_err());
         let bad = DynParams {
             sidechain: vec![band(BandType::LowCut, 30_000.0, 0.0, 0.7)],
             ..DynParams::of(&DynStateParams::default())
         };
-        assert!(DynOp::infer(&bad, &[mono], &cx).is_err());
+        assert!(TestDynOp::infer(&bad, &[mono], &cx).is_err());
         let id = DynParams {
             ratio: 1.0,
             ..DynParams::of(&DynStateParams::default())
         };
-        assert!(DynOp::needs(&id, &[mono]).unwrap().is_empty());
+        assert!(TestDynOp::needs(&id, &[mono]).unwrap().is_empty());
     }
 }
