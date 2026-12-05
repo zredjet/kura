@@ -71,6 +71,15 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: eq_matches_the_sequential_reference,
     },
+    // M18 段 2：コンプレッサー。状態の表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: "audio.compress",
+        op_v: 1,
+        analysis: "audio.compress_state",
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: compress_matches_the_sequential_reference,
+    },
     // M17 段 1：試験の状態を運ぶ操作（登録しない。試験用のエンジンにだけある）。表の状態と「有限でない標本があったか」を
     // 読む（旗はそのままの位置の元の値を出すかを決める）
     Pair {
@@ -103,6 +112,19 @@ pub const UNPAIRED: &[(&str, &str)] = &[(
 pub const FAKES: &[(&str, &[FakeField])] = &[
     (
         "audio.eq_state",
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
+        "audio.compress_state",
         &[
             FakeField {
                 field: "states",
@@ -274,6 +296,46 @@ fn eq_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), 
     Ok(())
 }
 
+/// コンプレッサー（M18 段 2）：表を使うどの例でも、出力は先頭から順に流した参照（試験の操作 `test.dyn` の素朴な参照に引数を
+/// 写したもの。状態の表を使わない）とビット一致する。表を使わない例（利得だけ・何も変えない）は入力 × 倍率。
+fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::ops::audio::compress::CompressParams;
+    use kura_engine::testing::dynamics::{DynParams, reference};
+    for ex in p.examples(engine)? {
+        let input = ex.inputs[0].generate().map_err(err)?;
+        let out = p.apply(engine, ex.params.clone(), &input)?;
+        let params: CompressParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
+        let Value::Audio(a) = &input else {
+            return Err(format!("{}：音声ではない", ex.name));
+        };
+        let Value::Audio(got) = &out else {
+            return Err(format!("{}：出力が音声ではない", ex.name));
+        };
+        let want: Vec<Vec<f32>> = if let Some(k) = params.plain_factor() {
+            (0..a.channels())
+                .map(|c| {
+                    let mut v = vec![0f32; a.frames()];
+                    a.read(c, 0, &mut v)
+                        .map(|_| v.iter().map(|x| (f64::from(*x) * k) as f32).collect())
+                })
+                .collect::<Result<_, _>>()
+                .map_err(err)?
+        } else {
+            reference(&DynParams::of_compress(&params, a.rate(), a.channels()), a)
+                .map_err(err)?
+                .0
+        };
+        for (ch, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; got.frames()];
+            got.read(ch, 0, &mut g).map_err(err)?;
+            if g.iter().zip(w).any(|(x, y)| x.to_bits() != y.to_bits()) || g.len() != w.len() {
+                return Err(format!("{}：チャンネル {ch} が参照と違う", ex.name));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 試験の状態を運ぶ操作（M17 段 1）：どの例（何も変えない例を含む）でも、出力は先頭から順に流した参照とビット一致する
 /// （表の解析で解いた状態から区間を描いた値が、順に流した値と同じ）。
 fn iir_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
@@ -373,6 +435,9 @@ pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
     let added = match (op, v) {
         ("audio.normalize", 1) => r.add_current::<KernelOf<Normalize>>(),
         ("audio.eq", 1) => r.add_current::<KernelOf<kura_engine::ops::audio::eq::Eq>>(),
+        ("audio.compress", 1) => {
+            r.add_current::<KernelOf<kura_engine::ops::audio::compress::Compress>>()
+        }
         (kura_engine::testing::stateful::OP_ID, 1) => {
             r.add_current::<KernelOf<kura_engine::testing::stateful::Iir1Op>>()
         }

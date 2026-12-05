@@ -54,6 +54,7 @@ register_ops! {
         audio::normalize::Normalize,
         audio::resample::Resample,
         audio::eq::Eq,
+        audio::compress::Compress,
     ],
     legacy: [],
     // なくした操作の最後の版（新しく作れないが、作り直しに使う。§8.4）
@@ -98,6 +99,7 @@ mod tests {
         assert_eq!(
             nonzero,
             [
+                "audio.compress",
                 "audio.eq",
                 "audio.fade",
                 "audio.gain",

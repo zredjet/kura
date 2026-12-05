@@ -244,6 +244,7 @@ fn stateful_streamed_encode_equals_encode_bytes() {
             n.op == kura_engine::testing::stateful::OP_ID
                 || n.op == kura_engine::testing::dynamics::OP_ID
                 || n.op == "audio.eq"
+                || n.op == "audio.compress"
         }));
         checked += check_doc(
             &engine,

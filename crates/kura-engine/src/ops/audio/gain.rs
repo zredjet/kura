@@ -61,6 +61,11 @@ impl GainKernel {
             factor: math::db_to_gain(db),
         }
     }
+
+    /// 倍率 `factor` を掛ける核（`audio.compress` の曲線が平らなときの mix·G + (1 − mix)。M18 段 2）。
+    pub fn with_factor(audio: Arc<Audio>, factor: f64) -> Self {
+        Self { audio, factor }
+    }
 }
 
 impl AudioKernel for GainKernel {

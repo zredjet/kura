@@ -204,6 +204,7 @@ fn region_on_random_documents(
                 n.op == kura_engine::testing::stateful::OP_ID
                     || n.op == kura_engine::testing::dynamics::OP_ID
                     || n.op == "audio.eq"
+                    || n.op == "audio.compress"
             }));
             checked += 1;
         }
@@ -474,7 +475,8 @@ fn audio_region_declarations_match() {
         // SameTime）
         if (op.id() == kura_engine::testing::stateful::OP_ID
             || op.id() == kura_engine::testing::dynamics::OP_ID
-            || op.id() == "audio.eq")
+            || op.id() == "audio.eq"
+            || op.id() == "audio.compress")
             && reach != Reach::SameTime
         {
             assert!(
@@ -490,6 +492,7 @@ fn audio_region_declarations_match() {
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
         [
+            "audio.compress",
             "audio.eq",
             "audio.fade",
             "audio.gain",

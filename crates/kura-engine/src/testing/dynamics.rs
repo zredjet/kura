@@ -1,6 +1,7 @@
 //! 試験用のダイナミクスの操作（M18 段 1。登録しない。docs/editing.md §18.8）：`test.dyn` v1 と、その状態の表の内部用の解析
 //! `test.dyn_state` v1。包絡線の部品（`audio::dynamics`）を状態の表に載せ、読み直す過去（先読み）・表示だけの系列（圧縮量）を、
-//! 実物の `audio.compress`（段 2）の前に確かめて測るためのもの。
+//! 実物の `audio.compress`（段 2）の前に確かめて測るためのもの。処理は `audio.compress` と同じ部品 `audio::dynamics::Machine`
+//! で、引数を広く（格子・先読みのフレーム・入力に応じた release の定数・RMS の窓）取れる。
 //!
 //! - 組：M/S（2 チャンネルだけ）なら 2 チャンネルが 1 組で検出の信号は M・S、リンク（λ > 0）なら全チャンネルが 1 組、ほかは
 //!   チャンネルごと。
@@ -22,13 +23,10 @@ use serde_json::json;
 
 use crate::analysis::{Analysis, AnalysisExample, AnalyzeCx, AudioStream, Estimate, Need};
 use crate::audio::biquad::{Section, df1};
-use crate::audio::dynamics::{
-    Curve, Detection, Detector, SideFilter, Smoother, frames_of, from_ms, link, reduction_gain,
-    to_ms,
-};
+use crate::audio::dynamics::{Design, Detection, Machine, frames_of};
 use crate::audio::state::{
-    Feed, Outs, STATE_GRID, StateTable, Stateful, StatefulKernel, TableBuilder, stateful_work,
-    table_estimate, table_stream,
+    STATE_GRID, StateTable, Stateful, StatefulKernel, TableBuilder, stateful_work, table_estimate,
+    table_stream,
 };
 use crate::audio::{AudioKernel, Identity, render_all};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
@@ -38,7 +36,7 @@ use crate::op::{
     Applied, ApplyCx, Example, InferCx, Inferred, Lift, MetaAccess, Numeric, Op, OpParams,
     ParamKind, ParamSchema, PortSpec, Signature, Unit, Work, expect_inputs, spec,
 };
-use crate::ops::audio::eq::{Band, BandType, EqParams, Phase, band, resolve};
+use crate::ops::audio::eq::{Band, BandType, band};
 use crate::ops::util::{audio_of, audio_shape};
 use crate::render::region::{Area, Reach};
 use crate::shape::{Dim, Shape, ValueKind};
@@ -308,6 +306,53 @@ impl DynParams {
     }
 }
 
+impl DynParams {
+    /// `audio.compress` v1 の引数を写す（素朴な参照 [`reference`] で照らすため。M18 段 2）：RMS の窓・オプトの定数・リンク・
+    /// mix の割合・パンチの先読み 0・チャンネルが 2 でない M/S を、コンプの凍結した扱いのとおりに。hold は参照の切り捨て
+    /// （⌊hold/1,000 × rate⌋）で数えるので、コンプの ⌊hold·rate/1,000⌋ と同じフレームになる値だけで使う。
+    pub fn of_compress(
+        p: &crate::ops::audio::compress::CompressParams,
+        rate: u32,
+        channels: usize,
+    ) -> Self {
+        use crate::ops::audio::compress::{OPTO_DEPTH_DB, OPTO_FAST, RMS_MS, Ratio, Style};
+        let punch = p.style == Style::Punch;
+        Self {
+            detection: p.detection,
+            rms_ms: RMS_MS,
+            attack_ms: p.attack_ms,
+            release_ms: p.release_ms,
+            hold_ms: p.hold_ms,
+            program_release_ms: if p.style == Style::Opto {
+                p.release_ms * OPTO_FAST
+            } else {
+                0.0
+            },
+            program_depth_db: OPTO_DEPTH_DB,
+            link: p.link / 100.0,
+            mid_side: p.mid_side && channels == 2,
+            sidechain: p.sidechain.clone(),
+            lookahead: if punch {
+                0
+            } else {
+                crate::audio::dynamics::frames_of_ms(p.lookahead_ms, rate)
+            },
+            threshold_db: p.threshold_db,
+            ratio: match p.ratio {
+                Ratio::Finite(r) => r,
+                Ratio::Infinite => 1.0,
+            },
+            limit: p.ratio == Ratio::Infinite,
+            knee_db: p.knee_db,
+            range_db: p.range_db,
+            feedback: punch,
+            grid: STATE_GRID,
+            makeup_db: p.gain_db,
+            mix: p.mix / 100.0,
+        }
+    }
+}
+
 impl OpParams for DynParams {
     fn schema() -> ParamSchema {
         let mut params = state_specs();
@@ -317,212 +362,42 @@ impl OpParams for DynParams {
     }
 }
 
-/// サイドチェーンのバンドを段にする（`audio.eq` の推論の扱い。1 チャンネルとして解き、全バンドの段を順に）。
+/// サイドチェーンのバンドを段にする（`audio.compress` と同じ扱い：チャンネルの指定は見ずに 1 チャンネルとして解き、全バンドの
+/// 段を順に。警告は捨てる）。
 pub fn sidechain_sections(bands: &[Band], rate: u32) -> Result<Vec<Section>, Issues> {
-    if bands.is_empty() {
-        return Ok(Vec::new());
-    }
-    let p = EqParams {
-        bands: bands.to_vec(),
-        phase: Phase::Minimum,
-        gain_db: 0.0,
-    };
-    let r = resolve(&p, rate, 1).map_err(|e| {
-        let mut out = Issues::none();
-        for i in e.0 {
-            out.push(i.param("sidechain"));
-        }
-        out
-    })?;
-    Ok(r.bands.into_iter().flat_map(|b| b.sections).collect())
+    crate::ops::audio::compress::sidechain_sections(bands, rate).map(|(s, _)| s)
 }
 
-/// 検出の信号ごとの状態の語（サイドチェーンの段の状態はこの後ろ）。
-const MS: usize = 0;
-const Y: usize = 1;
-const HOLD: usize = 2;
-const GFB: usize = 3;
-const BASE: usize = 4;
-
-/// 状態を運ぶ処理（`audio::state::Stateful`）。
-pub struct Dyn {
+/// 状態を運ぶ処理（部品を組んだ `audio::dynamics::Machine`。`makeup`（倍率）・`mix` は出力だけに効く。表を作るときは何でも
+/// よい）。
+pub fn machine(
     channels: usize,
-    width: usize,
-    ms: bool,
-    link: f64,
-    det: Detector,
-    side: SideFilter,
-    curve: Curve,
-    smooth: Smoother,
-    feedback: bool,
-    lookahead: u64,
+    rate: u32,
+    p: &DynStateParams,
     makeup: f64,
     mix: f64,
-}
-
-impl Dyn {
-    /// 処理を作る（`makeup`（倍率）・`mix` は出力だけに効く。表を作るときは何でもよい）。
-    pub fn new(
-        channels: usize,
-        rate: u32,
-        p: &DynStateParams,
-        makeup: f64,
-        mix: f64,
-    ) -> Result<Self, EngineError> {
-        let sections = sidechain_sections(&p.sidechain, rate)
-            .map_err(|e| EngineError::Internal(format!("{OP_ID} のサイドチェーン：{e:?}")))?;
-        let ms = p.mid_side && channels == 2;
-        let width = if ms || (p.link > 0.0 && channels > 1) {
-            channels.max(1)
-        } else {
-            1
-        };
-        let ratio = if p.limit { f64::INFINITY } else { p.ratio };
-        let curve = Curve::new(p.threshold_db, ratio, p.knee_db, p.range_db);
-        let hold = frames_of(p.hold_ms / 1_000.0, rate);
-        let (a, r) = (p.attack_ms / 1_000.0, p.release_ms / 1_000.0);
-        let mut smooth = Smoother::new(a, r, hold, rate);
-        if p.program_release_ms > 0.0 {
-            let fast = p.program_release_ms / 1_000.0;
-            smooth = smooth.with_program_release(fast, p.program_depth_db, rate);
-        }
-        Ok(Self {
-            channels,
-            width,
-            ms,
-            link: p.link,
-            det: Detector::new(p.detection, p.rms_ms / 1_000.0, rate),
-            side: SideFilter::new(sections),
-            curve,
-            smooth,
-            feedback: p.feedback,
-            lookahead: p.lookahead,
-            makeup,
-            mix,
-        })
-    }
-
-    /// 組の幅。
-    pub fn width(&self) -> usize {
-        self.width
-    }
-
-    fn per(&self) -> usize {
-        BASE + self.side.state_len()
-    }
-
-    /// 1 つの検出の信号の利得の計算（e → x_L → y → g）。`st` はその信号の状態。
-    #[inline]
-    fn gain(&self, st: &mut [f64], e: f64) -> (f64, f64) {
-        let y = self
-            .smooth
-            .step(&mut st[Y..=HOLD], self.curve.reduction_of(e));
-        (y, reduction_gain(y))
-    }
-}
-
-impl Stateful for Dyn {
-    fn channels(&self) -> usize {
-        self.channels
-    }
-
-    fn lane_width(&self) -> usize {
-        self.width
-    }
-
-    fn state_len(&self) -> usize {
-        self.width * self.per()
-    }
-
-    fn after(&self) -> u64 {
-        self.lookahead
-    }
-
-    fn history(&self) -> u64 {
-        self.lookahead
-    }
-
-    fn series(&self) -> usize {
-        self.width
-    }
-
-    fn init(&self, _lane: usize, st: &mut [f64]) {
-        st.fill(0.0);
-        let per = self.per();
-        for c in 0..self.width {
-            let s = &mut st[c * per..(c + 1) * per];
-            s[GFB] = 1.0;
-        }
-    }
-
-    fn run(
-        &self,
-        _lane: usize,
-        st: &mut [f64],
-        _pos: u64,
-        input: &Feed<'_>,
-        out: &mut Outs<'_, '_>,
-    ) {
-        let w = input.width();
-        let per = self.per();
-        let l = self.lookahead as usize;
-        let mut v = vec![0f64; w];
-        let mut e = vec![0f64; w];
-        let mut y = vec![0f64; w];
-        let mut g = vec![0f64; w];
-        for t in 0..input.len() {
-            for (c, x) in v.iter_mut().enumerate() {
-                *x = f64::from(input.eaten(c)[t]);
-            }
-            if self.ms {
-                (v[0], v[1]) = to_ms(v[0], v[1]);
-            }
-            for c in 0..w {
-                let s = &mut st[c * per..(c + 1) * per];
-                let mut d = self.side.step(&mut s[BASE..], v[c]);
-                if self.feedback {
-                    d *= s[GFB];
-                }
-                e[c] = self.det.step(&mut s[MS], d);
-            }
-            link(&mut e, self.link);
-            for c in 0..w {
-                let s = &mut st[c * per..(c + 1) * per];
-                (y[c], g[c]) = self.gain(s, e[c]);
-                s[GFB] = g[c];
-            }
-            if let Some(o) = out.audio.as_mut() {
-                for (c, x) in v.iter_mut().enumerate() {
-                    *x = f64::from(input.back(c, t, l));
-                }
-                let dry = [
-                    v.first().copied().unwrap_or(0.0),
-                    v.get(1).copied().unwrap_or(0.0),
-                ];
-                if self.ms {
-                    let (m, s) = to_ms(v[0], v[1]);
-                    (v[0], v[1]) = from_ms(m * g[0], s * g[1]);
-                } else {
-                    for (x, gc) in v.iter_mut().zip(&g) {
-                        *x *= *gc;
-                    }
-                }
-                for (c, plane) in o.iter_mut().enumerate().take(w) {
-                    let x = if self.ms {
-                        dry[c]
-                    } else {
-                        f64::from(input.back(c, t, l))
-                    };
-                    plane[t] = (self.mix * (self.makeup * v[c]) + (1.0 - self.mix) * x) as f32;
-                }
-            }
-            if let Some(sr) = out.series.as_mut() {
-                for (c, plane) in sr.iter_mut().enumerate().take(w) {
-                    plane[t] = (0.0 - y[c]) as f32;
-                }
-            }
-        }
-    }
+) -> Result<Machine, EngineError> {
+    let sections = sidechain_sections(&p.sidechain, rate)
+        .map_err(|e| EngineError::Internal(format!("{OP_ID} のサイドチェーン：{e:?}")))?;
+    let d = Design {
+        detection: p.detection,
+        rms_seconds: p.rms_ms / 1_000.0,
+        attack_seconds: p.attack_ms / 1_000.0,
+        release_seconds: p.release_ms / 1_000.0,
+        hold_frames: frames_of(p.hold_ms / 1_000.0, rate),
+        program_release: (p.program_release_ms > 0.0)
+            .then(|| (p.program_release_ms / 1_000.0, p.program_depth_db)),
+        link: p.link,
+        mid_side: p.mid_side,
+        sidechain: sections,
+        lookahead: p.lookahead,
+        threshold_db: p.threshold_db,
+        ratio: if p.limit { f64::INFINITY } else { p.ratio },
+        knee_db: p.knee_db,
+        range_db: p.range_db,
+        feedback: p.feedback,
+    };
+    Ok(Machine::new(&d, channels, rate, makeup, mix))
 }
 
 /// 表の解析（内部用）。
@@ -543,7 +418,7 @@ impl Analysis for DynState {
                 "{STATE_ID} の入力が音声ではありません"
             )));
         };
-        let m = Dyn::new(a.channels(), a.rate(), p, 1.0, 1.0)?;
+        let m = machine(a.channels(), a.rate(), p, 1.0, 1.0)?;
         let t = TableBuilder::solve(Arc::new(m), p.grid, v, cx)?;
         count_solve(p);
         Ok(t)
@@ -553,7 +428,7 @@ impl Analysis for DynState {
         let Shape::Audio { rate, channels, .. } = *input else {
             return None;
         };
-        let m = Dyn::new(usize::from(channels), rate, p, 1.0, 1.0).ok()?;
+        let m = machine(usize::from(channels), rate, p, 1.0, 1.0).ok()?;
         let inner = table_stream(Arc::new(m), p.grid, input)?;
         Some(Box::new(Counted {
             inner,
@@ -577,7 +452,7 @@ impl Analysis for DynState {
         let Shape::Audio { rate, channels, .. } = *input else {
             return Estimate::default();
         };
-        let Ok(m) = Dyn::new(usize::from(channels), rate, p, 1.0, 1.0) else {
+        let Ok(m) = machine(usize::from(channels), rate, p, 1.0, 1.0) else {
             return Estimate::default();
         };
         let lanes = (usize::from(channels) / m.width().max(1)) as u64;
@@ -606,7 +481,7 @@ impl TestDynOp {
                 "NaN・∞ の標本を 0 として検出し、その位置は元の値のまま出しました",
             ));
         }
-        let m = Dyn::new(
+        let m = machine(
             audio.channels(),
             audio.rate(),
             &p.state(),
@@ -712,7 +587,7 @@ impl Op for TestDynOp {
             .first()
             .and_then(audio_shape)
             .map_or((48_000, 1), |(r, c, _)| (r, usize::from(c)));
-        let Ok(m) = Dyn::new(channels, rate, &p.state(), 1.0, 1.0) else {
+        let Ok(m) = machine(channels, rate, &p.state(), 1.0, 1.0) else {
             return Work::default();
         };
         let w = m.width().max(1);
@@ -1025,7 +900,8 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
                     }
                 };
             }
-            if p.link > 0.0 && w >= 2 {
+            // M/S の組にはリンクを当てない（ADR-244）
+            if p.link > 0.0 && w >= 2 && !ms {
                 let mut top = 0.0f64;
                 for v in &e {
                     top = math::max(top, *v);
@@ -1123,7 +999,7 @@ mod tests {
             limits: &limits,
         };
         let t = DynState::run(&p.state(), &Value::Audio(a.clone()), &cx).unwrap();
-        let m = Dyn::new(
+        let m = machine(
             a.channels(),
             a.rate(),
             &p.state(),
@@ -1343,8 +1219,13 @@ mod tests {
         };
         let (got, ys) = reference(&p, &a).unwrap();
         // 正確な式で同じ流れを書き直す（ピーク・独立・先読みなし・サイドチェーンなし）
-        let c = Curve::new(p.threshold_db, p.ratio, p.knee_db, p.range_db);
-        let s = Smoother::new(p.attack_ms / 1_000.0, p.release_ms / 1_000.0, 0, 48_000);
+        let c = crate::audio::dynamics::Curve::new(p.threshold_db, p.ratio, p.knee_db, p.range_db);
+        let s = crate::audio::dynamics::Smoother::new(
+            p.attack_ms / 1_000.0,
+            p.release_ms / 1_000.0,
+            0,
+            48_000,
+        );
         let mut st = [0.0f64; 2];
         let mut x = vec![0f32; a.frames()];
         a.read(0, 0, &mut x).unwrap();

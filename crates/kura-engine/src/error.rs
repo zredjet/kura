@@ -54,6 +54,8 @@ pub enum IssueCode {
     BandDropped,
     /// イコライザのバンドの周波数を 0.49 × レートに止めた（警告。M17 段 2）。
     FrequencyClamped,
+    /// M/S を 2 チャンネルでない音声に指定したので使わなかった（警告。`audio.compress`。M18 段 2）。
+    MidSideIgnored,
 }
 
 /// 検証の指摘 1 つ。

@@ -1281,8 +1281,8 @@ pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serd
 
 /// 試験の状態を運ぶ操作（`testing::stateful` の `test.iir1`。登録しない）のランダムな引数（M17 段 1）。格子は実物（C）・C を
 /// 割り切らない値（3·4,096・777）・C より大きい値（2C）・4,096、先読みは 0・1・37・300、ときどき何も変えない引数（Identity）。
-/// b1 の引きが 4 の倍数なら、同じ引きから試験のダイナミクスの操作（`testing::dynamics` の `test.dyn`。M18 段 1）の引数を作る
-/// （乱数の列は変えない）。
+/// b1 の引きが 4 の倍数なら、同じ引きから試験のダイナミクスの操作（`testing::dynamics` の `test.dyn`。M18 段 1）の、4 で
+/// 割って 2 余ればコンプレッサー（`audio.compress`。M18 段 2）の引数を作る（乱数の列は変えない）。
 pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Value) {
     let c = crate::value::AUDIO_CHUNK as u64;
     let grid = [c, 3 * 4_096, 777, 2 * c, 4_096][below(r, 5) as usize];
@@ -1299,6 +1299,9 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
     let link = below(r, 2) == 0;
     if b1.is_multiple_of(4) {
         return random_dyn_op(b0, a1, link, grid, lookahead, wet, gain);
+    }
+    if b1 % 4 == 2 {
+        return random_compress_op(b0, a1, link, lookahead, wet, gain);
     }
     (
         crate::testing::stateful::OP_ID,
@@ -1358,6 +1361,71 @@ fn random_dyn_op(
     };
     (
         OP_ID,
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// コンプレッサー（`audio.compress` v1。M18 段 2）の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：
+/// スタイル・比・release・hold・range は a1、検出・attack・ニー・しきい値は b0、リンクは `link`（50%）、先読みは
+/// `lookahead` × 0.05 ms、mix・出力の利得は wet・gain（wet 0・gain 0 は mix 0 で何も変えない、wet 0・gain −2 は比 1 で
+/// 利得だけ）。M/S は b0 を 5 で割って 1 余るとき（ステレオでなければ無視して警告）、サイドチェーン（1.5 kHz のハイシェルフ）は
+/// a1 を 7 で割って 3 余るとき。
+fn random_compress_op(
+    b0: u64,
+    a1: u64,
+    link: bool,
+    lookahead: u64,
+    wet: f64,
+    gain: f64,
+) -> (&'static str, serde_json::Value) {
+    use crate::audio::dynamics::Detection;
+    use crate::ops::audio::compress::{CompressParams, Ratio, Style};
+    let plain = wet == 0.0;
+    let p = CompressParams {
+        style: [Style::Clean, Style::Punch, Style::Opto][(a1 % 3) as usize],
+        detection: if b0.is_multiple_of(2) {
+            Detection::Peak
+        } else {
+            Detection::Rms
+        },
+        threshold_db: -3.0 - (b0 % 30) as f64,
+        ratio: if plain && gain != 0.0 {
+            Ratio::Finite(1.0)
+        } else {
+            [
+                Ratio::Finite(2.0),
+                Ratio::Finite(4.0),
+                Ratio::Finite(10.0),
+                Ratio::Infinite,
+            ][(a1 % 4) as usize]
+        },
+        knee_db: [0.0, 6.0][(b0 / 2 % 2) as usize],
+        range_db: if a1.is_multiple_of(5) { 12.0 } else { 60.0 },
+        attack_ms: [0.005, 0.5, 5.0][(b0 % 3) as usize],
+        release_ms: [10.0, 80.0][(a1 / 3 % 2) as usize],
+        hold_ms: if a1.is_multiple_of(6) { 1.0 } else { 0.0 },
+        lookahead_ms: lookahead as f64 * 0.05,
+        link: if link { 50.0 } else { 0.0 },
+        mid_side: b0 % 5 == 1,
+        sidechain: if a1 % 7 == 3 {
+            vec![crate::ops::audio::eq::band(
+                crate::ops::audio::eq::BandType::HighShelf,
+                1_500.0,
+                4.0,
+                0.7,
+            )]
+        } else {
+            Vec::new()
+        },
+        mix: if plain {
+            if gain == 0.0 { 0.0 } else { 100.0 }
+        } else {
+            wet * 100.0
+        },
+        gain_db: gain,
+    };
+    (
+        "audio.compress",
         serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
     )
 }

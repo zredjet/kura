@@ -133,6 +133,7 @@ fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize
             n.op == kura_engine::testing::stateful::OP_ID
                 || n.op == kura_engine::testing::dynamics::OP_ID
                 || n.op == "audio.eq"
+                || n.op == "audio.compress"
         }));
         let Some(plan) = compile(&engine, &g, &input) else {
             continue;
@@ -824,6 +825,8 @@ fn audio_analyses(engine: &Engine) -> Vec<std::sync::Arc<dyn kura_engine::analys
         "audio.eq_state",
         // M18 段 1：試験のダイナミクスの操作の状態の表（内部用）
         kura_engine::testing::dynamics::STATE_ID,
+        // M18 段 2：コンプレッサーの状態の表（内部用）
+        "audio.compress_state",
     ];
     let all: Vec<_> = ids
         .iter()

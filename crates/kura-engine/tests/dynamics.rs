@@ -26,7 +26,7 @@ use kura_engine::render::presolve::PresolveJob;
 use kura_engine::render::region::Area;
 use kura_engine::render::view::ViewRequest;
 use kura_engine::render::{Engine, Plan};
-use kura_engine::testing::dynamics::{Dyn, DynParams, DynState, DynStateParams, OP_ID, solves};
+use kura_engine::testing::dynamics::{DynParams, DynState, DynStateParams, OP_ID, machine, solves};
 use kura_engine::testing::source::SyntheticSource;
 use kura_engine::testing::stateful::engine as stateful_engine;
 use kura_engine::value::{AUDIO_CHUNK, Audio, AudioMeta};
@@ -116,7 +116,7 @@ fn dynamics_sample_timings() {
     ];
     let per = |p: &DynParams, v: &Value| -> (f64, f64, f64) {
         let Value::Audio(a) = v else { unreachable!() };
-        let m = Arc::new(Dyn::new(2, RATE, &p.state(), 1.0, 1.0).unwrap());
+        let m = Arc::new(machine(2, RATE, &p.state(), 1.0, 1.0).unwrap());
         let t = std::time::Instant::now();
         let table = TableBuilder::solve(m.clone(), p.grid, v, &cx).unwrap();
         let solve = t.elapsed().as_secs_f64() * 1e9 / (2 * n) as f64;
@@ -274,6 +274,47 @@ fn dynamics_single_timings() {
     }
 }
 
+/// コンプ 1 つ（trim → `audio.compress` v1。M18 段 2）：スタイル 3 つ（ピーク・attack 5 ms・release 100 ms・−18 dB・4:1・
+/// ニー 6 dB。独立とリンク）。段 1 の `test.dyn` と同じ形・同じ時間になることを確かめる。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn compress_single_timings() {
+    use kura_engine::ops::audio::compress::{CompressParams, Style};
+    let secs = secs();
+    let frames = secs * u64::from(RATE);
+    let engine = Engine::new().unwrap();
+    eprintln!("{secs} 秒・48 kHz ステレオ・audio.compress 1 つ");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("|---|---|---|---|---|");
+    for (sname, style) in [
+        ("クリーン", Style::Clean),
+        ("パンチ", Style::Punch),
+        ("オプト", Style::Opto),
+    ] {
+        for (lname, link) in [("独立", 0.0), ("リンク", 100.0)] {
+            let mut g = Graph::new_single();
+            g.push_linear(
+                "audio.trim",
+                1,
+                json!({ "start": 123, "end": frames - 77 }),
+                1,
+            )
+            .unwrap();
+            let p = CompressParams {
+                style,
+                attack_ms: 5.0,
+                release_ms: 100.0,
+                threshold_db: -18.0,
+                link,
+                ..CompressParams::default()
+            };
+            g.push_linear("audio.compress", 1, serde_json::to_value(&p).unwrap(), 2)
+                .unwrap();
+            measure(&engine, &format!("{sname} {lname}"), &g, frames);
+        }
+    }
+}
+
 fn eq8() -> serde_json::Value {
     let freqs = [
         80.0, 160.0, 320.0, 640.0, 1_280.0, 2_560.0, 5_120.0, 10_240.0,
@@ -424,5 +465,104 @@ fn dynamics_table_sizes() {
                 (now + ring) as f64 / 1e6
             );
         }
+    }
+}
+
+/// オプトの入力に応じた release の軌跡（M18 段 2 で定数を決めるのに使った）：1 kHz の正弦の山（ピーク −3 dBFS の 0.2 秒・
+/// 1.5 秒、−15 dBFS の 0.2 秒）と −40 dBFS の谷。RMS・しきい値 −24 dB・比 4・ニー 0・attack 10 ms・release 500 ms で、
+/// クリーンとオプトの定数の候補（速い側 = release × 割合、深さ dB）の圧縮量を素朴な参照（`testing::dynamics::reference`）で
+/// 求め、山の終わりから圧縮量が半分・3 dB・1 dB・0 になるまでの時間を出す。`KURA_DYN_TRACE` にパスを渡すと 10 ms ごとの
+/// 圧縮量を CSV で書く。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn dynamics_opto_traces() {
+    use kura_engine::ops::audio::compress::{CompressParams, Style};
+    use kura_engine::testing::dynamics::reference;
+    let r = f64::from(RATE);
+    // (始まり秒, 長さ秒, ピーク dBFS)
+    let bursts = [(0.5, 0.2, -3.0), (2.7, 1.5, -3.0), (6.7, 0.2, -15.0)];
+    let n = (9.2 * r) as usize;
+    let mut x = vec![0f32; n];
+    for (i, v) in x.iter_mut().enumerate() {
+        let t = i as f64 / r;
+        let db = bursts
+            .iter()
+            .find(|(s, d, _)| t >= *s && t < s + d)
+            .map_or(-40.0, |b| b.2);
+        let amp = kura_engine::math::db_to_gain(db);
+        *v = (amp * kura_engine::math::sin(2.0 * std::f64::consts::PI * 1_000.0 * t)) as f32;
+    }
+    let a = Audio::new(RATE, vec![Arc::new(x)], AudioMeta::default()).unwrap();
+    let base = CompressParams {
+        style: Style::Opto,
+        detection: Detection::Rms,
+        threshold_db: -24.0,
+        ratio: kura_engine::ops::audio::compress::Ratio::Finite(4.0),
+        knee_db: 0.0,
+        attack_ms: 10.0,
+        release_ms: 500.0,
+        ..CompressParams::default()
+    };
+    let candidates: [(&str, Option<(f64, f64)>); 7] = [
+        ("クリーン", None),
+        ("オプト 0.1・12 dB（原案）", Some((0.1, 12.0))),
+        ("オプト 0.2・12 dB", Some((0.2, 12.0))),
+        ("オプト 0.05・12 dB", Some((0.05, 12.0))),
+        ("オプト 0.1・6 dB", Some((0.1, 6.0))),
+        ("オプト 0.1・24 dB", Some((0.1, 24.0))),
+        ("オプト 0.2・6 dB", Some((0.2, 6.0))),
+    ];
+    let mut traces = Vec::new();
+    eprintln!("\n| 定数 | 山 | 最大の圧縮量 | 半分 | 3 dB | 1 dB | 0 |");
+    eprintln!("|---|---|---|---|---|---|---|");
+    for (name, c) in candidates {
+        let mut p = DynParams::of_compress(&base, RATE, 1);
+        match c {
+            None => p.program_release_ms = 0.0,
+            Some((f, d)) => {
+                p.program_release_ms = base.release_ms * f;
+                p.program_depth_db = d;
+            }
+        }
+        let (_, series) = reference(&p, &a).unwrap();
+        let y: Vec<f64> = series[0].iter().map(|v| -f64::from(*v)).collect();
+        for (k, (s, d, _)) in bursts.iter().enumerate() {
+            let end = ((s + d) * r) as usize;
+            let peak = y[end - 1];
+            let after = |lim: f64| {
+                y[end..]
+                    .iter()
+                    .position(|v| *v <= lim)
+                    .map_or("—".to_string(), |i| {
+                        format!("{:.0} ms", i as f64 / r * 1e3)
+                    })
+            };
+            eprintln!(
+                "| {name} | {} | {peak:.1} dB | {} | {} | {} | {} |",
+                ["−3 dBFS 0.2 秒", "−3 dBFS 1.5 秒", "−15 dBFS 0.2 秒"][k],
+                after(peak / 2.0),
+                after(3.0),
+                after(1.0),
+                after(0.0),
+            );
+        }
+        traces.push((name, y));
+    }
+    if let Ok(path) = std::env::var("KURA_DYN_TRACE") {
+        let step = (r / 100.0) as usize;
+        let mut csv = String::from("t");
+        for (name, _) in &traces {
+            csv.push(',');
+            csv.push_str(name);
+        }
+        csv.push('\n');
+        for i in (0..n).step_by(step) {
+            csv.push_str(&format!("{:.2}", i as f64 / r));
+            for (_, y) in &traces {
+                csv.push_str(&format!(",{:.3}", y[i]));
+            }
+            csv.push('\n');
+        }
+        std::fs::write(path, csv).unwrap();
     }
 }

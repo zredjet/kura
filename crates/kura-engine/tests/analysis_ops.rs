@@ -585,6 +585,20 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "linear-identity",
         "段が残らず出力の利得 0 dB なので、位相によらず入力のまま（Identity）",
     ),
+    // M18 段 2：コンプレッサー。mix 0 は入力のまま（Identity）、比 1 で出力の利得だけなら利得の核で、どちらも状態の表を
+    // 申告しない
+    (
+        "audio.compress",
+        1,
+        "identity",
+        "mix 0 なので入力のまま（Identity）で、状態の表を申告しない",
+    ),
+    (
+        "audio.compress",
+        1,
+        "gain-only",
+        "比 1 で出力の利得だけなので、利得の核で描き、状態の表を申告しない",
+    ),
     // M17 段 1：試験の状態を運ぶ操作（試験用のエンジンだけ）。何も変えない引数は入力のまま（Identity）で表を申告しない
     // （docs/editing.md §18.1 の「何も変えない設定は核を Identity に」の形）
     (
