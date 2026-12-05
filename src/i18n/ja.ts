@@ -903,6 +903,16 @@ export const ja = {
         values: { curve: { linear: '直線', equalPower: '等パワー' } },
       },
       'audio.gain': { name: '音量', params: { db: '利得' } },
+      'audio.limit': {
+        name: 'リミッター',
+        params: {
+          ceilingDb: '上限',
+          inputGainDb: '入力の利得',
+          lookaheadMs: '先読み',
+          releaseMs: 'リリース',
+          link: 'チャンネルのリンク',
+        },
+      },
       'audio.mono': { name: 'モノラル', params: {} },
       'audio.normalize': {
         name: 'ラウドネスをそろえる',
@@ -1019,6 +1029,7 @@ export const ja = {
       percent: '%',
       degrees: '°',
       db: 'dB',
+      dbTp: 'dBTP',
       lufs: 'LUFS',
       ms: 'ms',
       samples: 'サンプル',

@@ -201,6 +201,7 @@ describe('足す操作', () => {
           'audio.compress',
           'audio.eq',
           'audio.gain',
+          'audio.limit',
           'audio.mono',
           'audio.normalize',
           'audio.resample',
@@ -267,6 +268,22 @@ describe('スタックの行の要約', () => {
         }),
       ),
     ).toBe('パレット（256 色まで） · 16');
+  });
+
+  it('リミッターは上限（dBTP）と入力の利得。リンクは詳細に畳む', () => {
+    expect(summarizeNode(node(5, 'audio.limit', { ceilingDb: -1, inputGainDb: 6 }))).toBe(
+      '-1 dBTP · 6 dB',
+    );
+    // 書いていない引数は既定値（上限 −1 dBTP・入力の利得 0 dB）
+    expect(summarizeNode(node(6, 'audio.limit', {}))).toBe('-1 dBTP · 0 dB');
+    const { basic, advanced } = visibleParams(spec('audio.limit'), {});
+    expect(basic.map((p) => p.key)).toEqual([
+      'ceilingDb',
+      'inputGainDb',
+      'lookaheadMs',
+      'releaseMs',
+    ]);
+    expect(advanced.map((p) => p.key)).toEqual(['link']);
   });
 });
 
