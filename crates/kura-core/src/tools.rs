@@ -878,7 +878,7 @@ fn stop_from_code(c: u8) -> Option<Stopped> {
 
 /// 起動する（[`spawn`]。起動の鍵の中で）。書いたばかりの実行ファイルを、別のスレッドの fork が書き込みのまま持っている
 /// （ETXTBSY）ときは少し待ってやり直す（偽の道具を書いてすぐ動かすテストで起きる。待つのは鍵の外）。
-fn spawn_retrying(cmd: &mut Command) -> std::io::Result<Child> {
+pub(crate) fn spawn_retrying(cmd: &mut Command) -> std::io::Result<Child> {
     let mut tries = 0;
     loop {
         match spawn(cmd) {

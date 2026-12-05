@@ -680,7 +680,7 @@ mod tests {
     use kura_engine::monitor::CancelFlag;
 
     use super::*;
-    use crate::codec_ext::ffmpeg::testing::{FakeTools, real_tools};
+    use crate::codec_ext::ffmpeg::testing::{FakeTools, real_tools, warm};
     use crate::codec_ext::ffmpeg::wavpipe::tests::wav_bytes;
     use crate::codec_ext::ffmpeg::{FfmpegCodecs, TOOL};
 
@@ -1185,6 +1185,9 @@ mod tests {
         std::fs::write(t.path("version.txt"), v.replace("9.0.2", "9.0.3")).unwrap();
         let script = std::fs::read_to_string(&t.ffmpeg).unwrap();
         std::fs::write(&t.ffmpeg, format!("{script}\n# changed\n")).unwrap();
+        // 今の macOS は同じファイルの書き換えでは検査し直さない（測った）が、検査の仕組みに依らないように、検出し直しの
+        // 問い合わせ（5 秒で打ち切る）の前にも 1 回起動しておく（起動しても印は変わらない）
+        warm(&[&t.ffmpeg]);
         assert!(codecs.changed());
         let (_, stamp) = read(&set, &path, "opus", &Limits::default()).unwrap();
         assert_eq!(stamp.env.unwrap().version, "9.0.3");
