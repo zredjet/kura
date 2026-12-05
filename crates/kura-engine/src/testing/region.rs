@@ -1308,50 +1308,162 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
     )
 }
 
-/// ランダムなイコライザのバンドの列（M17 段 2。0〜6 個。範囲の中で、ローカット・バンドパスは 3 kHz まで（低いレートでも
-/// ナイキストを超えにくく）、ほかは 20 Hz〜20 kHz（ナイキストを超えれば推論の扱いで止める・外す）。ときどきオフ・M/S・L・R）。
-pub fn random_eq_bands(r: &mut ChaCha8Rng) -> serde_json::Value {
-    let kinds = [
-        "bell",
-        "lowShelf",
-        "highShelf",
-        "lowCut",
-        "highCut",
-        "notch",
-        "bandPass",
-        "tilt",
-    ];
+/// イコライザのバンドの型（`audio.eq` v1 の綴り）。
+const EQ_KINDS: [&str; 8] = [
+    "bell",
+    "lowShelf",
+    "highShelf",
+    "lowCut",
+    "highCut",
+    "notch",
+    "bandPass",
+    "tilt",
+];
+
+/// 整数の値は整数で書く（正規の JSON は 2017.0 を 2017 と書くので、往復で同じ文書になるように）。
+fn eq_num(x: f64) -> serde_json::Value {
+    let i = x as i64;
+    if i as f64 == x { json!(i) } else { json!(x) }
+}
+
+/// ランダムなバンド 1 つ（[`random_eq_bands`] の説明の範囲）。`kind`・`slope`・`enabled` を渡せばそれに決める（乱数は同じ数だけ
+/// 引く）。
+fn random_eq_band(
+    r: &mut ChaCha8Rng,
+    kind: Option<&'static str>,
+    slope: Option<u32>,
+    enabled: Option<bool>,
+) -> serde_json::Value {
+    use crate::ops::audio::eq::{FREQ_MAX, FREQ_MIN, GAIN_MAX, Q_MAX, Q_MIN, SHELF_Q_MAX, SLOPES};
     let channels = ["all", "all", "all", "left", "right", "mid", "side"];
-    let n = below(r, 7);
-    let bands: Vec<serde_json::Value> = (0..n)
-        .map(|_| {
-            let kind = kinds[below(r, kinds.len() as u64) as usize];
-            let top: u64 = if matches!(kind, "lowCut" | "bandPass") {
-                3_000
-            } else {
-                20_000
+    let drawn = EQ_KINDS[below(r, EQ_KINDS.len() as u64) as usize];
+    let kind = kind.unwrap_or(drawn);
+    let top: u64 = if matches!(kind, "lowCut" | "bandPass") {
+        3_000
+    } else {
+        20_000
+    };
+    // 20 Hz〜top（0.1 Hz 刻み。低い周波数を多めに：2 回引いた小さいほう）。8 回に 1 回は凍結した範囲の端とそのすぐ内側
+    let span = (top - 20) * 10;
+    let inner = (200 + below(r, span + 1).min(below(r, span + 1))) as f64 / 10.0;
+    let freq_edges = [FREQ_MIN, 10.5, 20_000.0, FREQ_MAX - 0.1, FREQ_MAX];
+    let freq = if below(r, 8) == 0 {
+        freq_edges[below(r, freq_edges.len() as u64) as usize]
+    } else {
+        inner
+    };
+    let gain = match below(r, 16) {
+        0 => GAIN_MAX,
+        1 => -GAIN_MAX,
+        _ => (below(r, 601) as f64 - 300.0) / 10.0,
+    };
+    let shelf = kind.ends_with("Shelf");
+    let q_hi = if shelf { SHELF_Q_MAX } else { Q_MAX };
+    let q = match below(r, 16) {
+        0 => Q_MIN,
+        1 => q_hi,
+        _ => (1 + below(r, (q_hi * 10.0) as u64)) as f64 / 10.0,
+    };
+    let drawn_slope = SLOPES[below(r, SLOPES.len() as u64) as usize];
+    let channel = channels[below(r, channels.len() as u64) as usize];
+    let drawn_on = below(r, 8) != 0;
+    json!({
+        "type": kind,
+        "freq": eq_num(freq),
+        "gainDb": eq_num(gain),
+        "q": eq_num(q),
+        "slope": slope.unwrap_or(drawn_slope),
+        "channel": channel,
+        "enabled": enabled.unwrap_or(drawn_on),
+    })
+}
+
+/// ランダムなイコライザのバンドの列（M17 段 2。段 9 で凍結した上限まで広げた）。
+/// - 本数：8 回に 6 回は 0〜6 個、1 回は 7〜24 個、1 回は上限の前後（4 回に 3 回は 2 次の段の数を 47・48・49 にした列で、49 は
+///   読み込みで断る。4 回に 1 回は本数の上限を 1 つ超える 25 個）。
+/// - 周波数：ローカット・バンドパスは 3 kHz まで（低いレートでもナイキストを超えにくく）、ほかは 20 Hz〜20 kHz（ナイキストを
+///   超えれば推論の扱いで止める・外す）。8 回に 1 回は凍結した範囲の端（10 Hz・30 kHz）とそのすぐ内側。
+/// - 利得は ±30 dB（0.1 dB 刻み。8 回に 1 回は ±30 の端）、Q は 0.1〜40（シェルフは 0.1〜4。8 回に 1 回は端）。傾きはすべての
+///   種類、チャンネルはすべて（「すべて」を多めに）、8 回に 1 回はオフ。
+pub fn random_eq_bands(r: &mut ChaCha8Rng) -> serde_json::Value {
+    use crate::ops::audio::eq::{MAX_BANDS, MAX_SECTIONS};
+    let list: Vec<serde_json::Value> = match below(r, 8) {
+        0..=5 => (0..below(r, 7))
+            .map(|_| random_eq_band(r, None, None, None))
+            .collect(),
+        6 => (0..7 + below(r, 18))
+            .map(|_| random_eq_band(r, None, None, None))
+            .collect(),
+        _ if below(r, 4) == 0 => (0..=MAX_BANDS)
+            .map(|_| random_eq_band(r, None, None, None))
+            .collect(),
+        _ => {
+            // 段の数の上限の前後：段 1 つのバンドを 0〜4 個、残りを 96 dB/oct（8 段）のカットと端数の傾きのカットで詰める。
+            // オフのバンド（数えない）を 1 つ混ぜる
+            let target = MAX_SECTIONS - 1 + below(r, 3) as usize;
+            let mut list = Vec::new();
+            let mut used = 0;
+            for _ in 0..below(r, 5) {
+                let kind = ["bell", "notch", "tilt", "lowShelf"][below(r, 4) as usize];
+                list.push(random_eq_band(r, Some(kind), None, Some(true)));
+                used += 1;
+            }
+            let cut = |r: &mut ChaCha8Rng, slope| {
+                let kind = if below(r, 2) == 0 {
+                    "lowCut"
+                } else {
+                    "highCut"
+                };
+                random_eq_band(r, Some(kind), Some(slope), Some(true))
             };
-            // 20 Hz〜top（0.1 Hz 刻み。低い周波数を多めに：2 回引いた小さいほう）
-            let span = (top - 20) * 10;
-            let freq = (200 + below(r, span + 1).min(below(r, span + 1))) as f64 / 10.0;
-            let q_max = if kind.ends_with("Shelf") { 40 } else { 400 };
-            // 整数の値は整数で書く（正規の JSON は 2017.0 を 2017 と書くので、往復で同じ文書になるように）
-            let num = |x: f64| {
-                let i = x as i64;
-                if i as f64 == x { json!(i) } else { json!(x) }
+            while target - used >= 8 {
+                list.push(cut(r, 96));
+                used += 8;
+            }
+            // 端数（1〜7 段）：傾きの段の数は 6・12 → 1、18・24 → 2、36 → 3、48 → 4、72 → 6
+            let rest = target - used;
+            let (slope, extra) = match rest {
+                0 => (None, 0),
+                1 => (Some(12), 0),
+                2 => (Some(24), 0),
+                3 => (Some(36), 0),
+                4 => (Some(48), 0),
+                5 => (Some(48), 1),
+                6 => (Some(72), 0),
+                _ => (Some(72), 1),
             };
-            json!({
-                "type": kind,
-                "freq": num(freq),
-                "gainDb": num((below(r, 601) as f64 - 300.0) / 10.0),
-                "q": num((1 + below(r, q_max)) as f64 / 10.0),
-                "slope": crate::ops::audio::eq::SLOPES[below(r, 8) as usize],
-                "channel": channels[below(r, channels.len() as u64) as usize],
-                "enabled": below(r, 8) != 0,
-            })
-        })
-        .collect();
-    serde_json::Value::Array(bands)
+            if let Some(s) = slope {
+                list.push(cut(r, s));
+            }
+            for _ in 0..extra {
+                list.push(random_eq_band(r, Some("bell"), None, Some(true)));
+            }
+            let off = random_eq_band(r, Some("highCut"), Some(96), Some(false));
+            let at = below(r, list.len() as u64 + 1) as usize;
+            list.insert(at, off);
+            list
+        }
+    };
+    serde_json::Value::Array(list)
+}
+
+/// ランダムなイコライザの引数（M17 段 9）：バンドの列（[`random_eq_bands`]）・位相（3 回に 1 回は直線）・出力の利得（±30 dB。
+/// 8 回に 1 回は端と 0）。
+pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
+    use crate::ops::audio::eq::GAIN_MAX;
+    let bands = random_eq_bands(r);
+    let phase = if below(r, 3) == 0 {
+        "linear"
+    } else {
+        "minimum"
+    };
+    let gain = match below(r, 16) {
+        0 => GAIN_MAX,
+        1 => -GAIN_MAX,
+        2 => 0.0,
+        _ => (below(r, 601) as f64 - 300.0) / 10.0,
+    };
+    json!({ "bands": bands, "phase": phase, "gainDb": eq_num(gain) })
 }
 
 /// 直線位相のランダムな鎖のバンド（M17 段 7）：帯域を広げる（周波数 400 Hz 以上・Q 2 まで・傾き 24 dB/oct まで）。FIR の
