@@ -69,6 +69,12 @@ pub enum ParamKind {
     CanvasLength,
     /// イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled }]`。M17 段 2。`ops::audio::eq`）。
     EqBands,
+    /// コンプレッサーの比（`min`〜`max` の数か、∞ を表す文字列 `"inf"`。M18 段 2。`ops::audio::compress`）。
+    CompressionRatio {
+        min: f64,
+        max: f64,
+        step: f64,
+    },
 }
 
 /// 引数の単位。
@@ -254,6 +260,13 @@ impl ParamSchema {
                 }),
                 // バンドの数・周波数・利得・Q・傾き・段の数（M17 段 2）
                 ParamKind::EqBands => crate::ops::audio::eq::bands_out_of_range(v),
+                // 比は範囲の中の有限の数か "inf"（M18 段 2）
+                ParamKind::CompressionRatio { min, max, .. } => match v.as_str() {
+                    Some(s) => s != "inf",
+                    None => v
+                        .as_f64()
+                        .is_some_and(|n| !n.is_finite() || n < *min || n > *max),
+                },
                 _ => false,
             };
             if bad {
@@ -295,6 +308,7 @@ impl ParamSchema {
                 ParamKind::Bool => v.is_boolean(),
                 ParamKind::Enum { .. } => v.is_string(),
                 ParamKind::EqBands => v.is_array(),
+                ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
                 _ => v.is_object(),
             };
             if !typed {
@@ -2101,6 +2115,79 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// コンプレッサーの比（M18 段 2）：範囲の中の有限の数か "inf" だけを通し、型の確かめは数と文字列。記述の JSON は
+    /// `{"type": "compressionRatio", min, max, step}`。
+    #[test]
+    fn compression_ratio_is_a_number_in_range_or_inf() {
+        let schema = ParamSchema {
+            params: vec![spec(
+                "ratio",
+                ParamKind::CompressionRatio {
+                    min: 1.0,
+                    max: 100.0,
+                    step: 0.1,
+                },
+                Unit::Times,
+                serde_json::json!(4.0),
+            )],
+        };
+        for ok in [
+            serde_json::json!({}),
+            serde_json::json!({ "ratio": 1 }),
+            serde_json::json!({ "ratio": 4.5 }),
+            serde_json::json!({ "ratio": 100.0 }),
+            serde_json::json!({ "ratio": "inf" }),
+            // 型の違いは serde の読みに任せる（validate の型の確かめで断る）
+            serde_json::json!({ "ratio": true }),
+        ] {
+            assert!(schema.check_ranges(&ok).is_empty(), "{ok}");
+        }
+        for bad in [
+            serde_json::json!({ "ratio": 0.99 }),
+            serde_json::json!({ "ratio": 100.01 }),
+            serde_json::json!({ "ratio": -4 }),
+            serde_json::json!({ "ratio": "Inf" }),
+            serde_json::json!({ "ratio": "infinity" }),
+            serde_json::json!({ "ratio": "" }),
+        ] {
+            let issues = schema.check_ranges(&bad);
+            assert!(
+                issues.0.len() == 1
+                    && issues.0[0].code == IssueCode::OutOfRange
+                    && issues.0[0].param.as_deref() == Some("ratio"),
+                "{bad}"
+            );
+        }
+        assert!(
+            schema
+                .validate(&serde_json::json!({ "ratio": "inf" }))
+                .is_empty()
+        );
+        assert!(
+            schema
+                .validate(&serde_json::json!({ "ratio": 2 }))
+                .is_empty()
+        );
+        for wrong in [
+            serde_json::json!({ "ratio": true }),
+            serde_json::json!({ "ratio": null }),
+            serde_json::json!({ "ratio": [4] }),
+        ] {
+            assert!(
+                schema
+                    .validate(&wrong)
+                    .0
+                    .iter()
+                    .any(|i| i.code == IssueCode::BadParams),
+                "{wrong}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(&schema.params[0].kind).unwrap(),
+            serde_json::json!({ "type": "compressionRatio", "min": 1.0, "max": 100.0, "step": 0.1 })
+        );
     }
 
     /// 記述の JSON の形（bindings の `EDIT_OPS` に出る形）：`origin` は小文字の文字列、`binds` は camelCase の文字列の配列、
