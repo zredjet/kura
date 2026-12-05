@@ -659,12 +659,14 @@ pub enum Reach {
     /// 変わると出力 [a − after, n) が変わりうる（`after` は先読み）。`frames` は入力と出力の長さ（同じ。時間の写しは恒等）で、
     /// どちらの向きも [0, frames) で切る。
     Prefix { after: u64, frames: u64 },
-    /// 音声：状態の表を使う核の読み（`Op::audio_reach`）。出力 [a, b) を描くのに入力 [⌊(a − before)/grid⌋·grid, b + after)
-    /// を読む（表の格子 `grid` の境から流す）。前へ写すのは [a − after, n)（保守的）。`grid` は表の格子で、`AUDIO_CHUNK` の
+    /// 音声：状態の表を使う核の読み（`Op::audio_reach`）。出力 [a, b) を描くのに入力
+    /// [⌊(a − before)/grid⌋·grid − lead, b + after) を読む（表の格子 `grid` の境から流し、処理が先読みより長い過去を読むなら
+    /// 境より前を `lead` だけ読む。M18 段 3）。前へ写すのは [a − after, n)（保守的）。`grid` は表の格子で、`AUDIO_CHUNK` の
     /// 倍数であることに頼らない（0 は 1 とみなす）。
     Aligned {
         grid: u64,
         before: u64,
+        lead: u64,
         after: u64,
         frames: u64,
     },
@@ -731,12 +733,13 @@ impl Reach {
             Self::Aligned {
                 grid,
                 before,
+                lead,
                 after,
                 frames,
             } => map_spans(out, |a, b, s| {
                 push_clipped(
                     s,
-                    floor_to(a.saturating_sub(*before), *grid),
+                    floor_to(a.saturating_sub(*before), *grid).saturating_sub(*lead),
                     b.saturating_add(*after),
                     *frames,
                 );
@@ -1549,6 +1552,7 @@ mod tests {
         let aligned = Reach::Aligned {
             grid: 3 * 4_096,
             before: 100,
+            lead: 0,
             after: 5,
             frames: n,
         };
@@ -1568,6 +1572,26 @@ mod tests {
         );
         assert_eq!(
             aligned.forward(&Area::span(20_000, 20_010)),
+            Area::span(19_995, n)
+        );
+        // lead は格子の境より前を読む（M18 段 3）。前の写しは変わらない
+        let led = Reach::Aligned {
+            grid: 3 * 4_096,
+            before: 100,
+            lead: 40,
+            after: 5,
+            frames: n,
+        };
+        assert_eq!(
+            led.backward(&Area::span(20_000, 20_010)),
+            Area::span(12_248, 20_015)
+        );
+        assert_eq!(
+            led.backward(&Area::span(12_300, 12_301)),
+            Area::span(0, 12_306)
+        );
+        assert_eq!(
+            led.forward(&Area::span(20_000, 20_010)),
             Area::span(19_995, n)
         );
         let window = Reach::Window {
@@ -1594,6 +1618,7 @@ mod tests {
         let zero = Reach::Aligned {
             grid: 0,
             before: 0,
+            lead: 0,
             after: 0,
             frames: 10,
         };
@@ -1646,7 +1671,14 @@ mod tests {
         };
         let mut checked = 0;
         for step in [1, 3 * 4_096, c, 2 * c] {
-            for (before, after) in [(0, 0), (0, 37), (5_000, 1), (1, 70_000)] {
+            for (before, after, lead) in [
+                (0, 0, 0),
+                (0, 37, 0),
+                (5_000, 1, 0),
+                (1, 70_000, 0),
+                (0, 37, 47),
+                (5_000, 1, 70_000),
+            ] {
                 for _ in 0..6 {
                     let n = 1 + below(3 * step + 2 * c);
                     let reaches = [
@@ -1654,6 +1686,7 @@ mod tests {
                         Reach::Aligned {
                             grid: step,
                             before,
+                            lead,
                             after,
                             frames: n,
                         },
@@ -1668,7 +1701,10 @@ mod tests {
                     let dep = |k: usize, i: u64| -> (u64, u64) {
                         let (lo, hi) = match k {
                             0 => (0, i + 1 + after),
-                            1 => ((i.saturating_sub(before)) / step * step, i + 1 + after),
+                            1 => (
+                                ((i.saturating_sub(before)) / step * step).saturating_sub(lead),
+                                i + 1 + after,
+                            ),
                             _ => {
                                 let j = i / step;
                                 ((j * step).saturating_sub(before), (j + 1) * step + after)
@@ -1719,7 +1755,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 4 * 4 * 6 * 3);
+        assert_eq!(checked, 4 * 6 * 6 * 3);
     }
 
     #[test]

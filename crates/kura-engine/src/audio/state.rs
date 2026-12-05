@@ -51,8 +51,10 @@ const FORMAT_VERSION: u32 = 1;
 pub const HEADER_BYTES: usize = 56;
 /// 旗：有限でない標本があった。
 const FLAG_NON_FINITE: u32 = 1;
-/// 入力を読んで食べる区切り（フレーム。値に効かない）。
-const BLOCK: usize = 4_096;
+/// 入力を読んで食べる区切り（フレーム。値に効かない）。M18 段 3 で 4,096 から 16,384 にした（リミッターの `run` は呼ぶたびに
+/// 先読みの 2 倍ほどの窓を数え直すので、先読み 20 ms・48 kHz の 5 分では 4,096 ずつだと手間が約 1.2 倍（1.38 秒と 1.14 秒）
+/// だった）。`run` に渡す長さの上限で、操作の作業領域の見積もりにも使う。
+pub(crate) const BLOCK: usize = 16_384;
 
 /// 処理に渡す入力の窓（組のチャンネルの順の平面。M18 段 1）。どの平面も [pos − past, pos + m) の標本で、処理は後ろの m 個
 /// （[pos, pos + m)）を食べ、前の past 個（読み直した過去）は読むだけ。past は処理の [`Stateful::history`]。0 より前の位置と
@@ -150,8 +152,9 @@ pub trait Stateful: Send + Sync {
     /// 先読み（フレーム）。出力 i は入力 i + after を食べたときに出る。
     fn after(&self) -> u64;
     /// 読み直す過去（フレーム。M18 段 1）：`run` が、食べる位置より前のこの長さの入力を読める（[`Feed`]）。遅らせた入力
-    /// （先読みの列）は状態に持たず、ここから読む。`after` 以下（核は格子の頭 kG + after からこの長さ戻った kG 以降しか
-    /// 読まないので、届く範囲 `Aligned { before: 0, after }` のまま覆える）。既定 0。
+    /// （先読みの列）は状態に持たず、ここから読む。核は格子の頭 kG + after からこの長さ戻った kG + after − history 以降を
+    /// 読むので、`after` を超える分（lead = history − after）は届く範囲 `Aligned` の `lead` で申告する（M18 段 3 で
+    /// 「after 以下」の約束を外した。リミッターの箱の平均が出力より前の入力を読む。ADR-245）。既定 0。
     fn history(&self) -> u64 {
         0
     }
@@ -169,13 +172,12 @@ pub trait Stateful: Send + Sync {
     fn run(&self, lane: usize, st: &mut [f64], pos: u64, input: &Feed<'_>, out: &mut Outs<'_, '_>);
 }
 
-/// 組の数（チャンネルの数 ÷ 幅。幅が 0・割り切れない・状態が大きすぎる・過去が先読みより長ければ内部の誤り）。
+/// 組の数（チャンネルの数 ÷ 幅。幅が 0・割り切れない・状態が大きすぎる・過去が usize に収まらなければ内部の誤り）。
 fn lane_count(m: &dyn Stateful) -> Result<usize, EngineError> {
     let (c, w) = (m.channels(), m.lane_width());
     if w == 0
         || c % w != 0
         || m.state_len() > MAX_STATE_LEN
-        || m.history() > m.after()
         || usize::try_from(m.history()).is_err()
     {
         return Err(EngineError::Internal(format!(
@@ -1501,7 +1503,7 @@ mod tests {
             fn run(&self, _: usize, _: &mut [f64], _: u64, _: &Feed<'_>, _: &mut Outs<'_, '_>) {}
         }
         assert!(TableBuilder::new(Arc::new(Odd), 10, Dim::Exact(5)).is_err());
-        // 過去が先読みより長い処理は作れない（核は格子の頭より前を読めない）
+        // 過去が先読みより長い処理も作れる（M18 段 3。核は格子の頭より前を読む）
         struct Long;
         impl Stateful for Long {
             fn channels(&self) -> usize {
@@ -1522,7 +1524,7 @@ mod tests {
             fn init(&self, _: usize, _: &mut [f64]) {}
             fn run(&self, _: usize, _: &mut [f64], _: u64, _: &Feed<'_>, _: &mut Outs<'_, '_>) {}
         }
-        assert!(TableBuilder::new(Arc::new(Long), 10, Dim::Exact(5)).is_err());
+        assert!(TableBuilder::new(Arc::new(Long), 10, Dim::Exact(5)).is_ok());
         // 系列を出さない処理の系列は断る
         assert!(matches!(
             k.render_series(0, 0, &mut [&mut x[..]]),
@@ -1549,12 +1551,14 @@ mod tests {
         assert_eq!(f.back(1, 0, 0), 0.0);
     }
 
-    /// 過去を読む処理：出力は食べた標本と d 前の標本の差。表から再開しても、区間を順不同・1・7 フレームずつ描いても、
-    /// 先頭から順に流した素朴な参照とビット一致（格子より長い過去・C を割り切らない格子・入力の頭と終わりをまたぐ過去）。
+    /// 過去を読む処理：出力は食べた標本と h 前の標本の差（先読み d・過去 h。h > d は M18 段 3 から）。表から再開しても、
+    /// 区間を順不同・1・7 フレームずつ描いても、先頭から順に流した素朴な参照とビット一致（格子より長い過去・先読みより
+    /// 長い過去（格子の頭より前を読む）・C を割り切らない格子・入力の頭と終わりをまたぐ過去）。
     #[test]
     fn history_is_read_back_across_windows_and_grids() {
         struct Diff {
             d: u64,
+            h: u64,
         }
         impl Stateful for Diff {
             fn channels(&self) -> usize {
@@ -1570,7 +1574,7 @@ mod tests {
                 self.d
             }
             fn history(&self) -> u64 {
-                self.d
+                self.h
             }
             fn init(&self, _: usize, st: &mut [f64]) {
                 st[0] = 0.0;
@@ -1585,7 +1589,7 @@ mod tests {
             ) {
                 let (x, all, past) = (input.eaten(0), input.with_past(0), input.past());
                 for t in 0..input.len() {
-                    let old = f64::from(all[past + t - self.d as usize]);
+                    let old = f64::from(all[past + t - self.h as usize]);
                     st[0] = st[0] * 0.75 + f64::from(x[t]) - old;
                     if let Some(o) = out.audio.as_mut() {
                         o[0][t] = (st[0] + old) as f32;
@@ -1598,14 +1602,18 @@ mod tests {
             mon: &NoMonitor,
             limits: &limits,
         };
-        for (d, grid, frames) in [
-            (0, 5, 300),
-            (1, 1, 200),
-            (9, 4, 500),
-            (700, 300, 2_100),
-            (64, 4_096, 9_001),
+        for (d, h, grid, frames) in [
+            (0, 0, 5, 300),
+            (1, 1, 1, 200),
+            (9, 9, 4, 500),
+            (700, 700, 300, 2_100),
+            (64, 64, 4_096, 9_001),
+            (0, 5, 5, 300),
+            (3, 11, 4, 500),
+            (2, 700, 300, 2_100),
+            (37, 5_000, 4_096, 9_001),
         ] {
-            let a = noise(8_000, 2, frames, d ^ grid);
+            let a = noise(8_000, 2, frames, d ^ grid ^ (h << 7));
             let n = frames as usize;
             // 参照：入力 q（q ≥ n は 0）を順に食べ、出力 q − d を書く
             let mut want = vec![vec![0f32; n]; 2];
@@ -1621,29 +1629,33 @@ mod tests {
                 };
                 let mut s = 0.0f64;
                 for q in 0..(n as i64 + d as i64) {
-                    let old = at(q - d as i64);
+                    let old = at(q - h as i64);
                     s = s * 0.75 + at(q) - old;
                     if q >= d as i64 {
                         w[(q - d as i64) as usize] = (s + old) as f32;
                     }
                 }
             }
-            let m = Arc::new(Diff { d });
+            let m = Arc::new(Diff { d, h });
             let t = Arc::new(
                 TableBuilder::solve(m.clone(), grid, &Value::Audio(a.clone()), &cx).unwrap(),
             );
             let k = StatefulKernel::new(m, grid, t, a.clone()).unwrap();
             let want = bits(&want);
-            assert_eq!(bits(&draw(&k, &[(0, frames)])), want, "全体 {d} {grid}");
+            assert_eq!(bits(&draw(&k, &[(0, frames)])), want, "全体 {d} {h} {grid}");
             for step in [1u64, 7] {
                 let spans: Vec<(u64, u64)> = (0..frames)
                     .step_by(step as usize)
                     .map(|s| (s, (s + step).min(frames)))
                     .collect();
-                assert_eq!(bits(&draw(&k, &spans)), want, "{step} ずつ {d} {grid}");
+                assert_eq!(bits(&draw(&k, &spans)), want, "{step} ずつ {d} {h} {grid}");
                 let mut back = spans.clone();
                 back.reverse();
-                assert_eq!(bits(&draw(&k, &back)), want, "{step} ずつ逆順 {d} {grid}");
+                assert_eq!(
+                    bits(&draw(&k, &back)),
+                    want,
+                    "{step} ずつ逆順 {d} {h} {grid}"
+                );
             }
         }
     }

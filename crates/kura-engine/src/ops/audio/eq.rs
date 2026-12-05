@@ -875,6 +875,7 @@ impl Op for Eq {
             (Some((_, _, Dim::Exact(n))), Path::Stateful) => Reach::Aligned {
                 grid: STATE_GRID,
                 before: 0,
+                lead: 0,
                 after: 0,
                 frames: n,
             },

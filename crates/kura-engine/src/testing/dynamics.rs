@@ -617,6 +617,7 @@ impl Op for TestDynOp {
             (false, Some((_, n))) => Reach::Aligned {
                 grid: p.grid,
                 before: 0,
+                lead: 0,
                 after: p.lookahead,
                 frames: n,
             },

@@ -545,6 +545,7 @@ impl Op for Compress {
             Some((after, frames)) => Reach::Aligned {
                 grid: STATE_GRID,
                 before: 0,
+                lead: 0,
                 after,
                 frames,
             },
@@ -966,6 +967,7 @@ mod tests {
                 Reach::Aligned {
                     grid: STATE_GRID,
                     before: 0,
+                    lead: 0,
                     after: 240,
                     frames: 100_000
                 }
