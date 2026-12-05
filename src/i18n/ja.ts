@@ -868,6 +868,30 @@ export const ja = {
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'audio.compress': {
+        name: 'コンプレッサー',
+        params: {
+          style: 'スタイル',
+          detection: '検出',
+          thresholdDb: 'しきい値',
+          ratio: '比',
+          kneeDb: 'ニー',
+          rangeDb: '圧縮量の上限',
+          attackMs: 'アタック',
+          releaseMs: 'リリース',
+          holdMs: 'ホールド',
+          lookaheadMs: '先読み',
+          link: 'チャンネルのリンク',
+          midSide: 'M・S で処理',
+          sidechain: 'サイドチェーンのフィルタ',
+          mix: '混ぜる割合',
+          gainDb: '出力の利得',
+        },
+        values: {
+          style: { clean: 'クリーン', punch: 'パンチ', opto: 'オプト' },
+          detection: { peak: 'ピーク', rms: '実効値' },
+        },
+      },
       'audio.eq': {
         name: 'イコライザ',
         params: { bands: 'バンド', phase: '位相', gainDb: '出力の利得' },
@@ -1092,6 +1116,10 @@ export const ja = {
     canvasMode: (label: string) => `${label}の決め方`,
     canvasMultiple: (n: string) => `${n} の倍数`,
     ratio: { num: '分子', den: '分母' },
+    /** コンプレッサーの比（`compressionRatio`。数か ∞）の表記と ∞ のスイッチ。M18 段 2。 */
+    compressionRatio: (n: string) => `${n}:1`,
+    compressionRatioInfinite: '∞:1',
+    compressionRatioInfiniteSwitch: '比を ∞ にする（リミッター）',
     grid: {
       cellW: 'セルの幅',
       cellH: 'セルの高さ',
@@ -1121,6 +1149,7 @@ export const ja = {
       nonFiniteSamples: 'NaN・∞ の標本を 0 として処理し、その位置は元の値のまま出しました',
       bandDropped: 'イコライザのバンドを外しました',
       frequencyClamped: 'イコライザのバンドの周波数をナイキストの手前に止めました',
+      midSideIgnored: 'M・S の処理はステレオだけなので、M・S を使わずに処理しました',
     } as Record<string, string>,
     output: '出力の形式',
     outputKeep: (format: string) => `元と同じ（${format}）`,

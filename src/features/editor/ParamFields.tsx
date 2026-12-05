@@ -181,18 +181,21 @@ function NumberParam({
   label,
   value,
   send,
+  suffix,
 }: {
   spec: ParamSpec;
   label: string;
   value: JsonValue;
   send: Send;
+  /** 単位の代わりに数の後ろに置く文字（比の「:1」）。 */
+  suffix?: string;
 }) {
   const id = useId();
   const r = numberRange(spec);
   const current = typeof value === 'number' ? value : null;
   const [shown, setPending] = usePending<number | null>(current);
   const dragging = useRef(false);
-  const unit = unitLabel(spec.unit);
+  const unit = suffix ?? unitLabel(spec.unit);
   const endDrag = (cancel: boolean) => {
     if (!dragging.current) return;
     dragging.current = false;
@@ -246,6 +249,47 @@ function NumberParam({
         {unit && <span className={styles.paramUnit}>{unit}</span>}
       </div>
     </div>
+  );
+}
+
+/**
+ * コンプレッサーの比（数か `"inf"`）：数の欄とスライダー（「:1」）と［∞］のスイッチ。∞ のあいだは数の欄の代わりに「∞:1」を
+ * 出し、スイッチを切ると最後の数（なければ既定値）に戻す。
+ */
+function CompressionRatioParam({
+  spec,
+  label,
+  value,
+  send,
+}: {
+  spec: ParamSpec;
+  label: string;
+  value: JsonValue;
+  send: Send;
+}) {
+  const infinite = value === 'inf';
+  const fallback = typeof spec.default === 'number' ? spec.default : (numberRange(spec).min ?? 1);
+  // 最後の数（描画の途中で覚え直す。∞ から戻すときに使う）
+  const [last, setLast] = useState<number>(typeof value === 'number' ? value : fallback);
+  if (typeof value === 'number' && value !== last) setLast(value);
+  return (
+    <>
+      {infinite ? (
+        <div className={styles.paramRow}>
+          <span className={styles.paramLabel}>{label}</span>
+          <span className={styles.paramValue}>{t.compressionRatioInfinite}</span>
+        </div>
+      ) : (
+        <NumberParam spec={spec} label={label} value={value} send={send} suffix=":1" />
+      )}
+      <label className={styles.paramSwitch}>
+        <Switch
+          checked={infinite}
+          onChange={(on) => send({ kind: 'set', value: on ? 'inf' : last })}
+        />
+        {t.compressionRatioInfiniteSwitch}
+      </label>
+    </>
   );
 }
 
@@ -863,6 +907,9 @@ export function ParamField({
         break;
       case 'color':
         body = <ColorParam spec={spec} label={label} value={value} send={send} />;
+        break;
+      case 'compressionRatio':
+        body = <CompressionRatioParam spec={spec} label={label} value={value} send={send} />;
         break;
       case 'count':
         body = (

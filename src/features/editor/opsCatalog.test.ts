@@ -63,6 +63,20 @@ describe('引数の欄の種類', () => {
     expect(controlFor(param('paint.actions', 'actions'))).toBe('count');
     expect(controlFor(param('palette.replace', 'entries'))).toBe('count');
     expect(controlFor(param('audio.eq', 'bands'))).toBe('count');
+    expect(controlFor(param('audio.compress', 'sidechain'))).toBe('count');
+  });
+
+  it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {
+    const ratio = param('audio.compress', 'ratio');
+    expect(controlFor(ratio)).toBe('compressionRatio');
+    expect(valueSummary('audio.compress', ratio, 4)).toBe(t.compressionRatio('4'));
+    expect(valueSummary('audio.compress', ratio, 2.5)).toBe(t.compressionRatio('2.5'));
+    expect(valueSummary('audio.compress', ratio, 'inf')).toBe(t.compressionRatioInfinite);
+    const keys = (style: string) =>
+      visibleParams(spec('audio.compress'), { style }).basic.map((p) => p.key);
+    expect(keys('clean')).toContain('lookaheadMs');
+    expect(keys('opto')).toContain('lookaheadMs');
+    expect(keys('punch')).not.toContain('lookaheadMs');
   });
 
   it('音声の区間は始め・終わりの欄（指定すると全体）、標本の引数は入力の長さを初めの値にする', () => {
@@ -183,7 +197,14 @@ describe('足す操作', () => {
       ['audioTime', ['audio.fade', 'audio.set_loop', 'audio.trim']],
       [
         'audioSignal',
-        ['audio.eq', 'audio.gain', 'audio.mono', 'audio.normalize', 'audio.resample'],
+        [
+          'audio.compress',
+          'audio.eq',
+          'audio.gain',
+          'audio.mono',
+          'audio.normalize',
+          'audio.resample',
+        ],
       ],
     ]);
   });

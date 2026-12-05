@@ -170,6 +170,44 @@ describe('引数パネル', () => {
     expect(sendParam).toHaveBeenCalledWith(3, 'format', { kind: 'set', value: 'rgb8' });
   });
 
+  it('コンプレッサーの比は数の欄と［∞］のスイッチ（∞ のあいだは「∞:1」、切ると最後の数）。パンチは先読みを出さない', () => {
+    const comp = node(4, 'audio.compress', { style: 'clean', ratio: 3 });
+    setDoc([comp], 4);
+    const { rerender } = render(<OpsPanel />);
+    expect(screen.getByRole('spinbutton', { name: '比' })).toHaveValue(3);
+    expect(screen.getByText(':1')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: '先読み' })).toBeInTheDocument();
+    const inf = screen.getByRole('switch', { name: t.compressionRatioInfiniteSwitch });
+    expect(inf).not.toBeChecked();
+    fireEvent.click(inf);
+    expect(sendParam).toHaveBeenLastCalledWith(4, 'ratio', { kind: 'set', value: 'inf' });
+
+    setDoc([{ ...comp, params: { style: 'punch', ratio: 'inf' } }], 4);
+    rerender(<OpsPanel />);
+    expect(screen.queryByRole('spinbutton', { name: '比' })).toBeNull();
+    expect(screen.getByText(t.compressionRatioInfinite)).toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton', { name: '先読み' })).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: t.compressionRatioInfiniteSwitch }));
+    expect(sendParam).toHaveBeenLastCalledWith(4, 'ratio', { kind: 'set', value: 3 });
+  });
+
+  it('イコライザのバンドの欄の差し込みは audio.eq の bands だけ（コンプのサイドチェーンは数）', () => {
+    const Bands = ({ node: id }: { node: number }) => <p>{`バンドの欄 ${id}`}</p>;
+    setDoc(
+      [
+        node(4, 'audio.compress', { sidechain: [] }),
+        node(5, 'audio.eq', { bands: [], phase: 'minimum', gainDb: 0 }),
+      ],
+      4,
+    );
+    const { rerender } = render(<OpsPanel fields={{ eqBands: Bands }} />);
+    expect(screen.queryByText(/バンドの欄/)).toBeNull();
+    expect(screen.getByText('サイドチェーンのフィルタ')).toBeInTheDocument();
+    act(() => useEditorStore.setState({ selected: 5 }));
+    rerender(<OpsPanel fields={{ eqBands: Bands }} />);
+    expect(screen.getByText('バンドの欄 5')).toBeInTheDocument();
+  });
+
   it('送り方：ドラッグ中は preview、離したら確定、矢印・数の入力は merge、Enter・離れたら seal', () => {
     setDoc(
       [

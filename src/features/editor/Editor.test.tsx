@@ -437,6 +437,7 @@ describe('文言', () => {
       nonFiniteSamples: true,
       bandDropped: true,
       frequencyClamped: true,
+      midSideIgnored: true,
     };
     for (const code of Object.keys(codes)) {
       expect(t.issues[code], code).toBeTruthy();

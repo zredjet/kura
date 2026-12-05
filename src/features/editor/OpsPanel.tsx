@@ -178,7 +178,8 @@ export interface ParamTime {
  * （矩形・点・大きさを「指定する」にしたとき・長さを px にしたとき）に使う。
  */
 /**
- * 引数の欄の差し込み（種類のモジュールが渡す。核は音声のストアを読まない）：`eqBands` はイコライザのバンドの列の欄、
+ * 引数の欄の差し込み（種類のモジュールが渡す。核は音声のストアを読まない）：`eqBands` はイコライザ（`audio.eq` の `bands`。
+ * コンプレッサーのサイドチェーンのバンドの列は段 5 まで数だけ）のバンドの列の欄、
  * `hidden` はその操作のその引数を出さない、`note` は各欄の下に置く一言（出さないなら null を返す。イコライザの位相の欄の
  * 下の前のリンギングの一言。M17 段 7）。
  */
@@ -220,7 +221,7 @@ function ParamsPanel({
     const Note = fields?.note;
     // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
     const bare = (spec: (typeof basic)[number]) =>
-      spec.kind.type === 'eqBands' && EqBands ? (
+      spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
         <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
       ) : (
         <ParamField
