@@ -2401,8 +2401,9 @@ impl Op for ItemsOp {
     }
 }
 
-/// 実装のない古い版のノードも、`resolve` が使う実装の記述で追記の配列になり、鍵は Registry::doc_node_key と同じ。
-/// 追記で移せなくなる要素は断る（E8）。
+/// 実装のない古い版のノードも、`resolve` が使う実装の記述で追記の配列になる。引数の手（追記を含む）を確定すると、ノードは
+/// 今の版と移した正規の引数に上がり（結果は同じ。docs/editing.md §8.4。M18 段 4）、鍵は Registry::doc_node_key と同じ。
+/// 古い版を指して足したノードも今の版になる。今の版になったあとの追記は、追記の変更として出る。
 #[test]
 fn migrated_nodes_use_the_resolved_schema() {
     let mut registry = kura_engine::ops::registry().unwrap();
@@ -2421,45 +2422,71 @@ fn migrated_nodes_use_the_resolved_schema() {
     g.push_linear("test.items", 1, json!({ "items": [1, 2] }), 0)
         .unwrap();
     let mut s = EditSession::open(&engine, &g, Digest([0; 32]), HistoryLimits::default()).unwrap();
+    let append = |items: Vec<J>| Edit::AppendItems {
+        node: NodeId(1),
+        field: "items".into(),
+        items,
+    };
     let old = s.head().clone();
-    s.commit(
-        &engine,
-        Edit::AppendItems {
-            node: NodeId(1),
-            field: "items".into(),
-            items: vec![json!(3)],
-        },
-        CommitMode::Step,
-    )
-    .unwrap();
+    s.commit(&engine, append(vec![json!(3)]), CommitMode::Step)
+        .unwrap();
+    assert_eq!(
+        s.head().diff(&old).nodes,
+        vec![(NodeId(1), NodeChange::Changed)]
+    );
+    let doc = s.head().to_graph();
+    assert_eq!(doc.nodes[0].v, 2);
+    assert_eq!(doc.nodes[0].params, json!({ "items": [1, 2, 3] }));
+    assert_eq!(
+        s.head().node(NodeId(1)).unwrap().key,
+        engine.registry().doc_node_key(&doc.nodes[0]).unwrap()
+    );
+    // 今の版になったので、続く追記は追記の変更（移す確かめも通らない）
+    let old = s.head().clone();
+    s.commit(&engine, append(vec![json!("bad")]), CommitMode::Step)
+        .unwrap();
     assert_eq!(
         s.head().diff(&old).nodes,
         vec![(
             NodeId(1),
             NodeChange::Appended {
                 field: "items",
-                from: 2
+                from: 3
             }
         )]
     );
+    // 古い版を指して足しても今の版
+    s.commit(
+        &engine,
+        Edit::AddNode {
+            at: 1,
+            op: "test.items".into(),
+            v: 1,
+            params: json!({ "items": [5] }),
+            seed: None,
+            extra_inputs: Vec::new(),
+        },
+        CommitMode::Step,
+    )
+    .unwrap();
     let doc = s.head().to_graph();
-    assert_eq!(
-        s.head().node(NodeId(1)).unwrap().key,
-        engine.registry().doc_node_key(&doc.nodes[0]).unwrap()
-    );
-    let err = s
-        .commit(
-            &engine,
-            Edit::AppendItems {
-                node: NodeId(1),
-                field: "items".into(),
-                items: vec![json!("bad")],
-            },
-            CommitMode::Step,
-        )
-        .unwrap_err();
-    assert_eq!(invalid_code(&err), Some(IssueCode::UnknownVersion));
-    assert_eq!(snap_json(s.head()), json_of(&doc));
+    assert_eq!(doc.nodes[1].v, 2);
+    assert_eq!(doc.nodes[1].params, json!({ "items": [5] }));
+    // 引数の手でない手（オン・オフ）は版を変えない
+    let mut g = Graph::new_single();
+    g.push_linear("test.items", 1, json!({ "items": [1] }), 0)
+        .unwrap();
+    let mut s = EditSession::open(&engine, &g, Digest([0; 32]), HistoryLimits::default()).unwrap();
+    s.commit(
+        &engine,
+        Edit::SetEnabled {
+            node: NodeId(1),
+            enabled: false,
+        },
+        CommitMode::Step,
+    )
+    .unwrap();
+    assert_eq!(s.head().to_graph().nodes[0].v, 1);
 }
 
 /// セッションとスナップショットは、描くスレッドへ渡せる。

@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use crate::digest::canonical_len_within;
 use crate::doc::{FormatChoice, Graph, MAX_DOC_BYTES, NodeId, OutputSpec, PortRef, SCHEMA};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
-use crate::op::{self, Registry};
+use crate::op::{self, OpStatus, Registry, Resolved};
 use crate::render::Engine;
 
 use super::Edit;
@@ -80,6 +80,30 @@ fn check_resolvable(reg: &Registry, node: &SNode) -> Result<(), EngineError> {
     reg.resolve(&node.op, node.v, &node.params.to_value())
         .map(|_| ())
         .map_err(|i| EngineError::Invalid(Issues::one(i.at(node.id))))
+}
+
+/// 実装を消した古い版（[`OpStatus::Migrated`]）のノードを、今の版と移した正規の引数のノードにする（結果は同じ。引数の手と
+/// 足す手を当てる前に。docs/editing.md §8.4。M18 段 4）。今の版・旧版・退役した版はそのまま（`None`）。
+fn upgraded(reg: &Registry, node: &SNode) -> Result<Option<SNode>, EngineError> {
+    let Ok(OpStatus::Migrated { current }) = reg.status(&node.op, node.v) else {
+        return Ok(None);
+    };
+    let moved = match reg.resolve(&node.op, node.v, &node.params.to_value()) {
+        Ok(Resolved::Migrated(_, p)) => p,
+        Ok(Resolved::Direct(..)) => return Ok(None),
+        Err(i) => return Err(EngineError::Invalid(Issues::one(i.at(node.id)))),
+    };
+    let params = SParams::build(reg.append_field(&node.op, current), moved)?;
+    SNode::new(
+        node.id,
+        node.op.clone(),
+        current,
+        node.inputs.clone(),
+        node.seed,
+        node.enabled,
+        params,
+    )
+    .map(Some)
 }
 
 /// 頭とノードからスナップショットを作り、文書の大きさを確かめる。
@@ -269,14 +293,18 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
     let reg = engine.registry();
     match edit {
         Edit::SetParams { node, params } => {
-            let (i, old) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let (i, found) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let up = upgraded(reg, found)?;
+            let old: &SNode = up.as_ref().unwrap_or(found);
             let (canon, _) = canonical(params, PARAMS_DEPTH, Some(*node))?;
             let p = SParams::build(reg.append_field(&old.op, old.v), canon)?;
             let new = old.with_params(p)?;
             replace_node(cur, i, new, Some(reg)).map(Outcome::of)
         }
         Edit::SetParam { node, key, value } => {
-            let (i, old) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let (i, found) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let up = upgraded(reg, found)?;
+            let old: &SNode = up.as_ref().unwrap_or(found);
             let p = match &old.params {
                 SParams::Log {
                     shell, field, log, ..
@@ -323,7 +351,9 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             replace_node(cur, i, new, Some(reg)).map(Outcome::of)
         }
         Edit::AppendItems { node, field, items } => {
-            let (i, old) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let (i, found) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let up = upgraded(reg, found)?;
+            let old: &SNode = up.as_ref().unwrap_or(found);
             let Some(af) = reg
                 .append_field(&old.op, old.v)
                 .filter(|f| *f == field.as_str())
@@ -442,7 +472,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             let mut inputs = Vec::with_capacity(1 + extra_inputs.len());
             inputs.push(prev);
             inputs.extend(extra_inputs.iter().copied());
-            let node = Arc::new(SNode::new(
+            let built = SNode::new(
                 id,
                 Arc::from(op.as_str()),
                 *v,
@@ -450,7 +480,9 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 seed.unwrap_or(u64::from(id.0)),
                 true,
                 p,
-            )?);
+            )?;
+            // 実装を消した古い版を指したら、今の版で足す
+            let node = Arc::new(upgraded(reg, &built)?.unwrap_or(built));
             let mut nodes = cur.nodes.to_vec();
             nodes.insert(*at, node.clone());
             let last = rewire(&mut nodes, source)?;
