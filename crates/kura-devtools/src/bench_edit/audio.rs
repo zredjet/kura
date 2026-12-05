@@ -158,6 +158,9 @@ pub(crate) fn viewport(frames: u64, work: bool) -> AudioViewport {
         interacting: false,
         focus: None,
         work,
+        spec: Vec::new(),
+        spectro: None,
+        audition: None,
     }
 }
 
@@ -247,6 +250,8 @@ pub(crate) struct AudioEditor<'s> {
     vp: AudioViewport,
     /// trim・fade・gain・set_loop のノード（`setup` のあと）。
     nodes: Option<[NodeId; 4]>,
+    /// イコライザのノード（`add_eq` のあと）。
+    eq: Option<NodeId>,
     /// 前の表示の `samplesId`。
     samples: String,
     /// 開く前の予算の使用量。
@@ -300,6 +305,7 @@ impl<'s> AudioEditor<'s> {
             rate: u64::from(info.rate),
             vp,
             nodes: None,
+            eq: None,
             samples: info.samples_id.clone(),
             before,
             open_ns,
@@ -309,6 +315,16 @@ impl<'s> AudioEditor<'s> {
         me.opened = me.counts()?;
         me.held.note(&me.opened);
         Ok(me)
+    }
+
+    /// 前の表示の `samplesId`。
+    pub fn samples_id(&self) -> &str {
+        &self.samples
+    }
+
+    /// 区間の表示の頼み（裏の仕事なし）。
+    pub fn viewport(&self) -> AudioViewport {
+        self.vp.clone()
     }
 
     /// 測るための数。
@@ -435,6 +451,91 @@ impl<'s> AudioEditor<'s> {
         }
         self.samples = shown(out.view)?.samples_id;
         Ok(())
+    }
+
+    /// 文書の末尾（set_loop のあと）にイコライザ（`params`）を足す（M17 段 9）。返すのは足した手の表示（手間の大きい音声なら
+    /// 最後に公開した rev の表示で、`solving` が付く）。
+    pub fn add_eq(&mut self, params: serde_json::Value) -> Result<AudioViewInfo, String> {
+        if self.nodes.is_none() || self.eq.is_some() {
+            return Err("setup のあと 1 回だけ足せます".into());
+        }
+        let vp = self.vp.clone();
+        let out = editor::step(
+            &self.env,
+            &self.sid,
+            vec![Step::Commit {
+                edit: Edit::AddNode {
+                    at: 4,
+                    op: "audio.eq".into(),
+                    v: 1,
+                    params,
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            }],
+            &Viewport::Audio(vp),
+        )
+        .map_err(|e| format!("audio.eq を足せません: {e}"))?;
+        if let Some(r) = out.rejected {
+            return Err(format!("audio.eq を足せません: {:?}", r.problem));
+        }
+        self.eq = Some(
+            out.created
+                .first()
+                .copied()
+                .ok_or("audio.eq のノードができません")?,
+        );
+        let info = shown(out.view)?;
+        self.samples = info.samples_id.clone();
+        let c = self.counts()?;
+        self.held.note(&c);
+        Ok(info)
+    }
+
+    /// イコライザの引数を `params` にする手（離した手。`interacting` なし）の往復のナノ秒と表示。
+    pub fn eq_step(&mut self, params: serde_json::Value) -> Result<(u64, AudioViewInfo), String> {
+        let node = self.eq.ok_or("イコライザを足していません")?;
+        let vp = self.vp.clone();
+        self.apply(
+            vec![Step::Commit {
+                edit: Edit::SetParams { node, params },
+                mode: CommitMode::Step,
+            }],
+            &vp,
+        )
+    }
+
+    /// 流し解き（M17 段 3）が終わるまで `work: true` の表示を続けて頼む。返すのは 1 回ずつの往復のナノ秒（解き終えた表示を
+    /// 返した回を含む）と、解き終えた表示。`mem_smoke` の 60 分のエディタだけが使う（`bench edit` は解いている間に
+    /// パンも挟む `eq::solve_with_pans`）。
+    #[cfg(test)]
+    pub fn solve(&mut self) -> Result<(Vec<u64>, AudioViewInfo), String> {
+        let vp = AudioViewport {
+            work: true,
+            ..self.vp.clone()
+        };
+        let mut slices = Vec::new();
+        loop {
+            let (ns, info) = self.apply(Vec::new(), &vp)?;
+            slices.push(ns);
+            if info.solving.is_none() {
+                return Ok((slices, info));
+            }
+            if slices.len() > 100_000 {
+                return Err("流し解きが終わりません".into());
+            }
+        }
+    }
+
+    /// 表示の頼み（区間の表示に `edit` で手を加えたもの）で、手なしの表示を 1 回頼む（スペクトルの記録）。
+    pub fn view_with(
+        &mut self,
+        edit: impl FnOnce(&mut AudioViewport),
+    ) -> Result<(u64, AudioViewInfo), String> {
+        let mut vp = self.vp.clone();
+        edit(&mut vp);
+        self.apply(Vec::new(), &vp)
     }
 
     /// 測る手の `i` 回目（回ごとに違う値）と、手が効いたことを確かめる表示の値。

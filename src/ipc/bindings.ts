@@ -105,10 +105,30 @@ export const commands = {
 	 */
 	editSnap: (session: string, frame: number, radius: number) => typedError<EditSnapDto, AppError>(__TAURI_INVOKE("edit_snap", { session, frame, radius })),
 	/**
+	 *  イコライザの曲線（M17 段 2。docs/editing.md §18.5）：`audio.eq` の引数とレート・チャンネルの数で、`points` 点（2〜2,048）の
+	 *  対数の格子のバンドごと・合成の利得と係数を返す。描かず、セッションも描画の錠も待たない（ドラッグの間に点・曲線を毎回の
+	 *  描画で追う）。直線位相（M17 段 7）は合成を実際の FIR の応答にし、`fir` に長さ・遅れ・上限を添える。引数が読めない・範囲の
+	 *  外・推論で断るなら `Invalid`。
+	 */
+	editEqCurve: (request: EditEqCurveRequestDto) => typedError<EditEqCurveDto, AppError>(__TAURI_INVOKE("edit_eq_curve", { request })),
+	/**
 	 *  音声のエディタ：今の rev の出力（量子化のあと）のラウドネス。出力の指紋ごとに覚え、短い音声はその場で計って `ready` を
 	 *  返す（長い音声は計りを予約して `measuring` を返し、`edit_view { work: true }` の裏の仕事で計る）。描いている途中の表示を止めない。
+	 *  `target` で元・外して聞く音も計れる（M17 段 6。省けば今の出力）。
 	 */
-	editMeasure: (session: string) => typedError<EditLoudnessStateDto, AppError>(__TAURI_INVOKE("edit_measure", { session })),
+	editMeasure: (session: string, target: 
+/**  今の出力（表示の `samplesId`）。 */
+"output" | 
+/**  元（全部のノードを外した計画の出力。入力の全体）。 */
+"input" | 
+/**  外して聞く音（`auditionId`。外して聞いていなければ invalid）。 */
+"audition" | null) => typedError<EditLoudnessStateDto, AppError>(__TAURI_INVOKE("edit_measure", { session, target })),
+	/**
+	 *  音声のエディタ：今の rev の出力の区間のスペクトルの帯ごとの平均と最大（M17 段 4。`kura-spec/1`）。求めるチャンクが少なければ
+	 *  その場で `ready` を返し、多ければ予約して `measuring` を返す（`edit_view { work: true }` の裏の仕事で求める。表示の情報の
+	 *  `specAverage` が `ready` になったら頼み直す）。描いている途中の表示を止めない。
+	 */
+	editSpecAverage: (session: string, request: EditSpecAverageRequestDto) => typedError<EditSpecAverageDto, AppError>(__TAURI_INVOKE("edit_spec_average", { session, request })),
 	/**
 	 *  書ける形式の一覧（確定した頭の出力の形で、保存のジョブと同じ今のコーデックの組で確かめる）。保存が `FormatUnavailable` で
 	 *  断られたときに、フロントが形式を選ぶシートに使う。
@@ -497,7 +517,9 @@ export const events = {
 /* Constants */
 export const ANALYSIS_ERROR_CODES = ["unsupported","too_large","decode","crashed"] as const;
 
-export const EDIT_OPS = [{"id":"audio.fade","schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"fadeIn","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":0,"key":"fadeOut","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":[],"default":"linear","key":"curve","kind":{"type":"enum","values":["linear","equalPower"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.gain","schema":{"params":[{"advanced":false,"binds":[],"default":0.0,"key":"db","kind":{"max":48.0,"min":-96.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.mono","schema":{"params":[]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.normalize","schema":{"params":[{"advanced":false,"binds":[],"default":-23.0,"key":"target","kind":{"max":0.0,"min":-69.0,"step":0.1,"type":"float"},"origin":"free","unit":"lufs","visible":null},{"advanced":false,"binds":[],"default":null,"key":"peakLimit","kind":{"max":0.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.resample","schema":{"params":[{"advanced":false,"binds":[],"default":48000,"key":"rate","kind":{"max":768000,"min":1000,"step":1,"type":"int"},"origin":"free","unit":"hz","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.set_loop","schema":{"params":[{"advanced":false,"binds":["loop","time"],"default":null,"key":"loop","kind":{"type":"frameRange"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"audio.trim","schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"start","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":null,"key":"end","kind":{"max":1099511627776,"min":1,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.canvas","schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.convert","schema":{"params":[{"advanced":false,"binds":[],"default":"rgba8","key":"format","kind":{"type":"enum","values":["gray8","grayA8","rgb8","rgba8","gray16","grayA16","rgb16","rgba16","indexed8"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":256,"key":"colors","kind":{"max":256,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":"none","key":"dither","kind":{"type":"enum","values":["none","ordered","errorDiffusion"]},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":[255,255,255],"key":"matte","kind":{"alpha":false,"type":"color"},"origin":"free","unit":"none","visible":{"key":"format","values":["gray8","rgb8","gray16","rgb16"]}}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.crop","schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.fit_canvas","schema":{"params":[{"advanced":false,"binds":[],"default":"keep","key":"width","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"keep","key":"height","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"center","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":false,"key":"allowCrop","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.flip","schema":{"params":[{"advanced":false,"binds":[],"default":"horizontal","key":"axis","kind":{"type":"enum","values":["horizontal","vertical"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.pad","schema":{"params":[{"advanced":false,"binds":[],"default":{"px":0},"key":"top","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"right","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"bottom","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"left","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.resize","schema":{"params":[{"advanced":false,"binds":[],"default":{"px":1},"key":"width","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"auto","key":"height","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"nearest","key":"filter","kind":{"type":"enum","values":["nearest","box","bilinear","lanczos3"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"float"},"version":1},{"id":"image.rotate90","schema":{"params":[{"advanced":false,"binds":[],"default":"cw","key":"turn","kind":{"type":"enum","values":["cw","ccw","half"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.trim_alpha","schema":{"params":[{"advanced":false,"binds":[],"default":0,"key":"threshold","kind":{"max":254,"min":0,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"union","key":"mode","kind":{"type":"enum","values":["union","perFrame"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"meta.anchor_pivot","schema":{"params":[{"advanced":false,"binds":[],"default":"bottom","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":{"x":0,"y":0},"key":"offset","kind":{"type":"point"},"origin":"free","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_grid","schema":{"params":[{"advanced":false,"binds":["grid"],"default":null,"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_pivot","schema":{"params":[{"advanced":false,"binds":["pivot"],"default":null,"key":"pivot","kind":{"type":"point"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"paint.actions","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"actions","kind":{"type":"strokes"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"palette.replace","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"entries","kind":{"type":"paletteEntries"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"sprite.pack_grid","schema":{"params":[{"advanced":false,"binds":[],"default":8,"key":"columns","kind":{"max":4096,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapX","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapY","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["frames"],"name":"frames"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"sprite.split_grid","schema":{"params":[{"advanced":false,"binds":["grid"],"default":{"cellH":16,"cellW":16,"gapX":0,"gapY":0,"offsetX":0,"offsetY":0},"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":["frameMs"],"default":100,"key":"durationMs","kind":{"max":65535,"min":1,"step":1,"type":"int"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":false,"key":"skipEmpty","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1}] as const;
+export const EDIT_OPS = [{"id":"audio.eq","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"bands","kind":{"type":"eqBands"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"minimum","key":"phase","kind":{"type":"enum","values":["minimum","linear"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0.0,"key":"gainDb","kind":{"max":30.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.fade","schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"fadeIn","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":0,"key":"fadeOut","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":[],"default":"linear","key":"curve","kind":{"type":"enum","values":["linear","equalPower"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.gain","schema":{"params":[{"advanced":false,"binds":[],"default":0.0,"key":"db","kind":{"max":48.0,"min":-96.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.mono","schema":{"params":[]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.normalize","schema":{"params":[{"advanced":false,"binds":[],"default":-23.0,"key":"target","kind":{"max":0.0,"min":-69.0,"step":0.1,"type":"float"},"origin":"free","unit":"lufs","visible":null},{"advanced":false,"binds":[],"default":null,"key":"peakLimit","kind":{"max":0.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.resample","schema":{"params":[{"advanced":false,"binds":[],"default":48000,"key":"rate","kind":{"max":768000,"min":1000,"step":1,"type":"int"},"origin":"free","unit":"hz","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.set_loop","schema":{"params":[{"advanced":false,"binds":["loop","time"],"default":null,"key":"loop","kind":{"type":"frameRange"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"audio.trim","schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"start","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":null,"key":"end","kind":{"max":1099511627776,"min":1,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.canvas","schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.convert","schema":{"params":[{"advanced":false,"binds":[],"default":"rgba8","key":"format","kind":{"type":"enum","values":["gray8","grayA8","rgb8","rgba8","gray16","grayA16","rgb16","rgba16","indexed8"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":256,"key":"colors","kind":{"max":256,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":"none","key":"dither","kind":{"type":"enum","values":["none","ordered","errorDiffusion"]},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":[255,255,255],"key":"matte","kind":{"alpha":false,"type":"color"},"origin":"free","unit":"none","visible":{"key":"format","values":["gray8","rgb8","gray16","rgb16"]}}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.crop","schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.fit_canvas","schema":{"params":[{"advanced":false,"binds":[],"default":"keep","key":"width","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"keep","key":"height","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"center","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":false,"key":"allowCrop","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.flip","schema":{"params":[{"advanced":false,"binds":[],"default":"horizontal","key":"axis","kind":{"type":"enum","values":["horizontal","vertical"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.pad","schema":{"params":[{"advanced":false,"binds":[],"default":{"px":0},"key":"top","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"right","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"bottom","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"left","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.resize","schema":{"params":[{"advanced":false,"binds":[],"default":{"px":1},"key":"width","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"auto","key":"height","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"nearest","key":"filter","kind":{"type":"enum","values":["nearest","box","bilinear","lanczos3"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"float"},"version":1},{"id":"image.rotate90","schema":{"params":[{"advanced":false,"binds":[],"default":"cw","key":"turn","kind":{"type":"enum","values":["cw","ccw","half"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.trim_alpha","schema":{"params":[{"advanced":false,"binds":[],"default":0,"key":"threshold","kind":{"max":254,"min":0,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"union","key":"mode","kind":{"type":"enum","values":["union","perFrame"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"meta.anchor_pivot","schema":{"params":[{"advanced":false,"binds":[],"default":"bottom","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":{"x":0,"y":0},"key":"offset","kind":{"type":"point"},"origin":"free","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_grid","schema":{"params":[{"advanced":false,"binds":["grid"],"default":null,"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_pivot","schema":{"params":[{"advanced":false,"binds":["pivot"],"default":null,"key":"pivot","kind":{"type":"point"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"paint.actions","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"actions","kind":{"type":"strokes"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"palette.replace","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"entries","kind":{"type":"paletteEntries"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"sprite.pack_grid","schema":{"params":[{"advanced":false,"binds":[],"default":8,"key":"columns","kind":{"max":4096,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapX","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapY","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["frames"],"name":"frames"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"sprite.split_grid","schema":{"params":[{"advanced":false,"binds":["grid"],"default":{"cellH":16,"cellW":16,"gapX":0,"gapY":0,"offsetX":0,"offsetY":0},"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":["frameMs"],"default":100,"key":"durationMs","kind":{"max":65535,"min":1,"step":1,"type":"int"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":false,"key":"skipEmpty","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1}] as const;
+
+export const EQ_LIMITS = {"defaultQ":0.7071067811865476,"defaultSlope":12,"freqMax":30000.0,"freqMin":10.0,"gainMax":30.0,"maxBands":24,"maxSections":48,"nyquistGuard":0.49,"qMax":40.0,"qMin":0.1,"shelfQMax":4.0,"slopes":[6,12,18,24,36,48,72,96]} as const;
 
 export const ITEM_KINDS = [{"hasDuration":false,"kind":"image","needsProxy":false,"playable":true},{"hasDuration":true,"kind":"video","needsProxy":true,"playable":true},{"hasDuration":true,"kind":"audio","needsProxy":true,"playable":true},{"hasDuration":false,"kind":"font","needsProxy":false,"playable":false},{"hasDuration":false,"kind":"model","needsProxy":false,"playable":false}] as const;
 
@@ -1317,9 +1339,10 @@ export type EditAudioNodeDto = {
 	id: number,
 	op: string,
 	enabled: boolean,
-	/**  入力 0 のレートと長さ（引数の欄で時間と標本を変換する）。 */
+	/**  入力 0 のレートと長さ（引数の欄で時間と標本を変換する）・チャンネルの数（イコライザの曲線・チャンネルの選び方。M17 段 5）。 */
 	inRate: number,
 	inFrames: number,
+	inChannels: number,
 	/**  ハンドルの位置（写せない・印のない操作は null）。 */
 	marks: EditAudioMarksDto | null,
 };
@@ -1376,6 +1399,33 @@ export type EditAudioViewDto = {
 	drawnNodes: number,
 	/**  描くのにかかった時間（ミリ秒）。 */
 	ms: number | null,
+	/**
+	 *  流し解きの進み（0〜1。M17 段 3）。null でなければ、頭の文書の流し解きを裏で進めていて、この表示（`rev`）は最後に
+	 *  公開した rev の計画で描いた頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
+	 *  頼み続ける（ドラッグ中も手が止まったら）。解き終えると新しい rev の表示になる。
+	 */
+	solving: number | null,
+	/**  頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。 */
+	spec: EditSpecPortDto[],
+	/**
+	 *  スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ null で、フロントは出力に戻す。
+	 *  `/edit/{session}/spec/{key}/{channel}/{level}/{tile}` でタイルを取る）。
+	 */
+	spectro: EditSpectroDto | null,
+	/**
+	 *  最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
+	 *  頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
+	 */
+	specAverage: EditSpecAverageStatusDto[],
+	/**
+	 *  鳴らす音の指紋（M17 段 6）。試聴の重ねがなければ `samplesId`。違えば、再生は
+	 *  `/edit/{session}/audition/{auditionId}/pcm/{a}-{b}`（デコーダ `kura-edit/1:{auditionId}`）を `audition.valid` の区間で取る。
+	 */
+	auditionId: string,
+	/**  試聴の情報（頼みに試聴があるときだけ）。 */
+	audition: EditAuditionDto | null,
+	/**  元のラウドネス（M17 段 6。`edit_measure` の `input` で頼む）。 */
+	inputLoudness: EditLoudnessStateDto,
 };
 
 /**  音声の表示の要求。区間はどれも出力のフレーム。 */
@@ -1390,6 +1440,41 @@ export type EditAudioViewportDto = {
 	focus: number | null,
 	/**  裏の仕事（波形の段の作り直し・ラウドネスの計り）を少し進める。 */
 	work: boolean,
+	/**  スペクトルの頼み（2 つまで：前と後。M17 段 4。省けば頼まない）。 */
+	spec?: EditSpecRequestDto[],
+	/**  スペクトログラムの頼み（M17 段 8。見えている区間 `visible` を時間の縮小の段で作る。省けば頼まない）。 */
+	spectro?: EditSpectroRequestDto | null,
+	/**  試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。 */
+	audition?: EditAuditionRequestDto | null,
+};
+
+/**  試聴の情報（M17 段 6）。 */
+export type EditAuditionDto = {
+	/**  外すノード。 */
+	node: number,
+	phase: EditAuditionPhaseDto,
+	/**  試聴の値の有効な区間（`/edit/{session}/audition/{auditionId}/pcm/…` で取れる所）。 */
+	valid: EditSpanDto[],
+	/**  外して聞く音のラウドネス（`edit_measure` の `audition` で頼む。`auditionId` で覚える）。 */
+	loudness: EditLoudnessStateDto,
+};
+
+/**  試聴の様子（M17 段 6）。 */
+export type EditAuditionPhaseDto = 
+/**  外した音を配れる（`auditionId` で取る）。 */
+{ type: "ready" } | 
+/**  外した音の流し解きを裏で進めている（その間の `auditionId` は `samplesId`：外していない音）。 */
+{ type: "solving"; progress: number | null } | 
+/**  外せない（文書にないノード・外すと出力の形が変わる・計画を作れない）。 */
+{ type: "unavailable" };
+
+/**
+ *  試聴の頼み（M17 段 6）：ノード `bypass` を外した音を、区間 `spans`（再生の先読み。長い音声だけ使う）で描いて配る。文書は
+ *  変えない。
+ */
+export type EditAuditionRequestDto = {
+	bypass: number,
+	spans: EditSpanDto[],
 };
 
 /**  変わったタイル。 */
@@ -1434,6 +1519,69 @@ export type EditDraftDto = {
 	updatedAt: number | null,
 	/**  下書きから開いた。 */
 	opened: boolean,
+};
+
+/**  イコライザの曲線のバンド 1 つ（M17 段 2）。 */
+export type EditEqBandCurveDto = {
+	/**  引数のバンドの番号（外した・段のないバンドは出さない）。 */
+	index: number,
+	/**  `freqs` の点ごとの利得（dB）。 */
+	db: (number | null)[],
+	/**  段の係数 `[b0, b1, b2, a1, a2]`。 */
+	sections: ((number | null)[])[],
+};
+
+/**  イコライザの曲線（M17 段 2。`edit_eq_curve`）。 */
+export type EditEqCurveDto = {
+	/**  周波数（Hz。20 Hz〜ナイキストの対数の格子）。 */
+	freqs: (number | null)[],
+	/**  合成（全バンドの和 ＋ 出力の利得。dB。直線位相は全バンドの目標を掛けた FIR の実際の応答）。 */
+	total: (number | null)[],
+	bands: EditEqBandCurveDto[],
+	/**  直線位相の FIR（M17 段 7。最小位相・段がないときは null）。 */
+	fir: EditEqFirDto | null,
+};
+
+/**  イコライザの曲線の頼み（M17 段 2）。 */
+export type EditEqCurveRequestDto = {
+	/**  `audio.eq` の引数（ドラッグの仮の値でよい）。 */
+	params: JsonValue,
+	/**  そのノードの入力のレート（表示の `nodes[].inRate`）。 */
+	rate: number,
+	channels: number,
+	/**  点の数（2〜2,048）。 */
+	points: number,
+};
+
+/**  直線位相の FIR の長さ・遅れ（M17 段 7。前のリンギングと上限の一言に使う）。 */
+export type EditEqFirDto = {
+	/**  タップの数。 */
+	taps: number,
+	/**  遅れ（フレーム。音の前の揺れ（前のリンギング）の最大の長さ。出力では補ってある）。 */
+	delayFrames: number,
+	/**  長さの上限に届いた（低い帯の形が目標から少しずれる）。 */
+	capped: boolean,
+};
+
+/**  イコライザ（`audio.eq` v1）の範囲と既定（M17 段 5。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。 */
+export type EditEqLimitsDto = {
+	/**  バンドの数・2 次の段の数の上限。 */
+	maxBands: number,
+	maxSections: number,
+	/**  周波数の範囲（Hz）と、止める上限（レートに対する比）。 */
+	freqMin: number | null,
+	freqMax: number | null,
+	nyquistGuard: number | null,
+	/**  利得の範囲（±dB。バンドと出力）。 */
+	gainMax: number | null,
+	/**  Q の範囲とシェルフの上限・既定。 */
+	qMin: number | null,
+	qMax: number | null,
+	shelfQMax: number | null,
+	defaultQ: number | null,
+	/**  カットの傾き（dB/oct）と既定。 */
+	slopes: number[],
+	defaultSlope: number,
 };
 
 /**  書ける形式の一覧（形式の表の順で、アイテムの種類の行すべて）。 */
@@ -1550,6 +1698,15 @@ export type EditMarkerDto = {
 	pos: number,
 	name: string,
 };
+
+/**  計る音の役（M17 段 6。音量を合わせて聞く）。 */
+export type EditMeasureTargetDto = 
+/**  今の出力（表示の `samplesId`）。 */
+"output" | 
+/**  元（全部のノードを外した計画の出力。入力の全体）。 */
+"input" | 
+/**  外して聞く音（`auditionId`。外して聞いていなければ invalid）。 */
+"audition";
 
 /**  ノードの要約。 */
 export type EditNodeDto = {
@@ -1790,6 +1947,128 @@ export type EditSpansChangeDto =
 { type: "all" } | 
 /**  この区間だけ取り直す（空なら何も変わっていない）。 */
 { type: "spans"; spans: EditSpanDto[] };
+
+/**  スペクトルの区間の平均の状態（M17 段 4）。 */
+export type EditSpecAverageDto = 
+/**  予約した（裏の仕事で求める。フロントは `work: true` を頼み続ける）。 */
+{ type: "measuring"; progress: number | null } | 
+/**  帯ごとの平均（パワーの領域）と最大（dB。−120 で止める）。`frames` が 0 なら空。 */
+{ type: "ready"; frames: number; mean: (number | null)[]; max: (number | null)[] } | { type: "failed"; message: string };
+
+/**  表示の情報に載せるスペクトルの区間の平均の状態（値は載せない）。 */
+export type EditSpecAveragePhaseDto = { type: "idle" } | { type: "measuring"; progress: number | null } | { type: "ready" } | { type: "failed"; message: string };
+
+/**  スペクトルの区間の平均の頼み（M17 段 4）。 */
+export type EditSpecAverageRequestDto = {
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	node: number | null,
+	side: EditSpecSideDto,
+	channel: EditSpecChannelDto,
+	/**  出力のフレームの区間（中心がこの中に入るフレームを数える）。 */
+	start: number,
+	end: number,
+};
+
+/**  最後に頼んだ区間の状態。 */
+export type EditSpecAverageStatusDto = {
+	request: EditSpecAverageRequestDto,
+	/**  求めているポートの鍵（スペクトルのポートの `key` と同じ）。 */
+	key: string,
+	phase: EditSpecAveragePhaseDto,
+};
+
+/**
+ *  スペクトルのチャンネル（M17 段 4）：番号（0 から）・M・S・和（各チャンネルのパワーの和）。中身のない変種も `{}` の形に
+ *  する（内部のタグの単位の変種は知らない項目を拒まない）。
+ */
+export type EditSpecChannelDto = { type: "index"; index: number } | { type: "mid" } | { type: "side" } | { type: "sum" };
+
+/**  スペクトルのポート 1 つの状態（M17 段 4）。 */
+export type EditSpecPortDto = {
+	node: number | null,
+	side: EditSpecSideDto,
+	channel: EditSpecChannelDto,
+	/**  ポートの鍵（32 字の 16 進。URL に入れる）。 */
+	key: string,
+	/**  ポートのレート・長さ（フレーム）。 */
+	rate: number,
+	frames: number,
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯の数。 */
+	n: number,
+	hop: number,
+	bands: number,
+	/**  出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。 */
+	map: EditSourcePieceDto[],
+	/**  1 回の頼みで受け付けるチャンクの数（置き場に収まる数。超えた分は頼みの順で切り、`ready`・`pending` に入らない）。 */
+	maxChunks: number,
+	/**  置き場にあるチャンクの番号の区間（半開）。 */
+	ready: EditSpanDto[],
+	/**  まだ作っていないチャンクがある（フロントは `work: true` を頼む）。 */
+	pending: boolean,
+};
+
+/**  スペクトルの頼み 1 つ（M17 段 4）。 */
+export type EditSpecRequestDto = {
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	node: number | null,
+	side: EditSpecSideDto,
+	channel: EditSpecChannelDto,
+	/**  出力のフレームの区間（先のものほど先に作る）。 */
+	spans: EditSpanDto[],
+};
+
+/**  スペクトルのポートの向き（ノードの入力＝前・出力＝後）。 */
+export type EditSpecSideDto = "input" | "output";
+
+/**  スペクトログラムのチャンネルの選び方（M17 段 8）。 */
+export type EditSpectroChannelsDto = 
+/**  チャンネルごとの段（波形と同じ。モノラルは 1 段）。 */
+{ type: "split" } | 
+/**  1 つ（和・M・S・各チャンネル）。 */
+{ type: "one"; channel: EditSpecChannelDto };
+
+/**  スペクトログラムの状態（M17 段 8）。 */
+export type EditSpectroDto = {
+	node: number | null,
+	side: EditSpecSideDto,
+	/**  ポートのチャンネルの数。 */
+	portChannels: number,
+	/**  作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを頼むと空で、何も作らない（フロントが選び直す）。 */
+	channels: EditSpecChannelDto[],
+	/**  ポートの鍵（32 字の 16 進。URL に入れる）。 */
+	key: string,
+	/**  ポートのレート・長さ（フレーム）。 */
+	rate: number,
+	frames: number,
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯の数。 */
+	n: number,
+	hop: number,
+	bands: number,
+	/**  出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。 */
+	map: EditSourcePieceDto[],
+	/**  選んだ時間の縮小の段と、その 1 列の STFT のフレームの数 f（段のタイル 1 枚は f チャンク）。 */
+	level: number,
+	perColumn: number,
+	/**  置き場にある段のタイルの番号の区間（半開。どのチャンネルもそろったもの）。 */
+	ready: EditSpanDto[],
+	/**  まだ作っていないタイルがある（フロントは `work: true` を頼む）。 */
+	pending: boolean,
+	/**  頼んだチャンクの数と、そのうちそろっている数（「作っています… n%」）。 */
+	wanted: number,
+	built: number,
+};
+
+/**  スペクトログラムの頼み（M17 段 8）。 */
+export type EditSpectroRequestDto = {
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	node: number | null,
+	side: EditSpecSideDto,
+	channels: EditSpectroChannelsDto,
+	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。 */
+	width: number,
+	/**  作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。 */
+	anchor: number | null,
+};
 
 /**  エディタの状態。 */
 export type EditStatusDto = {
@@ -2303,7 +2582,16 @@ export type IssueCode =
 /**  ラウドネスを計れない（無音・400 ms より短い）ので、正規化しなかった（警告）。 */
 "loudnessUnmeasurable" | 
 /**  ピークの上限に当たるので、利得を抑えた（警告。目標より小さく仕上がる）。 */
-"gainLimited";
+"gainLimited" | 
+/**
+ *  有限でない標本（NaN・±∞）を 0 として状態を運ぶ処理に通し、その位置は元の値のまま出した（警告。M17 段 1。
+ *  docs/editing.md §18.1）。
+ */
+"nonFiniteSamples" | 
+/**  イコライザのバンドを外した（ナイキスト以上のハイカット・ノッチ、モノラルの S、3 チャンネル以上の M/S。警告。M17 段 2）。 */
+"bandDropped" | 
+/**  イコライザのバンドの周波数を 0.49 × レートに止めた（警告。M17 段 2）。 */
+"frequencyClamped";
 
 /**  1 件のクレジット（null は未設定）。 */
 export type ItemCreditDto = {
@@ -2808,7 +3096,9 @@ export type ParamKind = { type: "int"; min: number; max: number; step: number } 
 /**  余白 1 辺（`{"px": n}`（負で削る。±2^31）か `{"scale": {"num", "den"}}`（その軸の長さに対する比）。M14 段 1）。 */
 { type: "margin" } | 
 /**  キャンバスの 1 辺の長さ（`{"px": n}`・`{"scale": …}`・`"keep"`・`{"multipleOf": n}`・`"pow2"`・`"longest"`。M14 段 1）。 */
-{ type: "canvasLength" };
+{ type: "canvasLength" } | 
+/**  イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled }]`。M17 段 2。`ops::audio::eq`）。 */
+{ type: "eqBands" };
 
 /**  引数の記述の一覧。 */
 export type ParamSchema = {

@@ -29,6 +29,7 @@ import {
   openedAudio,
   overlayOf,
   setAudioDragging,
+  setAudioFace,
   setAudioLocal,
   setCursor,
   setSelection,
@@ -75,8 +76,16 @@ function nowPos(): number {
 
 // ===== 道具 =====
 
-/** 道具を選ぶ（切り詰めは枠を出す。ほかの道具を選んだら切り詰めをやめる）。 */
+/**
+ * 道具を選ぶ（切り詰めは枠を出す。ほかの道具を選んだら切り詰めをやめる）。スペクトル・スペクトログラムの面で切り詰め・
+ * フェード・ループを選んだら、波形に戻して替える（M17 段 5・8。キーとカプセルのボタンは同じ道を通る）。
+ */
 export function selectAudioTool(tool: AudioTool): void {
+  if (tool !== 'select' && state().face !== 'wave') {
+    setAudioFace('wave');
+    // ドラッグの途中で替えられなかった：道具も替えない
+    if (state().face !== 'wave') return;
+  }
   if (tool === 'trim') {
     startTrim();
     return;
@@ -251,8 +260,13 @@ let drag: Drag | null = null;
 /**
  * 今つかめるもの（道具ごと）。切り詰めの枠を出している間は、枠のほかのハンドル（ループの旗・フェードの三角）は
  * つかめない（表示は切り詰めを仮に外した入力の座標だが、手は切り詰めを戻した出力の座標として読まれるため）。
+ * スペクトログラムの面（M17 段 8）は道具が「選択」なので、選択とループの旗（目盛り）をつかめる。
  */
 function hitScene(s: AudioEditorState) {
+  // スペクトルの面の細い帯は選択とカーソルだけ（ループの旗・フェード・切り詰めの枠はつかめない）
+  if (s.face === 'spectrum') {
+    return { loop: null, fade: null, trim: null, selection: s.selection };
+  }
   const o = overlayOf(s);
   const trimming = s.trim !== null;
   return {

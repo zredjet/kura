@@ -13,7 +13,8 @@
  * | ↵ | 切り詰めを確定 |
  * | esc | フェード・ループのドラッグ中ならやめる → 切り詰めをやめる → 選択を外す →（核が）閉じる |
  * | ⌘A | すべてを選択（編集メニューの項目も `selectAll` を通る） |
- * | ⌘0・⌘+・⌘− | 全体を表示・拡大・縮小（表示メニューの項目もこのキー） |
+ * | ⌘0・⌘+・⌘− | 全体を表示・拡大・縮小（表示メニューの項目もこのキー。スペクトルの面のときは何もしない） |
+ * | ⌘1・⌘2 | 表示を波形・スペクトルに（M17 段 5。表示メニューの項目もこのキー） |
  *
  * ↑↓・⌫・⌘Z・⌘S・⌘I は核のまま。メニューが押したことにした文字のキー・Space（ライブラリ向けの T・F・L・Space の
  * 項目）は受けない。
@@ -30,27 +31,47 @@ import {
   cursorToEdge,
   nudgeCursor,
   selectAllAudio,
+  setAudioFace,
+  setSoloHeld,
   toggleAB,
   toggleLoopAudition,
   togglePlay,
   useAudioStore,
 } from './audioStore';
 import { cancelAudioDrag, confirmTrim, selectAudioTool, setInOut } from './audioTools';
+import { spectrumKey, spectrumKeyUp } from './spectrumKeys';
+import { SPECTRUM_POINTER } from './spectrumPointer';
 
 const TOOL_KEYS: Record<string, AudioTool> = { s: 'select', t: 'trim', f: 'fade', r: 'loop' };
 
 /** ⌘ の組み合わせ（表示・すべてを選択）。 */
 function meta(e: KeyboardEvent, key: string): boolean {
+  // ⌘ を押したら Q のソロをやめる（macOS の WebKit は ⌘ を押している間に離したキーの keyup を送らない。M17 段 6）
+  if (useAudioStore.getState().soloHeld) setSoloHeld(false);
+  if (key === '1' || e.code === 'Digit1') {
+    setAudioFace('wave');
+    return true;
+  }
+  if (key === '2' || e.code === 'Digit2') {
+    setAudioFace('spectrum');
+    return true;
+  }
+  if (key === '3' || e.code === 'Digit3') {
+    setAudioFace('spectrogram');
+    return true;
+  }
+  // スペクトルの面では波形の拡大の窓を動かさない（押しても何もしない。スペクトログラムは波形と同じ窓で動く）
+  const spectrum = useAudioStore.getState().face === 'spectrum';
   if (key === '0') {
-    audioFit();
+    if (!spectrum) audioFit();
     return true;
   }
   if (key === '=' || key === '+' || key === ';') {
-    audioZoom(1);
+    if (!spectrum) audioZoom(1);
     return true;
   }
   if (key === '-') {
-    audioZoom(-1);
+    if (!spectrum) audioZoom(-1);
     return true;
   }
   if ((key === 'a' || e.code === 'KeyA') && !e.shiftKey) {
@@ -69,6 +90,9 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     confirmTrim();
     return true;
   }
+  // スペクトルの面・バンドの表の行のキー（⌥ で細かく、を核へ回す前に取る。M17 段 5）
+  const spectrum = spectrumKey(e, key);
+  if (spectrum !== null) return spectrum;
   if (e.altKey) return null;
   if (key === ' ') {
     if (!e.repeat) togglePlay();
@@ -110,10 +134,11 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 }
 
 /**
- * esc：フェード・ループのドラッグ中ならやめる（仮の値を捨てる）→ 切り詰めをやめる → 選択を外す（どれもなければ核が
- * 閉じる）。
+ * esc：スペクトルの面の点・フェード・ループのドラッグ中ならやめる（仮の値を捨てる）→ 切り詰めをやめる → 選択を外す
+ * （どれもなければ核が閉じる）。
  */
 function escape(): boolean {
+  if (SPECTRUM_POINTER.cancel()) return true;
   if (cancelAudioDrag()) return true;
   if (useAudioStore.getState().trim) {
     cancelTrim();
@@ -127,5 +152,8 @@ export const AUDIO_KEYS: EditorKindKeys = {
   meta,
   down,
   escape,
+  // Q を離した・窓を離れた：ソロをやめる（M17 段 6）
+  up: spectrumKeyUp,
+  reset: () => setSoloHeld(false),
   selectAll: selectAllAudio,
 };

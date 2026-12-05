@@ -12,6 +12,8 @@
  * - ラウドネスは、仮でない結果が届いたときに、今の出力（`samplesId`）を計っていなければ `edit_measure` で頼む。計って
  *   いる間・古い間は前の値を出す（`loudnessFresh` が偽）。長い音声を計っている間（Measuring）は、計りが進むよう
  *   work: true で頼み続ける。一時的な誤り（Busy）は覚えずに頼み直す。
+ * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）の段の中身を、下に敷いた `SpectrogramController` が描く。
+ *   表示の設定（チャンネル・下限）は localStorage、見る所は開いている間だけ覚える。
  */
 
 import { create } from 'zustand';
@@ -28,7 +30,9 @@ import {
   type EditSpanDto,
   type EditStepDto,
   type EditViewportDto,
+  eqCurve,
   measureEdit,
+  specAverageEdit,
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { isIpcError } from '../../../ipc/result';
@@ -41,9 +45,22 @@ import {
   type EditorAdapter,
   type EditorAdapterContext,
   type EditorAdapterFactory,
+  sendParam,
   useEditorStore,
 } from '../editorStore';
+import { addSteps, type ParamGesture } from '../paramSend';
+import {
+  approxCompatible,
+  bandsJson,
+  type EqBand,
+  type EqParams,
+  eqJson,
+  readEq,
+  soloBandOf,
+} from './eqModel';
 import { defaultParams } from '../opsCatalog';
+import { drawSpectrum } from './drawSpectrum';
+import { dbToGain, type MatchLevels, matchGains } from './loudnessMatch';
 import { drawWave } from './drawWave';
 import { targetNode } from './handles';
 import {
@@ -54,7 +71,30 @@ import {
   type PlayRequest,
   type PlaySource,
   type SourceInfo,
+  playbackChange,
 } from './playback';
+import {
+  DEFAULT_SPECTRUM_SETTINGS,
+  SPECTRUM_CHOICES,
+  SpectrumController,
+  type SpectrumSettings,
+} from './spectrumController';
+import {
+  OUTPUT_PORT,
+  SpectrogramController,
+  type SpectroPort,
+  type SpectroSettings,
+} from './spectrogramController';
+import {
+  parseSpectroSettings,
+  type PortShapeOf,
+  SPECTRO_SETTINGS_KEY,
+  samePort,
+  spectroLaneNames,
+  spectroPortShape,
+  usableSpectroChannels,
+} from './spectrogramModel';
+import { specBands } from './spectrumMath';
 import { fromSource, toSource } from './timeline';
 import { trimFrameOf } from './trim';
 import { EMPTY_OVERLAY, type FetchBytes, WaveController, type WaveOverlay } from './waveController';
@@ -78,6 +118,13 @@ export interface AudioViewSummary {
   valid: EditSpanDto[];
   sourceMap: EditSourcePieceDto[] | null;
   nodes: EditAudioNodeDto[];
+  /**
+   * 流し解きの進み（0〜1。M17 段 3）。null でなければ、この表示は頭の文書より古い（最後に公開した rev の計画で描いた
+   * もの）。手元の値・枠をこの表示から戻さず、解き終えた表示を待つ。
+   */
+  solving: number | null;
+  /** 試聴の情報（外して聞いている間。M17 段 6）。 */
+  audition: EditAudioView['audition'];
 }
 
 /** 切り詰めの枠（T）。 */
@@ -97,6 +144,81 @@ export interface AudioLocal {
   fadeIn?: number;
   fadeOut?: number;
   loop?: FrameSpan | null;
+}
+
+/** 舞台の面（文書に入らない。開くと毎回波形から。M17 段 5・8）。 */
+export const AUDIO_FACES = ['wave', 'spectrum', 'spectrogram'] as const;
+export type AudioFace = (typeof AUDIO_FACES)[number];
+
+/** 表示の設定を覚える所（見た目の設定なので localStorage。ライブラリのデータではない）。 */
+const SPECTRUM_SETTINGS_KEY = 'kura.audioSpectrum.v1';
+
+/** 覚えた表示の設定（読めなければ既定）。 */
+export function loadSpectrumSettings(): SpectrumSettings {
+  try {
+    const raw = localStorage.getItem(SPECTRUM_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SPECTRUM_SETTINGS;
+    const v = JSON.parse(raw) as Partial<SpectrumSettings>;
+    const num = (x: unknown, d: number) => (typeof x === 'number' && Number.isFinite(x) ? x : d);
+    const d = DEFAULT_SPECTRUM_SETTINGS;
+    const ch = v.channel;
+    const channel =
+      ch && typeof ch === 'object' && 'type' in ch
+        ? ch.type === 'index'
+          ? Number.isInteger((ch as { index?: unknown }).index)
+            ? ch
+            : d.channel
+          : ['sum', 'mid', 'side'].includes(ch.type)
+            ? ch
+            : d.channel
+        : d.channel;
+    // 選べる値だけを受ける（壊れた値で描けない・頼めないことがないように）
+    const pick = (x: unknown, choices: readonly number[], dv: number) => {
+      const n = num(x, dv);
+      return choices.includes(n) ? n : dv;
+    };
+    const index = channel.type === 'index' ? channel.index : 0;
+    return {
+      fall: pick(v.fall, SPECTRUM_CHOICES.fall, d.fall),
+      tilt: pick(v.tilt, SPECTRUM_CHOICES.tilt, d.tilt),
+      channel: index >= 0 && index <= 0xfffc ? channel : d.channel,
+      range: pick(v.range, SPECTRUM_CHOICES.range, d.range),
+      eqScale: pick(v.eqScale, SPECTRUM_CHOICES.eqScale, d.eqScale),
+    };
+  } catch {
+    return DEFAULT_SPECTRUM_SETTINGS;
+  }
+}
+
+/** 覚えたスペクトログラムの表示の設定（M17 段 8。読めなければ既定）。 */
+export function loadSpectroSettings(): SpectroSettings {
+  try {
+    return parseSpectroSettings(localStorage.getItem(SPECTRO_SETTINGS_KEY));
+  } catch {
+    return parseSpectroSettings(null);
+  }
+}
+
+function saveSpectroSettings(settings: SpectroSettings): void {
+  try {
+    localStorage.setItem(SPECTRO_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // 覚えられなくても表示は続ける
+  }
+}
+
+function saveSpectrumSettings(settings: SpectrumSettings): void {
+  try {
+    localStorage.setItem(SPECTRUM_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // 覚えられなくても表示は続ける
+  }
+}
+
+/** スペクトログラムの応えのうち画面に出すもの（見る所とその形・作っている様子。M17 段 8）。 */
+export interface SpectroState extends PortShapeOf {
+  building: boolean;
+  percent: number;
 }
 
 /** 再生の状態。 */
@@ -129,12 +251,59 @@ export interface AudioEditorState {
   loudnessTarget: number;
   /** ループの旗を離したらゼロ交差に寄せる。 */
   snapZero: boolean;
+  /** 舞台の面（波形・スペクトル・スペクトログラム）。 */
+  face: AudioFace;
+  /** スペクトルの面の表示の設定。 */
+  spectrum: SpectrumSettings;
+  /** スペクトログラムの面の表示の設定（M17 段 8。localStorage に覚える）。 */
+  spectrogram: SpectroSettings;
+  /** スペクトログラムの見る所（開いている間だけ覚える。ノードが消えたら出力）。 */
+  spectroPort: SpectroPort;
+  /** スペクトログラムの応え（札の選択肢・左下の「作っています」。まだなければ null）。 */
+  spectroState: SpectroState | null;
+  /** 面と右パネルで選んだイコライザのバンド（番号）とポインタを載せたバンド。 */
+  eqBand: number | null;
+  eqHover: number | null;
+  /**
+   * 送ったバンドの列を手元に持つ（応えの前に続けて変えても前の手を土台にする。`ticket` は送った手の番号で、`acked` が
+   * それ以上になったら、または文書の値が同じになったらやめる。ドラッグの間は `ticket` が null）。ノードがまだない（足す
+   * 前の山からのドラッグ）ときは `node` が null。
+   */
+  eqLocal: { node: number | null; bands: EqBand[]; ticket: number | null } | null;
+  /** キーの手のあとに読み上げる選んだバンドの読み（面の `aria-live`）。 */
+  eqAnnounce: string;
+  /**
+   * 一時的に外して聞くノード（M17 段 6。文書に入らない・取り消しの外。スペクトルの面のイコライザだけ。面・見るノードが
+   * 替わった・ノードが消えた・閉じたらやめる）。
+   */
+  bypass: number | null;
+  /** ［ソロで聞く］を押してある（M17 段 6。選んだバンドに付いて行く）。 */
+  soloOn: boolean;
+  /** スペクトルの面で Q を押している間（M17 段 6）。 */
+  soloHeld: boolean;
+  /** 音量を合わせて聞く（M17 段 6。アプリを開いている間だけ覚える。localStorage には置かない）。 */
+  matchOn: boolean;
+  /**
+   * 合わせている様子（押してある間だけ）：鳴らす音ごとの下げる量（dB）と、比べる音を計っているか。
+   */
+  matchInfo: {
+    source: number;
+    edited: number;
+    bypassing: boolean;
+    /** 比べる音をまだ計っている（分からない）。 */
+    pending: boolean;
+    /** 計れない音（無音など）があって、比べる音が 2 つそろわない。 */
+    unmeasured: boolean;
+  } | null;
 }
 
 const IDLE_PLAY: AudioPlayState = { status: 'idle', mode: 'cursor' };
 
 function initialState(
-  keep?: Pick<AudioEditorState, 'loudnessTarget' | 'snapZero'>,
+  keep?: Pick<
+    AudioEditorState,
+    'loudnessTarget' | 'snapZero' | 'spectrum' | 'spectrogram' | 'matchOn'
+  >,
 ): AudioEditorState {
   return {
     view: null,
@@ -153,6 +322,20 @@ function initialState(
     loudnessFresh: false,
     loudnessTarget: keep?.loudnessTarget ?? -23,
     snapZero: keep?.snapZero ?? true,
+    face: 'wave',
+    eqBand: null,
+    eqHover: null,
+    eqLocal: null,
+    eqAnnounce: '',
+    bypass: null,
+    soloOn: false,
+    soloHeld: false,
+    matchOn: keep?.matchOn ?? false,
+    matchInfo: null,
+    spectrum: keep?.spectrum ?? loadSpectrumSettings(),
+    spectrogram: keep?.spectrogram ?? loadSpectroSettings(),
+    spectroPort: OUTPUT_PORT,
+    spectroState: null,
   };
 }
 
@@ -173,6 +356,8 @@ export function summarizeAudioView(view: EditAudioView): AudioViewSummary {
     valid: view.valid,
     sourceMap: view.sourceMap,
     nodes: view.nodes,
+    solving: view.solving,
+    audition: view.audition,
   };
 }
 
@@ -216,7 +401,10 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
   // 0 と出力の長さ
   const inStart = fadeNode === null ? 0 : (marks?.inStart ?? null);
   const outEnd = fadeNode === null ? total : (marks?.outEnd ?? null);
-  const showFade = s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total));
+  // スペクトログラムの面はフェードの曲線を出さない（M17 段 8。F で波形に戻して直す）
+  const showFade =
+    s.face !== 'spectrogram' &&
+    (s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total)));
   const loop = s.local && 'loop' in s.local ? (s.local.loop ?? null) : view.loop;
   return {
     cursor: Math.min(total, Math.max(0, s.cursor)),
@@ -253,6 +441,10 @@ function curveOf(node: EditAudioNodeDto | null): string {
 interface AudioRuntime {
   ctx: EditorAdapterContext;
   controller: WaveController;
+  /** スペクトルの面（M17 段 5）。 */
+  spectrum: SpectrumController;
+  /** スペクトログラムの面（M17 段 8）。 */
+  spectrogram: SpectrogramController;
   feed: PcmFeed;
   player: EditorPlayer;
   patch: Partial<AudioEditorState>;
@@ -268,6 +460,22 @@ interface AudioRuntime {
   /** ドラッグの途中（取り消しを止める）。 */
   dragging: boolean;
   unsubscribe: () => void;
+  /** 音量を合わせて聞く（M17 段 6）：役ごとの最後に分かったラウドネス・頼んだ計り・鳴らす音ごとの倍率。 */
+  match: MatchState;
+}
+
+/** 音量を合わせて聞くの手元の状態。 */
+interface MatchState {
+  /** 役ごとの最後に分かったラウドネス（undefined はまだ分からない、null は計れない）。 */
+  levels: { input?: number | null; output?: number | null; audition?: number | null };
+  /** `audition` の値を計った外したノード（替わったら捨てる）。 */
+  auditionNode: number | null;
+  /** 元の計りを頼んだ。 */
+  inputAsked: boolean;
+  /** 計りを頼んだ外して聞く音の id。 */
+  auditionAsked: string | null;
+  /** 鳴らす音ごとの倍率。 */
+  gains: { source: number; edited: number };
 }
 
 let current: AudioRuntime | null = null;
@@ -305,8 +513,12 @@ export interface AudioCheck {
   attach(parts: {
     player: EditorPlayer;
     controller: WaveController;
+    spectrum: SpectrumController;
+    spectrogram: SpectrogramController;
     session: () => string | null;
   }): void;
+  /** エディタを捨てるとき（`controller` を付けた点検だけを外す。後から開いたエディタの点検は外さない）。 */
+  detach?(controller: WaveController): void;
   sent?(seq: number, steps: readonly EditStepDto[]): void;
   shown?(seq: number, view: EditAudioView): void;
   placed?(record: PlacedRecord): void;
@@ -340,6 +552,212 @@ function fetchTimed(url: string): Promise<ArrayBuffer> {
 /** 今の波形の面の制御（開いていなければ null）。 */
 export function audioController(): WaveController | null {
   return live()?.controller ?? null;
+}
+
+/** 今のスペクトルの面（開いていなければ null）。 */
+export function spectrumController(): SpectrumController | null {
+  return live()?.spectrum ?? null;
+}
+
+/** 今のスペクトログラムの面（開いていなければ null。M17 段 8）。 */
+export function spectrogramController(): SpectrogramController | null {
+  return live()?.spectrogram ?? null;
+}
+
+/** 面の見るイコライザ：選んだイコライザ、なければ最後のイコライザ（なければ null）。 */
+export function spectrumTarget(): number | null {
+  const { doc, selected } = useEditorStore.getState();
+  return targetNode(doc, selected, 'audio.eq');
+}
+
+/**
+ * 面を替える（スペクトル・スペクトログラムへ替えるときは切り詰め・フェード・ループの道具を片付けて「選択」に戻す。どちらの
+ * 面でも切り詰め・フェード・ループは波形に戻して行う）。
+ */
+export function setAudioFace(face: AudioFace): void {
+  const s = useAudioStore.getState();
+  if (s.face === face) return;
+  // ドラッグの途中は替えない（面を替えると押した要素が消えて離す手が来ず、ドラッグの印・仮の値が残る）
+  if (live()?.dragging) return;
+  // 外して聞くのはスペクトルの面のイコライザだけ（M17 段 6）：面を替えたらやめる
+  if (s.bypass !== null) useAudioStore.setState({ bypass: null });
+  if (face !== 'wave') {
+    if (s.trim) cancelTrim();
+    useAudioStore.setState({ face, tool: 'select', local: null });
+  } else {
+    useAudioStore.setState({ face });
+  }
+}
+
+/**
+ * 一時的に外して聞く（M17 段 6）：押すたびに、スペクトルの面が出すイコライザを外した音と今の音を切り替える。文書は変えない。
+ */
+export function toggleBypass(): void {
+  const s = useAudioStore.getState();
+  if (s.bypass !== null) {
+    useAudioStore.setState({ bypass: null });
+    return;
+  }
+  const target = spectrumTarget();
+  if (s.face !== 'spectrum' || target === null) return;
+  useAudioStore.setState({ bypass: target });
+}
+
+/** ［ソロで聞く］（M17 段 6）：押すたびに、選んだバンドだけを鳴らすのと全体を切り替える。 */
+export function toggleSolo(): void {
+  const s = useAudioStore.getState();
+  useAudioStore.setState({ soloOn: !s.soloOn });
+}
+
+/** Q を押している間のソロ（M17 段 6。離す・フォーカスが外れる・窓が隠れるとやめる）。 */
+export function setSoloHeld(on: boolean): void {
+  if (useAudioStore.getState().soloHeld !== on) useAudioStore.setState({ soloHeld: on });
+}
+
+/** 面が出すイコライザの入力のレート（周波数を収める・軸。なければ出力のレート）。 */
+export function eqInputRate(): number {
+  const s = useAudioStore.getState();
+  const node = spectrumTarget();
+  const viewNode = node === null ? undefined : s.view?.nodes.find((n) => n.id === node);
+  return viewNode?.inRate ?? s.view?.rate ?? s.source?.rate ?? 48_000;
+}
+
+/** 面が出すイコライザの入力のチャンネル数（チャンネルの選び方。なければ出力の数）。 */
+export function eqInputChannels(): number {
+  const s = useAudioStore.getState();
+  const node = spectrumTarget();
+  const viewNode = node === null ? undefined : s.view?.nodes.find((n) => n.id === node);
+  return viewNode?.inChannels ?? s.view?.channels ?? s.source?.channels ?? 2;
+}
+
+/** 面が出すイコライザの入力のレートとチャンネル数（React から。値が変われば描き直す）。 */
+export function useEqPort(): { rate: number; channels: number } {
+  const node = useEditorStore((e) => targetNode(e.doc, e.selected, 'audio.eq'));
+  const rate = useAudioStore((s) => {
+    const n = node === null ? undefined : s.view?.nodes.find((v) => v.id === node);
+    return n?.inRate ?? s.view?.rate ?? s.source?.rate ?? 48_000;
+  });
+  const channels = useAudioStore((s) => {
+    const n = node === null ? undefined : s.view?.nodes.find((v) => v.id === node);
+    return n?.inChannels ?? s.view?.channels ?? s.source?.channels ?? 2;
+  });
+  return { rate, channels };
+}
+
+/** 面が出すイコライザの今の引数（頭の文書 ＋ 手元の値。ノードがなければ null）。 */
+export function eqTargetParams(): { node: number; params: EqParams } | null {
+  const node = spectrumTarget();
+  if (node === null) return null;
+  const params = readEq(useEditorStore.getState().doc.nodes[node]?.params);
+  const local = useAudioStore.getState().eqLocal;
+  return {
+    node,
+    params: local && local.node === node ? { ...params, bands: local.bands } : params,
+  };
+}
+
+/**
+ * イコライザのバンドの列を送る（手元に持つ）。ドラッグの途中は preview、離したら commitPreview、キー・ホイールは merge
+ * （同じバンド・同じ項目の続きを 1 手に。替わったら先に seal）、ほかは 1 手。送った手の番号を返す。
+ */
+let eqMergeKey: string | null = null;
+export function sendEqBands(
+  node: number,
+  bands: EqBand[],
+  gesture: ParamGesture['kind'],
+  mergeKey: string | null = null,
+): number | null {
+  if (gesture === 'nudge' && mergeKey !== eqMergeKey) sealEq();
+  if (gesture === 'nudge') eqMergeKey = mergeKey;
+  const g: ParamGesture =
+    gesture === 'drag' || gesture === 'nudge' || gesture === 'set'
+      ? { kind: gesture, value: bandsJson(bands) }
+      : gesture === 'release'
+        ? { kind: 'release' }
+        : gesture === 'cancel'
+          ? { kind: 'cancel' }
+          : { kind: 'seal' };
+  const ticket = sendParam(node, 'bands', g);
+  if (gesture === 'cancel') {
+    useAudioStore.setState({ eqLocal: null });
+  } else if (gesture !== 'seal') {
+    useAudioStore.setState({
+      eqLocal: { node, bands, ticket: gesture === 'drag' ? null : ticket },
+    });
+  }
+  return ticket;
+}
+
+/** キー・ホイールのまとめを閉じる（バンド・項目が替わった・ポインタの手を始めた・面からフォーカスが出た）。 */
+export function sealEq(): void {
+  if (eqMergeKey === null) return;
+  eqMergeKey = null;
+  const node = spectrumTarget();
+  if (node !== null) sendParam(node, 'bands', { kind: 'seal' });
+}
+
+/** バンドを選ぶ（null で外す）。 */
+export function setEqBand(band: number | null): void {
+  if (useAudioStore.getState().eqBand === band) return;
+  sealEq();
+  useAudioStore.setState({ eqBand: band });
+}
+
+/** ポインタを載せたバンド。 */
+export function setEqHover(band: number | null): void {
+  if (useAudioStore.getState().eqHover !== band) useAudioStore.setState({ eqHover: band });
+}
+
+/**
+ * イコライザを足す（面のダブルクリック・山からのドラッグで、イコライザがないとき。P5・P6）：正規化があればその前、なければ
+ * 末尾に、バンドの列 `bands` で 1 手で足し、足したノードを選ぶ。
+ */
+export function addEqNode(bands: EqBand[]): void {
+  const rt = live();
+  if (!rt) return;
+  const order = useEditorStore.getState().doc.order;
+  const nodes = useEditorStore.getState().doc.nodes;
+  const norm = order.findIndex((id) => nodes[id]?.op === 'audio.normalize');
+  const at = norm >= 0 ? norm : order.length;
+  const params = eqJson({ bands, phase: 'minimum', gainDb: 0 }) as Record<string, never>;
+  rt.ctx.push(
+    addSteps(at, 'audio.eq', 1, params).map((step) => ({ step })),
+    { selectCreated: true },
+  );
+  useAudioStore.setState({ eqLocal: null, eqBand: 0 });
+}
+
+/** スペクトルの面の表示の設定を替える（覚える）。 */
+export function setSpectrumSettings(patch: Partial<SpectrumSettings>): void {
+  const next = { ...useAudioStore.getState().spectrum, ...patch };
+  saveSpectrumSettings(next);
+  useAudioStore.setState({ spectrum: next });
+}
+
+/** スペクトログラムの表示の設定を替える（M17 段 8。見た目の設定なので localStorage に覚える）。 */
+export function setSpectrogramSettings(patch: Partial<SpectroSettings>): void {
+  const next = { ...useAudioStore.getState().spectrogram, ...patch };
+  saveSpectroSettings(next);
+  useAudioStore.setState({ spectrogram: next });
+}
+
+/** スペクトログラムの見る所を替える（M17 段 8。開いている間だけ覚える）。 */
+export function setSpectroPort(port: SpectroPort): void {
+  const now = useAudioStore.getState().spectroPort;
+  if (samePort(now, port)) return;
+  useAudioStore.setState({ spectroPort: port.node === null ? OUTPUT_PORT : port });
+}
+
+/** 選んでよいチャンネルにする（入力のチャンネル数で選べないものは和に）。 */
+export function usableChannel(
+  channel: SpectrumSettings['channel'],
+  channels: number,
+): SpectrumSettings['channel'] {
+  if (channel.type === 'index') return channel.index < channels ? channel : { type: 'sum' };
+  if (channel.type === 'mid' || channel.type === 'side') {
+    return channels === 2 ? channel : { type: 'sum' };
+  }
+  return channel;
 }
 
 /** 今の試聴（開いていなければ null。自己点検・テスト）。 */
@@ -417,6 +835,16 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
+    // スペクトログラムの面（M17 段 8）：波形の面が描いた同じ描く時刻に、同じ窓と割り付けで下の canvas を描く
+    onRender: (scene) => {
+      if (!scene.spectro) return;
+      spectrogram.setGeometry({
+        inner: scene.inner,
+        lanes: scene.layout.lanes,
+        window: scene.window,
+      });
+      spectrogram.drawNow();
+    },
   });
   const feed = new PcmFeed({
     fetch: fetchTimed,
@@ -433,9 +861,18 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     peek: (source, i) => feed.peek(source, i),
     want: (source, i) => feed.want(source, i),
     need: (source, spans) => {
-      if (source === 'edited') controller.setPlaybackSpans(spans);
+      if (source !== 'edited') return;
+      // スペクトルの面の頼みも再生の区間（チャンク揃え）にしてから、再生の頼みを出す（波形のときも区間は覚える：
+      // 再生中にスペクトルへ替えたら、すぐ今の区間で頼む）
+      spectrum.setPlaybackSpans(spans);
+      if (useAudioStore.getState().face === 'spectrum') {
+        controller.setSpec(spectrum.specRequests());
+      }
+      controller.setPlaybackSpans(spans);
     },
     volume: () => usePlayerStore.getState().prefs.volume / 100,
+    // 音量を合わせて聞く（M17 段 6）：大きいほうを下げる倍率
+    level: (source) => (source === 'source' ? rt.match.gains.source : rt.match.gains.edited),
     hold: holdAudio,
     onEnded: (pos, source) => {
       if (ctx.current()) playEnded(pos, source);
@@ -452,33 +889,316 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (ctx.current()) playFailed();
     },
   });
-  const offAudio = useAudioStore.subscribe((s) => controller.setOverlay(overlayOf(s)));
-  // 選んだ操作・文書が変わったら、フェードの印を出し直す
+  const spectrum = new SpectrumController({
+    fetch: fetchTimed,
+    playhead: () => (player.playing ? audioPlayhead() : null),
+    average: (session, request) => specAverageEdit(session, request),
+    draw: (canvas, scene) => {
+      const c2d = canvas.getContext('2d');
+      if (c2d) drawSpectrum(c2d, scene);
+    },
+    onStale: () => {
+      if (ctx.current()) ctx.requestView(controller.viewport(), true);
+    },
+    onWork: (on) => controller.setExtraWork(on, 'specAverage'),
+  });
+  const spectrogram = new SpectrogramController({
+    fetch: fetchTimed,
+    onStale: () => {
+      if (ctx.current()) ctx.requestView(controller.viewport(), true);
+    },
+    onRequest: () => {
+      if (useAudioStore.getState().face === 'spectrogram') {
+        controller.setSpectro(spectrogram.request());
+      }
+    },
+    onFallback: (what) => {
+      // 見ていたノードが消えた：見る所を出力に戻す（結果を受け終えてから当てる）
+      if (what === 'port') rt.patch.spectroPort = OUTPUT_PORT;
+    },
+  });
+  /**
+   * スペクトログラムの面の入力（見る所・チャンネル・下限・作り始める所・段の目盛り）を渡し、頼みの spectro を替える
+   * （M17 段 8）。チャンネルは見る所のチャンネルの数で選べるものにする（選べなければ分ける。覚えた設定は変えない）。
+   */
+  const syncSpectrogram = () => {
+    const s = useAudioStore.getState();
+    if (s.face !== 'spectrogram') {
+      controller.setSpectrogram(null);
+      controller.setSpectro(null);
+      return;
+    }
+    const view = rt.lastView;
+    // 結果を受けている間に出力へ戻した見る所（まだストアに当てていない）を先に見る
+    const port = rt.patch.spectroPort ?? s.spectroPort;
+    const output = {
+      rate: view?.rate ?? s.source?.rate ?? 48_000,
+      channels: view?.channels ?? s.source?.channels ?? 2,
+    };
+    const shape = spectroPortShape(port, view?.nodes ?? [], output, view?.spectro ?? null);
+    const channels = usableSpectroChannels(s.spectrogram.channels, shape.channels);
+    spectrogram.setPort(port);
+    spectrogram.setSettings({ channels, floor: s.spectrogram.floor });
+    // 作り始める所：鳴らしていれば再生位置、止まっていればカーソル
+    spectrogram.setAnchor(s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor);
+    const info = spectrogram.state;
+    controller.setSpectrogram({
+      names: spectroLaneNames(channels, shape.channels),
+      bands: info?.bands ?? specBands(shape.rate).length,
+      nyquist: (info?.rate ?? shape.rate) / 2,
+    });
+    controller.setSpectro(spectrogram.request());
+  };
+  // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
+  let stillTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 見るノードとチャンネル（入力のチャンネル数で選べるもの）を渡す（表示の結果が届くたびにも：上流でチャンネルの数が変わる）。 */
+  const syncTarget = () => {
+    const s = useAudioStore.getState();
+    spectrum.setTarget(spectrumTarget());
+    spectrum.setSettings({
+      ...s.spectrum,
+      channel: usableChannel(s.spectrum.channel, eqInputChannels()),
+    });
+  };
+  const syncSpectrum = (immediateStill: boolean) => {
+    const s = useAudioStore.getState();
+    const onFace = s.face === 'spectrum';
+    controller.setStrip(onFace);
+    if (!onFace) {
+      controller.setSpec(null);
+      spectrum.setPlaying(false);
+      return;
+    }
+    syncTarget();
+    spectrum.setPlaying(s.play.status === 'playing');
+    const applyStill = () => {
+      const now = useAudioStore.getState();
+      spectrum.setStill({ cursor: now.cursor, selection: now.selection });
+      controller.setSpec(spectrum.specRequests());
+    };
+    if (stillTimer !== null) clearTimeout(stillTimer);
+    stillTimer = null;
+    if (immediateStill || rt.dragging) {
+      if (!rt.dragging) applyStill();
+      else controller.setSpec(spectrum.specRequests());
+    } else {
+      // 選択・カーソルは手が止まってから（ドラッグのたびに平均を頼まない）
+      stillTimer = setTimeout(() => {
+        stillTimer = null;
+        if (live() === rt) applyStill();
+      }, 150);
+      controller.setSpec(spectrum.specRequests());
+    }
+  };
+  // イコライザの重ね：頭の文書 ＋ 手元の値の曲線を、引数が変わるたびに求める。頼みは 1 本ずつ（届くまで次を出さず、届いたら
+  // そのときの引数で頼み直す。直線位相は 1 回ごとに FIR を設計するので、ドラッグの間に頼みを積まない。M17 段 7）
+  let curveSeq = 0;
+  let curveKey = '';
+  let curveBusy = false;
+  let curve: import('./spectrumController').EqCurve | null = null;
+  let lastTarget: number | null = null;
+  const refreshEq = () => {
+    const s = useAudioStore.getState();
+    // 見るイコライザが替わった：選んだバンドを外す（面によらない：右パネルの表は波形のときも出る）。外して聞いていたら
+    // やめる（外すのは面が出すイコライザだけ。M17 段 6）
+    const targetNow = spectrumTarget();
+    if (targetNow !== lastTarget) {
+      lastTarget = targetNow;
+      const patch: Partial<AudioEditorState> = {};
+      if (s.bypass !== null && s.bypass !== targetNow) patch.bypass = null;
+      if (s.eqBand !== null) patch.eqBand = null;
+      if (Object.keys(patch).length > 0) {
+        useAudioStore.setState(patch);
+        return;
+      }
+    }
+    if (s.face !== 'spectrum') {
+      spectrum.setEqModel(null);
+      return;
+    }
+    const target = eqTargetParams();
+    const local = s.eqLocal;
+    const params: EqParams | null = target
+      ? target.params
+      : local && local.node === null
+        ? { bands: local.bands, phase: 'minimum', gainDb: 0 }
+        : null;
+    if (!params) {
+      spectrum.setEqModel(null);
+      return;
+    }
+    // 選んだバンドが消えた（消した・取り消した）：外す
+    if (s.eqBand !== null && s.eqBand >= params.bands.length) {
+      useAudioStore.setState({ eqBand: null });
+      return;
+    }
+    const view = rt.lastView;
+    const node = target ? view?.nodes.find((n) => n.id === target.node) : undefined;
+    const rate = node?.inRate ?? view?.rate ?? s.source?.rate ?? 48_000;
+    const channels = node?.inChannels ?? view?.channels ?? s.source?.channels ?? 2;
+    const points = Math.max(64, Math.min(2_048, Math.round(spectrum.inner().w / 2) || 512));
+    const key = JSON.stringify([eqJson(params), rate, channels, points]);
+    const model = () => ({ bands: params.bands, curve, selected: s.eqBand, hovered: s.eqHover });
+    if (key !== curveKey && !curveBusy) {
+      curveKey = key;
+      const seq = ++curveSeq;
+      curveBusy = true;
+      eqCurve(eqJson(params), rate, channels, points)
+        .then((c) => {
+          curveBusy = false;
+          if (seq !== curveSeq || live() !== rt) return;
+          curve = { freqs: c.freqs, total: c.total, bands: c.bands };
+          refreshEq();
+        })
+        .catch(() => {
+          curveBusy = false;
+          // 求められない（引数が断られた）：古い曲線を残さない（点と食い違う）
+          if (seq !== curveSeq || live() !== rt) return;
+          curve = null;
+          refreshEq();
+        });
+    }
+    spectrum.setEqModel(model());
+    // 後の出し方：ドラッグ中・流し解きの間・離した直後（後が古い）は「前 ＋ 曲線」（チャンネルが合えば）か、前の後を
+    // 薄く（P9）
+    spectrum.setPostPolicy({
+      busy: rt.dragging || (view?.solving ?? null) !== null,
+      compatible: approxCompatible(params.bands, s.spectrum.channel),
+    });
+  };
+  /**
+   * ソロ（M17 段 6）：押してある・Q を押している間、スペクトルの面で選んだバンドの帯だけを鳴らす（手元の値に付いて行く）。
+   * 選びを外した・チルトにした・面を替えたら［ソロで聞く］を切る。
+   */
+  const syncSolo = () => {
+    const s = useAudioStore.getState();
+    const wanted = (s.soloOn || s.soloHeld) && s.face === 'spectrum' && s.eqBand !== null;
+    const target = wanted ? eqTargetParams() : null;
+    const band = target && s.eqBand !== null ? target.params.bands[s.eqBand] : undefined;
+    const solo = band ? soloBandOf(band) : null;
+    player.setSolo(solo);
+    if (s.soloOn && (s.face !== 'spectrum' || s.eqBand === null || (band && !solo))) {
+      useAudioStore.setState({ soloOn: false });
+    }
+  };
+  const offAudio = useAudioStore.subscribe((s, before) => {
+    controller.setOverlay(overlayOf(s));
+    if (
+      s.soloOn !== before.soloOn ||
+      s.soloHeld !== before.soloHeld ||
+      s.face !== before.face ||
+      s.eqBand !== before.eqBand ||
+      s.eqLocal !== before.eqLocal
+    ) {
+      syncSolo();
+    }
+    // 外して聞く（M17 段 6）：頼みに試聴を載せる（すぐ頼む）
+    if (s.bypass !== before.bypass) controller.setAudition(s.bypass);
+    // 音量を合わせて聞く（M17 段 6）
+    if (
+      s.matchOn !== before.matchOn ||
+      s.bypass !== before.bypass ||
+      (s.matchOn && s.loudness !== before.loudness)
+    ) {
+      syncMatch(rt);
+    }
+    if (
+      s.face !== before.face ||
+      s.eqLocal !== before.eqLocal ||
+      s.eqBand !== before.eqBand ||
+      s.eqHover !== before.eqHover ||
+      s.spectrum !== before.spectrum
+    ) {
+      refreshEq();
+    }
+    if (
+      s.face !== before.face ||
+      s.spectrum !== before.spectrum ||
+      s.play.status !== before.play.status
+    ) {
+      syncSpectrum(true);
+    } else if (
+      s.face === 'spectrum' &&
+      (s.cursor !== before.cursor || s.selection !== before.selection)
+    ) {
+      syncSpectrum(false);
+    }
+    // スペクトログラム（M17 段 8。細い波形の帯を戻したあとで）
+    if (
+      s.face !== before.face ||
+      s.spectrogram !== before.spectrogram ||
+      s.spectroPort !== before.spectroPort ||
+      s.play.status !== before.play.status ||
+      (s.face === 'spectrogram' && s.cursor !== before.cursor)
+    ) {
+      syncSpectrogram();
+    }
+  });
+  // 選んだ操作・文書が変わったら、フェードの印を出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
+  // ときは、波形からスペクトルへ替える（↑↓ でたどって通っただけでは替えない）
   const offEditor = useEditorStore.subscribe((now, before) => {
+    // 手元のバンドの列：送った手の結果が確定したらやめる（ドラッグの間は残す。途中の結果がたまたま同じ値でもやめない：
+    // 続く手が古い文書を土台にしないため。手の番号がない（送れなかった）ときだけ文書と同じでやめる）
+    const local = useAudioStore.getState().eqLocal;
+    if (local && local.node !== null && !rt.dragging) {
+      const acked = local.ticket !== null && now.acked >= local.ticket;
+      const same =
+        local.ticket === null &&
+        JSON.stringify(readEq(now.doc.nodes[local.node]?.params).bands) ===
+          JSON.stringify(local.bands);
+      if (acked || same) useAudioStore.setState({ eqLocal: null });
+    }
+    if (now.doc !== before.doc || now.selected !== before.selected) {
+      refreshEq();
+      syncSolo();
+    }
     if (now.selected !== before.selected || now.doc !== before.doc) {
       controller.setOverlay(overlayOf(useAudioStore.getState()));
+      const chosenEq =
+        now.selected !== before.selected &&
+        now.selected !== null &&
+        now.selectedBy !== 'key' &&
+        now.doc.nodes[now.selected]?.op === 'audio.eq';
+      if (chosenEq && useAudioStore.getState().face === 'wave') setAudioFace('spectrum');
+      else syncSpectrum(true);
     }
   });
   const unsubscribe = () => {
     offAudio();
     offEditor();
+    if (stillTimer !== null) clearTimeout(stillTimer);
   };
   const rt: AudioRuntime = {
     ctx,
     controller,
+    spectrum,
+    spectrogram,
     feed,
     player,
     patch: {},
     measuredFor: null,
     measuringFor: null,
     measuringAfter: 0,
+    match: {
+      levels: {},
+      auditionNode: null,
+      inputAsked: false,
+      auditionAsked: null,
+      gains: { source: 1, edited: 1 },
+    },
     lastSentSeq: 0,
     lastView: null,
     dragging: false,
     unsubscribe,
   };
   current = rt;
-  checkHook?.attach({ player, controller, session: () => ctx.session() });
+  checkHook?.attach({
+    player,
+    controller,
+    spectrum,
+    spectrogram,
+    session: () => ctx.session(),
+  });
   return {
     begin() {
       const s = useAudioStore.getState();
@@ -494,6 +1214,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     }),
     opened(o) {
       controller.setSession(o.session);
+      spectrum.setSession(o.session);
+      spectrogram.setSession(o.session);
       feed.setSession(o.session);
       const audio = o.source.audio;
       if (audio) {
@@ -525,13 +1247,42 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     applyView(view, info) {
       if (view.type !== 'audio') return;
       checkHook?.shown?.(info.seq, view);
+      // 流し解きの間の表示（頭より古い。M17 段 3）：波形・PCM・再生は当てるが、手元の値・切り詰めの枠・計りの頼みは
+      // この表示から決めない（解き終えた表示で決める）
+      const stale = view.solving !== null;
       const prev = rt.lastView;
       rt.lastView = view;
       const s = useAudioStore.getState();
       // ラウドネス（計っている間の裏の仕事を、波形の面が頼み直しを決める前に決める）
       applyLoudness(rt, view, s.loudness, info);
       controller.applyView(view, isWorkRequest(info.viewport));
+      spectrum.applyView(view);
+      if (useAudioStore.getState().face === 'spectrum') {
+        syncTarget();
+        controller.setSpec(spectrum.specRequests());
+      }
+      // スペクトログラム（M17 段 8）：見る所の形・段・置き場のタイルを受け、札と左下の様子を替える
+      spectrogram.applyView(view);
+      syncSpectrogram();
+      const spectroState: SpectroState | null = view.spectro
+        ? {
+            node: view.spectro.node,
+            side: view.spectro.side,
+            rate: view.spectro.rate,
+            portChannels: view.spectro.portChannels,
+            ...spectrogram.status(),
+          }
+        : null;
+      if (JSON.stringify(spectroState) !== JSON.stringify(s.spectroState)) {
+        rt.patch.spectroState = spectroState;
+      }
+      refreshEq();
       feed.setView(view, view.changed);
+      // 外せない（ノードが消えた・外すと形が変わる）：外して聞くのをやめて知らせる（M17 段 6）
+      if (view.audition?.phase.type === 'unavailable' && s.bypass === view.audition.node) {
+        rt.patch.bypass = null;
+        notify(t.bypassUnavailable);
+      }
       const summary = summarizeAudioView(view);
       rt.patch.view = summary;
       // 再生：形が変わったら（切り詰めの始まり・レート・チャンネル数）元を通して位置を写して始め直し、ほかは変わった所
@@ -544,9 +1295,14 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         ) {
           restartAfterReshape(rt, prev, view);
         } else {
-          player.refresh(view.changed);
+          // 鳴らす音が試聴の値なら、id が替わったときだけ全体を替える（M17 段 6）
+          const change = playbackChange(prev, view);
+          if (change) player.refresh(change);
         }
       }
+      // 音量を合わせて聞く（M17 段 6）：鳴らす音の PCM と替えを決めたあとで利得を替える（先に替えると、前の音を新しい音の
+      // 利得で置いてしまう）
+      noteMatchLevels(rt, view);
       // カーソル・選択を新しい長さに収める
       if (s.cursor > view.frames) rt.patch.cursor = view.frames;
       if (s.selection && s.selection.end > view.frames) {
@@ -556,7 +1312,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示の印と長さで枠を置く。外した表示
       // でも写せなければ、枠を出さずに引数パネルで直すよう知らせる（仮の値は結果を受け終えてから捨てる）
       const trim = s.trim;
-      if (trim && trim.bounds === null && (!trim.previewed || info.provisional)) {
+      if (!stale && trim && trim.bounds === null && (!trim.previewed || info.provisional)) {
         const framed = trimFrameOf(trim, view.nodes, view.frames);
         if (framed) {
           rt.patch.trim = framed;
@@ -570,8 +1326,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         }
       }
 
-      // ドラッグの手元の値は、仮でない結果が届いたらやめる（文書の値を出す）
-      if (!info.provisional && !rt.dragging) rt.patch.local = null;
+      // ドラッグの手元の値は、仮でない結果が届いたらやめる（文書の値を出す。古い表示では残す）
+      if (!stale && !info.provisional && !rt.dragging) rt.patch.local = null;
     },
     onFailed() {
       // 表示できなかった：前の表示のまま（裏の仕事の頼みの連鎖はやめる）
@@ -590,10 +1346,13 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     busy: () => rt.dragging,
     newParams: (desc) => defaultParams(desc, null),
     dispose(closing) {
+      checkHook?.detach?.(controller);
       unsubscribe();
       player.dispose();
       feed.dispose();
       controller.dispose();
+      spectrum.dispose();
+      spectrogram.dispose();
       if (current === rt) current = null;
       if (closing) {
         const s = useAudioStore.getState();
@@ -658,7 +1417,8 @@ function applyLoudness(
     rt.measuringFor = null;
   } else {
     rt.patch.loudnessFresh = false;
-    if (!info.provisional) {
+    // 流し解きの間の表示は頭より古いので、その出力の計りは頼まない（解き終えた表示で頼む）
+    if (!info.provisional && view.solving === null) {
       // 計っていると分かったあとに頼んだ表示が、今の出力を計っていない：計りかけを捨てたので頼み直す
       if (l.type === 'idle' && rt.measuringFor === id && info.seq > rt.measuringAfter) {
         rt.measuringFor = null;
@@ -671,6 +1431,141 @@ function applyLoudness(
     }
   }
   rt.controller.setExtraWork(rt.measuringFor === id);
+}
+
+// ===== 音量を合わせて聞く（M17 段 6） =====
+
+/** ラウドネスの状態の値（今の id のものでなければ undefined：前の値のまま。計れなければ null）。 */
+function loudnessOf(l: EditLoudnessStateDto | undefined, id: string): number | null | undefined {
+  if (!l || (l.type !== 'ready' && l.type !== 'failed') || l.samplesId !== id) return undefined;
+  if (l.type === 'failed') return null;
+  const v = l.loudness.loudness;
+  return v !== null && Number.isFinite(v) ? v : null;
+}
+
+/** 外した音を鳴らしているか（外して聞く音を配れて、表示の音と違う）。 */
+function bypassing(view: EditAudioView | null): boolean {
+  return (
+    !!view &&
+    view.audition?.phase.type === 'ready' &&
+    view.auditionId !== view.samplesId &&
+    useAudioStore.getState().bypass === view.audition.node
+  );
+}
+
+/** 表示の結果から、役ごとの最後に分かったラウドネスを覚える（計り直している間は前の値のまま）。 */
+function noteMatchLevels(rt: AudioRuntime, view: EditAudioView): void {
+  const m = rt.match;
+  const out = loudnessOf(view.loudness, view.samplesId);
+  if (out !== undefined) m.levels.output = out;
+  const input = view.inputLoudness;
+  if (input.type === 'ready' || input.type === 'failed') {
+    const v = loudnessOf(input, input.samplesId);
+    if (v !== undefined) m.levels.input = v;
+  }
+  const a = view.audition;
+  if ((a?.node ?? null) !== m.auditionNode) {
+    // 外すノードが替わった・やめた：外した音の値は捨てる
+    m.auditionNode = a?.node ?? null;
+    m.levels.audition = undefined;
+    m.auditionAsked = null;
+  }
+  if (a?.phase.type === 'ready') {
+    const v =
+      view.auditionId === view.samplesId
+        ? m.levels.output
+        : loudnessOf(a.loudness, view.auditionId);
+    if (v !== undefined) m.levels.audition = v;
+  }
+  syncMatch(rt);
+}
+
+/**
+ * 合わせる量を決めて再生に当てる（押してある間）。比べる音の計りがなければ頼む（元は初めて押したとき、外した音は外して
+ * 聞いている間。手の途中・仮の表示では頼まない）。
+ */
+function syncMatch(rt: AudioRuntime): void {
+  const s = useAudioStore.getState();
+  const view = rt.lastView;
+  const m = rt.match;
+  const on = s.matchOn;
+  // 今の出力のラウドネス（右パネルと同じ：表示の結果か edit_measure の応え。計り直している間は前の値のまま）
+  if (view) {
+    const out = loudnessOf(s.loudness, view.samplesId);
+    if (out !== undefined) m.levels.output = out;
+  }
+  if (on && view && !rt.dragging && view.solving === null) {
+    const session = rt.ctx.session();
+    if (session && !m.inputAsked && view.inputLoudness.type === 'idle') {
+      m.inputAsked = true;
+      void measureEdit(session, 'input')
+        .then((state) => {
+          if (live() !== rt) return;
+          const v = loudnessOf(state, state.type === 'idle' ? '' : state.samplesId);
+          if (v !== undefined) {
+            m.levels.input = v;
+            syncMatch(rt);
+          }
+        })
+        .catch(() => {
+          // 頼み直せるようにする（次の表示の結果で）
+          m.inputAsked = false;
+        });
+    }
+    const a = view.audition;
+    if (
+      session &&
+      bypassing(view) &&
+      a?.loudness.type === 'idle' &&
+      m.auditionAsked !== view.auditionId
+    ) {
+      const id = view.auditionId;
+      m.auditionAsked = id;
+      void measureEdit(session, 'audition')
+        .then((state) => {
+          if (live() !== rt) return;
+          const v = loudnessOf(state, id);
+          if (v !== undefined && m.auditionNode === a.node) {
+            m.levels.audition = v;
+            syncMatch(rt);
+          }
+        })
+        .catch(() => {
+          if (m.auditionAsked === id) m.auditionAsked = null;
+        });
+    }
+  }
+  const playingBypass = bypassing(view);
+  const levels: MatchLevels = {
+    input: m.levels.input ?? null,
+    output: m.levels.output ?? null,
+    audition: m.levels.audition ?? null,
+  };
+  const db = on ? matchGains(levels, playingBypass) : { source: 0, edited: 0 };
+  const gains = { source: dbToGain(db.source), edited: dbToGain(db.edited) };
+  const changed = gains.source !== m.gains.source || gains.edited !== m.gains.edited;
+  m.gains = gains;
+  if (changed) rt.player.relevel();
+  // 比べる音：まだ分からない（計っている・計りを待っている）か、計れない音があって 2 つそろわないか
+  const needed = [m.levels.input, m.levels.output, ...(playingBypass ? [m.levels.audition] : [])];
+  const pending = needed.some((v) => v === undefined);
+  const measurable = needed.filter((v) => typeof v === 'number').length;
+  const info = on
+    ? {
+        source: db.source,
+        edited: db.edited,
+        bypassing: playingBypass,
+        pending,
+        unmeasured: !pending && measurable < 2,
+      }
+    : null;
+  const prev = s.matchInfo;
+  if (JSON.stringify(prev) !== JSON.stringify(info)) useAudioStore.setState({ matchInfo: info });
+}
+
+/** 音量を合わせて聞く（M17 段 6）：押すたびに切り替える。 */
+export function toggleLoudnessMatch(): void {
+  useAudioStore.setState({ matchOn: !useAudioStore.getState().matchOn });
 }
 
 /** 一時的な誤りか（Busy：一括・保存が予算を使っている。IPC の外の誤り）。覚えずにあとで頼み直す。 */
@@ -794,6 +1689,8 @@ function followLoop(rt: AudioRuntime): void {
   if (!player.playing || !player.looping || rt.dragging) return;
   const s = useAudioStore.getState();
   if (s.local && 'loop' in s.local) return;
+  // 流し解きの間の表示（頭より古い）のループ点には合わせない
+  if (s.view?.solving != null) return;
   const loop = s.view?.loop ?? null;
   if (!loop || loop.end <= loop.start) {
     stopPlayback();
@@ -1057,6 +1954,7 @@ export function setAudioDragging(on: boolean): void {
   if (!rt) return;
   rt.dragging = on;
   rt.controller.setInteracting(on);
+  rt.spectrum.setInteracting(on);
 }
 
 /** ドラッグの途中の手元の値。 */

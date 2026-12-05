@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use super::area::{AreaStats, PassCx, PassError, Presolved};
 use super::cache::{
-    FingerprintedInput, NodeCache, analysis_fingerprint, insert_analysis, node_input_fingerprints,
-    solve_cached,
+    Fingerprint, FingerprintedInput, NodeCache, analysis_fingerprint, insert_analysis,
+    node_input_fingerprints, solve_cached,
 };
 use super::region::{Area, Reach, Spans};
 use super::{Engine, Plan, PlannedNode, apply_node, bad_input, node_seed, op_shapes};
@@ -30,7 +30,7 @@ use crate::audio::stream::{AudioSink, StreamEnd, StreamInfo, stream_windows};
 use crate::digest::Digest;
 use crate::doc::{InputId, OutputId, PortRef, Quantize};
 use crate::error::{EngineError, Issue};
-use crate::monitor::Monitor;
+use crate::monitor::{Monitor, NoMonitor};
 use crate::op::{Applied, ApplyCx};
 use crate::shape::{Dim, Shape};
 use crate::value::{AUDIO_CHUNK, Audio, AudioMeta, ChunkSet, Value};
@@ -164,6 +164,65 @@ pub(super) struct AudioRun {
 }
 
 impl Engine {
+    /// 出力 `output` の範囲 `area` を描く核の重さの見込み（ns。M17 段 7）：範囲の描画と同じ後ろからの走査
+    /// （`region_needs`。キャッシュに当たるノードで止める）で描くノードと要る範囲を集め、重い核（`Op::kernel_ns_per_frame`・
+    /// `Op::kernel_setup_ns` が正）のノードごとに、核を作る固定の時間 ＋ ns / フレーム × 描くフレーム（要る区間をチャンクに
+    /// 揃えた長さ。範囲を持たないノードは全体）を足す。
+    /// 呼び手（エディタ）が、操作中の手を握る計画で描くかを決めるのに使う（値に効かない。キャッシュの使った順は変えない）。
+    pub fn kernel_render_ns(
+        &self,
+        plan: &Plan,
+        inputs: &BTreeMap<InputId, FingerprintedInput>,
+        cache: &NodeCache,
+        output: OutputId,
+        area: Area,
+    ) -> Result<f64, EngineError> {
+        let Some((_, from, _, _)) = plan.outputs.iter().find(|o| o.0 == output) else {
+            return Err(bad_input(format!("出力 {} はありません", output.0)));
+        };
+        let PortRef::Node { id } = *from else {
+            return Ok(0.0);
+        };
+        let fps = self.fingerprints(plan, inputs)?;
+        let shapes = super::area::Shapes::of(plan);
+        let audio_ok = |n: &PlannedNode, s: &[Shape]| self.audio_regional(n, s);
+        let walk = self.region_needs(plan, &shapes, id, area, false, false, &audio_ok, &|n| {
+            fps.nodes.get(&n.id).is_some_and(|fp| cache.contains(fp))
+        })?;
+        let mut ns = 0.0;
+        for node in &plan.nodes {
+            if !node.enabled || !walk.need.contains_key(&node.id) || walk.hits.contains(&node.id) {
+                continue;
+            }
+            let ins = shapes.inputs_of(node)?;
+            let shapes_in = op_shapes(node, &ins);
+            let per = node
+                .op
+                .kernel_ns_per_frame(node.params.as_ref(), &shapes_in)?;
+            let setup = node.op.kernel_setup_ns(node.params.as_ref(), &shapes_in)?;
+            if per <= 0.0 && setup <= 0.0 {
+                continue;
+            }
+            ns += setup;
+            let Shape::Audio { frames, .. } = node.inferred.shape else {
+                continue;
+            };
+            let whole = frames.max();
+            let drawn = match walk.regional.get(&node.id) {
+                Some(Area::Samples(spans)) => spans
+                    .spans()
+                    .iter()
+                    .map(|(a, b)| b.saturating_sub(*a))
+                    .fold(0u64, u64::saturating_add)
+                    .min(whole),
+                Some(Area::Empty) => 0,
+                _ => whole,
+            };
+            ns += per * drawn as f64;
+        }
+        Ok(ns)
+    }
+
     /// 音声の範囲を持つノードか（有効・持ち上げない・出力と入力 0 が音声・`audio_reach` が `Global` でない）。申告した解析が
     /// あってもよい（描く前に解く）。
     pub(super) fn audio_regional(
@@ -268,6 +327,15 @@ impl Engine {
             node_seed(node, &cx.source),
             cx.plan.rules,
         );
+        // 描くチャンクがない（継ぎはぎで前の値とすべて共有する・頼んだ区間がない）ノードで、申告した解析がこの描画の表にも
+        // キャッシュにもない（解くには入力を流すか値に当てる）ときは、解かず、核も作らない（上流の手で表の入力が変わっても、
+        // 表示の外なら長い入力を流し直さない。M17 段 1）。メタデータを写す操作で、出力の形が入力 0 と同じときだけ（メタデータは
+        // 入力 0 のもの。このノードの警告は出ない：警告は描いたノードの分だけ）。解析が手元にあれば、核を作って警告を出す
+        if let Some(blank) = blank_region(node, ins, rounded, draw)
+            && !self.needs_at_hand(cx, cache, node, presolved)?
+        {
+            return self.blank_audio_region(cx, node, ins, blank, base, &mut acx);
+        }
         if !node.needs.is_empty() {
             let in_fps = node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
             for need in &node.needs {
@@ -367,6 +435,141 @@ impl Engine {
     }
 }
 
+/// 描くチャンクのない範囲の描画の形（[`blank_region`]）。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Blank {
+    rate: u32,
+    channels: usize,
+    frames: u64,
+}
+
+impl crate::audio::AudioKernel for Blank {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn channels(&self) -> usize {
+        self.channels
+    }
+
+    fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn render(&self, _ch: usize, _start: u64, _out: &mut [f32]) -> Result<(), EngineError> {
+        Err(EngineError::Internal(
+            "描くチャンクのないノードの核を描こうとしました".into(),
+        ))
+    }
+}
+
+/// 申告した解析のある音声の範囲のノードで、描くチャンクがなく、メタデータを写す操作（`MetaAccess::Map`）で出力の形が入力 0 と
+/// 同じなら、その形（解析を解かず、核を作らずに、前の値のチャンクか無効なチャンクだけの値を作る）。
+pub(super) fn blank_region(
+    node: &PlannedNode,
+    ins: &[Value],
+    rounded: &Area,
+    draw: Option<&ChunkSet>,
+) -> Option<Blank> {
+    if node.needs.is_empty() || node.op.signature().meta != crate::op::MetaAccess::Map {
+        return None;
+    }
+    let Shape::Audio {
+        rate,
+        channels,
+        frames: Dim::Exact(frames),
+    } = node.inferred.shape
+    else {
+        return None;
+    };
+    let Some(Value::Audio(a)) = ins.first() else {
+        return None;
+    };
+    if a.rate() != rate || a.channels() != usize::from(channels) || a.frames() as u64 != frames {
+        return None;
+    }
+    let n = usize::try_from(frames).ok()?;
+    let empty = match draw {
+        Some(d) => d.is_empty(),
+        None => chunks_covering(rounded, n).is_empty(),
+    };
+    empty.then_some(Blank {
+        rate,
+        channels: usize::from(channels),
+        frames,
+    })
+}
+
+impl Engine {
+    /// 申告した解析がどれも、この描画の表かキャッシュにあるか（解かずに使えるか）。
+    fn needs_at_hand(
+        &self,
+        cx: &PassCx<'_>,
+        cache: &NodeCache,
+        node: &PlannedNode,
+        presolved: &Presolved,
+    ) -> Result<bool, EngineError> {
+        let in_fps = node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+        for need in &node.needs {
+            let Some(fp) = in_fps.get(need.input) else {
+                return Ok(false);
+            };
+            let key = analysis_fingerprint(*fp, need.id, need.v, &need.params)?;
+            if !presolved.contains_key(&key) && !cache.contains_analysis(&key) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// [`blank_region`] のノードを描く（前の値のチャンクを共有し、ほかは無効。メタデータは入力 0 のものを写す）。
+    fn blank_audio_region(
+        &self,
+        cx: &PassCx<'_>,
+        node: &PlannedNode,
+        ins: &[Value],
+        blank: Blank,
+        base: Option<&Value>,
+        acx: &mut ApplyCx<'_>,
+    ) -> Result<AudioRun, EngineError> {
+        let base = match base {
+            Some(Value::Audio(b)) => Some(b.clone()),
+            Some(_) => {
+                return Err(EngineError::Internal(
+                    "範囲の描画の前の値が音声ではありません".into(),
+                ));
+            }
+            None => None,
+        };
+        let meta = match ins.first() {
+            Some(Value::Audio(a)) => a.meta.clone(),
+            _ => AudioMeta::default(),
+        };
+        let count = usize::try_from(blank.frames)
+            .map_err(|_| EngineError::Limit("音声が長すぎます".into()))?
+            .div_ceil(AUDIO_CHUNK);
+        let (value, map_warnings) = apply_node(cx.plan.rules, node, ins, acx, &mut |_, _, kcx| {
+            let (a, _) = crate::audio::render_chunks(
+                &blank,
+                None,
+                &ChunkSet::empty(count),
+                base.as_deref(),
+                meta.clone(),
+                kcx.mon,
+            )?;
+            Ok(Applied::value(Value::Audio(Arc::new(a))))
+        })
+        .map_err(|e| e.at(node.id))?;
+        Ok(AudioRun {
+            value,
+            apply_warnings: std::mem::take(&mut acx.warnings),
+            map_warnings,
+            drawn: 0,
+            shared: 0,
+        })
+    }
+}
+
 /// 流れの数（[`Engine::stream_audio`] の 1 回の分）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamStats {
@@ -376,14 +579,15 @@ pub struct StreamStats {
     pub area: AreaStats,
 }
 
-/// 流れを解析に渡す包み（流し解き）。`begin` の形とメタデータを覚え、終わりに `StreamEnd` を作る。
-struct AnalysisFeed<'a> {
-    stream: &'a mut Box<dyn AudioStream>,
-    limits: &'a crate::limits::Limits,
-    info: Option<StreamInfo>,
+/// 流し解きの途中の流れ（描画の中の流し解きと、区切りで進める仕事 `PresolveJob` が同じものを使う。M17 段 3）：解析の流れ・
+/// 流れの形とメタデータ（最初の窓で決まる）・受け手が食べ終えた位置（フレーム）。
+pub(super) struct Solving {
+    pub stream: Box<dyn AudioStream>,
+    pub info: Option<StreamInfo>,
+    pub pos: u64,
 }
 
-impl AnalysisFeed<'_> {
+impl Solving {
     /// 流し終えた流れの終わり（長さとメタデータ）。
     fn end(&self) -> Result<StreamEnd, EngineError> {
         let info = self
@@ -397,9 +601,18 @@ impl AnalysisFeed<'_> {
     }
 }
 
+/// 流れを解析に渡す包み（流し解き）。`begin` の形とメタデータを覚え、食べ終えた位置を進める。`atomic` なら `feed` に中止
+/// しない監視を渡す（区切りで進める仕事：窓を描く側だけが中止を見るので、受け手の状態は窓の境でしか止まらず、続きから
+/// 流せる。`TableBuilder::feed` は中止で一部の組だけ進むため。M17 段 3）。
+struct AnalysisFeed<'a> {
+    solving: &'a mut Solving,
+    limits: &'a crate::limits::Limits,
+    atomic: bool,
+}
+
 impl AudioSink for AnalysisFeed<'_> {
     fn begin(&mut self, info: &StreamInfo) -> Result<(), EngineError> {
-        self.info = Some(info.clone());
+        self.solving.info = Some(info.clone());
         Ok(())
     }
 
@@ -409,11 +622,15 @@ impl AudioSink for AnalysisFeed<'_> {
         planes: &[&[f32]],
         mon: &dyn Monitor,
     ) -> Result<(), EngineError> {
+        let mon: &dyn Monitor = if self.atomic { &NoMonitor } else { mon };
         let cx = AnalyzeCx {
             mon,
             limits: self.limits,
         };
-        self.stream.feed(start, planes, &cx)
+        self.solving.stream.feed(start, planes, &cx)?;
+        let len = planes.first().map_or(0, |p| p.len() as u64);
+        self.solving.pos = start.saturating_add(len);
+        Ok(())
     }
 
     fn finish(&mut self) -> Result<(), EngineError> {
@@ -449,7 +666,8 @@ impl AudioSink for WindowDigest {
 
 impl Engine {
     /// 申告した解析 `need` を、入力のポート `r` を窓ごとに流して解く（流し解き。入力が部分の値でキャッシュにもないとき）。
-    /// 結果はキャッシュに入れる（大きさは解析の見積もり）。
+    /// 結果はキャッシュに入れる（大きさは解析の見積もり）。区切りで進める仕事（`PresolveJob`）と同じ実装（`start_solving`・
+    /// `solve_port`・`finish_solving`）を、全体を 1 回で流す形で通る。
     #[allow(clippy::too_many_arguments)]
     fn presolve(
         &self,
@@ -466,48 +684,75 @@ impl Engine {
             .shapes
             .port(r)
             .ok_or_else(|| EngineError::Internal("解析する入力の形がありません".into()))?;
-        let mut stream = a.stream_any(&need.params, &shape)?.ok_or_else(|| {
-            EngineError::Internal(format!(
-                "解析 {} は入力を流して解けません（範囲の描画の判定の誤り）",
-                need.id
-            ))
-        })?;
-        let mut feed = AnalysisFeed {
-            stream: &mut stream,
-            limits: &self.limits,
-            info: None,
-        };
+        let mut solving = start_solving(a, need, &shape)?;
         let mut windows = 0;
-        self.stream_port(
+        self.solve_port(
             cx,
             cache,
             r,
             &shape,
             None,
-            None,
-            None,
-            &mut feed,
+            &mut solving,
+            false,
             presolved,
             stats,
             &mut windows,
-            None,
             mon,
         )?;
-        let end = feed.end()?;
+        let key = port_analysis_key(cx, r, need)?;
+        let out = self.finish_solving(cache, a, need, &shape, key, solving, mon)?;
+        stats.presolved += 1;
+        Ok(out)
+    }
+
+    /// ポート `r` の `spans`（None は全体）を流して `solving` に食わせる（流し解きの本体。`atomic` は [`AnalysisFeed`]）。
+    /// 中止・誤りで止まっても、食べ終えた位置（`solving.pos`）は渡し終えた窓の終わりまで進んでいる。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn solve_port(
+        &self,
+        cx: &PassCx<'_>,
+        cache: &mut NodeCache,
+        r: &PortRef,
+        shape: &Shape,
+        spans: Option<&Spans>,
+        solving: &mut Solving,
+        atomic: bool,
+        presolved: &mut Presolved,
+        stats: &mut AreaStats,
+        windows: &mut u64,
+        mon: &dyn Monitor,
+    ) -> Result<(), EngineError> {
+        let mut feed = AnalysisFeed {
+            solving,
+            limits: &self.limits,
+            atomic,
+        };
+        self.stream_port(
+            cx, cache, r, shape, None, None, spans, &mut feed, presolved, stats, windows, None, mon,
+        )
+    }
+
+    /// 流し終えた流れを結果にしてキャッシュに入れる（大きさは解析の見積もり）。`finish` には中止しない監視を渡す（終わりの
+    /// 残りの格子の分だけで軽い。途中で止めると流れを失うため）。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_solving(
+        &self,
+        cache: &mut NodeCache,
+        a: &dyn DynAnalysis,
+        need: &Need,
+        shape: &Shape,
+        key: Fingerprint,
+        solving: Solving,
+        _mon: &dyn Monitor,
+    ) -> Result<AnyOutput, EngineError> {
+        let end = solving.end()?;
         let acx = AnalyzeCx {
-            mon,
+            mon: &NoMonitor,
             limits: &self.limits,
         };
-        let out = stream.finish(&end, &acx)?;
-        let in_fps = match r {
-            PortRef::Input { id } => cx.input_fps.get(id).copied(),
-            PortRef::Node { id } => cx.fps.nodes.get(id).copied(),
-        }
-        .ok_or_else(|| EngineError::Internal("解析する入力の指紋がありません".into()))?;
-        let key = analysis_fingerprint(in_fps, need.id, need.v, &need.params)?;
-        let bytes = a.estimate(&need.params, &shape).map_or(0, |e| e.bytes);
+        let out = solving.stream.finish(&end, &acx)?;
+        let bytes = a.estimate(&need.params, shape).map_or(0, |e| e.bytes);
         insert_analysis(cache, key, out.clone(), bytes);
-        stats.presolved += 1;
         Ok(out)
     }
 
@@ -788,6 +1033,39 @@ impl Engine {
     }
 }
 
+/// 申告した解析 `need` の流し解きを始める（入力の形 `shape`。流せなければ内部の誤り）。
+pub(super) fn start_solving(
+    a: &dyn DynAnalysis,
+    need: &Need,
+    shape: &Shape,
+) -> Result<Solving, EngineError> {
+    let stream = a.stream_any(&need.params, shape)?.ok_or_else(|| {
+        EngineError::Internal(format!(
+            "解析 {} は入力を流して解けません（範囲の描画の判定の誤り）",
+            need.id
+        ))
+    })?;
+    Ok(Solving {
+        stream,
+        info: None,
+        pos: 0,
+    })
+}
+
+/// ポート `r` を入力にした申告した解析 `need` の鍵（`analysis_fingerprint`）。
+pub(super) fn port_analysis_key(
+    cx: &PassCx<'_>,
+    r: &PortRef,
+    need: &Need,
+) -> Result<Fingerprint, EngineError> {
+    let in_fp = match r {
+        PortRef::Input { id } => cx.input_fps.get(id).copied(),
+        PortRef::Node { id } => cx.fps.nodes.get(id).copied(),
+    }
+    .ok_or_else(|| EngineError::Internal("解析する入力の指紋がありません".into()))?;
+    analysis_fingerprint(in_fp, need.id, need.v, &need.params)
+}
+
 /// 窓の警告 `w` を `out` に足す（同じもの（ノード・符号・文）は 1 度だけ）。
 fn merge_warnings(out: &mut Vec<Issue>, w: Vec<Issue>) {
     for i in w {
@@ -871,7 +1149,8 @@ impl crate::audio::stream::AudioProducer for OutputStream<'_> {
 
 impl Engine {
     /// 計画の出力 `output` を、何度でも区間を選んで流せる生産者にする（M13 段 3。保存の `Encoder::encode_stream` が読む）。
-    /// 形とメタデータは空の範囲の窓を描いて求める（範囲を持つノードは標本を描かない。流し解きはここで済み、結果を持ち越す）。
+    /// 形とメタデータは空の範囲の窓を描いて求める（範囲を持つノードは標本を描かない。申告した解析が手元にないノードは解かずに
+    /// 通すので（M17 段 1）、流し解きは最初の窓を流すときに起き、結果は呼び出しをまたいで持ち越す）。
     /// 長さの分からない出力・縮小の段の計画は `Unsupported`（`stream_audio` と同じ）。
     pub fn output_stream<'a>(
         &'a self,

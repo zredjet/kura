@@ -5,7 +5,15 @@ import type { EditorPlayer, PlacedRecord } from '../features/editor/audio/playba
 import { ContextPool } from '../lib/assetAudio';
 import { fakeFactory } from '../test/fakeAudio';
 import { runEditorSeamCheck } from './seamCheck';
-import { benchSteps, contextCheck, createAudioCheck, RoundTrips, stepKind } from './waveCheck';
+import {
+  benchSteps,
+  checkNameOf,
+  contextCheck,
+  createAudioCheck,
+  isCheckKey,
+  RoundTrips,
+  stepKind,
+} from './waveCheck';
 
 vi.mock('./seamCheck', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./seamCheck')>()),
@@ -36,6 +44,51 @@ describe('文脈の自己点検', () => {
       release();
       setAudioRuntimeForTest(null);
     }
+  });
+});
+
+describe('面の点検のキー（M17 段 9）', () => {
+  it('⌃⌥⇧M だけで、今の面の点検を選ぶ', () => {
+    const key = { code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true, metaKey: false };
+    expect(isCheckKey(key)).toBe(true);
+    expect(isCheckKey({ ...key, metaKey: true })).toBe(false);
+    expect(isCheckKey({ ...key, shiftKey: false })).toBe(false);
+    expect(isCheckKey({ ...key, code: 'KeyN' })).toBe(false);
+    expect(checkNameOf('wave')).toBe('edit-wave');
+    expect(checkNameOf('spectrum')).toBe('edit-spectrum');
+    expect(checkNameOf('spectrogram')).toBe('edit-spectrogram');
+  });
+
+  it('捨てたエディタの点検は外し、後から開いたエディタの点検は外さない', () => {
+    const check = createAudioCheck();
+    const parts = (controller: object) =>
+      ({
+        player: {},
+        controller,
+        spectrum: {},
+        spectrogram: {},
+        session: () => null,
+      }) as unknown as Parameters<typeof check.attach>[0];
+    const older = {};
+    const newer = {};
+    const w = window as unknown as Record<string, unknown>;
+    check.attach(parts(older));
+    check.attach(parts(newer));
+    // 前のエディタを後から捨てても、今のエディタの点検は残る
+    check.detach?.(older as never);
+    expect(w.__kuraWaveCheck).toBeTypeOf('function');
+    check.detach?.(newer as never);
+    expect(w.__kuraWaveCheck).toBeUndefined();
+    expect(w.__kuraSpectrumCheck).toBeUndefined();
+    const key = new KeyboardEvent('keydown', {
+      code: 'KeyM',
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
   });
 });
 
@@ -87,6 +140,7 @@ describe('置いた区間を窓にまとめる', () => {
       cycle: len,
       planes: [new Float32Array(len)],
       fadeIn,
+      level: 1,
     };
   }
 

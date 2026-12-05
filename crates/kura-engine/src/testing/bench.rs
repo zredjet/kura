@@ -208,9 +208,14 @@ pub struct Target {
 
 const MS: u64 = 1_000_000;
 
-/// NFR-11〜17 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
-/// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。
-pub const TARGETS: [Target; 8] = [
+/// NFR-11〜17・19〜22 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
+/// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。NFR-19〜22 は M17 段 9 で足した
+/// イコライザとスペクトルの目標（requirements.md）。19・21 は画面の自己点検（`VITE_KURA_CHECK`）で測るので、`bench edit` は
+/// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
+/// ので表に載せず、画面の `edit-spectrum` の `offsetHops` で判定する。NFR-20 の区切りは、解き終えて新しい rev の表示を描く
+/// 回を除いて判定し、その回は `bench edit` が別の行（`-publish`）に記録だけする。NFR-22 は 7 秒（M17 段 9 の実測のあとの
+/// 利用者の決定。ADR-241）。
+pub const TARGETS: [Target; 17] = [
     Target {
         nfr: 11,
         case: "preview",
@@ -267,7 +272,73 @@ pub const TARGETS: [Target; 8] = [
         judge: Judge::Budget,
         limit_ns: None,
     },
+    Target {
+        nfr: 19,
+        case: "eq-curve",
+        item: "イコライザの点のドラッグ：曲線（512 点）の往復（画面の `edit-spectrum`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
+    },
+    Target {
+        nfr: 19,
+        case: "spectrum-draw",
+        item: "イコライザの点のドラッグ：スペクトルの面の 1 回の描画（点・曲線・前＋曲線の後。画面の `edit-spectrum`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
+    },
+    Target {
+        nfr: 20,
+        case: "eq-settle-5min",
+        item: "手間の大きい音声のイコライザの手：手を止めてから新しい音に替わるまで（5 分・8 段の最小位相）",
+        judge: Judge::Total,
+        limit_ns: Some(500 * MS),
+    },
+    Target {
+        nfr: 20,
+        case: "eq-settle-60min",
+        item: "手間の大きい音声のイコライザの手：手を止めてから新しい音に替わるまで（60 分・8 段の最小位相）",
+        judge: Judge::Total,
+        limit_ns: Some(5_000 * MS),
+    },
+    Target {
+        nfr: 20,
+        case: "eq-step",
+        item: "解き終えるまでの間の手の応え（最後に公開した rev の表示）",
+        judge: Judge::P95,
+        limit_ns: Some(25 * MS),
+    },
+    Target {
+        nfr: 20,
+        case: "eq-slice",
+        item: "解き終えるまでの裏の仕事の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
+        judge: Judge::Total,
+        limit_ns: Some(50 * MS),
+    },
+    Target {
+        nfr: 21,
+        case: "spectrum-draw",
+        item: "60 分の音声のスペクトルの面（アナライザ）の 1 回の描画（再生しながら。画面の `edit-spectrum`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
+    },
+    Target {
+        nfr: 21,
+        case: "spectrogram-draw",
+        item: "60 分の音声のスペクトログラムのパン・ズームの 1 回の描画（画面の `edit-spectrogram`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
+    },
+    Target {
+        nfr: 22,
+        case: "eq-save",
+        item: "60 分の FLAC の保存で、8 段の最小位相のイコライザを含めて増える時間（正規化の前に挟むので、流し解き 1 回と描く 2 回）",
+        judge: Judge::Median,
+        limit_ns: Some(7_000 * MS),
+    },
 ];
+
+/// 次の描画まで（60 fps の 1 フレーム。16.7 ms）。
+pub const FRAME_NS: u64 = 16_700_000;
 
 /// 目標の表から引く。
 pub fn target(nfr: u8, case: &str) -> Option<&'static Target> {
@@ -553,7 +624,34 @@ mod tests {
         assert_eq!(target(17, "memory").unwrap().verdict(&fast), None);
         assert!(target(18, "x").is_none());
         let nfrs: Vec<u8> = TARGETS.iter().map(|t| t.nfr).collect();
-        assert_eq!(nfrs, [11, 12, 12, 13, 14, 15, 16, 17]);
+        assert_eq!(
+            nfrs,
+            [
+                11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22
+            ]
+        );
+        // M17 段 9 の目標（requirements.md の NFR-19〜22）
+        assert_eq!(target(19, "eq-curve").unwrap().limit_ns, Some(FRAME_NS));
+        assert_eq!(
+            target(20, "eq-settle-5min").unwrap().limit_ns,
+            Some(500 * MS)
+        );
+        assert_eq!(
+            target(20, "eq-settle-60min").unwrap().limit_ns,
+            Some(5_000 * MS)
+        );
+        assert_eq!(target(20, "eq-slice").unwrap().judge, Judge::Total);
+        assert_eq!(target(22, "eq-save").unwrap().limit_ns, Some(7_000 * MS));
+        for (a, t) in TARGETS.iter().enumerate() {
+            assert!(
+                TARGETS[a + 1..]
+                    .iter()
+                    .all(|u| (u.nfr, u.case) != (t.nfr, t.case)),
+                "{} {}",
+                t.nfr,
+                t.case
+            );
+        }
         // 決めた範囲（ADR-154）：筆は太さ 32px まで
         assert!(
             target(12, "stroke")

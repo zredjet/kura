@@ -3,6 +3,8 @@
  * `kura://` の文字列はこのファイルの外に書かない（media.test.ts が見張る。.claude/rules/frontend.md）。
  */
 
+import type { EditSpecChannelDto } from './bindings';
+
 const BASE = 'kura://localhost';
 
 /** アニメの帯の並べ方の版（Rust の `asset::anim::ANIM_V`。並べ方を変えたら上げる）。 */
@@ -149,6 +151,27 @@ export function editInputPcmUrl(session: string, start: number, end: number): st
   return `${BASE}/edit/${session}/input/pcm/${start}-${end}`;
 }
 
+/** 試聴の id（`auditionId`：出力の指紋の先頭 8 バイトの小文字の 16 進）。 */
+const AUDITION_ID = /^[0-9a-f]{16}$/;
+
+/**
+ * 音声エディタの試聴の PCM（M17 段 6。一時的に外して聞く音）：`/edit/{session}/audition/{auditionId}/pcm/{start}-{end}`
+ * （キャッシュしない）。区間は出力のフレーム。形が合わなければ RangeError。
+ */
+export function editAuditionPcmUrl(
+  session: string,
+  auditionId: string,
+  start: number,
+  end: number,
+): string {
+  if (!SESSION_ID.test(session) || !AUDITION_ID.test(auditionId) || !isSpan(start, end)) {
+    throw new RangeError(
+      `エディタの試聴の PCM の指定が正しくありません：${session}/${auditionId}/${start}-${end}`,
+    );
+  }
+  return `${BASE}/edit/${session}/audition/${auditionId}/pcm/${start}-${end}`;
+}
+
 /**
  * 音声エディタの波形の段のタイル：`/edit/{session}/{rev}/peaks/{bin}/{tile}`（immutable）。`rev` は表示の結果の
  * `peaks.rev`、`bin` は段のビンのフレーム数（`peaks.bins` のどれか）、`tile` はタイルの番号（1 枚 `peaks.tileBins` ビン）。
@@ -161,4 +184,60 @@ export function editPeaksUrl(session: string, rev: number, bin: number, tile: nu
     );
   }
   return `${BASE}/edit/${session}/${rev}/peaks/${bin}/${tile}`;
+}
+
+/** スペクトルのポートの鍵（32 字の小文字の 16 進）。 */
+const SPEC_KEY = /^[0-9a-f]{32}$/;
+/** チャンネルの番号の上限（Rust の `chan_code` の 0xFFFC）。 */
+const MAX_SPEC_INDEX = 0xfffc;
+
+/** スペクトルのチャンネルの URL の綴り（番号の 10 進・`m`・`s`・`sum`）。範囲の外は null。 */
+export function specChannelToken(channel: EditSpecChannelDto): string | null {
+  switch (channel.type) {
+    case 'index':
+      return Number.isSafeInteger(channel.index) &&
+        channel.index >= 0 &&
+        channel.index <= MAX_SPEC_INDEX
+        ? String(channel.index)
+        : null;
+    case 'mid':
+      return 'm';
+    case 'side':
+      return 's';
+    case 'sum':
+      return 'sum';
+  }
+}
+
+/** スペクトルのタイルの段の上限（Rust の `serve::MAX_SPEC_LEVEL`）。 */
+const MAX_SPEC_LEVEL = 15;
+
+/**
+ * 音声エディタのスペクトルのタイル：`/edit/{session}/spec/{key}/{channel}/{level}/{tile}`（immutable。M17 段 4・8）。`key` は
+ * 表示の結果のポートの鍵（ポートの指紋の頭。32 字の小文字の 16 進）、`channel` はそのポートのチャンネル、`level` は時間の
+ * 縮小の段（アナライザは 0）、`tile` は段のタイルの番号（段 0 はポートのチャンク（65,536 フレーム）の番号）。並びは
+ * `src/features/editor/audio/specTiles.ts` の `parseEditSpecTile`。置き場から追い出されたタイルは 404 なので、表示を
+ * 頼み直す。形が合わなければ RangeError。
+ */
+export function editSpecUrl(
+  session: string,
+  key: string,
+  channel: EditSpecChannelDto,
+  level: number,
+  tile: number,
+): string {
+  const token = specChannelToken(channel);
+  if (
+    !SESSION_ID.test(session) ||
+    !SPEC_KEY.test(key) ||
+    token === null ||
+    !isCount(level) ||
+    level > MAX_SPEC_LEVEL ||
+    !isCount(tile)
+  ) {
+    throw new RangeError(
+      `スペクトルのタイルの指定が正しくありません：${session}/${key}/${token ?? '?'}/${level}/${tile}`,
+    );
+  }
+  return `${BASE}/edit/${session}/spec/${key}/${token}/${level}/${tile}`;
 }

@@ -7,9 +7,13 @@
  * - 波形の線は --text-secondary（M11 と同じ）。ループは --loop-region の地と両端 1px --accent。選択は --wave-selection、
  *   切り詰めの外は --wave-outside。フェードは 1.5px --accent の曲線と、段の上の角の 10px の三角（--text-on-media）。
  *   カーソルは 1px --text-primary。再生位置は canvas の外の要素（描かない）。
+ * - スペクトログラムの面（M17 段 8。`scene.spectro`）：段の中身は下の canvas が描くので、波形の線・標本の点を描かない。段の
+ *   左に周波数（100・1k・10k）、右上に段の名前（--text-on-media）。選択は地に両端の 1px --text-primary を足す（明るい所でも
+ *   見えるように）。
  */
 
 import { ja } from '../../../i18n/ja';
+import { spectroFreqTicks } from './spectrogramModel';
 import type { WaveScene } from './waveController';
 import { FADE_HANDLE_PX, fadeCurvePoints, frameToX } from './waveMath';
 
@@ -20,6 +24,9 @@ const CURVE_STEPS = 32;
 
 /** 段の中の波形の高さの割合（上下に少し余白）。 */
 const WAVE_FILL = 0.92;
+
+/** スペクトログラムの段の文字の濃さ（メディアの上。画面のイメージの 0.75）。 */
+const MEDIA_TEXT_ALPHA = 0.75;
 
 export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   const ctx = canvas.getContext('2d');
@@ -59,18 +66,25 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     }
   }
 
-  // 選択
+  // 選択（スペクトログラムでは両端に 1px）
   if (o.selection && o.selection.end > o.selection.start) {
     const a = clampX(x(o.selection.start));
     const b = clampX(x(o.selection.end));
     ctx.fillStyle = c.selection;
     ctx.fillRect(a, lanesTop, Math.max(d, b - a), lanesH);
+    if (s.spectro) {
+      const line = Math.max(1, Math.round(d));
+      ctx.fillStyle = c.cursor;
+      ctx.fillRect(Math.round(a), lanesTop, line, lanesH);
+      ctx.fillRect(Math.round(b) - line, lanesTop, line, lanesH);
+    }
   }
 
-  // チャンネルの段：波形
+  // チャンネルの段：波形（スペクトログラムの面では描かない）
   ctx.fillStyle = c.wave;
   const ch = s.channels;
   for (const [i, lane] of s.layout.lanes.entries()) {
+    if (s.spectro) break;
     const top = iy + lane.y * d;
     const h = lane.h * d;
     const mid = top + h / 2;
@@ -90,7 +104,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   }
 
   // 標本の点（拡大して 1 フレームが 8 装置画素を超えたとき）：点を結ぶ線と小さな四角
-  if (s.points) {
+  if (s.points && !s.spectro) {
     ctx.strokeStyle = c.wave;
     ctx.lineWidth = Math.max(1, d);
     for (const [i, lane] of s.layout.lanes.entries()) {
@@ -120,11 +134,15 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   for (const [i, lane] of s.layout.lanes.entries()) {
     if (i > 0) ctx.fillRect(ix, Math.round(iy + lane.y * d), iw, Math.max(1, Math.round(d)));
   }
-  ctx.fillStyle = c.label;
   ctx.font = scaledFont(s.metrics.font, d);
-  ctx.textBaseline = 'top';
-  for (const [i, lane] of s.layout.lanes.entries()) {
-    ctx.fillText(t.channelLabel(i, ch), ix + 4 * d, iy + lane.y * d + 3 * d);
+  if (s.spectro) {
+    drawSpectroLabels(ctx, s, ix, iy, iw, d);
+  } else {
+    ctx.fillStyle = c.label;
+    ctx.textBaseline = 'top';
+    for (const [i, lane] of s.layout.lanes.entries()) {
+      ctx.fillText(t.channelLabel(i, ch), ix + 4 * d, iy + lane.y * d + 3 * d);
+    }
   }
 
   // 切り詰めの枠の外
@@ -253,6 +271,37 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     ctx.lineWidth = Math.max(1, Math.round(d));
     ctx.strokeRect(a + 0.5, ovY + 0.5, w - 1, ovH - 1);
   }
+}
+
+/** スペクトログラムの段の左の周波数と、右上の段の名前（メディアの上の文字）。 */
+function drawSpectroLabels(
+  ctx: CanvasRenderingContext2D,
+  s: WaveScene,
+  ix: number,
+  iy: number,
+  iw: number,
+  d: number,
+): void {
+  const spectro = s.spectro;
+  if (!spectro) return;
+  const ticks = spectroFreqTicks(spectro.bands, spectro.nyquist);
+  ctx.save();
+  ctx.globalAlpha = MEDIA_TEXT_ALPHA;
+  ctx.fillStyle = s.colors.mediaText;
+  for (const [i, lane] of s.layout.lanes.entries()) {
+    const top = iy + lane.y * d;
+    const h = lane.h * d;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const tick of ticks) ctx.fillText(tick.label, ix + 6 * d, top + h * (1 - tick.at));
+    const name = spectro.names[i] ?? '';
+    if (name) {
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillText(name, ix + iw - 8 * d, top + 6 * d);
+    }
+  }
+  ctx.restore();
 }
 
 /** 「11px sans-serif」を装置の画素に直す。 */

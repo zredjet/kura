@@ -63,6 +63,134 @@ fn trim(v: Value, start: u64, end: u64) -> Value {
     op("audio.trim", json!({ "start": start, "end": end }), v)
 }
 
+/// イコライザの性質テストのレート（M17 段 9）。
+const EQ_RATES: [u32; 7] = [8_000, 22_050, 44_100, 48_000, 96_000, 192_000, 768_000];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// M17 段 9：ランダムなイコライザの引数（`random_eq_params`：24 本・2 次の段の数 48 の前後・10 Hz と 30 kHz の端・Q の端・
+    /// すべての傾き・M/S・L・R・オフ）を、8〜768 kHz・1〜3 チャンネルの雑音（ときどき NaN・±∞ を混ぜる）に当てると、
+    /// 読み込み・推論が断るか、描いた値が有限（利得の上限から f32 にあふれえない大きさなら。NaN にはならない）で、核を
+    /// 2 つの区切り・組を一度に描く口・単独の区間で描いても実行器の描画とビット一致する（E18。`testing::eq_args::check_eq`）。
+    /// 位相は 3 回に 1 回が直線（帯域を広げないので、FIR が長さの上限に届くものも出る）。
+    #[test]
+    fn eq_random_params_render_finite_and_chunk_independent(
+        seed in any::<u64>(),
+        rate in 0usize..EQ_RATES.len(),
+        channels in 1u16..=3,
+        frames in 0u64..3_000,
+        a in 0usize..16,
+        b in 0usize..16,
+        start in 0u64..3_000,
+        len in 0u64..3_000,
+        broken in 0u8..4,
+    ) {
+        use kura_engine::testing::eq_args::{EQ_CHUNKS, check_eq};
+        use kura_engine::testing::region::random_eq_params;
+        let mut r = kura_engine::determinism::rng(seed);
+        let params = random_eq_params(&mut r);
+        let rate = EQ_RATES[rate];
+        let base = InputGen::AudioNoise { rate, channels, frames, seed };
+        let input = if broken == 0 && frames > 0 {
+            use kura_engine::testgen::NonFiniteSample;
+            InputGen::NonFinite {
+                base: Box::new(base),
+                at: vec![
+                    (0, frames / 2, NonFiniteSample::Nan),
+                    (channels - 1, frames - 1, NonFiniteSample::NegInf),
+                ],
+            }
+        } else {
+            base
+        }
+        .generate()
+        .unwrap();
+        let engine = Engine::new().unwrap();
+        let got = check_eq(
+            &engine,
+            &params,
+            &input,
+            [EQ_CHUNKS[a], EQ_CHUNKS[b]],
+            (start, start + len),
+            None,
+        );
+        if let Err(e) = got {
+            prop_assert!(false, "{e}\n{params}");
+        }
+    }
+}
+
+/// 上の性質テストの乱数（`random_eq_params`）が、凍結した上限の前後と描き方のすべてに届く：24 本・25 本（断る）・
+/// 2 次の段の数 47・48・49（49 は断る）・10 Hz と 30 kHz・最小位相と直線位相・M/S。
+#[test]
+fn random_eq_params_reach_the_frozen_limits() {
+    use kura_engine::ops::audio::eq::{EqParams, MAX_BANDS, MAX_SECTIONS, bands_out_of_range};
+    use kura_engine::testing::region::random_eq_params;
+    let mut r = kura_engine::determinism::rng(0x0E9_11A1);
+    let (mut bands24, mut bands25, mut s47, mut s48, mut s49) = (0, 0, 0, 0, 0);
+    let (mut f10, mut f30k, mut linear, mut minimum, mut ms, mut refused) = (0, 0, 0, 0, 0, 0);
+    for _ in 0..2_000 {
+        let p = random_eq_params(&mut r);
+        let list = p["bands"].as_array().unwrap();
+        match list.len() {
+            n if n == MAX_BANDS => bands24 += 1,
+            n if n == MAX_BANDS + 1 => bands25 += 1,
+            _ => {}
+        }
+        if bands_out_of_range(&p["bands"]) {
+            refused += 1;
+        }
+        let Ok(parsed) = serde_json::from_value::<EqParams>(p.clone()) else {
+            continue;
+        };
+        let sections: usize = parsed
+            .bands
+            .iter()
+            .filter(|b| b.enabled)
+            .map(|b| b.sections())
+            .sum();
+        match sections {
+            n if n == MAX_SECTIONS - 1 => s47 += 1,
+            n if n == MAX_SECTIONS => s48 += 1,
+            n if n == MAX_SECTIONS + 1 => s49 += 1,
+            _ => {}
+        }
+        f10 += parsed.bands.iter().filter(|b| b.freq == 10.0).count();
+        f30k += parsed.bands.iter().filter(|b| b.freq == 30_000.0).count();
+        ms += parsed
+            .bands
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.channel,
+                    kura_engine::ops::audio::eq::BandChannel::Mid
+                        | kura_engine::ops::audio::eq::BandChannel::Side
+                )
+            })
+            .count();
+        match parsed.phase {
+            kura_engine::ops::audio::eq::Phase::Linear => linear += 1,
+            kura_engine::ops::audio::eq::Phase::Minimum => minimum += 1,
+        }
+    }
+    for (what, n) in [
+        ("24 本", bands24),
+        ("25 本", bands25),
+        ("47 段", s47),
+        ("48 段", s48),
+        ("49 段", s49),
+        ("10 Hz", f10),
+        ("30 kHz", f30k),
+        ("直線位相", linear),
+        ("最小位相", minimum),
+        ("M/S", ms),
+        ("範囲の外", refused),
+    ] {
+        assert!(n > 0, "{what} に届きません");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -192,7 +320,7 @@ fn for_each_audio_example(
         &[kura_engine::Issue],
     ),
 ) -> usize {
-    let engine = Engine::new().unwrap();
+    let engine = stateful_engine();
     let mut checked = 0;
     for op in engine.registry().all() {
         for ex in op.examples().unwrap() {
@@ -232,6 +360,12 @@ fn for_each_audio_example(
     checked
 }
 
+/// E18 の網のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`。状態の表を申告して表から区間を描く核。登録しない）を
+/// 足したもの（M17 段 1）。今の操作の確かめは変わらず、状態を運ぶ核も同じ網に掛かる。
+fn stateful_engine() -> Engine {
+    kura_engine::testing::stateful::engine().unwrap()
+}
+
 /// 音声のチャンクの長さ（E18 の区切りに使う）。
 const C: usize = kura_engine::value::AUDIO_CHUNK;
 
@@ -262,6 +396,33 @@ fn e18_chunked_rendering_matches() {
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
                     "{op} {name}：チャンク {chunk}・チャンネル {ch} で値が違う"
                 );
+            }
+            // 組を一度に描く口（M17 段 1）も同じ値
+            let w = kernel.lane_width();
+            assert!(
+                w > 0 && kernel.channels() % w == 0,
+                "{op} {name}：組の幅 {w}"
+            );
+            for lane in 0..kernel.channels() / w {
+                let len = kernel.frames() as usize;
+                let mut got = vec![vec![0f32; len]; w];
+                let mut start = 0usize;
+                while start < len {
+                    let end = start.saturating_add(chunk).min(len);
+                    let mut refs: Vec<&mut [f32]> =
+                        got.iter_mut().map(|g| &mut g[start..end]).collect();
+                    kernel
+                        .render_lane(lane, start as u64, &mut refs)
+                        .unwrap_or_else(|e| panic!("{op} {name}: {e}"));
+                    start = end;
+                }
+                for (c, g) in got.iter().enumerate() {
+                    let want = &whole.to_planes().unwrap()[lane * w + c][..];
+                    assert!(
+                        g.iter().zip(want).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{op} {name}：チャンク {chunk}・組 {lane} のチャンネル {c} で値が違う"
+                    );
+                }
             }
         }
     });
@@ -328,7 +489,7 @@ fn kernel_meta_warnings_and_errors_match_apply() {
             noise(192_000, 1, 1, 3),
         ),
     ];
-    let engine = Engine::new().unwrap();
+    let engine = stateful_engine();
     for (id, params, input) in cases {
         let op = engine
             .registry()
@@ -360,7 +521,7 @@ fn kernel_meta_warnings_and_errors_match_apply() {
 #[test]
 fn e18_lazy_inputs_render_the_same() {
     use kura_engine::audio::source::MemorySource;
-    let engine = Engine::new().unwrap();
+    let engine = stateful_engine();
     let mut checked = 0;
     for op in engine.registry().all() {
         for ex in op.examples().unwrap() {
@@ -439,7 +600,7 @@ fn e18_lazy_inputs_render_the_same() {
 fn e18_partial_inputs_render_the_same() {
     use kura_engine::render::audio::{chunk_spans, chunks_covering};
     use kura_engine::render::region::Area;
-    let engine = Engine::new().unwrap();
+    let engine = stateful_engine();
     let mut checked = 0;
     for op in engine.registry().all() {
         for ex in op.examples().unwrap() {

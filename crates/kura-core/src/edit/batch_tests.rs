@@ -14,7 +14,7 @@ use kura_engine::recipe::{Binding, Facts, SettingKey, Source, TimeAnchor, bound_
 use kura_engine::testgen::InputGen;
 use kura_engine::testing::platform::FakePlatformDecoder;
 use kura_engine::value::PixelFormat;
-use kura_engine::{Digest, EngineError, Graph, Limits, Monitor, NoMonitor, Shape};
+use kura_engine::{Digest, EngineError, Graph, Limits, Monitor, NoMonitor, Shape, Value};
 use rusqlite::params;
 use serde_json::{Value as Json, json};
 
@@ -26,7 +26,9 @@ use super::batch::{
 };
 use super::recipes::{self, EditorPick};
 use super::save::{EditHandler, Fault};
-use super::save_stream_tests::{add_audio, audio_doc, noise_file};
+use super::save_stream_tests::{
+    add_audio, audio_doc, decode_pinned, eq_doc, noise_file, whole_path,
+};
 use super::save_tests::{
     DAY, TestClock, WAIT, add_item, assert_consistent, count, doc, flip, hash_of, head,
     heic_codecs, heic_decoder, render_png, sink, sprite, versions_of,
@@ -1206,6 +1208,85 @@ fn b15_audio_items_stream() {
     }
     let _ = NoMonitor;
     let _ = params![1];
+    assert_consistent(&env.lib);
+}
+
+/// B16（M17 段 9。roadmap M17 の完了条件「一括加工のレシピで EQ を使える」「保存・一括の値は先頭から順に流した参照と
+/// ビット一致する」）：イコライザを含むレシピ（最小位相は状態の表の流し解き、直線位相は重なり保存のブロック。どちらも後ろに
+/// 正規化）を、音声のアイテム（WAV のステレオ・FLAC のモノラル）に上書き・別名で当てると、書いたファイルが同じ文書を全体で
+/// 1 回描いた値（先頭から順に流した正）を書いたものと同じバイト列になる。画像のアイテムは当てずに飛ばし（NotApplicable）、
+/// 事前チェックは同じ見込みと 0 でないメモリの見積もりを出す。
+#[test]
+fn b16_eq_recipes_match_the_sequential_render() {
+    let env = BatchEnv::new();
+    let pinned = CodecSet::pinned();
+    let modes = [
+        ("minimum", BatchMode::Overwrite),
+        (
+            "linear",
+            BatchMode::SaveAs {
+                name: super::batch::DEFAULT_SAVE_AS_NAME.into(),
+            },
+        ),
+    ];
+    for (n, (phase, mode)) in modes.into_iter().enumerate() {
+        // 編集済みのアイテムには頭の文書に継ぎ足す（B8）ので、向きごとに未編集のアイテムを置く
+        let sources: Vec<(i64, [u8; 32], Value, &str)> =
+            [("wav", 2u16, 3 * 65_536 + 77), ("flac", 1, 70_001)]
+                .iter()
+                .enumerate()
+                .map(|(k, &(format, channels, frames))| {
+                    let seed = 160 + 10 * n as u64 + k as u64;
+                    let bytes = noise_file(&pinned, format, channels, frames, seed);
+                    let (id, hash) = add_audio(&env.lib, &bytes, format, &format!("音{n}-{k}"));
+                    (id, hash, decode_pinned(&bytes, format), format)
+                })
+                .collect();
+        let (picture, _) = env.png(1 + n as u64);
+        let mut ids: Vec<i64> = sources.iter().map(|s| s.0).collect();
+        ids.push(picture);
+        let g = eq_doc(phase, None);
+        let recipe = env.recipe(&format!("イコライザ（{phase}）"), &g, Vec::new());
+        let p = precheck_of(
+            &env,
+            RecipeSource::Recipe(recipe),
+            &ids,
+            mode.clone(),
+            false,
+        );
+        assert!(
+            p.memory_peak > 0 && p.memory_peak <= p.memory_budget,
+            "{phase}：{} / {}",
+            p.memory_peak,
+            p.memory_budget
+        );
+        let record = env.run(recipe, &ids, mode.clone());
+        assert_done(&record);
+        assert_eq!(predicted(&p), outcomes(&env, record.id), "{phase}");
+        let rows = env.rows(record.id);
+        for ((item, hash, value, format), row) in sources.iter().zip(&rows) {
+            assert_eq!(
+                (row.0, row.1.as_str()),
+                (*item, "saved"),
+                "{phase}：{row:?}"
+            );
+            let out = match &mode {
+                BatchMode::Overwrite => *item,
+                _ => row.4.unwrap(),
+            };
+            let (want, _, _, _) = whole_path(&pinned, value.clone(), *hash, &g, format);
+            assert_eq!(
+                head(&env.lib, out).hash,
+                hash_of(&want),
+                "{phase}：{format} の値が先頭から流した正と違う"
+            );
+        }
+        assert_eq!(
+            (rows[2].0, rows[2].1.as_str(), rows[2].2.as_deref()),
+            (picture, "skipped", Some("NotApplicable")),
+            "{phase}"
+        );
+    }
     assert_consistent(&env.lib);
 }
 

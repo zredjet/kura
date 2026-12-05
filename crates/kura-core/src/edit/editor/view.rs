@@ -90,6 +90,12 @@ pub struct AudioViewport {
     pub focus: Option<NodeId>,
     /// 裏の仕事（波形の段の作り直し・計り）を少し進める。
     pub work: bool,
+    /// スペクトルの頼み（2 つまで：前と後。M17 段 4）。
+    pub spec: Vec<super::audio::spec::SpecRequest>,
+    /// スペクトログラムの頼み（見えている区間 `visible` を時間の縮小の段で作る。M17 段 8）。
+    pub spectro: Option<super::audio::spectro::SpectroRequest>,
+    /// 試聴の頼み（一時的に外して聞く。M17 段 6）。
+    pub audition: Option<super::audio::audition::AuditionRequest>,
 }
 
 impl AudioViewport {
@@ -101,6 +107,9 @@ impl AudioViewport {
             interacting: false,
             focus: None,
             work: true,
+            spec: Vec::new(),
+            spectro: None,
+            audition: None,
         }
     }
 }

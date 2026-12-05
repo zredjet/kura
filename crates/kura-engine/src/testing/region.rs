@@ -1276,6 +1276,246 @@ pub fn random_long_audio_input(r: &mut ChaCha8Rng) -> InputGen {
 /// 核のずらした写しが入力の実体を別の番号の位置で共有する）・フェード・モノラル・ループ点・リサンプル（軽い比）・正規化
 /// （目標・上限）。
 pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serde_json::Value) {
+    random_audio_op_in(r, shape, false)
+}
+
+/// 試験の状態を運ぶ操作（`testing::stateful` の `test.iir1`。登録しない）のランダムな引数（M17 段 1）。格子は実物（C）・C を
+/// 割り切らない値（3·4,096・777）・C より大きい値（2C）・4,096、先読みは 0・1・37・300、ときどき何も変えない引数（Identity）。
+pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Value) {
+    let c = crate::value::AUDIO_CHUNK as u64;
+    let grid = [c, 3 * 4_096, 777, 2 * c, 4_096][below(r, 5) as usize];
+    let lookahead = [0u64, 1, 37, 300][below(r, 4) as usize];
+    let (wet, gain) = match below(r, 8) {
+        0 => (0.0, 0.0),
+        1 => (0.0, -2.0),
+        _ => (
+            [0.5, 1.0, 0.8][below(r, 3) as usize],
+            [0.0, -3.0, 2.5][below(r, 3) as usize],
+        ),
+    };
+    (
+        crate::testing::stateful::OP_ID,
+        json!({
+            "b0": below(r, 300) as f64 / 100.0 - 1.5,
+            "b1": below(r, 200) as f64 / 100.0 - 1.0,
+            "a1": below(r, 190) as f64 / 100.0 - 0.95,
+            "lookahead": lookahead,
+            "link": below(r, 2) == 0,
+            "grid": grid,
+            "wet": wet,
+            "gainDb": gain,
+        }),
+    )
+}
+
+/// イコライザのバンドの型（`audio.eq` v1 の綴り）。
+const EQ_KINDS: [&str; 8] = [
+    "bell",
+    "lowShelf",
+    "highShelf",
+    "lowCut",
+    "highCut",
+    "notch",
+    "bandPass",
+    "tilt",
+];
+
+/// 整数の値は整数で書く（正規の JSON は 2017.0 を 2017 と書くので、往復で同じ文書になるように）。
+fn eq_num(x: f64) -> serde_json::Value {
+    let i = x as i64;
+    if i as f64 == x { json!(i) } else { json!(x) }
+}
+
+/// ランダムなバンド 1 つ（[`random_eq_bands`] の説明の範囲）。`kind`・`slope`・`enabled` を渡せばそれに決める（乱数は同じ数だけ
+/// 引く）。
+fn random_eq_band(
+    r: &mut ChaCha8Rng,
+    kind: Option<&'static str>,
+    slope: Option<u32>,
+    enabled: Option<bool>,
+) -> serde_json::Value {
+    use crate::ops::audio::eq::{FREQ_MAX, FREQ_MIN, GAIN_MAX, Q_MAX, Q_MIN, SHELF_Q_MAX, SLOPES};
+    let channels = ["all", "all", "all", "left", "right", "mid", "side"];
+    let drawn = EQ_KINDS[below(r, EQ_KINDS.len() as u64) as usize];
+    let kind = kind.unwrap_or(drawn);
+    let top: u64 = if matches!(kind, "lowCut" | "bandPass") {
+        3_000
+    } else {
+        20_000
+    };
+    // 20 Hz〜top（0.1 Hz 刻み。低い周波数を多めに：2 回引いた小さいほう）。8 回に 1 回は凍結した範囲の端とそのすぐ内側
+    let span = (top - 20) * 10;
+    let inner = (200 + below(r, span + 1).min(below(r, span + 1))) as f64 / 10.0;
+    let freq_edges = [FREQ_MIN, 10.5, 20_000.0, FREQ_MAX - 0.1, FREQ_MAX];
+    let freq = if below(r, 8) == 0 {
+        freq_edges[below(r, freq_edges.len() as u64) as usize]
+    } else {
+        inner
+    };
+    let gain = match below(r, 16) {
+        0 => GAIN_MAX,
+        1 => -GAIN_MAX,
+        _ => (below(r, 601) as f64 - 300.0) / 10.0,
+    };
+    let shelf = kind.ends_with("Shelf");
+    let q_hi = if shelf { SHELF_Q_MAX } else { Q_MAX };
+    let q = match below(r, 16) {
+        0 => Q_MIN,
+        1 => q_hi,
+        _ => (1 + below(r, (q_hi * 10.0) as u64)) as f64 / 10.0,
+    };
+    let drawn_slope = SLOPES[below(r, SLOPES.len() as u64) as usize];
+    let channel = channels[below(r, channels.len() as u64) as usize];
+    let drawn_on = below(r, 8) != 0;
+    json!({
+        "type": kind,
+        "freq": eq_num(freq),
+        "gainDb": eq_num(gain),
+        "q": eq_num(q),
+        "slope": slope.unwrap_or(drawn_slope),
+        "channel": channel,
+        "enabled": enabled.unwrap_or(drawn_on),
+    })
+}
+
+/// ランダムなイコライザのバンドの列（M17 段 2。段 9 で凍結した上限まで広げた）。
+/// - 本数：8 回に 6 回は 0〜6 個、1 回は 7〜24 個、1 回は上限の前後（4 回に 3 回は 2 次の段の数を 47・48・49 にした列で、49 は
+///   読み込みで断る。4 回に 1 回は本数の上限を 1 つ超える 25 個）。
+/// - 周波数：ローカット・バンドパスは 3 kHz まで（低いレートでもナイキストを超えにくく）、ほかは 20 Hz〜20 kHz（ナイキストを
+///   超えれば推論の扱いで止める・外す）。8 回に 1 回は凍結した範囲の端（10 Hz・30 kHz）とそのすぐ内側。
+/// - 利得は ±30 dB（0.1 dB 刻み。8 回に 1 回は ±30 の端）、Q は 0.1〜40（シェルフは 0.1〜4。8 回に 1 回は端）。傾きはすべての
+///   種類、チャンネルはすべて（「すべて」を多めに）、8 回に 1 回はオフ。
+pub fn random_eq_bands(r: &mut ChaCha8Rng) -> serde_json::Value {
+    use crate::ops::audio::eq::{MAX_BANDS, MAX_SECTIONS};
+    let list: Vec<serde_json::Value> = match below(r, 8) {
+        0..=5 => (0..below(r, 7))
+            .map(|_| random_eq_band(r, None, None, None))
+            .collect(),
+        6 => (0..7 + below(r, 18))
+            .map(|_| random_eq_band(r, None, None, None))
+            .collect(),
+        _ if below(r, 4) == 0 => (0..=MAX_BANDS)
+            .map(|_| random_eq_band(r, None, None, None))
+            .collect(),
+        _ => {
+            // 段の数の上限の前後：段 1 つのバンドを 0〜4 個、残りを 96 dB/oct（8 段）のカットと端数の傾きのカットで詰める。
+            // オフのバンド（数えない）を 1 つ混ぜる
+            let target = MAX_SECTIONS - 1 + below(r, 3) as usize;
+            let mut list = Vec::new();
+            let mut used = 0;
+            for _ in 0..below(r, 5) {
+                let kind = ["bell", "notch", "tilt", "lowShelf"][below(r, 4) as usize];
+                list.push(random_eq_band(r, Some(kind), None, Some(true)));
+                used += 1;
+            }
+            let cut = |r: &mut ChaCha8Rng, slope| {
+                let kind = if below(r, 2) == 0 {
+                    "lowCut"
+                } else {
+                    "highCut"
+                };
+                random_eq_band(r, Some(kind), Some(slope), Some(true))
+            };
+            while target - used >= 8 {
+                list.push(cut(r, 96));
+                used += 8;
+            }
+            // 端数（1〜7 段）：傾きの段の数は 6・12 → 1、18・24 → 2、36 → 3、48 → 4、72 → 6
+            let rest = target - used;
+            let (slope, extra) = match rest {
+                0 => (None, 0),
+                1 => (Some(12), 0),
+                2 => (Some(24), 0),
+                3 => (Some(36), 0),
+                4 => (Some(48), 0),
+                5 => (Some(48), 1),
+                6 => (Some(72), 0),
+                _ => (Some(72), 1),
+            };
+            if let Some(s) = slope {
+                list.push(cut(r, s));
+            }
+            for _ in 0..extra {
+                list.push(random_eq_band(r, Some("bell"), None, Some(true)));
+            }
+            let off = random_eq_band(r, Some("highCut"), Some(96), Some(false));
+            let at = below(r, list.len() as u64 + 1) as usize;
+            list.insert(at, off);
+            list
+        }
+    };
+    serde_json::Value::Array(list)
+}
+
+/// ランダムなイコライザの引数（M17 段 9）：バンドの列（[`random_eq_bands`]）・位相（3 回に 1 回は直線）・出力の利得（±30 dB。
+/// 8 回に 1 回は端と 0）。
+pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
+    use crate::ops::audio::eq::GAIN_MAX;
+    let bands = random_eq_bands(r);
+    let phase = if below(r, 3) == 0 {
+        "linear"
+    } else {
+        "minimum"
+    };
+    let gain = match below(r, 16) {
+        0 => GAIN_MAX,
+        1 => -GAIN_MAX,
+        2 => 0.0,
+        _ => (below(r, 601) as f64 - 300.0) / 10.0,
+    };
+    json!({ "bands": bands, "phase": phase, "gainDb": eq_num(gain) })
+}
+
+/// 直線位相のランダムな鎖のバンド（M17 段 7）：帯域を広げる（周波数 400 Hz 以上・Q 2 まで・傾き 24 dB/oct まで）。FIR の
+/// 長さを 48 kHz でも 2^14 + 1 までに抑え、デバッグのビルドで重くしない。乱数は使わない。
+fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Array(list) = bands else {
+        return bands;
+    };
+    let num = |x: f64| {
+        let i = x as i64;
+        if i as f64 == x { json!(i) } else { json!(x) }
+    };
+    serde_json::Value::Array(
+        list.into_iter()
+            .map(|mut b| {
+                let f = b["freq"].as_f64().unwrap_or(1_000.0);
+                let q = b["q"].as_f64().unwrap_or(0.7);
+                let slope = b["slope"].as_u64().unwrap_or(12);
+                b["freq"] = num(crate::math::max(f, 400.0));
+                b["q"] = num(crate::math::min(q, 2.0));
+                b["slope"] = json!(slope.min(24));
+                b
+            })
+            .collect(),
+    )
+}
+
+/// [`random_audio_op`] の、`stateful` なら 4 回に 1 回は試験の状態を運ぶ操作（[`random_stateful_op`]）を選ぶ版（M17 段 1。
+/// 試験用のエンジン `testing::stateful::engine` で使う）。`stateful` が偽なら [`random_audio_op`] と同じ乱数の列。
+pub fn random_audio_op_in(
+    r: &mut ChaCha8Rng,
+    shape: &Shape,
+    stateful: bool,
+) -> (&'static str, serde_json::Value) {
+    if stateful && below(r, 4) == 0 {
+        // 試験の操作とイコライザ（M17 段 2）を半々に
+        if below(r, 2) == 0 {
+            // 3 回に 1 回は直線位相（M17 段 7）。乱数の列を変えないよう、利得の引きから決め、バンドは乱数を使わずに広げる
+            let bands = random_eq_bands(r);
+            let g = below(r, 120);
+            let linear = g.is_multiple_of(3);
+            return (
+                "audio.eq",
+                json!({
+                    "bands": if linear { widen_eq_bands(bands) } else { bands },
+                    "phase": if linear { "linear" } else { "minimum" },
+                    "gainDb": (g as f64 - 60.0) / 10.0 + 0.05,
+                }),
+            );
+        }
+        return random_stateful_op(r);
+    }
     let (rate, frames) = match shape {
         Shape::Audio { rate, frames, .. } => (*rate, frames.max()),
         _ => (8_000, 1),
@@ -1336,7 +1576,17 @@ pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serd
 /// ランダムな音声の鎖：形 `shape` の音声の入力に、compile が通る音声の操作を `len` 個まで線形につなぐ。3 回に 1 回は
 /// 出力に量子化（8・16・24 ビット、TPDF・ディザなし）を付ける。
 pub fn random_audio_chain(engine: &Engine, r: &mut ChaCha8Rng, shape: &Shape, len: usize) -> Graph {
-    audio_chain_of(engine, r, shape, len, &|_| true)
+    audio_chain_of(engine, r, shape, len, &|_| true, false)
+}
+
+/// [`random_audio_chain`] の、試験の状態を運ぶ操作を混ぜる版（M17 段 1。`engine` は `testing::stateful::engine`）。
+pub fn random_stateful_chain(
+    engine: &Engine,
+    r: &mut ChaCha8Rng,
+    shape: &Shape,
+    len: usize,
+) -> Graph {
+    audio_chain_of(engine, r, shape, len, &|op| op != "audio.resample", true)
 }
 
 /// [`random_audio_chain`] の、リサンプルを使わない版（長い音声の網。デバッグのビルドで多相 FIR の全体を描くと重いため）。
@@ -1346,7 +1596,7 @@ pub fn random_long_audio_chain(
     shape: &Shape,
     len: usize,
 ) -> Graph {
-    audio_chain_of(engine, r, shape, len, &|op| op != "audio.resample")
+    audio_chain_of(engine, r, shape, len, &|op| op != "audio.resample", false)
 }
 
 fn audio_chain_of(
@@ -1355,6 +1605,7 @@ fn audio_chain_of(
     shape: &Shape,
     len: usize,
     allow: &dyn Fn(&str) -> bool,
+    stateful: bool,
 ) -> Graph {
     let mut g = Graph::new_single();
     let shapes = BTreeMap::from([(InputId(0), *shape)]);
@@ -1365,7 +1616,7 @@ fn audio_chain_of(
                 .ok()
                 .and_then(|p| p.output_shapes().first().map(|o| o.1))
                 .unwrap_or(*shape);
-            let (op, params) = random_audio_op(r, &now);
+            let (op, params) = random_audio_op_in(r, &now, stateful);
             if !allow(op) {
                 continue;
             }
@@ -1409,6 +1660,19 @@ pub fn random_audio_edit(
     g: &Graph,
     input: &Shape,
 ) -> Option<(Graph, &'static str)> {
+    random_audio_edit_in(engine, r, g, input, false)
+}
+
+/// [`random_audio_edit`] の、試験の状態を運ぶ操作を混ぜる版（M17 段 1）：置き換え・足す・引き直しで試験の操作も選び、試験の
+/// 操作のノードには、表に入れない引数（wet・gainDb）だけを変える手 `iir_out` も起きる。`stateful` が偽なら
+/// [`random_audio_edit`] と同じ乱数の列。
+pub fn random_audio_edit_in(
+    engine: &Engine,
+    r: &mut ChaCha8Rng,
+    g: &Graph,
+    input: &Shape,
+    stateful: bool,
+) -> Option<(Graph, &'static str)> {
     let shapes = BTreeMap::from([(InputId(0), *input)]);
     let plan = engine.compile(g, &shapes).ok()?;
     let shape_at = |k: usize| match k.checked_sub(1).and_then(|p| g.nodes.get(p)) {
@@ -1439,7 +1703,7 @@ pub fn random_audio_edit(
         let kind = match pick {
             7 => {
                 let node = next.nodes.get_mut(i)?;
-                let (op, params) = random_audio_op(r, &shape_at(i)?);
+                let (op, params) = random_audio_op_in(r, &shape_at(i)?, stateful);
                 if op == node.op {
                     continue;
                 }
@@ -1454,7 +1718,7 @@ pub fn random_audio_edit(
             }
             9 => {
                 let at = below(r, len as u64 + 1) as usize;
-                let (op, params) = random_audio_op(r, &shape_at(at)?);
+                let (op, params) = random_audio_op_in(r, &shape_at(at)?, stateful);
                 let id = crate::doc::NodeId(next.next_id);
                 next.next_id = next.next_id.checked_add(1)?;
                 next.nodes.insert(
@@ -1516,8 +1780,16 @@ pub fn random_audio_edit(
                         slot.params = p;
                         "target"
                     }
+                    // 試験の状態を運ぶ操作の、表に入れない引数だけの手（表を解き直さない）
+                    (5, crate::testing::stateful::OP_ID) if below(r, 2) == 0 => {
+                        let mut p = node.params.clone();
+                        p["wet"] = json!([0.25, 0.5, 1.0][below(r, 3) as usize]);
+                        p["gainDb"] = json!(below(r, 60) as f64 / 10.0 - 3.0);
+                        slot.params = p;
+                        "iir_out"
+                    }
                     (5, _) => {
-                        let (op, params) = random_audio_op(r, &shape_at(i)?);
+                        let (op, params) = random_audio_op_in(r, &shape_at(i)?, stateful);
                         if op != node.op {
                             continue;
                         }

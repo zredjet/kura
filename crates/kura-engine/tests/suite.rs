@@ -9,7 +9,7 @@
 //!   ふだん回さないもの（`#[ignore]`）は `cargo test --release -p kura-engine --test suite <ファイル名>:: -- --ignored`。
 //! - 別のバイナリのままにするもの（Cargo.toml の `[[test]]`）：CI が回すゴールデン（`golden`・`codec_golden`・
 //!   `analysis_golden`・`model_golden`・`replay`）と、`#[global_allocator]` で確保を数えるもの（`model_json_heap`・
-//!   `stream_held`）。
+//!   `stream_held`・`eq_heap`）。
 //! - テストのファイルを足したら、ここに `pub mod` を足すか、Cargo.toml に `[[test]]` を足す（`autotests = false` なので、
 //!   どちらもしないと回らない。下の `every_test_file_is_built` が見張る）。
 
@@ -53,6 +53,8 @@ pub mod paint_vectors;
 pub mod param_origin;
 pub mod peaks_patch;
 pub mod peaks_vectors;
+pub mod port_stream;
+pub mod presolve;
 pub mod preview;
 pub mod random_docs;
 pub mod recipe;
@@ -61,6 +63,7 @@ pub mod relative_ops;
 pub mod rules;
 pub mod session;
 pub mod sprite_vectors;
+pub mod stateful;
 pub mod time_chain;
 pub mod versions;
 pub mod vertical;

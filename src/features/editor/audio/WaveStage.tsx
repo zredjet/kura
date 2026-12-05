@@ -1,4 +1,4 @@
-import { type PointerEvent, useEffect, useLayoutEffect, useRef } from 'react';
+import { type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { ja } from '../../../i18n/ja';
 import { useEditorStore } from '../editorStore';
@@ -23,7 +23,8 @@ const DEFAULT_INSETS: WaveInsets = { top: 64, right: 16, bottom: 96, left: 16 };
 
 /** 上部（`data-editor-top`）と下のカプセル（`data-editor-capsule`）を避ける余白。左右は --space-4。 */
 export function measureWaveInsets(host: HTMLElement): WaveInsets {
-  const stage = host.parentElement;
+  // スペクトルの面の帯（M17 段 5）は舞台の中の箱に入るので、エディタの根から探す
+  const stage = host.closest('[data-editor]') ?? host.parentElement;
   const box = host.getBoundingClientRect();
   const top = stage?.querySelector('[data-editor-top]')?.getBoundingClientRect();
   const capsule = stage?.querySelector('[data-editor-capsule]')?.getBoundingClientRect();
@@ -64,6 +65,7 @@ export function resolveWaveColors(host: HTMLElement): WaveColors {
     label: read('--text-tertiary', d.label),
     overviewWindow: read('--fill-2', d.overviewWindow),
     overviewFrame: read('--text-secondary', d.overviewFrame),
+    mediaText: read('--text-on-media', d.mediaText),
   };
   probe.remove();
   return colors;
@@ -84,7 +86,7 @@ export function readWaveMetrics(host: HTMLElement): WaveMetrics {
 }
 
 /** 装置の画素の比（測れなければ 1）。 */
-function dpr(): number {
+export function dpr(): number {
   const d = window.devicePixelRatio;
   return Number.isFinite(d) && d > 0 ? d : 1;
 }
@@ -98,9 +100,18 @@ interface GestureLike extends Event {
 /**
  * 波形の舞台（1 枚の canvas と、再生位置の要素）。描くのは `WaveController`。ホイール・横スワイプで動かし、⌘／⌃ホイール・
  * ピンチでポインタを中心に拡大縮小する。再生している間は、描く時刻ごとに再生位置を読んで要素を動かし、外へ出たら
- * 1 画面ぶん飛ぶ。
+ * 1 画面ぶん飛ぶ。スペクトログラムの面（M17 段 8）は、波形の canvas の下に `underlay`（面の canvas）を、上に `children`
+ * （右上の札）を置き、読み上げの名前を `label` に替える。
  */
-export function WaveStage() {
+export function WaveStage({
+  underlay,
+  label,
+  children,
+}: {
+  underlay?: ReactNode;
+  label?: string;
+  children?: ReactNode;
+} = {}) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
@@ -128,7 +139,9 @@ export function WaveStage() {
     const observer = new ResizeObserver(measure);
     observer.observe(host);
     // 下のカプセルの高さは道具・一言・折り返しで替わる（2 段）ので、それも測り直す
-    const capsule = host.parentElement?.querySelector('[data-editor-capsule]');
+    const capsule = (host.closest('[data-editor]') ?? host.parentElement)?.querySelector(
+      '[data-editor-capsule]',
+    );
     if (capsule) observer.observe(capsule);
     window.addEventListener('resize', measure);
     return () => {
@@ -267,11 +280,12 @@ export function WaveStage() {
 
   return (
     <div ref={hostRef} className={styles.waveHost}>
+      {underlay}
       <canvas
         ref={canvasRef}
         className={styles.wave}
         role="img"
-        aria-label={item ? t.waveOf(item.title) : t.wave}
+        aria-label={label ?? (item ? t.waveOf(item.title) : t.wave)}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => finish(e, false)}
@@ -279,6 +293,7 @@ export function WaveStage() {
         onContextMenu={(e) => e.preventDefault()}
       />
       <div ref={playheadRef} className={styles.playhead} hidden aria-hidden="true" />
+      {children}
     </div>
   );
 }

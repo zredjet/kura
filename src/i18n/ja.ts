@@ -70,6 +70,9 @@ export const ja = {
     editorZoomIn: '拡大',
     editorZoomOut: '縮小',
     editorInfo: '情報',
+    editorWave: '波形',
+    editorSpectrum: 'スペクトル',
+    editorSpectrogram: 'スペクトログラム',
     save: '保存',
     saveAs: '別名で保存…',
   },
@@ -865,6 +868,11 @@ export const ja = {
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'audio.eq': {
+        name: 'イコライザ',
+        params: { bands: 'バンド', phase: '位相', gainDb: '出力の利得' },
+        values: { phase: { minimum: '最小位相', linear: '直線位相' } },
+      },
       'audio.fade': {
         name: 'フェード',
         params: { fadeIn: 'フェードイン', fadeOut: 'フェードアウト', curve: '曲線' },
@@ -1056,6 +1064,8 @@ export const ja = {
     noParams: '設定はありません',
     advanced: '詳細',
     strokeCount: (n: string) => `${n} 本`,
+    /** イコライザのバンドの数（M17 段 2）。 */
+    bandCount: (n: string) => `バンド ${n} 個`,
     colorCount: (n: string) => `${n} 色`,
     laterPaint: '後ろの描画の位置はそのままです',
     legacyOp: 'この操作は古い版で作られています。設定は変えられません',
@@ -1108,6 +1118,9 @@ export const ja = {
       colorSpaceAssumed: 'sRGB とみなして色を混ぜました',
       loudnessUnmeasurable: 'ラウドネスを計れないので、そろえませんでした',
       gainLimited: 'ピークの上限に当たるので、利得を抑えました',
+      nonFiniteSamples: 'NaN・∞ の標本を 0 として処理し、その位置は元の値のまま出しました',
+      bandDropped: 'イコライザのバンドを外しました',
+      frequencyClamped: 'イコライザのバンドの周波数をナイキストの手前に止めました',
     } as Record<string, string>,
     output: '出力の形式',
     outputKeep: (format: string) => `元と同じ（${format}）`,
@@ -1286,6 +1299,14 @@ export const ja = {
       position: (now: string, total: string) => `${now} / ${total}`,
       rateUnsupported: (n: string) => `このサンプルレート（${n} Hz）は再生できません`,
       abUnavailable: '元との対応が分からないので聞き比べられません',
+      bypassUnavailable: 'この操作は外して聞けません',
+      /** 音量を合わせて聞く（M17 段 6）。 */
+      match: '音量を合わせて聞く',
+      matchMeasuring: 'ラウドネスを計っています…',
+      matchEven: '音量はそろっています',
+      matchUnmeasured: '計れない音（無音など）があるので合わせていません',
+      matchLowered: (who: string, db: string) => `${who}を ${db} 下げています`,
+      matchWho: { source: '元', edited: '編集後', audition: '外した音' },
       playFailed: (reason: string) => `再生できませんでした：${reason}`,
       pcmUnavailable: '音の標本を取れませんでした',
       noLoop: 'ループ点がありません',
@@ -1318,6 +1339,8 @@ export const ja = {
       cursorAt: (time: string, samples: string) => `${time}（${samples} 標本）`,
       selectionAt: (from: string, to: string, length: string) => `${from} – ${to}（${length}）`,
       peaksPending: '波形を更新しています…',
+      /** 長い音声の流し解きの間（M17 段 3。表示は前の内容のまま、新しい音に替わるまでの進み）。 */
+      solving: (percent: string) => `変更を反映しています… ${percent}`,
       peaksBuilding: '波形を作っています…',
       timeField: (label: string) => `${label}（分:秒.ミリ秒）`,
       badTime: '「1:02.345」の形で入れてください',
@@ -1351,6 +1374,120 @@ export const ja = {
       zoomIn: '拡大（⌘+）',
       zoomOut: '縮小（⌘−）',
       viewWidth: '表示の幅',
+      /** 右パネルの位相の欄の下の一言（直線位相のとき。M17 段 7）。`time` は「0.34 秒」「11 ミリ秒」。 */
+      eqPhase: {
+        ringing: (time: string) =>
+          `直線位相：音の前に最大 ${time}の揺れ（前のリンギング）が出ることがあります。遅れは補っています`,
+        capped: '長さの上限に届いたので、低い帯の形が目標から少しずれます',
+        seconds: (s: string) => `${s} 秒`,
+        millis: (ms: number) => `${ms} ミリ秒`,
+      },
+      // スペクトルの面（M17 段 5）
+      faces: '表示',
+      faceNames: { wave: '波形', spectrum: 'スペクトル', spectrogram: 'スペクトログラム' },
+      faceKeys: { wave: '⌘1', spectrum: '⌘2', spectrogram: '⌘3' },
+      // スペクトログラムの面（M17 段 8）
+      spectrogram: {
+        /** 面の読み上げ（`title` はアイテムの名前）。 */
+        of: (title: string) => `${title}のスペクトログラム`,
+        face: 'スペクトログラム',
+        /** 左下：見えている所のタイルを作っている間。 */
+        building: (percent: string) => `スペクトログラムを作っています… ${percent}`,
+        /** 面の右上の札。 */
+        port: '見る所',
+        portOutput: '出力',
+        portSide: { input: '前', output: '後' },
+        portOf: (name: string, side: 'input' | 'output') =>
+          `${name}の${side === 'input' ? '前' : '後'}`,
+        /** 同じ操作が 2 つ以上あるときの名前（「イコライザ 2」。`n` が 0 なら番号を付けない）。 */
+        nodeName: (name: string, n: number) => (n > 0 ? `${name} ${n}` : name),
+        channels: 'チャンネル',
+        split: 'チャンネルを分ける',
+        floor: '下限',
+        floorValue: (v: number) => `下限 ${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
+        floorChoice: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
+        /** 色の凡例（「−90」［色の帯］「0 dB」）。 */
+        legendLow: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)}`,
+        legendHigh: '0 dB',
+        legendLabel: (v: number) => `色の凡例：${v < 0 ? '−' : ''}${Math.abs(v)} dB から 0 dB`,
+        /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
+        freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
+      },
+      spectrum: {
+        face: 'スペクトルの面',
+        /** 左下：アナライザが出しているもの。 */
+        analyzerPlaying: 'アナライザ：再生位置',
+        analyzerAverage: 'アナライザ：選択の平均',
+        analyzerCursor: 'アナライザ：カーソルの位置',
+        measuring: '平均を計っています…',
+        /** 右下：周波数の範囲。 */
+        freqRange: (lo: string, hi: string) => `${lo} – ${hi}`,
+        legend: { post: '後', pre: '前', hold: '最大の保持', output: '出力' },
+        legendLabel: '凡例',
+        settings: '表示の設定',
+        /** 今の値を出したボタンの読み上げ（「チャンネル：和」）。 */
+        valueLabel: (name: string, value: string) => `${name}：${value}`,
+        fall: '落ちる速さ',
+        fallValue: (v: number) => `${v} dB/s`,
+        tilt: '傾きの補正',
+        tiltValue: (v: number) => (v === 0 ? 'なし' : `${v} dB/oct`),
+        channel: 'チャンネル',
+        channelNames: { sum: '和', mid: 'M', side: 'S' },
+        channelIndex: (i: number, channels: number) =>
+          channels === 2 ? (i === 0 ? 'L' : 'R') : `チャンネル ${i + 1}`,
+        range: 'スペクトルの範囲',
+        rangeValue: (v: number) => `${v} dB`,
+        eqScale: 'イコライザの目盛り',
+        eqScaleValue: (v: number) => `±${v} dB`,
+        resetHold: '最大の保持を消す',
+        // イコライザの点（右クリックのメニュー・ホバーの吹き出し）
+        bandMenu: 'バンド',
+        bandType: '型',
+        bandTypes: {
+          bell: 'ベル',
+          lowShelf: 'ローシェルフ',
+          highShelf: 'ハイシェルフ',
+          lowCut: 'ローカット',
+          highCut: 'ハイカット',
+          notch: 'ノッチ',
+          bandPass: 'バンドパス',
+          tilt: 'チルト',
+        },
+        bandChannel: 'チャンネル',
+        bandChannels: { all: 'すべて', left: 'L', right: 'R', mid: 'M', side: 'S' },
+        bandOn: 'オンにする',
+        bandOff: 'オフにする',
+        /** ホバーの吹き出し。 */
+        hoverNote: (name: string, cents: number) =>
+          `${name} ${cents > 0 ? '+' : cents < 0 ? '−' : '±'}${Math.abs(cents)} セント`,
+        hoverSpec: (db: string) => `スペクトル ${db}`,
+        hoverCurve: (db: string) => `曲線 ${db}`,
+        // バンドの表（右パネル）・カプセルの下の段
+        bands: 'バンドの表',
+        bandCount: (n: number, on: number) => `${n} バンドのうち ${on} が有効`,
+        bandReading: (n: number, detail: string) =>
+          detail ? `バンド ${n}` + '　' + detail : `バンド ${n}`,
+        bandEnabled: (n: number) => `バンド ${n} を有効にする`,
+        addBand: 'バンドを足す',
+        bandsFull: (n: number) => `バンドは ${n} までです`,
+        removeBand: 'バンドを消す',
+        freq: '周波数（Hz）',
+        gain: '利得（dB）',
+        slope: '傾き',
+        slopeValue: (v: number) => `${v} dB/oct`,
+        off: 'オフ',
+        noBand: 'バンドを選んでいません',
+        usage:
+          '空きをダブルクリックでベルを足し、山からドラッグで作ります。Q を押している間は選んだバンドだけを鳴らします。外して聞いても文書は変えません',
+        /** 試聴だけの重ね（M17 段 6）。 */
+        bypass: '一時的に外して聞く',
+        bypassPreparing: (percent: string) => `外した音を用意しています… ${percent}`,
+        bypassPreparingSpoken:
+          '外した音を用意しています。用意できるまでは外していない音を鳴らします',
+        solo: 'ソロで聞く',
+        soloHint: 'このバンドの帯だけを鳴らします（面で Q を押している間も）',
+        soloSpectrumOnly: 'スペクトルの面で使えます（⌘2）',
+      },
     },
   },
   welcome: {

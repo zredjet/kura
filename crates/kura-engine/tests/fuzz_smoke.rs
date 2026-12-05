@@ -1,9 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_eq_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
-//! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、3D モデル（glb）は `model_glb`、
+//! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
-//! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`。
+//! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
+//! イコライザの引数（M17 段 9）は `eq_args`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -27,8 +28,8 @@ use kura_engine::testfiles::{ApngFrame, AseCel, AseFrame, AseLayer, FileGen, Gif
 use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
-    fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_inflate, fuzz_lzw, fuzz_model,
-    fuzz_peaks, fuzz_png_write, fuzz_recipe, fuzz_svg_text,
+    fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_inflate, fuzz_lzw,
+    fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -461,6 +462,19 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     audio_doc
         .push_linear("audio.gain", 1, json!({ "db": -3.5 }), 0)
         .unwrap();
+    // M17 段 9：イコライザ（最小位相の M/S を含む 8 段と、直線位相。前にゲインを置いて鎖にもする）
+    let [eq_minimum, eq_linear] = eq_seed_params();
+    let mut eq_minimum_doc = Graph::new_single();
+    eq_minimum_doc
+        .push_linear("audio.eq", 1, eq_minimum, 0)
+        .unwrap();
+    let mut eq_linear_doc = Graph::new_single();
+    eq_linear_doc
+        .push_linear("audio.gain", 1, json!({ "db": -1.0 }), 0)
+        .unwrap();
+    eq_linear_doc
+        .push_linear("audio.eq", 1, eq_linear, 0)
+        .unwrap();
     vec![
         (
             "png",
@@ -612,6 +626,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 paint_doc.to_canonical_json().unwrap(),
                 chain_doc.to_canonical_json().unwrap(),
                 sprite_doc.to_canonical_json().unwrap(),
+                eq_minimum_doc.to_canonical_json().unwrap(),
+                eq_linear_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -619,6 +635,9 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         ("doc_parts", doc_parts_seeds(&[&doc, &paint_doc, &chain_doc])),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
         ("peaks", peak_seeds()),
+        // M17 段 1：状態の表のバイナリ（kura-state。状態を運ぶ操作が申告する内部用の解析の正規の形。cargo-fuzz の対象も
+        // state_table）
+        ("state_table", state_table_seeds()),
         // 段 9：アンカー（PNG・APNG・f32 の WAV ＋私用のチャンク。cargo-fuzz の対象は decode_anchor）
         ("anchor", anchor_seeds(&with_exif, &frames, &wav_meta)),
         // M13 段 1：音声の源（WAV・AIFF・アンカーをチャンクごとにシークして読む。cargo-fuzz の対象も audio_source）
@@ -634,6 +653,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         ),
         // M14 段 1：レシピのファイル（cargo-fuzz の対象も recipe）
         ("recipe", recipe_seeds()),
+        // M17 段 9：イコライザの引数（cargo-fuzz の対象も eq_args）。操作の例の引数と、上限・端を突くバンドの列
+        ("eq_args", kura_engine::testing::eq_args::eq_args_seeds().unwrap()),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
             "inflate",
@@ -851,10 +872,40 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
-    let mut seeds: Vec<Vec<u8>> = [sheet, padded, audio, setting, merge, plain]
-        .iter()
-        .map(|r| r.to_file().unwrap())
-        .collect();
+    // M17 段 9：イコライザ（最小位相の M/S を含む 8 段・直線位相。結び付けはない）
+    let [eq_minimum, eq_linear] = eq_seed_params();
+    let eq_recipe = Recipe::new(
+        "イコライザ".into(),
+        String::new(),
+        RecipeKind::Each,
+        chain(&[("audio.eq", eq_minimum)]),
+        Vec::new(),
+    )
+    .unwrap();
+    let eq_linear_recipe = Recipe::new(
+        "直線位相のイコライザ".into(),
+        String::new(),
+        RecipeKind::Each,
+        chain(&[
+            ("audio.eq", eq_linear),
+            ("audio.gain", json!({ "db": -1.0 })),
+        ]),
+        Vec::new(),
+    )
+    .unwrap();
+    let mut seeds: Vec<Vec<u8>> = [
+        sheet,
+        padded,
+        audio,
+        setting,
+        merge,
+        plain,
+        eq_recipe,
+        eq_linear_recipe,
+    ]
+    .iter()
+    .map(|r| r.to_file().unwrap())
+    .collect();
     // 引数の整数を 16.0 と書いたもの（読めて、書いて読み直すと同じ。正規の形に往復させずに持つと偽の crash になった）
     fn floats(v: &mut serde_json::Value) {
         match v {
@@ -976,6 +1027,91 @@ fn anchor_seeds(image: &Value, frames: &Value, audio: &Value) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// 状態の表の種：試験の操作（`test.iir1`）の表の解析の例（先読み・リンク・格子の違い・NaN の旗）の正規の形と、イコライザの表
+/// （`audio.eq_state`。M17 段 9：M/S を含む 8 段のステレオ・同じバンドのモノラル・格子をまたぐ長さ・NaN の旗）。
+fn state_table_seeds() -> Vec<Vec<u8>> {
+    use kura_engine::analysis::audio::eq_state::{EqState, EqStateParams};
+    use kura_engine::analysis::{Analysis, AnalysisOutput, AnalyzeCx};
+    use kura_engine::ops::audio::eq::EqParams;
+    use kura_engine::testgen::NonFiniteSample;
+    use kura_engine::testing::stateful::Iir1State;
+    let limits = kura_engine::Limits::default();
+    let cx = AnalyzeCx {
+        mon: &NoMonitor,
+        limits: &limits,
+    };
+    let mut seeds: Vec<Vec<u8>> = Iir1State::examples()
+        .into_iter()
+        .filter(|e| {
+            e.input
+                .generate()
+                .is_ok_and(|v| v.shape().value_bytes() < 1 << 20)
+        })
+        .map(|e| {
+            let v = e.input.generate().unwrap();
+            Iir1State::run(&e.params, &v, &cx)
+                .unwrap()
+                .to_canonical()
+                .unwrap()
+        })
+        .collect();
+    let [minimum, _] = eq_seed_params();
+    let p = EqStateParams::of(&serde_json::from_value::<EqParams>(minimum).unwrap());
+    let noise = |channels, frames| InputGen::AudioNoise {
+        rate: 48_000,
+        channels,
+        frames,
+        seed: 17,
+    };
+    for input in [
+        noise(2, 3_000),
+        noise(1, 3_000),
+        noise(2, 65_536 + 700),
+        InputGen::NonFinite {
+            base: Box::new(noise(2, 2_000)),
+            at: vec![
+                (1, 300, NonFiniteSample::Nan),
+                (0, 1_999, NonFiniteSample::Inf),
+            ],
+        },
+    ] {
+        let v = input.generate().unwrap();
+        seeds.push(EqState::run(&p, &v, &cx).unwrap().to_canonical().unwrap());
+    }
+    seeds
+}
+
+/// イコライザの種の引数（M17 段 9）：最小位相（M/S・L・R を含む 8 段。カットは 1 段の傾き）と直線位相（M のバンドを含む。
+/// FIR は 2^13 + 1 タップ）。
+fn eq_seed_params() -> [serde_json::Value; 2] {
+    let minimum = json!({
+        "bands": [
+            { "type": "lowShelf", "freq": 120, "gainDb": 4.5, "q": 0.7 },
+            { "type": "bell", "freq": 900, "gainDb": -6, "q": 2.5, "channel": "mid" },
+            { "type": "bell", "freq": 3000, "gainDb": 3, "q": 1.2, "channel": "side" },
+            { "type": "highShelf", "freq": 9000, "gainDb": -3, "q": 1 },
+            { "type": "lowCut", "freq": 40, "slope": 12 },
+            { "type": "highCut", "freq": 15000, "slope": 6, "channel": "left" },
+            { "type": "notch", "freq": 60, "q": 8, "channel": "right" },
+            { "type": "tilt", "freq": 1000, "gainDb": 2 },
+            { "type": "bell", "freq": 5000, "gainDb": 6, "enabled": false }
+        ],
+        "phase": "minimum",
+        "gainDb": -1.5
+    });
+    let linear = json!({
+        "bands": [
+            { "type": "bell", "freq": 1000, "gainDb": 4, "q": 1 },
+            { "type": "highShelf", "freq": 8000, "gainDb": -3, "q": 0.7 },
+            { "type": "lowCut", "freq": 80, "slope": 12 },
+            { "type": "bell", "freq": 400, "gainDb": 3, "q": 0.8, "channel": "mid" }
+        ],
+        "phase": "linear",
+        "gainDb": 1
+    });
+    [minimum, linear]
+}
+
 /// 波形の段のバイナリの種：5 段・一部の段・1 段・長さ 0。
 fn peak_seeds() -> Vec<Vec<u8>> {
     let engine = kura_engine::Engine::new().unwrap();
@@ -1089,12 +1225,16 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_doc_parts(input)
     } else if target == "peaks" {
         fuzz_peaks(input)
+    } else if target == "state_table" {
+        fuzz_state_table(input)
     } else if target == "audio_source" {
         fuzz_audio_source(input)
     } else if target == "model_glb" {
         fuzz_model(input)
     } else if target == "recipe" {
         fuzz_recipe(input)
+    } else if target == "eq_args" {
+        fuzz_eq_args(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1183,7 +1323,7 @@ fn long() {
 
 /// 種を cargo-fuzz の種の置き場（`fuzz/corpus/<対象>/`。git には入れない）に書き出す（fuzz/README.md）。
 /// 対象の名前は、デコーダは `decode_<形式>`、自前のエンコーダは `encode_<形式>`、文書は `document`、文書の部品は `doc_parts`、3D モデルは `model_glb`、
-/// レシピは `recipe`。
+/// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1195,6 +1335,8 @@ fn export_seeds() {
             || target == "model_glb"
             || target == "audio_source"
             || target == "recipe"
+            || target == "state_table"
+            || target == "eq_args"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -1299,4 +1441,24 @@ fn seeds_reach_indexed_aseprite() {
         }
     });
     assert!(indexed);
+}
+
+/// イコライザの引数の種（M17 段 9）が、断る・段のない・最小位相・直線位相のどれにも届き、どれも確かめを通る。
+#[test]
+fn eq_args_seeds_reach_every_path() {
+    use kura_engine::testing::eq_args::{EqOutcome, eq_args_case, eq_args_seeds};
+    let mut seen = Vec::new();
+    for (i, s) in eq_args_seeds().unwrap().iter().enumerate() {
+        let got = eq_args_case(s, None).unwrap_or_else(|e| panic!("種 {i}：{e}"));
+        eprintln!("種 {i}：{got:?}");
+        seen.push(got);
+    }
+    for want in [
+        EqOutcome::Refused,
+        EqOutcome::Plain,
+        EqOutcome::Minimum,
+        EqOutcome::Linear,
+    ] {
+        assert!(seen.contains(&want), "{want:?} に届く種がありません");
+    }
 }

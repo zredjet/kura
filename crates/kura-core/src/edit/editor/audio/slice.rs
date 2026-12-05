@@ -71,7 +71,8 @@ impl WorkProgress {
     }
 }
 
-/// 1 回の区切りの上限（波形の段と計りで 1 つを分け合う：波形の段が先に使い、残りで計りを進める）。
+/// 1 回の区切りの上限（波形の段と計りで 1 つを分け合う：波形の段が先に使い、残りで計りを進める。スペクトログラムは、波形の
+/// 段・計りが残っていれば半分を切り出して使う）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Limit {
     /// 締め切り（`WORK_SLICE` の終わり）まで。流す数は見積もりで決める。
@@ -96,6 +97,34 @@ impl Limit {
                 n
             }
         }
+    }
+
+    /// 区切りの残りの半分を切り出す（M17 段 8：スペクトログラムと波形の段・計りで分け合う）。締め切りなら今から残りの時間の
+    /// 半分までの締め切り（自分の締め切りは変えない：切り出した分を使い残せば、そのぶん後の仕事が使える）、テストの数なら
+    /// 残りの半分（切り上げ）を自分から引いて渡す。
+    pub(crate) fn split(&mut self) -> Self {
+        match self {
+            Self::Deadline(deadline) => {
+                let now = Instant::now();
+                Self::Deadline(now + deadline.saturating_duration_since(now) / 2)
+            }
+            #[cfg(test)]
+            Self::Chunks(left) => {
+                let half = left.div_ceil(2);
+                *left -= half;
+                Self::Chunks(half)
+            }
+        }
+    }
+
+    /// 切り出した区切り `part` の使い残しを戻す（テストの数だけ。締め切りは自分の締め切りのままなので、使い残した時間は
+    /// もう自分のもの）。
+    pub(crate) fn give_back(&mut self, part: Self) {
+        #[cfg(test)]
+        if let (Self::Chunks(left), Self::Chunks(rest)) = (&mut *self, &part) {
+            *left += *rest;
+        }
+        let _ = part;
     }
 }
 
@@ -190,5 +219,32 @@ mod tests {
         assert_eq!(l.grant(&p, 4), 4);
         assert_eq!(l.grant(&p, 4), 1);
         assert_eq!(l.grant(&p, 4), 0);
+    }
+
+    /// 切り出すのは残りの半分：締め切りは今から残りの半分まで（元の締め切りは変えない）、テストの数は半分（切り上げ）を引く。
+    #[test]
+    fn split_hands_out_half_of_what_is_left() {
+        let mut l = Limit::Chunks(7);
+        let mut part = l.split();
+        assert_eq!(part, Limit::Chunks(4));
+        assert_eq!(l, Limit::Chunks(3));
+        let p = Pace::default();
+        assert_eq!(part.grant(&p, 1), 1);
+        l.give_back(part);
+        assert_eq!(l, Limit::Chunks(6), "使い残しを戻す");
+        let mut none = Limit::Chunks(0);
+        assert_eq!(none.split(), Limit::Chunks(0));
+        let end = Instant::now() + ms(60_000);
+        let mut d = Limit::Deadline(end);
+        let Limit::Deadline(half) = d.split() else {
+            panic!("締め切り");
+        };
+        assert!(half <= end - ms(29_000), "{half:?} は残りの半分まで");
+        assert!(half >= end - ms(30_000));
+        assert_eq!(d, Limit::Deadline(end));
+        let mut past = Limit::Deadline(Instant::now() - ms(1));
+        let mut p = p;
+        p.note(1, ms(1));
+        assert_eq!(past.split().grant(&p, 16), 0, "過ぎていれば 0");
     }
 }

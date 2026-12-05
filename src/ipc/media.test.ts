@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   animUrl,
+  editAuditionPcmUrl,
   editInputPcmUrl,
   editPcmUrl,
   editPeaksUrl,
+  editSpecUrl,
   editTileUrl,
   fileUrl,
   hasThumb,
@@ -75,6 +77,18 @@ describe('URL', () => {
       'kura://localhost/edit/0a1b/input/pcm/65536-131072',
     );
     expect(editPeaksUrl('0a1b', 3, 1024, 2)).toBe('kura://localhost/edit/0a1b/3/peaks/1024/2');
+    // 試聴の PCM（M17 段 6）
+    expect(editAuditionPcmUrl('0a1b', '0123456789abcdef', 0, 9)).toBe(
+      'kura://localhost/edit/0a1b/audition/0123456789abcdef/pcm/0-9',
+    );
+    for (const [id, a, b] of [
+      ['0123456789ABCDEF', 0, 9],
+      ['0123456789abcde', 0, 9],
+      ['0123456789abcdef', 9, 9],
+      ['0123456789abcdef', 0.5, 9],
+    ] as const) {
+      expect(() => editAuditionPcmUrl('0a1b', id, a, b)).toThrow(RangeError);
+    }
   });
 
   it.each([
@@ -105,6 +119,40 @@ describe('URL', () => {
     ['x', 1, 256, 0],
   ])('波形の段のタイルの指定 %s/%s/%s/%s は断る', (session, rev, bin, tile) => {
     expect(() => editPeaksUrl(session, rev, bin, tile)).toThrow(RangeError);
+  });
+
+  it('音声エディタのスペクトルのタイル（M17 段 4・8）', () => {
+    const key = '0123456789abcdef0123456789abcdef';
+    expect(editSpecUrl('0a1b', key, { type: 'sum' }, 0, 3)).toBe(
+      `kura://localhost/edit/0a1b/spec/${key}/sum/0/3`,
+    );
+    expect(editSpecUrl('0a1b', key, { type: 'index', index: 1 }, 0, 0)).toBe(
+      `kura://localhost/edit/0a1b/spec/${key}/1/0/0`,
+    );
+    expect(editSpecUrl('0a1b', key, { type: 'mid' }, 3, 9)).toBe(
+      `kura://localhost/edit/0a1b/spec/${key}/m/3/9`,
+    );
+    expect(editSpecUrl('0a1b', key, { type: 'side' }, 15, 9)).toBe(
+      `kura://localhost/edit/0a1b/spec/${key}/s/15/9`,
+    );
+  });
+
+  it.each([
+    ['AB', '0123456789abcdef0123456789abcdef', 0, 0, 0],
+    ['ab', '0123456789ABCDEF0123456789ABCDEF', 0, 0, 0],
+    ['ab', '0123456789abcdef', 0, 0, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', -1, 0, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0.5, 0, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0xfffd, 0, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0, -1, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0, 16, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0, 0.5, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0, 0, -1],
+    ['ab', '0123456789abcdef0123456789abcdef', 0, 0, 1.5],
+  ])('スペクトルのタイルの指定 %s/%s/%s/%s/%s は断る', (session, key, index, level, tile) => {
+    expect(() => editSpecUrl(session, key, { type: 'index', index }, level, tile)).toThrow(
+      RangeError,
+    );
   });
 
   it('サムネイルがあるのは ready と stale（作り直すまで今の絵を出す）', () => {

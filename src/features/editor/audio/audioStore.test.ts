@@ -28,6 +28,8 @@ import {
   editorUndo,
   openEditorAs,
   pushEditorSteps,
+  selectAdjacent,
+  selectNode,
   useEditorStore,
 } from '../editorStore';
 import {
@@ -38,10 +40,24 @@ import {
   MEASURE_RETRY_MS,
   overlayOf,
   setAudioDragging,
+  setAudioFace,
   setAudioIoForTest,
   setAudioLocal,
   setCursor,
+  setEqBand,
   setSelection,
+  setSpectrumSettings,
+  setSpectrogramSettings,
+  setSpectroPort,
+  loadSpectroSettings,
+  spectrogramController,
+  spectrumController,
+  toggleBypass,
+  toggleLoudnessMatch,
+  toggleSolo,
+  setSoloHeld,
+  loadSpectrumSettings,
+  usableChannel,
   toggleAB,
   toggleLoopAudition,
   togglePlay,
@@ -55,6 +71,9 @@ import {
   setLoop as setLoopFromField,
 } from './audioTools';
 import { CHUNK, FAIL_RETRY_MS } from './pcmChunks';
+import type { EqBand } from './eqModel';
+import { SPECTRUM_POINTER } from './spectrumPointer';
+import { useMenuStore } from '../../../components/Menu/menuStore';
 import { audioView, type AudioViewOver, fakeFetch, pcmBytes } from './testAudioView';
 import { WAVE_IDLE_MS } from './waveController';
 
@@ -193,6 +212,8 @@ beforeEach(() => {
     snapshot: { ...usePlayerStore.getState().snapshot, playing: false },
   });
   useNoticeStore.setState({ message: null });
+  // 音量を合わせて聞くはアプリを開いている間覚える：テストごとに戻す
+  useAudioStore.setState({ matchOn: false });
 });
 
 afterEach(async () => {
@@ -363,6 +384,27 @@ describe('音声のアダプタ', () => {
     });
   });
 
+  it('流し解きの間の表示（頭より古い。M17 段 3）では、手元の値を捨てず・計りを頼まない。解き終えた表示で捨てる', async () => {
+    vi.mocked(measureEdit).mockClear();
+    await open();
+    const asked = vi.mocked(measureEdit).mock.calls.length;
+    setAudioLocal({ fadeIn: 1234 });
+    const stale = view({ rev: 1, samplesId: 'ffeeddccbbaa9988', solving: 0.2, work: true });
+    vi.mocked(stepEdit).mockResolvedValueOnce(
+      result(stale, { status: status({ rev: 2, head: 2 }) }),
+    );
+    pushEditorSteps([{ type: 'undo' }]);
+    await flush();
+    expect(useAudioStore.getState().local).toEqual({ fadeIn: 1234 });
+    expect(useAudioStore.getState().view?.solving).toBe(0.2);
+    expect(vi.mocked(measureEdit).mock.calls.length).toBe(asked);
+    vi.mocked(stepEdit).mockResolvedValueOnce(result(view({ rev: 2, solving: null })));
+    pushEditorSteps([{ type: 'redo' }]);
+    await flush();
+    expect(useAudioStore.getState().local).toBeNull();
+    expect(useAudioStore.getState().view?.solving).toBeNull();
+  });
+
   it('断られた手のあとは、ドラッグの手元の値をやめて文書の値を出す', async () => {
     await open();
     setAudioLocal({ fadeIn: 1234 });
@@ -419,6 +461,36 @@ describe('音声のアダプタ', () => {
       },
     }) as const;
   const ID = '00112233aabbccdd';
+
+  it('音量を合わせて聞く（M17 段 6）：初めて押したら元を 1 回だけ計り、大きいほう（編集後）を下げる。押した状態は閉じても覚える', async () => {
+    vi.mocked(measureEdit).mockImplementation(async (_s, target) =>
+      target === 'input' ? READY('aaaa000000000000', -20) : READY(ID, -14),
+    );
+    await open();
+    expect(useAudioStore.getState().matchInfo).toBeNull();
+    toggleLoudnessMatch();
+    await flush();
+    const asked = vi.mocked(measureEdit).mock.calls.filter((c) => c[1] === 'input');
+    expect(asked).toHaveLength(1);
+    expect(useAudioStore.getState().matchInfo).toEqual({
+      source: 0,
+      edited: -6,
+      bypassing: false,
+      pending: false,
+      unmeasured: false,
+    });
+    // 次の表示が届いても元を頼み直さない
+    vi.mocked(stepEdit).mockResolvedValueOnce(result(view({ rev: 2 })));
+    pushEditorSteps([{ type: 'seal' }]);
+    await flush();
+    expect(vi.mocked(measureEdit).mock.calls.filter((c) => c[1] === 'input')).toHaveLength(1);
+    // やめると合わせない
+    toggleLoudnessMatch();
+    expect(useAudioStore.getState().matchInfo).toBeNull();
+    toggleLoudnessMatch();
+    await closeEditor();
+    expect(useAudioStore.getState().matchOn).toBe(true);
+  });
 
   it('ラウドネス：一時的な誤り（Busy）は確かな失敗として覚えず、あとで頼み直す', async () => {
     vi.mocked(measureEdit).mockRejectedValue(
@@ -565,6 +637,7 @@ describe('フェードの曲線', () => {
     enabled,
     inRate: 48_000,
     inFrames: TOTAL,
+    inChannels: 2,
     marks: {
       type: 'fade' as const,
       inStart: 0,
@@ -907,5 +980,484 @@ describe('編集中の試聴と排他', () => {
     togglePlay();
     expect(useAudioStore.getState().play.status).toBe('idle');
     expect(useAudioStore.getState().cursor).toBe(1000);
+  });
+});
+
+describe('スペクトルの面（M17 段 5）', () => {
+  const eqDoc = {
+    order: [5, 6],
+    nodes: {
+      5: { id: 5, op: 'audio.eq', v: 1, enabled: true, params: { bands: [] } },
+      6: { id: 6, op: 'audio.gain', v: 1, enabled: true, params: { db: 0 } },
+    },
+    outputs: [],
+  } as never;
+
+  it('スペクトルにすると細い波形の帯になり、頼みに spec（文書の出力の後）が載る。波形に戻すと載らない', async () => {
+    await open();
+    setAudioFace('spectrum');
+    await flush(WAVE_IDLE_MS + 200);
+    const last = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    expect(last && last.type === 'audio' && last.spec?.map((r) => [r.node, r.side])).toEqual([
+      [null, 'output'],
+    ]);
+    expect(audioController()?.stripMode).toBe(true);
+    setAudioFace('wave');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(audioController()?.stripMode).toBe(false);
+    expect(audioController()?.viewport().spec).toBeUndefined();
+  });
+
+  it('イコライザをポインタで選んだら・足したらスペクトルへ替わり、↑↓ でたどって通っただけでは替わらない', async () => {
+    await open();
+    useEditorStore.setState({ doc: eqDoc });
+    selectAdjacent(1);
+    expect(useEditorStore.getState().selected).toBe(5);
+    expect(useAudioStore.getState().face).toBe('wave');
+    selectNode(6);
+    selectNode(5);
+    expect(useAudioStore.getState().face).toBe('spectrum');
+    // 見るノードは選んだイコライザ
+    expect(spectrumController()?.targetNode).toBe(5);
+  });
+
+  it('イコライザを足して選ばれたら（created）スペクトルへ替わる', async () => {
+    await open();
+    expect(useAudioStore.getState().face).toBe('wave');
+    useEditorStore.setState({ doc: eqDoc, selected: 5, selectedBy: 'created' });
+    expect(useAudioStore.getState().face).toBe('spectrum');
+  });
+
+  it('スペクトルのとき切り詰め・フェード・ループの道具を選ぶと波形に戻る。スペクトルへ替えると道具は選択に戻る', async () => {
+    await open();
+    selectAudioTool('fade');
+    setAudioFace('spectrum');
+    expect(useAudioStore.getState().tool).toBe('select');
+    selectAudioTool('loop');
+    expect(useAudioStore.getState().face).toBe('wave');
+    expect(useAudioStore.getState().tool).toBe('loop');
+  });
+
+  it('表示の設定は覚え、選べないチャンネルは和にする', () => {
+    setSpectrumSettings({ fall: 40 });
+    expect(loadSpectrumSettings().fall).toBe(40);
+    setSpectrumSettings({ fall: 20 });
+    expect(usableChannel({ type: 'mid' }, 1)).toEqual({ type: 'sum' });
+    expect(usableChannel({ type: 'side' }, 2)).toEqual({ type: 'side' });
+    expect(usableChannel({ type: 'index', index: 2 }, 2)).toEqual({ type: 'sum' });
+  });
+});
+
+describe('スペクトログラムの面（M17 段 8）', () => {
+  const nodes = [
+    {
+      id: 5,
+      op: 'audio.eq',
+      enabled: true,
+      inRate: 48_000,
+      inFrames: TOTAL,
+      inChannels: 2,
+      marks: null,
+    },
+  ];
+  const spectro = (over: Partial<NonNullable<EditAudioView['spectro']>> = {}) => ({
+    node: null,
+    side: 'output' as const,
+    portChannels: 2,
+    channels: [
+      { type: 'index' as const, index: 0 },
+      { type: 'index' as const, index: 1 },
+    ],
+    key: '11'.repeat(16),
+    rate: 48_000,
+    frames: TOTAL,
+    n: 4096,
+    hop: 1024,
+    bands: 491,
+    map: [{ outStart: 0, outEnd: TOTAL, inStart: 0, inRate: 48_000, outRate: 48_000 }],
+    level: 0,
+    perColumn: 1,
+    ready: [],
+    pending: true,
+    wanted: 4,
+    built: 1,
+    ...over,
+  });
+  const lastViewport = () => {
+    const vp = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    return vp && vp.type === 'audio' ? vp : null;
+  };
+
+  it('⌘3 の面にすると頼みに spectro（出力・分ける・カーソルのチャンクから）が載り、段の中身を描かない。波形に戻すと載らない', async () => {
+    await open();
+    setCursor(1000);
+    setAudioFace('spectrogram');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(lastViewport()?.spectro).toMatchObject({
+      node: null,
+      side: 'output',
+      channels: { type: 'split' },
+      anchor: 0,
+    });
+    expect(audioController()?.spectrogramMode).toBe(true);
+    expect(audioController()?.stripMode).toBe(false);
+    expect(lastViewport()?.spec).toBeUndefined();
+    setAudioFace('wave');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(audioController()?.spectrogramMode).toBe(false);
+    expect(audioController()?.viewport().spectro).toBeUndefined();
+  });
+
+  it('切り詰め・フェード・ループの道具を選ぶと波形に戻る。替えると道具は選択に戻る。イコライザを選んでも替わらない', async () => {
+    await open();
+    selectAudioTool('fade');
+    setAudioFace('spectrogram');
+    expect(useAudioStore.getState().tool).toBe('select');
+    // フェードの曲線は出さない
+    expect(overlayOf(useAudioStore.getState()).fade).toBeNull();
+    useEditorStore.setState({
+      doc: {
+        order: [5],
+        nodes: { 5: { id: 5, op: 'audio.eq', v: 1, enabled: true, params: { bands: [] } } },
+        outputs: [],
+      } as never,
+      selected: 5,
+      selectedBy: 'created',
+    });
+    expect(useAudioStore.getState().face).toBe('spectrogram');
+    selectAudioTool('trim');
+    expect(useAudioStore.getState().face).toBe('wave');
+  });
+
+  it('応えから札と左下の様子を出す。見ていたノードが消えたら出力に戻す', async () => {
+    const shown = view({ nodes, spectro: spectro() });
+    await open(shown, shown);
+    setAudioFace('spectrogram');
+    await flush(WAVE_IDLE_MS + 200);
+    expect(useAudioStore.getState().spectroState).toMatchObject({
+      node: null,
+      portChannels: 2,
+      building: true,
+      percent: 25,
+    });
+    setSpectroPort({ node: 5, side: 'input' });
+    await flush(WAVE_IDLE_MS + 200);
+    expect(lastViewport()?.spectro).toMatchObject({ node: 5, side: 'input' });
+    // ノード 5 が消えた表示
+    const gone = view({ rev: 2, nodes: [], spectro: spectro({ node: 5, side: 'input' }) });
+    vi.mocked(viewEdit).mockImplementation(async () => result(gone));
+    vi.mocked(stepEdit).mockResolvedValueOnce(result(gone));
+    pushEditorSteps([{ type: 'undo' }]);
+    await flush(WAVE_IDLE_MS + 200);
+    expect(useAudioStore.getState().spectroPort).toEqual({ node: null, side: 'output' });
+    expect(spectrogramController()?.currentPort).toEqual({ node: null, side: 'output' });
+    expect(lastViewport()?.spectro).toMatchObject({ node: null, side: 'output' });
+  });
+
+  it('チャンネルと下限は覚え、見る所は開き直すと出力に戻る。選べないチャンネルは分けるで頼む', async () => {
+    setSpectrogramSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -60 });
+    expect(loadSpectroSettings()).toEqual({
+      channels: { type: 'one', channel: { type: 'mid' } },
+      floor: -60,
+    });
+    const mono = view({ channels: 1, spectro: spectro({ portChannels: 1, channels: [] }) });
+    await open(mono, mono);
+    setAudioFace('spectrogram');
+    await flush(WAVE_IDLE_MS + 200);
+    // モノラルでは M を選べない：覚えた設定は変えずに、分けるで頼む
+    expect(lastViewport()?.spectro?.channels).toEqual({ type: 'split' });
+    expect(useAudioStore.getState().spectrogram.channels).toEqual({
+      type: 'one',
+      channel: { type: 'mid' },
+    });
+    setSpectroPort({ node: 5, side: 'output' });
+    await closeEditor();
+    await open();
+    expect(useAudioStore.getState().spectroPort).toEqual({ node: null, side: 'output' });
+    expect(useAudioStore.getState().spectrogram.floor).toBe(-60);
+    setSpectrogramSettings({ channels: { type: 'split' }, floor: -90 });
+  });
+});
+
+describe('スペクトルの面の点の手（M17 段 5）', () => {
+  const band: EqBand = {
+    type: 'bell',
+    freq: 1_000,
+    gainDb: 0,
+    q: 1,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const eqDoc = (bands: unknown[], extra: Record<number, unknown> = {}, order = [5]) =>
+    ({
+      order,
+      nodes: {
+        5: {
+          id: 5,
+          op: 'audio.eq',
+          v: 1,
+          enabled: true,
+          params: { bands, phase: 'minimum', gainDb: 0 },
+        },
+        ...extra,
+      },
+      outputs: [],
+    }) as never;
+
+  async function openSpectrum(doc: never) {
+    await open();
+    useEditorStore.setState({ doc, selected: 5 });
+    setAudioFace('spectrum');
+    const c = spectrumController();
+    if (!c) throw new Error('面がない');
+    c.resize(800, 400, 1);
+    c.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
+    // 応えを返さない（送った手は手元の値で土台にする）
+    vi.mocked(stepEdit).mockImplementation(() => new Promise(() => undefined));
+    return c;
+  }
+
+  it('点のドラッグ：動いてから preview（操作中）、手元の値で描き、離すと確定。esc でやめると手元の値を捨てる', async () => {
+    const c = await openSpectrum(eqDoc([band]));
+    const x = c.xOfFreq(1_000);
+    const y = c.yOfEqDb(0);
+    expect(SPECTRUM_POINTER.down({ altKey: false }, x, y)).toBe(true);
+    expect(useAudioStore.getState().eqBand).toBe(0);
+    SPECTRUM_POINTER.move({ altKey: false }, x + 1, y);
+    await flush();
+    expect(stepEdit).not.toHaveBeenCalled();
+    SPECTRUM_POINTER.move({ altKey: false }, x + 100, y - 40);
+    await flush();
+    const steps = vi.mocked(stepEdit).mock.calls[0]?.[1];
+    expect(steps?.[0]).toMatchObject({
+      type: 'preview',
+      edit: { type: 'setParam', node: 5, key: 'bands' },
+    });
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[2]).toMatchObject({ interacting: true });
+    const local = useAudioStore.getState().eqLocal;
+    expect(local?.bands[0]?.freq).toBeGreaterThan(1_000);
+    expect(local?.bands[0]?.gainDb).toBeGreaterThan(0);
+    expect(SPECTRUM_POINTER.cancel()).toBe(true);
+    expect(useAudioStore.getState().eqLocal).toBeNull();
+  });
+
+  it('ドラッグの間は面も道具も替えない。離したら手の番号つきで手元の値を残し、ドラッグの印を下ろす', async () => {
+    const c = await openSpectrum(eqDoc([band]));
+    const x = c.xOfFreq(1_000);
+    const y = c.yOfEqDb(0);
+    SPECTRUM_POINTER.down({ altKey: false }, x, y);
+    SPECTRUM_POINTER.move({ altKey: false }, x + 100, y - 40);
+    await flush();
+    setAudioFace('wave');
+    expect(useAudioStore.getState().face).toBe('spectrum');
+    selectAudioTool('fade');
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', tool: 'select' });
+    SPECTRUM_POINTER.up(null, x + 100, y - 40, false);
+    expect(SPECTRUM_POINTER.dragging).toBe(false);
+    const local = useAudioStore.getState().eqLocal;
+    expect(local?.ticket).not.toBeNull();
+    expect(local?.bands[0]?.freq).toBeGreaterThan(1_000);
+    // 離したあとは替えられる
+    setAudioFace('wave');
+    expect(useAudioStore.getState().face).toBe('wave');
+  });
+
+  it('見るイコライザが替わったら、選んだバンドを外す', async () => {
+    await openSpectrum(
+      eqDoc(
+        [band, band],
+        {
+          6: {
+            id: 6,
+            op: 'audio.eq',
+            v: 1,
+            enabled: true,
+            params: { bands: [band, band], phase: 'minimum', gainDb: 0 },
+          },
+        },
+        [5, 6],
+      ),
+    );
+    setEqBand(1);
+    expect(useAudioStore.getState().eqBand).toBe(1);
+    selectNode(6);
+    expect(useAudioStore.getState().eqBand).toBeNull();
+  });
+
+  it('一時的に外して聞く（M17 段 6）：面のイコライザを外す頼みをすぐ載せ、手は送らない。もう一度・面を替えるとやめる', async () => {
+    await openSpectrum(eqDoc([band]));
+    // 表示の応えは文書を変えない（差分の並びを今のまま）
+    vi.mocked(viewEdit).mockImplementation(async () =>
+      result(view(), { doc: { base: 1, order: [5], nodes: [], outputs: null } }),
+    );
+    vi.mocked(viewEdit).mockClear();
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBe(5);
+    await flush();
+    const asked = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    expect(asked?.type === 'audio' && asked.audition).toEqual({ bypass: 5, spans: [] });
+    expect(stepEdit).not.toHaveBeenCalled();
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBeNull();
+    await flush();
+    const plain = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    expect(plain?.type === 'audio' && plain.audition).toBeFalsy();
+    toggleBypass();
+    setAudioFace('wave');
+    expect(useAudioStore.getState().bypass).toBeNull();
+    // 波形のときは外せない
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBeNull();
+  });
+
+  it('外して聞いているノードが外せない（Rust が unavailable を返した）ならやめて知らせる。見るイコライザが替わってもやめる', async () => {
+    await openSpectrum(
+      eqDoc(
+        [band],
+        {
+          6: {
+            id: 6,
+            op: 'audio.eq',
+            v: 1,
+            enabled: true,
+            params: { bands: [band], phase: 'minimum', gainDb: 0 },
+          },
+        },
+        [5, 6],
+      ),
+    );
+    // 表示の応えは文書を変えない（差分の並びを今のまま）
+    const keep = { doc: { base: 1, order: [5, 6], nodes: [], outputs: null } };
+    vi.mocked(viewEdit).mockImplementation(async () => result(view(), keep));
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBe(5);
+    useAudioStore.setState({ eqBand: 0 });
+    selectNode(6);
+    // 外すのをやめ、選んだバンドも外す（ほかのイコライザのバンドを動かさない）
+    expect(useAudioStore.getState().bypass).toBeNull();
+    expect(useAudioStore.getState().eqBand).toBeNull();
+    vi.mocked(viewEdit).mockImplementation(async () =>
+      result(
+        view({
+          audition: {
+            node: 6,
+            phase: { type: 'unavailable' },
+            valid: [],
+            loudness: { type: 'idle' },
+          },
+        }),
+        keep,
+      ),
+    );
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBe(6);
+    await flush(WAVE_IDLE_MS + 200);
+    expect(useAudioStore.getState().bypass).toBeNull();
+    expect(useNoticeStore.getState().message).toBe(ja.editor.audio.bypassUnavailable);
+  });
+
+  it('ソロ（M17 段 6）：押してある・Q の間、選んだバンドの帯を再生に渡す（手元の値に付いて行く）。チルト・選びを外す・面を替えると切る', async () => {
+    await openSpectrum(eqDoc([band, { ...band, type: 'lowShelf', freq: 200 }]));
+    const player = audioPlayer();
+    if (!player) throw new Error('再生がない');
+    useAudioStore.setState({ eqBand: 0 });
+    toggleSolo();
+    expect(player.soloing).toEqual({ freq: 1_000, q: 1 });
+    // 手元の値（ドラッグ）に付いて行く
+    useAudioStore.setState({
+      eqLocal: { node: 5, bands: [{ ...band, freq: 1_500 }, band], ticket: null },
+    });
+    expect(player.soloing?.freq).toBe(1_500);
+    useAudioStore.setState({ eqLocal: null, eqBand: 1 });
+    expect(player.soloing?.freq).toBe(200);
+    // 選びを外すと［ソロで聞く］を切る
+    useAudioStore.setState({ eqBand: null });
+    expect(player.soloing).toBeNull();
+    expect(useAudioStore.getState().soloOn).toBe(false);
+    // Q を押している間だけ
+    useAudioStore.setState({ eqBand: 0 });
+    setSoloHeld(true);
+    expect(player.soloing?.freq).toBe(1_000);
+    setSoloHeld(false);
+    expect(player.soloing).toBeNull();
+    // チルトはソロなし（押してあっても切る）
+    useAudioStore.setState({
+      eqLocal: { node: 5, bands: [{ ...band, type: 'tilt' }], ticket: null },
+    });
+    toggleSolo();
+    expect(player.soloing).toBeNull();
+    expect(useAudioStore.getState().soloOn).toBe(false);
+    // 面を替えると切る
+    useAudioStore.setState({ eqLocal: null });
+    toggleSolo();
+    expect(player.soloing).not.toBeNull();
+    setAudioFace('wave');
+    expect(player.soloing).toBeNull();
+    expect(useAudioStore.getState().soloOn).toBe(false);
+  });
+
+  it('選んだ点の上のホイールで Q（応えの前に続けても前の手を土台にする）。点の外では手にしない', async () => {
+    const c = await openSpectrum(eqDoc([band]));
+    useAudioStore.setState({ eqBand: 0 });
+    const x = c.xOfFreq(1_000);
+    const y = c.yOfEqDb(0);
+    for (let i = 0; i < 3; i++) expect(SPECTRUM_POINTER.wheel(-100, x, y)).toBe(true);
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.q).toBeCloseTo(1.1 ** 3, 9);
+    expect(SPECTRUM_POINTER.wheel(-100, x + 200, y)).toBe(false);
+  });
+
+  it('空きのダブルクリックでベルを足して選び、点のダブルクリックで消す', async () => {
+    const c = await openSpectrum(eqDoc([band]));
+    SPECTRUM_POINTER.doubleClick(c.xOfFreq(4_000), c.yOfEqDb(-6));
+    const added = useAudioStore.getState().eqLocal?.bands;
+    expect(added).toHaveLength(2);
+    expect(added?.[1]?.freq).toBeCloseTo(4_000, 3);
+    expect(added?.[1]?.gainDb).toBeCloseTo(-6, 6);
+    expect(useAudioStore.getState().eqBand).toBe(1);
+    SPECTRUM_POINTER.doubleClick(c.xOfFreq(1_000), c.yOfEqDb(0));
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(1);
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.freq).toBeCloseTo(4_000, 3);
+  });
+
+  it('点の右クリックで型・チャンネル・オン／オフのメニュー', async () => {
+    const c = await openSpectrum(eqDoc([band]));
+    expect(SPECTRUM_POINTER.contextMenu(10, 10, c.xOfFreq(1_000), c.yOfEqDb(0))).toBe(true);
+    const menu = useMenuStore.getState().menu;
+    expect(menu?.label).toBe(ja.editor.audio.spectrum.bandMenu);
+    const types = menu?.entries[0];
+    if (!types || types === 'separator' || !('submenu' in types)) throw new Error('型の項目がない');
+    types.submenu.find((e) => e.label === ja.editor.audio.spectrum.bandTypes.notch)?.onSelect();
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.type).toBe('notch');
+    useMenuStore.getState().close();
+    expect(SPECTRUM_POINTER.contextMenu(10, 10, 5, 5)).toBe(false);
+  });
+
+  it('イコライザがなければ、ダブルクリックで正規化の前にイコライザを 1 手で足す（P5・P6）', async () => {
+    await open();
+    useEditorStore.setState({
+      doc: {
+        order: [6, 7],
+        nodes: {
+          6: { id: 6, op: 'audio.gain', v: 1, enabled: true, params: { db: 0 } },
+          7: { id: 7, op: 'audio.normalize', v: 1, enabled: true, params: {} },
+        },
+        outputs: [],
+      } as never,
+      selected: null,
+    });
+    setAudioFace('spectrum');
+    const c = spectrumController();
+    if (!c) throw new Error('面がない');
+    c.resize(800, 400, 1);
+    c.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
+    vi.mocked(stepEdit).mockImplementation(() => new Promise(() => undefined));
+    SPECTRUM_POINTER.doubleClick(c.xOfFreq(500), c.yOfEqDb(3));
+    await flush();
+    const steps = vi.mocked(stepEdit).mock.calls[0]?.[1];
+    expect(steps?.[0]).toMatchObject({
+      type: 'commit',
+      edit: { type: 'addNode', at: 1, op: 'audio.eq' },
+    });
   });
 });

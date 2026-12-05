@@ -1,10 +1,11 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../../i18n/ja';
 import type { EditNodeDto } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { Editor } from '../Editor';
+import { useMenuStore } from '../../../components/Menu/menuStore';
 import { useEditorStore } from '../editorStore';
 import { OpsPanel } from '../OpsPanel';
 import { summarizeAudioView, useAudioStore } from './audioStore';
@@ -75,6 +76,7 @@ function openState(nodes: EditNodeDto[] = [], outputs: unknown[] = []) {
       enabled: true,
       inRate: 48_000,
       inFrames: TOTAL,
+      inChannels: 2,
       marks: null,
     })),
   });
@@ -105,7 +107,7 @@ function openState(nodes: EditNodeDto[] = [], outputs: unknown[] = []) {
 }
 
 beforeEach(() => {
-  useAudioStore.setState({ tool: 'select', trim: null, local: null });
+  useAudioStore.setState({ tool: 'select', trim: null, local: null, face: 'wave' });
 });
 
 afterEach(() => {
@@ -120,14 +122,13 @@ afterEach(() => {
 });
 
 describe('音声エディタの画面', () => {
-  it('上部に名前・「48 kHz · 16 ビット · ステレオ · 0:02.000 · WAV · 未保存」・道具、下に再生と選択の欄、左下にカーソル、右下に表示の幅', () => {
+  it('上部に名前と「● 未保存」の印・「48 kHz · 16 ビット · ステレオ · 0:02.000 · WAV」・道具、下に再生と選択の欄、左下にカーソル、右下に表示の幅', () => {
     openState();
     render(<Editor />);
     expect(screen.getByRole('region', { name: a.label })).toBeInTheDocument();
     expect(screen.getByText('loop.wav')).toBeInTheDocument();
-    expect(
-      screen.getByText(`48 kHz · 16 ビット · ステレオ · 0:02.000 · WAV · ${t.unsaved}`),
-    ).toBeInTheDocument();
+    expect(screen.getByText(t.unsaved)).toBeInTheDocument();
+    expect(screen.getByText('48 kHz · 16 ビット · ステレオ · 0:02.000 · WAV')).toBeInTheDocument();
     const select = screen.getByRole('button', { name: t.withKey(a.toolNames.select, 'S') });
     expect(select).toHaveAttribute('aria-pressed', 'true');
     // 下のカプセル：再生の操作と選択の欄
@@ -192,6 +193,17 @@ describe('音声エディタの画面', () => {
     expect(screen.getByText(a.selectionAt('0:00.000', '0:00.500', '0:00.500'))).toBeInTheDocument();
   });
 
+  it('流し解きの間は「変更を反映しています… n%」を波形の札より先に出す（M17 段 3）', () => {
+    openState();
+    const view = useAudioStore.getState().view;
+    useAudioStore.setState({
+      peaksPending: true,
+      view: view ? { ...view, solving: 0.426 } : null,
+    });
+    render(<Editor />);
+    expect(screen.getByText(a.solving('42%'))).toHaveAttribute('aria-live', 'polite');
+    expect(screen.queryByText(a.peaksPending)).toBeNull();
+  });
   it('右パネル：ラウドネス（値・目標との差・そろえる）・出力の形式・失うもの', () => {
     openState([], [{ port: { node: 0, port: 0 }, format: { type: 'to', format: 'mp3' } }]);
     useAudioStore.setState({
@@ -325,5 +337,399 @@ describe('引数の時刻の欄', () => {
     rerender(<OpsPanel time={time} />);
     expect(screen.getByLabelText(a.start)).toHaveValue('0:00.000');
     expect(screen.getByLabelText(a.end)).toHaveValue('0:00.100');
+  });
+});
+
+describe('スペクトルの面（M17 段 5）', () => {
+  it('上部の中央に「波形｜スペクトル」（キーを添えた説明）。押すとスペクトルの面で、右下は周波数の範囲（− ＋ なし）、左下にアナライザが出しているもの', () => {
+    openState();
+    render(<Editor />);
+    const faces = screen.getByRole('group', { name: a.faces });
+    const wave = within(faces).getByRole('button', { name: a.faceNames.wave });
+    const spectrum = within(faces).getByRole('button', { name: a.faceNames.spectrum });
+    expect(wave).toHaveAttribute('aria-pressed', 'true');
+    expect(spectrum).toHaveAttribute('title', t.withKey(a.faceNames.spectrum, '⌘2'));
+    fireEvent.click(spectrum);
+    expect(useAudioStore.getState().face).toBe('spectrum');
+    expect(screen.getByRole('group', { name: a.spectrum.face })).toBeInTheDocument();
+    expect(screen.getByText(a.spectrum.freqRange('20 Hz', '24 kHz'))).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: a.zoomIn })).toBeNull();
+    expect(screen.getByText(a.spectrum.analyzerCursor)).toBeInTheDocument();
+    // 左上に凡例（押せない文字）、右上に今の値を出したボタン（押すと下にメニュー）と［…］
+    const legend = screen.getByRole('list', { name: a.spectrum.legendLabel });
+    expect(within(legend).getByText(a.spectrum.legend.output)).toBeInTheDocument();
+    expect(within(legend).queryByRole('button')).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(a.spectrum.channel, '和') }),
+    );
+    expect(useMenuStore.getState().menu?.label).toBe(a.spectrum.channel);
+    useMenuStore.getState().close();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: a.spectrum.valueLabel(a.spectrum.eqScale, a.spectrum.eqScaleValue(12)),
+      }),
+    );
+    const scale = useMenuStore
+      .getState()
+      .menu?.entries.find((e) => e !== 'separator' && e.label === a.spectrum.eqScaleValue(6));
+    if (!scale || scale === 'separator' || !('onSelect' in scale)) {
+      throw new Error('目盛りの項目がない');
+    }
+    scale.onSelect();
+    expect(useAudioStore.getState().spectrum.eqScale).toBe(6);
+    useMenuStore.getState().close();
+    fireEvent.click(screen.getByRole('button', { name: a.spectrum.settings }));
+    const more = useMenuStore.getState().menu?.entries ?? [];
+    expect(more.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      a.spectrum.fall,
+      a.spectrum.tilt,
+      a.spectrum.range,
+      '-',
+      a.spectrum.resetHold,
+    ]);
+    useMenuStore.getState().close();
+  });
+});
+
+describe('スペクトログラムの面（M17 段 8）', () => {
+  it('切り替えの 3 つ目（⌘3）。右下は表示の幅、下の段は選択の欄、左下に作っている進み', () => {
+    openState([node(5, 'audio.eq')]);
+    render(<Editor />);
+    const faces = screen.getByRole('group', { name: a.faces });
+    const spectro = within(faces).getByRole('button', { name: a.faceNames.spectrogram });
+    expect(spectro).toHaveAttribute('title', t.withKey(a.faceNames.spectrogram, '⌘3'));
+    fireEvent.click(spectro);
+    expect(useAudioStore.getState().face).toBe('spectrogram');
+    expect(screen.getByRole('img', { name: a.spectrogram.of('loop.wav') })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: a.zoomIn })).toBeInTheDocument();
+    expect(screen.queryByText(a.spectrum.analyzerCursor)).toBeNull();
+    // 道具は選択なので、下の段は選択の欄（切り詰める・ループにする）
+    expect(screen.getByRole('button', { name: a.selectionToLoop })).toBeInTheDocument();
+    act(() =>
+      useAudioStore.setState({
+        spectroState: {
+          node: null,
+          side: 'output',
+          rate: 48_000,
+          portChannels: 2,
+          building: true,
+          percent: 42,
+        },
+      }),
+    );
+    expect(screen.getByText(a.spectrogram.building('42%'))).toBeInTheDocument();
+  });
+
+  it('右上の札：見る所（出力・操作 ▸ 前｜後）・チャンネル・下限と、押せない色の凡例', () => {
+    openState([node(5, 'audio.eq'), node(6, 'audio.gain')]);
+    useAudioStore.setState({ face: 'spectrogram', spectroPort: { node: null, side: 'output' } });
+    render(<Editor />);
+    const tg = a.spectrogram;
+    const eq = t.ops['audio.eq']?.name ?? 'audio.eq';
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.port, tg.portOutput) }),
+    );
+    const entries = useMenuStore.getState().menu?.entries ?? [];
+    expect(entries.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      tg.portOutput,
+      '-',
+      eq,
+      t.ops['audio.gain']?.name ?? 'audio.gain',
+    ]);
+    const eqEntry = entries[2];
+    if (!eqEntry || eqEntry === 'separator' || !('submenu' in eqEntry)) {
+      throw new Error('操作の項目がない');
+    }
+    expect(eqEntry.submenu.map((e) => e.label)).toEqual([tg.portSide.input, tg.portSide.output]);
+    act(() => eqEntry.submenu[1]?.onSelect());
+    useMenuStore.getState().close();
+    expect(useAudioStore.getState().spectroPort).toEqual({ node: 5, side: 'output' });
+    expect(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.port, tg.portOf(eq, 'output')) }),
+    ).toBeInTheDocument();
+    // チャンネル（ステレオ：分ける・和・L・R・M・S）
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.channels, tg.split) }),
+    );
+    const channels = useMenuStore.getState().menu?.entries ?? [];
+    expect(channels.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      tg.split,
+      '和',
+      'L',
+      'R',
+      'M',
+      'S',
+    ]);
+    useMenuStore.getState().close();
+    // 下限
+    fireEvent.click(
+      screen.getByRole('button', { name: a.spectrum.valueLabel(tg.floor, tg.floorValue(-90)) }),
+    );
+    const floors = useMenuStore.getState().menu?.entries ?? [];
+    expect(floors.map((e) => (e === 'separator' ? '-' : e.label))).toEqual([
+      '−60 dB',
+      '−90 dB',
+      '−120 dB',
+    ]);
+    const deep = floors[2];
+    if (!deep || deep === 'separator' || !('onSelect' in deep)) throw new Error('下限がない');
+    act(() => deep.onSelect());
+    useMenuStore.getState().close();
+    expect(useAudioStore.getState().spectrogram.floor).toBe(-120);
+    const legend = screen.getByRole('img', { name: tg.legendLabel(-120) });
+    expect(within(legend).queryByRole('button')).toBeNull();
+    act(() =>
+      useAudioStore.setState({
+        spectrogram: { channels: { type: 'split' }, floor: -90 },
+      }),
+    );
+  });
+
+  it('モノラルはチャンネルの札を押せない', () => {
+    openState();
+    useAudioStore.setState({
+      face: 'spectrogram',
+      source: { ...useAudioStore.getState().source!, channels: 1 },
+      view: { ...useAudioStore.getState().view!, channels: 1 },
+    });
+    render(<Editor />);
+    expect(
+      screen.getByRole('button', {
+        name: a.spectrum.valueLabel(a.spectrogram.channels, a.spectrogram.split),
+      }),
+    ).toBeDisabled();
+  });
+});
+
+describe('イコライザのバンドの表とキー（M17 段 5）', () => {
+  const eqNode = (bands: unknown[]): EditNodeDto =>
+    ({
+      id: 5,
+      op: 'audio.eq',
+      v: 1,
+      enabled: true,
+      params: { bands, phase: 'minimum', gainDb: 0 },
+      log: null,
+    }) as unknown as EditNodeDto;
+  const bell = (freq: number, gainDb: number, enabled = true) => ({
+    type: 'bell',
+    freq,
+    gainDb,
+    q: 1,
+    slope: 12,
+    channel: 'all',
+    enabled,
+  });
+
+  beforeEach(() => {
+    useAudioStore.setState({ eqBand: null, eqLocal: null, eqAnnounce: '' });
+  });
+
+  it('右パネル：「n バンドのうち m が有効」・行（押すと選ぶ）・オンのスイッチ・バンドを足す・選んだバンドの欄・位相の欄（M17 段 7）', () => {
+    openState([eqNode([bell(1_000, -5), bell(4_000, 3, false)])]);
+    useEditorStore.setState({ selected: 5 });
+    render(<Editor />);
+    const s = a.spectrum;
+    expect(screen.getByText(s.bandCount(2, 1))).toBeInTheDocument();
+    expect(
+      screen.getByRole('group', { name: t.ops['audio.eq']?.params.phase ?? '位相' }),
+    ).toBeInTheDocument();
+    const rows = within(screen.getByRole('list', { name: s.bands })).getAllByRole('button');
+    expect(rows).toHaveLength(2);
+    fireEvent.click(rows[1] as HTMLElement);
+    expect(useAudioStore.getState().eqBand).toBe(1);
+    expect(screen.getByRole('group', { name: /バンド 2/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch', { name: s.bandEnabled(2) }));
+    expect(useAudioStore.getState().eqLocal?.bands[1]?.enabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: s.addBand }));
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(3);
+    expect(useAudioStore.getState().eqBand).toBe(2);
+  });
+
+  it('面のキー：選んだバンドを ←→ で周波数・↑↓ で利得・⌫ で消す、[ ] で前・次。選んでいなければ何もしない。行の ↑↓ でバンドを移る', () => {
+    openState([eqNode([bell(1_000, 0), bell(4_000, 0)])]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ face: 'spectrum' });
+    render(<Editor />);
+    const face = screen.getByRole('group', { name: a.spectrum.face });
+    const key = (target: HTMLElement, k: string, init: KeyboardEventInit = {}) =>
+      fireEvent.keyDown(target, { key: k, bubbles: true, ...init });
+    key(face, 'ArrowRight');
+    expect(useAudioStore.getState().eqLocal).toBeNull();
+    key(face, ']');
+    expect(useAudioStore.getState().eqBand).toBe(0);
+    key(face, 'ArrowRight');
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.freq).toBeCloseTo(1_000 * 2 ** (1 / 12), 6);
+    key(face, 'ArrowUp', { shiftKey: true });
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.gainDb).toBeCloseTo(2, 9);
+    expect(useAudioStore.getState().eqAnnounce).toContain('バンド 1');
+    key(face, 'Backspace');
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(1);
+    // 行のキー
+    useAudioStore.setState({ eqLocal: null, eqBand: null });
+    const rows = within(screen.getByRole('list', { name: a.spectrum.bands })).getAllByRole(
+      'button',
+    );
+    key(rows[0] as HTMLElement, 'ArrowDown');
+    expect(useAudioStore.getState().eqBand).toBe(1);
+  });
+
+  it('⌫ はバンドだけを消し、イコライザの操作は消さない。行の ⌫ のあとフォーカスは残りの行（なければ［＋ バンドを足す］）へ', async () => {
+    openState([eqNode([bell(1_000, 0), bell(4_000, 0)])]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ face: 'spectrum' });
+    render(<Editor />);
+    const face = screen.getByRole('group', { name: a.spectrum.face });
+    const key = (target: Element, k: string) =>
+      fireEvent.keyDown(target, { key: k, bubbles: true });
+    // バンドを選んでいない面の ⌫：何もしない（操作も消さない）
+    key(face, 'Backspace');
+    expect(useEditorStore.getState().doc.order).toContain(5);
+    expect(useAudioStore.getState().eqLocal).toBeNull();
+    const list = screen.getByRole('list', { name: a.spectrum.bands });
+    const last = within(list).getAllByRole('button')[1] as HTMLElement;
+    last.focus();
+    key(last, 'Backspace');
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(1);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(list).getAllByRole('button')[0]),
+    );
+    key(document.activeElement as Element, 'Backspace');
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(0);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: a.spectrum.addBand })),
+    );
+    expect(useEditorStore.getState().doc.order).toContain(5);
+  });
+
+  it('行を押して ⌫ を押すと、そのバンドだけ消える（押した行にフォーカスを移す。WebKit はボタンを押してもフォーカスを移さない）', () => {
+    openState([eqNode([bell(1_000, 0), bell(4_000, 0)])]);
+    useEditorStore.setState({ selected: 5 });
+    render(<Editor />);
+    const list = screen.getByRole('list', { name: a.spectrum.bands });
+    const row = within(list).getAllByRole('button')[0] as HTMLElement;
+    // jsdom の click もフォーカスを移さない（WebKit と同じ）
+    fireEvent.click(row);
+    expect(document.activeElement).toBe(row);
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Backspace', bubbles: true });
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(1);
+    expect(useEditorStore.getState().doc.order).toContain(5);
+  });
+
+  it('ソロ（M17 段 6）：面で Q を押している間だけ（繰り返し・バンドを選んでいないときは何もしない）、［ソロで聞く］は押すたびに切り替え、チルトは押せない', () => {
+    openState([eqNode([bell(1_000, 0), { ...bell(4_000, 0), type: 'tilt' }])]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ face: 'spectrum', soloOn: false, soloHeld: false });
+    render(<Editor />);
+    const face = screen.getByRole('group', { name: a.spectrum.face });
+    fireEvent.keyDown(face, { key: 'q', bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(false);
+    fireEvent.keyDown(face, { key: ']', bubbles: true });
+    fireEvent.keyDown(face, { key: 'q', bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(true);
+    fireEvent.keyUp(face, { key: 'q', bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(false);
+    fireEvent.keyDown(face, { key: 'q', repeat: true, bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(false);
+    // ⌘ を押したらやめる（⌘ を押している間に離した Q の keyup は届かない）
+    fireEvent.keyDown(face, { key: 'q', bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(true);
+    fireEvent.keyDown(face, { key: 'Meta', metaKey: true, bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(false);
+    // 右パネルの［ソロで聞く］
+    const solo = screen.getByRole('button', { name: a.spectrum.solo });
+    expect(solo).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(solo);
+    expect(useAudioStore.getState().soloOn).toBe(true);
+    expect(solo).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(solo);
+    expect(useAudioStore.getState().soloOn).toBe(false);
+    // チルトは押せない（Q も効かない）
+    act(() => useAudioStore.setState({ eqBand: 1 }));
+    expect(screen.getByRole('button', { name: a.spectrum.solo })).toBeDisabled();
+    fireEvent.keyDown(face, { key: 'q', bubbles: true });
+    expect(useAudioStore.getState().soloHeld).toBe(false);
+  });
+
+  it('聞き比べの隣の［音量を合わせて聞く］（M17 段 6）：押すたびに切り替え、下げている量か計っていることを読み上げに添える', () => {
+    openState();
+    useAudioStore.setState({ matchOn: false, matchInfo: null });
+    render(<Editor />);
+    const button = screen.getByRole('button', { name: a.match });
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(button);
+    expect(useAudioStore.getState().matchOn).toBe(true);
+    act(() =>
+      useAudioStore.setState({
+        matchInfo: { source: 0, edited: -6, bypassing: false, pending: false, unmeasured: false },
+      }),
+    );
+    const lowered = a.matchLowered(a.matchWho.edited, '6.0 dB');
+    expect(button).toHaveAccessibleDescription(lowered);
+    expect(button).toHaveAttribute('title', `${a.match}：${lowered}`);
+    act(() =>
+      useAudioStore.setState({
+        matchInfo: { source: 0, edited: -2.5, bypassing: true, pending: false, unmeasured: false },
+      }),
+    );
+    expect(button).toHaveAccessibleDescription(a.matchLowered(a.matchWho.audition, '2.5 dB'));
+    act(() =>
+      useAudioStore.setState({
+        matchInfo: { source: 0, edited: 0, bypassing: false, pending: true, unmeasured: false },
+      }),
+    );
+    expect(button).toHaveAccessibleDescription(a.matchMeasuring);
+    // 計れない音（無音など）があって合わせられない：計っているとは言わない
+    act(() =>
+      useAudioStore.setState({
+        matchInfo: { source: 0, edited: 0, bypassing: false, pending: false, unmeasured: true },
+      }),
+    );
+    expect(button).toHaveAccessibleDescription(a.matchUnmeasured);
+    fireEvent.click(button);
+    expect(useAudioStore.getState().matchOn).toBe(false);
+  });
+
+  it('カプセルの［一時的に外して聞く］（M17 段 6）：押すたびに切り替え、外した音を用意している間はその進み', () => {
+    openState([eqNode([bell(2_800, -5)])]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ face: 'spectrum', bypass: null });
+    render(<Editor />);
+    const button = screen.getByRole('button', { name: a.spectrum.bypass });
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(button);
+    expect(useAudioStore.getState().bypass).toBe(5);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    act(() => {
+      const v = useAudioStore.getState().view;
+      if (!v) throw new Error('表示がない');
+      useAudioStore.setState({
+        view: {
+          ...v,
+          audition: {
+            node: 5,
+            phase: { type: 'solving', progress: 0.4 },
+            valid: [],
+            loudness: { type: 'idle' },
+          },
+        },
+      });
+    });
+    expect(screen.getByText(a.spectrum.bypassPreparing('40%'))).toBeInTheDocument();
+    fireEvent.click(button);
+    expect(useAudioStore.getState().bypass).toBeNull();
+    expect(screen.queryByText(a.spectrum.bypassPreparing('40%'))).toBeNull();
+  });
+
+  it('スペクトルのときのカプセルの下の段：選んだバンドの読みと使い方の一言', () => {
+    openState([eqNode([bell(2_800, -5)])]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ face: 'spectrum', eqBand: 0 });
+    render(<Editor />);
+    const capsule = screen.getByRole('toolbar', { name: t.toolSettings });
+    expect(capsule.textContent).toContain(
+      a.spectrum.bandReading(1, 'ベル · 2.80 kHz · −5.0 dB · Q 1.00'),
+    );
+    expect(screen.getByText(a.spectrum.usage)).toBeInTheDocument();
   });
 });

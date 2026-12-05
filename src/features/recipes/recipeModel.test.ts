@@ -76,6 +76,31 @@ describe('recipeModel', () => {
     expect(rows[0]?.bound).toEqual([]);
   });
 
+  it('イコライザは初めから含め、音声のレシピにし、行の要約はバンドの数（M17 段 9）', () => {
+    const eq: RecipeNodeLike = {
+      id: 7,
+      op: 'audio.eq',
+      v: 1,
+      params: {
+        bands: [
+          { type: 'lowCut', freq: 60, slope: 24 },
+          { type: 'bell', freq: 600, gainDb: -6, q: 2, channel: 'mid' },
+          { type: 'highShelf', freq: 2500, gainDb: 3, q: 0.707, channel: 'side' },
+        ],
+        phase: 'linear',
+        gainDb: -1,
+      },
+    };
+    expect(includedByDefault(eq)).toBe(true);
+    expect(defaultKeep([trim, eq])).toEqual([6, 7]);
+    expect(recipeMedia([eq.op])).toBe('audio');
+    const rows = recipeRows([eq], []);
+    expect(rows[0]?.name).toBe(opName('audio.eq'));
+    expect(rows[0]?.summary).toContain(ja.editor.bandCount('3'));
+    // バンドの列は結び付けない（元によらない）
+    expect(bindSlots([eq], [7])).toEqual([]);
+  });
+
   it('出力の形式は指定したときだけ', () => {
     expect(outputFormat([{ format: { type: 'keep' } }])).toBeNull();
     expect(outputFormat([{ format: { type: 'to', format: 'png' } }])).toBe('png');

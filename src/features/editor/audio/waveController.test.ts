@@ -415,6 +415,39 @@ describe('裏の仕事の頼みの連鎖', () => {
     expect(idle).toHaveLength(5);
   });
 
+  it('流し解きの間（solving）は、ドラッグ中でも手が止まって 150 ms で work: true を頼み、応えのたびに続ける。再生の頼みにも work を載せる（M17 段 3）', () => {
+    const { c, clock, idle } = setup();
+    const solving = (p: number) =>
+      audioView({
+        work: true,
+        solving: p,
+        peaks: { rev: 3, changed: { type: 'spans', spans: [] } },
+      });
+    c.setInteracting(true);
+    c.applyView(solving(0));
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle).toHaveLength(1);
+    expect(idle[0]).toEqual([expect.objectContaining({ work: true, interacting: true }), true]);
+    c.applyView(solving(0.3), true);
+    clock.advance(0);
+    expect(idle).toHaveLength(2);
+    // ドラッグの手が出たら連鎖をやめ、止まって 150 ms から（操作中のまま）
+    c.noteSent(false);
+    c.applyView(solving(0), false);
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle).toHaveLength(3);
+    expect(idle[2]?.[0].work).toBe(true);
+    // 再生の先読みの頼みも流し解きを進める
+    c.applyView(solving(0.5), true);
+    c.setPlaybackSpans([{ start: 0, end: CHUNK }]);
+    expect(idle.at(-1)).toEqual([expect.objectContaining({ work: true }), false]);
+    // 解き終えたら（solving が null・work が偽）、操作中は頼まない
+    c.applyView(audioView({ work: false, solving: null }), true);
+    const n = idle.length;
+    clock.advance(WAVE_IDLE_MS * 3);
+    expect(idle).toHaveLength(n);
+  });
+
   it('work が偽になったら止まる（ラウドネスの仕事が終わったときも）', () => {
     const { c, clock, idle } = started();
     c.applyView(done(), true);
@@ -636,5 +669,166 @@ describe('ズームと再生位置', () => {
     expect(c.xOf(0)).toBe(100);
     expect(c.frameAt(550)).toBe(450);
     expect(c.frameAt(-50)).toBe(0);
+  });
+});
+
+describe('スペクトルの面の頼みと細い波形の帯（M17 段 5）', () => {
+  const spec = [
+    {
+      node: 3,
+      side: 'input' as const,
+      channel: { type: 'sum' as const },
+      spans: [{ start: 0, end: 65_536 }],
+    },
+    {
+      node: 3,
+      side: 'output' as const,
+      channel: { type: 'sum' as const },
+      spans: [{ start: 0, end: 65_536 }],
+    },
+  ];
+
+  it('spec がなければ今までと同じ頼み（spec の欄なし）。あれば手・再生・裏の仕事のどの頼みにも載る', () => {
+    const { c, clock, idle } = setup();
+    c.applyView(audioView({ work: true }));
+    expect('spec' in c.viewport()).toBe(false);
+    c.setSpec(spec);
+    expect(c.viewport().spec).toEqual(spec);
+    // spec だけが変わったら止まって 150 ms で頼む（裏の仕事が残っていれば work: true）
+    clock.advance(WAVE_IDLE_MS);
+    const last = idle[idle.length - 1]?.[0];
+    expect(last?.spec).toEqual(spec);
+    expect(last?.work).toBe(true);
+    // 再生の頼みにも載る
+    c.setPlaybackSpans([{ start: 0, end: 131_072 }]);
+    expect(idle[idle.length - 1]?.[0].spec).toEqual(spec);
+    c.setSpec(null);
+    expect('spec' in c.viewport()).toBe(false);
+  });
+
+  it('同じ spec では頼み直さない', () => {
+    const { c, clock, idle } = setup();
+    c.applyView(audioView());
+    c.setSpec(spec);
+    clock.advance(WAVE_IDLE_MS);
+    const n = idle.length;
+    c.setSpec(spec.map((r) => ({ ...r, spans: [...r.spans] })));
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle.length).toBe(n);
+  });
+
+  it('裏の仕事の理由は別々に数える（ラウドネスが終わっても平均を計っていれば続ける）', () => {
+    const { c, clock, idle } = setup();
+    c.applyView(audioView());
+    c.setExtraWork(true, 'loudness');
+    c.setExtraWork(true, 'specAverage');
+    c.setExtraWork(false, 'loudness');
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle[idle.length - 1]?.[0].work).toBe(true);
+  });
+
+  it('帯：曲の全体を 1 段にまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は頼まない。戻すと前の区間', async () => {
+    const { c, io } = setup();
+    c.applyView(audioView({ peaks: { rev: 3 } }));
+    c.zoomStep(1);
+    const zoomed = c.window;
+    io.resolve(peaksUrl(3, 65536, 0), tileBytes(65536, 0, TOTAL, 2, 100));
+    await settle();
+    c.setStrip(true);
+    expect(c.window).toEqual({ start: 0, span: TOTAL });
+    expect(c.layout().lanes).toHaveLength(1);
+    expect(c.layout().overview.h).toBe(0);
+    const scene = c.scene();
+    expect(scene.channels).toBe(1);
+    expect(scene.lanes[0]).toBeLessThan(0);
+    expect(scene.lanes[1]).toBeGreaterThan(0);
+    c.zoomStep(1);
+    c.panBy(100);
+    expect(c.window).toEqual({ start: 0, span: TOTAL });
+    expect(c.viewport().visible).toEqual({ start: 0, end: TOTAL });
+    c.setStrip(false);
+    expect(c.window).toEqual(zoomed);
+  });
+});
+
+describe('スペクトログラムの面（M17 段 8）', () => {
+  const req = {
+    node: null,
+    side: 'output' as const,
+    channels: { type: 'split' as const },
+    width: 1000,
+    anchor: 0,
+  };
+  const labels = { names: ['L', 'R'], bands: 491, nyquist: 24_000 };
+
+  it('段の中身を描かず、段の数は名前の数。見えている区間の段と PCM は取らず、全体図の段だけ', async () => {
+    const { c, io } = setup();
+    c.setSpectrogram({ ...labels, names: ['和'] });
+    c.applyView(audioView({ peaks: { rev: 3 } }));
+    expect(c.spectrogramMode).toBe(true);
+    expect(c.layout().lanes).toHaveLength(1);
+    // 深く拡大しても PCM で描かず、PCM の区間も頼まない
+    for (let i = 0; i < 12; i++) c.zoomStep(1);
+    expect(c.viewport().spans).toEqual([]);
+    io.resolve(peaksUrl(3, 65536, 0), tileBytes(65536, 0, TOTAL, 2, 100));
+    await settle();
+    expect(io.calls.every((u) => u === peaksUrl(3, 65536, 0))).toBe(true);
+    const scene = c.scene();
+    expect(scene.spectro?.names).toEqual(['和']);
+    expect(scene.mode).toBe('empty');
+    expect(Array.from(scene.has.subarray(0, scene.columns)).every((h) => h === 0)).toBe(true);
+    // 全体図は最も粗い段で、出力のチャンネルの数のまま
+    expect(scene.overviewHas[0]).toBe(1);
+    expect(scene.channels).toBe(2);
+    // 戻すと PCM の区間を頼む
+    c.setSpectrogram(null);
+    expect(c.layout().lanes).toHaveLength(2);
+    expect(c.viewport().spans.length).toBeGreaterThan(0);
+  });
+
+  it('頼みに spectro を載せ、変わったら止まって 150 ms で頼む。同じなら頼み直さない', () => {
+    const { c, clock, idle } = setup();
+    c.applyView(audioView({ work: true }));
+    expect('spectro' in c.viewport()).toBe(false);
+    c.setSpectro(req);
+    expect(c.viewport().spectro).toEqual(req);
+    clock.advance(WAVE_IDLE_MS);
+    const last = idle[idle.length - 1]?.[0];
+    expect(last?.spectro).toEqual(req);
+    expect(last?.work).toBe(true);
+    const n = idle.length;
+    c.setSpectro({ ...req });
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle.length).toBe(n);
+    // 再生の頼みにも載る
+    c.setPlaybackSpans([{ start: 0, end: 131_072 }]);
+    expect(idle[idle.length - 1]?.[0].spectro).toEqual(req);
+    c.setSpectro(null);
+    expect('spectro' in c.viewport()).toBe(false);
+  });
+
+  it('描くたびに onRender で同じ窓と割り付けを渡す', () => {
+    const clock = fakeClock();
+    const rendered: WaveScene[] = [];
+    const c = new WaveController({
+      draw: () => undefined,
+      scheduler: clock.scheduler,
+      now: clock.now,
+      fetch: fakeFetch().fetch,
+      onRender: (scene) => rendered.push(scene),
+    });
+    c.attach(document.createElement('canvas'));
+    c.resize(1000, 300, 2);
+    c.setSession(S);
+    c.setShape({ rate: 48_000, channels: 2, frames: TOTAL });
+    c.setSpectrogram(labels);
+    clock.flushFrames();
+    c.zoomStep(1);
+    clock.flushFrames();
+    const last = rendered[rendered.length - 1];
+    expect(last?.spectro).toEqual(labels);
+    expect(last?.window).toEqual(c.window);
+    expect(last?.layout).toEqual(c.layout());
+    expect(last?.inner).toEqual(c.inner());
   });
 });

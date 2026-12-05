@@ -127,6 +127,53 @@ describe('波形を描く', () => {
     expect(y1).toBeCloseTo(top, 6);
   });
 
+  it('スペクトログラムの面：段の線を描かず、周波数（100・1k・10k）と段の名前、選択の両端の線を描く', async () => {
+    const clock = fakeClock();
+    const total = 48_000 * 10;
+    const make = async (spectro: boolean) => {
+      const c = new WaveController({
+        scheduler: clock.scheduler,
+        fetch: async () => tileBytes(65536, 0, total, 2, 1000),
+      });
+      c.resize(1000, 300, 1);
+      c.setSession('ab');
+      if (spectro) c.setSpectrogram({ names: ['L', 'R'], bands: 491, nyquist: 24_000 });
+      c.applyView(audioView({ frames: total, peaks: { frames: total, rev: 1 } }));
+      await settle();
+      c.setOverlay({
+        cursor: null,
+        selection: { start: 48_000, end: 96_000 },
+        trim: null,
+        fade: null,
+        loop: null,
+        loopFlags: false,
+        markers: [],
+      });
+      const { canvas, calls } = recordingCanvas();
+      drawWave(canvas, c.scene());
+      return { calls, scene: c.scene() };
+    };
+    const wave = await make(false);
+    const spectro = await make(true);
+    const rects = (calls: [string, unknown[]][]) => calls.filter(([n]) => n === 'fillRect').length;
+    // 段の線（1 列 1 本）がないぶん少ない
+    expect(rects(wave.calls)).toBeGreaterThan(rects(spectro.calls) + 500);
+    const texts = spectro.calls.filter(([n]) => n === 'fillText').map(([, a]) => a[0]);
+    for (const label of ['100', '1k', '10k', 'L', 'R']) expect(texts).toContain(label);
+    // 選択の両端の 1px（段の高さいっぱいで幅 1 の矩形。波形の面にはない）
+    const { inner, layout } = spectro.scene;
+    const a = Math.round(inner.x + (48_000 / total) * inner.w);
+    const b = Math.round(inner.x + (96_000 / total) * inner.w);
+    const last = layout.lanes[layout.lanes.length - 1];
+    const lanesH = (last ? last.y + last.h : 0) - (layout.lanes[0]?.y ?? 0);
+    const edges = (calls: [string, unknown[]][]) =>
+      calls
+        .filter(([n, args]) => n === 'fillRect' && args[2] === 1 && args[3] === lanesH)
+        .map(([, args]) => args[0]);
+    expect(edges(spectro.calls)).toEqual([a, b - 1]);
+    expect(edges(wave.calls)).toEqual([]);
+  });
+
   it('文脈が取れなければ何もしない', () => {
     const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
     const c = new WaveController();

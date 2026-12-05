@@ -174,6 +174,34 @@ fn answer(
         let body = edit_audio::serve_pcm(engine, session, *rev, *start, *end);
         return pcm_body_response(body, route.cache_control(), head);
     }
+    if let Route::EditSpec {
+        session,
+        key,
+        channel,
+        level,
+        tile,
+    } = &route
+    {
+        let Some(engine) = served.engine else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        return match kura_core::edit::editor::audio::spec::serve_spec(
+            engine, session, key, channel, *level, *tile,
+        ) {
+            Ok(body) => bytes_response(
+                body,
+                "application/octet-stream",
+                route.cache_control(),
+                head,
+            ),
+            Err(err) => {
+                tracing::debug!(%err, "kura:// のエディタのスペクトルのタイルを返せません");
+                empty(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                )
+            }
+        };
+    }
     if let Route::EditPeaks {
         session,
         rev,
@@ -198,6 +226,19 @@ fn answer(
                 )
             }
         };
+    }
+    if let Route::EditAuditionPcm {
+        session,
+        id,
+        start,
+        end,
+    } = &route
+    {
+        let Some(engine) = served.engine else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let body = edit_audio::serve_audition_pcm(engine, session, id, *start, *end);
+        return pcm_body_response(body, route.cache_control(), head);
     }
     if let Route::EditInputPcm {
         session,
@@ -1182,6 +1223,66 @@ mod tests {
         ] {
             assert_eq!(get(&with, path.clone()).status(), status, "{path}");
         }
+        // スペクトルのタイル（M17 段 4。immutable）：表示の頼みの spec で作ったものだけ
+        let spec_vp = Viewport::Audio(editor::AudioViewport {
+            spec: vec![editor::audio::spec::SpecRequest {
+                node: None,
+                side: editor::audio::spec::SpecSide::Output,
+                channel: kura_engine::audio::spec::SpecChannel::Sum,
+                spans: vec![(0, 70_000)],
+            }],
+            work: false,
+            ..editor::AudioViewport::idle()
+        });
+        let out = editor::view(&env, &s, &spec_vp).unwrap();
+        let key = match &out.view {
+            ViewOutcome::Shown(ViewInfo::Audio(info)) => {
+                assert_eq!(info.spec[0].ready, vec![(0, 2)], "{:?}", info.spec[0]);
+                info.spec[0].key.clone()
+            }
+            other => panic!("音声を表示できませんでした: {other:?}"),
+        };
+        let tile = get(&with, format!("/edit/{s}/spec/{key}/sum/0/1"));
+        assert_eq!(tile.status(), StatusCode::OK);
+        assert_eq!(&tile.body()[..4], b"kst1");
+        assert_eq!(
+            header_of(&tile, "content-type").as_deref(),
+            Some("application/octet-stream")
+        );
+        assert_eq!(header_of(&tile, "cache-control").as_deref(), IMMUTABLE);
+        assert_decorated(&tile, &origin, "spec");
+        let spec_head = reply(
+            Some(&with),
+            &request("HEAD", &format!("/edit/{s}/spec/{key}/sum/0/0"), &[]),
+            &origin,
+            true,
+        );
+        assert_eq!(spec_head.status(), StatusCode::OK);
+        assert!(spec_head.body().is_empty());
+        for path in [
+            format!("/edit/{s}/spec/{key}/sum/0/2"),
+            format!("/edit/{s}/spec/{key}/0/0/0"),
+            format!("/edit/{s}/spec/{}/sum/0/0", "0".repeat(32)),
+            format!("/edit/abc/spec/{key}/sum/0/0"),
+            format!("/edit/{s}/spec/{key}/sum/0/00"),
+            format!("/edit/{s}/spec/{key}/sum/00/0"),
+            // 段の入らない古い形
+            format!("/edit/{s}/spec/{key}/sum/0"),
+        ] {
+            assert_eq!(
+                get(&with, path.clone()).status(),
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+        let no_engine = Served {
+            layout: session.library().layout(),
+            engine: None,
+        };
+        assert_eq!(
+            get(&no_engine, format!("/edit/{s}/spec/{key}/sum/0/0")).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         let head = reply(
             Some(&with),
             &request("HEAD", &format!("/edit/{s}/{rev}/pcm/0-10"), &[]),

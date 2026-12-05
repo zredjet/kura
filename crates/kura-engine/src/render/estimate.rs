@@ -127,9 +127,19 @@ pub struct EstimateSpec<'a> {
     /// 先に見る。その出力を書き出すなら（`outputs`）、流して書く量で数える（M13 段 3：窓の出力 ＋ エンコーダの
     /// `Encoder::stream_work_bytes` ＋ 値のダイジェストの作業領域 ＋ 遅延の入力の `resident`。書いたバイト列は持たない）。
     pub stream: Option<OutputId>,
+    /// ポートの範囲（流し解きの仕事 `PresolveJob` が、申告したノードの入力のポートを区切りで流す窓。M17 段 3）の見積もり：
+    /// ポートがノードなら、そのノードを `area` だけ描く量（範囲の描画と同じ数え方）、＋ 渡す窓の写し（区間 × チャンネル ×
+    /// 4）。`area`・`stream` より先に見て、出力は数えない。
+    pub port_area: Option<(PortRef, crate::render::region::Area)>,
 }
 
 impl<'a> EstimateSpec<'a> {
+    /// ポート `port` の値を `area` だけ描いて流す見積もりにする（[`EstimateSpec::port_area`]。M17 段 3）。
+    pub fn port_area(mut self, port: PortRef, area: crate::render::region::Area) -> Self {
+        self.port_area = Some((port, area));
+        self
+    }
+
     /// 描くだけの見積もり（入力はメモリにあって数える・書き出さない・ダイジェストを取らない）。`tasks` は並列の数。
     pub fn new(tasks: u64) -> Self {
         Self {
@@ -313,7 +323,23 @@ struct RegionCost {
     bytes: BTreeMap<NodeId, u64>,
     /// 流し解きの量（入力のポートを窓で描いて流す間の最大 ＋ 解析の結果。核で描く間の量との大きいほうを数える）。
     presolve: BTreeMap<NodeId, u64>,
+    /// 描いたノードが解いて、描画の終わりまで持つ解析の結果（範囲の描画の中の表 `Presolved` が持つ。M17 段 1）：このノードの
+    /// 申告の結果と、その流し解きの中で解いた上流の結果（入れ子）。`render_stage` は鍵ごとに 1 度だけ数え、このノードを
+    /// 描いたあとの段に足し続ける（上流の結果は、このノードを描く間にも生きている）。
+    held: BTreeMap<NodeId, Held>,
+    /// 流し解きの量（`presolve`）に結果を入れた申告の鍵（このノードのもの）。呼び手の帳簿が先に数えてあれば、その分だけを
+    /// 流し解きの量から引く。
+    presolve_keys: BTreeMap<NodeId, Vec<(NodeId, usize)>>,
 }
+
+/// 描画の終わりまで持つ解析の結果：（解析するノード, 申告の番号）→ 結果の見積もりのバイト数。同じ表は同じ鍵になるので、
+/// 入れ子の流し解きで何度出てきても 1 度だけ数える（M17 段 1）。
+type Held = BTreeMap<(NodeId, usize), u64>;
+
+/// 流し解きの見積もりの覚え（上流のポートのノード, 長さ, すでに解いてある鍵）→（窓を描いて流す間の最大, その中で解いて
+/// 持つ結果）。流し解きは上流のポートの全体を流すので、外の窓によらない。入れ子の鎖で同じポートを何度も数えないようにする
+/// （k 段で 3^k 回にならない。M17 段 1）。
+type PresolveMemo = BTreeMap<(NodeId, u64, Vec<(NodeId, usize)>), (u64, Held)>;
 
 /// キャッシュに当たるもの（描かないノードと、量子化した出力の番号）。
 #[derive(Default)]
@@ -331,6 +357,9 @@ impl Engine {
         spec: &EstimateSpec<'_>,
         cache: Option<CacheProbe<'_>>,
     ) -> Result<MemoryEstimate, EngineError> {
+        if spec.port_area.is_some() {
+            return self.estimate_with(plan, spec, cache, false, None);
+        }
         let Some(out) = spec.stream else {
             return self.estimate_with(plan, spec, cache, false, None);
         };
@@ -420,16 +449,72 @@ impl Engine {
             input_buf.insert(*id, ledger.add(bytes));
         }
         // 描く（範囲の描画なら、後ろからの走査で描くノードと量を求めておく）
-        let region = match &spec.area {
-            Some((out, area)) => self.output_region(plan, *out, area, &hits, cache, tasks, pad)?,
-            None => None,
+        let region = match (&spec.port_area, &spec.area) {
+            (Some((PortRef::Node { id }, area)), _) => {
+                Some(self.node_region(plan, *id, area, &hits, cache, tasks)?)
+            }
+            // 計画の入力のポートは描かない（流す窓の写しだけ。下で数える）
+            (Some((PortRef::Input { .. }, _)), _) => Some(RegionCost::default()),
+            (None, Some((out, area))) => {
+                self.output_region(plan, *out, area, &hits, cache, tasks, pad)?
+            }
+            (None, None) => None,
         };
-        let (mut render, nodes) =
-            self.render_stage(plan, &mut ledger, &input_buf, &hits, region.as_ref(), tasks)?;
+        // 流す出力（`output_stream`）は解いた結果を呼び出しをまたいで持つので、2 つ目からの窓では、表は窓の頭から生きている：
+        // 描く結果をすべて頭から数えておく（保守的。M17 段 1）
+        let mut pre = BTreeSet::new();
+        if let (Some(_), Some(rc)) = (streamed, region.as_ref()) {
+            let mut all = Held::new();
+            for set in rc.held.values() {
+                for (k, b) in set {
+                    let e = all.entry(*k).or_insert(0);
+                    *e = (*e).max(*b);
+                }
+            }
+            ledger.add(all.values().fold(0u64, |a, b| a.saturating_add(*b)));
+            pre = all.into_keys().collect();
+        }
+        let (mut render, nodes) = self.render_stage(
+            plan,
+            &mut ledger,
+            &input_buf,
+            &hits,
+            region.as_ref(),
+            tasks,
+            &pre,
+        )?;
         // 出力：量子化した値は新しい値（量子化は音声の出力だけ）。範囲の描画は頼んだ区間のチャンクの分だけを量子化する
         // （入力をそのまま出す出力・外したノードだけの鎖・全体で描いた出力のノードも同じ。render/area.rs の `AudioFinish`）。
         // ダイジェストは出力ごとに帯を持つ（範囲の描画は頼んだ出力の描いた分だけ）
+        if let Some((port, area)) = &spec.port_area {
+            // 流す窓の写し（`read_planes`）と、写す間も持っている窓の値。帳簿は最後の使い手の表どおりにポートのノードの値を
+            // 落としているが、流れはその値を持ったまま写す（出力のポートは表から外れているので、出力の流れでは起きない）。
+            // 新しく作る値ならその大きさ、キャッシュに当たる・外したノード・計画の入力（遅延の源から読む窓）は写しと同じ大きさ
+            let shape = super::area::Shapes::of(plan).port(port);
+            if let Some(
+                s @ Shape::Audio {
+                    channels, frames, ..
+                },
+            ) = shape
+            {
+                let target = super::area::clip_to_canvas(area, &s);
+                let copy = super::audio::covered_frames(&target, frames.max())
+                    .saturating_mul(u64::from(channels))
+                    .saturating_mul(4);
+                let held = match port {
+                    PortRef::Node { id } => {
+                        nodes.iter().find(|n| n.id == *id).map_or(0, |n| n.value)
+                    }
+                    PortRef::Input { .. } => 0,
+                };
+                ledger.add(copy.saturating_add(if held > 0 { held } else { copy }));
+                render = render.max(ledger.live);
+            }
+        }
         for (k, (id, _, shape, quantize)) in plan.outputs.iter().enumerate() {
+            if spec.port_area.is_some() {
+                break;
+            }
             let bytes = match &spec.area {
                 Some((out, _)) if out != id => continue,
                 Some((_, area)) => match shape {
@@ -584,6 +669,7 @@ impl Engine {
     /// 描く段の量（読み終えた入力を持った `ledger` から）：計画の順に、描くノードの値と作業領域を足し、最後の使い手のあとで
     /// 落とす。`region` があれば範囲の描画の量（描かないノードは 0、範囲を持つ音声のノードは描くチャンクの分。流し解きは核で
     /// 描く前に終わるので、描く間の量との大きいほう）。返すのは段の最大とノードごとの見積もり。
+    #[allow(clippy::too_many_arguments)]
     fn render_stage(
         &self,
         plan: &Plan,
@@ -592,11 +678,14 @@ impl Engine {
         hits: &Hits,
         region: Option<&RegionCost>,
         tasks: u64,
+        pre: &BTreeSet<(NodeId, usize)>,
     ) -> Result<(u64, Vec<NodeEstimate>), EngineError> {
         let mut render = ledger.live;
         let mut shapes: BTreeMap<NodeId, Shape> = BTreeMap::new();
         let mut node_buf: BTreeMap<NodeId, usize> = BTreeMap::new();
         let mut nodes = Vec::with_capacity(plan.nodes.len());
+        // 描画の終わりまで持つ解析の結果のうち、もう数えたもの（同じ表を 2 度数えない。`pre` は呼び手の帳簿が数えてある鍵）
+        let mut counted: BTreeSet<(NodeId, usize)> = pre.clone();
         let buf_of = |node_buf: &BTreeMap<NodeId, usize>, r: &PortRef| match r {
             PortRef::Input { id } => input_buf.get(id).copied(),
             PortRef::Node { id } => node_buf.get(id).copied(),
@@ -609,9 +698,10 @@ impl Engine {
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| EngineError::Internal("ノードの入力の形がありません".into()))?;
             let hit = node.enabled && hits.nodes.contains(&node.id);
-            let (value, work, presolve) = match region {
-                _ if !node.enabled || hit => (0, 0, 0),
-                Some(rc) if !rc.drawn.contains(&node.id) => (0, 0, 0),
+            let empty = Held::new();
+            let (value, work, presolve, held) = match region {
+                _ if !node.enabled || hit => (0, 0, 0, &empty),
+                Some(rc) if !rc.drawn.contains(&node.id) => (0, 0, 0, &empty),
                 Some(rc) => (
                     rc.bytes
                         .get(&node.id)
@@ -619,17 +709,46 @@ impl Engine {
                         .unwrap_or_else(|| node.inferred.shape.value_bytes()),
                     self.node_work(node, &in_shapes, tasks)?,
                     rc.presolve.get(&node.id).copied().unwrap_or(0),
+                    rc.held.get(&node.id).unwrap_or(&empty),
                 ),
                 None => (
                     node.inferred.shape.value_bytes(),
                     self.node_work(node, &in_shapes, tasks)?,
                     0,
+                    &empty,
                 ),
             };
-            // 流し解きは核で描く前に終わる（入力の窓を流す間の最大と、描く間の最大の大きいほう）
-            let at = ledger
-                .live
-                .saturating_add(value.saturating_add(work).max(presolve));
+            // 流し解きの中で解いた上流の結果で、まだ数えていないもの（このノードの結果は作業領域に数えてある）
+            let inner = held
+                .iter()
+                .filter(|(k, _)| k.0 != node.id && !counted.contains(k))
+                .fold(0u64, |a, (_, b)| a.saturating_add(*b));
+            // このノードの結果が呼び手の帳簿で先に数えてある（流す出力・入れ子の窓）なら、作業領域（すべての申告の結果を含む）
+            // からはその分を、流し解きの項からは流して解く申告の分だけを引く（同じ表を 2 度数えない）
+            let own_pre = held
+                .iter()
+                .filter(|(k, _)| k.0 == node.id && pre.contains(k))
+                .fold(0u64, |a, (_, b)| a.saturating_add(*b));
+            let streamed_pre =
+                region
+                    .and_then(|rc| rc.presolve_keys.get(&node.id))
+                    .map_or(0u64, |keys| {
+                        keys.iter().filter(|k| pre.contains(k)).fold(0u64, |a, k| {
+                            a.saturating_add(held.get(k).copied().unwrap_or(0))
+                        })
+                    });
+            let (work, presolve) = (
+                work.saturating_sub(own_pre),
+                presolve.saturating_sub(streamed_pre),
+            );
+            // 流し解きは核で描く前に終わる（入力の窓を流す間の最大と、描く間の最大の大きいほう）。描く間も、流し解きの中で
+            // 解いた上流の結果は生きている
+            let at = ledger.live.saturating_add(
+                value
+                    .saturating_add(work)
+                    .saturating_add(inner)
+                    .max(presolve),
+            );
             render = render.max(at);
             let buf = if node.enabled {
                 ledger.add(value)
@@ -652,6 +771,16 @@ impl Engine {
                     ledger.release(*b);
                 }
             }
+            // 解いた結果は描画の終わりまで持つ（落とさない。鍵ごとに 1 度だけ）
+            let mut keep = 0u64;
+            for (k, b) in held {
+                if counted.insert(*k) {
+                    keep = keep.saturating_add(*b);
+                }
+            }
+            if keep > 0 {
+                ledger.add(keep);
+            }
             nodes.push(NodeEstimate {
                 id: node.id,
                 value,
@@ -661,6 +790,40 @@ impl Engine {
             });
         }
         Ok((render, nodes))
+    }
+
+    /// ノード `node` の出力を `area` だけ描く量（[`EstimateSpec::port_area`]）。
+    fn node_region(
+        &self,
+        plan: &Plan,
+        node: NodeId,
+        area: &crate::render::region::Area,
+        hits: &Hits,
+        cache: Option<CacheProbe<'_>>,
+        tasks: u64,
+    ) -> Result<RegionCost, EngineError> {
+        let shape = super::area::Shapes::of(plan)
+            .port(&PortRef::Node { id: node })
+            .ok_or_else(|| {
+                EngineError::Internal(format!("見積もりのノード {} はありません", node.0))
+            })?;
+        let probe = match cache {
+            Some(p) => Some((super::area::PassCx::new(self, plan, p.inputs)?, p.cache)),
+            None => None,
+        };
+        let target = super::area::clip_to_canvas(area, &shape);
+        self.region_cost(
+            plan,
+            node,
+            target,
+            hits,
+            probe.as_ref(),
+            tasks,
+            0,
+            false,
+            &mut PresolveMemo::new(),
+            &BTreeSet::new(),
+        )
     }
 
     /// 範囲の描画の出力 `output`・範囲 `area` の量（入力をそのまま出す出力は None）。
@@ -698,6 +861,8 @@ impl Engine {
             tasks,
             0,
             pad,
+            &mut PresolveMemo::new(),
+            &BTreeSet::new(),
         )?))
     }
 
@@ -715,6 +880,8 @@ impl Engine {
         tasks: u64,
         depth: usize,
         pad: bool,
+        memo: &mut PresolveMemo,
+        outside: &BTreeSet<(NodeId, usize)>,
     ) -> Result<RegionCost, EngineError> {
         use crate::value::AUDIO_CHUNK;
         let shapes = super::area::Shapes::of(plan);
@@ -779,104 +946,193 @@ impl Engine {
             };
             complete.insert(node.id, c);
         }
-        for (id, rounded) in &walk.regional {
-            let Some(node) = index.get(id) else { continue };
-            let Shape::Audio {
-                channels,
-                frames: crate::shape::Dim::Exact(n),
-                ..
-            } = node.inferred.shape
-            else {
+        // 描くノードが解く申告の結果は、どの道（流し解き・値に当てる・全体で描く）でもこの描画の表に入り、終わりまで持つ
+        for id in &rc.drawn {
+            let Some(node) = index.get(id).filter(|n| n.enabled) else {
                 continue;
             };
-            let n = usize::try_from(n).unwrap_or(usize::MAX);
-            let frames: u64 = super::audio::chunks_covering(rounded, n)
-                .iter()
-                .map(|k| (n - k * AUDIO_CHUNK).min(AUDIO_CHUNK) as u64)
-                .sum();
-            rc.bytes.insert(
-                *id,
-                frames.saturating_mul(u64::from(channels)).saturating_mul(4),
-            );
-            // 流し解き：入力が部分の値で、解析がキャッシュにないもの
-            let mut extra = 0u64;
-            for need in &node.needs {
-                let Some(r) = node.inputs.get(need.input) else {
+            for (k, need) in node.needs.iter().enumerate() {
+                let Some(shape) = node.inputs.get(need.input).and_then(|r| shapes.port(r)) else {
                     continue;
                 };
-                let complete = match r {
-                    PortRef::Input { .. } => true,
-                    PortRef::Node { id } => complete.get(id).copied().unwrap_or(false),
-                };
-                let cached = match probe {
-                    Some((cx, cache)) => {
-                        let fp = match r {
-                            PortRef::Input { id } => cx.input_fps.get(id).copied(),
-                            PortRef::Node { id } => cx.fps.nodes.get(id).copied(),
+                let bytes = self
+                    .solvable(need)?
+                    .estimate(&need.params, &shape)
+                    .map_or(0, |e| e.bytes);
+                rc.held.entry(*id).or_default().insert((*id, k), bytes);
+            }
+        }
+        // 先に解いてある鍵：呼び手の段で解いたもの（`outside`）と、計画の順で前にある描くノードが解いたもの（範囲の描画は
+        // 計画の順に描き、描くノードは申告を解いてこの描画の表に入れる。描く区間がなく解かないことのあるノード
+        // （`blank_region`）は入れない）。流し解きの窓の中では、それらを解き直さず、呼び手の帳簿が数えてある
+        let mut solved = outside.clone();
+        for planned in &plan.nodes {
+            let id = &planned.id;
+            if let Some(rounded) = walk.regional.get(id) {
+                'body: {
+                    let Some(node) = index.get(id) else {
+                        break 'body;
+                    };
+                    let Shape::Audio {
+                        channels,
+                        frames: crate::shape::Dim::Exact(n),
+                        ..
+                    } = node.inferred.shape
+                    else {
+                        break 'body;
+                    };
+                    let n = usize::try_from(n).unwrap_or(usize::MAX);
+                    let frames: u64 = super::audio::chunks_covering(rounded, n)
+                        .iter()
+                        .map(|k| (n - k * AUDIO_CHUNK).min(AUDIO_CHUNK) as u64)
+                        .sum();
+                    rc.bytes.insert(
+                        *id,
+                        frames.saturating_mul(u64::from(channels)).saturating_mul(4),
+                    );
+                    // 流し解き：入力が部分の値で、解析がキャッシュにないもの
+                    let mut extra = 0u64;
+                    let mut inner_all = Held::new();
+                    for (k, need) in node.needs.iter().enumerate() {
+                        let Some(r) = node.inputs.get(need.input) else {
+                            continue;
                         };
-                        match fp {
-                            Some(fp) => {
-                                let key = super::cache::analysis_fingerprint(
-                                    fp,
-                                    need.id,
-                                    need.v,
-                                    &need.params,
-                                )?;
-                                cache.contains_analysis(&key)
+                        // 前のノードが解いてある（この描画の表にある）
+                        if solved.contains(&(*id, k)) {
+                            continue;
+                        }
+                        let complete = match r {
+                            PortRef::Input { .. } => true,
+                            PortRef::Node { id } => complete.get(id).copied().unwrap_or(false),
+                        };
+                        let cached = match probe {
+                            Some((cx, cache)) => {
+                                let fp = match r {
+                                    PortRef::Input { id } => cx.input_fps.get(id).copied(),
+                                    PortRef::Node { id } => cx.fps.nodes.get(id).copied(),
+                                };
+                                match fp {
+                                    Some(fp) => {
+                                        let key = super::cache::analysis_fingerprint(
+                                            fp,
+                                            need.id,
+                                            need.v,
+                                            &need.params,
+                                        )?;
+                                        cache.contains_analysis(&key)
+                                    }
+                                    None => false,
+                                }
                             }
                             None => false,
+                        };
+                        if complete || cached {
+                            continue;
+                        }
+                        let in_shape = shapes.port(r).ok_or_else(|| {
+                            EngineError::Internal("解析する入力の形がありません".into())
+                        })?;
+                        let result = self
+                            .solvable(need)?
+                            .estimate(&need.params, &in_shape)
+                            .map_or(0, |e| e.bytes);
+                        let (window, inner_held): (u64, Held) = match (r, in_shape) {
+                            (
+                                PortRef::Node { id: up },
+                                Shape::Audio {
+                                    frames: crate::shape::Dim::Exact(m),
+                                    ..
+                                },
+                            ) if depth < plan.nodes.len() => {
+                                let memo_key = (*up, m, solved.iter().copied().collect::<Vec<_>>());
+                                if let Some(known) = memo.get(&memo_key) {
+                                    known.clone()
+                                } else {
+                                    // 窓 0 の区間だけでは窓ごとの最大にならない（縮めるリサンプルでは、間の窓が上流のノードごとに
+                                    // 1 チャンク多く掛かる）ので、どの窓でも超えない数え方（`stream_windows_bound`）の最大
+                                    let (mut most, mut inner_held) = (0u64, Held::new());
+                                    for (window, pad) in stream_windows_bound(m) {
+                                        let inner = self.region_cost(
+                                            plan,
+                                            *up,
+                                            window,
+                                            hits,
+                                            probe,
+                                            tasks,
+                                            depth + 1,
+                                            pad,
+                                            memo,
+                                            &solved,
+                                        )?;
+                                        let mut fresh = Ledger::default();
+                                        let inputs: BTreeMap<InputId, usize> = plan
+                                            .inputs
+                                            .keys()
+                                            .map(|k| (*k, fresh.add(0)))
+                                            .collect();
+                                        let at = self
+                                            .render_stage(
+                                                plan,
+                                                &mut fresh,
+                                                &inputs,
+                                                hits,
+                                                Some(&inner),
+                                                tasks,
+                                                &solved,
+                                            )?
+                                            .0;
+                                        most = most.max(at);
+                                        for set in inner.held.values() {
+                                            for (k, b) in set {
+                                                let e = inner_held.entry(*k).or_insert(0);
+                                                *e = (*e).max(*b);
+                                            }
+                                        }
+                                    }
+                                    memo.insert(memo_key, (most, inner_held.clone()));
+                                    (most, inner_held)
+                                }
+                            }
+                            _ => (0, Held::new()),
+                        };
+                        extra = extra.saturating_add(window).saturating_add(result);
+                        rc.presolve_keys.entry(*id).or_default().push((*id, k));
+                        for (k, b) in inner_held {
+                            let e = inner_all.entry(k).or_insert(0);
+                            *e = (*e).max(b);
                         }
                     }
-                    None => false,
-                };
-                if complete || cached {
-                    continue;
+                    if extra > 0 {
+                        rc.presolve.insert(*id, extra);
+                    }
+                    if !inner_all.is_empty() {
+                        let set = rc.held.entry(*id).or_default();
+                        for (k, b) in inner_all {
+                            let e = set.entry(k).or_insert(0);
+                            *e = (*e).max(b);
+                        }
+                    }
                 }
-                let in_shape = shapes
-                    .port(r)
-                    .ok_or_else(|| EngineError::Internal("解析する入力の形がありません".into()))?;
-                let result = self
-                    .solvable(need)?
-                    .estimate(&need.params, &in_shape)
-                    .map_or(0, |e| e.bytes);
-                let window = match (r, in_shape) {
+            }
+            // このノードが解いた鍵（描くノードで、区間があるか全体で描くもの）
+            if rc.drawn.contains(id) && planned.enabled && !planned.needs.is_empty() {
+                let solves = match (walk.regional.get(id), planned.inferred.shape) {
                     (
-                        PortRef::Node { id: up },
+                        Some(rounded),
                         Shape::Audio {
-                            frames: crate::shape::Dim::Exact(m),
+                            frames: crate::shape::Dim::Exact(n),
                             ..
                         },
-                    ) if depth < plan.nodes.len() => {
-                        // 窓 0 の区間だけでは窓ごとの最大にならない（縮めるリサンプルでは、間の窓が上流のノードごとに
-                        // 1 チャンク多く掛かる）ので、どの窓でも超えない数え方（`stream_windows_bound`）の最大
-                        let mut most = 0u64;
-                        for (window, pad) in stream_windows_bound(m) {
-                            let inner = self.region_cost(
-                                plan,
-                                *up,
-                                window,
-                                hits,
-                                probe,
-                                tasks,
-                                depth + 1,
-                                pad,
-                            )?;
-                            let mut fresh = Ledger::default();
-                            let inputs: BTreeMap<InputId, usize> =
-                                plan.inputs.keys().map(|k| (*k, fresh.add(0))).collect();
-                            let at = self
-                                .render_stage(plan, &mut fresh, &inputs, hits, Some(&inner), tasks)?
-                                .0;
-                            most = most.max(at);
-                        }
-                        most
-                    }
-                    _ => 0,
+                    ) => usize::try_from(n)
+                        .is_ok_and(|n| !super::audio::chunks_covering(rounded, n).is_empty()),
+                    (Some(_), _) => false,
+                    (None, _) => true,
                 };
-                extra = extra.saturating_add(window).saturating_add(result);
-            }
-            if extra > 0 {
-                rc.presolve.insert(*id, extra);
+                if solves {
+                    for k in 0..planned.needs.len() {
+                        solved.insert((*id, k));
+                    }
+                }
             }
         }
         Ok(rc)

@@ -2,21 +2,41 @@ import { useMemo } from 'react';
 
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
+import { Segmented } from '../../../components/Segmented/Segmented';
 import { ja } from '../../../i18n/ja';
 import type { EditWritableFormatDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { channelsText, khz } from '../../asset/describe';
 import editorStyles from '../Editor.module.css';
 import { originalFormatOf, useEditorStore } from '../editorStore';
-import { FormatOutputRow, OpsPanel, type ParamTime } from '../OpsPanel';
+import { FormatOutputRow, OpsPanel, type ParamFieldOverrides, type ParamTime } from '../OpsPanel';
 import { outputChoice } from '../formats';
 import styles from './Audio.module.css';
 import { AUDIO_FORMATS, type AudioCaps, capsOf, lossesFor, type AudioLoss } from './audioFormats';
-import { audioZoom, useAudioStore } from './audioStore';
+import {
+  AUDIO_FACES,
+  type AudioFace,
+  audioZoom,
+  setAudioFace,
+  useAudioStore,
+  useEqPort,
+} from './audioStore';
+import { freqParts } from './spectrumMath';
+import { EqBandsField } from './EqBandsField';
+import { EqPhaseNote } from './EqPhaseNote';
 import { LoudnessSection } from './LoudnessSection';
 import { timeText } from './timeText';
 
 export { AudioCapsule } from './AudioCapsule';
+
+/**
+ * 右パネルの引数の欄の差し込み（M17 段 5・7）：イコライザのバンドの列はバンドの表、位相の欄（最小｜直線のセグメント）の
+ * 下に直線位相の前のリンギングの一言。
+ */
+const EQ_FIELDS: ParamFieldOverrides = {
+  eqBands: EqBandsField,
+  note: EqPhaseNote,
+};
 
 /*
  * 音声エディタの殻に置く部品（design.md §3.1 の「音声エディタ」の案文。M13 の段 6）：名前の下の一行、左下のカーソル・
@@ -26,11 +46,38 @@ export { AudioCapsule } from './AudioCapsule';
 
 const t = ja.editor.audio;
 
+/** 表示の切り替えの並び（M17 段 5・8）。 */
+const FACES: readonly AudioFace[] = AUDIO_FACES;
+
 /**
- * 上部の道具の置き場（音声では空。道具の切り替えは、欄と並べて下のカプセルの上の段に置く：`AudioToolSwitch`）。
+ * 上部の中央：表示の切り替え「波形｜スペクトル｜スペクトログラム」（⌘1・⌘2・⌘3。ADR-232 の ADR-177 の改訂）。道具の切り替えは、
+ * 欄と並べて下のカプセルの上の段に置く（`AudioToolSwitch`）。
  */
 export function AudioTopTools() {
-  return null;
+  const face = useAudioStore((s) => s.face);
+  const open = useEditorStore((s) => s.phase === 'open');
+  if (!open) return null;
+  return (
+    <div className={styles.faceSwitch}>
+      <Segmented
+        label={t.faces}
+        value={face}
+        options={FACES.map((f) => ({
+          value: f,
+          label: t.faceNames[f],
+          title: ja.editor.withKey(t.faceNames[f], t.faceKeys[f]),
+        }))}
+        onChange={setAudioFace}
+      />
+    </div>
+  );
+}
+
+/** 周波数の短い書き方（「20 Hz」「24 kHz」）。 */
+function freqText(f: number): string {
+  const p = freqParts(f);
+  const value = p.unit === 'kHz' ? String(Number(p.value)) : p.value.replace(/\.0$/, '');
+  return `${value} ${p.unit}`;
 }
 
 /** 元の形式が非可逆か（元のビット数を出さない）。 */
@@ -38,13 +85,12 @@ function lossyFormat(format: string | null): boolean {
   return capsOf(format)?.lossless === false;
 }
 
-/** 「48 kHz · 24 ビット · ステレオ · 3:12.500 · WAV · 未保存」（レート・チャンネル・長さは今の出力、ビットは元）。 */
+/** 「48 kHz · 24 ビット · ステレオ · 3:12.500 · WAV」（レート・チャンネル・長さは今の出力、ビットは元。「未保存」は名前の横の印）。 */
 export function AudioMeta() {
   const view = useAudioStore((s) => s.view);
   const source = useAudioStore((s) => s.source);
   const item = useEditorStore((s) => s.item);
   const originalFormat = useEditorStore(originalFormatOf);
-  const dirty = useEditorStore((s) => s.status?.dirty ?? false);
   const rate = view?.rate ?? source?.rate ?? null;
   const channels = view?.channels ?? source?.channels ?? null;
   const frames = view?.frames ?? source?.frames ?? null;
@@ -63,10 +109,18 @@ export function AudioMeta() {
           ),
         ]
       : [];
-  const meta = [...parts, format || null, dirty ? ja.editor.unsaved : null]
-    .filter(Boolean)
-    .join(' · ');
+  const meta = [...parts, format || null].filter(Boolean).join(' · ');
   return <span className={editorStyles.meta}>{meta}</span>;
+}
+
+/** スペクトルの面の周波数の範囲（面が出すノードの入力のレートの半分まで）。 */
+function SpectrumRange() {
+  const { rate } = useEqPort();
+  return (
+    <span className={styles.widthValue}>
+      {t.spectrum.freqRange(freqText(20), freqText(rate > 0 ? rate / 2 : 24_000))}
+    </span>
+  );
 }
 
 /** 左下のカーソル・選択の時刻と標本の位置、右下の表示の幅と − ＋。 */
@@ -78,7 +132,12 @@ export function AudioStatus() {
   const span = useAudioStore((s) => s.window.span);
   const pending = useAudioStore((s) => s.peaksPending);
   const building = useAudioStore((s) => s.peaksBuilding);
+  const solving = useAudioStore((s) => s.view?.solving ?? null);
+  const face = useAudioStore((s) => s.face);
+  const playing = useAudioStore((s) => s.play.status === 'playing');
+  const spectro = useAudioStore((s) => (s.face === 'spectrogram' ? s.spectroState : null));
   if (!open) return null;
+  const spectrum = face === 'spectrum';
   const where =
     selection && selection.end > selection.start
       ? t.selectionAt(
@@ -91,36 +150,67 @@ export function AudioStatus() {
     <>
       {/* 左下：カーソル・選択の時刻。波形の段を作り直している間の一言はその上の行（カプセルと重ならない幅に収める） */}
       <div className={styles.corner}>
-        {(pending || building) && (
+        {solving !== null ? (
           <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="polite">
-            {building ? t.peaksBuilding : t.peaksPending}
+            {t.solving(`${Math.floor(solving * 100)}%`)}
+          </span>
+        ) : spectro?.building ? (
+          // スペクトログラムの見えている所を作っている間（M17 段 8。前の絵を出し続ける）
+          <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="off">
+            {t.spectrogram.building(`${spectro.percent}%`)}
+          </span>
+        ) : (
+          (pending || building) && (
+            <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="polite">
+              {building ? t.peaksBuilding : t.peaksPending}
+            </span>
+          )
+        )}
+        {spectrum && (
+          <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="off">
+            {playing
+              ? t.spectrum.analyzerPlaying
+              : selection && selection.end > selection.start
+                ? t.spectrum.analyzerAverage
+                : t.spectrum.analyzerCursor}
           </span>
         )}
         <span className={styles.cornerPill} aria-live="off">
           {where}
         </span>
       </div>
-      <div className={`${editorStyles.zoom} ${styles.zoom}`} role="group" aria-label={t.viewWidth}>
-        <button
-          type="button"
-          className={editorStyles.iconButton}
-          aria-label={t.zoomOut}
-          title={t.zoomOut}
-          onClick={() => audioZoom(-1)}
+      {spectrum ? (
+        // スペクトルのときは周波数の範囲（− ＋ はない：⌘0・⌘± も押せない）
+        <div className={`${editorStyles.zoom} ${styles.zoom}`}>
+          <SpectrumRange />
+        </div>
+      ) : (
+        <div
+          className={`${editorStyles.zoom} ${styles.zoom}`}
+          role="group"
+          aria-label={t.viewWidth}
         >
-          <MinusIcon size={14} strokeWidth={2} />
-        </button>
-        <span className={styles.widthValue}>{t.width(timeText(span, rate))}</span>
-        <button
-          type="button"
-          className={editorStyles.iconButton}
-          aria-label={t.zoomIn}
-          title={t.zoomIn}
-          onClick={() => audioZoom(1)}
-        >
-          <PlusIcon size={14} strokeWidth={2} />
-        </button>
-      </div>
+          <button
+            type="button"
+            className={editorStyles.iconButton}
+            aria-label={t.zoomOut}
+            title={t.zoomOut}
+            onClick={() => audioZoom(-1)}
+          >
+            <MinusIcon size={14} strokeWidth={2} />
+          </button>
+          <span className={styles.widthValue}>{t.width(timeText(span, rate))}</span>
+          <button
+            type="button"
+            className={editorStyles.iconButton}
+            aria-label={t.zoomIn}
+            title={t.zoomIn}
+            onClick={() => audioZoom(1)}
+          >
+            <PlusIcon size={14} strokeWidth={2} />
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -186,6 +276,7 @@ export function AudioOps() {
   return (
     <OpsPanel
       time={time}
+      fields={EQ_FIELDS}
       output={
         <>
           <LoudnessSection />

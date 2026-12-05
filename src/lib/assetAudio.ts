@@ -28,6 +28,7 @@ export interface AudioParamLike {
   value: number;
   setValueAtTime(value: number, when: number): unknown;
   linearRampToValueAtTime(value: number, when: number): unknown;
+  cancelScheduledValues(when: number): unknown;
 }
 
 /** つなぐ先（AudioNode のうち使う所）。 */
@@ -37,6 +38,14 @@ export interface AudioNodeLike {
 
 export interface GainLike extends AudioNodeLike {
   readonly gain: AudioParamLike;
+  connect(dest: AudioNodeLike): unknown;
+}
+
+/** BiquadFilterNode のうち使う所（音声エディタのソロのバンドパス。M17 段 6）。 */
+export interface BiquadLike extends AudioNodeLike {
+  type: string;
+  readonly frequency: AudioParamLike;
+  readonly Q: AudioParamLike;
   connect(dest: AudioNodeLike): unknown;
 }
 
@@ -66,6 +75,7 @@ export interface ContextLike {
   createBuffer(channels: number, frames: number, rate: number): BufferLike;
   createBufferSource(): SourceLike;
   createGain(): GainLike;
+  createBiquadFilter(): BiquadLike;
   decodeAudioData(data: ArrayBuffer): Promise<BufferLike>;
   resume(): Promise<void>;
   close(): Promise<void>;

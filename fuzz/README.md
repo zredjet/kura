@@ -2,8 +2,8 @@
 
 kura-engine の外から来る入力を読むコード（デコーダと文書の読み込み・描画）を、カバレッジを見ながら変異させて試す。
 自前のエンコーダの書き出し（外から来た値の標本を書く）も試す。
-対象の本体は `kura_engine::testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_model`・`fuzz_svg_text`・`fuzz_recipe`（自前のコードの panic・形と中身の食い違い・`Internal` を見つける）。
-対象は `fuzz_targets/` のファイル名（`decode_png`・`decode_jpeg`・`decode_gif`・`decode_webp`・`decode_aseprite`・`decode_psd`・`decode_svg`・`decode_svg_text`・`decode_wav`・`decode_aiff`・`decode_flac`・`decode_mp3`・`decode_ogg`・`decode_m4a`・`decode_aac`・`encode_ogg`・`document`・`doc_parts`・`decode_peaks`・`decode_anchor`・`model_glb`・`audio_source`・`recipe`）。
+対象の本体は `kura_engine::testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_model`・`fuzz_svg_text`・`fuzz_recipe`・`fuzz_eq_args`（自前のコードの panic・形と中身の食い違い・`Internal` を見つける）。
+対象は `fuzz_targets/` のファイル名（`decode_png`・`decode_jpeg`・`decode_gif`・`decode_webp`・`decode_aseprite`・`decode_psd`・`decode_svg`・`decode_svg_text`・`decode_wav`・`decode_aiff`・`decode_flac`・`decode_mp3`・`decode_ogg`・`decode_m4a`・`decode_aac`・`encode_ogg`・`document`・`doc_parts`・`decode_peaks`・`decode_anchor`・`model_glb`・`audio_source`・`recipe`・`eq_args`）。
 
 - `decode_peaks`：波形の段のバイナリ（`kura-peaks`。解析 `audio.peaks` の正規の形で、kura-core がキャッシュから読み直すときのパーサー）を読み、読めたなら書き直すと同じバイト列に戻ることを確かめる（`tests/fuzz_smoke.rs` の対象の名前は `peaks`）。
 - `model_glb`：3D モデル（glb。M11。`kura_engine::model`）の情報を読み（JSON の塊だけ）、焼き込み（accessor・ノードの木・埋め込みのテクスチャ）、2 つの向きで 24px に描く。情報と焼き込みの食い違い（情報が読めないのに焼き込めた・描けない印があるのに焼き込めた）と描いた画像の形も見る。種は `model::sample_glbs`（`tests/fuzz_smoke.rs` の対象の名前も `model_glb`）。
@@ -12,6 +12,7 @@ kura-engine の外から来る入力を読むコード（デコーダと文書�
 - `decode_anchor`：アンカー（段 9。PNG・APNG・f32 の WAV に私用のチャンクのヘッダを足したもの。`codec::anchor`）を読む。ヘッダのダイジェスト・正規の形・中の固定のデコーダ・値のダイジェストの照合の経路（`tests/fuzz_smoke.rs` の対象の名前は `anchor`）。
 - `recipe`：レシピのファイル（`.kurarecipe`。M14 段 1。`Engine::load_recipe`）を上限を絞ったエンジンで読み、読めたなら書いて読み直すと同じレシピ・同じバイト列になること、決まった頭の文書 2 つ・入力の形（画像・フレームの列・音声）・素材の設定 2 通り（全部ある・全部ない）で当て（`Engine::instantiate`）、当てた文書が保存の形にでき、読み直して compile できることを確かめる（`tests/fuzz_smoke.rs` の対象の名前も `recipe`）。
 - `audio_source`：音声の源（M13 段 1。`CodecSet::open_audio_source`）。WAV・AIFF・アンカーを、チャンクごとにシークして読む遅延の値として開き、全チャンクを読む。`decode` が通るなら同じ値（ダイジェスト）になること、`decode` が通るのに源で開けない・読めないもの、源で読めるのに `decode` が通らないもの（アンカーは値のダイジェストを照らすので除く）を見つける（`tests/fuzz_smoke.rs` の対象の名前も `audio_source`）。
+- `eq_args`：イコライザ（`audio.eq` v1。M17 段 9）の引数だけを変異させる。先頭の 12 バイト（`testing::eq_args::EqArgsHead`）でレート（8〜768 kHz）・チャンネル（1〜3）・長さ（0〜6,000 フレーム、または状態の表の格子をまたぐ長さ）・信号（NaN・±∞ を混ぜる）・区切り・位相を決め、残りを 8 バイトずつのバンド（範囲の外の値・NaN・本数の超過・知らない項目を含む）か、`{` で始まるなら引数の JSON そのものとして読む。検査が断るか、断らなければ曲線と描いた値が有限（有限でない入力の位置は元の値）・核を 2 通りの区切りと部分の区間で描いてもビット一致（E18）・描く間の確保の山が見積もり（`work_bytes`）の内であることを確かめる（このバイナリの確保を数える。`RAYON_NUM_THREADS` で見積もりの仕事の数が決まる）。種は `testing::eq_args::eq_args_seeds`（`tests/fuzz_smoke.rs` の対象の名前も `eq_args`）。
 
 - `encode_ogg`：先頭の 19 バイト（`kura_engine::testing::FUZZ_ENCODE_HEADER`）で設定（品質 −1〜10・レート・チャンネル 1〜9・長さ 0〜16,384 フレーム）とメタデータ（ループ点：なし・(a, b)・始まりか終わりが u64 の端に近いもの。長さの外・長さ 0・逆向きを含む。タグ：0〜4 個。既知の名前とその別名（DESCRIPTION・小文字ちょうどの `cprt`）・大文字と小文字だけが違う名前・書けない名前と、空・`=` を含む・NUL・4,096 バイトの前後・70,000 バイトの値）を決め、残りを f32 のビット列（NaN・∞・巨大な値を含む）として標本にし、自作の Ogg Vorbis のエンコーダで書いて、すべての ogg のデコーダで読み直す（長さ・レート・チャンネルが元と同じか）。書けない形（レート・チャンネルの範囲の外）は断ること、書けると答えた形は断らないことも確かめる。メタデータは、書いたコメントヘッダを読んで、LOOPSTART・LOOPLENGTH が `start < end ≤ 長さ` のときだけ正しい値で書かれること、読み取りが同じタグにまとめる名前（大文字と小文字だけの違い・DESCRIPTION と COMMENT・小文字ちょうどの `cprt` と COPYRIGHT）が重複しないこと、`ENCODER=ogg-vorbis-kura-enc/1` があること、読み直したループ点が書いたものと同じこと、読み直したタグを書き直したときのコメントが書いたものと同じこと（読み取りが同じタグにまとめる名前の違いを除いて）を確かめる。見出しの並びは `kura_engine::testing::fuzz_encode` の説明、種の作り方は `fuzz_encode_input`・`fuzz_encode_input_meta`。
 

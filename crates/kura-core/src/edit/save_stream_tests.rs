@@ -99,8 +99,57 @@ pub(super) fn audio_doc(db: f64, to: Option<&str>) -> Graph {
     g
 }
 
-/// 今までの道（値を描いて `encode_bytes`）で書いたもの：（バイト列, 書き出しの記録, 値のダイジェスト, 警告の文）。
-fn whole_path(
+/// イコライザを含む音声の文書（M17 段 9）：音量 → `audio.eq`（`phase` は `minimum` か `linear`。L・M・S の
+/// バンドと 24 dB/oct のローカットを含む 6 バンド）→ フェード → 正規化。最小位相は状態の表を、正規化はゲートの計りを申告
+/// するので、保存は流し解きを入れ子で 2 回行う。8 kHz の元に当てるので帯は 4 kHz より下。
+pub(super) fn eq_doc(phase: &str, to: Option<&str>) -> Graph {
+    let mut g = Graph::new_single();
+    g.push_linear("audio.gain", 1, json!({ "db": -2.0 }), 1)
+        .unwrap();
+    g.push_linear(
+        "audio.eq",
+        1,
+        json!({
+            "bands": [
+                { "type": "lowCut", "freq": 60.0, "slope": 24 },
+                { "type": "lowShelf", "freq": 150.0, "gainDb": 4.0, "q": 0.707 },
+                { "type": "bell", "freq": 600.0, "gainDb": -6.0, "q": 2.0, "channel": "mid" },
+                { "type": "highShelf", "freq": 2_500.0, "gainDb": 3.0, "q": 0.707, "channel": "side" },
+                { "type": "bell", "freq": 1_200.0, "gainDb": 2.5, "q": 1.0, "channel": "left" },
+                { "type": "highCut", "freq": 3_600.0, "slope": 12 }
+            ],
+            "phase": phase,
+            "gainDb": -1.0
+        }),
+        2,
+    )
+    .unwrap();
+    g.push_linear(
+        "audio.fade",
+        1,
+        json!({ "fadeIn": 1_000, "fadeOut": 3_000, "curve": "linear" }),
+        3,
+    )
+    .unwrap();
+    g.push_linear(
+        "audio.normalize",
+        1,
+        json!({ "target": -18.0, "peakLimit": -1.0 }),
+        4,
+    )
+    .unwrap();
+    if let Some(format) = to {
+        g.outputs[0].format = FormatChoice::To {
+            format: format.into(),
+            options: json!({}),
+        };
+    }
+    g
+}
+
+/// 今までの道（値を描いて `encode_bytes`）で書いたもの：（バイト列, 書き出しの記録, 値のダイジェスト, 警告の文）。値は
+/// 全体を 1 回で描くので、状態を運ぶ操作も先頭から順に流した値（正。docs/editing.md §18.1）。
+pub(super) fn whole_path(
     codecs: &CodecSet,
     value: Value,
     source: [u8; 32],
@@ -127,7 +176,7 @@ fn whole_path(
 }
 
 /// 元 `bytes`（形式 `format`）を固定の段で読んだ値。
-fn decode_pinned(bytes: &[u8], format: &str) -> Value {
+pub(super) fn decode_pinned(bytes: &[u8], format: &str) -> Value {
     CodecSet::pinned()
         .decode(
             &mut std::io::Cursor::new(bytes),
@@ -213,6 +262,69 @@ fn s18_streamed_audio_save_equals_the_whole_path() {
                 "作業用の PCM が残っている"
             );
             checked += 1;
+        }
+    }
+    assert_eq!(checked, 8);
+    assert_consistent(&env.lib);
+}
+
+/// S18 のイコライザ版（M17 段 9。roadmap M17 の完了条件「保存・一括の値は先頭から順に流した参照とビット一致する」）：
+/// 最小位相（状態の表を流し解いてチャンクごとに描く）と直線位相（重なり保存のブロック）のイコライザを含む文書を上書きで
+/// 流して書くと（WAV・FLAC・Ogg Vorbis（2 回流す）。ステレオは M/S の組で描き、モノラルは S のバンドを外して警告）、
+/// 全体を 1 回で描いた値を書いたものとバイト列・書き出しの記録・値のダイジェスト・警告が同じ。作業用の PCM（FLAC の元）は
+/// 保存のあと残らない。
+#[test]
+fn s18_streamed_eq_save_equals_the_whole_path() {
+    let set = CodecSet::pinned();
+    // 値の一致を見る試験なので予算は広く（Ogg Vorbis の書き手とイコライザの見積もりで、既定の 64 MiB をわずかに超える）
+    let env = Env::with(
+        FakeEngineFactory::with_codecs(Arc::new(Mutex::new(CodecSet::pinned())))
+            .with_budget(256 << 20),
+        None,
+    );
+    let mut checked = 0;
+    let cases: [(&str, u16, u64, &[Option<&str>]); 2] = [
+        (
+            "wav",
+            2,
+            3 * 65_536 + 77,
+            &[None, Some("flac"), Some("ogg")],
+        ),
+        ("flac", 1, 2 * 65_536 + 5, &[Some("wav")]),
+    ];
+    for (format_in, channels, frames, outs) in cases {
+        let original = noise_file(&set, format_in, channels, frames, 180 + frames);
+        let (item, hash) = add_audio(&env.lib, &original, format_in, format_in);
+        let value = decode_pinned(&original, format_in);
+        for phase in ["minimum", "linear"] {
+            for to in outs {
+                let g = eq_doc(phase, *to);
+                let out_format = to.unwrap_or(format_in);
+                let what = format!("{phase}：{format_in} → {out_format}");
+                let (want, stamp, digest, warnings) =
+                    whole_path(&set, value.clone(), hash, &g, out_format);
+                if channels == 1 {
+                    assert!(!warnings.is_empty(), "{what}：S のバンドを外した警告");
+                }
+                let record = env.overwrite(item, g);
+                assert_done(&record);
+                let (got, rec, value_digest) = current(&env, item);
+                assert!(
+                    got == want,
+                    "{what}：バイト列が違う（{} と {}）",
+                    got.len(),
+                    want.len()
+                );
+                assert_eq!(rec.encoded.as_ref(), Some(&stamp), "{what}");
+                assert_eq!(value_digest, Some(digest), "{what}");
+                assert_eq!(rec.warnings, warnings, "{what}");
+                assert_eq!(
+                    env.engine.work_pcm().usage(),
+                    (0, 0),
+                    "{what}：作業用の PCM が残っている"
+                );
+                checked += 1;
+            }
         }
     }
     assert_eq!(checked, 8);

@@ -94,6 +94,14 @@ pub enum Route {
         start: u64,
         end: u64,
     },
+    /// 音声のエディタの試聴の PCM（M17 段 6。一時的に外して聞く音）：公開した今か直前の試聴の値のうち `auditionId`（小文字の
+    /// 16 進 16 文字）が同じものの、出力のフレーム `[start, end)`。
+    EditAuditionPcm {
+        session: String,
+        id: String,
+        start: u64,
+        end: u64,
+    },
     /// 音声のエディタの波形の段のタイル：公開した段の世代 `rev`（表示の情報の `peaks.rev`。文書の rev ではない）の段 `bin`
     /// （1 ビンのフレーム数）のタイル `tile`（1,024 ビンずつ）。(セッション, 世代, 段, タイル) の中身は変わらない。
     EditPeaks {
@@ -103,7 +111,20 @@ pub enum Route {
         bin: u32,
         tile: u32,
     },
+    /// 音声のエディタのスペクトルのタイル（M17 段 4・8）：ポートの鍵（32 字の 16 進）・チャンネル（`0` から・`m`・`s`・`sum`）・
+    /// 時間の縮小の段（0〜[`MAX_SPEC_LEVEL`]）・タイルの番号（段 0 はチャンク）。(セッション, 鍵, チャンネル, 段, 番号) の中身は
+    /// 変わらない。
+    EditSpec {
+        session: String,
+        key: String,
+        channel: String,
+        level: u8,
+        tile: u64,
+    },
 }
+
+/// スペクトルのタイルの段の上限（`kura-spec/1` の段は 1 チャンクのフレームの数で決まり、多くて 6。読める綴りの上限）。
+pub const MAX_SPEC_LEVEL: u8 = 15;
 
 /// 中身が変わらないものの `Cache-Control`。
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -121,6 +142,7 @@ impl Route {
                 | Self::Wave { .. }
                 | Self::Edit { .. }
                 | Self::EditPeaks { .. }
+                | Self::EditSpec { .. }
         )
     }
 
@@ -133,8 +155,12 @@ impl Route {
             | Self::Anim { .. }
             | Self::Wave { .. }
             | Self::Edit { .. }
-            | Self::EditPeaks { .. } => Some(IMMUTABLE),
-            Self::Pcm { .. } | Self::EditPcm { .. } | Self::EditInputPcm { .. } => Some("no-store"),
+            | Self::EditPeaks { .. }
+            | Self::EditSpec { .. } => Some(IMMUTABLE),
+            Self::Pcm { .. }
+            | Self::EditPcm { .. }
+            | Self::EditInputPcm { .. }
+            | Self::EditAuditionPcm { .. } => Some("no-store"),
             Self::File { .. } | Self::Play { .. } => None,
         }
     }
@@ -184,6 +210,41 @@ pub fn parse_route(path: &str) -> Option<Route> {
 fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
     let session = parts.next().filter(|s| is_session_id(s))?.to_string();
     let second = parts.next()?;
+    if second == "spec" {
+        let key = parts.next()?;
+        crate::edit::editor::audio::spec::parse_key_hex(key)?;
+        let channel = parts.next()?;
+        crate::edit::editor::audio::spec::parse_chan_token(channel)?;
+        // 段と番号は頭に 0 を付けない（immutable なので、同じ中身を指す別の URL を作らない。チャンネルの綴りと揃える）
+        let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
+        let level = u8::try_from(canonical(parts.next()?)?)
+            .ok()
+            .filter(|l| *l <= MAX_SPEC_LEVEL)?;
+        let tile = canonical(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return Some(Route::EditSpec {
+            session,
+            key: key.to_string(),
+            channel: channel.to_string(),
+            level,
+            tile,
+        });
+    }
+    if second == "audition" {
+        let id = parts.next().filter(|i| is_audition_id(i))?.to_string();
+        let (start, end) = match (parts.next()?, parts.next()?, parts.next()) {
+            ("pcm", span, None) => parse_span(span)?,
+            _ => return None,
+        };
+        return Some(Route::EditAuditionPcm {
+            session,
+            id,
+            start,
+            end,
+        });
+    }
     if second == "input" {
         let (start, end) = match (parts.next()?, parts.next()?, parts.next()) {
             ("pcm", span, None) => parse_span(span)?,
@@ -252,6 +313,14 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
     })
 }
 
+/// 試聴の id（`auditionId`：出力の指紋の先頭 8 バイトの小文字の 16 進）。
+fn is_audition_id(text: &str) -> bool {
+    text.len() == 16
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// `{start}-{end}`（10 進、`start < end`。等しい・逆なら None）。
 fn parse_span(span: &str) -> Option<(u64, u64)> {
     let (start, end) = span.split_once('-')?;
@@ -291,7 +360,9 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         | Route::Edit { .. }
         | Route::EditPcm { .. }
         | Route::EditInputPcm { .. }
-        | Route::EditPeaks { .. } => {
+        | Route::EditAuditionPcm { .. }
+        | Route::EditPeaks { .. }
+        | Route::EditSpec { .. } => {
             return None;
         }
         Route::Play { hash } => {
@@ -608,10 +679,24 @@ mod tests {
         assert_eq!(
             parse_route("/edit/3fa9c0de/input/pcm/0-1"),
             Some(Route::EditInputPcm {
-                session,
+                session: session.clone(),
                 start: 0,
                 end: 1
             })
+        );
+        assert_eq!(
+            parse_route("/edit/3fa9c0de/audition/0123456789abcdef/pcm/0-9"),
+            Some(Route::EditAuditionPcm {
+                session,
+                id: "0123456789abcdef".into(),
+                start: 0,
+                end: 9
+            })
+        );
+        assert_eq!(
+            parse_route("/edit/3fa9c0de/audition/0123456789abcdef/pcm/0-9")
+                .and_then(|r| r.cache_control()),
+            Some("no-store")
         );
         for bad in [
             "/edit/3fa9c0de/12/pcm/5-5",
@@ -625,6 +710,12 @@ mod tests {
             "/edit/3fa9c0de/input/wave/0-5",
             "/edit/3fa9c0de/input/pcm/0-5/x",
             "/edit/3fa9c0de/input/3/pcm/0-5",
+            "/edit/3fa9c0de/audition/0123456789abcde/pcm/0-5",
+            "/edit/3fa9c0de/audition/0123456789ABCDEF/pcm/0-5",
+            "/edit/3fa9c0de/audition/0123456789abcdef/pcm/5-5",
+            "/edit/3fa9c0de/audition/0123456789abcdef/pcm/0-5/x",
+            "/edit/3fa9c0de/audition/0123456789abcdef/wave/0-5",
+            "/edit/3fa9c0de/audition/pcm/0-5",
             "/edit/3fa9c0de/x/pcm/0-5",
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
@@ -646,6 +737,48 @@ mod tests {
             "/edit/3fa9c0de/input/peaks/256/0",
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
+        }
+        // スペクトルのタイル（M17 段 4）：鍵は小文字の 16 進 32 字、チャンネルは番号・m・s・sum
+        let key = "0123456789abcdef0123456789abcdef";
+        for (ch, level, tile) in [
+            ("0", 0, 0),
+            ("17", 0, 3),
+            ("m", 1, 12),
+            ("s", 3, 1),
+            ("sum", 15, 99),
+        ] {
+            let route =
+                parse_route(&format!("/edit/3fa9c0de/spec/{key}/{ch}/{level}/{tile}")).unwrap();
+            assert_eq!(
+                route,
+                Route::EditSpec {
+                    session: "3fa9c0de".into(),
+                    key: key.into(),
+                    channel: ch.into(),
+                    level,
+                    tile,
+                }
+            );
+            assert!(route.immutable());
+            assert_eq!(resolve(&Layout::new(Path::new("/x")), &route), None);
+        }
+        for bad in [
+            format!("/edit/3fa9c0de/spec/{key}/0"),
+            format!("/edit/3fa9c0de/spec/{key}/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/0/1/2/3"),
+            format!("/edit/3fa9c0de/spec/{key}/01/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/M/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/0/-1"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/-1/0"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/16/0"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/256/0"),
+            format!("/edit/3fa9c0de/spec/{key}/sum/01/0"),
+            format!("/edit/3fa9c0de/spec/{}/0/0/1", key.to_uppercase()),
+            format!("/edit/3fa9c0de/spec/{}/0/0/1", &key[..30]),
+            format!("/edit/3fa9c0de/7/spec/{key}/0/0/1"),
+            format!("/edit/3fa9c0de/spec/{key}/0/0/007"),
+        ] {
+            assert_eq!(parse_route(&bad), None, "{bad}");
         }
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path());

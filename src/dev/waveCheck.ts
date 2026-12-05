@@ -12,10 +12,23 @@
  *    20 回ごとにまとめて出す（gain・fade・ループ点の手を試す）。
  * 5. 文脈（`edit-context`）：鳴らしている間に devtools で `__kuraContextCheck()`：効果音・試聴がほかのレートで文脈を
  *    作っても（3 つ作る）、エディタの文脈が閉じられない（使用中の印がある・プールに残っている）。
+ * 6. スペクトログラム（`edit-spectrogram`。M17 段 8）：面を出して devtools で `__kuraSpectrogramCheck()`：続けてパン・ズーム
+ *    したときの 1 フレームの描く時間（波形の面と下の面の合計。p95 ≤ 16.7 ms）・描いたタイルの数・タイル 1 枚を塗る時間・
+ *    取ったタイル。タイルを取る時間は `edit-fetch`（kind: spec）に出す。
+ * 7. 面の点検のキー（M17 段 9）：リリースのビルドでは devtools を開けないので、⌃⌥⇧M で今の面の点検（波形 `edit-wave`・
+ *    スペクトル `edit-spectrum`・スペクトログラム `edit-spectrogram`）を回す。
  */
 
 import { audioRuntime } from '../features/asset/audioRuntime';
-import type { AudioCheck } from '../features/editor/audio/audioStore';
+import {
+  type AudioCheck,
+  type AudioFace,
+  eqTargetParams,
+  useAudioStore,
+} from '../features/editor/audio/audioStore';
+import { eqJson } from '../features/editor/audio/eqModel';
+import type { SpectrogramController } from '../features/editor/audio/spectrogramController';
+import type { SpectrumController } from '../features/editor/audio/spectrumController';
 import type {
   CrossfadeRecord,
   EditorPlayer,
@@ -24,7 +37,7 @@ import type {
 import type { WaveController } from '../features/editor/audio/waveController';
 import { commands } from '../ipc/bindings';
 import type { ContextLike } from '../lib/assetAudio';
-import type { EditStepDto } from '../ipc/edit';
+import { eqCurve, type EditStepDto } from '../ipc/edit';
 import { runCrossfadeCheck, runEditorSeamCheck } from './seamCheck';
 import { stats } from './tileCheck';
 
@@ -173,14 +186,122 @@ export function contextCheck(player: EditorPlayer): unknown {
   };
 }
 
+/**
+ * スペクトルの面の数（M17 段 5。docs/editing.md §18.9 の目標：点・曲線・「前 ＋ 曲線」の後が次の描画の内、アナライザ 60 fps・
+ * 再生位置とのずれ 1 hop の内）：`frames` 回描き直して描く時間、イコライザの曲線の往復、再生中なら出したフレームのずれと
+ * タイルがなかった回数。スペクトルの面を出して（再生しながらでも）`__kuraSpectrumCheck()` で測る。
+ */
+export async function runSpectrumBench(
+  s: SpectrumController,
+  frames = BENCH_FRAMES,
+): Promise<unknown> {
+  const times: number[] = [];
+  const offsets: number[] = [];
+  let missing = 0;
+  s.renderProbe = (ms) => times.push(ms);
+  s.frameProbe = (o) => {
+    if (o === null) missing++;
+    else offsets.push(o);
+  };
+  for (let i = 0; i < frames; i++) {
+    s.invalidate();
+    await nextFrame();
+  }
+  s.renderProbe = null;
+  s.frameProbe = null;
+  const curve: number[] = [];
+  const eq = eqTargetParams();
+  const view = useAudioStore.getState().view;
+  if (eq && view) {
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now();
+      await eqCurve(eqJson(eq.params), view.rate, view.channels, 512);
+      curve.push(performance.now() - t0);
+    }
+  }
+  return {
+    frames: times.length,
+    draw: stats(times),
+    over16ms: times.filter((t) => t > 16.7).length,
+    curve: curve.length > 0 ? stats(curve) : null,
+    offsetHops: offsets.length > 0 ? stats(offsets) : null,
+    missingTiles: missing,
+  };
+}
+
+/**
+ * スペクトログラムの面の数（M17 段 8。roadmap 段 8 の完了条件「60 分の音声でも滑らか」）：波形の面と同じ並びでパン・ズーム
+ * して、1 フレームの描く時間（波形の面が描いた同じ描く時刻に下の面も描くので、その合計）・描いたタイルの数・タイル 1 枚を塗る
+ * 時間・取ったタイルの数を測る。スペクトログラムの面を出して `__kuraSpectrogramCheck()` で測る。
+ */
+export async function runSpectrogramBench(
+  c: WaveController,
+  s: SpectrogramController,
+  frames = BENCH_FRAMES,
+): Promise<unknown> {
+  const times: number[] = [];
+  const draws: number[] = [];
+  const paints: number[] = [];
+  let fetched = 0;
+  const start = c.window;
+  const center = c.inner().x + c.inner().w / 2;
+  c.renderProbe = (ms) => times.push(ms);
+  s.renderProbe = (_ms, n) => draws.push(n);
+  s.paintProbe = (ms) => paints.push(ms);
+  s.fetchProbe = () => fetched++;
+  const started = performance.now();
+  for (const step of benchSteps(frames)) {
+    if (step.kind === 'pan') c.panBy(step.dx);
+    else c.zoomAt(step.factor, center);
+    await nextFrame();
+  }
+  c.renderProbe = null;
+  s.renderProbe = null;
+  s.paintProbe = null;
+  s.fetchProbe = null;
+  c.setWindow(start, true);
+  const info = s.state;
+  return {
+    total: c.total,
+    rate: c.rate,
+    frames: times.length,
+    draw: stats(times),
+    over16ms: times.filter((t) => t > 16.7).length,
+    tilesDrawn: draws.length > 0 ? stats(draws) : null,
+    paint: paints.length > 0 ? stats(paints) : null,
+    fetched,
+    level: info?.level ?? null,
+    perColumn: info?.perColumn ?? null,
+    channels: info?.channels.length ?? null,
+    ms: Math.round(performance.now() - started),
+  };
+}
+
+/** 面の点検のキー（⌃⌥⇧M。⌘ は押さない）か。 */
+export function isCheckKey(
+  e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>,
+): boolean {
+  return e.code === 'KeyM' && e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
+}
+
+/** 面ごとの点検の名前（`bench_report` の名前）。 */
+export function checkNameOf(face: AudioFace): 'edit-wave' | 'edit-spectrum' | 'edit-spectrogram' {
+  if (face === 'spectrum') return 'edit-spectrum';
+  if (face === 'spectrogram') return 'edit-spectrogram';
+  return 'edit-wave';
+}
+
 /** 音声エディタの自己点検を作る（`audioStore.ts` が開くたびに `attach` する）。 */
 export function createAudioCheck(): AudioCheck {
   const trips = new RoundTrips();
-  const fetches = { pcm: [] as number[], peaks: [] as number[] };
+  const fetches = { pcm: [] as number[], peaks: [] as number[], spec: [] as number[] };
   let run: PlacedRecord[] = [];
   let seamChecks = 0;
   let benched = false;
   let parts: { player: EditorPlayer; controller: WaveController } | null = null;
+  let onKey: ((e: KeyboardEvent) => void) | null = null;
+  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない）
+  let running = false;
 
   const flushRun = () => {
     const records = run;
@@ -204,6 +325,51 @@ export function createAudioCheck(): AudioCheck {
       const w = window as unknown as Record<string, unknown>;
       w.__kuraWaveCheck = () => runWaveBench(p.controller).then((r) => send('edit-wave', r));
       w.__kuraContextCheck = () => send('edit-context', contextCheck(p.player));
+      w.__kuraSpectrumCheck = () =>
+        runSpectrumBench(p.spectrum).then((r) => send('edit-spectrum', r));
+      w.__kuraSpectrogramCheck = () =>
+        runSpectrogramBench(p.controller, p.spectrogram).then((r) => send('edit-spectrogram', r));
+      if (onKey) window.removeEventListener('keydown', onKey, true);
+      onKey = (e) => {
+        if (!isCheckKey(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (running) return;
+        running = true;
+        const name = checkNameOf(useAudioStore.getState().face);
+        const run =
+          name === 'edit-spectrum'
+            ? runSpectrumBench(p.spectrum)
+            : name === 'edit-spectrogram'
+              ? runSpectrogramBench(p.controller, p.spectrogram)
+              : runWaveBench(p.controller);
+        void run
+          .then(
+            (r) => send(name, r),
+            (error: unknown) =>
+              send(name, { error: error instanceof Error ? error.message : String(error) }),
+          )
+          .finally(() => {
+            running = false;
+          });
+      };
+      window.addEventListener('keydown', onKey, true);
+    },
+    detach(controller) {
+      // 捨てたエディタの部品を持ったまま、ほかの画面でキーを奪ったり点検を走らせたりしない
+      if (parts?.controller !== controller) return;
+      parts = null;
+      if (onKey) window.removeEventListener('keydown', onKey, true);
+      onKey = null;
+      const w = window as unknown as Record<string, unknown>;
+      for (const name of [
+        '__kuraWaveCheck',
+        '__kuraContextCheck',
+        '__kuraSpectrumCheck',
+        '__kuraSpectrogramCheck',
+      ]) {
+        delete w[name];
+      }
     },
     sent(seq, steps) {
       if (steps.some(docStep)) trips.sent(seq, stepKind(steps), performance.now());
@@ -241,15 +407,18 @@ export function createAudioCheck(): AudioCheck {
       );
     },
     fetched(url, ms) {
-      const list = url.includes('/pcm/')
-        ? fetches.pcm
+      const kind = url.includes('/pcm/')
+        ? 'pcm'
         : url.includes('/peaks/')
-          ? fetches.peaks
-          : null;
-      if (!list) return;
+          ? 'peaks'
+          : url.includes('/spec/')
+            ? 'spec'
+            : null;
+      if (!kind) return;
+      const list = fetches[kind];
       list.push(ms);
       if (list.length >= BATCH) {
-        send('edit-fetch', { kind: list === fetches.pcm ? 'pcm' : 'peaks', ...stats(list) });
+        send('edit-fetch', { kind, ...stats(list) });
         list.length = 0;
       }
     },

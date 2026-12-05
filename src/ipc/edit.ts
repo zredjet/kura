@@ -10,6 +10,7 @@
 import {
   commands,
   EDIT_OPS,
+  EQ_LIMITS,
   type CommitMode,
   type EditAudioLengthDto,
   type EditAudioMarksDto,
@@ -20,6 +21,8 @@ import {
   type EditChangedDto,
   type EditDocDeltaDto_Serialize,
   type EditDraftDto,
+  type EditEqCurveDto,
+  type EditEqFirDto,
   type EditFormatsDto,
   type EditFrameDto,
   type EditHandleDto,
@@ -28,6 +31,7 @@ import {
   type EditImageViewportDto,
   type EditLoudnessDto,
   type EditLoudnessStateDto,
+  type EditMeasureTargetDto,
   type EditMarkerDto,
   type EditNodeDto,
   type EditOpenedDto_Serialize,
@@ -42,6 +46,17 @@ import {
   type EditSourcePieceDto,
   type EditSpanDto,
   type EditSpansChangeDto,
+  type EditSpecAverageDto,
+  type EditSpecAveragePhaseDto,
+  type EditSpecAverageRequestDto,
+  type EditSpecAverageStatusDto,
+  type EditSpecChannelDto,
+  type EditSpecPortDto,
+  type EditSpecRequestDto,
+  type EditSpecSideDto,
+  type EditSpectroChannelsDto,
+  type EditSpectroDto,
+  type EditSpectroRequestDto,
   type EditStatusDto,
   type EditStepDto_Deserialize,
   type EditStepResultDto_Serialize,
@@ -65,7 +80,7 @@ import {
 } from './bindings';
 import { unwrap } from './result';
 
-export { EDIT_OPS };
+export { EDIT_OPS, EQ_LIMITS };
 
 /**
  * 操作のカタログ（`EDIT_OPS` を型の付いた配列として読む。`as const` の定数は読み取り専用の字面の型なので、引数パネルが
@@ -75,6 +90,8 @@ export const EDIT_CATALOG: readonly OpDescriptor[] = EDIT_OPS as unknown as read
 
 export type {
   CommitMode,
+  EditEqCurveDto,
+  EditEqFirDto,
   EditAudioLengthDto,
   EditAudioMarksDto,
   EditAudioNodeDto,
@@ -91,6 +108,7 @@ export type {
   EditImageViewportDto,
   EditLoudnessDto,
   EditLoudnessStateDto,
+  EditMeasureTargetDto,
   EditMarkerDto,
   EditNodeDto,
   EditPeaksInfoDto,
@@ -103,6 +121,17 @@ export type {
   EditSourcePieceDto,
   EditSpanDto,
   EditSpansChangeDto,
+  EditSpecAverageDto,
+  EditSpecAveragePhaseDto,
+  EditSpecAverageRequestDto,
+  EditSpecAverageStatusDto,
+  EditSpecChannelDto,
+  EditSpecPortDto,
+  EditSpecRequestDto,
+  EditSpecSideDto,
+  EditSpectroChannelsDto,
+  EditSpectroDto,
+  EditSpectroRequestDto,
   EditStatusDto,
   EditVersionDto,
   EditPendingSaveDto,
@@ -202,11 +231,40 @@ export function snapEdit(session: string, frame: number, radius: number): Promis
 }
 
 /**
+ * イコライザの曲線（M17 段 2）：`audio.eq` の引数とレート・チャンネルの数で、`points` 点（2〜2,048）の対数の格子（20 Hz〜
+ * ナイキスト）のバンドごと・合成の利得（dB）と係数。式は Rust だけにあり、ここは返った点を描くのに使う。描かず、セッションも
+ * 待たない（ドラッグの間に毎回の描画で追う）。
+ */
+export function eqCurve(
+  params: JsonValue,
+  rate: number,
+  channels: number,
+  points: number,
+): Promise<EditEqCurveDto> {
+  return unwrap(commands.editEqCurve({ params, rate, channels, points }));
+}
+
+/**
  * 音声のラウドネスを計る（M13）：今の rev の出力（量子化のあと）の積分ラウドネス・LRA・トゥルーピーク。覚えていれば
  * それを返す。長い音声は裏の仕事で計る（`measuring`）。
  */
-export function measureEdit(session: string): Promise<EditLoudnessStateDto> {
-  return unwrap(commands.editMeasure(session));
+export function measureEdit(
+  session: string,
+  target: EditMeasureTargetDto | null = null,
+): Promise<EditLoudnessStateDto> {
+  return unwrap(commands.editMeasure(session, target));
+}
+
+/**
+ * スペクトルの区間の平均と最大（M17 段 4。`kura-spec/1`）：今の rev の出力の区間（出力のフレーム）の帯ごとの平均（パワーの
+ * 領域）と最大（dB）。求めるチャンクが少なければその場で `ready`、多ければ予約して `measuring`（`work: true` の表示を頼み続け、
+ * 表示の結果の `specAverage` が `ready` になったら頼み直す）。
+ */
+export function specAverageEdit(
+  session: string,
+  request: EditSpecAverageRequestDto,
+): Promise<EditSpecAverageDto> {
+  return unwrap(commands.editSpecAverage(session, request));
 }
 
 /** エディタを閉じる（キャッシュ・予算の取り置きを外す）。今のセッションでなければ Rust は何もしない。 */

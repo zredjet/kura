@@ -495,6 +495,12 @@ struct Published {
     /// 公開した今と直前の波形の段（段の世代と段。`/edit/{s}/{世代}/peaks/…` が読む。同じ世代の中身は変わらない）。
     peaks_now: Option<(u64, Arc<kura_engine::analysis::audio::peaks::Peaks>)>,
     peaks_before: Option<(u64, Arc<kura_engine::analysis::audio::peaks::Peaks>)>,
+    /// スペクトルのタイルの置き場（M17 段 4。`/edit/{s}/spec/…` が読む。中身は変わらない）。
+    spec: audio::spec::SpecStore,
+    /// 公開した今と直前の試聴の値（M17 段 6。`auditionId` と表示。`/edit/{s}/audition/{id}/pcm` が読む。id が同じなら中身も
+    /// 同じ）。
+    audition_now: Option<(String, View)>,
+    audition_before: Option<(String, View)>,
 }
 
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
@@ -739,6 +745,37 @@ impl Editor {
             })
     }
 
+    /// 試聴の値を公開する（今のものは直前になる）。
+    fn publish_audition(&self, id: String, view: View) {
+        let mut p = self.lock_published();
+        p.audition_before = p.audition_now.take();
+        p.audition_now = Some((id, view));
+    }
+
+    /// 公開した試聴の値を片付ける（試聴をやめた）。
+    fn clear_audition(&self) {
+        let mut p = self.lock_published();
+        p.audition_now = None;
+        p.audition_before = None;
+    }
+
+    /// 公開した今か直前の試聴の値のうち、`auditionId` が同じで区間 `area` を有効なチャンクで覆うもの（今を先に。配信用。
+    /// なければ None）。
+    pub fn published_audition_covering(
+        &self,
+        id: &str,
+        area: &kura_engine::render::region::Area,
+    ) -> Option<PartialValue> {
+        let p = self.lock_published();
+        [p.audition_now.as_ref(), p.audition_before.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|(i, _)| i == id)
+            .map(|(_, v)| v.value())
+            .find(|v| v.covers(area))
+            .cloned()
+    }
+
     /// 閉じる：中止 → 保存に貸していた入力を引き上げる → キャッシュを空に → 確保を落とす → 取り置きを 0（このエディタが取り
     /// 置きの持ち主のときだけ。閉じ終わる前に開いた次のエディタの取り置きは消さない）。待っている下書きを置いてから下書きの
     /// スレッドを止める。2 回目からは何もしない。
@@ -906,6 +943,19 @@ impl Editor {
         for input in st.inputs.values() {
             inputs_only.register_external(&input.value);
         }
+        // 握る計画の結果（古い計画の道。M17 段 3。空にしても入れ直す）も、空にしたあとに残る分に数える（駐車している間、
+        // 手ごとに空にし直さない）
+        if let Some(h) = st.audio.as_ref().and_then(|a| a.held.as_ref()) {
+            for (k, out, bytes) in &h.tables {
+                inputs_only.register_external_analysis(*k, out.clone(), *bytes);
+            }
+        }
+        // 試聴の計画が握る結果（M17 段 6）も同じ
+        if let Some(a) = st.audio.as_ref() {
+            for (k, out, bytes) in &a.audition.tables {
+                inputs_only.register_external_analysis(*k, out.clone(), *bytes);
+            }
+        }
         if st.cache.bytes() <= inputs_only.bytes() {
             return;
         }
@@ -914,6 +964,9 @@ impl Editor {
         for input in st.inputs.values() {
             st.cache.register_external(&input.value);
         }
+        // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
+        self.rehold(st);
+        self.rehold_audition(st);
         if let Err(err) = st.lease.settle(&mut st.cache) {
             tracing::warn!(%err, "エディタの確保を戻せませんでした");
         }
@@ -1226,41 +1279,45 @@ fn apply_steps(e: &Engine, st: &mut State, steps: Vec<Step>) -> (Vec<NodeId>, Op
                 .and_then(|edit| commit_checked(e, st, edit, CommitMode::Step)),
             Step::Handle { handle, node, mode } => {
                 let chain = handle_chain(e, st, &handle, node);
-                let output = st
-                    .plan
-                    .output_shapes()
-                    .into_iter()
-                    .find(|(id, _)| *id == st.output)
-                    .map(|(_, s)| s);
-                output
-                    .ok_or_else(|| EngineError::Internal("文書に出力がありません".into()))
-                    .and_then(|output| {
-                        audio::handles::handle_edit(
-                            e,
-                            &chain,
-                            &output,
-                            st.session.head(),
-                            &handle,
-                            node,
-                        )
-                    })
-                    .and_then(|edit| {
-                        // 外したノードを直す手（引数と有効を 1 手で替える Replace）は、続く同じノードの引数の手（SetParams）
-                        // と同じまとめの鍵にする（数の欄からの merge の手が 1 手にまとまり、⌘Z 1 回で外す前に戻る）
-                        let replace = matches!(edit, Edit::Replace { .. });
-                        preview_checked(e, st, edit)?;
-                        if let (true, Some(id)) = (replace, node) {
-                            st.session.merge_preview_as_params(id);
-                        }
-                        match mode {
-                            audio::handles::HandleMode::Preview => Ok(None),
-                            audio::handles::HandleMode::Commit(m) => {
-                                let c = st.session.commit_preview(m)?;
-                                ensure_plan(e, st).map_err(EngineError::Invalid)?;
-                                Ok(c.created)
+                if let Some(err) = audio::solve::handle_blocked(st, &chain) {
+                    Err(err)
+                } else {
+                    let output = st
+                        .plan
+                        .output_shapes()
+                        .into_iter()
+                        .find(|(id, _)| *id == st.output)
+                        .map(|(_, s)| s);
+                    output
+                        .ok_or_else(|| EngineError::Internal("文書に出力がありません".into()))
+                        .and_then(|output| {
+                            audio::handles::handle_edit(
+                                e,
+                                &chain,
+                                &output,
+                                st.session.head(),
+                                &handle,
+                                node,
+                            )
+                        })
+                        .and_then(|edit| {
+                            // 外したノードを直す手（引数と有効を 1 手で替える Replace）は、続く同じノードの引数の手（SetParams）
+                            // と同じまとめの鍵にする（数の欄からの merge の手が 1 手にまとまり、⌘Z 1 回で外す前に戻る）
+                            let replace = matches!(edit, Edit::Replace { .. });
+                            preview_checked(e, st, edit)?;
+                            if let (true, Some(id)) = (replace, node) {
+                                st.session.merge_preview_as_params(id);
                             }
-                        }
-                    })
+                            match mode {
+                                audio::handles::HandleMode::Preview => Ok(None),
+                                audio::handles::HandleMode::Commit(m) => {
+                                    let c = st.session.commit_preview(m)?;
+                                    ensure_plan(e, st).map_err(EngineError::Invalid)?;
+                                    Ok(c.created)
+                                }
+                            }
+                        })
+                }
             }
         };
         match r {
@@ -1298,20 +1355,32 @@ fn handle_chain(
     let (audio::handles::Handle::Trim { .. }, Some(id)) = (handle, node) else {
         return now();
     };
-    let mut g = st.session.current().to_graph();
-    match g.nodes.iter_mut().find(|n| n.id == id) {
-        Some(n) if n.enabled => n.enabled = false,
-        // 外している（道具の途中）・ない（handle_edit が断る）なら今の計画
-        _ => return now(),
-    }
-    match e.compile(&g, &st.shapes) {
-        Ok(plan) => plan.time_chain(st.output).unwrap_or_default(),
-        Err(issues) => {
+    // 外している（道具の途中）・ない（handle_edit が断る）なら今の計画
+    match compile_without(e, st.session.current(), &st.shapes, id) {
+        None => now(),
+        Some(Ok(plan)) => plan.time_chain(st.output).unwrap_or_default(),
+        Some(Err(issues)) => {
             // 外すと計画を作れない文書では道具を開けない（仮に外す手が断られる）。今の計画で写す
             tracing::debug!(?issues, "対象を外した文書の計画を作れません");
             now()
         }
     }
+}
+
+/// 文書 `doc` の写しでノード `id` を外した（`enabled = false`）計画（文書は変えない。切り詰めの道具の写し・試聴の計画。
+/// M17 段 6）。ノードがない・もう外してあれば None。
+pub(crate) fn compile_without(
+    e: &Engine,
+    doc: &Snapshot,
+    shapes: &BTreeMap<InputId, Shape>,
+    id: NodeId,
+) -> Option<Result<Plan, Issues>> {
+    let mut g = doc.to_graph();
+    match g.nodes.iter_mut().find(|n| n.id == id) {
+        Some(n) if n.enabled => n.enabled = false,
+        _ => return None,
+    }
+    Some(e.compile(&g, shapes))
 }
 
 /// 開いているエディタ（セッションが違えば NoSession）。
@@ -2024,6 +2093,12 @@ fn finish_open(
             peaks: audio::peaks::PeaksJob::new(base),
             measure: audio::measure::MeasureJob::default(),
             last_area: Default::default(),
+            held: None,
+            solve: None,
+            stale: false,
+            solve_failed: None,
+            spec: Default::default(),
+            audition: Default::default(),
             #[cfg(test)]
             script: None,
         }

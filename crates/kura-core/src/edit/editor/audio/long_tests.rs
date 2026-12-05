@@ -571,3 +571,495 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
     );
     assert!(env.engine.current_editor().is_none());
 }
+
+/// M17 段 3 の手測り：60 分の WAV（48 kHz ステレオ）に 8 段の EQ を足し、引数を変えた手が古い rev の表示を返すまでの時間、
+/// 裏の仕事の区切り（40 ms）の数・1 回の最大・解き終えるまでの合計を出す（プール 2 スレッド・予算 2 GiB）。
+///
+/// `cargo test --release -p kura-core --lib sixty_minutes_eq -- --ignored --nocapture`
+#[test]
+#[ignore = "60 分の WAV を書く（約 660 MB）。--release で回す"]
+fn sixty_minutes_eq_solves_in_the_background() {
+    let env = Env::with(Arc::new(Budgeted(2 << 30)));
+    let frames = 60 * 60 * RATE;
+    let tmp = env.lib.layout().staging_dir().join("long.wav");
+    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+    let hash = write_wav(&tmp, frames);
+    let path = env.lib.layout().content_path(&hash, "wav");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len() as i64;
+    let id = insert(&env, hash, "wav", size);
+    let c = kura_engine::value::AUDIO_CHUNK as u64;
+    let at = 10 * 60 * RATE / c * c;
+    let view = |work: bool, interacting: bool| {
+        Viewport::Audio(AudioViewport {
+            spans: vec![(at, at + 4 * c)],
+            work,
+            interacting,
+            ..AudioViewport::idle()
+        })
+    };
+    let s = env.open_with(id, view(false, false)).session.clone();
+    let eq = |g: f64| {
+        let bands: Vec<serde_json::Value> = [
+            60.0, 120.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0,
+        ]
+        .iter()
+        .map(|f| json!({ "type": "bell", "freq": f, "gainDb": g, "q": 1.2 }))
+        .collect();
+        json!({ "bands": bands, "phase": "minimum", "gainDb": 0.0 })
+    };
+    // 最初の EQ：前に公開した表示（EQ なし）で描きながら解く
+    for (round, g) in [(0, 3.0), (1, 4.5)] {
+        let t = Instant::now();
+        let out = if round == 0 {
+            env.step(&s, vec![add(0, "audio.eq", eq(g))], &view(false, false))
+        } else {
+            env.step(&s, vec![set(1, eq(g))], &view(false, true))
+        };
+        let first = t.elapsed().as_secs_f64() * 1e3;
+        let info = shown_audio(&out.view);
+        assert!(info.solving.is_some(), "裏の仕事にならない");
+        let (mut slices, mut most) = (0u32, 0.0f64);
+        let total = Instant::now();
+        loop {
+            let t = Instant::now();
+            let out = env.step(&s, Vec::new(), &view(true, round == 1));
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            most = most.max(ms);
+            slices += 1;
+            if shown_audio(&out.view).solving.is_none() {
+                break;
+            }
+            assert!(slices < 10_000);
+        }
+        println!(
+            "{}：手の応え {first:.1} ms・区切り {slices} 回（1 回の最大 {most:.1} ms）・解き終えるまで {:.2} 秒",
+            if round == 0 {
+                "EQ を足す"
+            } else {
+                "引数を変える（ドラッグ中）"
+            },
+            total.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// M17 段 7 の手測り：60 分の WAV（48 kHz ステレオ）の 48 チャンクの区間の表示に直線位相の EQ（30 Hz・Q 2 のベル。65,537
+/// タップ）を足す手、ドラッグ中の手（握る計画）、止まって 150 ms の裏の仕事の頼み（今の計画で 48 チャンク）、離した手の応えの
+/// 時間を出す（プール 2 スレッド・予算 2 GiB）。
+///
+/// `cargo test --release -p kura-core --lib sixty_minutes_linear_eq -- --ignored --nocapture`
+#[test]
+#[ignore = "60 分の WAV を書く（約 660 MB）。--release で回す"]
+fn sixty_minutes_linear_eq() {
+    let env = Env::with(Arc::new(Budgeted(2 << 30)));
+    let frames = 60 * 60 * RATE;
+    let tmp = env.lib.layout().staging_dir().join("long.wav");
+    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+    let hash = write_wav(&tmp, frames);
+    let path = env.lib.layout().content_path(&hash, "wav");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len() as i64;
+    let id = insert(&env, hash, "wav", size);
+    let c = kura_engine::value::AUDIO_CHUNK as u64;
+    let at = 10 * 60 * RATE / c * c;
+    let view = |work: bool, interacting: bool| {
+        Viewport::Audio(AudioViewport {
+            spans: vec![(at, at + 48 * c)],
+            work,
+            interacting,
+            ..AudioViewport::idle()
+        })
+    };
+    let s = env.open_with(id, view(false, false)).session.clone();
+    let eq = |g: f64| json!({ "bands": [{ "type": "bell", "freq": 30.0, "gainDb": g, "q": 2.0 }], "phase": "linear", "gainDb": 0.0 });
+    let timed = |what: &str, steps: Vec<Step>, vp: Viewport| {
+        let t = Instant::now();
+        let out = env.step(&s, steps, &vp);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let info = shown_audio(&out.view);
+        println!(
+            "{what}：{ms:.1} ms（表示の rev {}・頭 {}・solving {:?}）",
+            info.rev, out.status.rev, info.solving
+        );
+        (info.rev, out.status.rev)
+    };
+    let (shown, head) = timed(
+        "直線位相の EQ を足す（操作中でない）",
+        vec![add(0, "audio.eq", eq(3.0))],
+        view(false, false),
+    );
+    assert_eq!(shown, head);
+    for (round, g) in [4.0, 4.5, 5.0].into_iter().enumerate() {
+        let (shown, head) = timed(
+            &format!("ドラッグ中の手 {round}"),
+            vec![set(1, eq(g))],
+            view(false, true),
+        );
+        assert!(shown < head, "握る計画で描かない");
+    }
+    let (shown, head) = timed(
+        "止まって 150 ms の裏の仕事の頼み（操作中）",
+        Vec::new(),
+        view(true, true),
+    );
+    assert_eq!(shown, head);
+    timed("ドラッグ中の手", vec![set(1, eq(5.5))], view(false, true));
+    let (shown, head) = timed("離した頼み", Vec::new(), view(false, false));
+    assert_eq!(shown, head);
+}
+
+/// 手測り（M17 段 4）：60 分・48 kHz ステレオの WAV に gain を足した文書で、スペクトルのタイル（和）を表示の頼みに添えた
+/// 1 手の応え、裏の仕事で 48 チャンクのタイルを作り終えるまで、全体（⌘A）の区間の平均を裏の仕事で求め終えるまでを出す
+/// （プール 2 スレッド・予算 2 GiB）。
+///
+/// `cargo test --release -p kura-core --lib sixty_minutes_spectrum -- --ignored --nocapture`
+#[test]
+#[ignore = "60 分の WAV を書く（約 660 MB）。--release で回す"]
+fn sixty_minutes_spectrum() {
+    use super::spec::{SpecRequest, SpecSide};
+    use super::spec_average::{
+        SpecAveragePhase, SpecAverageRequest, SpecAverageState, spec_average,
+    };
+    use kura_engine::audio::spec::SpecChannel;
+
+    let env = Env::with(Arc::new(Budgeted(2 << 30)));
+    let frames = 60 * 60 * RATE;
+    let tmp = env.lib.layout().staging_dir().join("long.wav");
+    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+    let hash = write_wav(&tmp, frames);
+    let path = env.lib.layout().content_path(&hash, "wav");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len() as i64;
+    let id = insert(&env, hash, "wav", size);
+    let c = kura_engine::value::AUDIO_CHUNK as u64;
+    let at = 10 * 60 * RATE / c * c;
+    let view = |spec: &[(u64, u64)], work: bool, interacting: bool| {
+        Viewport::Audio(AudioViewport {
+            spans: vec![(at, at + 4 * c)],
+            work,
+            interacting,
+            spec: vec![SpecRequest {
+                node: None,
+                side: SpecSide::Output,
+                channel: SpecChannel::Sum,
+                spans: spec.to_vec(),
+            }],
+            ..AudioViewport::idle()
+        })
+    };
+    let s = env.open_with(id, view(&[], false, false)).session.clone();
+    env.step(
+        &s,
+        vec![add(0, "audio.gain", json!({ "db": -3.0 }))],
+        &view(&[], false, false),
+    );
+    // 見えている 4 チャンク：手の応えで 2 チャンク
+    let t = Instant::now();
+    let out = env.step(&s, Vec::new(), &view(&[(at, at + 4 * c)], false, false));
+    let first = t.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(shown_audio(&out.view).spec[0].ready.len(), 1);
+    // 48 チャンクを裏の仕事で
+    let want = [(at, at + 48 * c)];
+    let (mut slices, mut most) = (0u32, 0.0f64);
+    let total = Instant::now();
+    loop {
+        let t = Instant::now();
+        let out = env.step(&s, Vec::new(), &view(&want, true, false));
+        most = most.max(t.elapsed().as_secs_f64() * 1e3);
+        slices += 1;
+        if !shown_audio(&out.view).spec[0].pending {
+            break;
+        }
+        assert!(slices < 10_000);
+    }
+    println!(
+        "タイル（和）：2 チャンクを添えた手の応え {first:.1} ms・48 チャンクを区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒",
+        total.elapsed().as_secs_f64()
+    );
+    // 全体の区間の平均
+    let req = SpecAverageRequest {
+        node: None,
+        side: SpecSide::Output,
+        channel: SpecChannel::Sum,
+        start: 0,
+        end: frames,
+    };
+    let t = Instant::now();
+    let r = spec_average(&env.env(), &s, &req).unwrap();
+    let first = t.elapsed().as_secs_f64() * 1e3;
+    assert!(matches!(r, SpecAverageState::Measuring { .. }), "{r:?}");
+    let (mut slices, mut most) = (0u32, 0.0f64);
+    let total = Instant::now();
+    loop {
+        let t = Instant::now();
+        let out = env.step(&s, Vec::new(), &view(&[], true, false));
+        most = most.max(t.elapsed().as_secs_f64() * 1e3);
+        slices += 1;
+        if shown_audio(&out.view).spec_average[0].phase == SpecAveragePhase::Ready {
+            break;
+        }
+        assert!(slices < 100_000);
+    }
+    let secs = total.elapsed().as_secs_f64();
+    let SpecAverageState::Ready(v) = spec_average(&env.env(), &s, &req).unwrap() else {
+        panic!("覚えた値");
+    };
+    assert_eq!(v.frames, frames.div_ceil(1024));
+    println!(
+        "全体の平均（和）：予約の応え {first:.1} ms・区切り {slices} 回（1 回の最大 {most:.1} ms）・{secs:.2} 秒"
+    );
+    // 選び直し（まとまり・チャンクの要約から、端のまとまりだけ）
+    let total = Instant::now();
+    let r = spec_average(
+        &env.env(),
+        &s,
+        &SpecAverageRequest {
+            start: 5 * c + 123,
+            end: frames - 77,
+            ..req
+        },
+    )
+    .unwrap();
+    let sync = matches!(r, SpecAverageState::Ready(_));
+    let mut slices = 0u32;
+    if !sync {
+        loop {
+            let out = env.step(&s, Vec::new(), &view(&[], true, false));
+            slices += 1;
+            if shown_audio(&out.view).spec_average[0].phase == SpecAveragePhase::Ready {
+                break;
+            }
+            assert!(slices < 10_000);
+        }
+    }
+    println!(
+        "選び直し：{}・区切り {slices} 回・{:.1} ms",
+        if sync { "その場" } else { "予約" },
+        total.elapsed().as_secs_f64() * 1e3
+    );
+}
+
+/// スペクトログラムを作り終えるまで裏の仕事を頼み、区切りの数・1 回の最大・最初のタイルまで・波形の段と計りの終わり・
+/// extra の最大を出す。
+fn spectro_until(env: &Env, s: &str, view: &Viewport, label: &str) -> super::spectro::SpectroInfo {
+    let total = Instant::now();
+    let (mut slices, mut most, mut extra) = (0u32, 0.0f64, 0u64);
+    let (mut first, mut peaks, mut loud) = (None, None, None);
+    // 60 ms を超えた区切り（何番目・かかった時間・その回に作ったチャンク・波形の段と計りが残っていたか）
+    let (mut over, mut built, mut busy) = (Vec::new(), 0u64, (true, true));
+    loop {
+        let t = Instant::now();
+        let out = env.step(s, Vec::new(), view);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        most = most.max(ms);
+        slices += 1;
+        extra = extra.max(env.editor(s).audio_counts().unwrap().extra);
+        let at = total.elapsed().as_secs_f64();
+        let a = shown_audio(&out.view);
+        let info = a.spectro.clone().expect("スペクトログラムの状態");
+        if ms > 60.0 {
+            over.push((slices, ms as u32, info.built.saturating_sub(built), busy));
+        }
+        built = info.built;
+        busy = (
+            a.peaks.pending,
+            matches!(a.loudness, LoudnessState::Measuring { .. }),
+        );
+        if first.is_none() && !info.ready.is_empty() {
+            first = Some(at);
+        }
+        if peaks.is_none() && !a.peaks.pending {
+            peaks = Some(at);
+        }
+        if loud.is_none() && !matches!(a.loudness, LoudnessState::Measuring { .. }) {
+            loud = Some(at);
+        }
+        if !info.pending && peaks.is_some() && loud.is_some() {
+            println!(
+                "[{label}] 段 {}（1 列 {} フレーム）・{} チャンク・区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒・\
+                 最初のタイル {first:?} 秒・波形の段 {peaks:?} 秒・計り {loud:?} 秒・extra 最大 {:.1} MiB",
+                info.level,
+                info.per_column,
+                info.wanted,
+                at,
+                extra as f64 / MIB,
+            );
+            if !over.is_empty() {
+                println!(
+                    "  60 ms を超えた区切り（回・ms・作ったチャンク・(波形の段, 計り) が残っていたか）：{over:?}"
+                );
+            }
+            assert!(extra <= A18_EXTRA, "{label}: extra {extra}");
+            return info;
+        }
+        assert!(slices < 100_000, "{label}: 作り終えません");
+    }
+}
+
+/// M17 段 8 の完了条件（60 分の音声でもスペクトログラムが滑らか）の測り：全体を縮小の段で作る時間・分けたときと和の比・
+/// gain の手のあとに波形の段と計りと分け合う時間・頭のフェードで作り直す数・段 0 の 90 チャンク・手の応え・extra の最大。
+#[test]
+#[ignore = "60 分の WAV を書く（約 660 MB）。--release で回す"]
+fn sixty_minutes_spectrogram() {
+    use super::spec::SpecSide;
+    use super::spectro::{SpectroChannels, SpectroRequest};
+    use kura_engine::audio::spec::SpecChannel;
+
+    let env = Env::with(Arc::new(Budgeted(2 << 30)));
+    let frames = 60 * 60 * RATE;
+    let tmp = env.lib.layout().staging_dir().join("long.wav");
+    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+    let hash = write_wav(&tmp, frames);
+    let path = env.lib.layout().content_path(&hash, "wav");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len() as i64;
+    let id = insert(&env, hash, "wav", size);
+    let c = kura_engine::value::AUDIO_CHUNK as u64;
+    let at = 10 * 60 * RATE / c * c;
+    let req = |channels: SpectroChannels, width: u32| SpectroRequest {
+        node: None,
+        side: SpecSide::Output,
+        channels,
+        width,
+        anchor: Some(at),
+    };
+    let view = |visible: (u64, u64), r: Option<SpectroRequest>, work: bool, interacting: bool| {
+        Viewport::Audio(AudioViewport {
+            visible: Some(visible),
+            work,
+            interacting,
+            spectro: r,
+            ..AudioViewport::idle()
+        })
+    };
+    let whole = (0, frames);
+    let split = req(SpectroChannels::Split, 1_200);
+    let s = env
+        .open_with(id, view(whole, None, false, false))
+        .session
+        .clone();
+    // 波形の段が残っていれば先に済ませる（全体をひとりで作る時間を測るため）
+    for _ in 0..100_000 {
+        let out = env.step(&s, Vec::new(), &view(whole, None, true, false));
+        if !shown_audio(&out.view).peaks.pending {
+            break;
+        }
+    }
+    // 全体（1,200 画素）：分けて（L・R）／和
+    let t = Instant::now();
+    let out = env.step(
+        &s,
+        Vec::new(),
+        &view(whole, Some(split.clone()), false, false),
+    );
+    let hand = t.elapsed().as_secs_f64() * 1e3;
+    let info = shown_audio(&out.view).spectro.clone().unwrap();
+    assert_eq!((info.level, info.per_column), (3, 64));
+    println!(
+        "全体の最初の頼み（手の応え）：{hand:.1} ms・作った {} チャンク",
+        info.built
+    );
+    let t = Instant::now();
+    let both = spectro_until(
+        &env,
+        &s,
+        &view(whole, Some(split.clone()), true, false),
+        "全体・分ける",
+    );
+    let split_secs = t.elapsed().as_secs_f64();
+    assert_eq!(both.ready, vec![(0, frames.div_ceil(c).div_ceil(64))]);
+    let t = Instant::now();
+    let sum = req(SpectroChannels::One(SpecChannel::Sum), 1_200);
+    spectro_until(&env, &s, &view(whole, Some(sum), true, false), "全体・和");
+    let sum_secs = t.elapsed().as_secs_f64();
+    println!("分ける／和の時間の比：{:.2}", split_secs / sum_secs);
+    // gain（と頭の 1 チャンクのフェード）の手のあと：波形の段・計りと区切りを分け合う（フロントは前の鍵の絵を出し続ける）
+    let fade = |frames: u64| json!({ "fadeIn": frames, "fadeOut": 0, "curve": "linear" });
+    let t = Instant::now();
+    let out = env.step(
+        &s,
+        vec![
+            add(0, "audio.gain", json!({ "db": -3.0 })),
+            add(1, "audio.fade", fade(c)),
+        ],
+        &view(whole, Some(split.clone()), false, false),
+    );
+    println!("gain の手の応え：{:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    let after = shown_audio(&out.view).spectro.clone().unwrap();
+    assert_ne!(after.key, both.key);
+    measure(&env.env(), &s).unwrap();
+    let gained = spectro_until(
+        &env,
+        &s,
+        &view(whole, Some(split.clone()), true, false),
+        "gain のあと・波形の段と計りと分け合う",
+    );
+    // 頭のフェードを 2 チャンクに（操作中の手で、作らずに前の鍵から写すだけ）：作り直すのは変わったチャンクだけ
+    let out = env.step(
+        &s,
+        vec![set(2, fade(2 * c))],
+        &view(whole, Some(split.clone()), false, true),
+    );
+    let faded = shown_audio(&out.view).spectro.clone().unwrap();
+    assert_ne!(faded.key, gained.key);
+    println!(
+        "頭のフェードのあと（操作中の手：前の鍵から写すだけ）：作り直すチャンク {}（{} の内）",
+        faded.wanted - faded.built,
+        faded.wanted
+    );
+    assert!(faded.wanted - faded.built <= 8, "{faded:?}");
+    spectro_until(
+        &env,
+        &s,
+        &view(whole, Some(split.clone()), true, false),
+        "頭のフェードのあと",
+    );
+    // 拡大（90 チャンク・1,500 画素）：段 0
+    let near = (at, at + 90 * c);
+    let fine = req(SpectroChannels::Split, 1_500);
+    let t = Instant::now();
+    let out = env.step(
+        &s,
+        Vec::new(),
+        &view(near, Some(fine.clone()), false, false),
+    );
+    let hand = t.elapsed().as_secs_f64() * 1e3;
+    let info = shown_audio(&out.view).spectro.clone().unwrap();
+    assert_eq!(info.level, 0);
+    println!(
+        "段 0 の最初の頼み（手の応え）：{hand:.1} ms・作った {} チャンク",
+        info.built
+    );
+    spectro_until(
+        &env,
+        &s,
+        &view(near, Some(fine.clone()), true, false),
+        "段 0・90 チャンク",
+    );
+    // パン（半分ずらす）の手の応えと、作り終えるまで
+    let panned = (at + 45 * c, at + 135 * c);
+    let t = Instant::now();
+    env.step(
+        &s,
+        Vec::new(),
+        &view(panned, Some(fine.clone()), false, true),
+    );
+    println!(
+        "パン（操作中）の手の応え：{:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    spectro_until(
+        &env,
+        &s,
+        &view(panned, Some(fine), true, false),
+        "パンのあと",
+    );
+    crate::edit::editor::close(&env.engine, &s);
+    let u = env.usage();
+    assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
+}
