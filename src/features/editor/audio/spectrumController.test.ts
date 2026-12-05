@@ -236,6 +236,46 @@ describe('スペクトルの面の制御', () => {
     expect(calls[3]?.side).toBe('output');
   });
 
+  it('フレームの中心を含まない短い選択（frames: 0）は、前の選択の平均を残さずカーソルのフレームを出す', async () => {
+    const replies: ((r: EditSpecAverageDto) => void)[] = [];
+    const { c, io, clock, scenes } = setup({
+      average: () => new Promise((resolve) => replies.push(resolve)),
+    });
+    c.applyView(audioView({ rate: RATE, frames: FRAMES, spec: [port({})] }));
+    const cursor = HOP * 10;
+    c.setStill({ cursor, selection: { start: 1_000, end: 9_000 } });
+    replies[0]?.({
+      type: 'ready',
+      frames: 60,
+      mean: new Array<number>(BANDS).fill(-30),
+      max: new Array<number>(BANDS).fill(-27),
+    });
+    await settle();
+    clock.flushFrames();
+    expect(scenes[scenes.length - 1]?.post?.[0]).toBe(-30);
+    // hop（128）より短い選択：中心が入るフレームがない
+    c.setStill({ cursor, selection: { start: 150, end: 151 } });
+    replies[1]?.({
+      type: 'ready',
+      frames: 0,
+      mean: new Array<number>(BANDS).fill(-120),
+      max: new Array<number>(BANDS).fill(-120),
+    });
+    await settle();
+    clock.flushFrames();
+    expect(scenes[scenes.length - 1]?.post?.[0]).not.toBe(-30);
+    const url = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0);
+    expect(io.pending()).toContain(url);
+    io.resolve(
+      url,
+      tile(0, (j) => (j === 10 ? 200 : 100)),
+    );
+    await settle();
+    clock.flushFrames();
+    expect(scenes[scenes.length - 1]?.post?.[0]).toBe(200 / 2 - 120);
+    expect(scenes[scenes.length - 1]?.dimPost).toBe(false);
+  });
+
   it('出力のフレームをポートのフレームへ写す（区分の比で。末尾ちょうどは最後のフレーム、外は null）', () => {
     const p = port({
       map: [{ outStart: 100, outEnd: 1_100, inStart: 5_000, inRate: 8_000, outRate: 16_000 }],

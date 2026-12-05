@@ -163,6 +163,11 @@ function sameRequest(a: EditSpecAverageRequestDto, b: EditSpecAverageRequestDto)
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** 平均を求め終えたが空か（選択が hop より短く、中心の入るフレームがない。`frames` が 0 の応え）。 */
+function isEmptyAverage(slot: AverageSlot | null): boolean {
+  return slot !== null && slot.state === 'ready' && slot.mean === null;
+}
+
 /** チャンクに揃えた区間（出力のフレーム）。 */
 function chunkSpan(frame: number, total: number): EditSpanDto | null {
   if (!(total > 0)) return null;
@@ -750,14 +755,26 @@ export class SpectrumController {
       this.requestAverages();
       const post = this.averages.post;
       const pre = this.averages.pre;
-      if (post?.mean) {
+      // 平均が空（選択が hop より短く、中心の入るフレームがない）の側は、カーソルの位置のフレームに落とす
+      const postEmpty = isEmptyAverage(post);
+      const preEmpty = isEmptyAverage(pre);
+      if (postEmpty) {
+        this.lastFrame.post = null;
+        this.postShown = this.valuesAt('post', this.still.cursor);
+      } else if (post?.mean) {
         this.postShown = this.tilted(Float32Array.from(post.mean));
         if (post.key !== null) this.postKeyShown = post.key;
       }
-      this.preShown = pre?.mean ? this.tilted(Float32Array.from(pre.mean)) : this.preShown;
+      if (preEmpty) {
+        this.lastFrame.pre = null;
+        this.preShown = this.valuesAt('pre', this.still.cursor);
+      } else if (pre?.mean) {
+        this.preShown = this.tilted(Float32Array.from(pre.mean));
+      }
       // 止まっているときの最大の保持は区間の最大（なければ残す）
       if (post?.max) this.hold = this.tilted(Float32Array.from(post.max));
       this.dimPost = post?.state === 'measuring';
+      if (postEmpty || preEmpty) this.pump();
     } else {
       // カーソルの位置のフレーム（最大の保持は残す：消すのはノード・チャンネルの替え・再生の始め・リセットだけ）
       this.lastFrame = { post: null, pre: null };
