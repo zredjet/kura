@@ -507,7 +507,9 @@ impl<'s> AudioEditor<'s> {
     }
 
     /// 流し解き（M17 段 3）が終わるまで `work: true` の表示を続けて頼む。返すのは 1 回ずつの往復のナノ秒（解き終えた表示を
-    /// 返した回を含む）と、解き終えた表示。
+    /// 返した回を含む）と、解き終えた表示。`mem_smoke` の 60 分のエディタだけが使う（`bench edit` は解いている間に
+    /// パンも挟む `eq::solve_with_pans`）。
+    #[cfg(test)]
     pub fn solve(&mut self) -> Result<(Vec<u64>, AudioViewInfo), String> {
         let vp = AudioViewport {
             work: true,

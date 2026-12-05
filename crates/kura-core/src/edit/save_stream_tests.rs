@@ -99,7 +99,7 @@ pub(super) fn audio_doc(db: f64, to: Option<&str>) -> Graph {
     g
 }
 
-/// イコライザを含む音声の文書（M17 段 9）：音量 → `audio.eq`（`phase` は `minimum` か `linear`。L・R・M・S の
+/// イコライザを含む音声の文書（M17 段 9）：音量 → `audio.eq`（`phase` は `minimum` か `linear`。L・M・S の
 /// バンドと 24 dB/oct のローカットを含む 6 バンド）→ フェード → 正規化。最小位相は状態の表を、正規化はゲートの計りを申告
 /// するので、保存は流し解きを入れ子で 2 回行う。8 kHz の元に当てるので帯は 4 kHz より下。
 pub(super) fn eq_doc(phase: &str, to: Option<&str>) -> Graph {
@@ -271,7 +271,8 @@ fn s18_streamed_audio_save_equals_the_whole_path() {
 /// S18 のイコライザ版（M17 段 9。roadmap M17 の完了条件「保存・一括の値は先頭から順に流した参照とビット一致する」）：
 /// 最小位相（状態の表を流し解いてチャンクごとに描く）と直線位相（重なり保存のブロック）のイコライザを含む文書を上書きで
 /// 流して書くと（WAV・FLAC・Ogg Vorbis（2 回流す）。ステレオは M/S の組で描き、モノラルは S のバンドを外して警告）、
-/// 全体を 1 回で描いた値を書いたものとバイト列・書き出しの記録・値のダイジェスト・警告が同じ。
+/// 全体を 1 回で描いた値を書いたものとバイト列・書き出しの記録・値のダイジェスト・警告が同じ。作業用の PCM（FLAC の元）は
+/// 保存のあと残らない。
 #[test]
 fn s18_streamed_eq_save_equals_the_whole_path() {
     let set = CodecSet::pinned();
@@ -317,6 +318,11 @@ fn s18_streamed_eq_save_equals_the_whole_path() {
                 assert_eq!(rec.encoded.as_ref(), Some(&stamp), "{what}");
                 assert_eq!(value_digest, Some(digest), "{what}");
                 assert_eq!(rec.warnings, warnings, "{what}");
+                assert_eq!(
+                    env.engine.work_pcm().usage(),
+                    (0, 0),
+                    "{what}：作業用の PCM が残っている"
+                );
                 checked += 1;
             }
         }

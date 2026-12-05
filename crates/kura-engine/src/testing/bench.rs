@@ -211,8 +211,9 @@ const MS: u64 = 1_000_000;
 /// NFR-11〜17・19〜22 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
 /// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。NFR-19〜22 は M17 段 9 で足した
 /// イコライザとスペクトルの目標（requirements.md）。19・21 は画面の自己点検（`VITE_KURA_CHECK`）で測るので、`bench edit` は
-/// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。
-pub const TARGETS: [Target; 16] = [
+/// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
+/// ので表に載せず、画面の `edit-spectrum` の `offsetHops` で判定する。
+pub const TARGETS: [Target; 17] = [
     Target {
         nfr: 11,
         case: "preview",
@@ -310,6 +311,13 @@ pub const TARGETS: [Target; 16] = [
         item: "解き終えるまでの裏の仕事の 1 回の区切り",
         judge: Judge::Total,
         limit_ns: Some(50 * MS),
+    },
+    Target {
+        nfr: 21,
+        case: "spectrum-draw",
+        item: "60 分の音声のスペクトルの面（アナライザ）の 1 回の描画（再生しながら。画面の `edit-spectrum`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
     },
     Target {
         nfr: 21,
@@ -617,7 +625,7 @@ mod tests {
         assert_eq!(
             nfrs,
             [
-                11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 22
+                11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22
             ]
         );
         // M17 段 9 の目標（requirements.md の NFR-19〜22）

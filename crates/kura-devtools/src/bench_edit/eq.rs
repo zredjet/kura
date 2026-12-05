@@ -3,7 +3,8 @@
 //! - NFR-11：手ごとに正で描く短い音声（15 秒・48 kHz ステレオ）に 8 段の最小位相のイコライザを足し、バンドの利得を 1 手
 //!   変えた往復（手 → 表示の値）の p95。
 //! - NFR-20：手間の大きい音声（5 分・60 分）で、利得を 1 手変えてから流し解きを終えて新しい rev の表示になるまで（手の
-//!   往復と、`work: true` を続けて頼んだ区切りの和）、その間の手の応え（最後に公開した rev の表示）と区切り 1 回の時間。
+//!   往復と、`work: true` を続けて頼んだ区切りの和）、その間の手の応え（利得の手と、区切り 4 回ごとに挟んだパン。最後に
+//!   公開した rev の表示）と区切り 1 回の時間。
 //!   フロントは手が止まって 150 ms で最初を頼むので、画面ではその分が足される。
 //! - NFR-22：60 分・48 kHz ステレオの合成の源を FLAC に流して書く時間を、イコライザなし・最小位相・直線位相の文書で測り、
 //!   イコライザで増えた時間（同じ回の差）の中央値で判定する（直線位相は記録）。保存のジョブの DB・fsync はどちらも同じなので
@@ -67,7 +68,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.wants(11) {
         short(ctx, rate)?;
     }
-    if ctx.wants(20) {
+    if ctx.wants(20) || ctx.wants(21) {
         long(ctx, rate)?;
     }
     if ctx.wants(22) {
@@ -162,7 +163,13 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
 /// NFR-20：手間の大きい音声のイコライザの手と、60 分（quick ではどの長さでも）ではスペクトルの記録。
 fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
     let z = ctx.sizes.clone();
+    let (rounds, spec) = (ctx.wants(20), ctx.wants(21));
     for (secs, case) in z.eq_long.clone() {
+        // スペクトルの記録は 60 分（quick ではどの長さでも）だけ
+        let spec_here = spec && (secs >= 30 * 60 || ctx.opts.quick);
+        if !rounds && !spec_here {
+            continue;
+        }
         let frames = secs * u64::from(rate);
         let (lib, item) = ctx.audio_library(rate, frames)?;
         let label = length_label(secs);
@@ -182,17 +189,20 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
             ed.settle(false)?;
             let load = load1();
             let (mut steps, mut totals, mut slices) = (Vec::new(), Vec::new(), Vec::new());
-            let mut calls = Vec::new();
-            for i in 0..z.eq_rounds {
+            let (mut calls, mut pans_n) = (Vec::new(), 0usize);
+            for i in 0..if rounds { z.eq_rounds } else { 0 } {
                 let t = Instant::now();
                 let (ns, info) = ed.eq_step(eq_params(rate, gain_of(i), "minimum"))?;
                 if info.solving.is_none() {
                     return Err(format!("{i} 回目の手が裏の仕事になりません"));
                 }
-                let (each, done) = ed.solve()?;
+                let (each, pans, done) = solve_with_pans(&mut ed, frames)?;
                 totals.push(nanos(t));
                 steps.push(ns);
                 calls.push(each.len());
+                pans_n += pans.len();
+                // 解いている間の手（パン）も、最後に公開した rev の表示の応えとして数える
+                steps.extend(pans);
                 slices.extend(each);
                 if done.solving.is_some() {
                     return Err("解き終えていません".into());
@@ -202,6 +212,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
             }
             let note = format!(
                 "editor::step の手のあと、work: true を続けて頼んで solving が消えるまで（{} 回・区切り {calls:?} 回）。\
+                 解いている間の手は、利得の手と、区切り 4 回ごとに挟んだパン（区間を 1〜2 チャンクずらした表示）{pans_n} 回。\
                  画面では手が止まって 150 ms で最初を頼む",
                 z.eq_rounds
             );
@@ -217,7 +228,9 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 (
                     "eq-step",
                     format!("audio-eq-{label}-step"),
-                    format!("{what}：解き終えるまでの間の手の応え（最後に公開した rev の表示）"),
+                    format!(
+                        "{what}：解き終えるまでの間の手の応え（利得の手と、解いている間のパン。最後に公開した rev の表示）"
+                    ),
                     steps,
                 ),
                 (
@@ -227,6 +240,9 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                     slices,
                 ),
             ] {
+                if !rounds {
+                    break;
+                }
                 let stats = Stats::from_samples(values).ok_or("時間がありません")?;
                 let mut r = Record::timed(
                     ctx.run, 20, target, &name, &item, threads, stats, judged, load,
@@ -235,8 +251,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 r.extra = json!({ "max_extra_bytes": ed.held.max_extra });
                 ctx.push(r);
             }
-            // 60 分で記録する（quick は通しを確かめるために短い音声でも回す）
-            if (secs >= 30 * 60 || ctx.opts.quick) && judged {
+            if spec_here && judged {
                 spectrum(ctx, &mut ed, &what, &label, threads, frames)?;
             }
             ed.close()?;
@@ -244,6 +259,37 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 流し解きが終わるまで `work: true` の表示を続けて頼み、区切り 4 回ごとに、見えている区間を 1〜2 チャンクずらした表示
+/// （パン。手なし・`work` なし。最後に公開した rev で描く）を挟む。返すのは区切りの往復・挟んだパンの往復・解き終えた表示。
+fn solve_with_pans(
+    ed: &mut AudioEditor<'_>,
+    frames: u64,
+) -> Result<(Vec<u64>, Vec<u64>, kura_core::edit::editor::AudioViewInfo), String> {
+    let (mut slices, mut pans) = (Vec::new(), Vec::new());
+    loop {
+        let (ns, info) = ed.view_with(|vp| vp.work = true)?;
+        slices.push(ns);
+        if info.solving.is_none() {
+            return Ok((slices, pans, info));
+        }
+        if slices.len() % 4 == 1 {
+            let k = 1 + pans.len() as u64 % 2;
+            let (ns, _) = ed.view_with(|vp| {
+                let shift = |(a, b): (u64, u64)| {
+                    let a2 = (a + k * C).min(frames.saturating_sub(b - a));
+                    (a2, a2 + (b - a))
+                };
+                vp.spans = vp.spans.iter().copied().map(shift).collect();
+                vp.visible = vp.visible.map(shift);
+            })?;
+            pans.push(ns);
+        }
+        if slices.len() > 100_000 {
+            return Err("流し解きが終わりません".into());
+        }
+    }
 }
 
 /// アナライザのタイルとスペクトログラムの全体を頼み切ったときの数（bench edit の記録と mem_smoke の見立て）。
@@ -292,7 +338,8 @@ pub(crate) fn drive_spectrum(ed: &mut AudioEditor<'_>, frames: u64) -> Result<Sp
         })?;
         tile_most = tile_most.max(nanos(one));
         tile_calls += 1;
-        if !info.spec.first().is_some_and(|s| s.pending) {
+        let s = info.spec.first().ok_or("アナライザの情報がありません")?;
+        if !s.pending {
             break;
         }
         if tile_calls > 100_000 {
@@ -501,18 +548,28 @@ fn save(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
         save_document(rate, frames, Some("minimum"))?,
         save_document(rate, frames, Some("linear"))?,
     ];
+    let warm_frames = frames.min(30 * u64::from(rate));
+    let warmups = [
+        save_document(rate, warm_frames, None)?,
+        save_document(rate, warm_frames, Some("minimum"))?,
+        save_document(rate, warm_frames, Some("linear"))?,
+    ];
     for threads in ctx.bulk_set() {
         let judged = threads == ctx.opts.bulk_threads;
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .map_err(|e| e.to_string())?;
-        // 1 回目だけにかかる準備（コーデック・FFT の表など）を測りから外す
-        pool.install(|| save_once(rate, frames, &docs[0], &out))?;
+        // 1 回目だけにかかる準備（確保器・コーデックの温まり）を測りから外す：3 つの文書を短い長さで 1 回ずつ
+        for warm in &warmups {
+            pool.install(|| save_once(rate, warm_frames, warm, &out))?;
+        }
         let load = load1();
         let mut times: [Vec<u64>; 3] = Default::default();
         for i in 0..n {
-            for (k, g) in docs.iter().enumerate() {
+            // 順による偏りを避けるため、回ごとに始める文書をずらす
+            for k in (0..3).map(|j| (i + j) % 3) {
+                let g = &docs[k];
                 let ns = pool.install(|| save_once(rate, frames, g, &out))?;
                 emit(&format!(
                     "保存 {label}・{threads} スレッド・{i} 回目・{}：{:.2} 秒",

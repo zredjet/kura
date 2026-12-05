@@ -158,8 +158,10 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                         .trim_start_matches("NFR-")
                         .parse::<u8>()
                         .ok()
-                        .filter(|n| (11..=17).contains(n) || (19..=22).contains(n))
-                        .ok_or_else(|| format!("--only は 11〜17・19〜22 です: {list}"))?;
+                        .filter(|n| (11..=17).contains(n) || (20..=22).contains(n))
+                        .ok_or_else(|| {
+                            format!("--only は 11〜17・20〜22 です（19 は画面で測る）: {list}")
+                        })?;
                     o.only.insert(nfr);
                 }
             }
@@ -660,8 +662,8 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.wants(11) {
         audio::bench(ctx)?;
     }
-    // イコライザ（M17 段 9）：短い音声の手（NFR-11）・長い音声の手（NFR-20）・保存（NFR-22）とスペクトルの記録
-    if ctx.wants(11) || ctx.wants(20) || ctx.wants(22) {
+    // イコライザ（M17 段 9）：短い音声の手（NFR-11）・長い音声の手（NFR-20）・スペクトルの記録（NFR-21）・保存（NFR-22）
+    if ctx.wants(11) || ctx.wants(20) || ctx.wants(21) || ctx.wants(22) {
         eq::bench(ctx)?;
     }
     if ctx.wants(12) || check {

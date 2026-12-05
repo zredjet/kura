@@ -517,6 +517,8 @@ export interface AudioCheck {
     spectrogram: SpectrogramController;
     session: () => string | null;
   }): void;
+  /** エディタを捨てるとき（`controller` を付けた点検だけを外す。後から開いたエディタの点検は外さない）。 */
+  detach?(controller: WaveController): void;
   sent?(seq: number, steps: readonly EditStepDto[]): void;
   shown?(seq: number, view: EditAudioView): void;
   placed?(record: PlacedRecord): void;
@@ -1344,6 +1346,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     busy: () => rt.dragging,
     newParams: (desc) => defaultParams(desc, null),
     dispose(closing) {
+      checkHook?.detach?.(controller);
       unsubscribe();
       player.dispose();
       feed.dispose();

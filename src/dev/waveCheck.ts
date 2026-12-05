@@ -300,6 +300,8 @@ export function createAudioCheck(): AudioCheck {
   let benched = false;
   let parts: { player: EditorPlayer; controller: WaveController } | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
+  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない）
+  let running = false;
 
   const flushRun = () => {
     const records = run;
@@ -328,7 +330,6 @@ export function createAudioCheck(): AudioCheck {
       w.__kuraSpectrogramCheck = () =>
         runSpectrogramBench(p.controller, p.spectrogram).then((r) => send('edit-spectrogram', r));
       if (onKey) window.removeEventListener('keydown', onKey, true);
-      let running = false;
       onKey = (e) => {
         if (!isCheckKey(e)) return;
         e.preventDefault();
@@ -353,6 +354,22 @@ export function createAudioCheck(): AudioCheck {
           });
       };
       window.addEventListener('keydown', onKey, true);
+    },
+    detach(controller) {
+      // 捨てたエディタの部品を持ったまま、ほかの画面でキーを奪ったり点検を走らせたりしない
+      if (parts?.controller !== controller) return;
+      parts = null;
+      if (onKey) window.removeEventListener('keydown', onKey, true);
+      onKey = null;
+      const w = window as unknown as Record<string, unknown>;
+      for (const name of [
+        '__kuraWaveCheck',
+        '__kuraContextCheck',
+        '__kuraSpectrumCheck',
+        '__kuraSpectrogramCheck',
+      ]) {
+        delete w[name];
+      }
     },
     sent(seq, steps) {
       if (steps.some(docStep)) trips.sent(seq, stepKind(steps), performance.now());

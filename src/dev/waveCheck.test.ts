@@ -58,6 +58,38 @@ describe('面の点検のキー（M17 段 9）', () => {
     expect(checkNameOf('spectrum')).toBe('edit-spectrum');
     expect(checkNameOf('spectrogram')).toBe('edit-spectrogram');
   });
+
+  it('捨てたエディタの点検は外し、後から開いたエディタの点検は外さない', () => {
+    const check = createAudioCheck();
+    const parts = (controller: object) =>
+      ({
+        player: {},
+        controller,
+        spectrum: {},
+        spectrogram: {},
+        session: () => null,
+      }) as unknown as Parameters<typeof check.attach>[0];
+    const older = {};
+    const newer = {};
+    const w = window as unknown as Record<string, unknown>;
+    check.attach(parts(older));
+    check.attach(parts(newer));
+    // 前のエディタを後から捨てても、今のエディタの点検は残る
+    check.detach?.(older as never);
+    expect(w.__kuraWaveCheck).toBeTypeOf('function');
+    check.detach?.(newer as never);
+    expect(w.__kuraWaveCheck).toBeUndefined();
+    expect(w.__kuraSpectrumCheck).toBeUndefined();
+    const key = new KeyboardEvent('keydown', {
+      code: 'KeyM',
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
+  });
 });
 
 describe('往復の時間', () => {

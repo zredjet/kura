@@ -1242,9 +1242,11 @@ mod tests {
                 .env(CASE_ENV, format!("{SAVE_CASE}:{stage}"))
                 .env(FILE_ENV, &path)
                 .env(FORMAT_ENV, format);
-            if let Some(p) = eq {
-                cmd.env(EQ_ENV, p);
-            }
+            match eq {
+                Some(p) => cmd.env(EQ_ENV, p),
+                // 親の環境に残っていても、イコライザなしのケースの子に漏らさない
+                None => cmd.env_remove(EQ_ENV),
+            };
             let out = cmd.output().ok()?;
             let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
             let footprint = stderr
