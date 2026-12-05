@@ -183,7 +183,12 @@ fn state_specs() -> Vec<crate::op::ParamSpec> {
         spec("programDepthDb", f(0.1, 60.0, 0.1), Unit::Db, json!(6.0)),
         spec("link", f(0.0, 1.0, 0.01), Unit::None, json!(0.0)),
         spec("midSide", ParamKind::Bool, Unit::None, json!(false)),
-        spec("sidechain", ParamKind::EqBands, Unit::None, json!([])),
+        spec(
+            "sidechain",
+            ParamKind::EqBands { dynamic: false },
+            Unit::None,
+            json!([]),
+        ),
         spec(
             "lookahead",
             ParamKind::Int {

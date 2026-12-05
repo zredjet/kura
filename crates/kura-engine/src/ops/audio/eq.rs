@@ -60,6 +60,27 @@ pub const NYQUIST_GUARD: f64 = 0.49;
 pub const DEFAULT_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// カットの傾きの既定（dB/oct）。
 pub const DEFAULT_SLOPE: u32 = 12;
+/// 動き（ダイナミック EQ。`audio.eq` v2）のしきい値の範囲（dB）。
+pub const DYN_THRESHOLD_MIN: f64 = -60.0;
+pub const DYN_THRESHOLD_MAX: f64 = 0.0;
+/// 動く幅の上限（dB。−上限〜＋上限）。
+pub const DYN_RANGE_MAX: f64 = 30.0;
+/// attack・release の範囲（ms）。
+pub const DYN_ATTACK_MIN: f64 = 0.1;
+pub const DYN_ATTACK_MAX: f64 = 250.0;
+pub const DYN_RELEASE_MIN: f64 = 10.0;
+pub const DYN_RELEASE_MAX: f64 = 2_500.0;
+/// 比の範囲（∞ はない）。
+pub const DYN_RATIO_MIN: f64 = 1.0;
+pub const DYN_RATIO_MAX: f64 = 100.0;
+/// 動きの既定（しきい値・幅・attack・release・比）。
+pub const DYN_DEFAULT: Dynamic = Dynamic {
+    threshold_db: -24.0,
+    range_db: -6.0,
+    attack_ms: 10.0,
+    release_ms: 150.0,
+    ratio: 4.0,
+};
 
 /// バンドの型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +103,11 @@ impl BandType {
             self,
             Self::Bell | Self::LowShelf | Self::HighShelf | Self::Tilt
         )
+    }
+
+    /// 動かせる型（ベル・シェルフ。`audio.eq` v2）。
+    pub fn can_move(self) -> bool {
+        matches!(self, Self::Bell | Self::LowShelf | Self::HighShelf)
     }
 }
 
@@ -118,6 +144,46 @@ fn yes() -> bool {
     true
 }
 
+fn default_threshold() -> f64 {
+    DYN_DEFAULT.threshold_db
+}
+
+fn default_range() -> f64 {
+    DYN_DEFAULT.range_db
+}
+
+fn default_attack() -> f64 {
+    DYN_DEFAULT.attack_ms
+}
+
+fn default_release() -> f64 {
+    DYN_DEFAULT.release_ms
+}
+
+fn default_ratio() -> f64 {
+    DYN_DEFAULT.ratio
+}
+
+/// バンドの動き（ダイナミック EQ。`audio.eq` v2 のベル・シェルフだけ）：EQ の入力をバンドの形のフィルタで絞ってピークで
+/// 検出し、しきい値を超えた分を比で動く量にし（ニー 6 dB）、attack・release で平滑して、利得を幅の向きへ |幅| まで動かす。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Dynamic {
+    /// しきい値（dB）。
+    #[serde(default = "default_threshold")]
+    pub threshold_db: f64,
+    /// 動く幅（dB。負は超えたら下げ、正は超えたら上げる。0 は動かない）。
+    #[serde(default = "default_range")]
+    pub range_db: f64,
+    #[serde(default = "default_attack")]
+    pub attack_ms: f64,
+    #[serde(default = "default_release")]
+    pub release_ms: f64,
+    /// 比（1〜100）。
+    #[serde(default = "default_ratio")]
+    pub ratio: f64,
+}
+
 /// バンド。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -139,12 +205,20 @@ pub struct Band {
     pub channel: BandChannel,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// 動き（`audio.eq` v2 のベル・シェルフだけ。書かなければ動かない。`audio.eq_state` v1・コンプのサイドチェーンは断る）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<Dynamic>,
 }
 
 impl Band {
-    /// 段を作らないバンド（オフ・0 dB のベル・シェルフ・チルト）。推論の扱いで飛ばし、状態の表の引数にも入れない。
+    /// 段を作らないバンド（オフ・動かない 0 dB のベル・シェルフ・チルト）。推論の扱いで飛ばし、状態の表の引数にも入れない。
     pub fn is_inert(&self) -> bool {
-        !self.enabled || (self.kind.has_gain() && self.gain_db == 0.0)
+        !self.enabled || (self.kind.has_gain() && self.gain_db == 0.0 && !self.is_dynamic())
+    }
+
+    /// 動くバンド（オンの、動かせる型で、幅が 0 でない動きを持つ）。
+    pub fn is_dynamic(&self) -> bool {
+        self.enabled && self.kind.can_move() && self.dynamic.is_some_and(|d| d.range_db != 0.0)
     }
 
     /// この型の 2 次の段の数（カットの 1 次の段も 1 段）。
@@ -176,7 +250,12 @@ impl OpParams for EqParams {
     fn schema() -> ParamSchema {
         ParamSchema {
             params: vec![
-                spec("bands", ParamKind::EqBands, Unit::None, json!([])),
+                spec(
+                    "bands",
+                    ParamKind::EqBands { dynamic: false },
+                    Unit::None,
+                    json!([]),
+                ),
                 spec(
                     "phase",
                     ParamKind::Enum {
@@ -202,7 +281,7 @@ impl OpParams for EqParams {
 
 /// バンドの列の範囲の確かめ（`ParamSchema::check_ranges` が引数の JSON に当てる）：24 個まで、周波数・利得・Q・傾き・
 /// 段の数。型・チャンネルの綴りと知らない項目は serde が断る。
-pub fn bands_out_of_range(v: &serde_json::Value) -> bool {
+pub fn bands_out_of_range(v: &serde_json::Value, dynamic: bool) -> bool {
     let Some(list) = v.as_array() else {
         return false;
     };
@@ -229,6 +308,23 @@ pub fn bands_out_of_range(v: &serde_json::Value) -> bool {
         let slope = b.get("slope").and_then(serde_json::Value::as_u64);
         if slope.is_some_and(|s| !SLOPES.iter().any(|x| u64::from(*x) == s)) {
             return true;
+        }
+        // 動き：許す所（`audio.eq` v2）の、動かせる型（ベル・シェルフ）だけ。数は範囲の中
+        if let Some(d) = b.get("dynamic").filter(|d| !d.is_null()) {
+            if !dynamic || !matches!(kind, Some("bell" | "lowShelf" | "highShelf")) {
+                return true;
+            }
+            let bad_d = |k: &str, lo: f64, hi: f64| {
+                num(d, k).is_some_and(|x| !x.is_finite() || x < lo || x > hi)
+            };
+            if bad_d("thresholdDb", DYN_THRESHOLD_MIN, DYN_THRESHOLD_MAX)
+                || bad_d("rangeDb", -DYN_RANGE_MAX, DYN_RANGE_MAX)
+                || bad_d("attackMs", DYN_ATTACK_MIN, DYN_ATTACK_MAX)
+                || bad_d("releaseMs", DYN_RELEASE_MIN, DYN_RELEASE_MAX)
+                || bad_d("ratio", DYN_RATIO_MIN, DYN_RATIO_MAX)
+            {
+                return true;
+            }
         }
         let enabled = b.get("enabled").and_then(serde_json::Value::as_bool) != Some(false);
         if enabled {
@@ -908,6 +1004,7 @@ pub fn band(kind: BandType, freq: f64, gain_db: f64, q: f64) -> Band {
         slope: 12,
         channel: BandChannel::All,
         enabled: true,
+        dynamic: None,
     }
 }
 

@@ -138,7 +138,9 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
             }
             ParamKind::Strokes => J::Array((0..below(r, 4)).map(|_| random_action(r)).collect()),
             // イコライザのバンドの列（M17 段 2）
-            ParamKind::EqBands => kura_engine::testing::region::random_eq_bands(r),
+            ParamKind::EqBands { dynamic } => {
+                kura_engine::testing::region::random_eq_bands_for(r, *dynamic)
+            }
             // コンプレッサーの比（M18 段 2）：範囲の数と ∞（ときどき範囲の外）。整数にならない値だけ（正規の JSON は 4.0 を
             // 4 と書くので、整数の値は文書の往復で JSON の数の形が変わる。小数の引数と同じ）
             ParamKind::CompressionRatio { min, max, .. } => match below(r, 8) {

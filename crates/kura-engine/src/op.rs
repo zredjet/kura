@@ -67,8 +67,11 @@ pub enum ParamKind {
     Margin,
     /// キャンバスの 1 辺の長さ（`{"px": n}`・`{"scale": …}`・`"keep"`・`{"multipleOf": n}`・`"pow2"`・`"longest"`。M14 段 1）。
     CanvasLength,
-    /// イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled }]`。M17 段 2。`ops::audio::eq`）。
-    EqBands,
+    /// イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled, dynamic? }]`。M17 段 2。`ops::audio::eq`）。
+    /// `dynamic` はバンドの動き（ダイナミック EQ）を許すか（`audio.eq` v2 だけ。M18 段 4）。
+    EqBands {
+        dynamic: bool,
+    },
     /// コンプレッサーの比（`min`〜`max` の数か、∞ を表す文字列 `"inf"`。M18 段 2。`ops::audio::compress`）。
     CompressionRatio {
         min: f64,
@@ -261,7 +264,9 @@ impl ParamSchema {
                     None => px.is_u64(),
                 }),
                 // バンドの数・周波数・利得・Q・傾き・段の数（M17 段 2）
-                ParamKind::EqBands => crate::ops::audio::eq::bands_out_of_range(v),
+                ParamKind::EqBands { dynamic } => {
+                    crate::ops::audio::eq::bands_out_of_range(v, *dynamic)
+                }
                 // 比は範囲の中の有限の数か "inf"（M18 段 2）
                 ParamKind::CompressionRatio { min, max, .. } => match v.as_str() {
                     Some(s) => s != "inf",
@@ -309,7 +314,7 @@ impl ParamSchema {
                 ParamKind::Float { .. } => v.is_number(),
                 ParamKind::Bool => v.is_boolean(),
                 ParamKind::Enum { .. } => v.is_string(),
-                ParamKind::EqBands => v.is_array(),
+                ParamKind::EqBands { .. } => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
                 _ => v.is_object(),
             };

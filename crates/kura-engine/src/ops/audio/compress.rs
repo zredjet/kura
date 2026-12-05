@@ -245,7 +245,12 @@ impl OpParams for CompressParams {
                     json!(100.0),
                 )),
                 advanced(spec("midSide", ParamKind::Bool, Unit::None, json!(false))),
-                advanced(spec("sidechain", ParamKind::EqBands, Unit::None, json!([]))),
+                advanced(spec(
+                    "sidechain",
+                    ParamKind::EqBands { dynamic: false },
+                    Unit::None,
+                    json!([]),
+                )),
                 spec("mix", float(0.0, 100.0, 1.0), Unit::Percent, json!(100.0)),
                 spec("gainDb", float(-24.0, 24.0, 0.1), Unit::Db, json!(0.0)),
             ],

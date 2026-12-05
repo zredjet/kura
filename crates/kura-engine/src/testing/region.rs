@@ -1531,6 +1531,43 @@ fn random_eq_band(
     })
 }
 
+/// 引数の型 `EqBands { dynamic }` のランダムなバンドの列（E4・ランダムな文書。M18 段 4）。`dynamic` なら、ベル・シェルフの
+/// 約 4 つに 1 つへ、乱数を引かずに周波数のビットから決めた動きを足す（乱数の列は [`random_eq_bands`] と同じ）。
+pub fn random_eq_bands_for(r: &mut ChaCha8Rng, dynamic: bool) -> serde_json::Value {
+    let mut list = random_eq_bands(r);
+    if dynamic && let Some(bands) = list.as_array_mut() {
+        for b in bands {
+            let kind = b.get("type").and_then(serde_json::Value::as_str);
+            let Some(bits) = b
+                .get("freq")
+                .and_then(serde_json::Value::as_f64)
+                .map(f64::to_bits)
+            else {
+                continue;
+            };
+            if !matches!(kind, Some("bell" | "lowShelf" | "highShelf")) || bits % 4 != 0 {
+                continue;
+            }
+            if let Some(o) = b.as_object_mut() {
+                o.insert("dynamic".into(), random_dynamic(bits));
+            }
+        }
+    }
+    list
+}
+
+/// ビットから決めた動き（範囲の中。幅は −30〜+30 の整数、しきい値は −60〜0 の整数）。
+pub fn random_dynamic(bits: u64) -> serde_json::Value {
+    let at = |shift: u32, n: u64| (bits >> shift) % n;
+    serde_json::json!({
+        "thresholdDb": -60.0 + at(2, 61) as f64,
+        "rangeDb": at(10, 61) as f64 - 30.0,
+        "attackMs": 0.1 + at(18, 2_500) as f64 / 10.0,
+        "releaseMs": 10.0 + at(30, 2_491) as f64,
+        "ratio": 1.0 + at(42, 100) as f64 * 0.99,
+    })
+}
+
 /// ランダムなイコライザのバンドの列（M17 段 2。段 9 で凍結した上限まで広げた）。
 /// - 本数：8 回に 6 回は 0〜6 個、1 回は 7〜24 個、1 回は上限の前後（4 回に 3 回は 2 次の段の数を 47・48・49 にした列で、49 は
 ///   読み込みで断る。4 回に 1 回は本数の上限を 1 つ超える 25 個）。

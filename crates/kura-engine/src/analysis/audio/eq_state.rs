@@ -46,7 +46,12 @@ impl EqStateParams {
 impl OpParams for EqStateParams {
     fn schema() -> ParamSchema {
         ParamSchema {
-            params: vec![spec("bands", ParamKind::EqBands, Unit::None, json!([]))],
+            params: vec![spec(
+                "bands",
+                ParamKind::EqBands { dynamic: false },
+                Unit::None,
+                json!([]),
+            )],
         }
     }
 }

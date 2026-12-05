@@ -138,7 +138,7 @@ fn random_eq_params_reach_the_frozen_limits() {
             n if n == MAX_BANDS + 1 => bands25 += 1,
             _ => {}
         }
-        if bands_out_of_range(&p["bands"]) {
+        if bands_out_of_range(&p["bands"], true) {
             refused += 1;
         }
         let Ok(parsed) = serde_json::from_value::<EqParams>(p.clone()) else {
