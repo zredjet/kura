@@ -13,8 +13,12 @@ use kura_engine::codec::CodecEnv;
 use super::args;
 use crate::tools::{RunError, run_binary, run_capped};
 
-/// 問い合わせ 1 回の時間の上限（既存の `tools::inspect` と同じ）。
+/// 最初の `-version` のあとの問い合わせ 1 回と、LAME の版の調べの時間の上限（既存の `tools::inspect` と同じ）。
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// ffmpeg・ffprobe それぞれの最初の問い合わせ（`-version`）の時間の上限（利用者の決定。ADR-242）。macOS は新しく入れた・
+/// 上げた実行ファイルを初回の起動で検査し、そのあいだ子は何も出さない（負荷が高いと 5 秒を超える）ので、その待ちを
+/// ここで吸収する。2 回目からの起動は速いので、残りの問い合わせは [`QUERY_TIMEOUT`] のまま。
+const FIRST_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// 問い合わせ 1 回の出力の上限。
 const QUERY_MAX: u64 = 1 << 20;
 /// 指紋の領域の名前（`-version` の全文の BLAKE3 に前置する）。
@@ -215,10 +219,15 @@ impl Detected {
     }
 }
 
-fn query(exe: &Path, args: &[std::ffi::OsString], cwd: &Path) -> Result<String, String> {
+fn query(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
     let name = exe.display();
     let (outcome, out) =
-        run_capped(exe, args, cwd, QUERY_TIMEOUT, QUERY_MAX, &|| false).map_err(|e| match e {
+        run_capped(exe, args, cwd, timeout, QUERY_MAX, &|| false).map_err(|e| match e {
             RunError::Spawn(e) => format!("{name} を起動できません: {e}"),
             other => format!("{name} の問い合わせに失敗しました: {other}"),
         })?;
@@ -232,21 +241,42 @@ fn query(exe: &Path, args: &[std::ffi::OsString], cwd: &Path) -> Result<String, 
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// ffmpeg・ffprobe を問い合わせて、環境と能力を調べる（合わせて 0.2 秒ほど。起動時に裏で 1 回）。
+/// ffmpeg・ffprobe を問い合わせて、環境と能力を調べる（合わせて 0.2 秒ほど。コーデックの組を作るときと、実行ファイルが
+/// 変わったときの検出し直し）。それぞれの最初の問い合わせ（`-version`）は [`FIRST_QUERY_TIMEOUT`]、残りは
+/// [`QUERY_TIMEOUT`] で打ち切る。
 pub fn detect(ffmpeg: &Path, ffprobe: &Path, cwd: &Path) -> Result<Detected, String> {
-    let version_text = query(ffmpeg, &args::version(), cwd)?;
+    detect_by(
+        ffmpeg,
+        ffprobe,
+        &mut |exe, args, timeout| query(exe, args, cwd, timeout),
+        &mut || lame_version(ffmpeg, cwd),
+    )
+}
+
+/// 問い合わせ 1 回（実行ファイル・引数・時間の上限 → 標準出力）。
+type Ask<'a> = dyn FnMut(&Path, &[std::ffi::OsString], Duration) -> Result<String, String> + 'a;
+
+/// [`detect`] の手順（問い合わせ `ask` と LAME の版の調べ `lame` を受け取る。テストはプロセスを動かさずに順と上限を見る）。
+fn detect_by(
+    ffmpeg: &Path,
+    ffprobe: &Path,
+    ask: &mut Ask<'_>,
+    lame: &mut dyn FnMut() -> Option<String>,
+) -> Result<Detected, String> {
+    let version_text = ask(ffmpeg, &args::version(), FIRST_QUERY_TIMEOUT)?;
     let info = parse_version(&version_text).ok_or("ffmpeg の版を読めません")?;
-    let probe_text = query(ffprobe, &args::version(), cwd)?;
+    let probe_text = ask(ffprobe, &args::version(), FIRST_QUERY_TIMEOUT)?;
     let ffprobe_version = parse_version(&probe_text)
         .ok_or("ffprobe の版を読めません")?
         .version;
-    let decoders = parse_codecs(&query(ffmpeg, &args::listing("decoders"), cwd)?);
-    let encoders = parse_codecs(&query(ffmpeg, &args::listing("encoders"), cwd)?);
-    let demuxers = parse_formats(&query(ffmpeg, &args::listing("demuxers"), cwd)?, 'D');
-    let muxers = parse_formats(&query(ffmpeg, &args::listing("muxers"), cwd)?, 'E');
+    let mut listing = |kind: &str| ask(ffmpeg, &args::listing(kind), QUERY_TIMEOUT);
+    let decoders = parse_codecs(&listing("decoders")?);
+    let encoders = parse_codecs(&listing("encoders")?);
+    let demuxers = parse_formats(&listing("demuxers")?, 'D');
+    let muxers = parse_formats(&listing("muxers")?, 'E');
     let (lame_rates, lame_version) = if encoders.contains("libmp3lame") {
-        let rates = parse_sample_rates(&query(ffmpeg, &args::encoder_help("libmp3lame"), cwd)?);
-        (rates, lame_version(ffmpeg, cwd))
+        let help = ask(ffmpeg, &args::encoder_help("libmp3lame"), QUERY_TIMEOUT)?;
+        (parse_sample_rates(&help), lame())
     } else {
         (Vec::new(), None)
     };
@@ -470,6 +500,101 @@ Exiting with exit code 0
         assert_eq!(find_lame_version(b"LAME"), None);
         assert_eq!(find_lame_version(b"xxLAMEy"), None);
         assert_eq!(find_lame_version(b""), None);
+    }
+
+    /// 偽の問い合わせ（9.0.2 の出力。`-encoders` だけ `encoders`）で検出し、問い合わせ（道具・引数・上限の秒）と LAME の
+    /// 版の調べ（`lame`）の順を返す。プロセスは動かさない。
+    fn detect_logged(encoders: &str) -> (Result<Detected, String>, Vec<String>) {
+        let log = std::cell::RefCell::new(Vec::new());
+        let r = detect_by(
+            Path::new("/x/ffmpeg"),
+            Path::new("/x/ffprobe"),
+            &mut |exe, args, timeout| {
+                let tool = exe.file_name().unwrap().to_string_lossy().into_owned();
+                let text = match (tool.as_str(), args.last().and_then(|a| a.to_str())) {
+                    ("ffprobe", Some("-version")) => "ffprobe version 9.0.2 Copyright\n",
+                    ("ffmpeg", Some("-version")) => VERSION_902,
+                    ("ffmpeg", Some("-decoders")) => DECODERS_902,
+                    ("ffmpeg", Some("-encoders")) => encoders,
+                    ("ffmpeg", Some("-demuxers")) => DEMUXERS_902,
+                    ("ffmpeg", Some("-muxers")) => MUXERS_902,
+                    ("ffmpeg", Some("encoder=libmp3lame")) => LAME_HELP_902,
+                    other => panic!("思わない問い合わせ: {other:?}"),
+                };
+                let joined: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+                log.borrow_mut().push(format!(
+                    "{tool} {} {}s",
+                    joined.join(" "),
+                    timeout.as_secs()
+                ));
+                Ok(text.to_string())
+            },
+            &mut || {
+                log.borrow_mut().push("lame".to_string());
+                Some("4.0".into())
+            },
+        );
+        (r, log.into_inner())
+    }
+
+    /// 検出の問い合わせの順と上限（ADR-242）：ffmpeg・ffprobe それぞれの最初の `-version` だけ 30 秒、残りの一覧と LAME の
+    /// 説明は 5 秒。LAME の版は説明のあとに調べ、libmp3lame がなければ説明も版も調べない。最初の問い合わせが失敗したら、
+    /// そこで止めて先を問い合わせない。プロセスは動かさない。
+    #[test]
+    fn only_the_first_query_of_each_tool_gets_the_long_limit() {
+        assert_eq!(FIRST_QUERY_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(QUERY_TIMEOUT, Duration::from_secs(5));
+        let (d, log) = detect_logged(ENCODERS_902);
+        assert_eq!(
+            log,
+            [
+                "ffmpeg -hide_banner -version 30s",
+                "ffprobe -hide_banner -version 30s",
+                "ffmpeg -hide_banner -decoders 5s",
+                "ffmpeg -hide_banner -encoders 5s",
+                "ffmpeg -hide_banner -demuxers 5s",
+                "ffmpeg -hide_banner -muxers 5s",
+                "ffmpeg -hide_banner -h encoder=libmp3lame 5s",
+                "lame",
+            ]
+        );
+        let d = d.unwrap();
+        assert_eq!(
+            (d.info.version.as_str(), d.ffprobe_version.as_str()),
+            ("9.0.2", "9.0.2")
+        );
+        assert_eq!(d.lame_version.as_deref(), Some("4.0"));
+        assert_eq!(d.lame_rates.len(), 9);
+        assert!(d.decoders.contains("libopus") && d.muxers.contains("mp3"));
+
+        // libmp3lame がなければ、LAME の説明も版も調べない
+        let without: Vec<&str> = ENCODERS_902
+            .lines()
+            .filter(|l| !l.contains("libmp3lame"))
+            .collect();
+        let (d, log) = detect_logged(&without.join("\n"));
+        assert_eq!(log.len(), 6, "{log:?}");
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("ffmpeg -hide_banner -muxers 5s")
+        );
+        let d = d.unwrap();
+        assert!(d.lame_rates.is_empty() && d.lame_version.is_none());
+
+        // 最初の問い合わせが答えなければ、そこで止める（ffprobe も一覧も問い合わせない）
+        let mut count = 0;
+        let r = detect_by(
+            Path::new("/x/ffmpeg"),
+            Path::new("/x/ffprobe"),
+            &mut |_, _, timeout| {
+                count += 1;
+                assert_eq!(timeout, FIRST_QUERY_TIMEOUT);
+                Err("止めました（Stalled）".into())
+            },
+            &mut || panic!("LAME は調べない"),
+        );
+        assert_eq!(r, Err("止めました（Stalled）".to_string()));
+        assert_eq!(count, 1);
     }
 
     #[test]
