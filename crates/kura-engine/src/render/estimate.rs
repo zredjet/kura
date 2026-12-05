@@ -133,7 +133,9 @@ pub struct EstimateSpec<'a> {
     pub port_area: Option<(PortRef, crate::render::region::Area)>,
     /// 表示だけの系列の範囲（`Engine::stream_node_series` の窓。M18 段 1）の見積もり：ノードを `area` だけ描く量（キャッシュに
     /// 当たっても数える。系列の流れはノードの核をいつも作るため）＋ 系列の平面（区間 × 出力のチャンネルの数 × 4 の 2 倍：
-    /// チャンクごとに描いたものと、つないだ平面）。`port_area`・`area`・`stream` より先に見て、出力は数えない。
+    /// チャンクごとに描いたものと、つないだ平面）。系列を描く間はノードの入力の窓の値も持っているので、ノードを描く間の量
+    /// （入力の値・表・作業領域 ＋ 出力の値の分。出力は作らないが、系列の平面 1 つ分と同じ大きさ）にもう 1 つの平面を足した
+    /// ものと、ノードの入力を落としたあとの量の大きいほうを取る。`port_area`・`area`・`stream` より先に見て、出力は数えない。
     pub series: Option<(NodeId, crate::render::region::Area)>,
 }
 
@@ -512,8 +514,11 @@ impl Engine {
                 let planes = super::audio::covered_frames(&target, frames.max())
                     .saturating_mul(u64::from(channels))
                     .saturating_mul(4);
+                // 帳簿は描いたあとにノードの入力を落としているが、系列の流れは入力の窓の値（核が持つ）を持ったまま、チャンクごと
+                // の系列とつないだ平面を同時に持つ：ノードを描く間の量（入力・表・作業領域・出力の値 ＝ 平面 1 つ分）＋ 平面 1 つ
+                let at = nodes.iter().find(|n| n.id == *id).map_or(0, |n| n.at);
                 ledger.add(planes.saturating_mul(2));
-                render = render.max(ledger.live);
+                render = render.max(ledger.live).max(at.saturating_add(planes));
             }
         } else if let Some((port, area)) = &spec.port_area {
             // 流す窓の写し（`read_planes`）と、写す間も持っている窓の値。帳簿は最後の使い手の表どおりにポートのノードの値を

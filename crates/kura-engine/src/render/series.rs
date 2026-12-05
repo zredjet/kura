@@ -203,15 +203,23 @@ impl Engine {
                 })?;
                 acx.preload(need, &v, out)?;
             }
-            let k =
-                n.op.audio_kernel(n.params.as_ref(), &[&v], &mut acx)
-                    .ok_or_else(|| {
-                        EngineError::Unsupported(format!(
-                            "{} は核を持たないので系列を出しません",
-                            n.op.id()
-                        ))
-                    })?
-                    .map_err(|err| err.at(n.id))?;
+            let k = match n.op.audio_kernel(n.params.as_ref(), &[&v], &mut acx) {
+                None => {
+                    return Err(EngineError::Unsupported(format!(
+                        "{} は核を持たないので系列を出しません",
+                        n.op.id()
+                    ))
+                    .at(n.id));
+                }
+                // 核を作るときに依存の外を読んだ窓も全体で描き直す（`run_audio_region` と同じ）
+                Some(Err(_)) if !full && input.holes_read() => {
+                    stats.fallbacks += 1;
+                    full = true;
+                    continue;
+                }
+                Some(Err(err)) => return Err(err.at(n.id)),
+                Some(Ok(k)) => k,
+            };
             let width = k.series_width();
             let lane = k.lane_width();
             if width == 0 || lane == 0 {
@@ -226,7 +234,8 @@ impl Engine {
                 return Err(EngineError::Internal(format!(
                     "{} の系列の数 {count} が出力のチャンネルの数を超えました",
                     n.op.id()
-                )));
+                ))
+                .at(n.id));
             }
             let drawn = render_series_span(k.as_ref(), s, e, mon);
             if acx.analyses_solved_in_place() != 0 {

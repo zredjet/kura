@@ -113,3 +113,7 @@ path = "tests/stream_held.rs"
 [[test]]
 name = "eq_heap"
 path = "tests/eq_heap.rs"
+
+[[test]]
+name = "series_heap"
+path = "tests/series_heap.rs"
