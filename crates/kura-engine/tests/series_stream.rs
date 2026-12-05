@@ -3,15 +3,16 @@
 //! - series_stream_like_the_reference：gain → `test.dyn` → gain の鎖で、`test.dyn` のノードの系列（圧縮量）を全体と区間
 //!   （チャンクの途中から・境の 2 フレーム・離れた 2 つ・最後の半端なチャンク）で流した値が、ノードの入力（gain まで描いた値）に
 //!   素朴な参照を当てた系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
-//!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・実物の格子の 2 つの引数で。
+//!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・実物の格子の 2 つの引数で。登録した操作
+//!   `audio.compress`（M18 段 2。オプト・実効値・リンク・先読み・サイドチェーン）でも同じ（参照は引数を写した `test.dyn`）。
 //! - series_keeps_the_upstream_tables：上流に状態を運ぶノード（`test.iir1`）がある鎖で、流す前に解いた表（上流の iir1 の表と
 //!   `test.dyn` の表）を窓の中で解き直さない（表を解いた数が流す前後で同じ）。キャッシュの上限が小さく、全体の窓の値で
 //!   窓を描く途中に表が追い出されるときも同じ（要る結果はこの流れの表に入れて持つ。追い出された表は、次の流れの前に
 //!   呼び手が解き直す）。値は参照とビット一致。
 //! - series_waits_for_the_table：表がキャッシュにないと流さずに `Unsupported`（`missing_port_solves` の出力の仕事に表が 1 つ）、
 //!   `PresolveJob` で解いたあとは流せる。
-//! - nodes_without_series_refuse：系列を出さないノード（gain・`test.iir1`・何も変えない `test.dyn`・外した `test.dyn`）は
-//!   `Unsupported`。
+//! - nodes_without_series_refuse：系列を出さないノード（gain・`test.iir1`・何も変えない `test.dyn`・外した `test.dyn`・
+//!   何も変えない `audio.compress`・利得だけの `audio.compress`）は `Unsupported`。
 //! - series_estimates_count_the_node：系列の見積もり（`EstimateSpec::series_area`）は、ノードの出力のポートの見積もりより
 //!   小さくなく、ノードの出力がキャッシュにあっても、ノードを描く分を数える（出力のポートの見積もりは当たりで小さくなるが、
 //!   系列の流れはノードの核をいつも作る）。
@@ -82,16 +83,42 @@ fn mid_side() -> DynParams {
     }
 }
 
+/// オプト・実効値・リンク 50%・先読み 2 ms・サイドチェーンの `audio.compress`（M18 段 2）と、参照に写した引数。
+fn compress() -> (serde_json::Value, DynParams) {
+    use kura_engine::ops::audio::compress::{CompressParams, Style};
+    let p = CompressParams {
+        style: Style::Opto,
+        detection: kura_engine::audio::dynamics::Detection::Rms,
+        threshold_db: -16.0,
+        attack_ms: 1.0,
+        release_ms: 80.0,
+        lookahead_ms: 2.0,
+        link: 50.0,
+        sidechain: vec![band(BandType::HighShelf, 2_000.0, 4.0, 0.7)],
+        mix: 90.0,
+        gain_db: 1.5,
+        ..CompressParams::default()
+    };
+    (
+        serde_json::to_value(&p).unwrap(),
+        DynParams::of_compress(&p, 8_000, 2),
+    )
+}
+
 /// gain → test.dyn → gain の文書（`dyn_enabled` が偽なら test.dyn を外す）。test.dyn のノードは 1 番目。
 fn doc(p: &DynParams, dyn_enabled: bool) -> Graph {
+    doc_with(OP_ID, serde_json::to_value(p).unwrap(), dyn_enabled)
+}
+
+/// gain → 操作 `op` → gain の文書（操作のノードは 1 番目）。
+fn doc_with(op: &str, params: serde_json::Value, enabled: bool) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
         .unwrap();
-    g.push_linear(OP_ID, 1, serde_json::to_value(p).unwrap(), 2)
-        .unwrap();
+    g.push_linear(op, 1, params, 2).unwrap();
     g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 3)
         .unwrap();
-    g.nodes[1].enabled = dyn_enabled;
+    g.nodes[1].enabled = enabled;
     g
 }
 
@@ -222,8 +249,12 @@ fn spans_list() -> Vec<(&'static str, Option<Spans>)> {
 fn series_stream_like_the_reference() {
     let engine = stateful_engine().unwrap();
     let input = noise(2, FRAMES, 31);
-    for (name, p) in [("リンク", linked()), ("M/S", mid_side())] {
-        let g = doc(&p, true);
+    let (cp, cd) = compress();
+    for (name, g, p) in [
+        ("リンク", doc(&linked(), true), linked()),
+        ("M/S", doc(&mid_side(), true), mid_side()),
+        ("audio.compress", doc_with("audio.compress", cp, true), cd),
+    ] {
         let plan = compile(&engine, &g, &input);
         let node = g.nodes[1].id;
         let want = want_series(&engine, &input, &p);
@@ -404,6 +435,12 @@ fn nodes_without_series_refuse() {
         ..DynParams::of(&DynStateParams::default())
     };
     unsupported(&doc(&identity, true), 1);
+    // コンプの何も変えない引数（mix 0）と利得だけ（比 1）は表を持たず、系列を出さない
+    unsupported(&doc_with("audio.compress", json!({ "mix": 0 }), true), 1);
+    unsupported(
+        &doc_with("audio.compress", json!({ "ratio": 1, "gainDb": -2 }), true),
+        1,
+    );
     let mut iir = Graph::new_single();
     iir.push_linear(
         kura_engine::testing::stateful::OP_ID,
