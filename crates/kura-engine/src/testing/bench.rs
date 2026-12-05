@@ -212,7 +212,9 @@ const MS: u64 = 1_000_000;
 /// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。NFR-19〜22 は M17 段 9 で足した
 /// イコライザとスペクトルの目標（requirements.md）。19・21 は画面の自己点検（`VITE_KURA_CHECK`）で測るので、`bench edit` は
 /// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
-/// ので表に載せず、画面の `edit-spectrum` の `offsetHops` で判定する。
+/// ので表に載せず、画面の `edit-spectrum` の `offsetHops` で判定する。NFR-20 の区切りは、解き終えて新しい rev の表示を描く
+/// 回を除いて判定し、その回は `bench edit` が別の行（`-publish`）に記録だけする。NFR-22 は 7 秒（M17 段 9 の実測のあとの
+/// 利用者の決定。ADR-241）。
 pub const TARGETS: [Target; 17] = [
     Target {
         nfr: 11,
@@ -308,7 +310,7 @@ pub const TARGETS: [Target; 17] = [
     Target {
         nfr: 20,
         case: "eq-slice",
-        item: "解き終えるまでの裏の仕事の 1 回の区切り",
+        item: "解き終えるまでの裏の仕事の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
         judge: Judge::Total,
         limit_ns: Some(50 * MS),
     },
@@ -329,9 +331,9 @@ pub const TARGETS: [Target; 17] = [
     Target {
         nfr: 22,
         case: "eq-save",
-        item: "60 分の FLAC の保存で、8 段の最小位相のイコライザを含めて増える時間",
+        item: "60 分の FLAC の保存で、8 段の最小位相のイコライザを含めて増える時間（正規化の前に挟むので、流し解き 1 回と描く 2 回）",
         judge: Judge::Median,
-        limit_ns: Some(5_000 * MS),
+        limit_ns: Some(7_000 * MS),
     },
 ];
 
@@ -639,7 +641,7 @@ mod tests {
             Some(5_000 * MS)
         );
         assert_eq!(target(20, "eq-slice").unwrap().judge, Judge::Total);
-        assert_eq!(target(22, "eq-save").unwrap().limit_ns, Some(5_000 * MS));
+        assert_eq!(target(22, "eq-save").unwrap().limit_ns, Some(7_000 * MS));
         for (a, t) in TARGETS.iter().enumerate() {
             assert!(
                 TARGETS[a + 1..]

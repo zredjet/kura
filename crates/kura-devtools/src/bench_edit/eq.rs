@@ -4,7 +4,8 @@
 //!   変えた往復（手 → 表示の値）の p95。
 //! - NFR-20：手間の大きい音声（5 分・60 分）で、利得を 1 手変えてから流し解きを終えて新しい rev の表示になるまで（手の
 //!   往復と、`work: true` を続けて頼んだ区切りの和）、その間の手の応え（利得の手と、区切り 4 回ごとに挟んだパン。最後に
-//!   公開した rev の表示）と区切り 1 回の時間。
+//!   公開した rev の表示）と区切り 1 回の時間（解き終えて新しい rev の表示を描く最後の区切りは判定の外で、`-publish` の
+//!   行に記録する。ADR-241）。
 //!   フロントは手が止まって 150 ms で最初を頼むので、画面ではその分が足される。
 //! - NFR-22：60 分・48 kHz ステレオの合成の源を FLAC に流して書く時間を、イコライザなし・最小位相・直線位相の文書で測り、
 //!   イコライザで増えた時間（同じ回の差）の中央値で判定する（直線位相は記録）。保存のジョブの DB・fsync はどちらも同じなので
@@ -188,7 +189,8 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
             }
             ed.settle(false)?;
             let load = load1();
-            let (mut steps, mut totals, mut slices) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut steps, mut totals) = (Vec::new(), Vec::new());
+            let (mut slices, mut publishes) = (Vec::new(), Vec::new());
             let (mut calls, mut pans_n) = (Vec::new(), 0usize);
             for i in 0..if rounds { z.eq_rounds } else { 0 } {
                 let t = Instant::now();
@@ -203,7 +205,11 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 pans_n += pans.len();
                 // 解いている間の手（パン）も、最後に公開した rev の表示の応えとして数える
                 steps.extend(pans);
-                slices.extend(each);
+                // 解き終えて新しい rev の表示を描く最後の区切りは、判定の外で別の行に記録する（ADR-241）
+                if let Some((last, mid)) = each.split_last() {
+                    publishes.push(*last);
+                    slices.extend_from_slice(mid);
+                }
                 if done.solving.is_some() {
                     return Err("解き終えていません".into());
                 }
@@ -236,14 +242,25 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 (
                     "eq-slice",
                     format!("audio-eq-{label}-slice"),
-                    format!("{what}：解き終えるまでの裏の仕事の 1 回の区切り"),
+                    format!(
+                        "{what}：解き終えるまでの裏の仕事の 1 回の区切り（解き終えて新しい rev の表示を描く回を除く）"
+                    ),
                     slices,
+                ),
+                (
+                    "eq-publish",
+                    format!("audio-eq-{label}-publish"),
+                    format!("{what}：解き終えて新しい rev の表示を描く最後の区切り（記録だけ）"),
+                    publishes,
                 ),
             ] {
                 if !rounds {
                     break;
                 }
-                let stats = Stats::from_samples(values).ok_or("時間がありません")?;
+                // 1 回の区切りで解き終えたときは途中の区切りがない（--quick の短い音声）
+                let Some(stats) = Stats::from_samples(values) else {
+                    continue;
+                };
                 let mut r = Record::timed(
                     ctx.run, 20, target, &name, &item, threads, stats, judged, load,
                 )
