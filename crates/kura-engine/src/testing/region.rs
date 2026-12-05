@@ -1282,7 +1282,8 @@ pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serd
 /// 試験の状態を運ぶ操作（`testing::stateful` の `test.iir1`。登録しない）のランダムな引数（M17 段 1）。格子は実物（C）・C を
 /// 割り切らない値（3·4,096・777）・C より大きい値（2C）・4,096、先読みは 0・1・37・300、ときどき何も変えない引数（Identity）。
 /// b1 の引きが 4 の倍数なら、同じ引きから試験のダイナミクスの操作（`testing::dynamics` の `test.dyn`。M18 段 1）の、4 で
-/// 割って 2 余ればコンプレッサー（`audio.compress`。M18 段 2）の引数を作る（乱数の列は変えない）。
+/// 割って 2 余ればコンプレッサー（`audio.compress`。M18 段 2）の、8 で割って 3 余ればリミッター（`audio.limit`。M18 段 3）の
+/// 引数を作る（乱数の列は変えない）。
 pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Value) {
     let c = crate::value::AUDIO_CHUNK as u64;
     let grid = [c, 3 * 4_096, 777, 2 * c, 4_096][below(r, 5) as usize];
@@ -1302,6 +1303,9 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
     }
     if b1 % 4 == 2 {
         return random_compress_op(b0, a1, link, lookahead, wet, gain);
+    }
+    if b1 % 8 == 3 {
+        return random_limit_op(b0, a1, link, lookahead);
     }
     (
         crate::testing::stateful::OP_ID,
@@ -1426,6 +1430,33 @@ fn random_compress_op(
     };
     (
         "audio.compress",
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// リミッター（`audio.limit` v1。M18 段 3）の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：上限・
+/// リンクの量は b0、入力の利得・release は a1、リンクは `link`、先読みは `lookahead` × 0.05 ms（0・0.05・1.85・15 ms）。
+/// 何も変えない引数はない。
+fn random_limit_op(
+    b0: u64,
+    a1: u64,
+    link: bool,
+    lookahead: u64,
+) -> (&'static str, serde_json::Value) {
+    use crate::ops::audio::limit::LimitParams;
+    let p = LimitParams {
+        ceiling_db: [-1.0, 0.0, -6.0, -0.3][(b0 % 4) as usize],
+        input_gain_db: [0.0, 6.0, 12.0, 2.5][(a1 % 4) as usize],
+        lookahead_ms: lookahead as f64 * 0.05,
+        release_ms: [1.0, 30.0, 200.0][(a1 / 4 % 3) as usize],
+        link: if link {
+            [50.0, 100.0][(b0 / 4 % 2) as usize]
+        } else {
+            0.0
+        },
+    };
+    (
+        "audio.limit",
         serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
     )
 }

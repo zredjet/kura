@@ -205,6 +205,7 @@ fn region_on_random_documents(
                     || n.op == kura_engine::testing::dynamics::OP_ID
                     || n.op == "audio.eq"
                     || n.op == "audio.compress"
+                    || n.op == "audio.limit"
             }));
             checked += 1;
         }
@@ -488,6 +489,23 @@ fn audio_region_declarations_match() {
             );
             assert!(matches!(reach, Reach::Aligned { before: 0, .. }), "{name}");
         }
+        // リミッター（M18 段 3）：変わった範囲は Prefix、核の読みは格子の境から過去を読み直し（lead = 先読み）、直す段の
+        // ブロックの前後の重なりを足した Aligned
+        if op.id() == "audio.limit" {
+            use kura_engine::audio::limiter::{FIX_BLOCK, FIX_OVERLAP};
+            assert!(
+                matches!(
+                    op.reach(p.as_ref(), &[input.shape()]).unwrap(),
+                    Reach::Prefix { .. }
+                ),
+                "{name}"
+            );
+            assert!(
+                matches!(reach, Reach::Aligned { before, lead, after, .. }
+                    if before == FIX_BLOCK + FIX_OVERLAP && after == lead + before),
+                "{name}：{reach:?}"
+            );
+        }
     }
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
@@ -496,6 +514,7 @@ fn audio_region_declarations_match() {
             "audio.eq",
             "audio.fade",
             "audio.gain",
+            "audio.limit",
             "audio.mono",
             "audio.normalize",
             "audio.resample",

@@ -80,6 +80,15 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: compress_matches_the_sequential_reference,
     },
+    // M18 段 3：リミッター。状態の表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: "audio.limit",
+        op_v: 1,
+        analysis: "audio.limit_state",
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: limit_matches_the_sequential_reference,
+    },
     // M17 段 1：試験の状態を運ぶ操作（登録しない。試験用のエンジンにだけある）。表の状態と「有限でない標本があったか」を
     // 読む（旗はそのままの位置の元の値を出すかを決める）
     Pair {
@@ -125,6 +134,19 @@ pub const FAKES: &[(&str, &[FakeField])] = &[
     ),
     (
         "audio.compress_state",
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
+        "audio.limit_state",
         &[
             FakeField {
                 field: "states",
@@ -336,6 +358,36 @@ fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Resul
     Ok(())
 }
 
+/// リミッター（M18 段 3）：どの例でも、出力は全体を順に流して直した参照（`testing::limiter::reference`。凍結したブロックと
+/// 回数）とビット一致する（表の解析で解いた状態から区間を描き、ブロックごとに直した値が、全体を順に直した値と同じ）。
+fn limit_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::audio::limiter::{FIX_BLOCK, FIX_PASSES};
+    use kura_engine::ops::audio::limit::LimitParams;
+    use kura_engine::testing::limiter::reference;
+    for ex in p.examples(engine)? {
+        let input = ex.inputs[0].generate().map_err(err)?;
+        let out = p.apply(engine, ex.params.clone(), &input)?;
+        let params: LimitParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
+        let Value::Audio(a) = &input else {
+            return Err(format!("{}：音声ではない", ex.name));
+        };
+        let Value::Audio(got) = &out else {
+            return Err(format!("{}：出力が音声ではない", ex.name));
+        };
+        let want = reference(&params, a, FIX_BLOCK, FIX_PASSES)
+            .map_err(err)?
+            .audio;
+        for (ch, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; got.frames()];
+            got.read(ch, 0, &mut g).map_err(err)?;
+            if g.iter().zip(w).any(|(x, y)| x.to_bits() != y.to_bits()) || g.len() != w.len() {
+                return Err(format!("{}：チャンネル {ch} が参照と違う", ex.name));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 試験の状態を運ぶ操作（M17 段 1）：どの例（何も変えない例を含む）でも、出力は先頭から順に流した参照とビット一致する
 /// （表の解析で解いた状態から区間を描いた値が、順に流した値と同じ）。
 fn iir_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
@@ -438,6 +490,7 @@ pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
         ("audio.compress", 1) => {
             r.add_current::<KernelOf<kura_engine::ops::audio::compress::Compress>>()
         }
+        ("audio.limit", 1) => r.add_current::<KernelOf<kura_engine::ops::audio::limit::Limit>>(),
         (kura_engine::testing::stateful::OP_ID, 1) => {
             r.add_current::<KernelOf<kura_engine::testing::stateful::Iir1Op>>()
         }

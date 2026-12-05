@@ -47,6 +47,7 @@ pub mod fixtures;
 pub mod fuzz_smoke;
 pub mod image_props;
 pub mod large;
+pub mod limiter;
 pub mod long_audio;
 pub mod model;
 pub mod ogg_vorbis;

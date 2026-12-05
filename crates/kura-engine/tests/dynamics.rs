@@ -7,6 +7,7 @@
 //! - dynamics_single_timings：コンプ 1 つ（長さは `KURA_DYN_SECS`、既定 300 秒）の流し解き・表示 16 秒・全体の流し。
 //! - dynamics_chain_timings：trim → audio.eq（8 段）→ test.dyn（クリーン）→ test.dyn（リミッターの代わり）→ gain。
 //! - dynamics_table_sizes：60 分・48／96 kHz・先読み 20 ms の表の大きさ（読み直す過去の前と後）。
+//! - limit_single_timings・limit_chain_timings：`audio.limit` 1 つと、本物の操作の鎖（eq → compress → limit。M18 段 3）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods, clippy::print_stderr)]
@@ -315,6 +316,43 @@ fn compress_single_timings() {
     }
 }
 
+/// リミッター 1 つ（trim → `audio.limit` v1。M18 段 3）：上限 −1 dBTP・入力の利得 6 dB・先読み 5 ms・release 100 ms。独立と
+/// リンク、リンクで先読み 20 ms（合成の源はほぼ全体が上限を超える）。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn limit_single_timings() {
+    use kura_engine::ops::audio::limit::LimitParams;
+    let secs = secs();
+    let frames = secs * u64::from(RATE);
+    let engine = Engine::new().unwrap();
+    eprintln!("{secs} 秒・48 kHz ステレオ・audio.limit 1 つ");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("|---|---|---|---|---|");
+    for (lname, link, lookahead_ms) in [
+        ("独立", 0.0, 5.0),
+        ("リンク", 100.0, 5.0),
+        ("リンク・先読み 20 ms", 100.0, 20.0),
+    ] {
+        let mut g = Graph::new_single();
+        g.push_linear(
+            "audio.trim",
+            1,
+            json!({ "start": 123, "end": frames - 77 }),
+            1,
+        )
+        .unwrap();
+        let p = LimitParams {
+            input_gain_db: 6.0,
+            lookahead_ms,
+            link,
+            ..LimitParams::default()
+        };
+        g.push_linear("audio.limit", 1, serde_json::to_value(&p).unwrap(), 2)
+            .unwrap();
+        measure(&engine, lname, &g, frames);
+    }
+}
+
 fn eq8() -> serde_json::Value {
     let freqs = [
         80.0, 160.0, 320.0, 640.0, 1_280.0, 2_560.0, 5_120.0, 10_240.0,
@@ -434,6 +472,60 @@ fn dynamics_chain_timings() {
         sum += s;
     }
     eprintln!("直に解いた和（まとめて解く見込みの下限）{sum:.2} 秒・今の流し解き {solve:.2} 秒");
+}
+
+/// 本物の操作の鎖（M18 段 3）：trim → audio.eq（8 段）→ audio.compress（クリーン：RMS 10 ms・attack 10 ms・release 120 ms・
+/// −20 dB・3:1・ニー 6 dB・リンク）→ audio.limit（−1 dBTP・入力の利得 3 dB・先読み 1.5 ms・release 50 ms・リンク）→ gain。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn limit_chain_timings() {
+    use kura_engine::ops::audio::compress::{CompressParams, Ratio, Style};
+    use kura_engine::ops::audio::limit::LimitParams;
+    let secs = secs();
+    let frames = secs * u64::from(RATE);
+    let engine = Engine::new().unwrap();
+    let clean = CompressParams {
+        style: Style::Clean,
+        detection: Detection::Rms,
+        attack_ms: 10.0,
+        release_ms: 120.0,
+        threshold_db: -20.0,
+        ratio: Ratio::Finite(3.0),
+        knee_db: 6.0,
+        link: 100.0,
+        ..CompressParams::default()
+    };
+    let limit = LimitParams {
+        ceiling_db: -1.0,
+        input_gain_db: 3.0,
+        lookahead_ms: 1.5,
+        release_ms: 50.0,
+        link: 100.0,
+    };
+    let mut g = Graph::new_single();
+    g.push_linear(
+        "audio.trim",
+        1,
+        json!({ "start": 123, "end": frames - 77 }),
+        1,
+    )
+    .unwrap();
+    g.push_linear("audio.eq", 1, eq8(), 2).unwrap();
+    g.push_linear(
+        "audio.compress",
+        1,
+        serde_json::to_value(&clean).unwrap(),
+        3,
+    )
+    .unwrap();
+    g.push_linear("audio.limit", 1, serde_json::to_value(&limit).unwrap(), 4)
+        .unwrap();
+    g.push_linear("audio.gain", 1, json!({ "db": -0.5 }), 5)
+        .unwrap();
+    eprintln!("{secs} 秒・48 kHz ステレオ・本物の鎖");
+    eprintln!("| 鎖 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("|---|---|---|---|---|");
+    measure(&engine, "eq → compress → limit", &g, frames);
 }
 
 /// 表の大きさ（60 分・48／96 kHz ステレオ・先読み 20 ms・格子 C）：今（読み直す過去）と前（先読みの列を状態に持つ形。

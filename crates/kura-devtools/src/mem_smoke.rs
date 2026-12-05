@@ -27,6 +27,8 @@
 //! `audio_editor_60min_eq_stays_within_n`（判定はエディタと同じで、N と持ち続ける分の上限にスペクトルの置き場 16 MiB を足す。
 //! 持ち続ける分は 86 MiB 以下。ADR-241）。どれも `#[ignore]`。`--release` で回す。
 //!
+//! M18 段 3：小さいケースにリミッター（状態の表の道と、確かめて直す段の列）の `wav-limit-flac` を足した。
+//!
 //! 子プロセスは、このテストのバイナリ自身を `--exact mem_smoke::tests::child --ignored` で起こす（環境変数でケースと段を
 //! 渡す）。`/usr/bin/time -l` がない・peak memory footprint を出さない環境（Linux）では確かめずに通す（CI の Linux の job は
 //! kura-devtools を回さない）。
@@ -287,6 +289,35 @@ mod tests {
                             { "type": "bell", "freq": 9_000.0, "gainDb": 2.0, "q": 1.2, "channel": "right" },
                             { "type": "highCut", "freq": 16_000.0, "slope": 12 }
                         ], "phase": "minimum", "gainDb": -1.0 }),
+                    )
+                    .unwrap()
+                },
+                format_out: "flac",
+                opts: || json!({}),
+            },
+            // WAV の読み・リミッター（先読み 20 ms・リンク。状態の表の道と確かめて直す段の列。M18 段 3）・FLAC の書き
+            Case {
+                name: "wav-limit-flac",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::AudioNoise {
+                            rate: 48_000,
+                            channels: 2,
+                            frames: 48_000 * 4,
+                            seed: 6,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({}),
+                },
+                format_in: "wav",
+                graph: || {
+                    single_node_graph(
+                        "audio.limit",
+                        1,
+                        json!({ "ceilingDb": -1.0, "inputGainDb": 12.0, "lookaheadMs": 20.0,
+                            "releaseMs": 100.0, "link": 100.0 }),
                     )
                     .unwrap()
                 },

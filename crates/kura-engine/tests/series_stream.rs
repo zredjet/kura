@@ -5,6 +5,7 @@
 //!   素朴な参照を当てた系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
 //!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・実物の格子の 2 つの引数で。登録した操作
 //!   `audio.compress`（M18 段 2。オプト・実効値・リンク・先読み・サイドチェーン）でも同じ（参照は引数を写した `test.dyn`）。
+//!   `audio.limit`（M18 段 3。リンク 50%・先読み 2 ms。参照は `testing::limiter::reference` の系列）でも同じ。
 //! - series_keeps_the_upstream_tables：上流に状態を運ぶノード（`test.iir1`）がある鎖で、流す前に解いた表（上流の iir1 の表と
 //!   `test.dyn` の表）を窓の中で解き直さない（表を解いた数が流す前後で同じ）。キャッシュの上限が小さく、全体の窓の値で
 //!   窓を描く途中に表が追い出されるときも同じ（要る結果はこの流れの表に入れて持つ。追い出された表は、次の流れの前に
@@ -105,6 +106,17 @@ fn compress() -> (serde_json::Value, DynParams) {
     )
 }
 
+/// リンク 50%・先読み 2 ms・release 50 ms の `audio.limit`（M18 段 3）。
+fn limit() -> kura_engine::ops::audio::limit::LimitParams {
+    kura_engine::ops::audio::limit::LimitParams {
+        ceiling_db: -1.0,
+        input_gain_db: 0.0,
+        lookahead_ms: 2.0,
+        release_ms: 50.0,
+        link: 50.0,
+    }
+}
+
 /// gain → test.dyn → gain の文書（`dyn_enabled` が偽なら test.dyn を外す）。test.dyn のノードは 1 番目。
 fn doc(p: &DynParams, dyn_enabled: bool) -> Graph {
     doc_with(OP_ID, serde_json::to_value(p).unwrap(), dyn_enabled)
@@ -145,6 +157,31 @@ fn want_series(engine: &Engine, input: &Value, p: &DynParams) -> Vec<Vec<f32>> {
 
 /// test.dyn の入力（文書 `head` を全体で描いた値）に参照を当てた系列。
 fn want_series_after(engine: &Engine, input: &Value, g: &Graph, p: &DynParams) -> Vec<Vec<f32>> {
+    reference(p, &head_value(engine, input, g)).unwrap().1
+}
+
+/// `audio.limit` の入力（gain まで描いた値）に、リミッターの素朴な参照を当てた系列。
+fn want_limit_series(
+    engine: &Engine,
+    input: &Value,
+    p: &kura_engine::ops::audio::limit::LimitParams,
+) -> Vec<Vec<f32>> {
+    use kura_engine::audio::limiter::{FIX_BLOCK, FIX_PASSES};
+    let mut g = Graph::new_single();
+    g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
+        .unwrap();
+    let a = head_value(engine, input, &g);
+    kura_engine::testing::limiter::reference(p, &a, FIX_BLOCK, FIX_PASSES)
+        .unwrap()
+        .series
+}
+
+/// 文書 `g` を全体で描いた値。
+fn head_value(
+    engine: &Engine,
+    input: &Value,
+    g: &Graph,
+) -> std::sync::Arc<kura_engine::value::Audio> {
     let plan = compile(engine, g, input);
     let plain = BTreeMap::from([(
         InputId(0),
@@ -162,7 +199,7 @@ fn want_series_after(engine: &Engine, input: &Value, g: &Graph, p: &DynParams) -
     let Value::Audio(a) = v else {
         panic!("音声ではありません")
     };
-    reference(p, &a).unwrap().1
+    a
 }
 
 /// 流れを集める。
@@ -250,14 +287,30 @@ fn series_stream_like_the_reference() {
     let engine = stateful_engine().unwrap();
     let input = noise(2, FRAMES, 31);
     let (cp, cd) = compress();
-    for (name, g, p) in [
-        ("リンク", doc(&linked(), true), linked()),
-        ("M/S", doc(&mid_side(), true), mid_side()),
-        ("audio.compress", doc_with("audio.compress", cp, true), cd),
+    for (name, g, want) in [
+        (
+            "リンク",
+            doc(&linked(), true),
+            want_series(&engine, &input, &linked()),
+        ),
+        (
+            "M/S",
+            doc(&mid_side(), true),
+            want_series(&engine, &input, &mid_side()),
+        ),
+        (
+            "audio.compress",
+            doc_with("audio.compress", cp, true),
+            want_series(&engine, &input, &cd),
+        ),
+        (
+            "audio.limit",
+            doc_with("audio.limit", serde_json::to_value(limit()).unwrap(), true),
+            want_limit_series(&engine, &input, &limit()),
+        ),
     ] {
         let plan = compile(&engine, &g, &input);
         let node = g.nodes[1].id;
-        let want = want_series(&engine, &input, &p);
         assert!(
             want.iter().flatten().any(|y| *y < -1.0),
             "{name}：圧縮が掛かっていない"
