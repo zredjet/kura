@@ -87,6 +87,8 @@ pub enum Unit {
     Percent,
     Degrees,
     Db,
+    /// トゥルーピークの dB（dBTP。リミッターの上限。M18 段 3）。
+    DbTp,
     Lufs,
     Ms,
     Samples,

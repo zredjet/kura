@@ -1400,6 +1400,9 @@ mod tests {
         bumped
             .add_current::<crate::analysis::audio::compress_state::CompressState>()
             .unwrap();
+        bumped
+            .add_current::<crate::analysis::audio::limit_state::LimitState>()
+            .unwrap();
         check_needs(&ops, &bumped).unwrap();
         let err = check_current_needs(&ops, &bumped).unwrap_err();
         assert!(
@@ -1416,6 +1419,9 @@ mod tests {
             .unwrap();
         only_legacy
             .add_current::<crate::analysis::audio::compress_state::CompressState>()
+            .unwrap();
+        only_legacy
+            .add_current::<crate::analysis::audio::limit_state::LimitState>()
             .unwrap();
         check_needs(&ops, &only_legacy).unwrap();
         let err = check_current_needs(&ops, &only_legacy).unwrap_err();

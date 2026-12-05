@@ -12,6 +12,7 @@ pub mod digest;
 pub mod dynamics;
 pub mod fft;
 pub mod fir;
+pub mod limiter;
 pub mod resample;
 pub mod source;
 pub mod spec;

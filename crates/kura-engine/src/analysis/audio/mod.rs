@@ -3,6 +3,7 @@
 
 pub mod compress_state;
 pub mod eq_state;
+pub mod limit_state;
 pub mod loop_points;
 pub mod loudness;
 pub mod loudness_gating;
@@ -30,6 +31,7 @@ crate::analysis::register_analyses! {
         loop_points::LoopAnalysis,
         eq_state::EqState,
         compress_state::CompressState,
+        limit_state::LimitState,
     ],
     legacy: [],
     dropped: [],

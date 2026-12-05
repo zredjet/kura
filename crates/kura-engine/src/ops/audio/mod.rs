@@ -5,6 +5,7 @@ pub mod eq;
 pub mod eq_linear;
 pub mod fade;
 pub mod gain;
+pub mod limit;
 pub mod mono;
 pub mod normalize;
 pub mod resample;

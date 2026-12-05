@@ -3,6 +3,7 @@
 pub mod bench;
 pub mod dynamics;
 pub mod eq_args;
+pub mod limiter;
 pub mod platform;
 pub mod preview;
 pub mod region;
