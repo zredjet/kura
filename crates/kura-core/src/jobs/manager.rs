@@ -551,25 +551,30 @@ impl JobManager {
         }
     }
 
-    /// 待ち行列と実行中のジョブがなくなるまで待つ（テスト・開発ツール用）。時間切れなら false。
+    /// 待ち行列と実行中のジョブがなくなり、動いたジョブの終わりのイベントを送り終えるまで待つ（テスト・開発ツール用）。
+    /// 時間切れなら false。
+    ///
+    /// DB を先に、実行中の数を後に読む。逆の順では、数を読んだ（まだ取り出す前で 0）あとに、取り出し・処理・終わりの状態の
+    /// 書き込みまでが済み、DB を読んだときには待ち・実行中が 0 でも、ジョブのスレッドはまだ終わりのイベントを送っていない
+    /// ことがある（負荷が高いと起きた。`runs_queued_job_to_done_with_events` の最後のイベントが Running になった）。この順なら、
+    /// DB に待ち・実行中がない時点より前に取り出したジョブは、終わりのイベントを送って数を戻すまで数に入っている（取り出しと
+    /// 数の足し上げは同じ錠の中、数を戻すのはイベントを送ったあと）。読めないときは待ちが残っているとみなす。
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            let running = self
-                .inner
-                .sched
-                .lock()
-                .map(|s| s.running.values().sum::<usize>())
-                .unwrap_or(0);
-            let queued = self
+            let pending = self
                 .list(&JobFilter {
                     kinds: self.inner.handlers.keys().copied().collect(),
                     states: vec![JobState::Queued, JobState::Running],
                     limit: Some(1),
                 })
-                .map(|rows| rows.len())
-                .unwrap_or(0);
-            if running == 0 && queued == 0 {
+                .map_or(true, |rows| !rows.is_empty());
+            let running = self
+                .inner
+                .sched
+                .lock()
+                .map_or(true, |s| s.running.values().any(|&n| n > 0));
+            if !pending && !running {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -988,6 +993,18 @@ mod tests {
 
     /// 0.1 ずつ進めて途中経過を保存し、一時停止・中止に応じるハンドラ。
     fn stepping_handler(ctx: &JobContext) -> Result<JobEnd> {
+        step_through(ctx, None)
+    }
+
+    /// [`stepping_handler`] と同じだが、1 段目を保存したら指示（一時停止・中止・終了）が来るまで待つ。テストは途中経過の
+    /// 保存を見てから指示を送る（[`wait_saved`]）。眠ってから指示を送っていたときは、負荷が高いと保存の前に指示が届くか、
+    /// 指示の前に最後の段まで進んで、結果が時間で変わった。続きから動かした回は待たない。
+    fn holds_after_first_step(ctx: &JobContext) -> Result<JobEnd> {
+        step_through(ctx, Some(1))
+    }
+
+    /// 0.1 ずつ進める（`hold` の段を保存したら、指示が来るまでその段で待つ）。
+    fn step_through(ctx: &JobContext, hold: Option<u32>) -> Result<JobEnd> {
         let mut step: u32 = ctx.partial().and_then(|s| s.parse().ok()).unwrap_or(0);
         while step < 10 {
             match ctx.control() {
@@ -1006,25 +1023,40 @@ mod tests {
                 .db()
                 .write(move |tx| save_partial(tx, id, &json, f64::from(step) / 10.0, ""))?;
             ctx.progress(f64::from(step) / 10.0, "");
-            std::thread::sleep(Duration::from_millis(15));
+            if hold == Some(step) {
+                while ctx.control() == Control::Continue {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(15));
+            }
         }
         done("10")
+    }
+
+    /// ジョブが途中経過を保存するまで待つ（30 秒は止まったときの見張り）。
+    fn wait_saved(jobs: &JobManager, id: JobId) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while jobs.get(id).unwrap().result_json.is_none() {
+            assert!(Instant::now() < deadline, "{id} が途中経過を保存しない");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
     fn pause_then_resume_continues_from_saved_point() {
         let f = fixture();
-        let jobs = Arc::new(manager(&f, stepping_handler));
+        let jobs = Arc::new(manager(&f, holds_after_first_step));
         let id = jobs.enqueue(JobKind::Import, "{}".into()).unwrap();
         jobs.start().unwrap();
-        std::thread::sleep(Duration::from_millis(50));
+        wait_saved(&jobs, id);
         jobs.pause(id).unwrap();
         assert!(jobs.wait_idle(Duration::from_secs(5)));
 
         let paused = jobs.get(id).unwrap();
         assert_eq!(paused.state, JobState::Paused);
-        let step: u32 = paused.result_json.unwrap().parse().unwrap();
-        assert!((1..10).contains(&step), "step = {step}");
+        // 1 段目を保存したところで一時停止する（holds_after_first_step）
+        assert_eq!(paused.result_json.as_deref(), Some("1"));
 
         jobs.resume(id).unwrap();
         std::thread::sleep(Duration::from_millis(20));
@@ -1086,14 +1118,14 @@ mod tests {
     #[test]
     fn cancel_queued_and_running_jobs() {
         let f = fixture();
-        let jobs = manager(&f, stepping_handler);
+        let jobs = manager(&f, holds_after_first_step);
         let queued = jobs.enqueue(JobKind::Import, "{}".into()).unwrap();
         jobs.cancel(queued).unwrap();
         assert_eq!(jobs.get(queued).unwrap().state, JobState::Canceled);
 
         let running = jobs.enqueue(JobKind::Import, "{}".into()).unwrap();
         jobs.start().unwrap();
-        std::thread::sleep(Duration::from_millis(40));
+        wait_saved(&jobs, running);
         jobs.cancel(running).unwrap();
         assert!(jobs.wait_idle(Duration::from_secs(5)));
         let record = jobs.get(running).unwrap();
@@ -1180,10 +1212,10 @@ mod tests {
             })
             .unwrap();
 
-        let jobs = manager(&f, stepping_handler);
+        let jobs = manager(&f, holds_after_first_step);
         assert_eq!(jobs.get(id).unwrap().state, JobState::Queued);
         jobs.start().unwrap();
-        std::thread::sleep(Duration::from_millis(40));
+        wait_saved(&jobs, id);
         jobs.shutdown();
         // 終了で止めたものは paused ではなく queued に戻る
         let record = jobs.get(id).unwrap();
@@ -1230,8 +1262,9 @@ mod tests {
         })
     }
 
-    /// `gate` が開いている（真）間は `timed` と同じく `ms` で終わり、閉じていれば開くまで（5 秒まで）終わらないジョブ。
-    /// 「動いている間」を時間でなくテストが握って確かめる（CI の遅い機械で、確かめる前に終わらないように）。
+    /// `gate` が開いている（真）間は `timed` と同じく `ms` で終わり、閉じていれば開くまで終わらないジョブ（30 秒は止まった
+    /// ときの見張り。5 秒だったときは、負荷が高いと確かめる前に勝手に開くことがありえた）。「動いている間」を時間でなく
+    /// テストが握って確かめる（CI の遅い機械で、確かめる前に終わらないように）。
     fn gated(
         timeline: &Timeline,
         name: &'static str,
@@ -1243,7 +1276,7 @@ mod tests {
         Box::new(move |_| {
             timeline.lock().unwrap().push(format!("{name}+"));
             std::thread::sleep(Duration::from_millis(ms));
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(30);
             while !gate.load(Ordering::SeqCst) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1260,7 +1293,7 @@ mod tests {
     }
 
     fn wait_state(jobs: &JobManager, id: JobId, state: JobState) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while jobs.get(id).unwrap().state != state {
             assert!(Instant::now() < deadline, "{id} が {state:?} にならない");
             std::thread::sleep(Duration::from_millis(5));
@@ -1312,13 +1345,18 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let r = runs.clone();
         let t = timeline.clone();
+        // 取り込みは、解析が譲ったのを記してから門を開けるまで終わらない（60 ms で終わる取り込みだったときは、解析の
+        // スレッドがその間に区切りを迎えないと、譲らずに終わるか、譲る前に取り込みが終わって、負荷で結果が変わった）
+        let open = Arc::new(AtomicBool::new(false));
+        let o = open.clone();
         let analyze: Box<RunFn> = Box::new(move |ctx| {
             let run = r.fetch_add(1, Ordering::SeqCst) + 1;
             t.lock().unwrap().push(format!("analyze{run}+"));
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(30);
             while run == 1 && Instant::now() < deadline {
                 if ctx.should_yield() {
                     t.lock().unwrap().push("analyze-yield".into());
+                    o.store(true, Ordering::SeqCst);
                     return Ok(JobEnd::Yield);
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1328,7 +1366,7 @@ mod tests {
         let jobs = manager_with(
             &f,
             vec![
-                (JobKind::Import, timed(&timeline, "import", 60)),
+                (JobKind::Import, gated(&timeline, "import", 0, &open)),
                 (JobKind::Analyze, analyze),
             ],
         );

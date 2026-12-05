@@ -1422,11 +1422,23 @@ mod tests {
         assert!(matches!(end, StreamEnd::Stalled));
     }
 
+    /// 偽の道具（シェルのスクリプト）を書く。動かすときは [`SH`] に読ませる（[`sh`]）。
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         p
+    }
+
+    /// 偽の道具を読ませるシェル。新しく書いた実行ファイルを直接起動すると、macOS が初回の起動で検査する（ふだん 0.1 秒
+    /// ほど。CPU の負荷が高いと 2 秒、新しい実行ファイルの起動が混むと 4〜5 秒。2 回目からは速い）。その間は子が何も
+    /// 出さないので無出力の予算を食い、負荷の高いときだけ `Stopped(Stalled)` で落ちた。すでにある `/bin/sh` を起動して
+    /// スクリプトを読ませれば、この待ちはない（負荷が高くても 10 ms ほど）。
+    const SH: &str = "/bin/sh";
+
+    /// [`SH`] に `script` を読ませる引数。
+    fn sh(script: &Path) -> [OsString; 1] {
+        [script.into()]
     }
 
     fn budget(max: u64, stall_ms: u64) -> Budget {
@@ -1437,24 +1449,75 @@ mod tests {
         }
     }
 
-    /// `mark` を含むコマンドのプロセスが残っていない。
-    fn gone(mark: &str) -> bool {
-        let out = Command::new("ps")
-            .args(["-A", "-o", "command="])
-            .output()
-            .unwrap();
-        !String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(|l| l.contains(mark))
+    /// 時間で止まらない予算（無出力・時間切れを確かめないテスト用。無出力は本番の ffmpeg の段と同じ 60 秒）。負荷が
+    /// 高くても、結果が時間ではなく確かめたいふるまい（出力の上限・終わり方・標準エラーの行など）で決まるように。
+    fn roomy(max: u64) -> Budget {
+        Budget {
+            max_stdout: max,
+            stall: ROOMY,
+            deadline: 2 * ROOMY,
+        }
     }
 
+    /// [`roomy`] の無出力の上限（[`run_capped`] の時間の上限にも使う）。
+    const ROOMY: Duration = Duration::from_secs(60);
+
+    /// `mark` を含むコマンドのプロセスがなくなる（10 秒たっても残っていれば偽）。止めて戻ったあと、SIGKILL を受けた
+    /// 子孫が消えるまでの一瞬を待つ（200 ms 眠ってから 1 回だけ見ていたときは、負荷が高いと消える前に見ることがありえた。
+    /// 目印の sleep は 31 秒以上なので、止め損ねたものは残って見つかる）。`ps` も起動の鍵（[`spawn`]）を通して起動する
+    /// （鍵の外で作るパイプの端を、同時に起動した偽の道具が受け継ぐと、その道具が終わるまで読み終わらない）。
+    fn gone(mark: &str) -> bool {
+        use std::io::Read;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut child = spawn(
+                Command::new("ps")
+                    .args(["-A", "-o", "command="])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null()),
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+            child.wait().unwrap();
+            if !String::from_utf8_lossy(&out)
+                .lines()
+                .any(|l| l.contains(mark))
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// 子孫が残っていないかを [`gone`] で見るための sleep（`secs` 秒ほど）。テストごとに `secs` を変え、小数部をこの
+    /// プロセスの pid（7 桁にそろえる。Linux の pid は 7 桁まで）にする（並べて回すほかのテストや、同時に動くほかのテストの
+    /// 実行ファイルの sleep と見分ける。同じ目印を 2 つのテストが使っていて、片方の確かめがもう片方の sleep を見ることが
+    /// あった）。
+    fn sleep_mark(secs: u32) -> String {
+        format!("sleep {secs}.{:07}", std::process::id())
+    }
+
+    /// 偽の道具 `script` を [`SH`] に読ませて動かす（標準入力は書かない）。
     fn run_simple(
-        exe: &Path,
+        script: &Path,
         b: &Budget,
         canceled: &(dyn Fn() -> bool + Sync),
         on_chunk: OnChunk<'_>,
     ) -> Result<RunOutcome, RunError> {
-        run_binary(exe, &[], Path::new("/"), b, canceled, None, on_chunk)
+        run_binary(
+            Path::new(SH),
+            &sh(script),
+            Path::new("/"),
+            b,
+            canceled,
+            None,
+            on_chunk,
+        )
     }
 
     /// 標準出力の受け手の回し方（子孫・見張りの系のテストを両方で回す。M13 段 2 の検証の直し）。
@@ -1468,10 +1531,11 @@ mod tests {
 
     const MODES: [Mode; 2] = [Mode::Thread, Mode::Here];
 
-    /// `mode` の受け手で動かす（標準入力は書かない。`signal` はグループにシグナルを送る関数）。
+    /// 偽の道具 `script` を [`SH`] に読ませ、`mode` の受け手で動かす（標準入力は書かない。`signal` はグループに
+    /// シグナルを送る関数）。
     fn run_in(
         mode: Mode,
-        exe: &Path,
+        script: &Path,
         cwd: &Path,
         b: &Budget,
         canceled: &(dyn Fn() -> bool + Sync),
@@ -1482,7 +1546,16 @@ mod tests {
             Mode::Thread => Consumer::Thread(on_chunk),
             Mode::Here => Consumer::Here(on_chunk),
         };
-        run_binary_with(exe, &[], cwd, b, canceled, None, consumer, signal)
+        run_binary_with(
+            Path::new(SH),
+            &sh(script),
+            cwd,
+            b,
+            canceled,
+            None,
+            consumer,
+            signal,
+        )
     }
 
     /// M13 段 2：呼び手のスレッドで受ける形（`run_binary_pull`）も、出力をそのまま渡して数え、出力の上限・中止・受け手の
@@ -1490,17 +1563,24 @@ mod tests {
     #[test]
     fn pull_mode_passes_output_and_stops_like_run_binary() {
         let d = tempfile::tempdir().unwrap();
-        let pull = |exe: &Path,
+        let pull = |script: &Path,
                     b: &Budget,
                     canceled: &(dyn Fn() -> bool + Sync),
                     on_chunk: OnChunkHere<'_>| {
-            run_binary_pull(exe, &[], Path::new("/"), b, canceled, on_chunk)
+            run_binary_pull(
+                Path::new(SH),
+                &sh(script),
+                Path::new("/"),
+                b,
+                canceled,
+                on_chunk,
+            )
         };
         let caller = std::thread::current().id();
         let s = script(d.path(), "ok", "head -c 800000 /dev/zero; echo note >&2");
         let mut n = 0u64;
         let mut here = true;
-        let r = pull(&s, &budget(1 << 20, 5_000), &|| false, &mut |b: &[u8]| {
+        let r = pull(&s, &roomy(1 << 20), &|| false, &mut |b: &[u8]| {
             n += b.len() as u64;
             here &= std::thread::current().id() == caller;
             Ok(())
@@ -1513,7 +1593,7 @@ mod tests {
         let endless = script(d.path(), "endless", "cat /dev/zero");
         let r = pull(
             &endless,
-            &budget(10 << 20, 5_000),
+            &roomy(10 << 20),
             &|| false,
             &mut |_: &[u8]| Ok(()),
         );
@@ -1587,7 +1667,7 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(10));
         // 受け手が遅い（受け口が詰まる）ものも最後まで受ける
         let mut n = 0u64;
-        let r = pull(&s, &budget(1 << 20, 5_000), &|| false, &mut |b: &[u8]| {
+        let r = pull(&s, &roomy(1 << 20), &|| false, &mut |b: &[u8]| {
             std::thread::sleep(Duration::from_millis(1));
             n += b.len() as u64;
             Ok(())
@@ -1602,7 +1682,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = script(d.path(), "ok", "head -c 800000 /dev/zero; echo note >&2");
         let mut n = 0u64;
-        let r = run_simple(&s, &budget(1 << 20, 5_000), &|| false, &mut |b: &[u8]| {
+        let r = run_simple(&s, &roomy(1 << 20), &|| false, &mut |b: &[u8]| {
             n += b.len() as u64;
             Ok(())
         })
@@ -1613,22 +1693,17 @@ mod tests {
         assert!(r.error_lines.is_empty() && r.feed_error.is_none());
     }
 
+    /// 出し続ける道具は出力の上限で止まる。時間で止まらない予算なので、上限で止めなければ時間切れ（2 分）になって
+    /// 理由が変わる（かかった時間は確かめない：負荷が高いと延びる）。
     #[test]
     fn endless_output_hits_the_limit() {
         let d = tempfile::tempdir().unwrap();
         let s = script(d.path(), "endless", "cat /dev/zero");
-        let t = Instant::now();
-        let r = run_simple(
-            &s,
-            &budget(10 << 20, 5_000),
-            &|| false,
-            &mut |_: &[u8]| Ok(()),
-        );
+        let r = run_simple(&s, &roomy(10 << 20), &|| false, &mut |_: &[u8]| Ok(()));
         assert!(
             matches!(r, Err(RunError::Stopped(Stopped::OutputLimit))),
             "{r:?}"
         );
-        assert!(t.elapsed() < Duration::from_secs(5));
     }
 
     /// すぐ終わる子は、見張りの刻み（20 ms）を待たずに戻る（子を待ち終えた・パイプが閉じた・受け手が終わったときに見張りを
@@ -1637,19 +1712,20 @@ mod tests {
     fn a_quick_child_returns_without_waiting_for_the_watch_tick() {
         let d = tempfile::tempdir().unwrap();
         let s = script(d.path(), "quick", "printf ok; echo note >&2");
-        let fastest = (0..5)
-            .map(|_| {
-                let t = Instant::now();
-                let r = run_simple(&s, &budget(1 << 20, 5_000), &|| false, &mut |_: &[u8]| {
-                    Ok(())
-                })
-                .unwrap();
-                assert!(r.status.success());
-                assert_eq!(r.stdout_bytes, 2);
-                t.elapsed()
-            })
-            .min()
-            .unwrap();
+        // 刻みを待っていれば、どの回も刻みより長い。負荷が高いと 1 回ごとの時間が延びるので、刻みより短い回が出るまで
+        // 50 回まで試す（5 回の最小だったときは、負荷が高いと 5 回とも刻みを越えることがありえた）
+        let mut fastest = Duration::MAX;
+        for _ in 0..50 {
+            let t = Instant::now();
+            let r = run_simple(&s, &roomy(1 << 20), &|| false, &mut |_: &[u8]| Ok(())).unwrap();
+            let took = t.elapsed();
+            assert!(r.status.success());
+            assert_eq!(r.stdout_bytes, 2);
+            fastest = fastest.min(took);
+            if fastest < WATCH_TICK {
+                break;
+            }
+        }
         assert!(fastest < WATCH_TICK, "{fastest:?}");
     }
 
@@ -1658,7 +1734,11 @@ mod tests {
     #[test]
     fn the_kill_variant_stops_at_once_even_when_term_is_ignored() {
         let d = tempfile::tempdir().unwrap();
-        let s = script(d.path(), "stubborn", "trap '' TERM; sleep 34.4159");
+        let s = script(
+            d.path(),
+            "stubborn",
+            &format!("trap '' TERM; {}", sleep_mark(34)),
+        );
         let b = Budget {
             max_stdout: 1 << 20,
             stall: Duration::from_secs(30),
@@ -1666,8 +1746,8 @@ mod tests {
         };
         let t = Instant::now();
         let r = run_binary_kill(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             Path::new("/"),
             &b,
             &|| false,
@@ -1683,19 +1763,22 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(gone("sleep 34.4159"));
+        assert!(gone(&sleep_mark(34)));
 
         // 中止も同じ（見張りの次の刻みで止める）
-        let s = script(d.path(), "stubborn2", "trap '' TERM; sleep 35.4159");
+        let s = script(
+            d.path(),
+            "stubborn2",
+            &format!("trap '' TERM; {}", sleep_mark(35)),
+        );
         let started = Instant::now();
         let b = Budget {
             deadline: Duration::from_secs(30),
             ..b
         };
         let r = run_binary_kill(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             Path::new("/"),
             &b,
             &|| started.elapsed() > Duration::from_millis(150),
@@ -1707,14 +1790,17 @@ mod tests {
             "{r:?}"
         );
         assert!(started.elapsed() < Duration::from_millis(1_500));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(gone("sleep 35.4159"));
+        assert!(gone(&sleep_mark(35)));
     }
 
     #[test]
     fn a_silent_process_and_its_grandchild_are_stopped() {
         let d = tempfile::tempdir().unwrap();
-        let s = script(d.path(), "hang", "sleep 31.4159 & sleep 32.4159");
+        let s = script(
+            d.path(),
+            "hang",
+            &format!("{} & {}", sleep_mark(31), sleep_mark(32)),
+        );
         for mode in MODES {
             let t = Instant::now();
             let r = run_in(
@@ -1735,8 +1821,7 @@ mod tests {
                 "{mode:?}: {:?}",
                 t.elapsed()
             );
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(gone("sleep 31.4159") && gone("sleep 32.4159"), "{mode:?}");
+            assert!(gone(&sleep_mark(31)) && gone(&sleep_mark(32)), "{mode:?}");
         }
     }
 
@@ -1749,7 +1834,7 @@ mod tests {
         let s = script(
             d.path(),
             "orphan",
-            "head -c 10 /dev/zero; (sleep 33.4159) & exit 0",
+            &format!("head -c 10 /dev/zero; ({}) & exit 0", sleep_mark(33)),
         );
         for mode in MODES {
             let t = Instant::now();
@@ -1768,8 +1853,7 @@ mod tests {
                 "{mode:?}: {:?}",
                 t.elapsed()
             );
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(gone("sleep 33.4159"), "{mode:?}");
+            assert!(gone(&sleep_mark(33)), "{mode:?}");
         }
     }
 
@@ -1791,7 +1875,7 @@ mod tests {
     /// グループの外に残った子孫を片付ける（テストのあとに残らないように）。
     fn kill_escaped(pidfile: &Path) {
         if let Ok(pid) = std::fs::read_to_string(pidfile) {
-            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+            let _ = status(Command::new("kill").args(["-KILL", pid.trim()]));
         }
     }
 
@@ -2047,8 +2131,8 @@ mod tests {
             };
             let t = Instant::now();
             let r = run_binary_with(
-                &s,
-                &[],
+                Path::new(SH),
+                &sh(&s),
                 d.path(),
                 &budget(1 << 20, secs * 1_000),
                 &canceled,
@@ -2100,8 +2184,8 @@ mod tests {
         let deadline = Duration::from_secs(3);
         let t = Instant::now();
         let r = run_binary_with(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             d.path(),
             &Budget {
                 max_stdout: 1 << 20,
@@ -2142,8 +2226,8 @@ mod tests {
         };
         let mut out = Vec::new();
         let r = run_binary(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             d.path(),
             &budget(1 << 20, 10_000),
             &|| false,
@@ -2248,10 +2332,7 @@ mod tests {
             "crc",
             "echo '[in#0/ogg @ 0x1] [error] CRC mismatch!' >&2; echo '[x @ 0x2] [warning] odd' >&2; head -c 80 /dev/zero; exit 0",
         );
-        let r = run_simple(&s, &budget(1 << 20, 5_000), &|| false, &mut |_: &[u8]| {
-            Ok(())
-        })
-        .unwrap();
+        let r = run_simple(&s, &roomy(1 << 20), &|| false, &mut |_: &[u8]| Ok(())).unwrap();
         assert!(r.status.success());
         assert_eq!(r.error_lines.len(), 1);
         assert!(r.error_lines[0].contains("CRC mismatch"));
@@ -2267,10 +2348,7 @@ mod tests {
             "noisy",
             "head -c 1000000 /dev/zero | tr '\\0' x >&2; echo >&2; i=0; while [ $i -lt 100 ]; do echo \"[error] line $i\" >&2; i=$((i+1)); done",
         );
-        let r = run_simple(&s, &budget(1 << 20, 5_000), &|| false, &mut |_: &[u8]| {
-            Ok(())
-        })
-        .unwrap();
+        let r = run_simple(&s, &roomy(1 << 20), &|| false, &mut |_: &[u8]| Ok(())).unwrap();
         assert_eq!(r.error_lines.len(), KEEP_LINES);
         assert_eq!(r.stderr_head.len(), KEEP_LINES);
         assert_eq!(r.stderr_head[0].len(), KEEP_LINE_BYTES);
@@ -2338,10 +2416,10 @@ mod tests {
         let data = vec![7u8; 3_000_000];
         let mut feed = |w: &mut dyn std::io::Write| w.write_all(&data);
         let r = run_binary(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             d.path(),
-            &budget(1 << 20, 5_000),
+            &roomy(1 << 20),
             &|| false,
             Some(&mut feed),
             &mut |_: &[u8]| Ok(()),
@@ -2351,12 +2429,12 @@ mod tests {
         assert!(r.feed_error.is_none());
         assert_eq!(std::fs::metadata(&out).unwrap().len(), 3_000_000);
         // 標準入力を読まない相手
-        let s = script(d.path(), "noread", "sleep 34.4159");
+        let s = script(d.path(), "noread", &sleep_mark(42));
         let t = Instant::now();
         let mut feed = |w: &mut dyn std::io::Write| w.write_all(&data);
         let r = run_binary(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             d.path(),
             &budget(1 << 20, 300),
             &|| false,
@@ -2372,10 +2450,10 @@ mod tests {
         let s = script(d.path(), "early", "head -c 10 > /dev/null; exit 3");
         let mut feed = |w: &mut dyn std::io::Write| w.write_all(&data);
         let r = run_binary(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             d.path(),
-            &budget(1 << 20, 5_000),
+            &roomy(1 << 20),
             &|| false,
             Some(&mut feed),
             &mut |_: &[u8]| Ok(()),
@@ -2389,15 +2467,19 @@ mod tests {
     #[test]
     fn a_panicking_feed_does_not_hang_or_leak() {
         let d = tempfile::tempdir().unwrap();
-        let s = script(d.path(), "sleeper", "sleep 35.4159 & sleep 36.4159");
+        let s = script(
+            d.path(),
+            "sleeper",
+            &format!("{} & {}", sleep_mark(43), sleep_mark(44)),
+        );
         let t = Instant::now();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut feed = |_: &mut dyn std::io::Write| -> std::io::Result<()> {
                 panic!("feed が落ちた");
             };
             run_binary(
-                &s,
-                &[],
+                Path::new(SH),
+                &sh(&s),
                 d.path(),
                 &budget(1 << 20, 60_000),
                 &|| false,
@@ -2407,8 +2489,7 @@ mod tests {
         }));
         assert!(r.is_err());
         assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(gone("sleep 35.4159") && gone("sleep 36.4159"));
+        assert!(gone(&sleep_mark(43)) && gone(&sleep_mark(44)));
     }
 
     /// 環境変数は消し、作業フォルダで動かす。ないものは起動の失敗。短い問い合わせは出力に上限がある。
@@ -2418,10 +2499,10 @@ mod tests {
         let s = script(d.path(), "env", "env; pwd");
         let mut out = Vec::new();
         let r = run_binary(
-            &s,
-            &[],
+            Path::new(SH),
+            &sh(&s),
             d.path(),
-            &budget(1 << 20, 5_000),
+            &roomy(1 << 20),
             &|| false,
             None,
             &mut |b: &[u8]| {
@@ -2443,10 +2524,13 @@ mod tests {
                 .any(|l| Path::new(l) == real || Path::new(l) == d.path()),
             "{text}"
         );
-        let r = run_simple(
+        let r = run_binary(
             Path::new("/nonexistent/kura-tool"),
+            &[],
+            Path::new("/"),
             &budget(1, 1),
             &|| false,
+            None,
             &mut |_: &[u8]| Ok(()),
         );
         assert!(
@@ -2455,10 +2539,10 @@ mod tests {
         );
         let s = script(d.path(), "hello", "printf 'hello'");
         let (o, bytes) =
-            run_capped(&s, &[], d.path(), Duration::from_secs(5), 100, &|| false).unwrap();
+            run_capped(Path::new(SH), &sh(&s), d.path(), ROOMY, 100, &|| false).unwrap();
         assert!(o.status.success());
         assert_eq!(bytes, b"hello");
-        let r = run_capped(&s, &[], d.path(), Duration::from_secs(5), 3, &|| false);
+        let r = run_capped(Path::new(SH), &sh(&s), d.path(), ROOMY, 3, &|| false);
         assert!(matches!(r, Err(RunError::Stopped(Stopped::OutputLimit))));
     }
 
@@ -2542,6 +2626,16 @@ mod tests {
             fake.clone(),
         )]));
         assert_eq!(find("kura-fake-tool"), Some(fake.clone()));
+        // `inspect` は版を 5 秒で打ち切る。新しく書いた実行ファイルの初回の起動は macOS の検査で負荷が高いと数秒かかる
+        // （[`SH`]）ので、先に 1 回、時間を区切らずに起動しておく（2 回目からは速い）
+        // （書いた直後のファイルなので、並べて走るテストの起動と重なる ETXTBSY もやり直す）
+        let mut warm = spawn_retrying(
+            Command::new(&fake)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null()),
+        )
+        .unwrap();
+        assert!(warm.wait().unwrap().success());
         let info = inspect("kura-fake-tool");
         assert_eq!(info.version.as_deref(), Some("kura-fake-tool"));
         assert!(info.overridden && !info.homebrew);
