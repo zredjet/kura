@@ -79,10 +79,11 @@ fn machine(
     DynEqMachine::new(&r, channels, 1.0, rate)
 }
 
-/// 動く段 1 つ（検出のフィルタ・格子ごとの曲線と平滑）の解き直しの手間の見込み（ns / フレーム）。段 4 の実測（M4 Max・
-/// 8 バンドのうち 4 つ動く・5 分）は独立 26.4 ns・M/S 69.4 ns / フレーム。動かない段の式（`audio.eq_state`）が独立の組を
-/// 2 倍ほど多く見るので、M/S を下回らない値にした。
-pub const SOLVE_NS_PER_MOVING: f64 = 3.0;
+/// 動く段 1 つ（検出のフィルタ・格子ごとの曲線と平滑）の解き直しの手間の見込み（ns / フレーム。組の幅の 2 乗を掛ける）。
+/// 段 4 の流し解きの実測（M4 Max・8 バンドのうち 4 つ動く・5 分）は独立 26.4 ns・M/S 69.4 ns / フレーム。M18 段 6 で手の
+/// 時間に合わせた（手の中では表を解いたあと、動く EQ で出力の全体を描く。段 6 の実測で独立の手は 12 秒（trim のあと 11 秒）の
+/// p95 28.6 ms ＝ 54.2 ns / フレームで、流し解きの約 2.05 倍。M/S も同じ割合と見込む。利用者の決定。ADR-248）。
+pub const SOLVE_NS_PER_MOVING: f64 = 7.5;
 
 /// 動くバンドを持つイコライザの状態の表（内部用）。
 pub struct EqDynamicState;
@@ -133,8 +134,8 @@ impl Analysis for EqDynamicState {
             .collect()
     }
 
-    /// 静的な段の式（`audio.eq_state` v1 と同じ 12 + S·(1.5 + S/16)）に、動く段ごとに [`SOLVE_NS_PER_MOVING`] を足す（M/S の
-    /// 組（幅 2）は 2 倍に数える）。
+    /// 静的な段の式（`audio.eq_state` v1 と同じ 12 + S·(1.5 + S/16)）に、動く段ごとに [`SOLVE_NS_PER_MOVING`] × 組の幅の 2 乗
+    /// を足す（M/S の組（幅 2）は 4 倍に数える：流し解きの実測で M/S は独立の 2.6 倍、手はその約 2 倍）。
     fn solve_ns_per_frame(p: &EqDynamicStateParams, input: &Shape) -> f64 {
         let Shape::Audio { rate, channels, .. } = *input else {
             return crate::analysis::DEFAULT_SOLVE_NS_PER_FRAME;
@@ -152,7 +153,7 @@ impl Analysis for EqDynamicState {
         let s = sections as f64 * width;
         crate::analysis::DEFAULT_SOLVE_NS_PER_FRAME
             + s * (1.5 + s / 16.0)
-            + moving as f64 * width * SOLVE_NS_PER_MOVING
+            + moving as f64 * width * width * SOLVE_NS_PER_MOVING
     }
 
     fn estimate(p: &EqDynamicStateParams, input: &Shape) -> Estimate {
@@ -233,7 +234,8 @@ mod tests {
         }
     }
 
-    /// 解き直しの手間の見積もりは段 4 の実測を下回らない（動かない段の式が独立の組を多く見るので、上は 1.6 倍まで）。
+    /// 解き直しの手間の見積もりは手の中の手の時間を見込む：段 6 の独立の手の実測（54.2 ns / フレーム）と、M/S の流し解きの
+    /// 実測（段 4。1.00 秒 / 5 分）× 独立の手の割合 2.05 を下回らず、その 1.3 倍を超えない。
     #[test]
     fn solve_estimates_cover_the_measurements() {
         let frames = 300 * 48_000u64;
@@ -242,13 +244,14 @@ mod tests {
             channels: 2,
             frames: crate::shape::Dim::Exact(frames),
         };
-        for (ms, secs) in [(false, 0.38), (true, 1.00)] {
+        let hand = 28.6e6 / (11.0 * 48_000.0);
+        let ms_hand = 1.00e9 / frames as f64 * (hand / (0.38e9 / frames as f64));
+        for (ms, measured) in [(false, hand), (true, ms_hand)] {
             let p = EqDynamicStateParams::of(&eq8(ms));
-            let measured = secs * 1e9 / frames as f64;
             let e = EqDynamicState::solve_ns_per_frame(&p, &shape);
             assert!(
-                e >= measured && e < 1.6 * measured,
-                "M/S {ms}：見積もり {e} ns・実測 {measured} ns"
+                e >= measured && e < 1.3 * measured,
+                "M/S {ms}：見積もり {e} ns・手の見込み {measured} ns"
             );
         }
     }

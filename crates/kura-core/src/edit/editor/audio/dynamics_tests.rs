@@ -397,6 +397,9 @@ fn zoomed_views_use_fine_bins() {
     let (s, bytes, g) = compressed(&env, frames, 82);
     let want = want(&bytes, &g, NodeId(2));
     let visible = (4 * C, 6 * C);
+    // 9 チャンクのコンプは手の中で解く境（推定 25 ms）の外なので、流し解きを終えてから頼む（M18 段 6 で推定を手の時間に
+    // 合わせた）
+    solve_all(&env, &s, visible);
     let view = vp(visible, req(2, 1_000, Some(4 * C)), true, false);
     let info = build_all(&env, &s, &view, 4);
     assert_eq!(info.bin, 256);

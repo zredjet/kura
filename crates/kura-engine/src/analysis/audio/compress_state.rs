@@ -24,8 +24,14 @@ use crate::shape::{Shape, ValueKind};
 use crate::value::Value;
 
 /// 表を解く手間の見積もりのスタイルの係数（クリーン・パンチ・オプト。段 2 の実測から。パンチは帰還で標本ごとの計算が直列に
-/// つながるので約 2.5 倍）。
-pub const SOLVE_STYLE_FACTOR: [f64; 3] = [1.15, 2.9, 1.4];
+/// つながるので約 2.5 倍）。M18 段 6 で手の時間に合わせて約 1.75 倍にした（手の中では表を解いたあと出力の全体を描くので、
+/// 段 6 の実測でクリーンの手は流し解きの約 1.45 倍。利用者の決定。ADR-248）。
+pub const SOLVE_STYLE_FACTOR: [f64; 3] = [2.0, 5.1, 2.45];
+
+/// 手の中の手（表を解く ＋ 出力の全体を描く）が裏の流し解きの何倍か（M18 段 6 の実測：14 秒（trim のあと 13 秒）・48 kHz
+/// ステレオのクリーン・リンクの手 p95 30.8 ms ÷ 段 2 の流し解き 34.0 ns / フレーム。見積もりのテストが使う）。
+#[cfg(test)]
+const HAND_OVER_SOLVE: f64 = 1.45;
 
 /// 引数（状態に効くもの。意味は `CompressParams` と同じ）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,10 +145,11 @@ impl Analysis for CompressState {
             .collect()
     }
 
-    /// 段 2 の実測（docs/editing.md §18.8。5 分・48 kHz ステレオ・ほぼ全体を圧縮する入力の流し解きで、1 フレームあたり
-    /// クリーン 30〜34 ns・オプト 31〜39 ns・パンチ 54〜68 ns（独立〜リンク））を下回らないように：
-    /// 12 + C·k·(8 + 組が 2 以上なら 2 + 1.5·S) ns / フレーム（C はチャンネルの数、S はサイドチェーンの 2 次の段の数、k は
-    /// スタイルの係数 [`SOLVE_STYLE_FACTOR`]）。この値はエディタが手ごとに錠の中で同期に解くかの判定に使う。
+    /// 手の中の手（表を解いて出力の全体を描く）の時間を下回らないように（段 2 の流し解きの実測（docs/editing.md §18.8。
+    /// 5 分・48 kHz ステレオ・ほぼ全体を圧縮する入力で、1 フレームあたりクリーン 30〜34 ns・オプト 31〜39 ns・パンチ 54〜68 ns
+    /// （独立〜リンク））の約 1.45 倍。M18 段 6）：12 + C·k·(8 + 組が 2 以上なら 2 + 1.5·S) ns / フレーム（C はチャンネルの数、
+    /// S はサイドチェーンの 2 次の段の数、k はスタイルの係数 [`SOLVE_STYLE_FACTOR`]）。この値はエディタが手ごとに錠の中で
+    /// 同期に解くかの判定（境 25 ms）に使う。
     fn solve_ns_per_frame(p: &CompressStateParams, input: &Shape) -> f64 {
         let Shape::Audio { rate, channels, .. } = *input else {
             return crate::analysis::DEFAULT_SOLVE_NS_PER_FRAME;
@@ -187,8 +194,9 @@ mod tests {
     use super::*;
     use crate::ops::audio::eq::{BandType, band};
 
-    /// 解く手間の見積もりは、段 2 の実測（5 分・48 kHz ステレオの流し解き：クリーン 0.43〜0.49 秒・パンチ 0.77〜0.98 秒・
-    /// オプト 0.44〜0.56 秒。独立〜リンク）を 1 フレームあたりに直した値を下回らず、1.3 倍を超えない。
+    /// 解く手間の見積もりは手の中の手の時間を見込む：段 2 の流し解きの実測（5 分・48 kHz ステレオ：クリーン 0.43〜0.49 秒・
+    /// パンチ 0.77〜0.98 秒・オプト 0.44〜0.56 秒。独立〜リンク）を 1 フレームあたりに直して [`HAND_OVER_SOLVE`] 倍した値を
+    /// 下回らず、その 1.3 倍を超えない。段 6 の手の実測（14 秒のクリーン・リンクの p95 30.8 ms。trim のあと 13 秒）も下回らない。
     #[test]
     fn solve_estimates_cover_the_measurements() {
         let frames = 300 * 48_000u64;
@@ -208,14 +216,21 @@ mod tests {
                     link,
                     ..CompressParams::default()
                 });
-                let measured = s * 1e9 / frames as f64;
+                let measured = s * 1e9 / frames as f64 * HAND_OVER_SOLVE;
                 let e = CompressState::solve_ns_per_frame(&p, &shape);
                 assert!(
                     e >= measured && e < 1.3 * measured,
-                    "{style:?} リンク {link}：見積もり {e} ns・実測 {measured} ns"
+                    "{style:?} リンク {link}：見積もり {e} ns・手の見込み {measured} ns"
                 );
             }
         }
+        let p = CompressStateParams::of(&CompressParams {
+            style: Style::Clean,
+            link: 100.0,
+            ..CompressParams::default()
+        });
+        let hand = 30.8e6 / (13.0 * 48_000.0);
+        assert!(CompressState::solve_ns_per_frame(&p, &shape) >= hand);
     }
 
     /// mix・出力の利得・パンチの先読み・サイドチェーンの効かない違い（オフ・0 dB のバンド、チャンネルの指定）は表の引数に
