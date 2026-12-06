@@ -1,9 +1,10 @@
-//! ファズの対象 `eq_args`（M17 段 9。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `eq_args`）：イコライザ（`audio.eq` v1。
-//! docs/editing.md §18.5・§18.6）の引数だけを変異させて、短い音声に当てる。
+//! ファズの対象 `eq_args`（M17 段 9。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `eq_args`）：イコライザ（`audio.eq` v2。
+//! docs/editing.md §18.5・§18.6・§18.8 の動くバンド）の引数だけを変異させて、短い音声に当てる。
 //!
 //! 入力のバイト列は、見出し（[`EQ_ARGS_HEADER`] バイト。[`EqArgsHead`]）と本文。本文が `{` で始まれば引数の JSON そのもの、
 //! ほかは 8 バイトずつのバンド（[`EqArgsBand`]。64 個まで）から引数の JSON の本文を組み立てる（凍結した範囲の中・端・外、
-//! ナイキストに対する位置、NaN・`1e999` のような JSON にない字句、型の違い、項目の省き、知らない項目を含む）。どちらも
+//! ナイキストに対する位置、NaN・`1e999` のような JSON にない字句、型の違い、項目の省き、知らない項目、動き（[`DYNAMICS`]）を
+//! 含む）。どちらも
 //! 本文を生のまま 1 ノードの文書に差し込み、エンジンの読み込み（`Engine::load`）から通す（[`check_eq_text`]）。音声は
 //! レート 8〜768 kHz・1〜3 チャンネル・0〜6,000 フレーム（ときどき状態の表の格子をまたぐ 65,533〜69,632 フレーム）で、
 //! 形（雑音・三角波・衝撃・無音・直流・矩形・ナイキストの交番・とても小さい雑音）・大きさ・NaN と ±∞ を混ぜるかを
@@ -174,7 +175,8 @@ pub struct EqArgsBand {
     pub q: u8,
     /// 傾き：0xF8 以上は凍結した値でないもの（下位 3 ビット）、ほかは `SLOPES[値 mod 8]`。
     pub slope: u8,
-    /// チャンネル：0xFF は知らない綴り、ほかは all・left・right・mid・side・all・mid・side の値 mod 8 番。
+    /// チャンネル：0xFF は知らない綴り、ほかは all・left・right・mid・side・all・mid・side の値 mod 8 番。0xFF でなく 7 ビットが
+    /// 立てば、動き（`dynamic`）を足す（3〜6 ビットで [`DYNAMICS`] の 16 通り。M18 段 4）。
     pub channel: u8,
     /// 旗：0 ビットはオフ、1〜5 ビットは q・slope・gainDb・channel・enabled を省く、6 ビットは知らない項目を足す、
     /// 7 ビットは傾きを小数（12.0）で書く。
@@ -243,6 +245,27 @@ const KINDS: [&str; 9] = [
 ];
 
 const CHANNELS: [&str; 8] = ["all", "left", "right", "mid", "side", "all", "mid", "side"];
+
+/// バンドの動き（`dynamic` の値。M18 段 4）：既定・範囲の中・凍結した範囲の端（動かない比 1・動かない幅 0 を含む）・
+/// 範囲の外・JSON にない字句・型の違い・知らない項目・`null`（動きなし）。
+pub const DYNAMICS: [&str; 16] = [
+    "{}",
+    r#"{"thresholdDb":-24,"rangeDb":-6,"attackMs":10,"releaseMs":150,"ratio":4}"#,
+    r#"{"thresholdDb":-60,"rangeDb":30,"attackMs":0.1,"releaseMs":10,"ratio":100}"#,
+    r#"{"thresholdDb":0,"rangeDb":-30,"attackMs":250,"releaseMs":2500,"ratio":1}"#,
+    r#"{"thresholdDb":-50,"rangeDb":-30,"attackMs":0.1,"releaseMs":10,"ratio":100}"#,
+    r#"{"thresholdDb":-40,"rangeDb":0}"#,
+    r#"{"thresholdDb":-60.000001,"rangeDb":-12}"#,
+    r#"{"rangeDb":30.000001}"#,
+    r#"{"ratio":0.5}"#,
+    r#"{"attackMs":0}"#,
+    r#"{"releaseMs":1e999}"#,
+    r#"{"thresholdDb":NaN}"#,
+    r#"{"rangeDb":"6"}"#,
+    r#"{"x":1}"#,
+    "null",
+    "true",
+];
 
 const FREQ_EDGES: [Piece; 16] = [
     Piece::Num(10.0),
@@ -428,6 +451,10 @@ fn write_band(out: &mut String, b: &EqArgsBand, rate: f64) {
         o.key("enabled")
             .push_str(if b.flags & 0x01 == 0 { "true" } else { "false" });
     }
+    if b.channel != 0xFF && b.channel & 0x80 != 0 {
+        o.key("dynamic")
+            .push_str(DYNAMICS[usize::from((b.channel >> 3) & 0x0F)]);
+    }
     if b.flags & 0x40 != 0 {
         o.key("x").push('1');
     }
@@ -544,9 +571,10 @@ pub fn eq_args_signal(head: &EqArgsHead, seed: u64) -> Result<Value, EngineError
 pub enum EqOutcome {
     /// 読み込み・推論が断った。
     Refused,
-    /// 描いた（段がない＝出力の利得だけか、最小位相か、直線位相か）。
+    /// 描いた（段がない＝出力の利得だけか、最小位相か、最小位相で動くバンドがあるか、直線位相か）。
     Plain,
     Minimum,
+    Dynamic,
     Linear,
 }
 
@@ -605,7 +633,12 @@ pub fn check_eq_text(
     };
     let (rate, channels, len) = (audio.rate(), audio.channels(), audio.frames());
     let mut template = Graph::new_single();
-    template.push_linear("audio.eq", 1, serde_json::json!({ "bands": [] }), 0)?;
+    template.push_linear(
+        "audio.eq",
+        <crate::ops::audio::eq::Eq as crate::op::Op>::VERSION,
+        serde_json::json!({ "bands": [] }),
+        0,
+    )?;
     let canon = template.to_canonical_json()?;
     let at = canon
         .windows(PARAMS_MARK.len())
@@ -643,8 +676,10 @@ pub fn check_eq_text(
         .map_err(|e| internal(format!("compile を通った引数が読めません: {e}")))?;
     let resolved = eq::resolve(&p, rate, channels)
         .map_err(|e| internal(format!("compile を通った引数を推論の扱いが断ります: {e}")))?;
+    let moving = resolved.bands.iter().any(|b| b.dynamic.is_some());
     let outcome = match (resolved.bands.is_empty(), p.phase) {
         (true, _) => EqOutcome::Plain,
+        (false, eq::Phase::Minimum) if moving => EqOutcome::Dynamic,
         (false, eq::Phase::Minimum) => EqOutcome::Minimum,
         (false, eq::Phase::Linear) => EqOutcome::Linear,
     };
@@ -764,7 +799,10 @@ pub fn check_eq_text(
     // E18：核を区切って描いても実行器の描画とビット一致
     let op = engine
         .registry()
-        .get("audio.eq", 1)
+        .get(
+            "audio.eq",
+            <crate::ops::audio::eq::Eq as crate::op::Op>::VERSION,
+        )
         .ok_or_else(|| internal("登録表にありません".into()))?;
     let any = op
         .parse(&params)
@@ -950,7 +988,10 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let engine = Engine::new()?;
     let op = engine
         .registry()
-        .get("audio.eq", 1)
+        .get(
+            "audio.eq",
+            <crate::ops::audio::eq::Eq as crate::op::Op>::VERSION,
+        )
         .ok_or_else(|| EngineError::Internal("audio.eq がありません".into()))?;
     for (i, ex) in op.examples()?.iter().enumerate() {
         let body = crate::digest::canonical(&ex.params)?;
@@ -1157,6 +1198,43 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         channel: 0xFF,
         ..plain
     }));
+    // 動き（M18 段 4）：表の 16 通りを 1 つずつベルに（受け付けるものも断るものも）、動かせない型の動き（断る）、
+    // L/R・M/S の動くバンドの組を最小位相（短い音声と状態の表の格子をまたぐ長い音声）と直線位相（断る）で
+    for k in 0..16u8 {
+        seeds.push(one(EqArgsBand {
+            channel: 0x80 | k << 3,
+            ..plain
+        }));
+    }
+    seeds.push(one(EqArgsBand {
+        kind: 3,
+        channel: 0x88,
+        ..plain
+    }));
+    let moving = [
+        band(0, 1_000.0, 0x90, 0x40, 1, 0x88, 0),
+        band(1, 150.0, 0xB0, 0x30, 1, 0x93, 0),
+        band(2, 6_000.0, 0x50, 0x30, 1, 0xA4, 0),
+        band(0, 3_000.0, 0x70, 0x80, 1, 0x91, 0),
+        band(0, 500.0, 0xEF, 0x40, 1, 0x90, 0),
+        band(3, 40.0, 0, 0, 3, 0, 0),
+    ];
+    seeds.push(eq_args_input(
+        &head(48_000, 1, 3_000, 0, 0x32, 1),
+        &bands(&moving),
+    ));
+    seeds.push(eq_args_input(
+        &head(48_000, 1, 1_000, 0x80, 0x9A, 1),
+        &bands(&moving),
+    ));
+    seeds.push(eq_args_input(
+        &head(44_100, 1, 4_000, 0x41, 0x45, 1),
+        &bands(&moving),
+    ));
+    seeds.push(eq_args_input(
+        &head(48_000, 1, 3_000, 0, 0x32, 2),
+        &bands(&moving),
+    ));
     // 段のない引数（出力の利得だけ・オフのバンドだけ・0 dB のベルだけ）
     seeds.push(eq_args_input(
         &head(16_000, 1, 800, 0, 0x21, 2 | 10 << 2),

@@ -1398,6 +1398,9 @@ mod tests {
             .add_current::<crate::analysis::audio::eq_state::EqState>()
             .unwrap();
         bumped
+            .add_current::<crate::analysis::audio::eq_dynamic_state::EqDynamicState>()
+            .unwrap();
+        bumped
             .add_current::<crate::analysis::audio::compress_state::CompressState>()
             .unwrap();
         bumped
@@ -1416,6 +1419,9 @@ mod tests {
         only_legacy.add_current::<LoudnessGating>().unwrap();
         only_legacy
             .add_current::<crate::analysis::audio::eq_state::EqState>()
+            .unwrap();
+        only_legacy
+            .add_current::<crate::analysis::audio::eq_dynamic_state::EqDynamicState>()
             .unwrap();
         only_legacy
             .add_current::<crate::analysis::audio::compress_state::CompressState>()

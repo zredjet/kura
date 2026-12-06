@@ -2,6 +2,7 @@
 //! 1 行ずつ足す（画像の一覧 `analysis/image/mod.rs` とは別のファイル）。
 
 pub mod compress_state;
+pub mod eq_dynamic_state;
 pub mod eq_state;
 pub mod limit_state;
 pub mod loop_points;
@@ -30,6 +31,7 @@ crate::analysis::register_analyses! {
         silence::SilenceAnalysis,
         loop_points::LoopAnalysis,
         eq_state::EqState,
+        eq_dynamic_state::EqDynamicState,
         compress_state::CompressState,
         limit_state::LimitState,
     ],

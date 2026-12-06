@@ -1559,12 +1559,13 @@ pub fn random_eq_bands_for(r: &mut ChaCha8Rng, dynamic: bool) -> serde_json::Val
 /// ビットから決めた動き（範囲の中。幅は −30〜+30 の整数、しきい値は −60〜0 の整数）。
 pub fn random_dynamic(bits: u64) -> serde_json::Value {
     let at = |shift: u32, n: u64| (bits >> shift) % n;
+    // 整数の値は整数で書く（正規の形と同じ。読み直しても同じ文書）
     serde_json::json!({
-        "thresholdDb": -60.0 + at(2, 61) as f64,
-        "rangeDb": at(10, 61) as f64 - 30.0,
-        "attackMs": 0.1 + at(18, 2_500) as f64 / 10.0,
-        "releaseMs": 10.0 + at(30, 2_491) as f64,
-        "ratio": 1.0 + at(42, 100) as f64 * 0.99,
+        "thresholdDb": eq_num(-60.0 + at(2, 61) as f64),
+        "rangeDb": eq_num(at(10, 61) as f64 - 30.0),
+        "attackMs": eq_num(0.1 + at(18, 2_500) as f64 / 10.0),
+        "releaseMs": eq_num(10.0 + at(30, 2_491) as f64),
+        "ratio": eq_num(1.0 + at(42, 100) as f64 * 0.99),
     })
 }
 
@@ -1641,11 +1642,17 @@ pub fn random_eq_bands(r: &mut ChaCha8Rng) -> serde_json::Value {
 /// 8 回に 1 回は端と 0）。
 pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     use crate::ops::audio::eq::GAIN_MAX;
-    let bands = random_eq_bands(r);
+    // 動くバンド（M18 段 4）は乱数を使わずに足し、直線位相なら外す（組は断るので）
+    let bands = random_eq_bands_for(r, true);
     let phase = if below(r, 3) == 0 {
         "linear"
     } else {
         "minimum"
+    };
+    let bands = if phase == "linear" {
+        without_dynamic(bands)
+    } else {
+        bands
     };
     let gain = match below(r, 16) {
         0 => GAIN_MAX,
@@ -1656,8 +1663,21 @@ pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     json!({ "bands": bands, "phase": phase, "gainDb": eq_num(gain) })
 }
 
+/// バンドの列から動き（`dynamic`）を外す（直線位相の組は断るので。乱数は使わない）。
+fn without_dynamic(bands: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Array(mut list) = bands else {
+        return bands;
+    };
+    for b in &mut list {
+        if let Some(o) = b.as_object_mut() {
+            o.remove("dynamic");
+        }
+    }
+    serde_json::Value::Array(list)
+}
+
 /// 直線位相のランダムな鎖のバンド（M17 段 7）：帯域を広げる（周波数 400 Hz 以上・Q 2 まで・傾き 24 dB/oct まで）。FIR の
-/// 長さを 48 kHz でも 2^14 + 1 までに抑え、デバッグのビルドで重くしない。乱数は使わない。
+/// 長さを 48 kHz でも 2^14 + 1 までに抑え、デバッグのビルドで重くしない。動き（M18 段 4）は外す。乱数は使わない。
 fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
     let serde_json::Value::Array(list) = bands else {
         return bands;
@@ -1672,6 +1692,9 @@ fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
                 let f = b["freq"].as_f64().unwrap_or(1_000.0);
                 let q = b["q"].as_f64().unwrap_or(0.7);
                 let slope = b["slope"].as_u64().unwrap_or(12);
+                if let Some(o) = b.as_object_mut() {
+                    o.remove("dynamic");
+                }
                 b["freq"] = num(crate::math::max(f, 400.0));
                 b["q"] = num(crate::math::min(q, 2.0));
                 b["slope"] = json!(slope.min(24));
@@ -1691,8 +1714,9 @@ pub fn random_audio_op_in(
     if stateful && below(r, 4) == 0 {
         // 試験の操作とイコライザ（M17 段 2）を半々に
         if below(r, 2) == 0 {
-            // 3 回に 1 回は直線位相（M17 段 7）。乱数の列を変えないよう、利得の引きから決め、バンドは乱数を使わずに広げる
-            let bands = random_eq_bands(r);
+            // 3 回に 1 回は直線位相（M17 段 7）。乱数の列を変えないよう、利得の引きから決め、バンドは乱数を使わずに広げる。
+            // 動くバンド（M18 段 4）も乱数を使わずに足し、直線位相なら外す
+            let bands = random_eq_bands_for(r, true);
             let g = below(r, 120);
             let linear = g.is_multiple_of(3);
             return (

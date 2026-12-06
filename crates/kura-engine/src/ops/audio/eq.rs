@@ -1,5 +1,13 @@
-//! `audio.eq` v1：イコライザ（最小位相：M17 段 2、直線位相：M17 段 7。docs/editing.md §18.5・§18.6、ADR-231 (5)(6)・
-//! ADR-234・ADR-239）。直線位相の設計と核は [`super::eq_linear`]。
+//! `audio.eq` v2：イコライザ（最小位相：M17 段 2、直線位相：M17 段 7、動くバンド：M18 段 4。docs/editing.md §18.5・§18.6・
+//! §18.8、ADR-231 (5)(6)・ADR-234・ADR-239・ADR-246）。直線位相の設計と核は [`super::eq_linear`]、動くバンドは
+//! [`super::eq_dynamic`]。
+//!
+//! - v1（M17）は実装を消し、引数をそのまま動きのないバンドの v2 へ移す（`migrate`。値は同じ）。v1 のノードは触ったときに
+//!   v2 へ上がる（セッション。§8.4）。
+//! - ベル・シェルフのバンドは、入れ子の `dynamic`（しきい値・幅・attack・release・比。書かなければ動きなし）で入力の水準に
+//!   応じて利得を動かせる。有効な動き（オン・幅 ≠ 0）があるバンドは 0 dB でも段を作る。直線位相との組は断る（`BadParams`）。
+//!   動くバンドが残れば状態の表は `audio.eq_dynamic_state` v1（引数は動きを含むバンドの列）、なければ `audio.eq_state` v1
+//!   （動きを外した引数。v1 と同じ値・同じ表）。
 //!
 //! - 引数はバンドの列（24 個まで）・位相（`minimum`・`linear`）・出力の利得。バンドは型（ベル・ローシェルフ・
 //!   ハイシェルフ・ローカット・ハイカット・ノッチ・バンドパス・チルト）・周波数・利得・Q・傾き・チャンネル（すべて・L・R・
@@ -22,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::analysis::Need;
+use crate::analysis::audio::eq_dynamic_state::{EqDynamicState, EqDynamicStateParams};
 use crate::analysis::audio::eq_state::{EqState, EqStateParams};
 use crate::audio::biquad::{self, Section, df1};
 use crate::audio::state::{Feed, Outs, STATE_GRID, Stateful, StatefulKernel, stateful_work};
@@ -32,6 +41,7 @@ use crate::op::{
     Applied, ApplyCx, Example, InferCx, Inferred, Lift, MetaAccess, Numeric, Op, OpParams,
     ParamKind, ParamSchema, PortSpec, Signature, Unit, Work, expect_inputs, spec,
 };
+use crate::ops::audio::eq_dynamic::DynEqMachine;
 use crate::ops::audio::gain::GainKernel;
 use crate::ops::util::{audio_of, audio_shape};
 use crate::render::region::{Area, Reach};
@@ -252,7 +262,7 @@ impl OpParams for EqParams {
             params: vec![
                 spec(
                     "bands",
-                    ParamKind::EqBands { dynamic: false },
+                    ParamKind::EqBands { dynamic: true },
                     Unit::None,
                     json!([]),
                 ),
@@ -309,8 +319,14 @@ pub fn bands_out_of_range(v: &serde_json::Value, dynamic: bool) -> bool {
         if slope.is_some_and(|s| !SLOPES.iter().any(|x| u64::from(*x) == s)) {
             return true;
         }
-        // 動き：許す所（`audio.eq` v2）の、動かせる型（ベル・シェルフ）だけ。数は範囲の中
-        if let Some(d) = b.get("dynamic").filter(|d| !d.is_null()) {
+        // 動き：許す所（`audio.eq` v2）の、動かせる型（ベル・シェルフ）だけ。数は範囲の中。許さない所（凍結した v1 の
+        // 契約）は項目そのもの（`null` も）を断る：v1 は知らない項目として断っていた
+        let d = match b.get("dynamic") {
+            None => None,
+            Some(serde_json::Value::Null) if dynamic => None,
+            Some(d) => Some(d),
+        };
+        if let Some(d) = d {
             if !dynamic || !matches!(kind, Some("bell" | "lowShelf" | "highShelf")) {
                 return true;
             }
@@ -352,12 +368,13 @@ pub enum Target {
 }
 
 impl Target {
-    fn ms(self) -> bool {
+    /// M・S の信号か。
+    pub fn ms(self) -> bool {
         matches!(self, Self::Mid | Self::Side)
     }
 }
 
-/// 推論を通したバンド：引数の番号・当てる信号・段の係数・帯域（Hz。直線位相の長さを決める。M17 段 7）。
+/// 推論を通したバンド：引数の番号・当てる信号・段の係数・帯域（Hz。直線位相の長さを決める。M17 段 7）・動き（M18 段 4）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedBand {
     pub index: usize,
@@ -365,6 +382,20 @@ pub struct ResolvedBand {
     pub sections: Vec<Section>,
     /// 帯域（ベル・ノッチ・バンドパス・シェルフは f/Q、カットは f/(傾き/12 × 0.7)、チルトは 2f。止めた周波数で）。
     pub bandwidth: f64,
+    /// 動くバンドなら、係数を作り直す材料（止めた周波数の角周波数など）。`sections` は動いていないとき（利得 g0）の段。
+    pub dynamic: Option<ResolvedDynamic>,
+}
+
+/// 動くバンドの設計の材料（`ops::audio::eq_dynamic`）：型（ベル・シェルフ）・止めた周波数の角周波数 w0・Q・レート・
+/// 動いていないときの利得 g0（dB）・動きの引数。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedDynamic {
+    pub kind: BandType,
+    pub w0: f64,
+    pub q: f64,
+    pub fs: f64,
+    pub gain_db: f64,
+    pub dynamic: Dynamic,
 }
 
 /// 推論を通したイコライザ。
@@ -379,6 +410,11 @@ impl Resolved {
     pub fn has_ms(&self) -> bool {
         self.bands.iter().any(|b| b.target.ms())
     }
+
+    /// 動くバンドが残ったか（状態の表は `audio.eq_dynamic_state`。M18 段 4）。
+    pub fn has_dynamic(&self) -> bool {
+        self.bands.iter().any(|b| b.dynamic.is_some())
+    }
 }
 
 /// 推論の扱い（凍結）でバンドを解く：レート `rate`・チャンネル `channels`。断るもの（ナイキスト以上のローカット・
@@ -392,6 +428,21 @@ pub fn resolve(p: &EqParams, rate: u32, channels: usize) -> Result<Resolved, Iss
         warnings: Vec::new(),
     };
     let mut errors = Issues::none();
+    // 直線位相に動くバンドは当てられない（§18.6。M18 段 4）
+    if p.phase == Phase::Linear
+        && let Some(i) = p.bands.iter().position(Band::is_dynamic)
+    {
+        return Err(Issues::one(
+            Issue::error(
+                IssueCode::BadParams,
+                format!(
+                    "バンド {} は動くバンドなので、直線位相のイコライザには使えません",
+                    i + 1
+                ),
+            )
+            .param("bands"),
+        ));
+    }
     for (index, b) in p.bands.iter().enumerate() {
         if b.is_inert() {
             continue;
@@ -473,11 +524,23 @@ pub fn resolve(p: &EqParams, rate: u32, channels: usize) -> Result<Resolved, Iss
             BandType::LowCut | BandType::HighCut => f / (f64::from(b.slope) / 12.0 * 0.7),
             BandType::Tilt => 2.0 * f,
         };
+        let dynamic = match b.dynamic {
+            Some(d) if b.is_dynamic() => Some(ResolvedDynamic {
+                kind: b.kind,
+                w0,
+                q: b.q,
+                fs,
+                gain_db: b.gain_db,
+                dynamic: d,
+            }),
+            _ => None,
+        };
         out.bands.push(ResolvedBand {
             index,
             target,
             sections,
             bandwidth,
+            dynamic,
         });
     }
     if errors.is_empty() {
@@ -720,6 +783,8 @@ enum Path {
     Plain,
     /// 最小位相（状態の表）。
     Stateful,
+    /// 最小位相で動くバンドがある（動く EQ の状態の表。`super::eq_dynamic`）。
+    Dynamic,
     /// 直線位相（FIR の長さの梯子の段・組の幅・チャンネル数）。
     Linear {
         ladder: crate::audio::fir::Ladder,
@@ -765,6 +830,7 @@ impl Eq {
                     channels: ch,
                 }
             }
+            Ok(r) if r.has_dynamic() => Path::Dynamic,
             Ok(_) => Path::Stateful,
             Err(_) => Path::Plain,
         }
@@ -801,14 +867,32 @@ impl Eq {
                 eq,
             )));
         }
-        let table = cx.analysis::<EqState>(0, input, &EqStateParams::of(p))?;
-        if table.non_finite() {
+        let gain = crate::math::db_to_gain(p.gain_db);
+        let warn_non_finite = |cx: &mut ApplyCx<'_>| {
             cx.warn(Issue::warning(
                 IssueCode::NonFiniteSamples,
                 "NaN・∞ の標本を 0 としてイコライザに通し、その位置は元の値のまま出しました",
             ));
+        };
+        if r.has_dynamic() {
+            // 動くバンド（M18 段 4）：動く EQ の状態の表から描く
+            let table = cx.analysis::<EqDynamicState>(0, input, &EqDynamicStateParams::of(p))?;
+            if table.non_finite() {
+                warn_non_finite(cx);
+            }
+            let m = DynEqMachine::new(&r, audio.channels(), gain, audio.rate())?;
+            return Ok(Box::new(StatefulKernel::new(
+                Arc::new(m),
+                STATE_GRID,
+                table,
+                audio.clone(),
+            )?));
         }
-        let m = EqMachine::new(&r, audio.channels(), crate::math::db_to_gain(p.gain_db));
+        let table = cx.analysis::<EqState>(0, input, &EqStateParams::of(p))?;
+        if table.non_finite() {
+            warn_non_finite(cx);
+        }
+        let m = EqMachine::new(&r, audio.channels(), gain);
         Ok(Box::new(StatefulKernel::new(
             Arc::new(m),
             STATE_GRID,
@@ -820,15 +904,39 @@ impl Eq {
 
 impl Op for Eq {
     const ID: &'static str = "audio.eq";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Params = EqParams;
-    const NEEDS: &'static [(&'static str, u16)] = &[("audio.eq_state", 1)];
+    const NEEDS: &'static [(&'static str, u16)] =
+        &[("audio.eq_state", 1), ("audio.eq_dynamic_state", 1)];
 
     fn needs(p: &EqParams, inputs: &[Shape]) -> Result<Vec<Need>, Issues> {
-        if !matches!(Self::path(p, inputs), Path::Stateful) {
-            return Ok(Vec::new());
+        match Self::path(p, inputs) {
+            Path::Stateful => Ok(vec![Need::of::<EqState>(0, &EqStateParams::of(p))?]),
+            Path::Dynamic => Ok(vec![Need::of::<EqDynamicState>(
+                0,
+                &EqDynamicStateParams::of(p),
+            )?]),
+            Path::Plain | Path::Linear { .. } => Ok(Vec::new()),
         }
-        Ok(vec![Need::of::<EqState>(0, &EqStateParams::of(p))?])
+    }
+
+    /// v1（M17）の引数は、そのまま動きのないバンドの v2 の引数（v1 の実装は消した。M18 段 4・ADR-246）。v1 にない
+    /// `dynamic` を持つバンドは移さない（v1 は知らない項目として断っていた：v1 の文書で v2 の動きを通さない）。
+    fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
+        match from {
+            1 => {
+                let has_dynamic = raw
+                    .get("bands")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|bands| bands.iter().any(|b| b.get("dynamic").is_some()));
+                if has_dynamic {
+                    Err("v1 のバンドに dynamic はありません".to_owned())
+                } else {
+                    Ok(raw)
+                }
+            }
+            _ => Err(format!("版 {from} からは移せません")),
+        }
     }
 
     fn signature() -> Signature {
@@ -850,12 +958,14 @@ impl Op for Eq {
         };
         let r = resolve(p, rate, usize::from(channels))?;
         let sections: usize = r.bands.iter().map(|b| b.sections.len()).sum();
-        // 直線位相は 1 標本あたり順変換と逆変換（段の数 log2 N に比例）
+        let moving = r.bands.iter().filter(|b| b.dynamic.is_some()).count();
+        // 直線位相は 1 標本あたり順変換と逆変換（段の数 log2 N に比例）。動くバンドは検出のフィルタと格子ごとの曲線・平滑の
+        // 分を足す（段 4 の実測で段 2 つ分ほど）
         let per = if p.phase == Phase::Linear && !r.bands.is_empty() {
             let (ladder, _) = super::eq_linear::ladder_of(&r, rate);
             u64::from(ladder.order + 1) * 4
         } else {
-            sections.max(1) as u64 * 2
+            sections.max(1) as u64 * 2 + moving as u64 * 4
         };
         Ok(Inferred {
             shape: inputs[0],
@@ -907,6 +1017,21 @@ impl Op for Eq {
             return super::eq_linear::linear_work(ladder, channels, width);
         }
         match resolve(p, rate, channels) {
+            Ok(r) if r.has_dynamic() => match DynEqMachine::new(&r, channels, 1.0, rate) {
+                // 係数の覚え（段の数 × 1 段）は描く間に 1 つ
+                Ok(m) => {
+                    let mut w = stateful_work(
+                        out,
+                        m.width() as u64,
+                        (channels / m.width().max(1)) as u64,
+                        m.state_len() as u64,
+                        0,
+                    );
+                    w.shared = w.shared.saturating_add(m.memo_bytes());
+                    w
+                }
+                Err(_) => crate::audio::render_all_work(out),
+            },
             Ok(r) if !r.bands.is_empty() => {
                 let m = EqMachine::new(&r, channels, 1.0);
                 stateful_work(
@@ -933,7 +1058,7 @@ impl Op for Eq {
                 let order = f64::from(ladder.order.saturating_sub(12));
                 channels as f64 * 8.0 * (1.0 + 0.4 * order)
             }
-            Path::Plain | Path::Stateful => 0.0,
+            Path::Plain | Path::Stateful | Path::Dynamic => 0.0,
         }
     }
 
@@ -956,7 +1081,7 @@ impl Op for Eq {
     fn reach(p: &EqParams, inputs: &[Shape]) -> Reach {
         match (inputs.first().and_then(audio_shape), Self::path(p, inputs)) {
             (Some(_), Path::Plain) => Reach::SameTime,
-            (Some((_, _, Dim::Exact(n))), Path::Stateful) => Reach::Prefix {
+            (Some((_, _, Dim::Exact(n))), Path::Stateful | Path::Dynamic) => Reach::Prefix {
                 after: 0,
                 frames: n,
             },
@@ -968,7 +1093,7 @@ impl Op for Eq {
     fn audio_reach(p: &EqParams, inputs: &[Shape]) -> Reach {
         match (inputs.first().and_then(audio_shape), Self::path(p, inputs)) {
             (Some(_), Path::Plain) => Reach::SameTime,
-            (Some((_, _, Dim::Exact(n))), Path::Stateful) => Reach::Aligned {
+            (Some((_, _, Dim::Exact(n))), Path::Stateful | Path::Dynamic) => Reach::Aligned {
                 grid: STATE_GRID,
                 before: 0,
                 lead: 0,
@@ -1183,6 +1308,195 @@ fn examples() -> Vec<Example<EqParams>> {
             params: params(Vec::new(), -6.0),
             inputs: vec![noise(8_000, 1, 5_000, 100)],
         },
+        // ---- 動くバンド（v2。M18 段 4。最小位相。`audio.eq_dynamic_state` を申告する） ----
+        // 0 dB のベルを大きくなる音で下げる（動かないシェルフと混ぜる）
+        Example {
+            name: "dynamic-bell-cut",
+            params: params(
+                vec![
+                    band(LowShelf, 120.0, 3.0, 0.707),
+                    moving(band(Bell, 1_000.0, 0.0, 1.5), -30.0, -9.0, 5.0, 80.0, 4.0),
+                ],
+                -1.0,
+            ),
+            inputs: vec![InputGen::Swell {
+                rate: 48_000,
+                channels: 2,
+                frames: 24_000,
+                freqs: vec![1_000, 300],
+                from_db: -40,
+                to_db: 0,
+            }],
+        },
+        // シェルフ：ローは超えたら上げ（比 2）、ハイは速い attack・比 100 で下げる（衝撃の繰り返し）
+        Example {
+            name: "dynamic-shelves",
+            params: params(
+                vec![
+                    moving(
+                        band(LowShelf, 200.0, -2.0, 0.707),
+                        -24.0,
+                        6.0,
+                        1.0,
+                        50.0,
+                        2.0,
+                    ),
+                    moving(
+                        band(HighShelf, 6_000.0, 0.0, 1.0),
+                        -40.0,
+                        -12.0,
+                        0.1,
+                        10.0,
+                        100.0,
+                    ),
+                ],
+                0.0,
+            ),
+            inputs: vec![InputGen::Bursts {
+                rate: 44_100,
+                channels: 2,
+                frames: 30_000,
+                period: 7_000,
+                seed: 110,
+            }],
+        },
+        // M/S の組：M と S のバンドは入力の M・S で検出する（L・すべてのバンドと混ぜる）
+        Example {
+            name: "dynamic-mid-side",
+            params: params(
+                vec![
+                    cut(LowCut, 40.0, 12),
+                    on(
+                        moving(band(Bell, 800.0, 0.0, 1.0), -30.0, -6.0, 10.0, 150.0, 4.0),
+                        BandChannel::Mid,
+                    ),
+                    on(
+                        moving(
+                            band(HighShelf, 5_000.0, 2.0, 0.707),
+                            -36.0,
+                            -10.0,
+                            2.0,
+                            100.0,
+                            8.0,
+                        ),
+                        BandChannel::Side,
+                    ),
+                    on(band(Bell, 2_000.0, 3.0, 1.0), BandChannel::Left),
+                ],
+                0.0,
+            ),
+            inputs: vec![noise(48_000, 2, 30_000, 111)],
+        },
+        // L だけの動くバンド（チャンネルごとに独立。R は動かない）
+        Example {
+            name: "dynamic-left-only",
+            params: params(
+                vec![on(
+                    moving(band(Bell, 1_000.0, 2.0, 2.0), -20.0, -8.0, 3.0, 60.0, 3.0),
+                    BandChannel::Left,
+                )],
+                0.0,
+            ),
+            inputs: vec![InputGen::Swell {
+                rate: 16_000,
+                channels: 2,
+                frames: 12_000,
+                freqs: vec![1_000],
+                from_db: -30,
+                to_db: -3,
+            }],
+        },
+        // モノラル：S の動くバンドは外して警告、M は当てる
+        Example {
+            name: "dynamic-mono-drops-side",
+            params: params(
+                vec![
+                    on(
+                        moving(band(Bell, 600.0, 0.0, 1.0), -24.0, -6.0, 5.0, 100.0, 4.0),
+                        BandChannel::Mid,
+                    ),
+                    on(
+                        moving(band(Bell, 3_000.0, 0.0, 1.0), -24.0, -6.0, 5.0, 100.0, 4.0),
+                        BandChannel::Side,
+                    ),
+                ],
+                0.0,
+            ),
+            inputs: vec![noise(22_050, 1, 9_000, 112)],
+        },
+        // 動いたあとの利得は ±30 dB に止める（26 dB ＋ 30 dB）
+        Example {
+            name: "dynamic-clamps-gain",
+            params: params(
+                vec![moving(
+                    band(Bell, 500.0, 26.0, 1.0),
+                    -60.0,
+                    30.0,
+                    0.1,
+                    10.0,
+                    100.0,
+                )],
+                -24.0,
+            ),
+            inputs: vec![noise(8_000, 1, 4_000, 113)],
+        },
+        // 幅 0 の動きは動きなし（`audio.eq_state` を申告し、値は動きのないバンドと同じ）
+        Example {
+            name: "dynamic-range-zero",
+            params: params(
+                vec![moving(
+                    band(Bell, 1_000.0, 4.0, 1.0),
+                    -30.0,
+                    0.0,
+                    10.0,
+                    150.0,
+                    4.0,
+                )],
+                0.0,
+            ),
+            inputs: vec![noise(8_000, 2, 5_000, 114)],
+        },
+        // チャンクの境をまたぐ長さ（速い動き）
+        Example {
+            name: "dynamic-crosses-chunks",
+            params: params(
+                vec![
+                    moving(band(Bell, 300.0, 0.0, 0.7), -12.0, -12.0, 0.1, 10.0, 100.0),
+                    moving(
+                        band(HighShelf, 2_500.0, -3.0, 0.707),
+                        -18.0,
+                        9.0,
+                        0.5,
+                        30.0,
+                        4.0,
+                    ),
+                ],
+                0.0,
+            ),
+            inputs: vec![noise(8_000, 2, AUDIO_CHUNK as u64 + 999, 115)],
+        },
+        // NaN・∞：0 として検出とフィルタに通し、その位置は元の値（警告）
+        Example {
+            name: "dynamic-non-finite",
+            params: params(
+                vec![moving(
+                    band(Bell, 1_000.0, 0.0, 1.0),
+                    -24.0,
+                    -6.0,
+                    1.0,
+                    50.0,
+                    4.0,
+                )],
+                0.0,
+            ),
+            inputs: vec![InputGen::NonFinite {
+                base: Box::new(noise(8_000, 2, 6_000, 116)),
+                at: vec![
+                    (0, 10, NonFiniteSample::Nan),
+                    (1, 3_000, NonFiniteSample::Inf),
+                ],
+            }],
+        },
         // ---- 直線位相（M17 段 7。状態の表を申告しない） ----
         // ベル・カット・シェルフと出力の利得（ローカットの帯域で L = 8,193・ブロック 8,192。ブロックを 3 つまたぐ）
         Example {
@@ -1289,6 +1603,27 @@ fn examples() -> Vec<Example<EqParams>> {
             inputs: vec![noise(8_000, 2, 3_000, 107)],
         },
     ]
+}
+
+/// 動きを付けたバンド（例とテストの補助）。
+pub fn moving(
+    b: Band,
+    threshold_db: f64,
+    range_db: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    ratio: f64,
+) -> Band {
+    Band {
+        dynamic: Some(Dynamic {
+            threshold_db,
+            range_db,
+            attack_ms,
+            release_ms,
+            ratio,
+        }),
+        ..b
+    }
 }
 
 /// 直線位相の引数（例とテストの補助）。
@@ -1424,73 +1759,7 @@ mod tests {
     /// 素朴な参照：バンドごと・チャンネルごとに、1 標本ずつ DF-I を回す（M/S は毎標本で変換し直す形でなく、核と同じ
     /// 「領域が替わる所だけ」の規則を素直に書いたもの）。
     fn reference(p: &EqParams, planes: &[Vec<f32>], rate: u32) -> Vec<Vec<f32>> {
-        let channels = planes.len();
-        let r = resolve(p, rate, channels).unwrap();
-        let gain = crate::math::db_to_gain(p.gain_db);
-        let n = planes.first().map_or(0, Vec::len);
-        let ms_lane = r.has_ms() && channels == 2;
-        // 状態：（バンド, 信号, 段）ごとの [x1, x2, y1, y2]
-        let mut states: Vec<Vec<Vec<[f64; 4]>>> = r
-            .bands
-            .iter()
-            .map(|b| vec![vec![[0.0; 4]; b.sections.len()]; channels.max(2)])
-            .collect();
-        let mut out = vec![vec![0f32; n]; channels];
-        for t in 0..n {
-            let mut v: Vec<f64> = planes
-                .iter()
-                .map(|p| {
-                    if p[t].is_finite() {
-                        f64::from(p[t])
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-            let mut ms = false;
-            for (bi, b) in r.bands.iter().enumerate() {
-                if ms_lane && b.target.ms() != ms {
-                    let (x0, x1) = (v[0], v[1]);
-                    if b.target.ms() {
-                        v[0] = (x0 + x1) * 0.5;
-                        v[1] = (x0 - x1) * 0.5;
-                    } else {
-                        v[0] = x0 + x1;
-                        v[1] = x0 - x1;
-                    }
-                    ms = b.target.ms();
-                }
-                let signals: Vec<usize> = match b.target {
-                    Target::All => (0..channels).collect(),
-                    Target::Channel(c) => vec![c],
-                    Target::Mid => vec![0],
-                    Target::Side => vec![1],
-                };
-                for sig in signals {
-                    for (si, s) in b.sections.iter().enumerate() {
-                        let st = &mut states[bi][sig][si];
-                        let x = v[sig];
-                        let y =
-                            s.b0 * x + s.b1 * st[0] + s.b2 * st[1] - s.a1 * st[2] - s.a2 * st[3];
-                        *st = [x, st[0], y, st[2]];
-                        v[sig] = y;
-                    }
-                }
-            }
-            if ms {
-                let (x0, x1) = (v[0], v[1]);
-                v[0] = x0 + x1;
-                v[1] = x0 - x1;
-            }
-            for c in 0..channels {
-                out[c][t] = if planes[c][t].is_finite() {
-                    (v[c] * gain) as f32
-                } else {
-                    planes[c][t]
-                };
-            }
-        }
-        out
+        crate::testing::eq::reference(p, planes, rate).unwrap()
     }
 
     /// 最小位相のすべての例で、操作の値（表を解いて核で描いたもの）が素朴な参照とビット一致し、警告が推論の扱いのとおり。
@@ -1512,7 +1781,7 @@ mod tests {
                 .collect();
             let graph = crate::testing::single_node_graph(
                 Eq::ID,
-                1,
+                Eq::VERSION,
                 serde_json::to_value(&ex.params).unwrap(),
             )
             .unwrap();
@@ -1539,18 +1808,109 @@ mod tests {
             }
             let codes: Vec<IssueCode> = r.warnings.iter().map(|w| w.code).collect();
             let want_codes: &[IssueCode] = match ex.name {
-                "mono-drops-side" | "three-channels" => &[IssueCode::BandDropped],
+                "mono-drops-side" | "three-channels" | "dynamic-mono-drops-side" => {
+                    &[IssueCode::BandDropped]
+                }
                 "near-and-above-nyquist" => &[
                     IssueCode::FrequencyClamped,
                     IssueCode::FrequencyClamped,
                     IssueCode::BandDropped,
                     IssueCode::BandDropped,
                 ],
-                "non-finite-samples" => &[IssueCode::NonFiniteSamples],
+                "non-finite-samples" | "dynamic-non-finite" => &[IssueCode::NonFiniteSamples],
                 _ => &[],
             };
             assert_eq!(codes, want_codes, "{}", ex.name);
         }
+    }
+
+    /// 動くバンドの例は本当に動く（動きを外した値と違う）。幅 0 の動きは動きのないバンドとビット単位で同じ。直線位相との組は
+    /// 断る。動きはベル・シェルフだけに書け、範囲を確かめる。
+    #[test]
+    fn dynamic_bands_move_and_are_checked() {
+        let strip = |p: &EqParams| EqParams {
+            bands: p
+                .bands
+                .iter()
+                .map(|b| Band {
+                    dynamic: None,
+                    ..b.clone()
+                })
+                .collect(),
+            ..p.clone()
+        };
+        for ex in examples()
+            .into_iter()
+            .filter(|ex| ex.params.bands.iter().any(|b| b.dynamic.is_some()))
+        {
+            let input = ex.inputs[0].generate().unwrap();
+            let Value::Audio(a) = &input else { panic!() };
+            let planes: Vec<Vec<f32>> = (0..a.channels())
+                .map(|c| {
+                    let mut p = vec![0f32; a.frames()];
+                    a.read(c, 0, &mut p).unwrap();
+                    p
+                })
+                .collect();
+            let moved = reference(&ex.params, &planes, a.rate());
+            let still = reference(&strip(&ex.params), &planes, a.rate());
+            let same = moved
+                .iter()
+                .flatten()
+                .zip(still.iter().flatten())
+                .all(|(x, y)| x.to_bits() == y.to_bits());
+            assert_eq!(same, ex.name == "dynamic-range-zero", "{}", ex.name);
+        }
+        // 直線位相と動くバンドは断る（幅 0 は動きなしなので通す）
+        let mut lin = params(
+            vec![moving(
+                band(BandType::Bell, 1_000.0, 0.0, 1.0),
+                -24.0,
+                -6.0,
+                10.0,
+                150.0,
+                4.0,
+            )],
+            0.0,
+        );
+        lin.phase = Phase::Linear;
+        let e = resolve(&lin, 48_000, 2).unwrap_err();
+        assert_eq!(e.0[0].code, IssueCode::BadParams);
+        lin.bands[0].dynamic.as_mut().unwrap().range_db = 0.0;
+        assert!(resolve(&lin, 48_000, 2).is_ok());
+        // 範囲：ベル・シェルフだけ・各項目の上下限・知らない項目
+        let schema = EqParams::schema();
+        let bad = |b: serde_json::Value| !schema.check_ranges(&eq_json(b)).is_empty();
+        let dynamic = |kind: &str, d: serde_json::Value| json!([{ "type": kind, "freq": 1000.0, "dynamic": d }]);
+        for kind in ["bell", "lowShelf", "highShelf"] {
+            assert!(!bad(dynamic(kind, json!({}))), "{kind}");
+        }
+        for kind in ["lowCut", "highCut", "notch", "bandPass", "tilt"] {
+            assert!(bad(dynamic(kind, json!({}))), "{kind}");
+        }
+        for (key, lo, hi) in [
+            ("thresholdDb", -60.5, 0.5),
+            ("rangeDb", -30.5, 30.5),
+            ("attackMs", 0.05, 250.5),
+            ("releaseMs", 9.5, 2_500.5),
+            ("ratio", 0.5, 100.5),
+        ] {
+            assert!(bad(dynamic("bell", json!({ key: lo }))), "{key}");
+            assert!(bad(dynamic("bell", json!({ key: hi }))), "{key}");
+        }
+        let parsed: Result<EqParams, _> =
+            serde_json::from_value(eq_json(dynamic("bell", json!({ "knee": 6.0 }))));
+        assert!(parsed.is_err());
+        // 書かない項目は既定値、動きのないバンドは `dynamic` を書かない（v1 と同じ正規の形）
+        let p: EqParams = serde_json::from_value(eq_json(dynamic("bell", json!({})))).unwrap();
+        assert_eq!(p.bands[0].dynamic, Some(DYN_DEFAULT));
+        let p: EqParams =
+            serde_json::from_value(eq_json(json!([{ "type": "bell", "freq": 1000.0 }]))).unwrap();
+        assert!(
+            serde_json::to_value(&p).unwrap()["bands"][0]
+                .get("dynamic")
+                .is_none()
+        );
     }
 
     /// 正弦の掃引：定常の正弦の出力の振幅が、係数から求めたデジタルの応答と ±0.05 dB（各型・端の周波数）。

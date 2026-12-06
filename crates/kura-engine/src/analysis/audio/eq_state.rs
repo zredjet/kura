@@ -27,10 +27,19 @@ pub struct EqStateParams {
 }
 
 impl EqStateParams {
-    /// 操作の引数から（出力の利得・位相と、段を作らないバンドを除く。順は保つ）。
+    /// 操作の引数から（出力の利得・位相と、段を作らないバンドを除く。順は保つ）。動くバンドのある引数は
+    /// `audio.eq_dynamic_state` を申告するので、ここでは動きを外す（凍結した v1 の引数の形に新しい項目を通さない）。
     pub fn of(p: &EqParams) -> Self {
         Self {
-            bands: p.bands.iter().filter(|b| !b.is_inert()).cloned().collect(),
+            bands: p
+                .bands
+                .iter()
+                .map(|b| Band {
+                    dynamic: None,
+                    ..b.clone()
+                })
+                .filter(|b| !b.is_inert())
+                .collect(),
         }
     }
 
@@ -97,9 +106,12 @@ impl Analysis for EqState {
         use crate::op::Op;
         crate::ops::audio::eq::Eq::examples()
             .into_iter()
-            // 段のない例と、表を申告しない直線位相の例（M17 段 7）は除く
+            // 段のない例と、表を申告しない直線位相の例（M17 段 7）と、動くバンドの例（`audio.eq_dynamic_state`。M18 段 4）は除く
             .filter(|e| {
-                e.name != "identity" && e.name != "gain-only" && e.params.phase == Phase::Minimum
+                e.name != "identity"
+                    && e.name != "gain-only"
+                    && e.params.phase == Phase::Minimum
+                    && !e.params.bands.iter().any(Band::is_dynamic)
             })
             .map(|e| AnalysisExample {
                 name: e.name,

@@ -2,6 +2,7 @@
 
 pub mod compress;
 pub mod eq;
+pub mod eq_dynamic;
 pub mod eq_linear;
 pub mod fade;
 pub mod gain;

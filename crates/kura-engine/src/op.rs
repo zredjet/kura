@@ -1122,6 +1122,9 @@ pub struct OpDescriptor {
     pub version: u16,
     pub signature: Signature,
     pub schema: ParamSchema,
+    /// 今の版の実装へ引数を移して描く古い版（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこの版のノードを
+    /// 今の版の欄で直せる（引数の手を確定すると今の版に上がる。docs/editing.md §8.4。M18 段 4）。
+    pub migrated: Vec<u16>,
 }
 
 /// 版の解決の結果。どちらも、正規の JSON に往復させた引数を持つ。
@@ -1483,6 +1486,14 @@ impl Registry {
                 version: op.version(),
                 signature: op.signature(),
                 schema: op.schema(),
+                migrated: (1..op.version())
+                    .filter(|v| {
+                        matches!(
+                            self.status(op.id(), *v),
+                            Ok(OpStatus::Migrated { current }) if current == op.version()
+                        )
+                    })
+                    .collect(),
             })
             .collect()
     }
