@@ -4,18 +4,24 @@ import { EQ_LIMITS } from '../../../ipc/edit';
 import {
   approxCompatible,
   bandPoint,
+  bandsJson,
   bandwidthOct,
+  canMove,
+  clampDynamic,
   clampFreq,
   clampGain,
   clampQ,
   dbText,
   freqText,
+  isMoving,
   newBell,
+  newDynamic,
   qFromHandle,
   qHandles,
   qOfBandwidth,
   readEq,
   soloBandOf,
+  withType,
 } from './eqModel';
 
 describe('イコライザの引数を画面で扱う', () => {
@@ -40,6 +46,72 @@ describe('イコライザの引数を画面で扱う', () => {
     expect(p.bands[1]?.freq).toBe(1_000);
     expect(p.gainDb).toBe(0);
     expect(readEq(undefined)).toEqual({ bands: [], phase: 'minimum', gainDb: 0 });
+  });
+
+  it('動き（M18 段 4）：ベル・シェルフの `dynamic` を読み書きで落とさず、動かせない型では読まない', () => {
+    const d = { thresholdDb: -30, rangeDb: 6, attackMs: 2, releaseMs: 300, ratio: 8 };
+    const p = readEq({
+      bands: [
+        { type: 'bell', freq: 1_000, dynamic: d },
+        { type: 'lowShelf', freq: 100, dynamic: { rangeDb: -40 } },
+        { type: 'lowCut', freq: 80, dynamic: d },
+        { type: 'highShelf', freq: 8_000 },
+      ],
+    });
+    expect(p.bands[0]?.dynamic).toEqual(d);
+    // 足りない欄は既定、範囲の外は収める
+    expect(p.bands[1]?.dynamic).toEqual({ ...newDynamic(), rangeDb: -EQ_LIMITS.dynamic.rangeMax });
+    expect(p.bands[2]?.dynamic).toBeUndefined();
+    expect(p.bands[3]?.dynamic).toBeUndefined();
+    // 書き出し：動きのないバンドは `dynamic` を書かない（v1 と同じ正規の形）。往復で同じ
+    const json = bandsJson(p.bands) as unknown as Record<string, unknown>[];
+    expect(json[0]?.dynamic).toEqual(d);
+    expect('dynamic' in (json[3] ?? {})).toBe(false);
+    expect(readEq({ bands: bandsJson(p.bands) }).bands).toEqual(p.bands);
+    // 既定は bindings の値
+    expect(newDynamic()).toEqual({
+      thresholdDb: EQ_LIMITS.dynamic.defaultThreshold,
+      rangeDb: EQ_LIMITS.dynamic.defaultRange,
+      attackMs: EQ_LIMITS.dynamic.defaultAttack,
+      releaseMs: EQ_LIMITS.dynamic.defaultRelease,
+      ratio: EQ_LIMITS.dynamic.defaultRatio,
+    });
+  });
+
+  it('動き：型を替えるとき、動かせない型なら外し、ベル・シェルフの間なら残す', () => {
+    const b = { ...newBell(1_000, 3, 10), dynamic: newDynamic() };
+    expect(canMove('bell') && canMove('lowShelf') && canMove('highShelf')).toBe(true);
+    expect(canMove('tilt') || canMove('notch') || canMove('lowCut')).toBe(false);
+    const shelf = withType(b, 'highShelf');
+    expect(shelf.dynamic).toEqual(b.dynamic);
+    expect(shelf.q).toBe(EQ_LIMITS.shelfQMax);
+    const notch = withType(b, 'notch');
+    expect('dynamic' in notch).toBe(false);
+    expect(notch.q).toBe(10);
+    // 型だけ書き換えた（`dynamic` が残った）バンドでも、動かせない型なら `dynamic` を書き出さない（Rust は断る）
+    const stale = bandsJson([{ ...b, type: 'lowCut' }]) as unknown as Record<string, unknown>[];
+    expect('dynamic' in (stale[0] ?? {})).toBe(false);
+  });
+
+  it('動き：動くのはオンで動かせる型・動く幅が 0 でないバンドだけ', () => {
+    const b = { ...newBell(1_000, 3), dynamic: newDynamic() };
+    expect(isMoving(b)).toBe(true);
+    expect(isMoving(newBell(1_000, 3))).toBe(false);
+    expect(isMoving({ ...b, enabled: false })).toBe(false);
+    expect(isMoving({ ...b, type: 'notch' })).toBe(false);
+    expect(isMoving({ ...b, dynamic: { ...newDynamic(), rangeDb: 0 } })).toBe(false);
+  });
+
+  it('動き：欄の範囲に収める', () => {
+    const l = EQ_LIMITS.dynamic;
+    expect(clampDynamic('thresholdDb', -100)).toBe(l.thresholdMin);
+    expect(clampDynamic('thresholdDb', 5)).toBe(l.thresholdMax);
+    expect(clampDynamic('rangeDb', 50)).toBe(l.rangeMax);
+    expect(clampDynamic('rangeDb', -50)).toBe(-l.rangeMax);
+    expect(clampDynamic('attackMs', 0)).toBe(l.attackMin);
+    expect(clampDynamic('releaseMs', 9_000)).toBe(l.releaseMax);
+    expect(clampDynamic('ratio', 0.5)).toBe(l.ratioMin);
+    expect(clampDynamic('ratio', 4)).toBe(4);
   });
 
   it('範囲に収める（周波数はレートの 0.49 まで・シェルフの Q は 4 まで）', () => {
@@ -79,6 +151,10 @@ describe('イコライザの引数を画面で扱う', () => {
     expect(approxCompatible([{ ...all, channel: 'left' }], { type: 'index', index: 1 })).toBe(
       false,
     );
+    // 動くバンドがあれば、チャンネルが合っても描けない（利得が入力で変わる）
+    const moving = { ...all, dynamic: newDynamic() };
+    expect(approxCompatible([moving], { type: 'sum' })).toBe(false);
+    expect(approxCompatible([{ ...moving, enabled: false }], { type: 'sum' })).toBe(true);
   });
 
   it('ソロの帯（M17 段 6）：ベル・ノッチ・バンドパスは中心と Q、シェルフ・カットは境で 1 オクターブ、チルトはなし', () => {

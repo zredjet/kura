@@ -58,7 +58,7 @@ import {
   readEq,
   soloBandOf,
 } from './eqModel';
-import { defaultParams } from '../opsCatalog';
+import { defaultParams, opSpec } from '../opsCatalog';
 import { drawSpectrum } from './drawSpectrum';
 import { dbToGain, type MatchLevels, matchGains } from './loudnessMatch';
 import { drawWave } from './drawWave';
@@ -719,9 +719,11 @@ export function addEqNode(bands: EqBand[]): void {
   const nodes = useEditorStore.getState().doc.nodes;
   const norm = order.findIndex((id) => nodes[id]?.op === 'audio.normalize');
   const at = norm >= 0 ? norm : order.length;
+  const desc = opSpec('audio.eq');
+  if (!desc) return;
   const params = eqJson({ bands, phase: 'minimum', gainDb: 0 }) as Record<string, never>;
   rt.ctx.push(
-    addSteps(at, 'audio.eq', 1, params).map((step) => ({ step })),
+    addSteps(at, desc.id, desc.version, params).map((step) => ({ step })),
     { selectCreated: true },
   );
   useAudioStore.setState({ eqLocal: null, eqBand: 0 });

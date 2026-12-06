@@ -35,6 +35,7 @@ import {
   addableOps,
   hasLaterPaint,
   opName,
+  editableSpec,
   opSpec,
   paramsOf,
   paramValue,
@@ -205,7 +206,8 @@ function ParamsPanel({
   const warnings = useEditorStore((s) => s.warnings);
   const headingId = useId();
   if (selected === null || !node) return <p className={styles.opsHint}>{t.opsHint}</p>;
-  const desc = opSpec(node.op, node.v);
+  // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
+  const desc = editableSpec(node.op, node.v);
   const latest = opSpec(node.op);
   const params = paramsOf(node);
   const all = [...issues, ...warnings];

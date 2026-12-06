@@ -34,6 +34,7 @@ import {
   newBell,
   qFromHandle,
   qHandles,
+  withType,
 } from './eqModel';
 
 const ts = ja.editor.audio.spectrum;
@@ -241,17 +242,18 @@ export const SPECTRUM_POINTER = {
     setEqBand(hit.band);
     const b = target.params.bands[hit.band];
     if (!b) return false;
-    const set = (patch: Partial<EqBand>) => {
-      const bands = target.params.bands.map((v, i) => (i === hit.band ? { ...v, ...patch } : v));
+    const put = (next: EqBand) => {
+      const bands = target.params.bands.map((v, i) => (i === hit.band ? next : v));
       sendEqBands(target.node, bands, 'set');
     };
+    const set = (patch: Partial<EqBand>) => put({ ...b, ...patch });
     const entries: MenuEntry[] = [
       {
         label: ts.bandType,
         submenu: BAND_TYPES.map((type) => ({
           label: ts.bandTypes[type],
           checked: b.type === type,
-          onSelect: () => set({ type, q: clampQ(b.q, type) }),
+          onSelect: () => put(withType(b, type)),
         })),
       },
       {

@@ -17,6 +17,7 @@ import {
   makeColor,
   makeLength,
   opCategory,
+  editableSpec,
   opSpec,
   readColor,
   readLength,
@@ -301,5 +302,21 @@ describe('後ろの描画', () => {
     expect(hasLaterPaint(doc, 1)).toBe(true);
     expect(hasLaterPaint(doc, 3)).toBe(false);
     expect(hasLaterPaint(doc, 9)).toBe(false);
+  });
+});
+
+describe('移せる古い版（M18 段 4）', () => {
+  it('今の版と、今の版へ値を変えずに移せる古い版（`audio.eq` v1）は今の版の欄で直す。ほかの版は欄を出さない', () => {
+    const eq = spec('audio.eq');
+    expect(eq.version).toBe(2);
+    expect(eq.migrated).toEqual([1]);
+    expect(editableSpec('audio.eq', 2)).toBe(eq);
+    expect(editableSpec('audio.eq', 1)).toBe(eq);
+    // `opSpec` は版をそのまま比べる（レシピの結び付けは今の版だけ）
+    expect(opSpec('audio.eq', 1)).toBeNull();
+    // 新しすぎる版・移せない版・知らない操作
+    expect(editableSpec('audio.eq', 3)).toBeNull();
+    expect(editableSpec('audio.gain', 0)).toBeNull();
+    expect(editableSpec('no.such', 1)).toBeNull();
   });
 });

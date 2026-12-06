@@ -1516,6 +1516,15 @@ export const ja = {
         slope: '傾き',
         slopeValue: (v: number) => `${v} dB/oct`,
         off: 'オフ',
+        // 動くバンド（ダイナミック EQ。M18 段 4。ベル・シェルフだけ）
+        dynamic: 'ダイナミック',
+        dynamicSwitch: '入力の大きさで利得を動かす',
+        dynamicLinear: '直線位相では動かせません（最小位相にすると動かせます）',
+        dynamicThreshold: 'しきい値（dB）',
+        dynamicRange: '動く幅（dB。負は下げる）',
+        dynamicAttack: 'アタック（ms）',
+        dynamicRelease: 'リリース（ms）',
+        dynamicRatio: '比',
         noBand: 'バンドを選んでいません',
         usage:
           '空きをダブルクリックでベルを足し、山からドラッグで作ります。Q を押している間は選んだバンドだけを鳴らします。外して聞いても文書は変えません',

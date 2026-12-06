@@ -95,6 +95,20 @@ export function opSpec(
 }
 
 /**
+ * エディタの引数の欄に使う記述：今の版のノードか、今の版へ値を変えずに移せる古い版（`migrated`。引数の手を確定すると
+ * Rust が今の版に上げる。docs/editing.md §8.4。M18 段 4 の `audio.eq` v1）のノードなら今の版の記述。ほかは null。
+ */
+export function editableSpec(
+  id: string,
+  v: number,
+  catalog: readonly OpDescriptor[] = EDIT_CATALOG,
+): OpDescriptor | null {
+  const d = catalog.find((o) => o.id === id);
+  if (!d || (d.version !== v && !d.migrated.includes(v))) return null;
+  return d;
+}
+
+/**
  * その種類のエディタで足せる操作（最初の入力が種類の入力のどれかを受けるもの。画像は画像かフレームの列）を分類ごとに。
  * 相対の指定（余白・キャンバスを合わせる・9 点のピボット）も、段 7 で欄を作ったので足せる。
  */

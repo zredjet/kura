@@ -14,6 +14,9 @@ import {
   BAND_TYPES,
   type BandType,
   type EqBand,
+  type EqDynamic,
+  canMove,
+  clampDynamic,
   clampFreq,
   clampGain,
   clampQ,
@@ -24,7 +27,9 @@ import {
   hasSlope,
   nearestSlope,
   newBell,
+  newDynamic,
   readEq,
+  withType,
 } from './eqModel';
 
 const ts = ja.editor.audio.spectrum;
@@ -43,6 +48,7 @@ export function bandDetail(b: EqBand): string {
   if (hasSlope(b.type)) parts.push(ts.slopeValue(b.slope));
   else if (hasQ(b.type)) parts.push(`Q ${b.q.toFixed(2)}`);
   if (b.channel !== 'all') parts.push(ts.bandChannels[b.channel]);
+  if (b.dynamic) parts.push(ts.dynamic);
   if (!b.enabled) parts.push(ts.off);
   return parts.join(' · ');
 }
@@ -91,6 +97,35 @@ function NumberField({
   );
 }
 
+/** 動きの 5 つの欄（しきい値・動く幅・アタック・リリース・比。M18 段 4）。範囲に収めて確定する。 */
+function DynamicFields({
+  value,
+  onCommit,
+}: {
+  value: EqDynamic;
+  onCommit: (d: EqDynamic) => void;
+}) {
+  const field = (key: keyof EqDynamic, label: string, step: number, digits: number) => (
+    <NumberField
+      key={key}
+      label={label}
+      value={value[key]}
+      step={step}
+      format={(v) => v.toFixed(digits)}
+      onCommit={(v) => onCommit({ ...value, [key]: clampDynamic(key, v) })}
+    />
+  );
+  return (
+    <div role="group" aria-label={ts.dynamic}>
+      {field('thresholdDb', ts.dynamicThreshold, 0.5, 1)}
+      {field('rangeDb', ts.dynamicRange, 0.5, 1)}
+      {field('attackMs', ts.dynamicAttack, 0.1, 1)}
+      {field('releaseMs', ts.dynamicRelease, 1, 0)}
+      {field('ratio', ts.dynamicRatio, 0.1, 1)}
+    </div>
+  );
+}
+
 /**
  * イコライザのバンドの列の欄（右パネル。M17 段 5）：「n バンドのうち m が有効」・バンドの表（行は `<button>`。キーと
  * 読み上げの道。8 行を超えたら表の中でスクロール）・［＋ バンドを足す］・選んだバンドの欄・［バンドを消す］。値の欄は
@@ -98,6 +133,8 @@ function NumberField({
  */
 export function EqBandsField({ node }: { node: number }) {
   const bands = useEqBands(node);
+  // 直線位相は動きと組めない（Rust の推論が断る。§18.8）：動きのないバンドには足せない（あるものは外せる）
+  const linear = useEditorStore((s) => readEq(s.doc.nodes[node]?.params).phase === 'linear');
   const selected = useAudioStore((s) => s.eqBand);
   const { rate } = useEqPort();
   const soloOn = useAudioStore((s) => s.soloOn);
@@ -106,12 +143,25 @@ export function EqBandsField({ node }: { node: number }) {
   const enabledCount = bands.filter((b) => b.enabled).length;
   const full = bands.length >= EQ_LIMITS.maxBands;
   const band = selected === null ? undefined : bands[selected];
-  const set = (index: number, patch: Partial<EqBand>) =>
+  const replace = (index: number, next: EqBand) =>
     sendEqBands(
       node,
-      bands.map((b, i) => (i === index ? { ...b, ...patch } : b)),
+      bands.map((b, i) => (i === index ? next : b)),
       'set',
     );
+  const set = (index: number, patch: Partial<EqBand>) => {
+    const b = bands[index];
+    if (b) replace(index, { ...b, ...patch });
+  };
+  // 動き（M18 段 4）：オフにすると `dynamic` を外す（書かない）
+  const setDynamic = (index: number, d: EqDynamic | undefined) => {
+    const b = bands[index];
+    if (!b) return;
+    const next: EqBand = { ...b };
+    if (d) next.dynamic = d;
+    else delete next.dynamic;
+    replace(index, next);
+  };
   return (
     <div className={styles.eqBands}>
       <p className={styles.eqBandsHead}>{ts.bandCount(bands.length, enabledCount)}</p>
@@ -162,10 +212,7 @@ export function EqBandsField({ node }: { node: number }) {
             <Select
               value={band.type}
               options={BAND_TYPES.map((v) => ({ value: v, label: ts.bandTypes[v] }))}
-              onChange={(v) => {
-                const type = v as BandType;
-                set(selected, { type, q: clampQ(band.q, type) });
-              }}
+              onChange={(v) => replace(selected, withType(band, v as BandType))}
             />
           </label>
           <NumberField
@@ -214,6 +261,21 @@ export function EqBandsField({ node }: { node: number }) {
               onChange={(v) => set(selected, { channel: v as EqBand['channel'] })}
             />
           </label>
+          {canMove(band.type) && (
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{ts.dynamic}</span>
+              <Switch
+                checked={band.dynamic !== undefined}
+                disabled={linear && band.dynamic === undefined}
+                aria-label={ts.dynamicSwitch}
+                onChange={(on) => setDynamic(selected, on ? newDynamic() : undefined)}
+              />
+            </div>
+          )}
+          {canMove(band.type) && linear && <p className={editorStyles.note}>{ts.dynamicLinear}</p>}
+          {canMove(band.type) && band.dynamic && (
+            <DynamicFields value={band.dynamic} onCommit={(d) => setDynamic(selected, d)} />
+          )}
           <button
             type="button"
             className={editorStyles.pill}

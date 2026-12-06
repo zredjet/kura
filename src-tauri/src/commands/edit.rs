@@ -1617,7 +1617,7 @@ impl From<EditorError> for AppError {
     }
 }
 
-/// イコライザ（`audio.eq` v1）の範囲と既定（M17 段 5。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。
+/// イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditEqLimitsDto {
@@ -1638,6 +1638,28 @@ pub struct EditEqLimitsDto {
     /// カットの傾き（dB/oct）と既定。
     pub slopes: Vec<u32>,
     pub default_slope: u32,
+    /// 動くバンド（ベル・シェルフの `dynamic`。M18 段 4）の範囲と既定。
+    pub dynamic: EditEqDynamicLimitsDto,
+}
+
+/// 動くバンドの範囲（しきい値・幅（±）・attack・release・比）と既定。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditEqDynamicLimitsDto {
+    pub threshold_min: f64,
+    pub threshold_max: f64,
+    pub range_max: f64,
+    pub attack_min: f64,
+    pub attack_max: f64,
+    pub release_min: f64,
+    pub release_max: f64,
+    pub ratio_min: f64,
+    pub ratio_max: f64,
+    pub default_threshold: f64,
+    pub default_range: f64,
+    pub default_attack: f64,
+    pub default_release: f64,
+    pub default_ratio: f64,
 }
 
 /// `EQ_LIMITS` の値。
@@ -1656,6 +1678,22 @@ pub fn eq_limits() -> EditEqLimitsDto {
         default_q: e::DEFAULT_Q,
         slopes: e::SLOPES.to_vec(),
         default_slope: e::DEFAULT_SLOPE,
+        dynamic: EditEqDynamicLimitsDto {
+            threshold_min: e::DYN_THRESHOLD_MIN,
+            threshold_max: e::DYN_THRESHOLD_MAX,
+            range_max: e::DYN_RANGE_MAX,
+            attack_min: e::DYN_ATTACK_MIN,
+            attack_max: e::DYN_ATTACK_MAX,
+            release_min: e::DYN_RELEASE_MIN,
+            release_max: e::DYN_RELEASE_MAX,
+            ratio_min: e::DYN_RATIO_MIN,
+            ratio_max: e::DYN_RATIO_MAX,
+            default_threshold: e::DYN_DEFAULT.threshold_db,
+            default_range: e::DYN_DEFAULT.range_db,
+            default_attack: e::DYN_DEFAULT.attack_ms,
+            default_release: e::DYN_DEFAULT.release_ms,
+            default_ratio: e::DYN_DEFAULT.ratio,
+        },
     }
 }
 
@@ -2699,7 +2737,11 @@ mod tests {
             json!({ "maxBands": 24, "maxSections": 48, "freqMin": 10.0, "freqMax": 30000.0,
                     "nyquistGuard": 0.49, "gainMax": 30.0, "qMin": 0.1, "qMax": 40.0, "shelfQMax": 4.0,
                     "defaultQ": std::f64::consts::FRAC_1_SQRT_2, "slopes": [6, 12, 18, 24, 36, 48, 72, 96],
-                    "defaultSlope": 12 })
+                    "defaultSlope": 12,
+                    "dynamic": { "thresholdMin": -60.0, "thresholdMax": 0.0, "rangeMax": 30.0,
+                        "attackMin": 0.1, "attackMax": 250.0, "releaseMin": 10.0, "releaseMax": 2500.0,
+                        "ratioMin": 1.0, "ratioMax": 100.0, "defaultThreshold": -24.0, "defaultRange": -6.0,
+                        "defaultAttack": 10.0, "defaultRelease": 150.0, "defaultRatio": 4.0 } })
         );
         assert_eq!(
             json["view"]["loudness"],
