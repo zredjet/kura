@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ja } from '../../../i18n/ja';
 import { sendParam, sendParams, useEditorStore } from '../editorStore';
 import { AUDIO_KEYS } from './audioKeys';
-import { audioController } from './audioStore';
+import { audioController, useAudioStore } from './audioStore';
 import {
   cancelCurveDrag,
   deepestOf,
@@ -20,10 +20,24 @@ vi.mock('../editorStore', async (importOriginal) => ({
   sendParams: vi.fn(() => 1),
 }));
 
+/** 圧縮量の段の受け手（店の `subscribeDynamics`。段が届いた・替わったことをテストから知らせる）。 */
+const dynListeners = vi.hoisted(() => new Set<() => void>());
+
 vi.mock('./audioStore', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./audioStore')>()),
   audioController: vi.fn(() => null),
+  subscribeDynamics: (f: () => void) => {
+    dynListeners.add(f);
+    return () => {
+      dynListeners.delete(f);
+    };
+  },
 }));
+
+/** 段が届いた・替わった（店の `onDynamics`）。 */
+function dynChanged() {
+  for (const f of [...dynListeners]) f();
+}
 
 const d = ja.editor.audio.dynamics;
 /** 曲線の左の余白と大きさ（CSS px）。jsdom の矩形は 0 なので、clientX − 22 が曲線の x。 */
@@ -208,11 +222,63 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(point.getAttribute('visibility')).toBe('visible');
     // 静的な曲線の上：−6 dB の入力は −18 + 12/4 = −15 dB
     expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-15), 1);
-    // 頼むノードが違えば読まない
+    // 頼むノードが違えば読まない（頼むノードが替わると段の知らせが来る）
     vi.mocked(audioController).mockReturnValue({ dyn: { ...dyn, target: 7 } } as never);
+    dynChanged();
     tick();
     expect(within(meters).getAllByText(d.meterNone)).toHaveLength(3);
     expect(point.getAttribute('visibility')).toBe('hidden');
+  });
+
+  it('描く時刻のループは鳴らしている間だけ回し、止まっている間はカーソル・再生・段が替わったときだけ 1 回読む（M18 段 6）', () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
+    useAudioStore.setState({ cursor: 0, play: { status: 'idle', mode: 'cursor' } });
+    const at = (frame: number): DynSample => ({
+      series: [-frame, 0],
+      input: -6,
+      output: -9,
+      bin: 256,
+    });
+    const sampleAt = vi.fn((frame: number) => (frame < 10 ? at(frame) : null));
+    vi.mocked(audioController).mockReturnValue({
+      dyn: { target: 5, state: { key: 'k' }, sampleAt },
+    } as never);
+    const { unmount } = render(<DynamicsHeader node={5} op="audio.compress" />);
+    const meters = screen.getByRole('group', { name: d.meters });
+    tick();
+    expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−9.0', '0.0'));
+    // 止まっていて何も替わらなければ、次の描く時刻を頼まない
+    expect(frames).toHaveLength(0);
+    act(() => useAudioStore.setState({ cursor: 3 }));
+    expect(frames).toHaveLength(1);
+    // 同じ描く時刻までに何度替わっても 1 回
+    act(() => useAudioStore.setState({ cursor: 4 }));
+    dynChanged();
+    expect(frames).toHaveLength(1);
+    tick();
+    expect(sampleAt).toHaveBeenLastCalledWith(4);
+    expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−9.0', '−4.0'));
+    expect(frames).toHaveLength(0);
+    // 段が届いた（止まっていても読み直す）
+    sampleAt.mockClear();
+    dynChanged();
+    tick();
+    expect(sampleAt).toHaveBeenCalledTimes(1);
+    expect(frames).toHaveLength(0);
+    // 鳴らしている間は描く時刻ごとに読む
+    act(() => useAudioStore.setState({ play: { status: 'playing', mode: 'cursor' } }));
+    tick();
+    tick();
+    expect(frames).toHaveLength(1);
+    // 止めたら、次の描く時刻で最後に 1 回読んで止める
+    act(() => useAudioStore.setState({ play: { status: 'idle', mode: 'cursor' } }));
+    tick();
+    expect(frames).toHaveLength(0);
+    // 外したら受けない
+    unmount();
+    expect(dynListeners.size).toBe(0);
+    act(() => useAudioStore.setState({ cursor: 5 }));
+    expect(frames).toHaveLength(0);
   });
 
   it('値の読み：最も深い系列・メーターの割合', () => {

@@ -1,11 +1,17 @@
-import { Fragment, type PointerEvent, useEffect, useRef, useState } from 'react';
+import { Fragment, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ja } from '../../../i18n/ja';
 import type { JsonValue } from '../../../ipc/edit';
 import { sendParam, sendParams, useEditorStore } from '../editorStore';
 import { opSpec } from '../opsCatalog';
 import styles from './Audio.module.css';
-import { audioController, audioPlayhead, setAudioDragging, useAudioStore } from './audioStore';
+import {
+  audioController,
+  audioPlayhead,
+  setAudioDragging,
+  subscribeDynamics,
+  useAudioStore,
+} from './audioStore';
 import {
   axisOf,
   clampStep,
@@ -30,8 +36,9 @@ import type { DynSample } from './dynTiles';
  *   （preview）、離して確定、esc でやめる（音声エディタの esc の連鎖から `cancelCurveDrag`）。ドラッグの途中で曲線が外された
  *   （ほかのノードを選んだ・消した）ときもやめる。キーと読み上げは欄が道で、曲線は `role="img"` と要約の読み。
  * - メーター：入力・出力はチャンネルの最大のピーク（dBFS、−60〜0。下から）、圧縮量は系列の最も深い量（0〜−24 dB。上から
- *   --accent）。値の文字を添え、段がまだなければ「—」。描く時刻ごとに圧縮量の段（`WaveController.dyn`）の列を読む
- *   （曲線とメーターで 1 本のループ。React を描き直さない）。
+ *   --accent）。値の文字を添え、段がまだなければ「—」。鳴らしている間は描く時刻ごとに圧縮量の段（`WaveController.dyn`）
+ *   の列を読む（曲線とメーターで 1 本のループ。React を描き直さない）。止まっている間はループを止め、カーソル・段が
+ *   替わったときだけ読む（M18 段 6）。
  */
 
 const t = ja.editor.audio.dynamics;
@@ -76,8 +83,20 @@ function DynamicsBody({ node, op }: { node: number; op: Op }) {
 type Sink = (s: DynSample | null) => void;
 
 /**
- * 描く時刻ごとに、ノードの圧縮量の段の列（再生位置、止まっていればカーソル）を読み、変わったときだけ受け手に渡す（曲線と
- * メーターで 1 本のループ）。
+ * 自己点検（`VITE_KURA_CHECK`。`src/dev/waveCheck.ts` の `edit-dynamics`。M18 段 6）が測る口。点検の間だけ付く。
+ * - `draw`：列が替わって曲線の点とメーターを描いた 1 回の時間（ms。列を読む所から）。
+ * - `curve`：曲線のドラッグで、ポインタが動いてから曲線と点を DOM に入れ終えるまで（ms。React の描き直しを含み、画面に
+ *   出すまでは含まない。次の描画に間に合ったかは点検が描く時刻で見る）。
+ */
+export const dynamicsProbe: {
+  draw: ((ms: number) => void) | null;
+  curve: ((ms: number) => void) | null;
+} = { draw: null, curve: null };
+
+/**
+ * ノードの圧縮量の段の列（再生位置、止まっていればカーソル）を読み、変わったときだけ受け手に渡す（曲線とメーターで 1 本）。
+ * 鳴らしている間は描く時刻ごとに読む。止まっている間はループを止め、カーソル・再生の状態・段（タイル・状態・頼むノード）が
+ * 替わったときだけ次の描く時刻に 1 回読む（M18 段 6）。
  */
 function useDynSamples(node: number): Set<Sink> {
   const [sinks] = useState(() => new Set<Sink>());
@@ -85,27 +104,47 @@ function useDynSamples(node: number): Set<Sink> {
     let id = 0;
     let last: string | null = null;
     const step = () => {
+      id = 0;
+      const probe = dynamicsProbe.draw;
+      const t0 = probe ? performance.now() : 0;
       const c = audioController();
       const st = useAudioStore.getState();
-      const frame = st.play.status === 'playing' ? (audioPlayhead() ?? st.cursor) : st.cursor;
+      const playing = st.play.status === 'playing';
+      const frame = playing ? (audioPlayhead() ?? st.cursor) : st.cursor;
       const sample = c && c.dyn.target === node ? c.dyn.sampleAt(frame) : null;
       const key = sample ? `${sample.input}|${sample.output}|${sample.series.join(',')}` : '';
       if (key !== last) {
         last = key;
         for (const f of sinks) f(sample);
+        if (probe) probe(performance.now() - t0);
       }
-      id = requestAnimationFrame(step);
+      // 受け手が店を変えて wake で頼み直していれば、2 本目を頼まない
+      if (playing && id === 0) id = requestAnimationFrame(step);
     };
-    id = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(id);
+    const wake = () => {
+      if (id === 0) id = requestAnimationFrame(step);
+    };
+    wake();
+    const offStore = useAudioStore.subscribe((s, prev) => {
+      if (s.cursor !== prev.cursor || s.play.status !== prev.play.status) wake();
+    });
+    const offDyn = subscribeDynamics(wake);
+    return () => {
+      if (id !== 0) cancelAnimationFrame(id);
+      offStore();
+      offDyn();
+    };
   }, [node, sinks]);
   return sinks;
 }
 
-/** 受け手を足す（`apply` はいつも今の描きのもの）。 */
+/**
+ * 受け手を足す（`apply` はいつも今の描きのもの。描き直しと同じ段で替える：描いたあとに替えると、その間に回った描く時刻が
+ * 前の曲線の形で点を置いてしまう）。
+ */
 function useDynSink(sinks: Set<Sink>, apply: Sink): void {
   const ref = useRef(apply);
-  useEffect(() => {
+  useLayoutEffect(() => {
     ref.current = apply;
   });
   useEffect(() => {
@@ -168,6 +207,8 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
   const pointRef = useRef<SVGCircleElement>(null);
   const drag = useRef<Drag | null>(null);
   const lastSample = useRef<DynSample | null>(null);
+  /** ポインタが動いた時刻（自己点検が付いている間だけ。曲線と点を描き終えるまでを測る）。 */
+  const movedAt = useRef<number | null>(null);
   // 文書の引数が替わったら（確定した・取り消した）手元の値をやめる
   useEffect(() => {
     if (!drag.current) setLocal(null);
@@ -197,9 +238,14 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
     lastSample.current = sample;
     place(sample);
   });
-  // 曲線の形が替わったら（手元の値・確定した引数）、同じ列の点を置き直す
-  useEffect(() => {
+  // 曲線の形が替わったら（手元の値・確定した引数）、同じ列の点を置き直す（曲線と同じ描き直しの中で。描いたあとに回る
+  // useEffect では、ドラッグの間の点が曲線より 1 描く時刻遅れることがある）
+  useLayoutEffect(() => {
     place(lastSample.current);
+    const t0 = movedAt.current;
+    if (t0 === null) return;
+    movedAt.current = null;
+    dynamicsProbe.curve?.(performance.now() - t0);
   });
 
   const at = (e: { clientX: number; clientY: number }) => {
@@ -250,7 +296,12 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    svgRef.current?.setPointerCapture?.(e.pointerId);
+    try {
+      svgRef.current?.setPointerCapture?.(e.pointerId);
+    } catch (err) {
+      // 押していない指（自己点検が送る合成のポインタ）は捕まえられない：捕まえずに続ける。本物のポインタは今までどおり
+      if (e.nativeEvent.isTrusted) throw err;
+    }
     const p = at(e);
     const base: { [key: string]: number } = comp
       ? {
@@ -312,6 +363,7 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
     }
     if (!values) return;
     d.sent = true;
+    if (dynamicsProbe.curve) movedAt.current = performance.now();
     setLocal(values);
     send(values, 'drag');
   };
@@ -399,6 +451,7 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
       height={SIZE + PAD_B}
       role="img"
       aria-label={summary}
+      data-curve-node={node}
       onPointerMove={move}
       onPointerUp={(e) => end(e, false)}
       onPointerCancel={(e) => end(e, true)}

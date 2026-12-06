@@ -17,6 +17,10 @@
  *    取ったタイル。タイルを取る時間は `edit-fetch`（kind: spec）に出す。
  * 7. 面の点検のキー（M17 段 9）：リリースのビルドでは devtools を開けないので、⌃⌥⇧M で今の面の点検（波形 `edit-wave`・
  *    スペクトル `edit-spectrum`・スペクトログラム `edit-spectrogram`）を回す。
+ * 8. ダイナミクス（`edit-dynamics`。M18 段 6、NFR-26）：コンプレッサー・リミッターを選んでいれば、⌃⌥⇧M で面の点検に続けて
+ *    回す（devtools では `__kuraDynamicsCheck()`）。再生しながらの右パネルの曲線とメーターの 1 回の描画と、伝達の曲線の
+ *    ドラッグ（仮の値の手の往復と、ポインタが動いてから曲線と点を描き終えるまで・次の描く時刻に間に合わなかった回）。波形の
+ *    `edit-wave` には、圧縮量の重ね（`WaveScene.gr`）を描いた回の数を出す。
  */
 
 import { audioRuntime } from '../features/asset/audioRuntime';
@@ -26,6 +30,8 @@ import {
   eqTargetParams,
   useAudioStore,
 } from '../features/editor/audio/audioStore';
+import { dynamicsProbe, isDynamicsOp } from '../features/editor/audio/DynamicsHeader';
+import { useEditorStore } from '../features/editor/editorStore';
 import { eqJson } from '../features/editor/audio/eqModel';
 import type { SpectrogramController } from '../features/editor/audio/spectrogramController';
 import type { SpectrumController } from '../features/editor/audio/spectrumController';
@@ -130,10 +136,14 @@ function nextFrame(): Promise<void> {
 /** 続けてパン・ズームして、1 フレームの描く時間と取った数を測る。 */
 export async function runWaveBench(c: WaveController, frames = BENCH_FRAMES): Promise<unknown> {
   const times: number[] = [];
+  let grFrames = 0;
   const before = { ...c.stats };
   const start = c.window;
   const center = c.inner().x + c.inner().w / 2;
-  c.renderProbe = (ms) => times.push(ms);
+  c.renderProbe = (ms, scene) => {
+    times.push(ms);
+    if (scene.gr) grFrames++;
+  };
   const started = performance.now();
   for (const step of benchSteps(frames)) {
     if (step.kind === 'pan') c.panBy(step.dx);
@@ -155,6 +165,10 @@ export async function runWaveBench(c: WaveController, frames = BENCH_FRAMES): Pr
     tileBytes: c.tiles.bytes,
     pcmBytes: c.pcm.bytes,
     jsHeap: memory?.usedJSHeapSize ?? null,
+    // 圧縮量の重ね（M18 段 6）：重ねを描いた回の数と、その尺
+    gr: grFrames > 0,
+    grFrames,
+    grScale: grFrames > 0 ? c.dyn.scale : null,
     ms: Math.round(performance.now() - started),
   };
 }
@@ -277,6 +291,205 @@ export async function runSpectrogramBench(
   };
 }
 
+/** 曲線のドラッグで動かすフレームの数（1 描く時刻に 1 回動かす）。 */
+export const DRAG_FRAMES = 120;
+/** 曲線のドラッグの振れ幅（CSS px）。 */
+const DRAG_AMPLITUDE = 24;
+/** 点検が送るポインタの番号（手のマウスと混ざらない）。 */
+const DRAG_POINTER = 9_001;
+/** 描き終わりを待つ描く時刻の数の上限（間に合わなかった回）。 */
+const LATE_FRAMES = 30;
+
+/** 曲線のドラッグで押した所からずらす量（CSS px。左右に 2 往復。純粋な関数）。 */
+export function dragOffsets(n: number, amplitude = DRAG_AMPLITUDE): number[] {
+  return Array.from({ length: n }, (_, i) => {
+    const x = Math.round(amplitude * Math.sin((4 * Math.PI * (i + 1)) / Math.max(1, n)));
+    // −0 を出さない
+    return x === 0 ? 0 : x;
+  });
+}
+
+/**
+ * 仮の値の手（`preview`）の往復（曲線のドラッグの間だけ。M18 段 6）：送った番号から、その番号かあとの番号の表示が届く
+ * まで。あとの番号の表示が先に届いたら、前の番号は追い越された（表示を待たない）ものとして数える。
+ */
+export class PreviewTrips {
+  private readonly started = new Map<number, number>();
+  private active = false;
+  readonly ms: number[] = [];
+  sentCount = 0;
+  superseded = 0;
+
+  /** 数え始める（ドラッグの直前。それより前に利用者が出した仮の値は数えない）。 */
+  start(): void {
+    this.active = true;
+  }
+
+  sent(seq: number, t: number): void {
+    if (!this.active) return;
+    this.started.set(seq, t);
+    this.sentCount++;
+  }
+
+  shown(seq: number, t: number): void {
+    for (const [s, t0] of [...this.started]) {
+      if (s > seq) continue;
+      this.started.delete(s);
+      if (s === seq) this.ms.push(t - t0);
+      else this.superseded++;
+    }
+  }
+
+  /** 表示を待っている数。 */
+  get waiting(): number {
+    return this.started.size;
+  }
+}
+
+/** 選んでいるコンプレッサー・リミッター（なければ null）。 */
+export function selectedDynamics(): { node: number; op: 'audio.compress' | 'audio.limit' } | null {
+  const { doc, selected } = useEditorStore.getState();
+  const op = selected === null ? undefined : doc.nodes[selected]?.op;
+  return selected !== null && op !== undefined && isDynamicsOp(op) ? { node: selected, op } : null;
+}
+
+/** ポインタの事象（点検が送る。泡立つ・左のボタン）。 */
+function pointer(type: string, x: number, y: number): PointerEvent {
+  return new PointerEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    pointerId: DRAG_POINTER,
+    pointerType: 'mouse',
+    isPrimary: false,
+    button: type === 'pointermove' ? -1 : 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+    clientX: x,
+    clientY: y,
+  });
+}
+
+/**
+ * 伝達の曲線のドラッグを送って測る（しきい値の点・リミッターの点を左右に。最後は pointercancel で仮の値を捨てる：文書を
+ * 変えない）。1 描く時刻に 1 回動かし、次の描く時刻までに曲線と点を DOM に入れ終えたか（`late`）と、その時間を数える。
+ * 曲線が外された・ドラッグが失われた（esc・ほかのノードを選んだ・手で掴んだ）ら、そこで打ち切る（`aborted`）。
+ */
+async function runCurveDrag(
+  target: { node: number; op: 'audio.compress' | 'audio.limit' },
+  trips: PreviewTrips,
+  frames: number,
+): Promise<unknown> {
+  const handle = document.querySelector<SVGGraphicsElement>(
+    `[data-curve-node="${target.node}"] [data-curve-handle="${target.op === 'audio.limit' ? 'limit' : 'threshold'}"]`,
+  );
+  const svg = handle?.ownerSVGElement;
+  if (!handle || !svg) return { error: 'no-curve' };
+  const r = handle.getBoundingClientRect();
+  const x0 = r.left + r.width / 2;
+  const y0 = r.top + r.height / 2;
+  const curve: number[] = [];
+  let late = 0;
+  let missed = 0;
+  let aborted: 'detached' | 'lost' | null = null;
+  let moved = 0;
+  // 測りの口が書く所（動かすたびに空にする）
+  const drawn: { ms: number | null } = { ms: null };
+  dynamicsProbe.curve = (ms) => {
+    drawn.ms = ms;
+  };
+  try {
+    trips.start();
+    handle.dispatchEvent(pointer('pointerdown', x0, y0));
+    for (const dx of dragOffsets(frames)) {
+      if (!svg.isConnected) {
+        aborted = 'detached';
+        break;
+      }
+      drawn.ms = null;
+      moved++;
+      svg.dispatchEvent(pointer('pointermove', x0 + dx, y0));
+      await nextFrame();
+      if (drawn.ms === null) {
+        late++;
+        for (let k = 0; k < LATE_FRAMES && drawn.ms === null; k++) await nextFrame();
+      }
+      if (drawn.ms === null) {
+        // 描き直されない：ドラッグが失われた（待ち続けない）
+        missed++;
+        aborted = 'lost';
+        break;
+      }
+      curve.push(drawn.ms);
+    }
+  } finally {
+    svg.dispatchEvent(pointer('pointercancel', x0, y0));
+    dynamicsProbe.curve = null;
+  }
+  // 残りの仮の値の表示を待つ（1 秒まで）
+  for (let k = 0; k < 60 && trips.waiting > 0; k++) await nextFrame();
+  return {
+    frames,
+    moved,
+    curve: curve.length > 0 ? stats(curve) : null,
+    over16ms: curve.filter((t) => t > 16.7).length,
+    late,
+    missed,
+    aborted,
+    previews: trips.ms.length > 0 ? stats(trips.ms) : null,
+    previewsSent: trips.sentCount,
+    previewsShown: trips.ms.length,
+    previewsSuperseded: trips.superseded,
+    previewsWaiting: trips.waiting,
+  };
+}
+
+/**
+ * ダイナミクスの数（M18 段 6、NFR-26：60 分の音声を再生しながら、重ねを含む波形・曲線・メーターの 1 回の描画が p95
+ * 16.7 ms の内、曲線のドラッグで曲線と点が次の描画の内）：`frames` 描く時刻のあいだ右パネルの曲線の点とメーターを描いた
+ * 1 回の時間（列が替わった回だけ。鳴らしていなければほとんど描かない）と、曲線のドラッグ。コンプレッサーかリミッターを
+ * 選んでいなければ測らない。
+ */
+export async function runDynamicsBench(
+  parts: { controller: WaveController; player: Pick<EditorPlayer, 'playing'>; trips: PreviewTrips },
+  frames = BENCH_FRAMES,
+  dragFrames = DRAG_FRAMES,
+): Promise<unknown> {
+  const target = selectedDynamics();
+  if (!target) return { node: null };
+  const c = parts.controller;
+  const draws: number[] = [];
+  let playingFrames = 0;
+  dynamicsProbe.draw = (ms) => draws.push(ms);
+  const started = performance.now();
+  try {
+    for (let i = 0; i < frames; i++) {
+      await nextFrame();
+      if (parts.player.playing) playingFrames++;
+    }
+  } finally {
+    dynamicsProbe.draw = null;
+  }
+  const drag = await runCurveDrag(target, parts.trips, dragFrames);
+  const info = c.dyn.state;
+  return {
+    node: target.node,
+    op: target.op,
+    total: c.total,
+    rate: c.rate,
+    frames,
+    playingFrames,
+    draws: draws.length,
+    draw: draws.length > 0 ? stats(draws) : null,
+    over16ms: draws.filter((t) => t > 16.7).length,
+    requested: c.dyn.target === target.node,
+    complete: info?.complete ?? null,
+    bin: info?.bin ?? null,
+    scale: c.dyn.scale,
+    drag,
+    ms: Math.round(performance.now() - started),
+  };
+}
+
 /** 面の点検のキー（⌃⌥⇧M。⌘ は押さない）か。 */
 export function isCheckKey(
   e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>,
@@ -284,24 +497,77 @@ export function isCheckKey(
   return e.code === 'KeyM' && e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
 }
 
-/** 面ごとの点検の名前（`bench_report` の名前）。 */
-export function checkNameOf(face: AudioFace): 'edit-wave' | 'edit-spectrum' | 'edit-spectrogram' {
-  if (face === 'spectrum') return 'edit-spectrum';
-  if (face === 'spectrogram') return 'edit-spectrogram';
-  return 'edit-wave';
+/** ⌃⌥⇧M で回す点検の名前（`bench_report` の名前）。 */
+export type CheckName = 'edit-wave' | 'edit-spectrum' | 'edit-spectrogram' | 'edit-dynamics';
+
+/**
+ * ⌃⌥⇧M で回す点検（この順に 1 つずつ）：今の面の点検と、コンプレッサー・リミッターを選んでいればダイナミクス（M18 段 6）。
+ */
+export function checkNamesOf(face: AudioFace, dynamics: boolean): CheckName[] {
+  const first: CheckName =
+    face === 'spectrum'
+      ? 'edit-spectrum'
+      : face === 'spectrogram'
+        ? 'edit-spectrogram'
+        : 'edit-wave';
+  return dynamics ? [first, 'edit-dynamics'] : [first];
 }
 
 /** 音声エディタの自己点検を作る（`audioStore.ts` が開くたびに `attach` する）。 */
 export function createAudioCheck(): AudioCheck {
-  const trips = new RoundTrips();
+  const roundTrips = new RoundTrips();
   const fetches = { pcm: [] as number[], peaks: [] as number[], spec: [] as number[] };
   let run: PlacedRecord[] = [];
   let seamChecks = 0;
   let benched = false;
-  let parts: { player: EditorPlayer; controller: WaveController } | null = null;
+  type Parts = Parameters<AudioCheck['attach']>[0];
+  let parts: Parts | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
-  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない）
+  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない。キー・devtools・自動の測りで 1 つ）
   let running = false;
+  // 曲線のドラッグの間だけ、仮の値の手の往復をためる（M18 段 6）
+  let trips: PreviewTrips | null = null;
+
+  const runOne = (name: CheckName, p: Parts): Promise<unknown> => {
+    switch (name) {
+      case 'edit-spectrum':
+        return runSpectrumBench(p.spectrum);
+      case 'edit-spectrogram':
+        return runSpectrogramBench(p.controller, p.spectrogram);
+      case 'edit-dynamics': {
+        const mine = new PreviewTrips();
+        trips = mine;
+        return runDynamicsBench({
+          controller: p.controller,
+          player: p.player,
+          trips: mine,
+        }).finally(() => {
+          if (trips === mine) trips = null;
+        });
+      }
+      case 'edit-wave':
+        return runWaveBench(p.controller).then((r) => ({
+          ...(r as object),
+          playing: p.player.playing,
+        }));
+    }
+  };
+  const report = (name: CheckName, p: Parts): Promise<void> =>
+    runOne(name, p).then(
+      (r) => send(name, r),
+      (error: unknown) =>
+        send(name, { error: error instanceof Error ? error.message : String(error) }),
+    );
+  /** 点検を順に回す（走っている間は受けない：測りの口・合成のポインタを分け合わない）。 */
+  const runChecks = async (names: readonly CheckName[], p: Parts): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      for (const name of names) await report(name, p);
+    } finally {
+      running = false;
+    }
+  };
 
   const flushRun = () => {
     const records = run;
@@ -323,35 +589,18 @@ export function createAudioCheck(): AudioCheck {
       benched = false;
       run = [];
       const w = window as unknown as Record<string, unknown>;
-      w.__kuraWaveCheck = () => runWaveBench(p.controller).then((r) => send('edit-wave', r));
+      w.__kuraWaveCheck = () => runChecks(['edit-wave'], p);
       w.__kuraContextCheck = () => send('edit-context', contextCheck(p.player));
-      w.__kuraSpectrumCheck = () =>
-        runSpectrumBench(p.spectrum).then((r) => send('edit-spectrum', r));
-      w.__kuraSpectrogramCheck = () =>
-        runSpectrogramBench(p.controller, p.spectrogram).then((r) => send('edit-spectrogram', r));
+      w.__kuraSpectrumCheck = () => runChecks(['edit-spectrum'], p);
+      w.__kuraSpectrogramCheck = () => runChecks(['edit-spectrogram'], p);
+      w.__kuraDynamicsCheck = () => runChecks(['edit-dynamics'], p);
       if (onKey) window.removeEventListener('keydown', onKey, true);
       onKey = (e) => {
         if (!isCheckKey(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        if (running) return;
-        running = true;
-        const name = checkNameOf(useAudioStore.getState().face);
-        const run =
-          name === 'edit-spectrum'
-            ? runSpectrumBench(p.spectrum)
-            : name === 'edit-spectrogram'
-              ? runSpectrogramBench(p.controller, p.spectrogram)
-              : runWaveBench(p.controller);
-        void run
-          .then(
-            (r) => send(name, r),
-            (error: unknown) =>
-              send(name, { error: error instanceof Error ? error.message : String(error) }),
-          )
-          .finally(() => {
-            running = false;
-          });
+        const names = checkNamesOf(useAudioStore.getState().face, selectedDynamics() !== null);
+        void runChecks(names, p);
       };
       window.addEventListener('keydown', onKey, true);
     },
@@ -367,15 +616,18 @@ export function createAudioCheck(): AudioCheck {
         '__kuraContextCheck',
         '__kuraSpectrumCheck',
         '__kuraSpectrogramCheck',
+        '__kuraDynamicsCheck',
       ]) {
         delete w[name];
       }
     },
     sent(seq, steps) {
-      if (steps.some(docStep)) trips.sent(seq, stepKind(steps), performance.now());
+      if (steps.some(docStep)) roundTrips.sent(seq, stepKind(steps), performance.now());
+      if (trips && steps.some((s) => s.type === 'preview')) trips.sent(seq, performance.now());
     },
     shown(seq, view) {
-      const done = trips.shown(seq, performance.now());
+      trips?.shown(seq, performance.now());
+      const done = roundTrips.shown(seq, performance.now());
       if (done) send('edit-roundtrip', done);
       // 長い音声を開いて段が届いたら 1 回、描画を測る（面の大きさが決まるのを待つ）
       if (
@@ -385,8 +637,10 @@ export function createAudioCheck(): AudioCheck {
         view.frames / Math.max(1, view.rate) >= AUTO_BENCH_SECONDS
       ) {
         benched = true;
-        const c = parts.controller;
-        setTimeout(() => void runWaveBench(c).then((r) => send('edit-wave', r)), 2000);
+        const p = parts;
+        setTimeout(() => {
+          if (parts === p) void runChecks(['edit-wave'], p);
+        }, 2000);
       }
     },
     placed(record: PlacedRecord) {

@@ -612,11 +612,14 @@
 
 /* ===== ダイナミクスの見出し（M18 段 5。伝達の曲線とメーター。画面のイメージの .meters・.meter） ===== */
 
+/* 曲線（198px）とメーター（3 本で 98px）は、右パネルの中身の幅（308px）なら横に並ぶ。常に出るスクロールバー（マウスを
+   つないだ Mac）の分だけ狭いとき（約 293px）は、メーターを曲線の下へ送る（横にはみ出さない） */
 .dynHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-3) var(--space-2);
 }
 
 .curve {
@@ -688,11 +691,14 @@
 
 .meters {
   display: flex;
-  gap: var(--space-2-5);
+  gap: var(--space-1);
   align-items: flex-end;
 }
 
+/* 列の幅は値の文字（「−24.0」）が入る幅で決める：値が変わっても幅が揺れず、並び（横か下か）が行き来しない */
 .meter {
+  flex: none;
+  width: 30px;
   display: flex;
   flex-direction: column;
   align-items: center;
