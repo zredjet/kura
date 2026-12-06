@@ -169,6 +169,41 @@ describe('手元のタイルの表', () => {
     cache.clear();
     expect(cache.size).toBe(0);
   });
+
+  it('列を読む・重ねを埋めると使った印が付く（読んでいるタイルを追い出さない）', () => {
+    const frames = 65_536 * 1024 * 3;
+    const tile = (t: number) => grTile(65_536, t, frames, () => -100);
+    const one = tile(0).data.byteLength + 64;
+    const cache = new DynTileCache(one * 2);
+    cache.put('k', tile(0));
+    cache.put('k', tile(1));
+    expect(dynSampleAt(cache, 'k', frames, 0)).not.toBeNull();
+    cache.put('k', tile(2));
+    expect(cache.peek('k', 65_536, 0)).toBeDefined();
+    expect(cache.peek('k', 65_536, 1)).toBeUndefined();
+    // 重ね：タイル 2 を読んでからタイル 1 を入れると、タイル 0 が出る
+    const out = new Float32Array(4);
+    const has = new Uint8Array(4);
+    fillGrColumns(
+      {
+        cache,
+        key: 'k',
+        frames,
+        map: [{ outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 }],
+        bins: [65_536],
+        lanes: [[0]],
+        start: 2 * 65_536 * 1024,
+        span: 65_536 * 4,
+        columns: 4,
+      },
+      out,
+      has,
+    );
+    expect(has[0]).toBe(1);
+    cache.put('k', tile(1));
+    expect(cache.peek('k', 65_536, 2)).toBeDefined();
+    expect(cache.peek('k', 65_536, 0)).toBeUndefined();
+  });
 });
 
 describe('写しと段', () => {

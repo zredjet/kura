@@ -221,7 +221,7 @@ export function dynSampleAt(
   if (!(frame >= 0) || frame >= frames) return null;
   for (const bin of DYN_BINS) {
     const col = Math.floor(frame / bin);
-    const tile = cache.peek(key, bin, Math.floor(col / DYN_TILE_BINS));
+    const tile = cache.get(key, bin, Math.floor(col / DYN_TILE_BINS));
     if (!tile) continue;
     const local = col - tile.tile * DYN_TILE_BINS;
     if (local < 0 || local >= tile.count) continue;
@@ -377,7 +377,7 @@ export function fillGrColumns(
         const b1 = Math.min(Math.ceil(frames / bin), Math.max(b0 + 1, Math.ceil(hi / bin)));
         for (let i = b0; i < b1 && ok; i++) {
           const t = Math.floor(i / DYN_TILE_BINS);
-          if (!tile || tile.tile !== t) tile = cache.peek(key, bin, t);
+          if (!tile || tile.tile !== t) tile = cache.get(key, bin, t);
           const local = i - t * DYN_TILE_BINS;
           if (!tile || local < 0 || local >= tile.count) {
             ok = false;

@@ -40,6 +40,7 @@ import {
 } from './audioStore';
 import { cancelAudioDrag, confirmTrim, selectAudioTool, setInOut } from './audioTools';
 import { spectrumKey, spectrumKeyUp } from './spectrumKeys';
+import { cancelCurveDrag } from './DynamicsHeader';
 import { SPECTRUM_POINTER } from './spectrumPointer';
 
 const TOOL_KEYS: Record<string, AudioTool> = { s: 'select', t: 'trim', f: 'fade', r: 'loop' };
@@ -134,10 +135,11 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 }
 
 /**
- * esc：スペクトルの面の点・フェード・ループのドラッグ中ならやめる（仮の値を捨てる）→ 切り詰めをやめる → 選択を外す
- * （どれもなければ核が閉じる）。
+ * esc：伝達の曲線・スペクトルの面の点・フェード・ループのドラッグ中ならやめる（仮の値を捨てる）→ 切り詰めをやめる →
+ * 選択を外す（どれもなければ核が閉じる）。
  */
 function escape(): boolean {
+  if (cancelCurveDrag()) return true;
   if (SPECTRUM_POINTER.cancel()) return true;
   if (cancelAudioDrag()) return true;
   if (useAudioStore.getState().trim) {

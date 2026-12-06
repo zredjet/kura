@@ -88,7 +88,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   }
 
   // 圧縮量の重ね（波形の後ろ）
-  if (s.gr && !s.spectro) drawGr(ctx, s, ix, iy, iw, d);
+  if (s.gr && !s.spectro) drawGr(ctx, s, ix, iy, d);
 
   // チャンネルの段：波形（スペクトログラムの面では描かない）
   ctx.fillStyle = c.wave;
@@ -138,6 +138,9 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
       }
     }
   }
+
+  // 圧縮量の目盛りと札（波形の上。隠れないように）
+  if (s.gr && !s.spectro) drawGrScale(ctx, s, ix, iy, iw, d);
 
   // 圧縮量の最も深い所の印（波形の上）
   const marker = s.spectro ? null : grMarkerAt(s);
@@ -300,26 +303,47 @@ function grY(db: number, scale: number, laneH: number): number {
   return Math.min(1, Math.max(0, -db / Math.max(1, scale))) * laneH * GR_HEIGHT;
 }
 
+/** 最も深い所の印を出す深さ（dB。0.1 dB の表示で −0.0 にならないもの）。 */
+const GR_MARK_MIN_DB = 0.05;
+
 /**
- * 見えている範囲の最も深い所の印の位置（canvas の中の CSS px。重ねがない・深さ 0 なら null）。面の吹き出しもここに置く。
+ * 見えている範囲の最も深い所の印の位置（canvas の中の CSS px。重ねがない・表示で 0.0 dB の深さなら null）。面の吹き出しも
+ * ここに置く。
  */
 export function grMarkerAt(s: WaveScene): { x: number; y: number } | null {
   const deepest = s.gr?.deepest;
   const lane = deepest ? s.layout.lanes[deepest.lane] : undefined;
-  if (!s.gr || !deepest || !lane) return null;
+  if (!s.gr || !deepest || !lane || deepest.db > -GR_MARK_MIN_DB) return null;
   return {
     x: s.inner.x + (deepest.column + 0.5) / s.dpr,
     y: s.inner.y + lane.y + grY(deepest.db, s.gr.scale, lane.h),
   };
 }
 
-/** 圧縮量の重ね：段ごとに上から下への塗りと線、右端の目盛りと札。 */
+/** 吹き出しと印の間・面の端との間（CSS px）。 */
+const GR_TIP_GAP = 8;
+const GR_TIP_EDGE = 4;
+
+/**
+ * 最も深い所の吹き出しの左上（CSS px）：印 `at` の上の真ん中に置き、面の幅 `hostW` の中に収める。上に余地がなければ印の下。
+ */
+export function grTipAt(
+  at: { x: number; y: number },
+  w: number,
+  h: number,
+  hostW: number,
+): { x: number; y: number } {
+  const x = Math.max(GR_TIP_EDGE, Math.min(hostW - w - GR_TIP_EDGE, at.x - w / 2));
+  const above = at.y - GR_TIP_GAP - h;
+  return { x: Math.round(x), y: Math.round(above >= GR_TIP_EDGE ? above : at.y + GR_TIP_GAP) };
+}
+
+/** 圧縮量の重ね：段ごとに上から下への塗りと線（波形の後ろ。目盛りと札は `drawGrScale` で波形の上に）。 */
 function drawGr(
   ctx: CanvasRenderingContext2D,
   s: WaveScene,
   ix: number,
   iy: number,
-  iw: number,
   d: number,
 ): void {
   const gr = s.gr;
@@ -351,7 +375,25 @@ function drawGr(
       open = true;
     }
     ctx.stroke();
-    // 目盛り（尺の半分と尺）と札
+  }
+}
+
+/** 圧縮量の重ねの右端の目盛り（尺の半分と尺）と札（段ごと）。 */
+function drawGrScale(
+  ctx: CanvasRenderingContext2D,
+  s: WaveScene,
+  ix: number,
+  iy: number,
+  iw: number,
+  d: number,
+): void {
+  const gr = s.gr;
+  if (!gr) return;
+  const c = s.colors;
+  for (const lane of s.layout.lanes) {
+    const top = iy + lane.y * d;
+    const h = lane.h * d;
+    const y = (db: number) => top + grY(db, gr.scale, h);
     ctx.font = scaledFont(s.metrics.font, d);
     ctx.textAlign = 'right';
     for (const db of [gr.scale / 2, gr.scale]) {

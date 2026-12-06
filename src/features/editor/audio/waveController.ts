@@ -33,6 +33,7 @@
 import type {
   EditAudioView,
   EditAudioViewport,
+  EditDynamicsDto,
   EditMarkerDto,
   EditPeaksInfoDto,
   EditSpanDto,
@@ -390,6 +391,9 @@ export class WaveController {
   private grOverlay = false;
   private grValues = new Float32Array(0);
   private grHas = new Uint8Array(0);
+  /** 前の鍵の重ね（新しい鍵の列がない所を埋める）。 */
+  private grPrevValues = new Float32Array(0);
+  private grPrevHas = new Uint8Array(0);
   private stripLanes = new Float32Array(0);
   private stripHas = new Uint8Array(0);
   private tileLoads = 0;
@@ -1337,23 +1341,46 @@ export class WaveController {
     const info = this.dyn.state;
     if (!this.grOverlay || !info || this.strip || this.spectroLabels || columns <= 0) return null;
     const assign = grLanes(info.layout, info.outChannels, lanes);
-    if (this.grValues.length < columns * lanes) this.grValues = new Float32Array(columns * lanes);
+    const size = columns * lanes;
+    if (this.grValues.length < size) this.grValues = new Float32Array(size);
     if (this.grHas.length < columns) this.grHas = new Uint8Array(columns);
-    const deepest = fillGrColumns(
-      {
-        cache: this.dyn.cache,
-        key: info.key,
-        frames: info.frames,
-        map: info.map,
-        bins: dynBinOrder(info.bin),
-        lanes: assign.lanes,
-        start: this.w.start,
-        span: this.w.span,
-        columns,
-      },
-      this.grValues,
-      this.grHas,
-    );
+    const fill = (layer: EditDynamicsDto, values: Float32Array, has: Uint8Array) =>
+      fillGrColumns(
+        {
+          cache: this.dyn.cache,
+          key: layer.key,
+          frames: layer.frames,
+          map: layer.map,
+          bins: dynBinOrder(layer.bin),
+          lanes:
+            layer === info ? assign.lanes : grLanes(layer.layout, layer.outChannels, lanes).lanes,
+          start: this.w.start,
+          span: this.w.span,
+          columns,
+        },
+        values,
+        has,
+      );
+    let deepest = fill(info, this.grValues, this.grHas);
+    // 新しい鍵の列がない所は前の鍵の絵で埋める（作っている間・操作中）
+    const prev = this.dyn.previous;
+    if (prev && this.grHas.subarray(0, columns).includes(0)) {
+      if (this.grPrevValues.length < size) this.grPrevValues = new Float32Array(size);
+      if (this.grPrevHas.length < columns) this.grPrevHas = new Uint8Array(columns);
+      fill(prev, this.grPrevValues, this.grPrevHas);
+      for (let c = 0; c < columns; c++) {
+        if (this.grHas[c] || !this.grPrevHas[c]) continue;
+        this.grHas[c] = 1;
+        for (let l = 0; l < lanes; l++) {
+          const v = this.grPrevValues[c * lanes + l] ?? 0;
+          this.grValues[c * lanes + l] = v;
+          if (v < (deepest?.db ?? 0)) {
+            const frame = this.w.start + ((c + 0.5) * this.w.span) / columns;
+            deepest = { column: c, lane: l, db: v, frame };
+          }
+        }
+      }
+    }
     return {
       values: this.grValues,
       has: this.grHas,

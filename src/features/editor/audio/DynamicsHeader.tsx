@@ -27,10 +27,11 @@ import type { DynSample } from './dynTiles';
  * - 曲線：軸は入力・出力とも −60〜0 dB。対角の点線・しきい値の縦の点線・曲線（--accent 2px）・再生位置（止まっていれば
  *   カーソル）の入力のピークの点。コンプレッサーはしきい値の点（左右→しきい値）・しきい値より上の線（上下→比）・ニーの両端の
  *   印（左右→ニー）、リミッターは上限に届く点（左右→入力の利得、上下→上限）をドラッグする。⌥ で 1/10。途中は仮の値
- *   （preview）、離して確定、esc でやめる。キーと読み上げは欄が道で、曲線は `role="img"` と要約の読み。
+ *   （preview）、離して確定、esc でやめる（音声エディタの esc の連鎖から `cancelCurveDrag`）。ドラッグの途中で曲線が外された
+ *   （ほかのノードを選んだ・消した）ときもやめる。キーと読み上げは欄が道で、曲線は `role="img"` と要約の読み。
  * - メーター：入力・出力はチャンネルの最大のピーク（dBFS、−60〜0。下から）、圧縮量は系列の最も深い量（0〜−24 dB。上から
  *   --accent）。値の文字を添え、段がまだなければ「—」。描く時刻ごとに圧縮量の段（`WaveController.dyn`）の列を読む
- *   （React を描き直さない）。
+ *   （曲線とメーターで 1 本のループ。React を描き直さない）。
  */
 
 const t = ja.editor.audio.dynamics;
@@ -59,22 +60,27 @@ export function dynamicsHeaderAfter(op: string): string | null {
 /** 右パネルの見出し（曲線とメーター。ほかの操作では出さない）。 */
 export function DynamicsHeader({ node, op }: { node: number; op: string }) {
   if (!isDynamicsOp(op)) return null;
+  return <DynamicsBody node={node} op={op} />;
+}
+
+function DynamicsBody({ node, op }: { node: number; op: Op }) {
+  const sinks = useDynSamples(node);
   return (
     <div className={styles.dynHeader}>
-      <TransferCurve node={node} op={op} />
-      <DynMeters node={node} />
+      <TransferCurve node={node} op={op} sinks={sinks} />
+      <DynMeters sinks={sinks} />
     </div>
   );
 }
 
+type Sink = (s: DynSample | null) => void;
+
 /**
- * 描く時刻ごとに、ノードの圧縮量の段の列（再生位置、止まっていればカーソル）を読んで `apply` に渡す（変わったときだけ）。
+ * 描く時刻ごとに、ノードの圧縮量の段の列（再生位置、止まっていればカーソル）を読み、変わったときだけ受け手に渡す（曲線と
+ * メーターで 1 本のループ）。
  */
-function useDynSample(node: number, apply: (s: DynSample | null) => void): void {
-  const ref = useRef(apply);
-  useEffect(() => {
-    ref.current = apply;
-  });
+function useDynSamples(node: number): Set<Sink> {
+  const [sinks] = useState(() => new Set<Sink>());
   useEffect(() => {
     let id = 0;
     let last: string | null = null;
@@ -83,18 +89,43 @@ function useDynSample(node: number, apply: (s: DynSample | null) => void): void 
       const st = useAudioStore.getState();
       const frame = st.play.status === 'playing' ? (audioPlayhead() ?? st.cursor) : st.cursor;
       const sample = c && c.dyn.target === node ? c.dyn.sampleAt(frame) : null;
-      const key = sample
-        ? `${sample.input}|${sample.output}|${sample.series.join(',')}|${c?.dyn.state?.key ?? ''}`
-        : '';
+      const key = sample ? `${sample.input}|${sample.output}|${sample.series.join(',')}` : '';
       if (key !== last) {
         last = key;
-        ref.current(sample);
+        for (const f of sinks) f(sample);
       }
       id = requestAnimationFrame(step);
     };
     id = requestAnimationFrame(step);
     return () => cancelAnimationFrame(id);
-  }, [node]);
+  }, [node, sinks]);
+  return sinks;
+}
+
+/** 受け手を足す（`apply` はいつも今の描きのもの）。 */
+function useDynSink(sinks: Set<Sink>, apply: Sink): void {
+  const ref = useRef(apply);
+  useEffect(() => {
+    ref.current = apply;
+  });
+  useEffect(() => {
+    const f: Sink = (s) => ref.current(s);
+    sinks.add(f);
+    return () => {
+      sinks.delete(f);
+    };
+  }, [sinks]);
+}
+
+/** 伝達の曲線のドラッグのやめ方（ドラッグの間だけ）。 */
+let cancelActive: (() => void) | null = null;
+
+/** 伝達の曲線のドラッグの途中ならやめる（esc。仮の値を捨てる）。やめたら true（音声エディタの esc の連鎖が呼ぶ）。 */
+export function cancelCurveDrag(): boolean {
+  const f = cancelActive;
+  if (!f) return false;
+  f();
+  return true;
 }
 
 /** 系列の最も深い量（dB。0 以下）。 */
@@ -130,12 +161,13 @@ interface Drag {
   sent: boolean;
 }
 
-function TransferCurve({ node, op }: { node: number; op: Op }) {
+function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<Sink> }) {
   const params = useEditorStore((s) => s.doc.nodes[node]?.params);
   const [local, setLocal] = useState<{ [key: string]: JsonValue } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const pointRef = useRef<SVGCircleElement>(null);
   const drag = useRef<Drag | null>(null);
+  const lastSample = useRef<DynSample | null>(null);
   // 文書の引数が替わったら（確定した・取り消した）手元の値をやめる
   useEffect(() => {
     if (!drag.current) setLocal(null);
@@ -147,7 +179,8 @@ function TransferCurve({ node, op }: { node: number; op: Op }) {
   const ax = (db: number) => axisOf(db, SIZE);
   const ay = (db: number) => SIZE - axisOf(db, SIZE);
 
-  useDynSample(node, (sample) => {
+  /** 曲線の点（入力のピークを今の曲線の上に）。 */
+  const place = (sample: DynSample | null) => {
     const el = pointRef.current;
     if (!el) return;
     const x = sample?.input ?? Number.NEGATIVE_INFINITY;
@@ -159,6 +192,14 @@ function TransferCurve({ node, op }: { node: number; op: Op }) {
     el.setAttribute('cx', ax(cx).toFixed(2));
     el.setAttribute('cy', ay(Math.max(CURVE_MIN_DB, Math.min(0, out(cx)))).toFixed(2));
     el.setAttribute('visibility', 'visible');
+  };
+  useDynSink(sinks, (sample) => {
+    lastSample.current = sample;
+    place(sample);
+  });
+  // 曲線の形が替わったら（手元の値・確定した引数）、同じ列の点を置き直す
+  useEffect(() => {
+    place(lastSample.current);
   });
 
   const at = (e: { clientX: number; clientY: number }) => {
@@ -182,28 +223,28 @@ function TransferCurve({ node, op }: { node: number; op: Op }) {
     }
   };
 
+  // esc の連鎖からやめる口（ドラッグの間だけ `cancelActive` に置く）
+  const finishRef = useRef<(cancel: boolean) => void>(() => undefined);
+  const mine = useRef(() => finishRef.current(true));
   const finish = (cancel: boolean) => {
     const d = drag.current;
     drag.current = null;
+    if (cancelActive === mine.current) cancelActive = null;
     setAudioDragging(false);
     if (!d?.sent) return;
     send({}, cancel ? 'cancel' : 'release');
     if (cancel) setLocal(null);
   };
-
-  // esc でやめる（ドラッグの間だけ）
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && drag.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        finish(true);
-      }
-    };
-    // 先に受ける（ドラッグの間の esc をエディタの閉じる・選びを外すに渡さない）
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    finishRef.current = finish;
   });
+  // ドラッグの途中で外された（ほかのノードを選んだ・消した）：やめる（仮の値を捨て、ドラッグの印を戻す）
+  useEffect(
+    () => () => {
+      if (drag.current) finishRef.current(true);
+    },
+    [],
+  );
 
   const start = (mode: Mode, e: PointerEvent<SVGElement>) => {
     if (e.button !== 0) return;
@@ -221,6 +262,7 @@ function TransferCurve({ node, op }: { node: number; op: Op }) {
         ? { ceilingDb: lim.ceilingDb, inputGainDb: lim.inputGainDb }
         : {};
     drag.current = { mode, id: e.pointerId, x: p.x, y: p.y, base, sent: false };
+    cancelActive = mine.current;
     setAudioDragging(true);
   };
 
@@ -408,9 +450,9 @@ export function meterFraction(db: number, gr: boolean): number {
   return Math.min(1, Math.max(0, (db - CURVE_MIN_DB) / -CURVE_MIN_DB));
 }
 
-function DynMeters({ node }: { node: number }) {
+function DynMeters({ sinks }: { sinks: Set<Sink> }) {
   const groupRef = useRef<HTMLDivElement>(null);
-  useDynSample(node, (sample) => {
+  useDynSink(sinks, (sample) => {
     const group = groupRef.current;
     if (!group) return;
     const values = sample

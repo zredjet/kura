@@ -1087,8 +1087,9 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     if (!info || node === null || node.param !== 'bands' || dyn.target !== node.node) return null;
     const s = useAudioStore.getState();
     const frame = s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor;
-    const sample = dyn.sampleAt(frame);
-    return sample ? bandMotion(info.layout, sample, band, s.spectrum.channel) : null;
+    const read = dyn.readAt(frame);
+    const channel = usableChannel(s.spectrum.channel, eqInputChannels());
+    return read ? bandMotion(read.layout, read.sample, band, channel) : null;
   });
   // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
   let stillTimer: ReturnType<typeof setTimeout> | null = null;

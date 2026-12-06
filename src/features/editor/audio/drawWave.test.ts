@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { drawWave, GR_HEIGHT, grMarkerAt } from './drawWave';
+import { drawWave, GR_HEIGHT, grMarkerAt, grTipAt } from './drawWave';
 import {
   audioView,
   dynamicsInfo,
@@ -215,12 +215,24 @@ describe('波形を描く', () => {
     expect(texts).toContain('−6');
     expect(texts).toContain('−12');
     expect(calls.some(([n]) => n === 'arc')).toBe(true);
+    // 目盛りと札は波形の上（段ごとの重ねの線を描き終えてから）
+    const firstLabel = calls.findIndex(([n, a]) => n === 'fillText' && a[0] === '圧縮量');
+    const arc = calls.findIndex(([n]) => n === 'arc');
+    const lines = calls.flatMap(([n], i) => (n === 'stroke' && i < arc ? [i] : []));
+    expect(lines).toHaveLength(2);
+    expect(firstLabel).toBeGreaterThan(lines[1] ?? Infinity);
     // 最も深い所（列 3 のチャンク：−12 dB）は尺 12 dB の底（段の高さの GR_HEIGHT）
     const at = grMarkerAt(scene);
     const lane = scene.layout.lanes[0];
     expect(at).not.toBeNull();
     if (!at || !lane) return;
     expect(at.y).toBeCloseTo(scene.inner.y + lane.y + lane.h * GR_HEIGHT, 5);
+    // 表示で −0.0 dB になる深さには印を出さない
+    const gr0 = scene.gr;
+    const d0 = gr0?.deepest;
+    if (!gr0 || !d0) return;
+    expect(grMarkerAt({ ...scene, gr: { ...gr0, deepest: { ...d0, db: -0.04 } } })).toBeNull();
+    expect(grMarkerAt({ ...scene, gr: { ...gr0, deepest: { ...d0, db: -0.05 } } })).not.toBeNull();
     // 最も深い列はチャンク 3 に掛かる最初の列（1 列 480 フレーム）
     const frame = scene.gr?.deepest?.frame ?? -1;
     expect(frame).toBeGreaterThan(3 * 65_536 - 480);
@@ -251,5 +263,14 @@ describe('波形を描く', () => {
     const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
     const c = new WaveController();
     expect(() => drawWave(canvas, c.scene())).not.toThrow();
+  });
+});
+
+describe('圧縮量の吹き出しの置き場（M18 段 5）', () => {
+  it('印の上の真ん中に置き、面の幅に収める。上に余地がなければ印の下', () => {
+    expect(grTipAt({ x: 500, y: 100 }, 120, 40, 1_000)).toEqual({ x: 440, y: 52 });
+    expect(grTipAt({ x: 990, y: 100 }, 120, 40, 1_000)).toEqual({ x: 876, y: 52 });
+    expect(grTipAt({ x: 10, y: 100 }, 120, 40, 1_000)).toEqual({ x: 4, y: 52 });
+    expect(grTipAt({ x: 500, y: 30 }, 120, 40, 1_000)).toEqual({ x: 440, y: 38 });
   });
 });

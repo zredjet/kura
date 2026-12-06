@@ -952,13 +952,13 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(io.calls.length).toBe(before);
   });
 
-  it('尺は鍵ごとに深くなるだけ。鍵が替われば新しい全体の量で決め直す', () => {
+  it('尺は鍵ごとに深くなるだけ。鍵が替わっても、新しい鍵の全体の量が届くまでは深くなるだけ', () => {
     const { c } = setup();
     c.setDynamics({ node: 2, anchor: 0, overlay: true });
-    const at = (key: string, low: number | null) =>
+    const at = (key: string, low: number | null, complete = false) =>
       c.applyView(
         audioView({
-          dynamics: dynamicsInfo({ key, extent: low === null ? null : { low, high: 0 } }),
+          dynamics: dynamicsInfo({ key, complete, extent: low === null ? null : { low, high: 0 } }),
         }),
       );
     at(KEY, -500);
@@ -970,7 +970,61 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     const other = 'ffffffffffffffffffffffffffffffff';
     at(other, null);
     expect(c.dyn.scale).toBe(48);
+    // 作り始める所の近くだけ（浅い）では縮めない
     at(other, -1_000);
+    expect(c.dyn.scale).toBe(48);
+    // 全体が届いたら決め直す。そのあとは深くなるだけ
+    at(other, -1_000, true);
     expect(c.dyn.scale).toBe(12);
+    at(other, -500, true);
+    expect(c.dyn.scale).toBe(12);
+    // 鍵が替わって途中でも、深くなるなら深くする（全体が届いたら決め直す）
+    const third = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    at(third, -2_000);
+    expect(c.dyn.scale).toBe(24);
+    at(third, -2_000, true);
+    expect(c.dyn.scale).toBe(24);
+  });
+
+  it('同じノードで鍵が替わったら、新しい鍵の列がない所を前の鍵の絵で埋める（重ね・列。並びは読んだ鍵のもの）', async () => {
+    const { c, io } = setup();
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.applyView(audioView({ dynamics: dynamicsInfo({ ready: [{ start: 0, end: 1 }] }) }));
+    io.resolve(
+      dynUrl(65_536, 0),
+      dynTileBytes(65_536, 0, TOTAL, 2, () => -300),
+    );
+    await settle();
+    // 操作中の手：新しい鍵ではまだ作っていない（系列 1 本の並び）
+    const other = 'ffffffffffffffffffffffffffffffff';
+    const one = [{ band: null, signal: { type: 'channel' as const, index: 0 }, active: true }];
+    c.applyView(audioView({ dynamics: dynamicsInfo({ key: other, pending: true, layout: one }) }));
+    expect(c.dyn.state?.key).toBe(other);
+    expect(c.dyn.previous?.key).toBe(KEY);
+    expect(c.scene().gr?.has[0]).toBe(1);
+    expect(c.scene().gr?.values[0]).toBeCloseTo(-3);
+    const read = c.dyn.readAt(0);
+    expect(read?.layout).toEqual(dynamicsInfo().layout);
+    expect(read?.sample.series[0]).toBeCloseTo(-3);
+    // まだ何もない鍵に続けて替わっても、前の鍵の絵を残す
+    const third = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    c.applyView(audioView({ dynamics: dynamicsInfo({ key: third, pending: true }) }));
+    expect(c.dyn.previous?.key).toBe(KEY);
+    // 新しい鍵のタイルが届けばそちらを読む
+    c.applyView(
+      audioView({
+        dynamics: dynamicsInfo({ key: other, layout: one, ready: [{ start: 0, end: 1 }] }),
+      }),
+    );
+    io.resolve(
+      editDynUrl(S, other, 65_536, 0),
+      dynTileBytes(65_536, 0, TOTAL, 1, () => -600),
+    );
+    await settle();
+    expect(c.scene().gr?.values[0]).toBeCloseTo(-6);
+    expect(c.dyn.readAt(0)?.layout).toEqual(one);
+    // ほかのノードに替えたら前の層は捨てる
+    c.setDynamics({ node: 3, anchor: 0, overlay: true });
+    expect(c.dyn.previous).toBeNull();
   });
 });

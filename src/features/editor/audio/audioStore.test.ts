@@ -78,7 +78,15 @@ import { CHUNK, FAIL_RETRY_MS } from './pcmChunks';
 import type { EqBand } from './eqModel';
 import { SPECTRUM_POINTER } from './spectrumPointer';
 import { useMenuStore } from '../../../components/Menu/menuStore';
-import { audioView, type AudioViewOver, fakeFetch, pcmBytes } from './testAudioView';
+import { parseEditDynTile } from './dynTiles';
+import {
+  audioView,
+  type AudioViewOver,
+  dynamicsInfo,
+  dynTileBytes,
+  fakeFetch,
+  pcmBytes,
+} from './testAudioView';
 import { WAVE_IDLE_MS } from './waveController';
 
 vi.mock('../../../ipc/edit', async (importOriginal) => ({
@@ -1511,6 +1519,39 @@ describe('圧縮量の段を頼むノード（M18 段 5）', () => {
     useEditorStore.setState({ doc: docOf([bell]) });
     expect(dynamicsNode()).toBeNull();
     expect(audioController()?.viewport().dynamics).toBeUndefined();
+  });
+
+  it('スペクトルの面の今の利得は、頼んでいるイコライザの列（止まっていればカーソル）から読む。ほかのノードの段は読まない', async () => {
+    await open();
+    useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 5 });
+    setAudioFace('spectrum');
+    useAudioStore.setState({ eqBand: 0, cursor: 0 });
+    const spec = spectrumController();
+    const dyn = audioController()?.dyn;
+    if (!spec || !dyn) throw new Error('面がない');
+    spec.resize(800, 400, 1);
+    spec.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
+    const info = dynamicsInfo({
+      node: 5,
+      layout: [0, 1].map((index) => ({
+        band: 0,
+        signal: { type: 'channel' as const, index },
+        active: true,
+      })),
+    });
+    dyn.apply(info);
+    const tile = parseEditDynTile(
+      dynTileBytes(65_536, 0, info.frames, 2, (_, s) => (s === 0 ? -100 : -250)),
+    );
+    if (!tile) throw new Error('タイル');
+    dyn.cache.put(info.key, tile);
+    // 面のチャンネルは和：バンド 0 の信号で最も大きく動いた量（−2.5 dB）
+    const now = () => spec.scene().eqLayer?.points[0]?.now ?? null;
+    expect(now()).toBeCloseTo(spec.yOfEqDb(-2.5), 6);
+    // 頼んでいるノードが面のイコライザでなければ読まない
+    useEditorStore.setState({ selected: 4 });
+    expect(dynamicsNode()).toBe(4);
+    expect(now()).toBeNull();
   });
 });
 

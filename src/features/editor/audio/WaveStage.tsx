@@ -6,7 +6,7 @@ import { wheelPixels, wheelZoomFactor } from '../image/viewMath';
 import styles from './Audio.module.css';
 import { audioController, audioPlayhead, setCursor, useAudioStore } from './audioStore';
 import { AUDIO_POINTER } from './audioTools';
-import { grMarkerAt } from './drawWave';
+import { grMarkerAt, grTipAt } from './drawWave';
 import { timeText } from './timeText';
 import {
   DEFAULT_COLORS,
@@ -150,8 +150,10 @@ export function WaveStage({
       const time = tip.lastElementChild;
       if (head) head.textContent = t.dynamics.grDeepest((-deepest.db).toFixed(1));
       if (time) time.textContent = timeText(deepest.frame, scene.rate);
-      tip.style.transform = `translate(${at.x + 10}px, ${at.y + 6}px)`;
       tip.hidden = false;
+      // 印の上に、面の中に収めて置く（上に余地がなければ印の下）
+      const { x, y } = grTipAt(at, tip.offsetWidth, tip.offsetHeight, host.clientWidth);
+      tip.style.transform = `translate(${x}px, ${y}px)`;
     };
     const measure = () => {
       const r = host.getBoundingClientRect();

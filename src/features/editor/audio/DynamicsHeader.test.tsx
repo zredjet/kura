@@ -3,8 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../../i18n/ja';
 import { sendParam, sendParams, useEditorStore } from '../editorStore';
+import { AUDIO_KEYS } from './audioKeys';
 import { audioController } from './audioStore';
-import { deepestOf, DynamicsHeader, dynamicsHeaderAfter, meterFraction } from './DynamicsHeader';
+import {
+  cancelCurveDrag,
+  deepestOf,
+  DynamicsHeader,
+  dynamicsHeaderAfter,
+  meterFraction,
+} from './DynamicsHeader';
 import type { DynSample } from './dynTiles';
 
 vi.mock('../editorStore', async (importOriginal) => ({
@@ -98,7 +105,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(sendParam).toHaveBeenLastCalledWith(5, '', { kind: 'release' });
   });
 
-  it('しきい値より上の線を上下にドラッグすると、点を通る比。ニーの端は左右で幅。esc でやめる', () => {
+  it('しきい値より上の線を上下にドラッグすると、点を通る比。ニーの端は左右で幅。esc（音声エディタの連鎖）でやめる', () => {
     setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 });
     const { container } = render(<DynamicsHeader node={5} op="audio.compress" />);
     const curve = screen.getByRole('img');
@@ -107,8 +114,12 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     fireEvent.pointerDown(line, { button: 0, pointerId: 2, clientX: x, clientY: 60 });
     fireEvent.pointerMove(curve, { pointerId: 2, clientX: x, clientY: SIZE - px(-12) });
     expect(sendParam).toHaveBeenLastCalledWith(5, 'ratio', { kind: 'drag', value: 2 });
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // esc は音声エディタの連鎖で最初に曲線のドラッグをやめる（選択を外す・閉じるへ進まない）
+    act(() => {
+      expect(AUDIO_KEYS.escape?.()).toBe(true);
+    });
     expect(sendParam).toHaveBeenLastCalledWith(5, '', { kind: 'cancel' });
+    expect(cancelCurveDrag()).toBe(false);
     // 手元の値を捨てる
     expect(curve).toHaveAccessibleName(
       d.curveCompress('−18.0', ja.editor.compressionRatio('4'), '6.0'),
@@ -127,6 +138,38 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     fireEvent.pointerDown(hi, { button: 0, pointerId: 4, clientX: k0, clientY: 60 });
     fireEvent.pointerUp(curve, { pointerId: 4 });
     expect(sendParam).not.toHaveBeenCalled();
+  });
+
+  it('ドラッグの途中で曲線が外されたら（ほかのノードを選んだ・消した）、仮の値を捨てる', () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 });
+    const { container, unmount } = render(<DynamicsHeader node={5} op="audio.compress" />);
+    const curve = screen.getByRole('img');
+    const handle = container.querySelector('[data-curve-handle="threshold"]') as Element;
+    const x0 = PAD_L + px(-18);
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: x0, clientY: 100 });
+    fireEvent.pointerMove(curve, { pointerId: 1, clientX: x0 + px(-50), clientY: 100 });
+    unmount();
+    expect(sendParam).toHaveBeenLastCalledWith(5, '', { kind: 'cancel' });
+    expect(cancelCurveDrag()).toBe(false);
+  });
+
+  it('手元の値で曲線が動いたら、同じ列の点も曲線の上に置き直す', () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
+    const sample: DynSample = { series: [-3, 0, -3, 0], input: -6, output: -9, bin: 256 };
+    const dyn = { target: 5, state: { key: 'k' }, sampleAt: vi.fn(() => sample) };
+    vi.mocked(audioController).mockReturnValue({ dyn } as never);
+    const { container } = render(<DynamicsHeader node={5} op="audio.compress" />);
+    tick();
+    const point = container.querySelector('[data-curve-point]') as SVGCircleElement;
+    expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-15), 1);
+    // しきい値を −18 → −12：−6 dB の入力は −12 + 6/4 = −10.5 dB（列は同じなので描く時刻を進めずに）
+    const curve = screen.getByRole('img');
+    const handle = container.querySelector('[data-curve-handle="threshold"]') as Element;
+    const x0 = PAD_L + px(-18);
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: x0, clientY: 100 });
+    fireEvent.pointerMove(curve, { pointerId: 1, clientX: x0 + px(-54), clientY: 100 });
+    expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-10.5), 1);
+    fireEvent.pointerUp(curve, { pointerId: 1 });
   });
 
   it('リミッター：点を左右で入力の利得、上下で上限（2 つの引数を 1 つの手で）', () => {
