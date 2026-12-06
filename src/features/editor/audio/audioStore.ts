@@ -58,6 +58,7 @@ import {
   type EqBand,
   type EqParams,
   eqJson,
+  isMoving,
   readEqOf,
   soloBandOf,
 } from './eqModel';
@@ -65,6 +66,7 @@ import { defaultParams, opSpec } from '../opsCatalog';
 import { drawSpectrum } from './drawSpectrum';
 import { dbToGain, type MatchLevels, matchGains } from './loudnessMatch';
 import { drawWave } from './drawWave';
+import { bandMotion } from './dynTiles';
 import { targetNode } from './handles';
 import {
   type CrossfadeRecord,
@@ -576,11 +578,19 @@ export function spectrogramController(): SpectrogramController | null {
 /** 圧縮量の段を頼む操作（M18 段 5）。 */
 export const DYNAMICS_OPS: readonly string[] = ['audio.compress', 'audio.limit'];
 
-/** 圧縮量の段を頼むノード：選んだノードがコンプレッサー・リミッターならそれ（なければ null）。 */
+/**
+ * 圧縮量の段を頼むノード：選んだノードがコンプレッサー・リミッターならそれ。そうでなく、スペクトルの面が出すイコライザに
+ * 動くバンドがあれば、そのイコライザ（輪の中のいま動いている利得）。なければ null。
+ */
 export function dynamicsNode(): number | null {
   const { doc, selected } = useEditorStore.getState();
   const op = selected === null ? undefined : doc.nodes[selected]?.op;
-  return op !== undefined && DYNAMICS_OPS.includes(op) ? selected : null;
+  if (op !== undefined && DYNAMICS_OPS.includes(op)) return selected;
+  if (useAudioStore.getState().face !== 'spectrum') return null;
+  const edit = spectrumEdit();
+  if (edit === null || edit.param !== 'bands') return null;
+  const n = doc.nodes[edit.node];
+  return readEqOf(n?.op, n?.params).bands.some(isMoving) ? edit.node : null;
 }
 
 /** スペクトルの面が直すバンドの列（M18 段 5）：ノードと引数（イコライザの `bands` かコンプレッサーの `sidechain`）。 */
@@ -932,6 +942,10 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
+    // 圧縮量の段が届いた（M18 段 5）：止まっていてもスペクトルの面の今の利得を描き直す
+    onDynamics: () => {
+      if (ctx.current() && useAudioStore.getState().face === 'spectrum') spectrum.invalidate();
+    },
     // 圧縮量のタイルが置き場から追い出されていた（M18 段 5）：表示を頼み直す
     onDynStale: () => {
       if (ctx.current()) ctx.requestView(controller.viewport(), true);
@@ -1062,6 +1076,20 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     const anchor = s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor;
     controller.setDynamics({ node, anchor, overlay: node !== null && s.face === 'wave' });
   };
+  /**
+   * ダイナミック EQ のバンドのいま動いている利得（M18 段 5）：スペクトルの面が描くたびに、頼んでいるノードが面のイコライザ
+   * なら、再生位置（止まっていればカーソル）の列から読む。
+   */
+  spectrum.setMotion((band) => {
+    const dyn = controller.dyn;
+    const info = dyn.state;
+    const node = spectrumEdit();
+    if (!info || node === null || node.param !== 'bands' || dyn.target !== node.node) return null;
+    const s = useAudioStore.getState();
+    const frame = s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor;
+    const sample = dyn.sampleAt(frame);
+    return sample ? bandMotion(info.layout, sample, band, s.spectrum.channel) : null;
+  });
   // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
   let stillTimer: ReturnType<typeof setTimeout> | null = null;
   /** 見るノードとチャンネル（入力のチャンネル数で選べるもの）を渡す（表示の結果が届くたびにも：上流でチャンネルの数が変わる）。 */
@@ -1258,7 +1286,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     if (
       s.face !== before.face ||
       s.play.status !== before.play.status ||
-      s.cursor !== before.cursor
+      s.cursor !== before.cursor ||
+      s.sidechainEdit !== before.sidechainEdit
     ) {
       syncDynamics();
     }

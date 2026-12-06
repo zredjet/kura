@@ -31,7 +31,7 @@ import {
   type SpectrumPoint,
   type SpectrumScene,
 } from './drawSpectrum';
-import { type EqBand, bandPoint, qHandles } from './eqModel';
+import { type EqBand, bandPoint, isMoving, qHandles } from './eqModel';
 import {
   type SpecBandEdge,
   curveAt,
@@ -210,6 +210,8 @@ export class SpectrumController {
   /** ドラッグの間（後の鍵が手ごとに替わる。平均を頼み直さない）。 */
   private interacting = false;
   private eqModel: EqModel | null = null;
+  /** ダイナミック EQ のバンドのいま動いている利得（dB。描くたびに読む。M18 段 5）。 */
+  private motion: ((band: number) => number | null) | null = null;
   /** 後の出し方の決め方（ドラッグ中・流し解きの間か、表示のチャンネルとバンドのチャンネルが合うか。P9）。 */
   private postPolicy: { busy: boolean; compatible: boolean } = { busy: false, compatible: false };
   /** 出している後の値を作ったポートの鍵（今の後の鍵と違えば古い後）。 */
@@ -366,6 +368,15 @@ export class SpectrumController {
   /** イコライザの重ね（頭の文書 ＋ 手元の値と、その曲線。null なら曲線・点なし）。 */
   setEqModel(model: EqModel | null): void {
     this.eqModel = model;
+    this.invalidate();
+  }
+
+  /**
+   * ダイナミック EQ のバンドのいま動いている利得を読む口（M18 段 5。描くたびに呼ぶ。再生中は描き続けるので付いて行く。
+   * 止まっているときに段が届いたら、呼び手が `invalidate` する）。
+   */
+  setMotion(read: ((band: number) => number | null) | null): void {
+    this.motion = read;
     this.invalidate();
   }
 
@@ -534,12 +545,23 @@ export class SpectrumController {
     const points: SpectrumPoint[] = m.bands.map((b, i) => {
       const p = bandPoint(b);
       const q = i === m.selected ? qHandles(b) : null;
+      // range の輪（選んだ・ポインタを載せた動くバンドだけ）と、いま動いている利得（M18 段 5）
+      const shown = isMoving(b) && (i === m.selected || i === m.hovered);
+      const range = b.dynamic?.rangeDb ?? 0;
+      const delta = shown ? (this.motion?.(i) ?? null) : null;
       return {
         x: this.xOfFreq(p.freq),
         y: this.yOfEqDb(p.db),
         selected: i === m.selected,
         enabled: b.enabled,
         q: q ? { left: this.xOfFreq(q.lo), right: this.xOfFreq(q.hi) } : null,
+        ring: shown
+          ? {
+              top: this.yOfEqDb(p.db),
+              bottom: this.yOfEqDb(bandPoint({ ...b, gainDb: b.gainDb + range }).db),
+            }
+          : null,
+        now: delta === null ? null : this.yOfEqDb(bandPoint({ ...b, gainDb: b.gainDb + delta }).db),
       };
     });
     return {

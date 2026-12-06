@@ -477,4 +477,49 @@ describe('イコライザの重ね（M17 段 5）', () => {
     expect(scenes[scenes.length - 1]?.dimPost).toBe(true);
     expect(c.curveDbAt(1_000)).toBe(6);
   });
+
+  it('ダイナミック EQ（M18 段 5）：選んだ・ポインタを載せた動くバンドに range の輪と今の利得。動かないバンド・ほかのバンドにはない', () => {
+    const { c, clock, scenes } = setup();
+    c.applyView(audioView({ rate: RATE, frames: FRAMES }));
+    const dynamic = { thresholdDb: -30, rangeDb: -6, attackMs: 10, releaseMs: 100, ratio: 2 };
+    const bell = {
+      type: 'bell' as const,
+      freq: 1_000,
+      gainDb: 3,
+      q: 1,
+      slope: 12,
+      channel: 'all' as const,
+      enabled: true,
+    };
+    const model = (selected: number | null, hovered: number | null) => ({
+      bands: [
+        { ...bell, dynamic },
+        { ...bell, freq: 4_000, dynamic },
+        { ...bell, freq: 8_000 },
+      ],
+      curve: null,
+      selected,
+      hovered,
+    });
+    const motion = vi.fn((band: number) => (band === 0 ? -2.5 : null));
+    c.setMotion(motion);
+    c.setEqModel(model(0, 2));
+    clock.flushFrames();
+    const pts = scenes[scenes.length - 1]?.eqLayer?.points ?? [];
+    expect(pts[0]?.ring?.top).toBeCloseTo(c.yOfEqDb(3), 6);
+    expect(pts[0]?.ring?.bottom).toBeCloseTo(c.yOfEqDb(-3), 6);
+    expect(pts[0]?.now).toBeCloseTo(c.yOfEqDb(0.5), 6);
+    expect(pts[1]?.ring).toBeNull();
+    // 動かないバンドはポインタを載せても輪がない
+    expect(pts[2]?.ring).toBeNull();
+    expect(motion).toHaveBeenCalledWith(0);
+    expect(motion).not.toHaveBeenCalledWith(1);
+    c.setEqModel(model(null, 1));
+    clock.flushFrames();
+    const hovered = scenes[scenes.length - 1]?.eqLayer?.points ?? [];
+    expect(hovered[0]?.ring).toBeNull();
+    expect(hovered[1]?.ring).not.toBeNull();
+    // 系列がまだなければ点はない
+    expect(hovered[1]?.now).toBeNull();
+  });
 });

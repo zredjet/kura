@@ -4,6 +4,7 @@ import dynamicsRs from '../../../../crates/kura-core/src/edit/editor/audio/dynam
 import vectorText from '../../../../crates/kura-core/tests/vectors/edit/dyn_tile.json?raw';
 import type { EditSeriesSlotDto, EditSourcePieceDto } from '../../../ipc/edit';
 import {
+  bandMotion,
   DYN_BINS,
   DYN_SILENT,
   DYN_TILE_BINS,
@@ -379,5 +380,35 @@ describe('重ねの列を埋める', () => {
       has,
     );
     expect([...out]).toEqual([-5, -5]);
+  });
+});
+
+describe('ダイナミック EQ のバンドの今の利得（M18 段 5）', () => {
+  const layout = [
+    { band: 1, signal: { type: 'channel' as const, index: 0 }, active: true },
+    { band: 1, signal: { type: 'channel' as const, index: 1 }, active: true },
+    { band: 3, signal: { type: 'channel' as const, index: 0 }, active: false },
+    { band: 3, signal: { type: 'channel' as const, index: 1 }, active: true },
+  ];
+  // 系列ごとの［低, 高］：0 から遠いほうを読む
+  const sample = { series: [-2, 0.5, -0.5, 4, 0, 0, -1, 0], input: -6, output: -8, bin: 256 };
+
+  it('面のチャンネルに合う信号の値。和・合わない・掛からない信号のときは最も大きく動いた値', () => {
+    expect(bandMotion(layout, sample, 1, { type: 'index', index: 0 })).toBe(-2);
+    expect(bandMotion(layout, sample, 1, { type: 'index', index: 1 })).toBe(4);
+    expect(bandMotion(layout, sample, 1, { type: 'sum' })).toBe(4);
+    expect(bandMotion(layout, sample, 1, { type: 'mid' })).toBe(4);
+    // 番号 0 の信号に掛からないバンド：掛かる信号の値
+    expect(bandMotion(layout, sample, 3, { type: 'index', index: 0 })).toBe(-1);
+    expect(bandMotion(layout, sample, 2, { type: 'sum' })).toBeNull();
+    expect(bandMotion(layout, { ...sample, series: [] }, 1, { type: 'sum' })).toBeNull();
+    const ms = [
+      { band: 0, signal: { type: 'mid' as const }, active: true },
+      { band: 0, signal: { type: 'side' as const }, active: true },
+    ];
+    const v = { series: [-1, 0, -3, 0], input: 0, output: 0, bin: 256 };
+    expect(bandMotion(ms, v, 0, { type: 'mid' })).toBe(-1);
+    expect(bandMotion(ms, v, 0, { type: 'side' })).toBe(-3);
+    expect(bandMotion(ms, v, 0, { type: 'index', index: 0 })).toBe(-3);
   });
 });

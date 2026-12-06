@@ -620,6 +620,11 @@ export class WaveController {
     return this.strip;
   }
 
+  /** 圧縮量を波形に重ねるか（M18 段 5）。 */
+  get grOverlayMode(): boolean {
+    return this.grOverlay;
+  }
+
   /**
    * スペクトログラムの面にする（M17 段 8）：段の中身を描かず、段の数は `labels.names` の数。見えている区間の段と PCM は取らない
    * （全体図の最も粗い段だけ）。null で波形に戻す。

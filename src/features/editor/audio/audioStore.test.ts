@@ -35,6 +35,7 @@ import {
 import {
   AUDIO_ADAPTER,
   audioController,
+  dynamicsNode,
   editSidechain,
   endSidechainEdit,
   eqTargetParams,
@@ -1462,6 +1463,54 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
       type: 'commit',
       edit: { type: 'addNode', at: 1, op: 'audio.eq' },
     });
+  });
+});
+
+describe('圧縮量の段を頼むノード（M18 段 5）', () => {
+  const dynamic = { thresholdDb: -30, rangeDb: -6, attackMs: 10, releaseMs: 100, ratio: 2 };
+  const bell = {
+    type: 'bell',
+    freq: 1_000,
+    gainDb: 0,
+    q: 1,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const docOf = (bands: unknown[]) =>
+    ({
+      order: [4, 5],
+      nodes: {
+        4: { id: 4, op: 'audio.compress', v: 1, enabled: true, params: {} },
+        5: {
+          id: 5,
+          op: 'audio.eq',
+          v: 2,
+          enabled: true,
+          params: { bands, phase: 'minimum', gainDb: 0 },
+        },
+      },
+      outputs: [],
+    }) as never;
+
+  it('コンプレッサーを選べば、そのノード（波形の面なら重ねる）。スペクトルの面の動くバンドのあるイコライザも頼む', async () => {
+    await open();
+    useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 4 });
+    expect(dynamicsNode()).toBe(4);
+    expect(audioController()?.viewport().dynamics?.node).toBe(4);
+    expect(audioController()?.grOverlayMode).toBe(true);
+    // 波形の面でイコライザを選んでも頼まない
+    useEditorStore.setState({ selected: 5, selectedBy: 'key' });
+    expect(dynamicsNode()).toBeNull();
+    expect(audioController()?.viewport().dynamics).toBeUndefined();
+    setAudioFace('spectrum');
+    expect(dynamicsNode()).toBe(5);
+    expect(audioController()?.viewport().dynamics?.node).toBe(5);
+    expect(audioController()?.grOverlayMode).toBe(false);
+    // 動くバンドがなければ頼まない
+    useEditorStore.setState({ doc: docOf([bell]) });
+    expect(dynamicsNode()).toBeNull();
+    expect(audioController()?.viewport().dynamics).toBeUndefined();
   });
 });
 

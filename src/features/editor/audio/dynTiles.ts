@@ -14,7 +14,7 @@
  * - 尺：曲の全体の最も深い量で 12・24・48 dB を選ぶ（`grScale`）。
  */
 
-import type { EditSeriesSlotDto, EditSourcePieceDto } from '../../../ipc/edit';
+import type { EditSeriesSlotDto, EditSourcePieceDto, EditSpecChannelDto } from '../../../ipc/edit';
 
 /** タイルの頭の長さ。 */
 export const DYN_TILE_HEADER = 32;
@@ -243,6 +243,42 @@ export function dynSampleAt(
 export interface GrLanes {
   lanes: number[][];
   merged: 'midSide' | 'channels' | null;
+}
+
+/** 列の 1 本の系列の値（最も低い値と最も高い値のうち 0 から遠いほう。dB）。 */
+function seriesValue(sample: DynSample, i: number): number | null {
+  const lo = sample.series[2 * i];
+  const hi = sample.series[2 * i + 1];
+  if (lo === undefined || hi === undefined) return null;
+  return Math.abs(lo) >= Math.abs(hi) ? lo : hi;
+}
+
+/**
+ * ダイナミック EQ のバンド `band` のいま動いている利得（当てている利得 − 引数の利得。dB。M18 段 5）：スペクトルの面の
+ * チャンネル（L・R は番号、M・S）に合う信号の系列があればその値、和や合わないときは、そのバンドの掛かる信号のうち最も
+ * 大きく動いた値。系列がなければ null。
+ */
+export function bandMotion(
+  layout: readonly EditSeriesSlotDto[],
+  sample: DynSample,
+  band: number,
+  channel: EditSpecChannelDto,
+): number | null {
+  let best: number | null = null;
+  for (let i = 0; i < layout.length; i++) {
+    const slot = layout[i];
+    if (!slot || slot.band !== band || !slot.active) continue;
+    const v = seriesValue(sample, i);
+    if (v === null) continue;
+    const sig = slot.signal;
+    const same =
+      (channel.type === 'index' && sig.type === 'channel' && sig.index === channel.index) ||
+      (channel.type === 'mid' && sig.type === 'mid') ||
+      (channel.type === 'side' && sig.type === 'side');
+    if (same) return v;
+    if (best === null || Math.abs(v) > Math.abs(best)) best = v;
+  }
+  return best;
 }
 
 /**
