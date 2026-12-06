@@ -43,6 +43,7 @@ pub mod dynamics;
 pub mod e29;
 pub mod e4;
 pub mod encode_stream;
+pub mod eq_dynamic;
 pub mod fixtures;
 pub mod fuzz_smoke;
 pub mod image_props;

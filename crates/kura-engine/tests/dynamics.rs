@@ -8,6 +8,8 @@
 //! - dynamics_chain_timings：trim → audio.eq（8 段）→ test.dyn（クリーン）→ test.dyn（リミッターの代わり）→ gain。
 //! - dynamics_table_sizes：60 分・48／96 kHz・先読み 20 ms の表の大きさ（読み直す過去の前と後）。
 //! - limit_single_timings・limit_chain_timings：`audio.limit` 1 つと、本物の操作の鎖（eq → compress → limit。M18 段 3）。
+//! - eq_dynamic_quant_timings・eq_dynamic_single_timings・eq_dynamic_chain_timings：動く EQ（`audio.eq` v2。M18 段 4）の格子・
+//!   刻みの測り、動く EQ 1 つ、動く EQ を頭にした鎖。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods, clippy::print_stderr)]
@@ -657,4 +659,265 @@ fn dynamics_opto_traces() {
         }
         std::fs::write(path, csv).unwrap();
     }
+}
+
+/// 動く EQ の 8 バンド（M18 段 4）：ローシェルフ・ベル 6・ハイシェルフのうち 4 つが動く（下げる 3・上げる 1）。`ms` なら動く
+/// ベル 2 つを M・S に。`dynamic` が偽なら動きを外した同じバンド。
+fn eq8_dynamic(ms: bool, dynamic: bool) -> EqParams {
+    use kura_engine::ops::audio::eq::{BandChannel, moving};
+    let mut bands = vec![
+        moving(
+            band(BandType::LowShelf, 80.0, 3.0, 0.707),
+            -30.0,
+            -6.0,
+            10.0,
+            150.0,
+            4.0,
+        ),
+        band(BandType::Bell, 160.0, -2.0, 1.0),
+        moving(
+            band(BandType::Bell, 320.0, 3.0, 1.0),
+            -24.0,
+            4.0,
+            5.0,
+            100.0,
+            2.0,
+        ),
+        band(BandType::Bell, 640.0, -2.0, 1.0),
+        moving(
+            band(BandType::Bell, 1_280.0, 3.0, 1.0),
+            -30.0,
+            -8.0,
+            1.0,
+            80.0,
+            4.0,
+        ),
+        band(BandType::Bell, 2_560.0, -2.0, 1.0),
+        band(BandType::Bell, 5_120.0, 3.0, 1.0),
+        moving(
+            band(BandType::HighShelf, 10_240.0, -2.0, 0.707),
+            -36.0,
+            -6.0,
+            0.5,
+            50.0,
+            8.0,
+        ),
+    ];
+    if ms {
+        bands[2].channel = BandChannel::Mid;
+        bands[4].channel = BandChannel::Side;
+    }
+    if !dynamic {
+        for b in &mut bands {
+            b.dynamic = None;
+        }
+    }
+    EqParams {
+        bands,
+        phase: Phase::Minimum,
+        gain_db: 0.0,
+    }
+}
+
+/// 動く EQ（M18 段 4）の格子 G・刻み Δ の測り：G・Δ ごとに、表の流し解き・核の描画の時間（ns / チャンネルの標本）と、
+/// 出力の差（差のパワー ÷ 理想の出力のパワー（dB）・差の最大（dBFS））。差は 3 つ：理想（G = 1・Δ = 0.001 dB。G = 1 は
+/// 毎標本の包絡線）との差、
+/// 格子だけの差（同じ G で Δ = 0.001 の出力との差を除いた、Δ = 0.001 で G の出力と理想の差）、刻みだけの差（同じ G で
+/// Δ = 0.001 の出力との差）。動きを外した同じ 8 バンド（`EqMachine`）を比べに出す。10 秒の 48 kHz ステレオ（揺らした雑音）。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn eq_dynamic_quant_timings() {
+    use kura_engine::audio::state::Stateful;
+    use kura_engine::ops::audio::eq::{EqMachine, resolve};
+    use kura_engine::ops::audio::eq_dynamic::{DynEqMachine, Quant};
+    let n = 10 * RATE as usize;
+    let limits = Limits::default();
+    let cx = AnalyzeCx {
+        mon: &NoMonitor,
+        limits: &limits,
+    };
+    let [(_, wobble), _] = inputs(n);
+    let v = value(&wobble);
+    let Value::Audio(a) = &v else { unreachable!() };
+    let grid = kura_engine::audio::state::STATE_GRID;
+    // 3 回流して最小の時間（覚えは温まる）と、1 回目（覚えが冷えた）の流し解き
+    let cold = std::cell::Cell::new(0f64);
+    let run = |m: Arc<dyn Stateful>| -> (f64, f64, Vec<Vec<f32>>) {
+        let (mut solve, mut draw) = (f64::MAX, f64::MAX);
+        let mut planes = Vec::new();
+        for i in 0..3 {
+            let t = std::time::Instant::now();
+            let table = TableBuilder::solve(m.clone(), grid, &v, &cx).unwrap();
+            let ns = t.elapsed().as_secs_f64() * 1e9 / (2 * n) as f64;
+            if i == 0 {
+                cold.set(ns);
+            }
+            solve = solve.min(ns);
+            let k = StatefulKernel::new(m.clone(), grid, Arc::new(table), a.clone()).unwrap();
+            let t = std::time::Instant::now();
+            let out = render_all(&k, AudioMeta::default(), &NoMonitor).unwrap();
+            draw = draw.min(t.elapsed().as_secs_f64() * 1e9 / (2 * n) as f64);
+            let Value::Audio(o) = out else { unreachable!() };
+            planes = (0..2)
+                .map(|c| {
+                    let mut p = vec![0f32; n];
+                    o.read(c, 0, &mut p).unwrap();
+                    p
+                })
+                .collect();
+        }
+        (solve, draw, planes)
+    };
+    // 差のパワー（dB。`power` に対する比）と差の最大（dBFS）
+    let diff = |x: &[Vec<f32>], y: &[Vec<f32>], power: f64| -> (f64, f64) {
+        let (mut e2, mut emax) = (0f64, 0f64);
+        for (p, q) in x.iter().flatten().zip(y.iter().flatten()) {
+            let e = f64::from(*p) - f64::from(*q);
+            e2 += e * e;
+            emax = emax.max(e.abs());
+        }
+        (10.0 * (e2 / power).log10(), 20.0 * emax.log10())
+    };
+    let fine = 0.001;
+    for (route, ms) in [("独立", false), ("M/S", true)] {
+        let still = resolve(&eq8_dynamic(ms, false), RATE, 2).unwrap();
+        let (s0, d0, _) = run(Arc::new(EqMachine::new(&still, 2, 1.0)));
+        let r = resolve(&eq8_dynamic(ms, true), RATE, 2).unwrap();
+        let with = |g: u64, step_db: f64| {
+            run(Arc::new(
+                DynEqMachine::with_quant(&r, 2, 1.0, RATE, Quant { grid: g, step_db }).unwrap(),
+            ))
+        };
+        let (_, _, ideal) = with(1, fine);
+        let power: f64 = ideal.iter().flatten().map(|x| f64::from(*x).powi(2)).sum();
+        eprintln!(
+            "\n{route}（8 バンド・4 つ動く）：動かない 8 バンド 流し解き {s0:.1} ns・描画 {d0:.1} ns"
+        );
+        // 係数 1 つの設計の手間（型ごと）
+        for b in r.bands.iter().filter_map(|b| b.dynamic.as_ref()) {
+            let reps = 100_000;
+            let t = std::time::Instant::now();
+            let mut acc = 0f64;
+            for i in 0..reps {
+                let s = kura_engine::ops::audio::eq_dynamic::design(
+                    b,
+                    b.gain_db - (i % 600) as f64 * 0.05,
+                );
+                acc += s.b0;
+            }
+            let ns = t.elapsed().as_secs_f64() * 1e9 / reps as f64;
+            eprintln!("設計 {:?}：{ns:.0} ns / 段（{acc:.1}）", b.kind);
+        }
+        eprintln!(
+            "| G | Δ dB | 流し解き ns（冷えた） | 描画 ns | 理想との差 dB | 差の最大 dBFS | 格子だけ dB（最大） | 刻みだけ dB（最大） |"
+        );
+        eprintln!("|---|---|---|---|---|---|---|---|");
+        for g in [1u64, 4, 8, 16, 32, 64] {
+            let (_, _, base) = with(g, fine);
+            let (gp, gm) = diff(&base, &ideal, power);
+            for step_db in [0.01, 0.02, 0.05, 0.1] {
+                let (s, d, got) = with(g, step_db);
+                let c = cold.get();
+                let (ep, em) = diff(&got, &ideal, power);
+                let (sp, sm) = diff(&got, &base, power);
+                eprintln!(
+                    "| {g} | {step_db} | {s:.1}（{c:.1}） | {d:.1} | {ep:.1} | {em:.1} | {gp:.1}（{gm:.1}） | {sp:.1}（{sm:.1}） |"
+                );
+            }
+        }
+    }
+}
+
+/// 動く EQ 1 つ（trim → `audio.eq` v2。M18 段 4）：8 バンド・4 つ動く（独立・M/S）と、動きを外した同じ 8 バンド。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn eq_dynamic_single_timings() {
+    let secs = secs();
+    let frames = secs * u64::from(RATE);
+    let engine = Engine::new().unwrap();
+    eprintln!("{secs} 秒・48 kHz ステレオ・audio.eq v2 1 つ（8 バンド）");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("|---|---|---|---|---|");
+    for (name, ms, dynamic) in [
+        ("動かない", false, false),
+        ("4 つ動く・独立", false, true),
+        ("4 つ動く・M/S", true, true),
+    ] {
+        let mut g = Graph::new_single();
+        g.push_linear(
+            "audio.trim",
+            1,
+            json!({ "start": 123, "end": frames - 77 }),
+            1,
+        )
+        .unwrap();
+        g.push_linear(
+            "audio.eq",
+            2,
+            serde_json::to_value(eq8_dynamic(ms, dynamic)).unwrap(),
+            2,
+        )
+        .unwrap();
+        measure(&engine, name, &g, frames);
+    }
+}
+
+/// 動く EQ を頭にした本物の鎖（M18 段 4）：trim → audio.eq v2（8 バンド・4 つ動く）→ audio.compress（クリーン）→
+/// audio.limit → gain（`limit_chain_timings` の eq を動く EQ にしたもの）。
+#[test]
+#[ignore = "測り（--release -- --ignored --nocapture）"]
+fn eq_dynamic_chain_timings() {
+    use kura_engine::ops::audio::compress::{CompressParams, Ratio, Style};
+    use kura_engine::ops::audio::limit::LimitParams;
+    let secs = secs();
+    let frames = secs * u64::from(RATE);
+    let engine = Engine::new().unwrap();
+    let clean = CompressParams {
+        style: Style::Clean,
+        detection: Detection::Rms,
+        attack_ms: 10.0,
+        release_ms: 120.0,
+        threshold_db: -20.0,
+        ratio: Ratio::Finite(3.0),
+        knee_db: 6.0,
+        link: 100.0,
+        ..CompressParams::default()
+    };
+    let limit = LimitParams {
+        ceiling_db: -1.0,
+        input_gain_db: 3.0,
+        lookahead_ms: 1.5,
+        release_ms: 50.0,
+        link: 100.0,
+    };
+    let mut g = Graph::new_single();
+    g.push_linear(
+        "audio.trim",
+        1,
+        json!({ "start": 123, "end": frames - 77 }),
+        1,
+    )
+    .unwrap();
+    g.push_linear(
+        "audio.eq",
+        2,
+        serde_json::to_value(eq8_dynamic(false, true)).unwrap(),
+        2,
+    )
+    .unwrap();
+    g.push_linear(
+        "audio.compress",
+        1,
+        serde_json::to_value(&clean).unwrap(),
+        3,
+    )
+    .unwrap();
+    g.push_linear("audio.limit", 1, serde_json::to_value(&limit).unwrap(), 4)
+        .unwrap();
+    g.push_linear("audio.gain", 1, json!({ "db": -0.5 }), 5)
+        .unwrap();
+    eprintln!("{secs} 秒・48 kHz ステレオ・動く EQ の鎖");
+    eprintln!("| 鎖 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("|---|---|---|---|---|");
+    measure(&engine, "eq（動く）→ compress → limit", &g, frames);
 }

@@ -28,6 +28,7 @@
 //! 持ち続ける分は 86 MiB 以下。ADR-241）。どれも `#[ignore]`。`--release` で回す。
 //!
 //! M18 段 3：小さいケースにリミッター（状態の表の道と、確かめて直す段の列）の `wav-limit-flac` を足した。
+//! M18 段 4：動く EQ（係数の覚え。`audio.eq` v2）の `wav-eq-dynamic-flac` を足した。
 //!
 //! 子プロセスは、このテストのバイナリ自身を `--exact mem_smoke::tests::child --ignored` で起こす（環境変数でケースと段を
 //! 渡す）。`/usr/bin/time -l` がない・peak memory footprint を出さない環境（Linux）では確かめずに通す（CI の Linux の job は
@@ -318,6 +319,49 @@ mod tests {
                         1,
                         json!({ "ceilingDb": -1.0, "inputGainDb": 12.0, "lookaheadMs": 20.0,
                             "releaseMs": 100.0, "link": 100.0 }),
+                    )
+                    .unwrap()
+                },
+                format_out: "flac",
+                opts: || json!({}),
+            },
+            // WAV の読み・動く EQ（M/S と L/R の動くバンド 8 つ。幅 ±30 dB で係数の覚えがいちばん多い形。状態の表の道。
+            // M18 段 4）・FLAC の書き
+            Case {
+                name: "wav-eq-dynamic-flac",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::AudioNoise {
+                            rate: 48_000,
+                            channels: 2,
+                            frames: 48_000 * 4,
+                            seed: 7,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({}),
+                },
+                format_in: "wav",
+                graph: || {
+                    let moving = |kind: &str, freq: f64, channel: &str, range: f64| {
+                        json!({ "type": kind, "freq": freq, "gainDb": 0.0, "q": 1.0, "channel": channel,
+                            "dynamic": { "thresholdDb": -40.0, "rangeDb": range, "attackMs": 1.0,
+                                "releaseMs": 80.0, "ratio": 8.0 } })
+                    };
+                    single_node_graph(
+                        "audio.eq",
+                        2,
+                        json!({ "bands": [
+                            moving("lowShelf", 120.0, "all", -30.0),
+                            moving("bell", 400.0, "mid", 30.0),
+                            moving("bell", 900.0, "side", -30.0),
+                            moving("bell", 2_000.0, "left", 30.0),
+                            moving("bell", 3_500.0, "right", -30.0),
+                            moving("bell", 5_000.0, "all", 30.0),
+                            moving("bell", 7_000.0, "mid", -30.0),
+                            moving("highShelf", 10_000.0, "all", -30.0),
+                        ], "phase": "minimum", "gainDb": 0.0 }),
                     )
                     .unwrap()
                 },

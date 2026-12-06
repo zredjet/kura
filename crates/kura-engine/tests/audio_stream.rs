@@ -830,6 +830,8 @@ fn audio_analyses(engine: &Engine) -> Vec<std::sync::Arc<dyn kura_engine::analys
         "audio.compress_state",
         // M18 段 3：リミッターの状態の表（内部用）
         "audio.limit_state",
+        // M18 段 4：動くバンドのあるイコライザの状態の表（内部用）
+        "audio.eq_dynamic_state",
     ];
     let all: Vec<_> = ids
         .iter()

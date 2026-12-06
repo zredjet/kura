@@ -1443,7 +1443,7 @@ fn seeds_reach_indexed_aseprite() {
     assert!(indexed);
 }
 
-/// イコライザの引数の種（M17 段 9）が、断る・段のない・最小位相・直線位相のどれにも届き、どれも確かめを通る。
+/// イコライザの引数の種（M17 段 9）が、断る・段のない・最小位相・動くバンド（M18 段 4）・直線位相のどれにも届き、どれも確かめを通る。
 #[test]
 fn eq_args_seeds_reach_every_path() {
     use kura_engine::testing::eq_args::{EqOutcome, eq_args_case, eq_args_seeds};
@@ -1457,6 +1457,7 @@ fn eq_args_seeds_reach_every_path() {
         EqOutcome::Refused,
         EqOutcome::Plain,
         EqOutcome::Minimum,
+        EqOutcome::Dynamic,
         EqOutcome::Linear,
     ] {
         assert!(seen.contains(&want), "{want:?} に届く種がありません");

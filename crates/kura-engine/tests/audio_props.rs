@@ -191,6 +191,27 @@ fn random_eq_params_reach_the_frozen_limits() {
     }
 }
 
+/// 動きの項目（M18 段 4）：許す所（`audio.eq` v2）は `null` を動きなしとして読み、許さない所（凍結した v1 の契約：
+/// `audio.eq_state` v1・コンプのサイドチェーン）は `null` も断る。動かせない型の動きは断る。
+#[test]
+fn dynamic_key_is_refused_where_not_allowed() {
+    use kura_engine::ops::audio::eq::bands_out_of_range;
+    use serde_json::json;
+    let bell = |d: Option<serde_json::Value>| match d {
+        Some(d) => json!([{ "type": "bell", "freq": 1000.0, "dynamic": d }]),
+        None => json!([{ "type": "bell", "freq": 1000.0 }]),
+    };
+    let none = bell(None);
+    let some = bell(Some(json!({ "rangeDb": -6.0 })));
+    let null = bell(Some(serde_json::Value::Null));
+    assert!(!bands_out_of_range(&none, false) && !bands_out_of_range(&none, true));
+    assert!(!bands_out_of_range(&some, true) && bands_out_of_range(&some, false));
+    assert!(!bands_out_of_range(&null, true) && bands_out_of_range(&null, false));
+    let cut = |d: serde_json::Value| json!([{ "type": "lowCut", "freq": 100.0, "dynamic": d }]);
+    assert!(bands_out_of_range(&cut(json!({ "rangeDb": -6.0 })), true));
+    assert!(!bands_out_of_range(&cut(serde_json::Value::Null), true));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
