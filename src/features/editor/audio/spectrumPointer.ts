@@ -232,7 +232,7 @@ export const SPECTRUM_POINTER = {
     return true;
   },
 
-  /** 右クリック：点なら型・チャンネル・オン／オフのメニュー（開いたら真）。 */
+  /** 右クリック：点なら型・チャンネル（サイドチェーンはなし）・オン／オフのメニュー（開いたら真）。 */
   contextMenu(clientX: number, clientY: number, x: number, y: number): boolean {
     const c = spectrumController();
     const target = eqTargetParams();
@@ -256,14 +256,19 @@ export const SPECTRUM_POINTER = {
           onSelect: () => put(withType(b, type)),
         })),
       },
-      {
-        label: ts.bandChannel,
-        submenu: BAND_CHANNELS.map((channel) => ({
-          label: ts.bandChannels[channel],
-          checked: b.channel === channel,
-          onSelect: () => set({ channel }),
-        })),
-      },
+      // サイドチェーンのフィルタはチャンネルを選ばない（エンジンは 1 チャンネルとして当てる。M18 段 5）
+      ...(target.param === 'sidechain'
+        ? []
+        : [
+            {
+              label: ts.bandChannel,
+              submenu: BAND_CHANNELS.map((channel) => ({
+                label: ts.bandChannels[channel],
+                checked: b.channel === channel,
+                onSelect: () => set({ channel }),
+              })),
+            },
+          ]),
       'separator',
       {
         label: b.enabled ? ts.bandOff : ts.bandOn,

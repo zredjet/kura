@@ -29,16 +29,18 @@ import {
   newBell,
   newDynamic,
   readEq,
+  readEqOf,
   withType,
 } from './eqModel';
 
 const ts = ja.editor.audio.spectrum;
 
-/** ノードの今のバンドの列（頭の文書 ＋ 手元の値）。 */
+/** ノードの今のバンドの列（頭の文書 ＋ 手元の値。コンプレッサーはサイドチェーンのフィルタ。M18 段 5）。 */
 export function useEqBands(node: number): EqBand[] {
+  const op = useEditorStore((s) => s.doc.nodes[node]?.op);
   const params = useEditorStore((s) => s.doc.nodes[node]?.params);
   const local = useAudioStore((s) => s.eqLocal);
-  return local && local.node === node ? local.bands : readEq(params).bands;
+  return local && local.node === node ? local.bands : readEqOf(op, params).bands;
 }
 
 /** バンドの中身（「ベル · 2.80 kHz · −5.0 dB · Q 6.00」）。 */

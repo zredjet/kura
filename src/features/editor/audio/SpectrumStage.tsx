@@ -16,13 +16,13 @@ import {
   useAudioStore,
   usableChannel,
   useEqPort,
+  useSpectrumEdit,
 } from './audioStore';
 import { SPECTRUM_READING_ID } from './AudioCapsule';
 import { dbText, freqText } from './eqModel';
 import { SPECTRUM_POINTER } from './spectrumPointer';
 import { noteOf } from './spectrumMath';
 import { DEFAULT_SPECTRUM_COLORS, type SpectrumColors } from './drawSpectrum';
-import { targetNode } from './handles';
 import { SPECTRUM_CHOICES } from './spectrumController';
 import { SpectrogramStage } from './SpectrogramStage';
 import { measureWaveInsets, readWaveMetrics, WaveStage } from './WaveStage';
@@ -93,10 +93,9 @@ function channelOptions(channels: number): { value: string; label: string }[] {
 
 /** 面の左上の凡例（線の見本つき。押せない文字）。 */
 function SpectrumLegend({ left }: { left: number }) {
-  const doc = useEditorStore((s) => s.doc);
-  const selected = useEditorStore((s) => s.selected);
-  // 見るイコライザがなければ「出力」だけ
-  const hasTarget = targetNode(doc, selected, 'audio.eq') !== null;
+  // 見るイコライザがなければ「出力」だけ。サイドチェーンを直しているなら、そのコンプレッサーの入力だけ（M18 段 5）
+  const { node, sidechain } = useSpectrumEdit();
+  const hasTarget = node !== null && !sidechain;
   return (
     <ul
       className={styles.specLegend}
@@ -104,9 +103,12 @@ function SpectrumLegend({ left }: { left: number }) {
       aria-label={ts.legendLabel}
       data-spec-chip=""
     >
+      {sidechain && (
+        <li className={styles.legendTitle}>{ja.editor.audio.dynamics.sidechainLegend}</li>
+      )}
       <li>
         <span className={`${styles.swatch} ${styles.swatchPost}`} aria-hidden="true" />
-        {hasTarget ? ts.legend.post : ts.legend.output}
+        {sidechain ? ts.legend.input : hasTarget ? ts.legend.post : ts.legend.output}
       </li>
       {hasTarget && (
         <li>

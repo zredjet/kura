@@ -391,6 +391,83 @@ describe('スペクトルの面（M17 段 5）', () => {
   });
 });
 
+describe('ダイナミクスの右パネル（M18 段 5）', () => {
+  const d = a.dynamics;
+  const lowCut = {
+    type: 'lowCut',
+    freq: 120,
+    gainDb: 0,
+    q: 0.707,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const bell = { ...lowCut, type: 'bell', freq: 3_000, gainDb: 6, q: 1 };
+
+  beforeEach(() => {
+    useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null, bypass: null });
+  });
+
+  it('コンプレッサー：スタイルの下に伝達の曲線とメーター、サイドチェーンは要約と［スペクトルで直す］', () => {
+    openState([
+      node(5, 'audio.compress', {
+        style: 'clean',
+        thresholdDb: -18,
+        ratio: 4,
+        kneeDb: 6,
+        sidechain: [lowCut, bell, { ...bell, freq: 8_000, enabled: false }],
+      }),
+    ]);
+    useEditorStore.setState({ selected: 5 });
+    render(<Editor />);
+    const curve = screen.getByRole('img', {
+      name: d.curveCompress('−18.0', t.compressionRatio('4'), '6.0'),
+    });
+    const meters = screen.getByRole('group', { name: d.meters });
+    expect(within(meters).getAllByText(d.meterNone)).toHaveLength(3);
+    // スタイルのセグメントの下、しきい値の欄の上
+    const style = screen.getByRole('group', { name: t.ops['audio.compress']?.params.style });
+    const threshold = screen.getByText(t.ops['audio.compress']?.params.thresholdDb ?? '');
+    expect(style.compareDocumentPosition(curve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      curve.compareDocumentPosition(threshold) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // サイドチェーン（詳しい設定の中）：有効なバンドの要約
+    expect(
+      screen.getByText(d.sidechainSummary(['ローカット 120 Hz', 'ベル 3.00 kHz 6.0 dB'])),
+    ).toBeInTheDocument();
+    const edit = screen.getByRole('button', { name: d.sidechainEdit });
+    expect(edit).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(edit);
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: 5 });
+    expect(edit).toHaveAttribute('aria-pressed', 'true');
+    // 面の凡例はサイドチェーンの題とコンプレッサーの入力だけ。カプセルに［一時的に外して聞く］はない
+    const legend = screen.getByRole('list', { name: a.spectrum.legendLabel });
+    expect(within(legend).getByText(d.sidechainLegend)).toBeInTheDocument();
+    expect(within(legend).getByText(a.spectrum.legend.input)).toBeInTheDocument();
+    expect(within(legend).queryByText(a.spectrum.legend.pre)).toBeNull();
+    expect(screen.queryByRole('button', { name: a.spectrum.bypass })).toBeNull();
+    // もう一度押すとやめる（面はスペクトルのまま）
+    fireEvent.click(edit);
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: null });
+  });
+
+  it('サイドチェーンがなければ「なし」。リミッターは欄の前に曲線（上限・入力の利得）とメーター', () => {
+    openState([node(5, 'audio.compress', {}), node(6, 'audio.limit', { ceilingDb: -1 })]);
+    useEditorStore.setState({ selected: 5 });
+    const { unmount } = render(<Editor />);
+    expect(screen.getByText(d.sidechainNone)).toBeInTheDocument();
+    unmount();
+    useEditorStore.setState({ selected: 6 });
+    render(<Editor />);
+    const curve = screen.getByRole('img', { name: d.curveLimit('−1.0', '0.0') });
+    const ceiling = screen.getByText(t.ops['audio.limit']?.params.ceilingDb ?? '');
+    expect(curve.compareDocumentPosition(ceiling) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('group', { name: d.meters })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: d.sidechainEdit })).toBeNull();
+  });
+});
+
 describe('スペクトログラムの面（M17 段 8）', () => {
   it('切り替えの 3 つ目（⌘3）。右下は表示の幅、下の段は選択の欄、左下に作っている進み', () => {
     openState([node(5, 'audio.eq')]);

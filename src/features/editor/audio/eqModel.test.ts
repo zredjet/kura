@@ -5,6 +5,7 @@ import {
   approxCompatible,
   bandPoint,
   bandsJson,
+  bandsParamOf,
   bandwidthOct,
   canMove,
   clampDynamic,
@@ -20,6 +21,7 @@ import {
   qHandles,
   qOfBandwidth,
   readEq,
+  readEqOf,
   soloBandOf,
   withType,
 } from './eqModel';
@@ -175,5 +177,31 @@ describe('イコライザの引数を画面で扱う', () => {
     expect(dbText(-5)).toBe('−5.0 dB');
     expect(dbText(3.25)).toBe('3.3 dB');
     expect(dbText(-0.01)).toBe('0.0 dB');
+  });
+});
+
+describe('サイドチェーンのフィルタを面で扱う（M18 段 5）', () => {
+  it('コンプレッサーは sidechain を最小位相・利得 0 で読み、動きは落とす。ほかは bands', () => {
+    expect(bandsParamOf('audio.compress')).toBe('sidechain');
+    expect(bandsParamOf('audio.eq')).toBe('bands');
+    expect(bandsParamOf(undefined)).toBe('bands');
+    const dyn = { thresholdDb: -20, rangeDb: -6, attackMs: 10, releaseMs: 100, ratio: 2 };
+    const p = readEqOf('audio.compress', {
+      thresholdDb: -18,
+      sidechain: [{ type: 'bell', freq: 200, gainDb: 3, dynamic: dyn }],
+    });
+    expect(p.phase).toBe('minimum');
+    expect(p.gainDb).toBe(0);
+    expect(p.bands).toHaveLength(1);
+    expect(p.bands[0]).toMatchObject({ type: 'bell', freq: 200, gainDb: 3 });
+    expect(p.bands[0]?.dynamic).toBeUndefined();
+    expect(readEqOf('audio.compress', {}).bands).toEqual([]);
+    expect(readEqOf('audio.compress', null).bands).toEqual([]);
+    // イコライザは今までどおり
+    expect(readEqOf('audio.eq', { bands: [], phase: 'linear', gainDb: 2 })).toEqual({
+      bands: [],
+      phase: 'linear',
+      gainDb: 2,
+    });
   });
 });

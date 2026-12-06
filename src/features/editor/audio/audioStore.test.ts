@@ -35,6 +35,9 @@ import {
 import {
   AUDIO_ADAPTER,
   audioController,
+  editSidechain,
+  endSidechainEdit,
+  eqTargetParams,
   audioPlayer,
   type AudioViewSummary,
   MEASURE_RETRY_MS,
@@ -1459,5 +1462,118 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
       type: 'commit',
       edit: { type: 'addNode', at: 1, op: 'audio.eq' },
     });
+  });
+});
+
+describe('サイドチェーンをスペクトルで直す（M18 段 5）', () => {
+  const lowCut = {
+    type: 'lowCut',
+    freq: 120,
+    gainDb: 0,
+    q: 0.707,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const doc = {
+    order: [5, 6],
+    nodes: {
+      5: {
+        id: 5,
+        op: 'audio.compress',
+        v: 1,
+        enabled: true,
+        params: { thresholdDb: -18, ratio: 4, sidechain: [lowCut] },
+      },
+      6: {
+        id: 6,
+        op: 'audio.eq',
+        v: 2,
+        enabled: true,
+        params: { bands: [], phase: 'minimum', gainDb: 0 },
+      },
+    },
+    outputs: [],
+  } as never;
+
+  async function openChain() {
+    await open();
+    useEditorStore.setState({ doc, selected: 5 });
+    editSidechain(5);
+    const c = spectrumController();
+    if (!c) throw new Error('面がない');
+    c.resize(800, 400, 1);
+    c.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
+    vi.mocked(stepEdit).mockImplementation(() => new Promise(() => undefined));
+    return c;
+  }
+
+  it('［スペクトルで直す］：スペクトルの面に移り、頼みの spec はコンプレッサーの入力だけ。面のバンドはサイドチェーン（最小位相・利得 0）', async () => {
+    const c = await openChain();
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: 5 });
+    expect(c.targetNode).toBe(5);
+    expect(
+      audioController()
+        ?.viewport()
+        .spec?.map((r) => [r.node, r.side]),
+    ).toEqual([[5, 'input']]);
+    expect(eqTargetParams()).toMatchObject({
+      node: 5,
+      param: 'sidechain',
+      params: { phase: 'minimum', gainDb: 0, bands: [{ type: 'lowCut', freq: 120 }] },
+    });
+  });
+
+  it('面の手は引数 sidechain に送る。右クリックにチャンネルはなく、外して聞く・ソロはない', async () => {
+    const c = await openChain();
+    SPECTRUM_POINTER.doubleClick(c.xOfFreq(3_000), c.yOfEqDb(6));
+    await flush();
+    const steps = vi.mocked(stepEdit).mock.calls[0]?.[1];
+    expect(steps?.[0]).toMatchObject({
+      type: 'commit',
+      edit: { type: 'setParam', node: 5, key: 'sidechain' },
+    });
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(2);
+    expect(SPECTRUM_POINTER.contextMenu(10, 10, c.xOfFreq(3_000), c.yOfEqDb(6))).toBe(true);
+    const labels = (useMenuStore.getState().menu?.entries ?? []).map((e) =>
+      e === 'separator' ? '-' : e.label,
+    );
+    expect(labels).not.toContain(ja.editor.audio.spectrum.bandChannel);
+    expect(labels).toContain(ja.editor.audio.spectrum.bandType);
+    useMenuStore.getState().close();
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBeNull();
+    setEqBand(0);
+    toggleSolo();
+    await flush();
+    expect(useAudioStore.getState().soloOn).toBe(false);
+  });
+
+  it('ほかのノードを選ぶ・波形に戻る・ノードが消えるとやめる（見るイコライザに戻る）。もう一度押してもやめる', async () => {
+    const c = await openChain();
+    selectNode(6);
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+    expect(c.targetNode).toBe(6);
+    selectNode(5);
+    editSidechain(5);
+    expect(useAudioStore.getState().sidechainEdit).toBe(5);
+    setAudioFace('wave');
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+    editSidechain(5);
+    endSidechainEdit();
+    expect(useAudioStore.getState()).toMatchObject({ sidechainEdit: null, face: 'spectrum' });
+    expect(c.targetNode).toBe(6);
+    editSidechain(5);
+    useEditorStore.setState({
+      doc: {
+        order: [6],
+        nodes: { 6: (doc as { nodes: Record<number, unknown> }).nodes[6] },
+        outputs: [],
+      } as never,
+    });
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+    // コンプレッサーでないノードは直さない
+    editSidechain(6);
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
   });
 });

@@ -45,6 +45,32 @@ export function paramSteps(node: number, key: string, g: ParamGesture): EditStep
   }
 }
 
+/**
+ * 引数のいくつかを同時に替える操作（伝達の曲線の点のドラッグ。M18 段 5）：`values` を今の引数 `params` に重ねた引数の全体を
+ * `setParams` で送る（送り方は `paramSteps` と同じ）。
+ */
+export function paramsSteps(
+  node: number,
+  params: { [key: string]: JsonValue },
+  g: ParamGesture,
+): EditStepDto[] {
+  const edit = (value: JsonValue): EditDto => ({
+    type: 'setParams',
+    node,
+    params: { ...params, ...(value as { [key: string]: JsonValue }) },
+  });
+  switch (g.kind) {
+    case 'drag':
+      return [{ type: 'preview', edit: edit(g.value) }];
+    case 'nudge':
+      return [{ type: 'commit', edit: edit(g.value), mode: 'merge' }];
+    case 'set':
+      return [{ type: 'commit', edit: edit(g.value), mode: 'step' }];
+    default:
+      return paramSteps(node, '', g);
+  }
+}
+
 /** 1 手で確定する。 */
 export function commitStep(edit: EditDto): EditStepDto {
   return { type: 'commit', edit, mode: 'step' };

@@ -154,6 +154,31 @@ export function readEq(params: JsonValue | undefined): EqParams {
   };
 }
 
+/** バンドの列を持つ引数（イコライザは `bands`、コンプレッサーはサイドチェーンのフィルタ `sidechain`。M18 段 5）。 */
+export type BandsParam = 'bands' | 'sidechain';
+
+/** 操作のバンドの列の引数（コンプレッサーなら `sidechain`）。 */
+export function bandsParamOf(op: string | undefined): BandsParam {
+  return op === 'audio.compress' ? 'sidechain' : 'bands';
+}
+
+/**
+ * 操作の引数から面が直すバンドの列を読む（M18 段 5）：コンプレッサーはサイドチェーンのフィルタ（最小位相・利得 0。
+ * チャンネルの指定と動きは見ない：エンジンは 1 チャンネルとして当て、動きは断る）。ほかは `readEq`。
+ */
+export function readEqOf(op: string | undefined, params: JsonValue | undefined): EqParams {
+  if (op !== 'audio.compress') return readEq(params);
+  const p = (
+    params && typeof params === 'object' && !Array.isArray(params) ? params : {}
+  ) as Record<string, JsonValue>;
+  const bands = readEq({ bands: p.sidechain ?? [] }).bands.map((b): EqBand => {
+    const next = { ...b };
+    delete next.dynamic;
+    return next;
+  });
+  return { bands, phase: 'minimum', gainDb: 0 };
+}
+
 /**
  * バンドの列を引数の `bands` の JSON に（動きのないバンドは `dynamic` を書かない：v1 と同じ正規の形。動かせない型の
  * `dynamic` も書かない：Rust は範囲の外として断る）。

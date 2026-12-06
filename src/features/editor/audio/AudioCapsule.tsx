@@ -18,6 +18,7 @@ import {
   setSelection,
   toggleBypass,
   useAudioStore,
+  useSpectrumEdit,
 } from './audioStore';
 import {
   clearLoop,
@@ -259,7 +260,8 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
  * その幅で省略する）。面の読み上げ（`aria-describedby`）も同じ読みを使う。
  */
 function SpectrumFields() {
-  const node = useEditorStore((s) => targetNode(s.doc, s.selected, 'audio.eq'));
+  // 面が直すバンドの列（サイドチェーンは外して聞かない。M18 段 5）
+  const { node, sidechain } = useSpectrumEdit();
   const bypass = useAudioStore((s) => s.bypass);
   const audition = useAudioStore((s) => s.view?.audition ?? null);
   // 外した音を用意している間（長い音声の流し解き。それまでは外していない音を鳴らす）
@@ -273,7 +275,7 @@ function SpectrumFields() {
       <span id={SPECTRUM_READING_ID} className={styles.specReading}>
         {node === null ? ts.usage : <BandReading node={node} />}
       </span>
-      {node !== null && (
+      {node !== null && !sidechain && (
         <button
           type="button"
           className={editorStyles.pill}

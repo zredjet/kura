@@ -1,0 +1,184 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ja } from '../../../i18n/ja';
+import { sendParam, sendParams, useEditorStore } from '../editorStore';
+import { audioController } from './audioStore';
+import { deepestOf, DynamicsHeader, dynamicsHeaderAfter, meterFraction } from './DynamicsHeader';
+import type { DynSample } from './dynTiles';
+
+vi.mock('../editorStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../editorStore')>()),
+  sendParam: vi.fn(() => 1),
+  sendParams: vi.fn(() => 1),
+}));
+
+vi.mock('./audioStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./audioStore')>()),
+  audioController: vi.fn(() => null),
+}));
+
+const d = ja.editor.audio.dynamics;
+/** 曲線の左の余白と大きさ（CSS px）。jsdom の矩形は 0 なので、clientX − 22 が曲線の x。 */
+const PAD_L = 22;
+const SIZE = 176;
+const px = (db: number) => ((db + 60) / 60) * SIZE;
+
+function setDoc(op: string, params: Record<string, unknown>) {
+  useEditorStore.setState({
+    doc: {
+      order: [5],
+      nodes: { 5: { id: 5, op, v: 1, enabled: true, params, log: null } },
+      outputs: [],
+    } as never,
+  });
+}
+
+let frames: FrameRequestCallback[] = [];
+
+beforeEach(() => {
+  vi.mocked(sendParam).mockClear();
+  vi.mocked(sendParams).mockClear();
+  vi.mocked(audioController).mockReturnValue(null);
+  frames = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    frames.push(cb);
+    return frames.length;
+  });
+  vi.stubGlobal('cancelAnimationFrame', () => undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** 描く時刻を 1 回進める。 */
+function tick() {
+  const now = frames;
+  frames = [];
+  act(() => {
+    for (const cb of now) cb(0);
+  });
+}
+
+describe('ダイナミクスの見出し（M18 段 5）', () => {
+  it('見出しの置き場：コンプレッサーはスタイルの下、リミッターは欄の前。ほかの操作では出さない', () => {
+    expect(dynamicsHeaderAfter('audio.compress')).toBe('style');
+    expect(dynamicsHeaderAfter('audio.limit')).toBeNull();
+    setDoc('audio.gain', { db: 0 });
+    const { container } = render(<DynamicsHeader node={5} op="audio.gain" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('曲線は要約を読む画像。しきい値の点を左右にドラッグするとしきい値（⌥ で 1/10）、離して確定', () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 });
+    const { container } = render(<DynamicsHeader node={5} op="audio.compress" />);
+    const curve = screen.getByRole('img', {
+      name: d.curveCompress('−18.0', ja.editor.compressionRatio('4'), '6.0'),
+    });
+    const handle = container.querySelector('[data-curve-handle="threshold"]') as Element;
+    const x0 = PAD_L + px(-18);
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: x0, clientY: 100 });
+    fireEvent.pointerMove(curve, { pointerId: 1, clientX: x0 + px(-45), clientY: 100 });
+    expect(sendParam).toHaveBeenLastCalledWith(5, 'thresholdDb', { kind: 'drag', value: -3 });
+    // 手元の値で描き直す
+    expect(
+      screen.getByRole('img', {
+        name: d.curveCompress('−3.0', ja.editor.compressionRatio('4'), '6.0'),
+      }),
+    ).toBeInTheDocument();
+    fireEvent.pointerMove(curve, {
+      pointerId: 1,
+      altKey: true,
+      clientX: x0 + px(-45),
+      clientY: 100,
+    });
+    expect(sendParam).toHaveBeenLastCalledWith(5, 'thresholdDb', { kind: 'drag', value: -16.5 });
+    fireEvent.pointerUp(curve, { pointerId: 1, clientX: x0, clientY: 100 });
+    expect(sendParam).toHaveBeenLastCalledWith(5, '', { kind: 'release' });
+  });
+
+  it('しきい値より上の線を上下にドラッグすると、点を通る比。ニーの端は左右で幅。esc でやめる', () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 });
+    const { container } = render(<DynamicsHeader node={5} op="audio.compress" />);
+    const curve = screen.getByRole('img');
+    const line = container.querySelector('[data-curve-handle="ratio"]') as Element;
+    const x = PAD_L + px(-6);
+    fireEvent.pointerDown(line, { button: 0, pointerId: 2, clientX: x, clientY: 60 });
+    fireEvent.pointerMove(curve, { pointerId: 2, clientX: x, clientY: SIZE - px(-12) });
+    expect(sendParam).toHaveBeenLastCalledWith(5, 'ratio', { kind: 'drag', value: 2 });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(sendParam).toHaveBeenLastCalledWith(5, '', { kind: 'cancel' });
+    // 手元の値を捨てる
+    expect(curve).toHaveAccessibleName(
+      d.curveCompress('−18.0', ja.editor.compressionRatio('4'), '6.0'),
+    );
+
+    vi.mocked(sendParam).mockClear();
+    const hi = container.querySelector('[data-curve-handle="kneeHi"]') as Element;
+    const k0 = PAD_L + px(-15);
+    fireEvent.pointerDown(hi, { button: 0, pointerId: 3, clientX: k0, clientY: 60 });
+    fireEvent.pointerMove(curve, { pointerId: 3, clientX: k0 + px(-57), clientY: 60 });
+    // 右の端を 3 dB 右へ：幅は 2 × 3 dB 広がる
+    expect(sendParam).toHaveBeenLastCalledWith(5, 'kneeDb', { kind: 'drag', value: 12 });
+    fireEvent.pointerUp(curve, { pointerId: 3 });
+    // 押しただけ（動かさない）なら手を送らない
+    vi.mocked(sendParam).mockClear();
+    fireEvent.pointerDown(hi, { button: 0, pointerId: 4, clientX: k0, clientY: 60 });
+    fireEvent.pointerUp(curve, { pointerId: 4 });
+    expect(sendParam).not.toHaveBeenCalled();
+  });
+
+  it('リミッター：点を左右で入力の利得、上下で上限（2 つの引数を 1 つの手で）', () => {
+    setDoc('audio.limit', { ceilingDb: -1, inputGainDb: 0 });
+    const { container } = render(<DynamicsHeader node={5} op="audio.limit" />);
+    const curve = screen.getByRole('img', { name: d.curveLimit('−1.0', '0.0') });
+    const point = container.querySelector('[data-curve-handle="limit"]') as Element;
+    const x = PAD_L + px(-1);
+    const y = SIZE - px(-1);
+    fireEvent.pointerDown(point, { button: 0, pointerId: 1, clientX: x, clientY: y });
+    // 左へ 6 dB・下へ 2 dB
+    fireEvent.pointerMove(curve, {
+      pointerId: 1,
+      clientX: x - px(-54),
+      clientY: y + px(-58),
+    });
+    expect(sendParams).toHaveBeenLastCalledWith(5, { ceilingDb: -3, inputGainDb: 4 }, 'drag');
+    fireEvent.pointerUp(curve, { pointerId: 1 });
+    expect(sendParams).toHaveBeenLastCalledWith(5, {}, 'release');
+  });
+
+  it('メーター：段がなければ「—」。列が届いたら入力・出力・圧縮量の値と高さ、曲線の点を出す', () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
+    const sample: DynSample = { series: [-4.5, -1, -2, 0], input: -6, output: -10.5, bin: 256 };
+    const dyn = { target: 5, state: { key: 'k' }, sampleAt: vi.fn(() => sample) };
+    const { container } = render(<DynamicsHeader node={5} op="audio.compress" />);
+    const meters = screen.getByRole('group', { name: d.meters });
+    expect(within(meters).getAllByText(d.meterNone)).toHaveLength(3);
+    vi.mocked(audioController).mockReturnValue({ dyn } as never);
+    tick();
+    expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−10.5', '−4.5'));
+    expect(within(meters).getByText('−4.5')).toBeInTheDocument();
+    const gr = container.querySelector('[data-meter="gr"]') as HTMLElement;
+    expect(gr.style.height).toBe(`${(4.5 / 24) * 100}%`);
+    const point = container.querySelector('[data-curve-point]') as SVGCircleElement;
+    expect(point.getAttribute('visibility')).toBe('visible');
+    // 静的な曲線の上：−6 dB の入力は −18 + 12/4 = −15 dB
+    expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-15), 1);
+    // 頼むノードが違えば読まない
+    vi.mocked(audioController).mockReturnValue({ dyn: { ...dyn, target: 7 } } as never);
+    tick();
+    expect(within(meters).getAllByText(d.meterNone)).toHaveLength(3);
+    expect(point.getAttribute('visibility')).toBe('hidden');
+  });
+
+  it('値の読み：最も深い系列・メーターの割合', () => {
+    expect(deepestOf({ series: [-1, 0, -7.5, -2], input: 0, output: 0, bin: 256 })).toBe(-7.5);
+    expect(deepestOf({ series: [], input: 0, output: 0, bin: 256 })).toBe(0);
+    expect(meterFraction(-30, false)).toBe(0.5);
+    expect(meterFraction(-90, false)).toBe(0);
+    expect(meterFraction(Number.NEGATIVE_INFINITY, false)).toBe(0);
+    expect(meterFraction(-12, true)).toBe(0.5);
+    expect(meterFraction(-40, true)).toBe(1);
+  });
+});

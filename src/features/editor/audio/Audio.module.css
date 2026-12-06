@@ -347,6 +347,12 @@
   white-space: nowrap;
 }
 
+/* サイドチェーンを直している間の題（M18 段 5） */
+.specLegend .legendTitle {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
 .swatch {
   display: inline-block;
   width: var(--space-4);
@@ -602,4 +608,154 @@
     var(--spectro-3),
     var(--spectro-4)
   );
+}
+
+/* ===== ダイナミクスの見出し（M18 段 5。伝達の曲線とメーター。画面のイメージの .meters・.meter） ===== */
+
+.dynHeader {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.curve {
+  flex: none;
+  overflow: visible;
+  touch-action: none;
+}
+
+.curveBox {
+  fill: var(--bg-input);
+  stroke: var(--stroke-2);
+}
+
+.curveGrid {
+  stroke: var(--stroke-1);
+}
+
+.curveDiagonal {
+  stroke: var(--stroke-dashed);
+  stroke-dasharray: 3 3;
+}
+
+.curveThreshold {
+  stroke: var(--text-tertiary);
+  stroke-dasharray: 2 3;
+}
+
+.curveLine {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.curveHit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: ns-resize;
+}
+
+.curveKnee {
+  fill: var(--text-primary);
+  cursor: ew-resize;
+}
+
+.curveHandle {
+  fill: var(--bg-media);
+  stroke: var(--text-primary);
+  stroke-width: 1.6;
+  cursor: ew-resize;
+}
+
+.curveHandleMove {
+  cursor: move;
+}
+
+.curvePoint {
+  fill: var(--accent);
+  stroke: var(--text-on-media);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.curveText {
+  font-size: var(--text-xs);
+  fill: var(--text-tertiary);
+}
+
+.meters {
+  display: flex;
+  gap: var(--space-2-5);
+  align-items: flex-end;
+}
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.meter b {
+  font-weight: var(--weight-regular);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tube {
+  position: relative;
+  width: 10px;
+  height: 176px;
+  border-radius: var(--radius-xs);
+  background: var(--fill-track);
+  overflow: hidden;
+}
+
+.meterLevel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  background: var(--text-secondary);
+}
+
+.meterGr {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0;
+  background: var(--accent);
+}
+
+/* ===== サイドチェーンのフィルタの欄（右パネル。M18 段 5） ===== */
+
+.sidechain {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1-5);
+  padding-bottom: var(--space-1-5);
+}
+
+.sidechain > :first-child {
+  align-self: stretch;
+}
+
+.sidechainSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.sidechainEdit {
+  flex: none;
 }
