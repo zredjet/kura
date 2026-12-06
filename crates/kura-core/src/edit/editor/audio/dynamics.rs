@@ -19,8 +19,10 @@
 //!   重ねは別の面と同時に出る）。
 //! - 作る順：作り始める所のビン 256 のタイルとその次（メーター）→ 見えている区間を「1 画素に 1 列以上」の最も粗い段で、
 //!   作り始める所に近いタイルから → 曲の全体をいちばん粗い段で（尺を決める全体の最も深い量のため。チャンクの要約
-//!   [`DynJob`] は置き場の外に持ち、追い出されても尺は変わらない）。1 回の頼みで作る量は、裏の仕事なら区切りの締め切りで、
-//!   ほかの頼みは [`INLINE_CHUNKS`] チャンクまで。操作中は、前の頼みから鍵が変わったノードを作らない（画面は前の鍵の絵の
+//!   [`DynJob`] は置き場の外に鍵ごと（[`EXTENT_KEYS`] まで）持ち、追い出されても・ノードを選び替えて戻っても尺は変わらず、
+//!   全体を流し直さない）。メーターは置き場の 1/4、見えている区間は 1/2 までに収める（収まらなければ粗くする・遠いタイルを
+//!   切る）。1 回の頼みで作る量は、裏の仕事なら区切りの締め切りまで（1 回の流しは [`MAX_GROUP_CHUNKS`] まで）、ほかの頼みは
+//!   [`INLINE_CHUNKS`] チャンクまで。操作中は、前の頼みから鍵が変わったノードを作らない（画面は前の鍵の絵の
 //!   まま）。鍵が変われば作り直す（部分の作り直しはしない）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +63,8 @@ pub const SILENT: i16 = i16::MIN;
 pub const INLINE_CHUNKS: u64 = 1;
 /// 1 回の流しで作るチャンクの数の上限。
 pub const MAX_GROUP_CHUNKS: u64 = 4;
+/// チャンクの要約を持つ鍵の数（60 分で 1 つ約 130 KB）。
+pub const EXTENT_KEYS: usize = 4;
 /// いちばん粗い段。
 const TOP: u8 = (DYN_BINS.len() - 1) as u8;
 /// 1 チャンクのフレームの数。
@@ -119,11 +123,16 @@ pub(crate) struct DynJob {
     pub(crate) pace: Pace,
     /// 前の頼みのノードとその鍵（操作中に、鍵が変わったノードを作らないため）。
     last: Option<(NodeId, [u8; 16])>,
-    /// 今の鍵のチャンクごとの要約（系列の最も低い値・最も高い値）。鍵が変われば捨てる。
-    extent: Option<([u8; 16], ChunkExtents)>,
-    /// テスト：ノードを流した回数。
+    /// 鍵ごとのチャンクの要約（系列の最も低い値・最も高い値）と使った刻み。[`EXTENT_KEYS`] を超えたら長く使っていない
+    /// 鍵から捨てる（ノードを選び替える・取り消しで前の鍵に戻るとき、曲の全体を流し直さない）。
+    extent: BTreeMap<[u8; 16], (u64, ChunkExtents)>,
+    /// 要約を使った順の刻み。
+    extent_tick: u64,
+    /// テスト：ノードを流した回数と、流したチャンクの数。
     #[cfg(test)]
     pub(crate) streams: u64,
+    #[cfg(test)]
+    pub(crate) chunks: u64,
 }
 
 impl DynJob {
@@ -136,15 +145,26 @@ impl DynJob {
 
     /// チャンクの要約が持つ量（見積もり。BTreeMap の項目 1 つ 48 バイト）。
     pub(crate) fn extent_bytes(&self) -> u64 {
-        self.extent.as_ref().map_or(0, |(_, m)| m.len() as u64 * 48)
+        self.extent.values().map(|(_, m)| m.len() as u64 * 48).sum()
     }
 
-    /// 鍵 `key` のチャンクの要約（鍵が違えば空にして返す）。
+    /// 鍵 `key` のチャンクの要約（使ったものにする。なければ空で足し、多ければ長く使っていない鍵を捨てる）。
     fn extent_for(&mut self, key: [u8; 16]) -> &mut ChunkExtents {
-        if self.extent.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.extent = None;
+        self.extent_tick += 1;
+        let tick = self.extent_tick;
+        if !self.extent.contains_key(&key)
+            && self.extent.len() >= EXTENT_KEYS
+            && let Some(old) = self
+                .extent
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| *k)
+        {
+            self.extent.remove(&old);
         }
-        &mut self.extent.get_or_insert_with(|| (key, BTreeMap::new())).1
+        let e = self.extent.entry(key).or_default();
+        e.0 = tick;
+        &mut e.1
     }
 }
 
@@ -322,6 +342,23 @@ impl DynStore {
         }
     }
 
+    /// 置き場にあれば使ったことにして真。
+    pub(crate) fn touch(&mut self, key: &DynKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// テスト：`pred` に合うものを追い出す。
+    #[cfg(test)]
+    pub(crate) fn evict_where(&mut self, pred: impl Fn(&DynKey) -> bool) {
+        let gone: Vec<DynKey> = self.tiles.keys().filter(|k| pred(k)).copied().collect();
+        for k in gone {
+            if let Some((t, b)) = self.tiles.remove(&k) {
+                self.order.remove(&t);
+                self.bytes = self.bytes.saturating_sub(b.len() as u64 + ENTRY_OVERHEAD);
+            }
+        }
+    }
+
     fn get(&mut self, key: &DynKey) -> Option<Arc<Vec<u8>>> {
         let (old, bytes) = self.tiles.get(key).map(|(t, b)| (*t, b.clone()))?;
         self.order.remove(&old);
@@ -465,6 +502,11 @@ impl AudioSink for DynSink {
             return Err(EngineError::Internal("系列の窓が続いていません".into()));
         }
         let n = planes.first().map_or(0, |p| p.len());
+        if planes.iter().any(|p| p.len() != n) {
+            return Err(EngineError::Internal(
+                "系列の窓の長さがそろっていません".into(),
+            ));
+        }
         let (count, inc) = (self.cols.count, self.in_channels);
         let mut a = 0;
         while a < n {
@@ -564,44 +606,50 @@ impl Editor {
             let per = chunks_per_tile(l);
             t.saturating_mul(per)..t.saturating_add(1).saturating_mul(per).min(total)
         };
-        // メーター：作り始める所のビン 256 のタイルとその次
+        // メーター：作り始める所のビン 256 のタイルとその次（置き場の 1/4 まで。見えている区間の半分と合わせて置き場に
+        // 収め、追い出しと作り直しを繰り返さない）
         let fine_tile = from / C / chunks_per_tile(0);
+        let fine_bytes = chunks_per_tile(0).saturating_mul(chunk_bytes(cols, 0));
         let fine: Vec<u64> = [fine_tile, fine_tile + 1]
             .into_iter()
             .filter(|t| t.saturating_mul(chunks_per_tile(0)) < total)
+            .take(usize::try_from(DYN_STORE_BYTES / 4 / fine_bytes.max(1)).unwrap_or(usize::MAX))
             .collect();
-        // 作る順：（チャンク, 段）
-        let mut order: Vec<(u64, u8)> = Vec::new();
+        // 作る順：（チャンク, 段, 曲の全体の要約のためか）。全体の分は要約があれば足り、置き場から追い出されていても
+        // 作り直さない
+        let mut order: Vec<(u64, u8, bool)> = Vec::new();
         for &t in &fine {
-            order.extend(chunks_of(0, t).map(|c| (c, 0)));
+            order.extend(chunks_of(0, t).map(|c| (c, 0, false)));
         }
         for &t in &tiles {
-            order.extend(chunks_of(level, t).map(|c| (c, level)));
+            order.extend(chunks_of(level, t).map(|c| (c, level, false)));
         }
-        let from_chunk = from / C;
+        // 作り始める所に近い順。続いたチャンクを 1 回で流せるよう、MAX_GROUP_CHUNKS ずつの組で近い順に、組の中は前から
+        let from_group = from / C / MAX_GROUP_CHUNKS;
         let mut coarse: Vec<u64> = (0..total).collect();
-        coarse.sort_by_key(|c| (c.abs_diff(from_chunk), *c));
-        order.extend(coarse.into_iter().map(|c| (c, TOP)));
+        coarse.sort_by_key(|c| ((c / MAX_GROUP_CHUNKS).abs_diff(from_group), *c));
+        order.extend(coarse.into_iter().map(|c| (c, TOP, true)));
         let same_key = st.audio.as_mut()?.dynamics.same_key(req.node, key);
         let may_build = !avp.interacting || same_key;
         {
             let mut p = self.lock_published();
             p.dynamics.note_port(key, port.frames, width);
         }
-        let have = |this: &Self, st: &mut State, c: u64, l: u8| -> bool {
-            if l == TOP
-                && let Some(a) = st.audio.as_mut()
-                && !a.dynamics.extent_for(key).contains_key(&c)
-            {
-                return false;
+        // 置き場にあるものは使ったことにする（作る間に、これから使うものを追い出さない）
+        let have = |this: &Self, st: &mut State, c: u64, l: u8, whole: bool| -> bool {
+            if whole {
+                return st
+                    .audio
+                    .as_mut()
+                    .is_some_and(|a| a.dynamics.extent_for(key).contains_key(&c));
             }
-            this.lock_published().dynamics.contains(&(key, l, c))
+            this.lock_published().dynamics.touch(&(key, l, c))
         };
         // 欠けたもの（同じチャンクは細かい段の頼みにまとめる）
         let mut need: BTreeMap<u64, u8> = BTreeMap::new();
         let mut seq: Vec<u64> = Vec::new();
-        for &(c, l) in &order {
-            if have(self, st, c, l) {
+        for &(c, l, whole) in &order {
+            if have(self, st, c, l, whole) {
                 continue;
             }
             match need.get_mut(&c) {
@@ -643,6 +691,10 @@ impl Editor {
             match self.build_dynamics(st, plan, req.node, &port, &in_port, cols, l0, c0, c1, mon) {
                 Ok(()) => {
                     let n = c1 - c0;
+                    #[cfg(test)]
+                    if let Some(a) = st.audio.as_mut() {
+                        a.dynamics.chunks += n;
+                    }
                     progress.moved = progress.moved.saturating_add(n);
                     if limit.is_none() {
                         inline = inline.saturating_sub(n);

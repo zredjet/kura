@@ -196,12 +196,15 @@ fn want_layout(name: &str) -> Vec<kura_engine::op::SeriesSlot> {
             slot(1, SeriesSignal::Channel(1), true),
         ]
     } else {
-        vec![
-            slot(0, SeriesSignal::Channel(0), true),
-            slot(2, SeriesSignal::Channel(0), true),
-            slot(0, SeriesSignal::Channel(1), true),
-            slot(2, SeriesSignal::Channel(1), false),
-        ]
+        let channels: u16 = if name == "3 チャンネル" { 3 } else { 2 };
+        (0..channels)
+            .flat_map(|c| {
+                [
+                    slot(0, SeriesSignal::Channel(c), true),
+                    slot(2, SeriesSignal::Channel(c), c == 0),
+                ]
+            })
+            .collect()
     }
 }
 
@@ -727,11 +730,18 @@ fn series_estimates_count_the_node() {
 #[test]
 fn eq_series_like_the_reference() {
     let engine = stateful_engine().unwrap();
-    let input = noise(2, FRAMES, 35);
-    for (name, p) in [("L/R", eq_moving(false)), ("M/S", eq_moving(true))] {
+    let stereo = noise(2, FRAMES, 35);
+    let three = noise(3, FRAMES, 37);
+    for (name, p, input) in [
+        ("L/R", eq_moving(false), &stereo),
+        ("M/S", eq_moving(true), &stereo),
+        ("3 チャンネル", eq_moving(false), &three),
+    ] {
+        let input = input.clone();
         let want = want_eq_series(&engine, &input, &p);
-        // 動くバンド 2 つ × 2（チャンネルか信号）。出力のチャンネルの数（2）を超える
-        assert_eq!(want.len(), 4, "{name}：系列の数");
+        // 動くバンド 2 つ × チャンネルか信号（2・3）。出力のチャンネルの数を超える
+        let channels = if name == "3 チャンネル" { 3 } else { 2 };
+        assert_eq!(want.len(), 2 * channels, "{name}：系列の数");
         assert!(
             want.iter().flatten().any(|y| *y < -1.0) && want.iter().flatten().any(|y| *y > 1.0),
             "{name}：下げる・上げるの両方に動いていない"
@@ -771,11 +781,11 @@ fn eq_series_like_the_reference() {
         gain_db: 0.0,
     };
     let g = doc_v("audio.eq", 2, serde_json::to_value(&still).unwrap(), true);
-    let plan = compile(&engine, &g, &input);
+    let plan = compile(&engine, &g, &stereo);
     let mut cache = NodeCache::new(512 << 20);
     let node = g.nodes[1].id;
-    solve(&engine, &plan, &input, &mut cache, node);
-    let err = series(&engine, &plan, &input, &mut cache, node, None).err();
+    solve(&engine, &plan, &stereo, &mut cache, node);
+    let err = series(&engine, &plan, &stereo, &mut cache, node, None).err();
     assert!(
         matches!(&err, Some(EngineError::AtNode { source, .. }) if matches!(source.as_ref(), EngineError::Unsupported(_))),
         "{err:?}"

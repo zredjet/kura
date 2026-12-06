@@ -64,6 +64,19 @@ fn streams(env: &Env, s: &str) -> u64 {
         .streams
 }
 
+/// 圧縮量の段のために流したチャンクの数（テストの数）。
+fn chunks(env: &Env, s: &str) -> u64 {
+    env.editor(s)
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .audio
+        .as_ref()
+        .unwrap()
+        .dynamics
+        .chunks
+}
+
 fn dynamics(out: &crate::edit::editor::StepOutcome) -> DynamicsInfo {
     shown_audio(&out.view)
         .dynamics
@@ -302,6 +315,7 @@ fn dynamics_tiles_match_the_whole_stream() {
     let visible = (0, frames);
     finish_solving(&env, &s, visible);
     let base = streams(&env, &s);
+    let base_chunks = chunks(&env, &s);
     let r = req(2, 4, Some(5 * C + 3));
     let out = env.step(&s, Vec::new(), &vp(visible, r.clone(), false, false));
     let info = dynamics(&out);
@@ -326,7 +340,11 @@ fn dynamics_tiles_match_the_whole_stream() {
     assert!(info.pending);
     assert!(!info.complete);
     assert!(shown_audio(&out.view).work, "残りは裏の仕事で");
-    assert!(streams(&env, &s) <= base + 1, "手の頼みは 1 チャンクまで");
+    assert!(streams(&env, &s) <= base + 1, "手の頼みは 1 回の流しまで");
+    assert!(
+        chunks(&env, &s) <= base_chunks + 1,
+        "手の頼みは 1 チャンクまで"
+    );
     let info = build_all(&env, &s, &vp(visible, r, true, false), 3);
     assert_eq!(info.ready, vec![(0, 1)]);
     assert_eq!(info.fine, vec![(1, 3)]);
@@ -421,4 +439,81 @@ fn interacting_keeps_the_old_key() {
     let done = build_all(&env, &s, &vp(visible, r, true, false), 4);
     assert_eq!(done.key, info.key);
     assert!(done.complete);
+}
+
+/// 流し解き（足したノードの状態の表）を終えるまで裏の仕事を進める。
+fn solve_all(env: &Env, s: &str, visible: (u64, u64)) {
+    let plain = Viewport::Audio(AudioViewport {
+        visible: Some(visible),
+        spans: vec![(0, C)],
+        work: true,
+        ..AudioViewport::idle()
+    });
+    for _ in 0..60 {
+        script(env, s, 8);
+        if shown_audio(&env.step(s, Vec::new(), &plain).view)
+            .solving
+            .is_none()
+        {
+            return;
+        }
+    }
+    panic!("流し解きが終わりません");
+}
+
+/// A43：選ぶノードを替えて戻っても、曲の全体を流し直さない（チャンクの要約を鍵ごとに持つ）。曲の全体の分は要約があれば
+/// 足り、いちばん粗い段が置き場から追い出されても作り直さない。見えている区間・メーターのタイルが追い出されたら作り直して
+/// 同じものを配り、操作中でも鍵が前の頼みと同じなら作る。
+#[test]
+fn switching_nodes_keeps_the_whole_extent() {
+    let env = Env::new();
+    let frames = 6 * C + 9;
+    let (s, bytes, g) = compressed(&env, frames, 84);
+    env.step(
+        &s,
+        vec![add(2, "audio.limit", json!({ "ceilingDb": -3.0 }))],
+        &spans(&[(0, C)]),
+    );
+    solve_all(&env, &s, (0, frames));
+    // 2 チャンクを 1,000 画素で：ビン 256。メーターはタイル 0・1（チャンク 0〜6）
+    let visible = (C, 3 * C);
+    let view = |node: u32, work: bool, interacting: bool| {
+        vp(visible, req(node, 1_000, Some(C)), work, interacting)
+    };
+    let a = build_all(&env, &s, &view(2, true, false), 4);
+    assert!(a.complete);
+    assert_eq!(a.bin, 256);
+    let b = build_all(&env, &s, &view(3, true, false), 4);
+    assert!(b.complete);
+    assert_ne!(a.key, b.key);
+    // 戻る：流さず、尺も同じ
+    let before = streams(&env, &s);
+    let back = dynamics(&env.step(&s, Vec::new(), &view(2, true, false)));
+    assert!(!back.pending && back.complete);
+    assert_eq!(back.extent, a.extent);
+    assert_eq!(streams(&env, &s), before, "戻っても流し直さない");
+    // いちばん粗い段を追い出しても、全体の分は要約で足りる
+    let key = super::spec::parse_key_hex(&a.key).unwrap();
+    env.editor(&s)
+        .lock_published()
+        .dynamics
+        .evict_where(|k| k.0 == key && k.1 == 4);
+    let again = dynamics(&env.step(&s, Vec::new(), &view(2, true, false)));
+    assert!(!again.pending && again.complete);
+    assert_eq!(again.extent, a.extent);
+    assert_eq!(streams(&env, &s), before, "全体の分は作り直さない");
+    // 見えている区間（ビン 256 のタイル 0 のチャンク 1）を追い出すと、操作中でも鍵が同じなら作り直す
+    env.editor(&s)
+        .lock_published()
+        .dynamics
+        .evict_where(|k| k.0 == key && k.1 == 0 && k.2 == 1);
+    assert!(served(&env, &s, &a.key, 256, 0).is_none());
+    let out = dynamics(&env.step(&s, Vec::new(), &view(2, false, true)));
+    assert_eq!(streams(&env, &s), before + 1, "操作中でも同じ鍵なら作る");
+    assert!(!out.pending);
+    assert_eq!(out.ready, vec![(0, 1)]);
+    assert_eq!(
+        served(&env, &s, &a.key, 256, 0).unwrap(),
+        want(&bytes, &g, NodeId(2)).tile(256, 0)
+    );
 }
