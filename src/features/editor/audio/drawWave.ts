@@ -7,6 +7,9 @@
  * - 波形の線は --text-secondary（M11 と同じ）。ループは --loop-region の地と両端 1px --accent。選択は --wave-selection、
  *   切り詰めの外は --wave-outside。フェードは 1.5px --accent の曲線と、段の上の角の 10px の三角（--text-on-media）。
  *   カーソルは 1px --text-primary。再生位置は canvas の外の要素（描かない）。
+ * - 圧縮量の重ね（M18 段 5。`scene.gr`）：各段の上から下へ、波形の後ろに塗り（--gr-fill）と 1.5px の --accent の線。尺は
+ *   段の高さの `GR_HEIGHT` が `gr.scale` dB。右端に尺の半分と尺の目盛り（--stroke-3 の 30px と文字）、右上に「圧縮量」の札。
+ *   見えている範囲の最も深い所に、波形の上から --accent の点（縁は --bg-media）。吹き出しは面の要素（`grMarkerAt`）。
  * - スペクトログラムの面（M17 段 8。`scene.spectro`）：段の中身は下の canvas が描くので、波形の線・標本の点を描かない。段の
  *   左に周波数（100・1k・10k）、右上に段の名前（--text-on-media）。選択は地に両端の 1px --text-primary を足す（明るい所でも
  *   見えるように）。
@@ -18,6 +21,10 @@ import type { WaveScene } from './waveController';
 import { FADE_HANDLE_PX, fadeCurvePoints, frameToX } from './waveMath';
 
 const t = ja.editor.audio;
+const td = t.dynamics;
+
+/** 圧縮量の重ねの尺の深さが届く、段の高さの割合（画面のイメージの 0.42）。 */
+export const GR_HEIGHT = 0.42;
 
 /** フェードの曲線を描く点の数。 */
 const CURVE_STEPS = 32;
@@ -80,6 +87,9 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     }
   }
 
+  // 圧縮量の重ね（波形の後ろ）
+  if (s.gr && !s.spectro) drawGr(ctx, s, ix, iy, iw, d);
+
   // チャンネルの段：波形（スペクトログラムの面では描かない）
   ctx.fillStyle = c.wave;
   const ch = s.channels;
@@ -127,6 +137,18 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
         ctx.fillRect(x(s.pointsStart + k) - r, mid - (pts[k] ?? 0) * half - r, r * 2, r * 2);
       }
     }
+  }
+
+  // 圧縮量の最も深い所の印（波形の上）
+  const marker = s.spectro ? null : grMarkerAt(s);
+  if (marker) {
+    ctx.beginPath();
+    ctx.arc(marker.x * d, marker.y * d, 4 * d, 0, Math.PI * 2);
+    ctx.fillStyle = c.accent;
+    ctx.fill();
+    ctx.strokeStyle = c.markerRing;
+    ctx.lineWidth = 1.5 * d;
+    ctx.stroke();
   }
 
   // 段の区切りと「L」「R」
@@ -270,6 +292,79 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     ctx.strokeStyle = c.overviewFrame;
     ctx.lineWidth = Math.max(1, Math.round(d));
     ctx.strokeRect(a + 0.5, ovY + 0.5, w - 1, ovH - 1);
+  }
+}
+
+/** 段 `lane` の圧縮量 `db`（0 以下）の y（段の上からの CSS px）。 */
+function grY(db: number, scale: number, laneH: number): number {
+  return Math.min(1, Math.max(0, -db / Math.max(1, scale))) * laneH * GR_HEIGHT;
+}
+
+/**
+ * 見えている範囲の最も深い所の印の位置（canvas の中の CSS px。重ねがない・深さ 0 なら null）。面の吹き出しもここに置く。
+ */
+export function grMarkerAt(s: WaveScene): { x: number; y: number } | null {
+  const deepest = s.gr?.deepest;
+  const lane = deepest ? s.layout.lanes[deepest.lane] : undefined;
+  if (!s.gr || !deepest || !lane) return null;
+  return {
+    x: s.inner.x + (deepest.column + 0.5) / s.dpr,
+    y: s.inner.y + lane.y + grY(deepest.db, s.gr.scale, lane.h),
+  };
+}
+
+/** 圧縮量の重ね：段ごとに上から下への塗りと線、右端の目盛りと札。 */
+function drawGr(
+  ctx: CanvasRenderingContext2D,
+  s: WaveScene,
+  ix: number,
+  iy: number,
+  iw: number,
+  d: number,
+): void {
+  const gr = s.gr;
+  if (!gr) return;
+  const n = Math.max(1, s.channels);
+  const c = s.colors;
+  for (const [i, lane] of s.layout.lanes.entries()) {
+    const top = iy + lane.y * d;
+    const h = lane.h * d;
+    const y = (db: number) => top + grY(db, gr.scale, h);
+    ctx.fillStyle = c.grFill;
+    for (let col = 0; col < s.columns; col++) {
+      if (!gr.has[col]) continue;
+      const yv = y(gr.values[col * n + i] ?? 0);
+      if (yv > top) ctx.fillRect(ix + col, top, 1, yv - top);
+    }
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = 1.5 * d;
+    ctx.beginPath();
+    let open = false;
+    for (let col = 0; col < s.columns; col++) {
+      if (!gr.has[col]) {
+        open = false;
+        continue;
+      }
+      const yv = y(gr.values[col * n + i] ?? 0);
+      if (open) ctx.lineTo(ix + col + 0.5, yv);
+      else ctx.moveTo(ix + col + 0.5, yv);
+      open = true;
+    }
+    ctx.stroke();
+    // 目盛り（尺の半分と尺）と札
+    ctx.font = scaledFont(s.metrics.font, d);
+    ctx.textAlign = 'right';
+    for (const db of [gr.scale / 2, gr.scale]) {
+      const yy = Math.round(y(-db));
+      ctx.fillStyle = c.grTick;
+      ctx.fillRect(ix + iw - 30 * d, yy, 30 * d, Math.max(1, Math.round(d)));
+      ctx.fillStyle = c.label;
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(td.grTick(db), ix + iw - 4 * d, yy - 2 * d);
+    }
+    ctx.textBaseline = 'top';
+    ctx.fillText(gr.note ? td.grLabelWith(gr.note) : td.grLabel, ix + iw - 4 * d, top + 3 * d);
+    ctx.textAlign = 'left';
   }
 }
 

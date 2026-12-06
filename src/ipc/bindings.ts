@@ -1413,6 +1413,11 @@ export type EditAudioViewDto = {
 	 */
 	spectro: EditSpectroDto | null,
 	/**
+	 *  圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノード・流し解きの間（握る計画にノードがない）は null。
+	 *  `/edit/{session}/dyn/{key}/{bin}/{tile}` でタイルを取る）。
+	 */
+	dynamics: EditDynamicsDto | null,
+	/**
 	 *  最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
 	 *  頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
 	 */
@@ -1446,6 +1451,8 @@ export type EditAudioViewportDto = {
 	spectro?: EditSpectroRequestDto | null,
 	/**  試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。 */
 	audition?: EditAuditionRequestDto | null,
+	/**  圧縮量の段の頼み（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば頼まない）。 */
+	dynamics?: EditDynamicsRequestDto | null,
 };
 
 /**  試聴の情報（M17 段 6）。 */
@@ -1484,6 +1491,12 @@ export type EditChangedDto =
 /**  このタイルだけ取り直す（空なら何も変わっていない）。 */
 { type: "tiles"; frames: EditFrameTilesDto[] };
 
+/**  0.01 dB の範囲（M18 段 5）。 */
+export type EditDbRangeDto = {
+	low: number,
+	high: number,
+};
+
 /**  文書の差分（前に返した文書から）。 */
 export type EditDocDeltaDto = EditDocDeltaDto_Serialize | EditDocDeltaDto_Deserialize;
 
@@ -1519,6 +1532,48 @@ export type EditDraftDto = {
 	updatedAt: number | null,
 	/**  下書きから開いた。 */
 	opened: boolean,
+};
+
+/**
+ *  圧縮量の段の状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
+ *  チャンネルの最大の |標本| の dBFS（0.01 dB。無音は −32768）。
+ */
+export type EditDynamicsDto = {
+	node: number,
+	/**  ノードの出力のポートの鍵（32 字の 16 進。URL に入れる）。 */
+	key: string,
+	/**  ノードの出力のレート・長さ（フレーム）。 */
+	rate: number,
+	frames: number,
+	/**  ノードの入力・出力のチャンネルの数。 */
+	inChannels: number,
+	outChannels: number,
+	/**  系列の並び（系列 i が表すもの）。 */
+	layout: EditSeriesSlotDto[],
+	/**  出力のフレーム → ノードの出力のフレームの写しの区分（`in` がノードの出力）。 */
+	map: EditSourcePieceDto[],
+	/**  見えている区間のために選んだ段のビン（フレーム）。 */
+	bin: number,
+	/**  置き場にある、選んだ段のタイルの番号の区間（半開）。 */
+	ready: EditSpanDto[],
+	/**  置き場にある、ビン 256 のタイルの番号の区間（メーター。作り始める所とその次を作る）。 */
+	fine: EditSpanDto[],
+	/**  まだ作っていないタイルがある（曲の全体の粗い段を含む。フロントは `work: true` を頼む）。 */
+	pending: boolean,
+	/**  曲の全体のうち作ったチャンクの、系列の最も低い値・最も高い値（0.01 dB）。作っていなければ null。 */
+	extent: EditDbRangeDto | null,
+	/**  曲の全体を作った（`extent` が全体のもの）。 */
+	complete: boolean,
+};
+
+/**  圧縮量の段の頼み（M18 段 5）。 */
+export type EditDynamicsRequestDto = {
+	/**  ノード（出力の時間の写しの連鎖にあるもの。系列を出さないノードなら状態は null）。 */
+	node: number,
+	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。 */
+	width: number,
+	/**  作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。 */
+	anchor: number | null,
 };
 
 /**  イコライザの曲線のバンド 1 つ（M17 段 2）。 */
@@ -1924,6 +1979,18 @@ export type EditSaveStartedDto_Serialize = {
 	 *  同じになる）。画像・別名は null。文書を描けなくても null。
 	 */
 	lengths: EditAudioLengthsDto | null,
+};
+
+/**  表示だけの系列の信号（M18 段 5）。 */
+export type EditSeriesSignalDto = { type: "channel"; index: number } | { type: "mid" } | { type: "side" };
+
+/**  表示だけの系列 1 本が表すもの（M18 段 5）。 */
+export type EditSeriesSlotDto = {
+	/**  引数のバンドの番号（0 から。ダイナミック EQ の動くバンド。ダイナミクスは null）。 */
+	band: number | null,
+	signal: EditSeriesSignalDto,
+	/**  この信号に掛かるか（掛からない枠の値はいつも 0）。 */
+	active: boolean,
 };
 
 /**  ゼロ交差に寄せた位置。 */

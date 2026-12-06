@@ -103,6 +103,9 @@
   --spectro-3: var(--text-tertiary);
   --spectro-4: var(--text-primary);
 
+  /* ---- ダイナミクス（M18 段 5） ---- */
+  --gr-fill: color-mix(in srgb, var(--accent) 18%, transparent);                 /* 圧縮量の重ね（線は --accent） */
+
   /* ---- 角丸 ---- */
   --radius-xs: 5px;    /* kbd */
   --radius-sm: 7px;    /* タグ、トークン、小さなサムネ */

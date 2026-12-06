@@ -564,6 +564,16 @@ export function spectrogramController(): SpectrogramController | null {
   return live()?.spectrogram ?? null;
 }
 
+/** 圧縮量の段を頼む操作（M18 段 5）。 */
+export const DYNAMICS_OPS: readonly string[] = ['audio.compress', 'audio.limit'];
+
+/** 圧縮量の段を頼むノード：選んだノードがコンプレッサー・リミッターならそれ（なければ null）。 */
+export function dynamicsNode(): number | null {
+  const { doc, selected } = useEditorStore.getState();
+  const op = selected === null ? undefined : doc.nodes[selected]?.op;
+  return op !== undefined && DYNAMICS_OPS.includes(op) ? selected : null;
+}
+
 /** 面の見るイコライザ：選んだイコライザ、なければ最後のイコライザ（なければ null）。 */
 export function spectrumTarget(): number | null {
   const { doc, selected } = useEditorStore.getState();
@@ -837,6 +847,10 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
+    // 圧縮量のタイルが置き場から追い出されていた（M18 段 5）：表示を頼み直す
+    onDynStale: () => {
+      if (ctx.current()) ctx.requestView(controller.viewport(), true);
+    },
     // スペクトログラムの面（M17 段 8）：波形の面が描いた同じ描く時刻に、同じ窓と割り付けで下の canvas を描く
     onRender: (scene) => {
       if (!scene.spectro) return;
@@ -870,6 +884,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (useAudioStore.getState().face === 'spectrum') {
         controller.setSpec(spectrum.specRequests());
       }
+      // 圧縮量の段の作り始める所を再生位置に寄せる（タイル 1 枚ごと。M18 段 5）
+      syncDynamics();
       controller.setPlaybackSpans(spans);
     },
     volume: () => usePlayerStore.getState().prefs.volume / 100,
@@ -950,6 +966,16 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       nyquist: (info?.rate ?? shape.rate) / 2,
     });
     controller.setSpectro(spectrogram.request());
+  };
+  /**
+   * 圧縮量の段の頼み（M18 段 5）：選んだノードがコンプレッサー・リミッターなら、そのノードを頼み（右パネルのメーター・曲線の
+   * 点も読む）、波形の面なら波形に重ねる。作り始める所は、鳴らしていれば再生位置、止まっていればカーソル。
+   */
+  const syncDynamics = () => {
+    const s = useAudioStore.getState();
+    const node = dynamicsNode();
+    const anchor = s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor;
+    controller.setDynamics({ node, anchor, overlay: node !== null && s.face === 'wave' });
   };
   // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
   let stillTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1135,6 +1161,13 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ) {
       syncSpectrogram();
     }
+    if (
+      s.face !== before.face ||
+      s.play.status !== before.play.status ||
+      s.cursor !== before.cursor
+    ) {
+      syncDynamics();
+    }
   });
   // 選んだ操作・文書が変わったら、フェードの印を出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
   // ときは、波形からスペクトルへ替える（↑↓ でたどって通っただけでは替えない）
@@ -1155,6 +1188,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       syncSolo();
     }
     if (now.selected !== before.selected || now.doc !== before.doc) {
+      syncDynamics();
       controller.setOverlay(overlayOf(useAudioStore.getState()));
       const chosenEq =
         now.selected !== before.selected &&

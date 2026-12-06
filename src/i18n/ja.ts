@@ -1453,6 +1453,19 @@ export const ja = {
         /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
         freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
       },
+      // ダイナミクス（M18 段 5）
+      dynamics: {
+        /** 波形の段の右上の札（圧縮量の重ね）。 */
+        grLabel: '圧縮量',
+        /** 札に添える（どの段にも系列の最も深い量を描くとき）。 */
+        grLabelWith: (note: 'midSide' | 'channels') =>
+          `圧縮量（${note === 'midSide' ? 'M/S の深いほう' : 'チャンネルの深いほう'}）`,
+        /** 重ねの目盛り（「−6」）。 */
+        grTick: (db: number) => `−${db}`,
+        /** 見えている範囲の最も深い所の吹き出し（`db` は「4.9」、`time` は時刻）。 */
+        grDeepest: (db: string) => `圧縮量 最大 −${db} dB`,
+        grVisible: '（見えている範囲）',
+      },
       spectrum: {
         face: 'スペクトルの面',
         /** 左下：アナライザが出しているもの。 */

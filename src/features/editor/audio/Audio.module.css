@@ -44,6 +44,41 @@
   display: none;
 }
 
+/* 圧縮量の最も深い所の吹き出し（M18 段 5。画面のイメージの .tooltip） */
+.grTip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: var(--space-0-5);
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: var(--glass-dialog);
+  border: 1px solid var(--stroke-3);
+  box-shadow: var(--shadow-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.grTip strong {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.grTip span:last-child {
+  grid-column: 1 / -1;
+}
+
+.grTip[hidden] {
+  display: none;
+}
+
 /* ===== 下のカプセル（2 段：上に再生の操作と道具の切り替え、下に今の道具の欄） ===== */
 
 /*
