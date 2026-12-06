@@ -222,24 +222,14 @@ impl DynColumns {
         out: &mut Vec<i16>,
     ) {
         for s in series.iter().take(self.count) {
-            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-            for x in s.iter().filter(|x| !x.is_nan()) {
-                lo = lo.min(*x);
-                hi = hi.max(*x);
-            }
+            let (mut lo, mut hi) = min_max(s);
             if lo > hi {
                 (lo, hi) = (0.0, 0.0);
             }
             out.push(centi_db(f64::from(lo)));
             out.push(centi_db(f64::from(hi)));
         }
-        let peak = |planes: &[&[f32]]| {
-            planes
-                .iter()
-                .flat_map(|p| p.iter())
-                .filter(|x| !x.is_nan())
-                .fold(0f32, |m, x| m.max(x.abs()))
-        };
+        let peak = |planes: &[&[f32]]| planes.iter().fold(0f32, |m, p| m.max(abs_peak(p)));
         out.push(level_db(peak(input)));
         out.push(level_db(peak(output)));
     }
@@ -282,6 +272,49 @@ impl DynColumns {
         }
         acc
     }
+}
+
+/// 縮めの並びの数（8 本の並びで最小・最大を取り、最後に合わせる。最小・最大は順によらない）。
+const LANES: usize = 8;
+
+/// 平面の最小・最大（NaN は飛ばす：`f32::min`・`max` は NaN でない側を返す。値がなければ (∞, −∞)）。M18 段 6 で、
+/// NaN を除く `filter` の 1 つずつの回りを、並びで縮める形にした（値は同じ。曲の全体の段の時間の約 15% だった）。
+fn min_max(p: &[f32]) -> (f32, f32) {
+    let mut lo = [f32::INFINITY; LANES];
+    let mut hi = [f32::NEG_INFINITY; LANES];
+    let (whole, rest) = p.as_chunks::<LANES>();
+    for c in whole {
+        for k in 0..LANES {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    let (mut a, mut b) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &x in rest {
+        a = a.min(x);
+        b = b.max(x);
+    }
+    for k in 0..LANES {
+        a = a.min(lo[k]);
+        b = b.max(hi[k]);
+    }
+    (a, b)
+}
+
+/// 平面の最大の |標本|（NaN は飛ばす。値がなければ 0）。
+fn abs_peak(p: &[f32]) -> f32 {
+    let mut m = [0f32; LANES];
+    let (whole, rest) = p.as_chunks::<LANES>();
+    for c in whole {
+        for k in 0..LANES {
+            m[k] = m[k].max(c[k].abs());
+        }
+    }
+    let mut a = rest.iter().fold(0f32, |a, x| a.max(x.abs()));
+    for v in m {
+        a = a.max(v);
+    }
+    a
 }
 
 /// i16 の列をリトルエンディアンのバイト列に。
@@ -509,9 +542,12 @@ impl AudioSink for DynSink {
         }
         let (count, inc) = (self.cols.count, self.in_channels);
         let mut a = 0;
+        // ビンごとの切り口の並び（窓の中で使い回す）
+        let mut cut: Vec<&[f32]> = Vec::with_capacity(planes.len());
         while a < n {
             let b = (a + bin).min(n);
-            let cut: Vec<&[f32]> = planes.iter().map(|p| &p[a..b]).collect();
+            cut.clear();
+            cut.extend(planes.iter().map(|p| &p[a..b]));
             let (series, rest) = cut.split_at(count.min(cut.len()));
             let (input, output) = rest.split_at(inc.min(rest.len()));
             self.cols.column(series, input, output, &mut self.data);
@@ -910,6 +946,54 @@ mod tests {
         let mut out = Vec::new();
         cols.column(&[&[f32::NAN], &[0.0]], &[&[0.0]], &[&[0.0]], &mut out);
         assert_eq!(out, vec![0, 0, 0, 0, SILENT, SILENT]);
+    }
+
+    /// 並びで縮めた最小・最大・最大の |標本| は、NaN を飛ばして 1 つずつ見たものと同じ列になる（長さ 0〜40 で半端を通し、
+    /// NaN・±∞・−0 を混ぜる。M18 段 6）。
+    #[test]
+    fn lane_reductions_match_the_plain_loop() {
+        use rand_chacha::ChaCha8Rng;
+        use rand_chacha::rand_core::{Rng, SeedableRng};
+        let mut rng = ChaCha8Rng::seed_from_u64(61);
+        let plain = |p: &[f32]| {
+            let (mut lo, mut hi, mut m) = (f32::INFINITY, f32::NEG_INFINITY, 0f32);
+            for x in p.iter().filter(|x| !x.is_nan()) {
+                lo = lo.min(*x);
+                hi = hi.max(*x);
+                m = m.max(x.abs());
+            }
+            (lo, hi, m)
+        };
+        // ±0 はどちらが残っても出力（centi-dB・水準）は同じなので、ビットでは +0 に揃えて比べる
+        let bits = |x: f32| if x == 0.0 { 0 } else { x.to_bits() };
+        let specials = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0];
+        for round in 0..400 {
+            let len = round % 41;
+            // 10 回に 1 回は全部 NaN の列（空でない値なしの列）
+            let all_nan = round % 10 == 3;
+            let p: Vec<f32> = (0..len)
+                .map(|_| {
+                    let r = rng.next_u32();
+                    if all_nan {
+                        f32::NAN
+                    } else if r % 7 == 0 {
+                        specials[(r / 7) as usize % specials.len()]
+                    } else {
+                        (f64::from(r) / f64::from(u32::MAX) * 80.0 - 40.0) as f32
+                    }
+                })
+                .collect();
+            let (lo, hi, m) = plain(&p);
+            let (a, b) = min_max(&p);
+            assert_eq!((bits(a), bits(b)), (bits(lo), bits(hi)), "{round}：{p:?}");
+            assert_eq!(bits(abs_peak(&p)), bits(m), "{round}：{p:?}");
+            let as_cols = |lo: f32, hi: f32| {
+                let (lo, hi) = if lo > hi { (0.0, 0.0) } else { (lo, hi) };
+                (centi_db(f64::from(lo)), centi_db(f64::from(hi)))
+            };
+            assert_eq!(as_cols(a, b), as_cols(lo, hi), "{round}：{p:?}");
+            assert_eq!(level_db(abs_peak(&p)), level_db(m), "{round}：{p:?}");
+        }
     }
 
     /// 上の段：4 列ずつの低いほうの最小・高いほうと水準の最大（端の半端は残りだけで）。
