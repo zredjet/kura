@@ -160,6 +160,7 @@ pub(crate) fn viewport(frames: u64, work: bool) -> AudioViewport {
         work,
         spec: Vec::new(),
         spectro: None,
+        dynamics: None,
         audition: None,
     }
 }

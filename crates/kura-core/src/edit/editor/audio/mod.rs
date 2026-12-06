@@ -15,6 +15,9 @@
 pub mod audition;
 #[cfg(test)]
 mod audition_tests;
+pub mod dynamics;
+#[cfg(test)]
+mod dynamics_tests;
 pub mod eq_curve;
 pub mod handles;
 #[cfg(test)]
@@ -143,6 +146,8 @@ pub struct AudioViewInfo {
     /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ None。`/edit/{s}/spec/{key}/{ch}/{段}/{タイル}`
     /// で取る）。
     pub spectro: Option<spectro::SpectroInfo>,
+    /// 圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノードなら None。`/edit/{s}/dyn/{key}/{bin}/{tile}` で取る）。
+    pub dynamics: Option<dynamics::DynamicsInfo>,
     /// 最後に頼んだスペクトルの区間の平均の状態（`edit_spec_average`。値は載せない）。
     pub spec_average: Vec<spec_average::SpecAverageStatus>,
     /// 鳴らす音の指紋（M17 段 6。試聴の重ねがなければ `samplesId`。外して聞いている間は試聴の計画の出力の指紋で、
@@ -174,6 +179,8 @@ pub(crate) struct AudioState {
     pub(crate) solve_failed: Option<Vec<kura_engine::render::cache::Fingerprint>>,
     /// スペクトルのタイルの仕事（M17 段 4）。
     pub(crate) spec: spec::SpecJob,
+    /// 圧縮量の段の仕事（M18 段 5）。
+    pub(crate) dynamics: dynamics::DynJob,
     /// 試聴の計画（一時的に外して聞く。M17 段 6）。
     pub(crate) audition: audition::AuditionState,
     /// テスト：次の裏の仕事の区切りを、時間ではなくチャンクの数で区切る（`slice::Limit::Chunks`）。
@@ -548,6 +555,22 @@ impl Editor {
         if let (Some(l), Some(h)) = (limit.as_mut(), half) {
             l.give_back(h);
         }
+        // 圧縮量の段（M18 段 5）：スペクトログラムと同じく、波形の段・計りが残っていれば区切りの半分を使う
+        let share = avp.dynamics.is_some()
+            && !avp.interacting
+            && st
+                .audio
+                .as_ref()
+                .is_some_and(|a| a.peaks.pending() || a.measure.has_work(&id));
+        let mut half = limit.as_mut().filter(|_| share).map(slice::Limit::split);
+        let dyn_limit = match half.as_mut() {
+            Some(h) => Some(h),
+            None => limit.as_mut(),
+        };
+        let dynamics = self.advance_dynamics(st, &plan, &avp, frames, dyn_limit, progress, ticket);
+        if let (Some(l), Some(h)) = (limit.as_mut(), half) {
+            l.give_back(h);
+        }
         // 裏の仕事の区切りの残り（操作中は波形の段・計りを進めない）：波形の段を先に、残った時間で長い音声の計りを進める。
         // 窓の途中でもチャンクごとに締め切りを見る（`slice`）
         if avp.interacting {
@@ -574,6 +597,7 @@ impl Editor {
                     || a.measure.has_work(&id)
                     || spec.iter().any(|s| s.pending)
                     || spectro.as_ref().is_some_and(|s| s.pending)
+                    || dynamics.as_ref().is_some_and(|d| d.pending)
                     || a.spec.average.running();
                 (info, work, a.measure.state(&id))
             }
@@ -616,6 +640,7 @@ impl Editor {
             solving: None,
             spec,
             spectro,
+            dynamics,
             spec_average: st
                 .audio
                 .as_ref()
@@ -726,6 +751,15 @@ impl Editor {
             &mut slice::WorkProgress::default(),
             ticket,
         );
+        let dynamics = self.advance_dynamics(
+            st,
+            &plan,
+            avp,
+            frames,
+            None,
+            &mut slice::WorkProgress::default(),
+            ticket,
+        );
         let solving = st
             .audio
             .as_ref()
@@ -777,6 +811,7 @@ impl Editor {
             solving: Some(solving),
             spec,
             spectro,
+            dynamics,
             spec_average: st
                 .audio
                 .as_ref()
@@ -844,16 +879,18 @@ impl Editor {
                 .flatten()
                 .map(|(_, v)| v.value().resident_bytes())
                 .fold(0u64, u64::saturating_add);
-            // スペクトルのタイルの置き場（M17 段 4）
+            // スペクトルのタイルの置き場（M17 段 4）と圧縮量の段の置き場（M18 段 5）
             views
                 .saturating_add(peaks)
                 .saturating_add(p.spec.bytes())
+                .saturating_add(p.dynamics.bytes())
                 .saturating_add(audition)
         };
         // 波形の段の作りかけと、スペクトルのチャンク・まとまりの要約（M17 段 4）
         let run = st.audio.as_ref().map_or(0, |a| {
             a.peaks
                 .run_bytes()
+                .saturating_add(a.dynamics.extent_bytes())
                 .saturating_add(a.spec.summaries.bytes())
                 .saturating_add(a.spec.groups.0.bytes())
                 .saturating_add(a.spec.params_bytes())

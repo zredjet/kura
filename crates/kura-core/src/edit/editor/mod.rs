@@ -497,6 +497,8 @@ struct Published {
     peaks_before: Option<(u64, Arc<kura_engine::analysis::audio::peaks::Peaks>)>,
     /// スペクトルのタイルの置き場（M17 段 4。`/edit/{s}/spec/…` が読む。中身は変わらない）。
     spec: audio::spec::SpecStore,
+    /// 圧縮量の段の置き場（M18 段 5。`/edit/{s}/dyn/…` が読む。中身は変わらない）。
+    dynamics: audio::dynamics::DynStore,
     /// 公開した今と直前の試聴の値（M17 段 6。`auditionId` と表示。`/edit/{s}/audition/{id}/pcm` が読む。id が同じなら中身も
     /// 同じ）。
     audition_now: Option<(String, View)>,
@@ -2098,6 +2100,7 @@ fn finish_open(
             stale: false,
             solve_failed: None,
             spec: Default::default(),
+            dynamics: Default::default(),
             audition: Default::default(),
             #[cfg(test)]
             script: None,

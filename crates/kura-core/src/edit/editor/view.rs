@@ -96,6 +96,8 @@ pub struct AudioViewport {
     pub spectro: Option<super::audio::spectro::SpectroRequest>,
     /// 試聴の頼み（一時的に外して聞く。M17 段 6）。
     pub audition: Option<super::audio::audition::AuditionRequest>,
+    /// 圧縮量の段の頼み（ノードの表示だけの系列と入力・出力の水準。M18 段 5）。
+    pub dynamics: Option<super::audio::dynamics::DynamicsRequest>,
 }
 
 impl AudioViewport {
@@ -110,6 +112,7 @@ impl AudioViewport {
             spec: Vec::new(),
             spectro: None,
             audition: None,
+            dynamics: None,
         }
     }
 }
