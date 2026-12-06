@@ -146,6 +146,11 @@ describe('往復の時間', () => {
 describe('仮の値の手の往復（M18 段 6）', () => {
   it('送った番号の表示が届くまで。あとの番号の表示が先に届いたら、前の番号は追い越されたものとして数える', () => {
     const trips = new PreviewTrips();
+    // 数え始める前（利用者が先に動かしていた仮の値）は数えない
+    trips.sent(0, 90);
+    expect(trips.sentCount).toBe(0);
+    expect(trips.waiting).toBe(0);
+    trips.start();
     trips.sent(1, 100);
     trips.sent(2, 110);
     trips.sent(3, 120);

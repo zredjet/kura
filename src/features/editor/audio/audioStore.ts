@@ -960,7 +960,14 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onDynamics: () => {
       if (!ctx.current()) return;
       if (useAudioStore.getState().face === 'spectrum') spectrum.invalidate();
-      for (const f of [...dynListeners]) f();
+      for (const f of [...dynListeners]) {
+        try {
+          f();
+        } catch (e) {
+          // 受け手の誤りで、段の取得（pump）・表示の当てはめを止めない
+          console.error(e);
+        }
+      }
     },
     // 圧縮量のタイルが置き場から追い出されていた（M18 段 5）：表示を頼み直す
     onDynStale: () => {

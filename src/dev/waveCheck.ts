@@ -315,11 +315,18 @@ export function dragOffsets(n: number, amplitude = DRAG_AMPLITUDE): number[] {
  */
 export class PreviewTrips {
   private readonly started = new Map<number, number>();
+  private active = false;
   readonly ms: number[] = [];
   sentCount = 0;
   superseded = 0;
 
+  /** 数え始める（ドラッグの直前。それより前に利用者が出した仮の値は数えない）。 */
+  start(): void {
+    this.active = true;
+  }
+
   sent(seq: number, t: number): void {
+    if (!this.active) return;
     this.started.set(seq, t);
     this.sentCount++;
   }
@@ -364,15 +371,16 @@ function pointer(type: string, x: number, y: number): PointerEvent {
 
 /**
  * 伝達の曲線のドラッグを送って測る（しきい値の点・リミッターの点を左右に。最後は pointercancel で仮の値を捨てる：文書を
- * 変えない）。1 描く時刻に 1 回動かし、次の描く時刻までに曲線と点を描き終えたか（`late`）と、その時間を数える。
+ * 変えない）。1 描く時刻に 1 回動かし、次の描く時刻までに曲線と点を DOM に入れ終えたか（`late`）と、その時間を数える。
+ * 曲線が外された・ドラッグが失われた（esc・ほかのノードを選んだ・手で掴んだ）ら、そこで打ち切る（`aborted`）。
  */
 async function runCurveDrag(
-  op: 'audio.compress' | 'audio.limit',
+  target: { node: number; op: 'audio.compress' | 'audio.limit' },
   trips: PreviewTrips,
   frames: number,
 ): Promise<unknown> {
   const handle = document.querySelector<SVGGraphicsElement>(
-    `[data-curve-handle="${op === 'audio.limit' ? 'limit' : 'threshold'}"]`,
+    `[data-curve-node="${target.node}"] [data-curve-handle="${target.op === 'audio.limit' ? 'limit' : 'threshold'}"]`,
   );
   const svg = handle?.ownerSVGElement;
   if (!handle || !svg) return { error: 'no-curve' };
@@ -382,23 +390,36 @@ async function runCurveDrag(
   const curve: number[] = [];
   let late = 0;
   let missed = 0;
+  let aborted: 'detached' | 'lost' | null = null;
+  let moved = 0;
   // 測りの口が書く所（動かすたびに空にする）
   const drawn: { ms: number | null } = { ms: null };
   dynamicsProbe.curve = (ms) => {
     drawn.ms = ms;
   };
   try {
+    trips.start();
     handle.dispatchEvent(pointer('pointerdown', x0, y0));
     for (const dx of dragOffsets(frames)) {
+      if (!svg.isConnected) {
+        aborted = 'detached';
+        break;
+      }
       drawn.ms = null;
+      moved++;
       svg.dispatchEvent(pointer('pointermove', x0 + dx, y0));
       await nextFrame();
       if (drawn.ms === null) {
         late++;
         for (let k = 0; k < LATE_FRAMES && drawn.ms === null; k++) await nextFrame();
       }
-      if (drawn.ms === null) missed++;
-      else curve.push(drawn.ms);
+      if (drawn.ms === null) {
+        // 描き直されない：ドラッグが失われた（待ち続けない）
+        missed++;
+        aborted = 'lost';
+        break;
+      }
+      curve.push(drawn.ms);
     }
   } finally {
     svg.dispatchEvent(pointer('pointercancel', x0, y0));
@@ -408,10 +429,12 @@ async function runCurveDrag(
   for (let k = 0; k < 60 && trips.waiting > 0; k++) await nextFrame();
   return {
     frames,
+    moved,
     curve: curve.length > 0 ? stats(curve) : null,
     over16ms: curve.filter((t) => t > 16.7).length,
     late,
     missed,
+    aborted,
     previews: trips.ms.length > 0 ? stats(trips.ms) : null,
     previewsSent: trips.sentCount,
     previewsShown: trips.ms.length,
@@ -446,7 +469,7 @@ export async function runDynamicsBench(
   } finally {
     dynamicsProbe.draw = null;
   }
-  const drag = await runCurveDrag(target.op, parts.trips, dragFrames);
+  const drag = await runCurveDrag(target, parts.trips, dragFrames);
   const info = c.dyn.state;
   return {
     node: target.node,
@@ -497,14 +520,14 @@ export function createAudioCheck(): AudioCheck {
   let run: PlacedRecord[] = [];
   let seamChecks = 0;
   let benched = false;
-  let parts: { player: EditorPlayer; controller: WaveController } | null = null;
+  type Parts = Parameters<AudioCheck['attach']>[0];
+  let parts: Parts | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
-  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない）
+  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない。キー・devtools・自動の測りで 1 つ）
   let running = false;
   // 曲線のドラッグの間だけ、仮の値の手の往復をためる（M18 段 6）
   let trips: PreviewTrips | null = null;
 
-  type Parts = Parameters<AudioCheck['attach']>[0];
   const runOne = (name: CheckName, p: Parts): Promise<unknown> => {
     switch (name) {
       case 'edit-spectrum':
@@ -535,6 +558,16 @@ export function createAudioCheck(): AudioCheck {
       (error: unknown) =>
         send(name, { error: error instanceof Error ? error.message : String(error) }),
     );
+  /** 点検を順に回す（走っている間は受けない：測りの口・合成のポインタを分け合わない）。 */
+  const runChecks = async (names: readonly CheckName[], p: Parts): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      for (const name of names) await report(name, p);
+    } finally {
+      running = false;
+    }
+  };
 
   const flushRun = () => {
     const records = run;
@@ -556,24 +589,18 @@ export function createAudioCheck(): AudioCheck {
       benched = false;
       run = [];
       const w = window as unknown as Record<string, unknown>;
-      w.__kuraWaveCheck = () => report('edit-wave', p);
+      w.__kuraWaveCheck = () => runChecks(['edit-wave'], p);
       w.__kuraContextCheck = () => send('edit-context', contextCheck(p.player));
-      w.__kuraSpectrumCheck = () => report('edit-spectrum', p);
-      w.__kuraSpectrogramCheck = () => report('edit-spectrogram', p);
-      w.__kuraDynamicsCheck = () => report('edit-dynamics', p);
+      w.__kuraSpectrumCheck = () => runChecks(['edit-spectrum'], p);
+      w.__kuraSpectrogramCheck = () => runChecks(['edit-spectrogram'], p);
+      w.__kuraDynamicsCheck = () => runChecks(['edit-dynamics'], p);
       if (onKey) window.removeEventListener('keydown', onKey, true);
       onKey = (e) => {
         if (!isCheckKey(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        if (running) return;
-        running = true;
         const names = checkNamesOf(useAudioStore.getState().face, selectedDynamics() !== null);
-        void (async () => {
-          for (const name of names) await report(name, p);
-        })().finally(() => {
-          running = false;
-        });
+        void runChecks(names, p);
       };
       window.addEventListener('keydown', onKey, true);
     },
@@ -610,8 +637,10 @@ export function createAudioCheck(): AudioCheck {
         view.frames / Math.max(1, view.rate) >= AUTO_BENCH_SECONDS
       ) {
         benched = true;
-        const c = parts.controller;
-        setTimeout(() => void runWaveBench(c).then((r) => send('edit-wave', r)), 2000);
+        const p = parts;
+        setTimeout(() => {
+          if (parts === p) void runChecks(['edit-wave'], p);
+        }, 2000);
       }
     },
     placed(record: PlacedRecord) {

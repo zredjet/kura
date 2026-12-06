@@ -1710,10 +1710,15 @@ describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
     expect(heard).toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalled();
     expect(dyn.sampleAt(0)?.series[0]).toBe(-3);
-    // 外したら受けない
-    off();
+    // 選びを外すと段も外れ、知らせる
     heard.mockClear();
     useEditorStore.setState({ selected: null });
+    expect(heard).toHaveBeenCalled();
+    // 受け手を外したら受けない（同じ選び直しで）
+    off();
+    heard.mockClear();
+    useEditorStore.setState({ selected: 4 });
+    dyn.apply(dynamicsInfo({ node: 4, frames: TOTAL, map: identity(TOTAL) }));
     expect(heard).not.toHaveBeenCalled();
   });
 

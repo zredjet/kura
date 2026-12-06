@@ -12,11 +12,14 @@ vi.mock('../features/editor/editorStore', async (importOriginal) => ({
   sendParams: vi.fn(() => 1),
 }));
 
-function setDoc(op: string, params: Record<string, unknown>) {
+function setDoc(op: string, params: Record<string, unknown>, extra: number[] = []) {
+  const ids = [5, ...extra];
   useEditorStore.setState({
     doc: {
-      order: [5],
-      nodes: { 5: { id: 5, op, v: 1, enabled: true, params, log: null } },
+      order: ids,
+      nodes: Object.fromEntries(
+        ids.map((id) => [id, { id, op, v: 1, enabled: true, params, log: null }]),
+      ),
       outputs: [],
     } as never,
     selected: 5,
@@ -38,9 +41,11 @@ type Report = {
   requested?: boolean;
   drag?: {
     frames: number;
+    moved: number;
     curve: { p95: number } | null;
     late: number;
     missed: number;
+    aborted: string | null;
     previewsSent: number;
   };
 };
@@ -71,7 +76,9 @@ describe('ダイナミクスの点検（edit-dynamics。M18 段 6）', () => {
     )) as Report;
     expect(r).toMatchObject({ node: 5, op: 'audio.compress', playingFrames: 0, requested: true });
     expect(r.drag?.frames).toBe(8);
+    expect(r.drag?.moved).toBe(8);
     expect(r.drag?.missed).toBe(0);
+    expect(r.drag?.aborted).toBeNull();
     expect(r.drag?.curve).not.toBeNull();
     const calls = vi.mocked(sendParam).mock.calls;
     expect(calls.filter((c) => c[2].kind === 'drag')).toHaveLength(8);
@@ -111,5 +118,36 @@ describe('ダイナミクスの点検（edit-dynamics。M18 段 6）', () => {
       2,
     )) as { drag: unknown };
     expect(r.drag).toEqual({ error: 'no-curve' });
+  });
+
+  it('選んでいるノードの曲線だけを動かす（ほかのノードの曲線が出ていても触らない）', async () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 }, [6]);
+    render(<DynamicsHeader node={6} op="audio.compress" />);
+    const r = (await runDynamicsBench(
+      { controller, player: { playing: false }, trips: new PreviewTrips() },
+      1,
+      2,
+    )) as { drag: unknown };
+    expect(r.drag).toEqual({ error: 'no-curve' });
+    expect(vi.mocked(sendParam)).not.toHaveBeenCalled();
+  });
+
+  it('ドラッグの途中で曲線が外されたら、そこで打ち切る（待ち続けない）', async () => {
+    setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 });
+    const view = render(<DynamicsHeader node={5} op="audio.compress" />);
+    let drags = 0;
+    vi.mocked(sendParam).mockImplementation((_node, _key, gesture) => {
+      if (gesture.kind === 'drag' && ++drags === 3) queueMicrotask(() => view.unmount());
+      return 1;
+    });
+    const r = (await runDynamicsBench(
+      { controller, player: { playing: false }, trips: new PreviewTrips() },
+      1,
+      8,
+    )) as Report;
+    expect(r.drag?.aborted).not.toBeNull();
+    expect(r.drag?.moved).toBeLessThan(8);
+    expect(r.drag?.missed).toBeLessThanOrEqual(1);
+    expect(dynamicsProbe.curve).toBeNull();
   });
 });

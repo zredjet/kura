@@ -85,7 +85,8 @@ type Sink = (s: DynSample | null) => void;
 /**
  * 自己点検（`VITE_KURA_CHECK`。`src/dev/waveCheck.ts` の `edit-dynamics`。M18 段 6）が測る口。点検の間だけ付く。
  * - `draw`：列が替わって曲線の点とメーターを描いた 1 回の時間（ms。列を読む所から）。
- * - `curve`：曲線のドラッグで、ポインタが動いてから曲線と点を描き終えるまで（ms。React の描き直しを含む）。
+ * - `curve`：曲線のドラッグで、ポインタが動いてから曲線と点を DOM に入れ終えるまで（ms。React の描き直しを含み、画面に
+ *   出すまでは含まない。次の描画に間に合ったかは点検が描く時刻で見る）。
  */
 export const dynamicsProbe: {
   draw: ((ms: number) => void) | null;
@@ -117,7 +118,8 @@ function useDynSamples(node: number): Set<Sink> {
         for (const f of sinks) f(sample);
         if (probe) probe(performance.now() - t0);
       }
-      if (playing) id = requestAnimationFrame(step);
+      // 受け手が店を変えて wake で頼み直していれば、2 本目を頼まない
+      if (playing && id === 0) id = requestAnimationFrame(step);
     };
     const wake = () => {
       if (id === 0) id = requestAnimationFrame(step);
@@ -136,10 +138,13 @@ function useDynSamples(node: number): Set<Sink> {
   return sinks;
 }
 
-/** 受け手を足す（`apply` はいつも今の描きのもの）。 */
+/**
+ * 受け手を足す（`apply` はいつも今の描きのもの。描き直しと同じ段で替える：描いたあとに替えると、その間に回った描く時刻が
+ * 前の曲線の形で点を置いてしまう）。
+ */
 function useDynSink(sinks: Set<Sink>, apply: Sink): void {
   const ref = useRef(apply);
-  useEffect(() => {
+  useLayoutEffect(() => {
     ref.current = apply;
   });
   useEffect(() => {
@@ -293,8 +298,9 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
     e.preventDefault();
     try {
       svgRef.current?.setPointerCapture?.(e.pointerId);
-    } catch {
-      // 押していない指（自己点検が送るポインタ）は捕まえられない：捕まえずに続ける
+    } catch (err) {
+      // 押していない指（自己点検が送る合成のポインタ）は捕まえられない：捕まえずに続ける。本物のポインタは今までどおり
+      if (e.nativeEvent.isTrusted) throw err;
     }
     const p = at(e);
     const base: { [key: string]: number } = comp
@@ -445,6 +451,7 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
       height={SIZE + PAD_B}
       role="img"
       aria-label={summary}
+      data-curve-node={node}
       onPointerMove={move}
       onPointerUp={(e) => end(e, false)}
       onPointerCancel={(e) => end(e, true)}
