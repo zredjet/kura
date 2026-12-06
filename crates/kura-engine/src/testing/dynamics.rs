@@ -587,6 +587,15 @@ impl Op for TestDynOp {
         Some(Self::kernel(p, inputs[0], cx))
     }
 
+    fn series_layout(p: &Self::Params, inputs: &[Shape]) -> Vec<crate::op::SeriesSlot> {
+        inputs
+            .first()
+            .and_then(audio_shape)
+            .map_or_else(Vec::new, |(_, c, _)| {
+                crate::op::channel_slots(usize::from(c), p.mid_side)
+            })
+    }
+
     fn work_bytes(p: &Self::Params, inputs: &[Shape], out: &Shape) -> Work {
         let (rate, channels) = inputs
             .first()

@@ -246,6 +246,13 @@ impl Op for Limit {
         Some(Self::kernel(p, inputs[0], cx))
     }
 
+    /// 系列はチャンネルごとの主の段の圧縮量（チャンネルの数）。
+    fn series_layout(_p: &Self::Params, inputs: &[Shape]) -> Vec<crate::op::SeriesSlot> {
+        Self::rate_channels(inputs).map_or_else(Vec::new, |(_, channels)| {
+            crate::op::channel_slots(channels, false)
+        })
+    }
+
     fn work_bytes(p: &Self::Params, inputs: &[Shape], out: &Shape) -> Work {
         let Some((rate, channels)) = Self::rate_channels(inputs) else {
             return crate::audio::render_all_work(out);

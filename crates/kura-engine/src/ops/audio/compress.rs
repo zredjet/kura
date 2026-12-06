@@ -506,6 +506,16 @@ impl Op for Compress {
         Some(Self::kernel(p, inputs[0], cx))
     }
 
+    /// 系列はチャンネルごとの圧縮量（組の幅 × 組の数 ＝ チャンネルの数）。何も変えない引数は系列なし。
+    fn series_layout(p: &Self::Params, inputs: &[Shape]) -> Vec<crate::op::SeriesSlot> {
+        match Self::rate_channels(inputs) {
+            Some((_, channels)) if p.plain_factor().is_none() => {
+                crate::op::channel_slots(channels, p.mid_side)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn work_bytes(p: &Self::Params, inputs: &[Shape], out: &Shape) -> Work {
         let Some((rate, channels)) = Self::rate_channels(inputs) else {
             return crate::audio::render_all_work(out);

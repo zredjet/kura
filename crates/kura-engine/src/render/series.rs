@@ -10,9 +10,12 @@
 //! - ノードに届く申告した解析（ノード自身の表を含む）がキャッシュにないときは、流さずに `Unsupported`（`stream_node_port` と
 //!   同じ。先に `missing_port_solves(node, Output)` の仕事を `PresolveJob` で解く）。
 //! - 系列の流れのチャンネルは系列（組 k の i 本目が k·s + i。s は `AudioKernel::series_width`）、レート・長さはノードの出力と
-//!   同じで、メタデータは既定のもの。系列の数は出力のチャンネルの数まで（見積もりの約束。超えれば内部の誤り）。系列を出さない
-//!   操作（核のない操作・何も変えない引数の `Identity`）・外したノード・持ち上げたノード・入力が 1 つでないノード・長さの
-//!   分からない音声は `Unsupported`。
+//!   同じで、メタデータは既定のもの。系列の数は操作が申告した数（`Op::series_layout`。見積もりの約束。核の数と違えば内部の
+//!   誤り。M18 段 5）。系列を出さない操作（核のない操作・何も変えない引数の `Identity`）・外したノード・持ち上げたノード・入力が
+//!   1 つでないノード・長さの分からない音声は `Unsupported`。
+//! - 添える平面（[`SeriesExtras`]。M18 段 5）：系列の後ろに、ノードの入力（窓の値をそのまま写したもの）と出力（系列と同じ
+//!   1 回の流しで描いたもの。`AudioKernel::render_lane_with_series`）のチャンネルを順に並べる。メーター（入力・出力の水準）を
+//!   圧縮量と同じ流れで作るため。入力を添えるのは、入力のレート・長さが出力と同じノードだけ（違えば `Unsupported`）。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,14 +28,23 @@ use super::cache::{
 use super::port::{PortSide, node_port};
 use super::region::{Area, Reach, Spans};
 use super::{Engine, Plan, PlannedNode, bad_input, node_seed, op_shapes};
-use crate::audio::render_series_span;
 use crate::audio::stream::{AudioSink, StreamInfo, stream_windows};
+use crate::audio::{render_series_span, render_span_with_series};
 use crate::doc::{InputId, NodeId, PortRef};
 use crate::error::EngineError;
 use crate::monitor::Monitor;
 use crate::op::ApplyCx;
 use crate::shape::{Dim, Shape};
 use crate::value::{AudioMeta, Value};
+
+/// 系列の流れに添える平面（M18 段 5）：系列の後ろに、ノードの入力（`input`）・出力（`output`）のチャンネルを順に並べる。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeriesExtras {
+    /// ノードの入力の値（窓の [s, e)）を添える。
+    pub input: bool,
+    /// ノードの出力の値（系列と同じ流しで描いたもの）を添える。
+    pub output: bool,
+}
 
 /// 系列を描く窓の文脈（窓をまたいで同じもの）。
 struct SeriesNode<'n> {
@@ -41,11 +53,42 @@ struct SeriesNode<'n> {
     in_shape: Shape,
     in_fps: Vec<Fingerprint>,
     reach: Reach,
-    /// 出力のチャンネルの数（系列の数の上限）。
-    channels: usize,
+    /// 操作が申告した系列の数（`Op::series_layout`）。
+    count: usize,
+    /// 添える平面。
+    extras: SeriesExtras,
+    /// 入力のチャンネルの数（添えるとき）。
+    in_channels: usize,
+}
+
+/// 窓 1 つの描いたもの（系列・添える入力・添える出力の平面）。
+struct SeriesDrawn {
+    series: Vec<Vec<f32>>,
+    input: Vec<Vec<f32>>,
+    output: Vec<Vec<f32>>,
 }
 
 impl Engine {
+    /// 計画のノード `node` の表示だけの系列の並び（M18 段 5。`Op::series_layout`。核を作らない。系列を出さない・外した・
+    /// 持ち上げたノードは空）。画面が段（L/R か M/S か）・バンドを選ぶのに使う。
+    pub fn series_layout(
+        &self,
+        plan: &Plan,
+        node: NodeId,
+    ) -> Result<Vec<crate::op::SeriesSlot>, EngineError> {
+        let n = plan
+            .nodes
+            .iter()
+            .find(|n| n.id == node)
+            .ok_or_else(|| bad_input(format!("ノード {} はありません", node.0)))?;
+        if !n.enabled || n.lifted || n.inputs.len() != 1 {
+            return Ok(Vec::new());
+        }
+        let shapes = super::area::Shapes::of(plan);
+        let in_shapes = op_shapes(n, &shapes.inputs_of(n)?);
+        n.op.series_layout(n.params.as_ref(), &in_shapes)
+    }
+
     /// ノード `node` の表示だけの系列を、`spans` に掛かるチャンク（None は全体）の窓ごとに描いて `sink` に渡す（M18 段 1）。
     /// 確かめ・窓は [`Engine::stream_node_port`] と同じ。ノードに届く申告した解析がキャッシュにないときは流さずに
     /// `Unsupported`（先に [`Engine::missing_port_solves`] の `PortSide::Output` の仕事を解く）。ノードの出力はキャッシュに
@@ -58,6 +101,32 @@ impl Engine {
         cache: &mut NodeCache,
         node: NodeId,
         spans: Option<&Spans>,
+        sink: &mut dyn AudioSink,
+        mon: &dyn Monitor,
+    ) -> Result<StreamStats, EngineError> {
+        self.stream_node_series_with(
+            plan,
+            inputs,
+            cache,
+            node,
+            spans,
+            SeriesExtras::default(),
+            sink,
+            mon,
+        )
+    }
+
+    /// [`Engine::stream_node_series`] に、ノードの入力・出力の平面を添えたもの（M18 段 5。[`SeriesExtras`]）。流れの
+    /// チャンネルは、系列（申告した数）・入力のチャンネル（`extras.input`）・出力のチャンネル（`extras.output`）の順。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_node_series_with(
+        &self,
+        plan: &Plan,
+        inputs: &BTreeMap<InputId, FingerprintedInput>,
+        cache: &mut NodeCache,
+        node: NodeId,
+        spans: Option<&Spans>,
+        extras: SeriesExtras,
         sink: &mut dyn AudioSink,
         mon: &dyn Monitor,
     ) -> Result<StreamStats, EngineError> {
@@ -101,9 +170,22 @@ impl Engine {
                 "長さの分からない音声・音声でない入力の系列は流せません".into(),
             ));
         }
-        let in_shapes = cx.shapes.inputs_of(&n)?;
-        let reach =
-            n.op.audio_reach(n.params.as_ref(), &op_shapes(&n, &in_shapes))?;
+        let in_channels = match &in_shape {
+            Shape::Audio {
+                rate: r,
+                channels: c,
+                frames: Dim::Exact(f),
+            } if *r == rate && *f == frames => usize::from(*c),
+            _ if extras.input => {
+                return Err(EngineError::Unsupported(
+                    "入力のレート・長さが出力と違うノードには、入力の平面を添えられません".into(),
+                ));
+            }
+            _ => 0,
+        };
+        let in_shapes = op_shapes(&n, &cx.shapes.inputs_of(&n)?);
+        let reach = n.op.audio_reach(n.params.as_ref(), &in_shapes)?;
+        let count = n.op.series_count(n.params.as_ref(), &in_shapes)?;
         let missing = self.missing_from(&cx, cache, PortRef::Node { id: node })?;
         if missing.unstreamable || !missing.tasks.is_empty() {
             return Err(EngineError::Unsupported(format!(
@@ -124,8 +206,17 @@ impl Engine {
             in_shape,
             in_fps: node_input_fingerprints(&n, &cx.fps.nodes, &cx.input_fps)?,
             reach,
-            channels: usize::from(channels),
+            count,
+            extras,
+            in_channels,
         };
+        let width = count
+            .saturating_add(if extras.input { in_channels } else { 0 })
+            .saturating_add(if extras.output {
+                usize::from(channels)
+            } else {
+                0
+            });
         let mut stats = StreamStats::default();
         let list = stream_windows(frames, spans);
         // 窓がなくても、系列の数を決めるために空の窓で核を作って始める
@@ -134,19 +225,25 @@ impl Engine {
             if mon.canceled() {
                 return Err(EngineError::Canceled);
             }
-            let (count, planes) =
+            let drawn =
                 self.series_window(&cx, cache, &sn, s, e, &mut presolved, &mut stats.area, mon)?;
             if !begun {
                 sink.begin(&StreamInfo {
                     rate,
-                    channels: count,
+                    channels: width,
                     frames,
                     meta: AudioMeta::default(),
                 })?;
                 begun = true;
             }
             if e > s {
-                let views: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
+                let views: Vec<&[f32]> = drawn
+                    .series
+                    .iter()
+                    .chain(&drawn.input)
+                    .chain(&drawn.output)
+                    .map(Vec::as_slice)
+                    .collect();
                 sink.feed(s, &views, mon)?;
                 stats.windows += 1;
             }
@@ -162,7 +259,7 @@ impl Engine {
         Ok(stats)
     }
 
-    /// 系列の窓 [s, e) を描く（系列の数と、系列の順の平面）。核が依存の外を読めば、入力の全体で描き直す。
+    /// 系列の窓 [s, e) を描く（系列の順の平面と、添える入力・出力の平面）。核が依存の外を読めば、入力の全体で描き直す。
     #[allow(clippy::too_many_arguments)]
     fn series_window(
         &self,
@@ -174,7 +271,7 @@ impl Engine {
         presolved: &mut Presolved,
         stats: &mut AreaStats,
         mon: &dyn Monitor,
-    ) -> Result<(usize, Vec<Vec<f32>>), EngineError> {
+    ) -> Result<SeriesDrawn, EngineError> {
         let n = sn.node;
         let want = sn.reach.backward_in(&Area::span(s, e), &n.inferred.shape);
         let mut full = false;
@@ -230,29 +327,64 @@ impl Engine {
                 .at(n.id));
             }
             let count = (k.channels() / lane).saturating_mul(width);
-            if count > sn.channels {
+            if count != sn.count {
                 return Err(EngineError::Internal(format!(
-                    "{} の系列の数 {count} が出力のチャンネルの数を超えました",
-                    n.op.id()
+                    "{} の系列の数 {count} が申告した数 {} と違います",
+                    n.op.id(),
+                    sn.count
                 ))
                 .at(n.id));
             }
-            let drawn = render_series_span(k.as_ref(), s, e, mon);
+            let drawn = if sn.extras.output {
+                render_span_with_series(k.as_ref(), s, e, mon)
+            } else {
+                render_series_span(k.as_ref(), s, e, mon).map(|p| (p, Vec::new()))
+            };
+            // 添える入力は窓の値の [s, e) をそのまま写す（依存の外なら、下で全体で描き直す）
+            let read = if sn.extras.input {
+                read_window(&input, sn.in_channels, s, e)
+            } else {
+                Ok(Vec::new())
+            };
             if acx.analyses_solved_in_place() != 0 {
                 return Err(EngineError::Internal(format!(
                     "{} が先に解いていない解析を使いました（needs と核の食い違い）",
                     n.op.id()
                 )));
             }
-            match drawn {
-                Ok(planes) => return Ok((count, planes)),
+            match (drawn, read) {
+                (Ok((series, output)), Ok(input)) => {
+                    return Ok(SeriesDrawn {
+                        series,
+                        input,
+                        output,
+                    });
+                }
                 // 依存の外を読んだ窓は全体で描き直す（遅いだけで正しい）
-                Err(_) if !full && input.holes_read() => {
+                (Err(_), _) | (_, Err(_)) if !full && input.holes_read() => {
                     stats.fallbacks += 1;
                     full = true;
                 }
-                Err(err) => return Err(err.at(n.id)),
+                (Err(err), _) | (_, Err(err)) => return Err(err.at(n.id)),
             }
         }
     }
+}
+
+/// 窓の値 `input` の [s, e) を、チャンネルの順の平面に写す（範囲の外は 0。無効なチャンクを読めば誤り）。
+fn read_window(
+    input: &crate::value::Audio,
+    channels: usize,
+    s: u64,
+    e: u64,
+) -> Result<Vec<Vec<f32>>, EngineError> {
+    let len = usize::try_from(e.saturating_sub(s))
+        .map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
+    (0..channels)
+        .map(|ch| {
+            let mut p = crate::codec::try_vec(len, 0f32)?;
+            input.read(ch, s, &mut p)?;
+            Ok(p)
+        })
+        .collect()
 }

@@ -330,6 +330,41 @@ impl ParamSchema {
     }
 }
 
+/// 表示だけの系列 1 本が表すもの（M18 段 5。[`Op::series_layout`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesSlot {
+    /// 引数のバンドの番号（0 から。ダイナミック EQ の動くバンド。ダイナミクスは None）。
+    pub band: Option<u16>,
+    /// 信号。
+    pub signal: SeriesSignal,
+    /// この信号に掛かるか（掛からない枠の値はいつも 0。ダイナミック EQ の L だけのバンドの R など）。
+    pub active: bool,
+}
+
+/// 系列の信号：チャンネルの番号か、M・S。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesSignal {
+    Channel(u16),
+    Mid,
+    Side,
+}
+
+/// チャンネルごとの系列の並び（ダイナミクス）：`mid_side` でステレオなら M・S、ほかはチャンネルの順。
+pub fn channel_slots(channels: usize, mid_side: bool) -> Vec<SeriesSlot> {
+    let slot = |signal| SeriesSlot {
+        band: None,
+        signal,
+        active: true,
+    };
+    if mid_side && channels == 2 {
+        vec![slot(SeriesSignal::Mid), slot(SeriesSignal::Side)]
+    } else {
+        (0..channels)
+            .map(|c| slot(SeriesSignal::Channel(u16::try_from(c).unwrap_or(u16::MAX))))
+            .collect()
+    }
+}
+
 /// 操作の引数の型。
 pub trait OpParams:
     Serialize + DeserializeOwned + Clone + PartialEq + Debug + Send + Sync + 'static
@@ -596,6 +631,14 @@ pub trait Op: Send + Sync + 'static {
     fn kernel_setup_ns(_p: &Self::Params, _inputs: &[Shape]) -> f64 {
         0.0
     }
+    /// 表示だけの系列の並び（M18 段 5。docs/editing.md §18.8）：系列 i が表すもの（[`SeriesSlot`]）。数は核の
+    /// [`crate::audio::AudioKernel::series_width`] × 組の数。見積もり（`EstimateSpec::series_area`）が核を作らずに系列の
+    /// 平面を数えるのに使い、`Engine::stream_node_series` が核の系列の数がこれの長さと同じことを確かめる（違えば内部の
+    /// 誤り）。画面は並びで段（L/R か M/S か）・バンドを選ぶ。`inputs` は `infer` に渡すのと同じ形。値に効かない。既定は空
+    /// （系列を出さない）。
+    fn series_layout(_p: &Self::Params, _inputs: &[Shape]) -> Vec<SeriesSlot> {
+        Vec::new()
+    }
     /// 実装を消した古い版 `from` の引数を、結果を変えずにこの版へ移す。移せなければ理由を返す。
     /// 呼ばれるのは、`from` より新しい実装のある版のうち、この版がいちばん古いとき（すぐ上の版）。
     fn migrate(from: u16, _raw: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -756,6 +799,16 @@ pub trait DynOp: Send + Sync {
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
     /// 音声の核を作る固定の時間の見込み（`Op::kernel_setup_ns`）。
     fn kernel_setup_ns(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
+    /// 表示だけの系列の並び（`Op::series_layout`）。
+    fn series_layout(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+    ) -> Result<Vec<SeriesSlot>, EngineError>;
+    /// 表示だけの系列の数（[`DynOp::series_layout`] の長さ）。
+    fn series_count(&self, p: &AnyParams, inputs: &[Shape]) -> Result<usize, EngineError> {
+        Ok(self.series_layout(p, inputs)?.len())
+    }
     /// 引数を読み、範囲を確かめる。
     fn parse(&self, raw: &serde_json::Value) -> Result<Box<AnyParams>, Issues>;
     /// 読んだ引数を JSON に戻す（往復のテスト用）。
@@ -895,6 +948,14 @@ impl<O: Op> DynOp for OpEntry<O> {
 
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError> {
         Ok(O::kernel_ns_per_frame(self.params(p)?, inputs))
+    }
+
+    fn series_layout(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+    ) -> Result<Vec<SeriesSlot>, EngineError> {
+        Ok(O::series_layout(self.params(p)?, inputs))
     }
 
     fn kernel_setup_ns(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError> {

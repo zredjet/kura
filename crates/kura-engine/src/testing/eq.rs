@@ -9,13 +9,14 @@ use crate::error::EngineError;
 use crate::ops::audio::eq::{EqParams, ResolvedBand, Target, resolve};
 use crate::ops::audio::eq_dynamic as dynq;
 
-/// 動くバンドの（バンド, 信号）ごとの状態：検出のフィルタ [x1, x2, y1, y2]・平滑・今の係数・格子の中の最大。
+/// 動くバンドの（バンド, 信号）ごとの状態：検出のフィルタ [x1, x2, y1, y2]・平滑・今の係数・格子の中の最大・今の段。
 #[derive(Clone, Copy)]
 struct Moving {
     det: [f64; 4],
     y: [f64; 2],
     cur: Section,
     peak: f64,
+    k: usize,
 }
 
 /// 素朴な参照：全体を 1 標本ずつ流す。動くバンド（M18 段 4）は、格子 `DYN_GRID` の頭ごとに、前の格子の水準の最大で平滑を
@@ -26,6 +27,25 @@ pub fn reference(
     planes: &[Vec<f32>],
     rate: u32,
 ) -> Result<Vec<Vec<f32>>, EngineError> {
+    run(p, planes, rate).map(|(out, _)| out)
+}
+
+/// 素朴な参照の表示だけの系列（M18 段 5。`DynEqMachine::series` の並び：組 k の系列 k·s + b × 幅 ＋ 信号。s は動くバンドの
+/// 数 × 幅。幅 1 なら組はチャンネル、幅 2（M/S のバンドのあるステレオ）なら組は 1 つで信号は L/R か M/S）。値は当てている
+/// 段 k の利得の差（dB）で、組にない（バンド, 信号）は 0。
+pub fn reference_series(
+    p: &EqParams,
+    planes: &[Vec<f32>],
+    rate: u32,
+) -> Result<Vec<Vec<f32>>, EngineError> {
+    run(p, planes, rate).map(|(_, series)| series)
+}
+
+fn run(
+    p: &EqParams,
+    planes: &[Vec<f32>],
+    rate: u32,
+) -> Result<(crate::audio::Planes, crate::audio::Planes), EngineError> {
     let channels = planes.len();
     let r = resolve(p, rate, channels).map_err(EngineError::Invalid)?;
     let gain = crate::math::db_to_gain(p.gain_db);
@@ -49,6 +69,7 @@ pub fn reference(
                     y: [0.0; 2],
                     cur: base,
                     peak: 0.0,
+                    k: 0,
                 };
                 channels.max(2)
             ]
@@ -63,6 +84,30 @@ pub fn reference(
             Target::Side => vec![1],
         }
     };
+    // 系列の番号：動くバンドの順の番号 ord と信号 sig から（組にないものは None）
+    let ords: Vec<Option<usize>> = r
+        .bands
+        .iter()
+        .scan(0usize, |next, b| {
+            Some(b.dynamic.as_ref().map(|_| {
+                *next += 1;
+                *next - 1
+            }))
+        })
+        .collect();
+    let n_dyn = ords.iter().flatten().count();
+    let series_of = |bi: usize, sig: usize| -> Option<usize> {
+        let ord = ords.get(bi).copied().flatten()?;
+        let b = r.bands.get(bi)?;
+        if ms_lane {
+            Some(ord * 2 + sig)
+        } else if matches!(b.target, Target::All | Target::Channel(_)) {
+            Some(sig * n_dyn + ord)
+        } else {
+            None
+        }
+    };
+    let mut series = vec![vec![0f32; n]; n_dyn * channels];
     let mut out = vec![vec![0f32; n]; channels];
     for t in 0..n {
         let mut v: Vec<f64> = planes
@@ -96,12 +141,21 @@ pub fn reference(
                 .copied()
                 .unwrap_or(Section::IDENTITY);
             for sig in signals_of(b) {
-                let Moving { det, y, cur, peak } = &mut moving[bi][sig];
+                let Moving {
+                    det,
+                    y,
+                    cur,
+                    peak,
+                    k,
+                } = &mut moving[bi][sig];
                 if (t as u64).is_multiple_of(grid) {
                     sm.step(y, curve.reduction_of(*peak));
                     *peak = 0.0;
-                    let k = dynq::step_of(y[0], top, dynq::DYN_STEP_DB);
-                    *cur = dynq::design(d, dynq::gain_of(d, k, dynq::DYN_STEP_DB));
+                    *k = dynq::step_of(y[0], top, dynq::DYN_STEP_DB);
+                    *cur = dynq::design(d, dynq::gain_of(d, *k, dynq::DYN_STEP_DB));
+                }
+                if let Some(plane) = series_of(bi, sig).and_then(|i| series.get_mut(i)) {
+                    plane[t] = (dynq::gain_of(d, *k, dynq::DYN_STEP_DB) - d.gain_db) as f32;
                 }
                 let x = match b.target {
                     Target::Mid => (v[0] + v[1]) * 0.5,
@@ -162,5 +216,5 @@ pub fn reference(
             };
         }
     }
-    Ok(out)
+    Ok((out, series))
 }

@@ -1004,6 +1004,18 @@ impl Op for Eq {
         Some(Self::kernel(p, inputs[0], cx))
     }
 
+    /// 系列は動くバンドの当てている利得の差（M18 段 5。動くバンドの数 × チャンネルの数。`DynEqMachine::series`）。動くバンドの
+    /// ない引数・直線位相は系列なし。
+    fn series_layout(p: &Self::Params, inputs: &[Shape]) -> Vec<crate::op::SeriesSlot> {
+        match (Self::path(p, inputs), Self::rate_channels(inputs)) {
+            (Path::Dynamic, Some((rate, channels))) => resolve(p, rate, channels).map_or_else(
+                |_| Vec::new(),
+                |r| super::eq_dynamic::series_layout(&r, channels),
+            ),
+            _ => Vec::new(),
+        }
+    }
+
     fn work_bytes(p: &Self::Params, inputs: &[Shape], out: &Shape) -> Work {
         let Some((rate, channels)) = Self::rate_channels(inputs) else {
             return crate::audio::render_all_work(out);

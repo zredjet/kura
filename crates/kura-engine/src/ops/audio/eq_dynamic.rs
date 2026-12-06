@@ -162,6 +162,11 @@ impl DynBand {
             None => self.base,
         }
     }
+
+    /// 段 k の当てている利得の差（dB。表示だけの系列の値。M18 段 5）。k = 0 は 0。
+    fn delta(&self, k: usize) -> f32 {
+        (gain_of(&self.design, k.min(self.top), self.step_db) - self.design.gain_db) as f32
+    }
 }
 
 /// 段 1 つ（係数は動かないか、動くスロットの番号）。
@@ -214,6 +219,9 @@ struct Live<'a> {
     cur: Section,
     /// 今の格子の |s| の最大。
     p: f64,
+    /// 系列の番号（動くバンド × 組の幅 ＋ 信号）と、段 k の当てている利得の差（dB。系列の値）。
+    series: usize,
+    delta: f32,
 }
 
 /// 動くバンドを持つイコライザ（`audio::state::Stateful`）。
@@ -225,6 +233,61 @@ pub struct DynEqMachine {
     state_len: usize,
     gain: f64,
     bands: Vec<DynBand>,
+}
+
+/// 動くバンドのあるイコライザの系列の並び（M18 段 5。[`crate::op::Op::series_layout`]）：[`DynEqMachine`] の組の
+/// 並びと同じ。幅 1（M/S のバンドがないか、ステレオでない）なら組はチャンネルで、系列はチャンネル × 動くバンド
+/// （チャンネル c のバンド b が c × 動くバンドの数 ＋ b）。幅 2 なら組は 1 つで、バンド b の信号 i が b × 2 ＋ i
+/// （M/S のバンドの信号は M・S、ほかは L・R）。バンドが掛からない枠は `active` が偽（値はいつも 0）。
+pub fn series_layout(r: &Resolved, channels: usize) -> Vec<crate::op::SeriesSlot> {
+    use crate::op::{SeriesSignal, SeriesSlot};
+    let moving: Vec<_> = r
+        .bands
+        .iter()
+        .filter(|b| b.dynamic.is_some() && !b.sections.is_empty())
+        .collect();
+    let band_no = |b: &&super::eq::ResolvedBand| u16::try_from(b.index).ok();
+    let ch = |c: usize| SeriesSignal::Channel(u16::try_from(c).unwrap_or(u16::MAX));
+    let mut out = Vec::new();
+    if r.has_ms() && channels == 2 {
+        for b in &moving {
+            for i in 0..2usize {
+                // M/S のバンドの信号 0・1 は M・S（掛かるのは自分の信号だけ）、ほかは L・R
+                let ms = if i == 0 {
+                    SeriesSignal::Mid
+                } else {
+                    SeriesSignal::Side
+                };
+                let (signal, active) = match b.target {
+                    Target::Mid => (ms, i == 0),
+                    Target::Side => (ms, i == 1),
+                    Target::All => (ch(i), true),
+                    Target::Channel(c) => (ch(i), c == i),
+                };
+                out.push(SeriesSlot {
+                    band: band_no(b),
+                    signal,
+                    active,
+                });
+            }
+        }
+    } else {
+        for c in 0..channels {
+            for b in &moving {
+                let active = match b.target {
+                    Target::All => true,
+                    Target::Channel(t) => t == c,
+                    Target::Mid | Target::Side => false,
+                };
+                out.push(SeriesSlot {
+                    band: band_no(b),
+                    signal: ch(c),
+                    active,
+                });
+            }
+        }
+    }
+    out
 }
 
 impl DynEqMachine {
@@ -360,6 +423,12 @@ impl Stateful for DynEqMachine {
         0
     }
 
+    /// 組の系列（M18 段 5。表示だけ）：動くバンド b の信号 i が b × 幅 ＋ i で、値は当てている段 k の利得の差
+    /// `gain_of(k) − g0`（dB。符号つき・±30 に止めたあと・刻み Δ。格子の中は同じ値）。組にない（バンド, 信号）は 0。
+    fn series(&self) -> usize {
+        self.bands.len() * self.width
+    }
+
     fn init(&self, _lane: usize, st: &mut [f64]) {
         st.fill(0.0);
     }
@@ -389,6 +458,8 @@ impl Stateful for DynEqMachine {
                     k,
                     cur: band.section(k),
                     p: word(d.p),
+                    series: d.band * self.width + d.signal,
+                    delta: band.delta(k),
                 })
             })
             .collect();
@@ -401,6 +472,12 @@ impl Stateful for DynEqMachine {
                 if let Some(c) = cs.get_mut(slot.idx) {
                     *c = quad(slot.at);
                 }
+            }
+        }
+        // 系列：組にない（バンド, 信号）は 0（動くスロットの分は標本ごとに書く）
+        if let Some(s) = out.series.as_mut() {
+            for plane in s.iter_mut() {
+                plane[..m].fill(0.0);
             }
         }
         let mut v = [0f64; 2];
@@ -420,6 +497,14 @@ impl Stateful for DynEqMachine {
                         if k != d.k {
                             d.k = k;
                             d.cur = d.band.section(k);
+                            d.delta = d.band.delta(k);
+                        }
+                    }
+                }
+                if let Some(s) = out.series.as_mut() {
+                    for d in &live {
+                        if let Some(plane) = s.get_mut(d.series) {
+                            plane[t] = d.delta;
                         }
                     }
                 }

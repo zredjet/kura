@@ -88,6 +88,19 @@ pub trait AudioKernel: Send + Sync {
             "この操作は表示だけの系列を出しません".into(),
         ))
     }
+    /// 組 `lane` の出力の音（`audio`。[`AudioKernel::render_lane`] と同じ並び）と系列（`series`。
+    /// [`AudioKernel::render_series`] と同じ並び）を、フレーム `start` から同じ長さだけ描く（M18 段 5）。値はそれぞれを別に
+    /// 描いたものと同じであること。既定は 2 回に分けて描く（状態を運ぶ核は 1 回の流しにする）。
+    fn render_lane_with_series(
+        &self,
+        lane: usize,
+        start: u64,
+        audio: &mut [&mut [f32]],
+        series: &mut [&mut [f32]],
+    ) -> Result<(), EngineError> {
+        self.render_lane(lane, start, audio)?;
+        self.render_series(lane, start, series)
+    }
 }
 
 /// 核の組の幅と組の数（幅が 0・チャンネルの数を割り切らなければ内部の誤り）。
@@ -256,13 +269,39 @@ pub fn render_series_span(
     end: u64,
     mon: &dyn Monitor,
 ) -> Result<Vec<Vec<f32>>, EngineError> {
+    Ok(span_planes(k, start, end, false, mon)?.0)
+}
+
+/// チャンネル（か系列）の順の平面の列。
+pub type Planes = Vec<Vec<f32>>;
+
+/// [`render_series_span`] と同じ区間の系列と、出力の音（出力のチャンネルの順の平面）を 1 回の流しで描く（M18 段 5。
+/// [`AudioKernel::render_lane_with_series`]）。値はそれぞれを別に描いたものと同じ。返すのは（系列, 音）。
+pub fn render_span_with_series(
+    k: &dyn AudioKernel,
+    start: u64,
+    end: u64,
+    mon: &dyn Monitor,
+) -> Result<(Planes, Planes), EngineError> {
+    span_planes(k, start, end, true, mon)
+}
+
+/// 系列（と `audio` なら出力の音）の [start, end) を、（組, チャンク）ごとに描いてつなぐ。
+fn span_planes(
+    k: &dyn AudioKernel,
+    start: u64,
+    end: u64,
+    audio: bool,
+    mon: &dyn Monitor,
+) -> Result<(Planes, Planes), EngineError> {
     let s = k.series_width();
     if s == 0 {
         return Err(EngineError::Unsupported(
             "この操作は表示だけの系列を出しません".into(),
         ));
     }
-    let (_, lanes) = lanes_of(k)?;
+    let (w, lanes) = lanes_of(k)?;
+    let w = if audio { w } else { 0 };
     let end = end.min(k.frames());
     let start = start.min(end);
     let len =
@@ -279,30 +318,45 @@ pub fn render_series_span(
         let a = ((first + j) * c).max(start);
         let b = ((first + j + 1) * c).min(end);
         let n = usize::try_from(b.saturating_sub(a)).unwrap_or(0);
-        let mut outs: Vec<Vec<f32>> = (0..s)
+        let mut series: Vec<Vec<f32>> = (0..s)
+            .map(|_| crate::codec::try_vec(n, 0f32))
+            .collect::<Result<_, _>>()?;
+        let mut sound: Vec<Vec<f32>> = (0..w)
             .map(|_| crate::codec::try_vec(n, 0f32))
             .collect::<Result<_, _>>()?;
         if n > 0 {
-            let mut refs: Vec<&mut [f32]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
-            k.render_series(lane, a, &mut refs)?;
+            let mut sr: Vec<&mut [f32]> = series.iter_mut().map(Vec::as_mut_slice).collect();
+            if audio {
+                let mut ar: Vec<&mut [f32]> = sound.iter_mut().map(Vec::as_mut_slice).collect();
+                k.render_lane_with_series(lane, a, &mut ar, &mut sr)?;
+            } else {
+                k.render_series(lane, a, &mut sr)?;
+            }
         }
-        Ok(outs)
+        Ok((series, sound))
     })?;
-    let mut planes: Vec<Vec<f32>> = (0..lanes * s)
-        .map(|_| {
-            let mut p = Vec::new();
-            p.try_reserve_exact(len)
-                .map_err(|_| EngineError::Limit("系列が大きすぎます".into()))?;
-            Ok(p)
-        })
-        .collect::<Result<_, EngineError>>()?;
-    for (t, group) in drawn.into_iter().enumerate() {
+    let planes = |n: usize| -> Result<Vec<Vec<f32>>, EngineError> {
+        (0..n)
+            .map(|_| {
+                let mut p = Vec::new();
+                p.try_reserve_exact(len)
+                    .map_err(|_| EngineError::Limit("系列が大きすぎます".into()))?;
+                Ok(p)
+            })
+            .collect()
+    };
+    let mut series = planes(lanes * s)?;
+    let mut sound = planes(lanes * w)?;
+    for (t, (sg, ag)) in drawn.into_iter().enumerate() {
         let lane = t / count.max(1);
-        for (i, part) in group.into_iter().enumerate() {
-            planes[lane * s + i].extend_from_slice(&part);
+        for (i, part) in sg.into_iter().enumerate() {
+            series[lane * s + i].extend_from_slice(&part);
+        }
+        for (i, part) in ag.into_iter().enumerate() {
+            sound[lane * w + i].extend_from_slice(&part);
         }
     }
-    Ok(planes)
+    Ok((series, sound))
 }
 
 /// [`render_all`] が出力の値のほかに使う作業領域（`Op::work_bytes`）：並列の仕事（チャンク 1 つ）ごとの核の作業列

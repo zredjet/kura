@@ -772,11 +772,11 @@ pub fn table_estimate(
     }
 }
 
-/// 核が描くもの（出力の音か、表示だけの系列か）。どちらでも状態の進み方は同じなので、覚えは分け合う。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Draw {
-    Audio,
-    Series,
+/// 核が描く先（出力の音・表示だけの系列・両方。M18 段 5 で両方を足した）。どれでも状態の進み方は同じなので、覚えは
+/// 分け合う。どちらも組のチャンネルの順か系列の順で、長さはそろえる。
+struct Dest<'d, 'a, 's> {
+    audio: Option<&'d mut [&'a mut [f32]]>,
+    series: Option<&'d mut [&'s mut [f32]]>,
 }
 
 /// 覚え：組の直前の描画が終わった位置と、そのときの状態（格子の区間 `interval` の中で流したもの）。
@@ -829,14 +829,14 @@ impl StatefulKernel {
     }
 
     /// 組 `lane` の入力 [from, to)（絶対位置。終わりの後ろは 0）を、過去（[`Stateful::history`]。0 より前は 0）を読み直して
-    /// 食べ、`st` を進める。`out` があれば、その種類（音か系列）を `out[c][off..]` に食べた順に書く。
+    /// 食べ、`st` を進める。`out` があれば、その描く先（音・系列）の `[off..]` に食べた順に書く。
     fn eat(
         &self,
         lane: usize,
         st: &mut [f64],
         from: u64,
         to: u64,
-        mut out: Option<(Draw, &mut [&mut [f32]], usize)>,
+        mut out: Option<(&mut Dest<'_, '_, '_>, usize)>,
     ) -> Result<(), EngineError> {
         let w = self.machine.lane_width();
         let past = past_of(self.machine.as_ref());
@@ -864,18 +864,19 @@ impl StatefulKernel {
             let feed = Feed::new(&refs, past)
                 .ok_or_else(|| EngineError::Internal("核の入力の窓の形が違います".into()))?;
             match out.as_mut() {
-                Some((kind, outs, off)) => {
-                    let mut slices: Vec<&mut [f32]> =
-                        outs.iter_mut().map(|o| &mut o[*off..*off + m]).collect();
-                    let mut o = match kind {
-                        Draw::Audio => Outs {
-                            audio: Some(slices.as_mut_slice()),
-                            series: None,
-                        },
-                        Draw::Series => Outs {
-                            audio: None,
-                            series: Some(slices.as_mut_slice()),
-                        },
+                Some((dest, off)) => {
+                    let at = *off;
+                    let mut audio: Option<Vec<&mut [f32]>> = dest
+                        .audio
+                        .as_mut()
+                        .map(|outs| outs.iter_mut().map(|o| &mut o[at..at + m]).collect());
+                    let mut series: Option<Vec<&mut [f32]>> = dest
+                        .series
+                        .as_mut()
+                        .map(|outs| outs.iter_mut().map(|o| &mut o[at..at + m]).collect());
+                    let mut o = Outs {
+                        audio: audio.as_deref_mut(),
+                        series: series.as_deref_mut(),
                     };
                     self.machine.run(lane, st, p, &feed, &mut o);
                     *off += m;
@@ -887,24 +888,26 @@ impl StatefulKernel {
         Ok(())
     }
 
-    /// 組 `lane` の出力 [a, a + m) を描く（`outs` は組のチャンネルの順か系列の順・長さ m。`kind` が音か系列か）。
-    fn draw(
-        &self,
-        lane: usize,
-        a: u64,
-        kind: Draw,
-        outs: &mut [&mut [f32]],
-    ) -> Result<(), EngineError> {
-        let m = outs.first().map_or(0, |o| o.len());
+    /// 組 `lane` の出力 [a, a + m) を描く（`dest` の音は組のチャンネルの順・系列は系列の順で、どれも長さ m）。
+    fn draw(&self, lane: usize, a: u64, mut dest: Dest<'_, '_, '_>) -> Result<(), EngineError> {
+        let m = dest
+            .audio
+            .as_ref()
+            .and_then(|o| o.first())
+            .or_else(|| dest.series.as_ref().and_then(|o| o.first()))
+            .map_or(0, |o| o.len());
         let slot = self
             .memo
             .get(lane)
             .ok_or_else(|| EngineError::Internal(format!("核に組 {lane} はありません")))?;
-        let width = match kind {
-            Draw::Audio => self.machine.lane_width(),
-            Draw::Series => self.machine.series(),
+        let fits = |outs: &Option<&mut [&mut [f32]]>, width: usize| match outs {
+            None => true,
+            Some(o) => width != 0 && o.len() == width && o.iter().all(|x| x.len() == m),
         };
-        if width == 0 || outs.len() != width || outs.iter().any(|o| o.len() != m) {
+        if (dest.audio.is_none() && dest.series.is_none())
+            || !fits(&dest.audio, self.machine.lane_width())
+            || !fits(&dest.series, self.machine.series())
+        {
             return Err(EngineError::Internal(
                 "組の出力の数が幅と違うか、長さがそろっていません".into(),
             ));
@@ -950,13 +953,15 @@ impl StatefulKernel {
                 &mut st,
                 sa,
                 e.saturating_add(after),
-                Some((kind, &mut *outs, usize::try_from(s - a).unwrap_or(0))),
+                Some((&mut dest, usize::try_from(s - a).unwrap_or(0))),
             )?;
             last = Some((k, e));
             s = e;
         }
         // 有限でない入力の位置は、元の値をそのまま出す（音だけ。系列はそのまま）
-        if kind == Draw::Audio && self.table.non_finite() {
+        if let Some(outs) = dest.audio.as_mut()
+            && self.table.non_finite()
+        {
             let w = self.machine.lane_width();
             let mut raw = crate::codec::try_vec(m, 0f32)?;
             for (c, o) in outs.iter_mut().enumerate() {
@@ -1003,7 +1008,14 @@ impl AudioKernel for StatefulKernel {
         }
         let (lane, at) = (ch / w, ch % w);
         if w == 1 {
-            return self.draw(lane, start, Draw::Audio, &mut [out]);
+            return self.draw(
+                lane,
+                start,
+                Dest {
+                    audio: Some(&mut [out]),
+                    series: None,
+                },
+            );
         }
         let mut others: Vec<Vec<f32>> = (0..w)
             .map(|c| crate::codec::try_vec(if c == at { 0 } else { out.len() }, 0f32))
@@ -1019,7 +1031,14 @@ impl AudioKernel for StatefulKernel {
                 outs.push(o.as_mut_slice());
             }
         }
-        self.draw(lane, start, Draw::Audio, &mut outs)
+        self.draw(
+            lane,
+            start,
+            Dest {
+                audio: Some(&mut outs),
+                series: None,
+            },
+        )
     }
 
     fn render_lane(
@@ -1028,7 +1047,14 @@ impl AudioKernel for StatefulKernel {
         start: u64,
         outs: &mut [&mut [f32]],
     ) -> Result<(), EngineError> {
-        self.draw(lane, start, Draw::Audio, outs)
+        self.draw(
+            lane,
+            start,
+            Dest {
+                audio: Some(outs),
+                series: None,
+            },
+        )
     }
 
     fn series_width(&self) -> usize {
@@ -1046,7 +1072,37 @@ impl AudioKernel for StatefulKernel {
                 "この操作は表示だけの系列を出しません".into(),
             ));
         }
-        self.draw(lane, start, Draw::Series, outs)
+        self.draw(
+            lane,
+            start,
+            Dest {
+                audio: None,
+                series: Some(outs),
+            },
+        )
+    }
+
+    /// 音と系列を 1 回の流しで描く（M18 段 5。覚えの続きを 1 度だけ流す）。
+    fn render_lane_with_series(
+        &self,
+        lane: usize,
+        start: u64,
+        audio: &mut [&mut [f32]],
+        series: &mut [&mut [f32]],
+    ) -> Result<(), EngineError> {
+        if self.machine.series() == 0 {
+            return Err(EngineError::Unsupported(
+                "この操作は表示だけの系列を出しません".into(),
+            ));
+        }
+        self.draw(
+            lane,
+            start,
+            Dest {
+                audio: Some(audio),
+                series: Some(series),
+            },
+        )
     }
 }
 
