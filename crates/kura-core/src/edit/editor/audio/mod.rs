@@ -334,8 +334,8 @@ impl Editor {
             }));
         }
         let avp = audio_viewport(vp);
-        // 裏の仕事の区切り（`work` の頼みだけ）：試聴の流し解き → 表示の流し解き（操作中でも）→ 波形の段 → 長い音声の計り
-        // （操作中は進めない）の順に 1 つの締め切りを分け合う
+        // 裏の仕事の区切り（`work` の頼みだけ）：試聴の流し解き → 表示の流し解き（操作中でも。解いている間は握る計画の表示を
+        // 先に描いてから）→ 波形の段 → 長い音声の計り（操作中は進めない）の順に 1 つの締め切りを分け合う
         let mut limit = avp
             .work
             .then(|| slice::Limit::Deadline(Instant::now() + peaks::WORK_SLICE));
@@ -407,30 +407,47 @@ impl Editor {
         let avp = avp.clone();
         // M17 段 3：流し解きが重い手は裏の仕事にし、解き終えるまで握る計画で描く
         if let solve::Gate::Background = self.solve_gate(st, full) {
-            let done = match limit.as_mut() {
-                Some(l) => match self.advance_solve(st, l, progress, ticket) {
-                    Ok(solve::Advanced::Done) => {
-                        // 解いた結果がキャッシュから消えていれば入れ直す（錠の中で解き直さない）
-                        self.restore_solved(st);
-                        true
-                    }
-                    Ok(solve::Advanced::Failed) => {
-                        self.fail_solve(st);
-                        true
-                    }
-                    Ok(solve::Advanced::Pending) => false,
-                    Err(_) => {
-                        return if self.cancel.canceled() {
-                            Err(EditorError::Canceled)
-                        } else {
-                            Ok(ViewOutcome::Superseded)
-                        };
-                    }
-                },
-                None => false,
+            let Some(l) = limit.as_mut() else {
+                return self.render_held(st, &avp, ticket, started, false, progress);
             };
-            if !done {
-                return self.render_held(st, &avp, ticket, started, limit.is_some(), progress);
+            // 裏の仕事の区切り：握る計画の表示を先に描き（区間が替わると描き直しが重い）、残りの時間で流し解きを進める
+            // （表示の描き直しも区切りの締め切りの内に数える。M18 段 6）。解き終えていれば描かない（今の計画で描く）
+            let done_already = st
+                .audio
+                .as_ref()
+                .and_then(|a| a.solve.as_ref())
+                .is_some_and(|s| s.job.is_done());
+            let held = if done_already {
+                None
+            } else {
+                Some(self.render_held(st, &avp, ticket, started, true, progress)?)
+            };
+            // 取って代わられたら流し解きを進めずに返す（次の頼みが続きから進める）
+            if matches!(held, Some(ViewOutcome::Superseded)) {
+                return Ok(ViewOutcome::Superseded);
+            }
+            match self.advance_solve(st, l, progress, ticket) {
+                Ok(solve::Advanced::Done) => {
+                    // 解いた結果がキャッシュから消えていれば入れ直す（錠の中で解き直さない）
+                    self.restore_solved(st);
+                }
+                Ok(solve::Advanced::Failed) => self.fail_solve(st),
+                Ok(solve::Advanced::Pending) => {
+                    return match held {
+                        Some(outcome) => Ok(self.held_after_slice(st, outcome, progress, started)),
+                        None => self.render_held(st, &avp, ticket, started, true, progress),
+                    };
+                }
+                // 握る計画の表示を公開したあとの中断（取って代わられた）は、その表示を返す（呼び手が描いた区間を知る）。
+                // 表示が断られていれば（Failed）、取って代わられたとして返す
+                Err(_) => {
+                    return match held {
+                        Some(outcome @ ViewOutcome::Shown(_)) if !self.cancel.canceled() => {
+                            Ok(self.held_after_slice(st, outcome, progress, started))
+                        }
+                        _ => self.interrupted(),
+                    };
+                }
             }
         }
         let area = view_area(full, &avp);
@@ -826,6 +843,29 @@ impl Editor {
                 .unwrap_or(measure::LoudnessState::Idle),
         };
         Ok(ViewOutcome::Shown(ViewInfo::Audio(Box::new(info))))
+    }
+
+    /// 区切りの頭で描いた握る計画の表示（[`Self::render_held`]）に、そのあと進めた流し解きの進みと、進まなかった区切りの
+    /// 知らせ・かかった時間を入れ直す（M18 段 6）。描けなかった結果はそのまま返す。
+    fn held_after_slice(
+        &self,
+        st: &State,
+        outcome: ViewOutcome,
+        progress: &slice::WorkProgress,
+        started: Instant,
+    ) -> ViewOutcome {
+        let ViewOutcome::Shown(ViewInfo::Audio(mut info)) = outcome else {
+            return outcome;
+        };
+        info.solving = Some(
+            st.audio
+                .as_ref()
+                .and_then(|a| a.solve.as_ref())
+                .map_or(0.0, solve::SolveRun::progress),
+        );
+        info.work_stalled = progress.stalled();
+        info.ms = started.elapsed().as_secs_f64() * 1000.0;
+        ViewOutcome::Shown(ViewInfo::Audio(info))
     }
 
     /// 測るための数（[`AudioCounts`]。描いている途中なら描き終えるまで待つ）。音声のエディタでなければ・閉じていれば None。

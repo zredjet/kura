@@ -4,9 +4,13 @@
 //! - 窓（波形の段は流れの窓 `STREAM_CHUNKS`、計りは `MEASURE_WINDOW_CHUNKS`）は小さくしない。締め切りまで十分なら窓を丸ごと、
 //!   近づいたら窓の前から収まるチャンクの数だけを流し、締め切りを過ぎたら止める。続き（窓の残り）は次の区切りで流す。
 //!   流す量は窓を小さくするより保てる（窓ごとの見積もり・確保・プールに入る手間が増えない）。
-//! - 見積もりは窓ごとのかかった時間 ÷ チャンクの数の、半分ずつの移動平均（窓の前の確保と呼び出しの手間も含むので、チャンクの
-//!   少ない窓ほど大きめに出て、締め切りの前では控えめになる）。見積もりがなければ 1 チャンクで測る。見積もりが合っていれば、
-//!   区切りは締め切り ＋ 1 チャンクまでで終わる（[`Pace::fit`] の約束）。結果（段・ラウドネス）は切り方によらず同じ。
+//! - 見積もりは窓ごとのかかった時間 ÷ チャンクの数で、重くなったらすぐその値に、軽くなったら半分ずつ近づける（窓の前の確保と
+//!   呼び出しの手間も含むので、チャンクの少ない窓ほど大きめに出て、締め切りの前では控えめになる。M18 段 6：信号の大きさで
+//!   1 チャンクの重さが揺れるダイナミクスの流し解きで、軽い所の見積もりのまま重い所を流して締め切りを越えないように）。
+//!   見積もりがなければ 1 チャンクで測る。見積もりが合っていれば、区切りは締め切り ＋ 1 チャンクまでで終わる（[`Pace::fit`] の
+//!   約束）。流し解きは残りの半分ずつ刻み、測り始めは測ったチャンクの数の和の 2 倍まで（1・2・6・18…）に抑える
+//!   （[`Limit::grant_halves`]・[`Pace::ramp`]。実際の重さが見積もりの 3 倍までなら、越える量は残りの半分まで）。
+//!   結果（段・ラウドネス・状態の表）は切り方によらず同じ。
 //! - 進まない区切り（[`WorkProgress`]）：誤り・予算の断りのために 1 チャンクも進まなかったら、表示の情報の `work_stalled` で
 //!   知らせる（フロントは連鎖をやめて待つ。源が読めない間に、往復の速さで頼み続けないため）。中止・締め切りは含めない。
 
@@ -16,6 +20,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Pace {
     per_chunk: Option<Duration>,
+    /// 測った（見積もりに足した）チャンクの数の和（[`Pace::ramp`]）。
+    seen: u64,
 }
 
 impl Pace {
@@ -34,7 +40,7 @@ impl Pace {
         n.clamp(1, max)
     }
 
-    /// `chunks` チャンクを `took` で流した（見積もりに足す）。
+    /// `chunks` チャンクを `took` で流した（見積もりに足す）：重くなったらその値に、軽くなったら半分ずつ近づける。
     pub(crate) fn note(&mut self, chunks: u64, took: Duration) {
         let Ok(n) = u32::try_from(chunks) else {
             return;
@@ -44,9 +50,16 @@ impl Pace {
         }
         let p = took / n;
         self.per_chunk = Some(match self.per_chunk {
-            None => p,
-            Some(old) => (old + p) / 2,
+            Some(old) if p < old => (old + p) / 2,
+            _ => p,
         });
+        self.seen = self.seen.saturating_add(chunks);
+    }
+
+    /// 次に流してよいチャンクの数の上限：測ったチャンクの数の和の 2 倍（測っていなければ 1）。測り始めは 1・2・6・18… と
+    /// 広げる（M18 段 6：仕事の頭の 1 チャンクが軽いと、見積もりが小さいまま窓を丸ごと流して締め切りを大きく越えるため）。
+    pub(crate) fn ramp(&self) -> u64 {
+        self.seen.saturating_mul(2).max(1)
     }
 
     /// 今の見積もり（1 チャンク）。
@@ -96,6 +109,28 @@ impl Limit {
                 *left -= n;
                 n
             }
+        }
+    }
+
+    /// [`Limit::grant`] と同じだが、締め切りなら残りの時間の半分に収まる数（1 以上・[`Pace::ramp`] まで）を渡す（流し解き。
+    /// M18 段 6：1 チャンクの重さが信号の大きさや鎖の段で揺れるので、実際の重さが見積もりの 3 倍までなら、越える量を残りの
+    /// 半分までにする。残りが減るにつれて小さく刻み、最後は 1 チャンクずつ）。`floor` なら締め切りを過ぎていても 1（区切りの
+    /// 最初の 1 歩：ほかの仕事が区切りを使い切っても、頼みごとに少なくとも 1 チャンク進める）。テストの数は [`Limit::grant`]
+    /// と同じ（`floor` は見ない）。
+    pub(crate) fn grant_halves(&mut self, pace: &Pace, max: u64, floor: bool) -> u64 {
+        match self {
+            Self::Deadline(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if max == 0 {
+                    return 0;
+                }
+                if left.is_zero() {
+                    return u64::from(floor);
+                }
+                pace.fit(left / 2, max.min(pace.ramp())).max(1)
+            }
+            #[cfg(test)]
+            Self::Chunks(_) => self.grant(pace, max),
         }
     }
 
@@ -180,9 +215,9 @@ mod tests {
         }
     }
 
-    /// 見積もりは半分ずつの移動平均。0 チャンクは足さない。
+    /// 見積もりは、軽くなれば半分ずつの移動平均、重くなればすぐその値。0 チャンクは足さない。
     #[test]
-    fn pace_is_a_moving_average_per_chunk() {
+    fn pace_rises_at_once_and_falls_by_halves() {
         let mut p = Pace::default();
         p.note(0, ms(5));
         assert_eq!(p.per_chunk(), None);
@@ -190,6 +225,12 @@ mod tests {
         assert_eq!(p.per_chunk(), Some(ms(4)));
         p.note(1, ms(2));
         assert_eq!(p.per_chunk(), Some(ms(3)));
+        p.note(2, ms(18));
+        assert_eq!(p.per_chunk(), Some(ms(9)), "重くなったらすぐ");
+        p.note(1, ms(9));
+        assert_eq!(p.per_chunk(), Some(ms(9)));
+        p.note(1, ms(1));
+        assert_eq!(p.per_chunk(), Some(ms(5)), "軽くなったら半分ずつ");
         let mut zero = Pace::default();
         zero.note(4, Duration::ZERO);
         assert_eq!(zero.fit(ms(1), 16), 16);
@@ -219,6 +260,72 @@ mod tests {
         assert_eq!(l.grant(&p, 4), 4);
         assert_eq!(l.grant(&p, 4), 1);
         assert_eq!(l.grant(&p, 4), 0);
+    }
+
+    /// 流し解きの刻み：残りの半分に収まる数（1 以上・max まで）。過ぎていれば 0。テストの数は grant と同じ。
+    #[test]
+    fn halves_grant_what_fits_in_half_of_what_is_left() {
+        // 1 チャンク 2 秒の見積もり（時計の揺れで数が変わらないように、締め切りを秒の単位で遠くに置く）
+        let mut p = Pace::default();
+        p.note(8, ms(16_000));
+        assert_eq!(
+            Limit::Deadline(Instant::now()).grant_halves(&p, 16, false),
+            0
+        );
+        assert_eq!(
+            Limit::Deadline(Instant::now()).grant_halves(&p, 16, true),
+            1,
+            "締め切りを過ぎていても、区切りの最初の 1 歩は 1"
+        );
+        assert_eq!(Limit::Deadline(Instant::now()).grant_halves(&p, 0, true), 0);
+        let mut far = Limit::Deadline(Instant::now() + ms(600_000));
+        assert_eq!(far.grant_halves(&p, 16, false), 16);
+        let mut near = Limit::Deadline(Instant::now() + ms(40_000));
+        let n = near.grant_halves(&p, 16, false);
+        assert!(
+            (9..=10).contains(&n),
+            "残り 40 秒の半分に 2 秒のチャンクは 10 まで：{n}"
+        );
+        let mut tight = Limit::Deadline(Instant::now() + ms(1_000));
+        assert_eq!(tight.grant_halves(&p, 16, false), 1, "半分に満たなくても 1");
+        assert_eq!(far.grant_halves(&p, 0, false), 0);
+        let mut c = Limit::Chunks(3);
+        assert_eq!(c.grant_halves(&p, 2, true), 2);
+        assert_eq!(c.grant_halves(&p, 2, true), 1);
+        assert_eq!(
+            c.grant_halves(&p, 2, true),
+            0,
+            "テストの数は floor を見ない"
+        );
+    }
+
+    /// 測り始めは、測ったチャンクの数の和の 2 倍までしか渡さない（頭の 1 チャンクが軽くても、窓を丸ごと流さない）。
+    #[test]
+    fn halves_ramp_up_from_the_first_measure() {
+        let mut far = Limit::Deadline(Instant::now() + ms(60_000));
+        let mut p = Pace::default();
+        assert_eq!(p.ramp(), 1);
+        assert_eq!(
+            far.grant_halves(&p, 16, false),
+            1,
+            "見積もりがなければ 1 で測る"
+        );
+        p.note(1, Duration::from_micros(100));
+        assert_eq!(
+            far.grant_halves(&p, 16, false),
+            2,
+            "軽い 1 チャンクのあとも 2 まで"
+        );
+        p.note(2, ms(8));
+        assert_eq!(far.grant_halves(&p, 16, false), 6);
+        p.note(6, ms(24));
+        assert_eq!(p.ramp(), 18);
+        assert_eq!(
+            far.grant_halves(&p, 16, false),
+            16,
+            "測り終えれば窓の上限まで"
+        );
+        assert_eq!(far.grant_halves(&p, 0, false), 0);
     }
 
     /// 切り出すのは残りの半分：締め切りは今から残りの半分まで（元の締め切りは変えない）、テストの数は半分（切り上げ）を引く。
