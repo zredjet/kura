@@ -173,7 +173,7 @@
 
 変更（patch）の型は、省いた項目を変えない。色・メモの空文字は「消す」の意味（`Option<Option<T>>` を JSON で表しにくいため）。
 
-bindings.ts には、コマンドとイベントのほかに Rust の表を定数で出す（`Builder::constant`。M11）：`ITEM_KINDS`（種類の順・キューに入るか・プロキシ・長さ。フロントは `src/ipc/kinds.ts` だけが読む）、`QUERY_FIELD_NAMES`（検索のフィールドの名前）・`QUERY_KIND_WORDS`（種類の語）・`QUERY_SYMBOLS`（半角と同じに扱う記号）（docs/search-query.md §3）、`ANALYSIS_ERROR_CODES`（解析の失敗の理由。`AssetFactsDto.errorCode` の値で、フロントは `src/ipc/asset.ts` から読み、理由ごとの文言と照らす）、`EDIT_OPS`（M12。編集の操作のカタログ：今の版の操作の ID・版・入力（`signature`）・引数の記述（`schema`：種類・範囲・単位・既定値・表示の条件 `visible`）。エディタの「操作を追加」と汎用の引数パネルはこれを読む。docs/editing.md §7.2）。エディタとの境界の型（手 `Edit`・`CommitMode`・文書 `Graph`・`OutputSpec`・`FormatChoice`・指摘 `Issue`・カタログ `OpDescriptor`）は、kura-engine の feature `specta` で出す（引数の JSON は `JsonValue`）。
+bindings.ts には、コマンドとイベントのほかに Rust の表を定数で出す（`Builder::constant`。M11）：`ITEM_KINDS`（種類の順・キューに入るか・プロキシ・長さ。フロントは `src/ipc/kinds.ts` だけが読む）、`QUERY_FIELD_NAMES`（検索のフィールドの名前）・`QUERY_KIND_WORDS`（種類の語）・`QUERY_SYMBOLS`（半角と同じに扱う記号）（docs/search-query.md §3）、`ANALYSIS_ERROR_CODES`（解析の失敗の理由。`AssetFactsDto.errorCode` の値で、フロントは `src/ipc/asset.ts` から読み、理由ごとの文言と照らす）、`EDIT_OPS`（M12。編集の操作のカタログ：今の版の操作の ID・版・入力（`signature`）・引数の記述（`schema`：種類・範囲・単位・既定値・表示の条件 `visible`）・今の版へ値を変えずに移せる古い版（`migrated`。M18 段 4。エディタの欄とレシピの行の要約は、この版のノードを今の版の記述で読む）。エディタの「操作を追加」と汎用の引数パネルはこれを読む。docs/editing.md §7.2）。エディタとの境界の型（手 `Edit`・`CommitMode`・文書 `Graph`・`OutputSpec`・`FormatChoice`・指摘 `Issue`・カタログ `OpDescriptor`）は、kura-engine の feature `specta` で出す（引数の JSON は `JsonValue`）。
 
 コマンドの追加は `.claude/skills/add-command` の手順で行い、この表に追記します。
 
