@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_eq_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_eq_args`・`fuzz_dyn_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -28,8 +28,9 @@ use kura_engine::testfiles::{ApngFrame, AseCel, AseFrame, AseLayer, FileGen, Gif
 use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
-    fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_inflate, fuzz_lzw,
-    fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
+    fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args,
+    fuzz_inflate, fuzz_lzw, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_recipe, fuzz_state_table,
+    fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -475,6 +476,26 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     eq_linear_doc
         .push_linear("audio.eq", 1, eq_linear, 0)
         .unwrap();
+    // M18 段 6：ダイナミクス（動くバンドのイコライザ → コンプ（オプト・RMS・M/S・サイドチェーン）→ リミッターの鎖と、
+    // ゲイン → パンチの比 ∞）
+    let dyn_seeds = dyn_seed_params();
+    let mut dyn_chain_doc = Graph::new_single();
+    dyn_chain_doc
+        .push_linear("audio.eq", 2, dyn_seeds.eq.clone(), 0)
+        .unwrap();
+    dyn_chain_doc
+        .push_linear("audio.compress", 1, dyn_seeds.opto.clone(), 0)
+        .unwrap();
+    dyn_chain_doc
+        .push_linear("audio.limit", 1, dyn_seeds.limit.clone(), 0)
+        .unwrap();
+    let mut punch_doc = Graph::new_single();
+    punch_doc
+        .push_linear("audio.gain", 1, json!({ "db": 6.0 }), 0)
+        .unwrap();
+    punch_doc
+        .push_linear("audio.compress", 1, dyn_seeds.punch.clone(), 0)
+        .unwrap();
     vec![
         (
             "png",
@@ -628,6 +649,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 sprite_doc.to_canonical_json().unwrap(),
                 eq_minimum_doc.to_canonical_json().unwrap(),
                 eq_linear_doc.to_canonical_json().unwrap(),
+                dyn_chain_doc.to_canonical_json().unwrap(),
+                punch_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -655,6 +678,11 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         ("recipe", recipe_seeds()),
         // M17 段 9：イコライザの引数（cargo-fuzz の対象も eq_args）。操作の例の引数と、上限・端を突くバンドの列
         ("eq_args", kura_engine::testing::eq_args::eq_args_seeds().unwrap()),
+        // M18 段 6：ダイナミクスの引数（cargo-fuzz の対象も dyn_args）。操作の例の引数と、凍結した範囲の端・外を突く記録
+        (
+            "dyn_args",
+            kura_engine::testing::dyn_args::dyn_args_seeds().unwrap(),
+        ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
             "inflate",
@@ -893,6 +921,38 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M18 段 6：ダイナミクス（動くバンドのイコライザ → コンプ → リミッターと、パンチの比 ∞ → リミッター。結び付けはない）
+    let dyn_seeds = dyn_seed_params();
+    let chain_v = |steps: &[(&str, u16, serde_json::Value)]| {
+        let mut g = Graph::new_single();
+        for (op, v, p) in steps {
+            g.push_linear(op, *v, p.clone(), 0).unwrap();
+        }
+        g
+    };
+    let dyn_recipe = Recipe::new(
+        "ダイナミクス".into(),
+        String::new(),
+        RecipeKind::Each,
+        chain_v(&[
+            ("audio.eq", 2, dyn_seeds.eq.clone()),
+            ("audio.compress", 1, dyn_seeds.opto.clone()),
+            ("audio.limit", 1, dyn_seeds.limit.clone()),
+        ]),
+        Vec::new(),
+    )
+    .unwrap();
+    let punch_recipe = Recipe::new(
+        "パンチとリミッター".into(),
+        String::new(),
+        RecipeKind::Each,
+        chain_v(&[
+            ("audio.compress", 1, dyn_seeds.punch.clone()),
+            ("audio.limit", 1, dyn_seeds.limit.clone()),
+        ]),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -902,6 +962,8 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         plain,
         eq_recipe,
         eq_linear_recipe,
+        dyn_recipe,
+        punch_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1028,11 +1090,18 @@ fn anchor_seeds(image: &Value, frames: &Value, audio: &Value) -> Vec<Vec<u8>> {
 }
 
 /// 状態の表の種：試験の操作（`test.iir1`）の表の解析の例（先読み・リンク・格子の違い・NaN の旗）の正規の形と、イコライザの表
-/// （`audio.eq_state`。M17 段 9：M/S を含む 8 段のステレオ・同じバンドのモノラル・格子をまたぐ長さ・NaN の旗）。
+/// （`audio.eq_state`。M17 段 9：M/S を含む 8 段のステレオ・同じバンドのモノラル・格子をまたぐ長さ・NaN の旗）、
+/// ダイナミクスの表（M18 段 6：`audio.compress_state` のオプト・M/S・サイドチェーンとパンチ・比 ∞、`audio.limit_state`、
+/// `audio.eq_dynamic_state` を同じ 4 つの入力と 3 チャンネルに）。
 fn state_table_seeds() -> Vec<Vec<u8>> {
+    use kura_engine::analysis::audio::compress_state::{CompressState, CompressStateParams};
+    use kura_engine::analysis::audio::eq_dynamic_state::{EqDynamicState, EqDynamicStateParams};
     use kura_engine::analysis::audio::eq_state::{EqState, EqStateParams};
+    use kura_engine::analysis::audio::limit_state::{LimitState, LimitStateParams};
     use kura_engine::analysis::{Analysis, AnalysisOutput, AnalyzeCx};
+    use kura_engine::ops::audio::compress::CompressParams;
     use kura_engine::ops::audio::eq::EqParams;
+    use kura_engine::ops::audio::limit::LimitParams;
     use kura_engine::testgen::NonFiniteSample;
     use kura_engine::testing::stateful::Iir1State;
     let limits = kura_engine::Limits::default();
@@ -1063,7 +1132,7 @@ fn state_table_seeds() -> Vec<Vec<u8>> {
         frames,
         seed: 17,
     };
-    for input in [
+    let inputs: Vec<Value> = [
         noise(2, 3_000),
         noise(1, 3_000),
         noise(2, 65_536 + 700),
@@ -1074,11 +1143,78 @@ fn state_table_seeds() -> Vec<Vec<u8>> {
                 (0, 1_999, NonFiniteSample::Inf),
             ],
         },
-    ] {
-        let v = input.generate().unwrap();
-        seeds.push(EqState::run(&p, &v, &cx).unwrap().to_canonical().unwrap());
+    ]
+    .into_iter()
+    .map(|i| i.generate().unwrap())
+    .collect();
+    for v in &inputs {
+        seeds.push(EqState::run(&p, v, &cx).unwrap().to_canonical().unwrap());
+    }
+    // M18 段 6：ダイナミクスの表（同じ入力と 3 チャンネル）
+    let d = dyn_seed_params();
+    let three = noise(3, 2_500).generate().unwrap();
+    let opto = CompressStateParams::of(&serde_json::from_value::<CompressParams>(d.opto).unwrap());
+    let punch =
+        CompressStateParams::of(&serde_json::from_value::<CompressParams>(d.punch).unwrap());
+    let limit = LimitStateParams::of(&serde_json::from_value::<LimitParams>(d.limit).unwrap());
+    let moving = EqDynamicStateParams::of(&serde_json::from_value::<EqParams>(d.eq).unwrap());
+    for v in inputs.iter().chain([&three]) {
+        for t in [
+            CompressState::run(&opto, v, &cx).unwrap().to_canonical(),
+            CompressState::run(&punch, v, &cx).unwrap().to_canonical(),
+            LimitState::run(&limit, v, &cx).unwrap().to_canonical(),
+            EqDynamicState::run(&moving, v, &cx).unwrap().to_canonical(),
+        ] {
+            seeds.push(t.unwrap());
+        }
     }
     seeds
+}
+
+/// ダイナミクスの種の引数（M18 段 6）。
+struct DynSeeds {
+    /// コンプ：オプト・RMS・M/S・サイドチェーン（ローカットとベル）・先読み・hold・mix・出力の利得。
+    opto: serde_json::Value,
+    /// コンプ：パンチ・比 ∞・ニーなし・range 12・独立。
+    punch: serde_json::Value,
+    /// リミッター：−1 dBTP・入力の利得 6 dB・先読み 1.5 ms・release 50 ms・リンク。
+    limit: serde_json::Value,
+    /// イコライザ（`audio.eq` v2）：下げるベル・S を上げるハイシェルフ・幅 0 のローシェルフ（動かない）の動くバンドとカット。
+    eq: serde_json::Value,
+}
+
+fn dyn_seed_params() -> DynSeeds {
+    DynSeeds {
+        opto: json!({
+            "style": "opto", "detection": "rms", "thresholdDb": -24, "ratio": 3, "kneeDb": 6,
+            "rangeDb": 30, "attackMs": 5, "releaseMs": 200, "holdMs": 2, "lookaheadMs": 1.5,
+            "link": 100, "midSide": true,
+            "sidechain": [
+                { "type": "lowCut", "freq": 120, "slope": 12 },
+                { "type": "bell", "freq": 3000, "gainDb": 4, "q": 1.2 }
+            ],
+            "mix": 80, "gainDb": 2
+        }),
+        punch: json!({
+            "style": "punch", "thresholdDb": -12, "ratio": "inf", "kneeDb": 0, "rangeDb": 12,
+            "attackMs": 0.005, "releaseMs": 50, "link": 0
+        }),
+        limit: json!({
+            "ceilingDb": -1, "inputGainDb": 6, "lookaheadMs": 1.5, "releaseMs": 50, "link": 100
+        }),
+        eq: json!({
+            "bands": [
+                { "type": "bell", "freq": 1000, "gainDb": 2, "q": 1.5,
+                  "dynamic": { "thresholdDb": -30, "rangeDb": -6, "attackMs": 5, "releaseMs": 100, "ratio": 4 } },
+                { "type": "highShelf", "freq": 6000, "q": 0.7, "channel": "side",
+                  "dynamic": { "thresholdDb": -40, "rangeDb": 4, "ratio": 2 } },
+                { "type": "lowCut", "freq": 40, "slope": 12 },
+                { "type": "lowShelf", "freq": 120, "gainDb": 3, "q": 0.7, "dynamic": { "rangeDb": 0 } }
+            ],
+            "phase": "minimum",
+            "gainDb": -1
+        }),
+    }
 }
 
 /// イコライザの種の引数（M17 段 9）：最小位相（M/S・L・R を含む 8 段。カットは 1 段の傾き）と直線位相（M のバンドを含む。
@@ -1235,6 +1371,8 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_recipe(input)
     } else if target == "eq_args" {
         fuzz_eq_args(input)
+    } else if target == "dyn_args" {
+        fuzz_dyn_args(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1323,7 +1461,8 @@ fn long() {
 
 /// 種を cargo-fuzz の種の置き場（`fuzz/corpus/<対象>/`。git には入れない）に書き出す（fuzz/README.md）。
 /// 対象の名前は、デコーダは `decode_<形式>`、自前のエンコーダは `encode_<形式>`、文書は `document`、文書の部品は `doc_parts`、3D モデルは `model_glb`、
-/// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
+/// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`（ほかの名前は
+/// `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1337,6 +1476,7 @@ fn export_seeds() {
             || target == "recipe"
             || target == "state_table"
             || target == "eq_args"
+            || target == "dyn_args"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -1461,5 +1601,164 @@ fn eq_args_seeds_reach_every_path() {
         EqOutcome::Linear,
     ] {
         assert!(seen.contains(&want), "{want:?} に届く種がありません");
+    }
+}
+
+/// `dyn_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外の数・型の違い・知らない項目・知らない綴り・凍結した
+/// 契約に入れない項目・バンドの列の外を見分け、操作の例（範囲の中）は外と言わない（M18 段 6）。
+#[test]
+fn dyn_args_frozen_range_sees_each_kind() {
+    use kura_engine::testing::dyn_args::{DynOp, out_of_frozen_range};
+    let bad = |op: DynOp, v: serde_json::Value| {
+        assert!(
+            out_of_frozen_range(op, &v).is_some(),
+            "{} を外と言いません：{v}",
+            op.id()
+        );
+    };
+    let good = |op: DynOp, v: serde_json::Value| {
+        assert_eq!(out_of_frozen_range(op, &v), None, "{}：{v}", op.id());
+    };
+    let c = DynOp::Compress;
+    good(
+        c,
+        json!({ "style": "opto", "detection": "rms", "ratio": "inf", "midSide": true, "sidechain": [] }),
+    );
+    bad(c, json!({ "ratio": "INF" }));
+    bad(c, json!({ "ratio": 0.5 }));
+    bad(c, json!({ "kneeDb": 72.000_000_1 }));
+    bad(c, json!({ "style": "fast" }));
+    bad(c, json!({ "detection": "avg" }));
+    bad(c, json!({ "midSide": 1 }));
+    bad(c, json!({ "sidechain": null }));
+    bad(c, json!({ "x": 1 }));
+    bad(
+        c,
+        json!({ "sidechain": [{ "type": "bell", "freq": 1000.0, "dynamic": null }] }),
+    );
+    bad(
+        c,
+        json!({ "sidechain": [{ "type": "lowCut", "freq": 5.0 }] }),
+    );
+    bad(
+        c,
+        json!({ "sidechain": [{ "type": "lowShelf", "freq": 100.0, "q": 4.5 }] }),
+    );
+    bad(
+        c,
+        json!({ "sidechain": [{ "type": "lowCut", "freq": 100.0, "slope": 30 }] }),
+    );
+    let l = DynOp::Limit;
+    good(l, json!({ "ceilingDb": -1.0, "inputGainDb": 24.0 }));
+    bad(l, json!({ "mix": 50 }));
+    bad(l, json!({ "inputGainDb": 24.5 }));
+    bad(l, json!({ "releaseMs": "50" }));
+    let e = DynOp::Eq;
+    good(
+        e,
+        json!({ "bands": [{ "type": "bell", "freq": 1000.0, "dynamic": { "rangeDb": -6.0 } }] }),
+    );
+    good(
+        e,
+        json!({ "phase": "linear", "bands": [{ "type": "bell", "freq": 1000.0, "dynamic": { "rangeDb": 0.0 } }] }),
+    );
+    bad(
+        e,
+        json!({ "phase": "linear", "bands": [{ "type": "bell", "freq": 1000.0, "dynamic": {} }] }),
+    );
+    bad(e, json!({ "phase": "both", "bands": [] }));
+    bad(
+        e,
+        json!({ "bands": [{ "type": "notch", "freq": 1000.0, "dynamic": { "rangeDb": -6.0 } }] }),
+    );
+    bad(
+        e,
+        json!({ "bands": [{ "type": "bell", "freq": 1000.0, "dynamic": { "rangeDb": -6.0, "x": 1 } }] }),
+    );
+    bad(
+        e,
+        json!({ "bands": [{ "type": "bell", "freq": 1000.0, "dynamic": { "attackMs": 0.05 } }] }),
+    );
+    bad(
+        e,
+        json!({ "bands": [{ "type": "bell", "freq": 1000.0, "channel": "center" }] }),
+    );
+    let cuts: Vec<serde_json::Value> = (0..7)
+        .map(|_| json!({ "type": "lowCut", "freq": 100.0, "slope": 96 }))
+        .collect();
+    bad(e, json!({ "bands": cuts }));
+    // 例はどれも範囲の中
+    let engine = kura_engine::Engine::new().unwrap();
+    let mut n = 0;
+    for reg in engine.registry().all() {
+        let op = match (reg.id(), reg.version()) {
+            ("audio.compress", 1) => DynOp::Compress,
+            ("audio.limit", 1) => DynOp::Limit,
+            ("audio.eq", 2) => DynOp::Eq,
+            _ => continue,
+        };
+        for ex in reg.examples().unwrap() {
+            good(op, ex.params.clone());
+            n += 1;
+        }
+    }
+    assert!(n > 20, "例が {n} 個");
+}
+
+/// ダイナミクスの引数の種（M18 段 6）が、断る・状態の表を使わない・コンプ・リミッター・動くバンドのない最小位相・動くバンド・
+/// 直線位相のどれにも届き、どれも確かめを通る。
+#[test]
+fn dyn_args_seeds_reach_every_path() {
+    use kura_engine::testing::dyn_args::{DynOutcome, dyn_args_case, dyn_args_seeds};
+    let mut seen = Vec::new();
+    for (i, s) in dyn_args_seeds().unwrap().iter().enumerate() {
+        let got = dyn_args_case(s, None).unwrap_or_else(|e| panic!("種 {i}：{e}"));
+        seen.push(got);
+    }
+    for want in [
+        DynOutcome::Refused,
+        DynOutcome::Plain,
+        DynOutcome::Compress,
+        DynOutcome::Limit,
+        DynOutcome::EqStatic,
+        DynOutcome::EqDynamic,
+        DynOutcome::EqLinear,
+    ] {
+        let n = seen.iter().filter(|o| **o == want).count();
+        eprintln!("{want:?}：{n} 個");
+        assert!(n > 0, "{want:?} に届く種がありません");
+    }
+}
+
+/// document・recipe・state_table の種のダイナミクス（M18 段 6）が、それぞれの対象の確かめを通る（読めない種は変異の元として
+/// 働かない）。
+#[test]
+fn dynamics_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    // 文書とレシピは、コンプを含む種（鎖と punch）を中身で選ぶ（並びに頼らない）
+    let dynamics = |seeds: Vec<Vec<u8>>| -> Vec<Vec<u8>> {
+        seeds
+            .into_iter()
+            .filter(|s| String::from_utf8_lossy(s).contains("audio.compress"))
+            .collect()
+    };
+    let docs = dynamics(get("document"));
+    assert_eq!(docs.len(), 2);
+    for s in &docs {
+        fuzz_document(s).unwrap();
+    }
+    let recipes = dynamics(recipe_seeds());
+    assert_eq!(recipes.len(), 2);
+    for s in &recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("state_table") {
+        fuzz_state_table(&s).unwrap();
     }
 }

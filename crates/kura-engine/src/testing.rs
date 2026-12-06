@@ -1,6 +1,7 @@
 //! テスト・ゴールデン・devtools で使う補助：操作 1 つの文書を作って描く。
 
 pub mod bench;
+pub mod dyn_args;
 pub mod dynamics;
 pub mod eq;
 pub mod eq_args;
@@ -12,6 +13,7 @@ mod snapshot;
 pub mod source;
 pub mod stateful;
 
+pub use dyn_args::{fuzz_dyn_args, fuzz_dyn_args_with};
 pub use eq_args::{fuzz_eq_args, fuzz_eq_args_with};
 pub use platform::{FakePlatformDecoder, FakePlatformEncoder};
 pub use source::SyntheticSource;
