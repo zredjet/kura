@@ -28,10 +28,14 @@
 //!   フェードインの終わり・trim の終わり・ループ点の 1 手の往復（手 → 表示の区間の値）の p50／p95、開く時間、全体に効く手の
 //!   あとに波形の段・ラウドネスが裏の仕事で揃うまでの時間を記録する（末尾にレート変換を足した gain の手は範囲外の記録）。長さは `--audio-minutes`（1〜180 分。なければ NFR-11 の音声と同じ
 //!   5 分。`--quick` は 2 秒）。入力は一時の場所の新しいライブラリにアプリの取り込みのジョブで入れる。
+//! - ダイナミクス（M18 段 6。[`dynamics`]）：NFR-11 の短い音声のコンプ・リミッター・ダイナミック EQ の手、NFR-23 の長い音声
+//!   （5 分・60 分）の手から流し解きを終えるまで、NFR-24 の 60 分の FLAC の保存の差、NFR-25 の圧縮量の段（メーター・曲の全体・
+//!   区切り）。`--only 23`・`24`・`25` で選ぶ（NFR-26 の画面の分は自己点検 `edit-dynamics` で測る）。
 //! - 出力：表（標準出力に 1 行ずつ）、`--json`（環境・回・レコード）、`--markdown`（architecture.md §13 の M9 の表の形）。
 
 pub(crate) mod audio;
 pub(crate) mod batch;
+pub(crate) mod dynamics;
 mod editor;
 pub(crate) mod eq;
 mod mem;
@@ -158,9 +162,13 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                         .trim_start_matches("NFR-")
                         .parse::<u8>()
                         .ok()
-                        .filter(|n| (11..=17).contains(n) || (20..=22).contains(n))
+                        .filter(|n| {
+                            (11..=17).contains(n) || (20..=22).contains(n) || (23..=25).contains(n)
+                        })
                         .ok_or_else(|| {
-                            format!("--only は 11〜17・20〜22 です（19 は画面で測る）: {list}")
+                            format!(
+                                "--only は 11〜17・20〜25 です（19・21 の画面の分と 26 は画面で測る）: {list}"
+                            )
                         })?;
                     o.only.insert(nfr);
                 }
@@ -227,6 +235,16 @@ pub(crate) struct Sizes {
     /// 保存（NFR-22）の長さ（秒）と回数。
     pub eq_save_secs: u64,
     pub eq_save_n: usize,
+    /// ダイナミクス（M18 段 6）：`--quick` のときの、手ごとに正で描く短い音声の長さ（秒。NFR-11 に含める）。`--quick` で
+    /// ないときは使わず、ケースごとに手の中で解く境の近くの長さ（`dynamics::short_secs`）で測る。
+    pub dyn_short_secs: u64,
+    /// 手間の大きい音声の長さ（秒）と、目標のケースの長さの札（`5min`・`60min`。NFR-23・25）。
+    pub dyn_long: Vec<(u64, &'static str)>,
+    /// 長い音声で引数を変えて解き終えるまでを測る回数（NFR-23）。
+    pub dyn_rounds: usize,
+    /// 保存（NFR-24）の長さ（秒）と回数。
+    pub dyn_save_secs: u64,
+    pub dyn_save_n: usize,
 }
 
 impl Sizes {
@@ -264,6 +282,11 @@ impl Sizes {
                 eq_rounds: 1,
                 eq_save_secs: 30,
                 eq_save_n: 1,
+                dyn_short_secs: 2,
+                dyn_long: vec![(150, "5min")],
+                dyn_rounds: 1,
+                dyn_save_secs: 30,
+                dyn_save_n: 1,
             }
         } else {
             Self {
@@ -300,6 +323,11 @@ impl Sizes {
                 eq_rounds: 5,
                 eq_save_secs: 3600,
                 eq_save_n: 3,
+                dyn_short_secs: 0,
+                dyn_long: vec![(300, "5min"), (3600, "60min")],
+                dyn_rounds: 3,
+                dyn_save_secs: 3600,
+                dyn_save_n: 3,
             }
         }
     }
@@ -665,6 +693,9 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     // イコライザ（M17 段 9）：短い音声の手（NFR-11）・長い音声の手（NFR-20）・スペクトルの記録（NFR-21）・保存（NFR-22）
     if ctx.wants(11) || ctx.wants(20) || ctx.wants(21) || ctx.wants(22) {
         eq::bench(ctx)?;
+    }
+    if ctx.wants(11) || ctx.wants(23) || ctx.wants(24) || ctx.wants(25) {
+        dynamics::bench(ctx)?;
     }
     if ctx.wants(12) || check {
         editor::paint(ctx, ctx.wants(12), check)?;

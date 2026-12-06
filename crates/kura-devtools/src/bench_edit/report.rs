@@ -6,6 +6,10 @@ use std::io::Write as _;
 use kura_engine::testing::bench::{Judge, Stats, Target, target};
 use serde_json::{Value as J, json};
 
+/// 時間を判定する回のロードアベレージ（ケースを始めたときの 1 分値）の上限：これ以上の回の時間は判定せず「記録（負荷）」に
+/// する（M18 段 6 の利用者の決定。ほかのセッションの処理が重なった回の外れで判定しない）。
+pub const QUIET_LOAD: f64 = 8.0;
+
 /// 判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -19,6 +23,8 @@ pub enum Verdict {
     OutOfScope,
     /// 測れなかった（`/usr/bin/time -l` がないなど）。
     Skip,
+    /// 判定の条件で測ったが、負荷の重い回（ロードアベレージ [`QUIET_LOAD`] 以上）の時間なので記録だけ。
+    Busy,
 }
 
 impl Verdict {
@@ -30,6 +36,7 @@ impl Verdict {
             Self::Record => "record",
             Self::OutOfScope => "out_of_scope",
             Self::Skip => "skip",
+            Self::Busy => "busy",
         }
     }
 
@@ -41,6 +48,7 @@ impl Verdict {
             Self::Record => "記録",
             Self::OutOfScope => "範囲外",
             Self::Skip => "見送り",
+            Self::Busy => "記録（負荷）",
         }
     }
 }
@@ -71,7 +79,8 @@ pub struct Record {
 }
 
 impl Record {
-    /// 時間のレコード。`judged` で目標と比べ、そうでなければ記録。
+    /// 時間のレコード。`judged` で目標と比べ、そうでなければ記録。負荷の重い回（`load` が [`QUIET_LOAD`] 以上）は
+    /// 比べずに「記録（負荷）」。
     #[allow(clippy::too_many_arguments)]
     pub fn timed(
         run: usize,
@@ -85,7 +94,9 @@ impl Record {
         load: Option<f64>,
     ) -> Self {
         let goal = target(nfr, target_case);
+        let busy = load.is_some_and(|l| l >= QUIET_LOAD);
         let verdict = match (judged, goal.and_then(|g| g.verdict(&stats))) {
+            (true, Some(_)) if busy => Verdict::Busy,
             (true, Some(true)) => Verdict::Pass,
             (true, Some(false)) => Verdict::Fail,
             _ => Verdict::Record,
@@ -142,16 +153,16 @@ impl Record {
 
     /// 参考の記録にする（判定の条件で測ったが、仮の値・段 0 に落ちたもの。表には「記録」で載せる）。
     pub fn into_reference(mut self) -> Self {
-        if matches!(self.verdict, Verdict::Pass | Verdict::Fail) {
+        if matches!(self.verdict, Verdict::Pass | Verdict::Fail | Verdict::Busy) {
             self.verdict = Verdict::Record;
         }
         self
     }
 
     /// 範囲外の記録にする（判定の条件で測ったが、決めた目標の範囲の外。表の判定の列は「範囲外」）。判定のスレッドの数で
-    /// ないもの（記録）はそのまま。
+    /// ないもの（記録）はそのまま。負荷の重い回も範囲外（範囲は負荷によらない）。
     pub fn out_of_scope(mut self) -> Self {
-        if matches!(self.verdict, Verdict::Pass | Verdict::Fail) {
+        if matches!(self.verdict, Verdict::Pass | Verdict::Fail | Verdict::Busy) {
             self.verdict = Verdict::OutOfScope;
         }
         self
@@ -298,8 +309,9 @@ impl Report {
             _ => "不明".into(),
         };
         let mut out = format!(
-            "実測（NFR-11〜17・20〜22。`kura-devtools bench edit`。{}（{} コア）、{} GB、{}ビルド、プレビューのプール {}・一括のプール {}、\
-             予算 {} MiB、ロードアベレージ {} で測った。{} 回の幅{}）：\n\n",
+            "実測（NFR-11〜17・20〜25。`kura-devtools bench edit`。{}（{} コア）、{} GB、{}ビルド、プレビューのプール {}・一括のプール {}、\
+             予算 {} MiB、ロードアベレージ {} で測った。{} 回の幅。時間の判定はロードアベレージ {QUIET_LOAD} 未満の回で、以上の回は\
+             記録{}）：\n\n",
             env["cpu"].as_str().unwrap_or("不明"),
             env["cores"],
             env["memory_bytes"].as_u64().map_or(0, |b| b >> 30),
@@ -336,7 +348,19 @@ impl Report {
             let Some(rs) = groups.get(key) else { continue };
             let (nfr, case) = key;
             let Some(first) = rs.first() else { continue };
-            let result = result_text(rs);
+            // 負荷の重い回は分けて載せる（記録だけの行も同じ。静かな回がなければ全部の幅）
+            let (busy, quiet): (Vec<&Record>, Vec<&Record>) = rs
+                .iter()
+                .partition(|r| r.load.is_some_and(|l| l >= QUIET_LOAD));
+            let result = if busy.is_empty() || quiet.is_empty() {
+                result_text(rs)
+            } else {
+                format!(
+                    "{}／負荷の重い回 {}",
+                    result_text(&quiet),
+                    result_text(&busy)
+                )
+            };
             let verdicts: Vec<Verdict> = rs.iter().map(|r| r.verdict).collect();
             let verdict = summary_verdict(&verdicts);
             out.push_str(&format!(
@@ -460,15 +484,21 @@ fn result_text(rs: &[&Record]) -> String {
     }
 }
 
-/// 回をまたいだ判定の文言。
+/// 回をまたいだ判定の文言（負荷の重い回は数に入れず、その回の数を添える）。
 fn summary_verdict(vs: &[Verdict]) -> String {
     let pass = vs.iter().filter(|v| **v == Verdict::Pass).count();
     let fail = vs.iter().filter(|v| **v == Verdict::Fail).count();
-    match (pass, fail) {
+    let busy = vs.iter().filter(|v| **v == Verdict::Busy).count();
+    let base: String = match (pass, fail) {
         (_, 0) if pass > 0 => "達成".into(),
         (0, f) if f > 0 => "未達".into(),
         (p, f) if p > 0 && f > 0 => format!("未達（{} 回のうち {f} 回）", p + f),
-        _ => vs.first().map_or("-", |v| v.label()).into(),
+        _ => return vs.first().map_or("-", |v| v.label()).into(),
+    };
+    if busy > 0 {
+        format!("{base}（負荷の重い {busy} 回は記録）")
+    } else {
+        base
     }
 }
 
@@ -631,6 +661,49 @@ mod tests {
             summary_verdict(&[Verdict::Pass, Verdict::Fail]),
             "未達（2 回のうち 1 回）"
         );
+    }
+
+    /// 負荷の重い回（ロードアベレージ [`QUIET_LOAD`] 以上）の時間は判定せず「記録（負荷）」にし、表では静かな回の幅で判定して
+    /// 重い回の幅と数を添える。静かな回がなければ「記録（負荷）」。
+    #[test]
+    fn busy_runs_are_recorded_not_judged() {
+        let trim = |run: usize, ms: u64, load: f64| {
+            Record::timed(
+                run,
+                11,
+                "preview",
+                "pixel-trim",
+                "トリム",
+                3,
+                stats(vec![ms * 1_000_000; 20]),
+                true,
+                Some(load),
+            )
+        };
+        let slow_busy = trim(1, 40, QUIET_LOAD);
+        assert_eq!(slow_busy.verdict, Verdict::Busy);
+        assert_eq!(slow_busy.to_json()["verdict"], "busy");
+        assert_eq!(trim(0, 40, 7.9).verdict, Verdict::Fail);
+        let lone = Record::timed(
+            0,
+            13,
+            "save",
+            "save",
+            "保存",
+            3,
+            stats(vec![300_000_000; 3]),
+            true,
+            Some(12.0),
+        );
+        let report = Report {
+            env: json!({ "cpu": "Apple M4 Max", "cores": 16, "memory_bytes": 128u64 << 30, "build": "release", "preview_threads": 3, "bulk_threads": 3, "budget_bytes": 4u64 << 30, "quick": false }),
+            runs: vec![],
+            records: vec![trim(0, 1, 3.0), slow_busy, trim(2, 2, 5.0), lone],
+        };
+        let md = report.markdown();
+        assert!(md.contains("| 11 | トリム（pixel-trim、3 スレッド） | p50 1.00〜2.00・p95 1.00〜2.00 ms／負荷の重い回 p50 40.0・p95 40.0 ms | p95 25 ms | 達成（負荷の重い 1 回は記録） |"), "{md}");
+        assert!(md.contains("| 13 | 保存（save、3 スレッド） | 中央値 300・最大 300 ms | 中央値 0.50 秒 | 記録（負荷） |"), "{md}");
+        assert!(md.contains("ロードアベレージ 8 未満の回"), "{md}");
     }
 
     /// 決めた範囲の外（32px より太い筆・減色とレート変換のプレビュー）は、判定の条件で測っても達成・未達にせず「範囲外」の記録にする

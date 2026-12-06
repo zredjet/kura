@@ -90,6 +90,18 @@ pub(crate) fn quiet() -> kura_core::jobs::EventSink {
 /// 長さ `frames`・`rate`・ステレオ・16 ビットの WAV を `path` に流して書く（標本は位置から決める xorshift の雑音で、大きさが
 /// 40 秒ごとに変わる。ゲートを通るブロックと通らないブロックを混ぜる）。
 pub(crate) fn write_wav(path: &Path, rate: u32, frames: u64) -> Result<(), String> {
+    write_wav_seeded(path, rate, frames, 0x9e37_79b9, 0)
+}
+
+/// [`write_wav`] の種 `seed`（0 でない）と、1 秒ごとの大きさの段を `shift` 秒ずらしたもの（M18 段 6。一括の 1,000 件を
+/// 別の中身にする）。
+pub(crate) fn write_wav_seeded(
+    path: &Path,
+    rate: u32,
+    frames: u64,
+    seed: u32,
+    shift: u64,
+) -> Result<(), String> {
     use std::io::Write;
     let err = |e: std::io::Error| format!("{} を書けません: {e}", path.display());
     let data = frames
@@ -112,14 +124,14 @@ pub(crate) fn write_wav(path: &Path, rate: u32, frames: u64) -> Result<(), Strin
     head.extend_from_slice(b"data");
     head.extend_from_slice(&(data as u32).to_le_bytes());
     f.write_all(&head).map_err(err)?;
-    let mut x: u32 = 0x9e37_79b9;
+    let mut x: u32 = seed.max(1);
     let mut buf = Vec::with_capacity(1 << 20);
     for i in 0..frames {
         for c in 0..2i32 {
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;
-            let level = ((i / u64::from(rate)) % 40) as i32 * 300 + c * 50;
+            let level = ((i / u64::from(rate) + shift) % 40) as i32 * 300 + c * 50;
             let s = ((x >> 16) as i32 - 32_768) * level / 12_000;
             buf.extend_from_slice(&(s.clamp(-32_768, 32_767) as i16).to_le_bytes());
         }
@@ -251,8 +263,8 @@ pub(crate) struct AudioEditor<'s> {
     vp: AudioViewport,
     /// trim・fade・gain・set_loop のノード（`setup` のあと）。
     nodes: Option<[NodeId; 4]>,
-    /// イコライザのノード（`add_eq` のあと）。
-    eq: Option<NodeId>,
+    /// set_loop のあとに足したノード（`add_eq`・`add_node` の順。M17 段 9・M18 段 6）。
+    added: Vec<NodeId>,
     /// 前の表示の `samplesId`。
     samples: String,
     /// 開く前の予算の使用量。
@@ -306,7 +318,7 @@ impl<'s> AudioEditor<'s> {
             rate: u64::from(info.rate),
             vp,
             nodes: None,
-            eq: None,
+            added: Vec::new(),
             samples: info.samples_id.clone(),
             before,
             open_ns,
@@ -457,8 +469,22 @@ impl<'s> AudioEditor<'s> {
     /// 文書の末尾（set_loop のあと）にイコライザ（`params`）を足す（M17 段 9）。返すのは足した手の表示（手間の大きい音声なら
     /// 最後に公開した rev の表示で、`solving` が付く）。
     pub fn add_eq(&mut self, params: serde_json::Value) -> Result<AudioViewInfo, String> {
-        if self.nodes.is_none() || self.eq.is_some() {
-            return Err("setup のあと 1 回だけ足せます".into());
+        if !self.added.is_empty() {
+            return Err("イコライザは setup のあと最初に 1 回だけ足せます".into());
+        }
+        self.add_node("audio.eq", 1, params)
+    }
+
+    /// 文書の末尾（set_loop と、それまでに足したノードのあと）に操作 `op`（版 `v`）を足す（M18 段 6。ダイナミクスと鎖）。
+    /// 返すのは足した手の表示。
+    pub fn add_node(
+        &mut self,
+        op: &str,
+        v: u16,
+        params: serde_json::Value,
+    ) -> Result<AudioViewInfo, String> {
+        if self.nodes.is_none() {
+            return Err("setup のあとに足せます".into());
         }
         let vp = self.vp.clone();
         let out = editor::step(
@@ -466,9 +492,9 @@ impl<'s> AudioEditor<'s> {
             &self.sid,
             vec![Step::Commit {
                 edit: Edit::AddNode {
-                    at: 4,
-                    op: "audio.eq".into(),
-                    v: 1,
+                    at: 4 + self.added.len(),
+                    op: op.into(),
+                    v,
                     params,
                     seed: None,
                     extra_inputs: Vec::new(),
@@ -477,15 +503,15 @@ impl<'s> AudioEditor<'s> {
             }],
             &Viewport::Audio(vp),
         )
-        .map_err(|e| format!("audio.eq を足せません: {e}"))?;
+        .map_err(|e| format!("{op} を足せません: {e}"))?;
         if let Some(r) = out.rejected {
-            return Err(format!("audio.eq を足せません: {:?}", r.problem));
+            return Err(format!("{op} を足せません: {:?}", r.problem));
         }
-        self.eq = Some(
+        self.added.push(
             out.created
                 .first()
                 .copied()
-                .ok_or("audio.eq のノードができません")?,
+                .ok_or_else(|| format!("{op} のノードができません"))?,
         );
         let info = shown(out.view)?;
         self.samples = info.samples_id.clone();
@@ -494,9 +520,26 @@ impl<'s> AudioEditor<'s> {
         Ok(info)
     }
 
+    /// 足したノードの `k` 番目（足した順）。
+    pub fn added(&self, k: usize) -> Result<NodeId, String> {
+        self.added
+            .get(k)
+            .copied()
+            .ok_or_else(|| format!("{k} 番目のノードを足していません"))
+    }
+
     /// イコライザの引数を `params` にする手（離した手。`interacting` なし）の往復のナノ秒と表示。
     pub fn eq_step(&mut self, params: serde_json::Value) -> Result<(u64, AudioViewInfo), String> {
-        let node = self.eq.ok_or("イコライザを足していません")?;
+        self.set_step(0, params)
+    }
+
+    /// 足したノードの `k` 番目の引数を `params` にする手（離した手）の往復のナノ秒と表示。
+    pub fn set_step(
+        &mut self,
+        k: usize,
+        params: serde_json::Value,
+    ) -> Result<(u64, AudioViewInfo), String> {
+        let node = self.added(k)?;
         let vp = self.vp.clone();
         self.apply(
             vec![Step::Commit {

@@ -79,7 +79,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// ライブラリを `threads` のプレビューのプールで開く（サムネイル・解析の後のジョブが落ち着くまで待つ）。
-fn open_session(
+pub(crate) fn open_session(
     ctx: &Ctx,
     lib: &std::path::Path,
     threads: usize,
@@ -280,7 +280,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
 
 /// 流し解きが終わるまで `work: true` の表示を続けて頼み、区切り 4 回ごとに、見えている区間を 1〜2 チャンクずらした表示
 /// （パン。手なし・`work` なし。最後に公開した rev で描く）を挟む。返すのは区切りの往復・挟んだパンの往復・解き終えた表示。
-fn solve_with_pans(
+pub(crate) fn solve_with_pans(
     ed: &mut AudioEditor<'_>,
     frames: u64,
 ) -> Result<(Vec<u64>, Vec<u64>, kura_core::edit::editor::AudioViewInfo), String> {
@@ -517,7 +517,12 @@ pub(crate) fn save_document(rate: u32, frames: u64, phase: Option<&str>) -> Resu
 }
 
 /// 合成の源（LRU 64 MiB）を遅延の入力にして、`g` の出力を FLAC に流して書く（書き先は一時のファイル）。返すのは時間。
-fn save_once(rate: u32, frames: u64, g: &Graph, out: &std::path::Path) -> Result<u64, String> {
+pub(crate) fn save_once(
+    rate: u32,
+    frames: u64,
+    g: &Graph,
+    out: &std::path::Path,
+) -> Result<u64, String> {
     let engine = Engine::new().map_err(|e| e.to_string())?;
     let codecs = CodecSet::pinned();
     let src = Arc::new(SyntheticSource::new(rate, 2, frames, 7, 64 << 20));
