@@ -16,7 +16,7 @@ import {
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { IpcError } from '../../../ipc/result';
-import { editInputPcmUrl, editPcmUrl } from '../../../ipc/media';
+import { editDynUrl, editInputPcmUrl, editPcmUrl } from '../../../ipc/media';
 import { ContextPool } from '../../../lib/assetAudio';
 import { useNoticeStore } from '../../../stores/noticeStore';
 import { fakeFactory } from '../../../test/fakeAudio';
@@ -62,11 +62,13 @@ import {
   setSoloHeld,
   loadSpectrumSettings,
   usableChannel,
+  subscribeDynamics,
   toggleAB,
   toggleLoopAudition,
   togglePlay,
   useAudioStore,
 } from './audioStore';
+import { ANCHOR_STEP } from './dynFeed';
 import {
   clearLoop,
   selectAudioTool,
@@ -1665,5 +1667,127 @@ describe('サイドチェーンをスペクトルで直す（M18 段 5）', () =
     // コンプレッサーでないノードは直さない
     editSidechain(6);
     expect(useAudioStore.getState().sidechainEdit).toBeNull();
+  });
+});
+
+describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
+  const KEY = '0123456789abcdef0123456789abcdef';
+  const compDoc = {
+    order: [4],
+    nodes: { 4: { id: 4, op: 'audio.compress', v: 1, enabled: true, params: {} } },
+    outputs: [],
+  } as never;
+  const identity = (frames: number) => [
+    { outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 },
+  ];
+
+  it('段が届いた・替わったら受け手（右パネルのメーター）に知らせ、スペクトルの面なら描き直す', async () => {
+    await open();
+    useEditorStore.setState({ doc: compDoc, selected: 4 });
+    const heard = vi.fn();
+    const off = subscribeDynamics(heard);
+    const dyn = audioController()?.dyn;
+    const spec = spectrumController();
+    if (!dyn || !spec) throw new Error('面がない');
+    const invalidate = vi.spyOn(spec, 'invalidate');
+    dyn.apply(dynamicsInfo({ node: 4, frames: TOTAL, map: identity(TOTAL) }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    // 波形の面ではスペクトルを描き直さない
+    expect(invalidate).not.toHaveBeenCalled();
+    setAudioFace('spectrum');
+    invalidate.mockClear();
+    heard.mockClear();
+    // タイルが届いた
+    dyn.apply(
+      dynamicsInfo({ node: 4, frames: TOTAL, map: identity(TOTAL), fine: [{ start: 0, end: 1 }] }),
+    );
+    heard.mockClear();
+    io.resolve(
+      editDynUrl(S, KEY, 256, 0),
+      dynTileBytes(256, 0, TOTAL, 2, () => -300),
+    );
+    await flush();
+    expect(heard).toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalled();
+    expect(dyn.sampleAt(0)?.series[0]).toBe(-3);
+    // 外したら受けない
+    off();
+    heard.mockClear();
+    useEditorStore.setState({ selected: null });
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('圧縮量のタイルが置き場から追い出されていたら（404）、圧縮量を載せた表示を頼み直す', async () => {
+    await open();
+    useEditorStore.setState({ doc: compDoc, selected: 4 });
+    // 表示の結果は文書のノードを残し、圧縮量の段の状態を載せる
+    const info = dynamicsInfo({
+      node: 4,
+      frames: TOTAL,
+      map: identity(TOTAL),
+      fine: [{ start: 0, end: 1 }],
+    });
+    const keep = { doc: { base: 1, order: [4], nodes: [], outputs: null } };
+    vi.mocked(viewEdit).mockImplementation(async () => result(view({ dynamics: info }), keep));
+    await flush(WAVE_IDLE_MS + 200);
+    const url = editDynUrl(S, KEY, 256, 0);
+    expect(io.pending()).toContain(url);
+    vi.mocked(viewEdit).mockClear();
+    await flush();
+    expect(viewEdit).not.toHaveBeenCalled();
+    io.reject(url, { status: 404 });
+    await flush();
+    expect(viewEdit).toHaveBeenCalled();
+    const vp = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    expect(vp?.type === 'audio' ? vp.dynamics?.node : null).toBe(4);
+  });
+
+  it('作り始める所：止まっていればカーソル、鳴らしている間は再生位置。タイル 1 枚をまたいだときだけ替える', async () => {
+    const LONG = ANCHOR_STEP * 3;
+    const long = view({
+      frames: LONG,
+      valid: [{ start: 0, end: LONG }],
+      peaks: { frames: LONG },
+    });
+    await open(long);
+    useEditorStore.setState({ doc: compDoc, selected: 4 });
+    // 表示の結果は文書のノードを残す
+    const keep = { doc: { base: 1, order: [4], nodes: [], outputs: null } };
+    vi.mocked(viewEdit).mockImplementation(async () => result(long, keep));
+    const anchor = () => {
+      const vp = audioController()?.viewport();
+      return vp?.dynamics?.anchor;
+    };
+    expect(anchor()).toBe(0);
+    setCursor(ANCHOR_STEP + 10);
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    // 同じタイルの中では替えない
+    setCursor(ANCHOR_STEP + 20_000);
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    // タイルの境の 0.1 秒前から鳴らす（まだ同じタイル）
+    const from = 2 * ANCHOR_STEP - 4_800;
+    setCursor(from);
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    togglePlay();
+    const v = useAudioStore.getState().view;
+    for (const index of [Math.floor(from / CHUNK), Math.floor(from / CHUNK) + 1]) {
+      const a = index * CHUNK;
+      io.resolve(
+        editPcmUrl(S, v?.rev ?? 1, a, Math.min(LONG, a + CHUNK)),
+        pcmBytes(index, LONG, 2, `kura-edit/1:${v?.samplesId}`),
+      );
+    }
+    await flush();
+    const ctx = factory.contexts[0];
+    if (!ctx) throw new Error('文脈がない');
+    // 鳴り始めはまだ同じタイル
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    // 0.2 秒進めると再生位置は次のタイル：先読みの刻み（100 ms）で寄せる
+    ctx.currentTime += 0.2;
+    await flush(100);
+    const now = anchor() ?? 0;
+    expect(now).toBeGreaterThanOrEqual(2 * ANCHOR_STEP);
+    expect(now).toBeLessThan(2 * ANCHOR_STEP + 9_600);
+    expect(audioController()?.dyn.request(800)?.anchor).toBe(now);
   });
 });

@@ -425,8 +425,8 @@ export class WaveController {
   readonly dyn: DynamicsFeed;
   colors: WaveColors;
   metrics: WaveMetrics;
-  /** 描いた時間（ms）を受ける（波形の描画の自己点検 `VITE_KURA_CHECK`）。 */
-  renderProbe: ((ms: number) => void) | null = null;
+  /** 描いた時間（ms）と場面を受ける（波形の描画の自己点検 `VITE_KURA_CHECK`。場面は圧縮量の重ねがあったか）。 */
+  renderProbe: ((ms: number, scene: WaveScene) => void) | null = null;
   /** 描いた場面を受ける（圧縮量の吹き出しを動かす。面が付ける）。 */
   sceneProbe: ((scene: WaveScene) => void) | null = null;
   /** 取りに行った数（自己点検）。 */
@@ -1452,7 +1452,7 @@ export class WaveController {
     if (this.canvas) this.draw(this.canvas, scene);
     this.options.onRender?.(scene);
     this.sceneProbe?.(scene);
-    if (probe) probe(performance.now() - t0);
+    if (probe) probe(performance.now() - t0, scene);
   }
 
   /** 何で描いたか（最後の描画。テスト）。 */

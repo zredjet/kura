@@ -565,6 +565,20 @@ export function audioController(): WaveController | null {
   return live()?.controller ?? null;
 }
 
+/** 圧縮量の段の受け手（右パネルのメーター・曲線の点。M18 段 6）。 */
+const dynListeners = new Set<() => void>();
+
+/**
+ * 圧縮量の段が届いた・替わった（タイル・状態・頼むノード）ことを受ける。止まっている間のメーターは、これとカーソルが
+ * 替わったときだけ読み直す（描く時刻のループを回し続けない。M18 段 6）。外す関数を返す。
+ */
+export function subscribeDynamics(listener: () => void): () => void {
+  dynListeners.add(listener);
+  return () => {
+    dynListeners.delete(listener);
+  };
+}
+
 /** 今のスペクトルの面（開いていなければ null）。 */
 export function spectrumController(): SpectrumController | null {
   return live()?.spectrum ?? null;
@@ -942,9 +956,11 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
-    // 圧縮量の段が届いた（M18 段 5）：止まっていてもスペクトルの面の今の利得を描き直す
+    // 圧縮量の段が届いた（M18 段 5）：止まっていてもスペクトルの面の今の利得・右パネルのメーターと曲線の点を描き直す
     onDynamics: () => {
-      if (ctx.current() && useAudioStore.getState().face === 'spectrum') spectrum.invalidate();
+      if (!ctx.current()) return;
+      if (useAudioStore.getState().face === 'spectrum') spectrum.invalidate();
+      for (const f of [...dynListeners]) f();
     },
     // 圧縮量のタイルが置き場から追い出されていた（M18 段 5）：表示を頼み直す
     onDynStale: () => {
