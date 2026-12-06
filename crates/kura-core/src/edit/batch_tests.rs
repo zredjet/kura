@@ -27,7 +27,7 @@ use super::batch::{
 use super::recipes::{self, EditorPick};
 use super::save::{EditHandler, Fault};
 use super::save_stream_tests::{
-    add_audio, audio_doc, decode_pinned, eq_doc, noise_file, whole_path,
+    add_audio, audio_doc, decode_pinned, dyn_doc, eq_doc, noise_file, whole_path,
 };
 use super::save_tests::{
     DAY, TestClock, WAIT, add_item, assert_consistent, count, doc, flip, hash_of, head,
@@ -1285,6 +1285,80 @@ fn b16_eq_recipes_match_the_sequential_render() {
             (rows[2].0, rows[2].1.as_str(), rows[2].2.as_deref()),
             (picture, "skipped", Some("NotApplicable")),
             "{phase}"
+        );
+    }
+    assert_consistent(&env.lib);
+}
+
+/// B17（M18 段 6。roadmap M18 の完了条件「一括加工で 1,000 件にコンプ＋リミッターをかけられる」の値の側）：コンプ →
+/// リミッター（正規化を挟む）と、ダイナミック EQ → リミッターのレシピ（[`dyn_doc`]）を、音声のアイテム（WAV のステレオ・
+/// FLAC のモノラル）に上書き・別名で当てると、書いたファイルが同じ文書を全体で 1 回描いた値（先頭から順に流した正）を
+/// 書いたものと同じバイト列になる。画像のアイテムは当てずに飛ばし（NotApplicable）、事前チェックは同じ見込みと 0 でない
+/// メモリの見積もりを出す。1,000 件の通し（時間・メモリ・エディタの保存とのバイト一致）は `kura-devtools bench batch --audio`。
+#[test]
+fn b17_dynamics_recipes_match_the_sequential_render() {
+    let env = BatchEnv::new();
+    let pinned = CodecSet::pinned();
+    let modes = [
+        ("compress-limit", BatchMode::Overwrite),
+        (
+            "eq-dynamic",
+            BatchMode::SaveAs {
+                name: super::batch::DEFAULT_SAVE_AS_NAME.into(),
+            },
+        ),
+    ];
+    for (n, (kind, mode)) in modes.into_iter().enumerate() {
+        let sources: Vec<(i64, [u8; 32], Value, &str)> =
+            [("wav", 2u16, 3 * 65_536 + 77), ("flac", 1, 70_001)]
+                .iter()
+                .enumerate()
+                .map(|(k, &(format, channels, frames))| {
+                    let seed = 260 + 10 * n as u64 + k as u64;
+                    let bytes = noise_file(&pinned, format, channels, frames, seed);
+                    let (id, hash) = add_audio(&env.lib, &bytes, format, &format!("音{n}-{k}"));
+                    (id, hash, decode_pinned(&bytes, format), format)
+                })
+                .collect();
+        let (picture, _) = env.png(11 + n as u64);
+        let mut ids: Vec<i64> = sources.iter().map(|s| s.0).collect();
+        ids.push(picture);
+        let g = dyn_doc(kind, None);
+        let recipe = env.recipe(&format!("ダイナミクス（{kind}）"), &g, Vec::new());
+        let p = precheck_of(
+            &env,
+            RecipeSource::Recipe(recipe),
+            &ids,
+            mode.clone(),
+            false,
+        );
+        assert!(
+            p.memory_peak > 0 && p.memory_peak <= p.memory_budget,
+            "{kind}：{} / {}",
+            p.memory_peak,
+            p.memory_budget
+        );
+        let record = env.run(recipe, &ids, mode.clone());
+        assert_done(&record);
+        assert_eq!(predicted(&p), outcomes(&env, record.id), "{kind}");
+        let rows = env.rows(record.id);
+        for ((item, hash, value, format), row) in sources.iter().zip(&rows) {
+            assert_eq!((row.0, row.1.as_str()), (*item, "saved"), "{kind}：{row:?}");
+            let out = match &mode {
+                BatchMode::Overwrite => *item,
+                _ => row.4.unwrap(),
+            };
+            let (want, _, _, _) = whole_path(&pinned, value.clone(), *hash, &g, format);
+            assert_eq!(
+                head(&env.lib, out).hash,
+                hash_of(&want),
+                "{kind}：{format} の値が先頭から流した正と違う"
+            );
+        }
+        assert_eq!(
+            (rows[2].0, rows[2].1.as_str(), rows[2].2.as_deref()),
+            (picture, "skipped", Some("NotApplicable")),
+            "{kind}"
         );
     }
     assert_consistent(&env.lib);
