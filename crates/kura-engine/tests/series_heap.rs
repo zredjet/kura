@@ -5,6 +5,9 @@
 //! 系列の流れは、ノードの入力の窓の値（核が持つ）・チャンクごとの系列・つないだ平面を同時に持つ。前の見積もりは、描いたあとに
 //! ノードの入力を落とした帳簿に平面 2 つを足していたので、仕事の数が少ないと入力の分だけ足りなかった（8 kHz ステレオ・
 //! 16 チャンクの窓で、見積もり 17.3 MiB に対して山 24.0 MiB。見直しで見つけた）。
+//!
+//! M18 段 5：系列の数を操作の申告（`Op::series_layout`）で数える。出力のチャンネルの数より多い系列を出す `audio.eq` v2
+//! （動くバンド × チャンネル）と、入力・出力の平面を添えた流れ（`SeriesExtras`・`EstimateSpec::series_extras`）も測る。
 
 #![allow(
     clippy::unwrap_used,
@@ -20,12 +23,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use kura_engine::audio::dynamics::Detection;
 use kura_engine::audio::stream::{AudioSink, StreamInfo};
 use kura_engine::doc::{Graph, InputId};
-use kura_engine::ops::audio::eq::{BandType, band};
+use kura_engine::ops::audio::eq::{Band, BandChannel, BandType, Dynamic, EqParams, Phase, band};
 use kura_engine::render::cache::{FingerprintedInput, NodeCache};
 use kura_engine::render::estimate::{CacheProbe, EstimateSpec, Source};
 use kura_engine::render::port::PortSide;
 use kura_engine::render::presolve::PresolveJob;
 use kura_engine::render::region::{Area, Spans};
+use kura_engine::render::series::SeriesExtras;
 use kura_engine::testgen::InputGen;
 use kura_engine::testing::dynamics::{DynParams, DynStateParams, OP_ID};
 use kura_engine::value::AUDIO_CHUNK;
@@ -101,6 +105,62 @@ fn mib(b: u64) -> f64 {
     b as f64 / f64::from(1u32 << 20)
 }
 
+/// 動くバンド（しきい値 −24 dB・比 4・range `range_db`）。
+fn moving(b: Band, range_db: f64, channel: BandChannel) -> Band {
+    Band {
+        dynamic: Some(Dynamic {
+            threshold_db: -24.0,
+            range_db,
+            attack_ms: 1.0,
+            release_ms: 50.0,
+            ratio: 4.0,
+        }),
+        channel,
+        ..b
+    }
+}
+
+/// 動くバンド 4 つの `audio.eq` v2（`mid_side` なら M/S の幅 2）。
+fn eq(mid_side: bool) -> serde_json::Value {
+    let side = if mid_side {
+        BandChannel::Side
+    } else {
+        BandChannel::Right
+    };
+    serde_json::to_value(EqParams {
+        bands: vec![
+            moving(
+                band(BandType::Bell, 1_000.0, -1.0, 2.0),
+                -9.0,
+                BandChannel::All,
+            ),
+            moving(
+                band(BandType::LowShelf, 200.0, 1.0, 0.707),
+                6.0,
+                BandChannel::All,
+            ),
+            moving(band(BandType::Bell, 2_500.0, 0.0, 1.0), -6.0, side),
+            moving(
+                band(BandType::HighShelf, 3_000.0, 0.0, 0.707),
+                3.0,
+                BandChannel::All,
+            ),
+            band(BandType::Bell, 500.0, 2.0, 1.0),
+        ],
+        phase: Phase::Minimum,
+        gain_db: 0.0,
+    })
+    .unwrap()
+}
+
+/// 測る組：名前・入力のチャンネルの数・（操作・版・引数）・添える平面。
+type Case = (
+    &'static str,
+    u16,
+    (&'static str, u16, serde_json::Value),
+    SeriesExtras,
+);
+
 /// 引数の組と入力のチャンネルの数・窓ごとに、表を解いてから 1 つの窓の系列を流し、山と見積もりを比べる。見つけたものを返す。
 fn run_all(tasks: u64) -> Vec<String> {
     let c = AUDIO_CHUNK as u64;
@@ -109,48 +169,74 @@ fn run_all(tasks: u64) -> Vec<String> {
         threshold_db: -12.0,
         ..DynParams::of(&DynStateParams::default())
     };
-    let cases: Vec<(&str, u16, DynParams)> = vec![
-        ("独立・格子 C", 2, base.clone()),
+    let dyn_case = |p: DynParams| (OP_ID, 1u16, serde_json::to_value(p).unwrap());
+    let none = SeriesExtras::default();
+    let both = SeriesExtras {
+        input: true,
+        output: true,
+    };
+    let cases: Vec<Case> = vec![
+        ("独立・格子 C", 2, dyn_case(base.clone()), none),
         (
             "リンク・RMS",
             2,
-            DynParams {
+            dyn_case(DynParams {
                 link: 1.0,
                 detection: Detection::Rms,
                 ..base.clone()
-            },
+            }),
+            none,
         ),
         (
             "独立・格子 2C・先読み 37",
             2,
-            DynParams {
+            dyn_case(DynParams {
                 grid: 2 * c,
                 lookahead: 37,
                 ..base.clone()
-            },
+            }),
+            none,
         ),
         (
             "M/S・サイドチェーン",
             2,
-            DynParams {
+            dyn_case(DynParams {
                 mid_side: true,
                 sidechain: vec![band(BandType::LowCut, 150.0, 0.0, 0.707)],
                 ..base.clone()
-            },
+            }),
+            none,
         ),
         (
             "3 チャンネル・格子 3·4,096",
             3,
-            DynParams {
+            dyn_case(DynParams {
                 grid: 3 * 4_096,
                 lookahead: 5,
                 ..base.clone()
-            },
+            }),
+            none,
         ),
+        // M18 段 5：入力・出力の平面を添える
+        ("独立・格子 C・入出力", 2, dyn_case(base.clone()), both),
+        (
+            "3 チャンネル・先読み 37・入出力",
+            3,
+            dyn_case(DynParams {
+                lookahead: 37,
+                ..base.clone()
+            }),
+            both,
+        ),
+        // M18 段 5：系列の数が出力のチャンネルより多い EQ（動くバンド 4 × 2 = 8）
+        ("EQ v2・L/R", 2, ("audio.eq", 2, eq(false)), none),
+        ("EQ v2・M/S", 2, ("audio.eq", 2, eq(true)), none),
+        ("EQ v2・L/R・入出力", 2, ("audio.eq", 2, eq(false)), both),
+        ("EQ v2・3 チャンネル", 3, ("audio.eq", 2, eq(false)), none),
     ];
     let windows = [(16 * c, 32 * c), (3 * c + 5, 5 * c), (39 * c, 40 * c)];
     let mut found = Vec::new();
-    for (name, channels, p) in &cases {
+    for (name, channels, (op, v, params), extras) in &cases {
         let input = InputGen::AudioNoise {
             rate: 8_000,
             channels: *channels,
@@ -162,8 +248,7 @@ fn run_all(tasks: u64) -> Vec<String> {
         let mut g = Graph::new_single();
         g.push_linear("audio.gain", 1, serde_json::json!({ "db": 6.0 }), 1)
             .unwrap();
-        g.push_linear(OP_ID, 1, serde_json::to_value(p).unwrap(), 2)
-            .unwrap();
+        g.push_linear(op, *v, params.clone(), 2).unwrap();
         g.push_linear("audio.gain", 1, serde_json::json!({ "db": -1.0 }), 3)
             .unwrap();
         let node = g.nodes[1].id;
@@ -189,7 +274,8 @@ fn run_all(tasks: u64) -> Vec<String> {
                     &plan,
                     &EstimateSpec::new(tasks)
                         .all_inputs(&plan, Source::Held)
-                        .series_area(node, Area::span(s, e)),
+                        .series_area(node, Area::span(s, e))
+                        .series_extras(*extras),
                     Some(CacheProbe {
                         cache: &cache,
                         inputs: &inputs,
@@ -200,12 +286,13 @@ fn run_all(tasks: u64) -> Vec<String> {
             let before = CUR.load(Ordering::Relaxed);
             PEAK.store(before, Ordering::Relaxed);
             engine
-                .stream_node_series(
+                .stream_node_series_with(
                     &plan,
                     &inputs,
                     &mut cache,
                     node,
                     Some(&spans),
+                    *extras,
                     &mut Null,
                     &NoMonitor,
                 )

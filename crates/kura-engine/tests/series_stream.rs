@@ -17,6 +17,13 @@
 //! - series_estimates_count_the_node：系列の見積もり（`EstimateSpec::series_area`）は、ノードの出力のポートの見積もりより
 //!   小さくなく、ノードの出力がキャッシュにあっても、ノードを描く分を数える（出力のポートの見積もりは当たりで小さくなるが、
 //!   系列の流れはノードの核をいつも作る）。
+//! - eq_series_like_the_reference（M18 段 5）：動くバンドのある `audio.eq` v2 の系列（動くバンド × 組の幅。値は当てている
+//!   段の利得の差）が、素朴な参照 `testing::eq::reference_series` とビット一致する。L/R の幅 1（全体・L だけ・動かない
+//!   バンドを混ぜる）と、M/S の幅 2 で。系列の数は操作の申告（`Op::series_layout`）と同じで、出力のチャンネルの数を超える。
+//! - series_extras_like_the_parts（M18 段 5）：入力・出力の平面を添えた流れ（`stream_node_series_with`）は、系列が添えない
+//!   流れと、入力の平面がノードの入力（gain まで描いた値）と、出力の平面がノードの出力（全体で描いた値）とビット一致する
+//!   （出力は系列と 1 回の流しで描く `AudioKernel::render_lane_with_series`）。`test.dyn`・`audio.compress`・`audio.limit`・
+//!   `audio.eq` v2 で、区間の組ごとに。見積もり（`series_extras`）は添えない見積もりより大きい。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -24,12 +31,13 @@ use std::collections::BTreeMap;
 
 use kura_engine::audio::stream::{AudioSink, StreamInfo, stream_windows};
 use kura_engine::doc::{Graph, InputId, NodeId};
-use kura_engine::ops::audio::eq::{BandType, band};
+use kura_engine::ops::audio::eq::{Band, BandChannel, BandType, Dynamic, EqParams, Phase, band};
 use kura_engine::render::cache::{FingerprintedInput, NodeCache, RenderOptions};
 use kura_engine::render::estimate::{CacheProbe, EstimateSpec, Source};
 use kura_engine::render::port::PortSide;
 use kura_engine::render::presolve::PresolveJob;
 use kura_engine::render::region::{Area, Spans};
+use kura_engine::render::series::SeriesExtras;
 use kura_engine::render::{Engine, InputValue, Plan};
 use kura_engine::testgen::InputGen;
 use kura_engine::testing::dynamics::{DynParams, DynStateParams, OP_ID, reference, solves};
@@ -117,6 +125,101 @@ fn limit() -> kura_engine::ops::audio::limit::LimitParams {
     }
 }
 
+/// 動くバンド（しきい値 −24 dB・比 4）。
+fn moving(b: Band, range_db: f64, attack_ms: f64, release_ms: f64) -> Band {
+    Band {
+        dynamic: Some(Dynamic {
+            threshold_db: -24.0,
+            range_db,
+            attack_ms,
+            release_ms,
+            ratio: 4.0,
+        }),
+        ..b
+    }
+}
+
+/// 動くバンドのある `audio.eq` v2 の引数：`mid_side` が偽なら L/R の幅 1（全体で下げる・L だけ上げる・動かないベル）、
+/// 真なら M/S の幅 2（M で下げる・全体で上げる・S の動かないシェルフ）。
+fn eq_moving(mid_side: bool) -> EqParams {
+    let bands = if mid_side {
+        vec![
+            {
+                let mut b = moving(band(BandType::Bell, 900.0, 1.0, 1.2), -9.0, 1.0, 60.0);
+                b.channel = BandChannel::Mid;
+                b
+            },
+            moving(
+                band(BandType::HighShelf, 2_500.0, -2.0, 0.707),
+                6.0,
+                0.3,
+                30.0,
+            ),
+            {
+                let mut b = band(BandType::LowShelf, 200.0, 2.0, 0.707);
+                b.channel = BandChannel::Side;
+                b
+            },
+        ]
+    } else {
+        vec![
+            moving(band(BandType::Bell, 1_000.0, -1.0, 2.0), -9.0, 1.0, 60.0),
+            band(BandType::Bell, 400.0, 3.0, 1.0),
+            {
+                let mut b = moving(band(BandType::LowShelf, 250.0, 0.0, 0.707), 6.0, 0.5, 40.0);
+                b.channel = BandChannel::Left;
+                b
+            },
+        ]
+    };
+    EqParams {
+        bands,
+        phase: Phase::Minimum,
+        gain_db: -1.0,
+    }
+}
+
+/// [`eq_moving`] の系列の並び（L/R：チャンネル × 動くバンド（全体の 1・L だけの 3）、M/S：バンド × 信号（M の 1・
+/// 全体の 2））。
+fn want_layout(name: &str) -> Vec<kura_engine::op::SeriesSlot> {
+    use kura_engine::op::{SeriesSignal, SeriesSlot};
+    let slot = |band, signal, active| SeriesSlot {
+        band: Some(band),
+        signal,
+        active,
+    };
+    if name == "M/S" {
+        vec![
+            slot(0, SeriesSignal::Mid, true),
+            slot(0, SeriesSignal::Side, false),
+            slot(1, SeriesSignal::Channel(0), true),
+            slot(1, SeriesSignal::Channel(1), true),
+        ]
+    } else {
+        vec![
+            slot(0, SeriesSignal::Channel(0), true),
+            slot(2, SeriesSignal::Channel(0), true),
+            slot(0, SeriesSignal::Channel(1), true),
+            slot(2, SeriesSignal::Channel(1), false),
+        ]
+    }
+}
+
+/// `audio.eq` v2 の入力（gain まで描いた値）に、EQ の素朴な参照を当てた系列。
+fn want_eq_series(engine: &Engine, input: &Value, p: &EqParams) -> Vec<Vec<f32>> {
+    let a = head(engine, input);
+    kura_engine::testing::eq::reference_series(p, &a.read_planes(0, a.frames()).unwrap(), 8_000)
+        .unwrap()
+}
+
+/// 先頭の gain まで描いた値。
+fn head(engine: &Engine, input: &Value) -> std::sync::Arc<kura_engine::value::Audio> {
+    let mut g = Graph::new_single();
+    g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
+        .unwrap();
+    head_value(engine, input, &g)
+}
+
 /// gain → test.dyn → gain の文書（`dyn_enabled` が偽なら test.dyn を外す）。test.dyn のノードは 1 番目。
 fn doc(p: &DynParams, dyn_enabled: bool) -> Graph {
     doc_with(OP_ID, serde_json::to_value(p).unwrap(), dyn_enabled)
@@ -124,10 +227,15 @@ fn doc(p: &DynParams, dyn_enabled: bool) -> Graph {
 
 /// gain → 操作 `op` → gain の文書（操作のノードは 1 番目）。
 fn doc_with(op: &str, params: serde_json::Value, enabled: bool) -> Graph {
+    doc_v(op, 1, params, enabled)
+}
+
+/// gain → 操作 `op` の版 `v` → gain の文書（操作のノードは 1 番目）。
+fn doc_v(op: &str, v: u16, params: serde_json::Value, enabled: bool) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
         .unwrap();
-    g.push_linear(op, 1, params, 2).unwrap();
+    g.push_linear(op, v, params, 2).unwrap();
     g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 3)
         .unwrap();
     g.nodes[1].enabled = enabled;
@@ -242,11 +350,62 @@ fn series(
     node: NodeId,
     spans: Option<&Spans>,
 ) -> Result<(Collect, u64), EngineError> {
+    series_with(
+        engine,
+        plan,
+        input,
+        cache,
+        node,
+        spans,
+        SeriesExtras::default(),
+    )
+}
+
+fn series_with(
+    engine: &Engine,
+    plan: &Plan,
+    input: &Value,
+    cache: &mut NodeCache,
+    node: NodeId,
+    spans: Option<&Spans>,
+    extras: SeriesExtras,
+) -> Result<(Collect, u64), EngineError> {
     let mut sink = Collect::default();
-    let stats =
-        engine.stream_node_series(plan, &fin(input), cache, node, spans, &mut sink, &NoMonitor)?;
+    let stats = engine.stream_node_series_with(
+        plan,
+        &fin(input),
+        cache,
+        node,
+        spans,
+        extras,
+        &mut sink,
+        &NoMonitor,
+    )?;
     assert_eq!(stats.windows, sink.windows.len() as u64, "渡した窓の数");
     Ok((sink, stats.area.presolved))
+}
+
+/// 窓の平面（チャンネル `from..` の `want.len()` 本）が `want` の同じ区間とビット一致することを確かめる。
+fn check_planes(name: &str, sink: &Collect, from: usize, want: &[Vec<f32>]) {
+    for (s, planes) in &sink.windows {
+        for (ch, w) in want.iter().enumerate() {
+            let plane = &planes[from + ch];
+            let w = &w[*s as usize..*s as usize + plane.len()];
+            if let Some(i) = plane
+                .iter()
+                .zip(w)
+                .position(|(x, y)| x.to_bits() != y.to_bits())
+            {
+                panic!(
+                    "{name}：チャンネル {} のフレーム {} が違う（{} と {}）",
+                    from + ch,
+                    s + i as u64,
+                    plane[i],
+                    w[i]
+                );
+            }
+        }
+    }
 }
 
 /// ノードの出力の仕事（ノード自身の表を含む）をすべて解く。
@@ -563,4 +722,194 @@ fn series_estimates_count_the_node() {
         hit.peak,
         port_hit.peak
     );
+}
+
+#[test]
+fn eq_series_like_the_reference() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, FRAMES, 35);
+    for (name, p) in [("L/R", eq_moving(false)), ("M/S", eq_moving(true))] {
+        let want = want_eq_series(&engine, &input, &p);
+        // 動くバンド 2 つ × 2（チャンネルか信号）。出力のチャンネルの数（2）を超える
+        assert_eq!(want.len(), 4, "{name}：系列の数");
+        assert!(
+            want.iter().flatten().any(|y| *y < -1.0) && want.iter().flatten().any(|y| *y > 1.0),
+            "{name}：下げる・上げるの両方に動いていない"
+        );
+        let g = doc_v("audio.eq", 2, serde_json::to_value(&p).unwrap(), true);
+        let plan = compile(&engine, &g, &input);
+        let node = g.nodes[1].id;
+        // 並び（`Engine::series_layout`）：数が同じで、掛からない枠はいつも 0、掛かる枠は動く
+        let layout = engine.series_layout(&plan, node).unwrap();
+        assert_eq!(layout, want_layout(name), "{name}：系列の並び");
+        for (slot, w) in layout.iter().zip(&want) {
+            assert_eq!(
+                w.iter().any(|y| *y != 0.0),
+                slot.active,
+                "{name}：{slot:?} の動き"
+            );
+        }
+        let mut cache = NodeCache::new(512 << 20);
+        solve(&engine, &plan, &input, &mut cache, node);
+        for (what, spans) in spans_list() {
+            let (sink, presolved) =
+                series(&engine, &plan, &input, &mut cache, node, spans.as_ref())
+                    .unwrap_or_else(|e| panic!("{name}・{what}：{e}"));
+            assert_eq!(presolved, 0, "{name}・{what}：窓の中で解き直した");
+            assert_eq!(
+                sink.info.as_ref().map(|i| i.channels),
+                Some(want.len()),
+                "{name}・{what}：系列の数"
+            );
+            check_planes(&format!("{name}・{what}"), &sink, 0, &want);
+        }
+    }
+    // 動くバンドのない v2 は系列を出さない
+    let still = EqParams {
+        bands: vec![band(BandType::Bell, 1_000.0, -3.0, 1.0)],
+        phase: Phase::Minimum,
+        gain_db: 0.0,
+    };
+    let g = doc_v("audio.eq", 2, serde_json::to_value(&still).unwrap(), true);
+    let plan = compile(&engine, &g, &input);
+    let mut cache = NodeCache::new(512 << 20);
+    let node = g.nodes[1].id;
+    solve(&engine, &plan, &input, &mut cache, node);
+    let err = series(&engine, &plan, &input, &mut cache, node, None).err();
+    assert!(
+        matches!(&err, Some(EngineError::AtNode { source, .. }) if matches!(source.as_ref(), EngineError::Unsupported(_))),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn series_extras_like_the_parts() {
+    let engine = stateful_engine().unwrap();
+    let input = noise(2, FRAMES, 36);
+    let (cp, _) = compress();
+    for (name, op, v, params) in [
+        (
+            "test.dyn",
+            OP_ID,
+            1,
+            serde_json::to_value(linked()).unwrap(),
+        ),
+        (
+            "M/S の test.dyn",
+            OP_ID,
+            1,
+            serde_json::to_value(mid_side()).unwrap(),
+        ),
+        ("audio.compress", "audio.compress", 1, cp),
+        (
+            "audio.limit",
+            "audio.limit",
+            1,
+            serde_json::to_value(limit()).unwrap(),
+        ),
+        (
+            "audio.eq v2",
+            "audio.eq",
+            2,
+            serde_json::to_value(eq_moving(true)).unwrap(),
+        ),
+    ] {
+        let g = doc_v(op, v, params.clone(), true);
+        let plan = compile(&engine, &g, &input);
+        let node = g.nodes[1].id;
+        let layout = engine.series_layout(&plan, node).unwrap();
+        // ノードの入力（gain まで）と出力（gain → 操作を全体で描いた値）
+        let a = head(&engine, &input);
+        let want_in = a.read_planes(0, a.frames()).unwrap();
+        let mut upto = Graph::new_single();
+        upto.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
+            .unwrap();
+        upto.push_linear(op, v, params, 2).unwrap();
+        let o = head_value(&engine, &input, &upto);
+        let want_out = o.read_planes(0, o.frames()).unwrap();
+        let mut cache = NodeCache::new(512 << 20);
+        solve(&engine, &plan, &input, &mut cache, node);
+        for (what, spans) in spans_list() {
+            let (plain, _) = series(&engine, &plan, &input, &mut cache, node, spans.as_ref())
+                .unwrap_or_else(|e| panic!("{name}・{what}：{e}"));
+            let count = plain.info.as_ref().unwrap().channels;
+            assert_eq!(count, layout.len(), "{name}・{what}：申告した並びの数");
+            let mut want_series: Vec<Vec<f32>> = vec![vec![0.0; FRAMES as usize]; count];
+            for (s, planes) in &plain.windows {
+                for (ch, p) in planes.iter().enumerate() {
+                    want_series[ch][*s as usize..*s as usize + p.len()].copy_from_slice(p);
+                }
+            }
+            for extras in [
+                SeriesExtras {
+                    input: true,
+                    output: true,
+                },
+                SeriesExtras {
+                    input: false,
+                    output: true,
+                },
+                SeriesExtras {
+                    input: true,
+                    output: false,
+                },
+            ] {
+                let (sink, presolved) = series_with(
+                    &engine,
+                    &plan,
+                    &input,
+                    &mut cache,
+                    node,
+                    spans.as_ref(),
+                    extras,
+                )
+                .unwrap_or_else(|e| panic!("{name}・{what}・{extras:?}：{e}"));
+                assert_eq!(presolved, 0, "{name}・{what}：窓の中で解き直した");
+                let label = format!("{name}・{what}・{extras:?}");
+                let n_in = if extras.input { 2 } else { 0 };
+                let n_out = if extras.output { 2 } else { 0 };
+                assert_eq!(
+                    sink.info.as_ref().map(|i| i.channels),
+                    Some(count + n_in + n_out),
+                    "{label}：チャンネルの数"
+                );
+                assert_eq!(
+                    sink.windows.iter().map(|w| w.0).collect::<Vec<_>>(),
+                    plain.windows.iter().map(|w| w.0).collect::<Vec<_>>(),
+                    "{label}：窓"
+                );
+                check_planes(&label, &sink, 0, &want_series);
+                if extras.input {
+                    check_planes(&label, &sink, count, &want_in);
+                }
+                if extras.output {
+                    check_planes(&label, &sink, count + n_in, &want_out);
+                }
+            }
+        }
+        // 見積もりは添える平面の分だけ大きい
+        let area = Area::span(C / 2, 2 * C + 10);
+        let spec = || EstimateSpec::new(2).all_inputs(&plan, Source::Held);
+        let bare = engine
+            .estimate(&plan, &spec().series_area(node, area.clone()), None)
+            .unwrap();
+        let with = engine
+            .estimate(
+                &plan,
+                &spec()
+                    .series_area(node, area.clone())
+                    .series_extras(SeriesExtras {
+                        input: true,
+                        output: true,
+                    }),
+                None,
+            )
+            .unwrap();
+        assert!(
+            with.peak > bare.peak,
+            "{name}：{} と {}",
+            with.peak,
+            bare.peak
+        );
+    }
 }
