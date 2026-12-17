@@ -392,9 +392,10 @@ sleep 30
     let env = Env::new("yt-dlp", script);
     let id = env.enqueue("https://www.youtube.com/watch?v=slow");
     env.wait_for(id, JobState::Running);
-    // 進捗が届くまで待ってから止める
+    // 題名の途中経過が保存されるまで待ってから止める（スクリプトは書きかけのファイルを作ってから題名の行を出すので、
+    // ファイルができただけで止めると、題名の行が出る前に止まって保存するものがないことがある）
     let started = Instant::now();
-    while !env.work(id).join("slow.mp4.part").exists() {
+    while env.jobs.get(id).unwrap().result_json.is_none() {
         assert!(started.elapsed() < WAIT, "{}", env.explain(id, started));
         std::thread::sleep(Duration::from_millis(20));
     }
