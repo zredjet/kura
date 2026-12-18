@@ -24,7 +24,7 @@
 | 元 | アイテムを最初に取り込んだときのファイル。編集しても変えない |
 | 今 | アイテムの今のファイル（`items.hash`）。編集していなければ元と同じ |
 | 版 | 保存した 1 回分。元に対する文書と、その出力のハッシュなどを持つ |
-| 値（Value） | 操作の入出力。画像・フレームの列・レイヤー・音声・クリップの列 |
+| 値（Value） | 操作の入出力。画像・フレームの列・音声・クリップの列（レイヤーは値にせず文書で表す。§5.1） |
 | 形（Shape） | 値の型と大きさ。描かずに推論できる |
 | ダイジェスト | 値をエンコードする前の中身の BLAKE3（§8.6）。`render_hash` とも呼ぶ |
 | 固定のコーデック | Kura のバイナリに入っていて、版を固定した読み書き（§9） |
@@ -185,13 +185,13 @@ pub struct OutputSpec {
 pub enum Value {
     Image(Arc<Image>),     // 1 枚の画像
     Frames(Arc<Frames>),   // アニメーション・スプライトの集まり（共通のキャンバスの中に置く。フレームごとに大きさ・位置が違ってよい）
-    Layered(Arc<Layered>), // psd・aseprite のレイヤー。合成すると Image か Frames になる
     Audio(Arc<Audio>),
     Clips(Arc<Clips>),     // 分割した音声
 }
 ```
 
-- 将来の `Video`・`Model` は、中身を展開しない参照の値として足す（§15）。`Layered`・`Clips` は、その値を使う操作を作る段で足す。
+- 将来の `Video`・`Model` は、中身を展開しない参照の値として足す（§15）。`Clips` は、その値を使う操作を作る段で足す。
+- レイヤーは値にしない（ADR-249 (2)。前の計画にあった `Layered` は作らない）。レイヤーは文書の背骨（線形の操作の鎖）と枝（レイヤーの中身の鎖）を合成のノード `layer.blend` でつないで表し、psd・aseprite のレイヤーは読んだら背骨と枝の文書に展開する（M20・M22。docs/roadmap.md）。
 - `Frames` は、すべてのフレームを共通のキャンバス（`canvas: Size`）の中の `offset` の位置に置く。形式・パレットはそろえる。フレームごとに大きさ・位置が違ってよい（トリムしたスプライト）。メタデータ（格子・ピボット・スライス）はキャンバスの座標。どのフレームもキャンバスいっぱいのときだけ「いっぱい」（`full`）で、フレームごとの持ち上げ（§7.1）はいっぱいのフレームの列にだけ当てる。
 - `Audio` のチャンネル数は 1〜65,535。
 
@@ -212,7 +212,7 @@ pub enum Value {
 - 範囲の座標系：画素はキャンバスの座標で持つ（1 枚の画像はその画像の座標、フレームの列は共通のキャンバスの座標。トリムしたフレームの画素 (x, y) はキャンバスの (offset.x + x, offset.y + y)）。範囲はフレームの番号（画像は 0）ごとの矩形の集合（64 個を超えたら外接矩形に畳む）。音声は全チャンネルに共通のフレームの区間。変わったタイルの報告（§12.6）だけは、フレームの画像の座標のタイル。
 - 画素を動かすだけの操作（切り抜き・キャンバス・反転・90° 回転・最近傍の整数倍・トリム・分割・結合・描画）は、画素の形式によらないコードで書き、ビット単位で正確に動かす。Indexed8 はパレットのまま扱う。
 - 色を計算する操作（平滑なリサイズ・フェード・色の置き換え）は、RGB(A) の 8/16 ビットだけを受ける。Indexed8 を渡すと、推論の段階で「RGBA8 になる」と分かるので、エディタはパレットが失われることを先に知らせられる。
-- ICC は値に付けて運ぶ。v1 では色の変換をしない（sRGB 以外なら警告する）。線形光の計算は sRGB の伝達関数で行う。EXIF の向きは、デコードのときに画素へ反映して印を消す。
+- ICC は値に付けて運ぶ。v1 では色の変換をしない（sRGB 以外なら警告する）。線形光の計算は sRGB の伝達関数で行う。M20 で、行列と TRC のプロファイル（sRGB・Display P3・Adobe RGB・ProPhoto）の変換と作業の色空間を足し、この決まりを改める（ADR-249 (5)。docs/roadmap.md）。EXIF の向きは、デコードのときに画素へ反映して印を消す。
 - 段 5 で凍結した式（詳しくはソースの冒頭）：
   - 形式の変換（`imaging::pixels`・`imaging::convert::convert_pixel`）：深さは 257 倍と `⌊(2v + 257)/514⌋`、グレーは Rec. 709 の整数の式 `⌊(2126R + 7152G + 722B + 5000)/10000⌋`（符号化された値のまま）、アルファを外すときは下地に `⌊(c·a + m·(M−a) + ⌊M/2⌋)/M⌋`。
   - 減色とディザ（`imaging::quantize`・`imaging::dither`）：メディアンカット、組織的（8×8 の Bayer。オフセットは `⌊(2B + 1 − 64)·S / 128⌋` の床で、位置はキャンバスの座標なのでトリムしたフレームでも同じ位置に同じしきい値）・誤差拡散（Floyd–Steinberg の 16 倍の整数）。アルファ 0 の画素は手を加えず誤差も運ばない。色の数が上限以下ならディザしない。色の表はフレームごとに作って併合し（作業領域は 1 フレームぶん＋色の表）、その大きさを推論で `max_value_bytes` と照らす。並べ替え・分割・割り当ての途中でも中止を確かめる。
@@ -237,7 +237,7 @@ pub enum Shape {
     Image  { w: Dim, h: Dim, fmt: PixelFormat },
     Frames { count: Dim, w: Dim, h: Dim, fmt: PixelFormat, full: Fullness },  // w・h はキャンバス。Fullness は Full / Trimmed / Unknown
     Audio  { rate: u32, channels: u16, frames: Dim },
-    // Layered・Clips はその値を作る段で足す
+    // Clips はその値を作る段で足す（レイヤーは値にしない。§5.1）
 }
 ```
 
@@ -373,7 +373,7 @@ register_ops! {
 |---|---|
 | 画像の幾何 | `image.crop`・`image.canvas`・`image.pad`・`image.fit_canvas`・`image.trim_alpha`・`image.flip`・`image.rotate90`・`image.resize`（最近傍・box・bilinear・Lanczos3） |
 | 画像の変換 | `image.convert`（画素の形式・減色・ディザ）・`palette.replace` |
-| スプライト | `sprite.split_grid`・`sprite.pack_grid`・`layers.flatten` |
+| スプライト | `sprite.split_grid`・`sprite.pack_grid` |
 | 描画 | `paint.actions`（§10） |
 | メタデータ | `meta.set_grid`・`meta.set_pivot`・`meta.anchor_pivot`・`audio.set_loop` |
 | 音声 | `audio.trim`・`audio.fade`・`audio.gain`・`audio.normalize`・`audio.resample`・`audio.mono`・`audio.eq`（M17 段 2。§18.5） |
@@ -384,7 +384,7 @@ register_ops! {
   - `image.resize`：幅・高さは画素・比・自動（縦横比を保つ）。大きさが決まらない入力の自動の軸は、もう一方の軸から求めた上限（`max_dim` で切る）を推論にする。
   - `image.convert`：フレームの列は 1 つのパレットにそろえるので、持ち上げずに全フレームを扱う。
   - `sprite.split_grid`：格子は引数で渡す（推論で数が分かるように。エディタはメタデータの格子を初期値にする）。`skipEmpty` で透明なセルを除く。メタデータは最初のセルの座標に写し、格子は消す。`sprite.pack_grid`：キャンバスをセルにして並べ、格子を書く。分割してから同じ格子で結合すると元に戻る（E14）。
-- `layers.flatten` は、レイヤーの値（`Layered`）を出すデコーダを作る段で足す（今の aseprite・PSD のデコーダは合成済みの画像を出す）。
+- `layers.flatten` は作らない（ADR-249 (2)）。レイヤーを読むデコーダ（M22）は、読んだレイヤーを文書の背骨と枝に展開するので、平坦化はその文書を描くことになる（今の aseprite・PSD のデコーダは合成済みの画像を出す）。M19 以降に足す操作（調整・効果・合成・マスクなど）は docs/roadmap.md の M19〜M26 の段で、この表に足す。
 - 段 6 で、`audio.trim`・`audio.fade`・`audio.mono`・`audio.set_loop`・`audio.normalize`・`audio.resample` を入れ、`audio.gain` を核に書き直した（値は同じ。ゴールデンは変わらない）。約束はソースの冒頭に書く。
   - `audio.trim`：`[start, end)`（フレーム。end が null なら終わりまで）。標本はそのまま写す（整数だけ）。ループ点・マーカーは `TimeMap::Segments`。空・長さを超える区間は断る。
   - `audio.fade`：`fadeIn`・`fadeOut`（フレーム）と `curve`（`linear`・`equalPower` = sin(πt/2)）。フレーム i の倍率は、イン c(i/a)・アウト c((N−1−i)/b) の積。長さ 0 は何も変えない（E17）。長さを超えるものは断る。
