@@ -138,7 +138,7 @@ fn random_eq_params_reach_the_frozen_limits() {
             n if n == MAX_BANDS + 1 => bands25 += 1,
             _ => {}
         }
-        if bands_out_of_range(&p["bands"]) {
+        if bands_out_of_range(&p["bands"], true) {
             refused += 1;
         }
         let Ok(parsed) = serde_json::from_value::<EqParams>(p.clone()) else {
@@ -189,6 +189,434 @@ fn random_eq_params_reach_the_frozen_limits() {
     ] {
         assert!(n > 0, "{what} に届きません");
     }
+}
+
+/// 動きの項目（M18 段 4）：許す所（`audio.eq` v2）は `null` を動きなしとして読み、許さない所（凍結した v1 の契約：
+/// `audio.eq_state` v1・コンプのサイドチェーン）は `null` も断る。動かせない型の動きは断る。
+#[test]
+fn dynamic_key_is_refused_where_not_allowed() {
+    use kura_engine::ops::audio::eq::bands_out_of_range;
+    use serde_json::json;
+    let bell = |d: Option<serde_json::Value>| match d {
+        Some(d) => json!([{ "type": "bell", "freq": 1000.0, "dynamic": d }]),
+        None => json!([{ "type": "bell", "freq": 1000.0 }]),
+    };
+    let none = bell(None);
+    let some = bell(Some(json!({ "rangeDb": -6.0 })));
+    let null = bell(Some(serde_json::Value::Null));
+    assert!(!bands_out_of_range(&none, false) && !bands_out_of_range(&none, true));
+    assert!(!bands_out_of_range(&some, true) && bands_out_of_range(&some, false));
+    assert!(!bands_out_of_range(&null, true) && bands_out_of_range(&null, false));
+    let cut = |d: serde_json::Value| json!([{ "type": "lowCut", "freq": 100.0, "dynamic": d }]);
+    assert!(bands_out_of_range(&cut(json!({ "rangeDb": -6.0 })), true));
+    assert!(!bands_out_of_range(&cut(serde_json::Value::Null), true));
+}
+
+/// ランダムな音声（ChaCha8）：雑音・ナイキスト付近の正弦・矩形・インパルス・全振幅の交互・無音からの立ち上がりのどれかを、
+/// 振幅 `amp` で。
+fn random_planes(
+    r: &mut rand_chacha::ChaCha8Rng,
+    rate: u32,
+    channels: usize,
+    frames: usize,
+    amp: f64,
+) -> Vec<Vec<f32>> {
+    use kura_engine::testing::region::below;
+    let kind = below(r, 6);
+    let tau = 2.0 * std::f64::consts::PI;
+    (0..channels)
+        .map(|c| {
+            let f = [0.45, 0.49, 0.4987][(c + kind as usize) % 3];
+            let period = 3 + below(r, 60) as usize;
+            let ph = 0.37 * (c as f64 + 1.0);
+            let _ = rate;
+            (0..frames)
+                .map(|n| {
+                    let noise = below(r, 2_000_001) as f64 / 1_000_000.0 - 1.0;
+                    let x = match kind {
+                        0 => noise,
+                        1 => kura_engine::math::sin(tau * f * n as f64 + ph),
+                        2 => {
+                            if (n / period).is_multiple_of(2) {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
+                        3 => {
+                            if n % (period * 7) == c {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        4 => {
+                            if n % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
+                        _ => {
+                            if n % 1_500 < 1_000 {
+                                0.0
+                            } else {
+                                noise
+                            }
+                        }
+                    };
+                    (amp * x) as f32
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn audio_value(rate: u32, planes: Vec<Vec<f32>>) -> Value {
+    Value::Audio(Arc::new(
+        Audio::new(
+            rate,
+            planes.into_iter().map(Arc::new).collect(),
+            AudioMeta::default(),
+        )
+        .unwrap(),
+    ))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(36))]
+
+    /// M18 段 6：ランダムなダイナミクスの引数（コンプ・リミッターは凍結した範囲の中で端を多めに
+    /// （`testing::dyn_args::random_compress_params`・`random_limit_params`）、イコライザは動くバンドを含む
+    /// `random_eq_params`）を、8〜768 kHz・1〜3 チャンネルの雑音（ときどき NaN・−∞ を混ぜる）に当てると、コンプ・リミッターは
+    /// 断らず、どれも描いた値が有限で、新しいエンジンで描き直しても同じ（決定的）で、核を 2 つの区切り・組を一度に描く口・
+    /// 単独の区間で描いても実行器の描画とビット一致し（E18）、圧縮量の系列が有限でコンプ・リミッターは 0 以下
+    /// （`testing::dyn_args::check_dyn`）。リミッターの区切りは 256 フレーム以上（区間ごとに覆うブロックを直し直すので、
+    /// デバッグのビルドで 1 フレームずつは重い。1 フレームずつはファズの `dyn_args` が見る）。
+    #[test]
+    fn dynamics_random_params_render_finite_and_chunk_independent(
+        seed in any::<u64>(),
+        which in 0u8..3,
+        rate in 0usize..EQ_RATES.len(),
+        channels in 1u16..=3,
+        frames in 0u64..2_500,
+        a in 0usize..16,
+        b in 0usize..16,
+        start in 0u64..2_500,
+        len in 0u64..2_500,
+        broken in 0u8..4,
+    ) {
+        use kura_engine::testing::dyn_args::{
+            DynOp, DynOutcome, check_dyn, random_compress_params, random_limit_params,
+        };
+        use kura_engine::testing::eq_args::EQ_CHUNKS;
+        use kura_engine::testing::region::random_eq_params;
+        let mut r = kura_engine::determinism::rng(seed);
+        let op = DynOp::of(which);
+        let params = match op {
+            DynOp::Compress => random_compress_params(&mut r),
+            DynOp::Limit => random_limit_params(&mut r),
+            DynOp::Eq => random_eq_params(&mut r),
+        };
+        let rate = EQ_RATES[rate];
+        let base = InputGen::AudioNoise { rate, channels, frames, seed };
+        let input = if broken == 0 && frames > 0 {
+            use kura_engine::testgen::NonFiniteSample;
+            InputGen::NonFinite {
+                base: Box::new(base),
+                at: vec![
+                    (0, frames / 2, NonFiniteSample::Nan),
+                    (channels - 1, frames - 1, NonFiniteSample::NegInf),
+                ],
+            }
+        } else {
+            base
+        }
+        .generate()
+        .unwrap();
+        let least = if op == DynOp::Limit { 256 } else { 1 };
+        let engine = Engine::new().unwrap();
+        let got = check_dyn(
+            &engine,
+            op,
+            &params,
+            &input,
+            [EQ_CHUNKS[a].max(least), EQ_CHUNKS[b].max(least)],
+            (start, start + len),
+            None,
+        );
+        match got {
+            Err(e) => prop_assert!(false, "{e}\n{params}"),
+            Ok(DynOutcome::Refused) => {
+                prop_assert!(op == DynOp::Eq, "範囲の中の引数を断りました：{params}");
+            }
+            Ok(_) => {}
+        }
+    }
+
+    /// M18 段 6：コンプの圧縮量（表示だけの系列 −y）は、ランダムな引数・ランダムな大きさ（−80〜+20 dBFS）の音でいつも有限で
+    /// 0 以下、−range 以上。出力の利得 0 dB で、音のピークがニーの下端（しきい値 − ニー/2）より十分小さい（6 dB と、
+    /// サイドチェーンのフィルタが持ち上げうる量の分）なら、圧縮量はどこでも 0 で、出力は入力とビット一致する（利得 g = 1
+    /// ちょうどで、mix·x + (1 − mix)·x は f64 で x から 2^−52·|x| 程度しか離れず、f32 に丸めると x に戻る）。M/S のステレオは
+    /// L・R → M・S → L・R の往復（M = (L+R)·0.5・S = (L−R)·0.5、L = M + S・R = M − S）を f64 で通る。f32 の L・R の指数の差が
+    /// 29 以内なら和・差は f64 でちょうどなので M + S = L・M − S = R もちょうどで、やはり一致する。差が大きいと和・差が丸まり
+    /// 小さいほうのチャンネルが大きくずれうる（一致を約束しない）が、`random_planes` の値どうしの比は 2^20 ほどまで（雑音は
+    /// 10⁻⁶ 刻み・正弦・矩形・インパルス・0）なので、ここでは M/S もビット一致を求める。
+    #[test]
+    fn compress_reduction_is_nonpositive_and_zero_below_the_knee(
+        seed in any::<u64>(),
+        rate in 0usize..EQ_RATES.len(),
+        channels in 1usize..=3,
+        frames in 1usize..2_500,
+        loud in 0u64..1_001,
+    ) {
+        use kura_engine::testing::dyn_args::{DynOp, random_compress_params, render_kernel};
+        let mut r = kura_engine::determinism::rng(seed);
+        let mut params = random_compress_params(&mut r);
+        let rate = EQ_RATES[rate];
+        let range = params["rangeDb"].as_f64().unwrap();
+        let check_series = |series: &[Vec<f32>], quiet: bool, params: &serde_json::Value| -> Result<(), TestCaseError> {
+            for (i, s) in series.iter().enumerate() {
+                for (k, v) in s.iter().enumerate() {
+                    prop_assert!(v.is_finite() && *v <= 0.0 && *v >= -(range as f32),
+                        "系列 {i}・フレーム {k}：圧縮量 {v}（range {range}）\n{params}");
+                    if quiet {
+                        prop_assert!(*v == 0.0, "系列 {i}・フレーム {k}：ニーより下で圧縮量 {v}\n{params}");
+                    }
+                }
+            }
+            Ok(())
+        };
+        // 大きな音：−80〜+20 dBFS
+        let amp = kura_engine::math::db_to_gain(-80.0 + loud as f64 / 10.0);
+        let input = audio_value(rate, random_planes(&mut r, rate, channels, frames, amp));
+        let (_, series) = render_kernel(DynOp::Compress, &params, &input).unwrap();
+        check_series(&series, false, &params)?;
+        // ニーの下端より十分小さい音（出力の利得 0 dB）
+        params["gainDb"] = serde_json::json!(0.0);
+        if params["mix"].as_f64() == Some(0.0) {
+            params["mix"] = serde_json::json!(100.0);
+        }
+        let threshold = params["thresholdDb"].as_f64().unwrap();
+        let knee = params["kneeDb"].as_f64().unwrap();
+        // サイドチェーンが持ち上げうる量：正の利得・シェルフの肩のこぶ（20·log10(2Q)）・段ごとの時間領域の行き過ぎ 12 dB
+        let boost: f64 = params["sidechain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                let kind = b["type"].as_str().unwrap();
+                let sections = if kind.ends_with("Cut") {
+                    let order = (b["slope"].as_u64().unwrap() / 6).max(1);
+                    order / 2 + order % 2
+                } else {
+                    1
+                };
+                let gain = if kind.ends_with("Cut") { 0.0 } else { kura_engine::math::max(b["gainDb"].as_f64().unwrap(), 0.0) };
+                let hump = if kind.ends_with("Shelf") {
+                    kura_engine::math::gain_to_db(kura_engine::math::max(2.0 * b["q"].as_f64().unwrap(), 1.0))
+                } else {
+                    0.0
+                };
+                gain + hump + 12.0 * sections as f64
+            })
+            .sum();
+        let quiet_db = threshold - knee / 2.0 - 6.0 - boost;
+        let amp = kura_engine::math::db_to_gain(quiet_db);
+        let planes = random_planes(&mut r, rate, channels, frames, amp);
+        let input = audio_value(rate, planes.clone());
+        let (out, series) = render_kernel(DynOp::Compress, &params, &input).unwrap();
+        check_series(&series, true, &params)?;
+        for (c, (x, y)) in planes.iter().zip(&out).enumerate() {
+            for (k, (x, y)) in x.iter().zip(y).enumerate() {
+                prop_assert!(
+                    x.to_bits() == y.to_bits(),
+                    "チャンネル {c}・フレーム {k}：ニーより下で {x} が {y} になりました（{quiet_db:.1} dB）\n{params}"
+                );
+            }
+        }
+    }
+
+    /// M18 段 6：ランダムなリミッターの引数（凍結した範囲の中で端を多めに。`testing::dyn_args::random_limit_params`）・
+    /// ランダムな音（雑音・ナイキスト付近の正弦・矩形・インパルス・全振幅の交互・無音からの立ち上がり。上限の −6〜+30 dB）・
+    /// 8〜192 kHz・1〜3 チャンネルで、出力のトゥルーピーク（ラウドネスの計り `loudness::measure`）が上限を超えない。
+    /// E56（`tests/limiter.rs`）は決まった格子の引数とコーパスで、こちらは ChaCha8 の種でランダムに。凍結した約束
+    /// （§18.8・`ops::audio::limit`）は「直しが収まったブロックは上限以下。回数の上限で収まらずにまとめて下げたブロックは、
+    /// 内の窓は上限以下で、境をまたぐ窓は理論の約束がない」なので、超えたときは素朴な参照（`testing::limiter::reference`。
+    /// 核とビット一致する）でまとめて下げたブロックがあったかを見て、なければ誤りとする（E56 のコーパスでも、ここの 3,000 例
+    /// でも、まとめて下げたブロックで超えた例はまだない）。
+    #[test]
+    fn limit_random_params_keep_the_true_peak_under_the_ceiling(
+        seed in any::<u64>(),
+        rate in 0usize..6,
+        channels in 1usize..=3,
+        frames in 1usize..6_000,
+        over in 0u64..361,
+    ) {
+        use kura_engine::testing::dyn_args::{DynOp, random_limit_params, render_kernel};
+        let mut r = kura_engine::determinism::rng(seed);
+        let params = random_limit_params(&mut r);
+        let rate = EQ_RATES[rate];
+        let ceiling = params["ceilingDb"].as_f64().unwrap();
+        let amp = kura_engine::math::db_to_gain(ceiling - 6.0 + over as f64 / 10.0);
+        let input = audio_value(rate, random_planes(&mut r, rate, channels, frames, amp));
+        let (out, _) = render_kernel(DynOp::Limit, &params, &input).unwrap();
+        let Value::Audio(out) = audio_value(rate, out) else { unreachable!() };
+        let m = loudness::measure(&out, &NoMonitor).unwrap();
+        if m.true_peak_db > ceiling {
+            use kura_engine::audio::limiter::Fix;
+            use kura_engine::ops::audio::limit::LimitParams;
+            let p: LimitParams = serde_json::from_value(params.clone()).unwrap();
+            let Value::Audio(a) = &input else { unreachable!() };
+            let want = kura_engine::testing::limiter::reference(&p, a, Fix::FROZEN.block, Fix::FROZEN.passes).unwrap();
+            prop_assert!(
+                want.lowered > 0,
+                "トゥルーピーク {} dBTP > 上限 {ceiling}（まとめて下げたブロックなし。{rate} Hz・{channels} チャンネル・{frames} フレーム・振幅 {amp}）\n{params}",
+                m.true_peak_db
+            );
+        }
+    }
+
+    /// M18 段 6：動く EQ（`audio.eq` v2）で幅 0 の動き（ほかの項目はランダム）を持つバンドは、動きを外したバンドとビット一致
+    /// する（幅 0 は動くバンドではない（`Band::is_dynamic`）ので、推論の扱いで動きを捨て、静的なバンドと同じ段・同じ核になる。
+    /// 動きのある 0 dB のベル・シェルフも、幅 0 なら静的な 0 dB と同じく段を作らない）。ほかのバンドの動き（`random_eq_params`
+    /// が足す）はそのまま残すので、動くバンドのある組（`DynEqMachine`）の中の静的なバンドとしても照らす。断る引数は両方が断る。
+    #[test]
+    fn eq_dynamic_range_zero_is_the_static_eq(
+        seed in any::<u64>(),
+        rate in 0usize..EQ_RATES.len(),
+        channels in 1u16..=3,
+        frames in 0u64..2_500,
+    ) {
+        let (moved, still) = eq_with_dynamics(seed, |_| 0.0);
+        let input = InputGen::AudioNoise { rate: EQ_RATES[rate], channels, frames, seed }
+            .generate()
+            .unwrap();
+        let a = kura_engine::testing::render_value("audio.eq", 2, moved.clone(), input.clone());
+        let b = kura_engine::testing::render_value("audio.eq", 2, still.clone(), input);
+        match (a, b) {
+            (Ok(a), Ok(b)) => prop_assert!(same_bits(&a, &b), "幅 0 の動きで値が変わりました\n{moved}\n{still}"),
+            (Err(_), Err(_)) => {}
+            (a, b) => prop_assert!(false, "片方だけ断りました：{:?} / {:?}\n{moved}", a.err(), b.err()),
+        }
+    }
+
+    /// M18 段 6：幅が 0 でなくても刻みの半分（Δ/2 = 0.025 dB）より小さい動き（段の数 0。いつも段 k = 0 の「動いていない
+    /// ときの段」で描く）を持つバンドは、動きを外したバンドと同じ値になる。0 dB でないバンドはビット一致する（段 0 の係数は
+    /// 静的なバンドと同じ設計そのもの）。
+    ///
+    /// 0 dB のバンドはビット一致しない（調べたこと）：静的な 0 dB のベル・シェルフは段を作らない（`Band::is_inert`）が、
+    /// 動くバンドは動いていないときも 0 dB で設計した段（`biquad::peaking`・`shelf`）を流す。0 dB の段は数学では恒等だが、
+    /// 極（a）と零点（b）を別の式（ベルは閉じた形と平方根、シェルフは 48 点の最小二乗）で求めるので b と a が数 ulp 違い
+    /// （例：b1 = −1.8612680450847339・a1 = −1.8612680450847336）、f64 の丸めの桁の差が出る。f32 に戻すとふつうは消えるが、
+    /// ときどき丸めの境を越える（release の 3,000 例で、0 dB の動くバンドを含む 452 例のうち 39 例）。越えた標本は 1 ulp
+    /// 変わる（0.027251102 と 0.027251104 の例。標本の大きさの 2^−23 ほど）。後ろのバンドが深く削った小さな出力では相対で
+    /// 大きく見える（出力のピークに対して 1.8 倍の例もある）が、差の絶対値は入力の大きさに比べて f64 の丸めの桁（3.7·10⁻¹⁴
+    /// 以下。振幅 1 の雑音に対して約 −270 dB）。そこで 0 dB の動くバンドがあるときだけ、標本ごとに、差を標本の大きさの
+    /// 2^−22（2 ulp）か、入力・出力のピークの大きいほうの 2^−30（約 −180 dB）の大きいほうまで許す。
+    #[test]
+    fn eq_dynamic_band_that_never_moves(
+        seed in any::<u64>(),
+        rate in 0usize..EQ_RATES.len(),
+        channels in 1u16..=3,
+        frames in 0u64..2_500,
+    ) {
+        use kura_engine::math::max;
+        use kura_engine::testing::region::below;
+        let (mut moved, mut still) = eq_with_dynamics(seed, |r| {
+            let x = 0.001 + below(r, 24) as f64 / 1_000.0;
+            if below(r, 2) == 0 { x } else { -x }
+        });
+        // 幅が 0 でない動きは直線位相では断る（§18.8）ので、最小位相で照らす
+        moved["phase"] = json!("minimum");
+        still["phase"] = json!("minimum");
+        let input = InputGen::AudioNoise { rate: EQ_RATES[rate], channels, frames, seed }
+            .generate()
+            .unwrap();
+        let peak = |planes: &[Arc<Vec<f32>>]| {
+            planes.iter().flat_map(|p| p.iter()).filter(|x| x.is_finite()).fold(0.0f64, |m, x| kura_engine::math::max(m, f64::from(x.abs())))
+        };
+        let in_peak = peak(&audio(&input).to_planes().unwrap());
+        let a = kura_engine::testing::render_value("audio.eq", 2, moved.clone(), input.clone());
+        let b = kura_engine::testing::render_value("audio.eq", 2, still.clone(), input);
+        // 動いていないときも 0 dB の段を流すバンド（オンで、動きがあって利得が 0 dB）
+        let zero_db = moved["bands"].as_array().unwrap().iter().any(|b| {
+            b.get("dynamic").is_some() && b["enabled"] != json!(false) && b["gainDb"].as_f64() == Some(0.0)
+        });
+        match (a, b) {
+            (Ok(a), Ok(b)) if !zero_db => {
+                prop_assert!(same_bits(&a, &b), "動かない動きで値が変わりました\n{moved}\n{still}");
+            }
+            (Ok(a), Ok(b)) => {
+                let (a, b) = (audio(&a).to_planes().unwrap(), audio(&b).to_planes().unwrap());
+                // 入力・出力のピークの大きいほうの 2^−30（小さな標本の床）と、標本の大きさの 2^−22（丸めの境を越えた 1 ulp）
+                let floor = max(max(in_peak, peak(&a)), peak(&b)) / 1_073_741_824.0;
+                for (c, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                    for (k, (x, y)) in x.iter().zip(y.iter()).enumerate() {
+                        let size = max(f64::from(x.abs()), f64::from(y.abs()));
+                        let tol = max(floor, size / 4_194_304.0);
+                        let ok = x.to_bits() == y.to_bits()
+                            || (x.is_finite() && y.is_finite() && (f64::from(*x) - f64::from(*y)).abs() <= tol)
+                            || (!x.is_finite() && !y.is_finite());
+                        prop_assert!(ok, "チャンネル {c}・フレーム {k}：動かない動きで {y} が {x} になりました\n{moved}\n{still}");
+                    }
+                }
+            }
+            (Err(_), Err(_)) => {}
+            (a, b) => prop_assert!(false, "片方だけ断りました：{:?} / {:?}\n{moved}", a.err(), b.err()),
+        }
+    }
+}
+
+/// 2 つの音声の値がビット一致する（形と、すべての標本の f32 のビット。`==` は −0 と +0 を区別しないので使わない）。
+fn same_bits(a: &Value, b: &Value) -> bool {
+    let (a, b) = (audio(a), audio(b));
+    if (a.rate(), a.channels(), a.frames()) != (b.rate(), b.channels(), b.frames()) {
+        return false;
+    }
+    let (a, b) = (a.to_planes().unwrap(), b.to_planes().unwrap());
+    a.iter().zip(&b).all(|(x, y)| {
+        x.len() == y.len()
+            && x.iter()
+                .zip(y.iter())
+                .all(|(u, v)| u.to_bits() == v.to_bits())
+    })
+}
+
+/// `random_eq_params` の引数（種 `seed`）のベル・シェルフの半分ほどに、幅を `range(乱数)` にした動き（ほかの項目は範囲の中で
+/// ランダム）を付けたものと、そのバンドから動きを外したもの（ほかのバンドの動きは両方に残す）。
+fn eq_with_dynamics(
+    seed: u64,
+    range: impl Fn(&mut rand_chacha::ChaCha8Rng) -> f64,
+) -> (serde_json::Value, serde_json::Value) {
+    use kura_engine::testing::region::{below, random_eq_params};
+    let mut r = kura_engine::determinism::rng(seed);
+    let mut moved = random_eq_params(&mut r);
+    let mut still = moved.clone();
+    let n = moved["bands"].as_array().map_or(0, Vec::len);
+    for i in 0..n {
+        let kind = moved["bands"][i]["type"].as_str().unwrap_or("");
+        if !matches!(kind, "bell" | "lowShelf" | "highShelf") || below(&mut r, 2) == 0 {
+            continue;
+        }
+        let d = json!({
+            "thresholdDb": -(below(&mut r, 61) as f64),
+            "rangeDb": range(&mut r),
+            "attackMs": 0.1 + below(&mut r, 2_500) as f64 / 10.0,
+            "releaseMs": 10.0 + below(&mut r, 2_491) as f64,
+            "ratio": 1.0 + below(&mut r, 100) as f64 * 0.99,
+        });
+        moved["bands"][i]["dynamic"] = d;
+        if let Some(o) = still["bands"][i].as_object_mut() {
+            o.remove("dynamic");
+        }
+        // 4 本に 1 本は 0 dB（静的な 0 dB のバンドは段を作らないが、動くバンドは 0 dB の段を流す）
+        if below(&mut r, 4) == 0 {
+            moved["bands"][i]["gainDb"] = json!(0.0);
+            still["bands"][i]["gainDb"] = json!(0.0);
+        }
+    }
+    (moved, still)
 }
 
 proptest! {

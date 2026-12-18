@@ -1063,3 +1063,110 @@ fn sixty_minutes_spectrogram() {
     let u = env.usage();
     assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
 }
+
+/// M18 段 5・6 の手測り：5 分・60 分の WAV（48 kHz ステレオ）にコンプを足して流し解き（状態の表）を終えたあと、曲の全体を見る
+/// 表示（幅 1,200 px）で圧縮量の段を頼む。作り始める所（10% の位置）のビン 256 のタイル（メーター）ができるまでと、曲の全体の
+/// 段を作り終えるまでの時間・裏の仕事の区切りの数・1 回の最大を出す（プール 2 スレッド・予算 2 GiB）。段 6 で 2 つに分けた：
+/// 「単独」は波形の段・ラウドネスの作り直しを先に終えてから頼む（あとでコンプを選んだとき）、「手のあと」はしきい値の手の
+/// 流し解きのすぐあとに頼む（波形の作り直しと裏の仕事の区切りを半分ずつ分け合う）。
+///
+/// `cargo test --release -p kura-core --lib long_compressor_dynamics -- --ignored --nocapture`
+#[test]
+#[ignore = "60 分の WAV を書く（約 660 MB）。--release で回す"]
+fn long_compressor_dynamics() {
+    use super::dynamics::DynamicsRequest;
+    use kura_engine::doc::NodeId;
+    for minutes in [5u64, 60] {
+        let env = Env::with(Arc::new(Budgeted(2 << 30)));
+        let frames = minutes * 60 * RATE;
+        let tmp = env.lib.layout().staging_dir().join("long.wav");
+        std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+        let hash = write_wav(&tmp, frames);
+        let path = env.lib.layout().content_path(&hash, "wav");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len() as i64;
+        let id = insert(&env, hash, "wav", size);
+        let c = kura_engine::value::AUDIO_CHUNK as u64;
+        let at = frames / 10 / c * c;
+        let view = |work: bool, dynamics: Option<DynamicsRequest>| {
+            Viewport::Audio(AudioViewport {
+                visible: Some((0, frames)),
+                spans: vec![(at, at + c)],
+                work,
+                dynamics,
+                ..AudioViewport::idle()
+            })
+        };
+        let s = env.open_with(id, view(false, None)).session.clone();
+        let comp = |db: f64| json!({ "thresholdDb": db, "ratio": 4.0, "attackMs": 5.0, "releaseMs": 80.0 });
+        // 手から流し解きを終えるまで（秒・区切りの数）
+        let solve = |hand: Step| {
+            let t = Instant::now();
+            env.step(&s, vec![hand], &view(false, None));
+            let mut solving = 0u32;
+            while shown_audio(&env.step(&s, Vec::new(), &view(true, None)).view)
+                .solving
+                .is_some()
+            {
+                solving += 1;
+                assert!(solving < 20_000);
+            }
+            (t.elapsed().as_secs_f64(), solving)
+        };
+        let r = DynamicsRequest {
+            node: NodeId(1),
+            width: 1_200,
+            anchor: Some(at),
+        };
+        let anchor_tile = at / (256 * super::dynamics::DYN_TILE_BINS as u64);
+        // 圧縮量の段を頼み切る（メーターのタイルまでの ms と回、全体の秒、区切りの数、1 回の最大 ms）
+        let build = || {
+            let (mut slices, mut most, mut meter) = (0u32, 0.0f64, None);
+            let t = Instant::now();
+            loop {
+                let ts = Instant::now();
+                let out = env.step(&s, Vec::new(), &view(true, Some(r.clone())));
+                most = most.max(ts.elapsed().as_secs_f64() * 1e3);
+                slices += 1;
+                let info = shown_audio(&out.view)
+                    .dynamics
+                    .clone()
+                    .expect("圧縮量の段の状態");
+                if meter.is_none()
+                    && info
+                        .fine
+                        .iter()
+                        .any(|&(a, b)| a <= anchor_tile && anchor_tile < b)
+                {
+                    meter = Some((t.elapsed().as_secs_f64() * 1e3, slices));
+                }
+                if !info.pending {
+                    assert!(info.complete, "全体を作り終えていない");
+                    break;
+                }
+                assert!(slices < 20_000);
+            }
+            let (meter_ms, meter_slices) = meter.expect("メーターのタイルができない");
+            format!(
+                "メーターのタイル {meter_ms:.1} ms（{meter_slices} 回目）・全体の段 {:.2} 秒（区切り {slices} 回・1 回の最大 {most:.1} ms）",
+                t.elapsed().as_secs_f64()
+            )
+        };
+        let (solved, solving) = solve(add(0, "audio.compress", comp(-24.0)));
+        // 波形の段・ラウドネスの作り直しを終えてから頼む
+        let mut settle = 0u32;
+        while shown_audio(&env.step(&s, Vec::new(), &view(true, None)).view).work {
+            settle += 1;
+            assert!(settle < 20_000);
+        }
+        let alone = build();
+        println!("{minutes} 分：流し解き {solved:.2} 秒（区切り {solving} 回）・単独：{alone}");
+        let (solved, solving) = solve(set(1, comp(-20.0)));
+        let shared = build();
+        println!(
+            "{minutes} 分：しきい値の手の流し解き {solved:.2} 秒（区切り {solving} 回）・手のあと：{shared}"
+        );
+        crate::edit::editor::close(&env.engine, &s);
+    }
+}

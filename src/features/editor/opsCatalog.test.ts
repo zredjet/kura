@@ -17,6 +17,7 @@ import {
   makeColor,
   makeLength,
   opCategory,
+  editableSpec,
   opSpec,
   readColor,
   readLength,
@@ -63,6 +64,20 @@ describe('引数の欄の種類', () => {
     expect(controlFor(param('paint.actions', 'actions'))).toBe('count');
     expect(controlFor(param('palette.replace', 'entries'))).toBe('count');
     expect(controlFor(param('audio.eq', 'bands'))).toBe('count');
+    expect(controlFor(param('audio.compress', 'sidechain'))).toBe('count');
+  });
+
+  it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {
+    const ratio = param('audio.compress', 'ratio');
+    expect(controlFor(ratio)).toBe('compressionRatio');
+    expect(valueSummary('audio.compress', ratio, 4)).toBe(t.compressionRatio('4'));
+    expect(valueSummary('audio.compress', ratio, 2.5)).toBe(t.compressionRatio('2.5'));
+    expect(valueSummary('audio.compress', ratio, 'inf')).toBe(t.compressionRatioInfinite);
+    const keys = (style: string) =>
+      visibleParams(spec('audio.compress'), { style }).basic.map((p) => p.key);
+    expect(keys('clean')).toContain('lookaheadMs');
+    expect(keys('opto')).toContain('lookaheadMs');
+    expect(keys('punch')).not.toContain('lookaheadMs');
   });
 
   it('音声の区間は始め・終わりの欄（指定すると全体）、標本の引数は入力の長さを初めの値にする', () => {
@@ -183,7 +198,15 @@ describe('足す操作', () => {
       ['audioTime', ['audio.fade', 'audio.set_loop', 'audio.trim']],
       [
         'audioSignal',
-        ['audio.eq', 'audio.gain', 'audio.mono', 'audio.normalize', 'audio.resample'],
+        [
+          'audio.compress',
+          'audio.eq',
+          'audio.gain',
+          'audio.limit',
+          'audio.mono',
+          'audio.normalize',
+          'audio.resample',
+        ],
       ],
     ]);
   });
@@ -247,6 +270,22 @@ describe('スタックの行の要約', () => {
       ),
     ).toBe('パレット（256 色まで） · 16');
   });
+
+  it('リミッターは上限（dBTP）と入力の利得。リンクは詳細に畳む', () => {
+    expect(summarizeNode(node(5, 'audio.limit', { ceilingDb: -1, inputGainDb: 6 }))).toBe(
+      '-1 dBTP · 6 dB',
+    );
+    // 書いていない引数は既定値（上限 −1 dBTP・入力の利得 0 dB）
+    expect(summarizeNode(node(6, 'audio.limit', {}))).toBe('-1 dBTP · 0 dB');
+    const { basic, advanced } = visibleParams(spec('audio.limit'), {});
+    expect(basic.map((p) => p.key)).toEqual([
+      'ceilingDb',
+      'inputGainDb',
+      'lookaheadMs',
+      'releaseMs',
+    ]);
+    expect(advanced.map((p) => p.key)).toEqual(['link']);
+  });
 });
 
 describe('後ろの描画', () => {
@@ -263,5 +302,21 @@ describe('後ろの描画', () => {
     expect(hasLaterPaint(doc, 1)).toBe(true);
     expect(hasLaterPaint(doc, 3)).toBe(false);
     expect(hasLaterPaint(doc, 9)).toBe(false);
+  });
+});
+
+describe('移せる古い版（M18 段 4）', () => {
+  it('今の版と、今の版へ値を変えずに移せる古い版（`audio.eq` v1）は今の版の欄で直す。ほかの版は欄を出さない', () => {
+    const eq = spec('audio.eq');
+    expect(eq.version).toBe(2);
+    expect(eq.migrated).toEqual([1]);
+    expect(editableSpec('audio.eq', 2)).toBe(eq);
+    expect(editableSpec('audio.eq', 1)).toBe(eq);
+    // `opSpec` は版をそのまま比べる（レシピの結び付けは今の版だけ）
+    expect(opSpec('audio.eq', 1)).toBeNull();
+    // 新しすぎる版・移せない版・知らない操作
+    expect(editableSpec('audio.eq', 3)).toBeNull();
+    expect(editableSpec('audio.gain', 0)).toBeNull();
+    expect(editableSpec('no.such', 1)).toBeNull();
   });
 });

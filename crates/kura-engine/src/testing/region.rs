@@ -1281,6 +1281,9 @@ pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serd
 
 /// 試験の状態を運ぶ操作（`testing::stateful` の `test.iir1`。登録しない）のランダムな引数（M17 段 1）。格子は実物（C）・C を
 /// 割り切らない値（3·4,096・777）・C より大きい値（2C）・4,096、先読みは 0・1・37・300、ときどき何も変えない引数（Identity）。
+/// b1 の引きが 4 の倍数なら、同じ引きから試験のダイナミクスの操作（`testing::dynamics` の `test.dyn`。M18 段 1）の、4 で
+/// 割って 2 余ればコンプレッサー（`audio.compress`。M18 段 2）の、8 で割って 3 余ればリミッター（`audio.limit`。M18 段 3）の
+/// 引数を作る（乱数の列は変えない）。
 pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Value) {
     let c = crate::value::AUDIO_CHUNK as u64;
     let grid = [c, 3 * 4_096, 777, 2 * c, 4_096][below(r, 5) as usize];
@@ -1293,18 +1296,168 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
             [0.0, -3.0, 2.5][below(r, 3) as usize],
         ),
     };
+    let (b0, b1, a1) = (below(r, 300), below(r, 200), below(r, 190));
+    let link = below(r, 2) == 0;
+    if b1.is_multiple_of(4) {
+        return random_dyn_op(b0, a1, link, grid, lookahead, wet, gain);
+    }
+    if b1 % 4 == 2 {
+        return random_compress_op(b0, a1, link, lookahead, wet, gain);
+    }
+    if b1 % 8 == 3 {
+        return random_limit_op(b0, a1, link, lookahead);
+    }
     (
         crate::testing::stateful::OP_ID,
         json!({
-            "b0": below(r, 300) as f64 / 100.0 - 1.5,
-            "b1": below(r, 200) as f64 / 100.0 - 1.0,
-            "a1": below(r, 190) as f64 / 100.0 - 0.95,
+            "b0": b0 as f64 / 100.0 - 1.5,
+            "b1": b1 as f64 / 100.0 - 1.0,
+            "a1": a1 as f64 / 100.0 - 0.95,
             "lookahead": lookahead,
-            "link": below(r, 2) == 0,
+            "link": link,
             "grid": grid,
             "wet": wet,
             "gainDb": gain,
         }),
+    )
+}
+
+/// 試験のダイナミクスの操作の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：検出・ニー・しきい値は b0、
+/// 比・比 ∞・帰還型・release・hold は a1、リンクは `link`（50%）、mix・makeup は wet・gain（wet 0・gain 0 は比 1 で
+/// 何も変えない）。M/S はチャンネルの数を知らないので使わない（推論で断られると乱数の列が変わる）。
+fn random_dyn_op(
+    b0: u64,
+    a1: u64,
+    link: bool,
+    grid: u64,
+    lookahead: u64,
+    wet: f64,
+    gain: f64,
+) -> (&'static str, serde_json::Value) {
+    use crate::audio::dynamics::Detection;
+    use crate::testing::dynamics::{DynParams, DynStateParams, OP_ID};
+    let identity = wet == 0.0 && gain == 0.0;
+    let p = DynParams {
+        detection: if b0.is_multiple_of(2) {
+            Detection::Peak
+        } else {
+            Detection::Rms
+        },
+        rms_ms: 3.0,
+        attack_ms: [0.0, 0.5, 5.0][(b0 % 3) as usize],
+        release_ms: [20.0, 80.0][(a1 % 2) as usize],
+        hold_ms: if a1.is_multiple_of(6) { 1.0 } else { 0.0 },
+        knee_db: [0.0, 6.0][(b0 / 2 % 2) as usize],
+        threshold_db: -3.0 - (b0 % 30) as f64,
+        ratio: if identity {
+            1.0
+        } else {
+            [2.0, 4.0, 10.0][(a1 % 3) as usize]
+        },
+        limit: !identity && a1.is_multiple_of(7),
+        feedback: a1.is_multiple_of(5),
+        link: if link { 0.5 } else { 0.0 },
+        lookahead,
+        grid,
+        makeup_db: gain,
+        mix: if wet == 0.0 { 1.0 } else { wet },
+        ..DynParams::of(&DynStateParams::default())
+    };
+    (
+        OP_ID,
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// コンプレッサー（`audio.compress` v1。M18 段 2）の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：
+/// スタイル・比・release・hold・range は a1、検出・attack・ニー・しきい値は b0、リンクは `link`（50%）、先読みは
+/// `lookahead` × 0.05 ms、mix・出力の利得は wet・gain（wet 0・gain 0 は mix 0 で何も変えない、wet 0・gain −2 は比 1 で
+/// 利得だけ）。M/S は b0 を 5 で割って 1 余るとき（ステレオでなければ無視して警告）、サイドチェーン（1.5 kHz のハイシェルフ）は
+/// a1 を 7 で割って 3 余るとき。
+fn random_compress_op(
+    b0: u64,
+    a1: u64,
+    link: bool,
+    lookahead: u64,
+    wet: f64,
+    gain: f64,
+) -> (&'static str, serde_json::Value) {
+    use crate::audio::dynamics::Detection;
+    use crate::ops::audio::compress::{CompressParams, Ratio, Style};
+    let plain = wet == 0.0;
+    let p = CompressParams {
+        style: [Style::Clean, Style::Punch, Style::Opto][(a1 % 3) as usize],
+        detection: if b0.is_multiple_of(2) {
+            Detection::Peak
+        } else {
+            Detection::Rms
+        },
+        threshold_db: -3.0 - (b0 % 30) as f64,
+        ratio: if plain && gain != 0.0 {
+            Ratio::Finite(1.0)
+        } else {
+            [
+                Ratio::Finite(2.0),
+                Ratio::Finite(4.0),
+                Ratio::Finite(10.0),
+                Ratio::Infinite,
+            ][(a1 % 4) as usize]
+        },
+        knee_db: [0.0, 6.0][(b0 / 2 % 2) as usize],
+        range_db: if a1.is_multiple_of(5) { 12.0 } else { 60.0 },
+        attack_ms: [0.005, 0.5, 5.0][(b0 % 3) as usize],
+        release_ms: [10.0, 80.0][(a1 / 3 % 2) as usize],
+        hold_ms: if a1.is_multiple_of(6) { 1.0 } else { 0.0 },
+        lookahead_ms: lookahead as f64 * 0.05,
+        link: if link { 50.0 } else { 0.0 },
+        mid_side: b0 % 5 == 1,
+        sidechain: if a1 % 7 == 3 {
+            vec![crate::ops::audio::eq::band(
+                crate::ops::audio::eq::BandType::HighShelf,
+                1_500.0,
+                4.0,
+                0.7,
+            )]
+        } else {
+            Vec::new()
+        },
+        mix: if plain {
+            if gain == 0.0 { 0.0 } else { 100.0 }
+        } else {
+            wet * 100.0
+        },
+        gain_db: gain,
+    };
+    (
+        "audio.compress",
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// リミッター（`audio.limit` v1。M18 段 3）の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：上限・
+/// リンクの量は b0、入力の利得・release は a1、リンクは `link`、先読みは `lookahead` × 0.05 ms（0・0.05・1.85・15 ms）。
+/// 何も変えない引数はない。
+fn random_limit_op(
+    b0: u64,
+    a1: u64,
+    link: bool,
+    lookahead: u64,
+) -> (&'static str, serde_json::Value) {
+    use crate::ops::audio::limit::LimitParams;
+    let p = LimitParams {
+        ceiling_db: [-1.0, 0.0, -6.0, -0.3][(b0 % 4) as usize],
+        input_gain_db: [0.0, 6.0, 12.0, 2.5][(a1 % 4) as usize],
+        lookahead_ms: lookahead as f64 * 0.05,
+        release_ms: [1.0, 30.0, 200.0][(a1 / 4 % 3) as usize],
+        link: if link {
+            [50.0, 100.0][(b0 / 4 % 2) as usize]
+        } else {
+            0.0
+        },
+    };
+    (
+        "audio.limit",
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null),
     )
 }
 
@@ -1375,6 +1528,44 @@ fn random_eq_band(
         "slope": slope.unwrap_or(drawn_slope),
         "channel": channel,
         "enabled": enabled.unwrap_or(drawn_on),
+    })
+}
+
+/// 引数の型 `EqBands { dynamic }` のランダムなバンドの列（E4・ランダムな文書。M18 段 4）。`dynamic` なら、ベル・シェルフの
+/// 約 4 つに 1 つへ、乱数を引かずに周波数のビットから決めた動きを足す（乱数の列は [`random_eq_bands`] と同じ）。
+pub fn random_eq_bands_for(r: &mut ChaCha8Rng, dynamic: bool) -> serde_json::Value {
+    let mut list = random_eq_bands(r);
+    if dynamic && let Some(bands) = list.as_array_mut() {
+        for b in bands {
+            let kind = b.get("type").and_then(serde_json::Value::as_str);
+            let Some(bits) = b
+                .get("freq")
+                .and_then(serde_json::Value::as_f64)
+                .map(f64::to_bits)
+            else {
+                continue;
+            };
+            if !matches!(kind, Some("bell" | "lowShelf" | "highShelf")) || bits % 4 != 0 {
+                continue;
+            }
+            if let Some(o) = b.as_object_mut() {
+                o.insert("dynamic".into(), random_dynamic(bits));
+            }
+        }
+    }
+    list
+}
+
+/// ビットから決めた動き（範囲の中。幅は −30〜+30 の整数、しきい値は −60〜0 の整数）。
+pub fn random_dynamic(bits: u64) -> serde_json::Value {
+    let at = |shift: u32, n: u64| (bits >> shift) % n;
+    // 整数の値は整数で書く（正規の形と同じ。読み直しても同じ文書）
+    serde_json::json!({
+        "thresholdDb": eq_num(-60.0 + at(2, 61) as f64),
+        "rangeDb": eq_num(at(10, 61) as f64 - 30.0),
+        "attackMs": eq_num(0.1 + at(18, 2_500) as f64 / 10.0),
+        "releaseMs": eq_num(10.0 + at(30, 2_491) as f64),
+        "ratio": eq_num(1.0 + at(42, 100) as f64 * 0.99),
     })
 }
 
@@ -1451,11 +1642,17 @@ pub fn random_eq_bands(r: &mut ChaCha8Rng) -> serde_json::Value {
 /// 8 回に 1 回は端と 0）。
 pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     use crate::ops::audio::eq::GAIN_MAX;
-    let bands = random_eq_bands(r);
+    // 動くバンド（M18 段 4）は乱数を使わずに足し、直線位相なら外す（組は断るので）
+    let bands = random_eq_bands_for(r, true);
     let phase = if below(r, 3) == 0 {
         "linear"
     } else {
         "minimum"
+    };
+    let bands = if phase == "linear" {
+        without_dynamic(bands)
+    } else {
+        bands
     };
     let gain = match below(r, 16) {
         0 => GAIN_MAX,
@@ -1466,8 +1663,21 @@ pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     json!({ "bands": bands, "phase": phase, "gainDb": eq_num(gain) })
 }
 
+/// バンドの列から動き（`dynamic`）を外す（直線位相の組は断るので。乱数は使わない）。
+fn without_dynamic(bands: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Array(mut list) = bands else {
+        return bands;
+    };
+    for b in &mut list {
+        if let Some(o) = b.as_object_mut() {
+            o.remove("dynamic");
+        }
+    }
+    serde_json::Value::Array(list)
+}
+
 /// 直線位相のランダムな鎖のバンド（M17 段 7）：帯域を広げる（周波数 400 Hz 以上・Q 2 まで・傾き 24 dB/oct まで）。FIR の
-/// 長さを 48 kHz でも 2^14 + 1 までに抑え、デバッグのビルドで重くしない。乱数は使わない。
+/// 長さを 48 kHz でも 2^14 + 1 までに抑え、デバッグのビルドで重くしない。動き（M18 段 4）は外す。乱数は使わない。
 fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
     let serde_json::Value::Array(list) = bands else {
         return bands;
@@ -1482,6 +1692,9 @@ fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
                 let f = b["freq"].as_f64().unwrap_or(1_000.0);
                 let q = b["q"].as_f64().unwrap_or(0.7);
                 let slope = b["slope"].as_u64().unwrap_or(12);
+                if let Some(o) = b.as_object_mut() {
+                    o.remove("dynamic");
+                }
                 b["freq"] = num(crate::math::max(f, 400.0));
                 b["q"] = num(crate::math::min(q, 2.0));
                 b["slope"] = json!(slope.min(24));
@@ -1501,8 +1714,9 @@ pub fn random_audio_op_in(
     if stateful && below(r, 4) == 0 {
         // 試験の操作とイコライザ（M17 段 2）を半々に
         if below(r, 2) == 0 {
-            // 3 回に 1 回は直線位相（M17 段 7）。乱数の列を変えないよう、利得の引きから決め、バンドは乱数を使わずに広げる
-            let bands = random_eq_bands(r);
+            // 3 回に 1 回は直線位相（M17 段 7）。乱数の列を変えないよう、利得の引きから決め、バンドは乱数を使わずに広げる。
+            // 動くバンド（M18 段 4）も乱数を使わずに足し、直線位相なら外す
+            let bands = random_eq_bands_for(r, true);
             let g = below(r, 120);
             let linear = g.is_multiple_of(3);
             return (

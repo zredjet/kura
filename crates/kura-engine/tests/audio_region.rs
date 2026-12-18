@@ -200,11 +200,13 @@ fn region_on_random_documents(
             shared += got.stats.shared_chunks;
             quantized += usize::from(g.outputs[0].quantize.is_some());
             lazy_runs += usize::from(!resident);
-            with_state += usize::from(
-                g.nodes
-                    .iter()
-                    .any(|n| n.op == kura_engine::testing::stateful::OP_ID || n.op == "audio.eq"),
-            );
+            with_state += usize::from(g.nodes.iter().any(|n| {
+                n.op == kura_engine::testing::stateful::OP_ID
+                    || n.op == kura_engine::testing::dynamics::OP_ID
+                    || n.op == "audio.eq"
+                    || n.op == "audio.compress"
+                    || n.op == "audio.limit"
+            }));
             checked += 1;
         }
     }
@@ -470,8 +472,12 @@ fn audio_region_declarations_match() {
             }
             continue;
         }
-        // 状態を運ぶ操作（M17 段 1）：変わった範囲は Prefix、核の読みは表の格子に揃えた Aligned（何も変えない引数は SameTime）
-        if (op.id() == kura_engine::testing::stateful::OP_ID || op.id() == "audio.eq")
+        // 状態を運ぶ操作（M17 段 1・M18 段 1）：変わった範囲は Prefix、核の読みは表の格子に揃えた Aligned（何も変えない引数は
+        // SameTime）
+        if (op.id() == kura_engine::testing::stateful::OP_ID
+            || op.id() == kura_engine::testing::dynamics::OP_ID
+            || op.id() == "audio.eq"
+            || op.id() == "audio.compress")
             && reach != Reach::SameTime
         {
             assert!(
@@ -483,18 +489,38 @@ fn audio_region_declarations_match() {
             );
             assert!(matches!(reach, Reach::Aligned { before: 0, .. }), "{name}");
         }
+        // リミッター（M18 段 3）：変わった範囲は Prefix、核の読みは格子の境から過去を読み直し（lead = 先読み）、直す段の
+        // ブロックの前後の重なりを足した Aligned
+        if op.id() == "audio.limit" {
+            use kura_engine::audio::limiter::{FIX_BLOCK, FIX_OVERLAP};
+            assert!(
+                matches!(
+                    op.reach(p.as_ref(), &[input.shape()]).unwrap(),
+                    Reach::Prefix { .. }
+                ),
+                "{name}"
+            );
+            assert!(
+                matches!(reach, Reach::Aligned { before, lead, after, .. }
+                    if before == FIX_BLOCK + FIX_OVERLAP && after == lead + before),
+                "{name}：{reach:?}"
+            );
+        }
     }
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
         [
+            "audio.compress",
             "audio.eq",
             "audio.fade",
             "audio.gain",
+            "audio.limit",
             "audio.mono",
             "audio.normalize",
             "audio.resample",
             "audio.set_loop",
             "audio.trim",
+            kura_engine::testing::dynamics::OP_ID,
             kura_engine::testing::stateful::OP_ID,
         ]
     );

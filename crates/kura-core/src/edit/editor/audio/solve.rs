@@ -8,6 +8,8 @@
 //!   区切り（`WORK_SLICE`）で進める（操作中でも進める）。同じ鍵の列を要る間は続け、違えば作り直す（最新の手だけ）。
 //! - 解き終えるまでは、最後に公開した rev の計画（[`Held`]。その計画の申告した解析の結果をキャッシュの外の解析として握る）
 //!   で頼まれた区間を描き、同じ古い rev で公開する（表示と試聴の先読みを途切れさせない）。波形の段・計りは進めない。
+//!   裏の仕事の頼みでは、握る計画の表示を先に描き、区切りの残りの時間で流し解きを進める（区間が替わったときの描き直しも
+//!   区切りの締め切りの内に数える。M18 段 6）。
 //! - 解き終えたら今の計画で描いて新しい rev を公開し（前の表示からの `changed` で今の交差フェード）、握る計画を替える。
 //!
 //! 前に公開した表示がない（開いた直後）・握る計画の結果がそろっていない・流して解けない解析があるときは、今までどおり錠の
@@ -197,7 +199,8 @@ impl Editor {
     }
 
     /// 流し解きを 1 回の区切り（`limit`）だけ進める。中止は `Canceled`（呼び手が Superseded か Canceled に）。予算の断り・
-    /// 誤りは `progress.blocked`（次の区切りで続きから）。
+    /// 誤りは `progress.blocked`（次の区切りで続きから）。握る計画の表示が区切りを使い切っても、少なくとも 1 チャンク進める
+    /// （表示が重いときも流し解きが止まらない。M18 段 6）。
     pub(in crate::edit::editor) fn advance_solve(
         &self,
         st: &mut State,
@@ -209,14 +212,16 @@ impl Editor {
             return Ok(Advanced::Done);
         };
         let plan = st.plan.clone();
-        let r = self.advance_run(st, &plan, &mut run, limit, progress, mon);
+        let r = self.advance_run(st, &plan, &mut run, limit, progress, mon, true);
         if let Some(a) = st.audio.as_mut() {
             a.solve = Some(run);
         }
         r
     }
 
-    /// 計画 `plan` の流し解きの仕事 `run` を区切り `limit` だけ進める（表示と試聴の計画で分け合う。M17 段 6）。
+    /// 計画 `plan` の流し解きの仕事 `run` を区切り `limit` だけ進める（表示と試聴の計画で分け合う。M17 段 6）。`guarantee`
+    /// なら締め切りを過ぎていても最初の 1 歩は 1 チャンク（[`Limit::grant_halves`] の `floor`）。
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::edit::editor) fn advance_run(
         &self,
         st: &mut State,
@@ -225,14 +230,22 @@ impl Editor {
         limit: &mut Limit,
         progress: &mut WorkProgress,
         mon: &dyn Monitor,
+        guarantee: bool,
     ) -> Result<Advanced, EngineError> {
+        let mut first = guarantee;
         loop {
             if run.job.is_done() {
                 return Ok(Advanced::Done);
             }
-            // 今の仕事の残りで切る（区切りの前の確保の見積もりと、step が流す量を同じにする。仕事の境をまたがない）
+            // 仕事（解析 1 つ）の頭では見積もりを測り直す（鎖の段ごとに 1 チャンクの重さが違う。M18 段 6）
+            if matches!(run.job.next_span(1), Some((_, (0, _)))) {
+                run.pace = Pace::default();
+            }
+            // 今の仕事の残りで切る（区切りの前の確保の見積もりと、step が流す量を同じにする。仕事の境をまたがない）。残りの
+            // 時間の半分ずつ刻む（1 チャンクの重さが信号で揺れても締め切りを大きく越えない。M18 段 6）
             let left = run.job.left_chunks();
-            let n = limit.grant(&run.pace, MAX_STEP_CHUNKS.min(left.max(1)));
+            let n = limit.grant_halves(&run.pace, MAX_STEP_CHUNKS.min(left.max(1)), first);
+            first = false;
             if n == 0 {
                 return Ok(Advanced::Pending);
             }

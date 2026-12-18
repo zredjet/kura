@@ -868,6 +868,30 @@ export const ja = {
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'audio.compress': {
+        name: 'コンプレッサー',
+        params: {
+          style: 'スタイル',
+          detection: '検出',
+          thresholdDb: 'しきい値',
+          ratio: '比',
+          kneeDb: 'ニー',
+          rangeDb: '圧縮量の上限',
+          attackMs: 'アタック',
+          releaseMs: 'リリース',
+          holdMs: 'ホールド',
+          lookaheadMs: '先読み',
+          link: 'チャンネルのリンク',
+          midSide: 'M・S で処理',
+          sidechain: 'サイドチェーンのフィルタ',
+          mix: '混ぜる割合',
+          gainDb: '出力の利得',
+        },
+        values: {
+          style: { clean: 'クリーン', punch: 'パンチ', opto: 'オプト' },
+          detection: { peak: 'ピーク', rms: '実効値' },
+        },
+      },
       'audio.eq': {
         name: 'イコライザ',
         params: { bands: 'バンド', phase: '位相', gainDb: '出力の利得' },
@@ -879,6 +903,16 @@ export const ja = {
         values: { curve: { linear: '直線', equalPower: '等パワー' } },
       },
       'audio.gain': { name: '音量', params: { db: '利得' } },
+      'audio.limit': {
+        name: 'リミッター',
+        params: {
+          ceilingDb: '上限',
+          inputGainDb: '入力の利得',
+          lookaheadMs: '先読み',
+          releaseMs: 'リリース',
+          link: 'チャンネルのリンク',
+        },
+      },
       'audio.mono': { name: 'モノラル', params: {} },
       'audio.normalize': {
         name: 'ラウドネスをそろえる',
@@ -995,6 +1029,7 @@ export const ja = {
       percent: '%',
       degrees: '°',
       db: 'dB',
+      dbTp: 'dBTP',
       lufs: 'LUFS',
       ms: 'ms',
       samples: 'サンプル',
@@ -1092,6 +1127,10 @@ export const ja = {
     canvasMode: (label: string) => `${label}の決め方`,
     canvasMultiple: (n: string) => `${n} の倍数`,
     ratio: { num: '分子', den: '分母' },
+    /** コンプレッサーの比（`compressionRatio`。数か ∞）の表記と ∞ のスイッチ。M18 段 2。 */
+    compressionRatio: (n: string) => `${n}:1`,
+    compressionRatioInfinite: '∞:1',
+    compressionRatioInfiniteSwitch: '比を ∞ にする（リミッター）',
     grid: {
       cellW: 'セルの幅',
       cellH: 'セルの高さ',
@@ -1121,6 +1160,7 @@ export const ja = {
       nonFiniteSamples: 'NaN・∞ の標本を 0 として処理し、その位置は元の値のまま出しました',
       bandDropped: 'イコライザのバンドを外しました',
       frequencyClamped: 'イコライザのバンドの周波数をナイキストの手前に止めました',
+      midSideIgnored: 'M・S の処理はステレオだけなので、M・S を使わずに処理しました',
     } as Record<string, string>,
     output: '出力の形式',
     outputKeep: (format: string) => `元と同じ（${format}）`,
@@ -1413,6 +1453,46 @@ export const ja = {
         /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
         freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
       },
+      // ダイナミクス（M18 段 5）
+      dynamics: {
+        /** 波形の段の右上の札（圧縮量の重ね）。 */
+        grLabel: '圧縮量',
+        /** 札に添える（どの段にも系列の最も深い量を描くとき）。 */
+        grLabelWith: (note: 'midSide' | 'channels') =>
+          `圧縮量（${note === 'midSide' ? 'M/S の深いほう' : 'チャンネルの深いほう'}）`,
+        /** 重ねの目盛り（「−6」）。 */
+        grTick: (db: number) => `−${db}`,
+        /** 見えている範囲の最も深い所の吹き出し（`db` は「4.9」、`time` は時刻）。 */
+        grDeepest: (db: string) => `圧縮量 最大 −${db} dB`,
+        grVisible: '（見えている範囲）',
+        /** 負の数は「−」（dB の値。小数 1 桁）。 */
+        db: (v: number) =>
+          !Number.isFinite(v)
+            ? v < 0
+              ? '−∞'
+              : '∞'
+            : `${v < -0.05 ? '−' : ''}${Math.abs(v).toFixed(1)}`,
+        // 伝達の曲線（右パネル）
+        curveInput: '入力（dB）',
+        curveOutput: '出力',
+        curveCompress: (threshold: string, ratio: string, knee: string) =>
+          `伝達の曲線：しきい値 ${threshold} dB、比 ${ratio}、ニー ${knee} dB`,
+        curveLimit: (ceiling: string, gain: string) =>
+          `伝達の曲線：上限 ${ceiling} dBTP、入力の利得 ${gain} dB`,
+        // メーター（再生位置、止まっていればカーソル）
+        meters: 'メーター',
+        meterInput: '入力',
+        meterOutput: '出力',
+        meterGr: '圧縮量',
+        meterNone: '—',
+        meterLabel: (input: string, output: string, gr: string) =>
+          `入力 ${input} dB、出力 ${output} dB、圧縮量 ${gr} dB`,
+        // サイドチェーン（コンプレッサーの検出の経路のフィルタ）
+        sidechainNone: 'なし',
+        sidechainSummary: (parts: string[]) => parts.join(' · '),
+        sidechainEdit: 'スペクトルで直す',
+        sidechainLegend: 'サイドチェーン（コンプレッサー）',
+      },
       spectrum: {
         face: 'スペクトルの面',
         /** 左下：アナライザが出しているもの。 */
@@ -1422,7 +1502,7 @@ export const ja = {
         measuring: '平均を計っています…',
         /** 右下：周波数の範囲。 */
         freqRange: (lo: string, hi: string) => `${lo} – ${hi}`,
-        legend: { post: '後', pre: '前', hold: '最大の保持', output: '出力' },
+        legend: { post: '後', pre: '前', hold: '最大の保持', output: '出力', input: '入力' },
         legendLabel: '凡例',
         settings: '表示の設定',
         /** 今の値を出したボタンの読み上げ（「チャンネル：和」）。 */
@@ -1476,6 +1556,15 @@ export const ja = {
         slope: '傾き',
         slopeValue: (v: number) => `${v} dB/oct`,
         off: 'オフ',
+        // 動くバンド（ダイナミック EQ。M18 段 4。ベル・シェルフだけ）
+        dynamic: 'ダイナミック',
+        dynamicSwitch: '入力の大きさで利得を動かす',
+        dynamicLinear: '直線位相では動かせません（最小位相にすると動かせます）',
+        dynamicThreshold: 'しきい値（dB）',
+        dynamicRange: '動く幅（dB。負は下げる）',
+        dynamicAttack: 'アタック（ms）',
+        dynamicRelease: 'リリース（ms）',
+        dynamicRatio: '比',
         noBand: 'バンドを選んでいません',
         usage:
           '空きをダブルクリックでベルを足し、山からドラッグで作ります。Q を押している間は選んだバンドだけを鳴らします。外して聞いても文書は変えません',

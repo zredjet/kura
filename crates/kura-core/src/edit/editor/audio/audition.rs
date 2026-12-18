@@ -277,7 +277,7 @@ impl Editor {
         let Some(mut run) = st.audio.as_mut().and_then(|a| a.audition.solve.take()) else {
             return Ok(());
         };
-        let r = self.advance_run(st, &plan, &mut run, limit, progress, ticket);
+        let r = self.advance_run(st, &plan, &mut run, limit, progress, ticket, false);
         match r {
             Ok(Advanced::Done) => {
                 restore_finished(st, run.job.finished().to_vec());

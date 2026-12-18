@@ -16,7 +16,7 @@ import {
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { IpcError } from '../../../ipc/result';
-import { editInputPcmUrl, editPcmUrl } from '../../../ipc/media';
+import { editDynUrl, editInputPcmUrl, editPcmUrl } from '../../../ipc/media';
 import { ContextPool } from '../../../lib/assetAudio';
 import { useNoticeStore } from '../../../stores/noticeStore';
 import { fakeFactory } from '../../../test/fakeAudio';
@@ -35,6 +35,10 @@ import {
 import {
   AUDIO_ADAPTER,
   audioController,
+  dynamicsNode,
+  editSidechain,
+  endSidechainEdit,
+  eqTargetParams,
   audioPlayer,
   type AudioViewSummary,
   MEASURE_RETRY_MS,
@@ -58,11 +62,13 @@ import {
   setSoloHeld,
   loadSpectrumSettings,
   usableChannel,
+  subscribeDynamics,
   toggleAB,
   toggleLoopAudition,
   togglePlay,
   useAudioStore,
 } from './audioStore';
+import { ANCHOR_STEP } from './dynFeed';
 import {
   clearLoop,
   selectAudioTool,
@@ -74,7 +80,15 @@ import { CHUNK, FAIL_RETRY_MS } from './pcmChunks';
 import type { EqBand } from './eqModel';
 import { SPECTRUM_POINTER } from './spectrumPointer';
 import { useMenuStore } from '../../../components/Menu/menuStore';
-import { audioView, type AudioViewOver, fakeFetch, pcmBytes } from './testAudioView';
+import { parseEditDynTile } from './dynTiles';
+import {
+  audioView,
+  type AudioViewOver,
+  dynamicsInfo,
+  dynTileBytes,
+  fakeFetch,
+  pcmBytes,
+} from './testAudioView';
 import { WAVE_IDLE_MS } from './waveController';
 
 vi.mock('../../../ipc/edit', async (importOriginal) => ({
@@ -1459,5 +1473,326 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
       type: 'commit',
       edit: { type: 'addNode', at: 1, op: 'audio.eq' },
     });
+  });
+});
+
+describe('圧縮量の段を頼むノード（M18 段 5）', () => {
+  const dynamic = { thresholdDb: -30, rangeDb: -6, attackMs: 10, releaseMs: 100, ratio: 2 };
+  const bell = {
+    type: 'bell',
+    freq: 1_000,
+    gainDb: 0,
+    q: 1,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const docOf = (bands: unknown[]) =>
+    ({
+      order: [4, 5],
+      nodes: {
+        4: { id: 4, op: 'audio.compress', v: 1, enabled: true, params: {} },
+        5: {
+          id: 5,
+          op: 'audio.eq',
+          v: 2,
+          enabled: true,
+          params: { bands, phase: 'minimum', gainDb: 0 },
+        },
+      },
+      outputs: [],
+    }) as never;
+
+  it('コンプレッサーを選べば、そのノード（波形の面なら重ねる）。スペクトルの面の動くバンドのあるイコライザも頼む', async () => {
+    await open();
+    useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 4 });
+    expect(dynamicsNode()).toBe(4);
+    expect(audioController()?.viewport().dynamics?.node).toBe(4);
+    expect(audioController()?.grOverlayMode).toBe(true);
+    // 波形の面でイコライザを選んでも頼まない
+    useEditorStore.setState({ selected: 5, selectedBy: 'key' });
+    expect(dynamicsNode()).toBeNull();
+    expect(audioController()?.viewport().dynamics).toBeUndefined();
+    setAudioFace('spectrum');
+    expect(dynamicsNode()).toBe(5);
+    expect(audioController()?.viewport().dynamics?.node).toBe(5);
+    expect(audioController()?.grOverlayMode).toBe(false);
+    // 動くバンドがなければ頼まない
+    useEditorStore.setState({ doc: docOf([bell]) });
+    expect(dynamicsNode()).toBeNull();
+    expect(audioController()?.viewport().dynamics).toBeUndefined();
+  });
+
+  it('スペクトルの面の今の利得は、頼んでいるイコライザの列（止まっていればカーソル）から読む。ほかのノードの段は読まない', async () => {
+    await open();
+    useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 5 });
+    setAudioFace('spectrum');
+    useAudioStore.setState({ eqBand: 0, cursor: 0 });
+    const spec = spectrumController();
+    const dyn = audioController()?.dyn;
+    if (!spec || !dyn) throw new Error('面がない');
+    spec.resize(800, 400, 1);
+    spec.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
+    const info = dynamicsInfo({
+      node: 5,
+      layout: [0, 1].map((index) => ({
+        band: 0,
+        signal: { type: 'channel' as const, index },
+        active: true,
+      })),
+    });
+    dyn.apply(info);
+    const tile = parseEditDynTile(
+      dynTileBytes(65_536, 0, info.frames, 2, (_, s) => (s === 0 ? -100 : -250)),
+    );
+    if (!tile) throw new Error('タイル');
+    dyn.cache.put(info.key, tile);
+    // 面のチャンネルは和：バンド 0 の信号で最も大きく動いた量（−2.5 dB）
+    const now = () => spec.scene().eqLayer?.points[0]?.now ?? null;
+    expect(now()).toBeCloseTo(spec.yOfEqDb(-2.5), 6);
+    // 頼んでいるノードが面のイコライザでなければ読まない
+    useEditorStore.setState({ selected: 4 });
+    expect(dynamicsNode()).toBe(4);
+    expect(now()).toBeNull();
+  });
+});
+
+describe('サイドチェーンをスペクトルで直す（M18 段 5）', () => {
+  const lowCut = {
+    type: 'lowCut',
+    freq: 120,
+    gainDb: 0,
+    q: 0.707,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const doc = {
+    order: [5, 6],
+    nodes: {
+      5: {
+        id: 5,
+        op: 'audio.compress',
+        v: 1,
+        enabled: true,
+        params: { thresholdDb: -18, ratio: 4, sidechain: [lowCut] },
+      },
+      6: {
+        id: 6,
+        op: 'audio.eq',
+        v: 2,
+        enabled: true,
+        params: { bands: [], phase: 'minimum', gainDb: 0 },
+      },
+    },
+    outputs: [],
+  } as never;
+
+  async function openChain() {
+    await open();
+    useEditorStore.setState({ doc, selected: 5 });
+    editSidechain(5);
+    const c = spectrumController();
+    if (!c) throw new Error('面がない');
+    c.resize(800, 400, 1);
+    c.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
+    vi.mocked(stepEdit).mockImplementation(() => new Promise(() => undefined));
+    return c;
+  }
+
+  it('［スペクトルで直す］：スペクトルの面に移り、頼みの spec はコンプレッサーの入力だけ。面のバンドはサイドチェーン（最小位相・利得 0）', async () => {
+    const c = await openChain();
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: 5 });
+    expect(c.targetNode).toBe(5);
+    expect(
+      audioController()
+        ?.viewport()
+        .spec?.map((r) => [r.node, r.side]),
+    ).toEqual([[5, 'input']]);
+    expect(eqTargetParams()).toMatchObject({
+      node: 5,
+      param: 'sidechain',
+      params: { phase: 'minimum', gainDb: 0, bands: [{ type: 'lowCut', freq: 120 }] },
+    });
+  });
+
+  it('面の手は引数 sidechain に送る。右クリックにチャンネルはなく、外して聞く・ソロはない', async () => {
+    const c = await openChain();
+    SPECTRUM_POINTER.doubleClick(c.xOfFreq(3_000), c.yOfEqDb(6));
+    await flush();
+    const steps = vi.mocked(stepEdit).mock.calls[0]?.[1];
+    expect(steps?.[0]).toMatchObject({
+      type: 'commit',
+      edit: { type: 'setParam', node: 5, key: 'sidechain' },
+    });
+    expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(2);
+    expect(SPECTRUM_POINTER.contextMenu(10, 10, c.xOfFreq(3_000), c.yOfEqDb(6))).toBe(true);
+    const labels = (useMenuStore.getState().menu?.entries ?? []).map((e) =>
+      e === 'separator' ? '-' : e.label,
+    );
+    expect(labels).not.toContain(ja.editor.audio.spectrum.bandChannel);
+    expect(labels).toContain(ja.editor.audio.spectrum.bandType);
+    useMenuStore.getState().close();
+    toggleBypass();
+    expect(useAudioStore.getState().bypass).toBeNull();
+    setEqBand(0);
+    toggleSolo();
+    await flush();
+    expect(useAudioStore.getState().soloOn).toBe(false);
+  });
+
+  it('ほかのノードを選ぶ・波形に戻る・ノードが消えるとやめる（見るイコライザに戻る）。もう一度押してもやめる', async () => {
+    const c = await openChain();
+    selectNode(6);
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+    expect(c.targetNode).toBe(6);
+    selectNode(5);
+    editSidechain(5);
+    expect(useAudioStore.getState().sidechainEdit).toBe(5);
+    setAudioFace('wave');
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+    editSidechain(5);
+    endSidechainEdit();
+    expect(useAudioStore.getState()).toMatchObject({ sidechainEdit: null, face: 'spectrum' });
+    expect(c.targetNode).toBe(6);
+    editSidechain(5);
+    useEditorStore.setState({
+      doc: {
+        order: [6],
+        nodes: { 6: (doc as { nodes: Record<number, unknown> }).nodes[6] },
+        outputs: [],
+      } as never,
+    });
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+    // コンプレッサーでないノードは直さない
+    editSidechain(6);
+    expect(useAudioStore.getState().sidechainEdit).toBeNull();
+  });
+});
+
+describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
+  const KEY = '0123456789abcdef0123456789abcdef';
+  const compDoc = {
+    order: [4],
+    nodes: { 4: { id: 4, op: 'audio.compress', v: 1, enabled: true, params: {} } },
+    outputs: [],
+  } as never;
+  const identity = (frames: number) => [
+    { outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 },
+  ];
+
+  it('段が届いた・替わったら受け手（右パネルのメーター）に知らせ、スペクトルの面なら描き直す', async () => {
+    await open();
+    useEditorStore.setState({ doc: compDoc, selected: 4 });
+    const heard = vi.fn();
+    const off = subscribeDynamics(heard);
+    const dyn = audioController()?.dyn;
+    const spec = spectrumController();
+    if (!dyn || !spec) throw new Error('面がない');
+    const invalidate = vi.spyOn(spec, 'invalidate');
+    dyn.apply(dynamicsInfo({ node: 4, frames: TOTAL, map: identity(TOTAL) }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    // 波形の面ではスペクトルを描き直さない
+    expect(invalidate).not.toHaveBeenCalled();
+    setAudioFace('spectrum');
+    invalidate.mockClear();
+    heard.mockClear();
+    // タイルが届いた
+    dyn.apply(
+      dynamicsInfo({ node: 4, frames: TOTAL, map: identity(TOTAL), fine: [{ start: 0, end: 1 }] }),
+    );
+    heard.mockClear();
+    io.resolve(
+      editDynUrl(S, KEY, 256, 0),
+      dynTileBytes(256, 0, TOTAL, 2, () => -300),
+    );
+    await flush();
+    expect(heard).toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalled();
+    expect(dyn.sampleAt(0)?.series[0]).toBe(-3);
+    // 選びを外すと段も外れ、知らせる
+    heard.mockClear();
+    useEditorStore.setState({ selected: null });
+    expect(heard).toHaveBeenCalled();
+    // 受け手を外したら受けない（同じ選び直しで）
+    off();
+    heard.mockClear();
+    useEditorStore.setState({ selected: 4 });
+    dyn.apply(dynamicsInfo({ node: 4, frames: TOTAL, map: identity(TOTAL) }));
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('圧縮量のタイルが置き場から追い出されていたら（404）、圧縮量を載せた表示を頼み直す', async () => {
+    await open();
+    useEditorStore.setState({ doc: compDoc, selected: 4 });
+    // 表示の結果は文書のノードを残し、圧縮量の段の状態を載せる
+    const info = dynamicsInfo({
+      node: 4,
+      frames: TOTAL,
+      map: identity(TOTAL),
+      fine: [{ start: 0, end: 1 }],
+    });
+    const keep = { doc: { base: 1, order: [4], nodes: [], outputs: null } };
+    vi.mocked(viewEdit).mockImplementation(async () => result(view({ dynamics: info }), keep));
+    await flush(WAVE_IDLE_MS + 200);
+    const url = editDynUrl(S, KEY, 256, 0);
+    expect(io.pending()).toContain(url);
+    vi.mocked(viewEdit).mockClear();
+    await flush();
+    expect(viewEdit).not.toHaveBeenCalled();
+    io.reject(url, { status: 404 });
+    await flush();
+    expect(viewEdit).toHaveBeenCalled();
+    const vp = vi.mocked(viewEdit).mock.calls.at(-1)?.[1];
+    expect(vp?.type === 'audio' ? vp.dynamics?.node : null).toBe(4);
+  });
+
+  it('作り始める所：止まっていればカーソル、鳴らしている間は再生位置。タイル 1 枚をまたいだときだけ替える', async () => {
+    const LONG = ANCHOR_STEP * 3;
+    const long = view({
+      frames: LONG,
+      valid: [{ start: 0, end: LONG }],
+      peaks: { frames: LONG },
+    });
+    await open(long);
+    useEditorStore.setState({ doc: compDoc, selected: 4 });
+    // 表示の結果は文書のノードを残す
+    const keep = { doc: { base: 1, order: [4], nodes: [], outputs: null } };
+    vi.mocked(viewEdit).mockImplementation(async () => result(long, keep));
+    const anchor = () => {
+      const vp = audioController()?.viewport();
+      return vp?.dynamics?.anchor;
+    };
+    expect(anchor()).toBe(0);
+    setCursor(ANCHOR_STEP + 10);
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    // 同じタイルの中では替えない
+    setCursor(ANCHOR_STEP + 20_000);
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    // タイルの境の 0.1 秒前から鳴らす（まだ同じタイル）
+    const from = 2 * ANCHOR_STEP - 4_800;
+    setCursor(from);
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    togglePlay();
+    const v = useAudioStore.getState().view;
+    for (const index of [Math.floor(from / CHUNK), Math.floor(from / CHUNK) + 1]) {
+      const a = index * CHUNK;
+      io.resolve(
+        editPcmUrl(S, v?.rev ?? 1, a, Math.min(LONG, a + CHUNK)),
+        pcmBytes(index, LONG, 2, `kura-edit/1:${v?.samplesId}`),
+      );
+    }
+    await flush();
+    const ctx = factory.contexts[0];
+    if (!ctx) throw new Error('文脈がない');
+    // 鳴り始めはまだ同じタイル
+    expect(anchor()).toBe(ANCHOR_STEP + 10);
+    // 0.2 秒進めると再生位置は次のタイル：先読みの刻み（100 ms）で寄せる
+    ctx.currentTime += 0.2;
+    await flush(100);
+    const now = anchor() ?? 0;
+    expect(now).toBeGreaterThanOrEqual(2 * ANCHOR_STEP);
+    expect(now).toBeLessThan(2 * ANCHOR_STEP + 9_600);
+    expect(audioController()?.dyn.request(800)?.anchor).toBe(now);
   });
 });

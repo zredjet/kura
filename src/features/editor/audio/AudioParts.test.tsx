@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../../i18n/ja';
-import type { EditNodeDto } from '../../../ipc/edit';
+import { EQ_LIMITS, type EditNodeDto } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { Editor } from '../Editor';
 import { useMenuStore } from '../../../components/Menu/menuStore';
@@ -391,6 +391,83 @@ describe('スペクトルの面（M17 段 5）', () => {
   });
 });
 
+describe('ダイナミクスの右パネル（M18 段 5）', () => {
+  const d = a.dynamics;
+  const lowCut = {
+    type: 'lowCut',
+    freq: 120,
+    gainDb: 0,
+    q: 0.707,
+    slope: 12,
+    channel: 'all',
+    enabled: true,
+  };
+  const bell = { ...lowCut, type: 'bell', freq: 3_000, gainDb: 6, q: 1 };
+
+  beforeEach(() => {
+    useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null, bypass: null });
+  });
+
+  it('コンプレッサー：スタイルの下に伝達の曲線とメーター、サイドチェーンは要約と［スペクトルで直す］', () => {
+    openState([
+      node(5, 'audio.compress', {
+        style: 'clean',
+        thresholdDb: -18,
+        ratio: 4,
+        kneeDb: 6,
+        sidechain: [lowCut, bell, { ...bell, freq: 8_000, enabled: false }],
+      }),
+    ]);
+    useEditorStore.setState({ selected: 5 });
+    render(<Editor />);
+    const curve = screen.getByRole('img', {
+      name: d.curveCompress('−18.0', t.compressionRatio('4'), '6.0'),
+    });
+    const meters = screen.getByRole('group', { name: d.meters });
+    expect(within(meters).getAllByText(d.meterNone)).toHaveLength(3);
+    // スタイルのセグメントの下、しきい値の欄の上
+    const style = screen.getByRole('group', { name: t.ops['audio.compress']?.params.style });
+    const threshold = screen.getByText(t.ops['audio.compress']?.params.thresholdDb ?? '');
+    expect(style.compareDocumentPosition(curve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      curve.compareDocumentPosition(threshold) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // サイドチェーン（詳しい設定の中）：有効なバンドの要約
+    expect(
+      screen.getByText(d.sidechainSummary(['ローカット 120 Hz', 'ベル 3.00 kHz 6.0 dB'])),
+    ).toBeInTheDocument();
+    const edit = screen.getByRole('button', { name: d.sidechainEdit });
+    expect(edit).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(edit);
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: 5 });
+    expect(edit).toHaveAttribute('aria-pressed', 'true');
+    // 面の凡例はサイドチェーンの題とコンプレッサーの入力だけ。カプセルに［一時的に外して聞く］はない
+    const legend = screen.getByRole('list', { name: a.spectrum.legendLabel });
+    expect(within(legend).getByText(d.sidechainLegend)).toBeInTheDocument();
+    expect(within(legend).getByText(a.spectrum.legend.input)).toBeInTheDocument();
+    expect(within(legend).queryByText(a.spectrum.legend.pre)).toBeNull();
+    expect(screen.queryByRole('button', { name: a.spectrum.bypass })).toBeNull();
+    // もう一度押すとやめる（面はスペクトルのまま）
+    fireEvent.click(edit);
+    expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: null });
+  });
+
+  it('サイドチェーンがなければ「なし」。リミッターは欄の前に曲線（上限・入力の利得）とメーター', () => {
+    openState([node(5, 'audio.compress', {}), node(6, 'audio.limit', { ceilingDb: -1 })]);
+    useEditorStore.setState({ selected: 5 });
+    const { unmount } = render(<Editor />);
+    expect(screen.getByText(d.sidechainNone)).toBeInTheDocument();
+    unmount();
+    useEditorStore.setState({ selected: 6 });
+    render(<Editor />);
+    const curve = screen.getByRole('img', { name: d.curveLimit('−1.0', '0.0') });
+    const ceiling = screen.getByText(t.ops['audio.limit']?.params.ceilingDb ?? '');
+    expect(curve.compareDocumentPosition(ceiling) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('group', { name: d.meters })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: d.sidechainEdit })).toBeNull();
+  });
+});
+
 describe('スペクトログラムの面（M17 段 8）', () => {
   it('切り替えの 3 つ目（⌘3）。右下は表示の幅、下の段は選択の欄、左下に作っている進み', () => {
     openState([node(5, 'audio.eq')]);
@@ -502,6 +579,8 @@ describe('スペクトログラムの面（M17 段 8）', () => {
 });
 
 describe('イコライザのバンドの表とキー（M17 段 5）', () => {
+  // v1 のノード（M18 段 4 で実装を消して v2 へ移す古い版）：欄は今の版の記述で出る（`editableSpec`）。手を確定すると Rust が
+  // v2 に上げる
   const eqNode = (bands: unknown[]): EditNodeDto =>
     ({
       id: 5,
@@ -511,6 +590,16 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
       params: { bands, phase: 'minimum', gainDb: 0 },
       log: null,
     }) as unknown as EditNodeDto;
+  const newDynamicJson = () => {
+    const d = EQ_LIMITS.dynamic;
+    return {
+      thresholdDb: d.defaultThreshold,
+      rangeDb: d.defaultRange,
+      attackMs: d.defaultAttack,
+      releaseMs: d.defaultRelease,
+      ratio: d.defaultRatio,
+    };
+  };
   const bell = (freq: number, gainDb: number, enabled = true) => ({
     type: 'bell',
     freq,
@@ -544,6 +633,70 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
     fireEvent.click(screen.getByRole('button', { name: s.addBand }));
     expect(useAudioStore.getState().eqLocal?.bands).toHaveLength(3);
     expect(useAudioStore.getState().eqBand).toBe(2);
+  });
+
+  it('ダイナミック（M18 段 4）：ベル・シェルフの欄にスイッチ、オンで既定の動きと 5 つの欄、欄は範囲に収めて確定、オフで外す。カットにはない', () => {
+    openState([eqNode([bell(1_000, -5), { ...bell(80, 0), type: 'lowCut' }])]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ eqBand: 0 });
+    render(<Editor />);
+    const s = a.spectrum;
+    const toggle = screen.getByRole('switch', { name: s.dynamicSwitch });
+    expect(screen.queryByRole('spinbutton', { name: s.dynamicThreshold })).toBeNull();
+    fireEvent.click(toggle);
+    const d = EQ_LIMITS.dynamic;
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.dynamic).toEqual({
+      thresholdDb: d.defaultThreshold,
+      rangeDb: d.defaultRange,
+      attackMs: d.defaultAttack,
+      releaseMs: d.defaultRelease,
+      ratio: d.defaultRatio,
+    });
+    for (const name of [
+      s.dynamicThreshold,
+      s.dynamicRange,
+      s.dynamicAttack,
+      s.dynamicRelease,
+      s.dynamicRatio,
+    ]) {
+      expect(screen.getByRole('spinbutton', { name })).toBeInTheDocument();
+    }
+    // 行の読みに「ダイナミック」
+    expect(screen.getAllByText(/ダイナミック/).length).toBeGreaterThan(0);
+    const range = screen.getByRole('spinbutton', { name: s.dynamicRange });
+    fireEvent.change(range, { target: { value: '-45' } });
+    fireEvent.blur(range);
+    expect(useAudioStore.getState().eqLocal?.bands[0]?.dynamic?.rangeDb).toBe(-d.rangeMax);
+    fireEvent.click(screen.getByRole('switch', { name: s.dynamicSwitch }));
+    expect(useAudioStore.getState().eqLocal?.bands[0]).not.toHaveProperty('dynamic');
+    // カットのバンドにはスイッチがない
+    act(() => useAudioStore.setState({ eqBand: 1 }));
+    expect(screen.queryByRole('switch', { name: s.dynamicSwitch })).toBeNull();
+  });
+
+  it('ダイナミック：直線位相では、動きのないバンドのスイッチは押せず注を出す（動いているバンドは外せる）', () => {
+    const bands = [
+      bell(1_000, -5),
+      { ...bell(2_000, 3), dynamic: { ...newDynamicJson(), rangeDb: -6 } },
+    ];
+    openState([
+      {
+        ...eqNode(bands),
+        v: 2,
+        params: { bands, phase: 'linear', gainDb: 0 },
+      } as unknown as EditNodeDto,
+    ]);
+    useEditorStore.setState({ selected: 5 });
+    useAudioStore.setState({ eqBand: 0 });
+    render(<Editor />);
+    const s = a.spectrum;
+    expect(screen.getByRole('switch', { name: s.dynamicSwitch })).toBeDisabled();
+    expect(screen.getByText(s.dynamicLinear)).toBeInTheDocument();
+    act(() => useAudioStore.setState({ eqBand: 1 }));
+    const on = screen.getByRole('switch', { name: s.dynamicSwitch });
+    expect(on).toBeEnabled();
+    fireEvent.click(on);
+    expect(useAudioStore.getState().eqLocal?.bands[1]).not.toHaveProperty('dynamic');
   });
 
   it('面のキー：選んだバンドを ←→ で周波数・↑↓ で利得・⌫ で消す、[ ] で前・次。選んでいなければ何もしない。行の ↑↓ でバンドを移る', () => {

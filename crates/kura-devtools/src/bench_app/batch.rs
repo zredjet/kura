@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] [--runs 3] [--e4 20] [--quick]
-//!                           [--json <file>] [--markdown <file|->] [--keep]
+//!                           [--audio] [--json <file>] [--markdown <file|->] [--keep]
 //! ```
 //!
 //! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ絵・同じ PNG の設定 `bulk_png`）を `--work`
@@ -21,6 +21,11 @@
 //! - E4（利用者の決定 2）：判定のスレッドの数の最後の回の上書きのあと、`--e4` 件（等間隔）の元だけを新しいライブラリに入れ、
 //!   エディタ（`editor::open` → 同じ文書を `Edit::Replace` → `editor::save` の上書き）で保存して、頭のファイルのバイト列
 //!   （中身のハッシュ）が一括の結果と同じことを確かめる。違えば失敗で終わる。
+//! - `--audio`（M18 段 6。roadmap M18 の完了条件「一括加工で 1,000 件にコンプ＋リミッターをかけられる」。ADR-248）：入力を
+//!   10 秒・48 kHz ステレオ・16 ビットの WAV（件ごとに種と 1 秒ごとの大きさの段をずらす。`bench_edit::audio::write_wav_seeded`）
+//!   にし、レシピ「コンプ → リミッター」（`dyn_recipe_doc`：クリーン −24 dB・4:1 → 上限 −1 dBTP。形式は元と同じ）を当てる。
+//!   慣らしは音量の別名。時間は記録だけ（目標なし）。E4 は同じ。メモリ（NFR-17）は `mem_smoke` の
+//!   `batch_audio_1000_stays_within_the_budget` で見る。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,7 +51,7 @@ use super::{Recorder, Report, Row, Verdict};
 use crate::bench_edit::{load1, loadavg};
 
 const USAGE: &str = "使い方: kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] \
-                     [--runs 3] [--e4 20] [--quick] [--json <file>] [--markdown <file|->] [--keep]";
+                     [--runs 3] [--e4 20] [--quick] [--audio] [--json <file>] [--markdown <file|->] [--keep]";
 
 /// NFR-14 の目標（ミリ秒）。
 const NFR14_MS: f64 = 5000.0;
@@ -60,12 +65,57 @@ pub(crate) const RECIPE_NAME: &str = "トリム・4 倍";
 /// 慣らしのレシピの名前（判定の上書きと出力が重ならない手）。
 const WARMUP_NAME: &str = "反転（慣らし）";
 
-/// 慣らしの文書：左右の反転だけ。
-fn warmup_doc() -> Result<Graph, String> {
+/// 慣らしの文書：左右の反転だけ（音声は音量だけ）。
+fn warmup_doc(audio: bool) -> Result<Graph, String> {
     let mut g = Graph::new_single();
-    g.push_linear("image.flip", 1, json!({ "axis": "horizontal" }), 0)
+    let (op, params) = if audio {
+        ("audio.gain", json!({ "db": -1.0 }))
+    } else {
+        ("image.flip", json!({ "axis": "horizontal" }))
+    };
+    g.push_linear(op, 1, params, 0).map_err(|e| e.to_string())?;
+    Ok(g)
+}
+
+/// 音声のレシピの名前（M18 段 6）。
+pub(crate) const AUDIO_RECIPE_NAME: &str = "コンプ → リミッター";
+
+/// 音声の入力の長さ（秒）とレート。
+pub(crate) const AUDIO_SECS: u64 = 10;
+const AUDIO_RATE: u32 = 48_000;
+
+/// 音声のレシピ「コンプ → リミッター」（クリーン −24 dB・4:1 → 上限 −1 dBTP・入力の利得 6 dB。`bench edit` の
+/// ダイナミクスと同じ引数）。
+pub(crate) fn dyn_recipe_doc() -> Result<Graph, String> {
+    use crate::bench_edit::dynamics::{compress_params, limit_params};
+    let mut g = Graph::new_single();
+    g.push_linear("audio.compress", 1, compress_params("clean", -24.0), 0)
+        .map_err(|e| e.to_string())?;
+    g.push_linear("audio.limit", 1, limit_params(-1.0), 1)
         .map_err(|e| e.to_string())?;
     Ok(g)
+}
+
+/// 音声の入力の名前。
+pub(crate) fn voice_name(i: usize) -> String {
+    format!("voice-{i:04}.wav")
+}
+
+/// 音声の入力の WAV を書く（件ごとに種と大きさの段をずらして、中身をすべて別にする）。`secs` 秒。
+pub(crate) fn write_audio_inputs(src: &Path, n: usize, secs: u64) -> Result<(), String> {
+    std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
+    for i in 0..n {
+        let seed =
+            0x9e37_79b9u32.wrapping_add(u32::try_from(i).unwrap_or(u32::MAX).wrapping_mul(7_919));
+        crate::bench_edit::audio::write_wav_seeded(
+            &src.join(voice_name(i)),
+            AUDIO_RATE,
+            secs * u64::from(AUDIO_RATE),
+            seed,
+            i as u64,
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +127,8 @@ struct Opts {
     runs: usize,
     e4: usize,
     quick: bool,
+    /// 入力を音声にし、レシピ「コンプ → リミッター」を当てる（M18 段 6）。
+    audio: bool,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
     keep: bool,
@@ -91,6 +143,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         runs: 3,
         e4: 20,
         quick: false,
+        audio: false,
         json: None,
         markdown: None,
         keep: false,
@@ -110,6 +163,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--runs" => o.runs = number(it.next(), "--runs")?,
             "--e4" => o.e4 = number(it.next(), "--e4")?,
             "--quick" => o.quick = true,
+            "--audio" => o.audio = true,
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
@@ -368,8 +422,21 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         opts.items,
         src.display()
     ));
-    write_inputs(&src, opts.items)?;
-    let graph = bulk_doc().map_err(|e| e.to_string())?;
+    let (kind, recipe_name, name_of): (&str, &str, fn(usize) -> String) = if opts.audio {
+        // quick は 1 秒（debug でも回る長さ）
+        write_audio_inputs(&src, opts.items, if opts.quick { 1 } else { AUDIO_SECS })?;
+        ("wav", AUDIO_RECIPE_NAME, voice_name)
+    } else {
+        write_inputs(&src, opts.items)?;
+        ("png", RECIPE_NAME, sprite_name)
+    };
+    let graph = if opts.audio {
+        dyn_recipe_doc()?
+    } else {
+        bulk_doc().map_err(|e| e.to_string())?
+    };
+    // 音声の一括の時間は記録だけ（目標なし）
+    let goal = (!opts.audio).then_some(NFR14_MS);
     let env = super::env_json(json!({
         "bench": "batch",
         "items": opts.items,
@@ -380,12 +447,18 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         "e4": opts.e4,
         "quick": opts.quick,
         "durability": "MacDurability（1 件ずつ fsync・32 件か 1 秒ごとに F_FULLFSYNC）",
-        "recipe": RECIPE_NAME,
+        "recipe": recipe_name,
+        "input": kind,
     }));
     emit(&format!("bench batch：{env}"));
     let set = super::thread_set(opts.bulk_threads, &opts.threads);
-    let over_label = format!("上書き png×{}", opts.items);
-    let save_as_label = format!("別名 png×{}", opts.items);
+    let over_label = format!("上書き {kind}×{}", opts.items);
+    let save_as_label = format!("別名 {kind}×{}", opts.items);
+    let (over_case, save_as_case) = if opts.audio {
+        ("batch-audio-overwrite", "batch-audio-save-as")
+    } else {
+        ("batch-overwrite", "batch-save-as")
+    };
     let mut rows = Vec::new();
     let mut runs = Vec::new();
     let mut e4 = None;
@@ -406,11 +479,11 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
             let result = (|| -> Result<(), String> {
                 let items = super::import_all(&session, &src)?;
                 let ids: Vec<i64> = (0..opts.items)
-                    .map(|i| items.get(&sprite_name(i)).copied())
+                    .map(|i| items.get(&name_of(i)).copied())
                     .collect::<Option<_>>()
                     .ok_or("取り込まれていない入力があります")?;
-                let recipe = insert_recipe(&session, RECIPE_NAME, &graph)?;
-                let warm = insert_recipe(&session, WARMUP_NAME, &warmup_doc()?)?;
+                let recipe = insert_recipe(&session, recipe_name, &graph)?;
+                let warm = insert_recipe(&session, WARMUP_NAME, &warmup_doc(opts.audio)?)?;
                 // 慣らし：反転の別名（元を変えない。出力は判定の上書きと重ならない。測らない）
                 one_batch(
                     &session,
@@ -433,14 +506,14 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                 let mut row = Row::timed(
                     run,
                     14,
-                    "batch-overwrite",
+                    over_case,
                     &over_label,
                     "job",
                     "積んでから一括の終わり（Done）",
                     threads,
                     stats(over.job_ns)?,
-                    Some(NFR14_MS),
-                    judged,
+                    goal,
+                    judged && goal.is_some(),
                     load,
                 );
                 row.extra = json!({ "queue_ms": over.queue_ns as f64 / 1e6 });
@@ -448,7 +521,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                 rows.push(Row::timed(
                     run,
                     14,
-                    "batch-overwrite",
+                    over_case,
                     &over_label,
                     "follow",
                     "後のジョブ（サムネイル・解析）が動き終えるまで（参考）",
@@ -462,7 +535,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                 if judged && run + 1 == opts.runs {
                     let names: Vec<String> = e4_indices(opts.items, opts.e4)
                         .into_iter()
-                        .map(sprite_name)
+                        .map(name_of)
                         .collect();
                     let expected = names
                         .iter()
@@ -482,7 +555,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                         run,
                         14,
                         "e4-editor",
-                        &format!("E4 png×{}", names.len()),
+                        &format!("E4 {kind}×{}", names.len()),
                         "mismatch",
                         "エディタで同じ手を保存した結果とバイト列が違う件数（E4）",
                         threads,
@@ -514,11 +587,11 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
             let result = (|| -> Result<(), String> {
                 let items = super::import_all(&session, &src)?;
                 let ids: Vec<i64> = (0..opts.items)
-                    .map(|i| items.get(&sprite_name(i)).copied())
+                    .map(|i| items.get(&name_of(i)).copied())
                     .collect::<Option<_>>()
                     .ok_or("取り込まれていない入力があります")?;
-                let recipe = insert_recipe(&session, RECIPE_NAME, &graph)?;
-                let warm = insert_recipe(&session, WARMUP_NAME, &warmup_doc()?)?;
+                let recipe = insert_recipe(&session, recipe_name, &graph)?;
+                let warm = insert_recipe(&session, WARMUP_NAME, &warmup_doc(opts.audio)?)?;
                 // 慣らし：反転の別名（元を変えず、コピーの中身は測る別名の出力と重ならない）
                 one_batch(
                     &session,
@@ -547,13 +620,13 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                 rows.push(Row::timed(
                     run,
                     14,
-                    "batch-save-as",
+                    save_as_case,
                     &save_as_label,
                     "job",
                     "積んでから一括の終わり（Done）",
                     threads,
                     stats(sa.job_ns)?,
-                    Some(NFR14_MS),
+                    goal,
                     false,
                     load,
                 ));
@@ -574,7 +647,11 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         }));
     }
     let report = Report {
-        title: "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）",
+        title: if opts.audio {
+            "bench batch --audio（音声の一括加工のジョブの通し：コンプ → リミッター。start_batch → Done の知らせ。E4 のアプリの道）"
+        } else {
+            "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）"
+        },
         env,
         runs,
         rows,
@@ -652,5 +729,47 @@ mod tests {
         let e4 = rows.iter().find(|r| r["case"] == "e4-editor").unwrap();
         assert_eq!(e4["verdict"], "pass", "{e4}");
         assert_eq!(std::fs::read_dir(dir.path().join("w")).unwrap().count(), 0);
+    }
+
+    /// 音声（M18 段 6）：1 秒の WAV 6 件にコンプ → リミッターの一括を通し、エディタで保存した結果とバイト列が同じ。時間は
+    /// 記録だけ（判定しない）。
+    #[test]
+    fn quick_audio_run_applies_the_dynamics_recipe_and_matches_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("r.json");
+        let a = vec![
+            "--work".to_string(),
+            dir.path().join("w").display().to_string(),
+            "--quick".into(),
+            "--audio".into(),
+            "--items".into(),
+            "6".into(),
+            "--json".into(),
+            out.display().to_string(),
+        ];
+        run(&a).unwrap();
+        let j: J = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let rows = j["rows"].as_array().unwrap();
+        for case in ["batch-audio-save-as", "batch-audio-overwrite", "e4-editor"] {
+            assert!(rows.iter().any(|r| r["case"] == case), "{case}");
+        }
+        let e4 = rows.iter().find(|r| r["case"] == "e4-editor").unwrap();
+        assert_eq!(e4["verdict"], "pass", "{e4}");
+        let over = rows
+            .iter()
+            .find(|r| r["case"] == "batch-audio-overwrite" && r["metric"] == "job")
+            .unwrap();
+        assert_ne!(over["verdict"], "fail", "{over}");
+    }
+
+    /// 音声の入力は件ごとに中身が違う（取り込みで同じ中身にまとめられない）。
+    #[test]
+    fn audio_inputs_differ() {
+        let dir = tempfile::tempdir().unwrap();
+        write_audio_inputs(dir.path(), 3, 1).unwrap();
+        let read = |i| std::fs::read(dir.path().join(voice_name(i))).unwrap();
+        assert_ne!(read(0), read(1));
+        assert_ne!(read(1), read(2));
+        assert_eq!(read(0).len(), 44 + 48_000 * 4);
     }
 }

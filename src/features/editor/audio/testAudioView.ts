@@ -2,7 +2,7 @@
  * 音声エディタのテストの補助（表示の結果・タイル・PCM の偽物と、差し替える時計）。テストからだけ読む。
  */
 
-import type { EditAudioView, EditPeaksInfoDto } from '../../../ipc/edit';
+import type { EditAudioView, EditDynamicsDto, EditPeaksInfoDto } from '../../../ipc/edit';
 import { writePcmWav } from '../../../lib/asset/wav';
 import { CHUNK } from './pcmChunks';
 import { TILE_BINS } from './peakTiles';
@@ -57,6 +57,7 @@ export function audioView(over: AudioViewOver = {}): EditAudioView {
     spec: [],
     spectro: null,
     specAverage: [],
+    dynamics: null,
     ...over,
     peaks,
   } as EditAudioView;
@@ -83,6 +84,60 @@ export function tileBytes(
   for (let i = 0; i < count * channels; i++) {
     v.setInt16(32 + i * 4, -value, true);
     v.setInt16(32 + i * 4 + 2, value, true);
+  }
+  return buf;
+}
+
+/** 圧縮量の段の状態（M18 段 5。L/R の 2 系列・恒等の写し）。 */
+export function dynamicsInfo(over: Partial<EditDynamicsDto> = {}): EditDynamicsDto {
+  const frames = over.frames ?? 48_000 * 60;
+  return {
+    node: 2,
+    key: '0123456789abcdef0123456789abcdef',
+    rate: 48_000,
+    frames,
+    inChannels: 2,
+    outChannels: 2,
+    layout: [0, 1].map((index) => ({
+      band: null,
+      signal: { type: 'channel' as const, index },
+      active: true,
+    })),
+    map: [{ outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 }],
+    bin: 65_536,
+    ready: [],
+    fine: [],
+    pending: false,
+    extent: null,
+    complete: false,
+    ...over,
+  };
+}
+
+/** 圧縮量のタイルのバイト列（`kdy1`。系列 `series` 本、列 i の系列 s の低い値は `low(i, s)`（0.01 dB）、高い値 0）。 */
+export function dynTileBytes(
+  bin: number,
+  tile: number,
+  frames: number,
+  series: number,
+  low: (col: number, s: number) => number,
+): ArrayBuffer {
+  const width = 2 * series + 2;
+  const levelBins = Math.ceil(frames / bin);
+  const count = Math.min(1024, levelBins - tile * 1024);
+  const buf = new ArrayBuffer(32 + count * width * 2);
+  const v = new DataView(buf);
+  [0x6b, 0x64, 0x79, 0x31].forEach((b, i) => v.setUint8(i, b));
+  v.setUint16(4, width, true);
+  v.setUint32(8, bin, true);
+  v.setUint32(12, tile, true);
+  v.setUint32(16, count, true);
+  v.setBigUint64(24, BigInt(frames), true);
+  for (let c = 0; c < count; c++) {
+    const at = 32 + c * width * 2;
+    for (let s = 0; s < series; s++) v.setInt16(at + s * 4, low(tile * 1024 + c, s), true);
+    v.setInt16(at + series * 4, -600, true);
+    v.setInt16(at + series * 4 + 2, -900, true);
   }
   return buf;
 }

@@ -217,3 +217,10 @@ path = "fuzz_targets/eq_args.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dyn_args"
+path = "fuzz_targets/dyn_args.rs"
+test = false
+doc = false
+bench = false

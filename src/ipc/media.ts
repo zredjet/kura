@@ -241,3 +241,26 @@ export function editSpecUrl(
   }
   return `${BASE}/edit/${session}/spec/${key}/${token}/${level}/${tile}`;
 }
+
+/** 圧縮量の段のビン（Rust の `dynamics::DYN_BINS`。波形の段と同じ）。 */
+const DYN_BINS: readonly number[] = [256, 1_024, 4_096, 16_384, 65_536];
+
+/**
+ * 音声エディタの圧縮量の段のタイル：`/edit/{session}/dyn/{key}/{bin}/{tile}`（immutable。M18 段 5）。`key` は表示の結果の
+ * `dynamics.key`（ノードの出力のポートの鍵。32 字の小文字の 16 進）、`bin` は段のビン（256・1,024・4,096・16,384・65,536）、
+ * `tile` は段のタイルの番号（1 枚 1,024 列）。並びは `src/features/editor/audio/dynTiles.ts` の `parseEditDynTile`。置き場から
+ * 追い出されたタイルは 404 なので、表示を頼み直す。形が合わなければ RangeError。
+ */
+export function editDynUrl(session: string, key: string, bin: number, tile: number): string {
+  if (
+    !SESSION_ID.test(session) ||
+    !SPEC_KEY.test(key) ||
+    !DYN_BINS.includes(bin) ||
+    !isCount(tile)
+  ) {
+    throw new RangeError(
+      `圧縮量のタイルの指定が正しくありません：${session}/${key}/${bin}/${tile}`,
+    );
+  }
+  return `${BASE}/edit/${session}/dyn/${key}/${bin}/${tile}`;
+}

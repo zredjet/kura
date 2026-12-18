@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { drawWave } from './drawWave';
-import { audioView, fakeClock, settle, tileBytes } from './testAudioView';
+import { drawWave, GR_HEIGHT, grMarkerAt, grTipAt } from './drawWave';
+import {
+  audioView,
+  dynamicsInfo,
+  dynTileBytes,
+  fakeClock,
+  settle,
+  tileBytes,
+} from './testAudioView';
 import { WaveController } from './waveController';
 
 /** 呼んだ口を書き残す 2D の文脈のまね（プロパティは受けるだけ）。 */
@@ -174,9 +181,96 @@ describe('波形を描く', () => {
     expect(edges(wave.calls)).toEqual([]);
   });
 
+  it('圧縮量の重ね（M18 段 5）：段の上から下への塗りと線、尺の目盛りと札、最も深い所の印（吹き出しの位置）', async () => {
+    const clock = fakeClock();
+    const total = 48_000 * 10;
+    const c = new WaveController({
+      scheduler: clock.scheduler,
+      fetch: async (url) =>
+        url.includes('/dyn/')
+          ? dynTileBytes(65_536, 0, total, 2, (col) => (col === 3 ? -1_200 : -300))
+          : tileBytes(65536, 0, total, 2, 1000),
+    });
+    c.resize(1000, 300, 1);
+    c.setSession('ab');
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.applyView(
+      audioView({
+        frames: total,
+        peaks: { frames: total, rev: 1 },
+        dynamics: dynamicsInfo({
+          frames: total,
+          ready: [{ start: 0, end: 1 }],
+          extent: { low: -1_200, high: 0 },
+          map: [{ outStart: 0, outEnd: total, inStart: 0, inRate: 48_000, outRate: 48_000 }],
+        }),
+      }),
+    );
+    await settle();
+    const scene = c.scene();
+    const { canvas, calls } = recordingCanvas();
+    drawWave(canvas, scene);
+    const texts = calls.filter(([n]) => n === 'fillText').map(([, a]) => a[0]);
+    expect(texts.filter((x) => x === '圧縮量')).toHaveLength(2);
+    expect(texts).toContain('−6');
+    expect(texts).toContain('−12');
+    expect(calls.some(([n]) => n === 'arc')).toBe(true);
+    // 目盛りと札は波形の上（段ごとの重ねの線を描き終えてから）
+    const firstLabel = calls.findIndex(([n, a]) => n === 'fillText' && a[0] === '圧縮量');
+    const arc = calls.findIndex(([n]) => n === 'arc');
+    const lines = calls.flatMap(([n], i) => (n === 'stroke' && i < arc ? [i] : []));
+    expect(lines).toHaveLength(2);
+    expect(firstLabel).toBeGreaterThan(lines[1] ?? Infinity);
+    // 最も深い所（列 3 のチャンク：−12 dB）は尺 12 dB の底（段の高さの GR_HEIGHT）
+    const at = grMarkerAt(scene);
+    const lane = scene.layout.lanes[0];
+    expect(at).not.toBeNull();
+    if (!at || !lane) return;
+    expect(at.y).toBeCloseTo(scene.inner.y + lane.y + lane.h * GR_HEIGHT, 5);
+    // 表示で −0.0 dB になる深さには印を出さない
+    const gr0 = scene.gr;
+    const d0 = gr0?.deepest;
+    if (!gr0 || !d0) return;
+    expect(grMarkerAt({ ...scene, gr: { ...gr0, deepest: { ...d0, db: -0.04 } } })).toBeNull();
+    expect(grMarkerAt({ ...scene, gr: { ...gr0, deepest: { ...d0, db: -0.05 } } })).not.toBeNull();
+    // 最も深い列はチャンク 3 に掛かる最初の列（1 列 480 フレーム）
+    const frame = scene.gr?.deepest?.frame ?? -1;
+    expect(frame).toBeGreaterThan(3 * 65_536 - 480);
+    expect(frame).toBeLessThan(3 * 65_536 + 480);
+    // M/S（数が違う）なら札に添える
+    c.applyView(
+      audioView({
+        frames: total,
+        peaks: { frames: total, rev: 1, changed: { type: 'spans', spans: [] } },
+        dynamics: dynamicsInfo({
+          frames: total,
+          ready: [{ start: 0, end: 1 }],
+          layout: [
+            { band: null, signal: { type: 'mid' }, active: true },
+            { band: null, signal: { type: 'side' }, active: true },
+          ],
+          map: [{ outStart: 0, outEnd: total, inStart: 0, inRate: 48_000, outRate: 48_000 }],
+        }),
+      }),
+    );
+    const ms = recordingCanvas();
+    drawWave(ms.canvas, c.scene());
+    const msTexts = ms.calls.filter(([n]) => n === 'fillText').map(([, a]) => a[0]);
+    expect(msTexts).toContain('圧縮量（M/S の深いほう）');
+  });
+
   it('文脈が取れなければ何もしない', () => {
     const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
     const c = new WaveController();
     expect(() => drawWave(canvas, c.scene())).not.toThrow();
+  });
+});
+
+describe('圧縮量の吹き出しの置き場（M18 段 5）', () => {
+  it('印の上の真ん中に置き、面の幅に収める。上に余地がなければ印の下', () => {
+    expect(grTipAt({ x: 500, y: 100 }, 120, 40, 1_000)).toEqual({ x: 440, y: 52 });
+    expect(grTipAt({ x: 990, y: 100 }, 120, 40, 1_000)).toEqual({ x: 876, y: 52 });
+    expect(grTipAt({ x: 10, y: 100 }, 120, 40, 1_000)).toEqual({ x: 4, y: 52 });
+    expect(grTipAt({ x: 500, y: 30 }, 120, 40, 1_000)).toEqual({ x: 440, y: 38 });
   });
 });

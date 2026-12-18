@@ -62,14 +62,41 @@ pub const PAIRS: &[Pair] = &[
         reads: &[],
         check: set_loop_is_read_back,
     },
-    // M17 段 2：イコライザ。状態の表の状態と「有限でない標本があったか」を読む
+    // M17 段 2：イコライザ。状態の表の状態と「有限でない標本があったか」を読む（v1 は実装を消して v2 へ移した。M18 段 4）
     Pair {
         op: "audio.eq",
-        op_v: 1,
+        op_v: 2,
         analysis: "audio.eq_state",
         analysis_v: 1,
         reads: &["states", "nonFinite"],
         check: eq_matches_the_sequential_reference,
+    },
+    // M18 段 4：動くバンドのあるイコライザ。動く EQ の状態の表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: "audio.eq",
+        op_v: 2,
+        analysis: "audio.eq_dynamic_state",
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: eq_matches_the_sequential_reference,
+    },
+    // M18 段 2：コンプレッサー。状態の表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: "audio.compress",
+        op_v: 1,
+        analysis: "audio.compress_state",
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: compress_matches_the_sequential_reference,
+    },
+    // M18 段 3：リミッター。状態の表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: "audio.limit",
+        op_v: 1,
+        analysis: "audio.limit_state",
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: limit_matches_the_sequential_reference,
     },
     // M17 段 1：試験の状態を運ぶ操作（登録しない。試験用のエンジンにだけある）。表の状態と「有限でない標本があったか」を
     // 読む（旗はそのままの位置の元の値を出すかを決める）
@@ -80,6 +107,15 @@ pub const PAIRS: &[Pair] = &[
         analysis_v: 1,
         reads: &["states", "nonFinite"],
         check: iir_matches_the_sequential_reference,
+    },
+    // M18 段 1：試験のダイナミクスの操作（登録しない）。表の状態と「有限でない標本があったか」を読む
+    Pair {
+        op: kura_engine::testing::dynamics::OP_ID,
+        op_v: 1,
+        analysis: kura_engine::testing::dynamics::STATE_ID,
+        analysis_v: 1,
+        reads: &["states", "nonFinite"],
+        check: dyn_matches_the_sequential_reference,
     },
 ];
 
@@ -106,7 +142,59 @@ pub const FAKES: &[(&str, &[FakeField])] = &[
         ],
     ),
     (
+        "audio.eq_dynamic_state",
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
+        "audio.compress_state",
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
+        "audio.limit_state",
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
         kura_engine::testing::stateful::STATE_ID,
+        &[
+            FakeField {
+                field: "states",
+                perturb: Perturb::Typed(shift_states),
+            },
+            FakeField {
+                field: "nonFinite",
+                perturb: Perturb::Typed(flip_non_finite),
+            },
+        ],
+    ),
+    (
+        kura_engine::testing::dynamics::STATE_ID,
         &[
             FakeField {
                 field: "states",
@@ -157,14 +245,15 @@ fn flip_non_finite(out: &AnyOutput) -> Option<AnyOutput> {
     Some(Arc::new(t.perturbed(|x| x, !t.non_finite())))
 }
 
-/// イコライザ（M17 段 2）：どの例でも、出力は 1 標本ずつ順に流した参照とビット一致する（表の解析で解いた状態から区間を
-/// 描いた値が、順に流した値と同じ）。参照は推論を通したバンドの係数で、領域が替わる所だけ M/S に変換する。直線位相の例
-/// （状態の表を申告しない。M17 段 7）は除く。
+/// イコライザ（M17 段 2・M18 段 4）：最小位相のどの例でも、出力は先頭から順に流した素朴な参照（`testing::eq::reference`。
+/// 状態の表・核・係数の覚えを使わない）とビット一致する。`audio.eq_state` の行は動くバンドのない例、`audio.eq_dynamic_state`
+/// の行は動くバンドのある例を見る。
 fn eq_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
-    use kura_engine::ops::audio::eq::{EqParams, Phase, Target, resolve};
+    use kura_engine::ops::audio::eq::{Band, EqParams, Phase};
+    let dynamic = p.analysis == "audio.eq_dynamic_state";
     for ex in p.examples(engine)? {
         let params: EqParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
-        if params.phase == Phase::Linear {
+        if params.phase == Phase::Linear || params.bands.iter().any(Band::is_dynamic) != dynamic {
             continue;
         }
         let input = ex.inputs[0].generate().map_err(err)?;
@@ -172,80 +261,90 @@ fn eq_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), 
         let (Value::Audio(a), Value::Audio(got)) = (&input, &out) else {
             return Err(format!("{}：音声ではない", ex.name));
         };
-        let ch = a.channels();
-        let r = resolve(&params, a.rate(), ch).map_err(|e| format!("{e:?}"))?;
-        let gain = kura_engine::math::db_to_gain(params.gain_db);
         let n = a.frames();
-        let planes: Vec<Vec<f32>> = (0..ch)
+        let planes: Vec<Vec<f32>> = (0..a.channels())
             .map(|c| {
                 let mut v = vec![0f32; n];
                 a.read(c, 0, &mut v).map(|_| v)
             })
             .collect::<Result<_, _>>()
             .map_err(err)?;
-        let ms_lane = r.has_ms() && ch == 2;
-        let mut st: Vec<Vec<Vec<[f64; 4]>>> = r
-            .bands
-            .iter()
-            .map(|b| vec![vec![[0.0; 4]; b.sections.len()]; ch.max(2)])
-            .collect();
-        for t in 0..n {
-            let mut v: Vec<f64> = planes
-                .iter()
-                .map(|q| {
-                    if q[t].is_finite() {
-                        f64::from(q[t])
-                    } else {
-                        0.0
-                    }
+        let want = kura_engine::testing::eq::reference(&params, &planes, a.rate()).map_err(err)?;
+        for (c, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; n];
+            got.read(c, 0, &mut g).map_err(err)?;
+            if let Some(t) = (0..n).find(|&t| g[t].to_bits() != w[t].to_bits()) {
+                return Err(format!("{}：チャンネル {c} の {t} が参照と違う", ex.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// コンプレッサー（M18 段 2）：表を使うどの例でも、出力は先頭から順に流した参照（試験の操作 `test.dyn` の素朴な参照に引数を
+/// 写したもの。状態の表を使わない）とビット一致する。表を使わない例（利得だけ・何も変えない）は入力 × 倍率。
+fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::ops::audio::compress::CompressParams;
+    use kura_engine::testing::dynamics::{DynParams, reference};
+    for ex in p.examples(engine)? {
+        let input = ex.inputs[0].generate().map_err(err)?;
+        let out = p.apply(engine, ex.params.clone(), &input)?;
+        let params: CompressParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
+        let Value::Audio(a) = &input else {
+            return Err(format!("{}：音声ではない", ex.name));
+        };
+        let Value::Audio(got) = &out else {
+            return Err(format!("{}：出力が音声ではない", ex.name));
+        };
+        let want: Vec<Vec<f32>> = if let Some(k) = params.plain_factor() {
+            (0..a.channels())
+                .map(|c| {
+                    let mut v = vec![0f32; a.frames()];
+                    a.read(c, 0, &mut v)
+                        .map(|_| v.iter().map(|x| (f64::from(*x) * k) as f32).collect())
                 })
-                .collect();
-            let mut ms = false;
-            for (bi, b) in r.bands.iter().enumerate() {
-                let want_ms = matches!(b.target, Target::Mid | Target::Side);
-                if ms_lane && want_ms != ms {
-                    let (x0, x1) = (v[0], v[1]);
-                    if want_ms {
-                        v[0] = (x0 + x1) * 0.5;
-                        v[1] = (x0 - x1) * 0.5;
-                    } else {
-                        v[0] = x0 + x1;
-                        v[1] = x0 - x1;
-                    }
-                    ms = want_ms;
-                }
-                let sigs: Vec<usize> = match b.target {
-                    Target::All => (0..ch).collect(),
-                    Target::Channel(c) => vec![c],
-                    Target::Mid => vec![0],
-                    Target::Side => vec![1],
-                };
-                for sig in sigs {
-                    for (si, s) in b.sections.iter().enumerate() {
-                        let z = &mut st[bi][sig][si];
-                        let x = v[sig];
-                        let y = s.b0 * x + s.b1 * z[0] + s.b2 * z[1] - s.a1 * z[2] - s.a2 * z[3];
-                        *z = [x, z[0], y, z[2]];
-                        v[sig] = y;
-                    }
-                }
+                .collect::<Result<_, _>>()
+                .map_err(err)?
+        } else {
+            reference(&DynParams::of_compress(&params, a.rate(), a.channels()), a)
+                .map_err(err)?
+                .0
+        };
+        for (ch, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; got.frames()];
+            got.read(ch, 0, &mut g).map_err(err)?;
+            if g.iter().zip(w).any(|(x, y)| x.to_bits() != y.to_bits()) || g.len() != w.len() {
+                return Err(format!("{}：チャンネル {ch} が参照と違う", ex.name));
             }
-            if ms {
-                let (x0, x1) = (v[0], v[1]);
-                v[0] = x0 + x1;
-                v[1] = x0 - x1;
-            }
-            for c in 0..ch {
-                let want = if planes[c][t].is_finite() {
-                    (v[c] * gain) as f32
-                } else {
-                    planes[c][t]
-                };
-                let mut g = [0f32];
-                got.read(c, t as u64, &mut g).map_err(err)?;
-                if g[0].to_bits() != want.to_bits() {
-                    return Err(format!("{}：チャンネル {c} の {t} が参照と違う", ex.name));
-                }
+        }
+    }
+    Ok(())
+}
+
+/// リミッター（M18 段 3）：どの例でも、出力は全体を順に流して直した参照（`testing::limiter::reference`。凍結したブロックと
+/// 回数）とビット一致する（表の解析で解いた状態から区間を描き、ブロックごとに直した値が、全体を順に直した値と同じ）。
+fn limit_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::audio::limiter::{FIX_BLOCK, FIX_PASSES};
+    use kura_engine::ops::audio::limit::LimitParams;
+    use kura_engine::testing::limiter::reference;
+    for ex in p.examples(engine)? {
+        let input = ex.inputs[0].generate().map_err(err)?;
+        let out = p.apply(engine, ex.params.clone(), &input)?;
+        let params: LimitParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
+        let Value::Audio(a) = &input else {
+            return Err(format!("{}：音声ではない", ex.name));
+        };
+        let Value::Audio(got) = &out else {
+            return Err(format!("{}：出力が音声ではない", ex.name));
+        };
+        let want = reference(&params, a, FIX_BLOCK, FIX_PASSES)
+            .map_err(err)?
+            .audio;
+        for (ch, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; got.frames()];
+            got.read(ch, 0, &mut g).map_err(err)?;
+            if g.iter().zip(w).any(|(x, y)| x.to_bits() != y.to_bits()) || g.len() != w.len() {
+                return Err(format!("{}：チャンネル {ch} が参照と違う", ex.name));
             }
         }
     }
@@ -267,6 +366,31 @@ fn iir_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(),
             return Err(format!("{}：出力が音声ではない", ex.name));
         };
         let want = reference(&params, a).map_err(err)?;
+        for (ch, w) in want.iter().enumerate() {
+            let mut g = vec![0f32; got.frames()];
+            got.read(ch, 0, &mut g).map_err(err)?;
+            if g.iter().zip(w).any(|(x, y)| x.to_bits() != y.to_bits()) || g.len() != w.len() {
+                return Err(format!("{}：チャンネル {ch} が参照と違う", ex.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 試験のダイナミクスの操作（M18 段 1）：どの例（何も変えない例を含む）でも、出力は先頭から順に流した参照とビット一致する。
+fn dyn_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::testing::dynamics::{DynParams, reference};
+    for ex in p.examples(engine)? {
+        let input = ex.inputs[0].generate().map_err(err)?;
+        let out = p.apply(engine, ex.params.clone(), &input)?;
+        let params: DynParams = serde_json::from_value(ex.params.clone()).map_err(err)?;
+        let Value::Audio(a) = &input else {
+            return Err(format!("{}：音声ではない", ex.name));
+        };
+        let Value::Audio(got) = &out else {
+            return Err(format!("{}：出力が音声ではない", ex.name));
+        };
+        let (want, _) = reference(&params, a).map_err(err)?;
         for (ch, w) in want.iter().enumerate() {
             let mut g = vec![0f32; got.frames()];
             got.read(ch, 0, &mut g).map_err(err)?;
@@ -325,9 +449,16 @@ pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
     let mut r = Registry::empty();
     let added = match (op, v) {
         ("audio.normalize", 1) => r.add_current::<KernelOf<Normalize>>(),
-        ("audio.eq", 1) => r.add_current::<KernelOf<kura_engine::ops::audio::eq::Eq>>(),
+        ("audio.eq", 2) => r.add_current::<KernelOf<kura_engine::ops::audio::eq::Eq>>(),
+        ("audio.compress", 1) => {
+            r.add_current::<KernelOf<kura_engine::ops::audio::compress::Compress>>()
+        }
+        ("audio.limit", 1) => r.add_current::<KernelOf<kura_engine::ops::audio::limit::Limit>>(),
         (kura_engine::testing::stateful::OP_ID, 1) => {
             r.add_current::<KernelOf<kura_engine::testing::stateful::Iir1Op>>()
+        }
+        (kura_engine::testing::dynamics::OP_ID, 1) => {
+            r.add_current::<KernelOf<kura_engine::testing::dynamics::TestDynOp>>()
         }
         _ => return None,
     };

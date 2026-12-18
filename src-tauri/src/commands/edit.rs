@@ -91,6 +91,21 @@ pub struct EditAudioViewportDto {
     /// 試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。
     #[serde(default)]
     pub audition: Option<EditAuditionRequestDto>,
+    /// 圧縮量の段の頼み（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば頼まない）。
+    #[serde(default)]
+    pub dynamics: Option<EditDynamicsRequestDto>,
+}
+
+/// 圧縮量の段の頼み（M18 段 5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditDynamicsRequestDto {
+    /// ノード（出力の時間の写しの連鎖にあるもの。系列を出さないノードなら状態は null）。
+    pub node: u32,
+    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。
+    pub width: u32,
+    /// 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。
+    pub anchor: Option<u64>,
 }
 
 /// 試聴の頼み（M17 段 6）：ノード `bypass` を外した音を、区間 `spans`（再生の先読み。長い音声だけ使う）で描いて配る。文書は
@@ -330,6 +345,13 @@ impl From<EditViewportDto> for Viewport {
                     kura_core::edit::editor::audio::audition::AuditionRequest {
                         bypass: NodeId(a.bypass),
                         spans: a.spans.into_iter().map(|s| (s.start, s.end)).collect(),
+                    }
+                }),
+                dynamics: v.dynamics.map(|r| {
+                    kura_core::edit::editor::audio::dynamics::DynamicsRequest {
+                        node: NodeId(r.node),
+                        width: r.width,
+                        anchor: r.anchor,
                     }
                 }),
             }),
@@ -926,6 +948,9 @@ pub struct EditAudioViewDto {
     /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ null で、フロントは出力に戻す。
     /// `/edit/{session}/spec/{key}/{channel}/{level}/{tile}` でタイルを取る）。
     pub spectro: Option<EditSpectroDto>,
+    /// 圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノード・流し解きの間（握る計画にノードがない）は null。
+    /// `/edit/{session}/dyn/{key}/{bin}/{tile}` でタイルを取る）。
+    pub dynamics: Option<EditDynamicsDto>,
     /// 最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
     /// 頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
     pub spec_average: Vec<EditSpecAverageStatusDto>,
@@ -1156,6 +1181,102 @@ impl From<kura_core::edit::editor::audio::spectro::SpectroInfo> for EditSpectroD
     }
 }
 
+/// 表示だけの系列の信号（M18 段 5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditSeriesSignalDto {
+    Channel { index: u16 },
+    Mid,
+    Side,
+}
+
+/// 表示だけの系列 1 本が表すもの（M18 段 5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSeriesSlotDto {
+    /// 引数のバンドの番号（0 から。ダイナミック EQ の動くバンド。ダイナミクスは null）。
+    pub band: Option<u16>,
+    pub signal: EditSeriesSignalDto,
+    /// この信号に掛かるか（掛からない枠の値はいつも 0）。
+    pub active: bool,
+}
+
+impl From<kura_engine::op::SeriesSlot> for EditSeriesSlotDto {
+    fn from(s: kura_engine::op::SeriesSlot) -> Self {
+        use kura_engine::op::SeriesSignal;
+        Self {
+            band: s.band,
+            signal: match s.signal {
+                SeriesSignal::Channel(index) => EditSeriesSignalDto::Channel { index },
+                SeriesSignal::Mid => EditSeriesSignalDto::Mid,
+                SeriesSignal::Side => EditSeriesSignalDto::Side,
+            },
+            active: s.active,
+        }
+    }
+}
+
+/// 圧縮量の段の状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
+/// チャンネルの最大の |標本| の dBFS（0.01 dB。無音は −32768）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditDynamicsDto {
+    pub node: u32,
+    /// ノードの出力のポートの鍵（32 字の 16 進。URL に入れる）。
+    pub key: String,
+    /// ノードの出力のレート・長さ（フレーム）。
+    pub rate: u32,
+    pub frames: u64,
+    /// ノードの入力・出力のチャンネルの数。
+    pub in_channels: u16,
+    pub out_channels: u16,
+    /// 系列の並び（系列 i が表すもの）。
+    pub layout: Vec<EditSeriesSlotDto>,
+    /// 出力のフレーム → ノードの出力のフレームの写しの区分（`in` がノードの出力）。
+    pub map: Vec<EditSourcePieceDto>,
+    /// 見えている区間のために選んだ段のビン（フレーム）。
+    pub bin: u32,
+    /// 置き場にある、選んだ段のタイルの番号の区間（半開）。
+    pub ready: Vec<EditSpanDto>,
+    /// 置き場にある、ビン 256 のタイルの番号の区間（メーター。作り始める所とその次を作る）。
+    pub fine: Vec<EditSpanDto>,
+    /// まだ作っていないタイルがある（曲の全体の粗い段を含む。フロントは `work: true` を頼む）。
+    pub pending: bool,
+    /// 曲の全体のうち作ったチャンクの、系列の最も低い値・最も高い値（0.01 dB）。作っていなければ null。
+    pub extent: Option<EditDbRangeDto>,
+    /// 曲の全体を作った（`extent` が全体のもの）。
+    pub complete: bool,
+}
+
+/// 0.01 dB の範囲（M18 段 5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditDbRangeDto {
+    pub low: i16,
+    pub high: i16,
+}
+
+impl From<kura_core::edit::editor::audio::dynamics::DynamicsInfo> for EditDynamicsDto {
+    fn from(d: kura_core::edit::editor::audio::dynamics::DynamicsInfo) -> Self {
+        Self {
+            node: d.node.0,
+            key: d.key,
+            rate: d.rate,
+            frames: d.frames,
+            in_channels: d.in_channels,
+            out_channels: d.out_channels,
+            layout: d.layout.into_iter().map(Into::into).collect(),
+            map: d.map.into_iter().map(Into::into).collect(),
+            bin: d.bin,
+            ready: d.ready.into_iter().map(span).collect(),
+            fine: d.fine.into_iter().map(span).collect(),
+            pending: d.pending,
+            extent: d.extent.map(|(low, high)| EditDbRangeDto { low, high }),
+            complete: d.complete,
+        }
+    }
+}
+
 impl From<AudioViewInfo> for EditAudioViewDto {
     fn from(v: AudioViewInfo) -> Self {
         Self {
@@ -1187,6 +1308,7 @@ impl From<AudioViewInfo> for EditAudioViewDto {
             solving: v.solving,
             spec: v.spec.into_iter().map(Into::into).collect(),
             spectro: v.spectro.map(Into::into),
+            dynamics: v.dynamics.map(Into::into),
             spec_average: v.spec_average.into_iter().map(Into::into).collect(),
             audition_id: v.audition_id,
             audition: v.audition.map(Into::into),
@@ -1617,7 +1739,7 @@ impl From<EditorError> for AppError {
     }
 }
 
-/// イコライザ（`audio.eq` v1）の範囲と既定（M17 段 5。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。
+/// イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditEqLimitsDto {
@@ -1638,6 +1760,28 @@ pub struct EditEqLimitsDto {
     /// カットの傾き（dB/oct）と既定。
     pub slopes: Vec<u32>,
     pub default_slope: u32,
+    /// 動くバンド（ベル・シェルフの `dynamic`。M18 段 4）の範囲と既定。
+    pub dynamic: EditEqDynamicLimitsDto,
+}
+
+/// 動くバンドの範囲（しきい値・幅（±）・attack・release・比）と既定。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditEqDynamicLimitsDto {
+    pub threshold_min: f64,
+    pub threshold_max: f64,
+    pub range_max: f64,
+    pub attack_min: f64,
+    pub attack_max: f64,
+    pub release_min: f64,
+    pub release_max: f64,
+    pub ratio_min: f64,
+    pub ratio_max: f64,
+    pub default_threshold: f64,
+    pub default_range: f64,
+    pub default_attack: f64,
+    pub default_release: f64,
+    pub default_ratio: f64,
 }
 
 /// `EQ_LIMITS` の値。
@@ -1656,6 +1800,22 @@ pub fn eq_limits() -> EditEqLimitsDto {
         default_q: e::DEFAULT_Q,
         slopes: e::SLOPES.to_vec(),
         default_slope: e::DEFAULT_SLOPE,
+        dynamic: EditEqDynamicLimitsDto {
+            threshold_min: e::DYN_THRESHOLD_MIN,
+            threshold_max: e::DYN_THRESHOLD_MAX,
+            range_max: e::DYN_RANGE_MAX,
+            attack_min: e::DYN_ATTACK_MIN,
+            attack_max: e::DYN_ATTACK_MAX,
+            release_min: e::DYN_RELEASE_MIN,
+            release_max: e::DYN_RELEASE_MAX,
+            ratio_min: e::DYN_RATIO_MIN,
+            ratio_max: e::DYN_RATIO_MAX,
+            default_threshold: e::DYN_DEFAULT.threshold_db,
+            default_range: e::DYN_DEFAULT.range_db,
+            default_attack: e::DYN_DEFAULT.attack_ms,
+            default_release: e::DYN_DEFAULT.release_ms,
+            default_ratio: e::DYN_DEFAULT.ratio,
+        },
     }
 }
 
@@ -2267,7 +2427,32 @@ mod tests {
                 spec: Vec::new(),
                 spectro: None,
                 audition: None,
+                dynamics: None,
             })
+        );
+        // 圧縮量の段の頼み（M18 段 5）：ノード・幅・作り始める所。知らない項目は拒む
+        let vp: EditViewportDto = serde_json::from_value(json!({
+            "type": "audio", "visible": null, "spans": [], "interacting": false, "focus": null, "work": true,
+            "dynamics": { "node": 3, "width": 800, "anchor": 4800 }
+        }))
+        .unwrap();
+        let Viewport::Audio(a) = Viewport::from(vp) else {
+            panic!("音声の頼みではありません");
+        };
+        assert_eq!(
+            a.dynamics,
+            Some(kura_core::edit::editor::audio::dynamics::DynamicsRequest {
+                node: NodeId(3),
+                width: 800,
+                anchor: Some(4_800),
+            })
+        );
+        assert!(
+            serde_json::from_value::<EditViewportDto>(json!({
+                "type": "audio", "visible": null, "spans": [], "interacting": false, "focus": null,
+                "work": true, "dynamics": { "node": 3, "width": 800, "anchor": null, "x": 1 }
+            }))
+            .is_err()
         );
         // 試聴の頼み（M17 段 6）：外すノードと区間。知らない項目は拒む
         let vp: EditViewportDto = serde_json::from_value(json!({
@@ -2619,6 +2804,33 @@ mod tests {
                     wanted: 2,
                     built: 1,
                 }),
+                dynamics: Some(kura_core::edit::editor::audio::dynamics::DynamicsInfo {
+                    node: NodeId(3),
+                    key: "00112233445566778899aabbccddeeff".into(),
+                    rate: 48_000,
+                    frames: 96_000,
+                    in_channels: 2,
+                    out_channels: 2,
+                    layout: vec![
+                        kura_engine::op::SeriesSlot {
+                            band: None,
+                            signal: kura_engine::op::SeriesSignal::Mid,
+                            active: true,
+                        },
+                        kura_engine::op::SeriesSlot {
+                            band: Some(4),
+                            signal: kura_engine::op::SeriesSignal::Channel(1),
+                            active: false,
+                        },
+                    ],
+                    map: Vec::new(),
+                    bin: 1_024,
+                    ready: vec![(0, 1)],
+                    fine: Vec::new(),
+                    pending: true,
+                    extent: Some((-650, 120)),
+                    complete: false,
+                }),
                 spec_average: vec![SpecAverageStatus {
                     request: SpecAverageRequest {
                         node: None,
@@ -2660,6 +2872,17 @@ mod tests {
                     "ready": [{ "start": 0, "end": 1 }], "pending": true, "wanted": 2, "built": 1 })
         );
         assert_eq!(
+            json["view"]["dynamics"],
+            json!({ "node": 3, "key": "00112233445566778899aabbccddeeff", "rate": 48000, "frames": 96000,
+                    "inChannels": 2, "outChannels": 2,
+                    "layout": [
+                        { "band": null, "signal": { "type": "mid" }, "active": true },
+                        { "band": 4, "signal": { "type": "channel", "index": 1 }, "active": false }
+                    ],
+                    "map": [], "bin": 1024, "ready": [{ "start": 0, "end": 1 }], "fine": [], "pending": true,
+                    "extent": { "low": -650, "high": 120 }, "complete": false })
+        );
+        assert_eq!(
             json["view"]["specAverage"],
             json!([{ "request": { "node": null, "side": "output", "channel": { "type": "index", "index": 0 },
                                   "start": 0, "end": 100 },
@@ -2699,7 +2922,11 @@ mod tests {
             json!({ "maxBands": 24, "maxSections": 48, "freqMin": 10.0, "freqMax": 30000.0,
                     "nyquistGuard": 0.49, "gainMax": 30.0, "qMin": 0.1, "qMax": 40.0, "shelfQMax": 4.0,
                     "defaultQ": std::f64::consts::FRAC_1_SQRT_2, "slopes": [6, 12, 18, 24, 36, 48, 72, 96],
-                    "defaultSlope": 12 })
+                    "defaultSlope": 12,
+                    "dynamic": { "thresholdMin": -60.0, "thresholdMax": 0.0, "rangeMax": 30.0,
+                        "attackMin": 0.1, "attackMax": 250.0, "releaseMin": 10.0, "releaseMax": 2500.0,
+                        "ratioMin": 1.0, "ratioMax": 100.0, "defaultThreshold": -24.0, "defaultRange": -6.0,
+                        "defaultAttack": 10.0, "defaultRelease": 150.0, "defaultRatio": 4.0 } })
         );
         assert_eq!(
             json["view"]["loudness"],

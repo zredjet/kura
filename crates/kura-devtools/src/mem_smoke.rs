@@ -27,6 +27,12 @@
 //! `audio_editor_60min_eq_stays_within_n`（判定はエディタと同じで、N と持ち続ける分の上限にスペクトルの置き場 16 MiB を足す。
 //! 持ち続ける分は 86 MiB 以下。ADR-241）。どれも `#[ignore]`。`--release` で回す。
 //!
+//! M18 段 3：小さいケースにリミッター（状態の表の道と、確かめて直す段の列）の `wav-limit-flac` を足した。
+//! M18 段 4：動く EQ（係数の覚え。`audio.eq` v2）の `wav-eq-dynamic-flac` を足した。
+//! M18 段 6：コンプ（パンチ・M/S・サイドチェーン）の `wav-compress-flac` を足した。重いケースは、60 分のエディタの通しのあとに
+//! コンプを足して圧縮量の段を頼み切る `audio-editor-60min-dyn` と、10 秒の WAV 1,000 件にレシピ「コンプ → リミッター」を
+//! かける一括の `batch_audio_1000_stays_within_the_budget`（ふだんは回さない）。
+//!
 //! 子プロセスは、このテストのバイナリ自身を `--exact mem_smoke::tests::child --ignored` で起こす（環境変数でケースと段を
 //! 渡す）。`/usr/bin/time -l` がない・peak memory footprint を出さない環境（Linux）では確かめずに通す（CI の Linux の job は
 //! kura-devtools を回さない）。
@@ -287,6 +293,113 @@ mod tests {
                             { "type": "bell", "freq": 9_000.0, "gainDb": 2.0, "q": 1.2, "channel": "right" },
                             { "type": "highCut", "freq": 16_000.0, "slope": 12 }
                         ], "phase": "minimum", "gainDb": -1.0 }),
+                    )
+                    .unwrap()
+                },
+                format_out: "flac",
+                opts: || json!({}),
+            },
+            // WAV の読み・リミッター（先読み 20 ms・リンク。状態の表の道と確かめて直す段の列。M18 段 3）・FLAC の書き
+            Case {
+                name: "wav-limit-flac",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::AudioNoise {
+                            rate: 48_000,
+                            channels: 2,
+                            frames: 48_000 * 4,
+                            seed: 6,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({}),
+                },
+                format_in: "wav",
+                graph: || {
+                    single_node_graph(
+                        "audio.limit",
+                        1,
+                        json!({ "ceilingDb": -1.0, "inputGainDb": 12.0, "lookaheadMs": 20.0,
+                            "releaseMs": 100.0, "link": 100.0 }),
+                    )
+                    .unwrap()
+                },
+                format_out: "flac",
+                opts: || json!({}),
+            },
+            // WAV の読み・動く EQ（M/S と L/R の動くバンド 8 つ。幅 ±30 dB で係数の覚えがいちばん多い形。状態の表の道。
+            // M18 段 4）・FLAC の書き
+            Case {
+                name: "wav-eq-dynamic-flac",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::AudioNoise {
+                            rate: 48_000,
+                            channels: 2,
+                            frames: 48_000 * 4,
+                            seed: 7,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({}),
+                },
+                format_in: "wav",
+                graph: || {
+                    let moving = |kind: &str, freq: f64, channel: &str, range: f64| {
+                        json!({ "type": kind, "freq": freq, "gainDb": 0.0, "q": 1.0, "channel": channel,
+                            "dynamic": { "thresholdDb": -40.0, "rangeDb": range, "attackMs": 1.0,
+                                "releaseMs": 80.0, "ratio": 8.0 } })
+                    };
+                    single_node_graph(
+                        "audio.eq",
+                        2,
+                        json!({ "bands": [
+                            moving("lowShelf", 120.0, "all", -30.0),
+                            moving("bell", 400.0, "mid", 30.0),
+                            moving("bell", 900.0, "side", -30.0),
+                            moving("bell", 2_000.0, "left", 30.0),
+                            moving("bell", 3_500.0, "right", -30.0),
+                            moving("bell", 5_000.0, "all", 30.0),
+                            moving("bell", 7_000.0, "mid", -30.0),
+                            moving("highShelf", 10_000.0, "all", -30.0),
+                        ], "phase": "minimum", "gainDb": 0.0 }),
+                    )
+                    .unwrap()
+                },
+                format_out: "flac",
+                opts: || json!({}),
+            },
+            // WAV の読み・コンプ（パンチ・実効値・比 ∞・M/S・サイドチェーンのフィルタ 2 つ・mix 80%。状態の表の道。M18 段 6）・
+            // FLAC の書き
+            Case {
+                name: "wav-compress-flac",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::AudioNoise {
+                            rate: 48_000,
+                            channels: 2,
+                            frames: 48_000 * 4,
+                            seed: 8,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({}),
+                },
+                format_in: "wav",
+                graph: || {
+                    single_node_graph(
+                        "audio.compress",
+                        1,
+                        json!({ "style": "punch", "detection": "rms", "thresholdDb": -30.0, "ratio": "inf",
+                            "kneeDb": 6.0, "rangeDb": 24.0, "attackMs": 1.0, "releaseMs": 120.0, "holdMs": 10.0,
+                            "link": 100.0, "midSide": true, "mix": 80.0, "gainDb": 3.0,
+                            "sidechain": [
+                                { "type": "lowCut", "freq": 120.0, "slope": 12 },
+                                { "type": "bell", "freq": 3_000.0, "gainDb": 6.0, "q": 1.0 }
+                            ] }),
                     )
                     .unwrap()
                 },
@@ -1326,6 +1439,9 @@ mod tests {
     /// 同じ通しのあとに、8 段の最小位相のイコライザを足して流し解き、アナライザのタイル（48 チャンク）とスペクトログラムの全体を
     /// 頼み切るケース（M17 段 9）。
     const EDITOR_EQ_CASE: &str = "audio-editor-60min-eq";
+    /// 同じ通しのあとに、コンプ（クリーン）を足して流し解き、圧縮量の段を曲の全体を見る表示で頼み切る（重ねとメーター。
+    /// M18 段 6）ケース。
+    const EDITOR_DYN_CASE: &str = "audio-editor-60min-dyn";
     /// 子プロセスに渡すアイテムの ID（`FILE_ENV` はライブラリの場所）。
     const ITEM_ENV: &str = "KURA_MEM_SMOKE_ITEM";
     /// 子プロセスが結果の JSON の行の頭に付ける印。
@@ -1336,6 +1452,8 @@ mod tests {
     const EDITOR_N: u64 = SAVE_N + 70 * MIB;
     /// 持ち続ける分（`CacheLease::extra`）の上限（A18 と同じ）。
     const EDITOR_EXTRA: u64 = 70 * MIB;
+    /// 圧縮量の段を出しているときに extra に足す分：ダイナミクスの置き場（`DynStore` の LRU 8 MiB。M18 段 6）。
+    const DYN_STORE: u64 = kura_core::edit::editor::audio::dynamics::DYN_STORE_BYTES;
     /// スペクトル・スペクトログラムを出しているときに extra に足す分：アナライザとスペクトログラムが分け合う置き場
     /// （`SpecStore` の LRU。M17 段 9 の利用者の決定で、上限は 70 ＋ 16 ＝ 86 MiB、N も同じだけ足す。ADR-241）。
     const SPEC_STORE: u64 = kura_core::edit::editor::audio::spec::SPEC_STORE_BYTES;
@@ -1347,8 +1465,9 @@ mod tests {
     /// 済ませ、フェードインの終わり・trim の終わり・ループ点・gain の手を種類ごとに当て、gain のあとの裏の仕事を済ませて
     /// 閉じる。エディタの数（キャッシュ・持ち続ける分・確保の見積もりのピークの最大）を 1 行の JSON で標準出力に書く。
     /// [`EDITOR_EQ_CASE`] では、閉じる前にイコライザ・アナライザ・スペクトログラムを足す（[`EDITOR_EQ_CASE`] の説明）。
+    /// [`EDITOR_DYN_CASE`] では、閉じる前にコンプを足して圧縮量の段を頼み切る（[`EDITOR_DYN_CASE`] の説明）。
     #[test]
-    #[ignore = "audio_editor_60min_stays_within_n・audio_editor_60min_eq_stays_within_n が子プロセスとして起こす"]
+    #[ignore = "audio_editor_60min_stays_within_n・audio_editor_60min_eq_stays_within_n・audio_editor_60min_dyn_stays_within_n が子プロセスとして起こす"]
     fn editor_child() {
         use crate::bench_edit::audio::{self, AudioEditor, Kind};
         let Ok(spec) = std::env::var(CASE_ENV) else {
@@ -1357,10 +1476,11 @@ mod tests {
         let Some((name, stage)) = spec.split_once(':') else {
             return;
         };
-        if name != EDITOR_CASE && name != EDITOR_EQ_CASE {
+        if name != EDITOR_CASE && name != EDITOR_EQ_CASE && name != EDITOR_DYN_CASE {
             return;
         }
         let with_eq = name == EDITOR_EQ_CASE;
+        let with_dyn = name == EDITOR_DYN_CASE;
         let lib = std::path::PathBuf::from(std::env::var(FILE_ENV).unwrap());
         let item: i64 = std::env::var(ITEM_ENV).unwrap().parse().unwrap();
         let session = kura_core::library::LibrarySession::open(
@@ -1436,6 +1556,33 @@ mod tests {
                 "spectro_level": r.level,
             });
         }
+        let mut dynamics = serde_json::Value::Null;
+        if with_dyn {
+            use crate::bench_edit::dynamics::{compress_params, drive_stage};
+            let t = std::time::Instant::now();
+            let info = ed
+                .add_node("audio.compress", 1, compress_params("clean", -20.0))
+                .unwrap();
+            assert!(
+                info.solving.is_some(),
+                "60 分のコンプが裏の仕事になりません"
+            );
+            let (slices, _) = ed.solve().unwrap();
+            let solve_ms = t.elapsed().as_secs_f64() * 1e3;
+            phase("dyn-solve", &ed);
+            ed.settle(true).unwrap();
+            phase("work-dyn", &ed);
+            let node = ed.added(0).unwrap();
+            let r = drive_stage(&mut ed, node, frames).unwrap();
+            phase("dyn-stage", &ed);
+            dynamics = json!({
+                "solve_ms": solve_ms,
+                "slices": slices.len(),
+                "meter_ms": r.meter as f64 / 1e6,
+                "whole_ms": r.whole as f64 / 1e6,
+                "stage_slices": r.slices.len(),
+            });
+        }
         let peak = ed.take_admitted_peak().unwrap();
         let held = ed.held;
         let (restored, _, work_files) = ed.close().unwrap();
@@ -1459,6 +1606,7 @@ mod tests {
                 "heap_peaks": heap,
                 "extra_by_phase": extras,
                 "eq": eq,
+                "dynamics": dynamics,
             })
         );
     }
@@ -1485,6 +1633,16 @@ mod tests {
     #[ignore = "重い（--release で --ignored を付けて回す）"]
     fn audio_editor_60min_eq_stays_within_n() {
         editor_60min(EDITOR_EQ_CASE);
+    }
+
+    /// M18 段 6（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、コンプ（クリーン）を足して流し解き、
+    /// 圧縮量の段（重ねとメーター）を曲の全体を見る表示（幅 1,200 px）で頼み切る。判定は同じで、N と持ち続ける分の上限には
+    /// ダイナミクスの置き場の 8 MiB を足す（[`DYN_STORE`]。持ち続ける分は 78 MiB 以下）。重いので、ふだんは回さない：
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min_dyn -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn audio_editor_60min_dyn_stays_within_n() {
+        editor_60min(EDITOR_DYN_CASE);
     }
 
     /// エディタの煙のテストの本体（ケース `case` の子を基準と通しの 2 回起こして照らす）。
@@ -1555,10 +1713,10 @@ mod tests {
         );
         let est = cache + extra + admitted;
         // スペクトル・スペクトログラムを出すケースは、置き場の分だけ上限を足す
-        let store = if case == EDITOR_EQ_CASE {
-            SPEC_STORE
-        } else {
-            0
+        let store = match case {
+            EDITOR_EQ_CASE => SPEC_STORE,
+            EDITOR_DYN_CASE => DYN_STORE,
+            _ => 0,
         };
         let (n, extra_cap) = (EDITOR_N + store, EDITOR_EXTRA + store);
         eprintln!(
@@ -1591,6 +1749,9 @@ mod tests {
             .unwrap_or_default();
         if !got["eq"].is_null() {
             eprintln!("{case}: イコライザ・スペクトル {}", got["eq"]);
+        }
+        if !got["dynamics"].is_null() {
+            eprintln!("{case}: コンプ・圧縮量の段 {}", got["dynamics"]);
         }
         // 見立て：持ち続ける分（段の終わり・そこまでの最大。MiB）
         if let Some(a) = got["extra_by_phase"].as_array() {
@@ -1652,10 +1813,11 @@ mod tests {
     const BATCH_ITEMS: usize = 1000;
 
     /// 子プロセス（一括加工）：`base` はライブラリを開いて実行の場とコーデックの組を作るだけ。`run` は全部のアイテムに、上書き・
-    /// 別名ならレシピ「トリム・4 倍」の一括を、`merge` ならスプライトシートの一括を積み、一括のジョブが終わるまで予算の一括の
+    /// 別名ならライブラリのレシピ（ID のいちばん小さいもの。画像は「トリム・4 倍」、音声は「コンプ → リミッター」）の一括を、
+    /// `merge` ならスプライトシートの一括を積み、一括のジョブが終わるまで予算の一括の
     /// 使用量を 2 ms ごとに見て最大を覚える（終わったらすぐ終える。後のジョブは待たない）。1 行の JSON で標準出力に書く。
     #[test]
-    #[ignore = "batch_1000_stays_within_the_budget が子プロセスとして起こす"]
+    #[ignore = "batch_1000_stays_within_the_budget・batch_audio_1000_stays_within_the_budget が子プロセスとして起こす"]
     fn batch_child() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1889,14 +2051,75 @@ mod tests {
                 waits: false,
             },
         ];
+        let failed = run_batch_cases("batch", dir.path(), &template, &cases);
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// M18 段 6（NFR-17 の一括のメモリ。利用者の決定 Q3）：10 秒・48 kHz ステレオの WAV 1,000 件（bench batch --audio と同じ
+    /// 音）をアプリの取り込みのジョブで入れ、レシピ「コンプ → リミッター」を足したライブラリを作り、上書きと別名の一括を
+    /// 子プロセスで回す（`batch_child`）。子が見た予算の一括の使用量が予算を超えず、128 MiB でも全部当て、ピークから基準を
+    /// 引いた量が予算 × 1.25 ＋ 4 MiB 以下。重いので、ふだんは回さない：
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::batch_audio_1000 -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn batch_audio_1000_stays_within_the_budget() {
+        use crate::bench_app::batch::{
+            AUDIO_RECIPE_NAME, AUDIO_SECS, dyn_recipe_doc, insert_recipe, write_audio_inputs,
+        };
+        use crate::bench_edit::audio;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let t = std::time::Instant::now();
+        write_audio_inputs(&src, BATCH_ITEMS, AUDIO_SECS).unwrap();
+        let template = dir.path().join("template.kuralib");
+        {
+            let session = kura_core::library::LibrarySession::create(
+                &template,
+                audio::quiet(),
+                audio::services(TASKS, TASKS, None),
+            )
+            .unwrap();
+            session.wait_ready();
+            let items = crate::bench_app::import_all(&session, &src).unwrap();
+            assert_eq!(items.len(), BATCH_ITEMS);
+            insert_recipe(&session, AUDIO_RECIPE_NAME, &dyn_recipe_doc().unwrap()).unwrap();
+            crate::bench_app::settle(&session).unwrap();
+            session.close();
+        }
+        eprintln!(
+            "batch-audio: {BATCH_ITEMS} 件を書いて取り込んだ（{:.1} 秒）",
+            t.elapsed().as_secs_f64()
+        );
+        let cases = [
+            BatchCase {
+                mode: "overwrite",
+                budget: 128 * MIB,
+                expect: Expect::AllSaved,
+                waits: false,
+            },
+            BatchCase {
+                mode: "save-as",
+                budget: 128 * MIB,
+                expect: Expect::AllSaved,
+                waits: false,
+            },
+        ];
+        let failed = run_batch_cases("batch-audio", dir.path(), &template, &cases);
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// ケースごとに `template` を `dir` へ写して子プロセスで一括を回し（`batch_child`）、外れたものを返す。`/usr/bin/time -l` が
+    /// 使えなければ、そこで止めてそれまでの外れを返す。`tag` は記録の行の頭。
+    fn run_batch_cases(tag: &str, dir: &Path, template: &Path, cases: &[BatchCase]) -> Vec<String> {
         let exe = std::env::current_exe().unwrap();
         let mut failed = Vec::new();
         for (k, case) in cases.iter().enumerate() {
             // ケースごとにライブラリを写す（APFS のクローン）
-            let lib = dir.path().join(format!("case{k}.kuralib"));
+            let lib = dir.join(format!("case{k}.kuralib"));
             let ok = Command::new("cp")
                 .arg("-cR")
-                .arg(&template)
+                .arg(template)
                 .arg(&lib)
                 .status()
                 .unwrap()
@@ -1936,7 +2159,7 @@ mod tests {
             };
             let (Some((base, _)), Some((peak, got))) = (run("base"), run("run")) else {
                 eprintln!("/usr/bin/time -l が使えないので、一括のメモリの煙のテストを見送ります");
-                return;
+                return failed;
             };
             let used = peak.saturating_sub(base);
             let max_bulk = got["max_bulk_bytes"].as_u64().unwrap_or(0);
@@ -1952,7 +2175,7 @@ mod tests {
             let max_waiting = got["max_waiting"].as_u64().unwrap_or(0);
             let label = format!("{}（予算 {:.0} MiB）", case.mode, mib(case.budget));
             eprintln!(
-                "batch {label}: 通し {:.1} MiB（予算 × 1.25 ＋ 4 MiB を {:+.1} MiB）・予算の一括の使用量の最大 {:.1} MiB・\
+                "{tag} {label}: 通し {:.1} MiB（予算 × 1.25 ＋ 4 MiB を {:+.1} MiB）・予算の一括の使用量の最大 {:.1} MiB・\
                  待った要求の最大 {max_waiting}・基準 {:.1} MiB・{} {}・当てた {saved}・失敗 {}（{}）・{:.2} 秒",
                 mib(used),
                 (used as f64 - bound(case.budget) as f64) / MIB as f64,
@@ -2013,6 +2236,6 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&lib);
         }
-        assert!(failed.is_empty(), "{failed:?}");
+        failed
     }
 }

@@ -67,8 +67,17 @@ pub enum ParamKind {
     Margin,
     /// キャンバスの 1 辺の長さ（`{"px": n}`・`{"scale": …}`・`"keep"`・`{"multipleOf": n}`・`"pow2"`・`"longest"`。M14 段 1）。
     CanvasLength,
-    /// イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled }]`。M17 段 2。`ops::audio::eq`）。
-    EqBands,
+    /// イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled, dynamic? }]`。M17 段 2。`ops::audio::eq`）。
+    /// `dynamic` はバンドの動き（ダイナミック EQ）を許すか（`audio.eq` v2 だけ。M18 段 4）。
+    EqBands {
+        dynamic: bool,
+    },
+    /// コンプレッサーの比（`min`〜`max` の数か、∞ を表す文字列 `"inf"`。M18 段 2。`ops::audio::compress`）。
+    CompressionRatio {
+        min: f64,
+        max: f64,
+        step: f64,
+    },
 }
 
 /// 引数の単位。
@@ -81,6 +90,8 @@ pub enum Unit {
     Percent,
     Degrees,
     Db,
+    /// トゥルーピークの dB（dBTP。リミッターの上限。M18 段 3）。
+    DbTp,
     Lufs,
     Ms,
     Samples,
@@ -253,7 +264,16 @@ impl ParamSchema {
                     None => px.is_u64(),
                 }),
                 // バンドの数・周波数・利得・Q・傾き・段の数（M17 段 2）
-                ParamKind::EqBands => crate::ops::audio::eq::bands_out_of_range(v),
+                ParamKind::EqBands { dynamic } => {
+                    crate::ops::audio::eq::bands_out_of_range(v, *dynamic)
+                }
+                // 比は範囲の中の有限の数か "inf"（M18 段 2）
+                ParamKind::CompressionRatio { min, max, .. } => match v.as_str() {
+                    Some(s) => s != "inf",
+                    None => v
+                        .as_f64()
+                        .is_some_and(|n| !n.is_finite() || n < *min || n > *max),
+                },
                 _ => false,
             };
             if bad {
@@ -294,7 +314,8 @@ impl ParamSchema {
                 ParamKind::Float { .. } => v.is_number(),
                 ParamKind::Bool => v.is_boolean(),
                 ParamKind::Enum { .. } => v.is_string(),
-                ParamKind::EqBands => v.is_array(),
+                ParamKind::EqBands { .. } => v.is_array(),
+                ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
                 _ => v.is_object(),
             };
             if !typed {
@@ -306,6 +327,41 @@ impl ParamSchema {
         }
         issues.extend(self.check_ranges(raw));
         issues
+    }
+}
+
+/// 表示だけの系列 1 本が表すもの（M18 段 5。[`Op::series_layout`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesSlot {
+    /// 引数のバンドの番号（0 から。ダイナミック EQ の動くバンド。ダイナミクスは None）。
+    pub band: Option<u16>,
+    /// 信号。
+    pub signal: SeriesSignal,
+    /// この信号に掛かるか（掛からない枠の値はいつも 0。ダイナミック EQ の L だけのバンドの R など）。
+    pub active: bool,
+}
+
+/// 系列の信号：チャンネルの番号か、M・S。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesSignal {
+    Channel(u16),
+    Mid,
+    Side,
+}
+
+/// チャンネルごとの系列の並び（ダイナミクス）：`mid_side` でステレオなら M・S、ほかはチャンネルの順。
+pub fn channel_slots(channels: usize, mid_side: bool) -> Vec<SeriesSlot> {
+    let slot = |signal| SeriesSlot {
+        band: None,
+        signal,
+        active: true,
+    };
+    if mid_side && channels == 2 {
+        vec![slot(SeriesSignal::Mid), slot(SeriesSignal::Side)]
+    } else {
+        (0..channels)
+            .map(|c| slot(SeriesSignal::Channel(u16::try_from(c).unwrap_or(u16::MAX))))
+            .collect()
     }
 }
 
@@ -575,6 +631,14 @@ pub trait Op: Send + Sync + 'static {
     fn kernel_setup_ns(_p: &Self::Params, _inputs: &[Shape]) -> f64 {
         0.0
     }
+    /// 表示だけの系列の並び（M18 段 5。docs/editing.md §18.8）：系列 i が表すもの（[`SeriesSlot`]）。数は核の
+    /// [`crate::audio::AudioKernel::series_width`] × 組の数。見積もり（`EstimateSpec::series_area`）が核を作らずに系列の
+    /// 平面を数えるのに使い、`Engine::stream_node_series` が核の系列の数がこれの長さと同じことを確かめる（違えば内部の
+    /// 誤り）。画面は並びで段（L/R か M/S か）・バンドを選ぶ。`inputs` は `infer` に渡すのと同じ形。値に効かない。既定は空
+    /// （系列を出さない）。
+    fn series_layout(_p: &Self::Params, _inputs: &[Shape]) -> Vec<SeriesSlot> {
+        Vec::new()
+    }
     /// 実装を消した古い版 `from` の引数を、結果を変えずにこの版へ移す。移せなければ理由を返す。
     /// 呼ばれるのは、`from` より新しい実装のある版のうち、この版がいちばん古いとき（すぐ上の版）。
     fn migrate(from: u16, _raw: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -735,6 +799,16 @@ pub trait DynOp: Send + Sync {
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
     /// 音声の核を作る固定の時間の見込み（`Op::kernel_setup_ns`）。
     fn kernel_setup_ns(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
+    /// 表示だけの系列の並び（`Op::series_layout`）。
+    fn series_layout(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+    ) -> Result<Vec<SeriesSlot>, EngineError>;
+    /// 表示だけの系列の数（[`DynOp::series_layout`] の長さ）。
+    fn series_count(&self, p: &AnyParams, inputs: &[Shape]) -> Result<usize, EngineError> {
+        Ok(self.series_layout(p, inputs)?.len())
+    }
     /// 引数を読み、範囲を確かめる。
     fn parse(&self, raw: &serde_json::Value) -> Result<Box<AnyParams>, Issues>;
     /// 読んだ引数を JSON に戻す（往復のテスト用）。
@@ -874,6 +948,14 @@ impl<O: Op> DynOp for OpEntry<O> {
 
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError> {
         Ok(O::kernel_ns_per_frame(self.params(p)?, inputs))
+    }
+
+    fn series_layout(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+    ) -> Result<Vec<SeriesSlot>, EngineError> {
+        Ok(O::series_layout(self.params(p)?, inputs))
     }
 
     fn kernel_setup_ns(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError> {
@@ -1101,6 +1183,9 @@ pub struct OpDescriptor {
     pub version: u16,
     pub signature: Signature,
     pub schema: ParamSchema,
+    /// 今の版の実装へ引数を移して描く古い版（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこの版のノードを
+    /// 今の版の欄で直せる（引数の手を確定すると今の版に上がる。docs/editing.md §8.4。M18 段 4）。
+    pub migrated: Vec<u16>,
 }
 
 /// 版の解決の結果。どちらも、正規の JSON に往復させた引数を持つ。
@@ -1462,6 +1547,14 @@ impl Registry {
                 version: op.version(),
                 signature: op.signature(),
                 schema: op.schema(),
+                migrated: (1..op.version())
+                    .filter(|v| {
+                        matches!(
+                            self.status(op.id(), *v),
+                            Ok(OpStatus::Migrated { current }) if current == op.version()
+                        )
+                    })
+                    .collect(),
             })
             .collect()
     }
@@ -2101,6 +2194,79 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// コンプレッサーの比（M18 段 2）：範囲の中の有限の数か "inf" だけを通し、型の確かめは数と文字列。記述の JSON は
+    /// `{"type": "compressionRatio", min, max, step}`。
+    #[test]
+    fn compression_ratio_is_a_number_in_range_or_inf() {
+        let schema = ParamSchema {
+            params: vec![spec(
+                "ratio",
+                ParamKind::CompressionRatio {
+                    min: 1.0,
+                    max: 100.0,
+                    step: 0.1,
+                },
+                Unit::Times,
+                serde_json::json!(4.0),
+            )],
+        };
+        for ok in [
+            serde_json::json!({}),
+            serde_json::json!({ "ratio": 1 }),
+            serde_json::json!({ "ratio": 4.5 }),
+            serde_json::json!({ "ratio": 100.0 }),
+            serde_json::json!({ "ratio": "inf" }),
+            // 型の違いは serde の読みに任せる（validate の型の確かめで断る）
+            serde_json::json!({ "ratio": true }),
+        ] {
+            assert!(schema.check_ranges(&ok).is_empty(), "{ok}");
+        }
+        for bad in [
+            serde_json::json!({ "ratio": 0.99 }),
+            serde_json::json!({ "ratio": 100.01 }),
+            serde_json::json!({ "ratio": -4 }),
+            serde_json::json!({ "ratio": "Inf" }),
+            serde_json::json!({ "ratio": "infinity" }),
+            serde_json::json!({ "ratio": "" }),
+        ] {
+            let issues = schema.check_ranges(&bad);
+            assert!(
+                issues.0.len() == 1
+                    && issues.0[0].code == IssueCode::OutOfRange
+                    && issues.0[0].param.as_deref() == Some("ratio"),
+                "{bad}"
+            );
+        }
+        assert!(
+            schema
+                .validate(&serde_json::json!({ "ratio": "inf" }))
+                .is_empty()
+        );
+        assert!(
+            schema
+                .validate(&serde_json::json!({ "ratio": 2 }))
+                .is_empty()
+        );
+        for wrong in [
+            serde_json::json!({ "ratio": true }),
+            serde_json::json!({ "ratio": null }),
+            serde_json::json!({ "ratio": [4] }),
+        ] {
+            assert!(
+                schema
+                    .validate(&wrong)
+                    .0
+                    .iter()
+                    .any(|i| i.code == IssueCode::BadParams),
+                "{wrong}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(&schema.params[0].kind).unwrap(),
+            serde_json::json!({ "type": "compressionRatio", "min": 1.0, "max": 100.0, "step": 0.1 })
+        );
     }
 
     /// 記述の JSON の形（bindings の `EDIT_OPS` に出る形）：`origin` は小文字の文字列、`binds` は camelCase の文字列の配列、

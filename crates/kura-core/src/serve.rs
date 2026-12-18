@@ -121,6 +121,14 @@ pub enum Route {
         level: u8,
         tile: u64,
     },
+    /// 音声のエディタの圧縮量の段のタイル（M18 段 5）：ノードの出力のポートの鍵（32 字の 16 進）・段のビン（
+    /// `DYN_BINS` のどれか）・タイルの番号（1,024 列ずつ）。(セッション, 鍵, ビン, 番号) の中身は変わらない。
+    EditDyn {
+        session: String,
+        key: String,
+        bin: u32,
+        tile: u64,
+    },
 }
 
 /// スペクトルのタイルの段の上限（`kura-spec/1` の段は 1 チャンクのフレームの数で決まり、多くて 6。読める綴りの上限）。
@@ -143,6 +151,7 @@ impl Route {
                 | Self::Edit { .. }
                 | Self::EditPeaks { .. }
                 | Self::EditSpec { .. }
+                | Self::EditDyn { .. }
         )
     }
 
@@ -156,7 +165,8 @@ impl Route {
             | Self::Wave { .. }
             | Self::Edit { .. }
             | Self::EditPeaks { .. }
-            | Self::EditSpec { .. } => Some(IMMUTABLE),
+            | Self::EditSpec { .. }
+            | Self::EditDyn { .. } => Some(IMMUTABLE),
             Self::Pcm { .. }
             | Self::EditPcm { .. }
             | Self::EditInputPcm { .. }
@@ -229,6 +239,25 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
             key: key.to_string(),
             channel: channel.to_string(),
             level,
+            tile,
+        });
+    }
+    if second == "dyn" {
+        let key = parts.next()?;
+        crate::edit::editor::audio::spec::parse_key_hex(key)?;
+        // ビンと番号は頭に 0 を付けない（同じ中身を指す別の URL を作らない）
+        let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
+        let bin = u32::try_from(canonical(parts.next()?)?)
+            .ok()
+            .filter(|b| crate::edit::editor::audio::dynamics::DYN_BINS.contains(b))?;
+        let tile = canonical(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return Some(Route::EditDyn {
+            session,
+            key: key.to_string(),
+            bin,
             tile,
         });
     }
@@ -362,7 +391,8 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         | Route::EditInputPcm { .. }
         | Route::EditAuditionPcm { .. }
         | Route::EditPeaks { .. }
-        | Route::EditSpec { .. } => {
+        | Route::EditSpec { .. }
+        | Route::EditDyn { .. } => {
             return None;
         }
         Route::Play { hash } => {
@@ -777,6 +807,31 @@ mod tests {
             format!("/edit/3fa9c0de/spec/{}/0/0/1", &key[..30]),
             format!("/edit/3fa9c0de/7/spec/{key}/0/0/1"),
             format!("/edit/3fa9c0de/spec/{key}/0/0/007"),
+        ] {
+            assert_eq!(parse_route(&bad), None, "{bad}");
+        }
+        // 圧縮量の段のタイル（M18 段 5）：ビンは段のどれか、番号は頭に 0 を付けない
+        for (bin, tile) in [(256u32, 0u64), (65_536, 12)] {
+            let route = parse_route(&format!("/edit/3fa9c0de/dyn/{key}/{bin}/{tile}")).unwrap();
+            assert_eq!(
+                route,
+                Route::EditDyn {
+                    session: "3fa9c0de".into(),
+                    key: key.into(),
+                    bin,
+                    tile,
+                }
+            );
+            assert!(route.immutable());
+            assert_eq!(resolve(&Layout::new(Path::new("/x")), &route), None);
+        }
+        for bad in [
+            format!("/edit/3fa9c0de/dyn/{key}/256"),
+            format!("/edit/3fa9c0de/dyn/{key}/300/0"),
+            format!("/edit/3fa9c0de/dyn/{key}/0256/0"),
+            format!("/edit/3fa9c0de/dyn/{key}/256/01"),
+            format!("/edit/3fa9c0de/dyn/{key}/256/0/1"),
+            format!("/edit/3fa9c0de/dyn/{}/256/0", key.to_uppercase()),
         ] {
             assert_eq!(parse_route(&bad), None, "{bad}");
         }

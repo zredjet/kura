@@ -442,9 +442,10 @@ fn estimates_hold_the_tables() {
     use kura_engine::analysis::Analysis;
     use kura_engine::testing::stateful::Iir1State;
     let engine = engine();
-    // 状態の大きい表（先読み 4,000・格子 100）を、範囲の描画の流し解きで解き、後ろに gain を置く
-    let input = noise(1, 2 * C, 10);
-    let big = params(0.4, -0.6, 4_000, false, 100);
+    // 大きい表（格子 1。先読みの列は状態に持たないので、表を大きくするのは格子の細かさ。M18 段 1）を、範囲の描画の流し解きで
+    // 解き、後ろに gain を置く
+    let input = noise(1, 40 * C, 10);
+    let big = params(0.4, -0.6, 4_000, false, 1);
     let mut g = chain(
         &[("audio.gain", json!({ "db": -2.0 }))],
         std::slice::from_ref(&big),
@@ -453,7 +454,7 @@ fn estimates_hold_the_tables() {
         .unwrap();
     let plan = compile(&engine, &g, &input);
     let table = Iir1State::estimate(&big.state(), &input.shape()).bytes;
-    assert!(table > 40 << 20, "{table}");
+    assert!(table > 30 << 20, "{table}");
     let spec = EstimateSpec::new(1)
         .all_inputs(&plan, Source::Held)
         .area(OutputId(0), Area::span(10, 20));
@@ -462,7 +463,7 @@ fn estimates_hold_the_tables() {
     assert!(last.at >= table, "後ろの段 {} < 表 {table}", last.at);
 }
 
-/// 見積もりは、入れ子の流し解きで同じ表を何度も数えない：状態を運ぶ操作を k 段つないだ鎖（表 1 つ約 2.5 MB）の範囲の
+/// 見積もりは、入れ子の流し解きで同じ表を何度も数えない：状態を運ぶ操作を k 段つないだ鎖（表 1 つ約 2.6 MB。格子 16）の範囲の
 /// 描画の見積もりは、段の数にほぼ比例して増える（上流の表を下流の入れ子ごとに数え直すと、深さで倍々になる。見直しで
 /// 見つけた。M17 段 1）。
 #[test]
@@ -471,7 +472,7 @@ fn nested_estimates_grow_linearly() {
     use kura_engine::testing::stateful::Iir1State;
     let engine = engine();
     let input = noise(1, 40 * C, 11);
-    let p = |i: usize| params(0.3 + i as f64 / 50.0, -0.6, 8_000, false, C);
+    let p = |i: usize| params(0.3 + i as f64 / 50.0, -0.6, 8_000, false, 16);
     let table = Iir1State::estimate(&p(0).state(), &input.shape()).bytes;
     assert!(table > 2 << 20, "{table}");
     let peaks: Vec<u64> = (1..=12)
@@ -945,7 +946,7 @@ fn eq_linear_design_timings() {
 #[ignore = "測り（--release -- --ignored --nocapture）"]
 fn eq_subnormal_timings() {
     #![allow(clippy::disallowed_methods)]
-    use kura_engine::audio::state::{STATE_GRID, Stateful};
+    use kura_engine::audio::state::{Feed, Outs, STATE_GRID, Stateful};
     use kura_engine::ops::audio::eq::{Band, BandType, EqMachine, EqParams, Phase, band, resolve};
     const RATE: u32 = 48_000;
     let secs: usize = std::env::var("KURA_SUBNORMAL_SECS")
@@ -1032,7 +1033,13 @@ fn eq_subnormal_timings() {
                 small += usize::from(st.iter().any(|x| *x != 0.0 && x.abs() < tiny));
                 let t = std::time::Instant::now();
                 let mut o: [&mut [f32]; 1] = [&mut out[..b - a]];
-                m.run(0, &mut st, a as u64, &[&input[a..b]], Some(&mut o));
+                let planes: [&[f32]; 1] = [&input[a..b]];
+                let feed = Feed::new(&planes, 0).unwrap();
+                let mut outs = Outs {
+                    audio: Some(&mut o),
+                    series: None,
+                };
+                m.run(0, &mut st, a as u64, &feed, &mut outs);
                 let ns = t.elapsed().as_secs_f64() * 1e9;
                 if had {
                     sub += 1;

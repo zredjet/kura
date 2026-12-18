@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
 
 import type { OutputSpec } from '../../ipc/edit';
-import { moveSteps, outputSteps, paramSteps, sameChoice } from './paramSend';
+import { moveSteps, outputSteps, paramSteps, paramsSteps, sameChoice } from './paramSend';
 
 describe('引数の送り方の振り分け', () => {
+  it('いくつかの引数を同時に（M18 段 5）：今の引数に重ねた全体を setParams で送る。離す・やめるは paramSteps と同じ', () => {
+    const now = { ceilingDb: -1, inputGainDb: 0, releaseMs: 50 };
+    const values = { ceilingDb: -3, inputGainDb: 4 };
+    const params = { ceilingDb: -3, inputGainDb: 4, releaseMs: 50 };
+    expect(paramsSteps(2, now, { kind: 'drag', value: values })).toEqual([
+      { type: 'preview', edit: { type: 'setParams', node: 2, params } },
+    ]);
+    expect(paramsSteps(2, now, { kind: 'set', value: values })).toEqual([
+      { type: 'commit', edit: { type: 'setParams', node: 2, params }, mode: 'step' },
+    ]);
+    expect(paramsSteps(2, now, { kind: 'nudge', value: values })).toEqual([
+      { type: 'commit', edit: { type: 'setParams', node: 2, params }, mode: 'merge' },
+    ]);
+    expect(paramsSteps(2, now, { kind: 'release' })).toEqual(
+      paramSteps(2, '', { kind: 'release' }),
+    );
+    expect(paramsSteps(2, now, { kind: 'cancel' })).toEqual([{ type: 'cancelPreview' }]);
+  });
+
   it('ドラッグ中は preview、離したら commitPreview（1 手）、esc で cancelPreview', () => {
     expect(paramSteps(3, 'colors', { kind: 'drag', value: 16 })).toEqual([
       { type: 'preview', edit: { type: 'setParam', node: 3, key: 'colors', value: 16 } },

@@ -25,6 +25,7 @@ pub mod port;
 pub mod presolve;
 pub mod preview;
 pub mod region;
+pub mod series;
 pub mod view;
 
 use std::collections::BTreeMap;
@@ -1396,6 +1397,15 @@ mod tests {
         bumped
             .add_current::<crate::analysis::audio::eq_state::EqState>()
             .unwrap();
+        bumped
+            .add_current::<crate::analysis::audio::eq_dynamic_state::EqDynamicState>()
+            .unwrap();
+        bumped
+            .add_current::<crate::analysis::audio::compress_state::CompressState>()
+            .unwrap();
+        bumped
+            .add_current::<crate::analysis::audio::limit_state::LimitState>()
+            .unwrap();
         check_needs(&ops, &bumped).unwrap();
         let err = check_current_needs(&ops, &bumped).unwrap_err();
         assert!(
@@ -1409,6 +1419,15 @@ mod tests {
         only_legacy.add_current::<LoudnessGating>().unwrap();
         only_legacy
             .add_current::<crate::analysis::audio::eq_state::EqState>()
+            .unwrap();
+        only_legacy
+            .add_current::<crate::analysis::audio::eq_dynamic_state::EqDynamicState>()
+            .unwrap();
+        only_legacy
+            .add_current::<crate::analysis::audio::compress_state::CompressState>()
+            .unwrap();
+        only_legacy
+            .add_current::<crate::analysis::audio::limit_state::LimitState>()
             .unwrap();
         check_needs(&ops, &only_legacy).unwrap();
         let err = check_current_needs(&ops, &only_legacy).unwrap_err();

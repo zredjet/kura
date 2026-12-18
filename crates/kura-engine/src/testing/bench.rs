@@ -208,14 +208,17 @@ pub struct Target {
 
 const MS: u64 = 1_000_000;
 
-/// NFR-11〜17・19〜22 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
+/// NFR-11〜17・19〜26 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
 /// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。NFR-19〜22 は M17 段 9 で足した
 /// イコライザとスペクトルの目標（requirements.md）。19・21 は画面の自己点検（`VITE_KURA_CHECK`）で測るので、`bench edit` は
 /// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
 /// ので表に載せず、画面の `edit-spectrum` の `offsetHops` で判定する。NFR-20 の区切りは、解き終えて新しい rev の表示を描く
 /// 回を除いて判定し、その回は `bench edit` が別の行（`-publish`）に記録だけする。NFR-22 は 7 秒（M17 段 9 の実測のあとの
-/// 利用者の決定。ADR-241）。
-pub const TARGETS: [Target; 17] = [
+/// 利用者の決定。ADR-241）。NFR-23〜26 は M18 段 6 で足したダイナミクスの目標（ADR-248）：23 は手間の大きい音声のコンプ・
+/// リミッター・ダイナミック EQ・鎖の手（区切りと間の手は NFR-20 と同じ。パンチと鎖は実測のあとの利用者の決定でパンチ 5 分
+/// 1.2 秒・60 分 14 秒、鎖 5 分 3 秒・60 分 30 秒）、24 は保存で増える時間（実測 33.8〜39.4 秒のあとの利用者の決定で 40 秒）、
+/// 25 は圧縮量の段、26 は画面の自己点検で測る（`bench edit` は記録を作らない）。
+pub const TARGETS: [Target; 38] = [
     Target {
         nfr: 11,
         case: "preview",
@@ -334,6 +337,153 @@ pub const TARGETS: [Target; 17] = [
         item: "60 分の FLAC の保存で、8 段の最小位相のイコライザを含めて増える時間（正規化の前に挟むので、流し解き 1 回と描く 2 回）",
         judge: Judge::Median,
         limit_ns: Some(7_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "compress-settle-5min",
+        item: "手間の大きい音声のコンプ（クリーン・オプト）の手：手を止めてから新しい音に替わるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(1_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "compress-settle-60min",
+        item: "手間の大きい音声のコンプ（クリーン・オプト）の手：手を止めてから新しい音に替わるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(8_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "punch-settle-5min",
+        item: "手間の大きい音声のコンプ（パンチ）の手：手を止めてから新しい音に替わるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(1_200 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "punch-settle-60min",
+        item: "手間の大きい音声のコンプ（パンチ）の手：手を止めてから新しい音に替わるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(14_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "limit-settle-5min",
+        item: "手間の大きい音声のリミッターの手：手を止めてから新しい音に替わるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(1_500 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "limit-settle-60min",
+        item: "手間の大きい音声のリミッターの手：手を止めてから新しい音に替わるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(16_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "eq-dynamic-settle-5min",
+        item: "手間の大きい音声のダイナミック EQ（独立。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(1_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "eq-dynamic-settle-60min",
+        item: "手間の大きい音声のダイナミック EQ（独立。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(8_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "eq-dynamic-ms-settle-5min",
+        item: "手間の大きい音声のダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(1_500 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "eq-dynamic-ms-settle-60min",
+        item: "手間の大きい音声のダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(16_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "chain-settle-5min",
+        item: "手間の大きい音声の鎖（8 段のイコライザ → コンプ → リミッター）の頭の手：手を止めてから新しい音に替わるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(3_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "chain-settle-60min",
+        item: "手間の大きい音声の鎖（8 段のイコライザ → コンプ → リミッター）の頭の手：手を止めてから新しい音に替わるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(30_000 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "dyn-step",
+        item: "解き終えるまでの間の手の応え（最後に公開した rev の表示）",
+        judge: Judge::P95,
+        limit_ns: Some(25 * MS),
+    },
+    Target {
+        nfr: 23,
+        case: "dyn-slice",
+        item: "解き終えるまでの裏の仕事の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
+        judge: Judge::Total,
+        limit_ns: Some(50 * MS),
+    },
+    Target {
+        nfr: 24,
+        case: "dyn-save",
+        item: "60 分の FLAC の保存で、8 段のイコライザ → コンプ → 正規化 → リミッターを含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(40_000 * MS),
+    },
+    Target {
+        nfr: 25,
+        case: "dyn-meter",
+        item: "圧縮量の段：流し解きのあと、メーターのタイル（作り始める所のビン 256）が届くまで",
+        judge: Judge::Total,
+        limit_ns: Some(100 * MS),
+    },
+    Target {
+        nfr: 25,
+        case: "dyn-whole-5min",
+        item: "圧縮量の段：流し解きのあと、曲の全体の段ができるまで（5 分）",
+        judge: Judge::Total,
+        limit_ns: Some(2_000 * MS),
+    },
+    Target {
+        nfr: 25,
+        case: "dyn-whole-60min",
+        item: "圧縮量の段：流し解きのあと、曲の全体の段ができるまで（60 分）",
+        judge: Judge::Total,
+        limit_ns: Some(20_000 * MS),
+    },
+    Target {
+        nfr: 25,
+        case: "dyn-slice",
+        item: "圧縮量の段を作る裏の仕事の 1 回の区切り",
+        judge: Judge::Total,
+        limit_ns: Some(50 * MS),
+    },
+    Target {
+        nfr: 26,
+        case: "dyn-draw",
+        item: "60 分の音声の圧縮量の重ねを含む波形・伝達の曲線・メーターの 1 回の描画（再生しながら。画面の `edit-dynamics`・`edit-wave`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
+    },
+    Target {
+        nfr: 26,
+        case: "dyn-curve",
+        item: "伝達の曲線のドラッグ：引数の往復と曲線・点の描き直し（画面の `edit-dynamics`）",
+        judge: Judge::P95,
+        limit_ns: Some(FRAME_NS),
     },
 ];
 
@@ -627,7 +777,8 @@ mod tests {
         assert_eq!(
             nfrs,
             [
-                11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22
+                11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22, 23, 23, 23, 23,
+                23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25, 26, 26
             ]
         );
         // M17 段 9 の目標（requirements.md の NFR-19〜22）
@@ -642,6 +793,20 @@ mod tests {
         );
         assert_eq!(target(20, "eq-slice").unwrap().judge, Judge::Total);
         assert_eq!(target(22, "eq-save").unwrap().limit_ns, Some(7_000 * MS));
+        // M18 段 6 の目標（requirements.md の NFR-23〜26。docs/editing.md §18.9 の案から、パンチ・鎖・保存は実測のあとの
+        // 利用者の決定。ADR-248）
+        assert_eq!(
+            target(23, "punch-settle-60min").unwrap().limit_ns,
+            Some(14_000 * MS)
+        );
+        assert_eq!(
+            target(23, "chain-settle-60min").unwrap().limit_ns,
+            Some(30_000 * MS)
+        );
+        assert_eq!(target(24, "dyn-save").unwrap().limit_ns, Some(40_000 * MS));
+        assert_eq!(target(23, "dyn-step").unwrap().limit_ns, Some(25 * MS));
+        assert_eq!(target(25, "dyn-meter").unwrap().limit_ns, Some(100 * MS));
+        assert_eq!(target(26, "dyn-curve").unwrap().limit_ns, Some(FRAME_NS));
         for (a, t) in TARGETS.iter().enumerate() {
             assert!(
                 TARGETS[a + 1..]

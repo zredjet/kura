@@ -517,9 +517,9 @@ export const events = {
 /* Constants */
 export const ANALYSIS_ERROR_CODES = ["unsupported","too_large","decode","crashed"] as const;
 
-export const EDIT_OPS = [{"id":"audio.eq","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"bands","kind":{"type":"eqBands"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"minimum","key":"phase","kind":{"type":"enum","values":["minimum","linear"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0.0,"key":"gainDb","kind":{"max":30.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.fade","schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"fadeIn","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":0,"key":"fadeOut","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":[],"default":"linear","key":"curve","kind":{"type":"enum","values":["linear","equalPower"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.gain","schema":{"params":[{"advanced":false,"binds":[],"default":0.0,"key":"db","kind":{"max":48.0,"min":-96.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.mono","schema":{"params":[]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.normalize","schema":{"params":[{"advanced":false,"binds":[],"default":-23.0,"key":"target","kind":{"max":0.0,"min":-69.0,"step":0.1,"type":"float"},"origin":"free","unit":"lufs","visible":null},{"advanced":false,"binds":[],"default":null,"key":"peakLimit","kind":{"max":0.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.resample","schema":{"params":[{"advanced":false,"binds":[],"default":48000,"key":"rate","kind":{"max":768000,"min":1000,"step":1,"type":"int"},"origin":"free","unit":"hz","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.set_loop","schema":{"params":[{"advanced":false,"binds":["loop","time"],"default":null,"key":"loop","kind":{"type":"frameRange"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"audio.trim","schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"start","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":null,"key":"end","kind":{"max":1099511627776,"min":1,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.canvas","schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.convert","schema":{"params":[{"advanced":false,"binds":[],"default":"rgba8","key":"format","kind":{"type":"enum","values":["gray8","grayA8","rgb8","rgba8","gray16","grayA16","rgb16","rgba16","indexed8"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":256,"key":"colors","kind":{"max":256,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":"none","key":"dither","kind":{"type":"enum","values":["none","ordered","errorDiffusion"]},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":[255,255,255],"key":"matte","kind":{"alpha":false,"type":"color"},"origin":"free","unit":"none","visible":{"key":"format","values":["gray8","rgb8","gray16","rgb16"]}}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.crop","schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.fit_canvas","schema":{"params":[{"advanced":false,"binds":[],"default":"keep","key":"width","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"keep","key":"height","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"center","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":false,"key":"allowCrop","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.flip","schema":{"params":[{"advanced":false,"binds":[],"default":"horizontal","key":"axis","kind":{"type":"enum","values":["horizontal","vertical"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.pad","schema":{"params":[{"advanced":false,"binds":[],"default":{"px":0},"key":"top","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"right","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"bottom","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"left","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.resize","schema":{"params":[{"advanced":false,"binds":[],"default":{"px":1},"key":"width","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"auto","key":"height","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"nearest","key":"filter","kind":{"type":"enum","values":["nearest","box","bilinear","lanczos3"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"float"},"version":1},{"id":"image.rotate90","schema":{"params":[{"advanced":false,"binds":[],"default":"cw","key":"turn","kind":{"type":"enum","values":["cw","ccw","half"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.trim_alpha","schema":{"params":[{"advanced":false,"binds":[],"default":0,"key":"threshold","kind":{"max":254,"min":0,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"union","key":"mode","kind":{"type":"enum","values":["union","perFrame"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"meta.anchor_pivot","schema":{"params":[{"advanced":false,"binds":[],"default":"bottom","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":{"x":0,"y":0},"key":"offset","kind":{"type":"point"},"origin":"free","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_grid","schema":{"params":[{"advanced":false,"binds":["grid"],"default":null,"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_pivot","schema":{"params":[{"advanced":false,"binds":["pivot"],"default":null,"key":"pivot","kind":{"type":"point"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"paint.actions","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"actions","kind":{"type":"strokes"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"palette.replace","schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"entries","kind":{"type":"paletteEntries"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"sprite.pack_grid","schema":{"params":[{"advanced":false,"binds":[],"default":8,"key":"columns","kind":{"max":4096,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapX","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapY","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["frames"],"name":"frames"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"sprite.split_grid","schema":{"params":[{"advanced":false,"binds":["grid"],"default":{"cellH":16,"cellW":16,"gapX":0,"gapY":0,"offsetX":0,"offsetY":0},"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":["frameMs"],"default":100,"key":"durationMs","kind":{"max":65535,"min":1,"step":1,"type":"int"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":false,"key":"skipEmpty","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1}] as const;
+export const EDIT_OPS = [{"id":"audio.compress","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":"clean","key":"style","kind":{"type":"enum","values":["clean","punch","opto"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"peak","key":"detection","kind":{"type":"enum","values":["peak","rms"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":-18.0,"key":"thresholdDb","kind":{"max":0.0,"min":-60.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null},{"advanced":false,"binds":[],"default":4.0,"key":"ratio","kind":{"max":100.0,"min":1.0,"step":0.1,"type":"compressionRatio"},"origin":"free","unit":"times","visible":null},{"advanced":false,"binds":[],"default":6.0,"key":"kneeDb","kind":{"max":72.0,"min":0.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null},{"advanced":false,"binds":[],"default":60.0,"key":"rangeDb","kind":{"max":60.0,"min":0.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null},{"advanced":false,"binds":[],"default":10.0,"key":"attackMs","kind":{"max":250.0,"min":0.005,"step":0.005,"type":"float"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":100.0,"key":"releaseMs","kind":{"max":2500.0,"min":10.0,"step":1.0,"type":"float"},"origin":"free","unit":"ms","visible":null},{"advanced":true,"binds":[],"default":0.0,"key":"holdMs","kind":{"max":500.0,"min":0.0,"step":0.1,"type":"float"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":0.0,"key":"lookaheadMs","kind":{"max":20.0,"min":0.0,"step":0.01,"type":"float"},"origin":"free","unit":"ms","visible":{"key":"style","values":["clean","opto"]}},{"advanced":true,"binds":[],"default":100.0,"key":"link","kind":{"max":100.0,"min":0.0,"step":1.0,"type":"float"},"origin":"free","unit":"percent","visible":null},{"advanced":true,"binds":[],"default":false,"key":"midSide","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null},{"advanced":true,"binds":[],"default":[],"key":"sidechain","kind":{"dynamic":false,"type":"eqBands"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":100.0,"key":"mix","kind":{"max":100.0,"min":0.0,"step":1.0,"type":"float"},"origin":"free","unit":"percent","visible":null},{"advanced":false,"binds":[],"default":0.0,"key":"gainDb","kind":{"max":24.0,"min":-24.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.eq","migrated":[1],"schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"bands","kind":{"dynamic":true,"type":"eqBands"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"minimum","key":"phase","kind":{"type":"enum","values":["minimum","linear"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0.0,"key":"gainDb","kind":{"max":30.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":2},{"id":"audio.fade","migrated":[],"schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"fadeIn","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":0,"key":"fadeOut","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":[],"default":"linear","key":"curve","kind":{"type":"enum","values":["linear","equalPower"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.gain","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":0.0,"key":"db","kind":{"max":48.0,"min":-96.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.limit","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":-1.0,"key":"ceilingDb","kind":{"max":0.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"dbTp","visible":null},{"advanced":false,"binds":[],"default":0.0,"key":"inputGainDb","kind":{"max":24.0,"min":0.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null},{"advanced":false,"binds":[],"default":5.0,"key":"lookaheadMs","kind":{"max":20.0,"min":0.0,"step":0.01,"type":"float"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":100.0,"key":"releaseMs","kind":{"max":1000.0,"min":1.0,"step":1.0,"type":"float"},"origin":"free","unit":"ms","visible":null},{"advanced":true,"binds":[],"default":100.0,"key":"link","kind":{"max":100.0,"min":0.0,"step":1.0,"type":"float"},"origin":"free","unit":"percent","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.mono","migrated":[],"schema":{"params":[]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.normalize","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":-23.0,"key":"target","kind":{"max":0.0,"min":-69.0,"step":0.1,"type":"float"},"origin":"free","unit":"lufs","visible":null},{"advanced":false,"binds":[],"default":null,"key":"peakLimit","kind":{"max":0.0,"min":-30.0,"step":0.1,"type":"float"},"origin":"free","unit":"db","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.resample","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":48000,"key":"rate","kind":{"max":768000,"min":1000,"step":1,"type":"int"},"origin":"free","unit":"hz","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"float"},"version":1},{"id":"audio.set_loop","migrated":[],"schema":{"params":[{"advanced":false,"binds":["loop","time"],"default":null,"key":"loop","kind":{"type":"frameRange"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"audio.trim","migrated":[],"schema":{"params":[{"advanced":false,"binds":["time"],"default":0,"key":"start","kind":{"max":1099511627776,"min":0,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null},{"advanced":false,"binds":["time"],"default":null,"key":"end","kind":{"max":1099511627776,"min":1,"step":1,"type":"int"},"origin":"source","unit":"samples","visible":null}]},"signature":{"inputs":[{"accepts":["audio"],"name":"audio"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.canvas","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.convert","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":"rgba8","key":"format","kind":{"type":"enum","values":["gray8","grayA8","rgb8","rgba8","gray16","grayA16","rgb16","rgba16","indexed8"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":256,"key":"colors","kind":{"max":256,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":"none","key":"dither","kind":{"type":"enum","values":["none","ordered","errorDiffusion"]},"origin":"free","unit":"none","visible":{"key":"format","values":["indexed8"]}},{"advanced":false,"binds":[],"default":[255,255,255],"key":"matte","kind":{"alpha":false,"type":"color"},"origin":"free","unit":"none","visible":{"key":"format","values":["gray8","rgb8","gray16","rgb16"]}}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"image.crop","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":{"h":1,"w":1,"x":0,"y":0},"key":"rect","kind":{"type":"rect"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.fit_canvas","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":"keep","key":"width","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"keep","key":"height","kind":{"type":"canvasLength"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"center","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":false,"key":"allowCrop","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.flip","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":"horizontal","key":"axis","kind":{"type":"enum","values":["horizontal","vertical"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.pad","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":{"px":0},"key":"top","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"right","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"bottom","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":{"px":0},"key":"left","kind":{"type":"margin"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.resize","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":{"px":1},"key":"width","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"auto","key":"height","kind":{"type":"length"},"origin":"ratio","unit":"px","visible":null},{"advanced":false,"binds":[],"default":"nearest","key":"filter","kind":{"type":"enum","values":["nearest","box","bilinear","lanczos3"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"float"},"version":1},{"id":"image.rotate90","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":"cw","key":"turn","kind":{"type":"enum","values":["cw","ccw","half"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"perFrame","meta":"map","numeric":"exact"},"version":1},{"id":"image.trim_alpha","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":0,"key":"threshold","kind":{"max":254,"min":0,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":"union","key":"mode","kind":{"type":"enum","values":["union","perFrame"]},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"meta.anchor_pivot","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":"bottom","key":"anchor","kind":{"type":"enum","values":["topLeft","top","topRight","left","center","right","bottomLeft","bottom","bottomRight"]},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":{"x":0,"y":0},"key":"offset","kind":{"type":"point"},"origin":"free","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_grid","migrated":[],"schema":{"params":[{"advanced":false,"binds":["grid"],"default":null,"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"meta.set_pivot","migrated":[],"schema":{"params":[{"advanced":false,"binds":["pivot"],"default":null,"key":"pivot","kind":{"type":"point"},"origin":"source","unit":"px","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"paint.actions","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"actions","kind":{"type":"strokes"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"palette.replace","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":[],"key":"entries","kind":{"type":"paletteEntries"},"origin":"source","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image","frames"],"name":"image"}],"lift":"none","meta":"map","numeric":"exact"},"version":1},{"id":"sprite.pack_grid","migrated":[],"schema":{"params":[{"advanced":false,"binds":[],"default":8,"key":"columns","kind":{"max":4096,"min":1,"step":1,"type":"int"},"origin":"free","unit":"none","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapX","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":0,"key":"gapY","kind":{"max":4096,"min":0,"step":1,"type":"int"},"origin":"free","unit":"px","visible":null},{"advanced":false,"binds":[],"default":null,"key":"fill","kind":{"alpha":true,"type":"color"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["frames"],"name":"frames"}],"lift":"none","meta":"write","numeric":"exact"},"version":1},{"id":"sprite.split_grid","migrated":[],"schema":{"params":[{"advanced":false,"binds":["grid"],"default":{"cellH":16,"cellW":16,"gapX":0,"gapY":0,"offsetX":0,"offsetY":0},"key":"grid","kind":{"type":"grid"},"origin":"source","unit":"px","visible":null},{"advanced":false,"binds":["frameMs"],"default":100,"key":"durationMs","kind":{"max":65535,"min":1,"step":1,"type":"int"},"origin":"free","unit":"ms","visible":null},{"advanced":false,"binds":[],"default":false,"key":"skipEmpty","kind":{"type":"bool"},"origin":"free","unit":"none","visible":null}]},"signature":{"inputs":[{"accepts":["image"],"name":"image"}],"lift":"none","meta":"write","numeric":"exact"},"version":1}] as const;
 
-export const EQ_LIMITS = {"defaultQ":0.7071067811865476,"defaultSlope":12,"freqMax":30000.0,"freqMin":10.0,"gainMax":30.0,"maxBands":24,"maxSections":48,"nyquistGuard":0.49,"qMax":40.0,"qMin":0.1,"shelfQMax":4.0,"slopes":[6,12,18,24,36,48,72,96]} as const;
+export const EQ_LIMITS = {"defaultQ":0.7071067811865476,"defaultSlope":12,"dynamic":{"attackMax":250.0,"attackMin":0.1,"defaultAttack":10.0,"defaultRange":-6.0,"defaultRatio":4.0,"defaultRelease":150.0,"defaultThreshold":-24.0,"rangeMax":30.0,"ratioMax":100.0,"ratioMin":1.0,"releaseMax":2500.0,"releaseMin":10.0,"thresholdMax":0.0,"thresholdMin":-60.0},"freqMax":30000.0,"freqMin":10.0,"gainMax":30.0,"maxBands":24,"maxSections":48,"nyquistGuard":0.49,"qMax":40.0,"qMin":0.1,"shelfQMax":4.0,"slopes":[6,12,18,24,36,48,72,96]} as const;
 
 export const ITEM_KINDS = [{"hasDuration":false,"kind":"image","needsProxy":false,"playable":true},{"hasDuration":true,"kind":"video","needsProxy":true,"playable":true},{"hasDuration":true,"kind":"audio","needsProxy":true,"playable":true},{"hasDuration":false,"kind":"font","needsProxy":false,"playable":false},{"hasDuration":false,"kind":"model","needsProxy":false,"playable":false}] as const;
 
@@ -1413,6 +1413,11 @@ export type EditAudioViewDto = {
 	 */
 	spectro: EditSpectroDto | null,
 	/**
+	 *  圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノード・流し解きの間（握る計画にノードがない）は null。
+	 *  `/edit/{session}/dyn/{key}/{bin}/{tile}` でタイルを取る）。
+	 */
+	dynamics: EditDynamicsDto | null,
+	/**
 	 *  最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
 	 *  頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
 	 */
@@ -1446,6 +1451,8 @@ export type EditAudioViewportDto = {
 	spectro?: EditSpectroRequestDto | null,
 	/**  試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。 */
 	audition?: EditAuditionRequestDto | null,
+	/**  圧縮量の段の頼み（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば頼まない）。 */
+	dynamics?: EditDynamicsRequestDto | null,
 };
 
 /**  試聴の情報（M17 段 6）。 */
@@ -1484,6 +1491,12 @@ export type EditChangedDto =
 /**  このタイルだけ取り直す（空なら何も変わっていない）。 */
 { type: "tiles"; frames: EditFrameTilesDto[] };
 
+/**  0.01 dB の範囲（M18 段 5）。 */
+export type EditDbRangeDto = {
+	low: number,
+	high: number,
+};
+
 /**  文書の差分（前に返した文書から）。 */
 export type EditDocDeltaDto = EditDocDeltaDto_Serialize | EditDocDeltaDto_Deserialize;
 
@@ -1521,6 +1534,48 @@ export type EditDraftDto = {
 	opened: boolean,
 };
 
+/**
+ *  圧縮量の段の状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
+ *  チャンネルの最大の |標本| の dBFS（0.01 dB。無音は −32768）。
+ */
+export type EditDynamicsDto = {
+	node: number,
+	/**  ノードの出力のポートの鍵（32 字の 16 進。URL に入れる）。 */
+	key: string,
+	/**  ノードの出力のレート・長さ（フレーム）。 */
+	rate: number,
+	frames: number,
+	/**  ノードの入力・出力のチャンネルの数。 */
+	inChannels: number,
+	outChannels: number,
+	/**  系列の並び（系列 i が表すもの）。 */
+	layout: EditSeriesSlotDto[],
+	/**  出力のフレーム → ノードの出力のフレームの写しの区分（`in` がノードの出力）。 */
+	map: EditSourcePieceDto[],
+	/**  見えている区間のために選んだ段のビン（フレーム）。 */
+	bin: number,
+	/**  置き場にある、選んだ段のタイルの番号の区間（半開）。 */
+	ready: EditSpanDto[],
+	/**  置き場にある、ビン 256 のタイルの番号の区間（メーター。作り始める所とその次を作る）。 */
+	fine: EditSpanDto[],
+	/**  まだ作っていないタイルがある（曲の全体の粗い段を含む。フロントは `work: true` を頼む）。 */
+	pending: boolean,
+	/**  曲の全体のうち作ったチャンクの、系列の最も低い値・最も高い値（0.01 dB）。作っていなければ null。 */
+	extent: EditDbRangeDto | null,
+	/**  曲の全体を作った（`extent` が全体のもの）。 */
+	complete: boolean,
+};
+
+/**  圧縮量の段の頼み（M18 段 5）。 */
+export type EditDynamicsRequestDto = {
+	/**  ノード（出力の時間の写しの連鎖にあるもの。系列を出さないノードなら状態は null）。 */
+	node: number,
+	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。 */
+	width: number,
+	/**  作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。 */
+	anchor: number | null,
+};
+
 /**  イコライザの曲線のバンド 1 つ（M17 段 2）。 */
 export type EditEqBandCurveDto = {
 	/**  引数のバンドの番号（外した・段のないバンドは出さない）。 */
@@ -1553,6 +1608,24 @@ export type EditEqCurveRequestDto = {
 	points: number,
 };
 
+/**  動くバンドの範囲（しきい値・幅（±）・attack・release・比）と既定。 */
+export type EditEqDynamicLimitsDto = {
+	thresholdMin: number | null,
+	thresholdMax: number | null,
+	rangeMax: number | null,
+	attackMin: number | null,
+	attackMax: number | null,
+	releaseMin: number | null,
+	releaseMax: number | null,
+	ratioMin: number | null,
+	ratioMax: number | null,
+	defaultThreshold: number | null,
+	defaultRange: number | null,
+	defaultAttack: number | null,
+	defaultRelease: number | null,
+	defaultRatio: number | null,
+};
+
 /**  直線位相の FIR の長さ・遅れ（M17 段 7。前のリンギングと上限の一言に使う）。 */
 export type EditEqFirDto = {
 	/**  タップの数。 */
@@ -1563,7 +1636,7 @@ export type EditEqFirDto = {
 	capped: boolean,
 };
 
-/**  イコライザ（`audio.eq` v1）の範囲と既定（M17 段 5。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。 */
+/**  イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。 */
 export type EditEqLimitsDto = {
 	/**  バンドの数・2 次の段の数の上限。 */
 	maxBands: number,
@@ -1582,6 +1655,8 @@ export type EditEqLimitsDto = {
 	/**  カットの傾き（dB/oct）と既定。 */
 	slopes: number[],
 	defaultSlope: number,
+	/**  動くバンド（ベル・シェルフの `dynamic`。M18 段 4）の範囲と既定。 */
+	dynamic: EditEqDynamicLimitsDto,
 };
 
 /**  書ける形式の一覧（形式の表の順で、アイテムの種類の行すべて）。 */
@@ -1904,6 +1979,18 @@ export type EditSaveStartedDto_Serialize = {
 	 *  同じになる）。画像・別名は null。文書を描けなくても null。
 	 */
 	lengths: EditAudioLengthsDto | null,
+};
+
+/**  表示だけの系列の信号（M18 段 5）。 */
+export type EditSeriesSignalDto = { type: "channel"; index: number } | { type: "mid" } | { type: "side" };
+
+/**  表示だけの系列 1 本が表すもの（M18 段 5）。 */
+export type EditSeriesSlotDto = {
+	/**  引数のバンドの番号（0 から。ダイナミック EQ の動くバンド。ダイナミクスは null）。 */
+	band: number | null,
+	signal: EditSeriesSignalDto,
+	/**  この信号に掛かるか（掛からない枠の値はいつも 0）。 */
+	active: boolean,
 };
 
 /**  ゼロ交差に寄せた位置。 */
@@ -2591,7 +2678,9 @@ export type IssueCode =
 /**  イコライザのバンドを外した（ナイキスト以上のハイカット・ノッチ、モノラルの S、3 チャンネル以上の M/S。警告。M17 段 2）。 */
 "bandDropped" | 
 /**  イコライザのバンドの周波数を 0.49 × レートに止めた（警告。M17 段 2）。 */
-"frequencyClamped";
+"frequencyClamped" | 
+/**  M/S を 2 チャンネルでない音声に指定したので使わなかった（警告。`audio.compress`。M18 段 2）。 */
+"midSideIgnored";
 
 /**  1 件のクレジット（null は未設定）。 */
 export type ItemCreditDto = {
@@ -3018,6 +3107,11 @@ export type OpDescriptor = {
 	version: number,
 	signature: Signature,
 	schema: ParamSchema,
+	/**
+	 *  今の版の実装へ引数を移して描く古い版（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこの版のノードを
+	 *  今の版の欄で直せる（引数の手を確定すると今の版に上がる。docs/editing.md §8.4。M18 段 4）。
+	 */
+	migrated: number[],
 };
 
 /**
@@ -3097,8 +3191,13 @@ export type ParamKind = { type: "int"; min: number; max: number; step: number } 
 { type: "margin" } | 
 /**  キャンバスの 1 辺の長さ（`{"px": n}`・`{"scale": …}`・`"keep"`・`{"multipleOf": n}`・`"pow2"`・`"longest"`。M14 段 1）。 */
 { type: "canvasLength" } | 
-/**  イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled }]`。M17 段 2。`ops::audio::eq`）。 */
-{ type: "eqBands" };
+/**
+ *  イコライザのバンドの列（`[{ type, freq, gainDb, q, slope, channel, enabled, dynamic? }]`。M17 段 2。`ops::audio::eq`）。
+ *  `dynamic` はバンドの動き（ダイナミック EQ）を許すか（`audio.eq` v2 だけ。M18 段 4）。
+ */
+{ type: "eqBands"; dynamic: boolean } | 
+/**  コンプレッサーの比（`min`〜`max` の数か、∞ を表す文字列 `"inf"`。M18 段 2。`ops::audio::compress`）。 */
+{ type: "compressionRatio"; min: number | null; max: number | null; step: number | null };
 
 /**  引数の記述の一覧。 */
 export type ParamSchema = {
@@ -3745,7 +3844,9 @@ export type TrashEmptiedDto = {
 };
 
 /**  引数の単位。 */
-export type Unit = "none" | "px" | "percent" | "degrees" | "db" | "lufs" | "ms" | "samples" | "hz" | "times";
+export type Unit = "none" | "px" | "percent" | "degrees" | "db" | 
+/**  トゥルーピークの dB（dBTP。リミッターの上限。M18 段 3）。 */
+"dbTp" | "lufs" | "ms" | "samples" | "hz" | "times";
 
 /**  ユニットのインスペクタ用の詳細。 */
 export type UnitDetailDto = {

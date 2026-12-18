@@ -1,9 +1,10 @@
-//! ファズの対象 `eq_args`（M17 段 9。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `eq_args`）：イコライザ（`audio.eq` v1。
-//! docs/editing.md §18.5・§18.6）の引数だけを変異させて、短い音声に当てる。
+//! ファズの対象 `eq_args`（M17 段 9。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `eq_args`）：イコライザ（`audio.eq` v2。
+//! docs/editing.md §18.5・§18.6・§18.8 の動くバンド）の引数だけを変異させて、短い音声に当てる。
 //!
 //! 入力のバイト列は、見出し（[`EQ_ARGS_HEADER`] バイト。[`EqArgsHead`]）と本文。本文が `{` で始まれば引数の JSON そのもの、
 //! ほかは 8 バイトずつのバンド（[`EqArgsBand`]。64 個まで）から引数の JSON の本文を組み立てる（凍結した範囲の中・端・外、
-//! ナイキストに対する位置、NaN・`1e999` のような JSON にない字句、型の違い、項目の省き、知らない項目を含む）。どちらも
+//! ナイキストに対する位置、NaN・`1e999` のような JSON にない字句、型の違い、項目の省き、知らない項目、動き（[`DYNAMICS`]）を
+//! 含む）。どちらも
 //! 本文を生のまま 1 ノードの文書に差し込み、エンジンの読み込み（`Engine::load`）から通す（[`check_eq_text`]）。音声は
 //! レート 8〜768 kHz・1〜3 チャンネル・0〜6,000 フレーム（ときどき状態の表の格子をまたぐ 65,533〜69,632 フレーム）で、
 //! 形（雑音・三角波・衝撃・無音・直流・矩形・ナイキストの交番・とても小さい雑音）・大きさ・NaN と ±∞ を混ぜるかを
@@ -174,7 +175,8 @@ pub struct EqArgsBand {
     pub q: u8,
     /// 傾き：0xF8 以上は凍結した値でないもの（下位 3 ビット）、ほかは `SLOPES[値 mod 8]`。
     pub slope: u8,
-    /// チャンネル：0xFF は知らない綴り、ほかは all・left・right・mid・side・all・mid・side の値 mod 8 番。
+    /// チャンネル：0xFF は知らない綴り、ほかは all・left・right・mid・side・all・mid・side の値 mod 8 番。0xFF でなく 7 ビットが
+    /// 立てば、動き（`dynamic`）を足す（3〜6 ビットで [`DYNAMICS`] の 16 通り。M18 段 4）。
     pub channel: u8,
     /// 旗：0 ビットはオフ、1〜5 ビットは q・slope・gainDb・channel・enabled を省く、6 ビットは知らない項目を足す、
     /// 7 ビットは傾きを小数（12.0）で書く。
@@ -197,7 +199,8 @@ impl EqArgsBand {
         ]
     }
 
-    fn read(b: &[u8]) -> Self {
+    /// バイト列から読む（足りない分は 0）。
+    pub fn read(b: &[u8]) -> Self {
         let at = |i: usize| b.get(i).copied().unwrap_or(0);
         Self {
             kind: at(0),
@@ -218,9 +221,9 @@ pub fn freq_code(hz: f64) -> u16 {
     (c * f64::from(0xEFFFu16)).round() as u16
 }
 
-/// 引数の JSON に書く値。
+/// 引数の JSON に書く値（`dyn_args` も使う）。
 #[derive(Debug, Clone, Copy)]
-enum Piece {
+pub(crate) enum Piece {
     Num(f64),
     /// レートに対する比（step が正なら次の浮動小数、負なら前）。
     Rel(f64, i8),
@@ -243,6 +246,27 @@ const KINDS: [&str; 9] = [
 ];
 
 const CHANNELS: [&str; 8] = ["all", "left", "right", "mid", "side", "all", "mid", "side"];
+
+/// バンドの動き（`dynamic` の値。M18 段 4）：既定・範囲の中・凍結した範囲の端（動かない比 1・動かない幅 0 を含む）・
+/// 範囲の外・JSON にない字句・型の違い・知らない項目・`null`（動きなし）。
+pub const DYNAMICS: [&str; 16] = [
+    "{}",
+    r#"{"thresholdDb":-24,"rangeDb":-6,"attackMs":10,"releaseMs":150,"ratio":4}"#,
+    r#"{"thresholdDb":-60,"rangeDb":30,"attackMs":0.1,"releaseMs":10,"ratio":100}"#,
+    r#"{"thresholdDb":0,"rangeDb":-30,"attackMs":250,"releaseMs":2500,"ratio":1}"#,
+    r#"{"thresholdDb":-50,"rangeDb":-30,"attackMs":0.1,"releaseMs":10,"ratio":100}"#,
+    r#"{"thresholdDb":-40,"rangeDb":0}"#,
+    r#"{"thresholdDb":-60.000001,"rangeDb":-12}"#,
+    r#"{"rangeDb":30.000001}"#,
+    r#"{"ratio":0.5}"#,
+    r#"{"attackMs":0}"#,
+    r#"{"releaseMs":1e999}"#,
+    r#"{"thresholdDb":NaN}"#,
+    r#"{"rangeDb":"6"}"#,
+    r#"{"x":1}"#,
+    "null",
+    "true",
+];
 
 const FREQ_EDGES: [Piece; 16] = [
     Piece::Num(10.0),
@@ -313,18 +337,18 @@ const BAD_SLOPES: [&str; 8] = [
 ];
 
 /// JSON の物を書く（項目の区切りを数える）。
-struct Obj<'a> {
+pub(crate) struct Obj<'a> {
     out: &'a mut String,
     first: bool,
 }
 
 impl<'a> Obj<'a> {
-    fn open(out: &'a mut String) -> Self {
+    pub(crate) fn open(out: &'a mut String) -> Self {
         out.push('{');
         Self { out, first: true }
     }
 
-    fn key(&mut self, k: &str) -> &mut String {
+    pub(crate) fn key(&mut self, k: &str) -> &mut String {
         if !self.first {
             self.out.push(',');
         }
@@ -335,19 +359,19 @@ impl<'a> Obj<'a> {
         self.out
     }
 
-    fn close(self) {
+    pub(crate) fn close(self) {
         self.out.push('}');
     }
 }
 
-fn write_num(out: &mut String, x: f64) {
+pub(crate) fn write_num(out: &mut String, x: f64) {
     match serde_json::Number::from_f64(x) {
         Some(n) => out.push_str(&n.to_string()),
         None => out.push_str("null"),
     }
 }
 
-fn write_piece(out: &mut String, p: Piece, rate: f64) {
+pub(crate) fn write_piece(out: &mut String, p: Piece, rate: f64) {
     match p {
         Piece::Num(x) => write_num(out, x),
         Piece::Rel(k, step) => {
@@ -373,7 +397,14 @@ fn unit(v: u8) -> f64 {
     f64::from(v) / f64::from(0xEFu8)
 }
 
-fn write_band(out: &mut String, b: &EqArgsBand, rate: f64) {
+/// バンドの動き（[`EqArgsBand::channel`] の 7 ビットが立てば [`DYNAMICS`] の 1 つ）。
+pub(crate) fn table_dynamic(b: &EqArgsBand) -> Option<&'static str> {
+    (b.channel != 0xFF && b.channel & 0x80 != 0)
+        .then(|| DYNAMICS[usize::from((b.channel >> 3) & 0x0F)])
+}
+
+/// バンド 1 つを書く（`dynamic` は動きの項目の値の字句。None は書かない）。
+pub(crate) fn write_band(out: &mut String, b: &EqArgsBand, rate: f64, dynamic: Option<&str>) {
     let kind = (b.kind != 0xFF).then(|| usize::from(b.kind % 9));
     let shelf = matches!(kind, Some(1 | 2));
     let mut o = Obj::open(out);
@@ -428,6 +459,9 @@ fn write_band(out: &mut String, b: &EqArgsBand, rate: f64) {
         o.key("enabled")
             .push_str(if b.flags & 0x01 == 0 { "true" } else { "false" });
     }
+    if let Some(d) = dynamic {
+        o.key("dynamic").push_str(d);
+    }
     if b.flags & 0x40 != 0 {
         o.key("x").push('1');
     }
@@ -446,7 +480,8 @@ pub fn params_text(head: &EqArgsHead, body: &[u8]) -> String {
             if i > 0 {
                 bands.push(',');
             }
-            write_band(bands, &EqArgsBand::read(b), rate);
+            let band = EqArgsBand::read(b);
+            write_band(bands, &band, rate, table_dynamic(&band));
         }
         bands.push(']');
     }
@@ -544,9 +579,10 @@ pub fn eq_args_signal(head: &EqArgsHead, seed: u64) -> Result<Value, EngineError
 pub enum EqOutcome {
     /// 読み込み・推論が断った。
     Refused,
-    /// 描いた（段がない＝出力の利得だけか、最小位相か、直線位相か）。
+    /// 描いた（段がない＝出力の利得だけか、最小位相か、最小位相で動くバンドがあるか、直線位相か）。
     Plain,
     Minimum,
+    Dynamic,
     Linear,
 }
 
@@ -564,10 +600,121 @@ fn curve_freqs(p: &EqParams, rate: u32) -> Vec<f64> {
     f
 }
 
-fn first_diff(a: &[f32], b: &[f32]) -> Option<usize> {
+pub(crate) fn first_diff(a: &[f32], b: &[f32]) -> Option<usize> {
     a.iter()
         .zip(b)
         .position(|(x, y)| x.to_bits() != y.to_bits())
+}
+
+/// 利得の上限（dB。有限な入力が f32 にあふれうるかの見積もり）：バンドごとの正の利得（動くバンドは幅の向きへ動いた先）・
+/// シェルフの肩のこぶ・M/S から戻す 2 倍・段ごとの時間領域の行き過ぎの余裕と、出力の利得。
+pub(crate) fn eq_bound_db(p: &EqParams, resolved: &eq::Resolved) -> f64 {
+    resolved
+        .bands
+        .iter()
+        .map(|b| {
+            let band = p.bands.get(b.index);
+            let gain = band
+                .filter(|band| band.kind.has_gain())
+                .map_or(0.0, |band| {
+                    let moved = b
+                        .dynamic
+                        .map_or(0.0, |d| crate::math::max(0.0, d.dynamic.range_db));
+                    crate::math::max(0.0, band.gain_db + moved)
+                });
+            // シェルフの肩のこぶ（Q が大きいと利得を約 20·log10(2Q) dB 超える）
+            let shelf = band
+                .filter(|band| {
+                    matches!(band.kind, eq::BandType::LowShelf | eq::BandType::HighShelf)
+                })
+                .map_or(0.0, |band| {
+                    crate::math::gain_to_db(crate::math::max(1.0, 2.0 * band.q))
+                });
+            // M/S から L/R へ戻すと、振幅は最大 2 倍
+            let ms = if band.is_some_and(|band| {
+                matches!(band.channel, eq::BandChannel::Mid | eq::BandChannel::Side)
+            }) {
+                6.03
+            } else {
+                0.0
+            };
+            // 段ごとの時間領域の行き過ぎ（1 に対する応答の絶対値の和は振幅の山を超える）・共振の余裕
+            gain + shelf + ms + 12.0 * b.sections.len() as f64
+        })
+        .sum::<f64>()
+        + crate::math::max(0.0, p.gain_db)
+}
+
+/// E18：核を 2 つの区切りで順に描いた値・組を一度に描く口・単独の区間（長さに止める）が、実行器の描いた値 `outs` と
+/// ビット一致する。違えばその場所の説明。
+pub(crate) fn check_chunked(
+    kernel: &dyn crate::audio::AudioKernel,
+    outs: &[Arc<Vec<f32>>],
+    chunks: [usize; 2],
+    sub: (u64, u64),
+) -> Result<(), String> {
+    let channels = outs.len();
+    let len = outs.first().map_or(0, |p| p.len());
+    let kerr = |e: EngineError| format!("核が描けません: {e}");
+    for chunk in chunks {
+        let step = chunk.max(1);
+        for (ch, want) in outs.iter().enumerate() {
+            let mut got = vec![0f32; len];
+            let mut start = 0usize;
+            while start < len {
+                let end = start.saturating_add(step).min(len);
+                kernel
+                    .render(ch, start as u64, &mut got[start..end])
+                    .map_err(kerr)?;
+                start = end;
+            }
+            if let Some(k) = first_diff(&got, want) {
+                return Err(format!(
+                    "区切り {chunk}・チャンネル {ch}・フレーム {k}：核 {} と実行器 {} が違います",
+                    got[k], want[k]
+                ));
+            }
+        }
+    }
+    let w = kernel.lane_width();
+    if w == 0 || !channels.is_multiple_of(w) {
+        return Err(format!(
+            "組の幅 {w} が {channels} チャンネルを割り切りません"
+        ));
+    }
+    let step = chunks[0].max(1);
+    for lane in 0..channels / w {
+        let mut got = vec![vec![0f32; len]; w];
+        let mut start = 0usize;
+        while start < len {
+            let end = start.saturating_add(step).min(len);
+            let mut refs: Vec<&mut [f32]> = got.iter_mut().map(|g| &mut g[start..end]).collect();
+            kernel
+                .render_lane(lane, start as u64, &mut refs)
+                .map_err(kerr)?;
+            start = end;
+        }
+        for (c, g) in got.iter().enumerate() {
+            if let Some(k) = first_diff(g, &outs[lane * w + c]) {
+                return Err(format!(
+                    "組 {lane} のチャンネル {c}・フレーム {k}：組を一度に描く口が実行器と違います"
+                ));
+            }
+        }
+    }
+    let s = (sub.0 as usize).min(len);
+    let e = (sub.1 as usize).clamp(s, len);
+    for (ch, want) in outs.iter().enumerate() {
+        let mut got = vec![0f32; e - s];
+        kernel.render(ch, s as u64, &mut got).map_err(kerr)?;
+        if let Some(k) = first_diff(&got, &want[s..e]) {
+            return Err(format!(
+                "区間 [{s}, {e})・チャンネル {ch}・フレーム {}：単独で描いた値が実行器と違います",
+                s + k
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// イコライザの引数 `params`（JSON）を音声 `input` に当てて確かめる（モジュールの説明）。`chunks` は核を順に描く区切り 2 つ、
@@ -605,7 +752,12 @@ pub fn check_eq_text(
     };
     let (rate, channels, len) = (audio.rate(), audio.channels(), audio.frames());
     let mut template = Graph::new_single();
-    template.push_linear("audio.eq", 1, serde_json::json!({ "bands": [] }), 0)?;
+    template.push_linear(
+        "audio.eq",
+        <crate::ops::audio::eq::Eq as crate::op::Op>::VERSION,
+        serde_json::json!({ "bands": [] }),
+        0,
+    )?;
     let canon = template.to_canonical_json()?;
     let at = canon
         .windows(PARAMS_MARK.len())
@@ -643,8 +795,10 @@ pub fn check_eq_text(
         .map_err(|e| internal(format!("compile を通った引数が読めません: {e}")))?;
     let resolved = eq::resolve(&p, rate, channels)
         .map_err(|e| internal(format!("compile を通った引数を推論の扱いが断ります: {e}")))?;
+    let moving = resolved.bands.iter().any(|b| b.dynamic.is_some());
     let outcome = match (resolved.bands.is_empty(), p.phase) {
         (true, _) => EqOutcome::Plain,
+        (false, eq::Phase::Minimum) if moving => EqOutcome::Dynamic,
         (false, eq::Phase::Minimum) => EqOutcome::Minimum,
         (false, eq::Phase::Linear) => EqOutcome::Linear,
     };
@@ -715,35 +869,7 @@ pub fn check_eq_text(
         .flat_map(|p| p.iter())
         .filter(|x| x.is_finite())
         .fold(0.0f64, |m, x| crate::math::max(m, f64::from(x.abs())));
-    let bound_db: f64 = resolved
-        .bands
-        .iter()
-        .map(|b| {
-            let band = p.bands.get(b.index);
-            let gain = band
-                .filter(|band| band.kind.has_gain())
-                .map_or(0.0, |band| crate::math::max(0.0, band.gain_db));
-            // シェルフの肩のこぶ（Q が大きいと利得を約 20·log10(2Q) dB 超える）
-            let shelf = band
-                .filter(|band| {
-                    matches!(band.kind, eq::BandType::LowShelf | eq::BandType::HighShelf)
-                })
-                .map_or(0.0, |band| {
-                    crate::math::gain_to_db(crate::math::max(1.0, 2.0 * band.q))
-                });
-            // M/S から L/R へ戻すと、振幅は最大 2 倍
-            let ms = if band.is_some_and(|band| {
-                matches!(band.channel, eq::BandChannel::Mid | eq::BandChannel::Side)
-            }) {
-                6.03
-            } else {
-                0.0
-            };
-            // 段ごとの時間領域の行き過ぎ（1 に対する応答の絶対値の和は振幅の山を超える）・共振の余裕
-            gain + shelf + ms + 12.0 * b.sections.len() as f64
-        })
-        .sum::<f64>()
-        + crate::math::max(0.0, p.gain_db);
+    let bound_db = eq_bound_db(&p, &resolved);
     let may_overflow = peak_in * crate::math::db_to_gain(bound_db) >= f64::from(f32::MAX) / 2.0;
     for (ch, (i, o)) in ins.iter().zip(&outs).enumerate() {
         for (k, (x, y)) in i.iter().zip(o.iter()).enumerate() {
@@ -764,7 +890,10 @@ pub fn check_eq_text(
     // E18：核を区切って描いても実行器の描画とビット一致
     let op = engine
         .registry()
-        .get("audio.eq", 1)
+        .get(
+            "audio.eq",
+            <crate::ops::audio::eq::Eq as crate::op::Op>::VERSION,
+        )
         .ok_or_else(|| internal("登録表にありません".into()))?;
     let any = op
         .parse(&params)
@@ -779,65 +908,8 @@ pub fn check_eq_text(
     if (kernel.rate(), kernel.channels(), kernel.frames()) != (rate, channels, len as u64) {
         return Err(internal("核の形が入力と違います".into()));
     }
-    let kerr = |e: EngineError| internal(format!("核が描けません: {e}"));
-    for chunk in chunks {
-        let step = chunk.max(1);
-        for (ch, want) in outs.iter().enumerate() {
-            let mut got = vec![0f32; len];
-            let mut start = 0usize;
-            while start < len {
-                let end = start.saturating_add(step).min(len);
-                kernel
-                    .render(ch, start as u64, &mut got[start..end])
-                    .map_err(kerr)?;
-                start = end;
-            }
-            if let Some(k) = first_diff(&got, want) {
-                return Err(internal(format!(
-                    "区切り {chunk}・チャンネル {ch}・フレーム {k}：核 {} と実行器 {} が違います（{outcome:?}）",
-                    got[k], want[k]
-                )));
-            }
-        }
-    }
-    let w = kernel.lane_width();
-    if w == 0 || channels % w != 0 {
-        return Err(internal(format!(
-            "組の幅 {w} が {channels} チャンネルを割り切りません"
-        )));
-    }
-    let step = chunks[0].max(1);
-    for lane in 0..channels / w {
-        let mut got = vec![vec![0f32; len]; w];
-        let mut start = 0usize;
-        while start < len {
-            let end = start.saturating_add(step).min(len);
-            let mut refs: Vec<&mut [f32]> = got.iter_mut().map(|g| &mut g[start..end]).collect();
-            kernel
-                .render_lane(lane, start as u64, &mut refs)
-                .map_err(kerr)?;
-            start = end;
-        }
-        for (c, g) in got.iter().enumerate() {
-            if let Some(k) = first_diff(g, &outs[lane * w + c]) {
-                return Err(internal(format!(
-                    "組 {lane} のチャンネル {c}・フレーム {k}：組を一度に描く口が実行器と違います（{outcome:?}）"
-                )));
-            }
-        }
-    }
-    let s = (sub.0 as usize).min(len);
-    let e = (sub.1 as usize).clamp(s, len);
-    for (ch, want) in outs.iter().enumerate() {
-        let mut got = vec![0f32; e - s];
-        kernel.render(ch, s as u64, &mut got).map_err(kerr)?;
-        if let Some(k) = first_diff(&got, &want[s..e]) {
-            return Err(internal(format!(
-                "区間 [{s}, {e})・チャンネル {ch}・フレーム {}：単独で描いた値が実行器と違います（{outcome:?}）",
-                s + k
-            )));
-        }
-    }
+    check_chunked(kernel.as_ref(), &outs, chunks, sub)
+        .map_err(|m| internal(format!("{m}（{outcome:?}）")))?;
     Ok(outcome)
 }
 
@@ -950,7 +1022,10 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let engine = Engine::new()?;
     let op = engine
         .registry()
-        .get("audio.eq", 1)
+        .get(
+            "audio.eq",
+            <crate::ops::audio::eq::Eq as crate::op::Op>::VERSION,
+        )
         .ok_or_else(|| EngineError::Internal("audio.eq がありません".into()))?;
     for (i, ex) in op.examples()?.iter().enumerate() {
         let body = crate::digest::canonical(&ex.params)?;
@@ -1157,6 +1232,43 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         channel: 0xFF,
         ..plain
     }));
+    // 動き（M18 段 4）：表の 16 通りを 1 つずつベルに（受け付けるものも断るものも）、動かせない型の動き（断る）、
+    // L/R・M/S の動くバンドの組を最小位相（短い音声と状態の表の格子をまたぐ長い音声）と直線位相（断る）で
+    for k in 0..16u8 {
+        seeds.push(one(EqArgsBand {
+            channel: 0x80 | k << 3,
+            ..plain
+        }));
+    }
+    seeds.push(one(EqArgsBand {
+        kind: 3,
+        channel: 0x88,
+        ..plain
+    }));
+    let moving = [
+        band(0, 1_000.0, 0x90, 0x40, 1, 0x88, 0),
+        band(1, 150.0, 0xB0, 0x30, 1, 0x93, 0),
+        band(2, 6_000.0, 0x50, 0x30, 1, 0xA4, 0),
+        band(0, 3_000.0, 0x70, 0x80, 1, 0x91, 0),
+        band(0, 500.0, 0xEF, 0x40, 1, 0x90, 0),
+        band(3, 40.0, 0, 0, 3, 0, 0),
+    ];
+    seeds.push(eq_args_input(
+        &head(48_000, 1, 3_000, 0, 0x32, 1),
+        &bands(&moving),
+    ));
+    seeds.push(eq_args_input(
+        &head(48_000, 1, 1_000, 0x80, 0x9A, 1),
+        &bands(&moving),
+    ));
+    seeds.push(eq_args_input(
+        &head(44_100, 1, 4_000, 0x41, 0x45, 1),
+        &bands(&moving),
+    ));
+    seeds.push(eq_args_input(
+        &head(48_000, 1, 3_000, 0, 0x32, 2),
+        &bands(&moving),
+    ));
     // 段のない引数（出力の利得だけ・オフのバンドだけ・0 dB のベルだけ）
     seeds.push(eq_args_input(
         &head(16_000, 1, 800, 0, 0x21, 2 | 10 << 2),

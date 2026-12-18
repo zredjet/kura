@@ -35,6 +35,7 @@ import {
   addableOps,
   hasLaterPaint,
   opName,
+  editableSpec,
   opSpec,
   paramsOf,
   paramValue,
@@ -178,14 +179,23 @@ export interface ParamTime {
  * （矩形・点・大きさを「指定する」にしたとき・長さを px にしたとき）に使う。
  */
 /**
- * 引数の欄の差し込み（種類のモジュールが渡す。核は音声のストアを読まない）：`eqBands` はイコライザのバンドの列の欄、
+ * 引数の欄の差し込み（種類のモジュールが渡す。核は音声のストアを読まない）：`eqBands` はイコライザ（`audio.eq` の `bands`。
+ * コンプレッサーのサイドチェーンのバンドの列は段 5 まで数だけ）のバンドの列の欄、
  * `hidden` はその操作のその引数を出さない、`note` は各欄の下に置く一言（出さないなら null を返す。イコライザの位相の欄の
  * 下の前のリンギングの一言。M17 段 7）。
  */
 export interface ParamFieldOverrides {
   eqBands?: ComponentType<{ node: number }>;
+  /** コンプレッサーのサイドチェーンのフィルタ（`audio.compress` の `sidechain`。M18 段 5：要約と［スペクトルで直す］）。 */
+  sidechain?: ComponentType<{ node: number }>;
   hidden?(op: string, key: string): boolean;
   note?: ComponentType<{ node: number; op: string; param: string }>;
+  /**
+   * 引数の欄の間に置く見出し（M18 段 5：伝達の曲線とメーター）。`headerAfter` が返す引数の欄の下に置き、null なら欄の
+   * 前に置く。出さないなら部品が null を返す。
+   */
+  header?: ComponentType<{ node: number; op: string }>;
+  headerAfter?(op: string): string | null;
 }
 
 function ParamsPanel({
@@ -204,7 +214,8 @@ function ParamsPanel({
   const warnings = useEditorStore((s) => s.warnings);
   const headingId = useId();
   if (selected === null || !node) return <p className={styles.opsHint}>{t.opsHint}</p>;
-  const desc = opSpec(node.op, node.v);
+  // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
+  const desc = editableSpec(node.op, node.v);
   const latest = opSpec(node.op);
   const params = paramsOf(node);
   const all = [...issues, ...warnings];
@@ -217,11 +228,16 @@ function ParamsPanel({
     const basic = shownParams.basic.filter(keep);
     const advanced = shownParams.advanced.filter(keep);
     const EqBands = fields?.eqBands;
+    const Sidechain = fields?.sidechain;
     const Note = fields?.note;
+    const Header = fields?.header;
+    const headerAfter = fields?.headerAfter?.(node.op) ?? null;
     // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
     const bare = (spec: (typeof basic)[number]) =>
-      spec.kind.type === 'eqBands' && EqBands ? (
+      spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
         <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
+      ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
+        <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
       ) : (
         <ParamField
           key={`${node.id}:${spec.key}`}
@@ -235,11 +251,14 @@ function ParamsPanel({
           time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
         />
       );
+    const header = Header ? <Header key={`${node.id}:header`} node={node.id} op={node.op} /> : null;
+    const headerPlaced = headerAfter !== null && basic.some((spec) => spec.key === headerAfter);
     const field = (spec: (typeof basic)[number]) =>
-      Note ? (
+      Note || (header && spec.key === headerAfter) ? (
         <Fragment key={`${node.id}:${spec.key}`}>
           {bare(spec)}
-          <Note node={node.id} op={node.op} param={spec.key} />
+          {Note && <Note node={node.id} op={node.op} param={spec.key} />}
+          {spec.key === headerAfter && header}
         </Fragment>
       ) : (
         bare(spec)
@@ -249,6 +268,7 @@ function ParamsPanel({
         <p className={styles.opsHint}>{t.noParams}</p>
       ) : (
         <>
+          {!headerPlaced && header}
           {basic.map(field)}
           {advanced.length > 0 && (
             <details className={styles.advanced}>

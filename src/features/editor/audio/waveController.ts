@@ -24,12 +24,16 @@
  *   目盛り・全体図・選択・旗・カーソルと、段の周波数の目盛り・名前だけを描く。段の数はスペクトログラムのチャンネルの数。見えて
  *   いる区間の段と PCM は取らない（全体図の最も粗い段だけ）。頼みに `spectro` を載せ、描くたびに `onRender` で下の面に同じ
  *   窓と割り付けを渡す。
+ * - 圧縮量の重ね（M18 段 5。`setDynamics`）：頼みに `dynamics` を載せ、届いた段（`DynamicsFeed`）から、コンプレッサー・
+ *   リミッターを選んでいる波形の面では列ごと・段ごとの最も深い量を場面の `gr` に入れる（描くのは `drawWave`）。メーター・
+ *   ダイナミック EQ の今の利得も同じ段を読む（`dyn.sampleAt`）。
  * - 描く関数・取得・時計は差し込める（テスト）。
  */
 
 import type {
   EditAudioView,
   EditAudioViewport,
+  EditDynamicsDto,
   EditMarkerDto,
   EditPeaksInfoDto,
   EditSpanDto,
@@ -38,6 +42,8 @@ import type {
 } from '../../../ipc/edit';
 import { editPcmUrl, editPeaksUrl } from '../../../ipc/media';
 import { readPcmWav } from '../../../lib/asset/wav';
+import { DynamicsFeed } from './dynFeed';
+import { dynBinOrder, fillGrColumns, type GrDeepest, grLanes, type GrScale } from './dynTiles';
 import {
   alignSpan,
   CHUNK,
@@ -131,6 +137,10 @@ export interface WaveColors {
   overviewFrame: string;
   /** メディアの上の文字（スペクトログラムの段の周波数と名前。M17 段 8）。 */
   mediaText: string;
+  /** 圧縮量の重ねの塗り・目盛りの線・最も深い所の印の縁（M18 段 5）。 */
+  grFill: string;
+  grTick: string;
+  markerRing: string;
 }
 
 /** 描く大きさ（CSS px）と文字。 */
@@ -183,6 +193,19 @@ export const EMPTY_OVERLAY: WaveOverlay = {
   markers: [],
 };
 
+/** 圧縮量の重ね（M18 段 5。各段の上から下へ、波形の後ろに描く）。 */
+export interface WaveGr {
+  /** 列 → 段の最も深い量（dB。0 以下）と、埋めた列。 */
+  values: Float32Array;
+  has: Uint8Array;
+  /** 尺（dB）：段の高さの `GR_HEIGHT` の割合がこの深さ。 */
+  scale: GrScale;
+  /** 札に添える言葉（どの段にも系列の最も深い量を描くとき。チャンネルごとなら null）。 */
+  note: 'midSide' | 'channels' | null;
+  /** 見えている範囲の最も深い所（印と吹き出し）。 */
+  deepest: GrDeepest | null;
+}
+
 /** 1 回の描画の中身。 */
 export interface WaveScene {
   /** canvas の大きさ（装置の画素）と比。 */
@@ -215,6 +238,8 @@ export interface WaveScene {
   metrics: WaveMetrics;
   /** スペクトログラムの面なら段の目盛り（段の中身を描かない）。 */
   spectro: SpectroLabels | null;
+  /** 圧縮量の重ね（出さなければ null）。 */
+  gr: WaveGr | null;
 }
 
 export type DrawWave = (canvas: HTMLCanvasElement, scene: WaveScene) => void;
@@ -282,6 +307,10 @@ export interface WaveOptions {
   onIdle?(viewport: EditAudioViewport, force: boolean): void;
   /** 描いた（スペクトログラムの面が同じ描く時刻に同じ窓で描く。M17 段 8）。 */
   onRender?(scene: WaveScene): void;
+  /** 圧縮量の段が届いた・替わった（メーター・スペクトルの面が描き直す。M18 段 5）。 */
+  onDynamics?(): void;
+  /** 圧縮量のタイルが置き場から追い出されていた（表示を頼み直す）。 */
+  onDynStale?(): void;
 }
 
 /** テストと、色を読めないときの既定（CSS の変数の名前。canvas はそのまま色にできないので、面がつなぐときに読む）。 */
@@ -298,6 +327,9 @@ export const DEFAULT_COLORS: WaveColors = {
   overviewWindow: 'gray',
   overviewFrame: 'gray',
   mediaText: 'white',
+  grFill: 'orange',
+  grTick: 'gray',
+  markerRing: 'black',
 };
 
 export const DEFAULT_METRICS: WaveMetrics = { ruler: 20, overview: 24, font: '11px sans-serif' };
@@ -355,6 +387,13 @@ export class WaveController {
   /** スペクトログラムの面の段の目盛りと頼み（M17 段 8）。 */
   private spectroLabels: SpectroLabels | null = null;
   private spectroReq: EditSpectroRequestDto | null = null;
+  /** 圧縮量を波形に重ねるか（コンプレッサー・リミッターを選んでいる波形の面。M18 段 5）。 */
+  private grOverlay = false;
+  private grValues = new Float32Array(0);
+  private grHas = new Uint8Array(0);
+  /** 前の鍵の重ね（新しい鍵の列がない所を埋める）。 */
+  private grPrevValues = new Float32Array(0);
+  private grPrevHas = new Uint8Array(0);
   private stripLanes = new Float32Array(0);
   private stripHas = new Uint8Array(0);
   private tileLoads = 0;
@@ -382,10 +421,14 @@ export class WaveController {
   private readonly scheduler: WaveScheduler;
   readonly pcm: PcmChunkCache;
   readonly tiles: PeakTileCache;
+  /** 圧縮量の段（M18 段 5）。 */
+  readonly dyn: DynamicsFeed;
   colors: WaveColors;
   metrics: WaveMetrics;
-  /** 描いた時間（ms）を受ける（波形の描画の自己点検 `VITE_KURA_CHECK`）。 */
-  renderProbe: ((ms: number) => void) | null = null;
+  /** 描いた時間（ms）と場面を受ける（波形の描画の自己点検 `VITE_KURA_CHECK`。場面は圧縮量の重ねがあったか）。 */
+  renderProbe: ((ms: number, scene: WaveScene) => void) | null = null;
+  /** 描いた場面を受ける（圧縮量の吹き出しを動かす。面が付ける）。 */
+  sceneProbe: ((scene: WaveScene) => void) | null = null;
   /** 取りに行った数（自己点検）。 */
   readonly stats = { tileLoads: 0, pcmLoads: 0 };
 
@@ -399,6 +442,14 @@ export class WaveController {
     this.metrics = options.metrics ?? DEFAULT_METRICS;
     this.now = options.now ?? (() => Date.now());
     this.failedPcm = new FailureMarks(this.now);
+    this.dyn = new DynamicsFeed({
+      fetch: (url) => this.fetch(url),
+      onChange: () => {
+        this.invalidate();
+        this.options.onDynamics?.();
+      },
+      onStale: () => this.options.onDynStale?.(),
+    });
   }
 
   // ===== 面 =====
@@ -444,6 +495,7 @@ export class WaveController {
   setSession(session: string | null): void {
     this.session = session;
     this.stalls = 0;
+    this.dyn.setSession(session);
   }
 
   /** 開いたときの形（最初の表示が届くまで。全体を表示する）。 */
@@ -572,6 +624,11 @@ export class WaveController {
     return this.strip;
   }
 
+  /** 圧縮量を波形に重ねるか（M18 段 5）。 */
+  get grOverlayMode(): boolean {
+    return this.grOverlay;
+  }
+
   /**
    * スペクトログラムの面にする（M17 段 8）：段の中身を描かず、段の数は `labels.names` の数。見えている区間の段と PCM は取らない
    * （全体図の最も粗い段だけ）。null で波形に戻す。
@@ -601,6 +658,25 @@ export class WaveController {
     if (JSON.stringify(req) === JSON.stringify(this.spectroReq)) return;
     this.spectroReq = req === null ? null : { ...req };
     if (!this.interacting || this.solving) this.scheduleIdle();
+  }
+
+  /**
+   * 圧縮量の段（M18 段 5）：頼むノード（null なら頼まない）・作り始める所（出力のフレーム）・波形に重ねるか。ノードか作り
+   * 始める所が替わったら止まって 150 ms で頼む。
+   */
+  setDynamics(req: { node: number | null; anchor: number | null; overlay: boolean }): void {
+    const nodeChanged = this.dyn.setNode(req.node);
+    const anchorChanged = this.dyn.setAnchor(req.anchor);
+    if (this.grOverlay !== req.overlay) {
+      this.grOverlay = req.overlay;
+      this.invalidate();
+    }
+    if (
+      (nodeChanged || (anchorChanged && req.node !== null)) &&
+      (!this.interacting || this.solving)
+    ) {
+      this.scheduleIdle();
+    }
   }
 
   /** 出力の長さ（フレーム）。 */
@@ -772,10 +848,12 @@ export class WaveController {
     // spec・spectro・audition は頼むときだけ載せる（今までと同じ頼み：同じものを送らない比べが崩れない）
     const withSpec = this.spec ? { ...vp, spec: this.spec } : vp;
     const withSpectro = this.spectroReq ? { ...withSpec, spectro: this.spectroReq } : withSpec;
+    const dynamics = this.dyn.request(this.inner().w);
+    const withDyn = dynamics ? { ...withSpectro, dynamics } : withSpectro;
     return this.auditionBypass === null
-      ? withSpectro
+      ? withDyn
       : {
-          ...withSpectro,
+          ...withDyn,
           audition: { bypass: this.auditionBypass, spans: this.extraSpans.slice(0, MAX_SPANS) },
         };
   }
@@ -811,6 +889,7 @@ export class WaveController {
     }
     if (peaks.rev !== this.peaks?.rev) this.failedTiles.clear();
     this.peaks = peaks;
+    this.dyn.apply(view.dynamics, view.solving !== null);
     if (reshaped) {
       this.w = this.fitMode ? fitView(shape.frames) : clampWindow(this.w, shape.frames);
     }
@@ -931,6 +1010,7 @@ export class WaveController {
   /** 足りないタイル・PCM を取りに行く（全体図の最も粗い段 → 見ている区間の段 → PCM の順）。 */
   private pump(): void {
     if (this.disposed || !this.session) return;
+    this.dyn.pump(this.w);
     const peaks = this.peaks;
     const total = this.total;
     if (peaks && peaks.rev !== null && peaks.frames > 0) {
@@ -1252,6 +1332,61 @@ export class WaveController {
       colors: this.colors,
       metrics: this.metrics,
       spectro: this.spectroLabels,
+      gr: this.grScene(columns, shownChannels),
+    };
+  }
+
+  /** 圧縮量の重ね（波形の面でコンプレッサー・リミッターを選んでいて、段が届いていれば）。 */
+  private grScene(columns: number, lanes: number): WaveGr | null {
+    const info = this.dyn.state;
+    if (!this.grOverlay || !info || this.strip || this.spectroLabels || columns <= 0) return null;
+    const assign = grLanes(info.layout, info.outChannels, lanes);
+    const size = columns * lanes;
+    if (this.grValues.length < size) this.grValues = new Float32Array(size);
+    if (this.grHas.length < columns) this.grHas = new Uint8Array(columns);
+    const fill = (layer: EditDynamicsDto, values: Float32Array, has: Uint8Array) =>
+      fillGrColumns(
+        {
+          cache: this.dyn.cache,
+          key: layer.key,
+          frames: layer.frames,
+          map: layer.map,
+          bins: dynBinOrder(layer.bin),
+          lanes:
+            layer === info ? assign.lanes : grLanes(layer.layout, layer.outChannels, lanes).lanes,
+          start: this.w.start,
+          span: this.w.span,
+          columns,
+        },
+        values,
+        has,
+      );
+    let deepest = fill(info, this.grValues, this.grHas);
+    // 新しい鍵の列がない所は前の鍵の絵で埋める（作っている間・操作中）
+    const prev = this.dyn.previous;
+    if (prev && this.grHas.subarray(0, columns).includes(0)) {
+      if (this.grPrevValues.length < size) this.grPrevValues = new Float32Array(size);
+      if (this.grPrevHas.length < columns) this.grPrevHas = new Uint8Array(columns);
+      fill(prev, this.grPrevValues, this.grPrevHas);
+      for (let c = 0; c < columns; c++) {
+        if (this.grHas[c] || !this.grPrevHas[c]) continue;
+        this.grHas[c] = 1;
+        for (let l = 0; l < lanes; l++) {
+          const v = this.grPrevValues[c * lanes + l] ?? 0;
+          this.grValues[c * lanes + l] = v;
+          if (v < (deepest?.db ?? 0)) {
+            const frame = this.w.start + ((c + 0.5) * this.w.span) / columns;
+            deepest = { column: c, lane: l, db: v, frame };
+          }
+        }
+      }
+    }
+    return {
+      values: this.grValues,
+      has: this.grHas,
+      scale: this.dyn.scale,
+      note: assign.merged,
+      deepest,
     };
   }
 
@@ -1316,7 +1451,8 @@ export class WaveController {
     const scene = this.scene();
     if (this.canvas) this.draw(this.canvas, scene);
     this.options.onRender?.(scene);
-    if (probe) probe(performance.now() - t0);
+    this.sceneProbe?.(scene);
+    if (probe) probe(performance.now() - t0, scene);
   }
 
   /** 何で描いたか（最後の描画。テスト）。 */
@@ -1350,5 +1486,6 @@ export class WaveController {
     this.canvas = null;
     this.loadingTiles.clear();
     this.loadingPcm.clear();
+    this.dyn.dispose();
   }
 }

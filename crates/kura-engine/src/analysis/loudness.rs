@@ -151,8 +151,9 @@ const TRUE_PEAK: [[i32; 4]; 12] = [
 /// 中止を確かめる間隔（標本）。
 const CHECK_EVERY: usize = 1 << 16;
 
-/// トゥルーピークの係数（相 q・行 r）。値は `TRUE_PEAK[r][q] / 8192`（f64）。
-fn true_peak_coefficients() -> [[f64; 12]; 4] {
+/// トゥルーピークの係数（相 q・行 r）。値は `TRUE_PEAK[r][q] / 8192`（f64）。リミッターの検出と確かめて直す段
+/// （`audio::limiter`）も同じ係数を使う。
+pub fn true_peak_coefficients() -> [[f64; 12]; 4] {
     let mut c = [[0f64; 12]; 4];
     for (q, cq) in c.iter_mut().enumerate() {
         for (slot, row) in cq.iter_mut().zip(TRUE_PEAK.iter()) {
@@ -412,18 +413,28 @@ fn true_peak_window(w: &[f64], coef: &[[f64; 12]; 4]) -> (f64, f64) {
         let Some(win) = win.first_chunk::<12>() else {
             continue;
         };
-        for cq in coef {
-            let mut y = 0f64;
-            // r = 0..11 の順：x[m − r] = win[11 − r]
-            for (c, v) in cq.iter().zip(win.iter().rev()) {
-                y += c * v;
-            }
-            tp = math::max(tp, y.abs());
-        }
+        tp = math::max(tp, interpolated_peak(win, coef));
         // 標本 x[m]（m ≥ len は詰めた 0 で、最大を変えない）
         sp = math::max(sp, win[11].abs());
     }
     (math::max(tp, sp), sp)
+}
+
+/// 補間の窓 1 つ（`win` は x[m − 11..=m]。`win[11]` が x[m]）の 4 相の補間の値 y[4m+q] = Σ_{r=0..11} c[q][r]·x[m−r]
+/// （r の順に足す）の絶対値の最大。ラウドネスのトゥルーピークと、リミッター（`audio::limiter`）の検出・確かめて直す段が
+/// 同じこの関数で計る（M18 段 3。式は段 6 のまま）。
+#[inline]
+pub fn interpolated_peak(win: &[f64; 12], coef: &[[f64; 12]; 4]) -> f64 {
+    let mut tp = 0f64;
+    for cq in coef {
+        let mut y = 0f64;
+        // r = 0..11 の順：x[m − r] = win[11 − r]
+        for (c, v) in cq.iter().zip(win.iter().rev()) {
+            y += c * v;
+        }
+        tp = math::max(tp, y.abs());
+    }
+    tp
 }
 
 /// ラウドネスの窓の核（M13 段 1）：音声を頭から順に窓（任意の長さ。実行器はチャンクに揃える）で受けて、全体を 1 度に

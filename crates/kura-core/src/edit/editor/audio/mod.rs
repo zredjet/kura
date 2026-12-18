@@ -15,6 +15,9 @@
 pub mod audition;
 #[cfg(test)]
 mod audition_tests;
+pub mod dynamics;
+#[cfg(test)]
+mod dynamics_tests;
 pub mod eq_curve;
 pub mod handles;
 #[cfg(test)]
@@ -143,6 +146,8 @@ pub struct AudioViewInfo {
     /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ None。`/edit/{s}/spec/{key}/{ch}/{段}/{タイル}`
     /// で取る）。
     pub spectro: Option<spectro::SpectroInfo>,
+    /// 圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノードなら None。`/edit/{s}/dyn/{key}/{bin}/{tile}` で取る）。
+    pub dynamics: Option<dynamics::DynamicsInfo>,
     /// 最後に頼んだスペクトルの区間の平均の状態（`edit_spec_average`。値は載せない）。
     pub spec_average: Vec<spec_average::SpecAverageStatus>,
     /// 鳴らす音の指紋（M17 段 6。試聴の重ねがなければ `samplesId`。外して聞いている間は試聴の計画の出力の指紋で、
@@ -174,6 +179,8 @@ pub(crate) struct AudioState {
     pub(crate) solve_failed: Option<Vec<kura_engine::render::cache::Fingerprint>>,
     /// スペクトルのタイルの仕事（M17 段 4）。
     pub(crate) spec: spec::SpecJob,
+    /// 圧縮量の段の仕事（M18 段 5）。
+    pub(crate) dynamics: dynamics::DynJob,
     /// 試聴の計画（一時的に外して聞く。M17 段 6）。
     pub(crate) audition: audition::AuditionState,
     /// テスト：次の裏の仕事の区切りを、時間ではなくチャンクの数で区切る（`slice::Limit::Chunks`）。
@@ -327,8 +334,8 @@ impl Editor {
             }));
         }
         let avp = audio_viewport(vp);
-        // 裏の仕事の区切り（`work` の頼みだけ）：試聴の流し解き → 表示の流し解き（操作中でも）→ 波形の段 → 長い音声の計り
-        // （操作中は進めない）の順に 1 つの締め切りを分け合う
+        // 裏の仕事の区切り（`work` の頼みだけ）：試聴の流し解き → 表示の流し解き（操作中でも。解いている間は握る計画の表示を
+        // 先に描いてから）→ 波形の段 → 長い音声の計り（操作中は進めない）の順に 1 つの締め切りを分け合う
         let mut limit = avp
             .work
             .then(|| slice::Limit::Deadline(Instant::now() + peaks::WORK_SLICE));
@@ -400,30 +407,47 @@ impl Editor {
         let avp = avp.clone();
         // M17 段 3：流し解きが重い手は裏の仕事にし、解き終えるまで握る計画で描く
         if let solve::Gate::Background = self.solve_gate(st, full) {
-            let done = match limit.as_mut() {
-                Some(l) => match self.advance_solve(st, l, progress, ticket) {
-                    Ok(solve::Advanced::Done) => {
-                        // 解いた結果がキャッシュから消えていれば入れ直す（錠の中で解き直さない）
-                        self.restore_solved(st);
-                        true
-                    }
-                    Ok(solve::Advanced::Failed) => {
-                        self.fail_solve(st);
-                        true
-                    }
-                    Ok(solve::Advanced::Pending) => false,
-                    Err(_) => {
-                        return if self.cancel.canceled() {
-                            Err(EditorError::Canceled)
-                        } else {
-                            Ok(ViewOutcome::Superseded)
-                        };
-                    }
-                },
-                None => false,
+            let Some(l) = limit.as_mut() else {
+                return self.render_held(st, &avp, ticket, started, false, progress);
             };
-            if !done {
-                return self.render_held(st, &avp, ticket, started, limit.is_some(), progress);
+            // 裏の仕事の区切り：握る計画の表示を先に描き（区間が替わると描き直しが重い）、残りの時間で流し解きを進める
+            // （表示の描き直しも区切りの締め切りの内に数える。M18 段 6）。解き終えていれば描かない（今の計画で描く）
+            let done_already = st
+                .audio
+                .as_ref()
+                .and_then(|a| a.solve.as_ref())
+                .is_some_and(|s| s.job.is_done());
+            let held = if done_already {
+                None
+            } else {
+                Some(self.render_held(st, &avp, ticket, started, true, progress)?)
+            };
+            // 取って代わられたら流し解きを進めずに返す（次の頼みが続きから進める）
+            if matches!(held, Some(ViewOutcome::Superseded)) {
+                return Ok(ViewOutcome::Superseded);
+            }
+            match self.advance_solve(st, l, progress, ticket) {
+                Ok(solve::Advanced::Done) => {
+                    // 解いた結果がキャッシュから消えていれば入れ直す（錠の中で解き直さない）
+                    self.restore_solved(st);
+                }
+                Ok(solve::Advanced::Failed) => self.fail_solve(st),
+                Ok(solve::Advanced::Pending) => {
+                    return match held {
+                        Some(outcome) => Ok(self.held_after_slice(st, outcome, progress, started)),
+                        None => self.render_held(st, &avp, ticket, started, true, progress),
+                    };
+                }
+                // 握る計画の表示を公開したあとの中断（取って代わられた）は、その表示を返す（呼び手が描いた区間を知る）。
+                // 表示が断られていれば（Failed）、取って代わられたとして返す
+                Err(_) => {
+                    return match held {
+                        Some(outcome @ ViewOutcome::Shown(_)) if !self.cancel.canceled() => {
+                            Ok(self.held_after_slice(st, outcome, progress, started))
+                        }
+                        _ => self.interrupted(),
+                    };
+                }
             }
         }
         let area = view_area(full, &avp);
@@ -548,6 +572,22 @@ impl Editor {
         if let (Some(l), Some(h)) = (limit.as_mut(), half) {
             l.give_back(h);
         }
+        // 圧縮量の段（M18 段 5）：スペクトログラムと同じく、波形の段・計りが残っていれば区切りの半分を使う
+        let share = avp.dynamics.is_some()
+            && !avp.interacting
+            && st
+                .audio
+                .as_ref()
+                .is_some_and(|a| a.peaks.pending() || a.measure.has_work(&id));
+        let mut half = limit.as_mut().filter(|_| share).map(slice::Limit::split);
+        let dyn_limit = match half.as_mut() {
+            Some(h) => Some(h),
+            None => limit.as_mut(),
+        };
+        let dynamics = self.advance_dynamics(st, &plan, &avp, frames, dyn_limit, progress, ticket);
+        if let (Some(l), Some(h)) = (limit.as_mut(), half) {
+            l.give_back(h);
+        }
         // 裏の仕事の区切りの残り（操作中は波形の段・計りを進めない）：波形の段を先に、残った時間で長い音声の計りを進める。
         // 窓の途中でもチャンクごとに締め切りを見る（`slice`）
         if avp.interacting {
@@ -574,6 +614,7 @@ impl Editor {
                     || a.measure.has_work(&id)
                     || spec.iter().any(|s| s.pending)
                     || spectro.as_ref().is_some_and(|s| s.pending)
+                    || dynamics.as_ref().is_some_and(|d| d.pending)
                     || a.spec.average.running();
                 (info, work, a.measure.state(&id))
             }
@@ -616,6 +657,7 @@ impl Editor {
             solving: None,
             spec,
             spectro,
+            dynamics,
             spec_average: st
                 .audio
                 .as_ref()
@@ -726,6 +768,15 @@ impl Editor {
             &mut slice::WorkProgress::default(),
             ticket,
         );
+        let dynamics = self.advance_dynamics(
+            st,
+            &plan,
+            avp,
+            frames,
+            None,
+            &mut slice::WorkProgress::default(),
+            ticket,
+        );
         let solving = st
             .audio
             .as_ref()
@@ -777,6 +828,7 @@ impl Editor {
             solving: Some(solving),
             spec,
             spectro,
+            dynamics,
             spec_average: st
                 .audio
                 .as_ref()
@@ -791,6 +843,29 @@ impl Editor {
                 .unwrap_or(measure::LoudnessState::Idle),
         };
         Ok(ViewOutcome::Shown(ViewInfo::Audio(Box::new(info))))
+    }
+
+    /// 区切りの頭で描いた握る計画の表示（[`Self::render_held`]）に、そのあと進めた流し解きの進みと、進まなかった区切りの
+    /// 知らせ・かかった時間を入れ直す（M18 段 6）。描けなかった結果はそのまま返す。
+    fn held_after_slice(
+        &self,
+        st: &State,
+        outcome: ViewOutcome,
+        progress: &slice::WorkProgress,
+        started: Instant,
+    ) -> ViewOutcome {
+        let ViewOutcome::Shown(ViewInfo::Audio(mut info)) = outcome else {
+            return outcome;
+        };
+        info.solving = Some(
+            st.audio
+                .as_ref()
+                .and_then(|a| a.solve.as_ref())
+                .map_or(0.0, solve::SolveRun::progress),
+        );
+        info.work_stalled = progress.stalled();
+        info.ms = started.elapsed().as_secs_f64() * 1000.0;
+        ViewOutcome::Shown(ViewInfo::Audio(info))
     }
 
     /// 測るための数（[`AudioCounts`]。描いている途中なら描き終えるまで待つ）。音声のエディタでなければ・閉じていれば None。
@@ -844,16 +919,18 @@ impl Editor {
                 .flatten()
                 .map(|(_, v)| v.value().resident_bytes())
                 .fold(0u64, u64::saturating_add);
-            // スペクトルのタイルの置き場（M17 段 4）
+            // スペクトルのタイルの置き場（M17 段 4）と圧縮量の段の置き場（M18 段 5）
             views
                 .saturating_add(peaks)
                 .saturating_add(p.spec.bytes())
+                .saturating_add(p.dynamics.bytes())
                 .saturating_add(audition)
         };
         // 波形の段の作りかけと、スペクトルのチャンク・まとまりの要約（M17 段 4）
         let run = st.audio.as_ref().map_or(0, |a| {
             a.peaks
                 .run_bytes()
+                .saturating_add(a.dynamics.extent_bytes())
                 .saturating_add(a.spec.summaries.bytes())
                 .saturating_add(a.spec.groups.0.bytes())
                 .saturating_add(a.spec.params_bytes())

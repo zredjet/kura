@@ -202,6 +202,33 @@ fn answer(
             }
         };
     }
+    if let Route::EditDyn {
+        session,
+        key,
+        bin,
+        tile,
+    } = &route
+    {
+        let Some(engine) = served.engine else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        return match kura_core::edit::editor::audio::dynamics::serve_dynamics(
+            engine, session, key, *bin, *tile,
+        ) {
+            Ok(body) => bytes_response(
+                body,
+                "application/octet-stream",
+                route.cache_control(),
+                head,
+            ),
+            Err(err) => {
+                tracing::debug!(%err, "kura:// のエディタの圧縮量のタイルを返せません");
+                empty(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                )
+            }
+        };
+    }
     if let Route::EditPeaks {
         session,
         rev,

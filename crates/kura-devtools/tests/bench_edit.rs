@@ -1,4 +1,4 @@
-//! `kura-devtools bench edit --quick` の煙のテスト（E30。docs/editing.md §16・requirements.md の NFR-11〜17・20〜22）。極小の大きさで
+//! `kura-devtools bench edit --quick` の煙のテスト（E30。docs/editing.md §16・requirements.md の NFR-11〜17・20〜25）。極小の大きさで
 //! 2 回ずつ回し、すべての NFR のレコードを持つ JSON と、architecture.md §13 の形の Markdown を出すこと、正しさの照らし
 //! （エディタの経路と一括の経路の一致・予算を超える入力の Limit）が通ることと、決めた範囲の外（32px より太い筆・減色とレート変換の
 //! プレビュー）が達成・未達でなく「範囲外」の記録になることを確かめる。debug でも数十秒で回る（macOS の CI）。
@@ -32,10 +32,10 @@ fn quick_writes_a_record_for_every_nfr() {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     let records = v["records"].as_array().unwrap();
     let nfrs: BTreeSet<u64> = records.iter().map(|r| r["nfr"].as_u64().unwrap()).collect();
-    // NFR-19 は画面の自己点検で測るので、bench edit は出さない（M17 段 9）
+    // NFR-19・26 は画面の自己点検で測るので、bench edit は出さない（M17 段 9・M18 段 6）
     assert_eq!(
         nfrs,
-        (11..=17).chain(20..=22).collect::<BTreeSet<u64>>(),
+        (11..=17).chain(20..=25).collect::<BTreeSet<u64>>(),
         "{v:#}"
     );
     let mut out_of_scope = BTreeSet::new();
@@ -47,7 +47,7 @@ fn quick_writes_a_record_for_every_nfr() {
         }
         let verdict = r["verdict"].as_str().unwrap();
         assert!(
-            ["pass", "fail", "record", "out_of_scope", "skip"].contains(&verdict),
+            ["pass", "fail", "record", "out_of_scope", "skip", "busy"].contains(&verdict),
             "{r}"
         );
         // 決めた範囲の外（NFR-12 の 32px より太い筆・NFR-11 の減色とレート変換のプレビュー）の時間は、達成・未達にしない（ADR-154。
@@ -78,7 +78,7 @@ fn quick_writes_a_record_for_every_nfr() {
             assert!(["pass", "skip"].contains(&verdict), "予算を超える入力: {r}");
         }
         // 時間のレコードは n と p50 を持つ
-        if matches!(r["nfr"].as_u64(), Some(11..=15 | 20..=22)) {
+        if matches!(r["nfr"].as_u64(), Some(11..=15 | 20..=25)) {
             assert!(r["n"].as_u64().unwrap() >= 1, "{r}");
             assert!(r["p50_ms"].as_f64().is_some(), "{r}");
         }

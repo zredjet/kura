@@ -11,7 +11,7 @@ import type { RangePart, SettingKey, Source as BindSource, TimeAnchor } from '..
 import { EDIT_CATALOG, type EditNodeDto, type JsonValue, type OpDescriptor } from '../../ipc/edit';
 import type { ItemKind } from '../../ipc/kinds';
 import type { RecipeBinding } from '../../ipc/recipes';
-import { opName, opSpec, paramLabel, summarizeNode } from '../editor/opsCatalog';
+import { editableSpec, opName, opSpec, paramLabel, summarizeNode } from '../editor/opsCatalog';
 
 const t = ja.recipes;
 
@@ -90,7 +90,8 @@ export function recipeRows(
     id: node.id,
     op: node.op,
     name: opName(node.op),
-    summary: summarizeNode(asEditNode(node), opSpec(node.op, node.v)),
+    // 値を変えずに今の版へ移せる古い版（`audio.eq` v1）も今の版の記述で要約する（結び付けは今の版だけ：`bindSlots`）
+    summary: summarizeNode(asEditNode(node), editableSpec(node.op, node.v)),
     enabled: node.enabled ?? true,
     bound: bindings
       .filter((b) => b.node === node.id)

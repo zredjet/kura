@@ -45,6 +45,7 @@ import {
   type EditorAdapter,
   type EditorAdapterContext,
   type EditorAdapterFactory,
+  type EditorDoc,
   sendParam,
   useEditorStore,
 } from '../editorStore';
@@ -52,16 +53,20 @@ import { addSteps, type ParamGesture } from '../paramSend';
 import {
   approxCompatible,
   bandsJson,
+  bandsParamOf,
+  type BandsParam,
   type EqBand,
   type EqParams,
   eqJson,
-  readEq,
+  isMoving,
+  readEqOf,
   soloBandOf,
 } from './eqModel';
-import { defaultParams } from '../opsCatalog';
+import { defaultParams, opSpec } from '../opsCatalog';
 import { drawSpectrum } from './drawSpectrum';
 import { dbToGain, type MatchLevels, matchGains } from './loudnessMatch';
 import { drawWave } from './drawWave';
+import { bandMotion } from './dynTiles';
 import { targetNode } from './handles';
 import {
   type CrossfadeRecord,
@@ -265,6 +270,11 @@ export interface AudioEditorState {
   eqBand: number | null;
   eqHover: number | null;
   /**
+   * 面でサイドチェーンのフィルタを直しているコンプレッサー（M18 段 5。［スペクトルで直す］で入る。ほかのノードを選ぶ・
+   * スペクトルの面を離れる・ノードが消えたらやめる）。
+   */
+  sidechainEdit: number | null;
+  /**
    * 送ったバンドの列を手元に持つ（応えの前に続けて変えても前の手を土台にする。`ticket` は送った手の番号で、`acked` が
    * それ以上になったら、または文書の値が同じになったらやめる。ドラッグの間は `ticket` が null）。ノードがまだない（足す
    * 前の山からのドラッグ）ときは `node` が null。
@@ -325,6 +335,7 @@ function initialState(
     face: 'wave',
     eqBand: null,
     eqHover: null,
+    sidechainEdit: null,
     eqLocal: null,
     eqAnnounce: '',
     bypass: null,
@@ -554,6 +565,20 @@ export function audioController(): WaveController | null {
   return live()?.controller ?? null;
 }
 
+/** 圧縮量の段の受け手（右パネルのメーター・曲線の点。M18 段 6）。 */
+const dynListeners = new Set<() => void>();
+
+/**
+ * 圧縮量の段が届いた・替わった（タイル・状態・頼むノード）ことを受ける。止まっている間のメーターは、これとカーソルが
+ * 替わったときだけ読み直す（描く時刻のループを回し続けない。M18 段 6）。外す関数を返す。
+ */
+export function subscribeDynamics(listener: () => void): () => void {
+  dynListeners.add(listener);
+  return () => {
+    dynListeners.delete(listener);
+  };
+}
+
 /** 今のスペクトルの面（開いていなければ null）。 */
 export function spectrumController(): SpectrumController | null {
   return live()?.spectrum ?? null;
@@ -564,10 +589,87 @@ export function spectrogramController(): SpectrogramController | null {
   return live()?.spectrogram ?? null;
 }
 
-/** 面の見るイコライザ：選んだイコライザ、なければ最後のイコライザ（なければ null）。 */
-export function spectrumTarget(): number | null {
+/** 圧縮量の段を頼む操作（M18 段 5）。 */
+export const DYNAMICS_OPS: readonly string[] = ['audio.compress', 'audio.limit'];
+
+/**
+ * 圧縮量の段を頼むノード：選んだノードがコンプレッサー・リミッターならそれ。そうでなく、スペクトルの面が出すイコライザに
+ * 動くバンドがあれば、そのイコライザ（輪の中のいま動いている利得）。なければ null。
+ */
+export function dynamicsNode(): number | null {
   const { doc, selected } = useEditorStore.getState();
-  return targetNode(doc, selected, 'audio.eq');
+  const op = selected === null ? undefined : doc.nodes[selected]?.op;
+  if (op !== undefined && DYNAMICS_OPS.includes(op)) return selected;
+  if (useAudioStore.getState().face !== 'spectrum') return null;
+  const edit = spectrumEdit();
+  if (edit === null || edit.param !== 'bands') return null;
+  const n = doc.nodes[edit.node];
+  return readEqOf(n?.op, n?.params).bands.some(isMoving) ? edit.node : null;
+}
+
+/** スペクトルの面が直すバンドの列（M18 段 5）：ノードと引数（イコライザの `bands` かコンプレッサーの `sidechain`）。 */
+export interface SpectrumEdit {
+  node: number;
+  param: BandsParam;
+}
+
+/**
+ * 面が直すバンドの列を決める：サイドチェーンを直しているならそのコンプレッサー、なければ選んだイコライザ、なければ最後の
+ * イコライザ（なければ null）。
+ */
+export function spectrumEditOf(
+  doc: EditorDoc,
+  selected: number | null,
+  sidechain: number | null,
+): SpectrumEdit | null {
+  if (sidechain !== null && doc.nodes[sidechain]?.op === 'audio.compress') {
+    return { node: sidechain, param: 'sidechain' };
+  }
+  const node = targetNode(doc, selected, 'audio.eq');
+  return node === null ? null : { node, param: 'bands' };
+}
+
+/** 今の面が直すバンドの列。 */
+export function spectrumEdit(): SpectrumEdit | null {
+  const { doc, selected } = useEditorStore.getState();
+  return spectrumEditOf(doc, selected, useAudioStore.getState().sidechainEdit);
+}
+
+/** 面の見るノード（直すバンドの列のノード。なければ null）。 */
+export function spectrumTarget(): number | null {
+  return spectrumEdit()?.node ?? null;
+}
+
+/** 面が直すバンドの列（React から。ノードと、サイドチェーンか）。 */
+export function useSpectrumEdit(): { node: number | null; sidechain: boolean } {
+  const chain = useAudioStore((s) => s.sidechainEdit);
+  const node = useEditorStore((e) => spectrumEditOf(e.doc, e.selected, chain)?.node ?? null);
+  const sidechain = useEditorStore(
+    (e) => spectrumEditOf(e.doc, e.selected, chain)?.param === 'sidechain',
+  );
+  return { node, sidechain };
+}
+
+/**
+ * コンプレッサーのサイドチェーンのフィルタをスペクトルの面で直す（M18 段 5。［スペクトルで直す］）：面をスペクトルに替え、
+ * 面の編集先をそのノードの `sidechain` にする（アナライザはそのノードの入力。動き・直線位相・外して聞く・ソロはない）。
+ */
+export function editSidechain(node: number): void {
+  if (useEditorStore.getState().doc.nodes[node]?.op !== 'audio.compress') return;
+  if (live()?.dragging) return;
+  sealEq();
+  const s = useAudioStore.getState();
+  if (s.sidechainEdit !== node) {
+    useAudioStore.setState({ sidechainEdit: node, eqBand: null, eqLocal: null, bypass: null });
+  }
+  setAudioFace('spectrum');
+}
+
+/** サイドチェーンを直すのをやめる（面はスペクトルのまま、見るイコライザに戻る）。 */
+export function endSidechainEdit(): void {
+  if (useAudioStore.getState().sidechainEdit === null || live()?.dragging) return;
+  sealEq();
+  useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null });
 }
 
 /**
@@ -581,6 +683,11 @@ export function setAudioFace(face: AudioFace): void {
   if (live()?.dragging) return;
   // 外して聞くのはスペクトルの面のイコライザだけ（M17 段 6）：面を替えたらやめる
   if (s.bypass !== null) useAudioStore.setState({ bypass: null });
+  // サイドチェーンを直すのはスペクトルの面だけ（面を離れたらやめる。M18 段 5）
+  if (face !== 'spectrum' && s.sidechainEdit !== null) {
+    sealEq();
+    useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null });
+  }
   if (face !== 'wave') {
     if (s.trim) cancelTrim();
     useAudioStore.setState({ face, tool: 'select', local: null });
@@ -598,9 +705,10 @@ export function toggleBypass(): void {
     useAudioStore.setState({ bypass: null });
     return;
   }
-  const target = spectrumTarget();
-  if (s.face !== 'spectrum' || target === null) return;
-  useAudioStore.setState({ bypass: target });
+  const edit = spectrumEdit();
+  // サイドチェーンは外して聞かない（M18 段 5）
+  if (s.face !== 'spectrum' || edit === null || edit.param !== 'bands') return;
+  useAudioStore.setState({ bypass: edit.node });
 }
 
 /** ［ソロで聞く］（M17 段 6）：押すたびに、選んだバンドだけを鳴らすのと全体を切り替える。 */
@@ -632,7 +740,7 @@ export function eqInputChannels(): number {
 
 /** 面が出すイコライザの入力のレートとチャンネル数（React から。値が変われば描き直す）。 */
 export function useEqPort(): { rate: number; channels: number } {
-  const node = useEditorStore((e) => targetNode(e.doc, e.selected, 'audio.eq'));
+  const { node } = useSpectrumEdit();
   const rate = useAudioStore((s) => {
     const n = node === null ? undefined : s.view?.nodes.find((v) => v.id === node);
     return n?.inRate ?? s.view?.rate ?? s.source?.rate ?? 48_000;
@@ -644,15 +752,21 @@ export function useEqPort(): { rate: number; channels: number } {
   return { rate, channels };
 }
 
-/** 面が出すイコライザの今の引数（頭の文書 ＋ 手元の値。ノードがなければ null）。 */
-export function eqTargetParams(): { node: number; params: EqParams } | null {
-  const node = spectrumTarget();
-  if (node === null) return null;
-  const params = readEq(useEditorStore.getState().doc.nodes[node]?.params);
+/**
+ * 面が出すイコライザの今の引数（頭の文書 ＋ 手元の値。ノードがなければ null）。サイドチェーンを直しているなら、その
+ * フィルタ（最小位相・利得 0。M18 段 5）。
+ */
+export function eqTargetParams(): { node: number; params: EqParams; param: BandsParam } | null {
+  const edit = spectrumEdit();
+  if (edit === null) return null;
+  const node = edit.node;
+  const n = useEditorStore.getState().doc.nodes[node];
+  const params = readEqOf(n?.op, n?.params);
   const local = useAudioStore.getState().eqLocal;
   return {
     node,
     params: local && local.node === node ? { ...params, bands: local.bands } : params,
+    param: edit.param,
   };
 }
 
@@ -677,7 +791,7 @@ export function sendEqBands(
         : gesture === 'cancel'
           ? { kind: 'cancel' }
           : { kind: 'seal' };
-  const ticket = sendParam(node, 'bands', g);
+  const ticket = sendParam(node, bandsParam(node), g);
   if (gesture === 'cancel') {
     useAudioStore.setState({ eqLocal: null });
   } else if (gesture !== 'seal') {
@@ -688,12 +802,17 @@ export function sendEqBands(
   return ticket;
 }
 
+/** ノードのバンドの列の引数（コンプレッサーならサイドチェーン）。 */
+function bandsParam(node: number): BandsParam {
+  return bandsParamOf(useEditorStore.getState().doc.nodes[node]?.op);
+}
+
 /** キー・ホイールのまとめを閉じる（バンド・項目が替わった・ポインタの手を始めた・面からフォーカスが出た）。 */
 export function sealEq(): void {
   if (eqMergeKey === null) return;
   eqMergeKey = null;
   const node = spectrumTarget();
-  if (node !== null) sendParam(node, 'bands', { kind: 'seal' });
+  if (node !== null) sendParam(node, bandsParam(node), { kind: 'seal' });
 }
 
 /** バンドを選ぶ（null で外す）。 */
@@ -719,9 +838,11 @@ export function addEqNode(bands: EqBand[]): void {
   const nodes = useEditorStore.getState().doc.nodes;
   const norm = order.findIndex((id) => nodes[id]?.op === 'audio.normalize');
   const at = norm >= 0 ? norm : order.length;
+  const desc = opSpec('audio.eq');
+  if (!desc) return;
   const params = eqJson({ bands, phase: 'minimum', gainDb: 0 }) as Record<string, never>;
   rt.ctx.push(
-    addSteps(at, 'audio.eq', 1, params).map((step) => ({ step })),
+    addSteps(at, desc.id, desc.version, params).map((step) => ({ step })),
     { selectCreated: true },
   );
   useAudioStore.setState({ eqLocal: null, eqBand: 0 });
@@ -835,6 +956,23 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
+    // 圧縮量の段が届いた（M18 段 5）：止まっていてもスペクトルの面の今の利得・右パネルのメーターと曲線の点を描き直す
+    onDynamics: () => {
+      if (!ctx.current()) return;
+      if (useAudioStore.getState().face === 'spectrum') spectrum.invalidate();
+      for (const f of [...dynListeners]) {
+        try {
+          f();
+        } catch (e) {
+          // 受け手の誤りで、段の取得（pump）・表示の当てはめを止めない
+          console.error(e);
+        }
+      }
+    },
+    // 圧縮量のタイルが置き場から追い出されていた（M18 段 5）：表示を頼み直す
+    onDynStale: () => {
+      if (ctx.current()) ctx.requestView(controller.viewport(), true);
+    },
     // スペクトログラムの面（M17 段 8）：波形の面が描いた同じ描く時刻に、同じ窓と割り付けで下の canvas を描く
     onRender: (scene) => {
       if (!scene.spectro) return;
@@ -868,6 +1006,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (useAudioStore.getState().face === 'spectrum') {
         controller.setSpec(spectrum.specRequests());
       }
+      // 圧縮量の段の作り始める所を再生位置に寄せる（タイル 1 枚ごと。M18 段 5）
+      syncDynamics();
       controller.setPlaybackSpans(spans);
     },
     volume: () => usePlayerStore.getState().prefs.volume / 100,
@@ -949,12 +1089,38 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     });
     controller.setSpectro(spectrogram.request());
   };
+  /**
+   * 圧縮量の段の頼み（M18 段 5）：選んだノードがコンプレッサー・リミッターなら、そのノードを頼み（右パネルのメーター・曲線の
+   * 点も読む）、波形の面なら波形に重ねる。作り始める所は、鳴らしていれば再生位置、止まっていればカーソル。
+   */
+  const syncDynamics = () => {
+    const s = useAudioStore.getState();
+    const node = dynamicsNode();
+    const anchor = s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor;
+    controller.setDynamics({ node, anchor, overlay: node !== null && s.face === 'wave' });
+  };
+  /**
+   * ダイナミック EQ のバンドのいま動いている利得（M18 段 5）：スペクトルの面が描くたびに、頼んでいるノードが面のイコライザ
+   * なら、再生位置（止まっていればカーソル）の列から読む。
+   */
+  spectrum.setMotion((band) => {
+    const dyn = controller.dyn;
+    const info = dyn.state;
+    const node = spectrumEdit();
+    if (!info || node === null || node.param !== 'bands' || dyn.target !== node.node) return null;
+    const s = useAudioStore.getState();
+    const frame = s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor;
+    const read = dyn.readAt(frame);
+    const channel = usableChannel(s.spectrum.channel, eqInputChannels());
+    return read ? bandMotion(read.layout, read.sample, band, channel) : null;
+  });
   // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
   let stillTimer: ReturnType<typeof setTimeout> | null = null;
   /** 見るノードとチャンネル（入力のチャンネル数で選べるもの）を渡す（表示の結果が届くたびにも：上流でチャンネルの数が変わる）。 */
   const syncTarget = () => {
     const s = useAudioStore.getState();
-    spectrum.setTarget(spectrumTarget());
+    const edit = spectrumEdit();
+    spectrum.setTarget(edit?.node ?? null, edit?.param === 'sidechain');
     spectrum.setSettings({
       ...s.spectrum,
       channel: usableChannel(s.spectrum.channel, eqInputChannels()),
@@ -1073,11 +1239,16 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
   const syncSolo = () => {
     const s = useAudioStore.getState();
     const wanted = (s.soloOn || s.soloHeld) && s.face === 'spectrum' && s.eqBand !== null;
-    const target = wanted ? eqTargetParams() : null;
+    // サイドチェーンはソロで聞かない（M18 段 5）
+    const found = wanted ? eqTargetParams() : null;
+    const target = found?.param === 'bands' ? found : null;
     const band = target && s.eqBand !== null ? target.params.bands[s.eqBand] : undefined;
     const solo = band ? soloBandOf(band) : null;
     player.setSolo(solo);
-    if (s.soloOn && (s.face !== 'spectrum' || s.eqBand === null || (band && !solo))) {
+    if (
+      s.soloOn &&
+      (s.face !== 'spectrum' || s.eqBand === null || s.sidechainEdit !== null || (band && !solo))
+    ) {
       useAudioStore.setState({ soloOn: false });
     }
   };
@@ -1088,7 +1259,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       s.soloHeld !== before.soloHeld ||
       s.face !== before.face ||
       s.eqBand !== before.eqBand ||
-      s.eqLocal !== before.eqLocal
+      s.eqLocal !== before.eqLocal ||
+      s.sidechainEdit !== before.sidechainEdit
     ) {
       syncSolo();
     }
@@ -1107,14 +1279,16 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       s.eqLocal !== before.eqLocal ||
       s.eqBand !== before.eqBand ||
       s.eqHover !== before.eqHover ||
-      s.spectrum !== before.spectrum
+      s.spectrum !== before.spectrum ||
+      s.sidechainEdit !== before.sidechainEdit
     ) {
       refreshEq();
     }
     if (
       s.face !== before.face ||
       s.spectrum !== before.spectrum ||
-      s.play.status !== before.play.status
+      s.play.status !== before.play.status ||
+      s.sidechainEdit !== before.sidechainEdit
     ) {
       syncSpectrum(true);
     } else if (
@@ -1133,6 +1307,14 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ) {
       syncSpectrogram();
     }
+    if (
+      s.face !== before.face ||
+      s.play.status !== before.play.status ||
+      s.cursor !== before.cursor ||
+      s.sidechainEdit !== before.sidechainEdit
+    ) {
+      syncDynamics();
+    }
   });
   // 選んだ操作・文書が変わったら、フェードの印を出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
   // ときは、波形からスペクトルへ替える（↑↓ でたどって通っただけでは替えない）
@@ -1142,17 +1324,28 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     const local = useAudioStore.getState().eqLocal;
     if (local && local.node !== null && !rt.dragging) {
       const acked = local.ticket !== null && now.acked >= local.ticket;
+      const n = now.doc.nodes[local.node];
       const same =
         local.ticket === null &&
-        JSON.stringify(readEq(now.doc.nodes[local.node]?.params).bands) ===
-          JSON.stringify(local.bands);
+        JSON.stringify(readEqOf(n?.op, n?.params).bands) === JSON.stringify(local.bands);
       if (acked || same) useAudioStore.setState({ eqLocal: null });
+    }
+    // サイドチェーンを直している：ほかのノードを選んだ・ノードが消えた（コンプレッサーでなくなった）らやめる（M18 段 5）
+    const chain = useAudioStore.getState().sidechainEdit;
+    if (
+      chain !== null &&
+      ((now.selected !== before.selected && now.selected !== chain) ||
+        now.doc.nodes[chain]?.op !== 'audio.compress')
+    ) {
+      sealEq();
+      useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null });
     }
     if (now.doc !== before.doc || now.selected !== before.selected) {
       refreshEq();
       syncSolo();
     }
     if (now.selected !== before.selected || now.doc !== before.doc) {
+      syncDynamics();
       controller.setOverlay(overlayOf(useAudioStore.getState()));
       const chosenEq =
         now.selected !== before.selected &&

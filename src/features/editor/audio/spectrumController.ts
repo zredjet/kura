@@ -31,7 +31,7 @@ import {
   type SpectrumPoint,
   type SpectrumScene,
 } from './drawSpectrum';
-import { type EqBand, bandPoint, qHandles } from './eqModel';
+import { type EqBand, bandPoint, isMoving, qHandles } from './eqModel';
 import {
   type SpecBandEdge,
   curveAt,
@@ -185,6 +185,8 @@ export class SpectrumController {
   private session: string | null = null;
   private view: EditAudioView | null = null;
   private target: number | null = null;
+  /** 見るノードの入力だけを主の線に出す（コンプレッサーのサイドチェーンを直すとき。M18 段 5）。 */
+  private inputOnly = false;
   private settings: SpectrumSettings = DEFAULT_SPECTRUM_SETTINGS;
   private still: SpectrumStill = { cursor: 0, selection: null };
   private playing = false;
@@ -208,6 +210,8 @@ export class SpectrumController {
   /** ドラッグの間（後の鍵が手ごとに替わる。平均を頼み直さない）。 */
   private interacting = false;
   private eqModel: EqModel | null = null;
+  /** ダイナミック EQ のバンドのいま動いている利得（dB。描くたびに読む。M18 段 5）。 */
+  private motion: ((band: number) => number | null) | null = null;
   /** 後の出し方の決め方（ドラッグ中・流し解きの間か、表示のチャンネルとバンドのチャンネルが合うか。P9）。 */
   private postPolicy: { busy: boolean; compatible: boolean } = { busy: false, compatible: false };
   /** 出している後の値を作ったポートの鍵（今の後の鍵と違えば古い後）。 */
@@ -280,10 +284,15 @@ export class SpectrumController {
     this.resetShown(true);
   }
 
-  /** 見るイコライザのノード（なければ文書の出力だけ）。 */
-  setTarget(node: number | null): void {
-    if (this.target === node) return;
+  /**
+   * 見るイコライザのノード（なければ文書の出力だけ）。`inputOnly` なら、そのノードの入力だけを主の線に出す（前・後を
+   * 並べない。コンプレッサーのサイドチェーンを直すとき。M18 段 5）。
+   */
+  setTarget(node: number | null, inputOnly = false): void {
+    const only = node !== null && inputOnly;
+    if (this.target === node && this.inputOnly === only) return;
     this.target = node;
+    this.inputOnly = only;
     this.averages = { pre: null, post: null };
     this.postKeyShown = null;
     this.resetShown(true);
@@ -359,6 +368,15 @@ export class SpectrumController {
   /** イコライザの重ね（頭の文書 ＋ 手元の値と、その曲線。null なら曲線・点なし）。 */
   setEqModel(model: EqModel | null): void {
     this.eqModel = model;
+    this.invalidate();
+  }
+
+  /**
+   * ダイナミック EQ のバンドのいま動いている利得を読む口（M18 段 5。描くたびに呼ぶ。再生中は描き続けるので付いて行く。
+   * 止まっているときに段が届いたら、呼び手が `invalidate` する）。
+   */
+  setMotion(read: ((band: number) => number | null) | null): void {
+    this.motion = read;
     this.invalidate();
   }
 
@@ -527,12 +545,23 @@ export class SpectrumController {
     const points: SpectrumPoint[] = m.bands.map((b, i) => {
       const p = bandPoint(b);
       const q = i === m.selected ? qHandles(b) : null;
+      // range の輪（選んだ・ポインタを載せた動くバンドだけ）と、いま動いている利得（M18 段 5）
+      const shown = isMoving(b) && (i === m.selected || i === m.hovered);
+      const range = b.dynamic?.rangeDb ?? 0;
+      const delta = shown ? (this.motion?.(i) ?? null) : null;
       return {
         x: this.xOfFreq(p.freq),
         y: this.yOfEqDb(p.db),
         selected: i === m.selected,
         enabled: b.enabled,
         q: q ? { left: this.xOfFreq(q.lo), right: this.xOfFreq(q.hi) } : null,
+        ring: shown
+          ? {
+              top: this.yOfEqDb(p.db),
+              bottom: this.yOfEqDb(bandPoint({ ...b, gainDb: b.gainDb + range }).db),
+            }
+          : null,
+        now: delta === null ? null : this.yOfEqDb(bandPoint({ ...b, gainDb: b.gainDb + delta }).db),
       };
     });
     return {
@@ -589,14 +618,15 @@ export class SpectrumController {
       channel,
       spans,
     });
-    return this.target === null
-      ? [port(null, 'output')]
-      : [port(this.target, 'output'), port(this.target, 'input')];
+    if (this.target === null) return [port(null, 'output')];
+    if (this.inputOnly) return [port(this.target, 'input')];
+    return [port(this.target, 'output'), port(this.target, 'input')];
   }
 
   // ===== ポート =====
 
   private port(side: 'pre' | 'post'): EditSpecPortDto | null {
+    if (side === 'pre' && this.inputOnly) return null;
     const spec = this.view?.spec ?? [];
     const ch = JSON.stringify(this.settings.channel);
     return (
@@ -605,9 +635,14 @@ export class SpectrumController {
           JSON.stringify(p.channel) === ch &&
           (side === 'pre'
             ? this.target !== null && p.node === this.target && p.side === 'input'
-            : p.node === this.target && p.side === 'output'),
+            : p.node === this.target && p.side === this.postSide()),
       ) ?? null
     );
+  }
+
+  /** 主の線のポートの側（ふつうは見るノードの出力。`inputOnly` なら入力）。 */
+  private postSide(): EditSpecSideDto {
+    return this.inputOnly ? 'input' : 'output';
   }
 
   /** 帯の表を決めるレート（後のポート、なければ出力）。 */
@@ -792,11 +827,12 @@ export class SpectrumController {
     const sel = this.still.selection;
     const average = this.options.average;
     if (!session || !sel || !average) return;
-    const sides: ('pre' | 'post')[] = this.target === null ? ['post'] : ['pre', 'post'];
+    const sides: ('pre' | 'post')[] =
+      this.target === null || this.inputOnly ? ['post'] : ['pre', 'post'];
     for (const side of sides) {
       const request: EditSpecAverageRequestDto = {
         node: this.target,
-        side: side === 'pre' ? 'input' : 'output',
+        side: side === 'pre' ? 'input' : this.postSide(),
         channel: this.settings.channel,
         start: sel.start,
         end: sel.end,

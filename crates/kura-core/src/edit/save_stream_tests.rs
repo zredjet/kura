@@ -147,6 +147,95 @@ pub(super) fn eq_doc(phase: &str, to: Option<&str>) -> Graph {
     g
 }
 
+/// ダイナミクスを含む音声の文書（M18 段 6）。8 kHz の元に当てるので帯は 4 kHz より下。どれも状態の表を申告する操作を
+/// 含み、正規化を挟むものは流し解きを入れ子で行う。
+/// - `compress-limit`：音量 → コンプ（クリーン・実効値・先読み 2 ms・サイドチェーンのローカットとベル）→ フェード →
+///   正規化 → リミッター（先読み 5 ms・リンク 50%）。
+/// - `punch-ms`：コンプ（パンチ・M/S・比 ∞・range 12 dB）→ 正規化。
+/// - `eq-dynamic`：ダイナミック EQ（`audio.eq` v2。M・S・全体の動くバンドと静的なバンド）→ リミッター（先読み 0）。
+pub(super) fn dyn_doc(kind: &str, to: Option<&str>) -> Graph {
+    let mut g = Graph::new_single();
+    let nodes: Vec<(&str, u16, Json)> = match kind {
+        "compress-limit" => vec![
+            ("audio.gain", 1, json!({ "db": -2.0 })),
+            (
+                "audio.compress",
+                1,
+                json!({ "style": "clean", "detection": "rms", "thresholdDb": -20.0, "ratio": 4.0,
+                    "kneeDb": 6.0, "attackMs": 2.0, "releaseMs": 60.0, "lookaheadMs": 2.0, "link": 100.0,
+                    "sidechain": [
+                        { "type": "lowCut", "freq": 120.0, "slope": 12 },
+                        { "type": "bell", "freq": 1_500.0, "gainDb": 6.0, "q": 1.0 }
+                    ] }),
+            ),
+            (
+                "audio.fade",
+                1,
+                json!({ "fadeIn": 1_000, "fadeOut": 3_000, "curve": "linear" }),
+            ),
+            (
+                "audio.normalize",
+                1,
+                json!({ "target": -18.0, "peakLimit": -1.0 }),
+            ),
+            (
+                "audio.limit",
+                1,
+                json!({ "ceilingDb": -1.0, "inputGainDb": 6.0, "lookaheadMs": 5.0,
+                    "releaseMs": 80.0, "link": 50.0 }),
+            ),
+        ],
+        "punch-ms" => vec![
+            (
+                "audio.compress",
+                1,
+                json!({ "style": "punch", "thresholdDb": -18.0, "ratio": "inf", "rangeDb": 12.0,
+                    "attackMs": 1.0, "releaseMs": 50.0, "midSide": true }),
+            ),
+            (
+                "audio.normalize",
+                1,
+                json!({ "target": -18.0, "peakLimit": -1.0 }),
+            ),
+        ],
+        _ => {
+            let moving = |kind: &str, freq: f64, channel: &str, range: f64| {
+                json!({ "type": kind, "freq": freq, "gainDb": 0.0, "q": 1.0, "channel": channel,
+                    "dynamic": { "thresholdDb": -30.0, "rangeDb": range, "attackMs": 1.0,
+                        "releaseMs": 80.0, "ratio": 4.0 } })
+            };
+            vec![
+                (
+                    "audio.eq",
+                    2,
+                    json!({ "bands": [
+                        moving("lowShelf", 150.0, "all", -6.0),
+                        { "type": "bell", "freq": 400.0, "gainDb": -3.0, "q": 1.0 },
+                        moving("bell", 900.0, "mid", 6.0),
+                        moving("bell", 2_000.0, "side", -12.0),
+                        { "type": "highCut", "freq": 3_600.0, "slope": 12 }
+                    ], "phase": "minimum", "gainDb": 0.0 }),
+                ),
+                (
+                    "audio.limit",
+                    1,
+                    json!({ "ceilingDb": -0.5, "lookaheadMs": 0.0, "releaseMs": 40.0 }),
+                ),
+            ]
+        }
+    };
+    for (k, (op, v, params)) in nodes.into_iter().enumerate() {
+        g.push_linear(op, v, params, k as u64 + 1).unwrap();
+    }
+    if let Some(format) = to {
+        g.outputs[0].format = FormatChoice::To {
+            format: format.into(),
+            options: json!({}),
+        };
+    }
+    g
+}
+
 /// 今までの道（値を描いて `encode_bytes`）で書いたもの：（バイト列, 書き出しの記録, 値のダイジェスト, 警告の文）。値は
 /// 全体を 1 回で描くので、状態を運ぶ操作も先頭から順に流した値（正。docs/editing.md §18.1）。
 pub(super) fn whole_path(
@@ -328,6 +417,79 @@ fn s18_streamed_eq_save_equals_the_whole_path() {
         }
     }
     assert_eq!(checked, 8);
+    assert_consistent(&env.lib);
+}
+
+/// S18 のダイナミクス版（M18 段 6。roadmap M18 の完了条件の保存の側）：コンプ・リミッター・ダイナミック EQ を含む文書
+/// （[`dyn_doc`]。状態の表を流し解いてチャンクごとに描く。正規化を挟むものは入れ子）を上書きで流して書くと（WAV・FLAC・
+/// Ogg Vorbis（2 回流す）・モノラルの FLAC の元）、全体を 1 回で描いた値（先頭から順に流した正）を書いたものとバイト列・
+/// 書き出しの記録・値のダイジェスト・警告が同じ。作業用の PCM は保存のあと残らない。
+#[test]
+fn s18_streamed_dynamics_save_equals_the_whole_path() {
+    let set = CodecSet::pinned();
+    let env = Env::with(
+        FakeEngineFactory::with_codecs(Arc::new(Mutex::new(CodecSet::pinned())))
+            .with_budget(256 << 20),
+        None,
+    );
+    let mut checked = 0;
+    // 元の形式・チャンネルの数・フレームの数・書く形式（None は元のまま）・文書の種類
+    type Case = (
+        &'static str,
+        u16,
+        u64,
+        &'static [Option<&'static str>],
+        &'static [&'static str],
+    );
+    let cases: [Case; 2] = [
+        (
+            "wav",
+            2,
+            3 * 65_536 + 77,
+            &[None, Some("flac"), Some("ogg")],
+            &["compress-limit", "punch-ms", "eq-dynamic"],
+        ),
+        (
+            "flac",
+            1,
+            2 * 65_536 + 5,
+            &[Some("wav")],
+            &["compress-limit"],
+        ),
+    ];
+    for (format_in, channels, frames, outs, kinds) in cases {
+        let original = noise_file(&set, format_in, channels, frames, 280 + frames);
+        let (item, hash) = add_audio(&env.lib, &original, format_in, format_in);
+        let value = decode_pinned(&original, format_in);
+        for kind in kinds {
+            for to in outs {
+                let g = dyn_doc(kind, *to);
+                let out_format = to.unwrap_or(format_in);
+                let what = format!("{kind}：{format_in} → {out_format}");
+                let (want, stamp, digest, warnings) =
+                    whole_path(&set, value.clone(), hash, &g, out_format);
+                let record = env.overwrite(item, g);
+                assert_done(&record);
+                let (got, rec, value_digest) = current(&env, item);
+                assert!(
+                    got == want,
+                    "{what}：バイト列が違う（{} と {}）",
+                    got.len(),
+                    want.len()
+                );
+                assert_eq!(rec.encoded.as_ref(), Some(&stamp), "{what}");
+                assert_eq!(value_digest, Some(digest), "{what}");
+                assert_eq!(rec.warnings, warnings, "{what}");
+                assert_eq!(
+                    env.engine.work_pcm().usage(),
+                    (0, 0),
+                    "{what}：作業用の PCM が残っている"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 10);
     assert_consistent(&env.lib);
 }
 

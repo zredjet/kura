@@ -23,19 +23,25 @@ import {
 } from './audioStore';
 import { freqParts } from './spectrumMath';
 import { EqBandsField } from './EqBandsField';
+import { DynamicsHeader, dynamicsHeaderAfter } from './DynamicsHeader';
 import { EqPhaseNote } from './EqPhaseNote';
 import { LoudnessSection } from './LoudnessSection';
+import { SidechainField } from './SidechainField';
 import { timeText } from './timeText';
 
 export { AudioCapsule } from './AudioCapsule';
 
 /**
- * 右パネルの引数の欄の差し込み（M17 段 5・7）：イコライザのバンドの列はバンドの表、位相の欄（最小｜直線のセグメント）の
- * 下に直線位相の前のリンギングの一言。
+ * 右パネルの引数の欄の差し込み（M17 段 5・7、M18 段 5）：イコライザのバンドの列はバンドの表、位相の欄（最小｜直線の
+ * セグメント）の下に直線位相の前のリンギングの一言。コンプレッサー・リミッターはスタイルの下に伝達の曲線とメーター、
+ * コンプレッサーのサイドチェーンは要約と［スペクトルで直す］。
  */
 const EQ_FIELDS: ParamFieldOverrides = {
   eqBands: EqBandsField,
   note: EqPhaseNote,
+  sidechain: SidechainField,
+  header: DynamicsHeader,
+  headerAfter: dynamicsHeaderAfter,
 };
 
 /*

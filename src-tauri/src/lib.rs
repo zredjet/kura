@@ -255,6 +255,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("EDIT_OPS", commands::edit::edit_ops())
         // イコライザの範囲と既定（スペクトルの面・バンドの表。M17 段 5）
         .typ::<commands::edit::EditEqLimitsDto>()
+        .typ::<commands::edit::EditEqDynamicLimitsDto>()
         .constant("EQ_LIMITS", commands::edit::eq_limits())
         // ID・ミリ秒・バイト数は 2^53 を超えないので number として扱う
         .dangerously_cast_bigints_to_number()

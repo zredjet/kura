@@ -520,70 +520,84 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
     // 利得の核で、どちらも状態の表を申告しない
     (
         "audio.eq",
-        1,
+        2,
         "identity",
         "段が残らず出力の利得 0 dB なので入力のまま（Identity）で、状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "gain-only",
         "バンドがなく出力の利得だけなので、利得の核で描き、状態の表を申告しない",
     ),
     // M17 段 7：直線位相のイコライザは状態の表を申告しない（FIR を核を作るときに設計し、重なり保存で描く。ADR-239）
     (
         "audio.eq",
-        1,
+        2,
         "linear-bells-and-cut",
         "直線位相は FIR を設計して重なり保存で描くので、状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-mid-side",
         "直線位相（M/S の行列）は FIR で描くので、状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-three-channels",
         "直線位相（チャンネルごとの FIR）は状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-shorter-than-delay",
         "直線位相（遅れより短い入力）は FIR で描くので、状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-capped-crosses-chunks",
         "直線位相（長さの上限）は FIR で描くので、状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-non-finite",
         "直線位相は有限でない標本を窓の中で 0 にして通し、状態の表を申告しない（警告もしない）",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-left-only",
         "直線位相（L だけのバンド。R は利得だけ）は状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-mid-side-non-finite",
         "直線位相（M/S の組と有限でない標本）は状態の表を申告しない",
     ),
     (
         "audio.eq",
-        1,
+        2,
         "linear-identity",
         "段が残らず出力の利得 0 dB なので、位相によらず入力のまま（Identity）",
+    ),
+    // M18 段 2：コンプレッサー。mix 0 は入力のまま（Identity）、比 1 で出力の利得だけなら利得の核で、どちらも状態の表を
+    // 申告しない
+    (
+        "audio.compress",
+        1,
+        "identity",
+        "mix 0 なので入力のまま（Identity）で、状態の表を申告しない",
+    ),
+    (
+        "audio.compress",
+        1,
+        "gain-only",
+        "比 1 で出力の利得だけなので、利得の核で描き、状態の表を申告しない",
     ),
     // M17 段 1：試験の状態を運ぶ操作（試験用のエンジンだけ）。何も変えない引数は入力のまま（Identity）で表を申告しない
     // （docs/editing.md §18.1 の「何も変えない設定は核を Identity に」の形）
@@ -592,6 +606,13 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         1,
         "identity",
         "wet 0・gain 0 dB は入力のまま（Identity）で、状態の表を申告しない",
+    ),
+    // M18 段 1：試験のダイナミクスの操作。比 1・makeup 0 dB・mix 1 は入力のまま（Identity）
+    (
+        kura_engine::testing::dynamics::OP_ID,
+        1,
+        "identity",
+        "比 1・makeup 0 dB・mix 1 は入力のまま（Identity）で、状態の表を申告しない",
     ),
 ];
 

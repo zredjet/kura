@@ -67,7 +67,17 @@ export interface SpectrumPoint {
   enabled: boolean;
   /** 選んだ点の Q の印（左右の x。なければ null）。 */
   q: { left: number; right: number } | null;
+  /**
+   * ダイナミック EQ の range の輪（M18 段 5。点から「利得 ＋ range」まで縦に伸びる角の丸い輪郭の上下の y。選んだ・ポインタを
+   * 載せた動くバンドだけ。なければ null）と、いま動いている利得の y（輪の中の小さな塗りの点。系列がなければ null）。
+   */
+  ring?: { top: number; bottom: number } | null;
+  now?: number | null;
 }
+
+/** range の輪の半径（点の半径 6px の外。CSS px）と、いま動いている利得の点の半径。 */
+const RING_R = 8;
+const NOW_R = 3;
 
 /** 描く中身。座標は CSS px（`dpr` を掛けて描く）。 */
 export interface SpectrumScene {
@@ -293,6 +303,29 @@ export function drawSpectrum(ctx: Ctx, s: SpectrumScene): void {
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.lineWidth = 1;
+    }
+    // range の輪と、いま動いている利得（点の前に描く。M18 段 5）
+    for (const p of eq.points) {
+      if (!p.ring) continue;
+      const top = Math.min(p.ring.top, p.ring.bottom);
+      const bottom = Math.max(p.ring.top, p.ring.bottom);
+      ctx.beginPath();
+      ctx.moveTo(p.x + RING_R, top);
+      ctx.lineTo(p.x + RING_R, bottom);
+      ctx.arc(p.x, bottom, RING_R, 0, Math.PI);
+      ctx.lineTo(p.x - RING_R, top);
+      ctx.arc(p.x, top, RING_R, Math.PI, Math.PI * 2);
+      ctx.closePath();
+      ctx.strokeStyle = c.band;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      if (p.now != null && Number.isFinite(p.now)) {
+        ctx.beginPath();
+        ctx.arc(p.x, Math.min(bottom, Math.max(top, p.now)), NOW_R, 0, Math.PI * 2);
+        ctx.fillStyle = c.accent;
+        ctx.fill();
+      }
     }
     for (const p of eq.points) {
       const r = p.selected ? 6 : 5;

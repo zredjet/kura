@@ -44,6 +44,41 @@
   display: none;
 }
 
+/* 圧縮量の最も深い所の吹き出し（M18 段 5。画面のイメージの .tooltip） */
+.grTip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: var(--space-0-5);
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: var(--glass-dialog);
+  border: 1px solid var(--stroke-3);
+  box-shadow: var(--shadow-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.grTip strong {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.grTip span:last-child {
+  grid-column: 1 / -1;
+}
+
+.grTip[hidden] {
+  display: none;
+}
+
 /* ===== 下のカプセル（2 段：上に再生の操作と道具の切り替え、下に今の道具の欄） ===== */
 
 /*
@@ -312,6 +347,12 @@
   white-space: nowrap;
 }
 
+/* サイドチェーンを直している間の題（M18 段 5） */
+.specLegend .legendTitle {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
 .swatch {
   display: inline-block;
   width: var(--space-4);
@@ -567,4 +608,160 @@
     var(--spectro-3),
     var(--spectro-4)
   );
+}
+
+/* ===== ダイナミクスの見出し（M18 段 5。伝達の曲線とメーター。画面のイメージの .meters・.meter） ===== */
+
+/* 曲線（198px）とメーター（3 本で 98px）は、右パネルの中身の幅（308px）なら横に並ぶ。常に出るスクロールバー（マウスを
+   つないだ Mac）の分だけ狭いとき（約 293px）は、メーターを曲線の下へ送る（横にはみ出さない） */
+.dynHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-2);
+}
+
+.curve {
+  flex: none;
+  overflow: visible;
+  touch-action: none;
+}
+
+.curveBox {
+  fill: var(--bg-input);
+  stroke: var(--stroke-2);
+}
+
+.curveGrid {
+  stroke: var(--stroke-1);
+}
+
+.curveDiagonal {
+  stroke: var(--stroke-dashed);
+  stroke-dasharray: 3 3;
+}
+
+.curveThreshold {
+  stroke: var(--text-tertiary);
+  stroke-dasharray: 2 3;
+}
+
+.curveLine {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.curveHit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: ns-resize;
+}
+
+.curveKnee {
+  fill: var(--text-primary);
+  cursor: ew-resize;
+}
+
+.curveHandle {
+  fill: var(--bg-media);
+  stroke: var(--text-primary);
+  stroke-width: 1.6;
+  cursor: ew-resize;
+}
+
+.curveHandleMove {
+  cursor: move;
+}
+
+.curvePoint {
+  fill: var(--accent);
+  stroke: var(--text-on-media);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.curveText {
+  font-size: var(--text-xs);
+  fill: var(--text-tertiary);
+}
+
+.meters {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-end;
+}
+
+/* 列の幅は値の文字（「−24.0」）が入る幅で決める：値が変わっても幅が揺れず、並び（横か下か）が行き来しない */
+.meter {
+  flex: none;
+  width: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.meter b {
+  font-weight: var(--weight-regular);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tube {
+  position: relative;
+  width: 10px;
+  height: 176px;
+  border-radius: var(--radius-xs);
+  background: var(--fill-track);
+  overflow: hidden;
+}
+
+.meterLevel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  background: var(--text-secondary);
+}
+
+.meterGr {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0;
+  background: var(--accent);
+}
+
+/* ===== サイドチェーンのフィルタの欄（右パネル。M18 段 5） ===== */
+
+.sidechain {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1-5);
+  padding-bottom: var(--space-1-5);
+}
+
+.sidechain > :first-child {
+  align-self: stretch;
+}
+
+.sidechainSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.sidechainEdit {
+  flex: none;
 }

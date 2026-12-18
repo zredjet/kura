@@ -5,6 +5,7 @@ import {
   editAuditionPcmUrl,
   editInputPcmUrl,
   editPcmUrl,
+  editDynUrl,
   editPeaksUrl,
   editSpecUrl,
   editTileUrl,
@@ -153,6 +154,26 @@ describe('URL', () => {
     expect(() => editSpecUrl(session, key, { type: 'index', index }, level, tile)).toThrow(
       RangeError,
     );
+  });
+
+  it('音声エディタの圧縮量のタイル（M18 段 5）', () => {
+    const key = '0123456789abcdef0123456789abcdef';
+    expect(editDynUrl('0a1b', key, 65_536, 0)).toBe(
+      `kura://localhost/edit/0a1b/dyn/${key}/65536/0`,
+    );
+    expect(editDynUrl('0a1b', key, 256, 12)).toBe(`kura://localhost/edit/0a1b/dyn/${key}/256/12`);
+  });
+
+  it.each([
+    ['AB', '0123456789abcdef0123456789abcdef', 256, 0],
+    ['ab', '0123456789ABCDEF0123456789ABCDEF', 256, 0],
+    ['ab', '0123456789abcdef', 256, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 300, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 0, 0],
+    ['ab', '0123456789abcdef0123456789abcdef', 256, -1],
+    ['ab', '0123456789abcdef0123456789abcdef', 256, 1.5],
+  ])('圧縮量のタイルの指定 %s/%s/%s/%s は断る', (session, key, bin, tile) => {
+    expect(() => editDynUrl(session, key, bin, tile)).toThrow(RangeError);
   });
 
   it('サムネイルがあるのは ready と stale（作り直すまで今の絵を出す）', () => {

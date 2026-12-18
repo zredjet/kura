@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import type { EditAudioViewport } from '../../../ipc/edit';
-import { editPcmUrl, editPeaksUrl } from '../../../ipc/media';
+import { editDynUrl, editPcmUrl, editPeaksUrl } from '../../../ipc/media';
+import { ANCHOR_STEP } from './dynFeed';
 import { CHUNK, FAIL_RETRY_MAX_MS, FAIL_RETRY_MS } from './pcmChunks';
-import { audioView, fakeClock, fakeFetch, pcmBytes, settle, tileBytes } from './testAudioView';
+import {
+  audioView,
+  dynamicsInfo,
+  dynTileBytes,
+  fakeClock,
+  fakeFetch,
+  pcmBytes,
+  settle,
+  tileBytes,
+} from './testAudioView';
 import {
   EDIT_DECODER_PREFIX,
   stallWaitMs,
@@ -830,5 +840,191 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(last?.window).toEqual(c.window);
     expect(last?.layout).toEqual(c.layout());
     expect(last?.inner).toEqual(c.inner());
+  });
+});
+
+describe('圧縮量の重ね（M18 段 5）', () => {
+  const KEY = '0123456789abcdef0123456789abcdef';
+  const dynUrl = (bin: number, tile: number) => editDynUrl(S, KEY, bin, tile);
+
+  it('頼みに dynamics を載せ、ノードが替わったら止まって 150 ms で頼む。作り始める所はタイル 1 枚ごとにだけ替える', () => {
+    const { c, clock, idle } = setup();
+    c.applyView(audioView());
+    expect('dynamics' in c.viewport()).toBe(false);
+    c.setDynamics({ node: 2, anchor: 100, overlay: true });
+    expect(c.viewport().dynamics).toEqual({ node: 2, width: 1000, anchor: 100 });
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle[idle.length - 1]?.[0].dynamics).toEqual({ node: 2, width: 1000, anchor: 100 });
+    const n = idle.length;
+    // 同じタイルの中で動いても頼みは替えない
+    c.setDynamics({ node: 2, anchor: 5_000, overlay: true });
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle.length).toBe(n);
+    expect(c.viewport().dynamics?.anchor).toBe(100);
+    c.setDynamics({ node: 2, anchor: ANCHOR_STEP + 1, overlay: true });
+    clock.advance(WAVE_IDLE_MS);
+    expect(idle.length).toBe(n + 1);
+    expect(c.viewport().dynamics?.anchor).toBe(ANCHOR_STEP + 1);
+    c.setDynamics({ node: null, anchor: 0, overlay: false });
+    expect('dynamics' in c.viewport()).toBe(false);
+  });
+
+  it('置き場にあるタイル（ビン 256 と、選んだ段の見えている所）を取り、列ごとの最も深い量を場面に入れる', async () => {
+    const { c, io, clock } = setup();
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.applyView(
+      audioView({
+        dynamics: dynamicsInfo({
+          ready: [{ start: 0, end: 1 }],
+          fine: [{ start: 0, end: 2 }],
+          extent: { low: -1_500, high: 0 },
+        }),
+      }),
+    );
+    expect(io.calls.filter((u) => u.includes('/dyn/'))).toEqual([
+      dynUrl(256, 0),
+      dynUrl(256, 1),
+      dynUrl(65_536, 0),
+    ]);
+    // 60 分を 1000 列：ビン 65,536 の段で L は −3 dB、R は −6 dB（列 10 だけ −9 dB）
+    io.resolve(
+      dynUrl(65_536, 0),
+      dynTileBytes(65_536, 0, TOTAL, 2, (col, s) => (s === 0 ? -300 : col === 10 ? -900 : -600)),
+    );
+    await settle();
+    clock.flushFrames();
+    const gr = c.scene().gr;
+    expect(gr).not.toBeNull();
+    if (!gr) return;
+    expect(gr.scale).toBe(24);
+    expect(gr.note).toBeNull();
+    expect(gr.has[0]).toBe(1);
+    expect(gr.values[0]).toBeCloseTo(-3);
+    expect(gr.values[1]).toBeCloseTo(-6);
+    expect(gr.deepest?.lane).toBe(1);
+    expect(gr.deepest?.db).toBeCloseTo(-9);
+    // 重ねない（波形の面でない・帯）
+    c.setDynamics({ node: 2, anchor: 0, overlay: false });
+    expect(c.scene().gr).toBeNull();
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.setStrip(true);
+    expect(c.scene().gr).toBeNull();
+  });
+
+  it('流し解きの間（null）は前の段を描き続け、ほかのノードの状態は使わない', async () => {
+    const { c, io } = setup();
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.applyView(audioView({ dynamics: dynamicsInfo({ ready: [{ start: 0, end: 1 }] }) }));
+    io.resolve(
+      dynUrl(65_536, 0),
+      dynTileBytes(65_536, 0, TOTAL, 2, () => -300),
+    );
+    await settle();
+    c.applyView(audioView({ dynamics: null, solving: { pending: 1, total: 2 } as never }));
+    expect(c.dyn.state?.key).toBe(KEY);
+    expect(c.scene().gr?.has[0]).toBe(1);
+    c.applyView(audioView({ dynamics: dynamicsInfo({ node: 5 }) }));
+    expect(c.dyn.state).toBeNull();
+    expect(c.scene().gr).toBeNull();
+  });
+
+  it('置き場から追い出されていた（404）なら表示を頼み直す', async () => {
+    const clock = fakeClock();
+    const io = fakeFetch();
+    let stale = 0;
+    const c = new WaveController({
+      fetch: io.fetch,
+      scheduler: clock.scheduler,
+      now: clock.now,
+      onDynStale: () => stale++,
+    });
+    c.resize(1000, 300, 1);
+    c.setSession(S);
+    c.setShape({ rate: 48_000, channels: 2, frames: TOTAL });
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.applyView(audioView({ dynamics: dynamicsInfo({ ready: [{ start: 0, end: 1 }] }) }));
+    io.reject(dynUrl(65_536, 0), new WaveHttpError(404));
+    await settle();
+    expect(stale).toBe(1);
+    // 同じ状態のうちは取り直さない
+    const before = io.calls.length;
+    c.dyn.pump();
+    expect(io.calls.length).toBe(before);
+  });
+
+  it('尺は鍵ごとに深くなるだけ。鍵が替わっても、新しい鍵の全体の量が届くまでは深くなるだけ', () => {
+    const { c } = setup();
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    const at = (key: string, low: number | null, complete = false) =>
+      c.applyView(
+        audioView({
+          dynamics: dynamicsInfo({ key, complete, extent: low === null ? null : { low, high: 0 } }),
+        }),
+      );
+    at(KEY, -500);
+    expect(c.dyn.scale).toBe(12);
+    at(KEY, -3_000);
+    expect(c.dyn.scale).toBe(48);
+    at(KEY, -500);
+    expect(c.dyn.scale).toBe(48);
+    const other = 'ffffffffffffffffffffffffffffffff';
+    at(other, null);
+    expect(c.dyn.scale).toBe(48);
+    // 作り始める所の近くだけ（浅い）では縮めない
+    at(other, -1_000);
+    expect(c.dyn.scale).toBe(48);
+    // 全体が届いたら決め直す。そのあとは深くなるだけ
+    at(other, -1_000, true);
+    expect(c.dyn.scale).toBe(12);
+    at(other, -500, true);
+    expect(c.dyn.scale).toBe(12);
+    // 鍵が替わって途中でも、深くなるなら深くする（全体が届いたら決め直す）
+    const third = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    at(third, -2_000);
+    expect(c.dyn.scale).toBe(24);
+    at(third, -2_000, true);
+    expect(c.dyn.scale).toBe(24);
+  });
+
+  it('同じノードで鍵が替わったら、新しい鍵の列がない所を前の鍵の絵で埋める（重ね・列。並びは読んだ鍵のもの）', async () => {
+    const { c, io } = setup();
+    c.setDynamics({ node: 2, anchor: 0, overlay: true });
+    c.applyView(audioView({ dynamics: dynamicsInfo({ ready: [{ start: 0, end: 1 }] }) }));
+    io.resolve(
+      dynUrl(65_536, 0),
+      dynTileBytes(65_536, 0, TOTAL, 2, () => -300),
+    );
+    await settle();
+    // 操作中の手：新しい鍵ではまだ作っていない（系列 1 本の並び）
+    const other = 'ffffffffffffffffffffffffffffffff';
+    const one = [{ band: null, signal: { type: 'channel' as const, index: 0 }, active: true }];
+    c.applyView(audioView({ dynamics: dynamicsInfo({ key: other, pending: true, layout: one }) }));
+    expect(c.dyn.state?.key).toBe(other);
+    expect(c.dyn.previous?.key).toBe(KEY);
+    expect(c.scene().gr?.has[0]).toBe(1);
+    expect(c.scene().gr?.values[0]).toBeCloseTo(-3);
+    const read = c.dyn.readAt(0);
+    expect(read?.layout).toEqual(dynamicsInfo().layout);
+    expect(read?.sample.series[0]).toBeCloseTo(-3);
+    // まだ何もない鍵に続けて替わっても、前の鍵の絵を残す
+    const third = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    c.applyView(audioView({ dynamics: dynamicsInfo({ key: third, pending: true }) }));
+    expect(c.dyn.previous?.key).toBe(KEY);
+    // 新しい鍵のタイルが届けばそちらを読む
+    c.applyView(
+      audioView({
+        dynamics: dynamicsInfo({ key: other, layout: one, ready: [{ start: 0, end: 1 }] }),
+      }),
+    );
+    io.resolve(
+      editDynUrl(S, other, 65_536, 0),
+      dynTileBytes(65_536, 0, TOTAL, 1, () => -600),
+    );
+    await settle();
+    expect(c.scene().gr?.values[0]).toBeCloseTo(-6);
+    expect(c.dyn.readAt(0)?.layout).toEqual(one);
+    // ほかのノードに替えたら前の層は捨てる
+    c.setDynamics({ node: 3, anchor: 0, overlay: true });
+    expect(c.dyn.previous).toBeNull();
   });
 });

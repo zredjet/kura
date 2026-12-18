@@ -38,6 +38,7 @@ import {
   type EditWritableFormatDto,
   type FormatChoice,
   type Issue,
+  type JsonValue,
   listEditFormats,
   type OpDescriptor,
   openEdit,
@@ -61,6 +62,7 @@ import {
   outputSteps,
   type ParamGesture,
   paramSteps,
+  paramsSteps,
   removeSteps,
   sameChoice,
 } from './paramSend';
@@ -954,6 +956,29 @@ export function addOp(id: string): void {
  */
 export function sendParam(node: number, key: string, gesture: ParamGesture): number | null {
   if (!pushSteps(paramSteps(node, key, gesture).map((step) => ({ step })))) return null;
+  return runtime?.queue?.pushedCount ?? null;
+}
+
+/**
+ * 引数のいくつかを同時に替える（`values` は替える引数だけ。今の引数に重ねて全体を送る。M18 段 5）。送った手の番号を返す。
+ */
+export function sendParams(
+  node: number,
+  values: { [key: string]: JsonValue },
+  gesture: ParamGesture['kind'],
+): number | null {
+  const params = (useEditorStore.getState().doc.nodes[node]?.params ?? {}) as {
+    [key: string]: JsonValue;
+  };
+  const g: ParamGesture =
+    gesture === 'drag' || gesture === 'nudge' || gesture === 'set'
+      ? { kind: gesture, value: values }
+      : gesture === 'release'
+        ? { kind: 'release' }
+        : gesture === 'cancel'
+          ? { kind: 'cancel' }
+          : { kind: 'seal' };
+  if (!pushSteps(paramsSteps(node, params, g).map((step) => ({ step })))) return null;
   return runtime?.queue?.pushedCount ?? null;
 }
 

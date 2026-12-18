@@ -75,4 +75,54 @@ describe('スペクトルの面を描く', () => {
     drawSpectrum(none.ctx, scene({ inner: { x: 0, y: 0, w: 0, h: 0 } }));
     expect(none.calls.filter(([k]) => k === 'fillText')).toHaveLength(0);
   });
+
+  it('ダイナミック EQ（M18 段 5）：輪（半径 8 の角の丸い縦の輪郭、1.5px の --eq-band）といま動いている利得の点（輪の中に収める）を点の前に描く', () => {
+    const { ctx, calls } = recording();
+    const point = (over: object) => ({
+      x: 300,
+      y: 100,
+      selected: true,
+      enabled: true,
+      q: null,
+      ...over,
+    });
+    drawSpectrum(
+      ctx,
+      scene({
+        colors: { ...DEFAULT_SPECTRUM_COLORS, band: 'B', accent: 'A', point: 'W' },
+        eqLayer: {
+          freqs: [],
+          total: [],
+          selected: null,
+          hovered: null,
+          points: [point({ ring: { top: 100, bottom: 160 }, now: 400 }), point({ x: 500 })],
+        },
+      }),
+    );
+    const arcs = calls.filter(([k]) => k === 'arc').map(([, a]) => a);
+    // 輪の下・上の半円、今の利得の点（下の端に収める）、2 つの点
+    expect(arcs[0]).toEqual([300, 160, 8, 0, Math.PI]);
+    expect(arcs[1]).toEqual([300, 100, 8, Math.PI, Math.PI * 2]);
+    expect(arcs[2]).toEqual([300, 160, 3, 0, Math.PI * 2]);
+    expect(arcs.slice(3).map((a) => [a[0], a[1], a[2]])).toEqual([
+      [300, 100, 6],
+      [500, 100, 6],
+    ]);
+    expect(calls.some(([k, a]) => k === 'set:lineWidth' && a[0] === 1.5)).toBe(true);
+    // 輪がなければ描かない
+    const plain = recording();
+    drawSpectrum(
+      plain.ctx,
+      scene({
+        eqLayer: {
+          freqs: [],
+          total: [],
+          selected: null,
+          hovered: null,
+          points: [point({ ring: null, now: 120 })],
+        },
+      }),
+    );
+    expect(plain.calls.filter(([k]) => k === 'arc')).toHaveLength(1);
+  });
 });

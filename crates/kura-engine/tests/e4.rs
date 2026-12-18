@@ -295,7 +295,17 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
                 J::Array((0..below(r, 3)).map(|_| paint_action(r, kind)).collect())
             }
             // イコライザのバンドの列（M17 段 2）
-            ParamKind::EqBands => kura_engine::testing::region::random_eq_bands(r),
+            ParamKind::EqBands { dynamic } => {
+                kura_engine::testing::region::random_eq_bands_for(r, *dynamic)
+            }
+            // コンプレッサーの比（M18 段 2）：範囲の内外の数・∞・知らない文字列
+            ParamKind::CompressionRatio { min, max, .. } => match below(r, 6) {
+                0 => json!("inf"),
+                1 => json!("nonexistent"),
+                _ => json!(
+                    *min - 0.5 + (max - min + 1.0) * (below(r, 1_000_001) as f64 / 1_000_000.0)
+                ),
+            },
             ParamKind::FrameRange => match below(r, 4) {
                 0 => J::Null,
                 _ => {

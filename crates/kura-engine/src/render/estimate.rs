@@ -131,12 +131,33 @@ pub struct EstimateSpec<'a> {
     /// ポートがノードなら、そのノードを `area` だけ描く量（範囲の描画と同じ数え方）、＋ 渡す窓の写し（区間 × チャンネル ×
     /// 4）。`area`・`stream` より先に見て、出力は数えない。
     pub port_area: Option<(PortRef, crate::render::region::Area)>,
+    /// 表示だけの系列の範囲（`Engine::stream_node_series` の窓。M18 段 1）の見積もり：ノードを `area` だけ描く量（キャッシュに
+    /// 当たっても数える。系列の流れはノードの核をいつも作るため）＋ 系列の平面（区間 × 申告した系列の数（`Op::series_layout`。
+    /// M18 段 5）× 4 の 2 倍：チャンクごとに描いたものと、つないだ平面）。系列を描く間はノードの入力の窓の値も持っているので、
+    /// ノードを描く間の量（入力の値・表・作業領域 ＋ 出力の値の分）に平面を足したものと、ノードの入力を落としたあとの量の
+    /// 大きいほうを取る。`port_area`・`area`・`stream` より先に見て、出力は数えない。
+    pub series: Option<(NodeId, crate::render::region::Area)>,
+    /// 系列の流れに添える平面（[`crate::render::series::SeriesExtras`]。M18 段 5）：入力は窓の写し（区間 × 入力の
+    /// チャンネル × 4）、出力は系列と同じく描いたものとつないだもの（区間 × 出力のチャンネル × 4 の 2 倍）を足す。
+    pub series_extras: crate::render::series::SeriesExtras,
 }
 
 impl<'a> EstimateSpec<'a> {
     /// ポート `port` の値を `area` だけ描いて流す見積もりにする（[`EstimateSpec::port_area`]。M17 段 3）。
     pub fn port_area(mut self, port: PortRef, area: crate::render::region::Area) -> Self {
         self.port_area = Some((port, area));
+        self
+    }
+
+    /// ノード `node` の表示だけの系列を `area` だけ描いて流す見積もりにする（[`EstimateSpec::series`]。M18 段 1）。
+    pub fn series_area(mut self, node: NodeId, area: crate::render::region::Area) -> Self {
+        self.series = Some((node, area));
+        self
+    }
+
+    /// 系列の流れに添える平面（[`EstimateSpec::series_extras`]。M18 段 5）。
+    pub fn series_extras(mut self, extras: crate::render::series::SeriesExtras) -> Self {
+        self.series_extras = extras;
         self
     }
 
@@ -357,7 +378,7 @@ impl Engine {
         spec: &EstimateSpec<'_>,
         cache: Option<CacheProbe<'_>>,
     ) -> Result<MemoryEstimate, EngineError> {
-        if spec.port_area.is_some() {
+        if spec.port_area.is_some() || spec.series.is_some() {
             return self.estimate_with(plan, spec, cache, false, None);
         }
         let Some(out) = spec.stream else {
@@ -401,10 +422,14 @@ impl Engine {
         pad: bool,
         streamed: Option<OutputId>,
     ) -> Result<MemoryEstimate, EngineError> {
-        let hits = match cache {
+        let mut hits = match cache {
             Some(probe) => self.cache_hits(plan, probe)?,
             None => Hits::default(),
         };
+        // 系列の流れはノードの核をいつも作る（出力がキャッシュにあっても描く）
+        if let Some((id, _)) = &spec.series {
+            hits.nodes.remove(id);
+        }
         let tasks = spec.tasks.max(1);
         let mut ledger = Ledger::default();
         // 読む：入力を順に読む。読み終えた入力は描き終えるまで呼び手が持つ。返した作業領域は残るとみなす（持ち越し）
@@ -449,16 +474,16 @@ impl Engine {
             input_buf.insert(*id, ledger.add(bytes));
         }
         // 描く（範囲の描画なら、後ろからの走査で描くノードと量を求めておく）
-        let region = match (&spec.port_area, &spec.area) {
-            (Some((PortRef::Node { id }, area)), _) => {
+        let region = match (&spec.series, &spec.port_area, &spec.area) {
+            (Some((id, area)), _, _) | (None, Some((PortRef::Node { id }, area)), _) => {
                 Some(self.node_region(plan, *id, area, &hits, cache, tasks)?)
             }
             // 計画の入力のポートは描かない（流す窓の写しだけ。下で数える）
-            (Some((PortRef::Input { .. }, _)), _) => Some(RegionCost::default()),
-            (None, Some((out, area))) => {
+            (None, Some((PortRef::Input { .. }, _)), _) => Some(RegionCost::default()),
+            (None, None, Some((out, area))) => {
                 self.output_region(plan, *out, area, &hits, cache, tasks, pad)?
             }
-            (None, None) => None,
+            (None, None, None) => None,
         };
         // 流す出力（`output_stream`）は解いた結果を呼び出しをまたいで持つので、2 つ目からの窓では、表は窓の頭から生きている：
         // 描く結果をすべて頭から数えておく（保守的。M17 段 1）
@@ -486,7 +511,47 @@ impl Engine {
         // 出力：量子化した値は新しい値（量子化は音声の出力だけ）。範囲の描画は頼んだ区間のチャンクの分だけを量子化する
         // （入力をそのまま出す出力・外したノードだけの鎖・全体で描いた出力のノードも同じ。render/area.rs の `AudioFinish`）。
         // ダイジェストは出力ごとに帯を持つ（範囲の描画は頼んだ出力の描いた分だけ）
-        if let Some((port, area)) = &spec.port_area {
+        if let Some((id, area)) = &spec.series {
+            let shapes = super::area::Shapes::of(plan);
+            let shape = shapes.port(&PortRef::Node { id: *id });
+            if let Some(
+                s @ Shape::Audio {
+                    channels, frames, ..
+                },
+            ) = shape
+            {
+                let target = super::area::clip_to_canvas(area, &s);
+                let covered = super::audio::covered_frames(&target, frames.max());
+                // 系列の数は操作の申告（核を作らずに決める。M18 段 5）
+                let pn = plan.nodes.iter().find(|n| n.id == *id).ok_or_else(|| {
+                    EngineError::Internal(format!("見積もりのノード {} はありません", id.0))
+                })?;
+                let in_shapes = super::op_shapes(pn, &shapes.inputs_of(pn)?);
+                let count = pn.op.series_count(pn.params.as_ref(), &in_shapes)?;
+                let x = spec.series_extras;
+                let in_channels = match in_shapes.first() {
+                    Some(Shape::Audio { channels, .. }) if x.input => u64::from(*channels),
+                    _ => 0,
+                };
+                let lanes =
+                    (count as u64).saturating_add(if x.output { u64::from(channels) } else { 0 });
+                let planes = covered.saturating_mul(lanes).saturating_mul(4);
+                let copy = covered.saturating_mul(in_channels).saturating_mul(4);
+                // 帳簿は描いたあとにノードの入力を落としているが、系列の流れは入力の窓の値（核が持つ）を持ったまま、チャンクごと
+                // の系列（と出力）とつないだ平面・入力の写しを同時に持つ：ノードを描く間の量（入力・表・作業領域・出力の値）＋
+                // 平面 1 つ分（出力の値はつないだ平面と同じ時に持たない）と、入力を落としたあとの量の大きいほう
+                let at = nodes.iter().find(|n| n.id == *id).map_or(0, |n| n.at);
+                let out_value = covered
+                    .saturating_mul(u64::from(channels))
+                    .saturating_mul(4);
+                ledger.add(planes.saturating_mul(2).saturating_add(copy));
+                render = render.max(ledger.live).max(
+                    at.saturating_sub(out_value)
+                        .saturating_add(planes.saturating_mul(2))
+                        .saturating_add(copy),
+                );
+            }
+        } else if let Some((port, area)) = &spec.port_area {
             // 流す窓の写し（`read_planes`）と、写す間も持っている窓の値。帳簿は最後の使い手の表どおりにポートのノードの値を
             // 落としているが、流れはその値を持ったまま写す（出力のポートは表から外れているので、出力の流れでは起きない）。
             // 新しく作る値ならその大きさ、キャッシュに当たる・外したノード・計画の入力（遅延の源から読む窓）は写しと同じ大きさ
@@ -512,7 +577,7 @@ impl Engine {
             }
         }
         for (k, (id, _, shape, quantize)) in plan.outputs.iter().enumerate() {
-            if spec.port_area.is_some() {
+            if spec.port_area.is_some() || spec.series.is_some() {
                 break;
             }
             let bytes = match &spec.area {

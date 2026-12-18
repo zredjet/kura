@@ -698,3 +698,75 @@ fn migration_sees_canonical_params() {
         assert_eq!(render(&engine, g, &input(), Digest::default()), want);
     }
 }
+
+/// 本物の登録表の初めての移し（M18 段 4・ADR-246）：`audio.eq` v1 は実装を消して v2 へ移す。v1 の引数はそのまま動きの
+/// ないバンドの v2 の引数で、v1 の文書は v2 の文書と同じ値に描ける（v1 のゴールデンが変わらないことは `tests/golden.rs`）。
+/// カタログの `migrated` に v1 が出る。
+#[test]
+fn eq_v1_migrates_to_v2_without_changing_values() {
+    use kura_engine::op::OpStatus;
+    let engine = Engine::new().unwrap();
+    let reg = engine.registry();
+    assert_eq!(
+        reg.status("audio.eq", 1),
+        Ok(OpStatus::Migrated { current: 2 })
+    );
+    assert_eq!(reg.status("audio.eq", 2), Ok(OpStatus::Current));
+    // カタログは v1 を「今の版の欄で直せる古い版」として出す（エディタが v1 のノードの欄を出す）
+    let eq = reg
+        .catalog()
+        .into_iter()
+        .find(|d| d.id == "audio.eq")
+        .unwrap();
+    assert_eq!((eq.version, eq.migrated.clone()), (2, vec![1]));
+    assert!(
+        reg.catalog()
+            .iter()
+            .filter(|d| d.id != "audio.eq")
+            .all(|d| d.migrated.is_empty()),
+        "ほかの操作はまだ実装を消した古い版がない"
+    );
+    let params = json!({
+        "bands": [
+            { "type": "lowCut", "freq": 60.0, "slope": 24 },
+            { "type": "bell", "freq": 1000.0, "gainDb": 4.0, "q": 1.4, "channel": "mid" },
+        ],
+        "phase": "minimum",
+        "gainDb": -1.0,
+    });
+    assert!(matches!(
+        reg.resolve("audio.eq", 1, &params),
+        Ok(Resolved::Migrated(i, _)) if i.version() == 2
+    ));
+    let v1 = doc("audio.eq", 1, params.clone());
+    let v2 = doc("audio.eq", 2, params);
+    let v1 = engine.load(&v1.to_canonical_json().unwrap()).unwrap();
+    assert_eq!(
+        render(&engine, &v1, &input(), Digest::default()),
+        render(&engine, &v2, &input(), Digest::default())
+    );
+    // v1 にない `dynamic`（`null` も）を持つ v1 の文書は移さない（v1 は知らない項目として断っていた）。v2 は `null` を
+    // 動きなしとして読む
+    for dynamic in [
+        json!({ "thresholdDb": -24.0, "rangeDb": -6.0 }),
+        serde_json::Value::Null,
+    ] {
+        let params = json!({
+            "bands": [{ "type": "bell", "freq": 1000.0, "gainDb": 4.0, "dynamic": dynamic }],
+        });
+        assert!(
+            matches!(reg.resolve("audio.eq", 1, &params), Err(e) if e.code == kura_engine::IssueCode::UnknownVersion),
+            "{dynamic}"
+        );
+        let v1 = doc("audio.eq", 1, params.clone());
+        assert!(
+            engine.load(&v1.to_canonical_json().unwrap()).is_err(),
+            "{dynamic}"
+        );
+        let v2 = doc("audio.eq", 2, params);
+        assert!(
+            engine.load(&v2.to_canonical_json().unwrap()).is_ok(),
+            "{dynamic}"
+        );
+    }
+}

@@ -6,6 +6,8 @@ import { wheelPixels, wheelZoomFactor } from '../image/viewMath';
 import styles from './Audio.module.css';
 import { audioController, audioPlayhead, setCursor, useAudioStore } from './audioStore';
 import { AUDIO_POINTER } from './audioTools';
+import { grMarkerAt, grTipAt } from './drawWave';
+import { timeText } from './timeText';
 import {
   DEFAULT_COLORS,
   DEFAULT_METRICS,
@@ -66,6 +68,9 @@ export function resolveWaveColors(host: HTMLElement): WaveColors {
     overviewWindow: read('--fill-2', d.overviewWindow),
     overviewFrame: read('--text-secondary', d.overviewFrame),
     mediaText: read('--text-on-media', d.mediaText),
+    grFill: read('--gr-fill', d.grFill),
+    grTick: read('--stroke-3', d.grTick),
+    markerRing: read('--bg-media', d.markerRing),
   };
   probe.remove();
   return colors;
@@ -115,6 +120,7 @@ export function WaveStage({
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
+  const grTipRef = useRef<HTMLDivElement>(null);
   const openId = useEditorStore((s) => s.openId);
   const phase = useEditorStore((s) => s.phase);
   const item = useEditorStore((s) => s.item);
@@ -130,6 +136,25 @@ export function WaveStage({
     controller.colors = resolveWaveColors(host);
     controller.metrics = readWaveMetrics(host);
     controller.attach(canvas);
+    // 圧縮量の最も深い所の吹き出し（M18 段 5）：描くたびに位置と文字を書き換える（React を描き直さない）
+    controller.sceneProbe = (scene) => {
+      const tip = grTipRef.current;
+      if (!tip) return;
+      const at = grMarkerAt(scene);
+      const deepest = scene.gr?.deepest;
+      if (!at || !deepest || scene.spectro) {
+        tip.hidden = true;
+        return;
+      }
+      const head = tip.firstElementChild;
+      const time = tip.lastElementChild;
+      if (head) head.textContent = t.dynamics.grDeepest((-deepest.db).toFixed(1));
+      if (time) time.textContent = timeText(deepest.frame, scene.rate);
+      tip.hidden = false;
+      // 印の上に、面の中に収めて置く（上に余地がなければ印の下）
+      const { x, y } = grTipAt(at, tip.offsetWidth, tip.offsetHeight, host.clientWidth);
+      tip.style.transform = `translate(${x}px, ${y}px)`;
+    };
     const measure = () => {
       const r = host.getBoundingClientRect();
       controller.setInsets(measureWaveInsets(host));
@@ -148,6 +173,7 @@ export function WaveStage({
       observer.disconnect();
       window.removeEventListener('resize', measure);
       controller.detach(canvas);
+      controller.sceneProbe = null;
     };
   }, [openId, phase]);
 
@@ -293,6 +319,11 @@ export function WaveStage({
         onContextMenu={(e) => e.preventDefault()}
       />
       <div ref={playheadRef} className={styles.playhead} hidden aria-hidden="true" />
+      <div ref={grTipRef} className={styles.grTip} hidden aria-hidden="true">
+        <strong />
+        <span>{t.dynamics.grVisible}</span>
+        <span />
+      </div>
       {children}
     </div>
   );

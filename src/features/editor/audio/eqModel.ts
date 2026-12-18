@@ -1,5 +1,5 @@
 /**
- * イコライザ（`audio.eq` v1）の引数を画面で扱う（M17 段 5。純粋な関数。式は Rust にだけあり、ここは引数の読み書きと点の
+ * イコライザ（`audio.eq` v2）の引数を画面で扱う（M17 段 5・M18 段 4。純粋な関数。式は Rust にだけあり、ここは引数の読み書きと点の
  * 置き方・範囲の収め方。範囲と既定は bindings の `EQ_LIMITS` を読む：手で写さない）。
  */
 
@@ -22,7 +22,16 @@ export const BAND_TYPES: readonly BandType[] = [
 ];
 export const BAND_CHANNELS: readonly BandChannel[] = ['all', 'left', 'right', 'mid', 'side'];
 
-/** バンド 1 つ（引数の JSON と同じ名前）。 */
+/** バンドの動き（ダイナミック EQ。M18 段 4。ベル・シェルフだけ。引数の JSON と同じ名前）。 */
+export interface EqDynamic {
+  thresholdDb: number;
+  rangeDb: number;
+  attackMs: number;
+  releaseMs: number;
+  ratio: number;
+}
+
+/** バンド 1 つ（引数の JSON と同じ名前）。`dynamic` は動くバンドだけ（書かなければ動きなし）。 */
 export interface EqBand {
   type: BandType;
   freq: number;
@@ -31,6 +40,7 @@ export interface EqBand {
   slope: number;
   channel: BandChannel;
   enabled: boolean;
+  dynamic?: EqDynamic;
 }
 
 /** イコライザの引数。 */
@@ -55,8 +65,62 @@ export function hasSlope(t: BandType): boolean {
   return t === 'lowCut' || t === 'highCut';
 }
 
+/** 動かせる型（ベル・シェルフ。M18 段 4）。 */
+export function canMove(t: BandType): boolean {
+  return t === 'bell' || t === 'lowShelf' || t === 'highShelf';
+}
+
 const num = (v: unknown, d: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : d;
+
+const DYN = EQ_LIMITS.dynamic;
+
+/** 動きの既定（bindings の `EQ_LIMITS.dynamic`）。 */
+export function newDynamic(): EqDynamic {
+  return {
+    thresholdDb: DYN.defaultThreshold,
+    rangeDb: DYN.defaultRange,
+    attackMs: DYN.defaultAttack,
+    releaseMs: DYN.defaultRelease,
+    ratio: DYN.defaultRatio,
+  };
+}
+
+/** 動きの欄の範囲（下限・上限）。 */
+export const DYNAMIC_RANGES: Readonly<Record<keyof EqDynamic, readonly [number, number]>> = {
+  thresholdDb: [DYN.thresholdMin, DYN.thresholdMax],
+  rangeDb: [-DYN.rangeMax, DYN.rangeMax],
+  attackMs: [DYN.attackMin, DYN.attackMax],
+  releaseMs: [DYN.releaseMin, DYN.releaseMax],
+  ratio: [DYN.ratioMin, DYN.ratioMax],
+};
+
+/** 動きの 1 つの欄を範囲に収める。 */
+export function clampDynamic(key: keyof EqDynamic, v: number): number {
+  const [lo, hi] = DYNAMIC_RANGES[key];
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/** 動き（JSON）を読む（足りない欄は既定。範囲に収める）。 */
+function readDynamic(raw: unknown): EqDynamic | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const d = raw as Record<string, unknown>;
+  const base = newDynamic();
+  return {
+    thresholdDb: clampDynamic('thresholdDb', num(d.thresholdDb, base.thresholdDb)),
+    rangeDb: clampDynamic('rangeDb', num(d.rangeDb, base.rangeDb)),
+    attackMs: clampDynamic('attackMs', num(d.attackMs, base.attackMs)),
+    releaseMs: clampDynamic('releaseMs', num(d.releaseMs, base.releaseMs)),
+    ratio: clampDynamic('ratio', num(d.ratio, base.ratio)),
+  };
+}
+
+/** 型を替えたバンド（Q をその型の範囲に収め、動かせない型なら動きを外す）。 */
+export function withType(b: EqBand, type: BandType): EqBand {
+  const { dynamic, ...rest } = b;
+  const next: EqBand = { ...rest, type, q: clampQ(b.q, type) };
+  return dynamic && canMove(type) ? { ...next, dynamic } : next;
+}
 
 /** 引数（JSON）を読む（足りない欄は既定）。 */
 export function readEq(params: JsonValue | undefined): EqParams {
@@ -70,7 +134,7 @@ export function readEq(params: JsonValue | undefined): EqParams {
     const channel = BAND_CHANNELS.includes(b.channel as BandChannel)
       ? (b.channel as BandChannel)
       : 'all';
-    return {
+    const band: EqBand = {
       type,
       freq: num(b.freq, 1_000),
       gainDb: num(b.gainDb, 0),
@@ -79,6 +143,9 @@ export function readEq(params: JsonValue | undefined): EqParams {
       channel,
       enabled: typeof b.enabled === 'boolean' ? b.enabled : true,
     };
+    // 動き（M18 段 4）は落とさない（動かせない型のものは読まない：Rust も範囲の外として断る）
+    const dynamic = canMove(type) ? readDynamic(b.dynamic) : undefined;
+    return dynamic ? { ...band, dynamic } : band;
   });
   return {
     bands,
@@ -87,9 +154,45 @@ export function readEq(params: JsonValue | undefined): EqParams {
   };
 }
 
-/** バンドの列を引数の `bands` の JSON に。 */
+/** バンドの列を持つ引数（イコライザは `bands`、コンプレッサーはサイドチェーンのフィルタ `sidechain`。M18 段 5）。 */
+export type BandsParam = 'bands' | 'sidechain';
+
+/** 操作のバンドの列の引数（コンプレッサーなら `sidechain`）。 */
+export function bandsParamOf(op: string | undefined): BandsParam {
+  return op === 'audio.compress' ? 'sidechain' : 'bands';
+}
+
+/**
+ * 操作の引数から面が直すバンドの列を読む（M18 段 5）：コンプレッサーはサイドチェーンのフィルタ（最小位相・利得 0。
+ * チャンネルの指定と動きは見ない：エンジンは 1 チャンネルとして当て、動きは断る）。ほかは `readEq`。
+ */
+export function readEqOf(op: string | undefined, params: JsonValue | undefined): EqParams {
+  if (op !== 'audio.compress') return readEq(params);
+  const p = (
+    params && typeof params === 'object' && !Array.isArray(params) ? params : {}
+  ) as Record<string, JsonValue>;
+  const bands = readEq({ bands: p.sidechain ?? [] }).bands.map((b): EqBand => {
+    const next = { ...b };
+    delete next.dynamic;
+    return next;
+  });
+  return { bands, phase: 'minimum', gainDb: 0 };
+}
+
+/**
+ * バンドの列を引数の `bands` の JSON に（動きのないバンドは `dynamic` を書かない：v1 と同じ正規の形。動かせない型の
+ * `dynamic` も書かない：Rust は範囲の外として断る）。
+ */
 export function bandsJson(bands: readonly EqBand[]): JsonValue {
-  return bands.map((b) => ({ ...b })) as unknown as JsonValue;
+  return bands.map((b) => {
+    const { dynamic, ...rest } = b;
+    return dynamic && canMove(b.type) ? { ...rest, dynamic: { ...dynamic } } : rest;
+  }) as unknown as JsonValue;
+}
+
+/** バンドが動くか（オンで、動かせる型で、動く幅が 0 でない。Rust の「有効な動き」と同じ）。 */
+export function isMoving(b: EqBand): boolean {
+  return b.enabled && canMove(b.type) && b.dynamic !== undefined && b.dynamic.rangeDb !== 0;
 }
 
 /** 引数全体の JSON（曲線を求める口に渡す）。 */
@@ -183,8 +286,12 @@ export function qFromHandle(b: EqBand, f: number): number {
   return clampQ(qOfBandwidth(oct), b.type);
 }
 
-/** 表示のチャンネルとバンドのチャンネルが合うか（「前 ＋ 曲線」で後を描けるか。P9）。 */
+/**
+ * 表示のチャンネルとバンドのチャンネルが合うか（「前 ＋ 曲線」で後を描けるか。P9）。動くバンドがあれば合わない
+ * （利得が入力で変わるので、静的な曲線を足した形は後ではない）。
+ */
 export function approxCompatible(bands: readonly EqBand[], channel: EditSpecChannelDto): boolean {
+  if (bands.some(isMoving)) return false;
   const want: BandChannel | null =
     channel.type === 'mid'
       ? 'mid'

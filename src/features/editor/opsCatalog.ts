@@ -47,6 +47,8 @@ export type ParamControl =
   | 'canvasLength'
   /** 9 点の揃え（左上〜右下の 3×3 のボタン）。M14 段 7。 */
   | 'anchor'
+  /** コンプレッサーの比（数の欄と［∞］のスイッチ。`audio.compress`）。M18 段 2。 */
+  | 'compressionRatio'
   | 'readonly';
 
 /** 列挙をセグメントにする数の上限（それより多ければ選択）。 */
@@ -89,6 +91,20 @@ export function opSpec(
 ): OpDescriptor | null {
   const d = catalog.find((o) => o.id === id);
   if (!d || (v !== undefined && d.version !== v)) return null;
+  return d;
+}
+
+/**
+ * エディタの引数の欄に使う記述：今の版のノードか、今の版へ値を変えずに移せる古い版（`migrated`。引数の手を確定すると
+ * Rust が今の版に上げる。docs/editing.md §8.4。M18 段 4 の `audio.eq` v1）のノードなら今の版の記述。ほかは null。
+ */
+export function editableSpec(
+  id: string,
+  v: number,
+  catalog: readonly OpDescriptor[] = EDIT_CATALOG,
+): OpDescriptor | null {
+  const d = catalog.find((o) => o.id === id);
+  if (!d || (d.version !== v && !d.migrated.includes(v))) return null;
   return d;
 }
 
@@ -194,6 +210,8 @@ export function controlFor(spec: ParamSpec): ParamControl {
       return 'count';
     case 'frameRange':
       return 'frameRange';
+    case 'compressionRatio':
+      return 'compressionRatio';
     default:
       return 'readonly';
   }
@@ -221,6 +239,10 @@ export function numberRange(spec: ParamSpec): {
     const step = k.step ?? 0.01;
     const slider = k.min !== null && k.max !== null && (k.max - k.min) / step <= 100_000;
     return { min: k.min, max: k.max, step, slider, integer: false };
+  }
+  if (k.type === 'compressionRatio') {
+    const slider = k.min !== null && k.max !== null;
+    return { min: k.min, max: k.max, step: k.step ?? 0.1, slider, integer: false };
   }
   return { min: null, max: null, step: 1, slider: false, integer: true };
 }
@@ -537,6 +559,9 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
     }
     case 'eqBands':
       return Array.isArray(value) ? t.bandCount(formatCount(value.length)) : null;
+    case 'compressionRatio':
+      if (value === 'inf') return t.compressionRatioInfinite;
+      return typeof value === 'number' ? t.compressionRatio(formatCount(value)) : null;
     default:
       return null;
   }
