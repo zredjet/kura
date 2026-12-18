@@ -24,6 +24,8 @@ import {
   enumLabel,
   GRID_KEYS,
   initialValue,
+  LEVELS_KEYS,
+  levelsRange,
   lengthDefault,
   type LengthMode,
   makeCanvasLength,
@@ -41,6 +43,7 @@ import {
   readCanvasLength,
   readColor,
   readLength,
+  readLevels,
   readMargin,
   RECT_KEYS,
   SIZE_KEYS,
@@ -359,6 +362,84 @@ function NumbersParam({
         </button>
       )}
     </fieldset>
+  );
+}
+
+/**
+ * レベルのチャンネル 1 つ（`adjust.levels`。M19 段 1）：入力の黒・白・ガンマ・出力の黒・白の 5 つの小数の欄。ない項目は既定値で
+ * 埋めて送る（gamma を 0 にしない）。入力の黒と白の差の下限は Rust が確かめ、断られた値は指摘で示す。専用の部品（ヒストグラム
+ * の上のつまみ）は段 7。
+ */
+function LevelsParam({
+  spec,
+  label,
+  value,
+  send,
+}: {
+  spec: ParamSpec;
+  label: string;
+  value: JsonValue;
+  send: Send;
+}) {
+  const now = readLevels(value, spec.default);
+  const [shown, setPending] = usePending<string>(JSON.stringify(now));
+  const vals = JSON.parse(shown) as Record<string, number>;
+  return (
+    <fieldset className={styles.paramGroup}>
+      <legend className={styles.paramLabel}>{label}</legend>
+      <div
+        className={styles.paramGrid}
+        style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
+      >
+        {LEVELS_KEYS.map((key) => (
+          <LevelsCell
+            key={key}
+            name={t.levels[key] ?? key}
+            field={key}
+            value={vals[key] ?? 0}
+            onValue={(v) => {
+              const next = { ...vals, [key]: v };
+              setPending(JSON.stringify(next), send({ kind: 'nudge', value: next }));
+            }}
+            onSeal={() => send({ kind: 'seal' })}
+          />
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function LevelsCell({
+  name,
+  field,
+  value,
+  onValue,
+  onSeal,
+}: {
+  name: string;
+  field: string;
+  value: number;
+  onValue: (v: number) => void;
+  onSeal: () => void;
+}) {
+  const id = useId();
+  const r = levelsRange(field);
+  return (
+    <span className={styles.paramCell}>
+      <label htmlFor={id} className={styles.paramCellLabel}>
+        {name}
+      </label>
+      <NumberInput
+        id={id}
+        value={value}
+        min={r.min}
+        max={r.max}
+        step={r.step}
+        integer={false}
+        onValue={onValue}
+        onSeal={onSeal}
+      />
+    </span>
   );
 }
 
@@ -910,6 +991,9 @@ export function ParamField({
         break;
       case 'compressionRatio':
         body = <CompressionRatioParam spec={spec} label={label} value={value} send={send} />;
+        break;
+      case 'levels':
+        body = <LevelsParam spec={spec} label={label} value={value} send={send} />;
         break;
       case 'count':
         body = (

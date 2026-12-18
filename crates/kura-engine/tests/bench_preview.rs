@@ -188,6 +188,90 @@ fn bench_photo_param_change() {
     }
 }
 
+/// M19 段 1 の調整の鎖（NFR-11）：24MP の写真（8 ビット、または先頭で Rgb16 に変換した 16 ビット）に、露出 → トーン →
+/// レベル → カーブ → ポスタリゼーションをつなぎ、1 つの調整の引数を変えて段 2・1・0 で描き直す時間（3・4・16 スレッド）。
+/// 16 ビットは表（65,536 の項目）を作る時間を含む。
+#[test]
+#[ignore]
+fn bench_adjust_param_change() {
+    let engine = Engine::new().unwrap();
+    let input = photo(1).generate().unwrap();
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(input.clone(), Digest::default()).unwrap(),
+    )]);
+    let doc = |sixteen: bool, i: usize, alt: bool| {
+        let a = |k: usize| i == k && alt;
+        let mut ops = Vec::new();
+        if sixteen {
+            ops.push((
+                "image.convert",
+                json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+            ));
+        }
+        ops.push((
+            "adjust.exposure",
+            json!({ "ev": if a(0) { 0.55 } else { 0.5 } }),
+        ));
+        ops.push((
+            "adjust.tone",
+            json!({ "contrast": if a(1) { 21 } else { 20 }, "shadows": 30, "highlights": -25 }),
+        ));
+        ops.push((
+            "adjust.levels",
+            json!({ "master": { "inBlack": if a(2) { 0.06 } else { 0.05 }, "gamma": 1.2 },
+                    "red": { "outWhite": 0.95 } }),
+        ));
+        ops.push((
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.3, if a(3) { 0.27 } else { 0.25 }], [0.7, 0.78], [1.0, 1.0]] }),
+        ));
+        ops.push((
+            "adjust.posterize",
+            json!({ "levels": if a(4) { 9 } else { 8 } }),
+        ));
+        chain(&ops)
+    };
+    let names = ["exposure", "tone", "levels", "curves", "posterize"];
+    eprintln!("load average: {}", load());
+    eprintln!("| 深さ・段・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for sixteen in [false, true] {
+        let depth = if sixteen { "16 bit" } else { "8 bit" };
+        let head = u64::from(sixteen);
+        for level in [2u8, 1, 0] {
+            for threads in [3, 4, 16] {
+                let p = pool(threads);
+                for (i, name) in names.iter().enumerate() {
+                    let clock = clock();
+                    let mut samples = Vec::with_capacity(RUNS);
+                    let runs = if level == 0 { 10 } else { RUNS };
+                    for run in 0..WARMUP + runs {
+                        let alt = run % 2 == 1;
+                        let (ns, _) = p.install(|| {
+                            once(
+                                &engine,
+                                &inputs,
+                                &doc(sixteen, i, !alt),
+                                &doc(sixteen, i, alt),
+                                level,
+                                // 段 1・2 は縮めた入力のノードも当たる
+                                head + i as u64 + u64::from(level > 0),
+                                &clock,
+                            )
+                        });
+                        if run >= WARMUP {
+                            samples.push(ns);
+                        }
+                    }
+                    let s = Stats::from_samples(samples).unwrap();
+                    row(&format!("{depth}・段 {level}・{name}・{threads}"), &s);
+                }
+            }
+        }
+    }
+}
+
 /// 引数の 2 つの値（偽・真）の文書を作る。
 type DocFn = Box<dyn Fn(bool) -> Graph>;
 

@@ -4,6 +4,7 @@
 //! 結果を変えた旧版は `legacy` に入れる（新しく作れないが、保存済みの文書の作り直しに使う。§8.4）。
 //! 操作をなくすときは、今の版を `current` から `retired` に移す（カタログに出さないが、作り直しに使う）。
 
+pub mod adjust;
 pub mod audio;
 pub mod image;
 pub mod meta;
@@ -40,6 +41,13 @@ register_ops! {
         image::resize::Resize,
         image::convert::Convert,
         palette::replace::Replace,
+        adjust::exposure::Exposure,
+        adjust::tone::Tone,
+        adjust::levels::Levels,
+        adjust::curves::Curves,
+        adjust::invert::Invert,
+        adjust::posterize::Posterize,
+        adjust::threshold::Threshold,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
         meta::set_grid::SetGrid,

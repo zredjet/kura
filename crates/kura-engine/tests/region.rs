@@ -1344,6 +1344,13 @@ fn region_declarations_match_the_implementation() {
     assert_eq!(
         with.into_iter().collect::<Vec<_>>(),
         [
+            "adjust.curves",
+            "adjust.exposure",
+            "adjust.invert",
+            "adjust.levels",
+            "adjust.posterize",
+            "adjust.threshold",
+            "adjust.tone",
             "image.canvas",
             "image.convert",
             "image.crop",

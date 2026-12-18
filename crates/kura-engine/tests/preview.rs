@@ -511,6 +511,13 @@ fn scaled_params_infer() {
         "meta.set_grid",
         "meta.set_pivot",
         "meta.anchor_pivot",
+        "adjust.exposure",
+        "adjust.tone",
+        "adjust.levels",
+        "adjust.curves",
+        "adjust.invert",
+        "adjust.posterize",
+        "adjust.threshold",
     ] {
         assert!(ops_seen.contains(&want), "{want} の例を照らしていません");
     }
@@ -702,13 +709,19 @@ fn preview_shape_close() {
     assert!(checked >= 150, "{checked}");
 }
 
-/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズを当てると、段 1・2 の
+/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズ・画像の調整を当てると、段 1・2 の
 /// 値と、等倍の値を縮めたもの（`downscale`）との差は小さい（近似の程度。testgen の Photo 640×424 で測った値を添える）：
 /// - 画素を動かすだけの操作・色を混ぜない形式の変換・box は最大 2 以内（実測 0〜1）。
 /// - グレーへの変換は符号化された値のまま輝度を取る（`pixels::luma`）ので、線形光で縮めるのと順を入れ替えると色の境で差が出る
 ///   （最大 8 で見張る。実測 5〜6・PSNR 54 dB）。
 /// - bilinear・Lanczos は 2 画素より広い重みで、縮めてから当てるのと当ててから縮めるのとで鋭い境の値が違う（最大 32 で見張る。
 ///   実測 11〜19・PSNR 42.5〜48.7 dB）。
+/// - 画像の調整（M19 段 1）は値の曲線なので、縮めるのと順を入れ替えると色の境で差が出る。トーン・レベル・カーブ・反転は
+///   符号化された値の曲線で、線形光で縮める平均と食い違い、曲線の傾きが大きいほど差も大きい。露出は線形光で掛けるので
+///   平均とは入れ替えられるが、1 で切る所（白飛び）で差が出る（反転 24・露出 32・トーン 40・カーブ 48・レベル 64 で見張る。実測は反転 19〜20・露出 23〜26・
+///   トーン 31・カーブ 31〜34・レベル 51、PSNR 42.2〜51.4 dB）。ポスタリゼーション・しきい値は値が飛ぶ（境の 1 の差が
+///   段の幅になる）ので、画素の差の上限に意味がなく、ここに入れない（段の値は段の解像度で正しく n 段・2 値になる。
+///   `scaled_params_infer` が推論の一致を見る）。
 /// - どれも PSNR 40 dB 以上。
 #[test]
 fn preview_approximates() {
@@ -762,6 +775,29 @@ fn preview_approximates() {
             )]),
             2,
         ),
+        (chain(&[("adjust.exposure", json!({"ev": 1.3}))]), 32),
+        (
+            chain(&[(
+                "adjust.tone",
+                json!({"brightness": 40, "contrast": 60, "highlights": -70, "shadows": 80, "whites": 30, "blacks": -50}),
+            )]),
+            40,
+        ),
+        (
+            chain(&[(
+                "adjust.levels",
+                json!({"master": {"inBlack": 0.15, "inWhite": 0.8, "gamma": 1.8}, "red": {"outWhite": 0.7}}),
+            )]),
+            64,
+        ),
+        (
+            chain(&[(
+                "adjust.curves",
+                json!({"master": [[0.0, 0.0], [0.25, 0.1], [0.5, 0.6], [0.75, 0.95], [1.0, 1.0]], "blue": [[0.0, 0.2], [1.0, 0.8]]}),
+            )]),
+            48,
+        ),
+        (chain(&[("adjust.invert", json!({}))]), 24),
     ];
     for (g, bound) in cases {
         let plan = compile(&engine, &g, &v);

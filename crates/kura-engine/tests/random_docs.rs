@@ -148,6 +148,34 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                 1 => json!(max + 0.5),
                 _ => json!(min + (max - min) * ((below(r, 1_000) as f64 + 0.5) / 1_000.0)),
             },
+            // レベル（M19 段 1）：範囲の中の値（ときどき入力の黒と白の逆・範囲の外の gamma）。整数にならない値だけ
+            ParamKind::Levels => {
+                let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;
+                match below(r, 8) {
+                    0 => json!({ "inBlack": 0.7, "inWhite": 0.3 }),
+                    1 => json!({ "gamma": 20.5 }),
+                    _ => json!({
+                        "inBlack": u(r) * 0.5, "inWhite": 0.5 + u(r) * 0.5, "gamma": 0.1 + u(r) * 3.0,
+                        "outBlack": u(r), "outWhite": u(r),
+                    }),
+                }
+            }
+            // カーブ（M19 段 1）：2〜5 点（ときどき x が増えない列・範囲の外の y）
+            ParamKind::Curve => {
+                let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;
+                match below(r, 8) {
+                    0 => json!([[0.5, 0.1], [0.5, 0.2]]),
+                    1 => json!([[0.25, 1.5], [0.75, 0.5]]),
+                    _ => {
+                        let n = 2 + below(r, 4);
+                        J::Array(
+                            (0..n)
+                                .map(|k| json!([(k as f64 + u(r)) / n as f64, u(r)]))
+                                .collect(),
+                        )
+                    }
+                }
+            }
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

@@ -868,6 +868,29 @@ export const ja = {
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'adjust.curves': {
+        name: 'トーンカーブ',
+        params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
+      },
+      'adjust.exposure': { name: '露出', params: { ev: '露出' } },
+      'adjust.invert': { name: '階調の反転', params: {} },
+      'adjust.levels': {
+        name: 'レベル補正',
+        params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
+      },
+      'adjust.posterize': { name: 'ポスタリゼーション', params: { levels: '階調の数' } },
+      'adjust.threshold': { name: '2 値化', params: { level: 'しきい値' } },
+      'adjust.tone': {
+        name: 'トーン',
+        params: {
+          brightness: '明るさ',
+          contrast: 'コントラスト',
+          highlights: 'ハイライト',
+          shadows: 'シャドウ',
+          whites: '白レベル',
+          blacks: '黒レベル',
+        },
+      },
       'audio.compress': {
         name: 'コンプレッサー',
         params: {
@@ -1015,6 +1038,7 @@ export const ja = {
     opCategories: {
       geometry: '画像の幾何',
       convert: '画像の変換',
+      adjust: '画像の調整',
       sprite: 'スプライト',
       paint: '描画',
       audioTime: '時間',
@@ -1035,6 +1059,7 @@ export const ja = {
       samples: 'サンプル',
       hz: 'Hz',
       times: '倍',
+      ev: 'EV',
     } as Record<string, string>,
     toolSettings: '道具の設定',
     shape: '筆の形',
@@ -1101,6 +1126,18 @@ export const ja = {
     strokeCount: (n: string) => `${n} 本`,
     /** イコライザのバンドの数（M17 段 2）。 */
     bandCount: (n: string) => `バンド ${n} 個`,
+    /** カーブの点の数（`curve`。点を動かす欄は M19 段 7）。 */
+    pointCount: (n: string) => `${n} 点`,
+    /** レベル（`levels`）の 5 つの欄と、要約（入力の黒〜白・ガンマ）。M19 段 1。 */
+    levels: {
+      inBlack: '入力の黒',
+      inWhite: '入力の白',
+      gamma: 'ガンマ',
+      outBlack: '出力の黒',
+      outWhite: '出力の白',
+    } as Record<string, string>,
+    levelsSummary: (inBlack: string, inWhite: string, gamma: string) =>
+      `${inBlack}–${inWhite} γ${gamma}`,
     colorCount: (n: string) => `${n} 色`,
     laterPaint: '後ろの描画の位置はそのままです',
     legacyOp: 'この操作は古い版で作られています。設定は変えられません',

@@ -127,6 +127,7 @@ describe('操作の並び', () => {
     expect(labels).toEqual([
       t.opCategories.geometry,
       t.opCategories.convert,
+      t.opCategories.adjust,
       t.opCategories.sprite,
       t.opCategories.meta,
     ]);
@@ -168,6 +169,21 @@ describe('引数パネル', () => {
     expect(screen.getByRole('group', { name: 'ディザ' })).toBeInTheDocument();
     fireEvent.change(screen.getByRole('combobox', { name: '形式' }), { target: { value: 'rgb8' } });
     expect(sendParam).toHaveBeenCalledWith(3, 'format', { kind: 'set', value: 'rgb8' });
+  });
+
+  it('レベルのチャンネルは 5 つの小数の欄で、ない項目を既定値で埋めたチャンネル全体を送る（M19 段 1）', () => {
+    setDoc([node(6, 'adjust.levels', { red: { inWhite: 0.8 } })], 6);
+    render(<OpsPanel />);
+    const red = within(screen.getByRole('group', { name: 'レッド' }));
+    expect(red.getByRole('spinbutton', { name: t.levels.inWhite })).toHaveValue(0.8);
+    expect(red.getByRole('spinbutton', { name: t.levels.gamma })).toHaveValue(1);
+    fireEvent.change(red.getByRole('spinbutton', { name: t.levels.gamma }), {
+      target: { value: '1.25' },
+    });
+    expect(sendParam).toHaveBeenLastCalledWith(6, 'red', {
+      kind: 'nudge',
+      value: { inBlack: 0, inWhite: 0.8, gamma: 1.25, outBlack: 0, outWhite: 1 },
+    });
   });
 
   it('コンプレッサーの比は数の欄と［∞］のスイッチ（∞ のあいだは「∞:1」、切ると最後の数）。パンチは先読みを出さない', () => {

@@ -78,6 +78,11 @@ pub enum ParamKind {
         max: f64,
         step: f64,
     },
+    /// チャンネル 1 つのレベル（`{inBlack, inWhite, gamma, outBlack, outWhite}`。値は 0〜1、gamma は 0.1〜10、
+    /// `inWhite − inBlack ≥ 0.5/255`。M19 段 1。`ops::adjust::levels`）。
+    Levels,
+    /// カーブの点の列（`[[x, y], …]`。2〜16 点、x は狭義の増加、どれも 0〜1。M19 段 1。`ops::adjust::curves`）。
+    Curve,
 }
 
 /// 引数の単位。
@@ -97,6 +102,8 @@ pub enum Unit {
     Samples,
     Hz,
     Times,
+    /// 露出の段（EV。2 倍が 1。M19 段 1）。
+    Ev,
 }
 
 /// 引数を表示する条件（docs/editing.md §7.2 の「表示の条件」）：同じ操作の列挙の引数 `key` の値が `values` のどれかのとき
@@ -274,6 +281,9 @@ impl ParamSchema {
                         .as_f64()
                         .is_some_and(|n| !n.is_finite() || n < *min || n > *max),
                 },
+                // レベル・カーブ（M19 段 1）：読める形のときだけ範囲を見る（型の違いは serde の読みに任せる）
+                ParamKind::Levels => crate::ops::adjust::levels::out_of_range(v),
+                ParamKind::Curve => crate::ops::adjust::curves::out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -316,6 +326,7 @@ impl ParamSchema {
                 ParamKind::Enum { .. } => v.is_string(),
                 ParamKind::EqBands { .. } => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
+                ParamKind::Curve => v.is_array(),
                 _ => v.is_object(),
             };
             if !typed {

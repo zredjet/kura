@@ -1,0 +1,3 @@
+{"digest":"28c3a574b51185e62e3401472ba6a4551fb48f1c961ca9c4687dae89cd3e243a","inputs":[{"fmt":"rgba8","h":270,"seed":101,"type":"noise","w":300}],"name":"rgba8-across-tiles","params":{},"target":"*"}
+{"digest":"3dc185c3ed38630aa43807d71048ca43a3b66a4efe9053d9da2a3b629236be08","inputs":[{"fmt":"grayA16","h":23,"seed":102,"type":"noise","w":19}],"name":"grayA16","params":{},"target":"*"}
+{"digest":"87aad9d461e1aa186237960d22ae755e17d91237d124d5c842603ad43c1b32aa","inputs":[{"count":2,"fmt":"indexed8","h":7,"seed":103,"type":"noiseFrames","w":9}],"name":"indexed-frames-palette","params":{},"target":"*"}

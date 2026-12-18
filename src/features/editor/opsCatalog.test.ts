@@ -8,6 +8,8 @@ import {
   makeMargin,
   readCanvasLength,
   readMargin,
+  readLevels,
+  levelsRange,
   addableOps,
   controlFor,
   defaultParams,
@@ -65,6 +67,34 @@ describe('引数の欄の種類', () => {
     expect(controlFor(param('palette.replace', 'entries'))).toBe('count');
     expect(controlFor(param('audio.eq', 'bands'))).toBe('count');
     expect(controlFor(param('audio.compress', 'sidechain'))).toBe('count');
+  });
+
+  it('調整（M19 段 1）：レベルは 5 つの数の欄（ない項目は既定値）、カーブは点の数、露出は EV', () => {
+    const master = param('adjust.levels', 'master');
+    expect(controlFor(master)).toBe('levels');
+    expect(readLevels({ inWhite: 0.6 }, master.default)).toEqual({
+      inBlack: 0,
+      inWhite: 0.6,
+      gamma: 1,
+      outBlack: 0,
+      outWhite: 1,
+    });
+    expect(readLevels(null, null).gamma).toBe(1);
+    expect(levelsRange('gamma')).toEqual({ min: 0.1, max: 10, step: 0.01 });
+    expect(levelsRange('inBlack').max).toBe(1);
+    expect(valueSummary('adjust.levels', master, { inBlack: 0.1, gamma: 1.5 })).toBe(
+      t.levelsSummary('0.1', '1', '1.5'),
+    );
+    const curve = param('adjust.curves', 'red');
+    expect(controlFor(curve)).toBe('count');
+    expect(
+      valueSummary('adjust.curves', curve, [
+        [0, 0],
+        [0.5, 0.7],
+        [1, 1],
+      ]),
+    ).toBe(t.pointCount('3'));
+    expect(valueSummary('adjust.exposure', param('adjust.exposure', 'ev'), 1.5)).toBe('1.5 EV');
   });
 
   it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {
@@ -137,6 +167,7 @@ describe('足す操作', () => {
     expect(groups.map((g) => g.category)).toEqual([
       'geometry',
       'convert',
+      'adjust',
       'sprite',
       'paint',
       'meta',
@@ -147,6 +178,7 @@ describe('足す操作', () => {
     expect(opCategory('audio.gain')).toBe('audioSignal');
     expect(opCategory('audio.resample')).toBe('audioSignal');
     expect(opCategory('image.rotate90')).toBe('geometry');
+    expect(opCategory('adjust.levels')).toBe('adjust');
   });
 
   it('相対の指定の操作（余白・キャンバスを合わせる・9 点のピボット）は画像のエディタで足せ、専用の欄で出す（M14 段 7）', () => {

@@ -37,6 +37,8 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         ParamKind::Point if FREE_POINTS.contains(&(op, spec.key)) => Some(Origin::Free),
         ParamKind::Point => Some(Origin::Source),
         ParamKind::Length | ParamKind::Margin | ParamKind::CanvasLength => Some(Origin::Ratio),
+        // 値の高さ・曲線の点（0〜1 の値どうしの写し）は座標でない（M19 段 1）
+        ParamKind::Levels | ParamKind::Curve => Some(Origin::Free),
         _ => None,
     }
 }
