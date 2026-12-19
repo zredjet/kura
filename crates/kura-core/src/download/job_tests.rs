@@ -414,6 +414,124 @@ sleep 30
     assert!(!env.work(id).exists());
 }
 
+/// 親が SIGTERM で先に終了し、同じグループの孫が SIGTERM を無視して作業フォルダへ書き込み続けても、
+/// 5 秒後の SIGKILL で孫の終了を待ってから作業フォルダを削除して Canceled になる（30 秒固まらず、残骸も残さない）。
+#[test]
+fn cancel_waits_for_a_stubborn_grandchild_before_removing_work_dir() {
+    let _guard = lock_tools();
+    let probe = tempfile::tempdir().unwrap();
+    let ready = probe.path().join("ready");
+    let pidfile = probe.path().join("grandchild.pid");
+    let script = format!(
+        r##"
+dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in -P) dir="$2"; shift 2;; *) shift;; esac
+done
+printf 'partial' > "$dir/slow.mp4.part"
+(
+  trap '' TERM
+  : > '{ready}'
+  while true; do
+    printf 'writing' > "$dir/from-grandchild.tmp" 2>/dev/null || true
+    sleep 0.02
+  done
+) &
+gpid=$!
+while [ ! -f '{ready}' ]; do sleep 0.01; done
+printf '%s' "$gpid" > '{pidfile}.tmp'
+mv '{pidfile}.tmp' '{pidfile}'
+printf 'KURA\tplan\tslow\tNA\tNA\t[1000]\tNA\tNA\t"頑固な孫"\n'
+sleep 30
+"##,
+        ready = ready.display(),
+        pidfile = pidfile.display(),
+    );
+    let env = Env::new("yt-dlp", &script);
+    let id = env.enqueue("https://www.youtube.com/watch?v=stubborn");
+    env.wait_for(id, JobState::Running);
+    let started = Instant::now();
+    while env.jobs.get(id).unwrap().result_json.is_none() {
+        assert!(started.elapsed() < WAIT, "{}", env.explain(id, started));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let cancel_started = Instant::now();
+    env.jobs.cancel(id).unwrap();
+    env.wait_for(id, JobState::Canceled);
+    let cancel_elapsed = cancel_started.elapsed();
+    assert!(
+        cancel_elapsed < Duration::from_secs(15),
+        "中止に時間がかかりすぎました: {cancel_elapsed:?}"
+    );
+    assert!(!env.work(id).exists());
+
+    // 孫プロセスが実際に死んでおり、削除後に作業フォルダやファイルを再作成しないことを確かめる
+    let gpid = std::fs::read_to_string(&pidfile).unwrap();
+    let alive = crate::tools::status(
+        Command::new("kill")
+            .args(["-0", gpid.trim()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .is_ok_and(|s| s.success());
+    assert!(!alive, "孫プロセス {gpid} が残っています");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(!env.work(id).exists());
+}
+
+/// 親が終了したあともグループ外（setsid）へ逃げた子孫がパイプを握り続けるとき、
+/// 30 秒固まらずに失敗で終え、書きかけになりうる作業フォルダのファイルを取り込まない。
+#[test]
+fn lingering_escaped_descendant_fails_without_importing_files() {
+    let _guard = lock_tools();
+    let probe = tempfile::tempdir().unwrap();
+    let pidfile = probe.path().join("escaped.pid");
+    struct KillOnDrop(PathBuf);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                let _ = crate::tools::status(
+                    Command::new("kill")
+                        .args(["-KILL", pid.trim()])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null()),
+                );
+            }
+        }
+    }
+    let _cleanup = KillOnDrop(pidfile.clone());
+    let script = format!(
+        r##"
+dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in -P) dir="$2"; shift 2;; *) shift;; esac
+done
+/usr/bin/perl -MPOSIX -e 'exit 0 if fork; POSIX::setsid(); open(my $f, ">", "$ARGV[0].tmp") or exit 1; print $f $$; close $f; rename("$ARGV[0].tmp", $ARGV[0]); sleep 45' '{pidfile}'
+i=0; while [ ! -s '{pidfile}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done
+printf 'KURA\tplan\tvid1\tNA\tNA\t[100]\tNA\tNA\t"残存テスト"\n'
+printf 'partial-video' > "$dir/vid1.mp4"
+exit 0
+"##,
+        pidfile = pidfile.display(),
+    );
+    let env = Env::new("yt-dlp", &script);
+    let since = Instant::now();
+    let id = env.enqueue("https://www.youtube.com/watch?v=lingering");
+    env.wait_idle(id, since);
+    assert!(
+        since.elapsed() < Duration::from_secs(25),
+        "完了までに時間がかかりすぎました: {:?}",
+        since.elapsed()
+    );
+    let record = env.jobs.get(id).unwrap();
+    assert_eq!(record.state, JobState::Failed, "{record:?}");
+    assert_eq!(record.error_code.as_deref(), Some("ToolFailed"));
+    assert_eq!(env.query::<i64>("SELECT count(*) FROM items"), vec![0]);
+}
+
 #[test]
 fn done_messages() {
     let mut state = DownloadResult::default();
