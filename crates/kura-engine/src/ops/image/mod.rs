@@ -7,5 +7,6 @@ pub mod fit_canvas;
 pub mod flip;
 pub mod pad;
 pub mod resize;
+pub mod rotate;
 pub mod rotate90;
 pub mod trim_alpha;

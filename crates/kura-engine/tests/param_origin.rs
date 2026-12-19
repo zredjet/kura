@@ -29,6 +29,7 @@ const BOUND: &[(&str, &str, &[BindKind])] = &[
 fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
     match spec.kind {
         ParamKind::Rect
+        | ParamKind::Size
         | ParamKind::FrameRange
         | ParamKind::Strokes
         | ParamKind::PaletteEntries
@@ -125,6 +126,8 @@ fn the_rules_catch_missing_marks() {
     use serde_json::json;
     let rect = spec("rect", ParamKind::Rect, Unit::Px, json!({}));
     assert_eq!(expected_origin("x", &rect), Some(Origin::Source));
+    let size = spec("size", ParamKind::Size, Unit::Px, json!(null));
+    assert_eq!(expected_origin("x", &size), Some(Origin::Source));
     let samples = spec(
         "start",
         ParamKind::Int {

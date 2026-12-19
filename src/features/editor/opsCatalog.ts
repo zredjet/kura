@@ -3,8 +3,8 @@
  *
  * - 引数パネルは `ParamSchema` から組む（`controlFor`）：整数・小数は数の欄とスライダー、真偽はスイッチ、列挙は 4 個以下が
  *   セグメント・多ければ選択、矩形・点・大きさ（鎖）・長さ（px｜%｜自動）・色・格子は専用の欄。描いたもの・色の対応表は数だけ。
- * - 表示の条件（`ParamSpec.visible`）：同じ操作の列挙の引数の値が `values` のどれかのときだけ出す。値の検証・既定値には
- *   効かない（出さない引数も文書に残る）。
+ * - 表示の条件（`ParamSpec.visible`・`ParamSpec.hidden`）：`hidden` の引数は画面に出さない。それ以外は同じ操作の列挙の
+ *   引数の値が `values` のどれかのときだけ出す。値の検証・既定値には効かない（出さない引数も文書に残る）。
  * - 文言は `ja.editor.ops[id]`（名前・引数・列挙の値）。
  */
 
@@ -159,12 +159,13 @@ export function paramValue(params: ParamValues, spec: ParamSpec): JsonValue {
     : spec.default;
 }
 
-/** 表示の条件を満たすか（条件がなければいつも出す）。 */
+/** 表示の条件を満たすか（`hidden` は常に出さない。条件がなければいつも出す）。 */
 export function isParamVisible(
   spec: ParamSpec,
   params: ParamValues,
   all: readonly ParamSpec[],
 ): boolean {
+  if (spec.hidden) return false;
   const cond = spec.visible;
   if (!cond) return true;
   const target = all.find((p) => p.key === cond.key);

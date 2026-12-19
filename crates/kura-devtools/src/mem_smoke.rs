@@ -479,6 +479,33 @@ mod tests {
                 format_out: "png",
                 opts: || json!({ "compression": "fast" }),
             },
+            // M19 段 4：任意の角度の回転（Lanczos3・広げる。出力タイルごとの線形窓バッファ）
+            Case {
+                name: "jpeg-rotate-lanczos3-png",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 1536,
+                            h: 1024,
+                            seed: 12,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    single_node_graph(
+                        "image.rotate",
+                        1,
+                        json!({ "angle": 17.5, "canvas": "expand", "filter": "lanczos3" }),
+                    )
+                    .unwrap()
+                },
+                format_out: "png",
+                opts: || json!({ "compression": "fast" }),
+            },
         ]
     }
 
@@ -539,6 +566,64 @@ mod tests {
         ]
     }
 
+    /// 重い画像のケース（M19 段 4：24MP の任意角度 Lanczos3 回転。`--release --ignored` で回す）。
+    fn heavy_rotate_cases() -> Vec<Case> {
+        vec![
+            Case {
+                name: "jpeg-24mp-rotate-crop-jpeg",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 13,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    single_node_graph(
+                        "image.rotate",
+                        1,
+                        json!({ "angle": 15.0, "canvas": "crop", "filter": "lanczos3" }),
+                    )
+                    .unwrap()
+                },
+                format_out: "jpeg",
+                opts: || json!({ "quality": 90 }),
+            },
+            Case {
+                name: "jpeg-24mp-rotate-expand-png",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 14,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    single_node_graph(
+                        "image.rotate",
+                        1,
+                        json!({ "angle": 15.0, "canvas": "expand", "filter": "lanczos3" }),
+                    )
+                    .unwrap()
+                },
+                format_out: "png",
+                opts: || json!({ "compression": "fast" }),
+            },
+        ]
+    }
+
     /// 子プロセス：環境変数のケースを、段（`base` はファイルに触れる前・`decode` は形と値を読んだところ・`run` は書くまで）
     /// まで回す。親のテストから起こすだけなので無視にしてある。
     #[test]
@@ -552,6 +637,7 @@ mod tests {
         let case = cases()
             .into_iter()
             .chain(heavy_image_cases())
+            .chain(heavy_rotate_cases())
             .find(|c| c.name == name)
             .unwrap();
         let pool = rayon::ThreadPoolBuilder::new()
@@ -692,6 +778,15 @@ mod tests {
     #[ignore = "重い（--release で --ignored を付けて回す）"]
     fn photo_24mp_blur250_stays_within_the_estimate() {
         run_peak_cases(&heavy_image_cases());
+    }
+
+    /// M19 段 4（docs/editing.md §19.5）：24MP の写真に任意角度の Lanczos3 回転（`crop` / `expand`）を当てる通しの
+    /// ピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確かめる。重いので `--release --ignored` で回す：
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_rotate_stays_within_the_estimate -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn photo_24mp_rotate_stays_within_the_estimate() {
+        run_peak_cases(&heavy_rotate_cases());
     }
 
     fn run_peak_cases(list: &[Case]) {

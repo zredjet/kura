@@ -217,6 +217,36 @@ fn cases(engine: &Engine) -> Vec<(Arc<dyn DynOp>, String, serde_json::Value, Inp
             json!({ "amount": 25.0, "monochrome": false }),
             noise(513, 300, PixelFormat::Gray8, 26),
         ),
+        (
+            "image.rotate",
+            json!({ "angle": 17.5, "canvas": "crop", "filter": "lanczos3" }),
+            noise(513, 300, PixelFormat::Rgba8, 27),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": -23.0, "canvas": "keep", "filter": "bilinear" }),
+            noise(513, 300, PixelFormat::Rgb16, 28),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 31.25, "canvas": "expand", "filter": "lanczos3" }),
+            noise(300, 260, PixelFormat::GrayA8, 29),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 12.0, "canvas": "crop", "filter": "nearest", "size": { "w": 600, "h": 400 } }),
+            noise(16, 12, PixelFormat::Rgb8, 30),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 90.0, "canvas": "crop", "filter": "lanczos3", "size": { "w": 600, "h": 400 } }),
+            noise(300, 200, PixelFormat::Rgba8, 31),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 45.0, "canvas": "expand", "filter": "lanczos3" }),
+            noise(1, 1, PixelFormat::Gray8, 32),
+        ),
     ];
     for (id, params, make) in extra {
         let v = engine.registry().current_version(id).unwrap();
@@ -1399,6 +1429,7 @@ fn region_declarations_match_the_implementation() {
             "image.flip",
             "image.pad",
             "image.resize",
+            "image.rotate",
             "image.rotate90",
             "meta.anchor_pivot",
             "meta.set_grid",

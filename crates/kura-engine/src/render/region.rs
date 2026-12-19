@@ -652,6 +652,17 @@ pub enum Reach {
         in_size: Size,
         out_size: Size,
     },
+    /// 任意の角度の回転（`image.rotate`。M19 段 4）：出力の矩形の 4 隅を逆回転し、核の半径 `radius`
+    /// （nearest: 0・bilinear: 1・lanczos3: 3）と丸めの余裕を足す。`clamp_edge` が真（`crop`）のときは
+    /// 画像の外を端の画素へクランプするため、外に出たタイルも端の画素を含め、前へ写すときは入力の 4 辺に触れる
+    /// 変更を出力全体へ保守的に広げる。
+    Rotate {
+        angle: f64,
+        radius: u32,
+        clamp_edge: bool,
+        in_size: Size,
+        out_size: Size,
+    },
     /// 音声：同じ位置（全チャンネル）。
     SameTime,
     /// 音声：区間ごとのずらし（トリム。`TimeMap::Segments` と同じ形）。
@@ -714,6 +725,15 @@ impl Reach {
                 let (sy0, sy1) = source_span(in_size.h, out_size.h, *filter, y0, y1);
                 Some(span_rect(sx0, sx1, sy0, sy1))
             }),
+            Self::Rotate {
+                angle,
+                radius,
+                clamp_edge,
+                in_size,
+                out_size,
+            } => map_pixels(out, *out_size, *in_size, |r| {
+                rotate_backward_rect(r, *angle, *radius, *clamp_edge, *in_size, *out_size)
+            }),
             Self::Segments(segs) => map_spans(out, |a, b, s| {
                 for seg in segs {
                     let len = seg.src_end.saturating_sub(seg.src_start);
@@ -771,6 +791,7 @@ impl Reach {
             Self::Global | Self::Same | Self::Neighborhood { .. } | Self::SameTime => false,
             Self::Affine { .. }
             | Self::Resample { .. }
+            | Self::Rotate { .. }
             | Self::Segments(_)
             | Self::Rate { .. }
             | Self::Prefix { .. }
@@ -822,6 +843,15 @@ impl Reach {
                 let (dx0, dx1) = dest_span(in_size.w, out_size.w, *filter, x0, x1);
                 let (dy0, dy1) = dest_span(in_size.h, out_size.h, *filter, y0, y1);
                 Some(span_rect(dx0, dx1, dy0, dy1))
+            }),
+            Self::Rotate {
+                angle,
+                radius,
+                clamp_edge,
+                in_size,
+                out_size,
+            } => map_pixels(d, *in_size, *out_size, |r| {
+                rotate_forward_rect(r, *angle, *radius, *clamp_edge, *in_size, *out_size)
             }),
             Self::Segments(segs) => map_spans(d, |a, b, s| {
                 for seg in segs {
@@ -892,6 +922,157 @@ fn span_rect(x0: u32, x1: u32, y0: u32, y1: u32) -> IRect {
         x1.saturating_sub(x0),
         y1.saturating_sub(y0),
     )
+}
+
+/// f64 の整数値を安全に i64 へ変換する（非有限・`±2^52` 超えは None で `Area::All` へ保守フォールバック）。
+fn f64_to_i64_checked(v: f64) -> Option<i64> {
+    const LIM: f64 = 4_503_599_627_370_496.0; // 2^52
+    (v.is_finite() && (-LIM..=LIM).contains(&v)).then_some(v as i64)
+}
+
+/// 連続点 `(px, py)` を `from` の中心から `to` の中心へ回転（順回転は `sin_t = sin θ`、逆回転は `sin_t = -sin θ`）。
+fn rotate_point(px: f64, py: f64, from: Size, to: Size, cos_t: f64, sin_t: f64) -> (f64, f64) {
+    let dx = px - f64::from(from.w) * 0.5;
+    let dy = py - f64::from(from.h) * 0.5;
+    (
+        f64::from(to.w) * 0.5 + cos_t * dx - sin_t * dy,
+        f64::from(to.h) * 0.5 + sin_t * dx + cos_t * dy,
+    )
+}
+
+/// 連続矩形 `[x0, x1] × [y0, y1]` の 4 隅を回転した外接範囲 `(min_x, max_x, min_y, max_y)`。
+fn rotate_box_bounds(
+    (x0, x1): (f64, f64),
+    (y0, y1): (f64, f64),
+    from: Size,
+    to: Size,
+    cos_t: f64,
+    sin_t: f64,
+) -> (f64, f64, f64, f64) {
+    let corners = [
+        rotate_point(x0, y0, from, to, cos_t, sin_t),
+        rotate_point(x1, y0, from, to, cos_t, sin_t),
+        rotate_point(x0, y1, from, to, cos_t, sin_t),
+        rotate_point(x1, y1, from, to, cos_t, sin_t),
+    ];
+    let mut min_x = corners[0].0;
+    let mut max_x = corners[0].0;
+    let mut min_y = corners[0].1;
+    let mut max_y = corners[0].1;
+    for &(cx, cy) in &corners[1..] {
+        min_x = crate::math::min(min_x, cx);
+        max_x = crate::math::max(max_x, cx);
+        min_y = crate::math::min(min_y, cy);
+        max_y = crate::math::max(max_y, cy);
+    }
+    (min_x, max_x, min_y, max_y)
+}
+
+/// `Reach::Rotate` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。写せなければ None（`Area::All`）。
+pub(crate) fn rotate_backward_rect(
+    r: IRect,
+    angle: f64,
+    radius: u32,
+    clamp_edge: bool,
+    in_size: Size,
+    out_size: Size,
+) -> Option<IRect> {
+    if !angle.is_finite() || in_size.w == 0 || in_size.h == 0 || out_size.w == 0 || out_size.h == 0
+    {
+        return None;
+    }
+    let theta = angle * std::f64::consts::PI / 180.0;
+    let cos_t = crate::math::cos(theta);
+    let sin_t = crate::math::sin(theta);
+    let (min_x, max_x, min_y, max_y) = rotate_box_bounds(
+        (r.x as f64, r.right() as f64),
+        (r.y as f64, r.bottom() as f64),
+        out_size,
+        in_size,
+        cos_t,
+        -sin_t,
+    );
+    let pad = f64::from(radius) + 1.0;
+    let ix0 = f64_to_i64_checked((min_x - pad).floor())?;
+    let ix1 = f64_to_i64_checked((max_x + pad).ceil())?;
+    let iy0 = f64_to_i64_checked((min_y - pad).floor())?;
+    let iy1 = f64_to_i64_checked((max_y + pad).ceil())?;
+    if clamp_edge {
+        let w_last = i64::from(in_size.w) - 1;
+        let h_last = i64::from(in_size.h) - 1;
+        let cx0 = ix0.clamp(0, w_last);
+        let cx1 = ix1.saturating_sub(1).max(ix0).clamp(0, w_last);
+        let cy0 = iy0.clamp(0, h_last);
+        let cy1 = iy1.saturating_sub(1).max(iy0).clamp(0, h_last);
+        return Some(IRect::new(
+            cx0,
+            cy0,
+            u32::try_from(cx1 - cx0 + 1).ok()?,
+            u32::try_from(cy1 - cy0 + 1).ok()?,
+        ));
+    }
+    let cx0 = ix0.max(0);
+    let cx1 = ix1.min(i64::from(in_size.w));
+    let cy0 = iy0.max(0);
+    let cy1 = iy1.min(i64::from(in_size.h));
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        cx0,
+        cy0,
+        u32::try_from(cx1 - cx0).ok()?,
+        u32::try_from(cy1 - cy0).ok()?,
+    ))
+}
+
+/// `Reach::Rotate` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。写せなければ None（`Area::All`）。
+fn rotate_forward_rect(
+    r: IRect,
+    angle: f64,
+    radius: u32,
+    clamp_edge: bool,
+    in_size: Size,
+    out_size: Size,
+) -> Option<IRect> {
+    if !angle.is_finite() || in_size.w == 0 || in_size.h == 0 || out_size.w == 0 || out_size.h == 0
+    {
+        return None;
+    }
+    // 端延長（crop）で入力の 4 辺に触れる変更は、入力外へ延長される出力画素へ広く届きうるため出力全体へ保守的に広げる
+    if clamp_edge
+        && (r.x <= 0
+            || r.right() >= i64::from(in_size.w)
+            || r.y <= 0
+            || r.bottom() >= i64::from(in_size.h))
+    {
+        return Some(size_rect(out_size));
+    }
+    let theta = angle * std::f64::consts::PI / 180.0;
+    let cos_t = crate::math::cos(theta);
+    let sin_t = crate::math::sin(theta);
+    let pad = f64::from(radius) + 1.0;
+    let (min_x, max_x, min_y, max_y) = rotate_box_bounds(
+        (r.x as f64 - pad, r.right() as f64 + pad),
+        (r.y as f64 - pad, r.bottom() as f64 + pad),
+        in_size,
+        out_size,
+        cos_t,
+        sin_t,
+    );
+    let ox0 = f64_to_i64_checked((min_x - 1.0).floor())?.max(0);
+    let ox1 = f64_to_i64_checked((max_x + 1.0).ceil())?.min(i64::from(out_size.w));
+    let oy0 = f64_to_i64_checked((min_y - 1.0).floor())?.max(0);
+    let oy1 = f64_to_i64_checked((max_y + 1.0).ceil())?.min(i64::from(out_size.h));
+    if ox0 >= ox1 || oy0 >= oy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        ox0,
+        oy0,
+        u32::try_from(ox1 - ox0).ok()?,
+        u32::try_from(oy1 - oy0).ok()?,
+    ))
 }
 
 /// 画素の範囲を、フレームごと・矩形ごとに上下 `ry`・左右 `rx` だけ広げる（幅・高さが u32 を超えるときはフレーム全体へフォールバック）。
@@ -1868,5 +2049,105 @@ mod tests {
         let zero = Reach::Neighborhood { rx: 0, ry: 0 };
         assert_eq!(zero.backward(&r), r);
         assert_eq!(zero.forward(&r), r);
+    }
+
+    #[test]
+    fn reach_rotate_covers_taps_and_edge_clamping() {
+        let in_size = Size { w: 200, h: 120 };
+        let out_size = Size { w: 240, h: 200 };
+        let keep = Reach::Rotate {
+            angle: 27.5,
+            radius: 3,
+            clamp_edge: false,
+            in_size,
+            out_size,
+        };
+        assert!(keep.maps_positions());
+        assert_eq!(keep.backward(&Area::Empty), Area::Empty);
+        assert_eq!(keep.forward(&Area::Empty), Area::Empty);
+        // コーナーの完全に透明な 1×1（入力の外）は keep で空になる
+        let corner = Area::rect(0, IRect::new(0, 0, 1, 1));
+        assert_eq!(keep.backward(&corner), Area::Empty);
+
+        // 同じ出力サイズで clamp_edge = true（crop＋大きい size）なら、外に出たタイルも端の画素を残す
+        let crop_big = Reach::Rotate {
+            angle: 27.5,
+            radius: 3,
+            clamp_edge: true,
+            in_size,
+            out_size,
+        };
+        let back = crop_big.backward(&corner);
+        assert!(matches!(back, Area::Pixels(_)), "{back:?}");
+        // 端に触れる入力変更は出力全体へ保守的に広げる
+        let edge_change = Area::rect(0, IRect::new(0, 50, 4, 4));
+        assert_eq!(
+            crop_big.forward(&edge_change),
+            Area::rect(0, IRect::new(0, 0, out_size.w, out_size.h))
+        );
+        // 内部だけの入力変更は局所矩形のまま
+        let inner_change = Area::rect(0, IRect::new(90, 50, 10, 10));
+        let fwd = crop_big.forward(&inner_change);
+        let Area::Pixels(map) = &fwd else { panic!() };
+        assert!(!map[&0].is_whole());
+        let b = map[&0].bounds().unwrap();
+        assert!(b.w < out_size.w && b.h < out_size.h, "{b:?}");
+
+        // 非有限角は安全に Area::All へフォールバック
+        let nan_reach = Reach::Rotate {
+            angle: f64::NAN,
+            radius: 1,
+            clamp_edge: false,
+            in_size,
+            out_size,
+        };
+        assert_eq!(
+            nan_reach.backward(&Area::rect(0, IRect::new(10, 10, 5, 5))),
+            Area::All
+        );
+        assert_eq!(nan_reach.forward(&inner_change), Area::All);
+
+        // 双対性の検証：ランダムな入力点 p が backward(q) に入る出力点 q は必ず forward(p) に入る
+        let theta = 27.5_f64 * std::f64::consts::PI / 180.0;
+        let (cos_t, sin_t) = (crate::math::cos(theta), crate::math::sin(theta));
+        for oy in (0..out_size.h).step_by(11) {
+            for ox in (0..out_size.w).step_by(13) {
+                let (sx, sy) = rotate_point(
+                    f64::from(ox) + 0.5,
+                    f64::from(oy) + 0.5,
+                    out_size,
+                    in_size,
+                    cos_t,
+                    -sin_t,
+                );
+                let bx = (sx - 0.5).floor() as i64;
+                let by = (sy - 0.5).floor() as i64;
+                let back_q = keep.backward(&Area::rect(
+                    0,
+                    IRect::new(i64::from(ox), i64::from(oy), 1, 1),
+                ));
+                for dy in -2..=3 {
+                    for dx in -2..=3 {
+                        let ix = bx + dx;
+                        let iy = by + dy;
+                        if ix >= 0
+                            && ix < i64::from(in_size.w)
+                            && iy >= 0
+                            && iy < i64::from(in_size.h)
+                        {
+                            assert!(
+                                back_q.contains_pixel(0, ix, iy),
+                                "backward missed ({ix},{iy}) for ({ox},{oy})"
+                            );
+                            let fwd_p = keep.forward(&Area::rect(0, IRect::new(ix, iy, 1, 1)));
+                            assert!(
+                                fwd_p.contains_pixel(0, i64::from(ox), i64::from(oy)),
+                                "forward missed ({ox},{oy}) for ({ix},{iy})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

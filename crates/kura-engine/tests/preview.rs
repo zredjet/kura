@@ -512,6 +512,7 @@ fn scaled_params_infer() {
     for want in [
         "image.crop",
         "image.flip",
+        "image.rotate",
         "image.rotate90",
         "image.canvas",
         "image.pad",
@@ -749,6 +750,9 @@ fn preview_shape_close() {
 /// - 段 3 の効果（M19 段 3）：ぼかしは半径を 2^k で割る（実測 3〜6、PSNR 46.7〜54.1 dB）、アンシャープマスクは高周波の
 ///   強調（実測 26、PSNR 44.5〜46.4 dB）、ビネットは滑らかな乗算（実測 1、PSNR 56.5〜57.5 dB）。ノイズは別のテストで
 ///   標準偏差を比べる（`preview_noise_matches_stddev`）。
+/// - 段 4 の任意角回転（M19 段 4）：`crop` の `bilinear` はここ（実測 27〜30、PSNR 40.2〜41.3 dB）で、透明な外ができる
+///   `keep` / `expand`（見た目どおりの乗算済み RGB＋α で比べる）と `lanczos3`（段 1 以上で `bilinear` に降りる）は
+///   別のテストで比べる（`preview_rotate_approximates`）。
 /// - どれも PSNR 40 dB 以上。
 #[test]
 fn preview_approximates() {
@@ -893,6 +897,13 @@ fn preview_approximates() {
             )]),
             8,
         ),
+        (
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "crop", "filter": "bilinear"}),
+            )]),
+            36,
+        ),
     ];
     for (g, bound) in cases {
         let plan = compile(&engine, &g, &v);
@@ -1018,6 +1029,221 @@ fn unsharp_mask_min_radius_plans_and_renders_at_level3() {
     let out = render_level(&engine, &lp.plan, &inputs);
     let px = &image_of(&out).px;
     assert_eq!((px.width(), px.height()), (80, 53));
+}
+
+/// M19 段 4：`image.rotate` の `preview_params` が 0° / ±180°（全キャンバス）および ±90°（keep/expand）で
+/// `size: None` のまま恒等性を保ち、±90° crop および任意角でのみ `size` を注入し、さらに `AtMost` 入力でも
+/// `lanczos3 -> bilinear` と既存 `size` の縮小を行うこと。
+#[test]
+fn rotate_preview_preserves_identity_and_at_most() {
+    let engine = engine();
+    let op = engine
+        .registry()
+        .current()
+        .into_iter()
+        .find(|o| o.id() == "image.rotate")
+        .unwrap();
+    let full = [Shape::Image {
+        w: Dim::Exact(601),
+        h: Dim::Exact(401),
+        fmt: PixelFormat::Rgb8,
+    }];
+    let ins = [level_shape(&full[0], 2)];
+
+    // 0° / ±180° の全 canvas と ±90° の keep/expand は size: None を維持（恒等が勝手に切り抜きへ化けない）
+    for (angle, canvas) in [
+        (0.0, "crop"),
+        (0.0, "keep"),
+        (0.0, "expand"),
+        (180.0, "crop"),
+        (-180.0, "keep"),
+        (90.0, "keep"),
+        (-90.0, "expand"),
+    ] {
+        let p = op
+            .parse(&json!({ "angle": angle, "canvas": canvas, "filter": "lanczos3" }))
+            .unwrap();
+        let scaled = op.preview_params(p.as_ref(), 2, &ins, &full).unwrap();
+        let j = op.params_json(scaled.as_ref()).unwrap();
+        assert_eq!(j["size"], json!(null), "{angle} {canvas}: {j}");
+        assert_eq!(j["filter"], json!("bilinear"), "{angle} {canvas}: {j}");
+    }
+
+    // ±90° crop は段の出力大きさを等倍と揃えるため size を注入する
+    let p90 = op
+        .parse(&json!({ "angle": 90.0, "canvas": "crop", "filter": "lanczos3" }))
+        .unwrap();
+    let s90 = op.preview_params(p90.as_ref(), 2, &ins, &full).unwrap();
+    let j90 = op.params_json(s90.as_ref()).unwrap();
+    assert_eq!(j90["size"], json!({ "w": 101, "h": 67 }));
+    assert_eq!(j90["filter"], json!("bilinear"));
+
+    // AtMost 入力でも lanczos3 -> bilinear、既存 size は scale_len で縮める
+    let at_most = [Shape::Image {
+        w: Dim::AtMost(600),
+        h: Dim::AtMost(400),
+        fmt: PixelFormat::Rgba8,
+    }];
+    let p_am = op
+        .parse(&json!({ "angle": 12.0, "canvas": "crop", "filter": "lanczos3", "size": { "w": 300, "h": 200 } }))
+        .unwrap();
+    let s_am = op
+        .preview_params(p_am.as_ref(), 2, &at_most, &at_most)
+        .unwrap();
+    let j_am = op.params_json(s_am.as_ref()).unwrap();
+    assert_eq!(j_am["filter"], json!("bilinear"));
+    assert_eq!(j_am["size"], json!({ "w": 75, "h": 50 }));
+
+    // 実際に 601×401 の 0° crop を段 2 で描画しても元と 1px もずれず出力大きさ = ceil(601/4)×ceil(401/4) = 151×101
+    let (v, src) = input(&photo(601, 401));
+    let g0 = chain(&[(
+        "image.rotate",
+        json!({ "angle": 0.0, "canvas": "crop", "filter": "lanczos3" }),
+    )]);
+    let plan = compile(&engine, &g0, &v);
+    let lp = engine.plan_level(&plan, 2).unwrap();
+    assert_eq!(lp.fallback, None);
+    let out = render_level(&engine, &lp.plan, &fin(&v, src));
+    let px = &image_of(&out).px;
+    assert_eq!((px.width(), px.height()), (151, 101));
+}
+
+/// E32（回転）：`image.rotate`（`crop` / `keep` / `expand` × `bilinear` / `lanczos3`）の段 1・2 の近似精度。
+/// `keep` / `expand` は斜め境界に透明（α = 0〜極小）が生まれるため、非乗算 RGB の生バイトではなく見た目どおりの
+/// 乗算済み（黒下地合成の RGB、および α）で比べて PSNR と最大差を確かめる。
+#[test]
+fn preview_rotate_approximates() {
+    let engine = engine();
+    let (v, src) = input(&photo(640, 424));
+    let inputs = fin(&v, src);
+
+    let cases = [
+        (
+            "crop/bilinear 12.5°",
+            json!({"angle": 12.5, "canvas": "crop", "filter": "bilinear"}),
+            36u32,
+            40.0f64,
+        ),
+        (
+            "crop/lanczos3 12.5°",
+            json!({"angle": 12.5, "canvas": "crop", "filter": "lanczos3"}),
+            40,
+            39.0,
+        ),
+        (
+            "keep/bilinear -18.5°",
+            json!({"angle": -18.5, "canvas": "keep", "filter": "bilinear"}),
+            32,
+            44.0,
+        ),
+        (
+            "keep/lanczos3 -18.5°",
+            json!({"angle": -18.5, "canvas": "keep", "filter": "lanczos3"}),
+            36,
+            44.0,
+        ),
+        (
+            "expand/bilinear 15.0°",
+            json!({"angle": 15.0, "canvas": "expand", "filter": "bilinear"}),
+            32,
+            45.0,
+        ),
+        (
+            "expand/lanczos3 15.0°",
+            json!({"angle": 15.0, "canvas": "expand", "filter": "lanczos3"}),
+            36,
+            45.0,
+        ),
+    ];
+
+    for (label, params, max_bound, min_psnr) in cases {
+        let g = chain(&[("image.rotate", params)]);
+        let plan = compile(&engine, &g, &v);
+        let full = engine
+            .render(&plan, &plain_inputs(&v, src), &NoMonitor)
+            .unwrap();
+        let full_px = image_of(&full.outputs[0].value).px.clone();
+        for level in 1..=2u8 {
+            let lp = engine.plan_level(&plan, level).unwrap();
+            assert_eq!(lp.fallback, None, "{label} 段 {level}");
+            let got_px = image_of(&render_level(&engine, &lp.plan, &inputs))
+                .px
+                .clone();
+            let want_px = downscale(&full_px, level, &NoMonitor, None).unwrap();
+            assert_eq!(
+                (got_px.width(), got_px.height()),
+                (want_px.width(), want_px.height()),
+                "{label} 段 {level}"
+            );
+            assert_eq!(got_px.format(), want_px.format(), "{label} 段 {level}");
+            let (a, b) = (got_px.to_rows().unwrap(), want_px.to_rows().unwrap());
+            let (max_diff, psnr) = if got_px.format() == PixelFormat::Rgba8 {
+                let mut md = 0u32;
+                let mut sq = 0.0f64;
+                let mut n = 0usize;
+                for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+                    let (aa, ab) = (f64::from(pa[3]) / 255.0, f64::from(pb[3]) / 255.0);
+                    // 黒下地での見た目（乗算済み RGB）とアルファ
+                    for k in 0..3 {
+                        let va = (f64::from(pa[k]) * aa + 0.5).floor() as u32;
+                        let vb = (f64::from(pb[k]) * ab + 0.5).floor() as u32;
+                        let d = va.abs_diff(vb);
+                        md = md.max(d);
+                        sq += f64::from(d) * f64::from(d);
+                        n += 1;
+                    }
+                    let da = u32::from(pa[3].abs_diff(pb[3]));
+                    md = md.max(da);
+                    sq += f64::from(da) * f64::from(da);
+                    n += 1;
+                }
+                let mse = sq / n.max(1) as f64;
+                let psnr = if mse == 0.0 {
+                    f64::INFINITY
+                } else {
+                    10.0 * kura_engine::math::log10(255.0 * 255.0 / mse)
+                };
+                (md, psnr)
+            } else {
+                let md = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| u32::from(x.abs_diff(*y)))
+                    .max()
+                    .unwrap_or(0);
+                let mse = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| {
+                        let d = f64::from(x.abs_diff(*y));
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / a.len().max(1) as f64;
+                let psnr = if mse == 0.0 {
+                    f64::INFINITY
+                } else {
+                    10.0 * kura_engine::math::log10(255.0 * 255.0 / mse)
+                };
+                (md, psnr)
+            };
+            eprintln!(
+                "{label} ({}×{} -> {}×{}) 段 {level}：差 {max_diff}・PSNR {psnr:.1} dB",
+                full_px.width(),
+                full_px.height(),
+                got_px.width(),
+                got_px.height()
+            );
+            assert!(
+                max_diff <= max_bound,
+                "{label} 段 {level}：差 {max_diff} > {max_bound}"
+            );
+            assert!(
+                psnr >= min_psnr,
+                "{label} 段 {level}：PSNR {psnr:.1} dB < {min_psnr}"
+            );
+        }
+    }
 }
 
 /// 段の選び方：ドット絵の指定・Indexed8・フレームの列・音声・大きさの決まっていない形は 0。写真は、各軸が need を下回らない

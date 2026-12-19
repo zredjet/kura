@@ -39,6 +39,7 @@ register_ops! {
         image::fit_canvas::FitCanvas,
         image::trim_alpha::TrimAlpha,
         image::rotate90::Rotate90,
+        image::rotate::Rotate,
         image::resize::Resize,
         image::convert::Convert,
         palette::replace::Replace,
@@ -131,6 +132,7 @@ mod tests {
                 "filter.unsharp_mask",
                 "image.convert",
                 "image.resize",
+                "image.rotate",
                 "paint.actions",
             ]
         );

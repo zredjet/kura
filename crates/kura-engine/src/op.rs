@@ -163,6 +163,9 @@ pub struct ParamSpec {
     pub default: serde_json::Value,
     /// 詳細な設定（ふだんは畳んでおく）。
     pub advanced: bool,
+    /// 画面（汎用の引数パネル・ノード要約）に出さない内部引数（M19 段 4：`image.rotate` の `size`）。
+    /// 値の検証・既定値・文書の保存には効かない。
+    pub hidden: bool,
     /// 表示の条件（None はいつも出す）。
     pub visible: Option<Visible>,
     /// 値が元（見本）によるか（[`Origin`]。[`spec`] の既定は `Free`）。
@@ -172,6 +175,18 @@ pub struct ParamSpec {
 }
 
 impl ParamSpec {
+    /// 詳細な設定にする（`advanced = true`）。
+    pub fn advanced(mut self) -> Self {
+        self.advanced = true;
+        self
+    }
+
+    /// 画面に出さない引数にする（`hidden = true`。M19 段 4）。
+    pub fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
     /// 列挙の引数 `key` の値が `values` のどれかのときだけ出す（[`Visible`]）。
     pub fn when(mut self, key: &'static str, values: &'static [&'static str]) -> Self {
         self.visible = Some(Visible { key, values });
@@ -267,6 +282,15 @@ impl ParamSchema {
                             .and_then(serde_json::Value::as_u64)
                             .is_some_and(|n| n > crate::geom::COORD_LIMIT as u64)
                     })
+                }
+                // 大きさの w・h は 2^31 まで（null は素通し。0 や max_dim 超えは推論で断る）
+                ParamKind::Size => {
+                    !v.is_null()
+                        && ["w", "h"].iter().any(|k| {
+                            v.get(k)
+                                .and_then(serde_json::Value::as_u64)
+                                .is_some_and(|n| n > crate::geom::COORD_LIMIT as u64)
+                        })
                 }
                 // 余白の px は ±2^31 まで（i64 に収まらない正の整数も外。比の項の範囲は操作の検証で見る）
                 ParamKind::Margin => v.get("px").is_some_and(|px| match px.as_i64() {
@@ -1589,6 +1613,7 @@ pub fn spec(
         unit,
         default,
         advanced: false,
+        hidden: false,
         visible: None,
         origin: Origin::Free,
         binds: &[],
@@ -2080,7 +2105,17 @@ mod tests {
         let base = spec("grid", ParamKind::Grid, Unit::Px, serde_json::json!(null));
         assert_eq!(base.origin, Origin::Free);
         assert!(base.binds.is_empty());
-        assert!(!base.advanced && base.visible.is_none());
+        assert!(!base.advanced && !base.hidden && base.visible.is_none());
+        let adv_hid = base.clone().advanced().hidden();
+        assert!(adv_hid.advanced && adv_hid.hidden);
+        assert_eq!(
+            ParamSpec {
+                advanced: false,
+                hidden: false,
+                ..adv_hid
+            },
+            base
+        );
 
         let ratio = base.clone().ratio();
         assert_eq!(ratio.origin, Origin::Ratio);
@@ -2308,6 +2343,7 @@ mod tests {
                 "unit": "none",
                 "default": 8,
                 "advanced": false,
+                "hidden": false,
                 "visible": null,
                 "origin": "free",
                 "binds": [],

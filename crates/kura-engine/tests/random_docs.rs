@@ -52,6 +52,12 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                     json!(values[below(r, values.len() as u64) as usize])
                 }
             }
+            ParamKind::Size => match below(r, 6) {
+                0..=2 => J::Null,
+                3 => json!({ "w": 0, "h": 1 + below(r, 40) }),
+                4 => json!({ "w": u32::MAX, "h": 1 + below(r, 40) }),
+                _ => json!({ "w": 1 + below(r, 400), "h": 1 + below(r, 400) }),
+            },
             // ときどき端の値（i64・u32 の最大・最小）も混ぜる
             ParamKind::Rect => {
                 let edge = |r: &mut ChaCha8Rng, small: i64| match below(r, 12) {

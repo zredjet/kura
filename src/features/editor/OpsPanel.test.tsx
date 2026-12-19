@@ -793,6 +793,43 @@ describe('引数パネル', () => {
     );
   });
 
+  it('任意の角度の回転（M19 段 4）：hidden な size は画面に出さず、size への検証指摘はノードの alert に出す', () => {
+    setDoc(
+      [
+        node(9, 'image.rotate', {
+          angle: 12.5,
+          canvas: 'crop',
+          filter: 'lanczos3',
+          size: { w: 0, h: 100 },
+        }),
+      ],
+      9,
+    );
+    useEditorStore.setState({
+      issues: [
+        {
+          node: 9,
+          param: 'size',
+          code: 'outOfRange',
+          severity: 'error',
+          message: '大きさは 1 px 以上にしてください',
+        },
+      ],
+    });
+    render(<OpsPanel />);
+    expect(screen.getByRole('heading', { name: '傾き・回転' })).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: '角度' })).toHaveValue('12.5');
+    expect(screen.getByRole('group', { name: 'キャンバス' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '補間' })).toBeInTheDocument();
+    // hidden な size は欄にも「詳細」アコーディオンにも出ない
+    expect(screen.queryByText('大きさ')).toBeNull();
+    expect(screen.queryByText(t.advanced)).toBeNull();
+    // それでも size への検証エラーは消さずにノードの alert として出す
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      `${t.issues.outOfRange}（大きさは 1 px 以上にしてください）`,
+    );
+  });
+
   it('前の操作を選んで後ろに描画があれば「後ろの描画の位置はそのままです」', () => {
     setDoc(
       [

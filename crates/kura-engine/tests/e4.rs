@@ -283,6 +283,11 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
                     json!(values[below(r, values.len() as u64) as usize])
                 }
             }
+            ParamKind::Size => match below(r, 6) {
+                0..=3 => J::Null,
+                4 => json!({ "w": 0, "h": 1 + below(r, 24) }),
+                _ => json!({ "w": 1 + below(r, 40), "h": 1 + below(r, 40) }),
+            },
             ParamKind::Rect => json!({
                 "x": below(r, 30) as i64 - 2, "y": below(r, 24) as i64 - 2,
                 "w": below(r, 30), "h": below(r, 24),

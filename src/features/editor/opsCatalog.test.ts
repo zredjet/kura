@@ -13,6 +13,7 @@ import {
   readMixerRow,
   mixerRange,
   addableOps,
+  changesGeometry,
   controlFor,
   defaultParams,
   hasLaterPaint,
@@ -20,6 +21,7 @@ import {
   isParamVisible,
   makeColor,
   makeLength,
+  numberRange,
   opCategory,
   editableSpec,
   opSpec,
@@ -173,14 +175,57 @@ describe('表示の条件', () => {
     expect(isParamVisible(param('image.convert', 'format'), {}, convert.schema.params)).toBe(true);
   });
 
-  it('カタログの表示の条件は、どれも同じ操作の列挙の引数を指す', () => {
+  it('カタログの表示の条件は、どれも同じ操作の列挙の引数を指し、hidden は条件を持たず条件先にもされない', () => {
     for (const op of EDIT_CATALOG) {
       for (const p of op.schema.params) {
+        if (p.hidden) {
+          expect(p.visible, `${op.id}.${p.key}`).toBeNull();
+        }
         if (!p.visible) continue;
         const target = op.schema.params.find((x) => x.key === p.visible?.key);
         expect(target?.kind.type, `${op.id}.${p.key}`).toBe('enum');
+        expect(target?.hidden, `${op.id}.${p.key}`).toBe(false);
       }
     }
+  });
+
+  it('任意の角度の回転（M19 段 4）：size は hidden で画面にも要約にも出ず、angle はスライダー付きの角度', () => {
+    const rot = spec('image.rotate');
+    expect(opCategory('image.rotate')).toBe('geometry');
+    expect(changesGeometry('image.rotate')).toBe(true);
+    const angle = param('image.rotate', 'angle');
+    expect(controlFor(angle)).toBe('number');
+    expect(numberRange(angle)).toEqual({
+      min: -180,
+      max: 180,
+      step: 0.01,
+      slider: true,
+      integer: false,
+    });
+    expect(controlFor(param('image.rotate', 'canvas'))).toBe('segmented');
+    expect(controlFor(param('image.rotate', 'filter'))).toBe('segmented');
+    const size = param('image.rotate', 'size');
+    expect(size.hidden).toBe(true);
+    expect(size.advanced).toBe(true);
+    expect(size.origin).toBe('source');
+    const shown = visibleParams(rot, {
+      angle: 12.5,
+      canvas: 'crop',
+      filter: 'lanczos3',
+      size: { w: 400, h: 300 },
+    });
+    expect(shown.basic.map((p) => p.key)).toEqual(['angle', 'canvas', 'filter']);
+    expect(shown.advanced).toEqual([]);
+    expect(
+      summarizeNode(
+        node(8, 'image.rotate', {
+          angle: 12.5,
+          canvas: 'crop',
+          filter: 'lanczos3',
+          size: { w: 400, h: 300 },
+        }),
+      ),
+    ).toBe('12.5 ° · 切り抜く');
   });
 });
 

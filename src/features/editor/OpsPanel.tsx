@@ -220,6 +220,7 @@ function ParamsPanel({
   const params = paramsOf(node);
   const all = [...issues, ...warnings];
   let body;
+  const shownKeys = new Set<string>();
   if (!desc) {
     body = <p className={styles.opsHint}>{latest ? t.legacyOp : t.unknownOp}</p>;
   } else {
@@ -227,6 +228,8 @@ function ParamsPanel({
     const keep = (spec: (typeof shownParams.basic)[number]) => !fields?.hidden?.(node.op, spec.key);
     const basic = shownParams.basic.filter(keep);
     const advanced = shownParams.advanced.filter(keep);
+    for (const spec of basic) shownKeys.add(spec.key);
+    for (const spec of advanced) shownKeys.add(spec.key);
     const EqBands = fields?.eqBands;
     const Sidechain = fields?.sidechain;
     const Note = fields?.note;
@@ -279,8 +282,10 @@ function ParamsPanel({
         </>
       );
   }
-  // 指摘のうち、引数を指さないもの（ノードの指摘）
-  const nodeIssues = issues.filter((i) => i.node === node.id && i.param === null);
+  // 指摘のうち、引数を指さないもの・今画面に出ていない引数（`hidden` や条件で隠れた引数）を指すもの
+  const nodeIssues = issues.filter(
+    (i) => i.node === node.id && (i.param === null || !shownKeys.has(i.param)),
+  );
   return (
     <section className={styles.params} aria-labelledby={headingId}>
       <h3 id={headingId} className={styles.paramsTitle}>

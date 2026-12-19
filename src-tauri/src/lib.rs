@@ -406,10 +406,13 @@ mod tests {
             "\"frameMs\" | ",
             "origin: Origin,",
             "binds: BindKind[],",
+            "hidden: boolean,",
             "{ type: \"margin\" }",
             "{ type: \"canvasLength\" }",
             "\"binds\":[],",
             "\"origin\":\"free\",",
+            "\"hidden\":false,",
+            "\"hidden\":true,",
         ] {
             assert!(ts.contains(needle), "bindings に {needle} がありません");
         }

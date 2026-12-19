@@ -1055,8 +1055,16 @@ export const ja = {
           },
         },
       },
+      'image.rotate': {
+        name: '傾き・回転',
+        params: { angle: '角度', canvas: 'キャンバス', filter: '補間', size: '大きさ' },
+        values: {
+          canvas: { crop: '切り抜く', keep: '大きさを保つ', expand: '広げる' },
+          filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
+        },
+      },
       'image.rotate90': {
-        name: '回転',
+        name: '90° 回転',
         params: { turn: '向き' },
         values: { turn: { cw: '右に 90°', ccw: '左に 90°', half: '180°' } },
       },

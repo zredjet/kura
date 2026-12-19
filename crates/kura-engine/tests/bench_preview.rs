@@ -1155,6 +1155,199 @@ fn bench_filter_save_24mp() {
     }
 }
 
+/// M19 段 4 のプレビュー（NFR-11・docs/editing.md §19.5 / §19.9）：24MP の写真（8 ビット・16 ビット）に
+/// `image.rotate` を当て、角度をドラッグ（12.5° ↔ 12.7°）して段 2・段 1 で描き直す時間（3・4・16 スレッド）。
+/// `lanczos3` は段 1 以上で `bilinear` に降りるため、実測で `bilinear` と同等になることも合わせて確認する。
+#[test]
+#[ignore]
+fn bench_rotate_preview_24mp() {
+    let engine = Engine::new().unwrap();
+    let input = photo(1).generate().unwrap();
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(input.clone(), Digest::default()).unwrap(),
+    )]);
+
+    let make_doc = |sixteen: bool, canvas: &str, filter: &str, angle: f64| {
+        let mut ops = Vec::new();
+        if sixteen {
+            ops.push((
+                "image.convert",
+                json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+            ));
+        }
+        ops.push((
+            "image.rotate",
+            json!({ "angle": angle, "canvas": canvas, "filter": filter }),
+        ));
+        chain(&ops)
+    };
+
+    let configs = [
+        ("crop/lanczos3(→bilinear)", "crop", "lanczos3"),
+        ("crop/bilinear", "crop", "bilinear"),
+        ("crop/nearest", "crop", "nearest"),
+        ("keep/lanczos3(→bilinear)", "keep", "lanczos3"),
+        ("expand/lanczos3(→bilinear)", "expand", "lanczos3"),
+    ];
+
+    eprintln!("load average: {}", load());
+    eprintln!("| 深さ・段・回転・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for sixteen in [false, true] {
+        let depth = if sixteen { "16 bit" } else { "8 bit" };
+        let hit = u64::from(sixteen) + 1;
+        for level in [2u8, 1] {
+            let runs = if level == 2 { RUNS } else { 10 };
+            let thread_list: &[usize] = if level == 2 { &[3, 4, 16] } else { &[3] };
+            for &threads in thread_list {
+                let p = pool(threads);
+                for (label, canvas, filter) in configs {
+                    let d0 = make_doc(sixteen, canvas, filter, 12.5);
+                    let d1 = make_doc(sixteen, canvas, filter, 12.7);
+                    let clock = clock();
+                    let mut samples = Vec::with_capacity(runs);
+                    for run in 0..WARMUP + runs {
+                        let alt = run % 2 == 1;
+                        let (before, after) = if alt { (&d0, &d1) } else { (&d1, &d0) };
+                        let (ns, _) =
+                            p.install(|| once(&engine, &inputs, before, after, level, hit, &clock));
+                        if run >= WARMUP {
+                            samples.push(ns);
+                        }
+                    }
+                    let s = Stats::from_samples(samples).unwrap();
+                    row(&format!("{depth}・段 {level}・{label}・{threads}"), &s);
+                }
+            }
+        }
+    }
+}
+
+/// M19 段 4 の保存（等倍 24MP。docs/editing.md §19.5 / §19.9）：24MP の写真（8 bit・16 bit・rgba8）に
+/// `image.rotate`（12.5°、`crop`/`keep`/`expand` × `lanczos3`/`bilinear`/`nearest`）を段 0 で描く時間（3・4・16 スレッド）。
+#[test]
+#[ignore]
+fn bench_rotate_save_24mp() {
+    let engine = Engine::new().unwrap();
+    let rgb8 = photo(1).generate().unwrap();
+    let shapes_rgb8 = BTreeMap::from([(InputId(0), rgb8.shape())]);
+    let conv = |fmt: &str| {
+        let g = chain(&[(
+            "image.convert",
+            json!({"format": fmt, "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+        )]);
+        engine
+            .render(
+                &engine.compile(&g, &shapes_rgb8).unwrap(),
+                &BTreeMap::from([(
+                    InputId(0),
+                    InputValue {
+                        value: rgb8.clone(),
+                        source: Digest::default(),
+                    },
+                )]),
+                &NoMonitor,
+            )
+            .unwrap()
+            .outputs[0]
+            .value
+            .clone()
+    };
+    let rgba8 = conv("rgba8");
+    let rgb16 = conv("rgb16");
+
+    let cases: Vec<(&str, &Value, Graph)> = vec![
+        (
+            "8bit crop lanczos3",
+            &rgb8,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "crop", "filter": "lanczos3"}),
+            )]),
+        ),
+        (
+            "8bit keep lanczos3",
+            &rgb8,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "keep", "filter": "lanczos3"}),
+            )]),
+        ),
+        (
+            "8bit expand lanczos3",
+            &rgb8,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "expand", "filter": "lanczos3"}),
+            )]),
+        ),
+        (
+            "rgba8 expand lanczos3",
+            &rgba8,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "expand", "filter": "lanczos3"}),
+            )]),
+        ),
+        (
+            "16bit crop lanczos3",
+            &rgb16,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "crop", "filter": "lanczos3"}),
+            )]),
+        ),
+        (
+            "16bit expand lanczos3",
+            &rgb16,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "expand", "filter": "lanczos3"}),
+            )]),
+        ),
+        (
+            "8bit crop bilinear",
+            &rgb8,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "crop", "filter": "bilinear"}),
+            )]),
+        ),
+        (
+            "8bit crop nearest",
+            &rgb8,
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "crop", "filter": "nearest"}),
+            )]),
+        ),
+    ];
+
+    eprintln!("load average: {}", load());
+    eprintln!("| 24MP 等倍・回転・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for threads in [3, 4, 16] {
+        let p = pool(threads);
+        for (name, val, g) in &cases {
+            let shapes = BTreeMap::from([(InputId(0), val.shape())]);
+            let plan = engine.compile(g, &shapes).unwrap();
+            let inputs = BTreeMap::from([(
+                InputId(0),
+                InputValue {
+                    value: (*val).clone(),
+                    source: Digest::default(),
+                },
+            )]);
+            let clock = clock();
+            let s = p
+                .install(|| measure(&clock, 1, 5, |_| engine.render(&plan, &inputs, &NoMonitor)))
+                .unwrap();
+            row(&format!("{name}・{threads}"), &s);
+        }
+    }
+}
+
 /// 負荷の目安（`sysctl -n vm.loadavg`。取れなければ空）。
 fn load() -> String {
     std::process::Command::new("sysctl")
