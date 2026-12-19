@@ -19,10 +19,13 @@ function view(over: Partial<EditImageView> = {}): EditImageView {
     height: 300,
     frames: [{ index: 0, x: 0, y: 0, w: 600, h: 300, durationMs: null }],
     format: 'rgba8',
+    colorSpace: 'srgb',
+    unmanagedColorProfile: null,
     tile: 256,
     changed: { type: 'all' },
     metaChanged: true,
     warnings: [],
+    nodes: [],
     drawnNodes: 0,
     ms: 1,
     ...over,
@@ -146,7 +149,7 @@ describe('表示の結果とタイル', () => {
       url(1, 0, 2, 1),
     ]);
     // 右端・下端のタイルは小さい（RGBA8 の長さの確かめに使う）
-    expect(loader.load).toHaveBeenCalledWith(url(1, 0, 2, 1), 'rgba', 88, 44);
+    expect(loader.load).toHaveBeenCalledWith(url(1, 0, 2, 1), 'rgba', 88, 44, 'srgb');
   });
 
   it('変わったタイルだけを、その rev で取り直す（ほかは同じ URL・持っている絵のまま）', async () => {
@@ -557,10 +560,354 @@ describe('自己点検に渡すタイル', () => {
     expect(c.probeTiles()).toBeNull();
     c.applyView(view({ rev: 4 }), 0, WHOLE);
     const probe = c.probeTiles(2);
-    expect(probe).toMatchObject({ rev: 4, level: 0, frame: 0 });
+    expect(probe).toMatchObject({ rev: 4, level: 0, frame: 0, colorSpace: 'srgb' });
     expect(probe?.tiles).toEqual([
       { tx: 0, ty: 0, w: 256, h: 256 },
       { tx: 1, ty: 0, w: 256, h: 256 },
     ]);
+  });
+});
+
+describe('色空間の切替（Display P3 ↔ sRGB）', () => {
+  it('最初の view が届く前は scene.colorSpace が null で、届いてから確定する', () => {
+    const { c } = setup();
+    expect(c.scene().colorSpace).toBeNull();
+    c.applyView(view({ colorSpace: 'display-p3' }), 0, WHOLE);
+    expect(c.scene().colorSpace).toBe('display-p3');
+  });
+
+  it('色空間が変わると旧タイルを破棄し、進行中だった旧色空間の bitmap は破棄（close）して混入させない', async () => {
+    const { c, loader } = setup();
+    c.applyView(view({ rev: 1, colorSpace: 'display-p3' }), 0, WHOLE);
+    expect(loader.load).toHaveBeenCalledWith(url(1, 0, 0, 0), 'rgba', 256, 256, 'display-p3');
+    const p3Tile0 = await loader.resolve(url(1, 0, 0, 0));
+    expect(c.tiles.get('0/0/0/0')?.rev).toBe(1);
+
+    // タイル (1, 0) はまだ読み込み中のまま sRGB に切り替える（changed: tiles 空でも強制再取得）
+    c.applyView(
+      view({
+        rev: 2,
+        colorSpace: 'srgb',
+        changed: { type: 'tiles', frames: [] },
+      }),
+      1,
+      WHOLE,
+    );
+    expect(p3Tile0.close).toHaveBeenCalledOnce();
+    expect(c.tiles.get('0/0/0/0')).toBeNull();
+    expect(loader.load).toHaveBeenCalledWith(url(2, 0, 0, 0), 'rgba', 256, 256, 'srgb');
+
+    // 旧色空間で進行中だった (1, 0) が後から届いても即 close されて表に入らない
+    const staleP3 = await loader.resolve(url(1, 0, 1, 0));
+    expect(staleP3.close).toHaveBeenCalledOnce();
+    expect(c.tiles.get('0/0/1/0')).toBeNull();
+
+    // 新しい sRGB タイルは正しく格納される
+    await loader.resolve(url(2, 0, 0, 0));
+    expect(c.tiles.get('0/0/0/0')?.rev).toBe(2);
+  });
+
+  it('既に表示中なら attach() で同期描画し、既存タイルがある再接続時の空白フレームを防ぐ', () => {
+    const { c, scenes } = setup();
+    c.applyView(view({ rev: 1, colorSpace: 'display-p3' }), 0, WHOLE);
+    const before = scenes.length;
+    c.attach({ canvas: document.createElement('canvas'), checker: null });
+    expect(scenes.length).toBe(before + 1);
+    expect(scenes[scenes.length - 1]?.colorSpace).toBe('display-p3');
+  });
+
+  it('MAX_LOADS（6 本）進行中に色空間が切り替わっても、旧世代の完了／失敗で pump() が再開して全タイルが読まれ ready になる', async () => {
+    const { c, loader, onInfo } = setup();
+    // 600×300 は 3×2 = 6 タイルちょうど MAX_LOADS を埋め切る
+    c.applyView(view({ rev: 1, colorSpace: 'display-p3' }), 0, WHOLE);
+    expect(loader.pending.size).toBe(6);
+
+    // 6 本すべて未解決のまま sRGB へ切替（applyView 内の pump は空き枠 0 で何も開始できない）
+    c.applyView(view({ rev: 2, colorSpace: 'srgb' }), 1, WHOLE);
+    expect(loader.pending.size).toBe(6);
+    expect([...loader.pending.keys()].every((u) => u.includes('/1/0/0/'))).toBe(true);
+
+    // 旧世代の 6 本が一部解決・一部失敗で終わるたびに空き枠で新世代（rev=2）が開始される
+    const oldUrls = [...loader.pending.keys()];
+    for (let i = 0; i < oldUrls.length; i++) {
+      const u = oldUrls[i];
+      if (!u) continue;
+      if (i % 2 === 0) {
+        const b = await loader.resolve(u);
+        expect(b.close).toHaveBeenCalledOnce();
+      } else {
+        await loader.reject(u, new TileHttpError(404));
+      }
+    }
+
+    // 新世代 rev=2 の 6 本がすべて開始されている
+    const newUrls = [...loader.pending.keys()];
+    expect(newUrls).toHaveLength(6);
+    expect(newUrls.every((u) => u.includes('/2/0/0/'))).toBe(true);
+
+    // 新世代をすべて解決すると ready: true になる
+    for (const u of newUrls) await loader.resolve(u);
+    c.scene();
+    expect(onInfo).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true }));
+    expect(c.tiles.get('0/0/0/0')?.rev).toBe(2);
+  });
+
+  it('Undo で同じ rev かつ新 epoch に戻った直後に旧 epoch の同 rev 応答が来ても、新 epoch の loadingRev を破壊せず重複フェッチしない', async () => {
+    // 同一 URL に対する複数回の load を FIFO で個別に解決できるローダ
+    const queue: {
+      url: string;
+      colorSpace: string;
+      resolve: (b: FakeBitmap) => void;
+      w: number;
+      h: number;
+    }[] = [];
+    const load = vi.fn(
+      (u: string, _format: string, w: number, h: number, colorSpace: string) =>
+        new Promise<TileBitmap>((resolve) => {
+          queue.push({ url: u, colorSpace, resolve, w, h });
+        }),
+    );
+    const clock = fakeScheduler();
+    const c = new CanvasController({ load, scheduler: clock.scheduler });
+    c.resize(800, 600, 1);
+    c.setSession(SESSION);
+    c.setImage({ w: 200, h: 200, pixelArt: false });
+
+    const oneTileView = (rev: number, colorSpace: 'srgb' | 'display-p3') =>
+      view({
+        rev,
+        fullWidth: 200,
+        fullHeight: 200,
+        width: 200,
+        height: 200,
+        frames: [{ index: 0, x: 0, y: 0, w: 200, h: 200, durationMs: null }],
+        colorSpace,
+      });
+
+    // epoch 0: rev=0 (srgb) が読み込み開始（未解決）
+    c.applyView(oneTileView(0, 'srgb'), 0, WHOLE);
+    expect(queue).toHaveLength(1);
+    const oldEpochReq = queue[0]!;
+    expect(oldEpochReq.colorSpace).toBe('srgb');
+
+    // epoch 1: rev=1 (display-p3) へ切替
+    c.applyView(oneTileView(1, 'display-p3'), 1, WHOLE);
+    expect(queue).toHaveLength(2);
+    expect(queue[1]?.colorSpace).toBe('display-p3');
+
+    // epoch 2: Undo で再び rev=0 (srgb) に戻る（新 epoch の rev=0 読み込みが開始）
+    c.applyView(oneTileView(0, 'srgb'), 2, WHOLE);
+    expect(queue).toHaveLength(3);
+    const newEpochReq = queue[2]!;
+    expect(newEpochReq.url).toBe(oldEpochReq.url);
+    expect(newEpochReq.colorSpace).toBe('srgb');
+
+    // 旧 epoch 0 の rev=0 が遅れて完了 → 即 close され、新 epoch 2 の loadingRev を壊さない（4 回目の重複 load が走らない！）
+    const staleBitmap: FakeBitmap = {
+      url: oldEpochReq.url,
+      width: 200,
+      height: 200,
+      close: vi.fn(),
+    };
+    oldEpochReq.resolve(staleBitmap);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(staleBitmap.close).toHaveBeenCalledOnce();
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(c.tiles.get('0/0/0/0')).toBeNull();
+
+    // 新 epoch 2 の rev=0 が完了すると正しく格納される
+    const freshBitmap: FakeBitmap = {
+      url: newEpochReq.url,
+      width: 200,
+      height: 200,
+      close: vi.fn(),
+    };
+    newEpochReq.resolve(freshBitmap);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(freshBitmap.close).not.toHaveBeenCalled();
+    expect(c.tiles.get('0/0/0/0')?.rev).toBe(0);
+    expect(c.tiles.get('0/0/0/0')?.bitmap).toBe(freshBitmap);
+  });
+
+  it('非破壊比較（M19 段 7 C1/C2/M2）：独立 compareTiles で非等方 mapping を軸ごと適用し、解除でメインタイルを 0 ms 復元する', async () => {
+    const load = vi.fn((u: string, _format: string, w: number, h: number, colorSpace: string) =>
+      Promise.resolve({
+        url: u,
+        width: w,
+        height: h,
+        colorSpace,
+        close: vi.fn(),
+      } as unknown as TileBitmap),
+    );
+    const clock = fakeScheduler();
+    const c = new CanvasController({ load, scheduler: clock.scheduler });
+    c.resize(800, 600, 1);
+    c.setSession(SESSION);
+    c.setImage({ w: 200, h: 100, pixelArt: false });
+
+    const mainView = view({
+      rev: 5,
+      fullWidth: 200,
+      fullHeight: 100,
+      width: 200,
+      height: 100,
+      frames: [{ index: 0, x: 0, y: 0, w: 200, h: 100, durationMs: null }],
+    });
+    c.applyView(mainView, 1, WHOLE);
+    await new Promise((r) => setTimeout(r, 0));
+    const mainTileBefore = c.tiles.get('0/0/0/0')?.bitmap;
+    expect(mainTileBefore).toBeDefined();
+    const mainLoadsBefore = load.mock.calls.length;
+
+    // 非等方リサイズ相当の mapping（scaleX: 2, scaleY: 0.5, offsetX: 10, offsetY: 20）で比較表示
+    c.setCompareView(
+      {
+        key: '0123456789abcdef',
+        rev: 5,
+        level: 0,
+        fallback: null,
+        fullWidth: 100,
+        fullHeight: 200,
+        width: 100,
+        height: 200,
+        frames: [{ index: 0, x: 0, y: 0, w: 100, h: 200, durationMs: null }],
+        format: 'rgba8',
+        colorSpace: 'display-p3',
+        tile: 256,
+        changed: { type: 'all' },
+        mapping: { scaleX: 2, scaleY: 0.5, offsetX: 10, offsetY: 20 },
+        ms: 1,
+      },
+      WHOLE,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    // compare 用 URL（compare/0123456789abcdef/...）と display-p3 色空間で読み込み、メインタイルは一切壊されない
+    const cmpCall = load.mock.calls.at(-1);
+    expect(cmpCall?.[0]).toContain('/compare/0123456789abcdef/');
+    expect(cmpCall?.[4]).toBe('display-p3');
+    expect(c.tiles.get('0/0/0/0')?.bitmap).toBe(mainTileBefore);
+
+    const cmpScene = c.scene();
+    expect(cmpScene.tiles).toHaveLength(1);
+    const t = c.transform;
+    // 軸ごと scaleX=2, scaleY=0.5 で描画矩形 (dx, dy, dw, dh) が一致する
+    expect(cmpScene.tiles[0]?.dx).toBeCloseTo(t.ox + 10 * t.zoom, 5);
+    expect(cmpScene.tiles[0]?.dy).toBeCloseTo(t.oy + 20 * t.zoom, 5);
+    expect(cmpScene.tiles[0]?.dw).toBeCloseTo(100 * 2 * t.zoom, 5);
+    expect(cmpScene.tiles[0]?.dh).toBeCloseTo(200 * 0.5 * t.zoom, 5);
+
+    // 比較解除：追加 load なし（0 ms）でメインの無傷なタイルへ即座に戻る
+    const loadsBeforeClear = load.mock.calls.length;
+    c.clearCompare();
+    expect(c.comparing).toBe(false);
+    expect(load.mock.calls.length).toBe(loadsBeforeClear);
+    expect(load.mock.calls.length).toBeGreaterThan(mainLoadsBefore);
+    const restored = c.scene();
+    expect(restored.tiles[0]?.image).toBe(mainTileBefore);
+
+    // mapping: null（回転等）はフィット領域へ収まり、compareImagePoint で範囲内座標を取得できる
+    c.setCompareView(
+      {
+        key: 'fedcba9876543210',
+        rev: 5,
+        level: 0,
+        fallback: null,
+        fullWidth: 100,
+        fullHeight: 100,
+        width: 100,
+        height: 100,
+        frames: [{ index: 0, x: 0, y: 0, w: 100, h: 100, durationMs: null }],
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        tile: 256,
+        changed: { type: 'all' },
+        mapping: null,
+        ms: 1,
+      },
+      WHOLE,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    const rotScene = c.scene();
+    const clip = rotScene.clip!;
+    const centerX = clip.x + clip.w / 2;
+    const centerY = clip.y + clip.h / 2;
+    const pt = c.compareImagePoint(centerX, centerY);
+    expect(pt).not.toBeNull();
+    expect(pt![0]).toBeGreaterThanOrEqual(45);
+    expect(pt![0]).toBeLessThanOrEqual(55);
+    // 範囲外クリックは null
+    expect(c.compareImagePoint(-1000, -1000)).toBeNull();
+  });
+
+  it('比較表示が一度描画可能になった後のパン／範囲更新では pending > 0 でも通常画像へフリッカー戻ししない（M4）', async () => {
+    const pendingLoads: { url: string; resolve: (b: TileBitmap) => void }[] = [];
+    const load = vi.fn(
+      (u: string, _format: string, w: number, h: number) =>
+        new Promise<TileBitmap>((resolve) => {
+          pendingLoads.push({
+            url: u,
+            resolve: () =>
+              resolve({ url: u, width: w, height: h, close: vi.fn() } as unknown as TileBitmap),
+          });
+        }),
+    );
+    const clock = fakeScheduler();
+    const c = new CanvasController({ load, scheduler: clock.scheduler });
+    c.resize(256, 256, 1);
+    c.setSession(SESSION);
+    c.setImage({ w: 512, h: 256, pixelArt: false });
+    c.setZoom(1);
+
+    const mainView = view({
+      rev: 1,
+      fullWidth: 512,
+      fullHeight: 256,
+      width: 512,
+      height: 256,
+      frames: [{ index: 0, x: 0, y: 0, w: 512, h: 256, durationMs: null }],
+    });
+    c.applyView(mainView, 1, WHOLE);
+    while (pendingLoads.length > 0) pendingLoads.shift()!.resolve(null as never);
+    await new Promise((r) => setTimeout(r, 0));
+    const mainTile0 = c.tiles.get('0/0/0/0')?.bitmap;
+    expect(mainTile0).toBeDefined();
+
+    // 1. 比較初回オープン：左端タイル (0,0) のみ要求範囲にある状態で比較を開く
+    const cmpView = {
+      key: '1122334455667788',
+      rev: 1,
+      level: 0,
+      fallback: null,
+      fullWidth: 512,
+      fullHeight: 256,
+      width: 512,
+      height: 256,
+      frames: [{ index: 0, x: 0, y: 0, w: 512, h: 256, durationMs: null }],
+      format: 'rgba8',
+      colorSpace: 'srgb' as const,
+      tile: 256,
+      changed: { type: 'all' as const },
+      mapping: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 },
+      ms: 1,
+    };
+    c.setCompareView(cmpView, { ...WHOLE, rect: { x: 0, y: 0, w: 256, h: 256 } });
+    // 初回タイル到着前は通常画像で維持
+    expect(c.scene().tiles[0]?.image).toBe(mainTile0);
+
+    // 初回比較タイル (0,0) が到着 → compareReady になる
+    while (pendingLoads.length > 0) pendingLoads.shift()!.resolve(null as never);
+    await new Promise((r) => setTimeout(r, 0));
+    const cmpTile0 = c.compareTiles.get('0/0/0/0')?.bitmap;
+    expect(cmpTile0).toBeDefined();
+    expect(c.scene().tiles.some((t) => t.image === cmpTile0)).toBe(true);
+
+    // 2. パンして右側の未ロード比較タイル (1,0) が画面に入りつつ (0,0) も残る状態で pending > 0 になっても通常画像へ戻らず比較タイルを描き続ける
+    c.panBy(-64, 0);
+    c.setCompareView(cmpView, { ...WHOLE, rect: { x: 0, y: 0, w: 512, h: 256 } });
+    expect(pendingLoads.length).toBeGreaterThan(0);
+    const duringPan = c.scene();
+    expect(duringPan.tiles.some((t) => t.image === mainTile0)).toBe(false);
+    expect(duringPan.tiles.some((t) => t.image === cmpTile0)).toBe(true);
   });
 });

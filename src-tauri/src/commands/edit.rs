@@ -13,6 +13,7 @@
 //!
 //! DTO はほかの班の dto.rs の変更とぶつからないよう、このファイルに置く（名前は `Edit` で始める）。
 
+use kura_core::edit::HorizonSuggestion;
 use kura_core::edit::editor::audio::handles::{AudioNodeView, Handle, HandleMode, Marks};
 use kura_core::edit::editor::audio::measure::{LoudnessState, LoudnessValues};
 use kura_core::edit::editor::audio::peaks::PeaksInfo;
@@ -20,10 +21,11 @@ use kura_core::edit::editor::audio::timeline::SourcePiece;
 use kura_core::edit::editor::formats::EditFormats;
 use kura_core::edit::editor::{
     self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChangedSpans, ChangedTiles,
-    DocDelta, DraftInfo, EditorEnv, EditorError, FrameInfo, ImageViewInfo, ImageViewport,
-    NodeSummary, OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled, SaveMode,
-    SaveStarted, SourceInfo, Status, Step, StepOutcome, VersionSummary, ViewInfo, ViewOutcome,
-    Viewport,
+    CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo, EditorEnv,
+    EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping, ImageCompareView,
+    ImageNodeInfo, ImageViewInfo, ImageViewport, NodeSummary, OpenRequest, Opened, Problem,
+    ProblemCode, Rejected, Sampled, SaveMode, SaveStarted, SourceInfo, Status, Step, StepOutcome,
+    UnmanagedColorProfile, VersionSummary, ViewInfo, ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
@@ -306,16 +308,22 @@ pub struct EditImageViewportDto {
     pub focus: Option<u32>,
 }
 
+impl From<EditImageViewportDto> for ImageViewport {
+    fn from(v: EditImageViewportDto) -> Self {
+        Self {
+            frame: v.frame,
+            rect: v.rect.map(|r| IRect::new(r.x, r.y, r.w, r.h)),
+            scale: v.scale,
+            interacting: v.interacting,
+            focus: v.focus.map(NodeId),
+        }
+    }
+}
+
 impl From<EditViewportDto> for Viewport {
     fn from(v: EditViewportDto) -> Self {
         match v {
-            EditViewportDto::Image(v) => Self::Image(ImageViewport {
-                frame: v.frame,
-                rect: v.rect.map(|r| IRect::new(r.x, r.y, r.w, r.h)),
-                scale: v.scale,
-                interacting: v.interacting,
-                focus: v.focus.map(NodeId),
-            }),
+            EditViewportDto::Image(v) => Self::Image(v.into()),
             EditViewportDto::Audio(v) => Self::Audio(AudioViewport {
                 visible: v.visible.map(|s| (s.start, s.end)),
                 spans: v.spans.into_iter().map(|s| (s.start, s.end)).collect(),
@@ -361,7 +369,12 @@ impl From<EditViewportDto> for Viewport {
 
 /// 手 1 つ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum EditStepDto {
     /// 確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。
     Commit {
@@ -393,6 +406,25 @@ pub enum EditStepDto {
         handle: EditHandleDto,
         node: Option<u32>,
         mode: EditHandleModeDto,
+    },
+    /// レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。
+    AutoAdjust {
+        node: u32,
+    },
+    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
+    /// 中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
+    WhiteBalancePick {
+        node: u32,
+        frame: u32,
+        x: i64,
+        y: i64,
+        #[serde(default)]
+        in_node_space: bool,
+    },
+    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。
+    ApplyPreset {
+        recipe_id: i64,
+        at: u32,
     },
 }
 
@@ -462,6 +494,24 @@ impl From<EditStepDto> for Step {
                 handle: handle.into(),
                 node: node.map(NodeId),
                 mode: mode.into(),
+            },
+            EditStepDto::AutoAdjust { node } => Self::AutoAdjust { node: NodeId(node) },
+            EditStepDto::WhiteBalancePick {
+                node,
+                frame,
+                x,
+                y,
+                in_node_space,
+            } => Self::WhiteBalancePick {
+                node: NodeId(node),
+                frame,
+                x,
+                y,
+                in_node_space,
+            },
+            EditStepDto::ApplyPreset { recipe_id, at } => Self::ApplyPreset {
+                recipe_id,
+                at: usize::try_from(at).unwrap_or(usize::MAX),
             },
         }
     }
@@ -645,7 +695,7 @@ impl From<ChangedTiles> for EditChangedDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditViewDto {
-    Image(EditImageViewDto),
+    Image(Box<EditImageViewDto>),
     /// 音声（箱に入れる：画像の結果より大きい）。
     Audio(Box<EditAudioViewDto>),
 }
@@ -653,7 +703,7 @@ pub enum EditViewDto {
 impl From<ViewInfo> for EditViewDto {
     fn from(v: ViewInfo) -> Self {
         match v {
-            ViewInfo::Image(v) => Self::Image(v.into()),
+            ViewInfo::Image(v) => Self::Image(Box::new((*v).into())),
             ViewInfo::Audio(v) => Self::Audio(Box::new((*v).into())),
         }
     }
@@ -1317,6 +1367,161 @@ impl From<AudioViewInfo> for EditAudioViewDto {
     }
 }
 
+/// 画面へ出す色空間（CanvasRenderingContext2D の `colorSpace` にそのまま渡す）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum EditColorSpaceDto {
+    Srgb,
+    DisplayP3,
+}
+
+impl From<DisplayColorSpace> for EditColorSpaceDto {
+    fn from(c: DisplayColorSpace) -> Self {
+        match c {
+            DisplayColorSpace::Srgb => Self::Srgb,
+            DisplayColorSpace::DisplayP3 => Self::DisplayP3,
+        }
+    }
+}
+
+/// 表示を sRGB で代替している非対応 ICC プロファイルの情報。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditUnmanagedColorProfileDto {
+    pub name: Option<String>,
+}
+
+impl From<UnmanagedColorProfile> for EditUnmanagedColorProfileDto {
+    fn from(p: UnmanagedColorProfile) -> Self {
+        Self { name: p.name }
+    }
+}
+
+/// 画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditImageNodeInfoDto {
+    pub id: u32,
+    pub in_format: Option<String>,
+    pub out_format: Option<String>,
+    pub mappable_from_output: bool,
+}
+
+impl From<ImageNodeInfo> for EditImageNodeInfoDto {
+    fn from(n: ImageNodeInfo) -> Self {
+        Self {
+            id: n.id.0,
+            in_format: n.in_format,
+            out_format: n.out_format,
+            mappable_from_output: n.mappable_from_output,
+        }
+    }
+}
+
+/// 比較表示の対象（`edit_compare_view` 用。M19 段 7）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditImageCompareDto {
+    /// 文書の入力 0（元）。
+    Original,
+    /// 指定ノードの入力 0（選んだ操作の直前）。
+    NodeInput { node: u32 },
+}
+
+impl From<EditImageCompareDto> for ImageCompare {
+    fn from(c: EditImageCompareDto) -> Self {
+        match c {
+            EditImageCompareDto::Original => Self::Original,
+            EditImageCompareDto::NodeInput { node } => Self::NodeInput(NodeId(node)),
+        }
+    }
+}
+
+/// 比較対象座標 → 通常出力座標の軸平行アフィン対応（`x_out = scaleX * x_cmp + offsetX`）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditCompareMappingDto {
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+impl From<ImageCompareMapping> for EditCompareMappingDto {
+    fn from(m: ImageCompareMapping) -> Self {
+        Self {
+            scale_x: m.scale_x,
+            scale_y: m.scale_y,
+            offset_x: m.offset_x,
+            offset_y: m.offset_y,
+        }
+    }
+}
+
+/// 比較表示した結果（`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}` でタイルを取る）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditImageCompareViewDto {
+    pub key: String,
+    pub rev: u64,
+    pub level: u8,
+    pub fallback: Option<String>,
+    pub full_width: u64,
+    pub full_height: u64,
+    pub width: u64,
+    pub height: u64,
+    pub frames: Vec<EditFrameDto>,
+    pub format: Option<String>,
+    pub color_space: EditColorSpaceDto,
+    pub tile: u32,
+    pub changed: EditChangedDto,
+    pub mapping: Option<EditCompareMappingDto>,
+    pub ms: f64,
+}
+
+impl From<ImageCompareView> for EditImageCompareViewDto {
+    fn from(v: ImageCompareView) -> Self {
+        Self {
+            key: v.key,
+            rev: v.rev,
+            level: v.level,
+            fallback: v.fallback,
+            full_width: v.full.0,
+            full_height: v.full.1,
+            width: v.canvas.0,
+            height: v.canvas.1,
+            frames: v.frames.into_iter().map(Into::into).collect(),
+            format: v.format,
+            color_space: v.color_space.into(),
+            tile: v.tile,
+            changed: v.changed.into(),
+            mapping: v.mapping.map(Into::into),
+            ms: v.ms,
+        }
+    }
+}
+
+/// 独立 IPC `edit_compare_view` の結果（M19 段 7）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditCompareViewResultDto {
+    Shown { view: Box<EditImageCompareViewDto> },
+    Superseded,
+    Failed { problem: EditProblemDto },
+}
+
+impl From<CompareViewOutcome> for EditCompareViewResultDto {
+    fn from(o: CompareViewOutcome) -> Self {
+        match o {
+            CompareViewOutcome::Shown(v) => Self::Shown {
+                view: Box::new((*v).into()),
+            },
+            CompareViewOutcome::Superseded => Self::Superseded,
+            CompareViewOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
 /// 画像の表示した結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1335,6 +1540,12 @@ pub struct EditImageViewDto {
     pub frames: Vec<EditFrameDto>,
     /// 画素の形式（`rgba8` など）。タイルは形式によらず RGBA8。
     pub format: Option<String>,
+    /// 表示する色空間（`"srgb"` または `"display-p3"`）。
+    pub color_space: EditColorSpaceDto,
+    /// 非対応 ICC プロファイルのため sRGB で代替表示しているときの情報（警告欄用。保存は止めない）。
+    pub unmanaged_color_profile: Option<EditUnmanagedColorProfileDto>,
+    /// 出力につながる各ノードの形式遷移・座標逆写像可否（M19 段 7）。
+    pub nodes: Vec<EditImageNodeInfoDto>,
     /// タイルの 1 辺（256）。
     pub tile: u32,
     pub changed: EditChangedDto,
@@ -1357,6 +1568,9 @@ impl From<ImageViewInfo> for EditImageViewDto {
             height: v.canvas.1,
             frames: v.frames.into_iter().map(Into::into).collect(),
             format: v.format,
+            color_space: v.color_space.into(),
+            unmanaged_color_profile: v.unmanaged_color_profile.map(Into::into),
+            nodes: v.nodes.into_iter().map(Into::into).collect(),
             tile: v.tile,
             changed: v.changed.into(),
             meta_changed: v.meta_changed,
@@ -1932,6 +2146,132 @@ pub async fn edit_sample(
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         Ok(editor::sample(&env, &session, frame, x, y)?.map(Into::into))
+    })
+    .await
+}
+
+/// 表示用ヒストグラムの対象（M19 段 7。省略時は最終出力全体）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditHistogramTargetDto {
+    /// 文書の最終出力全体。
+    Output,
+    /// 指定ノードの入力 0 の全体（トーンカーブ・レベル補正の背景用）。
+    NodeInput { node: u32 },
+}
+
+impl From<EditHistogramTargetDto> for HistogramTarget {
+    fn from(t: EditHistogramTargetDto) -> Self {
+        match t {
+            EditHistogramTargetDto::Output => Self::Output,
+            EditHistogramTargetDto::NodeInput { node } => Self::NodeInput(NodeId(node)),
+        }
+    }
+}
+
+/// 表示用ヒストグラム（M19 段 5・段 7。docs/editing.md §19.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditHistogramDto {
+    /// 計算したときの文書の rev（フロントは古い rev の応答を破棄する）。
+    pub rev: u64,
+    /// 数えたフレーム（1 枚の画像は 0）。
+    pub frame: u32,
+    /// 対象ノード（出力全体なら null、ノード入力ならノード ID）。
+    pub node: Option<u32>,
+    pub r: Vec<u64>,
+    pub g: Vec<u64>,
+    pub b: Vec<u64>,
+    pub y: Vec<u64>,
+    /// 数えた画素の総数（アルファ 0 を除く）。
+    pub count: u64,
+}
+
+impl From<DisplayHistogram> for EditHistogramDto {
+    fn from(h: DisplayHistogram) -> Self {
+        Self {
+            rev: h.rev,
+            frame: h.frame,
+            node: h.node.map(|n| n.0),
+            r: h.r.to_vec(),
+            g: h.g.to_vec(),
+            b: h.b.to_vec(),
+            y: h.y.to_vec(),
+            count: h.count,
+        }
+    }
+}
+
+/// 表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で描いて数える。
+/// 進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_histogram(
+    state: State<'_, AppState>,
+    session: String,
+    frame: u32,
+    target: Option<EditHistogramTargetDto>,
+) -> Result<Option<EditHistogramDto>, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let target = target.map_or(HistogramTarget::Output, Into::into);
+        Ok(editor::histogram_target(&env, &session, frame, target)?.map(Into::into))
+    })
+    .await
+}
+
+/// 画像エディタの比較表示（M19 段 7。通常 `edit_view` / `EditSession` とは完全に独立した読み取り専用経路）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_compare_view(
+    state: State<'_, AppState>,
+    session: String,
+    viewport: EditImageViewportDto,
+    target: EditImageCompareDto,
+) -> Result<EditCompareViewResultDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp: ImageViewport = viewport.into();
+        Ok(editor::compare_view(&env, &session, &vp, target.into())?.into())
+    })
+    .await
+}
+
+/// 水平線検出の提案結果（`edit_detect_horizon`。M19 段 7）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditHorizonDto {
+    /// ノード入力を水平にするための回転角（度、`[-180, 180]`、時計回り正）。
+    pub angle: f64,
+    /// 検出器の信頼度（`0.0..=1.0`）。
+    pub confidence: f32,
+}
+
+impl From<HorizonSuggestion> for EditHorizonDto {
+    fn from(h: HorizonSuggestion) -> Self {
+        Self {
+            angle: h.angle_deg,
+            confidence: h.confidence,
+        }
+    }
+}
+
+/// `image.rotate` ノードの入力 0 から水平線の補正角を提案する（M19 段 7。Vision `VNDetectHorizonRequest`）。
+/// 見つからなければ null を返す。文書自体は変更しない。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_detect_horizon(
+    state: State<'_, AppState>,
+    session: String,
+    node: u32,
+    frame: u32,
+) -> Result<Option<EditHorizonDto>, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::detect_horizon(&env, &session, NodeId(node), frame)?.map(Into::into))
     })
     .await
 }
@@ -2642,7 +2982,7 @@ mod tests {
                 nodes: Vec::new(),
                 outputs: None,
             },
-            view: ViewOutcome::Shown(ViewInfo::Image(ImageViewInfo {
+            view: ViewOutcome::Shown(ViewInfo::Image(Box::new(ImageViewInfo {
                 rev: 3,
                 level: 1,
                 fallback: None,
@@ -2654,13 +2994,16 @@ mod tests {
                     duration_ms: None,
                 }],
                 format: Some("rgba8".into()),
+                color_space: DisplayColorSpace::Srgb,
+                unmanaged_color_profile: None,
+                nodes: Vec::new(),
                 tile: 256,
                 changed: ChangedTiles::Tiles(vec![(0, vec![[1, 0]])]),
                 meta_changed: false,
                 warnings: Vec::new(),
                 drawn_nodes: 2,
                 ms: 1.5,
-            })),
+            }))),
             notices: Vec::new(),
         };
         // 開いた結果は元のファイルの形式を持つ（`originalFormat`。画素の形式 `source.format` とは別）

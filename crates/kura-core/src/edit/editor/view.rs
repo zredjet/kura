@@ -11,10 +11,13 @@
 
 use kura_engine::doc::{NodeId, OutputSpec};
 use kura_engine::geom::{IRect, Size};
+use kura_engine::imaging::icc::{self, IccKind};
+use kura_engine::imaging::pixels::is_gray;
 use kura_engine::render::delta::OutputChange;
 use kura_engine::render::preview::{LevelFallback, LevelHint, MAX_LEVEL, choose_level};
 use kura_engine::render::region::{Area, PartialValue, VIEW_TILE};
 use kura_engine::session::{NodeChange, ParamsView, Snapshot};
+use kura_engine::value::PixelFormat;
 use kura_engine::{Dim, Issue, Shape};
 use serde_json::Value as Json;
 
@@ -340,7 +343,7 @@ pub enum ChangedTiles {
 /// 表示した結果：種類ごとの和（M13 段 4）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewInfo {
-    Image(ImageViewInfo),
+    Image(Box<ImageViewInfo>),
     /// 音声（箱に入れる：画像の情報より大きい）。
     Audio(Box<super::audio::AudioViewInfo>),
 }
@@ -379,6 +382,115 @@ impl ViewInfo {
     }
 }
 
+/// 画面へ出す色空間（docs/editing.md §19.6）。Display P3 以外の ICC は sRGB として表示する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayColorSpace {
+    Srgb,
+    DisplayP3,
+}
+
+/// 表示を sRGB で代替している非対応 ICC プロファイルの情報。
+/// 無名・破損 ICC（`name: None`）でも警告を出せるよう有無と名前を分離する。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmanagedColorProfile {
+    pub name: Option<String>,
+}
+
+/// 出力の画素形式と ICC から表示色空間を決める（`view` と `tile` で共有する）。
+/// グレースケール形式は原色を持たないため sRGB（Display P3 の ICC が付いていても P3 にしない）。
+pub fn display_color_space(fmt: Option<PixelFormat>, icc: Option<&[u8]>) -> DisplayColorSpace {
+    if fmt.is_some_and(is_gray) {
+        return DisplayColorSpace::Srgb;
+    }
+    if icc.is_some_and(icc::is_display_p3) {
+        DisplayColorSpace::DisplayP3
+    } else {
+        DisplayColorSpace::Srgb
+    }
+}
+
+/// sRGB・Display P3・グレースケール sRGB 以外の ICC が付いているとき、非対応表示の案内用情報を返す。
+pub fn unmanaged_color_profile(icc: Option<&[u8]>) -> Option<UnmanagedColorProfile> {
+    let icc = icc?;
+    match icc::classify(icc) {
+        IccKind::Srgb | IccKind::DisplayP3 | IccKind::GraySrgb => None,
+        IccKind::Other => Some(UnmanagedColorProfile {
+            name: icc::description(icc)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        }),
+    }
+}
+
+/// 比較表示の対象（M19 段 7。通常表示・`EditSession` と完全に独立した読み取り専用ビュー）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageCompare {
+    /// 文書の入力 0（元）。
+    Original,
+    /// 指定ノードの入力 0（選んだ操作の直前）。
+    NodeInput(NodeId),
+}
+
+/// 比較対象座標 → 通常出力座標の軸平行アフィン対応（`x_out = scale_x * x_cmp + offset_x`）。
+/// 下流に回転・反転・`trim_alpha`・`Image↔Frames` 変換がない場合のみ `Some`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageCompareMapping {
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+/// 画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7。`ImageViewInfo.nodes`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageNodeInfo {
+    pub id: NodeId,
+    /// 入力 0 の画素形式（`gray8`・`indexed8` 等）。
+    pub in_format: Option<String>,
+    /// 出力の画素形式。
+    pub out_format: Option<String>,
+    /// 出力キャンバス座標からこのノードの入力 0 へ逆写像できるか（WB スポイト直接クリック可否）。
+    pub mappable_from_output: bool,
+}
+
+/// 独立 IPC `edit_compare_view` の結果（M19 段 7）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompareViewOutcome {
+    Shown(Box<ImageCompareView>),
+    Superseded,
+    Failed(super::Problem),
+}
+
+/// 画像の比較表示した結果（`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}` でタイルを取る）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageCompareView {
+    /// 比較対象の出力指紋＋段から作った 16 文字小文字 hex の鍵（immutable 配信用）。
+    pub key: String,
+    /// 描いた時点の文書の rev。
+    pub rev: u64,
+    /// 描いた段（0 は等倍）。
+    pub level: u8,
+    /// 求めた段から段 0 に落ちた理由。
+    pub fallback: Option<String>,
+    /// 等倍の比較対象の大きさ。
+    pub full: (u64, u64),
+    /// 段のキャンバスの大きさ。
+    pub canvas: (u64, u64),
+    /// フレーム（段の座標）。
+    pub frames: Vec<FrameInfo>,
+    /// 画素の形式（`rgba8` など）。
+    pub format: Option<String>,
+    /// 表示する色空間（Display P3 のとき `DisplayP3`、ほかは `Srgb`）。
+    pub color_space: DisplayColorSpace,
+    /// タイルの 1 辺。
+    pub tile: u32,
+    pub changed: ChangedTiles,
+    /// 比較対象座標 → 通常出力座標の軸平行アフィン対応（回転・反転・変換不能時は None）。
+    pub mapping: Option<ImageCompareMapping>,
+    /// 描くのにかかった時間（ミリ秒）。
+    pub ms: f64,
+}
+
 /// 画像の表示した結果（kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}` で、この rev・段のタイルを取る）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageViewInfo {
@@ -395,6 +507,12 @@ pub struct ImageViewInfo {
     pub frames: Vec<FrameInfo>,
     /// 画素の形式（`rgba8` など。タイルは形式によらず RGBA8 で配る）。
     pub format: Option<String>,
+    /// 表示する色空間（Display P3 のときだけ `DisplayP3`、ほかは `Srgb`）。
+    pub color_space: DisplayColorSpace,
+    /// 非対応の ICC プロファイルが付いているため sRGB で代替表示しているときの情報（警告欄の表示用。保存は止めない）。
+    pub unmanaged_color_profile: Option<UnmanagedColorProfile>,
+    /// 出力につながる各ノードの形式遷移・座標逆写像可否（入力 → 出力の順。M19 段 7）。
+    pub nodes: Vec<ImageNodeInfo>,
     /// タイルの 1 辺。
     pub tile: u32,
     pub changed: ChangedTiles,

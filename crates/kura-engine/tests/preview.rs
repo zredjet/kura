@@ -435,16 +435,27 @@ fn level_op_shapes(op: &dyn DynOp, input: &Shape, level: u8) -> Vec<Shape> {
     vec![s]
 }
 
-/// `orig` の Px の数（比の num・den を除く）が、段 `level` で ⌈|n|/2^level⌉ + 1 以下に縮んでいること。返すのは見た数。
+/// `orig` の Px の数（比の num・den を除く）が、段 `level` で縮んでいること（整数は ⌈|n|/2^level⌉ + 1 以下、
+/// 小数は |n|/2^level 以下）。返すのは見た数。
 fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what: &str) -> usize {
     match (orig, got) {
         (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
-            let (a, b) = (a.as_i64().unwrap(), b.as_i64().unwrap());
-            let bound = level_size(a.unsigned_abs(), level) + 1;
-            assert!(
-                b.unsigned_abs() <= bound,
-                "{what}：段 {level} で {a} が {b} です（⌈|n|/2^k⌉+1 = {bound} 以下に縮めること）"
-            );
+            if let (Some(a), Some(b)) = (a.as_i64(), b.as_i64()) {
+                let bound = level_size(a.unsigned_abs(), level) + 1;
+                assert!(
+                    b.unsigned_abs() <= bound,
+                    "{what}：段 {level} で {a} が {b} です（⌈|n|/2^k⌉+1 = {bound} 以下に縮めること）"
+                );
+            } else {
+                let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+                let div = f64::from(1u32 << level);
+                let bound = a.abs() / div + 1e-9;
+                assert!(
+                    b.abs() <= bound,
+                    "{what}：段 {level} で {a} が {b} です（|n|/2^k = {:.6} 以下に縮めること）",
+                    a.abs() / div
+                );
+            }
             1
         }
         (serde_json::Value::Object(a), serde_json::Value::Object(b)) => a
@@ -501,6 +512,7 @@ fn scaled_params_infer() {
     for want in [
         "image.crop",
         "image.flip",
+        "image.rotate",
         "image.rotate90",
         "image.canvas",
         "image.pad",
@@ -511,6 +523,24 @@ fn scaled_params_infer() {
         "meta.set_grid",
         "meta.set_pivot",
         "meta.anchor_pivot",
+        "adjust.exposure",
+        "adjust.tone",
+        "adjust.levels",
+        "adjust.curves",
+        "adjust.invert",
+        "adjust.posterize",
+        "adjust.threshold",
+        "adjust.white_balance",
+        "adjust.hsl",
+        "adjust.vibrance",
+        "adjust.color_balance",
+        "adjust.channel_mixer",
+        "adjust.auto_levels",
+        "adjust.auto_white_balance",
+        "filter.gaussian_blur",
+        "filter.unsharp_mask",
+        "filter.vignette",
+        "filter.noise",
     ] {
         assert!(ops_seen.contains(&want), "{want} の例を照らしていません");
     }
@@ -702,13 +732,29 @@ fn preview_shape_close() {
     assert!(checked >= 150, "{checked}");
 }
 
-/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズを当てると、段 1・2 の
+/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズ・画像の調整を当てると、段 1・2 の
 /// 値と、等倍の値を縮めたもの（`downscale`）との差は小さい（近似の程度。testgen の Photo 640×424 で測った値を添える）：
 /// - 画素を動かすだけの操作・色を混ぜない形式の変換・box は最大 2 以内（実測 0〜1）。
 /// - グレーへの変換は符号化された値のまま輝度を取る（`pixels::luma`）ので、線形光で縮めるのと順を入れ替えると色の境で差が出る
 ///   （最大 8 で見張る。実測 5〜6・PSNR 54 dB）。
 /// - bilinear・Lanczos は 2 画素より広い重みで、縮めてから当てるのと当ててから縮めるのとで鋭い境の値が違う（最大 32 で見張る。
 ///   実測 11〜19・PSNR 42.5〜48.7 dB）。
+/// - 画像の調整（M19 段 1）は値の曲線なので、縮めるのと順を入れ替えると色の境で差が出る。トーン・レベル・カーブ・反転は
+///   符号化された値の曲線で、線形光で縮める平均と食い違い、曲線の傾きが大きいほど差も大きい。露出は線形光で掛けるので
+///   平均とは入れ替えられるが、1 で切る所（白飛び）で差が出る（反転 24・露出 32・トーン 40・カーブ 48・レベル 64 で見張る。実測は反転 19〜20・露出 23〜26・
+///   トーン 31・カーブ 31〜34・レベル 51、PSNR 42.2〜51.4 dB）。ポスタリゼーション・しきい値は値が飛ぶ（境の 1 の差が
+///   段の幅になる）ので、画素の差の上限に意味がなく、ここに入れない（段の値は段の解像度で正しく n 段・2 値になる。
+///   `scaled_params_infer` が推論の一致を見る）。
+/// - 段 2 の色の調整（M19 段 2）も同じ理由で差が出る。線形光の表のホワイトバランスと、ほぼ線形のカラーバランス・
+///   チャンネルミキサーは小さく、色相彩度明度は彩度を上げると、自然な彩度は F_max で倍率を抑える所（色ごとに倍率が
+///   変わる）で差が大きい（ホワイトバランス 16・色相彩度明度 48・色付け 24・自然な彩度 80・カラーバランス 16・
+///   チャンネルミキサー 16 で見張る。実測はそれぞれ 7〜9・35〜36・15〜17・52〜62・9・7〜8、PSNR 41.0〜55.9 dB）。
+/// - 段 3 の効果（M19 段 3）：ぼかしは半径を 2^k で割る（実測 3〜6、PSNR 46.7〜54.1 dB）、アンシャープマスクは高周波の
+///   強調（実測 26、PSNR 44.5〜46.4 dB）、ビネットは滑らかな乗算（実測 1、PSNR 56.5〜57.5 dB）。ノイズは別のテストで
+///   標準偏差を比べる（`preview_noise_matches_stddev`）。
+/// - 段 4 の任意角回転（M19 段 4）：`crop` の `bilinear` はここ（実測 27〜30、PSNR 40.2〜41.3 dB）で、透明な外ができる
+///   `keep` / `expand`（見た目どおりの乗算済み RGB＋α で比べる）と `lanczos3`（段 1 以上で `bilinear` に降りる）は
+///   別のテストで比べる（`preview_rotate_approximates`）。
 /// - どれも PSNR 40 dB 以上。
 #[test]
 fn preview_approximates() {
@@ -762,6 +808,122 @@ fn preview_approximates() {
             )]),
             2,
         ),
+        (chain(&[("adjust.exposure", json!({"ev": 1.3}))]), 32),
+        (
+            chain(&[(
+                "adjust.tone",
+                json!({"brightness": 40, "contrast": 60, "highlights": -70, "shadows": 80, "whites": 30, "blacks": -50}),
+            )]),
+            40,
+        ),
+        (
+            chain(&[(
+                "adjust.levels",
+                json!({"master": {"inBlack": 0.15, "inWhite": 0.8, "gamma": 1.8}, "red": {"outWhite": 0.7}}),
+            )]),
+            64,
+        ),
+        (
+            chain(&[(
+                "adjust.curves",
+                json!({"master": [[0.0, 0.0], [0.25, 0.1], [0.5, 0.6], [0.75, 0.95], [1.0, 1.0]], "blue": [[0.0, 0.2], [1.0, 0.8]]}),
+            )]),
+            48,
+        ),
+        (chain(&[("adjust.invert", json!({}))]), 24),
+        (
+            chain(&[(
+                "adjust.white_balance",
+                json!({"temperature": 60, "tint": -30}),
+            )]),
+            16,
+        ),
+        (
+            chain(&[(
+                "adjust.hsl",
+                json!({"hue": 40, "saturation": 50, "lightness": -15}),
+            )]),
+            48,
+        ),
+        (
+            chain(&[(
+                "adjust.hsl",
+                json!({"mode": "colorize", "colorHue": 30, "colorSaturation": 70, "lightness": 10}),
+            )]),
+            24,
+        ),
+        (
+            chain(&[("adjust.vibrance", json!({"vibrance": 80, "saturation": 30}))]),
+            80,
+        ),
+        (
+            chain(&[(
+                "adjust.color_balance",
+                json!({"shadowsCyanRed": -50, "shadowsYellowBlue": 40, "highlightsCyanRed": 45, "highlightsYellowBlue": -50}),
+            )]),
+            16,
+        ),
+        (
+            chain(&[(
+                "adjust.channel_mixer",
+                json!({"red": {"r": 70, "g": 40, "b": -10, "constant": 0}, "blue": {"r": 0, "g": 30, "b": 80, "constant": -5}}),
+            )]),
+            16,
+        ),
+        (
+            chain(&[("filter.gaussian_blur", json!({"radius": 8.0}))]),
+            16,
+        ),
+        (
+            chain(&[("filter.gaussian_blur", json!({"radius": 3.0}))]),
+            24,
+        ),
+        (
+            chain(&[(
+                "filter.unsharp_mask",
+                json!({"amount": 120.0, "radius": 4.0, "threshold": 0}),
+            )]),
+            48,
+        ),
+        (
+            chain(&[(
+                "filter.vignette",
+                json!({"amount": -60.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+            )]),
+            8,
+        ),
+        (
+            chain(&[(
+                "filter.vignette",
+                json!({"amount": 50.0, "midpoint": 45.0, "roundness": -60.0, "feather": 60.0}),
+            )]),
+            8,
+        ),
+        (
+            chain(&[(
+                "image.rotate",
+                json!({"angle": 12.5, "canvas": "crop", "filter": "bilinear"}),
+            )]),
+            36,
+        ),
+        (
+            chain(&[(
+                "adjust.auto_levels",
+                json!({"clip": 1.0, "perChannel": false}),
+            )]),
+            32,
+        ),
+        (
+            chain(&[(
+                "adjust.auto_levels",
+                json!({"clip": 1.0, "perChannel": true}),
+            )]),
+            32,
+        ),
+        (
+            chain(&[("adjust.auto_white_balance", json!({"amount": 100.0}))]),
+            16,
+        ),
     ];
     for (g, bound) in cases {
         let plan = compile(&engine, &g, &v);
@@ -806,6 +968,300 @@ fn preview_approximates() {
             eprintln!("{what}：差 {diff}・PSNR {psnr:.1} dB");
             assert!(diff <= bound, "{what}：差 {diff}");
             assert!(psnr >= 40.0, "{what}：PSNR {psnr:.1} dB");
+        }
+    }
+}
+
+/// E32（ノイズ）：段の値は段の座標で別の乱数を引くため画素差でなく標準偏差で比べる（docs/editing.md §19.1）。
+/// 等倍の一様な灰色に当てたノイズを box で段 k へ縮めた標準偏差と、段 k で `amount / 2^k` を当てた標準偏差が近いこと。
+#[test]
+fn preview_noise_matches_stddev() {
+    let engine = engine();
+    let base_px =
+        kura_engine::value::Raster::filled(640, 424, PixelFormat::Rgb8, None, &[128, 128, 128])
+            .unwrap();
+    let v = Value::Image(std::sync::Arc::new(kura_engine::value::Image {
+        px: base_px,
+        meta: Default::default(),
+    }));
+    let src = v.digest().unwrap();
+    let inputs = fin(&v, src);
+
+    let stddev = |r: &kura_engine::value::Raster| -> f64 {
+        let rows = r.to_rows().unwrap();
+        let n = rows.len() as f64;
+        let mean = rows.iter().map(|&b| f64::from(b)).sum::<f64>() / n;
+        let var = rows
+            .iter()
+            .map(|&b| {
+                let d = f64::from(b) - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / n;
+        var.sqrt()
+    };
+
+    for monochrome in [true, false] {
+        let g = chain(&[(
+            "filter.noise",
+            json!({ "amount": 32.0, "monochrome": monochrome }),
+        )]);
+        let plan = compile(&engine, &g, &v);
+        let full = engine
+            .render(&plan, &plain_inputs(&v, src), &NoMonitor)
+            .unwrap();
+        let full_px = image_of(&full.outputs[0].value).px.clone();
+        for level in 1..=2u8 {
+            let lp = engine.plan_level(&plan, level).unwrap();
+            assert_eq!(lp.fallback, None);
+            let got = render_level(&engine, &lp.plan, &inputs);
+            let got_px = image_of(&got).px.clone();
+            let want_px = downscale(&full_px, level, &NoMonitor, None).unwrap();
+            let s_got = stddev(&got_px);
+            let s_want = stddev(&want_px);
+            let rel = (s_got - s_want).abs() / kura_engine::math::max(s_want, 1e-6);
+            eprintln!(
+                "filter.noise mono={monochrome} 段 {level}：std got={s_got:.2} want={s_want:.2} (rel={rel:.4})"
+            );
+            assert!(
+                rel < 0.08,
+                "filter.noise mono={monochrome} 段 {level}：標準偏差が離れています（got={s_got:.2} want={s_want:.2}）"
+            );
+        }
+    }
+}
+
+/// M19 段 3（docs/editing.md §19.1）：`filter.unsharp_mask` の下限半径 `0.1` がプレビュー段 3 で `0.0125 < 0.1` に
+/// 縮んでも、`Engine::plan_level` が段 0 へ落ちず（`fallback == None`）そのまま描画できること。
+#[test]
+fn unsharp_mask_min_radius_plans_and_renders_at_level3() {
+    let engine = engine();
+    let (v, src) = input(&photo(640, 424));
+    let inputs = fin(&v, src);
+    let g = chain(&[(
+        "filter.unsharp_mask",
+        json!({ "amount": 120.0, "radius": 0.1, "threshold": 0 }),
+    )]);
+    let plan = compile(&engine, &g, &v);
+    let lp = engine.plan_level(&plan, 3).unwrap();
+    assert_eq!(lp.fallback, None);
+    let out = render_level(&engine, &lp.plan, &inputs);
+    let px = &image_of(&out).px;
+    assert_eq!((px.width(), px.height()), (80, 53));
+}
+
+/// M19 段 4：`image.rotate` の `preview_params` が 0° / ±180°（全キャンバス）および ±90°（keep/expand）で
+/// `size: None` のまま恒等性を保ち、±90° crop および任意角でのみ `size` を注入し、さらに `AtMost` 入力でも
+/// `lanczos3 -> bilinear` と既存 `size` の縮小を行うこと。
+#[test]
+fn rotate_preview_preserves_identity_and_at_most() {
+    let engine = engine();
+    let op = engine
+        .registry()
+        .current()
+        .into_iter()
+        .find(|o| o.id() == "image.rotate")
+        .unwrap();
+    let full = [Shape::Image {
+        w: Dim::Exact(601),
+        h: Dim::Exact(401),
+        fmt: PixelFormat::Rgb8,
+    }];
+    let ins = [level_shape(&full[0], 2)];
+
+    // 0° / ±180° の全 canvas と ±90° の keep/expand は size: None を維持（恒等が勝手に切り抜きへ化けない）
+    for (angle, canvas) in [
+        (0.0, "crop"),
+        (0.0, "keep"),
+        (0.0, "expand"),
+        (180.0, "crop"),
+        (-180.0, "keep"),
+        (90.0, "keep"),
+        (-90.0, "expand"),
+    ] {
+        let p = op
+            .parse(&json!({ "angle": angle, "canvas": canvas, "filter": "lanczos3" }))
+            .unwrap();
+        let scaled = op.preview_params(p.as_ref(), 2, &ins, &full).unwrap();
+        let j = op.params_json(scaled.as_ref()).unwrap();
+        assert_eq!(j["size"], json!(null), "{angle} {canvas}: {j}");
+        assert_eq!(j["filter"], json!("bilinear"), "{angle} {canvas}: {j}");
+    }
+
+    // ±90° crop は段の出力大きさを等倍と揃えるため size を注入する
+    let p90 = op
+        .parse(&json!({ "angle": 90.0, "canvas": "crop", "filter": "lanczos3" }))
+        .unwrap();
+    let s90 = op.preview_params(p90.as_ref(), 2, &ins, &full).unwrap();
+    let j90 = op.params_json(s90.as_ref()).unwrap();
+    assert_eq!(j90["size"], json!({ "w": 101, "h": 67 }));
+    assert_eq!(j90["filter"], json!("bilinear"));
+
+    // AtMost 入力でも lanczos3 -> bilinear、既存 size は scale_len で縮める
+    let at_most = [Shape::Image {
+        w: Dim::AtMost(600),
+        h: Dim::AtMost(400),
+        fmt: PixelFormat::Rgba8,
+    }];
+    let p_am = op
+        .parse(&json!({ "angle": 12.0, "canvas": "crop", "filter": "lanczos3", "size": { "w": 300, "h": 200 } }))
+        .unwrap();
+    let s_am = op
+        .preview_params(p_am.as_ref(), 2, &at_most, &at_most)
+        .unwrap();
+    let j_am = op.params_json(s_am.as_ref()).unwrap();
+    assert_eq!(j_am["filter"], json!("bilinear"));
+    assert_eq!(j_am["size"], json!({ "w": 75, "h": 50 }));
+
+    // 実際に 601×401 の 0° crop を段 2 で描画しても元と 1px もずれず出力大きさ = ceil(601/4)×ceil(401/4) = 151×101
+    let (v, src) = input(&photo(601, 401));
+    let g0 = chain(&[(
+        "image.rotate",
+        json!({ "angle": 0.0, "canvas": "crop", "filter": "lanczos3" }),
+    )]);
+    let plan = compile(&engine, &g0, &v);
+    let lp = engine.plan_level(&plan, 2).unwrap();
+    assert_eq!(lp.fallback, None);
+    let out = render_level(&engine, &lp.plan, &fin(&v, src));
+    let px = &image_of(&out).px;
+    assert_eq!((px.width(), px.height()), (151, 101));
+}
+
+/// E32（回転）：`image.rotate`（`crop` / `keep` / `expand` × `bilinear` / `lanczos3`）の段 1・2 の近似精度。
+/// `keep` / `expand` は斜め境界に透明（α = 0〜極小）が生まれるため、非乗算 RGB の生バイトではなく見た目どおりの
+/// 乗算済み（黒下地合成の RGB、および α）で比べて PSNR と最大差を確かめる。
+#[test]
+fn preview_rotate_approximates() {
+    let engine = engine();
+    let (v, src) = input(&photo(640, 424));
+    let inputs = fin(&v, src);
+
+    let cases = [
+        (
+            "crop/bilinear 12.5°",
+            json!({"angle": 12.5, "canvas": "crop", "filter": "bilinear"}),
+            36u32,
+            40.0f64,
+        ),
+        (
+            "crop/lanczos3 12.5°",
+            json!({"angle": 12.5, "canvas": "crop", "filter": "lanczos3"}),
+            40,
+            39.0,
+        ),
+        (
+            "keep/bilinear -18.5°",
+            json!({"angle": -18.5, "canvas": "keep", "filter": "bilinear"}),
+            32,
+            44.0,
+        ),
+        (
+            "keep/lanczos3 -18.5°",
+            json!({"angle": -18.5, "canvas": "keep", "filter": "lanczos3"}),
+            36,
+            44.0,
+        ),
+        (
+            "expand/bilinear 15.0°",
+            json!({"angle": 15.0, "canvas": "expand", "filter": "bilinear"}),
+            32,
+            45.0,
+        ),
+        (
+            "expand/lanczos3 15.0°",
+            json!({"angle": 15.0, "canvas": "expand", "filter": "lanczos3"}),
+            36,
+            45.0,
+        ),
+    ];
+
+    for (label, params, max_bound, min_psnr) in cases {
+        let g = chain(&[("image.rotate", params)]);
+        let plan = compile(&engine, &g, &v);
+        let full = engine
+            .render(&plan, &plain_inputs(&v, src), &NoMonitor)
+            .unwrap();
+        let full_px = image_of(&full.outputs[0].value).px.clone();
+        for level in 1..=2u8 {
+            let lp = engine.plan_level(&plan, level).unwrap();
+            assert_eq!(lp.fallback, None, "{label} 段 {level}");
+            let got_px = image_of(&render_level(&engine, &lp.plan, &inputs))
+                .px
+                .clone();
+            let want_px = downscale(&full_px, level, &NoMonitor, None).unwrap();
+            assert_eq!(
+                (got_px.width(), got_px.height()),
+                (want_px.width(), want_px.height()),
+                "{label} 段 {level}"
+            );
+            assert_eq!(got_px.format(), want_px.format(), "{label} 段 {level}");
+            let (a, b) = (got_px.to_rows().unwrap(), want_px.to_rows().unwrap());
+            let (max_diff, psnr) = if got_px.format() == PixelFormat::Rgba8 {
+                let mut md = 0u32;
+                let mut sq = 0.0f64;
+                let mut n = 0usize;
+                for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+                    let (aa, ab) = (f64::from(pa[3]) / 255.0, f64::from(pb[3]) / 255.0);
+                    // 黒下地での見た目（乗算済み RGB）とアルファ
+                    for k in 0..3 {
+                        let va = (f64::from(pa[k]) * aa + 0.5).floor() as u32;
+                        let vb = (f64::from(pb[k]) * ab + 0.5).floor() as u32;
+                        let d = va.abs_diff(vb);
+                        md = md.max(d);
+                        sq += f64::from(d) * f64::from(d);
+                        n += 1;
+                    }
+                    let da = u32::from(pa[3].abs_diff(pb[3]));
+                    md = md.max(da);
+                    sq += f64::from(da) * f64::from(da);
+                    n += 1;
+                }
+                let mse = sq / n.max(1) as f64;
+                let psnr = if mse == 0.0 {
+                    f64::INFINITY
+                } else {
+                    10.0 * kura_engine::math::log10(255.0 * 255.0 / mse)
+                };
+                (md, psnr)
+            } else {
+                let md = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| u32::from(x.abs_diff(*y)))
+                    .max()
+                    .unwrap_or(0);
+                let mse = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| {
+                        let d = f64::from(x.abs_diff(*y));
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / a.len().max(1) as f64;
+                let psnr = if mse == 0.0 {
+                    f64::INFINITY
+                } else {
+                    10.0 * kura_engine::math::log10(255.0 * 255.0 / mse)
+                };
+                (md, psnr)
+            };
+            eprintln!(
+                "{label} ({}×{} -> {}×{}) 段 {level}：差 {max_diff}・PSNR {psnr:.1} dB",
+                full_px.width(),
+                full_px.height(),
+                got_px.width(),
+                got_px.height()
+            );
+            assert!(
+                max_diff <= max_bound,
+                "{label} 段 {level}：差 {max_diff} > {max_bound}"
+            );
+            assert!(
+                psnr >= min_psnr,
+                "{label} 段 {level}：PSNR {psnr:.1} dB < {min_psnr}"
+            );
         }
     }
 }
@@ -1020,7 +1476,11 @@ fn level_values_are_not_for_saving() {
             &NoMonitor,
         )
         .unwrap();
-    assert_eq!((r.stats.analysis_solved, r.stats.hits), (0, 2));
+    // trim_alpha（継ぎ目）が当たり、その上流の resize は不要なのでスキップして SEAM_NODE・flip だけ描く
+    assert_eq!(
+        (r.stats.analysis_solved, r.stats.hits, r.stats.misses),
+        (0, 1, 2)
+    );
     assert!(r.outputs.iter().all(|o| o.digest.is_none()));
     assert_eq!(r.changed.level, 2);
 }
@@ -1151,8 +1611,8 @@ fn seam_is_downscaled_once() {
                 &NoMonitor,
             )
             .unwrap();
-        // 1 回目は縮小・反転・切り抜きを描く。2 回目からは縮小と反転が当たり、切り抜きだけを描く
-        let want = if i == 0 { (0, 3) } else { (2, 1) };
+        // 1 回目は縮小・反転・切り抜きを描く。2 回目からは反転に当たって上流の縮小はスキップし、切り抜きだけを描く
+        let want = if i == 0 { (0, 3) } else { (1, 1) };
         assert_eq!((r.stats.hits, r.stats.misses), want, "{x}");
     }
 }
@@ -1485,5 +1945,352 @@ fn fallback_reasons_of_level_nodes() {
     assert_eq!(
         engine.plan_level(&plan, 0).unwrap().plan.cost(),
         without.cost() + 1
+    );
+}
+
+/// M19 段 5（案 1 `Preview::ScaledFullAnalysis`）：
+/// - 先頭自動操作（`i == 0`）、上流あり（`exposure -> auto -> curves`）、`Disabled -> Auto`、`Auto -> Auto`、
+///   `Paint(FullOnly) -> Auto`、`Auto -> Paint(FullOnly)`、`Gray -> AutoWhiteBalance` の全トポロジで継ぎ目位置と出力が正しい。
+/// - 解析キャッシュは等倍・縮小段で完全共有され、自動操作の引数ドラッグで解析も `SEAM_NODE` も再計算しない。
+/// - 等倍の上流ノードがキャッシュから追い出されても、`SEAM_NODE` ヒット＋解析キャッシュヒット時は上流を描き直さない
+///   （`render_cached`・`render_area`・`estimate` のすべてで一致）。
+/// - 逆に解析キャッシュだけ追い出されたら等倍上流を自動で引き直して正しく解く。
+/// - `verify_hits: true` でも等倍解析と照合して通る。
+#[test]
+fn scaled_full_analysis_topologies_cache_and_estimate() {
+    let engine = engine();
+    let (v, src) = input(&photo(640, 424));
+    let inputs = fin(&v, src);
+
+    // 1. 先頭自動操作（i == 0）：seam = None（入力が継ぎ目）、段 2 で通り等倍解析キャッシュと共有
+    let g_head = chain(&[(
+        "adjust.auto_levels",
+        json!({"clip": 1.0, "perChannel": false}),
+    )]);
+    let plan_head = compile(&engine, &g_head, &v);
+    let lp_head = engine.plan_level(&plan_head, 2).unwrap();
+    assert_eq!(
+        (lp_head.fallback, lp_head.seam, lp_head.plan.level()),
+        (None, None, 2)
+    );
+    let mut cache = NodeCache::new(1 << 30);
+    // 先に等倍で描いてヒストグラムを温める
+    let r_full = engine
+        .render_cached(
+            &plan_head,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(r_full.stats.analysis_solved, 1);
+    // 同じキャッシュで段 2 を描く：ヒストグラムは等倍指紋で当たり 0 回解き直し！
+    let r_lv = engine
+        .render_cached(
+            &lp_head.plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        (r_lv.stats.analysis_solved, r_lv.stats.analysis_hits),
+        (0, 1)
+    );
+    // verify_hits: true でも通る
+    let r_ver = engine
+        .render_cached(
+            &lp_head.plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions {
+                verify_hits: true,
+                ..Default::default()
+            },
+            &NoMonitor,
+        )
+        .unwrap();
+    assert!(r_ver.stats.verified >= 1);
+
+    // 2. 上流あり（exposure -> auto_levels -> curves）：seam = exposure
+    let mk_mid = |clip: f64| {
+        chain(&[
+            ("adjust.exposure", json!({"ev": 0.4})),
+            (
+                "adjust.auto_levels",
+                json!({"clip": clip, "perChannel": true}),
+            ),
+            ("adjust.tone", json!({"contrast": 15.0})),
+        ])
+    };
+    let g1 = mk_mid(1.0);
+    let g2 = mk_mid(2.5);
+    let p1 = compile(&engine, &g1, &v);
+    let p2 = compile(&engine, &g2, &v);
+    let lp1 = engine.plan_level(&p1, 2).unwrap();
+    let lp2 = engine.plan_level(&p2, 2).unwrap();
+    assert_eq!(lp1.seam, Some(g1.nodes[0].id));
+    assert_eq!(lp2.seam, Some(g2.nodes[0].id));
+    let mut cache = NodeCache::new(1 << 30);
+    let first = engine
+        .render_cached(
+            &lp1.plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(first.stats.analysis_solved, 1);
+    // clip をドラッグ（focus = auto_levels）：SEAM_NODE もヒストグラムも当たり！
+    let opts_focus = RenderOptions {
+        focus: Some(g2.nodes[1].id),
+        ..Default::default()
+    };
+    let drag = engine
+        .render_cached(&lp2.plan, &inputs, &mut cache, &opts_focus, &NoMonitor)
+        .unwrap();
+    assert_eq!(
+        (drag.stats.analysis_solved, drag.stats.analysis_hits),
+        (0, 1)
+    );
+    assert_eq!(
+        drag.stats.hits, 1,
+        "SEAM_NODE のみヒットし不要な等倍 exposure を触らない"
+    );
+    assert_eq!(drag.stats.misses, 2, "auto_levels と下流 tone だけ描く");
+    assert_eq!(drag.stats.rescaled, 0, "SEAM_NODE は再縮小しない");
+
+    // 3. キャッシュ逼迫で等倍 exposure が追い出された場合：
+    //    SEAM_NODE（段 2）とヒストグラム（focus ピン対象）だけ残し、exposure を追い出す
+    let fps1 = engine.fingerprints(&lp1.plan, &inputs).unwrap();
+    let exp_bytes = v.shape().value_bytes();
+    let small_cap = exp_bytes / 2;
+    let mut tight = NodeCache::new(1 << 30);
+    // まず段 2 を focus = auto_levels で描いてピンを張る
+    engine
+        .render_cached(&lp1.plan, &inputs, &mut tight, &opts_focus, &NoMonitor)
+        .unwrap();
+    // 容量を等倍 1 枚未満へ縮めると、ピンされていない等倍 exposure は追い出され、
+    // ピンされている SEAM_NODE とヒストグラムは残る！
+    tight.set_capacity(small_cap);
+    assert!(
+        !tight.contains(&fps1.nodes[&g1.nodes[0].id]),
+        "等倍 exposure は追い出されること"
+    );
+    assert!(
+        tight.contains(&fps1.nodes[&SEAM_NODE]),
+        "SEAM_NODE はピンで残ること"
+    );
+    // この状態で estimate（region == None）を測ると、等倍 exposure の 72MB 相当を過大計上しない
+    let spec = EstimateSpec::new(0).all_inputs(&lp2.plan, Source::Held);
+    let est_fast = engine
+        .estimate(
+            &lp2.plan,
+            &spec,
+            Some(CacheProbe {
+                cache: &tight,
+                inputs: &inputs,
+            }),
+        )
+        .unwrap();
+    assert!(
+        est_fast.peak < exp_bytes,
+        "高速パスで等倍上流を過大計上しない: peak={} vs full={}",
+        est_fast.peak,
+        exp_bytes
+    );
+    // render_cached も render_area も等倍 exposure を描き直さずに高速完了する
+    let fast_cached = engine
+        .render_cached(&lp2.plan, &inputs, &mut tight, &opts_focus, &NoMonitor)
+        .unwrap();
+    assert_eq!(
+        (
+            fast_cached.stats.analysis_solved,
+            fast_cached.stats.analysis_hits
+        ),
+        (0, 1)
+    );
+    assert_eq!(fast_cached.stats.misses, 2, "exposure を描き直さない");
+    let g3 = mk_mid(3.5);
+    let lp3 = engine.plan_level(&compile(&engine, &g3, &v), 2).unwrap();
+    let fast_area = engine
+        .render_area(
+            &lp3.plan,
+            &inputs,
+            &mut tight,
+            &AreaRequest {
+                output: OutputId(0),
+                area: Area::All,
+            },
+            None,
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        fast_area.stats.hits, 1,
+        "SEAM_NODE ヒットで止まり exposure を描かない"
+    );
+    assert_eq!(
+        fast_area.stats.skipped, 1,
+        "追い出された等倍 exposure は描かない"
+    );
+    assert_eq!(
+        fast_area.stats.full_nodes, 2,
+        "Area::All なので auto_levels と下流 tone を全体描画"
+    );
+    assert_eq!(fast_area.stats.region_nodes, 0);
+
+    // 4. SEAM_NODE ヒット＋解析ミス（解析だけキャッシュにない状態）：等倍 exposure を自動で引き直して解く
+    let mut seam_only = NodeCache::new(1 << 30);
+    let seam_fp = fps1.nodes[&SEAM_NODE];
+    let seam_val = tight.peek_value(&seam_fp).unwrap();
+    seam_only.insert_raw(seam_fp, seam_val, Origin::Exact);
+    let area_miss = engine
+        .render_area(
+            &lp2.plan,
+            &inputs,
+            &mut seam_only,
+            &AreaRequest {
+                output: OutputId(0),
+                area: Area::All,
+            },
+            None,
+            &NoMonitor,
+        )
+        .unwrap();
+    // 結果はまっさらなキャッシュと一致する
+    let fresh = render_level(&engine, &lp2.plan, &inputs);
+    let fresh_px = &image_of(&fresh).px;
+    let mut got_rows =
+        vec![0u8; fresh_px.width() as usize * fresh_px.height() as usize * fresh_px.bpp()];
+    area_miss
+        .value
+        .read_rect(
+            0,
+            IRect::new(0, 0, fresh_px.width(), fresh_px.height()),
+            &mut got_rows,
+        )
+        .unwrap();
+    assert_eq!(got_rows, fresh_px.to_rows().unwrap());
+
+    // 5. Auto -> Auto：前の Auto が等倍・継ぎ目になり、後ろの Auto が段 2 で動く
+    let g_two = chain(&[
+        (
+            "adjust.auto_levels",
+            json!({"clip": 1.0, "perChannel": false}),
+        ),
+        ("adjust.auto_white_balance", json!({"amount": 80.0})),
+    ]);
+    let lp_two = engine.plan_level(&compile(&engine, &g_two, &v), 2).unwrap();
+    assert_eq!(
+        (lp_two.fallback, lp_two.seam, lp_two.plan.level()),
+        (None, Some(g_two.nodes[0].id), 2)
+    );
+    let _ = render_level(&engine, &lp_two.plan, &inputs);
+
+    // 6. Disabled -> Auto：Disabled は等倍スルー、継ぎ目は Disabled
+    let mut g_dis = chain(&[
+        ("adjust.exposure", json!({"ev": 0.5})),
+        (
+            "adjust.auto_levels",
+            json!({"clip": 1.0, "perChannel": false}),
+        ),
+    ]);
+    g_dis.nodes[0].enabled = false;
+    let lp_dis = engine.plan_level(&compile(&engine, &g_dis, &v), 2).unwrap();
+    assert_eq!(
+        (lp_dis.fallback, lp_dis.seam, lp_dis.plan.level()),
+        (None, Some(g_dis.nodes[0].id), 2)
+    );
+    let _ = render_level(&engine, &lp_dis.plan, &inputs);
+
+    // 7. Auto -> Paint(FullOnly)：Paint が継ぎ目、Auto は等倍に含まれる
+    let g_paint = chain(&[
+        (
+            "adjust.auto_levels",
+            json!({"clip": 1.0, "perChannel": false}),
+        ),
+        ("paint.actions", json!({"actions": []})),
+        ("adjust.exposure", json!({"ev": 0.2})),
+    ]);
+    let lp_paint = engine
+        .plan_level(&compile(&engine, &g_paint, &v), 2)
+        .unwrap();
+    assert_eq!(
+        (lp_paint.fallback, lp_paint.seam, lp_paint.plan.level()),
+        (None, Some(g_paint.nodes[1].id), 2)
+    );
+    let _ = render_level(&engine, &lp_paint.plan, &inputs);
+
+    // 7b. Paint(FullOnly) -> Auto：Paint が継ぎ目、Auto は段 2 で動き引数ドラッグで解析・SEAM_NODE とも再利用
+    let mk_paint_auto = |clip: f64| {
+        chain(&[
+            ("paint.actions", json!({"actions": []})),
+            (
+                "adjust.auto_levels",
+                json!({"clip": clip, "perChannel": false}),
+            ),
+        ])
+    };
+    let g_pa1 = mk_paint_auto(1.0);
+    let g_pa2 = mk_paint_auto(2.0);
+    let lp_pa1 = engine.plan_level(&compile(&engine, &g_pa1, &v), 2).unwrap();
+    let lp_pa2 = engine.plan_level(&compile(&engine, &g_pa2, &v), 2).unwrap();
+    assert_eq!(
+        (lp_pa1.fallback, lp_pa1.seam, lp_pa1.plan.level()),
+        (None, Some(g_pa1.nodes[0].id), 2)
+    );
+    let mut pa_cache = NodeCache::new(1 << 30);
+    let pa_r1 = engine
+        .render_cached(
+            &lp_pa1.plan,
+            &inputs,
+            &mut pa_cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(pa_r1.stats.analysis_solved, 1);
+    let pa_r2 = engine
+        .render_cached(
+            &lp_pa2.plan,
+            &inputs,
+            &mut pa_cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            pa_r2.stats.hits,
+            pa_r2.stats.misses,
+            pa_r2.stats.analysis_hits,
+            pa_r2.stats.analysis_solved,
+        ),
+        (1, 1, 1, 0)
+    );
+
+    // 8. Gray -> AutoWhiteBalance（needs 空）：継ぎ目を押し上げずに seam = None で段 2
+    let gray = InputGen::Noise {
+        w: 128,
+        h: 96,
+        fmt: PixelFormat::Gray8,
+        seed: 88,
+    }
+    .generate()
+    .unwrap();
+    let g_gray = chain(&[
+        ("adjust.exposure", json!({"ev": 0.3})),
+        ("adjust.auto_white_balance", json!({"amount": 100.0})),
+    ]);
+    let p_gray = compile(&engine, &g_gray, &gray);
+    assert!(p_gray.node_needs(g_gray.nodes[1].id).unwrap().is_empty());
+    let lp_gray = engine.plan_level(&p_gray, 2).unwrap();
+    assert_eq!(
+        (lp_gray.fallback, lp_gray.seam, lp_gray.plan.level()),
+        (None, None, 2)
     );
 }

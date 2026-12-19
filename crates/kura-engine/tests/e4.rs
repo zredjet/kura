@@ -283,6 +283,11 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
                     json!(values[below(r, values.len() as u64) as usize])
                 }
             }
+            ParamKind::Size => match below(r, 6) {
+                0..=3 => J::Null,
+                4 => json!({ "w": 0, "h": 1 + below(r, 24) }),
+                _ => json!({ "w": 1 + below(r, 40), "h": 1 + below(r, 40) }),
+            },
             ParamKind::Rect => json!({
                 "x": below(r, 30) as i64 - 2, "y": below(r, 24) as i64 - 2,
                 "w": below(r, 30), "h": below(r, 24),
@@ -313,6 +318,46 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
                     json!({ "start": start, "end": start + 1 + below(r, 1_000) })
                 }
             },
+            // レベル（M19 段 1）：範囲の中の値（ときどき入力の黒と白の逆・範囲の外の gamma）。整数にならない値だけ
+            ParamKind::Levels => {
+                let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;
+                match below(r, 8) {
+                    0 => json!({ "inBlack": 0.7, "inWhite": 0.3 }),
+                    1 => json!({ "gamma": 20.5 }),
+                    _ => json!({
+                        "inBlack": u(r) * 0.5, "inWhite": 0.5 + u(r) * 0.5, "gamma": 0.1 + u(r) * 3.0,
+                        "outBlack": u(r), "outWhite": u(r),
+                    }),
+                }
+            }
+            // チャンネルミキサーの行（M19 段 2）：範囲の中の値（ときどき範囲の外の定数・欠けた項目）。整数にならない値だけ
+            ParamKind::MixerRow => {
+                let pct =
+                    |r: &mut ChaCha8Rng, lim: u64| below(r, 2 * lim) as f64 - lim as f64 + 0.25;
+                match below(r, 8) {
+                    0 => json!({ "r": 0.5, "g": 0.5, "b": 0.5, "constant": 120.5 }),
+                    1 => json!({ "r": 50.5 }),
+                    _ => json!({
+                        "r": pct(r, 200), "g": pct(r, 200), "b": pct(r, 200), "constant": pct(r, 100),
+                    }),
+                }
+            }
+            // カーブ（M19 段 1）：2〜5 点（ときどき x が増えない列・範囲の外の y）
+            ParamKind::Curve => {
+                let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;
+                match below(r, 8) {
+                    0 => json!([[0.5, 0.1], [0.5, 0.2]]),
+                    1 => json!([[0.25, 1.5], [0.75, 0.5]]),
+                    _ => {
+                        let n = 2 + below(r, 4);
+                        J::Array(
+                            (0..n)
+                                .map(|k| json!([(k as f64 + u(r)) / n as f64, u(r)]))
+                                .collect(),
+                        )
+                    }
+                }
+            }
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);
@@ -963,6 +1008,17 @@ fn run_fixed_unrenderable_sequence(
     );
     track.focus = Some(paint);
     check(&s, &mut track, counts, Rendered);
+    // 有効なペンの追記（差分の適用の道を、操作が増えて乱数の列がずれても必ず確かめる）
+    fixed_commit(
+        editor,
+        &mut s,
+        Edit::AppendItems {
+            node: paint,
+            field: "actions".into(),
+            items: vec![index_stroke(5)],
+        },
+    );
+    check(&s, &mut track, counts, Rendered);
     // パレットにない番号のペンを追記（差分の適用の道）→ 描けない → 取り消す
     fixed_commit(
         editor,
@@ -1075,7 +1131,8 @@ fn random_edit_sequences_match_the_bulk_path() {
     assert!(counts.rendered * 3 > counts.steps, "{counts:?}");
     assert!(counts.render_errors > 0, "{counts:?}");
     assert!(counts.hits > 50, "{counts:?}");
-    assert!(counts.appended > 20, "{counts:?}");
+    // Indexed8 を Rgba8 に変える効果操作が増えると Kind::Indexed での筆追記が減るため下限は 15（決まった列でも必ず通す）
+    assert!(counts.appended >= 15, "{counts:?}");
     assert!(counts.canceled > 0, "{counts:?}");
 }
 

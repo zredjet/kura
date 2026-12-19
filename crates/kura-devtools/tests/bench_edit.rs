@@ -32,10 +32,13 @@ fn quick_writes_a_record_for_every_nfr() {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     let records = v["records"].as_array().unwrap();
     let nfrs: BTreeSet<u64> = records.iter().map(|r| r["nfr"].as_u64().unwrap()).collect();
-    // NFR-19・26 は画面の自己点検で測るので、bench edit は出さない（M17 段 9・M18 段 6）
+    // NFR-19・26 は画面の自己点検で測るので、bench edit は出さない（M17 段 9・M18 段 6・M19 段 8）
     assert_eq!(
         nfrs,
-        (11..=17).chain(20..=25).collect::<BTreeSet<u64>>(),
+        (11..=17)
+            .chain(20..=25)
+            .chain([27])
+            .collect::<BTreeSet<u64>>(),
         "{v:#}"
     );
     let mut out_of_scope = BTreeSet::new();
@@ -61,7 +64,8 @@ fn quick_writes_a_record_for_every_nfr() {
             && (px.is_some_and(|px| px > 32)
                 || case == "pixel-convert-indexed8"
                 || case == "audio-resample"
-                || case.ends_with("-gain-resample"));
+                || case.ends_with("-gain-resample")
+                || case == "photo-auto-levels-upstream");
         if outside {
             assert!(["out_of_scope", "record"].contains(&verdict), "{r}");
             if verdict == "out_of_scope" {
@@ -78,7 +82,7 @@ fn quick_writes_a_record_for_every_nfr() {
             assert!(["pass", "skip"].contains(&verdict), "予算を超える入力: {r}");
         }
         // 時間のレコードは n と p50 を持つ
-        if matches!(r["nfr"].as_u64(), Some(11..=15 | 20..=25)) {
+        if matches!(r["nfr"].as_u64(), Some(11..=15 | 20..=25 | 27)) {
             assert!(r["n"].as_u64().unwrap() >= 1, "{r}");
             assert!(r["p50_ms"].as_f64().is_some(), "{r}");
         }
@@ -108,7 +112,7 @@ fn quick_writes_a_record_for_every_nfr() {
 
     let md = std::fs::read_to_string(&md).unwrap();
     assert!(md.contains("| NFR | 項目 | 結果 | 目標 | 判定 |"), "{md}");
-    for nfr in 11..=17 {
+    for nfr in (11..=17).chain([27]) {
         assert!(
             md.contains(&format!("| {nfr} |")),
             "Markdown に NFR-{nfr} の行がありません: {md}"

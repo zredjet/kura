@@ -19,7 +19,7 @@ use crate::text::nfc;
 use crate::time::now_ms;
 use crate::{CoreError, Result};
 
-/// 一覧の 1 行（サイドバーの節・レシピの画面の見出し）。
+/// 一覧の 1 行（サイドバーの節・レシピの画面の見出し・エディタのプリセット一覧）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecipeSummary {
     pub id: i64,
@@ -28,6 +28,8 @@ pub struct RecipeSummary {
     pub kind: RecipeKind,
     /// 操作（ノード）の数。
     pub nodes: i64,
+    /// 文書の順の操作 ID 列（エディタのプリセット種別判定・操作列プレビュー用。M19 段 7）。
+    pub ops: Vec<String>,
     /// 結び付けの数。
     pub bindings: i64,
     pub created_at: i64,
@@ -83,7 +85,8 @@ pub fn copy_name(name: &str) -> String {
     format!("{}{SUFFIX}", name[..end].trim_end())
 }
 
-/// レシピの一覧（並びの順）。操作の数は文書の根の子の数、結び付けの数は JSON の配列の長さ（どちらも行ごとに索引で引く）。
+/// レシピの一覧（並びの順）。操作の列は `edit_edges`（主キー `(parent_id, ord)`）＋`edit_objects`（`rowid`）を
+/// 1 クエリで結合し、`BLOB` の `body` を `CAST(o.body AS TEXT)` してから `$.op` を取り出す（N+1 なし）。
 pub fn list(conn: &Connection) -> Result<Vec<RecipeSummary>> {
     let mut stmt = conn.prepare_cached(
         "SELECT r.id, r.name, r.description, r.kind, json_array_length(r.bindings), r.created_at, r.updated_at,
@@ -103,18 +106,41 @@ pub fn list(conn: &Connection) -> Result<Vec<RecipeSummary>> {
         ))
     })?;
     let mut out = Vec::new();
+    let mut index = std::collections::BTreeMap::new();
     for row in rows {
         let (id, name, description, kind, bindings, created_at, updated_at, nodes) = row?;
+        index.insert(id, out.len());
         out.push(RecipeSummary {
             id,
             name,
             description,
             kind: kind_of(&kind)?,
             nodes,
+            ops: Vec::new(),
             bindings,
             created_at,
             updated_at,
         });
+    }
+    if !out.is_empty() {
+        let mut op_stmt = conn.prepare_cached(
+            "SELECT r.id, json_extract(CAST(o.body AS TEXT), '$.op')
+               FROM edit_recipes r
+               CROSS JOIN edit_edges e ON e.parent_id = r.doc_id
+               JOIN edit_objects o ON o.id = e.child_id
+              ORDER BY r.pos, r.id, e.ord",
+        )?;
+        let op_rows = op_stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        for row in op_rows {
+            let (id, op) = row?;
+            if let (Some(&pos), Some(op)) = (index.get(&id), op)
+                && let Some(summary) = out.get_mut(pos)
+            {
+                summary.ops.push(op);
+            }
+        }
     }
     Ok(out)
 }
@@ -809,5 +835,63 @@ mod tests {
             assert_eq!(rows[1].id, copy, "{k}");
             assert_eq!(rows.last().unwrap().name, "B", "{k}");
         }
+    }
+
+    /// M19 段 7：`list()` が BLOB の `edit_objects.body` から `CAST(o.body AS TEXT)` で操作 ID 列を順序どおり抽出し、
+    /// `EXPLAIN QUERY PLAN` で `edit_edges` 主キー・`edit_objects` rowid 索引を使うことを検証する。
+    #[test]
+    fn list_extracts_ordered_ops_from_blob_body_using_indexes() {
+        let env = Env::new();
+        let mut g = Graph::new_single();
+        g.push_linear("adjust.exposure", 1, json!({ "ev": 0.5 }), 1)
+            .unwrap();
+        g.push_linear("adjust.tone", 1, json!({ "contrast": 10.0 }), 2)
+            .unwrap();
+        let recipe = Recipe {
+            name: "順序テスト".into(),
+            description: String::new(),
+            kind: RecipeKind::Each,
+            graph: g,
+            bindings: Vec::new(),
+        };
+        let id = env
+            .lib
+            .db()
+            .write(move |tx| insert(tx, &recipe, 1))
+            .unwrap();
+        let rows = env.lib.db().read(list).unwrap();
+        let row = rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(row.nodes, 2);
+        assert_eq!(row.ops, vec!["adjust.exposure", "adjust.tone"]);
+
+        let plan: Vec<String> = env
+            .lib
+            .db()
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "EXPLAIN QUERY PLAN
+                     SELECT r.id, json_extract(CAST(o.body AS TEXT), '$.op')
+                       FROM edit_recipes r
+                       CROSS JOIN edit_edges e ON e.parent_id = r.doc_id
+                       JOIN edit_objects o ON o.id = e.child_id
+                      ORDER BY r.pos, r.id, e.ord",
+                )?;
+                let mut out = Vec::new();
+                for r in stmt.query_map([], |r| r.get::<_, String>(3))? {
+                    out.push(r?);
+                }
+                Ok(out)
+            })
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH e USING PRIMARY KEY (parent_id=?)")),
+            "edit_edges が主キー索引を使っていません: {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH o USING INTEGER PRIMARY KEY (rowid=?)")),
+            "edit_objects が rowid 索引を使っていません: {plan:?}"
+        );
     }
 }

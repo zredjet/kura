@@ -279,9 +279,20 @@ impl Engine {
         };
         cache.stats.appended += 1;
         if opts.verify_hits {
-            let fresh = self.run_node(plan, node, ins, source, mon, &mut |need, v, a, acx| {
-                a.run_any(&need.params, v, acx)
-            })?;
+            let fresh = self.run_node(
+                plan,
+                node,
+                ins,
+                &[],
+                source,
+                mon,
+                &mut |_k, need, v, a, acx| {
+                    let v = v.ok_or_else(|| {
+                        EngineError::Internal("解析する入力の値がありません".into())
+                    })?;
+                    a.run_any(&need.params, v, acx)
+                },
+            )?;
             if fresh.value.digest()? != run.value.digest()?
                 || fresh.apply_warnings != run.apply_warnings
                 || fresh.map_warnings != run.map_warnings

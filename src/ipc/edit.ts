@@ -4,7 +4,7 @@
  * - 開く（`openEdit`）→ 手（`stepEdit`）・表示だけ（`viewEdit`）→ 閉じる（`closeEdit`）。表示のタイルは IPC で送らず、
  *   `src/ipc/media.ts` の `editTileUrl` で kura:// から読む（変わったタイルだけを、結果の今の rev・段で）。
  * - 段は Rust が決める（フロントは表示する範囲・倍率 × DPR を送るだけ）。
- * - 操作のカタログは bindings の定数 `EDIT_OPS`（表示の条件は `schema.params[].visible`）。
+ * - 操作のカタログは bindings の定数 `EDIT_OPS`（表示の条件は `schema.params[].visible`・`hidden`）。
  */
 
 import {
@@ -19,6 +19,9 @@ import {
   type EditAudioViewDto,
   type EditAudioViewportDto,
   type EditChangedDto,
+  type EditColorSpaceDto,
+  type EditCompareMappingDto,
+  type EditCompareViewResultDto,
   type EditDocDeltaDto_Serialize,
   type EditDraftDto,
   type EditEqCurveDto,
@@ -27,6 +30,12 @@ import {
   type EditFrameDto,
   type EditHandleDto,
   type EditHandleModeDto,
+  type EditHistogramDto,
+  type EditHistogramTargetDto,
+  type EditHorizonDto,
+  type EditImageCompareDto,
+  type EditImageCompareViewDto,
+  type EditImageNodeInfoDto,
   type EditImageViewDto,
   type EditImageViewportDto,
   type EditLoudnessDto,
@@ -65,6 +74,7 @@ import {
   type EditStatusDto,
   type EditStepDto_Deserialize,
   type EditStepResultDto_Serialize,
+  type EditUnmanagedColorProfileDto,
   type EditVersionDto,
   type EditPendingSaveDto,
   type EditViewDto,
@@ -104,11 +114,20 @@ export type {
   EditAudioViewDto,
   EditAudioViewportDto,
   EditChangedDto,
+  EditColorSpaceDto,
+  EditCompareMappingDto,
+  EditCompareViewResultDto,
   EditDraftDto,
   EditFormatsDto,
   EditFrameDto,
   EditHandleDto,
   EditHandleModeDto,
+  EditHistogramDto,
+  EditHistogramTargetDto,
+  EditHorizonDto,
+  EditImageCompareDto,
+  EditImageCompareViewDto,
+  EditImageNodeInfoDto,
   EditImageViewDto,
   EditImageViewportDto,
   EditLoudnessDto,
@@ -143,6 +162,7 @@ export type {
   EditSpectroDto,
   EditSpectroRequestDto,
   EditStatusDto,
+  EditUnmanagedColorProfileDto,
   EditVersionDto,
   EditPendingSaveDto,
   EditViewDto,
@@ -222,6 +242,18 @@ export function viewEdit(session: string, viewport: EditViewportDto): Promise<Ed
   return unwrap(commands.editView(session, viewport));
 }
 
+/**
+ * 画像エディタの比較表示（M19 段 7。通常 `viewEdit` / `EditSession` とは完全に独立した読み取り専用経路）。
+ * タイルは `src/ipc/media.ts` の `editCompareTileUrl` で取得する。
+ */
+export function compareViewEdit(
+  session: string,
+  viewport: EditImageViewportDto,
+  target: EditImageCompareDto,
+): Promise<EditCompareViewResultDto> {
+  return unwrap(commands.editCompareView(session, viewport, target));
+}
+
 /** スポイト：今の rev の等倍の 1 画素（キャンバスの座標）。画像の外は null。 */
 export function sampleEdit(
   session: string,
@@ -230,6 +262,30 @@ export function sampleEdit(
   y: number,
 ): Promise<EditSampleDto | null> {
   return unwrap(commands.editSample(session, frame, x, y));
+}
+
+/**
+ * 表示用ヒストグラム（M19 段 5・段 7）：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で
+ * 描いて数える。進行中の表示は止めず、新しい要求に取って代わられたら null。
+ */
+export function histogramEdit(
+  session: string,
+  frame = 0,
+  target: EditHistogramTargetDto | null = null,
+): Promise<EditHistogramDto | null> {
+  return unwrap(commands.editHistogram(session, frame, target));
+}
+
+/**
+ * `image.rotate` ノードの入力 0 から水平線の補正角（時計回り正の度）を提案する（M19 段 7。Vision `VNDetectHorizonRequest`）。
+ * 見つからなければ null。文書自体は変更しない。
+ */
+export function detectHorizonEdit(
+  session: string,
+  node: number,
+  frame = 0,
+): Promise<EditHorizonDto | null> {
+  return unwrap(commands.editDetectHorizon(session, node, frame));
 }
 
 /**

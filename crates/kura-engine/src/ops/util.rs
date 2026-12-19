@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::geom::Size;
 use crate::monitor::Monitor;
+use crate::op::ApplyCx;
 use crate::shape::{Dim, Shape};
-use crate::value::{Audio, Frame, Frames, Grid, Image, Raster, Value};
+use crate::value::{Audio, Frame, Frames, Grid, Image, ImageMeta, Raster, Value};
 
 /// 格子の引数（`sprite.split_grid`・`meta.set_grid`）。JSON の形はメタデータの格子と同じだが、型を分けておく
 /// （メタデータの格子に項目を足しても、引数の形と版が変わらないように）。知らない項目は拒む。
@@ -46,6 +47,25 @@ impl From<Grid> for GridParam {
             gap_x: g.gap_x,
             gap_y: g.gap_y,
         }
+    }
+}
+
+/// 線形光（sRGB の伝達関数）で計算する操作の警告。ICC が sRGB・Display P3・グレースケール sRGB 以外のとき
+/// 1 回だけ `ColorSpaceAssumed` を出す（docs/editing.md §5.2・§19.6）。
+pub fn warn_assumed_linear(cx: &mut ApplyCx<'_>, meta: &ImageMeta, param: Option<&str>) {
+    if meta
+        .icc
+        .as_deref()
+        .is_some_and(|icc| !crate::imaging::icc::has_srgb_transfer(icc))
+    {
+        let mut issue = Issue::warning(
+            IssueCode::ColorSpaceAssumed,
+            "sRGB・Display P3 以外の色空間の画像を、sRGB の伝達関数とみなして計算しました",
+        );
+        if let Some(p) = param {
+            issue = issue.param(p);
+        }
+        cx.warn(issue);
     }
 }
 

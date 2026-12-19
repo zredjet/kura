@@ -1094,3 +1094,176 @@ fn patched_values_are_marked() {
     assert_eq!(got.stats.reused_tiles, 0);
     assert!(got.value.exact().is_none() || got.value.origin() == Origin::Exact);
 }
+
+/// E31（`Reach::Neighborhood::forward` 結合テスト）：上流の局所編集（`paint.actions` の筆追記）が、下流の
+/// `filter.gaussian_blur` / `filter.unsharp_mask` を通しても全体に落ちず局所範囲に伝播し、`Engine::render_view` の
+/// 継ぎはぎ描画が全体描画とビット一致し、触れていないタイルを再利用する。
+#[test]
+fn neighborhood_forward_propagates_and_render_view_matches_full() {
+    use kura_engine::render::view::ViewRequest;
+
+    let engine = engine();
+    let image = InputGen::Noise {
+        w: 600,
+        h: 600,
+        fmt: PixelFormat::Rgba8,
+        seed: 77,
+    }
+    .generate()
+    .unwrap();
+    let (fin, _) = inputs_of(&image);
+
+    for &(op, ref params) in &[
+        ("filter.gaussian_blur", json!({ "radius": 12.0 })),
+        (
+            "filter.unsharp_mask",
+            json!({ "amount": 140.0, "radius": 12.0, "threshold": 0 }),
+        ),
+    ] {
+        let doc = |strokes: Vec<PaintAction>| {
+            let mut g = Graph::new_single();
+            g.push_linear("paint.actions", 1, json!({ "actions": strokes }), 0)
+                .unwrap();
+            g.push_linear(op, 1, params.clone(), 0).unwrap();
+            g
+        };
+        let ga = doc(vec![stroke(0, 20, 20, 4)]);
+        let gb = doc(vec![stroke(0, 20, 20, 4), stroke(0, 50, 50, 4)]);
+        let (pa, pb) = (
+            compile(&engine, &ga, &image).unwrap(),
+            compile(&engine, &gb, &image).unwrap(),
+        );
+        let (va, _) = render(&engine, &pa, &image).unwrap();
+        let (vb, _) = render(&engine, &pb, &image).unwrap();
+
+        // 1. Engine::delta が局所矩形（Area::Pixels）へ収まり、実差をすべて覆う
+        let delta = engine.delta(&pa, &fin, &pb, &fin).unwrap();
+        let area = &delta.outputs[0].1;
+        assert!(
+            matches!(area, Area::Pixels(_)),
+            "{op}: 全体に落ちた：{area:?}"
+        );
+        check_contains(&va, &vb, area).unwrap_or_else(|m| panic!("{op}: {m}\n推論 {area:?}"));
+
+        // 2. Engine::render_view の継ぎはぎ描画が全体描画とビット一致し、遠方タイルを再利用する
+        let mut cache = NodeCache::new(1 << 28);
+        let req = ViewRequest::whole(OutputId(0), None);
+        let first = engine
+            .render_view(&pa, &fin, &mut cache, &req, None, &NoMonitor)
+            .unwrap();
+        let second = engine
+            .render_view(&pb, &fin, &mut cache, &req, Some(&first.view), &NoMonitor)
+            .unwrap();
+        assert_eq!(second.area.fallbacks, 0, "{op}: 全体描画へ落ちた");
+        assert_eq!(second.area.rebased, 0, "{op}: 継ぎはぎをやり直した");
+        assert!(
+            second.area.reused_tiles > 0,
+            "{op}: 変わっていない遠方タイルが再利用されていない"
+        );
+        check_region(second.view.value(), &vb, &Area::All)
+            .unwrap_or_else(|m| panic!("{op}: render_view が全体描画と違う：{m}"));
+    }
+}
+
+/// E31（`Reach::Rotate::forward` 結合テスト）：上流の局所編集（`paint.actions` の筆追記）が、下流の
+/// `image.rotate`（`crop` / `keep` / `expand` × `lanczos3` / `bilinear`）を通しても局所範囲に伝播し、
+/// `Engine::render_view` の継ぎはぎ描画が全体描画とビット一致・遠方タイル再利用すること。
+/// また `crop` で入力の 4 辺に接する編集は端クランプによる波及を保守的に覆うこと。
+#[test]
+fn rotate_forward_propagates_and_render_view_matches_full() {
+    use kura_engine::render::view::ViewRequest;
+
+    let engine = engine();
+    let image = InputGen::Noise {
+        w: 700,
+        h: 700,
+        fmt: PixelFormat::Rgba8,
+        seed: 88,
+    }
+    .generate()
+    .unwrap();
+    let (fin, _) = inputs_of(&image);
+
+    for (label, params) in [
+        (
+            "crop-lanczos3",
+            json!({ "angle": 12.5, "canvas": "crop", "filter": "lanczos3" }),
+        ),
+        (
+            "keep-bilinear",
+            json!({ "angle": -18.0, "canvas": "keep", "filter": "bilinear" }),
+        ),
+        (
+            "expand-lanczos3",
+            json!({ "angle": 27.5, "canvas": "expand", "filter": "lanczos3" }),
+        ),
+        (
+            "crop-size-exceeds-90",
+            json!({ "angle": 90.0, "canvas": "crop", "filter": "bilinear", "size": { "w": 800, "h": 800 } }),
+        ),
+    ] {
+        let doc = |strokes: Vec<PaintAction>| {
+            let mut g = Graph::new_single();
+            g.push_linear("paint.actions", 1, json!({ "actions": strokes }), 0)
+                .unwrap();
+            g.push_linear("image.rotate", 1, params.clone(), 0).unwrap();
+            g
+        };
+
+        // 1. 入力の 4 辺に触れない内部の筆：局所矩形（Area::Pixels）へ収まり、遠方タイルを再利用する
+        let ga = doc(vec![stroke(0, 120, 120, 4)]);
+        let gb = doc(vec![stroke(0, 120, 120, 4), stroke(0, 160, 160, 4)]);
+        let (pa, pb) = (
+            compile(&engine, &ga, &image).unwrap(),
+            compile(&engine, &gb, &image).unwrap(),
+        );
+        let (va, _) = render(&engine, &pa, &image).unwrap();
+        let (vb, _) = render(&engine, &pb, &image).unwrap();
+
+        let delta = engine.delta(&pa, &fin, &pb, &fin).unwrap();
+        let area = &delta.outputs[0].1;
+        assert!(
+            matches!(area, Area::Pixels(_)),
+            "{label}: 内部編集が全体に落ちた：{area:?}"
+        );
+        check_contains(&va, &vb, area).unwrap_or_else(|m| panic!("{label}: {m}\n推論 {area:?}"));
+
+        let mut cache = NodeCache::new(1 << 28);
+        let req = ViewRequest::whole(OutputId(0), None);
+        let first = engine
+            .render_view(&pa, &fin, &mut cache, &req, None, &NoMonitor)
+            .unwrap();
+        let second = engine
+            .render_view(&pb, &fin, &mut cache, &req, Some(&first.view), &NoMonitor)
+            .unwrap();
+        assert_eq!(second.area.fallbacks, 0, "{label}: 全体描画へ落ちた");
+        assert_eq!(second.area.rebased, 0, "{label}: 継ぎはぎをやり直した");
+        assert!(
+            second.area.reused_tiles > 0,
+            "{label}: 変わっていない遠方タイルが再利用されていない"
+        );
+        check_region(second.view.value(), &vb, &Area::All)
+            .unwrap_or_else(|m| panic!("{label}: render_view が全体描画と違う：{m}"));
+
+        // 2. 入力の上辺（y = 0）に接する筆：crop では端クランプが外側の出力へ波及しうるため実差を必ず覆う
+        let gc = doc(vec![stroke(0, 120, 120, 4), stroke(0, 300, 0, 4)]);
+        let pc = compile(&engine, &gc, &image).unwrap();
+        let (vc, _) = render(&engine, &pc, &image).unwrap();
+        let delta_edge = engine.delta(&pa, &fin, &pc, &fin).unwrap();
+        check_contains(&va, &vc, &delta_edge.outputs[0].1)
+            .unwrap_or_else(|m| panic!("{label} 端接触: {m}\n推論 {:?}", delta_edge.outputs[0].1));
+        let edge_view = engine
+            .render_view(&pc, &fin, &mut cache, &req, Some(&first.view), &NoMonitor)
+            .unwrap();
+        assert_eq!(
+            edge_view.area.fallbacks, 0,
+            "{label} 端接触: 全体描画へ落ちた"
+        );
+        assert_eq!(
+            edge_view.area.rebased, 0,
+            "{label} 端接触: 継ぎはぎをやり直した"
+        );
+        check_region(edge_view.view.value(), &vc, &Area::All)
+            .unwrap_or_else(|m| panic!("{label} 端接触: render_view が全体描画と違う：{m}"));
+    }
+}

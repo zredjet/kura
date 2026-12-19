@@ -1,6 +1,7 @@
 import {
   type ComponentType,
   Fragment,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
   useId,
@@ -9,21 +10,24 @@ import {
 } from 'react';
 
 import { ChevronDownIcon } from '../../components/icons/ChevronDownIcon';
+import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { ChevronUpIcon } from '../../components/icons/ChevronUpIcon';
 import { CloseIcon } from '../../components/icons/CloseIcon';
-import { PlusIcon } from '../../components/icons/PlusIcon';
+import { ResetIcon } from '../../components/icons/ResetIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { type MenuEntry, openMenuBelow } from '../../components/Menu/menuStore';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
 import { ja } from '../../i18n/ja';
+import type { EditColorSpaceDto, EditNodeDto, JsonValue, OpDescriptor } from '../../ipc/edit';
 import { getItemDetail } from '../../ipc/items';
+import { AddOpPopover } from './AddOpPopover';
 import styles from './Editor.module.css';
 import {
-  addOp,
   moveNode,
+  moveNodeTo,
   originalFormatOf,
   removeNode,
+  resetNodeParams,
   selectNode,
   setNodeEnabled,
   setOutputFormat,
@@ -32,134 +36,66 @@ import {
 import { formatUnavailableText, outputChoice, unavailableNote, unavailableRow } from './formats';
 import { formatsFor } from './kindTraits';
 import {
-  addableOps,
+  editableSpec,
   hasLaterPaint,
   opName,
-  editableSpec,
   opSpec,
   paramsOf,
+  type ParamValues,
   paramValue,
   summarizeNode,
   visibleParams,
 } from './opsCatalog';
 import { issueText, ParamField } from './ParamFields';
+import { registerParamDrag, unregisterParamDrag } from './paramSend';
 
 const t = ja.editor;
+
+/** 実行時の画像寸法・音声長さに依存するため静的既定値リセットを出さない操作。 */
+const NO_RESET_OPS: ReadonlySet<string> = new Set([
+  'image.crop',
+  'image.canvas',
+  'image.resize',
+  'audio.trim',
+  'audio.set_loop',
+]);
+
+/** ドラッグ並べ替えを開始する縦移動しきい値（px）。 */
+const DRAG_THRESHOLD = 4;
 
 /** 形式の名前。 */
 function formatName(format: string | null | undefined): string {
   return format ? (t.formats[format] ?? format.toUpperCase()) : '';
 }
 
-/** 操作の並びの 1 行（36px）：名前・要約・有効のスイッチ・並べ替え・消す。 */
-function OpRow({ id, index, count }: { id: number; index: number; count: number }) {
-  const node = useEditorStore((s) => s.doc.nodes[id]);
-  const selected = useEditorStore((s) => s.selected === id);
-  if (!node) return null;
-  const name = opName(node.op);
-  const summary = summarizeNode(node);
-  return (
-    <li
-      className={styles.op}
-      data-selected={selected || undefined}
-      data-disabled={!node.enabled || undefined}
-    >
-      <button
-        type="button"
-        className={styles.opMain}
-        aria-pressed={selected}
-        aria-label={t.selectOp(name)}
-        data-op-row={id}
-        onClick={() => selectNode(selected ? null : id)}
-      >
-        <span className={styles.opName}>{name}</span>
-        {summary && <span className={styles.opSummary}>{summary}</span>}
-      </button>
-      <Switch
-        checked={node.enabled}
-        aria-label={t.enableOp(name)}
-        onChange={(on) => setNodeEnabled(id, on)}
-      />
-      <span className={styles.opTools}>
-        <button
-          type="button"
-          className={styles.iconButton}
-          aria-label={t.moveUp}
-          title={t.moveUp}
-          disabled={index === 0}
-          onClick={() => moveNode(id, -1)}
-        >
-          <ChevronUpIcon size={13} strokeWidth={2} />
-        </button>
-        <button
-          type="button"
-          className={styles.iconButton}
-          aria-label={t.moveDown}
-          title={t.moveDown}
-          disabled={index === count - 1}
-          onClick={() => moveNode(id, 1)}
-        >
-          <ChevronDownIcon size={13} strokeWidth={2} />
-        </button>
-        <button
-          type="button"
-          className={styles.iconButton}
-          aria-label={t.removeOp(name)}
-          title={t.removeOp(name)}
-          onClick={() => removeNode(id)}
-        >
-          <CloseIcon size={13} strokeWidth={2} />
-        </button>
-      </span>
-    </li>
-  );
+/** JSON 値の再帰同値比較（浮動小数点は 1e-9 まで許容）。 */
+function jsonEqual(a: JsonValue | undefined, b: JsonValue | undefined): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= 1e-9;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((v, i) => jsonEqual(v, b[i]))
+    );
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && jsonEqual(a[k], b[k]));
 }
 
-/** 操作の並び（↑↓ で選ぶ・⌫ で消す・⌥⌘↑↓ で並べ替え。キーは editorKeys）。 */
-function OpStack() {
-  const order = useEditorStore((s) => s.doc.order);
-  const selected = useEditorStore((s) => s.selected);
-  const listRef = useRef<HTMLOListElement>(null);
-  // キーで選びなおしたとき、並びの中にフォーカスがあれば選んだ行へ移す
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list || selected === null || !list.contains(document.activeElement)) return;
-    list.querySelector<HTMLElement>(`[data-op-row="${selected}"]`)?.focus();
-  }, [selected]);
-  if (order.length === 0) return <p className={styles.opsEmpty}>{t.opsEmpty}</p>;
-  return (
-    <ol ref={listRef} className={styles.opsList} aria-label={t.stack}>
-      {order.map((id, i) => (
-        <OpRow key={id} id={id} index={i} count={order.length} />
-      ))}
-    </ol>
-  );
-}
-
-/** 点線の「操作を追加」（開いている種類で足せる操作を分類ごとに横へ開くメニュー）。描画は描く道具で足すので出さない。 */
-function AddOpButton() {
-  const open = useEditorStore((s) => s.phase === 'open');
-  const kind = useEditorStore((s) => s.kind);
-  const entries = (): MenuEntry[] =>
-    (kind ? addableOps(kind) : [])
-      .map((g) => ({
-        label: t.opCategories[g.category],
-        submenu: g.ops
-          .filter((o) => o.id !== 'paint.actions')
-          .map((o) => ({ label: opName(o.id), onSelect: () => addOp(o.id) })),
-      }))
-      .filter((g) => g.submenu.length > 0);
-  return (
-    <button
-      type="button"
-      className={styles.addOp}
-      aria-haspopup="menu"
-      disabled={!open}
-      onClick={(e) => openMenuBelow(e.currentTarget, t.addOpMenu, entries())}
-    >
-      <PlusIcon size={14} strokeWidth={2} />
-      {t.addOp}
-    </button>
+/** このノードが既定値から変化しており、1 手でリセット可能か。 */
+function isNodeResettable(
+  node: EditNodeDto,
+  desc: OpDescriptor | null,
+  params: ParamValues,
+): boolean {
+  if (!desc || node.log || NO_RESET_OPS.has(node.op)) return false;
+  return desc.schema.params.some(
+    (spec) => !spec.hidden && !jsonEqual(paramValue(params, spec), spec.default),
   );
 }
 
@@ -175,58 +111,64 @@ export interface ParamTime {
 }
 
 /**
- * 選んだ操作の引数パネル（`ParamSchema` から組む。表示の条件・「詳細」・指摘・後ろの描画の知らせ）。`size` は欄の既定値
- * （矩形・点・大きさを「指定する」にしたとき・長さを px にしたとき）に使う。
- */
-/**
- * 引数の欄の差し込み（種類のモジュールが渡す。核は音声のストアを読まない）：`eqBands` はイコライザ（`audio.eq` の `bands`。
- * コンプレッサーのサイドチェーンのバンドの列は段 5 まで数だけ）のバンドの列の欄、
- * `hidden` はその操作のその引数を出さない、`note` は各欄の下に置く一言（出さないなら null を返す。イコライザの位相の欄の
- * 下の前のリンギングの一言。M17 段 7）。
+ * 引数の欄の差し込み（種類のモジュールが渡す。核は画像・音声のストアを読まない）：
+ * - `eqBands` / `sidechain` / `hidden` / `note` / `header` / `headerAfter`：汎用 `ParamField` への差し込み
+ * - `hasCustomBody` / `customBody`：画像の 6 種専用調整・回転部品のように本体全体を置き換える差し込み（M19 段 7）
  */
 export interface ParamFieldOverrides {
   eqBands?: ComponentType<{ node: number }>;
-  /** コンプレッサーのサイドチェーンのフィルタ（`audio.compress` の `sidechain`。M18 段 5：要約と［スペクトルで直す］）。 */
   sidechain?: ComponentType<{ node: number }>;
   hidden?(op: string, key: string): boolean;
   note?: ComponentType<{ node: number; op: string; param: string }>;
-  /**
-   * 引数の欄の間に置く見出し（M18 段 5：伝達の曲線とメーター）。`headerAfter` が返す引数の欄の下に置き、null なら欄の
-   * 前に置く。出さないなら部品が null を返す。
-   */
   header?: ComponentType<{ node: number; op: string }>;
   headerAfter?(op: string): string | null;
+  hasCustomBody?(op: string): boolean;
+  customBody?: ComponentType<{ node: EditNodeDto }>;
 }
 
-function ParamsPanel({
+/** 展開中ノードのインライン本体（`.opBody`）。重複見出し `<h3>` を置かず、リセット行・引数・注記・警告を収める。 */
+function OpInlineBody({
+  node,
   size,
   time,
   fields,
+  colorSpace,
+  nodeNote,
+  hidden = false,
 }: {
+  node: EditNodeDto;
   size: ParamSize;
   time?: ParamTime;
   fields?: ParamFieldOverrides;
+  colorSpace: EditColorSpaceDto;
+  nodeNote?: ReactNode;
+  hidden?: boolean;
 }) {
-  const selected = useEditorStore((s) => s.selected);
-  const node = useEditorStore((s) => (s.selected === null ? undefined : s.doc.nodes[s.selected]));
   const doc = useEditorStore((s) => s.doc);
   const issues = useEditorStore((s) => s.issues);
   const warnings = useEditorStore((s) => s.warnings);
-  const headingId = useId();
-  if (selected === null || !node) return <p className={styles.opsHint}>{t.opsHint}</p>;
   // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
   const desc = editableSpec(node.op, node.v);
   const latest = opSpec(node.op);
   const params = paramsOf(node);
   const all = [...issues, ...warnings];
-  let body;
+  const shownKeys = new Set<string>();
+  const canReset = isNodeResettable(node, desc, params);
+  const name = opName(node.op);
+
+  let body: ReactNode;
   if (!desc) {
     body = <p className={styles.opsHint}>{latest ? t.legacyOp : t.unknownOp}</p>;
+  } else if (fields?.hasCustomBody?.(node.op) && fields.customBody) {
+    const CustomBody = fields.customBody;
+    body = <CustomBody key={node.id} node={node} />;
   } else {
     const shownParams = visibleParams(desc, params);
     const keep = (spec: (typeof shownParams.basic)[number]) => !fields?.hidden?.(node.op, spec.key);
     const basic = shownParams.basic.filter(keep);
     const advanced = shownParams.advanced.filter(keep);
+    for (const spec of basic) shownKeys.add(spec.key);
+    for (const spec of advanced) shownKeys.add(spec.key);
     const EqBands = fields?.eqBands;
     const Sidechain = fields?.sidechain;
     const Note = fields?.note;
@@ -249,6 +191,7 @@ function ParamsPanel({
           size={size}
           count={node.log?.field === spec.key ? node.log.count : null}
           time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
+          colorSpace={colorSpace}
         />
       );
     const header = Header ? <Header key={`${node.id}:header`} node={node.id} op={node.op} /> : null;
@@ -279,15 +222,35 @@ function ParamsPanel({
         </>
       );
   }
-  // 指摘のうち、引数を指さないもの（ノードの指摘）
-  const nodeIssues = issues.filter((i) => i.node === node.id && i.param === null);
+
+  // 指摘のうち、引数を指さないもの・今画面に出ていない引数（`hidden`・条件隠し・専用部品の引数）を指すもの
+  const nodeIssues = issues.filter(
+    (i) => i.node === node.id && (i.param === null || !shownKeys.has(i.param)),
+  );
+  const showBar = !node.enabled || canReset;
+
   return (
-    <section className={styles.params} aria-labelledby={headingId}>
-      <h3 id={headingId} className={styles.paramsTitle}>
-        {opName(node.op)}
-        {!node.enabled && <span className={styles.badge}>{t.disabledOp}</span>}
-      </h3>
+    <section className={styles.opBody} data-op-body="" aria-label={name} hidden={hidden}>
+      {showBar && (
+        <div className={styles.opBodyBar}>
+          <span className={styles.opBodyBadges}>
+            {!node.enabled && <span className={styles.badge}>{t.disabledOp}</span>}
+          </span>
+          {canReset && (
+            <button
+              type="button"
+              className={styles.resetBtn}
+              aria-label={t.resetOpLabel(name)}
+              onClick={() => resetNodeParams(node.id)}
+            >
+              <ResetIcon size={12} strokeWidth={2} />
+              <span>{t.resetOp}</span>
+            </button>
+          )}
+        </div>
+      )}
       {body}
+      {nodeNote}
       {nodeIssues.map((issue, i) => (
         <p key={i} className={styles.paramIssue} role="alert">
           {issueText(issue)}
@@ -300,15 +263,351 @@ function ParamsPanel({
   );
 }
 
-/** 表示の警告（メタデータを落とした、など）。 */
-function Warnings() {
+interface DragState {
+  id: number;
+  from: number;
+  slot: number;
+}
+
+/** 操作の並びの 1 項目（案 A インライン・アコーディオン：行＋展開中なら直下に本体）。 */
+function OpItem({
+  id,
+  index,
+  count,
+  dragging,
+  isDragged,
+  dropBefore,
+  dropAfter,
+  badge,
+  nodeNote,
+  size,
+  time,
+  fields,
+  colorSpace,
+  onStartDrag,
+  shouldSuppressClick,
+}: {
+  id: number;
+  index: number;
+  count: number;
+  dragging: boolean;
+  isDragged: boolean;
+  dropBefore: boolean;
+  dropAfter: boolean;
+  badge: string | null;
+  nodeNote?: ReactNode;
+  size: ParamSize;
+  time?: ParamTime;
+  fields?: ParamFieldOverrides;
+  colorSpace: EditColorSpaceDto;
+  onStartDrag: (id: number, index: number, e: ReactPointerEvent<HTMLDivElement>) => void;
+  shouldSuppressClick: (id: number) => boolean;
+}) {
+  const node = useEditorStore((s) => s.doc.nodes[id]);
+  const selected = useEditorStore((s) => s.selected === id);
+  const hasProblem = useEditorStore(
+    (s) => s.issues.some((i) => i.node === id) || s.warnings.some((w) => w.node === id),
+  );
+  if (!node) return null;
+  const name = opName(node.op);
+  const summary = summarizeNode(node);
+  const expanded = selected && !dragging;
+
+  return (
+    <li
+      className={styles.opItem}
+      data-op-item={id}
+      data-selected={selected || undefined}
+      data-disabled={!node.enabled || undefined}
+      data-dragging={isDragged || undefined}
+      data-drop-before={dropBefore || undefined}
+      data-drop-after={dropAfter || undefined}
+    >
+      <div className={styles.opRow} onPointerDown={(e) => onStartDrag(id, index, e)}>
+        <button
+          type="button"
+          className={styles.opMain}
+          aria-expanded={expanded}
+          aria-label={t.selectOp(name)}
+          data-op-row={id}
+          onClick={() => {
+            if (shouldSuppressClick(id)) return;
+            selectNode(selected ? null : id);
+          }}
+        >
+          <span className={styles.opChevron} aria-hidden="true">
+            {expanded ? (
+              <ChevronDownIcon size={12} strokeWidth={2.1} />
+            ) : (
+              <ChevronRightIcon size={12} strokeWidth={2.1} />
+            )}
+          </span>
+          <span className={styles.opName}>{name}</span>
+          {summary && <span className={styles.opSummary}>{summary}</span>}
+          {hasProblem && (
+            <span className={styles.opProblemIcon} title={t.opProblem} aria-label={t.opProblem}>
+              <WarningIcon size={13} strokeWidth={2} />
+            </span>
+          )}
+          {badge && <span className={styles.opWidenBadge}>{badge}</span>}
+        </button>
+        <span data-op-nodrag="true" className={styles.opSwitchWrap}>
+          <Switch
+            checked={node.enabled}
+            aria-label={t.enableOp(name)}
+            onChange={(on) => setNodeEnabled(id, on)}
+          />
+        </span>
+        <span data-op-nodrag="true" className={styles.opTools}>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={t.moveUp}
+            title={t.moveUp}
+            disabled={index === 0}
+            onClick={() => moveNode(id, -1)}
+          >
+            <ChevronUpIcon size={13} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={t.moveDown}
+            title={t.moveDown}
+            disabled={index === count - 1}
+            onClick={() => moveNode(id, 1)}
+          >
+            <ChevronDownIcon size={13} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={t.removeOp(name)}
+            title={t.removeOp(name)}
+            onClick={() => removeNode(id)}
+          >
+            <CloseIcon size={13} strokeWidth={2} />
+          </button>
+        </span>
+      </div>
+      {selected && (
+        <OpInlineBody
+          node={node}
+          size={size}
+          time={time}
+          fields={fields}
+          colorSpace={colorSpace}
+          nodeNote={nodeNote}
+          hidden={dragging}
+        />
+      )}
+    </li>
+  );
+}
+
+/**
+ * 操作の並び（案 A インライン・アコーディオン。↑↓ で選ぶ・⌫ で消す・⌥⌘↑↓ またはドラッグで並べ替え）。
+ * フォーカス移動は `selectedBy === 'key'` のときのみ行い、展開ボディ操作中のフォーカス奪取を防ぐ（M7）。
+ */
+function OpStack({
+  size,
+  time,
+  fields,
+  colorSpace,
+  nodeBadge,
+  nodeNote,
+}: {
+  size: ParamSize;
+  time?: ParamTime;
+  fields?: ParamFieldOverrides;
+  colorSpace: EditColorSpaceDto;
+  nodeBadge?: (nodeId: number) => string | null;
+  nodeNote?: (nodeId: number) => ReactNode;
+}) {
+  const order = useEditorStore((s) => s.doc.order);
+  const selected = useEditorStore((s) => s.selected);
+  const selectedBy = useEditorStore((s) => s.selectedBy);
+  const listRef = useRef<HTMLOListElement>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const suppressClickId = useRef<number | null>(null);
+  const cleanupDrag = useRef<(() => void) | null>(null);
+
+  // キー（↑↓）で操作行を移動したときだけ選んだ行へフォーカスを移す（.opBody 内の入力から奪わない。M7）
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || selected === null || selectedBy !== 'key') return;
+    if (!list.contains(document.activeElement)) return;
+    list.querySelector<HTMLElement>(`[data-op-row="${selected}"]`)?.focus();
+  }, [selected, selectedBy]);
+
+  const orderKey = order.join(',');
+  // M6: 外部要因（Undo/Redo・削除等）で並びが変わったら進行中のドラッグを安全に解除する
+  useEffect(() => {
+    cleanupDrag.current?.();
+  }, [orderKey]);
+
+  useEffect(
+    () => () => {
+      cleanupDrag.current?.();
+    },
+    [],
+  );
+
+  const onStartDrag = (id: number, from: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || order.length < 2) return;
+    if (e.target instanceof Element && e.target.closest('[data-op-nodrag="true"]')) return;
+    cleanupDrag.current?.();
+    suppressClickId.current = null;
+    const pointerId = e.pointerId;
+    const startY = e.clientY;
+    let active = false;
+    let currentSlot = from;
+    const prevUserSelect = document.body.style.userSelect;
+
+    const computeSlot = (clientY: number): number => {
+      const list = listRef.current;
+      if (!list) return from;
+      const items = list.querySelectorAll<HTMLElement>('[data-op-item]');
+      for (let i = 0; i < items.length; i++) {
+        const rect = items[i]?.getBoundingClientRect();
+        if (rect && clientY < rect.top + rect.height / 2) return i;
+      }
+      return items.length;
+    };
+
+    const cancelDrag = () => {
+      // M6 / R2-M1: Escape 中止のあとにポインタを離して発生するクリックでアコーディオンが開閉しないよう抑止する
+      suppressClickId.current = id;
+      const clearAfterUp = () => {
+        window.setTimeout(() => {
+          if (suppressClickId.current === id) suppressClickId.current = null;
+        }, 0);
+      };
+      window.addEventListener('pointerup', clearAfterUp, { once: true });
+      window.addEventListener('pointercancel', clearAfterUp, { once: true });
+      stop();
+    };
+
+    const stop = () => {
+      unregisterParamDrag(cancelDrag);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+      document.body.style.userSelect = prevUserSelect;
+      cleanupDrag.current = null;
+      setDrag(null);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!active) {
+        if (Math.abs(ev.clientY - startY) < DRAG_THRESHOLD) return;
+        active = true;
+        document.body.style.userSelect = 'none';
+        registerParamDrag(cancelDrag);
+      }
+      const nextSlot = computeSlot(ev.clientY);
+      currentSlot = nextSlot;
+      setDrag({ id, from, slot: nextSlot });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasActive = active;
+      const slot = currentSlot;
+      stop();
+      if (!wasActive) return;
+      suppressClickId.current = id;
+      window.setTimeout(() => {
+        if (suppressClickId.current === id) suppressClickId.current = null;
+      }, 0);
+      if (slot !== from && slot !== from + 1) {
+        const to = slot < from ? slot : slot - 1;
+        moveNodeTo(id, to);
+      }
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      stop();
+    };
+
+    const onBlur = () => {
+      stop();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && active) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelDrag();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    cleanupDrag.current = stop;
+  };
+
+  const shouldSuppressClick = (id: number): boolean => {
+    if (suppressClickId.current === id) {
+      suppressClickId.current = null;
+      return true;
+    }
+    return false;
+  };
+
+  if (order.length === 0) return <p className={styles.opsEmpty}>{t.opsEmpty}</p>;
+
+  const dragging = drag !== null;
+  const meaningfulDrop = drag !== null && drag.slot !== drag.from && drag.slot !== drag.from + 1;
+
+  return (
+    <ol ref={listRef} className={styles.opsList} aria-label={t.stack}>
+      {order.map((id, i) => (
+        <OpItem
+          key={id}
+          id={id}
+          index={i}
+          count={order.length}
+          dragging={dragging}
+          isDragged={drag?.id === id}
+          dropBefore={meaningfulDrop && drag.slot === i}
+          dropAfter={meaningfulDrop && drag.slot === order.length && i === order.length - 1}
+          badge={nodeBadge?.(id) ?? null}
+          nodeNote={nodeNote?.(id)}
+          size={size}
+          time={time}
+          fields={fields}
+          colorSpace={colorSpace}
+          onStartDrag={onStartDrag}
+          shouldSuppressClick={shouldSuppressClick}
+        />
+      ))}
+    </ol>
+  );
+}
+
+/** 表示の警告（メタデータを落とした、非対応色空間の代替表示、など）。 */
+function Warnings({ extraWarnings = [] }: { extraWarnings?: readonly string[] }) {
   const warnings = useEditorStore((s) => s.warnings);
   const nodes = useEditorStore((s) => s.doc.nodes);
-  if (warnings.length === 0) return null;
+  if (warnings.length === 0 && extraWarnings.length === 0) return null;
   return (
     <section className={styles.warnings} aria-label={t.warnings}>
       <h3 className={styles.paramsTitle}>{t.warnings}</h3>
       <ul className={styles.warningList}>
+        {extraWarnings.map((text, i) => (
+          <li key={`extra-${i}`} className={styles.warning}>
+            <WarningIcon size={13} />
+            <span>{text}</span>
+          </li>
+        ))}
         {warnings.map((w, i) => {
           const node = w.node === null ? undefined : nodes[w.node];
           return (
@@ -421,33 +720,79 @@ export function FormatOutputRow() {
 }
 
 /**
- * 右パネルの「操作」：操作の並び・「操作を追加」・選んだ操作の引数・警告・出力の形式（種類ごとの部品 `EditorKindUi.Ops`
- * から使う）。`size` は引数の欄の既定値に使う大きさ、`time` は標本の引数を時間の欄にするレートと長さ（音声）、`output` は
- * 出力の行の差し替え（省けば `FormatOutputRow`）。
+ * 右パネルの「操作」（案 A：インライン・アコーディオン型、画像・音声共通。M19 段 7）：
+ * - 上部固定（`.opsTop`）：`top`（画像ヒストグラム等）・見出し「操作」＋［すべて畳む］・「操作を追加」＋`headerActions`（プリセット等）
+ * - 中央単一スクロール（`.opsScroll`）：操作アコーディオン一覧・未選択ヒント・警告一覧
+ * - 下部固定（`.opsBottom`）：出力の形式（音声はラウドネス・出力・失うもの）
  */
 export function OpsPanel({
   size = null,
   time,
   output,
   fields,
+  colorSpace = 'srgb',
+  extraWarnings,
+  top,
+  headerActions,
+  addOpBadge,
+  nodeBadge,
+  nodeNote,
 }: {
   size?: ParamSize;
   time?: ParamTime;
   output?: ReactNode;
   fields?: ParamFieldOverrides;
+  colorSpace?: EditColorSpaceDto;
+  /** 保存を止めない表示上の警告（非対応色空間の代替表示など）。 */
+  extraWarnings?: readonly string[];
+  /** 上部固定エリアの先頭スロット（画像エディタの出力ヒストグラム）。 */
+  top?: ReactNode;
+  /** 「操作を追加」の横に並べる操作ボタン（画像エディタの［プリセット］）。 */
+  headerActions?: ReactNode;
+  /** 「操作を追加」ポップオーバー内の事前形式拡張バッジ。 */
+  addOpBadge?: (opId: string) => string | null;
+  /** スタック行に出すバッジ（最初に形式拡張を起こす 1 ノードの `RGB へ` / `RGBA へ`）。 */
+  nodeBadge?: (nodeId: number) => string | null;
+  /** 展開ボディ内に添えるノード単位の注記（形式拡張の理由など）。 */
+  nodeNote?: (nodeId: number) => ReactNode;
 }) {
+  const hasSelection = useEditorStore(
+    (s) => s.selected !== null && s.doc.nodes[s.selected] != null,
+  );
+  const hasOps = useEditorStore((s) => s.doc.order.length > 0);
+
   return (
     <div className={styles.ops}>
-      <h2 className={styles.panelTitle}>{t.opsTitle}</h2>
-      <div className={styles.stack}>
-        <OpStack />
-        <AddOpButton />
+      <div className={styles.opsTop}>
+        {top}
+        <div className={styles.opsHead}>
+          <h2 className={styles.panelTitle}>{t.opsTitle}</h2>
+          {hasSelection && (
+            <button type="button" className={styles.collapseAll} onClick={() => selectNode(null)}>
+              {t.collapseAll}
+            </button>
+          )}
+        </div>
+        <div className={styles.stackActions}>
+          <AddOpPopover opBadge={addOpBadge} />
+          {headerActions}
+        </div>
       </div>
-      <div className={styles.paramsScroll}>
-        <ParamsPanel size={size} time={time} fields={fields} />
-        <Warnings />
+
+      <div className={styles.opsScroll}>
+        <OpStack
+          size={size}
+          time={time}
+          fields={fields}
+          colorSpace={colorSpace}
+          nodeBadge={nodeBadge}
+          nodeNote={nodeNote}
+        />
+        {hasOps && !hasSelection && <p className={styles.opsHint}>{t.opsHint}</p>}
+        <Warnings extraWarnings={extraWarnings} />
       </div>
-      {output ?? <FormatOutputRow />}
+
+      <div className={styles.opsBottom}>{output ?? <FormatOutputRow />}</div>
     </div>
   );
 }

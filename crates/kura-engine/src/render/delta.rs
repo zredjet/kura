@@ -175,7 +175,7 @@ pub(super) fn infer(
             .map(|r| next_shapes.get(r))
             .collect::<Option<_>>()
             .ok_or_else(|| EngineError::Internal("ノードの入力の形がありません".into()))?;
-        let area = match prev_nodes.get(&n.id) {
+        let mut area = match prev_nodes.get(&n.id) {
             Some(p) => {
                 let prev_in_shapes: Option<Vec<Shape>> =
                     p.inputs.iter().map(|r| prev_shapes.get(r)).collect();
@@ -183,7 +183,14 @@ pub(super) fn infer(
             }
             None => Area::All,
         };
-        areas.nodes.insert(n.id, area.clone());
+        if n.enabled
+            && n.needs.iter().zip(&n.need_ports).any(|(need, r)| {
+                n.inputs.get(need.input) != Some(r) && !areas.get(r).unwrap_or(Area::All).is_empty()
+            })
+        {
+            area = Area::All;
+        }
+        areas.nodes.insert(n.id, area);
     }
     let nodes = areas.nodes.clone();
     let prev_outputs: BTreeMap<OutputId, _> = prev.outputs.iter().map(|o| (o.0, o)).collect();
@@ -260,6 +267,7 @@ fn node_delta(
     let same_frame = p.op.id() == n.op.id()
         && p.op.version() == n.op.version()
         && p.inputs == n.inputs
+        && p.need_ports == n.need_ports
         && p.seed == n.seed
         && p.lifted == n.lifted
         && p.inferred.shape == n.inferred.shape

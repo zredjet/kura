@@ -458,6 +458,15 @@ pub fn migrate_with(
     Ok(value)
 }
 
+/// レシピ継ぎ足し時の出力形式の扱い（[`compose_at`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposeOutput {
+    /// 従来の [`compose`]：レシピが `To` ならレシピの形式・量子化、`Keep` なら base の形式・量子化。
+    FollowRecipe,
+    /// プリセット挿入用：レシピの形式・展開によらず、常に base の出力形式・設定・量子化・展開を保つ。
+    KeepBase,
+}
+
 /// 編集済みの文書（`base`）の出力 0 の後ろに、レシピ（`recipe`）の操作をつなぐ（docs/editing.md §4.3。一括加工の継ぎ足し）。
 /// - レシピは入力 1 つ（Primary・読み方は既定）の文書。その入力を `base` の出力 0 に結び付ける。継いだ文書の入力（と読み方）は
 ///   `base` のもの。
@@ -469,6 +478,21 @@ pub fn migrate_with(
 /// - 継いだ文書の正規の JSON が `MAX_DOC_BYTES` を超えれば `Limit`（保存できず読めなくなる文書をつながない）。
 /// - 結合的：`compose(compose(a, r1), r2) == compose(a, compose(r1, r2))`（E49）。
 pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
+    compose_at(base, recipe, base.nodes.len(), ComposeOutput::FollowRecipe).map(|(g, _)| g)
+}
+
+/// 文書 `base` の `at` 番目（`0..=base.nodes.len()`）に、1 入力 1 出力のレシピ `recipe` を継ぎ足す（M19 段 7）。
+///
+/// - `at == base.nodes.len()` は末尾への継ぎ足し（[`compose`] と同じく非線形な `base` も受け入れる）。
+/// - `at < base.nodes.len()` の途中挿入は、`base` が線形の鎖（各ノードの入力 0 が直前のノード、先頭は主入力、出力 0 が末尾）で
+///   あることを確かめ、挿入後に `base.nodes[at]` の入力 0 をレシピ出力へ付け替える。
+/// - 戻り値は合成後の文書と、挿入されたレシピノードの新しい ID 列（元のレシピ順）。
+pub fn compose_at(
+    base: &Graph,
+    recipe: &Graph,
+    at: usize,
+    output: ComposeOutput,
+) -> Result<(Graph, Vec<NodeId>), EngineError> {
     let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
     if base.schema != SCHEMA || recipe.schema != SCHEMA {
         return Err(bad("今のスキーマに移してからつなぎます"));
@@ -476,6 +500,9 @@ pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
     // 1 つの文書は 1 つの規則で描くので、規則の版の違う文書はつなげない
     if base.rules != recipe.rules {
         return Err(bad("規則の版の違う文書はつなげません"));
+    }
+    if at > base.nodes.len() {
+        return Err(bad("挿入位置がノードの範囲の外です"));
     }
     let [slot] = recipe.inputs.as_slice() else {
         return Err(bad("レシピの入力は 1 つだけです"));
@@ -489,19 +516,47 @@ pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
     let [head] = base.outputs.as_slice() else {
         return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
     };
-    if head.expand != Expand::One {
+    if output == ComposeOutput::FollowRecipe && head.expand != Expand::One {
         return Err(bad("つなぐ先の文書の出力は 1 つのファイルだけです"));
     }
     let [tail] = recipe.outputs.as_slice() else {
         return Err(bad("レシピの出力は 1 つだけです"));
     };
-    if tail.expand != Expand::One {
+    if output == ComposeOutput::FollowRecipe && tail.expand != Expand::One {
         return Err(bad("レシピの出力は 1 つのファイルだけです"));
     }
     if tail.format == FormatChoice::Keep && tail.quantize.is_some() {
         return Err(bad("形式を決めない出力に量子化は付けられません"));
     }
-    let attach = head.from;
+    let is_tail = at == base.nodes.len();
+    let attach = if is_tail {
+        head.from
+    } else {
+        // 途中挿入は線形の鎖（`Edit::AddNode` と同じ条件）に限定して前後の接続を一意に保つ
+        let primary = base
+            .inputs
+            .iter()
+            .find(|i| i.role == InputRole::Primary)
+            .ok_or_else(|| bad("つなぐ先の文書に主入力がありません"))?
+            .id;
+        let mut expected = PortRef::Input { id: primary };
+        for n in &base.nodes {
+            if n.inputs.first().copied() != Some(expected) {
+                return Err(bad("途中に足せるのは線形の文書だけです"));
+            }
+            expected = PortRef::Node { id: n.id };
+        }
+        if head.from != expected {
+            return Err(bad("途中に足せるのは線形の文書だけです"));
+        }
+        if at == 0 {
+            PortRef::Input { id: primary }
+        } else {
+            PortRef::Node {
+                id: base.nodes[at - 1].id,
+            }
+        }
+    };
     let offset = base.next_id;
     let shift = |id: NodeId| {
         id.0.checked_add(offset)
@@ -515,31 +570,50 @@ pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
             PortRef::Node { id } => Ok(PortRef::Node { id: shift(id)? }),
         }
     };
-    let mut nodes = base.nodes.clone();
+    let mut inserted = Vec::with_capacity(recipe.nodes.len());
+    let mut nodes = Vec::with_capacity(base.nodes.len() + recipe.nodes.len());
+    nodes.extend_from_slice(&base.nodes[..at]);
     for n in &recipe.nodes {
         let inputs = n
             .inputs
             .iter()
             .map(|r| remap(*r))
             .collect::<Result<Vec<_>, _>>()?;
+        let new_id = shift(n.id)?;
+        inserted.push(new_id);
         nodes.push(Node {
-            id: shift(n.id)?,
+            id: new_id,
             inputs,
             ..n.clone()
         });
     }
-    // 「元と同じ」は頭の出力の形式・設定・量子化（量子化は形式と組で扱う。その形式のビット数に丸める約束なので）
-    let (format, quantize) = match tail.format {
-        FormatChoice::Keep => (head.format.clone(), head.quantize),
-        FormatChoice::To { .. } => (tail.format.clone(), tail.quantize),
+    let recipe_out = remap(tail.from)?;
+    if !is_tail {
+        for (idx, n) in base.nodes[at..].iter().enumerate() {
+            let mut cloned = n.clone();
+            if idx == 0
+                && let Some(first) = cloned.inputs.first_mut()
+            {
+                *first = recipe_out;
+            }
+            nodes.push(cloned);
+        }
+    }
+    // 「元と同じ」は頭の出力の形式・設定・量子化（KeepBase は常に base の形式・量子化・展開を保つ）
+    let (format, quantize, expand) = match output {
+        ComposeOutput::KeepBase => (head.format.clone(), head.quantize, head.expand.clone()),
+        ComposeOutput::FollowRecipe => match tail.format {
+            FormatChoice::Keep => (head.format.clone(), head.quantize, tail.expand.clone()),
+            FormatChoice::To { .. } => (tail.format.clone(), tail.quantize, tail.expand.clone()),
+        },
     };
     // 出力の ID は頭のもの（エディタで頭を開いて同じ操作を足した文書と同じにする。レシピの出力の ID によらない）
     let outputs = vec![OutputSpec {
         id: head.id,
-        from: remap(tail.from)?,
+        from: if is_tail { recipe_out } else { head.from },
         format,
         quantize,
-        expand: tail.expand.clone(),
+        expand,
     }];
     let next_id = offset
         .checked_add(recipe.next_id)
@@ -558,7 +632,7 @@ pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
         )),
         other => other,
     })?;
-    Ok(g)
+    Ok((g, inserted))
 }
 
 /// u64 を 10 進の文字列で書く（JS の数で精度が落ちないように）。読むときは数でも受け付ける。
@@ -1013,5 +1087,96 @@ mod tests {
         let g = load(raw.to_string().as_bytes()).unwrap();
         assert_eq!(g.nodes[0].seed, 5);
         assert!(g.nodes[0].enabled);
+    }
+
+    /// `compose_at`：先頭・途中・末尾への挿入と `KeepBase`、非線形文書の途中挿入拒否、範囲外拒否。
+    #[test]
+    fn compose_at_inserts_in_order_and_preserves_base_output_format() {
+        let mut base = Graph::new_single();
+        let a = base
+            .push_linear("adjust.exposure", 1, json!({ "ev": 0.5 }), 1)
+            .unwrap();
+        let b = base.push_linear("adjust.invert", 1, json!({}), 2).unwrap();
+        base.outputs[0].format = to("png", json!({}));
+
+        let mut recipe = Graph::new_single();
+        recipe
+            .push_linear("adjust.tone", 1, json!({ "contrast": 10 }), 7)
+            .unwrap();
+        recipe
+            .push_linear("filter.vignette", 1, json!({ "amount": -20 }), 8)
+            .unwrap();
+        recipe.outputs[0].format = to("webp", json!({}));
+
+        // 途中挿入（at = 1：a と b の間）
+        let (mid, ids) = compose_at(&base, &recipe, 1, ComposeOutput::KeepBase).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            mid.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+            vec![a, ids[0], ids[1], b]
+        );
+        assert_eq!(mid.nodes[1].inputs, vec![PortRef::Node { id: a }]);
+        assert_eq!(mid.nodes[2].inputs, vec![PortRef::Node { id: ids[0] }]);
+        assert_eq!(mid.nodes[3].inputs, vec![PortRef::Node { id: ids[1] }]);
+        assert_eq!(mid.outputs[0].from, PortRef::Node { id: b });
+        assert_eq!(mid.outputs[0].format, to("png", json!({})));
+        assert!(mid.check_structure(100).is_empty());
+
+        // 先頭挿入（at = 0）
+        let (front, fids) = compose_at(&base, &recipe, 0, ComposeOutput::KeepBase).unwrap();
+        assert_eq!(
+            front.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+            vec![fids[0], fids[1], a, b]
+        );
+        assert_eq!(
+            front.nodes[0].inputs,
+            vec![PortRef::Input { id: InputId(0) }]
+        );
+        assert_eq!(front.nodes[2].inputs, vec![PortRef::Node { id: fids[1] }]);
+        assert_eq!(front.outputs[0].from, PortRef::Node { id: b });
+        assert!(front.check_structure(100).is_empty());
+
+        // 範囲外
+        assert!(compose_at(&base, &recipe, 3, ComposeOutput::KeepBase).is_err());
+
+        // 非線形文書の途中挿入は拒否、末尾追記は許容
+        let mut branch = base.clone();
+        branch.nodes[1].inputs = vec![PortRef::Input { id: InputId(0) }];
+        assert!(compose_at(&branch, &recipe, 1, ComposeOutput::KeepBase).is_err());
+        assert!(compose_at(&branch, &recipe, 2, ComposeOutput::FollowRecipe).is_ok());
+    }
+
+    /// `compose_at(..., KeepBase)` は `base` の `Expand::PerElement` を保持し、逆にレシピ側の `PerElement` を混入させない。
+    #[test]
+    fn compose_at_keep_base_preserves_expand_and_blocks_recipe_per_element() {
+        let per = Expand::PerElement {
+            name: "{stem}_{index:03}".into(),
+        };
+        let mut base_per = Graph::new_single();
+        base_per
+            .push_linear("adjust.exposure", 1, json!({ "ev": 0.2 }), 1)
+            .unwrap();
+        base_per.outputs[0].expand = per.clone();
+
+        let mut recipe_one = Graph::new_single();
+        recipe_one
+            .push_linear("adjust.tone", 1, json!({ "contrast": 5 }), 2)
+            .unwrap();
+
+        // base が PerElement → KeepBase（末尾・途中とも）は PerElement を維持する
+        let (tail_g, _) = compose_at(&base_per, &recipe_one, 1, ComposeOutput::KeepBase).unwrap();
+        assert_eq!(tail_g.outputs[0].expand, per);
+        let (mid_g, _) = compose_at(&base_per, &recipe_one, 0, ComposeOutput::KeepBase).unwrap();
+        assert_eq!(mid_g.outputs[0].expand, per);
+        // FollowRecipe（従来の compose）は従来どおり PerElement を拒否する
+        assert!(compose_at(&base_per, &recipe_one, 1, ComposeOutput::FollowRecipe).is_err());
+
+        // base が One でレシピ側が PerElement → KeepBase は One を維持し PerElement が混入しない
+        let base_one = Graph::new_single();
+        let mut recipe_per = recipe_one.clone();
+        recipe_per.outputs[0].expand = per;
+        let (kept, _) = compose_at(&base_one, &recipe_per, 0, ComposeOutput::KeepBase).unwrap();
+        assert_eq!(kept.outputs[0].expand, Expand::One);
+        assert!(compose_at(&base_one, &recipe_per, 0, ComposeOutput::FollowRecipe).is_err());
     }
 }

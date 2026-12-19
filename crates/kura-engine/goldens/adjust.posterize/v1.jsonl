@@ -1,0 +1,5 @@
+{"digest":"2e9d88cd05b3e6711db9a28ee359dfe2b08fe66666b1e91e80782e54cb594a6d","inputs":[{"fmt":"rgba8","h":270,"seed":111,"type":"noise","w":300}],"name":"four-rgba8-across-tiles","params":{"levels":4},"target":"*"}
+{"digest":"02708ab0554e1d942b14f4f4814f680c8bd89b2d0c46df98bb5dcadfcbe4ca1a","inputs":[{"fmt":"rgb16","h":37,"seed":112,"type":"noise","w":41}],"name":"two-rgb16","params":{"levels":2},"target":"*"}
+{"digest":"b614e27c5d452979c0f4506d51ad871c6d6addf6e723ef30bef4690e68030fff","inputs":[{"fmt":"gray8","h":29,"seed":113,"type":"noise","w":33}],"name":"seven-gray8","params":{"levels":7},"target":"*"}
+{"digest":"ac9152fb9063c2546b41f4966860062a73e8c5319c574e23a6b0993bcf35cf5c","inputs":[{"count":2,"fmt":"indexed8","h":7,"seed":114,"type":"noiseFrames","w":9}],"name":"indexed-frames-palette","params":{"levels":3},"target":"*"}
+{"digest":"c114521eab2906282564ab64f8cb6c94f9bbfc4413451225a1c45f4148baaf96","inputs":[{"fmt":"indexed8","h":270,"seed":115,"type":"noise","w":300}],"name":"indexed-across-tiles","params":{"levels":5},"target":"*"}

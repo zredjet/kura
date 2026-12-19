@@ -106,6 +106,30 @@
   /* ---- ダイナミクス（M18 段 5） ---- */
   --gr-fill: color-mix(in srgb, var(--accent) 18%, transparent);                 /* 圧縮量の重ね（線は --accent） */
 
+  /* ---- 画像エディタ（M19 段 7：ヒストグラム・カーブ・色付きスライダー・ガイド） ---- */
+  --hist-r: #E85B5B;
+  --hist-r-fill: rgba(232, 91, 91, 0.30);
+  --hist-g: #58C27D;
+  --hist-g-fill: rgba(88, 194, 125, 0.28);
+  --hist-b: #5A9BFF;
+  --hist-b-fill: rgba(90, 155, 255, 0.30);
+  --hist-y: color-mix(in srgb, var(--text-secondary) 78%, transparent);
+  --hist-y-fill: color-mix(in srgb, var(--text-secondary) 24%, transparent);
+  --hist-bg: color-mix(in srgb, var(--text-secondary) 16%, transparent);
+
+  --wb-cool: #5A9BFF;
+  --wb-warm: #F0B954;
+  --wb-green: #58C27D;
+  --wb-magenta: #D968B5;
+
+  --cb-cyan: #52C7D4;
+  --cb-red: #E85B5B;
+  --cb-yellow: #E8CB55;
+  --cb-blue: #5A9BFF;
+
+  --guide-line: rgba(255, 255, 255, 0.45);
+  --guide-line-subtle: rgba(255, 255, 255, 0.18);
+
   /* ---- 角丸 ---- */
   --radius-xs: 5px;    /* kbd */
   --radius-sm: 7px;    /* タグ、トークン、小さなサムネ */

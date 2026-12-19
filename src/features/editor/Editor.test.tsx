@@ -18,6 +18,7 @@ vi.mock('../library/inspector/ItemInspector', () => ({
 
 vi.mock('../../ipc/edit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/edit')>()),
+  histogramEdit: vi.fn(async () => null),
   listPendingSaves: vi.fn(() => new Promise(() => undefined)),
 }));
 
@@ -94,7 +95,10 @@ function openState() {
         { index: 1, x: 0, y: 0, w: 64, h: 32, durationMs: 100 },
       ],
       format: 'rgba8',
+      colorSpace: 'srgb',
+      unmanagedColorProfile: null,
       fallback: null,
+      nodes: [],
     },
     frame: 0,
     zoom: 2,

@@ -52,6 +52,12 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                     json!(values[below(r, values.len() as u64) as usize])
                 }
             }
+            ParamKind::Size => match below(r, 6) {
+                0..=2 => J::Null,
+                3 => json!({ "w": 0, "h": 1 + below(r, 40) }),
+                4 => json!({ "w": u32::MAX, "h": 1 + below(r, 40) }),
+                _ => json!({ "w": 1 + below(r, 400), "h": 1 + below(r, 400) }),
+            },
             // ときどき端の値（i64・u32 の最大・最小）も混ぜる
             ParamKind::Rect => {
                 let edge = |r: &mut ChaCha8Rng, small: i64| match below(r, 12) {
@@ -148,6 +154,46 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                 1 => json!(max + 0.5),
                 _ => json!(min + (max - min) * ((below(r, 1_000) as f64 + 0.5) / 1_000.0)),
             },
+            // レベル（M19 段 1）：範囲の中の値（ときどき入力の黒と白の逆・範囲の外の gamma）。整数にならない値だけ
+            ParamKind::Levels => {
+                let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;
+                match below(r, 8) {
+                    0 => json!({ "inBlack": 0.7, "inWhite": 0.3 }),
+                    1 => json!({ "gamma": 20.5 }),
+                    _ => json!({
+                        "inBlack": u(r) * 0.5, "inWhite": 0.5 + u(r) * 0.5, "gamma": 0.1 + u(r) * 3.0,
+                        "outBlack": u(r), "outWhite": u(r),
+                    }),
+                }
+            }
+            // チャンネルミキサーの行（M19 段 2）：範囲の中の値（ときどき範囲の外の定数・欠けた項目）。整数にならない値だけ
+            ParamKind::MixerRow => {
+                let pct =
+                    |r: &mut ChaCha8Rng, lim: u64| below(r, 2 * lim) as f64 - lim as f64 + 0.25;
+                match below(r, 8) {
+                    0 => json!({ "r": 0.5, "g": 0.5, "b": 0.5, "constant": 120.5 }),
+                    1 => json!({ "r": 50.5 }),
+                    _ => json!({
+                        "r": pct(r, 200), "g": pct(r, 200), "b": pct(r, 200), "constant": pct(r, 100),
+                    }),
+                }
+            }
+            // カーブ（M19 段 1）：2〜5 点（ときどき x が増えない列・範囲の外の y）
+            ParamKind::Curve => {
+                let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;
+                match below(r, 8) {
+                    0 => json!([[0.5, 0.1], [0.5, 0.2]]),
+                    1 => json!([[0.25, 1.5], [0.75, 0.5]]),
+                    _ => {
+                        let n = 2 + below(r, 4);
+                        J::Array(
+                            (0..n)
+                                .map(|k| json!([(k as f64 + u(r)) / n as f64, u(r)]))
+                                .collect(),
+                        )
+                    }
+                }
+            }
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

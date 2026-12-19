@@ -31,6 +31,7 @@ mod durability;
 mod external;
 mod files;
 pub mod fonts;
+mod horizon;
 mod process;
 mod thumbs;
 
@@ -50,6 +51,7 @@ pub use files::{
     volume_capacity,
 };
 pub use fonts::{pinned_options, system_svg_fonts};
+pub use horizon::MacHorizonDetector;
 pub use process::{current_executable, executable_path};
 pub use thumbs::{
     FONT_SAMPLES, FontInfo, FontProbe, font_thumbnails, image_thumbnails_keep_alpha, probe_font,

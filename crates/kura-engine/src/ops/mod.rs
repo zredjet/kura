@@ -4,7 +4,9 @@
 //! 結果を変えた旧版は `legacy` に入れる（新しく作れないが、保存済みの文書の作り直しに使う。§8.4）。
 //! 操作をなくすときは、今の版を `current` から `retired` に移す（カタログに出さないが、作り直しに使う）。
 
+pub mod adjust;
 pub mod audio;
+pub mod filter;
 pub mod image;
 pub mod meta;
 pub mod paint;
@@ -37,9 +39,28 @@ register_ops! {
         image::fit_canvas::FitCanvas,
         image::trim_alpha::TrimAlpha,
         image::rotate90::Rotate90,
+        image::rotate::Rotate,
         image::resize::Resize,
         image::convert::Convert,
         palette::replace::Replace,
+        adjust::exposure::Exposure,
+        adjust::tone::Tone,
+        adjust::levels::Levels,
+        adjust::curves::Curves,
+        adjust::invert::Invert,
+        adjust::posterize::Posterize,
+        adjust::threshold::Threshold,
+        adjust::white_balance::WhiteBalance,
+        adjust::hsl::Hsl,
+        adjust::vibrance::Vibrance,
+        adjust::color_balance::ColorBalance,
+        adjust::channel_mixer::ChannelMixer,
+        adjust::auto_levels::AutoLevels,
+        adjust::auto_white_balance::AutoWhiteBalance,
+        filter::gaussian_blur::GaussianBlur,
+        filter::unsharp_mask::UnsharpMask,
+        filter::vignette::Vignette,
+        filter::noise::Noise,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
         meta::set_grid::SetGrid,
@@ -109,8 +130,11 @@ mod tests {
                 "audio.normalize",
                 "audio.resample",
                 "audio.trim",
+                "filter.gaussian_blur",
+                "filter.unsharp_mask",
                 "image.convert",
                 "image.resize",
+                "image.rotate",
                 "paint.actions",
             ]
         );

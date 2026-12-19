@@ -9,6 +9,7 @@ use std::sync::Arc;
 use kura_engine::analysis::NoParams;
 use kura_engine::analysis::image::alpha::{Alpha, AlphaKind, AlphaLoss};
 use kura_engine::analysis::image::colors::Colors;
+use kura_engine::analysis::image::histogram::Histogram;
 use kura_engine::analysis::image::opaque_bounds::{OpaqueBounds, OpaqueBoundsParams};
 use kura_engine::analysis::image::pixel_scale::{AxisScale, PixelScale, PixelScaleOutput};
 use kura_engine::analysis::image::sprite_grid::{GridBackground, SpriteGrid};
@@ -71,29 +72,111 @@ pub const PAIRS: &[Pair] = &[
         reads: &[],
         check: split_by_the_guessed_grid_keeps_every_pixel,
     },
+    Pair {
+        op: "adjust.auto_levels",
+        op_v: 1,
+        analysis: "image.histogram",
+        analysis_v: 1,
+        // perChannel: false は y・count を、perChannel: true は r・g・b・count を読む
+        reads: &["r", "g", "b", "y", "count"],
+        check: auto_levels_matches_levels_from_histogram,
+    },
+    Pair {
+        op: "adjust.auto_white_balance",
+        op_v: 1,
+        analysis: "image.histogram",
+        analysis_v: 1,
+        // 中間ビン（8..=247）の r・g・b だけを合算する（y・count は読まない）
+        reads: &["r", "g", "b"],
+        check: auto_white_balance_matches_wb_from_histogram,
+    },
 ];
 
 /// 対のない解析（どの操作とも意味の対を持たないもの）と理由。
 pub const UNPAIRED: &[(&str, &str)] = &[];
 
 /// 偽の値の作り方（操作が申告する解析ごとに、結果の欄ごと。JSON の結果は欄の一覧が結果の欄と同じであること）。
-pub const FAKES: &[(&str, &[FakeField])] = &[(
-    "image.opaque_bounds",
-    &[
-        FakeField {
-            field: "canvas",
-            perturb: Perturb::Json(wider_canvas),
-        },
-        FakeField {
-            field: "union",
-            perturb: Perturb::Json(shrink_union),
-        },
-        FakeField {
-            field: "frames",
-            perturb: Perturb::Json(shrink_frames),
-        },
-    ],
-)];
+pub const FAKES: &[(&str, &[FakeField])] = &[
+    (
+        "image.opaque_bounds",
+        &[
+            FakeField {
+                field: "canvas",
+                perturb: Perturb::Json(wider_canvas),
+            },
+            FakeField {
+                field: "union",
+                perturb: Perturb::Json(shrink_union),
+            },
+            FakeField {
+                field: "frames",
+                perturb: Perturb::Json(shrink_frames),
+            },
+        ],
+    ),
+    (
+        "image.histogram",
+        &[
+            FakeField {
+                field: "r",
+                perturb: Perturb::Json(skew_hist_r),
+            },
+            FakeField {
+                field: "g",
+                perturb: Perturb::Json(skew_hist_g),
+            },
+            FakeField {
+                field: "b",
+                perturb: Perturb::Json(skew_hist_b),
+            },
+            FakeField {
+                field: "y",
+                perturb: Perturb::Json(skew_hist_y),
+            },
+            FakeField {
+                field: "count",
+                perturb: Perturb::Json(inflate_hist_count),
+            },
+        ],
+    ),
+];
+
+/// ヒストグラム 1 チャンネルを極端に偏らせる（auto_levels の区間 [150, 240] と auto_wb の平均の両方を大きく変える）。
+fn skew_hist_channel(out: &mut serde_json::Value, key: &str) {
+    let total: u64 = out[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    let total = total.max(2);
+    let mut bins = vec![0u64; 256];
+    bins[150] = total / 2;
+    bins[240] = total - bins[150];
+    out[key] = json!(bins);
+}
+
+fn skew_hist_r(out: &mut serde_json::Value) {
+    skew_hist_channel(out, "r");
+}
+
+fn skew_hist_g(out: &mut serde_json::Value) {
+    skew_hist_channel(out, "g");
+}
+
+fn skew_hist_b(out: &mut serde_json::Value) {
+    skew_hist_channel(out, "b");
+}
+
+fn skew_hist_y(out: &mut serde_json::Value) {
+    skew_hist_channel(out, "y");
+}
+
+fn inflate_hist_count(out: &mut serde_json::Value) {
+    let n = out["count"].as_u64().unwrap();
+    // 200 倍して clip_bp * N の閾値を大きくずらす（元が恒等でも非恒等でも必ず結果が変わる）
+    out["count"] = json!(n.saturating_mul(200).max(1000));
+}
 
 /// キャンバス全体の矩形。
 fn canvas_rect(out: &serde_json::Value) -> serde_json::Value {
@@ -1017,6 +1100,72 @@ fn split_by_the_guessed_grid_keeps_every_pixel(engine: &Engine, p: &Pair) -> Res
             return Err(format!(
                 "並べたシートを推定した格子で分けても元のフレームに戻らない（{seed}）"
             ));
+        }
+    }
+    Ok(())
+}
+
+/// 自動レベルの結果が、`image.histogram` から純粋関数で求めた `adjust.levels` の結果と一致する（グレーはグレーのまま）。
+fn auto_levels_matches_levels_from_histogram(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::ops::adjust::auto_levels::auto_levels_params;
+    for (name, input) in p.analysis_inputs(engine)? {
+        let hist = p.analyze::<Histogram>(engine, &input, &NoParams {})?;
+        for (clip, per_channel) in [(0.1, false), (2.0, false), (1.5, true)] {
+            let got = p.apply(
+                engine,
+                json!({ "clip": clip, "perChannel": per_channel }),
+                &input,
+            )?;
+            let lp = auto_levels_params(&hist, clip, per_channel);
+            // グレー入力で perChannel: true のときは adjust.levels は RGB へ広げるが、auto_levels はグレーを保つ
+            let is_gray = matches!(
+                input.shape(),
+                kura_engine::Shape::Image { fmt, .. }
+                    if kura_engine::imaging::pixels::is_gray(fmt)
+            );
+            let want_lp = if is_gray && per_channel {
+                // グレーは R = G = B = Y のため master に写せば形式も画素も一致
+                auto_levels_params(&hist, clip, false)
+            } else {
+                lp
+            };
+            let want = apply_op(
+                engine,
+                "adjust.levels",
+                1,
+                serde_json::to_value(&want_lp).map_err(err)?,
+                &input,
+            )?;
+            if got.digest().map_err(err)? != want.digest().map_err(err)? {
+                return Err(format!(
+                    "auto_levels({clip}, {per_channel}) と levels が一致しない（{name}）"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 自動ホワイトバランスの結果が、`image.histogram` から純粋関数で求めた `adjust.white_balance` の結果と一致する。
+fn auto_white_balance_matches_wb_from_histogram(engine: &Engine, p: &Pair) -> Result<(), String> {
+    use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
+    for (name, input) in p.analysis_inputs(engine)? {
+        let hist = p.analyze::<Histogram>(engine, &input, &NoParams {})?;
+        for amount in [0.0, 50.0, 100.0] {
+            let got = p.apply(engine, json!({ "amount": amount }), &input)?;
+            let wb = auto_white_balance_params(&hist, amount);
+            let want = apply_op(
+                engine,
+                "adjust.white_balance",
+                1,
+                serde_json::to_value(&wb).map_err(err)?,
+                &input,
+            )?;
+            if got.digest().map_err(err)? != want.digest().map_err(err)? {
+                return Err(format!(
+                    "auto_white_balance({amount}) と white_balance が一致しない（{name}）"
+                ));
+            }
         }
     }
     Ok(())

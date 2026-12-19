@@ -87,10 +87,13 @@ function viewDto(rev = 1): EditViewDto {
     height: 1,
     frames: [],
     format: null,
+    colorSpace: 'srgb',
+    unmanagedColorProfile: null,
     tile: 256,
     changed: { type: 'all' },
     metaChanged: false,
     warnings: [],
+    nodes: [],
     drawnNodes: 0,
     ms: 1,
   };

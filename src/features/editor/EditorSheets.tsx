@@ -492,7 +492,9 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
     case 'saveAs':
       return <SaveAsSheet />;
     case 'saveRecipe':
-      return <SaveRecipeSheet closeAfter={sheet.closeAfter} />;
+      return (
+        <SaveRecipeSheet closeAfter={sheet.closeAfter} presetDefaults={sheet.presetDefaults} />
+      );
     case 'revert':
       return <RevertSheet to={0} />;
     case 'restore':

@@ -90,6 +90,9 @@ struct PlannedNode {
     inferred: Inferred,
     /// 描く前に解く解析（操作の申告。§11.2）。外したノードと持ち上げたノードは空。
     needs: Vec<Need>,
+    /// 各解析を解く元のポート（`needs` と同じ長さ）。等倍のノードは `inputs[need.input]`、
+    /// プレビュー段の `ScaledFullAnalysis` ノードは継ぎ目の等倍ポート（`seam_port`）を指す。
+    need_ports: Vec<PortRef>,
     /// 出力の値の解像度の段（0 は等倍。プレビューの段の計画の、継ぎ目の縮小とその後ろのノードが 1〜を持つ）。キャッシュの
     /// 指紋に入る（継ぎ目までのノードは等倍の計画と同じ指紋になる）。
     level: u8,
@@ -118,6 +121,11 @@ impl Plan {
     /// 出力の形（描かずに分かる）。
     pub fn output_shapes(&self) -> Vec<(OutputId, Shape)> {
         self.outputs.iter().map(|(id, _, s, _)| (*id, *s)).collect()
+    }
+
+    /// 主入力の ID（`InputRole::Primary` のスロット。ない計画は None）。
+    pub fn primary(&self) -> Option<InputId> {
+        self.primary
     }
 
     /// ノードの推論の結果（エディタの表示用）。
@@ -175,6 +183,22 @@ impl Plan {
         self.level
     }
 
+    /// ポートの段（入力は 0、ノードはそのノードの段）。
+    pub(super) fn port_level(&self, r: &PortRef) -> Option<u8> {
+        match r {
+            PortRef::Input { .. } => Some(0),
+            PortRef::Node { id } => self.nodes.iter().find(|n| n.id == *id).map(|n| n.level),
+        }
+    }
+
+    /// 指定したノードの入力ポート（エディタの［自動］が入力 0 の指紋・前段をたどるのに使う）。
+    pub fn node_inputs(&self, id: NodeId) -> Option<&[PortRef]> {
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.inputs.as_slice())
+    }
+
     /// ノード i を描いたあとに落とす値の ID（最後の使い手の表。テストと、計画を作り直す実行器が照らす）。
     pub fn released_after(&self, index: usize) -> &[NodeId] {
         self.release.get(index).map_or(&[], Vec::as_slice)
@@ -213,6 +237,54 @@ impl Plan {
         }
         None
     }
+
+    /// 出力 `output` の空間の写しの連鎖（M19 段 7。比較ビューポート写像・WB スポイトの逆写像）：出力のポートから各ノードの
+    /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写しは
+    /// `Identity`。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
+    pub fn space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
+        let (_, mut at, _, _) = *self.outputs.iter().find(|o| o.0 == output)?;
+        let mut links = Vec::new();
+        for _ in 0..=self.nodes.len() {
+            let id = match at {
+                PortRef::Input { .. } => {
+                    links.reverse();
+                    return Some(links);
+                }
+                PortRef::Node { id } => id,
+            };
+            let node = self.nodes.iter().find(|n| n.id == id)?;
+            let from = *node.inputs.first()?;
+            let input = match from {
+                PortRef::Input { id } => *self.inputs.get(&id)?,
+                PortRef::Node { id } => self.nodes.iter().find(|n| n.id == id)?.inferred.shape,
+            };
+            links.push(SpaceLink {
+                node: node.id,
+                op: node.op.id().to_string(),
+                enabled: node.enabled,
+                space: node.inferred.space.clone(),
+                input,
+                output: node.inferred.shape,
+            });
+            at = from;
+        }
+        None
+    }
+}
+
+/// 空間の写しの連鎖の 1 つ（[`Plan::space_chain`]）：ノードと、その入力 0 から出力への空間の写し。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpaceLink {
+    pub node: NodeId,
+    /// 操作の ID。
+    pub op: String,
+    pub enabled: bool,
+    /// 入力 0 → 出力の空間の写し（外したノードは `Identity`）。
+    pub space: SpaceMap,
+    /// 入力 0 の形。
+    pub input: Shape,
+    /// 出力の形。
+    pub output: Shape,
 }
 
 /// 時間の写しの連鎖の 1 つ（[`Plan::time_chain`]）：ノードと、その入力 0 から出力への時間の写し。
@@ -239,7 +311,7 @@ fn release_schedule(
     let mut last: BTreeMap<NodeId, usize> = BTreeMap::new();
     for (i, node) in nodes.iter().enumerate() {
         last.insert(node.id, i);
-        for r in &node.inputs {
+        for r in node.inputs.iter().chain(&node.need_ports) {
             if let PortRef::Node { id } = r {
                 last.insert(*id, i);
             }
@@ -713,6 +785,19 @@ impl Engine {
         inferred: Inferred,
         in_shapes: &[Shape],
     ) -> Result<PlannedNode, Issues> {
+        self.finish_node_with_need_shapes(parts, lifted, inferred, in_shapes, in_shapes)
+    }
+
+    /// `finish_node` の本体（`need_shapes` は解析を申告する先の形：等倍では `in_shapes`、プレビュー段の
+    /// `ScaledFullAnalysis` では等倍の入力の形）。
+    fn finish_node_with_need_shapes(
+        &self,
+        parts: NodeParts,
+        lifted: bool,
+        inferred: Inferred,
+        in_shapes: &[Shape],
+        need_shapes: &[Shape],
+    ) -> Result<PlannedNode, Issues> {
         let id = parts.id;
         let one = |code: IssueCode, msg: &str| Issues::one(Issue::error(code, msg).at(id));
         let inferred = if parts.enabled {
@@ -737,13 +822,21 @@ impl Engine {
         }
         // 申告した解析（外したノードは描かないので解かない。持ち上げる操作は申告できない）
         let needs = if parts.enabled && !lifted {
-            self.plan_needs(parts.op.as_ref(), parts.params.as_ref(), in_shapes)
+            self.plan_needs(parts.op.as_ref(), parts.params.as_ref(), need_shapes)
                 .map_err(|i| i.at(id))?
         } else {
             Vec::new()
         };
+        let mut need_ports = Vec::with_capacity(needs.len());
+        for need in &needs {
+            let Some(&port) = parts.inputs.get(need.input) else {
+                return Err(one(IssueCode::BadInput, "解析する入力のポートがありません"));
+            };
+            need_ports.push(port);
+        }
         Ok(PlannedNode {
             needs,
+            need_ports,
             level: 0,
             id,
             op: parts.op,
@@ -803,10 +896,21 @@ impl Engine {
             }
             let ins = node_inputs(node, &values, &input_values)?;
             let (out, node_warnings) = if node.enabled {
-                let run =
-                    self.run_node(plan, node, &ins, &source, mon, &mut |need, v, a, acx| {
+                let need_vals = node_need_values(node, &values, &input_values);
+                let run = self.run_node(
+                    plan,
+                    node,
+                    &ins,
+                    &need_vals,
+                    &source,
+                    mon,
+                    &mut |_k, need, v, a, acx| {
+                        let v = v.ok_or_else(|| {
+                            EngineError::Internal("解析する入力の値がありません".into())
+                        })?;
                         solver.solve(node.id, need, v, a, acx)
-                    })?;
+                    },
+                )?;
                 let mut all = run.apply_warnings;
                 all.extend(run.map_warnings);
                 (run.value, all)
@@ -862,35 +966,46 @@ impl Engine {
 
     /// 有効なノード 1 つを描く：申告した解析を `solve` で解いて文脈に入れ、操作を当ててメタデータを写す。
     /// 操作が申告していない解析をその場で解いたら内部の誤り。`render` と `render_cached` が同じ道を通る。
+    #[allow(clippy::too_many_arguments)]
     fn run_node(
         &self,
         plan: &Plan,
         node: &PlannedNode,
         ins: &[Value],
+        need_vals: &[Option<Value>],
         source: &Digest,
         mon: &dyn Monitor,
         solve: &mut SolveFn<'_>,
     ) -> Result<NodeRun, EngineError> {
-        // 段の値は解析に使わない（段の計画は、解析を申告するノードを継ぎ目の後ろに置かない）
+        // 段の値は解析に使わない：縮小段のノードが解析を申告できるのは、全 need_ports が等倍（level 0）を指すときだけ
         if node.level != 0 && !node.needs.is_empty() {
-            return Err(EngineError::Internal(format!(
-                "{} が縮小の段の値に解析を当てようとしました",
-                node.op.id()
-            )));
+            let all_full = node.need_ports.len() == node.needs.len()
+                && node
+                    .need_ports
+                    .iter()
+                    .all(|r| plan.port_level(r) == Some(0));
+            if !all_full {
+                return Err(EngineError::Internal(format!(
+                    "{} が縮小の段の値に解析を当てようとしました",
+                    node.op.id()
+                )));
+            }
         }
         let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules);
-        // 申告した解析を先に解く（render_cached では、入力の指紋 × ID × 版 × 引数で引いたキャッシュから）
-        for need in &node.needs {
+        // 申告した解析を先に解く（render_cached では、need_ports の等倍指紋 × ID × 版 × 引数で引いたキャッシュから。
+        // preload は Op::apply が実際に受け取る ins[need.input]（段 k なら縮小段の値）に紐づけて登録する）
+        for (k, need) in node.needs.iter().enumerate() {
             let a = self.solvable(need)?;
-            let v = ins
+            let apply_v = ins
                 .get(need.input)
                 .ok_or_else(|| EngineError::Internal("解析する入力の値がありません".into()))?;
+            let solve_v = need_vals.get(k).and_then(Option::as_ref);
             let acx = AnalyzeCx {
                 mon,
                 limits: &self.limits,
             };
-            let out = solve(need, v, a.as_ref(), &acx).map_err(|e| e.at(node.id))?;
-            cx.preload(need, v, out)?;
+            let out = solve(k, need, solve_v, a.as_ref(), &acx).map_err(|e| e.at(node.id))?;
+            cx.preload(need, apply_v, out)?;
         }
         let (value, map_warnings) =
             apply_node(plan.rules, node, ins, &mut cx, &mut |refs, _, cx| {
@@ -1241,8 +1356,15 @@ fn with_mapped_meta(
     })
 }
 
-/// 申告した解析を解く口（`render` は `Solver`、`render_cached` はキャッシュ）。
-type SolveFn<'a> = dyn FnMut(&Need, &Value, &dyn DynAnalysis, &AnalyzeCx<'_>) -> Result<AnyOutput, EngineError>
+/// 申告した解析を解く口（`render` は `Solver`、`render_cached` はキャッシュ。`Option<&Value>` はキャッシュ当たり・
+/// `!verify` の高速パスで等倍の上流値を作らないとき None になる）。
+type SolveFn<'a> = dyn FnMut(
+        usize,
+        &Need,
+        Option<&Value>,
+        &dyn DynAnalysis,
+        &AnalyzeCx<'_>,
+    ) -> Result<AnyOutput, EngineError>
     + 'a;
 
 /// 有効なノード 1 つを描いた結果。警告は、操作の警告とメタデータを写したときの警告を分けて持つ（並びは操作 → 写し）。
@@ -1268,6 +1390,18 @@ fn node_inputs(
         .map(|r| lookup(values, inputs, r))
         .collect::<Option<_>>()
         .ok_or_else(|| EngineError::Internal("入力の値がありません".into()))
+}
+
+/// 申告した解析の入力ポートの値（キャッシュに当たった高速パスで上流を省いたポートは None）。
+fn node_need_values(
+    node: &PlannedNode,
+    values: &BTreeMap<NodeId, Value>,
+    inputs: &BTreeMap<InputId, Value>,
+) -> Vec<Option<Value>> {
+    node.need_ports
+        .iter()
+        .map(|r| lookup(values, inputs, r))
+        .collect()
 }
 
 /// 外したノードは入力 0 をそのまま通す。
@@ -1393,6 +1527,9 @@ mod tests {
         let mut bumped = AnalysisRegistry::empty();
         bumped.add_current::<OpaqueBoundsV2>().unwrap();
         bumped.add_legacy::<OpaqueBounds>().unwrap();
+        bumped
+            .add_current::<crate::analysis::image::histogram::Histogram>()
+            .unwrap();
         bumped.add_current::<LoudnessGating>().unwrap();
         bumped
             .add_current::<crate::analysis::audio::eq_state::EqState>()
@@ -1416,6 +1553,9 @@ mod tests {
         // 申告される解析に今の版がない（旧版だけ）ときも断る
         let mut only_legacy = AnalysisRegistry::empty();
         only_legacy.add_legacy::<OpaqueBounds>().unwrap();
+        only_legacy
+            .add_current::<crate::analysis::image::histogram::Histogram>()
+            .unwrap();
         only_legacy.add_current::<LoudnessGating>().unwrap();
         only_legacy
             .add_current::<crate::analysis::audio::eq_state::EqState>()

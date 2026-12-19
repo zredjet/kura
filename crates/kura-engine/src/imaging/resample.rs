@@ -18,10 +18,9 @@
 //!    （戻す値 v は、`decode((v + 0.5)/M)` のしきい値の表で、いちばん近い符号化の値を選ぶ）。アルファは `⌊a·M + 0.5⌋`。
 //!    出力の形式は入力のまま（Indexed8 は Rgba8）。
 
-use std::sync::OnceLock;
-
 use crate::error::EngineError;
 use crate::geom::IRect;
+use crate::imaging::linear::{encode, tables};
 use crate::imaging::pixels::{channel_max, is_16, is_gray, read_rgba, write_rgba};
 use crate::math;
 use crate::monitor::Monitor;
@@ -277,52 +276,6 @@ pub fn taps(inn: u32, out: u32, filter: Filter) -> Vec<Taps> {
             Taps { start, weights }
         })
         .collect()
-}
-
-fn srgb_to_linear(v: f64) -> f64 {
-    if v <= 0.040_45 {
-        v / 12.92
-    } else {
-        math::pow((v + 0.055) / 1.055, 2.4)
-    }
-}
-
-struct Tables {
-    dec: Vec<f32>,
-    /// `enc[v] = decode((v + 0.5)/M)`。線形光の値 l は、`enc[v] ≤ l` となる v の数に符号化する。
-    enc: Vec<f32>,
-}
-
-fn tables(sixteen: bool) -> &'static Tables {
-    static T8: OnceLock<Tables> = OnceLock::new();
-    static T16: OnceLock<Tables> = OnceLock::new();
-    let build = |max: u32| Tables {
-        dec: (0..=max)
-            .map(|v| srgb_to_linear(f64::from(v) / f64::from(max)) as f32)
-            .collect(),
-        enc: (0..max)
-            .map(|v| srgb_to_linear((f64::from(v) + 0.5) / f64::from(max)) as f32)
-            .collect(),
-    };
-    if sixteen {
-        T16.get_or_init(|| build(65_535))
-    } else {
-        T8.get_or_init(|| build(255))
-    }
-}
-
-/// しきい値の表で、線形光の値をいちばん近い符号化の値にする（表は狭義に増える）。
-fn encode(l: f32, enc: &[f32]) -> u32 {
-    let (mut lo, mut hi) = (0usize, enc.len());
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if enc[mid] <= l {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    lo as u32
 }
 
 fn clamp01(x: f32) -> f32 {
