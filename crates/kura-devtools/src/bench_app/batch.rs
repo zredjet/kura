@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] [--runs 3] [--e4 20] [--quick]
-//!                           [--audio] [--json <file>] [--markdown <file|->] [--keep]
+//!                           [--audio | --adjust] [--json <file>] [--markdown <file|->] [--keep]
 //! ```
 //!
 //! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ絵・同じ PNG の設定 `bulk_png`）を `--work`
@@ -51,7 +51,7 @@ use super::{Recorder, Report, Row, Verdict};
 use crate::bench_edit::{load1, loadavg};
 
 const USAGE: &str = "使い方: kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] \
-                     [--runs 3] [--e4 20] [--quick] [--audio] [--json <file>] [--markdown <file|->] [--keep]";
+                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust] [--json <file>] [--markdown <file|->] [--keep]";
 
 /// NFR-14 の目標（ミリ秒）。
 const NFR14_MS: f64 = 5000.0;
@@ -96,6 +96,84 @@ pub(crate) fn dyn_recipe_doc() -> Result<Graph, String> {
     Ok(g)
 }
 
+/// M19 画像調整レシピの名前（M19 段 8）。
+pub(crate) const ADJUST_RECIPE_NAME: &str = "M19 写真調整・効果・回転・自動補正";
+
+/// M19 画像調整のレシピ（自動レベル → 自動 WB → 露光 → トーン → カーブ → 自然な彩度 → 水平補正 rotate(crop) →
+/// ぼかし → ビネット → 種つき粒子。元と同じ JPEG へ保存でき、E4・自動補正の個別解析・種つき決定性をまとめて検証する）。
+pub(crate) fn adjust_recipe_doc() -> Result<Graph, String> {
+    let mut g = Graph::new_single();
+    for (op, params, seed) in [
+        (
+            "adjust.auto_levels",
+            json!({ "clip": 0.5, "perChannel": false }),
+            0u64,
+        ),
+        ("adjust.auto_white_balance", json!({ "amount": 80.0 }), 0),
+        ("adjust.exposure", json!({ "ev": 0.25 }), 0),
+        (
+            "adjust.tone",
+            json!({ "contrast": 12.0, "highlights": -10.0, "shadows": 15.0 }),
+            0,
+        ),
+        (
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.25, 0.22], [0.75, 0.78], [1.0, 1.0]] }),
+            0,
+        ),
+        ("adjust.vibrance", json!({ "vibrance": 15.0 }), 0),
+        (
+            "image.rotate",
+            json!({ "angle": 3.5, "canvas": "crop", "filter": "lanczos3" }),
+            0,
+        ),
+        ("filter.gaussian_blur", json!({ "radius": 1.5 }), 0),
+        (
+            "filter.vignette",
+            json!({ "amount": -20.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0 }),
+            0,
+        ),
+        (
+            "filter.noise",
+            json!({ "amount": 8.0, "monochrome": false }),
+            19,
+        ),
+    ] {
+        g.push_linear(op, 1, params, seed)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(g)
+}
+
+/// M19 写真入力の名前。
+pub(crate) fn photo_name(i: usize) -> String {
+    format!("photo-{i:04}.jpg")
+}
+
+/// M19 写真入力の JPEG を書く（件ごとに種を変えて中身とヒストグラムを別にする）。
+pub(crate) fn write_adjust_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
+    use kura_engine::testgen::InputGen;
+    use kura_engine::testing::bench::cases::save_jpeg;
+    std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
+    let codecs = crate::app_codecs(src);
+    let (w, h) = if quick { (120, 80) } else { (640, 480) };
+    let opts = save_jpeg();
+    for i in 0..n {
+        let v = InputGen::Photo {
+            w,
+            h,
+            seed: 100 + i as u64,
+        }
+        .generate()
+        .map_err(|e| e.to_string())?;
+        let (bytes, _) = codecs
+            .encode_bytes(&v, "jpeg", &opts, &NoMonitor)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(src.join(photo_name(i)), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 音声の入力の名前。
 pub(crate) fn voice_name(i: usize) -> String {
     format!("voice-{i:04}.wav")
@@ -129,6 +207,8 @@ struct Opts {
     quick: bool,
     /// 入力を音声にし、レシピ「コンプ → リミッター」を当てる（M18 段 6）。
     audio: bool,
+    /// 入力を合成写真 JPEG にし、M19 調整・効果・回転・自動補正のレシピを当てる（M19 段 8）。
+    adjust: bool,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
     keep: bool,
@@ -144,6 +224,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         e4: 20,
         quick: false,
         audio: false,
+        adjust: false,
         json: None,
         markdown: None,
         keep: false,
@@ -164,6 +245,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--e4" => o.e4 = number(it.next(), "--e4")?,
             "--quick" => o.quick = true,
             "--audio" => o.audio = true,
+            "--adjust" => o.adjust = true,
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
@@ -172,6 +254,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     if o.work.is_none() {
         return Err(USAGE.into());
+    }
+    if o.audio && o.adjust {
+        return Err(format!(
+            "--audio と --adjust は同時に指定できません\n{USAGE}"
+        ));
     }
     if o.quick {
         o.items = o.items.min(24);
@@ -426,17 +513,22 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         // quick は 1 秒（debug でも回る長さ）
         write_audio_inputs(&src, opts.items, if opts.quick { 1 } else { AUDIO_SECS })?;
         ("wav", AUDIO_RECIPE_NAME, voice_name)
+    } else if opts.adjust {
+        write_adjust_inputs(&src, opts.items, opts.quick)?;
+        ("jpg", ADJUST_RECIPE_NAME, photo_name)
     } else {
         write_inputs(&src, opts.items)?;
         ("png", RECIPE_NAME, sprite_name)
     };
     let graph = if opts.audio {
         dyn_recipe_doc()?
+    } else if opts.adjust {
+        adjust_recipe_doc()?
     } else {
         bulk_doc().map_err(|e| e.to_string())?
     };
-    // 音声の一括の時間は記録だけ（目標なし）
-    let goal = (!opts.audio).then_some(NFR14_MS);
+    // 音声と M19 調整の一括の時間は記録だけ（目標なし）
+    let goal = (!opts.audio && !opts.adjust).then_some(NFR14_MS);
     let env = super::env_json(json!({
         "bench": "batch",
         "items": opts.items,
@@ -456,6 +548,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
     let save_as_label = format!("別名 {kind}×{}", opts.items);
     let (over_case, save_as_case) = if opts.audio {
         ("batch-audio-overwrite", "batch-audio-save-as")
+    } else if opts.adjust {
+        ("batch-adjust-overwrite", "batch-adjust-save-as")
     } else {
         ("batch-overwrite", "batch-save-as")
     };
@@ -649,6 +743,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
     let report = Report {
         title: if opts.audio {
             "bench batch --audio（音声の一括加工のジョブの通し：コンプ → リミッター。start_batch → Done の知らせ。E4 のアプリの道）"
+        } else if opts.adjust {
+            "bench batch --adjust（M19 画像調整・効果・回転・自動補正の一括加工のジョブの通し。start_batch → Done の知らせ。E4 のアプリの道）"
         } else {
             "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）"
         },
@@ -704,6 +800,8 @@ mod tests {
         assert!(parse(&args("--items 3")).is_err());
         assert!(parse(&args("--work w --items 0")).is_err());
         assert!(parse(&args("--work w --bogus")).is_err());
+        assert!(parse(&args("--work w --audio --adjust")).is_err());
+        assert!(parse(&args("--work w --adjust")).unwrap().adjust);
     }
 
     /// 極小の大きさで通しで回す（debug。取り込み・別名と上書きの一括・後のジョブ・エディタで保存した結果との照らし）。
@@ -771,5 +869,40 @@ mod tests {
         assert_ne!(read(0), read(1));
         assert_ne!(read(1), read(2));
         assert_eq!(read(0).len(), 44 + 48_000 * 4);
+    }
+
+    /// M19 画像調整（M19 段 8）：合成写真 JPEG 6 件に調整・効果・回転・自動補正レシピを一括適用し、
+    /// エディタ保存とバイト一致（E4）する。時間は記録だけ（判定しない）。
+    #[test]
+    fn quick_adjust_run_applies_m19_recipe_and_matches_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("r.json");
+        let a = vec![
+            "--work".to_string(),
+            dir.path().join("w").display().to_string(),
+            "--quick".into(),
+            "--adjust".into(),
+            "--items".into(),
+            "6".into(),
+            "--json".into(),
+            out.display().to_string(),
+        ];
+        run(&a).unwrap();
+        let j: J = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let rows = j["rows"].as_array().unwrap();
+        for case in [
+            "batch-adjust-save-as",
+            "batch-adjust-overwrite",
+            "e4-editor",
+        ] {
+            assert!(rows.iter().any(|r| r["case"] == case), "{case}");
+        }
+        let e4 = rows.iter().find(|r| r["case"] == "e4-editor").unwrap();
+        assert_eq!(e4["verdict"], "pass", "{e4}");
+        let over = rows
+            .iter()
+            .find(|r| r["case"] == "batch-adjust-overwrite" && r["metric"] == "job")
+            .unwrap();
+        assert_ne!(over["verdict"], "fail", "{over}");
     }
 }

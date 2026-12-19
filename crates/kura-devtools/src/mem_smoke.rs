@@ -563,6 +563,54 @@ mod tests {
                 format_out: "png",
                 opts: || json!({ "compression": "fast" }),
             },
+            Case {
+                name: "jpeg-24mp-m19-chain-auto-jpeg",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 15,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    let mut g = Graph::new_single();
+                    for (op, params) in [
+                        (
+                            "adjust.auto_levels",
+                            json!({ "clip": 0.5, "perChannel": false }),
+                        ),
+                        ("adjust.exposure", json!({ "ev": 0.35 })),
+                        (
+                            "adjust.tone",
+                            json!({ "contrast": 12.0, "highlights": -15.0, "shadows": 20.0 }),
+                        ),
+                        (
+                            "adjust.curves",
+                            json!({ "master": [[0.0, 0.0], [0.25, 0.21], [0.75, 0.80], [1.0, 1.0]] }),
+                        ),
+                        (
+                            "adjust.hsl",
+                            json!({ "mode": "adjust", "saturation": 10.0 }),
+                        ),
+                        ("adjust.vibrance", json!({ "vibrance": 15.0 })),
+                        (
+                            "filter.vignette",
+                            json!({ "amount": -20.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0 }),
+                        ),
+                    ] {
+                        g.push_linear(op, 1, params, 0).unwrap();
+                    }
+                    g
+                },
+                format_out: "jpeg",
+                opts: || json!({ "quality": 90 }),
+            },
         ]
     }
 

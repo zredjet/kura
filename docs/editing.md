@@ -1344,7 +1344,7 @@ pub struct Limits { max_dim, max_pixels, max_frames, max_value_bytes, max_audio_
   - 段 6 の音声のデコーダの上限：symphonia・nanomp3 に渡すファイルは `max_value_bytes` まで読み込む。長さはデコードせずに数え（パケットの長さの和・MP3 のフレームの走査）、形を上限（`max_audio_frames`・`max_value_bytes`・`max_channels`・`max_sample_rate`）で確かめてから確保する。デコードの途中でも形の上限を超えたら止める。Vorbis は codebook の表の大きさを渡す前に見積もって断る。AIFF の COMM は 279 バイトまで、MARK・INST・テキストは WAV と同じ予算（マーカーの上限・`max_meta_bytes`）。symphonia の panic は `codec::contain` が受け止める。
   - 段 9 の外部のツールと OS の機能（詳しくは §9.8）：ffmpeg は入力をファイルのパスで渡し、分離器・デコーダ・プロトコルをホワイトリストで固定し、環境変数を消して新しいプロセスグループで動かし、見張りが中止・無出力・時間切れ・出力の上限でグループごと止める。出力（WAV）は上限で確かめてから確保する。ImageIO の展開は専用のスレッドで行い、時間切れで見捨てる（壊れた HEIC で戻らないことがある）。Swift の側は大きさをすべて確かめ、Rust が確保した領域にだけ書く。
   - パーサー（PNG・JPEG・GIF・WebP・aseprite・PSD・SVG・WAV・AIFF・FLAC・MP3・Ogg・m4a・AAC・アンカー・文書の読み込み・文書の部品）はファズにかける。
-    - `fuzz/`（workspace の外。`cargo +nightly fuzz run <対象>`。対象は `kura_engine::testing::fuzz_decode`・`fuzz_encode`・`fuzz_peaks`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`（M16 段 6。zlib・deflate の展開を 3 つの受け付けで）・`fuzz_deflate`（M16 段 7。3 つの段で圧縮して元に戻ること・入力を渡す切れ目で変わらないこと）・`fuzz_png_write`（M16 段 7。入力から作った画像・APNG を書いて読み直すと同じ値）・`fuzz_lzw`（M16 段 8。GIF の LZW の展開と往復）・`eq_args`（M17 段 9。イコライザの引数）・`dyn_args`（M18 段 6。ダイナミクスの引数）を呼ぶだけ）は、カバレッジを見ながら長く回す。nightly と cargo-fuzz が要る。
+    - `fuzz/`（workspace の外。`cargo +nightly fuzz run <対象>`。対象は `kura_engine::testing::fuzz_decode`・`fuzz_encode`・`fuzz_peaks`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`（M16 段 6。zlib・deflate の展開を 3 つの受け付けで）・`fuzz_deflate`（M16 段 7。3 つの段で圧縮して元に戻ること・入力を渡す切れ目で変わらないこと）・`fuzz_png_write`（M16 段 7。入力から作った画像・APNG を書いて読み直すと同じ値）・`fuzz_lzw`（M16 段 8。GIF の LZW の展開と往復）・`eq_args`（M17 段 9。イコライザの引数）・`dyn_args`（M18 段 6。ダイナミクスの引数）・`icc`（M19 段 6。ICC プロファイルの解析）・`m19_args`（M19 段 8。画像の調整・効果・任意角度回転・自動補正の引数）を呼ぶだけ）は、カバレッジを見ながら長く回す。nightly と cargo-fuzz が要る。
     - `tests/fuzz_smoke.rs` は同じ口を stable で回す変異のファズ。種（各形式の小さなファイル・フィクスチャ・文書）をバイトの書き換え・挿入・削除・つなぎ合わせで崩す。ふだんの `cargo test` で対象ごとに 150 回（`quick`）、`KURA_FUZZ_SECS=<秒> cargo test --release -p kura-engine --test suite fuzz_smoke::long -- --ignored` で長く回す（`KURA_FUZZ_ONLY=svg,wav` で対象を選べる）。見つけた入力は `target/fuzz-smoke/` に残し、`replay` で流し直す。
     - 文書のファズは、上限を絞ったエンジンで読み込み、小さな入力（画像・パレットの画像・フレームの列・音声、格子・ピボット・スライス付きのシート、ループ点・マーカー付きの音声）で計画を作って描くところまで流す（段 5 から。新しい操作の実行の経路とメタデータの写し方にも届く）。追記だけの引数（`actions` の列）を持つノードは、途中で切って差分の適用（`Op::apply_appended`）が全体を当て直したものと同じかも照らす（E21）。段 10 から実行器も差分を使うので、実行器の経路（セッションで追記して `compile_snapshot` と `render_cached` の差分の適用で描く）も、文書のファズのセッションの道の照合（`testing::snapshot`）と `tests/e4.rs` の `appended_in_executor_equals_full` で照らす。
     - デコーダのファズは、上限を絞って（`testing::fuzz_limits`）その形式のすべてのデコーダ（旧版を含む）で形と中身を読み、自分のコードの panic（panic の場所が `crates/kura-engine/src/` のもの。`testing::catch_own_panic` が panic のフックで見分ける）・形と中身の食い違い・`Internal` を見つけたものとして扱う。壊れたファイルとしてのエラーと第三者のクレートの panic（`codec::contain` がエラーに変える）は正しい振る舞い。
@@ -2494,25 +2494,27 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **プリセット**：`doc::compose_at(base, recipe, at, ComposeOutput::KeepBase)`＋既存 `Edit::Replace` を `Step::ApplyPreset { recipe_id, at }` として 1 手（Undo 1 手）で適用する。`RecipeSummaryDto.ops` から画像 `each` レシピのみを抽出し、レシピ見本モードでは非表示とする。
 - **形式拡張表示**：`EditImageViewDto.nodes: Vec<EditImageNodeInfoDto { id, in_format, out_format, mappable_from_output }>` を `Plan::space_chain` から返し、スタック上の最初の拡張 1 ノード（`image.convert` 除く）へ `RGB へ`／`RGBA へ` バッジと理由注記を、「操作を追加」へ挿入位置に基づく事前バッジを表示する。
 
-### 19.8 一括加工（段 8）
+### 19.8 一括加工（段 8。2026-12-20 完了、ADR-259）
 
-- 調整・効果・回転・自動の操作はレシピに載り、一括で当てられる（エディタで当てた値と一括の値はバイト単位で一致。E4）。自動の操作はアイテムごとの解析で決まる。事前チェック（ADR-195）の見積もりに新しい操作の作業領域（`work_bytes`。段 3・4 で申告したもの）が入ることを確かめる。
+- 調整 12・効果 4（種つき `filter.noise` を含む）・任意角回転 1・自動補正 2 の全 19 操作はレシピに載り、一括で当てられる（上書き・別名・編集済みへの継ぎ足し・一括 Undo とも通し確認済み）。
+- **E4 バイト一致・アイテム別解析・決定性**：`batch_tests::b18_m19_image_recipes_match_editor_e4` で 7 種入力（`Rgb8` 暗暖・明寒、`Rgba8`、`Gray8`、`Indexed8`、Display P3 ICC 付き、`Rgb16`）すべてについて、実エディタ保存（`editor::open` → `Edit::Replace` → `editor::save`）と一括保存の出力ファイル BLAKE3 ハッシュがバイト単位で完全一致すること、自動補正がアイテムごとに独立に解析されること、種つき `filter.noise` がスレッド数（1 vs 4）によらずバイト一致することを確認した。さらに `kura-devtools bench batch --adjust`（640×480 JPEG 100 件・M19 10 操作レシピ・`MacDurability`）でも E4 対象 10 件の食い違い 0 件を確認した。
+- **事前チェック見積もり（ADR-195）**：`batch_tests::c6_m19_precheck_work_bytes_format_widening_and_skips` で、`filter.gaussian_blur(σ=250)`・`filter.unsharp_mask(r=250)`・`image.rotate(15°, expand/crop, lanczos3)` の `Op::work_bytes` が `precheck(...).memory_peak` に確実に反映されること（同一出力サイズの `rotate(expand, nearest)` より大きいことを含む）、狭いメモリ予算での成功／`TooLarge` 予測が実一括実行結果と完全一致すること、`Gray8 → Rgb8` の 3 倍ディスク見積もり・`rotate(keep)`＋JPEG の `Loss::Alpha`・`auto_*` の音声／`Frames` に対する `NotApplicable` スキップ予測が実結果と一致することを確認した。
 
 ### 19.9 性能の目標と、段の中で決めること
 
-性能の目標の案（段で測ってから決め、新しい NFR（NFR-27 から）として requirements.md に足す。段 8 でまとめる）：
+段 8 の実測と利用者の承認（2026-12-20。ADR-259）により、以下のとおり目標を確定し `docs/requirements.md` の **NFR-27** および `crates/kura-engine/src/testing/bench.rs` の `TARGETS` に反映した（全実測表は `docs/architecture.md` §13「M19 の実測」）。
 
-| 項目 | 目標の案 |
+| 項目 | 確定した目標と結果（24MP 6000×4000・3 スレッド静穏回） |
 |---|---|
-| 調整・効果・回転の引数のドラッグ（24MP の段 2） | NFR-11（エンジンの中 25 ms・全体 50 ms）。表の操作は 16 ビットの表（65,536 × 3）を作る時間を含めて測る（段 1）。ぼかしの最大の半径（σ 250。段 2 で 62.5）も測り、満たせなければ理由を記録して利用者が決める |
-| 調整を重ねた鎖（24MP の段 2） | 典型の鎖（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット）の先頭の引数を動かす手も NFR-11 で測る（後ろのノードも段 2 で描き直すため。段 2・3） |
-| 自動の操作より前の手 | 案 1 なら NFR-11 の対象外（等倍を描き直す）。時間を測って記録する（段 5） |
-| 保存（24MP） | 今の保存に足す時間を、ぼかし σ 50・σ 250、回転 lanczos3 で測って決める（段 3・4） |
+| 調整・効果・回転の引数のドラッグ（24MP の段 2） | **NFR-11（エンジンの中 p95 ≤ 25 ms）**：16 ビット `levels`（65,536 × 3 LUT 毎回再構築）p95 4.94〜5.47 ms、ぼかし σ = 50 p95 9.10〜10.87 ms・σ = 250（8 ビット 9.59〜9.83 ms・16 ビット 17.65〜17.73 ms）、任意角回転 `crop` 8.61〜8.75 ms・`expand` 11.86〜12.07 ms、自動補正引数変更 2.00〜2.09 ms。すべて達成（ビネット `roundness < 0` のみ §19.10 段 3 のとおり記録して受け入れ） |
+| 調整を重ねた鎖（24MP の段 2） | **NFR-11（8 ビット判定・16 ビット記録）**：典型 6 操作鎖（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット `roundness = 0`）の先頭 `exposure` 変更は 8 ビット p95 18.80〜21.31 ms で達成、16 ビットは p95 31.70〜32.23 ms（4 スレッド 25.37〜26.57 ms・16 スレッド 12.34〜12.81 ms。ADR-254 のとおり記録して受け入れ） |
+| 自動の操作より前の手 | **NFR-11 対象外（範囲外の記録）**：案 1（`Preview::ScaledFullAnalysis`）により上流変更は等倍ヒストグラムを再計算するため対象外（`OUT_OF_SCOPE_AUTO_UPSTREAM`、3 スレッド p50 89.61〜95.97 ms・p95 92.32〜102.03 ms） |
+| 保存（24MP 等倍、JPEG q90） | **NFR-27（空グラフ基準との壁時計差の中央値）**：ガウスぼかし σ = 50 **≤ 200 ms**（実測 90.2〜93.0 ms・純描画増分 +133 ms）、ガウスぼかし σ = 250 **≤ 250 ms**（実測 133.4〜137.1 ms・純描画増分 +182 ms）、任意角回転 12.5° `crop` Lanczos3 **≤ 350 ms**（実測 211.7〜216.7 ms・純描画増分 +288 ms）。すべて達成（典型 6 鎖 +287.8〜+290.4 ms・回転 `expand` PNG fast +646.4〜+648.2 ms は参考記録） |
 
-段の中で決めること：
+段の中で決めること（すべて確定済み）：
 
 - 定数（k_t・k_g・a・k_b、トーンの白・黒の幅 0.25、ビネットの m0・f0・p の範囲、ノイズの σ の尺度と K の値）→ 段 1・2・3 で凍結した（トーンの a = 0.75・幅 0.25 は段 1、ホワイトバランスの k_t = 1・k_g = 0.25 とカラーバランスの k_b = 0.3 は段 2、ビネットの m0 = 0.4〜1.4・f0 = 0.05〜1.5・p = 2 + 6|r| とノイズの標準偏差 0.25·amount/100・K = 1_859_775_393 は段 3 で凍結した。§19.10・ADR-252〜254）
-- 16 ビットの表を作る時間（段 1。遅ければ作り方を変えるが、値は「全項目を f(v) で求める」のまま）
+- 16 ビットの表を作る時間 → 段 1 で全項目 `f(v)` 並列生成を実装し、段 8 の `bench edit`（`photo-adjust-lut-16bit`：`red`・`blue` 非恒等で 65,536 × 3 表を毎回再構築）で 3 スレッド p95 4.94〜5.47 ms と NFR-11 に十分な余裕があることを確認して確定した（ADR-252・ADR-259）
 - ぼかしの描き方（窓・帯）と固定小数の桁（2^24）、本物のガウスに替える σ の境（2）→ 段 3 で適応縦帯 3 段リングバッファ・固定小数 2^24・境 σ = 2.0 で凍結した（§19.10・ADR-254）
 - 回転の大きさの丸め・90° の倍数の中心の揃え方・`Reach::Rotate` の形・`size` を画面に出さない印 → 段 4 で凍結した（`crop` = `floor`・`expand` = `ceil`・`abs_cos_sin` 対称化・`anchor_offset(outer, inner, 1)`・`Reach::Rotate`・`ParamSpec.hidden`。§19.5・§19.10・ADR-255）
 - 自動の操作のプレビューの形（案 1 か案 2）→ 段 5 で案 1（`Preview::ScaledFullAnalysis`・単一継ぎ目・`need_ports`）に決めて実装した（§12.7・§19.3・§19.10・ADR-256）
@@ -2750,3 +2752,16 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `src/features/editor/image/widgets/` に `HistogramBox`（`kura.editor.histogramOpen` 保持、折りたたみ時 IPC 抑止）と 6 種の専用部品（`CurvesEditor`＋`curvesMath.ts`・`LevelsEditor`・`ColorBalanceEditor`・`ChannelMixerEditor`・`WhiteBalanceEditor`・`RotateEditor`）を実装し、`paramSend.ts` の `cancelParamDrag()` へ全ドラッグを統合、M6（他点・他欄 `f64` 非再量子化）・M3（出力／ノード入力ヒストグラム独立管理・supersede 自動再試行）を徹底した。
   - `CanvasController`・`imageStore.ts`・`imageKeys.ts`・`ImageParts.tsx`・`EditorCanvas.tsx`・`ToolSettings.tsx` に非破壊ホールド比較（独立 `compareTiles`・軸ごと `scaleX`/`scaleY`・解除時 0 ms 復元・JIS `]`/`}` 厳密除外・`data-key-owner` キー保護）・WB スポイト（逆写像不能時の自動ノード入力切替）・回転 3×3 水平確認グリッド・形式拡張バッジ（`formatWiden.ts`）・分類 2 列 `AddOpPopover`・`PresetPopover`（レシピ見本モード非表示）・`SaveRecipeSheet` `presetDefaults` を実装した。
   - `docs/design/mockups/ImageAdjust.html` を案 A アコーディオン・ホールド比較一本化へ同期し、全フロントエンド単体テスト・lint・typecheck・format 検証を通過した。
+
+**段 8（一括と締め）**（2026-12-20。ADR-259）：
+
+- **一括加工通し E4 と事前チェック C6（`crates/kura-core/src/edit/batch_tests.rs`・`crates/kura-devtools/src/bench_app/batch.rs`）**：
+  - `b18_m19_image_recipes_match_editor_e4`（B18）：M19 全 19 操作を含むレシピを `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムへ一括適用（上書き・別名・編集済み継ぎ足し・一括 Undo）し、実エディタ保存との BLAKE3 バイト完全一致（E4）、Display P3 ICC 保持、アイテム別自動補正解析、種つき `filter.noise` のスレッド数非依存決定性（1 vs 4 スレッド）を検証した。
+  - `c6_m19_precheck_work_bytes_format_widening_and_skips`（C6）：`gaussian_blur(σ=250)`・`unsharp_mask(r=250)`・`image.rotate(15°, expand/crop, lanczos3)` の `Op::work_bytes` が `precheck(...).memory_peak` に反映されること（`rotate(expand, lanczos3) > rotate(expand, nearest)` および `rotate(crop, lanczos3) > exposure`）、狭い予算での成功／`TooLarge` 予測と実実行結果の完全一致、`Gray8 → Rgb8` 3 倍ディスク見積もり・`rotate(keep)`＋JPEG の `Loss::Alpha`・`auto_*` の音声／`Frames` `NotApplicable` スキップ予測一致を検証した。
+  - `kura-devtools bench batch --adjust` を追加し、640×480 JPEG 100 件への M19 10 操作レシピ適用（3/4/16 スレッド 上書き 1,733 / 1,340 / 532 ms、別名 1,747 / 1,342 / 544 ms、後のジョブ 15 ms）と実エディタ保存 10 件の E4 完全一致を確認した。
+- **ファズ網羅（`crates/kura-engine/src/testing/m19_args.rs`・`fuzz/fuzz_targets/m19_args.rs`・`crates/kura-engine/tests/fuzz_smoke.rs`）**：
+  - M19 全 19 操作の構造化引数＋JSON 耐性ファズ `m19_args` を新設し（JCS 整数同値正規化を含む凍結範囲検証、2 回実行決定性、`apply == apply_region`、`plan_level(1)` 検証）、既存の `document`・`doc_parts`・`recipe` の種へ M19 調整・効果・回転・自動補正の鎖を追加した。
+  - リリースビルド長時間スモーク（`fuzz_smoke::long -- --ignored`）で `document`（2,536,366 回）・`doc_parts`（4,396,866 回）・`recipe`（3,093,308 回）・`icc`（64,567,670 回）・`m19_args`（515,699 回）の計 7,510 万回超を回し、crash・oom・timeout 0 件を確認した。
+- **ベンチマークと NFR-27 確定（`crates/kura-devtools/src/bench_edit/adjust.rs`・`crates/kura-engine/src/testing/bench.rs`・`crates/kura-devtools/src/mem_smoke.rs`）**：
+  - `bench_edit::adjust` に §19.9 の全プレビュー（初期値非交差スイープ、16 ビット `levels` `widen() == true` 65,536 × 3 LUT 毎回再構築、`photo-auto-levels-upstream` の `OUT_OF_SCOPE_AUTO_UPSTREAM` 記録）と NFR-27 保存増分（巡回実行・純描画／符号化時間と符号付き差 `delta_signed_p50_ms` の内訳付き）および NFR-16 決定性照合を組み込み、`mem_smoke` に 24MP `jpeg-24mp-m19-chain-auto-jpeg`（通し実測 208.2 MiB・見積 686.6 MiB）を追加した。
+  - M4 Max リリースビルドの静穏回（3 スレッド・`load < 8.0`）実測に基づき、利用者の承認を経て **NFR-27** を `blur σ=50` ≤ 200 ms・`blur σ=250` ≤ 250 ms・`rotate 12.5° crop Lanczos3` ≤ 350 ms として `docs/requirements.md` と `TARGETS` に凍結した（詳細は `docs/architecture.md` §13「M19 の実測」）。

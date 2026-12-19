@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -29,8 +29,8 @@ use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
     fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
-    fuzz_inflate, fuzz_lzw, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_recipe, fuzz_state_table,
-    fuzz_svg_text,
+    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_recipe,
+    fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -496,6 +496,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     punch_doc
         .push_linear("audio.compress", 1, dyn_seeds.punch.clone(), 0)
         .unwrap();
+    // M19 段 8：画像の調整・効果・任意角回転・自動補正の鎖
+    let [m19_adjust_doc, m19_filter_rotate_doc, m19_auto_doc] = m19_seed_docs();
     vec![
         (
             "png",
@@ -651,11 +653,24 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 eq_linear_doc.to_canonical_json().unwrap(),
                 dyn_chain_doc.to_canonical_json().unwrap(),
                 punch_doc.to_canonical_json().unwrap(),
+                m19_adjust_doc.to_canonical_json().unwrap(),
+                m19_filter_rotate_doc.to_canonical_json().unwrap(),
+                m19_auto_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
         // （切れ目のある長い描画の文書を分けたもの）
-        ("doc_parts", doc_parts_seeds(&[&doc, &paint_doc, &chain_doc])),
+        (
+            "doc_parts",
+            doc_parts_seeds(&[
+                &doc,
+                &paint_doc,
+                &chain_doc,
+                &m19_adjust_doc,
+                &m19_filter_rotate_doc,
+                &m19_auto_doc,
+            ]),
+        ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
         ("peaks", peak_seeds()),
         // M17 段 1：状態の表のバイナリ（kura-state。状態を運ぶ操作が申告する内部用の解析の正規の形。cargo-fuzz の対象も
@@ -682,6 +697,11 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         (
             "dyn_args",
             kura_engine::testing::dyn_args::dyn_args_seeds().unwrap(),
+        ),
+        // M19 段 8：画像調整・効果・任意角回転・自動補正の全 19 操作の引数（cargo-fuzz の対象も m19_args）
+        (
+            "m19_args",
+            kura_engine::testing::m19_args::m19_args_seeds().unwrap(),
         ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
@@ -955,6 +975,32 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M19 段 8：画像の調整・効果・任意角回転・自動補正のレシピ
+    let [m19_adjust, m19_filter_rotate, m19_auto] = m19_seed_docs();
+    let m19_adjust_recipe = Recipe::new(
+        "写真の色調".into(),
+        "露光・トーン・カーブ・色バランス".into(),
+        RecipeKind::Each,
+        m19_adjust,
+        Vec::new(),
+    )
+    .unwrap();
+    let m19_filter_recipe = Recipe::new(
+        "回転とぼかしと粒子".into(),
+        "水平補正と効果の鎖".into(),
+        RecipeKind::Each,
+        m19_filter_rotate,
+        Vec::new(),
+    )
+    .unwrap();
+    let m19_auto_recipe = Recipe::new(
+        "自動レベルと自動WB".into(),
+        String::new(),
+        RecipeKind::Each,
+        m19_auto,
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -966,6 +1012,9 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         eq_linear_recipe,
         dyn_recipe,
         punch_recipe,
+        m19_adjust_recipe,
+        m19_filter_recipe,
+        m19_auto_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1375,6 +1424,8 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_eq_args(input)
     } else if target == "dyn_args" {
         fuzz_dyn_args(input)
+    } else if target == "m19_args" {
+        fuzz_m19_args(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1465,8 +1516,8 @@ fn long() {
 
 /// 種を cargo-fuzz の種の置き場（`fuzz/corpus/<対象>/`。git には入れない）に書き出す（fuzz/README.md）。
 /// 対象の名前は、デコーダは `decode_<形式>`、自前のエンコーダは `encode_<形式>`、文書は `document`、文書の部品は `doc_parts`、3D モデルは `model_glb`、
-/// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`（ほかの名前は
-/// `fuzz/fuzz_targets/` と同じ）。
+/// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
+/// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1481,6 +1532,7 @@ fn export_seeds() {
             || target == "state_table"
             || target == "eq_args"
             || target == "dyn_args"
+            || target == "m19_args"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -1765,6 +1817,223 @@ fn dynamics_seeds_pass_their_targets() {
     }
     for s in get("state_table") {
         fuzz_state_table(&s).unwrap();
+    }
+}
+
+/// M19 の文書・レシピ種（調整 9 操作の鎖・回転＋効果 4＋特殊調整 3 の鎖・自動補正 2 の鎖）。
+fn m19_seed_docs() -> [Graph; 3] {
+    let mut adjust = Graph::new_single();
+    for (op, p) in [
+        ("adjust.exposure", json!({ "ev": 0.4 })),
+        (
+            "adjust.tone",
+            json!({ "brightness": 5, "contrast": 12, "highlights": -15, "shadows": 20, "whites": 4, "blacks": -6 }),
+        ),
+        (
+            "adjust.levels",
+            json!({ "master": { "inBlack": 0.02, "inWhite": 0.96, "gamma": 1.1, "outBlack": 0.0, "outWhite": 1.0 } }),
+        ),
+        (
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.25, 0.22], [0.75, 0.79], [1.0, 1.0]] }),
+        ),
+        (
+            "adjust.hsl",
+            json!({ "mode": "adjust", "hue": 8, "saturation": 10, "lightness": 2 }),
+        ),
+        (
+            "adjust.vibrance",
+            json!({ "vibrance": 18, "saturation": 4 }),
+        ),
+        (
+            "adjust.white_balance",
+            json!({ "temperature": 12, "tint": -4 }),
+        ),
+        (
+            "adjust.color_balance",
+            json!({ "midtonesCyanRed": 6, "highlightsYellowBlue": -8, "preserveLuminosity": true }),
+        ),
+        (
+            "adjust.channel_mixer",
+            json!({ "mode": "color", "red": { "r": 102, "g": -2, "b": 0, "constant": 0 } }),
+        ),
+    ] {
+        adjust.push_linear(op, 1, p, 0).unwrap();
+    }
+
+    let mut filter_rot = Graph::new_single();
+    for (op, p, seed) in [
+        (
+            "image.rotate",
+            json!({ "angle": 12.5, "canvas": "crop", "filter": "lanczos3" }),
+            0u64,
+        ),
+        ("filter.gaussian_blur", json!({ "radius": 2.0 }), 0),
+        (
+            "filter.unsharp_mask",
+            json!({ "amount": 80, "radius": 1.5, "threshold": 4 }),
+            0,
+        ),
+        (
+            "filter.vignette",
+            json!({ "amount": -25, "midpoint": 50, "roundness": 0, "feather": 50 }),
+            0,
+        ),
+        (
+            "filter.noise",
+            json!({ "amount": 10, "monochrome": false }),
+            19,
+        ),
+        ("adjust.posterize", json!({ "levels": 12 }), 0),
+        ("adjust.threshold", json!({ "level": 120 }), 0),
+        ("adjust.invert", json!({}), 0),
+    ] {
+        filter_rot.push_linear(op, 1, p, seed).unwrap();
+    }
+
+    let mut auto_doc = Graph::new_single();
+    for (op, p) in [
+        (
+            "adjust.auto_levels",
+            json!({ "clip": 0.5, "perChannel": false }),
+        ),
+        ("adjust.auto_white_balance", json!({ "amount": 80 })),
+        ("adjust.tone", json!({ "contrast": 10 })),
+    ] {
+        auto_doc.push_linear(op, 1, p, 0).unwrap();
+    }
+
+    [adjust, filter_rot, auto_doc]
+}
+
+/// `m19_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・知らない項目を見分け、
+/// 全 19 操作の登録済み例はどれも範囲の中と判定する（M19 段 8）。
+#[test]
+fn m19_args_frozen_range_sees_each_kind() {
+    use kura_engine::testing::m19_args::{M19Op, out_of_frozen_range};
+    let bad = |op: M19Op, v: serde_json::Value| {
+        assert!(
+            out_of_frozen_range(op, &v, 128).is_some(),
+            "{} を外と言いません：{v}",
+            op.id()
+        );
+    };
+    let good = |op: M19Op, v: serde_json::Value| {
+        assert_eq!(out_of_frozen_range(op, &v, 128), None, "{}：{v}", op.id());
+    };
+    bad(M19Op::Exposure, json!({ "ev": 5.5 }));
+    bad(M19Op::Exposure, json!({ "x": 1 }));
+    bad(M19Op::Tone, json!({ "brightness": -101 }));
+    bad(
+        M19Op::Levels,
+        json!({ "master": { "inBlack": 0.5, "inWhite": 0.5 } }),
+    );
+    bad(M19Op::Levels, json!({ "master": { "gamma": 0.05 } }));
+    bad(
+        M19Op::Curves,
+        json!({ "master": [[0.0, 0.0], [0.5, 0.5], [0.5, 0.6]] }),
+    );
+    bad(M19Op::Curves, json!({ "master": [[0.0, 0.0]] }));
+    bad(M19Op::Hsl, json!({ "mode": "sepia" }));
+    bad(M19Op::Vibrance, json!({ "vibrance": "10" }));
+    bad(M19Op::WhiteBalance, json!({ "temperature": 101 }));
+    bad(M19Op::ColorBalance, json!({ "preserveLuminosity": 1 }));
+    bad(
+        M19Op::ChannelMixer,
+        json!({ "red": { "r": 100, "g": 0, "b": 0 } }),
+    );
+    bad(M19Op::Invert, json!({ "amount": 1 }));
+    bad(M19Op::Posterize, json!({ "levels": 1 }));
+    bad(M19Op::Threshold, json!({ "level": 0 }));
+    bad(M19Op::Threshold, json!({ "level": 20.5 }));
+    bad(M19Op::Threshold, json!({ "level": 256.0 }));
+    good(M19Op::Threshold, json!({ "level": 20.0 }));
+    bad(M19Op::GaussianBlur, json!({ "radius": 251 }));
+    bad(M19Op::UnsharpMask, json!({ "radius": 0.05 }));
+    bad(M19Op::Vignette, json!({ "feather": 101 }));
+    bad(M19Op::Noise, json!({ "monochrome": "yes" }));
+    bad(M19Op::Rotate, json!({ "angle": 181 }));
+    bad(M19Op::Rotate, json!({ "size": { "w": 0, "h": 10 } }));
+    bad(M19Op::AutoLevels, json!({ "clip": 11 }));
+    bad(M19Op::AutoWhiteBalance, json!({ "amount": -1 }));
+
+    // 登録済み全 19 操作の examples() はどれも範囲の中
+    let engine = kura_engine::Engine::new().unwrap();
+    let mut n = 0;
+    for &op in &M19Op::ALL {
+        let reg = engine
+            .registry()
+            .all()
+            .into_iter()
+            .find(|r| r.id() == op.id() && r.version() == op.version())
+            .unwrap();
+        for ex in reg.examples().unwrap() {
+            good(op, ex.params.clone());
+            n += 1;
+        }
+    }
+    assert!(n >= 19, "M19 の例が {n} 個");
+}
+
+/// M19 の全 19 操作の種が、それぞれ `Rendered` と `Refused` の両方に届き、すべて確かめを通る（M19 段 8）。
+#[test]
+fn m19_args_seeds_reach_every_op() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::testing::m19_args::{
+        M19ArgsHead, M19Op, M19Outcome, m19_args_case, m19_args_seeds,
+    };
+    let mut rendered: BTreeMap<M19Op, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<M19Op, usize> = BTreeMap::new();
+    for (i, s) in m19_args_seeds().unwrap().iter().enumerate() {
+        let op = M19ArgsHead::read(s).op();
+        let got = m19_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", op.id()));
+        match got {
+            M19Outcome::Rendered => *rendered.entry(op).or_insert(0) += 1,
+            M19Outcome::Refused => *refused.entry(op).or_insert(0) += 1,
+        }
+    }
+    for &op in &M19Op::ALL {
+        let r = rendered.get(&op).copied().unwrap_or(0);
+        let x = refused.get(&op).copied().unwrap_or(0);
+        assert!(r > 0, "{} の種が Rendered に届いていません", op.id());
+        assert!(x > 0, "{} の種が Refused に届いていません", op.id());
+    }
+}
+
+/// document・doc_parts・recipe の M19 種が、それぞれの対象の確かめを通る（M19 段 8）。
+#[test]
+fn m19_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m19 = |seeds: Vec<Vec<u8>>| -> Vec<Vec<u8>> {
+        seeds
+            .into_iter()
+            .filter(|s| {
+                let text = String::from_utf8_lossy(s);
+                text.contains("adjust.exposure")
+                    || text.contains("filter.gaussian_blur")
+                    || text.contains("adjust.auto_levels")
+            })
+            .collect()
+    };
+    let docs = m19(get("document"));
+    assert_eq!(docs.len(), 3);
+    for s in &docs {
+        fuzz_document(s).unwrap();
+    }
+    let recipes = m19(recipe_seeds());
+    assert_eq!(recipes.len(), 3);
+    for s in &recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
     }
 }
 

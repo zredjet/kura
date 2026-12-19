@@ -309,7 +309,7 @@ impl Report {
             _ => "不明".into(),
         };
         let mut out = format!(
-            "実測（NFR-11〜17・20〜25。`kura-devtools bench edit`。{}（{} コア）、{} GB、{}ビルド、プレビューのプール {}・一括のプール {}、\
+            "実測（NFR-11〜17・20〜25・27。`kura-devtools bench edit`。{}（{} コア）、{} GB、{}ビルド、プレビューのプール {}・一括のプール {}、\
              予算 {} MiB、ロードアベレージ {} で測った。{} 回の幅。時間の判定はロードアベレージ {QUIET_LOAD} 未満の回で、以上の回は\
              記録{}）：\n\n",
             env["cpu"].as_str().unwrap_or("不明"),
