@@ -434,6 +434,17 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 - [ ] 合成の操作 `layer.blend`（入力は下・上・マスク（任意）、引数は合成モードと不透明度）。M20 は通常だけで、ほかの合成モードは M22
 - [ ] 計測：レイヤーの数と 24MP の 1 手の時間・メモリの NFR を決めて requirements.md に足す（利用者の決定）
 
+**段**（2026-12-20 の計画。ADR-260。正本は `docs/editing.md` §20。計画と各段は、受け入れテスト先行 → 実装 → `/verify` → 独立した見直し → 直し → コミット）：
+
+- [ ] 段 1 疎なゼロタイル・`image.blank` v1・任意入力ポート・`layer.blend` v1（通常）：全バイト 0 のみの `Tile::Zero`（Straight Alpha `α = 0` RGB 保持・ヒープ 0 B・CoW 実体化・`Value::chunks` 0 B 計上・`shares_tile`/`holes` 整合）、0 入力 `image.blank` v1（全ゼロ時全タイル `Tile::Zero`・0 入力の `enabled = false` 拒否と `space_chain` 境界安全）、`PortSpec.optional`（`specta`/`bindings.ts` 追従）、`layer.blend` v1（入力 `(base, top, mask?: Gray8|Gray16)`、引数 `mode: "normal"`・`opacity`・`offset`、`mask` は `base` 原点基準・範囲外 0、`base` 不透明時の不透明形式維持、整数凍結 Straight Alpha 式、`base` タイル `Arc` ゼロコピー共有短絡、`Preview::Scaled`）。E63・ゴールデン
+- [ ] 段 2 入力ごとの `Reach`・`render_area`・`delta` の多入力対応：`Op::reach_for`（`layer.blend` の `base → Same`・`top → 逆オフセット並進`・`mask → Same`）、`render/area.rs` 全入力逆写し、`render/delta.rs` 全入力前写し和集合、`image_regional` 全入力判定、全入力ポートの `reach_is_sound`。E64・E18/E31 拡張
+- [ ] 段 3 `plan_level` の枝分かれ DAG 対応：`LevelFallback::NotLinear` 撤廃、ユーザーノード ID 空間と絶対に衝突しない複数 `Downscale` 継ぎ目管理と `SeamLastGuard` 一般化（`histogram.rs`・`image_tools.rs` 追従）、ダイヤモンド × `ScaledFullAnalysis` の `full_set` 2 パス規則（境界出力ポートごとに共有 `Downscale` 高々 1 個）、枝別 `Indexed8` 処理、`compile_port_plan` 入力射影整合。E65・E32 拡張
+- [ ] 段 4 キャッシュ戦略・DFS トポロジ順の見積もり・エディタ取り置き：`NodeCache` の合流先非編集側入力ピン保持（段 0 時は上限つき）、枝を合流直前に置く DFS トポロジ順標準化と `release_schedule` による $O(1)$ 中間値解放（`estimate.peak` 非爆発）、24MP 10 レイヤーでの `mem_smoke` と `default_reserved` 実測見直し。E66
+- [ ] 段 5 セッションの手（`EditSession` の DAG 枝操作）：既存線形 3 手（`AddNode`/`RemoveNode`/`MoveNode`）の背骨互換維持、最小 DAG 構造手（`InsertSubgraph`・`RemoveSubgraph`・`RewireNode`・`AddInput`・`RemoveUnusedInputs`）の追加と 1 Undo 手・`compile_snapshot` 差分計画対応。E67・E33/E4 拡張
+- [ ] 段 6 色の管理（ICC 行列＋TRC 変換と作業の色空間）：文書スキーマ `3 → 4`（`working_color_space: Option<WorkingColorSpace>`、`None`＝スキーマ 3 完全無変換互換）、`WorkingColorSpace { Srgb, DisplayP3 }` 既定規則、入力境界での Matrix+TRC 決定的変換（sRGB・Display P3・Adobe RGB・ProPhoto、`curv` `n=0/1/LUT`・`para` 0..4・D50 PCS・Bradford 順応・`[0, 1]` クランプ・`crate::math` のみ、CLUT/破損は警告して無変換）、保存時の出力 ICC 付与と明示的変換操作 `color.convert` v1、§5.2 改訂、ファズ `icc` 拡充。E68
+- [ ] 段 7 固定の素材（`InputRole::Fixed`）の永続化・GC・保存・版戻し・エディタ口：マイグレーション `0018_fixed_inputs.sql`（`item_version_inputs.blob_id`・`edit_draft_blobs`・`edit_job_blobs` の 3 系統すべてを `library::ledger::REFERRERS` 登録＋`items::plan_empty_trash` / `delete_trashed` 解放候補・予告に追加し `unreferenced == 0` 厳守）、複数入力保存・版戻し・GC 照合・`Fixed` アンカー生成・保存段 6 TOCTOU 再確認・`edit::retire`・同ハッシュ別拡張子再取り込み整合、エディタの固定素材プール（`Digest → LoadedFixed` と `register_external` 管理）、レシピでの `Fixed` 拒否維持（レシピ束は M22 送り）。S25〜S29・`crash-loop` 拡張
+- [ ] 段 8 計測・NFR 確定・ファズ・締め：24MP 10 レイヤー構成（背景写真 1＋疎な画素／固定素材レイヤー 5＋調整レイヤー 4）での最上段 1 手（仮目標 NFR-11）・メモリ（NFR-17）および 20 レイヤー・中段編集・等倍保存増分の実測（`bench edit`・`mem_smoke`）、利用者と NFR-28〜 を確定して `docs/requirements.md`・`docs/architecture.md §13` へ記録、DAG 文書・ICC・固定素材の長時間ファズ、完了条件の確認
+
 **完了条件**：枝の多い文書（数は上の NFR）の 24MP の写真で、上の枝の 1 手が NFR-11、メモリが NFR-17 を満たす／枝分かれの文書でも、範囲・段・キャッシュの経路と全体を描いた結果が一致する（性質テスト）／固定の素材を使う版を強制終了をはさんでも作り直せ、GC が素材を消さない
 
 **依頼文**
