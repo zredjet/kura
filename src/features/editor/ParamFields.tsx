@@ -1,4 +1,12 @@
-import { type ReactNode, useCallback, useId, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { LinkIcon } from '../../components/icons/LinkIcon';
 import { Segmented } from '../../components/Segmented/Segmented';
@@ -67,9 +75,10 @@ export function issueText(issue: Issue): string {
 }
 
 /**
- * 数の入力欄（文字を打っている間は手元の文字。読める値になるたびに `onValue`、Enter・欄を離れたら `onSeal`）。範囲の外の
- * 値は、Enter・欄を離れたときに収めて送る。空・途中の値は送らない。打っている間に送った値は、Enter・離れたときに送り
- * 直さない（断られた値を何度も送らない）。`stepBase` は矢印の刻みの起点（HTML の `min` 属性。収める下限は `min`）。
+ * 数の入力欄（文字を打っている間は手元の文字。読める値になるたびに `onValue`、値が変わって Enter・欄を離れたら
+ * `onSeal`）。範囲の外の値は、Enter・欄を離れたときに収めて送る。空・途中の値は送らない。打っている間に送った値は、
+ * Enter・離れたときに送り直さない（断られた値を何度も送らない）。`stepBase` は矢印の刻みの起点（HTML の `min` 属性。
+ * 収める下限は `min`）。
  */
 export function NumberInput({
   id,
@@ -100,23 +109,46 @@ export function NumberInput({
 }) {
   const [text, setText] = useState<string | null>(null);
   const emitted = useRef<number | null>(null);
+  const unsealed = useRef(false);
+  const onSealRef = useRef(onSeal);
+  useLayoutEffect(() => {
+    onSealRef.current = onSeal;
+  });
+  useEffect(
+    () => () => {
+      if (unsealed.current) {
+        unsealed.current = false;
+        onSealRef.current();
+      }
+    },
+    [],
+  );
   const clamp = (v: number): number => {
     let out = integer ? Math.round(v) : v;
     if (min !== null) out = Math.max(min, out);
     if (max !== null) out = Math.min(max, out);
     return out;
   };
+  const flushSeal = () => {
+    if (unsealed.current) {
+      unsealed.current = false;
+      onSeal();
+    }
+  };
   const finish = () => {
     if (text !== null && text.trim() !== '') {
       const v = Number(text);
       if (Number.isFinite(v)) {
         const c = clamp(v);
-        if (c !== value && c !== emitted.current) onValue(c);
+        if (c !== value && c !== emitted.current) {
+          onValue(c);
+          unsealed.current = true;
+        }
       }
     }
     emitted.current = null;
     setText(null);
-    onSeal();
+    flushSeal();
   };
   return (
     <input
@@ -138,6 +170,7 @@ export function NumberInput({
         // 範囲の中のときだけ打つたびに送る（外は Enter・離れたときに収める）
         if (Number.isFinite(v) && clamp(v) === v && v !== value) {
           emitted.current = v;
+          unsealed.current = true;
           onValue(v);
         }
       }}
@@ -152,6 +185,7 @@ export function NumberInput({
           e.stopPropagation();
           emitted.current = null;
           setText(null);
+          flushSeal();
         }
       }}
     />
@@ -181,7 +215,21 @@ function usePending<T>(current: T): [T, (v: T | null, ticket?: number | null) =>
   return [pending ? pending.v : current, set];
 }
 
-/** 整数・小数：数の欄とスライダー（ドラッグ中は preview、離したら確定、矢印と数の入力は merge、Enter・離れたら seal）。 */
+/** スライダーのドラッグのやめ方（まだ終わっていないドラッグの間だけ）。 */
+let cancelActive: (() => void) | null = null;
+
+/** スライダーのドラッグの途中ならやめる（esc。仮の値を捨てる）。やめたら true（`editorKeys.ts` の esc の先頭が呼ぶ）。 */
+export function cancelParamDrag(): boolean {
+  const f = cancelActive;
+  if (!f) return false;
+  f();
+  return true;
+}
+
+/**
+ * 整数・小数：数の欄とスライダー（ドラッグ中は preview、離したら確定、esc・キャンセル・外されたら破棄。矢印と数の入力は
+ * merge、値が変わっていれば Enter・離れたら seal）。動かさずに押して離しただけ・未変更のフォーカス移動では送らない。
+ */
 function NumberParam({
   spec,
   label,
@@ -200,14 +248,62 @@ function NumberParam({
   const r = numberRange(spec);
   const current = typeof value === 'number' ? value : null;
   const [shown, setPending] = usePending<number | null>(current);
-  const dragging = useRef(false);
+  const sliderRef = useRef<HTMLInputElement>(null);
+  const drag = useRef<{
+    pointerId: number;
+    sent: boolean;
+    ended: false | 'cancel' | 'release';
+    detach: () => void;
+  } | null>(null);
+  const dirty = useRef(false);
+  const sendRef = useRef(send);
+  const valueRef = useRef<number | null>(current);
+  const shownRef = useRef<number | null>(shown);
+  const minRef = useRef<number | null>(r.min);
+  const finishDragRef = useRef<(cancel: boolean, releasePointer: boolean) => void>(() => undefined);
+  const cancelMine = useRef(() => finishDragRef.current(true, false));
   const unit = suffix ?? unitLabel(spec.unit);
-  const endDrag = (cancel: boolean) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    send(cancel ? { kind: 'cancel' } : { kind: 'release' });
-    if (cancel) setPending(null);
-  };
+  const finishDrag = useCallback(
+    (cancel: boolean, releasePointer: boolean) => {
+      const d = drag.current;
+      if (!d) return;
+      if (cancelActive === cancelMine.current) cancelActive = null;
+      if (!d.ended) {
+        d.ended = cancel ? 'cancel' : 'release';
+        if (d.sent) {
+          sendRef.current(cancel ? { kind: 'cancel' } : { kind: 'release' });
+          if (cancel) {
+            setPending(null);
+            if (sliderRef.current) {
+              sliderRef.current.value = String(valueRef.current ?? minRef.current ?? 0);
+            }
+          }
+        }
+      }
+      if (releasePointer) {
+        drag.current = null;
+        d.detach();
+      }
+    },
+    [setPending],
+  );
+  useLayoutEffect(() => {
+    sendRef.current = send;
+    valueRef.current = current;
+    shownRef.current = shown;
+    minRef.current = r.min;
+    finishDragRef.current = finishDrag;
+  });
+  useEffect(
+    () => () => {
+      finishDragRef.current(true, true);
+      if (dirty.current) {
+        dirty.current = false;
+        sendRef.current({ kind: 'seal' });
+      }
+    },
+    [],
+  );
   return (
     <div className={styles.paramRow}>
       <label htmlFor={id} className={styles.paramLabel}>
@@ -216,6 +312,7 @@ function NumberParam({
       <div className={styles.paramControls}>
         {r.slider && r.min !== null && r.max !== null && (
           <input
+            ref={sliderRef}
             type="range"
             className={styles.paramSlider}
             aria-label={label}
@@ -223,22 +320,69 @@ function NumberParam({
             max={r.max}
             step={r.step}
             value={shown ?? r.min}
-            onPointerDown={() => {
-              dragging.current = true;
+            onPointerDown={(e) => {
+              if (e.button !== 0 || e.ctrlKey) return;
+              if (drag.current) {
+                if (!drag.current.ended) return;
+                // blur 等で終了済みだが物理 pointerup が届かなかった場合（窓切り替え等）は片付けて新しく始める
+                finishDrag(false, true);
+              }
+              const pointerId = e.pointerId;
+              const onUp = (ev: PointerEvent) => {
+                if (ev.pointerId === pointerId) finishDragRef.current(false, true);
+              };
+              const onCancel = (ev: PointerEvent) => {
+                if (ev.pointerId === pointerId) finishDragRef.current(true, true);
+              };
+              const onWindowBlur = () => finishDragRef.current(false, true);
+              window.addEventListener('pointerup', onUp, true);
+              window.addEventListener('pointercancel', onCancel, true);
+              window.addEventListener('blur', onWindowBlur);
+              const detach = () => {
+                window.removeEventListener('pointerup', onUp, true);
+                window.removeEventListener('pointercancel', onCancel, true);
+                window.removeEventListener('blur', onWindowBlur);
+              };
+              drag.current = { pointerId, sent: false, ended: false, detach };
+              if (cancelActive && cancelActive !== cancelMine.current) cancelActive();
+              cancelActive = cancelMine.current;
             }}
-            onPointerUp={() => endDrag(false)}
-            onPointerCancel={() => endDrag(true)}
+            onFocus={() => {
+              // 窓外で pointerup が落ちた終了済みドラッグがあれば、再フォーカス時に復帰する
+              if (drag.current?.ended) finishDrag(false, true);
+            }}
+            onKeyDown={(e) => {
+              // フォーカス維持のまま Escape 後に窓外で pointerup が落ちた場合でも、キー操作で即復帰する
+              if (drag.current?.ended && e.key !== 'Escape') finishDrag(false, true);
+            }}
             onChange={(e) => {
+              const d = drag.current;
+              if (d?.ended) {
+                const fallback =
+                  d.ended === 'cancel' && d.sent ? valueRef.current : shownRef.current;
+                e.currentTarget.value = String(fallback ?? r.min);
+                return;
+              }
               const v = clampNumber(spec, Number(e.target.value));
               if (v === null) return;
-              setPending(
-                v,
-                send(dragging.current ? { kind: 'drag', value: v } : { kind: 'nudge', value: v }),
-              );
+              if (d) {
+                if (dirty.current) {
+                  dirty.current = false;
+                  send({ kind: 'seal' });
+                }
+                d.sent = true;
+                setPending(v, send({ kind: 'drag', value: v }));
+              } else {
+                dirty.current = true;
+                setPending(v, send({ kind: 'nudge', value: v }));
+              }
             }}
             onBlur={() => {
-              endDrag(false);
-              send({ kind: 'seal' });
+              finishDrag(false, false);
+              if (dirty.current) {
+                dirty.current = false;
+                send({ kind: 'seal' });
+              }
             }}
           />
         )}
@@ -803,13 +947,43 @@ function ColorParam({
   const [shown, setPending] = usePending<string>(colorKey(current));
   const rgba = parseColorKey(shown);
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
+  const dirty = useRef(false);
+  const shownRef = useRef(shown);
+  const sendRef = useRef(send);
+  useLayoutEffect(() => {
+    shownRef.current = shown;
+    sendRef.current = send;
+  });
+  useEffect(
+    () => () => {
+      if (dirty.current) {
+        dirty.current = false;
+        sendRef.current({ kind: 'seal' });
+      }
+    },
+    [],
+  );
   const close = useCallback(() => {
+    openRef.current = false;
     setOpen(false);
-    send({ kind: 'seal' });
-  }, [send, setOpen]);
+    if (dirty.current) {
+      dirty.current = false;
+      sendRef.current({ kind: 'seal' });
+    }
+  }, [setOpen]);
   const change = (c: PaintColor) => {
     const v = makeColor(c.rgba, alpha);
-    setPending(colorKey(readColor(v) ?? c.rgba), send({ kind: 'nudge', value: v }));
+    const nextKey = colorKey(readColor(v) ?? c.rgba);
+    if (nextKey === shownRef.current) return;
+    shownRef.current = nextKey;
+    setPending(nextKey, send({ kind: 'nudge', value: v }));
+    if (openRef.current) {
+      dirty.current = true;
+    } else {
+      dirty.current = false;
+      send({ kind: 'seal' });
+    }
   };
   const hex = toHex(rgba);
   return (
@@ -821,7 +995,13 @@ function ColorParam({
             color={{ rgba, index: null }}
             label={t.paramColor(label, hex)}
             pressed={open}
-            onClick={() => (open ? close() : setOpen(true))}
+            onClick={() => {
+              if (open) close();
+              else {
+                openRef.current = true;
+                setOpen(true);
+              }
+            }}
           />
           <span className={styles.paramHex}>{hex}</span>
         </div>

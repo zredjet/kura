@@ -36,6 +36,7 @@ import {
   toggleEditorInfo,
   useEditorStore,
 } from './editorStore';
+import { cancelParamDrag } from './ParamFields';
 
 /** 種類ごとのキー（核のキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
 export interface EditorKindKeys {
@@ -62,6 +63,11 @@ function isBlocked(): boolean {
 export function handleEditorKey(e: KeyboardEvent): boolean {
   const s = useEditorStore.getState();
   if (e.defaultPrevented || s.phase === 'closed' || isBlocked() || isImeKey(e)) return false;
+  // スライダーのドラッグ中の esc は、フォーカスがスライダー外（macOS WebKit）でもスライダー上（isKeyControl）でも
+  // 種類の esc や閉じるへ進まず、ドラッグだけをやめる
+  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && cancelParamDrag()) {
+    return true;
+  }
   if (isTextEntry(e.target)) return false;
   // 選択・スライダー・スイッチの上では、矢印・Space などは部品に任せ、⌘ の組み合わせだけを受ける
   if (isKeyControl(e.target) && !e.metaKey) return false;

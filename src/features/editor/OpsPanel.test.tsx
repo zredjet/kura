@@ -5,6 +5,8 @@ import { useMenuStore } from '../../components/Menu/menuStore';
 import { ja } from '../../i18n/ja';
 import type { EditNodeDto, EditWritableFormatDto, OutputSpec } from '../../ipc/edit';
 import type { ItemSummaryDto } from '../../ipc/items';
+import { useEditorKeys } from './editorKeys';
+import { requestCloseEditor } from './editorSave';
 import {
   addOp,
   moveNode,
@@ -16,6 +18,12 @@ import {
   useEditorStore,
 } from './editorStore';
 import { OpsPanel } from './OpsPanel';
+import { cancelParamDrag } from './ParamFields';
+
+vi.mock('./editorSave', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./editorSave')>()),
+  requestCloseEditor: vi.fn(async () => true),
+}));
 
 vi.mock('./editorStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./editorStore')>();
@@ -35,6 +43,11 @@ vi.mock('../../ipc/items', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/items')>()),
   getItemDetail: vi.fn(async () => ({ originalName: 'hero.png' })),
 }));
+
+function OpsPanelWithKeys() {
+  useEditorKeys(true);
+  return <OpsPanel />;
+}
 
 const t = ja.editor;
 
@@ -300,6 +313,441 @@ describe('引数パネル', () => {
     expect(vi.mocked(sendParam).mock.calls).toEqual([
       [3, 'colors', { kind: 'nudge', value: 256 }],
       [3, 'colors', { kind: 'seal' }],
+    ]);
+  });
+
+  it('スライダー：動かさずに押して離す・未変更の focus→blur では何も送らず、drag→release 後の blur も seal を送らない', () => {
+    setDoc(
+      [
+        node(3, 'image.convert', {
+          format: 'indexed8',
+          colors: 128,
+          dither: 'none',
+          matte: [0, 0, 0],
+        }),
+      ],
+      3,
+    );
+    const { unmount } = render(<OpsPanelWithKeys />);
+    const slider = screen.getByRole('slider', { name: '色の数' });
+
+    // 押して動かさずに離す・blur
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    fireEvent.blur(slider);
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // 押して動かさずに pointerCancel / Escape
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 2 });
+    fireEvent.pointerCancel(window, { pointerId: 2 });
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 3 });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    fireEvent.pointerUp(window, { pointerId: 3 });
+    fireEvent.blur(slider);
+    expect(sendParam).not.toHaveBeenCalled();
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+
+    // drag → release 確定直後の blur では余計な seal を送らない
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 5 });
+    fireEvent.change(slider, { target: { value: '64' } });
+    fireEvent.pointerUp(window, { pointerId: 5 });
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 64 }],
+      [3, 'colors', { kind: 'release' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // drag 中に Escape でキャンセルすると cancel を送り、続く pointerUp / blur では何も送らない
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 6 });
+    fireEvent.change(slider, { target: { value: '32' } });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    fireEvent.pointerUp(window, { pointerId: 6 });
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 32 }],
+      [3, 'colors', { kind: 'cancel' }],
+    ]);
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+    vi.mocked(sendParam).mockClear();
+
+    // drag 中に pointerCancel すると cancel を送り、続く blur では何も送らない
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 7 });
+    fireEvent.change(slider, { target: { value: '48' } });
+    fireEvent.pointerCancel(window, { pointerId: 7 });
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 48 }],
+      [3, 'colors', { kind: 'cancel' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // 非ドラッグで未変更のまま focus → blur しても何も送らない
+    fireEvent.focus(slider);
+    fireEvent.blur(slider);
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // キーボード等の非ドラッグ変更は nudge → blur で seal を 1 回だけ送り、再度の focus → blur では送らない
+    fireEvent.focus(slider);
+    fireEvent.change(slider, { target: { value: '24' } });
+    fireEvent.blur(slider);
+    fireEvent.focus(slider);
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 24 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // drag したまま pointerUp なしで blur したら release のみ（余計な seal なし。後続 change も nudge にならない）
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 9 });
+    fireEvent.change(slider, { target: { value: '20' } });
+    fireEvent.blur(slider);
+    fireEvent.change(slider, { target: { value: '25' } });
+    fireEvent.pointerUp(window, { pointerId: 9 });
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 20 }],
+      [3, 'colors', { kind: 'release' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // drag したままアンマウントされたら cancel を送る
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 10 });
+    fireEvent.change(slider, { target: { value: '18' } });
+    unmount();
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 18 }],
+      [3, 'colors', { kind: 'cancel' }],
+    ]);
+  });
+
+  it('スライダー：useEditorKeys との Escape 統合・Escape 後の後続 change 無視・Ctrl+左クリック除外・未 seal nudge 整合', () => {
+    setDoc(
+      [
+        node(3, 'image.convert', {
+          format: 'indexed8',
+          colors: 128,
+          dither: 'none',
+          matte: [0, 0, 0],
+        }),
+      ],
+      3,
+    );
+    const { unmount } = render(<OpsPanelWithKeys />);
+    const slider = screen.getByRole('slider', { name: '色の数' });
+
+    // フォーカスが <input> 外（document.body：macOS WKWebView の挙動）でも Escape でエディタを閉じずドラッグだけキャンセルし表示値も戻る
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 1 });
+    fireEvent.change(slider, { target: { value: '32' } });
+    expect(slider).toHaveValue('32');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+    expect(slider).toHaveValue('128');
+    expect(cancelParamDrag()).toBe(false);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 32 }],
+      [3, 'colors', { kind: 'cancel' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // Escape 後、pointerUp 前に後続の change が来ても nudge は送られず表示値も確定値のまま
+    fireEvent.change(slider, { target: { value: '50' } });
+    expect(sendParam).not.toHaveBeenCalled();
+    expect(slider).toHaveValue('128');
+
+    // pointerUp 後に通常操作（ドラッグ・キーボード）へ復帰できる
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(sendParam).not.toHaveBeenCalled();
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 2 });
+    fireEvent.change(slider, { target: { value: '64' } });
+    fireEvent.pointerUp(window, { pointerId: 2 });
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 64 }],
+      [3, 'colors', { kind: 'release' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // スライダー自身にフォーカスがある状態（isKeyControl）でも Escape でドラッグをキャンセルしエディタは閉じない
+    // その後 pointerUp 未到達のまま矢印キーを押しても即復帰して nudge できる
+    fireEvent.focus(slider);
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 3 });
+    fireEvent.change(slider, { target: { value: '40' } });
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+    expect(slider).toHaveValue('128');
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 40 }],
+      [3, 'colors', { kind: 'cancel' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    fireEvent.change(slider, { target: { value: '129' } });
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 129 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // ドラッグ中に window blur したら release してドラッグ状態・リスナーを即クリアする
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 11 });
+    fireEvent.change(slider, { target: { value: '70' } });
+    fireEvent.blur(window);
+    fireEvent.change(slider, { target: { value: '72' } });
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'drag', value: 70 }],
+      [3, 'colors', { kind: 'release' }],
+      [3, 'colors', { kind: 'nudge', value: 72 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // 非ドラッグ時の Escape（フォーカス外）は今までどおり requestCloseEditor を呼ぶ
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(requestCloseEditor).toHaveBeenCalledTimes(1);
+    vi.mocked(requestCloseEditor).mockClear();
+
+    // macOS の Ctrl+左クリックではドラッグ状態に入らない
+    fireEvent.pointerDown(slider, { button: 0, ctrlKey: true, pointerId: 4 });
+    expect(cancelParamDrag()).toBe(false);
+    fireEvent.pointerUp(window, { pointerId: 4 });
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // キーボード nudge（未 seal）の直後にマウスドラッグを始めると、drag の前に seal して open_merge を閉じる
+    fireEvent.focus(slider);
+    fireEvent.change(slider, { target: { value: '24' } });
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 5 });
+    fireEvent.change(slider, { target: { value: '60' } });
+    fireEvent.pointerUp(window, { pointerId: 5 });
+    fireEvent.blur(slider);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 24 }],
+      [3, 'colors', { kind: 'seal' }],
+      [3, 'colors', { kind: 'drag', value: 60 }],
+      [3, 'colors', { kind: 'release' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // キーボード nudge（未 seal）のままアンマウントされても seal が漏れない
+    fireEvent.focus(slider);
+    fireEvent.change(slider, { target: { value: '22' } });
+    unmount();
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 22 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+  });
+
+  it('NumberInput：範囲内入力途中の Escape → blur とアンマウントで seal を 1 回だけ送り、未入力の Escape → blur では送らない', () => {
+    setDoc(
+      [
+        node(3, 'image.convert', {
+          format: 'indexed8',
+          colors: 256,
+          dither: 'none',
+          matte: [0, 0, 0],
+        }),
+      ],
+      3,
+    );
+    const { unmount } = render(<OpsPanel />);
+    const number = screen.getByRole('spinbutton', { name: '色の数' });
+
+    // 未入力のまま Escape → blur では何も送らない
+    fireEvent.focus(number);
+    fireEvent.keyDown(number, { key: 'Escape' });
+    fireEvent.blur(number);
+    // 範囲外入力で onValue を 1 度も送らず Escape → blur しても何も送らない
+    fireEvent.change(number, { target: { value: '999' } });
+    fireEvent.keyDown(number, { key: 'Escape' });
+    fireEvent.blur(number);
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // 範囲内の値をタイプ（即時 nudge 送信）→ Escape → blur で必ず seal が 1 回だけ送られる
+    fireEvent.change(number, { target: { value: '12' } });
+    fireEvent.keyDown(number, { key: 'Escape' });
+    fireEvent.blur(number);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 12 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // 範囲内タイプ後に未送信の範囲外入力をして Escape → blur しても seal が 1 回だけ送られる
+    fireEvent.change(number, { target: { value: '16' } });
+    fireEvent.change(number, { target: { value: '999' } });
+    fireEvent.keyDown(number, { key: 'Escape' });
+    fireEvent.blur(number);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 16 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // 範囲内タイプ後に未 seal のままアンマウントされても seal が 1 回送られる
+    fireEvent.change(number, { target: { value: '24' } });
+    unmount();
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 24 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+  });
+
+  it('ColorParam：hex 編集後の外クリック（pointerDown + blur）で nudge → seal を順に送り、再オープン未変更・同 RGBA では送らない', () => {
+    setDoc(
+      [
+        node(8, 'image.canvas', { rect: { x: 0, y: 0, w: 64, h: 32 }, fill: [255, 0, 0, 255] }),
+        node(9, 'image.canvas', { rect: { x: 0, y: 0, w: 64, h: 32 }, fill: [0, 0, 0, 255] }),
+      ],
+      8,
+    );
+    const { rerender } = render(<OpsPanel />);
+    const swatch = (hex: string) =>
+      screen.getByRole('button', { name: t.paramColor('広げた部分の色', hex) });
+
+    // hex を編集して Enter せずポップオーバー外を pointerDown（＋ blur）して閉じると nudge → seal の順に送られる
+    fireEvent.click(swatch('#FF0000'));
+    const hex = screen.getByRole('textbox', { name: t.hex });
+    fireEvent.focus(hex);
+    fireEvent.change(hex, { target: { value: '#00FF00' } });
+    act(() => {
+      fireEvent.pointerDown(document.body);
+      fireEvent.blur(hex);
+    });
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [8, 'fill', { kind: 'nudge', value: [0, 255, 0, 255] }],
+      [8, 'fill', { kind: 'seal' }],
+    ]);
+    expect(screen.queryByRole('textbox', { name: t.hex })).toBeNull();
+    vi.mocked(sendParam).mockClear();
+
+    // 次回、未変更のまま開いて閉じても余計な seal は飛ばない
+    fireEvent.click(swatch('#00FF00'));
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('textbox', { name: t.hex })).toBeNull();
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // hex を編集して Enter せず見本を押しても（pointerDown → blur → click）nudge → seal が順に送られる
+    fireEvent.click(swatch('#00FF00'));
+    const hex2 = screen.getByRole('textbox', { name: t.hex });
+    fireEvent.change(hex2, { target: { value: '#0000FF' } });
+    act(() => {
+      const btn = swatch('#00FF00');
+      fireEvent.pointerDown(btn);
+      fireEvent.blur(hex2);
+      fireEvent.click(btn);
+    });
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [8, 'fill', { kind: 'nudge', value: [0, 0, 255, 255] }],
+      [8, 'fill', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // hex 編集途中の Escape では未確定テキストを破棄して閉じ、trailing blur でも送らない
+    fireEvent.click(swatch('#0000FF'));
+    const hex3 = screen.getByRole('textbox', { name: t.hex });
+    fireEvent.change(hex3, { target: { value: '#123456' } });
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.blur(hex3);
+    });
+    expect(screen.queryByRole('textbox', { name: t.hex })).toBeNull();
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // 同じ RGBA になる操作（黒の色相・彩度変更）では nudge も seal も送らない
+    act(() => useEditorStore.setState({ selected: 9 }));
+    rerender(<OpsPanel />);
+    fireEvent.click(swatch('#000000'));
+    fireEvent.change(screen.getByRole('slider', { name: t.hue }), { target: { value: '180' } });
+    fireEvent.change(screen.getByRole('slider', { name: t.saturation }), {
+      target: { value: '50' },
+    });
+    fireEvent.pointerDown(document.body);
+    expect(sendParam).not.toHaveBeenCalled();
+  });
+
+  it('NumberInput・TimeField・ColorParam：未変更の blur やクローズでは seal を送らない', () => {
+    setDoc(
+      [
+        node(3, 'image.convert', {
+          format: 'indexed8',
+          colors: 256,
+          dither: 'none',
+          matte: [0, 0, 0],
+        }),
+        node(7, 'adjust.channel_mixer', { blue: { r: 0, g: 10, b: 90, constant: 0 } }),
+        node(8, 'image.canvas', { rect: { x: 0, y: 0, w: 64, h: 32 }, fill: [255, 0, 0, 255] }),
+        node(9, 'audio.trim', { start: 0, end: null }),
+      ],
+      3,
+    );
+    const { rerender } = render(<OpsPanel />);
+    const number = screen.getByRole('spinbutton', { name: '色の数' });
+
+    // 未変更のまま focus → blur / Enter
+    fireEvent.focus(number);
+    fireEvent.blur(number);
+    fireEvent.focus(number);
+    fireEvent.keyDown(number, { key: 'Enter' });
+    // すでに上限（256）のとき範囲外（999）を入れて blur しても値は変わらないので送らない
+    fireEvent.change(number, { target: { value: '999' } });
+    fireEvent.blur(number);
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // 変更して Enter すれば nudge → seal、そのまま未変更で blur しても 2 回目の seal は送らない
+    fireEvent.change(number, { target: { value: '12' } });
+    fireEvent.keyDown(number, { key: 'Enter' });
+    fireEvent.blur(number);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 12 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // 変更して blur すれば nudge → seal
+    fireEvent.change(number, { target: { value: '20' } });
+    fireEvent.blur(number);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [3, 'colors', { kind: 'nudge', value: 20 }],
+      [3, 'colors', { kind: 'seal' }],
+    ]);
+    vi.mocked(sendParam).mockClear();
+
+    // ミキサー欄：未変更の focus → blur では seal を送らない
+    act(() => useEditorStore.setState({ selected: 7 }));
+    rerender(<OpsPanel />);
+    const gInput = within(screen.getByRole('group', { name: 'ブルーの出力' })).getByRole(
+      'spinbutton',
+      { name: t.mixer.g },
+    );
+    fireEvent.focus(gInput);
+    fireEvent.blur(gInput);
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // ColorParam：開いて何も変えずに閉じても（hex 欄の未変更 blur を含む）seal を送らない
+    act(() => useEditorStore.setState({ selected: 8 }));
+    rerender(<OpsPanel />);
+    const swatch = screen.getByRole('button', { name: t.paramColor('広げた部分の色', '#FF0000') });
+    fireEvent.click(swatch);
+    const hex = screen.getByRole('textbox', { name: t.hex });
+    fireEvent.focus(hex);
+    fireEvent.blur(hex);
+    fireEvent.click(swatch);
+    expect(sendParam).not.toHaveBeenCalled();
+
+    // TimeField（SamplesParam）：未変更の focus → blur では送らず、変更後 blur なら nudge → seal
+    act(() => useEditorStore.setState({ selected: 9 }));
+    rerender(<OpsPanel time={{ rate: () => 48_000, frames: () => 96_000 }} />);
+    const start = screen.getByRole('textbox', { name: '始め' });
+    fireEvent.focus(start);
+    fireEvent.blur(start);
+    expect(sendParam).not.toHaveBeenCalled();
+    fireEvent.change(start, { target: { value: '0:01.000' } });
+    fireEvent.blur(start);
+    expect(vi.mocked(sendParam).mock.calls).toEqual([
+      [9, 'start', { kind: 'nudge', value: 48_000 }],
+      [9, 'start', { kind: 'seal' }],
     ]);
   });
 

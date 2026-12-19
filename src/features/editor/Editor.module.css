@@ -882,12 +882,17 @@
 }
 
 .paramLabel {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
   padding: 0;
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   color: var(--text-tertiary);
+}
+
+/* 長い引数名（カラーバランスなど）が操作の塊を押しつぶさないよう、直接並ぶ行だけ折り返す */
+.paramRow:has(> .paramControls) > .paramLabel {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .paramControls {

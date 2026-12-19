@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useId, useRef, useState } from 'react';
+import { type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import glass from '../../../components/glass/glass.module.css';
 import { ja } from '../../../i18n/ja';
@@ -109,6 +109,9 @@ export function ColorPicker({
   const [hsv, setHsv] = useState<Hsv>(() => rgbToHsv(r, g, b));
   const [seen, setSeen] = useState(color.rgba.join(','));
   const [hexText, setHexText] = useState(toHex(color.rgba));
+  const hexTextRef = useRef(hexText);
+  const hexEditing = useRef(false);
+  const closing = useRef(false);
   const key = color.rgba.join(',');
   if (key !== seen) {
     setSeen(key);
@@ -116,24 +119,65 @@ export function ColorPicker({
     const [rr, gg, bb] = hsvToRgb(hsv.h, hsv.s, hsv.v);
     if (rr !== r || gg !== g || bb !== b) setHsv(rgbToHsv(r, g, b));
   }
+  useLayoutEffect(() => {
+    hexTextRef.current = hexText;
+  }, [hexText]);
+  useLayoutEffect(() => {
+    hexEditing.current = false;
+  }, [key]);
+
+  const setFromHsv = (next: Hsv, nextAlpha = a) => {
+    hexEditing.current = false;
+    setHsv(next);
+    const [nr, ng, nb] = hsvToRgb(next.h, next.s, next.v);
+    if (nr === r && ng === g && nb === b && nextAlpha === a) return;
+    onChange({ rgba: [nr, ng, nb, nextAlpha], index: null });
+  };
+
+  const commitHex = () => {
+    if (!hexEditing.current) return;
+    hexEditing.current = false;
+    const parsed = parseHex(hexTextRef.current);
+    if (!parsed) {
+      setHexText(toHex(color.rgba));
+      return;
+    }
+    const next: [number, number, number, number] = alpha
+      ? parsed
+      : [parsed[0], parsed[1], parsed[2], 255];
+    if (next.every((c, i) => c === color.rgba[i])) {
+      setHexText(toHex(color.rgba));
+      return;
+    }
+    setHsv(rgbToHsv(next[0], next[1], next[2]));
+    onChange({ rgba: next, index: null });
+  };
+
+  const commitHexRef = useRef(commitHex);
+  const onCloseRef = useRef(onClose);
+  useLayoutEffect(() => {
+    commitHexRef.current = commitHex;
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const el = ref.current;
-      if (
-        el &&
-        e.target instanceof Node &&
-        !el.contains(e.target) &&
-        !el.parentElement?.contains(e.target)
-      ) {
-        onClose();
+      if (!el || !(e.target instanceof Node) || el.contains(e.target)) return;
+      // 外クリックで閉じる前に 16 進の編集中テキストを確定し、blur との順序ズレで close 後に onChange が走らないようにする
+      commitHexRef.current();
+      if (!el.parentElement?.contains(e.target)) {
+        closing.current = true;
+        onCloseRef.current();
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isImeKey(e)) {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        closing.current = true;
+        hexEditing.current = false;
+        onCloseRef.current();
       }
     };
     window.addEventListener('pointerdown', onDown, true);
@@ -142,23 +186,7 @@ export function ColorPicker({
       window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [onClose]);
-
-  const setFromHsv = (next: Hsv, alpha = a) => {
-    setHsv(next);
-    const [nr, ng, nb] = hsvToRgb(next.h, next.s, next.v);
-    onChange({ rgba: [nr, ng, nb, alpha], index: null });
-  };
-
-  const commitHex = () => {
-    const parsed = parseHex(hexText);
-    if (parsed) {
-      setHsv(rgbToHsv(parsed[0], parsed[1], parsed[2]));
-      onChange({ rgba: alpha ? parsed : [parsed[0], parsed[1], parsed[2], 255], index: null });
-    } else {
-      setHexText(toHex(color.rgba));
-    }
-  };
+  }, []);
 
   const opaque = (s: number, v: number) => cssColor([...hsvToRgb(hsv.h, s, v), 255]);
   const solid = cssColor([r, g, b, 255]);
@@ -205,7 +233,10 @@ export function ColorPicker({
           max={255}
           track={`linear-gradient(to right, ${clear}, ${solid})`}
           checker
-          onChange={(next) => onChange({ rgba: [r, g, b, next], index: null })}
+          onChange={(next) => {
+            hexEditing.current = false;
+            if (next !== a) onChange({ rgba: [r, g, b, next], index: null });
+          }}
         />
       )}
       <div className={styles.hexRow}>
@@ -218,8 +249,14 @@ export function ColorPicker({
           value={hexText}
           spellCheck={false}
           autoComplete="off"
-          onChange={(e) => setHexText(e.target.value)}
-          onBlur={commitHex}
+          onChange={(e) => {
+            hexEditing.current = true;
+            hexTextRef.current = e.target.value;
+            setHexText(e.target.value);
+          }}
+          onBlur={() => {
+            if (!closing.current) commitHex();
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !isImeKey(e)) {
               e.preventDefault();
@@ -236,8 +273,11 @@ export function ColorPicker({
               color={c}
               label={t.useRecent(toHex(c.rgba))}
               onClick={() => {
+                hexEditing.current = false;
                 setHsv(rgbToHsv(c.rgba[0], c.rgba[1], c.rgba[2]));
-                onChange(c);
+                if (!c.rgba.every((v, i) => v === color.rgba[i]) || c.index !== color.index) {
+                  onChange(c);
+                }
               }}
             />
           ))}
