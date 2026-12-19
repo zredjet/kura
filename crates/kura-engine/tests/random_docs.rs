@@ -160,6 +160,18 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                     }),
                 }
             }
+            // チャンネルミキサーの行（M19 段 2）：範囲の中の値（ときどき範囲の外の定数・欠けた項目）。整数にならない値だけ
+            ParamKind::MixerRow => {
+                let pct =
+                    |r: &mut ChaCha8Rng, lim: u64| below(r, 2 * lim) as f64 - lim as f64 + 0.25;
+                match below(r, 8) {
+                    0 => json!({ "r": 0.5, "g": 0.5, "b": 0.5, "constant": 120.5 }),
+                    1 => json!({ "r": 50.5 }),
+                    _ => json!({
+                        "r": pct(r, 200), "g": pct(r, 200), "b": pct(r, 200), "constant": pct(r, 100),
+                    }),
+                }
+            }
             // カーブ（M19 段 1）：2〜5 点（ときどき x が増えない列・範囲の外の y）
             ParamKind::Curve => {
                 let u = |r: &mut ChaCha8Rng| (below(r, 1_000) as f64 + 0.5) / 1_000.0;

@@ -272,6 +272,109 @@ fn bench_adjust_param_change() {
     }
 }
 
+/// M19 段 2 の色の調整を重ねた鎖（NFR-11。docs/editing.md §19.9 の典型の鎖のうち段 2 までにある分）：24MP の写真（8 ビット、
+/// または先頭で Rgb16 に変換した 16 ビット）に、露出 → トーン → カーブ → ホワイトバランス → 色相彩度明度 → 自然な彩度 →
+/// カラーバランス → チャンネルミキサーをつなぎ、1 つの調整の引数を変えて段 2・1 で描き直す時間（3・4・16 スレッド）。
+#[test]
+#[ignore]
+fn bench_color_param_change() {
+    let engine = Engine::new().unwrap();
+    let input = photo(1).generate().unwrap();
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(input.clone(), Digest::default()).unwrap(),
+    )]);
+    let doc = |sixteen: bool, i: usize, alt: bool| {
+        let a = |k: usize| i == k && alt;
+        let mut ops = Vec::new();
+        if sixteen {
+            ops.push((
+                "image.convert",
+                json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+            ));
+        }
+        ops.push((
+            "adjust.exposure",
+            json!({ "ev": if a(0) { 0.35 } else { 0.3 } }),
+        ));
+        ops.push((
+            "adjust.tone",
+            json!({ "contrast": if a(1) { 16 } else { 15 }, "shadows": 25, "highlights": -20 }),
+        ));
+        ops.push((
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.3, if a(2) { 0.27 } else { 0.25 }], [0.7, 0.78], [1.0, 1.0]] }),
+        ));
+        ops.push((
+            "adjust.white_balance",
+            json!({ "temperature": if a(3) { 13 } else { 12 }, "tint": -5 }),
+        ));
+        ops.push((
+            "adjust.hsl",
+            json!({ "hue": if a(4) { 6 } else { 5 }, "saturation": 10, "lightness": 3 }),
+        ));
+        ops.push((
+            "adjust.vibrance",
+            json!({ "vibrance": if a(5) { 31 } else { 30 }, "saturation": 5 }),
+        ));
+        ops.push((
+            "adjust.color_balance",
+            json!({ "shadowsCyanRed": if a(6) { -11 } else { -10 }, "highlightsYellowBlue": -8 }),
+        ));
+        ops.push((
+            "adjust.channel_mixer",
+            json!({ "red": { "r": if a(7) { 96 } else { 95 }, "g": 5, "b": 0, "constant": 0 } }),
+        ));
+        chain(&ops)
+    };
+    let names = [
+        "exposure",
+        "tone",
+        "curves",
+        "white_balance",
+        "hsl",
+        "vibrance",
+        "color_balance",
+        "channel_mixer",
+    ];
+    eprintln!("load average: {}", load());
+    eprintln!("| 深さ・段・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for sixteen in [false, true] {
+        let depth = if sixteen { "16 bit" } else { "8 bit" };
+        let head = u64::from(sixteen);
+        for level in [2u8, 1] {
+            for threads in [3, 4, 16] {
+                let p = pool(threads);
+                for (i, name) in names.iter().enumerate() {
+                    let clock = clock();
+                    let mut samples = Vec::with_capacity(RUNS);
+                    for run in 0..WARMUP + RUNS {
+                        let alt = run % 2 == 1;
+                        let (ns, _) = p.install(|| {
+                            once(
+                                &engine,
+                                &inputs,
+                                &doc(sixteen, i, !alt),
+                                &doc(sixteen, i, alt),
+                                level,
+                                // 縮めた入力のノードも当たる
+                                head + i as u64 + 1,
+                                &clock,
+                            )
+                        });
+                        if run >= WARMUP {
+                            samples.push(ns);
+                        }
+                    }
+                    let s = Stats::from_samples(samples).unwrap();
+                    row(&format!("{depth}・段 {level}・{name}・{threads}"), &s);
+                }
+            }
+        }
+    }
+}
+
 /// 引数の 2 つの値（偽・真）の文書を作る。
 type DocFn = Box<dyn Fn(bool) -> Graph>;
 

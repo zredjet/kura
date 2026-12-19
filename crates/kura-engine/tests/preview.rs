@@ -518,6 +518,11 @@ fn scaled_params_infer() {
         "adjust.invert",
         "adjust.posterize",
         "adjust.threshold",
+        "adjust.white_balance",
+        "adjust.hsl",
+        "adjust.vibrance",
+        "adjust.color_balance",
+        "adjust.channel_mixer",
     ] {
         assert!(ops_seen.contains(&want), "{want} の例を照らしていません");
     }
@@ -722,6 +727,10 @@ fn preview_shape_close() {
 ///   トーン 31・カーブ 31〜34・レベル 51、PSNR 42.2〜51.4 dB）。ポスタリゼーション・しきい値は値が飛ぶ（境の 1 の差が
 ///   段の幅になる）ので、画素の差の上限に意味がなく、ここに入れない（段の値は段の解像度で正しく n 段・2 値になる。
 ///   `scaled_params_infer` が推論の一致を見る）。
+/// - 段 2 の色の調整（M19 段 2）も同じ理由で差が出る。線形光の表のホワイトバランスと、ほぼ線形のカラーバランス・
+///   チャンネルミキサーは小さく、色相彩度明度は彩度を上げると、自然な彩度は F_max で倍率を抑える所（色ごとに倍率が
+///   変わる）で差が大きい（ホワイトバランス 16・色相彩度明度 48・色付け 24・自然な彩度 80・カラーバランス 16・
+///   チャンネルミキサー 16 で見張る。実測はそれぞれ 7〜9・35〜36・15〜17・52〜62・9・7〜8、PSNR 41.0〜55.9 dB）。
 /// - どれも PSNR 40 dB 以上。
 #[test]
 fn preview_approximates() {
@@ -798,6 +807,45 @@ fn preview_approximates() {
             48,
         ),
         (chain(&[("adjust.invert", json!({}))]), 24),
+        (
+            chain(&[(
+                "adjust.white_balance",
+                json!({"temperature": 60, "tint": -30}),
+            )]),
+            16,
+        ),
+        (
+            chain(&[(
+                "adjust.hsl",
+                json!({"hue": 40, "saturation": 50, "lightness": -15}),
+            )]),
+            48,
+        ),
+        (
+            chain(&[(
+                "adjust.hsl",
+                json!({"mode": "colorize", "colorHue": 30, "colorSaturation": 70, "lightness": 10}),
+            )]),
+            24,
+        ),
+        (
+            chain(&[("adjust.vibrance", json!({"vibrance": 80, "saturation": 30}))]),
+            80,
+        ),
+        (
+            chain(&[(
+                "adjust.color_balance",
+                json!({"shadowsCyanRed": -50, "shadowsYellowBlue": 40, "highlightsCyanRed": 45, "highlightsYellowBlue": -50}),
+            )]),
+            16,
+        ),
+        (
+            chain(&[(
+                "adjust.channel_mixer",
+                json!({"red": {"r": 70, "g": 40, "b": -10, "constant": 0}, "blue": {"r": 0, "g": 30, "b": 80, "constant": -5}}),
+            )]),
+            16,
+        ),
     ];
     for (g, bound) in cases {
         let plan = compile(&engine, &g, &v);

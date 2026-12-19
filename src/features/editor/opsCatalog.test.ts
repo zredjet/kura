@@ -10,6 +10,8 @@ import {
   readMargin,
   readLevels,
   levelsRange,
+  readMixerRow,
+  mixerRange,
   addableOps,
   controlFor,
   defaultParams,
@@ -95,6 +97,31 @@ describe('引数の欄の種類', () => {
       ]),
     ).toBe(t.pointCount('3'));
     expect(valueSummary('adjust.exposure', param('adjust.exposure', 'ev'), 1.5)).toBe('1.5 EV');
+  });
+
+  it('色の調整（M19 段 2）：ミキサーの行は 4 つの % の欄（ない項目は既定値）、モードで出す引数が変わる', () => {
+    const red = param('adjust.channel_mixer', 'red');
+    expect(controlFor(red)).toBe('mixerRow');
+    expect(readMixerRow({ g: 30 }, red.default)).toEqual({ r: 100, g: 30, b: 0, constant: 0 });
+    expect(readMixerRow(null, null)).toEqual({ r: 0, g: 0, b: 0, constant: 0 });
+    expect(mixerRange('r')).toEqual({ min: -200, max: 200, step: 1 });
+    expect(mixerRange('constant').max).toBe(100);
+    expect(valueSummary('adjust.channel_mixer', red, { r: 80, g: 20, b: 0, constant: -5 })).toBe(
+      t.mixerSummary('80', '20', '0', '-5'),
+    );
+    const keys = (op: string, mode: string) =>
+      visibleParams(spec(op), { mode }).basic.map((p) => p.key);
+    expect(keys('adjust.channel_mixer', 'color')).toEqual(['mode', 'red', 'green', 'blue']);
+    expect(keys('adjust.channel_mixer', 'monochrome')).toEqual(['mode', 'gray']);
+    expect(keys('adjust.hsl', 'adjust')).toEqual(['mode', 'hue', 'saturation', 'lightness']);
+    expect(keys('adjust.hsl', 'colorize')).toEqual([
+      'mode',
+      'colorHue',
+      'colorSaturation',
+      'lightness',
+    ]);
+    expect(valueSummary('adjust.hsl', param('adjust.hsl', 'hue'), 30)).toBe('30 °');
+    expect(opCategory('adjust.white_balance')).toBe('adjust');
   });
 
   it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {

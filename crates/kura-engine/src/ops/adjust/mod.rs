@@ -6,14 +6,21 @@
 //! - グレーの入力は、引数がグレーのまま描けるならグレーのまま（R の表・R の値を書く）、そうでなければ RGB に広げる
 //!   （推論で引数から決める。`imaging::lut::widened`）。
 //! - 画素は `imaging::lut`（表の操作は `apply`、画素ごとの関数は `apply_with`）で作る。Indexed8 はパレットの色に当てる。
+//! - 画素ごとに色を混ぜる操作（段 2：色相彩度明度・自然な彩度・カラーバランス・チャンネルミキサー）は [`mix`] で、符号化
+//!   された値 `v = c/M` の f64 の関数を当てて `⌊clamp(y)·M + 0.5⌋` に戻す（式を凍結する。ADR-249 (8)）。
 
+pub mod channel_mixer;
+pub mod color_balance;
 pub mod curves;
 pub mod exposure;
+pub mod hsl;
 pub mod invert;
 pub mod levels;
 pub mod posterize;
 pub mod threshold;
 pub mod tone;
+pub mod vibrance;
+pub mod white_balance;
 
 use std::sync::Arc;
 
@@ -143,6 +150,48 @@ pub fn encoded_luts(
     lut::apply(src, out_fmt, &luts, mon, pick)
 }
 
+/// 輝度 Y の係数（Rec. 709。docs/editing.md §19.1：f64 の Y・色相彩度明度の行列・チャンネルミキサーのモノクロの既定）。
+pub const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+
+/// 符号化された値（0〜1）の (R, G, B) の輝度 Y（`0.2126·r + 0.7152·g + 0.0722·b` を左から足す。凍結する）。
+pub fn luma_f(v: [f64; 3]) -> f64 {
+    LUMA[0] * v[0] + LUMA[1] * v[1] + LUMA[2] * v[2]
+}
+
+/// 画素ごとに色を混ぜる関数 `f`（符号化された値 `c/M` の (R, G, B)（グレーは (v, v, v)）→ 出力の値。範囲の外は切る）を
+/// 当て、`⌊clamp(y)·M + 0.5⌋` で戻す（[`lut::quantize`]。M は形式の深さ、Indexed8 はパレットの 255）。グレーのまま描く
+/// ときは R の値を書く（`lut::apply_with`）。
+pub fn mix(
+    src: &Raster,
+    out_fmt: PixelFormat,
+    mon: &dyn Monitor,
+    pick: Option<(&Tiles, Option<&Raster>)>,
+    f: impl Fn([f64; 3]) -> [f64; 3] + Sync + Send,
+) -> Result<Raster, EngineError> {
+    let six = sixteen(src);
+    let m = if six { 65_535.0 } else { 255.0 };
+    lut::apply_with(src, out_fmt, mon, pick, |c| {
+        let o = f([c[0] as f64 / m, c[1] as f64 / m, c[2] as f64 / m]);
+        // quantize は 0..=M（M ≤ 65,535）を返すので u16 に収まる
+        [
+            lut::quantize(six, o[0]) as u16,
+            lut::quantize(six, o[1]) as u16,
+            lut::quantize(six, o[2]) as u16,
+        ]
+    })
+}
+
+/// 明度（色相彩度明度の `lightness`。t は −1〜1）：t > 0 で `v + (1 − v)·t`、t < 0 で `v·(1 + t)`、0 はそのまま。
+pub fn lighten(v: f64, t: f64) -> f64 {
+    if t > 0.0 {
+        v + (1.0 - v) * t
+    } else if t < 0.0 {
+        v * (1.0 + t)
+    } else {
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -159,6 +208,43 @@ mod tests {
         vec![
             ("adjust.exposure", json!({ "ev": 0.8 }), false),
             ("adjust.exposure", json!({ "ev": -1.7 }), false),
+            (
+                "adjust.white_balance",
+                json!({ "temperature": 40, "tint": -25 }),
+                true,
+            ),
+            (
+                "adjust.hsl",
+                json!({ "hue": 50, "saturation": 30, "lightness": -10 }),
+                false,
+            ),
+            ("adjust.hsl", json!({ "hue": 50, "saturation": 30 }), false),
+            ("adjust.hsl", json!({ "lightness": 30 }), false),
+            (
+                "adjust.hsl",
+                json!({ "mode": "colorize", "colorHue": 200, "colorSaturation": 60, "lightness": 10 }),
+                true,
+            ),
+            (
+                "adjust.vibrance",
+                json!({ "vibrance": 60, "saturation": 20 }),
+                false,
+            ),
+            (
+                "adjust.color_balance",
+                json!({ "shadowsCyanRed": 30, "highlightsYellowBlue": -20 }),
+                true,
+            ),
+            (
+                "adjust.channel_mixer",
+                json!({ "red": { "r": 50, "g": 50, "b": 0, "constant": 0 } }),
+                true,
+            ),
+            (
+                "adjust.channel_mixer",
+                json!({ "mode": "monochrome", "gray": { "r": 30, "g": 60, "b": 10, "constant": 5 } }),
+                false,
+            ),
             (
                 "adjust.tone",
                 json!({ "brightness": 30, "contrast": -45, "highlights": 60, "shadows": -20,
@@ -268,8 +354,10 @@ mod tests {
         }
     }
 
-    /// グレーの入力の出力の形式は引数ごとに決めた形式（R・G・B のどれかを変えるレベル・カーブだけ広げる）。グレーのまま
-    /// 描いた値も (v, v, v, a) と読んで、RGB に広げてから当てた値と全チャンネルで同じ（表の操作・しきい値はちょうど同じ）。
+    /// グレーの入力の出力の形式は引数ごとに決めた形式（R・G・B のどれかを変えるレベル・カーブ、色を付ける調整だけ広げる）。
+    /// グレーのまま描いた値も (v, v, v, a) と読んで、RGB に広げてから当てた値と全チャンネルで同じ。ただし色相彩度明度の
+    /// 行列は f64 では行の和がちょうど 1 にならないので、明度も動かすと、グレーのまま描くときに使わない 2・3 行目の G・B
+    /// だけは四捨五入の境で 1 まで違ってよい（§19.1。1 行目の R とアルファ、明度 0 の引数は、どれもちょうど同じ）。
     #[test]
     fn gray_matches_widened_rgb() {
         let engine = Engine::new().unwrap();
@@ -288,8 +376,85 @@ mod tests {
                 assert_eq!(a.px.format(), want, "{op} {params} {fmt:?}");
                 // グレーのまま描いた値も (v, v, v, a) と読むので、広げてから当てた値と全チャンネルで同じ
                 // （グレーのままにするのは、広げてから当てると R = G = B になる引数だけ）
-                assert_eq!(pixels(&a), pixels(&b), "{op} {params} {fmt:?}");
+                let gb = u32::from(
+                    op == "adjust.hsl"
+                        && params.get("hue").is_some()
+                        && params.get("lightness").is_some(),
+                );
+                for (pa, pb) in pixels(&a).iter().zip(pixels(&b)) {
+                    for ((x, y), tol) in pa.iter().zip(pb).zip([0, gb, gb, 0]) {
+                        assert!(x.abs_diff(y) <= tol, "{op} {params} {fmt:?} {pa:?} {pb:?}");
+                    }
+                }
             }
+        }
+    }
+
+    /// 段 2 の操作をエンジンで描いた画素の値（8 ビット）。期待値は §19.2 の式を別の道具（Python）で計算したもの。部品の
+    /// テストとゴールデンでは気づけない、チャンネルの対応（R と B の入れ替わりなど）と画素までの並びを見る。
+    #[test]
+    fn color_ops_match_independent_values() {
+        let engine = Engine::new().unwrap();
+        let (gray, skin) = ([128u8, 128, 128], [200u8, 120, 60]);
+        let balance = |keep: bool| {
+            json!({ "shadowsCyanRed": -50, "shadowsYellowBlue": 40, "midtonesMagentaGreen": 10,
+                    "highlightsCyanRed": 45, "highlightsYellowBlue": -50, "preserveLuminosity": keep })
+        };
+        let cases = [
+            (
+                "adjust.white_balance",
+                json!({ "temperature": 100 }),
+                gray,
+                [163, 119, 85],
+            ),
+            (
+                "adjust.white_balance",
+                json!({ "temperature": -100 }),
+                skin,
+                [149, 122, 86],
+            ),
+            (
+                "adjust.white_balance",
+                json!({ "tint": 100 }),
+                gray,
+                [135, 125, 135],
+            ),
+            (
+                "adjust.hsl",
+                json!({ "hue": 40, "saturation": 50, "lightness": -15 }),
+                skin,
+                [119, 124, 0],
+            ),
+            (
+                "adjust.hsl",
+                json!({ "mode": "colorize", "colorHue": 30, "colorSaturation": 70, "lightness": 10 }),
+                skin,
+                [222, 145, 68],
+            ),
+            (
+                "adjust.vibrance",
+                json!({ "vibrance": 80, "saturation": 30 }),
+                skin,
+                [252, 110, 4],
+            ),
+            ("adjust.color_balance", balance(true), skin, [198, 121, 54]),
+            ("adjust.color_balance", balance(false), skin, [201, 124, 57]),
+            (
+                "adjust.channel_mixer",
+                json!({ "red": { "r": 70, "g": 40, "b": -10, "constant": 0 },
+                        "blue": { "r": 0, "g": 30, "b": 80, "constant": -5 } }),
+                skin,
+                [182, 120, 71],
+            ),
+        ];
+        for (op, params, color, want) in cases {
+            let px = Raster::from_rows(2, 1, PixelFormat::Rgb8, None, &color.repeat(2)).unwrap();
+            let input = Value::Image(Arc::new(Image {
+                px,
+                meta: noise(PixelFormat::Rgb8, 1).meta.clone(),
+            }));
+            let out = render(&engine, op, &params, input);
+            assert_eq!(out.px.pixel(1, 0).unwrap(), want, "{op} {params}");
         }
     }
 }

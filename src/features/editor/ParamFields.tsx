@@ -26,6 +26,8 @@ import {
   initialValue,
   LEVELS_KEYS,
   levelsRange,
+  MIXER_KEYS,
+  mixerRange,
   lengthDefault,
   type LengthMode,
   makeCanvasLength,
@@ -44,6 +46,7 @@ import {
   readColor,
   readLength,
   readLevels,
+  readMixerRow,
   readMargin,
   RECT_KEYS,
   SIZE_KEYS,
@@ -366,22 +369,28 @@ function NumbersParam({
 }
 
 /**
- * レベルのチャンネル 1 つ（`adjust.levels`。M19 段 1）：入力の黒・白・ガンマ・出力の黒・白の 5 つの小数の欄。ない項目は既定値で
- * 埋めて送る（gamma を 0 にしない）。入力の黒と白の差の下限は Rust が確かめ、断られた値は指摘で示す。専用の部品（ヒストグラム
- * の上のつまみ）は段 7。
+ * 小数の欄を並べた 1 つの引数（M19）。レベルのチャンネル（`adjust.levels`。入力の黒・白・ガンマ・出力の黒・白）と
+ * チャンネルミキサーの行（`adjust.channel_mixer`。R・G・B・定数の %）。ない項目は既定値で埋めて、欄のすべてを送る（レベルの
+ * gamma を 0 にしない・ミキサーの行は 4 つとも欠かせない）。範囲（入力の黒と白の差の下限など）は Rust が確かめ、断られた
+ * 値は指摘で示す。専用の部品（ヒストグラムの上のつまみなど）は段 7。
  */
-function LevelsParam({
-  spec,
+function NumberGroupParam({
   label,
-  value,
+  keys,
+  names,
+  unit,
+  range,
+  now,
   send,
 }: {
-  spec: ParamSpec;
   label: string;
-  value: JsonValue;
+  keys: readonly string[];
+  names: Record<string, string>;
+  unit: string;
+  range: (key: string) => { min: number; max: number; step: number };
+  now: Record<string, number>;
   send: Send;
 }) {
-  const now = readLevels(value, spec.default);
   const [shown, setPending] = usePending<string>(JSON.stringify(now));
   const vals = JSON.parse(shown) as Record<string, number>;
   return (
@@ -391,11 +400,12 @@ function LevelsParam({
         className={styles.paramGrid}
         style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
       >
-        {LEVELS_KEYS.map((key) => (
-          <LevelsCell
+        {keys.map((key) => (
+          <NumberGroupCell
             key={key}
-            name={t.levels[key] ?? key}
-            field={key}
+            name={names[key] ?? key}
+            unit={unit}
+            range={range(key)}
             value={vals[key] ?? 0}
             onValue={(v) => {
               const next = { ...vals, [key]: v };
@@ -409,36 +419,40 @@ function LevelsParam({
   );
 }
 
-function LevelsCell({
+function NumberGroupCell({
   name,
-  field,
+  unit,
+  range,
   value,
   onValue,
   onSeal,
 }: {
   name: string;
-  field: string;
+  unit: string;
+  range: { min: number; max: number; step: number };
   value: number;
   onValue: (v: number) => void;
   onSeal: () => void;
 }) {
   const id = useId();
-  const r = levelsRange(field);
   return (
     <span className={styles.paramCell}>
       <label htmlFor={id} className={styles.paramCellLabel}>
         {name}
       </label>
-      <NumberInput
-        id={id}
-        value={value}
-        min={r.min}
-        max={r.max}
-        step={r.step}
-        integer={false}
-        onValue={onValue}
-        onSeal={onSeal}
-      />
+      <span className={styles.paramCellValue}>
+        <NumberInput
+          id={id}
+          value={value}
+          min={range.min}
+          max={range.max}
+          step={range.step}
+          integer={false}
+          onValue={onValue}
+          onSeal={onSeal}
+        />
+        {unit && <span className={styles.paramUnit}>{unit}</span>}
+      </span>
     </span>
   );
 }
@@ -993,7 +1007,30 @@ export function ParamField({
         body = <CompressionRatioParam spec={spec} label={label} value={value} send={send} />;
         break;
       case 'levels':
-        body = <LevelsParam spec={spec} label={label} value={value} send={send} />;
+        body = (
+          <NumberGroupParam
+            label={label}
+            keys={LEVELS_KEYS}
+            names={t.levels}
+            unit={unitLabel(spec.unit)}
+            range={levelsRange}
+            now={readLevels(value, spec.default)}
+            send={send}
+          />
+        );
+        break;
+      case 'mixerRow':
+        body = (
+          <NumberGroupParam
+            label={label}
+            keys={MIXER_KEYS}
+            names={t.mixer}
+            unit={unitLabel(spec.unit)}
+            range={mixerRange}
+            now={readMixerRow(value, spec.default)}
+            send={send}
+          />
+        );
         break;
       case 'count':
         body = (

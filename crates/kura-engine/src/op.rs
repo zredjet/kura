@@ -83,6 +83,9 @@ pub enum ParamKind {
     Levels,
     /// カーブの点の列（`[[x, y], …]`。2〜16 点、x は狭義の増加、どれも 0〜1。M19 段 1。`ops::adjust::curves`）。
     Curve,
+    /// チャンネルミキサーの出力の行 1 つ（`{r, g, b, constant}`。% で、r・g・b は −200〜200、constant は −100〜100。4 つとも
+    /// 欠かせない。M19 段 2。`ops::adjust::channel_mixer`）。
+    MixerRow,
 }
 
 /// 引数の単位。
@@ -284,6 +287,8 @@ impl ParamSchema {
                 // レベル・カーブ（M19 段 1）：読める形のときだけ範囲を見る（型の違いは serde の読みに任せる）
                 ParamKind::Levels => crate::ops::adjust::levels::out_of_range(v),
                 ParamKind::Curve => crate::ops::adjust::curves::out_of_range(v),
+                // チャンネルミキサーの行（M19 段 2）：読める形のときだけ範囲を見る
+                ParamKind::MixerRow => crate::ops::adjust::channel_mixer::out_of_range(v),
                 _ => false,
             };
             if bad {

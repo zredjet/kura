@@ -186,6 +186,41 @@ describe('引数パネル', () => {
     });
   });
 
+  it('チャンネルミキサーの行は 4 つの % の欄で、行全体を送る。モノクロではグレーの行だけを出す（M19 段 2）', () => {
+    const mixer = node(7, 'adjust.channel_mixer', { blue: { r: 0, g: 10, b: 90, constant: 0 } });
+    setDoc([mixer], 7);
+    const { rerender } = render(<OpsPanel />);
+    const blue = within(screen.getByRole('group', { name: 'ブルーの出力' }));
+    const gInput = blue.getByRole('spinbutton', { name: t.mixer.g });
+    expect(gInput).toHaveValue(10);
+    expect(blue.getAllByText('%')).toHaveLength(4);
+    // 入力欄と % はラベルと分けた 1 つの塊に置き、行ごとの位置が揃う
+    expect(gInput.previousElementSibling).toBeNull();
+    expect(gInput.nextElementSibling).toHaveTextContent('%');
+    fireEvent.change(blue.getByRole('spinbutton', { name: t.mixer.constant }), {
+      target: { value: '-20' },
+    });
+    expect(sendParam).toHaveBeenLastCalledWith(7, 'blue', {
+      kind: 'nudge',
+      value: { r: 0, g: 10, b: 90, constant: -20 },
+    });
+    expect(screen.queryByRole('group', { name: 'グレーの出力' })).toBeNull();
+    setDoc([{ ...mixer, params: { mode: 'monochrome' } }], 7);
+    rerender(<OpsPanel />);
+    const gray = within(screen.getByRole('group', { name: 'グレーの出力' }));
+    const grayR = gray.getByRole('spinbutton', { name: t.mixer.r }) as HTMLInputElement;
+    expect(grayR).toHaveValue(21.26);
+    // モノクロの既定は小数だが、1% 刻みの増減も小数の手打ちも通る
+    grayR.stepUp();
+    expect(grayR.value).toBe('22');
+    fireEvent.change(grayR, { target: { value: '21.5' } });
+    expect(sendParam).toHaveBeenLastCalledWith(7, 'gray', {
+      kind: 'nudge',
+      value: { r: 21.5, g: 71.52, b: 7.22, constant: 0 },
+    });
+    expect(screen.queryByRole('group', { name: 'ブルーの出力' })).toBeNull();
+  });
+
   it('コンプレッサーの比は数の欄と［∞］のスイッチ（∞ のあいだは「∞:1」、切ると最後の数）。パンチは先読みを出さない', () => {
     const comp = node(4, 'audio.compress', { style: 'clean', ratio: 3 });
     setDoc([comp], 4);

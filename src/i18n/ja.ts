@@ -868,11 +868,49 @@ export const ja = {
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'adjust.channel_mixer': {
+        name: 'チャンネルミキサー',
+        params: {
+          mode: 'モード',
+          red: 'レッドの出力',
+          green: 'グリーンの出力',
+          blue: 'ブルーの出力',
+          gray: 'グレーの出力',
+        },
+        values: { mode: { color: 'カラー', monochrome: 'モノクロ' } },
+      },
+      'adjust.color_balance': {
+        name: 'カラーバランス',
+        params: {
+          shadowsCyanRed: 'シャドウ：シアン–レッド',
+          shadowsMagentaGreen: 'シャドウ：マゼンタ–グリーン',
+          shadowsYellowBlue: 'シャドウ：イエロー–ブルー',
+          midtonesCyanRed: '中間：シアン–レッド',
+          midtonesMagentaGreen: '中間：マゼンタ–グリーン',
+          midtonesYellowBlue: '中間：イエロー–ブルー',
+          highlightsCyanRed: 'ハイライト：シアン–レッド',
+          highlightsMagentaGreen: 'ハイライト：マゼンタ–グリーン',
+          highlightsYellowBlue: 'ハイライト：イエロー–ブルー',
+          preserveLuminosity: '輝度を保つ',
+        },
+      },
       'adjust.curves': {
         name: 'トーンカーブ',
         params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
       },
       'adjust.exposure': { name: '露出', params: { ev: '露出' } },
+      'adjust.hsl': {
+        name: '色相・彩度・明度',
+        params: {
+          mode: 'モード',
+          hue: '色相',
+          saturation: '彩度',
+          colorHue: '色付けの色相',
+          colorSaturation: '色付けの彩度',
+          lightness: '明度',
+        },
+        values: { mode: { adjust: '調整', colorize: '色付け' } },
+      },
       'adjust.invert': { name: '階調の反転', params: {} },
       'adjust.levels': {
         name: 'レベル補正',
@@ -890,6 +928,14 @@ export const ja = {
           whites: '白レベル',
           blacks: '黒レベル',
         },
+      },
+      'adjust.vibrance': {
+        name: '自然な彩度',
+        params: { vibrance: '自然な彩度', saturation: '彩度' },
+      },
+      'adjust.white_balance': {
+        name: 'ホワイトバランス',
+        params: { temperature: '色温度', tint: '色かぶり' },
       },
       'audio.compress': {
         name: 'コンプレッサー',
@@ -1138,6 +1184,15 @@ export const ja = {
     } as Record<string, string>,
     levelsSummary: (inBlack: string, inWhite: string, gamma: string) =>
       `${inBlack}–${inWhite} γ${gamma}`,
+    /** チャンネルミキサーの行（`mixerRow`）の 4 つの欄と、要約（R・G・B・定数の %）。M19 段 2。 */
+    mixer: {
+      r: 'レッド',
+      g: 'グリーン',
+      b: 'ブルー',
+      constant: '定数',
+    } as Record<string, string>,
+    mixerSummary: (r: string, g: string, b: string, constant: string) =>
+      `R ${r}% G ${g}% B ${b}% 定数 ${constant}%`,
     colorCount: (n: string) => `${n} 色`,
     laterPaint: '後ろの描画の位置はそのままです',
     legacyOp: 'この操作は古い版で作られています。設定は変えられません',
