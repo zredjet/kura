@@ -18,6 +18,7 @@ vi.mock('../library/inspector/ItemInspector', () => ({
 
 vi.mock('../../ipc/edit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/edit')>()),
+  histogramEdit: vi.fn(async () => null),
   listPendingSaves: vi.fn(() => new Promise(() => undefined)),
 }));
 

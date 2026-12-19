@@ -89,6 +89,7 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   stepEdit: vi.fn(),
   viewEdit: vi.fn(),
   sampleEdit: vi.fn(),
+  histogramEdit: vi.fn(async () => null),
   closeEdit: vi.fn(async () => null),
   saveEdit: vi.fn(),
   listEditFormats: vi.fn(),

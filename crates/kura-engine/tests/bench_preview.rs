@@ -93,7 +93,19 @@ fn once(
         .render_cached(&lp.plan, inputs, &mut cache, &opts, &NoMonitor)
         .unwrap();
     let end = clock();
-    assert!(r.stats.hits >= min_hits, "上流が当たっていません");
+    let total_nodes = lp.plan.node_ids().len() as u64;
+    if level > 0 && min_hits > 0 {
+        assert!(r.stats.hits >= 1, "上流が当たっていません");
+        assert!(
+            r.stats.misses <= total_nodes.saturating_sub(min_hits),
+            "上流が描き直されています: misses={} total={} min_hits={}",
+            r.stats.misses,
+            total_nodes,
+            min_hits
+        );
+    } else {
+        assert!(r.stats.hits >= min_hits, "上流が当たっていません");
+    }
     assert!(r.outputs[0].digest.is_none());
     (end - start, r.outputs[0].value.clone())
 }
@@ -1345,6 +1357,230 @@ fn bench_rotate_save_24mp() {
                 .unwrap();
             row(&format!("{name}・{threads}"), &s);
         }
+    }
+}
+
+/// M19 段 5（案 1 `Preview::ScaledFullAnalysis`・NFR-11・24MP ヒストグラム解析）：
+/// 1. 24MP（Rgb8 / Rgb16）の `image.histogram` 解析時間（3・4・16 スレッド）。
+/// 2. 24MP 段 2 の鎖 `exposure -> auto_levels / auto_white_balance -> tone` で、
+///    自動操作の引数変更（NFR-11 対象：ヒストグラム・SEAM_NODE ともキャッシュ当たり）と
+///    上流 `exposure` 変更（NFR-11 対象外：等倍上流＋ヒストグラム＋SEAM_NODE 再縮小）を測る。
+/// 3. 24MP 段 3（750×500）の表示用ヒストグラム集計時間。
+#[test]
+#[ignore]
+fn bench_auto_adjust_preview_24mp() {
+    use kura_engine::analysis::NoParams;
+    use kura_engine::analysis::image::histogram::{Histogram, count_raster};
+
+    let engine = Engine::new().unwrap();
+    let rgb8 = photo(1).generate().unwrap();
+    let shapes_rgb8 = BTreeMap::from([(InputId(0), rgb8.shape())]);
+    let conv_g = chain(&[(
+        "image.convert",
+        json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+    )]);
+    let rgb16 = engine
+        .render(
+            &engine.compile(&conv_g, &shapes_rgb8).unwrap(),
+            &BTreeMap::from([(
+                InputId(0),
+                InputValue {
+                    value: rgb8.clone(),
+                    source: Digest::default(),
+                },
+            )]),
+            &NoMonitor,
+        )
+        .unwrap()
+        .outputs[0]
+        .value
+        .clone();
+    let inputs_8 = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(rgb8.clone(), Digest::default()).unwrap(),
+    )]);
+    let inputs_16 = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(rgb16.clone(), Digest::default()).unwrap(),
+    )]);
+
+    let clk = clock();
+    eprintln!("load average: {}", load());
+    eprintln!("| 24MP ヒストグラム解析・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for threads in [3, 4, 16] {
+        let p = pool(threads);
+        for (label, val) in [
+            ("8bit image.histogram", &rgb8),
+            ("16bit image.histogram", &rgb16),
+        ] {
+            let s = p
+                .install(|| {
+                    measure(&clk, WARMUP, RUNS, |_| {
+                        engine.analyze::<Histogram>(val, &NoParams {}, &NoMonitor)
+                    })
+                })
+                .unwrap();
+            row(&format!("{label}・{threads}"), &s);
+        }
+    }
+
+    // 段 3 (750×500) 表示用ヒストグラム集計
+    let Value::Image(img8) = &rgb8 else { panic!() };
+    let lv3 = downscale(&img8.px, 3, &NoMonitor, None).unwrap();
+    eprintln!(
+        "\n| 表示用ヒストグラム（段 3: 750×500）・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |"
+    );
+    eprintln!("|---|---|---|---|---|");
+    for threads in [3, 4, 16] {
+        let p = pool(threads);
+        let s = p
+            .install(|| measure(&clk, WARMUP, RUNS, |_| count_raster(&lv3, &NoMonitor)))
+            .unwrap();
+        row(&format!("段 3 count_raster・{threads}"), &s);
+    }
+
+    // 24MP 段 2：自動操作の引数変更（NFR-11）と上流変更（対象外）
+    eprintln!("\n| 24MP 段 2 自動補正（案 1）・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    let doc_al = |ev: f64, clip: f64| {
+        chain(&[
+            ("adjust.exposure", json!({"ev": ev})),
+            (
+                "adjust.auto_levels",
+                json!({"clip": clip, "perChannel": false}),
+            ),
+            ("adjust.tone", json!({"contrast": 10.0})),
+        ])
+    };
+    let doc_wb = |ev: f64, amount: f64| {
+        chain(&[
+            ("adjust.exposure", json!({"ev": ev})),
+            ("adjust.auto_white_balance", json!({"amount": amount})),
+            ("adjust.tone", json!({"contrast": 10.0})),
+        ])
+    };
+    let opts = RenderOptions::default();
+    for threads in [3, 4, 16] {
+        let p = pool(threads);
+        for (depth, inputs) in [("8bit", &inputs_8), ("16bit", &inputs_16)] {
+            let shapes: BTreeMap<InputId, _> =
+                inputs.iter().map(|(k, v)| (*k, v.value.shape())).collect();
+
+            // (a) auto_levels 引数変更（NFR-11：SEAM_NODE＋ヒストグラム当たり）
+            let mut cache = NodeCache::new(4 << 30);
+            let warm = engine.compile(&doc_al(0.3, 0.05), &shapes).unwrap();
+            let lp = engine.plan_level(&warm, 2).unwrap();
+            assert_eq!(lp.plan.level(), 2, "{:?}", lp.fallback);
+            let wr = p.install(|| {
+                engine
+                    .render_cached(&lp.plan, inputs, &mut cache, &opts, &NoMonitor)
+                    .unwrap()
+            });
+            assert_eq!(wr.stats.analysis_solved, 1);
+            let mut samples = Vec::with_capacity(RUNS);
+            for run in 0..WARMUP + RUNS {
+                let clip = 0.1 + 0.05 * (run as f64);
+                let g = doc_al(0.3, clip);
+                let ns = p.install(|| {
+                    let start = clk();
+                    let plan = engine.compile(&g, &shapes).unwrap();
+                    let lp = engine.plan_level(&plan, 2).unwrap();
+                    let r = engine
+                        .render_cached(&lp.plan, inputs, &mut cache, &opts, &NoMonitor)
+                        .unwrap();
+                    let end = clk();
+                    assert!(r.stats.hits >= 1, "SEAM_NODE が外れました");
+                    assert_eq!(r.stats.misses, 2);
+                    assert_eq!(r.stats.analysis_hits, 1);
+                    assert_eq!(r.stats.analysis_solved, 0);
+                    end - start
+                });
+                if run >= WARMUP {
+                    samples.push(ns);
+                }
+            }
+            row(
+                &format!("{depth} auto_levels 引数変更・{threads}"),
+                &Stats::from_samples(samples).unwrap(),
+            );
+
+            // (b) auto_white_balance 引数変更（NFR-11：SEAM_NODE＋ヒストグラム当たり）
+            let mut cache = NodeCache::new(4 << 30);
+            let warm = engine.compile(&doc_wb(0.3, 5.0), &shapes).unwrap();
+            let lp = engine.plan_level(&warm, 2).unwrap();
+            assert_eq!(lp.plan.level(), 2, "{:?}", lp.fallback);
+            let wr = p.install(|| {
+                engine
+                    .render_cached(&lp.plan, inputs, &mut cache, &opts, &NoMonitor)
+                    .unwrap()
+            });
+            assert_eq!(wr.stats.analysis_solved, 1);
+            let mut samples = Vec::with_capacity(RUNS);
+            for run in 0..WARMUP + RUNS {
+                let amount = 10.0 + (run as f64);
+                let g = doc_wb(0.3, amount);
+                let ns = p.install(|| {
+                    let start = clk();
+                    let plan = engine.compile(&g, &shapes).unwrap();
+                    let lp = engine.plan_level(&plan, 2).unwrap();
+                    let r = engine
+                        .render_cached(&lp.plan, inputs, &mut cache, &opts, &NoMonitor)
+                        .unwrap();
+                    let end = clk();
+                    assert!(r.stats.hits >= 1, "SEAM_NODE が外れました");
+                    assert_eq!(r.stats.misses, 2);
+                    assert_eq!(r.stats.analysis_hits, 1);
+                    assert_eq!(r.stats.analysis_solved, 0);
+                    end - start
+                });
+                if run >= WARMUP {
+                    samples.push(ns);
+                }
+            }
+            row(
+                &format!("{depth} auto_white_balance 引数変更・{threads}"),
+                &Stats::from_samples(samples).unwrap(),
+            );
+        }
+
+        // (c) 上流 exposure 変更（NFR-11 対象外・8bit 記録用：等倍 exposure＋ヒストグラム＋SEAM_NODE 再計算）
+        let shapes_8: BTreeMap<InputId, _> = inputs_8
+            .iter()
+            .map(|(k, v)| (*k, v.value.shape()))
+            .collect();
+        let mut cache = NodeCache::new(4 << 30);
+        let warm = engine.compile(&doc_al(-0.6, 1.0), &shapes_8).unwrap();
+        let lp = engine.plan_level(&warm, 2).unwrap();
+        p.install(|| {
+            engine
+                .render_cached(&lp.plan, &inputs_8, &mut cache, &opts, &NoMonitor)
+                .unwrap()
+        });
+        let mut samples = Vec::with_capacity(10);
+        for run in 0..2 + 10 {
+            let ev = -0.5 + 0.05 * (run as f64);
+            let g = doc_al(ev, 1.0);
+            let ns = p.install(|| {
+                let start = clk();
+                let plan = engine.compile(&g, &shapes_8).unwrap();
+                let lp = engine.plan_level(&plan, 2).unwrap();
+                let r = engine
+                    .render_cached(&lp.plan, &inputs_8, &mut cache, &opts, &NoMonitor)
+                    .unwrap();
+                let end = clk();
+                assert_eq!(r.stats.analysis_solved, 1);
+                assert!(r.stats.misses >= 4);
+                end - start
+            });
+            if run >= 2 {
+                samples.push(ns);
+            }
+        }
+        row(
+            &format!("8bit 上流 exposure 変更→auto_levels・{threads}"),
+            &Stats::from_samples(samples).unwrap(),
+        );
     }
 }
 

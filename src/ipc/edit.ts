@@ -27,6 +27,7 @@ import {
   type EditFrameDto,
   type EditHandleDto,
   type EditHandleModeDto,
+  type EditHistogramDto,
   type EditImageViewDto,
   type EditImageViewportDto,
   type EditLoudnessDto,
@@ -109,6 +110,7 @@ export type {
   EditFrameDto,
   EditHandleDto,
   EditHandleModeDto,
+  EditHistogramDto,
   EditImageViewDto,
   EditImageViewportDto,
   EditLoudnessDto,
@@ -230,6 +232,14 @@ export function sampleEdit(
   y: number,
 ): Promise<EditSampleDto | null> {
   return unwrap(commands.editSample(session, frame, x, y));
+}
+
+/**
+ * 表示用ヒストグラム（M19 段 5）：今の rev の出力全体を長辺 ≥ 512 px の最粗段で描いて数える（フレームの列は指定フレーム）。
+ * 進行中の表示は止めず、新しい要求に取って代わられたら null。
+ */
+export function histogramEdit(session: string, frame = 0): Promise<EditHistogramDto | null> {
+  return unwrap(commands.editHistogram(session, frame));
 }
 
 /**

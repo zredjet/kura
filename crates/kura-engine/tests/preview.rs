@@ -535,6 +535,8 @@ fn scaled_params_infer() {
         "adjust.vibrance",
         "adjust.color_balance",
         "adjust.channel_mixer",
+        "adjust.auto_levels",
+        "adjust.auto_white_balance",
         "filter.gaussian_blur",
         "filter.unsharp_mask",
         "filter.vignette",
@@ -903,6 +905,24 @@ fn preview_approximates() {
                 json!({"angle": 12.5, "canvas": "crop", "filter": "bilinear"}),
             )]),
             36,
+        ),
+        (
+            chain(&[(
+                "adjust.auto_levels",
+                json!({"clip": 1.0, "perChannel": false}),
+            )]),
+            32,
+        ),
+        (
+            chain(&[(
+                "adjust.auto_levels",
+                json!({"clip": 1.0, "perChannel": true}),
+            )]),
+            32,
+        ),
+        (
+            chain(&[("adjust.auto_white_balance", json!({"amount": 100.0}))]),
+            16,
         ),
     ];
     for (g, bound) in cases {
@@ -1456,7 +1476,11 @@ fn level_values_are_not_for_saving() {
             &NoMonitor,
         )
         .unwrap();
-    assert_eq!((r.stats.analysis_solved, r.stats.hits), (0, 2));
+    // trim_alpha（継ぎ目）が当たり、その上流の resize は不要なのでスキップして SEAM_NODE・flip だけ描く
+    assert_eq!(
+        (r.stats.analysis_solved, r.stats.hits, r.stats.misses),
+        (0, 1, 2)
+    );
     assert!(r.outputs.iter().all(|o| o.digest.is_none()));
     assert_eq!(r.changed.level, 2);
 }
@@ -1587,8 +1611,8 @@ fn seam_is_downscaled_once() {
                 &NoMonitor,
             )
             .unwrap();
-        // 1 回目は縮小・反転・切り抜きを描く。2 回目からは縮小と反転が当たり、切り抜きだけを描く
-        let want = if i == 0 { (0, 3) } else { (2, 1) };
+        // 1 回目は縮小・反転・切り抜きを描く。2 回目からは反転に当たって上流の縮小はスキップし、切り抜きだけを描く
+        let want = if i == 0 { (0, 3) } else { (1, 1) };
         assert_eq!((r.stats.hits, r.stats.misses), want, "{x}");
     }
 }
@@ -1921,5 +1945,352 @@ fn fallback_reasons_of_level_nodes() {
     assert_eq!(
         engine.plan_level(&plan, 0).unwrap().plan.cost(),
         without.cost() + 1
+    );
+}
+
+/// M19 段 5（案 1 `Preview::ScaledFullAnalysis`）：
+/// - 先頭自動操作（`i == 0`）、上流あり（`exposure -> auto -> curves`）、`Disabled -> Auto`、`Auto -> Auto`、
+///   `Paint(FullOnly) -> Auto`、`Auto -> Paint(FullOnly)`、`Gray -> AutoWhiteBalance` の全トポロジで継ぎ目位置と出力が正しい。
+/// - 解析キャッシュは等倍・縮小段で完全共有され、自動操作の引数ドラッグで解析も `SEAM_NODE` も再計算しない。
+/// - 等倍の上流ノードがキャッシュから追い出されても、`SEAM_NODE` ヒット＋解析キャッシュヒット時は上流を描き直さない
+///   （`render_cached`・`render_area`・`estimate` のすべてで一致）。
+/// - 逆に解析キャッシュだけ追い出されたら等倍上流を自動で引き直して正しく解く。
+/// - `verify_hits: true` でも等倍解析と照合して通る。
+#[test]
+fn scaled_full_analysis_topologies_cache_and_estimate() {
+    let engine = engine();
+    let (v, src) = input(&photo(640, 424));
+    let inputs = fin(&v, src);
+
+    // 1. 先頭自動操作（i == 0）：seam = None（入力が継ぎ目）、段 2 で通り等倍解析キャッシュと共有
+    let g_head = chain(&[(
+        "adjust.auto_levels",
+        json!({"clip": 1.0, "perChannel": false}),
+    )]);
+    let plan_head = compile(&engine, &g_head, &v);
+    let lp_head = engine.plan_level(&plan_head, 2).unwrap();
+    assert_eq!(
+        (lp_head.fallback, lp_head.seam, lp_head.plan.level()),
+        (None, None, 2)
+    );
+    let mut cache = NodeCache::new(1 << 30);
+    // 先に等倍で描いてヒストグラムを温める
+    let r_full = engine
+        .render_cached(
+            &plan_head,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(r_full.stats.analysis_solved, 1);
+    // 同じキャッシュで段 2 を描く：ヒストグラムは等倍指紋で当たり 0 回解き直し！
+    let r_lv = engine
+        .render_cached(
+            &lp_head.plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        (r_lv.stats.analysis_solved, r_lv.stats.analysis_hits),
+        (0, 1)
+    );
+    // verify_hits: true でも通る
+    let r_ver = engine
+        .render_cached(
+            &lp_head.plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions {
+                verify_hits: true,
+                ..Default::default()
+            },
+            &NoMonitor,
+        )
+        .unwrap();
+    assert!(r_ver.stats.verified >= 1);
+
+    // 2. 上流あり（exposure -> auto_levels -> curves）：seam = exposure
+    let mk_mid = |clip: f64| {
+        chain(&[
+            ("adjust.exposure", json!({"ev": 0.4})),
+            (
+                "adjust.auto_levels",
+                json!({"clip": clip, "perChannel": true}),
+            ),
+            ("adjust.tone", json!({"contrast": 15.0})),
+        ])
+    };
+    let g1 = mk_mid(1.0);
+    let g2 = mk_mid(2.5);
+    let p1 = compile(&engine, &g1, &v);
+    let p2 = compile(&engine, &g2, &v);
+    let lp1 = engine.plan_level(&p1, 2).unwrap();
+    let lp2 = engine.plan_level(&p2, 2).unwrap();
+    assert_eq!(lp1.seam, Some(g1.nodes[0].id));
+    assert_eq!(lp2.seam, Some(g2.nodes[0].id));
+    let mut cache = NodeCache::new(1 << 30);
+    let first = engine
+        .render_cached(
+            &lp1.plan,
+            &inputs,
+            &mut cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(first.stats.analysis_solved, 1);
+    // clip をドラッグ（focus = auto_levels）：SEAM_NODE もヒストグラムも当たり！
+    let opts_focus = RenderOptions {
+        focus: Some(g2.nodes[1].id),
+        ..Default::default()
+    };
+    let drag = engine
+        .render_cached(&lp2.plan, &inputs, &mut cache, &opts_focus, &NoMonitor)
+        .unwrap();
+    assert_eq!(
+        (drag.stats.analysis_solved, drag.stats.analysis_hits),
+        (0, 1)
+    );
+    assert_eq!(
+        drag.stats.hits, 1,
+        "SEAM_NODE のみヒットし不要な等倍 exposure を触らない"
+    );
+    assert_eq!(drag.stats.misses, 2, "auto_levels と下流 tone だけ描く");
+    assert_eq!(drag.stats.rescaled, 0, "SEAM_NODE は再縮小しない");
+
+    // 3. キャッシュ逼迫で等倍 exposure が追い出された場合：
+    //    SEAM_NODE（段 2）とヒストグラム（focus ピン対象）だけ残し、exposure を追い出す
+    let fps1 = engine.fingerprints(&lp1.plan, &inputs).unwrap();
+    let exp_bytes = v.shape().value_bytes();
+    let small_cap = exp_bytes / 2;
+    let mut tight = NodeCache::new(1 << 30);
+    // まず段 2 を focus = auto_levels で描いてピンを張る
+    engine
+        .render_cached(&lp1.plan, &inputs, &mut tight, &opts_focus, &NoMonitor)
+        .unwrap();
+    // 容量を等倍 1 枚未満へ縮めると、ピンされていない等倍 exposure は追い出され、
+    // ピンされている SEAM_NODE とヒストグラムは残る！
+    tight.set_capacity(small_cap);
+    assert!(
+        !tight.contains(&fps1.nodes[&g1.nodes[0].id]),
+        "等倍 exposure は追い出されること"
+    );
+    assert!(
+        tight.contains(&fps1.nodes[&SEAM_NODE]),
+        "SEAM_NODE はピンで残ること"
+    );
+    // この状態で estimate（region == None）を測ると、等倍 exposure の 72MB 相当を過大計上しない
+    let spec = EstimateSpec::new(0).all_inputs(&lp2.plan, Source::Held);
+    let est_fast = engine
+        .estimate(
+            &lp2.plan,
+            &spec,
+            Some(CacheProbe {
+                cache: &tight,
+                inputs: &inputs,
+            }),
+        )
+        .unwrap();
+    assert!(
+        est_fast.peak < exp_bytes,
+        "高速パスで等倍上流を過大計上しない: peak={} vs full={}",
+        est_fast.peak,
+        exp_bytes
+    );
+    // render_cached も render_area も等倍 exposure を描き直さずに高速完了する
+    let fast_cached = engine
+        .render_cached(&lp2.plan, &inputs, &mut tight, &opts_focus, &NoMonitor)
+        .unwrap();
+    assert_eq!(
+        (
+            fast_cached.stats.analysis_solved,
+            fast_cached.stats.analysis_hits
+        ),
+        (0, 1)
+    );
+    assert_eq!(fast_cached.stats.misses, 2, "exposure を描き直さない");
+    let g3 = mk_mid(3.5);
+    let lp3 = engine.plan_level(&compile(&engine, &g3, &v), 2).unwrap();
+    let fast_area = engine
+        .render_area(
+            &lp3.plan,
+            &inputs,
+            &mut tight,
+            &AreaRequest {
+                output: OutputId(0),
+                area: Area::All,
+            },
+            None,
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        fast_area.stats.hits, 1,
+        "SEAM_NODE ヒットで止まり exposure を描かない"
+    );
+    assert_eq!(
+        fast_area.stats.skipped, 1,
+        "追い出された等倍 exposure は描かない"
+    );
+    assert_eq!(
+        fast_area.stats.full_nodes, 2,
+        "Area::All なので auto_levels と下流 tone を全体描画"
+    );
+    assert_eq!(fast_area.stats.region_nodes, 0);
+
+    // 4. SEAM_NODE ヒット＋解析ミス（解析だけキャッシュにない状態）：等倍 exposure を自動で引き直して解く
+    let mut seam_only = NodeCache::new(1 << 30);
+    let seam_fp = fps1.nodes[&SEAM_NODE];
+    let seam_val = tight.peek_value(&seam_fp).unwrap();
+    seam_only.insert_raw(seam_fp, seam_val, Origin::Exact);
+    let area_miss = engine
+        .render_area(
+            &lp2.plan,
+            &inputs,
+            &mut seam_only,
+            &AreaRequest {
+                output: OutputId(0),
+                area: Area::All,
+            },
+            None,
+            &NoMonitor,
+        )
+        .unwrap();
+    // 結果はまっさらなキャッシュと一致する
+    let fresh = render_level(&engine, &lp2.plan, &inputs);
+    let fresh_px = &image_of(&fresh).px;
+    let mut got_rows =
+        vec![0u8; fresh_px.width() as usize * fresh_px.height() as usize * fresh_px.bpp()];
+    area_miss
+        .value
+        .read_rect(
+            0,
+            IRect::new(0, 0, fresh_px.width(), fresh_px.height()),
+            &mut got_rows,
+        )
+        .unwrap();
+    assert_eq!(got_rows, fresh_px.to_rows().unwrap());
+
+    // 5. Auto -> Auto：前の Auto が等倍・継ぎ目になり、後ろの Auto が段 2 で動く
+    let g_two = chain(&[
+        (
+            "adjust.auto_levels",
+            json!({"clip": 1.0, "perChannel": false}),
+        ),
+        ("adjust.auto_white_balance", json!({"amount": 80.0})),
+    ]);
+    let lp_two = engine.plan_level(&compile(&engine, &g_two, &v), 2).unwrap();
+    assert_eq!(
+        (lp_two.fallback, lp_two.seam, lp_two.plan.level()),
+        (None, Some(g_two.nodes[0].id), 2)
+    );
+    let _ = render_level(&engine, &lp_two.plan, &inputs);
+
+    // 6. Disabled -> Auto：Disabled は等倍スルー、継ぎ目は Disabled
+    let mut g_dis = chain(&[
+        ("adjust.exposure", json!({"ev": 0.5})),
+        (
+            "adjust.auto_levels",
+            json!({"clip": 1.0, "perChannel": false}),
+        ),
+    ]);
+    g_dis.nodes[0].enabled = false;
+    let lp_dis = engine.plan_level(&compile(&engine, &g_dis, &v), 2).unwrap();
+    assert_eq!(
+        (lp_dis.fallback, lp_dis.seam, lp_dis.plan.level()),
+        (None, Some(g_dis.nodes[0].id), 2)
+    );
+    let _ = render_level(&engine, &lp_dis.plan, &inputs);
+
+    // 7. Auto -> Paint(FullOnly)：Paint が継ぎ目、Auto は等倍に含まれる
+    let g_paint = chain(&[
+        (
+            "adjust.auto_levels",
+            json!({"clip": 1.0, "perChannel": false}),
+        ),
+        ("paint.actions", json!({"actions": []})),
+        ("adjust.exposure", json!({"ev": 0.2})),
+    ]);
+    let lp_paint = engine
+        .plan_level(&compile(&engine, &g_paint, &v), 2)
+        .unwrap();
+    assert_eq!(
+        (lp_paint.fallback, lp_paint.seam, lp_paint.plan.level()),
+        (None, Some(g_paint.nodes[1].id), 2)
+    );
+    let _ = render_level(&engine, &lp_paint.plan, &inputs);
+
+    // 7b. Paint(FullOnly) -> Auto：Paint が継ぎ目、Auto は段 2 で動き引数ドラッグで解析・SEAM_NODE とも再利用
+    let mk_paint_auto = |clip: f64| {
+        chain(&[
+            ("paint.actions", json!({"actions": []})),
+            (
+                "adjust.auto_levels",
+                json!({"clip": clip, "perChannel": false}),
+            ),
+        ])
+    };
+    let g_pa1 = mk_paint_auto(1.0);
+    let g_pa2 = mk_paint_auto(2.0);
+    let lp_pa1 = engine.plan_level(&compile(&engine, &g_pa1, &v), 2).unwrap();
+    let lp_pa2 = engine.plan_level(&compile(&engine, &g_pa2, &v), 2).unwrap();
+    assert_eq!(
+        (lp_pa1.fallback, lp_pa1.seam, lp_pa1.plan.level()),
+        (None, Some(g_pa1.nodes[0].id), 2)
+    );
+    let mut pa_cache = NodeCache::new(1 << 30);
+    let pa_r1 = engine
+        .render_cached(
+            &lp_pa1.plan,
+            &inputs,
+            &mut pa_cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(pa_r1.stats.analysis_solved, 1);
+    let pa_r2 = engine
+        .render_cached(
+            &lp_pa2.plan,
+            &inputs,
+            &mut pa_cache,
+            &RenderOptions::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            pa_r2.stats.hits,
+            pa_r2.stats.misses,
+            pa_r2.stats.analysis_hits,
+            pa_r2.stats.analysis_solved,
+        ),
+        (1, 1, 1, 0)
+    );
+
+    // 8. Gray -> AutoWhiteBalance（needs 空）：継ぎ目を押し上げずに seam = None で段 2
+    let gray = InputGen::Noise {
+        w: 128,
+        h: 96,
+        fmt: PixelFormat::Gray8,
+        seed: 88,
+    }
+    .generate()
+    .unwrap();
+    let g_gray = chain(&[
+        ("adjust.exposure", json!({"ev": 0.3})),
+        ("adjust.auto_white_balance", json!({"amount": 100.0})),
+    ]);
+    let p_gray = compile(&engine, &g_gray, &gray);
+    assert!(p_gray.node_needs(g_gray.nodes[1].id).unwrap().is_empty());
+    let lp_gray = engine.plan_level(&p_gray, 2).unwrap();
+    assert_eq!(
+        (lp_gray.fallback, lp_gray.seam, lp_gray.plan.level()),
+        (None, None, 2)
     );
 }

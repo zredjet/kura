@@ -855,6 +855,38 @@
   font-weight: var(--weight-semibold);
 }
 
+/* レベル補正・ホワイトバランスの［自動］ボタン行（M19 段 5） */
+.autoRow {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.autoButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-sm);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.autoButton:hover:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.autoButton:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.autoButton:disabled {
+  opacity: 0.45;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

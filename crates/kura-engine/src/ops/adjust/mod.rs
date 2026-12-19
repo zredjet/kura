@@ -9,6 +9,8 @@
 //! - 画素ごとに色を混ぜる操作（段 2：色相彩度明度・自然な彩度・カラーバランス・チャンネルミキサー）は [`mix`] で、符号化
 //!   された値 `v = c/M` の f64 の関数を当てて `⌊clamp(y)·M + 0.5⌋` に戻す（式を凍結する。ADR-249 (8)）。
 
+pub mod auto_levels;
+pub mod auto_white_balance;
 pub mod channel_mixer;
 pub mod color_balance;
 pub mod curves;
@@ -280,6 +282,17 @@ mod tests {
             ("adjust.invert", json!({}), false),
             ("adjust.posterize", json!({ "levels": 5 }), false),
             ("adjust.threshold", json!({ "level": 101 }), false),
+            (
+                "adjust.auto_levels",
+                json!({ "clip": 1.0, "perChannel": false }),
+                false,
+            ),
+            (
+                "adjust.auto_levels",
+                json!({ "clip": 1.0, "perChannel": true }),
+                false,
+            ),
+            ("adjust.auto_white_balance", json!({ "amount": 100 }), false),
         ]
     }
 

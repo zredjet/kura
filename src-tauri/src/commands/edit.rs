@@ -20,10 +20,10 @@ use kura_core::edit::editor::audio::timeline::SourcePiece;
 use kura_core::edit::editor::formats::EditFormats;
 use kura_core::edit::editor::{
     self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChangedSpans, ChangedTiles,
-    DocDelta, DraftInfo, EditorEnv, EditorError, FrameInfo, ImageViewInfo, ImageViewport,
-    NodeSummary, OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled, SaveMode,
-    SaveStarted, SourceInfo, Status, Step, StepOutcome, VersionSummary, ViewInfo, ViewOutcome,
-    Viewport,
+    DisplayHistogram, DocDelta, DraftInfo, EditorEnv, EditorError, FrameInfo, ImageViewInfo,
+    ImageViewport, NodeSummary, OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled,
+    SaveMode, SaveStarted, SourceInfo, Status, Step, StepOutcome, VersionSummary, ViewInfo,
+    ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
@@ -394,6 +394,10 @@ pub enum EditStepDto {
         node: Option<u32>,
         mode: EditHandleModeDto,
     },
+    /// レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。
+    AutoAdjust {
+        node: u32,
+    },
 }
 
 /// 音声のハンドル（どれも表示している出力のフレーム）。
@@ -463,6 +467,7 @@ impl From<EditStepDto> for Step {
                 node: node.map(NodeId),
                 mode: mode.into(),
             },
+            EditStepDto::AutoAdjust { node } => Self::AutoAdjust { node: NodeId(node) },
         }
     }
 }
@@ -1932,6 +1937,53 @@ pub async fn edit_sample(
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         Ok(editor::sample(&env, &session, frame, x, y)?.map(Into::into))
+    })
+    .await
+}
+
+/// 表示用ヒストグラム（M19 段 5。docs/editing.md §19.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditHistogramDto {
+    /// 計算したときの文書の rev（フロントは古い rev の応答を破棄する）。
+    pub rev: u64,
+    /// 数えたフレーム（1 枚の画像は 0）。
+    pub frame: u32,
+    pub r: Vec<u64>,
+    pub g: Vec<u64>,
+    pub b: Vec<u64>,
+    pub y: Vec<u64>,
+    /// 数えた画素の総数（アルファ 0 を除く）。
+    pub count: u64,
+}
+
+impl From<DisplayHistogram> for EditHistogramDto {
+    fn from(h: DisplayHistogram) -> Self {
+        Self {
+            rev: h.rev,
+            frame: h.frame,
+            r: h.r.to_vec(),
+            g: h.g.to_vec(),
+            b: h.b.to_vec(),
+            y: h.y.to_vec(),
+            count: h.count,
+        }
+    }
+}
+
+/// 表示用ヒストグラム：今の rev の出力全体を長辺 ≥ 512 px の最粗段で描いて数える（フレームの列は指定フレーム 1 枚）。
+/// 進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_histogram(
+    state: State<'_, AppState>,
+    session: String,
+    frame: u32,
+) -> Result<Option<EditHistogramDto>, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::histogram(&env, &session, frame)?.map(Into::into))
     })
     .await
 }

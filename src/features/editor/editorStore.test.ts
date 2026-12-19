@@ -5,6 +5,7 @@ import {
   type EditStatusDto,
   type EditStepResultDto,
   type EditImageView,
+  histogramEdit,
   openEdit,
   sampleEdit,
   stepEdit,
@@ -19,12 +20,15 @@ import { openEditor } from './editorKinds';
 import {
   addOp,
   applyDocDelta,
+  autoAdjustNode,
   canSaveEditor,
   closeEditor,
   editorRedo,
   editorUndo,
   hasUnsavedChanges,
+  isDocStep,
   moveSelected,
+  refreshEditorView,
   removeNode,
   selectAdjacent,
   sendParam,
@@ -37,6 +41,7 @@ import {
   fillAt,
   focusNode,
   nudgeCropRect,
+  requestHistogram,
   sampleAt,
   selectTool,
   setCropRect,
@@ -52,6 +57,7 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   stepEdit: vi.fn(),
   viewEdit: vi.fn(),
   sampleEdit: vi.fn(),
+  histogramEdit: vi.fn(async () => null),
   closeEdit: vi.fn(async () => null),
   discardEditDraft: vi.fn(async () => true),
 }));
@@ -155,6 +161,8 @@ beforeEach(() => {
   vi.mocked(stepEdit).mockReset();
   vi.mocked(viewEdit).mockReset();
   vi.mocked(sampleEdit).mockReset();
+  vi.mocked(histogramEdit).mockReset();
+  vi.mocked(histogramEdit).mockResolvedValue(null);
   vi.mocked(closeEdit).mockClear();
   // 表示だけの要求は、今の状態のまま変わったタイルなし
   vi.mocked(viewEdit).mockImplementation(async () =>
@@ -901,5 +909,89 @@ describe('切り抜きの枠の基準', () => {
         mode: 'step',
       },
     ]);
+  });
+});
+
+describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
+  it('autoAdjustNode は RequestQueue（edit_step）を通る文書の手として送られる', async () => {
+    expect(isDocStep({ type: 'autoAdjust', node: 5 })).toBe(true);
+    vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
+    vi.mocked(stepEdit).mockResolvedValue(
+      result({
+        status: status({ rev: 2, head: 2, dirty: true, canUndo: true }),
+      }),
+    );
+    await openEditor(item());
+    await flush();
+    vi.mocked(stepEdit).mockClear();
+    expect(autoAdjustNode(5)).toBe(true);
+    await flush();
+    expect(stepEdit).toHaveBeenCalledOnce();
+    const [session, steps] = vi.mocked(stepEdit).mock.calls[0] ?? [];
+    expect(session).toBe('aa01');
+    expect(steps).toEqual([{ type: 'autoAdjust', node: 5 }]);
+  });
+
+  it('表示用ヒストグラムは現在の rev と一致する応答だけを保存し、古い rev や null は捨てる', async () => {
+    const bins = Array.from({ length: 256 }, () => 0);
+    bins[128] = 100;
+    const histRev1 = { rev: 1, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 100 };
+    const histStale = { rev: 0, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 1 };
+    vi.mocked(histogramEdit).mockResolvedValueOnce(histRev1);
+    vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
+    await openEditor(item());
+    await flush();
+    expect(histogramEdit).toHaveBeenCalledWith('aa01', 0);
+    expect(useImageStore.getState().histogram).toEqual(histRev1);
+
+    // 古い rev の応答は上書きしない
+    vi.mocked(histogramEdit).mockResolvedValueOnce(histStale);
+    await requestHistogram();
+    expect(useImageStore.getState().histogram).toEqual(histRev1);
+
+    // 取って代わられた null も今の値を壊さない
+    vi.mocked(histogramEdit).mockResolvedValueOnce(null);
+    await requestHistogram();
+    expect(useImageStore.getState().histogram).toEqual(histRev1);
+  });
+
+  it('初回 histogramEdit が null で中断されても、続く同一 rev の edit_view 完了で再取得され、取得済みは重複しない', async () => {
+    const bins = Array.from({ length: 256 }, () => 0);
+    bins[64] = 50;
+    const histRev1 = { rev: 1, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 50 };
+    vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
+    // 初回（openEditor 直後の settle）は直後に走る edit_view に supersede されて null で返り、
+    // edit_view 完了後の settle で自動再取得されて histRev1 が入る
+    vi.mocked(histogramEdit).mockResolvedValueOnce(null).mockResolvedValueOnce(histRev1);
+    await openEditor(item());
+    await flush();
+    expect(histogramEdit).toHaveBeenCalledTimes(2);
+    expect(useImageStore.getState().histogram).toEqual(histRev1);
+
+    // すでに (rev=1, frame=0) を取得済みなら、再度の edit_view では重複送信しない
+    refreshEditorView();
+    await flush();
+    expect(histogramEdit).toHaveBeenCalledTimes(2);
+  });
+
+  it('histogramEdit が一時エラー（Busy 等）で失敗しても、次の確定 edit_view で再取得される', async () => {
+    const bins = Array.from({ length: 256 }, () => 0);
+    bins[32] = 75;
+    const histRev1 = { rev: 1, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 75 };
+    vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
+    // openEditor の 2 回とも一時失敗しても、その後の edit_view で再取得して復旧する
+    vi.mocked(histogramEdit)
+      .mockRejectedValueOnce(new Error('Busy'))
+      .mockRejectedValueOnce(new Error('Busy'))
+      .mockResolvedValueOnce(histRev1);
+    await openEditor(item());
+    await flush();
+    expect(useImageStore.getState().histogram).toBeNull();
+    expect(histogramEdit).toHaveBeenCalledTimes(2);
+
+    refreshEditorView();
+    await flush();
+    expect(histogramEdit).toHaveBeenCalledTimes(3);
+    expect(useImageStore.getState().histogram).toEqual(histRev1);
   });
 });

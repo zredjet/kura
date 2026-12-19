@@ -1,0 +1,634 @@
+//! 表示用ヒストグラム・粗い段全体描画の共通基盤・［自動］補正ステップ（M19 段 5。docs/editing.md §19.3）。
+//!
+//! - [`coarse_level_for_long_edge`]：長辺が指定画素（表示用ヒストグラムは 512 px、段 7 の傾き提案は 1,024 px）を
+//!   下回らない最も粗いプレビュー段を選ぶ（`Indexed8`・フレームの列・音声・大きさ未確定は 0）。
+//! - [`render_coarse_whole`]：ビューポートに切り抜かれていない出力全体（または任意ノードの入力 0 全体）を
+//!   粗い段で `render_area` により描画する共通ヘルパ。`admit_preview` は必ずプールの外で確保し、
+//!   `SEAM_NODE` の `cache.last` を Drop ガードで保護してキャンバスの差分再縮小との干渉を防ぐ。
+//! - [`auto_adjust_step`]：`Step::AutoAdjust { node }` の実体。対象ノードの入力 0 を等倍で解析（キャッシュ優先・
+//!   ミス時のみ上流だけへ切り詰めた前段計画を `render_area(Area::All)` で描画して `PartialValue::exact()` を経由し、
+//!   `cache.last`・`focus` ピンを壊さない）し、`adjust.levels` / `adjust.white_balance` の引数を通常の
+//!   `Edit::SetParams`（取り消し 1 手）で書き込む。
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use kura_engine::analysis::image::histogram::{
+    Histogram, HistogramOutput, count_partial, count_raster,
+};
+use kura_engine::analysis::{Analysis, NoParams};
+use kura_engine::doc::{NodeId, PortRef};
+use kura_engine::ops::adjust::auto_levels::auto_levels_params;
+use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
+use kura_engine::ops::adjust::white_balance::WhiteBalanceParams;
+use kura_engine::render::area::AreaRequest;
+use kura_engine::render::cache::{Fingerprint, NodeCache, SavedLast, analysis_fingerprint};
+use kura_engine::render::estimate::{EstimateSpec, Source};
+use kura_engine::render::preview::{LevelPlan, MAX_LEVEL, SEAM_NODE, level_size};
+use kura_engine::render::region::{Area, PartialValue};
+use kura_engine::session::{CommitMode, Edit};
+use kura_engine::value::PixelFormat;
+use kura_engine::{Dim, EngineError, Monitor, Plan, Shape, Value};
+
+use super::{
+    Editor, EditorEnv, EditorError, ProblemCode, State, commit_checked, editor_of, settle,
+};
+
+/// 表示用ヒストグラムで要求する最小長辺（docs/editing.md §19.3）。
+pub const HISTOGRAM_MIN_LONG_EDGE: u32 = 512;
+
+/// 表示用ヒストグラムのキャッシュ上限（出力指紋 × 段 × フレーム）。
+pub(super) const HISTOGRAM_LRU: usize = 8;
+
+/// `image.histogram` のキャッシュ見積もりバイト数（`Histogram::estimate` と合わせる）。
+const HISTOGRAM_CACHE_BYTES: u64 = 24_576;
+
+/// 粗い段の全体描画の対象。
+#[allow(dead_code)] // NodeInput は段 7 の傾き提案（VNDetectHorizonRequest）からも利用する
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CoarseTarget {
+    /// 文書の出力全体。
+    Output,
+    /// 指定ノードの入力 0 の全体。
+    NodeInput(NodeId),
+}
+
+/// 表示用ヒストグラムの応答。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayHistogram {
+    /// 計算したときの文書の rev（フロントは古い rev の応答を破棄する）。
+    pub rev: u64,
+    /// 数えたフレーム（1 枚の画像は 0）。
+    pub frame: u32,
+    pub r: [u64; 256],
+    pub g: [u64; 256],
+    pub b: [u64; 256],
+    pub y: [u64; 256],
+    /// 数えた画素の総数（アルファ 0 を除く）。
+    pub count: u64,
+}
+
+impl DisplayHistogram {
+    fn from_output(rev: u64, frame: u32, out: &HistogramOutput) -> Self {
+        Self {
+            rev,
+            frame,
+            r: out.r,
+            g: out.g,
+            b: out.b,
+            y: out.y,
+            count: out.count,
+        }
+    }
+}
+
+/// 粗い段描画で `SEAM_NODE` の `cache.last` を必ず元の状態へ戻す Drop ガード。
+/// もとが無かった（`None`）場合も、粗い段で入った `SEAM_NODE` を取り除いて差分再縮小との干渉を防ぐ。
+struct SeamLastGuard<'a> {
+    cache: &'a mut NodeCache,
+    saved: Option<SavedLast>,
+}
+
+impl<'a> SeamLastGuard<'a> {
+    fn new(cache: &'a mut NodeCache) -> Self {
+        let saved = cache.take_last(SEAM_NODE);
+        Self { cache, saved }
+    }
+}
+
+impl Drop for SeamLastGuard<'_> {
+    fn drop(&mut self) {
+        match self.saved.take() {
+            Some(saved) => self.cache.restore_last(SEAM_NODE, saved),
+            None => {
+                let _ = self.cache.take_last(SEAM_NODE);
+            }
+        }
+    }
+}
+
+/// 長辺が `min_long_edge` px を下回らない最も粗いプレビュー段（0..=`MAX_LEVEL`）。
+/// `Indexed8`・フレームの列・音声・大きさ未確定の形は段 0（`choose_level` の両軸判定と異なり、横長・縦長でも長辺で選ぶ）。
+pub fn coarse_level_for_long_edge(full: &Shape, min_long_edge: u32) -> u8 {
+    let Shape::Image {
+        w: Dim::Exact(w),
+        h: Dim::Exact(h),
+        fmt,
+    } = *full
+    else {
+        return 0;
+    };
+    if fmt == PixelFormat::Indexed8 {
+        return 0;
+    }
+    let min_edge = u64::from(min_long_edge);
+    for k in (1..=MAX_LEVEL).rev() {
+        if level_size(w, k).max(level_size(h, k)) >= min_edge {
+            return k;
+        }
+    }
+    0
+}
+
+/// ポート `port` から到達可能な上流ノードだけに切り詰めた前段計画をコンパイルする（等倍）。
+/// 下流ノードを残すと `EstimateSpec` が下流の重い操作まで合算し、また `plan_level` が `NotLinear` で段 0 へ落ちるため
+/// 必ず到達可能な上流ノードのみへ絞る。
+pub(super) fn compile_port_plan(
+    editor: &Editor,
+    st: &State,
+    snap: &kura_engine::session::Snapshot,
+    port: PortRef,
+) -> Result<Plan, EngineError> {
+    let mut g = snap.to_graph();
+    let mut keep = BTreeSet::new();
+    let mut stack = Vec::new();
+    if let PortRef::Node { id } = port {
+        stack.push(id);
+    }
+    while let Some(id) = stack.pop() {
+        if !keep.insert(id) {
+            continue;
+        }
+        if let Some(n) = g.nodes.iter().find(|n| n.id == id) {
+            for inp in &n.inputs {
+                if let PortRef::Node { id: prev } = inp {
+                    stack.push(*prev);
+                }
+            }
+        }
+    }
+    g.nodes.retain(|n| keep.contains(&n.id));
+    g.outputs.retain(|o| o.id == st.output);
+    let Some(out) = g.outputs.iter_mut().find(|o| o.id == st.output) else {
+        return Err(EngineError::Internal("文書に出力がありません".into()));
+    };
+    out.from = port;
+    out.quantize = None;
+    editor
+        .runtime
+        .preview(|e| e.compile(&g, &st.shapes))
+        .map_err(EngineError::Invalid)
+}
+
+/// ポートの指紋を引く。
+fn port_fingerprint(
+    fps: &kura_engine::render::cache::Fingerprints,
+    inputs: &std::collections::BTreeMap<
+        kura_engine::doc::InputId,
+        kura_engine::render::cache::FingerprintedInput,
+    >,
+    port: PortRef,
+) -> Option<Fingerprint> {
+    match port {
+        PortRef::Input { id } => inputs.get(&id).map(|i| i.fingerprint),
+        PortRef::Node { id } => fps.nodes.get(&id).copied(),
+    }
+}
+
+/// ポートの形を引く。
+fn port_shape(
+    plan: &Plan,
+    shapes: &std::collections::BTreeMap<kura_engine::doc::InputId, Shape>,
+    port: PortRef,
+) -> Option<Shape> {
+    match port {
+        PortRef::Input { id } => shapes.get(&id).copied(),
+        PortRef::Node { id } => plan.node_shape(id),
+    }
+}
+
+/// 予算確保の失敗を `TooLarge` / `Busy` へ判別して `EditorError` へ変換する。
+fn admit_err(
+    editor: &Editor,
+    plan: &Plan,
+    spec: EstimateSpec<'_>,
+    st: &mut State,
+    e: EngineError,
+) -> EditorError {
+    let problem = editor.admit_problem(plan, spec, st, e);
+    settle(st);
+    match problem.code {
+        ProblemCode::TooLarge => EditorError::TooLarge(problem.message),
+        ProblemCode::Busy => EditorError::Busy(problem.message),
+        _ => EditorError::Failed(problem.message),
+    }
+}
+
+/// 粗い段の計画と出力指紋・対象範囲（1 回だけ計算してキャッシュ参照と描画で共有する）。
+struct CoarsePlan {
+    lp: LevelPlan,
+    out_fp: Fingerprint,
+    area: Area,
+}
+
+fn prepare_coarse(
+    editor: &Editor,
+    st: &State,
+    target: CoarseTarget,
+    min_long_edge: u32,
+    frame: u32,
+) -> Result<CoarsePlan, EditorError> {
+    if st.plan_rev != st.session.rev() {
+        return Err(EditorError::Invalid {
+            message: "今の文書の計画を作れません".into(),
+            issues: Vec::new(),
+        });
+    }
+    let base_plan = match target {
+        CoarseTarget::Output => st.plan.clone(),
+        CoarseTarget::NodeInput(node_id) => {
+            let port = st
+                .plan
+                .node_inputs(node_id)
+                .and_then(|ins| ins.first().copied())
+                .ok_or_else(|| {
+                    EditorError::NotFound(format!("ノード {} がありません", node_id.0))
+                })?;
+            compile_port_plan(editor, st, st.session.current(), port)
+                .map_err(|e| EditorError::from_engine("前段の計画を作れません", e))?
+        }
+    };
+    let full = base_plan
+        .output_shapes()
+        .into_iter()
+        .find(|(id, _)| *id == st.output)
+        .map(|(_, s)| s)
+        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
+    match full {
+        Shape::Image { .. } => {
+            if frame != 0 {
+                return Err(EditorError::Invalid {
+                    message: format!("1 枚の画像にフレーム {frame} は指定できません"),
+                    issues: Vec::new(),
+                });
+            }
+        }
+        Shape::Frames { count, .. } => {
+            if u64::from(frame) >= count.max() {
+                return Err(EditorError::Invalid {
+                    message: format!("フレーム {frame} は範囲の外です"),
+                    issues: Vec::new(),
+                });
+            }
+        }
+        Shape::Audio { .. } => {
+            return Err(EditorError::Invalid {
+                message: "音声には使えません".into(),
+                issues: Vec::new(),
+            });
+        }
+    }
+    let want = coarse_level_for_long_edge(&full, min_long_edge);
+    let lp = editor
+        .runtime
+        .preview(|e| e.plan_level(&base_plan, want))
+        .map_err(|e| EditorError::from_engine("粗い段の計画を作れません", e))?;
+    let fps = editor
+        .runtime
+        .preview(|e| e.fingerprints(&lp.plan, &st.inputs))
+        .map_err(|e| EditorError::from_engine("指紋を求められません", e))?;
+    let out_fp = fps
+        .outputs
+        .iter()
+        .find(|(id, _)| *id == st.output)
+        .map(|(_, fp)| *fp)
+        .ok_or_else(|| EditorError::Failed("出力の指紋がありません".into()))?;
+    let area = match full {
+        Shape::Frames { .. } => Area::whole_frame(frame),
+        _ => Area::All,
+    };
+    Ok(CoarsePlan { lp, out_fp, area })
+}
+
+fn render_prepared_coarse(
+    editor: &Editor,
+    st: &mut State,
+    target: CoarseTarget,
+    prepared: &CoarsePlan,
+    mon: &dyn Monitor,
+) -> Result<PartialValue, EditorError> {
+    let level = prepared.lp.plan.level();
+    // すでに同じ rev・同じ段の公開済み表示が対象フレーム全体を覆っていれば再描画せず再利用する
+    if matches!(target, CoarseTarget::Output)
+        && let Some(pv) = editor.published_value(st.session.rev().0, level)
+        && pv.covers(&prepared.area)
+    {
+        return Ok(pv);
+    }
+    let spec = EstimateSpec::new(0).all_inputs(&prepared.lp.plan, Source::Held);
+    if let Err(e) = editor.runtime.admit_preview(
+        &prepared.lp.plan,
+        spec.clone(),
+        &st.inputs,
+        &mut st.cache,
+        &mut st.lease,
+    ) {
+        return Err(admit_err(editor, &prepared.lp.plan, spec, st, e));
+    }
+    let req = AreaRequest {
+        output: st.output,
+        area: prepared.area.clone(),
+    };
+    let rendered = {
+        let guard = SeamLastGuard::new(&mut st.cache);
+        editor
+            .runtime
+            .preview(|e| e.render_area(&prepared.lp.plan, &st.inputs, guard.cache, &req, None, mon))
+    };
+    settle(st);
+    let ar = rendered.map_err(|e| EditorError::from_engine("粗い段を描けません", e))?;
+    Ok(ar.value)
+}
+
+/// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px 以上になる最も粗い段で描く共通ヘルパ。
+/// 必ずプールの外から呼び、`admit_preview` をプール外で行う。
+#[allow(dead_code)] // 段 7 の傾き提案（VNDetectHorizonRequest）からも利用する
+pub(super) fn render_coarse_whole(
+    editor: &Editor,
+    st: &mut State,
+    target: CoarseTarget,
+    min_long_edge: u32,
+    frame: u32,
+    mon: &dyn Monitor,
+) -> Result<(PartialValue, u8, Fingerprint), EditorError> {
+    let prepared = prepare_coarse(editor, st, target, min_long_edge, frame)?;
+    let pv = render_prepared_coarse(editor, st, target, &prepared, mon)?;
+    Ok((pv, prepared.lp.plan.level(), prepared.out_fp))
+}
+
+/// 表示用ヒストグラム（`edit_histogram` の実体）：手を止めたあと、出力全体を長辺 ≥ 512 px の最粗段で描いて数える。
+/// `Latest` を supersede せず（キャンバス描画を止めない）、新しい `edit_step`/`edit_view` が来たら自ら中断して `Ok(None)` を返す。
+pub fn histogram(
+    env: &EditorEnv<'_>,
+    session: &str,
+    frame: u32,
+) -> Result<Option<DisplayHistogram>, EditorError> {
+    let editor = editor_of(env, session)?;
+    // supersede せずに世代だけ取る：進行中の表示は止めず、後から新しい要求が来たらこの計算がすぐ止まる
+    let ticket = editor.latest.issue(editor.cancel.clone());
+    let mut guard = editor.lock_state();
+    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+    histogram_with_monitor(&editor, st, frame, &ticket)
+}
+
+pub(super) fn histogram_with_monitor(
+    editor: &Editor,
+    st: &mut State,
+    frame: u32,
+    mon: &dyn Monitor,
+) -> Result<Option<DisplayHistogram>, EditorError> {
+    if mon.canceled() {
+        return if editor.cancel.canceled() {
+            Err(EditorError::Canceled)
+        } else {
+            Ok(None)
+        };
+    }
+    let rev = st.session.rev().0;
+    let prepared = prepare_coarse(
+        editor,
+        st,
+        CoarseTarget::Output,
+        HISTOGRAM_MIN_LONG_EDGE,
+        frame,
+    )?;
+    let level = prepared.lp.plan.level();
+    let key = (prepared.out_fp, level, frame);
+    // LRU キャッシュ当たり（同じ出力指紋・段・フレームなら 0 ms で返し、最近使った印として末尾へ移す）
+    if let Some(pos) = st.histograms.iter().position(|(k, _)| *k == key) {
+        let entry = st.histograms.remove(pos);
+        let res = DisplayHistogram::from_output(rev, frame, &entry.1);
+        st.histograms.push(entry);
+        return Ok(Some(res));
+    }
+    let pv = match render_prepared_coarse(editor, st, CoarseTarget::Output, &prepared, mon) {
+        Ok(v) => v,
+        Err(EditorError::Canceled) => {
+            return if editor.cancel.canceled() {
+                Err(EditorError::Canceled)
+            } else {
+                Ok(None)
+            };
+        }
+        Err(e) => return Err(e),
+    };
+    let out = match editor.runtime.preview(|_| count_partial(&pv, frame, mon)) {
+        Ok(out) => out,
+        Err(e) if matches!(e.root(), EngineError::Canceled) => {
+            return if editor.cancel.canceled() {
+                Err(EditorError::Canceled)
+            } else {
+                Ok(None)
+            };
+        }
+        Err(e) => return Err(EditorError::from_engine("ヒストグラムを数えられません", e)),
+    };
+    st.histograms.retain(|(k, _)| *k != key);
+    st.histograms.push((key, out.clone()));
+    while st.histograms.len() > HISTOGRAM_LRU {
+        st.histograms.remove(0);
+    }
+    Ok(Some(DisplayHistogram::from_output(rev, frame, &out)))
+}
+
+/// `Step::AutoAdjust { node }` の実体（プール外から呼ぶ）：
+/// 1. 対象ノードが `adjust.levels` / `adjust.white_balance` かつ入力 0 が 1 枚の画像であることを確かめる。
+///    グレー入力の `adjust.white_balance` は等倍ヒストグラムを取らずに恒等 `(0.0, 0.0)` へ短絡する。
+/// 2. 入力 0 の等倍指紋で解析キャッシュ（`image.histogram` v1）を引き、ミスなら直接入力／キャッシュ値／上流だけへ
+///    切り詰めた前段計画の `render_area(Area::All)`（`admit_preview` はプール外、結果は `PartialValue::exact()` の
+///    型バリアを通して `count_raster` で集計）で等倍解析してキャッシュへ登録する。
+/// 3. 純粋関数で求めた引数を通常の `Edit::SetParams`（取り消し 1 手）で確定する。
+pub(super) fn auto_adjust_step(
+    editor: &Editor,
+    st: &mut State,
+    node: NodeId,
+    mon: &dyn Monitor,
+) -> Result<Option<NodeId>, EditorError> {
+    let head = st.session.head().clone();
+    let op_id = head
+        .nodes()
+        .find(|n| n.id == node)
+        .map(|n| n.op.to_string())
+        .ok_or_else(|| {
+            EditorError::from_engine(
+                "手を当てられません",
+                EngineError::Invalid(kura_engine::Issues::one(kura_engine::Issue::error(
+                    kura_engine::IssueCode::BadInput,
+                    format!("ノード {} がありません", node.0),
+                ))),
+            )
+        })?;
+    if op_id != "adjust.levels" && op_id != "adjust.white_balance" {
+        return Err(EditorError::from_engine(
+            "手を当てられません",
+            EngineError::Unsupported(format!("{op_id} は［自動］補正に対応していません")),
+        ));
+    }
+    let head_plan = if st.plan_rev == st.session.head_rev() {
+        st.plan.clone()
+    } else {
+        editor
+            .runtime
+            .preview(|e| e.compile_snapshot(&head, &st.shapes, Some(&st.plan)))
+            .map_err(|e| EditorError::from_engine("手を当てられません", EngineError::Invalid(e)))?
+    };
+    let in_port = head_plan
+        .node_inputs(node)
+        .and_then(|ins| ins.first().copied())
+        .ok_or_else(|| EditorError::Failed("ノードの入力 0 がありません".into()))?;
+    let in_shape = port_shape(&head_plan, &st.shapes, in_port)
+        .ok_or_else(|| EditorError::Failed("ノードの入力 0 の形がありません".into()))?;
+    let Shape::Image { fmt, .. } = in_shape else {
+        return Err(EditorError::from_engine(
+            "手を当てられません",
+            EngineError::Unsupported("［自動］補正は 1 枚の画像にだけ使えます".into()),
+        ));
+    };
+
+    // グレー入力のホワイトバランスは中立（0.0, 0.0）と決まっているので等倍解析を省く
+    if op_id == "adjust.white_balance"
+        && matches!(
+            fmt,
+            PixelFormat::Gray8 | PixelFormat::GrayA8 | PixelFormat::Gray16 | PixelFormat::GrayA16
+        )
+    {
+        let params = serde_json::to_value(WhiteBalanceParams::default())
+            .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?;
+        return editor
+            .runtime
+            .preview(|e| commit_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step))
+            .map_err(|e| EditorError::from_engine("手を当てられません", e));
+    }
+
+    let fps = editor
+        .runtime
+        .preview(|e| e.fingerprints(&head_plan, &st.inputs))
+        .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
+    let in_fp = port_fingerprint(&fps, &st.inputs, in_port)
+        .ok_or_else(|| EditorError::Failed("入力 0 の指紋がありません".into()))?;
+    let params_json = serde_json::to_value(NoParams {})
+        .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?;
+    let hist_key = analysis_fingerprint(in_fp, Histogram::ID, Histogram::VERSION, &params_json)
+        .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
+
+    // 1. 解析キャッシュ当たり（0 ms）
+    let hist: HistogramOutput = if let Some(cached) = st.cache.peek_analysis(&hist_key) {
+        cached
+            .downcast_ref::<HistogramOutput>()
+            .ok_or_else(|| EditorError::Failed("image.histogram の型が違います".into()))?
+            .clone()
+    } else {
+        // 2. 直接入力か、キャッシュ済みの等倍値があれば描画せずそのまま解析
+        let direct = match in_port {
+            PortRef::Input { id } => st.inputs.get(&id).map(|fi| fi.value.clone()),
+            PortRef::Node { .. } => st.cache.peek_value(&in_fp),
+        };
+        let out = if let Some(Value::Image(img)) = direct {
+            editor
+                .runtime
+                .preview(|_| count_raster(&img.px, mon))
+                .map_err(|e| EditorError::from_engine("ヒストグラムを数えられません", e))?
+        } else {
+            // 3. 未キャッシュの上流ノードがある場合：上流だけへ切り詰めた前段計画に対してプール外で予算確保し、
+            //    render_area(Area::All) で等倍描画（下流の cache.last・focus ピン・cache.prev を壊さない）
+            let prefix_plan = compile_port_plan(editor, st, &head, in_port)
+                .map_err(|e| EditorError::from_engine("前段の計画を作れません", e))?;
+            let spec = EstimateSpec::new(0).all_inputs(&prefix_plan, Source::Held);
+            if let Err(e) = editor.runtime.admit_preview(
+                &prefix_plan,
+                spec.clone(),
+                &st.inputs,
+                &mut st.cache,
+                &mut st.lease,
+            ) {
+                return Err(admit_err(editor, &prefix_plan, spec, st, e));
+            }
+            let req = AreaRequest {
+                output: st.output,
+                area: Area::All,
+            };
+            let rendered = editor.runtime.preview(|e| {
+                e.render_area(&prefix_plan, &st.inputs, &mut st.cache, &req, None, mon)
+            });
+            settle(st);
+            let ar = rendered.map_err(|e| EditorError::from_engine("前段を描けません", e))?;
+            // §12.3 の型バリア：Origin::Exact の等倍画像だけを解析キャッシュの計算に使う
+            let Some(Value::Image(img)) = ar.value.exact() else {
+                return Err(EditorError::Failed("等倍の入力画像を取得できません".into()));
+            };
+            editor
+                .runtime
+                .preview(|_| count_raster(&img.px, mon))
+                .map_err(|e| EditorError::from_engine("ヒストグラムを数えられません", e))?
+        };
+        st.cache
+            .put_analysis(hist_key, Arc::new(out.clone()), HISTOGRAM_CACHE_BYTES);
+        out
+    };
+
+    let params = if op_id == "adjust.levels" {
+        serde_json::to_value(auto_levels_params(&hist, 0.1, false))
+            .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?
+    } else {
+        serde_json::to_value(auto_white_balance_params(&hist, 100.0))
+            .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?
+    };
+    editor
+        .runtime
+        .preview(|e| commit_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step))
+        .map_err(|e| EditorError::from_engine("手を当てられません", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use kura_engine::shape::Fullness;
+
+    use super::*;
+
+    #[test]
+    fn coarse_level_uses_long_edge_not_both_axes() {
+        // 24MP (6000×4000) → 段 3 で 750×500（長辺 750 ≥ 512）
+        let photo = Shape::Image {
+            w: Dim::Exact(6000),
+            h: Dim::Exact(4000),
+            fmt: PixelFormat::Rgb8,
+        };
+        assert_eq!(coarse_level_for_long_edge(&photo, 512), 3);
+        assert_eq!(coarse_level_for_long_edge(&photo, 1024), 2);
+        // 横長パノラマ (4000×600)：choose_level(512, 512) だと短辺 600 で段 0 に落ちるが、長辺判定では段 2 (1000×150)
+        let pano = Shape::Image {
+            w: Dim::Exact(4000),
+            h: Dim::Exact(600),
+            fmt: PixelFormat::Rgb8,
+        };
+        assert_eq!(coarse_level_for_long_edge(&pano, 512), 2);
+        // 小さい画像 (800×600)：段 1 で 400×300 (< 512) なので段 0
+        let small = Shape::Image {
+            w: Dim::Exact(800),
+            h: Dim::Exact(600),
+            fmt: PixelFormat::Rgb8,
+        };
+        assert_eq!(coarse_level_for_long_edge(&small, 512), 0);
+        // Indexed8・Frames・AtMost は常に段 0
+        let indexed = Shape::Image {
+            w: Dim::Exact(4000),
+            h: Dim::Exact(4000),
+            fmt: PixelFormat::Indexed8,
+        };
+        assert_eq!(coarse_level_for_long_edge(&indexed, 512), 0);
+        let frames = Shape::Frames {
+            count: Dim::Exact(4),
+            w: Dim::Exact(4000),
+            h: Dim::Exact(4000),
+            fmt: PixelFormat::Rgba8,
+            full: Fullness::Full,
+        };
+        assert_eq!(coarse_level_for_long_edge(&frames, 512), 0);
+        let at_most = Shape::Image {
+            w: Dim::AtMost(4000),
+            h: Dim::AtMost(4000),
+            fmt: PixelFormat::Rgb8,
+        };
+        assert_eq!(coarse_level_for_long_edge(&at_most, 512), 0);
+    }
+}

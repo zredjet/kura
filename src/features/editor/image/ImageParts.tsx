@@ -11,8 +11,8 @@ import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
 import styles from '../Editor.module.css';
-import { useEditorStore } from '../editorStore';
-import { OpsPanel } from '../OpsPanel';
+import { autoAdjustNode, useEditorStore } from '../editorStore';
+import { OpsPanel, type ParamFieldOverrides } from '../OpsPanel';
 import { formatOfExt } from './imageFormats';
 import { editorZoom, selectTool, useImageStore } from './imageStore';
 import { EDITOR_TOOLS, type EditorTool, useToolStore } from './toolStore';
@@ -123,11 +123,37 @@ export function ImageStatus() {
   );
 }
 
+/** レベル補正・ホワイトバランスの［自動］ボタン（1 枚の画像のときだけ表示。M19 段 5）。 */
+function AutoAdjustHeader({ node, op }: { node: number; op: string }) {
+  const open = useEditorStore((s) => s.phase === 'open');
+  const sourceKind = useEditorStore((s) => s.source?.kind ?? null);
+  const frameCount = useImageStore((s) => s.view?.frames.length ?? 0);
+  if (op !== 'adjust.levels' && op !== 'adjust.white_balance') return null;
+  if (sourceKind !== 'image' || frameCount > 1) return null;
+  return (
+    <div className={styles.autoRow}>
+      <button
+        type="button"
+        className={styles.autoButton}
+        disabled={!open}
+        aria-label={t.autoAdjustLabel(t.ops[op]?.name ?? op)}
+        onClick={() => autoAdjustNode(node)}
+      >
+        {t.autoAdjust}
+      </button>
+    </div>
+  );
+}
+
+const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
+  header: AutoAdjustHeader,
+};
+
 /** 右パネルの「操作」（引数の欄の既定の大きさは今の出力の大きさ。出力の行は形式の表から組む既定のもの）。 */
 export function ImageOps() {
   // 大きさだけを見る（表示の結果のたびに右パネルを描き直さない）
   const w = useImageStore((s) => s.view?.fullWidth ?? null);
   const h = useImageStore((s) => s.view?.fullHeight ?? null);
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
-  return <OpsPanel size={size} />;
+  return <OpsPanel size={size} fields={IMAGE_PARAM_FIELDS} />;
 }

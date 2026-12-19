@@ -186,9 +186,17 @@ impl Engine {
         let fps = self.fingerprints(plan, inputs)?;
         let shapes = super::area::Shapes::of(plan);
         let audio_ok = |n: &PlannedNode, s: &[Shape]| self.audio_regional(n, s);
-        let walk = self.region_needs(plan, &shapes, id, area, false, false, &audio_ok, &|n| {
-            fps.nodes.get(&n.id).is_some_and(|fp| cache.contains(fp))
-        })?;
+        let walk = self.region_needs(
+            plan,
+            &shapes,
+            id,
+            area,
+            false,
+            false,
+            &audio_ok,
+            &|n| fps.nodes.get(&n.id).is_some_and(|fp| cache.contains(fp)),
+            &|_n, _k| Ok(false),
+        )?;
         let mut ns = 0.0;
         for node in &plan.nodes {
             if !node.enabled || !walk.need.contains_key(&node.id) || walk.hits.contains(&node.id) {
@@ -337,10 +345,11 @@ impl Engine {
             return self.blank_audio_region(cx, node, ins, blank, base, &mut acx);
         }
         if !node.needs.is_empty() {
-            let in_fps = node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
-            for need in &node.needs {
+            let need_fps =
+                super::cache::node_need_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+            for (k, need) in node.needs.iter().enumerate() {
                 let a = self.solvable(need)?;
-                let (Some(v), Some(fp)) = (ins.get(need.input), in_fps.get(need.input)) else {
+                let (Some(v), Some(fp)) = (ins.get(need.input), need_fps.get(k)) else {
                     return Err(EngineError::Internal("解析する入力の値がありません".into()));
                 };
                 let key = analysis_fingerprint(*fp, need.id, need.v, &need.params)?;
@@ -352,7 +361,7 @@ impl Engine {
                             mon,
                             limits: &self.limits,
                         };
-                        solve_cached(cache, &in_fps, need, v, a.as_ref(), &acx, false)
+                        solve_cached(cache, &need_fps, k, need, Some(v), a.as_ref(), &acx, false)
                             .map_err(|e| e.at(node.id))?
                     } else if let Some(out) = cache.get_analysis(&key) {
                         out

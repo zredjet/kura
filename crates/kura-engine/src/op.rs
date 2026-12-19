@@ -792,15 +792,16 @@ pub trait Op: Send + Sync + 'static {
 
     // 段 10：プレビューの段（render/preview.rs）。既定のままで正しく、等倍で描く（鎖の継ぎ目になる）だけ。
 
-    /// プレビューの段での扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::Skip`：画素を描かずメタデータを段の座標で
-    /// 書く）。既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろを段で描く）。
+    /// プレビューの段での扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::ScaledFullAnalysis`：入力 0 の解析だけを
+    /// 等倍の継ぎ目ポートで解き適用は段 k の値で行う、`Preview::Skip`：画素を描かずメタデータを段の座標で書く）。
+    /// 既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろを段で描く）。
     fn preview(_p: &Self::Params) -> Preview {
         Preview::FullOnly
     }
-    /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
+    /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・ScaledFullAnalysis・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
     /// `full` は等倍の計画での同じノードの入力の形（どちらも `infer` に渡すのと同じ形）。矩形を入力の中に収める必要のある操作は、
     /// 段の入力に収める（clamp。docs/editing.md §7.1）。大きさを決める操作は、等倍の出力の大きさの ⌈n/2^level⌉ を目指す。
-    /// 結果は段の形で推論し直す（通らなければ Scaled は計画を段 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
+    /// 結果は段の形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画を段 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
     fn preview_params(
         p: &Self::Params,
         _level: u8,

@@ -55,6 +55,8 @@ register_ops! {
         adjust::vibrance::Vibrance,
         adjust::color_balance::ColorBalance,
         adjust::channel_mixer::ChannelMixer,
+        adjust::auto_levels::AutoLevels,
+        adjust::auto_white_balance::AutoWhiteBalance,
         filter::gaussian_blur::GaussianBlur,
         filter::unsharp_mask::UnsharpMask,
         filter::vignette::Vignette,

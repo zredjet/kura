@@ -126,6 +126,22 @@ describe('引数の欄の種類', () => {
     expect(opCategory('adjust.white_balance')).toBe('adjust');
   });
 
+  it('自動補正（M19 段 5）：auto_levels・auto_white_balance が調整分類とカタログに載り文言がある', () => {
+    expect(opCategory('adjust.auto_levels')).toBe('adjust');
+    expect(opCategory('adjust.auto_white_balance')).toBe('adjust');
+    expect(controlFor(param('adjust.auto_levels', 'clip'))).toBe('number');
+    expect(controlFor(param('adjust.auto_levels', 'perChannel'))).toBe('switch');
+    expect(controlFor(param('adjust.auto_white_balance', 'amount'))).toBe('number');
+    expect(valueSummary('adjust.auto_levels', param('adjust.auto_levels', 'clip'), 0.1)).toBe(
+      '0.1 %',
+    );
+    expect(
+      valueSummary('adjust.auto_white_balance', param('adjust.auto_white_balance', 'amount'), 100),
+    ).toBe('100 %');
+    expect(t.ops['adjust.auto_levels']?.name).toBe('自動レベル補正');
+    expect(t.ops['adjust.auto_white_balance']?.name).toBe('自動ホワイトバランス');
+  });
+
   it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {
     const ratio = param('audio.compress', 'ratio');
     expect(controlFor(ratio)).toBe('compressionRatio');

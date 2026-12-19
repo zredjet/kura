@@ -1198,9 +1198,7 @@ fn superseded_renders_are_reported() {
     editor.latest.supersede(newer.generation());
     let mut guard = editor.lock_state();
     let st = guard.as_mut().unwrap();
-    let applied = editor
-        .runtime
-        .preview(|e| apply_steps(e, st, vec![flip("horizontal")]));
+    let applied = editor.apply_steps(st, vec![flip("horizontal")]).unwrap();
     assert_eq!(applied.1, None);
     // 前回の表示があると継ぎはぎで描くので、確実に描くところを通すよう前回の表示を捨てる
     st.view = None;
@@ -2516,4 +2514,529 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         matches!(pending, EditorError::SavePending { job: j } if j == job),
         "{pending:?}"
     );
+}
+
+/// M19 段 5：［自動］（`Step::AutoAdjust`）が `adjust.levels` / `adjust.white_balance` の入力 0 を等倍で解析して
+/// `Edit::SetParams`（取り消し 1 手）で書き込むこと（直結・未キャッシュの上流ありの両方、対応外操作・フレームの列は拒否）。
+#[test]
+fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
+    use kura_engine::analysis::image::histogram::Histogram;
+    use kura_engine::analysis::{Analysis, NoParams};
+    use kura_engine::ops::adjust::auto_levels::auto_levels_params;
+    use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 64,
+        h: 48,
+        seed: 91,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 64, 48);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 1. 入力直結の adjust.levels に［自動］（非既定の R/G/B チャンネルが既定恒等へリセットされ、1 手 Undo で元へ戻る）
+    let custom_rgb = json!({
+        "red": { "inBlack": 0.15, "inWhite": 0.85, "gamma": 1.4, "outBlack": 0.05, "outWhite": 0.95 },
+        "green": { "inBlack": 0.1, "inWhite": 0.9, "gamma": 0.8, "outBlack": 0.0, "outWhite": 1.0 },
+        "blue": { "inBlack": 0.0, "inWhite": 0.8, "gamma": 1.2, "outBlack": 0.1, "outWhite": 1.0 }
+    });
+    let add_levels = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.levels".into(),
+                v: 1,
+                params: custom_rgb.clone(),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let levels_id = add_levels.created[0];
+    let auto_l = env.step(s, vec![Step::AutoAdjust { node: levels_id }]);
+    assert!(auto_l.rejected.is_none(), "{:?}", auto_l.rejected);
+    let got_params = auto_l
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.id == levels_id)
+        .unwrap()
+        .params
+        .clone();
+    let engine = Engine::new().unwrap();
+    let hist = engine
+        .analyze::<Histogram>(&photo_val, &NoParams {}, &kura_engine::NoMonitor)
+        .unwrap();
+    let got_lp: kura_engine::ops::adjust::levels::LevelsParams =
+        serde_json::from_value(got_params).unwrap();
+    let want_lp = auto_levels_params(&hist, 0.1, false);
+    assert_eq!(got_lp, want_lp);
+    let default_lp = kura_engine::ops::adjust::levels::LevelsParams::default();
+    assert_eq!(got_lp.red, default_lp.red);
+    assert_eq!(got_lp.green, default_lp.green);
+    assert_eq!(got_lp.blue, default_lp.blue);
+
+    // 1 回の Undo で元の非既定 RGB 値へ戻る（通常の SetParams 1 手）
+    let undone = env.step(s, vec![Step::Undo]);
+    let after_undo: kura_engine::ops::adjust::levels::LevelsParams = serde_json::from_value(
+        undone
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == levels_id)
+            .unwrap()
+            .params
+            .clone(),
+    )
+    .unwrap();
+    let want_before: kura_engine::ops::adjust::levels::LevelsParams =
+        serde_json::from_value(custom_rgb).unwrap();
+    assert_eq!(after_undo, want_before);
+
+    // 2. 上流に adjust.exposure を挟んだ adjust.white_balance に［自動］（キャッシュを空にしても前段を描画して解析）
+    let add_chain = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.4 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "adjust.white_balance".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let exp_id = add_chain.created[0];
+    let wb_id = add_chain.created[1];
+    // キャッシュを空にして「未キャッシュの上流ノードを前段計画で描く経路」を確実に通す
+    {
+        let ed = env.engine.editor_for(s).unwrap();
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.cache.clear();
+        for inp in st.inputs.values() {
+            st.cache.register_external(&inp.value);
+        }
+    }
+    let auto_wb = env.step(s, vec![Step::AutoAdjust { node: wb_id }]);
+    assert!(auto_wb.rejected.is_none(), "{:?}", auto_wb.rejected);
+    let got_wb = auto_wb
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.id == wb_id)
+        .unwrap()
+        .params
+        .clone();
+    // 期待値：exposure(0.4) の出力を直接解析したものと完全一致
+    let mut exp_graph = Graph::new_single();
+    exp_graph
+        .push_linear("adjust.exposure", 1, json!({ "ev": 0.4 }), 1)
+        .unwrap();
+    let exp_out = rendered(&png, &exp_graph);
+    let exp_hist = engine
+        .analyze::<Histogram>(&exp_out, &NoParams {}, &kura_engine::NoMonitor)
+        .unwrap();
+    let got_wb: kura_engine::ops::adjust::white_balance::WhiteBalanceParams =
+        serde_json::from_value(got_wb).unwrap();
+    let want_wb = auto_white_balance_params(&exp_hist, 100.0);
+    assert_eq!(got_wb, want_wb);
+
+    // 3. 対応外の操作（adjust.exposure）への AutoAdjust は rejected
+    let bad_op = env.step(s, vec![Step::AutoAdjust { node: exp_id }]);
+    assert!(bad_op.rejected.is_some());
+    close(&env.engine, s);
+
+    // 4. フレームの列（GIF）では AutoAdjust が拒否される
+    let frames = (InputGen::NoiseFrames {
+        w: 16,
+        h: 12,
+        fmt: kura_engine::value::PixelFormat::Indexed8,
+        count: 3,
+        seed: 92,
+    })
+    .generate()
+    .unwrap();
+    let (gif_bytes, _) = env
+        .engine
+        .codecs()
+        .encode_bytes(&frames, "gif", &json!({}), &kura_engine::NoMonitor)
+        .unwrap();
+    let gif_id = add_item_as(&env.lib, &gif_bytes, "gif", 16, 12);
+    let opened_gif = env.open(gif_id);
+    let sg = &opened_gif.session;
+    let added = env.step(
+        sg,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.levels".into(),
+                v: 1,
+                params: json!({}),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let rej = env.step(
+        sg,
+        vec![Step::AutoAdjust {
+            node: added.created[0],
+        }],
+    );
+    assert!(rej.rejected.is_some(), "フレームの列では［自動］を断ること");
+    close(&env.engine, sg);
+
+    // 5. Gray8 入力の adjust.white_balance は等倍ヒストグラムを取らず中立 (0, 0) へ短絡する
+    let gray_val = (InputGen::Noise {
+        w: 32,
+        h: 24,
+        fmt: kura_engine::value::PixelFormat::Gray8,
+        seed: 95,
+    })
+    .generate()
+    .unwrap();
+    let gray_png = png_of(&gray_val);
+    let gray_id = add_item(&env.lib, &gray_png, 32, 24);
+    let opened_gray = env.open(gray_id);
+    let sgr = &opened_gray.session;
+    let add_wb = env.step(
+        sgr,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.white_balance".into(),
+                v: 1,
+                params: json!({ "temperature": 40.0, "tint": -20.0 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let gray_wb_id = add_wb.created[0];
+    let before_cache_len = {
+        let ed = env.engine.editor_for(sgr).unwrap();
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.cache.clear();
+        for inp in st.inputs.values() {
+            st.cache.register_external(&inp.value);
+        }
+        st.cache.len()
+    };
+    let auto_gray = env.step(sgr, vec![Step::AutoAdjust { node: gray_wb_id }]);
+    assert!(auto_gray.rejected.is_none(), "{:?}", auto_gray.rejected);
+    let got_gray_wb: kura_engine::ops::adjust::white_balance::WhiteBalanceParams =
+        serde_json::from_value(
+            auto_gray
+                .doc
+                .nodes
+                .iter()
+                .find(|n| n.id == gray_wb_id)
+                .unwrap()
+                .params
+                .clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        got_gray_wb,
+        kura_engine::ops::adjust::white_balance::WhiteBalanceParams::default()
+    );
+    let hist_cached = {
+        let ed = env.engine.editor_for(sgr).unwrap();
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        let in_fp = st.inputs.values().next().unwrap().fingerprint;
+        let key = kura_engine::render::cache::analysis_fingerprint(
+            in_fp,
+            Histogram::ID,
+            Histogram::VERSION,
+            &json!({}),
+        )
+        .unwrap();
+        st.cache.contains_analysis(&key)
+    };
+    assert_eq!(before_cache_len, 0);
+    assert!(!hist_cached, "グレー入力の WB は解析を実行・登録しない");
+    close(&env.engine, sgr);
+}
+
+/// M19 段 5：表示用ヒストグラム（`editor::histogram`）が 1 枚画像・フレームの列の両方で動作し、
+/// `SEAM_NODE` の前回段を壊さず、ズーム中で `View` が部分タイルでも画像全体を数えること。
+#[test]
+fn display_histogram_counts_whole_output_and_preserves_seam_last() {
+    use kura_engine::render::preview::SEAM_NODE;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 1200,
+        h: 800,
+        seed: 93,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 1200, 800);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // ズームイン（左上 200×200 のみ表示・scale = 1.0 → 段 0 の部分描画）
+    let zoomed = Viewport::Image(ImageViewport {
+        frame: 0,
+        rect: Some(kura_engine::geom::IRect::new(0, 0, 200, 200)),
+        scale: 1.0,
+        interacting: false,
+        focus: None,
+    });
+    let step_res = step(
+        &env.env(),
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.2 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &zoomed,
+    )
+    .unwrap();
+    // 1200×800 の粗い段（長辺 ≥ 512）は段 1（600×400 = 240,000 画素）。部分 View (200×200) ではなく全体が数えられる
+    let h1 = histogram(&env.env(), s, 0).unwrap().unwrap();
+    assert_eq!(h1.rev, step_res.status.rev);
+    assert_eq!(h1.frame, 0);
+    assert_eq!(h1.count, 600 * 400);
+    assert_eq!(h1.r.iter().sum::<u64>(), h1.count);
+    assert_eq!(h1.y.iter().sum::<u64>(), h1.count);
+    // 2 回目は LRU キャッシュから同一値が返る
+    let h2 = histogram(&env.env(), s, 0).unwrap().unwrap();
+    assert_eq!(h1, h2);
+
+    // キャンバスを段 2 で表示したあとに段 1 のヒストグラムを呼んでも SEAM_NODE の last.level が上書きされない
+    let zoomed_out = Viewport::Image(ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.25,
+        interacting: false,
+        focus: None,
+    });
+    let _ = view(&env.env(), s, &zoomed_out).unwrap();
+    let before_level = {
+        let ed = env.engine.editor_for(s).unwrap();
+        let g = ed.lock_state();
+        g.as_ref().unwrap().cache.last(SEAM_NODE).map(|l| l.level)
+    };
+    let _ = histogram(&env.env(), s, 0).unwrap().unwrap();
+    let after_level = {
+        let ed = env.engine.editor_for(s).unwrap();
+        let g = ed.lock_state();
+        g.as_ref().unwrap().cache.last(SEAM_NODE).map(|l| l.level)
+    };
+    assert_eq!(before_level, after_level, "SEAM_NODE の前回段を壊さない");
+    close(&env.engine, s);
+
+    // フレームの列（GIF）：指定フレームのみを 1 枚の画像として数える
+    let frames = (InputGen::NoiseFrames {
+        w: 20,
+        h: 15,
+        fmt: kura_engine::value::PixelFormat::Indexed8,
+        count: 3,
+        seed: 94,
+    })
+    .generate()
+    .unwrap();
+    let (gif_bytes, _) = env
+        .engine
+        .codecs()
+        .encode_bytes(&frames, "gif", &json!({}), &kura_engine::NoMonitor)
+        .unwrap();
+    let gif_id = add_item_as(&env.lib, &gif_bytes, "gif", 20, 15);
+    let opened_gif = env.open(gif_id);
+    let sg = &opened_gif.session;
+    let hf1 = histogram(&env.env(), sg, 1).unwrap().unwrap();
+    assert_eq!(hf1.frame, 1);
+    assert!(hf1.count > 0 && hf1.count <= 20 * 15);
+    // 範囲外フレームは Invalid
+    assert!(matches!(
+        histogram(&env.env(), sg, 9),
+        Err(EditorError::Invalid { .. })
+    ));
+    close(&env.engine, sg);
+}
+
+/// M19 段 5：
+/// - `edit_histogram` は進行中の表示（`Latest`）を supersede せず、逆に自身が supersede されたら `Ok(None)` で即中断する。
+/// - `SEAM_NODE` の前回記録が無い状態（`None`）で粗い段描画をしても Drop ガードで `None` のまま保つ。
+/// - `compile_port_plan` が下流ノードを切り詰め、下流に重い操作がある鎖の `CoarseTarget::NodeInput` も粗い段（段 1）で描ける。
+#[test]
+fn display_histogram_cancel_and_coarse_node_input_pruning() {
+    use kura_engine::render::preview::SEAM_NODE;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 1200,
+        h: 800,
+        seed: 96,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 1200, 800);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 1. edit_histogram は既存のアクティブ描画チケットを supersede しない
+    let ed = env.engine.editor_for(s).unwrap();
+    let active = ed.latest.issue(ed.cancel.clone());
+    // もともと SEAM_NODE の last が無い状態から始める
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        let _ = st.cache.take_last(SEAM_NODE);
+    }
+    let h = histogram(&env.env(), s, 0).unwrap();
+    assert!(h.is_some());
+    assert!(
+        !active.canceled(),
+        "edit_histogram は進行中の表示チケットを中断しないこと"
+    );
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert!(
+            st.cache.last(SEAM_NODE).is_none(),
+            "もともと None の SEAM_NODE.last を Drop ガードで掃除すること"
+        );
+    }
+
+    // 2. 自身が新しい要求に supersede されたら Ok(None) を返し、エラーや状態破壊を起こさない
+    let stale = ed.latest.issue(ed.cancel.clone());
+    let newer = ed.latest.issue(ed.cancel.clone());
+    ed.latest.supersede(newer.generation());
+    assert!(stale.canceled());
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.histograms.clear();
+        let got = histogram::histogram_with_monitor(&ed, st, 0, &stale).unwrap();
+        assert!(got.is_none(), "supersede されたヒストグラム要求は None");
+    }
+
+    // 3. exposure -> levels -> gaussian_blur の鎖で levels の入力 0 を粗い段描画：
+    //    下流の levels・gaussian_blur が切り詰められ、NotLinear に落ちず段 1 (600×400) で描ける
+    let added = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.2 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "adjust.levels".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 2,
+                    op: "filter.gaussian_blur".into(),
+                    v: 1,
+                    params: json!({ "radius": 40.0 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let exp_id = added.created[0];
+    let levels_id = added.created[1];
+    let blur_id = added.created[2];
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        // compile_port_plan が下流ノードを切り詰めていることを直接検証
+        let prefix = histogram::compile_port_plan(
+            &ed,
+            st,
+            st.session.current(),
+            kura_engine::doc::PortRef::Node { id: exp_id },
+        )
+        .unwrap();
+        assert!(prefix.node_shape(exp_id).is_some());
+        assert!(
+            prefix.node_shape(levels_id).is_none() && prefix.node_shape(blur_id).is_none(),
+            "下流の levels・blur が切り詰められること"
+        );
+        let (pv, level, _) = histogram::render_coarse_whole(
+            &ed,
+            st,
+            histogram::CoarseTarget::NodeInput(levels_id),
+            512,
+            0,
+            &kura_engine::NoMonitor,
+        )
+        .unwrap();
+        assert_eq!(level, 1, "NotLinear で段 0 に落ちず段 1 で描けること");
+        let cnt =
+            kura_engine::analysis::image::histogram::count_partial(&pv, 0, &kura_engine::NoMonitor)
+                .unwrap();
+        assert_eq!(cnt.count, 600 * 400);
+        // supersede 後も Step::AutoAdjust は手自体を消さずに適用する（self.cancel 監視のみ）
+        let t_old = ed.latest.issue(ed.cancel.clone());
+        let t_new = ed.latest.issue(ed.cancel.clone());
+        ed.latest.supersede(t_new.generation());
+        assert!(t_old.canceled());
+        let (_created, rej) = ed
+            .apply_steps(st, vec![Step::AutoAdjust { node: levels_id }])
+            .unwrap();
+        assert!(
+            rej.is_none(),
+            "supersede されても AutoAdjust の手は残ること"
+        );
+    }
+    close(&env.engine, s);
 }

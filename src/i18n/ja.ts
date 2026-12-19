@@ -862,12 +862,22 @@ export const ja = {
     panels: '右パネルの内容',
     info: '情報',
     opsTitle: '操作',
+    autoAdjust: '自動',
+    autoAdjustLabel: (op: string) => `${op}を自動補正`,
     opsEmpty: 'まだ操作はありません',
     /**
      * 操作の文言（キーは bindings の `EDIT_OPS` の ID）：名前・引数の名前（`params`。キーは引数の `key`）・列挙の値の名前
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'adjust.auto_levels': {
+        name: '自動レベル補正',
+        params: { clip: 'クリップ', perChannel: 'チャンネルごと' },
+      },
+      'adjust.auto_white_balance': {
+        name: '自動ホワイトバランス',
+        params: { amount: '強さ' },
+      },
       'adjust.channel_mixer': {
         name: 'チャンネルミキサー',
         params: {

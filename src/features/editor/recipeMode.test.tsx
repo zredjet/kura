@@ -26,6 +26,7 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   openEditRecipe: vi.fn(),
   stepEdit: vi.fn(),
   viewEdit: vi.fn(),
+  histogramEdit: vi.fn(async () => null),
   closeEdit: vi.fn(async () => null),
   discardEditDraft: vi.fn(async () => true),
   listEditFormats: vi.fn(async () => []),

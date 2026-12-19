@@ -3,12 +3,15 @@
 //! - 段 k（0〜[`MAX_LEVEL`]）の値は、等倍の大きさを各軸 ⌈n/2^k⌉（[`level_size`]）にした近似。縮め方は `imaging::resample` の
 //!   box（線形光・乗算済み。形式は `smooth_format`）で、等倍から段ごとに直接作る（[`downscale`]）。縮める処理は
 //!   `Reach::Resample` なので、等倍の値の変わったタイルから、縮め直す段のタイルが求まる（[`rescale_tiles`]・[`downscale_changed`]）。
-//! - 段の計画（[`Engine::plan_level`]）：線形の鎖で、最後の「等倍でしか描けない操作」（`Preview::FullOnly`）までを等倍のまま描き
+//! - 段の計画（[`Engine::plan_level`]）：線形の鎖で、最後の有効な「等倍でしか描けない操作」（`Preview::FullOnly`）と、
+//!   最後の有効かつ解析を申告する `Preview::ScaledFullAnalysis` の直前のノードの、後ろのほう（継ぎ目）までを等倍のまま描き
 //!   （計画のノードをそのまま共有するので、キャッシュの指紋も値も等倍の計画と同じ）、その出力を縮めるノード（継ぎ目。
-//!   [`SEAM_NODE`]）を挟み、後ろを、引数を段に縮めて（`Op::preview_params`）段の形で推論し直したノードで描く。種は元の source
-//!   のまま（計画の主の入力も同じ）。
+//!   [`SEAM_NODE`]）を挟み、後ろを、引数を段に縮めて（`Op::preview_params`）段の形で推論し直したノードで描く。
+//!   継ぎ目直後の `Preview::ScaledFullAnalysis` は解析入力（`PlannedNode::need_ports`）を等倍の継ぎ目ポートに結び、解析だけを
+//!   等倍で解いて（等倍計画とキャッシュ鍵を共有）適用は段 k の値で行う。種は元の source のまま（計画の主の入力も同じ）。
 //! - 段 0 に落とす（[`LevelFallback`]）：線形の鎖でない、継ぎ目か後ろの値が 1 枚の画像でない（フレームの列・音声）か Indexed8、
-//!   後ろのノードが解析を申告した、段の形で推論が通らない（今の登録表の操作では解析・推論の 2 つには届かず、試験用の操作で
+//!   後ろのノードが段の値で解析を申告した（`Scaled` が解析を申告した場合や `ScaledFullAnalysis` が継ぎ目直後・入力 0 以外で
+//!   申告した場合）、段の形で推論が通らない（今の登録表の操作では解析・推論の 2 つには届かず、試験用の操作で
 //!   確かめる：tests/preview.rs の `fallback_reasons_of_level_nodes`。`palette.replace` は Indexed8 を受けるので、先に
 //!   Indexed8 で落ちる）。大きさが中身で決まる値（trim の出力）は、上限の大きさで推論して段にする（等倍で描けるなら段でも
 //!   描ける：縮めた矩形は ⌈n/2^k⌉ に収まる）。
@@ -17,8 +20,8 @@
 //!   変わるたびに呼び手が古い縮小を外す（`unregister_external`）手間が要り、外し忘れると数えたまま残る）。継ぎ目までのノードの
 //!   指紋は段 0（ノードの段。`PlannedNode::level`）なので、等倍の計画と同じ項目に当たる。
 //! - 段の値は近似で、保存・一括・スポイト・解析・ダイジェストに使わない：`render`・`render_with_solver` とダイジェストを取る
-//!   `render_cached` と `spoit` は段の計画を断り、範囲の描画の結果は由来 `Origin::Scaled`、段の計画の後ろには解析を申告する
-//!   ノードを置かない。ダイジェストを取らない `render_cached` の段の出力は `Value` のまま返るので、保存の道に渡さないのは
+//!   `render_cached` と `spoit` は段の計画を断り、範囲の描画の結果は由来 `Origin::Scaled`、段の計画の後ろで解析を申告できるのは
+//!   等倍の継ぎ目ポートを参照する `Preview::ScaledFullAnalysis` に限る。ダイジェストを取らない `render_cached` の段の出力は `Value` のまま返るので、保存の道に渡さないのは
 //!   呼び手の約束（保存・一括は `render` を通す。docs/editing.md §12.7）。同じ文書・入力・段なら、スレッドの数によらず
 //!   同じ値。版をまたいで保つ約束はしない（ゴールデンに入れず、縮め方を変えても操作の版は上げない）。
 //! - メタデータ：継ぎ目の縮小は格子・ピボット・スライスを段の座標に写し（割り切れない格子は消す）、`Preview::Skip` の操作
@@ -65,6 +68,9 @@ pub enum Preview {
     FullOnly,
     /// 引数を段に縮めて（`Op::preview_params`）、段の値で描ける。段の形で推論が通らなければ、計画を段 0 に落とす。
     Scaled,
+    /// 申告した解析（解像度独立なもの。`image.histogram` など）は等倍の上流値で解き（等倍指紋でキャッシュを共有）、
+    /// 操作の適用は段の値で行う（M19 段 5。docs/editing.md §12.7・§19.3）。鎖の継ぎ目はこの操作の直前に置かれる。
+    ScaledFullAnalysis,
     /// 画素は描かない（入力の画素をそのまま通す）。メタデータは `Op::preview_params` で段の座標に写して書く。段の形で推論が
     /// 通らなければ、このノードを外したものとして描く（メタデータは段では書かない）。
     Skip,
@@ -513,7 +519,8 @@ pub enum LevelFallback {
 pub struct LevelPlan {
     /// 計画（段は `plan.level()`。段 0 に落ちたら等倍の計画の写し）。
     pub plan: Plan,
-    /// 継ぎ目：等倍で描いて縮める値のノード（最後の `Preview::FullOnly`）。None は入力をそのまま縮める（段 0 も None）。
+    /// 継ぎ目：等倍で描いて縮める値のノード（最後の有効な `Preview::FullOnly` と、最後の有効かつ解析を申告する
+    /// `Preview::ScaledFullAnalysis` の直前のノードの後ろのほう）。None は入力をそのまま縮める（段 0 も None）。
     pub seam: Option<NodeId>,
     /// 段 0 に落ちた理由（落ちなければ None。段 0 を求めたときも None）。
     pub fallback: Option<LevelFallback>,
@@ -591,11 +598,21 @@ impl Engine {
         if *out_from != prev {
             return Ok(Err(LevelFallback::NotLinear));
         }
-        // 継ぎ目：最後の有効な FullOnly のノード（なければ入力）
-        let mut seam_at = None;
+        // 継ぎ目：最後の有効な FullOnly のノード、または最後の有効かつ解析を申告する ScaledFullAnalysis の直前ノード
+        // （ScaledFullAnalysis が先頭（i == 0）なら入力自体が等倍なので seam_at は押し上げない）
+        let mut seam_at: Option<usize> = None;
         for (i, n) in plan.nodes.iter().enumerate() {
-            if n.enabled && n.op.preview(n.params.as_ref())? == Preview::FullOnly {
-                seam_at = Some(i);
+            if !n.enabled {
+                continue;
+            }
+            match n.op.preview(n.params.as_ref())? {
+                Preview::FullOnly => seam_at = Some(i),
+                Preview::ScaledFullAnalysis if !n.needs.is_empty() => {
+                    if let Some(prev) = i.checked_sub(1) {
+                        seam_at = Some(seam_at.map_or(prev, |cur| cur.max(prev)));
+                    }
+                }
+                Preview::Scaled | Preview::ScaledFullAnalysis | Preview::Skip => {}
             }
         }
         let (seam_port, seam_shape, seam_id) = match seam_at {
@@ -653,13 +670,22 @@ impl Engine {
             lifted: false,
             inferred,
             needs: Vec::new(),
+            need_ports: Vec::new(),
             level,
         }));
         let mut port = PortRef::Node { id: SEAM_NODE };
         let rest = seam_at.map_or(0, |i| i + 1);
         let mut full_shape = seam_shape;
-        for n in &plan.nodes[rest..] {
-            let node = match self.level_node(n, level, port, [shape, full_shape], &cx)? {
+        for (idx, n) in plan.nodes[rest..].iter().enumerate() {
+            let node = match self.level_node(
+                n,
+                level,
+                port,
+                seam_port,
+                idx == 0,
+                [shape, full_shape],
+                &cx,
+            )? {
                 Ok(node) => node,
                 Err(f) => return Ok(Err(f)),
             };
@@ -692,13 +718,17 @@ impl Engine {
     }
 
     /// 継ぎ目の後ろのノード 1 つを段の形で作り直す：外したノードは入力をそのまま通し、Scaled は引数を縮めて推論し直す（通らな
-    /// ければ段 0 に落ちる）。Skip は同じく作り直し、通らなければ外したものにする。解析を申告するなら段 0 に落ちる。
+    /// ければ段 0 に落ちる）。Skip は同じく作り直し、通らなければ外したものにする。解析を申告するなら原則段 0 に落ちるが、
+    /// `ScaledFullAnalysis` が継ぎ目の直後にあり入力 0 の解析だけなら等倍ポート `seam_port` を解析の入力に結ぶ。
     /// `shapes` は（段の入力の形, 等倍の計画での入力の形）。
+    #[allow(clippy::too_many_arguments)]
     fn level_node(
         &self,
         n: &PlannedNode,
         level: u8,
         port: PortRef,
+        seam_port: PortRef,
+        first_after_seam: bool,
         shapes: [Shape; 2],
         cx: &InferCx<'_>,
     ) -> Result<Result<PlannedNode, LevelFallback>, EngineError> {
@@ -719,6 +749,7 @@ impl Engine {
                 cost: 0,
             },
             needs: Vec::new(),
+            need_ports: Vec::new(),
             level,
         };
         if !n.enabled {
@@ -726,12 +757,18 @@ impl Engine {
         }
         let mode = n.op.preview(n.params.as_ref())?;
         let in_shapes = [shape];
+        let full_shapes = [full];
+        let need_shapes = if mode == Preview::ScaledFullAnalysis {
+            &full_shapes
+        } else {
+            &in_shapes
+        };
         let params: Arc<AnyParams> =
             Arc::from(n.op.preview_params(n.params.as_ref(), level, &in_shapes, &[full])?);
         let planned = self
             .infer_node(n.id, n.op.as_ref(), params.as_ref(), &in_shapes, cx)
             .and_then(|(lifted, inferred)| {
-                self.finish_node(
+                self.finish_node_with_need_shapes(
                     NodeParts {
                         id: n.id,
                         op: n.op.clone(),
@@ -745,12 +782,20 @@ impl Engine {
                     lifted,
                     inferred,
                     &in_shapes,
+                    need_shapes,
                 )
             });
         match planned {
             Ok(mut node) => {
                 if !node.needs.is_empty() {
-                    return Ok(Err(LevelFallback::Analysis(n.id)));
+                    if mode == Preview::ScaledFullAnalysis
+                        && first_after_seam
+                        && node.needs.iter().all(|need| need.input == 0)
+                    {
+                        node.need_ports = vec![seam_port; node.needs.len()];
+                    } else {
+                        return Ok(Err(LevelFallback::Analysis(n.id)));
+                    }
                 }
                 node.level = level;
                 Ok(Ok(node))

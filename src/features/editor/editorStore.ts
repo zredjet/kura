@@ -982,6 +982,14 @@ export function sendParams(
   return runtime?.queue?.pushedCount ?? null;
 }
 
+/**
+ * レベル補正・ホワイトバランスの［自動］ボタン（M19 段 5）：対象ノードの入力を等倍で解析して
+ * 通常の `SetParams`（取り消し 1 手）として書き込む。`RequestQueue` を通すので保存待機・切り抜き解除と整合する。
+ */
+export function autoAdjustNode(node: number): boolean {
+  return pushEditorSteps([{ type: 'autoAdjust', node }]);
+}
+
 /** 出力の形式を替える（同じなら何もしない）。 */
 export function setOutputFormat(format: FormatChoice): void {
   const outputs = useEditorStore.getState().doc.outputs;

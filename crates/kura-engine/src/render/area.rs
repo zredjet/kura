@@ -30,14 +30,14 @@ use std::sync::Arc;
 use super::audio::{chunk_spans, chunks_covering, pad_chunks, patch_target_audio, round_to_chunks};
 use super::cache::{
     Fingerprint, FingerprintedInput, Fingerprints, NodeCache, Origin, RenderOptions,
-    analysis_fingerprint, node_input_fingerprints, quantized_output,
+    analysis_fingerprint, node_input_fingerprints, node_need_fingerprints, quantized_output,
 };
 use super::region::{
     Area, Base, FrameTiles, PartialValue, Rects, Spans, Tiles, frames_of, invalidate, tiles_in,
 };
 use super::{
     Engine, Plan, PlannedNode, apply_node, bad_input, check_node_shape, lookup, node_inputs,
-    node_seed, op_shapes, pass_through, push_warnings,
+    node_need_values, node_seed, op_shapes, pass_through, push_warnings,
 };
 use crate::analysis::AnyOutput;
 use crate::digest::Digest;
@@ -318,6 +318,7 @@ impl Engine {
         pad: bool,
         audio_ok: &AudioOk<'_>,
         is_hit: &dyn Fn(&PlannedNode) -> bool,
+        analysis_hit: &dyn Fn(&PlannedNode, usize) -> Result<bool, EngineError>,
     ) -> Result<Needs, EngineError> {
         let mut need: BTreeMap<NodeId, Area> = BTreeMap::from([(out_node, target)]);
         let mut hits = BTreeSet::new();
@@ -377,6 +378,13 @@ impl Engine {
                 None => {
                     for r in &node.inputs {
                         add(r, &Area::All);
+                    }
+                    // プレビュー段の ScaledFullAnalysis など、`need_ports` が `inputs` と別ポート（等倍）を
+                    // 指すときは、解析キャッシュにないときだけ等倍ポートを全体で要求する
+                    for (k, r) in node.need_ports.iter().enumerate() {
+                        if !analysis_hit(node, k)? {
+                            add(r, &Area::All);
+                        }
                     }
                 }
             }
@@ -578,6 +586,7 @@ impl Engine {
         // 1. 後ろから要る範囲を集める（`region_needs`。見積もりと同じ走査）。当たりは走査のあとで引く
         let walk = {
             let cache_ref = &*cache;
+            let presolved_ref = &*presolved;
             self.region_needs(
                 plan,
                 &cx.shapes,
@@ -593,6 +602,16 @@ impl Engine {
                             .nodes
                             .get(&n.id)
                             .is_some_and(|fp| cache_ref.contains(fp))
+                },
+                &|n, k| {
+                    let (Some(need), Some(port)) = (n.needs.get(k), n.need_ports.get(k)) else {
+                        return Ok(false);
+                    };
+                    let Some(port_fp) = lookup(&cx.fps.nodes, &cx.input_fps, port) else {
+                        return Ok(false);
+                    };
+                    let key = analysis_fingerprint(port_fp, need.id, need.v, &need.params)?;
+                    Ok(presolved_ref.contains_key(&key) || cache_ref.contains_analysis(&key))
                 },
             )?
         };
@@ -732,11 +751,23 @@ impl Engine {
                     push_warnings(&mut warnings, node.id, all);
                     (r.value, false)
                 } else {
-                    // 全体で描くノードの入力は、どれも全体の値であること（範囲の値なら全体で描き直す）
-                    if !ins.iter().all(Value::is_complete) {
+                    // 全体で描くノードの入力（と解析入力で手元にある値）は、どれも全体の値であること（範囲の値なら全体で描き直す）
+                    let need_vals = node_need_values(node, &values, &cx.input_values);
+                    if !ins.iter().all(Value::is_complete)
+                        || !need_vals.iter().flatten().all(Value::is_complete)
+                    {
                         return Err(PassError::Hole);
                     }
-                    let run = match cx.fps.nodes.get(&node.id).copied().filter(|_| ins_exact) {
+                    let need_exact = node.need_ports.iter().zip(&need_vals).all(|(r, v)| {
+                        v.is_none()
+                            || match r {
+                                PortRef::Input { .. } => true,
+                                PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
+                            }
+                    });
+                    let all_exact = ins_exact && need_exact;
+                    let need_fps = node_need_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+                    let run = match cx.fps.nodes.get(&node.id).copied().filter(|_| all_exact) {
                         // 入力がどれも等倍で全体を描いた値なら、render_cached の外れの道と同じ（継ぎ目の縮小の差分・差分の
                         // 適用・解析のキャッシュ・由来 Exact で入れる）。描画を前回として覚える
                         Some(fp) => {
@@ -747,6 +778,8 @@ impl Engine {
                                 node,
                                 &ins,
                                 &in_fps,
+                                &need_vals,
+                                &need_fps,
                                 &cx.source,
                                 fp,
                                 cache,
@@ -768,40 +801,42 @@ impl Engine {
                         // 入力が範囲の描画で作った値（全体を覆う）：申告した解析は、この描画の中の表・キャッシュにあれば
                         // 使い、なければ値に当てて解いて表に入れる（入力は全体の値なので、同じ入力の指紋の結果と同じ。
                         // M17 段 1：状態の表を同じ描画の中で解き直さない）
-                        None => {
-                            let in_fps =
-                                node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
-                            self.run_node(
-                                plan,
-                                node,
-                                &ins,
-                                &cx.source,
-                                mon,
-                                &mut |need, v, a, acx| {
-                                    let Some(fp) = in_fps.get(need.input) else {
-                                        return a.run_any(&need.params, v, acx);
-                                    };
-                                    let key =
-                                        analysis_fingerprint(*fp, need.id, need.v, &need.params)?;
-                                    if let Some(out) = presolved.get(&key).cloned() {
-                                        return Ok(out);
-                                    }
-                                    if let Some(out) = cache.get_analysis(&key) {
-                                        presolved.insert(key, out.clone());
-                                        return Ok(out);
-                                    }
-                                    let out = a.run_any(&need.params, v, acx)?;
+                        None => self.run_node(
+                            plan,
+                            node,
+                            &ins,
+                            &need_vals,
+                            &cx.source,
+                            mon,
+                            &mut |k, need, v, a, acx| {
+                                let Some(fp) = need_fps.get(k) else {
+                                    let v = v.ok_or_else(|| {
+                                        EngineError::Internal("解析する入力の値がありません".into())
+                                    })?;
+                                    return a.run_any(&need.params, v, acx);
+                                };
+                                let key = analysis_fingerprint(*fp, need.id, need.v, &need.params)?;
+                                if let Some(out) = presolved.get(&key).cloned() {
+                                    return Ok(out);
+                                }
+                                if let Some(out) = cache.get_analysis(&key) {
                                     presolved.insert(key, out.clone());
-                                    Ok(out)
-                                },
-                            )?
-                        }
+                                    return Ok(out);
+                                }
+                                let v = v.ok_or_else(|| {
+                                    EngineError::Internal("解析する入力の値がありません".into())
+                                })?;
+                                let out = a.run_any(&need.params, v, acx)?;
+                                presolved.insert(key, out.clone());
+                                Ok(out)
+                            },
+                        )?,
                     };
                     stats.full_nodes += 1;
                     let mut all = run.apply_warnings;
                     all.extend(run.map_warnings);
                     push_warnings(&mut warnings, node.id, all);
-                    (run.value, ins_exact)
+                    (run.value, all_exact)
                 }
             };
             check_node_shape(node, &out)?;

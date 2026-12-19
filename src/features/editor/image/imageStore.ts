@@ -18,9 +18,11 @@ import { create } from 'zustand';
 import { ja } from '../../../i18n/ja';
 import {
   type EditFrameDto,
+  type EditHistogramDto,
   type EditStepDto,
   type EditImageView,
   type EditImageViewport,
+  histogramEdit,
   sampleEdit,
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
@@ -86,6 +88,8 @@ export interface ImageEditorState {
   temporary: 'hand' | 'eyedropper' | null;
   drawing: boolean;
   crop: EditorCrop | null;
+  /** 表示用ヒストグラム（操作停止後に裏で取得。最新の rev・frame に一致するものだけ保持）。 */
+  histogram: EditHistogramDto | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -100,6 +104,7 @@ function initialState(pixelArt: boolean): ImageEditorState {
     temporary: null,
     drawing: false,
     crop: null,
+    histogram: null,
   };
 }
 
@@ -158,11 +163,15 @@ interface ImageRuntime {
   checked: boolean;
   /** 結果 1 つ分の変更（`settle` で当てる）。 */
   patch: Partial<ImageEditorState>;
+  /** この結果の確定後に表示用ヒストグラムを裏で取り直すか。 */
+  wantHistogram: boolean;
 }
 
 let current: ImageRuntime | null = null;
 /** スポイトの問い合わせの番号（最後にクリックした画素の応えだけを使う）。 */
 let sampleSeq = 0;
+/** 表示用ヒストグラムの問い合わせの番号（最新の応えだけを使う）。 */
+let histogramSeq = 0;
 
 /** タイルの形式の自己点検（dev。VITE_KURA_CHECK=1 のときだけ読み込む）。 */
 let tileCheckHook: ((controller: CanvasController, session: string) => void) | null = null;
@@ -224,7 +233,13 @@ function createImageAdapter(
       if (ctx.current()) ctx.requestView(viewport);
     },
   });
-  const img: ImageRuntime = { ctx, controller, checked: false, patch: {} };
+  const img: ImageRuntime = {
+    ctx,
+    controller,
+    checked: false,
+    patch: {},
+    wantHistogram: false,
+  };
   current = img;
   return {
     begin() {
@@ -285,6 +300,8 @@ function createImageAdapter(
         img.checked = true;
         tileCheckHook(controller, session);
       }
+      // 操作停止後かつ確定済み表示のときだけ、裏で表示用ヒストグラムを取り直す（M19 段 5）
+      img.wantHistogram = !requested.interacting && !info.provisional;
     },
     onFailed(seq) {
       controller.onFailed(seq);
@@ -292,8 +309,19 @@ function createImageAdapter(
     settle(doc) {
       controller.focus = focusNode(doc);
       const patch = img.patch;
+      const wantHist = img.wantHistogram;
       img.patch = {};
+      img.wantHistogram = false;
       if (Object.keys(patch).length > 0) useImageStore.setState(patch);
+      if (wantHist) {
+        const s = useImageStore.getState();
+        const rev = s.view?.rev;
+        const frame = s.frame;
+        const alreadyHave = s.histogram?.rev === rev && s.histogram?.frame === frame;
+        if (rev !== undefined && !alreadyHave) {
+          void requestHistogram();
+        }
+      }
     },
     beforeSteps() {
       if (useImageStore.getState().crop) cancelCrop();
@@ -594,6 +622,27 @@ export function fillAt(p: Point): void {
   );
   if (img.ctx.push([{ step: { type: 'paint', actions: [action] } }])) {
     tools.rememberColor(tools.color);
+  }
+}
+
+/**
+ * 表示用ヒストグラムを裏で取り直す（M19 段 5）。
+ * 古い rev や別フレームの応答、取って代わられた null は静かに捨てる。
+ */
+export async function requestHistogram(): Promise<void> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return;
+  const frame = useImageStore.getState().frame;
+  const n = ++histogramSeq;
+  try {
+    const got = await histogramEdit(session, frame);
+    if (live() !== img || n !== histogramSeq || !got) return;
+    const now = useImageStore.getState();
+    if (now.view?.rev !== got.rev || now.frame !== got.frame) return;
+    useImageStore.setState({ histogram: got });
+  } catch {
+    // 編集を邪魔しない（次の確定表示で取り直す）
   }
 }
 
