@@ -13,7 +13,7 @@ import { Segmented } from '../../components/Segmented/Segmented';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
 import { ja } from '../../i18n/ja';
-import type { Issue, JsonValue, ParamSpec } from '../../ipc/edit';
+import type { EditColorSpaceDto, Issue, JsonValue, ParamSpec } from '../../ipc/edit';
 import { formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
 import { TimeField } from './audio/TimeField';
@@ -936,11 +936,13 @@ function ColorParam({
   label,
   value,
   send,
+  colorSpace = 'srgb',
 }: {
   spec: ParamSpec;
   label: string;
   value: JsonValue;
   send: Send;
+  colorSpace?: EditColorSpaceDto;
 }) {
   const alpha = spec.kind.type === 'color' && spec.kind.alpha;
   const current = readColor(value) ?? [0, 0, 0, alpha ? 0 : 255];
@@ -993,6 +995,7 @@ function ColorParam({
         <div className={styles.paramControls}>
           <Swatch
             color={{ rgba, index: null }}
+            colorSpace={colorSpace}
             label={t.paramColor(label, hex)}
             pressed={open}
             onClick={() => {
@@ -1008,6 +1011,7 @@ function ColorParam({
         {open && (
           <ColorPicker
             color={{ rgba, index: null }}
+            colorSpace={colorSpace}
             recent={[]}
             inline
             alpha={alpha}
@@ -1031,6 +1035,7 @@ export function ParamField({
   size,
   count = null,
   time,
+  colorSpace = 'srgb',
 }: {
   node: number;
   op: string;
@@ -1042,6 +1047,8 @@ export function ParamField({
   count?: number | null;
   /** 音声のノードの入力のレートと長さ（標本の引数を時間の欄にする）。 */
   time?: { rate: number | null; frames: number | null };
+  /** 色の引数の見本・ピッカーの表示色空間。 */
+  colorSpace?: EditColorSpaceDto;
 }) {
   const label = paramLabel(op, spec.key);
   const send = useCallback<Send>((g) => sendParam(node, spec.key, g), [node, spec.key]);
@@ -1181,7 +1188,9 @@ export function ParamField({
         body = <AnchorParam op={op} spec={spec} label={label} value={value} send={send} />;
         break;
       case 'color':
-        body = <ColorParam spec={spec} label={label} value={value} send={send} />;
+        body = (
+          <ColorParam spec={spec} label={label} value={value} send={send} colorSpace={colorSpace} />
+        );
         break;
       case 'compressionRatio':
         body = <CompressionRatioParam spec={spec} label={label} value={value} send={send} />;

@@ -20,10 +20,10 @@ use kura_core::edit::editor::audio::timeline::SourcePiece;
 use kura_core::edit::editor::formats::EditFormats;
 use kura_core::edit::editor::{
     self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChangedSpans, ChangedTiles,
-    DisplayHistogram, DocDelta, DraftInfo, EditorEnv, EditorError, FrameInfo, ImageViewInfo,
-    ImageViewport, NodeSummary, OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled,
-    SaveMode, SaveStarted, SourceInfo, Status, Step, StepOutcome, VersionSummary, ViewInfo,
-    ViewOutcome, Viewport,
+    DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo, EditorEnv, EditorError, FrameInfo,
+    ImageViewInfo, ImageViewport, NodeSummary, OpenRequest, Opened, Problem, ProblemCode, Rejected,
+    Sampled, SaveMode, SaveStarted, SourceInfo, Status, Step, StepOutcome, UnmanagedColorProfile,
+    VersionSummary, ViewInfo, ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
@@ -1322,6 +1322,36 @@ impl From<AudioViewInfo> for EditAudioViewDto {
     }
 }
 
+/// 画面へ出す色空間（CanvasRenderingContext2D の `colorSpace` にそのまま渡す）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum EditColorSpaceDto {
+    Srgb,
+    DisplayP3,
+}
+
+impl From<DisplayColorSpace> for EditColorSpaceDto {
+    fn from(c: DisplayColorSpace) -> Self {
+        match c {
+            DisplayColorSpace::Srgb => Self::Srgb,
+            DisplayColorSpace::DisplayP3 => Self::DisplayP3,
+        }
+    }
+}
+
+/// 表示を sRGB で代替している非対応 ICC プロファイルの情報。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditUnmanagedColorProfileDto {
+    pub name: Option<String>,
+}
+
+impl From<UnmanagedColorProfile> for EditUnmanagedColorProfileDto {
+    fn from(p: UnmanagedColorProfile) -> Self {
+        Self { name: p.name }
+    }
+}
+
 /// 画像の表示した結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1340,6 +1370,10 @@ pub struct EditImageViewDto {
     pub frames: Vec<EditFrameDto>,
     /// 画素の形式（`rgba8` など）。タイルは形式によらず RGBA8。
     pub format: Option<String>,
+    /// 表示する色空間（`"srgb"` または `"display-p3"`）。
+    pub color_space: EditColorSpaceDto,
+    /// 非対応 ICC プロファイルのため sRGB で代替表示しているときの情報（警告欄用。保存は止めない）。
+    pub unmanaged_color_profile: Option<EditUnmanagedColorProfileDto>,
     /// タイルの 1 辺（256）。
     pub tile: u32,
     pub changed: EditChangedDto,
@@ -1362,6 +1396,8 @@ impl From<ImageViewInfo> for EditImageViewDto {
             height: v.canvas.1,
             frames: v.frames.into_iter().map(Into::into).collect(),
             format: v.format,
+            color_space: v.color_space.into(),
+            unmanaged_color_profile: v.unmanaged_color_profile.map(Into::into),
             tile: v.tile,
             changed: v.changed.into(),
             meta_changed: v.meta_changed,
@@ -2706,6 +2742,8 @@ mod tests {
                     duration_ms: None,
                 }],
                 format: Some("rgba8".into()),
+                color_space: DisplayColorSpace::Srgb,
+                unmanaged_color_profile: None,
                 tile: 256,
                 changed: ChangedTiles::Tiles(vec![(0, vec![[1, 0]])]),
                 meta_changed: false,

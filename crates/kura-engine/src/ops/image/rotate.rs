@@ -37,7 +37,7 @@ use crate::op::{
     ParamKind, ParamSchema, PortSpec, Signature, Unit, Work, expect_inputs, spec,
 };
 use crate::ops::image::rotate90::{Turn, rotate_raster, rotate_raster_picked};
-use crate::ops::util::{bad_param, exact_size, image_of, param_issue};
+use crate::ops::util::{bad_param, exact_size, image_of, param_issue, warn_assumed_linear};
 use crate::render::preview::{Preview, scale_len};
 use crate::render::region::{
     Area, FrameTiles, Reach, Tiles, base_image, exact_image_size, pick_of, rotate_backward_rect,
@@ -1369,7 +1369,10 @@ fn rotate_value(
     let px = if let Some(ra) = right_angle(p.angle) {
         rotate_right_centered(&img.px, ra, ow, oh, out_fmt, clamp_edge, cx.mon, region_ref)?
     } else {
-        // 4. 任意角度
+        // 4. 任意角度（平滑フィルタのみ線形光で畳み込む）
+        if p.filter != RotateFilter::Nearest {
+            warn_assumed_linear(cx, &img.meta, None);
+        }
         rotate_arbitrary(
             &img.px, p.angle, p.filter, ow, oh, out_fmt, clamp_edge, cx.mon, region_ref, false,
         )?

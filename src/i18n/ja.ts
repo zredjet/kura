@@ -1264,6 +1264,15 @@ export const ja = {
     warnings: '警告',
     /** 警告の 1 行（「操作の名前：言葉」。操作を指さない警告は言葉だけ）。 */
     warningLine: (op: string | null, text: string) => (op ? `${op}：${text}` : text),
+    /** 表示色空間の表記（ヘッダのメタ行）。 */
+    colorSpaces: {
+      displayP3: 'Display P3',
+    },
+    /** sRGB・Display P3 以外の ICC プロファイルを sRGB で代替表示しているときの案内（保存は止めない）。 */
+    unmanagedColorProfile: (name: string | null) =>
+      name
+        ? `この画像の色空間（${name}）は未対応のため、sRGB として表示しています（元の色空間は保存時に保たれます）`
+        : 'この画像の色空間は未対応のため、sRGB として表示しています（元の色空間は保存時に保たれます）',
     /** 指摘の種類（bindings の `IssueCode`）。 */
     issues: {
       badGraph: '文書の形が正しくありません',
@@ -1275,7 +1284,7 @@ export const ja = {
       badInput: 'この入力には使えません',
       tooLarge: '大きすぎます',
       metadataDropped: 'メタデータの一部を書き出せません',
-      colorSpaceAssumed: 'sRGB とみなして色を混ぜました',
+      colorSpaceAssumed: 'sRGB の伝達関数とみなして計算しました',
       loudnessUnmeasurable: 'ラウドネスを計れないので、そろえませんでした',
       gainLimited: 'ピークの上限に当たるので、利得を抑えました',
       nonFiniteSamples: 'NaN・∞ の標本を 0 として処理し、その位置は元の値のまま出しました',

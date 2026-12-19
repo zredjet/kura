@@ -17,7 +17,12 @@
  * - 描く関数・タイルを読む口・時計は差し込める（テスト）。閉じたら（`dispose`）絵をすべて close する。
  */
 
-import type { EditFrameDto, EditImageView, EditImageViewport } from '../../../ipc/edit';
+import type {
+  EditColorSpaceDto,
+  EditFrameDto,
+  EditImageView,
+  EditImageViewport,
+} from '../../../ipc/edit';
 import { editTileUrl, type EditTileFormat } from '../../../ipc/media';
 import type { Point } from '../../../lib/paint';
 import {
@@ -108,6 +113,8 @@ export interface Scene {
   /** canvas の大きさ（装置の画素）。 */
   width: number;
   height: number;
+  /** 描く色空間（最初の view が届く前は null。drawScene は null の間 getContext を呼ばない）。 */
+  colorSpace: EditColorSpaceDto | null;
   /** 画像の矩形（装置の画素。この中だけに描く）。 */
   clip: Rect | null;
   tiles: DrawTile[];
@@ -128,6 +135,7 @@ export type LoadTile = (
   format: EditTileFormat,
   w: number,
   h: number,
+  colorSpace: EditColorSpaceDto,
 ) => Promise<TileBitmap>;
 
 /** 時計（描く時刻と、止まってからの待ち）。 */
@@ -230,6 +238,8 @@ export class CanvasController {
   private builder: StrokeBuilder | null = null;
   private lastEnd: { frame: number; point: Point } | null = null;
   private loads = 0;
+  /** 色空間が切り替わるたびに進める世代番号（進行中の旧色空間 ImageBitmap の混入を防ぐ）。 */
+  private colorSpaceEpoch = 0;
   private frameId: number | null = null;
   private idleId: number | null = null;
   private disposed = false;
@@ -258,11 +268,18 @@ export class CanvasController {
 
   // ===== 面・画像 =====
 
-  /** 描く先をつなぐ。 */
+  /**
+   * 描く先をつなぐ（既に表示中のタイルがあるマウント／再接続時の 1 フレーム空白を防ぐため同期描画する。
+   * なお色空間切替時は `applyView` が旧色空間タイルを `tiles.clear()` で破棄するため、新色空間タイルの到着後に描画される）。
+   */
   attach(surfaces: Surfaces): void {
     this.surfaces = surfaces;
     this.sizeCanvas();
-    this.invalidate();
+    if (this.view && this.stage.w > 0 && this.stage.h > 0) {
+      this.render();
+    } else {
+      this.invalidate();
+    }
   }
 
   /** 描く先を外す（同じ canvas のときだけ）。 */
@@ -455,10 +472,18 @@ export class CanvasController {
   applyView(view: EditImageView, seq: number, requested: EditImageViewport): void {
     if (this.disposed) return;
     const prev = this.view;
+    const colorSpaceChanged = prev !== null && prev.colorSpace !== view.colorSpace;
     const levelChanged = prev !== null && prev.level !== view.level;
-    // 前の段のタイルで埋めるのは、その段を表示していたときと中身が同じ rev の間だけ
-    if (prev && levelChanged) this.fallback = { level: prev.level, rev: prev.rev };
-    if (view.changed.type === 'all') {
+    if (colorSpaceChanged) {
+      // 旧色空間で解いた ImageBitmap を破棄し、進行中の読み込みも世代差で捨てる（markAll より先に clear する）
+      this.colorSpaceEpoch++;
+      this.tiles.clear();
+      this.fallback = null;
+    } else if (prev && levelChanged) {
+      // 前の段のタイルで埋めるのは、その段を表示していたときと中身が同じ rev の間だけ
+      this.fallback = { level: prev.level, rev: prev.rev };
+    }
+    if (colorSpaceChanged || view.changed.type === 'all') {
       this.tiles.markAll(view.level, view.rev);
       // 段を替えた・形が変わったとき、その段に前から残っている古い絵は出さない（形が変わると位置が合わない）
       if (levelChanged || (prev && !sameShape(prev, view))) {
@@ -572,6 +597,7 @@ export class CanvasController {
     rev: number;
     level: number;
     frame: number;
+    colorSpace: EditColorSpaceDto;
     tiles: { tx: number; ty: number; w: number; h: number }[];
   } | null {
     const v = this.view;
@@ -591,6 +617,7 @@ export class CanvasController {
       rev: v.rev,
       level: v.level,
       frame: s.frame,
+      colorSpace: v.colorSpace,
       tiles: ordered
         .slice(0, limit)
         .map(([tx, ty]) => ({ tx, ty, ...tileSize(fr, tx, ty, v.tile) })),
@@ -711,6 +738,8 @@ export class CanvasController {
     if (!session) return;
     const level = v.level;
     const frame = this.frame;
+    const colorSpace = v.colorSpace;
+    const epoch = this.colorSpaceEpoch;
     const key = tileKey(level, frame, tx, ty);
     const size = tileSize(fr, tx, ty, v.tile);
     const shownRev = v.rev;
@@ -720,6 +749,7 @@ export class CanvasController {
         this.format,
         size.w,
         size.h,
+        colorSpace,
       );
     this.tiles.startLoad(key, rev);
     this.loads++;
@@ -734,7 +764,12 @@ export class CanvasController {
       .catch((error: unknown) => {
         // 古い rev は Rust がもう配らない（今と直前の表示だけ。WebKit も覚えていなかった）。タイルがその rev のまま
         // 変わっていなければ、いま表示している rev で同じ中身を取る（読んでいる間に表示が進んでいれば、進んだ先の rev）
-        if (error instanceof TileHttpError && error.status === 404 && !this.disposed) {
+        if (
+          error instanceof TileHttpError &&
+          error.status === 404 &&
+          !this.disposed &&
+          epoch === this.colorSpaceEpoch
+        ) {
           const now = this.view;
           const retry = session === this.session && now?.level === level ? now.rev : shownRev;
           if (retry !== rev && this.tiles.revOf(key) === rev) return fetchAt(retry);
@@ -744,9 +779,15 @@ export class CanvasController {
       .then(
         (bitmap) => {
           this.loads--;
-          if (this.disposed || session !== this.session) {
+          if (this.disposed) {
             bitmap.close();
-            this.tiles.cancelLoad(key, rev);
+            return;
+          }
+          // 色空間切替・セッション変更済みの旧世代応答は新世代の loadingRev を壊さないよう cancelLoad せず破棄し、
+          // MAX_LOADS 枠が空いた直後に新世代タイルの読み込みを進める
+          if (session !== this.session || epoch !== this.colorSpaceEpoch) {
+            bitmap.close();
+            this.pump();
             return;
           }
           this.tiles.finishLoad(key, rev, bitmap);
@@ -755,6 +796,10 @@ export class CanvasController {
         (error: unknown) => {
           this.loads--;
           if (this.disposed) return;
+          if (session !== this.session || epoch !== this.colorSpaceEpoch) {
+            this.pump();
+            return;
+          }
           if (!(error instanceof TileHttpError)) console.warn('タイルを解けませんでした', error);
           this.tiles.failLoad(key, rev);
           this.arrived(key, rev);
@@ -780,6 +825,7 @@ export class CanvasController {
     const scene: Scene = {
       width: Math.max(1, Math.round(this.stage.w * d)),
       height: Math.max(1, Math.round(this.stage.h * d)),
+      colorSpace: this.view?.colorSpace ?? null,
       clip: null,
       tiles: [],
       overlays: [],

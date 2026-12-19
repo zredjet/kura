@@ -2,6 +2,7 @@ import { type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } 
 
 import glass from '../../../components/glass/glass.module.css';
 import { ja } from '../../../i18n/ja';
+import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import { cssColor, type Hsv, hsvToRgb, hueStops, parseHex, rgbToHsv, toHex } from './color';
 import styles from '../Editor.module.css';
@@ -16,12 +17,14 @@ export function Swatch({
   onClick,
   pressed,
   large,
+  colorSpace = 'srgb',
 }: {
   color: PaintColor;
   label: string;
   onClick: (e: MouseEvent<HTMLButtonElement>) => void;
   pressed?: boolean;
   large?: boolean;
+  colorSpace?: EditColorSpaceDto;
 }) {
   return (
     <button
@@ -32,7 +35,10 @@ export function Swatch({
       title={label}
       onClick={onClick}
     >
-      <span className={styles.swatchColor} style={{ background: cssColor(color.rgba) }} />
+      <span
+        className={styles.swatchColor}
+        style={{ background: cssColor(color.rgba, colorSpace) }}
+      />
     </button>
   );
 }
@@ -93,6 +99,7 @@ export function ColorPicker({
   inline = false,
   alpha = true,
   label = t.color,
+  colorSpace = 'srgb',
 }: {
   color: PaintColor;
   recent: readonly PaintColor[];
@@ -101,6 +108,7 @@ export function ColorPicker({
   inline?: boolean;
   alpha?: boolean;
   label?: string;
+  colorSpace?: EditColorSpaceDto;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const hexId = useId();
@@ -188,9 +196,11 @@ export function ColorPicker({
     };
   }, []);
 
-  const opaque = (s: number, v: number) => cssColor([...hsvToRgb(hsv.h, s, v), 255]);
-  const solid = cssColor([r, g, b, 255]);
-  const clear = cssColor([r, g, b, 0]);
+  const opaque = (s: number, v: number) => cssColor([...hsvToRgb(hsv.h, s, v), 255], colorSpace);
+  const solid = cssColor([r, g, b, 255], colorSpace);
+  const clear = cssColor([r, g, b, 0], colorSpace);
+  // CSS Color 4 では color(display-p3 ...) を含むグラデーションの既定補間が oklab になるため、P3 時は補間空間を明示する
+  const gradDir = colorSpace === 'display-p3' ? 'in display-p3 to right' : 'to right';
 
   return (
     <div
@@ -203,27 +213,30 @@ export function ColorPicker({
       data-sheet=""
     >
       <div className={`${styles.pickerPreview} ${styles.checkerFill}`}>
-        <span className={styles.pickerPreviewColor} style={{ background: cssColor(color.rgba) }} />
+        <span
+          className={styles.pickerPreviewColor}
+          style={{ background: cssColor(color.rgba, colorSpace) }}
+        />
       </div>
       <Slider
         label={t.hue}
         value={hsv.h}
         max={360}
-        track={`linear-gradient(to right, ${hueStops().join(', ')})`}
+        track={`linear-gradient(${gradDir}, ${hueStops(colorSpace).join(', ')})`}
         onChange={(h) => setFromHsv({ ...hsv, h })}
       />
       <Slider
         label={t.saturation}
         value={hsv.s * 100}
         max={100}
-        track={`linear-gradient(to right, ${opaque(0, hsv.v)}, ${opaque(1, hsv.v)})`}
+        track={`linear-gradient(${gradDir}, ${opaque(0, hsv.v)}, ${opaque(1, hsv.v)})`}
         onChange={(s) => setFromHsv({ ...hsv, s: s / 100 })}
       />
       <Slider
         label={t.brightness}
         value={hsv.v * 100}
         max={100}
-        track={`linear-gradient(to right, ${opaque(hsv.s, 0)}, ${opaque(hsv.s, 1)})`}
+        track={`linear-gradient(${gradDir}, ${opaque(hsv.s, 0)}, ${opaque(hsv.s, 1)})`}
         onChange={(v) => setFromHsv({ ...hsv, v: v / 100 })}
       />
       {alpha && (
@@ -231,7 +244,7 @@ export function ColorPicker({
           label={t.opacity}
           value={a}
           max={255}
-          track={`linear-gradient(to right, ${clear}, ${solid})`}
+          track={`linear-gradient(${gradDir}, ${clear}, ${solid})`}
           checker
           onChange={(next) => {
             hexEditing.current = false;
@@ -271,6 +284,7 @@ export function ColorPicker({
             <Swatch
               key={`${c.rgba.join(',')}:${c.index ?? ''}`}
               color={c}
+              colorSpace={colorSpace}
               label={t.useRecent(toHex(c.rgba))}
               onClick={() => {
                 hexEditing.current = false;

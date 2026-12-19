@@ -17,6 +17,7 @@ import { type MenuEntry, openMenuBelow } from '../../components/Menu/menuStore';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
 import { ja } from '../../i18n/ja';
+import type { EditColorSpaceDto } from '../../ipc/edit';
 import { getItemDetail } from '../../ipc/items';
 import styles from './Editor.module.css';
 import {
@@ -202,10 +203,12 @@ function ParamsPanel({
   size,
   time,
   fields,
+  colorSpace = 'srgb',
 }: {
   size: ParamSize;
   time?: ParamTime;
   fields?: ParamFieldOverrides;
+  colorSpace?: EditColorSpaceDto;
 }) {
   const selected = useEditorStore((s) => s.selected);
   const node = useEditorStore((s) => (s.selected === null ? undefined : s.doc.nodes[s.selected]));
@@ -252,6 +255,7 @@ function ParamsPanel({
           size={size}
           count={node.log?.field === spec.key ? node.log.count : null}
           time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
+          colorSpace={colorSpace}
         />
       );
     const header = Header ? <Header key={`${node.id}:header`} node={node.id} op={node.op} /> : null;
@@ -305,15 +309,21 @@ function ParamsPanel({
   );
 }
 
-/** 表示の警告（メタデータを落とした、など）。 */
-function Warnings() {
+/** 表示の警告（メタデータを落とした、非対応色空間の代替表示、など）。 */
+function Warnings({ extraWarnings = [] }: { extraWarnings?: readonly string[] }) {
   const warnings = useEditorStore((s) => s.warnings);
   const nodes = useEditorStore((s) => s.doc.nodes);
-  if (warnings.length === 0) return null;
+  if (warnings.length === 0 && extraWarnings.length === 0) return null;
   return (
     <section className={styles.warnings} aria-label={t.warnings}>
       <h3 className={styles.paramsTitle}>{t.warnings}</h3>
       <ul className={styles.warningList}>
+        {extraWarnings.map((text, i) => (
+          <li key={`extra-${i}`} className={styles.warning}>
+            <WarningIcon size={13} />
+            <span>{text}</span>
+          </li>
+        ))}
         {warnings.map((w, i) => {
           const node = w.node === null ? undefined : nodes[w.node];
           return (
@@ -435,11 +445,16 @@ export function OpsPanel({
   time,
   output,
   fields,
+  colorSpace = 'srgb',
+  extraWarnings,
 }: {
   size?: ParamSize;
   time?: ParamTime;
   output?: ReactNode;
   fields?: ParamFieldOverrides;
+  colorSpace?: EditColorSpaceDto;
+  /** 保存を止めない表示上の警告（非対応色空間の代替表示など）。 */
+  extraWarnings?: readonly string[];
 }) {
   return (
     <div className={styles.ops}>
@@ -449,8 +464,8 @@ export function OpsPanel({
         <AddOpButton />
       </div>
       <div className={styles.paramsScroll}>
-        <ParamsPanel size={size} time={time} fields={fields} />
-        <Warnings />
+        <ParamsPanel size={size} time={time} fields={fields} colorSpace={colorSpace} />
+        <Warnings extraWarnings={extraWarnings} />
       </div>
       {output ?? <FormatOutputRow />}
     </div>

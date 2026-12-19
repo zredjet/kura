@@ -26,7 +26,7 @@ use crate::ops::adjust::{
     Adjust,
     white_balance::{K_G, K_T, WhiteBalanceParams},
 };
-use crate::ops::util::image_of;
+use crate::ops::util::{image_of, warn_assumed_linear};
 use crate::render::preview::Preview;
 use crate::render::region::{Area, Reach};
 use crate::shape::{Shape, ValueKind};
@@ -208,6 +208,7 @@ impl Op for AutoWhiteBalance {
         if wb.identity() {
             return Ok(Applied::value(inputs[0].clone()));
         }
+        warn_assumed_linear(cx, &img.meta, None);
         let px = wb.raster(&img.px, img.px.format(), cx.mon, None)?;
         Ok(Applied::value(Value::Image(Arc::new(Image {
             px,

@@ -97,6 +97,8 @@ describe('エディタのキー', () => {
         fullHeight: 1,
         frames: [],
         format: 'rgb8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
         fallback: null,
       },
     });

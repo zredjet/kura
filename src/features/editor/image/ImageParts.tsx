@@ -66,7 +66,7 @@ export function ImageTools() {
   );
 }
 
-/** 「64 × 64 · PNG」（「未保存」は名前の横の印）。 */
+/** 「64 × 64 · PNG · Display P3」（「未保存」は名前の横の印）。 */
 export function ImageMeta() {
   const view = useImageStore((s) => s.view);
   const source = useEditorStore((s) => s.source);
@@ -76,9 +76,11 @@ export function ImageMeta() {
   // アイテムの今のファイルの形式（source.format は画素の形式で、ファイルの形式ではない。元と違う形式で保存したあとは
   // 元の形式ではない：「元と同じ」の判定は originalFormatOf）
   const format = (formatOfExt(item?.ext) ?? item?.ext ?? '').toUpperCase();
+  const colorSpace = view?.colorSpace === 'display-p3' ? t.colorSpaces.displayP3 : null;
   const meta = [
     w !== null && h !== null ? t.size(formatCount(w), formatCount(h)) : null,
     format || null,
+    colorSpace,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -151,9 +153,23 @@ const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
 
 /** 右パネルの「操作」（引数の欄の既定の大きさは今の出力の大きさ。出力の行は形式の表から組む既定のもの）。 */
 export function ImageOps() {
-  // 大きさだけを見る（表示の結果のたびに右パネルを描き直さない）
+  // 大きさ・色空間・非対応プロファイル（プリミティブ）だけを見る（表示の結果のたびに右パネルを描き直さない）
   const w = useImageStore((s) => s.view?.fullWidth ?? null);
   const h = useImageStore((s) => s.view?.fullHeight ?? null);
+  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
+  const hasUnmanaged = useImageStore((s) => s.view?.unmanagedColorProfile != null);
+  const unmanagedName = useImageStore((s) => s.view?.unmanagedColorProfile?.name ?? null);
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
-  return <OpsPanel size={size} fields={IMAGE_PARAM_FIELDS} />;
+  const extraWarnings = useMemo(
+    () => (hasUnmanaged ? [t.unmanagedColorProfile(unmanagedName)] : undefined),
+    [hasUnmanaged, unmanagedName],
+  );
+  return (
+    <OpsPanel
+      size={size}
+      fields={IMAGE_PARAM_FIELDS}
+      colorSpace={colorSpace}
+      extraWarnings={extraWarnings}
+    />
+  );
 }

@@ -46,6 +46,7 @@ impl OpParams for ExposureParams {
 
 impl Adjust for ExposureParams {
     const NAME: &'static str = Exposure::ID;
+    const LINEAR: bool = true;
 
     fn identity(&self) -> bool {
         self.ev == 0.0
@@ -96,7 +97,7 @@ impl Op for Exposure {
         inputs: &[&Value],
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
-        adjust::apply(p, inputs, cx.mon, None).map(Applied::value)
+        adjust::apply(p, inputs, cx, None).map(Applied::value)
     }
 
     fn examples() -> Vec<Example<ExposureParams>> {
@@ -153,7 +154,7 @@ impl Op for Exposure {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        Some(adjust::apply(p, inputs, cx.mon, Some((tiles, base))).map(Applied::value))
+        Some(adjust::apply(p, inputs, cx, Some((tiles, base))).map(Applied::value))
     }
 
     fn preview(_p: &ExposureParams) -> Preview {
@@ -197,13 +198,9 @@ mod tests {
         }
         .generate()
         .unwrap();
-        let same = adjust::apply(
-            &ExposureParams { ev: 0.0 },
-            &[&src],
-            &crate::monitor::NoMonitor,
-            None,
-        )
-        .unwrap();
+        let limits = crate::limits::Limits::default();
+        let mut cx = ApplyCx::new(&crate::monitor::NoMonitor, &limits, 0, crate::doc::RULES);
+        let same = adjust::apply(&ExposureParams { ev: 0.0 }, &[&src], &mut cx, None).unwrap();
         let (Value::Image(a), Value::Image(b)) = (&src, &same) else {
             panic!()
         };

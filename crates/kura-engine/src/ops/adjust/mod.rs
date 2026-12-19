@@ -31,8 +31,8 @@ use crate::imaging::lut::{self, Luts};
 use crate::imaging::pixels::is_16;
 use crate::mapping::{SpaceMap, TimeMap};
 use crate::monitor::Monitor;
-use crate::op::{Inferred, Lift, MetaAccess, Numeric, PortSpec, Signature, expect_inputs};
-use crate::ops::util::image_of;
+use crate::op::{ApplyCx, Inferred, Lift, MetaAccess, Numeric, PortSpec, Signature, expect_inputs};
+use crate::ops::util::{image_of, warn_assumed_linear};
 use crate::render::region::{FrameTiles, Tiles, base_image, pick_of, splice_value};
 use crate::shape::{Shape, ValueKind};
 use crate::value::{Image, PixelFormat, Raster, Value};
@@ -57,6 +57,8 @@ pub fn signature(numeric: Numeric) -> Signature {
 pub trait Adjust {
     /// 操作の ID（誤りの文言に使う）。
     const NAME: &'static str;
+    /// sRGB の伝達関数で線形光へ往復して計算する操作か（非対応 ICC への警告に使う。§19.6）。
+    const LINEAR: bool = false;
     /// 恒等（既定）の引数か（入力をそのまま返す）。
     fn identity(&self) -> bool;
     /// グレーの入力を RGB に広げるか。
@@ -96,12 +98,12 @@ pub fn infer<A: Adjust>(p: &A, inputs: &[Shape], sig: &Signature) -> Result<Infe
 pub fn apply<A: Adjust>(
     p: &A,
     inputs: &[&Value],
-    mon: &dyn Monitor,
+    cx: &mut ApplyCx<'_>,
     region: Option<(&FrameTiles, Option<&Value>)>,
 ) -> Result<Value, EngineError> {
     if p.identity() {
         // 画素を作らない近道でも中止を確かめる（E24）
-        if mon.canceled() {
+        if cx.mon.canceled() {
             return Err(EngineError::Canceled);
         }
         return match region {
@@ -110,6 +112,9 @@ pub fn apply<A: Adjust>(
         };
     }
     let img = image_of(inputs[0], A::NAME)?;
+    if A::LINEAR {
+        warn_assumed_linear(cx, &img.meta, None);
+    }
     let src = &img.px;
     let out_fmt = if p.widen() {
         lut::widened(src.format())
@@ -117,10 +122,10 @@ pub fn apply<A: Adjust>(
         src.format()
     };
     let px = match region {
-        None => p.raster(src, out_fmt, mon, None)?,
+        None => p.raster(src, out_fmt, cx.mon, None)?,
         Some((tiles, base)) => {
             let pick = pick_of(tiles, 0, src.width(), src.height());
-            p.raster(src, out_fmt, mon, Some((&pick, base_image(base)?)))?
+            p.raster(src, out_fmt, cx.mon, Some((&pick, base_image(base)?)))?
         }
     };
     Ok(Value::Image(Arc::new(Image {

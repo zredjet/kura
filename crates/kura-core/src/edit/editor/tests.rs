@@ -3040,3 +3040,246 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
     }
     close(&env.engine, s);
 }
+
+/// M19 段 6：Display P3 の表示色空間・`.png` タイルの `iCCP` 埋め込み・Gray8 変換時の sRGB 整合・
+/// 非対応（Adobe RGB / 無名破損）ICC の `unmanaged_color_profile` 通知を検証する。
+#[test]
+fn display_p3_view_info_and_png_tile_icc() {
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    fn pack_s15(v: f64) -> [u8; 4] {
+        ((v * 65_536.0).round() as i32).to_be_bytes()
+    }
+    fn xyz(v: [f64; 3]) -> Vec<u8> {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        for c in v {
+            t.extend_from_slice(&pack_s15(c));
+        }
+        t
+    }
+    fn para_srgb() -> Vec<u8> {
+        let mut t = b"para\0\0\0\0".to_vec();
+        t.extend_from_slice(&3u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        for p in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.040_45] {
+            t.extend_from_slice(&pack_s15(p));
+        }
+        t
+    }
+    fn desc_ascii(text: &str) -> Vec<u8> {
+        let mut b = text.as_bytes().to_vec();
+        b.push(0);
+        let mut t = b"desc\0\0\0\0".to_vec();
+        t.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        t.extend_from_slice(&b);
+        t
+    }
+    fn curv_gamma(g: f64) -> Vec<u8> {
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&((g * 256.0).round() as u16).to_be_bytes());
+        t
+    }
+    fn build_icc(cspace: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut h = vec![0u8; 128];
+        h[16..20].copy_from_slice(cspace);
+        h[20..24].copy_from_slice(b"XYZ ");
+        h[36..40].copy_from_slice(b"acsp");
+        let mut table = Vec::new();
+        table.extend_from_slice(&(tags.len() as u32).to_be_bytes());
+        let mut body = Vec::new();
+        let base = 132 + tags.len() * 12;
+        for (sig, data) in tags {
+            table.extend_from_slice(*sig);
+            table.extend_from_slice(&((base + body.len()) as u32).to_be_bytes());
+            table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&h);
+        out.extend_from_slice(&table);
+        out.extend_from_slice(&body);
+        let len = out.len() as u32;
+        out[0..4].copy_from_slice(&len.to_be_bytes());
+        out
+    }
+
+    let trc = para_srgb();
+    let p3_icc = build_icc(
+        b"RGB ",
+        &[
+            (b"desc", desc_ascii("Display P3")),
+            (b"wtpt", xyz([0.964_2, 1.0, 0.824_9])),
+            (b"rXYZ", xyz([0.515_121, 0.241_196, -0.001_053])),
+            (b"gXYZ", xyz([0.291_977, 0.692_245, 0.041_885])),
+            (b"bXYZ", xyz([0.157_104, 0.066_574, 0.784_073])),
+            (b"rTRC", trc.clone()),
+            (b"gTRC", trc.clone()),
+            (b"bTRC", trc),
+        ],
+    );
+    let g22 = curv_gamma(2.2);
+    let adobe_icc = build_icc(
+        b"RGB ",
+        &[
+            (b"desc", desc_ascii("Adobe RGB (1998)")),
+            (b"wtpt", xyz([0.950_45, 1.0, 1.089_05])),
+            (b"rXYZ", xyz([0.609_741, 0.311_111, 0.019_470])),
+            (b"gXYZ", xyz([0.205_276, 0.625_671, 0.060_867])),
+            (b"bXYZ", xyz([0.149_185, 0.063_217, 0.744_568])),
+            (b"rTRC", g22.clone()),
+            (b"gTRC", g22.clone()),
+            (b"bTRC", g22),
+        ],
+    );
+    let bogus_icc = vec![0xABu8; 200];
+
+    let make_png = |fmt: PixelFormat, fill: &[u8], icc: Option<Vec<u8>>| -> Vec<u8> {
+        let px = Raster::filled(16, 16, fmt, None, fill).unwrap();
+        let v = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta {
+                icc: icc.map(Arc::new),
+                ..ImageMeta::default()
+            },
+        }));
+        png_of(&v)
+    };
+    let tile_png_icc = |env: &Env, session: &str, rev: u64, level: u8| -> Option<Vec<u8>> {
+        let bytes = tile::serve(
+            &env.engine,
+            &TileRequest {
+                session,
+                rev,
+                level,
+                frame: 0,
+                tx: 0,
+                ty: 0,
+                format: TileFormat::Png,
+            },
+        )
+        .unwrap();
+        let decoded = CodecSet::pinned()
+            .decode(
+                &mut std::io::Cursor::new(&bytes),
+                "png",
+                &kura_engine::doc::DecodeOptions::default(),
+                &kura_engine::Limits::default(),
+                &NoMonitor,
+            )
+            .unwrap()
+            .0;
+        match decoded {
+            Value::Image(img) => img.meta.icc.as_deref().cloned(),
+            _ => panic!("expected image"),
+        }
+    };
+
+    let env = Env::new();
+
+    // 1. Display P3 RGB8 → color_space = DisplayP3, unmanaged = None, PNG タイルに iCCP あり
+    let id_p3 = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[255, 0, 0], Some(p3_icc.clone())),
+        16,
+        16,
+    );
+    let opened = env.open(id_p3);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::DisplayP3);
+    assert_eq!(info.unmanaged_color_profile, None);
+    assert!(info.warnings.is_empty());
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, info.rev, info.level).as_deref(),
+        Some(p3_icc.as_slice())
+    );
+    // Gray8 へ形式変換すると color_space = Srgb に切り替わり、PNG タイルからも iCCP が外れる
+    let conv = env.step(
+        &opened.session,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.convert".into(),
+                v: 1,
+                params: json!({
+                    "format": "gray8",
+                    "colors": 256,
+                    "dither": "none",
+                    "matte": [0, 0, 0]
+                }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(conv.rejected.is_none(), "{:?}", conv.rejected);
+    let cinfo = shown(&conv.view);
+    assert_eq!(cinfo.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(cinfo.unmanaged_color_profile, None);
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, cinfo.rev, cinfo.level),
+        None
+    );
+    close(&env.engine, &opened.session);
+
+    // 2. Gray8 + Display P3 ICC → Srgb, unmanaged = None, PNG タイル iCCP なし
+    let id_gray_p3 = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Gray8, &[128], Some(p3_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_gray_p3);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(info.unmanaged_color_profile, None);
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, info.rev, info.level),
+        None
+    );
+    close(&env.engine, &opened.session);
+
+    // 3. Adobe RGB → Srgb, unmanaged = Some(Some("Adobe RGB (1998)")), warnings は空（保存を止めない）
+    let id_adobe = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[200, 100, 50], Some(adobe_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_adobe);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(
+        info.unmanaged_color_profile,
+        Some(UnmanagedColorProfile {
+            name: Some("Adobe RGB (1998)".into()),
+        })
+    );
+    assert!(info.warnings.is_empty());
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, info.rev, info.level),
+        None
+    );
+    close(&env.engine, &opened.session);
+
+    // 4. 破損・無名 ICC → Srgb, unmanaged = Some(None)（警告が消えない）
+    let id_bogus = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[10, 20, 30], Some(bogus_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_bogus);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(
+        info.unmanaged_color_profile,
+        Some(UnmanagedColorProfile { name: None })
+    );
+    assert!(info.warnings.is_empty());
+    close(&env.engine, &opened.session);
+}

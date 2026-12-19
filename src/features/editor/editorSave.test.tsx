@@ -177,6 +177,8 @@ function viewDto(over: Partial<EditImageView> = {}): EditImageView {
     height: 32,
     frames: [{ index: 0, x: 0, y: 0, w: 64, h: 32, durationMs: null }],
     format: 'rgba8',
+    colorSpace: 'srgb',
+    unmanagedColorProfile: null,
     tile: 256,
     changed: { type: 'tiles', frames: [] },
     metaChanged: false,

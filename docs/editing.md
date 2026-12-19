@@ -213,11 +213,11 @@ pub enum Value {
 - 画素を動かすだけの操作（切り抜き・キャンバス・反転・90° 回転・最近傍の整数倍・トリム・分割・結合・描画）は、画素の形式によらないコードで書き、ビット単位で正確に動かす。Indexed8 はパレットのまま扱う。
 - 色を計算する操作（平滑なリサイズ・フェード・色の置き換え）は、RGB(A) の 8/16 ビットだけを受ける。Indexed8 を渡すと、推論の段階で「RGBA8 になる」と分かるので、エディタはパレットが失われることを先に知らせられる。
   - 例外（M19 段 1）：位置によらない画素ごとの調整（`adjust.*`）はグレーを受け（引数によってグレーのまま描くか RGB に広げる。推論で分かる）、Indexed8 はパレットの色に当ててパレットのまま扱う（番号は変えない）。近傍・位置に依る M19 の効果（ぼかし・ビネット・ノイズ）は Indexed8 を Rgba8 にする。回転（`image.rotate`）は補間も透明余白も生じない 90° 倍数（`size: None` の 0°・±180°・±90° `expand`、および 90° 倍数の `crop`）ではパレットのまま保ち、それ以外の 90° 倍数（`keep`・`size` 指定の `expand`）と任意角は Rgba8 にする。§19.1・§19.5。
-- ICC は値に付けて運ぶ。v1 では色の変換をしない（sRGB 以外なら警告する）。線形光の計算は sRGB の伝達関数で行う。M20 で、行列と TRC のプロファイル（sRGB・Display P3・Adobe RGB・ProPhoto）の変換と作業の色空間を足し、この決まりを改める（ADR-249 (5)。docs/roadmap.md）。EXIF の向きは、デコードのときに画素へ反映して印を消す。
+- ICC は値に付けて運ぶ。v1 では色の変換をしない（sRGB・Display P3・グレースケール sRGB 以外の ICC を線形光の操作に通すときは `ColorSpaceAssumed` を警告する。§19.6）。線形光の計算は sRGB の伝達関数で行う（Display P3 の伝達関数は sRGB と同じため正しく計算でき、警告しない）。M20 で、行列と TRC のプロファイル（sRGB・Display P3・Adobe RGB・ProPhoto）の変換と作業の色空間を足し、この決まりを改める（ADR-249 (5)。docs/roadmap.md）。EXIF の向きは、デコードのときに画素へ反映して印を消す。
 - 段 5 で凍結した式（詳しくはソースの冒頭）：
   - 形式の変換（`imaging::pixels`・`imaging::convert::convert_pixel`）：深さは 257 倍と `⌊(2v + 257)/514⌋`、グレーは Rec. 709 の整数の式 `⌊(2126R + 7152G + 722B + 5000)/10000⌋`（符号化された値のまま）、アルファを外すときは下地に `⌊(c·a + m·(M−a) + ⌊M/2⌋)/M⌋`。
   - 減色とディザ（`imaging::quantize`・`imaging::dither`）：メディアンカット、組織的（8×8 の Bayer。オフセットは `⌊(2B + 1 − 64)·S / 128⌋` の床で、位置はキャンバスの座標なのでトリムしたフレームでも同じ位置に同じしきい値）・誤差拡散（Floyd–Steinberg の 16 倍の整数）。アルファ 0 の画素は手を加えず誤差も運ばない。色の数が上限以下ならディザしない。色の表はフレームごとに作って併合し（作業領域は 1 フレームぶん＋色の表）、その大きさを推論で `max_value_bytes` と照らす。並べ替え・分割・割り当ての途中でも中止を確かめる。
-  - リサイズ（`imaging::resample`）：最近傍は `⌊(2x+1)·in/(2·out)⌋` の整数。box・bilinear・Lanczos3 は線形光の乗算済みの f32 で、重みは f64 で求めて正規化し、横→縦の順に、元の行の小さい順に足す（タイル・帯の分け方によらない）。大きさの変わらない軸は混ぜない（重みは恒等。ただし片方の軸だけ変わるときは線形光を通るので α = 0 の色は 0 になる）。両方とも変わらないときは混ぜずにそのまま通す（Indexed8 は Rgba8 に広げるだけ）。ICC が sRGB に見えない画像を平滑なフィルタで混ぜたときは `ColorSpaceAssumed` の警告を出す（`imaging::icc::is_srgb`：説明のタグに「sRGB」を含むか）。
+  - リサイズ（`imaging::resample`）：最近傍は `⌊(2x+1)·in/(2·out)⌋` の整数。box・bilinear・Lanczos3 は線形光の乗算済みの f32 で、重みは f64 で求めて正規化し、横→縦の順に、元の行の小さい順に足す（タイル・帯の分け方によらない）。大きさの変わらない軸は混ぜない（重みは恒等。ただし片方の軸だけ変わるときは線形光を通るので α = 0 の色は 0 になる）。両方とも変わらないときは混ぜずにそのまま通す（Indexed8 は Rgba8 に広げるだけ）。ICC が sRGB 伝達関数（sRGB・Display P3・グレースケール sRGB。`imaging::icc::has_srgb_transfer`）に見えない画像を平滑なフィルタで混ぜたときは `ColorSpaceAssumed` の警告を出す（M19 段 6 で全 7 線形光操作と統一。§19.6）。
 
 ### 5.3 音声
 
@@ -2463,16 +2463,25 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **プレビューの段**：`Scaled`。角度はそのまま、`lanczos3` は段 1 以上で `bilinear` に替える。`0°`・`±180°`（全 `canvas`）と `±90° keep`/`expand` は `size: None` を維持し、`±90° crop` と任意角（`Exact` 入力）では等倍出力の `⌈n/2^k⌉` を `size` に入れる。`Dim::AtMost` 入力でも `lanczos3 -> bilinear` と既存 `size` の縮小を行う。
 - **傾きの提案**（任意。ADR-251 (7)・ADR-250）：段 4 のエンジン＋最小欄には入れず、粗い段の全体描画の口が入る段 5（表示のヒストグラム）および専用の回転 UI モックと合わせる段 7 以降で検討・実装する（`docs/research/m26-ml-survey.md` の実測では `VNDetectHorizonRequest` が風景 47.4% で未検出・建物 56% で 45°/90° 誤検出するため、単独ボタンは誤提案しやすく角度ガイド付きの回転 UI と合わせて設計する。ADR-255）。
 
-### 19.6 Display P3 の表示（段 6）
+### 19.6 Display P3 の表示（段 6。2026-12-20 実装、ADR-257）
 
-- **今**：ImageIO は P3 の写真を P3 の値のまま読み、ICC を値に付けて運ぶ（§5.2）。エディタはその値を既定の sRGB の canvas・`ImageData` に描くので、彩度の高い色が褪せて見える。サムネイルは CoreGraphics で sRGB に変換して作る（kura-mac の `Common.swift`）ので、sRGB の色域の中の色は正しく、外の色は sRGB の色域に切られる（サムネイルは今のまま）。
-- **直し方**：
-  - 表示の情報（`ViewInfo`）に表示の色空間（`srgb`・`display-p3`）を足す。値の ICC が Display P3（説明のタグか、原色と白色点で判定）なら `display-p3`。ほかの ICC（Adobe RGB・ProPhoto など）は今のまま sRGB として描き、警告を出す（M20 で変換）。
-  - canvas の色空間は最初の `getContext('2d', { colorSpace })` でしか決まらないので、色空間が変わったら canvas を作り直す（`drawScene.ts` は描くたびに `getContext('2d')` を呼んでいる）。
-  - タイル：RGBA8 のタイルは `new ImageData(data, w, h, { colorSpace })` で作る。PNG のタイルの道（`tiles.ts` の `decodePng`）は ImageData の色空間が効かないので、P3 では RGBA8 のタイルに限るか、PNG に P3 の ICC を入れる（段 6 で決める）。
-  - 筆の仮の描画・重ねの区画（`drawScene.ts` の `upload`）も同じ色空間の ImageData で作る（作らないと、ドラッグ中の色と確定した色がずれる）。スポイト・色の見本の CSS の色も `color(display-p3 …)` で出す。
-  - 警告：今の `ColorSpaceAssumed`（`imaging::icc::is_srgb`：説明のタグに「sRGB」）は P3 の画像で出るが、P3 の伝達関数は sRGB と同じなので、線形光の計算（リサイズ・露出・ホワイトバランス・ぼかし・ビネット・回転）は正しい。P3 では警告しない形に改める（警告は値ではないので操作の版は変えない）。
-- **確かめること**：WKWebView（macOS 26）で `colorSpace` の canvas・ImageData・`createImageBitmap` が P3 のまま描けるか（段 6 の最初に試す）。シアター（`<img>` で元を出す）とクイックルックは WebKit・OS が ICC を見るので正しいはずで、見比べて確かめる。保存した値は ICC を運ぶので、書き出したファイルも正しい。
+- **前提**：ImageIO は Display P3 の写真を P3 の値のまま読み、ICC を値に付けて運ぶ（§5.2）。サムネイルは CoreGraphics で sRGB に変換して作る（`kura-mac` の `Common.swift`）ため sRGB 色域内は正しく外はクリップされる（サムネイルは現行のまま）。シアター（`<img>` で元を表示）とクイックルックは OS・WebKit が ICC を解釈する。
+- **ICC 分類（`kura-engine` `imaging::icc`）**：
+  - `IccKind { Srgb, DisplayP3, GraySrgb, Other }` と `classify` / `is_srgb` / `is_display_p3` / `has_srgb_transfer` / `description` を実装した。
+  - 原色・TRC タグを優先判定する：`A2B0`〜`A2B2`・`B2A0`〜`B2A2`・`D2B0`・`B2D0` の CLUT / 多段変換タグ付きは必ず `Other`。`s15Fixed16Number` は符号付き `i32` で読む（Apple `Display P3.icc` の `rXYZ.z = -0.001053` が負値）。`RGB `＋`XYZ ` PCS＋`wtpt`（タグが存在する場合は D50/D65、ε = 0.01。破損・不一致は `Other`、タグ自体が欠落している簡易プロファイルは許容）＋D50 順応原色 `rXYZ`/`gXYZ`/`bXYZ`（ε = 0.005）＋`rTRC`/`gTRC`/`bTRC`（`para` funcType 3・4 は `crate::math::pow`、`curv` n ≥ 2 は折れ線補間、固定 11 標本点で `srgb_to_linear` との差 ≤ 0.003）で `DisplayP3` / `Srgb` を判定する。
+  - `GRAY`＋`XYZ ` PCS＋`wtpt`（存在すれば D50/D65）＋`kTRC`（sRGB 曲線一致）は `GraySrgb`（macOS 標準の `Generic Gray Gamma 2.2 Profile.icc` で誤警告しないため。ガンマ 1.8 等は `Other`）。測色タグが一切ない最小合成プロファイルのみ `desc` / `mluc` 全レコード横断（`"Linear"`/`"PQ"`/`"HLG"`/`"scRGB"`/`"1.8"`/`"DCI"` 除外）でフォールバックする。`mluc` はデコード前に言語優先順位（`jaJP` → `ja*` → `enUS` → `en*` → 先頭）で枝刈りし、`desc`・`mluc` とも読み取りバイト上限（1,024 B）を設けて巨大入力でのメモリ増幅を防ぐ。ChaCha8 の 2,000 ケース破損変異テストに加え、`tests/fuzz_smoke.rs` と `fuzz/`（`icc` ターゲット）に組み込んだ。
+- **表示色空間とタイル配信（`kura-core`・`src-tauri`）**：
+  - `ImageViewInfo` / `EditImageViewDto` に `colorSpace: "srgb" | "display-p3"` と `unmanagedColorProfile: { name: string | null } | null` を追加した（`unmanagedColorProfile` は無名・破損 `Other` ICC でも `name: null` で警告が消えない構造。`warnings` には混ぜないため可逆保存の確認シートを無闇に出さない）。
+  - `view::display_color_space(fmt, icc)` を `view.rs` と `tile.rs` で共有する：グレースケール形式（`Gray*`）は ICC が Display P3 でも `Srgb` とする。
+  - 既定の RGBA8 タイルは `new ImageData(bytes, w, h, { colorSpace })` → `createImageBitmap(data)`（実機 WKWebView `P9` Probe C1 で P3 値保持を確認済み）。`.png` タイルは `display_color_space == DisplayP3` のときのみ元 ICC を `iCCP` として埋め込み、sRGB 時は無印とする（Probe G で RGBA8・PNG 両経路の P3 保持を確認済み）。
+- **フロントエンド表示とライフサイクル（`src/features/editor/`）**：
+  - **初回ロック回避と再マウント**：`drawScene.ts` は `scene.clip === null || scene.colorSpace === null`（`phase === 'opening'` 等）のあいだ `canvas.getContext('2d')` を呼ばず早期 return する。`EditorCanvas.tsx` は `<canvas key={`${openId}:${colorSpace}`} />`（同色空間の再オープン時の残像も防止）と `useLayoutEffect([openId, phase, colorSpace])` を使い、再マウント時に `pan`・`strokeCancel()` を安全解除する。`CanvasController.attach()` は既に表示中のタイルがあるマウント／再接続時の 1 フレーム空白を防ぐため同期描画を行う（なお色空間切替時は `applyView` が旧色空間タイルを `tiles.clear()` で破棄するため、新色空間タイルの到着後に描画される）。
+  - **旧色空間 `ImageBitmap` 混入防止**：`CanvasController` に `colorSpaceEpoch` を持ち、色空間切替時は `++colorSpaceEpoch`・`tiles.clear()`・`fallback = null` を `markAll` より前に実行する。進行中だった旧世代（旧色空間・旧セッション）の読み込み完了／失敗時は新世代の `loadingRev` を壊さないよう `cancelLoad` せず即 `bitmap.close()` して破棄したうえで `pump()` を呼び、`MAX_LOADS` 空き枠回収後のデッドロックを防ぐ。
+  - **筆の仮描画・色見本・ピッカー・警告欄**：`drawScene.ts` の `ChunkSurfaces` は色空間変化時に `<canvas>` を作り直して `display-p3` の `ImageData` を貼る。`color.ts` / `ColorPicker.tsx` は Display P3 時に `color(display-p3 r g b)` / `color(display-p3 r g b / a)`（小数 5 桁）と `linear-gradient(in display-p3 to right, ...)` を使い、`ToolSettings.tsx` と `ParamFields.tsx`（`ColorParam`）の双方へ `colorSpace` を渡す。ヘッダの `ImageMeta` に `Display P3` を添え、非対応 ICC の案内は `ImageOps` から `OpsPanel` の警告欄（`extraWarnings`）へ表示する。
+- **線形光 7 操作の `ColorSpaceAssumed` 警告統一**：
+  - `image.resize`（平滑・サイズ変化時）・`adjust.exposure`・`adjust.white_balance`・`adjust.auto_white_balance`（非恒等・非グレー）・`filter.gaussian_blur`（`radius > 0`）・`filter.vignette`（`amount != 0`）・`image.rotate`（任意角かつ `filter != Nearest`）の全 7 操作で `ops::util::warn_assumed_linear` を共有し、`!icc::has_srgb_transfer(icc)` のときのみ `apply` / `apply_region` 両経路で 1 回警告する（Display P3・`GraySrgb` は警告しない。新規 6 操作はノードレベル `param: None`、`resize` は既存互換で `.param("filter")` を維持）。
+  - `selection::frames` の異種 ICC 混在時は ICC を落として sRGB 扱いとするため、Display P3 でも原色が変わる。ここは引き続き `!icc::is_srgb(icc)` を維持する。
+- **検証**：macOS 26 実機 WKWebView の `selftest` `P9`（`docs/architecture.md` §4.2）で Probe A〜H（双方向 sRGB↔P3・RGBA8/PNG タイル・筆の仮描画・CSS グラデーション・実エディタ `/edit/...` E2E 経路＋Gray8 切替）の全自動合格を確認した。実写真によるシアター・クイックルックとの最終目視確認は利用者が `pnpm tauri dev` で行う。
 
 ### 19.7 画面（段 7）
 
@@ -2503,7 +2512,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - ぼかしの描き方（窓・帯）と固定小数の桁（2^24）、本物のガウスに替える σ の境（2）→ 段 3 で適応縦帯 3 段リングバッファ・固定小数 2^24・境 σ = 2.0 で凍結した（§19.10・ADR-254）
 - 回転の大きさの丸め・90° の倍数の中心の揃え方・`Reach::Rotate` の形・`size` を画面に出さない印 → 段 4 で凍結した（`crop` = `floor`・`expand` = `ceil`・`abs_cos_sin` 対称化・`anchor_offset(outer, inner, 1)`・`Reach::Rotate`・`ParamSpec.hidden`。§19.5・§19.10・ADR-255）
 - 自動の操作のプレビューの形（案 1 か案 2）→ 段 5 で案 1（`Preview::ScaledFullAnalysis`・単一継ぎ目・`need_ports`）に決めて実装した（§12.7・§19.3・§19.10・ADR-256）
-- P3 の PNG のタイルの扱い（段 6）
+- P3 の PNG のタイルの扱い → 段 6 で、既定の RGBA8 タイルは `ImageData('display-p3') → createImageBitmap` を採用し、`.png` タイルも `display_color_space == DisplayP3` のとき元 ICC を `iCCP` に埋め込む形に決めて実装した（§19.6・§19.10・ADR-257）
 - 元と比べるキー、プリセットの足し方（継ぎ足しの広げ方か新しい手か）と保存の場所（段 7）
 
 危うい所：
@@ -2511,7 +2520,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - 色を変える操作をグレーに当てると RGB に広がり、大きさが 3 倍（GrayA は 2 倍）になる → 推論で分かるので、エディタは先に知らせる（§5.2 の Indexed8 と同じ）。今のエディタには推論の形式の変化を知らせる仕組みがないので、段 7 の画面で、グレー → RGB と Indexed8 → Rgba8 の両方を知らせる表示を作る（段 1 から段 6 の間は知らせずに広がる）。
 - トーン・レベル・カーブを R・G・B に同じく当てるので、強い曲線では彩度の高い色の色相がずれる（Photoshop と同じ）。輝度だけに当てる形は後の候補。
 - 画像全体の曲線のハイライト・シャドウは、局所の形（Lightroom）より不自然になる場面がある → 後の候補。
-- WKWebView の P3 の canvas が期待どおりに動かない → 段 6 の最初に試す。だめなら、タイルを P3 の ICC つきの PNG にして描く形などを検討する。
+- WKWebView の P3 の canvas が期待どおりに動かない → 段 6 で実機 WKWebView（macOS 26）の `selftest` `P9` で検証し、`getContext('2d', { colorSpace: 'display-p3' })`・`ImageData('display-p3') → createImageBitmap`・`iCCP` 付き PNG タイル・筆の仮描画・CSS `linear-gradient(in display-p3 to right, ...)` のすべてが sRGB クランプなしで動作することを確認した（ただし `createImageBitmap(p3Canvas)` のみ sRGB にクランプされるため使わない。§19.10・`docs/architecture.md` §4.2・ADR-257）。
 - 自動の操作のプレビューの改め方（§12.7）が段の計画の約束（等倍の部分の共有・継ぎ目）に触れる → 段 5 で案 1 と案 2 を比較・敵対的見直しに出したうえで、単一継ぎ目＋`need_ports` による案 1（`Preview::ScaledFullAnalysis`）として実装し、全トポロジ・キャッシュ追い出し・見積もり・`verify_hits` をテストで確かめた（§12.7・§19.10・ADR-256）。
 - 大きな半径のぼかしは等倍で窓が大きく、作業領域と時間がかさむ → 段 3 で適応縦帯 3 段リングバッファにより作業領域を σ = 250・Rgba でも約 11.2 MiB／仕事に抑え、`mem_smoke`（24MP・σ=250）と段 2・等倍保存の時間を確かめた（§19.10・ADR-254）。
 
@@ -2707,3 +2716,21 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 | 8 ビット 段 2 上流 `exposure` 変更 → `auto_levels`（記録） | 86.38／89.11 | 65.73／70.29 | 22.86／23.70 | 10 回（p50／最大）。NFR-11 対象外 |
 
   案 1 により、自動補正の引数ドラッグは 8 ビット・16 ビットとも 3 スレッドで p95 1.9〜5.4 ms と NFR-11（25 ms）を十分な余裕で達成した。一方、上流操作を変更すると等倍再描画＋等倍ヒストグラム＋`SEAM_NODE` 再縮小が走るため 3 スレッド 86.4 ms となり、§19.9 の計画どおり NFR-11 対象外として記録する。
+
+**段 6（Display P3 の表示）**（2026-12-20。ADR-257）：
+
+- **WKWebView 実機検証（`selftest` `P9`。macOS 26・`tauri://localhost`・CSP 有効）**：
+  - `kura-devtools selftest-library` に自己完結生成の Display P3 v4 ICC 付き PNG（`[255, 0, 0, 255]`、`itemId = 4`）と `cICP` のみ PNG を追加し、`src/dev/selftest.ts` に `P9`（Probe A〜H）を実装して実機計測した（`pass: true`・`failed: []`・`unexpected: []`・`stayed: true`）：
+    - Probe A（2D context / ImageData）：`ctxSpace = "display-p3"`, `imgDataSpace = "display-p3"`。
+    - Probe B（双方向偽陽性排除）：P3 canvas 上で sRGB 赤 `rgb(255,0,0)` → `[234, 51, 35, 255]`、P3 赤 `color(display-p3 1 0 0)` → `[255, 0, 0, 255]`。
+    - Probe C1（RGBA8 タイル経路 `createImageBitmap(ImageData('display-p3'))`）：`[255, 0, 0, 255]`（sRGB クランプなし。本番採用）。なお Probe C2b（`createImageBitmap(p3Canvas)`）は `[234, 51, 35, 255]` へクランプされることも確認し、この経路は使わない。
+    - Probe C3（筆の仮描画 `putImageData` → `source-over`）：不透明 `[255, 0, 0, 255]`、半透明 `[128, 0, 0, 255]`。
+    - Probe D1〜D3（`kura://` の `iCCP` / `cICP` P3 PNG）：`<img>`・`createImageBitmap(blob)` ともすべて `[255, 0, 0, 255]`。
+    - Probe E（同一 canvas の初回ロック）：初回 `getContext('2d')` 後の `getContext('2d', { colorSpace: 'display-p3' })` は `"srgb"` にロックされる。
+    - Probe F（CSS Color 4）：`color(display-p3 1 0 0 / 0.5)`・`linear-gradient(in display-p3 to right, ...)`・`to right in display-p3` すべて対応、`computedBg = "color(display-p3 1 0 0)"`。
+    - Probe G（実エディタ E2E `/edit/{session}/{rev}/0/0/0/0`＋`.png`＋`image.convert(gray8)`）：`editOpen` → `colorSpace = "display-p3"`, `unmanaged = null`、本番 `loadTile` の RGBA8 タイル `[255, 0, 0, 255]`・PNG タイル `[255, 0, 0, 255]`、`gray8` 変換後 `graySpace = "srgb"`。
+- **実装の要点**：
+  - `crates/kura-engine/src/imaging/icc.rs`：`IccKind { Srgb, DisplayP3, GraySrgb, Other }`、符号付き `i32` `s15Fixed16Number`、`A2B0`〜`A2B2`・`B2A0`〜`B2A2`・`D2B0`・`B2D0` の CLUT 除外、`para` type 3/4（`crate::math::pow` のみ）・`curv`（O(1) 折れ線補間）、`mluc` 言語優先順位（`jaJP → ja* → enUS → en*`、デコード前枝刈り＋1,024 B 上限）、ChaCha8 2,000 件破損テスト、`fuzz_smoke.rs`＋`fuzz/fuzz_targets/icc.rs`。
+  - 線形光 7 操作（`resize`・`exposure`・`white_balance`・`auto_white_balance`・`gaussian_blur`・`vignette`・`rotate`）を `ops::util::warn_assumed_linear` に統一し、`apply`・`apply_region`・`Lift::PerFrame`・`plan_level` すべてで `!has_srgb_transfer` のみ 1 回警告（`selection::frames` は引き続き `!is_srgb` を維持）。
+  - `crates/kura-core/src/edit/editor/{view,mod,tile}.rs`・`src-tauri/src/commands/edit.rs`：`display_color_space(fmt, icc)` を `view` と `tile` で共有、`EditColorSpaceDto`・`EditUnmanagedColorProfileDto` を `bindings.ts` へ書き出し。
+  - フロント（`tiles.ts`・`drawScene.ts`・`canvasController.ts`・`EditorCanvas.tsx`・`imageStore.ts`・`color.ts`・`ColorPicker.tsx`・`ToolSettings.tsx`・`ParamFields.tsx`・`OpsPanel.tsx`・`ImageParts.tsx`・`ja.ts`・`tileCheck.ts`）：初回ロック回避・`<canvas key={`${openId}:${colorSpace}`}>` 再マウント＆ドラッグ解除・既存タイル再接続時の `attach()` 同期描画・`colorSpaceEpoch` による旧色空間 bitmap 破棄＋`pump()` 再開・`ChunkSurfaces` 再生成・`in display-p3` グラデーション・保存を止めない非対応 ICC 警告欄（プリミティブ購読）を実装し単体テストを追加した。

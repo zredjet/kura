@@ -669,6 +669,51 @@ pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
     }
 }
 
+/// ファズの対象（`fuzz/` の `icc` と `tests/fuzz_smoke.rs` の `icc`。M19 段 6）：ICC プロファイルの分類と説明文の読み取り
+/// （`imaging::icc`）に任意のバイト列を流し、panic・分類関数同士の食い違い・説明文の長さ上限超えを見つける。
+pub fn fuzz_icc(data: &[u8]) -> Result<(), String> {
+    use crate::imaging::icc::{self, IccKind};
+    let r = catch_own_panic(|| -> Result<Result<(), String>, EngineError> {
+        let check = || -> Result<(), String> {
+            let kind = icc::classify(data);
+            if icc::is_srgb(data) != (kind == IccKind::Srgb) {
+                return Err(format!("icc: is_srgb と classify({kind:?}) が食い違う"));
+            }
+            if icc::is_display_p3(data) != (kind == IccKind::DisplayP3) {
+                return Err(format!(
+                    "icc: is_display_p3 と classify({kind:?}) が食い違う"
+                ));
+            }
+            let want_transfer =
+                matches!(kind, IccKind::Srgb | IccKind::DisplayP3 | IccKind::GraySrgb);
+            if icc::has_srgb_transfer(data) != want_transfer {
+                return Err(format!(
+                    "icc: has_srgb_transfer と classify({kind:?}) が食い違う"
+                ));
+            }
+            if let Some(desc) = icc::description(data) {
+                if desc.is_empty() {
+                    return Err("icc: 空文字の description を返した".into());
+                }
+                // MAX_DESC_BYTES (1024 B) の上限に対する UTF-8 置換込みの安全上限（3 KiB）
+                if desc.len() > 3_072 {
+                    return Err(format!(
+                        "icc: description が上限を超えた（{} B）",
+                        desc.len()
+                    ));
+                }
+            }
+            Ok(())
+        };
+        Ok(check())
+    });
+    match r {
+        Err(at) => Err(format!("icc: 自前のコードの panic（{at}）")),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(r)) => r,
+    }
+}
+
 /// ファズの対象（`fuzz/` の `model_glb` と `tests/fuzz_smoke.rs` の `model_glb`）：glb の情報を読み、焼き込み、2 つの向きで
 /// 小さく描く（上限は `ModelLimits::fuzz`）。見つけたい不具合（自前のコードの panic・`Internal`・情報と焼き込みの食い違い・
 /// 大きさの食い違い）は `Err`、壊れた glb としてのエラー・上限は `Ok`。

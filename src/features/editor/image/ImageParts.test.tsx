@@ -5,7 +5,7 @@ import { ja } from '../../../i18n/ja';
 import type { EditNodeDto } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { autoAdjustNode, sendParam, useEditorStore } from '../editorStore';
-import { ImageOps } from './ImageParts';
+import { ImageMeta, ImageOps } from './ImageParts';
 import { useImageStore } from './imageStore';
 
 vi.mock('../editorStore', async (importOriginal) => ({
@@ -60,6 +60,8 @@ describe('画像の右パネル（ImageOps）', () => {
         fullHeight: 32,
         frames: [],
         format: 'rgba8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
         fallback: null,
       },
     });
@@ -116,6 +118,8 @@ describe('画像の右パネル（ImageOps）', () => {
         fullHeight: 32,
         frames: [{ index: 0, x: 0, y: 0, w: 64, h: 32, durationMs: null }],
         format: 'rgba8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
         fallback: null,
       },
     });
@@ -143,5 +147,95 @@ describe('画像の右パネル（ImageOps）', () => {
     });
     rerender(<ImageOps />);
     expect(screen.queryByRole('button', { name: /自動補正/ })).toBeNull();
+  });
+
+  it('Display P3 のときメタ行に Display P3 を出し、色の引数の見本とグラデーションも display-p3 になる', () => {
+    const canvasOp = {
+      id: 20,
+      op: 'image.canvas',
+      v: 1,
+      enabled: true,
+      params: { rect: { x: 0, y: 0, w: 64, h: 32 }, fill: [255, 0, 0, 255] },
+      log: null,
+    } as EditNodeDto;
+    useEditorStore.setState({
+      phase: 'open',
+      kind: 'image',
+      item: { id: 7, title: 'p3', ext: 'png', kind: 'image' } as ItemSummaryDto,
+      doc: { order: [20], nodes: { 20: canvasOp }, outputs: [] },
+      selected: 20,
+      issues: [],
+      warnings: [],
+    });
+    useImageStore.setState({
+      view: {
+        rev: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 32,
+        frames: [],
+        format: 'rgba8',
+        colorSpace: 'display-p3',
+        unmanagedColorProfile: null,
+        fallback: null,
+      },
+    });
+    const { container } = render(
+      <>
+        <ImageMeta />
+        <ImageOps />
+      </>,
+    );
+    expect(screen.getByText(/Display P3/)).toBeInTheDocument();
+    const swatchBtn = screen.getByRole('button', { name: /広げた部分の色/ });
+    const swatchFill = swatchBtn.querySelector('span');
+    expect(swatchFill?.getAttribute('style')).toContain('color(display-p3 1 0 0)');
+    // ピッカーを開くと色相・彩度などのグラデーションが in display-p3 to right で描かれる
+    fireEvent.click(swatchBtn);
+    const gradients = Array.from(container.querySelectorAll('span[style*="linear-gradient"]')).map(
+      (el) => el.getAttribute('style') ?? '',
+    );
+    expect(gradients.length).toBeGreaterThanOrEqual(3);
+    expect(gradients.every((g) => g.includes('linear-gradient(in display-p3 to right,'))).toBe(
+      true,
+    );
+  });
+
+  it('非対応 ICC プロファイル（名前あり・無名とも）は保存警告に混ぜずに警告欄へ出す', () => {
+    useEditorStore.setState({
+      phase: 'open',
+      kind: 'image',
+      item: { id: 8, title: 'adobe', ext: 'png', kind: 'image' } as ItemSummaryDto,
+      doc: { order: [], nodes: {}, outputs: [] },
+      selected: null,
+      issues: [],
+      warnings: [],
+    });
+    useImageStore.setState({
+      view: {
+        rev: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 32,
+        frames: [],
+        format: 'rgb8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: { name: 'Adobe RGB (1998)' },
+        fallback: null,
+      },
+    });
+    const { rerender } = render(<ImageOps />);
+    expect(screen.getByText(t.unmanagedColorProfile('Adobe RGB (1998)'))).toBeInTheDocument();
+    expect(useEditorStore.getState().warnings).toEqual([]);
+
+    // 破損・無名 ICC（name: null）でも警告が消えない
+    useImageStore.setState({
+      view: {
+        ...useImageStore.getState().view!,
+        unmanagedColorProfile: { name: null },
+      },
+    });
+    rerender(<ImageOps />);
+    expect(screen.getByText(t.unmanagedColorProfile(null))).toBeInTheDocument();
   });
 });

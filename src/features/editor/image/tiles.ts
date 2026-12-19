@@ -6,6 +6,7 @@
  *   （`VITE_KURA_CHECK=1`））。
  */
 
+import type { EditColorSpaceDto } from '../../../ipc/edit';
 import type { EditTileFormat } from '../../../ipc/media';
 
 /** 既定のタイルの形式（段 5 の最後に測って決める）。 */
@@ -22,12 +23,31 @@ export class TileHttpError extends Error {
 /** 解いたタイル（ImageBitmap）。 */
 export type DecodedTile = ImageBitmap;
 
+/**
+ * 色空間付きの ImageData を作る（Display P3 のときだけ第 4 引数を渡し、sRGB は 3 引数で jsdom 互換を保つ）。
+ */
+export function makeImageData(
+  bytes: Uint8ClampedArray<ArrayBuffer>,
+  w: number,
+  h: number,
+  colorSpace: EditColorSpaceDto = 'srgb',
+): ImageData {
+  return colorSpace === 'display-p3'
+    ? new ImageData(bytes, w, h, { colorSpace: 'display-p3' })
+    : new ImageData(bytes, w, h);
+}
+
 /** 行を詰めた RGBA8 を ImageBitmap にする（長さが合わなければ例外）。 */
-export async function decodeRgba(bytes: ArrayBuffer, w: number, h: number): Promise<DecodedTile> {
+export async function decodeRgba(
+  bytes: ArrayBuffer,
+  w: number,
+  h: number,
+  colorSpace: EditColorSpaceDto = 'srgb',
+): Promise<DecodedTile> {
   if (bytes.byteLength !== w * h * 4 || w <= 0 || h <= 0) {
     throw new Error(`タイルの大きさが合いません（${bytes.byteLength} バイト。${w}×${h}）`);
   }
-  const data = new ImageData(new Uint8ClampedArray(bytes), w, h);
+  const data = makeImageData(new Uint8ClampedArray(bytes), w, h, colorSpace);
   return createImageBitmap(data);
 }
 
@@ -42,10 +62,11 @@ export async function loadTile(
   format: EditTileFormat,
   w: number,
   h: number,
+  colorSpace: EditColorSpaceDto = 'srgb',
   init?: RequestInit,
 ): Promise<DecodedTile> {
   const res = await fetch(url, init);
   if (!res.ok) throw new TileHttpError(res.status);
   if (format === 'png') return decodePng(await res.blob());
-  return decodeRgba(await res.arrayBuffer(), w, h);
+  return decodeRgba(await res.arrayBuffer(), w, h, colorSpace);
 }

@@ -11,10 +11,13 @@
 
 use kura_engine::doc::{NodeId, OutputSpec};
 use kura_engine::geom::{IRect, Size};
+use kura_engine::imaging::icc::{self, IccKind};
+use kura_engine::imaging::pixels::is_gray;
 use kura_engine::render::delta::OutputChange;
 use kura_engine::render::preview::{LevelFallback, LevelHint, MAX_LEVEL, choose_level};
 use kura_engine::render::region::{Area, PartialValue, VIEW_TILE};
 use kura_engine::session::{NodeChange, ParamsView, Snapshot};
+use kura_engine::value::PixelFormat;
 use kura_engine::{Dim, Issue, Shape};
 use serde_json::Value as Json;
 
@@ -379,6 +382,46 @@ impl ViewInfo {
     }
 }
 
+/// 画面へ出す色空間（docs/editing.md §19.6）。Display P3 以外の ICC は sRGB として表示する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayColorSpace {
+    Srgb,
+    DisplayP3,
+}
+
+/// 表示を sRGB で代替している非対応 ICC プロファイルの情報。
+/// 無名・破損 ICC（`name: None`）でも警告を出せるよう有無と名前を分離する。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmanagedColorProfile {
+    pub name: Option<String>,
+}
+
+/// 出力の画素形式と ICC から表示色空間を決める（`view` と `tile` で共有する）。
+/// グレースケール形式は原色を持たないため sRGB（Display P3 の ICC が付いていても P3 にしない）。
+pub fn display_color_space(fmt: Option<PixelFormat>, icc: Option<&[u8]>) -> DisplayColorSpace {
+    if fmt.is_some_and(is_gray) {
+        return DisplayColorSpace::Srgb;
+    }
+    if icc.is_some_and(icc::is_display_p3) {
+        DisplayColorSpace::DisplayP3
+    } else {
+        DisplayColorSpace::Srgb
+    }
+}
+
+/// sRGB・Display P3・グレースケール sRGB 以外の ICC が付いているとき、非対応表示の案内用情報を返す。
+pub fn unmanaged_color_profile(icc: Option<&[u8]>) -> Option<UnmanagedColorProfile> {
+    let icc = icc?;
+    match icc::classify(icc) {
+        IccKind::Srgb | IccKind::DisplayP3 | IccKind::GraySrgb => None,
+        IccKind::Other => Some(UnmanagedColorProfile {
+            name: icc::description(icc)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        }),
+    }
+}
+
 /// 画像の表示した結果（kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}` で、この rev・段のタイルを取る）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageViewInfo {
@@ -395,6 +438,10 @@ pub struct ImageViewInfo {
     pub frames: Vec<FrameInfo>,
     /// 画素の形式（`rgba8` など。タイルは形式によらず RGBA8 で配る）。
     pub format: Option<String>,
+    /// 表示する色空間（Display P3 のときだけ `DisplayP3`、ほかは `Srgb`）。
+    pub color_space: DisplayColorSpace,
+    /// 非対応の ICC プロファイルが付いているため sRGB で代替表示しているときの情報（警告欄の表示用。保存は止めない）。
+    pub unmanaged_color_profile: Option<UnmanagedColorProfile>,
     /// タイルの 1 辺。
     pub tile: u32,
     pub changed: ChangedTiles,

@@ -894,3 +894,294 @@ fn appended_paint_through_the_registry() {
         assert_eq!(inc, whole, "{}", ex.name);
     }
 }
+
+/// M19 段 6：全 7 線形光操作（リサイズ・露出・ホワイトバランス・自動ホワイトバランス・ガウスぼかし・ビネット・回転）の
+/// `ColorSpaceAssumed` 警告と、`selection::frames` の混在警告（Display P3 は引き続き警告）を検証する。
+#[test]
+fn linear_light_ops_color_space_assumed_warning() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::doc::{InputId, OutputId};
+    use kura_engine::imaging::linear::srgb_to_linear;
+    use kura_engine::render::area::AreaRequest;
+    use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache, RenderOptions};
+    use kura_engine::render::region::Area;
+
+    fn pack_s15(v: f64) -> [u8; 4] {
+        ((v * 65_536.0).round() as i32).to_be_bytes()
+    }
+    fn xyz(v: [f64; 3]) -> Vec<u8> {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        for c in v {
+            t.extend_from_slice(&pack_s15(c));
+        }
+        t
+    }
+    fn para_srgb() -> Vec<u8> {
+        let mut t = b"para\0\0\0\0".to_vec();
+        t.extend_from_slice(&3u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        for p in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.040_45] {
+            t.extend_from_slice(&pack_s15(p));
+        }
+        t
+    }
+    fn curv_srgb(n: usize) -> Vec<u8> {
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&(n as u32).to_be_bytes());
+        for i in 0..n {
+            let v = i as f64 / (n - 1) as f64;
+            let y = (srgb_to_linear(v) * 65_535.0).round() as u16;
+            t.extend_from_slice(&y.to_be_bytes());
+        }
+        t
+    }
+    fn curv_gamma(g: f64) -> Vec<u8> {
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&((g * 256.0).round() as u16).to_be_bytes());
+        t
+    }
+    fn build_icc(cspace: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]) -> Arc<Vec<u8>> {
+        let mut h = vec![0u8; 128];
+        h[16..20].copy_from_slice(cspace);
+        h[20..24].copy_from_slice(b"XYZ ");
+        h[36..40].copy_from_slice(b"acsp");
+        let mut table = Vec::new();
+        table.extend_from_slice(&(tags.len() as u32).to_be_bytes());
+        let mut body = Vec::new();
+        let base = 132 + tags.len() * 12;
+        for (sig, data) in tags {
+            table.extend_from_slice(*sig);
+            table.extend_from_slice(&((base + body.len()) as u32).to_be_bytes());
+            table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&h);
+        out.extend_from_slice(&table);
+        out.extend_from_slice(&body);
+        let len = out.len() as u32;
+        out[0..4].copy_from_slice(&len.to_be_bytes());
+        Arc::new(out)
+    }
+
+    let trc = para_srgb();
+    let display_p3 = build_icc(
+        b"RGB ",
+        &[
+            (b"wtpt", xyz([0.964_2, 1.0, 0.824_9])),
+            (b"rXYZ", xyz([0.515_121, 0.241_196, -0.001_053])),
+            (b"gXYZ", xyz([0.291_977, 0.692_245, 0.041_885])),
+            (b"bXYZ", xyz([0.157_104, 0.066_574, 0.784_073])),
+            (b"rTRC", trc.clone()),
+            (b"gTRC", trc.clone()),
+            (b"bTRC", trc),
+        ],
+    );
+    let gray_srgb = build_icc(
+        b"GRAY",
+        &[
+            (b"wtpt", xyz([0.950_45, 1.0, 1.089_05])),
+            (b"kTRC", curv_srgb(256)),
+        ],
+    );
+    let g22 = curv_gamma(2.2);
+    let adobe_rgb = build_icc(
+        b"RGB ",
+        &[
+            (b"wtpt", xyz([0.950_45, 1.0, 1.089_05])),
+            (b"rXYZ", xyz([0.609_741, 0.311_111, 0.019_470])),
+            (b"gXYZ", xyz([0.205_276, 0.625_671, 0.060_867])),
+            (b"bXYZ", xyz([0.149_185, 0.063_217, 0.744_568])),
+            (b"rTRC", g22.clone()),
+            (b"gTRC", g22.clone()),
+            (b"bTRC", g22),
+        ],
+    );
+
+    // 色かぶりのある画像（auto_white_balance が非恒等になる）
+    let mut rows = Vec::with_capacity(64 * 48 * 4);
+    for y in 0..48u32 {
+        for x in 0..64u32 {
+            rows.extend_from_slice(&[
+                (160 + (x % 40)) as u8,
+                (120 + (y % 30)) as u8,
+                (80 + ((x + y) % 20)) as u8,
+                255,
+            ]);
+        }
+    }
+    let base_px = Raster::from_rows(64, 48, PixelFormat::Rgba8, None, &rows).unwrap();
+    let with_icc = |icc: Option<Arc<Vec<u8>>>| -> Value {
+        Value::Image(Arc::new(Image {
+            px: base_px.clone(),
+            meta: ImageMeta {
+                icc,
+                ..ImageMeta::default()
+            },
+        }))
+    };
+
+    // (op_id, 非恒等 params, 恒等/非線形 params, REGION 対応か, PerFrame 持ち上げ対応か)
+    let ops: &[(&str, serde_json::Value, serde_json::Value, bool, bool)] = &[
+        (
+            "image.resize",
+            json!({ "width": { "px": 32 }, "height": "auto", "filter": "bilinear" }),
+            json!({ "width": { "px": 32 }, "height": "auto", "filter": "nearest" }),
+            true,
+            true,
+        ),
+        (
+            "adjust.exposure",
+            json!({ "ev": 0.5 }),
+            json!({ "ev": 0.0 }),
+            true,
+            true,
+        ),
+        (
+            "adjust.white_balance",
+            json!({ "temperature": 25, "tint": -10 }),
+            json!({ "temperature": 0, "tint": 0 }),
+            true,
+            true,
+        ),
+        (
+            "adjust.auto_white_balance",
+            json!({ "amount": 100 }),
+            json!({ "amount": 0 }),
+            false,
+            false,
+        ),
+        (
+            "filter.gaussian_blur",
+            json!({ "radius": 2.0 }),
+            json!({ "radius": 0.0 }),
+            true,
+            true,
+        ),
+        (
+            "filter.vignette",
+            json!({ "amount": -40 }),
+            json!({ "amount": 0 }),
+            true,
+            true,
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 12.5, "canvas": "crop", "filter": "bilinear" }),
+            json!({ "angle": 12.5, "canvas": "crop", "filter": "nearest" }),
+            true,
+            false,
+        ),
+    ];
+
+    let engine = Engine::new().unwrap();
+    let count_assumed = |ws: &[kura_engine::Issue]| -> usize {
+        ws.iter()
+            .filter(|w| w.code == IssueCode::ColorSpaceAssumed)
+            .count()
+    };
+
+    for &(op_id, ref active, ref inactive, has_region, lifts) in ops {
+        let g = single_node_graph(op_id, 1, active.clone()).unwrap();
+
+        // 1. ICC なし / Display P3 / GraySrgb → 警告 0
+        for (label, icc) in [
+            ("none", None),
+            ("display_p3", Some(display_p3.clone())),
+            ("gray_srgb", Some(gray_srgb.clone())),
+        ] {
+            let r = render_full(&engine, &g, with_icc(icc), Digest::default(), &NoMonitor).unwrap();
+            assert_eq!(count_assumed(&r.warnings), 0, "{op_id} ({label})");
+        }
+
+        // 2. Adobe RGB → apply でちょうど 1 回
+        let v_adobe = with_icc(Some(adobe_rgb.clone()));
+        let r = render_full(&engine, &g, v_adobe.clone(), Digest::default(), &NoMonitor).unwrap();
+        assert_eq!(count_assumed(&r.warnings), 1, "{op_id} apply");
+
+        // 3. 恒等／最近傍は Adobe RGB でも警告 0
+        let g_noop = single_node_graph(op_id, 1, inactive.clone()).unwrap();
+        let r_noop = render_full(
+            &engine,
+            &g_noop,
+            v_adobe.clone(),
+            Digest::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+        assert_eq!(count_assumed(&r_noop.warnings), 0, "{op_id} inactive");
+
+        // 4. apply_region（render_area）でもちょうど 1 回
+        let plan = engine
+            .compile(&g, &BTreeMap::from([(InputId(0), v_adobe.shape())]))
+            .unwrap();
+        let fin = BTreeMap::from([(
+            InputId(0),
+            FingerprintedInput {
+                fingerprint: Fingerprint::of_value(&v_adobe).unwrap(),
+                value: v_adobe.clone(),
+                source: Digest::default(),
+            },
+        )]);
+        if has_region {
+            let mut cache = NodeCache::new(1 << 24);
+            let req = AreaRequest {
+                output: OutputId(0),
+                area: Area::rect(0, IRect::new(0, 0, 16, 16)),
+            };
+            let ar = engine
+                .render_area(&plan, &fin, &mut cache, &req, None, &NoMonitor)
+                .unwrap();
+            assert_eq!(count_assumed(&ar.warnings), 1, "{op_id} render_area");
+        }
+
+        // 5. plan_level（段 1）でも段 0 と同じく 1 回
+        let lp1 = engine.plan_level(&plan, 1).unwrap();
+        let mut cache = NodeCache::new(1 << 24);
+        let r1 = engine
+            .render_cached(
+                &lp1.plan,
+                &fin,
+                &mut cache,
+                &RenderOptions::default(),
+                &NoMonitor,
+            )
+            .unwrap();
+        assert_eq!(count_assumed(&r1.warnings), 1, "{op_id} plan_level(1)");
+
+        // 6. Lift::PerFrame（複数フレーム）でもノードごとに 1 回にまとまる
+        if lifts {
+            let frames = Value::Frames(Arc::new(
+                Frames::full(
+                    vec![
+                        (base_px.clone(), 10),
+                        (base_px.clone(), 20),
+                        (base_px.clone(), 30),
+                    ],
+                    ImageMeta {
+                        icc: Some(adobe_rgb.clone()),
+                        ..ImageMeta::default()
+                    },
+                    0,
+                )
+                .unwrap(),
+            ));
+            let rf = render_full(&engine, &g, frames, Digest::default(), &NoMonitor).unwrap();
+            assert_eq!(count_assumed(&rf.warnings), 1, "{op_id} PerFrame");
+        }
+    }
+
+    // 7. selection::frames は Display P3 + ICC なし混在で引き続き ColorSpaceAssumed を出す
+    let sel = kura_engine::selection::frames(
+        &[with_icc(Some(display_p3)), with_icc(None)],
+        &kura_engine::selection::SheetParams::default(),
+        &NoMonitor,
+    )
+    .unwrap();
+    assert_eq!(count_assumed(&sel.warnings), 1, "selection P3+sRGB");
+}

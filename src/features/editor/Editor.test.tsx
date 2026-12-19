@@ -95,6 +95,8 @@ function openState() {
         { index: 1, x: 0, y: 0, w: 64, h: 32, durationMs: 100 },
       ],
       format: 'rgba8',
+      colorSpace: 'srgb',
+      unmanagedColorProfile: null,
       fallback: null,
     },
     frame: 0,

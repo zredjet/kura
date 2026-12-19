@@ -17,6 +17,7 @@ use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
 use kura_engine::{EngineError, NoMonitor, Value};
 
 use super::TILE;
+use super::view::{DisplayColorSpace, display_color_space};
 use crate::edit::EngineServices;
 
 /// タイルの中身の形。
@@ -136,12 +137,21 @@ pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, 
                 .runtime_if_built()
                 .ok_or_else(|| TileError::Unavailable("実行の場がありません".into()))?;
             let codecs = editor.codecs();
+            let icc_arc = value.image_meta().and_then(|m| m.icc.clone());
+            let tile_icc =
+                (display_color_space(value.format(), icc_arc.as_deref().map(Vec::as_slice))
+                    == DisplayColorSpace::DisplayP3)
+                    .then_some(icc_arc)
+                    .flatten();
             runtime
                 .preview(|_| -> Result<Vec<u8>, EngineError> {
                     let px = Raster::from_rows(w, h, PixelFormat::Rgba8, None, &rgba)?;
                     let v = Value::Image(Arc::new(Image {
                         px,
-                        meta: ImageMeta::default(),
+                        meta: ImageMeta {
+                            icc: tile_icc,
+                            ..ImageMeta::default()
+                        },
                     }));
                     Ok(codecs
                         .encode_bytes(

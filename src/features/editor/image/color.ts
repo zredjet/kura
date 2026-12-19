@@ -2,6 +2,8 @@
  * 描画の色の計算（色を選ぶ部品。DOM に触れない純粋な関数）。色は RGBA8 のストレート。
  */
 
+import type { EditColorSpaceDto } from '../../../ipc/edit';
+
 export type Rgba = [number, number, number, number];
 
 /** 色相（0〜360）・彩度（0〜1）・明るさ（0〜1）。 */
@@ -79,13 +81,29 @@ export function parseHex(text: string): Rgba | null {
   return [at(0), at(2), at(4), digits.length === 8 ? at(6) : 255];
 }
 
-/** CSS の色の値（見本・つまみの帯に使う。利用者が選んだ色そのもの）。 */
-export function cssColor(rgba: readonly number[]): string {
+function unit5(v: number): number {
+  return Math.round((byte(v) / 255) * 100_000) / 100_000;
+}
+
+/**
+ * CSS の色の値（見本・つまみの帯に使う。利用者が選んだ色そのもの）。
+ * Display P3 のときは `color(display-p3 r g b)` / `color(display-p3 r g b / a)`（小数 5 桁で 8-bit 256 階調を正確に往復）。
+ */
+export function cssColor(rgba: readonly number[], colorSpace: EditColorSpaceDto = 'srgb'): string {
   const [r = 0, g = 0, b = 0, a = 255] = rgba;
+  if (colorSpace === 'display-p3') {
+    const ba = byte(a);
+    const rgb = `${unit5(r)} ${unit5(g)} ${unit5(b)}`;
+    return ba === 255
+      ? `color(display-p3 ${rgb})`
+      : `color(display-p3 ${rgb} / ${Math.round((ba / 255) * 1000) / 1000})`;
+  }
   return `rgba(${byte(r)}, ${byte(g)}, ${byte(b)}, ${Math.round((byte(a) / 255) * 1000) / 1000})`;
 }
 
 /** 色相の帯（0°・60°・…・360° の 7 色）。 */
-export function hueStops(): string[] {
-  return [0, 60, 120, 180, 240, 300, 360].map((h) => cssColor([...hsvToRgb(h, 1, 1), 255]));
+export function hueStops(colorSpace: EditColorSpaceDto = 'srgb'): string[] {
+  return [0, 60, 120, 180, 240, 300, 360].map((h) =>
+    cssColor([...hsvToRgb(h, 1, 1), 255], colorSpace),
+  );
 }

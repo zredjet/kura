@@ -69,7 +69,7 @@ impl Op for Invert {
         inputs: &[&Value],
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
-        adjust::apply(p, inputs, cx.mon, None).map(Applied::value)
+        adjust::apply(p, inputs, cx, None).map(Applied::value)
     }
 
     fn examples() -> Vec<Example<InvertParams>> {
@@ -112,7 +112,7 @@ impl Op for Invert {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        Some(adjust::apply(p, inputs, cx.mon, Some((tiles, base))).map(Applied::value))
+        Some(adjust::apply(p, inputs, cx, Some((tiles, base))).map(Applied::value))
     }
 
     fn preview(_p: &InvertParams) -> Preview {
@@ -145,8 +145,9 @@ mod tests {
                 assert_eq!(s[bpp - 1], o[bpp - 1], "{fmt:?}");
             }
             assert_ne!(s, o, "{fmt:?}");
-            let twice = adjust::apply(&InvertParams {}, &[&once], &crate::monitor::NoMonitor, None)
-                .unwrap();
+            let limits = crate::limits::Limits::default();
+            let mut cx = ApplyCx::new(&crate::monitor::NoMonitor, &limits, 0, crate::doc::RULES);
+            let twice = adjust::apply(&InvertParams {}, &[&once], &mut cx, None).unwrap();
             assert_eq!(twice.digest().unwrap(), input.digest().unwrap(), "{fmt:?}");
         }
     }

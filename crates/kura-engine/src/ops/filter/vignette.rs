@@ -20,7 +20,7 @@ use crate::op::{
     Signature, Unit, spec,
 };
 use crate::ops::filter;
-use crate::ops::util::image_of;
+use crate::ops::util::{image_of, warn_assumed_linear};
 use crate::render::preview::Preview;
 use crate::render::region::{Area, FrameTiles, Reach, Tiles, base_image, pick_of};
 use crate::shape::Shape;
@@ -351,13 +351,14 @@ fn apply_vignette_raster(
 fn apply_vignette_value(
     p: &VignetteParams,
     inputs: &[&Value],
-    mon: &dyn Monitor,
+    cx: &mut ApplyCx<'_>,
     region: Option<(&FrameTiles, Option<&Value>)>,
 ) -> Result<Value, EngineError> {
     if p.identity() {
-        return filter::apply_identity(inputs, mon, region);
+        return filter::apply_identity(inputs, cx.mon, region);
     }
     let img = image_of(inputs[0], Vignette::ID)?;
+    warn_assumed_linear(cx, &img.meta, None);
     let src = &img.px;
     let plan = VignettePlan::new(p, src.width(), src.height())?;
     let pick_pair = match region {
@@ -368,7 +369,7 @@ fn apply_vignette_value(
         )),
     };
     let pick_ref: Option<(&_, Option<&Raster>)> = pick_pair.as_ref().map(|(t, b)| (t, *b));
-    let px = apply_vignette_raster(src, &plan, mon, pick_ref)?;
+    let px = apply_vignette_raster(src, &plan, cx.mon, pick_ref)?;
     Ok(filter::wrap_image(px, img.meta.clone()))
 }
 
@@ -401,7 +402,7 @@ impl Op for Vignette {
         inputs: &[&Value],
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
-        apply_vignette_value(p, inputs, cx.mon, None).map(Applied::value)
+        apply_vignette_value(p, inputs, cx, None).map(Applied::value)
     }
 
     fn examples() -> Vec<Example<VignetteParams>> {
@@ -476,7 +477,7 @@ impl Op for Vignette {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        Some(apply_vignette_value(p, inputs, cx.mon, Some((tiles, base))).map(Applied::value))
+        Some(apply_vignette_value(p, inputs, cx, Some((tiles, base))).map(Applied::value))
     }
 
     fn preview(_p: &VignetteParams) -> Preview {

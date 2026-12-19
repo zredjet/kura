@@ -1507,6 +1507,9 @@ export type EditChangedDto =
 /**  このタイルだけ取り直す（空なら何も変わっていない）。 */
 { type: "tiles"; frames: EditFrameTilesDto[] };
 
+/**  画面へ出す色空間（CanvasRenderingContext2D の `colorSpace` にそのまま渡す）。 */
+export type EditColorSpaceDto = "srgb" | "display-p3";
+
 /**  0.01 dB の範囲（M18 段 5）。 */
 export type EditDbRangeDto = {
 	low: number,
@@ -1747,6 +1750,10 @@ export type EditImageViewDto = {
 	frames: EditFrameDto[],
 	/**  画素の形式（`rgba8` など）。タイルは形式によらず RGBA8。 */
 	format: string | null,
+	/**  表示する色空間（`"srgb"` または `"display-p3"`）。 */
+	colorSpace: EditColorSpaceDto,
+	/**  非対応 ICC プロファイルのため sRGB で代替表示しているときの情報（警告欄用。保存は止めない）。 */
+	unmanagedColorProfile: EditUnmanagedColorProfileDto | null,
 	/**  タイルの 1 辺（256）。 */
 	tile: number,
 	changed: EditChangedDto,
@@ -2276,6 +2283,11 @@ export type EditStepResultDto_Serialize = {
 	view: EditViewOutcomeDto,
 	/**  知らせ（保存が終わった・失敗した、など）。 */
 	notices: string[],
+};
+
+/**  表示を sRGB で代替している非対応 ICC プロファイルの情報。 */
+export type EditUnmanagedColorProfileDto = {
+	name: string | null,
 };
 
 /**  版の一覧の行。 */

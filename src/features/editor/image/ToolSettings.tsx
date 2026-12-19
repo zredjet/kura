@@ -68,6 +68,7 @@ function ColorGroup() {
   const color = useToolStore((s) => s.color);
   const recent = useToolStore((s) => s.recent);
   const setColor = useToolStore((s) => s.setColor);
+  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return (
@@ -75,12 +76,21 @@ function ColorGroup() {
       <div className={styles.pickerAnchor}>
         <Swatch
           color={color}
+          colorSpace={colorSpace}
           large
           label={t.pickColor(toHex(color.rgba))}
           pressed={open}
           onClick={() => setOpen((v) => !v)}
         />
-        {open && <ColorPicker color={color} recent={recent} onChange={setColor} onClose={close} />}
+        {open && (
+          <ColorPicker
+            color={color}
+            colorSpace={colorSpace}
+            recent={recent}
+            onChange={setColor}
+            onClose={close}
+          />
+        )}
       </div>
       {recent.length > 0 && (
         <div className={styles.recent} role="group" aria-label={t.recent}>
@@ -88,6 +98,7 @@ function ColorGroup() {
             <Swatch
               key={`${c.rgba.join(',')}:${c.index ?? ''}`}
               color={c}
+              colorSpace={colorSpace}
               label={t.useRecent(toHex(c.rgba))}
               onClick={() => setColor(c)}
             />

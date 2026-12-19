@@ -17,11 +17,13 @@ import { create } from 'zustand';
 
 import { ja } from '../../../i18n/ja';
 import {
+  type EditColorSpaceDto,
   type EditFrameDto,
   type EditHistogramDto,
   type EditStepDto,
   type EditImageView,
   type EditImageViewport,
+  type EditUnmanagedColorProfileDto,
   histogramEdit,
   sampleEdit,
 } from '../../../ipc/edit';
@@ -62,7 +64,7 @@ export interface EditorCrop {
   returnTool: EditorTool;
 }
 
-/** 表示の要約（段・大きさ・フレーム・画素の形式）。 */
+/** 表示の要約（段・大きさ・フレーム・画素の形式・色空間）。 */
 export interface EditorView {
   rev: number;
   level: number;
@@ -70,6 +72,8 @@ export interface EditorView {
   fullHeight: number;
   frames: EditFrameDto[];
   format: string | null;
+  colorSpace: EditColorSpaceDto;
+  unmanagedColorProfile: EditUnmanagedColorProfileDto | null;
   fallback: string | null;
 }
 
@@ -128,6 +132,8 @@ export function summarizeView(view: EditImageView): EditorView {
     fullHeight: view.fullHeight,
     frames: view.frames,
     format: view.format,
+    colorSpace: view.colorSpace,
+    unmanagedColorProfile: view.unmanagedColorProfile,
     fallback: view.fallback,
   };
 }

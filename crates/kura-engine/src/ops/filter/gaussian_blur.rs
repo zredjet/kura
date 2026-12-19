@@ -11,7 +11,6 @@ use crate::error::{EngineError, Issues};
 use crate::imaging::linear;
 use crate::imaging::pixels::{channel_max, is_16, is_gray};
 use crate::imaging::resample::smooth_format;
-use crate::monitor::Monitor;
 use crate::op::{
     Applied, ApplyCx, Example, InferCx, Inferred, Numeric, Op, OpParams, ParamKind, ParamSchema,
     Signature, Unit, Work, spec,
@@ -22,7 +21,7 @@ use crate::ops::filter::{
         BlurPlan, BlurSpace, INV_SCALE_F64, SCALE, apply_blur, blur_reach, blur_work_bytes,
     },
 };
-use crate::ops::util::image_of;
+use crate::ops::util::{image_of, warn_assumed_linear};
 use crate::render::preview::Preview;
 use crate::render::region::{Area, FrameTiles, Reach, base_image, pick_of};
 use crate::shape::Shape;
@@ -126,13 +125,14 @@ fn write_blurred_row(
 fn apply_blur_value(
     p: &GaussianBlurParams,
     inputs: &[&Value],
-    mon: &dyn Monitor,
+    cx: &mut ApplyCx<'_>,
     region: Option<(&FrameTiles, Option<&Value>)>,
 ) -> Result<Value, EngineError> {
     let Some(plan) = BlurPlan::new(p.radius) else {
-        return filter::apply_identity(inputs, mon, region);
+        return filter::apply_identity(inputs, cx.mon, region);
     };
     let img = image_of(inputs[0], GaussianBlur::ID)?;
+    warn_assumed_linear(cx, &img.meta, None);
     let src = &img.px;
     let out_fmt = smooth_format(src.format());
     let tables = linear::tables(is_16(out_fmt));
@@ -148,7 +148,7 @@ fn apply_blur_value(
         src,
         &plan,
         BlurSpace::Linear,
-        mon,
+        cx.mon,
         pick_ref,
         |_tx, _ty, _y, blurred, dst| write_blurred_row(out_fmt, tables, blurred, dst),
     )?;
@@ -188,7 +188,7 @@ impl Op for GaussianBlur {
         inputs: &[&Value],
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
-        apply_blur_value(p, inputs, cx.mon, None).map(Applied::value)
+        apply_blur_value(p, inputs, cx, None).map(Applied::value)
     }
 
     fn work_bytes(p: &GaussianBlurParams, inputs: &[Shape], out: &Shape) -> Work {
@@ -249,7 +249,7 @@ impl Op for GaussianBlur {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        Some(apply_blur_value(p, inputs, cx.mon, Some((tiles, base))).map(Applied::value))
+        Some(apply_blur_value(p, inputs, cx, Some((tiles, base))).map(Applied::value))
     }
 
     fn preview(_p: &GaussianBlurParams) -> Preview {
@@ -277,6 +277,16 @@ mod tests {
     use crate::testing::render_single;
     use crate::value::{Image, ImageMeta, TILE};
 
+    fn blur_test(
+        p: &GaussianBlurParams,
+        inputs: &[&Value],
+        region: Option<(&FrameTiles, Option<&Value>)>,
+    ) -> Value {
+        let limits = crate::limits::Limits::default();
+        let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, crate::doc::RULES);
+        apply_blur_value(p, inputs, &mut cx, region).unwrap()
+    }
+
     /// 一様な不透明画像は、ガウス核（σ<2）でも 3 回箱ぼかし（σ≥2・大半径含む）でも変わらない。
     #[test]
     fn uniform_opaque_image_is_unchanged() {
@@ -298,8 +308,7 @@ mod tests {
                 meta: ImageMeta::default(),
             }));
             for &radius in &[0.3, 1.5, 2.0, 5.0, 40.0] {
-                let out = apply_blur_value(&GaussianBlurParams { radius }, &[&v], &NoMonitor, None)
-                    .unwrap();
+                let out = blur_test(&GaussianBlurParams { radius }, &[&v], None);
                 assert_eq!(
                     out.digest().unwrap(),
                     v.digest().unwrap(),
@@ -328,8 +337,7 @@ mod tests {
             px: r,
             meta: ImageMeta::default(),
         }));
-        let out =
-            apply_blur_value(&GaussianBlurParams { radius: 2.0 }, &[&v], &NoMonitor, None).unwrap();
+        let out = blur_test(&GaussianBlurParams { radius: 2.0 }, &[&v], None);
         let Value::Image(img) = out else { panic!() };
         let left = img.px.pixel(0, 0).unwrap()[0];
         let right = img.px.pixel(1, 0).unwrap()[0];
@@ -356,13 +364,7 @@ mod tests {
             px: r_rev,
             meta: ImageMeta::default(),
         }));
-        let out_rev = apply_blur_value(
-            &GaussianBlurParams { radius: 2.0 },
-            &[&v_rev],
-            &NoMonitor,
-            None,
-        )
-        .unwrap();
+        let out_rev = blur_test(&GaussianBlurParams { radius: 2.0 }, &[&v_rev], None);
         let Value::Image(img_rev) = out_rev else {
             panic!()
         };
@@ -383,7 +385,7 @@ mod tests {
         .generate()
         .unwrap();
         let p = GaussianBlurParams { radius: 40.0 }; // d=75, support=111 > 64
-        let full = apply_blur_value(&p, &[&input], &NoMonitor, None).unwrap();
+        let full = blur_test(&p, &[&input], None);
         let Value::Image(fimg) = &full else { panic!() };
 
         let patterns: &[&[(u32, u32)]] = &[
@@ -401,8 +403,7 @@ mod tests {
                 pick.insert(tx, ty);
             }
             let region_map = std::collections::BTreeMap::from([(0, pick.clone())]);
-            let part =
-                apply_blur_value(&p, &[&input], &NoMonitor, Some((&region_map, None))).unwrap();
+            let part = blur_test(&p, &[&input], Some((&region_map, None)));
             let Value::Image(pimg) = &part else { panic!() };
             for ty in 0..fimg.px.tiles_y() {
                 for tx in 0..fimg.px.tiles_x() {
@@ -461,8 +462,7 @@ mod tests {
             px: r,
             meta: ImageMeta::default(),
         }));
-        let out =
-            apply_blur_value(&GaussianBlurParams { radius: 1.5 }, &[&v], &NoMonitor, None).unwrap();
+        let out = blur_test(&GaussianBlurParams { radius: 1.5 }, &[&v], None);
         let Value::Image(img) = out else { panic!() };
         for y in 0..4 {
             for x in 0..8 {

@@ -25,6 +25,8 @@ pub const MANIFEST_HASH: &str = "5e1f7e575e1f7e575e1f7e575e1f7e575e1f7e575e1f7e5
 
 /// アルファ付き PNG の左上の画素（P6 で読む）。
 pub const PNG_TOP_LEFT: [u8; 4] = [255, 0, 0, 128];
+/// Display P3 PNG の画素（純粋な P3 赤。P9 で sRGB クランプされないことを検証する）。
+pub const P3_PIXEL: [u8; 4] = [255, 0, 0, 255];
 /// WAV のレートと長さ（P5 で照らす）。
 pub const WAV_RATE: u32 = 44_100;
 pub const WAV_FRAMES: u32 = 22_050;
@@ -77,6 +79,8 @@ fn build(out: &Path, web: Option<&Path>, font: Option<&Path>) -> Result<String, 
     };
 
     let png = place(&alpha_png(), "png")?;
+    let p3_png = place(&p3_iccp_png(), "png")?;
+    let p3_cicp = place(&p3_cicp_png(), "png")?;
     let jpeg_bytes = jpeg(64, 48)?;
     let jpg = place(&jpeg_bytes, "jpg")?;
     let (wav_bytes, samples) = wav();
@@ -94,8 +98,8 @@ fn build(out: &Path, web: Option<&Path>, font: Option<&Path>) -> Result<String, 
         }
     };
 
-    // 画像の 2 件には JPEG のサムネイル（s・l）を置く
-    for item in [&png, &jpg] {
+    // 画像の 3 件には JPEG のサムネイル（s・l）を置く
+    for item in [&png, &jpg, &p3_png] {
         let h = hex(&item.hash);
         write(&layout.thumb_path(&h, ThumbSize::Small), &jpeg_bytes)?;
         write(&layout.thumb_path(&h, ThumbSize::Large), &jpeg_bytes)?;
@@ -109,19 +113,23 @@ fn build(out: &Path, web: Option<&Path>, font: Option<&Path>) -> Result<String, 
         .join(format!("{wav_hex}.peaks"));
     write(&peaks_path, &peaks(&samples)?)?;
 
-    insert_items(
+    let item_ids = insert_items(
         &library,
         &[
             (&png, "image", Some((4, 4)), None, "ready", "alpha"),
             (&jpg, "image", Some((64, 48)), None, "ready", "photo"),
             (&wav, "audio", None, Some(500), "failed", "tone"),
+            (&p3_png, "image", Some((4, 4)), None, "ready", "p3"),
         ],
     )?;
+    let p3_item_id = item_ids[3];
 
     let entry = |p: &Placed| serde_json::json!({ "hash": hex(&p.hash), "ext": p.ext });
     let manifest = serde_json::json!({
         "version": 1,
         "png": { "hash": hex(&png.hash), "width": 4, "topLeft": PNG_TOP_LEFT },
+        "p3Png": { "hash": hex(&p3_png.hash), "itemId": p3_item_id, "width": 4, "pixel": P3_PIXEL },
+        "p3Cicp": { "hash": hex(&p3_cicp.hash), "width": 4, "pixel": P3_PIXEL },
         "jpg": { "hash": hex(&jpg.hash), "width": 64 },
         "wav": { "hash": wav_hex, "rate": WAV_RATE, "frames": WAV_FRAMES },
         "svg": entry(&svg),
@@ -152,7 +160,7 @@ type Row<'a> = (
     &'static str,
 );
 
-fn insert_items(library: &Library, rows: &[Row<'_>]) -> Result<(), String> {
+fn insert_items(library: &Library, rows: &[Row<'_>]) -> Result<Vec<i64>, String> {
     let now = now_ms();
     let rows: Vec<_> = rows
         .iter()
@@ -177,6 +185,7 @@ fn insert_items(library: &Library, rows: &[Row<'_>]) -> Result<(), String> {
                                     original_name, source_site, imported_at, updated_at, thumb_state, proxy_state)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'local', ?10, ?10, ?11, 'not_needed')",
             )?;
+            let mut ids = Vec::with_capacity(rows.len());
             for (hash, ext, bytes, kind, size, duration, thumb, title) in rows {
                 stmt.execute(rusqlite::params![
                     hash,
@@ -191,8 +200,9 @@ fn insert_items(library: &Library, rows: &[Row<'_>]) -> Result<(), String> {
                     now,
                     thumb,
                 ])?;
+                ids.push(tx.last_insert_rowid());
             }
-            Ok(())
+            Ok(ids)
         })
         .map_err(|e| e.to_string())
 }
@@ -227,6 +237,169 @@ fn alpha_png() -> Vec<u8> {
     png_chunk(&mut out, b"IDAT", &zlib_stored(&raw));
     png_chunk(&mut out, b"IEND", &[]);
     out
+}
+
+/// 自己完結の標準 Display P3 ICC v4 プロファイル（D50 順応原色・Bradford chad・sRGB para type 3 TRC）。
+/// OS ファイルに依存せず、ColorSync / WebKit / kura-engine のすべてが Display P3 と認識する。
+fn display_p3_icc() -> Vec<u8> {
+    fn mluc_tag(text: &str) -> Vec<u8> {
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let mut t = Vec::with_capacity(28 + utf16.len());
+        t.extend_from_slice(b"mluc\0\0\0\0");
+        t.extend_from_slice(&1u32.to_be_bytes()); // record count
+        t.extend_from_slice(&12u32.to_be_bytes()); // record size
+        t.extend_from_slice(b"enUS");
+        t.extend_from_slice(&(utf16.len() as u32).to_be_bytes());
+        t.extend_from_slice(&28u32.to_be_bytes());
+        t.extend_from_slice(&utf16);
+        t
+    }
+    fn xyz_tag(x: i32, y: i32, z: i32) -> Vec<u8> {
+        let mut t = Vec::with_capacity(20);
+        t.extend_from_slice(b"XYZ \0\0\0\0");
+        t.extend_from_slice(&x.to_be_bytes());
+        t.extend_from_slice(&y.to_be_bytes());
+        t.extend_from_slice(&z.to_be_bytes());
+        t
+    }
+    fn srgb_para_tag() -> Vec<u8> {
+        let mut t = Vec::with_capacity(32);
+        t.extend_from_slice(b"para\0\0\0\0");
+        t.extend_from_slice(&3u16.to_be_bytes()); // funcType 3 (sRGB 区分関数)
+        t.extend_from_slice(&0u16.to_be_bytes());
+        // g=2.4, a=1/1.055, b=0.055/1.055, c=1/12.92, d=0.04045（s15Fixed16）
+        for v in [
+            0x0002_6666i32,
+            0x0000_f2a7,
+            0x0000_0d59,
+            0x0000_13d0,
+            0x0000_0a5b,
+        ] {
+            t.extend_from_slice(&v.to_be_bytes());
+        }
+        t
+    }
+    fn bradford_d65_to_d50_chad() -> Vec<u8> {
+        let mut t = Vec::with_capacity(44);
+        t.extend_from_slice(b"sf32\0\0\0\0");
+        for v in [
+            0x0001_0c42i32,
+            0x0000_05de,
+            -0x0000_0cda,
+            0x0000_0793,
+            0x0000_fd90,
+            -0x0000_045e,
+            -0x0000_025d,
+            0x0000_03dc,
+            0x0000_c06e,
+        ] {
+            t.extend_from_slice(&v.to_be_bytes());
+        }
+        t
+    }
+
+    let desc = mluc_tag("Display P3");
+    let cprt = mluc_tag("CC0");
+    let wtpt = xyz_tag(0x0000_f6d6, 0x0001_0000, 0x0000_d32d);
+    let rxyz = xyz_tag(0x0000_83df, 0x0000_3dbf, -0x0000_0045);
+    let gxyz = xyz_tag(0x0000_4abf, 0x0000_b137, 0x0000_0ab9);
+    let bxyz = xyz_tag(0x0000_2838, 0x0000_110b, 0x0000_c8b9);
+    let trc = srgb_para_tag();
+    let chad = bradford_d65_to_d50_chad();
+
+    let tag_count = 10u32;
+    let mut table = Vec::with_capacity(tag_count as usize * 12);
+    let mut body = Vec::new();
+    let body_start = 128 + 4 + tag_count as usize * 12;
+
+    let mut append_tag = |data: &[u8]| -> (u32, u32) {
+        let off = (body_start + body.len()) as u32;
+        body.extend_from_slice(data);
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        (off, data.len() as u32)
+    };
+    let (desc_off, desc_sz) = append_tag(&desc);
+    let (cprt_off, cprt_sz) = append_tag(&cprt);
+    let (wtpt_off, wtpt_sz) = append_tag(&wtpt);
+    let (rxyz_off, rxyz_sz) = append_tag(&rxyz);
+    let (gxyz_off, gxyz_sz) = append_tag(&gxyz);
+    let (bxyz_off, bxyz_sz) = append_tag(&bxyz);
+    let (trc_off, trc_sz) = append_tag(&trc);
+    let (chad_off, chad_sz) = append_tag(&chad);
+
+    for (sig, off, sz) in [
+        (b"desc", desc_off, desc_sz),
+        (b"cprt", cprt_off, cprt_sz),
+        (b"wtpt", wtpt_off, wtpt_sz),
+        (b"rXYZ", rxyz_off, rxyz_sz),
+        (b"gXYZ", gxyz_off, gxyz_sz),
+        (b"bXYZ", bxyz_off, bxyz_sz),
+        (b"rTRC", trc_off, trc_sz),
+        (b"gTRC", trc_off, trc_sz),
+        (b"bTRC", trc_off, trc_sz),
+        (b"chad", chad_off, chad_sz),
+    ] {
+        table.extend_from_slice(sig);
+        table.extend_from_slice(&off.to_be_bytes());
+        table.extend_from_slice(&sz.to_be_bytes());
+    }
+
+    let total = (body_start + body.len()) as u32;
+    let mut header = vec![0u8; 128];
+    header[0..4].copy_from_slice(&total.to_be_bytes());
+    header[8..12].copy_from_slice(&[4, 0, 0, 0]); // v4.0
+    header[12..16].copy_from_slice(b"mntr");
+    header[16..20].copy_from_slice(b"RGB ");
+    header[20..24].copy_from_slice(b"XYZ ");
+    header[36..40].copy_from_slice(b"acsp");
+    // PCS illuminant D50
+    header[68..72].copy_from_slice(&0x0000_f6d6i32.to_be_bytes());
+    header[72..76].copy_from_slice(&0x0001_0000i32.to_be_bytes());
+    header[76..80].copy_from_slice(&0x0000_d32di32.to_be_bytes());
+
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&tag_count.to_be_bytes());
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// 4×4 単色（[`P3_PIXEL`]）の RGBA PNG。任意の補助チャンク（`iCCP` や `cICP`）を IDAT の前に挟む。
+fn solid_p3_png(color_chunk: (&[u8; 4], &[u8])) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for _y in 0..4u8 {
+        raw.push(0); // フィルタなし
+        for _x in 0..4u8 {
+            raw.extend_from_slice(&P3_PIXEL);
+        }
+    }
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&4u32.to_be_bytes());
+    ihdr.extend_from_slice(&4u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 ビット・RGBA
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    png_chunk(&mut out, b"IHDR", &ihdr);
+    png_chunk(&mut out, color_chunk.0, color_chunk.1);
+    png_chunk(&mut out, b"IDAT", &zlib_stored(&raw));
+    png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// 4×4 の Display P3 `iCCP` 付き PNG（全画素 [`P3_PIXEL`]）。
+fn p3_iccp_png() -> Vec<u8> {
+    let icc = display_p3_icc();
+    let mut data = Vec::with_capacity(12 + icc.len());
+    data.extend_from_slice(b"Display P3\0\0"); // 名前 + NUL + 圧縮方式 0 (zlib)
+    data.extend_from_slice(&zlib_stored(&icc));
+    solid_p3_png((b"iCCP", &data))
+}
+
+/// 4×4 の Display P3 `cICP` のみ付き PNG（primaries=12 P3, transfer=13 sRGB, matrix=0 RGB, full_range=1）。
+fn p3_cicp_png() -> Vec<u8> {
+    solid_p3_png((b"cICP", &[12, 13, 0, 1]))
 }
 
 fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -442,6 +615,8 @@ mod tests {
         // 置いたものは中身のハッシュの名前
         for (key, ext) in [
             ("png", "png"),
+            ("p3Png", "png"),
+            ("p3Cicp", "png"),
             ("jpg", "jpg"),
             ("wav", "wav"),
             ("svg", "svg"),
@@ -517,7 +692,7 @@ mod tests {
         let svg = content(&layout, manifest["svg"]["hash"].as_str().unwrap(), "svg");
         assert!(String::from_utf8(svg).unwrap().contains("svg-script-ran"));
 
-        // DB には今の 3 種だけ（サムネイルは画像の 2 件）
+        // DB には 4 件（画像 3 件・音声 1 件。p3Png は itemId が目録に載る）
         let rows: Vec<(String, String)> = library
             .db()
             .read(|c| {
@@ -533,9 +708,11 @@ mod tests {
             [
                 ("image".into(), "ready".into()),
                 ("image".into(), "ready".into()),
-                ("audio".into(), "failed".into())
+                ("audio".into(), "failed".into()),
+                ("image".into(), "ready".into()),
             ]
         );
+        assert_eq!(manifest["p3Png"]["itemId"].as_i64(), Some(4));
         let png_hex = manifest["png"]["hash"].as_str().unwrap();
         assert!(layout.thumb_path(png_hex, ThumbSize::Small).is_file());
 

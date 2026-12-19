@@ -193,7 +193,7 @@ bindings.ts には、コマンドとイベントのほかに Rust の表を定�
 | `/pcm/{hash}/{start}-{end}` | 試聴用の PCM（WAV。フレーム `[start, end)`。その場で作る。M11） | キャッシュしない（`no-store`）。Range は見ない |
 | `/anim/{hash}/{版}` | アニメの帯の PNG（`anim/ab/<hash>-<版>.png`。`item_anim_get` が書く。今の版は 1。M11） | `immutable`（格子の帯は `?r={rev}` で区別する） |
 | `/wave/{hash}/{版}` | グリッドの実波形（48 本の棒のアルファの PNG、576 × 132。波形の段のファイルからその場で作る。今の形の版は 1。M13） | `immutable`。段のファイルがなければ 404 |
-| `/edit/{session}/{rev}/{段}/{frame}/{tx}/{ty}` | エディタの表示のタイル（1 辺 256・フレームの画像の座標の RGBA8。`{ty}` か `{ty}.rgba` は行を詰めた非圧縮、`{ty}.png` は PNG。その場で表示の値から作る。M12） | `immutable`。Range は見ない |
+| `/edit/{session}/{rev}/{段}/{frame}/{tx}/{ty}` | エディタの表示のタイル（1 辺 256・フレームの画像の座標の RGBA8。`{ty}` か `{ty}.rgba` は行を詰めた非圧縮、`{ty}.png` は PNG［表示色空間が Display P3 のとき元 ICC を `iCCP` 埋め込み］。その場で表示の値から作る。M12・M19 段 6） | `immutable`。Range は見ない |
 | `/edit/{session}/{rev}/pcm/{start}-{end}` | 音声のエディタの出力の PCM（WAV。フレーム `[start, end)`。公開した今か直前の表示の値から、その場で作る。M13） | キャッシュしない（`no-store`）。Range は見ない |
 | `/edit/{session}/input/pcm/{start}-{end}` | 音声のエディタの元（文書の入力）の PCM（WAV。聞き比べの「元」。M13） | 同上 |
 | `/edit/{session}/audition/{auditionId}/pcm/{start}-{end}` | 音声のエディタの試聴の PCM（WAV。一時的に外して聞く音。公開した今か直前の試聴の値から、その場で作る。M17 段 6） | 同上 |
@@ -266,7 +266,7 @@ object-src 'none'; frame-src 'none'
 
 ### 4.2 WebKit での合否の基準（selftest。M11）
 
-`kura-devtools selftest-library` で作ったライブラリを `KURA_LIBRARY` で開き、`VITE_KURA_SELFTEST=1` のフロント（`src/dev/selftest.ts`）が次を順に試して `bench_report('selftest', …)` でログに書く（§13）。`build`＝`pnpm tauri build --debug --no-bundle`（tauri://localhost から読み、CSP が付く）、`dev`＝`pnpm tauri dev`（http://localhost:1430、CSP なし）。合格の条件は、P1〜P8 が両方で通り、F1〜F4 が両方で止まり、予期しない CSP の違反（`securitypolicyviolation`）が 0 件で、main への応答のログすべてに ACAO があること。1 つでも外れたら種類の追加に進まない。
+`kura-devtools selftest-library` で作ったライブラリを `KURA_LIBRARY` で開き、`VITE_KURA_SELFTEST=1` のフロント（`src/dev/selftest.ts`）が次を順に試して `bench_report('selftest', …)` でログに書く（§13）。`build`＝`pnpm tauri build --debug --no-bundle`（tauri://localhost から読み、CSP が付く）、`dev`＝`pnpm tauri dev`（http://localhost:1430、CSP なし）。合格の条件は、P1〜P9 が両方で通り、F1〜F4 が両方で止まり、予期しない CSP の違反（`securitypolicyviolation`）が 0 件で、main への応答のログすべてに ACAO があること。1 つでも外れたら種類の追加に進まない。
 
 **通るべきもの**
 
@@ -280,6 +280,7 @@ object-src 'none'; frame-src 'none'
 | P6 | `<img crossOrigin="anonymous">` で PNG を読み、canvas の `getImageData` | 汚れずに読め、左上の画素が [255, 0, 0, 128] | `img-src kura:`、ACAO |
 | P7 | CSS の `mask-image: url(kura://…/file/{png})`（フォントのサムネイルの色付けと同じ形） | 違反がなく、要求が `Origin` 付きで 200・ACAO がアプリの origin（ログの `p=P7`。CSS の画像の読み込みはページから見えず、WebKit は kura:// の Resource Timing を残さない） | `img-src kura:`、ACAO（mask の画像は CORS で読む） |
 | P8 | 既存の invoke（`appearance_get`）と、結果の報告（`bench_report`） | 通る | `connect-src ipc: http://ipc.localhost` |
+| P9 | Display P3 表示の自動検証（M19 段 6）：`getContext('2d', { colorSpace: 'display-p3' })`、双方向 sRGB↔P3、`createImageBitmap(ImageData('display-p3'))`、筆の仮描画、`kura://` の `iCCP`・`cICP` P3 PNG、同一 canvas 初回ロック、CSS `color(display-p3 …)`・`linear-gradient(in display-p3 to right, …)`、実エディタ `editOpen` → `/edit/...` RGBA8・PNG タイル → `image.convert(gray8)` の sRGB 切替 | 双方向変換で sRGB 赤 `[234,51,35,255]`・P3 赤 `[255,0,0,255]` を識別でき、RGBA8・PNG 両タイル経路とも `[255,0,0,255]`（±2）を保持し、`gray8` 変換で `srgb` へ切り替わる | `connect-src kura:`・`img-src kura:`・ACAO・`connect-src ipc:` |
 
 **止まるべきもの**
 
@@ -313,6 +314,7 @@ object-src 'none'; frame-src 'none'
 - 独自の scheme には事前確認（OPTIONS）を送らない（POST・PUT・DELETE もそのまま届いた。M11 の調べと同じ）。OPTIONS が来るのはページが自分で送ったときだけ。
 - 通常のビルド（`VITE_KURA_SELFTEST` なし）の出力には selftest のコードが入らない（条件の中の動的 import が消える）。
 - M11 の最後のコミットでも build（`VITE_KURA_SELFTEST=1 VITE_KURA_CHECK=1`）で確かめた：P1〜P8 が通り、F1・F3・F4 が止まり、予期しない違反 0 件、main への応答 34 件すべてに ACAO。F2 はビルドのときに `VITE_KURA_SELFTEST_F2` を渡さなかったので見送った（受け付けの判定は段 1 から変えていない）。
+- M19 段 6（2026-12-20）で `P9` を追加し、macOS 26 実機 build（`tauri://localhost`・CSP 有効）で P1〜P9 合格・F1/F3/F4 遮断・予期しない違反 0 件・`stayed: true` を確認した（実エディタ E2E Probe G で RGBA8 タイル `[255,0,0,255]`・PNG タイル `[255,0,0,255]`・`gray8` 変換 `srgb` 切替を確認。なお `createImageBitmap(p3Canvas)` のみ `[234,51,35,255]` へクランプされるため使わない。`docs/editing.md` §19.10・ADR-257）。
 
 ## 5. ジョブ
 

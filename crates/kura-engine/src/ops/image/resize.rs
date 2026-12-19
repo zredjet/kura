@@ -6,7 +6,7 @@
 //!   平滑なフィルタは Indexed8 を Rgba8 にする（推論で分かるので、エディタはパレットが失われることを先に知らせられる）。
 //! - 大きさが変わらない軸は混ぜない（重みは恒等）。ただし値は線形光の乗算済みを通るので、片方の軸だけ変わるときは
 //!   α = 0 の画素の色は 0 になる。両方とも変わらないときは、混ぜずにそのまま通す（Indexed8 は Rgba8 に広げるだけ）。
-//! - 平滑なフィルタは sRGB の伝達関数で混ぜる。ICC が sRGB に見えない画像は、そうみなしたことを警告する（`ColorSpaceAssumed`）。
+//! - 平滑なフィルタは sRGB の伝達関数で混ぜる。ICC が sRGB・Display P3 系の伝達関数に見えない画像は、そうみなしたことを警告する（`ColorSpaceAssumed`）。
 //! - メタデータは倍率で写す（格子は割り切れるときだけ残る。§6）。
 
 use std::sync::Arc;
@@ -208,21 +208,8 @@ fn resize_value(
             }
         }
         (f, _) => {
-            // v1 は色の変換をしないので、sRGB でない ICC の画像は sRGB とみなして混ぜたことを知らせる（§5.2）
-            if img
-                .meta
-                .icc
-                .as_deref()
-                .is_some_and(|icc| !crate::imaging::icc::is_srgb(icc))
-            {
-                cx.warn(
-                    crate::error::Issue::warning(
-                        IssueCode::ColorSpaceAssumed,
-                        "sRGB でない色空間の画像を、sRGB とみなして混ぜました",
-                    )
-                    .param("filter"),
-                );
-            }
+            // v1 は色の変換をしないので、sRGB・Display P3 系以外の伝達関数の画像は sRGB とみなして計算したことを知らせる（§5.2・§19.6）
+            crate::ops::util::warn_assumed_linear(cx, &img.meta, Some("filter"));
             match &region {
                 None => resize_smooth(&img.px, ow, oh, f.imaging(), cx.mon)?,
                 Some((pick, base)) => {

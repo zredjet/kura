@@ -57,13 +57,14 @@ pub use audio::{AudioViewInfo, ChangedSpans};
 pub use histogram::{DisplayHistogram, histogram};
 pub use tile::{TileError, TileFormat, TileRequest};
 pub use view::{
-    AudioViewport, ChangedTiles, DocDelta, FrameInfo, ImageViewInfo, ImageViewport, LogSummary,
-    NodeSummary, TILE, ViewInfo, Viewport,
+    AudioViewport, ChangedTiles, DisplayColorSpace, DocDelta, FrameInfo, ImageViewInfo,
+    ImageViewport, LogSummary, NodeSummary, TILE, UnmanagedColorProfile, ViewInfo, Viewport,
 };
 
 use self::autosave::{Autosave, DraftJob};
 use self::view::{
-    changed_tiles, doc_delta, format_name, frames_of, shape_size, view_area, view_level,
+    changed_tiles, display_color_space, doc_delta, format_name, frames_of, shape_size,
+    unmanaged_color_profile, view_area, view_level,
 };
 use super::save::{Base, SaveAction, SaveRequest, check_doc, pending_save, start_save};
 use super::versions::{self, FileState, VersionKind};
@@ -1133,6 +1134,8 @@ impl Editor {
             Ok(vr) => {
                 let rev = st.session.rev().0;
                 let value = vr.view.value();
+                let icc = value.image_meta().and_then(|m| m.icc.as_deref());
+                let icc_slice = icc.map(Vec::as_slice);
                 let info = ImageViewInfo {
                     rev,
                     level: vr.level(),
@@ -1141,6 +1144,8 @@ impl Editor {
                     canvas: shape_size(&value.shape()),
                     frames: frames_of(value),
                     format: format_name(value),
+                    color_space: display_color_space(value.format(), icc_slice),
+                    unmanaged_color_profile: unmanaged_color_profile(icc_slice),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,

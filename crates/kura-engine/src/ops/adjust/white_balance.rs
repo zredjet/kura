@@ -79,6 +79,7 @@ impl WhiteBalanceParams {
 
 impl Adjust for WhiteBalanceParams {
     const NAME: &'static str = WhiteBalance::ID;
+    const LINEAR: bool = true;
 
     fn identity(&self) -> bool {
         self.temperature == 0.0 && self.tint == 0.0
@@ -138,7 +139,7 @@ impl Op for WhiteBalance {
         inputs: &[&Value],
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
-        adjust::apply(p, inputs, cx.mon, None).map(Applied::value)
+        adjust::apply(p, inputs, cx, None).map(Applied::value)
     }
 
     fn examples() -> Vec<Example<WhiteBalanceParams>> {
@@ -207,7 +208,7 @@ impl Op for WhiteBalance {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        Some(adjust::apply(p, inputs, cx.mon, Some((tiles, base))).map(Applied::value))
+        Some(adjust::apply(p, inputs, cx, Some((tiles, base))).map(Applied::value))
     }
 
     fn preview(_p: &WhiteBalanceParams) -> Preview {

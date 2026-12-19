@@ -1,5 +1,5 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_eq_args`・`fuzz_dyn_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
@@ -28,7 +28,7 @@ use kura_engine::testfiles::{ApngFrame, AseCel, AseFrame, AseLayer, FileGen, Gif
 use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
-    fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args,
+    fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
     fuzz_inflate, fuzz_lzw, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_recipe, fuzz_state_table,
     fuzz_svg_text,
 };
@@ -724,6 +724,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![0; 1],
             ],
         ),
+        // M19 段 6：ICC プロファイル読み取り・分類（cargo-fuzz の対象も icc）
+        ("icc", icc_seeds()),
         // M16 段 7：PNG・APNG の書き出し（cargo-fuzz の対象も png_write）。頭の 8 バイトで形を決め、残りが画素
         (
             "png_write",
@@ -1381,6 +1383,8 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_png_write(input)
     } else if target == "lzw" {
         fuzz_lzw(input)
+    } else if target == "icc" {
+        fuzz_icc(input)
     } else if target == "svg_text" {
         fuzz_svg_text(input)
     } else if let Some(format) = target.strip_prefix("encode_") {
@@ -1481,6 +1485,7 @@ fn export_seeds() {
             || target == "deflate"
             || target == "png_write"
             || target == "lzw"
+            || target == "icc"
             || target.starts_with("encode_")
         {
             target.to_string()
@@ -1761,4 +1766,137 @@ fn dynamics_seeds_pass_their_targets() {
     for s in get("state_table") {
         fuzz_state_table(&s).unwrap();
     }
+}
+
+/// ICC プロファイルの種（Display P3・sRGB v2・GraySrgb・CLUT・多言語 mluc）。
+fn icc_seeds() -> Vec<Vec<u8>> {
+    use kura_engine::imaging::linear::srgb_to_linear;
+
+    let pack_s15 = |v: f64| ((v * 65_536.0).round() as i32).to_be_bytes();
+    let xyz = |v: [f64; 3]| -> Vec<u8> {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        for c in v {
+            t.extend_from_slice(&pack_s15(c));
+        }
+        t
+    };
+    let desc_ascii = |text: &str| -> Vec<u8> {
+        let mut b = text.as_bytes().to_vec();
+        b.push(0);
+        let mut t = b"desc\0\0\0\0".to_vec();
+        t.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        t.extend_from_slice(&b);
+        t
+    };
+    let mluc = |entries: &[(&[u8; 4], &str)]| -> Vec<u8> {
+        let mut t = b"mluc\0\0\0\0".to_vec();
+        t.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+        t.extend_from_slice(&12u32.to_be_bytes());
+        let mut strings = Vec::new();
+        let base = 16 + entries.len() * 12;
+        for (loc, text) in entries {
+            let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            t.extend_from_slice(*loc);
+            t.extend_from_slice(&(utf16.len() as u32).to_be_bytes());
+            t.extend_from_slice(&((base + strings.len()) as u32).to_be_bytes());
+            strings.extend_from_slice(&utf16);
+        }
+        t.extend_from_slice(&strings);
+        t
+    };
+    let para_srgb = || -> Vec<u8> {
+        let mut t = b"para\0\0\0\0".to_vec();
+        t.extend_from_slice(&3u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        for p in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.040_45] {
+            t.extend_from_slice(&pack_s15(p));
+        }
+        t
+    };
+    let curv_srgb = |n: usize| -> Vec<u8> {
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&(n as u32).to_be_bytes());
+        for i in 0..n {
+            let y = (srgb_to_linear(i as f64 / (n - 1) as f64) * 65_535.0).round() as u16;
+            t.extend_from_slice(&y.to_be_bytes());
+        }
+        t
+    };
+    let build = |cs: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]| -> Vec<u8> {
+        let mut h = vec![0u8; 128];
+        h[16..20].copy_from_slice(cs);
+        h[20..24].copy_from_slice(b"XYZ ");
+        h[36..40].copy_from_slice(b"acsp");
+        let mut table = (tags.len() as u32).to_be_bytes().to_vec();
+        let mut body = Vec::new();
+        let base = 132 + tags.len() * 12;
+        for (sig, data) in tags {
+            table.extend_from_slice(*sig);
+            table.extend_from_slice(&((base + body.len()) as u32).to_be_bytes());
+            table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let mut out = [h, table, body].concat();
+        let len = out.len() as u32;
+        out[0..4].copy_from_slice(&len.to_be_bytes());
+        out
+    };
+    let trc = para_srgb();
+    let lut = curv_srgb(64);
+    vec![
+        build(
+            b"RGB ",
+            &[
+                (
+                    b"desc",
+                    mluc(&[(b"jaJP", "ディスプレイ P3"), (b"enUS", "Display P3")]),
+                ),
+                (b"wtpt", xyz([0.964_2, 1.0, 0.824_9])),
+                (b"rXYZ", xyz([0.515_121, 0.241_196, -0.001_053])),
+                (b"gXYZ", xyz([0.291_977, 0.692_245, 0.041_885])),
+                (b"bXYZ", xyz([0.157_104, 0.066_574, 0.784_073])),
+                (b"rTRC", trc.clone()),
+                (b"gTRC", trc.clone()),
+                (b"bTRC", trc.clone()),
+            ],
+        ),
+        build(
+            b"RGB ",
+            &[
+                (b"desc", desc_ascii("sRGB Profile")),
+                (b"wtpt", xyz([0.950_45, 1.0, 1.089_05])),
+                (b"rXYZ", xyz([0.436_07, 0.222_50, 0.013_93])),
+                (b"gXYZ", xyz([0.385_06, 0.716_87, 0.097_10])),
+                (b"bXYZ", xyz([0.143_07, 0.060_61, 0.714_17])),
+                (b"rTRC", lut.clone()),
+                (b"gTRC", lut.clone()),
+                (b"bTRC", lut.clone()),
+            ],
+        ),
+        build(
+            b"GRAY",
+            &[
+                (b"desc", desc_ascii("Generic Gray Gamma 2.2 Profile")),
+                (b"wtpt", xyz([0.950_45, 1.0, 1.089_05])),
+                (b"kTRC", lut),
+            ],
+        ),
+        build(
+            b"RGB ",
+            &[
+                (b"desc", mluc(&[(b"enUS", "CLUT P3")])),
+                (b"A2B0", vec![0u8; 32]),
+            ],
+        ),
+        build(
+            b"\0\0\0\0",
+            &[(
+                b"desc",
+                mluc(&[(b"jaJP", "ディスプレイ P3"), (b"enUS", "Display P3")]),
+            )],
+        ),
+    ]
 }

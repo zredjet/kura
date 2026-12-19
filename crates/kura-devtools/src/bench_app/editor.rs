@@ -1528,6 +1528,8 @@ mod tests {
                 duration_ms: None,
             }],
             format: None,
+            color_space: kura_core::edit::editor::DisplayColorSpace::Srgb,
+            unmanaged_color_profile: None,
             tile: 256,
             changed,
             meta_changed: false,

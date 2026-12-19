@@ -102,7 +102,7 @@ impl Op for Threshold {
         inputs: &[&Value],
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
-        adjust::apply(p, inputs, cx.mon, None).map(Applied::value)
+        adjust::apply(p, inputs, cx, None).map(Applied::value)
     }
 
     fn examples() -> Vec<Example<ThresholdParams>> {
@@ -150,7 +150,7 @@ impl Op for Threshold {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        Some(adjust::apply(p, inputs, cx.mon, Some((tiles, base))).map(Applied::value))
+        Some(adjust::apply(p, inputs, cx, Some((tiles, base))).map(Applied::value))
     }
 
     fn preview(_p: &ThresholdParams) -> Preview {

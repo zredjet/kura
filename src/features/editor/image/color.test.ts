@@ -35,5 +35,18 @@ describe('色の計算', () => {
     expect(cssColor([1, 2, 3, 255])).toBe('rgba(1, 2, 3, 1)');
     expect(cssColor([1, 2, 3, 0])).toBe('rgba(1, 2, 3, 0)');
     expect(hueStops()).toHaveLength(7);
+
+    // Display P3：不透明は color(display-p3 r g b)、半透明はスラッシュ構文
+    expect(cssColor([255, 0, 0, 255], 'display-p3')).toBe('color(display-p3 1 0 0)');
+    expect(cssColor([255, 0, 0, 128], 'display-p3')).toBe('color(display-p3 1 0 0 / 0.502)');
+    // 全 256 階調が小数 5 桁で 8-bit に一意に往復する
+    for (let v = 0; v <= 255; v++) {
+      const m = /^color\(display-p3 ([\d.]+) /.exec(cssColor([v, 0, 0, 255], 'display-p3'));
+      expect(m).not.toBeNull();
+      expect(Math.round(Number(m?.[1]) * 255)).toBe(v);
+    }
+    const p3Stops = hueStops('display-p3');
+    expect(p3Stops).toHaveLength(7);
+    expect(p3Stops.every((s) => s.startsWith('color(display-p3 '))).toBe(true);
   });
 });

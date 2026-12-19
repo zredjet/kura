@@ -81,6 +81,7 @@ export function EditorCanvas() {
   const imageRect = useImageStore((s) => s.imageRect);
   const temporary = useImageStore((s) => s.temporary);
   const drawing = useImageStore((s) => s.drawing);
+  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
   const phase = useEditorStore((s) => s.phase);
   const tool = useToolStore((s) => s.tool);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
@@ -122,9 +123,15 @@ export function EditorCanvas() {
       observer.disconnect();
       window.removeEventListener('resize', measure);
       ratio?.removeEventListener('change', onRatio);
+      // 色空間切替による <canvas> 再マウント等でポインタ捕捉が途切れても操作不能にならないよう安全に解除する
+      if (pan.current !== null) {
+        pan.current = null;
+        setPanning(false);
+      }
+      if (controller.drawing) strokeCancel();
       controller.detach(canvas);
     };
-  }, [openId, phase]);
+  }, [openId, phase, colorSpace]);
 
   // ホイール（動かす・⌃で拡大縮小）とピンチ。ページの拡大・戻るの身ぶりを止めるため passive にしない
   useEffect(() => {
@@ -246,6 +253,7 @@ export function EditorCanvas() {
     <div ref={hostRef} className={styles.canvasHost} data-cursor={cursor}>
       <div ref={checkerRef} className={styles.checker} hidden aria-hidden="true" />
       <canvas
+        key={`${openId}:${colorSpace}`}
         ref={canvasRef}
         className={styles.canvas}
         role="img"
