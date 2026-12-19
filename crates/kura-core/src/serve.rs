@@ -81,6 +81,17 @@ pub enum Route {
         ty: u32,
         png: bool,
     },
+    /// 画像エディタの比較表示のタイル（M19 段 7）：`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}[.png|.rgba]`。
+    /// `key` は比較対象の出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。中身は不変（immutable）。
+    EditCompare {
+        session: String,
+        key: String,
+        level: u8,
+        frame: u32,
+        tx: u32,
+        ty: u32,
+        png: bool,
+    },
     /// 音声のエディタの出力の PCM（M13 段 4）：公開した今か直前の rev の、出力のフレーム `[start, end)`（`start < end`）。
     EditPcm {
         session: String,
@@ -149,6 +160,7 @@ impl Route {
                 | Self::Anim { .. }
                 | Self::Wave { .. }
                 | Self::Edit { .. }
+                | Self::EditCompare { .. }
                 | Self::EditPeaks { .. }
                 | Self::EditSpec { .. }
                 | Self::EditDyn { .. }
@@ -164,6 +176,7 @@ impl Route {
             | Self::Anim { .. }
             | Self::Wave { .. }
             | Self::Edit { .. }
+            | Self::EditCompare { .. }
             | Self::EditPeaks { .. }
             | Self::EditSpec { .. }
             | Self::EditDyn { .. } => Some(IMMUTABLE),
@@ -259,6 +272,34 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
             key: key.to_string(),
             bin,
             tile,
+        });
+    }
+    if second == "compare" {
+        let key = parts.next().filter(|k| is_audition_id(k))?.to_string();
+        let level = u8::try_from(parse_decimal(parts.next()?)?)
+            .ok()
+            .filter(|l| *l <= MAX_LEVEL)?;
+        let frame = u32::try_from(parse_decimal(parts.next()?)?).ok()?;
+        let tx = u32::try_from(parse_decimal(parts.next()?)?).ok()?;
+        let last = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let (ty, png) = match last.split_once('.') {
+            Some((ty, "png")) => (ty, true),
+            Some((ty, "rgba")) => (ty, false),
+            Some(_) => return None,
+            None => (last, false),
+        };
+        let ty = u32::try_from(parse_decimal(ty)?).ok()?;
+        return Some(Route::EditCompare {
+            session,
+            key,
+            level,
+            frame,
+            tx,
+            ty,
+            png,
         });
     }
     if second == "audition" {
@@ -387,6 +428,7 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         | Route::Pcm { .. }
         | Route::Wave { .. }
         | Route::Edit { .. }
+        | Route::EditCompare { .. }
         | Route::EditPcm { .. }
         | Route::EditInputPcm { .. }
         | Route::EditAuditionPcm { .. }
@@ -633,6 +675,10 @@ mod tests {
             (format!("/file/{HASH}"), None),
             (format!("/play/{HASH}"), None),
             ("/edit/0af/3/0/0/1/2".to_string(), immutable),
+            (
+                "/edit/0af/compare/0123456789abcdef/1/0/2/3.png".to_string(),
+                immutable,
+            ),
             ("/edit/0af/3/pcm/0-65536".to_string(), Some("no-store")),
             ("/edit/0af/input/pcm/5-9".to_string(), Some("no-store")),
             ("/edit/0af/3/peaks/256/0".to_string(), immutable),

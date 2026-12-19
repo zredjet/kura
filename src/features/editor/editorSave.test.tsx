@@ -183,6 +183,7 @@ function viewDto(over: Partial<EditImageView> = {}): EditImageView {
     changed: { type: 'tiles', frames: [] },
     metaChanged: false,
     warnings: [],
+    nodes: [],
     drawnNodes: 0,
     ms: 1,
     ...over,

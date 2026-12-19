@@ -60,7 +60,14 @@ import {
   SIZE_KEYS,
   unitLabel,
 } from './opsCatalog';
-import type { ParamGesture } from './paramSend';
+import {
+  cancelParamDrag,
+  type ParamGesture,
+  registerParamDrag,
+  unregisterParamDrag,
+} from './paramSend';
+
+export { cancelParamDrag };
 
 const t = ja.editor;
 
@@ -215,17 +222,6 @@ function usePending<T>(current: T): [T, (v: T | null, ticket?: number | null) =>
   return [pending ? pending.v : current, set];
 }
 
-/** スライダーのドラッグのやめ方（まだ終わっていないドラッグの間だけ）。 */
-let cancelActive: (() => void) | null = null;
-
-/** スライダーのドラッグの途中ならやめる（esc。仮の値を捨てる）。やめたら true（`editorKeys.ts` の esc の先頭が呼ぶ）。 */
-export function cancelParamDrag(): boolean {
-  const f = cancelActive;
-  if (!f) return false;
-  f();
-  return true;
-}
-
 /**
  * 整数・小数：数の欄とスライダー（ドラッグ中は preview、離したら確定、esc・キャンセル・外されたら破棄。矢印と数の入力は
  * merge、値が変わっていれば Enter・離れたら seal）。動かさずに押して離しただけ・未変更のフォーカス移動では送らない。
@@ -267,7 +263,7 @@ function NumberParam({
     (cancel: boolean, releasePointer: boolean) => {
       const d = drag.current;
       if (!d) return;
-      if (cancelActive === cancelMine.current) cancelActive = null;
+      unregisterParamDrag(cancelMine.current);
       if (!d.ended) {
         d.ended = cancel ? 'cancel' : 'release';
         if (d.sent) {
@@ -344,8 +340,7 @@ function NumberParam({
                 window.removeEventListener('blur', onWindowBlur);
               };
               drag.current = { pointerId, sent: false, ended: false, detach };
-              if (cancelActive && cancelActive !== cancelMine.current) cancelActive();
-              cancelActive = cancelMine.current;
+              registerParamDrag(cancelMine.current);
             }}
             onFocus={() => {
               // 窓外で pointerup が落ちた終了済みドラッグがあれば、再フォーカス時に復帰する

@@ -14,16 +14,20 @@ import {
 } from './editorStore';
 import {
   cancelCrop,
+  cancelWhiteBalancePick,
   confirmCrop,
   editorActualSize,
   editorFit,
   editorZoom,
   nudgeCropRect,
   selectTool,
+  startCompare,
   stepEditorFrame,
+  stopCompare,
   strokeCancel,
   useImageStore,
 } from './image/imageStore';
+import { registerParamDrag, unregisterParamDrag } from './paramSend';
 import { DEFAULT_TOOLS, type EditorTool, useToolStore } from './image/toolStore';
 
 vi.mock('./editorSave', () => ({
@@ -45,9 +49,22 @@ vi.mock('./editorStore', async (importOriginal) => ({
 vi.mock('./image/imageStore', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./image/imageStore')>()),
   cancelCrop: vi.fn(),
+  cancelWhiteBalancePick: vi.fn(() => {
+    const active = useImageStore.getState().whiteBalancePick !== null;
+    if (active) useImageStore.setState({ whiteBalancePick: null });
+    return active;
+  }),
   confirmCrop: vi.fn(),
   nudgeCropRect: vi.fn(() => true),
   selectTool: vi.fn((tool: EditorTool) => useToolStore.getState().setTool(tool)),
+  startCompare: vi.fn(
+    async (mode: 'original' | 'beforeOp', source: 'key' | 'pointer' | 'wbPick' = 'pointer') => {
+      useImageStore.setState({ compare: { mode, node: null, source, opName: null } });
+    },
+  ),
+  stopCompare: vi.fn(() => {
+    useImageStore.setState({ compare: null });
+  }),
   editorActualSize: vi.fn(),
   editorFit: vi.fn(),
   editorZoom: vi.fn(),
@@ -100,6 +117,7 @@ describe('エディタのキー', () => {
         colorSpace: 'srgb',
         unmanagedColorProfile: null,
         fallback: null,
+        nodes: [],
       },
     });
     expect(press('e')).toBe(true);
@@ -260,5 +278,96 @@ describe('エディタのキー', () => {
     sheet.remove();
     useEditorStore.setState({ phase: 'closed' });
     expect(press('b')).toBe(false);
+  });
+
+  it('比較ホールドキー（\\・¥・⇧\\）は JIS の ] / } を巻き込まず、スライダー上でも効き、Shift 先離し・Esc で確実に解除する（C8）', () => {
+    useEditorStore.setState({
+      doc: {
+        order: [1],
+        nodes: { 1: { id: 1, op: 'adjust.exposure', v: 1, enabled: true, params: {}, log: null } },
+        outputs: [],
+      },
+      selected: 1,
+    });
+
+    // JIS キーボードで `code: 'Backslash'` + `key: ']'` / `'}'` は筆サイズ拡大であり、比較を発動しない！
+    const prevSize = useToolStore.getState().size;
+    expect(press(']', { code: 'Backslash' })).toBe(true);
+    expect(startCompare).not.toHaveBeenCalled();
+    expect(useToolStore.getState().size).toBe(prevSize + 1);
+    expect(press('}', { code: 'Backslash', shiftKey: true })).toBe(true);
+    expect(startCompare).not.toHaveBeenCalled();
+
+    // スライダー（<input type="range">）にフォーカスがあっても `\` / `¥` / `IntlYen` で元比較が効く
+    const range = document.createElement('input');
+    range.type = 'range';
+    expect(press('\\', { code: 'Backslash' }, range)).toBe(true);
+    expect(startCompare).toHaveBeenLastCalledWith('original', 'key');
+    handleEditorKeyUp(new KeyboardEvent('keyup', { key: '\\', code: 'Backslash' }));
+    expect(stopCompare).toHaveBeenCalledTimes(1);
+
+    // JIS の ¥（IntlYen）でも元比較が効く
+    expect(press('¥', { code: 'IntlYen' }, range)).toBe(true);
+    expect(startCompare).toHaveBeenLastCalledWith('original', 'key');
+    handleEditorKeyUp(new KeyboardEvent('keyup', { key: '¥', code: 'IntlYen' }));
+    expect(stopCompare).toHaveBeenCalledTimes(2);
+
+    // ⇧\（US の `|`）で操作の前比較を開始し、Shift を先に離してから `\` を離しても無条件解除される
+    expect(press('|', { shiftKey: true, code: 'Backslash' }, range)).toBe(true);
+    expect(startCompare).toHaveBeenLastCalledWith('beforeOp', 'key');
+    handleEditorKeyUp(new KeyboardEvent('keyup', { key: '\\', code: 'Backslash' }));
+    expect(stopCompare).toHaveBeenCalledTimes(3);
+
+    // 比較中の Escape はエディタを閉じずに比較解除だけ行う
+    expect(press('\\', { code: 'Backslash' })).toBe(true);
+    expect(press('Escape')).toBe(true);
+    expect(stopCompare).toHaveBeenCalledTimes(4);
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+
+    // テキスト入力欄・ポップオーバー・パラメータドラッグ中は比較キーを発動しない
+    vi.mocked(startCompare).mockClear();
+    const text = document.createElement('input');
+    expect(press('\\', { code: 'Backslash' }, text)).toBe(false);
+    expect(startCompare).not.toHaveBeenCalled();
+
+    const pop = document.createElement('div');
+    pop.setAttribute('data-popover', 'true');
+    document.body.append(pop);
+    expect(press('\\', { code: 'Backslash' })).toBe(false);
+    pop.remove();
+    expect(startCompare).not.toHaveBeenCalled();
+
+    const cancel = vi.fn();
+    registerParamDrag(cancel);
+    expect(press('\\', { code: 'Backslash' })).toBe(false);
+    unregisterParamDrag(cancel);
+    expect(startCompare).not.toHaveBeenCalled();
+  });
+
+  it('data-key-owner="true" / role="slider" にフォーカス中は Backspace・矢印キーを横取りしない（C8）', () => {
+    const owner = document.createElement('button');
+    owner.dataset.keyOwner = 'true';
+    expect(press('Backspace', {}, owner)).toBe(false);
+    expect(press('Delete', {}, owner)).toBe(false);
+    expect(press('ArrowUp', {}, owner)).toBe(false);
+    expect(press('ArrowDown', {}, owner)).toBe(false);
+    expect(press('ArrowLeft', {}, owner)).toBe(false);
+    expect(press('ArrowRight', {}, owner)).toBe(false);
+    expect(removeSelected).not.toHaveBeenCalled();
+    expect(selectAdjacent).not.toHaveBeenCalled();
+    expect(stepEditorFrame).not.toHaveBeenCalled();
+
+    const slider = document.createElement('button');
+    slider.setAttribute('role', 'slider');
+    expect(press('Backspace', {}, slider)).toBe(false);
+    expect(press('ArrowLeft', {}, slider)).toBe(false);
+    expect(removeSelected).not.toHaveBeenCalled();
+    expect(stepEditorFrame).not.toHaveBeenCalled();
+
+    // WB スポイト待機中の Escape はエディタを閉じずにスポイトを終了する
+    useImageStore.setState({ whiteBalancePick: { node: 1, inNodeSpace: false } });
+    expect(press('Escape')).toBe(true);
+    expect(cancelWhiteBalancePick).toHaveBeenCalledOnce();
+    expect(requestCloseEditor).not.toHaveBeenCalled();
   });
 });

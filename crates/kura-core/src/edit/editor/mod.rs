@@ -28,6 +28,7 @@ pub mod audio;
 mod autosave;
 pub mod formats;
 pub mod histogram;
+mod image_tools;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -54,10 +55,12 @@ use rusqlite::Connection;
 use serde_json::Value as Json;
 
 pub use audio::{AudioViewInfo, ChangedSpans};
-pub use histogram::{DisplayHistogram, histogram};
-pub use tile::{TileError, TileFormat, TileRequest};
+pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
+pub use image_tools::{compare_view, detect_horizon};
+pub use tile::{CompareTileRequest, TileError, TileFormat, TileRequest};
 pub use view::{
-    AudioViewport, ChangedTiles, DisplayColorSpace, DocDelta, FrameInfo, ImageViewInfo,
+    AudioViewport, ChangedTiles, CompareViewOutcome, DisplayColorSpace, DocDelta, FrameInfo,
+    ImageCompare, ImageCompareMapping, ImageCompareView, ImageNodeInfo, ImageViewInfo,
     ImageViewport, LogSummary, NodeSummary, TILE, UnmanagedColorProfile, ViewInfo, Viewport,
 };
 
@@ -262,6 +265,21 @@ pub enum Step {
     /// 求めた引数を通常の `Edit::SetParams`（取り消し 1 手）で書き込む。1 枚の画像のときだけ通る。
     AutoAdjust {
         node: NodeId,
+    },
+    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、中立グレーにする
+    /// `(temperature, tint)` を線形光から逆算して通常の `Edit::SetParams`（取り消し 1 手）で書き込む。
+    WhiteBalancePick {
+        node: NodeId,
+        frame: u32,
+        x: i64,
+        y: i64,
+        /// 真のとき `(x, y)` はノード入力座標そのまま（下流逆写像不能時のフォールバック用）。
+        in_node_space: bool,
+    },
+    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7。出力形式は常に現在を維持）。
+    ApplyPreset {
+        recipe_id: i64,
+        at: usize,
     },
 }
 
@@ -511,6 +529,9 @@ struct Published {
     /// 同じ）。
     audition_now: Option<(String, View)>,
     audition_before: Option<(String, View)>,
+    /// 公開した今と直前の比較表示の値（M19 段 7。`(key, level, view)`。`/edit/{s}/compare/{key}/{level}/…` が読む）。
+    compare_now: Option<(String, u8, View)>,
+    compare_before: Option<(String, u8, View)>,
 }
 
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
@@ -528,6 +549,8 @@ struct State {
     plans: Vec<(Rev, Plan)>,
     /// 前回の表示（`render_view` の前の値）。
     view: Option<View>,
+    /// 前回の比較表示（同じ `(key, level)` のパン時に継ぎはぎするため通常 `view` と別に保持。M19 段 7）。
+    compare_view: Option<(String, u8, View)>,
     /// 前にフロントへ返した文書とその番号。
     reported: (Snapshot, Rev),
     base: Base,
@@ -591,6 +614,8 @@ pub struct Editor {
     /// ライブラリのエンジンの部品（音声の入力を保存に貸す・閉じるときに引き上げる。部品がエディタを持つので弱い参照）。
     services: Weak<EngineServices>,
     latest: Arc<Latest>,
+    /// 比較表示専用の世代管理（通常の `latest` を supersede せず、比較要求どうしだけ間引く。M19 段 7）。
+    compare_latest: Arc<Latest>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -788,6 +813,32 @@ impl Editor {
             .filter(|(i, _)| i == id)
             .map(|(_, v)| v.value())
             .find(|v| v.covers(area))
+            .cloned()
+    }
+
+    /// 比較表示を公開する（今のものは直前になる。通常の `now`/`before` には触らない）。
+    fn publish_compare(&self, key: String, level: u8, view: View) {
+        let mut p = self.lock_published();
+        p.compare_before = p.compare_now.take();
+        p.compare_now = Some((key, level, view));
+    }
+
+    /// 公開した今か直前の比較表示のうち、`(key, level)` が一致し指定タイル `(frame, tx, ty)` が有効な値（M1：パン中の 404 を防ぐ）。
+    pub fn published_compare_tile(
+        &self,
+        key: &str,
+        level: u8,
+        frame: u32,
+        tx: u32,
+        ty: u32,
+    ) -> Option<PartialValue> {
+        let p = self.lock_published();
+        [p.compare_now.as_ref(), p.compare_before.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|(k, l, _)| k == key && *l == level)
+            .map(|(_, _, v)| v.value())
+            .find(|v| v.valid(frame).is_some_and(|t| t.contains(tx, ty)))
             .cloned()
     }
 
@@ -1012,7 +1063,7 @@ impl Editor {
             ));
         }
         let head = st.session.head_rev();
-        let (created, rejected) = self.apply_steps(st, steps)?;
+        let (created, rejected) = self.apply_steps(env, st, steps)?;
         if st.session.head_rev() != head {
             self.schedule_draft(st);
         }
@@ -1027,29 +1078,50 @@ impl Editor {
         })
     }
 
-    /// 手を順に当てる（断った手で止める。それより前の手は残る）。`Step::AutoAdjust` はプール外での予算確保
-    /// （`admit_preview`）が必要なためプール外で制御し、ほかの手はプレビューのプールの中で当てる。
-    /// `Step::AutoAdjust` には `Latest` の `ticket` ではなく `self.cancel` を渡し、新しい要求による `supersede` で
+    /// 手を順に当てる（断った手で止める。それより前の手は残る）。`Step::AutoAdjust`・`Step::WhiteBalancePick`・
+    /// `Step::ApplyPreset` はプール外での予算確保・DB 読込が必要なためプール外で制御し、ほかの手はプレビューのプールの中で当てる。
+    /// プール外の手には `Latest` の `ticket` ではなく `self.cancel` を渡し、新しい要求による `supersede` で
     /// 手自体が消えることを防ぐ（表示の描画だけ `self.render` で `Superseded` になる）。
     fn apply_steps(
         &self,
+        env: &EditorEnv<'_>,
         st: &mut State,
         steps: Vec<Step>,
     ) -> Result<(Vec<NodeId>, Option<Rejected>), EditorError> {
         let mut created = Vec::new();
         for (index, step) in steps.into_iter().enumerate() {
-            let r: Result<Option<NodeId>, EditorError> = match step {
+            let r: Result<Vec<NodeId>, EditorError> = match step {
                 Step::AutoAdjust { node } => {
                     histogram::auto_adjust_step(self, st, node, self.cancel.as_ref())
+                        .map(|opt| opt.into_iter().collect())
+                }
+                Step::WhiteBalancePick {
+                    node,
+                    frame,
+                    x,
+                    y,
+                    in_node_space,
+                } => image_tools::white_balance_pick_step(
+                    self,
+                    st,
+                    node,
+                    frame,
+                    x,
+                    y,
+                    in_node_space,
+                    self.cancel.as_ref(),
+                ),
+                Step::ApplyPreset { recipe_id, at } => {
+                    image_tools::apply_preset_step(env, self, st, recipe_id, at)
                 }
                 other => self
                     .runtime
                     .preview(|e| apply_one_step(e, st, other))
+                    .map(|opt| opt.into_iter().collect())
                     .map_err(|err| EditorError::from_engine("手を当てられません", err)),
             };
             match r {
-                Ok(Some(id)) => created.push(id),
-                Ok(None) => {}
+                Ok(ids) => created.extend(ids),
                 Err(EditorError::Canceled) => return Err(EditorError::Canceled),
                 Err(err) => {
                     if let Err(issues) = self.runtime.preview(|e| ensure_plan(e, st)) {
@@ -1146,6 +1218,7 @@ impl Editor {
                     format: format_name(value),
                     color_space: display_color_space(value.format(), icc_slice),
                     unmanaged_color_profile: unmanaged_color_profile(icc_slice),
+                    nodes: image_tools::build_node_infos(&st.plan, st.output),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,
@@ -1155,7 +1228,7 @@ impl Editor {
                 };
                 self.publish(rev, info.level, vr.view.clone());
                 st.view = Some(vr.view);
-                Ok(ViewOutcome::Shown(ViewInfo::Image(info)))
+                Ok(ViewOutcome::Shown(ViewInfo::Image(Box::new(info))))
             }
             Err(e) if matches!(e.root(), EngineError::Canceled) => {
                 if self.cancel.canceled() {
@@ -1377,9 +1450,9 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
                     })
             }
         }
-        Step::AutoAdjust { .. } => Err(EngineError::Internal(
-            "AutoAdjust はプール外で処理します".into(),
-        )),
+        Step::AutoAdjust { .. } | Step::WhiteBalancePick { .. } | Step::ApplyPreset { .. } => {
+            Err(EngineError::Internal("この手はプール外で処理します".into()))
+        }
     }
 }
 
@@ -1989,6 +2062,7 @@ fn open_inner(
         reservation: env.engine.reservation(),
         services: Arc::downgrade(env.engine),
         latest: Latest::new(),
+        compare_latest: Latest::new(),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
@@ -2183,6 +2257,7 @@ fn finish_open(
         plan,
         plan_rev: rev,
         view: None,
+        compare_view: None,
         reported,
         base: parts.base,
         pixel_art: parts.pixel_art,

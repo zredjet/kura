@@ -123,6 +123,11 @@ impl Plan {
         self.outputs.iter().map(|(id, _, s, _)| (*id, *s)).collect()
     }
 
+    /// 主入力の ID（`InputRole::Primary` のスロット。ない計画は None）。
+    pub fn primary(&self) -> Option<InputId> {
+        self.primary
+    }
+
     /// ノードの推論の結果（エディタの表示用）。
     pub fn node_shape(&self, id: NodeId) -> Option<Shape> {
         self.nodes
@@ -232,6 +237,54 @@ impl Plan {
         }
         None
     }
+
+    /// 出力 `output` の空間の写しの連鎖（M19 段 7。比較ビューポート写像・WB スポイトの逆写像）：出力のポートから各ノードの
+    /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写しは
+    /// `Identity`。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
+    pub fn space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
+        let (_, mut at, _, _) = *self.outputs.iter().find(|o| o.0 == output)?;
+        let mut links = Vec::new();
+        for _ in 0..=self.nodes.len() {
+            let id = match at {
+                PortRef::Input { .. } => {
+                    links.reverse();
+                    return Some(links);
+                }
+                PortRef::Node { id } => id,
+            };
+            let node = self.nodes.iter().find(|n| n.id == id)?;
+            let from = *node.inputs.first()?;
+            let input = match from {
+                PortRef::Input { id } => *self.inputs.get(&id)?,
+                PortRef::Node { id } => self.nodes.iter().find(|n| n.id == id)?.inferred.shape,
+            };
+            links.push(SpaceLink {
+                node: node.id,
+                op: node.op.id().to_string(),
+                enabled: node.enabled,
+                space: node.inferred.space.clone(),
+                input,
+                output: node.inferred.shape,
+            });
+            at = from;
+        }
+        None
+    }
+}
+
+/// 空間の写しの連鎖の 1 つ（[`Plan::space_chain`]）：ノードと、その入力 0 から出力への空間の写し。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpaceLink {
+    pub node: NodeId,
+    /// 操作の ID。
+    pub op: String,
+    pub enabled: bool,
+    /// 入力 0 → 出力の空間の写し（外したノードは `Identity`）。
+    pub space: SpaceMap,
+    /// 入力 0 の形。
+    pub input: Shape,
+    /// 出力の形。
+    pub output: Shape,
 }
 
 /// 時間の写しの連鎖の 1 つ（[`Plan::time_chain`]）：ノードと、その入力 0 から出力への時間の写し。

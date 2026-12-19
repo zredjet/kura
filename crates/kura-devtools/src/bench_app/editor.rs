@@ -283,7 +283,7 @@ fn quiet() -> kura_core::jobs::EventSink {
 /// 表示した結果（表示できなければエラー）。
 fn shown(view: ViewOutcome) -> Result<ViewInfo, String> {
     match view {
-        ViewOutcome::Shown(editor::ViewInfo::Image(info)) => Ok(info),
+        ViewOutcome::Shown(editor::ViewInfo::Image(info)) => Ok(*info),
         other => Err(format!("表示できませんでした: {other:?}")),
     }
 }
@@ -1530,6 +1530,7 @@ mod tests {
             format: None,
             color_space: kura_core::edit::editor::DisplayColorSpace::Srgb,
             unmanaged_color_profile: None,
+            nodes: Vec::new(),
             tile: 256,
             changed,
             meta_changed: false,

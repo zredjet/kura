@@ -98,6 +98,7 @@ function openState() {
       colorSpace: 'srgb',
       unmanagedColorProfile: null,
       fallback: null,
+      nodes: [],
     },
     frame: 0,
     zoom: 2,

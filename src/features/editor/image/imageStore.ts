@@ -17,12 +17,14 @@ import { create } from 'zustand';
 
 import { ja } from '../../../i18n/ja';
 import {
+  compareViewEdit,
   type EditColorSpaceDto,
   type EditFrameDto,
   type EditHistogramDto,
-  type EditStepDto,
+  type EditImageNodeInfoDto,
   type EditImageView,
   type EditImageViewport,
+  type EditStepDto,
   type EditUnmanagedColorProfileDto,
   histogramEdit,
   sampleEdit,
@@ -32,13 +34,14 @@ import { isIpcError } from '../../../ipc/result';
 import type { Point } from '../../../lib/paint';
 import { notify } from '../../../stores/noticeStore';
 import {
+  applyWhiteBalancePick,
   type EditorAdapter,
   type EditorAdapterContext,
   type EditorAdapterFactory,
   type EditorDoc,
   useEditorStore,
 } from '../editorStore';
-import { defaultParams, hasLaterGeometry, opSpec, paramsOf } from '../opsCatalog';
+import { defaultParams, hasLaterGeometry, opName, opSpec, paramsOf } from '../opsCatalog';
 import { addSteps, commitStep } from '../paramSend';
 import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
@@ -64,7 +67,25 @@ export interface EditorCrop {
   returnTool: EditorTool;
 }
 
-/** 表示の要約（段・大きさ・フレーム・画素の形式・色空間）。 */
+/** 比較表示の状態（M19 段 7。通常表示・`RequestQueue` とは独立）。 */
+export interface ImageCompareState {
+  mode: 'original' | 'beforeOp';
+  /** `beforeOp` の対象ノード ID（`original` は null）。 */
+  node: number | null;
+  /** 開始元（キー／ポインタのホールド、または WB スポイトの入力表示）。 */
+  source: 'key' | 'pointer' | 'wbPick';
+  /** 比較対象の操作名（`beforeOp` バナー表示用）。 */
+  opName: string | null;
+}
+
+/** ホワイトバランス［グレー点スポイト］の待機状態（M19 段 7）。 */
+export interface WhiteBalancePickState {
+  node: number;
+  /** 下流が逆写像不能なためノード入力の比較表示から直接座標を拾っているか。 */
+  inNodeSpace: boolean;
+}
+
+/** 表示の要約（段・大きさ・フレーム・画素の形式・色空間・ノード形式情報）。 */
 export interface EditorView {
   rev: number;
   level: number;
@@ -75,6 +96,21 @@ export interface EditorView {
   colorSpace: EditColorSpaceDto;
   unmanagedColorProfile: EditUnmanagedColorProfileDto | null;
   fallback: string | null;
+  nodes: EditImageNodeInfoDto[];
+}
+
+/** ヒストグラムの開閉設定を保持する localStorage キー（M19 段 7）。 */
+export const HISTOGRAM_OPEN_KEY = 'kura.editor.histogramOpen';
+
+function readHistogramOpen(): boolean {
+  try {
+    const raw =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(HISTOGRAM_OPEN_KEY) : null;
+    if (raw === 'false') return false;
+  } catch {
+    // ストレージ不可環境では既定の展開状態
+  }
+  return true;
 }
 
 export interface ImageEditorState {
@@ -92,8 +128,18 @@ export interface ImageEditorState {
   temporary: 'hand' | 'eyedropper' | null;
   drawing: boolean;
   crop: EditorCrop | null;
-  /** 表示用ヒストグラム（操作停止後に裏で取得。最新の rev・frame に一致するものだけ保持）。 */
+  /** 比較表示中（通常表示 `view` / `RequestQueue` とは独立）。 */
+  compare: ImageCompareState | null;
+  /** ホワイトバランス［グレー点スポイト］待機中。 */
+  whiteBalancePick: WhiteBalancePickState | null;
+  /** 回転角ドラッグ中の 3×3 水平確認グリッド表示。 */
+  rotateGuide: boolean;
+  /** 出力ヒストグラムの展開状態（localStorage 保持）。折りたたみ中は `histogramEdit` を呼ばない。 */
+  histogramOpen: boolean;
+  /** 出力用ヒストグラム（操作停止後に裏で取得。最新の rev・frame に一致するものだけ保持）。 */
   histogram: EditHistogramDto | null;
+  /** ノード入力用ヒストグラム（トーンカーブ・レベル補正の背景用。出力用とは完全に独立。M3）。 */
+  nodeHistogram: EditHistogramDto | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -108,7 +154,12 @@ function initialState(pixelArt: boolean): ImageEditorState {
     temporary: null,
     drawing: false,
     crop: null,
+    compare: null,
+    whiteBalancePick: null,
+    rotateGuide: false,
+    histogramOpen: readHistogramOpen(),
     histogram: null,
+    nodeHistogram: null,
   };
 }
 
@@ -135,6 +186,7 @@ export function summarizeView(view: EditImageView): EditorView {
     colorSpace: view.colorSpace,
     unmanagedColorProfile: view.unmanagedColorProfile,
     fallback: view.fallback,
+    nodes: view.nodes,
   };
 }
 
@@ -171,13 +223,41 @@ interface ImageRuntime {
   patch: Partial<ImageEditorState>;
   /** この結果の確定後に表示用ヒストグラムを裏で取り直すか。 */
   wantHistogram: boolean;
+  /** 比較表示中にパン・ズーム・コマ送りが起きて通常表示の再取得が必要か（C3）。 */
+  compareDirtyMainView: boolean;
 }
 
 let current: ImageRuntime | null = null;
 /** スポイトの問い合わせの番号（最後にクリックした画素の応えだけを使う）。 */
 let sampleSeq = 0;
-/** 表示用ヒストグラムの問い合わせの番号（最新の応えだけを使う）。 */
-let histogramSeq = 0;
+/** 出力ヒストグラムの問い合わせの番号（ノード入力用とは完全に独立。M3）。 */
+let outputHistSeq = 0;
+/** ノード入力ヒストグラムの問い合わせの番号（出力用とは完全に独立。M3）。 */
+let nodeHistSeq = 0;
+/** 比較表示の問い合わせの番号（`RequestQueue` とは完全に独立。C1/C2）。 */
+let compareSeq = 0;
+/** supersede (`null`) 時の短い自動再試行タイマー（最大 3 回）。 */
+let outputHistTimer: ReturnType<typeof setTimeout> | null = null;
+let nodeHistTimer: ReturnType<typeof setTimeout> | null = null;
+/** 同一 (rev, frame, node) の重複送信防止。 */
+let nodeHistInFlight: { rev: number; frame: number; node: number } | null = null;
+
+const HIST_RETRY_MAX = 3;
+const HIST_RETRY_MS = 120;
+
+function clearOutputHistTimer(): void {
+  if (outputHistTimer !== null) {
+    clearTimeout(outputHistTimer);
+    outputHistTimer = null;
+  }
+}
+
+function clearNodeHistTimer(): void {
+  if (nodeHistTimer !== null) {
+    clearTimeout(nodeHistTimer);
+    nodeHistTimer = null;
+  }
+}
 
 /** タイルの形式の自己点検（dev。VITE_KURA_CHECK=1 のときだけ読み込む）。 */
 let tileCheckHook: ((controller: CanvasController, session: string) => void) | null = null;
@@ -236,7 +316,13 @@ function createImageAdapter(
       if (ctx.current()) setInfo(info);
     },
     onIdle: (viewport) => {
-      if (ctx.current()) ctx.requestView(viewport);
+      if (!ctx.current()) return;
+      if (useImageStore.getState().compare) {
+        img.compareDirtyMainView = true;
+        void refreshCompareView();
+      } else {
+        ctx.requestView(viewport);
+      }
     },
   });
   const img: ImageRuntime = {
@@ -245,6 +331,7 @@ function createImageAdapter(
     checked: false,
     patch: {},
     wantHistogram: false,
+    compareDirtyMainView: false,
   };
   current = img;
   return {
@@ -285,6 +372,7 @@ function createImageAdapter(
       if (view.type !== 'image') return;
       const requested = info.viewport.type === 'image' ? info.viewport : controller.viewport();
       controller.applyView(view, info.seq, requested);
+      if (!useImageStore.getState().compare) img.compareDirtyMainView = false;
       const s = useImageStore.getState();
       const summary = summarizeView(view);
       img.patch.view = summary;
@@ -324,13 +412,38 @@ function createImageAdapter(
         const rev = s.view?.rev;
         const frame = s.frame;
         const alreadyHave = s.histogram?.rev === rev && s.histogram?.frame === frame;
-        if (rev !== undefined && !alreadyHave) {
+        if (s.histogramOpen && rev !== undefined && !alreadyHave) {
           void requestHistogram();
         }
+        // トーンカーブ・レベル補正を選択中なら、ノード入力ヒストグラムも独立に更新する（M3）
+        const selected = useEditorStore.getState().selected;
+        const selOp = selected !== null ? doc.nodes[selected]?.op : null;
+        if (
+          selected !== null &&
+          (selOp === 'adjust.curves' || selOp === 'adjust.levels') &&
+          rev !== undefined
+        ) {
+          const haveNode =
+            s.nodeHistogram?.rev === rev &&
+            s.nodeHistogram?.frame === frame &&
+            s.nodeHistogram?.node === selected;
+          if (!haveNode) void requestNodeHistogram(selected);
+        }
       }
+      // 待機中の WB スポイト対象ノードが消えていたら解除する
+      const wb = useImageStore.getState().whiteBalancePick;
+      if (wb && !doc.order.includes(wb.node)) cancelWhiteBalancePick();
     },
     beforeSteps() {
       if (useImageStore.getState().crop) cancelCrop();
+      if (useImageStore.getState().compare) {
+        // 手の送信自体が現在のビューポートで新しい表示を要求するため、ここで二重に requestView しない
+        img.compareDirtyMainView = false;
+        stopCompare();
+      }
+      if (useImageStore.getState().whiteBalancePick) {
+        useImageStore.setState({ whiteBalancePick: null });
+      }
     },
     busy: () => controller.drawing,
     newParams(desc, atEnd) {
@@ -340,6 +453,12 @@ function createImageAdapter(
       return defaultParams(desc, atEnd ? (crop ? crop.output : outputSize()) : null);
     },
     dispose(closing) {
+      ++compareSeq;
+      ++outputHistSeq;
+      ++nodeHistSeq;
+      clearOutputHistTimer();
+      clearNodeHistTimer();
+      nodeHistInFlight = null;
       controller.dispose();
       if (current === img) current = null;
       if (!closing) return;
@@ -367,6 +486,7 @@ export function startCrop(): void {
   const img = opened();
   const s = useEditorStore.getState();
   if (!img || s.phase !== 'open' || useImageStore.getState().crop) return;
+  if (useImageStore.getState().compare) stopCompare();
   strokeCancel();
   const tools = useToolStore.getState();
   const returnTool: EditorTool = tools.tool === 'crop' ? 'pen' : tools.tool;
@@ -480,14 +600,178 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
   return true;
 }
 
-/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜きをやめる）。 */
+/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイトをやめる）。 */
 export function selectTool(tool: EditorTool): void {
+  if (useImageStore.getState().whiteBalancePick) cancelWhiteBalancePick();
   if (tool === 'crop') {
     startCrop();
     return;
   }
   if (useImageStore.getState().crop) cancelCrop();
   useToolStore.getState().setTool(tool);
+}
+
+// ===== 比較表示（M19 段 7。C1/C2/M2：通常表示・RequestQueue とは完全に独立） =====
+
+/**
+ * 元の画像または選んだ操作の直前（ノード入力）を比較表示する。
+ * `RequestQueue`・`useImageStore.view`・`useEditorStore.warnings`・`<canvas key>`・メイン `TileTable` には一切触れない。
+ */
+export async function startCompare(
+  mode: 'original' | 'beforeOp',
+  source: ImageCompareState['source'] = 'pointer',
+  explicitNode?: number,
+): Promise<void> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return;
+  const es = useEditorStore.getState();
+  let nodeId: number | null = null;
+  let targetOpName: string | null = null;
+  if (mode === 'original') {
+    if (es.doc.order.length === 0) return;
+  } else {
+    nodeId = explicitNode ?? es.selected;
+    if (nodeId === null) return;
+    const node = es.doc.nodes[nodeId];
+    if (!node) return;
+    targetOpName = opName(node.op);
+  }
+  useImageStore.setState({
+    compare: { mode, node: nodeId, source, opName: targetOpName },
+  });
+  await fetchCompare(img, session, mode, nodeId);
+}
+
+async function fetchCompare(
+  img: ImageRuntime,
+  session: string,
+  mode: 'original' | 'beforeOp',
+  nodeId: number | null,
+): Promise<void> {
+  const seq = ++compareSeq;
+  const vp = img.controller.viewport();
+  const target =
+    mode === 'original'
+      ? ({ type: 'original' } as const)
+      : ({ type: 'nodeInput', node: nodeId ?? 0 } as const);
+  try {
+    const res = await compareViewEdit(session, vp, target);
+    if (live() !== img || seq !== compareSeq) return;
+    if (res.type === 'shown') {
+      img.controller.setCompareView(res.view, vp);
+    } else if (res.type === 'failed') {
+      notify(res.problem.message);
+      stopCompare();
+    }
+  } catch (error) {
+    if (live() !== img || seq !== compareSeq) return;
+    notify(isIpcError(error) ? error.message : String(error));
+    stopCompare();
+  }
+}
+
+/** 比較表示中のパン・ズーム停止後に比較タイルを再取得する（通常表示の `RequestQueue` は触らない）。 */
+export async function refreshCompareView(): Promise<void> {
+  const img = opened();
+  const session = img?.ctx.session();
+  const cmp = useImageStore.getState().compare;
+  if (!img || !session || !cmp) return;
+  await fetchCompare(img, session, cmp.mode, cmp.node);
+}
+
+/**
+ * 比較表示を解除する（`++compareSeq` と `compareTiles.clear()` で無傷のメイン `TileTable` から 0 ms で復元）。
+ * - C3: 比較中にパン・ズーム・コマ送りで通常表示の追従を見送っていた場合のみ通常ビューポートを再取得する。
+ * - C4: ノード入力比較に依存する WB スポイト（`inNodeSpace: true`）が立っていれば合わせて解除する。
+ */
+export function stopCompare(): void {
+  ++compareSeq;
+  const img = live();
+  img?.controller.clearCompare();
+  const s = useImageStore.getState();
+  const patch: Partial<ImageEditorState> = {};
+  if (s.compare !== null) patch.compare = null;
+  if (s.whiteBalancePick?.inNodeSpace) patch.whiteBalancePick = null;
+  if (Object.keys(patch).length > 0) useImageStore.setState(patch);
+  if (img?.compareDirtyMainView) {
+    img.compareDirtyMainView = false;
+    img.ctx.requestView(img.controller.viewport(), true);
+  }
+}
+
+// ===== ホワイトバランス［グレー点スポイト］（M19 段 7） =====
+
+/** グレー点スポイトを切り替える。下流が逆写像不能なときは自動でノード入力の比較表示を開く。 */
+export function toggleWhiteBalancePick(nodeId: number): void {
+  const currentPick = useImageStore.getState().whiteBalancePick;
+  if (currentPick?.node === nodeId) {
+    cancelWhiteBalancePick();
+    return;
+  }
+  const img = opened();
+  if (!img) return;
+  if (useImageStore.getState().crop) cancelCrop();
+  strokeCancel();
+  const info = useImageStore.getState().view?.nodes.find((n) => n.id === nodeId);
+  const inNodeSpace = info ? !info.mappableFromOutput : false;
+  useImageStore.setState({ whiteBalancePick: { node: nodeId, inNodeSpace } });
+  if (inNodeSpace) {
+    void startCompare('beforeOp', 'wbPick', nodeId);
+  } else if (useImageStore.getState().compare) {
+    stopCompare();
+  }
+}
+
+/** グレー点スポイトを終了する（入力比較表示も合わせて閉じる）。 */
+export function cancelWhiteBalancePick(): boolean {
+  const pick = useImageStore.getState().whiteBalancePick;
+  if (!pick) return false;
+  useImageStore.setState({ whiteBalancePick: null });
+  if (useImageStore.getState().compare?.source === 'wbPick') {
+    stopCompare();
+  }
+  return true;
+}
+
+/** キャンバス上のクリック画素でグレー点スポイトを確定する（1 手）。 */
+export function pickWhiteBalanceAt(p: Point): void {
+  const pick = useImageStore.getState().whiteBalancePick;
+  if (!pick) return;
+  const frame = useImageStore.getState().frame;
+  const { node, inNodeSpace } = pick;
+  const img = live();
+  if (img) img.compareDirtyMainView = false;
+  cancelWhiteBalancePick();
+  applyWhiteBalancePick(node, frame, p[0], p[1], inNodeSpace);
+}
+
+/** 回転角ドラッグ中の 3×3 水平確認グリッドを切り替える。 */
+export function setRotateGuide(visible: boolean): void {
+  if (useImageStore.getState().rotateGuide !== visible) {
+    useImageStore.setState({ rotateGuide: visible });
+  }
+}
+
+/** 出力ヒストグラムの開閉を切り替えて `localStorage` に保存する。開いた瞬間に未取得なら取り直す。 */
+export function setHistogramOpen(open: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(HISTOGRAM_OPEN_KEY, open ? 'true' : 'false');
+    }
+  } catch {
+    // 無視
+  }
+  useImageStore.setState({ histogramOpen: open });
+  if (!open) {
+    clearOutputHistTimer();
+    return;
+  }
+  const s = useImageStore.getState();
+  const rev = s.view?.rev;
+  if (rev !== undefined && (s.histogram?.rev !== rev || s.histogram?.frame !== s.frame)) {
+    void requestHistogram();
+  }
 }
 
 // ===== 表示 =====
@@ -632,23 +916,97 @@ export function fillAt(p: Point): void {
 }
 
 /**
- * 表示用ヒストグラムを裏で取り直す（M19 段 5）。
- * 古い rev や別フレームの応答、取って代わられた null は静かに捨てる。
+ * 出力ヒストグラムを裏で取り直す（M19 段 5・段 7 M3）。
+ * 折りたたみ中は呼ばない。古い rev や別フレームの応答は捨て、supersede (`null`) 時は取得済みにせず自動再試行する。
  */
-export async function requestHistogram(): Promise<void> {
+export async function requestHistogram(attempt = 0): Promise<void> {
   const img = opened();
   const session = img?.ctx.session();
   if (!img || !session) return;
+  if (!useImageStore.getState().histogramOpen) return;
+  clearOutputHistTimer();
   const frame = useImageStore.getState().frame;
-  const n = ++histogramSeq;
+  const n = ++outputHistSeq;
   try {
     const got = await histogramEdit(session, frame);
-    if (live() !== img || n !== histogramSeq || !got) return;
+    if (live() !== img || n !== outputHistSeq) return;
+    if (!got) {
+      if (attempt < HIST_RETRY_MAX && useImageStore.getState().histogramOpen) {
+        outputHistTimer = setTimeout(() => {
+          outputHistTimer = null;
+          const now = useImageStore.getState();
+          const rev = now.view?.rev;
+          if (
+            live() === img &&
+            now.histogramOpen &&
+            rev !== undefined &&
+            (now.histogram?.rev !== rev || now.histogram?.frame !== now.frame)
+          ) {
+            void requestHistogram(attempt + 1);
+          }
+        }, HIST_RETRY_MS);
+      }
+      return;
+    }
     const now = useImageStore.getState();
     if (now.view?.rev !== got.rev || now.frame !== got.frame) return;
     useImageStore.setState({ histogram: got });
   } catch {
     // 編集を邪魔しない（次の確定表示で取り直す）
+  }
+}
+
+/**
+ * ノード入力ヒストグラム（トーンカーブ・レベル補正の背景用）を独立シーケンスで取り直す（M19 段 7 M3）。
+ * `histogramEdit` が `null`（並走する `edit_view` に supersede）を返しても取得済みにせず自動再試行する。
+ */
+export async function requestNodeHistogram(node: number, attempt = 0): Promise<void> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return;
+  const s0 = useImageStore.getState();
+  const rev0 = s0.view?.rev;
+  const frame0 = s0.frame;
+  if (rev0 === undefined) return;
+  if (
+    s0.nodeHistogram?.rev === rev0 &&
+    s0.nodeHistogram?.frame === frame0 &&
+    s0.nodeHistogram?.node === node
+  ) {
+    return;
+  }
+  if (
+    attempt === 0 &&
+    nodeHistInFlight &&
+    nodeHistInFlight.rev === rev0 &&
+    nodeHistInFlight.frame === frame0 &&
+    nodeHistInFlight.node === node
+  ) {
+    return;
+  }
+  clearNodeHistTimer();
+  const n = ++nodeHistSeq;
+  nodeHistInFlight = { rev: rev0, frame: frame0, node };
+  try {
+    const got = await histogramEdit(session, frame0, { type: 'nodeInput', node });
+    if (live() !== img || n !== nodeHistSeq) return;
+    nodeHistInFlight = null;
+    if (!got) {
+      if (attempt < HIST_RETRY_MAX) {
+        nodeHistTimer = setTimeout(() => {
+          nodeHistTimer = null;
+          if (live() !== img) return;
+          if (useEditorStore.getState().selected !== node) return;
+          void requestNodeHistogram(node, attempt + 1);
+        }, HIST_RETRY_MS);
+      }
+      return;
+    }
+    const now = useImageStore.getState();
+    if (now.view?.rev !== got.rev || now.frame !== got.frame || got.node !== node) return;
+    useImageStore.setState({ nodeHistogram: got });
+  } catch {
+    if (n === nodeHistSeq) nodeHistInFlight = null;
   }
 }
 

@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /// ABI の版。
-#define KURA_FFI_ABI 1u
+#define KURA_FFI_ABI 2u
 
 /// 状態の番号。
 #define KURA_OK 0
@@ -158,5 +158,11 @@ void kura_aac_close(void *handle);
 
 /// 能力と環境の JSON を buf（cap バイト）に書き、全体の長さを返す（buf が NULL なら長さだけ）。
 int64_t kura_codec_caps(uint8_t *buf, int64_t cap);
+
+/// 8 ビット RGBA（不透明 RGBX8、行幅 row_bytes）から水平線の補正角（時計回り正のラジアン）と信頼度を検出する。
+/// 見つからなければ out_found に 0 を書いて KURA_OK を返す。
+int32_t kura_detect_horizon(const uint8_t *rgba, int64_t len, int64_t width, int64_t height, int64_t row_bytes,
+                            double *out_angle_rad, float *out_confidence, int32_t *out_found, uint8_t *err,
+                            int64_t err_cap);
 
 #endif

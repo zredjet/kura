@@ -1777,7 +1777,7 @@ impl Skip {
 }
 
 /// 素材の設定から結び付けの値（格子は `count` を除く。ピボット・試聴のループ・コマの時間）。
-fn facts_of(conn: &Connection, item: i64) -> Result<Facts> {
+pub(crate) fn facts_of(conn: &Connection, item: i64) -> Result<Facts> {
     let settings = crate::asset::get(conn, item)?.settings;
     Ok(Facts {
         grid: settings.grid.map(|g| GridParam {

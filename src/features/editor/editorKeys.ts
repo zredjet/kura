@@ -36,12 +36,17 @@ import {
   toggleEditorInfo,
   useEditorStore,
 } from './editorStore';
-import { cancelParamDrag } from './ParamFields';
+import { cancelParamDrag } from './paramSend';
 
 /** 種類ごとのキー（核のキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
 export interface EditorKindKeys {
   /** ⌘ の組み合わせ（⌥・⌃ を含むものは来ない）。処理したら true。 */
   meta?(e: KeyboardEvent, key: string): boolean;
+  /**
+   * `isKeyControl` ガードより前で受けるキー（`isTextEntry`・シート・メニュー・IME・パラメータドラッグは除外済み）。
+   * 比較ホールド（`\` / `⇧\`）や比較解除の Escape のように、スライダー・ボタン上でも効かせたいキーに使う（C8）。
+   */
+  preDown?(e: KeyboardEvent): boolean;
   /** ⌘・⌃ のないキー。処理したら true、受けない（核も見ない）なら false、核へ回すなら null。 */
   down?(e: KeyboardEvent, key: string): boolean | null;
   /** esc で閉じる前（描いている途中の筆を取り消したら true）。 */
@@ -54,25 +59,26 @@ export interface EditorKindKeys {
   selectAll?(): boolean;
 }
 
-/** エディタの上にシート・メニュー・色を選ぶ部品が開いているか。 */
+/** エディタの上にシート・メニュー・ポップオーバーが開いているか。 */
 function isBlocked(): boolean {
-  return document.querySelector('[data-sheet], [role="menu"]') !== null;
+  return document.querySelector('[data-sheet], [role="menu"], [data-popover]') !== null;
 }
 
 /** キーを押したとき（処理したら true）。 */
 export function handleEditorKey(e: KeyboardEvent): boolean {
   const s = useEditorStore.getState();
   if (e.defaultPrevented || s.phase === 'closed' || isBlocked() || isImeKey(e)) return false;
-  // スライダーのドラッグ中の esc は、フォーカスがスライダー外（macOS WebKit）でもスライダー上（isKeyControl）でも
-  // 種類の esc や閉じるへ進まず、ドラッグだけをやめる
+  // スライダー・カーブ・レベルのドラッグ中の esc は、フォーカス位置によらずドラッグだけをやめる
   if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && cancelParamDrag()) {
     return true;
   }
   if (isTextEntry(e.target)) return false;
-  // 選択・スライダー・スイッチの上では、矢印・Space などは部品に任せ、⌘ の組み合わせだけを受ける
+  const kind = editorKindKeys(s.kind);
+  // 比較ホールドキー（`\` / `⇧\`）や比較中の Escape は、スライダー・ボタン・カスタム操作部品の上でも受ける（C8）
+  if (kind?.preDown?.(e)) return true;
+  // 選択・スライダー・スイッチ・カスタムキー部品の上では、矢印・Space・⌫ などは部品に任せ、⌘ の組み合わせだけを受ける
   if (isKeyControl(e.target) && !e.metaKey) return false;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  const kind = editorKindKeys(s.kind);
 
   if (e.metaKey) {
     if ((e.code === 'KeyS' || key === 's') && !e.altKey && !e.ctrlKey) {
@@ -158,15 +164,20 @@ export function useEditorKeys(enabled: boolean): void {
         e.stopPropagation();
       }
     };
-    // 窓を離れたら押している間だけの道具を戻す（離したキーが届かない）
+    // 窓を離れた・タブ／アプリが隠れたら押している間だけの道具・比較表示を戻す（離したキーが届かない）
     const onBlur = () => resetKindKeys();
+    const onVisibility = () => {
+      if (document.hidden) resetKindKeys();
+    };
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
       resetKindKeys();
     };
   }, [enabled]);

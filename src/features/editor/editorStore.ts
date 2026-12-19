@@ -57,14 +57,18 @@ import { type EditorKind, formatsFor } from './kindTraits';
 import { defaultParams, opSpec, type ParamValues } from './opsCatalog';
 import {
   addSteps,
+  applyPresetSteps,
   enableSteps,
   moveSteps,
+  moveToSteps,
   outputSteps,
   type ParamGesture,
   paramSteps,
   paramsSteps,
   removeSteps,
+  resetNodeSteps,
   sameChoice,
+  whiteBalancePickSteps,
 } from './paramSend';
 import { type QueuedStep, RequestQueue, type SentRequest } from './requestQueue';
 
@@ -96,8 +100,8 @@ export type EditorSheet =
   | { kind: 'unsaved'; then: AfterClose }
   | { kind: 'saveWarnings'; closeAfter: AfterClose | null }
   | { kind: 'saveAs' }
-  /** レシピとして保存…（エディタの ▾）・レシピを保存（見本で編集）。M14 段 7。 */
-  | { kind: 'saveRecipe'; closeAfter: AfterClose | null }
+  /** レシピとして保存…（エディタの ▾）・レシピを保存（見本で編集）・プリセットとして保存（M19 段 7）。 */
+  | { kind: 'saveRecipe'; closeAfter: AfterClose | null; presetDefaults?: boolean }
   | { kind: 'revert' }
   | { kind: 'versions' }
   | { kind: 'restore'; version: number }
@@ -926,6 +930,42 @@ export function moveNode(id: number, delta: number): void {
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
+/** 操作を指定位置 `to` へ 1 手で動かす（ドラッグ並べ替え用。M7）。 */
+export function moveNodeTo(id: number, to: number): void {
+  const steps = moveToSteps(useEditorStore.getState().doc.order, id, to);
+  if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
+}
+
+/** 操作の引数を既定値へ 1 手で戻す（M19 段 7）。 */
+export function resetNodeParams(id: number): boolean {
+  const s = useEditorStore.getState();
+  const node = s.doc.nodes[id];
+  if (!node || node.log) return false;
+  const desc = opSpec(node.op);
+  if (!desc) return false;
+  return pushSteps(resetNodeSteps(id, defaultParams(desc, null)).map((step) => ({ step })));
+}
+
+/** プリセット（レシピ）を選んだ操作の直後（未選択は末尾）へ 1 手で挿入する（M19 段 7）。 */
+export function applyPreset(recipeId: number): boolean {
+  const s = useEditorStore.getState();
+  if (s.recipe) return false;
+  const i = s.selected === null ? -1 : s.doc.order.indexOf(s.selected);
+  const at = i < 0 ? s.doc.order.length : i + 1;
+  return pushEditorSteps(applyPresetSteps(recipeId, at), { selectCreated: true });
+}
+
+/** ホワイトバランスのグレー点スポイト（1 手で色温度・色かぶりを設定。M19 段 7）。 */
+export function applyWhiteBalancePick(
+  node: number,
+  frame: number,
+  x: number,
+  y: number,
+  inNodeSpace: boolean,
+): boolean {
+  return pushEditorSteps(whiteBalancePickSteps(node, frame, x, y, inNodeSpace));
+}
+
 /** 選んだ操作を前・後ろへ動かす（⌥⌘↑↓）。 */
 export function moveSelected(delta: number): void {
   const id = useEditorStore.getState().selected;
@@ -1000,6 +1040,15 @@ export function setOutputFormat(format: FormatChoice): void {
 }
 
 // ===== 表示 =====
+
+/** プリセットとして保存…（右パネルのプリセット下部。調整・効果を既定選択、出力形式はオフ。M19 段 7）。 */
+export function openSavePreset(): void {
+  const s = useEditorStore.getState();
+  if (s.phase !== 'open' || s.sheet || s.recipe) return;
+  useEditorStore.setState({
+    sheet: { kind: 'saveRecipe', closeAfter: null, presetDefaults: true },
+  });
+}
 
 /** 右パネルの「情報」を切り替える（⌘I）。 */
 export function toggleEditorInfo(): void {

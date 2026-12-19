@@ -93,6 +93,7 @@ function viewDto(rev = 1): EditViewDto {
     changed: { type: 'all' },
     metaChanged: false,
     warnings: [],
+    nodes: [],
     drawnNodes: 0,
     ms: 1,
   };

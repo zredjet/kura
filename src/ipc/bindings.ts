@@ -92,6 +92,8 @@ export const commands = {
 	editStep: (session: string, steps: EditStepDto_Deserialize[], viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_step", { session, steps, viewport })),
 	/**  表示だけ（パン・ズーム・段の変更。保存が終わったあとの状態もこれで取り直す）。 */
 	editView: (session: string, viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_view", { session, viewport })),
+	/**  画像エディタの比較表示（M19 段 7。通常 `edit_view` / `EditSession` とは完全に独立した読み取り専用経路）。 */
+	editCompareView: (session: string, viewport: EditImageViewportDto, target: EditImageCompareDto) => typedError<EditCompareViewResultDto, AppError>(__TAURI_INVOKE("edit_compare_view", { session, viewport, target })),
 	/**  スポイト：今の rev の等倍の値の 1 画素（キャンバスの座標）。画像の外は null。 */
 	editSample: (session: string, frame: number, x: number, y: number) => typedError<{
 	/**  ストレートの RGBA8。 */
@@ -100,21 +102,37 @@ export const commands = {
 	index: number | null,
 } | null, AppError>(__TAURI_INVOKE("edit_sample", { session, frame, x, y })),
 	/**
-	 *  表示用ヒストグラム：今の rev の出力全体を長辺 ≥ 512 px の最粗段で描いて数える（フレームの列は指定フレーム 1 枚）。
+	 *  表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で描いて数える。
 	 *  進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
 	 */
-	editHistogram: (session: string, frame: number) => typedError<{
+	editHistogram: (session: string, frame: number, target: 
+/**  文書の最終出力全体。 */
+{ type: "output" } | 
+/**  指定ノードの入力 0 の全体（トーンカーブ・レベル補正の背景用）。 */
+{ type: "nodeInput"; node: number } | null) => typedError<{
 	/**  計算したときの文書の rev（フロントは古い rev の応答を破棄する）。 */
 	rev: number,
 	/**  数えたフレーム（1 枚の画像は 0）。 */
 	frame: number,
+	/**  対象ノード（出力全体なら null、ノード入力ならノード ID）。 */
+	node: number | null,
 	r: number[],
 	g: number[],
 	b: number[],
 	y: number[],
 	/**  数えた画素の総数（アルファ 0 を除く）。 */
 	count: number,
-} | null, AppError>(__TAURI_INVOKE("edit_histogram", { session, frame })),
+} | null, AppError>(__TAURI_INVOKE("edit_histogram", { session, frame, target })),
+	/**
+	 *  `image.rotate` ノードの入力 0 から水平線の補正角を提案する（M19 段 7。Vision `VNDetectHorizonRequest`）。
+	 *  見つからなければ null を返す。文書自体は変更しない。
+	 */
+	editDetectHorizon: (session: string, node: number, frame: number) => typedError<{
+	/**  ノード入力を水平にするための回転角（度、`[-180, 180]`、時計回り正）。 */
+	angle: number | null,
+	/**  検出器の信頼度（`0.0..=1.0`）。 */
+	confidence: number | null,
+} | null, AppError>(__TAURI_INVOKE("edit_detect_horizon", { session, node, frame })),
 	/**
 	 *  音声のエディタ：今の rev の出力で、`frame` に最も近いゼロ交差（半径 `radius` フレーム。4,096 で切る）。描いている途中の表示を
 	 *  止めない（表示の外なら区間だけを描いて読む）。
@@ -1510,6 +1528,17 @@ export type EditChangedDto =
 /**  画面へ出す色空間（CanvasRenderingContext2D の `colorSpace` にそのまま渡す）。 */
 export type EditColorSpaceDto = "srgb" | "display-p3";
 
+/**  比較対象座標 → 通常出力座標の軸平行アフィン対応（`x_out = scaleX * x_cmp + offsetX`）。 */
+export type EditCompareMappingDto = {
+	scaleX: number | null,
+	scaleY: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+};
+
+/**  独立 IPC `edit_compare_view` の結果（M19 段 7）。 */
+export type EditCompareViewResultDto = { type: "shown"; view: EditImageCompareViewDto } | { type: "superseded" } | { type: "failed"; problem: EditProblemDto };
+
 /**  0.01 dB の範囲（M18 段 5）。 */
 export type EditDbRangeDto = {
 	low: number,
@@ -1720,18 +1749,69 @@ export type EditHandleDto =
 /**  ハンドルの手の当て方（`preview` はドラッグの途中、`step`・`merge` は確定）。 */
 export type EditHandleModeDto = "preview" | "step" | "merge";
 
-/**  表示用ヒストグラム（M19 段 5。docs/editing.md §19.3）。 */
+/**  表示用ヒストグラム（M19 段 5・段 7。docs/editing.md §19.3）。 */
 export type EditHistogramDto = {
 	/**  計算したときの文書の rev（フロントは古い rev の応答を破棄する）。 */
 	rev: number,
 	/**  数えたフレーム（1 枚の画像は 0）。 */
 	frame: number,
+	/**  対象ノード（出力全体なら null、ノード入力ならノード ID）。 */
+	node: number | null,
 	r: number[],
 	g: number[],
 	b: number[],
 	y: number[],
 	/**  数えた画素の総数（アルファ 0 を除く）。 */
 	count: number,
+};
+
+/**  表示用ヒストグラムの対象（M19 段 7。省略時は最終出力全体）。 */
+export type EditHistogramTargetDto = 
+/**  文書の最終出力全体。 */
+{ type: "output" } | 
+/**  指定ノードの入力 0 の全体（トーンカーブ・レベル補正の背景用）。 */
+{ type: "nodeInput"; node: number };
+
+/**  水平線検出の提案結果（`edit_detect_horizon`。M19 段 7）。 */
+export type EditHorizonDto = {
+	/**  ノード入力を水平にするための回転角（度、`[-180, 180]`、時計回り正）。 */
+	angle: number | null,
+	/**  検出器の信頼度（`0.0..=1.0`）。 */
+	confidence: number | null,
+};
+
+/**  比較表示の対象（`edit_compare_view` 用。M19 段 7）。 */
+export type EditImageCompareDto = 
+/**  文書の入力 0（元）。 */
+{ type: "original" } | 
+/**  指定ノードの入力 0（選んだ操作の直前）。 */
+{ type: "nodeInput"; node: number };
+
+/**  比較表示した結果（`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}` でタイルを取る）。 */
+export type EditImageCompareViewDto = {
+	key: string,
+	rev: number,
+	level: number,
+	fallback: string | null,
+	fullWidth: number,
+	fullHeight: number,
+	width: number,
+	height: number,
+	frames: EditFrameDto[],
+	format: string | null,
+	colorSpace: EditColorSpaceDto,
+	tile: number,
+	changed: EditChangedDto,
+	mapping: EditCompareMappingDto | null,
+	ms: number | null,
+};
+
+/**  画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7）。 */
+export type EditImageNodeInfoDto = {
+	id: number,
+	inFormat: string | null,
+	outFormat: string | null,
+	mappableFromOutput: boolean,
 };
 
 /**  画像の表示した結果。 */
@@ -1754,6 +1834,8 @@ export type EditImageViewDto = {
 	colorSpace: EditColorSpaceDto,
 	/**  非対応 ICC プロファイルのため sRGB で代替表示しているときの情報（警告欄用。保存は止めない）。 */
 	unmanagedColorProfile: EditUnmanagedColorProfileDto | null,
+	/**  出力につながる各ノードの形式遷移・座標逆写像可否（M19 段 7）。 */
+	nodes: EditImageNodeInfoDto[],
 	/**  タイルの 1 辺（256）。 */
 	tile: number,
 	changed: EditChangedDto,
@@ -2217,46 +2299,60 @@ export type EditStepDto = EditStepDto_Serialize | EditStepDto_Deserialize;
 /**  手 1 つ。 */
 export type EditStepDto_Deserialize = 
 /**  確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。 */
-({ type: "commit"; edit: Edit_Deserialize; mode: CommitMode }) & { actions?: never; handle?: never; node?: never } | 
+({ type: "commit"; edit: Edit_Deserialize; mode: CommitMode }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  仮の値（スライダー・ドラッグの途中。履歴に入らない）。 */
-({ type: "preview"; edit: Edit_Deserialize }) & { actions?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "preview"; edit: Edit_Deserialize }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  仮の値を確定する（ドラッグを離したら `step`）。 */
-({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; edit?: never; handle?: never; node?: never } | 
+({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  仮の値を捨てる。 */
-({ type: "cancelPreview" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | ({ type: "undo" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | ({ type: "redo" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "cancelPreview" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  まとめている途中の手を閉じる（blur・Enter）。 */
-({ type: "seal" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "seal" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  描画の動作（`paint.actions` の要素）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。 */
-({ type: "paint"; actions: JsonValue[] }) & { edit?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "paint"; actions: JsonValue[] }) & { at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
  *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
  */
-({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; edit?: never } | 
+({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; at?: never; edit?: never; frame?: never; inNodeSpace?: never; recipeId?: never; x?: never; y?: never } | 
 /**  レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。 */
-({ type: "autoAdjust"; node: number }) & { actions?: never; edit?: never; handle?: never; mode?: never };
+({ type: "autoAdjust"; node: number }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; recipeId?: never; x?: never; y?: never } | 
+/**
+ *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
+ *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
+ */
+({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace?: boolean }) & { actions?: never; at?: never; edit?: never; handle?: never; mode?: never; recipeId?: never } | 
+/**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。 */
+({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; x?: never; y?: never };
 
 /**  手 1 つ。 */
 export type EditStepDto_Serialize = 
 /**  確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。 */
-({ type: "commit"; edit: Edit_Serialize; mode: CommitMode }) & { actions?: never; handle?: never; node?: never } | 
+({ type: "commit"; edit: Edit_Serialize; mode: CommitMode }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  仮の値（スライダー・ドラッグの途中。履歴に入らない）。 */
-({ type: "preview"; edit: Edit_Serialize }) & { actions?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "preview"; edit: Edit_Serialize }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  仮の値を確定する（ドラッグを離したら `step`）。 */
-({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; edit?: never; handle?: never; node?: never } | 
+({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  仮の値を捨てる。 */
-({ type: "cancelPreview" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | ({ type: "undo" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | ({ type: "redo" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "cancelPreview" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  まとめている途中の手を閉じる（blur・Enter）。 */
-({ type: "seal" }) & { actions?: never; edit?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "seal" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**  描画の動作（`paint.actions` の要素）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。 */
-({ type: "paint"; actions: JsonValue[] }) & { edit?: never; handle?: never; mode?: never; node?: never } | 
+({ type: "paint"; actions: JsonValue[] }) & { at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
  *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
  */
-({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; edit?: never } | 
+({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; at?: never; edit?: never; frame?: never; inNodeSpace?: never; recipeId?: never; x?: never; y?: never } | 
 /**  レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。 */
-({ type: "autoAdjust"; node: number }) & { actions?: never; edit?: never; handle?: never; mode?: never };
+({ type: "autoAdjust"; node: number }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; recipeId?: never; x?: never; y?: never } | 
+/**
+ *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
+ *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
+ */
+({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace: boolean }) & { actions?: never; at?: never; edit?: never; handle?: never; mode?: never; recipeId?: never } | 
+/**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。 */
+({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; x?: never; y?: never };
 
 /**  手（と表示）の結果。 */
 export type EditStepResultDto = EditStepResultDto_Serialize | EditStepResultDto_Deserialize;
@@ -3656,6 +3752,8 @@ export type RecipeSummaryDto = {
 	kind: RecipeKind,
 	/**  操作（ノード）の数。 */
 	nodes: number,
+	/**  文書の順の操作 ID 列（プリセット種別判定・操作列プレビュー用。M19 段 7）。 */
+	ops: string[],
 	/**  結び付けの数。 */
 	bindings: number,
 	createdAt: number,

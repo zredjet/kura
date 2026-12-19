@@ -54,4 +54,7 @@ private func checkFfiSignatures() {
 
     let codecCaps = HeaderSignature(kura_codec_caps)
     codecCaps.check(kuraCodecCaps)
+
+    let detectHorizon = HeaderSignature(kura_detect_horizon)
+    detectHorizon.check(kuraDetectHorizon)
 }

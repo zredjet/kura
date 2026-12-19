@@ -37,21 +37,22 @@ use super::{
 /// 表示用ヒストグラムで要求する最小長辺（docs/editing.md §19.3）。
 pub const HISTOGRAM_MIN_LONG_EDGE: u32 = 512;
 
-/// 表示用ヒストグラムのキャッシュ上限（出力指紋 × 段 × フレーム）。
-pub(super) const HISTOGRAM_LRU: usize = 8;
+/// 表示用ヒストグラムのキャッシュ上限（出力指紋 × 段 × フレーム。出力とノード入力が共存できるよう 16 件）。
+pub(super) const HISTOGRAM_LRU: usize = 16;
 
 /// `image.histogram` のキャッシュ見積もりバイト数（`Histogram::estimate` と合わせる）。
 const HISTOGRAM_CACHE_BYTES: u64 = 24_576;
 
-/// 粗い段の全体描画の対象。
-#[allow(dead_code)] // NodeInput は段 7 の傾き提案（VNDetectHorizonRequest）からも利用する
+/// 表示用ヒストグラムおよび粗い段全体描画の対象（M19 段 5・段 7）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CoarseTarget {
+pub enum HistogramTarget {
     /// 文書の出力全体。
     Output,
     /// 指定ノードの入力 0 の全体。
     NodeInput(NodeId),
 }
+
+pub(super) type CoarseTarget = HistogramTarget;
 
 /// 表示用ヒストグラムの応答。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +61,8 @@ pub struct DisplayHistogram {
     pub rev: u64,
     /// 数えたフレーム（1 枚の画像は 0）。
     pub frame: u32,
+    /// 対象ノード（出力全体なら None、ノード入力なら Some(node_id)）。
+    pub node: Option<NodeId>,
     pub r: [u64; 256],
     pub g: [u64; 256],
     pub b: [u64; 256],
@@ -69,10 +72,11 @@ pub struct DisplayHistogram {
 }
 
 impl DisplayHistogram {
-    fn from_output(rev: u64, frame: u32, out: &HistogramOutput) -> Self {
+    fn from_output(rev: u64, frame: u32, node: Option<NodeId>, out: &HistogramOutput) -> Self {
         Self {
             rev,
             frame,
+            node,
             r: out.r,
             g: out.g,
             b: out.b,
@@ -84,13 +88,13 @@ impl DisplayHistogram {
 
 /// 粗い段描画で `SEAM_NODE` の `cache.last` を必ず元の状態へ戻す Drop ガード。
 /// もとが無かった（`None`）場合も、粗い段で入った `SEAM_NODE` を取り除いて差分再縮小との干渉を防ぐ。
-struct SeamLastGuard<'a> {
-    cache: &'a mut NodeCache,
+pub(super) struct SeamLastGuard<'a> {
+    pub(super) cache: &'a mut NodeCache,
     saved: Option<SavedLast>,
 }
 
 impl<'a> SeamLastGuard<'a> {
-    fn new(cache: &'a mut NodeCache) -> Self {
+    pub(super) fn new(cache: &'a mut NodeCache) -> Self {
         let saved = cache.take_last(SEAM_NODE);
         Self { cache, saved }
     }
@@ -107,9 +111,9 @@ impl Drop for SeamLastGuard<'_> {
     }
 }
 
-/// 長辺が `min_long_edge` px を下回らない最も粗いプレビュー段（0..=`MAX_LEVEL`）。
-/// `Indexed8`・フレームの列・音声・大きさ未確定の形は段 0（`choose_level` の両軸判定と異なり、横長・縦長でも長辺で選ぶ）。
-pub fn coarse_level_for_long_edge(full: &Shape, min_long_edge: u32) -> u8 {
+/// 長辺が `min_long_edge` px・短辺が `min_short_edge` px を下回らない最も粗いプレビュー段（0..=`MAX_LEVEL`）。
+/// `Indexed8`・フレームの列・音声・大きさ未確定の形は段 0。
+pub(super) fn coarse_level_for_edges(full: &Shape, min_long_edge: u32, min_short_edge: u32) -> u8 {
     let Shape::Image {
         w: Dim::Exact(w),
         h: Dim::Exact(h),
@@ -121,13 +125,22 @@ pub fn coarse_level_for_long_edge(full: &Shape, min_long_edge: u32) -> u8 {
     if fmt == PixelFormat::Indexed8 {
         return 0;
     }
-    let min_edge = u64::from(min_long_edge);
+    let min_long = u64::from(min_long_edge);
+    let min_short = u64::from(min_short_edge);
     for k in (1..=MAX_LEVEL).rev() {
-        if level_size(w, k).max(level_size(h, k)) >= min_edge {
+        let lw = level_size(w, k);
+        let lh = level_size(h, k);
+        if lw.max(lh) >= min_long && lw.min(lh) >= min_short {
             return k;
         }
     }
     0
+}
+
+/// 長辺が `min_long_edge` px を下回らない最も粗いプレビュー段（0..=`MAX_LEVEL`）。
+/// `Indexed8`・フレームの列・音声・大きさ未確定の形は段 0（`choose_level` の両軸判定と異なり、横長・縦長でも長辺で選ぶ）。
+pub fn coarse_level_for_long_edge(full: &Shape, min_long_edge: u32) -> u8 {
+    coarse_level_for_edges(full, min_long_edge, 1)
 }
 
 /// ポート `port` から到達可能な上流ノードだけに切り詰めた前段計画をコンパイルする（等倍）。
@@ -186,7 +199,7 @@ fn port_fingerprint(
 }
 
 /// ポートの形を引く。
-fn port_shape(
+pub(super) fn port_shape(
     plan: &Plan,
     shapes: &std::collections::BTreeMap<kura_engine::doc::InputId, Shape>,
     port: PortRef,
@@ -198,7 +211,7 @@ fn port_shape(
 }
 
 /// 予算確保の失敗を `TooLarge` / `Busy` へ判別して `EditorError` へ変換する。
-fn admit_err(
+pub(super) fn admit_err(
     editor: &Editor,
     plan: &Plan,
     spec: EstimateSpec<'_>,
@@ -219,6 +232,7 @@ struct CoarsePlan {
     lp: LevelPlan,
     out_fp: Fingerprint,
     area: Area,
+    effective_frame: u32,
 }
 
 fn prepare_coarse(
@@ -226,6 +240,7 @@ fn prepare_coarse(
     st: &State,
     target: CoarseTarget,
     min_long_edge: u32,
+    min_short_edge: u32,
     frame: u32,
 ) -> Result<CoarsePlan, EditorError> {
     if st.plan_rev != st.session.rev() {
@@ -254,21 +269,28 @@ fn prepare_coarse(
         .find(|(id, _)| *id == st.output)
         .map(|(_, s)| s)
         .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
-    match full {
+    let effective_frame = match full {
         Shape::Image { .. } => {
-            if frame != 0 {
+            if matches!(target, CoarseTarget::Output) && frame != 0 {
                 return Err(EditorError::Invalid {
                     message: format!("1 枚の画像にフレーム {frame} は指定できません"),
                     issues: Vec::new(),
                 });
             }
+            0
         }
         Shape::Frames { count, .. } => {
-            if u64::from(frame) >= count.max() {
-                return Err(EditorError::Invalid {
-                    message: format!("フレーム {frame} は範囲の外です"),
-                    issues: Vec::new(),
-                });
+            let max = count.max();
+            if matches!(target, CoarseTarget::Output) {
+                if u64::from(frame) >= max {
+                    return Err(EditorError::Invalid {
+                        message: format!("フレーム {frame} は範囲の外です"),
+                        issues: Vec::new(),
+                    });
+                }
+                frame
+            } else {
+                u32::try_from(u64::from(frame).min(max.saturating_sub(1))).unwrap_or(0)
             }
         }
         Shape::Audio { .. } => {
@@ -277,8 +299,8 @@ fn prepare_coarse(
                 issues: Vec::new(),
             });
         }
-    }
-    let want = coarse_level_for_long_edge(&full, min_long_edge);
+    };
+    let want = coarse_level_for_edges(&full, min_long_edge, min_short_edge);
     let lp = editor
         .runtime
         .preview(|e| e.plan_level(&base_plan, want))
@@ -294,10 +316,15 @@ fn prepare_coarse(
         .map(|(_, fp)| *fp)
         .ok_or_else(|| EditorError::Failed("出力の指紋がありません".into()))?;
     let area = match full {
-        Shape::Frames { .. } => Area::whole_frame(frame),
+        Shape::Frames { .. } => Area::whole_frame(effective_frame),
         _ => Area::All,
     };
-    Ok(CoarsePlan { lp, out_fp, area })
+    Ok(CoarsePlan {
+        lp,
+        out_fp,
+        area,
+        effective_frame,
+    })
 }
 
 fn render_prepared_coarse(
@@ -340,9 +367,31 @@ fn render_prepared_coarse(
     Ok(ar.value)
 }
 
+/// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px・短辺が `min_short_edge` px 以上になる
+/// 最も粗い段で描く共通ヘルパ（`(値, 段, 出力指紋, 実際に描いたフレーム番号)`）。
+/// 必ずプールの外から呼び、`admit_preview` をプール外で行う。
+pub(super) fn render_coarse_whole_min_short(
+    editor: &Editor,
+    st: &mut State,
+    target: CoarseTarget,
+    min_long_edge: u32,
+    min_short_edge: u32,
+    frame: u32,
+    mon: &dyn Monitor,
+) -> Result<(PartialValue, u8, Fingerprint, u32), EditorError> {
+    let prepared = prepare_coarse(editor, st, target, min_long_edge, min_short_edge, frame)?;
+    let pv = render_prepared_coarse(editor, st, target, &prepared, mon)?;
+    Ok((
+        pv,
+        prepared.lp.plan.level(),
+        prepared.out_fp,
+        prepared.effective_frame,
+    ))
+}
+
 /// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px 以上になる最も粗い段で描く共通ヘルパ。
 /// 必ずプールの外から呼び、`admit_preview` をプール外で行う。
-#[allow(dead_code)] // 段 7 の傾き提案（VNDetectHorizonRequest）からも利用する
+#[cfg(test)]
 pub(super) fn render_coarse_whole(
     editor: &Editor,
     st: &mut State,
@@ -350,31 +399,40 @@ pub(super) fn render_coarse_whole(
     min_long_edge: u32,
     frame: u32,
     mon: &dyn Monitor,
-) -> Result<(PartialValue, u8, Fingerprint), EditorError> {
-    let prepared = prepare_coarse(editor, st, target, min_long_edge, frame)?;
-    let pv = render_prepared_coarse(editor, st, target, &prepared, mon)?;
-    Ok((pv, prepared.lp.plan.level(), prepared.out_fp))
+) -> Result<(PartialValue, u8, Fingerprint, u32), EditorError> {
+    render_coarse_whole_min_short(editor, st, target, min_long_edge, 1, frame, mon)
 }
 
-/// 表示用ヒストグラム（`edit_histogram` の実体）：手を止めたあと、出力全体を長辺 ≥ 512 px の最粗段で描いて数える。
-/// `Latest` を supersede せず（キャンバス描画を止めない）、新しい `edit_step`/`edit_view` が来たら自ら中断して `Ok(None)` を返す。
+/// 表示用ヒストグラム（文書の出力全体）。[`histogram_target`] の省略形。
 pub fn histogram(
     env: &EditorEnv<'_>,
     session: &str,
     frame: u32,
+) -> Result<Option<DisplayHistogram>, EditorError> {
+    histogram_target(env, session, frame, HistogramTarget::Output)
+}
+
+/// 表示用ヒストグラム（`edit_histogram` の実体）：出力全体または指定ノードの入力 0 全体を長辺 ≥ 512 px の最粗段で描いて数える。
+/// `Latest` を supersede せず（キャンバス描画を止めない）、新しい `edit_step`/`edit_view` が来たら自ら中断して `Ok(None)` を返す。
+pub fn histogram_target(
+    env: &EditorEnv<'_>,
+    session: &str,
+    frame: u32,
+    target: HistogramTarget,
 ) -> Result<Option<DisplayHistogram>, EditorError> {
     let editor = editor_of(env, session)?;
     // supersede せずに世代だけ取る：進行中の表示は止めず、後から新しい要求が来たらこの計算がすぐ止まる
     let ticket = editor.latest.issue(editor.cancel.clone());
     let mut guard = editor.lock_state();
     let st = guard.as_mut().ok_or(EditorError::NoSession)?;
-    histogram_with_monitor(&editor, st, frame, &ticket)
+    histogram_with_monitor(&editor, st, frame, target, &ticket)
 }
 
 pub(super) fn histogram_with_monitor(
     editor: &Editor,
     st: &mut State,
     frame: u32,
+    target: HistogramTarget,
     mon: &dyn Monitor,
 ) -> Result<Option<DisplayHistogram>, EditorError> {
     if mon.canceled() {
@@ -385,23 +443,22 @@ pub(super) fn histogram_with_monitor(
         };
     }
     let rev = st.session.rev().0;
-    let prepared = prepare_coarse(
-        editor,
-        st,
-        CoarseTarget::Output,
-        HISTOGRAM_MIN_LONG_EDGE,
-        frame,
-    )?;
+    let node = match target {
+        HistogramTarget::Output => None,
+        HistogramTarget::NodeInput(id) => Some(id),
+    };
+    let prepared = prepare_coarse(editor, st, target, HISTOGRAM_MIN_LONG_EDGE, 1, frame)?;
     let level = prepared.lp.plan.level();
-    let key = (prepared.out_fp, level, frame);
-    // LRU キャッシュ当たり（同じ出力指紋・段・フレームなら 0 ms で返し、最近使った印として末尾へ移す）
+    let ef = prepared.effective_frame;
+    let key = (prepared.out_fp, level, ef);
+    // LRU キャッシュ当たり（同じ対象ポート指紋・段・フレームなら 0 ms で返し、最近使った印として末尾へ移す）
     if let Some(pos) = st.histograms.iter().position(|(k, _)| *k == key) {
         let entry = st.histograms.remove(pos);
-        let res = DisplayHistogram::from_output(rev, frame, &entry.1);
+        let res = DisplayHistogram::from_output(rev, ef, node, &entry.1);
         st.histograms.push(entry);
         return Ok(Some(res));
     }
-    let pv = match render_prepared_coarse(editor, st, CoarseTarget::Output, &prepared, mon) {
+    let pv = match render_prepared_coarse(editor, st, target, &prepared, mon) {
         Ok(v) => v,
         Err(EditorError::Canceled) => {
             return if editor.cancel.canceled() {
@@ -412,7 +469,7 @@ pub(super) fn histogram_with_monitor(
         }
         Err(e) => return Err(e),
     };
-    let out = match editor.runtime.preview(|_| count_partial(&pv, frame, mon)) {
+    let out = match editor.runtime.preview(|_| count_partial(&pv, ef, mon)) {
         Ok(out) => out,
         Err(e) if matches!(e.root(), EngineError::Canceled) => {
             return if editor.cancel.canceled() {
@@ -428,7 +485,7 @@ pub(super) fn histogram_with_monitor(
     while st.histograms.len() > HISTOGRAM_LRU {
         st.histograms.remove(0);
     }
-    Ok(Some(DisplayHistogram::from_output(rev, frame, &out)))
+    Ok(Some(DisplayHistogram::from_output(rev, ef, node, &out)))
 }
 
 /// `Step::AutoAdjust { node }` の実体（プール外から呼ぶ）：
@@ -630,5 +687,13 @@ mod tests {
             fmt: PixelFormat::Rgb8,
         };
         assert_eq!(coarse_level_for_long_edge(&at_most, 512), 0);
+        // 短辺下限あり：2048×12 は min_short=8 で段 1 (1024×6) へ落とさず段 0 を維持する
+        let narrow = Shape::Image {
+            w: Dim::Exact(2048),
+            h: Dim::Exact(12),
+            fmt: PixelFormat::Rgb8,
+        };
+        assert_eq!(coarse_level_for_long_edge(&narrow, 1024), 1);
+        assert_eq!(coarse_level_for_edges(&narrow, 1024, 8), 0);
     }
 }

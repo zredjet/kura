@@ -95,6 +95,7 @@ const view: EditImageView = {
   changed: { type: 'all' },
   metaChanged: true,
   warnings: [],
+  nodes: [],
   drawnNodes: 0,
   ms: 1,
 };

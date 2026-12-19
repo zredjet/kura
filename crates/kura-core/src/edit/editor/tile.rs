@@ -41,6 +41,18 @@ pub struct TileRequest<'a> {
     pub format: TileFormat,
 }
 
+/// 比較表示タイルの要求（M19 段 7。`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompareTileRequest<'a> {
+    pub session: &'a str,
+    pub key: &'a str,
+    pub level: u8,
+    pub frame: u32,
+    pub tx: u32,
+    pub ty: u32,
+    pub format: TileFormat,
+}
+
 /// タイルを返せない理由。
 #[derive(Debug, thiserror::Error)]
 pub enum TileError {
@@ -121,16 +133,18 @@ fn tile_rect(w: u32, h: u32, tx: u32, ty: u32) -> Option<IRect> {
     ))
 }
 
-/// タイルを返す（モジュールの説明）。PNG はエディタのプレビューのプールで書く。
-pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, TileError> {
-    let editor = engine
-        .editor_for(req.session)
-        .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
-    let value = editor
-        .published_value(req.rev, req.level)
-        .ok_or_else(|| TileError::NotFound(format!("rev {}・段 {} の表示", req.rev, req.level)))?;
-    let (w, h, rgba) = tile_rgba(&value, req.frame, req.tx, req.ty)?;
-    match req.format {
+/// 表示の値から 1 タイルを RGBA8 または PNG（Display P3 のときは `iCCP` 埋め込み）へ符号化する共通本体。
+fn serve_value(
+    engine: &EngineServices,
+    editor: &super::Editor,
+    value: &kura_engine::render::region::PartialValue,
+    frame: u32,
+    tx: u32,
+    ty: u32,
+    format: TileFormat,
+) -> Result<Vec<u8>, TileError> {
+    let (w, h, rgba) = tile_rgba(value, frame, tx, ty)?;
+    match format {
         TileFormat::Rgba => Ok(rgba),
         TileFormat::Png => {
             let runtime = engine
@@ -165,6 +179,40 @@ pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, 
                 .map_err(|e| TileError::Failed(e.to_string()))
         }
     }
+}
+
+/// タイルを返す（モジュールの説明）。PNG はエディタのプレビューのプールで書く。
+pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, TileError> {
+    let editor = engine
+        .editor_for(req.session)
+        .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
+    let value = editor
+        .published_value(req.rev, req.level)
+        .ok_or_else(|| TileError::NotFound(format!("rev {}・段 {} の表示", req.rev, req.level)))?;
+    serve_value(
+        engine, &editor, &value, req.frame, req.tx, req.ty, req.format,
+    )
+}
+
+/// 比較表示のタイルを返す（M19 段 7。Display P3 時の PNG `iCCP` 埋め込みも通常タイルと共通）。
+pub fn serve_compare(
+    engine: &EngineServices,
+    req: &CompareTileRequest<'_>,
+) -> Result<Vec<u8>, TileError> {
+    let editor = engine
+        .editor_for(req.session)
+        .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
+    let value = editor
+        .published_compare_tile(req.key, req.level, req.frame, req.tx, req.ty)
+        .ok_or_else(|| {
+            TileError::NotFound(format!(
+                "比較 {}・段 {}・タイル {},{} の表示",
+                req.key, req.level, req.tx, req.ty
+            ))
+        })?;
+    serve_value(
+        engine, &editor, &value, req.frame, req.tx, req.ty, req.format,
+    )
 }
 
 #[cfg(test)]

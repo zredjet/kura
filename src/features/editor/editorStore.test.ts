@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   closeEdit,
+  compareViewEdit,
   type EditStatusDto,
   type EditStepResultDto,
   type EditImageView,
@@ -40,13 +41,22 @@ import {
   editorController,
   fillAt,
   focusNode,
+  HISTOGRAM_OPEN_KEY,
   nudgeCropRect,
+  pickWhiteBalanceAt,
   requestHistogram,
+  requestNodeHistogram,
   sampleAt,
   selectTool,
   setCropRect,
+  setEditorFrame,
+  setHistogramOpen,
+  startCompare,
+  startCrop,
+  stopCompare,
   strokeEnd,
   strokeStart,
+  toggleWhiteBalancePick,
   useImageStore,
 } from './image/imageStore';
 import { DEFAULT_TOOLS, useToolStore } from './image/toolStore';
@@ -58,6 +68,23 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   viewEdit: vi.fn(),
   sampleEdit: vi.fn(),
   histogramEdit: vi.fn(async () => null),
+  compareViewEdit: vi.fn(async () => ({
+    type: 'shown',
+    view: {
+      key: '0123456789abcdef',
+      level: 0,
+      fullWidth: 64,
+      fullHeight: 32,
+      width: 64,
+      height: 32,
+      frames: [{ index: 0, x: 0, y: 0, w: 64, h: 32, durationMs: null }],
+      format: 'rgba8',
+      colorSpace: 'srgb',
+      tile: 256,
+      mapping: null,
+      ms: 1,
+    },
+  })),
   closeEdit: vi.fn(async () => null),
   discardEditDraft: vi.fn(async () => true),
 }));
@@ -124,6 +151,7 @@ function viewDto(over: Partial<EditImageView> = {}): EditImageView {
     changed: { type: 'all' },
     metaChanged: true,
     warnings: [],
+    nodes: [],
     drawnNodes: 0,
     ms: 1,
     ...over,
@@ -937,8 +965,26 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
   it('表示用ヒストグラムは現在の rev と一致する応答だけを保存し、古い rev や null は捨てる', async () => {
     const bins = Array.from({ length: 256 }, () => 0);
     bins[128] = 100;
-    const histRev1 = { rev: 1, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 100 };
-    const histStale = { rev: 0, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 1 };
+    const histRev1 = {
+      rev: 1,
+      frame: 0,
+      node: null,
+      r: bins,
+      g: bins,
+      b: bins,
+      y: bins,
+      count: 100,
+    };
+    const histStale = {
+      rev: 0,
+      frame: 0,
+      node: null,
+      r: bins,
+      g: bins,
+      b: bins,
+      y: bins,
+      count: 1,
+    };
     vi.mocked(histogramEdit).mockResolvedValueOnce(histRev1);
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     await openEditor(item());
@@ -960,7 +1006,16 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
   it('初回 histogramEdit が null で中断されても、続く同一 rev の edit_view 完了で再取得され、取得済みは重複しない', async () => {
     const bins = Array.from({ length: 256 }, () => 0);
     bins[64] = 50;
-    const histRev1 = { rev: 1, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 50 };
+    const histRev1 = {
+      rev: 1,
+      frame: 0,
+      node: null,
+      r: bins,
+      g: bins,
+      b: bins,
+      y: bins,
+      count: 50,
+    };
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     // 初回（openEditor 直後の settle）は直後に走る edit_view に supersede されて null で返り、
     // edit_view 完了後の settle で自動再取得されて histRev1 が入る
@@ -979,7 +1034,16 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
   it('histogramEdit が一時エラー（Busy 等）で失敗しても、次の確定 edit_view で再取得される', async () => {
     const bins = Array.from({ length: 256 }, () => 0);
     bins[32] = 75;
-    const histRev1 = { rev: 1, frame: 0, r: bins, g: bins, b: bins, y: bins, count: 75 };
+    const histRev1 = {
+      rev: 1,
+      frame: 0,
+      node: null,
+      r: bins,
+      g: bins,
+      b: bins,
+      y: bins,
+      count: 75,
+    };
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     // openEditor の 2 回とも一時失敗しても、その後の edit_view で再取得して復旧する
     vi.mocked(histogramEdit)
@@ -995,5 +1059,197 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
     await flush();
     expect(histogramEdit).toHaveBeenCalledTimes(3);
     expect(useImageStore.getState().histogram).toEqual(histRev1);
+  });
+
+  it('出力ヒストグラム折りたたみ中は histogramEdit を呼ばず、ノード入力ヒストグラムとは独立管理する（M3）', async () => {
+    const bins = Array.from({ length: 256 }, () => 0);
+    bins[10] = 40;
+    const nodeHist = { rev: 1, frame: 0, node: 5, r: bins, g: bins, b: bins, y: bins, count: 40 };
+    localStorage.setItem(HISTOGRAM_OPEN_KEY, 'false');
+    vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
+    await openEditor(item());
+    await flush();
+    // 折りたたみ中は出力ヒストグラムを要求しない
+    expect(histogramEdit).not.toHaveBeenCalled();
+
+    // ノード入力ヒストグラムは出力とは独立して要求・保持できる
+    vi.mocked(histogramEdit).mockResolvedValueOnce(nodeHist);
+    await requestNodeHistogram(5);
+    expect(histogramEdit).toHaveBeenCalledWith('aa01', 0, { type: 'nodeInput', node: 5 });
+    expect(useImageStore.getState().nodeHistogram).toEqual(nodeHist);
+    expect(useImageStore.getState().histogram).toBeNull();
+
+    // 展開すると出力ヒストグラムを自動で取り直す
+    const outHist = { rev: 1, frame: 0, node: null, r: bins, g: bins, b: bins, y: bins, count: 40 };
+    vi.mocked(histogramEdit).mockResolvedValueOnce(outHist);
+    setHistogramOpen(true);
+    await flush();
+    expect(useImageStore.getState().histogram).toEqual(outHist);
+    expect(useImageStore.getState().nodeHistogram).toEqual(nodeHist);
+    localStorage.removeItem(HISTOGRAM_OPEN_KEY);
+  });
+
+  it('WB グレー点スポイト：下流逆写像不能（mappableFromOutput=false）なら自動でノード入力比較を開き inNodeSpace=true で送信する', async () => {
+    const wbDoc = {
+      base: null,
+      order: [5],
+      nodes: [{ id: 5, op: 'adjust.white_balance', v: 1, enabled: true, params: {}, log: null }],
+      outputs: [],
+    };
+    const unmappableView = viewDto({
+      nodes: [{ id: 5, inFormat: 'rgba8', outFormat: 'rgba8', mappableFromOutput: false }],
+    });
+    vi.mocked(openEdit).mockResolvedValue(
+      opened('aa01', {
+        doc: wbDoc,
+        view: { type: 'shown', view: unmappableView },
+      }),
+    );
+    vi.mocked(viewEdit).mockResolvedValue(
+      result({ doc: wbDoc, view: { type: 'shown', view: unmappableView } }),
+    );
+    vi.mocked(stepEdit).mockResolvedValue(
+      result({ status: status({ rev: 2, head: 2, dirty: true, canUndo: true }) }),
+    );
+    await openEditor(item());
+    await flush();
+    vi.mocked(stepEdit).mockClear();
+
+    toggleWhiteBalancePick(5);
+    await flush();
+    expect(useImageStore.getState().whiteBalancePick).toEqual({ node: 5, inNodeSpace: true });
+    expect(useImageStore.getState().compare?.mode).toBe('beforeOp');
+    expect(useImageStore.getState().compare?.source).toBe('wbPick');
+    expect(compareViewEdit).toHaveBeenCalledWith('aa01', expect.anything(), {
+      type: 'nodeInput',
+      node: 5,
+    });
+
+    pickWhiteBalanceAt([12, 24]);
+    await flush();
+    expect(useImageStore.getState().whiteBalancePick).toBeNull();
+    expect(useImageStore.getState().compare).toBeNull();
+    expect(stepEdit).toHaveBeenCalledWith(
+      'aa01',
+      [{ type: 'whiteBalancePick', node: 5, frame: 0, x: 12, y: 24, inNodeSpace: true }],
+      expect.anything(),
+    );
+  });
+
+  it('比較中のコマ送り後に stopCompare すると通常表示を再取得し、未移動ホールド解除は 0 IPC を維持する（C3）', async () => {
+    const animDoc = {
+      base: null,
+      order: [1],
+      nodes: [{ id: 1, op: 'adjust.exposure', v: 1, enabled: true, params: { ev: 1 }, log: null }],
+      outputs: [],
+    };
+    const animView = viewDto({
+      frames: [
+        { index: 0, x: 0, y: 0, w: 64, h: 32, durationMs: 100 },
+        { index: 1, x: 0, y: 0, w: 64, h: 32, durationMs: 100 },
+      ],
+    });
+    vi.mocked(openEdit).mockResolvedValue(
+      opened('aa01', { doc: animDoc, view: { type: 'shown', view: animView } }),
+    );
+    vi.mocked(viewEdit).mockResolvedValue(
+      result({ doc: animDoc, view: { type: 'shown', view: animView } }),
+    );
+    vi.mocked(compareViewEdit).mockResolvedValue({
+      type: 'shown',
+      view: {
+        key: '0123456789abcdef',
+        rev: 1,
+        level: 0,
+        fallback: null,
+        fullWidth: 64,
+        fullHeight: 32,
+        width: 64,
+        height: 32,
+        frames: animView.frames,
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        tile: 256,
+        changed: { type: 'all' },
+        mapping: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 },
+        ms: 1,
+      },
+    });
+    await openEditor(item());
+    await flush();
+    vi.mocked(viewEdit).mockClear();
+
+    // 1. パン・ズーム・コマ送りせずに比較を開いて離す → 通常 viewEdit は一切呼ばれない（0 ms 復元）
+    await startCompare('original', 'key');
+    stopCompare();
+    await flush();
+    expect(viewEdit).not.toHaveBeenCalled();
+
+    // 2. 比較中にコマ送りして通常表示が古くなったあとに stopCompare → 通常 viewEdit で再取得する
+    await startCompare('original', 'key');
+    setEditorFrame(1);
+    await flush();
+    expect(viewEdit).not.toHaveBeenCalled();
+    stopCompare();
+    await flush();
+    expect(viewEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('WB スポイト（inNodeSpace）の比較取得失敗時は whiteBalancePick も同時に解除し、startCrop は比較を解除する（C4・M4）', async () => {
+    const wbDoc = {
+      base: null,
+      order: [5],
+      nodes: [{ id: 5, op: 'adjust.white_balance', v: 1, enabled: true, params: {}, log: null }],
+      outputs: [],
+    };
+    const unmappableView = viewDto({
+      nodes: [{ id: 5, inFormat: 'rgba8', outFormat: 'rgba8', mappableFromOutput: false }],
+    });
+    vi.mocked(openEdit).mockResolvedValue(
+      opened('aa01', { doc: wbDoc, view: { type: 'shown', view: unmappableView } }),
+    );
+    vi.mocked(viewEdit).mockResolvedValue(
+      result({ doc: wbDoc, view: { type: 'shown', view: unmappableView } }),
+    );
+    await openEditor(item());
+    await flush();
+
+    // C4: compareViewEdit が失敗すると compare とともに whiteBalancePick も解除される
+    vi.mocked(compareViewEdit).mockResolvedValueOnce({
+      type: 'failed',
+      problem: { code: 'Busy', message: '混んでいます', issues: [] },
+    });
+    toggleWhiteBalancePick(5);
+    await flush();
+    expect(useImageStore.getState().compare).toBeNull();
+    expect(useImageStore.getState().whiteBalancePick).toBeNull();
+
+    // M4: startCrop() の開始時に比較表示を解除する
+    vi.mocked(compareViewEdit).mockResolvedValueOnce({
+      type: 'shown',
+      view: {
+        key: '0123456789abcdef',
+        rev: 1,
+        level: 0,
+        fallback: null,
+        fullWidth: 64,
+        fullHeight: 32,
+        width: 64,
+        height: 32,
+        frames: unmappableView.frames,
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        tile: 256,
+        changed: { type: 'all' },
+        mapping: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 },
+        ms: 1,
+      },
+    });
+    await startCompare('original', 'key');
+    expect(useImageStore.getState().compare).not.toBeNull();
+    startCrop();
+    expect(useImageStore.getState().compare).toBeNull();
+    expect(useImageStore.getState().crop).not.toBeNull();
+    cancelCrop();
   });
 });

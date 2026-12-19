@@ -1,4 +1,4 @@
-import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type PointerEvent, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
 import { ja } from '../../../i18n/ja';
@@ -9,6 +9,7 @@ import { CropOverlay } from './CropOverlay';
 import {
   editorController,
   fillAt,
+  pickWhiteBalanceAt,
   sampleAt,
   setEditorPointer,
   strokeCancel,
@@ -18,7 +19,7 @@ import {
   useImageStore,
 } from './imageStore';
 import { type EditorTool, useToolStore } from './toolStore';
-import { type Insets, wheelPixels, wheelZoomFactor } from './viewMath';
+import { type Insets, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
 
 const t = ja.editor;
 
@@ -66,10 +67,95 @@ function effectiveTool(altKey: boolean): EditorTool {
   return tool;
 }
 
+/** 回転角ドラッグ中に画像上へ重ねる 3×3 水平確認グリッド（M19 段 7）。 */
+function RotateGuideOverlay() {
+  const active = useImageStore((s) => s.rotateGuide);
+  const openId = useEditorStore((s) => s.openId);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+
+  useEffect(() => (active ? editorController()?.subscribe(redraw) : undefined), [openId, active]);
+
+  if (!active) return null;
+  const controller = editorController();
+  const img = controller?.imageModel;
+  if (!controller || !img || img.w <= 0 || img.h <= 0) return null;
+  const box = toScreen(controller.transform, { x: 0, y: 0, w: img.w, h: img.h });
+  if (box.w <= 0 || box.h <= 0) return null;
+
+  return (
+    <svg
+      className={styles.rotateGuide}
+      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      aria-label={t.rotate.guideLabel}
+      aria-hidden="true"
+    >
+      <line
+        x1={0}
+        y1={33.333}
+        x2={100}
+        y2={33.333}
+        stroke="var(--guide-line)"
+        strokeWidth={1}
+        vectorEffect="non-scaling-stroke"
+      />
+      <line
+        x1={0}
+        y1={66.667}
+        x2={100}
+        y2={66.667}
+        stroke="var(--guide-line)"
+        strokeWidth={1}
+        vectorEffect="non-scaling-stroke"
+      />
+      <line
+        x1={33.333}
+        y1={0}
+        x2={33.333}
+        y2={100}
+        stroke="var(--guide-line)"
+        strokeWidth={1}
+        vectorEffect="non-scaling-stroke"
+      />
+      <line
+        x1={66.667}
+        y1={0}
+        x2={66.667}
+        y2={100}
+        stroke="var(--guide-line)"
+        strokeWidth={1}
+        vectorEffect="non-scaling-stroke"
+      />
+      <line
+        x1={0}
+        y1={50}
+        x2={100}
+        y2={50}
+        stroke="var(--guide-line-subtle)"
+        strokeWidth={1}
+        strokeDasharray="4 4"
+        vectorEffect="non-scaling-stroke"
+      />
+      <line
+        x1={50}
+        y1={0}
+        x2={50}
+        y2={100}
+        stroke="var(--guide-line-subtle)"
+        strokeWidth={1}
+        strokeDasharray="4 4"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  );
+}
+
 /**
  * キャンバス（1 枚の canvas と、その下の市松模様）。描くのは `CanvasController`。ポインタは道具に振り分ける：
  * 手のひら（Space・中ボタンも）はドラッグで動かし、ペン・消しゴムは描き、塗りつぶし・スポイトはクリック。
  * ホイールは動かし、⌃ホイール・ピンチは拡大縮小。開いた直後は、絵が出そろうまで大きいサムネイルを置く。
+ * M19 段 7：比較バナー・ホワイトバランス［グレー点スポイト］クリック取得・回転 3×3 水平確認グリッドを重ねる。
  */
 export function EditorCanvas() {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -81,6 +167,8 @@ export function EditorCanvas() {
   const imageRect = useImageStore((s) => s.imageRect);
   const temporary = useImageStore((s) => s.temporary);
   const drawing = useImageStore((s) => s.drawing);
+  const compare = useImageStore((s) => s.compare);
+  const wbPick = useImageStore((s) => s.whiteBalancePick);
   const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
   const phase = useEditorStore((s) => s.phase);
   const tool = useToolStore((s) => s.tool);
@@ -193,15 +281,39 @@ export function EditorCanvas() {
   };
 
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    const imgState = useImageStore.getState();
+    const activeWbPick = imgState.whiteBalancePick;
+    const activeCompare = imgState.compare;
+    const isTempHand = imgState.temporary === 'hand';
     const now = effectiveTool(e.altKey);
-    if (e.button === 1 || (e.button === 0 && now === 'hand')) {
+    // M4: 通常比較中はペン・消しゴム・塗りつぶし・通常スポイトを無効化し、パンのみ許可する
+    const comparePanOnly = activeCompare !== null && !activeWbPick;
+    if (
+      e.button === 1 ||
+      (e.button === 0 && (isTempHand || comparePanOnly || (!activeWbPick && now === 'hand')))
+    ) {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       pan.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
       setPanning(true);
       return;
     }
-    if (e.button !== 0) return;
+    if (e.button !== 0 || comparePanOnly) return;
+    if (activeWbPick) {
+      const controller = editorController();
+      const host = hostRef.current;
+      if (!controller || !host) return;
+      const r = host.getBoundingClientRect();
+      const lx = e.clientX - r.left;
+      const ly = e.clientY - r.top;
+      const p = activeWbPick.inNodeSpace
+        ? controller.compareImagePoint(lx, ly)
+        : controller.imagePoint(lx, ly);
+      if (p && (activeWbPick.inNodeSpace || controller.contains(p))) {
+        pickWhiteBalanceAt(p);
+      }
+      return;
+    }
     const p = pointOf(e);
     if (!p) return;
     if (now === 'pen' || now === 'eraser') {
@@ -223,8 +335,17 @@ export function EditorCanvas() {
       drag.y = e.clientY;
       return;
     }
-    const p = pointOf(e);
-    setEditorPointer(p && controller.contains(p) ? p : null);
+    const activeWbPick = useImageStore.getState().whiteBalancePick;
+    if (activeWbPick?.inNodeSpace) {
+      const host = hostRef.current;
+      if (host) {
+        const r = host.getBoundingClientRect();
+        setEditorPointer(controller.compareImagePoint(e.clientX - r.left, e.clientY - r.top));
+      }
+    } else {
+      const p = pointOf(e);
+      setEditorPointer(p && controller.contains(p) ? p : null);
+    }
     if (controller.drawing) {
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
       const points = (events.length > 0 ? events : [e.nativeEvent])
@@ -247,7 +368,23 @@ export function EditorCanvas() {
   };
 
   const shown = temporary ?? tool;
-  const cursor = panning ? 'grabbing' : shown;
+  const cursor = panning
+    ? 'grabbing'
+    : temporary === 'hand' || (compare !== null && !wbPick)
+      ? 'hand'
+      : wbPick
+        ? 'eyedropper'
+        : shown;
+
+  const bannerText = wbPick
+    ? wbPick.inNodeSpace
+      ? t.whiteBalance.pickingNodeInput
+      : t.whiteBalance.picking
+    : compare && compare.source !== 'wbPick'
+      ? compare.mode === 'original'
+        ? t.compare.showingOriginal
+        : t.compare.showingBeforeOp(compare.opName ?? '')
+      : null;
 
   return (
     <div ref={hostRef} className={styles.canvasHost} data-cursor={cursor}>
@@ -285,6 +422,12 @@ export function EditorCanvas() {
             className={styles.placeholderImage}
           />
         </div>
+      )}
+      <RotateGuideOverlay />
+      {bannerText && (
+        <p className={styles.compareBanner} role="status">
+          {bannerText}
+        </p>
       )}
       {/* 切り抜きの枠（ホイール・ピンチはこの面が受けるので、枠の上でも動かせる） */}
       <CropOverlay />

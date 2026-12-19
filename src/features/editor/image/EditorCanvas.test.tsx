@@ -1,9 +1,10 @@
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useEditorStore } from '../editorStore';
 import { EditorCanvas } from './EditorCanvas';
 import * as imageStoreMod from './imageStore';
+import { useToolStore } from './toolStore';
 
 const fakeController = {
   drawing: false,
@@ -16,6 +17,7 @@ const fakeController = {
   zoomGesture: vi.fn(),
   panBy: vi.fn(),
   imagePoint: vi.fn(() => [0, 0] as [number, number]),
+  compareImagePoint: vi.fn(() => [42, 84] as [number, number]),
   contains: vi.fn(() => true),
   subscribe: vi.fn(() => () => undefined),
   imageModel: null,
@@ -27,6 +29,7 @@ vi.mock('./imageStore', async (importOriginal) => {
   return {
     ...orig,
     editorController: () => fakeController,
+    strokeStart: vi.fn(() => true),
     strokeCancel: vi.fn(() => {
       fakeController.drawing = false;
       return true;
@@ -38,7 +41,14 @@ afterEach(() => {
   vi.clearAllMocks();
   fakeController.drawing = false;
   useEditorStore.setState({ phase: 'closed', openId: 0, item: null });
-  imageStoreMod.useImageStore.setState({ view: null, drawing: false });
+  imageStoreMod.useImageStore.setState({
+    view: null,
+    drawing: false,
+    compare: null,
+    whiteBalancePick: null,
+    pointer: null,
+  });
+  useToolStore.setState({ tool: 'pen' });
 });
 
 describe('EditorCanvas の色空間切替ライフサイクル', () => {
@@ -53,6 +63,7 @@ describe('EditorCanvas の色空間切替ライフサイクル', () => {
       colorSpace,
       unmanagedColorProfile: null,
       fallback: null,
+      nodes: [],
     });
 
     useEditorStore.setState({ phase: 'open', openId: 1, item: null });
@@ -90,6 +101,7 @@ describe('EditorCanvas の色空間切替ライフサイクル', () => {
         colorSpace: 'srgb',
         unmanagedColorProfile: null,
         fallback: null,
+        nodes: [],
       },
       drawing: false,
     });
@@ -107,5 +119,48 @@ describe('EditorCanvas の色空間切替ライフサイクル', () => {
     expect(secondCanvas).not.toBeNull();
     expect(secondCanvas).not.toBe(firstCanvas);
     expect(fakeController.detach).toHaveBeenCalledWith(firstCanvas);
+  });
+
+  it('通常比較中はペン描画をブロックしてパンのみ許可し、inNodeSpace WB スポイト時は比較座標を表示する（M4）', () => {
+    useEditorStore.setState({ phase: 'open', openId: 1, item: null });
+    useToolStore.setState({ tool: 'pen' });
+    imageStoreMod.useImageStore.setState({
+      view: {
+        rev: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 32,
+        frames: [],
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
+        fallback: null,
+        nodes: [],
+      },
+      compare: { mode: 'original', node: null, source: 'key', opName: null },
+      whiteBalancePick: null,
+    });
+
+    const { container } = render(<EditorCanvas />);
+    const canvas = container.querySelector('canvas')!;
+    canvas.setPointerCapture = vi.fn();
+
+    // 比較中の左ドラッグは strokeStart せずパンになる
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 25, clientY: 30 });
+    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    expect(imageStoreMod.strokeStart).not.toHaveBeenCalled();
+    expect(fakeController.panBy).toHaveBeenCalledWith(15, 20);
+
+    // inNodeSpace WB スポイト中のホバーは compareImagePoint の座標を出す
+    act(() => {
+      imageStoreMod.useImageStore.setState({
+        compare: { mode: 'beforeOp', node: 5, source: 'wbPick', opName: 'ホワイトバランス' },
+        whiteBalancePick: { node: 5, inNodeSpace: true },
+      });
+    });
+    fireEvent.pointerMove(canvas, { pointerId: 2, clientX: 50, clientY: 60 });
+    expect(fakeController.compareImagePoint).toHaveBeenCalled();
+    expect(imageStoreMod.useImageStore.getState().pointer).toEqual([42, 84]);
   });
 });

@@ -10,7 +10,9 @@ import { requestCloseEditor } from './editorSave';
 import {
   addOp,
   moveNode,
+  moveNodeTo,
   removeNode,
+  resetNodeParams,
   selectNode,
   sendParam,
   setNodeEnabled,
@@ -19,6 +21,7 @@ import {
 } from './editorStore';
 import { OpsPanel } from './OpsPanel';
 import { cancelParamDrag } from './ParamFields';
+import { isParamDragging } from './paramSend';
 
 vi.mock('./editorSave', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./editorSave')>()),
@@ -31,8 +34,12 @@ vi.mock('./editorStore', async (importOriginal) => {
     ...actual,
     addOp: vi.fn(),
     moveNode: vi.fn(),
+    moveNodeTo: vi.fn(),
     removeNode: vi.fn(),
-    selectNode: vi.fn((id: number | null) => actual.useEditorStore.setState({ selected: id })),
+    resetNodeParams: vi.fn(() => true),
+    selectNode: vi.fn((id: number | null, by: 'pointer' | 'key' | 'created' = 'pointer') =>
+      actual.useEditorStore.setState({ selected: id, selectedBy: by }),
+    ),
     sendParam: vi.fn(),
     setNodeEnabled: vi.fn(),
     setOutputFormat: vi.fn(),
@@ -130,27 +137,23 @@ describe('操作の並び', () => {
     expect(selectNode).toHaveBeenCalledWith(2);
   });
 
-  it('点線の「操作を追加」は分類ごとのメニュー（描画・音声は出さない）', () => {
+  it('点線の「操作を追加」は分類ごとのポップオーバー（調整・効果が先頭、描画・音声は出さない）', () => {
     setDoc([]);
     render(<OpsPanel />);
     expect(screen.getByText(t.opsEmpty)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: t.addOp }));
-    const menu = useMenuStore.getState().menu;
-    const labels = menu?.entries.map((e) => (e === 'separator' ? '-' : e.label));
-    expect(labels).toEqual([
-      t.opCategories.geometry,
-      t.opCategories.convert,
+    const pop = screen.getByRole('dialog', { name: t.addOpMenu });
+    const tabs = within(pop).getAllByRole('tab');
+    expect(tabs.map((el) => el.textContent)).toEqual([
       t.opCategories.adjust,
       t.opCategories.filter,
+      t.opCategories.geometry,
+      t.opCategories.convert,
       t.opCategories.sprite,
       t.opCategories.meta,
     ]);
-    const geometry = menu?.entries[0];
-    const crop =
-      geometry && geometry !== 'separator' && 'submenu' in geometry
-        ? geometry.submenu.find((a) => a.label === '切り抜き')
-        : undefined;
-    crop?.onSelect();
+    fireEvent.click(within(pop).getByRole('tab', { name: t.opCategories.geometry }));
+    fireEvent.click(within(pop).getByRole('menuitem', { name: '切り抜き' }));
     expect(addOp).toHaveBeenCalledWith('image.crop');
   });
 });
@@ -169,7 +172,12 @@ describe('引数パネル', () => {
 
     setDoc([convert], 3);
     rerender(<OpsPanel />);
-    expect(screen.getByRole('heading', { name: '画素の形式' })).toBeInTheDocument();
+    // 案 A：重複 <h3> を置かず、行直下のインライン本体を展開する
+    expect(screen.getByRole('button', { name: t.selectOp('画素の形式') })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.queryByRole('heading', { name: '画素の形式' })).toBeNull();
     // 列挙が 5 個以上なので選択
     expect(screen.getByRole('combobox', { name: '形式' })).toHaveValue('rgba8');
     expect(screen.queryByText('色の数')).toBeNull();
@@ -817,7 +825,11 @@ describe('引数パネル', () => {
       ],
     });
     render(<OpsPanel />);
-    expect(screen.getByRole('heading', { name: '傾き・回転' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: t.selectOp('傾き・回転') })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.queryByRole('heading', { name: '傾き・回転' })).toBeNull();
     expect(screen.getByRole('slider', { name: '角度' })).toHaveValue('12.5');
     expect(screen.getByRole('group', { name: 'キャンバス' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '補間' })).toBeInTheDocument();
@@ -1120,5 +1132,167 @@ describe('出力の形式：この環境で書けない形式（edit_formats）'
     ).toBeDisabled();
     expect(within(select).getByRole('option', { name: 'PNG' })).toBeEnabled();
     expect(screen.getByText(t.formatUnavailableBodyOther('WebP'))).toBeInTheDocument();
+  });
+});
+
+describe('案 A アコーディオン・リセット・ドラッグ並べ替え・フォーカス保持（M19 段 7）', () => {
+  it('［すべて畳む］で展開中の操作を閉じ、［リセット］は既定値から変化した操作だけに出て 1 手で戻す', () => {
+    setDoc(
+      [
+        node(1, 'adjust.exposure', { ev: 1.5 }),
+        node(2, 'adjust.exposure', { ev: 0 }),
+        node(3, 'image.crop', { rect: { x: 1, y: 1, w: 10, h: 10 } }),
+      ],
+      1,
+    );
+    const { rerender } = render(<OpsPanel />);
+    // 既定値から変化しているので［リセット］が出る
+    fireEvent.click(screen.getByRole('button', { name: t.resetOpLabel('露出') }));
+    expect(resetNodeParams).toHaveBeenCalledWith(1);
+
+    // 既定値のままの操作には［リセット］を出さない
+    useEditorStore.setState({ selected: 2 });
+    rerender(<OpsPanel />);
+    expect(screen.queryByRole('button', { name: t.resetOpLabel('露出') })).toBeNull();
+
+    // 切り抜きには［リセット］を出さない
+    useEditorStore.setState({ selected: 3 });
+    rerender(<OpsPanel />);
+    expect(screen.queryByRole('button', { name: t.resetOpLabel('切り抜き') })).toBeNull();
+
+    // ［すべて畳む］で selectNode(null)
+    fireEvent.click(screen.getByRole('button', { name: t.collapseAll }));
+    expect(selectNode).toHaveBeenCalledWith(null);
+  });
+
+  it('ポインタドラッグ並べ替えはドロップ時に moveNodeTo を 1 回だけ送り、Escape で中止できる（M7）', () => {
+    setDoc(
+      [
+        node(1, 'adjust.exposure', { ev: 0 }),
+        node(2, 'adjust.invert', {}),
+        node(3, 'image.flip', { axis: 'horizontal' }),
+      ],
+      1,
+    );
+    const { container } = render(<OpsPanel />);
+    const items = Array.from(container.querySelectorAll<HTMLElement>('[data-op-item]'));
+    // 各項目の画面位置をモック（高さ 36px ずつ）
+    items.forEach((el, idx) => {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+        top: idx * 36,
+        bottom: (idx + 1) * 36,
+        left: 0,
+        right: 300,
+        width: 300,
+        height: 36,
+        x: 0,
+        y: idx * 36,
+        toJSON: () => ({}),
+      });
+    });
+
+    const row1Btn = screen.getByRole('button', { name: t.selectOp('露出') });
+    const bodyBeforeDrag = container.querySelector('[data-op-body]');
+    expect(bodyBeforeDrag).not.toBeNull();
+    expect(bodyBeforeDrag).not.toHaveAttribute('hidden');
+    fireEvent.pointerDown(row1Btn, { button: 0, pointerId: 1, clientY: 10 });
+    // ドラッグ開始（4px 以上移動）→ 展開ボディはアンマウントせず hidden で隠れ（M6）、moveNodeTo はまだ呼ばれない
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 120 });
+    expect(container.querySelector('[data-op-body]')).toBe(bodyBeforeDrag);
+    expect(bodyBeforeDrag).toHaveAttribute('hidden');
+    expect(moveNodeTo).not.toHaveBeenCalled();
+
+    // ドロップで 1 回だけ moveNodeTo(1, 2) を送り、ボディが再表示される
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 120 });
+    expect(moveNodeTo).toHaveBeenCalledTimes(1);
+    expect(moveNodeTo).toHaveBeenCalledWith(1, 2);
+    expect(bodyBeforeDrag).not.toHaveAttribute('hidden');
+
+    // Escape 中止では moveNodeTo を送らず、後続クリックによる開閉も抑止する（M6）
+    vi.mocked(moveNodeTo).mockClear();
+    vi.mocked(selectNode).mockClear();
+    fireEvent.pointerDown(row1Btn, { button: 0, pointerId: 2, clientY: 10 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientY: 90 });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerUp(window, { pointerId: 2, clientY: 90 });
+    fireEvent.click(row1Btn);
+    expect(moveNodeTo).not.toHaveBeenCalled();
+    expect(selectNode).not.toHaveBeenCalled();
+
+    // window.blur でもドラッグを安全に解除し、ボディが戻る（M6）
+    fireEvent.pointerDown(row1Btn, { button: 0, pointerId: 3, clientY: 10 });
+    fireEvent.pointerMove(window, { pointerId: 3, clientY: 90 });
+    expect(bodyBeforeDrag).toHaveAttribute('hidden');
+    fireEvent.blur(window);
+    expect(bodyBeforeDrag).not.toHaveAttribute('hidden');
+    fireEvent.pointerUp(window, { pointerId: 3, clientY: 90 });
+    expect(moveNodeTo).not.toHaveBeenCalled();
+  });
+
+  it('useEditorKeys 同時マウント時の操作行ドラッグ中：\\ 比較は無視され、Escape でエディタを閉じずドラッグだけ中止する（R2-M1）', () => {
+    setDoc(
+      [
+        node(1, 'adjust.exposure', { ev: 0 }),
+        node(2, 'adjust.invert', {}),
+        node(3, 'image.flip', { axis: 'horizontal' }),
+      ],
+      1,
+    );
+    vi.mocked(requestCloseEditor).mockClear();
+    vi.mocked(moveNodeTo).mockClear();
+    vi.mocked(selectNode).mockClear();
+
+    const { container } = render(<OpsPanelWithKeys />);
+    const row1Btn = screen.getByRole('button', { name: t.selectOp('露出') });
+    const body = container.querySelector('[data-op-body]')!;
+    expect(body).not.toHaveAttribute('hidden');
+
+    fireEvent.pointerDown(row1Btn, { button: 0, pointerId: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { pointerId: 10, clientY: 90 });
+    expect(isParamDragging()).toBe(true);
+    expect(body).toHaveAttribute('hidden');
+
+    // ドラッグ中の \ キーは比較ホールドとして割り込まない
+    const cmpEv = new KeyboardEvent('keydown', { key: '\\', cancelable: true, bubbles: true });
+    act(() => {
+      window.dispatchEvent(cmpEv);
+    });
+    expect(cmpEv.defaultPrevented).toBe(false);
+
+    // ドラッグ中の Escape は editorKeys 経由の cancelParamDrag() でドラッグだけを中止し、エディタは閉じない
+    const escEv = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true });
+    act(() => {
+      window.dispatchEvent(escEv);
+    });
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().phase).toBe('open');
+    expect(isParamDragging()).toBe(false);
+    expect(body).not.toHaveAttribute('hidden');
+
+    // Escape 後のポインタ離し・クリックで並べ替えや開閉が走らない
+    fireEvent.pointerUp(window, { pointerId: 10, clientY: 90 });
+    fireEvent.click(row1Btn);
+    expect(moveNodeTo).not.toHaveBeenCalled();
+    expect(selectNode).not.toHaveBeenCalled();
+  });
+
+  it('展開ボディ内の入力操作中にフォーカスを操作行へ奪わない（selectedBy === key のときのみ移動。M7）', () => {
+    setDoc([node(1, 'adjust.exposure', { ev: 0 }), node(2, 'adjust.threshold', { level: 128 })], 1);
+    const { rerender } = render(<OpsPanel />);
+    const input = screen.getByRole('spinbutton', { name: '露出' });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    // pointer / created 扱いで再描画されてもフォーカスを奪わない
+    act(() => useEditorStore.setState({ selected: 1, selectedBy: 'pointer' }));
+    rerender(<OpsPanel />);
+    expect(document.activeElement).toBe(input);
+
+    // 操作行にフォーカスがある状態でキー（↑↓）移動時（selectedBy === 'key'）だけは対象の操作行へフォーカスを移す
+    screen.getByRole('button', { name: t.selectOp('露出') }).focus();
+    act(() => useEditorStore.setState({ selected: 2, selectedBy: 'key' }));
+    rerender(<OpsPanel />);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t.selectOp('2 値化') }));
   });
 });

@@ -225,6 +225,102 @@ fn ceil_u64_pos(v: f64) -> u64 {
     }
 }
 
+/// 出力連続座標 `(ox, oy)`（画素 `(x, y)` の中心は `(x + 0.5, y + 0.5)`）を、入力連続座標 `(sx, sy)` へ逆写像する。
+///
+/// - 恒等（`0°` かつ `size` なし）・90° 倍数（`rotate90` 経路および `rotate_right_centered` の `anchor_offset` 整数中心揃え）・
+///   任意角の 3 経路すべてと 1 画素のズレもなく一致する。
+/// - 透明余白（`!clamp_edge` かつ入力範囲外）に落ちる場合は `None`、`clamp_edge`（`RotateCanvas::Crop`）時は端画素へ丸める。
+pub fn inverse_point(
+    p: &RotateParams,
+    iw: u32,
+    ih: u32,
+    ow: u32,
+    oh: u32,
+    ox: f64,
+    oy: f64,
+) -> Option<(f64, f64)> {
+    if iw == 0
+        || ih == 0
+        || ow == 0
+        || oh == 0
+        || !ox.is_finite()
+        || !oy.is_finite()
+        || ox < 0.0
+        || ox >= f64::from(ow)
+        || oy < 0.0
+        || oy >= f64::from(oh)
+    {
+        return None;
+    }
+    let clamp_edge = p.canvas == RotateCanvas::Crop;
+    let (iw_f, ih_f) = (f64::from(iw), f64::from(ih));
+
+    // 1. 0° かつ size なし：完全恒等
+    if is_identity(p) {
+        if ox < 0.0 || ox >= iw_f || oy < 0.0 || oy >= ih_f {
+            return None;
+        }
+        return Some((ox, oy));
+    }
+
+    // 2. 90° 倍数（rotate90 互換経路および rotate_right_centered 整数中心揃え経路）
+    if let Some(ra) = right_angle(p.angle) {
+        let (_, rw, rh) = right_angle_affine(ra, iw, ih);
+        let off_x = anchor_offset(i64::from(ow), i64::from(rw), 1)? as f64;
+        let off_y = anchor_offset(i64::from(oh), i64::from(rh), 1)? as f64;
+        let mut rx = ox - off_x;
+        let mut ry = oy - off_y;
+        let (rw_f, rh_f) = (f64::from(rw), f64::from(rh));
+        if rx < 0.0 || rx >= rw_f || ry < 0.0 || ry >= rh_f {
+            if !clamp_edge {
+                return None;
+            }
+            if rx < 0.0 {
+                rx = 0.5;
+            } else if rx >= rw_f {
+                rx = rw_f - 0.5;
+            }
+            if ry < 0.0 {
+                ry = 0.5;
+            } else if ry >= rh_f {
+                ry = rh_f - 0.5;
+            }
+        }
+        let (sx, sy) = match ra {
+            RightAngle::Zero => (rx, ry),
+            RightAngle::Cw90 => (ry, ih_f - rx),
+            RightAngle::Ccw90 => (iw_f - ry, rx),
+            RightAngle::Half180 => (iw_f - rx, ih_f - ry),
+        };
+        return Some((sx, sy));
+    }
+
+    // 3. 任意角（rotate_arbitrary と同一の逆写像）
+    let theta = p.angle * std::f64::consts::PI / 180.0;
+    let cos_t = math::cos(theta);
+    let sin_t = math::sin(theta);
+    let dx = ox - f64::from(ow) * 0.5;
+    let dy = oy - f64::from(oh) * 0.5;
+    let mut sx = iw_f * 0.5 + cos_t * dx + sin_t * dy;
+    let mut sy = ih_f * 0.5 - sin_t * dx + cos_t * dy;
+    if sx < 0.0 || sx >= iw_f || sy < 0.0 || sy >= ih_f {
+        if !clamp_edge {
+            return None;
+        }
+        if sx < 0.0 {
+            sx = 0.5;
+        } else if sx >= iw_f {
+            sx = iw_f - 0.5;
+        }
+        if sy < 0.0 {
+            sy = 0.5;
+        } else if sy >= ih_f {
+            sy = ih_f - 0.5;
+        }
+    }
+    Some((sx, sy))
+}
+
 /// 確定した入力大きさ `(iw, ih)` に対する出力大きさ `(ow, oh)`（上限は呼び手が確認する）。
 pub(crate) fn out_size_exact(p: &RotateParams, iw: u64, ih: u64) -> (u64, u64) {
     if let Some(s) = p.size {
@@ -2350,5 +2446,187 @@ mod tests {
             seed: 0,
         };
         assert!(render_single(Rotate::ID, 1, json!({ "angle": 15.0 }), &[frames]).is_err());
+    }
+
+    /// `inverse_point`：恒等・90° 倍数（crop / keep / expand / size 指定の奇数サイズ中心揃え）・任意角の 3 経路で、
+    /// 実際に Nearest 描画した画素（座標を R=x, G=y に符号化）と 1 画素のズレもなく一致する。
+    #[test]
+    fn inverse_point_matches_all_three_rotate_paths() {
+        let (iw, ih) = (19u32, 13u32);
+        let mut raw = Vec::with_capacity((iw * ih * 4) as usize);
+        for y in 0..ih {
+            for x in 0..iw {
+                raw.extend_from_slice(&[x as u8, y as u8, 200, 255]);
+            }
+        }
+        let src = Value::Image(Arc::new(Image {
+            px: Raster::from_rows(iw, ih, PixelFormat::Rgba8, None, &raw).unwrap(),
+            meta: crate::value::ImageMeta::default(),
+        }));
+        let cases = [
+            RotateParams {
+                angle: 0.0,
+                canvas: RotateCanvas::Crop,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: 0.0,
+                canvas: RotateCanvas::Keep,
+                filter: RotateFilter::Nearest,
+                size: Some(Size { w: 24, h: 16 }),
+            },
+            RotateParams {
+                angle: 90.0,
+                canvas: RotateCanvas::Expand,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: 90.0,
+                canvas: RotateCanvas::Keep,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: -90.0,
+                canvas: RotateCanvas::Crop,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: 180.0,
+                canvas: RotateCanvas::Keep,
+                filter: RotateFilter::Nearest,
+                size: Some(Size { w: 15, h: 11 }),
+            },
+            RotateParams {
+                angle: 17.5,
+                canvas: RotateCanvas::Expand,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: -28.25,
+                canvas: RotateCanvas::Crop,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: 123.0,
+                canvas: RotateCanvas::Keep,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+        ];
+        for p in cases {
+            let out = render_value(
+                Rotate::ID,
+                1,
+                serde_json::to_value(&p).unwrap(),
+                src.clone(),
+            )
+            .unwrap();
+            let Value::Image(img) = out else {
+                panic!("image expected");
+            };
+            let (ow, oh) = (img.px.width(), img.px.height());
+            let mut buf = vec![0u8; (ow * oh * 4) as usize];
+            img.px
+                .read_rect(IRect::new(0, 0, ow, oh), &mut buf)
+                .unwrap();
+            for y in 0..oh {
+                for x in 0..ow {
+                    let off = ((y * ow + x) * 4) as usize;
+                    let px = &buf[off..off + 4];
+                    let inv =
+                        inverse_point(&p, iw, ih, ow, oh, f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    if px[3] == 0 {
+                        assert!(
+                            inv.is_none(),
+                            "{p:?} ({x},{y}) transparent in output but inverse_point returned {inv:?}"
+                        );
+                    } else {
+                        let (sx, sy) = inv.unwrap_or_else(|| {
+                            panic!(
+                                "{p:?} ({x},{y}) opaque ({px:?}) but inverse_point returned None"
+                            )
+                        });
+                        assert_eq!(
+                            (sx.floor() as i64, sy.floor() as i64),
+                            (i64::from(px[0]), i64::from(px[1])),
+                            "{p:?} ({x},{y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `inverse_point`：出力矩形 `[0, ow) × [0, oh)` 外は全経路で `None` を返し、任意角 `crop` 端クランプ下端は `0.5`（`(0, iw)` 内）になること。
+    #[test]
+    fn inverse_point_rejects_output_out_of_bounds_and_clamps_to_half() {
+        let cases = [
+            RotateParams {
+                angle: 0.0,
+                canvas: RotateCanvas::Crop,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: 90.0,
+                canvas: RotateCanvas::Crop,
+                filter: RotateFilter::Nearest,
+                size: None,
+            },
+            RotateParams {
+                angle: 15.0,
+                canvas: RotateCanvas::Crop,
+                filter: RotateFilter::Bilinear,
+                size: Some(Size { w: 32, h: 32 }),
+            },
+            RotateParams {
+                angle: 15.0,
+                canvas: RotateCanvas::Expand,
+                filter: RotateFilter::Bilinear,
+                size: None,
+            },
+        ];
+        for p in cases {
+            let (ow, oh) = out_size_exact(&p, 32, 32);
+            let (ow, oh) = (ow as u32, oh as u32);
+            for (ox, oy) in [
+                (-0.5, 5.0),
+                (5.0, -0.5),
+                (f64::from(ow), 5.0),
+                (5.0, f64::from(oh)),
+                (f64::from(ow) + 10.0, f64::from(oh) + 10.0),
+            ] {
+                assert_eq!(
+                    inverse_point(&p, 32, 32, ow, oh, ox, oy),
+                    None,
+                    "{p:?} out-of-bounds ({ox},{oy}) must return None"
+                );
+            }
+        }
+        // 任意角 15° crop（size 強制 32×32）で四隅が入力矩形外に落ちてクランプされても (0, iw) × (0, ih) の厳密内部に収まる
+        let crop_forced = RotateParams {
+            angle: 15.0,
+            canvas: RotateCanvas::Crop,
+            filter: RotateFilter::Bilinear,
+            size: Some(Size { w: 32, h: 32 }),
+        };
+        let mut clamped_low = false;
+        for (ox, oy) in [(0.5, 0.5), (31.5, 0.5), (0.5, 31.5), (31.5, 31.5)] {
+            let (sx, sy) = inverse_point(&crop_forced, 32, 32, 32, 32, ox, oy).unwrap();
+            assert!(
+                sx > 0.0 && sx < 32.0 && sy > 0.0 && sy < 32.0,
+                "corner ({ox},{oy}) mapped to ({sx},{sy}) outside (0, 32)"
+            );
+            if sx == 0.5 || sy == 0.5 {
+                clamped_low = true;
+            }
+        }
+        assert!(clamped_low, "端クランプ下端 0.5 の経路を通ること");
     }
 }

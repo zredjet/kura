@@ -20,6 +20,8 @@ import {
   type EditAudioViewportDto,
   type EditChangedDto,
   type EditColorSpaceDto,
+  type EditCompareMappingDto,
+  type EditCompareViewResultDto,
   type EditDocDeltaDto_Serialize,
   type EditDraftDto,
   type EditEqCurveDto,
@@ -29,6 +31,11 @@ import {
   type EditHandleDto,
   type EditHandleModeDto,
   type EditHistogramDto,
+  type EditHistogramTargetDto,
+  type EditHorizonDto,
+  type EditImageCompareDto,
+  type EditImageCompareViewDto,
+  type EditImageNodeInfoDto,
   type EditImageViewDto,
   type EditImageViewportDto,
   type EditLoudnessDto,
@@ -108,12 +115,19 @@ export type {
   EditAudioViewportDto,
   EditChangedDto,
   EditColorSpaceDto,
+  EditCompareMappingDto,
+  EditCompareViewResultDto,
   EditDraftDto,
   EditFormatsDto,
   EditFrameDto,
   EditHandleDto,
   EditHandleModeDto,
   EditHistogramDto,
+  EditHistogramTargetDto,
+  EditHorizonDto,
+  EditImageCompareDto,
+  EditImageCompareViewDto,
+  EditImageNodeInfoDto,
   EditImageViewDto,
   EditImageViewportDto,
   EditLoudnessDto,
@@ -228,6 +242,18 @@ export function viewEdit(session: string, viewport: EditViewportDto): Promise<Ed
   return unwrap(commands.editView(session, viewport));
 }
 
+/**
+ * 画像エディタの比較表示（M19 段 7。通常 `viewEdit` / `EditSession` とは完全に独立した読み取り専用経路）。
+ * タイルは `src/ipc/media.ts` の `editCompareTileUrl` で取得する。
+ */
+export function compareViewEdit(
+  session: string,
+  viewport: EditImageViewportDto,
+  target: EditImageCompareDto,
+): Promise<EditCompareViewResultDto> {
+  return unwrap(commands.editCompareView(session, viewport, target));
+}
+
 /** スポイト：今の rev の等倍の 1 画素（キャンバスの座標）。画像の外は null。 */
 export function sampleEdit(
   session: string,
@@ -239,11 +265,27 @@ export function sampleEdit(
 }
 
 /**
- * 表示用ヒストグラム（M19 段 5）：今の rev の出力全体を長辺 ≥ 512 px の最粗段で描いて数える（フレームの列は指定フレーム）。
- * 進行中の表示は止めず、新しい要求に取って代わられたら null。
+ * 表示用ヒストグラム（M19 段 5・段 7）：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で
+ * 描いて数える。進行中の表示は止めず、新しい要求に取って代わられたら null。
  */
-export function histogramEdit(session: string, frame = 0): Promise<EditHistogramDto | null> {
-  return unwrap(commands.editHistogram(session, frame));
+export function histogramEdit(
+  session: string,
+  frame = 0,
+  target: EditHistogramTargetDto | null = null,
+): Promise<EditHistogramDto | null> {
+  return unwrap(commands.editHistogram(session, frame, target));
+}
+
+/**
+ * `image.rotate` ノードの入力 0 から水平線の補正角（時計回り正の度）を提案する（M19 段 7。Vision `VNDetectHorizonRequest`）。
+ * 見つからなければ null。文書自体は変更しない。
+ */
+export function detectHorizonEdit(
+  session: string,
+  node: number,
+  frame = 0,
+): Promise<EditHorizonDto | null> {
+  return unwrap(commands.editDetectHorizon(session, node, frame));
 }
 
 /**

@@ -27,6 +27,35 @@ pub const K_T: f64 = 1.0;
 /// 色かぶりの強さ k_g（`tint` ±100 で G が 2^(∓k_g) 倍。凍結する）。
 pub const K_G: f64 = 0.25;
 
+/// 線形光 RGB `[L_R, L_G, L_B]`（各 > 0）を中立グレー（`L'_R == L'_G == L'_B`）にする `(temperature, tint)` を逆算する。
+///
+/// - 順変換 `g_R = 2^(K_T·t_T), g_G = 2^(−K_G·t_U), g_B = 2^(−K_T·t_T)` から
+///   `t_T = log2(L_B / L_R) / (2·K_T)`、`t_U = (log2(L_G) − 0.5·(log2(L_R) + log2(L_B))) / K_G` を求める
+///   （`auto_white_balance` と同じ対称式）。
+/// - 0 以下や非有限チャンネルを含む画素は逆算不能のため `None` を返す。
+/// - 結果は `[-100, 100]` にクランプし、`0.1` 刻みに丸めて `-0.0` を `0.0` に正規化する。
+pub fn solve_gray_point(linear_rgb: [f64; 3]) -> Option<(f64, f64)> {
+    let [lr, lg, lb] = linear_rgb;
+    if !(lr.is_finite() && lg.is_finite() && lb.is_finite()) || lr <= 0.0 || lg <= 0.0 || lb <= 0.0
+    {
+        return None;
+    }
+    let log_r = math::log2(lr);
+    let log_g = math::log2(lg);
+    let log_b = math::log2(lb);
+    let tt = (log_b - log_r) / (2.0 * K_T);
+    let tu = (log_g - 0.5 * (log_r + log_b)) / K_G;
+    if !(tt.is_finite() && tu.is_finite()) {
+        return None;
+    }
+    let round_tenth = |v: f64| {
+        let clamped = math::min(math::max(v, -100.0), 100.0);
+        let r = (clamped * 10.0).round() / 10.0;
+        if r == 0.0 { 0.0 } else { r }
+    };
+    Some((round_tenth(tt * 100.0), round_tenth(tu * 100.0)))
+}
+
 /// 引数（各 −100〜100）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -268,5 +297,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `solve_gray_point`：8bit / 16bit・単一チャンネル飽和・クランプ・ゼロ/NaN・グレーの往復検証。
+    #[test]
+    fn solve_gray_point_inverts_linear_gains_and_handles_edges() {
+        // グレーは常に (0.0, 0.0)
+        assert_eq!(solve_gray_point([0.2, 0.2, 0.2]), Some((0.0, 0.0)));
+        // 0・負・非有限は None
+        assert_eq!(solve_gray_point([0.0, 0.5, 0.5]), None);
+        assert_eq!(solve_gray_point([0.5, -0.1, 0.5]), None);
+        assert_eq!(solve_gray_point([f64::NAN, 0.5, 0.5]), None);
+        assert_eq!(solve_gray_point([f64::INFINITY, 0.5, 0.5]), None);
+
+        // 8bit 往復（クランプされない範囲で中立グレーへ ±1 LSB 以内に収まる）
+        let t8 = tables(false);
+        for px in [[210u32, 180, 140], [130, 175, 205], [160, 152, 165]] {
+            let lin = [
+                f64::from(t8.dec[px[0] as usize]),
+                f64::from(t8.dec[px[1] as usize]),
+                f64::from(t8.dec[px[2] as usize]),
+            ];
+            let (temp, tint) = solve_gray_point(lin).unwrap();
+            let f = wb(temp, tint).factors();
+            let out: Vec<u32> = (0..3)
+                .map(|c| lut::linear_entry(false, px[c], |l| math::min(l * f[c], 1.0)))
+                .collect();
+            let diff = out.iter().copied().max().unwrap() - out.iter().copied().min().unwrap();
+            assert!(diff <= 1, "8bit {px:?} -> ({temp}, {tint}) -> {out:?}");
+        }
+        // 色かぶり上限（K_G = 0.25）を超えるマゼンタ寄りは tint = -100 にクランプしつつ R/B は中立化する
+        let clamped_tint_lin = [
+            f64::from(t8.dec[160]),
+            f64::from(t8.dec[140]),
+            f64::from(t8.dec[165]),
+        ];
+        let (ct_temp, ct_tint) = solve_gray_point(clamped_tint_lin).unwrap();
+        assert_eq!(ct_tint, -100.0);
+        let ct_f = wb(ct_temp, ct_tint).factors();
+        let ct_r = lut::linear_entry(false, 160, |l| math::min(l * ct_f[0], 1.0));
+        let ct_b = lut::linear_entry(false, 165, |l| math::min(l * ct_f[2], 1.0));
+        assert!(ct_r.abs_diff(ct_b) <= 1, "R={ct_r} B={ct_b}");
+
+        // 16bit 往復（±128 / 65535 以内）
+        let t16 = tables(true);
+        let px16 = [42_000u32, 36_000, 31_000];
+        let lin16 = [
+            f64::from(t16.dec[px16[0] as usize]),
+            f64::from(t16.dec[px16[1] as usize]),
+            f64::from(t16.dec[px16[2] as usize]),
+        ];
+        let (temp16, tint16) = solve_gray_point(lin16).unwrap();
+        let f16 = wb(temp16, tint16).factors();
+        let out16: Vec<u32> = (0..3)
+            .map(|c| lut::linear_entry(true, px16[c], |l| math::min(l * f16[c], 1.0)))
+            .collect();
+        let diff16 = out16.iter().copied().max().unwrap() - out16.iter().copied().min().unwrap();
+        assert!(diff16 <= 128, "16bit ({temp16}, {tint16}) -> {out16:?}");
+
+        // 単一チャンネル飽和 (255, 210, 190)：負の色温度方向へ冷やしつつ有効値を返す
+        let sat = [
+            f64::from(t8.dec[255]),
+            f64::from(t8.dec[210]),
+            f64::from(t8.dec[190]),
+        ];
+        let (sat_t, _sat_u) = solve_gray_point(sat).unwrap();
+        assert!(sat_t < 0.0 && (-100.0..=100.0).contains(&sat_t));
+
+        // 極端な偏りは [-100, 100] にクランプ
+        let (ct, cu) = solve_gray_point([0.001, 0.9, 0.9]).unwrap();
+        assert_eq!(ct, 100.0);
+        assert_eq!(cu, 100.0);
     }
 }
