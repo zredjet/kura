@@ -607,6 +607,554 @@ fn bench_seam_downscale_and_stroke() {
     }
 }
 
+/// M19 段 3 の効果単体（NFR-11・docs/editing.md §19.9）：24MP の写真（8 ビット・16 ビット、ぼかし σ=250 は Rgba8 も）
+/// に効果 4 操作を単体で当て、引数を変えて段 2（と段 1）で描き直す時間（3・4・16 スレッド）。
+#[test]
+#[ignore]
+fn bench_filter_effects() {
+    let engine = Engine::new().unwrap();
+    let input = photo(1).generate().unwrap();
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(input.clone(), Digest::default()).unwrap(),
+    )]);
+
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Rgb8,
+        Rgb16,
+        Rgba8,
+    }
+    impl Kind {
+        fn label(self) -> &'static str {
+            match self {
+                Self::Rgb8 => "8 bit",
+                Self::Rgb16 => "16 bit",
+                Self::Rgba8 => "rgba8",
+            }
+        }
+        fn prefix(self) -> Option<(&'static str, serde_json::Value)> {
+            match self {
+                Self::Rgb8 => None,
+                Self::Rgb16 => Some((
+                    "image.convert",
+                    json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+                )),
+                Self::Rgba8 => Some((
+                    "image.convert",
+                    json!({"format": "rgba8", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+                )),
+            }
+        }
+    }
+
+    let make_doc = |kind: Kind, op: &str, p: serde_json::Value| {
+        let mut ops = Vec::new();
+        if let Some(pre) = kind.prefix() {
+            ops.push(pre);
+        }
+        ops.push((op, p));
+        chain(&ops)
+    };
+
+    let cases: Vec<(&str, Kind, &str, serde_json::Value, serde_json::Value)> = vec![
+        (
+            "blur σ=2",
+            Kind::Rgb8,
+            "filter.gaussian_blur",
+            json!({"radius": 2.0}),
+            json!({"radius": 2.1}),
+        ),
+        (
+            "blur σ=2",
+            Kind::Rgb16,
+            "filter.gaussian_blur",
+            json!({"radius": 2.0}),
+            json!({"radius": 2.1}),
+        ),
+        (
+            "blur σ=50",
+            Kind::Rgb8,
+            "filter.gaussian_blur",
+            json!({"radius": 50.0}),
+            json!({"radius": 50.5}),
+        ),
+        (
+            "blur σ=50",
+            Kind::Rgb16,
+            "filter.gaussian_blur",
+            json!({"radius": 50.0}),
+            json!({"radius": 50.5}),
+        ),
+        (
+            "blur σ=250",
+            Kind::Rgb8,
+            "filter.gaussian_blur",
+            json!({"radius": 250.0}),
+            json!({"radius": 249.5}),
+        ),
+        (
+            "blur σ=250",
+            Kind::Rgb16,
+            "filter.gaussian_blur",
+            json!({"radius": 250.0}),
+            json!({"radius": 249.5}),
+        ),
+        (
+            "blur σ=250",
+            Kind::Rgba8,
+            "filter.gaussian_blur",
+            json!({"radius": 250.0}),
+            json!({"radius": 249.5}),
+        ),
+        (
+            "unsharp r=1",
+            Kind::Rgb8,
+            "filter.unsharp_mask",
+            json!({"amount": 100.0, "radius": 1.0, "threshold": 0}),
+            json!({"amount": 105.0, "radius": 1.0, "threshold": 0}),
+        ),
+        (
+            "unsharp r=1",
+            Kind::Rgb16,
+            "filter.unsharp_mask",
+            json!({"amount": 100.0, "radius": 1.0, "threshold": 0}),
+            json!({"amount": 105.0, "radius": 1.0, "threshold": 0}),
+        ),
+        (
+            "unsharp r=20",
+            Kind::Rgb8,
+            "filter.unsharp_mask",
+            json!({"amount": 120.0, "radius": 20.0, "threshold": 4}),
+            json!({"amount": 125.0, "radius": 20.0, "threshold": 4}),
+        ),
+        (
+            "unsharp r=20",
+            Kind::Rgb16,
+            "filter.unsharp_mask",
+            json!({"amount": 120.0, "radius": 20.0, "threshold": 4}),
+            json!({"amount": 125.0, "radius": 20.0, "threshold": 4}),
+        ),
+        (
+            "unsharp r=250",
+            Kind::Rgb8,
+            "filter.unsharp_mask",
+            json!({"amount": 120.0, "radius": 250.0, "threshold": 0}),
+            json!({"amount": 125.0, "radius": 250.0, "threshold": 0}),
+        ),
+        (
+            "unsharp r=250",
+            Kind::Rgb16,
+            "filter.unsharp_mask",
+            json!({"amount": 120.0, "radius": 250.0, "threshold": 0}),
+            json!({"amount": 125.0, "radius": 250.0, "threshold": 0}),
+        ),
+        (
+            "vignette r=0",
+            Kind::Rgb8,
+            "filter.vignette",
+            json!({"amount": -50.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+            json!({"amount": -52.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+        ),
+        (
+            "vignette r=0",
+            Kind::Rgb16,
+            "filter.vignette",
+            json!({"amount": -50.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+            json!({"amount": -52.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+        ),
+        (
+            "vignette r=-50",
+            Kind::Rgb8,
+            "filter.vignette",
+            json!({"amount": -50.0, "midpoint": 50.0, "roundness": -50.0, "feather": 50.0}),
+            json!({"amount": -52.0, "midpoint": 50.0, "roundness": -50.0, "feather": 50.0}),
+        ),
+        (
+            "vignette r=-50",
+            Kind::Rgb16,
+            "filter.vignette",
+            json!({"amount": -50.0, "midpoint": 50.0, "roundness": -50.0, "feather": 50.0}),
+            json!({"amount": -52.0, "midpoint": 50.0, "roundness": -50.0, "feather": 50.0}),
+        ),
+        (
+            "vignette r=-50 ft=100",
+            Kind::Rgb8,
+            "filter.vignette",
+            json!({"amount": -50.0, "midpoint": 50.0, "roundness": -50.0, "feather": 100.0}),
+            json!({"amount": -52.0, "midpoint": 50.0, "roundness": -50.0, "feather": 100.0}),
+        ),
+        (
+            "vignette r=-50 ft=100",
+            Kind::Rgb16,
+            "filter.vignette",
+            json!({"amount": -50.0, "midpoint": 50.0, "roundness": -50.0, "feather": 100.0}),
+            json!({"amount": -52.0, "midpoint": 50.0, "roundness": -50.0, "feather": 100.0}),
+        ),
+        (
+            "noise mono",
+            Kind::Rgb8,
+            "filter.noise",
+            json!({"amount": 15.0, "monochrome": true}),
+            json!({"amount": 16.0, "monochrome": true}),
+        ),
+        (
+            "noise mono",
+            Kind::Rgb16,
+            "filter.noise",
+            json!({"amount": 15.0, "monochrome": true}),
+            json!({"amount": 16.0, "monochrome": true}),
+        ),
+        (
+            "noise color",
+            Kind::Rgb8,
+            "filter.noise",
+            json!({"amount": 15.0, "monochrome": false}),
+            json!({"amount": 16.0, "monochrome": false}),
+        ),
+        (
+            "noise color",
+            Kind::Rgb16,
+            "filter.noise",
+            json!({"amount": 15.0, "monochrome": false}),
+            json!({"amount": 16.0, "monochrome": false}),
+        ),
+    ];
+
+    eprintln!("load average: {}", load());
+    eprintln!("| 深さ・段・効果・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for level in [2u8, 1] {
+        let runs = if level == 2 { RUNS } else { 10 };
+        let thread_list: &[usize] = if level == 2 { &[3, 4, 16] } else { &[3] };
+        for &threads in thread_list {
+            let p = pool(threads);
+            for (name, kind, op, p0, p1) in &cases {
+                let d0 = make_doc(*kind, op, p0.clone());
+                let d1 = make_doc(*kind, op, p1.clone());
+                let hit = u64::from(kind.prefix().is_some()) + 1;
+                let clock = clock();
+                let mut samples = Vec::with_capacity(runs);
+                for run in 0..WARMUP + runs {
+                    let alt = run % 2 == 1;
+                    let (before, after) = if alt { (&d0, &d1) } else { (&d1, &d0) };
+                    let (ns, _) =
+                        p.install(|| once(&engine, &inputs, before, after, level, hit, &clock));
+                    if run >= WARMUP {
+                        samples.push(ns);
+                    }
+                }
+                let s = Stats::from_samples(samples).unwrap();
+                row(
+                    &format!("{}・段 {level}・{name}・{threads}", kind.label()),
+                    &s,
+                );
+            }
+        }
+    }
+}
+
+/// M19 段 3 の典型の鎖（docs/editing.md §19.9）：
+/// 1) 典型 6 操作鎖（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット。roundness=0 と roundness=-50）
+/// 2) 参考 9 操作鎖（段 2 の 8 操作鎖 ＋ ビネット）
+///
+/// 先頭（露出）と末尾（ビネット）を変えたときの段 2・段 1 の時間（3・4・16 スレッド）。
+#[test]
+#[ignore]
+fn bench_typical_chain_m19() {
+    let engine = Engine::new().unwrap();
+    let input = photo(1).generate().unwrap();
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput::new(input.clone(), Digest::default()).unwrap(),
+    )]);
+
+    let doc_typical = |sixteen: bool, roundness: f64, tail_only: bool, alt: bool| {
+        let mut ops = Vec::new();
+        if sixteen {
+            ops.push((
+                "image.convert",
+                json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+            ));
+        }
+        ops.push((
+            "adjust.exposure",
+            json!({ "ev": if !tail_only && alt { 0.35 } else { 0.3 } }),
+        ));
+        ops.push((
+            "adjust.tone",
+            json!({ "contrast": 15, "shadows": 25, "highlights": -20 }),
+        ));
+        ops.push((
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.3, 0.25], [0.7, 0.78], [1.0, 1.0]] }),
+        ));
+        ops.push((
+            "adjust.hsl",
+            json!({ "hue": 5, "saturation": 10, "lightness": 3 }),
+        ));
+        ops.push((
+            "adjust.vibrance",
+            json!({ "vibrance": 30, "saturation": 5 }),
+        ));
+        ops.push((
+            "filter.vignette",
+            json!({
+                "amount": if tail_only && alt { -52.0 } else { -50.0 },
+                "midpoint": 50.0,
+                "roundness": roundness,
+                "feather": 50.0
+            }),
+        ));
+        chain(&ops)
+    };
+
+    let doc_9ops = |sixteen: bool, tail_only: bool, alt: bool| {
+        let mut ops = Vec::new();
+        if sixteen {
+            ops.push((
+                "image.convert",
+                json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+            ));
+        }
+        ops.push((
+            "adjust.exposure",
+            json!({ "ev": if !tail_only && alt { 0.35 } else { 0.3 } }),
+        ));
+        ops.push((
+            "adjust.tone",
+            json!({ "contrast": 15, "shadows": 25, "highlights": -20 }),
+        ));
+        ops.push((
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.3, 0.25], [0.7, 0.78], [1.0, 1.0]] }),
+        ));
+        ops.push((
+            "adjust.white_balance",
+            json!({ "temperature": 12, "tint": -5 }),
+        ));
+        ops.push((
+            "adjust.hsl",
+            json!({ "hue": 5, "saturation": 10, "lightness": 3 }),
+        ));
+        ops.push((
+            "adjust.vibrance",
+            json!({ "vibrance": 30, "saturation": 5 }),
+        ));
+        ops.push((
+            "adjust.color_balance",
+            json!({ "shadowsCyanRed": -10, "highlightsYellowBlue": -8 }),
+        ));
+        ops.push((
+            "adjust.channel_mixer",
+            json!({ "red": { "r": 95, "g": 5, "b": 0, "constant": 0 } }),
+        ));
+        ops.push((
+            "filter.vignette",
+            json!({
+                "amount": if tail_only && alt { -52.0 } else { -50.0 },
+                "midpoint": 50.0,
+                "roundness": 0.0,
+                "feather": 50.0
+            }),
+        ));
+        chain(&ops)
+    };
+
+    eprintln!("load average: {}", load());
+    eprintln!("| 深さ・段・鎖・手・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for sixteen in [false, true] {
+        let depth = if sixteen { "16 bit" } else { "8 bit" };
+        let head = u64::from(sixteen);
+        for level in [2u8, 1] {
+            for threads in [3, 4, 16] {
+                let p = pool(threads);
+                let configs: &[(&str, Graph, Graph, u64)] = &[
+                    (
+                        "典型6(r=0)・先頭",
+                        doc_typical(sixteen, 0.0, false, false),
+                        doc_typical(sixteen, 0.0, false, true),
+                        head + 1,
+                    ),
+                    (
+                        "典型6(r=0)・末尾",
+                        doc_typical(sixteen, 0.0, true, false),
+                        doc_typical(sixteen, 0.0, true, true),
+                        head + 6,
+                    ),
+                    (
+                        "典型6(r=-50)・先頭",
+                        doc_typical(sixteen, -50.0, false, false),
+                        doc_typical(sixteen, -50.0, false, true),
+                        head + 1,
+                    ),
+                    (
+                        "参考9(r=0)・先頭",
+                        doc_9ops(sixteen, false, false),
+                        doc_9ops(sixteen, false, true),
+                        head + 1,
+                    ),
+                ];
+                for (label, d0, d1, hit) in configs {
+                    let runs = if level == 2 { RUNS } else { 10 };
+                    let clock = clock();
+                    let mut samples = Vec::with_capacity(runs);
+                    for run in 0..WARMUP + runs {
+                        let alt = run % 2 == 1;
+                        let (before, after) = if alt { (d0, d1) } else { (d1, d0) };
+                        let (ns, _) = p
+                            .install(|| once(&engine, &inputs, before, after, level, *hit, &clock));
+                        if run >= WARMUP {
+                            samples.push(ns);
+                        }
+                    }
+                    let s = Stats::from_samples(samples).unwrap();
+                    row(&format!("{depth}・段 {level}・{label}・{threads}"), &s);
+                }
+            }
+        }
+    }
+}
+
+/// M19 段 3 の保存（等倍 24MP。docs/editing.md §19.9）：24MP の写真にぼかし σ=50・σ=250、アンシャープ r=50・r=250、
+/// ビネット、ノイズを段 0（等倍）で描く時間（3・4・16 スレッド）。
+#[test]
+#[ignore]
+fn bench_filter_save_24mp() {
+    let engine = Engine::new().unwrap();
+    let rgb8 = photo(1).generate().unwrap();
+    let shapes_rgb8 = BTreeMap::from([(InputId(0), rgb8.shape())]);
+    let conv_rgba8 = chain(&[(
+        "image.convert",
+        json!({"format": "rgba8", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+    )]);
+    let rgba8 = engine
+        .render(
+            &engine.compile(&conv_rgba8, &shapes_rgb8).unwrap(),
+            &BTreeMap::from([(
+                InputId(0),
+                InputValue {
+                    value: rgb8.clone(),
+                    source: Digest::default(),
+                },
+            )]),
+            &NoMonitor,
+        )
+        .unwrap()
+        .outputs[0]
+        .value
+        .clone();
+    let conv_rgb16 = chain(&[(
+        "image.convert",
+        json!({"format": "rgb16", "colors": 256, "dither": "none", "matte": [255, 255, 255]}),
+    )]);
+    let rgb16 = engine
+        .render(
+            &engine.compile(&conv_rgb16, &shapes_rgb8).unwrap(),
+            &BTreeMap::from([(
+                InputId(0),
+                InputValue {
+                    value: rgb8.clone(),
+                    source: Digest::default(),
+                },
+            )]),
+            &NoMonitor,
+        )
+        .unwrap()
+        .outputs[0]
+        .value
+        .clone();
+
+    let cases: Vec<(&str, &Value, Graph)> = vec![
+        (
+            "8bit blur σ=50",
+            &rgb8,
+            chain(&[("filter.gaussian_blur", json!({"radius": 50.0}))]),
+        ),
+        (
+            "8bit blur σ=250",
+            &rgb8,
+            chain(&[("filter.gaussian_blur", json!({"radius": 250.0}))]),
+        ),
+        (
+            "rgba8 blur σ=250",
+            &rgba8,
+            chain(&[("filter.gaussian_blur", json!({"radius": 250.0}))]),
+        ),
+        (
+            "16bit blur σ=250",
+            &rgb16,
+            chain(&[("filter.gaussian_blur", json!({"radius": 250.0}))]),
+        ),
+        (
+            "8bit unsharp r=50",
+            &rgb8,
+            chain(&[(
+                "filter.unsharp_mask",
+                json!({"amount": 120.0, "radius": 50.0, "threshold": 0}),
+            )]),
+        ),
+        (
+            "8bit unsharp r=250",
+            &rgb8,
+            chain(&[(
+                "filter.unsharp_mask",
+                json!({"amount": 120.0, "radius": 250.0, "threshold": 0}),
+            )]),
+        ),
+        (
+            "8bit vignette r=0",
+            &rgb8,
+            chain(&[(
+                "filter.vignette",
+                json!({"amount": -50.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+            )]),
+        ),
+        (
+            "8bit vignette r=-50",
+            &rgb8,
+            chain(&[(
+                "filter.vignette",
+                json!({"amount": -50.0, "midpoint": 50.0, "roundness": -50.0, "feather": 50.0}),
+            )]),
+        ),
+        (
+            "8bit noise mono",
+            &rgb8,
+            chain(&[("filter.noise", json!({"amount": 15.0, "monochrome": true}))]),
+        ),
+        (
+            "8bit noise color",
+            &rgb8,
+            chain(&[("filter.noise", json!({"amount": 15.0, "monochrome": false}))]),
+        ),
+    ];
+
+    eprintln!("load average: {}", load());
+    eprintln!("| 24MP 等倍・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("|---|---|---|---|---|");
+    for threads in [3, 4, 16] {
+        let p = pool(threads);
+        for (name, val, g) in &cases {
+            let shapes = BTreeMap::from([(InputId(0), val.shape())]);
+            let plan = engine.compile(g, &shapes).unwrap();
+            let inputs = BTreeMap::from([(
+                InputId(0),
+                InputValue {
+                    value: (*val).clone(),
+                    source: Digest::default(),
+                },
+            )]);
+            let clock = clock();
+            let s = p
+                .install(|| measure(&clock, 1, 5, |_| engine.render(&plan, &inputs, &NoMonitor)))
+                .unwrap();
+            row(&format!("{name}・{threads}"), &s);
+        }
+    }
+}
+
 /// 負荷の目安（`sysctl -n vm.loadavg`。取れなければ空）。
 fn load() -> String {
     std::process::Command::new("sysctl")

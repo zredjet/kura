@@ -1003,6 +1003,17 @@ fn run_fixed_unrenderable_sequence(
     );
     track.focus = Some(paint);
     check(&s, &mut track, counts, Rendered);
+    // 有効なペンの追記（差分の適用の道を、操作が増えて乱数の列がずれても必ず確かめる）
+    fixed_commit(
+        editor,
+        &mut s,
+        Edit::AppendItems {
+            node: paint,
+            field: "actions".into(),
+            items: vec![index_stroke(5)],
+        },
+    );
+    check(&s, &mut track, counts, Rendered);
     // パレットにない番号のペンを追記（差分の適用の道）→ 描けない → 取り消す
     fixed_commit(
         editor,
@@ -1115,7 +1126,8 @@ fn random_edit_sequences_match_the_bulk_path() {
     assert!(counts.rendered * 3 > counts.steps, "{counts:?}");
     assert!(counts.render_errors > 0, "{counts:?}");
     assert!(counts.hits > 50, "{counts:?}");
-    assert!(counts.appended > 20, "{counts:?}");
+    // Indexed8 を Rgba8 に変える効果操作が増えると Kind::Indexed での筆追記が減るため下限は 15（決まった列でも必ず通す）
+    assert!(counts.appended >= 15, "{counts:?}");
     assert!(counts.canceled > 0, "{counts:?}");
 }
 

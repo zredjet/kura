@@ -1094,3 +1094,73 @@ fn patched_values_are_marked() {
     assert_eq!(got.stats.reused_tiles, 0);
     assert!(got.value.exact().is_none() || got.value.origin() == Origin::Exact);
 }
+
+/// E31（`Reach::Neighborhood::forward` 結合テスト）：上流の局所編集（`paint.actions` の筆追記）が、下流の
+/// `filter.gaussian_blur` / `filter.unsharp_mask` を通しても全体に落ちず局所範囲に伝播し、`Engine::render_view` の
+/// 継ぎはぎ描画が全体描画とビット一致し、触れていないタイルを再利用する。
+#[test]
+fn neighborhood_forward_propagates_and_render_view_matches_full() {
+    use kura_engine::render::view::ViewRequest;
+
+    let engine = engine();
+    let image = InputGen::Noise {
+        w: 600,
+        h: 600,
+        fmt: PixelFormat::Rgba8,
+        seed: 77,
+    }
+    .generate()
+    .unwrap();
+    let (fin, _) = inputs_of(&image);
+
+    for &(op, ref params) in &[
+        ("filter.gaussian_blur", json!({ "radius": 12.0 })),
+        (
+            "filter.unsharp_mask",
+            json!({ "amount": 140.0, "radius": 12.0, "threshold": 0 }),
+        ),
+    ] {
+        let doc = |strokes: Vec<PaintAction>| {
+            let mut g = Graph::new_single();
+            g.push_linear("paint.actions", 1, json!({ "actions": strokes }), 0)
+                .unwrap();
+            g.push_linear(op, 1, params.clone(), 0).unwrap();
+            g
+        };
+        let ga = doc(vec![stroke(0, 20, 20, 4)]);
+        let gb = doc(vec![stroke(0, 20, 20, 4), stroke(0, 50, 50, 4)]);
+        let (pa, pb) = (
+            compile(&engine, &ga, &image).unwrap(),
+            compile(&engine, &gb, &image).unwrap(),
+        );
+        let (va, _) = render(&engine, &pa, &image).unwrap();
+        let (vb, _) = render(&engine, &pb, &image).unwrap();
+
+        // 1. Engine::delta が局所矩形（Area::Pixels）へ収まり、実差をすべて覆う
+        let delta = engine.delta(&pa, &fin, &pb, &fin).unwrap();
+        let area = &delta.outputs[0].1;
+        assert!(
+            matches!(area, Area::Pixels(_)),
+            "{op}: 全体に落ちた：{area:?}"
+        );
+        check_contains(&va, &vb, area).unwrap_or_else(|m| panic!("{op}: {m}\n推論 {area:?}"));
+
+        // 2. Engine::render_view の継ぎはぎ描画が全体描画とビット一致し、遠方タイルを再利用する
+        let mut cache = NodeCache::new(1 << 28);
+        let req = ViewRequest::whole(OutputId(0), None);
+        let first = engine
+            .render_view(&pa, &fin, &mut cache, &req, None, &NoMonitor)
+            .unwrap();
+        let second = engine
+            .render_view(&pb, &fin, &mut cache, &req, Some(&first.view), &NoMonitor)
+            .unwrap();
+        assert_eq!(second.area.fallbacks, 0, "{op}: 全体描画へ落ちた");
+        assert_eq!(second.area.rebased, 0, "{op}: 継ぎはぎをやり直した");
+        assert!(
+            second.area.reused_tiles > 0,
+            "{op}: 変わっていない遠方タイルが再利用されていない"
+        );
+        check_region(second.view.value(), &vb, &Area::All)
+            .unwrap_or_else(|m| panic!("{op}: render_view が全体描画と違う：{m}"));
+    }
+}

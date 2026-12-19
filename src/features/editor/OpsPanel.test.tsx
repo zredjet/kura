@@ -141,6 +141,7 @@ describe('操作の並び', () => {
       t.opCategories.geometry,
       t.opCategories.convert,
       t.opCategories.adjust,
+      t.opCategories.filter,
       t.opCategories.sprite,
       t.opCategories.meta,
     ]);

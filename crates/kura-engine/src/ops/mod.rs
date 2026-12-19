@@ -6,6 +6,7 @@
 
 pub mod adjust;
 pub mod audio;
+pub mod filter;
 pub mod image;
 pub mod meta;
 pub mod paint;
@@ -53,6 +54,10 @@ register_ops! {
         adjust::vibrance::Vibrance,
         adjust::color_balance::ColorBalance,
         adjust::channel_mixer::ChannelMixer,
+        filter::gaussian_blur::GaussianBlur,
+        filter::unsharp_mask::UnsharpMask,
+        filter::vignette::Vignette,
+        filter::noise::Noise,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
         meta::set_grid::SetGrid,
@@ -122,6 +127,8 @@ mod tests {
                 "audio.normalize",
                 "audio.resample",
                 "audio.trim",
+                "filter.gaussian_blur",
+                "filter.unsharp_mask",
                 "image.convert",
                 "image.resize",
                 "paint.actions",

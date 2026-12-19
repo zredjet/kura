@@ -435,16 +435,27 @@ fn level_op_shapes(op: &dyn DynOp, input: &Shape, level: u8) -> Vec<Shape> {
     vec![s]
 }
 
-/// `orig` の Px の数（比の num・den を除く）が、段 `level` で ⌈|n|/2^level⌉ + 1 以下に縮んでいること。返すのは見た数。
+/// `orig` の Px の数（比の num・den を除く）が、段 `level` で縮んでいること（整数は ⌈|n|/2^level⌉ + 1 以下、
+/// 小数は |n|/2^level 以下）。返すのは見た数。
 fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what: &str) -> usize {
     match (orig, got) {
         (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
-            let (a, b) = (a.as_i64().unwrap(), b.as_i64().unwrap());
-            let bound = level_size(a.unsigned_abs(), level) + 1;
-            assert!(
-                b.unsigned_abs() <= bound,
-                "{what}：段 {level} で {a} が {b} です（⌈|n|/2^k⌉+1 = {bound} 以下に縮めること）"
-            );
+            if let (Some(a), Some(b)) = (a.as_i64(), b.as_i64()) {
+                let bound = level_size(a.unsigned_abs(), level) + 1;
+                assert!(
+                    b.unsigned_abs() <= bound,
+                    "{what}：段 {level} で {a} が {b} です（⌈|n|/2^k⌉+1 = {bound} 以下に縮めること）"
+                );
+            } else {
+                let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+                let div = f64::from(1u32 << level);
+                let bound = a.abs() / div + 1e-9;
+                assert!(
+                    b.abs() <= bound,
+                    "{what}：段 {level} で {a} が {b} です（|n|/2^k = {:.6} 以下に縮めること）",
+                    a.abs() / div
+                );
+            }
             1
         }
         (serde_json::Value::Object(a), serde_json::Value::Object(b)) => a
@@ -523,6 +534,10 @@ fn scaled_params_infer() {
         "adjust.vibrance",
         "adjust.color_balance",
         "adjust.channel_mixer",
+        "filter.gaussian_blur",
+        "filter.unsharp_mask",
+        "filter.vignette",
+        "filter.noise",
     ] {
         assert!(ops_seen.contains(&want), "{want} の例を照らしていません");
     }
@@ -731,6 +746,9 @@ fn preview_shape_close() {
 ///   チャンネルミキサーは小さく、色相彩度明度は彩度を上げると、自然な彩度は F_max で倍率を抑える所（色ごとに倍率が
 ///   変わる）で差が大きい（ホワイトバランス 16・色相彩度明度 48・色付け 24・自然な彩度 80・カラーバランス 16・
 ///   チャンネルミキサー 16 で見張る。実測はそれぞれ 7〜9・35〜36・15〜17・52〜62・9・7〜8、PSNR 41.0〜55.9 dB）。
+/// - 段 3 の効果（M19 段 3）：ぼかしは半径を 2^k で割る（実測 3〜6、PSNR 46.7〜54.1 dB）、アンシャープマスクは高周波の
+///   強調（実測 26、PSNR 44.5〜46.4 dB）、ビネットは滑らかな乗算（実測 1、PSNR 56.5〜57.5 dB）。ノイズは別のテストで
+///   標準偏差を比べる（`preview_noise_matches_stddev`）。
 /// - どれも PSNR 40 dB 以上。
 #[test]
 fn preview_approximates() {
@@ -846,6 +864,35 @@ fn preview_approximates() {
             )]),
             16,
         ),
+        (
+            chain(&[("filter.gaussian_blur", json!({"radius": 8.0}))]),
+            16,
+        ),
+        (
+            chain(&[("filter.gaussian_blur", json!({"radius": 3.0}))]),
+            24,
+        ),
+        (
+            chain(&[(
+                "filter.unsharp_mask",
+                json!({"amount": 120.0, "radius": 4.0, "threshold": 0}),
+            )]),
+            48,
+        ),
+        (
+            chain(&[(
+                "filter.vignette",
+                json!({"amount": -60.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0}),
+            )]),
+            8,
+        ),
+        (
+            chain(&[(
+                "filter.vignette",
+                json!({"amount": 50.0, "midpoint": 45.0, "roundness": -60.0, "feather": 60.0}),
+            )]),
+            8,
+        ),
     ];
     for (g, bound) in cases {
         let plan = compile(&engine, &g, &v);
@@ -892,6 +939,85 @@ fn preview_approximates() {
             assert!(psnr >= 40.0, "{what}：PSNR {psnr:.1} dB");
         }
     }
+}
+
+/// E32（ノイズ）：段の値は段の座標で別の乱数を引くため画素差でなく標準偏差で比べる（docs/editing.md §19.1）。
+/// 等倍の一様な灰色に当てたノイズを box で段 k へ縮めた標準偏差と、段 k で `amount / 2^k` を当てた標準偏差が近いこと。
+#[test]
+fn preview_noise_matches_stddev() {
+    let engine = engine();
+    let base_px =
+        kura_engine::value::Raster::filled(640, 424, PixelFormat::Rgb8, None, &[128, 128, 128])
+            .unwrap();
+    let v = Value::Image(std::sync::Arc::new(kura_engine::value::Image {
+        px: base_px,
+        meta: Default::default(),
+    }));
+    let src = v.digest().unwrap();
+    let inputs = fin(&v, src);
+
+    let stddev = |r: &kura_engine::value::Raster| -> f64 {
+        let rows = r.to_rows().unwrap();
+        let n = rows.len() as f64;
+        let mean = rows.iter().map(|&b| f64::from(b)).sum::<f64>() / n;
+        let var = rows
+            .iter()
+            .map(|&b| {
+                let d = f64::from(b) - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / n;
+        var.sqrt()
+    };
+
+    for monochrome in [true, false] {
+        let g = chain(&[(
+            "filter.noise",
+            json!({ "amount": 32.0, "monochrome": monochrome }),
+        )]);
+        let plan = compile(&engine, &g, &v);
+        let full = engine
+            .render(&plan, &plain_inputs(&v, src), &NoMonitor)
+            .unwrap();
+        let full_px = image_of(&full.outputs[0].value).px.clone();
+        for level in 1..=2u8 {
+            let lp = engine.plan_level(&plan, level).unwrap();
+            assert_eq!(lp.fallback, None);
+            let got = render_level(&engine, &lp.plan, &inputs);
+            let got_px = image_of(&got).px.clone();
+            let want_px = downscale(&full_px, level, &NoMonitor, None).unwrap();
+            let s_got = stddev(&got_px);
+            let s_want = stddev(&want_px);
+            let rel = (s_got - s_want).abs() / kura_engine::math::max(s_want, 1e-6);
+            eprintln!(
+                "filter.noise mono={monochrome} 段 {level}：std got={s_got:.2} want={s_want:.2} (rel={rel:.4})"
+            );
+            assert!(
+                rel < 0.08,
+                "filter.noise mono={monochrome} 段 {level}：標準偏差が離れています（got={s_got:.2} want={s_want:.2}）"
+            );
+        }
+    }
+}
+
+/// M19 段 3（docs/editing.md §19.1）：`filter.unsharp_mask` の下限半径 `0.1` がプレビュー段 3 で `0.0125 < 0.1` に
+/// 縮んでも、`Engine::plan_level` が段 0 へ落ちず（`fallback == None`）そのまま描画できること。
+#[test]
+fn unsharp_mask_min_radius_plans_and_renders_at_level3() {
+    let engine = engine();
+    let (v, src) = input(&photo(640, 424));
+    let inputs = fin(&v, src);
+    let g = chain(&[(
+        "filter.unsharp_mask",
+        json!({ "amount": 120.0, "radius": 0.1, "threshold": 0 }),
+    )]);
+    let plan = compile(&engine, &g, &v);
+    let lp = engine.plan_level(&plan, 3).unwrap();
+    assert_eq!(lp.fallback, None);
+    let out = render_level(&engine, &lp.plan, &inputs);
+    let px = &image_of(&out).px;
+    assert_eq!((px.width(), px.height()), (80, 53));
 }
 
 /// 段の選び方：ドット絵の指定・Indexed8・フレームの列・音声・大きさの決まっていない形は 0。写真は、各軸が need を下回らない

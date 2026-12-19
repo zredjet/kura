@@ -636,6 +636,9 @@ pub enum Reach {
     Global,
     /// 同じフレームの同じ位置の画素だけに依る。
     Same,
+    /// 近傍の畳み込み（ぼかし・アンシャープマスクなど）：出力の画素 (x, y) は入力の [x − rx, x + rx] × [y − ry, y + ry] に依る。
+    /// 逆写し・前へ写すのどちらも矩形を ±rx・±ry だけ広げる（画像の外は端の画素を延ばすので、縁のタイルも画像の中に切るだけで保守的）。
+    Neighborhood { rx: u32, ry: u32 },
     /// 軸に沿った単位の写像（平行移動・反転・90° の回転）：出力の点 p は入力の `m⁻¹(p)` に依る。`m` は入力から出力へ
     /// （`SpaceMap::Affine` と同じ向き）。入力の外に写る出力の画素（キャンバスの広げた部分）はどこにも依らない。
     Affine {
@@ -691,6 +694,7 @@ impl Reach {
         match self {
             Self::Global => Area::All,
             Self::Same | Self::SameTime => out.clone(),
+            Self::Neighborhood { rx, ry } => expand_pixels(out, *rx, *ry),
             Self::Affine {
                 m,
                 in_size,
@@ -764,7 +768,7 @@ impl Reach {
     /// 求まるもの）。型を足したら、どちらかに入れる（網羅の match）。
     fn maps_positions(&self) -> bool {
         match self {
-            Self::Global | Self::Same | Self::SameTime => false,
+            Self::Global | Self::Same | Self::Neighborhood { .. } | Self::SameTime => false,
             Self::Affine { .. }
             | Self::Resample { .. }
             | Self::Segments(_)
@@ -802,6 +806,7 @@ impl Reach {
         match self {
             Self::Global => Area::All,
             Self::Same | Self::SameTime => d.clone(),
+            Self::Neighborhood { rx, ry } => expand_pixels(d, *rx, *ry),
             Self::Affine {
                 m,
                 in_size,
@@ -887,6 +892,44 @@ fn span_rect(x0: u32, x1: u32, y0: u32, y1: u32) -> IRect {
         x1.saturating_sub(x0),
         y1.saturating_sub(y0),
     )
+}
+
+/// 画素の範囲を、フレームごと・矩形ごとに上下 `ry`・左右 `rx` だけ広げる（幅・高さが u32 を超えるときはフレーム全体へフォールバック）。
+fn expand_pixels(area: &Area, rx: u32, ry: u32) -> Area {
+    let Area::Pixels(map) = area else {
+        return match area {
+            Area::Empty => Area::Empty,
+            _ => Area::All,
+        };
+    };
+    if rx == 0 && ry == 0 {
+        return area.clone();
+    }
+    let (dx, dy) = (i64::from(rx), i64::from(ry));
+    let mut out = BTreeMap::new();
+    for (frame, rects) in map {
+        if rects.is_whole() {
+            out.insert(*frame, Rects::whole());
+            continue;
+        }
+        let mut res = Rects::new();
+        for r in rects.rects() {
+            let x0 = r.x.saturating_sub(dx);
+            let y0 = r.y.saturating_sub(dy);
+            let x1 = r.right().saturating_add(dx);
+            let y1 = r.bottom().saturating_add(dy);
+            let (Ok(w), Ok(h)) = (
+                u32::try_from(x1.saturating_sub(x0)),
+                u32::try_from(y1.saturating_sub(y0)),
+            ) else {
+                res = Rects::whole();
+                break;
+            };
+            res.push(IRect::new(x0, y0, w, h));
+        }
+        out.insert(*frame, res);
+    }
+    Area::pixels(out)
 }
 
 /// 画素の範囲を、フレームごと・矩形ごとに写す（`from` の大きさで切ってから `f` で写し、`to` の大きさで切る）。
@@ -1791,5 +1834,39 @@ mod tests {
         assert_eq!(only.valid(0).unwrap(), pick);
         let full = splice_value(&v, &BTreeMap::new(), Some(&v)).unwrap();
         assert!(full.is_complete());
+    }
+
+    #[test]
+    fn reach_neighborhood_expands_symmetrically_and_handles_edges() {
+        let reach = Reach::Neighborhood { rx: 5, ry: 3 };
+        assert!(!reach.maps_positions());
+        assert_eq!(reach.backward(&Area::Empty), Area::Empty);
+        assert_eq!(reach.forward(&Area::Empty), Area::Empty);
+        assert_eq!(reach.backward(&Area::All), Area::All);
+        assert_eq!(reach.forward(&Area::All), Area::All);
+        assert_eq!(reach.backward(&Area::Samples(Spans::one(0, 4))), Area::All);
+
+        let r = Area::rect(0, IRect::new(10, 20, 4, 6));
+        let want = Area::rect(0, IRect::new(5, 17, 14, 12));
+        assert_eq!(reach.backward(&r), want);
+        assert_eq!(reach.forward(&r), want);
+
+        // 端の画素（0, 0）は負座標へ広がり、タイルの切り取りで画像内の [0, rx] × [0, ry] を覆う
+        let edge = Area::rect(0, IRect::new(0, 0, 1, 1));
+        assert_eq!(
+            reach.backward(&edge),
+            Area::rect(0, IRect::new(-5, -3, 11, 7))
+        );
+
+        // 幅が u32 を超えるときはフレーム全体へフォールバック（保守的）
+        let huge = Area::rect(0, IRect::new(0, 0, u32::MAX, 1));
+        let back = reach.backward(&huge);
+        let Area::Pixels(map) = back else { panic!() };
+        assert!(map[&0].is_whole());
+
+        // 半径 0 はそのまま
+        let zero = Reach::Neighborhood { rx: 0, ry: 0 };
+        assert_eq!(zero.backward(&r), r);
+        assert_eq!(zero.forward(&r), r);
     }
 }

@@ -990,6 +990,16 @@ export const ja = {
       'audio.resample': { name: 'サンプルレートを変える', params: { rate: 'サンプルレート' } },
       'audio.set_loop': { name: 'ループ点', params: { loop: 'ループの区間' } },
       'audio.trim': { name: '切り詰め', params: { start: '始め', end: '終わり' } },
+      'filter.gaussian_blur': { name: 'ガウスぼかし', params: { radius: '半径' } },
+      'filter.noise': { name: 'ノイズ', params: { amount: '量', monochrome: 'モノクロ' } },
+      'filter.unsharp_mask': {
+        name: 'アンシャープマスク',
+        params: { amount: '量', radius: '半径', threshold: 'しきい値' },
+      },
+      'filter.vignette': {
+        name: 'ビネット',
+        params: { amount: '強さ', midpoint: '中間点', roundness: '丸さ', feather: 'ぼかし幅' },
+      },
       'image.canvas': {
         name: 'キャンバスの大きさ',
         params: { rect: '新しいキャンバス', fill: '広げた部分の色' },
@@ -1085,6 +1095,7 @@ export const ja = {
       geometry: '画像の幾何',
       convert: '画像の変換',
       adjust: '画像の調整',
+      filter: '画像の効果',
       sprite: 'スプライト',
       paint: '描画',
       audioTime: '時間',

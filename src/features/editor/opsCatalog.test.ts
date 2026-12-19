@@ -195,6 +195,7 @@ describe('足す操作', () => {
       'geometry',
       'convert',
       'adjust',
+      'filter',
       'sprite',
       'paint',
       'meta',
@@ -206,6 +207,7 @@ describe('足す操作', () => {
     expect(opCategory('audio.resample')).toBe('audioSignal');
     expect(opCategory('image.rotate90')).toBe('geometry');
     expect(opCategory('adjust.levels')).toBe('adjust');
+    expect(opCategory('filter.gaussian_blur')).toBe('filter');
   });
 
   it('相対の指定の操作（余白・キャンバスを合わせる・9 点のピボット）は画像のエディタで足せ、専用の欄で出す（M14 段 7）', () => {

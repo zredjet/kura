@@ -447,6 +447,95 @@ mod tests {
                 format_out: "png",
                 opts: || json!({}),
             },
+            // M19 段 3：大半径ぼかし（縦帯の流しリング。r > 64）＋アンシャープマスクの作業領域
+            Case {
+                name: "jpeg-blur-unsharp-png",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 1536,
+                            h: 1024,
+                            seed: 9,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    let mut g =
+                        single_node_graph("filter.gaussian_blur", 1, json!({ "radius": 100.0 }))
+                            .unwrap();
+                    g.push_linear(
+                        "filter.unsharp_mask",
+                        1,
+                        json!({ "amount": 120.0, "radius": 100.0, "threshold": 0 }),
+                        0,
+                    )
+                    .unwrap();
+                    g
+                },
+                format_out: "png",
+                opts: || json!({ "compression": "fast" }),
+            },
+        ]
+    }
+
+    /// 重い画像のケース（M19 段 3：24MP の最大半径 σ=250 ぼかし。`--release --ignored` で回す）。
+    fn heavy_image_cases() -> Vec<Case> {
+        vec![
+            Case {
+                name: "jpeg-24mp-blur250-jpeg",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 10,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    single_node_graph("filter.gaussian_blur", 1, json!({ "radius": 250.0 }))
+                        .unwrap()
+                },
+                format_out: "jpeg",
+                opts: || json!({ "quality": 90 }),
+            },
+            Case {
+                name: "jpeg-24mp-rgba-blur250-png",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 11,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    let mut g = single_node_graph(
+                        "image.convert",
+                        1,
+                        json!({ "format": "rgba8", "colors": 256, "dither": "none", "matte": [255, 255, 255] }),
+                    )
+                    .unwrap();
+                    g.push_linear("filter.gaussian_blur", 1, json!({ "radius": 250.0 }), 0)
+                        .unwrap();
+                    g
+                },
+                format_out: "png",
+                opts: || json!({ "compression": "fast" }),
+            },
         ]
     }
 
@@ -460,7 +549,11 @@ mod tests {
             return;
         };
         let (name, stage) = spec.split_once(':').unwrap();
-        let case = cases().into_iter().find(|c| c.name == name).unwrap();
+        let case = cases()
+            .into_iter()
+            .chain(heavy_image_cases())
+            .find(|c| c.name == name)
+            .unwrap();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(TASKS)
             .build()
@@ -589,15 +682,28 @@ mod tests {
     /// 見積もりのピーク（段をまたいで残る分を含む）× 1.25 ＋ 4 MiB 以下。
     #[test]
     fn peak_stays_within_the_estimate() {
+        run_peak_cases(&cases());
+    }
+
+    /// M19 段 3（docs/editing.md §19.4）：24MP の写真に最大半径 σ=250 のガウスぼかし（Rgb8 と Rgba8）を当てる通しの
+    /// ピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確かめる。重いので `--release --ignored` で回す：
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_blur250_stays_within_the_estimate -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn photo_24mp_blur250_stays_within_the_estimate() {
+        run_peak_cases(&heavy_image_cases());
+    }
+
+    fn run_peak_cases(list: &[Case]) {
         let dir = tempfile::tempdir().unwrap();
-        for case in cases() {
+        for case in list {
             let file = dir.path().join(format!("{}.{}", case.name, case.format_in));
             std::fs::write(&file, case.input.bytes(case.format_in)).unwrap();
-            let est = estimate(&case, &file);
+            let est = estimate(case, &file);
             let (Some(base), Some(decode), Some(run)) = (
-                peak(&case, &file, "base"),
-                peak(&case, &file, "decode"),
-                peak(&case, &file, "run"),
+                peak(case, &file, "base"),
+                peak(case, &file, "decode"),
+                peak(case, &file, "run"),
             ) else {
                 eprintln!("/usr/bin/time -l が使えないので、メモリの煙のテストを見送ります");
                 return;

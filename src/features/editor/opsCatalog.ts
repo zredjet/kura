@@ -65,6 +65,7 @@ const CATEGORY_ORDER: readonly OpCategory[] = [
   'geometry',
   'convert',
   'adjust',
+  'filter',
   'sprite',
   'paint',
   'audioTime',
@@ -82,6 +83,7 @@ export function opCategory(id: string): OpCategory {
   if (id.startsWith('audio.')) return 'audioSignal';
   if (id === 'image.convert' || id.startsWith('palette.')) return 'convert';
   if (id.startsWith('adjust.')) return 'adjust';
+  if (id.startsWith('filter.')) return 'filter';
   if (id.startsWith('image.')) return 'geometry';
   if (id.startsWith('sprite.')) return 'sprite';
   if (id.startsWith('paint.')) return 'paint';
