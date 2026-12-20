@@ -245,3 +245,10 @@ path = "fuzz_targets/m20_args.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "m21_args"
+path = "fuzz_targets/m21_args.rs"
+test = false
+doc = false
+bench = false

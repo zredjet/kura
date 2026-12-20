@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -29,8 +29,8 @@ use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
     fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
-    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_model, fuzz_peaks, fuzz_png_write,
-    fuzz_recipe, fuzz_state_table, fuzz_svg_text,
+    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_model, fuzz_peaks,
+    fuzz_png_write, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -500,6 +500,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m19_adjust_doc, m19_filter_rotate_doc, m19_auto_doc] = m19_seed_docs();
     // M20 段 1・段 8：枝分かれ・任意マスク・ダイヤモンド・スキーマ 4 作業色空間・固定素材・0 入力文書
     let [m20_blend_doc, m20_diamond_fixed_doc, m20_zero_input_doc] = m20_seed_docs();
+    let [m21_diamond_doc, m21_fill_erase_doc, m21_paint_doc] = m21_seed_docs();
     vec![
         (
             "png",
@@ -661,6 +662,9 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m20_blend_doc.to_canonical_json().unwrap(),
                 m20_diamond_fixed_doc.to_canonical_json().unwrap(),
                 m20_zero_input_doc.to_canonical_json().unwrap(),
+                m21_diamond_doc.to_canonical_json().unwrap(),
+                m21_fill_erase_doc.to_canonical_json().unwrap(),
+                m21_paint_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -677,6 +681,9 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m20_blend_doc,
                 &m20_diamond_fixed_doc,
                 &m20_zero_input_doc,
+                &m21_diamond_doc,
+                &m21_fill_erase_doc,
+                &m21_paint_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -715,6 +722,11 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         (
             "m20_args",
             kura_engine::testing::m20_args::m20_args_seeds().unwrap(),
+        ),
+        // M21 段 7：選択範囲とマスクの全 8 操作の引数・形式組・FixedRect/FixedPath/MaskStrokes・角タイル・apply_appended（cargo-fuzz の対象も m21_args）
+        (
+            "m21_args",
+            kura_engine::testing::m21_args::m21_args_seeds().unwrap(),
         ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
@@ -1023,6 +1035,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M21 段 7：色域マスク付き調整ダイヤモンド＋mask.fill＋mask.erase（Origin::Free のみ・異サイズ適用可能）
+    let m21_mask_recipe = Recipe::new(
+        "色域マスク調整と塗り消し".into(),
+        "mask.color_range＋mask.refine＋layer.blend＋mask.fill＋mask.erase".into(),
+        RecipeKind::Each,
+        m21_recipe_graph(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1038,6 +1059,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m19_filter_recipe,
         m19_auto_recipe,
         m20_branch_recipe,
+        m21_mask_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1451,6 +1473,8 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_m19_args(input)
     } else if target == "m20_args" {
         fuzz_m20_args(input)
+    } else if target == "m21_args" {
+        fuzz_m21_args(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1542,7 +1566,8 @@ fn long() {
 /// 種を cargo-fuzz の種の置き場（`fuzz/corpus/<対象>/`。git には入れない）に書き出す（fuzz/README.md）。
 /// 対象の名前は、デコーダは `decode_<形式>`、自前のエンコーダは `encode_<形式>`、文書は `document`、文書の部品は `doc_parts`、3D モデルは `model_glb`、
 /// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
-/// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
+/// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`、
+/// M21 の選択範囲とマスクの引数は `m21_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1559,6 +1584,7 @@ fn export_seeds() {
             || target == "dyn_args"
             || target == "m19_args"
             || target == "m20_args"
+            || target == "m21_args"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -2046,9 +2072,10 @@ fn m19_seeds_pass_their_targets() {
             .into_iter()
             .filter(|s| {
                 let text = String::from_utf8_lossy(s);
-                text.contains("adjust.exposure")
-                    || text.contains("filter.gaussian_blur")
-                    || text.contains("adjust.auto_levels")
+                !text.contains("mask.")
+                    && (text.contains("adjust.exposure")
+                        || text.contains("filter.gaussian_blur")
+                        || text.contains("adjust.auto_levels"))
             })
             .collect()
     };
@@ -2608,7 +2635,8 @@ fn m20_seeds_pass_their_targets() {
         .into_iter()
         .filter(|s| {
             let text = String::from_utf8_lossy(s);
-            text.contains("layer.blend") || text.contains("color.convert")
+            !text.contains("mask.")
+                && (text.contains("layer.blend") || text.contains("color.convert"))
         })
         .collect();
     assert_eq!(m20_docs.len(), 3);
@@ -2617,7 +2645,10 @@ fn m20_seeds_pass_their_targets() {
     }
     let m20_recipes: Vec<Vec<u8>> = recipe_seeds()
         .into_iter()
-        .filter(|s| String::from_utf8_lossy(s).contains("layer.blend"))
+        .filter(|s| {
+            let text = String::from_utf8_lossy(s);
+            !text.contains("mask.") && text.contains("layer.blend")
+        })
         .collect();
     assert_eq!(m20_recipes.len(), 1);
     for s in &m20_recipes {
@@ -2636,5 +2667,435 @@ fn m20_seeds_pass_their_targets() {
     fuzz_recipe(&serde_json::to_vec(&bad_recipe).unwrap()).unwrap();
     for s in get("icc") {
         fuzz_icc(&s).unwrap();
+    }
+}
+
+/// M21 の文書種（マスク付き調整ダイヤモンド・`mask.fill`＋`mask.erase`・`mask.shape(empty)→mask.paint`）。
+fn m21_seed_docs() -> [Graph; 3] {
+    use kura_engine::doc::{InputId, Node, NodeId, PortRef};
+    use kura_engine::geom::IPoint;
+    use kura_engine::paint::{FixedPointList, PointList};
+
+    // 1. マスク付き調整ダイヤモンド（mask.shape(path) ＋ mask.combine ＋ mask.refine ＋ layer.blend）
+    let m21_diamond_doc = {
+        let mut g = Graph::new_single();
+        let poly = FixedPointList(vec![
+            IPoint {
+                x: 2 * 256,
+                y: 2 * 256,
+            },
+            IPoint {
+                x: 14 * 256,
+                y: 3 * 256,
+            },
+            IPoint {
+                x: 11 * 256,
+                y: 12 * 256,
+            },
+        ]);
+        g.nodes.push(Node {
+            id: NodeId(1),
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.45 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(2),
+            op: "mask.shape".into(),
+            v: 1,
+            params: json!({ "kind": "path", "path": [poly], "fillRule": "nonzero", "antialias": true, "format": "gray8" }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 2,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(3),
+            op: "mask.shape".into(),
+            v: 1,
+            params: json!({ "kind": "ellipse", "rect": { "x": 1024, "y": 512, "w": 2048, "h": 1536 }, "antialias": true, "format": "gray8" }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 3,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(4),
+            op: "mask.combine".into(),
+            v: 1,
+            params: json!({ "mode": "add" }),
+            inputs: vec![
+                PortRef::Node { id: NodeId(2) },
+                PortRef::Node { id: NodeId(3) },
+            ],
+            seed: 4,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(5),
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 2, "feather": 1.5, "invert": false }),
+            inputs: vec![PortRef::Node { id: NodeId(4) }],
+            seed: 5,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(6),
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 } }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+                PortRef::Node { id: NodeId(5) },
+            ],
+            seed: 6,
+            enabled: true,
+        });
+        g.outputs[0].from = PortRef::Node { id: NodeId(6) };
+        g.next_id = 7;
+        g
+    };
+
+    // 2. mask.wand → mask.fill → mask.color_range → mask.erase
+    let m21_fill_erase_doc = {
+        let mut g = Graph::new_single();
+        g.nodes.push(Node {
+            id: NodeId(1),
+            op: "mask.wand".into(),
+            v: 1,
+            params: json!({ "at": { "x": 4, "y": 4 }, "tolerance": 32, "connectivity": "four", "contiguous": true, "format": "gray8" }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 10,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(2),
+            op: "mask.fill".into(),
+            v: 1,
+            params: json!({ "color": [220, 120, 60, 200], "opacity": 0.75, "blend": "replace" }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+            ],
+            seed: 11,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(3),
+            op: "mask.color_range".into(),
+            v: 1,
+            params: json!({ "color": [100, 140, 180], "tolerance": 40, "softness": 16, "format": "gray8" }),
+            inputs: vec![PortRef::Node { id: NodeId(2) }],
+            seed: 12,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(4),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 0.6 }),
+            inputs: vec![
+                PortRef::Node { id: NodeId(2) },
+                PortRef::Node { id: NodeId(3) },
+            ],
+            seed: 13,
+            enabled: true,
+        });
+        g.outputs[0].from = PortRef::Node { id: NodeId(4) };
+        g.next_id = 5;
+        g
+    };
+
+    // 3. mask.shape(empty) → mask.paint → mask.refine → layer.blend（新規筆マスク構成）
+    let m21_paint_doc = {
+        let mut g = Graph::new_single();
+        let pts = PointList(vec![IPoint { x: 2, y: 2 }, IPoint { x: 10, y: 8 }]).pack();
+        g.nodes.push(Node {
+            id: NodeId(1),
+            op: "adjust.tone".into(),
+            v: 1,
+            params: json!({ "contrast": 14.0 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 20,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(2),
+            op: "mask.shape".into(),
+            v: 1,
+            params: json!({ "kind": "empty", "format": "gray8" }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 21,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(3),
+            op: "mask.paint".into(),
+            v: 1,
+            params: json!({ "actions": [{ "mode": "add", "value": 255, "brush": { "shape": "circle", "size": 5 }, "points": pts }] }),
+            inputs: vec![PortRef::Node { id: NodeId(2) }],
+            seed: 22,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(4),
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 0, "feather": 2.0, "invert": true }),
+            inputs: vec![PortRef::Node { id: NodeId(3) }],
+            seed: 23,
+            enabled: true,
+        });
+        g.nodes.push(Node {
+            id: NodeId(5),
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.9, "offset": { "x": 0, "y": 0 } }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+                PortRef::Node { id: NodeId(4) },
+            ],
+            seed: 24,
+            enabled: true,
+        });
+        g.outputs[0].from = PortRef::Node { id: NodeId(5) };
+        g.next_id = 6;
+        g
+    };
+
+    [m21_diamond_doc, m21_fill_erase_doc, m21_paint_doc]
+}
+
+/// M21 レシピ種用グラフ（Origin::Free の `mask.color_range` を使ったマスク付き調整＋`mask.fill`＋`mask.erase`）。
+fn m21_recipe_graph() -> Graph {
+    use kura_engine::doc::{InputId, Node, NodeId, PortRef};
+    let mut g = Graph::new_single();
+    let in0 = PortRef::Input { id: InputId(0) };
+    g.nodes.push(Node {
+        id: NodeId(1),
+        op: "adjust.exposure".into(),
+        v: 1,
+        params: json!({ "ev": 0.35 }),
+        inputs: vec![in0],
+        seed: 1,
+        enabled: true,
+    });
+    g.nodes.push(Node {
+        id: NodeId(2),
+        op: "mask.color_range".into(),
+        v: 1,
+        params: json!({ "color": [110, 140, 180], "tolerance": 36, "softness": 16, "format": "gray8" }),
+        inputs: vec![in0],
+        seed: 2,
+        enabled: true,
+    });
+    g.nodes.push(Node {
+        id: NodeId(3),
+        op: "mask.refine".into(),
+        v: 1,
+        params: json!({ "morph": 1, "feather": 2.0, "invert": false }),
+        inputs: vec![PortRef::Node { id: NodeId(2) }],
+        seed: 3,
+        enabled: true,
+    });
+    g.nodes.push(Node {
+        id: NodeId(4),
+        op: "layer.blend".into(),
+        v: 1,
+        params: json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 } }),
+        inputs: vec![
+            in0,
+            PortRef::Node { id: NodeId(1) },
+            PortRef::Node { id: NodeId(3) },
+        ],
+        seed: 4,
+        enabled: true,
+    });
+    g.nodes.push(Node {
+        id: NodeId(5),
+        op: "mask.fill".into(),
+        v: 1,
+        params: json!({ "color": [220, 120, 60, 200], "opacity": 0.5, "blend": "over" }),
+        inputs: vec![
+            PortRef::Node { id: NodeId(4) },
+            PortRef::Node { id: NodeId(2) },
+        ],
+        seed: 5,
+        enabled: true,
+    });
+    g.nodes.push(Node {
+        id: NodeId(6),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 0.4 }),
+        inputs: vec![
+            PortRef::Node { id: NodeId(5) },
+            PortRef::Node { id: NodeId(3) },
+        ],
+        seed: 6,
+        enabled: true,
+    });
+    g.outputs[0].from = PortRef::Node { id: NodeId(6) };
+    g.next_id = 7;
+    g
+}
+
+/// `m21_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・不正文字列・知らない項目を見分け、
+/// 全 8 操作の登録済み例はどれも範囲の中と判定する（M21 段 7）。
+#[test]
+fn m21_args_frozen_range_sees_each_kind() {
+    use kura_engine::testing::m21_args::{M21Op, out_of_frozen_range};
+    let bad = |op: M21Op, v: serde_json::Value| {
+        assert!(
+            out_of_frozen_range(op, &v).is_some(),
+            "{} を外と言いません：{v}",
+            op.id()
+        );
+    };
+    let good = |op: M21Op, v: serde_json::Value| {
+        assert_eq!(out_of_frozen_range(op, &v), None, "{}：{v}", op.id());
+    };
+    bad(M21Op::Shape, json!({ "kind": "star" }));
+    bad(M21Op::Shape, json!({ "rect": { "x": 0, "y": 0, "w": 1 } }));
+    bad(
+        M21Op::Shape,
+        json!({ "rect": { "x": kura_engine::geom::FIXED_COORD_LIMIT + 1, "y": 0, "w": 256, "h": 256 } }),
+    );
+    bad(M21Op::Shape, json!({ "path": ["!!!"] }));
+    bad(M21Op::Shape, json!({ "fillRule": "winding" }));
+    bad(M21Op::Shape, json!({ "format": "rgb8" }));
+    good(M21Op::Shape, json!({ "kind": "empty", "format": "gray16" }));
+
+    bad(
+        M21Op::Paint,
+        json!({ "actions": [{ "mode": "add", "brush": { "shape": "circle", "size": 0 }, "points": "AAA" }] }),
+    );
+    bad(
+        M21Op::Paint,
+        json!({ "actions": [{ "mode": "add", "brush": { "shape": "circle", "size": 3 }, "points": "" }] }),
+    );
+    bad(
+        M21Op::Paint,
+        json!({ "actions": [{ "mode": "xor", "brush": { "shape": "circle", "size": 3 }, "points": "AAA" }] }),
+    );
+    good(
+        M21Op::Paint,
+        json!({ "actions": [{ "mode": "subtract", "value": 128, "brush": { "shape": "square", "size": 4 }, "points": "AAA" }] }),
+    );
+
+    bad(M21Op::Combine, json!({ "mode": "xor" }));
+    good(M21Op::Combine, json!({ "mode": "intersect" }));
+
+    bad(M21Op::Refine, json!({ "morph": -101 }));
+    bad(M21Op::Refine, json!({ "morph": 101 }));
+    bad(M21Op::Refine, json!({ "feather": 250.5 }));
+    bad(M21Op::Refine, json!({ "invert": 1 }));
+    good(
+        M21Op::Refine,
+        json!({ "morph": -100, "feather": 250.0, "invert": true }),
+    );
+
+    bad(M21Op::Wand, json!({ "tolerance": 256 }));
+    bad(M21Op::Wand, json!({ "connectivity": "six" }));
+    bad(M21Op::Wand, json!({ "at": { "x": 0 } }));
+    good(
+        M21Op::Wand,
+        json!({ "at": { "x": 0, "y": 0 }, "tolerance": 0, "connectivity": "eight", "contiguous": false }),
+    );
+
+    bad(M21Op::ColorRange, json!({ "color": [0, 0, 0, 255] }));
+    bad(M21Op::ColorRange, json!({ "softness": 256 }));
+    good(
+        M21Op::ColorRange,
+        json!({ "color": [10, 20, 30], "tolerance": 255, "softness": 0 }),
+    );
+
+    bad(M21Op::Fill, json!({ "color": [0, 0, 0] }));
+    bad(M21Op::Fill, json!({ "opacity": 1.01 }));
+    bad(M21Op::Fill, json!({ "blend": "multiply" }));
+    good(
+        M21Op::Fill,
+        json!({ "color": [1, 2, 3, 4], "opacity": 0.5, "blend": "replace" }),
+    );
+
+    bad(M21Op::Erase, json!({ "opacity": -0.01 }));
+    bad(M21Op::Erase, json!({ "opacity": 1.5 }));
+    good(M21Op::Erase, json!({ "opacity": 0.0 }));
+
+    let engine = kura_engine::Engine::new().unwrap();
+    let mut n = 0;
+    for &op in &M21Op::ALL {
+        let reg = engine
+            .registry()
+            .all()
+            .into_iter()
+            .find(|r| r.id() == op.id() && r.version() == op.version())
+            .unwrap();
+        for ex in reg.examples().unwrap() {
+            good(op, ex.params.clone());
+            n += 1;
+        }
+    }
+    assert!(n >= 24, "M21 の例が {n} 個");
+}
+
+/// M21 の全 8 操作の種が、それぞれ `Rendered` と `Refused` の両方に届き、すべて確かめを通る（M21 段 7）。
+#[test]
+fn m21_args_seeds_reach_every_op() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::testing::m21_args::{
+        M21ArgsHead, M21Op, M21Outcome, m21_args_case, m21_args_seeds,
+    };
+    let mut rendered: BTreeMap<M21Op, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<M21Op, usize> = BTreeMap::new();
+    for (i, s) in m21_args_seeds().unwrap().iter().enumerate() {
+        let op = M21ArgsHead::read(s).op();
+        let got = m21_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", op.id()));
+        match got {
+            M21Outcome::Rendered => *rendered.entry(op).or_insert(0) += 1,
+            M21Outcome::Refused => *refused.entry(op).or_insert(0) += 1,
+        }
+    }
+    for &op in &M21Op::ALL {
+        let r = rendered.get(&op).copied().unwrap_or(0);
+        let x = refused.get(&op).copied().unwrap_or(0);
+        assert!(r > 0, "{} の種が Rendered に届いていません", op.id());
+        assert!(x > 0, "{} の種が Refused に届いていません", op.id());
+    }
+}
+
+/// document・doc_parts・recipe の M21 種が、それぞれの対象の確かめを通る（M21 段 7）。
+#[test]
+fn m21_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m21_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("mask."))
+        .collect();
+    assert_eq!(m21_docs.len(), 3);
+    for s in &m21_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m21_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("mask."))
+        .collect();
+    assert_eq!(m21_recipes.len(), 1);
+    for s in &m21_recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
     }
 }

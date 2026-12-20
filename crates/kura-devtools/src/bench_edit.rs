@@ -37,6 +37,8 @@
 //! - 枝分かれ多レイヤー・固定素材・色管理（M20 段 8。[`layers`]）：NFR-11 の 24MP 段 2 プレビュー（10 レイヤー最上段・
 //!   Display P3 作業色空間 10 レイヤー最上段・中段編集・20 レイヤー最上段）と、NFR-28 の 24MP 等倍保存増分（10 レイヤー・
 //!   Display P3 10 レイヤー・20 レイヤー）。`--only 28` で選ぶ。
+//! - 選択範囲とマスク（M21 段 7。[`masks`]）：NFR-11 の 24MP 段 2 プレビュー（選択の手 7 種＋整え、マスク付き調整・マスク整え・
+//!   上流背骨ドラッグ）と NFR-16 決定性照合・参考保存記録。`--group masks` で絞れる。
 //! - 出力：表（標準出力に 1 行ずつ）、`--json`（環境・回・レコード）、`--markdown`（architecture.md §13 の M9 の表の形）。
 
 pub(crate) mod adjust;
@@ -46,6 +48,7 @@ pub(crate) mod dynamics;
 mod editor;
 pub(crate) mod eq;
 pub(crate) mod layers;
+pub(crate) mod masks;
 mod mem;
 mod report;
 
@@ -66,8 +69,8 @@ use serde_json::{Value as J, json};
 use report::{Record, Report, emit};
 
 const USAGE: &str = "使い方: kura-devtools bench edit [--preview-threads N] [--bulk-threads N] [--threads 3,4,16] \
-                     [--budget <バイト|MiB|GiB>] [--photo <file>] [--quick] [--only 11,12,…] [--runs N] \
-                     [--json <file>] [--markdown <file|->] [--audio-minutes N]";
+                     [--budget <バイト|MiB|GiB>] [--photo <file>] [--quick] [--only 11,12,…] [--group editor,adjust,layers,masks,…] \
+                     [--runs N] [--json <file>] [--markdown <file|->] [--audio-minutes N]";
 
 const MIB: u64 = 1 << 20;
 
@@ -86,6 +89,8 @@ pub(crate) struct Opts {
     pub quick: bool,
     /// 回す NFR（空ならすべて）。
     pub only: BTreeSet<u8>,
+    /// 回すグループ（空ならすべて：`editor`・`adjust`・`layers`・`masks`・`audio`・`eq`・`dynamics`・`batch`・`mem`）。
+    pub groups: BTreeSet<String>,
     pub json: Option<PathBuf>,
     pub markdown: Option<PathBuf>,
     pub runs: usize,
@@ -134,6 +139,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         photo: None,
         quick: false,
         only: BTreeSet::new(),
+        groups: BTreeSet::new(),
         json: None,
         markdown: None,
         runs: 1,
@@ -183,6 +189,22 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                             )
                         })?;
                     o.only.insert(nfr);
+                }
+            }
+            "--group" => {
+                const VALID: &[&str] = &[
+                    "editor", "adjust", "layers", "masks", "audio", "eq", "dynamics", "batch",
+                    "mem",
+                ];
+                let list = it
+                    .next()
+                    .ok_or_else(|| format!("--group の値がありません。{USAGE}"))?;
+                for g in list.split(',') {
+                    let name = g.trim();
+                    if !VALID.contains(&name) {
+                        return Err(format!("--group は {} です: {list}", VALID.join("・")));
+                    }
+                    o.groups.insert(name.to_string());
                 }
             }
             "--json" => o.json = it.next().map(PathBuf::from),
@@ -387,6 +409,11 @@ impl Ctx {
         self.opts.only.is_empty() || self.opts.only.contains(&nfr)
     }
 
+    /// 回すグループか（`--group` 未指定ならすべて）。
+    pub fn wants_group(&self, name: &str) -> bool {
+        self.opts.groups.is_empty() || self.opts.groups.contains(name)
+    }
+
     /// 予算の全体（`--budget` か、物理メモリからの既定）。
     pub fn budget_total(&self) -> u64 {
         self.opts
@@ -563,6 +590,7 @@ fn env_json(opts: &Opts, budget: u64) -> J {
         "photo": opts.photo.as_ref().map(|p| p.display().to_string()),
         "runs": opts.runs,
         "only": opts.only,
+        "groups": opts.groups,
     })
 }
 
@@ -611,7 +639,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(child) = &opts.child {
         return mem::child(&opts, child);
     }
-    let tmp = std::env::temp_dir().join(format!("kura-bench-edit-{}", std::process::id()));
+    static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("kura-bench-edit-{}-{seq}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let result = run_all(opts, &tmp);
     // 一時のファイルは測り終えたら消す（失敗しても結果は返す）
@@ -696,38 +726,43 @@ fn run_all(opts: Opts, tmp: &Path) -> Result<(), String> {
 /// 全体を 1 回。NFR-16 は、照らす相手（11〜15）のケースを回しながら記録する（16 だけを選んだときは時間を記録しない）。
 fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     let check = ctx.wants(16);
-    if ctx.wants(11) || check {
+    if ctx.wants_group("editor") && (ctx.wants(11) || check) {
         editor::preview(ctx, ctx.wants(11), check)?;
     }
-    if ctx.wants(11) || ctx.wants(27) || check {
+    if ctx.wants_group("adjust") && (ctx.wants(11) || ctx.wants(27) || check) {
         adjust::bench(ctx, check)?;
     }
-    if ctx.wants(11) || ctx.wants(28) || check {
+    if ctx.wants_group("layers") && (ctx.wants(11) || ctx.wants(28) || check) {
         layers::bench(ctx, check)?;
     }
-    if ctx.wants(11) {
+    if ctx.wants_group("masks") && (ctx.wants(11) || check) {
+        masks::bench(ctx, check)?;
+    }
+    if ctx.wants_group("audio") && ctx.wants(11) {
         audio::bench(ctx)?;
     }
     // イコライザ（M17 段 9）：短い音声の手（NFR-11）・長い音声の手（NFR-20）・スペクトルの記録（NFR-21）・保存（NFR-22）
-    if ctx.wants(11) || ctx.wants(20) || ctx.wants(21) || ctx.wants(22) {
+    if ctx.wants_group("eq") && (ctx.wants(11) || ctx.wants(20) || ctx.wants(21) || ctx.wants(22)) {
         eq::bench(ctx)?;
     }
-    if ctx.wants(11) || ctx.wants(23) || ctx.wants(24) || ctx.wants(25) {
+    if ctx.wants_group("dynamics")
+        && (ctx.wants(11) || ctx.wants(23) || ctx.wants(24) || ctx.wants(25))
+    {
         dynamics::bench(ctx)?;
     }
-    if ctx.wants(12) || check {
+    if ctx.wants_group("editor") && (ctx.wants(12) || check) {
         editor::paint(ctx, ctx.wants(12), check)?;
     }
-    if ctx.wants(13) || check {
+    if ctx.wants_group("batch") && (ctx.wants(13) || check) {
         batch::save(ctx, ctx.wants(13), check)?;
     }
-    if ctx.wants(14) || check {
+    if ctx.wants_group("batch") && (ctx.wants(14) || check) {
         batch::bulk(ctx, ctx.wants(14), check)?;
     }
-    if ctx.wants(15) || check {
+    if ctx.wants_group("batch") && (ctx.wants(15) || check) {
         batch::analysis(ctx, ctx.wants(15), check)?;
     }
-    if ctx.wants(17) {
+    if ctx.wants_group("mem") && ctx.wants(17) {
         mem::memory(ctx)?;
     }
     Ok(())
@@ -757,6 +792,11 @@ mod tests {
             parse(&args("--only 27,28")).unwrap().only,
             BTreeSet::from([27, 28])
         );
+        assert_eq!(
+            parse(&args("--group masks,layers")).unwrap().groups,
+            BTreeSet::from(["masks".to_string(), "layers".to_string()])
+        );
+        assert!(parse(&args("--group bogus")).is_err());
         assert_eq!(o.runs, 3);
         assert_eq!(o.markdown, Some(PathBuf::from("-")));
         let d = parse(&[]).unwrap();

@@ -388,6 +388,16 @@ fn smooth_with_shortcut(
             if (sty0..=sty1).all(|sty| (stx0..=stx1).all(|stx| px.is_zero_tile(stx, sty))) {
                 return Ok(TileChoice::Zero);
             }
+            // M21 段 7：非負重みフィルタ（Box / Bilinear）での Gray8 マスク縮小専用高速経路。
+            // 非ゼロの元タイル行・列だけを処理し、全浮動小数点演算を汎用経路と 1 ビット完全一致で実行する。
+            if src_fmt == PixelFormat::Gray8
+                && dst_fmt == PixelFormat::Gray8
+                && matches!(filter, Filter::Box | Filter::Bilinear)
+            {
+                return smooth_gray8_nonneg_tile(
+                    px, t, xs, ys, cx0, cx1, ry0, ry1, src_t, dst_t, mon,
+                );
+            }
         }
         let mut out = alloc_zeroed(t.w as usize * t.h as usize * out_bpp)?;
         let cols = (cx1 - cx0) as usize;
@@ -498,6 +508,165 @@ pub fn smooth_work(
         .saturating_add(t * 16)
         .saturating_add(cols.saturating_mul(in_bpp.saturating_add(16)));
     (shared, per_tile)
+}
+
+/// 非負重みフィルタ（Box / Bilinear）での `Gray8` → `Gray8` タイル縮小（汎用経路と 1 ビット完全一致）。
+/// ゼロ元タイル行・列を O(1) で飛ばし、単調な `ys` をカーソル走査して `mask.wand` / `mask.paint` の段縮小を高速化する。
+#[allow(clippy::too_many_arguments)]
+fn smooth_gray8_nonneg_tile(
+    px: &Raster,
+    t: IRect,
+    xs: &[Taps],
+    ys: &[Taps],
+    cx0: u32,
+    cx1: u32,
+    ry0: u32,
+    ry1: u32,
+    src_t: &crate::imaging::linear::Tables,
+    dst_t: &crate::imaging::linear::Tables,
+    mon: &dyn Monitor,
+) -> Result<TileChoice, EngineError> {
+    let tw = t.w as usize;
+    let th = t.h as usize;
+    let cols = (cx1 - cx0) as usize;
+    let stx0 = cx0 / TILE;
+    let stx1 = (cx1 - 1) / TILE;
+    let mut raw = vec![0u8; cols];
+    let mut acc_v = vec![0f32; tw * th];
+    let mut any_nonzero = false;
+
+    let mut y_cursor = 0usize;
+    let mut cur_sty = u32::MAX;
+    let mut row_has_nz = false;
+    let mut j_start = tw;
+    let mut j_end = 0usize;
+
+    for (n, r) in (ry0..ry1).enumerate() {
+        if n % 64 == 63 && mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let sty = r / TILE;
+        if sty != cur_sty {
+            cur_sty = sty;
+            let mut active_x0 = cx1;
+            let mut active_x1 = cx0;
+            for stx in stx0..=stx1 {
+                if !px.is_zero_tile(stx, sty) {
+                    let tr = px.tile_rect(stx, sty);
+                    let x0 = (tr.x as u32).max(cx0);
+                    let x1 = (tr.right() as u32).min(cx1);
+                    if x0 < x1 {
+                        active_x0 = active_x0.min(x0);
+                        active_x1 = active_x1.max(x1);
+                    }
+                }
+            }
+            row_has_nz = active_x0 < active_x1;
+            if row_has_nz {
+                raw.fill(0);
+                // `[active_x0, active_x1)` と交わる `xs` 列範囲だけを求める
+                j_start = xs.partition_point(|k| k.end() <= active_x0);
+                j_end = xs.partition_point(|k| k.start < active_x1);
+            }
+        }
+        if !row_has_nz || j_start >= j_end {
+            continue;
+        }
+        while y_cursor < ys.len() && ys[y_cursor].end() <= r {
+            y_cursor += 1;
+        }
+        if y_cursor >= ys.len() || r < ys[y_cursor].start {
+            continue;
+        }
+        // 非ゼロ元タイルだけから 1 行を読み出す（ゼロ元タイル部分は 0 のまま）
+        let ly = (r - sty * TILE) as usize;
+        for stx in stx0..=stx1 {
+            if px.is_zero_tile(stx, sty) {
+                continue;
+            }
+            let tr = px.tile_rect(stx, sty);
+            let tx0 = tr.x as u32;
+            let x0 = tx0.max(cx0);
+            let x1 = (tr.right() as u32).min(cx1);
+            if x0 >= x1 {
+                continue;
+            }
+            let tile = px.tile(stx, sty);
+            let src_off = ly * (tr.w as usize) + (x0 - tx0) as usize;
+            let dst_off = (x0 - cx0) as usize;
+            let len = (x1 - x0) as usize;
+            raw[dst_off..dst_off + len].copy_from_slice(&tile[src_off..src_off + len]);
+        }
+
+        // 単調な `ys` の該当出力行範囲（Box では 1 行のみ）
+        let mut y_end = y_cursor;
+        while y_end < ys.len() && ys[y_end].start <= r {
+            y_end += 1;
+        }
+
+        for j in j_start..j_end {
+            let k = &xs[j];
+            let off = (k.start - cx0) as usize;
+            let mut hv = 0.0f32;
+            for (m, &wgt) in k.weights.iter().enumerate() {
+                let b = raw[off + m];
+                if b != 0 {
+                    hv += wgt * src_t.dec[b as usize];
+                }
+            }
+            if hv == 0.0 {
+                continue;
+            }
+            any_nonzero = true;
+            for i in y_cursor..y_end {
+                let wy = ys[i].weights[(r - ys[i].start) as usize];
+                acc_v[i * tw + j] += wy * hv;
+            }
+        }
+    }
+
+    if !any_nonzero {
+        return Ok(TileChoice::Zero);
+    }
+
+    let mut h_a = vec![0f32; tw];
+    for (j, k) in xs.iter().enumerate() {
+        let mut s = 0.0f32;
+        for &wgt in &k.weights {
+            s += wgt;
+        }
+        h_a[j] = s;
+    }
+
+    let mut out = alloc_zeroed(tw * th)?;
+    let mut wrote_any = false;
+    for (i, ky) in ys.iter().enumerate() {
+        let yw = &ky.weights;
+        let row_off = i * tw;
+        for j in 0..tw {
+            let v = acc_v[row_off + j];
+            if v == 0.0 {
+                continue;
+            }
+            let ha = h_a[j];
+            let mut acc_a = 0.0f32;
+            for &wy in yw {
+                acc_a += wy * ha;
+            }
+            let a = clamp01(acc_a);
+            if a > 0.0 {
+                let val = encode(clamp01(v / a), &dst_t.enc) as u8;
+                if val != 0 {
+                    out[row_off + j] = val;
+                    wrote_any = true;
+                }
+            }
+        }
+    }
+    if !wrote_any {
+        return Ok(TileChoice::Zero);
+    }
+    Ok(TileChoice::Data(out))
 }
 
 #[cfg(test)]
