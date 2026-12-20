@@ -2452,26 +2452,47 @@ export type EditWritableFormatDto = {
  */
 export type Edit_Deserialize = 
 /**
- *  線形の列の `at` 番目（0 が先頭、ノードの数なら末尾）にノードを足す。ID は `next_id` から払い出し、種は `seed`
- *  （なければ ID の値）。`extra_inputs` は 2 つ目からの入力（文書の入力か、`at` より前のノード）。
+ *  背骨（出力 0 から入力 0 をたどる主鎖）の `at` 番目（0 が先頭、背骨の長さなら末尾）にノードを足す。
+ *  ID は `next_id` から払い出し、種は `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
+ *  （文書の入力か、循環しない既存ノード）。
  */
-({ type: "addNode"; at: number; op: string; v: number; params: JsonValue; seed?: string | null; extraInputs?: PortRef[] }) & { enabled?: never; expand?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; node?: never; output?: never; quantize?: never; to?: never; value?: never } | 
-/**  線形の列からノードを消し、前後をつなぎ直す。 */
-({ type: "removeNode"; node: NodeId }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
-/**  線形の列の中でノードを `to` 番目へ動かし、つなぎ直す。 */
-({ type: "moveNode"; node: NodeId; to: number }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; v?: never; value?: never } | 
+({ type: "addNode"; at: number; op: string; v: number; params: JsonValue; seed?: string | null; extraInputs?: PortRef[] }) & { decode?: never; enabled?: never; expand?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; output?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; splice?: never; to?: never; value?: never } | 
+/**  背骨からノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは断る）。 */
+({ type: "removeNode"; node: NodeId }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**  背骨の中でノードを `to` 番目へ動かし、つなぎ直す（枝を持つ合流ノードは枝ごと DFS 順を保って移動する）。 */
+({ type: "moveNode"; node: NodeId; to: number }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; v?: never; value?: never } | 
+/**
+ *  1 つ以上の連結ノード（新しいレイヤー枝、マスク付き調整ダイヤモンドなど）を 1 手で挿入し、
+ *  必要なら既存文書へつなぎ込んで DFS トポロジ順へ整列する。`Committed.created` にはルート／合流ノード ID を返す。
+ */
+({ type: "insertSubgraph"; nodes: SubgraphNode_Deserialize[]; splice?: SubgraphSplice | null }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; to?: never; v?: never; value?: never } | 
+/**
+ *  指定ノードを削除し、必要なら下流参照を `replacement` へつなぎ直したうえで、
+ *  ほかのノード・出力から参照されなくなったプライベートな上流枝ノードだけを一括回収する
+ *  （共有背骨や他枝から参照されている祖先は消さない）。
+ */
+({ type: "removeSubgraph"; node: NodeId; replacement?: PortRef | null }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**  既存ノードの入力ポート列を差し替え（任意ポートの着脱・接続先変更など）、DFS トポロジ順へ再整列する。 */
+({ type: "rewireNode"; node: NodeId; inputs: PortRef[] }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**
+ *  文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
+ *  `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
+ */
+({ type: "addInput"; role: InputRole; decode?: DecodeOptions; reuseExisting?: boolean }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**  どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。 */
+({ type: "removeUnusedInputs" }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  有効か無効かを替える。 */
-({ type: "setEnabled"; node: NodeId; enabled: boolean }) & { at?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "setEnabled"; node: NodeId; enabled: boolean }) & { at?: never; decode?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  引数をまとめて替える。 */
-({ type: "setParams"; node: NodeId; params: JsonValue }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "setParams"; node: NodeId; params: JsonValue }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  引数の項目 1 つを替える。 */
-({ type: "setParam"; node: NodeId; key: string; value: JsonValue }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never } | 
+({ type: "setParam"; node: NodeId; key: string; value: JsonValue }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never } | 
 /**  追記だけの配列の引数（`field`）に要素を足す。 */
-({ type: "appendItems"; node: NodeId; field: string; items: JsonValue[] }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; format?: never; graph?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "appendItems"; node: NodeId; field: string; items: JsonValue[] }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; format?: never; graph?: never; inputs?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  出力の形式・量子化・展開を替える（つなぐ先は変えない）。 */
-({ type: "setOutput"; output: OutputId; format: FormatChoice; quantize: Quantize_Deserialize | null; expand: Expand }) & { at?: never; enabled?: never; extraInputs?: never; field?: never; graph?: never; items?: never; key?: never; node?: never; op?: never; params?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "setOutput"; output: OutputId; format: FormatChoice; quantize: Quantize_Deserialize | null; expand: Expand }) & { at?: never; decode?: never; enabled?: never; extraInputs?: never; field?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; params?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  文書を丸ごと替える（すべての操作を外す・レシピの読み込みなど。今のスキーマの文書）。 */
-({ type: "replace"; graph: Graph_Deserialize }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; items?: never; key?: never; node?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never };
+({ type: "replace"; graph: Graph_Deserialize }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never };
 
 /**
  *  文書への変更 1 つ。JSON（エディタとの通信。M12）では `type` で種類を分ける（`{"type":"appendItems","node":3,…}`。
@@ -2479,26 +2500,47 @@ export type Edit_Deserialize =
  */
 export type Edit_Serialize = 
 /**
- *  線形の列の `at` 番目（0 が先頭、ノードの数なら末尾）にノードを足す。ID は `next_id` から払い出し、種は `seed`
- *  （なければ ID の値）。`extra_inputs` は 2 つ目からの入力（文書の入力か、`at` より前のノード）。
+ *  背骨（出力 0 から入力 0 をたどる主鎖）の `at` 番目（0 が先頭、背骨の長さなら末尾）にノードを足す。
+ *  ID は `next_id` から払い出し、種は `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
+ *  （文書の入力か、循環しない既存ノード）。
  */
-({ type: "addNode"; at: number; op: string; v: number; params: JsonValue; seed: string | null; extraInputs: PortRef[] }) & { enabled?: never; expand?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; node?: never; output?: never; quantize?: never; to?: never; value?: never } | 
-/**  線形の列からノードを消し、前後をつなぎ直す。 */
-({ type: "removeNode"; node: NodeId }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
-/**  線形の列の中でノードを `to` 番目へ動かし、つなぎ直す。 */
-({ type: "moveNode"; node: NodeId; to: number }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; v?: never; value?: never } | 
+({ type: "addNode"; at: number; op: string; v: number; params: JsonValue; seed: string | null; extraInputs: PortRef[] }) & { decode?: never; enabled?: never; expand?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; output?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; splice?: never; to?: never; value?: never } | 
+/**  背骨からノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは断る）。 */
+({ type: "removeNode"; node: NodeId }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**  背骨の中でノードを `to` 番目へ動かし、つなぎ直す（枝を持つ合流ノードは枝ごと DFS 順を保って移動する）。 */
+({ type: "moveNode"; node: NodeId; to: number }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; v?: never; value?: never } | 
+/**
+ *  1 つ以上の連結ノード（新しいレイヤー枝、マスク付き調整ダイヤモンドなど）を 1 手で挿入し、
+ *  必要なら既存文書へつなぎ込んで DFS トポロジ順へ整列する。`Committed.created` にはルート／合流ノード ID を返す。
+ */
+({ type: "insertSubgraph"; nodes: SubgraphNode_Serialize[]; splice: SubgraphSplice | null }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; to?: never; v?: never; value?: never } | 
+/**
+ *  指定ノードを削除し、必要なら下流参照を `replacement` へつなぎ直したうえで、
+ *  ほかのノード・出力から参照されなくなったプライベートな上流枝ノードだけを一括回収する
+ *  （共有背骨や他枝から参照されている祖先は消さない）。
+ */
+({ type: "removeSubgraph"; node: NodeId; replacement: PortRef | null }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**  既存ノードの入力ポート列を差し替え（任意ポートの着脱・接続先変更など）、DFS トポロジ順へ再整列する。 */
+({ type: "rewireNode"; node: NodeId; inputs: PortRef[] }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**
+ *  文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
+ *  `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
+ */
+({ type: "addInput"; role: InputRole; decode: DecodeOptions; reuseExisting: boolean }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
+/**  どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。 */
+({ type: "removeUnusedInputs" }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  有効か無効かを替える。 */
-({ type: "setEnabled"; node: NodeId; enabled: boolean }) & { at?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "setEnabled"; node: NodeId; enabled: boolean }) & { at?: never; decode?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  引数をまとめて替える。 */
-({ type: "setParams"; node: NodeId; params: JsonValue }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; key?: never; op?: never; output?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "setParams"; node: NodeId; params: JsonValue }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  引数の項目 1 つを替える。 */
-({ type: "setParam"; node: NodeId; key: string; value: JsonValue }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; items?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never } | 
+({ type: "setParam"; node: NodeId; key: string; value: JsonValue }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never } | 
 /**  追記だけの配列の引数（`field`）に要素を足す。 */
-({ type: "appendItems"; node: NodeId; field: string; items: JsonValue[] }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; format?: never; graph?: never; key?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "appendItems"; node: NodeId; field: string; items: JsonValue[] }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; format?: never; graph?: never; inputs?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  出力の形式・量子化・展開を替える（つなぐ先は変えない）。 */
-({ type: "setOutput"; output: OutputId; format: FormatChoice; quantize: Quantize_Serialize | null; expand: Expand }) & { at?: never; enabled?: never; extraInputs?: never; field?: never; graph?: never; items?: never; key?: never; node?: never; op?: never; params?: never; seed?: never; to?: never; v?: never; value?: never } | 
+({ type: "setOutput"; output: OutputId; format: FormatChoice; quantize: Quantize_Serialize | null; expand: Expand }) & { at?: never; decode?: never; enabled?: never; extraInputs?: never; field?: never; graph?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; params?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**  文書を丸ごと替える（すべての操作を外す・レシピの読み込みなど。今のスキーマの文書）。 */
-({ type: "replace"; graph: Graph_Serialize }) & { at?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; items?: never; key?: never; node?: never; op?: never; output?: never; params?: never; quantize?: never; seed?: never; to?: never; v?: never; value?: never };
+({ type: "replace"; graph: Graph_Serialize }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; inputs?: never; items?: never; key?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never };
 
 /**  プロジェクトのエンジン。 */
 export type EngineDto = "godot" | "unity" | 
@@ -3884,6 +3926,55 @@ export type Source =
  *  `{"type":"time","ms":2000,"anchor":"start"}`。
  */
 { type: "time"; ms: number; anchor: TimeAnchor };
+
+/**  `Edit::InsertSubgraph` で追加する新規ノード 1 つの仕様。 */
+export type SubgraphNode = SubgraphNode_Serialize | SubgraphNode_Deserialize;
+
+/**  `Edit::InsertSubgraph` で追加する新規ノード 1 つの仕様。 */
+export type SubgraphNode_Deserialize = {
+	op: string,
+	v: number,
+	params?: JsonValue,
+	inputs?: SubgraphPort[],
+	/**  乱数の種（指定がなければ払い出したノード ID の値）。 */
+	seed?: string | null,
+	enabled?: boolean,
+};
+
+/**  `Edit::InsertSubgraph` で追加する新規ノード 1 つの仕様。 */
+export type SubgraphNode_Serialize = {
+	op: string,
+	v: number,
+	params: JsonValue,
+	inputs: SubgraphPort[],
+	/**  乱数の種（指定がなければ払い出したノード ID の値）。 */
+	seed: string | null,
+	enabled: boolean,
+};
+
+/**  `Edit::InsertSubgraph` の新規ノードが参照する入力ポート。 */
+export type SubgraphPort = 
+/**  文書に既にある入力スロット。 */
+{ from: "input"; id: InputId } | 
+/**  文書に既にあるノードの出力。 */
+{ from: "node"; id: NodeId } | 
+/**  この `InsertSubgraph` の `nodes` 配列内の `index` 番目（0 始まり）の新規ノードの出力。 */
+{ from: "new"; index: number };
+
+/**  `Edit::InsertSubgraph` で追加した部分グラフの出力を既存文書へつなぎ込む先。 */
+export type SubgraphSplice = 
+/**  指定した出力スロットの `from` を `new_index` 番目の新規ノードへ差し替える。 */
+{ target: "output"; output: OutputId; newIndex: number } | 
+/**
+ *  既存ノード `node` の入力ポート `input_index` を `new_index` 番目の新規ノードへ差し替える
+ *  （`input_index == node.inputs.len()` なら末尾の任意入力ポートとして追加する）。
+ */
+{ target: "nodeInput"; node: NodeId; inputIndex: number; newIndex: number } | 
+/**
+ *  既存ポート `port` を読んでいる既存の全消費先（既存ノードの入力と出力。この手で足す新規ノード自身は除く）
+ *  を `new_index` 番目の新規ノードへまとめて差し替える。
+ */
+{ target: "replaceConsumers"; port: PortRef; newIndex: number };
 
 /**  パレットの候補。 */
 export type SuggestionDto = {

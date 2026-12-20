@@ -5,7 +5,7 @@
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kura_engine::digest::{Digest, MAX_DEPTH};
 use kura_engine::doc::{
@@ -20,6 +20,7 @@ use kura_engine::op::{
 use kura_engine::render::{Engine, InputValue};
 use kura_engine::session::{
     CommitMode, Committed, Edit, EditSession, HistoryLimits, NodeChange, ParamsView, Rev, Snapshot,
+    SubgraphNode, SubgraphPort, SubgraphSplice,
 };
 use kura_engine::shape::{Shape, ValueKind};
 use kura_engine::testgen::InputGen;
@@ -187,39 +188,94 @@ fn model_bad(msg: &str) -> EngineError {
     )))
 }
 
-/// 線形の列の始まり（列でなければ誤り）。
-fn model_linear(g: &Graph) -> Result<PortRef, EngineError> {
-    let out = g.outputs.first().ok_or_else(|| model_bad("出力がない"))?;
-    let Some(first) = g.nodes.first() else {
-        return match out.from {
-            PortRef::Input { .. } => Ok(out.from),
-            PortRef::Node { .. } => Err(model_bad("列でない")),
-        };
+/// 素朴な参照モデル用の DFS トポロジ順整列＋循環検査。
+fn model_topo_dfs(g: &mut Graph) -> Result<(), EngineError> {
+    let n = g.nodes.len();
+    let index_of: BTreeMap<NodeId, usize> =
+        g.nodes.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
+    let mut state = vec![0u8; n];
+    let mut order = Vec::with_capacity(n);
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let visit = |root: usize,
+                 state: &mut [u8],
+                 order: &mut Vec<usize>,
+                 stack: &mut Vec<(usize, usize)>|
+     -> Result<(), EngineError> {
+        if state[root] != 0 {
+            return Ok(());
+        }
+        state[root] = 1;
+        stack.push((root, 0));
+        while let Some((idx, dep_pos)) = stack.last_mut() {
+            let cur = *idx;
+            let inputs = &g.nodes[cur].inputs;
+            if *dep_pos < inputs.len() {
+                let port = inputs[*dep_pos];
+                *dep_pos += 1;
+                if let PortRef::Node { id } = port {
+                    let Some(&dep) = index_of.get(&id) else {
+                        return Err(model_bad("ノードがない"));
+                    };
+                    match state[dep] {
+                        0 => {
+                            state[dep] = 1;
+                            stack.push((dep, 0));
+                        }
+                        1 => return Err(model_bad("循環")),
+                        _ => {}
+                    }
+                }
+            } else {
+                state[cur] = 2;
+                order.push(cur);
+                stack.pop();
+            }
+        }
+        Ok(())
     };
-    let source = match first.inputs.first() {
-        Some(r @ PortRef::Input { .. }) => *r,
-        _ => return Err(model_bad("列でない")),
-    };
-    for w in g.nodes.windows(2) {
-        if w[1].inputs.first() != Some(&PortRef::Node { id: w[0].id }) {
-            return Err(model_bad("列でない"));
+    for out in &g.outputs {
+        if let PortRef::Node { id } = out.from {
+            let Some(&root) = index_of.get(&id) else {
+                return Err(model_bad("出力参照"));
+            };
+            visit(root, &mut state, &mut order, &mut stack)?;
         }
     }
-    let last = g.nodes.last().map(|n| n.id).unwrap();
-    if out.from != (PortRef::Node { id: last }) {
-        return Err(model_bad("列でない"));
+    for i in 0..n {
+        visit(i, &mut state, &mut order, &mut stack)?;
     }
-    Ok(source)
+    let mut slots: Vec<Option<kura_engine::Node>> = g.nodes.drain(..).map(Some).collect();
+    g.nodes = order.into_iter().filter_map(|i| slots[i].take()).collect();
+    Ok(())
 }
 
-/// 線形の列の入力 0 と出力 0 をつなぎ直す。
-fn model_rewire(g: &mut Graph, source: PortRef) {
-    let mut prev = source;
-    for n in &mut g.nodes {
-        n.inputs[0] = prev;
-        prev = PortRef::Node { id: n.id };
+/// 背骨（出力 0 から入力 0 をたどって文書の入力に着く主鎖）。
+fn model_backbone(g: &Graph) -> Result<(PortRef, Vec<NodeId>), EngineError> {
+    let out = g.outputs.first().ok_or_else(|| model_bad("出力がない"))?;
+    let mut at = out.from;
+    let mut chain = Vec::new();
+    for _ in 0..=g.nodes.len() {
+        match at {
+            PortRef::Input { id } => {
+                if !g.inputs.iter().any(|s| s.id == id) {
+                    return Err(model_bad("入力がない"));
+                }
+                chain.reverse();
+                return Ok((at, chain));
+            }
+            PortRef::Node { id } => {
+                let n = g
+                    .nodes
+                    .iter()
+                    .find(|x| x.id == id)
+                    .ok_or_else(|| model_bad("ノードがない"))?;
+                let first = *n.inputs.first().ok_or_else(|| model_bad("0入力"))?;
+                chain.push(id);
+                at = first;
+            }
+        }
     }
-    g.outputs[0].from = prev;
+    Err(model_bad("循環"))
 }
 
 fn model_node(g: &mut Graph, id: NodeId) -> Result<&mut kura_engine::Node, EngineError> {
@@ -234,9 +290,10 @@ fn model_apply(
     engine: &Engine,
     head: &Graph,
     edit: &Edit,
-) -> Result<(Graph, Option<NodeId>), EngineError> {
+) -> Result<(Graph, Option<NodeId>, Option<InputId>), EngineError> {
     let mut g = head.clone();
     let mut created = None;
+    let mut created_input = None;
     match edit {
         Edit::AddNode {
             at,
@@ -246,14 +303,14 @@ fn model_apply(
             seed,
             extra_inputs,
         } => {
-            let source = model_linear(&g)?;
-            if *at > g.nodes.len() {
+            let (source, chain) = model_backbone(&g)?;
+            if *at > chain.len() {
                 return Err(model_bad("位置"));
             }
             for r in extra_inputs {
                 let ok = match r {
                     PortRef::Input { id } => g.inputs.iter().any(|i| i.id == *id),
-                    PortRef::Node { id } => g.nodes[..*at].iter().any(|n| n.id == *id),
+                    PortRef::Node { id } => g.nodes.iter().any(|n| n.id == *id),
                 };
                 if !ok {
                     return Err(model_bad("入力"));
@@ -265,55 +322,372 @@ fn model_apply(
                 .checked_add(1)
                 .filter(|&v| v <= kura_engine::doc::MAX_USER_NODE_ID)
                 .ok_or_else(|| model_bad("ID"))?;
-            let mut inputs = vec![source];
+            let prev = if *at == 0 {
+                source
+            } else {
+                PortRef::Node { id: chain[*at - 1] }
+            };
+            let succ = chain.get(*at).copied();
+            let mut inputs = vec![prev];
             inputs.extend(extra_inputs.iter().copied());
-            g.nodes.insert(
-                *at,
-                kura_engine::Node {
-                    id,
-                    op: op.clone(),
-                    v: *v,
-                    params: params.clone(),
-                    inputs,
-                    seed: seed.unwrap_or(u64::from(id.0)),
-                    enabled: true,
-                },
-            );
-            model_rewire(&mut g, source);
+            if let Some(sid) = succ {
+                model_node(&mut g, sid)?.inputs[0] = PortRef::Node { id };
+            } else {
+                g.outputs[0].from = PortRef::Node { id };
+            }
+            g.nodes.push(kura_engine::Node {
+                id,
+                op: op.clone(),
+                v: *v,
+                params: params.clone(),
+                inputs,
+                seed: seed.unwrap_or(u64::from(id.0)),
+                enabled: true,
+            });
+            model_topo_dfs(&mut g)?;
             created = Some(id);
         }
         Edit::RemoveNode { node } => {
-            let source = model_linear(&g)?;
-            let i = g
-                .nodes
+            let (source, chain) = model_backbone(&g)?;
+            if !g.nodes.iter().any(|n| n.id == *node) {
+                return Err(model_bad("ノードがない"));
+            }
+            let pos = chain
                 .iter()
-                .position(|n| n.id == *node)
-                .ok_or_else(|| model_bad("ノードがない"))?;
+                .position(|id| *id == *node)
+                .ok_or_else(|| model_bad("背骨でない"))?;
+            let prev = if pos == 0 {
+                source
+            } else {
+                PortRef::Node { id: chain[pos - 1] }
+            };
+            let succ = chain.get(pos + 1).copied();
             let r = PortRef::Node { id: *node };
-            if g.nodes.iter().any(|n| n.inputs[1..].contains(&r))
-                || g.outputs[1..].iter().any(|o| o.from == r)
+            if g.nodes.iter().any(|n| {
+                n.id != *node
+                    && n.inputs
+                        .iter()
+                        .enumerate()
+                        .any(|(k, x)| *x == r && !(k == 0 && Some(n.id) == succ))
+            }) || g
+                .outputs
+                .iter()
+                .enumerate()
+                .any(|(oi, o)| o.from == r && !(oi == 0 && succ.is_none()))
             {
                 return Err(model_bad("参照されている"));
             }
-            g.nodes.remove(i);
-            model_rewire(&mut g, source);
+            g.nodes.retain(|n| n.id != *node);
+            if let Some(sid) = succ {
+                model_node(&mut g, sid)?.inputs[0] = prev;
+            } else {
+                g.outputs[0].from = prev;
+            }
+            model_topo_dfs(&mut g)?;
         }
         Edit::MoveNode { node, to } => {
-            let source = model_linear(&g)?;
-            let i = g
-                .nodes
+            let (source, chain) = model_backbone(&g)?;
+            if !g.nodes.iter().any(|n| n.id == *node) {
+                return Err(model_bad("ノードがない"));
+            }
+            let from_pos = chain
                 .iter()
-                .position(|n| n.id == *node)
-                .ok_or_else(|| model_bad("ノードがない"))?;
-            if *to >= g.nodes.len() {
+                .position(|id| *id == *node)
+                .ok_or_else(|| model_bad("背骨でない"))?;
+            if *to >= chain.len() {
                 return Err(model_bad("位置"));
             }
-            let n = g.nodes.remove(i);
-            g.nodes.insert(*to, n);
-            model_rewire(&mut g, source);
+            if *to == from_pos {
+                return Ok((head.clone(), None, None));
+            }
+            let mut new_chain = chain;
+            let moved = new_chain.remove(from_pos);
+            new_chain.insert(*to, moved);
+            let mut prev = source;
+            for &id in &new_chain {
+                model_node(&mut g, id)?.inputs[0] = prev;
+                prev = PortRef::Node { id };
+            }
+            g.outputs[0].from = prev;
+            model_topo_dfs(&mut g)?;
+        }
+        Edit::InsertSubgraph { nodes, splice } => {
+            if nodes.is_empty() {
+                return Err(model_bad("空"));
+            }
+            let base = g.next_id;
+            let end = u64::from(base) + nodes.len() as u64;
+            if end > u64::from(kura_engine::doc::MAX_USER_NODE_ID) {
+                return Err(model_bad("ID"));
+            }
+            let assigned: Vec<NodeId> = (0..nodes.len()).map(|k| NodeId(base + k as u32)).collect();
+            let mut new_nodes = Vec::with_capacity(nodes.len());
+            for (k, sn) in nodes.iter().enumerate() {
+                if !sn.enabled && sn.inputs.is_empty() {
+                    return Err(model_bad("0入力無効"));
+                }
+                let mut ins = Vec::with_capacity(sn.inputs.len());
+                for p in &sn.inputs {
+                    let r = match *p {
+                        SubgraphPort::Input { id } => {
+                            if !g.inputs.iter().any(|s| s.id == id) {
+                                return Err(model_bad("入力なし"));
+                            }
+                            PortRef::Input { id }
+                        }
+                        SubgraphPort::Node { id } => {
+                            if !g.nodes.iter().any(|n| n.id == id) {
+                                return Err(model_bad("ノードなし"));
+                            }
+                            PortRef::Node { id }
+                        }
+                        SubgraphPort::New { index } => {
+                            if index >= nodes.len() || index == k {
+                                return Err(model_bad("新規添字"));
+                            }
+                            PortRef::Node {
+                                id: assigned[index],
+                            }
+                        }
+                    };
+                    ins.push(r);
+                }
+                new_nodes.push(kura_engine::Node {
+                    id: assigned[k],
+                    op: sn.op.clone(),
+                    v: sn.v,
+                    params: sn.params.clone(),
+                    inputs: ins,
+                    seed: sn.seed.unwrap_or(u64::from(assigned[k].0)),
+                    enabled: sn.enabled,
+                });
+            }
+            let root_idx = match *splice {
+                None => nodes.len() - 1,
+                Some(sp) => {
+                    let ni = match sp {
+                        SubgraphSplice::Output { new_index, .. }
+                        | SubgraphSplice::NodeInput { new_index, .. }
+                        | SubgraphSplice::ReplaceConsumers { new_index, .. } => new_index,
+                    };
+                    if ni >= nodes.len() {
+                        return Err(model_bad("新規添字"));
+                    }
+                    let target = PortRef::Node { id: assigned[ni] };
+                    match sp {
+                        SubgraphSplice::Output { output, .. } => {
+                            let o = g
+                                .outputs
+                                .iter_mut()
+                                .find(|o| o.id == output)
+                                .ok_or_else(|| model_bad("出力なし"))?;
+                            o.from = target;
+                        }
+                        SubgraphSplice::NodeInput {
+                            node, input_index, ..
+                        } => {
+                            let n = model_node(&mut g, node)?;
+                            if input_index > n.inputs.len() {
+                                return Err(model_bad("入力位置"));
+                            }
+                            if input_index == n.inputs.len() {
+                                n.inputs.push(target);
+                            } else {
+                                n.inputs[input_index] = target;
+                            }
+                        }
+                        SubgraphSplice::ReplaceConsumers { port, .. } => {
+                            let ok = match port {
+                                PortRef::Input { id } => g.inputs.iter().any(|s| s.id == id),
+                                PortRef::Node { id } => g.nodes.iter().any(|n| n.id == id),
+                            };
+                            if !ok {
+                                return Err(model_bad("ポートなし"));
+                            }
+                            for n in &mut g.nodes {
+                                for r in &mut n.inputs {
+                                    if *r == port {
+                                        *r = target;
+                                    }
+                                }
+                            }
+                            for o in &mut g.outputs {
+                                if o.from == port {
+                                    o.from = target;
+                                }
+                            }
+                        }
+                    }
+                    ni
+                }
+            };
+            g.next_id = end as u32;
+            g.nodes.extend(new_nodes);
+            model_topo_dfs(&mut g)?;
+            created = Some(assigned[root_idx]);
+        }
+        Edit::RemoveSubgraph { node, replacement } => {
+            let target_node = g
+                .nodes
+                .iter()
+                .find(|n| n.id == *node)
+                .ok_or_else(|| model_bad("ノードがない"))?
+                .clone();
+            if let Some(rep) = *replacement {
+                match rep {
+                    PortRef::Input { id } => {
+                        if !g.inputs.iter().any(|s| s.id == id) {
+                            return Err(model_bad("入力なし"));
+                        }
+                    }
+                    PortRef::Node { id } => {
+                        if id == *node || !g.nodes.iter().any(|n| n.id == id) {
+                            return Err(model_bad("差し替え先"));
+                        }
+                    }
+                }
+            }
+            let mut upstream: BTreeSet<NodeId> = BTreeSet::new();
+            let mut stack: Vec<NodeId> = target_node
+                .inputs
+                .iter()
+                .filter_map(|r| match *r {
+                    PortRef::Node { id } => Some(id),
+                    PortRef::Input { .. } => None,
+                })
+                .collect();
+            while let Some(id) = stack.pop() {
+                if !upstream.insert(id) {
+                    continue;
+                }
+                if let Some(n) = g.nodes.iter().find(|x| x.id == id) {
+                    for r in &n.inputs {
+                        if let PortRef::Node { id: dep } = *r {
+                            stack.push(dep);
+                        }
+                    }
+                }
+            }
+            let target_ref = PortRef::Node { id: *node };
+            g.nodes.retain(|n| n.id != *node);
+            for o in &mut g.outputs {
+                if o.from == target_ref {
+                    o.from = replacement.ok_or_else(|| model_bad("参照あり"))?;
+                }
+            }
+            for n in &mut g.nodes {
+                for r in &mut n.inputs {
+                    if *r == target_ref {
+                        *r = replacement.ok_or_else(|| model_bad("参照あり"))?;
+                    }
+                }
+            }
+            // 不動点まで参照ゼロの祖先を消す（素朴な参照モデル）
+            loop {
+                let mut refs: BTreeSet<NodeId> = BTreeSet::new();
+                for o in &g.outputs {
+                    if let PortRef::Node { id } = o.from {
+                        refs.insert(id);
+                    }
+                }
+                for n in &g.nodes {
+                    for r in &n.inputs {
+                        if let PortRef::Node { id } = *r {
+                            refs.insert(id);
+                        }
+                    }
+                }
+                let before = g.nodes.len();
+                g.nodes
+                    .retain(|n| !upstream.contains(&n.id) || refs.contains(&n.id));
+                if g.nodes.len() == before {
+                    break;
+                }
+            }
+            model_topo_dfs(&mut g)?;
+        }
+        Edit::RewireNode { node, inputs } => {
+            let cur_node = g
+                .nodes
+                .iter()
+                .find(|n| n.id == *node)
+                .ok_or_else(|| model_bad("ノードがない"))?
+                .clone();
+            if !cur_node.enabled && inputs.is_empty() {
+                return Err(model_bad("0入力無効"));
+            }
+            for r in inputs {
+                match *r {
+                    PortRef::Input { id } => {
+                        if !g.inputs.iter().any(|s| s.id == id) {
+                            return Err(model_bad("入力なし"));
+                        }
+                    }
+                    PortRef::Node { id } => {
+                        if id == *node || !g.nodes.iter().any(|n| n.id == id) {
+                            return Err(model_bad("ノードなし"));
+                        }
+                    }
+                }
+            }
+            if cur_node.inputs == *inputs {
+                return Ok((head.clone(), None, None));
+            }
+            model_node(&mut g, *node)?.inputs = inputs.clone();
+            model_topo_dfs(&mut g)?;
+        }
+        Edit::AddInput {
+            role,
+            decode,
+            reuse_existing,
+        } => {
+            if matches!(role, InputRole::Primary) {
+                return Err(model_bad("Primary"));
+            }
+            if *reuse_existing
+                && g.inputs
+                    .iter()
+                    .any(|s| s.role == *role && s.decode == *decode)
+            {
+                return Ok((head.clone(), None, None));
+            }
+            let next_id = match g.inputs.iter().map(|s| s.id.0).max() {
+                None => InputId(0),
+                Some(m) => InputId(m.checked_add(1).ok_or_else(|| model_bad("入力ID"))?),
+            };
+            g.inputs.push(InputSlot {
+                id: next_id,
+                role: role.clone(),
+                decode: decode.clone(),
+            });
+            created_input = Some(next_id);
+        }
+        Edit::RemoveUnusedInputs {} => {
+            let mut used: BTreeSet<InputId> = BTreeSet::new();
+            for n in &g.nodes {
+                for r in &n.inputs {
+                    if let PortRef::Input { id } = *r {
+                        used.insert(id);
+                    }
+                }
+            }
+            for o in &g.outputs {
+                if let PortRef::Input { id } = o.from {
+                    used.insert(id);
+                }
+            }
+            g.inputs
+                .retain(|s| s.role == InputRole::Primary || used.contains(&s.id));
         }
         Edit::SetEnabled { node, enabled } => {
-            model_node(&mut g, *node)?.enabled = *enabled;
+            let n = model_node(&mut g, *node)?;
+            if n.enabled == *enabled {
+                return Ok((head.clone(), None, None));
+            }
+            if !*enabled && n.inputs.is_empty() {
+                return Err(model_bad("0入力無効"));
+            }
+            n.enabled = *enabled;
         }
         Edit::SetParams { node, params } => {
             model_node(&mut g, *node)?.params = params.clone();
@@ -344,7 +718,7 @@ fn model_apply(
                 Some(_) => return Err(model_bad("配列でない")),
             }
             if items.is_empty() {
-                return Ok((head.clone(), None));
+                return Ok((head.clone(), None, None));
             }
             let arr = map.entry(field.clone()).or_insert_with(|| json!([]));
             if let J::Array(a) = arr {
@@ -379,7 +753,7 @@ fn model_apply(
     }
     let bytes = g.to_canonical_json()?;
     engine.load(&bytes)?;
-    Ok((g, created))
+    Ok((g, created, created_input))
 }
 
 struct Prov {
@@ -387,6 +761,7 @@ struct Prov {
     g: Graph,
     key: Option<Key>,
     created: Option<NodeId>,
+    created_input: Option<InputId>,
 }
 
 struct Model {
@@ -452,11 +827,13 @@ impl Model {
         rev: Option<Rev>,
         key: Option<Key>,
         created: Option<NodeId>,
+        created_input: Option<InputId>,
     ) -> Committed {
         if json_of(&g) == json_of(self.head()) {
             return Committed {
                 rev: self.head_rev(),
                 created: None,
+                created_input: None,
                 merged: false,
                 noop: true,
             };
@@ -474,6 +851,7 @@ impl Model {
                 return Committed {
                     rev: below.0,
                     created: None,
+                    created_input: None,
                     merged: true,
                     noop: false,
                 };
@@ -483,6 +861,7 @@ impl Model {
             return Committed {
                 rev,
                 created,
+                created_input,
                 merged: true,
                 noop: false,
             };
@@ -501,6 +880,7 @@ impl Model {
         Committed {
             rev,
             created,
+            created_input,
             merged: false,
             noop: false,
         }
@@ -511,16 +891,16 @@ impl Model {
         edit: &Edit,
         mode: CommitMode,
     ) -> Result<Committed, EngineError> {
-        let (g, created) = model_apply(engine, self.head(), edit)?;
+        let (g, created, created_input) = model_apply(engine, self.head(), edit)?;
         self.discard();
         let key = match mode {
             CommitMode::Merge => merge_key(edit),
             CommitMode::Step => None,
         };
-        Ok(self.push(g, None, key, created))
+        Ok(self.push(g, None, key, created, created_input))
     }
     fn preview(&mut self, engine: &Engine, edit: &Edit) -> Result<Rev, EngineError> {
-        let (g, created) = model_apply(engine, self.head(), edit)?;
+        let (g, created, created_input) = model_apply(engine, self.head(), edit)?;
         self.discard();
         if json_of(&g) == json_of(self.head()) {
             return Ok(self.head_rev());
@@ -531,6 +911,7 @@ impl Model {
             g,
             key: merge_key(edit),
             created,
+            created_input,
         });
         Ok(rev)
     }
@@ -544,6 +925,7 @@ impl Model {
             return Committed {
                 rev: self.head_rev(),
                 created: None,
+                created_input: None,
                 merged: false,
                 noop: true,
             };
@@ -552,7 +934,7 @@ impl Model {
             CommitMode::Merge => p.key,
             CommitMode::Step => None,
         };
-        self.push(p.g, Some(p.rev), key, p.created)
+        self.push(p.g, Some(p.rev), key, p.created, p.created_input)
     }
     fn undo(&mut self) -> Option<Rev> {
         self.discard();
@@ -657,7 +1039,18 @@ fn random_graph(r: &mut ChaCha8Rng) -> Graph {
 
 fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, String)>) -> Edit {
     let n = g.nodes.len() as u64;
-    match below(r, 22) {
+    let pick_existing_port = |r: &mut ChaCha8Rng| -> PortRef {
+        if !g.nodes.is_empty() && chance(r, 70) {
+            PortRef::Node {
+                id: g.nodes[below(r, n) as usize].id,
+            }
+        } else {
+            PortRef::Input {
+                id: g.inputs[below(r, g.inputs.len() as u64) as usize].id,
+            }
+        }
+    };
+    match below(r, 34) {
         0..=5 => {
             let node = pick_node(r, g, sticky);
             let key = match sticky {
@@ -674,7 +1067,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             };
             Edit::SetParam { node, key, value }
         }
-        6 => Edit::SetParams {
+        6 | 18 => Edit::SetParams {
             node: pick_node(r, g, sticky),
             params: match below(r, 10) {
                 0..=4 => json!({ "axis": pick(r, &["horizontal", "vertical"]) }),
@@ -732,7 +1125,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
         12 => Edit::RemoveNode {
             node: pick_node(r, g, sticky),
         },
-        13 | 20 | 21 => Edit::MoveNode {
+        13 | 20 => Edit::MoveNode {
             node: pick_node(r, g, sticky),
             to: {
                 let wide = chance(r, 15);
@@ -759,6 +1152,202 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
         17 => Edit::Replace {
             graph: random_graph(r),
         },
+        // M20 段 5：InsertSubgraph（レイヤー枝・ダイヤモンド・無効ケース）
+        21..=24 => {
+            let base = g.outputs[0].from;
+            let base_sg = match base {
+                PortRef::Input { id } => SubgraphPort::Input { id },
+                PortRef::Node { id } => SubgraphPort::Node { id },
+            };
+            match below(r, 6) {
+                // 新規レイヤー枝（blank -> blend）を出力 0 へつなぐ
+                0 | 1 => Edit::InsertSubgraph {
+                    nodes: vec![
+                        SubgraphNode {
+                            op: "image.blank".into(),
+                            v: 1,
+                            params: json!({ "width": 8, "height": 8, "format": "rgba8" }),
+                            inputs: Vec::new(),
+                            seed: None,
+                            enabled: true,
+                        },
+                        SubgraphNode {
+                            op: "layer.blend".into(),
+                            v: 1,
+                            params: json!({ "mode": "normal", "opacity": 0.5 }),
+                            inputs: vec![base_sg, SubgraphPort::New { index: 0 }],
+                            seed: Some(r.next_u64()),
+                            enabled: true,
+                        },
+                    ],
+                    splice: Some(SubgraphSplice::Output {
+                        output: OutputId(0),
+                        new_index: 1,
+                    }),
+                },
+                // マスク付き調整ダイヤモンドを ReplaceConsumers または NodeInput で差し込む
+                2 => {
+                    let splice = if !g.nodes.is_empty() && chance(r, 50) {
+                        let target = g.nodes[below(r, n) as usize].id;
+                        SubgraphSplice::NodeInput {
+                            node: target,
+                            input_index: 0,
+                            new_index: 2,
+                        }
+                    } else {
+                        SubgraphSplice::ReplaceConsumers {
+                            port: base,
+                            new_index: 2,
+                        }
+                    };
+                    let anchor_sg = match splice {
+                        SubgraphSplice::NodeInput { node, .. } => {
+                            let target_in = g
+                                .nodes
+                                .iter()
+                                .find(|x| x.id == node)
+                                .and_then(|x| x.inputs.first().copied())
+                                .unwrap_or(PortRef::Input { id: InputId(0) });
+                            match target_in {
+                                PortRef::Input { id } => SubgraphPort::Input { id },
+                                PortRef::Node { id } => SubgraphPort::Node { id },
+                            }
+                        }
+                        _ => base_sg,
+                    };
+                    Edit::InsertSubgraph {
+                        nodes: vec![
+                            SubgraphNode {
+                                op: "image.flip".into(),
+                                v: 1,
+                                params: json!({ "axis": "horizontal" }),
+                                inputs: vec![anchor_sg],
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "image.blank".into(),
+                                v: 1,
+                                params: json!({ "width": 8, "height": 8, "format": "gray8" }),
+                                inputs: Vec::new(),
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "layer.blend".into(),
+                                v: 1,
+                                params: json!({ "mode": "normal", "opacity": 0.7 }),
+                                inputs: vec![
+                                    anchor_sg,
+                                    SubgraphPort::New { index: 0 },
+                                    SubgraphPort::New { index: 1 },
+                                ],
+                                seed: None,
+                                enabled: true,
+                            },
+                        ],
+                        splice: Some(splice),
+                    }
+                }
+                // splice: None の独立ノード（深い値テストを混ぜる）
+                3 => Edit::InsertSubgraph {
+                    nodes: vec![SubgraphNode {
+                        op: "image.blank".into(),
+                        v: 1,
+                        params: if chance(r, 35) {
+                            deep(MAX_DEPTH - 3 + below(r, 2) as usize)
+                        } else {
+                            json!({ "width": 8, "height": 8, "format": "rgba8" })
+                        },
+                        inputs: Vec::new(),
+                        seed: None,
+                        enabled: true,
+                    }],
+                    splice: None,
+                },
+                // 不正（空・内部閉路・未知操作）
+                4 => Edit::InsertSubgraph {
+                    nodes: Vec::new(),
+                    splice: None,
+                },
+                _ => Edit::InsertSubgraph {
+                    nodes: vec![SubgraphNode {
+                        op: if chance(r, 50) {
+                            "test.unknown"
+                        } else {
+                            "image.flip"
+                        }
+                        .into(),
+                        v: 1,
+                        params: json!({}),
+                        inputs: vec![SubgraphPort::New { index: 0 }],
+                        seed: None,
+                        enabled: true,
+                    }],
+                    splice: None,
+                },
+            }
+        }
+        // M20 段 5：RemoveSubgraph
+        25..=27 => {
+            let node = pick_node(r, g, sticky);
+            let replacement = match below(r, 4) {
+                0 => None,
+                1 => g
+                    .nodes
+                    .iter()
+                    .find(|x| x.id == node)
+                    .and_then(|x| x.inputs.first().copied()),
+                2 => Some(pick_existing_port(r)),
+                _ => Some(PortRef::Node { id: node }),
+            };
+            Edit::RemoveSubgraph { node, replacement }
+        }
+        // M20 段 5：RewireNode
+        28..=30 => {
+            let node = pick_node(r, g, sticky);
+            let inputs = match below(r, 5) {
+                // そのまま（noop）
+                0 => g
+                    .nodes
+                    .iter()
+                    .find(|x| x.id == node)
+                    .map(|x| x.inputs.clone())
+                    .unwrap_or_default(),
+                // 既存ポート 1〜2 個に差し替え（有効・閉路どちらも出る）
+                1 | 2 => (0..1 + below(r, 2))
+                    .map(|_| pick_existing_port(r))
+                    .collect(),
+                // 自己参照・存在しないノード
+                3 => vec![PortRef::Node { id: node }],
+                _ => vec![PortRef::Input { id: InputId(99) }],
+            };
+            Edit::RewireNode { node, inputs }
+        }
+        // M20 段 5：AddInput
+        31 | 32 => match below(r, 4) {
+            0 => Edit::AddInput {
+                role: InputRole::Primary,
+                decode: DecodeOptions::default(),
+                reuse_existing: false,
+            },
+            1 => Edit::AddInput {
+                role: InputRole::Fixed {
+                    hash: Digest([7; 32]),
+                },
+                decode: DecodeOptions::default(),
+                reuse_existing: true,
+            },
+            _ => Edit::AddInput {
+                role: InputRole::Fixed {
+                    hash: Digest([10 + below(r, 4) as u8; 32]),
+                },
+                decode: DecodeOptions::default(),
+                reuse_existing: chance(r, 40),
+            },
+        },
+        // M20 段 5：RemoveUnusedInputs
+        33 => Edit::RemoveUnusedInputs {},
         // 何も変えない手
         _ => match g.nodes.first() {
             Some(first) => Edit::SetEnabled {
@@ -791,6 +1380,11 @@ fn edit_name(e: &Edit) -> &'static str {
         Edit::AddNode { .. } => "AddNode",
         Edit::RemoveNode { .. } => "RemoveNode",
         Edit::MoveNode { .. } => "MoveNode",
+        Edit::InsertSubgraph { .. } => "InsertSubgraph",
+        Edit::RemoveSubgraph { .. } => "RemoveSubgraph",
+        Edit::RewireNode { .. } => "RewireNode",
+        Edit::AddInput { .. } => "AddInput",
+        Edit::RemoveUnusedInputs {} => "RemoveUnusedInputs",
         Edit::SetEnabled { .. } => "SetEnabled",
         Edit::SetParams { .. } => "SetParams",
         Edit::SetParam { .. } => "SetParam",
@@ -1012,7 +1606,7 @@ fn model_coverage(seeds: std::ops::Range<u64>, steps: usize) -> BTreeMap<String,
 /// やり直し）で、セッションと素朴な参照の実装の文書・番号・取り消しの可否・結果が、どの手のあとでも同じ。
 #[test]
 fn matches_the_naive_model_on_random_sequences() {
-    let seen = model_coverage(0..12, 150);
+    let seen = model_coverage(0..16, 180);
     // どの手も、通る場合と断る場合を十分に回している（列の作り方が偏って照合が空回りしないように）
     let at_least = |key: &str, n: usize| {
         assert!(seen.get(key).copied().unwrap_or(0) >= n, "{key}: {seen:#?}");
@@ -1021,6 +1615,10 @@ fn matches_the_naive_model_on_random_sequences() {
         "AddNode",
         "RemoveNode",
         "MoveNode",
+        "InsertSubgraph",
+        "RemoveSubgraph",
+        "RewireNode",
+        "AddInput",
         "SetEnabled",
         "SetParams",
         "SetParam",
@@ -1031,7 +1629,15 @@ fn matches_the_naive_model_on_random_sequences() {
         at_least(&format!("commit:{e}=ok"), 3);
         at_least(&format!("*:{e}=invalid"), 1);
     }
-    for e in ["SetParam", "SetParams", "AddNode", "SetOutput"] {
+    at_least("commit:RemoveUnusedInputs=ok", 3);
+    at_least("commit:RemoveUnusedInputs=noop", 1);
+    for e in [
+        "SetParam",
+        "SetParams",
+        "AddNode",
+        "InsertSubgraph",
+        "SetOutput",
+    ] {
         at_least(&format!("*:{e}=limit"), 1);
     }
     at_least("burst:commit=merged", 10);
@@ -1220,6 +1826,7 @@ fn returning_the_value_removes_the_step() {
         Committed {
             rev: r0,
             created: None,
+            created_input: None,
             merged: true,
             noop: false
         }
@@ -1649,13 +2256,33 @@ fn structure_edits_rewire_linear_chains() {
     assert_eq!(g.next_id, 7);
 }
 
-/// 列でない文書の構造の手、2 つ目からの入力で参照されているノードを消す手、後ろのノードを読む入力は断り、状態を変えない。
-/// 引数と有効・無効の手は、列でない文書でも受け付ける。
+/// 背骨に入力を持たない文書・背骨外のノード・参照されているノードの削除・循環を生む移動は断り、状態を変えない。
+/// 引数と有効・無効の手は、どの文書でも受け付ける（M20 段 5：枝のある文書でも背骨に対する 3 手は互換動作する）。
 #[test]
 fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     let engine = Engine::new().unwrap();
-    let mut g = sample();
-    g.nodes[1].inputs[0] = PortRef::Input { id: InputId(0) };
+    // 0 入力操作（image.blank）が背骨の根にある文書は入力起点の背骨がないため 3 手を断る
+    let mut g = Graph::new_single();
+    g.nodes.push(kura_engine::Node {
+        id: NodeId(1),
+        op: "image.blank".into(),
+        v: 1,
+        params: json!({ "width": 8, "height": 8, "format": "rgba8" }),
+        inputs: Vec::new(),
+        seed: 1,
+        enabled: true,
+    });
+    g.nodes.push(kura_engine::Node {
+        id: NodeId(2),
+        op: "image.flip".into(),
+        v: 1,
+        params: json!({ "axis": "horizontal" }),
+        inputs: vec![PortRef::Node { id: NodeId(1) }],
+        seed: 2,
+        enabled: true,
+    });
+    g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+    g.next_id = 3;
     let mut s = open(&g);
     let before = snap_json(s.head());
     for e in [
@@ -1685,13 +2312,27 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     s.commit(
         &engine,
         Edit::SetEnabled {
-            node: NodeId(1),
+            node: NodeId(2),
             enabled: false,
         },
         CommitMode::Step,
     )
     .unwrap();
     assert_ne!(snap_json(s.head()), before);
+    // 背骨外（未到達・枝）のノードは RemoveNode / MoveNode で触れない
+    let mut g_branch = sample();
+    g_branch.nodes[1].inputs[0] = PortRef::Input { id: InputId(0) };
+    let mut sb = open(&g_branch);
+    for e in [
+        Edit::RemoveNode { node: NodeId(1) },
+        Edit::MoveNode {
+            node: NodeId(1),
+            to: 0,
+        },
+    ] {
+        let err = sb.commit(&engine, e.clone(), CommitMode::Step).unwrap_err();
+        assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
+    }
     // 2 つ目からの入力で参照されているノード
     let mut s = open(&sample());
     s.commit(

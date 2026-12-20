@@ -14,7 +14,10 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::digest::{Digest, MAX_DEPTH, canonical_len_within};
-use crate::doc::{Graph, InputSlot, MAX_DOC_BYTES, Node, NodeId, OutputSpec, PortRef};
+use crate::doc::{
+    DecodeOptions, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES, Node, NodeId, OutputSpec,
+    PortRef,
+};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::op::{self, ParamSchema};
 
@@ -550,6 +553,15 @@ impl Snapshot {
     /// 文書の入力。
     pub fn inputs(&self) -> &[InputSlot] {
         &self.head.inputs
+    }
+
+    /// 指定した役割・読み方設定に一致する入力スロットの ID（複数あれば先頭の ID）。
+    pub fn find_input(&self, role: &InputRole, decode: &DecodeOptions) -> Option<InputId> {
+        self.head
+            .inputs
+            .iter()
+            .find(|s| s.role == *role && s.decode == *decode)
+            .map(|s| s.id)
     }
 
     /// 文書の出力。
