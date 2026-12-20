@@ -20,6 +20,7 @@ function doc(nodes: Partial<EditNodeDto>[]): EditorDoc {
     op: n.op ?? 'audio.gain',
     v: 1,
     enabled: n.enabled ?? true,
+    inputs: n.inputs ?? [],
     params: n.params ?? {},
     log: null,
   }));

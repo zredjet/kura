@@ -144,6 +144,61 @@ export function editCompareTileUrl(
   return `${BASE}/edit/${session}/compare/${key}/${level}/${frame}/${tx}/${ty}${ext}`;
 }
 
+/**
+ * 画像エディタの選択範囲マスクタイル（M21 段 4。immutable）：`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`。
+ * 生 `Gray8`（1 辺 256・最大 64 KiB）。`Tile::Zero` の空タイル・古い世代は 404。
+ */
+export function editSelectionTileUrl(
+  session: string,
+  gen: number,
+  level: number,
+  tx: number,
+  ty: number,
+): string {
+  const counts = [tx, ty];
+  if (
+    !SESSION_ID.test(session) ||
+    !Number.isSafeInteger(gen) ||
+    gen < 1 ||
+    !counts.every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    !Number.isInteger(level) ||
+    level < 0 ||
+    level > 3
+  ) {
+    throw new RangeError(
+      `選択範囲タイルの指定が正しくありません：${session}/${gen}/${level}/${tx}/${ty}`,
+    );
+  }
+  return `${BASE}/edit/${session}/selection/${gen}/${level}/${tx}/${ty}`;
+}
+
+/**
+ * 画像エディタの確定済みマスク枝タイル（M21 段 4・段 6。immutable）：`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`。
+ * `key` は `EditMaskViewDto.key`（小文字の 16 進 16 文字）。生 `Gray8`。
+ */
+export function editMaskTileUrl(
+  session: string,
+  key: string,
+  level: number,
+  tx: number,
+  ty: number,
+): string {
+  const counts = [tx, ty];
+  if (
+    !SESSION_ID.test(session) ||
+    !AUDITION_ID.test(key) ||
+    !counts.every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    !Number.isInteger(level) ||
+    level < 0 ||
+    level > 3
+  ) {
+    throw new RangeError(
+      `マスクタイルの指定が正しくありません：${session}/${key}/${level}/${tx}/${ty}`,
+    );
+  }
+  return `${BASE}/edit/${session}/mask/${key}/${level}/${tx}/${ty}`;
+}
+
 /** 数が 0 以上の安全な整数か。 */
 function isCount(n: number): boolean {
   return Number.isSafeInteger(n) && n >= 0;

@@ -36,7 +36,8 @@ use super::view::{
     shape_size, view_area, view_level,
 };
 use super::{
-    Editor, EditorEnv, EditorError, Problem, ProblemCode, State, commit_checked, editor_of, settle,
+    Editor, EditorEnv, EditorError, Problem, ProblemCode, State, commit_doc_checked, editor_of,
+    settle,
 };
 use crate::edit::HorizonSuggestion;
 use crate::library::hex;
@@ -108,40 +109,101 @@ fn link_is_point_invertible(link: &SpaceLink) -> bool {
     }
 }
 
-/// B6：計画から出力につながる各ノードの形式遷移・座標逆写像可否を導出する（入力 → 出力の順）。
-pub(super) fn build_node_infos(plan: &Plan, output: OutputId) -> Vec<ImageNodeInfo> {
+/// `layer.blend` ノードの `offset` が `(0, 0)` かを確かめる（非ゼロ平行移動のある将来レイヤーは同一座標空間と見なさない）。
+pub(super) fn blend_offset_is_zero(snap: &Snapshot, blend_id: NodeId) -> bool {
+    let Some(n) = snap.nodes().find(|n| n.id == blend_id) else {
+        return false;
+    };
+    let params = match n.params {
+        ParamsView::Json(v) => v,
+        ParamsView::Log { shell, .. } => shell,
+    };
+    serde_json::from_value::<kura_engine::ops::layer::blend::BlendParams>(params.clone())
+        .is_ok_and(|p| p.offset == kura_engine::geom::IPoint { x: 0, y: 0 })
+}
+
+/// 背骨リンク `link` がマスク付き調整ダイヤモンド（`layer.blend(prev, op(prev), …)`、`offset == [0, 0]`、
+/// かつ `op` が `SpaceMap::Identity`）なら、内包する `op` ノード ID を返す（M21 段 4。docs/editing.md §21.5）。
+fn diamond_op_of_blend(plan: &Plan, snap: &Snapshot, link: &SpaceLink) -> Option<NodeId> {
+    if link.op != "layer.blend" || !blend_offset_is_zero(snap, link.node) {
+        return None;
+    }
+    let blend_ins = plan.node_inputs(link.node)?;
+    let prev = *blend_ins.first()?;
+    let PortRef::Node { id: op_id } = *blend_ins.get(1)? else {
+        return None;
+    };
+    let op_ins = plan.node_inputs(op_id)?;
+    if op_ins.first().copied() != Some(prev) {
+        return None;
+    }
+    if !matches!(plan.node_maps(op_id), Some((SpaceMap::Identity, _))) {
+        return None;
+    }
+    Some(op_id)
+}
+
+/// 背骨 `links` 上で `node_id` 自身、または `node_id` を調整枝として内包するマスク付きダイヤモンド `layer.blend` の位置を返す。
+fn space_chain_position(
+    plan: &Plan,
+    snap: &Snapshot,
+    links: &[SpaceLink],
+    node_id: NodeId,
+) -> Option<usize> {
+    if let Some(pos) = links.iter().position(|l| l.node == node_id) {
+        return Some(pos);
+    }
+    links
+        .iter()
+        .position(|l| diamond_op_of_blend(plan, snap, l) == Some(node_id))
+}
+
+/// B6：計画から出力につながる各ノード（およびマスク付き調整ダイヤモンド内の `op` ノード）の形式遷移・座標逆写像可否を導出する（入力 → 出力の順）。
+pub(super) fn build_node_infos(
+    plan: &Plan,
+    snap: &Snapshot,
+    output: OutputId,
+) -> Vec<ImageNodeInfo> {
     let Some(links) = plan.space_chain(output) else {
         return Vec::new();
     };
-    links
-        .iter()
-        .enumerate()
-        .map(|(i, link)| {
-            let mappable_from_output = links[i + 1..].iter().all(link_is_point_invertible);
-            ImageNodeInfo {
-                id: link.node,
+    let mut out = Vec::with_capacity(links.len());
+    for (i, link) in links.iter().enumerate() {
+        let mappable_from_output = links[i + 1..].iter().all(link_is_point_invertible);
+        if let Some(op_id) = diamond_op_of_blend(plan, snap, link) {
+            out.push(ImageNodeInfo {
+                id: op_id,
                 in_format: shape_format_name(&link.input),
-                out_format: shape_format_name(&link.output),
+                out_format: plan.node_shape(op_id).as_ref().and_then(shape_format_name),
                 mappable_from_output,
-            }
-        })
-        .collect()
+            });
+        }
+        out.push(ImageNodeInfo {
+            id: link.node,
+            in_format: shape_format_name(&link.input),
+            out_format: shape_format_name(&link.output),
+            mappable_from_output,
+        });
+    }
+    out
 }
 
 /// B1（C3）：比較対象（`Original` または `NodeInput(id)`）から最終出力までの軸平行アフィン順写像
 /// `x_out = scale_x * x_cmp + offset_x`, `y_out = scale_y * y_cmp + offset_y` を合成する。
+/// マスク付き調整ダイヤモンド内の `op` ノードも背骨 `layer.blend` と同一座標空間として透過的に扱う（M21 段 4）。
 ///
 /// 下流に回転・反転・`image.trim_alpha`・`Image ↔ Frames` 変換・`Trimmed`/`Unknown` フレームが 1 つでもあれば `None`。
 pub(super) fn compute_compare_mapping(
     plan: &Plan,
+    snap: &Snapshot,
     output: OutputId,
     target: ImageCompare,
 ) -> Option<ImageCompareMapping> {
     let links = plan.space_chain(output)?;
     let start = match target {
         ImageCompare::Original => 0,
-        // `NodeInput(id)` は `id` の入力 0 を対象とするため、`id` 自身も対象から出力までの変換に含まれる
-        ImageCompare::NodeInput(node_id) => links.iter().position(|l| l.node == node_id)?,
+        // `NodeInput(id)` は `id` の入力 0 を対象とするため、`id` 自身（ダイヤモンド内 `op` はその `blend`）も対象から出力までの変換に含まれる
+        ImageCompare::NodeInput(node_id) => space_chain_position(plan, snap, &links, node_id)?,
     };
     let (mut sx, mut sy, mut ox, mut oy) = (1.0_f64, 1.0_f64, 0.0_f64, 0.0_f64);
     for link in &links[start..] {
@@ -313,7 +375,7 @@ pub fn compare_view(
         Ok(f) => f,
         Err(e) => return Ok(CompareViewOutcome::Failed(e.problem())),
     };
-    let mapping = compute_compare_mapping(&st.plan, st.output, target);
+    let mapping = compute_compare_mapping(&st.plan, st.session.current(), st.output, target);
     let cmp_vp = match mapping {
         Some(m) => ImageViewport {
             frame: cmp_frame,
@@ -459,10 +521,8 @@ fn map_output_to_node_input(
             message: "この文書では座標を戻せません".into(),
             issues: Vec::new(),
         })?;
-    let pos = links
-        .iter()
-        .position(|l| l.node == node)
-        .ok_or_else(|| EditorError::Invalid {
+    let pos =
+        space_chain_position(plan, snap, &links, node).ok_or_else(|| EditorError::Invalid {
             message: format!("ノード {} が出力につながっていません", node.0),
             issues: Vec::new(),
         })?;
@@ -730,7 +790,7 @@ pub(super) fn white_balance_pick_step(
     };
     editor
         .runtime
-        .preview(|e| commit_checked(e, st, edit, CommitMode::Step))
+        .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step))
         .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
     Ok(Vec::new())
 }
@@ -1129,7 +1189,7 @@ pub(super) fn apply_preset_step(
 
     editor
         .runtime
-        .preview(|e| commit_checked(e, st, Edit::Replace { graph }, CommitMode::Step))
+        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph }, CommitMode::Step))
         .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
     Ok(inserted)
 }

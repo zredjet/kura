@@ -76,6 +76,7 @@ function asEditNode(node: RecipeNodeLike): EditNodeDto {
     op: node.op,
     v: node.v,
     enabled: node.enabled ?? true,
+    inputs: [],
     params: node.params ?? {},
     log: null,
   };

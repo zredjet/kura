@@ -79,6 +79,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::edit::edit_step,
             commands::edit::edit_view,
             commands::edit::edit_compare_view,
+            commands::edit::edit_selection_op,
+            commands::edit::edit_mask_view,
             commands::edit::edit_sample,
             commands::edit::edit_histogram,
             commands::edit::edit_detect_horizon,

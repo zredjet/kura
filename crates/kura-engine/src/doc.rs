@@ -829,6 +829,41 @@ pub(crate) fn check_exclusive_backbone_consumer(
     Ok(())
 }
 
+/// 背骨添字 `at`（`0..backbone.len()`）の途中境界で、`base_port` の全消費先が直後 `BackboneUnit` の
+/// `entry_ports` と完全一致すること（単一出力・直後単位の健全性・他枝／孤立ノード／別出力への非共有）を検証し、
+/// 挿入起点となる `base_port` を返す（`SubgraphSplice::ReplaceConsumers` による安全な 1 手途中挿入用。M21 段 4）。
+pub fn check_backbone_insert_exclusive(graph: &Graph, at: usize) -> Result<PortRef, EngineError> {
+    let bad =
+        |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    if graph.outputs.len() != 1 {
+        return Err(bad("途中挿入できる文書は出力が 1 つだけです".into()));
+    }
+    let refs: Vec<(NodeId, &str, &[PortRef])> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id, n.op.as_str(), n.inputs.as_slice()))
+        .collect();
+    let (source, chain) = backbone_chain_refs(&graph.inputs, &refs, &graph.outputs)?;
+    if at >= chain.len() {
+        return Err(bad("途中挿入の位置が背骨の範囲の外です".into()));
+    }
+    let succ_unit = backbone_unit_refs(&refs, &graph.outputs, source, &chain, at)?;
+    let base_port = succ_unit.prev;
+    let allowed: BTreeSet<(NodeId, usize)> = succ_unit.entry_ports.iter().copied().collect();
+    let read_elsewhere = refs.iter().any(|&(nid, _, ins)| {
+        ins.iter()
+            .enumerate()
+            .any(|(k, &p)| p == base_port && !allowed.contains(&(nid, k)))
+    }) || graph.outputs.iter().any(|o| o.from == base_port);
+    if read_elsewhere {
+        return Err(bad(
+            "この挿入位置は他の枝や出力からも参照されているため、途中へ選択範囲を当てられません（末尾へ追加してください）"
+                .into(),
+        ));
+    }
+    Ok(base_port)
+}
+
 /// 文書 `base` の背骨添字 `at`（`0..=backbone.len()`）の直前までの前置サブグラフを切り出す（M21 段 3）。
 ///
 /// - プリセット適用（`Step::ApplyPreset`）で結び付け前の空間・時刻変化を確かめるために使う。

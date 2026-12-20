@@ -284,7 +284,17 @@ describe('エディタのキー', () => {
     useEditorStore.setState({
       doc: {
         order: [1],
-        nodes: { 1: { id: 1, op: 'adjust.exposure', v: 1, enabled: true, params: {}, log: null } },
+        nodes: {
+          1: {
+            id: 1,
+            op: 'adjust.exposure',
+            v: 1,
+            enabled: true,
+            inputs: [],
+            params: {},
+            log: null,
+          },
+        },
         outputs: [],
       },
       selected: 1,

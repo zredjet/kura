@@ -26,6 +26,7 @@ import {
   type EditDraftDto,
   type EditEqCurveDto,
   type EditEqFirDto,
+  type EditFixedRectDto,
   type EditFormatsDto,
   type EditFrameDto,
   type EditHandleDto,
@@ -40,16 +41,28 @@ import {
   type EditImageViewportDto,
   type EditLoudnessDto,
   type EditLoudnessStateDto,
+  type EditMaskFillBlendDto,
+  type EditMaskViewDto,
+  type EditMaskViewResultDto,
   type EditMeasureTargetDto,
   type EditMarkerDto,
   type EditNodeDto,
   type EditOpenedDto_Serialize,
   type EditPeaksInfoDto,
+  type EditPointDto,
   type EditProblemDto,
   type EditRectDto,
   type EditSampleDto,
   type EditSaveModeDto,
   type EditSaveStartedDto_Serialize,
+  type EditSelectionCombineDto,
+  type EditSelectionConnectivityDto,
+  type EditSelectionDto,
+  type EditSelectionFillRuleDto,
+  type EditSelectionOpDto,
+  type EditSelectionRefineDto,
+  type EditSelectionResultDto,
+  type EditSelectionShapeKindDto,
   type EditSnapDto,
   type EditSourceDto,
   type EditSourcePieceDto,
@@ -90,6 +103,7 @@ import {
   type OutputSpec_Serialize,
   type ParamKind,
   type ParamSpec,
+  type PortRef,
   type Unit,
   type ValueKind,
 } from './bindings';
@@ -107,6 +121,7 @@ export type {
   CommitMode,
   EditEqCurveDto,
   EditEqFirDto,
+  EditFixedRectDto,
   EditAudioLengthDto,
   EditAudioMarksDto,
   EditAudioNodeDto,
@@ -132,14 +147,26 @@ export type {
   EditImageViewportDto,
   EditLoudnessDto,
   EditLoudnessStateDto,
+  EditMaskFillBlendDto,
+  EditMaskViewDto,
+  EditMaskViewResultDto,
   EditMeasureTargetDto,
   EditMarkerDto,
   EditNodeDto,
   EditPeaksInfoDto,
+  EditPointDto,
   EditProblemDto,
   EditRectDto,
   EditSampleDto,
   EditSaveModeDto,
+  EditSelectionCombineDto,
+  EditSelectionConnectivityDto,
+  EditSelectionDto,
+  EditSelectionFillRuleDto,
+  EditSelectionOpDto,
+  EditSelectionRefineDto,
+  EditSelectionResultDto,
+  EditSelectionShapeKindDto,
   EditSnapDto,
   EditSourceDto,
   EditSourcePieceDto,
@@ -176,6 +203,7 @@ export type {
   OpDescriptor,
   ParamKind,
   ParamSpec,
+  PortRef,
   Unit,
   ValueKind,
 };
@@ -252,6 +280,30 @@ export function compareViewEdit(
   target: EditImageCompareDto,
 ): Promise<EditCompareViewResultDto> {
   return unwrap(commands.editCompareView(session, viewport, target));
+}
+
+/**
+ * 画像エディタの選択範囲を操作する（M21 段 4。`EditSession` は一切変更しない）。
+ * タイルは `src/ipc/media.ts` の `editSelectionTileUrl` で取得する。
+ */
+export function selectionOpEdit(
+  session: string,
+  op: EditSelectionOpDto,
+  viewport: EditImageViewportDto,
+): Promise<EditSelectionResultDto> {
+  return unwrap(commands.editSelectionOp(session, op, viewport));
+}
+
+/**
+ * 確定済みマスク付き操作のマスク枝プレビューを用意する（M21 段 4・段 6）。
+ * タイルは `src/ipc/media.ts` の `editMaskTileUrl` で取得する。
+ */
+export function maskViewEdit(
+  session: string,
+  node: number,
+  viewport: EditImageViewportDto,
+): Promise<EditMaskViewResultDto> {
+  return unwrap(commands.editMaskView(session, node, viewport));
 }
 
 /** スポイト：今の rev の等倍の 1 画素（キャンバスの座標）。画像の外は null。 */

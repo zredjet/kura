@@ -165,6 +165,7 @@ function result(over: Partial<EditStepResultDto> = {}): EditStepResultDto {
     rejected: null,
     doc: { base: null, order: [], nodes: [], outputs: null },
     view: { type: 'shown', view: viewDto() },
+    selection: null,
     notices: [],
     ...over,
   };
@@ -229,6 +230,7 @@ describe('開く・閉じる', () => {
               op: 'paint.actions',
               v: 1,
               enabled: true,
+              inputs: [],
               params: { actions: [] },
               log: { field: 'actions', count: 4 },
             },
@@ -412,6 +414,7 @@ describe('右パネル', () => {
     op: 'image.crop',
     v: 1,
     enabled,
+    inputs: [],
     params: { rect },
     log: null,
   });
@@ -420,6 +423,7 @@ describe('右パネル', () => {
     op: 'image.flip',
     v: 1,
     enabled: true,
+    inputs: [],
     params: { axis: 'horizontal' },
     log: null,
   });
@@ -573,6 +577,7 @@ describe('切り抜き', () => {
     op: 'image.crop',
     v: 1,
     enabled: true,
+    inputs: [],
     params: { rect: { x: 8, y: 4, w: 16, h: 8 } },
     log: null,
   };
@@ -704,6 +709,7 @@ describe('文書の差分', () => {
     op,
     v: 1,
     enabled: true,
+    inputs: [],
     params: {},
     log: count === undefined ? null : { field: 'actions', count },
   });
@@ -847,6 +853,7 @@ describe('切り抜きの枠の基準', () => {
     op: 'image.crop',
     v: 1,
     enabled: true,
+    inputs: [],
     params: { rect: { x: 8, y: 4, w: 16, h: 8 } },
     log: null,
   };
@@ -855,6 +862,7 @@ describe('切り抜きの枠の基準', () => {
     op: 'image.resize',
     v: 1,
     enabled,
+    inputs: [],
     params: { width: { px: 8 }, height: 'auto', filter: 'nearest' },
     log: null,
   });
@@ -1093,7 +1101,17 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
     const wbDoc = {
       base: null,
       order: [5],
-      nodes: [{ id: 5, op: 'adjust.white_balance', v: 1, enabled: true, params: {}, log: null }],
+      nodes: [
+        {
+          id: 5,
+          op: 'adjust.white_balance',
+          v: 1,
+          enabled: true,
+          inputs: [],
+          params: {},
+          log: null,
+        },
+      ],
       outputs: [],
     };
     const unmappableView = viewDto({
@@ -1140,7 +1158,17 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
     const animDoc = {
       base: null,
       order: [1],
-      nodes: [{ id: 1, op: 'adjust.exposure', v: 1, enabled: true, params: { ev: 1 }, log: null }],
+      nodes: [
+        {
+          id: 1,
+          op: 'adjust.exposure',
+          v: 1,
+          enabled: true,
+          inputs: [],
+          params: { ev: 1 },
+          log: null,
+        },
+      ],
       outputs: [],
     };
     const animView = viewDto({
@@ -1199,7 +1227,17 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
     const wbDoc = {
       base: null,
       order: [5],
-      nodes: [{ id: 5, op: 'adjust.white_balance', v: 1, enabled: true, params: {}, log: null }],
+      nodes: [
+        {
+          id: 5,
+          op: 'adjust.white_balance',
+          v: 1,
+          enabled: true,
+          inputs: [],
+          params: {},
+          log: null,
+        },
+      ],
       outputs: [],
     };
     const unmappableView = viewDto({

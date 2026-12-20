@@ -1199,7 +1199,12 @@ fn superseded_renders_are_reported() {
     let mut guard = editor.lock_state();
     let st = guard.as_mut().unwrap();
     let applied = editor
-        .apply_steps(&env.env(), st, vec![flip("horizontal")])
+        .apply_steps(
+            &env.env(),
+            st,
+            vec![flip("horizontal")],
+            &ImageViewport::whole(),
+        )
         .unwrap();
     assert_eq!(applied.1, None);
     // 前回の表示があると継ぎはぎで描くので、確実に描くところを通すよう前回の表示を捨てる
@@ -3035,7 +3040,12 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
         ed.latest.supersede(t_new.generation());
         assert!(t_old.canceled());
         let (_created, rej) = ed
-            .apply_steps(&env.env(), st, vec![Step::AutoAdjust { node: levels_id }])
+            .apply_steps(
+                &env.env(),
+                st,
+                vec![Step::AutoAdjust { node: levels_id }],
+                &ImageViewport::whole(),
+            )
             .unwrap();
         assert!(
             rej.is_none(),

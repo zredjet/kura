@@ -37,7 +37,15 @@ const ITEM = {
 } as unknown as ItemSummaryDto;
 
 function node(id: number, op: string, params: Record<string, unknown> = {}): EditNodeDto {
-  return { id, op, v: 1, enabled: true, params: params as EditNodeDto['params'], log: null };
+  return {
+    id,
+    op,
+    v: 1,
+    enabled: true,
+    inputs: [],
+    params: params as EditNodeDto['params'],
+    log: null,
+  };
 }
 
 function openState(nodes: EditNodeDto[] = [], outputs: unknown[] = []) {

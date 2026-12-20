@@ -94,6 +94,10 @@ export const commands = {
 	editView: (session: string, viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_view", { session, viewport })),
 	/**  画像エディタの比較表示（M19 段 7。通常 `edit_view` / `EditSession` とは完全に独立した読み取り専用経路）。 */
 	editCompareView: (session: string, viewport: EditImageViewportDto, target: EditImageCompareDto) => typedError<EditCompareViewResultDto, AppError>(__TAURI_INVOKE("edit_compare_view", { session, viewport, target })),
+	/**  画像エディタの選択範囲を操作してマスクタイルを配信可能にする（M21 段 4。`EditSession` は変更しない）。 */
+	editSelectionOp: (session: string, op: EditSelectionOpDto, viewport: EditImageViewportDto) => typedError<EditSelectionResultDto, AppError>(__TAURI_INVOKE("edit_selection_op", { session, op, viewport })),
+	/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝を評価してタイル配信可能にする（M21 段 4・段 6）。 */
+	editMaskView: (session: string, node: number, viewport: EditImageViewportDto) => typedError<EditMaskViewResultDto, AppError>(__TAURI_INVOKE("edit_mask_view", { session, node, viewport })),
 	/**  スポイト：今の rev の等倍の値の 1 画素（キャンバスの座標）。画像の外は null。 */
 	editSample: (session: string, frame: number, x: number, y: number) => typedError<{
 	/**  ストレートの RGBA8。 */
@@ -1707,6 +1711,14 @@ export type EditEqLimitsDto = {
 	dynamic: EditEqDynamicLimitsDto,
 };
 
+/**  `1/256 px` 単位の固定小数点矩形（M21 段 4）。 */
+export type EditFixedRectDto = {
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+};
+
 /**  書ける形式の一覧（形式の表の順で、アイテムの種類の行すべて）。 */
 export type EditFormatsDto = {
 	formats: EditWritableFormatDto[],
@@ -1893,6 +1905,28 @@ export type EditMarkerDto = {
 	name: string,
 };
 
+/**  選択範囲を塗る合成方法（`mask.fill` の `blend`）。 */
+export type EditMaskFillBlendDto = "over" | "replace";
+
+/**  確定済みマスク枝プレビューの情報（M21 段 4・段 6。タイルは `/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。 */
+export type EditMaskViewDto = {
+	key: string,
+	rev: number,
+	node: number,
+	level: number,
+	fullWidth: number,
+	fullHeight: number,
+	width: number,
+	height: number,
+	tile: number,
+	tiles: ([number, number])[],
+	empty: boolean,
+	ms: number | null,
+};
+
+/**  `edit_mask_view` の結果（M21 段 4・段 6）。 */
+export type EditMaskViewResultDto = { type: "shown"; view: EditMaskViewDto } | { type: "superseded" } | { type: "failed"; problem: EditProblemDto };
+
 /**  計る音の役（M17 段 6。音量を合わせて聞く）。 */
 export type EditMeasureTargetDto = 
 /**  今の出力（表示の `samplesId`）。 */
@@ -1908,6 +1942,8 @@ export type EditNodeDto = {
 	op: string,
 	v: number,
 	enabled: boolean,
+	/**  入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。 */
+	inputs: PortRef[],
 	/**  正規の形の引数（追記だけの配列は `[]`。要素の数は `log`）。 */
 	params: JsonValue,
 	log: EditLogDto | null,
@@ -1996,6 +2032,12 @@ export type EditPendingSaveDto = {
 export type EditPendingSaveModeDto = { type: "overwrite" } | 
 /**  別名で保存（新しいアイテムの表示名）。 */
 { type: "saveAs"; title: string } | { type: "revert" };
+
+/**  整数点（M21 段 4）。 */
+export type EditPointDto = {
+	x: number,
+	y: number,
+};
 
 /**  断り・失敗（指摘はノード・引数つき）。 */
 export type EditProblemDto = {
@@ -2099,6 +2141,54 @@ export type EditSaveStartedDto_Serialize = {
 	 */
 	lengths: EditAudioLengthsDto | null,
 };
+
+/**  選択範囲の組み合わせモード（M21 段 4）。 */
+export type EditSelectionCombineDto = "replace" | "add" | "subtract" | "intersect";
+
+/**  自動選択の連結種別（M21 段 4）。 */
+export type EditSelectionConnectivityDto = "four" | "eight";
+
+/**  画面状態の選択範囲の要約（M21 段 4。タイルは `/edit/{session}/selection/{gen}/{level}/{tx}/{ty}` で取得する）。 */
+export type EditSelectionDto = {
+	active: boolean,
+	provisional: boolean,
+	gen: number,
+	level: number,
+	fullWidth: number,
+	fullHeight: number,
+	width: number,
+	height: number,
+	tile: number,
+	bounds: EditRectDto | null,
+	tiles: ([number, number])[],
+	empty: boolean,
+	refine: EditSelectionRefineDto,
+	canUndo: boolean,
+	canRedo: boolean,
+	unifiedCanUndo: boolean,
+	unifiedCanRedo: boolean,
+};
+
+/**  パスの塗りつぶし規則（M21 段 4）。 */
+export type EditSelectionFillRuleDto = "nonzero" | "evenodd";
+
+/**  選択範囲への操作（`edit_selection_op`。M21 段 4。`EditSession` を一切変更しない）。 */
+export type EditSelectionOpDto = { type: "shape"; kind: EditSelectionShapeKindDto; rect?: EditFixedRectDto; 
+/**  閉じたサブパス列（各点は `1/256 px` 単位の `[x, y]`）。 */
+path?: (([number, number])[])[]; fillRule?: EditSelectionFillRuleDto; antialias?: boolean; combine?: EditSelectionCombineDto; preview?: boolean } | { type: "wand"; at: EditPointDto; tolerance: number; connectivity?: EditSelectionConnectivityDto; contiguous?: boolean; combine?: EditSelectionCombineDto; preview?: boolean } | { type: "colorRange"; color: [number, number, number]; tolerance: number; softness: number; combine?: EditSelectionCombineDto; preview?: boolean } | { type: "paint"; actions: JsonValue[] } | { type: "refine"; morph: number; feather: number | null; invert: boolean; preview?: boolean } | { type: "commitPreview" } | { type: "cancelPreview" } | { type: "selectAll" } | { type: "invert" } | { type: "clear" } | { type: "undo" } | { type: "redo" } | { type: "loadFromNode"; node: number; combine?: EditSelectionCombineDto } | { type: "view" };
+
+/**  選択範囲の末尾 `mask.refine` 設定（M21 段 4）。 */
+export type EditSelectionRefineDto = {
+	morph: number,
+	feather: number | null,
+	invert: boolean,
+};
+
+/**  `edit_selection_op` の結果（M21 段 4）。 */
+export type EditSelectionResultDto = { type: "shown"; selection: EditSelectionDto } | { type: "superseded" } | { type: "failed"; problem: EditProblemDto };
+
+/**  選択図形の種類（M21 段 4）。 */
+export type EditSelectionShapeKindDto = "empty" | "rect" | "ellipse" | "path";
 
 /**  表示だけの系列の信号（M18 段 5）。 */
 export type EditSeriesSignalDto = { type: "channel"; index: number } | { type: "mid" } | { type: "side" };
@@ -2299,60 +2389,92 @@ export type EditStepDto = EditStepDto_Serialize | EditStepDto_Deserialize;
 /**  手 1 つ。 */
 export type EditStepDto_Deserialize = 
 /**  確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。 */
-({ type: "commit"; edit: Edit_Deserialize; mode: CommitMode }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "commit"; edit: Edit_Deserialize; mode: CommitMode }) & { actions?: never; at?: never; blend?: never; color?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  仮の値（スライダー・ドラッグの途中。履歴に入らない）。 */
-({ type: "preview"; edit: Edit_Deserialize }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "preview"; edit: Edit_Deserialize }) & { actions?: never; at?: never; blend?: never; color?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  仮の値を確定する（ドラッグを離したら `step`）。 */
-({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  仮の値を捨てる。 */
-({ type: "cancelPreview" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "cancelPreview" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  まとめている途中の手を閉じる（blur・Enter）。 */
-({ type: "seal" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "seal" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  描画の動作（`paint.actions` の要素）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。 */
-({ type: "paint"; actions: JsonValue[] }) & { at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "paint"; actions: JsonValue[] }) & { at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
  *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
  */
-({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; at?: never; edit?: never; frame?: never; inNodeSpace?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; inNodeSpace?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。 */
-({ type: "autoAdjust"; node: number }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "autoAdjust"; node: number }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**
  *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
  *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
  */
-({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace?: boolean }) & { actions?: never; at?: never; edit?: never; handle?: never; mode?: never; recipeId?: never } | 
+({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace?: boolean }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; handle?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never } | 
 /**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。 */
-({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; x?: never; y?: never };
+({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。 */
+({ type: "applySelectionAdjust"; op: string; v: number; params: JsonValue; at?: number | null }) & { actions?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; opacity?: never; recipeId?: never; x?: never; y?: never } | 
+/**  選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手で挿入。M21 段 4）。 */
+({ type: "applySelectionFill"; color: [number, number, number, number]; opacity: number | null; blend?: EditMaskFillBlendDto; at?: number | null }) & { actions?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手で挿入。M21 段 4）。 */
+({ type: "applySelectionErase"; opacity: number | null; at?: number | null }) & { actions?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。 */
+({ type: "applySelectionCrop" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。 */
+({ type: "paintNodeMask"; node: number; actions: JsonValue[] }) & { at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。 */
+({ type: "removeNodeMask"; node: number }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲と文書の統合取り消し（M21 段 4）。 */
+({ type: "unifiedUndo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲と文書の統合やり直し（M21 段 4）。 */
+({ type: "unifiedRedo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never };
 
 /**  手 1 つ。 */
 export type EditStepDto_Serialize = 
 /**  確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。 */
-({ type: "commit"; edit: Edit_Serialize; mode: CommitMode }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "commit"; edit: Edit_Serialize; mode: CommitMode }) & { actions?: never; at?: never; blend?: never; color?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  仮の値（スライダー・ドラッグの途中。履歴に入らない）。 */
-({ type: "preview"; edit: Edit_Serialize }) & { actions?: never; at?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "preview"; edit: Edit_Serialize }) & { actions?: never; at?: never; blend?: never; color?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  仮の値を確定する（ドラッグを離したら `step`）。 */
-({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  仮の値を捨てる。 */
-({ type: "cancelPreview" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "cancelPreview" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  まとめている途中の手を閉じる（blur・Enter）。 */
-({ type: "seal" }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "seal" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  描画の動作（`paint.actions` の要素）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。 */
-({ type: "paint"; actions: JsonValue[] }) & { at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "paint"; actions: JsonValue[] }) & { at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
  *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
  */
-({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; at?: never; edit?: never; frame?: never; inNodeSpace?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; inNodeSpace?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**  レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。 */
-({ type: "autoAdjust"; node: number }) & { actions?: never; at?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; recipeId?: never; x?: never; y?: never } | 
+({ type: "autoAdjust"; node: number }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
 /**
  *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
  *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
  */
-({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace: boolean }) & { actions?: never; at?: never; edit?: never; handle?: never; mode?: never; recipeId?: never } | 
+({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace: boolean }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; handle?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never } | 
 /**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。 */
-({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; x?: never; y?: never };
+({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。 */
+({ type: "applySelectionAdjust"; op: string; v: number; params: JsonValue; at: number | null }) & { actions?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; opacity?: never; recipeId?: never; x?: never; y?: never } | 
+/**  選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手で挿入。M21 段 4）。 */
+({ type: "applySelectionFill"; color: [number, number, number, number]; opacity: number | null; blend: EditMaskFillBlendDto; at: number | null }) & { actions?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手で挿入。M21 段 4）。 */
+({ type: "applySelectionErase"; opacity: number | null; at: number | null }) & { actions?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。 */
+({ type: "applySelectionCrop" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。 */
+({ type: "paintNodeMask"; node: number; actions: JsonValue[] }) & { at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。 */
+({ type: "removeNodeMask"; node: number }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲と文書の統合取り消し（M21 段 4）。 */
+({ type: "unifiedUndo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never } | 
+/**  選択範囲と文書の統合やり直し（M21 段 4）。 */
+({ type: "unifiedRedo" }) & { actions?: never; at?: never; blend?: never; color?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; mode?: never; node?: never; op?: never; opacity?: never; params?: never; recipeId?: never; v?: never; x?: never; y?: never };
 
 /**  手（と表示）の結果。 */
 export type EditStepResultDto = EditStepResultDto_Serialize | EditStepResultDto_Deserialize;
@@ -2367,6 +2489,8 @@ export type EditStepResultDto_Deserialize = {
 	view: EditViewOutcomeDto,
 	/**  知らせ（保存が終わった・失敗した、など）。 */
 	notices: string[],
+	/**  1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は null。M21 段 4）。 */
+	selection: EditSelectionDto | null,
 };
 
 /**  手（と表示）の結果。 */
@@ -2379,6 +2503,8 @@ export type EditStepResultDto_Serialize = {
 	view: EditViewOutcomeDto,
 	/**  知らせ（保存が終わった・失敗した、など）。 */
 	notices: string[],
+	/**  1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は null。M21 段 4）。 */
+	selection: EditSelectionDto | null,
 };
 
 /**  表示を sRGB で代替している非対応 ICC プロファイルの情報。 */
