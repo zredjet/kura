@@ -1727,7 +1727,7 @@ fn fallback_reasons() {
     let plan = compile(&engine, &g, &v);
     let lp = engine.plan_level(&plan, 1).unwrap();
     assert_eq!(lp.fallback, Some(LevelFallback::Indexed(g.nodes[0].id)));
-    // 2 つ目の出力のある文書は線形でない
+    // 2 つ目の出力のある文書は量子化なしの単一画像出力でないため NotImage で段 0 に落ちる
     let mut two = chain(&[("image.flip", json!({"axis": "horizontal"}))]);
     let mut out = two.outputs[0].clone();
     out.id = OutputId(1);
@@ -1735,7 +1735,7 @@ fn fallback_reasons() {
     let plan = compile(&engine, &two, &v);
     assert_eq!(
         engine.plan_level(&plan, 1).unwrap().fallback,
-        Some(LevelFallback::NotLinear)
+        Some(LevelFallback::NotImage(SEAM_NODE))
     );
     // 段の上限を超える段・段の計画からの段の計画は断る
     let plan = compile(

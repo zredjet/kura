@@ -493,6 +493,15 @@ impl NodeCache {
         self.last.insert(id, saved.0);
     }
 
+    /// `last` に記録されているすべての合成 `Downscale` 継ぎ目ノードの ID（M20 段 3 の複数継ぎ目保護用）。
+    pub fn seam_last_ids(&self) -> Vec<NodeId> {
+        self.last
+            .iter()
+            .filter(|(_, run)| run.op.id() == super::preview::DOWNSCALE_ID)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// 呼び手が持つ値（エディタの入力・配信のために持つ全体の値など）を数えに入れる（追い出さない。それと共有する項目は、
     /// 共有分を数え直さない。表示の値 `View` からは、由来 Exact のときのほかは `&Value` を取れない）。写しを持ち、
     /// [`NodeCache::unregister_external`] か [`NodeCache::clear_externals`] で外すまで数える。足したバイト数を返す。

@@ -1255,9 +1255,10 @@ impl Editor {
         }
         let total = self.runtime.budget().total();
         let spec = spec.tasks(self.runtime.preview_threads() as u64);
+        let p_inputs = histogram::plan_inputs(plan, &st.inputs);
         let probe = CacheProbe {
             cache: &st.cache,
-            inputs: &st.inputs,
+            inputs: &p_inputs,
         };
         let peak = self
             .runtime

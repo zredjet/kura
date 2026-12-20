@@ -260,7 +260,11 @@ fn model_apply(
                 }
             }
             let id = NodeId(g.next_id);
-            g.next_id = g.next_id.checked_add(1).ok_or_else(|| model_bad("ID"))?;
+            g.next_id = g
+                .next_id
+                .checked_add(1)
+                .filter(|&v| v <= kura_engine::doc::MAX_USER_NODE_ID)
+                .ok_or_else(|| model_bad("ID"))?;
             let mut inputs = vec![source];
             inputs.extend(extra_inputs.iter().copied());
             g.nodes.insert(

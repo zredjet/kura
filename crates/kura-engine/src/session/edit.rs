@@ -14,7 +14,9 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::digest::canonical_len_within;
-use crate::doc::{FormatChoice, Graph, MAX_DOC_BYTES, NodeId, OutputSpec, PortRef, SCHEMA};
+use crate::doc::{
+    FormatChoice, Graph, MAX_DOC_BYTES, MAX_USER_NODE_ID, NodeId, OutputSpec, PortRef, SCHEMA,
+};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::op::{self, OpStatus, Registry, Resolved};
 use crate::render::Engine;
@@ -449,13 +451,14 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                     format!("ノードが多すぎます（上限 {}）", engine.limits().max_nodes),
                 ))));
             }
-            let id = NodeId(cur.head.next_id);
-            let next_id = cur.head.next_id.checked_add(1).ok_or_else(|| {
-                EngineError::Invalid(Issues::one(Issue::error(
+            if cur.head.next_id >= MAX_USER_NODE_ID {
+                return Err(EngineError::Invalid(Issues::one(Issue::error(
                     IssueCode::TooLarge,
                     "ノードの ID を使い切りました",
-                )))
-            })?;
+                ))));
+            }
+            let id = NodeId(cur.head.next_id);
+            let next_id = cur.head.next_id + 1;
             let before = cur.nodes.get(..*at).unwrap_or_default();
             for r in extra_inputs {
                 let known = match r {

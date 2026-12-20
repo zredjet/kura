@@ -3,18 +3,17 @@
 //! - 段 k（0〜[`MAX_LEVEL`]）の値は、等倍の大きさを各軸 ⌈n/2^k⌉（[`level_size`]）にした近似。縮め方は `imaging::resample` の
 //!   box（線形光・乗算済み。形式は `smooth_format`）で、等倍から段ごとに直接作る（[`downscale`]）。縮める処理は
 //!   `Reach::Resample` なので、等倍の値の変わったタイルから、縮め直す段のタイルが求まる（[`rescale_tiles`]・[`downscale_changed`]）。
-//! - 段の計画（[`Engine::plan_level`]）：線形の鎖で、最後の有効な「等倍でしか描けない操作」（`Preview::FullOnly`）と、
-//!   最後の有効かつ解析を申告する `Preview::ScaledFullAnalysis` の直前のノードの、後ろのほう（継ぎ目）までを等倍のまま描き
-//!   （計画のノードをそのまま共有するので、キャッシュの指紋も値も等倍の計画と同じ）、その出力を縮めるノード（継ぎ目。
-//!   [`SEAM_NODE`]）を挟み、後ろを、引数を段に縮めて（`Op::preview_params`）段の形で推論し直したノードで描く。
-//!   継ぎ目直後の `Preview::ScaledFullAnalysis` は解析入力（`PlannedNode::need_ports`）を等倍の継ぎ目ポートに結び、解析だけを
-//!   等倍で解いて（等倍計画とキャッシュ鍵を共有）適用は段 k の値で行う。種は元の source のまま（計画の主の入力も同じ）。
-//! - 段 0 に落とす（[`LevelFallback`]）：線形の鎖でない、継ぎ目か後ろの値が 1 枚の画像でない（フレームの列・音声）か Indexed8、
-//!   後ろのノードが段の値で解析を申告した（`Scaled` が解析を申告した場合や `ScaledFullAnalysis` が継ぎ目直後・入力 0 以外で
-//!   申告した場合）、段の形で推論が通らない（今の登録表の操作では解析・推論の 2 つには届かず、試験用の操作で
-//!   確かめる：tests/preview.rs の `fallback_reasons_of_level_nodes`。`palette.replace` は Indexed8 を受けるので、先に
-//!   Indexed8 で落ちる）。大きさが中身で決まる値（trim の出力）は、上限の大きさで推論して段にする（等倍で描けるなら段でも
-//!   描ける：縮めた矩形は ⌈n/2^k⌉ に収まる）。
+//! - 段の計画（[`Engine::plan_level`]）：複数入力・0 入力・分岐・合流・ダイヤモンドを含む任意の画像 DAG を 2 パスで計画する
+//!   （M20 段 3。docs/editing.md §20.3）：
+//!   1. **パス 1（`full_set` の決定）**：到達可能なノードから、`Preview::FullOnly`・解析を申告する `Preview::ScaledFullAnalysis` の
+//!      解析入力ポート（`need_ports`）・等倍で保持すべき `Indexed8`／非画像出力ノードとその全祖先を `full_set`（段 0）に入れる。
+//!   2. **パス 2（共有継ぎ目挿入と段 k 構築）**：`full_set` のノードは等倍のまま共有し、`full_set`（および文書の入力）から段 k
+//!      領域へ渡る境界ポートごとに共有の `Downscale` 継ぎ目ノード（[`SEAM_NODE`] から降順で予約帯 `MAX_USER_NODE_ID` 超過に割り当て）を
+//!      高々 1 つだけ挿入して後ろを段の形で推論し直す。`ScaledFullAnalysis` の `need_ports` は元の等倍ポートをそのまま指す。
+//! - 段 0 に落とす（[`LevelFallback`]）：量子化しない 1 枚の画像出力 1 つでない（複数出力・量子化・フレームの列・音声）、
+//!   最終出力または段 k 領域の出力が `Indexed8`（ただし `full_set` 境界にある `Indexed8` スタンプ枝は `Downscale` で `Rgba8` に
+//!   展開して合成に参加させる）、後ろのノードが段の値で解析を申告した（`Scaled` の申告、または `ScaledFullAnalysis` の非等倍ポート
+//!   参照）、段の形で推論が通らない（`Skip` 以外）。大きさが中身で決まる値（trim の出力）は、上限の大きさで推論して段にする。
 //! - 継ぎ目の値（段の入力）は派生の指紋（[`level_fingerprint`]：`Fingerprint::derive("level", 継ぎ目の指紋, [段, 規則])`）で
 //!   キャッシュに入る（ほかの項目と同じく数え、使った順で追い出す。`register_external` は使わない：外の値にすると、継ぎ目が
 //!   変わるたびに呼び手が古い縮小を外す（`unregister_external`）手間が要り、外し忘れると数えたまま残る）。継ぎ目までのノードの
@@ -28,6 +27,7 @@
 //!   （meta.*）は画素を描かずに、メタデータを段の座標で書く（段で書けなければ外す）。段の警告は約束しない（等倍の
 //!   計画・描画の警告が正。継ぎ目の縮小は警告を出さない）。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -55,8 +55,12 @@ use crate::value::{Image, PixelFormat, Raster, TILE, Value};
 /// 段の上限（段 k の大きさは各軸 ⌈n/2^k⌉。24MP の 1/8 で 750×500）。
 pub const MAX_LEVEL: u8 = 3;
 
-/// 継ぎ目の縮小のノードの ID（文書のノードは `next_id` より小さいので、u32::MAX にはならない）。
+/// 継ぎ目の縮小のノードの開始 ID（複数継ぎ目は `SEAM_NODE.0 - k` で降順に割り当てる。
+/// ユーザーノードは `doc::MAX_USER_NODE_ID` 未満に制限されるため衝突しない）。
 pub const SEAM_NODE: NodeId = NodeId(u32::MAX);
+
+/// 合成継ぎ目ノードに予約する ID の最大個数（`SEAM_NODE.0 - k > doc::MAX_USER_NODE_ID` を満たす）。
+const MAX_SEAMS: u32 = 0x10000;
 
 /// 継ぎ目の縮小の操作の ID（登録表には入れない。段の計画の中にだけある）。
 pub const DOWNSCALE_ID: &str = "kura.preview.downscale";
@@ -64,12 +68,13 @@ pub const DOWNSCALE_ID: &str = "kura.preview.downscale";
 /// プレビューの段での操作の扱い（`Op::preview`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preview {
-    /// 等倍でしか描けない（既定）。鎖の継ぎ目になる：ここまでを等倍で描き、出力を縮めてから後ろを段で描く。
+    /// 等倍でしか描けない（既定）。このノードと全祖先を `full_set`（等倍）へ入れ、段 k 領域との境界に共有 `Downscale` を挟む。
     FullOnly,
     /// 引数を段に縮めて（`Op::preview_params`）、段の値で描ける。段の形で推論が通らなければ、計画を段 0 に落とす。
     Scaled,
     /// 申告した解析（解像度独立なもの。`image.histogram` など）は等倍の上流値で解き（等倍指紋でキャッシュを共有）、
-    /// 操作の適用は段の値で行う（M19 段 5。docs/editing.md §12.7・§19.3）。鎖の継ぎ目はこの操作の直前に置かれる。
+    /// 操作の適用は段の値で行う（M19 段 5・M20 段 3。docs/editing.md §12.7・§19.3・§20.3）。
+    /// パス 1 で解析入力ポートとその祖先を `full_set` に入れ、境界の共有 `Downscale` を通した段 k の値へ当てる。
     ScaledFullAnalysis,
     /// 画素は描かない（入力の画素をそのまま通す）。メタデータは `Op::preview_params` で段の座標に写して書く。段の形で推論が
     /// 通らなければ、このノードを外したものとして描く（メタデータは段では書かない）。
@@ -502,16 +507,15 @@ fn image_format(s: &Shape) -> Option<PixelFormat> {
 /// 段の計画にできず、段 0（等倍の計画）に落ちた理由。
 #[derive(Debug, Clone, PartialEq)]
 pub enum LevelFallback {
-    /// 線形の鎖でない（主の入力 1 つ・量子化しない出力 1 つ・各ノードの入力が直前の 1 つ、でない）。
-    NotLinear,
-    /// 継ぎ目か後ろの値が 1 枚の画像でない（フレームの列・音声）。
+    /// 出力・継ぎ目・後ろの値が量子化なしの 1 枚の画像 1 つでない（複数出力・量子化・フレームの列・音声）。
     NotImage(NodeId),
-    /// 継ぎ目か後ろの値が Indexed8（パレットの番号の意味を等倍と同じに保つ）。
+    /// 最終出力または段 k 領域の値が Indexed8（パレットの番号の意味を等倍と同じに保つ）。
     Indexed(NodeId),
     /// 後ろのノードが解析を申告した（段の値は解析に使わない）。
     Analysis(NodeId),
-    /// 段の形で推論が通らない Scaled の操作（今の登録表の操作では届かない。`palette.replace` は Indexed8 を受けるので先に
-    /// [`LevelFallback::Indexed`] で落ちる）。
+    /// 段の形で推論が通らない Scaled / ScaledFullAnalysis の操作、または継ぎ目数上限超過
+    /// （今の登録表の操作では届かない。`palette.replace` は中間枝なら `full_set`・最終出力なら
+    /// [`LevelFallback::Indexed`] に入る）。
     Infer { node: NodeId, issues: Issues },
 }
 
@@ -520,9 +524,12 @@ pub enum LevelFallback {
 pub struct LevelPlan {
     /// 計画（段は `plan.level()`。段 0 に落ちたら等倍の計画の写し）。
     pub plan: Plan,
-    /// 継ぎ目：等倍で描いて縮める値のノード（最後の有効な `Preview::FullOnly` と、最後の有効かつ解析を申告する
-    /// `Preview::ScaledFullAnalysis` の直前のノードの後ろのほう）。None は入力をそのまま縮める（段 0 も None）。
+    /// 単一継ぎ目互換の補助：継ぎ目が 1 つだけで、その元がノード（`PortRef::Node`）ならその ID。
+    /// 入力をそのまま縮める・継ぎ目が 0 個・複数継ぎ目・段 0 は `None`（全継ぎ目は [`Self::seams`] を参照）。
     pub seam: Option<NodeId>,
+    /// 挿入したすべての `Downscale` 継ぎ目（`(等倍側の元ポート, 合成された Downscale ノード ID)`、挿入順）。
+    /// 段 0（および段 0 に落ちた計画）は空。
+    pub seams: Vec<(PortRef, NodeId)>,
     /// 段 0 に落ちた理由（落ちなければ None。段 0 を求めたときも None）。
     pub fallback: Option<LevelFallback>,
 }
@@ -532,8 +539,108 @@ impl std::fmt::Debug for LevelPlan {
         f.debug_struct("LevelPlan")
             .field("level", &self.plan.level())
             .field("seam", &self.seam)
+            .field("seams", &self.seams)
             .field("fallback", &self.fallback)
             .finish()
+    }
+}
+
+/// パス 2 で境界出力ポートごとの共有 `Downscale` 継ぎ目を組み立てる補助。
+struct SeamBuilder<'a> {
+    level: u8,
+    limits: &'a crate::limits::Limits,
+    cx: InferCx<'a>,
+    downscale_op: Arc<dyn crate::op::DynOp>,
+    downscale_params: Arc<AnyParams>,
+    downscale_key: Digest,
+    nodes: Vec<Arc<PlannedNode>>,
+    seam_map: BTreeMap<PortRef, (NodeId, Shape)>,
+    seams: Vec<(PortRef, NodeId)>,
+}
+
+impl<'a> SeamBuilder<'a> {
+    fn new(level: u8, limits: &'a crate::limits::Limits, cap: usize) -> Self {
+        Self {
+            level,
+            limits,
+            cx: InferCx { limits },
+            downscale_op: crate::op::entry::<Downscale>(),
+            downscale_params: Arc::new(DownscaleParams { level }),
+            downscale_key: seam_key(level),
+            nodes: Vec::with_capacity(cap),
+            seam_map: BTreeMap::new(),
+            seams: Vec::new(),
+        }
+    }
+
+    /// 等倍ポート `src`（形 `src_shape`）の共有 `Downscale` 継ぎ目を返す（未作成なら生成して `nodes` へ積む）。
+    /// `Indexed8` は `Downscale`（`smooth_format`）が `Rgba8` へ展開するため境界通過を許す。
+    fn ensure_seam(
+        &mut self,
+        src: PortRef,
+        src_shape: Shape,
+    ) -> Result<Result<(NodeId, Shape), LevelFallback>, EngineError> {
+        if let Some(&existing) = self.seam_map.get(&src) {
+            return Ok(Ok(existing));
+        }
+        let src_blame = match src {
+            PortRef::Node { id } => id,
+            PortRef::Input { .. } => SEAM_NODE,
+        };
+        if !matches!(src_shape, Shape::Image { .. }) {
+            return Ok(Err(LevelFallback::NotImage(src_blame)));
+        }
+        let seam_idx = u32::try_from(self.seams.len()).unwrap_or(u32::MAX);
+        if seam_idx >= MAX_SEAMS {
+            return Ok(Err(LevelFallback::Infer {
+                node: SEAM_NODE,
+                issues: Issues::one(crate::error::Issue::error(
+                    crate::error::IssueCode::TooLarge,
+                    "プレビューの段の継ぎ目が多すぎます",
+                )),
+            }));
+        }
+        let seam_id = NodeId(SEAM_NODE.0 - seam_idx);
+        let inferred =
+            match self
+                .downscale_op
+                .infer(self.downscale_params.as_ref(), &[src_shape], &self.cx)
+            {
+                Ok(i) => i,
+                Err(issues) => {
+                    return Ok(Err(LevelFallback::Infer {
+                        node: seam_id,
+                        issues,
+                    }));
+                }
+            };
+        if let Err(why) = self.limits.check(&inferred.shape) {
+            return Ok(Err(LevelFallback::Infer {
+                node: seam_id,
+                issues: Issues::one(crate::error::Issue::error(
+                    crate::error::IssueCode::TooLarge,
+                    why,
+                )),
+            }));
+        }
+        let seam_shape = inferred.shape;
+        self.nodes.push(Arc::new(PlannedNode {
+            id: seam_id,
+            op: self.downscale_op.clone(),
+            params: self.downscale_params.clone(),
+            key: self.downscale_key,
+            inputs: vec![src],
+            seed: 0,
+            enabled: true,
+            lifted: false,
+            inferred,
+            needs: Vec::new(),
+            need_ports: Vec::new(),
+            level: self.level,
+        }));
+        self.seam_map.insert(src, (seam_id, seam_shape));
+        self.seams.push((src, seam_id));
+        Ok(Ok((seam_id, seam_shape)))
     }
 }
 
@@ -560,6 +667,7 @@ impl Engine {
             return Ok(LevelPlan {
                 plan: plan.clone(),
                 seam: None,
+                seams: Vec::new(),
                 fallback: None,
             });
         }
@@ -568,124 +676,194 @@ impl Engine {
             Err(fallback) => Ok(LevelPlan {
                 plan: plan.clone(),
                 seam: None,
+                seams: Vec::new(),
                 fallback: Some(fallback),
             }),
         }
     }
 
-    /// 段の計画を組む（段 0 に落ちるなら理由を返す）。
+    /// 枝分かれ DAG から 2 パスで段の計画を組む（段 0 に落ちるなら理由を返す）。
     fn level_plan(
         &self,
         plan: &Plan,
         level: u8,
     ) -> Result<Result<LevelPlan, LevelFallback>, EngineError> {
-        // 線形の鎖：主の入力 1 つ・量子化しない出力 1 つ・各ノードの入力が直前の 1 つ
-        let Some(primary) = plan.primary else {
-            return Ok(Err(LevelFallback::NotLinear));
+        // 量子化しない 1 枚の画像出力 1 つだけを対象とする（複数出力・量子化・フレームの列・音声は NotImage）
+        let [(out_id, out_from, out_full_shape, quantize)] = plan.outputs.as_slice() else {
+            return Ok(Err(LevelFallback::NotImage(SEAM_NODE)));
         };
-        let [(out_id, out_from, _, quantize)] = plan.outputs.as_slice() else {
-            return Ok(Err(LevelFallback::NotLinear));
-        };
-        if plan.inputs.len() != 1 || quantize.is_some() {
-            return Ok(Err(LevelFallback::NotLinear));
+        if quantize.is_some() {
+            return Ok(Err(LevelFallback::NotImage(SEAM_NODE)));
         }
-        let mut prev = PortRef::Input { id: primary };
-        for n in &plan.nodes {
-            if n.inputs.as_slice() != [prev] {
-                return Ok(Err(LevelFallback::NotLinear));
+        let out_blame = match *out_from {
+            PortRef::Node { id } => id,
+            PortRef::Input { .. } => SEAM_NODE,
+        };
+        match out_full_shape {
+            Shape::Frames { .. } | Shape::Audio { .. } => {
+                return Ok(Err(LevelFallback::NotImage(out_blame)));
             }
-            prev = PortRef::Node { id: n.id };
+            Shape::Image { .. } => {}
         }
-        if *out_from != prev {
-            return Ok(Err(LevelFallback::NotLinear));
+
+        // 出力から到達可能なノードのみを対象にする（無効ノードの全入力も辿り fingerprints の参照整合を保つ）
+        let node_map: BTreeMap<NodeId, &Arc<PlannedNode>> =
+            plan.nodes.iter().map(|n| (n.id, n)).collect();
+        let mut reachable: BTreeSet<NodeId> = BTreeSet::new();
+        let mut stack: Vec<NodeId> = Vec::new();
+        if let PortRef::Node { id } = *out_from {
+            stack.push(id);
         }
-        // 継ぎ目：最後の有効な FullOnly のノード、または最後の有効かつ解析を申告する ScaledFullAnalysis の直前ノード
-        // （ScaledFullAnalysis が先頭（i == 0）なら入力自体が等倍なので seam_at は押し上げない）
-        let mut seam_at: Option<usize> = None;
-        for (i, n) in plan.nodes.iter().enumerate() {
+        while let Some(id) = stack.pop() {
+            if !reachable.insert(id) {
+                continue;
+            }
+            if let Some(n) = node_map.get(&id) {
+                for r in n.inputs.iter().chain(&n.need_ports) {
+                    if let PortRef::Node { id: prev } = *r {
+                        stack.push(prev);
+                    }
+                }
+            }
+        }
+
+        // 最終出力が Indexed8 のときはパレット番号の意味を保つため段 0 に落とす
+        if matches!(
+            out_full_shape,
+            Shape::Image {
+                fmt: PixelFormat::Indexed8,
+                ..
+            }
+        ) {
+            let mut blame = out_blame;
+            for n in &plan.nodes {
+                if !reachable.contains(&n.id) || !n.enabled {
+                    continue;
+                }
+                if matches!(
+                    n.inferred.shape,
+                    Shape::Image {
+                        fmt: PixelFormat::Indexed8,
+                        ..
+                    }
+                ) && n.op.preview(n.params.as_ref())? == Preview::FullOnly
+                {
+                    blame = n.id;
+                }
+            }
+            return Ok(Err(LevelFallback::Indexed(blame)));
+        }
+
+        // パス 1：等倍必須ノード集合 full_set を決定（種を蒔き、逆位相順 1 走査で全祖先へ閉じる）
+        let mut full_set: BTreeSet<NodeId> = BTreeSet::new();
+        for n in &plan.nodes {
+            if !reachable.contains(&n.id) {
+                continue;
+            }
+            // 中間の非画像・Indexed8 出力ノード（例：Indexed8 スタンプ枝の palette.replace）は等倍のまま評価し、
+            // 非 Indexed8 消費先との境界で Downscale（Indexed8 → Rgba8）へ通す
+            let must_full_shape = matches!(
+                n.inferred.shape,
+                Shape::Frames { .. }
+                    | Shape::Audio { .. }
+                    | Shape::Image {
+                        fmt: PixelFormat::Indexed8,
+                        ..
+                    }
+            );
+            if must_full_shape {
+                full_set.insert(n.id);
+                continue;
+            }
             if !n.enabled {
                 continue;
             }
             match n.op.preview(n.params.as_ref())? {
-                Preview::FullOnly => seam_at = Some(i),
+                Preview::FullOnly => {
+                    full_set.insert(n.id);
+                }
                 Preview::ScaledFullAnalysis if !n.needs.is_empty() => {
-                    if let Some(prev) = i.checked_sub(1) {
-                        seam_at = Some(seam_at.map_or(prev, |cur| cur.max(prev)));
+                    for r in &n.need_ports {
+                        if let PortRef::Node { id } = *r {
+                            full_set.insert(id);
+                        }
                     }
                 }
                 Preview::Scaled | Preview::ScaledFullAnalysis | Preview::Skip => {}
             }
         }
-        let (seam_port, seam_shape, seam_id) = match seam_at {
-            Some(i) => {
-                let n = &plan.nodes[i];
-                (PortRef::Node { id: n.id }, n.inferred.shape, n.id)
+        for n in plan.nodes.iter().rev() {
+            if !full_set.contains(&n.id) {
+                continue;
             }
-            None => {
-                let shape = plan.inputs.get(&primary).copied().ok_or_else(|| {
-                    EngineError::Internal("計画の主の入力の形がありません".into())
-                })?;
-                (PortRef::Input { id: primary }, shape, SEAM_NODE)
+            for r in n.inputs.iter().chain(&n.need_ports) {
+                if let PortRef::Node { id } = *r {
+                    full_set.insert(id);
+                }
             }
-        };
-        if let Err(f) = level_value(&seam_shape, seam_id) {
-            return Ok(Err(f));
         }
-        let cx = InferCx {
-            limits: &self.limits,
-        };
-        // 継ぎ目の縮小（派生の指紋。cache.rs の `fingerprints`）
-        let op = crate::op::entry::<Downscale>();
-        let params: Arc<AnyParams> = Arc::new(DownscaleParams { level });
-        let inferred = match op.infer(params.as_ref(), &[seam_shape], &cx) {
-            Ok(i) => i,
-            Err(issues) => {
-                return Ok(Err(LevelFallback::Infer {
-                    node: SEAM_NODE,
-                    issues,
-                }));
+
+        let full_port_shape = |r: &PortRef| -> Result<Shape, EngineError> {
+            match r {
+                PortRef::Input { id } => plan
+                    .inputs
+                    .get(id)
+                    .copied()
+                    .ok_or_else(|| EngineError::Internal("計画の入力の形がありません".into())),
+                PortRef::Node { id } => node_map
+                    .get(id)
+                    .map(|n| n.inferred.shape)
+                    .ok_or_else(|| EngineError::Internal("計画のノードの形がありません".into())),
             }
         };
-        if let Err(why) = self.limits.check(&inferred.shape) {
-            return Ok(Err(LevelFallback::Infer {
-                node: SEAM_NODE,
-                issues: Issues::one(crate::error::Issue::error(
-                    crate::error::IssueCode::TooLarge,
-                    why,
-                )),
-            }));
-        }
-        let mut nodes: Vec<Arc<PlannedNode>> = match seam_at {
-            Some(i) => plan.nodes[..=i].to_vec(),
-            None => Vec::new(),
+        let is_full_port = |r: &PortRef| -> bool {
+            match r {
+                PortRef::Input { .. } => true,
+                PortRef::Node { id } => full_set.contains(id),
+            }
         };
-        let mut shape = inferred.shape;
-        nodes.push(Arc::new(PlannedNode {
-            id: SEAM_NODE,
-            op,
-            params,
-            key: seam_key(level),
-            inputs: vec![seam_port],
-            seed: 0,
-            enabled: true,
-            lifted: false,
-            inferred,
-            needs: Vec::new(),
-            need_ports: Vec::new(),
-            level,
-        }));
-        let mut port = PortRef::Node { id: SEAM_NODE };
-        let rest = seam_at.map_or(0, |i| i + 1);
-        let mut full_shape = seam_shape;
-        for (idx, n) in plan.nodes[rest..].iter().enumerate() {
+
+        // パス 2：位相順に full_set は等倍のまま共有、境界ポートごとに共有 Downscale を高々 1 つ挿入し段 k を組む
+        let mut builder = SeamBuilder::new(level, &self.limits, reachable.len() + 2);
+        let mut scaled_shapes: BTreeMap<NodeId, Shape> = BTreeMap::new();
+
+        for n in &plan.nodes {
+            if !reachable.contains(&n.id) {
+                continue;
+            }
+            if full_set.contains(&n.id) {
+                builder.nodes.push(Arc::clone(n));
+                continue;
+            }
+            let mut mapped_inputs = Vec::with_capacity(n.inputs.len());
+            let mut in_shapes = Vec::with_capacity(n.inputs.len());
+            let mut full_shapes = Vec::with_capacity(n.inputs.len());
+            for src in &n.inputs {
+                let f_shape = full_port_shape(src)?;
+                full_shapes.push(f_shape);
+                if is_full_port(src) {
+                    let (seam_id, seam_shape) = match builder.ensure_seam(*src, f_shape)? {
+                        Ok(pair) => pair,
+                        Err(f) => return Ok(Err(f)),
+                    };
+                    mapped_inputs.push(PortRef::Node { id: seam_id });
+                    in_shapes.push(seam_shape);
+                } else if let PortRef::Node { id } = *src {
+                    let s_shape = *scaled_shapes.get(&id).ok_or_else(|| {
+                        EngineError::Internal("段の計画の入力ノードの形がありません".into())
+                    })?;
+                    mapped_inputs.push(*src);
+                    in_shapes.push(s_shape);
+                }
+            }
             let node = match self.level_node(
                 n,
                 level,
-                port,
-                seam_port,
-                idx == 0,
-                [shape, full_shape],
-                &cx,
+                &mapped_inputs,
+                &in_shapes,
+                &full_shapes,
+                &full_set,
+                &builder.cx,
             )? {
                 Ok(node) => node,
                 Err(f) => return Ok(Err(f)),
@@ -693,18 +871,39 @@ impl Engine {
             if let Err(f) = level_value(&node.inferred.shape, n.id) {
                 return Ok(Err(f));
             }
-            shape = node.inferred.shape;
-            full_shape = n.inferred.shape;
-            port = PortRef::Node { id: n.id };
-            nodes.push(Arc::new(node));
+            scaled_shapes.insert(n.id, node.inferred.shape);
+            builder.nodes.push(Arc::new(node));
         }
-        let outputs = vec![(*out_id, port, shape, None)];
-        let release = release_schedule(&nodes, &outputs);
+
+        let (final_out_port, final_out_shape) = if is_full_port(out_from) {
+            let f_shape = full_port_shape(out_from)?;
+            let (seam_id, seam_shape) = match builder.ensure_seam(*out_from, f_shape)? {
+                Ok(pair) => pair,
+                Err(f) => return Ok(Err(f)),
+            };
+            (PortRef::Node { id: seam_id }, seam_shape)
+        } else if let PortRef::Node { id } = *out_from {
+            let s_shape = *scaled_shapes.get(&id).ok_or_else(|| {
+                EngineError::Internal("段の計画の出力ノードの形がありません".into())
+            })?;
+            (*out_from, s_shape)
+        } else {
+            return Err(EngineError::Internal(
+                "出力ポートの解決に失敗しました".into(),
+            ));
+        };
+
+        let seam = match builder.seams.as_slice() {
+            [(PortRef::Node { id }, _)] => Some(*id),
+            _ => None,
+        };
+        let outputs = vec![(*out_id, final_out_port, final_out_shape, None)];
+        let release = release_schedule(&builder.nodes, &outputs);
         Ok(Ok(LevelPlan {
             plan: Plan {
                 rules: plan.rules,
                 inputs: plan.inputs.clone(),
-                nodes,
+                nodes: builder.nodes,
                 outputs,
                 primary: plan.primary,
                 release,
@@ -713,61 +912,64 @@ impl Engine {
                 // 段の計画は差分の計画の土台にしない（compile_snapshot は段 0 の計画だけを使う）
                 source: None,
             },
-            seam: seam_at.map(|i| plan.nodes[i].id),
+            seam,
+            seams: builder.seams,
             fallback: None,
         }))
     }
 
-    /// 継ぎ目の後ろのノード 1 つを段の形で作り直す：外したノードは入力をそのまま通し、Scaled は引数を縮めて推論し直す（通らな
-    /// ければ段 0 に落ちる）。Skip は同じく作り直し、通らなければ外したものにする。解析を申告するなら原則段 0 に落ちるが、
-    /// `ScaledFullAnalysis` が継ぎ目の直後にあり入力 0 の解析だけなら等倍ポート `seam_port` を解析の入力に結ぶ。
-    /// `shapes` は（段の入力の形, 等倍の計画での入力の形）。
+    /// 段 k 領域のノード 1 つを段の形で作り直す：外したノードは入力 0 の形をそのまま通し、Scaled は引数を縮めて推論し直す
+    /// （通らなければ段 0 に落ちる）。Skip は同じく作り直し、通らなければ外したものにする。解析を申告するなら原則段 0 に落ちるが、
+    /// `ScaledFullAnalysis` で解析対象の元ポートがすべて等倍（入力または `full_set` 内）なら、その等倍ポートを `need_ports` に結ぶ。
     #[allow(clippy::too_many_arguments)]
     fn level_node(
         &self,
         n: &PlannedNode,
         level: u8,
-        port: PortRef,
-        seam_port: PortRef,
-        first_after_seam: bool,
-        shapes: [Shape; 2],
+        mapped_inputs: &[PortRef],
+        in_shapes: &[Shape],
+        full_shapes: &[Shape],
+        full_set: &BTreeSet<NodeId>,
         cx: &InferCx<'_>,
     ) -> Result<Result<PlannedNode, LevelFallback>, EngineError> {
-        let [shape, full] = shapes;
-        let pass = || PlannedNode {
-            id: n.id,
-            op: n.op.clone(),
-            params: n.params.clone(),
-            key: n.key,
-            inputs: vec![port],
-            seed: n.seed,
-            enabled: false,
-            lifted: false,
-            inferred: Inferred {
-                shape,
-                space: SpaceMap::Identity,
-                time: TimeMap::Identity,
-                cost: 0,
-            },
-            needs: Vec::new(),
-            need_ports: Vec::new(),
-            level,
+        let pass = || -> Result<PlannedNode, EngineError> {
+            let shape = in_shapes
+                .first()
+                .copied()
+                .ok_or_else(|| EngineError::Internal("外したノードに入力がありません".into()))?;
+            Ok(PlannedNode {
+                id: n.id,
+                op: n.op.clone(),
+                params: n.params.clone(),
+                key: n.key,
+                inputs: mapped_inputs.to_vec(),
+                seed: n.seed,
+                enabled: false,
+                lifted: false,
+                inferred: Inferred {
+                    shape,
+                    space: SpaceMap::Identity,
+                    time: TimeMap::Identity,
+                    cost: 0,
+                },
+                needs: Vec::new(),
+                need_ports: Vec::new(),
+                level,
+            })
         };
         if !n.enabled {
-            return Ok(Ok(pass()));
+            return Ok(Ok(pass()?));
         }
         let mode = n.op.preview(n.params.as_ref())?;
-        let in_shapes = [shape];
-        let full_shapes = [full];
         let need_shapes = if mode == Preview::ScaledFullAnalysis {
-            &full_shapes
+            full_shapes
         } else {
-            &in_shapes
+            in_shapes
         };
         let params: Arc<AnyParams> =
-            Arc::from(n.op.preview_params(n.params.as_ref(), level, &in_shapes, &[full])?);
+            Arc::from(n.op.preview_params(n.params.as_ref(), level, in_shapes, full_shapes)?);
         let planned = self
-            .infer_node(n.id, n.op.as_ref(), params.as_ref(), &in_shapes, cx)
+            .infer_node(n.id, n.op.as_ref(), params.as_ref(), in_shapes, cx)
             .and_then(|(lifted, inferred)| {
                 self.finish_node_with_need_shapes(
                     NodeParts {
@@ -776,24 +978,35 @@ impl Engine {
                         params,
                         // 鍵は等倍の文書のもの（段の引数は鍵・段・入力の形から決まり、指紋に段が入る）
                         key: n.key,
-                        inputs: vec![port],
+                        inputs: mapped_inputs.to_vec(),
                         seed: n.seed,
                         enabled: true,
                     },
                     lifted,
                     inferred,
-                    &in_shapes,
+                    in_shapes,
                     need_shapes,
                 )
             });
         match planned {
             Ok(mut node) => {
                 if !node.needs.is_empty() {
-                    if mode == Preview::ScaledFullAnalysis
-                        && first_after_seam
-                        && node.needs.iter().all(|need| need.input == 0)
-                    {
-                        node.need_ports = vec![seam_port; node.needs.len()];
+                    if mode == Preview::ScaledFullAnalysis {
+                        let mut need_ports = Vec::with_capacity(node.needs.len());
+                        for need in &node.needs {
+                            let Some(&orig_port) = n.inputs.get(need.input) else {
+                                return Ok(Err(LevelFallback::Analysis(n.id)));
+                            };
+                            let is_full = match orig_port {
+                                PortRef::Input { .. } => true,
+                                PortRef::Node { id } => full_set.contains(&id),
+                            };
+                            if !is_full {
+                                return Ok(Err(LevelFallback::Analysis(n.id)));
+                            }
+                            need_ports.push(orig_port);
+                        }
+                        node.need_ports = need_ports;
                     } else {
                         return Ok(Err(LevelFallback::Analysis(n.id)));
                     }
@@ -801,7 +1014,7 @@ impl Engine {
                 node.level = level;
                 Ok(Ok(node))
             }
-            Err(_) if mode == Preview::Skip => Ok(Ok(pass())),
+            Err(_) if mode == Preview::Skip => Ok(Ok(pass()?)),
             Err(issues) => Ok(Err(LevelFallback::Infer { node: n.id, issues })),
         }
     }

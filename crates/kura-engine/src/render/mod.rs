@@ -178,6 +178,20 @@ impl Plan {
         self.nodes.iter().find(|n| n.id == id).map(|n| n.key)
     }
 
+    /// 計画に含まれるすべての入力スロット ID（昇順。部分計画の入力射影に使う）。
+    pub fn input_ids(&self) -> Vec<InputId> {
+        self.inputs.keys().copied().collect()
+    }
+
+    /// 計画に含まれるすべての合成 `Downscale` 継ぎ目ノードの ID（計画の順。段 0 は空）。
+    pub fn seam_node_ids(&self) -> Vec<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| n.op.id() == preview::DOWNSCALE_ID)
+            .map(|n| n.id)
+            .collect()
+    }
+
     /// 解像度の段（0 は等倍）。
     pub fn level(&self) -> u8 {
         self.level

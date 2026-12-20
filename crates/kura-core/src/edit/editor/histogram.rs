@@ -4,27 +4,29 @@
 //!   下回らない最も粗いプレビュー段を選ぶ（`Indexed8`・フレームの列・音声・大きさ未確定は 0）。
 //! - [`render_coarse_whole`]：ビューポートに切り抜かれていない出力全体（または任意ノードの入力 0 全体）を
 //!   粗い段で `render_area` により描画する共通ヘルパ。`admit_preview` は必ずプールの外で確保し、
-//!   `SEAM_NODE` の `cache.last` を Drop ガードで保護してキャンバスの差分再縮小との干渉を防ぐ。
+//!   すべての `Downscale` 継ぎ目ノードの `cache.last` を Drop ガードで保護してキャンバスの差分再縮小との干渉を防ぐ。
 //! - [`auto_adjust_step`]：`Step::AutoAdjust { node }` の実体。対象ノードの入力 0 を等倍で解析（キャッシュ優先・
 //!   ミス時のみ上流だけへ切り詰めた前段計画を `render_area(Area::All)` で描画して `PartialValue::exact()` を経由し、
 //!   `cache.last`・`focus` ピンを壊さない）し、`adjust.levels` / `adjust.white_balance` の引数を通常の
 //!   `Edit::SetParams`（取り消し 1 手）で書き込む。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kura_engine::analysis::image::histogram::{
     Histogram, HistogramOutput, count_partial, count_raster,
 };
 use kura_engine::analysis::{Analysis, NoParams};
-use kura_engine::doc::{NodeId, PortRef};
+use kura_engine::doc::{InputId, InputRole, NodeId, PortRef};
 use kura_engine::ops::adjust::auto_levels::auto_levels_params;
 use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
 use kura_engine::ops::adjust::white_balance::WhiteBalanceParams;
 use kura_engine::render::area::AreaRequest;
-use kura_engine::render::cache::{Fingerprint, NodeCache, SavedLast, analysis_fingerprint};
+use kura_engine::render::cache::{
+    Fingerprint, FingerprintedInput, NodeCache, SavedLast, analysis_fingerprint,
+};
 use kura_engine::render::estimate::{EstimateSpec, Source};
-use kura_engine::render::preview::{LevelPlan, MAX_LEVEL, SEAM_NODE, level_size};
+use kura_engine::render::preview::{LevelPlan, MAX_LEVEL, level_size};
 use kura_engine::render::region::{Area, PartialValue};
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::value::PixelFormat;
@@ -86,26 +88,37 @@ impl DisplayHistogram {
     }
 }
 
-/// 粗い段描画で `SEAM_NODE` の `cache.last` を必ず元の状態へ戻す Drop ガード。
-/// もとが無かった（`None`）場合も、粗い段で入った `SEAM_NODE` を取り除いて差分再縮小との干渉を防ぐ。
+/// 粗い段描画・比較描画ですべての `Downscale` 継ぎ目ノードの `cache.last` を必ず元の状態へ戻す Drop ガード（M20 段 3）。
+/// キャッシュに既に記録されている継ぎ目と、今回の計画が含む継ぎ目の和集合を退避し、
+/// もとが無かった（`None`）継ぎ目も Drop 時に取り除いてキャンバスの差分再縮小との干渉を防ぐ。
 pub(super) struct SeamLastGuard<'a> {
     pub(super) cache: &'a mut NodeCache,
-    saved: Option<SavedLast>,
+    saved: Vec<(NodeId, Option<SavedLast>)>,
 }
 
 impl<'a> SeamLastGuard<'a> {
-    pub(super) fn new(cache: &'a mut NodeCache) -> Self {
-        let saved = cache.take_last(SEAM_NODE);
+    pub(super) fn new(cache: &'a mut NodeCache, plan_seams: &[NodeId]) -> Self {
+        let mut ids: BTreeSet<NodeId> = cache.seam_last_ids().into_iter().collect();
+        ids.extend(plan_seams.iter().copied());
+        let saved = ids
+            .into_iter()
+            .map(|id| {
+                let prev = cache.take_last(id);
+                (id, prev)
+            })
+            .collect();
         Self { cache, saved }
     }
 }
 
 impl Drop for SeamLastGuard<'_> {
     fn drop(&mut self) {
-        match self.saved.take() {
-            Some(saved) => self.cache.restore_last(SEAM_NODE, saved),
-            None => {
-                let _ = self.cache.take_last(SEAM_NODE);
+        for (id, prev) in self.saved.drain(..) {
+            match prev {
+                Some(saved) => self.cache.restore_last(id, saved),
+                None => {
+                    let _ = self.cache.take_last(id);
+                }
             }
         }
     }
@@ -143,9 +156,9 @@ pub fn coarse_level_for_long_edge(full: &Shape, min_long_edge: u32) -> u8 {
     coarse_level_for_edges(full, min_long_edge, 1)
 }
 
-/// ポート `port` から到達可能な上流ノードだけに切り詰めた前段計画をコンパイルする（等倍）。
-/// 下流ノードを残すと `EstimateSpec` が下流の重い操作まで合算し、また `plan_level` が `NotLinear` で段 0 へ落ちるため
-/// 必ず到達可能な上流ノードのみへ絞る。
+/// ポート `port` から到達可能な上流ノードと到達可能な入力（主入力は種共有のため常に残す）だけに切り詰めた
+/// 前段計画をコンパイルする（等倍。M20 段 3 の複数入力・枝分かれ DAG 対応）。
+/// 下流ノードや未到達の固定素材を残すと `EstimateSpec` が余計な操作・入力を合算するため必ず絞る。
 pub(super) fn compile_port_plan(
     editor: &Editor,
     st: &State,
@@ -154,9 +167,13 @@ pub(super) fn compile_port_plan(
 ) -> Result<Plan, EngineError> {
     let mut g = snap.to_graph();
     let mut keep = BTreeSet::new();
+    let mut keep_inputs = BTreeSet::new();
     let mut stack = Vec::new();
-    if let PortRef::Node { id } = port {
-        stack.push(id);
+    match port {
+        PortRef::Node { id } => stack.push(id),
+        PortRef::Input { id } => {
+            keep_inputs.insert(id);
+        }
     }
     while let Some(id) = stack.pop() {
         if !keep.insert(id) {
@@ -164,23 +181,47 @@ pub(super) fn compile_port_plan(
         }
         if let Some(n) = g.nodes.iter().find(|n| n.id == id) {
             for inp in &n.inputs {
-                if let PortRef::Node { id: prev } = inp {
-                    stack.push(*prev);
+                match *inp {
+                    PortRef::Node { id: prev } => stack.push(prev),
+                    PortRef::Input { id: in_id } => {
+                        keep_inputs.insert(in_id);
+                    }
                 }
             }
         }
     }
     g.nodes.retain(|n| keep.contains(&n.id));
+    g.inputs
+        .retain(|slot| slot.role == InputRole::Primary || keep_inputs.contains(&slot.id));
     g.outputs.retain(|o| o.id == st.output);
     let Some(out) = g.outputs.iter_mut().find(|o| o.id == st.output) else {
         return Err(EngineError::Internal("文書に出力がありません".into()));
     };
     out.from = port;
     out.quantize = None;
+    let shapes: BTreeMap<InputId, Shape> = g
+        .inputs
+        .iter()
+        .filter_map(|slot| st.shapes.get(&slot.id).map(|sh| (slot.id, *sh)))
+        .collect();
     editor
         .runtime
-        .preview(|e| e.compile(&g, &st.shapes))
+        .preview(|e| e.compile(&g, &shapes))
         .map_err(EngineError::Invalid)
+}
+
+/// 計画 `plan` が持つ入力スロット ID だけに `inputs` を射影する（部分計画の複数入力整合。M20 段 3）。
+pub(super) fn plan_inputs(
+    plan: &Plan,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+) -> BTreeMap<InputId, FingerprintedInput> {
+    let mut out = BTreeMap::new();
+    for id in plan.input_ids() {
+        if let Some(v) = inputs.get(&id) {
+            out.insert(id, v.clone());
+        }
+    }
+    out
 }
 
 /// ポートの指紋を引く。
@@ -305,9 +346,10 @@ fn prepare_coarse(
         .runtime
         .preview(|e| e.plan_level(&base_plan, want))
         .map_err(|e| EditorError::from_engine("粗い段の計画を作れません", e))?;
+    let lp_inputs = plan_inputs(&lp.plan, &st.inputs);
     let fps = editor
         .runtime
-        .preview(|e| e.fingerprints(&lp.plan, &st.inputs))
+        .preview(|e| e.fingerprints(&lp.plan, &lp_inputs))
         .map_err(|e| EditorError::from_engine("指紋を求められません", e))?;
     let out_fp = fps
         .outputs
@@ -342,11 +384,12 @@ fn render_prepared_coarse(
     {
         return Ok(pv);
     }
+    let lp_inputs = plan_inputs(&prepared.lp.plan, &st.inputs);
     let spec = EstimateSpec::new(0).all_inputs(&prepared.lp.plan, Source::Held);
     if let Err(e) = editor.runtime.admit_preview(
         &prepared.lp.plan,
         spec.clone(),
-        &st.inputs,
+        &lp_inputs,
         &mut st.cache,
         &mut st.lease,
     ) {
@@ -356,11 +399,12 @@ fn render_prepared_coarse(
         output: st.output,
         area: prepared.area.clone(),
     };
+    let seams = prepared.lp.plan.seam_node_ids();
     let rendered = {
-        let guard = SeamLastGuard::new(&mut st.cache);
+        let guard = SeamLastGuard::new(&mut st.cache, &seams);
         editor
             .runtime
-            .preview(|e| e.render_area(&prepared.lp.plan, &st.inputs, guard.cache, &req, None, mon))
+            .preview(|e| e.render_area(&prepared.lp.plan, &lp_inputs, guard.cache, &req, None, mon))
     };
     settle(st);
     let ar = rendered.map_err(|e| EditorError::from_engine("粗い段を描けません", e))?;
@@ -590,11 +634,12 @@ pub(super) fn auto_adjust_step(
             //    render_area(Area::All) で等倍描画（下流の cache.last・focus ピン・cache.prev を壊さない）
             let prefix_plan = compile_port_plan(editor, st, &head, in_port)
                 .map_err(|e| EditorError::from_engine("前段の計画を作れません", e))?;
+            let prefix_inputs = plan_inputs(&prefix_plan, &st.inputs);
             let spec = EstimateSpec::new(0).all_inputs(&prefix_plan, Source::Held);
             if let Err(e) = editor.runtime.admit_preview(
                 &prefix_plan,
                 spec.clone(),
-                &st.inputs,
+                &prefix_inputs,
                 &mut st.cache,
                 &mut st.lease,
             ) {
@@ -605,7 +650,7 @@ pub(super) fn auto_adjust_step(
                 area: Area::All,
             };
             let rendered = editor.runtime.preview(|e| {
-                e.render_area(&prefix_plan, &st.inputs, &mut st.cache, &req, None, mon)
+                e.render_area(&prefix_plan, &prefix_inputs, &mut st.cache, &req, None, mon)
             });
             settle(st);
             let ar = rendered.map_err(|e| EditorError::from_engine("前段を描けません", e))?;

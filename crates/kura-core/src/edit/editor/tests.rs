@@ -4876,3 +4876,340 @@ fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
     assert_eq!(head.outputs[0].expand, per);
     close(&env.engine, s);
 }
+
+/// M20 段 3：複数 `Downscale` 継ぎ目を持つ枝分かれ DAG で、`SeamLastGuard` が
+/// `edit_histogram`（別段の 2 継ぎ目）および `compare_view`（`unpin_after` を伴う 1 継ぎ目）の両方で
+/// メインキャンバスの全継ぎ目の `cache.last` を壊さず（かつ元々 `None` の継ぎ目も掃除して）保つこと。
+#[test]
+fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare() {
+    use kura_engine::doc::{Node, NodeId, PortRef};
+    use kura_engine::render::preview::SEAM_NODE;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 1600,
+        h: 1200,
+        seed: 203,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 1600, 1200);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 背骨 paint.actions（継ぎ目 0）＋ 上の枝 image.blank -> paint.actions（継ぎ目 1）→ layer.blend → exposure
+    let mut g = Graph::new_single();
+    let spine_paint = NodeId(1);
+    let blank = NodeId(2);
+    let branch_paint = NodeId(3);
+    let blend = NodeId(4);
+    let exp = NodeId(5);
+    g.next_id = 6;
+    g.nodes = vec![
+        Node {
+            id: spine_paint,
+            op: "paint.actions".into(),
+            v: 1,
+            params: json!({ "actions": [] }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        },
+        Node {
+            id: blank,
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({
+                "width": 1600,
+                "height": 1200,
+                "format": "rgba8",
+                "color": [0, 0, 0, 0]
+            }),
+            inputs: vec![],
+            seed: 2,
+            enabled: true,
+        },
+        Node {
+            id: branch_paint,
+            op: "paint.actions".into(),
+            v: 1,
+            params: json!({ "actions": [] }),
+            inputs: vec![PortRef::Node { id: blank }],
+            seed: 3,
+            enabled: true,
+        },
+        Node {
+            id: blend,
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.8, "offset": { "x": 0, "y": 0 } }),
+            inputs: vec![
+                PortRef::Node { id: spine_paint },
+                PortRef::Node { id: branch_paint },
+            ],
+            seed: 4,
+            enabled: true,
+        },
+        Node {
+            id: exp,
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.2 }),
+            inputs: vec![PortRef::Node { id: blend }],
+            seed: 5,
+            enabled: true,
+        },
+    ];
+    g.outputs[0].from = PortRef::Node { id: exp };
+
+    let step = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::Replace { graph: g },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(step.rejected.is_none(), "{:?}", step.rejected);
+
+    // メインキャンバスを scale=0.25（段 2）で描き、2 つの継ぎ目の cache.last を段 2 で埋める
+    let vp_l2 = ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.25,
+        interacting: false,
+        focus: None,
+    };
+    let rendered = view(&env.env(), s, &Viewport::Image(vp_l2)).unwrap();
+    let info = shown(&rendered.view);
+    assert_eq!(info.level, 2);
+
+    let seam0 = SEAM_NODE;
+    let seam1 = NodeId(SEAM_NODE.0 - 1);
+    let ed = env.engine.editor_for(s).unwrap();
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert_eq!(st.cache.last(seam0).map(|l| l.level), Some(2));
+        assert_eq!(st.cache.last(seam1).map(|l| l.level), Some(2));
+    }
+
+    // 1. ヒストグラム（長辺 ≥ 512 px → 段 1 で 2 継ぎ目を描画）：両方の継ぎ目が段 2 のまま保たれる
+    let hist = histogram(&env.env(), s, 0).unwrap();
+    assert!(hist.is_some());
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert_eq!(
+            st.cache.last(seam0).map(|l| l.level),
+            Some(2),
+            "histogram 後も seam0 の段 2 を保つ"
+        );
+        assert_eq!(
+            st.cache.last(seam1).map(|l| l.level),
+            Some(2),
+            "histogram 後も seam1 の段 2 を保つ"
+        );
+    }
+
+    // 2. Original 比較（1 継ぎ目のみ・render_view が unpin_after を呼ぶ）：seam1 が消されず両方残る！
+    let vp_cmp = ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.5,
+        interacting: false,
+        focus: None,
+    };
+    let CompareViewOutcome::Shown(cmp) =
+        compare_view(&env.env(), s, &vp_cmp, ImageCompare::Original).unwrap()
+    else {
+        panic!("compare original should succeed");
+    };
+    assert_eq!(cmp.level, 1);
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert_eq!(
+            st.cache.last(seam0).map(|l| l.level),
+            Some(2),
+            "compare_view 後も seam0 を保つ"
+        );
+        assert_eq!(
+            st.cache.last(seam1).map(|l| l.level),
+            Some(2),
+            "compare_view の unpin_after でも seam1 が消されないこと"
+        );
+    }
+
+    // 3. もともと両方の継ぎ目が None の状態で histogram を呼んでも、Drop ガードで両方 None のまま掃除される
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        let _ = st.cache.take_last(seam0);
+        let _ = st.cache.take_last(seam1);
+        st.histograms.clear();
+    }
+    let hist2 = histogram(&env.env(), s, 0).unwrap();
+    assert!(hist2.is_some());
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert!(st.cache.last(seam0).is_none());
+        assert!(st.cache.last(seam1).is_none());
+    }
+
+    close(&env.engine, s);
+}
+
+/// M20 段 3：複数入力（`Primary`＋`Fixed`）を持つ枝分かれ DAG で、`compile_port_plan` が到達可能な
+/// 入力スロットのみへ絞り（主入力は種共有のため常に残す）、`histogram_target`・`compare_view` が
+/// 入力数の食い違いなしに部分計画を段計画・描画できること。
+#[test]
+fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() {
+    use kura_engine::doc::{DecodeOptions, InputRole, InputSlot, Node, NodeId, PortRef};
+    use kura_engine::render::cache::FingerprintedInput;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 1200,
+        h: 800,
+        seed: 204,
+    })
+    .generate()
+    .unwrap();
+    let sticker_val = (InputGen::Noise {
+        w: 128,
+        h: 96,
+        fmt: PixelFormat::Rgba8,
+        seed: 205,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 1200, 800);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    let in1 = InputId(1);
+    let sticker_digest = Digest([0x55; 32]);
+    let ed = env.engine.editor_for(s).unwrap();
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.shapes.insert(in1, sticker_val.shape());
+        st.inputs.insert(
+            in1,
+            FingerprintedInput::new(sticker_val.clone(), sticker_digest).unwrap(),
+        );
+    }
+
+    let mut graph = Graph::new_single();
+    graph.inputs.push(InputSlot {
+        id: in1,
+        role: InputRole::Fixed {
+            hash: sticker_digest,
+        },
+        decode: DecodeOptions::default(),
+    });
+    let exp = NodeId(1);
+    let blend = NodeId(2);
+    let levels = NodeId(3);
+    graph.next_id = 4;
+    graph.nodes = vec![
+        Node {
+            id: exp,
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.2 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        },
+        Node {
+            id: blend,
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.75, "offset": { "x": 40, "y": 20 } }),
+            inputs: vec![PortRef::Node { id: exp }, PortRef::Input { id: in1 }],
+            seed: 2,
+            enabled: true,
+        },
+        Node {
+            id: levels,
+            op: "adjust.levels".into(),
+            v: 1,
+            params: json!({}),
+            inputs: vec![PortRef::Node { id: blend }],
+            seed: 3,
+            enabled: true,
+        },
+    ];
+    graph.outputs[0].from = PortRef::Node { id: levels };
+
+    let replaced = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::Replace { graph },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(replaced.rejected.is_none(), "{:?}", replaced.rejected);
+
+    // 1. compile_port_plan が到達可能な入力だけへ絞ることを直接検証
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        let before_blend =
+            histogram::compile_port_plan(&ed, st, st.session.current(), PortRef::Node { id: exp })
+                .unwrap();
+        assert_eq!(
+            before_blend.input_ids(),
+            vec![InputId(0)],
+            "exp まででは未到達の固定素材 Input(1) を含めない"
+        );
+        let before_levels = histogram::compile_port_plan(
+            &ed,
+            st,
+            st.session.current(),
+            PortRef::Node { id: blend },
+        )
+        .unwrap();
+        assert_eq!(
+            before_levels.input_ids(),
+            vec![InputId(0), in1],
+            "blend 以降では到達可能な Input(0) と Input(1) の両方を含む"
+        );
+    }
+
+    // 2. blend の前（入力 1 つ）と levels の前（入力 2 つ）の両方で histogram_target と compare_view が通る
+    let h_before_blend =
+        histogram_target(&env.env(), s, 0, HistogramTarget::NodeInput(blend)).unwrap();
+    assert!(h_before_blend.is_some());
+    let h_before_levels =
+        histogram_target(&env.env(), s, 0, HistogramTarget::NodeInput(levels)).unwrap();
+    assert!(h_before_levels.is_some());
+
+    let vp = ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.5,
+        interacting: false,
+        focus: None,
+    };
+    let CompareViewOutcome::Shown(cmp_blend) =
+        compare_view(&env.env(), s, &vp, ImageCompare::NodeInput(blend)).unwrap()
+    else {
+        panic!("NodeInput(blend) should succeed");
+    };
+    assert_eq!(cmp_blend.level, 1);
+    let CompareViewOutcome::Shown(cmp_levels) =
+        compare_view(&env.env(), s, &vp, ImageCompare::NodeInput(levels)).unwrap()
+    else {
+        panic!("NodeInput(levels) should succeed");
+    };
+    assert_eq!(cmp_levels.level, 1);
+
+    close(&env.engine, s);
+}

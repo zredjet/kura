@@ -31,7 +31,7 @@ use kura_engine::{EngineError, Monitor, Plan, Shape};
 use serde_json::json;
 
 use super::histogram::{
-    CoarseTarget, SeamLastGuard, admit_err, compile_port_plan, port_shape,
+    CoarseTarget, SeamLastGuard, admit_err, compile_port_plan, plan_inputs, port_shape,
     render_coarse_whole_min_short,
 };
 use super::view::{
@@ -352,9 +352,10 @@ pub fn compare_view(
         }
     };
     let level = lp.plan.level();
+    let cmp_inputs = plan_inputs(&lp.plan, &st.inputs);
     let fps = match editor
         .runtime
-        .preview(|e| e.fingerprints(&lp.plan, &st.inputs))
+        .preview(|e| e.fingerprints(&lp.plan, &cmp_inputs))
     {
         Ok(fps) => fps,
         Err(e) => {
@@ -381,7 +382,7 @@ pub fn compare_view(
     if let Err(e) = editor.runtime.admit_preview(
         &lp.plan,
         spec.clone(),
-        &st.inputs,
+        &cmp_inputs,
         &mut st.cache,
         &mut st.lease,
     ) {
@@ -399,11 +400,12 @@ pub fn compare_view(
         .as_ref()
         .filter(|(k, l, _)| k == &key && *l == level)
         .map(|(_, _, v)| v);
+    let seams = lp.plan.seam_node_ids();
     let rendered = {
-        let guard = SeamLastGuard::new(&mut st.cache);
+        let guard = SeamLastGuard::new(&mut st.cache, &seams);
         editor
             .runtime
-            .preview(|e| e.render_view(&lp.plan, &st.inputs, guard.cache, &req, prev, &ticket))
+            .preview(|e| e.render_view(&lp.plan, &cmp_inputs, guard.cache, &req, prev, &ticket))
     };
     settle(st);
     match rendered {
@@ -650,11 +652,12 @@ pub(super) fn white_balance_pick_step(
     let sample_frame = clamp_frame_for_shape(&in_shape, frame)?;
     let port_plan = compile_port_plan(editor, st, &head, in_port)
         .map_err(|e| EditorError::from_engine("前段の計画を作れません", e))?;
+    let port_inputs = plan_inputs(&port_plan, &st.inputs);
     let spec = EstimateSpec::new(0).all_inputs(&port_plan, Source::Held);
     if let Err(e) = editor.runtime.admit_preview(
         &port_plan,
         spec.clone(),
-        &st.inputs,
+        &port_inputs,
         &mut st.cache,
         &mut st.lease,
     ) {
@@ -668,7 +671,7 @@ pub(super) fn white_balance_pick_step(
     };
     let sampled = editor
         .runtime
-        .preview(|e| e.spoit(&port_plan, &st.inputs, &mut st.cache, &at, mon));
+        .preview(|e| e.spoit(&port_plan, &port_inputs, &mut st.cache, &at, mon));
     settle(st);
     let sample = sampled
         .map_err(|e| EditorError::from_engine("色を拾えません", e))?
