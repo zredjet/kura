@@ -139,8 +139,12 @@ pub(super) fn infer(
     next: &Plan,
     next_in: &BTreeMap<InputId, (Fingerprint, Digest)>,
 ) -> Result<Delta, EngineError> {
-    // 規則・段・エンジンが違えば、メタデータの写し方・値の大きさ・登録表が違いうる
-    if prev.rules != next.rules || prev.level != next.level || prev.engine != next.engine {
+    // 規則・段・エンジン・作業色空間が違えば、メタデータの写し方・値の大きさ・登録表・入力境界の色が違いうる
+    if prev.rules != next.rules
+        || prev.level != next.level
+        || prev.engine != next.engine
+        || prev.working_color_space != next.working_color_space
+    {
         return Ok(everything(next));
     }
     // 元（主の入力の中身のハッシュ）は、すべてのノードの種に入る

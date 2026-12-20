@@ -1108,6 +1108,18 @@ export const ja = {
       'audio.resample': { name: 'サンプルレートを変える', params: { rate: 'サンプルレート' } },
       'audio.set_loop': { name: 'ループ点', params: { loop: 'ループの区間' } },
       'audio.trim': { name: '切り詰め', params: { start: '始め', end: '終わり' } },
+      'color.convert': {
+        name: '色空間の変換',
+        params: { target: '変換先' },
+        values: {
+          target: {
+            srgb: 'sRGB',
+            displayP3: 'Display P3',
+            adobeRgb: 'Adobe RGB (1998)',
+            proPhoto: 'ProPhoto RGB',
+          },
+        },
+      },
       'filter.gaussian_blur': { name: 'ガウスぼかし', params: { radius: '半径' } },
       'filter.noise': { name: 'ノイズ', params: { amount: '量', monochrome: 'モノクロ' } },
       'filter.unsharp_mask': {

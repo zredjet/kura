@@ -6,6 +6,7 @@
 
 pub mod adjust;
 pub mod audio;
+pub mod color;
 pub mod filter;
 pub mod image;
 pub mod layer;
@@ -64,6 +65,7 @@ register_ops! {
         filter::vignette::Vignette,
         filter::noise::Noise,
         layer::blend::Blend,
+        color::convert::Convert,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
         meta::set_grid::SetGrid,

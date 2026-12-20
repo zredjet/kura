@@ -740,6 +740,9 @@ fn model_apply(
             o.quantize = *quantize;
             o.expand = expand.clone();
         }
+        Edit::SetWorkingColorSpace { color_space } => {
+            g.working_color_space = *color_space;
+        }
         Edit::Replace { graph } => {
             if graph.schema != SCHEMA {
                 return Err(model_bad("スキーマ"));
@@ -1050,7 +1053,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             }
         }
     };
-    match below(r, 34) {
+    match below(r, 35) {
         0..=5 => {
             let node = pick_node(r, g, sticky);
             let key = match sticky {
@@ -1143,7 +1146,11 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             } else {
                 FormatChoice::To {
                     format: "png".into(),
-                    options: param_value(r, 4),
+                    options: if chance(r, 20) {
+                        deep(MAX_DEPTH - 2)
+                    } else {
+                        param_value(r, 4)
+                    },
                 }
             },
             quantize: None,
@@ -1348,6 +1355,14 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
         },
         // M20 段 5：RemoveUnusedInputs
         33 => Edit::RemoveUnusedInputs {},
+        // M20 段 6：SetWorkingColorSpace
+        34 => Edit::SetWorkingColorSpace {
+            color_space: match below(r, 3) {
+                0 => None,
+                1 => Some(kura_engine::doc::WorkingColorSpace::Srgb),
+                _ => Some(kura_engine::doc::WorkingColorSpace::DisplayP3),
+            },
+        },
         // 何も変えない手
         _ => match g.nodes.first() {
             Some(first) => Edit::SetEnabled {
@@ -1390,6 +1405,7 @@ fn edit_name(e: &Edit) -> &'static str {
         Edit::SetParam { .. } => "SetParam",
         Edit::AppendItems { .. } => "AppendItems",
         Edit::SetOutput { .. } => "SetOutput",
+        Edit::SetWorkingColorSpace { .. } => "SetWorkingColorSpace",
         Edit::Replace { .. } => "Replace",
     }
 }
@@ -1606,7 +1622,7 @@ fn model_coverage(seeds: std::ops::Range<u64>, steps: usize) -> BTreeMap<String,
 /// やり直し）で、セッションと素朴な参照の実装の文書・番号・取り消しの可否・結果が、どの手のあとでも同じ。
 #[test]
 fn matches_the_naive_model_on_random_sequences() {
-    let seen = model_coverage(0..16, 180);
+    let seen = model_coverage(0..16, 220);
     // どの手も、通る場合と断る場合を十分に回している（列の作り方が偏って照合が空回りしないように）
     let at_least = |key: &str, n: usize| {
         assert!(seen.get(key).copied().unwrap_or(0) >= n, "{key}: {seen:#?}");
@@ -1631,6 +1647,8 @@ fn matches_the_naive_model_on_random_sequences() {
     }
     at_least("commit:RemoveUnusedInputs=ok", 3);
     at_least("commit:RemoveUnusedInputs=noop", 1);
+    at_least("commit:SetWorkingColorSpace=ok", 3);
+    at_least("commit:SetWorkingColorSpace=noop", 1);
     for e in [
         "SetParam",
         "SetParams",
@@ -2838,6 +2856,21 @@ fn reopening_from_the_head_gives_the_same_document_and_keys() {
     for _ in 0..60 {
         let e = random_edit(&mut r, &s.head().to_graph(), &mut sticky);
         let _ = s.commit(&engine, e, CommitMode::Step);
+    }
+    if s.head().to_graph().nodes.is_empty() {
+        s.commit(
+            &engine,
+            Edit::AddNode {
+                at: 0,
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({ "axis": "horizontal" }),
+                seed: Some(77),
+                extra_inputs: Vec::new(),
+            },
+            CommitMode::Step,
+        )
+        .unwrap();
     }
     assert!(!s.head().to_graph().nodes.is_empty());
     s.preview(

@@ -525,6 +525,7 @@ fn scaled_params_infer() {
         "image.fit_canvas",
         "image.resize",
         "image.convert",
+        "color.convert",
         "layer.blend",
         "palette.replace",
         "meta.set_grid",

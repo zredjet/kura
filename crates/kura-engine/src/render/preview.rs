@@ -912,6 +912,7 @@ impl Engine {
                 engine: self.token,
                 // 段の計画は差分の計画の土台にしない（compile_snapshot は段 0 の計画だけを使う）
                 source: None,
+                working_color_space: plan.working_color_space,
             },
             seam,
             seams: builder.seams,

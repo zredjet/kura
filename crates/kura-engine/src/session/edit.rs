@@ -303,6 +303,7 @@ fn head_with(cur: &Arc<Head>, next_id: u32, out0: PortRef) -> Result<Arc<Head>, 
         cur.inputs.clone(),
         outputs,
         next_id,
+        cur.working_color_space,
     )?))
 }
 
@@ -365,7 +366,14 @@ pub(crate) fn from_graph(
             })
         })
         .collect::<Result<Vec<_>, EngineError>>()?;
-    let head = Head::new(g.schema, g.rules, g.inputs.clone(), outputs, g.next_id)?;
+    let head = Head::new(
+        g.schema,
+        g.rules,
+        g.inputs.clone(),
+        outputs,
+        g.next_id,
+        g.working_color_space,
+    )?;
     let head = match reuse {
         Some(old) if *old.head == head => old.head.clone(),
         _ => Arc::new(head),
@@ -958,6 +966,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 cur.head.inputs.clone(),
                 outputs,
                 next_id,
+                cur.head.working_color_space,
             )?);
             let snap = sized(head, ordered)?;
             for node in &new_snodes {
@@ -1102,6 +1111,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                     cur.head.inputs.clone(),
                     outputs,
                     cur.head.next_id,
+                    cur.head.working_color_space,
                 )?)
             } else {
                 cur.head.clone()
@@ -1191,6 +1201,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 inputs,
                 cur.head.outputs.clone(),
                 cur.head.next_id,
+                cur.head.working_color_space,
             )?);
             let snap = sized(head, cur.nodes.to_vec())?;
             Ok(Outcome {
@@ -1229,6 +1240,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 kept,
                 cur.head.outputs.clone(),
                 cur.head.next_id,
+                cur.head.working_color_space,
             )?);
             sized(head, cur.nodes.to_vec()).map(Outcome::of)
         }
@@ -1257,10 +1269,25 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 cur.head.inputs.clone(),
                 outputs,
                 cur.head.next_id,
+                cur.head.working_color_space,
             )?;
             if head == *cur.head {
                 return Ok(Outcome::of(cur.clone()));
             }
+            sized(Arc::new(head), cur.nodes.to_vec()).map(Outcome::of)
+        }
+        Edit::SetWorkingColorSpace { color_space } => {
+            if cur.head.working_color_space == *color_space {
+                return Ok(Outcome::of(cur.clone()));
+            }
+            let head = Head::new(
+                cur.head.schema,
+                cur.head.rules,
+                cur.head.inputs.clone(),
+                cur.head.outputs.clone(),
+                cur.head.next_id,
+                *color_space,
+            )?;
             sized(Arc::new(head), cur.nodes.to_vec()).map(Outcome::of)
         }
         Edit::Replace { graph } => from_graph(engine, graph, Some(cur)).map(Outcome::of),

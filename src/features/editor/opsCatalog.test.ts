@@ -253,6 +253,8 @@ describe('足す操作', () => {
     expect(ids).toContain('sprite.split_grid');
     expect(ids).not.toContain('image.blank');
     expect(ids).not.toContain('layer.blend');
+    expect(ids).not.toContain('color.convert');
+    expect(opCategory('color.convert')).toBe('convert');
     expect(ids.some((id) => id.startsWith('audio.'))).toBe(false);
     // 必須 1 入力＋任意 1 入力の操作は線形追加メニューに通る
     const synthetic = [

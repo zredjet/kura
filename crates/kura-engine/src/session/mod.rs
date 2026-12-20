@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::digest::Digest;
 use crate::doc::{
     DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, NodeId, OutputId, PortRef,
-    Quantize,
+    Quantize, WorkingColorSpace,
 };
 use crate::error::EngineError;
 use crate::render::Engine;
@@ -199,6 +199,11 @@ pub enum Edit {
         format: FormatChoice,
         quantize: Option<Quantize>,
         expand: Expand,
+    },
+    /// 文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を積まない。
+    #[serde(rename_all = "camelCase")]
+    SetWorkingColorSpace {
+        color_space: Option<WorkingColorSpace>,
     },
     /// 文書を丸ごと替える（すべての操作を外す・レシピの読み込みなど。今のスキーマの文書）。
     Replace { graph: Graph },

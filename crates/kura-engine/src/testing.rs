@@ -104,6 +104,7 @@ pub fn multi_node_graph(
             expand: Expand::One,
         }],
         next_id: 2,
+        working_color_space: None,
     })
 }
 
@@ -762,9 +763,11 @@ pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// ファズの対象（`fuzz/` の `icc` と `tests/fuzz_smoke.rs` の `icc`。M19 段 6）：ICC プロファイルの分類と説明文の読み取り
-/// （`imaging::icc`）に任意のバイト列を流し、panic・分類関数同士の食い違い・説明文の長さ上限超えを見つける。
+/// ファズの対象（`fuzz/` の `icc` と `tests/fuzz_smoke.rs` の `icc`。M19 段 6・M20 段 6）：
+/// ICC プロファイルの分類・説明文の読み取り（`imaging::icc`）と、Matrix+TRC 解析・小画像の色空間変換
+/// （`imaging::color`）に任意のバイト列を流し、panic・分類関数同士の食い違い・説明文の長さ上限超え・変換失敗を見つける。
 pub fn fuzz_icc(data: &[u8]) -> Result<(), String> {
+    use crate::imaging::color::{self, ColorSpace};
     use crate::imaging::icc::{self, IccKind};
     let r = catch_own_panic(|| -> Result<Result<(), String>, EngineError> {
         let check = || -> Result<(), String> {
@@ -795,6 +798,49 @@ pub fn fuzz_icc(data: &[u8]) -> Result<(), String> {
                         desc.len()
                     ));
                 }
+            }
+            // M20 段 6：Matrix+TRC 解析と小画像変換が任意バイト列で panic・無限ループ・非有限にならないこと
+            let _ = color::parse_profile(data);
+            let icc_arc = std::sync::Arc::new(data.to_vec());
+            let px_rgb = crate::value::Raster::from_rows(
+                2,
+                2,
+                crate::value::PixelFormat::Rgba8,
+                None,
+                &[
+                    0, 0, 0, 255, 255, 255, 255, 255, 200, 100, 50, 128, 10, 220, 180, 0,
+                ],
+            )
+            .map_err(|e| format!("icc: テスト用 RGB 画像生成に失敗: {e}"))?;
+            let img_rgb = Value::Image(std::sync::Arc::new(crate::value::Image {
+                px: px_rgb,
+                meta: crate::value::ImageMeta {
+                    icc: Some(std::sync::Arc::clone(&icc_arc)),
+                    ..crate::value::ImageMeta::default()
+                },
+            }));
+            for target in [ColorSpace::Srgb, ColorSpace::DisplayP3] {
+                if let Err(e) = color::convert_value(&img_rgb, target, true, &NoMonitor) {
+                    return Err(format!("icc: RGB 変換がエラーを返した ({target:?}): {e}"));
+                }
+            }
+            let px_gray = crate::value::Raster::from_rows(
+                2,
+                2,
+                crate::value::PixelFormat::Gray8,
+                None,
+                &[0, 64, 192, 255],
+            )
+            .map_err(|e| format!("icc: テスト用 Gray 画像生成に失敗: {e}"))?;
+            let img_gray = Value::Image(std::sync::Arc::new(crate::value::Image {
+                px: px_gray,
+                meta: crate::value::ImageMeta {
+                    icc: Some(icc_arc),
+                    ..crate::value::ImageMeta::default()
+                },
+            }));
+            if let Err(e) = color::convert_value(&img_gray, ColorSpace::Srgb, true, &NoMonitor) {
+                return Err(format!("icc: Gray 変換がエラーを返した: {e}"));
             }
             Ok(())
         };

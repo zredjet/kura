@@ -280,6 +280,37 @@ fn examples() -> Vec<(&'static str, bool, Graph, Vec<InputGen>)> {
             bound_sheet_pad(),
             vec![bound_sheet_input()],
         ),
+        // スキーマ 4（作業の色空間 `workingColorSpace`・ICC 入力境界変換・`color.convert` を持つ文書）で凍結する見本（M20 段 6）
+        (
+            "schema4-color-managed",
+            false,
+            {
+                let mut g = chain(&[
+                    ("adjust.exposure", 1, json!({ "ev": 0.35 }), 0, true),
+                    ("color.convert", 1, json!({ "target": "srgb" }), 0, true),
+                ]);
+                g.working_color_space = Some(kura_engine::doc::WorkingColorSpace::DisplayP3);
+                g
+            },
+            vec![InputGen::WithMeta {
+                base: Box::new(InputGen::Noise {
+                    w: 32,
+                    h: 24,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 29,
+                }),
+                meta: MetaGen {
+                    icc: Some(
+                        kura_engine::imaging::color::standard_icc(
+                            kura_engine::imaging::color::ColorSpace::AdobeRgb,
+                        )
+                        .as_ref()
+                        .clone(),
+                    ),
+                    ..MetaGen::default()
+                },
+            }],
+        ),
     ]
 }
 

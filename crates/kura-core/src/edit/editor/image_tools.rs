@@ -1093,6 +1093,7 @@ pub(super) fn apply_preset_step(
                     expand: Expand::One,
                 }],
                 next_id: base.next_id,
+                working_color_space: base.working_color_space,
             }
         };
 

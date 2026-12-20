@@ -28,7 +28,7 @@ pub mod region;
 pub mod series;
 pub mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -40,10 +40,11 @@ use crate::determinism;
 use crate::digest::Digest;
 use crate::doc::{
     self, Graph, InputId, InputRole, InputSlot, NodeId, OutputId, OutputSpec, PortRef,
-    QUANTIZE_VERSION, Quantize,
+    QUANTIZE_VERSION, Quantize, WorkingColorSpace,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::geom::Size;
+use crate::imaging::color::{self, ColorSpace, ConversionPlan};
 use crate::limits::Limits;
 use crate::mapping::{SpaceMap, TimeMap, map_audio_meta_for, map_image_meta_for};
 use crate::monitor::Monitor;
@@ -115,9 +116,16 @@ pub struct Plan {
     engine: u64,
     /// 計画の元のスナップショット（`compile_snapshot` で作った計画だけ。次の差分の計画が追記を見分けるのに使う）。
     source: Option<crate::session::Snapshot>,
+    /// 文書の作業の色空間（M20 段 6。`None` は入力境界で色変換しない）。
+    working_color_space: Option<WorkingColorSpace>,
 }
 
 impl Plan {
+    /// 文書の作業の色空間（`None` は無変換。M20 段 6）。
+    pub fn working_color_space(&self) -> Option<WorkingColorSpace> {
+        self.working_color_space
+    }
+
     /// 出力の形（描かずに分かる）。
     pub fn output_shapes(&self) -> Vec<(OutputId, Shape)> {
         self.outputs.iter().map(|(id, _, s, _)| (*id, *s)).collect()
@@ -720,6 +728,7 @@ impl Engine {
             level: 0,
             engine: self.token,
             source: None,
+            working_color_space: g.working_color_space,
         })
     }
 
@@ -971,10 +980,8 @@ impl Engine {
             .and_then(|id| inputs.get(&id))
             .map(|v| v.source)
             .unwrap_or_default();
-        let input_values: BTreeMap<InputId, Value> =
-            inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect();
+        let (input_values, mut warnings) = prepare_inputs_direct(plan, inputs, mon)?;
         let mut values: BTreeMap<NodeId, Value> = BTreeMap::new();
-        let mut warnings = Vec::new();
         let mut progress = Progress::start(plan, mon);
         for (i, node) in plan.nodes.iter().enumerate() {
             if mon.canceled() {
@@ -1516,6 +1523,97 @@ fn check_node_shape(node: &PlannedNode, out: &Value) -> Result<(), EngineError> 
             out.shape()
         )))
     }
+}
+
+/// 入力境界の作業色空間変換（キャッシュなし：`render` の道。M20 段 6）。
+fn prepare_inputs_direct(
+    plan: &Plan,
+    inputs: &BTreeMap<InputId, InputValue>,
+    mon: &dyn Monitor,
+) -> Result<(BTreeMap<InputId, Value>, Vec<Issue>), EngineError> {
+    let Some(ws) = plan.working_color_space else {
+        return Ok((
+            inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect(),
+            Vec::new(),
+        ));
+    };
+    let target = ColorSpace::from(ws);
+    let mut out = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (id, iv) in inputs {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let (v, warn) = color::convert_value(&iv.value, target, true, mon)?;
+        if let Some(w) = warn
+            && !warnings.contains(&w)
+        {
+            warnings.push(w);
+        }
+        out.insert(*id, v);
+    }
+    Ok((out, warnings))
+}
+
+/// 入力境界の作業色空間変換（`NodeCache` 利用：`render_cached`・`render_area` の道。M20 段 6）。
+/// 変換が必要な入力は派生指紋で `NodeCache` から引き、未キャッシュかつ `needed` に含まれない入力の画素変換は省く
+/// （ただし変換不能 ICC の警告判定は O(1) で全入力に対して行い、`render` と警告をそろえる）。
+pub(super) fn prepare_inputs_cached(
+    plan: &Plan,
+    inputs: &BTreeMap<InputId, Value>,
+    input_fps: &BTreeMap<InputId, cache::Fingerprint>,
+    needed: Option<&BTreeSet<InputId>>,
+    cache: &mut cache::NodeCache,
+    mon: &dyn Monitor,
+) -> Result<(BTreeMap<InputId, Value>, Vec<Issue>), EngineError> {
+    let Some(ws) = plan.working_color_space else {
+        return Ok((inputs.clone(), Vec::new()));
+    };
+    let target = ColorSpace::from(ws);
+    let mut out = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (id, raw) in inputs {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let conv = color::plan_value_conversion(raw, target, true);
+        match conv {
+            ConversionPlan::Identity => {
+                out.insert(*id, raw.clone());
+            }
+            ConversionPlan::Unconvertible(w) => {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+                out.insert(*id, raw.clone());
+            }
+            other => {
+                let eff_fp = input_fps.get(id).copied();
+                if let Some(fp) = eff_fp
+                    && let Some(hit) = cache.get_value_silent(&fp)
+                {
+                    out.insert(*id, hit);
+                    continue;
+                }
+                if needed.is_some_and(|set| !set.contains(id)) {
+                    continue;
+                }
+                let (v, warn) = color::apply_plan(raw, other, None, mon)?;
+                if let Some(w) = warn {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                    out.insert(*id, v);
+                } else {
+                    if let Some(fp) = eff_fp {
+                        cache.insert_input_converted(fp, v.clone());
+                    }
+                    out.insert(*id, v);
+                }
+            }
+        }
+    }
+    Ok((out, warnings))
 }
 
 /// ノードの警告を、ノードを付けて足す。持ち上げた操作はフレームごとに同じ警告を出すので、ノードごとに同じものは

@@ -91,6 +91,7 @@ fn skeleton(snap: &Snapshot) -> Graph {
             .collect(),
         outputs: snap.head.outputs.clone(),
         next_id: snap.head.next_id,
+        working_color_space: snap.head.working_color_space,
     }
 }
 
@@ -147,6 +148,7 @@ impl Engine {
             level: 0,
             engine: self.token,
             source: Some(snap.clone()),
+            working_color_space: snap.head.working_color_space,
         })
     }
 

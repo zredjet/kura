@@ -1792,23 +1792,33 @@ fn recipe_sample(
     ))
 }
 
+fn version_graph_fresh(
+    env: &EditorEnv<'_>,
+    runtime: &EngineRuntime,
+    item_id: i64,
+    version: i64,
+) -> Result<(Graph, bool), EditorError> {
+    let db = env.library.db();
+    let v = db.read(|c| versions::get(c, item_id, version))?;
+    match v.and_then(|v| v.doc_id) {
+        Some(doc_id) => {
+            let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
+            let g = runtime
+                .preview(|e| e.load(&bytes))
+                .map_err(|e| EditorError::from_engine("版の文書を読めません", e))?;
+            Ok((g, false))
+        }
+        None => Ok((Graph::new_single(), true)),
+    }
+}
+
 fn version_graph(
     env: &EditorEnv<'_>,
     runtime: &EngineRuntime,
     item_id: i64,
     version: i64,
 ) -> Result<Graph, EditorError> {
-    let db = env.library.db();
-    let v = db.read(|c| versions::get(c, item_id, version))?;
-    match v.and_then(|v| v.doc_id) {
-        Some(doc_id) => {
-            let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
-            runtime
-                .preview(|e| e.load(&bytes))
-                .map_err(|e| EditorError::from_engine("版の文書を読めません", e))
-        }
-        None => Ok(Graph::new_single()),
-    }
+    version_graph_fresh(env, runtime, item_id, version).map(|(g, _)| g)
 }
 
 /// 文書 `graph` の最初の出力の音声の長さ（音声でない・描けなければ None）。
@@ -1977,29 +1987,31 @@ fn open_inner(
         updated_at: draft.as_ref().map(|(d, _)| d.updated_at),
         opened: false,
     };
-    let (graph, base) = match (&recipe, req.from_draft, &draft) {
+    let (graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
         (Some((_, graph)), _, _) => (
             graph.clone(),
             Base {
                 hash: head.hash,
                 version: head.version,
             },
+            false,
         ),
         (None, true, Some(_)) => {
             let opened = drafts::open(db, &runtime, item_id)?
                 .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id} の下書き")))?;
             info.opened = true;
             info.fresh = opened.fresh;
-            (opened.graph, opened.base)
+            (opened.graph, opened.base, false)
         }
         (None, _, _) => {
-            let graph = version_graph(env, &runtime, item_id, head.version)?;
+            let (graph, fresh) = version_graph_fresh(env, &runtime, item_id, head.version)?;
             (
                 graph,
                 Base {
                     hash: head.hash,
                     version: head.version,
                 },
+                fresh,
             )
         }
     };
@@ -2111,6 +2123,7 @@ fn open_inner(
             }),
             pixel_art,
             from_draft: info.opened,
+            fresh_image_doc: fresh_doc && head.kind == MediaKind::Image,
             audio: head.kind == MediaKind::Audio,
             facts,
             peaks_path: (head.kind == MediaKind::Audio)
@@ -2156,6 +2169,8 @@ struct OpenParts {
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
     pixel_art: bool,
     from_draft: bool,
+    /// 未編集の元画像から新規に開く文書（M20 段 6：既定の作業色空間を割り当てる）。
+    fresh_image_doc: bool,
     /// 音声のアイテム。
     audio: bool,
     /// 元の中身の事実の行の読み取りの記録（音声だけ）。
@@ -2176,6 +2191,12 @@ fn finish_open(
     let limits = runtime.preview(|e| e.limits().clone());
     let started = Instant::now();
     let read = read_input(editor, &parts, &limits)?;
+    let mut graph = parts.graph.clone();
+    if parts.fresh_image_doc && graph.working_color_space.is_none() {
+        graph.working_color_space = Some(kura_engine::imaging::color::default_working_color_space(
+            std::iter::once(&read.input.value),
+        ));
+    }
     let shape = read.input.value.shape();
     let source_info = source_info(&shape, read.input.value.clone(), read.audio.as_ref());
     let input = read.input;
@@ -2183,13 +2204,9 @@ fn finish_open(
     let inputs = BTreeMap::from([(InputId(0), input)]);
     let shapes = BTreeMap::from([(InputId(0), shape)]);
     let (session, plan) = runtime.preview(|e| {
-        let mut session = EditSession::open(
-            e,
-            &parts.graph,
-            Digest(parts.base.hash),
-            HistoryLimits::default(),
-        )
-        .map_err(|err| EditorError::from_engine("文書を開けません", err))?;
+        let mut session =
+            EditSession::open(e, &graph, Digest(parts.base.hash), HistoryLimits::default())
+                .map_err(|err| EditorError::from_engine("文書を開けません", err))?;
         if parts.from_draft {
             // 下書きはまだ保存していない文書
             session.clear_saved();

@@ -3247,7 +3247,8 @@ fn display_p3_view_info_and_png_tile_icc() {
     );
     close(&env.engine, &opened.session);
 
-    // 3. Adobe RGB → Srgb, unmanaged = Some(Some("Adobe RGB (1998)")), warnings は空（保存を止めない）
+    // 3. Adobe RGB（M20 段 6）：既定作業色空間 DisplayP3 へ自動変換され、color_space = DisplayP3・
+    //    unmanaged = None・warnings は空・PNG タイルに Display P3 の iCCP が付く
     let id_adobe = add_item(
         &env.lib,
         &make_png(PixelFormat::Rgb8, &[200, 100, 50], Some(adobe_icc)),
@@ -3256,21 +3257,54 @@ fn display_p3_view_info_and_png_tile_icc() {
     );
     let opened = env.open(id_adobe);
     let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::DisplayP3);
+    assert_eq!(info.unmanaged_color_profile, None);
+    assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+    let adobe_tile_icc = tile_png_icc(&env, &opened.session, info.rev, info.level);
+    assert!(
+        adobe_tile_icc
+            .as_deref()
+            .is_some_and(kura_engine::imaging::icc::is_display_p3),
+        "Display P3 変換後のタイル PNG に Display P3 ICC が付く"
+    );
+    close(&env.engine, &opened.session);
+
+    // 4. CLUT プロファイル（A2B0 タグ付き）：変換不能なため無変換で通し、unmanaged = Some(Some(name)) と
+    //    ColorSpaceAssumed 警告が出る（保存を止めない）
+    let clut_icc = build_icc(
+        b"RGB ",
+        &[
+            (b"desc", desc_ascii("Custom CLUT Profile")),
+            (b"A2B0", vec![0u8; 32]),
+        ],
+    );
+    let id_clut = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[180, 90, 40], Some(clut_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_clut);
+    let info = shown(&opened.outcome.view);
     assert_eq!(info.color_space, DisplayColorSpace::Srgb);
     assert_eq!(
         info.unmanaged_color_profile,
         Some(UnmanagedColorProfile {
-            name: Some("Adobe RGB (1998)".into()),
+            name: Some("Custom CLUT Profile".into()),
         })
     );
-    assert!(info.warnings.is_empty());
+    assert_eq!(info.warnings.len(), 1);
+    assert_eq!(
+        info.warnings[0].code,
+        kura_engine::IssueCode::ColorSpaceAssumed
+    );
     assert_eq!(
         tile_png_icc(&env, &opened.session, info.rev, info.level),
         None
     );
     close(&env.engine, &opened.session);
 
-    // 4. 破損・無名 ICC → Srgb, unmanaged = Some(None)（警告が消えない）
+    // 5. 破損・無名 ICC → Srgb, unmanaged = Some(None), ColorSpaceAssumed 警告が 1 回出る
     let id_bogus = add_item(
         &env.lib,
         &make_png(PixelFormat::Rgb8, &[10, 20, 30], Some(bogus_icc)),
@@ -3284,7 +3318,11 @@ fn display_p3_view_info_and_png_tile_icc() {
         info.unmanaged_color_profile,
         Some(UnmanagedColorProfile { name: None })
     );
-    assert!(info.warnings.is_empty());
+    assert_eq!(info.warnings.len(), 1);
+    assert_eq!(
+        info.warnings[0].code,
+        kura_engine::IssueCode::ColorSpaceAssumed
+    );
     close(&env.engine, &opened.session);
 }
 

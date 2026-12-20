@@ -76,12 +76,16 @@ const CATEGORY_ORDER: readonly OpCategory[] = [
 
 /** 音声の時間の操作（切り詰め・フェード・ループ点）。 */
 const AUDIO_TIME_OPS: readonly string[] = ['audio.trim', 'audio.fade', 'audio.set_loop'];
+/** M20 は UI なし：線形追加メニューへはまだ出さない操作（色空間変換 UI は M22）。 */
+const HIDDEN_IN_LINEAR_MENU: readonly string[] = ['color.convert'];
 
 /** 操作の分類（docs/editing.md §7.4 の表。音声は「時間」と「音量・チャンネル・レート」）。 */
 export function opCategory(id: string): OpCategory {
   if (AUDIO_TIME_OPS.includes(id)) return 'audioTime';
   if (id.startsWith('audio.')) return 'audioSignal';
-  if (id === 'image.convert' || id.startsWith('palette.')) return 'convert';
+  if (id === 'image.convert' || id === 'color.convert' || id.startsWith('palette.')) {
+    return 'convert';
+  }
   if (id.startsWith('adjust.')) return 'adjust';
   if (id.startsWith('filter.')) return 'filter';
   if (id.startsWith('image.')) return 'geometry';
@@ -126,6 +130,7 @@ export function addableOps(
 ): { category: OpCategory; ops: OpDescriptor[] }[] {
   const inputs = opInputsOf(kind);
   const ops = catalog.filter((o) => {
+    if (HIDDEN_IN_LINEAR_MENU.includes(o.id)) return false;
     const required = o.signature.inputs.filter((p) => !p.optional);
     return required.length === 1 && (required[0]?.accepts.some((k) => inputs.includes(k)) ?? false);
   });

@@ -479,6 +479,7 @@ mod tests {
                 expand: Expand::One,
             }],
             next_id: 3,
+            working_color_space: None,
         }
     }
 
@@ -503,7 +504,9 @@ mod tests {
             let parts = split(&g).unwrap();
             let joined = join(&parts.root, &as_map(&parts)).unwrap();
             assert_eq!(joined, g.to_canonical_json().unwrap(), "{strokes} 本");
-            assert_eq!(crate::doc::load(&joined).unwrap(), g);
+            let mut want_loaded = g.clone();
+            want_loaded.schema = crate::doc::SCHEMA;
+            assert_eq!(crate::doc::load(&joined).unwrap(), want_loaded);
             // 子が先・同じダイジェストは 1 つ・根は最後
             let mut seen = BTreeSet::new();
             for p in &parts.parts {

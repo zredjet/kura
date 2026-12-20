@@ -224,19 +224,12 @@ pub(super) fn plan_inputs(
     out
 }
 
-/// ポートの指紋を引く。
+/// ポートの指紋を引く（作業色空間を反映した実効入力指紋を含む）。
 fn port_fingerprint(
     fps: &kura_engine::render::cache::Fingerprints,
-    inputs: &std::collections::BTreeMap<
-        kura_engine::doc::InputId,
-        kura_engine::render::cache::FingerprintedInput,
-    >,
     port: PortRef,
 ) -> Option<Fingerprint> {
-    match port {
-        PortRef::Input { id } => inputs.get(&id).map(|i| i.fingerprint),
-        PortRef::Node { id } => fps.nodes.get(&id).copied(),
-    }
+    fps.port(port)
 }
 
 /// ポートの形を引く。
@@ -605,7 +598,7 @@ pub(super) fn auto_adjust_step(
         .runtime
         .preview(|e| e.fingerprints(&head_plan, &st.inputs))
         .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
-    let in_fp = port_fingerprint(&fps, &st.inputs, in_port)
+    let in_fp = port_fingerprint(&fps, in_port)
         .ok_or_else(|| EditorError::Failed("入力 0 の指紋がありません".into()))?;
     let params_json = serde_json::to_value(NoParams {})
         .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?;
@@ -620,9 +613,12 @@ pub(super) fn auto_adjust_step(
             .clone()
     } else {
         // 2. 直接入力か、キャッシュ済みの等倍値があれば描画せずそのまま解析
+        //    （作業色空間が有効なときは入力境界変換済みのキャッシュ値を使い、未キャッシュなら前段計画で変換して取る）
         let direct = match in_port {
-            PortRef::Input { id } => st.inputs.get(&id).map(|fi| fi.value.clone()),
-            PortRef::Node { .. } => st.cache.peek_value(&in_fp),
+            PortRef::Input { id } if head_plan.working_color_space().is_none() => {
+                st.inputs.get(&id).map(|fi| fi.value.clone())
+            }
+            PortRef::Input { .. } | PortRef::Node { .. } => st.cache.peek_value(&in_fp),
         };
         let out = if let Some(Value::Image(img)) = direct {
             editor

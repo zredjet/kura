@@ -14,7 +14,7 @@ use super::area::{PassCx, Presolved};
 use super::audio::StreamStats;
 use super::cache::{Fingerprint, FingerprintedInput, NodeCache};
 use super::region::Spans;
-use super::{Engine, Plan, bad_input, lookup};
+use super::{Engine, Plan, bad_input};
 use crate::audio::stream::AudioSink;
 use crate::doc::{InputId, NodeId, PortRef};
 use crate::error::EngineError;
@@ -77,9 +77,8 @@ impl Engine {
         self.check_solve_plan(plan, inputs)?;
         let port = node_port(plan, node, side)?;
         let fps = self.fingerprints(plan, inputs)?;
-        let input_fps: BTreeMap<InputId, Fingerprint> =
-            inputs.iter().map(|(k, v)| (*k, v.fingerprint)).collect();
-        lookup(&fps.nodes, &input_fps, &port).ok_or_else(|| bad_input("ポートの指紋がありません"))
+        fps.port(port)
+            .ok_or_else(|| bad_input("ポートの指紋がありません"))
     }
 
     /// ノード `node` の `side` のポート（入力 0・出力）の値を、`spans` に掛かるチャンク（None は全体）の窓ごとに描いて `sink` に

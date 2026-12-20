@@ -1581,6 +1581,7 @@ fn region_declarations_match_the_implementation() {
             "adjust.tone",
             "adjust.vibrance",
             "adjust.white_balance",
+            "color.convert",
             "filter.gaussian_blur",
             "filter.noise",
             "filter.unsharp_mask",

@@ -38,7 +38,8 @@ use super::region::{
 };
 use super::{
     Engine, Plan, PlannedNode, apply_node, bad_input, check_node_shape, lookup, node_inputs,
-    node_need_values, node_seed, op_shapes, pass_through_port, push_warnings,
+    node_need_values, node_seed, op_shapes, pass_through_port, prepare_inputs_cached,
+    push_warnings,
 };
 use crate::analysis::AnyOutput;
 use crate::digest::Digest;
@@ -110,10 +111,12 @@ impl<'a> PassCx<'a> {
         plan: &'a Plan,
         inputs: &BTreeMap<InputId, FingerprintedInput>,
     ) -> Result<Self, EngineError> {
+        let fps = engine.fingerprints(plan, inputs)?;
+        let input_fps = fps.inputs.clone();
         Ok(Self {
             plan,
-            fps: engine.fingerprints(plan, inputs)?,
-            input_fps: inputs.iter().map(|(k, v)| (*k, v.fingerprint)).collect(),
+            fps,
+            input_fps,
             input_values: inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect(),
             source: plan
                 .primary
@@ -474,7 +477,25 @@ impl Engine {
         // 入力をそのまま出す出力は、入力の値（全体。共有した実体なので、音声でも切らない）。量子化があれば共有した実体では
         // ないので、ほかの出力と同じく頼んだ区間のチャンクだけを量子化して切る
         let PortRef::Node { id: out_node } = from else {
-            let v = lookup(&BTreeMap::new(), &cx.input_values, from)
+            let (working_inputs, input_warnings) = if plan.working_color_space.is_some() {
+                let mut set = BTreeSet::new();
+                if let PortRef::Input { id } = *from {
+                    set.insert(id);
+                }
+                let (vals, ws) = prepare_inputs_cached(
+                    plan,
+                    &cx.input_values,
+                    &cx.input_fps,
+                    Some(&set),
+                    cache,
+                    mon,
+                )?;
+                (Some(vals), ws)
+            } else {
+                (None, Vec::new())
+            };
+            let in_vals = working_inputs.as_ref().unwrap_or(&cx.input_values);
+            let v = lookup(&BTreeMap::new(), in_vals, from)
                 .ok_or_else(|| EngineError::Internal("出力の値がありません".into()))?;
             let (value, exact) = match (&v, quantize) {
                 (Value::Audio(a), Some(_)) => finish.apply(cache, a, true, None, mon)?,
@@ -488,7 +509,7 @@ impl Engine {
             return Ok(AreaRender {
                 output: req.output,
                 value: PartialValue::new(value, origin),
-                warnings: Vec::new(),
+                warnings: input_warnings,
                 stats,
             });
         };
@@ -653,10 +674,41 @@ impl Engine {
                 hits.insert(*id, hit);
             }
         }
-        // 2. 前から描く
+        // 2. 作業色空間が指定されていれば、未キャッシュの必要ノードが読む入力だけを境界変換（キャッシュ引き＋警告収集）
+        let (working_inputs, mut warnings) = if plan.working_color_space.is_some() {
+            let mut needed_inputs = BTreeSet::new();
+            for node in &plan.nodes {
+                if !need.contains_key(&node.id) || hits.contains_key(&node.id) {
+                    continue;
+                }
+                if !node.enabled {
+                    if let Some(PortRef::Input { id }) = node.inputs.first() {
+                        needed_inputs.insert(*id);
+                    }
+                    continue;
+                }
+                for r in node.inputs.iter().chain(&node.need_ports) {
+                    if let PortRef::Input { id } = *r {
+                        needed_inputs.insert(id);
+                    }
+                }
+            }
+            let (vals, ws) = prepare_inputs_cached(
+                plan,
+                &cx.input_values,
+                &cx.input_fps,
+                Some(&needed_inputs),
+                cache,
+                mon,
+            )?;
+            (Some(vals), ws)
+        } else {
+            (None, Vec::new())
+        };
+        let in_vals = working_inputs.as_ref().unwrap_or(&cx.input_values);
+        // 3. 前から描く
         let mut values: BTreeMap<NodeId, Value> = BTreeMap::new();
         let mut exact: BTreeMap<NodeId, bool> = BTreeMap::new();
-        let mut warnings = Vec::new();
         // 前の値のタイルを実際に使ったか（出力のノードがキャッシュに当たれば使わない）
         let mut patched = false;
         for (i, node) in plan.nodes.iter().enumerate() {
@@ -686,12 +738,9 @@ impl Engine {
                     PortRef::Input { .. } => true,
                     PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
                 };
-                (
-                    pass_through_port(node, &values, &cx.input_values)?,
-                    first_exact,
-                )
+                (pass_through_port(node, &values, in_vals)?, first_exact)
             } else {
-                let ins = node_inputs(node, &values, &cx.input_values)?;
+                let ins = node_inputs(node, &values, in_vals)?;
                 let ins_exact = node.inputs.iter().all(|r| match r {
                     PortRef::Input { .. } => true,
                     PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
@@ -790,7 +839,7 @@ impl Engine {
                     (r.value, false)
                 } else {
                     // 全体で描くノードの入力（と解析入力で手元にある値）は、どれも全体の値であること（範囲の値なら全体で描き直す）
-                    let need_vals = node_need_values(node, &values, &cx.input_values);
+                    let need_vals = node_need_values(node, &values, in_vals);
                     if !ins.iter().all(Value::is_complete)
                         || !need_vals.iter().flatten().all(Value::is_complete)
                     {

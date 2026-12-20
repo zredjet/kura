@@ -960,6 +960,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
             expand: Expand::One,
         }],
         next_id: 6,
+        working_color_space: None,
     };
 
     // 期待値：背骨の Node(1) だけ
