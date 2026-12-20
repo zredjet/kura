@@ -8,11 +8,7 @@
 
 use std::time::Instant;
 
-use kura_engine::digest::canonical_len_within;
-use kura_engine::doc::{
-    ComposeOutput, Expand, FormatChoice, Graph, InputId, MAX_DOC_BYTES, NodeId, OutputId,
-    OutputSpec, PortRef,
-};
+use kura_engine::doc::{ComposeOutput, InputId, NodeId, OutputId, PortRef};
 use kura_engine::geom::IRect;
 use kura_engine::imaging::convert::for_each_rgba8_key;
 use kura_engine::imaging::linear::tables as linear_tables;
@@ -1020,85 +1016,14 @@ pub(super) fn apply_preset_step(
     }
 
     let base = st.session.head().to_graph();
-    if at > base.nodes.len() {
-        return Err(EditorError::Invalid {
-            message: "挿入位置が操作の範囲の外です".into(),
-            issues: Vec::new(),
-        });
-    }
-
     let (graph, inserted) = if recipe.bindings.is_empty() {
         kura_engine::doc::compose_at(&base, &recipe.graph, at, ComposeOutput::KeepBase)
             .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?
     } else {
-        let is_tail = at == base.nodes.len();
-        let prefix = if is_tail {
-            // 最後に base_out で復元するため、中間 prefix の出力は形式なし・量子化なし・単一展開へ揃える
-            let mut p = base.clone();
-            if let Some(o) = p.outputs.first_mut() {
-                o.format = FormatChoice::Keep;
-                o.quantize = None;
-                o.expand = Expand::One;
-            }
-            p
-        } else {
-            let [head_out] = base.outputs.as_slice() else {
-                return Err(EditorError::Invalid {
-                    message: "つなぐ先の文書の出力は 1 つだけです".into(),
-                    issues: Vec::new(),
-                });
-            };
-            let primary = base
-                .inputs
-                .iter()
-                .find(|i| i.role == kura_engine::doc::InputRole::Primary)
-                .ok_or_else(|| EditorError::Invalid {
-                    message: "つなぐ先の文書に主入力がありません".into(),
-                    issues: Vec::new(),
-                })?
-                .id;
-            let mut expected = PortRef::Input { id: primary };
-            for n in &base.nodes {
-                if n.inputs.first().copied() != Some(expected) {
-                    return Err(EditorError::Invalid {
-                        message: "途中に足せるのは線形の文書だけです".into(),
-                        issues: Vec::new(),
-                    });
-                }
-                expected = PortRef::Node { id: n.id };
-            }
-            if head_out.from != expected {
-                return Err(EditorError::Invalid {
-                    message: "途中に足せるのは線形の文書だけです".into(),
-                    issues: Vec::new(),
-                });
-            }
-            let attach = if at == 0 {
-                PortRef::Input { id: primary }
-            } else {
-                PortRef::Node {
-                    id: base.nodes[at - 1].id,
-                }
-            };
-            // C7：prefix.next_id に base.next_id を維持して後置ノードと ID が衝突しないようにする
-            Graph {
-                schema: base.schema,
-                rules: base.rules,
-                inputs: base.inputs.clone(),
-                nodes: base.nodes[..at].to_vec(),
-                outputs: vec![OutputSpec {
-                    id: head_out.id,
-                    from: attach,
-                    format: FormatChoice::Keep,
-                    quantize: None,
-                    expand: Expand::One,
-                }],
-                next_id: base.next_id,
-                working_color_space: base.working_color_space,
-            }
-        };
+        let prefix = kura_engine::doc::backbone_prefix(&base, at)
+            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
 
-        // C7：`base[..at]` の前置ノードで空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
+        // C7：`base` の背骨 `at` より前で空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
         let needs_space_id = recipe.bindings.iter().any(|b| {
             matches!(
                 b.from,
@@ -1173,9 +1098,18 @@ pub(super) fn apply_preset_step(
             .library
             .db()
             .read(|c| super::super::batch::facts_of(c, item_id))?;
-        let inst = editor
+        let (inst, inserted) = editor
             .runtime
-            .preview(|e| e.instantiate(&prefix, &recipe, &head_shapes, &facts))
+            .preview(|e| {
+                e.instantiate_at(
+                    &base,
+                    &recipe,
+                    at,
+                    ComposeOutput::KeepBase,
+                    &head_shapes,
+                    &facts,
+                )
+            })
             .map_err(|e| match e {
                 BindError::Invalid(issues) => EditorError::Invalid {
                     message: "この画像にはプリセットの結び付けを当てられません".into(),
@@ -1190,41 +1124,7 @@ pub(super) fn apply_preset_step(
                     issues: Vec::new(),
                 },
             })?;
-        let inserted: Vec<NodeId> = inst.graph.nodes[prefix.nodes.len()..]
-            .iter()
-            .map(|n| n.id)
-            .collect();
-        let mut graph = inst.graph;
-        let [base_out] = base.outputs.as_slice() else {
-            return Err(EditorError::Failed("文書に出力がありません".into()));
-        };
-        let recipe_out = graph
-            .outputs
-            .first()
-            .map(|o| o.from)
-            .ok_or_else(|| EditorError::Failed("プリセットの出力がありません".into()))?;
-        if !is_tail {
-            for (idx, n) in base.nodes[at..].iter().enumerate() {
-                let mut cloned = n.clone();
-                if idx == 0
-                    && let Some(first) = cloned.inputs.first_mut()
-                {
-                    *first = recipe_out;
-                }
-                graph.nodes.push(cloned);
-            }
-        }
-        // KeepBase：出力形式・量子化は常に現在の文書を維持する
-        graph.outputs = vec![OutputSpec {
-            id: base_out.id,
-            from: if is_tail { recipe_out } else { base_out.from },
-            format: base_out.format.clone(),
-            quantize: base_out.quantize,
-            expand: base_out.expand.clone(),
-        }];
-        canonical_len_within(&graph, MAX_DOC_BYTES)
-            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
-        (graph, inserted)
+        (inst.graph, inserted)
     };
 
     editor

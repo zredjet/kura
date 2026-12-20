@@ -285,6 +285,132 @@ fn model_node(g: &mut Graph, id: NodeId) -> Result<&mut kura_engine::Node, Engin
         .ok_or_else(|| model_bad("ノードがない"))
 }
 
+struct ModelUnit {
+    prev: PortRef,
+    nodes: BTreeSet<NodeId>,
+    entry_ports: Vec<(NodeId, usize)>,
+}
+
+/// 素朴な参照モデル用の `BackboneUnit` 抽出（docs/editing.md §21.4 を文書 `Graph` 上で独立実装）。
+fn model_backbone_unit(
+    g: &Graph,
+    source: PortRef,
+    chain: &[NodeId],
+    idx: usize,
+) -> Result<ModelUnit, EngineError> {
+    let rep = *chain.get(idx).ok_or_else(|| model_bad("背骨添字"))?;
+    let prev = if idx == 0 {
+        source
+    } else {
+        PortRef::Node { id: chain[idx - 1] }
+    };
+    let by_id: BTreeMap<NodeId, &kura_engine::Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
+    let rep_node = *by_id.get(&rep).ok_or_else(|| model_bad("ノードがない"))?;
+    if !matches!(
+        rep_node.op.as_str(),
+        "layer.blend" | "mask.fill" | "mask.erase"
+    ) {
+        return Ok(ModelUnit {
+            prev,
+            nodes: BTreeSet::from([rep]),
+            entry_ports: vec![(rep, 0)],
+        });
+    }
+    let backbone_set: BTreeSet<NodeId> = chain.iter().copied().collect();
+    let mut private: BTreeSet<NodeId> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = Vec::new();
+    let visit = |p: PortRef,
+                 private: &mut BTreeSet<NodeId>,
+                 stack: &mut Vec<NodeId>|
+     -> Result<(), EngineError> {
+        if p == prev {
+            return Ok(());
+        }
+        if idx > 0 && p == source {
+            return Err(model_bad("先頭入力跨ぎ"));
+        }
+        if let PortRef::Node { id } = p {
+            if backbone_set.contains(&id) {
+                return Err(model_bad("他背骨ノード跨ぎ"));
+            }
+            if !by_id.contains_key(&id) {
+                return Err(model_bad("未知ノード"));
+            }
+            if private.insert(id) {
+                stack.push(id);
+            }
+        }
+        Ok(())
+    };
+    for &p in rep_node.inputs.iter().skip(1) {
+        visit(p, &mut private, &mut stack)?;
+    }
+    while let Some(cur) = stack.pop() {
+        for &p in &by_id[&cur].inputs {
+            visit(p, &mut private, &mut stack)?;
+        }
+    }
+    let mut nodes = private.clone();
+    nodes.insert(rep);
+    if !private.is_empty() {
+        for n in &g.nodes {
+            if !nodes.contains(&n.id)
+                && n.inputs
+                    .iter()
+                    .any(|p| matches!(*p, PortRef::Node { id } if private.contains(&id)))
+            {
+                return Err(model_bad("共有枝"));
+            }
+        }
+        for o in &g.outputs {
+            if matches!(o.from, PortRef::Node { id } if private.contains(&id)) {
+                return Err(model_bad("出力参照枝"));
+            }
+        }
+    }
+    let mut entry_ports = Vec::new();
+    for &nid in &nodes {
+        for (k, &p) in by_id[&nid].inputs.iter().enumerate() {
+            if p == prev {
+                entry_ports.push((nid, k));
+            }
+        }
+    }
+    Ok(ModelUnit {
+        prev,
+        nodes,
+        entry_ports,
+    })
+}
+
+fn model_check_exclusive(
+    g: &Graph,
+    unit_nodes: &BTreeSet<NodeId>,
+    rep: NodeId,
+    allowed: Option<&[(NodeId, usize)]>,
+) -> Result<(), EngineError> {
+    let target = PortRef::Node { id: rep };
+    let ok: BTreeSet<(NodeId, usize)> = allowed
+        .map(|a| a.iter().copied().collect())
+        .unwrap_or_default();
+    let bad_node = g.nodes.iter().any(|n| {
+        !unit_nodes.contains(&n.id)
+            && n.inputs
+                .iter()
+                .enumerate()
+                .any(|(k, &p)| p == target && !ok.contains(&(n.id, k)))
+    });
+    let bad_out = g
+        .outputs
+        .iter()
+        .enumerate()
+        .any(|(oi, o)| o.from == target && !(oi == 0 && allowed.is_none()));
+    if bad_node || bad_out {
+        return Err(model_bad("参照されている"));
+    }
+    Ok(())
+}
+
 /// 手を素朴に当てる（文書を写して書き換え、全体を確かめる）。
 fn model_apply(
     engine: &Engine,
@@ -327,11 +453,13 @@ fn model_apply(
             } else {
                 PortRef::Node { id: chain[*at - 1] }
             };
-            let succ = chain.get(*at).copied();
             let mut inputs = vec![prev];
             inputs.extend(extra_inputs.iter().copied());
-            if let Some(sid) = succ {
-                model_node(&mut g, sid)?.inputs[0] = PortRef::Node { id };
+            if *at < chain.len() {
+                let succ_unit = model_backbone_unit(&g, source, &chain, *at)?;
+                for (nid, k) in succ_unit.entry_ports {
+                    model_node(&mut g, nid)?.inputs[k] = PortRef::Node { id };
+                }
             } else {
                 g.outputs[0].from = PortRef::Node { id };
             }
@@ -356,33 +484,18 @@ fn model_apply(
                 .iter()
                 .position(|id| *id == *node)
                 .ok_or_else(|| model_bad("背骨でない"))?;
-            let prev = if pos == 0 {
-                source
+            let unit = model_backbone_unit(&g, source, &chain, pos)?;
+            if pos + 1 < chain.len() {
+                let succ_unit = model_backbone_unit(&g, source, &chain, pos + 1)?;
+                model_check_exclusive(&g, &unit.nodes, *node, Some(&succ_unit.entry_ports))?;
+                for (nid, k) in succ_unit.entry_ports {
+                    model_node(&mut g, nid)?.inputs[k] = unit.prev;
+                }
             } else {
-                PortRef::Node { id: chain[pos - 1] }
-            };
-            let succ = chain.get(pos + 1).copied();
-            let r = PortRef::Node { id: *node };
-            if g.nodes.iter().any(|n| {
-                n.id != *node
-                    && n.inputs
-                        .iter()
-                        .enumerate()
-                        .any(|(k, x)| *x == r && !(k == 0 && Some(n.id) == succ))
-            }) || g
-                .outputs
-                .iter()
-                .enumerate()
-                .any(|(oi, o)| o.from == r && !(oi == 0 && succ.is_none()))
-            {
-                return Err(model_bad("参照されている"));
+                model_check_exclusive(&g, &unit.nodes, *node, None)?;
+                g.outputs[0].from = unit.prev;
             }
-            g.nodes.retain(|n| n.id != *node);
-            if let Some(sid) = succ {
-                model_node(&mut g, sid)?.inputs[0] = prev;
-            } else {
-                g.outputs[0].from = prev;
-            }
+            g.nodes.retain(|n| !unit.nodes.contains(&n.id));
             model_topo_dfs(&mut g)?;
         }
         Edit::MoveNode { node, to } => {
@@ -400,15 +513,42 @@ fn model_apply(
             if *to == from_pos {
                 return Ok((head.clone(), None, None));
             }
-            let mut new_chain = chain;
+            let moved_unit = model_backbone_unit(&g, source, &chain, from_pos)?;
+            if from_pos + 1 < chain.len() {
+                let old_succ = model_backbone_unit(&g, source, &chain, from_pos + 1)?;
+                model_check_exclusive(&g, &moved_unit.nodes, *node, Some(&old_succ.entry_ports))?;
+            } else {
+                model_check_exclusive(&g, &moved_unit.nodes, *node, None)?;
+            }
+            let mut new_chain = chain.clone();
             let moved = new_chain.remove(from_pos);
             new_chain.insert(*to, moved);
-            let mut prev = source;
-            for &id in &new_chain {
-                model_node(&mut g, id)?.inputs[0] = prev;
-                prev = PortRef::Node { id };
+            let mut old_prev = BTreeMap::new();
+            let mut p = source;
+            for &id in &chain {
+                old_prev.insert(id, p);
+                p = PortRef::Node { id };
             }
-            g.outputs[0].from = prev;
+            let mut new_prev = BTreeMap::new();
+            let mut p = source;
+            for &id in &new_chain {
+                new_prev.insert(id, p);
+                p = PortRef::Node { id };
+            }
+            let out0 = p;
+            let mut rewires = Vec::new();
+            for (old_idx, &cid) in chain.iter().enumerate() {
+                if old_prev[&cid] != new_prev[&cid] {
+                    let u = model_backbone_unit(&g, source, &chain, old_idx)?;
+                    for ep in u.entry_ports {
+                        rewires.push((ep, new_prev[&cid]));
+                    }
+                }
+            }
+            for ((nid, k), want) in rewires {
+                model_node(&mut g, nid)?.inputs[k] = want;
+            }
+            g.outputs[0].from = out0;
             model_topo_dfs(&mut g)?;
         }
         Edit::InsertSubgraph { nodes, splice } => {
@@ -3183,4 +3323,238 @@ fn sessions_and_snapshots_are_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<EditSession>();
     check::<Snapshot>();
+}
+
+/// M21 段 3（E33・E71）：マスク付き調整ダイヤモンド・`mask.fill`・`mask.erase`・非単位共有枝を混ぜた
+/// ランダム編集列（`AddNode`/`RemoveNode`/`MoveNode`/`InsertSubgraph`/`RemoveSubgraph`/`Undo`/`Redo`/`Preview`）で、
+/// `EditSession` が素朴な参照モデル `Model` と 100% 一致することを確かめる。
+#[test]
+fn m21_backbone_unit_random_sequences_match_model() {
+    let engine = Engine::new().unwrap();
+    let mut ok_add = 0usize;
+    let mut ok_rm = 0usize;
+    let mut ok_mv = 0usize;
+    let mut rej_rm = 0usize;
+    let mut rej_mv = 0usize;
+    for seed in 0..12u64 {
+        let mut r = determinism::rng(0x0021_3000 + seed);
+        let start = chain(&[("adjust.exposure", json!({ "ev": 0.1 }))]);
+        let mut s = EditSession::open(
+            &engine,
+            &start,
+            Digest([3; 32]),
+            HistoryLimits {
+                max_steps: 200,
+                max_bytes: u64::MAX,
+            },
+        )
+        .unwrap();
+        let mut m = Model::new(&start, 200);
+        for step in 0..120 {
+            let ctx = format!("m21 seed={seed} step={step}");
+            let cur = m.head().clone();
+            let backbone = model_backbone(&cur)
+                .ok()
+                .map(|(_, c)| c)
+                .unwrap_or_default();
+            let base = cur.outputs[0].from;
+            let base_sg = match base {
+                PortRef::Input { id } => SubgraphPort::Input { id },
+                PortRef::Node { id } => SubgraphPort::Node { id },
+            };
+            let edit_opt: Option<Edit> = match below(&mut r, 14) {
+                // マスク付き調整ダイヤモンド（layer.blend + adjust + mask.shape + mask.refine）を末尾挿入
+                0 | 1 => Some(Edit::InsertSubgraph {
+                    nodes: vec![
+                        SubgraphNode {
+                            op: "adjust.tone".into(),
+                            v: 1,
+                            params: json!({ "contrast": 15.0 }),
+                            inputs: vec![base_sg],
+                            seed: None,
+                            enabled: true,
+                        },
+                        SubgraphNode {
+                            op: "mask.shape".into(),
+                            v: 1,
+                            params: json!({
+                                "kind": "rect",
+                                "rect": { "x": 0, "y": 0, "w": 2048, "h": 2048 },
+                                "antialias": true,
+                                "format": "gray8"
+                            }),
+                            inputs: vec![base_sg],
+                            seed: None,
+                            enabled: true,
+                        },
+                        SubgraphNode {
+                            op: "mask.refine".into(),
+                            v: 1,
+                            params: json!({ "morph": 0, "feather": 1.0, "invert": false }),
+                            inputs: vec![SubgraphPort::New { index: 1 }],
+                            seed: None,
+                            enabled: true,
+                        },
+                        SubgraphNode {
+                            op: "layer.blend".into(),
+                            v: 1,
+                            params: json!({ "mode": "normal", "opacity": 0.8 }),
+                            inputs: vec![
+                                base_sg,
+                                SubgraphPort::New { index: 0 },
+                                SubgraphPort::New { index: 2 },
+                            ],
+                            seed: None,
+                            enabled: true,
+                        },
+                    ],
+                    splice: Some(SubgraphSplice::Output {
+                        output: OutputId(0),
+                        new_index: 3,
+                    }),
+                }),
+                // mask.fill / mask.erase 単位（color_range 枝）
+                2 | 3 => {
+                    let is_fill = chance(&mut r, 50);
+                    Some(Edit::InsertSubgraph {
+                        nodes: vec![
+                            SubgraphNode {
+                                op: "mask.color_range".into(),
+                                v: 1,
+                                params: json!({ "color": [120, 100, 80], "tolerance": 40, "softness": 10 }),
+                                inputs: vec![base_sg],
+                                seed: None,
+                                enabled: true,
+                            },
+                            if is_fill {
+                                SubgraphNode {
+                                    op: "mask.fill".into(),
+                                    v: 1,
+                                    params: json!({ "color": [200, 40, 40, 255], "opacity": 0.6, "blend": "over" }),
+                                    inputs: vec![base_sg, SubgraphPort::New { index: 0 }],
+                                    seed: None,
+                                    enabled: true,
+                                }
+                            } else {
+                                SubgraphNode {
+                                    op: "mask.erase".into(),
+                                    v: 1,
+                                    params: json!({ "opacity": 0.5 }),
+                                    inputs: vec![base_sg, SubgraphPort::New { index: 0 }],
+                                    seed: None,
+                                    enabled: true,
+                                }
+                            },
+                        ],
+                        splice: Some(SubgraphSplice::Output {
+                            output: OutputId(0),
+                            new_index: 1,
+                        }),
+                    })
+                }
+                // 意図的な非単位共有枝（古い背骨ノードを跨いで参照する layer.blend）
+                4 if backbone.len() >= 2 => {
+                    let old_id = backbone[below(&mut r, (backbone.len() - 1) as u64) as usize];
+                    Some(Edit::InsertSubgraph {
+                        nodes: vec![
+                            SubgraphNode {
+                                op: "adjust.exposure".into(),
+                                v: 1,
+                                params: json!({ "ev": -0.2 }),
+                                inputs: vec![SubgraphPort::Node { id: old_id }],
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "layer.blend".into(),
+                                v: 1,
+                                params: json!({ "mode": "normal", "opacity": 0.4 }),
+                                inputs: vec![base_sg, SubgraphPort::New { index: 0 }],
+                                seed: None,
+                                enabled: true,
+                            },
+                        ],
+                        splice: Some(SubgraphSplice::Output {
+                            output: OutputId(0),
+                            new_index: 1,
+                        }),
+                    })
+                }
+                // AddNode（背骨の任意位置へ挿入）
+                5 | 6 => Some(Edit::AddNode {
+                    at: below(&mut r, backbone.len() as u64 + 1) as usize,
+                    op: "adjust.invert".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                }),
+                // RemoveNode（背骨上の単位または枝ノード）
+                7 | 8 if !cur.nodes.is_empty() => {
+                    let nid = if !backbone.is_empty() && chance(&mut r, 80) {
+                        backbone[below(&mut r, backbone.len() as u64) as usize]
+                    } else {
+                        cur.nodes[below(&mut r, cur.nodes.len() as u64) as usize].id
+                    };
+                    Some(Edit::RemoveNode { node: nid })
+                }
+                // MoveNode（背骨上の単位を別位置へ）
+                9..=11 if !backbone.is_empty() => {
+                    let nid = backbone[below(&mut r, backbone.len() as u64) as usize];
+                    let to = below(&mut r, backbone.len() as u64) as usize;
+                    Some(Edit::MoveNode { node: nid, to })
+                }
+                // Undo / Redo
+                12 => {
+                    assert_eq!(s.undo(), m.undo(), "{ctx}: undo");
+                    None
+                }
+                _ => {
+                    assert_eq!(s.redo(), m.redo(), "{ctx}: redo");
+                    None
+                }
+            };
+            if let Some(e) = edit_opt {
+                if chance(&mut r, 25) {
+                    let a = s.preview(&engine, e.clone()).map_err(|err| kind(&err));
+                    let b = m.preview(&engine, &e).map_err(|err| kind(&err));
+                    assert_eq!(a, b, "{ctx}: preview {e:?}");
+                    if chance(&mut r, 50) {
+                        assert_eq!(
+                            s.commit_preview(CommitMode::Step).unwrap(),
+                            m.commit_preview(CommitMode::Step),
+                            "{ctx}: commit_preview"
+                        );
+                    } else {
+                        assert_eq!(s.cancel_preview(), m.cancel(), "{ctx}: cancel_preview");
+                    }
+                } else {
+                    let a = s
+                        .commit(&engine, e.clone(), CommitMode::Step)
+                        .map_err(|err| kind(&err));
+                    let b = m
+                        .commit(&engine, &e, CommitMode::Step)
+                        .map_err(|err| kind(&err));
+                    assert_eq!(a, b, "{ctx}: commit {e:?}");
+                    match (&e, &a) {
+                        (Edit::AddNode { .. }, Ok(c)) if !c.noop => ok_add += 1,
+                        (Edit::RemoveNode { .. }, Ok(c)) if !c.noop => ok_rm += 1,
+                        (Edit::RemoveNode { .. }, Err(_)) => rej_rm += 1,
+                        (Edit::MoveNode { .. }, Ok(c)) if !c.noop => ok_mv += 1,
+                        (Edit::MoveNode { .. }, Err(_)) => rej_mv += 1,
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(snap_json(s.current()), json_of(m.current()), "{ctx}");
+            assert_eq!(snap_json(s.head()), json_of(m.head()), "{ctx}");
+            assert_eq!((s.rev(), s.head_rev()), (m.rev(), m.head_rev()), "{ctx}");
+            check_invariants(&engine, &s);
+        }
+    }
+    assert!(ok_add >= 20, "ok_add={ok_add}");
+    assert!(ok_rm >= 20, "ok_rm={ok_rm}");
+    assert!(ok_mv >= 20, "ok_mv={ok_mv}");
+    assert!(rej_rm >= 5, "rej_rm={rej_rm}");
+    assert!(rej_mv >= 5, "rej_mv={rej_mv}");
 }

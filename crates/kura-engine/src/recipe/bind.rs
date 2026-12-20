@@ -11,7 +11,7 @@
 //!   結び付けの並び。浮動小数はピボットの `f64::floor` だけ（IEEE で一意）、秒の直しは整数（i128）。種は変えない。
 //! - 版の文書には具体的な値だけが残る。作り直しは文書だけから描き、結び付けを解き直さない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,8 @@ use super::{
 };
 use crate::digest::{Digest, canonical_within, hash_canonical};
 use crate::doc::{
-    self, Expand, FormatChoice, Graph, InputId, NodeId, OutputId, OutputSpec, PortRef,
+    self, ComposeOutput, Expand, FormatChoice, Graph, InputId, Node, NodeId, OutputId, OutputSpec,
+    PortRef,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::mapping::{SpaceMap, TimeMap};
@@ -222,13 +223,54 @@ pub(super) fn check_binding(reg: &Registry, graph: &Graph, b: &Binding, issues: 
     }
 }
 
-/// `g` のノード `upto` 個だけを残し、出力を `from` にした文書（前の部分の文書）。出力は形式を決めず量子化しない。
-fn prefix(g: &Graph, upto: usize, from: PortRef) -> Graph {
+/// ポート `from` へ到達する上流ノードだけを取り出した一時文書（DAG の兄弟枝や後置ノードの未解決引数に影響されず compile できる）。
+fn prefix_for(g: &Graph, from: PortRef) -> Graph {
+    let mut keep: BTreeSet<NodeId> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = Vec::new();
+    if let PortRef::Node { id } = from {
+        keep.insert(id);
+        stack.push(id);
+    }
+    let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
+    while let Some(id) = stack.pop() {
+        if let Some(n) = by_id.get(&id) {
+            for &r in &n.inputs {
+                if let PortRef::Node { id: dep } = r
+                    && keep.insert(dep)
+                {
+                    stack.push(dep);
+                }
+            }
+        }
+    }
+    let nodes: Vec<Node> = g
+        .nodes
+        .iter()
+        .filter(|n| keep.contains(&n.id))
+        .cloned()
+        .collect();
+    let mut used_inputs: BTreeSet<InputId> = BTreeSet::new();
+    for n in &nodes {
+        for &r in &n.inputs {
+            if let PortRef::Input { id } = r {
+                used_inputs.insert(id);
+            }
+        }
+    }
+    if let PortRef::Input { id } = from {
+        used_inputs.insert(id);
+    }
+    let inputs: Vec<crate::doc::InputSlot> = g
+        .inputs
+        .iter()
+        .filter(|s| s.role == crate::doc::InputRole::Primary || used_inputs.contains(&s.id))
+        .cloned()
+        .collect();
     Graph {
         schema: g.schema,
         rules: g.rules,
-        inputs: g.inputs.clone(),
-        nodes: g.nodes.iter().take(upto).cloned().collect(),
+        inputs,
+        nodes,
         outputs: vec![OutputSpec {
             id: OutputId(0),
             from,
@@ -296,19 +338,55 @@ impl Engine {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
-        let mut g = doc::compose(base, &recipe.graph).map_err(BindError::Recipe)?;
+        let g = doc::compose(base, &recipe.graph).map_err(BindError::Recipe)?;
+        self.resolve_bindings(g, base.next_id, recipe, inputs, facts)
+    }
+
+    /// レシピを `base` の背骨単位添字 `at`（`0..=backbone.len()`）へ差し込み、結び付けを解決する（M21 段 3）。
+    ///
+    /// - `doc::compose_at` で途中挿入・DFS 再整列したあとの文書からシフト後 `NodeId` で結び付け先を引く。
+    /// - `Moved` 検査は挿入レシピ内（`base.next_id` 以降）のみを対象とし、`base` の `0..at` 側の空間・時刻変化は
+    ///   呼び出し側（[`doc::backbone_prefix`]＋`Plan::space_chain`／`Plan::time_chain`）が検証する契約とする。
+    /// - 戻り値は `(解決済み文書と結び付け記録, 挿入されたレシピノードの新しい ID 列［元のレシピ順］)`。
+    pub fn instantiate_at(
+        &self,
+        base: &Graph,
+        recipe: &Recipe,
+        at: usize,
+        output: ComposeOutput,
+        inputs: &BTreeMap<InputId, Shape>,
+        facts: &Facts,
+    ) -> Result<(Instance, Vec<NodeId>), BindError> {
+        if recipe.kind != RecipeKind::Each {
+            return Err(BindError::Kind);
+        }
+        self.check_recipe(recipe).map_err(BindError::Recipe)?;
+        let (g, inserted) =
+            doc::compose_at(base, &recipe.graph, at, output).map_err(BindError::Recipe)?;
+        let inst = self.resolve_bindings(g, base.next_id, recipe, inputs, facts)?;
+        Ok((inst, inserted))
+    }
+
+    /// 継ぎ足し済みの文書 `g` に含まれるレシピノード（`offset` だけ ID をずらしたもの）の結び付けを解決する。
+    fn resolve_bindings(
+        &self,
+        mut g: Graph,
+        offset: u32,
+        recipe: &Recipe,
+        inputs: &BTreeMap<InputId, Shape>,
+        facts: &Facts,
+    ) -> Result<Instance, BindError> {
         let mut bound = Vec::new();
         if recipe.bindings.is_empty() {
             return Ok(Instance { graph: g, bound });
         }
-        let offset = base.next_id;
         let shift = |id: NodeId| {
             id.0.checked_add(offset).map(NodeId).ok_or_else(|| {
                 BindError::Recipe(EngineError::Limit("ノードの ID を使い切りました".into()))
             })
         };
-        // 結び付けのあるノードを文書の順に 1 つずつ
-        for (index, rnode) in recipe.graph.nodes.iter().enumerate() {
+        // 結び付けのあるノードをレシピの位相順に 1 つずつ（DFS 再整列後もシフト後 NodeId で位置を引く）
+        for rnode in &recipe.graph.nodes {
             let mine: Vec<&Binding> = recipe
                 .bindings
                 .iter()
@@ -318,8 +396,12 @@ impl Engine {
                 continue;
             };
             let id = shift(rnode.id)?;
-            let pos = base.nodes.len() + index;
-            let Some(input0) = g.nodes.get(pos).and_then(|n| n.inputs.first()).copied() else {
+            let Some(pos) = g.nodes.iter().position(|n| n.id == id) else {
+                return Err(BindError::Invalid(Issues::one(
+                    Issue::error(IssueCode::BadGraph, "結び付けのノードが文書にありません").at(id),
+                )));
+            };
+            let Some(input0) = g.nodes[pos].inputs.first().copied() else {
                 return Err(BindError::Invalid(Issues::one(
                     Issue::error(
                         IssueCode::BadInput,
@@ -328,9 +410,9 @@ impl Engine {
                     .at(id),
                 )));
             };
-            // 1：入力の形（前の部分の文書の推論。前のノードの結び付けは済んでいる）
+            // 1：入力の形（上流サブグラフの推論。上流の結び付けは済んでいる）
             let before = self
-                .compile(&prefix(&g, pos, input0), inputs)
+                .compile(&prefix_for(&g, input0), inputs)
                 .map_err(BindError::Invalid)?;
             let Some((_, shape)) = before.output_shapes().first().copied() else {
                 return Err(BindError::Invalid(Issues::one(Issue::error(
@@ -369,7 +451,7 @@ impl Engine {
                 });
             }
             // 4：そのノードまでを確かめる（引数の範囲・操作の検証）
-            if let Err(issues) = self.compile(&prefix(&g, pos + 1, PortRef::Node { id }), inputs) {
+            if let Err(issues) = self.compile(&prefix_for(&g, PortRef::Node { id }), inputs) {
                 let param = issues
                     .0
                     .iter()
@@ -515,19 +597,22 @@ fn moved(
             None => break,
         }
     }
-    // 2：鎖のノードの写し方（計画を 1 度だけ走査する）。計画にないノードで止める
-    let ids: std::collections::BTreeSet<NodeId> = chain.iter().copied().collect();
+    // 2：鎖のノードの写し方（計画を 1 度だけ走査する）。計画にないノードで止める。
+    //    0 入力ノード（image.blank 等）は元の入力座標・時刻との対応を断つため非恒等として扱う。
+    let ids: BTreeSet<NodeId> = chain.iter().copied().collect();
     let maps = before.nodes_maps(&ids);
     let mut by = None;
     for id in chain {
         let Some((space, time_map)) = maps.get(&id) else {
             break;
         };
-        let identity = if time {
-            *time_map == TimeMap::Identity
-        } else {
-            *space == SpaceMap::Identity
-        };
+        let has_input0 = index.get(&id).is_some_and(|n| !n.inputs.is_empty());
+        let identity = has_input0
+            && if time {
+                *time_map == TimeMap::Identity
+            } else {
+                *space == SpaceMap::Identity
+            };
         if !identity {
             by = Some(id);
         }
