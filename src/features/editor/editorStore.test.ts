@@ -6,9 +6,12 @@ import {
   type EditStatusDto,
   type EditStepResultDto,
   type EditImageView,
+  type EditSelectionDto,
+  type EditSelectionResultDto,
   histogramEdit,
   openEdit,
   sampleEdit,
+  selectionOpEdit,
   stepEdit,
   viewEdit,
 } from '../../ipc/edit';
@@ -36,7 +39,13 @@ import {
   useEditorStore,
 } from './editorStore';
 import {
+  applySelectionAdjust,
+  applySelectionErase,
+  applySelectionFill,
   cancelCrop,
+  cancelSelectionRefine,
+  commitSelectionPolygon,
+  commitSelectionRect,
   confirmCrop,
   editorController,
   fillAt,
@@ -44,6 +53,7 @@ import {
   HISTOGRAM_OPEN_KEY,
   nudgeCropRect,
   pickWhiteBalanceAt,
+  previewSelectionRefine,
   requestHistogram,
   requestNodeHistogram,
   sampleAt,
@@ -51,6 +61,7 @@ import {
   setCropRect,
   setEditorFrame,
   setHistogramOpen,
+  setSelectionDraft,
   startCompare,
   startCrop,
   stopCompare,
@@ -67,6 +78,7 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   stepEdit: vi.fn(),
   viewEdit: vi.fn(),
   sampleEdit: vi.fn(),
+  selectionOpEdit: vi.fn(),
   histogramEdit: vi.fn(async () => null),
   compareViewEdit: vi.fn(async () => ({
     type: 'shown',
@@ -311,13 +323,16 @@ describe('手', () => {
     vi.mocked(viewEdit).mockClear();
   });
 
-  it('⌘Z・⇧⌘Z は undo・redo の手を送る（出している要求があれば、まとめて次に送る）', async () => {
+  it('⌘Z・⇧⌘Z は画像エディタでは unifiedUndo・unifiedRedo の手を送る（出している要求があれば、まとめて次に送る）', async () => {
     editorUndo();
     editorRedo();
     editorUndo();
     await flush();
     const steps = vi.mocked(stepEdit).mock.calls.map((c) => c[1]);
-    expect(steps).toEqual([[{ type: 'undo' }], [{ type: 'redo' }, { type: 'undo' }]]);
+    expect(steps).toEqual([
+      [{ type: 'unifiedUndo' }],
+      [{ type: 'unifiedRedo' }, { type: 'unifiedUndo' }],
+    ]);
     expect(stepEdit).toHaveBeenCalledWith(
       'aa01',
       expect.anything(),
@@ -697,7 +712,7 @@ describe('切り抜き', () => {
     await flush();
     expect(vi.mocked(stepEdit).mock.calls.flatMap((c) => c[1])).toEqual([
       { type: 'cancelPreview' },
-      { type: 'undo' },
+      { type: 'unifiedUndo' },
     ]);
     expect(useImageStore.getState().crop).toBeNull();
   });
@@ -1283,11 +1298,390 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
         ms: 1,
       },
     });
+    // Minor 8: startCrop() は比較表示と作成中の selectionDraft を解除する
+    setSelectionDraft({
+      kind: 'polygon',
+      points: [[1, 1]],
+      cursor: [5, 5],
+      combine: 'replace',
+    });
     await startCompare('original', 'key');
     expect(useImageStore.getState().compare).not.toBeNull();
     startCrop();
     expect(useImageStore.getState().compare).toBeNull();
+    expect(useImageStore.getState().selectionDraft).toBeNull();
     expect(useImageStore.getState().crop).not.toBeNull();
     cancelCrop();
+
+    // Minor 8: toggleWhiteBalancePick() も作成中の selectionDraft を解除する
+    setSelectionDraft({
+      kind: 'polygon',
+      points: [[2, 2]],
+      cursor: [6, 6],
+      combine: 'replace',
+    });
+    vi.mocked(compareViewEdit).mockResolvedValueOnce({
+      type: 'shown',
+      view: {
+        key: '0123456789abcdef',
+        rev: 1,
+        level: 0,
+        fallback: null,
+        fullWidth: 64,
+        fullHeight: 32,
+        width: 64,
+        height: 32,
+        frames: unmappableView.frames,
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        tile: 256,
+        changed: { type: 'all' },
+        mapping: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 },
+        ms: 1,
+      },
+    });
+    toggleWhiteBalancePick(5);
+    expect(useImageStore.getState().selectionDraft).toBeNull();
+    await flush();
+    toggleWhiteBalancePick(5);
+  });
+});
+
+describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5）', () => {
+  const activeSel = (over: Partial<EditSelectionDto> = {}): EditSelectionDto => ({
+    active: true,
+    provisional: false,
+    gen: 1,
+    level: 0,
+    fullWidth: 64,
+    fullHeight: 32,
+    width: 64,
+    height: 32,
+    tile: 256,
+    bounds: { x: 4, y: 4, w: 20, h: 16 },
+    tiles: [[0, 0]],
+    empty: false,
+    refine: { morph: 0, feather: null, invert: false },
+    canUndo: true,
+    canRedo: false,
+    unifiedCanUndo: true,
+    unifiedCanRedo: false,
+    ...over,
+  });
+
+  beforeEach(async () => {
+    vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
+    vi.mocked(stepEdit).mockResolvedValue(result());
+    await openEditor(item());
+    await flush();
+    vi.mocked(stepEdit).mockClear();
+    vi.mocked(selectionOpEdit).mockClear();
+  });
+
+  it('確定 edit_selection_op の完了前に送った edit_step（unifiedUndo / 適用手）は追い越さず FIFO 直列化される', async () => {
+    const order: string[] = [];
+    let resolveSel!: (v: EditSelectionResultDto) => void;
+    vi.mocked(selectionOpEdit).mockImplementationOnce(
+      () =>
+        new Promise<EditSelectionResultDto>((r) => {
+          order.push('sel:start');
+          resolveSel = (v) => {
+            order.push('sel:end');
+            r(v);
+          };
+        }),
+    );
+    vi.mocked(stepEdit).mockImplementationOnce(async () => {
+      order.push('step:start');
+      return result({ selection: activeSel({ active: false, empty: true, gen: 0, tiles: [] }) });
+    });
+
+    const p = commitSelectionRect({ x: 0, y: 0, w: 2560, h: 2560 }, 'replace');
+    // 確定選択が応答する前に ⌘Z（unifiedUndo）を送る → stepEdit はまだ発火しない
+    editorUndo();
+    expect(order).toEqual(['sel:start']);
+    expect(stepEdit).not.toHaveBeenCalled();
+
+    // 確定選択が完了した直後に FIFO で stepEdit が発火し、結果の selection が同期される
+    resolveSel({ type: 'shown', selection: activeSel({ gen: 3 }) });
+    await p;
+    await flush();
+    await flush();
+    expect(order).toEqual(['sel:start', 'sel:end', 'step:start']);
+    expect(useImageStore.getState().selection?.active).toBe(false);
+  });
+
+  it('preview: true は単一スロット最新合流かつ serialTail と直列化され、確定／キャンセルへの逆転到達を完全に防ぐ（C3）', async () => {
+    const sent: string[] = [];
+    let resolveP1!: (v: EditSelectionResultDto) => void;
+    let resolveP3!: (v: EditSelectionResultDto) => void;
+    vi.mocked(selectionOpEdit)
+      .mockImplementationOnce((_s, op) => {
+        sent.push(`preview:${op.type === 'refine' ? op.feather : -1}`);
+        return new Promise<EditSelectionResultDto>((r) => {
+          resolveP1 = r;
+        });
+      })
+      .mockImplementationOnce((_s, op) => {
+        sent.push(`preview:${op.type === 'refine' ? op.feather : -1}`);
+        return new Promise<EditSelectionResultDto>((r) => {
+          resolveP3 = r;
+        });
+      })
+      .mockImplementationOnce(async (_s, op) => {
+        sent.push(`confirm:${op.type}`);
+        return { type: 'shown', selection: activeSel({ gen: 9, provisional: false }) };
+      });
+
+    // 1. P1 送信中に P2・P3 が連続到着 → P2 は送信されず即 null 解決、P3 が P1 完了後に送信される
+    const p1 = previewSelectionRefine(0, 4, false);
+    const p2 = previewSelectionRefine(0, 8, false);
+    const p3 = previewSelectionRefine(0, 12, false);
+    expect(sent).toEqual(['preview:4']);
+    expect(await p2).toBeNull();
+
+    resolveP1({ type: 'shown', selection: activeSel({ gen: 2, provisional: true }) });
+    await p1;
+    await flush();
+    expect(sent).toEqual(['preview:4', 'preview:12']);
+    // すでに新しい P3 があるため、古い P1 の応答（gen: 2）は UI を上書きしない
+    expect(useImageStore.getState().selection).toBeNull();
+
+    // 2. P3 実行中に未送信 P4 が来た直後に CancelPreview（確定）が到着 → P4 を破棄し、P3 完了後に CancelPreview が送信される
+    const p4 = previewSelectionRefine(0, 20, false);
+    const cancel = cancelSelectionRefine();
+    expect(await p4).toBeNull();
+    expect(sent).toEqual(['preview:4', 'preview:12']);
+
+    resolveP3({ type: 'shown', selection: activeSel({ gen: 3, provisional: true }) });
+    await p3;
+    await cancel;
+    expect(sent).toEqual(['preview:4', 'preview:12', 'confirm:cancelPreview']);
+    expect(useImageStore.getState().selection?.gen).toBe(9);
+    expect(useImageStore.getState().selection?.provisional).toBe(false);
+  });
+
+  it('preview: true 実行中に applySelectionFill（stepEdit）が来ても preview 完了後に実行され順序逆転しない（C3）', async () => {
+    useImageStore.setState({ selection: activeSel({ gen: 4 }) });
+    const order: string[] = [];
+    let resolveP1!: (v: EditSelectionResultDto) => void;
+    vi.mocked(selectionOpEdit).mockImplementationOnce(
+      () =>
+        new Promise<EditSelectionResultDto>((r) => {
+          order.push('preview:start');
+          resolveP1 = (v) => {
+            order.push('preview:end');
+            r(v);
+          };
+        }),
+    );
+    vi.mocked(stepEdit).mockImplementationOnce(async () => {
+      order.push('fill:start');
+      return result({ selection: activeSel({ active: false, empty: true, gen: 0, tiles: [] }) });
+    });
+
+    const p1 = previewSelectionRefine(2, 6, false);
+    const p2 = previewSelectionRefine(4, 10, false);
+    expect(applySelectionFill()).toBe(true);
+    // 未送信 P2 は即破棄され、fill は P1 完了まで待機する
+    expect(await p2).toBeNull();
+    expect(order).toEqual(['preview:start']);
+    expect(stepEdit).not.toHaveBeenCalled();
+
+    resolveP1({ type: 'shown', selection: activeSel({ gen: 5, provisional: true }) });
+    await p1;
+    await flush();
+    await flush();
+    expect(order).toEqual(['preview:start', 'preview:end', 'fill:start']);
+    expect(useImageStore.getState().selection?.active).toBe(false);
+  });
+
+  it('R2-M1：in-flight viewEdit 中に積まれた preview: true が viewEdit 完了時の applySelection で無言破棄されずに実行される', async () => {
+    let resolveView!: (v: EditStepResultDto) => void;
+    vi.mocked(viewEdit).mockImplementationOnce(
+      () =>
+        new Promise<EditStepResultDto>((r) => {
+          resolveView = r;
+        }),
+    );
+    vi.mocked(selectionOpEdit).mockResolvedValueOnce({
+      type: 'shown',
+      selection: activeSel({ gen: 11, provisional: true }),
+    });
+
+    // viewEdit（supersedePreview: false）が進行中に preview: true を積む
+    refreshEditorView();
+    const previewPromise = previewSelectionRefine(0, 6, false);
+    expect(selectionOpEdit).not.toHaveBeenCalled();
+
+    // 先行 viewEdit 完了後、積まれていた preview: true が捨てられずに実行・反映される
+    resolveView(result({ selection: activeSel({ gen: 10, provisional: false }) }));
+    const res = await previewPromise;
+    expect(selectionOpEdit).toHaveBeenCalledTimes(1);
+    expect(res?.gen).toBe(11);
+    expect(useImageStore.getState().selection?.gen).toBe(11);
+    expect(useImageStore.getState().selection?.provisional).toBe(true);
+  });
+
+  it('R2-M2：[in-flight A] → [Preview #1] → [Commit B] → [Preview #2] で Preview #2 が Commit B を追い越さず A → Commit B → Preview #2 の順に送られる', async () => {
+    const sent: string[] = [];
+    let resolveA!: (v: EditSelectionResultDto) => void;
+    vi.mocked(selectionOpEdit)
+      .mockImplementationOnce((_s, op) => {
+        sent.push(`A:${op.type}`);
+        return new Promise<EditSelectionResultDto>((r) => {
+          resolveA = r;
+        });
+      })
+      .mockImplementationOnce(async (_s, op) => {
+        sent.push(`second:${op.type}`);
+        return { type: 'shown', selection: activeSel({ gen: 21, provisional: false }) };
+      })
+      .mockImplementationOnce(async (_s, op) => {
+        sent.push(`third:${op.type}:${op.type === 'refine' ? op.feather : -1}`);
+        return { type: 'shown', selection: activeSel({ gen: 22, provisional: true }) };
+      });
+
+    // A が in-flight の間に Preview #1 → Commit B → Preview #2 を順に積む
+    const callA = commitSelectionRect({ x: 0, y: 0, w: 512, h: 512 }, 'replace');
+    const preview1 = previewSelectionRefine(0, 4, false);
+    const commitB = cancelSelectionRefine();
+    const preview2 = previewSelectionRefine(0, 18, false);
+
+    // Preview #1 は Commit B に破棄されて即 null 解決
+    expect(await preview1).toBeNull();
+    expect(sent).toEqual(['A:shape']);
+
+    resolveA({ type: 'shown', selection: activeSel({ gen: 20 }) });
+    await callA;
+    await commitB;
+    const res2 = await preview2;
+    expect(sent).toEqual(['A:shape', 'second:cancelPreview', 'third:refine:18']);
+    expect(res2?.gen).toBe(22);
+    expect(useImageStore.getState().selection?.gen).toBe(22);
+  });
+
+  it('applySelectionAdjust は実 Rust 応答 created=[blendId] から layer.blend.inputs[1] の調整本体ノードを選択する（M1）', async () => {
+    useImageStore.setState({ selection: activeSel() });
+    vi.mocked(stepEdit).mockResolvedValueOnce(
+      result({
+        // 実 Rust の apply_selection_adjust は created に layer.blend の ID のみ（1 件）を返す
+        created: [13],
+        doc: {
+          base: null,
+          order: [10, 11, 12, 13],
+          nodes: [
+            {
+              id: 10,
+              op: 'mask.shape',
+              v: 1,
+              enabled: true,
+              inputs: [{ from: 'input', id: 0 }],
+              params: {},
+              log: null,
+            },
+            {
+              id: 11,
+              op: 'mask.refine',
+              v: 1,
+              enabled: true,
+              inputs: [{ from: 'node', id: 10 }],
+              params: {},
+              log: null,
+            },
+            {
+              id: 12,
+              op: 'adjust.exposure',
+              v: 1,
+              enabled: true,
+              inputs: [{ from: 'input', id: 0 }],
+              params: { ev: 0 },
+              log: null,
+            },
+            {
+              id: 13,
+              op: 'layer.blend',
+              v: 1,
+              enabled: true,
+              inputs: [
+                { from: 'input', id: 0 },
+                { from: 'node', id: 12 },
+                { from: 'node', id: 11 },
+              ],
+              params: {},
+              log: null,
+            },
+          ],
+          outputs: [],
+        },
+        selection: activeSel({ active: false, empty: true, gen: 0, tiles: [] }),
+      }),
+    );
+
+    expect(applySelectionAdjust('adjust.exposure')).toBe(true);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      expect.objectContaining({ type: 'applySelectionAdjust', op: 'adjust.exposure', at: null }),
+    ]);
+    // created=[13]（layer.blend）の inputs[1] から調整本体（id: 12）が選ばれ、画面の選択範囲は自動解除される
+    expect(useEditorStore.getState().selected).toBe(12);
+    expect(useImageStore.getState().selection?.active).toBe(false);
+  });
+
+  it('applySelectionErase は選択範囲があるときだけ applySelectionErase を送信し、編集で寸法が変わった自動クリアも反映する', async () => {
+    useImageStore.setState({ selection: null });
+    expect(applySelectionErase()).toBe(false);
+    useImageStore.setState({ selection: activeSel() });
+    vi.mocked(stepEdit).mockResolvedValueOnce(
+      result({
+        selection: activeSel({ active: false, empty: true, gen: 0, tiles: [], fullWidth: 32 }),
+      }),
+    );
+    expect(applySelectionErase()).toBe(true);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      { type: 'applySelectionErase', opacity: 1, at: null },
+    ]);
+    expect(useImageStore.getState().selection?.active).toBe(false);
+  });
+
+  it('commitSelectionPolygon は 1/256 px 固定小数点の path 選択 IPC を送り仮選択をクリアする', async () => {
+    vi.mocked(selectionOpEdit).mockResolvedValueOnce({
+      type: 'shown',
+      selection: activeSel({ gen: 7 }),
+    });
+    setSelectionDraft({
+      kind: 'polygon',
+      points: [
+        [5, 5],
+        [25, 5],
+        [25, 25],
+      ],
+      cursor: [25, 25],
+      combine: 'add',
+    });
+    expect(commitSelectionPolygon()).toBe(true);
+    await flush();
+    expect(useImageStore.getState().selectionDraft).toBeNull();
+    expect(selectionOpEdit).toHaveBeenCalledWith(
+      'aa01',
+      {
+        type: 'shape',
+        kind: 'path',
+        path: [
+          [
+            [5 * 256, 5 * 256],
+            [25 * 256, 5 * 256],
+            [25 * 256, 25 * 256],
+          ],
+        ],
+        fillRule: 'nonzero',
+        antialias: true,
+        combine: 'add',
+        preview: false,
+      },
+      expect.anything(),
+    );
+    expect(useImageStore.getState().selection?.gen).toBe(7);
   });
 });

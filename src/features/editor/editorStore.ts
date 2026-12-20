@@ -29,6 +29,7 @@ import {
   type EditOpenedDto,
   type EditProblemDto,
   type EditSaveModeDto,
+  type EditSelectionDto,
   type EditSourceDto,
   type EditStatusDto,
   type EditStepDto,
@@ -293,6 +294,11 @@ export interface EditorAdapter<Tag = unknown> {
   onRejected(seq: number, index: number): void;
   /** 表示が出た。 */
   applyView(view: EditViewDto, info: EditorViewInfo): void;
+  /** 結果に添えられた選択範囲の状態を反映する（M21 段 5）。 */
+  applySelection?(
+    selection: EditSelectionDto | null,
+    info: { seq: number; hadSteps: boolean },
+  ): void;
   /** 表示できなかった・要求が通らなかった。 */
   onFailed(seq: number): void;
   /** 結果を受け終えた（`doc` は差分を当てたあとの文書）。 */
@@ -301,6 +307,10 @@ export interface EditorAdapter<Tag = unknown> {
   beforeSteps?(): void;
   /** 取り消す・やり直すを止めている（描いている途中）。 */
   busy?(): boolean;
+  /** 取り消す・やり直すを統合履歴（`unifiedUndo` / `unifiedRedo`）へ送るか（画像エディタ M21 段 5）。 */
+  unifiedHistory?: boolean;
+  /** `edit_step` / `edit_view` の IPC をアダプタ側の直列化キューへ通す（確定選択操作との追い越し防止）。 */
+  runSerialized?<R>(fn: () => Promise<R>, options?: { supersedePreview?: boolean }): Promise<R>;
   /** 足す操作の引数の既定値（`atEnd` は末尾に足すか）。なければ `defaultParams(desc, null)`。 */
   newParams?(desc: OpDescriptor, atEnd: boolean): ParamValues;
   /** 捨てる（`closing` は閉じたか。偽なら別のアイテムを開き直した）。 */
@@ -315,10 +325,16 @@ export interface EditorAdapterContext<Tag = unknown> {
   session(): string | null;
   /** 表示を頼む（前に送ったものと同じなら送らない。`force` なら同じでも送る：裏の仕事を進める頼み直し）。 */
   requestView(viewport: EditViewportDto, force?: boolean): void;
-  /** 手を送る（先に `beforeSteps`）。送れなければ false。`selectCreated` なら足したノードを選ぶ。 */
-  push(steps: QueuedStep<Tag>[], options?: { selectCreated?: boolean }): boolean;
+  /** 手を送る（先に `beforeSteps`）。送れなければ false。`selectCreated` なら足したノードを選ぶ（`selectCreatedOp` 指定時は該当操作ノード優先）。 */
+  push(
+    steps: QueuedStep<Tag>[],
+    options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
+  ): boolean;
   /** 手を送る（`beforeSteps` を呼ばない。切り抜きの仮の値を出す・捨てるとき）。 */
-  send(steps: QueuedStep<Tag>[], options?: { selectCreated?: boolean }): void;
+  send(
+    steps: QueuedStep<Tag>[],
+    options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
+  ): void;
 }
 
 /** 種類ごとのアダプタの作り方。 */
@@ -424,8 +440,10 @@ interface Runtime {
   returnFocus: HTMLElement | null;
   /** 続けて `superseded` になった数（頼み直しを繰り返さない）。 */
   superseded: number;
-  /** 次に足したノードを選ぶ（「操作を追加」・切り抜きの確定）。 */
+  /** 次に足したノードを選ぶ（「操作を追加」・切り抜きの確定・選択適用）。 */
   selectCreated: boolean;
+  /** `selectCreated` 時に優先して選ぶ操作 ID（マスク付き調整では `layer.blend` ではなく調整本体を選ぶ）。 */
+  selectCreatedOp: string | null;
   /** 書ける形式の頼みの番号（最新の頼みの応えだけを使う）。 */
   formatsAsked: number;
 }
@@ -563,13 +581,19 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
     push: (steps, options = {}) => {
       const rt = live();
       if (!rt?.queue) return false;
-      if (options.selectCreated) rt.selectCreated = true;
+      if (options.selectCreated) {
+        rt.selectCreated = true;
+        rt.selectCreatedOp = options.selectCreatedOp ?? null;
+      }
       return pushSteps(steps as QueuedStep<unknown>[]);
     },
     send: (steps, options = {}) => {
       const rt = live();
       if (!rt?.queue || steps.length === 0) return;
-      if (options.selectCreated) rt.selectCreated = true;
+      if (options.selectCreated) {
+        rt.selectCreated = true;
+        rt.selectCreatedOp = options.selectCreatedOp ?? null;
+      }
       queueSteps(rt, steps as QueuedStep<unknown>[]);
     },
   };
@@ -599,6 +623,7 @@ export async function openEditorAs<Tag>(
     returnFocus,
     superseded: 0,
     selectCreated: false,
+    selectCreatedOp: null,
     formatsAsked: 0,
   };
   holder.rt = rt;
@@ -630,8 +655,18 @@ export async function openEditorAs<Tag>(
     adapter.opened(opened);
     rt.queue = new RequestQueue(
       {
-        step: (steps, vp) => stepEdit(opened.session, steps, vp),
-        view: (vp) => viewEdit(opened.session, vp),
+        step: (steps, vp) =>
+          adapter.runSerialized
+            ? adapter.runSerialized(() => stepEdit(opened.session, steps, vp), {
+                supersedePreview: true,
+              })
+            : stepEdit(opened.session, steps, vp),
+        view: (vp) =>
+          adapter.runSerialized
+            ? adapter.runSerialized(() => viewEdit(opened.session, vp), {
+                supersedePreview: false,
+              })
+            : viewEdit(opened.session, vp),
       },
       {
         sent: (req) => adapter.sent?.(req),
@@ -757,10 +792,30 @@ function applyResult(
   // 選んだ操作：足したノードを選ぶ・消えたら外す
   let selected = s.selected;
   if (hadSteps && rt.selectCreated && result.created.length > 0) {
-    selected = result.created[result.created.length - 1] ?? selected;
+    const preferredOp = rt.selectCreatedOp;
+    let matched: number | undefined;
+    if (preferredOp !== null) {
+      const revCreated = [...result.created].reverse();
+      matched = revCreated.find((id) => doc.nodes[id]?.op === preferredOp);
+      if (matched === undefined) {
+        // 実 Rust の apply_selection_adjust は created = [blend_id] を返すため、layer.blend の inputs[1] から調整本体ノードを引く
+        for (const id of revCreated) {
+          const node = doc.nodes[id];
+          if (node?.op !== 'layer.blend') continue;
+          const topRef = node.inputs[1];
+          if (topRef?.from === 'node' && doc.nodes[topRef.id]?.op === preferredOp) {
+            matched = topRef.id;
+            break;
+          }
+        }
+      }
+    }
+    selected = matched ?? result.created[result.created.length - 1] ?? selected;
     rt.selectCreated = false;
+    rt.selectCreatedOp = null;
   } else if (hadSteps && rt.selectCreated && result.rejected) {
     rt.selectCreated = false;
+    rt.selectCreatedOp = null;
   }
   if (selected !== null && !doc.order.includes(selected)) selected = null;
   if (selected !== s.selected) {
@@ -785,6 +840,7 @@ function applyResult(
     rt.adapter.onFailed(seq);
     patch.failure = problemFailure('view', outcome.problem);
   }
+  rt.adapter.applySelection?.(result.selection, { seq, hadSteps });
   rt.adapter.settle(doc);
   useEditorStore.setState(patch);
   for (const hook of resultHooks) hook(result, hadSteps);
@@ -868,14 +924,18 @@ export function applyEditorStatus(status: EditStatusDto, delta: EditDocDeltaDto 
  * 何もしない）。
  */
 export function editorUndo(): void {
-  if (runtime?.adapter.busy?.()) return;
-  pushSteps([{ step: { type: 'undo' } }]);
+  const rt = runtime;
+  if (!rt || rt.adapter.busy?.()) return;
+  const step: EditStepDto = rt.adapter.unifiedHistory ? { type: 'unifiedUndo' } : { type: 'undo' };
+  pushSteps([{ step }]);
 }
 
 /** やり直す（⇧⌘Z）。 */
 export function editorRedo(): void {
-  if (runtime?.adapter.busy?.()) return;
-  pushSteps([{ step: { type: 'redo' } }]);
+  const rt = runtime;
+  if (!rt || rt.adapter.busy?.()) return;
+  const step: EditStepDto = rt.adapter.unifiedHistory ? { type: 'unifiedRedo' } : { type: 'redo' };
+  pushSteps([{ step }]);
 }
 
 // ===== 右パネル：操作の並び =====

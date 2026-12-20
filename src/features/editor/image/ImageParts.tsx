@@ -7,13 +7,7 @@ import {
   useMemo,
 } from 'react';
 
-import { BucketIcon } from '../../../components/icons/BucketIcon';
-import { CropIcon } from '../../../components/icons/CropIcon';
-import { EraserIcon } from '../../../components/icons/EraserIcon';
-import { EyedropperIcon } from '../../../components/icons/EyedropperIcon';
-import { HandIcon } from '../../../components/icons/HandIcon';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
-import { PenIcon } from '../../../components/icons/PenIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
@@ -22,30 +16,20 @@ import { useEditorStore } from '../editorStore';
 import { OpsPanel, type ParamFieldOverrides } from '../OpsPanel';
 import { findFirstWidenNode, insertFormatAt, predictAddWiden } from './formatWiden';
 import { formatOfExt } from './imageFormats';
-import { editorZoom, selectTool, startCompare, stopCompare, useImageStore } from './imageStore';
+import { editorZoom, startCompare, stopCompare, useImageStore } from './imageStore';
 import { PresetPopover } from './PresetPopover';
-import { EDITOR_TOOLS, type EditorTool, useToolStore } from './toolStore';
-import { formatCanBeTransparent, zoomPercent } from './viewMath';
+import { zoomPercent } from './viewMath';
 import { HistogramBox } from './widgets/HistogramBox';
 import { hasImageCustomBody, ImageOpBody } from './widgets/ImageOpBody';
 
 /*
  * 画像エディタの殻に置く部品（design.md §3.1「画像エディタ」。M13 の段 6a で `Editor.tsx` から分けた）：
- * 上部の道具カプセル＋比較ホールドカプセル（M19 段 7）、名前の下の一行、左下の座標・右下の倍率、
- * 右パネルの「操作」（案 A：上部出力ヒストグラム・プリセット・6 種専用部品・形式拡張バッジ）。
- * キャンバスは `EditorCanvas`、下のカプセルは `ToolSettings`。
+ * 上部中央の比較ホールドカプセル（M19 段 7・M21 案 1C で道具は左縦レール `ImageToolRail` へ移設）、
+ * 名前の下の一行、左下の座標・右下の倍率、右パネルの「操作」（案 A：上部出力ヒストグラム・プリセット・6 種専用部品・
+ * 形式拡張バッジ）。キャンバスは `EditorCanvas`、下のカプセルは `ToolSettings`。
  */
 
 const t = ja.editor;
-
-const TOOL_ICONS: Record<EditorTool, ReactNode> = {
-  hand: <HandIcon size={16} />,
-  crop: <CropIcon size={16} />,
-  pen: <PenIcon size={16} />,
-  eraser: <EraserIcon size={16} />,
-  fill: <BucketIcon size={16} />,
-  eyedropper: <EyedropperIcon size={16} />,
-};
 
 /** 画素形式の表示名（`image.convert` の列挙表記を再利用）。 */
 function pixelFormatLabel(fmt: string): string {
@@ -132,44 +116,20 @@ function CompareHoldButton({
   );
 }
 
-/** 上部の道具のカプセル＋比較ホールドカプセル（［元 \］・［操作の前 ⇧\］）。 */
+/** 上部中央の比較ホールドカプセル（［元 \］・［操作の前 ⇧\］。M21 案 1C で道具は左縦レールへ移設）。 */
 export function ImageTools() {
-  const temporary = useImageStore((s) => s.temporary);
-  const format = useImageStore((s) => s.view?.format ?? null);
   const crop = useImageStore((s) => s.crop);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const open = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
   const hasSelected = useEditorStore((s) => s.selected !== null && s.doc.nodes[s.selected] != null);
-  const tool = useToolStore((s) => s.tool);
-  const shown = temporary ?? tool;
   // C4: WB スポイト待機中は比較ボタンを無効化し、ノード入力比較と衝突させない
   const compareBaseDisabled = !open || crop !== null || wbPick !== null;
   const activeHold = compare && compare.source !== 'wbPick' ? compare.mode : null;
 
   return (
     <div className={styles.topToolsWrap}>
-      <div className={styles.tools} role="group" aria-label={t.tools}>
-        {EDITOR_TOOLS.map((id) => {
-          const label = t.withKey(t.toolNames[id], t.toolKeys[id]);
-          const unavailable = id === 'eraser' && format !== null && !formatCanBeTransparent(format);
-          return (
-            <button
-              key={id}
-              type="button"
-              className={styles.tool}
-              aria-label={label}
-              title={unavailable ? t.eraserUnavailable : label}
-              aria-pressed={shown === id}
-              disabled={!open || unavailable}
-              onClick={() => selectTool(id)}
-            >
-              {TOOL_ICONS[id]}
-            </button>
-          );
-        })}
-      </div>
       <div className={styles.compareBar} role="group" aria-label={t.compare.group}>
         <CompareHoldButton
           mode="original"

@@ -1,18 +1,23 @@
 /**
  * 画像エディタのキー（design.md §6 の「画像エディタ」の列。種類によらないキーは `../editorKeys.ts`）。
  *
- * メニューが送ったキー（離したキーが来ない）では押している間だけの道具にしない。
+ * メニューが送ったキー（離したキーが来ない、あるいはライブラリ向けの「ループを試聴（L）」等）では、
+ * 押している間だけの道具・比較・選択道具（M/L/W/Q）にしない。
  *
  * | キー | 動き |
  * |---|---|
  * | B・E・G・I・H・C | ペン・消しゴム・塗りつぶし・スポイト・手のひら・切り抜き |
+ * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル。L は再送除外） |
+ * | Q | 覆い表示切替 |
+ * | ⌘A・⌘D・⇧⌘I | すべて選択・選択解除・選択範囲を反転（⌘I 情報パネルと非衝突） |
  * | 切り抜きの間：矢印（⇧ で 10px）・↵・esc | 枠を動かす・切り抜く・やめる |
  * | Space（押している間） | 手のひら |
- * | ⌥（押している間） | スポイト（ペン・消しゴム・塗りつぶしのとき） |
- * | [ ]（⇧ で 10 ずつ。⇧ を押すと `key` は { } になる） | 筆の大きさ |
+ * | ⌥（押している間） | スポイト（ペン・消しゴム・塗りつぶしのとき。選択道具中は引くを優先） |
+ * | [ ]（⇧ で 10 ずつ。⇧ を押すと `key` は { } になる） | 筆の大きさ（筆で選ぶでも有効） |
  * | ← → | 前・次のコマ（アニメの画像） |
  * | ⌘0・⌘1・⌘+・⌘− | 全体を表示・100%・拡大・縮小（表示メニューの項目もこのキー） |
- * | esc | 切り抜きの途中ならやめる、描いている途中なら取り消し（そうでなければ核が閉じる） |
+ * | ⌫ | ① 文字入力 → ② 多角形 1 点戻し → ③ `data-key-owner` → ④ 右パネル内フォーカス時は操作削除 → ⑤ キャンバス＆選択あり時は選択範囲を消す |
+ * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／ドラッグ中止 → WB・切り抜き・描いている筆 → 選択範囲解除 → 閉じる |
  */
 
 import { isReplayed } from '../../../lib/keys';
@@ -20,22 +25,31 @@ import type { EditorKindKeys } from '../editorKeys';
 import { useEditorStore } from '../editorStore';
 import { isParamDragging } from '../paramSend';
 import {
+  activateSelectionToolGroup,
+  applySelectionErase,
   cancelCrop,
+  cancelSelectionDraft,
   cancelWhiteBalancePick,
+  clearSelection,
+  commitSelectionPolygon,
   confirmCrop,
   editorActualSize,
   editorFit,
   editorZoom,
+  invertSelection,
   nudgeCropRect,
+  popSelectionPolygonPoint,
+  selectAllImage,
   selectTool,
   setTemporaryTool,
   startCompare,
   stepEditorFrame,
   stopCompare,
   strokeCancel,
+  toggleMaskOverlay,
   useImageStore,
 } from './imageStore';
-import { type EditorTool, useToolStore } from './toolStore';
+import { type EditorTool, type SelectionToolGroup, useToolStore } from './toolStore';
 import { formatCanBeTransparent } from './viewMath';
 
 const TOOL_KEYS: Record<string, EditorTool> = {
@@ -47,7 +61,13 @@ const TOOL_KEYS: Record<string, EditorTool> = {
   c: 'crop',
 };
 
-/** ⌥ で一時的にスポイトにする道具。 */
+const SELECTION_GROUP_KEYS: Record<string, SelectionToolGroup> = {
+  m: 'shape',
+  l: 'path',
+  w: 'colorBrush',
+};
+
+/** ⌥ で一時的にスポイトにする道具（選択道具は ⌥＝引くを優先するため含めない）。 */
 const PAINTING: readonly EditorTool[] = ['pen', 'eraser', 'fill'];
 
 /**
@@ -62,7 +82,20 @@ function bracketOf(e: KeyboardEvent, key: string): number {
   return 0;
 }
 
-/** ⌘ の組み合わせ（表示）。 */
+/** イベントの発生元または現在のフォーカスが右パネルの中にあるか（⌫ 優先順位④）。 */
+function isInSidePanel(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('[data-editor-panel]') !== null) return true;
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof Element &&
+    document.activeElement.closest('[data-editor-panel]') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** ⌘ の組み合わせ（表示・選択操作）。 */
 function meta(e: KeyboardEvent, key: string): boolean {
   if (key === '0') {
     editorFit();
@@ -78,6 +111,17 @@ function meta(e: KeyboardEvent, key: string): boolean {
   }
   if (key === '-') {
     editorZoom(-1);
+    return true;
+  }
+  if ((key === 'a' || e.code === 'KeyA') && !e.shiftKey) {
+    return selectAllImage();
+  }
+  if ((key === 'd' || e.code === 'KeyD') && !e.shiftKey) {
+    clearSelection();
+    return true;
+  }
+  if ((key === 'i' || e.code === 'KeyI') && e.shiftKey) {
+    invertSelection();
     return true;
   }
   return false;
@@ -109,21 +153,39 @@ export function isCompareHoldKeyUp(e: KeyboardEvent): boolean {
 }
 
 /**
- * `isKeyControl` ガードより前で受けるキー（C8）：
- * スライダー・ボタン・カスタム調整部品上でも `\` / `⇧\` 比較ホールドと、比較中・WB スポイト中の Escape が効く。
+ * `isKeyControl` ガードより前で受けるキー（C8・M21 5 段階優先順位②）：
+ * - スライダー・ボタン・カスタム調整部品上でも `\` / `⇧\` 比較ホールドと、比較中 → 作成中パス → WB スポイト中の Escape が効く。
+ * - 多角形選択の作成中は `data-key-owner`（優先順位③）より先に `Backspace`/`Delete`（優先順位②：1 点戻し）と `Enter`（確定）を受ける。
  */
 function preDown(e: KeyboardEvent): boolean {
   const s = useImageStore.getState();
-  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (s.compare && s.compare.source !== 'wbPick') {
-      stopCompare();
-      return true;
+  if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.key === 'Escape') {
+      // design.md §6：比較中 → 作成中パス／ドラッグ → WB スポイトの順で解除
+      if (s.compare && s.compare.source !== 'wbPick') {
+        stopCompare();
+        return true;
+      }
+      if (s.selectionDraft) {
+        cancelSelectionDraft();
+        return true;
+      }
+      if (s.whiteBalancePick) {
+        cancelWhiteBalancePick();
+        return true;
+      }
+      return false;
     }
-    if (s.whiteBalancePick) {
-      cancelWhiteBalancePick();
-      return true;
+    if (s.selectionDraft?.kind === 'polygon') {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        popSelectionPolygonPoint();
+        return true;
+      }
+      if (e.key === 'Enter') {
+        commitSelectionPolygon();
+        return true;
+      }
     }
-    return false;
   }
   if (!isCompareHoldKeyDown(e)) return false;
   if (isReplayed(e) || isParamDragging()) return false;
@@ -145,6 +207,21 @@ function preDown(e: KeyboardEvent): boolean {
 /** ⌘・⌃ のないキー。 */
 function down(e: KeyboardEvent, key: string): boolean | null {
   const s = useImageStore.getState();
+  // 多角形選択の入力中：↵ で確定・⌫ で直前 1 点戻し（優先順位②）・esc で中止
+  if (s.selectionDraft?.kind === 'polygon') {
+    if (key === 'Enter') {
+      commitSelectionPolygon();
+      return true;
+    }
+    if (key === 'Backspace' || key === 'Delete') {
+      popSelectionPolygonPoint();
+      return true;
+    }
+    if (key === 'Escape') {
+      cancelSelectionDraft();
+      return true;
+    }
+  }
   // 切り抜きの枠：矢印で動かす・↵ で切り抜く・esc でやめる
   if (s.crop) {
     if (key === 'Enter') {
@@ -170,6 +247,35 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     if (!e.repeat) setTemporaryTool('hand');
     return true;
   }
+
+  // ⌫ 5 段階優先順位（①テキスト・②多角形・③data-key-owner は上で処理済み）：
+  // ④ 右パネル内フォーカス時は操作削除（核へ回す）
+  // ⑤ キャンバス側かつ有効な選択範囲あり時は選択範囲を消す（選択なし時は核の操作削除へ回す）
+  if (key === 'Backspace' || key === 'Delete') {
+    if (isInSidePanel(e.target)) return null;
+    if (s.selection?.active && !s.selection.empty && !s.crop && !s.compare && !s.whiteBalancePick) {
+      applySelectionErase();
+      return true;
+    }
+    return null;
+  }
+
+  // メニュー再送（ライブラリ向け「ループを試聴（L）」等）の 1 文字キーでは選択道具・覆い表示を起動しない
+  if (key.length === 1 && isReplayed(e)) return false;
+
+  // 選択道具 3 組（M/⇧M・L/⇧L・W/⇧W）
+  const selGroup = SELECTION_GROUP_KEYS[key];
+  if (selGroup) {
+    activateSelectionToolGroup(selGroup, e.shiftKey);
+    return true;
+  }
+
+  // 覆い表示切替（Q）
+  if (key === 'q' && !e.shiftKey) {
+    toggleMaskOverlay();
+    return true;
+  }
+
   const tool = TOOL_KEYS[key];
   if (tool && !e.shiftKey) {
     if (tool === 'eraser' && s.view && !formatCanBeTransparent(s.view.format)) return true;
@@ -179,7 +285,10 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   }
   const bracket = bracketOf(e, key);
   if (bracket !== 0) {
-    useToolStore.getState().stepSize(bracket * (e.shiftKey ? 10 : 1));
+    const step = bracket * (e.shiftKey ? 10 : 1);
+    const tools = useToolStore.getState();
+    if (tools.tool === 'selectBrush') tools.stepSelectBrushSize(step);
+    else tools.stepSize(step);
     return true;
   }
   switch (key) {
@@ -218,14 +327,25 @@ export const IMAGE_KEYS: EditorKindKeys = {
   meta,
   preDown,
   down,
+  selectAll: selectAllImage,
   escape: () => {
     const s = useImageStore.getState();
     if (s.compare && s.compare.source !== 'wbPick') {
       stopCompare();
       return true;
     }
+    if (cancelSelectionDraft()) return true;
     if (cancelWhiteBalancePick()) return true;
-    return strokeCancel();
+    if (s.crop) {
+      cancelCrop();
+      return true;
+    }
+    if (strokeCancel()) return true;
+    if (s.selection?.active) {
+      clearSelection();
+      return true;
+    }
+    return false;
   },
   up,
   reset: () => {

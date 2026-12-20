@@ -140,6 +140,26 @@ export function addableOps(
   })).filter((g) => g.ops.length > 0);
 }
 
+/**
+ * 選択範囲にマスク付きで適用できる調整・効果（M21 段 5：`adjust.*`・`filter.*` のうち必須入力 1 つで `image` を
+ * 受ける同サイズ・同座標系の操作。Rust の `check_masked_adjust_op` と一致）。
+ */
+export function maskableAdjustOps(
+  catalog: readonly OpDescriptor[] = EDIT_CATALOG,
+): { category: OpCategory; ops: OpDescriptor[] }[] {
+  const ops = catalog.filter((o) => {
+    if (!o.id.startsWith('adjust.') && !o.id.startsWith('filter.')) return false;
+    const required = o.signature.inputs.filter((p) => !p.optional);
+    return required.length === 1 && (required[0]?.accepts.includes('image') ?? false);
+  });
+  return (['adjust', 'filter'] as const)
+    .map((category) => ({
+      category,
+      ops: ops.filter((o) => opCategory(o.id) === category),
+    }))
+    .filter((g) => g.ops.length > 0);
+}
+
 /** 操作の名前（文言がなければ ID）。 */
 export function opName(id: string): string {
   return t.ops[id]?.name ?? id;

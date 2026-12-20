@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { markReplayed } from '../../lib/keys';
 import { openSaveAs, requestCloseEditor, requestSave } from './editorSave';
-import { handleEditorKey, handleEditorKeyUp } from './editorKeys';
+import { handleEditorKey, handleEditorKeyUp, editorSelectAll } from './editorKeys';
 import {
   editorRedo,
   editorUndo,
@@ -13,13 +13,21 @@ import {
   useEditorStore,
 } from './editorStore';
 import {
+  activateSelectionToolGroup,
+  applySelectionErase,
   cancelCrop,
+  cancelSelectionDraft,
   cancelWhiteBalancePick,
+  clearSelection,
+  commitSelectionPolygon,
   confirmCrop,
   editorActualSize,
   editorFit,
   editorZoom,
+  invertSelection,
   nudgeCropRect,
+  popSelectionPolygonPoint,
+  selectAllImage,
   selectTool,
   startCompare,
   stepEditorFrame,
@@ -46,31 +54,48 @@ vi.mock('./editorStore', async (importOriginal) => ({
   toggleEditorInfo: vi.fn(),
 }));
 
-vi.mock('./image/imageStore', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./image/imageStore')>()),
-  cancelCrop: vi.fn(),
-  cancelWhiteBalancePick: vi.fn(() => {
-    const active = useImageStore.getState().whiteBalancePick !== null;
-    if (active) useImageStore.setState({ whiteBalancePick: null });
-    return active;
-  }),
-  confirmCrop: vi.fn(),
-  nudgeCropRect: vi.fn(() => true),
-  selectTool: vi.fn((tool: EditorTool) => useToolStore.getState().setTool(tool)),
-  startCompare: vi.fn(
-    async (mode: 'original' | 'beforeOp', source: 'key' | 'pointer' | 'wbPick' = 'pointer') => {
-      useImageStore.setState({ compare: { mode, node: null, source, opName: null } });
-    },
-  ),
-  stopCompare: vi.fn(() => {
-    useImageStore.setState({ compare: null });
-  }),
-  editorActualSize: vi.fn(),
-  editorFit: vi.fn(),
-  editorZoom: vi.fn(),
-  stepEditorFrame: vi.fn(),
-  strokeCancel: vi.fn(() => false),
-}));
+vi.mock('./image/imageStore', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./image/imageStore')>();
+  return {
+    ...orig,
+    activateSelectionToolGroup: vi.fn(orig.activateSelectionToolGroup),
+    applySelectionErase: vi.fn(() => true),
+    cancelCrop: vi.fn(),
+    cancelSelectionDraft: vi.fn(orig.cancelSelectionDraft),
+    cancelWhiteBalancePick: vi.fn(() => {
+      const active = useImageStore.getState().whiteBalancePick !== null;
+      if (active) useImageStore.setState({ whiteBalancePick: null });
+      return active;
+    }),
+    clearSelection: vi.fn(() => {
+      useImageStore.setState({ selection: null, selectionDraft: null });
+    }),
+    commitSelectionPolygon: vi.fn(() => {
+      useImageStore.setState({ selectionDraft: null });
+      return true;
+    }),
+    confirmCrop: vi.fn(),
+    invertSelection: vi.fn(),
+    nudgeCropRect: vi.fn(() => true),
+    popSelectionPolygonPoint: vi.fn(orig.popSelectionPolygonPoint),
+    selectAllImage: vi.fn(() => true),
+    selectTool: vi.fn((tool: EditorTool) => useToolStore.getState().setTool(tool)),
+    startCompare: vi.fn(
+      async (mode: 'original' | 'beforeOp', source: 'key' | 'pointer' | 'wbPick' = 'pointer') => {
+        useImageStore.setState({ compare: { mode, node: null, source, opName: null } });
+      },
+    ),
+    stopCompare: vi.fn(() => {
+      useImageStore.setState({ compare: null });
+    }),
+    toggleMaskOverlay: vi.fn(orig.toggleMaskOverlay),
+    editorActualSize: vi.fn(),
+    editorFit: vi.fn(),
+    editorZoom: vi.fn(),
+    stepEditorFrame: vi.fn(),
+    strokeCancel: vi.fn(() => false),
+  };
+});
 
 function press(key: string, init: KeyboardEventInit = {}, target?: EventTarget): boolean {
   const e = new KeyboardEvent('keydown', { key, cancelable: true, ...init });
@@ -88,8 +113,16 @@ describe('エディタのキー', () => {
 
   afterEach(() => {
     document.body.innerHTML = '';
-    useEditorStore.setState({ phase: 'closed' });
-    useImageStore.setState({ crop: null });
+    useEditorStore.setState({ phase: 'closed', source: null });
+    useImageStore.setState({
+      crop: null,
+      compare: null,
+      whiteBalancePick: null,
+      selection: null,
+      selectionDraft: null,
+      maskOverlay: false,
+      maskOverlayAuto: false,
+    });
   });
 
   it('B・E・G・I・H で道具を替える', () => {
@@ -379,5 +412,216 @@ describe('エディタのキー', () => {
     expect(press('Escape')).toBe(true);
     expect(cancelWhiteBalancePick).toHaveBeenCalledOnce();
     expect(requestCloseEditor).not.toHaveBeenCalled();
+  });
+
+  it('M/⇧M・L/⇧L（メニュー再送除外）・W/⇧W・Q・[ ]（筆で選ぶ）・⌘A・⌘D・⇧⌘I（⌘I と非衝突）', () => {
+    // M / ⇧M（図形選択：矩形 ⇔ 楕円）
+    expect(press('m')).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectRect');
+    expect(press('M', { shiftKey: true })).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectEllipse');
+    expect(press('M', { shiftKey: true })).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectRect');
+
+    // L のメニュー再送（「ループを試聴（L）」）は投げ縄を起動しない！
+    useToolStore.setState({ tool: 'pen' });
+    const replayedL = new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', cancelable: true });
+    markReplayed(replayedL);
+    expect(handleEditorKey(replayedL)).toBe(false);
+    expect(useToolStore.getState().tool).toBe('pen');
+    expect(activateSelectionToolGroup).not.toHaveBeenCalledWith('path', false);
+
+    // 通常の L / ⇧L は投げ縄 ⇔ 多角形を切り替える
+    expect(press('l')).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectLasso');
+    expect(press('L', { shiftKey: true })).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectPolygon');
+
+    // W / ⇧W は自動選択 → 色域選択 → 筆で選ぶ → 自動選択を循環する
+    expect(press('w')).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectWand');
+    expect(press('W', { shiftKey: true })).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectColorRange');
+    expect(press('W', { shiftKey: true })).toBe(true);
+    expect(useToolStore.getState().tool).toBe('selectBrush');
+
+    // 筆で選ぶ中は [ ] が selectBrushSize を変える（pen の size は変えない）
+    const penBefore = useToolStore.getState().size;
+    const brushBefore = useToolStore.getState().selectBrushSize;
+    expect(press(']', { code: 'BracketRight' })).toBe(true);
+    expect(press('}', { shiftKey: true, code: 'BracketRight' })).toBe(true);
+    expect(useToolStore.getState().selectBrushSize).toBe(brushBefore + 11);
+    expect(useToolStore.getState().size).toBe(penBefore);
+
+    // 選択道具中は ⌥ で一時スポイトにしない（引くを優先）
+    expect(press('Alt', { altKey: true })).toBe(true);
+    expect(useImageStore.getState().temporary).toBeNull();
+
+    // Q で覆い表示を切り替え（再送は無視）
+    useImageStore.setState({ maskOverlay: false });
+    const replayedQ = new KeyboardEvent('keydown', { key: 'q', code: 'KeyQ', cancelable: true });
+    markReplayed(replayedQ);
+    expect(handleEditorKey(replayedQ)).toBe(false);
+    expect(useImageStore.getState().maskOverlay).toBe(false);
+    expect(press('q')).toBe(true);
+    expect(useImageStore.getState().maskOverlay).toBe(true);
+
+    // ⌘A・⌘D（!shiftKey）・⇧⌘I（⌘I の情報パネルと非衝突）
+    expect(press('a', { metaKey: true, code: 'KeyA' })).toBe(true);
+    expect(editorSelectAll()).toBe(true);
+    expect(selectAllImage).toHaveBeenCalledTimes(2);
+
+    expect(press('d', { metaKey: true, code: 'KeyD' })).toBe(true);
+    expect(clearSelection).toHaveBeenCalledOnce();
+    // ⌘⇧D は選択解除にしない
+    expect(press('D', { metaKey: true, shiftKey: true, code: 'KeyD' })).toBe(false);
+    expect(clearSelection).toHaveBeenCalledOnce();
+
+    expect(press('I', { metaKey: true, shiftKey: true, code: 'KeyI' })).toBe(true);
+    expect(invertSelection).toHaveBeenCalledOnce();
+    expect(toggleEditorInfo).not.toHaveBeenCalled();
+    expect(press('i', { metaKey: true, code: 'KeyI' })).toBe(true);
+    expect(toggleEditorInfo).toHaveBeenCalledOnce();
+  });
+
+  it('⌫ の 5 段階優先順位（①テキスト → ②多角形 1 点戻し → ③data-key-owner → ④右パネル操作削除 → ⑤キャンバス選択消し）', () => {
+    const activeSelection = {
+      active: true,
+      provisional: false,
+      gen: 1,
+      level: 0,
+      fullWidth: 64,
+      fullHeight: 32,
+      width: 64,
+      height: 32,
+      tile: 256,
+      bounds: { x: 0, y: 0, w: 16, h: 16 },
+      tiles: [[0, 0]] as [number, number][],
+      empty: false,
+      refine: { morph: 0, feather: null, invert: false },
+      canUndo: true,
+      canRedo: false,
+      unifiedCanUndo: true,
+      unifiedCanRedo: false,
+    };
+    useImageStore.setState({ selection: activeSelection });
+
+    // ① テキスト入力欄は横取りしない
+    const textInput = document.createElement('input');
+    expect(press('Backspace', {}, textInput)).toBe(false);
+    expect(applySelectionErase).not.toHaveBeenCalled();
+    expect(removeSelected).not.toHaveBeenCalled();
+
+    // ② 多角形選択の入力中は data-key-owner（優先順位③）の上でも直前 1 頂点戻し・Enter 確定を優先する
+    const ownerDuringPoly = document.createElement('button');
+    ownerDuringPoly.dataset.keyOwner = 'true';
+    useImageStore.setState({
+      selectionDraft: {
+        kind: 'polygon',
+        points: [
+          [1, 1],
+          [10, 1],
+          [10, 10],
+        ],
+        cursor: [10, 10],
+        combine: 'replace',
+      },
+    });
+    expect(press('Backspace', {}, ownerDuringPoly)).toBe(true);
+    expect(popSelectionPolygonPoint).toHaveBeenCalledOnce();
+    expect(useImageStore.getState().selectionDraft).toMatchObject({
+      kind: 'polygon',
+      points: [
+        [1, 1],
+        [10, 1],
+      ],
+    });
+    expect(applySelectionErase).not.toHaveBeenCalled();
+    expect(removeSelected).not.toHaveBeenCalled();
+    expect(press('Enter', {}, ownerDuringPoly)).toBe(true);
+    expect(commitSelectionPolygon).toHaveBeenCalledOnce();
+    useImageStore.setState({ selectionDraft: null });
+
+    // ③ data-key-owner="true"（トーンカーブ制御点・ツールレール組ボタン等）は部品に任せる
+    const owner = document.createElement('button');
+    owner.dataset.keyOwner = 'true';
+    expect(press('Backspace', {}, owner)).toBe(false);
+    expect(applySelectionErase).not.toHaveBeenCalled();
+    expect(removeSelected).not.toHaveBeenCalled();
+
+    // ④ 右パネル（[data-editor-panel]）内にフォーカスがあるときは、選択範囲があっても操作削除を優先する
+    const panel = document.createElement('aside');
+    panel.setAttribute('data-editor-panel', '');
+    const rowBtn = document.createElement('button');
+    panel.append(rowBtn);
+    document.body.append(panel);
+    rowBtn.focus();
+    expect(press('Backspace', {}, rowBtn)).toBe(true);
+    expect(removeSelected).toHaveBeenCalledTimes(1);
+    expect(applySelectionErase).not.toHaveBeenCalled();
+
+    // ⑤ キャンバス側（舞台）にフォーカス＋選択範囲あり時は選択範囲を消す
+    const stage = document.createElement('section');
+    stage.setAttribute('data-editor-stage', '');
+    stage.tabIndex = -1;
+    document.body.append(stage);
+    stage.focus();
+    expect(press('Backspace', {}, stage)).toBe(true);
+    expect(applySelectionErase).toHaveBeenCalledTimes(1);
+    expect(removeSelected).toHaveBeenCalledTimes(1);
+
+    // キャンバス側でも選択範囲がなければ操作削除へフォールバック
+    useImageStore.setState({ selection: null });
+    expect(press('Backspace', {}, stage)).toBe(true);
+    expect(removeSelected).toHaveBeenCalledTimes(2);
+  });
+
+  it('Esc 連鎖（比較解除 → 作成中パス中止 → WB → 切り抜き → 描画 → 選択範囲解除 → 閉じる）', () => {
+    const activeSelection = {
+      active: true,
+      provisional: false,
+      gen: 1,
+      level: 0,
+      fullWidth: 64,
+      fullHeight: 32,
+      width: 64,
+      height: 32,
+      tile: 256,
+      bounds: { x: 0, y: 0, w: 16, h: 16 },
+      tiles: [[0, 0]] as [number, number][],
+      empty: false,
+      refine: { morph: 0, feather: null, invert: false },
+      canUndo: true,
+      canRedo: false,
+      unifiedCanUndo: true,
+      unifiedCanRedo: false,
+    };
+
+    // 1. 多角形入力中に比較中なら比較を先に解除し、多角形の頂点は失わない（design.md §6）
+    useImageStore.setState({
+      compare: { mode: 'original', node: null, source: 'key', opName: null },
+      selectionDraft: { kind: 'polygon', points: [[0, 0]], cursor: [5, 5], combine: 'replace' },
+      selection: activeSelection,
+    });
+    expect(press('Escape')).toBe(true);
+    expect(stopCompare).toHaveBeenCalledOnce();
+    expect(cancelSelectionDraft).not.toHaveBeenCalled();
+    expect(useImageStore.getState().selectionDraft).not.toBeNull();
+    useImageStore.setState({ compare: null });
+
+    // 2. 比較が消えたら次の Esc で作成中パスを中止
+    expect(press('Escape')).toBe(true);
+    expect(cancelSelectionDraft).toHaveBeenCalledOnce();
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+
+    // 3. 選択範囲があれば解除してエディタは閉じない
+    expect(press('Escape')).toBe(true);
+    expect(clearSelection).toHaveBeenCalledOnce();
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+
+    // 4. 選択範囲も消えたら次の Esc でエディタを閉じる
+    expect(press('Escape')).toBe(true);
+    expect(requestCloseEditor).toHaveBeenCalledOnce();
   });
 });

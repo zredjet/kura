@@ -2,24 +2,38 @@ import { type PointerEvent, useEffect, useLayoutEffect, useReducer, useRef, useS
 
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
 import { ja } from '../../../i18n/ja';
+import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import type { Point } from '../../../lib/paint';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { CropOverlay } from './CropOverlay';
 import {
+  clearSelection,
+  commitSelectionBrush,
+  commitSelectionEllipse,
+  commitSelectionPath,
+  commitSelectionPolygon,
+  commitSelectionRect,
+  draftShapeRect,
   editorController,
   fillAt,
+  isMultiFrameImage,
+  pickColorRangeAt,
   pickWhiteBalanceAt,
+  runSelectionWand,
   sampleAt,
   setEditorPointer,
+  setSelectionDraft,
   strokeCancel,
   strokeEnd,
   strokeMove,
   strokeStart,
   useImageStore,
 } from './imageStore';
-import { type EditorTool, useToolStore } from './toolStore';
-import { type Insets, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
+import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
+import { SelectionOverlay } from './SelectionOverlay';
+import { type EditorTool, isSelectionTool, useToolStore } from './toolStore';
+import { type Insets, screenToImage, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
 
 const t = ja.editor;
 
@@ -28,12 +42,13 @@ const FIT_GAP = 12;
 /** 上部・下のカプセルが測れないときの量。 */
 const DEFAULT_INSETS: Insets = { top: 64, right: 24, bottom: 96, left: 24 };
 
-/** 上部（`data-editor-top`）と下のカプセル（`data-editor-capsule`）を除いた「全体を表示」の枠の余白。 */
+/** 上部（`data-editor-top`）・左ツールレール（`data-editor-rail`）・下のカプセル（`data-editor-capsule`）を除いた余白。 */
 function measureInsets(host: HTMLElement): Insets {
   const stage = host.parentElement;
   const box = host.getBoundingClientRect();
   const top = stage?.querySelector('[data-editor-top]')?.getBoundingClientRect();
   const capsule = stage?.querySelector('[data-editor-capsule]')?.getBoundingClientRect();
+  const rail = stage?.querySelector('[data-editor-rail]')?.getBoundingClientRect();
   return {
     top: top && top.height > 0 ? Math.max(0, top.bottom - box.top + FIT_GAP) : DEFAULT_INSETS.top,
     right: DEFAULT_INSETS.right,
@@ -41,8 +56,19 @@ function measureInsets(host: HTMLElement): Insets {
       capsule && capsule.height > 0
         ? Math.max(0, box.bottom - capsule.top + FIT_GAP)
         : DEFAULT_INSETS.bottom,
-    left: DEFAULT_INSETS.left,
+    left:
+      rail && rail.width > 0
+        ? Math.max(DEFAULT_INSETS.left, rail.right - box.left + FIT_GAP)
+        : DEFAULT_INSETS.left,
   };
+}
+
+/** `pointerdown` 時の修飾キーから選択範囲の組み合わせモードを決める（⇧ 足す・⌥ 引く・⇧⌥ 重なり）。 */
+function combineOnPointerDown(e: { shiftKey: boolean; altKey: boolean }): EditSelectionCombineDto {
+  if (e.shiftKey && e.altKey) return 'intersect';
+  if (e.shiftKey) return 'add';
+  if (e.altKey) return 'subtract';
+  return useToolStore.getState().selectionCombine;
 }
 
 /** 装置の画素の比（測れなければ 1）。 */
@@ -173,6 +199,7 @@ export function EditorCanvas() {
   const phase = useEditorStore((s) => s.phase);
   const tool = useToolStore((s) => s.tool);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
+  const selDrag = useRef<{ pointerId: number } | null>(null);
   const [panning, setPanning] = useState(false);
 
   // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら測り直す
@@ -190,6 +217,8 @@ export function EditorCanvas() {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(host);
+    const capsuleEl = host.parentElement?.querySelector('[data-editor-capsule]');
+    if (capsuleEl) observer.observe(capsuleEl);
     window.addEventListener('resize', measure);
     // 倍率の違う画面へ窓を動かしても pt の大きさは変わらず resize は来ないので、装置の画素の比の変化を見張る
     // （問い合わせは今の比に合うかだけなので、変わるたびに今の比で張り直す）
@@ -215,6 +244,10 @@ export function EditorCanvas() {
       if (pan.current !== null) {
         pan.current = null;
         setPanning(false);
+      }
+      if (selDrag.current !== null) {
+        selDrag.current = null;
+        setSelectionDraft(null);
       }
       if (controller.drawing) strokeCancel();
       controller.detach(canvas);
@@ -280,13 +313,24 @@ export function EditorCanvas() {
     return controller.imagePoint(e.clientX - r.left, e.clientY - r.top);
   };
 
+  const imageFloatOf = (e: { clientX: number; clientY: number }): [number, number] | null => {
+    const controller = editorController();
+    const host = hostRef.current;
+    if (!controller || !host) return null;
+    const r = host.getBoundingClientRect();
+    const pt = screenToImage(controller.transform, e.clientX - r.left, e.clientY - r.top);
+    return [pt.x, pt.y];
+  };
+
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    // macOS WebKit は <canvas> クリックで右パネルからフォーカスを戻さないため、⌫ 優先順位⑤用に舞台へ同期する
+    hostRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
     const imgState = useImageStore.getState();
     const activeWbPick = imgState.whiteBalancePick;
     const activeCompare = imgState.compare;
     const isTempHand = imgState.temporary === 'hand';
     const now = effectiveTool(e.altKey);
-    // M4: 通常比較中はペン・消しゴム・塗りつぶし・通常スポイトを無効化し、パンのみ許可する
+    // M4: 通常比較中はペン・消しゴム・塗りつぶし・通常スポイト・選択道具を無効化し、パンのみ許可する
     const comparePanOnly = activeCompare !== null && !activeWbPick;
     if (
       e.button === 1 ||
@@ -316,6 +360,83 @@ export function EditorCanvas() {
     }
     const p = pointOf(e);
     if (!p) return;
+    if (isSelectionTool(now)) {
+      if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
+      const combine = combineOnPointerDown(e);
+      if (now === 'selectRect' || now === 'selectEllipse') {
+        const pt = imageFloatOf(e);
+        if (!pt) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        selDrag.current = { pointerId: e.pointerId };
+        setSelectionDraft({
+          kind: now === 'selectRect' ? 'rect' : 'ellipse',
+          startX: pt[0],
+          startY: pt[1],
+          curX: pt[0],
+          curY: pt[1],
+          lockSquare: false,
+          fromCenter: false,
+          combine,
+        });
+      } else if (now === 'selectLasso') {
+        const pt = imageFloatOf(e);
+        if (!pt) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        selDrag.current = { pointerId: e.pointerId };
+        setSelectionDraft({ kind: 'lasso', points: [pt], combine });
+      } else if (now === 'selectPolygon') {
+        const pt = imageFloatOf(e);
+        const controller = editorController();
+        if (!pt || !controller) return;
+        const curDraft = useImageStore.getState().selectionDraft;
+        if (!curDraft || curDraft.kind !== 'polygon') {
+          setSelectionDraft({ kind: 'polygon', points: [pt], cursor: pt, combine });
+        } else {
+          const first = curDraft.points[0];
+          const closeToStart =
+            first !== undefined &&
+            curDraft.points.length >= 3 &&
+            Math.hypot(
+              (pt[0] - first[0]) * controller.transform.zoom,
+              (pt[1] - first[1]) * controller.transform.zoom,
+            ) <= POLYGON_CLOSE_RADIUS_PX;
+          if (e.detail >= 2 || closeToStart) {
+            commitSelectionPolygon();
+          } else {
+            const last = curDraft.points[curDraft.points.length - 1];
+            const dup =
+              last !== undefined &&
+              Math.hypot(
+                (pt[0] - last[0]) * controller.transform.zoom,
+                (pt[1] - last[1]) * controller.transform.zoom,
+              ) <= 2;
+            if (!dup) {
+              setSelectionDraft({
+                ...curDraft,
+                points: [...curDraft.points, pt],
+                cursor: pt,
+              });
+            }
+          }
+        }
+      } else if (now === 'selectWand') {
+        if (editorController()?.contains(p)) void runSelectionWand(p, combine);
+      } else if (now === 'selectColorRange') {
+        if (editorController()?.contains(p)) void pickColorRangeAt(p, combine);
+      } else if (now === 'selectBrush') {
+        const tools = useToolStore.getState();
+        const mode = e.altKey ? 'subtract' : e.shiftKey ? 'add' : tools.selectBrushMode;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        selDrag.current = { pointerId: e.pointerId };
+        setSelectionDraft({
+          kind: 'brush',
+          mode,
+          brush: { shape: tools.selectBrushShape, size: tools.selectBrushSize },
+          points: [p],
+        });
+      }
+      return;
+    }
     if (now === 'pen' || now === 'eraser') {
       if (strokeStart(p, e.shiftKey)) e.currentTarget.setPointerCapture(e.pointerId);
     } else if (now === 'fill') {
@@ -346,6 +467,48 @@ export function EditorCanvas() {
       const p = pointOf(e);
       setEditorPointer(p && controller.contains(p) ? p : null);
     }
+    const draft = useImageStore.getState().selectionDraft;
+    if (draft?.kind === 'polygon') {
+      const pt = imageFloatOf(e);
+      if (pt) setSelectionDraft({ ...draft, cursor: pt });
+    } else if (selDrag.current && selDrag.current.pointerId === e.pointerId && draft) {
+      if (draft.kind === 'rect' || draft.kind === 'ellipse') {
+        const pt = imageFloatOf(e);
+        if (pt) {
+          setSelectionDraft({
+            ...draft,
+            curX: pt[0],
+            curY: pt[1],
+            lockSquare: e.shiftKey,
+            fromCenter: e.altKey,
+          });
+        }
+      } else if (draft.kind === 'lasso') {
+        const pt = imageFloatOf(e);
+        if (pt) {
+          const last = draft.points[draft.points.length - 1];
+          if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.5) {
+            setSelectionDraft({ ...draft, points: [...draft.points, pt] });
+          }
+        }
+      } else if (draft.kind === 'brush') {
+        const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
+        const pts = (events.length > 0 ? events : [e.nativeEvent])
+          .map(pointOf)
+          .filter((q): q is Point => q !== null);
+        if (pts.length > 0) {
+          const next = [...draft.points];
+          for (const q of pts) {
+            const last = next[next.length - 1];
+            if (!last || last[0] !== q[0] || last[1] !== q[1]) next.push(q);
+          }
+          if (next.length !== draft.points.length) {
+            setSelectionDraft({ ...draft, points: next });
+          }
+        }
+      }
+      return;
+    }
     if (controller.drawing) {
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
       const points = (events.length > 0 ? events : [e.nativeEvent])
@@ -359,6 +522,52 @@ export function EditorCanvas() {
     if (pan.current?.id === e.pointerId) {
       pan.current = null;
       setPanning(false);
+      return;
+    }
+    if (selDrag.current?.pointerId === e.pointerId) {
+      selDrag.current = null;
+      const draft = useImageStore.getState().selectionDraft;
+      setSelectionDraft(null);
+      if (canceled || !draft) return;
+      if (draft.kind === 'rect' || draft.kind === 'ellipse') {
+        const pt = imageFloatOf(e);
+        const finalDraft = pt
+          ? {
+              ...draft,
+              curX: pt[0],
+              curY: pt[1],
+              lockSquare: e.shiftKey,
+              fromCenter: e.altKey,
+            }
+          : draft;
+        const r = draftShapeRect(finalDraft);
+        const x0 = Math.round(r.x);
+        const y0 = Math.round(r.y);
+        const x1 = Math.round(r.x + r.w);
+        const y1 = Math.round(r.y + r.h);
+        if (x1 > x0 && y1 > y0) {
+          const fixed = {
+            x: x0 * 256,
+            y: y0 * 256,
+            w: (x1 - x0) * 256,
+            h: (y1 - y0) * 256,
+          };
+          if (draft.kind === 'rect') void commitSelectionRect(fixed, draft.combine);
+          else void commitSelectionEllipse(fixed, draft.combine);
+        } else if (draft.combine === 'replace' && useImageStore.getState().selection?.active) {
+          clearSelection();
+        }
+      } else if (draft.kind === 'lasso') {
+        if (draft.points.length >= 3) {
+          void commitSelectionPath(draft.points, draft.combine);
+        } else if (draft.combine === 'replace' && useImageStore.getState().selection?.active) {
+          clearSelection();
+        }
+      } else if (draft.kind === 'brush') {
+        if (draft.points.length > 0) {
+          void commitSelectionBrush(draft.mode, draft.brush, draft.points);
+        }
+      }
       return;
     }
     if (editorController()?.drawing) {
@@ -397,6 +606,14 @@ export function EditorCanvas() {
         aria-label={item ? t.canvasOf(item.title) : t.canvas}
         data-drawing={drawing || undefined}
         onPointerDown={onPointerDown}
+        onDoubleClick={() => {
+          if (
+            useToolStore.getState().tool === 'selectPolygon' &&
+            useImageStore.getState().selectionDraft?.kind === 'polygon'
+          ) {
+            commitSelectionPolygon();
+          }
+        }}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => finish(e, false)}
         onPointerCancel={(e) => finish(e, true)}
@@ -423,6 +640,7 @@ export function EditorCanvas() {
           />
         </div>
       )}
+      <SelectionOverlay />
       <RotateGuideOverlay />
       {bannerText && (
         <p className={styles.compareBanner} role="status">

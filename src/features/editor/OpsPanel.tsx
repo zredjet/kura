@@ -330,8 +330,10 @@ function OpItem({
           aria-expanded={expanded}
           aria-label={t.selectOp(name)}
           data-op-row={id}
-          onClick={() => {
+          onClick={(e) => {
             if (shouldSuppressClick(id)) return;
+            // macOS WebKit は <button> クリック時に自動でフォーカスを移さないため、⌫ 5 段階優先順位④用に同期する
+            e.currentTarget.focus({ preventScroll: true });
             selectNode(selected ? null : id);
           }}
         >

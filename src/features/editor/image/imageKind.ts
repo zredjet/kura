@@ -7,12 +7,14 @@ import { EditorCanvas } from './EditorCanvas';
 import { ImageMeta, ImageOps, ImageStatus, ImageTools } from './ImageParts';
 import { IMAGE_KEYS } from './imageKeys';
 import { IMAGE_ADAPTER } from './imageStore';
+import { ImageToolRail } from './ImageToolRail';
 import { ToolSettings } from './ToolSettings';
 
 export const IMAGE_EDITOR: EditorKindModule = {
   adapter: IMAGE_ADAPTER,
   ui: {
     Stage: EditorCanvas,
+    Rail: ImageToolRail,
     Tools: ImageTools,
     Meta: ImageMeta,
     Capsule: ToolSettings,
