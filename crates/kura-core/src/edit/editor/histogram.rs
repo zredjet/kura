@@ -199,10 +199,11 @@ pub(super) fn compile_port_plan(
     };
     out.from = port;
     out.quantize = None;
+    let snap_shapes = st.shapes_for(snap);
     let shapes: BTreeMap<InputId, Shape> = g
         .inputs
         .iter()
-        .filter_map(|slot| st.shapes.get(&slot.id).map(|sh| (slot.id, *sh)))
+        .filter_map(|slot| snap_shapes.get(&slot.id).map(|sh| (slot.id, *sh)))
         .collect();
     editor
         .runtime
@@ -558,19 +559,20 @@ pub(super) fn auto_adjust_step(
             EngineError::Unsupported(format!("{op_id} は［自動］補正に対応していません")),
         ));
     }
+    let head_shapes = st.shapes_for(&head);
     let head_plan = if st.plan_rev == st.session.head_rev() {
         st.plan.clone()
     } else {
         editor
             .runtime
-            .preview(|e| e.compile_snapshot(&head, &st.shapes, Some(&st.plan)))
+            .preview(|e| e.compile_snapshot(&head, &head_shapes, Some(&st.plan)))
             .map_err(|e| EditorError::from_engine("手を当てられません", EngineError::Invalid(e)))?
     };
     let in_port = head_plan
         .node_inputs(node)
         .and_then(|ins| ins.first().copied())
         .ok_or_else(|| EditorError::Failed("ノードの入力 0 がありません".into()))?;
-    let in_shape = port_shape(&head_plan, &st.shapes, in_port)
+    let in_shape = port_shape(&head_plan, &head_shapes, in_port)
         .ok_or_else(|| EditorError::Failed("ノードの入力 0 の形がありません".into()))?;
     let Shape::Image { fmt, .. } = in_shape else {
         return Err(EditorError::from_engine(
@@ -594,9 +596,10 @@ pub(super) fn auto_adjust_step(
             .map_err(|e| EditorError::from_engine("手を当てられません", e));
     }
 
+    let head_inputs = st.plan_inputs(&head_plan);
     let fps = editor
         .runtime
-        .preview(|e| e.fingerprints(&head_plan, &st.inputs))
+        .preview(|e| e.fingerprints(&head_plan, &head_inputs))
         .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
     let in_fp = port_fingerprint(&fps, in_port)
         .ok_or_else(|| EditorError::Failed("入力 0 の指紋がありません".into()))?;
@@ -616,7 +619,7 @@ pub(super) fn auto_adjust_step(
         //    （作業色空間が有効なときは入力境界変換済みのキャッシュ値を使い、未キャッシュなら前段計画で変換して取る）
         let direct = match in_port {
             PortRef::Input { id } if head_plan.working_color_space().is_none() => {
-                st.inputs.get(&id).map(|fi| fi.value.clone())
+                head_inputs.get(&id).map(|fi| fi.value.clone())
             }
             PortRef::Input { .. } | PortRef::Node { .. } => st.cache.peek_value(&in_fp),
         };

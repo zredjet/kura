@@ -22,11 +22,14 @@ use crate::{CoreError, Result};
 
 /// 台帳の行を参照する表と列（ON DELETE CASCADE で付いているもの＝中身ごとの事実と結果は除く）。
 /// `blobs` を参照する表を足したら、ここにも足す（`release_sees_every_table_that_references_the_ledger` が見張る）。
-/// アイテムの今（hash）・版のファイル（猶予中の版と元。M12）・アンカー（M12）。
+/// アイテムの今（hash）・版のファイル（猶予中の版と元。M12）・アンカー（M12）・版の固定素材入力・下書きの固定素材・保存ジョブの固定素材（M20 段 7）。
 const REFERRERS: &[(&str, &str, &str)] = &[
     ("items", "hash", "hash"),
     ("item_versions", "file_blob_id", "id"),
     ("edit_anchors", "blob_id", "id"),
+    ("item_version_inputs", "blob_id", "id"),
+    ("edit_draft_blobs", "blob_id", "id"),
+    ("edit_job_blobs", "blob_id", "id"),
 ];
 
 /// 台帳の予告の種類（`ledger_pending.kind`）。
@@ -92,6 +95,33 @@ pub fn ext_of(conn: &Connection, hash: &[u8; 32]) -> Result<Option<String>> {
 pub fn id_of(conn: &Connection, hash: &[u8; 32]) -> Result<Option<i64>> {
     let mut stmt = conn.prepare_cached("SELECT id FROM blobs WHERE hash = ?1")?;
     Ok(stmt.query_row([&hash[..]], |row| row.get(0)).optional()?)
+}
+
+/// 台帳の行の (id, ext, size_bytes) をハッシュで引く（なければ None。固定素材の解決用）。
+pub fn blob_of(conn: &Connection, hash: &[u8; 32]) -> Result<Option<(i64, String, i64)>> {
+    let mut stmt = conn.prepare_cached("SELECT id, ext, size_bytes FROM blobs WHERE hash = ?1")?;
+    Ok(stmt
+        .query_row([&hash[..]], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?)
+}
+
+/// 台帳の行の (hash, ext, size_bytes) を ID で引く（なければ None。固定素材の作り直し・退役移し替え用）。
+pub fn blob_by_id(conn: &Connection, id: i64) -> Result<Option<([u8; 32], String, i64)>> {
+    let mut stmt = conn.prepare_cached("SELECT hash, ext, size_bytes FROM blobs WHERE id = ?1")?;
+    let row: Option<(Vec<u8>, String, i64)> = stmt
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    let Some((hash, ext, size)) = row else {
+        return Ok(None);
+    };
+    let hash = <[u8; 32]>::try_from(hash.as_slice()).map_err(|_| {
+        CoreError::Invalid(format!(
+            "台帳の行 {id} のハッシュが 32 バイトではありません"
+        ))
+    })?;
+    Ok(Some((hash, ext, size)))
 }
 
 /// items のトリガを通らないファイル（版の出力・アンカー。M12）を台帳に載せ、行の ID を返す（呼び手のトランザクションの中で）。
@@ -459,6 +489,9 @@ mod tests {
             "sqlite_autoindex_items_1",
             "idx_item_versions_file_blob",
             "idx_edit_anchors_blob",
+            "idx_item_version_inputs_blob",
+            "idx_edit_draft_blobs_blob",
+            "idx_edit_job_blobs_blob",
         ] {
             assert!(plan.contains(index), "{index}: {plan}");
         }

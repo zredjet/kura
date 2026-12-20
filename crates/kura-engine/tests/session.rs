@@ -640,6 +640,7 @@ fn model_apply(
             role,
             decode,
             reuse_existing,
+            promote_working_color_space,
         } => {
             if matches!(role, InputRole::Primary) {
                 return Err(model_bad("Primary"));
@@ -660,6 +661,9 @@ fn model_apply(
                 role: role.clone(),
                 decode: decode.clone(),
             });
+            if promote_working_color_space.is_some() {
+                g.working_color_space = *promote_working_color_space;
+            }
             created_input = Some(next_id);
         }
         Edit::RemoveUnusedInputs {} => {
@@ -1331,12 +1335,13 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             };
             Edit::RewireNode { node, inputs }
         }
-        // M20 段 5：AddInput
+        // M20 段 5・7：AddInput（任意で作業色空間昇格も 1 手で行う）
         31 | 32 => match below(r, 4) {
             0 => Edit::AddInput {
                 role: InputRole::Primary,
                 decode: DecodeOptions::default(),
                 reuse_existing: false,
+                promote_working_color_space: None,
             },
             1 => Edit::AddInput {
                 role: InputRole::Fixed {
@@ -1344,6 +1349,8 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
                 },
                 decode: DecodeOptions::default(),
                 reuse_existing: true,
+                promote_working_color_space: chance(r, 40)
+                    .then_some(kura_engine::doc::WorkingColorSpace::DisplayP3),
             },
             _ => Edit::AddInput {
                 role: InputRole::Fixed {
@@ -1351,6 +1358,8 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
                 },
                 decode: DecodeOptions::default(),
                 reuse_existing: chance(r, 40),
+                promote_working_color_space: chance(r, 30)
+                    .then_some(kura_engine::doc::WorkingColorSpace::DisplayP3),
             },
         },
         // M20 段 5：RemoveUnusedInputs

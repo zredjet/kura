@@ -2167,6 +2167,7 @@ fn editor_path_matches_batch_path_on_branching_dag_edits() {
                                 role: role.clone(),
                                 decode: DecodeOptions::default(),
                                 reuse_existing: true,
+                                promote_working_color_space: None,
                             },
                             CommitMode::Step,
                         )

@@ -9,6 +9,8 @@ pub mod batch;
 mod batch_tests;
 pub mod drafts;
 pub mod editor;
+#[cfg(test)]
+mod fixed_tests;
 pub mod gc;
 #[cfg(test)]
 mod gc_tests;

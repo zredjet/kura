@@ -775,6 +775,7 @@ fn e67_fixed_inputs_add_reuse_remove_unused_and_undo_redo() {
                 role: role1.clone(),
                 decode: DecodeOptions::default(),
                 reuse_existing: false,
+                promote_working_color_space: None,
             },
             CommitMode::Step,
         )
@@ -795,6 +796,7 @@ fn e67_fixed_inputs_add_reuse_remove_unused_and_undo_redo() {
                 role: role1.clone(),
                 decode: DecodeOptions::default(),
                 reuse_existing: true,
+                promote_working_color_space: None,
             },
             CommitMode::Step,
         )
@@ -810,6 +812,7 @@ fn e67_fixed_inputs_add_reuse_remove_unused_and_undo_redo() {
             role: role2.clone(),
             decode: DecodeOptions::default(),
             reuse_existing: true,
+            promote_working_color_space: None,
         },
     )
     .unwrap();
@@ -943,6 +946,7 @@ fn e67_fixed_inputs_add_reuse_remove_unused_and_undo_redo() {
                 },
                 decode: DecodeOptions::default(),
                 reuse_existing: false,
+                promote_working_color_space: None,
             },
             CommitMode::Step,
         )
@@ -1158,6 +1162,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
                 role: InputRole::Primary,
                 decode: DecodeOptions::default(),
                 reuse_existing: false,
+                promote_working_color_space: None,
             },
             IssueCode::BadGraph,
         ),

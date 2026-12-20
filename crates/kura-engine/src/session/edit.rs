@@ -1167,6 +1167,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             role,
             decode,
             reuse_existing,
+            promote_working_color_space,
         } => {
             if matches!(role, InputRole::Primary) {
                 return Err(bad_graph("主入力（Primary）は AddInput で追加できません"));
@@ -1195,13 +1196,14 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 role: role.clone(),
                 decode: decode.clone(),
             });
+            let working_color_space = promote_working_color_space.or(cur.head.working_color_space);
             let head = Arc::new(Head::new(
                 cur.head.schema,
                 cur.head.rules,
                 inputs,
                 cur.head.outputs.clone(),
                 cur.head.next_id,
-                cur.head.working_color_space,
+                working_color_space,
             )?);
             let snap = sized(head, cur.nodes.to_vec())?;
             Ok(Outcome {

@@ -2303,3 +2303,129 @@ fn nothing_replaces_rows_of_items() {
         }
     }
 }
+
+const V18: usize = 18;
+
+/// 0018：固定の素材（`InputRole::Fixed`）の参照保護（M20 段 7）：`item_version_inputs.blob_id` 列と索引、
+/// `edit_draft_blobs`・`edit_job_blobs` 表と索引を足す。既存の行・索引・トリガ・FTS は同じで、既存の `primary` 入力行は
+/// `blob_id IS NULL`。下書きを消すと `edit_draft_blobs` が CASCADE で消え、参照中の台帳の行は FK で消せない。
+#[test]
+fn fixed_inputs_0018_adds_column_and_tables_and_keeps_everything_else() {
+    let mut conn = filled_v6();
+    migrate_until(&mut conn, V18 - 1).unwrap();
+    crate::db::testing::fill_v14(&conn);
+    assert_eq!(MIGRATIONS[V18 - 1].name, "0018_fixed_inputs");
+    assert_eq!(MIGRATIONS[V18 - 1].kind, Kind::Plain);
+    let only = columns(&conn);
+    let before = snapshot_cols(&conn, &only);
+    migrate_until(&mut conn, V18).unwrap();
+    let after = snapshot_cols(&conn, &only);
+    for (key, value) in &before {
+        assert_eq!(after.get(key), Some(value), "{key} が変わった");
+    }
+    let added: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    assert_eq!(
+        added,
+        vec![
+            "index idx_edit_draft_blobs_blob",
+            "index idx_edit_job_blobs_blob",
+            "index idx_item_version_inputs_blob",
+            "table edit_draft_blobs",
+            "table edit_job_blobs",
+        ]
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+    // 既存の primary 入力行は blob_id が NULL のまま
+    assert_eq!(
+        one::<i64>(
+            &conn,
+            "SELECT count(*) FROM item_version_inputs WHERE blob_id IS NOT NULL"
+        ),
+        0
+    );
+    // 外部キーの検査
+    for (table, want) in [
+        (
+            "item_version_inputs",
+            vec![
+                "anchor_id → edit_anchors.id NO ACTION",
+                "blob_id → blobs.id NO ACTION",
+                "version_id → item_versions.id CASCADE",
+            ],
+        ),
+        (
+            "edit_draft_blobs",
+            vec![
+                "blob_id → blobs.id NO ACTION",
+                "item_id → edit_drafts.item_id CASCADE",
+            ],
+        ),
+        ("edit_job_blobs", vec!["blob_id → blobs.id NO ACTION"]),
+    ] {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT f.\"from\" || ' → ' || f.\"table\" || '.' || f.\"to\" || ' ' || f.on_delete
+                   FROM pragma_foreign_key_list('{table}') f ORDER BY f.\"from\""
+            ))
+            .unwrap();
+        let fks: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(fks, want, "{table}");
+    }
+    // 新しい問い合わせがすべて索引で引くこと（EXPLAIN QUERY PLAN）
+    for (sql, index) in [
+        (
+            "SELECT 1 FROM item_version_inputs WHERE blob_id = 1",
+            "idx_item_version_inputs_blob",
+        ),
+        (
+            "SELECT 1 FROM edit_draft_blobs WHERE blob_id = 1",
+            "idx_edit_draft_blobs_blob",
+        ),
+        (
+            "SELECT blob_id FROM edit_draft_blobs WHERE item_id = 4",
+            "PRIMARY KEY",
+        ),
+        (
+            "SELECT 1 FROM edit_job_blobs WHERE blob_id = 1",
+            "idx_edit_job_blobs_blob",
+        ),
+        (
+            "SELECT blob_id FROM edit_job_blobs WHERE job_id = 9",
+            "PRIMARY KEY",
+        ),
+    ] {
+        let plan = crate::db::query_plan(&conn, sql);
+        assert!(plan.contains(index), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN"), "{sql}\n{plan}");
+    }
+    // 下書きを消すと edit_draft_blobs が CASCADE で消える。参照中の台帳の行は直接消せない
+    let blob_id: i64 = one(&conn, "SELECT id FROM blobs WHERE hash = x'04'");
+    conn.execute(
+        "INSERT INTO edit_draft_blobs (item_id, blob_id) VALUES (4, ?1)",
+        [blob_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO edit_job_blobs (job_id, blob_id) VALUES (9, ?1)",
+        [blob_id],
+    )
+    .unwrap();
+    assert!(
+        conn.execute("DELETE FROM blobs WHERE id = ?1", [blob_id])
+            .is_err()
+    );
+    conn.execute("DELETE FROM edit_drafts WHERE item_id = 4", [])
+        .unwrap();
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM edit_draft_blobs"),
+        0
+    );
+    conn.execute("DELETE FROM edit_job_blobs WHERE job_id = 9", [])
+        .unwrap();
+    assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM edit_job_blobs"), 0);
+    assert!(violations(&conn).unwrap().is_empty());
+}

@@ -36,15 +36,21 @@ impl MadeAnchor {
     }
 }
 
-/// 元 `original`（`original_path`）を、記録 `rec` の識別子のデコーダで読み直してアンカーにする（台帳には載せない）。
+/// 元 `source_hash`（`original_path`）を、記録 `rec` の識別子のデコーダで読み直してアンカーにする（台帳には載せない）。
+/// 音声は作業用の PCM へ流して照らし、画像（主入力・固定素材とも）は記録の読みで値を得て PNG アンカーへ書いて照らす。
 /// 一時停止・中止は止め方に。読めない・違うは [`Promote`] の理由で、ほかの誤り（入出力・上限・空きなど）は Err。
 pub(crate) fn promote_recorded(
     engine: &EngineServices,
     ctx: &dyn UnitCx,
-    original: &OriginalFile,
+    source_hash: [u8; 32],
     original_path: &Path,
     rec: &RecordedInput,
 ) -> Result<Flow<Promote>> {
+    let is_audio =
+        format_by_id(&rec.format).is_some_and(|d| MediaKind::from(d.item_kind) == MediaKind::Audio);
+    if !is_audio {
+        return promote_recorded_image(engine, ctx, source_hash, original_path, rec);
+    }
     let runtime = engine.runtime()?.clone();
     let codecs = engine.codecs();
     let limits: Limits = runtime.bulk(|e| e.limits().clone());
@@ -57,7 +63,7 @@ pub(crate) fn promote_recorded(
         engine,
         layout,
         original: original_path,
-        original_hash: original.hash,
+        original_hash: source_hash,
         format: &rec.format,
         opts: &rec.options,
         limits: &limits,
@@ -129,6 +135,92 @@ pub(crate) fn promote_recorded(
         )),
         Flow::Stop(end) => Ok(Flow::Stop(end)),
     }
+}
+
+/// 画像の元（主入力・固定素材とも）を記録の識別子のデコーダで読み直して PNG アンカーにする（台帳には載せない）。
+fn promote_recorded_image(
+    engine: &EngineServices,
+    ctx: &dyn UnitCx,
+    source_hash: [u8; 32],
+    original_path: &Path,
+    rec: &RecordedInput,
+) -> Result<Flow<Promote>> {
+    let runtime = engine.runtime()?.clone();
+    let codecs = engine.codecs();
+    let limits: Limits = runtime.bulk(|e| e.limits().clone());
+    let mon = UnitMonitor(ctx);
+    let layout = ctx.library().layout();
+    let cant = "旧版の読み取りを残せません";
+    let Some(decoder) = codecs
+        .decoder_by_id(&rec.decoded.codec)
+        .filter(|d| d.can_decode(&rec.format))
+        .cloned()
+    else {
+        return Ok(Flow::Go(Promote::Unavailable(format!(
+            "{cant}：記録の読み手 {} がありません",
+            rec.decoded.codec
+        ))));
+    };
+    let shape = go!(
+        ctx,
+        "元の大きさを読めません",
+        decoder
+            .shape_file_monitored(original_path, &rec.format, &rec.options, &limits, &mon)
+            .and_then(|s| limits.check(&s).map_err(EngineError::Limit).map(|()| s))
+    );
+    let need = file_len(original_path)
+        .saturating_add(value_bytes(&shape))
+        .saturating_add(anchor::work_bytes(&shape));
+    let _lease = go!(
+        ctx,
+        "旧版の読み取りのメモリを確保できません",
+        runtime.budget().acquire(need, Class::Bulk, &mon)
+    );
+    let (value, decoded) = go!(
+        ctx,
+        "元を読めません",
+        runtime.bulk(|_| {
+            codecs.decode_with_path(
+                &rec.decoded.codec,
+                original_path,
+                &rec.format,
+                &rec.options,
+                &limits,
+                &mon,
+            )
+        })
+    );
+    if decoded != rec.decoded {
+        return Ok(Flow::Go(Promote::Mismatch(format!(
+            "{cant}：元を読み直した記録が版の記録と違います（{}）",
+            rec.decoded.codec
+        ))));
+    }
+    let mut staging = Staging::default();
+    std::fs::create_dir_all(layout.staging_dir())?;
+    let ext = "png";
+    let part = layout
+        .staging_dir()
+        .join(format!("retire-{}-anchor.{ext}.part", ctx.tag()));
+    staging.add(part.clone());
+    let acx = AnchorContext {
+        source: Some(Digest(source_hash)),
+        format: Some(rec.format.clone()),
+        options: rec.options.clone(),
+    };
+    let written = runtime.bulk(|_| write_anchor(ctx, &part, &value, &decoded, &acx, &limits, &mon));
+    go!(ctx, "旧版の読み取りのアンカーを書けません", written);
+    let hash = hash_file(&part)?;
+    let size = std::fs::metadata(&part)?.len();
+    Ok(Flow::Go(Promote::Made(MadeAnchor {
+        staging,
+        file: NewAnchorFile {
+            part,
+            hash,
+            size,
+            ext,
+        },
+    })))
 }
 
 /// 載せた結果。

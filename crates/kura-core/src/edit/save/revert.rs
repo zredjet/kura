@@ -143,7 +143,7 @@ impl Out {
             warnings: p.warnings.clone(),
             reused_file: false,
             shared: go.reused,
-            anchor: p.anchor.label(),
+            anchor: p.anchor_label(),
         })
     }
 }
@@ -218,9 +218,44 @@ impl Saver {
             let hash = target.version.output_hash;
             let listed = db.read(|c| ledger::ext_of(c, &hash))?;
             if let Some(ext) = listed.filter(|ext| layout.content_path(&hash, ext).is_file()) {
+                let delete_announced = db.write(move |tx| {
+                    let old = drafts::draft_blobs(tx, item_id)?;
+                    let now = now_ms();
+                    let mut ids = Vec::with_capacity(old.len());
+                    for (_, h, e) in old {
+                        ids.push(ledger::announce(
+                            tx,
+                            &h,
+                            &e,
+                            ledger::PendingKind::Delete,
+                            Some(job),
+                            now,
+                        )?);
+                    }
+                    Ok(ids)
+                })?;
                 let out = Out::reused(job, ctx.version_job(), item_id, base, &target, ext)?;
                 let record = record.clone();
-                let outcome = db.write(move |tx| commit_revert(tx, &out, now_ms(), &record))?;
+                let delete_announced_err = delete_announced.clone();
+                let (outcome, released) =
+                    match db.write(move |tx| commit_revert(tx, &out, now_ms(), &record)) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            if !delete_announced_err.is_empty() {
+                                let _ = db.write(move |tx| {
+                                    ledger::clear_pending(tx, &delete_announced_err).map(|_| ())
+                                });
+                            }
+                            return Err(err);
+                        }
+                    };
+                if (!released.is_empty() || !delete_announced.is_empty())
+                    && ledger::remove_files(layout, &released) == 0
+                    && !delete_announced.is_empty()
+                {
+                    let _ = db
+                        .write(move |tx| ledger::clear_pending(tx, &delete_announced).map(|_| ()));
+                }
                 drop(gate);
                 let message = if outcome["outcome"] == "unchanged" {
                     format!("版 {to} は今と同じ中身なので、版だけ足しました")
@@ -314,10 +349,7 @@ impl Saver {
                 kind,
                 ext_hint,
                 original: r.original,
-                source_format: r.rec.format,
-                opts: r.rec.options,
-                decoded: r.rec.decoded,
-                anchor: r.anchor,
+                inputs: r.inputs,
                 out_part,
                 out_hash,
                 out_size,
@@ -406,18 +438,17 @@ struct Rebuilt {
     value_digest: Digest,
     media: Media,
     out_format: String,
-    anchor: AnchorUse,
     original: OriginalFile,
-    rec: RecordedInput,
+    inputs: Vec<PreparedInput>,
     warnings: Vec<String>,
     /// 流して作り直したときの作業用の PCM（呼び手が止める指示を見るまで持つ。画像・アンカー・源から読んだときは None）。
     work: Option<WorkHandle>,
 }
 
-/// 版 k を作り直す（段 1〜5。画像は staging には書かない）：版 k の文書を読み、入力の記録で元を読み（アンカー → 元。[`read`]）、
-/// 描いて値のダイジェストを記録と照らし、記録のエンコーダ（`rules.fallback_encoder` なら、なければ今の組の同じ形式のもの）で
-/// 書く。音声は値に組まずに `part` へ流して書き（M13 段 3。[`rebuild_stream`]）、値は書き終えたあとに照らす（違えば消して
-/// Mismatch）。
+/// 版 k を作り直す（段 1〜5。画像は staging には書かない）：版 k の文書を読み、全入力の記録（主入力＋固定の素材）で
+/// 入力を読み（アンカー → 台帳の元。[`read`]）、描いて値のダイジェストを記録と照らし、記録のエンコーダ
+/// （`rules.fallback_encoder` なら、なければ今の組の同じ形式のもの）で書く。単一入力の音声は値に組まずに `part` へ流して書き
+/// （M13 段 3。[`rebuild_stream`]）、値は書き終えたあとに照らす（違えば消して Mismatch）。
 fn rebuild(
     engine: &EngineServices,
     ctx: &dyn UnitCx,
@@ -447,17 +478,9 @@ fn rebuild(
             "版 {k} に値のダイジェストの記録がないので、作り直したものを照らせません"
         ))
     })?;
-    let input = match target.inputs.as_slice() {
-        [i] if i.input == 0 && i.role == InputRole::Primary => i.clone(),
-        _ => {
-            return Err(CoreError::Invalid(format!(
-                "版 {k} の入力の記録が、元 1 つの形ではありません"
-            ))
-            .into());
-        }
-    };
-    let rec: RecordedInput = serde_json::from_str(&input.recorded)
-        .map_err(|e| CoreError::Invalid(format!("版 {k} の入力の記録を読めません: {e}")))?;
+    if target.inputs.is_empty() {
+        return Err(CoreError::Invalid(format!("版 {k} に入力の記録がありません")).into());
+    }
     let record = v.record()?;
     let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
     let runtime = engine.runtime()?.clone();
@@ -470,16 +493,107 @@ fn rebuild(
     let original = db
         .read(|c| versions::original(c, item_id))?
         .ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id}")))?;
-    if rec.source.0 != original.hash {
+    let original_path = layout.content_path(&original.hash, &original.ext);
+
+    struct RebuildMeta {
+        id: InputId,
+        role: InputRole,
+        source_hash: [u8; 32],
+        blob_id: Option<i64>,
+        rec: RecordedInput,
+    }
+    let mut metas: Vec<RebuildMeta> = Vec::with_capacity(target.inputs.len());
+    let mut specs: Vec<read::MultiInputSpec> = Vec::with_capacity(target.inputs.len());
+    let mut has_primary = false;
+    let mut seen_ids = BTreeSet::new();
+    for inp in &target.inputs {
+        let Ok(id_num) = u16::try_from(inp.input) else {
+            return Err(CoreError::Invalid(format!(
+                "版 {k} の入力番号 {} が範囲外です",
+                inp.input
+            ))
+            .into());
+        };
+        let id = InputId(id_num);
+        if !seen_ids.insert(id) {
+            return Err(CoreError::Invalid(format!(
+                "版 {k} に入力番号 {} が重複しています",
+                inp.input
+            ))
+            .into());
+        }
+        let rec: RecordedInput = serde_json::from_str(&inp.recorded)
+            .map_err(|e| CoreError::Invalid(format!("版 {k} の入力の記録を読めません: {e}")))?;
+        let (path, blob_id) = match inp.role {
+            InputRole::Primary => {
+                if id != InputId(0) || has_primary {
+                    return Err(CoreError::Invalid(format!(
+                        "版 {k} の主入力（Primary）の形が正しくありません"
+                    ))
+                    .into());
+                }
+                if rec.source.0 != original.hash {
+                    return Err(CoreError::Invalid(format!(
+                        "版 {k} の入力の元が、アイテムの元と違います"
+                    ))
+                    .into());
+                }
+                has_primary = true;
+                (original_path.clone(), None)
+            }
+            InputRole::Fixed => {
+                let bid = inp.blob_id.ok_or_else(|| {
+                    CoreError::Invalid(format!(
+                        "版 {k} の固定素材入力 {} に台帳の参照がありません",
+                        inp.input
+                    ))
+                })?;
+                let (b_hash, b_ext, _) =
+                    db.read(|c| ledger::blob_by_id(c, bid))?.ok_or_else(|| {
+                        CoreError::NotFound(format!("版 {k} の固定素材（台帳 {bid}）がありません"))
+                    })?;
+                if b_hash != inp.source_hash || b_hash != rec.source.0 {
+                    return Err(CoreError::Invalid(format!(
+                        "版 {k} の固定素材入力 {} のハッシュが台帳と食い違います",
+                        inp.input
+                    ))
+                    .into());
+                }
+                (layout.content_path(&b_hash, &b_ext), Some(bid))
+            }
+            InputRole::Selection => {
+                return Err(CoreError::Invalid(format!(
+                    "版 {k} に未対応の選択（Selection）入力があります"
+                ))
+                .into());
+            }
+        };
+        let anchor = match inp.anchor_id {
+            Some(aid) => db.read(|c| anchors::get(c, aid))?,
+            None => None,
+        };
+        specs.push(read::MultiInputSpec {
+            id,
+            original: path,
+            format: rec.format.clone(),
+            opts: rec.options.clone(),
+            recorded: Some(rec.clone()),
+            anchor,
+        });
+        metas.push(RebuildMeta {
+            id,
+            role: inp.role,
+            source_hash: rec.source.0,
+            blob_id,
+            rec,
+        });
+    }
+    if !has_primary {
         return Err(
-            CoreError::Invalid(format!("版 {k} の入力の元が、アイテムの元と違います")).into(),
+            CoreError::Invalid(format!("版 {k} に入力 0（Primary）の記録がありません")).into(),
         );
     }
-    let original_path = layout.content_path(&original.hash, &original.ext);
-    let anchor = match input.anchor_id {
-        Some(id) => db.read(|c| anchors::get(c, id))?,
-        None => None,
-    };
+
     let limits: Limits = runtime.bulk(|e| e.limits().clone());
     let mon = UnitMonitor(ctx);
     let mut warnings: Vec<String> = Vec::new();
@@ -505,7 +619,7 @@ fn rebuild(
         .into());
     }
 
-    // 音声：流して書ける書き手（記録の識別子のもの、なければ今の組の同じ形式のもの）なら流して作り直す
+    // 音声：単一入力かつ流して書ける書き手（記録の識別子のもの、なければ今の組の同じ形式のもの）なら流して作り直す
     let probe = Shape::Audio {
         rate: 48_000,
         channels: 2,
@@ -518,17 +632,19 @@ fn rebuild(
         Some(e) => e.streams(&out_format),
         None => rules.fallback_encoder && codecs.encode_streams(&out_format, &probe),
     };
-    if kind == MediaKind::Audio && streams {
+    if kind == MediaKind::Audio && specs.len() == 1 && streams {
+        let primary_meta = metas.remove(0);
+        let primary_spec = specs.remove(0);
         return rebuild_stream(StreamRebuild {
             engine,
             ctx,
             k,
             want,
-            rec,
+            rec: primary_meta.rec,
             graph: &graph,
             original,
             original_path: &original_path,
-            anchor,
+            anchor: primary_spec.anchor,
             limits: &limits,
             out_format,
             enc_opts,
@@ -540,103 +656,108 @@ fn rebuild(
         });
     }
 
-    // 1・2. 読む元ごとに：形 → 計画 → 予算 → 読む（アンカーが使えなければ、元を記録のデコーダで読み直す。read.rs）
+    // 1・2. 全入力（主入力＋固定素材）：形 → 計画 → 予算 → 読む（アンカーが使えなければ元を記録のデコーダで読み直す）
     progress(0.1, "戻す版の元を読んでいます");
-    let cx = read::ReadCx {
+    let read = read::read_multi_inputs(
         ctx,
-        runtime: &runtime,
-        codecs: &codecs,
+        &runtime,
+        &codecs,
         layout,
-        original: &original_path,
-        limits: &limits,
-        mon: &mon,
-    };
-    let plan_for = |how: &read::Reading<'_>, shape: &Shape| -> Result<Flow<_>> {
-        let shapes = BTreeMap::from([(InputId(0), *shape)]);
-        let plan = runtime
-            .bulk(|e| e.compile(&graph, &shapes))
-            .map_err(|issues| CoreError::Invalid(format!("版 {k} の文書を描けません：{issues}")))?;
-        let out_shape = plan
-            .output_shapes()
-            .first()
-            .map(|(_, s)| *s)
-            .ok_or_else(|| CoreError::Invalid("文書に出力がありません".into()))?;
-        let encoder = recorded_encoder
-            .as_deref()
-            .and_then(|id| codecs.encoder_by_id(id))
-            .filter(|e| e.can_encode(&out_format, &out_shape))
-            .cloned();
-        if encoder.is_none() && !rules.fallback_encoder {
-            return Err(CoreError::Unsupported(format!(
-                "版 {k} の記録のエンコーダ {} がこの環境にありません",
-                recorded_encoder.as_deref().unwrap_or("（記録なし）")
-            )));
-        }
-        if encoder.is_none() && codecs.encoder(&out_format, &out_shape).is_none() {
-            return Err(CoreError::Unsupported(format!(
-                "版 {k} の結果を {out_format} に書けません"
-            )));
-        }
-        let sink = match &encoder {
-            Some(e) => Sink::Encoder {
-                encoder: e.as_ref(),
-                format: &out_format,
-                opts: &enc_opts,
-            },
-            None => Sink::Encode {
-                codecs: &codecs,
-                format: &out_format,
-                opts: &enc_opts,
-            },
-        };
-        let spec = EstimateSpec::new(0)
-            .digests(true)
-            .input(InputId(0), how.source(&codecs))
-            .input_len(InputId(0), file_len(how.path(&original_path)))
-            .output(OutputId(0), sink);
-        let (_estimate, lease) = go!(
-            ctx,
-            "作り直しのメモリを確保できません",
-            runtime.admit_bulk_with(&plan, spec, |_| 0, &mon)
-        );
-        Ok(Flow::Go((plan, lease, encoder)))
-    };
-    let read = read::read_recorded_input(
-        &cx,
-        &rec,
-        anchor,
+        &limits,
+        &mon,
+        &specs,
         &format!("版 {k} を作り直せません"),
         rules.platform,
         &mut warnings,
-        plan_for,
+        |planned, shapes| {
+            let plan = runtime
+                .bulk(|e| e.compile(&graph, shapes))
+                .map_err(|issues| {
+                    CoreError::Invalid(format!("版 {k} の文書を描けません：{issues}"))
+                })?;
+            let out_shape = plan
+                .output_shapes()
+                .first()
+                .map(|(_, s)| *s)
+                .ok_or_else(|| CoreError::Invalid("文書に出力がありません".into()))?;
+            let encoder = recorded_encoder
+                .as_deref()
+                .and_then(|id| codecs.encoder_by_id(id))
+                .filter(|e| e.can_encode(&out_format, &out_shape))
+                .cloned();
+            if encoder.is_none() && !rules.fallback_encoder {
+                return Err(CoreError::Unsupported(format!(
+                    "版 {k} の記録のエンコーダ {} がこの環境にありません",
+                    recorded_encoder.as_deref().unwrap_or("（記録なし）")
+                )));
+            }
+            if encoder.is_none() && codecs.encoder(&out_format, &out_shape).is_none() {
+                return Err(CoreError::Unsupported(format!(
+                    "版 {k} の結果を {out_format} に書けません"
+                )));
+            }
+            let sink = match &encoder {
+                Some(e) => Sink::Encoder {
+                    encoder: e.as_ref(),
+                    format: &out_format,
+                    opts: &enc_opts,
+                },
+                None => Sink::Encode {
+                    codecs: &codecs,
+                    format: &out_format,
+                    opts: &enc_opts,
+                },
+            };
+            let mut spec = EstimateSpec::new(0).digests(true).output(OutputId(0), sink);
+            for (id, ms, how) in planned {
+                spec = spec
+                    .input(*id, how.source(&codecs))
+                    .input_len(*id, file_len(how.path(&ms.original)));
+            }
+            let (_estimate, lease) = go!(
+                ctx,
+                "作り直しのメモリを確保できません",
+                runtime.admit_bulk_with(&plan, spec, |_| 0, &mon)
+            );
+            Ok(Flow::Go((plan, lease, encoder)))
+        },
     )?;
-    let (value, anchor_use, (plan, lease, encoder)) = match read {
-        Flow::Go(read::RecordedRead::Read {
-            value,
-            anchor,
-            prep,
-            ..
-        }) => (value, anchor, prep),
-        Flow::Go(read::RecordedRead::Unavailable(why)) => {
-            return Err(RebuildFail::Unavailable(why));
-        }
-        Flow::Go(read::RecordedRead::Mismatch(why)) => return Err(RebuildFail::Mismatch(why)),
+    let (decoded_list, (plan, lease, encoder)) = match read {
+        Flow::Go(read::MultiRead::Read { inputs, prep }) => (inputs, prep),
+        Flow::Go(read::MultiRead::Unavailable(why)) => return Err(RebuildFail::Unavailable(why)),
+        Flow::Go(read::MultiRead::Mismatch(why)) => return Err(RebuildFail::Mismatch(why)),
         Flow::Stop(end) => return Ok(Flow::Stop(end)),
-    };
-    let input = InputValue {
-        value,
-        source: rec.source,
     };
 
     // 4. 描いて照らす
     progress(0.5, "描き直しています");
-    let inputs = BTreeMap::from([(InputId(0), input)]);
+    let mut render_inputs = BTreeMap::new();
+    let mut prepared_inputs = Vec::with_capacity(decoded_list.len());
+    for (dec, meta) in decoded_list.into_iter().zip(metas) {
+        render_inputs.insert(
+            meta.id,
+            InputValue {
+                value: dec.value,
+                source: Digest(meta.source_hash),
+            },
+        );
+        prepared_inputs.push(PreparedInput {
+            input: meta.id,
+            role: meta.role,
+            source_hash: meta.source_hash,
+            blob_id: meta.blob_id,
+            source_format: meta.rec.format,
+            opts: meta.rec.options,
+            decoded: meta.rec.decoded,
+            anchor: dec.anchor,
+        });
+    }
     let rendered = go!(
         ctx,
         "描けません",
-        runtime.bulk(|e| e.render(&plan, &inputs, &mon))
+        runtime.bulk(|e| e.render(&plan, &render_inputs, &mon))
     );
-    drop(inputs);
+    drop(render_inputs);
     warnings.extend(rendered.warnings.iter().map(|w| w.message.clone()));
     let out = rendered
         .outputs
@@ -677,9 +798,8 @@ fn rebuild(
         value_digest,
         media,
         out_format,
-        anchor: anchor_use,
         original,
-        rec,
+        inputs: prepared_inputs,
         warnings,
         work: None,
     }))
@@ -905,9 +1025,17 @@ fn rebuild_stream_in(
         encoded,
         media: media_of(&out_shape),
         out_format,
-        anchor: input.anchor,
-        original,
-        rec,
+        original: original.clone(),
+        inputs: vec![PreparedInput {
+            input: InputId(0),
+            role: InputRole::Primary,
+            source_hash: original.hash,
+            blob_id: None,
+            source_format: rec.format,
+            opts: rec.options,
+            decoded: rec.decoded,
+            anchor: input.anchor,
+        }],
         warnings,
         work: work.take(),
     }))
@@ -1008,7 +1136,7 @@ pub(super) fn commit_revert(
     o: &Out,
     now: i64,
     record_result: &Record,
-) -> Result<serde_json::Value> {
+) -> Result<(serde_json::Value, Vec<ledger::ReleasedBlob>)> {
     let id = o.item_id;
     let head =
         versions::head(tx, id)?.ok_or_else(|| CoreError::NotFound(format!("アイテム {id}")))?;
@@ -1114,6 +1242,7 @@ pub(super) fn commit_revert(
             value_digest: i.value_digest,
             recorded: &i.recorded,
             anchor_id: i.anchor_id,
+            blob_id: i.blob_id,
         })
         .collect();
     versions::insert_inputs(tx, vid, &inputs)?;
@@ -1121,7 +1250,7 @@ pub(super) fn commit_revert(
         Some(doc) => Some(doc),
         None => drafts::empty_doc_id(tx)?,
     };
-    drafts::settle_after_save(
+    let mut dropped = drafts::settle_after_save(
         tx,
         id,
         saved_doc,
@@ -1131,6 +1260,13 @@ pub(super) fn commit_revert(
             version,
         },
     )?;
+    dropped.sort_unstable();
+    dropped.dedup();
+    let released = if dropped.is_empty() {
+        Vec::new()
+    } else {
+        ledger::release(tx, &dropped)?
+    };
     ledger::clear_pending(tx, &o.announced)?;
     let outcome = json!({
         "outcome": if unchanged { "unchanged" } else { "saved" },
@@ -1145,7 +1281,7 @@ pub(super) fn commit_revert(
         "revert": { "to": o.to, "reused": o.reused_file, "rebuilt": rebuilt },
     });
     record_result(tx, &outcome)?;
-    Ok(outcome)
+    Ok((outcome, released))
 }
 
 #[cfg(test)]

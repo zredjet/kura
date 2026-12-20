@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::digest::Digest;
 use crate::doc::{
-    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, NodeId, OutputId, PortRef,
-    Quantize, WorkingColorSpace,
+    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, NodeId, OutputId,
+    PortRef, Quantize, WorkingColorSpace,
 };
 use crate::error::EngineError;
 use crate::render::Engine;
@@ -161,6 +161,8 @@ pub enum Edit {
     RewireNode { node: NodeId, inputs: Vec<PortRef> },
     /// 文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
     /// `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
+    /// 新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
+    /// 同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
     #[serde(rename_all = "camelCase")]
     AddInput {
         role: InputRole,
@@ -168,6 +170,8 @@ pub enum Edit {
         decode: DecodeOptions,
         #[serde(default)]
         reuse_existing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        promote_working_color_space: Option<WorkingColorSpace>,
     },
     /// どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。
     RemoveUnusedInputs {},
@@ -375,6 +379,19 @@ impl EditSession {
     /// 仮の値を出しているか。
     pub fn is_provisional(&self) -> bool {
         self.provisional.is_some()
+    }
+
+    /// 履歴全体（Undo・現在・Redo・仮の値）のどのスナップショットからでも参照されうる入力スロット一覧を返す
+    /// （呼び手の固定素材プール解放時に Undo/Redo 先の入力を誤って捨てないために使う。M20 段 7）。
+    pub fn referenced_inputs(&self) -> Vec<InputSlot> {
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            out.extend(entry.snap.inputs().iter().cloned());
+        }
+        if let Some(p) = &self.provisional {
+            out.extend(p.snap.inputs().iter().cloned());
+        }
+        out
     }
 
     /// 番号の文書（履歴の手、今の仮の値、直前に捨てた仮の値 4 つまで）。それより古いものは None。
@@ -947,6 +964,7 @@ mod tests {
                 },
                 decode: DecodeOptions::default(),
                 reuse_existing: true,
+                promote_working_color_space: Some(WorkingColorSpace::DisplayP3),
             },
             Edit::RemoveUnusedInputs {},
         ];

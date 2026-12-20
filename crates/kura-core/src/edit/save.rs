@@ -42,7 +42,7 @@
 //! 強制終了：1〜5 は staging の掃除とジョブの再開で初めから。6 のあとは開くときの予告の照合（`ledger::settle_pending`）が
 //! 置いたファイルを消して予告を消し、ジョブは初めから。8 のあとは 0 がこのジョブの版を見つけて Done（版は 1 つだけ）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -157,11 +157,38 @@ enum ActionInput {
     },
 }
 
-/// 保存できる文書の形か：入力が元 1 つ（Primary）、出力が 1 つのファイル（`Expand::One`）。
+/// 保存できる文書の形か：入力 0 が元（Primary）1 つ・残りは固定の素材（Fixed）0 個以上（選択なし・重複なし）、
+/// 出力が 1 つのファイル（`Expand::One`）。
 pub fn check_doc(g: &Graph) -> Result<()> {
-    if !matches!(g.inputs.as_slice(), [slot] if slot.role == DocRole::Primary) {
+    let mut primary = false;
+    let mut seen = BTreeSet::new();
+    for slot in &g.inputs {
+        if !seen.insert(slot.id) {
+            return Err(CoreError::Invalid(format!(
+                "保存する文書に入力 {:?} が重複しています",
+                slot.id
+            )));
+        }
+        match slot.role {
+            DocRole::Primary => {
+                if slot.id != InputId(0) || primary {
+                    return Err(CoreError::Invalid(
+                        "保存できる文書は、入力 0 が元（Primary）1 つだけのものに限ります".into(),
+                    ));
+                }
+                primary = true;
+            }
+            DocRole::Fixed { .. } => {}
+            DocRole::Selection => {
+                return Err(CoreError::Invalid(
+                    "保存できる文書は、選択（Selection）入力を持てません".into(),
+                ));
+            }
+        }
+    }
+    if !primary {
         return Err(CoreError::Invalid(
-            "保存できる文書は、入力が元 1 つ（Primary）のものだけです".into(),
+            "保存できる文書は、入力 0 が元（Primary）1 つだけのものに限ります".into(),
         ));
     }
     if !matches!(g.outputs.as_slice(), [out] if out.expand == Expand::One) {
@@ -196,13 +223,19 @@ pub fn start_save(db: &Db, jobs: &JobManager, req: &SaveRequest) -> Result<JobId
     let head = db
         .read(|c| versions::head(c, item_id))?
         .ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id}")))?;
-    let (action, parts) = match (&req.action, names) {
+    let (action, parts, fixed_hashes) = match (&req.action, names) {
         (SaveAction::Overwrite { graph }, _) => {
             let parts = split_graph(graph)?;
-            (ActionInput::Overwrite { doc: parts.root }, Some(parts))
+            let fixed = drafts::fixed_hashes(graph);
+            (
+                ActionInput::Overwrite { doc: parts.root },
+                Some(parts),
+                fixed,
+            )
         }
         (SaveAction::SaveAs { graph, .. }, Some((title, stem))) => {
             let parts = split_graph(graph)?;
+            let fixed = drafts::fixed_hashes(graph);
             (
                 ActionInput::SaveAs {
                     doc: parts.root,
@@ -210,11 +243,12 @@ pub fn start_save(db: &Db, jobs: &JobManager, req: &SaveRequest) -> Result<JobId
                     stem,
                 },
                 Some(parts),
+                fixed,
             )
         }
         (SaveAction::Revert { to }, _) => {
             revert::check_target(*to, head.version)?;
-            (ActionInput::Revert { to: *to }, None)
+            (ActionInput::Revert { to: *to }, None, Vec::new())
         }
         (SaveAction::SaveAs { .. }, None) => {
             return Err(CoreError::Invalid("別名で保存の名前がありません".into()));
@@ -229,19 +263,34 @@ pub fn start_save(db: &Db, jobs: &JobManager, req: &SaveRequest) -> Result<JobId
         },
         action,
     };
-    // 文書の部品を置くのと同じトランザクションで積む（間に GC の部品の片付けが入っても、積んだジョブの根として残る）。同じ
-    // アイテムの保存が終わっていなければ、何も置かずに断る
-    jobs.enqueue_with(JobKind::Edit, serde_json::to_string(&input)?, move |tx| {
-        if let Some(job) = pending_save(tx, item_id)? {
-            return Err(CoreError::Busy(format!(
-                "アイテム {item_id} の前の保存（ジョブ {job}）が終わるまで待ってください"
-            )));
-        }
-        if let Some(parts) = parts {
-            store::put_doc(tx, &parts, now_ms())?;
-        }
-        Ok(())
-    })
+    // 文書の部品と固定素材の参照（edit_job_blobs）を置くのと同じトランザクションで積む（間に GC やゴミ箱空にしが入っても
+    // 消されない）。同じアイテムの保存が終わっていなければ、何も置かずに断る
+    jobs.enqueue_then(
+        JobKind::Edit,
+        serde_json::to_string(&input)?,
+        move |tx, job_id| {
+            if let Some(job) = pending_save_other(tx, item_id, job_id)? {
+                return Err(CoreError::Busy(format!(
+                    "アイテム {item_id} の前の保存（ジョブ {job}）が終わるまで待ってください"
+                )));
+            }
+            if let Some(parts) = parts {
+                store::put_doc(tx, &parts, now_ms())?;
+            }
+            if !fixed_hashes.is_empty() {
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO edit_job_blobs (job_id, blob_id) VALUES (?1, ?2)",
+                )?;
+                for hash in &fixed_hashes {
+                    let blob_id = ledger::id_of(tx, hash)?.ok_or_else(|| {
+                        CoreError::NotFound(format!("固定の素材（{}）", hex(hash)))
+                    })?;
+                    ins.execute(params![job_id, blob_id])?;
+                }
+            }
+            Ok(())
+        },
+    )
 }
 
 /// アイテム `item_id` を待っている終わっていない（待ち・実行中・一時停止の）保存のジョブか、一括のジョブ（M14 段 4。その
@@ -255,14 +304,33 @@ pub fn pending_save(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
     super::batch::pending_batch(conn, item_id)
 }
 
+/// `exclude` 自身のジョブを除いて、アイテム `item_id` の終わっていない保存・一括のジョブを探す（`enqueue_then` の中用）。
+fn pending_save_other(conn: &Connection, item_id: i64, exclude: JobId) -> Result<Option<JobId>> {
+    if let Some(job) = pending_edit_job_excluding(conn, item_id, Some(exclude))? {
+        return Ok(Some(job));
+    }
+    super::batch::pending_batch(conn, item_id)
+}
+
 /// アイテム `item_id` の終わっていない保存のジョブ（上書き・別名・版に戻す。一括は数えない：一括の 1 件が自分を数えないように）。
 pub(crate) fn pending_edit_job(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
+    pending_edit_job_excluding(conn, item_id, None)
+}
+
+fn pending_edit_job_excluding(
+    conn: &Connection,
+    item_id: i64,
+    exclude: Option<JobId>,
+) -> Result<Option<JobId>> {
     let mut stmt = conn.prepare_cached(
         "SELECT id, input_json FROM jobs WHERE state IN ('queued', 'running', 'paused') AND kind = 'edit'",
     )?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (id, input) = row?;
+        if exclude == Some(id) {
+            continue;
+        }
         if serde_json::from_str::<JobInput>(&input).is_ok_and(|i| i.item_id == item_id) {
             return Ok(Some(id));
         }
@@ -745,15 +813,6 @@ impl AnchorUse {
         }
     }
 
-    /// 結果の `anchor`：アンカーから読んだ（used）・作った（created）・元から読んだ（null。使えずに読み直したときも）。
-    fn label(&self) -> Option<&'static str> {
-        match self {
-            Self::None | Self::Fallback(_) => None,
-            Self::Existing(_) => Some("used"),
-            Self::New(_) => Some("created"),
-        }
-    }
-
     /// 前からあったアンカー（予告のときに、まだ同じ台帳の行を指して残っているかを確かめ直す）。
     fn existing(&self) -> Option<&Anchor> {
         match self {
@@ -777,6 +836,21 @@ enum Act {
     Revert(Box<revert::Target>),
 }
 
+/// 読んだ入力 1 つ分（主入力または固定の素材。M20 段 7）。
+#[derive(Debug, Clone)]
+struct PreparedInput {
+    input: InputId,
+    role: InputRole,
+    source_hash: [u8; 32],
+    /// 固定素材（`role == InputRole::Fixed`）の台帳の行 ID。主入力は None。
+    blob_id: Option<i64>,
+    source_format: String,
+    opts: DecodeOptions,
+    /// 元を読んだ記録（アンカーから読んだときはアンカーの元の読み取りの記録）。
+    decoded: DecodeStamp,
+    anchor: AnchorUse,
+}
+
 /// 描いて書き終えたもの（段 5 まで）。
 #[derive(Debug, Clone)]
 struct Prepared {
@@ -792,11 +866,8 @@ struct Prepared {
     /// 今の拡張子、版に戻すのは版 k の拡張子）。
     ext_hint: String,
     original: OriginalFile,
-    source_format: String,
-    opts: DecodeOptions,
-    /// 元を読んだ記録（アンカーから読んだときはアンカーの元の読み取りの記録）。
-    decoded: DecodeStamp,
-    anchor: AnchorUse,
+    /// 全入力の記録（入力 0＝主入力、以降に固定の素材。入力番号昇順）。
+    inputs: Vec<PreparedInput>,
     out_part: PathBuf,
     out_hash: [u8; 32],
     out_size: u64,
@@ -807,6 +878,36 @@ struct Prepared {
     warnings: Vec<String>,
     /// 版の記録に足す一括の出どころ（`VersionRecord::batch`。保存のジョブは None）。
     batch: Option<serde_json::Value>,
+}
+
+impl Prepared {
+    /// 主入力（入力 0）の読み取り記録。
+    fn primary_decoded(&self) -> Result<&DecodeStamp> {
+        self.inputs
+            .iter()
+            .find(|i| i.input == InputId(0) && i.role == InputRole::Primary)
+            .map(|i| &i.decoded)
+            .ok_or_else(|| CoreError::Invalid("主入力（入力 0）の記録がありません".into()))
+    }
+
+    /// 結果 JSON の `anchor` 欄：いずれかの入力で新設したら `"created"`、既存を使ったら `"used"`、ほかは `None`。
+    fn anchor_label(&self) -> Option<&'static str> {
+        if self
+            .inputs
+            .iter()
+            .any(|i| matches!(i.anchor, AnchorUse::New(_)))
+        {
+            Some("created")
+        } else if self
+            .inputs
+            .iter()
+            .any(|i| matches!(i.anchor, AnchorUse::Existing(_)))
+        {
+            Some("used")
+        } else {
+            None
+        }
+    }
 }
 
 /// 段 0 で決めたもの（流して書く道 `prepare_stream` に渡す）。
@@ -924,11 +1025,14 @@ struct Go {
     reused: bool,
     /// 上書きの出力が今と同じ（版だけ足す）。
     unchanged: bool,
-    /// 今回作ったアンカーを置く拡張子。
-    anchor_ext: Option<String>,
-    /// この 1 件が書いた予告の行の ID（トランザクション 2 はこれだけを消す。同じ持ち主の前の 1 件が消せずに残した予告を
+    /// 今回作ったアンカーを置く拡張子（入力ごと）。
+    anchor_exts: BTreeMap<InputId, String>,
+    /// この 1 件が書いた 'place' 予告の行の ID（トランザクション 2 はこれだけを消す。同じ持ち主の前の 1 件が消せずに残した予告を
     /// 巻き込まない。ADR-192 (5)）。
     announced: Vec<i64>,
+    /// トランザクション 2 で `edit_job_blobs`／`edit_draft_blobs` の掃除により解放されうる固定素材の 'delete' 予告の行 ID
+    /// （トランザクション 2 コミット後、実ファイルを消してから消す）。
+    delete_announced: Vec<i64>,
 }
 
 /// 予告のトランザクションの結果。
@@ -992,6 +1096,65 @@ impl JobHandler for EditHandler {
                 }
                 // 鍵を求められなくても中止は止めない（残したものは期限・上限・閉じるときに消える）
                 Err(err) => tracing::warn!(%err, "中止した保存の作業用の PCM の鍵を求められません"),
+            }
+        }
+        Ok(())
+    }
+
+    /// 失敗・中止した保存ジョブを再試行する（`JobManager::retry`）前の確かめ（M20 段 7）：
+    /// 同じアイテムの他の保存／一括と重ならないこと・対象アイテムが生存していること・文書（または戻し先の版）と
+    /// すべての `InputRole::Fixed` ブロブが台帳にまだあることを確かめ、7 日経過の GC で外れた `edit_job_blobs` も
+    /// 同じトランザクションで再登録して保護を復活させる。
+    fn check_retry(&self, tx: &Connection, job: JobId, input_json: &str) -> Result<()> {
+        let input: JobInput = serde_json::from_str(input_json)?;
+        if input.v != INPUT_V {
+            return Err(CoreError::Invalid(format!(
+                "保存のジョブの入力の版 {} を知りません",
+                input.v
+            )));
+        }
+        if pending_save_other(tx, input.item_id, job)?.is_some() {
+            return Err(CoreError::Busy(
+                "このアイテムには、まだ終わっていない保存があります".into(),
+            ));
+        }
+        let head = versions::head(tx, input.item_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("アイテム {}", input.item_id)))?;
+        if head.trashed {
+            return Err(CoreError::Conflict(
+                "ゴミ箱のアイテムは保存できません".into(),
+            ));
+        }
+        match &input.action {
+            ActionInput::Overwrite { doc } | ActionInput::SaveAs { doc, .. } => {
+                let doc_id = store::doc_id_by_digest(tx, doc)?.ok_or_else(|| {
+                    CoreError::NotFound(format!("保存する文書 {doc} がもうありません"))
+                })?;
+                let bytes = store::load_doc_bytes(tx, doc_id)?;
+                let graph = kura_engine::doc::load(&bytes)
+                    .map_err(|e| from_engine("保存する文書を読めません", e))?;
+                let fixed = drafts::fixed_hashes(&graph);
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO edit_job_blobs (job_id, blob_id) VALUES (?1, ?2)",
+                )?;
+                for hash in &fixed {
+                    let blob_id = ledger::id_of(tx, hash)?.ok_or_else(|| {
+                        CoreError::NotFound(format!(
+                            "固定の素材（{}）が台帳にもうありません",
+                            hex(hash)
+                        ))
+                    })?;
+                    ins.execute(params![job, blob_id])?;
+                }
+            }
+            ActionInput::Revert { to } => {
+                if versions::get(tx, input.item_id, *to)?.is_none() {
+                    return Err(CoreError::NotFound(format!(
+                        "アイテム {} の版 {to}",
+                        input.item_id
+                    )));
+                }
+                revert::check_target(*to, head.version)?;
             }
         }
         Ok(())
@@ -1116,6 +1279,17 @@ impl EditHandler {
             return Ok(JobEnd::Done {
                 result_json: result.to_string(),
                 message: Some("保存しました".into()),
+            });
+        }
+        // 版を足さない既存一致（Tx1::Existing）の確定直後、done 書き込み前に落ちた場合の冪等復帰
+        if let Some(committed) =
+            partial_json(ctx.partial()).and_then(|p| p.get("committed").cloned())
+            && committed.get("outcome").and_then(|v| v.as_str()) == Some("existing")
+        {
+            ctx.log("前回すでに既存一致で終えているため、そのまま終えます");
+            return Ok(JobEnd::Done {
+                result_json: committed.to_string(),
+                message: Some("同じ中身のアイテムがあるため、新しく作りませんでした".into()),
             });
         }
         if partial_json(ctx.partial()).is_some_and(|p| p.get("decoding") == Some(&json!(true))) {
@@ -1422,8 +1596,8 @@ impl Saver {
                 .decoders_for(source_format)
                 .iter()
                 .any(|d| !d.reproducible());
-        // 音声で、出力の形式の書き手が流して書けるなら、値に組まずに流して書く（M13 段 3。save/stream.rs）
-        if stream::applies(&codecs, head.kind, &out_format) {
+        // 音声で単一入力、かつ出力の形式の書き手が流して書けるなら、値に組まずに流して書く（M13 段 3。save/stream.rs）
+        if graph.inputs.len() == 1 && stream::applies(&codecs, head.kind, &out_format) {
             return self.prepare_stream(
                 ctx,
                 Decided {
@@ -1453,40 +1627,124 @@ impl Saver {
             );
         }
 
-        // 1・2. 形をヘッダから読み、計画を作って予算を確保し、読む（アンカーがあればアンカーから。使えなければ元を記録の
-        // デコーダで読み直す。OS のデコーダを通りうるなら、見出しを読む前から読み終えるまで `decoding` の印を保つ。read.rs）
+        // 1・2. 全入力（主入力＋固定の素材）を解決し、形 → 計画・予算 → 値を読む（アンカーがあればアンカーから。使えなければ
+        // 元を記録のデコーダで読み直す。OS のデコーダを通りうるなら、見出しを読む前から読み終えるまで `decoding` の印を保つ）
         ctx.progress(0.05, "元の大きさを確かめています");
-        let cx = read::ReadCx {
-            ctx,
-            runtime: &runtime,
-            codecs: &codecs,
-            layout,
-            original: &original_path,
-            limits: &limits,
-            mon: &mon,
-        };
-        let mut warnings: Vec<String> = Vec::new();
-        let plan_for = |how: &read::Reading<'_>, shape: &Shape| -> Result<Flow<_>> {
-            let shapes = BTreeMap::from([(InputId(0), *shape)]);
-            let plan = runtime
-                .bulk(|e| e.compile(graph, &shapes))
-                .map_err(|issues| CoreError::Unfit(format!("文書を描けません：{issues}")))?;
-            let out_shape = plan
-                .output_shapes()
-                .first()
-                .map(|(_, s)| *s)
-                .ok_or_else(|| CoreError::Invalid("文書に出力がありません".into()))?;
-            if codecs.encoder(&out_format, &out_shape).is_none() {
-                return Err(CoreError::Unwritable(format!(
-                    "この結果は {out_format} に書けません（保存する形式を選び直してください。音声の既定は Ogg Vorbis）"
-                )));
+        struct ResolvedMeta {
+            id: InputId,
+            role: InputRole,
+            source_hash: [u8; 32],
+            blob_id: Option<i64>,
+            source_format: &'static str,
+            opts: DecodeOptions,
+            options_digest: [u8; 32],
+            may_make_anchor: bool,
+        }
+        let mut metas: Vec<ResolvedMeta> = Vec::with_capacity(graph.inputs.len());
+        let mut specs: Vec<read::MultiInputSpec> = Vec::with_capacity(graph.inputs.len());
+        let mut sorted_slots = graph.inputs.clone();
+        sorted_slots.sort_by_key(|s| s.id);
+        for slot in &sorted_slots {
+            match slot.role {
+                DocRole::Primary => {
+                    let rec = found.as_ref().map(|a| RecordedInput {
+                        source: Digest(original.hash),
+                        format: source_format.to_string(),
+                        options: slot.decode.clone(),
+                        decoded: a.decoded.clone(),
+                        anchor: Some(Digest(a.hash)),
+                    });
+                    metas.push(ResolvedMeta {
+                        id: slot.id,
+                        role: InputRole::Primary,
+                        source_hash: original.hash,
+                        blob_id: None,
+                        source_format,
+                        opts: slot.decode.clone(),
+                        options_digest,
+                        may_make_anchor,
+                    });
+                    specs.push(read::MultiInputSpec {
+                        id: slot.id,
+                        original: original_path.clone(),
+                        format: source_format.to_string(),
+                        opts: slot.decode.clone(),
+                        recorded: rec,
+                        anchor: found.clone(),
+                    });
+                }
+                DocRole::Fixed { hash } => {
+                    let (blob_id, ext, _) =
+                        db.read(|c| ledger::blob_of(c, &hash.0))?.ok_or_else(|| {
+                            CoreError::NotFound(format!("固定の素材（{}）", hex(&hash.0)))
+                        })?;
+                    let fmt = format_id(&ext).ok_or_else(|| {
+                        CoreError::Unsupported(format!("固定の素材の形式（{ext}）を読めません"))
+                    })?;
+                    let opt_digest = anchors::options_digest(&slot.decode)?;
+                    let fixed_anchor = db.read(|c| anchors::find(c, &hash.0, &opt_digest))?;
+                    let rec = fixed_anchor.as_ref().map(|a| RecordedInput {
+                        source: hash,
+                        format: fmt.to_string(),
+                        options: slot.decode.clone(),
+                        decoded: a.decoded.clone(),
+                        anchor: Some(Digest(a.hash)),
+                    });
+                    let may_anchor_this =
+                        !transient && codecs.decoders_for(fmt).iter().any(|d| !d.reproducible());
+                    metas.push(ResolvedMeta {
+                        id: slot.id,
+                        role: InputRole::Fixed,
+                        source_hash: hash.0,
+                        blob_id: Some(blob_id),
+                        source_format: fmt,
+                        opts: slot.decode.clone(),
+                        options_digest: opt_digest,
+                        may_make_anchor: may_anchor_this,
+                    });
+                    specs.push(read::MultiInputSpec {
+                        id: slot.id,
+                        original: layout.content_path(&hash.0, &ext),
+                        format: fmt.to_string(),
+                        opts: slot.decode.clone(),
+                        recorded: rec,
+                        anchor: fixed_anchor,
+                    });
+                }
+                DocRole::Selection => {
+                    return Err(CoreError::Invalid(
+                        "保存できる文書は、選択（Selection）入力を持てません".into(),
+                    ));
+                }
             }
-            let may_anchor = may_make_anchor && matches!(how, read::Reading::Any { .. });
-            let spec = EstimateSpec::new(0)
-                .digests(true)
-                .input(InputId(0), how.source(&codecs))
-                .input_len(InputId(0), file_len(how.path(&original_path)))
-                .output(
+        }
+        let mut warnings: Vec<String> = Vec::new();
+        let read = read::read_multi_inputs(
+            ctx,
+            &runtime,
+            &codecs,
+            layout,
+            &limits,
+            &mon,
+            &specs,
+            "保存できません",
+            true,
+            &mut warnings,
+            |planned, shapes| {
+                let plan = runtime
+                    .bulk(|e| e.compile(graph, shapes))
+                    .map_err(|issues| CoreError::Unfit(format!("文書を描けません：{issues}")))?;
+                let out_shape = plan
+                    .output_shapes()
+                    .first()
+                    .map(|(_, s)| *s)
+                    .ok_or_else(|| CoreError::Invalid("文書に出力がありません".into()))?;
+                if codecs.encoder(&out_format, &out_shape).is_none() {
+                    return Err(CoreError::Unwritable(format!(
+                        "この結果は {out_format} に書けません（保存する形式を選び直してください。音声の既定は Ogg Vorbis）"
+                    )));
+                }
+                let mut spec = EstimateSpec::new(0).digests(true).output(
                     OutputId(0),
                     Sink::Encode {
                         codecs: &codecs,
@@ -1494,118 +1752,118 @@ impl Saver {
                         opts: &enc_opts,
                     },
                 );
-            // アンカーを作るなら：読む持ち越し ＋ 入力の値 ＋ 書いて読み直す分（読み直した値。docs/editing.md §9.4 の「値の 2 倍」）
-            let anchor_need = |est: &kura_engine::render::estimate::MemoryEstimate| {
-                if may_anchor {
-                    est.carried_decode
-                        .saturating_add(value_bytes(shape))
-                        .saturating_add(anchor::work_bytes(shape))
-                } else {
-                    0
-                }
-            };
-            let (_estimate, lease) = go!(
-                ctx,
-                "保存のメモリを確保できません",
-                runtime.admit_with(&plan, spec, anchor_need, class, &mon)
-            );
-            Ok(Flow::Go((plan, lease)))
-        };
-        let read = match found {
-            Some(a) => {
-                let rec = RecordedInput {
-                    source: Digest(original.hash),
-                    format: source_format.to_string(),
-                    options: opts.clone(),
-                    decoded: a.decoded.clone(),
-                    anchor: Some(Digest(a.hash)),
-                };
-                match read::read_recorded_input(
-                    &cx,
-                    &rec,
-                    Some(a),
-                    "保存できません",
-                    true,
-                    &mut warnings,
-                    plan_for,
-                )? {
-                    Flow::Go(read) => Flow::Go(read.or_mismatch()?),
-                    Flow::Stop(end) => Flow::Stop(end),
-                }
-            }
-            None => {
-                let how = read::Reading::Any {
-                    format: source_format,
-                    opts: &opts,
-                };
-                match read::read_once(&cx, &how, |shape| plan_for(&how, shape))? {
-                    Flow::Go(read::Attempt::Read {
-                        value,
-                        decoded,
-                        prep,
-                    }) => Flow::Go((value, decoded, AnchorUse::None, prep)),
-                    Flow::Go(read::Attempt::Unusable(why)) => {
-                        return Err(CoreError::Mismatch(format!("保存できません：{why}")));
+                let mut total_input_bytes = 0u64;
+                let mut max_anchor_work = 0u64;
+                for ((id, ms, how), meta) in planned.iter().zip(&metas) {
+                    spec = spec
+                        .input(*id, how.source(&codecs))
+                        .input_len(*id, file_len(how.path(&ms.original)));
+                    if let Some(sh) = shapes.get(id) {
+                        total_input_bytes = total_input_bytes.saturating_add(value_bytes(sh));
+                        if meta.may_make_anchor && how.is_any() {
+                            max_anchor_work = max_anchor_work.max(anchor::work_bytes(sh));
+                        }
                     }
-                    Flow::Stop(end) => Flow::Stop(end),
                 }
-            }
-        };
-        let (value, decoded, found_use, (plan, lease)) = match read {
-            Flow::Go(read) => read,
+                // アンカーを作るなら：読む持ち越し ＋ 全入力の値 ＋ 書いて読み直す分（最大 1 入力ずつ順番に書く）
+                let anchor_need = |est: &kura_engine::render::estimate::MemoryEstimate| {
+                    if max_anchor_work > 0 {
+                        est.carried_decode
+                            .saturating_add(total_input_bytes)
+                            .saturating_add(max_anchor_work)
+                    } else {
+                        0
+                    }
+                };
+                let (_estimate, lease) = go!(
+                    ctx,
+                    "保存のメモリを確保できません",
+                    runtime.admit_with(&plan, spec, anchor_need, class, &mon)
+                );
+                Ok(Flow::Go((plan, lease)))
+            },
+        )?;
+        let (decoded_list, (plan, lease)) = match read {
+            Flow::Go(r) => r.or_mismatch()?,
             Flow::Stop(end) => return Ok(Flow::Stop(end)),
         };
 
-        // 3. アンカー
+        // 3. アンカー（主入力・固定素材とも、再現しないデコーダかつ未作成なら作る。同一 (元, 読み方) は 1 回だけ書く）
         let mut staging = Staging::default();
         std::fs::create_dir_all(layout.staging_dir())?;
-        let anchor_use = match found_use {
-            AnchorUse::None if anchor::needs_anchor(&decoded) => {
-                ctx.progress(0.35, "元の読み取りを残しています");
-                let ext = if matches!(value, Value::Audio(_)) {
-                    "wav"
-                } else {
-                    "png"
-                };
-                let part = layout
-                    .staging_dir()
-                    .join(format!("edit-{tag}-anchor.{ext}.part"));
-                staging.add(part.clone());
-                let acx = AnchorContext {
-                    source: Some(Digest(original.hash)),
-                    format: Some(source_format.to_string()),
-                    options: opts.clone(),
-                };
-                let written = runtime
-                    .bulk(|_| write_anchor(ctx, &part, &value, &decoded, &acx, &limits, &mon));
-                go!(ctx, "元の読み取りを残せません", written);
-                let hash = hash_file(&part)?;
-                let size = std::fs::metadata(&part)?.len();
-                AnchorUse::New(NewAnchorFile {
-                    part,
-                    hash,
-                    size,
-                    ext,
-                })
-            }
-            other => other,
-        };
+        let mut created_anchors: BTreeMap<([u8; 32], [u8; 32]), NewAnchorFile> = BTreeMap::new();
+        let mut prepared_inputs: Vec<PreparedInput> = Vec::with_capacity(decoded_list.len());
+        let mut render_inputs: BTreeMap<InputId, InputValue> = BTreeMap::new();
+        for (dec, meta) in decoded_list.into_iter().zip(&metas) {
+            let anchor_use = match dec.anchor {
+                AnchorUse::None if !transient && anchor::needs_anchor(&dec.decoded) => {
+                    let key = (meta.source_hash, meta.options_digest);
+                    if let Some(existing) = created_anchors.get(&key) {
+                        AnchorUse::New(existing.clone())
+                    } else {
+                        ctx.progress(0.35, "元の読み取りを残しています");
+                        let ext = if matches!(dec.value, Value::Audio(_)) {
+                            "wav"
+                        } else {
+                            "png"
+                        };
+                        let name = if meta.id == InputId(0) {
+                            format!("edit-{tag}-anchor.{ext}.part")
+                        } else {
+                            format!("edit-{tag}-anchor-{}.{ext}.part", meta.id.0)
+                        };
+                        let part = layout.staging_dir().join(name);
+                        staging.add(part.clone());
+                        let acx = AnchorContext {
+                            source: Some(Digest(meta.source_hash)),
+                            format: Some(meta.source_format.to_string()),
+                            options: meta.opts.clone(),
+                        };
+                        let written = runtime.bulk(|_| {
+                            write_anchor(ctx, &part, &dec.value, &dec.decoded, &acx, &limits, &mon)
+                        });
+                        go!(ctx, "元の読み取りを残せません", written);
+                        let hash = hash_file(&part)?;
+                        let size = std::fs::metadata(&part)?.len();
+                        let file = NewAnchorFile {
+                            part,
+                            hash,
+                            size,
+                            ext,
+                        };
+                        created_anchors.insert(key, file.clone());
+                        AnchorUse::New(file)
+                    }
+                }
+                other => other,
+            };
+            render_inputs.insert(
+                meta.id,
+                InputValue {
+                    value: dec.value,
+                    source: Digest(meta.source_hash),
+                },
+            );
+            prepared_inputs.push(PreparedInput {
+                input: meta.id,
+                role: meta.role,
+                source_hash: meta.source_hash,
+                blob_id: meta.blob_id,
+                source_format: meta.source_format.to_string(),
+                opts: meta.opts.clone(),
+                decoded: dec.decoded,
+                anchor: anchor_use,
+            });
+        }
 
         // 4. 描く
         ctx.progress(0.5, "描いています");
-        let inputs = BTreeMap::from([(
-            InputId(0),
-            InputValue {
-                value,
-                source: Digest(original.hash),
-            },
-        )]);
         let rendered = go!(
             ctx,
             "描けません",
-            runtime.bulk(|e| e.render(&plan, &inputs, &mon))
+            runtime.bulk(|e| e.render(&plan, &render_inputs, &mon))
         );
-        drop(inputs);
+        drop(render_inputs);
         warnings.extend(rendered.warnings.iter().map(|w| w.message.clone()));
         let out = rendered
             .outputs
@@ -1650,10 +1908,7 @@ impl Saver {
                 kind: head.kind,
                 ext_hint: head.ext,
                 original,
-                source_format: source_format.to_string(),
-                opts,
-                decoded,
-                anchor: anchor_use,
+                inputs: prepared_inputs,
                 out_part,
                 out_hash,
                 out_size,
@@ -1891,11 +2146,17 @@ impl Saver {
                 },
                 kind: d.head.kind,
                 ext_hint: d.head.ext,
-                original: d.original,
-                source_format: d.source_format.to_string(),
-                opts: d.opts,
-                decoded: input.decoded,
-                anchor: anchor_use,
+                original: d.original.clone(),
+                inputs: vec![PreparedInput {
+                    input: InputId(0),
+                    role: InputRole::Primary,
+                    source_hash: d.original.hash,
+                    blob_id: None,
+                    source_format: d.source_format.to_string(),
+                    opts: d.opts,
+                    decoded: input.decoded,
+                    anchor: anchor_use,
+                }],
                 out_part,
                 out_hash,
                 out_size,
@@ -1943,20 +2204,24 @@ impl Saver {
                 role,
                 trashed,
             } => {
-                drop(gate);
-                drop(staging);
                 let (role_name, version) = role_json(role);
                 let message = if p.mode == Mode::Overwrite {
                     format!("同じ中身のアイテム（{item_id}）があるので、版を足しません")
                 } else {
                     format!("同じ中身のアイテム（{item_id}）があるので、新しく作りません")
                 };
+                let outcome = json!({
+                    "outcome": "existing", "itemId": item_id, "role": role_name, "version": version,
+                    "trashed": trashed,
+                });
+                // 版を足さずに done になる保存（SaveAs の既存一致など）：このジョブの固定素材参照解放と
+                // 途中経過の committed 記録を同一トランザクションで行い、直後の強制終了でも冪等に再開できるようにする
+                finish_existing(db, layout, job, p.version_job.is_some(), &outcome, &message)?;
+                drop(gate);
+                drop(staging);
                 ctx.log(&message);
                 return Ok(Committed {
-                    outcome: json!({
-                        "outcome": "existing", "itemId": item_id, "role": role_name, "version": version,
-                        "trashed": trashed,
-                    }),
+                    outcome,
                     message,
                     saved: None,
                 });
@@ -2005,8 +2270,8 @@ impl Saver {
                 }
             })
         };
-        let outcome = match committed {
-            Ok(outcome) => outcome,
+        let (outcome, released) = match committed {
+            Ok(v) => v,
             Err(err) => {
                 // 門の間にゴミ箱に入れられたなど：置いたファイルのうち台帳に載っていないものを消し、予告を消す
                 undo_placement(db, layout, job);
@@ -2019,7 +2284,18 @@ impl Saver {
             staging.keep();
             return Err(crashed(Fault::AfterCommit));
         }
-        // 9. 後始末（後のジョブは呼び手が積む）
+        // 9. 後始末：コミットで解放された固定素材の実ファイル削除と 'delete' 予告の消去（台帳の門の中で）
+        if (!released.is_empty() || !go.delete_announced.is_empty())
+            && ledger::remove_files(layout, &released) == 0
+            && !go.delete_announced.is_empty()
+        {
+            let delete_announced = go.delete_announced.clone();
+            if let Err(err) =
+                db.write(move |tx| ledger::clear_pending(tx, &delete_announced).map(|_| ()))
+            {
+                tracing::warn!(%err, job, "削除の予告を消せませんでした（次に開くときに照らします）");
+            }
+        }
         drop(gate);
         drop(staging);
         let message = match (&p.act, go.unchanged) {
@@ -2105,24 +2381,38 @@ fn write_anchor(
     Ok(())
 }
 
-/// トランザクション 1（台帳の門を持って）：土台を確かめ直し、H の持ち主で決め、拡張子を決め、台帳にない出力とアンカーを
-/// 予告する。
+/// トランザクション 1（台帳の門を持って）：土台・全固定素材の存在・全既存アンカーを確かめ直し、H の持ち主で決め、
+/// 拡張子を決め、台帳にない出力と新設アンカーを予告する。
 fn announce(tx: &Connection, p: &Prepared, now: i64) -> Result<Tx1> {
     let head = versions::head(tx, p.item_id)?
         .ok_or_else(|| CoreError::NotFound(format!("アイテム {}", p.item_id)))?;
     if let Some(why) = base_conflict(&head, &p.base) {
         return Ok(Tx1::Conflict(why));
     }
-    // 読んだアンカーが、描いている間に片付けられていないか（ゴミ箱を空にすると、どの版の入力からも参照されなくなったアンカーを
-    // 消す。門を持ったので、ここから後は消されない）
-    if let Some(a) = p.anchor.existing()
-        && !anchors::get(tx, a.id)?
-            .is_some_and(|now| now.blob_id == a.blob_id && now.hash == a.hash)
-    {
-        return Ok(Tx1::Conflict(
-            "保存する間に、元の読み取りの記録（アンカー）が片付けられました。もう一度保存してください"
-                .into(),
-        ));
+    // TOCTOU 対策（M20 段 7）：読んだすべての固定素材ブロブと既存アンカーが、門を取るまで消されずに残っていることを確かめる
+    for inp in &p.inputs {
+        if inp.role == InputRole::Fixed {
+            let ok = inp
+                .blob_id
+                .map(|id| ledger::blob_by_id(tx, id))
+                .transpose()?
+                .flatten()
+                .is_some_and(|(h, _, _)| h == inp.source_hash);
+            if !ok {
+                return Ok(Tx1::Conflict(
+                    "保存する間に、固定の素材が消えました。もう一度保存してください".into(),
+                ));
+            }
+        }
+        if let Some(a) = inp.anchor.existing()
+            && !anchors::get(tx, a.id)?
+                .is_some_and(|now| now.blob_id == a.blob_id && now.hash == a.hash)
+        {
+            return Ok(Tx1::Conflict(
+                "保存する間に、元の読み取りの記録（アンカー）が片付けられました。もう一度保存してください"
+                    .into(),
+            ));
+        }
     }
     let owner = find_owner(tx, &p.out_hash)?;
     // 一括の上書きで、出力が別のアイテムの今と同じ中身：土台の競合ではないので、やり直さずに「同じ中身のアイテムがある」に
@@ -2163,6 +2453,8 @@ fn announce(tx: &Connection, p: &Prepared, now: i64) -> Result<Tx1> {
         ))
     })?;
     let mut announced = Vec::new();
+    let mut known_exts: BTreeMap<[u8; 32], String> = BTreeMap::new();
+    known_exts.insert(p.out_hash, ext.clone());
     if listed.is_none() {
         announced.push(ledger::announce(
             tx,
@@ -2173,38 +2465,88 @@ fn announce(tx: &Connection, p: &Prepared, now: i64) -> Result<Tx1> {
             now,
         )?);
     }
-    let anchor_ext = match &p.anchor {
-        AnchorUse::New(a) => {
-            let a_listed = if a.hash == p.out_hash {
-                Some(ext.clone())
+    let mut anchor_exts = BTreeMap::new();
+    for inp in &p.inputs {
+        if let AnchorUse::New(a) = &inp.anchor {
+            let a_ext = if let Some(known) = known_exts.get(&a.hash) {
+                known.clone()
             } else {
-                ledger::ext_of(tx, &a.hash)?
+                let a_listed = ledger::ext_of(tx, &a.hash)?;
+                let chosen = a_listed.clone().unwrap_or_else(|| a.ext.to_string());
+                if a_listed.is_none() {
+                    announced.push(ledger::announce(
+                        tx,
+                        &a.hash,
+                        &chosen,
+                        ledger::PendingKind::Place,
+                        Some(p.job),
+                        now,
+                    )?);
+                }
+                known_exts.insert(a.hash, chosen.clone());
+                chosen
             };
-            let a_ext = a_listed.clone().unwrap_or_else(|| a.ext.to_string());
-            if a_listed.is_none() {
-                announced.push(ledger::announce(
-                    tx,
-                    &a.hash,
-                    &a_ext,
-                    ledger::PendingKind::Place,
-                    Some(p.job),
-                    now,
-                )?);
-            }
-            Some(a_ext)
+            anchor_exts.insert(inp.input, a_ext);
         }
-        AnchorUse::None | AnchorUse::Existing(_) | AnchorUse::Fallback(_) => None,
-    };
+    }
+    // トランザクション 2 で外れる edit_job_blobs と settle_after_save の edit_draft_blobs を 'delete' 予告しておく
+    let mut delete_announced = Vec::new();
+    let mut delete_seen: BTreeSet<[u8; 32]> = BTreeSet::new();
+    for (hash, ext) in job_blobs(tx, p.job)? {
+        if delete_seen.insert(hash) {
+            delete_announced.push(ledger::announce(
+                tx,
+                &hash,
+                &ext,
+                ledger::PendingKind::Delete,
+                Some(p.job),
+                now,
+            )?);
+        }
+    }
+    for (_, hash, ext) in drafts::draft_blobs(tx, p.item_id)? {
+        if delete_seen.insert(hash) {
+            delete_announced.push(ledger::announce(
+                tx,
+                &hash,
+                &ext,
+                ledger::PendingKind::Delete,
+                Some(p.job),
+                now,
+            )?);
+        }
+    }
     Ok(Tx1::Go(Go {
         ext,
         reused: listed.is_some(),
         unchanged,
-        anchor_ext,
+        anchor_exts,
         announced,
+        delete_announced,
     }))
 }
 
-/// 段 7：staging の出力（と今回作ったアンカー）を `files/` へ改名する（同じ中身がもうあれば staging を消す。台帳に行が
+/// 保存ジョブ `job` が `edit_job_blobs` に持つ `(hash, ext)` 一覧。
+fn job_blobs(conn: &Connection, job: i64) -> Result<Vec<([u8; 32], String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT b.hash, b.ext FROM edit_job_blobs jb
+           JOIN blobs b ON b.id = jb.blob_id
+          WHERE jb.job_id = ?1",
+    )?;
+    let rows = stmt.query_map([job], |r| {
+        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (hash, ext) = row?;
+        if let Ok(hash) = <[u8; 32]>::try_from(hash.as_slice()) {
+            out.push((hash, ext));
+        }
+    }
+    Ok(out)
+}
+
+/// 段 7：staging の出力（と今回作った全アンカー）を `files/` へ改名する（同じ中身がもうあれば staging を消す。台帳に行が
 /// あるのにファイルがなければ、置いて直す）。
 fn place_files(layout: &Layout, p: &Prepared, go: &Go) -> Result<()> {
     place(
@@ -2215,15 +2557,87 @@ fn place_files(layout: &Layout, p: &Prepared, go: &Go) -> Result<()> {
         },
         &layout.content_path(&p.out_hash, &go.ext),
     )?;
-    if let (AnchorUse::New(a), Some(ext)) = (&p.anchor, &go.anchor_ext) {
-        place(
-            &Staged {
-                path: a.part.clone(),
-                hash: a.hash,
-                size: a.size,
-            },
-            &layout.content_path(&a.hash, ext),
-        )?;
+    let mut placed_parts = BTreeSet::new();
+    for inp in &p.inputs {
+        if let (AnchorUse::New(a), Some(ext)) = (&inp.anchor, go.anchor_exts.get(&inp.input))
+            && placed_parts.insert(a.part.clone())
+        {
+            place(
+                &Staged {
+                    path: a.part.clone(),
+                    hash: a.hash,
+                    size: a.size,
+                },
+                &layout.content_path(&a.hash, ext),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 完了して版を足さなかった保存ジョブ（`Tx1::Existing`）の後始末：台帳の門の中で `edit_job_blobs` を外し、他から参照されなくなった
+/// 固定素材ブロブを予告・解放・実ファイル削除し、単発保存ジョブ（`record_partial`）なら同一トランザクションで `committed` を記録して
+/// 直後の強制終了からの冪等復帰を保証する。
+fn finish_existing(
+    db: &Db,
+    layout: &Layout,
+    job: i64,
+    record_partial: bool,
+    outcome: &serde_json::Value,
+    message: &str,
+) -> Result<()> {
+    let rows = db.read(|c| job_blobs(c, job))?;
+    if rows.is_empty() && !record_partial {
+        return Ok(());
+    }
+    let hashes: Vec<[u8; 32]> = rows.iter().map(|(h, _)| *h).collect();
+    let pending = if rows.is_empty() {
+        Vec::new()
+    } else {
+        db.write(move |tx| {
+            let now = now_ms();
+            let mut ids = Vec::with_capacity(rows.len());
+            for (hash, ext) in &rows {
+                ids.push(ledger::announce(
+                    tx,
+                    hash,
+                    ext,
+                    ledger::PendingKind::Delete,
+                    Some(job),
+                    now,
+                )?);
+            }
+            Ok(ids)
+        })?
+    };
+    let pending_clone = pending.clone();
+    let partial_body = record_partial.then(|| json!({ "v": 1, "committed": outcome }).to_string());
+    let msg = message.to_string();
+    let released = match db.write(move |tx| {
+        if !hashes.is_empty() {
+            tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
+                .execute([job])?;
+        }
+        let released = if hashes.is_empty() {
+            Vec::new()
+        } else {
+            ledger::release(tx, &hashes)?
+        };
+        if let Some(body) = &partial_body {
+            save_partial(tx, job, body, 1.0, &msg)?;
+        }
+        Ok(released)
+    }) {
+        Ok(r) => r,
+        Err(err) => {
+            if !pending_clone.is_empty() {
+                let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_clone).map(|_| ()));
+            }
+            return Err(err);
+        }
+    };
+    if ledger::remove_files(layout, &released) == 0 && !pending.is_empty() {
+        db.write(move |tx| ledger::clear_pending(tx, &pending).map(|_| ()))?;
     }
     Ok(())
 }
@@ -2284,33 +2698,47 @@ fn saved_json(
         "hash": hex(&p.out_hash),
         "ext": go.ext,
         "reused": go.reused,
-        "anchor": p.anchor.label(),
+        "anchor": p.anchor_label(),
         "warnings": p.warnings,
     })
 }
 
-/// アンカーの行（今回作ったものは台帳に載せて足す）。
-fn anchor_row(tx: &Connection, p: &Prepared, go: &Go, now: i64) -> Result<Option<i64>> {
-    Ok(match &p.anchor {
-        AnchorUse::None => None,
-        AnchorUse::Existing(a) | AnchorUse::Fallback(a) => Some(a.id),
-        AnchorUse::New(a) => Some(anchors::insert(
-            tx,
-            &NewAnchor {
-                source: p.original.hash,
-                options: &p.opts,
-                decoded: &p.decoded,
-                hash: a.hash,
-                ext: go.anchor_ext.as_deref().unwrap_or(a.ext),
-                size: a.size,
-                now,
-                retired: false,
-            },
-        )?),
-    })
+/// 各入力のアンカーの行（今回作ったものは台帳に載せて足す）。
+fn anchor_rows(
+    tx: &Connection,
+    p: &Prepared,
+    go: &Go,
+    now: i64,
+) -> Result<BTreeMap<InputId, Option<i64>>> {
+    let mut out = BTreeMap::new();
+    for inp in &p.inputs {
+        let id = match &inp.anchor {
+            AnchorUse::None => None,
+            AnchorUse::Existing(a) | AnchorUse::Fallback(a) => Some(a.id),
+            AnchorUse::New(a) => Some(anchors::insert(
+                tx,
+                &NewAnchor {
+                    source: inp.source_hash,
+                    options: &inp.opts,
+                    decoded: &inp.decoded,
+                    hash: a.hash,
+                    ext: go
+                        .anchor_exts
+                        .get(&inp.input)
+                        .map(String::as_str)
+                        .unwrap_or(a.ext),
+                    size: a.size,
+                    now,
+                    retired: false,
+                },
+            )?),
+        };
+        out.insert(inp.input, id);
+    }
+    Ok(out)
 }
 
-/// 新しい頭の版（描いた版）を足し、入力の記録を書く。版の行の ID を返す。
+/// 新しい頭の版（描いた版）を足し、全入力の記録を書く。版の行の ID を返す。
 #[allow(clippy::too_many_arguments)]
 fn add_head(
     tx: &Connection,
@@ -2320,7 +2748,7 @@ fn add_head(
     version: i64,
     base_version: i64,
     doc_id: i64,
-    anchor_id: Option<i64>,
+    anchor_ids: &BTreeMap<InputId, Option<i64>>,
     now: i64,
 ) -> Result<i64> {
     let blob = ledger::id_of(tx, &p.out_hash)?
@@ -2362,29 +2790,36 @@ fn add_head(
             now,
         },
     )?;
-    let rec = RecordedInput {
-        source: Digest(p.original.hash),
-        format: p.source_format.clone(),
-        options: p.opts.clone(),
-        decoded: p.decoded.clone(),
-        anchor: p.anchor.file_hash().map(Digest),
-    };
-    let recorded = String::from_utf8(
-        canonical(&rec).map_err(|e| from_engine("入力の記録を正規の形にできません", e))?,
-    )
-    .map_err(|e| CoreError::Invalid(format!("入力の記録が UTF-8 ではありません: {e}")))?;
-    versions::insert_inputs(
-        tx,
-        vid,
-        &[NewInput {
-            input: 0,
-            role: InputRole::Primary,
-            source_hash: p.original.hash,
-            value_digest: p.decoded.value_digest,
-            recorded: &recorded,
-            anchor_id,
-        }],
-    )?;
+    let mut recorded_jsons: Vec<String> = Vec::with_capacity(p.inputs.len());
+    for inp in &p.inputs {
+        let rec = RecordedInput {
+            source: Digest(inp.source_hash),
+            format: inp.source_format.clone(),
+            options: inp.opts.clone(),
+            decoded: inp.decoded.clone(),
+            anchor: inp.anchor.file_hash().map(Digest),
+        };
+        let recorded = String::from_utf8(
+            canonical(&rec).map_err(|e| from_engine("入力の記録を正規の形にできません", e))?,
+        )
+        .map_err(|e| CoreError::Invalid(format!("入力の記録が UTF-8 ではありません: {e}")))?;
+        recorded_jsons.push(recorded);
+    }
+    let new_inputs: Vec<NewInput<'_>> = p
+        .inputs
+        .iter()
+        .zip(&recorded_jsons)
+        .map(|(inp, recorded)| NewInput {
+            input: i64::from(inp.input.0),
+            role: inp.role,
+            source_hash: inp.source_hash,
+            value_digest: inp.decoded.value_digest,
+            recorded,
+            anchor_id: anchor_ids.get(&inp.input).copied().flatten(),
+            blob_id: inp.blob_id,
+        })
+        .collect();
+    versions::insert_inputs(tx, vid, &new_inputs)?;
     Ok(vid)
 }
 
@@ -2398,7 +2833,7 @@ fn commit_overwrite(
     go: &Go,
     now: i64,
     record: &Record,
-) -> Result<serde_json::Value> {
+) -> Result<(serde_json::Value, Vec<ledger::ReleasedBlob>)> {
     let id = p.item_id;
     // (a) 土台
     let head =
@@ -2418,13 +2853,13 @@ fn commit_overwrite(
     }
     // (c) 最初の保存なら版 0（元＝今）
     if head.version == 0 {
-        versions::insert_original(tx, id, &p.original, &p.decoded, now)?;
+        versions::insert_original(tx, id, &p.original, p.primary_decoded()?, now)?;
     }
     // (d) 文書（start_save で置き済みか、一括ならこのトランザクションで置いた）
     let doc_id = store::doc_id_by_digest(tx, doc)?
         .ok_or_else(|| CoreError::NotFound(format!("保存する文書 {doc}")))?;
     // (e) アンカー
-    let anchor_id = anchor_row(tx, p, go, now)?;
+    let anchor_ids = anchor_rows(tx, p, go, now)?;
     // (f) 置き換え（同じ中身なら日時だけ）
     if go.unchanged {
         tx.prepare_cached("UPDATE items SET updated_at = ?2 WHERE id = ?1")?
@@ -2465,9 +2900,23 @@ fn commit_overwrite(
     }
     // (h)(i) 新しい頭と入力
     let version = head.version + 1;
-    let vid = add_head(tx, p, go, id, version, head.version, doc_id, anchor_id, now)?;
+    let vid = add_head(
+        tx,
+        p,
+        go,
+        id,
+        version,
+        head.version,
+        doc_id,
+        &anchor_ids,
+        now,
+    )?;
+    // 版の入力へ引き継いだので、保存ジョブ側の固定素材参照を消す（外れた候補があれば下書き分とまとめて解放）
+    let mut dropped: Vec<[u8; 32]> = job_blobs(tx, p.job)?.into_iter().map(|(h, _)| h).collect();
+    tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
+        .execute([p.job])?;
     // (k) 下書き：保存した文書と同じなら消し、このジョブのあとに置いた下書きは土台を新しい頭に付け替える
-    drafts::settle_after_save(
+    dropped.extend(drafts::settle_after_save(
         tx,
         id,
         Some(doc_id),
@@ -2476,12 +2925,19 @@ fn commit_overwrite(
             hash: p.out_hash,
             version,
         },
-    )?;
+    )?);
+    dropped.sort_unstable();
+    dropped.dedup();
+    let released = if dropped.is_empty() {
+        Vec::new()
+    } else {
+        ledger::release(tx, &dropped)?
+    };
     // (j)(l) 予告を消し、結果を呼び手の行に（保存のジョブは途中経過）
     ledger::clear_pending(tx, &go.announced)?;
     let outcome = saved_json(p, go, id, version, vid);
     record(tx, &outcome)?;
-    Ok(outcome)
+    Ok((outcome, released))
 }
 
 /// トランザクション 2（別名で保存）：元のアイテム A の土台を確かめ直し、新しいアイテム B を入れ、B の版 0（A の元）・
@@ -2495,7 +2951,7 @@ fn commit_save_as(
     go: &Go,
     now: i64,
     record: &Record,
-) -> Result<serde_json::Value> {
+) -> Result<(serde_json::Value, Vec<ledger::ReleasedBlob>)> {
     let a = p.item_id;
     let head =
         versions::head(tx, a)?.ok_or_else(|| CoreError::NotFound(format!("アイテム {a}")))?;
@@ -2545,13 +3001,17 @@ fn commit_save_as(
     )?
     .execute(params![b, a])?;
     // B の版 0 は A の元（ファイルを共有する。決定 1）
-    versions::insert_original(tx, b, &p.original, &p.decoded, now)?;
+    versions::insert_original(tx, b, &p.original, p.primary_decoded()?, now)?;
     let doc_id = store::doc_id_by_digest(tx, doc)?
         .ok_or_else(|| CoreError::NotFound(format!("保存する文書 {doc}")))?;
-    let anchor_id = anchor_row(tx, p, go, now)?;
-    let vid = add_head(tx, p, go, b, 1, 0, doc_id, anchor_id, now)?;
+    let anchor_ids = anchor_rows(tx, p, go, now)?;
+    let vid = add_head(tx, p, go, b, 1, 0, doc_id, &anchor_ids, now)?;
+    // 版の入力へ引き継いだので、保存ジョブ側の固定素材参照を消す（外れた候補があれば下書き分とまとめて解放）
+    let mut dropped: Vec<[u8; 32]> = job_blobs(tx, p.job)?.into_iter().map(|(h, _)| h).collect();
+    tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
+        .execute([p.job])?;
     // A の下書き：保存した文書と同じなら消す（上書きと同じ規則。A の今は変わらないので、土台は A の頭のまま）
-    drafts::settle_after_save(
+    dropped.extend(drafts::settle_after_save(
         tx,
         a,
         Some(doc_id),
@@ -2560,7 +3020,14 @@ fn commit_save_as(
             hash: head.hash,
             version: head.version,
         },
-    )?;
+    )?);
+    dropped.sort_unstable();
+    dropped.dedup();
+    let released = if dropped.is_empty() {
+        Vec::new()
+    } else {
+        ledger::release(tx, &dropped)?
+    };
     tx.prepare_cached(
         "INSERT INTO item_tags (tag_id, item_id, source) SELECT tag_id, ?2, source FROM item_tags WHERE item_id = ?1",
     )?
@@ -2579,7 +3046,7 @@ fn commit_save_as(
     ledger::clear_pending(tx, &go.announced)?;
     let outcome = saved_json(p, go, b, 1, vid);
     record(tx, &outcome)?;
-    Ok(outcome)
+    Ok((outcome, released))
 }
 
 #[cfg(test)]
@@ -2707,11 +3174,38 @@ mod tests {
         assert_eq!(media_of(&audio(0, 10)).duration_ms, None);
     }
 
-    /// 保存できる文書：入力が Primary 1 つ、出力が 1 つのファイル。
+    /// 保存できる文書：入力 0 が Primary 1 つ＋Fixed 0 個以上（Selection なし・重複なし）、出力が 1 つのファイル。
     #[test]
     fn check_doc_requires_one_primary_and_one_file() {
         let g = Graph::new_single();
         assert!(check_doc(&g).is_ok());
+        // Primary(0) + Fixed(1) は受理する（M20 段 7）
+        let mut with_fixed = g.clone();
+        with_fixed.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(1),
+            role: DocRole::Fixed {
+                hash: Digest([2; 32]),
+            },
+            decode: DecodeOptions::default(),
+        });
+        assert!(check_doc(&with_fixed).is_ok());
+        // Selection や重複 ID、Primary が 0 以外・2 つは拒否する
+        let mut with_sel = g.clone();
+        with_sel.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(1),
+            role: DocRole::Selection,
+            decode: DecodeOptions::default(),
+        });
+        assert!(matches!(check_doc(&with_sel), Err(CoreError::Invalid(_))));
+        let mut dup = with_fixed.clone();
+        dup.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(1),
+            role: DocRole::Fixed {
+                hash: Digest([3; 32]),
+            },
+            decode: DecodeOptions::default(),
+        });
+        assert!(matches!(check_doc(&dup), Err(CoreError::Invalid(_))));
         let mut two = g.clone();
         two.outputs.push(kura_engine::doc::OutputSpec {
             id: OutputId(1),

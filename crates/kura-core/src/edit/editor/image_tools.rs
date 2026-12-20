@@ -621,19 +621,20 @@ pub(super) fn white_balance_pick_step(
             issues: Vec::new(),
         });
     }
+    let head_shapes = st.shapes_for(&head);
     let head_plan = if st.plan_rev == st.session.head_rev() {
         st.plan.clone()
     } else {
         editor
             .runtime
-            .preview(|e| e.compile_snapshot(&head, &st.shapes, Some(&st.plan)))
+            .preview(|e| e.compile_snapshot(&head, &head_shapes, Some(&st.plan)))
             .map_err(|e| EditorError::from_engine("手を当てられません", EngineError::Invalid(e)))?
     };
     let in_port = head_plan
         .node_inputs(node)
         .and_then(|ins| ins.first().copied())
         .ok_or_else(|| EditorError::Failed("ノードの入力 0 がありません".into()))?;
-    let in_shape = port_shape(&head_plan, &st.shapes, in_port)
+    let in_shape = port_shape(&head_plan, &head_shapes, in_port)
         .ok_or_else(|| EditorError::Failed("ノードの入力 0 の形がありません".into()))?;
     let in_fmt = match in_shape {
         Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => fmt,
@@ -1114,10 +1115,11 @@ pub(super) fn apply_preset_step(
                 }
             )
         });
+        let head_shapes = st.shapes_for(st.session.head());
         if (needs_space_id || needs_time_id) && !prefix.nodes.is_empty() {
             let prefix_plan = editor
                 .runtime
-                .preview(|e| e.compile(&prefix, &st.shapes))
+                .preview(|e| e.compile(&prefix, &head_shapes))
                 .map_err(|issues| EditorError::Invalid {
                     message: "前の操作の形を確かめられません".into(),
                     issues: issues.0,
@@ -1173,7 +1175,7 @@ pub(super) fn apply_preset_step(
             .read(|c| super::super::batch::facts_of(c, item_id))?;
         let inst = editor
             .runtime
-            .preview(|e| e.instantiate(&prefix, &recipe, &st.shapes, &facts))
+            .preview(|e| e.instantiate(&prefix, &recipe, &head_shapes, &facts))
             .map_err(|e| match e {
                 BindError::Invalid(issues) => EditorError::Invalid {
                     message: "この画像にはプリセットの結び付けを当てられません".into(),

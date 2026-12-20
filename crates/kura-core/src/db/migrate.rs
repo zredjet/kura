@@ -116,6 +116,10 @@ pub const MIGRATIONS: &[Migration] = &[
         "0017_retire_job",
         include_str!("../../migrations/0017_retire_job.sql"),
     ),
+    plain(
+        "0018_fixed_inputs",
+        include_str!("../../migrations/0018_fixed_inputs.sql"),
+    ),
 ];
 
 /// 当てたマイグレーション 1 つ。
