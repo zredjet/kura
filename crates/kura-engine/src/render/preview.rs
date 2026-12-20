@@ -35,7 +35,7 @@ use serde_json::json;
 
 use super::cache::Fingerprint;
 use super::region::{Area, FrameTiles, Reach, Rects, Tiles, base_image, exact_image_size, pick_of};
-use super::{Engine, NodeParts, Plan, PlannedNode, release_schedule};
+use super::{Engine, NodeParts, Plan, PlannedNode, dfs_order, release_schedule};
 use crate::digest::{Digest, Hasher};
 use crate::doc::{NodeId, PortRef};
 use crate::error::{EngineError, Issues};
@@ -898,12 +898,13 @@ impl Engine {
             _ => None,
         };
         let outputs = vec![(*out_id, final_out_port, final_out_shape, None)];
-        let release = release_schedule(&builder.nodes, &outputs);
+        let nodes = dfs_order(builder.nodes, &outputs);
+        let release = release_schedule(&nodes, &outputs);
         Ok(Ok(LevelPlan {
             plan: Plan {
                 rules: plan.rules,
                 inputs: plan.inputs.clone(),
-                nodes: builder.nodes,
+                nodes,
                 outputs,
                 primary: plan.primary,
                 release,

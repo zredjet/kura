@@ -167,6 +167,13 @@ impl Op for Blank {
         })
     }
 
+    fn output_bytes(p: &BlankParams, _inputs: &[Shape], out: &Shape) -> u64 {
+        match validate_params(p) {
+            Ok(px_bytes) if px_bytes.iter().all(|&b| b == 0) => 0,
+            _ => out.value_bytes(),
+        }
+    }
+
     fn apply(
         p: &BlankParams,
         _inputs: &[&Value],

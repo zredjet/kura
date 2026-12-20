@@ -682,6 +682,12 @@ pub trait Op: Send + Sync + 'static {
     fn work_bytes(_p: &Self::Params, _inputs: &[Shape], _out: &Shape) -> Work {
         Work::ZERO
     }
+    /// 出力の値のヒープバイト数の見積もり（M20 段 4。docs/editing.md §20.4）。既定は `out.value_bytes()`。
+    /// 全タイルが `Tile::Zero`（ヒープ 0 B）になる操作（全バイト 0 の `image.blank` 等）だけが上書きし、
+    /// 多レイヤー文書の見積もり過大計上を防ぐ。
+    fn output_bytes(_p: &Self::Params, _inputs: &[Shape], out: &Shape) -> u64 {
+        out.value_bytes()
+    }
     /// 音声の核の描く重さの見込み（出力の 1 フレーム（全チャンネル）あたりの ns。M4 Max・release・プール 3 スレッドの実測から。
     /// M17 段 7）。呼び手（エディタ）が、操作中の手を握る計画で描くかを決めるのに使う（[`crate::render::Engine::kernel_render_ns`]）。
     /// 値に効かない。既定は 0（軽い）。区間ごとに FFT を回すような重い核だけが上書きする。
@@ -867,6 +873,13 @@ pub trait DynOp: Send + Sync {
     /// 描く間の作業領域の見積もり（`Op::work_bytes`）。
     fn work_bytes(&self, p: &AnyParams, inputs: &[Shape], out: &Shape)
     -> Result<Work, EngineError>;
+    /// 出力の値のヒープバイト数の見積もり（`Op::output_bytes`）。
+    fn output_bytes(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+        out: &Shape,
+    ) -> Result<u64, EngineError>;
     /// 音声の核の描く重さの見込み（`Op::kernel_ns_per_frame`）。
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
     /// 音声の核を作る固定の時間の見込み（`Op::kernel_setup_ns`）。
@@ -1019,6 +1032,15 @@ impl<O: Op> DynOp for OpEntry<O> {
         out: &Shape,
     ) -> Result<Work, EngineError> {
         Ok(O::work_bytes(self.params(p)?, inputs, out))
+    }
+
+    fn output_bytes(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+        out: &Shape,
+    ) -> Result<u64, EngineError> {
+        Ok(O::output_bytes(self.params(p)?, inputs, out))
     }
 
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError> {

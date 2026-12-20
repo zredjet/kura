@@ -316,6 +316,73 @@ pub struct TimeLink {
     pub output: Shape,
 }
 
+/// 計画のノード列を決定的な深さ優先トポロジ順（後行順）へ正規化する（M20 段 4。docs/editing.md §20.4）。
+///
+/// - 各出力の参照ポートから始め、各ノードの依存ポート順（`inputs`・`need_ports`）に深さ優先で遡って後行順に並べる。
+/// - 外部 JSON が幅優先順（全枝を先に並べて最後に `layer.blend` を並べる）であっても、各枝のノード列が合流ノードの
+///   直前に連続配置されるため、`release_schedule` が枝ごとに中間ラスタを即座に解放し `estimate.peak` を $O(1)$ に抑える。
+/// - 線形の鎖・既に DFS 順の文書では元の並びと完全に一致する。出力から到達できないノードは末尾へ元の順で残す。
+/// - 深い鎖（上限 10,000 ノード）でもスタックあふれしないよう明示的な反復スタックで実装する。
+fn dfs_order(
+    nodes: Vec<Arc<PlannedNode>>,
+    outputs: &[(OutputId, PortRef, Shape, Option<Quantize>)],
+) -> Vec<Arc<PlannedNode>> {
+    if nodes.len() <= 1 {
+        return nodes;
+    }
+    let index_of: BTreeMap<NodeId, usize> =
+        nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+    // 0: 未訪問, 1: スタック上（展開中）, 2: 排出済み
+    let mut state = vec![0u8; nodes.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(nodes.len());
+    // (ノード配列添字, 次に辿る依存ポートの位置)
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for (_, from, _, _) in outputs {
+        let PortRef::Node { id } = *from else {
+            continue;
+        };
+        let Some(&root) = index_of.get(&id) else {
+            continue;
+        };
+        if state[root] != 0 {
+            continue;
+        }
+        state[root] = 1;
+        stack.push((root, 0));
+        while let Some((idx, dep_pos)) = stack.last_mut() {
+            let cur = *idx;
+            let n = &nodes[cur];
+            let total_deps = n.inputs.len() + n.need_ports.len();
+            if *dep_pos < total_deps {
+                let port = if *dep_pos < n.inputs.len() {
+                    n.inputs[*dep_pos]
+                } else {
+                    n.need_ports[*dep_pos - n.inputs.len()]
+                };
+                *dep_pos += 1;
+                if let PortRef::Node { id: dep_id } = port
+                    && let Some(&dep_idx) = index_of.get(&dep_id)
+                    && state[dep_idx] == 0
+                {
+                    state[dep_idx] = 1;
+                    stack.push((dep_idx, 0));
+                }
+            } else {
+                state[cur] = 2;
+                order.push(cur);
+                stack.pop();
+            }
+        }
+    }
+    for (i, &s) in state.iter().enumerate() {
+        if s == 0 {
+            order.push(i);
+        }
+    }
+    let mut slots: Vec<Option<Arc<PlannedNode>>> = nodes.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
 /// 最後の使い手の表：ノード i を描いたあとに落としてよい値。出力が使う値は落とさない。どこからも使われない値は、
 /// 描いた直後に落とす。入力（`PortRef::Input`）は呼び手が持つので数えない。
 fn release_schedule(
@@ -641,6 +708,7 @@ impl Engine {
             nodes.push(Arc::new(planned));
         }
         let outputs = plan_outputs(&g.outputs, &shapes, &inputs)?;
+        let nodes = dfs_order(nodes, &outputs);
         let release = release_schedule(&nodes, &outputs);
         Ok(Plan {
             rules: g.rules,
@@ -1650,19 +1718,21 @@ mod tests {
         assert_eq!(plan.released_after(0), &[] as &[NodeId]);
         assert_eq!(plan.released_after(1), &[NodeId(1)]);
         assert_eq!(plan.released_after(2), &[NodeId(2)]);
-        // 枝分かれ：1 を 2 と 3 が使い、2 は使われない。出力は 3 と 1（1 は落とさない）
+        // 枝分かれ：1 を 2 と 3 が使い、2 は使われない。DFS 正規化で到達可能な [1, 3] が先、未到達の 2 が末尾に並ぶ
         g.nodes = vec![node(1, input), node(2, n(1)), node(3, n(1))];
         g.outputs[0].from = n(3);
         let mut out1 = g.outputs[0].clone();
         out1.id = OutputId(1);
         out1.from = n(1);
         let plan = engine.compile(&g, &image_shape()).unwrap();
+        assert_eq!(plan.node_ids(), vec![NodeId(1), NodeId(3), NodeId(2)]);
         assert_eq!(plan.released_after(0), &[] as &[NodeId]);
-        assert_eq!(plan.released_after(1), &[NodeId(2)]);
-        assert_eq!(plan.released_after(2), &[NodeId(1)]);
+        assert_eq!(plan.released_after(1), &[] as &[NodeId]);
+        assert_eq!(plan.released_after(2), &[NodeId(1), NodeId(2)]);
+        // 出力は 3 と 1（1 は落とさない）
         g.outputs.push(out1);
         let plan = engine.compile(&g, &image_shape()).unwrap();
-        assert_eq!(plan.released_after(2), &[] as &[NodeId]);
+        assert_eq!(plan.released_after(2), &[NodeId(2)]);
         assert!(plan.released_after(9).is_empty());
     }
 

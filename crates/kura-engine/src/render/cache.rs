@@ -26,6 +26,7 @@ use crate::doc::{InputId, NodeId, OutputId, PortRef, Quantize};
 use crate::error::{EngineError, Issue};
 use crate::monitor::Monitor;
 use crate::op::{AnyParams, DynOp};
+use crate::shape::Shape;
 use crate::value::Value;
 
 /// 値の指紋（キャッシュの鍵）。メモリの中だけで使う。
@@ -815,16 +816,15 @@ impl NodeCache {
     }
 
     /// 描く前の固定：描いている途中の追い出しで当たりが外れないように、当たる予定のもの（等倍で全体を描いた値を持つノード・
-    /// 出力）と focus の入力・出力を固定する。描いたあとに残す固定（focus の分）を返す。
+    /// 出力）と focus のピン集合（自身の入出力・解析 ＋ 出力経路上の合流先の不変側入力［容量安全弁つき］）を固定する。
     pub(super) fn pin_before(
         &mut self,
         plan: &Plan,
         fps: &Fingerprints,
         input_fps: &BTreeMap<InputId, Fingerprint>,
         focus: Option<NodeId>,
-    ) -> BTreeSet<Fingerprint> {
-        let focus = focus_pins(plan, fps, input_fps, focus);
-        let mut pins = focus.clone();
+    ) {
+        let mut pins = self.select_focus_pins(plan, fps, input_fps, focus, true);
         for node in plan.nodes.iter().filter(|n| n.enabled) {
             if let Some(fp) = fps.nodes.get(&node.id)
                 && self.contains(fp)
@@ -846,16 +846,162 @@ impl NodeCache {
             }
         }
         self.pins = pins;
-        focus
     }
 
-    /// 描いたあと：focus の入力と出力だけを固定し、上限まで追い出し、今の計画にないノードの前回の描画を捨てる。
-    pub(super) fn unpin_after(&mut self, plan: &Plan, focus: BTreeSet<Fingerprint>) {
-        self.pins = focus;
+    /// 描いたあと：focus のピン集合（描画後の実チャンク量に対して容量安全弁を再適用したもの）だけを固定し、
+    /// 上限まで追い出し、今の計画にないノードの前回の描画を捨てる。
+    pub(super) fn unpin_after(
+        &mut self,
+        plan: &Plan,
+        fps: &Fingerprints,
+        input_fps: &BTreeMap<InputId, Fingerprint>,
+        focus: Option<NodeId>,
+    ) {
+        self.pins = self.select_focus_pins(plan, fps, input_fps, focus, false);
         self.evict_to(self.capacity);
         let live: BTreeSet<NodeId> = plan.nodes.iter().map(|n| n.id).collect();
         self.last.retain(|id, _| live.contains(id));
     }
+
+    /// focus の基本ピン（自身の入出力・申告解析）に加え、focus から出力へ至る経路上にある合流ノードの
+    /// 非編集側入力（背骨合成結果・固定マスク等）を近い合流点から優先して固定する（M20 段 4。docs/editing.md §20.4）。
+    /// 段 0 はキャッシュ上限の 50%、段 1〜3 は上限の 75% を追加ピンの安全弁とし、キャッシュ圧迫による `Limit` 破綻を防ぐ。
+    ///
+    /// - `before_render == true`（`pin_before`）：未登録のノードも `Op::output_bytes`（全ゼロ `image.blank` は 0 B）で保守的に見積もる。
+    /// - `before_render == false`（`unpin_after`）：描画完了後に `self.entries` に載っていない指紋（段 0 部分表示の
+    ///   `Origin::Partial` 等）は実占有 0 B かつ追い出し対象外なので架空計上せず、実在エントリだけを実チャンク重複除外量で収める。
+    fn select_focus_pins(
+        &self,
+        plan: &Plan,
+        fps: &Fingerprints,
+        input_fps: &BTreeMap<InputId, Fingerprint>,
+        focus: Option<NodeId>,
+        before_render: bool,
+    ) -> BTreeSet<Fingerprint> {
+        let mut pins = focus_pins(plan, fps, input_fps, focus);
+        let Some(focus_id) = focus else {
+            return pins;
+        };
+        if self.capacity == 0 {
+            return pins;
+        }
+        let candidates = merge_pin_candidates(plan, fps, focus_id);
+        if candidates.is_empty() {
+            return pins;
+        }
+        let cap = if plan.level == 0 {
+            self.capacity / 2
+        } else {
+            self.capacity.saturating_mul(3) / 4
+        };
+        let mut seen_chunks: BTreeSet<usize> = BTreeSet::new();
+        let mut pinned_total = 0u64;
+        for fp in &pins {
+            if let Some(e) = self.entries.get(fp) {
+                pinned_total = pinned_total.saturating_add(e.own);
+                for a in &e.chunks {
+                    if seen_chunks.insert(*a) {
+                        pinned_total =
+                            pinned_total.saturating_add(self.chunks.get(a).map_or(0, |c| c.1));
+                    }
+                }
+            }
+        }
+        // 描画前（pin_before）だけ、未登録の基本 focus ピンも Op::output_bytes で保守的に計上し、段 0 での過剰ピンを防ぐ
+        if before_render && let Some(focus_node) = plan.nodes.iter().find(|n| n.id == focus_id) {
+            let mut counted_uncached: BTreeSet<Fingerprint> = BTreeSet::new();
+            let focus_inputs: &[PortRef] = if focus_node.enabled {
+                &focus_node.inputs
+            } else {
+                &focus_node.inputs[..focus_node.inputs.len().min(1)]
+            };
+            for r in focus_inputs
+                .iter()
+                .copied()
+                .chain(std::iter::once(PortRef::Node { id: focus_id }))
+            {
+                if let PortRef::Node { id } = r
+                    && let Some(fp) = fps.nodes.get(&id)
+                    && !self.entries.contains_key(fp)
+                    && counted_uncached.insert(*fp)
+                {
+                    pinned_total = pinned_total.saturating_add(plan_node_output_bytes(plan, id));
+                }
+            }
+        }
+        for (fp, node_id) in candidates {
+            if pins.contains(&fp) {
+                continue;
+            }
+            let (delta, new_chunks) = match self.entries.get(&fp) {
+                Some(e) => {
+                    let mut d = e.own;
+                    let mut add = Vec::new();
+                    for a in &e.chunks {
+                        if !seen_chunks.contains(a) {
+                            d = d.saturating_add(self.chunks.get(a).map_or(0, |c| c.1));
+                            add.push(*a);
+                        }
+                    }
+                    (d, add)
+                }
+                None => {
+                    if !before_render {
+                        continue;
+                    }
+                    (plan_node_output_bytes(plan, node_id), Vec::new())
+                }
+            };
+            if pinned_total.saturating_add(delta) <= cap {
+                pins.insert(fp);
+                pinned_total = pinned_total.saturating_add(delta);
+                seen_chunks.extend(new_chunks);
+            }
+        }
+        pins
+    }
+}
+
+/// 計画内のノード `id` の出力値ヒープ見積もり（`Op::output_bytes` に委譲し、全ゼロ `image.blank` 等は 0 B とする）。
+/// 無効ノードは入力 0 をそのまま通すため、辿った先の有効ノードまたは入力の大きさを返す。
+fn plan_node_output_bytes(plan: &Plan, mut id: NodeId) -> u64 {
+    for _ in 0..=plan.nodes.len() {
+        let Some(node) = plan.nodes.iter().find(|n| n.id == id) else {
+            return 0;
+        };
+        if !node.enabled {
+            match node.inputs.first() {
+                Some(PortRef::Node { id: prev }) => {
+                    id = *prev;
+                    continue;
+                }
+                Some(PortRef::Input { id: inp }) => {
+                    return plan.inputs.get(inp).map_or(0, Shape::value_bytes);
+                }
+                None => return 0,
+            }
+        }
+        if node.lifted {
+            return node.inferred.shape.value_bytes();
+        }
+        let in_shapes: Option<Vec<Shape>> = node
+            .inputs
+            .iter()
+            .map(|r| match r {
+                PortRef::Input { id } => plan.inputs.get(id).copied(),
+                PortRef::Node { id } => plan.node_shape(*id),
+            })
+            .collect();
+        if let Some(in_shapes) = in_shapes
+            && let Ok(bytes) =
+                node.op
+                    .output_bytes(node.params.as_ref(), &in_shapes, &node.inferred.shape)
+        {
+            return bytes;
+        }
+        return node.inferred.shape.value_bytes();
+    }
+    0
 }
 
 /// 2 つの値が同じ `Arc` 実体を指しているか（全ゼロ画像など `chunks` が空になる値同士を取り違えないため）。
@@ -987,10 +1133,10 @@ impl Engine {
         let fps = self.fingerprints(plan, inputs)?;
         let input_fps: BTreeMap<InputId, Fingerprint> =
             inputs.iter().map(|(k, v)| (*k, v.fingerprint)).collect();
-        let focus = cache.pin_before(plan, &fps, &input_fps, opts.focus);
+        cache.pin_before(plan, &fps, &input_fps, opts.focus);
         let before = cache.stats;
         let result = self.render_cached_inner(plan, inputs, &fps, &input_fps, cache, opts, mon);
-        cache.unpin_after(plan, focus);
+        cache.unpin_after(plan, &fps, &input_fps, opts.focus);
         let (outputs, warnings) = result?;
         let changed = super::delta::track(plan, inputs, cache, &outputs);
         Ok(CachedRender {
@@ -1456,6 +1602,100 @@ fn focus_pins(
     }
     pins.extend(fps.nodes.get(&node.id).copied());
     pins
+}
+
+/// `focus_id` から出力へ至る経路上にある有効な多入力合流ノードについて、`focus_id` の影響を受けない側の
+/// 入力ポート（背骨合成結果・不変マスク・他枝出力）を、`focus_id` からの最短ホップ数昇順・ポート番号昇順で返す。
+fn merge_pin_candidates(
+    plan: &Plan,
+    fps: &Fingerprints,
+    focus_id: NodeId,
+) -> Vec<(Fingerprint, NodeId)> {
+    if !plan.nodes.iter().any(|n| n.id == focus_id) {
+        return Vec::new();
+    }
+    // 1. 順方向グラフ（有効ノードは inputs + need_ports、無効ノードは inputs[0] のみ）
+    let mut consumers: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for n in &plan.nodes {
+        if n.enabled {
+            for r in n.inputs.iter().chain(&n.need_ports) {
+                if let PortRef::Node { id } = *r {
+                    consumers.entry(id).or_default().push(n.id);
+                }
+            }
+        } else if let Some(PortRef::Node { id }) = n.inputs.first() {
+            consumers.entry(*id).or_default().push(n.id);
+        }
+    }
+    // 2. focus_id からの順方向 BFS で影響集合 affected と最短距離 dist を同時に求める
+    let mut dist: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    dist.insert(focus_id, 0);
+    queue.push_back(focus_id);
+    while let Some(cur) = queue.pop_front() {
+        let d = dist[&cur];
+        if let Some(nexts) = consumers.get(&cur) {
+            for &nxt in nexts {
+                if let std::collections::btree_map::Entry::Vacant(e) = dist.entry(nxt) {
+                    e.insert(d + 1);
+                    queue.push_back(nxt);
+                }
+            }
+        }
+    }
+    // 3. 出力から逆向きに到達可能なノード集合（死んだ枝に無駄ピンを張らない）
+    let mut reaches_output: BTreeSet<NodeId> = BTreeSet::new();
+    for (_, from, _, _) in &plan.outputs {
+        if let PortRef::Node { id } = *from {
+            reaches_output.insert(id);
+        }
+    }
+    for n in plan.nodes.iter().rev() {
+        if !reaches_output.contains(&n.id) {
+            continue;
+        }
+        if n.enabled {
+            for r in n.inputs.iter().chain(&n.need_ports) {
+                if let PortRef::Node { id } = *r {
+                    reaches_output.insert(id);
+                }
+            }
+        } else if let Some(PortRef::Node { id }) = n.inputs.first() {
+            reaches_output.insert(*id);
+        }
+    }
+    // 4. focus から出力への経路上の多入力合流ノードを最短距離順（同距離は計画の位相順）に並べる
+    let mut merges: Vec<(usize, usize, &Arc<PlannedNode>)> = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(topo, n)| {
+            if n.id == focus_id || !n.enabled || n.inputs.len() < 2 {
+                return None;
+            }
+            if !reaches_output.contains(&n.id) {
+                return None;
+            }
+            dist.get(&n.id).map(|&d| (d, topo, n))
+        })
+        .collect();
+    merges.sort_by_key(|&(d, topo, _)| (d, topo));
+
+    // 5. 各合流ノードの入力ポート（port 0 = 背骨が最優先）から affected 外のポートを重複除去して収集
+    let mut seen_fps: BTreeSet<Fingerprint> = BTreeSet::new();
+    let mut out: Vec<(Fingerprint, NodeId)> = Vec::new();
+    for (_, _, m) in merges {
+        for r in &m.inputs {
+            if let PortRef::Node { id } = *r
+                && !dist.contains_key(&id)
+                && let Some(&fp) = fps.nodes.get(&id)
+                && seen_fps.insert(fp)
+            {
+                out.push((fp, id));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

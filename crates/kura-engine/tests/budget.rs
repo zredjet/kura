@@ -179,12 +179,13 @@ fn actual_live(
     };
     let mut live: BTreeMap<NodeId, Value> = BTreeMap::new();
     let start = unique_bytes(&input_values) - base;
-    let mut at = Vec::with_capacity(g.nodes.len());
-    for (i, n) in g.nodes.iter().enumerate() {
-        live.insert(n.id, values[&n.id].clone());
+    let node_ids = plan.node_ids();
+    let mut at = Vec::with_capacity(node_ids.len());
+    for (i, id) in node_ids.into_iter().enumerate() {
+        live.insert(id, values[&id].clone());
         at.push(unique_bytes(input_values.iter().chain(live.values())) - base);
-        for id in plan.released_after(i) {
-            live.remove(id);
+        for rel in plan.released_after(i) {
+            live.remove(rel);
         }
     }
     (start, at)
@@ -260,6 +261,12 @@ fn estimate_bounds_every_example() {
                 (in_shapes.clone(), out_shape)
             };
             let declared = op.work_bytes(params.as_ref(), &ins, &out).unwrap();
+            let out_bytes = if is_lifted {
+                out_shape.value_bytes()
+            } else {
+                op.output_bytes(params.as_ref(), &in_shapes, &out_shape)
+                    .unwrap()
+            };
             let analyses: u64 = plan
                 .node_needs(id)
                 .unwrap()
@@ -293,9 +300,9 @@ fn estimate_bounds_every_example() {
                 let n = &est.nodes[0];
                 assert_eq!(n.id, id);
                 assert!(!n.hit);
-                assert_eq!(n.value, out_shape.value_bytes(), "{what}");
+                assert_eq!(n.value, out_bytes, "{what}");
                 assert_eq!(n.work, declared.total(tasks) + analyses, "{what}");
-                assert_eq!(est.retained, in_bytes + out_shape.value_bytes(), "{what}");
+                assert_eq!(est.retained, in_bytes + out_bytes, "{what}");
             }
             if declared.total(1) > 0 {
                 with_work += 1;
@@ -320,7 +327,7 @@ fn estimate_bounds_every_example() {
                     None,
                 )
                 .unwrap();
-            assert_eq!(held.retained, out_shape.value_bytes(), "{what}");
+            assert_eq!(held.retained, out_bytes, "{what}");
             let (_, live_held) = actual_live(&engine, &g, &plan, &inputs, false);
             assert_nodes_cover(&held, &live_held, &format!("{what}（入力を除く）"));
             let actual_held = actual_peak(&engine, &g, &plan, &inputs, false);

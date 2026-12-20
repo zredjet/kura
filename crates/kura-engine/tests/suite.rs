@@ -53,6 +53,7 @@ pub mod long_audio;
 pub mod m20_stage1;
 pub mod m20_stage2;
 pub mod m20_stage3;
+pub mod m20_stage4;
 pub mod model;
 pub mod ogg_vorbis;
 pub mod paint_vectors;

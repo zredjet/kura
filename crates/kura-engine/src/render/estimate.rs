@@ -695,6 +695,19 @@ impl Engine {
         })
     }
 
+    /// ノードの出力値のヒープ見積もり（持ち上げなしは `Op::output_bytes` に委譲し、全ゼロ `image.blank` は 0 B）。
+    fn node_output_bytes(
+        &self,
+        node: &PlannedNode,
+        in_shapes: &[Shape],
+    ) -> Result<u64, EngineError> {
+        if node.lifted {
+            return Ok(node.inferred.shape.value_bytes());
+        }
+        node.op
+            .output_bytes(node.params.as_ref(), in_shapes, &node.inferred.shape)
+    }
+
     /// ノードの作業領域：操作の申告（持ち上げたノードはフレームの画像の形で。フレームは順に当てるので 1 フレーム分）を
     /// 並列の数で足したものと、申告した解析（キャッシュにないもの。形は `need_ports` の等倍形）の結果の見積もり。
     fn node_work(
@@ -794,17 +807,17 @@ impl Engine {
             let (value, work, presolve, held) = match region {
                 _ if !node.enabled || hit || skipped => (0, 0, 0, &empty),
                 Some(rc) if !rc.drawn.contains(&node.id) => (0, 0, 0, &empty),
-                Some(rc) => (
-                    rc.bytes
-                        .get(&node.id)
-                        .copied()
-                        .unwrap_or_else(|| node.inferred.shape.value_bytes()),
-                    self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
-                    rc.presolve.get(&node.id).copied().unwrap_or(0),
-                    rc.held.get(&node.id).unwrap_or(&empty),
-                ),
+                Some(rc) => {
+                    let out_bytes = self.node_output_bytes(node, &in_shapes)?;
+                    (
+                        rc.bytes.get(&node.id).copied().unwrap_or(out_bytes),
+                        self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
+                        rc.presolve.get(&node.id).copied().unwrap_or(0),
+                        rc.held.get(&node.id).unwrap_or(&empty),
+                    )
+                }
                 None => (
-                    node.inferred.shape.value_bytes(),
+                    self.node_output_bytes(node, &in_shapes)?,
                     self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
                     0,
                     &empty,
