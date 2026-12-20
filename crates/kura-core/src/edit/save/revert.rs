@@ -218,6 +218,7 @@ impl Saver {
             let hash = target.version.output_hash;
             let listed = db.read(|c| ledger::ext_of(c, &hash))?;
             if let Some(ext) = listed.filter(|ext| layout.content_path(&hash, ext).is_file()) {
+                let out = Out::reused(job, ctx.version_job(), item_id, base, &target, ext)?;
                 let delete_announced = db.write(move |tx| {
                     let old = drafts::draft_blobs(tx, item_id)?;
                     let now = now_ms();
@@ -234,7 +235,6 @@ impl Saver {
                     }
                     Ok(ids)
                 })?;
-                let out = Out::reused(job, ctx.version_job(), item_id, base, &target, ext)?;
                 let record = record.clone();
                 let delete_announced_err = delete_announced.clone();
                 let (outcome, released) =

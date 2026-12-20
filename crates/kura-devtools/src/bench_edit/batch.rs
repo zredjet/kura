@@ -72,19 +72,48 @@ pub(crate) fn save_once_format_timed(
     opts: &serde_json::Value,
     out: &Path,
 ) -> Result<(Vec<u8>, u64, u64, u64), EngineError> {
-    let bytes = std::fs::read(path)?;
-    let source = hash(&bytes);
+    save_once_multi_timed(
+        rt,
+        codecs,
+        graph,
+        &[(InputId(0), path, format)],
+        out_format,
+        opts,
+        out,
+    )
+}
+
+/// 複数の入力ファイル（主入力＋固定素材）を持つ文書を 1 回保存し、`(書いたバイト列, 見積もりピーク, 純描画 ns, 符号化 ns)` を返す（NFR-28 用）。
+pub(crate) fn save_once_multi_timed(
+    rt: &EngineRuntime,
+    codecs: &CodecSet,
+    graph: &Graph,
+    files: &[(InputId, &Path, &str)],
+    out_format: &str,
+    opts: &serde_json::Value,
+    out: &Path,
+) -> Result<(Vec<u8>, u64, u64, u64), EngineError> {
     let decode = DecodeOptions::default();
-    let (shape, _) = codecs.shape(
-        &mut Cursor::new(bytes.as_slice()),
-        format,
-        &decode,
-        &Limits::default(),
-    )?;
-    let shapes = BTreeMap::from([(InputId(0), shape)]);
+    let mut loaded: Vec<(InputId, &str, Vec<u8>, Digest)> = Vec::with_capacity(files.len());
+    let mut shapes = BTreeMap::new();
+    let mut spec = EstimateSpec::new(0);
+    for &(id, path, format) in files {
+        let bytes = std::fs::read(path)?;
+        let source = hash(&bytes);
+        let (shape, _) = codecs.shape(
+            &mut Cursor::new(bytes.as_slice()),
+            format,
+            &decode,
+            &Limits::default(),
+        )?;
+        shapes.insert(id, shape);
+        spec = spec
+            .input(id, Source::Decode { codecs, format })
+            .input_len(id, bytes.len() as u64);
+        loaded.push((id, format, bytes, source));
+    }
     let plan = rt.bulk(|e| e.compile(graph, &shapes))?;
-    let spec = EstimateSpec::new(0)
-        .input(InputId(0), Source::Decode { codecs, format })
+    let spec = spec
         .output(
             OutputId(0),
             Sink::Encode {
@@ -97,14 +126,17 @@ pub(crate) fn save_once_format_timed(
     let admission = rt.admit_bulk(&plan, spec, &NoMonitor)?;
     let (encoded, render_ns, encode_ns) =
         rt.bulk(|e| -> Result<(Vec<u8>, u64, u64), EngineError> {
-            let (value, _) = codecs.decode(
-                &mut Cursor::new(bytes.as_slice()),
-                format,
-                &decode,
-                e.limits(),
-                &NoMonitor,
-            )?;
-            let inputs = BTreeMap::from([(InputId(0), InputValue { value, source })]);
+            let mut inputs = BTreeMap::new();
+            for &(id, format, ref bytes, source) in &loaded {
+                let (value, _) = codecs.decode(
+                    &mut Cursor::new(bytes.as_slice()),
+                    format,
+                    &decode,
+                    e.limits(),
+                    &NoMonitor,
+                )?;
+                inputs.insert(id, InputValue { value, source });
+            }
             let t_render = std::time::Instant::now();
             let rendered = e.render(&plan, &inputs, &NoMonitor)?;
             let render_ns = u64::try_from(t_render.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -134,29 +166,56 @@ pub(super) fn save_fresh_format(
     opts: &serde_json::Value,
     threads: usize,
 ) -> Result<Vec<u8>, String> {
+    save_fresh_multi(
+        codecs,
+        graph,
+        &[(InputId(0), photo.path.as_path(), photo.format)],
+        out_format,
+        opts,
+        threads,
+    )
+}
+
+/// 複数の入力ファイル（主入力＋固定素材）を持つ文書を、別のエンジン・`threads` スレッドのプールでキャッシュなしに作り直した保存のバイト列（NFR-16）。
+pub(super) fn save_fresh_multi(
+    codecs: &CodecSet,
+    graph: &Graph,
+    files: &[(InputId, &Path, &str)],
+    out_format: &str,
+    opts: &serde_json::Value,
+    threads: usize,
+) -> Result<Vec<u8>, String> {
     let engine = Engine::new().map_err(|e| e.to_string())?;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
         .map_err(|e| e.to_string())?;
-    let bytes = std::fs::read(&photo.path).map_err(|e| e.to_string())?;
+    let mut loaded: Vec<(InputId, &str, Vec<u8>)> = Vec::with_capacity(files.len());
+    for &(id, path, format) in files {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        loaded.push((id, format, bytes));
+    }
     pool.install(|| -> Result<Vec<u8>, EngineError> {
-        let (value, _) = codecs.decode(
-            &mut Cursor::new(bytes.as_slice()),
-            photo.format,
-            &DecodeOptions::default(),
-            engine.limits(),
-            &NoMonitor,
-        )?;
-        let shapes = BTreeMap::from([(InputId(0), value.shape())]);
+        let mut shapes = BTreeMap::new();
+        let mut inputs = BTreeMap::new();
+        for (id, format, bytes) in &loaded {
+            let (value, _) = codecs.decode(
+                &mut Cursor::new(bytes.as_slice()),
+                format,
+                &DecodeOptions::default(),
+                engine.limits(),
+                &NoMonitor,
+            )?;
+            shapes.insert(*id, value.shape());
+            inputs.insert(
+                *id,
+                InputValue {
+                    value,
+                    source: hash(bytes),
+                },
+            );
+        }
         let plan = engine.compile(graph, &shapes)?;
-        let inputs = BTreeMap::from([(
-            InputId(0),
-            InputValue {
-                value,
-                source: hash(&bytes),
-            },
-        )]);
         let r = engine.render(&plan, &inputs, &NoMonitor)?;
         let first = r
             .outputs

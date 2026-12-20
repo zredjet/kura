@@ -5,11 +5,14 @@
 //! 表示から変わったタイルだけを描き直し、変わったタイルの一覧を作る。プレビューのプール）→ 確保を戻す（`settle`）。測るのは
 //! この全体（エンジンの中）。NFR-16 の照合は等倍の全体（`render_cached`）のダイジェストで。
 
+use std::collections::BTreeMap;
+
 use kura_core::edit::EngineRuntime;
 use kura_engine::Digest;
 use kura_engine::budget::default_reserved;
-use kura_engine::doc::{Graph, NodeId};
+use kura_engine::doc::{Graph, InputId, NodeId};
 use kura_engine::render::Engine;
+use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::render::estimate::{CacheLease, EstimateSpec, Source};
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::testing::bench::cases::{
@@ -49,9 +52,20 @@ impl<'r> Editor<'r> {
         focus: NodeId,
         level: u8,
     ) -> Result<Self, EngineError> {
+        let inputs = single_input(input, source)?;
+        Self::open_multi(rt, graph, inputs, focus, level)
+    }
+
+    /// 複数の入力（主入力＋固定素材など）を持つ文書を開く（M20 段 8）。
+    pub fn open_multi(
+        rt: &'r EngineRuntime,
+        graph: &Graph,
+        inputs: BTreeMap<InputId, FingerprintedInput>,
+        focus: NodeId,
+        level: u8,
+    ) -> Result<Self, EngineError> {
         let want = default_reserved(rt.budget().total());
         rt.budget().set_reserved(want)?;
-        let inputs = single_input(input, source)?;
         let mut ed = rt.preview(|e| EditorPath::open(e, graph, inputs, want, Some(focus)))?;
         let lease = rt.open_cache(ed.cache_mut(), want)?;
         let max_lease = lease.bytes();

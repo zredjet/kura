@@ -71,13 +71,15 @@ pub(crate) fn check_snapshot(
     let mut values = Vec::with_capacity(inputs.len());
     for input in inputs {
         let value = input.generate()?;
-        let shapes = BTreeMap::from([(InputId(0), value.shape())]);
+        let raw_inputs = super::fuzz_doc_inputs(g, value)?;
+        let shapes: BTreeMap<InputId, crate::shape::Shape> =
+            raw_inputs.iter().map(|(id, v)| (*id, v.shape())).collect();
         same_plans(
             "開いたまま",
             &engine.compile_snapshot(session.current(), &shapes, None),
             &engine.compile(g, &shapes),
         )?;
-        values.push(value);
+        values.push(raw_inputs);
     }
     for (k, node) in g.nodes.iter().enumerate() {
         let Some(field) = engine.registry().append_field(&node.op, node.v) else {
@@ -94,8 +96,9 @@ pub(crate) fn check_snapshot(
         if let Some(p) = head.nodes.get_mut(k).and_then(|n| n.params.get_mut(field)) {
             *p = serde_json::Value::Array(front.to_vec());
         }
-        for value in &values {
-            let shapes = BTreeMap::from([(InputId(0), value.shape())]);
+        for raw_inputs in &values {
+            let shapes: BTreeMap<InputId, crate::shape::Shape> =
+                raw_inputs.iter().map(|(id, v)| (*id, v.shape())).collect();
             let Ok(mut s) =
                 EditSession::open(engine, &head, Digest::default(), HistoryLimits::default())
             else {
@@ -108,10 +111,19 @@ pub(crate) fn check_snapshot(
             if first.cost() > 1 << 22 {
                 continue;
             }
-            let fp = BTreeMap::from([(
-                InputId(0),
-                FingerprintedInput::new(value.clone(), Digest::default())?,
-            )]);
+            let mut fp = BTreeMap::new();
+            let mut plain = BTreeMap::new();
+            for (id, v) in raw_inputs {
+                let src = Digest([(id.0 as u8).wrapping_add(1); 32]);
+                fp.insert(*id, FingerprintedInput::new(v.clone(), src)?);
+                plain.insert(
+                    *id,
+                    InputValue {
+                        value: v.clone(),
+                        source: src,
+                    },
+                );
+            }
             let opts = RenderOptions {
                 digests: true,
                 focus: Some(node.id),
@@ -136,13 +148,6 @@ pub(crate) fn check_snapshot(
             if full.cost() > 1 << 22 {
                 continue;
             }
-            let plain = BTreeMap::from([(
-                InputId(0),
-                InputValue {
-                    value: value.clone(),
-                    source: Digest::default(),
-                },
-            )]);
             let want = engine.render(&full, &plain, &NoMonitor);
             let got = engine.render_cached(&next, &fp, &mut cache, &opts, &NoMonitor);
             let same = match (&want, &got) {

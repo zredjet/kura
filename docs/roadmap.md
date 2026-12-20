@@ -424,15 +424,15 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 
 マスク（M21）・レイヤー（M22）・文字（M25）・機械学習の結果（M26）の土台。背骨（今の線形の鎖）に、入力が 2 つ以上のノード（合成）で枝をつなぐ文書を、線形の鎖と同じように速く・少ないメモリで描けるようにする（ADR-249 (2)(9)）。
 
-- [ ] プレビューの段を枝分かれに広げる（今の `plan_level` は `NotLinear` で段 0 に落ちる）：枝ごとに継ぎ目を決めて段に縮め、合成を段で描く
-- [ ] 範囲の描画と変わった範囲を、2 つ目からの入力にも広げる（今は全体に依るとみなす）。入力ごとの `reach` を申告できるようにする
-- [ ] キャッシュ：背骨の合成の結果を残し、上の枝を直したときに下を描き直さない。枝の値の持ち方とエディタの取り置き（min(1 GiB, 予算/2)）の見直し
-- [ ] 疎なタイル：透明なタイルを中身なしで共有し、レイヤーの値のメモリを中身に比例させる
-- [ ] 固定の素材（`InputRole::Fixed`）：台帳のハッシュからの解決、GC の根（`library::ledger::REFERRERS`）、版の入力の記録、エディタで足す口。固定の素材を使うレシピの束（docs/editing.md §15）をここで作るか M22 に回すかを計画で決める
-- [ ] セッションの手：枝を足す・消す・動かす（今の `Edit` は線形の列の手だけ）
-- [ ] 色の管理：ICC（行列と TRC のプロファイル：sRGB・Display P3・Adobe RGB・ProPhoto）の解析と変換を自作し、作業の色空間を決める（docs/editing.md §5.2 の「v1 では色の変換をしない」を改める）。変換できないプロファイルは今どおり警告して変換しない
-- [ ] 合成の操作 `layer.blend`（入力は下・上・マスク（任意）、引数は合成モードと不透明度）。M20 は通常だけで、ほかの合成モードは M22
-- [ ] 計測：レイヤーの数と 24MP の 1 手の時間・メモリの NFR を決めて requirements.md に足す（利用者の決定）
+- [x] プレビューの段を枝分かれに広げる（今の `plan_level` は `NotLinear` で段 0 に落ちる）：枝ごとに継ぎ目を決めて段に縮め、合成を段で描く
+- [x] 範囲の描画と変わった範囲を、2 つ目からの入力にも広げる（今は全体に依るとみなす）。入力ごとの `reach` を申告できるようにする
+- [x] キャッシュ：背骨の合成の結果を残し、上の枝を直したときに下を描き直さない。枝の値の持ち方とエディタの取り置き（min(1 GiB, 予算/2)）の見直し
+- [x] 疎なタイル：透明なタイルを中身なしで共有し、レイヤーの値のメモリを中身に比例させる
+- [x] 固定の素材（`InputRole::Fixed`）：台帳のハッシュからの解決、GC の根（`library::ledger::REFERRERS`）、版の入力の記録、エディタで足す口。固定の素材を使うレシピの束（docs/editing.md §15）をここで作るか M22 に回すかを計画で決める（→ M22 に回す。ADR-260 (2)）
+- [x] セッションの手：枝を足す・消す・動かす（今の `Edit` は線形の列の手だけ）
+- [x] 色の管理：ICC（行列と TRC のプロファイル：sRGB・Display P3・Adobe RGB・ProPhoto）の解析と変換を自作し、作業の色空間を決める（docs/editing.md §5.2 の「v1 では色の変換をしない」を改める）。変換できないプロファイルは今どおり警告して変換しない
+- [x] 合成の操作 `layer.blend`（入力は下・上・マスク（任意）、引数は合成モードと不透明度）。M20 は通常だけで、ほかの合成モードは M22
+- [x] 計測：レイヤーの数と 24MP の 1 手の時間・メモリの NFR を決めて requirements.md に足す（利用者の決定。NFR-11・NFR-17・NFR-28。ADR-261）
 
 **段**（2026-12-20 の計画。ADR-260。正本は `docs/editing.md` §20。計画と各段は、受け入れテスト先行 → 実装 → `/verify` → 独立した見直し → 直し → コミット）：
 
@@ -443,9 +443,11 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 - [x] 段 5 セッションの手（`EditSession` の DAG 枝操作）：既存線形 3 手（`AddNode`/`RemoveNode`/`MoveNode`）の背骨互換維持、最小 DAG 構造手（`InsertSubgraph`・`RemoveSubgraph`・`RewireNode`・`AddInput`・`RemoveUnusedInputs`）の追加と 1 Undo 手・`compile_snapshot` 差分計画対応。E67・E33/E4 拡張 → 2026-12-20（`docs/editing.md` §12.12・§17 E67・§20.5・§20.10。`backbone_chain`・反復 3 色 DFS `topo_dfs_indices`、`SubgraphPort`/`SubgraphNode`/`SubgraphSplice` と 5 DAG 構造手、`Committed.created_input`・`Snapshot::find_input`・`bindings.ts` 同期、E67・全 14 手 E33 参照モデル一致・枝分かれ DAG E4 一致を実装）
 - [x] 段 6 色の管理（ICC 行列＋TRC 変換と作業の色空間）：文書スキーマ `3 → 4`（`working_color_space: Option<WorkingColorSpace>`、`None`＝スキーマ 3 完全無変換互換）、`WorkingColorSpace { Srgb, DisplayP3 }` 既定規則、入力境界での Matrix+TRC 決定的変換（sRGB・Display P3・Adobe RGB・ProPhoto、`curv` `n=0/1/LUT`・`para` 0..4・D50 PCS・Bradford 順応・`[0, 1]` クランプ・`crate::math` のみ、CLUT/破損は警告して無変換）、保存時の出力 ICC 付与と明示的変換操作 `color.convert` v1、§5.2 改訂、ファズ `icc` 拡充。E68 → 2026-12-20（`docs/editing.md` §5.2・§7.4・§12.12・§17 E68・§20.6・§20.10。スキーマ `3 → 4`・`WorkingColorSpace`・`Edit::SetWorkingColorSpace`、`imaging/color.rs` の Matrix+TRC 決定的変換核［4 標準空間＋macOS 実機 ColorSync プロファイル白点/グレー保存・`curv` 0/1/LUT・`para` 0..4・`standard_icc`/`standard_gray_icc`・`default_working_color_space`］、入力境界変換と `working_input_fingerprint` キャッシュ分離、`color.convert` v1［ゴールデン 6 行］、`kura-core` 新規画像オープン既定色空間・`histogram.rs` 整合、`bindings.ts`・`ja.ts`・`opsCatalog.ts` 同期、`fuzz_icc` 拡張・E68 を実装）
 - [x] 段 7 固定の素材（`InputRole::Fixed`）の永続化・GC・保存・版戻し・エディタ口：マイグレーション `0018_fixed_inputs.sql`（`item_version_inputs.blob_id`・`edit_draft_blobs`・`edit_job_blobs` の 3 系統すべてを `library::ledger::REFERRERS` 登録＋`items::plan_empty_trash` / `delete_trashed` 解放候補・予告に追加し `unreferenced == 0` 厳守）、複数入力保存・版戻し・GC 照合・`Fixed` アンカー生成・保存段 6 TOCTOU 再確認・`edit::retire`・同ハッシュ別拡張子再取り込み整合、エディタの固定素材プール（`Digest → LoadedFixed` と `register_external` 管理）、レシピでの `Fixed` 拒否維持（レシピ束は M22 送り）。S25〜S29・`crash-loop` 拡張 → 2026-12-20（`docs/data-model.md` §3〜§5、`docs/editing.md` §14.1 S25〜S29・§20.7〜§20.10。`0018_fixed_inputs.sql`［10 万件 0.42〜0.43 ms・新規 3 索引を含む計 6 索引 `SEARCH`］・6 系統 `REFERRERS`・全参照消滅経路での厳密解放、`read_multi_inputs` 統合による複数入力保存／版戻し／GC 照合／`Fixed` アンカー／段 6 TOCTOU／`EditHandler::check_retry`／`edit::retire` 画像対応、`editor` 固定素材プール［`add_fixed_input`/`add_fixed_item`/`prune_fixed_pool`・1 手広色域自動昇格・履歴全体保護・`plan_inputs` 射影］、S25〜S29 9 テスト全通過、`crash-loop --fixed` 20 回 SIGKILL 不一致 0 件を実装）
-- [ ] 段 8 計測・NFR 確定・ファズ・締め：24MP 10 レイヤー構成（背景写真 1＋疎な画素／固定素材レイヤー 5＋調整レイヤー 4）での最上段 1 手（仮目標 NFR-11）・メモリ（NFR-17）および 20 レイヤー・中段編集・等倍保存増分の実測（`bench edit`・`mem_smoke`）、利用者と NFR-28〜 を確定して `docs/requirements.md`・`docs/architecture.md §13` へ記録、DAG 文書・ICC・固定素材の長時間ファズ、完了条件の確認
+- [x] 段 8 計測・NFR 確定・ファズ・締め：24MP 10 レイヤー構成（背景写真 1＋疎な画素／固定素材レイヤー 5＋調整レイヤー 4）での最上段 1 手（NFR-11）・メモリ（NFR-17）および 20 レイヤー・中段編集・等倍保存増分の実測（`bench edit`・`mem_smoke`）、利用者と NFR-28 を確定して `docs/requirements.md`・`docs/architecture.md §13` へ記録、DAG 文書・ICC・固定素材の長時間ファズ、完了条件の確認 → 2026-12-20（`docs/requirements.md` NFR-11・17・28、`docs/architecture.md` §13、`docs/editing.md` §20.8〜§20.10、ADR-261。`bench_edit::layers`［`--only 28`］・`testing::bench::TARGETS`［NFR-28 500/900/1,000 ms］・24MP Display P3＋固定素材 `mem_smoke`・構造化ファズ `m20_args`・多入力 `fuzz_document` 拡張とリリース長時間ファズ 2,254 万回超 0 件で完了）
 
 **完了条件**：枝の多い文書（数は上の NFR）の 24MP の写真で、上の枝の 1 手が NFR-11、メモリが NFR-17 を満たす／枝分かれの文書でも、範囲・段・キャッシュの経路と全体を描いた結果が一致する（性質テスト）／固定の素材を使う版を強制終了をはさんでも作り直せ、GC が素材を消さない
+
+**完了条件の確かめ**（2026-12-20）：24MP 段 2 プレビューは `bench edit --only 11,16,28`（`bench_edit::layers`、Apple M4 Max・リリース・`MallocSpaceEfficient=1`・3 スレッド静穏回 3 回の幅）で、10 レイヤー構成の最上段 1 手（p95 2.24〜2.81 ms）・Display P3 作業色空間有効 10 レイヤー最上段 1 手（2.20〜3.32 ms）・20 レイヤー最上段 1 手（2.43〜2.58 ms）の 3 件すべてが NFR-11（25 ms）を達成（すべて `misses = 2`・下層再計算 0 回。10 層中段編集は参考記録で p95 10.72〜12.61 ms）。等倍保存（JPEG q90）増分 NFR-28（500 / 900 / 1,000 ms。ADR-261）も 311.3〜335.8・579.1〜612.9・597.0〜648.5 ms で達成。メモリ NFR-17 は 24MP `mem_smoke` 4 ケース（10 層疎・10 層純 `Rgba8` 背骨・20 層疎・Display P3＋固定素材 2 枚）が通し 189.7〜285.8 MiB ≪ 見積もり 670.3〜904.1 MiB・予算 4 GiB 以内、狭予算 128 MiB で `Limit` 安全拒否、エディタ取り置き検証も 8 GB / 16 GB Mac とも追い出し 0 で `default_reserved = min(1 GiB, 予算 / 2)` 維持を確認した。枝分かれ DAG の範囲・段・キャッシュ・セッション一致は E63〜E68・E4/E18/E31/E32/E33 拡張および NFR-16 5 ケース × 3 回（1/3/16 スレッド全一致）で確かめ、固定素材と強制終了復帰は S25〜S29（9 テスト全通過・`unreferenced == 0`）・`0018_fixed_inputs` 10 万件 0.42〜0.43 ms・`kura-devtools edit crash-loop --fixed` 20 回 SIGKILL（不一致 0・`stale_job_blobs == 0`）で確かめた。リリース長時間ファズ 5 対象（`m20_args`・`document`・`doc_parts`・`recipe`・`icc` 計 22,541,128 回）も異常・panic 0 件。
 
 **依頼文**
 > docs/roadmap.md の M20 を進めてください。正本は docs/editing.md、方針は ADR-249 です。段ごとに計画を出し、まず受け入れテストを失敗する形で書き、実装して `/verify` を通したら、検証のワークフローを回して直してからコミットしてください。

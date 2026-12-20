@@ -1619,25 +1619,39 @@ pub fn check_region_and_delta(
     input: &Value,
     seed: u64,
 ) -> Result<(), EngineError> {
+    let inputs = BTreeMap::from([(InputId(0), input.clone())]);
+    check_region_and_delta_multi(engine, g, &inputs, seed)
+}
+
+/// 0〜N 入力の文書 `g` に対する範囲の描画と変わった範囲の推論の照合（M20 段 8）。
+pub fn check_region_and_delta_multi(
+    engine: &Engine,
+    g: &Graph,
+    raw_inputs: &BTreeMap<InputId, Value>,
+    seed: u64,
+) -> Result<(), EngineError> {
     let mut r = crate::determinism::rng(seed);
-    let shapes = BTreeMap::from([(InputId(0), input.shape())]);
+    let shapes: BTreeMap<InputId, Shape> =
+        raw_inputs.iter().map(|(id, v)| (*id, v.shape())).collect();
     let Ok(plan) = engine.compile(g, &shapes) else {
         return Ok(());
     };
     if plan.cost() > 1 << 22 {
         return Ok(());
     }
-    let inputs = BTreeMap::from([(
-        InputId(0),
-        FingerprintedInput::new(input.clone(), crate::digest::Digest::default())?,
-    )]);
-    let plain = BTreeMap::from([(
-        InputId(0),
-        crate::render::InputValue {
-            value: input.clone(),
-            source: crate::digest::Digest::default(),
-        },
-    )]);
+    let mut inputs = BTreeMap::new();
+    let mut plain = BTreeMap::new();
+    for (id, v) in raw_inputs {
+        let src = crate::digest::Digest([(id.0 as u8).wrapping_add(1); 32]);
+        inputs.insert(*id, FingerprintedInput::new(v.clone(), src)?);
+        plain.insert(
+            *id,
+            crate::render::InputValue {
+                value: v.clone(),
+                source: src,
+            },
+        );
+    }
     let Ok(full) = engine.render(&plan, &plain, &NoMonitor) else {
         return Ok(());
     };
@@ -1669,12 +1683,48 @@ pub fn check_region_and_delta(
             }
         }
     }
-    // 変わった範囲の推論（線形の鎖は random_step、枝分かれ DAG は random_dag_edit）
-    let is_linear = g.nodes.iter().all(|n| n.inputs.len() == 1);
-    let edited = if is_linear {
-        random_step(engine, &mut r, g, &input.shape())
+    // 変わった範囲の推論（単一入力の線形の鎖は random_step、単一入力の枝分かれ DAG は random_dag_edit、
+    // 0/複数入力は安全に引数・有効/無効・作業色空間を 1 箇所変える）
+    let edited = if g.inputs.len() == 1
+        && let Some(input0) = raw_inputs.get(&InputId(0))
+    {
+        let is_linear = g.nodes.iter().all(|n| n.inputs.len() == 1);
+        if is_linear {
+            random_step(engine, &mut r, g, &input0.shape())
+        } else {
+            random_dag_edit(engine, &mut r, g, &input0.shape())
+        }
     } else {
-        random_dag_edit(engine, &mut r, g, &input.shape())
+        let mut next = g.clone();
+        let mutated = match below(&mut r, 3) {
+            0 => {
+                next.working_color_space = match next.working_color_space {
+                    None => Some(crate::doc::WorkingColorSpace::DisplayP3),
+                    Some(crate::doc::WorkingColorSpace::DisplayP3) => {
+                        Some(crate::doc::WorkingColorSpace::Srgb)
+                    }
+                    Some(crate::doc::WorkingColorSpace::Srgb) => None,
+                };
+                true
+            }
+            1 => {
+                if let Some(n) = next.nodes.iter_mut().find(|n| n.op == "layer.blend") {
+                    n.params["opacity"] = json!((below(&mut r, 101) as f64) / 100.0);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                if let Some(n) = next.nodes.iter_mut().find(|n| !n.inputs.is_empty()) {
+                    n.enabled = !n.enabled;
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        mutated.then_some((next, "multi"))
     };
     if let Some((next, _)) = edited
         && let Ok(next_plan) = engine.compile(&next, &shapes)

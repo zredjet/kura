@@ -7,6 +7,7 @@ pub mod eq;
 pub mod eq_args;
 pub mod limiter;
 pub mod m19_args;
+pub mod m20_args;
 pub mod platform;
 pub mod preview;
 pub mod region;
@@ -17,6 +18,7 @@ pub mod stateful;
 pub use dyn_args::{fuzz_dyn_args, fuzz_dyn_args_with};
 pub use eq_args::{fuzz_eq_args, fuzz_eq_args_with};
 pub use m19_args::fuzz_m19_args;
+pub use m20_args::fuzz_m20_args;
 pub use platform::{FakePlatformDecoder, FakePlatformEncoder};
 pub use source::SyntheticSource;
 
@@ -1497,14 +1499,10 @@ fn check_appended(
 fn check_cached(
     engine: &Engine,
     plan: &crate::render::Plan,
-    value: Value,
+    inputs: &BTreeMap<InputId, crate::render::cache::FingerprintedInput>,
     plain: &Result<crate::render::Rendered, EngineError>,
 ) -> Result<(), EngineError> {
-    use crate::render::cache::{FingerprintedInput, NodeCache, RenderOptions};
-    let inputs = BTreeMap::from([(
-        InputId(0),
-        FingerprintedInput::new(value, Digest::default())?,
-    )]);
+    use crate::render::cache::{NodeCache, RenderOptions};
     let cold = RenderOptions {
         digests: true,
         ..RenderOptions::default()
@@ -1518,19 +1516,19 @@ fn check_cached(
     let runs = [
         (
             "冷えた",
-            engine.render_cached(plan, &inputs, &mut big, &cold, &NoMonitor),
+            engine.render_cached(plan, inputs, &mut big, &cold, &NoMonitor),
         ),
         (
             "温まった",
-            engine.render_cached(plan, &inputs, &mut big, &verify, &NoMonitor),
+            engine.render_cached(plan, inputs, &mut big, &verify, &NoMonitor),
         ),
         (
             "小さい上限",
-            engine.render_cached(plan, &inputs, &mut small, &cold, &NoMonitor),
+            engine.render_cached(plan, inputs, &mut small, &cold, &NoMonitor),
         ),
         (
             "小さい上限の 2 回目",
-            engine.render_cached(plan, &inputs, &mut small, &verify, &NoMonitor),
+            engine.render_cached(plan, inputs, &mut small, &verify, &NoMonitor),
         ),
     ];
     for (what, r) in runs {
@@ -1677,6 +1675,66 @@ pub fn fuzz_doc_parts(data: &[u8]) -> Result<(), String> {
     }
 }
 
+/// 文書の入力スロット（0〜N 個、`InputRole::Fixed` を含む）に合わせてファズ用の小入力マップを組む（M20 段 8）。
+pub(crate) fn fuzz_doc_inputs(
+    g: &Graph,
+    primary: Value,
+) -> Result<BTreeMap<InputId, Value>, EngineError> {
+    use std::sync::Arc;
+
+    use crate::imaging::color::{ColorSpace, standard_icc};
+    use crate::value::{Image, ImageMeta, PixelFormat};
+
+    let mut out = BTreeMap::new();
+    for slot in &g.inputs {
+        let v = if slot.id == InputId(0) {
+            if g.working_color_space.is_some()
+                && let Value::Image(img) = &primary
+                && img.meta.icc.is_none()
+            {
+                Value::Image(Arc::new(Image {
+                    px: img.px.clone(),
+                    meta: ImageMeta {
+                        icc: Some(standard_icc(ColorSpace::AdobeRgb)),
+                        ..img.meta.clone()
+                    },
+                }))
+            } else {
+                primary.clone()
+            }
+        } else if slot.id.0 % 2 == 1 {
+            let base = InputGen::Noise {
+                w: 14,
+                h: 10,
+                fmt: PixelFormat::Rgba8,
+                seed: 200 + u64::from(slot.id.0),
+            }
+            .generate()?;
+            if let Value::Image(img) = base {
+                Value::Image(Arc::new(Image {
+                    px: img.px.clone(),
+                    meta: ImageMeta {
+                        icc: Some(standard_icc(ColorSpace::Srgb)),
+                        ..ImageMeta::default()
+                    },
+                }))
+            } else {
+                base
+            }
+        } else {
+            InputGen::Noise {
+                w: 16,
+                h: 12,
+                fmt: PixelFormat::Gray8,
+                seed: 300 + u64::from(slot.id.0),
+            }
+            .generate()?
+        };
+        out.insert(slot.id, v);
+    }
+    Ok(out)
+}
+
 /// ファズの対象：文書の JSON を読み、形を確かめ、エンジン（上限を絞ったもの）で読み込んで、小さな入力（画像・パレットの画像・
 /// フレームの列・音声）で計画を作って描く。見つけたいのは自前のコードの panic と `Internal`（推論と実際の食い違い、
 /// 差分の適用と全体の食い違い、キャッシュの道とキャッシュなしの食い違い・キャッシュの当たりと描き直しの食い違い、
@@ -1763,7 +1821,9 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
         ];
         for input in &inputs {
             let value = input.generate()?;
-            let shapes = BTreeMap::from([(InputId(0), value.shape())]);
+            let raw_inputs = fuzz_doc_inputs(&g, value)?;
+            let shapes: BTreeMap<InputId, crate::shape::Shape> =
+                raw_inputs.iter().map(|(id, v)| (*id, v.shape())).collect();
             let Ok(plan) = engine.compile(&g, &shapes) else {
                 continue;
             };
@@ -1771,24 +1831,34 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
             if plan.cost() > 1 << 22 {
                 continue;
             }
-            let values = BTreeMap::from([(
-                InputId(0),
-                InputValue {
-                    value: value.clone(),
-                    source: Digest::default(),
-                },
-            )]);
+            let mut values = BTreeMap::new();
+            let mut fins = BTreeMap::new();
+            for (id, v) in &raw_inputs {
+                let src = Digest([(id.0 as u8).wrapping_add(1); 32]);
+                values.insert(
+                    *id,
+                    InputValue {
+                        value: v.clone(),
+                        source: src,
+                    },
+                );
+                fins.insert(
+                    *id,
+                    crate::render::cache::FingerprintedInput::new(v.clone(), src)?,
+                );
+            }
             let plain = engine.render(&plan, &values, &NoMonitor);
             if let Err(EngineError::Internal(m)) = plain {
                 return Err(EngineError::Internal(m));
             }
-            // 段 10：範囲の描画と全体の描画の照合、変わった範囲の推論の保守性（種は文書のバイト列から）
-            region::check_region_and_delta(&engine, &g, &value, crate::determinism::fnv1a64(data))?;
-            // 段 10：プレビューの段の計画（作れるか段 0 に落ちる。等倍で描けるなら段でも描け、キャッシュの道と範囲の描画で同じ）
-            let fins = BTreeMap::from([(
-                InputId(0),
-                crate::render::cache::FingerprintedInput::new(value.clone(), Digest::default())?,
-            )]);
+            // 段 10・M20 段 8：範囲の描画と全体の描画の照合、変わった範囲の推論の保守性（種は文書のバイト列から）
+            region::check_region_and_delta_multi(
+                &engine,
+                &g,
+                &raw_inputs,
+                crate::determinism::fnv1a64(data),
+            )?;
+            // 段 10・M20 段 8：プレビューの段の計画（作れるか段 0 に落ちる。等倍で描けるなら段でも描け、キャッシュの道と範囲の描画で同じ）
             preview::check_levels(
                 &engine,
                 &plan,
@@ -1796,7 +1866,7 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
                 plain.is_ok(),
                 crate::determinism::fnv1a64(data),
             )?;
-            check_cached(&engine, &plan, value, &plain)?;
+            check_cached(&engine, &plan, &fins, &plain)?;
         }
         for node in &g.nodes {
             check_appended(&engine, node, &inputs)?;

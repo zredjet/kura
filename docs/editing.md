@@ -2976,26 +2976,31 @@ M20（枝分かれの文書と固定の素材・UI なし）で作るものの�
   - **E67（段 5）**：DAG `EditSession`（背骨互換 3 手＋枝挿入・プライベート部分木削除・接続変更・固定入力管理）の素朴参照モデル一致（E33 拡張）とエディタ／一括完全一致（E4 拡張）。
   - **E68（段 6）**：ICC Matrix+TRC（sRGB・Display P3・Adobe RGB・ProPhoto・`curv` `n=0/1/LUT`・`para` 0..4）の決定的変換・往復精度・作業色空間（`Srgb`/`DisplayP3`）・`color.convert` v1・スキーマ 3 完全互換・CLUT/破損の無変換警告とファズ `icc` 耐性。
   - **S25〜S29（段 7）**：固定素材を含む上書き・別名保存・版戻し（GC 後再構築）・元アイテムをゴミ箱から空にしても固定素材が消えないこと・最後の参照消滅（ゴミ箱空にし／下書き破棄／7 日後の失敗ジョブ掃除）で固定素材が解放され `unreferenced == 0` になること・`Fixed` 入力のアンカー作成と OS デコーダなし再構築・`Fixed` 入力の退役デコーダ移行（`retire`）・`crash-loop` 強制終了で食い違い 0 件・`Recipe` での `Fixed` 拒否維持。
-- **ベンチマークと仮目標（段 8 で実測し、新 NFR［NFR-28〜］を利用者と確定）**：
-  - 基準構成：**24MP（6000×4000）・RGBA8 の 10 レイヤー構成**（背景写真 1＋疎な画素／固定素材レイヤー 5［非ゼロタイル充填率 5〜10%］＋調整レイヤー 4）。
-  - 計測条件は NFR-11〜17・27 と同じ（Apple M4 Max・リリースビルド・プール 3 スレッド・`QUIET_LOAD < 8.0`）。
+- **ベンチマークと確定した目標（段 8 で実測し、利用者承認により NFR-11・NFR-17・NFR-28 を `docs/requirements.md` に確定。ADR-261）**：
+  - 基準構成：**24MP（6000×4000）・10 レイヤー構成**（24MP JPEG 写真［`Rgb8` 下地、`layer.blend` の不透明下地維持］1＋`Rgba8` 疎な画素［非ゼロタイル充填率 5〜10%］／`InputRole::Fixed` PNG 素材［面積 ~6.25%］レイヤー 5＋ダイヤモンドのマスク付き調整を含む調整レイヤー 4）。純 `Rgba8` 背骨は `mem_smoke` の `jpeg-24mp-10layer-rgba-bfs-png` およびエディタ取り置き検証 `reserved-check` で別途確認。
+  - 計測条件は NFR-11〜17・27 と同じ（Apple M4 Max・リリースビルド・`MallocSpaceEfficient=1`・プール 3 スレッド・`QUIET_LOAD < 8.0`、4・16 スレッド比較付き）。
 
-### 20.9 性能の目標の仮案と、段の中で決めること
+### 20.9 性能の目標（確定値）と、段の中で決めたこと
 
-| 項目 | 仮目標（段 8 の実測で利用者と確定し NFR-28〜 として requirements.md に足す） |
-|---|---|
-| 24MP・10 レイヤー構成の最上段の枝の 1 手（段 2 プレビュー） | NFR-11（エンジンの中 p95 25 ms） |
-| 24MP・10 レイヤー構成のメモリ（エディタ操作・保存・`mem_smoke`） | NFR-17（予算 4 GiB 内、見積もり × 1.25 ＋ 4 MiB 以内） |
-| 24MP・20 レイヤー構成の最上段 1 手・10 レイヤー中段編集・10 レイヤー等倍保存増分 | 段 8 で実測して記録（必要に応じ NFR 化を判断） |
+| 項目 | 確定目標（`docs/requirements.md`・ADR-261） | 段 8 実測（3 スレッド静穏回 3 回の幅） |
+|---|---|---|
+| 24MP・10 レイヤー構成の最上段の枝の 1 手（段 2 プレビュー、`photo-layers10-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.24〜2.81 ms**（`misses = 2`、達成） |
+| 24MP・10 レイヤー構成＋Display P3 作業色空間（Adobe RGB 主入力＋sRGB 固定素材 2＋枝の `color.convert`）の最上段 1 手（`photo-layers10-p3-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.20〜3.32 ms**（`misses = 2`、達成） |
+| 24MP・20 レイヤー構成の最上段の枝の 1 手（段 2 プレビュー、`photo-layers20-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.43〜2.58 ms**（`misses = 2`、達成） |
+| 24MP・10 レイヤー構成の中段編集（5 層目 `adjust.hsl`、`photo-layers10-mid`） | 参考記録 | p95 **10.72〜12.61 ms**（`misses = 4`） |
+| 24MP・10 レイヤー構成の等倍保存（JPEG q90）増分（`photo-save-layers10`） | **NFR-28**（中央値 **500 ms** 以内） | 中央値 **311.3〜335.8 ms**（達成） |
+| 24MP・10 レイヤー構成＋Display P3 作業色空間＋出力 `color.convert(srgb)` の等倍保存（JPEG q90）増分（`photo-save-layers10-p3`） | **NFR-28**（中央値 **900 ms** 以内） | 中央値 **579.1〜612.9 ms**（達成） |
+| 24MP・20 レイヤー構成の等倍保存（JPEG q90）増分（`photo-save-layers20`） | **NFR-28**（中央値 **1,000 ms** 以内） | 中央値 **597.0〜648.5 ms**（達成） |
+| 24MP・10/20 レイヤー・Display P3＋固定素材のメモリ（保存通し `mem_smoke`・エディタ取り置き） | **NFR-17**（予算 4 GiB 内、見積もり × 1.25 ＋ 4 MiB 以内、狭予算 `Limit`） | 通し **189.7〜285.8 MiB**・エディタ取り置き `min(1 GiB, 予算 / 2)` 維持・狭予算 128 MiB `Limit` 達成 |
 
-段の中で決めること：
+段の中で決めたこと：
 
-- 疎なゼロタイルの静的ゼロ領域の配置と自動圧縮コストの実測（段 1）。
-- 予約ノード ID 上限 `MAX_USER_NODE_ID` の具体値と複数継ぎ目 `LevelPlan` API の細部（段 3）。
-- 段 0 での背骨キャッシュ追加ピンの上限割合（例：キャッシュ上限の 50%）と、エディタの取り置き `default_reserved` を `min(1 GiB, 予算/2)` のままにするか引き上げるか（段 4 の 24MP 10 レイヤー実測で判断）。
+- 疎なゼロタイルの静的ゼロ領域の配置と自動圧縮コスト → 段 1 で確定（512 KiB `.bss` 静的ゼロ配列 `ZERO_TILE`、8 バイト単位 `is_all_zero` 自動圧縮）。
+- 予約ノード ID 上限 `MAX_USER_NODE_ID` と複数継ぎ目 `LevelPlan` API → 段 3 で確定（`MAX_USER_NODE_ID = u32::MAX - 0x10000`、`LevelPlan.seams: Vec<(PortRef, NodeId)>`）。
+- 段 0 での背骨キャッシュ追加ピンの上限割合とエディタの取り置き `default_reserved` → 段 4 で確定（段 0 は 50%・段 1〜3 は 75% 安全弁、`default_reserved = min(1 GiB, 予算 / 2)` 維持）。
 - `WorkingColorSpace::Srgb` 時の出力 `ImageMeta.icc` 方針 → 段 6 で確定（無印入力→`Srgb` は恒等近道で無印のまま保持、他空間からの変換時と `color.convert` 明示変換時は凍結最小 ICC v4 プロファイル `standard_icc` / `standard_gray_icc` を付与）。
 - 固定素材ブロブの 10 万件ライブラリでの `0018` マイグレーション時間と `EXPLAIN QUERY PLAN` → 段 7 で実測確定（`0018_fixed_inputs` 単体 **0.42〜0.43 ms**、v6→v18 合計 1,008〜1,030 ms、新規 3 索引を含む計 6 索引すべて `SEARCH ... USING INDEX`・意図外 `SCAN` 0 件）。
-- 最終的な NFR-28〜 の数値（段 8 の実測後に利用者承認で確定）。
+- 最終的な NFR-11・NFR-17・NFR-28 の数値 → 段 8 の実測後に利用者承認で確定（NFR-11 に 10 層・Display P3 10 層・20 層の最上段 1 手を追加、NFR-28 は 500 / 900 / 1,000 ms で凍結。ADR-261）。
 
 危うい所：
 
@@ -3117,3 +3122,14 @@ M20（枝分かれの文書と固定の素材・UI なし）で作るものの�
 - **受け入れテスト S25〜S29 と実機 SIGKILL `crash-loop --fixed`（`edit/fixed_tests.rs`・`kura-devtools/src/crash_loop.rs`）**：
   - `kura-core/src/edit/fixed_tests.rs` に S25〜S29（9 テスト：上書き／別名／GC 後版戻し／4 段強制終了復帰・全参照消滅経路・`SaveAs`／`settle_after_save`／`Tx1::Existing` 冪等復帰・最古バックアップ考慮 `cutoff` ＆ `check_retry`・`Fixed` アンカー／OS デコーダなし再構築／`edit::retire`／TOCTOU・同ハッシュ別拡張子再取り込み＆`Recipe` 拒否維持・エディタ固定素材プール一連動作＆1 手昇格／履歴保護 `prune_fixed_pool`／予算・音声ガード）を実装し、全件 `assert_consistent`（`unreferenced == 0`）通過を確認した。
   - `kura-devtools edit crash-loop --fixed`（固定素材 `stamp.png` の元アイテムをゴミ箱から空にした状態で `layer.blend` 保存・下書き・版戻し・+8 日 GC を反復しつつ子プロセスを SIGKILL し、さらに `stale_job_blobs == 0` を検査）をリリースビルドで 20 回完走（`mismatches: 0`・`childExitedEarly: 0`・総版 146・版戻し 37・GC 解放 144・保存ジョブ 145・GC ジョブ 74）。
+
+**段 8（計測・NFR 確定・ファズ・締め）**（2026-12-20。ADR-261）：
+
+- **多レイヤーベンチマークハーネスと NFR-11・NFR-28 凍結（`kura-engine/src/testing/bench.rs`・`kura-devtools/src/bench_edit.rs`・`kura-devtools/src/bench_edit/{editor,batch,layers,report}.rs`・`tests/bench_edit.rs`）**：
+  - `Editor::open_multi`・`batch::save_once_multi_timed`・`batch::save_fresh_multi` と新モジュール `bench_edit::layers`（`--only 28`）を実装した。24MP JPEG 写真（`Rgb8` 下地、`layer.blend` 不透明下地維持）＋`Rgba8` 疎レイヤー（非ゼロタイル充填率 5〜10% を単体テストで検証）＋`InputRole::Fixed` PNG 2 枚（面積 ~6.25%）＋ダイヤモンドのマスク付き調整を含む調整レイヤー構成で、初期値非交差・40 回一意・下層再計算 0 回（`misses <= 2`）・色管理時無警告を単体テストで常時検証する。
+  - リリース実測（Apple M4 Max・`MallocSpaceEfficient=1`・3 スレッド静穏回 3 回の幅、`load = 4.24〜7.43 < 8.0`、4・16 スレッド比較付き）により、24MP 段 2 プレビューの 10 層最上段（p95 2.24〜2.81 ms）・Display P3 10 層最上段（2.20〜3.32 ms）・20 層最上段（2.43〜2.58 ms）の 3 件を NFR-11（25 ms）判定対象、中段編集（10.72〜12.61 ms）を参考記録とし、等倍保存増分（311.3〜335.8・579.1〜612.9・597.0〜648.5 ms）に安全余裕約 1.47〜1.54 倍を持たせた **NFR-28（500 / 900 / 1,000 ms）** を利用者承認で確定して `testing::bench::TARGETS`・`docs/requirements.md`・`docs/architecture.md §13` に凍結した。NFR-16 決定性照合（5 ケース × 3 回＝15/15、1/3/16 スレッド）も全件一致を確認した。
+- **24MP 色管理＋固定素材 `mem_smoke` 最終確認（`kura-devtools/src/mem_smoke.rs`）**：
+  - `photo_24mp_multilayer_color_fixed_stays_within_the_estimate`（24MP Adobe RGB 主入力＋sRGB `InputRole::Fixed` 2 枚＋`WorkingColorSpace::DisplayP3`＋10 層＋`color.convert(srgb)`：読む 132.4 MiB［見積 297.5］・通し 285.8 MiB［見積 904.1］・狭予算 128 MiB `Limit` 拒否）および `photo_24mp_multilayer_editor_reserved_check` への Display P3＋固定素材 2 枚追加（8 GB / 16 GB Mac でキャッシュ 226.7 MiB・ピン 88.1 MiB・追い出し 0・ドラッグ 2.17〜2.50 ms）を実測通過し、`default_reserved = min(1 GiB, 予算 / 2)` 維持を最終確認した。
+- **構造化ファズ `m20_args`・多入力 `fuzz_document` 拡張・リリース長時間ファズ（`testing/m20_args.rs`・`testing/{mod,region,snapshot}.rs`・`tests/fuzz_smoke.rs`・`fuzz/`）**：
+  - M20 全 3 操作（`image.blank`・`layer.blend`・`color.convert`）の構造化ファズ `m20_args`（凍結範囲外拒否・決定性・`render_cached`・`apply == apply_region`・`plan_level(1)/(2)`・0 入力 `enabled = false` 拒否）を新設し、`fuzz_document`・`check_region_and_delta_multi`・`check_snapshot` を 0〜N 入力（`InputRole::Fixed`・`workingColorSpace`）対応へ拡張、`document`・`doc_parts`・`recipe`・`icc` にスキーマ 4・枝分かれ・固定素材・ICC 各種の種を追加した。
+  - リリース長時間ファズ 5 対象 × 30 秒（`m20_args` 54,297・`document` 2,388,373・`doc_parts` 5,549,704・`recipe` 2,698,966・`icc` 11,849,788＝計 22,541,128 回）で異常・panic 0 件を確認し、段 7 の軽微整理（`revert_reuse` での `Out::reused` 先行化）も反映した。
