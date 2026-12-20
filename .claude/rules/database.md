@@ -24,8 +24,10 @@ paths:
   移し終えた印 `edit.retired` が今の退役の識別子の一覧と同じになるまでの一度きりに走る、版の入力の全件の走査（主キーの範囲で引き、記録の
   識別子は行ごとに `json_extract` で見る。`target_queries_use_the_primary_key`）。docs/data-model.md §4）。
   起動ごと・ジョブごとに走る問い合わせを例外にしない（印や指紋で、変わったときだけ走らせる）。ただし、行が実行中の処理の分しか
-  ない小さな表は索引を持たずに走査してよい（今の例外：台帳の予告 `ledger_pending`。開くときの照合と `job_id` での削除。
-  `announcements_are_cleared_by_job`。docs/data-model.md §4「保存と版（M12）」）。
+  ない小さな表は索引を持たずに走査してよい（今の例外：台帳の予告 `ledger_pending`［開くときの照合と `job_id` での削除。
+  `announcements_are_cleared_by_job`］、進行中・期限内失敗保存ジョブの固定素材保護 `edit_job_blobs`［`gc::due`・`expired_job_blobs` は
+  `edit_job_blobs` のみ走査し `jobs`・`blobs` は整数主キーで引く。`job_blobs_queries_search_jobs_and_blobs_by_primary_key`］。
+  docs/data-model.md §4「保存と版（M12）」）。
 - 10 万件のダミーデータ（`kura-devtools seed`）で、タグ 3 つの AND 検索が 50ms 以内であることを保つ。
 
 ## 表を作り直すとき（docs/data-model.md §5）
@@ -50,7 +52,8 @@ paths:
   （`nothing_replaces_rows_of_items` が kura-core の src を走査して見張る）。
 - `items` の `hash`・`ext`・`size_bytes` は台帳 `blobs` の写し（0007 のトリガ `items_blob_bi`・`items_blob_bu` が載せ、食い違えば
   `items_blob_mismatch` で断る）。台帳の行を消すのは `library::ledger::release` だけ（どの表からも参照されない行だけを消す）。
-  「参照」は `ledger::REFERRERS`（`items.hash`・`item_versions.file_blob_id`・`edit_anchors.blob_id`。M12）で、`blobs` を ON DELETE
+  「参照」は `ledger::REFERRERS`（`items.hash`・`item_versions.file_blob_id`・`edit_anchors.blob_id`［M12］・
+  `item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・`edit_job_blobs.blob_id`［M20 段 7、0018］の 6 系統）で、`blobs` を ON DELETE
   CASCADE でなく参照する列を足したらここにも足す（`release_sees_every_table_that_references_the_ledger` が見張る）。items のトリガを
   通らないファイル（版の出力・アンカー）は `ledger::register` で載せる。台帳にまだない中身を `files/` に置く・台帳から外した
   中身を消すときは `Library::ingest_exclusive` を持つ。予告（`ledger::announce`）をコミットしてから置く・消す：台帳にない

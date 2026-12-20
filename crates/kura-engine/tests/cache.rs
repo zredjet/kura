@@ -25,7 +25,7 @@ use kura_engine::render::cache::{
 use kura_engine::render::{Engine, InputValue, Plan, Rendered};
 use kura_engine::shape::{Shape, ValueKind};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::{single_node_graph, source_of};
+use kura_engine::testing::{multi_node_graph, source_of};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 use kura_engine::{Digest, EngineError, Issues, Limits, NoMonitor};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,23 @@ fn shapes_of(inputs: &BTreeMap<InputId, FingerprintedInput>) -> BTreeMap<InputId
 
 fn one_input(value: Value, source: Digest) -> BTreeMap<InputId, FingerprintedInput> {
     BTreeMap::from([(InputId(0), FingerprintedInput::new(value, source).unwrap())])
+}
+
+fn many_inputs(gens: &[InputGen]) -> BTreeMap<InputId, FingerprintedInput> {
+    let source = source_of(gens).unwrap();
+    gens.iter()
+        .enumerate()
+        .map(|(i, g)| {
+            (
+                InputId(i as u16),
+                FingerprintedInput::new(
+                    g.generate().unwrap(),
+                    if i == 0 { source } else { Digest::default() },
+                )
+                .unwrap(),
+            )
+        })
+        .collect()
 }
 
 /// キャッシュなしの正。
@@ -127,9 +144,9 @@ fn every_example_is_the_same_with_and_without_the_cache() {
     let pools = pools();
     each_example(|engine, op, ex| {
         let what = format!("{} v{} {}", op.id(), op.version(), ex.name);
-        let input = ex.inputs[0].generate().unwrap();
-        let inputs = one_input(input, source_of(&ex.inputs).unwrap());
-        let g = single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap();
+        let inputs = many_inputs(&ex.inputs);
+        let g =
+            multi_node_graph(op.id(), op.version(), ex.params.clone(), ex.inputs.len()).unwrap();
         let plan = engine.compile(&g, &shapes_of(&inputs)).unwrap();
         let want = plain(engine, &plan, &inputs).unwrap_or_else(|e| panic!("{what}: {e}"));
         let mut cache = NodeCache::new(1 << 30);
@@ -177,9 +194,14 @@ fn cached_renders_do_not_depend_on_threads() {
     let heavy = heavy_examples(6);
     for (op, ex) in &heavy {
         let engine = engine();
-        let input = ex.inputs[0].generate().unwrap();
-        let inputs = one_input(input, source_of(&ex.inputs).unwrap());
-        let g = single_node_graph(op, 1.max(version_of(&engine, op)), ex.params.clone()).unwrap();
+        let inputs = many_inputs(&ex.inputs);
+        let g = multi_node_graph(
+            op,
+            1.max(version_of(&engine, op)),
+            ex.params.clone(),
+            ex.inputs.len(),
+        )
+        .unwrap();
         let plan = engine.compile(&g, &shapes_of(&inputs)).unwrap();
         let want = plain(&engine, &plan, &inputs).unwrap();
         for threads in [1, 3, 16] {
@@ -208,11 +230,10 @@ fn heavy_examples(n: usize) -> Vec<(&'static str, DynExample)> {
     let mut all: Vec<(u64, &'static str, DynExample)> = Vec::new();
     for op in engine.registry().current() {
         for ex in op.examples().unwrap() {
-            let input = ex.inputs[0].generate().unwrap();
-            let g = single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap();
-            let plan = engine
-                .compile(&g, &BTreeMap::from([(InputId(0), input.shape())]))
+            let inputs = many_inputs(&ex.inputs);
+            let g = multi_node_graph(op.id(), op.version(), ex.params.clone(), ex.inputs.len())
                 .unwrap();
+            let plan = engine.compile(&g, &shapes_of(&inputs)).unwrap();
             all.push((plan.cost(), op.id(), ex));
         }
     }
@@ -232,9 +253,14 @@ fn two_pools_render_the_same() {
     let cases: Vec<(Plan, BTreeMap<InputId, FingerprintedInput>, Rendered)> = heavy
         .iter()
         .map(|(op, ex)| {
-            let input = ex.inputs[0].generate().unwrap();
-            let inputs = one_input(input, source_of(&ex.inputs).unwrap());
-            let g = single_node_graph(op, version_of(&engine, op), ex.params.clone()).unwrap();
+            let inputs = many_inputs(&ex.inputs);
+            let g = multi_node_graph(
+                op,
+                version_of(&engine, op),
+                ex.params.clone(),
+                ex.inputs.len(),
+            )
+            .unwrap();
             let plan = engine.compile(&g, &shapes_of(&inputs)).unwrap();
             let want = plain(&engine, &plan, &inputs).unwrap();
             (plan, inputs, want)
@@ -274,6 +300,7 @@ fn two_pools_render_the_same() {
 const IMAGE_IN: &[PortSpec] = &[PortSpec {
     name: "image",
     accepts: &[ValueKind::Image],
+    optional: false,
 }];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,10 +432,12 @@ impl Op for First {
                 PortSpec {
                     name: "a",
                     accepts: &[ValueKind::Image],
+                    optional: false,
                 },
                 PortSpec {
                     name: "b",
                     accepts: &[ValueKind::Image],
+                    optional: false,
                 },
             ],
             lift: Lift::None,
@@ -656,9 +685,9 @@ fn quantized_outputs_have_their_own_fingerprint() {
 fn warnings_are_replayed_on_hits() {
     let mut with_warnings = 0;
     each_example(|engine, op, ex| {
-        let input = ex.inputs[0].generate().unwrap();
-        let inputs = one_input(input, source_of(&ex.inputs).unwrap());
-        let g = single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap();
+        let inputs = many_inputs(&ex.inputs);
+        let g =
+            multi_node_graph(op.id(), op.version(), ex.params.clone(), ex.inputs.len()).unwrap();
         let shapes = shapes_of(&inputs);
         let plan = engine.compile(&g, &shapes).unwrap();
         let want = plain(engine, &plan, &inputs).unwrap();
@@ -708,10 +737,10 @@ fn tail_for(shape: &Shape) -> Option<(&'static str, Vec<serde_json::Value>)> {
 fn cancel_keeps_the_cache_consistent() {
     each_example(|engine, op, ex| {
         let what = format!("{} v{} {}", op.id(), op.version(), ex.name);
-        let input = ex.inputs[0].generate().unwrap();
-        let inputs = one_input(input, source_of(&ex.inputs).unwrap());
+        let inputs = many_inputs(&ex.inputs);
         let shapes = shapes_of(&inputs);
-        let mut g = single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap();
+        let mut g =
+            multi_node_graph(op.id(), op.version(), ex.params.clone(), ex.inputs.len()).unwrap();
         let plan = engine.compile(&g, &shapes).unwrap();
         if let Some((tail, params)) = tail_for(&plan.output_shapes()[0].1) {
             let mut g2 = g.clone();

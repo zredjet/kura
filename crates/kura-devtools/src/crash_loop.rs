@@ -38,21 +38,24 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kura_core::edit::{Base, GcClock, SaveAction, SaveRequest, start_save, versions};
+use kura_core::edit::{Base, GcClock, SaveAction, SaveRequest, drafts, start_save, versions};
 use kura_core::import::{ImportInput, ImportOptions, hash_file, start_import};
 use kura_core::jobs::JobState;
-use kura_core::library::{IntegrityDepth, Library, LibrarySession, check_integrity};
+use kura_core::library::{
+    IntegrityDepth, Library, LibrarySession, check_integrity, hex, parse_hex32,
+};
 use kura_engine::codec::CodecSet;
+use kura_engine::doc::{DecodeOptions, InputId, InputRole, InputSlot, Node, NodeId, PortRef};
 use kura_engine::testgen::InputGen;
 use kura_engine::value::PixelFormat;
-use kura_engine::{Graph, NoMonitor};
+use kura_engine::{Digest, Graph, NoMonitor};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use serde_json::{Value as Json, json};
 
 mod batch;
 
-const USAGE: &str = "使い方: kura-devtools edit crash-loop --library <新しいライブラリの場所> [--runs 50] [--seed 1] [--min-ms 10] [--max-ms 500] [--audio-minutes 0] [--batch [N] [--save-as]]";
+const USAGE: &str = "使い方: kura-devtools edit crash-loop --library <新しいライブラリの場所> [--runs 50] [--seed 1] [--min-ms 10] [--max-ms 500] [--audio-minutes 0] [--fixed] [--batch [N] [--save-as]]";
 
 /// `--batch` の件数を省いたときの件数（NFR-14 と同じ 1,000 件）。
 const DEFAULT_BATCH_ITEMS: usize = 1_000;
@@ -82,6 +85,8 @@ struct Opts {
     batch: Option<usize>,
     /// 一括を別名で積む（`--save-as`。`--batch` のときだけ。偽なら上書き）。
     save_as: bool,
+    /// 固定の素材（`InputRole::Fixed`。元アイテムはゴミ箱から完全削除済み）を使う枝分かれ文書で保存・下書き・版戻し・GC を落とす（M20 段 7）。
+    fixed: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -94,6 +99,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         audio_minutes: 0,
         batch: None,
         save_as: false,
+        fixed: false,
     };
     let mut library = None;
     let mut i = 0;
@@ -117,6 +123,10 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         }
         if arg == "--save-as" {
             opts.save_as = true;
+            continue;
+        }
+        if arg == "--fixed" {
+            opts.fixed = true;
             continue;
         }
         let mut value = || {
@@ -150,6 +160,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     if opts.save_as && opts.batch.is_none() {
         return Err("--save-as は --batch と一緒に使ってください".into());
     }
+    if opts.fixed && opts.batch.is_some() {
+        return Err("--fixed と --batch は併せられません".into());
+    }
     Ok(opts)
 }
 
@@ -164,7 +177,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return batch::run(&opts, n);
     }
     let started = Instant::now();
-    let root = create_library(&opts.library, opts.audio_minutes)?;
+    let (root, fixed_hash) = create_library(&opts.library, opts.audio_minutes, opts.fixed)?;
     let log = log_path(&root);
     let mut rng = ChaCha8Rng::seed_from_u64(opts.seed);
     // 音声の保存は長い（作業用の PCM・流して書く）ので、落とす時刻の上限を広げる
@@ -176,11 +189,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let span = max_ms - opts.min_ms + 1;
     let want_items = if opts.audio_minutes > 0 { 2 } else { 1 };
     let frames = audio_frames(opts.audio_minutes);
-    let child_extra: Vec<String> = if frames > 0 {
-        vec!["--audio-frames".into(), frames.to_string()]
-    } else {
-        Vec::new()
-    };
+    let mut child_extra: Vec<String> = Vec::new();
+    if frames > 0 {
+        child_extra.push("--audio-frames".into());
+        child_extra.push(frames.to_string());
+    }
+    if let Some(h) = fixed_hash {
+        child_extra.push("--fixed-hash".into());
+        child_extra.push(hex(&h));
+    }
     let mut runs = Vec::new();
     let mut mismatches = 0usize;
     let mut failed_before = (0i64, 0i64);
@@ -234,6 +251,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "seed": opts.seed,
         "delayMs": { "min": opts.min_ms, "max": max_ms },
         "audioMinutes": opts.audio_minutes,
+        "fixed": opts.fixed,
         "mismatches": mismatches,
         "runsWithMismatch": runs.iter().filter(|r| r["issues"].as_array().is_some_and(|i| !i.is_empty())).map(|r| r["run"].clone()).collect::<Vec<Json>>(),
         "childExitedEarly": early,
@@ -327,9 +345,14 @@ fn log_path(root: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// 新しいライブラリを作り、ドット絵の PNG を 1 つ（`audio_minutes` が 0 でなければ、その長さの合成の FLAC も）取り込む。
-/// ライブラリの根の場所を返す。
-fn create_library(path: &Path, audio_minutes: u64) -> Result<PathBuf, String> {
+/// 新しいライブラリを作り、ドット絵の PNG を 1 つ（`audio_minutes` が 0 でなければ合成 FLAC も、`fixed` が真なら固定素材
+/// スタンプも取り込み、版 1 で固定素材を参照させてから元スタンプアイテムをゴミ箱から完全削除する）取り込む。
+/// (ライブラリの根の場所, 固定素材のハッシュ) を返す。
+fn create_library(
+    path: &Path,
+    audio_minutes: u64,
+    fixed: bool,
+) -> Result<(PathBuf, Option<[u8; 32]>), String> {
     let root = kura_core::library::normalize_library_path(path);
     if path.exists() || root.exists() {
         return Err(format!(
@@ -355,6 +378,24 @@ fn create_library(path: &Path, audio_minutes: u64) -> Result<PathBuf, String> {
         .encode_bytes(&value, "png", &json!({}), &NoMonitor)
         .map_err(|e| e.to_string())?;
     std::fs::write(src.join("sprite.png"), png).map_err(|e| e.to_string())?;
+    let fixed_hash = if fixed {
+        let stamp = InputGen::PixelSprite {
+            w: 12,
+            h: 10,
+            fmt: PixelFormat::Rgba8,
+            seed: 99,
+        }
+        .generate()
+        .map_err(|e| e.to_string())?;
+        let (stamp_png, _) = CodecSet::pinned()
+            .encode_bytes(&stamp, "png", &json!({}), &NoMonitor)
+            .map_err(|e| e.to_string())?;
+        let h = *blake3::hash(&stamp_png).as_bytes();
+        std::fs::write(src.join("stamp.png"), stamp_png).map_err(|e| e.to_string())?;
+        Some(h)
+    } else {
+        None
+    };
     if audio_minutes > 0 {
         let audio = InputGen::AudioNoise {
             rate: AUDIO_RATE,
@@ -384,9 +425,63 @@ fn create_library(path: &Path, audio_minutes: u64) -> Result<PathBuf, String> {
     if record.state != JobState::Done {
         return Err(format!("取り込めません: {:?}", record.message));
     }
+    // --fixed：主画像に固定素材スタンプを重ねた版 1 を保存したうえで、元スタンプアイテムをゴミ箱から完全削除する
+    // （以降の全クラッシュ・GC・版戻しで、元アイテムのない固定素材ブロブの保護と再構築を検証する）
+    if let Some(fh) = fixed_hash {
+        let lib = session.library();
+        let (primary_id, stamp_id): (i64, i64) = lib
+            .db()
+            .read(move |c| {
+                let s: i64 =
+                    c.query_row("SELECT id FROM items WHERE hash = ?1", [&fh[..]], |r| {
+                        r.get(0)
+                    })?;
+                let p: i64 = c.query_row(
+                    "SELECT id FROM items WHERE kind = 'image' AND id <> ?1",
+                    [s],
+                    |r| r.get(0),
+                )?;
+                Ok((p, s))
+            })
+            .map_err(|e| e.to_string())?;
+        let h = lib
+            .db()
+            .read(|c| versions::head(c, primary_id))
+            .map_err(|e| e.to_string())?
+            .ok_or("主画像がありません")?;
+        let mut init_rng = ChaCha8Rng::seed_from_u64(42);
+        let g = random_fixed_doc(&mut init_rng, fh)?;
+        let save_id = start_save(
+            lib.db(),
+            session.jobs(),
+            &SaveRequest {
+                item_id: primary_id,
+                base: Base {
+                    hash: h.hash,
+                    version: h.version,
+                },
+                action: SaveAction::Overwrite { graph: g },
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        if !session.jobs().wait_idle(SETTLE) {
+            return Err("初期の固定素材保存が終わりません".into());
+        }
+        let srec = session.jobs().get(save_id).map_err(|e| e.to_string())?;
+        if srec.state != JobState::Done {
+            return Err(format!("初期の固定素材保存に失敗: {:?}", srec.message));
+        }
+        lib.db()
+            .write(move |tx| kura_core::items::trash(tx, &[stamp_id], 5).map(|_| ()))
+            .map_err(|e| e.to_string())?;
+        let emptied = lib.empty_trash().map_err(|e| e.to_string())?;
+        if emptied.failed != 0 {
+            return Err(format!("元スタンプのゴミ箱空にしに失敗: {emptied:?}"));
+        }
+    }
     drop(session);
     std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
-    Ok(root)
+    Ok((root, fixed_hash))
 }
 
 /// 取り込む合成の音声の長さ（フレーム。`minutes` 分の 44.1 kHz）。
@@ -457,6 +552,7 @@ struct Check {
     waiting_versions: i64,
     kept_versions: i64,
     items: i64,
+    stale_job_blobs: i64,
 }
 
 impl Check {
@@ -523,6 +619,12 @@ impl Check {
             out.push(format!(
                 "アイテムが {} 個（{want_items} 個のはず）",
                 self.items
+            ));
+        }
+        if self.stale_job_blobs != 0 {
+            out.push(format!(
+                "完了した保存ジョブの edit_job_blobs が {} 行残っています",
+                self.stale_job_blobs
             ));
         }
         out
@@ -664,6 +766,10 @@ fn verify(root: &Path) -> Result<Check, String> {
             "SELECT count(*) FROM item_versions WHERE file_state = 'kept'",
         )?,
         items: count(lib, "SELECT count(*) FROM items")?,
+        stale_job_blobs: count(
+            lib,
+            "SELECT count(*) FROM edit_job_blobs jb JOIN jobs j ON j.id = jb.job_id WHERE j.state = 'done'",
+        )?,
     };
     drop(session);
     Ok(check)
@@ -698,6 +804,39 @@ fn random_doc(rng: &mut ChaCha8Rng) -> Result<Graph, String> {
         .collect();
     g.push_linear("paint.actions", 1, json!({ "actions": actions }), 0)
         .map_err(|e| e.to_string())?;
+    Ok(g)
+}
+
+/// 固定の素材（`InputRole::Fixed`）を `layer.blend` で重ねる枝分かれ文書（M20 段 7 の crash-loop --fixed 用）。
+fn random_fixed_doc(rng: &mut ChaCha8Rng, fixed_hash: [u8; 32]) -> Result<Graph, String> {
+    let mut g = random_doc(rng)?;
+    let base_port = g.outputs[0].from;
+    g.inputs.push(InputSlot {
+        id: InputId(1),
+        role: InputRole::Fixed {
+            hash: Digest(fixed_hash),
+        },
+        decode: DecodeOptions::default(),
+    });
+    let opacity = 0.2 + (rng.next_u32() % 81) as f64 / 100.0;
+    let ox = (rng.next_u32() % 11) as i32 - 2;
+    let oy = (rng.next_u32() % 9) as i32 - 2;
+    let nid = NodeId(g.next_id);
+    g.next_id += 1;
+    g.nodes.push(Node {
+        id: nid,
+        op: "layer.blend".into(),
+        v: 1,
+        inputs: vec![base_port, PortRef::Input { id: InputId(1) }],
+        params: json!({
+            "mode": "normal",
+            "opacity": opacity,
+            "offset": { "x": ox, "y": oy },
+        }),
+        enabled: true,
+        seed: 0,
+    });
+    g.outputs[0].from = PortRef::Node { id: nid };
     Ok(g)
 }
 
@@ -755,6 +894,8 @@ struct ChildArgs {
     batch: bool,
     /// 一括を別名で積む（`--save-as`。親の `--save-as` のとき。`--batch` と一緒のときだけ）。
     save_as: bool,
+    /// 固定素材のハッシュ（`--fixed-hash`。親の `--fixed` のとき）。
+    fixed_hash: Option<[u8; 32]>,
 }
 
 fn child_args(args: &[String]) -> Result<ChildArgs, String> {
@@ -763,6 +904,7 @@ fn child_args(args: &[String]) -> Result<ChildArgs, String> {
     let mut audio_frames = 0u64;
     let mut batch = false;
     let mut save_as = false;
+    let mut fixed_hash = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -782,11 +924,18 @@ fn child_args(args: &[String]) -> Result<ChildArgs, String> {
                     .filter(|n| *n > 0)
                     .ok_or("--audio-frames の値がありません（1 以上）")?;
             }
+            "--fixed-hash" => {
+                let text = it.next().ok_or("--fixed-hash の値がありません")?;
+                fixed_hash = Some(parse_hex32(text).ok_or("--fixed-hash は 64 桁の 16 進です")?);
+            }
             other => return Err(format!("知らない引数 {other}")),
         }
     }
     if batch && audio_frames > 0 {
         return Err("--batch と --audio-frames は併せられません".into());
+    }
+    if batch && fixed_hash.is_some() {
+        return Err("--batch と --fixed-hash は併せられません".into());
     }
     if save_as && !batch {
         return Err("--save-as は --batch と一緒に渡してください".into());
@@ -797,6 +946,7 @@ fn child_args(args: &[String]) -> Result<ChildArgs, String> {
         audio_frames,
         batch,
         save_as,
+        fixed_hash,
     })
 }
 
@@ -810,6 +960,7 @@ pub fn child(args: &[String]) -> Result<(), String> {
         audio_frames,
         batch,
         save_as,
+        fixed_hash,
     } = child_args(args)?;
     if batch {
         return batch::child(&library, seed, save_as);
@@ -848,13 +999,19 @@ pub fn child(args: &[String]) -> Result<(), String> {
                 to: i64::from(rng.next_u32()) % head.version,
             }
         } else {
-            SaveAction::Overwrite {
-                graph: if on_audio {
-                    random_audio_doc(&mut rng, audio_frames)?
-                } else {
-                    random_doc(&mut rng)?
-                },
-            }
+            let graph = if on_audio {
+                random_audio_doc(&mut rng, audio_frames)?
+            } else if let Some(fh) = fixed_hash {
+                let g = random_fixed_doc(&mut rng, fh)?;
+                // ときどき固定素材付き下書きも書いて消す（edit_draft_blobs のクラッシュ耐性）
+                if rng.next_u32().is_multiple_of(3) {
+                    let _ = drafts::save_in(&lib, item, &g, base, None);
+                }
+                g
+            } else {
+                random_doc(&mut rng)?
+            };
+            SaveAction::Overwrite { graph }
         };
         let id = match start_save(
             lib.db(),
@@ -930,6 +1087,7 @@ mod tests {
                 audio_frames: 15_876_000,
                 batch: false,
                 save_as: false,
+                fixed_hash: None,
             }
         );
         assert_eq!(audio_frames(6), 15_876_000);
@@ -1029,5 +1187,35 @@ mod tests {
             starts.iter().any(|s| *s > 60 * u64::from(AUDIO_RATE)),
             "{starts:?}"
         );
+    }
+
+    /// `--fixed` 引数と子の `--fixed-hash`、`random_fixed_doc` の整合。
+    #[test]
+    fn fixed_flag_parses_and_builds_fixed_docs() {
+        let opts = parse(&args(&["--library", "/tmp/x.kuralib", "--fixed"])).unwrap();
+        assert!(opts.fixed);
+        assert!(
+            parse(&args(&[
+                "--library",
+                "/tmp/x.kuralib",
+                "--fixed",
+                "--batch"
+            ]))
+            .is_err()
+        );
+        let h = [0xab; 32];
+        let hex_h = hex(&h);
+        let child = child_args(&args(&[
+            "--library",
+            "/tmp/x.kuralib",
+            "--fixed-hash",
+            &hex_h,
+        ]))
+        .unwrap();
+        assert_eq!(child.fixed_hash, Some(h));
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let g = random_fixed_doc(&mut rng, h).unwrap();
+        assert_eq!(g.inputs.len(), 2);
+        assert_eq!(g.inputs[1].role, InputRole::Fixed { hash: Digest(h) });
     }
 }

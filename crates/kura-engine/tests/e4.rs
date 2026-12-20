@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 use kura_engine::analysis::Need;
 use kura_engine::codec::CodecSet;
 use kura_engine::doc::{
-    Dither, Expand, FormatChoice, Graph, InputId, NodeId, OutputId, QUANTIZE_VERSION, Quantize,
+    DecodeOptions, Dither, Expand, FormatChoice, Graph, InputId, InputRole, NodeId, OutputId,
+    PortRef, QUANTIZE_VERSION, Quantize,
 };
 use kura_engine::geom::{IPoint, IRect};
 use kura_engine::mapping::{SpaceMap, TimeMap};
@@ -29,7 +30,10 @@ use kura_engine::op::{
 use kura_engine::paint::PointList;
 use kura_engine::render::cache::{FingerprintedInput, NodeCache, RenderOptions};
 use kura_engine::render::{Engine, InputValue, Plan};
-use kura_engine::session::{CommitMode, Edit, EditSession, HistoryLimits, Snapshot};
+use kura_engine::session::{
+    CommitMode, Edit, EditSession, HistoryLimits, Snapshot, SubgraphNode, SubgraphPort,
+    SubgraphSplice,
+};
 use kura_engine::shape::{Shape, ValueKind};
 use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::value::{LoopRange, PixelFormat, Slice, Value};
@@ -202,9 +206,13 @@ fn menu(engine: &Engine) -> Vec<MenuOp> {
         .registry()
         .current()
         .into_iter()
-        .map(|op| {
+        .filter_map(|op| {
             let sig = op.signature();
-            MenuOp {
+            let required = sig.inputs.iter().filter(|p| !p.optional).count();
+            if required != 1 {
+                return None;
+            }
+            Some(MenuOp {
                 id: op.id(),
                 v: op.version(),
                 schema: op.schema(),
@@ -216,7 +224,7 @@ fn menu(engine: &Engine) -> Vec<MenuOp> {
                     .collect(),
                 accepts: sig.inputs[0].accepts,
                 lift: sig.lift,
-            }
+            })
         })
         .collect()
 }
@@ -1489,25 +1497,46 @@ fn appended_in_executor_equals_full() {
 fn session_keys_equal_compile_keys() {
     let engine = Engine::new().unwrap();
     let menu = menu(&engine);
-    let mut docs: Vec<(Graph, InputGen)> = Vec::new();
+    let mut docs: Vec<(Graph, Vec<InputGen>)> = Vec::new();
     for op in engine.registry().current() {
         for ex in op.examples().unwrap() {
-            let mut g = Graph::new_single();
-            g.push_linear(op.id(), op.version(), ex.params.clone(), 7)
-                .unwrap();
+            let mut g = kura_engine::testing::multi_node_graph(
+                op.id(),
+                op.version(),
+                ex.params.clone(),
+                ex.inputs.len(),
+            )
+            .unwrap();
+            g.nodes[0].seed = 7;
             // 16.0 と 16 のような書き方の違いは正規の形で同じになる
-            docs.push((g, ex.inputs[0].clone()));
+            docs.push((g, ex.inputs));
         }
     }
     let mut r = determinism::rng(0x006b_6579);
     for seed in 0..40u64 {
         let kind = KINDS[(seed % KINDS.len() as u64) as usize];
-        docs.push((random_graph(&mut r, &menu, kind), kind.input(seed)));
+        docs.push((random_graph(&mut r, &menu, kind), vec![kind.input(seed)]));
     }
     let mut compared = 0;
-    for (g, source_gen) in docs {
-        let input = Input::new(&source_gen);
-        let shapes = input.shapes();
+    for (g, source_gens) in docs {
+        let values: Vec<Value> = source_gens.iter().map(|m| m.generate().unwrap()).collect();
+        let shapes: BTreeMap<InputId, _> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (InputId(i as u16), v.shape()))
+            .collect();
+        let source = kura_engine::testing::source_of(&source_gens).unwrap();
+        let fps: BTreeMap<InputId, FingerprintedInput> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (
+                    InputId(i as u16),
+                    FingerprintedInput::new(v, if i == 0 { source } else { Digest::default() })
+                        .unwrap(),
+                )
+            })
+            .collect();
         let s = EditSession::open(&engine, &g, Digest([1; 32]), HistoryLimits::default()).unwrap();
         let snap = s.current();
         let Ok(plan) = engine.compile(&snap.to_graph(), &shapes) else {
@@ -1521,7 +1550,6 @@ fn session_keys_equal_compile_keys() {
             assert_eq!(engine.registry().doc_node_key(node).unwrap(), n.key);
             compared += 1;
         }
-        let fps = input.fingerprinted();
         assert_eq!(
             engine.fingerprints(&plan, &fps).unwrap(),
             engine.fingerprints(&inc, &fps).unwrap()
@@ -1594,6 +1622,7 @@ impl Op for Tally {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Exact,
@@ -1920,4 +1949,450 @@ fn session_keys_follow_the_registry_of_the_engine() {
             );
         }
     }
+}
+
+/// E4（M20 段 5 拡張）：枝分かれ DAG 編集列（`InsertSubgraph` レイヤー・マスク付き調整ダイヤモンド・固定素材枝、
+/// `RemoveSubgraph`、`RewireNode`、`AddInput`、`RemoveUnusedInputs`、背骨 `AddNode`/`MoveNode`/`RemoveNode`、
+/// 枝上の `AppendItems`/`SetParam`、`preview`/`undo`/`redo`）で、エディタ経路（3 スレッド・差分計画・キャッシュ）と
+/// 一括経路（別エンジンで `to_canonical_json → load → compile → render`・1/8 スレッド・キャッシュなし）の
+/// 計画・値ダイジェスト・警告・PNG 書き出しバイト列がすべての手で 100% 完全一致すること。
+#[test]
+fn editor_path_matches_batch_path_on_branching_dag_edits() {
+    let editor_engine = Engine::new().unwrap();
+    let batch_engine = Engine::new().unwrap();
+    let codecs = CodecSet::pinned();
+    let editor_pool = pool(3);
+    let batch_pools = [pool(1), pool(8)];
+
+    let primary = Input::new(&InputGen::Noise {
+        w: 48,
+        h: 36,
+        fmt: PixelFormat::Rgba8,
+        seed: 0x20_05,
+    });
+    let fixed_vals: Vec<Input> = (0..3u64)
+        .map(|k| {
+            Input::new(&InputGen::Noise {
+                w: 24,
+                h: 20,
+                fmt: PixelFormat::Rgba8,
+                seed: 0x30_00 + k,
+            })
+        })
+        .collect();
+
+    let stroke_json = |r: &mut ChaCha8Rng, gray: bool| {
+        let x0 = below(r, 40) as i64;
+        let y0 = below(r, 28) as i64;
+        let c = if gray {
+            let v = 128 + below(r, 128) as u8;
+            [v, v, v, 255]
+        } else {
+            [
+                below(r, 256) as u8,
+                below(r, 256) as u8,
+                below(r, 256) as u8,
+                220,
+            ]
+        };
+        json!({
+            "type": "stroke",
+            "tool": "pen",
+            "color": { "rgba": c },
+            "blend": "replace",
+            "brush": { "shape": "square", "size": 3 },
+            "pixelPerfect": false,
+            "frame": 0,
+            "points": PointList(vec![
+                IPoint { x: x0, y: y0 },
+                IPoint { x: x0 + 6, y: y0 + 5 },
+            ])
+        })
+    };
+
+    let caps: [u64; 4] = [0, 4 << 10, 64 << 10, 1 << 30];
+    let mut total_checked = 0usize;
+    let mut total_encoded = 0usize;
+
+    for (run_idx, &cap) in caps.iter().enumerate() {
+        let mut r = determinism::rng(0xe4_0005 + run_idx as u64);
+        let mut g0 = Graph::new_single();
+        g0.push_linear("adjust.exposure", 1, json!({ "ev": 0.1 }), 1)
+            .unwrap();
+        let mut sess = EditSession::open(
+            &editor_engine,
+            &g0,
+            primary.source,
+            HistoryLimits::default(),
+        )
+        .unwrap();
+        let mut cache = NodeCache::new(cap);
+        let mut prev_plan: Option<Plan> = None;
+        let mut fixed_map: BTreeMap<InputId, usize> = BTreeMap::new();
+
+        for step in 0..45usize {
+            let head_g = sess.head().to_graph();
+            let blends: Vec<NodeId> = head_g
+                .nodes
+                .iter()
+                .filter(|n| n.op == "layer.blend")
+                .map(|n| n.id)
+                .collect();
+            let paints: Vec<NodeId> = head_g
+                .nodes
+                .iter()
+                .filter(|n| n.op == "paint.actions")
+                .map(|n| n.id)
+                .collect();
+            let exps: Vec<NodeId> = head_g
+                .nodes
+                .iter()
+                .filter(|n| n.op == "adjust.exposure")
+                .map(|n| n.id)
+                .collect();
+
+            match below(&mut r, 14) {
+                // 1. 新規レイヤー枝（blank -> paint -> blend）挿入
+                0 | 1 if blends.len() < 4 => {
+                    let base_sg = match head_g.outputs[0].from {
+                        PortRef::Input { id } => SubgraphPort::Input { id },
+                        PortRef::Node { id } => SubgraphPort::Node { id },
+                    };
+                    let edit = Edit::InsertSubgraph {
+                        nodes: vec![
+                            SubgraphNode {
+                                op: "image.blank".into(),
+                                v: 1,
+                                params: json!({ "width": 48, "height": 36, "format": "rgba8" }),
+                                inputs: Vec::new(),
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "paint.actions".into(),
+                                v: 1,
+                                params: json!({ "actions": [stroke_json(&mut r, false)] }),
+                                inputs: vec![SubgraphPort::New { index: 0 }],
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "layer.blend".into(),
+                                v: 1,
+                                params: json!({
+                                    "mode": "normal",
+                                    "opacity": 0.4 + 0.1 * (below(&mut r, 6) as f64),
+                                    "offset": { "x": 0, "y": 0 }
+                                }),
+                                inputs: vec![base_sg, SubgraphPort::New { index: 1 }],
+                                seed: None,
+                                enabled: true,
+                            },
+                        ],
+                        splice: Some(SubgraphSplice::Output {
+                            output: OutputId(0),
+                            new_index: 2,
+                        }),
+                    };
+                    let _ = sess.commit(&editor_engine, edit, CommitMode::Step);
+                }
+                // 2. マスク付き調整ダイヤモンド挿入
+                2 if blends.len() < 4 => {
+                    let base = head_g.outputs[0].from;
+                    let base_sg = match base {
+                        PortRef::Input { id } => SubgraphPort::Input { id },
+                        PortRef::Node { id } => SubgraphPort::Node { id },
+                    };
+                    let edit = Edit::InsertSubgraph {
+                        nodes: vec![
+                            SubgraphNode {
+                                op: "adjust.exposure".into(),
+                                v: 1,
+                                params: json!({ "ev": 0.4 }),
+                                inputs: vec![base_sg],
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "image.blank".into(),
+                                v: 1,
+                                params: json!({
+                                    "width": 48,
+                                    "height": 36,
+                                    "format": "gray8",
+                                    "color": [0, 0, 0, 255]
+                                }),
+                                inputs: Vec::new(),
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "paint.actions".into(),
+                                v: 1,
+                                params: json!({ "actions": [stroke_json(&mut r, true)] }),
+                                inputs: vec![SubgraphPort::New { index: 1 }],
+                                seed: None,
+                                enabled: true,
+                            },
+                            SubgraphNode {
+                                op: "layer.blend".into(),
+                                v: 1,
+                                params: json!({ "mode": "normal", "opacity": 0.85 }),
+                                inputs: vec![
+                                    base_sg,
+                                    SubgraphPort::New { index: 0 },
+                                    SubgraphPort::New { index: 2 },
+                                ],
+                                seed: None,
+                                enabled: true,
+                            },
+                        ],
+                        splice: Some(SubgraphSplice::ReplaceConsumers {
+                            port: base,
+                            new_index: 3,
+                        }),
+                    };
+                    let _ = sess.commit(&editor_engine, edit, CommitMode::Step);
+                }
+                // 3. 固定入力スロット追加＋固定素材レイヤー接続
+                3 => {
+                    let k = below(&mut r, fixed_vals.len() as u64) as usize;
+                    let role = InputRole::Fixed {
+                        hash: fixed_vals[k].source,
+                    };
+                    let c = sess
+                        .commit(
+                            &editor_engine,
+                            Edit::AddInput {
+                                role: role.clone(),
+                                decode: DecodeOptions::default(),
+                                reuse_existing: true,
+                                promote_working_color_space: None,
+                            },
+                            CommitMode::Step,
+                        )
+                        .unwrap();
+                    let fid = c
+                        .created_input
+                        .or_else(|| sess.head().find_input(&role, &DecodeOptions::default()))
+                        .unwrap();
+                    fixed_map.insert(fid, k);
+                    if blends.len() < 4 && chance(&mut r, 70) {
+                        let base_sg = match sess.head().outputs()[0].from {
+                            PortRef::Input { id } => SubgraphPort::Input { id },
+                            PortRef::Node { id } => SubgraphPort::Node { id },
+                        };
+                        let edit = Edit::InsertSubgraph {
+                            nodes: vec![SubgraphNode {
+                                op: "layer.blend".into(),
+                                v: 1,
+                                params: json!({
+                                    "mode": "normal",
+                                    "opacity": 0.6,
+                                    "offset": { "x": 6, "y": 4 }
+                                }),
+                                inputs: vec![base_sg, SubgraphPort::Input { id: fid }],
+                                seed: None,
+                                enabled: true,
+                            }],
+                            splice: Some(SubgraphSplice::Output {
+                                output: OutputId(0),
+                                new_index: 0,
+                            }),
+                        };
+                        let _ = sess.commit(&editor_engine, edit, CommitMode::Step);
+                    }
+                }
+                // 4. RemoveSubgraph でレイヤー 1 つ削除
+                4 if !blends.is_empty() => {
+                    let b = blends[below(&mut r, blends.len() as u64) as usize];
+                    let rep = head_g
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == b)
+                        .and_then(|n| n.inputs.first().copied());
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::RemoveSubgraph {
+                            node: b,
+                            replacement: rep,
+                        },
+                        CommitMode::Step,
+                    );
+                }
+                // 5. RewireNode でマスク任意ポートを外す（または元に戻す）
+                5 if !blends.is_empty() => {
+                    let b = blends[below(&mut r, blends.len() as u64) as usize];
+                    if let Some(n) = head_g.nodes.iter().find(|x| x.id == b)
+                        && n.inputs.len() == 3
+                    {
+                        let _ = sess.commit(
+                            &editor_engine,
+                            Edit::RewireNode {
+                                node: b,
+                                inputs: n.inputs[..2].to_vec(),
+                            },
+                            CommitMode::Step,
+                        );
+                    }
+                }
+                // 6. RemoveUnusedInputs
+                6 => {
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::RemoveUnusedInputs {},
+                        CommitMode::Step,
+                    );
+                }
+                // 7. 枝上の paint.actions へ AppendItems
+                7 if !paints.is_empty() => {
+                    let p = paints[below(&mut r, paints.len() as u64) as usize];
+                    let is_gray = head_g
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == p)
+                        .and_then(|n| n.inputs.first())
+                        .and_then(|r| match *r {
+                            PortRef::Node { id } => head_g.nodes.iter().find(|x| x.id == id),
+                            PortRef::Input { .. } => None,
+                        })
+                        .is_some_and(|src| src.params["format"] == "gray8");
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::AppendItems {
+                            node: p,
+                            field: "actions".into(),
+                            items: vec![stroke_json(&mut r, is_gray)],
+                        },
+                        CommitMode::Step,
+                    );
+                }
+                // 8. 背骨への AddNode / MoveNode / RemoveNode
+                8 => {
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::AddNode {
+                            at: 0,
+                            op: "image.flip".into(),
+                            v: 1,
+                            params: json!({ "axis": "horizontal" }),
+                            seed: None,
+                            extra_inputs: Vec::new(),
+                        },
+                        CommitMode::Step,
+                    );
+                }
+                9 if !blends.is_empty() => {
+                    let b = blends[below(&mut r, blends.len() as u64) as usize];
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::MoveNode { node: b, to: 0 },
+                        CommitMode::Step,
+                    );
+                }
+                // 10. 引数 preview / commit
+                10 if !exps.is_empty() => {
+                    let id = exps[below(&mut r, exps.len() as u64) as usize];
+                    let e = Edit::SetParam {
+                        node: id,
+                        key: "ev".into(),
+                        value: json!(-0.3 + 0.15 * (below(&mut r, 6) as f64)),
+                    };
+                    if chance(&mut r, 50) {
+                        let _ = sess.preview(&editor_engine, e);
+                    } else {
+                        let _ = sess.commit(&editor_engine, e, CommitMode::Merge);
+                    }
+                }
+                11 => {
+                    let _ = sess.commit_preview(CommitMode::Step);
+                }
+                12 => {
+                    let _ = sess.undo();
+                }
+                _ => {
+                    let _ = sess.redo();
+                }
+            }
+
+            let snap = sess.current().clone();
+            // 今のスナップショットが持つ全入力スロットに対応する値・形を組み立てる
+            let mut shapes: BTreeMap<InputId, Shape> = BTreeMap::new();
+            let mut fin_inputs: BTreeMap<InputId, FingerprintedInput> = BTreeMap::new();
+            let mut plain_inputs: BTreeMap<InputId, InputValue> = BTreeMap::new();
+            for slot in snap.inputs() {
+                let src = match &slot.role {
+                    InputRole::Primary => &primary,
+                    InputRole::Fixed { hash } => {
+                        let idx = fixed_map.get(&slot.id).copied().unwrap_or_else(|| {
+                            fixed_vals.iter().position(|v| v.source == *hash).unwrap()
+                        });
+                        &fixed_vals[idx]
+                    }
+                    InputRole::Selection => unreachable!(),
+                };
+                shapes.insert(slot.id, src.value.shape());
+                fin_inputs.insert(
+                    slot.id,
+                    FingerprintedInput::new(src.value.clone(), src.source).unwrap(),
+                );
+                plain_inputs.insert(
+                    slot.id,
+                    InputValue {
+                        value: src.value.clone(),
+                        source: src.source,
+                    },
+                );
+            }
+
+            let ctx = format!("cap={cap} step={step}");
+            let inc = editor_engine.compile_snapshot(&snap, &shapes, prev_plan.as_ref());
+            let bytes = snap.to_canonical_json().unwrap();
+            let loaded = batch_engine.load(&bytes).unwrap();
+            let full = batch_engine.compile(&loaded, &shapes);
+            assert_same_plan(&inc, &full, &ctx);
+
+            let plan_ed = inc.unwrap();
+            let plan_ba = full.unwrap();
+
+            let got = editor_pool
+                .install(|| {
+                    editor_engine.render_cached(
+                        &plan_ed,
+                        &fin_inputs,
+                        &mut cache,
+                        &RenderOptions {
+                            digests: true,
+                            focus: snap.nodes().last().map(|n| n.id),
+                            verify_hits: step % 3 == 0,
+                        },
+                        &NoMonitor,
+                    )
+                })
+                .unwrap();
+            let want = batch_pools[step % batch_pools.len()]
+                .install(|| batch_engine.render(&plan_ba, &plain_inputs, &NoMonitor))
+                .unwrap();
+
+            assert_eq!(got.warnings, want.warnings, "{ctx}: 警告一致");
+            assert_eq!(
+                got.outputs[0].digest.unwrap(),
+                want.outputs[0].digest,
+                "{ctx}: 出力ダイジェスト一致"
+            );
+            if step % 9 == 0 {
+                let b_ed = codecs
+                    .encode_bytes(&got.outputs[0].value, "png", &json!({}), &NoMonitor)
+                    .unwrap();
+                let b_ba = codecs
+                    .encode_bytes(&want.outputs[0].value, "png", &json!({}), &NoMonitor)
+                    .unwrap();
+                assert_eq!(b_ed, b_ba, "{ctx}: PNG 書き出しバイト列一致");
+                total_encoded += 1;
+            }
+            prev_plan = Some(plan_ed);
+            total_checked += 1;
+        }
+    }
+    assert!(total_checked >= 180 && total_encoded >= 20);
 }

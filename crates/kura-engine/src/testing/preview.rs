@@ -4,9 +4,9 @@
 //!
 //! テスト用の補助だが本番のビルドにも入る（`pub mod testing`）ので、ここでも panic しない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::doc::InputId;
+use crate::doc::{InputId, NodeId, PortRef};
 use crate::error::EngineError;
 use crate::monitor::NoMonitor;
 use crate::render::area::AreaRequest;
@@ -41,7 +41,6 @@ impl LevelCounts {
 /// 段 0 に落ちた理由の名前（数えるため）。
 pub fn fallback_kind(f: &LevelFallback) -> &'static str {
     match f {
-        LevelFallback::NotLinear => "not-linear",
         LevelFallback::NotImage(_) => "not-image",
         LevelFallback::Indexed(_) => "indexed",
         LevelFallback::Analysis(_) => "analysis",
@@ -85,23 +84,35 @@ pub fn check_levels(
                 lp.plan.level()
             )));
         }
-        // 継ぎ目までは等倍の計画と同じノード・同じ指紋
+        // すべての継ぎ目（full_set 境界）までの等倍祖先ノードは、等倍の計画と同じノード・同じ指紋を共有する
         let fps = engine.fingerprints(&lp.plan, inputs)?;
-        if let Some(seam) = lp.seam {
-            let mut ids = Vec::new();
-            for id in plan.node_ids() {
-                ids.push(id);
-                if id == seam {
-                    break;
+        let mut full_ancestors: BTreeSet<NodeId> = BTreeSet::new();
+        let mut stack: Vec<NodeId> = lp
+            .seams
+            .iter()
+            .filter_map(|(src, _)| match *src {
+                PortRef::Node { id } => Some(id),
+                PortRef::Input { .. } => None,
+            })
+            .collect();
+        while let Some(id) = stack.pop() {
+            if !full_ancestors.insert(id) {
+                continue;
+            }
+            if let Some(ins) = plan.node_inputs(id) {
+                for r in ins {
+                    if let PortRef::Node { id: prev } = *r {
+                        stack.push(prev);
+                    }
                 }
             }
-            for id in ids {
-                if fps.nodes.get(&id) != full_fps.nodes.get(&id) || !lp.plan.shares_node(plan, id) {
-                    return Err(internal(format!(
-                        "段 {level} の計画の継ぎ目までのノード {} が等倍の計画と違います",
-                        id.0
-                    )));
-                }
+        }
+        for id in full_ancestors {
+            if fps.nodes.get(&id) != full_fps.nodes.get(&id) || !lp.plan.shares_node(plan, id) {
+                return Err(internal(format!(
+                    "段 {level} の計画の継ぎ目までのノード {} が等倍の計画と違います",
+                    id.0
+                )));
             }
         }
         let opts = RenderOptions::default();

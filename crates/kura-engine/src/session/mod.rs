@@ -19,12 +19,84 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::digest::Digest;
-use crate::doc::{Expand, FormatChoice, Graph, NodeId, OutputId, PortRef, Quantize};
+use crate::doc::{
+    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, NodeId, OutputId,
+    PortRef, Quantize, WorkingColorSpace,
+};
 use crate::error::EngineError;
 use crate::render::Engine;
 
 pub use log::AppendLog;
 pub use snapshot::{NodeChange, NodeView, ParamsView, Snapshot, SnapshotDiff};
+
+fn default_true() -> bool {
+    true
+}
+
+/// `Edit::InsertSubgraph` の新規ノードが参照する入力ポート。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "from", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SubgraphPort {
+    /// 文書に既にある入力スロット。
+    Input { id: InputId },
+    /// 文書に既にあるノードの出力。
+    Node { id: NodeId },
+    /// この `InsertSubgraph` の `nodes` 配列内の `index` 番目（0 始まり）の新規ノードの出力。
+    New { index: usize },
+}
+
+/// `Edit::InsertSubgraph` で追加する新規ノード 1 つの仕様。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubgraphNode {
+    pub op: String,
+    pub v: u16,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(type = crate::specta_types::JsonValue))]
+    pub params: serde_json::Value,
+    #[serde(default)]
+    pub inputs: Vec<SubgraphPort>,
+    /// 乱数の種（指定がなければ払い出したノード ID の値）。
+    #[serde(default, with = "crate::doc::opt_u64_text")]
+    #[cfg_attr(feature = "specta", specta(type = Option<String>))]
+    pub seed: Option<u64>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// `Edit::InsertSubgraph` で追加した部分グラフの出力を既存文書へつなぎ込む先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "target", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SubgraphSplice {
+    /// 指定した出力スロットの `from` を `new_index` 番目の新規ノードへ差し替える。
+    #[serde(rename_all = "camelCase")]
+    Output { output: OutputId, new_index: usize },
+    /// 既存ノード `node` の入力ポート `input_index` を `new_index` 番目の新規ノードへ差し替える
+    /// （`input_index == node.inputs.len()` なら末尾の任意入力ポートとして追加する）。
+    #[serde(rename_all = "camelCase")]
+    NodeInput {
+        node: NodeId,
+        input_index: usize,
+        new_index: usize,
+    },
+    /// 既存ポート `port` を読んでいる既存の全消費先（既存ノードの入力と出力。この手で足す新規ノード自身は除く）
+    /// を `new_index` 番目の新規ノードへまとめて差し替える。
+    #[serde(rename_all = "camelCase")]
+    ReplaceConsumers { port: PortRef, new_index: usize },
+}
+
+impl SubgraphSplice {
+    pub(crate) fn new_index(self) -> usize {
+        match self {
+            Self::Output { new_index, .. }
+            | Self::NodeInput { new_index, .. }
+            | Self::ReplaceConsumers { new_index, .. } => new_index,
+        }
+    }
+}
 
 /// 今の文書（確定した手か仮の値）の番号。単調に増やし、中身の違う状態に同じ番号を振らない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,8 +119,9 @@ pub enum CommitMode {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Edit {
-    /// 線形の列の `at` 番目（0 が先頭、ノードの数なら末尾）にノードを足す。ID は `next_id` から払い出し、種は `seed`
-    /// （なければ ID の値）。`extra_inputs` は 2 つ目からの入力（文書の入力か、`at` より前のノード）。
+    /// 背骨（出力 0 から入力 0 をたどる主鎖）の `at` 番目（0 が先頭、背骨の長さなら末尾）にノードを足す。
+    /// ID は `next_id` から払い出し、種は `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
+    /// （文書の入力か、循環しない既存ノード）。
     #[serde(rename_all = "camelCase")]
     AddNode {
         at: usize,
@@ -62,10 +135,46 @@ pub enum Edit {
         #[serde(default)]
         extra_inputs: Vec<PortRef>,
     },
-    /// 線形の列からノードを消し、前後をつなぎ直す。
+    /// 背骨からノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは断る）。
     RemoveNode { node: NodeId },
-    /// 線形の列の中でノードを `to` 番目へ動かし、つなぎ直す。
+    /// 背骨の中でノードを `to` 番目へ動かし、つなぎ直す（枝を持つ合流ノードは枝ごと DFS 順を保って移動する）。
     MoveNode { node: NodeId, to: usize },
+    /// 1 つ以上の連結ノード（新しいレイヤー枝、マスク付き調整ダイヤモンドなど）を 1 手で挿入し、
+    /// 必要なら既存文書へつなぎ込んで DFS トポロジ順へ整列する。`Committed.created` にはルート／合流ノード ID を返す。
+    #[serde(rename_all = "camelCase")]
+    InsertSubgraph {
+        nodes: Vec<SubgraphNode>,
+        #[serde(default)]
+        splice: Option<SubgraphSplice>,
+    },
+    /// 指定ノードを削除し、必要なら下流参照を `replacement` へつなぎ直したうえで、
+    /// ほかのノード・出力から参照されなくなったプライベートな上流枝ノードだけを一括回収する
+    /// （共有背骨や他枝から参照されている祖先は消さない）。
+    #[serde(rename_all = "camelCase")]
+    RemoveSubgraph {
+        node: NodeId,
+        #[serde(default)]
+        replacement: Option<PortRef>,
+    },
+    /// 既存ノードの入力ポート列を差し替え（任意ポートの着脱・接続先変更など）、DFS トポロジ順へ再整列する。
+    #[serde(rename_all = "camelCase")]
+    RewireNode { node: NodeId, inputs: Vec<PortRef> },
+    /// 文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
+    /// `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
+    /// 新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
+    /// 同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
+    #[serde(rename_all = "camelCase")]
+    AddInput {
+        role: InputRole,
+        #[serde(default)]
+        decode: DecodeOptions,
+        #[serde(default)]
+        reuse_existing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        promote_working_color_space: Option<WorkingColorSpace>,
+    },
+    /// どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。
+    RemoveUnusedInputs {},
     /// 有効か無効かを替える。
     SetEnabled { node: NodeId, enabled: bool },
     /// 引数をまとめて替える。
@@ -94,6 +203,11 @@ pub enum Edit {
         format: FormatChoice,
         quantize: Option<Quantize>,
         expand: Expand,
+    },
+    /// 文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を積まない。
+    #[serde(rename_all = "camelCase")]
+    SetWorkingColorSpace {
+        color_space: Option<WorkingColorSpace>,
     },
     /// 文書を丸ごと替える（すべての操作を外す・レシピの読み込みなど。今のスキーマの文書）。
     Replace { graph: Graph },
@@ -124,8 +238,10 @@ impl MergeKey {
 pub struct Committed {
     /// 確定したあとの文書の番号。
     pub rev: Rev,
-    /// 足したノードの ID。
+    /// 足したノードの ID（`InsertSubgraph` はつなぎ先／末尾のルート・合流ノード ID）。
     pub created: Option<NodeId>,
+    /// `AddInput` で新しく足した入力スロットの ID。
+    pub created_input: Option<InputId>,
     /// いちばん上の手にまとめた（手の数を増やしていない）。
     pub merged: bool,
     /// 何も変えなかった（手を積まない）。
@@ -167,6 +283,7 @@ struct Provisional {
     snap: Snapshot,
     merge: Option<MergeKey>,
     created: Option<NodeId>,
+    created_input: Option<InputId>,
 }
 
 /// エディタの履歴。描くときは `snapshot(rev)` を写して（`Arc` なので軽い）描くスレッドへ渡す。
@@ -264,6 +381,19 @@ impl EditSession {
         self.provisional.is_some()
     }
 
+    /// 履歴全体（Undo・現在・Redo・仮の値）のどのスナップショットからでも参照されうる入力スロット一覧を返す
+    /// （呼び手の固定素材プール解放時に Undo/Redo 先の入力を誤って捨てないために使う。M20 段 7）。
+    pub fn referenced_inputs(&self) -> Vec<InputSlot> {
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            out.extend(entry.snap.inputs().iter().cloned());
+        }
+        if let Some(p) = &self.provisional {
+            out.extend(p.snap.inputs().iter().cloned());
+        }
+        out
+    }
+
     /// 番号の文書（履歴の手、今の仮の値、直前に捨てた仮の値 4 つまで）。それより古いものは None。
     pub fn snapshot(&self, rev: Rev) -> Option<&Snapshot> {
         self.entries
@@ -323,6 +453,7 @@ impl EditSession {
             snap: out.snap,
             merge: MergeKey::of(&edit),
             created: out.created,
+            created_input: out.created_input,
         });
         Ok((rev, checked))
     }
@@ -353,7 +484,7 @@ impl EditSession {
             CommitMode::Merge => p.merge,
             CommitMode::Step => None,
         };
-        Ok(self.push(p.snap, Some(p.rev), merge, p.created))
+        Ok(self.push(p.snap, Some(p.rev), merge, p.created, p.created_input))
     }
 
     /// 確定した頭に `edit` を当てて確定する（仮の値は捨てる）。断ったら状態は変えない（仮の値も残す）。
@@ -369,13 +500,14 @@ impl EditSession {
             CommitMode::Merge => MergeKey::of(&edit),
             CommitMode::Step => None,
         };
-        Ok(self.push(out.snap, None, merge, out.created))
+        Ok(self.push(out.snap, None, merge, out.created, out.created_input))
     }
 
     fn noop(&self) -> Committed {
         Committed {
             rev: self.head_rev(),
             created: None,
+            created_input: None,
             merged: false,
             noop: true,
         }
@@ -388,6 +520,7 @@ impl EditSession {
         rev: Option<Rev>,
         merge: Option<MergeKey>,
         created: Option<NodeId>,
+        created_input: Option<InputId>,
     ) -> Committed {
         if snap.same_content(self.head()) {
             return self.noop();
@@ -414,6 +547,7 @@ impl EditSession {
                 return Committed {
                     rev: below_rev,
                     created: None,
+                    created_input: None,
                     merged: true,
                     noop: false,
                 };
@@ -431,6 +565,7 @@ impl EditSession {
             return Committed {
                 rev,
                 created,
+                created_input,
                 merged: true,
                 noop: false,
             };
@@ -449,6 +584,7 @@ impl EditSession {
         Committed {
             rev,
             created,
+            created_input,
             merged: false,
             noop: false,
         }
@@ -751,6 +887,86 @@ mod tests {
                 expand: Expand::One,
             },
             Edit::Replace { graph: flip_doc() },
+            Edit::InsertSubgraph {
+                nodes: vec![
+                    SubgraphNode {
+                        op: "image.blank".into(),
+                        v: 1,
+                        params: json!({ "width": 8, "height": 8, "format": "rgba8" }),
+                        inputs: Vec::new(),
+                        seed: Some(11),
+                        enabled: true,
+                    },
+                    SubgraphNode {
+                        op: "layer.blend".into(),
+                        v: 1,
+                        params: json!({ "mode": "normal", "opacity": 0.5 }),
+                        inputs: vec![
+                            SubgraphPort::Input { id: InputId(0) },
+                            SubgraphPort::New { index: 0 },
+                        ],
+                        seed: None,
+                        enabled: true,
+                    },
+                ],
+                splice: Some(SubgraphSplice::Output {
+                    output: OutputId(0),
+                    new_index: 1,
+                }),
+            },
+            Edit::InsertSubgraph {
+                nodes: vec![SubgraphNode {
+                    op: "image.flip".into(),
+                    v: 1,
+                    params: json!({ "axis": "horizontal" }),
+                    inputs: vec![SubgraphPort::Node { id: NodeId(1) }],
+                    seed: None,
+                    enabled: false,
+                }],
+                splice: Some(SubgraphSplice::NodeInput {
+                    node: NodeId(2),
+                    input_index: 1,
+                    new_index: 0,
+                }),
+            },
+            Edit::InsertSubgraph {
+                nodes: vec![SubgraphNode {
+                    op: "image.flip".into(),
+                    v: 1,
+                    params: json!({}),
+                    inputs: vec![SubgraphPort::Node { id: NodeId(1) }],
+                    seed: None,
+                    enabled: true,
+                }],
+                splice: Some(SubgraphSplice::ReplaceConsumers {
+                    port: PortRef::Node { id: NodeId(1) },
+                    new_index: 0,
+                }),
+            },
+            Edit::RemoveSubgraph {
+                node: NodeId(4),
+                replacement: Some(PortRef::Node { id: NodeId(1) }),
+            },
+            Edit::RemoveSubgraph {
+                node: NodeId(5),
+                replacement: None,
+            },
+            Edit::RewireNode {
+                node: NodeId(4),
+                inputs: vec![
+                    PortRef::Node { id: NodeId(1) },
+                    PortRef::Input { id: InputId(1) },
+                ],
+            },
+            Edit::AddInput {
+                role: InputRole::Fixed {
+                    hash: Digest([5; 32]),
+                },
+                decode: DecodeOptions::default(),
+                reuse_existing: true,
+                promote_working_color_space: Some(WorkingColorSpace::DisplayP3),
+            },
+            Edit::RemoveUnusedInputs {},
         ];
         for e in edits {
             let text = serde_json::to_string(&e).unwrap();
@@ -779,6 +995,62 @@ mod tests {
         assert!(
             serde_json::from_value::<Edit>(json!({ "type": "removeNode", "node": 1, "extra": 0 }))
                 .is_err()
+        );
+        // M20 段 5 DAG 構造手の camelCase 表現と未知項目拒否
+        assert_eq!(
+            serde_json::to_value(Edit::RemoveUnusedInputs {}).unwrap(),
+            json!({ "type": "removeUnusedInputs" })
+        );
+        let ins_val = serde_json::to_value(Edit::InsertSubgraph {
+            nodes: vec![SubgraphNode {
+                op: "image.blank".into(),
+                v: 1,
+                params: json!({}),
+                inputs: vec![SubgraphPort::New { index: 0 }],
+                seed: Some(42),
+                enabled: true,
+            }],
+            splice: Some(SubgraphSplice::NodeInput {
+                node: NodeId(3),
+                input_index: 2,
+                new_index: 0,
+            }),
+        })
+        .unwrap();
+        assert_eq!(
+            ins_val,
+            json!({
+                "type": "insertSubgraph",
+                "nodes": [{
+                    "op": "image.blank",
+                    "v": 1,
+                    "params": {},
+                    "inputs": [{ "from": "new", "index": 0 }],
+                    "seed": "42",
+                    "enabled": true
+                }],
+                "splice": {
+                    "target": "nodeInput",
+                    "node": 3,
+                    "inputIndex": 2,
+                    "newIndex": 0
+                }
+            })
+        );
+        assert!(
+            serde_json::from_value::<Edit>(json!({
+                "type": "addInput",
+                "role": { "type": "primary" },
+                "unknownField": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Edit>(json!({
+                "type": "removeUnusedInputs",
+                "extra": 1
+            }))
+            .is_err()
         );
         assert_eq!(
             serde_json::to_value(CommitMode::Merge).unwrap(),

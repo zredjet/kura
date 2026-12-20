@@ -483,7 +483,8 @@ mod tests {
                 "0014_credits",
                 "0015_projects",
                 "0016_export_files",
-                "0017_retire_job"
+                "0017_retire_job",
+                "0018_fixed_inputs"
             ]
         );
         // 当てたあとの WAL は空

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::cache::{CachedOutput, Fingerprint, FingerprintedInput, NodeCache};
-use super::region::{Area, Spans, Tiles, VIEW_TILE, frames_of};
+use super::region::{Area, Reach, Spans, Tiles, VIEW_TILE, frames_of};
 use super::{Engine, Plan, PlannedNode, lookup, op_shapes};
 use crate::digest::Digest;
 use crate::doc::{InputId, NodeId, OutputId, PortRef};
@@ -139,8 +139,12 @@ pub(super) fn infer(
     next: &Plan,
     next_in: &BTreeMap<InputId, (Fingerprint, Digest)>,
 ) -> Result<Delta, EngineError> {
-    // 規則・段・エンジンが違えば、メタデータの写し方・値の大きさ・登録表が違いうる
-    if prev.rules != next.rules || prev.level != next.level || prev.engine != next.engine {
+    // 規則・段・エンジン・作業色空間が違えば、メタデータの写し方・値の大きさ・登録表・入力境界の色が違いうる
+    if prev.rules != next.rules
+        || prev.level != next.level
+        || prev.engine != next.engine
+        || prev.working_color_space != next.working_color_space
+    {
         return Ok(everything(next));
     }
     // 元（主の入力の中身のハッシュ）は、すべてのノードの種に入る
@@ -220,30 +224,38 @@ fn lifted(node: &PlannedNode, in_shapes: &[Shape], area: Area) -> Area {
     }
 }
 
-/// 上流の範囲 `input`（入力 0）を、ノードの申告で前へ写す（2 つ目からの入力が変われば全体）。
+/// 各入力ポートの上流の範囲 `ins` を、ポートごとの申告（`Op::reach_for`）で前へ写した和集合（M20 段 2）。
 ///
 /// 上流の `All` は「画素の外（パレット）まで変わったかもしれない」を含む。入力の矩形に開いて写す（位置を写す申告で、広げた
 /// キャンバスの縁などを外す）のは、画素だけの変化と分かるとき（[`pixels_only`]）に限り、ほかは `All` のまま（段 10 の検証の
 /// D2。docs/editing.md §12.6：上流でパレットだけが変わると、canvas の縁の番号・出力のパレットも変わるのに、入力を写した矩形
-/// だけになっていた）。
+/// だけになっていた）。ただし `Reach::Empty` はその入力ポートに一切依らない申告なので、入力が変わっても `Empty`。
 fn forward(node: &PlannedNode, ins: &[Area], in_shapes: &[Shape]) -> Result<Area, EngineError> {
-    if ins.iter().skip(1).any(|a| !a.is_empty()) {
-        return Ok(Area::All);
-    }
-    let Some(first) = ins.first() else {
-        return Ok(Area::Empty);
-    };
-    if first.is_empty() {
+    if ins.iter().all(Area::is_empty) {
         return Ok(Area::Empty);
     }
-    let reach = node
-        .op
-        .reach(node.params.as_ref(), &op_shapes(node, in_shapes))?;
-    Ok(match in_shapes.first() {
-        Some(s) if !first.is_all() || pixels_only(s) => reach.forward_in(first, s),
-        Some(_) => Area::All,
-        None => reach.forward(first),
-    })
+    let shapes = op_shapes(node, in_shapes);
+    let mut out = Area::Empty;
+    for (k, a) in ins.iter().enumerate() {
+        if a.is_empty() {
+            continue;
+        }
+        let reach = node.op.reach_for(node.params.as_ref(), &shapes, k)?;
+        let part = if reach == Reach::Empty {
+            Area::Empty
+        } else {
+            match in_shapes.get(k) {
+                Some(s) if !a.is_all() || pixels_only(s) => reach.forward_in(a, s),
+                Some(_) => Area::All,
+                None => reach.forward(a),
+            }
+        };
+        out.union_with(&part);
+        if out.is_all() {
+            return Ok(Area::All);
+        }
+    }
+    Ok(out)
 }
 
 /// 形が同じ値どうしの違いが、画素（標本）だけに限られる形なら true。形（大きさ・形式・フレームの数・キャンバスいっぱいか）は
@@ -472,7 +484,9 @@ fn shared_view_tile(a: &crate::value::Raster, b: &crate::value::Raster, r: &IRec
     let t = i64::from(TILE);
     let (tx0, ty0) = ((r.x / t) as u32, (r.y / t) as u32);
     let (tx1, ty1) = (((r.right() - 1) / t) as u32, ((r.bottom() - 1) / t) as u32);
-    (ty0..=ty1).all(|ty| (tx0..=tx1).all(|tx| b.shares_tile(a, tx, ty) && !a.is_hole(tx, ty)))
+    (ty0..=ty1).all(|ty| {
+        (tx0..=tx1).all(|tx| b.shares_tile(a, tx, ty) && !a.is_hole(tx, ty) && !b.is_hole(tx, ty))
+    })
 }
 
 /// 推論だけの報告（前の値がないとき）。

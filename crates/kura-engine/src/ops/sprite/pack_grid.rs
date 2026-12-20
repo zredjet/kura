@@ -98,6 +98,7 @@ impl Op for PackGrid {
             inputs: &[PortSpec {
                 name: "frames",
                 accepts: &[ValueKind::Frames],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Exact,

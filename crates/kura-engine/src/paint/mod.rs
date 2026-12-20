@@ -343,7 +343,8 @@ fn paint_mask(
         if mon.canceled() {
             return Err(EngineError::Canceled);
         }
-        paint_tile(fmt, bpp, mask, ink, tr, px.tile_mut(tx, ty))?;
+        paint_tile(fmt, bpp, mask, ink, tr, px.try_tile_mut(tx, ty)?)?;
+        px.compact_tile(tx, ty);
     }
     Ok(())
 }

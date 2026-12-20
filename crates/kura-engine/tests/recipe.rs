@@ -399,7 +399,7 @@ fn the_design_example_reads_as_written() {
     { "op": "sprite.split_grid", "v": 1 }
   ],
   "graph": {
-    "schema": 3, "rules": 1, "nextId": 4,
+    "schema": 4, "rules": 1, "nextId": 4,
     "inputs": [{ "id": 0, "role": { "type": "primary" }, "decode": {} }],
     "nodes": [
       { "id": 1, "op": "sprite.split_grid", "v": 1, "seed": "0", "enabled": true,
@@ -428,6 +428,10 @@ fn the_design_example_reads_as_written() {
     assert_eq!(file, padded_sheet_recipe().to_file().unwrap());
     let canonical: J = serde_json::from_str(text).unwrap();
     assert_eq!(file, kura_engine::digest::canonical(&canonical).unwrap());
+    // 旧スキーマ 3 で書かれた .kurarecipe もスキーマ 4 へ移行して同じレシピになる
+    let v3_text = text.replace(r#""schema": 4, "rules": 1"#, r#""schema": 3, "rules": 1"#);
+    let loaded_v3 = engine.load_recipe(v3_text.as_bytes()).unwrap();
+    assert_eq!(loaded_v3.recipe, padded_sheet_recipe());
 }
 
 /// 正規でない JSON（整えたもの・キーの順の違い・BOM つき・並べていない結び付け・重なった requires・省いた項目）も読め、

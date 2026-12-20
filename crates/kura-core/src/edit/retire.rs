@@ -35,6 +35,7 @@ use crate::db::Db;
 use crate::jobs::{
     Control, JobContext, JobEnd, JobHandler, JobId, JobKind, JobManager, save_partial,
 };
+use crate::library::ledger;
 use crate::{CoreError, Result, settings};
 
 /// 移し終えた退役の識別子の一覧（並べたもの）を置く settings のキー。
@@ -134,6 +135,8 @@ pub struct Target {
     pub version_id: i64,
     pub input: i64,
     pub item_id: i64,
+    pub role: versions::InputRole,
+    pub blob_id: Option<i64>,
     /// `RecordedInput` の正規の JSON。
     pub recorded: String,
 }
@@ -149,7 +152,7 @@ pub fn targets(
 ) -> Result<Vec<Target>> {
     let (v, i) = after.unwrap_or((i64::MIN, i64::MIN));
     let mut stmt = conn.prepare_cached(
-        "SELECT i.version_id, i.input, v.item_id, i.recorded
+        "SELECT i.version_id, i.input, v.item_id, i.role, i.blob_id, i.recorded
            FROM item_version_inputs i JOIN item_versions v ON v.id = i.version_id
           WHERE (i.version_id, i.input) > (?2, ?3)
             AND +i.anchor_id IS NULL
@@ -159,11 +162,21 @@ pub fn targets(
           LIMIT ?4",
     )?;
     let rows = stmt.query_map(params![ids, v, i, limit as i64], |r| {
+        let role_str: String = r.get(3)?;
+        let role = versions::InputRole::parse(&role_str).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                format!("item_version_inputs.role の値 {role_str} を知りません").into(),
+            )
+        })?;
         Ok(Target {
             version_id: r.get(0)?,
             input: r.get(1)?,
             item_id: r.get(2)?,
-            recorded: r.get(3)?,
+            role,
+            blob_id: r.get(4)?,
+            recorded: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -542,18 +555,56 @@ impl RetireHandler {
             Err(e) => return left(Left::BadRecord, e.to_string()),
         };
         let item_id = t.item_id;
-        let Some(original) = db.read(|c| versions::original(c, item_id))? else {
-            return left(
-                Left::NoOriginal,
-                format!("アイテム {item_id} の元がありません"),
-            );
+        let (source_hash, source_ext) = match t.role {
+            versions::InputRole::Primary => {
+                let Some(original) = db.read(|c| versions::original(c, item_id))? else {
+                    return left(
+                        Left::NoOriginal,
+                        format!("アイテム {item_id} の元がありません"),
+                    );
+                };
+                if original.hash != rec.source.0 {
+                    return left(
+                        Left::NoOriginal,
+                        format!("アイテム {item_id} の元が記録の元と違います"),
+                    );
+                }
+                (original.hash, original.ext)
+            }
+            versions::InputRole::Fixed => {
+                let Some(bid) = t.blob_id else {
+                    return left(
+                        Left::NoOriginal,
+                        format!(
+                            "版の行 {}・入力 {} の固定素材に台帳の参照がありません",
+                            t.version_id, t.input
+                        ),
+                    );
+                };
+                let Some((hash, ext, _)) = db.read(|c| ledger::blob_by_id(c, bid))? else {
+                    return left(
+                        Left::NoOriginal,
+                        format!("固定素材の台帳の行 {bid} がありません"),
+                    );
+                };
+                if hash != rec.source.0 {
+                    return left(
+                        Left::NoOriginal,
+                        format!("固定素材の台帳の行 {bid} が記録の元と違います"),
+                    );
+                }
+                (hash, ext)
+            }
+            versions::InputRole::Selection => {
+                return left(
+                    Left::NoOriginal,
+                    format!(
+                        "版の行 {}・入力 {} は対象外の選択入力です",
+                        t.version_id, t.input
+                    ),
+                );
+            }
         };
-        if original.hash != rec.source.0 {
-            return left(
-                Left::NoOriginal,
-                format!("アイテム {item_id} の元が記録の元と違います"),
-            );
-        }
         // 同じ元・読み方・識別子の移したアンカーがあれば、同じ記録のときだけ結び付ける
         let key = anchors::retired_key(&rec.options, &rec.decoded.codec)?;
         let source = rec.source.0;
@@ -577,12 +628,12 @@ impl RetireHandler {
                 format!("記録の読み手 {} がありません", rec.decoded.codec),
             );
         }
-        let path = library.layout().content_path(&original.hash, &original.ext);
+        let path = library.layout().content_path(&source_hash, &source_ext);
         if !path.is_file() {
             return left(Left::Missing, path.display().to_string());
         }
         let unit = self.unit(ctx);
-        let made = match save::promote_recorded(&self.engine, &unit, &original, &path, &rec)? {
+        let made = match save::promote_recorded(&self.engine, &unit, source_hash, &path, &rec)? {
             Flow::Go(Promote::Made(made)) => made,
             Flow::Go(Promote::Mismatch(why)) => return left(Left::Mismatch, why),
             Flow::Go(Promote::Unavailable(why)) => return left(Left::NoDecoder, why),

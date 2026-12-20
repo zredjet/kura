@@ -13,7 +13,8 @@ use crate::error::{EngineError, Issue, IssueCode, Issues};
 /// 文書の型は知らない項目を受け付けないので、新しい版の文書を古い版の Kura が黙って別の意味で読むことはない。
 /// - 2：`rules`（全体の規則の版）を足した。1 の文書は `rules: 1` として読む。
 /// - 3：出力の量子化（`OutputSpec.quantize`。整数への丸めとディザ）を足した。2 の文書は量子化なしとして読む。
-pub const SCHEMA: u32 = 3;
+/// - 4：作業の色空間（`Graph.working_color_space`）を足した。3 の文書は無変換（`None`）として読む（M20 段 6）。
+pub const SCHEMA: u32 = 4;
 
 /// 出力の量子化の今の約束の版（`Quantize.v`。式は `audio::quantize`。変えるなら上げ、旧版の式を残す）。
 pub const QUANTIZE_VERSION: u16 = 1;
@@ -72,7 +73,7 @@ pub struct InputSlot {
 }
 
 /// ノードの入力の参照。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", tag = "from", deny_unknown_fields)]
 pub enum PortRef {
@@ -182,6 +183,22 @@ pub struct OutputSpec {
     pub expand: Expand,
 }
 
+/// 文書の作業の色空間（M20 段 6。docs/editing.md §20.6・ADR-260）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum WorkingColorSpace {
+    /// sRGB（D65・sRGB 原色＋sRGB 伝達関数）。
+    Srgb,
+    /// Display P3（D65・Display P3 原色＋sRGB 伝達関数）。
+    DisplayP3,
+}
+
+/// 文書のユーザーノードが使える ID の上限（排他：`node.id.0 < MAX_USER_NODE_ID`、`next_id <= MAX_USER_NODE_ID`）。
+/// `MAX_USER_NODE_ID..=u32::MAX`（末尾 65,536 個＋境界 1 個）はプレビューの段の合成継ぎ目ノード（`Downscale`）用に予約し、
+/// 外部 JSON が大きい `next_id` を持っていても合成ノード ID と衝突しないことを構造的に保証する（M20 段 3。ADR-260）。
+pub const MAX_USER_NODE_ID: u32 = u32::MAX - 0x10000;
+
 /// 文書。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -195,6 +212,10 @@ pub struct Graph {
     pub outputs: Vec<OutputSpec>,
     /// 次に払い出すノード ID。
     pub next_id: u32,
+    /// 作業の色空間（M20 段 6）。`None` は入力境界で色変換を行わない（スキーマ 3 互換）。
+    /// なければ書かない（スキーマ 3 までの正規の形と E34 部品ダイジェストを変えない）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_color_space: Option<WorkingColorSpace>,
 }
 
 impl Graph {
@@ -217,6 +238,7 @@ impl Graph {
                 expand: Expand::One,
             }],
             next_id: 1,
+            working_color_space: None,
         }
     }
 
@@ -228,13 +250,14 @@ impl Graph {
         params: serde_json::Value,
         seed: u64,
     ) -> Result<NodeId, EngineError> {
-        let id = NodeId(self.next_id);
-        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
-            EngineError::Invalid(Issues::one(Issue::error(
+        if self.next_id >= MAX_USER_NODE_ID {
+            return Err(EngineError::Invalid(Issues::one(Issue::error(
                 IssueCode::TooLarge,
                 "ノードの ID を使い切りました",
-            )))
-        })?;
+            ))));
+        }
+        let id = NodeId(self.next_id);
+        self.next_id += 1;
         let from = self
             .outputs
             .first()
@@ -273,6 +296,12 @@ impl Graph {
             ));
             return issues;
         }
+        if self.next_id > MAX_USER_NODE_ID {
+            issues.push(bad(format!(
+                "next_id（{}）が予約領域（{MAX_USER_NODE_ID} 超過）に入っています",
+                self.next_id
+            )));
+        }
         let mut input_ids: Vec<InputId> = self.inputs.iter().map(|i| i.id).collect();
         input_ids.sort();
         if input_ids.windows(2).any(|w| w[0] == w[1]) {
@@ -287,6 +316,15 @@ impl Graph {
         for node in &self.nodes {
             if seen.contains(&node.id) {
                 issues.push(bad(format!("ノードの ID {} が重複しています", node.id.0)).at(node.id));
+            }
+            if node.id.0 >= MAX_USER_NODE_ID {
+                issues.push(
+                    bad(format!(
+                        "ノードの ID {} が予約領域（{MAX_USER_NODE_ID} 以上）に入っています",
+                        node.id.0
+                    ))
+                    .at(node.id),
+                );
             }
             if node.id.0 >= self.next_id {
                 issues.push(
@@ -401,6 +439,29 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
             format!("文書の形が正しくありません: {e}"),
         )))
     })?;
+    if graph.next_id > MAX_USER_NODE_ID {
+        return Err(EngineError::Invalid(Issues::one(Issue::error(
+            IssueCode::BadGraph,
+            format!(
+                "next_id（{}）が予約領域（{MAX_USER_NODE_ID} 超過）に入っています",
+                graph.next_id
+            ),
+        ))));
+    }
+    for node in &graph.nodes {
+        if node.id.0 >= MAX_USER_NODE_ID {
+            return Err(EngineError::Invalid(Issues::one(
+                Issue::error(
+                    IssueCode::BadGraph,
+                    format!(
+                        "ノードの ID {} が予約領域（{MAX_USER_NODE_ID} 以上）に入っています",
+                        node.id.0
+                    ),
+                )
+                .at(node.id),
+            )));
+        }
+    }
     crate::digest::canonical_len_within(&graph, MAX_DOC_BYTES).map_err(too_large)?;
     Ok(graph)
 }
@@ -409,7 +470,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
 pub type SchemaStep = fn(serde_json::Value) -> Result<serde_json::Value, EngineError>;
 
 /// スキーマの移行の表：`SCHEMA_STEPS[i]` はスキーマ `i + 1` の文書を `i + 2` へ移す。スキーマを上げたら 1 つ足す（消さない）。
-const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3];
+const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3, schema_3_to_4];
 
 /// 1 → 2：`rules` を足す（1 の文書はすべて規則 1 で作った）。
 fn schema_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
@@ -423,6 +484,11 @@ fn schema_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, Engi
 
 /// 2 → 3：形は変わらない（`quantize` がないのは量子化なし）。
 fn schema_2_to_3(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+    Ok(value)
+}
+
+/// 3 → 4：形は変わらない（`workingColorSpace` がないのは入力境界での色変換なし）。
+fn schema_3_to_4(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
     Ok(value)
 }
 
@@ -560,6 +626,7 @@ pub fn compose_at(
     let offset = base.next_id;
     let shift = |id: NodeId| {
         id.0.checked_add(offset)
+            .filter(|&v| v < MAX_USER_NODE_ID)
             .map(NodeId)
             .ok_or_else(|| bad("ノードの ID を使い切りました"))
     };
@@ -617,6 +684,7 @@ pub fn compose_at(
     }];
     let next_id = offset
         .checked_add(recipe.next_id)
+        .filter(|&v| v <= MAX_USER_NODE_ID)
         .ok_or_else(|| bad("ノードの ID を使い切りました"))?;
     let g = Graph {
         schema: SCHEMA,
@@ -625,6 +693,7 @@ pub fn compose_at(
         nodes,
         outputs,
         next_id,
+        working_color_space: base.working_color_space,
     };
     crate::digest::canonical_len_within(&g, MAX_DOC_BYTES).map_err(|e| match e {
         EngineError::Limit(m) => EngineError::Limit(format!(

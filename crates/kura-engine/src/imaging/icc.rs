@@ -1,5 +1,5 @@
 //! ICC プロファイルの最小限の読み取りと分類（sRGB・Display P3・グレースケール sRGB 伝達関数かどうかの判定）。
-//! 色の変換はしない（docs/editing.md §5.2・§19.6）。
+//! 行列＋TRC 変換と標準プロファイル生成は兄弟モジュール [`crate::imaging::color`] が担う（docs/editing.md §5.2・§19.6・§20.6）。
 
 use crate::imaging::linear::srgb_to_linear;
 use crate::math;
@@ -28,7 +28,7 @@ const MAX_MLUC_RECORDS: usize = 1_024;
 const MAX_DESC_BYTES: usize = 1_024;
 
 /// マトリクス+TRC 単純プロファイルではない CLUT / 多段変換タグの一覧。
-const CLUT_TAGS: [&[u8; 4]; 8] = [
+pub(crate) const CLUT_TAGS: [&[u8; 4]; 8] = [
     b"A2B0", b"A2B1", b"A2B2", b"B2A0", b"B2A1", b"B2A2", b"D2B0", b"B2D0",
 ];
 
@@ -37,17 +37,17 @@ const PRIMARY_TOL: f64 = 0.005;
 /// 白色点 `wtpt`（D50 / D65）の比較許容誤差。
 const WHITE_TOL: f64 = 0.01;
 /// 伝達関数（TRC）サンプル点の sRGB 曲線との比較許容誤差。
-const TRC_TOL: f64 = 0.003;
+pub(crate) const TRC_TOL: f64 = 0.003;
 
 /// sRGB 原色（Bradford D65→D50 順応後）。
-const SRGB_PRIMARIES: [[f64; 3]; 3] = [
+pub(crate) const SRGB_PRIMARIES: [[f64; 3]; 3] = [
     [0.436_07, 0.222_50, 0.013_93],
     [0.385_06, 0.716_87, 0.097_10],
     [0.143_07, 0.060_61, 0.714_17],
 ];
 
 /// Display P3 原色（Bradford D65→D50 順応後。`rXYZ.z` は負値）。
-const DISPLAY_P3_PRIMARIES: [[f64; 3]; 3] = [
+pub(crate) const DISPLAY_P3_PRIMARIES: [[f64; 3]; 3] = [
     [0.515_12, 0.241_20, -0.001_05],
     [0.291_98, 0.692_25, 0.041_89],
     [0.157_10, 0.066_57, 0.784_07],
@@ -58,15 +58,15 @@ const WHITE_D50: [f64; 3] = [0.964_2, 1.0, 0.824_9];
 const WHITE_D65: [f64; 3] = [0.950_45, 1.0, 1.089_05];
 
 /// TRC 照合の固定標本点（低輝度の直線区間・折れ点・中間調・白点を網羅）。
-const TRC_SAMPLES: [f64; 11] = [
+pub(crate) const TRC_SAMPLES: [f64; 11] = [
     0.0, 0.02, 0.040_45, 0.06, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0,
 ];
 
-fn be16(b: &[u8], i: usize) -> Option<u16> {
+pub(crate) fn be16(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
 }
 
-fn be32(b: &[u8], i: usize) -> Option<u32> {
+pub(crate) fn be32(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
 
@@ -75,12 +75,12 @@ fn be_i32(b: &[u8], i: usize) -> Option<i32> {
 }
 
 /// ICC `s15Fixed16Number`（符号付き 32 ビット固定小数点）。負値（例：Display P3 の `rXYZ.z`）を正しく読む。
-fn s15_fixed16(b: &[u8], i: usize) -> Option<f64> {
+pub(crate) fn s15_fixed16(b: &[u8], i: usize) -> Option<f64> {
     Some(f64::from(be_i32(b, i)?) / 65_536.0)
 }
 
 /// タグ数（上限超えや短い入力は None）。
-fn tag_count(icc: &[u8]) -> Option<usize> {
+pub(crate) fn tag_count(icc: &[u8]) -> Option<usize> {
     if icc.len() < HEADER_LEN {
         return None;
     }
@@ -96,7 +96,7 @@ fn tag_count(icc: &[u8]) -> Option<usize> {
 }
 
 /// 指定シグネチャのタグ本体を返す（範囲外・破損は None）。
-fn find_tag<'a>(icc: &'a [u8], sig: &[u8; 4]) -> Option<&'a [u8]> {
+pub(crate) fn find_tag<'a>(icc: &'a [u8], sig: &[u8; 4]) -> Option<&'a [u8]> {
     let count = tag_count(icc)?;
     for k in 0..count {
         let at = HEADER_LEN + k * 12;
@@ -111,7 +111,7 @@ fn find_tag<'a>(icc: &'a [u8], sig: &[u8; 4]) -> Option<&'a [u8]> {
 }
 
 /// タグ表に指定シグネチャの項目が存在するか（オフセット破損を含む存在検査）。
-fn has_tag_entry(icc: &[u8], sig: &[u8; 4]) -> bool {
+pub(crate) fn has_tag_entry(icc: &[u8], sig: &[u8; 4]) -> bool {
     let Some(count) = tag_count(icc) else {
         return false;
     };
@@ -125,7 +125,7 @@ fn has_tag_entry(icc: &[u8], sig: &[u8; 4]) -> bool {
 }
 
 /// `XYZ ` タグの 3 成分を読む。
-fn parse_xyz(tag: &[u8]) -> Option<[f64; 3]> {
+pub(crate) fn parse_xyz(tag: &[u8]) -> Option<[f64; 3]> {
     if tag.get(0..4)? != b"XYZ " || tag.len() < 20 {
         return None;
     }
@@ -136,11 +136,11 @@ fn parse_xyz(tag: &[u8]) -> Option<[f64; 3]> {
     ])
 }
 
-fn xyz_close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+pub(crate) fn xyz_close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
     (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
 }
 
-fn primaries_close(rgb: [[f64; 3]; 3], want: [[f64; 3]; 3]) -> bool {
+pub(crate) fn primaries_close(rgb: [[f64; 3]; 3], want: [[f64; 3]; 3]) -> bool {
     xyz_close(rgb[0], want[0], PRIMARY_TOL)
         && xyz_close(rgb[1], want[1], PRIMARY_TOL)
         && xyz_close(rgb[2], want[2], PRIMARY_TOL)
@@ -226,7 +226,7 @@ fn eval_curv(tag: &[u8], n: usize, v: f64) -> Option<f64> {
 }
 
 /// TRC タグ（`para` 3/4 または `curv` n ≥ 2）が sRGB 伝達関数と一致するか。
-fn is_srgb_trc(tag: &[u8]) -> bool {
+pub(crate) fn is_srgb_trc(tag: &[u8]) -> bool {
     match tag.get(0..4) {
         Some(b"para") => {
             for v in TRC_SAMPLES {

@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use super::cache::{Fingerprint, LastRun, NodeCache, RenderOptions};
 use super::{
-    Engine, NodeParts, NodeRun, Plan, PlannedNode, lookup, node_in_shapes, node_seed, plan_outputs,
-    primary_input, release_schedule, settle, with_mapped_meta,
+    Engine, NodeParts, NodeRun, Plan, PlannedNode, dfs_order, lookup, node_in_shapes, node_seed,
+    plan_outputs, primary_input, release_schedule, settle, with_mapped_meta,
 };
 use crate::digest::Digest;
 use crate::doc::{self, Graph, InputId, NodeId};
@@ -91,6 +91,7 @@ fn skeleton(snap: &Snapshot) -> Graph {
             .collect(),
         outputs: snap.head.outputs.clone(),
         next_id: snap.head.next_id,
+        working_color_space: snap.head.working_color_space,
     }
 }
 
@@ -135,6 +136,7 @@ impl Engine {
             nodes.push(planned);
         }
         let outputs = plan_outputs(&snap.head.outputs, &shapes, &inputs)?;
+        let nodes = dfs_order(nodes, &outputs);
         let release = release_schedule(&nodes, &outputs);
         Ok(Plan {
             rules: snap.head.rules,
@@ -146,6 +148,7 @@ impl Engine {
             level: 0,
             engine: self.token,
             source: Some(snap.clone()),
+            working_color_space: snap.head.working_color_space,
         })
     }
 

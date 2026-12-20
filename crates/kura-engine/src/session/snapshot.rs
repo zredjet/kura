@@ -14,7 +14,10 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::digest::{Digest, MAX_DEPTH, canonical_len_within};
-use crate::doc::{Graph, InputSlot, MAX_DOC_BYTES, Node, NodeId, OutputSpec, PortRef};
+use crate::doc::{
+    DecodeOptions, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES, Node, NodeId, OutputSpec,
+    PortRef, WorkingColorSpace,
+};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::op::{self, ParamSchema};
 
@@ -77,6 +80,7 @@ pub(crate) struct Head {
     pub(crate) inputs: Vec<InputSlot>,
     pub(crate) outputs: Vec<OutputSpec>,
     pub(crate) next_id: u32,
+    pub(crate) working_color_space: Option<WorkingColorSpace>,
     /// `nodes` を `[]` にした文書の正規の JSON の長さ。
     pub(crate) len: usize,
 }
@@ -89,6 +93,7 @@ impl Head {
         inputs: Vec<InputSlot>,
         outputs: Vec<OutputSpec>,
         next_id: u32,
+        working_color_space: Option<WorkingColorSpace>,
     ) -> Result<Self, EngineError> {
         let shell = Graph {
             schema,
@@ -97,6 +102,7 @@ impl Head {
             nodes: Vec::new(),
             outputs,
             next_id,
+            working_color_space,
         };
         let len = canonical_len_within(&shell, MAX_DOC_BYTES).map_err(too_large)?;
         Ok(Self {
@@ -105,6 +111,7 @@ impl Head {
             inputs: shell.inputs,
             outputs: shell.outputs,
             next_id: shell.next_id,
+            working_color_space: shell.working_color_space,
             len,
         })
     }
@@ -514,6 +521,7 @@ impl Snapshot {
             nodes: self.nodes.iter().map(|n| n.to_node()).collect(),
             outputs: self.head.outputs.clone(),
             next_id: self.head.next_id,
+            working_color_space: self.head.working_color_space,
         }
     }
 
@@ -552,6 +560,15 @@ impl Snapshot {
         &self.head.inputs
     }
 
+    /// 指定した役割・読み方設定に一致する入力スロットの ID（複数あれば先頭の ID）。
+    pub fn find_input(&self, role: &InputRole, decode: &DecodeOptions) -> Option<InputId> {
+        self.head
+            .inputs
+            .iter()
+            .find(|s| s.role == *role && s.decode == *decode)
+            .map(|s| s.id)
+    }
+
     /// 文書の出力。
     pub fn outputs(&self) -> &[OutputSpec] {
         &self.head.outputs
@@ -560,6 +577,11 @@ impl Snapshot {
     /// 次に払い出すノード ID。
     pub fn next_id(&self) -> u32 {
         self.head.next_id
+    }
+
+    /// 作業の色空間（M20 段 6）。
+    pub fn working_color_space(&self) -> Option<WorkingColorSpace> {
+        self.head.working_color_space
     }
 
     /// ノードを順に返す。
@@ -652,7 +674,8 @@ impl Snapshot {
             head_changed: !same_head
                 && (self.head.schema != older.head.schema
                     || self.head.rules != older.head.rules
-                    || self.head.inputs != older.head.inputs),
+                    || self.head.inputs != older.head.inputs
+                    || self.head.working_color_space != older.head.working_color_space),
         }
     }
 }
