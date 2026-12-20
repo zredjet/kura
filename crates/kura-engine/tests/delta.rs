@@ -21,10 +21,11 @@ use kura_engine::render::{Engine, InputValue, Plan};
 use kura_engine::testgen::InputGen;
 use kura_engine::testing::region::{
     STEP_KINDS, below, check_contains, check_region, palette_change_cases, random_chain,
-    random_input, random_step, random_step_or_input,
+    random_dag, random_dag_edit, random_input, random_step, random_step_or_input,
 };
 use kura_engine::value::PixelFormat;
 use kura_engine::{Digest, Issue, NoMonitor, Value, determinism};
+use rand_chacha::rand_core::Rng;
 use serde_json::json;
 
 fn engine() -> Engine {
@@ -1266,4 +1267,88 @@ fn rotate_forward_propagates_and_render_view_matches_full() {
         check_region(edge_view.view.value(), &vc, &Area::All)
             .unwrap_or_else(|m| panic!("{label} 端接触: render_view が全体描画と違う：{m}"));
     }
+}
+
+/// E31・E64：ランダムな枝分かれ DAG（`image.blank`・`layer.blend`・ダイヤモンド共有・任意 `mask`）に
+/// ランダムな編集を当て、`Engine::delta` が実差を 100% 覆い、継ぎはぎ `render_area` が `render` と一致すること。
+#[test]
+fn inferred_delta_contains_actual_on_branching_dags() {
+    let engine = engine();
+    let mut r = determinism::rng(3102);
+    let (mut checked, mut partial) = (0, 0);
+    for case in 0..45 {
+        let fmt = PixelFormat::ALL[below(&mut r, PixelFormat::ALL.len() as u64) as usize];
+        let sizes = [64u32, 255, 256, 257, 320, 520];
+        let w = sizes[below(&mut r, sizes.len() as u64) as usize];
+        let h = sizes[below(&mut r, sizes.len() as u64) as usize].min(320);
+        let input = InputGen::Noise {
+            w,
+            h,
+            fmt,
+            seed: r.next_u64(),
+        }
+        .generate()
+        .unwrap();
+        let (fin, _) = inputs_of(&input);
+        let layers = 1 + below(&mut r, 3) as usize;
+        let mut g = random_dag(&engine, &mut r, &input.shape(), layers, case % 3 == 0);
+        let Some(mut plan) = compile(&engine, &g, &input) else {
+            continue;
+        };
+        let Some((mut before, _)) = render(&engine, &plan, &input) else {
+            continue;
+        };
+        for _ in 0..4 {
+            let Some((next, kind)) = random_dag_edit(&engine, &mut r, &g, &input.shape()) else {
+                break;
+            };
+            let Some(next_plan) = compile(&engine, &next, &input) else {
+                break;
+            };
+            let Some((after, _)) = render(&engine, &next_plan, &input) else {
+                break;
+            };
+            let delta = engine.delta(&plan, &fin, &next_plan, &fin).unwrap();
+            let area = &delta.outputs[0].1;
+            check_contains(&before, &after, area).unwrap_or_else(|m| {
+                panic!(
+                    "DAG {case} {kind}: {m}\n前 {}\n後 {}\n推論 {area:?}",
+                    json_of(&g),
+                    json_of(&next)
+                )
+            });
+            let prev = PartialValue::full(before.clone());
+            let patched = engine
+                .render_area(
+                    &next_plan,
+                    &fin,
+                    &mut NodeCache::new(1 << 24),
+                    &AreaRequest {
+                        output: OutputId(0),
+                        area: Area::All,
+                    },
+                    Some(&Base {
+                        value: &prev,
+                        changed: area,
+                    }),
+                    &NoMonitor,
+                )
+                .unwrap();
+            assert_eq!(patched.stats.fallbacks, 0, "DAG {case} {kind}");
+            assert_eq!(patched.stats.rebased, 0, "DAG {case} {kind}");
+            check_region(&patched.value, &after, &Area::All).unwrap_or_else(|m| {
+                panic!(
+                    "DAG {case} {kind}: 継ぎはぎ不一致: {m}\n前 {}\n後 {}",
+                    json_of(&g),
+                    json_of(&next)
+                )
+            });
+            checked += 1;
+            if !area.is_all() {
+                partial += 1;
+            }
+            (g, plan, before) = (next, next_plan, after);
+        }
+    }
+    assert!(checked > 100 && partial > 40, "{checked} {partial}");
 }

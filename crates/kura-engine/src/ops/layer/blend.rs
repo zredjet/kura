@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{EngineError, Issues};
-use crate::geom::{IPoint, IRect, coord_ok};
+use crate::geom::{IPoint, IRect, Size, coord_ok};
 use crate::imaging::pixels::{self, up8};
-use crate::mapping::{SpaceMap, TimeMap};
+use crate::mapping::{IntAffine, SpaceMap, TimeMap};
 use crate::monitor::Monitor;
 use crate::op::{
     Applied, ApplyCx, Example, InferCx, Inferred, Lift, MetaAccess, Numeric, Op, OpParams,
@@ -24,7 +24,9 @@ use crate::op::{
 };
 use crate::ops::util::{bad_input, bad_param, image_of};
 use crate::render::preview::{Preview, scale_point};
-use crate::render::region::{FrameTiles, Reach, Tiles, base_image, pick_of};
+use crate::render::region::{
+    Area, FrameTiles, Reach, Tiles, base_image, exact_image_size, pick_of,
+};
 use crate::shape::{Shape, ValueKind};
 use crate::testgen::InputGen;
 use crate::value::raster::alloc_zeroed;
@@ -132,6 +134,38 @@ fn round_div(n: u64, d: u64) -> u64 {
 #[inline]
 fn opacity_u16(opacity: f64) -> u64 {
     ((opacity * 65_535.0 + 0.5) as u64).min(65_535)
+}
+
+/// `p` が `base` 上で画素を変えうる領域（`top` の配置矩形と `base`・任意 `mask` の交差。`opacity == 0` や交差なしは
+/// `Area::Empty`、`base`/`top` の大きさが `AtMost` なら保守的に `Area::All`。M20 段 2）。
+fn active_area(p: &BlendParams, inputs: &[Shape]) -> Area {
+    if opacity_u16(p.opacity) == 0 {
+        return Area::Empty;
+    }
+    let (Some(base_size), Some(top_size)) = (
+        inputs.first().and_then(exact_image_size),
+        inputs.get(1).and_then(exact_image_size),
+    ) else {
+        return Area::All;
+    };
+    let Some(tx1) = p.offset.x.checked_add(i64::from(top_size.w)) else {
+        return Area::All;
+    };
+    let Some(ty1) = p.offset.y.checked_add(i64::from(top_size.h)) else {
+        return Area::All;
+    };
+    let x0 = p.offset.x.max(0);
+    let y0 = p.offset.y.max(0);
+    let mut x1 = tx1.min(i64::from(base_size.w));
+    let mut y1 = ty1.min(i64::from(base_size.h));
+    if let Some(Shape::Image { w: mw, h: mh, .. }) = inputs.get(2) {
+        x1 = x1.min(i64::try_from(mw.max()).unwrap_or(i64::MAX));
+        y1 = y1.min(i64::try_from(mh.max()).unwrap_or(i64::MAX));
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return Area::Empty;
+    }
+    Area::rect(0, IRect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
 /// 1 画素の通常合成（docs/editing.md §20.1 凍結整数式・Straight Alpha）。
@@ -626,6 +660,68 @@ impl Op for Blend {
 
     fn reach(_p: &BlendParams, _inputs: &[Shape]) -> Reach {
         Reach::Same
+    }
+
+    fn reach_for(p: &BlendParams, inputs: &[Shape], port: usize) -> Reach {
+        match port {
+            0 => Reach::Same,
+            1 => {
+                if opacity_u16(p.opacity) == 0 {
+                    return Reach::Empty;
+                }
+                let (Some(base_size), Some(top_size)) = (
+                    inputs.first().and_then(exact_image_size),
+                    inputs.get(1).and_then(exact_image_size),
+                ) else {
+                    return Reach::Global;
+                };
+                let out_size = match inputs.get(2).and_then(exact_image_size) {
+                    Some(mask_size) => Size {
+                        w: base_size.w.min(mask_size.w),
+                        h: base_size.h.min(mask_size.h),
+                    },
+                    None => base_size,
+                };
+                Reach::Affine {
+                    m: IntAffine::translate(p.offset.x, p.offset.y),
+                    in_size: top_size,
+                    out_size,
+                }
+            }
+            2 => {
+                if opacity_u16(p.opacity) == 0 {
+                    return Reach::Empty;
+                }
+                match (
+                    inputs.first().and_then(exact_image_size),
+                    inputs.get(2).and_then(exact_image_size),
+                ) {
+                    (Some(base_size), Some(mask_size)) => Reach::Affine {
+                        m: IntAffine::translate(0, 0),
+                        in_size: mask_size,
+                        out_size: base_size,
+                    },
+                    _ => Reach::Same,
+                }
+            }
+            _ => Reach::Global,
+        }
+    }
+
+    fn effect(p: &BlendParams, inputs: &[Shape]) -> Area {
+        active_area(p, inputs)
+    }
+
+    fn param_change(old: &BlendParams, new: &BlendParams, inputs: &[Shape]) -> Area {
+        let old_o = opacity_u16(old.opacity);
+        let new_o = opacity_u16(new.opacity);
+        if old_o == 0 && new_o == 0 {
+            return Area::Empty;
+        }
+        if old.mode == new.mode && old_o == new_o && old.offset == new.offset {
+            return Area::Empty;
+        }
+        active_area(old, inputs).union(&active_area(new, inputs))
     }
 
     fn apply_region(

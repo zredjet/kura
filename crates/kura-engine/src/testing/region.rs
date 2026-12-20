@@ -10,7 +10,7 @@ use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::Rng;
 use serde_json::json;
 
-use crate::doc::{Dither, Graph, InputId, QUANTIZE_VERSION, Quantize};
+use crate::doc::{Dither, Graph, InputId, Node, NodeId, PortRef, QUANTIZE_VERSION, Quantize};
 use crate::error::EngineError;
 use crate::geom::{ANCHOR_NAMES, Anchor, IPoint, IRect, Length, Ratio};
 use crate::monitor::NoMonitor;
@@ -686,17 +686,468 @@ pub fn random_step_or_input(
 
 /// 線形の列のつなぎを、並びの順に直す（ノード k の入力 0 はノード k − 1 の出力、先頭は入力 0。出力 0 は最後のノード）。
 fn relink(g: &mut Graph) {
-    let mut from = crate::doc::PortRef::Input { id: InputId(0) };
+    let mut from = PortRef::Input { id: InputId(0) };
     for n in &mut g.nodes {
         match n.inputs.first_mut() {
             Some(first) => *first = from,
             None => n.inputs.push(from),
         }
-        from = crate::doc::PortRef::Node { id: n.id };
+        from = PortRef::Node { id: n.id };
     }
     if let Some(out) = g.outputs.first_mut() {
         out.from = from;
     }
+}
+
+/// 枝分かれ DAG へノードを 1 つ足す補助（ID あふれは None）。
+fn push_dag_node(
+    g: &mut Graph,
+    op: &str,
+    v: u16,
+    params: serde_json::Value,
+    inputs: Vec<PortRef>,
+    seed: u64,
+    enabled: bool,
+) -> Option<NodeId> {
+    let id = NodeId(g.next_id);
+    g.next_id = g.next_id.checked_add(1)?;
+    g.nodes.push(Node {
+        id,
+        op: op.into(),
+        v,
+        params,
+        inputs,
+        seed,
+        enabled,
+    });
+    Some(id)
+}
+
+/// `image.blank` の形式名に合う色（全ゼロ透明・黒・ランダム色）。
+fn blank_color(r: &mut ChaCha8Rng, fmt: &str, prefer_zero: bool) -> [u8; 4] {
+    let is_gray = matches!(fmt, "gray8" | "grayA8" | "gray16" | "grayA16");
+    let has_alpha = matches!(fmt, "rgba8" | "rgba16" | "grayA8" | "grayA16");
+    if prefer_zero && has_alpha {
+        return [0, 0, 0, 0];
+    }
+    if prefer_zero {
+        return [0, 0, 0, 255];
+    }
+    let c = color(r);
+    let a = if has_alpha { c[3] } else { 255 };
+    if is_gray {
+        [c[0], c[0], c[0], a]
+    } else {
+        [c[0], c[1], c[2], a]
+    }
+}
+
+/// DAG の 1 本の枝に当てられる軽い画像操作 1 つ（`filter.gaussian_blur`・`adjust.*`・`paint.actions`・
+/// `image.flip`・`palette.replace`・`global` 時は `image.trim_alpha`・`adjust.auto_levels`・`image.convert`）。
+fn random_branch_op(
+    r: &mut ChaCha8Rng,
+    shape: &Shape,
+    global: bool,
+) -> Option<(&'static str, serde_json::Value)> {
+    let Shape::Image { w, h, fmt } = *shape else {
+        return None;
+    };
+    let (w, h) = (w.max(), h.max());
+    let pick = below(r, if global { 10 } else { 7 });
+    Some(match pick {
+        0 | 1 => (
+            "paint.actions",
+            json!({ "actions": [random_stroke(r, w, h, fmt, 1)] }),
+        ),
+        2 => (
+            "filter.gaussian_blur",
+            json!({ "radius": 1.0 + below(r, 12) as f64 * 0.5 }),
+        ),
+        3 => (
+            "adjust.exposure",
+            json!({ "ev": below(r, 20) as f64 * 0.1 - 1.0 }),
+        ),
+        4 => ("adjust.invert", json!({})),
+        5 => (
+            "image.flip",
+            json!({ "axis": if below(r, 2) == 0 { "horizontal" } else { "vertical" } }),
+        ),
+        6 if fmt == PixelFormat::Indexed8 => (
+            "palette.replace",
+            json!({ "entries": [{ "index": 0, "color": color(r) }] }),
+        ),
+        6 => ("adjust.posterize", json!({ "levels": 3 + below(r, 6) })),
+        7 => (
+            "adjust.auto_levels",
+            json!({ "clip": 0.01, "perChannel": false }),
+        ),
+        8 => (
+            "image.trim_alpha",
+            json!({ "threshold": 4, "mode": "union" }),
+        ),
+        _ => (
+            "image.convert",
+            json!({ "format": "indexed8", "colors": 8, "dither": "none", "matte": [0, 0, 0] }),
+        ),
+    })
+}
+
+/// ランダムな枝分かれ DAG（M20 段 2。E18・E31・E64）：
+/// 1 枚の画像の背骨に、`image.blank` 枝・ダイヤモンド共有枝（背骨から分岐して合流）・任意 `mask` 枝を持つ
+/// `layer.blend` を `layers` 段まで重ねる。画像以外の形は [`random_chain`] に委譲する。
+pub fn random_dag(
+    engine: &Engine,
+    r: &mut ChaCha8Rng,
+    shape: &Shape,
+    layers: usize,
+    global: bool,
+) -> Graph {
+    if !matches!(shape, Shape::Image { .. }) {
+        return random_chain(engine, r, shape, layers.max(1), global);
+    }
+    let shapes = BTreeMap::from([(InputId(0), *shape)]);
+    let mut g = Graph::new_single();
+    let mut spine = PortRef::Input { id: InputId(0) };
+
+    let try_push = |g: &mut Graph,
+                    op: &str,
+                    params: serde_json::Value,
+                    inputs: Vec<PortRef>,
+                    seed: u64,
+                    enabled: bool,
+                    update_out: bool|
+     -> Option<PortRef> {
+        let mut cand = g.clone();
+        let id = push_dag_node(&mut cand, op, 1, params, inputs, seed, enabled)?;
+        if update_out && let Some(out) = cand.outputs.first_mut() {
+            out.from = PortRef::Node { id };
+        }
+        let plan = engine.compile(&cand, &shapes).ok()?;
+        if plan.cost() > 1 << 22 {
+            return None;
+        }
+        *g = cand;
+        Some(PortRef::Node { id })
+    };
+
+    let shape_of = |g: &Graph, port: PortRef| -> Option<Shape> {
+        let plan = engine.compile(g, &shapes).ok()?;
+        match port {
+            PortRef::Input { id } => shapes.get(&id).copied(),
+            PortRef::Node { id } => plan.node_shape(id),
+        }
+    };
+
+    // 背骨に 0〜1 個の初期操作を置く（paint や調整）
+    if below(r, 2) == 0
+        && let Some((op, params)) = random_branch_op(r, shape, false)
+        && let Some(next_spine) =
+            try_push(&mut g, op, params, vec![spine], r.next_u64(), true, true)
+    {
+        spine = next_spine;
+    }
+
+    for _ in 0..layers.max(1) {
+        let Some(spine_shape) = shape_of(&g, spine) else {
+            break;
+        };
+        let Shape::Image { w: bw, h: bh, .. } = spine_shape else {
+            break;
+        };
+        let (bw, bh) = (bw.max() as u32, bh.max() as u32);
+        let mut cand = g.clone();
+
+        // top 枝：35% は背骨から分岐するダイヤモンド、65% は image.blank 起点の独立枝
+        let top = if below(r, 100) < 35 {
+            let mut cur = spine;
+            let cur_shape = spine_shape;
+            if let Some((op, params)) = random_branch_op(r, &cur_shape, global)
+                && let Some(id) =
+                    push_dag_node(&mut cand, op, 1, params, vec![cur], r.next_u64(), true)
+            {
+                cur = PortRef::Node { id };
+            }
+            cur
+        } else {
+            let fmts = ["rgba8", "rgba16", "rgb8", "gray8", "grayA8"];
+            let fmt = fmts[below(r, fmts.len() as u64) as usize];
+            let tw = [bw, bw.clamp(1, 120), 64, 270.min(bw + 40)][below(r, 4) as usize];
+            let th = [bh, bh.clamp(1, 100), 64, 260.min(bh + 40)][below(r, 4) as usize];
+            let prefer_zero = below(r, 2) == 0;
+            let c = blank_color(r, fmt, prefer_zero);
+            let Some(blank_id) = push_dag_node(
+                &mut cand,
+                "image.blank",
+                1,
+                json!({ "width": tw, "height": th, "format": fmt, "color": c }),
+                vec![],
+                r.next_u64(),
+                true,
+            ) else {
+                continue;
+            };
+            let mut cur = PortRef::Node { id: blank_id };
+            // 0〜2 個の枝操作（筆塗り・ぼかし・反転など）
+            let steps = below(r, 3);
+            for _ in 0..steps {
+                let Ok(plan) = engine.compile(&cand, &shapes) else {
+                    break;
+                };
+                let cur_shape = match cur {
+                    PortRef::Node { id } => plan.node_shape(id),
+                    PortRef::Input { id } => shapes.get(&id).copied(),
+                };
+                if let Some(cs) = cur_shape
+                    && let Some((op, params)) = random_branch_op(r, &cs, global)
+                {
+                    let mut next = cand.clone();
+                    if let Some(id) =
+                        push_dag_node(&mut next, op, 1, params, vec![cur], r.next_u64(), true)
+                        && engine.compile(&next, &shapes).is_ok()
+                    {
+                        cand = next;
+                        cur = PortRef::Node { id };
+                    }
+                }
+            }
+            cur
+        };
+
+        // 任意 mask 枝（50%：Gray8 / Gray16、小さい・同じ・大きいサイズ）
+        let mut blend_inputs = vec![spine, top];
+        if below(r, 2) == 0 {
+            let mfmt = if below(r, 3) == 0 { "gray16" } else { "gray8" };
+            let mw = [bw, bw.clamp(1, 180), bw.saturating_add(32)][below(r, 3) as usize];
+            let mh = [bh, bh.clamp(1, 160), bh.saturating_add(24)][below(r, 3) as usize];
+            let mc = match below(r, 3) {
+                0 => [255, 255, 255, 255],
+                1 => [0, 0, 0, 255],
+                _ => [160, 160, 160, 255],
+            };
+            if let Some(m_id) = push_dag_node(
+                &mut cand,
+                "image.blank",
+                1,
+                json!({ "width": mw, "height": mh, "format": mfmt, "color": mc }),
+                vec![],
+                r.next_u64(),
+                true,
+            ) {
+                let mut m_port = PortRef::Node { id: m_id };
+                if below(r, 2) == 0 {
+                    let mask_fmt = if mfmt == "gray16" {
+                        PixelFormat::Gray16
+                    } else {
+                        PixelFormat::Gray8
+                    };
+                    let (op, params) = match below(r, if global { 4 } else { 3 }) {
+                        0 => (
+                            "paint.actions",
+                            json!({ "actions": [random_stroke(r, u64::from(mw), u64::from(mh), mask_fmt, 1)] }),
+                        ),
+                        1 => ("filter.gaussian_blur", json!({ "radius": 3.0 })),
+                        2 => ("adjust.invert", json!({})),
+                        _ => (
+                            "image.trim_alpha",
+                            json!({ "threshold": 1, "mode": "union" }),
+                        ),
+                    };
+                    let mut next = cand.clone();
+                    if let Some(id) =
+                        push_dag_node(&mut next, op, 1, params, vec![m_port], r.next_u64(), true)
+                        && engine.compile(&next, &shapes).is_ok()
+                    {
+                        cand = next;
+                        m_port = PortRef::Node { id };
+                    }
+                }
+                blend_inputs.push(m_port);
+            }
+        }
+
+        let opacity = match below(r, 6) {
+            0 => 0.0,
+            1 => 1.0,
+            _ => (15 + below(r, 80)) as f64 / 100.0,
+        };
+        let offset = match below(r, 5) {
+            0 => IPoint { x: 0, y: 0 },
+            1 => IPoint {
+                x: -(below(r, 80) as i64),
+                y: -(below(r, 60) as i64),
+            },
+            2 => IPoint {
+                x: (below(r, u64::from(bw) + 40)) as i64,
+                y: (below(r, u64::from(bh) + 40)) as i64,
+            },
+            3 => IPoint {
+                x: i64::from(bw) + 100,
+                y: i64::from(bh) + 100,
+            },
+            _ => IPoint {
+                x: below(r, u64::from(bw).max(1)) as i64 - 20,
+                y: below(r, u64::from(bh).max(1)) as i64 - 20,
+            },
+        };
+        let enabled = below(r, 7) != 0;
+        if let Some(blend_id) = push_dag_node(
+            &mut cand,
+            "layer.blend",
+            1,
+            json!({ "mode": "normal", "opacity": opacity, "offset": offset }),
+            blend_inputs,
+            r.next_u64(),
+            enabled,
+        ) {
+            if let Some(out) = cand.outputs.first_mut() {
+                out.from = PortRef::Node { id: blend_id };
+            }
+            if let Ok(plan) = engine.compile(&cand, &shapes)
+                && plan.cost() <= 1 << 22
+            {
+                g = cand;
+                spine = PortRef::Node { id: blend_id };
+            }
+        }
+    }
+
+    g
+}
+
+/// 枝分かれ DAG の 1 手編集（トポロジを維持したまま `layer.blend` の不透明度・位置・有効化、
+/// 各枝の `paint.actions` 筆追記、`image.blank` の色、単一入力ノードの引数・有効化を変える）。
+fn random_dag_edit_once(
+    engine: &Engine,
+    r: &mut ChaCha8Rng,
+    g: &Graph,
+    input: &Shape,
+) -> Option<(Graph, &'static str)> {
+    if g.nodes.is_empty() {
+        return None;
+    }
+    let shapes = BTreeMap::from([(InputId(0), *input)]);
+    let plan = engine.compile(g, &shapes).ok()?;
+    let port_shape = |port: &PortRef| -> Option<Shape> {
+        match port {
+            PortRef::Input { id } => shapes.get(id).copied(),
+            PortRef::Node { id } => plan.node_shape(*id),
+        }
+    };
+    for _ in 0..24 {
+        let i = below(r, g.nodes.len() as u64) as usize;
+        let mut next = g.clone();
+        let node = next.nodes.get_mut(i)?;
+        let kind: &'static str = match node.op.as_str() {
+            "layer.blend" => match below(r, 3) {
+                0 => {
+                    let opacity = match below(r, 5) {
+                        0 => 0.0,
+                        1 => 1.0,
+                        _ => (10 + below(r, 85)) as f64 / 100.0,
+                    };
+                    node.params["opacity"] = json!(opacity);
+                    "blend_opacity"
+                }
+                1 => {
+                    let (bw, bh) = node
+                        .inputs
+                        .first()
+                        .and_then(port_shape)
+                        .and_then(|s| image_dims(&s))
+                        .map(|(w, h, _, _)| (w, h))
+                        .unwrap_or((256, 256));
+                    let offset = IPoint {
+                        x: below(r, bw + 120) as i64 - 40,
+                        y: below(r, bh + 120) as i64 - 40,
+                    };
+                    node.params["offset"] = json!(offset);
+                    "blend_offset"
+                }
+                _ => {
+                    node.enabled = !node.enabled;
+                    "blend_toggle"
+                }
+            },
+            "paint.actions" => {
+                let in_shape = node.inputs.first().and_then(port_shape)?;
+                let (w, h, fmt, frames) = image_dims(&in_shape)?;
+                let mut list = node
+                    .params
+                    .get("actions")
+                    .and_then(|a| a.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let stroke = serde_json::to_value(random_stroke(r, w, h, fmt, frames)).ok()?;
+                if below(r, 2) == 0 || list.is_empty() {
+                    list.push(stroke);
+                } else {
+                    let k = below(r, list.len() as u64) as usize;
+                    list[k] = stroke;
+                }
+                node.params = json!({ "actions": list });
+                "branch_paint"
+            }
+            "image.blank" => {
+                if below(r, 3) == 0 {
+                    let nw = [32u32, 50, 120, 200, 300][below(r, 5) as usize];
+                    let nh = [32u32, 50, 100, 180, 280][below(r, 5) as usize];
+                    node.params["width"] = json!(nw);
+                    node.params["height"] = json!(nh);
+                    "blank_size"
+                } else {
+                    let fmt = node
+                        .params
+                        .get("format")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("rgba8");
+                    let prefer_zero = below(r, 3) == 0;
+                    let c = blank_color(r, fmt, prefer_zero);
+                    node.params["color"] = json!(c);
+                    "blank_color"
+                }
+            }
+            "palette.replace" => {
+                node.params = json!({ "entries": [{ "index": 0, "color": color(r) }] });
+                "palette"
+            }
+            _ if node.inputs.len() == 1 => {
+                if below(r, 2) == 0 {
+                    node.enabled = !node.enabled;
+                    "node_toggle"
+                } else {
+                    let in_shape = node.inputs.first().and_then(port_shape)?;
+                    let (op, params) = random_branch_op(r, &in_shape, false)?;
+                    if op != node.op {
+                        continue;
+                    }
+                    node.params = params;
+                    "node_params"
+                }
+            }
+            _ => continue,
+        };
+        if engine.compile(&next, &shapes).is_ok() {
+            return Some((next, kind));
+        }
+    }
+    None
+}
+
+/// 枝分かれ DAG のランダムな編集（M20 段 2）：通常は 1 手、4 回に 1 回は 2 手を組み合わせた `multi`。
+pub fn random_dag_edit(
+    engine: &Engine,
+    r: &mut ChaCha8Rng,
+    g: &Graph,
+    input: &Shape,
+) -> Option<(Graph, &'static str)> {
+    if below(r, 4) != 0 {
+        return random_dag_edit_once(engine, r, g, input);
+    }
+    let (mut now, _) = random_dag_edit_once(engine, r, g, input)?;
+    if let Some((next, _)) = random_dag_edit_once(engine, r, &now, input) {
+        now = next;
+    }
+    Some((now, "multi"))
 }
 
 /// 同じ作り方で種だけを替えた入力（形は同じで値が違う。入力の値の変更を試すのに使う）。種を持たない作り方は None。
@@ -1218,8 +1669,14 @@ pub fn check_region_and_delta(
             }
         }
     }
-    // 変わった範囲の推論
-    if let Some((next, _)) = random_step(engine, &mut r, g, &input.shape())
+    // 変わった範囲の推論（線形の鎖は random_step、枝分かれ DAG は random_dag_edit）
+    let is_linear = g.nodes.iter().all(|n| n.inputs.len() == 1);
+    let edited = if is_linear {
+        random_step(engine, &mut r, g, &input.shape())
+    } else {
+        random_dag_edit(engine, &mut r, g, &input.shape())
+    };
+    if let Some((next, _)) = edited
         && let Ok(next_plan) = engine.compile(&next, &shapes)
         && next_plan.cost() <= 1 << 22
         && let Ok(after) = engine.render(&next_plan, &plain, &NoMonitor)

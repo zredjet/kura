@@ -761,14 +761,23 @@ pub trait Op: Send + Sync + 'static {
 
     // 段 10：範囲と変わった範囲（render/region.rs・delta.rs・area.rs）。どれも既定のままで正しく、遅くなるだけ。
 
-    /// 範囲の描画（`apply_region`）を実装した操作は true。偽の操作と、`reach` が `Global` の引数では、実行器は全体を描く
-    /// （入力も全体で）。真の操作は、`reach` が `Global` でない引数で `apply_region` が必ず Some を返すこと。
+    /// 範囲の描画（`apply_region`）を実装した操作は true。偽の操作と、いずれかの入力ポートの `reach_for` が `Global` の引数では、
+    /// 実行器は全体を描く（入力も全体で）。真の操作は、全入力ポートの `reach_for` が `Global` でない引数で `apply_region` が必ず Some を返すこと。
     const REGION: bool = false;
     /// 出力が入力 0 のどこに依るか（範囲の描画の逆写しと、変わった範囲を前へ写すのに使う。保守的であること）。`inputs` は
-    /// `infer` に渡すのと同じ形（持ち上げる操作はフレームの画像の形）。2 つ目からの入力には、いつも全体で依るとみなす。
-    /// 既定は `Reach::Global`。
+    /// `infer` に渡すのと同じ形（持ち上げる操作はフレームの画像の形）。多入力操作で 2 つ目以降の入力も絞る場合は
+    /// [`Op::reach_for`] を上書きする。既定は `Reach::Global`。
     fn reach(_p: &Self::Params, _inputs: &[Shape]) -> Reach {
         Reach::Global
+    }
+    /// 出力が入力ポート `port` のどこに依るか（M20 段 2。docs/editing.md §20.2）。`inputs` は `infer` に渡すのと同じ形。
+    /// 既定は `port == 0` なら [`Op::reach`] に委譲し、2 つ目以降の入力は保守的に `Reach::Global`。
+    fn reach_for(p: &Self::Params, inputs: &[Shape], port: usize) -> Reach {
+        if port == 0 {
+            Self::reach(p, inputs)
+        } else {
+            Reach::Global
+        }
     }
     /// 音声の核の `render` が入力 0 のどこを読むか（M13 段 1。音声の範囲の描画の逆写しに使う。申告した解析は先に解いた
     /// 前提で、核が直に読む区間だけ。大きめでよく、小さすぎてはいけない）。`reach`（変わった範囲を前へ写すのに使う。計測を
@@ -799,7 +808,7 @@ pub trait Op: Send + Sync + 'static {
         None
     }
     /// 範囲の描画：`tiles` のタイル（フレームごと。値のタイル）だけを `apply` と同じ値で描き、ほかのタイルは `base`（前の出力。
-    /// 大きさ・形式・パレットが同じ）のタイルを共有するか、無効なタイル（読むと誤り）にする。入力は `reach` の逆写しで求めた
+    /// 大きさ・形式・パレットが同じ）のタイルを共有するか、無効なタイル（読むと誤り）にする。各入力ポートは `reach_for` の逆写しで求めた
     /// 範囲（`tiles` の矩形から）を覆うタイルだけが有効で、その外を読むと誤りになる。メタデータ・写し方・警告は `apply` と
     /// 同じにする（範囲によらない）。持ち上げる操作は 1 フレームずつ呼ばれる。実装しない操作は None（既定）。
     fn apply_region(
@@ -922,6 +931,9 @@ pub trait DynOp: Send + Sync {
     fn region(&self) -> bool;
     /// 出力が入力 0 のどこに依るか（`Op::reach`）。
     fn reach(&self, p: &AnyParams, inputs: &[Shape]) -> Result<Reach, EngineError>;
+    /// 出力が入力ポート `port` のどこに依るか（`Op::reach_for`）。
+    fn reach_for(&self, p: &AnyParams, inputs: &[Shape], port: usize)
+    -> Result<Reach, EngineError>;
     /// 音声の核が入力 0 のどこを読むか（`Op::audio_reach`）。
     fn audio_reach(&self, p: &AnyParams, inputs: &[Shape]) -> Result<Reach, EngineError>;
     /// 引数を変えたときに出力が変わりうる範囲（`Op::param_change`）。
@@ -1146,6 +1158,15 @@ impl<O: Op> DynOp for OpEntry<O> {
 
     fn reach(&self, p: &AnyParams, inputs: &[Shape]) -> Result<Reach, EngineError> {
         Ok(O::reach(self.params(p)?, inputs))
+    }
+
+    fn reach_for(
+        &self,
+        p: &AnyParams,
+        inputs: &[Shape],
+        port: usize,
+    ) -> Result<Reach, EngineError> {
+        Ok(O::reach_for(self.params(p)?, inputs, port))
     }
 
     fn audio_reach(&self, p: &AnyParams, inputs: &[Shape]) -> Result<Reach, EngineError> {

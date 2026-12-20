@@ -32,7 +32,7 @@ use kura_engine::shape::{Shape, ValueKind};
 use kura_engine::testgen::InputGen;
 use kura_engine::testing::region::{
     below, check_region, check_same_inside, corrupt_outside, only_tiles, random_area, random_chain,
-    random_input,
+    random_dag, random_input,
 };
 use kura_engine::testing::{multi_node_graph, render_multi_with, single_node_graph, source_of};
 use kura_engine::value::{Image, PixelFormat, Raster, TILE};
@@ -256,6 +256,60 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
             .unwrap();
         out.push((op, format!("境界 {id}"), params, vec![make]));
     }
+    // 多入力 layer.blend の境界（opacity=0・負/正/画面外オフセット・小マスク・タイル跨ぎ Indexed8）
+    let blend_op = engine
+        .registry()
+        .all()
+        .into_iter()
+        .find(|o| o.id() == "layer.blend" && o.version() == 1)
+        .unwrap();
+    let blend_extra: Vec<(&str, serde_json::Value, Vec<InputGen>)> = vec![
+        (
+            "境界 layer.blend opacity=0",
+            json!({ "mode": "normal", "opacity": 0.0, "offset": { "x": 10, "y": 20 } }),
+            vec![
+                noise(300, 270, PixelFormat::Rgba8, 41),
+                noise(300, 270, PixelFormat::Rgba8, 42),
+                noise(300, 270, PixelFormat::Gray8, 43),
+            ],
+        ),
+        (
+            "境界 layer.blend 負オフセット＋小マスク",
+            json!({ "mode": "normal", "opacity": 0.7, "offset": { "x": -100, "y": -50 } }),
+            vec![
+                noise(513, 300, PixelFormat::Rgb8, 44),
+                noise(300, 270, PixelFormat::Rgba8, 45),
+                noise(200, 180, PixelFormat::Gray16, 46),
+            ],
+        ),
+        (
+            "境界 layer.blend タイル跨ぎスタンプ",
+            json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 200, "y": 200 } }),
+            vec![
+                noise(520, 300, PixelFormat::Rgba16, 47),
+                noise(120, 120, PixelFormat::Rgba8, 48),
+            ],
+        ),
+        (
+            "境界 layer.blend 画面外スタンプ",
+            json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": 700, "y": 500 } }),
+            vec![
+                noise(300, 270, PixelFormat::Rgba8, 49),
+                noise(80, 60, PixelFormat::Rgba8, 50),
+            ],
+        ),
+        (
+            "境界 layer.blend Indexed8 タイル跨ぎ",
+            json!({ "mode": "normal", "opacity": 0.6, "offset": { "x": 150, "y": -20 } }),
+            vec![
+                noise(300, 270, PixelFormat::Indexed8, 51),
+                noise(200, 200, PixelFormat::Indexed8, 52),
+            ],
+        ),
+    ];
+    for (name, params, makes) in blend_extra {
+        out.push((blend_op.clone(), name.to_string(), params, makes));
+    }
     out
 }
 
@@ -386,12 +440,13 @@ fn holes_read(v: &Value) -> bool {
     frames_of(v).iter().any(|(_, px, _)| px.holes_read())
 }
 
-/// E18 を画像に広げたもの：依存の外を壊しても範囲の中は同じ。範囲の描画は依存の外の無効なタイルを読まない。
+/// E18 を画像と多入力ポートへ広げたもの（M20 段 2）：全入力ポート `0..inputs.len()` について、
+/// `Op::reach_for` で申告した依存の外を壊しても範囲の中は同じ。範囲の描画は全入力ポートで依存の外の無効なタイルを読まない。
 #[test]
 fn reach_is_sound() {
     let engine = engine();
     let mut r = determinism::rng(16);
-    let (mut corrupted, mut holed, mut global) = (0, 0, 0);
+    let (mut corrupted, mut holed, mut global, mut multi_port_checked) = (0, 0, 0, 0);
     for (op, name, params, makes) in cases(&engine) {
         let inputs: Vec<Value> = makes.iter().map(|m| m.generate().unwrap()).collect();
         let source = source_of(&makes).unwrap();
@@ -399,43 +454,55 @@ fn reach_is_sound() {
         let full = render_multi_with(&engine, &g, &inputs, source, &NoMonitor)
             .unwrap_or_else(|e| panic!("{} {name}: {e}", op.id()));
         let p = op.parse(&params).unwrap();
-        let reach = op
-            .reach(p.as_ref(), &op_shapes(op.as_ref(), &inputs))
-            .unwrap();
-        if reach == Reach::Global {
+        let shapes = op_shapes(op.as_ref(), &inputs);
+        let reaches: Vec<Reach> = (0..inputs.len())
+            .map(|port| op.reach_for(p.as_ref(), &shapes, port).unwrap())
+            .collect();
+        if !reaches.is_empty() && reaches.iter().all(|rc| *rc == Reach::Global) {
             global += 1;
             continue;
         }
+        let all_local = reaches.iter().all(|rc| *rc != Reach::Global);
         // 大きな値は描き直すのに時間がかかるので回数を減らす（debug のビルドで数秒に収める）
         let big = full.shape().value_bytes() > 200_000;
         for _ in 0..if big { 2 } else { 4 } {
             let out_area = random_area(&mut r, &full);
-            // 1. 入力 0 がある場合、依存の外を壊して描いても、範囲の中は同じ
-            if !inputs.is_empty() {
+            // 1. 各非 Global 入力ポートについて、依存の外を壊して描いても、範囲の中は同じ
+            for (port, reach) in reaches.iter().enumerate() {
+                if *reach == Reach::Global {
+                    continue;
+                }
                 let need = reach.backward(&out_area.expand(&full.shape()));
                 let mut broken_inputs = inputs.clone();
-                broken_inputs[0] = corrupt_outside(&inputs[0], &need, r.next_u64()).unwrap();
+                broken_inputs[port] = corrupt_outside(&inputs[port], &need, r.next_u64()).unwrap();
                 let again = render_multi_with(&engine, &g, &broken_inputs, source, &NoMonitor)
-                    .unwrap_or_else(|e| panic!("{} {name}: 壊した入力で描けない: {e}", op.id()));
-                check_same_inside(&full, &again, &out_area)
-                    .unwrap_or_else(|m| panic!("{} {name}（{out_area:?}）: {m}", op.id()));
+                    .unwrap_or_else(|e| {
+                        panic!("{} {name} port {port}: 壊した入力で描けない: {e}", op.id())
+                    });
+                check_same_inside(&full, &again, &out_area).unwrap_or_else(|m| {
+                    panic!("{} {name} port {port}（{out_area:?}）: {m}", op.id())
+                });
                 corrupted += 1;
+                if port > 0 {
+                    multi_port_checked += 1;
+                }
             }
-            // 2. 範囲の描画は、描くタイルの逆写しの外（無効なタイル）を読まない
-            if op.region() {
+            // 2. 範囲の描画は、全入力ポートの逆写しの外（無効なタイル）をどれも読まない
+            if op.region() && all_local {
                 let tiles = tiles_in(&full, &out_area, TILE);
+                let expanded_tiles = tiles_area(&full, &tiles).expand(&full.shape());
                 let mut partial_inputs = inputs.clone();
-                if !partial_inputs.is_empty() {
-                    let need_t = reach.backward(&tiles_area(&full, &tiles).expand(&full.shape()));
-                    partial_inputs[0] = only_tiles(&inputs[0], &need_t).unwrap();
+                for (port, reach) in reaches.iter().enumerate() {
+                    let need_t = reach.backward(&expanded_tiles);
+                    partial_inputs[port] = only_tiles(&inputs[port], &need_t).unwrap();
                 }
                 let seed = determinism::seed(g.nodes[0].seed, &source.0, op.id());
                 let got = region_pixels(op.as_ref(), &params, &partial_inputs, &tiles, None, seed)
                     .unwrap_or_else(|e| panic!("{} {name}: 範囲の描画が失敗: {e}", op.id()));
-                if let Some(first) = partial_inputs.first() {
+                for (port, input) in partial_inputs.iter().enumerate() {
                     assert!(
-                        !holes_read(first),
-                        "{} {name}: 依存の外（無効なタイル）を読んだ（{out_area:?}）",
+                        !holes_read(input),
+                        "{} {name} port {port}: 依存の外（無効なタイル）を読んだ（{out_area:?}）",
                         op.id()
                     );
                 }
@@ -462,10 +529,10 @@ fn reach_is_sound() {
             }
         }
     }
-    // 空回りしていないこと
+    // 空回りしていないこと（2 ポート目以降の多入力ポートも検証済み）
     assert!(
-        corrupted > 250 && holed > 100 && global >= 5,
-        "{corrupted} {holed} {global}"
+        corrupted > 250 && holed > 100 && global >= 5 && multi_port_checked >= 20,
+        "{corrupted} {holed} {global} {multi_port_checked}"
     );
 }
 
@@ -493,10 +560,9 @@ fn region_equals_full_crop() {
         }
         let inputs: Vec<Value> = makes.iter().map(|m| m.generate().unwrap()).collect();
         let p = op.parse(&params).unwrap();
-        if op
-            .reach(p.as_ref(), &op_shapes(op.as_ref(), &inputs))
-            .unwrap()
-            == Reach::Global
+        let shapes_in = op_shapes(op.as_ref(), &inputs);
+        if (0..inputs.len())
+            .any(|port| op.reach_for(p.as_ref(), &shapes_in, port).unwrap() == Reach::Global)
         {
             // Global の引数では呼ばれない（convert の Indexed8 は None）
             continue;
@@ -688,6 +754,66 @@ fn render_area_matches_full() {
         checked > 100 && regional > 50 && full_nodes > 10,
         "{checked} {regional} {full_nodes}"
     );
+}
+
+/// E18・E64：ランダムな枝分かれ DAG（`image.blank`・`layer.blend`・ダイヤモンド共有・任意 `mask`）で、
+/// `render_area` の有効なタイルが `render` とビット一致し、`fallbacks == 0` であること。
+#[test]
+fn render_area_matches_full_on_branching_dags() {
+    let engine = engine();
+    let mut r = determinism::rng(1802);
+    let (mut checked, mut regional) = (0, 0);
+    for case in 0..40 {
+        let fmt = PixelFormat::ALL[below(&mut r, PixelFormat::ALL.len() as u64) as usize];
+        let sizes = [64u32, 255, 256, 257, 320, 520];
+        let w = sizes[below(&mut r, sizes.len() as u64) as usize];
+        let h = sizes[below(&mut r, sizes.len() as u64) as usize].min(320);
+        let input = InputGen::Noise {
+            w,
+            h,
+            fmt,
+            seed: r.next_u64(),
+        }
+        .generate()
+        .unwrap();
+        let layers = 1 + below(&mut r, 3) as usize;
+        let g = random_dag(&engine, &mut r, &input.shape(), layers, case % 3 == 0);
+        let Some(plan) = compile(&engine, &g, &input) else {
+            continue;
+        };
+        let (fin, plain) = inputs_of(&input);
+        let Ok(full) = engine.render(&plan, &plain, &NoMonitor) else {
+            continue;
+        };
+        let out = &full.outputs[0].value;
+        let mut cache = NodeCache::new([0, 1 << 20, 1 << 30][case % 3]);
+        for _ in 0..3 {
+            let area = random_area(&mut r, out);
+            let req = AreaRequest {
+                output: OutputId(0),
+                area: area.clone(),
+            };
+            let got = engine
+                .render_area(&plan, &fin, &mut cache, &req, None, &NoMonitor)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "DAG {case}: {e}\n{}",
+                        String::from_utf8_lossy(&g.to_canonical_json().unwrap())
+                    )
+                });
+            assert_eq!(got.stats.fallbacks, 0, "DAG {case}: 依存の外を読んだ");
+            check_region(&got.value, out, &area).unwrap_or_else(|m| {
+                panic!(
+                    "DAG {case}: {m}\n{area:?}\n{}",
+                    String::from_utf8_lossy(&g.to_canonical_json().unwrap())
+                )
+            });
+            assert!(got.value.covers(&area), "DAG {case}");
+            regional += got.stats.region_nodes;
+            checked += 1;
+        }
+    }
+    assert!(checked > 80 && regional > 80, "{checked} {regional}");
 }
 
 /// 遠い座標の要求（段 10 の検証）：i64 の端に近い・負の大きな座標の `AreaRequest`・`ViewRequest`・`SpoitAt` で、
@@ -1413,9 +1539,9 @@ fn region_declarations_match_the_implementation() {
     for (op, name, params, makes) in cases(&engine) {
         let inputs: Vec<Value> = makes.iter().map(|m| m.generate().unwrap()).collect();
         let p = op.parse(&params).unwrap();
-        let reach = op
-            .reach(p.as_ref(), &op_shapes(op.as_ref(), &inputs))
-            .unwrap();
+        let shapes = op_shapes(op.as_ref(), &inputs);
+        let all_local = (0..inputs.len())
+            .all(|port| op.reach_for(p.as_ref(), &shapes, port).unwrap() != Reach::Global);
         let limits = Limits::default();
         let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
         let singles: Vec<Value> = inputs
@@ -1433,7 +1559,7 @@ fn region_declarations_match_the_implementation() {
             .collect();
         let refs: Vec<&Value> = singles.iter().collect();
         let got = op.apply_region(p.as_ref(), &refs, &BTreeMap::new(), None, &mut cx);
-        if op.region() && reach != Reach::Global {
+        if op.region() && all_local {
             assert!(got.is_some_and(|r| r.is_ok()), "{} {name}", op.id());
             with.insert(op.id());
         } else if !op.region() {

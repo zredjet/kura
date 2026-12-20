@@ -33,7 +33,8 @@ use super::cache::{
     analysis_fingerprint, node_input_fingerprints, node_need_fingerprints, quantized_output,
 };
 use super::region::{
-    Area, Base, FrameTiles, PartialValue, Rects, Spans, Tiles, frames_of, invalidate, tiles_in,
+    Area, Base, FrameTiles, PartialValue, Reach, Rects, Spans, Tiles, frames_of, invalidate,
+    tiles_in,
 };
 use super::{
     Engine, Plan, PlannedNode, apply_node, bad_input, check_node_shape, lookup, node_inputs,
@@ -302,7 +303,7 @@ impl Engine {
 
     /// 後ろからの走査（範囲の描画と見積もりが同じ部品を通る）：出力のノード `out_node` の範囲 `target` から、各ノードの要る
     /// 範囲を集める。範囲を持つノード（画像は `image_regional`、音声は `audio_ok`）は、要る範囲を値のタイル・チャンクに広げて
-    /// `reach`・`audio_reach` で入力 0 へ写す。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。当たる
+    /// 画像は各入力ポートへ `reach_for` で、音声は入力 0 へ `audio_reach` で写す。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。当たる
     /// ノード（`is_hit`）で止める。要る範囲が空でも、使い手があるノードは要る（範囲の描画を持つノードは無効なタイル・チャンク
     /// だけの値を作る。使い手は形・メタデータだけを見る）。`full` なら範囲を持つノードはない。`pad` なら（見積もりだけ）、
     /// `out_node` のほかの音声の範囲を持つノードの要る区間を、チャンクに揃えたうえで両側へ 1 チャンク広げる（流れの間の窓の
@@ -343,13 +344,17 @@ impl Engine {
                 }
                 continue;
             }
+            enum Found {
+                Image(Area, Vec<Reach>),
+                Audio(Area, Reach),
+            }
             let found = if full {
                 None
-            } else if self.image_regional(node, &in_shapes)? {
-                let reach = node
-                    .op
-                    .reach(node.params.as_ref(), &op_shapes(node, &in_shapes))?;
-                Some((round_to_tiles(&n_need, &node.inferred.shape), reach))
+            } else if let Some(reaches) = self.image_reaches(node, &in_shapes)? {
+                Some(Found::Image(
+                    round_to_tiles(&n_need, &node.inferred.shape),
+                    reaches,
+                ))
             } else if audio_ok(node, &in_shapes)? {
                 let reach = node
                     .op
@@ -360,12 +365,19 @@ impl Engine {
                 } else {
                     rounded
                 };
-                Some((rounded, reach))
+                Some(Found::Audio(rounded, reach))
             } else {
                 None
             };
             match found {
-                Some((rounded, reach)) => {
+                Some(Found::Image(rounded, reaches)) => {
+                    for (r, reach) in node.inputs.iter().zip(&reaches) {
+                        let in_need = reach.backward_in(&rounded, &node.inferred.shape);
+                        add(r, &in_need);
+                    }
+                    regional.insert(node.id, rounded);
+                }
+                Some(Found::Audio(rounded, reach)) => {
                     let in_need = reach.backward_in(&rounded, &node.inferred.shape);
                     if let Some(r) = node.inputs.first() {
                         add(r, &in_need);
@@ -396,19 +408,35 @@ impl Engine {
         })
     }
 
-    /// 画像の範囲を持つノードか（`Op::REGION` で、申告した解析がなく、`reach` が `Global` でない）。
-    fn image_regional(&self, node: &PlannedNode, in_shapes: &[Shape]) -> Result<bool, EngineError> {
+    /// 画像の範囲を持つノードなら各入力ポートの `Reach`（`Op::REGION` で、申告した解析がなく、音声でなく、
+    /// 全入力ポートの `reach_for` が `Global` でない。0 入力の `image.blank` は空の `Vec` で真。M20 段 2）。
+    fn image_reaches(
+        &self,
+        node: &PlannedNode,
+        in_shapes: &[Shape],
+    ) -> Result<Option<Vec<Reach>>, EngineError> {
         if !node.enabled
             || !node.op.region()
             || !node.needs.is_empty()
             || matches!(node.inferred.shape, Shape::Audio { .. })
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let reach = node
-            .op
-            .reach(node.params.as_ref(), &op_shapes(node, in_shapes))?;
-        Ok(reach != super::region::Reach::Global)
+        let shapes = op_shapes(node, in_shapes);
+        let mut reaches = Vec::with_capacity(node.inputs.len());
+        for port in 0..node.inputs.len() {
+            let reach = node.op.reach_for(node.params.as_ref(), &shapes, port)?;
+            if reach == Reach::Global {
+                return Ok(None);
+            }
+            reaches.push(reach);
+        }
+        Ok(Some(reaches))
+    }
+
+    /// 画像の範囲を持つノードか（`Op::REGION` で、申告した解析がなく、音声でなく、全入力ポートの `reach_for` が `Global` でない）。
+    fn image_regional(&self, node: &PlannedNode, in_shapes: &[Shape]) -> Result<bool, EngineError> {
+        Ok(self.image_reaches(node, in_shapes)?.is_some())
     }
 
     #[allow(clippy::too_many_arguments)]
