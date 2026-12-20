@@ -30,6 +30,7 @@ import {
   cancelCrop,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
+  clearNodeMaskOverlay,
   clearSelection,
   commitSelectionPolygon,
   confirmCrop,
@@ -37,6 +38,7 @@ import {
   editorFit,
   editorZoom,
   invertSelection,
+  isDraggingSelectionDraft,
   nudgeCropRect,
   popSelectionPolygonPoint,
   selectAllImage,
@@ -45,8 +47,10 @@ import {
   startCompare,
   stepEditorFrame,
   stopCompare,
+  stopMaskPaintMode,
   strokeCancel,
   toggleMaskOverlay,
+  toggleMaskOverlayTone,
   useImageStore,
 } from './imageStore';
 import { type EditorTool, type SelectionToolGroup, useToolStore } from './toolStore';
@@ -114,13 +118,16 @@ function meta(e: KeyboardEvent, key: string): boolean {
     return true;
   }
   if ((key === 'a' || e.code === 'KeyA') && !e.shiftKey) {
+    if (useImageStore.getState().maskPaintMode !== null) return true;
     return selectAllImage();
   }
   if ((key === 'd' || e.code === 'KeyD') && !e.shiftKey) {
+    if (useImageStore.getState().maskPaintMode !== null) return true;
     clearSelection();
     return true;
   }
   if ((key === 'i' || e.code === 'KeyI') && e.shiftKey) {
+    if (useImageStore.getState().maskPaintMode !== null) return true;
     invertSelection();
     return true;
   }
@@ -170,6 +177,10 @@ function preDown(e: KeyboardEvent): boolean {
         cancelSelectionDraft();
         return true;
       }
+      if (s.maskPaintMode) {
+        stopMaskPaintMode();
+        return true;
+      }
       if (s.whiteBalancePick) {
         cancelWhiteBalancePick();
         return true;
@@ -189,7 +200,9 @@ function preDown(e: KeyboardEvent): boolean {
   }
   if (!isCompareHoldKeyDown(e)) return false;
   if (isReplayed(e) || isParamDragging()) return false;
-  if (s.crop || s.drawing || s.whiteBalancePick) return false;
+  if (s.crop || s.drawing || s.whiteBalancePick || isDraggingSelectionDraft(s.selectionDraft)) {
+    return false;
+  }
   if (e.repeat) return true;
   const es = useEditorStore.getState();
   if (es.phase !== 'open') return false;
@@ -235,9 +248,12 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     if (!e.altKey && nudgeCropRect(key, e.shiftKey)) return true;
   }
   // 押している間だけの道具（メニューが送ったキーでは替えない：離したキーが来ず、戻らなくなる）
+  // 確定済みマスク筆編集（［筆で直す］）中は ⌥＝減算ブラシを優先するためスポイトにしない
   if (key === 'Alt') {
     if (isReplayed(e)) return false;
-    if (PAINTING.includes(useToolStore.getState().tool)) setTemporaryTool('eyedropper');
+    if (s.maskPaintMode === null && PAINTING.includes(useToolStore.getState().tool)) {
+      setTemporaryTool('eyedropper');
+    }
     return true;
   }
   if (e.altKey) return false;
@@ -253,6 +269,8 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   // ⑤ キャンバス側かつ有効な選択範囲あり時は選択範囲を消す（選択なし時は核の操作削除へ回す）
   if (key === 'Backspace' || key === 'Delete') {
     if (isInSidePanel(e.target)) return null;
+    // 確定済みマスク筆編集（［筆で直す］）中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
+    if (s.maskPaintMode) return true;
     if (s.selection?.active && !s.selection.empty && !s.crop && !s.compare && !s.whiteBalancePick) {
       applySelectionErase();
       return true;
@@ -270,9 +288,15 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
 
-  // 覆い表示切替（Q）
+  // 覆い表示切替（Q）：筆編集モード中は赤⇔暗幕の色調切替、確定マスク覆い表示中は覆い解除、通常時は選択覆い切替
   if (key === 'q' && !e.shiftKey) {
-    toggleMaskOverlay();
+    if (s.maskPaintMode !== null) {
+      toggleMaskOverlayTone();
+    } else if (s.nodeMaskOverlay !== null) {
+      clearNodeMaskOverlay();
+    } else {
+      toggleMaskOverlay();
+    }
     return true;
   }
 
@@ -287,7 +311,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   if (bracket !== 0) {
     const step = bracket * (e.shiftKey ? 10 : 1);
     const tools = useToolStore.getState();
-    if (tools.tool === 'selectBrush') tools.stepSelectBrushSize(step);
+    if (s.maskPaintMode !== null || tools.tool === 'selectBrush') tools.stepSelectBrushSize(step);
     else tools.stepSize(step);
     return true;
   }
@@ -335,6 +359,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (cancelSelectionDraft()) return true;
+    if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
     if (s.crop) {
       cancelCrop();

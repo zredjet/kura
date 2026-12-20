@@ -2620,3 +2620,153 @@ fn m3_and_minors_clear_stale_published_on_eval_error_and_mask_guards() {
         "2 入力 op を包む blend は拒否"
     );
 }
+
+#[test]
+fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends_at_backbone_tail()
+{
+    let env = SelEnv::new();
+    let png = make_test_rgb8_png(100, 80);
+    let id = add_png_item(&env.lib, &png, 100, 80);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 1. マスク付き調整を 1 単位追加（ノード数 4、背骨単位数 1）
+    env.sel(s, rect_op(10, 10, 30, 20, SelectionCombineMode::Replace));
+    let applied = env.step(
+        s,
+        vec![Step::ApplySelectionAdjust {
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.5 }),
+            at: None,
+        }],
+    );
+    assert!(applied.rejected.is_none());
+    let blend_id = applied.created[0];
+    assert_eq!(head_graph(&env.env(), s).unwrap().nodes.len(), 4);
+
+    // 2. C2：マスク付き調整がある文書で Step::Paint（ペン・塗りつぶし）を実行しても BadGraph にならず背骨末尾へ追加＆追記される
+    let stroke = |x: i64, y: i64| {
+        serde_json::to_value(kura_engine::paint::PaintAction::Stroke {
+            tool: kura_engine::paint::Tool::Pen,
+            color: Some(kura_engine::paint::PaintColor::Rgba([255, 0, 0, 255])),
+            blend: kura_engine::paint::Blend::Over,
+            brush: Brush {
+                shape: BrushShape::Square,
+                size: 2,
+            },
+            pixel_perfect: false,
+            frame: 0,
+            points: kura_engine::paint::PointList(vec![IPoint { x, y }]),
+        })
+        .unwrap()
+    };
+    let p1 = env.step(
+        s,
+        vec![Step::Paint {
+            actions: vec![stroke(5, 5)],
+        }],
+    );
+    assert!(
+        p1.rejected.is_none(),
+        "マスク付き文書への初回 Step::Paint が成功する: {:?}",
+        p1.rejected
+    );
+    let g_after_p1 = head_graph(&env.env(), s).unwrap();
+    assert_eq!(g_after_p1.nodes.len(), 5);
+    assert_eq!(
+        g_after_p1
+            .nodes
+            .iter()
+            .filter(|n| n.op == "paint.actions")
+            .count(),
+        1
+    );
+    let paint_id = g_after_p1
+        .nodes
+        .iter()
+        .find(|n| n.op == "paint.actions")
+        .unwrap()
+        .id;
+
+    let p2 = env.step(
+        s,
+        vec![Step::Paint {
+            actions: vec![stroke(15, 15)],
+        }],
+    );
+    assert!(
+        p2.rejected.is_none(),
+        "連続 Step::Paint は既存背骨末尾 paint.actions へ追記される: {:?}",
+        p2.rejected
+    );
+    let g_after_p2 = head_graph(&env.env(), s).unwrap();
+    assert_eq!(g_after_p2.nodes.len(), 5);
+    assert_eq!(
+        g_after_p2
+            .nodes
+            .iter()
+            .find(|n| n.id == paint_id)
+            .unwrap()
+            .params["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 3. C1：下流に有効な幾何操作（image.flip）を足すと Step::PaintNodeMask が拒否され、無効化すると再び許可される
+    let add_flip = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 2,
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({ "axis": "horizontal" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(add_flip.rejected.is_none());
+    let flip_id = add_flip.created[0];
+
+    let rej_paint = env.step(
+        s,
+        vec![Step::PaintNodeMask {
+            node: blend_id,
+            actions: vec![mask_stroke_json(MaskPaintMode::Add, &[(20, 20)], 4)],
+        }],
+    );
+    assert!(
+        rej_paint.rejected.is_some(),
+        "下流に有効な image.flip があるノードへの PaintNodeMask は拒否される"
+    );
+
+    // flip を無効化すれば座標系が恒等に戻るため PaintNodeMask が通る
+    let disable_flip = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::SetEnabled {
+                node: flip_id,
+                enabled: false,
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(disable_flip.rejected.is_none());
+    let ok_paint = env.step(
+        s,
+        vec![Step::PaintNodeMask {
+            node: blend_id,
+            actions: vec![mask_stroke_json(MaskPaintMode::Add, &[(20, 20)], 4)],
+        }],
+    );
+    assert!(
+        ok_paint.rejected.is_none(),
+        "下流幾何が無効化されれば PaintNodeMask が再び成功する: {:?}",
+        ok_paint.rejected
+    );
+}

@@ -25,6 +25,7 @@ import {
   type EditImageNodeInfoDto,
   type EditImageView,
   type EditImageViewport,
+  type EditMaskViewDto,
   type EditSelectionCombineDto,
   type EditSelectionDto,
   type EditSelectionOpDto,
@@ -32,6 +33,7 @@ import {
   type EditStepDto,
   type EditUnmanagedColorProfileDto,
   histogramEdit,
+  maskViewEdit,
   sampleEdit,
   selectionOpEdit,
 } from '../../../ipc/edit';
@@ -40,6 +42,12 @@ import { isIpcError } from '../../../ipc/result';
 import { type Brush, packPoints, type Point } from '../../../lib/paint';
 import { notify } from '../../../stores/noticeStore';
 import {
+  findUnitForNode,
+  hasDownstreamGeometry,
+  parseBackboneUnits,
+  unitDisplayName,
+} from '../backboneUnits';
+import {
   applyWhiteBalancePick,
   type EditorAdapter,
   type EditorAdapterContext,
@@ -47,7 +55,7 @@ import {
   type EditorDoc,
   useEditorStore,
 } from '../editorStore';
-import { defaultParams, hasLaterGeometry, opName, opSpec, paramsOf } from '../opsCatalog';
+import { defaultParams, opName, opSpec, paramsOf } from '../opsCatalog';
 import { addSteps, commitStep } from '../paramSend';
 import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
@@ -131,6 +139,26 @@ export type SelectionDraft =
 
 /** 覆い表示の色調（半透明赤 `--mask-overlay` または無彩色暗幕 `--mask-overlay-scrim`）。 */
 export type MaskOverlayTone = 'red' | 'scrim';
+
+/** 確定済みマスク付き操作のキャンバス覆い表示（M21 段 6。`［キャンバスに覆いを表示］`・`［筆で直す］`）。 */
+export interface NodeMaskOverlayState {
+  /** 対象背骨代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
+  node: number;
+  /** `edit_mask_view` が返した最新のマスクタイル情報（取得中は null）。 */
+  view: EditMaskViewDto | null;
+  /** 取得したときのメイン表示の rev（版・段ズレによる無駄な再取得を防ぐ）。 */
+  forViewRev: number | null;
+  /** 取得したときのメイン表示の level。 */
+  forViewLevel: number | null;
+}
+
+/** 確定済みマスクの筆編集モード（M21 段 6。`［筆で直す］`）。 */
+export interface MaskPaintModeState {
+  /** 対象背骨代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
+  node: number;
+  /** 筆編集モードへ入る前からこのノードのキャンバス覆い表示が ON だったか（終了時に復元する）。 */
+  hadNodeOverlay: boolean;
+}
 
 /** 複数フレーム画像（`ValueKind::Frames`）か。選択範囲・マスク操作は 1 枚画像専用。 */
 export function isMultiFrameImage(
@@ -233,6 +261,10 @@ export interface ImageEditorState {
   colorRangeLive: boolean;
   /** キャンバスで作成中の仮選択範囲（矩形・楕円・投げ縄・多角形・筆）。 */
   selectionDraft: SelectionDraft | null;
+  /** 確定済みマスク付き操作のキャンバス覆い表示（M21 段 6）。 */
+  nodeMaskOverlay: NodeMaskOverlayState | null;
+  /** 確定済みマスクの筆編集モード（M21 段 6。`［筆で直す］`）。 */
+  maskPaintMode: MaskPaintModeState | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -260,6 +292,8 @@ function initialState(pixelArt: boolean): ImageEditorState {
     colorRangeColor: null,
     colorRangeLive: false,
     selectionDraft: null,
+    nodeMaskOverlay: null,
+    maskPaintMode: null,
   };
 }
 
@@ -267,11 +301,19 @@ export const useImageStore = create<ImageEditorState>(() => initialState(false))
 
 // ===== 純粋な関数 =====
 
-/** 編集中のノード（末尾が有効な描画なら、その ID。Rust のキャッシュに入力を固定する）。 */
+/** 編集中のノード（背骨末尾が有効な描画なら、その ID。Rust のキャッシュに入力を固定する。M21 段 6 C2）。 */
 export function focusNode(doc: EditorDoc): number | null {
-  const last = doc.order[doc.order.length - 1];
-  const node = last === undefined ? undefined : doc.nodes[last];
+  const units = parseBackboneUnits(doc);
+  const lastRep = units[units.length - 1]?.repId;
+  const node = lastRep === undefined ? undefined : doc.nodes[lastRep];
   return node && node.op === 'paint.actions' && node.enabled ? node.id : null;
+}
+
+/** 指定ノードより後ろの背骨に有効な幾何・スプライト操作（座標系変換）があるか。 */
+export function hasDownstreamGeometryForNode(doc: EditorDoc, nodeId: number): boolean {
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, nodeId);
+  return unit !== null && hasDownstreamGeometry(units, doc, unit.index + 1);
 }
 
 /** 表示の結果の要約。 */
@@ -392,7 +434,7 @@ function enqueueSerial<R>(
 }
 
 /** ポインタドラッグ中の選択仮描画か（多角形のクリック待ちは含まない）。 */
-function isDraggingSelectionDraft(draft: SelectionDraft | null): boolean {
+export function isDraggingSelectionDraft(draft: SelectionDraft | null): boolean {
   return draft !== null && draft.kind !== 'polygon';
 }
 
@@ -405,6 +447,8 @@ let outputHistSeq = 0;
 let nodeHistSeq = 0;
 /** 比較表示の問い合わせの番号（`RequestQueue` とは完全に独立。C1/C2）。 */
 let compareSeq = 0;
+/** 確定済みマスクのキャンバス覆い表示問い合わせ番号（M21 段 6）。 */
+let nodeMaskSeq = 0;
 /** supersede (`null`) 時の短い自動再試行タイマー（最大 3 回）。 */
 let outputHistTimer: ReturnType<typeof setTimeout> | null = null;
 let nodeHistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -509,6 +553,37 @@ function createImageAdapter(
     lastSelectionScale: null,
   };
   current = img;
+  // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で確定マスク筆編集／覆い表示を確実に解除する
+  const unsubEditor = useEditorStore.subscribe((st, prev) => {
+    if (live() !== img) return;
+    if (st.panel !== 'ops') {
+      if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
+      if (useImageStore.getState().nodeMaskOverlay) clearNodeMaskOverlay();
+      return;
+    }
+    if (st.selected === prev.selected && st.doc === prev.doc) return;
+    const imgSt = useImageStore.getState();
+    if (!imgSt.maskPaintMode && !imgSt.nodeMaskOverlay) return;
+    const units = parseBackboneUnits(st.doc);
+    const selectedRep = findUnitForNode(units, st.selected)?.repId ?? null;
+    if (
+      imgSt.maskPaintMode &&
+      (imgSt.maskPaintMode.node !== selectedRep ||
+        !st.doc.nodes[imgSt.maskPaintMode.node] ||
+        hasDownstreamGeometryForNode(st.doc, imgSt.maskPaintMode.node))
+    ) {
+      stopMaskPaintMode();
+    }
+    const after = useImageStore.getState();
+    if (
+      after.nodeMaskOverlay &&
+      (after.nodeMaskOverlay.node !== selectedRep ||
+        !st.doc.nodes[after.nodeMaskOverlay.node] ||
+        hasDownstreamGeometryForNode(st.doc, after.nodeMaskOverlay.node))
+    ) {
+      clearNodeMaskOverlay();
+    }
+  });
   return {
     unifiedHistory: true,
     runSerialized: (fn, options) => enqueueSerial(img, fn, options?.supersedePreview ?? true),
@@ -647,6 +722,29 @@ function createImageAdapter(
       // 待機中の WB スポイト対象ノードが消えていたら解除する
       const wb = useImageStore.getState().whiteBalancePick;
       if (wb && !doc.order.includes(wb.node)) cancelWhiteBalancePick();
+      // 確定マスク筆編集モード・キャンバス覆い表示の対象ノード消失・下流幾何付与・版更新・段変化を追従する（M21 段 6）
+      const stAfter = useImageStore.getState();
+      if (
+        stAfter.maskPaintMode &&
+        (!doc.nodes[stAfter.maskPaintMode.node] ||
+          hasDownstreamGeometryForNode(doc, stAfter.maskPaintMode.node))
+      ) {
+        stopMaskPaintMode();
+      }
+      const nmo = useImageStore.getState().nodeMaskOverlay;
+      if (nmo) {
+        if (!doc.nodes[nmo.node] || hasDownstreamGeometryForNode(doc, nmo.node)) {
+          ++nodeMaskSeq;
+          useImageStore.setState({ nodeMaskOverlay: null });
+        } else if (
+          stAfter.view !== null &&
+          (nmo.view === null ||
+            nmo.forViewRev !== stAfter.view.rev ||
+            nmo.forViewLevel !== stAfter.view.level)
+        ) {
+          void requestNodeMaskOverlay(nmo.node);
+        }
+      }
     },
     beforeSteps() {
       if (useImageStore.getState().crop) cancelCrop();
@@ -671,7 +769,9 @@ function createImageAdapter(
       return defaultParams(desc, atEnd ? (crop ? crop.output : outputSize()) : null);
     },
     dispose(closing) {
+      unsubEditor();
       ++compareSeq;
+      ++nodeMaskSeq;
       ++outputHistSeq;
       ++nodeHistSeq;
       img.selectionSeq++;
@@ -706,6 +806,7 @@ export function startCrop(): void {
   const img = opened();
   const s = useEditorStore.getState();
   if (!img || s.phase !== 'open' || useImageStore.getState().crop) return;
+  if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
   if (useImageStore.getState().selectionDraft) useImageStore.setState({ selectionDraft: null });
   if (useImageStore.getState().compare) stopCompare();
   strokeCancel();
@@ -717,7 +818,7 @@ export function startCrop(): void {
     pick(s.selected) ??
     [...s.doc.order].reverse().find((id) => s.doc.nodes[id]?.op === 'image.crop') ??
     null;
-  if (node !== null && hasLaterGeometry(s.doc, node)) {
+  if (node !== null && hasDownstreamGeometryForNode(s.doc, node)) {
     useEditorStore.setState({ selected: node, panel: 'ops' });
     notify(t.cropUseParams);
     return;
@@ -795,7 +896,9 @@ export function confirmCrop(): void {
     const desc = opSpec('image.crop');
     if (desc) {
       steps.push(
-        ...addSteps(s.doc.order.length, desc.id, desc.version, { rect: { ...crop.rect } }),
+        ...addSteps(parseBackboneUnits(s.doc).length, desc.id, desc.version, {
+          rect: { ...crop.rect },
+        }),
       );
       selectCreated = true;
     }
@@ -829,6 +932,7 @@ export function selectTool(tool: EditorTool): void {
     notify(t.selection.framesUnavailable);
     return;
   }
+  if (s.maskPaintMode) stopMaskPaintMode();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
   if (tool === 'crop') {
@@ -1244,8 +1348,8 @@ export function clearSelection(): void {
   void runSelectionOp({ type: 'clear' });
 }
 
-/** 選択範囲へマスク付き調整・効果を 1 手で適用する（末尾へ挿入・追加した調整ノードを選択）。 */
-export function applySelectionAdjust(opId: string): boolean {
+/** 選択範囲へマスク付き調整・効果を 1 手で適用する（`at: null` で末尾、数値指定で背骨単位位置へ挿入・追加した調整ノードを選択）。 */
+export function applySelectionAdjust(opId: string, at: number | null = null): boolean {
   const img = opened();
   const desc = opSpec(opId);
   const sel = useImageStore.getState().selection;
@@ -1259,7 +1363,7 @@ export function applySelectionAdjust(opId: string): boolean {
           op: desc.id,
           v: desc.version,
           params,
-          at: null,
+          at,
         },
       },
     ],
@@ -1321,6 +1425,165 @@ export function applySelectionCrop(): boolean {
   });
 }
 
+// ===== 確定済みマスクのキャンバス覆い・選択範囲復元・筆で直す・マスクを外す（M21 段 6） =====
+
+/** 確定済みマスク付き操作のマスクタイルを `edit_mask_view` で取得し、キャンバス覆い表示へ反映する。 */
+export async function requestNodeMaskOverlay(repId: number): Promise<EditMaskViewDto | null> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return null;
+  if (isMultiFrameImage(useImageStore.getState().view, useEditorStore.getState().source)) {
+    return null;
+  }
+  const seq = ++nodeMaskSeq;
+  const vp = img.controller.viewport();
+  const mainView = useImageStore.getState().view;
+  const reqRev = mainView?.rev ?? null;
+  const reqLevel = mainView?.level ?? null;
+  try {
+    const res = await maskViewEdit(session, repId, vp);
+    if (live() !== img || seq !== nodeMaskSeq) return null;
+    const cur = useImageStore.getState().nodeMaskOverlay;
+    if (!cur || cur.node !== repId) return null;
+    if (res.type === 'shown') {
+      useImageStore.setState({
+        nodeMaskOverlay: {
+          node: repId,
+          view: res.view,
+          forViewRev: reqRev ?? res.view.rev,
+          forViewLevel: reqLevel ?? res.view.level,
+        },
+      });
+      return res.view;
+    }
+    if (res.type === 'failed') {
+      notify(res.problem.message);
+      useImageStore.setState({ nodeMaskOverlay: null });
+    }
+    return null;
+  } catch (error) {
+    if (live() !== img || seq !== nodeMaskSeq) return null;
+    notify(t.selection.maskViewFailed(isIpcError(error) ? error.message : String(error)));
+    return null;
+  }
+}
+
+/** 確定済みマスク付き操作のキャンバス覆い表示を切り替える（`［キャンバスに覆いを表示］`）。 */
+export function toggleNodeMaskOverlay(repId: number): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) return;
+  if (s.nodeMaskOverlay?.node === repId) {
+    if (s.maskPaintMode?.node === repId) return;
+    ++nodeMaskSeq;
+    useImageStore.setState({ nodeMaskOverlay: null });
+    return;
+  }
+  if (!es.doc.nodes[repId] || hasDownstreamGeometryForNode(es.doc, repId)) return;
+  useImageStore.setState({
+    nodeMaskOverlay: { node: repId, view: null, forViewRev: null, forViewLevel: null },
+  });
+  void requestNodeMaskOverlay(repId);
+}
+
+/** 確定済みマスクのキャンバス覆い表示を消す（別操作への切替等）。 */
+export function clearNodeMaskOverlay(): void {
+  if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
+  if (!useImageStore.getState().nodeMaskOverlay) return;
+  ++nodeMaskSeq;
+  useImageStore.setState({ nodeMaskOverlay: null });
+}
+
+/** 確定済みマスクの筆編集モード（`［筆で直す］`）を開始する。自動でキャンバス覆い表示を ON にする。 */
+export function startMaskPaintMode(repId: number): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.selection.framesUnavailable);
+    return;
+  }
+  if (!es.doc.nodes[repId] || hasDownstreamGeometryForNode(es.doc, repId)) return;
+  if (s.crop) cancelCrop();
+  if (s.whiteBalancePick) cancelWhiteBalancePick();
+  if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  strokeCancel();
+  const hadNodeOverlay =
+    s.maskPaintMode?.node === repId
+      ? s.maskPaintMode.hadNodeOverlay
+      : s.nodeMaskOverlay?.node === repId;
+  useImageStore.setState({
+    maskPaintMode: { node: repId, hadNodeOverlay },
+    nodeMaskOverlay:
+      s.nodeMaskOverlay?.node === repId
+        ? s.nodeMaskOverlay
+        : { node: repId, view: null, forViewRev: null, forViewLevel: null },
+  });
+  void requestNodeMaskOverlay(repId);
+}
+
+/** 確定済みマスクの筆編集モードを終了する（`［完了］`・`Esc`・別道具選択・別操作選択・ノード削除時）。 */
+export function stopMaskPaintMode(): boolean {
+  const mode = useImageStore.getState().maskPaintMode;
+  if (!mode) return false;
+  const s = useImageStore.getState();
+  const patch: Partial<ImageEditorState> = { maskPaintMode: null };
+  if (s.selectionDraft?.kind === 'brush') patch.selectionDraft = null;
+  if (!mode.hadNodeOverlay && s.nodeMaskOverlay?.node === mode.node) {
+    ++nodeMaskSeq;
+    patch.nodeMaskOverlay = null;
+  }
+  useImageStore.setState(patch);
+  return true;
+}
+
+/** 確定済みマスクの筆編集ストロークを `Step::PaintNodeMask` 1 手として送信する。 */
+export function commitNodeMaskBrush(
+  repId: number,
+  mode: SelectBrushMode,
+  brush: Brush,
+  points: readonly Point[],
+): boolean {
+  const img = opened();
+  if (!img || points.length === 0) return false;
+  return img.ctx.push([
+    {
+      step: {
+        type: 'paintNodeMask',
+        node: repId,
+        actions: [
+          {
+            mode,
+            value: 255,
+            brush: { shape: brush.shape, size: brush.size },
+            points: packPoints(points),
+          },
+        ],
+      },
+    },
+  ]);
+}
+
+/** 確定済みマスクを画面の選択範囲へ戻す（`SelectionOp::LoadFromNode`、`serialTail` 直列化）。 */
+export function loadSelectionFromNode(repId: number): Promise<EditSelectionDto | null> {
+  if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
+  return runSelectionOp({ type: 'loadFromNode', node: repId, combine: 'replace' });
+}
+
+/** マスク付き調整ダイヤモンドのマスクと `layer.blend` を外し、調整ノードを背骨へ昇格する（`Step::RemoveNodeMask` 1 手）。 */
+export function removeNodeMask(blendId: number): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  if (s.maskPaintMode?.node === blendId) stopMaskPaintMode();
+  if (s.nodeMaskOverlay?.node === blendId) {
+    ++nodeMaskSeq;
+    useImageStore.setState({ nodeMaskOverlay: null });
+  }
+  return img.ctx.push([{ step: { type: 'removeNodeMask', node: blendId } }], {
+    selectCreated: true,
+  });
+}
+
 // ===== 比較表示（M19 段 7。C1/C2/M2：通常表示・RequestQueue とは完全に独立） =====
 
 /**
@@ -1345,7 +1608,8 @@ export async function startCompare(
     if (nodeId === null) return;
     const node = es.doc.nodes[nodeId];
     if (!node) return;
-    targetOpName = opName(node.op);
+    const unit = findUnitForNode(parseBackboneUnits(es.doc), nodeId);
+    targetOpName = unit ? unitDisplayName(unit, es.doc) : opName(node.op);
   }
   useImageStore.setState({
     compare: { mode, node: nodeId, source, opName: targetOpName },
@@ -1421,6 +1685,7 @@ export function toggleWhiteBalancePick(nodeId: number): void {
   }
   const img = opened();
   if (!img) return;
+  if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
   if (useImageStore.getState().selectionDraft) useImageStore.setState({ selectionDraft: null });
   if (useImageStore.getState().crop) cancelCrop();
   strokeCancel();

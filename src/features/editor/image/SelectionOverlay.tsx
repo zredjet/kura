@@ -28,9 +28,10 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 動く点線（60fps rAF）を回すべき状態か（筆で選ぶ仮描き単独・比較ホールド・切り抜き中は回さない）。 */
+/** 動く点線（60fps rAF）を回すべき状態か（ノード覆い表示・筆で直す・筆仮描き単独・比較ホールド・切り抜き中は回さない）。 */
 function needsAntsAnimation(st: ImageEditorState, reduced: boolean): boolean {
   if (reduced || st.compare !== null || st.crop !== null) return false;
+  if (st.nodeMaskOverlay !== null || st.maskPaintMode !== null) return false;
   if (st.selection?.active && !st.selection.empty) return true;
   return st.selectionDraft !== null && st.selectionDraft.kind !== 'brush';
 }
@@ -61,6 +62,7 @@ export function SelectionOverlay() {
     if (!host) return;
 
     const cache = new SelectionTileCache();
+    const nodeMaskCache = new SelectionTileCache();
     let cssWidth = 0;
     let cssHeight = 0;
     let currentDpr = safeDpr();
@@ -114,6 +116,8 @@ export function SelectionOverlay() {
         maskOverlay: st.maskOverlay,
         maskOverlayTone: st.maskOverlayTone,
         cache,
+        nodeMaskView: st.nodeMaskOverlay?.view ?? null,
+        nodeMaskCache,
         colors: ensureColors(),
         dashOffset: reduced ? 0 : phase,
       });
@@ -130,11 +134,14 @@ export function SelectionOverlay() {
 
     const syncCache = () => {
       const st = useImageStore.getState();
-      cache.sync(session, st.selection, scheduleTilePaint, {
+      const vp = {
         transform: controller.transform,
         stageCss: { w: cssWidth, h: cssHeight },
         imageSize: imageSizeOf(st),
-      });
+      };
+      const nodeView = st.nodeMaskOverlay?.view ?? null;
+      cache.sync(session, st.selection, scheduleTilePaint, vp);
+      nodeMaskCache.syncMaskView(session, nodeView, scheduleTilePaint, vp);
     };
 
     const stopLoop = () => {
@@ -183,11 +190,16 @@ export function SelectionOverlay() {
         st.selectionDraft !== prev.selectionDraft ||
         st.maskOverlay !== prev.maskOverlay ||
         st.maskOverlayTone !== prev.maskOverlayTone ||
+        st.nodeMaskOverlay !== prev.nodeMaskOverlay ||
         st.compare !== prev.compare ||
         st.crop !== prev.crop ||
         st.view !== prev.view;
       if (!changed) return;
-      if (st.selection !== prev.selection || st.view !== prev.view) {
+      if (
+        st.selection !== prev.selection ||
+        st.nodeMaskOverlay !== prev.nodeMaskOverlay ||
+        st.view !== prev.view
+      ) {
         syncCache();
       }
       syncAnimation(st);
@@ -233,6 +245,7 @@ export function SelectionOverlay() {
       observer.disconnect();
       mq?.removeEventListener?.('change', onMotionChange);
       cache.clear();
+      nodeMaskCache.clear();
     };
   }, [openId, session]);
 

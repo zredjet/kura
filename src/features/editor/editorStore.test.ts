@@ -9,6 +9,7 @@ import {
   type EditSelectionDto,
   type EditSelectionResultDto,
   histogramEdit,
+  maskViewEdit,
   openEdit,
   sampleEdit,
   selectionOpEdit,
@@ -24,6 +25,7 @@ import { openEditor } from './editorKinds';
 import {
   addOp,
   applyDocDelta,
+  applyPreset,
   autoAdjustNode,
   canSaveEditor,
   closeEditor,
@@ -31,11 +33,14 @@ import {
   editorUndo,
   hasUnsavedChanges,
   isDocStep,
+  moveNodeTo,
   moveSelected,
   refreshEditorView,
   removeNode,
   selectAdjacent,
+  selectNode,
   sendParam,
+  toggleEditorInfo,
   useEditorStore,
 } from './editorStore';
 import {
@@ -44,6 +49,7 @@ import {
   applySelectionFill,
   cancelCrop,
   cancelSelectionRefine,
+  commitNodeMaskBrush,
   commitSelectionPolygon,
   commitSelectionRect,
   confirmCrop,
@@ -51,9 +57,11 @@ import {
   fillAt,
   focusNode,
   HISTOGRAM_OPEN_KEY,
+  loadSelectionFromNode,
   nudgeCropRect,
   pickWhiteBalanceAt,
   previewSelectionRefine,
+  removeNodeMask,
   requestHistogram,
   requestNodeHistogram,
   sampleAt,
@@ -64,9 +72,11 @@ import {
   setSelectionDraft,
   startCompare,
   startCrop,
+  startMaskPaintMode,
   stopCompare,
   strokeEnd,
   strokeStart,
+  toggleNodeMaskOverlay,
   toggleWhiteBalancePick,
   useImageStore,
 } from './image/imageStore';
@@ -79,6 +89,23 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   viewEdit: vi.fn(),
   sampleEdit: vi.fn(),
   selectionOpEdit: vi.fn(),
+  maskViewEdit: vi.fn(async () => ({
+    type: 'shown',
+    view: {
+      key: 'cafebabe01234567',
+      rev: 1,
+      node: 4,
+      level: 0,
+      fullWidth: 64,
+      fullHeight: 32,
+      width: 64,
+      height: 32,
+      tile: 256,
+      tiles: [],
+      empty: true,
+      ms: 0.3,
+    },
+  })),
   histogramEdit: vi.fn(async () => null),
   compareViewEdit: vi.fn(async () => ({
     type: 'shown',
@@ -1683,5 +1710,273 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
       expect.anything(),
     );
     expect(useImageStore.getState().selection?.gen).toBe(7);
+  });
+
+  it('マスク付き調整ダイヤモンドを含む文書で背骨単位の移動・削除・挿入・プリセットが代表 ID と背骨インデックスを送る（M21 段 6）', async () => {
+    const dagDoc = {
+      order: [1, 2, 3, 4, 5],
+      nodes: {
+        1: {
+          id: 1,
+          op: 'mask.shape',
+          v: 1,
+          enabled: true,
+          inputs: [{ from: 'input' as const, id: 0 }],
+          params: {},
+          log: null,
+        },
+        2: {
+          id: 2,
+          op: 'mask.refine',
+          v: 1,
+          enabled: true,
+          inputs: [{ from: 'node' as const, id: 1 }],
+          params: { morph: 0, feather: 0, invert: false },
+          log: null,
+        },
+        3: {
+          id: 3,
+          op: 'adjust.exposure',
+          v: 1,
+          enabled: true,
+          inputs: [{ from: 'input' as const, id: 0 }],
+          params: { ev: 0.5 },
+          log: null,
+        },
+        4: {
+          id: 4,
+          op: 'layer.blend',
+          v: 1,
+          enabled: true,
+          inputs: [
+            { from: 'input' as const, id: 0 },
+            { from: 'node' as const, id: 3 },
+            { from: 'node' as const, id: 2 },
+          ],
+          params: { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 } },
+          log: null,
+        },
+        5: {
+          id: 5,
+          op: 'image.flip',
+          v: 1,
+          enabled: true,
+          inputs: [{ from: 'node' as const, id: 4 }],
+          params: { axis: 'horizontal' },
+          log: null,
+        },
+      },
+      outputs: [
+        {
+          id: 0,
+          from: { from: 'node' as const, id: 5 },
+          format: { type: 'keep' as const },
+          quantize: null,
+          expand: { type: 'one' as const },
+        },
+      ],
+    };
+    useEditorStore.setState({ doc: dagDoc, selected: 3 });
+
+    // ↑↓ で 2 単位（露出 3 ⇔ 反転 5）間を行き来し、内部ノード 1/2/4 へ迷い込まない
+    selectAdjacent(1);
+    expect(useEditorStore.getState().selected).toBe(5);
+    selectAdjacent(-1);
+    expect(useEditorStore.getState().selected).toBe(3);
+
+    // 露出（id=3）を選択中に addOp / applyPreset → 背骨位置 at = 1（4 ノード目の doc.order index=3 ではない！）
+    addOp('adjust.tone');
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      expect.objectContaining({
+        type: 'commit',
+        edit: expect.objectContaining({ type: 'addNode', at: 1, op: 'adjust.tone' }),
+      }),
+    ]);
+
+    vi.mocked(stepEdit).mockClear();
+    useEditorStore.setState({ doc: dagDoc, selected: 3 });
+    applyPreset(99);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      { type: 'applyPreset', recipeId: 99, at: 1 },
+    ]);
+
+    // 露出（id=3）の並べ替え → 代表ノード node = 4、背骨位置 to = 1
+    vi.mocked(stepEdit).mockClear();
+    useEditorStore.setState({ doc: dagDoc, selected: 3 });
+    moveSelected(1);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      { type: 'commit', edit: { type: 'moveNode', node: 4, to: 1 }, mode: 'step' },
+    ]);
+
+    vi.mocked(stepEdit).mockClear();
+    useEditorStore.setState({ doc: dagDoc, selected: 3 });
+    moveNodeTo(3, 1);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      { type: 'commit', edit: { type: 'moveNode', node: 4, to: 1 }, mode: 'step' },
+    ]);
+
+    // 露出（id=3）の削除 → 代表ノード node = 4、選択は次の単位 5 へ移る
+    vi.mocked(stepEdit).mockClear();
+    useEditorStore.setState({ doc: dagDoc, selected: 3 });
+    removeNode(3);
+    expect(useEditorStore.getState().selected).toBe(5);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      { type: 'commit', edit: { type: 'removeNode', node: 4 }, mode: 'step' },
+    ]);
+  });
+
+  it('確定済みマスクの筆編集・マスク解除・選択復元・キャンバス覆い表示の IPC を正しく送る（M21 段 6）', async () => {
+    vi.mocked(stepEdit).mockResolvedValue(result({ created: [3] }));
+    expect(
+      commitNodeMaskBrush(4, 'add', { shape: 'circle', size: 12 }, [
+        [2, 3],
+        [4, 5],
+      ]),
+    ).toBe(true);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
+      {
+        type: 'paintNodeMask',
+        node: 4,
+        actions: [
+          {
+            mode: 'add',
+            value: 255,
+            brush: { shape: 'circle', size: 12 },
+            points: expect.any(String),
+          },
+        ],
+      },
+    ]);
+
+    vi.mocked(stepEdit).mockClear();
+    expect(removeNodeMask(4)).toBe(true);
+    await flush();
+    expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([{ type: 'removeNodeMask', node: 4 }]);
+
+    vi.mocked(selectionOpEdit).mockResolvedValueOnce({
+      type: 'shown',
+      selection: activeSel({ gen: 9 }),
+    });
+    await loadSelectionFromNode(4);
+    expect(selectionOpEdit).toHaveBeenCalledWith(
+      'aa01',
+      { type: 'loadFromNode', node: 4, combine: 'replace' },
+      expect.anything(),
+    );
+    expect(useImageStore.getState().selection?.gen).toBe(9);
+
+    useEditorStore.setState({
+      doc: {
+        order: [1, 2, 3, 4],
+        nodes: {
+          1: {
+            id: 1,
+            op: 'mask.shape',
+            v: 1,
+            enabled: true,
+            inputs: [{ from: 'input' as const, id: 0 }],
+            params: {},
+            log: null,
+          },
+          2: {
+            id: 2,
+            op: 'mask.refine',
+            v: 1,
+            enabled: true,
+            inputs: [{ from: 'node' as const, id: 1 }],
+            params: { morph: 0, feather: 0, invert: false },
+            log: null,
+          },
+          3: {
+            id: 3,
+            op: 'adjust.exposure',
+            v: 1,
+            enabled: true,
+            inputs: [{ from: 'input' as const, id: 0 }],
+            params: { ev: 0.5 },
+            log: null,
+          },
+          4: {
+            id: 4,
+            op: 'layer.blend',
+            v: 1,
+            enabled: true,
+            inputs: [
+              { from: 'input' as const, id: 0 },
+              { from: 'node' as const, id: 3 },
+              { from: 'node' as const, id: 2 },
+            ],
+            params: { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 } },
+            log: null,
+          },
+        },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node' as const, id: 4 },
+            format: { type: 'keep' as const },
+            quantize: null,
+            expand: { type: 'one' as const },
+          },
+        ],
+      },
+      selected: 3,
+      panel: 'ops',
+    });
+
+    toggleNodeMaskOverlay(4);
+    await flush();
+    expect(maskViewEdit).toHaveBeenCalledWith('aa01', 4, expect.objectContaining({ frame: 0 }));
+    expect(useImageStore.getState().nodeMaskOverlay?.node).toBe(4);
+    expect(useImageStore.getState().nodeMaskOverlay?.view?.key).toBe('cafebabe01234567');
+
+    // M2：⌘I で右パネルを「情報」へ切り替えると maskPaintMode と nodeMaskOverlay が両方自動解除される
+    startMaskPaintMode(4);
+    expect(useImageStore.getState().maskPaintMode?.node).toBe(4);
+    toggleEditorInfo();
+    expect(useEditorStore.getState().panel).toBe('info');
+    expect(useImageStore.getState().maskPaintMode).toBeNull();
+    expect(useImageStore.getState().nodeMaskOverlay).toBeNull();
+
+    // パネルを操作へ戻し、選択を外しても nodeMaskOverlay が自動解除される
+    toggleEditorInfo();
+    toggleNodeMaskOverlay(4);
+    expect(useImageStore.getState().nodeMaskOverlay?.node).toBe(4);
+    selectNode(null);
+    expect(useImageStore.getState().nodeMaskOverlay).toBeNull();
+
+    // C2：背骨末尾の有効 paint.actions はマスク付き調整の後でも focusNode で正しく返る
+    expect(
+      focusNode({
+        order: [1, 2, 3, 4, 5],
+        nodes: {
+          ...useEditorStore.getState().doc.nodes,
+          5: {
+            id: 5,
+            op: 'paint.actions',
+            v: 1,
+            enabled: true,
+            inputs: [{ from: 'node' as const, id: 4 }],
+            params: { actions: [] },
+            log: null,
+          },
+        },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node' as const, id: 5 },
+            format: { type: 'keep' as const },
+            quantize: null,
+            expand: { type: 'one' as const },
+          },
+        ],
+      }),
+    ).toBe(5);
   });
 });

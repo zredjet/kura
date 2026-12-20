@@ -1815,10 +1815,12 @@ fn commit_doc_checked(
     Ok(c)
 }
 
-/// 描画の動作を 1 手にする手（[`Step::Paint`]）：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。
+/// 描画の動作を 1 手にする手（[`Step::Paint`]）：背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す。
 pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edit, EngineError> {
     const OP: &str = "paint.actions";
-    if let Some(last) = head.nodes().last()
+    let chain = head.backbone_chain()?;
+    if let Some(&last_id) = chain.last()
+        && let Some(last) = head.node(last_id)
         && last.op == OP
         && last.enabled
     {
@@ -1833,7 +1835,7 @@ pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edi
         .current_version(OP)
         .ok_or_else(|| EngineError::Internal(format!("{OP} がありません")))?;
     Ok(Edit::AddNode {
-        at: head.node_count(),
+        at: chain.len(),
         op: OP.into(),
         v,
         params: serde_json::json!({ "actions": actions }),

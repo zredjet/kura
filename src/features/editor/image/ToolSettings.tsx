@@ -49,6 +49,7 @@ import {
   setCropRect,
   setEditorFrame,
   stepEditorFrame,
+  stopMaskPaintMode,
   syncStageFocus,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
@@ -317,11 +318,27 @@ function SelectionCombineGroup() {
   );
 }
 
+/** 覆いの色調切替ボタン（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
+function MaskOverlayToneButton() {
+  const tone = useImageStore((s) => s.maskOverlayTone);
+  const toneLabel = tone === 'red' ? t.selection.overlayToneToScrim : t.selection.overlayToneToRed;
+  return (
+    <button
+      type="button"
+      className={styles.overlayToneBtn}
+      aria-pressed={tone === 'scrim'}
+      aria-label={toneLabel}
+      title={toneLabel}
+      onClick={toggleMaskOverlayTone}
+    >
+      <span className={styles.overlayToneDot} data-tone={tone} aria-hidden="true" />
+    </button>
+  );
+}
+
 /** 覆い表示（Q）トグルボタンと色調切替（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
 function MaskOverlayToggle() {
   const on = useImageStore((s) => s.maskOverlay);
-  const tone = useImageStore((s) => s.maskOverlayTone);
-  const toneLabel = tone === 'red' ? t.selection.overlayToneToScrim : t.selection.overlayToneToRed;
   return (
     <span className={styles.overlayGroup}>
       <button
@@ -342,16 +359,7 @@ function MaskOverlayToggle() {
           {t.selection.overlayKey}
         </span>
       </button>
-      <button
-        type="button"
-        className={styles.overlayToneBtn}
-        aria-pressed={tone === 'scrim'}
-        aria-label={toneLabel}
-        title={toneLabel}
-        onClick={toggleMaskOverlayTone}
-      >
-        <span className={styles.overlayToneDot} data-tone={tone} aria-hidden="true" />
-      </button>
+      <MaskOverlayToneButton />
     </span>
   );
 }
@@ -870,15 +878,21 @@ export function ToolSettings() {
   const colorSpace = view?.colorSpace ?? 'srgb';
   const crop = useImageStore((s) => s.crop);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
+  const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const selection = useImageStore((s) => s.selection);
   const colorRangeColor = useImageStore((s) => s.colorRangeColor);
   const tools = useToolStore.getState();
 
   const multiFrame = isMultiFrameImage(view, source);
   const hasSelection = Boolean(selection?.active && !selection.empty);
-  const showActionRow = !multiFrame && hasSelection && crop === null && wbPick === null;
+  const showActionRow =
+    !multiFrame && hasSelection && crop === null && wbPick === null && maskPaintMode === null;
   const showOverlayToggle =
-    !multiFrame && crop === null && wbPick === null && (isSelectionTool(tool) || hasSelection);
+    !multiFrame &&
+    crop === null &&
+    wbPick === null &&
+    maskPaintMode === null &&
+    (isSelectionTool(tool) || hasSelection);
 
   const shapeHint =
     tool === 'selectRect'
@@ -921,6 +935,19 @@ export function ToolSettings() {
               onClick={() => void cancelWhiteBalancePick()}
             >
               {t.whiteBalance.cancelPick}
+            </button>
+          </>
+        ) : maskPaintMode ? (
+          <>
+            <SelectBrushGroup />
+            <span className={styles.capDivider} aria-hidden="true" />
+            <MaskOverlayToneButton />
+            <button
+              type="button"
+              className={`${styles.pill} ${styles.pillPrimary}`}
+              onClick={() => stopMaskPaintMode()}
+            >
+              {t.selection.paintMaskDone}
             </button>
           </>
         ) : (

@@ -4,11 +4,13 @@ import { MediaImage } from '../../../components/MediaImage/MediaImage';
 import { ja } from '../../../i18n/ja';
 import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import type { Point } from '../../../lib/paint';
+import { findUnitForNode, parseBackboneUnits, unitDisplayName } from '../backboneUnits';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { CropOverlay } from './CropOverlay';
 import {
   clearSelection,
+  commitNodeMaskBrush,
   commitSelectionBrush,
   commitSelectionEllipse,
   commitSelectionPath,
@@ -24,6 +26,7 @@ import {
   sampleAt,
   setEditorPointer,
   setSelectionDraft,
+  stopMaskPaintMode,
   strokeCancel,
   strokeEnd,
   strokeMove,
@@ -195,8 +198,10 @@ export function EditorCanvas() {
   const drawing = useImageStore((s) => s.drawing);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
+  const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
   const phase = useEditorStore((s) => s.phase);
+  const doc = useEditorStore((s) => s.doc);
   const tool = useToolStore((s) => s.tool);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
   const selDrag = useRef<{ pointerId: number } | null>(null);
@@ -327,6 +332,7 @@ export function EditorCanvas() {
     hostRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
     const imgState = useImageStore.getState();
     const activeWbPick = imgState.whiteBalancePick;
+    const activeMaskPaint = imgState.maskPaintMode;
     const activeCompare = imgState.compare;
     const isTempHand = imgState.temporary === 'hand';
     const now = effectiveTool(e.altKey);
@@ -334,7 +340,8 @@ export function EditorCanvas() {
     const comparePanOnly = activeCompare !== null && !activeWbPick;
     if (
       e.button === 1 ||
-      (e.button === 0 && (isTempHand || comparePanOnly || (!activeWbPick && now === 'hand')))
+      (e.button === 0 &&
+        (isTempHand || comparePanOnly || (!activeWbPick && !activeMaskPaint && now === 'hand')))
     ) {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -360,6 +367,20 @@ export function EditorCanvas() {
     }
     const p = pointOf(e);
     if (!p) return;
+    if (activeMaskPaint) {
+      if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
+      const tools = useToolStore.getState();
+      const mode = e.altKey ? 'subtract' : e.shiftKey ? 'add' : tools.selectBrushMode;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      selDrag.current = { pointerId: e.pointerId };
+      setSelectionDraft({
+        kind: 'brush',
+        mode,
+        brush: { shape: tools.selectBrushShape, size: tools.selectBrushSize },
+        points: [p],
+      });
+      return;
+    }
     if (isSelectionTool(now)) {
       if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
       const combine = combineOnPointerDown(e);
@@ -565,7 +586,12 @@ export function EditorCanvas() {
         }
       } else if (draft.kind === 'brush') {
         if (draft.points.length > 0) {
-          void commitSelectionBrush(draft.mode, draft.brush, draft.points);
+          const paintTarget = useImageStore.getState().maskPaintMode;
+          if (paintTarget) {
+            commitNodeMaskBrush(paintTarget.node, draft.mode, draft.brush, draft.points);
+          } else {
+            void commitSelectionBrush(draft.mode, draft.brush, draft.points);
+          }
         }
       }
       return;
@@ -583,7 +609,9 @@ export function EditorCanvas() {
       ? 'hand'
       : wbPick
         ? 'eyedropper'
-        : shown;
+        : maskPaintMode
+          ? 'selectBrush'
+          : shown;
 
   const bannerText = wbPick
     ? wbPick.inNodeSpace
@@ -594,6 +622,13 @@ export function EditorCanvas() {
         ? t.compare.showingOriginal
         : t.compare.showingBeforeOp(compare.opName ?? '')
       : null;
+
+  const maskPaintTargetName = maskPaintMode
+    ? (() => {
+        const unit = findUnitForNode(parseBackboneUnits(doc), maskPaintMode.node);
+        return unit ? unitDisplayName(unit, doc) : '';
+      })()
+    : null;
 
   return (
     <div ref={hostRef} className={styles.canvasHost} data-cursor={cursor}>
@@ -642,10 +677,23 @@ export function EditorCanvas() {
       )}
       <SelectionOverlay />
       <RotateGuideOverlay />
-      {bannerText && (
+      {bannerText ? (
         <p className={styles.compareBanner} role="status">
           {bannerText}
         </p>
+      ) : (
+        maskPaintMode && (
+          <div className={styles.maskPaintBanner} role="status">
+            <span>{t.selection.paintMaskBanner(maskPaintTargetName ?? '')}</span>
+            <button
+              type="button"
+              className={styles.maskPaintDoneBtn}
+              onClick={() => stopMaskPaintMode()}
+            >
+              {t.selection.paintMaskDone}
+            </button>
+          </div>
+        )
       )}
       {/* 切り抜きの枠（ホイール・ピンチはこの面が受けるので、枠の上でも動かせる） */}
       <CropOverlay />

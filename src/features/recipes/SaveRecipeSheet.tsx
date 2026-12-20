@@ -10,6 +10,12 @@ import { createRecipe, replaceRecipe } from '../../ipc/recipes';
 import { isImeKey } from '../../lib/ime';
 import { notify } from '../../stores/noticeStore';
 import { useAudioStore } from '../editor/audio/audioStore';
+import {
+  parseBackboneUnits,
+  unclaimedNodeIds,
+  unitDisplayName,
+  unitSummary,
+} from '../editor/backboneUnits';
 import { dismissSheet, recipeSaved } from '../editor/editorSave';
 import { type AfterClose, useEditorStore } from '../editor/editorStore';
 import { opName, summarizeNode } from '../editor/opsCatalog';
@@ -19,10 +25,9 @@ import {
   bindingsFrom,
   bindSlots,
   choicesOf,
-  defaultKeep,
   defaultRecipeName,
-  includedByDefault,
   defaultSeconds,
+  EXCLUDED_BY_DEFAULT,
   formatLabel,
   outputFormat,
   slotActive,
@@ -77,37 +82,92 @@ export function SaveRecipeSheet({
     () => doc.order.map((id) => doc.nodes[id]).filter((n): n is EditNodeDto => n !== undefined),
     [doc],
   );
+  // 背骨単位（マスク付き調整・塗る・消すはマスク枝を含めて 1 単位）に集約し、未帰属ノードも取りこぼさず末尾へ置く
+  const saveItems = useMemo(() => {
+    const units = parseBackboneUnits(doc);
+    const items: {
+      key: number;
+      memberIds: number[];
+      name: string;
+      summary: string;
+      enabled: boolean;
+      primaryOp: string;
+      masked: boolean;
+      isBackbone: boolean;
+    }[] = [];
+    for (const u of units) {
+      const rep = doc.nodes[u.repId];
+      const primary = doc.nodes[u.primaryId] ?? rep;
+      if (!rep || !primary) continue;
+      items.push({
+        key: u.repId,
+        memberIds: u.memberIds,
+        name: unitDisplayName(u, doc),
+        summary: unitSummary(u, doc),
+        enabled: rep.enabled,
+        primaryOp: primary.op,
+        masked: u.hasMask,
+        isBackbone: true,
+      });
+    }
+    for (const id of unclaimedNodeIds(doc, units)) {
+      const n = doc.nodes[id];
+      if (!n) continue;
+      items.push({
+        key: n.id,
+        memberIds: [n.id],
+        name: opName(n.op),
+        summary: summarizeNode(n),
+        enabled: n.enabled,
+        primaryOp: n.op,
+        masked: false,
+        isBackbone: false,
+      });
+    }
+    return items;
+  }, [doc]);
   const sample = recipe !== null;
   const isPresetMode = presetDefaults && !sample;
-  // プリセット保存の既定：有効な調整・効果のみ。1 つもなければ通常の既定へフォールバック
+  // プリセット保存の既定：背骨上の有効な調整・効果のみ（非標準共有枝の単独 ON による 0 ノード剪定を防ぐ）
   const hasAdjustOrFilter = useMemo(
     () =>
-      nodes.some((n) => n.enabled && (n.op.startsWith('adjust.') || n.op.startsWith('filter.'))),
-    [nodes],
+      saveItems.some(
+        (it) =>
+          it.isBackbone &&
+          it.enabled &&
+          (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.')),
+      ),
+    [saveItems],
   );
-  // 利用者が付け外ししたものだけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
+  const isDefaultIncluded = (it: (typeof saveItems)[number]): boolean =>
+    isPresetMode && hasAdjustOrFilter
+      ? it.isBackbone &&
+        it.enabled &&
+        (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
+      : sample || (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp));
+
+  // 利用者が付け外しした単位だけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
-  const keep = useMemo(
-    () =>
-      nodes
-        .filter((n) => {
-          const fallback =
-            isPresetMode && hasAdjustOrFilter
-              ? n.enabled && (n.op.startsWith('adjust.') || n.op.startsWith('filter.'))
-              : includedByDefault(n, sample);
-          return toggled[n.id] ?? fallback;
-        })
-        .map((n) => n.id),
-    [nodes, toggled, sample, isPresetMode, hasAdjustOrFilter],
-  );
+  const keepSet = useMemo(() => {
+    const ids = new Set<number>();
+    for (const it of saveItems) {
+      const fallback =
+        isPresetMode && hasAdjustOrFilter
+          ? it.isBackbone &&
+            it.enabled &&
+            (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
+          : sample || (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp));
+      if (toggled[it.key] ?? fallback) {
+        for (const id of it.memberIds) ids.add(id);
+      }
+    }
+    return ids;
+  }, [saveItems, toggled, sample, isPresetMode, hasAdjustOrFilter]);
+  const keep = useMemo(() => doc.order.filter((id) => keepSet.has(id)), [doc.order, keepSet]);
+
   const [name, setName] = useState(() => {
-    const initialIds =
-      isPresetMode && hasAdjustOrFilter
-        ? nodes
-            .filter((n) => n.enabled && (n.op.startsWith('adjust.') || n.op.startsWith('filter.')))
-            .map((n) => n.id)
-        : defaultKeep(nodes);
-    return defaultRecipeName(initialIds.map((id) => doc.nodes[id]?.op ?? ''));
+    const initialOps = saveItems.filter(isDefaultIncluded).map((it) => it.primaryOp);
+    return defaultRecipeName(initialOps);
   });
   const [description, setDescription] = useState('');
   const format = outputFormat(doc.outputs);
@@ -121,7 +181,7 @@ export function SaveRecipeSheet({
   );
   const slots = useMemo(() => bindSlots(nodes, keep), [nodes, keep]);
   const [choices, setChoices] = useState<Record<string, BindChoice>>(() =>
-    choicesOf(bindSlots(nodes, defaultKeep(nodes, sample)), recipe?.bindings ?? []),
+    choicesOf(bindSlots(nodes, keep), recipe?.bindings ?? []),
   );
   /** ノードの入力のレートと長さ（音声。分からなければ元のレート）。 */
   const timeOf = (node: number) => {
@@ -136,10 +196,10 @@ export function SaveRecipeSheet({
     nameRef.current?.select();
   }, []);
 
-  const excluded = nodes.some((n) => n.op === 'paint.actions' || n.op === 'palette.replace');
-  const disabled = nodes.some((n) => !n.enabled);
-  const toggle = (id: number, on: boolean) => {
-    setToggled((t0) => ({ ...t0, [id]: on }));
+  const excluded = saveItems.some((it) => EXCLUDED_BY_DEFAULT.includes(it.primaryOp));
+  const disabled = saveItems.some((it) => !it.enabled);
+  const toggle = (key: number, on: boolean) => {
+    setToggled((t0) => ({ ...t0, [key]: on }));
   };
   const choose = (slot: BindSlot, value: string) => {
     let next: BindChoice = { type: 'keep' };
@@ -257,21 +317,27 @@ export function SaveRecipeSheet({
           <section className={styles.field} aria-label={t.ops}>
             <h3 className={styles.sectionTitle}>{t.ops}</h3>
             <ul className={styles.checkList}>
-              {nodes.map((node) => (
-                <li key={node.id}>
-                  <label className={styles.check}>
-                    <input
-                      type="checkbox"
-                      checked={keep.includes(node.id)}
-                      onChange={(e) => toggle(node.id, e.target.checked)}
-                    />
-                    <span className={styles.checkName}>{opName(node.op)}</span>
-                    <span className={styles.checkSummary}>
-                      {node.enabled ? summarizeNode(node) : ja.recipes.disabled}
-                    </span>
-                  </label>
-                </li>
-              ))}
+              {saveItems.map((it) => {
+                const checked = toggled[it.key] ?? isDefaultIncluded(it);
+                return (
+                  <li key={it.key}>
+                    <label className={styles.check}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => toggle(it.key, e.target.checked)}
+                      />
+                      <span className={styles.checkName}>{it.name}</span>
+                      {it.masked && (
+                        <span className={styles.checkBadge}>{ja.editor.selection.maskedTag}</span>
+                      )}
+                      <span className={styles.checkSummary}>
+                        {it.enabled ? it.summary : ja.recipes.disabled}
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
             </ul>
             <p className={styles.note}>{t.opsHint}</p>
             {!sample && excluded && <p className={styles.note}>{t.paintOff}</p>}

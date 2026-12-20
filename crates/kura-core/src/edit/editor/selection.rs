@@ -1709,14 +1709,18 @@ fn node_mask_port(node: &Node) -> Option<(usize, PortRef)> {
     }
 }
 
-/// 指定した確定済みマスク付き操作ノードから、そのマスク枝を [`SelectionExpr`] へ逆変換する。
-/// 下流に `SpaceMap::Identity` でない操作（`crop`/`resize`/`rotate` 等）がある場合は座標系が合わないため拒否する。
-fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionExpr, EditorError> {
-    let links = st
-        .plan
-        .space_chain(st.output)
+/// 指定ノードが出力 0 の背骨上にあり、下流に座標系・種類を変える有効操作がないこと（出力 0 座標系と一致すること）を検証する。
+fn ensure_downstream_identity(
+    plan: &kura_engine::render::Plan,
+    output: OutputId,
+    node_id: NodeId,
+    no_chain_msg: &str,
+    non_identity_msg: &str,
+) -> Result<(), EditorError> {
+    let links = plan
+        .space_chain(output)
         .ok_or_else(|| EditorError::Invalid {
-            message: "この文書から選択範囲を読み戻せません".into(),
+            message: no_chain_msg.into(),
             issues: Vec::new(),
         })?;
     let pos = links
@@ -1726,7 +1730,6 @@ fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionE
             message: format!("ノード {} は出力につながっていません", node_id.0),
             issues: Vec::new(),
         })?;
-    // ノードより後ろに座標系を変える有効操作があれば、出力 0 座標系へそのまま戻せない
     for link in &links[pos + 1..] {
         if !link.enabled {
             continue;
@@ -1736,11 +1739,24 @@ fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionE
             || link.op == "image.trim_alpha"
         {
             return Err(EditorError::Invalid {
-                message: "後ろに大きさや向きを変える操作があるため、選択範囲に戻せません".into(),
+                message: non_identity_msg.into(),
                 issues: Vec::new(),
             });
         }
     }
+    Ok(())
+}
+
+/// 指定した確定済みマスク付き操作ノードから、そのマスク枝を [`SelectionExpr`] へ逆変換する。
+/// 下流に `SpaceMap::Identity` でない操作（`crop`/`resize`/`rotate` 等）がある場合は座標系が合わないため拒否する。
+fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionExpr, EditorError> {
+    ensure_downstream_identity(
+        &st.plan,
+        st.output,
+        node_id,
+        "この文書から選択範囲を読み戻せません",
+        "後ろに大きさや向きを変える操作があるため、選択範囲に戻せません",
+    )?;
     let g = st.session.current().to_graph();
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let target = by_id
@@ -2653,6 +2669,22 @@ pub(super) fn paint_node_mask(
         .map_err(|e| EditorError::Failed(format!("マスク筆の引数を直列化できません: {e}")))?;
 
     let head = st.session.head().clone();
+    let head_shapes = st.shapes_for(&head);
+    let head_plan = if st.plan_rev == st.session.head_rev() {
+        st.plan.clone()
+    } else {
+        editor
+            .runtime
+            .preview(|e| e.compile_snapshot(&head, &head_shapes, Some(&st.plan)))
+            .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
+    };
+    ensure_downstream_identity(
+        &head_plan,
+        st.output,
+        node,
+        "この文書のマスクを筆で編集できません",
+        "後ろに大きさや向きを変える操作があるため、この操作のマスクはキャンバス上で筆編集できません",
+    )?;
     let g = head.to_graph();
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let target = by_id

@@ -11,12 +11,27 @@ import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
+import {
+  type BackboneUnit,
+  hasDownstreamGeometry,
+  insertionBackboneIndex,
+  parseBackboneUnits,
+} from '../backboneUnits';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { OpsPanel, type ParamFieldOverrides } from '../OpsPanel';
 import { findFirstWidenNode, insertFormatAt, predictAddWiden } from './formatWiden';
 import { formatOfExt } from './imageFormats';
-import { editorZoom, startCompare, stopCompare, useImageStore } from './imageStore';
+import { ImageMaskPane, OpacityRow } from './ImageMaskPane';
+import {
+  applySelectionAdjust,
+  editorZoom,
+  isMultiFrameImage,
+  startCompare,
+  stopCompare,
+  useImageStore,
+} from './imageStore';
+import { MaskThumbnail } from './MaskThumbnail';
 import { PresetPopover } from './PresetPopover';
 import { zoomPercent } from './viewMath';
 import { HistogramBox } from './widgets/HistogramBox';
@@ -214,6 +229,8 @@ export function ImageStatus() {
 }
 
 const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
+  // mask.fill / mask.erase の不透明度は「調整」タブ下端・マスクタブとも 0..100% の OpacityRow へ統一する
+  hidden: (op, key) => (op === 'mask.fill' || op === 'mask.erase') && key === 'opacity',
   hasCustomBody: hasImageCustomBody,
   customBody: ImageOpBody,
 };
@@ -225,16 +242,22 @@ const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
  * - 6 種の専用調整・回転部品を差し込み、形式拡張バッジ・注記を `view.nodes` から厳密に表示する。
  */
 export function ImageOps() {
-  const w = useImageStore((s) => s.view?.fullWidth ?? null);
-  const h = useImageStore((s) => s.view?.fullHeight ?? null);
-  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
-  const hasUnmanaged = useImageStore((s) => s.view?.unmanagedColorProfile != null);
-  const unmanagedName = useImageStore((s) => s.view?.unmanagedColorProfile?.name ?? null);
-  const viewFormat = useImageStore((s) => s.view?.format ?? null);
-  const viewNodes = useImageStore((s) => s.view?.nodes);
+  const view = useImageStore((s) => s.view);
+  const w = view?.fullWidth ?? null;
+  const h = view?.fullHeight ?? null;
+  const colorSpace = view?.colorSpace ?? 'srgb';
+  const hasUnmanaged = view?.unmanagedColorProfile != null;
+  const unmanagedName = view?.unmanagedColorProfile?.name ?? null;
+  const viewFormat = view?.format ?? null;
+  const viewNodes = view?.nodes;
+  const selection = useImageStore((s) => s.selection);
   const doc = useEditorStore((s) => s.doc);
+  const source = useEditorStore((s) => s.source);
   const selected = useEditorStore((s) => s.selected);
   const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+
+  const hasActiveSelection =
+    !isMultiFrameImage(view, source) && Boolean(selection?.active && !selection.empty);
 
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
   const extraWarnings = useMemo(
@@ -243,9 +266,45 @@ export function ImageOps() {
   );
   const firstWiden = useMemo(() => findFirstWidenNode(doc, viewNodes), [doc, viewNodes]);
   const insertFmt = useMemo(
-    () => insertFormatAt(selected, viewFormat, viewNodes),
-    [selected, viewFormat, viewNodes],
+    () => insertFormatAt(selected, viewFormat, viewNodes, doc),
+    [selected, viewFormat, viewNodes, doc],
   );
+
+  const onAddWithSelection = useCallback((opId: string) => {
+    const st = useEditorStore.getState();
+    const curUnits = parseBackboneUnits(st.doc);
+    const insertIdx = insertionBackboneIndex(curUnits, st.selected);
+    const at =
+      insertIdx < curUnits.length && !hasDownstreamGeometry(curUnits, st.doc, insertIdx)
+        ? insertIdx
+        : null;
+    applySelectionAdjust(opId, at);
+  }, []);
+
+  const renderMaskThumb = useCallback(
+    (unit: BackboneUnit) => (
+      <MaskThumbnail nodeId={unit.repId} variant="row" className={styles.maskThumbCanvas} />
+    ),
+    [],
+  );
+
+  const renderMaskPane = useCallback(
+    (unit: BackboneUnit) => <ImageMaskPane key={unit.repId} unit={unit} />,
+    [],
+  );
+
+  const renderAdjustFooter = useCallback((unit: BackboneUnit) => {
+    if (unit.kind === 'maskedAdjust' && unit.blendId !== null) {
+      return <OpacityRow nodeId={unit.blendId} footer />;
+    }
+    if (unit.kind === 'maskFill') {
+      return <OpacityRow nodeId={unit.repId} footer />;
+    }
+    if (unit.kind === 'maskErase') {
+      return <OpacityRow nodeId={unit.repId} />;
+    }
+    return null;
+  }, []);
 
   const addOpBadge = useCallback(
     (opId: string): string | null => {
@@ -289,8 +348,13 @@ export function ImageOps() {
       top={<HistogramBox />}
       headerActions={!isRecipeMode ? <PresetPopover /> : undefined}
       addOpBadge={addOpBadge}
+      hasActiveSelection={hasActiveSelection}
+      onAddWithSelection={onAddWithSelection}
       nodeBadge={nodeBadge}
       nodeNote={nodeNote}
+      renderMaskThumb={renderMaskThumb}
+      renderMaskPane={renderMaskPane}
+      renderAdjustFooter={renderAdjustFooter}
     />
   );
 }

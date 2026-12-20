@@ -9,8 +9,8 @@
  *   で取得する。輪郭線分はタイル単位にキャッシュし、到着タイルと上下左右 4 隣接だけを増分再計算する。
  */
 
-import type { EditSelectionDto } from '../../../ipc/edit';
-import { editSelectionTileUrl } from '../../../ipc/media';
+import type { EditMaskViewDto, EditSelectionDto } from '../../../ipc/edit';
+import { editMaskTileUrl, editSelectionTileUrl } from '../../../ipc/media';
 import { draftShapeRect, type MaskOverlayTone, type SelectionDraft } from './imageStore';
 import {
   type Rect,
@@ -53,6 +53,12 @@ export interface SelectionViewport {
   stageCss: Size;
   imageSize: Size;
 }
+
+/** `EditSelectionDto` と `EditMaskViewDto` に共通するマスクタイル格子形状。 */
+export type MaskTileGrid = Pick<
+  EditSelectionDto,
+  'width' | 'height' | 'level' | 'tile' | 'tiles' | 'empty'
+>;
 
 /** ラン結合済み輪郭線分 `[x0, y0, x1, y1]`（段の画素座標）。 */
 export type ContourSegment = readonly [number, number, number, number];
@@ -404,19 +410,19 @@ export class SelectionTileCache {
   }
 
   /** スコープの非空タイル集合を確実に初期化して返す（`sync` 前でもテスト互換に動く）。 */
-  private ensureNonEmpty(selection: EditSelectionDto): Set<number> {
-    if (this.nonEmptyList !== selection.tiles) {
+  private ensureNonEmpty(grid: Pick<MaskTileGrid, 'tiles'>): Set<number> {
+    if (this.nonEmptyList !== grid.tiles) {
       const next = new Set<number>();
-      for (const [tx, ty] of selection.tiles) next.add(tileKeyOf(tx, ty));
+      for (const [tx, ty] of grid.tiles) next.add(tileKeyOf(tx, ty));
       this.nonEmptyKeys = next;
-      this.nonEmptyList = selection.tiles;
+      this.nonEmptyList = grid.tiles;
     }
     return this.nonEmptyKeys;
   }
 
   /** 指定タイルが非空（`Tile::Zero` でない）か（O(1)・キャッシュ済み `Set` 参照）。 */
-  isNonEmptyTile(selection: EditSelectionDto, tx: number, ty: number): boolean {
-    return this.ensureNonEmpty(selection).has(tileKeyOf(tx, ty));
+  isNonEmptyTile(grid: Pick<MaskTileGrid, 'tiles'>, tx: number, ty: number): boolean {
+    return this.ensureNonEmpty(grid).has(tileKeyOf(tx, ty));
   }
 
   /** 到着・更新されたタイル自身と上下左右 4 隣接タイルの輪郭キャッシュだけを無効化する。 */
@@ -440,40 +446,83 @@ export class SelectionTileCache {
   ): void {
     const nextScope =
       session && selection?.active && !selection.empty && selection.gen >= 1
-        ? `${session}:${selection.gen}:${selection.level}`
+        ? `sel:${session}:${selection.gen}:${selection.level}`
         : '';
+    this.syncGrid(
+      nextScope,
+      nextScope && session && selection ? selection : null,
+      (tx, ty) =>
+        session && selection
+          ? editSelectionTileUrl(session, selection.gen, selection.level, tx, ty)
+          : null,
+      onLoaded,
+      viewport,
+    );
+  }
+
+  /**
+   * 確定済みマスク付き操作（`edit_mask_view`）のタイルをビューポートカリング＋最大同時 6 本で同期する（M21 段 6）。
+   */
+  syncMaskView(
+    session: string | null,
+    maskView: EditMaskViewDto | null,
+    onLoaded: () => void,
+    viewport?: SelectionViewport | null,
+  ): void {
+    const nextScope =
+      session && maskView && !maskView.empty
+        ? `mask:${session}:${maskView.key}:${maskView.level}`
+        : '';
+    this.syncGrid(
+      nextScope,
+      nextScope && session && maskView ? maskView : null,
+      (tx, ty) =>
+        session && maskView ? editMaskTileUrl(session, maskView.key, maskView.level, tx, ty) : null,
+      onLoaded,
+      viewport,
+    );
+  }
+
+  private syncGrid(
+    nextScope: string,
+    grid: MaskTileGrid | null,
+    buildUrl: (tx: number, ty: number) => string | null,
+    onLoaded: () => void,
+    viewport?: SelectionViewport | null,
+  ): void {
     if (nextScope !== this.scopeKey) {
       this.clear();
       this.scopeKey = nextScope;
     }
-    if (!nextScope || !session || !selection) return;
+    if (!nextScope || !grid) return;
     if (!this.abort) this.abort = new AbortController();
     const signal = this.abort.signal;
     const scope = nextScope;
 
-    this.ensureNonEmpty(selection);
+    this.ensureNonEmpty(grid);
 
-    const range = viewport ? visibleMaskTileRange(selection, viewport, 1) : null;
+    const range = viewport ? visibleMaskTileRange(grid, viewport, 1) : null;
     if (viewport && !range) {
       this.pendingQueue = [];
       return;
     }
 
     const queue: PendingMaskTile[] = [];
-    for (const [tx, ty] of selection.tiles) {
+    for (const [tx, ty] of grid.tiles) {
       if (range && (tx < range.tx0 || tx >= range.tx1 || ty < range.ty0 || ty >= range.ty1)) {
         continue;
       }
       const key = tileKeyOf(tx, ty);
       if (this.rawTiles.has(key) || this.inflight.has(key)) continue;
-      const sz = maskTileSize(selection.width, selection.height, tx, ty, selection.tile);
+      const sz = maskTileSize(grid.width, grid.height, tx, ty, grid.tile);
       if (sz.w <= 0 || sz.h <= 0) continue;
-      let url: string;
+      let url: string | null;
       try {
-        url = editSelectionTileUrl(session, selection.gen, selection.level, tx, ty);
+        url = buildUrl(tx, ty);
       } catch {
         continue;
       }
+      if (!url) continue;
       queue.push({ tx, ty, key, url, expectedBytes: sz.w * sz.h });
     }
     // パン・ズーム時に新しい表示範囲を最優先できるよう、未送信キューを最新範囲で置き換える
@@ -555,7 +604,7 @@ export class SelectionTileCache {
 
   /** 覆い表示用のオフスクリーンタイルキャンバスを返す（色トークンが変われば再構築）。 */
   overlayTile(
-    selection: EditSelectionDto,
+    grid: Pick<MaskTileGrid, 'width' | 'height' | 'tile'>,
     tx: number,
     ty: number,
     rgba: readonly [number, number, number, number],
@@ -570,7 +619,7 @@ export class SelectionTileCache {
     if (cached) return cached;
     const buf = this.rawTiles.get(key);
     if (!buf) return null;
-    const sz = maskTileSize(selection.width, selection.height, tx, ty, selection.tile);
+    const sz = maskTileSize(grid.width, grid.height, tx, ty, grid.tile);
     const built = buildOverlayTileCanvas(buf, sz.w, sz.h, rgba);
     if (built) this.overlayTiles.set(key, built);
     return built;
@@ -664,6 +713,9 @@ export interface DrawSelectionOverlayArgs {
   /** 覆い表示の色調（既定 `'red'`：`--mask-overlay`、`'scrim'`：`--mask-overlay-scrim`）。 */
   maskOverlayTone?: MaskOverlayTone;
   cache: SelectionTileCache;
+  /** 確定済みマスク付き操作のキャンバス覆い表示（M21 段 6。指定時は選択範囲より優先して覆いを描く）。 */
+  nodeMaskView?: EditMaskViewDto | null;
+  nodeMaskCache?: SelectionTileCache | null;
   colors: SelectionOverlayColors;
   /** 動く点線の位相（CSS px。`prefers-reduced-motion` では 0）。 */
   dashOffset: number;
@@ -685,6 +737,8 @@ export function drawSelectionOverlay(args: DrawSelectionOverlayArgs): void {
     maskOverlay,
     maskOverlayTone = 'red',
     cache,
+    nodeMaskView = null,
+    nodeMaskCache = null,
     colors,
     dashOffset,
   } = args;
@@ -707,49 +761,57 @@ export function drawSelectionOverlay(args: DrawSelectionOverlayArgs): void {
   const overlayCss = maskOverlayTone === 'scrim' ? colors.scrim : colors.overlay;
   const overlayRgba = maskOverlayTone === 'scrim' ? colors.scrimRgba : colors.overlayRgba;
 
-  // 1. 覆い表示（Q トグル・筆で選ぶ時は自動 ON）：保護領域側（255 - v）を半透明赤または無彩色暗幕で塗る
-  if (maskOverlay && overlayCss) {
+  // 1. 覆い表示（確定済み操作の［キャンバスに覆いを表示］／［筆で直す］、または選択範囲の Q 覆い表示）
+  const drawGridOverlay = (grid: MaskTileGrid | null, gridCache: SelectionTileCache) => {
     ctx.save();
     ctx.beginPath();
     ctx.rect(imgScreen.x, imgScreen.y, imgScreen.w, imgScreen.h);
     ctx.clip();
 
-    if (!activeSel) {
+    if (!grid || grid.empty) {
       ctx.fillStyle = overlayCss;
       ctx.fillRect(imgScreen.x, imgScreen.y, imgScreen.w, imgScreen.h);
-    } else if (visRange) {
-      const step = 2 ** activeSel.level;
-      const smooth = smoothingFor(transform.zoom, dpr, activeSel.level);
+    } else {
+      const range = visibleMaskTileRange(grid, { transform, stageCss, imageSize }, 0);
+      if (range) {
+        const step = 2 ** grid.level;
+        const smooth = smoothingFor(transform.zoom, dpr, grid.level);
+        for (let ty = range.ty0; ty < range.ty1; ty++) {
+          for (let tx = range.tx0; tx < range.tx1; tx++) {
+            const sz = maskTileSize(grid.width, grid.height, tx, ty, grid.tile);
+            const ix = tx * grid.tile * step;
+            const iy = ty * grid.tile * step;
+            const iw = Math.min(imageSize.w - ix, sz.w * step);
+            const ih = Math.min(imageSize.h - iy, sz.h * step);
+            if (iw <= 0 || ih <= 0) continue;
+            const r = scaleRect(toScreen(transform, { x: ix, y: iy, w: iw, h: ih }), dpr);
+            if (r.x + r.w < 0 || r.y + r.h < 0 || r.x > width || r.y > height) continue;
 
-      for (let ty = visRange.ty0; ty < visRange.ty1; ty++) {
-        for (let tx = visRange.tx0; tx < visRange.tx1; tx++) {
-          const sz = maskTileSize(activeSel.width, activeSel.height, tx, ty, activeSel.tile);
-          const ix = tx * activeSel.tile * step;
-          const iy = ty * activeSel.tile * step;
-          const iw = Math.min(imageSize.w - ix, sz.w * step);
-          const ih = Math.min(imageSize.h - iy, sz.h * step);
-          if (iw <= 0 || ih <= 0) continue;
-          const r = scaleRect(toScreen(transform, { x: ix, y: iy, w: iw, h: ih }), dpr);
-          if (r.x + r.w < 0 || r.y + r.h < 0 || r.x > width || r.y > height) continue;
-
-          if (!cache.isNonEmptyTile(activeSel, tx, ty)) {
-            ctx.fillStyle = overlayCss;
-            ctx.fillRect(r.x, r.y, r.w, r.h);
-          } else if (overlayRgba) {
-            const tileCanvas = cache.overlayTile(activeSel, tx, ty, overlayRgba);
-            if (tileCanvas) {
-              ctx.imageSmoothingEnabled = smooth;
-              ctx.drawImage(tileCanvas, r.x, r.y, r.w, r.h);
+            if (!gridCache.isNonEmptyTile(grid, tx, ty)) {
+              ctx.fillStyle = overlayCss;
+              ctx.fillRect(r.x, r.y, r.w, r.h);
+            } else if (overlayRgba) {
+              const tileCanvas = gridCache.overlayTile(grid, tx, ty, overlayRgba);
+              if (tileCanvas) {
+                ctx.imageSmoothingEnabled = smooth;
+                ctx.drawImage(tileCanvas, r.x, r.y, r.w, r.h);
+              }
             }
           }
         }
       }
     }
     ctx.restore();
+  };
+
+  if (nodeMaskView && nodeMaskCache && overlayCss) {
+    drawGridOverlay(nodeMaskView, nodeMaskCache);
+  } else if (maskOverlay && overlayCss) {
+    drawGridOverlay(activeSel, cache);
   }
 
-  // 2. 確定済み選択範囲の白黒 2 重破線（表示範囲内タイルだけを描画）
-  if (activeSel && visRange) {
+  // 2. 確定済み選択範囲の白黒 2 重破線（表示範囲内タイルだけを描画。確定マスク覆い表示中は背後の点線を抑止する）
+  if (activeSel && visRange && !nodeMaskView) {
     const step = 2 ** activeSel.level;
     const toDevX = (lx: number) => {
       const ix = Math.min(imageSize.w, lx * step);

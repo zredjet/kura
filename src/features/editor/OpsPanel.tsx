@@ -1,10 +1,12 @@
 import {
   type ComponentType,
   Fragment,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -21,6 +23,13 @@ import { ja } from '../../i18n/ja';
 import type { EditColorSpaceDto, EditNodeDto, JsonValue, OpDescriptor } from '../../ipc/edit';
 import { getItemDetail } from '../../ipc/items';
 import { AddOpPopover } from './AddOpPopover';
+import {
+  type BackboneUnit,
+  findUnitForNode,
+  parseBackboneUnits,
+  unitDisplayName,
+  unitSummary,
+} from './backboneUnits';
 import styles from './Editor.module.css';
 import {
   moveNode,
@@ -43,7 +52,6 @@ import {
   paramsOf,
   type ParamValues,
   paramValue,
-  summarizeNode,
   visibleParams,
 } from './opsCatalog';
 import { issueText, ParamField } from './ParamFields';
@@ -126,27 +134,42 @@ export interface ParamFieldOverrides {
   customBody?: ComponentType<{ node: EditNodeDto }>;
 }
 
-/** 展開中ノードのインライン本体（`.opBody`）。重複見出し `<h3>` を置かず、リセット行・引数・注記・警告を収める。 */
+/** 展開中ノードのインライン本体（`.opBody`）。重複見出し `<h3>` を置かず、タブ・リセット行・引数・注記・警告を収める。 */
 function OpInlineBody({
+  unit,
+  repNode,
   node,
   size,
   time,
   fields,
   colorSpace,
   nodeNote,
+  activeTab,
+  onSelectTab,
+  maskPane,
+  adjustFooter,
   hidden = false,
 }: {
+  unit: BackboneUnit;
+  repNode: EditNodeDto;
   node: EditNodeDto;
   size: ParamSize;
   time?: ParamTime;
   fields?: ParamFieldOverrides;
   colorSpace: EditColorSpaceDto;
   nodeNote?: ReactNode;
+  activeTab: 'adjust' | 'mask';
+  onSelectTab: (tab: 'adjust' | 'mask') => void;
+  maskPane?: ReactNode;
+  adjustFooter?: ReactNode;
   hidden?: boolean;
 }) {
   const doc = useEditorStore((s) => s.doc);
   const issues = useEditorStore((s) => s.issues);
   const warnings = useEditorStore((s) => s.warnings);
+  const tabsId = useId();
+  const adjustTabRef = useRef<HTMLButtonElement>(null);
+  const maskTabRef = useRef<HTMLButtonElement>(null);
   // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
   const desc = editableSpec(node.op, node.v);
   const latest = opSpec(node.op);
@@ -155,109 +178,205 @@ function OpInlineBody({
   const shownKeys = new Set<string>();
   const canReset = isNodeResettable(node, desc, params);
   const name = opName(node.op);
+  const showMaskTabs = unit.hasMask && maskPane !== undefined && maskPane !== null;
+  const tab = showMaskTabs ? activeTab : 'adjust';
+  const isDisabled = !repNode.enabled || !node.enabled;
 
-  let body: ReactNode;
-  if (!desc) {
-    body = <p className={styles.opsHint}>{latest ? t.legacyOp : t.unknownOp}</p>;
-  } else if (fields?.hasCustomBody?.(node.op) && fields.customBody) {
-    const CustomBody = fields.customBody;
-    body = <CustomBody key={node.id} node={node} />;
-  } else {
-    const shownParams = visibleParams(desc, params);
-    const keep = (spec: (typeof shownParams.basic)[number]) => !fields?.hidden?.(node.op, spec.key);
-    const basic = shownParams.basic.filter(keep);
-    const advanced = shownParams.advanced.filter(keep);
-    for (const spec of basic) shownKeys.add(spec.key);
-    for (const spec of advanced) shownKeys.add(spec.key);
-    const EqBands = fields?.eqBands;
-    const Sidechain = fields?.sidechain;
-    const Note = fields?.note;
-    const Header = fields?.header;
-    const headerAfter = fields?.headerAfter?.(node.op) ?? null;
-    // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
-    const bare = (spec: (typeof basic)[number]) =>
-      spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
-        <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
-      ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
-        <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
-      ) : (
-        <ParamField
-          key={`${node.id}:${spec.key}`}
-          node={node.id}
-          op={node.op}
-          spec={spec}
-          value={paramValue(params, spec)}
-          issues={all}
-          size={size}
-          count={node.log?.field === spec.key ? node.log.count : null}
-          time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
-          colorSpace={colorSpace}
-        />
-      );
-    const header = Header ? <Header key={`${node.id}:header`} node={node.id} op={node.op} /> : null;
-    const headerPlaced = headerAfter !== null && basic.some((spec) => spec.key === headerAfter);
-    const field = (spec: (typeof basic)[number]) =>
-      Note || (header && spec.key === headerAfter) ? (
-        <Fragment key={`${node.id}:${spec.key}`}>
-          {bare(spec)}
-          {Note && <Note node={node.id} op={node.op} param={spec.key} />}
-          {spec.key === headerAfter && header}
-        </Fragment>
-      ) : (
-        bare(spec)
-      );
-    body =
-      basic.length + advanced.length === 0 ? (
-        <p className={styles.opsHint}>{t.noParams}</p>
-      ) : (
-        <>
-          {!headerPlaced && header}
-          {basic.map(field)}
-          {advanced.length > 0 && (
-            <details className={styles.advanced}>
-              <summary>{t.advanced}</summary>
-              {advanced.map(field)}
-            </details>
-          )}
-        </>
-      );
+  let body: ReactNode = null;
+  if (tab === 'adjust') {
+    if (!desc) {
+      body = <p className={styles.opsHint}>{latest ? t.legacyOp : t.unknownOp}</p>;
+    } else if (fields?.hasCustomBody?.(node.op) && fields.customBody) {
+      const CustomBody = fields.customBody;
+      body = <CustomBody key={node.id} node={node} />;
+    } else {
+      const shownParams = visibleParams(desc, params);
+      const keep = (spec: (typeof shownParams.basic)[number]) =>
+        !fields?.hidden?.(node.op, spec.key);
+      const basic = shownParams.basic.filter(keep);
+      const advanced = shownParams.advanced.filter(keep);
+      for (const spec of basic) shownKeys.add(spec.key);
+      for (const spec of advanced) shownKeys.add(spec.key);
+      const EqBands = fields?.eqBands;
+      const Sidechain = fields?.sidechain;
+      const Note = fields?.note;
+      const Header = fields?.header;
+      const headerAfter = fields?.headerAfter?.(node.op) ?? null;
+      // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
+      const bare = (spec: (typeof basic)[number]) =>
+        spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
+          <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
+        ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
+          <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
+        ) : (
+          <ParamField
+            key={`${node.id}:${spec.key}`}
+            node={node.id}
+            op={node.op}
+            spec={spec}
+            value={paramValue(params, spec)}
+            issues={all}
+            size={size}
+            count={node.log?.field === spec.key ? node.log.count : null}
+            time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
+            colorSpace={colorSpace}
+          />
+        );
+      const header = Header ? (
+        <Header key={`${node.id}:header`} node={node.id} op={node.op} />
+      ) : null;
+      const headerPlaced = headerAfter !== null && basic.some((spec) => spec.key === headerAfter);
+      const field = (spec: (typeof basic)[number]) =>
+        Note || (header && spec.key === headerAfter) ? (
+          <Fragment key={`${node.id}:${spec.key}`}>
+            {bare(spec)}
+            {Note && <Note node={node.id} op={node.op} param={spec.key} />}
+            {spec.key === headerAfter && header}
+          </Fragment>
+        ) : (
+          bare(spec)
+        );
+      body =
+        basic.length + advanced.length === 0 ? (
+          adjustFooter ? null : (
+            <p className={styles.opsHint}>{t.noParams}</p>
+          )
+        ) : (
+          <>
+            {!headerPlaced && header}
+            {basic.map(field)}
+            {advanced.length > 0 && (
+              <details className={styles.advanced}>
+                <summary>{t.advanced}</summary>
+                {advanced.map(field)}
+              </details>
+            )}
+          </>
+        );
+    }
   }
 
   // 指摘のうち、引数を指さないもの・今画面に出ていない引数（`hidden`・条件隠し・専用部品の引数）を指すもの
   const nodeIssues = issues.filter(
     (i) => i.node === node.id && (i.param === null || !shownKeys.has(i.param)),
   );
-  const showBar = !node.enabled || canReset;
+  const showBar = tab === 'adjust' ? isDisabled || canReset : isDisabled;
+  const adjustTabId = `${tabsId}-adjust`;
+  const maskTabId = `${tabsId}-mask`;
+  const panelId = `${tabsId}-panel`;
+
+  const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    let next: 'adjust' | 'mask' | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = tab === 'adjust' ? 'mask' : 'adjust';
+    } else if (e.key === 'Home') {
+      next = 'adjust';
+    } else if (e.key === 'End') {
+      next = 'mask';
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onSelectTab(next);
+    (next === 'adjust' ? adjustTabRef : maskTabRef).current?.focus();
+  };
+
+  const tabContent =
+    tab === 'mask' ? (
+      <>
+        {showBar && (
+          <div className={styles.opBodyBar}>
+            <span className={styles.opBodyBadges}>
+              {isDisabled && <span className={styles.badge}>{t.disabledOp}</span>}
+            </span>
+          </div>
+        )}
+        {maskPane}
+      </>
+    ) : (
+      <>
+        {showBar && (
+          <div className={styles.opBodyBar}>
+            <span className={styles.opBodyBadges}>
+              {isDisabled && <span className={styles.badge}>{t.disabledOp}</span>}
+            </span>
+            {canReset && (
+              <button
+                type="button"
+                className={styles.resetBtn}
+                aria-label={t.resetOpLabel(name)}
+                onClick={() => resetNodeParams(node.id)}
+              >
+                <ResetIcon size={12} strokeWidth={2} />
+                <span>{t.resetOp}</span>
+              </button>
+            )}
+          </div>
+        )}
+        {body}
+        {adjustFooter}
+        {nodeNote}
+        {nodeIssues.map((issue, i) => (
+          <p key={i} className={styles.paramIssue} role="alert">
+            {issueText(issue)}
+          </p>
+        ))}
+        {node.op !== 'paint.actions' && hasLaterPaint(doc, unit.repId) && (
+          <p className={styles.note}>{t.laterPaint}</p>
+        )}
+      </>
+    );
 
   return (
     <section className={styles.opBody} data-op-body="" aria-label={name} hidden={hidden}>
-      {showBar && (
-        <div className={styles.opBodyBar}>
-          <span className={styles.opBodyBadges}>
-            {!node.enabled && <span className={styles.badge}>{t.disabledOp}</span>}
-          </span>
-          {canReset && (
-            <button
-              type="button"
-              className={styles.resetBtn}
-              aria-label={t.resetOpLabel(name)}
-              onClick={() => resetNodeParams(node.id)}
-            >
-              <ResetIcon size={12} strokeWidth={2} />
-              <span>{t.resetOp}</span>
-            </button>
-          )}
+      {showMaskTabs && (
+        <div
+          className={styles.segFull}
+          role="tablist"
+          aria-label={t.selection.tabsLabel}
+          data-key-owner="true"
+        >
+          <button
+            ref={adjustTabRef}
+            id={adjustTabId}
+            type="button"
+            role="tab"
+            aria-selected={tab === 'adjust'}
+            aria-controls={panelId}
+            tabIndex={tab === 'adjust' ? 0 : -1}
+            data-key-owner="true"
+            onClick={() => onSelectTab('adjust')}
+            onKeyDown={onTabKeyDown}
+          >
+            {t.selection.tabAdjust}
+          </button>
+          <button
+            ref={maskTabRef}
+            id={maskTabId}
+            type="button"
+            role="tab"
+            aria-selected={tab === 'mask'}
+            aria-controls={panelId}
+            tabIndex={tab === 'mask' ? 0 : -1}
+            data-key-owner="true"
+            onClick={() => onSelectTab('mask')}
+            onKeyDown={onTabKeyDown}
+          >
+            {t.selection.tabMask}
+          </button>
         </div>
       )}
-      {body}
-      {nodeNote}
-      {nodeIssues.map((issue, i) => (
-        <p key={i} className={styles.paramIssue} role="alert">
-          {issueText(issue)}
-        </p>
-      ))}
-      {node.op !== 'paint.actions' && hasLaterPaint(doc, node.id) && (
-        <p className={styles.note}>{t.laterPaint}</p>
+      {showMaskTabs ? (
+        <div
+          id={panelId}
+          role="tabpanel"
+          aria-labelledby={tab === 'mask' ? maskTabId : adjustTabId}
+          className={styles.opTabPanel}
+        >
+          {tabContent}
+        </div>
+      ) : (
+        tabContent
       )}
     </section>
   );
@@ -269,10 +388,9 @@ interface DragState {
   slot: number;
 }
 
-/** 操作の並びの 1 項目（案 A インライン・アコーディオン：行＋展開中なら直下に本体）。 */
+/** 操作の並びの 1 項目（案 A インライン・アコーディオン＋案 3A マスクサムネイル＆2 タブ展開）。 */
 function OpItem({
-  id,
-  index,
+  unit,
   count,
   dragging,
   isDragged,
@@ -284,11 +402,15 @@ function OpItem({
   time,
   fields,
   colorSpace,
+  activeTab,
+  onSelectTab,
+  maskThumb,
+  maskPane,
+  adjustFooter,
   onStartDrag,
   shouldSuppressClick,
 }: {
-  id: number;
-  index: number;
+  unit: BackboneUnit;
   count: number;
   dragging: boolean;
   isDragged: boolean;
@@ -300,41 +422,61 @@ function OpItem({
   time?: ParamTime;
   fields?: ParamFieldOverrides;
   colorSpace: EditColorSpaceDto;
+  activeTab: 'adjust' | 'mask';
+  onSelectTab: (repId: number, tab: 'adjust' | 'mask') => void;
+  maskThumb?: ReactNode;
+  maskPane?: ReactNode;
+  adjustFooter?: ReactNode;
   onStartDrag: (id: number, index: number, e: ReactPointerEvent<HTMLDivElement>) => void;
   shouldSuppressClick: (id: number) => boolean;
 }) {
-  const node = useEditorStore((s) => s.doc.nodes[id]);
-  const selected = useEditorStore((s) => s.selected === id);
-  const hasProblem = useEditorStore(
-    (s) => s.issues.some((i) => i.node === id) || s.warnings.some((w) => w.node === id),
+  const doc = useEditorStore((s) => s.doc);
+  const repNode = doc.nodes[unit.repId];
+  const primaryNode = doc.nodes[unit.primaryId] ?? repNode;
+  const selected = useEditorStore(
+    (s) =>
+      s.selected !== null &&
+      (s.selected === unit.repId ||
+        s.selected === unit.primaryId ||
+        unit.memberIds.includes(s.selected)),
   );
-  if (!node) return null;
-  const name = opName(node.op);
-  const summary = summarizeNode(node);
+  const hasProblem = useEditorStore(
+    (s) =>
+      s.issues.some((i) => i.node !== null && unit.memberIds.includes(i.node)) ||
+      s.warnings.some((w) => w.node !== null && unit.memberIds.includes(w.node)),
+  );
+  if (!repNode || !primaryNode) return null;
+  const name = unitDisplayName(unit, doc);
+  const summary = unitSummary(unit, doc);
   const expanded = selected && !dragging;
 
   return (
     <li
       className={styles.opItem}
-      data-op-item={id}
+      data-op-item={unit.repId}
       data-selected={selected || undefined}
-      data-disabled={!node.enabled || undefined}
+      data-disabled={!repNode.enabled || undefined}
       data-dragging={isDragged || undefined}
       data-drop-before={dropBefore || undefined}
       data-drop-after={dropAfter || undefined}
     >
-      <div className={styles.opRow} onPointerDown={(e) => onStartDrag(id, index, e)}>
+      <div className={styles.opRow} onPointerDown={(e) => onStartDrag(unit.repId, unit.index, e)}>
         <button
           type="button"
           className={styles.opMain}
           aria-expanded={expanded}
           aria-label={t.selectOp(name)}
-          data-op-row={id}
+          data-op-row={unit.repId}
           onClick={(e) => {
-            if (shouldSuppressClick(id)) return;
+            if (shouldSuppressClick(unit.repId)) return;
             // macOS WebKit は <button> クリック時に自動でフォーカスを移さないため、⌫ 5 段階優先順位④用に同期する
             e.currentTarget.focus({ preventScroll: true });
-            selectNode(selected ? null : id);
+            if (selected) {
+              selectNode(null);
+            } else {
+              onSelectTab(unit.repId, 'adjust');
+              selectNode(unit.primaryId);
+            }
           }}
         >
           <span className={styles.opChevron} aria-hidden="true">
@@ -353,11 +495,27 @@ function OpItem({
           )}
           {badge && <span className={styles.opWidenBadge}>{badge}</span>}
         </button>
+        {unit.hasMask && maskThumb && (
+          <button
+            type="button"
+            data-op-nodrag="true"
+            className={styles.opMaskThumbBtn}
+            aria-label={t.selection.openMaskTab(name)}
+            title={t.selection.openMaskTab(name)}
+            onClick={(e) => {
+              e.currentTarget.focus({ preventScroll: true });
+              onSelectTab(unit.repId, 'mask');
+              if (!selected) selectNode(unit.primaryId);
+            }}
+          >
+            {maskThumb}
+          </button>
+        )}
         <span data-op-nodrag="true" className={styles.opSwitchWrap}>
           <Switch
-            checked={node.enabled}
+            checked={repNode.enabled}
             aria-label={t.enableOp(name)}
-            onChange={(on) => setNodeEnabled(id, on)}
+            onChange={(on) => setNodeEnabled(unit.repId, on)}
           />
         </span>
         <span data-op-nodrag="true" className={styles.opTools}>
@@ -366,8 +524,8 @@ function OpItem({
             className={styles.iconButton}
             aria-label={t.moveUp}
             title={t.moveUp}
-            disabled={index === 0}
-            onClick={() => moveNode(id, -1)}
+            disabled={unit.index === 0}
+            onClick={() => moveNode(unit.repId, -1)}
           >
             <ChevronUpIcon size={13} strokeWidth={2} />
           </button>
@@ -376,8 +534,8 @@ function OpItem({
             className={styles.iconButton}
             aria-label={t.moveDown}
             title={t.moveDown}
-            disabled={index === count - 1}
-            onClick={() => moveNode(id, 1)}
+            disabled={unit.index === count - 1}
+            onClick={() => moveNode(unit.repId, 1)}
           >
             <ChevronDownIcon size={13} strokeWidth={2} />
           </button>
@@ -386,7 +544,7 @@ function OpItem({
             className={styles.iconButton}
             aria-label={t.removeOp(name)}
             title={t.removeOp(name)}
-            onClick={() => removeNode(id)}
+            onClick={() => removeNode(unit.repId)}
           >
             <CloseIcon size={13} strokeWidth={2} />
           </button>
@@ -394,12 +552,18 @@ function OpItem({
       </div>
       {selected && (
         <OpInlineBody
-          node={node}
+          unit={unit}
+          repNode={repNode}
+          node={primaryNode}
           size={size}
           time={time}
           fields={fields}
           colorSpace={colorSpace}
           nodeNote={nodeNote}
+          activeTab={activeTab}
+          onSelectTab={(tab) => onSelectTab(unit.repId, tab)}
+          maskPane={maskPane}
+          adjustFooter={adjustFooter}
           hidden={dragging}
         />
       )}
@@ -412,37 +576,47 @@ function OpItem({
  * フォーカス移動は `selectedBy === 'key'` のときのみ行い、展開ボディ操作中のフォーカス奪取を防ぐ（M7）。
  */
 function OpStack({
+  units,
   size,
   time,
   fields,
   colorSpace,
   nodeBadge,
   nodeNote,
+  renderMaskThumb,
+  renderMaskPane,
+  renderAdjustFooter,
 }: {
+  units: readonly BackboneUnit[];
   size: ParamSize;
   time?: ParamTime;
   fields?: ParamFieldOverrides;
   colorSpace: EditColorSpaceDto;
   nodeBadge?: (nodeId: number) => string | null;
   nodeNote?: (nodeId: number) => ReactNode;
+  renderMaskThumb?: (unit: BackboneUnit) => ReactNode;
+  renderMaskPane?: (unit: BackboneUnit) => ReactNode;
+  renderAdjustFooter?: (unit: BackboneUnit) => ReactNode;
 }) {
-  const order = useEditorStore((s) => s.doc.order);
   const selected = useEditorStore((s) => s.selected);
   const selectedBy = useEditorStore((s) => s.selectedBy);
   const listRef = useRef<HTMLOListElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [tabByRep, setTabByRep] = useState<Record<number, 'adjust' | 'mask'>>({});
   const suppressClickId = useRef<number | null>(null);
   const cleanupDrag = useRef<(() => void) | null>(null);
+
+  const selectedRepId = findUnitForNode(units, selected)?.repId ?? null;
 
   // キー（↑↓）で操作行を移動したときだけ選んだ行へフォーカスを移す（.opBody 内の入力から奪わない。M7）
   useEffect(() => {
     const list = listRef.current;
-    if (!list || selected === null || selectedBy !== 'key') return;
+    if (!list || selectedRepId === null || selectedBy !== 'key') return;
     if (!list.contains(document.activeElement)) return;
-    list.querySelector<HTMLElement>(`[data-op-row="${selected}"]`)?.focus();
-  }, [selected, selectedBy]);
+    list.querySelector<HTMLElement>(`[data-op-row="${selectedRepId}"]`)?.focus();
+  }, [selectedRepId, selectedBy]);
 
-  const orderKey = order.join(',');
+  const orderKey = units.map((u) => u.repId).join(',');
   // M6: 外部要因（Undo/Redo・削除等）で並びが変わったら進行中のドラッグを安全に解除する
   useEffect(() => {
     cleanupDrag.current?.();
@@ -455,8 +629,12 @@ function OpStack({
     [],
   );
 
+  const onSelectTab = (repId: number, tab: 'adjust' | 'mask') => {
+    setTabByRep((prev) => (prev[repId] === tab ? prev : { ...prev, [repId]: tab }));
+  };
+
   const onStartDrag = (id: number, from: number, e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || order.length < 2) return;
+    if (e.button !== 0 || units.length < 2) return;
     if (e.target instanceof Element && e.target.closest('[data-op-nodrag="true"]')) return;
     cleanupDrag.current?.();
     suppressClickId.current = null;
@@ -564,33 +742,47 @@ function OpStack({
     return false;
   };
 
-  if (order.length === 0) return <p className={styles.opsEmpty}>{t.opsEmpty}</p>;
+  if (units.length === 0) return <p className={styles.opsEmpty}>{t.opsEmpty}</p>;
 
   const dragging = drag !== null;
   const meaningfulDrop = drag !== null && drag.slot !== drag.from && drag.slot !== drag.from + 1;
 
   return (
     <ol ref={listRef} className={styles.opsList} aria-label={t.stack}>
-      {order.map((id, i) => (
-        <OpItem
-          key={id}
-          id={id}
-          index={i}
-          count={order.length}
-          dragging={dragging}
-          isDragged={drag?.id === id}
-          dropBefore={meaningfulDrop && drag.slot === i}
-          dropAfter={meaningfulDrop && drag.slot === order.length && i === order.length - 1}
-          badge={nodeBadge?.(id) ?? null}
-          nodeNote={nodeNote?.(id)}
-          size={size}
-          time={time}
-          fields={fields}
-          colorSpace={colorSpace}
-          onStartDrag={onStartDrag}
-          shouldSuppressClick={shouldSuppressClick}
-        />
-      ))}
+      {units.map((unit) => {
+        const badge =
+          nodeBadge?.(unit.repId) ??
+          (unit.primaryId !== unit.repId ? (nodeBadge?.(unit.primaryId) ?? null) : null);
+        const note =
+          nodeNote?.(unit.repId) ??
+          (unit.primaryId !== unit.repId ? nodeNote?.(unit.primaryId) : undefined);
+        return (
+          <OpItem
+            key={unit.repId}
+            unit={unit}
+            count={units.length}
+            dragging={dragging}
+            isDragged={drag?.id === unit.repId}
+            dropBefore={meaningfulDrop && drag.slot === unit.index}
+            dropAfter={
+              meaningfulDrop && drag.slot === units.length && unit.index === units.length - 1
+            }
+            badge={badge}
+            nodeNote={note}
+            size={size}
+            time={time}
+            fields={fields}
+            colorSpace={colorSpace}
+            activeTab={tabByRep[unit.repId] ?? 'adjust'}
+            onSelectTab={onSelectTab}
+            maskThumb={unit.hasMask ? renderMaskThumb?.(unit) : undefined}
+            maskPane={unit.hasMask ? renderMaskPane?.(unit) : undefined}
+            adjustFooter={renderAdjustFooter?.(unit)}
+            onStartDrag={onStartDrag}
+            shouldSuppressClick={shouldSuppressClick}
+          />
+        );
+      })}
     </ol>
   );
 }
@@ -737,8 +929,13 @@ export function OpsPanel({
   top,
   headerActions,
   addOpBadge,
+  hasActiveSelection,
+  onAddWithSelection,
   nodeBadge,
   nodeNote,
+  renderMaskThumb,
+  renderMaskPane,
+  renderAdjustFooter,
 }: {
   size?: ParamSize;
   time?: ParamTime;
@@ -753,15 +950,26 @@ export function OpsPanel({
   headerActions?: ReactNode;
   /** 「操作を追加」ポップオーバー内の事前形式拡張バッジ。 */
   addOpBadge?: (opId: string) => string | null;
+  /** いま画面に空でない選択範囲があるか（「操作を追加」の選択範囲マスク連携バー用）。 */
+  hasActiveSelection?: boolean;
+  /** 選択範囲をマスクとして操作を追加するハンドラ。 */
+  onAddWithSelection?: (opId: string) => void;
   /** スタック行に出すバッジ（最初に形式拡張を起こす 1 ノードの `RGB へ` / `RGBA へ`）。 */
   nodeBadge?: (nodeId: number) => string | null;
   /** 展開ボディ内に添えるノード単位の注記（形式拡張の理由など）。 */
   nodeNote?: (nodeId: number) => ReactNode;
+  /** マスク付き操作行に出す小型マスクサムネイル（24×18px）。 */
+  renderMaskThumb?: (unit: BackboneUnit) => ReactNode;
+  /** マスク付き操作の「マスク」タブ本体（案 3A）。 */
+  renderMaskPane?: (unit: BackboneUnit) => ReactNode;
+  /** マスク付き調整の「調整」タブ最下部に添える不透明度スライダー等。 */
+  renderAdjustFooter?: (unit: BackboneUnit) => ReactNode;
 }) {
-  const hasSelection = useEditorStore(
-    (s) => s.selected !== null && s.doc.nodes[s.selected] != null,
-  );
-  const hasOps = useEditorStore((s) => s.doc.order.length > 0);
+  const doc = useEditorStore((s) => s.doc);
+  const selected = useEditorStore((s) => s.selected);
+  const units = useMemo(() => parseBackboneUnits(doc), [doc]);
+  const hasSelection = findUnitForNode(units, selected) !== null;
+  const hasOps = units.length > 0;
 
   return (
     <div className={styles.ops}>
@@ -776,19 +984,27 @@ export function OpsPanel({
           )}
         </div>
         <div className={styles.stackActions}>
-          <AddOpPopover opBadge={addOpBadge} />
+          <AddOpPopover
+            opBadge={addOpBadge}
+            hasActiveSelection={hasActiveSelection}
+            onAddWithSelection={onAddWithSelection}
+          />
           {headerActions}
         </div>
       </div>
 
       <div className={styles.opsScroll}>
         <OpStack
+          units={units}
           size={size}
           time={time}
           fields={fields}
           colorSpace={colorSpace}
           nodeBadge={nodeBadge}
           nodeNote={nodeNote}
+          renderMaskThumb={renderMaskThumb}
+          renderMaskPane={renderMaskPane}
+          renderAdjustFooter={renderAdjustFooter}
         />
         {hasOps && !hasSelection && <p className={styles.opsHint}>{t.opsHint}</p>}
         <Warnings extraWarnings={extraWarnings} />

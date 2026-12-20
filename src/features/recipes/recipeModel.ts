@@ -8,9 +8,22 @@
 
 import { ja } from '../../i18n/ja';
 import type { RangePart, SettingKey, Source as BindSource, TimeAnchor } from '../../ipc/bindings';
-import { EDIT_CATALOG, type EditNodeDto, type JsonValue, type OpDescriptor } from '../../ipc/edit';
+import {
+  EDIT_CATALOG,
+  type EditNodeDto,
+  type JsonValue,
+  type OpDescriptor,
+  type PortRef,
+} from '../../ipc/edit';
 import type { ItemKind } from '../../ipc/kinds';
 import type { RecipeBinding } from '../../ipc/recipes';
+import {
+  type GraphOutputLike,
+  parseBackboneUnits,
+  unclaimedNodeIds,
+  unitDisplayName,
+  unitSummary,
+} from '../editor/backboneUnits';
 import { editableSpec, opName, opSpec, paramLabel, summarizeNode } from '../editor/opsCatalog';
 
 const t = ja.recipes;
@@ -23,6 +36,7 @@ export interface RecipeNodeLike {
   id: number;
   op: string;
   v: number;
+  inputs?: readonly PortRef[];
   params?: JsonValue;
   enabled?: boolean;
 }
@@ -65,6 +79,8 @@ export interface RecipeRow {
   name: string;
   summary: string;
   enabled: boolean;
+  /** マスク枝を伴う背骨単位（マスク付き調整・`mask.fill`・`mask.erase`）か。 */
+  masked?: boolean;
   /** アイテムごとに決まる値（「格子：素材の格子」）。 */
   bound: string[];
 }
@@ -76,18 +92,15 @@ function asEditNode(node: RecipeNodeLike): EditNodeDto {
     op: node.op,
     v: node.v,
     enabled: node.enabled ?? true,
-    inputs: [],
+    inputs: node.inputs ? [...node.inputs] : [],
     params: node.params ?? {},
     log: null,
   };
 }
 
-/** レシピの画面の操作の行（文書の並び）。 */
-export function recipeRows(
-  nodes: readonly RecipeNodeLike[],
-  bindings: readonly RecipeBinding[],
-): RecipeRow[] {
-  return nodes.map((node) => ({
+/** 単一ノード 1 行の `RecipeRow` を組み立てる。 */
+function singleNodeRow(node: RecipeNodeLike, bindings: readonly RecipeBinding[]): RecipeRow {
+  return {
     id: node.id,
     op: node.op,
     name: opName(node.op),
@@ -97,7 +110,55 @@ export function recipeRows(
     bound: bindings
       .filter((b) => b.node === node.id)
       .map((b) => `${paramLabel(node.op, b.param)}${partLabel(b.part)}：${sourceLabel(b.from)}`),
-  }));
+  };
+}
+
+/**
+ * レシピの画面の操作の行（文書の並び）。
+ * `outputs` が渡されノードが `inputs` を持つ場合は、`BackboneUnit` 単位に集約して
+ * マスク付き調整・`mask.fill`・`mask.erase` を 1 行として返す（M21 段 6）。
+ */
+export function recipeRows(
+  nodes: readonly RecipeNodeLike[],
+  bindings: readonly RecipeBinding[],
+  outputs?: readonly GraphOutputLike[],
+): RecipeRow[] {
+  if (!outputs || !nodes.some((n) => (n.inputs?.length ?? 0) > 0)) {
+    return nodes.map((node) => singleNodeRow(node, bindings));
+  }
+  const nodeMap: Record<number, RecipeNodeLike> = {};
+  for (const n of nodes) nodeMap[n.id] = n;
+  const docLike = { order: nodes.map((n) => n.id), nodes: nodeMap, outputs };
+  const units = parseBackboneUnits(docLike);
+  const rows: RecipeRow[] = [];
+  for (const unit of units) {
+    const rep = nodeMap[unit.repId];
+    const primary = nodeMap[unit.primaryId] ?? rep;
+    if (!rep || !primary) continue;
+    const summary = unit.hasMask
+      ? unitSummary(unit, docLike)
+      : summarizeNode(asEditNode(primary), editableSpec(primary.op, primary.v));
+    const bound = bindings
+      .filter((b) => unit.memberIds.includes(b.node))
+      .map((b) => {
+        const owner = nodeMap[b.node] ?? primary;
+        return `${paramLabel(owner.op, b.param)}${partLabel(b.part)}：${sourceLabel(b.from)}`;
+      });
+    rows.push({
+      id: unit.repId,
+      op: primary.op,
+      name: unitDisplayName(unit, docLike),
+      summary,
+      enabled: rep.enabled ?? true,
+      masked: unit.hasMask || undefined,
+      bound,
+    });
+  }
+  for (const id of unclaimedNodeIds(docLike, units)) {
+    const n = nodeMap[id];
+    if (n) rows.push(singleNodeRow(n, bindings));
+  }
+  return rows;
 }
 
 /** 出力の形式を決めていれば、その形式の ID（「元と同じ」なら null）。 */

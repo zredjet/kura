@@ -53,6 +53,12 @@ import type { JobProgress } from '../../ipc/jobs';
 import { IpcError, isIpcError } from '../../ipc/result';
 import { notify } from '../../stores/noticeStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import {
+  backboneRepIds,
+  findUnitForNode,
+  insertionBackboneIndex,
+  parseBackboneUnits,
+} from './backboneUnits';
 import { outputChoice } from './formats';
 import { type EditorKind, formatsFor } from './kindTraits';
 import { defaultParams, opSpec, type ParamValues } from './opsCatalog';
@@ -947,18 +953,16 @@ export function selectNode(id: number | null, by: 'pointer' | 'key' = 'pointer')
   if (next !== s.selected) useEditorStore.setState({ selected: next, selectedBy: by });
 }
 
-/** 上・下の操作を選ぶ（↑↓。選んでいなければ ↓ は先頭、↑ は末尾）。 */
+/** 上・下の操作を選ぶ（↑↓。背骨単位ベースで移動し、選んでいなければ ↓ は先頭、↑ は末尾）。 */
 export function selectAdjacent(delta: number): void {
   const { doc, selected } = useEditorStore.getState();
-  if (doc.order.length === 0) return;
-  const i = selected === null ? -1 : doc.order.indexOf(selected);
+  const units = parseBackboneUnits(doc);
+  if (units.length === 0) return;
+  const cur = findUnitForNode(units, selected);
+  const i = cur ? cur.index : -1;
   const next =
-    i < 0
-      ? delta > 0
-        ? 0
-        : doc.order.length - 1
-      : Math.min(doc.order.length - 1, Math.max(0, i + delta));
-  selectNode(doc.order[next] ?? null, 'key');
+    i < 0 ? (delta > 0 ? 0 : units.length - 1) : Math.min(units.length - 1, Math.max(0, i + delta));
+  selectNode(units[next]?.primaryId ?? null, 'key');
 }
 
 /** 有効・無効を替える。 */
@@ -966,16 +970,22 @@ export function setNodeEnabled(id: number, enabled: boolean): void {
   pushSteps(enableSteps(id, enabled).map((step) => ({ step })));
 }
 
-/** 操作を消す（選んでいたら、次の操作か前の操作を選ぶ）。 */
+/** 操作を消す（背骨単位代表ノードを渡しプライベート枝ごと 1 手回収。選んでいたら次・前の単位を選ぶ）。 */
 export function removeNode(id: number): void {
   const { doc, selected } = useEditorStore.getState();
-  const i = doc.order.indexOf(id);
-  if (i < 0) return;
-  if (selected === id) {
+  if (!doc.order.includes(id)) return;
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, id);
+  const targetId = unit?.repId ?? id;
+  if (unit && selected !== null && unit.memberIds.includes(selected)) {
+    const next = units[unit.index + 1]?.primaryId ?? units[unit.index - 1]?.primaryId ?? null;
+    useEditorStore.setState({ selected: next, selectedBy: 'key' });
+  } else if (selected === id) {
+    const i = doc.order.indexOf(id);
     const next = doc.order[i + 1] ?? doc.order[i - 1] ?? null;
     useEditorStore.setState({ selected: next, selectedBy: 'key' });
   }
-  pushSteps(removeSteps(id).map((step) => ({ step })));
+  pushSteps(removeSteps(targetId).map((step) => ({ step })));
 }
 
 /** 選んだ操作を消す（⌫）。 */
@@ -984,15 +994,25 @@ export function removeSelected(): void {
   if (id !== null) removeNode(id);
 }
 
-/** 操作を前・後ろへ動かす。 */
+/** 操作を前・後ろへ動かす（背骨単位代表・背骨インデックス基準）。 */
 export function moveNode(id: number, delta: number): void {
-  const steps = moveSteps(useEditorStore.getState().doc.order, id, delta);
+  const doc = useEditorStore.getState().doc;
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, id);
+  const targetId = unit?.repId ?? id;
+  const order = unit ? backboneRepIds(units) : doc.order;
+  const steps = moveSteps(order, targetId, delta);
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
-/** 操作を指定位置 `to` へ 1 手で動かす（ドラッグ並べ替え用。M7）。 */
+/** 操作を指定背骨位置 `to` へ 1 手で動かす（ドラッグ並べ替え用。M7・M21 段 6）。 */
 export function moveNodeTo(id: number, to: number): void {
-  const steps = moveToSteps(useEditorStore.getState().doc.order, id, to);
+  const doc = useEditorStore.getState().doc;
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, id);
+  const targetId = unit?.repId ?? id;
+  const order = unit ? backboneRepIds(units) : doc.order;
+  const steps = moveToSteps(order, targetId, to);
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
@@ -1006,12 +1026,12 @@ export function resetNodeParams(id: number): boolean {
   return pushSteps(resetNodeSteps(id, defaultParams(desc, null)).map((step) => ({ step })));
 }
 
-/** プリセット（レシピ）を選んだ操作の直後（未選択は末尾）へ 1 手で挿入する（M19 段 7）。 */
+/** プリセット（レシピ）を選んだ背骨単位の直後（未選択は末尾）へ 1 手で挿入する（M19 段 7・M21 段 6）。 */
 export function applyPreset(recipeId: number): boolean {
   const s = useEditorStore.getState();
   if (s.recipe) return false;
-  const i = s.selected === null ? -1 : s.doc.order.indexOf(s.selected);
-  const at = i < 0 ? s.doc.order.length : i + 1;
+  const units = parseBackboneUnits(s.doc);
+  const at = insertionBackboneIndex(units, s.selected);
   return pushEditorSteps(applyPresetSteps(recipeId, at), { selectCreated: true });
 }
 
@@ -1033,20 +1053,23 @@ export function moveSelected(delta: number): void {
 }
 
 /**
- * 操作を足す（選んだ操作のあと、選んでいなければ末尾。足したら選ぶ）。引数の既定値はアダプタが決める（画像は末尾に足す
+ * 操作を足す（選んだ背骨単位の直後、選んでいなければ末尾。足したら選ぶ）。引数の既定値はアダプタが決める（画像は末尾に足す
  * ときだけ今の出力の大きさを既定にする）。
  */
 export function addOp(id: string): void {
   const desc = opSpec(id);
   const { doc, selected } = useEditorStore.getState();
   if (!desc) return;
-  const i = selected === null ? -1 : doc.order.indexOf(selected);
-  const at = i < 0 ? doc.order.length : i + 1;
+  const units = parseBackboneUnits(doc);
+  const at = insertionBackboneIndex(units, selected);
   const rt = runtime;
   const params = rt?.adapter.newParams
-    ? rt.adapter.newParams(desc, at === doc.order.length)
+    ? rt.adapter.newParams(desc, at === units.length)
     : defaultParams(desc, null);
-  if (rt) rt.selectCreated = true;
+  if (rt) {
+    rt.selectCreated = true;
+    rt.selectCreatedOp = null;
+  }
   pushSteps(addSteps(at, desc.id, desc.version, params).map((step) => ({ step })));
 }
 
