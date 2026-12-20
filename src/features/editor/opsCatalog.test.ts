@@ -258,6 +258,10 @@ describe('足す操作', () => {
     expect(ids).not.toContain('mask.paint');
     expect(ids).not.toContain('mask.combine');
     expect(ids).not.toContain('mask.refine');
+    expect(ids).not.toContain('mask.wand');
+    expect(ids).not.toContain('mask.color_range');
+    expect(ids).not.toContain('mask.fill');
+    expect(ids).not.toContain('mask.erase');
     expect(opCategory('color.convert')).toBe('convert');
     expect(ids.some((id) => id.startsWith('audio.'))).toBe(false);
     // 必須 1 入力＋任意 1 入力の操作は線形追加メニューに通る

@@ -851,109 +851,101 @@ pub fn random_dag(
         let Some(spine_shape) = shape_of(&g, spine) else {
             break;
         };
-        let Shape::Image { w: bw, h: bh, .. } = spine_shape else {
+        let Shape::Image {
+            w: bw,
+            h: bh,
+            fmt: spine_fmt,
+        } = spine_shape
+        else {
             break;
         };
         let (bw, bh) = (bw.max() as u32, bh.max() as u32);
         let mut cand = g.clone();
 
-        // top 枝：35% は背骨から分岐するダイヤモンド、65% は image.blank 起点の独立枝
-        let top = if below(r, 100) < 35 {
-            let mut cur = spine;
-            let cur_shape = spine_shape;
-            if let Some((op, params)) = random_branch_op(r, &cur_shape, global)
-                && let Some(id) =
-                    push_dag_node(&mut cand, op, 1, params, vec![cur], r.next_u64(), true)
-            {
-                cur = PortRef::Node { id };
-            }
-            cur
-        } else {
-            let fmts = ["rgba8", "rgba16", "rgb8", "gray8", "grayA8"];
-            let fmt = fmts[below(r, fmts.len() as u64) as usize];
-            let tw = [bw, bw.clamp(1, 120), 64, 270.min(bw + 40)][below(r, 4) as usize];
-            let th = [bh, bh.clamp(1, 100), 64, 260.min(bh + 40)][below(r, 4) as usize];
-            let prefer_zero = below(r, 2) == 0;
-            let c = blank_color(r, fmt, prefer_zero);
-            let Some(blank_id) = push_dag_node(
-                &mut cand,
-                "image.blank",
-                1,
-                json!({ "width": tw, "height": th, "format": fmt, "color": c }),
-                vec![],
-                r.next_u64(),
-                true,
-            ) else {
-                continue;
-            };
-            let mut cur = PortRef::Node { id: blank_id };
-            // 0〜2 個の枝操作（筆塗り・ぼかし・反転など）
-            let steps = below(r, 3);
-            for _ in 0..steps {
-                let Ok(plan) = engine.compile(&cand, &shapes) else {
-                    break;
-                };
-                let cur_shape = match cur {
-                    PortRef::Node { id } => plan.node_shape(id),
-                    PortRef::Input { id } => shapes.get(&id).copied(),
-                };
-                if let Some(cs) = cur_shape
-                    && let Some((op, params)) = random_branch_op(r, &cs, global)
-                {
-                    let mut next = cand.clone();
-                    if let Some(id) =
-                        push_dag_node(&mut next, op, 1, params, vec![cur], r.next_u64(), true)
-                        && engine.compile(&next, &shapes).is_ok()
-                    {
-                        cand = next;
-                        cur = PortRef::Node { id };
-                    }
-                }
-            }
-            cur
-        };
-
-        // 任意 mask 枝（50%：Gray8 / Gray16。image.blank または mask.shape 起点＋mask.refine / mask.combine）
-        let mut blend_inputs = vec![spine, top];
+        // 任意 mask 枝（50%：Gray8 / Gray16。mask.shape / mask.color_range / mask.wand / image.blank 起点＋mask.refine）
+        let mut built_mask: Option<PortRef> = None;
         if below(r, 2) == 0 {
             let mfmt = if below(r, 3) == 0 { "gray16" } else { "gray8" };
-            let m_init = if below(r, 2) == 0 {
-                let kind = ["empty", "rect", "ellipse"][below(r, 3) as usize];
-                let rx = (below(r, u64::from(bw).max(1)) as i64 - 8) * 256;
-                let ry = (below(r, u64::from(bh).max(1)) as i64 - 8) * 256;
-                let rw = (1 + below(r, u64::from(bw).max(1))) * 256;
-                let rh = (1 + below(r, u64::from(bh).max(1))) * 256;
-                push_dag_node(
+            let m_pick = below(r, if global { 4 } else { 3 });
+            let m_init = match m_pick {
+                0 => {
+                    let kind = ["empty", "rect", "ellipse"][below(r, 3) as usize];
+                    let rx = (below(r, u64::from(bw).max(1)) as i64 - 8) * 256;
+                    let ry = (below(r, u64::from(bh).max(1)) as i64 - 8) * 256;
+                    let rw = (1 + below(r, u64::from(bw).max(1))) * 256;
+                    let rh = (1 + below(r, u64::from(bh).max(1))) * 256;
+                    push_dag_node(
+                        &mut cand,
+                        "mask.shape",
+                        1,
+                        json!({
+                            "kind": kind,
+                            "rect": { "x": rx, "y": ry, "w": rw, "h": rh },
+                            "antialias": below(r, 2) == 0,
+                            "format": mfmt,
+                        }),
+                        vec![spine],
+                        r.next_u64(),
+                        true,
+                    )
+                }
+                1 => push_dag_node(
                     &mut cand,
-                    "mask.shape",
+                    "mask.color_range",
                     1,
                     json!({
-                        "kind": kind,
-                        "rect": { "x": rx, "y": ry, "w": rw, "h": rh },
-                        "antialias": below(r, 2) == 0,
+                        "color": [below(r, 256), below(r, 256), below(r, 256)],
+                        "tolerance": below(r, 80),
+                        "softness": below(r, 60),
                         "format": mfmt,
                     }),
                     vec![spine],
                     r.next_u64(),
                     true,
-                )
-            } else {
-                let mw = [bw, bw.clamp(1, 180), bw.saturating_add(32)][below(r, 3) as usize];
-                let mh = [bh, bh.clamp(1, 160), bh.saturating_add(24)][below(r, 3) as usize];
-                let mc = match below(r, 3) {
-                    0 => [255, 255, 255, 255],
-                    1 => [0, 0, 0, 255],
-                    _ => [160, 160, 160, 255],
-                };
-                push_dag_node(
-                    &mut cand,
-                    "image.blank",
-                    1,
-                    json!({ "width": mw, "height": mh, "format": mfmt, "color": mc }),
-                    vec![],
-                    r.next_u64(),
-                    true,
-                )
+                ),
+                2 => {
+                    let mw = [bw, bw.clamp(1, 180), bw.saturating_add(32)][below(r, 3) as usize];
+                    let mh = [bh, bh.clamp(1, 160), bh.saturating_add(24)][below(r, 3) as usize];
+                    let mc = match below(r, 3) {
+                        0 => [255, 255, 255, 255],
+                        1 => [0, 0, 0, 255],
+                        _ => [160, 160, 160, 255],
+                    };
+                    push_dag_node(
+                        &mut cand,
+                        "image.blank",
+                        1,
+                        json!({ "width": mw, "height": mh, "format": mfmt, "color": mc }),
+                        vec![],
+                        r.next_u64(),
+                        true,
+                    )
+                }
+                _ => {
+                    let tol = if spine_fmt == PixelFormat::Indexed8 {
+                        0
+                    } else {
+                        below(r, 64)
+                    };
+                    push_dag_node(
+                        &mut cand,
+                        "mask.wand",
+                        1,
+                        json!({
+                            "at": {
+                                "x": below(r, u64::from(bw).max(1)) as i64,
+                                "y": below(r, u64::from(bh).max(1)) as i64,
+                            },
+                            "tolerance": tol,
+                            "connectivity": if below(r, 2) == 0 { "four" } else { "eight" },
+                            "contiguous": below(r, 2) == 0,
+                            "format": mfmt,
+                        }),
+                        vec![spine],
+                        r.next_u64(),
+                        true,
+                    )
+                }
             };
             if let Some(m_id) = m_init {
                 let mut m_port = PortRef::Node { id: m_id };
@@ -992,7 +984,7 @@ pub fn random_dag(
                         m_port = PortRef::Node { id };
                     }
                 }
-                blend_inputs.push(m_port);
+                built_mask = Some(m_port);
             }
         }
 
@@ -1001,35 +993,129 @@ pub fn random_dag(
             1 => 1.0,
             _ => (15 + below(r, 80)) as f64 / 100.0,
         };
-        let offset = match below(r, 5) {
-            0 => IPoint { x: 0, y: 0 },
-            1 => IPoint {
-                x: -(below(r, 80) as i64),
-                y: -(below(r, 60) as i64),
-            },
-            2 => IPoint {
-                x: (below(r, u64::from(bw) + 40)) as i64,
-                y: (below(r, u64::from(bh) + 40)) as i64,
-            },
-            3 => IPoint {
-                x: i64::from(bw) + 100,
-                y: i64::from(bh) + 100,
-            },
-            _ => IPoint {
-                x: below(r, u64::from(bw).max(1)) as i64 - 20,
-                y: below(r, u64::from(bh).max(1)) as i64 - 20,
-            },
-        };
         let enabled = below(r, 7) != 0;
-        if let Some(blend_id) = push_dag_node(
-            &mut cand,
-            "layer.blend",
-            1,
-            json!({ "mode": "normal", "opacity": opacity, "offset": offset }),
-            blend_inputs,
-            r.next_u64(),
-            enabled,
-        ) {
+        // マスクがあるときは時折 mask.fill / mask.erase を合流操作として選ぶ（M21 段 2）
+        let merge_choice = if built_mask.is_some() { below(r, 5) } else { 0 };
+        let merged_id = match (merge_choice, built_mask) {
+            (3, Some(m_port)) => push_dag_node(
+                &mut cand,
+                "mask.fill",
+                1,
+                json!({
+                    "color": color(r),
+                    "opacity": opacity,
+                    "blend": if below(r, 2) == 0 { "over" } else { "replace" },
+                }),
+                vec![spine, m_port],
+                r.next_u64(),
+                enabled,
+            ),
+            (4, Some(m_port)) => push_dag_node(
+                &mut cand,
+                "mask.erase",
+                1,
+                json!({ "opacity": opacity }),
+                vec![spine, m_port],
+                r.next_u64(),
+                enabled,
+            ),
+            _ => {
+                // top 枝：35% は背骨から分岐するダイヤモンド、65% は image.blank 起点の独立枝
+                let top = if below(r, 100) < 35 {
+                    let mut cur = spine;
+                    let cur_shape = spine_shape;
+                    if let Some((op, params)) = random_branch_op(r, &cur_shape, global)
+                        && let Some(id) =
+                            push_dag_node(&mut cand, op, 1, params, vec![cur], r.next_u64(), true)
+                    {
+                        cur = PortRef::Node { id };
+                    }
+                    cur
+                } else {
+                    let fmts = ["rgba8", "rgba16", "rgb8", "gray8", "grayA8"];
+                    let fmt = fmts[below(r, fmts.len() as u64) as usize];
+                    let tw = [bw, bw.clamp(1, 120), 64, 270.min(bw + 40)][below(r, 4) as usize];
+                    let th = [bh, bh.clamp(1, 100), 64, 260.min(bh + 40)][below(r, 4) as usize];
+                    let prefer_zero = below(r, 2) == 0;
+                    let c = blank_color(r, fmt, prefer_zero);
+                    let Some(blank_id) = push_dag_node(
+                        &mut cand,
+                        "image.blank",
+                        1,
+                        json!({ "width": tw, "height": th, "format": fmt, "color": c }),
+                        vec![],
+                        r.next_u64(),
+                        true,
+                    ) else {
+                        continue;
+                    };
+                    let mut cur = PortRef::Node { id: blank_id };
+                    // 0〜2 個の枝操作（筆塗り・ぼかし・反転など）
+                    let steps = below(r, 3);
+                    for _ in 0..steps {
+                        let Ok(plan) = engine.compile(&cand, &shapes) else {
+                            break;
+                        };
+                        let cur_shape = match cur {
+                            PortRef::Node { id } => plan.node_shape(id),
+                            PortRef::Input { id } => shapes.get(&id).copied(),
+                        };
+                        if let Some(cs) = cur_shape
+                            && let Some((op, params)) = random_branch_op(r, &cs, global)
+                        {
+                            let mut next = cand.clone();
+                            if let Some(id) = push_dag_node(
+                                &mut next,
+                                op,
+                                1,
+                                params,
+                                vec![cur],
+                                r.next_u64(),
+                                true,
+                            ) && engine.compile(&next, &shapes).is_ok()
+                            {
+                                cand = next;
+                                cur = PortRef::Node { id };
+                            }
+                        }
+                    }
+                    cur
+                };
+                let mut blend_inputs = vec![spine, top];
+                if let Some(m_port) = built_mask {
+                    blend_inputs.push(m_port);
+                }
+                let offset = match below(r, 5) {
+                    0 => IPoint { x: 0, y: 0 },
+                    1 => IPoint {
+                        x: -(below(r, 80) as i64),
+                        y: -(below(r, 60) as i64),
+                    },
+                    2 => IPoint {
+                        x: (below(r, u64::from(bw) + 40)) as i64,
+                        y: (below(r, u64::from(bh) + 40)) as i64,
+                    },
+                    3 => IPoint {
+                        x: i64::from(bw) + 100,
+                        y: i64::from(bh) + 100,
+                    },
+                    _ => IPoint {
+                        x: below(r, u64::from(bw).max(1)) as i64 - 20,
+                        y: below(r, u64::from(bh).max(1)) as i64 - 20,
+                    },
+                };
+                push_dag_node(
+                    &mut cand,
+                    "layer.blend",
+                    1,
+                    json!({ "mode": "normal", "opacity": opacity, "offset": offset }),
+                    blend_inputs,
+                    r.next_u64(),
+                    enabled,
+                )
+            }
+        };
+        if let Some(blend_id) = merged_id {
             if let Some(out) = cand.outputs.first_mut() {
                 out.from = PortRef::Node { id: blend_id };
             }
@@ -1136,6 +1222,45 @@ fn random_dag_edit_once(
                     node.params["color"] = json!(c);
                     "blank_color"
                 }
+            }
+            "mask.fill" => match below(r, 3) {
+                0 => {
+                    let opacity = match below(r, 4) {
+                        0 => 0.0,
+                        1 => 1.0,
+                        _ => (10 + below(r, 85)) as f64 / 100.0,
+                    };
+                    node.params["opacity"] = json!(opacity);
+                    "mask_fill_opacity"
+                }
+                1 => {
+                    node.params["color"] = json!(color(r));
+                    node.params["blend"] = json!(if below(r, 2) == 0 { "over" } else { "replace" });
+                    "mask_fill_params"
+                }
+                _ => {
+                    node.enabled = !node.enabled;
+                    "mask_fill_toggle"
+                }
+            },
+            "mask.erase" => {
+                if below(r, 2) == 0 {
+                    let opacity = match below(r, 4) {
+                        0 => 0.0,
+                        1 => 1.0,
+                        _ => (10 + below(r, 85)) as f64 / 100.0,
+                    };
+                    node.params["opacity"] = json!(opacity);
+                    "mask_erase_opacity"
+                } else {
+                    node.enabled = !node.enabled;
+                    "mask_erase_toggle"
+                }
+            }
+            "mask.color_range" => {
+                node.params["tolerance"] = json!(below(r, 80));
+                node.params["softness"] = json!(below(r, 60));
+                "mask_color_range"
             }
             "palette.replace" => {
                 node.params = json!({ "entries": [{ "index": 0, "color": color(r) }] });

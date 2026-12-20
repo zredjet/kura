@@ -1224,10 +1224,29 @@ export const ja = {
         params: { mode: '合成モード', opacity: '不透明度', offset: '位置' },
         values: { mode: { normal: '通常' } },
       },
+      'mask.color_range': {
+        name: '色域マスク',
+        params: {
+          color: '基準色',
+          tolerance: '許容差',
+          softness: '滑らかさ',
+          format: '形式',
+        },
+        values: { format: { gray8: 'グレー 8 ビット', gray16: 'グレー 16 ビット' } },
+      },
       'mask.combine': {
         name: 'マスクを組み合わせる',
         params: { mode: '組み合わせ' },
         values: { mode: { add: '足す', subtract: '引く', intersect: '重なり' } },
+      },
+      'mask.erase': {
+        name: '選択範囲を消す',
+        params: { opacity: '不透明度' },
+      },
+      'mask.fill': {
+        name: '選択範囲を塗る',
+        params: { color: '色', opacity: '不透明度', blend: '塗り方' },
+        values: { blend: { over: '重ねる', replace: '置き換え' } },
       },
       'mask.paint': {
         name: 'マスクを筆で描く',
@@ -1250,6 +1269,20 @@ export const ja = {
         values: {
           kind: { empty: '空', rect: '矩形', ellipse: '楕円', path: 'パス' },
           fillRule: { nonzero: '非ゼロ', evenodd: '偶奇' },
+          format: { gray8: 'グレー 8 ビット', gray16: 'グレー 16 ビット' },
+        },
+      },
+      'mask.wand': {
+        name: '自動選択マスク',
+        params: {
+          at: '起点',
+          tolerance: '許容差',
+          connectivity: 'つながり',
+          contiguous: '隣接のみ',
+          format: '形式',
+        },
+        values: {
+          connectivity: { four: '4 方向', eight: '8 方向' },
           format: { gray8: 'グレー 8 ビット', gray16: 'グレー 16 ビット' },
         },
       },

@@ -57,6 +57,7 @@ pub mod m20_stage4;
 pub mod m20_stage5;
 pub mod m20_stage6;
 pub mod m21_stage1;
+pub mod m21_stage2;
 pub mod model;
 pub mod ogg_vorbis;
 pub mod paint_vectors;

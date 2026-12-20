@@ -70,6 +70,10 @@ register_ops! {
         mask::paint::MaskPaint,
         mask::combine::MaskCombine,
         mask::refine::MaskRefine,
+        mask::wand::MaskWand,
+        mask::color_range::MaskColorRange,
+        mask::fill::MaskFill,
+        mask::erase::MaskErase,
         color::convert::Convert,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
@@ -148,6 +152,7 @@ mod tests {
                 "mask.paint",
                 "mask.refine",
                 "mask.shape",
+                "mask.wand",
                 "paint.actions",
             ]
         );
