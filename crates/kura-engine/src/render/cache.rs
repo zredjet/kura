@@ -25,8 +25,9 @@ use crate::digest::{Digest, Hasher, canonical_json};
 use crate::doc::{InputId, NodeId, OutputId, PortRef, Quantize, WorkingColorSpace};
 use crate::error::{EngineError, Issue};
 use crate::monitor::Monitor;
-use crate::op::{AnyParams, DynOp};
-use crate::shape::Shape;
+use crate::op::{AnyParams, DynOp, MetaAccess};
+use crate::render::region::Reach;
+use crate::shape::{Dim, Fullness, Shape};
 use crate::value::Value;
 
 /// 入力の生の指紋に計画の作業色空間を織り込んだ実効入力指紋（M20 段 6）。
@@ -85,6 +86,56 @@ impl Fingerprint {
                 .bytes_with_len(args)
                 .finish(),
         )
+    }
+
+    /// 画素値・メタデータを一切混ぜず、`Shape`（種類・寸法・形式）のみから導出する指紋（M21 段 1）。
+    /// `node.enabled && reach_for(k) == Reach::Empty && Dim::Exact` 確定寸法の画像ポートに限り使う。
+    pub fn of_shape(shape: Shape) -> Self {
+        let mut h = Hasher::new("kura-fp-shape-v1");
+        let hash_dim = |h: &mut Hasher, d: Dim| match d {
+            Dim::Exact(n) => {
+                h.u8(0).u64(n);
+            }
+            Dim::AtMost(n) => {
+                h.u8(1).u64(n);
+            }
+        };
+        match shape {
+            Shape::Image { w, h: height, fmt } => {
+                h.u8(1);
+                hash_dim(&mut h, w);
+                hash_dim(&mut h, height);
+                h.u8(fmt.code());
+            }
+            Shape::Frames {
+                count,
+                w,
+                h: height,
+                fmt,
+                full,
+            } => {
+                h.u8(2);
+                hash_dim(&mut h, count);
+                hash_dim(&mut h, w);
+                hash_dim(&mut h, height);
+                h.u8(fmt.code());
+                let ftag = match full {
+                    Fullness::Full => 0,
+                    Fullness::Trimmed => 1,
+                    Fullness::Unknown => 2,
+                };
+                h.u8(ftag);
+            }
+            Shape::Audio {
+                rate,
+                channels,
+                frames,
+            } => {
+                h.u8(3).u32(rate).u32(u32::from(channels));
+                hash_dim(&mut h, frames);
+            }
+        }
+        Self(h.finish())
     }
 }
 
@@ -1162,9 +1213,15 @@ impl Engine {
     ) -> Result<Fingerprints, EngineError> {
         let source = primary_source(plan, inputs);
         let input_fps = effective_input_fps(plan, inputs);
+        let node_shapes: BTreeMap<NodeId, Shape> = plan
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.inferred.shape))
+            .collect();
         let mut nodes: BTreeMap<NodeId, Fingerprint> = BTreeMap::new();
         for node in &plan.nodes {
-            let ins = node_input_fingerprints(node, &nodes, &input_fps)?;
+            let ins =
+                node_input_fingerprints_with_shapes(plan, &node_shapes, node, &nodes, &input_fps)?;
             let fp = if node.enabled && node.op.id() == super::preview::DOWNSCALE_ID {
                 // プレビューの段の継ぎ目の縮小：段の入力の派生の指紋
                 let seam = ins.first().ok_or_else(|| {
@@ -1348,7 +1405,7 @@ impl Engine {
                     Vec::new(),
                 )
             } else {
-                let in_fps = node_input_fingerprints(node, &fps.nodes, input_fps)?;
+                let in_fps = node_input_fingerprints(plan, node, &fps.nodes, input_fps)?;
                 let (value, apply_warnings, map_warnings) = match cache.get_value(&fp) {
                     Some(hit) => {
                         cache.stats.hits += 1;
@@ -1489,14 +1546,18 @@ impl Engine {
                 },
             )?,
         };
-        cache.insert(
-            fp,
-            Stored::Value(run.value.clone()),
-            Origin::Exact,
-            run.apply_warnings.clone(),
-            run.map_warnings.clone(),
-            0,
-        );
+        // `area.rs` から `Reach::Empty` 確定形ポート経由で未完成の入力が渡ったとき、万一その操作が穴タイルを読んだ
+        // 場合は汚染された値をキャッシュへ登録しない（呼び出し元の `holes_read` 検査で全体描画へ戻す）。
+        if !ins.iter().any(Value::holes_read) {
+            cache.insert(
+                fp,
+                Stored::Value(run.value.clone()),
+                Origin::Exact,
+                run.apply_warnings.clone(),
+                run.map_warnings.clone(),
+                0,
+            );
+        }
         Ok(run)
     }
 
@@ -1647,17 +1708,95 @@ fn primary_source(plan: &Plan, inputs: &BTreeMap<InputId, FingerprintedInput>) -
         .unwrap_or_default()
 }
 
-/// ノードの入力の指紋（計画の順）。
+/// 入力ポート `port` が画素値・メタデータに一切依らず `Dim::Exact` 確定寸法の画像 `Shape` のみに依るなら true（M21 段 1）。
+/// - 有効ノード（`node.enabled == true`）かつ持ち上げなし（`!node.lifted`）
+/// - `in_shapes[port]` が `Dim::Exact` 確定寸法の画像（`Dim::AtMost` を含むときは false）
+/// - `port > 0` または `MetaAccess::Write`（`MetaAccess::Map` のポート 0 はメタデータ依存を保つ）
+/// - `node.op.reach_for(node.params, in_shapes, port) == Reach::Empty`
+pub(super) fn is_shape_only_empty_port(
+    node: &PlannedNode,
+    in_shapes: &[Shape],
+    port: usize,
+) -> Result<bool, EngineError> {
+    if !node.enabled || node.lifted {
+        return Ok(false);
+    }
+    let Some(Shape::Image {
+        w: Dim::Exact(_),
+        h: Dim::Exact(_),
+        ..
+    }) = in_shapes.get(port)
+    else {
+        return Ok(false);
+    };
+    if port == 0 && node.op.signature().meta != MetaAccess::Write {
+        return Ok(false);
+    }
+    Ok(node.op.reach_for(node.params.as_ref(), in_shapes, port)? == Reach::Empty)
+}
+
+/// ノードの入力の指紋（計画の順）。`is_shape_only_empty_port` が真のポートは親画素指紋ではなく
+/// [`Fingerprint::of_shape`] を返す（M21 段 1）。
 pub(super) fn node_input_fingerprints(
+    plan: &Plan,
     node: &PlannedNode,
     nodes: &BTreeMap<NodeId, Fingerprint>,
     inputs: &BTreeMap<InputId, Fingerprint>,
 ) -> Result<Vec<Fingerprint>, EngineError> {
-    node.inputs
-        .iter()
-        .map(|r| lookup(nodes, inputs, r))
-        .collect::<Option<_>>()
-        .ok_or_else(|| bad_input("ノードの入力の指紋がありません"))
+    let in_shapes: Option<Vec<Shape>> = if node.enabled && !node.lifted {
+        node.inputs
+            .iter()
+            .map(|r| match r {
+                PortRef::Input { id } => plan.inputs.get(id).copied(),
+                PortRef::Node { id } => plan.node_shape(*id),
+            })
+            .collect()
+    } else {
+        None
+    };
+    node_input_fingerprints_inner(node, in_shapes.as_deref(), nodes, inputs)
+}
+
+fn node_input_fingerprints_with_shapes(
+    plan: &Plan,
+    node_shapes: &BTreeMap<NodeId, Shape>,
+    node: &PlannedNode,
+    nodes: &BTreeMap<NodeId, Fingerprint>,
+    inputs: &BTreeMap<InputId, Fingerprint>,
+) -> Result<Vec<Fingerprint>, EngineError> {
+    let in_shapes: Option<Vec<Shape>> = if node.enabled && !node.lifted {
+        node.inputs
+            .iter()
+            .map(|r| match r {
+                PortRef::Input { id } => plan.inputs.get(id).copied(),
+                PortRef::Node { id } => node_shapes.get(id).copied(),
+            })
+            .collect()
+    } else {
+        None
+    };
+    node_input_fingerprints_inner(node, in_shapes.as_deref(), nodes, inputs)
+}
+
+fn node_input_fingerprints_inner(
+    node: &PlannedNode,
+    in_shapes: Option<&[Shape]>,
+    nodes: &BTreeMap<NodeId, Fingerprint>,
+    inputs: &BTreeMap<InputId, Fingerprint>,
+) -> Result<Vec<Fingerprint>, EngineError> {
+    let mut out = Vec::with_capacity(node.inputs.len());
+    for (k, r) in node.inputs.iter().enumerate() {
+        if let Some(shapes) = in_shapes
+            && is_shape_only_empty_port(node, shapes, k)?
+        {
+            out.push(Fingerprint::of_shape(shapes[k]));
+            continue;
+        }
+        let fp =
+            lookup(nodes, inputs, r).ok_or_else(|| bad_input("ノードの入力の指紋がありません"))?;
+        out.push(fp);
+    }
+    Ok(out)
 }
 
 /// 申告した解析の入力ポートの指紋（`node.need_ports` の順）。

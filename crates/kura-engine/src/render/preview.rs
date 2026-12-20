@@ -33,7 +33,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::cache::Fingerprint;
+use super::cache::{Fingerprint, is_shape_only_empty_port};
 use super::region::{Area, FrameTiles, Reach, Rects, Tiles, base_image, exact_image_size, pick_of};
 use super::{Engine, NodeParts, Plan, PlannedNode, dfs_order, release_schedule};
 use crate::digest::{Digest, Hasher};
@@ -545,7 +545,8 @@ impl std::fmt::Debug for LevelPlan {
     }
 }
 
-/// パス 2 で境界出力ポートごとの共有 `Downscale` 継ぎ目を組み立てる補助。
+/// パス 2 で境界出力ポートごとの共有 `Downscale` 継ぎ目と、`full_set` 側 `Reach::Empty` ポート用の
+/// 0 入力 `image.blank` ダミーキャリアを組み立てる補助（M20 段 3・M21 段 1）。
 struct SeamBuilder<'a> {
     level: u8,
     limits: &'a crate::limits::Limits,
@@ -553,9 +554,12 @@ struct SeamBuilder<'a> {
     downscale_op: Arc<dyn crate::op::DynOp>,
     downscale_params: Arc<AnyParams>,
     downscale_key: Digest,
+    blank_op: Arc<dyn crate::op::DynOp>,
+    next_reserved: u32,
     nodes: Vec<Arc<PlannedNode>>,
     seam_map: BTreeMap<PortRef, (NodeId, Shape)>,
     seams: Vec<(PortRef, NodeId)>,
+    blank_carriers: BTreeMap<(u32, u32, PixelFormat), NodeId>,
 }
 
 impl<'a> SeamBuilder<'a> {
@@ -567,10 +571,28 @@ impl<'a> SeamBuilder<'a> {
             downscale_op: crate::op::entry::<Downscale>(),
             downscale_params: Arc::new(DownscaleParams { level }),
             downscale_key: seam_key(level),
+            blank_op: crate::op::entry::<crate::ops::image::blank::Blank>(),
+            next_reserved: 0,
             nodes: Vec::with_capacity(cap),
             seam_map: BTreeMap::new(),
             seams: Vec::new(),
+            blank_carriers: BTreeMap::new(),
         }
+    }
+
+    fn alloc_reserved_id(&mut self) -> Result<NodeId, LevelFallback> {
+        if self.next_reserved >= MAX_SEAMS {
+            return Err(LevelFallback::Infer {
+                node: SEAM_NODE,
+                issues: Issues::one(crate::error::Issue::error(
+                    crate::error::IssueCode::TooLarge,
+                    "プレビューの段の継ぎ目が多すぎます",
+                )),
+            });
+        }
+        let id = NodeId(SEAM_NODE.0 - self.next_reserved);
+        self.next_reserved += 1;
+        Ok(id)
     }
 
     /// 等倍ポート `src`（形 `src_shape`）の共有 `Downscale` 継ぎ目を返す（未作成なら生成して `nodes` へ積む）。
@@ -590,17 +612,10 @@ impl<'a> SeamBuilder<'a> {
         if !matches!(src_shape, Shape::Image { .. }) {
             return Ok(Err(LevelFallback::NotImage(src_blame)));
         }
-        let seam_idx = u32::try_from(self.seams.len()).unwrap_or(u32::MAX);
-        if seam_idx >= MAX_SEAMS {
-            return Ok(Err(LevelFallback::Infer {
-                node: SEAM_NODE,
-                issues: Issues::one(crate::error::Issue::error(
-                    crate::error::IssueCode::TooLarge,
-                    "プレビューの段の継ぎ目が多すぎます",
-                )),
-            }));
-        }
-        let seam_id = NodeId(SEAM_NODE.0 - seam_idx);
+        let seam_id = match self.alloc_reserved_id() {
+            Ok(id) => id,
+            Err(f) => return Ok(Err(f)),
+        };
         let inferred =
             match self
                 .downscale_op
@@ -641,6 +656,78 @@ impl<'a> SeamBuilder<'a> {
         self.seam_map.insert(src, (seam_id, seam_shape));
         self.seams.push((src, seam_id));
         Ok(Ok((seam_id, seam_shape)))
+    }
+
+    /// `full_set` 内ノードの `Reach::Empty` ポートが縮小側ノードを指すときの 0 入力 `image.blank` ダミーキャリアを返す
+    /// （全タイル `Tile::Zero`・ヒープ 0 B。同一 `(w, h, fmt)` は共有する。M21 段 1）。
+    fn ensure_blank_carrier(
+        &mut self,
+        w: u32,
+        h: u32,
+        fmt: PixelFormat,
+    ) -> Result<Result<NodeId, LevelFallback>, EngineError> {
+        let cache_key = (w, h, fmt);
+        if let Some(&id) = self.blank_carriers.get(&cache_key) {
+            return Ok(Ok(id));
+        }
+        let carrier_id = match self.alloc_reserved_id() {
+            Ok(id) => id,
+            Err(f) => return Ok(Err(f)),
+        };
+        let color = if fmt.has_alpha() {
+            [0, 0, 0, 0]
+        } else {
+            [0, 0, 0, 255]
+        };
+        let params = crate::ops::image::blank::BlankParams {
+            width: w,
+            height: h,
+            format: fmt,
+            color,
+        };
+        let params_json = self.blank_op.params_json(&params)?;
+        let params_fp = crate::op::params_digest(&self.blank_op.schema(), &params_json)?;
+        let key = crate::op::node_key(
+            crate::ops::image::blank::Blank::ID,
+            crate::ops::image::blank::Blank::VERSION,
+            &params_fp,
+            0,
+            true,
+        );
+        let inferred = match self.blank_op.infer(&params, &[], &self.cx) {
+            Ok(i) => i,
+            Err(issues) => {
+                return Ok(Err(LevelFallback::Infer {
+                    node: carrier_id,
+                    issues,
+                }));
+            }
+        };
+        if let Err(why) = self.limits.check(&inferred.shape) {
+            return Ok(Err(LevelFallback::Infer {
+                node: carrier_id,
+                issues: Issues::one(crate::error::Issue::error(
+                    crate::error::IssueCode::TooLarge,
+                    why,
+                )),
+            }));
+        }
+        self.nodes.push(Arc::new(PlannedNode {
+            id: carrier_id,
+            op: self.blank_op.clone(),
+            params: Arc::new(params),
+            key,
+            inputs: Vec::new(),
+            seed: 0,
+            enabled: true,
+            lifted: false,
+            inferred,
+            needs: Vec::new(),
+            need_ports: Vec::new(),
+            level: 0,
+        }));
+        self.blank_carriers.insert(cache_key, carrier_id);
+        Ok(Ok(carrier_id))
     }
 }
 
@@ -792,17 +879,6 @@ impl Engine {
                 Preview::Scaled | Preview::ScaledFullAnalysis | Preview::Skip => {}
             }
         }
-        for n in plan.nodes.iter().rev() {
-            if !full_set.contains(&n.id) {
-                continue;
-            }
-            for r in n.inputs.iter().chain(&n.need_ports) {
-                if let PortRef::Node { id } = *r {
-                    full_set.insert(id);
-                }
-            }
-        }
-
         let full_port_shape = |r: &PortRef| -> Result<Shape, EngineError> {
             match r {
                 PortRef::Input { id } => plan
@@ -816,6 +892,37 @@ impl Engine {
                     .ok_or_else(|| EngineError::Internal("計画のノードの形がありません".into())),
             }
         };
+        for n in plan.nodes.iter().rev() {
+            if !full_set.contains(&n.id) {
+                continue;
+            }
+            if n.enabled {
+                let in_shapes: Vec<Shape> = n
+                    .inputs
+                    .iter()
+                    .map(&full_port_shape)
+                    .collect::<Result<_, _>>()?;
+                for (k, r) in n.inputs.iter().enumerate() {
+                    if is_shape_only_empty_port(n, &in_shapes, k)? {
+                        continue;
+                    }
+                    if let PortRef::Node { id } = *r {
+                        full_set.insert(id);
+                    }
+                }
+            } else {
+                for r in &n.inputs {
+                    if let PortRef::Node { id } = *r {
+                        full_set.insert(id);
+                    }
+                }
+            }
+            for r in &n.need_ports {
+                if let PortRef::Node { id } = *r {
+                    full_set.insert(id);
+                }
+            }
+        }
         let is_full_port = |r: &PortRef| -> bool {
             match r {
                 PortRef::Input { .. } => true,
@@ -823,7 +930,8 @@ impl Engine {
             }
         };
 
-        // パス 2：位相順に full_set は等倍のまま共有、境界ポートごとに共有 Downscale を高々 1 つ挿入し段 k を組む
+        // パス 2：位相順に full_set は等倍のまま共有（Reach::Empty の縮小側参照だけ 0 入力 image.blank ダミーキャリアへ
+        // 差し替え）、境界ポートごとに共有 Downscale を高々 1 つ挿入し段 k を組む
         let mut builder = SeamBuilder::new(level, &self.limits, reachable.len() + 2);
         let mut scaled_shapes: BTreeMap<NodeId, Shape> = BTreeMap::new();
 
@@ -832,7 +940,38 @@ impl Engine {
                 continue;
             }
             if full_set.contains(&n.id) {
-                builder.nodes.push(Arc::clone(n));
+                let needs_carrier = n.enabled && n.inputs.iter().any(|src| !is_full_port(src));
+                if !needs_carrier {
+                    builder.nodes.push(Arc::clone(n));
+                    continue;
+                }
+                let mut cloned = (**n).clone();
+                for (k, src) in n.inputs.iter().enumerate() {
+                    if is_full_port(src) {
+                        continue;
+                    }
+                    let Shape::Image {
+                        w: Dim::Exact(w),
+                        h: Dim::Exact(h),
+                        fmt,
+                    } = full_port_shape(src)?
+                    else {
+                        return Err(EngineError::Internal(
+                            "等倍ノードの Reach::Empty 入力が確定寸法の画像ではありません".into(),
+                        ));
+                    };
+                    let (Ok(w), Ok(h)) = (u32::try_from(w), u32::try_from(h)) else {
+                        return Err(EngineError::Internal(
+                            "等倍ダミーキャリアの寸法が u32 を超えました".into(),
+                        ));
+                    };
+                    let carrier_id = match builder.ensure_blank_carrier(w, h, fmt)? {
+                        Ok(id) => id,
+                        Err(f) => return Ok(Err(f)),
+                    };
+                    cloned.inputs[k] = PortRef::Node { id: carrier_id };
+                }
+                builder.nodes.push(Arc::new(cloned));
                 continue;
             }
             let mut mapped_inputs = Vec::with_capacity(n.inputs.len());
@@ -892,6 +1031,29 @@ impl Engine {
                 "出力ポートの解決に失敗しました".into(),
             ));
         };
+
+        // ダミーキャリア差し替えで出力から未到達になった縮小側ノード・未使用継ぎ目を落とす
+        let built_map: BTreeMap<NodeId, &Arc<PlannedNode>> =
+            builder.nodes.iter().map(|n| (n.id, n)).collect();
+        let mut live: BTreeSet<NodeId> = BTreeSet::new();
+        let mut live_stack: Vec<NodeId> = Vec::new();
+        if let PortRef::Node { id } = final_out_port {
+            live_stack.push(id);
+        }
+        while let Some(id) = live_stack.pop() {
+            if !live.insert(id) {
+                continue;
+            }
+            if let Some(n) = built_map.get(&id) {
+                for r in n.inputs.iter().chain(&n.need_ports) {
+                    if let PortRef::Node { id: prev } = *r {
+                        live_stack.push(prev);
+                    }
+                }
+            }
+        }
+        builder.nodes.retain(|n| live.contains(&n.id));
+        builder.seams.retain(|(_, id)| live.contains(id));
 
         let seam = match builder.seams.as_slice() {
             [(PortRef::Node { id }, _)] => Some(*id),

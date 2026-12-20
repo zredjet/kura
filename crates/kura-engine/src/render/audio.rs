@@ -262,7 +262,7 @@ impl Engine {
         if node.needs.is_empty() {
             return Ok(true);
         }
-        let in_fps = node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+        let in_fps = node_input_fingerprints(cx.plan, node, &cx.fps.nodes, &cx.input_fps)?;
         for need in &node.needs {
             let (Some(r), Some(fp)) = (node.inputs.get(need.input), in_fps.get(need.input)) else {
                 return Ok(false);
@@ -518,7 +518,7 @@ impl Engine {
         node: &PlannedNode,
         presolved: &Presolved,
     ) -> Result<bool, EngineError> {
-        let in_fps = node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+        let in_fps = node_input_fingerprints(cx.plan, node, &cx.fps.nodes, &cx.input_fps)?;
         for need in &node.needs {
             let Some(fp) = in_fps.get(need.input) else {
                 return Ok(false);

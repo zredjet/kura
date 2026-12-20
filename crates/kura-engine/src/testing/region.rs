@@ -913,26 +913,49 @@ pub fn random_dag(
             cur
         };
 
-        // 任意 mask 枝（50%：Gray8 / Gray16、小さい・同じ・大きいサイズ）
+        // 任意 mask 枝（50%：Gray8 / Gray16。image.blank または mask.shape 起点＋mask.refine / mask.combine）
         let mut blend_inputs = vec![spine, top];
         if below(r, 2) == 0 {
             let mfmt = if below(r, 3) == 0 { "gray16" } else { "gray8" };
-            let mw = [bw, bw.clamp(1, 180), bw.saturating_add(32)][below(r, 3) as usize];
-            let mh = [bh, bh.clamp(1, 160), bh.saturating_add(24)][below(r, 3) as usize];
-            let mc = match below(r, 3) {
-                0 => [255, 255, 255, 255],
-                1 => [0, 0, 0, 255],
-                _ => [160, 160, 160, 255],
+            let m_init = if below(r, 2) == 0 {
+                let kind = ["empty", "rect", "ellipse"][below(r, 3) as usize];
+                let rx = (below(r, u64::from(bw).max(1)) as i64 - 8) * 256;
+                let ry = (below(r, u64::from(bh).max(1)) as i64 - 8) * 256;
+                let rw = (1 + below(r, u64::from(bw).max(1))) * 256;
+                let rh = (1 + below(r, u64::from(bh).max(1))) * 256;
+                push_dag_node(
+                    &mut cand,
+                    "mask.shape",
+                    1,
+                    json!({
+                        "kind": kind,
+                        "rect": { "x": rx, "y": ry, "w": rw, "h": rh },
+                        "antialias": below(r, 2) == 0,
+                        "format": mfmt,
+                    }),
+                    vec![spine],
+                    r.next_u64(),
+                    true,
+                )
+            } else {
+                let mw = [bw, bw.clamp(1, 180), bw.saturating_add(32)][below(r, 3) as usize];
+                let mh = [bh, bh.clamp(1, 160), bh.saturating_add(24)][below(r, 3) as usize];
+                let mc = match below(r, 3) {
+                    0 => [255, 255, 255, 255],
+                    1 => [0, 0, 0, 255],
+                    _ => [160, 160, 160, 255],
+                };
+                push_dag_node(
+                    &mut cand,
+                    "image.blank",
+                    1,
+                    json!({ "width": mw, "height": mh, "format": mfmt, "color": mc }),
+                    vec![],
+                    r.next_u64(),
+                    true,
+                )
             };
-            if let Some(m_id) = push_dag_node(
-                &mut cand,
-                "image.blank",
-                1,
-                json!({ "width": mw, "height": mh, "format": mfmt, "color": mc }),
-                vec![],
-                r.next_u64(),
-                true,
-            ) {
+            if let Some(m_id) = m_init {
                 let mut m_port = PortRef::Node { id: m_id };
                 if below(r, 2) == 0 {
                     let mask_fmt = if mfmt == "gray16" {
@@ -940,13 +963,21 @@ pub fn random_dag(
                     } else {
                         PixelFormat::Gray8
                     };
-                    let (op, params) = match below(r, if global { 4 } else { 3 }) {
+                    let (op, params) = match below(r, if global { 5 } else { 4 }) {
                         0 => (
                             "paint.actions",
-                            json!({ "actions": [random_stroke(r, u64::from(mw), u64::from(mh), mask_fmt, 1)] }),
+                            json!({ "actions": [random_stroke(r, u64::from(bw), u64::from(bh), mask_fmt, 1)] }),
                         ),
-                        1 => ("filter.gaussian_blur", json!({ "radius": 3.0 })),
-                        2 => ("adjust.invert", json!({})),
+                        1 => (
+                            "mask.refine",
+                            json!({
+                                "morph": below(r, 9) as i32 - 4,
+                                "feather": (below(r, 8) as f64) * 0.5,
+                                "invert": below(r, 2) == 0,
+                            }),
+                        ),
+                        2 => ("filter.gaussian_blur", json!({ "radius": 3.0 })),
+                        3 => ("adjust.invert", json!({})),
                         _ => (
                             "image.trim_alpha",
                             json!({ "threshold": 1, "mode": "union" }),

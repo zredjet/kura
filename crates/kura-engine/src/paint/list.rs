@@ -7,9 +7,10 @@
 //! - JSON では動作の配列（`Vec<PaintAction>` と同じ書き方・読み方・誤りの文言）。
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use serde::de::{SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -18,14 +19,35 @@ use super::PaintAction;
 /// 切れ目 1 つの動作の数。
 pub const CHUNK: usize = 64;
 
-/// 動作の列。写すのは軽い（切れ目の `Arc` を写すだけ）。最後の切れ目のほかは、どれも `CHUNK` 個ちょうど。
-#[derive(Clone, Default)]
-pub struct ActionList {
-    chunks: Vec<Arc<Vec<Arc<PaintAction>>>>,
+/// 追記だけで増える 64 要素チャンク共有列。写すのは軽い（切れ目の `Arc` を写すだけ）。
+/// 最後の切れ目のほかは、どれも `CHUNK` 個ちょうど。
+pub struct ChunkedList<T> {
+    chunks: Vec<Arc<Vec<Arc<T>>>>,
     len: usize,
 }
 
-impl ActionList {
+impl<T> Clone for ChunkedList<T> {
+    fn clone(&self) -> Self {
+        Self {
+            chunks: self.chunks.clone(),
+            len: self.len,
+        }
+    }
+}
+
+impl<T> Default for ChunkedList<T> {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+/// `paint.actions` の動作の列。
+pub type ActionList = ChunkedList<PaintAction>;
+
+impl<T> ChunkedList<T> {
     /// 空の列。
     pub fn new() -> Self {
         Self::default()
@@ -42,7 +64,7 @@ impl ActionList {
     }
 
     /// `i` 番目の動作。
-    pub fn get(&self, i: usize) -> Option<&PaintAction> {
+    pub fn get(&self, i: usize) -> Option<&T> {
         self.chunks
             .get(i / CHUNK)
             .and_then(|c| c.get(i % CHUNK))
@@ -50,12 +72,12 @@ impl ActionList {
     }
 
     /// 先頭から順に動作を返す。
-    pub fn iter(&self) -> impl Iterator<Item = &PaintAction> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = &T> + '_ {
         self.iter_from(0)
     }
 
     /// `from` 番目から後ろの動作を返す（追記した分だけを読むとき）。
-    pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &PaintAction> + '_ {
+    pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &T> + '_ {
         self.chunks
             .iter()
             .skip(from / CHUNK)
@@ -64,12 +86,15 @@ impl ActionList {
     }
 
     /// 動作を写した `Vec`。
-    pub fn to_vec(&self) -> Vec<PaintAction> {
+    pub fn to_vec(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
         self.iter().cloned().collect()
     }
 
     /// 末尾に動作を足す（最後の切れ目を共有していれば、その切れ目だけを写す）。
-    pub fn push(&mut self, action: PaintAction) {
+    pub fn push(&mut self, action: T) {
         let item = Arc::new(action);
         match self.chunks.last_mut() {
             Some(last) if last.len() < CHUNK => Arc::make_mut(last).push(item),
@@ -84,7 +109,10 @@ impl ActionList {
 
     /// `self` が `prev` の後ろに動作を足したもの（`prev` と同じものを含む）なら、足した分の始まり（`prev.len()`）。
     /// 共有している切れ目・動作は中身を比べない。
-    pub fn appended_since(&self, prev: &ActionList) -> Option<usize> {
+    pub fn appended_since(&self, prev: &Self) -> Option<usize>
+    where
+        T: PartialEq,
+    {
         if self.len < prev.len {
             return None;
         }
@@ -108,14 +136,14 @@ impl ActionList {
     }
 }
 
-impl From<Vec<PaintAction>> for ActionList {
-    fn from(actions: Vec<PaintAction>) -> Self {
+impl<T> From<Vec<T>> for ChunkedList<T> {
+    fn from(actions: Vec<T>) -> Self {
         actions.into_iter().collect()
     }
 }
 
-impl FromIterator<PaintAction> for ActionList {
-    fn from_iter<I: IntoIterator<Item = PaintAction>>(iter: I) -> Self {
+impl<T> FromIterator<T> for ChunkedList<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let mut out = Self::new();
         for a in iter {
             out.push(a);
@@ -124,19 +152,19 @@ impl FromIterator<PaintAction> for ActionList {
     }
 }
 
-impl PartialEq for ActionList {
+impl<T: PartialEq> PartialEq for ChunkedList<T> {
     fn eq(&self, other: &Self) -> bool {
         self.len == other.len && self.appended_since(other).is_some()
     }
 }
 
-impl fmt::Debug for ActionList {
+impl<T: fmt::Debug> fmt::Debug for ChunkedList<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.iter()).finish()
     }
 }
 
-impl Serialize for ActionList {
+impl<T: Serialize> Serialize for ChunkedList<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut seq = s.serialize_seq(Some(self.len))?;
         for a in self.iter() {
@@ -146,28 +174,28 @@ impl Serialize for ActionList {
     }
 }
 
-impl<'de> Deserialize<'de> for ActionList {
+impl<'de, T: DeserializeOwned> Deserialize<'de> for ChunkedList<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct ListVisitor;
+        struct ListVisitor<T>(PhantomData<T>);
 
-        impl<'de> Visitor<'de> for ListVisitor {
-            type Value = ActionList;
+        impl<'de, T: DeserializeOwned> Visitor<'de> for ListVisitor<T> {
+            type Value = ChunkedList<T>;
 
             // `Vec` の読み方と同じ文言（誤りの指摘を変えない）
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a sequence")
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ActionList, A::Error> {
-                let mut out = ActionList::new();
-                while let Some(a) = seq.next_element::<PaintAction>()? {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ChunkedList<T>, A::Error> {
+                let mut out = ChunkedList::new();
+                while let Some(a) = seq.next_element::<T>()? {
                     out.push(a);
                 }
                 Ok(out)
             }
         }
 
-        d.deserialize_seq(ListVisitor)
+        d.deserialize_seq(ListVisitor(PhantomData))
     }
 }
 

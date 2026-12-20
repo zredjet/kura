@@ -993,6 +993,7 @@ mod tests {
             .chain(heavy_image_cases())
             .chain(heavy_rotate_cases())
             .chain(heavy_multilayer_cases())
+            .chain(heavy_mask_cases())
             .find(|c| c.name == name)
             .unwrap();
         let pool = rayon::ThreadPoolBuilder::new()
@@ -1151,6 +1152,100 @@ mod tests {
     #[ignore = "重い（--release で --ignored を付けて回す）"]
     fn photo_24mp_multilayer_stays_within_the_estimate() {
         run_peak_cases(&heavy_multilayer_cases());
+    }
+
+    /// M21 段 1（docs/editing.md §21.2・§21.7）：24MP 写真へのマスク付き調整ダイヤモンド
+    /// （`mask.shape(ellipse)` → `mask.paint` → `mask.refine(morph=25, feather=20)` → `layer.blend`）。
+    fn heavy_mask_cases() -> Vec<Case> {
+        use kura_engine::doc::{Node, NodeId, PortRef};
+        use kura_engine::geom::IPoint;
+        use kura_engine::paint::PointList;
+        vec![Case {
+            name: "jpeg-24mp-mask-refine-jpeg",
+            input: Input::Encoded {
+                value: || {
+                    InputGen::Photo {
+                        w: 6000,
+                        h: 4000,
+                        seed: 21,
+                    }
+                    .generate()
+                    .unwrap()
+                },
+                write_opts: || json!({ "quality": 90 }),
+            },
+            format_in: "jpeg",
+            graph: || {
+                let mut g = Graph::new_single();
+                let mut add = |op: &str, params: serde_json::Value, inputs: Vec<PortRef>| {
+                    let id = NodeId(g.next_id);
+                    g.next_id += 1;
+                    g.nodes.push(Node {
+                        id,
+                        op: op.into(),
+                        v: 1,
+                        params,
+                        inputs,
+                        seed: 0,
+                        enabled: true,
+                    });
+                    id
+                };
+                let adj = add(
+                    "adjust.exposure",
+                    json!({ "ev": 0.65 }),
+                    vec![PortRef::Input { id: InputId(0) }],
+                );
+                let shp = add(
+                    "mask.shape",
+                    json!({
+                        "kind": "ellipse",
+                        "rect": { "x": 1500 * 256, "y": 1000 * 256, "w": 1800 * 256, "h": 1400 * 256 },
+                        "antialias": true,
+                        "format": "gray8"
+                    }),
+                    vec![PortRef::Input { id: InputId(0) }],
+                );
+                let pnt = add(
+                    "mask.paint",
+                    json!({
+                        "actions": [{
+                            "mode": "add",
+                            "value": 255,
+                            "brush": { "shape": "circle", "size": 81 },
+                            "points": PointList(vec![IPoint { x: 1600, y: 1200 }, IPoint { x: 2400, y: 1800 }]),
+                        }]
+                    }),
+                    vec![PortRef::Node { id: shp }],
+                );
+                let rfn = add(
+                    "mask.refine",
+                    json!({ "morph": 25, "feather": 20.0, "invert": false }),
+                    vec![PortRef::Node { id: pnt }],
+                );
+                let blend = add(
+                    "layer.blend",
+                    json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 } }),
+                    vec![
+                        PortRef::Input { id: InputId(0) },
+                        PortRef::Node { id: adj },
+                        PortRef::Node { id: rfn },
+                    ],
+                );
+                g.outputs[0].from = PortRef::Node { id: blend };
+                g
+            },
+            format_out: "jpeg",
+            opts: || json!({ "quality": 90 }),
+        }]
+    }
+
+    /// M21 段 1（docs/editing.md §21.2・§21.7）：24MP 写真へのマスク付き調整（`mask.shape`＋`mask.paint`＋
+    /// `mask.refine(morph=25, feather=20)`＋`layer.blend`）の通しピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確かめる。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn photo_24mp_mask_stage1_stays_within_the_estimate() {
+        run_peak_cases(&heavy_mask_cases());
     }
 
     /// M20 段 8：作業色空間 Display P3（広色域 Adobe RGB 主入力＋sRGB `InputRole::Fixed` 固定素材 2 枚）＋

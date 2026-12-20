@@ -130,7 +130,7 @@ export function addableOps(
 ): { category: OpCategory; ops: OpDescriptor[] }[] {
   const inputs = opInputsOf(kind);
   const ops = catalog.filter((o) => {
-    if (HIDDEN_IN_LINEAR_MENU.includes(o.id)) return false;
+    if (HIDDEN_IN_LINEAR_MENU.includes(o.id) || o.id.startsWith('mask.')) return false;
     const required = o.signature.inputs.filter((p) => !p.optional);
     return required.length === 1 && (required[0]?.accepts.some((k) => inputs.includes(k)) ?? false);
   });
@@ -223,6 +223,8 @@ export function controlFor(spec: ParamSpec): ParamControl {
     // イコライザのバンドの列（eqBands。M17 段 2）は、欄をスペクトルの面と右パネルで段 5 に作る。今は数だけ。
     // カーブの点の列（curve。M19 段 1）も、点を動かす欄は段 7 で作る。今は点の数だけ
     case 'strokes':
+    case 'maskStrokes':
+    case 'fixedPath':
     case 'paletteEntries':
     case 'eqBands':
     case 'curve':
@@ -586,6 +588,15 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
     case 'rect': {
       const r = numbers(value, RECT_KEYS);
       return r ? t.size(formatCount(r.w ?? 0), formatCount(r.h ?? 0)) : null;
+    }
+    case 'fixedRect': {
+      const r = numbers(value, RECT_KEYS);
+      return r
+        ? t.size(
+            formatCount(Math.round((r.w ?? 0) / 256)),
+            formatCount(Math.round((r.h ?? 0) / 256)),
+          )
+        : null;
     }
     case 'size': {
       const r = numbers(value, SIZE_KEYS);

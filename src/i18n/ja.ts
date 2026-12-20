@@ -1224,6 +1224,35 @@ export const ja = {
         params: { mode: '合成モード', opacity: '不透明度', offset: '位置' },
         values: { mode: { normal: '通常' } },
       },
+      'mask.combine': {
+        name: 'マスクを組み合わせる',
+        params: { mode: '組み合わせ' },
+        values: { mode: { add: '足す', subtract: '引く', intersect: '重なり' } },
+      },
+      'mask.paint': {
+        name: 'マスクを筆で描く',
+        params: { actions: '描いたもの' },
+      },
+      'mask.refine': {
+        name: 'マスクを整える',
+        params: { morph: '広げる／狭める', feather: '境界のぼかし', invert: '反転' },
+      },
+      'mask.shape': {
+        name: '図形マスク',
+        params: {
+          kind: '形',
+          rect: '範囲',
+          path: 'パス',
+          fillRule: '塗り規則',
+          antialias: 'アンチエイリアス',
+          format: '形式',
+        },
+        values: {
+          kind: { empty: '空', rect: '矩形', ellipse: '楕円', path: 'パス' },
+          fillRule: { nonzero: '非ゼロ', evenodd: '偶奇' },
+          format: { gray8: 'グレー 8 ビット', gray16: 'グレー 16 ビット' },
+        },
+      },
       'meta.anchor_pivot': {
         name: 'ピボット（基準）',
         params: { anchor: '基準', offset: 'ずれ' },
