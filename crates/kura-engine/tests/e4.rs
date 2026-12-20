@@ -202,9 +202,13 @@ fn menu(engine: &Engine) -> Vec<MenuOp> {
         .registry()
         .current()
         .into_iter()
-        .map(|op| {
+        .filter_map(|op| {
             let sig = op.signature();
-            MenuOp {
+            let required = sig.inputs.iter().filter(|p| !p.optional).count();
+            if required != 1 {
+                return None;
+            }
+            Some(MenuOp {
                 id: op.id(),
                 v: op.version(),
                 schema: op.schema(),
@@ -216,7 +220,7 @@ fn menu(engine: &Engine) -> Vec<MenuOp> {
                     .collect(),
                 accepts: sig.inputs[0].accepts,
                 lift: sig.lift,
-            }
+            })
         })
         .collect()
 }
@@ -1489,25 +1493,46 @@ fn appended_in_executor_equals_full() {
 fn session_keys_equal_compile_keys() {
     let engine = Engine::new().unwrap();
     let menu = menu(&engine);
-    let mut docs: Vec<(Graph, InputGen)> = Vec::new();
+    let mut docs: Vec<(Graph, Vec<InputGen>)> = Vec::new();
     for op in engine.registry().current() {
         for ex in op.examples().unwrap() {
-            let mut g = Graph::new_single();
-            g.push_linear(op.id(), op.version(), ex.params.clone(), 7)
-                .unwrap();
+            let mut g = kura_engine::testing::multi_node_graph(
+                op.id(),
+                op.version(),
+                ex.params.clone(),
+                ex.inputs.len(),
+            )
+            .unwrap();
+            g.nodes[0].seed = 7;
             // 16.0 と 16 のような書き方の違いは正規の形で同じになる
-            docs.push((g, ex.inputs[0].clone()));
+            docs.push((g, ex.inputs));
         }
     }
     let mut r = determinism::rng(0x006b_6579);
     for seed in 0..40u64 {
         let kind = KINDS[(seed % KINDS.len() as u64) as usize];
-        docs.push((random_graph(&mut r, &menu, kind), kind.input(seed)));
+        docs.push((random_graph(&mut r, &menu, kind), vec![kind.input(seed)]));
     }
     let mut compared = 0;
-    for (g, source_gen) in docs {
-        let input = Input::new(&source_gen);
-        let shapes = input.shapes();
+    for (g, source_gens) in docs {
+        let values: Vec<Value> = source_gens.iter().map(|m| m.generate().unwrap()).collect();
+        let shapes: BTreeMap<InputId, _> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (InputId(i as u16), v.shape()))
+            .collect();
+        let source = kura_engine::testing::source_of(&source_gens).unwrap();
+        let fps: BTreeMap<InputId, FingerprintedInput> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (
+                    InputId(i as u16),
+                    FingerprintedInput::new(v, if i == 0 { source } else { Digest::default() })
+                        .unwrap(),
+                )
+            })
+            .collect();
         let s = EditSession::open(&engine, &g, Digest([1; 32]), HistoryLimits::default()).unwrap();
         let snap = s.current();
         let Ok(plan) = engine.compile(&snap.to_graph(), &shapes) else {
@@ -1521,7 +1546,6 @@ fn session_keys_equal_compile_keys() {
             assert_eq!(engine.registry().doc_node_key(node).unwrap(), n.key);
             compared += 1;
         }
-        let fps = input.fingerprinted();
         assert_eq!(
             engine.fingerprints(&plan, &fps).unwrap(),
             engine.fingerprints(&inc, &fps).unwrap()
@@ -1594,6 +1618,7 @@ impl Op for Tally {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Exact,

@@ -110,6 +110,7 @@ impl Op for Crop {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::PerFrame,
             numeric: Numeric::Exact,

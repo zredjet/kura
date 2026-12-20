@@ -420,6 +420,11 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             if old.enabled == *enabled {
                 return Ok(Outcome::of(cur.clone()));
             }
+            if !*enabled && old.inputs.is_empty() {
+                return Err(EngineError::Invalid(Issues::one(
+                    Issue::error(IssueCode::BadInput, "入力のない操作は外せません").at(*node),
+                )));
+            }
             let new = old.with_enabled(*enabled)?;
             replace_node(cur, i, new, None).map(Outcome::of)
         }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::{
     Engine, Plan, PlannedNode, bad_input, check_node_shape, lookup, node_inputs, node_need_values,
-    node_seed, pass_through, push_warnings,
+    node_seed, pass_through_port, push_warnings,
 };
 use crate::analysis::{AnyOutput, DynAnalysis, Need};
 use crate::codec::DecodeStamp;
@@ -276,6 +276,9 @@ struct Hit {
     map_warnings: Vec<Issue>,
 }
 
+/// キャッシュの項目数の安全上限（全ゼロ画像など 0 バイト計上の項目が無制限に溜まるのを防ぐ。M20 段 1）。
+const MAX_ENTRIES: usize = 4096;
+
 /// ノードのキャッシュ。エディタのセッションごとに 1 つ（`Send`。同時に 2 つの描画で使わない）。
 pub struct NodeCache {
     engine: Option<u64>,
@@ -502,12 +505,20 @@ impl NodeCache {
         added
     }
 
-    /// 外の値を 1 つ外す（入力や配信のために持つ値を入れ替えるとき）。`v` と同じ実体（タイル・チャンネルの番地がすべて
-    /// 同じ）の外の値のうち、最後に登録したものを外して写しを手放し、数えなくなったバイト数（ほかの外の値・項目と共有する分は
-    /// 残るので含まない）を返す。登録していなければ `None`。
+    /// 外の値を 1 つ外す（入力や配信のために持つ値を入れ替えるとき）。`v` と同じ実体（同じ `Arc`、または実体チャンクが
+    /// 空でないときはタイル・チャンネルの番地がすべて同じ）の外の値のうち、最後に登録したものを外して写しを手放し、数えなく
+    /// なったバイト数（ほかの外の値・項目と共有する分は残るので含まない）を返す。登録していなければ `None`。
     pub fn unregister_external(&mut self, v: &Value) -> Option<u64> {
-        let chunks: Vec<usize> = unique_chunks(v).into_iter().map(|(a, _)| a).collect();
-        let at = self.externals.iter().rposition(|(_, c)| *c == chunks)?;
+        let at = self
+            .externals
+            .iter()
+            .rposition(|(held, _)| same_value_arc(held, v))
+            .or_else(|| {
+                let chunks: Vec<usize> = unique_chunks(v).into_iter().map(|(a, _)| a).collect();
+                (!chunks.is_empty())
+                    .then(|| self.externals.iter().rposition(|(_, c)| *c == chunks))
+                    .flatten()
+            })?;
         let (value, held) = self.externals.remove(at);
         let before = self.bytes;
         // 数を減らしてから写しを落とす（番地は写しを落とすまで使い回されない）
@@ -688,7 +699,7 @@ impl NodeCache {
             .iter()
             .filter(|(a, _)| !self.chunks.contains_key(a))
             .fold(own, |acc, (_, b)| acc.saturating_add(*b));
-        if new_bytes > self.capacity {
+        if self.capacity == 0 || new_bytes > self.capacity {
             self.stats.refused += 1;
             return false;
         }
@@ -726,9 +737,10 @@ impl NodeCache {
         true
     }
 
-    /// 固定していないものを古い順に追い出して、`limit` バイト以下にする。
+    /// 固定していないものを古い順に追い出して、`limit` バイト以下・項目数上限以下にする（`limit == 0` なら固定外をすべて
+    /// 追い出す）。
     fn evict_to(&mut self, limit: u64) {
-        while self.bytes > limit {
+        while self.bytes > limit || limit == 0 || self.entries.len() > MAX_ENTRIES {
             let victim = self
                 .lru
                 .values()
@@ -834,6 +846,16 @@ impl NodeCache {
         self.evict_to(self.capacity);
         let live: BTreeSet<NodeId> = plan.nodes.iter().map(|n| n.id).collect();
         self.last.retain(|id, _| live.contains(id));
+    }
+}
+
+/// 2 つの値が同じ `Arc` 実体を指しているか（全ゼロ画像など `chunks` が空になる値同士を取り違えないため）。
+fn same_value_arc(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Image(x), Value::Image(y)) => Arc::ptr_eq(x, y),
+        (Value::Frames(x), Value::Frames(y)) => Arc::ptr_eq(x, y),
+        (Value::Audio(x), Value::Audio(y)) => Arc::ptr_eq(x, y),
+        _ => false,
     }
 }
 
@@ -1025,8 +1047,11 @@ impl Engine {
                 .get(&node.id)
                 .ok_or_else(|| EngineError::Internal("ノードの指紋がありません".into()))?;
             let (out, apply_warnings, map_warnings) = if !node.enabled {
-                let ins = node_inputs(node, &values, &input_values)?;
-                (pass_through(&ins)?, Vec::new(), Vec::new())
+                (
+                    pass_through_port(node, &values, &input_values)?,
+                    Vec::new(),
+                    Vec::new(),
+                )
             } else {
                 let in_fps = node_input_fingerprints(node, &fps.nodes, input_fps)?;
                 let (value, apply_warnings, map_warnings) = match cache.get_value(&fp) {
@@ -1581,5 +1606,84 @@ mod tests {
         ] {
             assert_ne!(base, other);
         }
+    }
+
+    /// 0 バイト計上の全ゼロ画像は `NodeCache::new(0)` に保存されず、`set_capacity(0)` で追い出され、
+    /// `capacity > 0` でも `MAX_ENTRIES` を超えて蓄積しない（M20 段 1）。
+    #[test]
+    fn zero_byte_values_respect_capacity_zero_eviction_and_entry_limit() {
+        let zero = Value::Image(Arc::new(Image {
+            px: Raster::zeroed(512, 512, PixelFormat::Rgba8, None).unwrap(),
+            meta: ImageMeta::default(),
+        }));
+        assert!(unique_chunks(&zero).is_empty());
+
+        // capacity == 0 には保存しない
+        let mut z = NodeCache::new(0);
+        assert!(!z.insert_raw(fp(1), zero.clone(), Origin::Exact));
+        assert_eq!((z.bytes(), z.len(), z.stats().refused), (0, 0, 1));
+        assert!(!z.contains(&fp(1)));
+
+        // capacity > 0 に入れてから set_capacity(0) で全追い出し
+        let mut c = NodeCache::new(1 << 20);
+        assert!(c.insert_raw(fp(1), zero.clone(), Origin::Exact));
+        assert!(c.insert_raw(fp(2), zero.clone(), Origin::Exact));
+        assert_eq!((c.bytes(), c.len()), (0, 2));
+        c.set_capacity(0);
+        assert_eq!((c.bytes(), c.len()), (0, 0));
+        assert_eq!(c.stats().evicted, 2);
+
+        // 0 バイト項目を MAX_ENTRIES 超投入しても上限以下に保たれ、古い順から追い出される
+        let mut bounded = NodeCache::new(1 << 20);
+        let extra = 50usize;
+        let total = MAX_ENTRIES + extra;
+        for i in 0..total {
+            let key = Fingerprint::derive("zero-entry", fp(0), &(i as u64).to_le_bytes());
+            assert!(bounded.insert_raw(key, zero.clone(), Origin::Exact));
+        }
+        assert_eq!(bounded.bytes(), 0);
+        assert_eq!(bounded.len(), MAX_ENTRIES);
+        assert_eq!(bounded.stats().evicted, extra as u64);
+        let oldest = Fingerprint::derive("zero-entry", fp(0), &0u64.to_le_bytes());
+        let newest = Fingerprint::derive("zero-entry", fp(0), &((total - 1) as u64).to_le_bytes());
+        assert!(!bounded.contains(&oldest));
+        assert!(bounded.contains(&newest));
+    }
+
+    /// `unregister_external` は全ゼロ（`chunks == []`）の別インスタンス同士を取り違えない（M20 段 1）。
+    #[test]
+    fn zero_byte_externals_distinguish_distinct_instances() {
+        let make_zero = || {
+            Value::Image(Arc::new(Image {
+                px: Raster::zeroed(256, 256, PixelFormat::Rgba8, None).unwrap(),
+                meta: ImageMeta::default(),
+            }))
+        };
+        let strong = |v: &Value| match v {
+            Value::Image(i) => Arc::strong_count(i),
+            _ => 0,
+        };
+        let a = make_zero();
+        let b = make_zero();
+        assert!(unique_chunks(&a).is_empty() && unique_chunks(&b).is_empty());
+
+        let mut cache = NodeCache::new(1 << 20);
+        // 1. a のみ登録中に未登録の b を外そうとしても None で、a は残る
+        assert_eq!(cache.register_external(&a), 0);
+        assert_eq!((strong(&a), strong(&b)), (2, 1));
+        assert_eq!(cache.unregister_external(&b), None);
+        assert_eq!((strong(&a), strong(&b)), (2, 1));
+
+        // 2. a -> b の順で登録後に a を外すと、a の参照数だけが減り b は保持されたまま
+        assert_eq!(cache.register_external(&b), 0);
+        assert_eq!((strong(&a), strong(&b)), (2, 2));
+        assert_eq!(cache.unregister_external(&a), Some(0));
+        assert_eq!((strong(&a), strong(&b)), (1, 2));
+        assert_eq!(cache.unregister_external(&a), None);
+        assert_eq!(strong(&b), 2);
+
+        // 3. 最後に b も正しく外せる
+        assert_eq!(cache.unregister_external(&b), Some(0));
+        assert_eq!((strong(&a), strong(&b)), (1, 1));
     }
 }

@@ -22,7 +22,7 @@ use kura_engine::doc::RULES;
 use kura_engine::op::Numeric;
 use kura_engine::render::Engine;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::{render_with, single_node_graph, source_of};
+use kura_engine::testing::{multi_node_graph, render_multi_with, source_of};
 use serde::{Deserialize, Serialize};
 
 const PRIMARY: &str = "aarch64-macos";
@@ -121,12 +121,16 @@ fn digest_of(
     params: &serde_json::Value,
     inputs: &[InputGen],
 ) -> Result<String, String> {
-    let first = inputs.first().ok_or("入力がありません")?;
-    let mut graph = single_node_graph(op, v, params.clone()).map_err(|e| e.to_string())?;
+    let mut graph =
+        multi_node_graph(op, v, params.clone(), inputs.len()).map_err(|e| e.to_string())?;
     graph.rules = rules;
-    let value = first.generate().map_err(|e| e.to_string())?;
+    let values: Vec<_> = inputs
+        .iter()
+        .map(|g| g.generate().map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
     let source = source_of(inputs).map_err(|e| e.to_string())?;
-    let out = render_with(engine, &graph, value, source, &NoMonitor).map_err(|e| e.to_string())?;
+    let out = render_multi_with(engine, &graph, &values, source, &NoMonitor)
+        .map_err(|e| e.to_string())?;
     Ok(out.digest().map_err(|e| e.to_string())?.to_hex())
 }
 

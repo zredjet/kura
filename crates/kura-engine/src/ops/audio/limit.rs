@@ -195,6 +195,7 @@ impl Op for Limit {
             inputs: &[PortSpec {
                 name: "audio",
                 accepts: &[ValueKind::Audio],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Float,

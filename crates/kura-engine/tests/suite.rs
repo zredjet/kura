@@ -50,6 +50,7 @@ pub mod image_props;
 pub mod large;
 pub mod limiter;
 pub mod long_audio;
+pub mod m20_stage1;
 pub mod model;
 pub mod ogg_vorbis;
 pub mod paint_vectors;

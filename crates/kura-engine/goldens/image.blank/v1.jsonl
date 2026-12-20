@@ -1,0 +1,5 @@
+{"digest":"d2e14f12734f1d07b57d4742978f4246e2b1a7812185709c68915330da6760a1","inputs":[],"name":"transparent-rgba8","params":{"color":[0,0,0,0],"format":"rgba8","height":260,"width":300},"target":"*"}
+{"digest":"ec7a446cc10511d59a1a1df685c1e0d703c7b1fc5b00aec89887607e3badef91","inputs":[],"name":"solid-rgb8","params":{"color":[10,120,240,255],"format":"rgb8","height":12,"width":16},"target":"*"}
+{"digest":"21f56ef17a07bc088c50f8ebffc08b34e18450bee0a35e50668513fa14c86678","inputs":[],"name":"black-rgb16-zero","params":{"color":[0,0,0,255],"format":"rgb16","height":10,"width":260},"target":"*"}
+{"digest":"c65971432dfc381cf59b0af9f1f8bd0f0192d0bbf6044c98fca3ec730e879714","inputs":[],"name":"gray16-mid","params":{"color":[128,128,128,255],"format":"gray16","height":8,"width":10},"target":"*"}
+{"digest":"094a819c70455413add7f55d25eda8095a7ba0e186b96ad751af75d8b94c9502","inputs":[],"name":"straight-alpha-zero-rgb","params":{"color":[10,20,30,0],"format":"rgba8","height":6,"width":8},"target":"*"}

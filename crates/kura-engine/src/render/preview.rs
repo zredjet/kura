@@ -261,7 +261,7 @@ pub fn rescale_tiles(prev: &Raster, next: &Raster, level: u8) -> Option<Tiles> {
     let mut changed = Rects::new();
     for ty in 0..next.tiles_y() {
         for tx in 0..next.tiles_x() {
-            if !next.shares_tile(prev, tx, ty) {
+            if !next.shares_tile(prev, tx, ty) || prev.is_hole(tx, ty) || next.is_hole(tx, ty) {
                 changed.push(next.tile_rect(tx, ty));
             }
         }
@@ -393,6 +393,7 @@ impl Op for Downscale {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Float,

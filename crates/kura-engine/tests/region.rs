@@ -34,7 +34,7 @@ use kura_engine::testing::region::{
     below, check_region, check_same_inside, corrupt_outside, only_tiles, random_area, random_chain,
     random_input,
 };
-use kura_engine::testing::{render_with, single_node_graph, source_of};
+use kura_engine::testing::{multi_node_graph, render_multi_with, single_node_graph, source_of};
 use kura_engine::value::{Image, PixelFormat, Raster, TILE};
 use kura_engine::{Digest, EngineError, Limits, NoMonitor, Value, determinism};
 use rand_chacha::rand_core::Rng;
@@ -44,29 +44,27 @@ fn engine() -> Engine {
     Engine::new().unwrap()
 }
 
-/// 操作に渡す入力の形（持ち上げる操作のフレームの列は、フレームの画像の形）。
-fn op_shapes(op: &dyn DynOp, input: &Value) -> Vec<Shape> {
-    let s = input.shape();
+/// 操作に渡す入力の形（0〜N 入力。持ち上げる操作のフレームの列は入力 0 をフレームの画像の形）。
+fn op_shapes(op: &dyn DynOp, inputs: &[Value]) -> Vec<Shape> {
+    let mut out: Vec<Shape> = inputs.iter().map(Value::shape).collect();
     if op.signature().lift == Lift::PerFrame
-        && let Some(frame) = s.frame_image()
+        && let Some(first) = out.first_mut()
+        && let Some(frame) = first.frame_image()
     {
-        return vec![frame];
+        *first = frame;
     }
-    vec![s]
+    out
 }
+
+type RegionCase = (Arc<dyn DynOp>, String, serde_json::Value, Vec<InputGen>);
 
 /// 登録されたすべての操作の例と、境界の場合（負の位置・入力の外だけのキャンバス・非整数の倍率・片方の軸だけのリサイズ・
 /// 1 画素・タイルの境）。
-fn cases(engine: &Engine) -> Vec<(Arc<dyn DynOp>, String, serde_json::Value, InputGen)> {
+fn cases(engine: &Engine) -> Vec<RegionCase> {
     let mut out = Vec::new();
     for op in engine.registry().current() {
         for ex in op.examples().unwrap() {
-            out.push((
-                op.clone(),
-                ex.name.to_string(),
-                ex.params,
-                ex.inputs[0].clone(),
-            ));
+            out.push((op.clone(), ex.name.to_string(), ex.params, ex.inputs));
         }
     }
     let noise = |w, h, fmt, seed| InputGen::Noise { w, h, fmt, seed };
@@ -256,16 +254,16 @@ fn cases(engine: &Engine) -> Vec<(Arc<dyn DynOp>, String, serde_json::Value, Inp
             .into_iter()
             .find(|o| o.id() == id && o.version() == v)
             .unwrap();
-        out.push((op, format!("境界 {id}"), params, make));
+        out.push((op, format!("境界 {id}"), params, vec![make]));
     }
     out
 }
 
-/// 範囲の描画を直接呼ぶ（持ち上げる操作のフレームの列はフレームごと）。返すのは値の画素（フレームの順）。
+/// 範囲の描画を直接呼ぶ（0〜N 入力。持ち上げる操作のフレームの列はフレームごと）。返すのは値の画素（フレームの順）。
 fn region_pixels(
     op: &dyn DynOp,
     params: &serde_json::Value,
-    input: &Value,
+    inputs: &[Value],
     tiles: &FrameTiles,
     base: Option<&Value>,
     seed: u64,
@@ -273,17 +271,19 @@ fn region_pixels(
     let p = op.parse(params).unwrap();
     let limits = Limits::default();
     let mut cx = ApplyCx::new(&NoMonitor, &limits, seed, kura_engine::doc::RULES);
-    let lifted = op.signature().lift == Lift::PerFrame && matches!(input, Value::Frames(_));
+    let lifted =
+        op.signature().lift == Lift::PerFrame && matches!(inputs.first(), Some(Value::Frames(_)));
     if !lifted {
+        let refs: Vec<&Value> = inputs.iter().collect();
         let applied = op
-            .apply_region(p.as_ref(), &[input], tiles, base, &mut cx)
+            .apply_region(p.as_ref(), &refs, tiles, base, &mut cx)
             .expect("REGION の操作は Some を返す")?;
         return Ok(frames_of(&applied.value)
             .into_iter()
             .map(|(_, px, _)| px.clone())
             .collect());
     }
-    let (Value::Frames(fr), base_fr) = (input, base) else {
+    let (Value::Frames(fr), base_fr) = (&inputs[0], base) else {
         unreachable!()
     };
     let mut out = Vec::new();
@@ -303,8 +303,10 @@ fn region_pixels(
             .get(&(i as u32))
             .map(|t| BTreeMap::from([(0, t.clone())]))
             .unwrap_or_default();
+        let mut refs: Vec<&Value> = inputs.iter().collect();
+        refs[0] = &single;
         let applied = op
-            .apply_region(p.as_ref(), &[&single], &t, b.as_ref(), &mut cx)
+            .apply_region(p.as_ref(), &refs, &t, b.as_ref(), &mut cx)
             .expect("REGION の操作は Some を返す")?;
         let Value::Image(img) = applied.value else {
             panic!("持ち上げた範囲の描画が画像を返さない")
@@ -314,13 +316,13 @@ fn region_pixels(
     Ok(out)
 }
 
-/// 全体を描いた画素（`apply` を直接。持ち上げる操作のフレームの列はフレームごと）。
-fn apply_pixels(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> Vec<Raster> {
+/// 全体を描いた画素（`apply` を直接。0〜N 入力。持ち上げる操作のフレームの列はフレームごと）。
+fn apply_pixels(op: &dyn DynOp, params: &serde_json::Value, inputs: &[Value]) -> Vec<Raster> {
     let p = op.parse(params).unwrap();
     let limits = Limits::default();
     let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
-    match input {
-        Value::Frames(fr) if op.signature().lift == Lift::PerFrame => fr
+    match inputs.first() {
+        Some(Value::Frames(fr)) if op.signature().lift == Lift::PerFrame => fr
             .frames()
             .iter()
             .map(|f| {
@@ -328,12 +330,15 @@ fn apply_pixels(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> Ve
                     px: f.px.clone(),
                     meta: fr.meta.clone(),
                 }));
-                let out = op.apply(p.as_ref(), &[&single], &mut cx).unwrap().value;
+                let mut refs: Vec<&Value> = inputs.iter().collect();
+                refs[0] = &single;
+                let out = op.apply(p.as_ref(), &refs, &mut cx).unwrap().value;
                 frames_of(&out)[0].1.clone()
             })
             .collect(),
         _ => {
-            let out = op.apply(p.as_ref(), &[input], &mut cx).unwrap().value;
+            let refs: Vec<&Value> = inputs.iter().collect();
+            let out = op.apply(p.as_ref(), &refs, &mut cx).unwrap().value;
             frames_of(&out)
                 .into_iter()
                 .map(|(_, px, _)| px.clone())
@@ -343,13 +348,13 @@ fn apply_pixels(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> Ve
 }
 
 /// フレームごとの画素を値にする（前の値に使う）。持ち上げる操作のフレームの列はフレームの列に、ほかは `apply` の値のまま。
-fn base_of(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> Value {
+fn base_of(op: &dyn DynOp, params: &serde_json::Value, inputs: &[Value]) -> Value {
     let p = op.parse(params).unwrap();
     let limits = Limits::default();
     let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
-    match input {
-        Value::Frames(fr) if op.signature().lift == Lift::PerFrame => {
-            let px = apply_pixels(op, params, input);
+    match inputs.first() {
+        Some(Value::Frames(fr)) if op.signature().lift == Lift::PerFrame => {
+            let px = apply_pixels(op, params, inputs);
             Value::Frames(Arc::new(
                 kura_engine::value::Frames::full(
                     px.into_iter().map(|p| (p, 100)).collect(),
@@ -359,7 +364,10 @@ fn base_of(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> Value {
                 .unwrap(),
             ))
         }
-        _ => op.apply(p.as_ref(), &[input], &mut cx).unwrap().value,
+        _ => {
+            let refs: Vec<&Value> = inputs.iter().collect();
+            op.apply(p.as_ref(), &refs, &mut cx).unwrap().value
+        }
     }
 }
 
@@ -384,15 +392,15 @@ fn reach_is_sound() {
     let engine = engine();
     let mut r = determinism::rng(16);
     let (mut corrupted, mut holed, mut global) = (0, 0, 0);
-    for (op, name, params, make) in cases(&engine) {
-        let input = make.generate().unwrap();
-        let source = source_of(std::slice::from_ref(&make)).unwrap();
-        let g = single_node_graph(op.id(), op.version(), params.clone()).unwrap();
-        let full = render_with(&engine, &g, input.clone(), source, &NoMonitor)
+    for (op, name, params, makes) in cases(&engine) {
+        let inputs: Vec<Value> = makes.iter().map(|m| m.generate().unwrap()).collect();
+        let source = source_of(&makes).unwrap();
+        let g = multi_node_graph(op.id(), op.version(), params.clone(), inputs.len()).unwrap();
+        let full = render_multi_with(&engine, &g, &inputs, source, &NoMonitor)
             .unwrap_or_else(|e| panic!("{} {name}: {e}", op.id()));
         let p = op.parse(&params).unwrap();
         let reach = op
-            .reach(p.as_ref(), &op_shapes(op.as_ref(), &input))
+            .reach(p.as_ref(), &op_shapes(op.as_ref(), &inputs))
             .unwrap();
         if reach == Reach::Global {
             global += 1;
@@ -402,27 +410,35 @@ fn reach_is_sound() {
         let big = full.shape().value_bytes() > 200_000;
         for _ in 0..if big { 2 } else { 4 } {
             let out_area = random_area(&mut r, &full);
-            // 1. 依存の外を壊して描いても、範囲の中は同じ
-            let need = reach.backward(&out_area.expand(&full.shape()));
-            let broken = corrupt_outside(&input, &need, r.next_u64()).unwrap();
-            let again = render_with(&engine, &g, broken, source, &NoMonitor)
-                .unwrap_or_else(|e| panic!("{} {name}: 壊した入力で描けない: {e}", op.id()));
-            check_same_inside(&full, &again, &out_area)
-                .unwrap_or_else(|m| panic!("{} {name}（{out_area:?}）: {m}", op.id()));
-            corrupted += 1;
+            // 1. 入力 0 がある場合、依存の外を壊して描いても、範囲の中は同じ
+            if !inputs.is_empty() {
+                let need = reach.backward(&out_area.expand(&full.shape()));
+                let mut broken_inputs = inputs.clone();
+                broken_inputs[0] = corrupt_outside(&inputs[0], &need, r.next_u64()).unwrap();
+                let again = render_multi_with(&engine, &g, &broken_inputs, source, &NoMonitor)
+                    .unwrap_or_else(|e| panic!("{} {name}: 壊した入力で描けない: {e}", op.id()));
+                check_same_inside(&full, &again, &out_area)
+                    .unwrap_or_else(|m| panic!("{} {name}（{out_area:?}）: {m}", op.id()));
+                corrupted += 1;
+            }
             // 2. 範囲の描画は、描くタイルの逆写しの外（無効なタイル）を読まない
             if op.region() {
                 let tiles = tiles_in(&full, &out_area, TILE);
-                let need_t = reach.backward(&tiles_area(&full, &tiles).expand(&full.shape()));
-                let partial = only_tiles(&input, &need_t).unwrap();
+                let mut partial_inputs = inputs.clone();
+                if !partial_inputs.is_empty() {
+                    let need_t = reach.backward(&tiles_area(&full, &tiles).expand(&full.shape()));
+                    partial_inputs[0] = only_tiles(&inputs[0], &need_t).unwrap();
+                }
                 let seed = determinism::seed(g.nodes[0].seed, &source.0, op.id());
-                let got = region_pixels(op.as_ref(), &params, &partial, &tiles, None, seed)
+                let got = region_pixels(op.as_ref(), &params, &partial_inputs, &tiles, None, seed)
                     .unwrap_or_else(|e| panic!("{} {name}: 範囲の描画が失敗: {e}", op.id()));
-                assert!(
-                    !holes_read(&partial),
-                    "{} {name}: 依存の外（無効なタイル）を読んだ（{out_area:?}）",
-                    op.id()
-                );
+                if let Some(first) = partial_inputs.first() {
+                    assert!(
+                        !holes_read(first),
+                        "{} {name}: 依存の外（無効なタイル）を読んだ（{out_area:?}）",
+                        op.id()
+                    );
+                }
                 for ((f, want, _), px) in frames_of(&full).into_iter().zip(&got) {
                     for (tx, ty) in tiles
                         .get(&f)
@@ -471,24 +487,39 @@ fn region_equals_full_crop() {
         })
         .collect();
     let mut checked = 0;
-    for (op, name, params, make) in cases(&engine) {
+    for (op, name, params, makes) in cases(&engine) {
         if !op.region() {
             continue;
         }
-        let input = make.generate().unwrap();
+        let inputs: Vec<Value> = makes.iter().map(|m| m.generate().unwrap()).collect();
         let p = op.parse(&params).unwrap();
         if op
-            .reach(p.as_ref(), &op_shapes(op.as_ref(), &input))
+            .reach(p.as_ref(), &op_shapes(op.as_ref(), &inputs))
             .unwrap()
             == Reach::Global
         {
             // Global の引数では呼ばれない（convert の Indexed8 は None）
             continue;
         }
-        let full = apply_pixels(op.as_ref(), &params, &input);
-        // 前の値：入力をすべて壊して描いたもの（同じ形・形式・パレット）
-        let other = corrupt_outside(&input, &Area::Empty, 99).unwrap();
-        let base_value = Some(base_of(op.as_ref(), &params, &other));
+        let full = apply_pixels(op.as_ref(), &params, &inputs);
+        // 前の値：入力をすべて壊して描いたもの（0 入力の操作は同じ形・形式のノイズ画像）
+        let base_value = if inputs.is_empty() {
+            let want = &full[0];
+            Some(
+                InputGen::Noise {
+                    w: want.width(),
+                    h: want.height(),
+                    fmt: want.format(),
+                    seed: 99,
+                }
+                .generate()
+                .unwrap(),
+            )
+        } else {
+            let mut other = inputs.clone();
+            other[0] = corrupt_outside(&inputs[0], &Area::Empty, 99).unwrap();
+            Some(base_of(op.as_ref(), &params, &other))
+        };
         let shapes: Vec<(u32, u32)> = full.iter().map(|px| (px.width(), px.height())).collect();
         let sets: Vec<(&str, FrameTiles)> = {
             let mk = |f: &dyn Fn(u32, u32, &mut Tiles)| -> FrameTiles {
@@ -527,9 +558,9 @@ fn region_equals_full_crop() {
             pool.install(|| {
                 // 1 スレッドは 4 通りすべて、3・16 スレッドは市松だけ（debug のビルドで数秒に収める）
                 for (what, tiles) in sets.iter().filter(|(w, _)| *threads == 1 || *w == "市松") {
-                    let got = region_pixels(op.as_ref(), &params, &input, tiles, None, 0).unwrap();
+                    let got = region_pixels(op.as_ref(), &params, &inputs, tiles, None, 0).unwrap();
                     let with_base = base_value.as_ref().map(|b| {
-                        region_pixels(op.as_ref(), &params, &input, tiles, Some(b), 0).unwrap()
+                        region_pixels(op.as_ref(), &params, &inputs, tiles, Some(b), 0).unwrap()
                     });
                     let base_px: Option<Vec<Raster>> = base_value.as_ref().map(|b| {
                         frames_of(b)
@@ -1096,6 +1127,7 @@ fn shift_sig() -> Signature {
         inputs: &[PortSpec {
             name: "image",
             accepts: &[ValueKind::Image],
+            optional: false,
         }],
         lift: Lift::None,
         numeric: Numeric::Exact,
@@ -1378,24 +1410,29 @@ fn understated_reach_never_leaks() {
 fn region_declarations_match_the_implementation() {
     let engine = engine();
     let mut with = std::collections::BTreeSet::new();
-    for (op, name, params, make) in cases(&engine) {
-        let input = make.generate().unwrap();
+    for (op, name, params, makes) in cases(&engine) {
+        let inputs: Vec<Value> = makes.iter().map(|m| m.generate().unwrap()).collect();
         let p = op.parse(&params).unwrap();
         let reach = op
-            .reach(p.as_ref(), &op_shapes(op.as_ref(), &input))
+            .reach(p.as_ref(), &op_shapes(op.as_ref(), &inputs))
             .unwrap();
         let limits = Limits::default();
         let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
-        let single = match &input {
-            Value::Frames(fr) if op.signature().lift == Lift::PerFrame => {
-                Value::Image(Arc::new(Image {
-                    px: fr.frames()[0].px.clone(),
-                    meta: fr.meta.clone(),
-                }))
-            }
-            v => v.clone(),
-        };
-        let got = op.apply_region(p.as_ref(), &[&single], &BTreeMap::new(), None, &mut cx);
+        let singles: Vec<Value> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, v)| match v {
+                Value::Frames(fr) if i == 0 && op.signature().lift == Lift::PerFrame => {
+                    Value::Image(Arc::new(Image {
+                        px: fr.frames()[0].px.clone(),
+                        meta: fr.meta.clone(),
+                    }))
+                }
+                v => v.clone(),
+            })
+            .collect();
+        let refs: Vec<&Value> = singles.iter().collect();
+        let got = op.apply_region(p.as_ref(), &refs, &BTreeMap::new(), None, &mut cx);
         if op.region() && reach != Reach::Global {
             assert!(got.is_some_and(|r| r.is_ok()), "{} {name}", op.id());
             with.insert(op.id());
@@ -1422,6 +1459,7 @@ fn region_declarations_match_the_implementation() {
             "filter.noise",
             "filter.unsharp_mask",
             "filter.vignette",
+            "image.blank",
             "image.canvas",
             "image.convert",
             "image.crop",
@@ -1431,6 +1469,7 @@ fn region_declarations_match_the_implementation() {
             "image.resize",
             "image.rotate",
             "image.rotate90",
+            "layer.blend",
             "meta.anchor_pivot",
             "meta.set_grid",
             "meta.set_pivot",

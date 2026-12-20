@@ -311,10 +311,14 @@ fn release_schedule(
     let mut last: BTreeMap<NodeId, usize> = BTreeMap::new();
     for (i, node) in nodes.iter().enumerate() {
         last.insert(node.id, i);
-        for r in node.inputs.iter().chain(&node.need_ports) {
-            if let PortRef::Node { id } = r {
-                last.insert(*id, i);
+        if node.enabled {
+            for r in node.inputs.iter().chain(&node.need_ports) {
+                if let PortRef::Node { id } = r {
+                    last.insert(*id, i);
+                }
             }
+        } else if let Some(PortRef::Node { id }) = node.inputs.first() {
+            last.insert(*id, i);
         }
     }
     for (_, from, _, _) in outputs {
@@ -894,8 +898,8 @@ impl Engine {
             if mon.canceled() {
                 return Err(EngineError::Canceled);
             }
-            let ins = node_inputs(node, &values, &input_values)?;
             let (out, node_warnings) = if node.enabled {
+                let ins = node_inputs(node, &values, &input_values)?;
                 let need_vals = node_need_values(node, &values, &input_values);
                 let run = self.run_node(
                     plan,
@@ -915,7 +919,7 @@ impl Engine {
                 all.extend(run.map_warnings);
                 (run.value, all)
             } else {
-                (pass_through(&ins)?, Vec::new())
+                (pass_through_port(node, &values, &input_values)?, Vec::new())
             };
             check_node_shape(node, &out)?;
             push_warnings(&mut warnings, node.id, node_warnings);
@@ -1404,11 +1408,18 @@ fn node_need_values(
         .collect()
 }
 
-/// 外したノードは入力 0 をそのまま通す。
-fn pass_through(ins: &[Value]) -> Result<Value, EngineError> {
-    ins.first()
-        .cloned()
-        .ok_or_else(|| EngineError::Internal("外したノードに入力がありません".into()))
+/// 外したノードは入力 0 だけをそのまま通す（2 つ目以降の入力枝は参照しない。M20 段 1）。
+fn pass_through_port(
+    node: &PlannedNode,
+    values: &BTreeMap<NodeId, Value>,
+    inputs: &BTreeMap<InputId, Value>,
+) -> Result<Value, EngineError> {
+    let first = node
+        .inputs
+        .first()
+        .ok_or_else(|| EngineError::Internal("外したノードに入力がありません".into()))?;
+    lookup(values, inputs, first)
+        .ok_or_else(|| EngineError::Internal("入力の値がありません".into()))
 }
 
 /// ノードの出力の形が推論と合うか（E9。合わなければ操作の不具合）。
@@ -1669,6 +1680,7 @@ mod tests {
                 inputs: &[crate::op::PortSpec {
                     name: "image",
                     accepts: &[ValueKind::Image],
+                    optional: false,
                 }],
                 lift: Lift::None,
                 numeric: Numeric::Exact,

@@ -37,7 +37,7 @@ use super::region::{
 };
 use super::{
     Engine, Plan, PlannedNode, apply_node, bad_input, check_node_shape, lookup, node_inputs,
-    node_need_values, node_seed, op_shapes, pass_through, push_warnings,
+    node_need_values, node_seed, op_shapes, pass_through_port, push_warnings,
 };
 use crate::analysis::AnyOutput;
 use crate::digest::Digest;
@@ -650,6 +650,18 @@ impl Engine {
                 all.extend(mw);
                 push_warnings(&mut warnings, node.id, all);
                 (v, true)
+            } else if !node.enabled {
+                let first = node.inputs.first().ok_or_else(|| {
+                    EngineError::Internal("外したノードに入力がありません".into())
+                })?;
+                let first_exact = match first {
+                    PortRef::Input { .. } => true,
+                    PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
+                };
+                (
+                    pass_through_port(node, &values, &cx.input_values)?,
+                    first_exact,
+                )
             } else {
                 let ins = node_inputs(node, &values, &cx.input_values)?;
                 let ins_exact = node.inputs.iter().all(|r| match r {
@@ -662,7 +674,7 @@ impl Engine {
                     .map(|p| &p.base);
                 let audio_node = matches!(node.inferred.shape, Shape::Audio { .. });
                 let region: Option<Region> = match regional.get(&node.id) {
-                    Some(rounded) if node.enabled && audio_node => {
+                    Some(rounded) if audio_node => {
                         // すべてのチャンクが要り、入力がどれも全体の値なら、全体の描画と同じなので全体で描く（等倍の値として
                         // キャッシュに入れられる）
                         let all_chunks = match node.inferred.shape {
@@ -678,7 +690,7 @@ impl Engine {
                             base_v.is_none() && all_chunks && ins.iter().all(Value::is_complete);
                         (!whole).then(|| Region::Chunks(rounded.clone()))
                     }
-                    Some(rounded) if node.enabled => {
+                    Some(rounded) => {
                         let geometry = out_geometry(node, &ins)?;
                         let tiles: FrameTiles = geometry
                             .iter()
@@ -699,9 +711,7 @@ impl Engine {
                     }
                     _ => None,
                 };
-                if !node.enabled {
-                    (pass_through(&ins)?, ins_exact)
-                } else if let Some(Region::Tiles(tiles)) = region {
+                if let Some(Region::Tiles(tiles)) = region {
                     stats.drawn_tiles += tiles.values().map(|t| t.count() as u64).sum::<u64>();
                     patched |= base_v.is_some();
                     let run = self.run_region(plan, node, &ins, &tiles, base_v, &cx.source, mon);

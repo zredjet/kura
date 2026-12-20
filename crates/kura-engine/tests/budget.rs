@@ -29,7 +29,7 @@ use kura_engine::render::estimate::{
 use kura_engine::render::{Engine, InputValue, Plan, Rendered};
 use kura_engine::shape::{Dim, Shape, ValueKind};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::{single_node_graph, source_of};
+use kura_engine::testing::{multi_node_graph, single_node_graph, source_of};
 use kura_engine::value::PixelFormat;
 use kura_engine::{Digest, EngineError, Issues, Limits, NoMonitor, Value};
 use serde::{Deserialize, Serialize};
@@ -223,26 +223,41 @@ fn estimate_bounds_every_example() {
     for op in engine.registry().all() {
         for ex in &op.examples().unwrap() {
             let what = format!("{} v{} {}", op.id(), op.version(), ex.name);
-            let input = ex.inputs[0].generate().unwrap();
-            let in_shape = input.shape();
-            let inputs = inputs_of(input, source_of(&ex.inputs).unwrap());
-            let g = single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap();
+            let source = source_of(&ex.inputs).unwrap();
+            let values: Vec<Value> = ex.inputs.iter().map(|g| g.generate().unwrap()).collect();
+            let in_shapes: Vec<Shape> = values.iter().map(Value::shape).collect();
+            let inputs: BTreeMap<InputId, InputValue> = values
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    (
+                        InputId(i as u16),
+                        InputValue {
+                            value: v,
+                            source: if i == 0 { source } else { Digest::default() },
+                        },
+                    )
+                })
+                .collect();
+            let g = multi_node_graph(op.id(), op.version(), ex.params.clone(), in_shapes.len())
+                .unwrap();
             let id = g.nodes[0].id;
             let plan = engine.compile(&g, &shapes_of(&inputs)).unwrap();
             let out_shape = plan.node_shape(id).unwrap();
             let (start, live) = actual_live(&engine, &g, &plan, &inputs, true);
             let actual = live.iter().copied().fold(start, u64::max);
             let params = op.parse(&ex.params).unwrap();
-            let is_lifted =
-                op.signature().lift == Lift::PerFrame && in_shape.kind() == ValueKind::Frames;
+            let is_lifted = op.signature().lift == Lift::PerFrame
+                && in_shapes
+                    .first()
+                    .is_some_and(|s| s.kind() == ValueKind::Frames);
             let (ins, out) = if is_lifted {
                 lifted += 1;
-                (
-                    vec![in_shape.frame_image().unwrap()],
-                    out_shape.frame_image().unwrap(),
-                )
+                let mut lifted_ins = in_shapes.clone();
+                lifted_ins[0] = in_shapes[0].frame_image().unwrap();
+                (lifted_ins, out_shape.frame_image().unwrap())
             } else {
-                (vec![in_shape], out_shape)
+                (in_shapes.clone(), out_shape)
             };
             let declared = op.work_bytes(params.as_ref(), &ins, &out).unwrap();
             let analyses: u64 = plan
@@ -254,7 +269,7 @@ fn estimate_bounds_every_example() {
                         .analyses()
                         .get(n.id, n.v)
                         .unwrap()
-                        .estimate(&n.params, &in_shape)
+                        .estimate(&n.params, &in_shapes[n.input])
                         .unwrap()
                         .bytes
                 })
@@ -262,6 +277,7 @@ fn estimate_bounds_every_example() {
             if analyses > 0 {
                 with_needs += 1;
             }
+            let in_bytes: u64 = in_shapes.iter().map(Shape::value_bytes).sum();
             for tasks in [1, 3, 16] {
                 let est = engine
                     .estimate(&plan, &EstimateSpec::new(tasks).digests(true), None)
@@ -279,11 +295,7 @@ fn estimate_bounds_every_example() {
                 assert!(!n.hit);
                 assert_eq!(n.value, out_shape.value_bytes(), "{what}");
                 assert_eq!(n.work, declared.total(tasks) + analyses, "{what}");
-                assert_eq!(
-                    est.retained,
-                    in_shape.value_bytes() + out_shape.value_bytes(),
-                    "{what}"
-                );
+                assert_eq!(est.retained, in_bytes + out_shape.value_bytes(), "{what}");
             }
             if declared.total(1) > 0 {
                 with_work += 1;
@@ -292,10 +304,10 @@ fn estimate_bounds_every_example() {
                 indexed += 1;
                 let est = engine.estimate(&plan, &EstimateSpec::new(1), None).unwrap();
                 assert!(
-                    est.nodes[0].work >= convert_infer_formula(&in_shape),
+                    est.nodes[0].work >= convert_infer_formula(&in_shapes[0]),
                     "{what}: 作業領域 {} < 推論の式 {}",
                     est.nodes[0].work,
-                    convert_infer_formula(&in_shape)
+                    convert_infer_formula(&in_shapes[0])
                 );
             }
             // 呼び手が持つ入力は数えない（入力と共有する実体も入力の分）
@@ -477,6 +489,7 @@ impl Op for FrameWork {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::PerFrame,
             numeric: Numeric::Exact,

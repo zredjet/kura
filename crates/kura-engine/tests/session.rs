@@ -2368,6 +2368,7 @@ impl Op for ItemsOp {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Exact,

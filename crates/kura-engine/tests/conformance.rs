@@ -12,7 +12,9 @@ use kura_engine::monitor::{CancelAfter, CancelFlag};
 use kura_engine::op::{DynExample, DynOp, Lift};
 use kura_engine::render::{Engine, InputValue};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::{render_full, single_node_graph, source_of};
+use kura_engine::testing::{
+    multi_node_graph, render_full, render_multi_with, single_node_graph, source_of,
+};
 use kura_engine::value::{AudioMeta, Frames, Image, ImageMeta, PixelFormat, Raster, Value};
 use kura_engine::{EngineError, IssueCode, NoMonitor};
 use serde_json::json;
@@ -40,19 +42,31 @@ fn each_example(mut f: impl FnMut(&Engine, &Arc<dyn DynOp>, &DynExample)) {
 }
 
 fn graph(op: &Arc<dyn DynOp>, ex: &DynExample) -> Graph {
-    single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap()
+    multi_node_graph(op.id(), op.version(), ex.params.clone(), ex.inputs.len()).unwrap()
+}
+
+fn gen_inputs(ex: &DynExample) -> Vec<Value> {
+    ex.inputs.iter().map(|g| g.generate().unwrap()).collect()
+}
+
+fn shapes_of(values: &[Value]) -> BTreeMap<InputId, kura_engine::shape::Shape> {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (InputId(i as u16), v.shape()))
+        .collect()
 }
 
 fn render(
     engine: &Engine,
     graph: &Graph,
-    input: &Value,
+    inputs: &[Value],
     ex: &DynExample,
 ) -> Result<Value, EngineError> {
-    kura_engine::testing::render_with(
+    render_multi_with(
         engine,
         graph,
-        input.clone(),
+        inputs,
         source_of(&ex.inputs).unwrap(),
         &NoMonitor,
     )
@@ -97,11 +111,9 @@ fn params_round_trip_and_match_the_schema() {
 #[test]
 fn inference_matches_and_threads_do_not_matter() {
     each_example(|engine, op, ex| {
-        let input = ex.inputs[0].generate().unwrap();
+        let inputs = gen_inputs(ex);
         let g = graph(op, ex);
-        let plan = engine
-            .compile(&g, &BTreeMap::from([(InputId(0), input.shape())]))
-            .unwrap();
+        let plan = engine.compile(&g, &shapes_of(&inputs)).unwrap();
         let mut digests = Vec::new();
         for threads in [1, 3, 16] {
             let pool = rayon::ThreadPoolBuilder::new()
@@ -109,7 +121,7 @@ fn inference_matches_and_threads_do_not_matter() {
                 .build()
                 .unwrap();
             let out = pool
-                .install(|| render(engine, &g, &input, ex))
+                .install(|| render(engine, &g, &inputs, ex))
                 .unwrap_or_else(|e| panic!("{} {}: {e}", op.id(), ex.name));
             let (_, inferred) = plan.output_shapes()[0];
             assert!(
@@ -134,11 +146,10 @@ fn inference_matches_and_threads_do_not_matter() {
 #[test]
 fn cancel_works_inside_operations() {
     each_example(|engine, op, ex| {
-        let input = ex.inputs[0].generate().unwrap();
+        let inputs = gen_inputs(ex);
         let g = graph(op, ex);
         let counter = CancelAfter::new(0);
-        kura_engine::testing::render_with(engine, &g, input.clone(), Default::default(), &counter)
-            .unwrap();
+        render_multi_with(engine, &g, &inputs, Default::default(), &counter).unwrap();
         let calls = counter.calls();
         assert!(
             calls >= 2,
@@ -147,10 +158,10 @@ fn cancel_works_inside_operations() {
             ex.name
         );
         for k in 1..=calls.min(4) {
-            let r = kura_engine::testing::render_with(
+            let r = render_multi_with(
                 engine,
                 &g,
-                input.clone(),
+                &inputs,
                 Default::default(),
                 &CancelAfter::new(k),
             );
@@ -164,7 +175,7 @@ fn cancel_works_inside_operations() {
         let flag = CancelFlag::default();
         flag.cancel();
         assert!(matches!(
-            kura_engine::testing::render_with(engine, &g, input, Default::default(), &flag),
+            render_multi_with(engine, &g, &inputs, Default::default(), &flag),
             Err(EngineError::Canceled)
         ));
     });
@@ -177,8 +188,10 @@ fn per_frame_lift_matches_single_frames() {
         if op.signature().lift != Lift::PerFrame {
             return;
         }
-        let input = ex.inputs[0].generate().unwrap();
-        let Value::Image(img) = &input else { return };
+        let inputs = gen_inputs(ex);
+        let Value::Image(img) = &inputs[0] else {
+            return;
+        };
         let frames = Value::Frames(Arc::new(
             Frames::full(
                 vec![(img.px.clone(), 40), (img.px.clone(), 60)],
@@ -188,10 +201,12 @@ fn per_frame_lift_matches_single_frames() {
             .unwrap(),
         ));
         let g = graph(op, ex);
-        let Value::Image(single) = render(engine, &g, &input, ex).unwrap() else {
+        let Value::Image(single) = render(engine, &g, &inputs, ex).unwrap() else {
             panic!()
         };
-        let Value::Frames(out) = render(engine, &g, &frames, ex).unwrap() else {
+        let mut frame_inputs = inputs.clone();
+        frame_inputs[0] = frames;
+        let Value::Frames(out) = render(engine, &g, &frame_inputs, ex).unwrap() else {
             panic!("{}: フレームの列を返さない", op.id())
         };
         assert_eq!(out.frames().len(), 2);
@@ -527,8 +542,10 @@ fn per_frame_lift_matches_on_distinct_frames() {
         if op.signature().lift != Lift::PerFrame {
             return;
         }
-        let input = ex.inputs[0].generate().unwrap();
-        let Value::Image(img) = &input else { return };
+        let inputs = gen_inputs(ex);
+        let Value::Image(img) = &inputs[0] else {
+            return;
+        };
         let (w, h, fmt) = (img.px.width(), img.px.height(), img.px.format());
         let frames = InputGen::NoiseFrames {
             w,
@@ -541,15 +558,18 @@ fn per_frame_lift_matches_on_distinct_frames() {
         .unwrap();
         let Value::Frames(fr) = &frames else { panic!() };
         let g = graph(op, ex);
-        let Value::Frames(out) = render(engine, &g, &frames, ex).unwrap() else {
+        let mut frame_inputs = inputs.clone();
+        frame_inputs[0] = frames.clone();
+        let Value::Frames(out) = render(engine, &g, &frame_inputs, ex).unwrap() else {
             panic!()
         };
         for (i, f) in fr.frames().iter().enumerate() {
-            let single = Value::Image(Arc::new(Image {
+            let mut single_inputs = inputs.clone();
+            single_inputs[0] = Value::Image(Arc::new(Image {
                 px: f.px.clone(),
                 meta: ImageMeta::default(),
             }));
-            let Value::Image(one) = render(engine, &g, &single, ex).unwrap() else {
+            let Value::Image(one) = render(engine, &g, &single_inputs, ex).unwrap() else {
                 panic!()
             };
             assert_eq!(
@@ -773,4 +793,29 @@ fn visibility_conditions_name_enum_params() {
         json["params"][1]["visible"],
         json!({ "key": "format", "values": ["indexed8"] })
     );
+}
+
+/// M20 段 1：任意入力ポート（`PortSpec.optional`）は末尾に連続してのみ置ける。登録表の全操作がこれを満たすこと。
+#[test]
+fn optional_ports_are_only_trailing() {
+    let engine = engine();
+    let mut optional_seen = 0;
+    for op in engine.registry().all() {
+        let mut seen_optional = false;
+        for port in op.signature().inputs {
+            if port.optional {
+                seen_optional = true;
+                optional_seen += 1;
+            } else {
+                assert!(
+                    !seen_optional,
+                    "{} v{}：任意入力の後ろに必須入力「{}」があります",
+                    op.id(),
+                    op.version(),
+                    port.name
+                );
+            }
+        }
+    }
+    assert!(optional_seen >= 1, "任意入力ポートを持つ操作が 1 つもない");
 }

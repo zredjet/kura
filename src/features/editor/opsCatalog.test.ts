@@ -246,12 +246,31 @@ describe('表示の条件', () => {
 });
 
 describe('足す操作', () => {
-  it('分類ごとに並べ、音声の操作は出さない', () => {
+  it('分類ごとに並べ、音声の操作・0 入力・複数必須入力の操作は出さない（M20 段 1）', () => {
     const groups = addableOps('image');
     const ids = groups.flatMap((g) => g.ops.map((o) => o.id));
     expect(ids).toContain('image.crop');
     expect(ids).toContain('sprite.split_grid');
+    expect(ids).not.toContain('image.blank');
+    expect(ids).not.toContain('layer.blend');
     expect(ids.some((id) => id.startsWith('audio.'))).toBe(false);
+    // 必須 1 入力＋任意 1 入力の操作は線形追加メニューに通る
+    const synthetic = [
+      {
+        ...spec('image.flip'),
+        id: 'image.with_optional_mask',
+        signature: {
+          ...spec('image.flip').signature,
+          inputs: [
+            { name: 'image', accepts: ['image' as const], optional: false },
+            { name: 'mask', accepts: ['image' as const], optional: true },
+          ],
+        },
+      },
+    ];
+    expect(addableOps('image', synthetic).flatMap((g) => g.ops.map((o) => o.id))).toEqual([
+      'image.with_optional_mask',
+    ]);
     expect(groups.map((g) => g.category)).toEqual([
       'geometry',
       'convert',

@@ -246,6 +246,7 @@ impl Op for Resize {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::PerFrame,
             numeric: Numeric::Float,

@@ -23,7 +23,10 @@ pub use source::SyntheticSource;
 use std::collections::BTreeMap;
 
 use crate::digest::{Digest, Hasher};
-use crate::doc::{Graph, InputId};
+use crate::doc::{
+    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, Node, NodeId,
+    OutputId, OutputSpec, PortRef, RULES, SCHEMA,
+};
 use crate::error::EngineError;
 use crate::monitor::{Monitor, NoMonitor};
 use crate::op::DynExample;
@@ -50,6 +53,105 @@ pub fn single_node_graph(
     Ok(g)
 }
 
+/// 入力 `input_count` 個（0〜N）の文書に操作 1 つ（種 0）をつないだもの（M20 段 1）。
+/// `input_count == 1` のときは [`single_node_graph`] と完全に同じ文書を返す。
+pub fn multi_node_graph(
+    op: &str,
+    v: u16,
+    params: serde_json::Value,
+    input_count: usize,
+) -> Result<Graph, EngineError> {
+    if input_count == 1 {
+        return single_node_graph(op, v, params);
+    }
+    let inputs: Vec<InputSlot> = (0..input_count)
+        .map(|i| InputSlot {
+            id: InputId(i as u16),
+            role: if i == 0 {
+                InputRole::Primary
+            } else {
+                InputRole::Fixed {
+                    hash: Digest::default(),
+                }
+            },
+            decode: DecodeOptions::default(),
+        })
+        .collect();
+    let node_inputs: Vec<PortRef> = (0..input_count)
+        .map(|i| PortRef::Input {
+            id: InputId(i as u16),
+        })
+        .collect();
+    let id = NodeId(1);
+    Ok(Graph {
+        schema: SCHEMA,
+        rules: RULES,
+        inputs,
+        nodes: vec![Node {
+            id,
+            op: op.to_string(),
+            v,
+            params,
+            inputs: node_inputs,
+            seed: 0,
+            enabled: true,
+        }],
+        outputs: vec![OutputSpec {
+            id: OutputId(0),
+            from: PortRef::Node { id },
+            format: FormatChoice::Keep,
+            quantize: None,
+            expand: Expand::One,
+        }],
+        next_id: 2,
+    })
+}
+
+/// 0〜N 個の入力値を文書に当てて、描いた結果をすべて（警告を含めて）返す（M20 段 1）。
+pub fn render_multi_full(
+    engine: &Engine,
+    graph: &Graph,
+    values: &[Value],
+    source: Digest,
+    mon: &dyn Monitor,
+) -> Result<crate::render::Rendered, EngineError> {
+    let shapes: BTreeMap<InputId, crate::shape::Shape> = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (InputId(i as u16), v.shape()))
+        .collect();
+    let plan = engine.compile(graph, &shapes)?;
+    let inputs: BTreeMap<InputId, InputValue> = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            (
+                InputId(i as u16),
+                InputValue {
+                    value: v.clone(),
+                    source: if i == 0 { source } else { Digest::default() },
+                },
+            )
+        })
+        .collect();
+    engine.render(&plan, &inputs, mon)
+}
+
+/// 0〜N 個の入力値を文書に当てて、出力 0 の値を返す（M20 段 1）。
+pub fn render_multi_with(
+    engine: &Engine,
+    graph: &Graph,
+    values: &[Value],
+    source: Digest,
+    mon: &dyn Monitor,
+) -> Result<Value, EngineError> {
+    let mut rendered = render_multi_full(engine, graph, values, source, mon)?;
+    if rendered.outputs.is_empty() {
+        return Err(EngineError::Internal("出力がありません".into()));
+    }
+    Ok(rendered.outputs.swap_remove(0).value)
+}
+
 /// 文書を値に当てて、描いた結果をすべて（警告を含めて）返す。
 pub fn render_full(
     engine: &Engine,
@@ -58,16 +160,7 @@ pub fn render_full(
     source: Digest,
     mon: &dyn Monitor,
 ) -> Result<crate::render::Rendered, EngineError> {
-    let shapes = BTreeMap::from([(InputId(0), input.shape())]);
-    let plan = engine.compile(graph, &shapes)?;
-    let inputs = BTreeMap::from([(
-        InputId(0),
-        InputValue {
-            value: input,
-            source,
-        },
-    )]);
-    engine.render(&plan, &inputs, mon)
+    render_multi_full(engine, graph, &[input], source, mon)
 }
 
 /// 文書を値に当てて、出力 0 の値を返す。
@@ -78,11 +171,7 @@ pub fn render_with(
     source: Digest,
     mon: &dyn Monitor,
 ) -> Result<Value, EngineError> {
-    let mut rendered = render_full(engine, graph, input, source, mon)?;
-    if rendered.outputs.is_empty() {
-        return Err(EngineError::Internal("出力がありません".into()));
-    }
-    Ok(rendered.outputs.swap_remove(0).value)
+    render_multi_with(engine, graph, &[input], source, mon)
 }
 
 /// 操作 1 つを値に当てる（既定のエンジン、元のハッシュは 0）。
@@ -102,21 +191,22 @@ pub fn render_value(
     )
 }
 
-/// 入力の作り方から値を作って、操作 1 つを当てる。
+/// 入力の作り方（0〜N 個）から値を作って、操作 1 つを当てる。
 pub fn render_single(
     op: &str,
     v: u16,
     params: serde_json::Value,
     inputs: &[InputGen],
 ) -> Result<Value, EngineError> {
-    let first = inputs
-        .first()
-        .ok_or_else(|| EngineError::Internal("入力がありません".into()))?;
+    let values: Vec<Value> = inputs
+        .iter()
+        .map(InputGen::generate)
+        .collect::<Result<_, _>>()?;
     let engine = Engine::new()?;
-    render_with(
+    render_multi_with(
         &engine,
-        &single_node_graph(op, v, params)?,
-        first.generate()?,
+        &multi_node_graph(op, v, params, values.len())?,
+        &values,
         source_of(inputs)?,
         &NoMonitor,
     )
@@ -129,14 +219,15 @@ pub fn example_digest(
     v: u16,
     example: &DynExample,
 ) -> Result<Digest, EngineError> {
-    let first = example
+    let values: Vec<Value> = example
         .inputs
-        .first()
-        .ok_or_else(|| EngineError::Internal("例に入力がありません".into()))?;
-    let out = render_with(
+        .iter()
+        .map(InputGen::generate)
+        .collect::<Result<_, _>>()?;
+    let out = render_multi_with(
         engine,
-        &single_node_graph(op, v, example.params.clone())?,
-        first.generate()?,
+        &multi_node_graph(op, v, example.params.clone(), values.len())?,
+        &values,
         source_of(&example.inputs)?,
         &NoMonitor,
     )?;

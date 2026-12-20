@@ -498,6 +498,40 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         .unwrap();
     // M19 段 8：画像の調整・効果・任意角回転・自動補正の鎖
     let [m19_adjust_doc, m19_filter_rotate_doc, m19_auto_doc] = m19_seed_docs();
+    // M20 段 1：0 入力の `image.blank` と 2 入力の `layer.blend` を含む枝分かれ文書
+    let m20_blend_doc = {
+        let mut g = Graph::new_single();
+        g.nodes.push(kura_engine::doc::Node {
+            id: kura_engine::doc::NodeId(1),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 16, "height": 12, "format": "rgba8", "color": [255, 0, 0, 128] }),
+            inputs: vec![],
+            seed: 0,
+            enabled: true,
+        });
+        g.nodes.push(kura_engine::doc::Node {
+            id: kura_engine::doc::NodeId(2),
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.75, "offset": { "x": 2, "y": -1 } }),
+            inputs: vec![
+                kura_engine::doc::PortRef::Input {
+                    id: kura_engine::doc::InputId(0),
+                },
+                kura_engine::doc::PortRef::Node {
+                    id: kura_engine::doc::NodeId(1),
+                },
+            ],
+            seed: 0,
+            enabled: true,
+        });
+        g.outputs[0].from = kura_engine::doc::PortRef::Node {
+            id: kura_engine::doc::NodeId(2),
+        };
+        g.next_id = 3;
+        g
+    };
     vec![
         (
             "png",
@@ -656,6 +690,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m19_adjust_doc.to_canonical_json().unwrap(),
                 m19_filter_rotate_doc.to_canonical_json().unwrap(),
                 m19_auto_doc.to_canonical_json().unwrap(),
+                m20_blend_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -669,6 +704,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m19_adjust_doc,
                 &m19_filter_rotate_doc,
                 &m19_auto_doc,
+                &m20_blend_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -1556,9 +1592,13 @@ fn export_seeds() {
     let dir = root.join("document");
     for op in engine.registry().all() {
         for ex in op.examples().unwrap() {
-            let mut g = Graph::new_single();
-            g.push_linear(op.id(), op.version(), ex.params.clone(), 0)
-                .unwrap();
+            let g = kura_engine::testing::multi_node_graph(
+                op.id(),
+                op.version(),
+                ex.params.clone(),
+                ex.inputs.len(),
+            )
+            .unwrap();
             let file = format!("op-{}-v{}-{}", op.id(), op.version(), ex.name);
             std::fs::write(dir.join(file), g.to_canonical_json().unwrap()).unwrap();
             n += 1;

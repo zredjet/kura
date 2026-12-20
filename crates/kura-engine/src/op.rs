@@ -419,6 +419,28 @@ pub trait OpParams:
 pub struct PortSpec {
     pub name: &'static str,
     pub accepts: &'static [ValueKind],
+    /// 省略できる任意入力ポートなら true（末尾に連続してのみ置ける。M20 段 1）。
+    pub optional: bool,
+}
+
+impl PortSpec {
+    /// 必須の入力ポート。
+    pub const fn required(name: &'static str, accepts: &'static [ValueKind]) -> Self {
+        Self {
+            name,
+            accepts,
+            optional: false,
+        }
+    }
+
+    /// 省略できる任意入力ポート（末尾に連続してのみ置ける）。
+    pub const fn optional(name: &'static str, accepts: &'static [ValueKind]) -> Self {
+        Self {
+            name,
+            accepts,
+            optional: true,
+        }
+    }
 }
 
 /// 画像の操作をフレームの列に当てる方法。
@@ -1418,6 +1440,26 @@ impl Registry {
 
     fn insert<O: Op>(&mut self) -> Result<(), String> {
         let sig = O::signature();
+        // 任意入力ポートは末尾に連続してのみ置ける（途中に挟めると接続番号の意味が曖昧になる。M20 段 1）
+        let mut seen_optional = false;
+        for port in sig.inputs {
+            if port.optional {
+                seen_optional = true;
+            } else if seen_optional {
+                return Err(format!(
+                    "{}：任意入力ポートの後ろに必須入力ポート「{}」を置けません",
+                    O::ID,
+                    port.name
+                ));
+            }
+        }
+        // 入力のない操作はフレームに持ち上げられない（M20 段 1）
+        if sig.lift == Lift::PerFrame && sig.inputs.is_empty() {
+            return Err(format!(
+                "{}：入力のない操作はフレームに持ち上げられません",
+                O::ID
+            ));
+        }
         // 持ち上げた各フレームが書いたメタデータは、フレームの列のメタデータに戻せない
         if sig.lift == Lift::PerFrame && sig.meta == MetaAccess::Write {
             return Err(format!(
@@ -1622,15 +1664,19 @@ pub fn spec(
 }
 
 /// 推論の補助：入力の数と種類を確かめる（持ち上げは呼ぶ側が済ませている）。
+/// 末尾の任意入力ポート（`PortSpec.optional`）は省略できる（M20 段 1）。
 pub fn expect_inputs(inputs: &[Shape], sig: &Signature) -> Result<(), Issues> {
-    if inputs.len() != sig.inputs.len() {
+    let required = sig.inputs.iter().filter(|p| !p.optional).count();
+    let max = sig.inputs.len();
+    if inputs.len() < required || inputs.len() > max {
+        let want = if required == max {
+            format!("{max} 個")
+        } else {
+            format!("{required}〜{max} 個")
+        };
         return Err(Issues::one(Issue::error(
             IssueCode::BadInput,
-            format!(
-                "入力の数が違います（{} 個のはずが {} 個）",
-                sig.inputs.len(),
-                inputs.len()
-            ),
+            format!("入力の数が違います（{want}のはずが {} 個）", inputs.len()),
         )));
     }
     for (shape, port) in inputs.iter().zip(sig.inputs) {
@@ -1773,6 +1819,7 @@ mod tests {
         inputs: &[PortSpec {
             name: "image",
             accepts: &[ValueKind::Image],
+            optional: false,
         }],
         lift: Lift::None,
         numeric: Numeric::Exact,

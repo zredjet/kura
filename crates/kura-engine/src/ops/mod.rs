@@ -8,6 +8,7 @@ pub mod adjust;
 pub mod audio;
 pub mod filter;
 pub mod image;
+pub mod layer;
 pub mod meta;
 pub mod paint;
 pub mod palette;
@@ -33,6 +34,7 @@ macro_rules! register_ops {
 register_ops! {
     current: [
         image::crop::Crop,
+        image::blank::Blank,
         image::flip::Flip,
         image::canvas::Canvas,
         image::pad::Pad,
@@ -61,6 +63,7 @@ register_ops! {
         filter::unsharp_mask::UnsharpMask,
         filter::vignette::Vignette,
         filter::noise::Noise,
+        layer::blend::Blend,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
         meta::set_grid::SetGrid,
@@ -104,7 +107,7 @@ mod tests {
                     .map(|g| g.generate().unwrap().shape())
                     .collect();
                 if op.signature().lift == Lift::PerFrame
-                    && let Some(frame) = shapes[0].frame_image()
+                    && let Some(frame) = shapes.first().and_then(crate::shape::Shape::frame_image)
                 {
                     shapes[0] = frame;
                 }

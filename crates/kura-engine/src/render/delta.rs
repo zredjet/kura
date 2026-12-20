@@ -472,7 +472,9 @@ fn shared_view_tile(a: &crate::value::Raster, b: &crate::value::Raster, r: &IRec
     let t = i64::from(TILE);
     let (tx0, ty0) = ((r.x / t) as u32, (r.y / t) as u32);
     let (tx1, ty1) = (((r.right() - 1) / t) as u32, ((r.bottom() - 1) / t) as u32);
-    (ty0..=ty1).all(|ty| (tx0..=tx1).all(|tx| b.shares_tile(a, tx, ty) && !a.is_hole(tx, ty)))
+    (ty0..=ty1).all(|ty| {
+        (tx0..=tx1).all(|tx| b.shares_tile(a, tx, ty) && !a.is_hole(tx, ty) && !b.is_hole(tx, ty))
+    })
 }
 
 /// 推論だけの報告（前の値がないとき）。

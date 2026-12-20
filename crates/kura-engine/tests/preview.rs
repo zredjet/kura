@@ -424,15 +424,16 @@ fn prefix_before_switch_is_exact() {
     }
 }
 
-/// 操作に渡す段の入力の形（持ち上げる操作のフレームの列は、フレームの画像の形。段 0 は等倍の形）。
-fn level_op_shapes(op: &dyn DynOp, input: &Shape, level: u8) -> Vec<Shape> {
-    let s = level_shape(input, level);
+/// 操作に渡す段の入力の形（0〜N 入力。持ち上げる操作のフレームの列は入力 0 をフレームの画像の形。段 0 は等倍の形）。
+fn level_op_shapes_all(op: &dyn DynOp, inputs: &[Shape], level: u8) -> Vec<Shape> {
+    let mut out: Vec<Shape> = inputs.iter().map(|s| level_shape(s, level)).collect();
     if op.signature().lift == Lift::PerFrame
-        && let Some(frame) = s.frame_image()
+        && let Some(first) = out.first_mut()
+        && let Some(frame) = first.frame_image()
     {
-        return vec![frame];
+        *first = frame;
     }
-    vec![s]
+    out
 }
 
 /// `orig` の Px の数（比の num・den を除く）が、段 `level` で縮んでいること（整数は ⌈|n|/2^level⌉ + 1 以下、
@@ -491,10 +492,14 @@ fn scaled_params_infer() {
             if !ops_seen.contains(&op.id()) {
                 ops_seen.push(op.id());
             }
-            let shape = ex.inputs[0].generate().unwrap().shape();
+            let shapes: Vec<Shape> = ex
+                .inputs
+                .iter()
+                .map(|g| g.generate().unwrap().shape())
+                .collect();
             for level in 1..=MAX_LEVEL {
-                let ins = level_op_shapes(op.as_ref(), &shape, level);
-                let full = level_op_shapes(op.as_ref(), &shape, 0);
+                let ins = level_op_shapes_all(op.as_ref(), &shapes, level);
+                let full = level_op_shapes_all(op.as_ref(), &shapes, 0);
                 let scaled = op
                     .preview_params(params.as_ref(), level, &ins, &full)
                     .unwrap();
@@ -510,6 +515,7 @@ fn scaled_params_infer() {
         }
     }
     for want in [
+        "image.blank",
         "image.crop",
         "image.flip",
         "image.rotate",
@@ -519,6 +525,7 @@ fn scaled_params_infer() {
         "image.fit_canvas",
         "image.resize",
         "image.convert",
+        "layer.blend",
         "palette.replace",
         "meta.set_grid",
         "meta.set_pivot",
@@ -1800,6 +1807,7 @@ impl Op for LevelProbe {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Exact,
