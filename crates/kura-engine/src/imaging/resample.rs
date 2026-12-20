@@ -25,7 +25,8 @@ use crate::imaging::pixels::{channel_max, is_16, is_gray, read_rgba, write_rgba}
 use crate::math;
 use crate::monitor::Monitor;
 use crate::render::region::Tiles;
-use crate::value::{PixelFormat, Raster};
+use crate::value::raster::alloc_zeroed;
+use crate::value::{PixelFormat, Raster, TILE, TileChoice};
 
 /// リサイズのフィルタ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +332,18 @@ fn smooth(
     mon: &dyn Monitor,
     region: Option<(&Tiles, Option<&Raster>)>,
 ) -> Result<Raster, EngineError> {
+    smooth_with_shortcut(px, w, h, filter, mon, region, true)
+}
+
+fn smooth_with_shortcut(
+    px: &Raster,
+    w: u32,
+    h: u32,
+    filter: Filter,
+    mon: &dyn Monitor,
+    region: Option<(&Tiles, Option<&Raster>)>,
+    use_zero_shortcut: bool,
+) -> Result<Raster, EngineError> {
     let src_fmt = px.format();
     let dst_fmt = smooth_format(src_fmt);
     let gray = is_gray(src_fmt);
@@ -343,17 +356,50 @@ fn smooth(
     let src_t = tables(is_16(src_fmt));
     let dst_t = tables(is_16(dst_fmt));
     let palette = px.palette().map(|p| p.colors.as_slice());
+    let zero_stays_zero = use_zero_shortcut
+        && match src_fmt {
+            PixelFormat::Indexed8 => palette
+                .and_then(|p| p.first())
+                .is_some_and(|&c| c == [0, 0, 0, 0]),
+            _ => true,
+        };
     let tx = taps(px.width(), w, filter);
     let ty = taps(px.height(), h, filter);
     let bpp = px.bpp();
     let out_bpp = dst_fmt.bytes_per_pixel();
-    let tile = |t: IRect, out: &mut [u8]| -> Result<(), EngineError> {
+    let (pick, base) = match region {
+        None => (None, None),
+        Some((p, b)) => (Some(p), b),
+    };
+    Raster::from_tile_choices(w, h, dst_fmt, None, mon, pick, base, None, |_tx, _ty, t| {
         let xs = &tx[t.x as usize..t.right() as usize];
         let ys = &ty[t.y as usize..t.bottom() as usize];
         let cx0 = xs.iter().map(|k| k.start).min().unwrap_or(0);
         let cx1 = xs.iter().map(Taps::end).max().unwrap_or(0);
         let ry0 = ys.iter().map(|k| k.start).min().unwrap_or(0);
         let ry1 = ys.iter().map(Taps::end).max().unwrap_or(0);
+        // 縮小フィルタの実際のサポート窓 [cx0, cx1) × [ry0, ry1) に掛かるすべての元タイルが
+        // `Tile::Zero` なら、全画素出力が厳密に全バイト 0 のため O(1) で `Tile::Zero` を返す（M21 段 2）。
+        if zero_stays_zero && cx0 < cx1 && ry0 < ry1 {
+            let stx0 = cx0 / TILE;
+            let stx1 = (cx1 - 1) / TILE;
+            let sty0 = ry0 / TILE;
+            let sty1 = (ry1 - 1) / TILE;
+            if (sty0..=sty1).all(|sty| (stx0..=stx1).all(|stx| px.is_zero_tile(stx, sty))) {
+                return Ok(TileChoice::Zero);
+            }
+            // M21 段 7：非負重みフィルタ（Box / Bilinear）での Gray8 マスク縮小専用高速経路。
+            // 非ゼロの元タイル行・列だけを処理し、全浮動小数点演算を汎用経路と 1 ビット完全一致で実行する。
+            if src_fmt == PixelFormat::Gray8
+                && dst_fmt == PixelFormat::Gray8
+                && matches!(filter, Filter::Box | Filter::Bilinear)
+            {
+                return smooth_gray8_nonneg_tile(
+                    px, t, xs, ys, cx0, cx1, ry0, ry1, src_t, dst_t, mon,
+                );
+            }
+        }
+        let mut out = alloc_zeroed(t.w as usize * t.h as usize * out_bpp)?;
         let cols = (cx1 - cx0) as usize;
         let mut raw = vec![0u8; cols * bpp];
         let mut lin = vec![0f32; cols * ch];
@@ -422,12 +468,8 @@ fn smooth(
             }
             write_rgba(dst_fmt, c, o)?;
         }
-        Ok(())
-    };
-    match region {
-        None => Raster::from_tile_fn(w, h, dst_fmt, None, mon, tile),
-        Some((pick, base)) => Raster::from_tiles_picked(w, h, dst_fmt, None, mon, pick, base, tile),
-    }
+        Ok(TileChoice::Data(out))
+    })
 }
 
 /// [`resize_smooth`] が値のほかに使う作業領域の見積もり（バイト）：(描く間に 1 つだけ持つ分, 出力のタイル 1 枚の仕事ごとの分)。
@@ -466,6 +508,165 @@ pub fn smooth_work(
         .saturating_add(t * 16)
         .saturating_add(cols.saturating_mul(in_bpp.saturating_add(16)));
     (shared, per_tile)
+}
+
+/// 非負重みフィルタ（Box / Bilinear）での `Gray8` → `Gray8` タイル縮小（汎用経路と 1 ビット完全一致）。
+/// ゼロ元タイル行・列を O(1) で飛ばし、単調な `ys` をカーソル走査して `mask.wand` / `mask.paint` の段縮小を高速化する。
+#[allow(clippy::too_many_arguments)]
+fn smooth_gray8_nonneg_tile(
+    px: &Raster,
+    t: IRect,
+    xs: &[Taps],
+    ys: &[Taps],
+    cx0: u32,
+    cx1: u32,
+    ry0: u32,
+    ry1: u32,
+    src_t: &crate::imaging::linear::Tables,
+    dst_t: &crate::imaging::linear::Tables,
+    mon: &dyn Monitor,
+) -> Result<TileChoice, EngineError> {
+    let tw = t.w as usize;
+    let th = t.h as usize;
+    let cols = (cx1 - cx0) as usize;
+    let stx0 = cx0 / TILE;
+    let stx1 = (cx1 - 1) / TILE;
+    let mut raw = vec![0u8; cols];
+    let mut acc_v = vec![0f32; tw * th];
+    let mut any_nonzero = false;
+
+    let mut y_cursor = 0usize;
+    let mut cur_sty = u32::MAX;
+    let mut row_has_nz = false;
+    let mut j_start = tw;
+    let mut j_end = 0usize;
+
+    for (n, r) in (ry0..ry1).enumerate() {
+        if n % 64 == 63 && mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let sty = r / TILE;
+        if sty != cur_sty {
+            cur_sty = sty;
+            let mut active_x0 = cx1;
+            let mut active_x1 = cx0;
+            for stx in stx0..=stx1 {
+                if !px.is_zero_tile(stx, sty) {
+                    let tr = px.tile_rect(stx, sty);
+                    let x0 = (tr.x as u32).max(cx0);
+                    let x1 = (tr.right() as u32).min(cx1);
+                    if x0 < x1 {
+                        active_x0 = active_x0.min(x0);
+                        active_x1 = active_x1.max(x1);
+                    }
+                }
+            }
+            row_has_nz = active_x0 < active_x1;
+            if row_has_nz {
+                raw.fill(0);
+                // `[active_x0, active_x1)` と交わる `xs` 列範囲だけを求める
+                j_start = xs.partition_point(|k| k.end() <= active_x0);
+                j_end = xs.partition_point(|k| k.start < active_x1);
+            }
+        }
+        if !row_has_nz || j_start >= j_end {
+            continue;
+        }
+        while y_cursor < ys.len() && ys[y_cursor].end() <= r {
+            y_cursor += 1;
+        }
+        if y_cursor >= ys.len() || r < ys[y_cursor].start {
+            continue;
+        }
+        // 非ゼロ元タイルだけから 1 行を読み出す（ゼロ元タイル部分は 0 のまま）
+        let ly = (r - sty * TILE) as usize;
+        for stx in stx0..=stx1 {
+            if px.is_zero_tile(stx, sty) {
+                continue;
+            }
+            let tr = px.tile_rect(stx, sty);
+            let tx0 = tr.x as u32;
+            let x0 = tx0.max(cx0);
+            let x1 = (tr.right() as u32).min(cx1);
+            if x0 >= x1 {
+                continue;
+            }
+            let tile = px.tile(stx, sty);
+            let src_off = ly * (tr.w as usize) + (x0 - tx0) as usize;
+            let dst_off = (x0 - cx0) as usize;
+            let len = (x1 - x0) as usize;
+            raw[dst_off..dst_off + len].copy_from_slice(&tile[src_off..src_off + len]);
+        }
+
+        // 単調な `ys` の該当出力行範囲（Box では 1 行のみ）
+        let mut y_end = y_cursor;
+        while y_end < ys.len() && ys[y_end].start <= r {
+            y_end += 1;
+        }
+
+        for j in j_start..j_end {
+            let k = &xs[j];
+            let off = (k.start - cx0) as usize;
+            let mut hv = 0.0f32;
+            for (m, &wgt) in k.weights.iter().enumerate() {
+                let b = raw[off + m];
+                if b != 0 {
+                    hv += wgt * src_t.dec[b as usize];
+                }
+            }
+            if hv == 0.0 {
+                continue;
+            }
+            any_nonzero = true;
+            for i in y_cursor..y_end {
+                let wy = ys[i].weights[(r - ys[i].start) as usize];
+                acc_v[i * tw + j] += wy * hv;
+            }
+        }
+    }
+
+    if !any_nonzero {
+        return Ok(TileChoice::Zero);
+    }
+
+    let mut h_a = vec![0f32; tw];
+    for (j, k) in xs.iter().enumerate() {
+        let mut s = 0.0f32;
+        for &wgt in &k.weights {
+            s += wgt;
+        }
+        h_a[j] = s;
+    }
+
+    let mut out = alloc_zeroed(tw * th)?;
+    let mut wrote_any = false;
+    for (i, ky) in ys.iter().enumerate() {
+        let yw = &ky.weights;
+        let row_off = i * tw;
+        for j in 0..tw {
+            let v = acc_v[row_off + j];
+            if v == 0.0 {
+                continue;
+            }
+            let ha = h_a[j];
+            let mut acc_a = 0.0f32;
+            for &wy in yw {
+                acc_a += wy * ha;
+            }
+            let a = clamp01(acc_a);
+            if a > 0.0 {
+                let val = encode(clamp01(v / a), &dst_t.enc) as u8;
+                if val != 0 {
+                    out[row_off + j] = val;
+                    wrote_any = true;
+                }
+            }
+        }
+    }
+    if !wrote_any {
+        return Ok(TileChoice::Zero);
+    }
+    Ok(TileChoice::Data(out))
 }
 
 #[cfg(test)]
@@ -644,5 +845,63 @@ mod tests {
         let px = Raster::from_rows(2, 1, PixelFormat::Rgba8, None, &data).unwrap();
         let out = resize_smooth(&px, 1, 1, Filter::Box, &NoMonitor).unwrap();
         assert_eq!(out.pixel(0, 0), Some(&[255u8, 0, 0, 128][..]));
+    }
+
+    /// ゼロタイル短絡が全 9 形式・全 3 フィルタ・タイル境界ハローで短絡なし実装と 1 ビット完全一致する（M21 段 2）。
+    #[test]
+    fn zero_tile_shortcut_matches_unshortcircuited_across_formats_and_filters() {
+        use crate::value::Palette;
+        let cases: &[(PixelFormat, Option<Palette>)] = &[
+            (PixelFormat::Gray8, None),
+            (PixelFormat::GrayA8, None),
+            (PixelFormat::Rgb8, None),
+            (PixelFormat::Rgba8, None),
+            (PixelFormat::Gray16, None),
+            (PixelFormat::GrayA16, None),
+            (PixelFormat::Rgb16, None),
+            (PixelFormat::Rgba16, None),
+            (
+                PixelFormat::Indexed8,
+                Some(Palette {
+                    colors: vec![[0, 0, 0, 0], [200, 100, 50, 255]],
+                }),
+            ),
+            (
+                PixelFormat::Indexed8,
+                Some(Palette {
+                    colors: vec![[180, 40, 20, 255], [0, 255, 0, 255]],
+                }),
+            ),
+        ];
+        for (fmt, pal) in cases {
+            let mut px = Raster::zeroed(768, 512, *fmt, pal.clone()).unwrap();
+            let bpp = fmt.bytes_per_pixel();
+            {
+                let tile = px.try_tile_mut(0, 0).unwrap();
+                for y in 252..256usize {
+                    for x in 252..256usize {
+                        let off = (y * 256 + x) * bpp;
+                        for b in &mut tile[off..off + bpp] {
+                            *b = if *fmt == PixelFormat::Indexed8 {
+                                1
+                            } else {
+                                210
+                            };
+                        }
+                    }
+                }
+            }
+            for filter in [Filter::Box, Filter::Bilinear, Filter::Lanczos3] {
+                let fast =
+                    smooth_with_shortcut(&px, 385, 257, filter, &NoMonitor, None, true).unwrap();
+                let slow =
+                    smooth_with_shortcut(&px, 385, 257, filter, &NoMonitor, None, false).unwrap();
+                assert_eq!(
+                    fast.to_rows().unwrap(),
+                    slow.to_rows().unwrap(),
+                    "{fmt:?} {filter:?}"
+                );
+            }
+        }
     }
 }

@@ -8,11 +8,7 @@
 
 use std::time::Instant;
 
-use kura_engine::digest::canonical_len_within;
-use kura_engine::doc::{
-    ComposeOutput, Expand, FormatChoice, Graph, InputId, MAX_DOC_BYTES, NodeId, OutputId,
-    OutputSpec, PortRef,
-};
+use kura_engine::doc::{ComposeOutput, InputId, NodeId, OutputId, PortRef};
 use kura_engine::geom::IRect;
 use kura_engine::imaging::convert::for_each_rgba8_key;
 use kura_engine::imaging::linear::tables as linear_tables;
@@ -40,7 +36,8 @@ use super::view::{
     shape_size, view_area, view_level,
 };
 use super::{
-    Editor, EditorEnv, EditorError, Problem, ProblemCode, State, commit_checked, editor_of, settle,
+    Editor, EditorEnv, EditorError, Problem, ProblemCode, State, commit_doc_checked, editor_of,
+    settle,
 };
 use crate::edit::HorizonSuggestion;
 use crate::library::hex;
@@ -112,40 +109,101 @@ fn link_is_point_invertible(link: &SpaceLink) -> bool {
     }
 }
 
-/// B6：計画から出力につながる各ノードの形式遷移・座標逆写像可否を導出する（入力 → 出力の順）。
-pub(super) fn build_node_infos(plan: &Plan, output: OutputId) -> Vec<ImageNodeInfo> {
+/// `layer.blend` ノードの `offset` が `(0, 0)` かを確かめる（非ゼロ平行移動のある将来レイヤーは同一座標空間と見なさない）。
+pub(super) fn blend_offset_is_zero(snap: &Snapshot, blend_id: NodeId) -> bool {
+    let Some(n) = snap.nodes().find(|n| n.id == blend_id) else {
+        return false;
+    };
+    let params = match n.params {
+        ParamsView::Json(v) => v,
+        ParamsView::Log { shell, .. } => shell,
+    };
+    serde_json::from_value::<kura_engine::ops::layer::blend::BlendParams>(params.clone())
+        .is_ok_and(|p| p.offset == kura_engine::geom::IPoint { x: 0, y: 0 })
+}
+
+/// 背骨リンク `link` がマスク付き調整ダイヤモンド（`layer.blend(prev, op(prev), …)`、`offset == [0, 0]`、
+/// かつ `op` が `SpaceMap::Identity`）なら、内包する `op` ノード ID を返す（M21 段 4。docs/editing.md §21.5）。
+fn diamond_op_of_blend(plan: &Plan, snap: &Snapshot, link: &SpaceLink) -> Option<NodeId> {
+    if link.op != "layer.blend" || !blend_offset_is_zero(snap, link.node) {
+        return None;
+    }
+    let blend_ins = plan.node_inputs(link.node)?;
+    let prev = *blend_ins.first()?;
+    let PortRef::Node { id: op_id } = *blend_ins.get(1)? else {
+        return None;
+    };
+    let op_ins = plan.node_inputs(op_id)?;
+    if op_ins.first().copied() != Some(prev) {
+        return None;
+    }
+    if !matches!(plan.node_maps(op_id), Some((SpaceMap::Identity, _))) {
+        return None;
+    }
+    Some(op_id)
+}
+
+/// 背骨 `links` 上で `node_id` 自身、または `node_id` を調整枝として内包するマスク付きダイヤモンド `layer.blend` の位置を返す。
+fn space_chain_position(
+    plan: &Plan,
+    snap: &Snapshot,
+    links: &[SpaceLink],
+    node_id: NodeId,
+) -> Option<usize> {
+    if let Some(pos) = links.iter().position(|l| l.node == node_id) {
+        return Some(pos);
+    }
+    links
+        .iter()
+        .position(|l| diamond_op_of_blend(plan, snap, l) == Some(node_id))
+}
+
+/// B6：計画から出力につながる各ノード（およびマスク付き調整ダイヤモンド内の `op` ノード）の形式遷移・座標逆写像可否を導出する（入力 → 出力の順）。
+pub(super) fn build_node_infos(
+    plan: &Plan,
+    snap: &Snapshot,
+    output: OutputId,
+) -> Vec<ImageNodeInfo> {
     let Some(links) = plan.space_chain(output) else {
         return Vec::new();
     };
-    links
-        .iter()
-        .enumerate()
-        .map(|(i, link)| {
-            let mappable_from_output = links[i + 1..].iter().all(link_is_point_invertible);
-            ImageNodeInfo {
-                id: link.node,
+    let mut out = Vec::with_capacity(links.len());
+    for (i, link) in links.iter().enumerate() {
+        let mappable_from_output = links[i + 1..].iter().all(link_is_point_invertible);
+        if let Some(op_id) = diamond_op_of_blend(plan, snap, link) {
+            out.push(ImageNodeInfo {
+                id: op_id,
                 in_format: shape_format_name(&link.input),
-                out_format: shape_format_name(&link.output),
+                out_format: plan.node_shape(op_id).as_ref().and_then(shape_format_name),
                 mappable_from_output,
-            }
-        })
-        .collect()
+            });
+        }
+        out.push(ImageNodeInfo {
+            id: link.node,
+            in_format: shape_format_name(&link.input),
+            out_format: shape_format_name(&link.output),
+            mappable_from_output,
+        });
+    }
+    out
 }
 
 /// B1（C3）：比較対象（`Original` または `NodeInput(id)`）から最終出力までの軸平行アフィン順写像
 /// `x_out = scale_x * x_cmp + offset_x`, `y_out = scale_y * y_cmp + offset_y` を合成する。
+/// マスク付き調整ダイヤモンド内の `op` ノードも背骨 `layer.blend` と同一座標空間として透過的に扱う（M21 段 4）。
 ///
 /// 下流に回転・反転・`image.trim_alpha`・`Image ↔ Frames` 変換・`Trimmed`/`Unknown` フレームが 1 つでもあれば `None`。
 pub(super) fn compute_compare_mapping(
     plan: &Plan,
+    snap: &Snapshot,
     output: OutputId,
     target: ImageCompare,
 ) -> Option<ImageCompareMapping> {
     let links = plan.space_chain(output)?;
     let start = match target {
         ImageCompare::Original => 0,
-        // `NodeInput(id)` は `id` の入力 0 を対象とするため、`id` 自身も対象から出力までの変換に含まれる
-        ImageCompare::NodeInput(node_id) => links.iter().position(|l| l.node == node_id)?,
+        // `NodeInput(id)` は `id` の入力 0 を対象とするため、`id` 自身（ダイヤモンド内 `op` はその `blend`）も対象から出力までの変換に含まれる
+        ImageCompare::NodeInput(node_id) => space_chain_position(plan, snap, &links, node_id)?,
     };
     let (mut sx, mut sy, mut ox, mut oy) = (1.0_f64, 1.0_f64, 0.0_f64, 0.0_f64);
     for link in &links[start..] {
@@ -317,7 +375,7 @@ pub fn compare_view(
         Ok(f) => f,
         Err(e) => return Ok(CompareViewOutcome::Failed(e.problem())),
     };
-    let mapping = compute_compare_mapping(&st.plan, st.output, target);
+    let mapping = compute_compare_mapping(&st.plan, st.session.current(), st.output, target);
     let cmp_vp = match mapping {
         Some(m) => ImageViewport {
             frame: cmp_frame,
@@ -463,10 +521,8 @@ fn map_output_to_node_input(
             message: "この文書では座標を戻せません".into(),
             issues: Vec::new(),
         })?;
-    let pos = links
-        .iter()
-        .position(|l| l.node == node)
-        .ok_or_else(|| EditorError::Invalid {
+    let pos =
+        space_chain_position(plan, snap, &links, node).ok_or_else(|| EditorError::Invalid {
             message: format!("ノード {} が出力につながっていません", node.0),
             issues: Vec::new(),
         })?;
@@ -734,7 +790,7 @@ pub(super) fn white_balance_pick_step(
     };
     editor
         .runtime
-        .preview(|e| commit_checked(e, st, edit, CommitMode::Step))
+        .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step))
         .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
     Ok(Vec::new())
 }
@@ -1020,85 +1076,14 @@ pub(super) fn apply_preset_step(
     }
 
     let base = st.session.head().to_graph();
-    if at > base.nodes.len() {
-        return Err(EditorError::Invalid {
-            message: "挿入位置が操作の範囲の外です".into(),
-            issues: Vec::new(),
-        });
-    }
-
     let (graph, inserted) = if recipe.bindings.is_empty() {
         kura_engine::doc::compose_at(&base, &recipe.graph, at, ComposeOutput::KeepBase)
             .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?
     } else {
-        let is_tail = at == base.nodes.len();
-        let prefix = if is_tail {
-            // 最後に base_out で復元するため、中間 prefix の出力は形式なし・量子化なし・単一展開へ揃える
-            let mut p = base.clone();
-            if let Some(o) = p.outputs.first_mut() {
-                o.format = FormatChoice::Keep;
-                o.quantize = None;
-                o.expand = Expand::One;
-            }
-            p
-        } else {
-            let [head_out] = base.outputs.as_slice() else {
-                return Err(EditorError::Invalid {
-                    message: "つなぐ先の文書の出力は 1 つだけです".into(),
-                    issues: Vec::new(),
-                });
-            };
-            let primary = base
-                .inputs
-                .iter()
-                .find(|i| i.role == kura_engine::doc::InputRole::Primary)
-                .ok_or_else(|| EditorError::Invalid {
-                    message: "つなぐ先の文書に主入力がありません".into(),
-                    issues: Vec::new(),
-                })?
-                .id;
-            let mut expected = PortRef::Input { id: primary };
-            for n in &base.nodes {
-                if n.inputs.first().copied() != Some(expected) {
-                    return Err(EditorError::Invalid {
-                        message: "途中に足せるのは線形の文書だけです".into(),
-                        issues: Vec::new(),
-                    });
-                }
-                expected = PortRef::Node { id: n.id };
-            }
-            if head_out.from != expected {
-                return Err(EditorError::Invalid {
-                    message: "途中に足せるのは線形の文書だけです".into(),
-                    issues: Vec::new(),
-                });
-            }
-            let attach = if at == 0 {
-                PortRef::Input { id: primary }
-            } else {
-                PortRef::Node {
-                    id: base.nodes[at - 1].id,
-                }
-            };
-            // C7：prefix.next_id に base.next_id を維持して後置ノードと ID が衝突しないようにする
-            Graph {
-                schema: base.schema,
-                rules: base.rules,
-                inputs: base.inputs.clone(),
-                nodes: base.nodes[..at].to_vec(),
-                outputs: vec![OutputSpec {
-                    id: head_out.id,
-                    from: attach,
-                    format: FormatChoice::Keep,
-                    quantize: None,
-                    expand: Expand::One,
-                }],
-                next_id: base.next_id,
-                working_color_space: base.working_color_space,
-            }
-        };
+        let prefix = kura_engine::doc::backbone_prefix(&base, at)
+            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
 
-        // C7：`base[..at]` の前置ノードで空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
+        // C7：`base` の背骨 `at` より前で空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
         let needs_space_id = recipe.bindings.iter().any(|b| {
             matches!(
                 b.from,
@@ -1173,9 +1158,18 @@ pub(super) fn apply_preset_step(
             .library
             .db()
             .read(|c| super::super::batch::facts_of(c, item_id))?;
-        let inst = editor
+        let (inst, inserted) = editor
             .runtime
-            .preview(|e| e.instantiate(&prefix, &recipe, &head_shapes, &facts))
+            .preview(|e| {
+                e.instantiate_at(
+                    &base,
+                    &recipe,
+                    at,
+                    ComposeOutput::KeepBase,
+                    &head_shapes,
+                    &facts,
+                )
+            })
             .map_err(|e| match e {
                 BindError::Invalid(issues) => EditorError::Invalid {
                     message: "この画像にはプリセットの結び付けを当てられません".into(),
@@ -1190,46 +1184,12 @@ pub(super) fn apply_preset_step(
                     issues: Vec::new(),
                 },
             })?;
-        let inserted: Vec<NodeId> = inst.graph.nodes[prefix.nodes.len()..]
-            .iter()
-            .map(|n| n.id)
-            .collect();
-        let mut graph = inst.graph;
-        let [base_out] = base.outputs.as_slice() else {
-            return Err(EditorError::Failed("文書に出力がありません".into()));
-        };
-        let recipe_out = graph
-            .outputs
-            .first()
-            .map(|o| o.from)
-            .ok_or_else(|| EditorError::Failed("プリセットの出力がありません".into()))?;
-        if !is_tail {
-            for (idx, n) in base.nodes[at..].iter().enumerate() {
-                let mut cloned = n.clone();
-                if idx == 0
-                    && let Some(first) = cloned.inputs.first_mut()
-                {
-                    *first = recipe_out;
-                }
-                graph.nodes.push(cloned);
-            }
-        }
-        // KeepBase：出力形式・量子化は常に現在の文書を維持する
-        graph.outputs = vec![OutputSpec {
-            id: base_out.id,
-            from: if is_tail { recipe_out } else { base_out.from },
-            format: base_out.format.clone(),
-            quantize: base_out.quantize,
-            expand: base_out.expand.clone(),
-        }];
-        canonical_len_within(&graph, MAX_DOC_BYTES)
-            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
-        (graph, inserted)
+        (inst.graph, inserted)
     };
 
     editor
         .runtime
-        .preview(|e| commit_checked(e, st, Edit::Replace { graph }, CommitMode::Step))
+        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph }, CommitMode::Step))
         .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
     Ok(inserted)
 }

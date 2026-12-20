@@ -9,7 +9,7 @@
 //!   `ParamsView::Log`）。
 //! - 表示の情報（[`view_info`]）：段・大きさ・フレームの矩形・変わったタイル（1 辺 [`VIEW_TILE`]。フレームの画像の座標）。
 
-use kura_engine::doc::{NodeId, OutputSpec};
+use kura_engine::doc::{NodeId, OutputSpec, PortRef};
 use kura_engine::geom::{IRect, Size};
 use kura_engine::imaging::icc::{self, IccKind};
 use kura_engine::imaging::pixels::is_gray;
@@ -242,6 +242,8 @@ pub struct NodeSummary {
     pub op: String,
     pub v: u16,
     pub enabled: bool,
+    /// ノードの入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。
+    pub inputs: Vec<PortRef>,
     /// 正規の形の引数（追記だけの配列は `[]` にしたもの。要素の数は `log`）。
     pub params: Json,
     pub log: Option<LogSummary>,
@@ -283,6 +285,7 @@ fn summarize(n: &kura_engine::session::NodeView<'_>) -> NodeSummary {
         op: n.op.to_string(),
         v: n.v,
         enabled: n.enabled,
+        inputs: n.inputs.to_vec(),
         params,
         log,
     }
@@ -727,6 +730,14 @@ mod tests {
         let d = doc_delta(Some((&second, 1)), s.current());
         assert_eq!(d.order, vec![NodeId(2)]);
         assert!(d.nodes.iter().all(|n| n.id != NodeId(1)));
+        // NodeId(1) 削除で NodeId(2) の入力が Node(1) → Input(0) へ張り替わるため、差分に NodeId(2) の新しい inputs が出る
+        let n2 = d.nodes.iter().find(|n| n.id == NodeId(2)).unwrap();
+        assert_eq!(
+            n2.inputs,
+            vec![kura_engine::doc::PortRef::Input {
+                id: kura_engine::doc::InputId(0)
+            }]
+        );
     }
 
     #[test]

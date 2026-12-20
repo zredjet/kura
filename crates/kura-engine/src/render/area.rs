@@ -30,7 +30,8 @@ use std::sync::Arc;
 use super::audio::{chunk_spans, chunks_covering, pad_chunks, patch_target_audio, round_to_chunks};
 use super::cache::{
     Fingerprint, FingerprintedInput, Fingerprints, NodeCache, Origin, RenderOptions,
-    analysis_fingerprint, node_input_fingerprints, node_need_fingerprints, quantized_output,
+    analysis_fingerprint, is_shape_only_empty_port, node_input_fingerprints,
+    node_need_fingerprints, quantized_output,
 };
 use super::region::{
     Area, Base, FrameTiles, PartialValue, Reach, Rects, Spans, Tiles, frames_of, invalidate,
@@ -723,7 +724,7 @@ impl Engine {
                 stats.hits += 1;
                 // 当たったノードの描画を前回として覚える（render_cached と同じ。次の差分の適用の前の出力になる）
                 if let Some(fp) = cx.fps.nodes.get(&node.id) {
-                    let in_fps = node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+                    let in_fps = node_input_fingerprints(plan, node, &cx.fps.nodes, &cx.input_fps)?;
                     cache.record_last(plan, node, in_fps, &cx.source, *fp, &aw, &mw);
                 }
                 let mut all = aw;
@@ -741,10 +742,22 @@ impl Engine {
                 (pass_through_port(node, &values, in_vals)?, first_exact)
             } else {
                 let ins = node_inputs(node, &values, in_vals)?;
-                let ins_exact = node.inputs.iter().all(|r| match r {
-                    PortRef::Input { .. } => true,
-                    PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
+                let in_shapes = cx.shapes.inputs_of(node)?;
+                let mut empty_ports = Vec::with_capacity(node.inputs.len());
+                for port in 0..node.inputs.len() {
+                    empty_ports.push(is_shape_only_empty_port(node, &in_shapes, port)?);
+                }
+                let ins_exact = node.inputs.iter().enumerate().all(|(k, r)| {
+                    empty_ports[k]
+                        || match r {
+                            PortRef::Input { .. } => true,
+                            PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
+                        }
                 });
+                let ins_complete = ins
+                    .iter()
+                    .enumerate()
+                    .all(|(k, v)| empty_ports[k] || v.is_complete());
                 let base_v = patch
                     .as_ref()
                     .filter(|p| p.node == node.id)
@@ -763,8 +776,7 @@ impl Engine {
                             }),
                             _ => false,
                         };
-                        let whole =
-                            base_v.is_none() && all_chunks && ins.iter().all(Value::is_complete);
+                        let whole = base_v.is_none() && all_chunks && ins_complete;
                         (!whole).then(|| Region::Chunks(rounded.clone()))
                     }
                     Some(rounded) => {
@@ -781,9 +793,8 @@ impl Engine {
                             .collect();
                         // すべてのタイルが要り、入力がどれも全体の値なら、全体の描画と同じなので全体で描く（等倍の値として
                         // キャッシュに入れられる）
-                        let whole = base_v.is_none()
-                            && tiles.values().all(Tiles::is_full)
-                            && ins.iter().all(Value::is_complete);
+                        let whole =
+                            base_v.is_none() && tiles.values().all(Tiles::is_full) && ins_complete;
                         (!whole).then_some(Region::Tiles(tiles))
                     }
                     _ => None,
@@ -838,11 +849,9 @@ impl Engine {
                     push_warnings(&mut warnings, node.id, all);
                     (r.value, false)
                 } else {
-                    // 全体で描くノードの入力（と解析入力で手元にある値）は、どれも全体の値であること（範囲の値なら全体で描き直す）
+                    // 全体で描くノードの入力（と解析入力で手元にある値）は、`Reach::Empty` 確定形ポートを除き全体の値であること
                     let need_vals = node_need_values(node, &values, in_vals);
-                    if !ins.iter().all(Value::is_complete)
-                        || !need_vals.iter().flatten().all(Value::is_complete)
-                    {
+                    if !ins_complete || !need_vals.iter().flatten().all(Value::is_complete) {
                         return Err(PassError::Hole);
                     }
                     let need_exact = node.need_ports.iter().zip(&need_vals).all(|(r, v)| {
@@ -859,7 +868,7 @@ impl Engine {
                         // 適用・解析のキャッシュ・由来 Exact で入れる）。描画を前回として覚える
                         Some(fp) => {
                             let in_fps =
-                                node_input_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
+                                node_input_fingerprints(plan, node, &cx.fps.nodes, &cx.input_fps)?;
                             let run = self.draw_miss(
                                 plan,
                                 node,
@@ -874,6 +883,9 @@ impl Engine {
                                 Some(&mut *presolved),
                                 mon,
                             )?;
+                            if ins.iter().any(Value::holes_read) {
+                                return Err(PassError::Hole);
+                            }
                             cache.record_last(
                                 plan,
                                 node,
@@ -888,36 +900,45 @@ impl Engine {
                         // 入力が範囲の描画で作った値（全体を覆う）：申告した解析は、この描画の中の表・キャッシュにあれば
                         // 使い、なければ値に当てて解いて表に入れる（入力は全体の値なので、同じ入力の指紋の結果と同じ。
                         // M17 段 1：状態の表を同じ描画の中で解き直さない）
-                        None => self.run_node(
-                            plan,
-                            node,
-                            &ins,
-                            &need_vals,
-                            &cx.source,
-                            mon,
-                            &mut |k, need, v, a, acx| {
-                                let Some(fp) = need_fps.get(k) else {
+                        None => {
+                            let run = self.run_node(
+                                plan,
+                                node,
+                                &ins,
+                                &need_vals,
+                                &cx.source,
+                                mon,
+                                &mut |k, need, v, a, acx| {
+                                    let Some(fp) = need_fps.get(k) else {
+                                        let v = v.ok_or_else(|| {
+                                            EngineError::Internal(
+                                                "解析する入力の値がありません".into(),
+                                            )
+                                        })?;
+                                        return a.run_any(&need.params, v, acx);
+                                    };
+                                    let key =
+                                        analysis_fingerprint(*fp, need.id, need.v, &need.params)?;
+                                    if let Some(out) = presolved.get(&key).cloned() {
+                                        return Ok(out);
+                                    }
+                                    if let Some(out) = cache.get_analysis(&key) {
+                                        presolved.insert(key, out.clone());
+                                        return Ok(out);
+                                    }
                                     let v = v.ok_or_else(|| {
                                         EngineError::Internal("解析する入力の値がありません".into())
                                     })?;
-                                    return a.run_any(&need.params, v, acx);
-                                };
-                                let key = analysis_fingerprint(*fp, need.id, need.v, &need.params)?;
-                                if let Some(out) = presolved.get(&key).cloned() {
-                                    return Ok(out);
-                                }
-                                if let Some(out) = cache.get_analysis(&key) {
+                                    let out = a.run_any(&need.params, v, acx)?;
                                     presolved.insert(key, out.clone());
-                                    return Ok(out);
-                                }
-                                let v = v.ok_or_else(|| {
-                                    EngineError::Internal("解析する入力の値がありません".into())
-                                })?;
-                                let out = a.run_any(&need.params, v, acx)?;
-                                presolved.insert(key, out.clone());
-                                Ok(out)
-                            },
-                        )?,
+                                    Ok(out)
+                                },
+                            )?;
+                            if ins.iter().any(Value::holes_read) {
+                                return Err(PassError::Hole);
+                            }
+                            run
+                        }
                     };
                     stats.full_nodes += 1;
                     let mut all = run.apply_warnings;

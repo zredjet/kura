@@ -29,6 +29,7 @@ import {
   type EditOpenedDto,
   type EditProblemDto,
   type EditSaveModeDto,
+  type EditSelectionDto,
   type EditSourceDto,
   type EditStatusDto,
   type EditStepDto,
@@ -52,6 +53,12 @@ import type { JobProgress } from '../../ipc/jobs';
 import { IpcError, isIpcError } from '../../ipc/result';
 import { notify } from '../../stores/noticeStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import {
+  backboneRepIds,
+  findUnitForNode,
+  insertionBackboneIndex,
+  parseBackboneUnits,
+} from './backboneUnits';
 import { outputChoice } from './formats';
 import { type EditorKind, formatsFor } from './kindTraits';
 import { defaultParams, opSpec, type ParamValues } from './opsCatalog';
@@ -293,6 +300,11 @@ export interface EditorAdapter<Tag = unknown> {
   onRejected(seq: number, index: number): void;
   /** 表示が出た。 */
   applyView(view: EditViewDto, info: EditorViewInfo): void;
+  /** 結果に添えられた選択範囲の状態を反映する（M21 段 5）。 */
+  applySelection?(
+    selection: EditSelectionDto | null,
+    info: { seq: number; hadSteps: boolean },
+  ): void;
   /** 表示できなかった・要求が通らなかった。 */
   onFailed(seq: number): void;
   /** 結果を受け終えた（`doc` は差分を当てたあとの文書）。 */
@@ -301,6 +313,10 @@ export interface EditorAdapter<Tag = unknown> {
   beforeSteps?(): void;
   /** 取り消す・やり直すを止めている（描いている途中）。 */
   busy?(): boolean;
+  /** 取り消す・やり直すを統合履歴（`unifiedUndo` / `unifiedRedo`）へ送るか（画像エディタ M21 段 5）。 */
+  unifiedHistory?: boolean;
+  /** `edit_step` / `edit_view` の IPC をアダプタ側の直列化キューへ通す（確定選択操作との追い越し防止）。 */
+  runSerialized?<R>(fn: () => Promise<R>, options?: { supersedePreview?: boolean }): Promise<R>;
   /** 足す操作の引数の既定値（`atEnd` は末尾に足すか）。なければ `defaultParams(desc, null)`。 */
   newParams?(desc: OpDescriptor, atEnd: boolean): ParamValues;
   /** 捨てる（`closing` は閉じたか。偽なら別のアイテムを開き直した）。 */
@@ -315,10 +331,16 @@ export interface EditorAdapterContext<Tag = unknown> {
   session(): string | null;
   /** 表示を頼む（前に送ったものと同じなら送らない。`force` なら同じでも送る：裏の仕事を進める頼み直し）。 */
   requestView(viewport: EditViewportDto, force?: boolean): void;
-  /** 手を送る（先に `beforeSteps`）。送れなければ false。`selectCreated` なら足したノードを選ぶ。 */
-  push(steps: QueuedStep<Tag>[], options?: { selectCreated?: boolean }): boolean;
+  /** 手を送る（先に `beforeSteps`）。送れなければ false。`selectCreated` なら足したノードを選ぶ（`selectCreatedOp` 指定時は該当操作ノード優先）。 */
+  push(
+    steps: QueuedStep<Tag>[],
+    options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
+  ): boolean;
   /** 手を送る（`beforeSteps` を呼ばない。切り抜きの仮の値を出す・捨てるとき）。 */
-  send(steps: QueuedStep<Tag>[], options?: { selectCreated?: boolean }): void;
+  send(
+    steps: QueuedStep<Tag>[],
+    options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
+  ): void;
 }
 
 /** 種類ごとのアダプタの作り方。 */
@@ -424,8 +446,10 @@ interface Runtime {
   returnFocus: HTMLElement | null;
   /** 続けて `superseded` になった数（頼み直しを繰り返さない）。 */
   superseded: number;
-  /** 次に足したノードを選ぶ（「操作を追加」・切り抜きの確定）。 */
+  /** 次に足したノードを選ぶ（「操作を追加」・切り抜きの確定・選択適用）。 */
   selectCreated: boolean;
+  /** `selectCreated` 時に優先して選ぶ操作 ID（マスク付き調整では `layer.blend` ではなく調整本体を選ぶ）。 */
+  selectCreatedOp: string | null;
   /** 書ける形式の頼みの番号（最新の頼みの応えだけを使う）。 */
   formatsAsked: number;
 }
@@ -563,13 +587,19 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
     push: (steps, options = {}) => {
       const rt = live();
       if (!rt?.queue) return false;
-      if (options.selectCreated) rt.selectCreated = true;
+      if (options.selectCreated) {
+        rt.selectCreated = true;
+        rt.selectCreatedOp = options.selectCreatedOp ?? null;
+      }
       return pushSteps(steps as QueuedStep<unknown>[]);
     },
     send: (steps, options = {}) => {
       const rt = live();
       if (!rt?.queue || steps.length === 0) return;
-      if (options.selectCreated) rt.selectCreated = true;
+      if (options.selectCreated) {
+        rt.selectCreated = true;
+        rt.selectCreatedOp = options.selectCreatedOp ?? null;
+      }
       queueSteps(rt, steps as QueuedStep<unknown>[]);
     },
   };
@@ -599,6 +629,7 @@ export async function openEditorAs<Tag>(
     returnFocus,
     superseded: 0,
     selectCreated: false,
+    selectCreatedOp: null,
     formatsAsked: 0,
   };
   holder.rt = rt;
@@ -630,8 +661,18 @@ export async function openEditorAs<Tag>(
     adapter.opened(opened);
     rt.queue = new RequestQueue(
       {
-        step: (steps, vp) => stepEdit(opened.session, steps, vp),
-        view: (vp) => viewEdit(opened.session, vp),
+        step: (steps, vp) =>
+          adapter.runSerialized
+            ? adapter.runSerialized(() => stepEdit(opened.session, steps, vp), {
+                supersedePreview: true,
+              })
+            : stepEdit(opened.session, steps, vp),
+        view: (vp) =>
+          adapter.runSerialized
+            ? adapter.runSerialized(() => viewEdit(opened.session, vp), {
+                supersedePreview: false,
+              })
+            : viewEdit(opened.session, vp),
       },
       {
         sent: (req) => adapter.sent?.(req),
@@ -757,10 +798,30 @@ function applyResult(
   // 選んだ操作：足したノードを選ぶ・消えたら外す
   let selected = s.selected;
   if (hadSteps && rt.selectCreated && result.created.length > 0) {
-    selected = result.created[result.created.length - 1] ?? selected;
+    const preferredOp = rt.selectCreatedOp;
+    let matched: number | undefined;
+    if (preferredOp !== null) {
+      const revCreated = [...result.created].reverse();
+      matched = revCreated.find((id) => doc.nodes[id]?.op === preferredOp);
+      if (matched === undefined) {
+        // 実 Rust の apply_selection_adjust は created = [blend_id] を返すため、layer.blend の inputs[1] から調整本体ノードを引く
+        for (const id of revCreated) {
+          const node = doc.nodes[id];
+          if (node?.op !== 'layer.blend') continue;
+          const topRef = node.inputs[1];
+          if (topRef?.from === 'node' && doc.nodes[topRef.id]?.op === preferredOp) {
+            matched = topRef.id;
+            break;
+          }
+        }
+      }
+    }
+    selected = matched ?? result.created[result.created.length - 1] ?? selected;
     rt.selectCreated = false;
+    rt.selectCreatedOp = null;
   } else if (hadSteps && rt.selectCreated && result.rejected) {
     rt.selectCreated = false;
+    rt.selectCreatedOp = null;
   }
   if (selected !== null && !doc.order.includes(selected)) selected = null;
   if (selected !== s.selected) {
@@ -785,6 +846,7 @@ function applyResult(
     rt.adapter.onFailed(seq);
     patch.failure = problemFailure('view', outcome.problem);
   }
+  rt.adapter.applySelection?.(result.selection, { seq, hadSteps });
   rt.adapter.settle(doc);
   useEditorStore.setState(patch);
   for (const hook of resultHooks) hook(result, hadSteps);
@@ -868,14 +930,18 @@ export function applyEditorStatus(status: EditStatusDto, delta: EditDocDeltaDto 
  * 何もしない）。
  */
 export function editorUndo(): void {
-  if (runtime?.adapter.busy?.()) return;
-  pushSteps([{ step: { type: 'undo' } }]);
+  const rt = runtime;
+  if (!rt || rt.adapter.busy?.()) return;
+  const step: EditStepDto = rt.adapter.unifiedHistory ? { type: 'unifiedUndo' } : { type: 'undo' };
+  pushSteps([{ step }]);
 }
 
 /** やり直す（⇧⌘Z）。 */
 export function editorRedo(): void {
-  if (runtime?.adapter.busy?.()) return;
-  pushSteps([{ step: { type: 'redo' } }]);
+  const rt = runtime;
+  if (!rt || rt.adapter.busy?.()) return;
+  const step: EditStepDto = rt.adapter.unifiedHistory ? { type: 'unifiedRedo' } : { type: 'redo' };
+  pushSteps([{ step }]);
 }
 
 // ===== 右パネル：操作の並び =====
@@ -887,18 +953,16 @@ export function selectNode(id: number | null, by: 'pointer' | 'key' = 'pointer')
   if (next !== s.selected) useEditorStore.setState({ selected: next, selectedBy: by });
 }
 
-/** 上・下の操作を選ぶ（↑↓。選んでいなければ ↓ は先頭、↑ は末尾）。 */
+/** 上・下の操作を選ぶ（↑↓。背骨単位ベースで移動し、選んでいなければ ↓ は先頭、↑ は末尾）。 */
 export function selectAdjacent(delta: number): void {
   const { doc, selected } = useEditorStore.getState();
-  if (doc.order.length === 0) return;
-  const i = selected === null ? -1 : doc.order.indexOf(selected);
+  const units = parseBackboneUnits(doc);
+  if (units.length === 0) return;
+  const cur = findUnitForNode(units, selected);
+  const i = cur ? cur.index : -1;
   const next =
-    i < 0
-      ? delta > 0
-        ? 0
-        : doc.order.length - 1
-      : Math.min(doc.order.length - 1, Math.max(0, i + delta));
-  selectNode(doc.order[next] ?? null, 'key');
+    i < 0 ? (delta > 0 ? 0 : units.length - 1) : Math.min(units.length - 1, Math.max(0, i + delta));
+  selectNode(units[next]?.primaryId ?? null, 'key');
 }
 
 /** 有効・無効を替える。 */
@@ -906,16 +970,22 @@ export function setNodeEnabled(id: number, enabled: boolean): void {
   pushSteps(enableSteps(id, enabled).map((step) => ({ step })));
 }
 
-/** 操作を消す（選んでいたら、次の操作か前の操作を選ぶ）。 */
+/** 操作を消す（背骨単位代表ノードを渡しプライベート枝ごと 1 手回収。選んでいたら次・前の単位を選ぶ）。 */
 export function removeNode(id: number): void {
   const { doc, selected } = useEditorStore.getState();
-  const i = doc.order.indexOf(id);
-  if (i < 0) return;
-  if (selected === id) {
+  if (!doc.order.includes(id)) return;
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, id);
+  const targetId = unit?.repId ?? id;
+  if (unit && selected !== null && unit.memberIds.includes(selected)) {
+    const next = units[unit.index + 1]?.primaryId ?? units[unit.index - 1]?.primaryId ?? null;
+    useEditorStore.setState({ selected: next, selectedBy: 'key' });
+  } else if (selected === id) {
+    const i = doc.order.indexOf(id);
     const next = doc.order[i + 1] ?? doc.order[i - 1] ?? null;
     useEditorStore.setState({ selected: next, selectedBy: 'key' });
   }
-  pushSteps(removeSteps(id).map((step) => ({ step })));
+  pushSteps(removeSteps(targetId).map((step) => ({ step })));
 }
 
 /** 選んだ操作を消す（⌫）。 */
@@ -924,15 +994,25 @@ export function removeSelected(): void {
   if (id !== null) removeNode(id);
 }
 
-/** 操作を前・後ろへ動かす。 */
+/** 操作を前・後ろへ動かす（背骨単位代表・背骨インデックス基準）。 */
 export function moveNode(id: number, delta: number): void {
-  const steps = moveSteps(useEditorStore.getState().doc.order, id, delta);
+  const doc = useEditorStore.getState().doc;
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, id);
+  const targetId = unit?.repId ?? id;
+  const order = unit ? backboneRepIds(units) : doc.order;
+  const steps = moveSteps(order, targetId, delta);
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
-/** 操作を指定位置 `to` へ 1 手で動かす（ドラッグ並べ替え用。M7）。 */
+/** 操作を指定背骨位置 `to` へ 1 手で動かす（ドラッグ並べ替え用。M7・M21 段 6）。 */
 export function moveNodeTo(id: number, to: number): void {
-  const steps = moveToSteps(useEditorStore.getState().doc.order, id, to);
+  const doc = useEditorStore.getState().doc;
+  const units = parseBackboneUnits(doc);
+  const unit = findUnitForNode(units, id);
+  const targetId = unit?.repId ?? id;
+  const order = unit ? backboneRepIds(units) : doc.order;
+  const steps = moveToSteps(order, targetId, to);
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
@@ -946,12 +1026,12 @@ export function resetNodeParams(id: number): boolean {
   return pushSteps(resetNodeSteps(id, defaultParams(desc, null)).map((step) => ({ step })));
 }
 
-/** プリセット（レシピ）を選んだ操作の直後（未選択は末尾）へ 1 手で挿入する（M19 段 7）。 */
+/** プリセット（レシピ）を選んだ背骨単位の直後（未選択は末尾）へ 1 手で挿入する（M19 段 7・M21 段 6）。 */
 export function applyPreset(recipeId: number): boolean {
   const s = useEditorStore.getState();
   if (s.recipe) return false;
-  const i = s.selected === null ? -1 : s.doc.order.indexOf(s.selected);
-  const at = i < 0 ? s.doc.order.length : i + 1;
+  const units = parseBackboneUnits(s.doc);
+  const at = insertionBackboneIndex(units, s.selected);
   return pushEditorSteps(applyPresetSteps(recipeId, at), { selectCreated: true });
 }
 
@@ -973,20 +1053,23 @@ export function moveSelected(delta: number): void {
 }
 
 /**
- * 操作を足す（選んだ操作のあと、選んでいなければ末尾。足したら選ぶ）。引数の既定値はアダプタが決める（画像は末尾に足す
+ * 操作を足す（選んだ背骨単位の直後、選んでいなければ末尾。足したら選ぶ）。引数の既定値はアダプタが決める（画像は末尾に足す
  * ときだけ今の出力の大きさを既定にする）。
  */
 export function addOp(id: string): void {
   const desc = opSpec(id);
   const { doc, selected } = useEditorStore.getState();
   if (!desc) return;
-  const i = selected === null ? -1 : doc.order.indexOf(selected);
-  const at = i < 0 ? doc.order.length : i + 1;
+  const units = parseBackboneUnits(doc);
+  const at = insertionBackboneIndex(units, selected);
   const rt = runtime;
   const params = rt?.adapter.newParams
-    ? rt.adapter.newParams(desc, at === doc.order.length)
+    ? rt.adapter.newParams(desc, at === units.length)
     : defaultParams(desc, null);
-  if (rt) rt.selectCreated = true;
+  if (rt) {
+    rt.selectCreated = true;
+    rt.selectCreatedOp = null;
+  }
   pushSteps(addSteps(at, desc.id, desc.version, params).map((step) => ({ step })));
 }
 

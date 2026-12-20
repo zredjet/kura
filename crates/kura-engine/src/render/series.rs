@@ -204,7 +204,7 @@ impl Engine {
             node: &n,
             in_port,
             in_shape,
-            in_fps: node_input_fingerprints(&n, &cx.fps.nodes, &cx.input_fps)?,
+            in_fps: node_input_fingerprints(cx.plan, &n, &cx.fps.nodes, &cx.input_fps)?,
             reach,
             count,
             extras,

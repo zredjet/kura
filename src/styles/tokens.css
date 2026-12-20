@@ -130,6 +130,12 @@
   --guide-line: rgba(255, 255, 255, 0.45);
   --guide-line-subtle: rgba(255, 255, 255, 0.18);
 
+  /* ---- 選択範囲とマスク（M21 段 5） ---- */
+  --selection-stroke-light: #FFFFFF;
+  --selection-stroke-dark: #0B0B0D;
+  --mask-overlay: rgba(232, 76, 76, 0.42);
+  --mask-overlay-scrim: rgba(8, 8, 10, 0.58);
+
   /* ---- 角丸 ---- */
   --radius-xs: 5px;    /* kbd */
   --radius-sm: 7px;    /* タグ、トークン、小さなサムネ */

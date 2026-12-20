@@ -53,6 +53,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'meta.set_pivot',
       v: 1,
       enabled: true,
+      inputs: [],
       params: { pivot: null },
       log: null,
     } as EditNodeDto;
@@ -95,6 +96,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'adjust.levels',
       v: 1,
       enabled: true,
+      inputs: [],
       params: {},
       log: null,
     } as EditNodeDto;
@@ -103,6 +105,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'adjust.white_balance',
       v: 1,
       enabled: true,
+      inputs: [],
       params: {},
       log: null,
     } as EditNodeDto;
@@ -111,6 +114,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'adjust.exposure',
       v: 1,
       enabled: true,
+      inputs: [],
       params: { ev: 0 },
       log: null,
     } as EditNodeDto;
@@ -170,6 +174,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'image.canvas',
       v: 1,
       enabled: true,
+      inputs: [],
       params: { rect: { x: 0, y: 0, w: 64, h: 32 }, fill: [255, 0, 0, 255] },
       log: null,
     } as EditNodeDto;
@@ -300,7 +305,15 @@ describe('画像の右パネル（ImageOps）', () => {
       doc: {
         order: [1],
         nodes: {
-          1: { id: 1, op: 'adjust.exposure', v: 1, enabled: true, params: { ev: 0 }, log: null },
+          1: {
+            id: 1,
+            op: 'adjust.exposure',
+            v: 1,
+            enabled: true,
+            inputs: [],
+            params: { ev: 0 },
+            log: null,
+          },
         },
         outputs: [],
       },
@@ -360,6 +373,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'adjust.exposure',
       v: 1,
       enabled: true,
+      inputs: [],
       params: { ev: 0 },
       log: null,
     } as EditNodeDto;
@@ -368,6 +382,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'adjust.white_balance',
       v: 1,
       enabled: true,
+      inputs: [],
       params: {},
       log: null,
     } as EditNodeDto;
@@ -376,6 +391,7 @@ describe('画像の右パネル（ImageOps）', () => {
       op: 'adjust.color_balance',
       v: 1,
       enabled: true,
+      inputs: [],
       params: {},
       log: null,
     } as EditNodeDto;
@@ -429,7 +445,17 @@ describe('画像の右パネル（ImageOps）', () => {
       kind: 'image',
       doc: {
         order: [1],
-        nodes: { 1: { id: 1, op: 'adjust.exposure', v: 1, enabled: true, params: {}, log: null } },
+        nodes: {
+          1: {
+            id: 1,
+            op: 'adjust.exposure',
+            v: 1,
+            enabled: true,
+            inputs: [],
+            params: {},
+            log: null,
+          },
+        },
         outputs: [],
       },
       selected: 1,
@@ -463,7 +489,15 @@ describe('画像の右パネル（ImageOps）', () => {
       doc: {
         order: [1],
         nodes: {
-          1: { id: 1, op: 'adjust.white_balance', v: 1, enabled: true, params: {}, log: null },
+          1: {
+            id: 1,
+            op: 'adjust.white_balance',
+            v: 1,
+            enabled: true,
+            inputs: [],
+            params: {},
+            log: null,
+          },
         },
         outputs: [],
       },
@@ -495,9 +529,25 @@ describe('画像の右パネル（ImageOps）', () => {
       doc: {
         order: [1, 2, 3],
         nodes: {
-          1: { id: 1, op: 'image.crop', v: 1, enabled: true, params: {}, log: null },
-          2: { id: 2, op: 'adjust.exposure', v: 1, enabled: true, params: { ev: 1 }, log: null },
-          3: { id: 3, op: 'filter.vignette', v: 1, enabled: true, params: {}, log: null },
+          1: { id: 1, op: 'image.crop', v: 1, enabled: true, inputs: [], params: {}, log: null },
+          2: {
+            id: 2,
+            op: 'adjust.exposure',
+            v: 1,
+            enabled: true,
+            inputs: [],
+            params: { ev: 1 },
+            log: null,
+          },
+          3: {
+            id: 3,
+            op: 'filter.vignette',
+            v: 1,
+            enabled: true,
+            inputs: [],
+            params: {},
+            log: null,
+          },
         },
         outputs: [
           {

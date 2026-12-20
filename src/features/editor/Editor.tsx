@@ -62,11 +62,13 @@ export function Editor() {
       <section
         ref={stageRef}
         className={styles.stage}
+        data-editor-stage=""
         aria-label={kind === 'audio' ? t.audio.wave : t.canvas}
         tabIndex={-1}
       >
         <ui.Stage />
         <TopBar ui={ui} />
+        {ui.Rail && <ui.Rail />}
         {phase === 'open' && <ui.Capsule />}
         <ui.Status />
         <FailureCard />
@@ -282,6 +284,7 @@ function SidePanel({ ui }: { ui: EditorKindUi }) {
   return (
     <aside
       className={`${glass.panel} ${styles.panel}`}
+      data-editor-panel=""
       aria-label={panel === 'info' ? t.info : t.opsTitle}
     >
       {panel === 'info' && item ? (

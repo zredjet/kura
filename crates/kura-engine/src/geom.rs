@@ -73,6 +73,35 @@ pub fn coord_ok(v: i64) -> bool {
     (-COORD_LIMIT..=COORD_LIMIT).contains(&v)
 }
 
+/// マスク図形・パスの固定小数点座標の 1 画素あたりの刻み（`1/256 px`。M21 段 1）。
+pub const FIXED_SCALE: i64 = 256;
+
+/// 固定小数点座標（`1/256 px`）の上限（`±2^31 · 256 = ±2^39`）。
+/// JS 安全整数 `±(2^53 − 1)` 内に完全に収まり、座標差・中心倍計算も `i64` / `i128` であふれない。
+pub const FIXED_COORD_LIMIT: i64 = COORD_LIMIT * FIXED_SCALE;
+
+/// 固定小数点座標（`1/256 px`）が受け付ける範囲の中なら true。
+pub fn fixed_coord_ok(v: i64) -> bool {
+    (-FIXED_COORD_LIMIT..=FIXED_COORD_LIMIT).contains(&v)
+}
+
+/// 固定小数点の幅・高さ（`1/256 px`）が受け付ける範囲の中なら true。
+pub fn fixed_len_ok(v: u64) -> bool {
+    v <= FIXED_COORD_LIMIT as u64
+}
+
+/// 固定小数点座標（単位 `1/256 px`）の矩形（`mask.shape` の `rect` / `ellipse`。M21 段 1）。
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct FixedRect {
+    pub x: i64,
+    pub y: i64,
+    pub w: u64,
+    pub h: u64,
+}
+
 /// 整数の比（`num / den`）。大きさの引数に使い、浮動小数を使わずに丸めを一意にする。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

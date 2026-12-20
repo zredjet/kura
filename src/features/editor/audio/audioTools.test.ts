@@ -101,12 +101,13 @@ function result(
     doc: { base: null, order: nodes.map((n) => n.id), nodes, outputs: null },
     view: { type: 'shown', view: v },
     notices: [],
+    selection: null,
     ...over,
   };
 }
 
 function node(id: number, op: string, enabled = true): EditNodeDto {
-  return { id, op, v: 1, enabled, params: {}, log: null };
+  return { id, op, v: 1, enabled, inputs: [], params: {}, log: null };
 }
 
 async function flush(): Promise<void> {

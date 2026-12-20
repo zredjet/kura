@@ -4466,3 +4466,808 @@ fn c6_m19_precheck_work_bytes_format_widening_and_skips() {
     assert_consistent(&tight.lib);
     assert_consistent(&env.lib);
 }
+
+// ---- M21 段 3：マスク付き DAG レシピの一括通し（B19）と事前チェック（C7）----
+
+/// 別の新しい環境で 1 件を任意の拡張子でエディタ経路保存した頭のハッシュを返す（E4 検証用）。
+fn editor_save_hash_ext(bytes: &[u8], ext: &str, graph: &Graph) -> [u8; 32] {
+    use super::editor::{self, EditorEnv, OpenRequest, SaveMode, Step, Viewport};
+    use kura_engine::session::{CommitMode, Edit};
+    let env = BatchEnv::new();
+    let (item, _) = add_item(&env.lib, bytes, ext, "比較");
+    let ed = EditorEnv {
+        library: &env.lib,
+        jobs: &env.jobs,
+        engine: &env.engine,
+    };
+    let opened = editor::open(
+        &ed,
+        &OpenRequest {
+            item_id: item,
+            viewport: Viewport::whole(),
+            from_draft: false,
+        },
+    )
+    .unwrap();
+    let out = editor::step(
+        &ed,
+        &opened.session,
+        vec![Step::Commit {
+            edit: Edit::Replace {
+                graph: graph.clone(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &Viewport::whole(),
+    )
+    .unwrap();
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    let started = editor::save(&ed, &opened.session, SaveMode::Overwrite, None).unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    assert_done(&env.jobs.get(started.job).unwrap());
+    editor::close(ed.engine, &opened.session);
+    head(&env.lib, item).hash
+}
+
+/// グラデーション PNG を JPEG でエンコードしたバイト列を作る（不透明 Rgb8）。
+fn gradient_jpeg(w: u32, h: u32, bias: [i16; 3]) -> Vec<u8> {
+    let png = gradient_png(w, h, PixelFormat::Rgb8, bias, None);
+    let val = decode_pinned(&png, "png");
+    CodecSet::pinned()
+        .encode_bytes(&val, "jpeg", &json!({ "quality": 90 }), &NoMonitor)
+        .unwrap()
+        .0
+}
+
+/// マスク付き調整ダイヤモンド文書（`layer.blend(in0, adjust(in0), mask.refine(mask.color_range(in0)))`）。
+fn m21_masked_adjust_graph(op: &str, op_params: serde_json::Value) -> Graph {
+    use kura_engine::doc::{Node, NodeId, PortRef};
+    let mut g = Graph::new_single();
+    g.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: op.into(),
+            v: 1,
+            params: op_params,
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 2101,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.color_range".into(),
+            v: 1,
+            params: json!({ "color": [140, 120, 100], "tolerance": 85, "softness": 20 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 2102,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(3),
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 1, "feather": 1.5, "invert": false }),
+            inputs: vec![PortRef::Node { id: NodeId(2) }],
+            seed: 2103,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(4),
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.85 }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+                PortRef::Node { id: NodeId(3) },
+            ],
+            seed: 2104,
+            enabled: true,
+        },
+    ];
+    g.outputs[0].from = PortRef::Node { id: NodeId(4) };
+    g.next_id = 5;
+    g
+}
+
+/// `mask.fill` DAG 文書（`mask.fill(in0, mask.refine(mask.color_range(in0)))`）。
+fn m21_mask_fill_graph(color: [u8; 4], opacity: f64, blend: &str, out_fmt: Option<&str>) -> Graph {
+    use kura_engine::doc::{Node, NodeId, PortRef};
+    let mut g = Graph::new_single();
+    g.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: "mask.color_range".into(),
+            v: 1,
+            params: json!({ "color": [140, 120, 100], "tolerance": 80, "softness": 15 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 2111,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 0, "feather": 1.0, "invert": false }),
+            inputs: vec![PortRef::Node { id: NodeId(1) }],
+            seed: 2112,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(3),
+            op: "mask.fill".into(),
+            v: 1,
+            params: json!({ "color": color, "opacity": opacity, "blend": blend }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(2) },
+            ],
+            seed: 2113,
+            enabled: true,
+        },
+    ];
+    g.outputs[0].from = PortRef::Node { id: NodeId(3) };
+    if let Some(fmt) = out_fmt {
+        g.outputs[0].format = FormatChoice::To {
+            format: fmt.into(),
+            options: json!({}),
+        };
+    }
+    g.next_id = 4;
+    g
+}
+
+/// `mask.erase` DAG 文書（`mask.erase(in0, mask.color_range(in0))`）。
+fn m21_mask_erase_graph(opacity: f64, out_fmt: Option<&str>) -> Graph {
+    use kura_engine::doc::{Node, NodeId, PortRef};
+    let mut g = Graph::new_single();
+    g.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: "mask.color_range".into(),
+            v: 1,
+            params: json!({ "color": [140, 120, 100], "tolerance": 85, "softness": 10 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 2121,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": opacity }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+            ],
+            seed: 2122,
+            enabled: true,
+        },
+    ];
+    g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+    if let Some(fmt) = out_fmt {
+        g.outputs[0].format = FormatChoice::To {
+            format: fmt.into(),
+            options: json!({}),
+        };
+    }
+    g.next_id = 3;
+    g
+}
+
+/// B19（M21 段 3。docs/editing.md §21.4・§21.7・roadmap M21 完了条件）：
+/// マスク付き調整（`layer.blend`＋`mask.color_range`＋`mask.refine`）・`mask.fill`・`mask.erase` の DAG レシピを
+/// 異なる大きさ・形式（JPEG `Rgb8` 64×48・PNG `Rgba8` 48×64・PNG `Gray8` 40×32・PNG `Rgb16` 56×40・
+/// Display P3 ICC 付き PNG `Rgb8` 72×48）の 5 アイテムへ一括適用し、次を確かめる：
+/// 1. エディタ文書（外す 0 入力レイヤー付き）から `recipes::create_from_editor` で保存・一覧取得・`.kurarecipe` 往復ができる。
+/// 2. E4：上書き・別名・既存マスク編集済みアイテムへの継ぎ足し・一括 Undo で全件がエディタ保存と BLAKE3 バイト完全一致する。
+/// 3. Display P3 ICC が保存後も保持され、スレッド数（1 vs 4）に依らず決定的に一致する。
+#[test]
+fn b19_m21_mask_recipes_match_editor_e4() {
+    use kura_engine::doc::{Node, NodeId, PortRef};
+
+    let env = BatchEnv::new();
+    let p3 = display_p3_icc();
+    assert!(kura_engine::imaging::icc::is_display_p3(&p3));
+
+    let sources: Vec<(&str, &str, Vec<u8>)> = vec![
+        ("jpg_rgb8", "jpg", gradient_jpeg(64, 48, [10, -5, -15])),
+        (
+            "png_rgba8",
+            "png",
+            gradient_png(48, 64, PixelFormat::Rgba8, [0, 0, 0], None),
+        ),
+        (
+            "png_gray8",
+            "png",
+            gradient_png(40, 32, PixelFormat::Gray8, [0, 0, 0], None),
+        ),
+        (
+            "png_rgb16",
+            "png",
+            gradient_png(56, 40, PixelFormat::Rgb16, [-8, 6, 12], None),
+        ),
+        (
+            "png_p3",
+            "png",
+            gradient_png(72, 48, PixelFormat::Rgb8, [8, -4, 4], Some(p3.clone())),
+        ),
+    ];
+    type MaskSample<'a> = (i64, [u8; 32], &'a str, &'a str, &'a [u8]);
+    let items: Vec<MaskSample<'_>> = sources
+        .iter()
+        .map(|(name, ext, bytes)| {
+            let (id, orig_hash) = add_item(&env.lib, bytes, ext, name);
+            (id, orig_hash, *name, *ext, bytes.as_slice())
+        })
+        .collect();
+    let ids: Vec<i64> = items.iter().map(|i| i.0).collect();
+
+    // 1. エディタ文書（0 入力 blank + paint 層を後段に持つ）からマスク付き調整だけ残してレシピ保存（Recipe::from_doc の未到達剪定通し）
+    let mut editor_doc = m21_masked_adjust_graph("adjust.exposure", json!({ "ev": 0.65 }));
+    editor_doc.nodes.push(Node {
+        id: NodeId(5),
+        op: "image.blank".into(),
+        v: 1,
+        params: json!({ "width": 64, "height": 48, "format": "rgba8" }),
+        inputs: Vec::new(),
+        seed: 5,
+        enabled: true,
+    });
+    editor_doc.nodes.push(Node {
+        id: NodeId(6),
+        op: "layer.blend".into(),
+        v: 1,
+        params: json!({ "mode": "normal", "opacity": 0.5 }),
+        inputs: vec![
+            PortRef::Node { id: NodeId(4) },
+            PortRef::Node { id: NodeId(5) },
+        ],
+        seed: 6,
+        enabled: true,
+    });
+    editor_doc.outputs[0].from = PortRef::Node { id: NodeId(6) };
+    editor_doc.next_id = 7;
+
+    let rt = env.engine.runtime().unwrap().clone();
+    // NodeId(6) だけ外しても未到達の 0 入力 NodeId(5) が自動剪定され、4 ノードのクリーンな DAG レシピになる
+    let keep = [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)];
+    let rec_adj = super::recipes::create_from_editor(
+        env.lib.db(),
+        &rt,
+        "M21 マスク調整",
+        "色域＋整え＋露出",
+        super::recipes::EditorPick {
+            graph: &editor_doc,
+            keep: &keep,
+            with_format: false,
+            bindings: Vec::new(),
+        },
+    )
+    .unwrap();
+    let list_rows = env.lib.db().read(super::recipes::list).unwrap();
+    let summary = list_rows.iter().find(|r| r.id == rec_adj).unwrap();
+    assert_eq!(summary.nodes, 4);
+    assert_eq!(
+        summary.ops,
+        vec![
+            "adjust.exposure",
+            "mask.color_range",
+            "mask.refine",
+            "layer.blend"
+        ]
+    );
+    // .kurarecipe 書き出し・再読み込み往復
+    let exported = super::recipes::export(env.lib.db(), &rt, rec_adj).unwrap();
+    let (reimported, notes) = super::recipes::import(env.lib.db(), &rt, &exported).unwrap();
+    assert!(notes.is_empty());
+    assert_eq!(
+        super::recipes::get(env.lib.db(), &rt, rec_adj)
+            .unwrap()
+            .recipe,
+        super::recipes::get(env.lib.db(), &rt, reimported)
+            .unwrap()
+            .recipe
+    );
+
+    let graph_adj = m21_masked_adjust_graph("adjust.exposure", json!({ "ev": 0.65 }));
+    let pre_adj = precheck_of(
+        &env,
+        RecipeSource::Recipe(rec_adj),
+        &ids,
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(pre_adj.apply, ids);
+    assert!(pre_adj.skips.is_empty(), "{pre_adj:#?}");
+    let job_adj = env.run(rec_adj, &ids, BatchMode::Overwrite);
+    assert_done(&job_adj);
+    assert_eq!(outcomes(&env, job_adj.id), predicted(&pre_adj));
+    for &(id, orig_hash, name, ext, bytes) in &items {
+        let batch_hash = head(&env.lib, id).hash;
+        assert_ne!(batch_hash, orig_hash, "{name}: 変化していません");
+        assert_eq!(
+            batch_hash,
+            editor_save_hash_ext(bytes, ext, &graph_adj),
+            "{name}: マスク付き調整レシピが E4 違反"
+        );
+    }
+    // Display P3 ICC が保存後も保持される
+    let Value::Image(p3_out) = sheet_value(&env, items[4].0) else {
+        panic!("画像ではありません")
+    };
+    assert_eq!(p3_out.meta.icc.as_deref(), Some(&p3));
+
+    // 一括 Undo で全 5 件が元へ戻る
+    assert_done(&undo_and_wait(&env, job_adj.id));
+    for &(id, orig_hash, name, _, _) in &items {
+        assert_eq!(head(&env.lib, id).hash, orig_hash, "{name}: Undo 不一致");
+    }
+
+    // 2. mask.fill レシピ（上書き・全 5 形式、E4 バイト一致）
+    let graph_fill = m21_mask_fill_graph([220, 60, 40, 200], 0.85, "over", None);
+    let rec_fill = env.recipe("M21 マスク塗り", &graph_fill, Vec::new());
+    let job_fill = env.run(rec_fill, &ids, BatchMode::Overwrite);
+    assert_done(&job_fill);
+    for &(id, orig_hash, name, ext, bytes) in &items {
+        let batch_hash = head(&env.lib, id).hash;
+        assert_ne!(batch_hash, orig_hash, "{name}: mask.fill で変化なし");
+        assert_eq!(
+            batch_hash,
+            editor_save_hash_ext(bytes, ext, &graph_fill),
+            "{name}: mask.fill が E4 違反"
+        );
+    }
+    assert_done(&undo_and_wait(&env, job_fill.id));
+
+    // 3. mask.erase レシピ（出力 PNG 指定の別名保存：JPEG を含む全 5 アイテムで E4 バイト一致）
+    let graph_erase = m21_mask_erase_graph(0.9, Some("png"));
+    let rec_erase = env.recipe("M21 マスク消し", &graph_erase, Vec::new());
+    let save_as = BatchMode::SaveAs {
+        name: super::batch::DEFAULT_SAVE_AS_NAME.into(),
+    };
+    let job_erase = env.run(rec_erase, &ids, save_as);
+    assert_done(&job_erase);
+    for (row, &(_, orig_hash, name, ext, bytes)) in env.rows(job_erase.id).iter().zip(&items) {
+        assert_eq!(row.1, "saved", "{name}: {row:?}");
+        assert_eq!(
+            head(&env.lib, row.0).hash,
+            orig_hash,
+            "{name}: 元が変わった"
+        );
+        let out_id = row.4.unwrap();
+        assert_eq!(
+            head(&env.lib, out_id).hash,
+            editor_save_hash_ext(bytes, ext, &graph_erase),
+            "{name}: mask.erase 別名保存が E4 違反"
+        );
+    }
+
+    // 4. 既存マスク付き調整済みアイテムへ別のマスク付き調整レシピを継ぎ足す（compose + E4 一致）
+    let pre_masked = m21_masked_adjust_graph("adjust.tone", json!({ "contrast": 20.0 }));
+    overwrite(&env, items[1].0, pre_masked.clone());
+    let pre_comp = precheck_of(
+        &env,
+        RecipeSource::Recipe(rec_adj),
+        &[items[1].0],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(pre_comp.composed, vec![items[1].0]);
+    let job_comp = env.run(rec_adj, &[items[1].0], BatchMode::Overwrite);
+    assert_done(&job_comp);
+    let combined = kura_engine::doc::compose(&pre_masked, &graph_adj).unwrap();
+    assert_eq!(
+        head(&env.lib, items[1].0).hash,
+        editor_save_hash_ext(items[1].4, items[1].3, &combined),
+        "マスク編集済みアイテムへのマスクレシピ継ぎ足しが E4 違反"
+    );
+
+    // 5. スレッド数非依存決定性（1 vs 4 スレッド）
+    let env_1t = BatchEnv::with_runtime(None, Some(1));
+    let env_4t = BatchEnv::with_runtime(None, Some(4));
+    let (id_1t, _) = add_item(&env_1t.lib, items[1].4, "png", "1t");
+    let (id_4t, _) = add_item(&env_4t.lib, items[1].4, "png", "4t");
+    let r_1t = env_1t.recipe("adj", &graph_adj, Vec::new());
+    let r_4t = env_4t.recipe("adj", &graph_adj, Vec::new());
+    assert_done(&env_1t.run(r_1t, &[id_1t], BatchMode::Overwrite));
+    assert_done(&env_4t.run(r_4t, &[id_4t], BatchMode::Overwrite));
+    assert_eq!(head(&env_1t.lib, id_1t).hash, head(&env_4t.lib, id_4t).hash);
+
+    assert_consistent(&env.lib);
+    assert_consistent(&env_1t.lib);
+    assert_consistent(&env_4t.lib);
+}
+
+/// C7（M21 段 3。docs/editing.md §21.4・§21.7）：
+/// 1. `mask.erase`・`mask.fill`（有彩色）・マスク付き色調整（`adjust.hsl(colorize)`）による形式拡張が
+///    `precheck.disk.new_bytes` に正しく反映される（`Gray8 → GrayA8` 2 倍、`Gray8 → Rgb8` 3 倍）。
+/// 2. `mask.erase(opacity=1)`・`mask.fill(replace, 半透明)` の JPEG 保存で `Loss::Alpha` が事前警告され実保存は
+///    `Unsupported` 失敗、恒等 `mask.erase(opacity=0)`・`mask.fill(over)` は `Loss::Alpha` なしで保存成功する。
+/// 3. `mask.wand(contiguous=true)`・`mask.refine(feather=120)`・大頂点 `mask.shape(path)` の `Op::work_bytes` が
+///    `precheck.memory_peak` に乗り、狭い予算での `TooLarge` 予測が実一括結果と一致する。
+/// 4. `Lift::None` のマスク系レシピは音声・アニメ GIF（`Frames`）を `NotApplicable` スキップと予測し実結果と一致する。
+#[test]
+fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
+    use kura_engine::doc::{Node, NodeId, PortRef};
+    use kura_engine::geom::IPoint;
+    use kura_engine::paint::FixedPointList;
+
+    // 1. 形式拡張（Gray8）と JPEG の Loss::Alpha
+    let env = BatchEnv::new();
+    let gray_bytes = gradient_png(64, 64, PixelFormat::Gray8, [0, 0, 0], None);
+    let jpg_bytes = gradient_jpeg(64, 64, [0, 0, 0]);
+    let (gray_id, _) = add_item(&env.lib, &gray_bytes, "png", "グレー");
+    let (jpg_id, _) = add_item(&env.lib, &jpg_bytes, "jpg", "JPEG");
+
+    let r_erase_id = env.recipe("消し恒等", &m21_mask_erase_graph(0.0, None), Vec::new());
+    let r_erase_on = env.recipe("消し実行", &m21_mask_erase_graph(1.0, None), Vec::new());
+    let r_fill_color = env.recipe(
+        "赤塗りover",
+        &m21_mask_fill_graph([255, 0, 0, 128], 1.0, "over", None),
+        Vec::new(),
+    );
+    let r_fill_replace_alpha = env.recipe(
+        "半透明replace",
+        &m21_mask_fill_graph([128, 128, 128, 128], 1.0, "replace", None),
+        Vec::new(),
+    );
+    let r_masked_colorize = env.recipe(
+        "マスク着色",
+        &m21_masked_adjust_graph(
+            "adjust.hsl",
+            json!({ "mode": "colorize", "colorHue": 200.0, "colorSaturation": 50.0 }),
+        ),
+        Vec::new(),
+    );
+
+    let p_gray_id = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_erase_id),
+        &[gray_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_gray_erase = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_erase_on),
+        &[gray_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_gray_fill = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_fill_color),
+        &[gray_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_gray_colorize = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_masked_colorize),
+        &[gray_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(
+        p_gray_erase.disk.new_bytes,
+        p_gray_id.disk.new_bytes * 2,
+        "mask.erase の Gray8 → GrayA8（2 倍）がディスク見積もりに反映されること"
+    );
+    assert_eq!(
+        p_gray_fill.disk.new_bytes,
+        p_gray_id.disk.new_bytes * 3,
+        "有彩色 mask.fill の Gray8 → Rgb8（3 倍）がディスク見積もりに反映されること"
+    );
+    assert_eq!(
+        p_gray_colorize.disk.new_bytes,
+        p_gray_id.disk.new_bytes * 3,
+        "マスク付き着色の Gray8 → Rgb8（3 倍）がディスク見積もりに反映されること"
+    );
+
+    // JPEG への Loss::Alpha 予測と実実行一致
+    let p_jpg_erase = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_erase_on),
+        &[jpg_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(
+        p_jpg_erase
+            .losses
+            .iter()
+            .any(|l| l.loss == Loss::Alpha && l.items == vec![jpg_id]),
+        "mask.erase + JPEG で Loss::Alpha が警告されること: {p_jpg_erase:#?}"
+    );
+    let job_jpg_erase = env.run(r_erase_on, &[jpg_id], BatchMode::Overwrite);
+    assert_eq!(
+        outcomes(&env, job_jpg_erase.id)[&jpg_id],
+        ("failed".into(), Some("Unsupported".into()))
+    );
+
+    let p_jpg_rep = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_fill_replace_alpha),
+        &[jpg_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(
+        p_jpg_rep
+            .losses
+            .iter()
+            .any(|l| l.loss == Loss::Alpha && l.items == vec![jpg_id]),
+        "mask.fill(replace 半透明) + JPEG で Loss::Alpha が警告されること: {p_jpg_rep:#?}"
+    );
+    let job_jpg_rep = env.run(r_fill_replace_alpha, &[jpg_id], BatchMode::Overwrite);
+    assert_eq!(
+        outcomes(&env, job_jpg_rep.id)[&jpg_id],
+        ("failed".into(), Some("Unsupported".into()))
+    );
+
+    // 恒等 mask.erase(0) と mask.fill(over) は JPEG で Loss::Alpha なし＆保存成功
+    let p_jpg_id = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_erase_id),
+        &[jpg_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(p_jpg_id.losses.iter().all(|l| l.loss != Loss::Alpha));
+    let p_jpg_over = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_fill_color),
+        &[jpg_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(p_jpg_over.losses.iter().all(|l| l.loss != Loss::Alpha));
+    let job_jpg_over = env.run(r_fill_color, &[jpg_id], BatchMode::Overwrite);
+    assert_eq!(env.rows(job_jpg_over.id)[0].1, "saved");
+
+    // 2. mask.wand / mask.refine / 大頂点 mask.shape(path) の work_bytes 反映と狭予算 TooLarge 一致
+    let big_png = gradient_png(320, 240, PixelFormat::Rgb8, [0, 0, 0], None);
+    let probe = BatchEnv::with_runtime(None, Some(2));
+    let (big_id, _) = add_item(&probe.lib, &big_png, "png", "大画像");
+
+    let g_exp = doc(&[("adjust.exposure", json!({ "ev": 0.4 }))], None);
+    // mask.wand(contiguous=true) をマスクにした mask.fill
+    let mut g_wand = Graph::new_single();
+    g_wand.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: "mask.wand".into(),
+            v: 1,
+            params: json!({ "at": { "x": 100, "y": 100 }, "tolerance": 30, "contiguous": true }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.fill".into(),
+            v: 1,
+            params: json!({ "color": [255, 0, 0, 255], "opacity": 0.5, "blend": "over" }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+            ],
+            seed: 2,
+            enabled: true,
+        },
+    ];
+    g_wand.outputs[0].from = PortRef::Node { id: NodeId(2) };
+    g_wand.next_id = 3;
+
+    // 大半径 mask.refine(feather=120) を含むマスク塗り
+    let mut g_refine = Graph::new_single();
+    g_refine.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: "mask.color_range".into(),
+            v: 1,
+            params: json!({ "color": [128, 128, 128], "tolerance": 60, "softness": 10 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 0, "feather": 120.0, "invert": false }),
+            inputs: vec![PortRef::Node { id: NodeId(1) }],
+            seed: 2,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(3),
+            op: "mask.fill".into(),
+            v: 1,
+            params: json!({ "color": [0, 200, 100, 255], "opacity": 0.5, "blend": "over" }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(2) },
+            ],
+            seed: 3,
+            enabled: true,
+        },
+    ];
+    g_refine.outputs[0].from = PortRef::Node { id: NodeId(3) };
+    g_refine.next_id = 4;
+
+    // 大頂点（20,000 頂点）mask.shape(path) を含むマスク塗り
+    let pts: Vec<IPoint> = (0..20_000i64)
+        .map(|i| IPoint {
+            x: (10 + (i % 200)) * 256,
+            y: (10 + ((i / 200) % 200)) * 256,
+        })
+        .collect();
+    let encoded_path = serde_json::to_value(FixedPointList(pts)).unwrap();
+    let mut g_path = Graph::new_single();
+    g_path.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: "mask.shape".into(),
+            v: 1,
+            params: json!({
+                "kind": "path",
+                "path": [encoded_path],
+                "fillRule": "nonzero",
+                "antialias": true,
+                "format": "gray8"
+            }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.fill".into(),
+            v: 1,
+            params: json!({ "color": [0, 100, 240, 255], "opacity": 0.5, "blend": "over" }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+            ],
+            seed: 2,
+            enabled: true,
+        },
+    ];
+    g_path.outputs[0].from = PortRef::Node { id: NodeId(2) };
+    g_path.next_id = 3;
+
+    let r_exp = probe.recipe("露光", &g_exp, Vec::new());
+    let r_wand = probe.recipe("自動選択塗り", &g_wand, Vec::new());
+    let r_ref = probe.recipe("大ぼかし整え塗り", &g_refine, Vec::new());
+    let r_path = probe.recipe("大頂点パス塗り", &g_path, Vec::new());
+
+    let p_exp = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_exp),
+        &[big_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_wand = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_wand),
+        &[big_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_ref = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_ref),
+        &[big_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_path = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_path),
+        &[big_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(
+        p_wand.memory_peak > p_exp.memory_peak,
+        "mask.wand の work_bytes が見積もりに載っていない: wand={} vs exp={}",
+        p_wand.memory_peak,
+        p_exp.memory_peak
+    );
+    assert!(
+        p_ref.memory_peak > p_exp.memory_peak,
+        "mask.refine(120) の work_bytes が見積もりに載っていない: ref={} vs exp={}",
+        p_ref.memory_peak,
+        p_exp.memory_peak
+    );
+    assert!(
+        p_path.memory_peak > p_exp.memory_peak,
+        "大頂点 mask.shape(path) の work_bytes が見積もりに載っていない: path={} vs exp={}",
+        p_path.memory_peak,
+        p_exp.memory_peak
+    );
+
+    let min_heavy = p_wand
+        .memory_peak
+        .min(p_ref.memory_peak)
+        .min(p_path.memory_peak);
+    assert!(min_heavy > p_exp.memory_peak + 1024);
+    let tight_budget = p_exp.memory_peak + (min_heavy - p_exp.memory_peak) / 2;
+    let tight = BatchEnv::with_runtime(Some(tight_budget), Some(2));
+    let (tight_img, _) = add_item(&tight.lib, &big_png, "png", "予算確認");
+    let tr_exp = tight.recipe("露光", &g_exp, Vec::new());
+    let tr_wand = tight.recipe("自動選択", &g_wand, Vec::new());
+    let tr_ref = tight.recipe("整え", &g_refine, Vec::new());
+    let tr_path = tight.recipe("パス", &g_path, Vec::new());
+
+    for (name, rec, expect_too_large) in [
+        ("exposure", tr_exp, false),
+        ("mask.wand", tr_wand, true),
+        ("mask.refine", tr_ref, true),
+        ("mask.shape(path)", tr_path, true),
+    ] {
+        let p = precheck_of(
+            &tight,
+            RecipeSource::Recipe(rec),
+            &[tight_img],
+            BatchMode::Overwrite,
+            false,
+        );
+        if expect_too_large {
+            assert!(p.apply.is_empty(), "{name}: {p:#?}");
+            assert_eq!(
+                (p.skips[0].state.as_str(), p.skips[0].code.as_str()),
+                ("failed", "TooLarge"),
+                "{name}: {p:#?}"
+            );
+        } else {
+            assert_eq!(p.apply, vec![tight_img], "{name}: {p:#?}");
+        }
+        let job = tight.run(rec, &[tight_img], BatchMode::Overwrite);
+        assert_done(&job);
+        assert_eq!(
+            outcomes(&tight, job.id),
+            predicted(&p),
+            "{name}: 事前チェックと実結果が一致しない"
+        );
+    }
+
+    // 3. Audio / Frames への NotApplicable スキップ予測と実結果一致
+    let (still, _) = env.png(91);
+    let anim = anim_gif(&env);
+    let wav = noise_file(&CodecSet::pinned(), "wav", 2, 4_000, 92);
+    let (sound, _) = add_audio(&env.lib, &wav, "wav", "音声");
+    let mix = [still, anim, sound];
+    let r_masked_exp = env.recipe(
+        "マスク露出",
+        &m21_masked_adjust_graph("adjust.exposure", json!({ "ev": 0.4 })),
+        Vec::new(),
+    );
+    let p_mix = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_masked_exp),
+        &mix,
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(p_mix.apply, vec![still]);
+    let pred_mix = predicted(&p_mix);
+    assert_eq!(
+        pred_mix[&anim],
+        ("skipped".into(), Some("NotApplicable".into()))
+    );
+    assert_eq!(
+        pred_mix[&sound],
+        ("skipped".into(), Some("NotApplicable".into()))
+    );
+    let job_mix = env.run(r_masked_exp, &mix, BatchMode::Overwrite);
+    assert_done(&job_mix);
+    assert_eq!(outcomes(&env, job_mix.id), pred_mix);
+
+    assert_consistent(&probe.lib);
+    assert_consistent(&tight.lib);
+    assert_consistent(&env.lib);
+}

@@ -312,6 +312,7 @@ describe('レシピとして保存のシート', () => {
             op: 'image.flip',
             v: 1,
             enabled: true,
+            inputs: [],
             params: { axis: 'vertical' },
             log: null,
           },

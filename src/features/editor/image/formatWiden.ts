@@ -7,6 +7,7 @@
  */
 
 import type { EditImageNodeInfoDto } from '../../../ipc/edit';
+import { findUnitForNode, parseBackboneUnits } from '../backboneUnits';
 import type { EditorDoc } from '../editorStore';
 
 /** 形式拡張の種類。 */
@@ -35,7 +36,7 @@ export function isRgbFormat(fmt: string | null | undefined): boolean {
 
 /**
  * `view.nodes`（`Plan::space_chain` 由来）から、`image.convert` を除く有効ノードのうち
- * 最初に `Gray* → Rgb*` または `Indexed8 → Rgba8` へ広げる 1 ノードだけを特定する。
+ * 最初に `Gray* → Rgb*` または `Indexed8 → Rgba8` へ広げる 1 背骨単位（代表 `repId`）だけを特定する。
  */
 export function findFirstWidenNode(
   doc: EditorDoc,
@@ -44,14 +45,15 @@ export function findFirstWidenNode(
   if (!viewNodes || viewNodes.length === 0) return null;
   const byId = new Map<number, EditImageNodeInfoDto>();
   for (const info of viewNodes) byId.set(info.id, info);
-  for (const id of doc.order) {
-    const node = doc.nodes[id];
-    if (!node || !node.enabled || node.op === 'image.convert') continue;
-    const info = byId.get(id);
+  const units = parseBackboneUnits(doc);
+  for (const unit of units) {
+    const rep = doc.nodes[unit.repId];
+    if (!rep || !rep.enabled || rep.op === 'image.convert') continue;
+    const info = byId.get(unit.repId) ?? byId.get(unit.primaryId);
     if (!info || !info.inFormat || !info.outFormat) continue;
     if (isGrayFormat(info.inFormat) && isRgbFormat(info.outFormat)) {
       return {
-        nodeId: id,
+        nodeId: unit.repId,
         kind: 'grayToRgb',
         inFormat: info.inFormat,
         outFormat: info.outFormat,
@@ -59,7 +61,7 @@ export function findFirstWidenNode(
     }
     if (info.inFormat === 'indexed8' && isRgbFormat(info.outFormat)) {
       return {
-        nodeId: id,
+        nodeId: unit.repId,
         kind: 'indexedToRgba',
         inFormat: info.inFormat,
         outFormat: info.outFormat,
@@ -70,15 +72,19 @@ export function findFirstWidenNode(
 }
 
 /**
- * 「操作を追加」の挿入位置（選択ノードの直後、未選択は末尾）における入力画素形式を求める。
+ * 「操作を追加」の挿入位置（選択中の背骨単位の直後、未選択は末尾）における入力画素形式を求める。
  */
 export function insertFormatAt(
   selected: number | null,
   viewFormat: string | null | undefined,
   viewNodes: readonly EditImageNodeInfoDto[] | null | undefined,
+  doc?: EditorDoc,
 ): string | null {
   if (selected !== null && viewNodes) {
-    const found = viewNodes.find((n) => n.id === selected);
+    const unit = doc ? findUnitForNode(parseBackboneUnits(doc), selected) : null;
+    const found =
+      (unit ? viewNodes.find((n) => n.id === unit.repId) : undefined) ??
+      viewNodes.find((n) => n.id === selected);
     if (found?.outFormat) return found.outFormat;
   }
   return viewFormat ?? null;

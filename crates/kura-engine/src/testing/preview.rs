@@ -99,16 +99,22 @@ pub fn check_levels(
             if !full_ancestors.insert(id) {
                 continue;
             }
-            if let Some(ins) = plan.node_inputs(id) {
+            // 段計画側の配線（Reach::Empty のダミーキャリア差し替え後）で等倍祖先を辿る
+            if let Some(ins) = lp.plan.node_inputs(id) {
                 for r in ins {
-                    if let PortRef::Node { id: prev } = *r {
+                    if let PortRef::Node { id: prev } = *r
+                        && prev.0 < crate::doc::MAX_USER_NODE_ID
+                    {
                         stack.push(prev);
                     }
                 }
             }
         }
         for id in full_ancestors {
-            if fps.nodes.get(&id) != full_fps.nodes.get(&id) || !lp.plan.shares_node(plan, id) {
+            let same_inputs = lp.plan.node_inputs(id) == plan.node_inputs(id);
+            if fps.nodes.get(&id) != full_fps.nodes.get(&id)
+                || (same_inputs && !lp.plan.shares_node(plan, id))
+            {
                 return Err(internal(format!(
                     "段 {level} の計画の継ぎ目までのノード {} が等倍の計画と違います",
                     id.0

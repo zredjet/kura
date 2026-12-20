@@ -1,29 +1,86 @@
-import { useCallback, useId, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 
+import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { ChevronLeftIcon } from '../../../components/icons/ChevronLeftIcon';
 import { ChevronRightIcon } from '../../../components/icons/ChevronRightIcon';
+import { CombineAddIcon } from '../../../components/icons/CombineAddIcon';
+import { CombineIntersectIcon } from '../../../components/icons/CombineIntersectIcon';
+import { CombineReplaceIcon } from '../../../components/icons/CombineReplaceIcon';
+import { CombineSubtractIcon } from '../../../components/icons/CombineSubtractIcon';
+import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
+import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
-import { toHex } from './color';
-import { ColorPicker, Swatch } from './ColorPicker';
+import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
+import { useEditorStore } from '../editorStore';
+import { maskableAdjustOps, type OpCategory, opName } from '../opsCatalog';
 import { NumberInput } from '../ParamFields';
+import { cssColor, toHex } from './color';
+import { ColorPicker, Swatch } from './ColorPicker';
 import {
+  applySelectionAdjust,
+  applySelectionCrop,
+  applySelectionErase,
+  applySelectionFill,
+  applySelectionRefine,
   cancelCrop,
+  cancelSelectionRefine,
   cancelWhiteBalancePick,
+  clearSelection,
   confirmCrop,
+  invertSelection,
+  isMultiFrameImage,
+  previewSelectionRefine,
   setCropRect,
   setEditorFrame,
   stepEditorFrame,
+  stopMaskPaintMode,
+  syncStageFocus,
+  toggleMaskOverlay,
+  toggleMaskOverlayTone,
+  updateColorRangeSliders,
   useImageStore,
 } from './imageStore';
-import { BRUSH_MAX, BRUSH_MIN, useToolStore } from './toolStore';
+import {
+  BRUSH_MAX,
+  BRUSH_MIN,
+  isSelectionTool,
+  SELECTION_COMBINE_MODES,
+  useToolStore,
+} from './toolStore';
 
 const t = ja.editor;
+
+const EDGE_GAP = 8;
+const POPOVER_GAP = 8;
+const ADJUST_POP_W = 340;
+const ADJUST_POP_H = 300;
+const REFINE_POP_W = 284;
+const REFINE_POP_H = 212;
+
+function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number; top: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.max(EDGE_GAP, Math.min(anchor.left, vw - w - EDGE_GAP));
+  const above = anchor.top - h - POPOVER_GAP;
+  const top = above >= EDGE_GAP ? above : Math.min(vh - h - EDGE_GAP, anchor.bottom + POPOVER_GAP);
+  return { left, top: Math.max(EDGE_GAP, top) };
+}
 
 /**
  * 大きさ・許容差・切り抜きの枠の数の欄（引数パネルと同じ数の欄：打っている間は手元の文字で、空や範囲の外の値は送らず、
@@ -35,7 +92,9 @@ function NumberField({
   min,
   max,
   wide = false,
+  disabled = false,
   onChange,
+  onSeal,
 }: {
   label: string;
   value: number;
@@ -43,7 +102,9 @@ function NumberField({
   max: number;
   /** 5 桁まで入る幅にする（切り抜きの座標・大きさ。16384 まで）。 */
   wide?: boolean;
+  disabled?: boolean;
   onChange: (v: number) => void;
+  onSeal?: () => void;
 }) {
   const id = useId();
   return (
@@ -57,8 +118,9 @@ function NumberField({
         value={value}
         min={min}
         max={max}
+        disabled={disabled}
         onValue={onChange}
-        onSeal={() => undefined}
+        onSeal={onSeal ?? (() => undefined)}
       />
     </span>
   );
@@ -164,6 +226,560 @@ function BrushGroup() {
   );
 }
 
+/** 選択ブラシ（筆で選ぶ）の設定：足す／引く・形・大きさ。 */
+function SelectBrushGroup() {
+  const mode = useToolStore((s) => s.selectBrushMode);
+  const shape = useToolStore((s) => s.selectBrushShape);
+  const size = useToolStore((s) => s.selectBrushSize);
+  const tools = useToolStore.getState();
+  return (
+    <>
+      <Segmented
+        label={t.selection.brushMode}
+        value={mode}
+        options={[
+          { value: 'add', label: t.selection.brushAdd },
+          { value: 'subtract', label: t.selection.brushSubtract },
+        ]}
+        onChange={tools.setSelectBrushMode}
+      />
+      <Segmented
+        label={t.shape}
+        value={shape}
+        options={[
+          { value: 'square', label: t.square },
+          { value: 'circle', label: t.circle },
+        ]}
+        onChange={tools.setSelectBrushShape}
+      />
+      <span className={styles.sizeGroup}>
+        <button
+          type="button"
+          className={styles.iconButton}
+          aria-label={t.withKey(t.smaller, '[')}
+          title={t.withKey(t.smaller, '[')}
+          disabled={size <= BRUSH_MIN}
+          onClick={() => tools.stepSelectBrushSize(-1)}
+        >
+          <MinusIcon size={14} strokeWidth={2} />
+        </button>
+        <NumberField
+          label={t.brushSize}
+          value={size}
+          min={BRUSH_MIN}
+          max={BRUSH_MAX}
+          onChange={tools.setSelectBrushSize}
+        />
+        <button
+          type="button"
+          className={styles.iconButton}
+          aria-label={t.withKey(t.larger, ']')}
+          title={t.withKey(t.larger, ']')}
+          disabled={size >= BRUSH_MAX}
+          onClick={() => tools.stepSelectBrushSize(1)}
+        >
+          <PlusIcon size={14} strokeWidth={2} />
+        </button>
+      </span>
+    </>
+  );
+}
+
+const COMBINE_ICONS: Record<EditSelectionCombineDto, ReactNode> = {
+  replace: <CombineReplaceIcon size={14} />,
+  add: <CombineAddIcon size={14} />,
+  subtract: <CombineSubtractIcon size={14} />,
+  intersect: <CombineIntersectIcon size={14} />,
+};
+
+/** 選択範囲の組み合わせ 4 択アイコンセグメント（新規｜足す｜引く｜重なり）。 */
+function SelectionCombineGroup() {
+  const mode = useToolStore((s) => s.selectionCombine);
+  const setMode = useToolStore((s) => s.setSelectionCombine);
+  return (
+    <div className={styles.iconSeg} role="group" aria-label={t.selection.combineLabel}>
+      {SELECTION_COMBINE_MODES.map((id) => {
+        const label = t.selection.combine[id];
+        return (
+          <button
+            key={id}
+            type="button"
+            className={styles.iconSegBtn}
+            aria-label={label}
+            title={label}
+            aria-pressed={mode === id}
+            onClick={() => setMode(id)}
+          >
+            {COMBINE_ICONS[id]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 覆いの色調切替ボタン（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
+function MaskOverlayToneButton() {
+  const tone = useImageStore((s) => s.maskOverlayTone);
+  const toneLabel = tone === 'red' ? t.selection.overlayToneToScrim : t.selection.overlayToneToRed;
+  return (
+    <button
+      type="button"
+      className={styles.overlayToneBtn}
+      aria-pressed={tone === 'scrim'}
+      aria-label={toneLabel}
+      title={toneLabel}
+      onClick={toggleMaskOverlayTone}
+    >
+      <span className={styles.overlayToneDot} data-tone={tone} aria-hidden="true" />
+    </button>
+  );
+}
+
+/** 覆い表示（Q）トグルボタンと色調切替（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
+function MaskOverlayToggle() {
+  const on = useImageStore((s) => s.maskOverlay);
+  return (
+    <span className={styles.overlayGroup}>
+      <button
+        type="button"
+        className={styles.capBtn}
+        aria-pressed={on}
+        aria-label={t.selection.overlayLabel}
+        title={t.selection.overlayLabel}
+        onClick={toggleMaskOverlay}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          toggleMaskOverlayTone();
+        }}
+      >
+        <MaskOverlayIcon size={14} />
+        <span>{t.selection.overlay}</span>
+        <span className={styles.capKbd} aria-hidden="true">
+          {t.selection.overlayKey}
+        </span>
+      </button>
+      <MaskOverlayToneButton />
+    </span>
+  );
+}
+
+/** 選択アクション帯の［調整・効果 ▾］ポップオーバー（同サイズ 1 入力の調整・効果のみ）。 */
+function SelectionAdjustPopover() {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const groups = useMemo(() => maskableAdjustOps(), []);
+  const [activeCat, setActiveCat] = useState<OpCategory | null>(null);
+  const effectiveCat =
+    activeCat && groups.some((g) => g.category === activeCat)
+      ? activeCat
+      : (groups[0]?.category ?? null);
+  const activeGroup = groups.find((g) => g.category === effectiveCat) ?? groups[0] ?? null;
+
+  useLayoutEffect(() => {
+    if (!open || !btnRef.current) return;
+    setPos(clampAboveAnchor(btnRef.current.getBoundingClientRect(), ADJUST_POP_W, ADJUST_POP_H));
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popRef.current?.contains(target) || btnRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        btnRef.current?.focus();
+      }
+    };
+    const onResize = () => {
+      if (btnRef.current) {
+        setPos(
+          clampAboveAnchor(btnRef.current.getBoundingClientRect(), ADJUST_POP_W, ADJUST_POP_H),
+        );
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={`${styles.capBtn} ${styles.capBtnAccent}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={t.selection.applyAdjustTitle}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{t.selection.applyAdjust}</span>
+        <ChevronDownIcon size={12} strokeWidth={2.2} />
+      </button>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popRef}
+            className={styles.addOpPopover}
+            data-popover="true"
+            role="dialog"
+            aria-label={t.selection.applyAdjustMenu}
+            style={{ left: pos.left, top: pos.top }}
+          >
+            <div
+              className={styles.addOpCats}
+              role="tablist"
+              aria-label={t.selection.applyAdjustMenu}
+            >
+              {groups.map((g) => (
+                <button
+                  key={g.category}
+                  type="button"
+                  role="tab"
+                  aria-selected={g.category === effectiveCat}
+                  className={styles.addOpCatBtn}
+                  onMouseEnter={() => setActiveCat(g.category)}
+                  onClick={() => setActiveCat(g.category)}
+                >
+                  <span className={styles.addOpCatLabel}>{t.opCategories[g.category]}</span>
+                  <ChevronRightIcon size={12} strokeWidth={2} />
+                </button>
+              ))}
+            </div>
+            <div className={styles.addOpItems} role="menu" aria-label={t.selection.applyAdjustMenu}>
+              {activeGroup?.ops.map((op) => (
+                <button
+                  key={op.id}
+                  type="button"
+                  role="menuitem"
+                  className={styles.addOpItemBtn}
+                  onClick={() => {
+                    applySelectionAdjust(op.id);
+                    setOpen(false);
+                  }}
+                >
+                  <span className={styles.addOpItemLabel}>{opName(op.id)}</span>
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** 選択アクション帯の［整える ▾］ポップオーバー（境界のぼかし 0..250・広げる／狭める -100..100 のライブプレビュー）。 */
+function SelectionRefinePopover() {
+  const refine = useImageStore((s) => s.selection?.refine);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [feather, setFeather] = useState(0);
+  const [morph, setMorph] = useState(0);
+  const [invert, setInvert] = useState(false);
+  const previewedRef = useRef(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const featherId = useId();
+  const morphId = useId();
+
+  const closeAndCancel = useCallback((restoreFocus: boolean) => {
+    setOpen(false);
+    if (previewedRef.current) {
+      previewedRef.current = false;
+      void cancelSelectionRefine();
+    }
+    if (restoreFocus) btnRef.current?.focus();
+  }, []);
+
+  const openPopover = () => {
+    setFeather(refine?.feather ?? 0);
+    setMorph(refine?.morph ?? 0);
+    setInvert(refine?.invert ?? false);
+    previewedRef.current = false;
+    setOpen(true);
+  };
+
+  useEffect(
+    () => () => {
+      if (previewedRef.current) {
+        previewedRef.current = false;
+        if (useImageStore.getState().selection?.provisional) {
+          void cancelSelectionRefine();
+        }
+      }
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (!open || !btnRef.current) return;
+    setPos(clampAboveAnchor(btnRef.current.getBoundingClientRect(), REFINE_POP_W, REFINE_POP_H));
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popRef.current?.contains(target) || btnRef.current?.contains(target)) return;
+      closeAndCancel(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAndCancel(true);
+      }
+    };
+    const onResize = () => {
+      if (btnRef.current) {
+        setPos(
+          clampAboveAnchor(btnRef.current.getBoundingClientRect(), REFINE_POP_W, REFINE_POP_H),
+        );
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [open, closeAndCancel]);
+
+  const updatePreview = (nextMorph: number, nextFeather: number, nextInvert = invert) => {
+    setMorph(nextMorph);
+    setFeather(nextFeather);
+    setInvert(nextInvert);
+    previewedRef.current = true;
+    void previewSelectionRefine(nextMorph, nextFeather, nextInvert);
+  };
+
+  const commit = () => {
+    previewedRef.current = false;
+    setOpen(false);
+    void applySelectionRefine(morph, feather, invert);
+    btnRef.current?.focus();
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={styles.capBtn}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={t.selection.refineTitle}
+        onClick={() => (open ? closeAndCancel(false) : openPopover())}
+      >
+        <span>{t.selection.refine}</span>
+        <ChevronDownIcon size={12} strokeWidth={2.2} />
+      </button>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popRef}
+            className={styles.refinePopover}
+            data-popover="true"
+            role="dialog"
+            aria-label={t.selection.refineTitle}
+            style={{ left: pos.left, top: pos.top }}
+          >
+            <h3 className={styles.popTitle}>{t.selection.refineTitle}</h3>
+            <div className={styles.paramRow}>
+              <label htmlFor={featherId} className={styles.paramLabel}>
+                {t.selection.refineFeather}
+              </label>
+              <div className={styles.paramControls}>
+                <input
+                  type="range"
+                  className={styles.paramSlider}
+                  aria-label={t.selection.refineFeather}
+                  min={0}
+                  max={250}
+                  step={1}
+                  value={feather}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) updatePreview(morph, Math.min(250, Math.max(0, v)));
+                  }}
+                />
+                <NumberInput
+                  id={featherId}
+                  value={feather}
+                  min={0}
+                  max={250}
+                  step={0.5}
+                  integer={false}
+                  onValue={(v) => updatePreview(morph, v)}
+                  onSeal={() => undefined}
+                />
+                <span className={styles.paramUnit}>{t.units.px}</span>
+              </div>
+            </div>
+            <div className={styles.paramRow}>
+              <label htmlFor={morphId} className={styles.paramLabel}>
+                {t.selection.refineMorph}
+              </label>
+              <div className={styles.paramControls}>
+                <input
+                  type="range"
+                  className={styles.paramSlider}
+                  aria-label={t.selection.refineMorph}
+                  min={-100}
+                  max={100}
+                  step={1}
+                  value={morph}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) {
+                      updatePreview(Math.min(100, Math.max(-100, Math.round(v))), feather);
+                    }
+                  }}
+                />
+                <NumberInput
+                  id={morphId}
+                  value={morph}
+                  min={-100}
+                  max={100}
+                  step={1}
+                  integer
+                  onValue={(v) => updatePreview(v, feather)}
+                  onSeal={() => undefined}
+                />
+                <span className={styles.paramUnit}>{t.units.px}</span>
+              </div>
+            </div>
+            <label className={styles.refineSwitchRow}>
+              <span>{t.selection.refineInvert}</span>
+              <Switch
+                checked={invert}
+                aria-label={t.selection.refineInvert}
+                onChange={(checked) => updatePreview(morph, feather, checked)}
+              />
+            </label>
+            <div className={styles.refineFooter}>
+              <button
+                type="button"
+                className={styles.resetBtn}
+                onClick={() => updatePreview(0, 0, false)}
+              >
+                {t.selection.refineReset}
+              </button>
+              <span className={styles.refineFooterActions}>
+                <button
+                  type="button"
+                  className={styles.capBtn}
+                  onClick={() => closeAndCancel(true)}
+                >
+                  {t.selection.refineCancel}
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+                  onClick={commit}
+                >
+                  {t.selection.refineApply}
+                </button>
+              </span>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** 案 2A 上段：選択範囲がある間だけ出すアクション帯（1280pt `nowrap`）。 */
+function SelectionActionRow() {
+  return (
+    <div
+      className={`${styles.capsuleRow} ${styles.actionRow}`}
+      role="group"
+      aria-label={t.selection.actionsLabel}
+    >
+      <SelectionAdjustPopover />
+      <button
+        type="button"
+        className={styles.capBtn}
+        title={t.selection.applyFillTitle}
+        onClick={() => {
+          applySelectionFill();
+        }}
+      >
+        {t.selection.applyFill}
+      </button>
+      <button
+        type="button"
+        className={styles.capBtn}
+        title={t.selection.applyEraseTitle}
+        onClick={() => {
+          applySelectionErase();
+        }}
+      >
+        {t.selection.applyErase}
+      </button>
+      <button
+        type="button"
+        className={styles.capBtn}
+        title={t.selection.applyCropTitle}
+        onClick={() => {
+          applySelectionCrop();
+        }}
+      >
+        {t.selection.applyCrop}
+      </button>
+      <span className={styles.capDivider} aria-hidden="true" />
+      <SelectionRefinePopover />
+      <button
+        type="button"
+        className={styles.capBtn}
+        aria-label={t.selection.invertLabel}
+        title={t.selection.invertLabel}
+        onClick={invertSelection}
+      >
+        <span>{t.selection.invert}</span>
+        <span className={styles.capKbd} aria-hidden="true">
+          {t.selection.invertKey}
+        </span>
+      </button>
+      <button
+        type="button"
+        className={styles.capBtn}
+        aria-label={t.selection.clearLabel}
+        title={t.selection.clearLabel}
+        onClick={clearSelection}
+      >
+        <span>{t.selection.clear}</span>
+        <span className={styles.capKbd} aria-hidden="true">
+          {t.selection.clearKey}
+        </span>
+      </button>
+    </div>
+  );
+}
+
 /** アニメの画像のコマ（「3 / 8」と ← →）。 */
 function FrameGroup() {
   const frame = useImageStore((s) => s.frame);
@@ -240,8 +856,9 @@ function CropGroup() {
 }
 
 /**
- * 下のガラスのカプセル（再生バーの位置）：道具の設定。ペンは筆・重ね方・色、消しゴムは筆、塗りつぶしは許容差・
- * つながり方・色、スポイトと手のひらは使い方の一言。アニメの画像はコマを選べる。
+ * 下のガラスのカプセル（再生バーの位置。M21 案 2A コンテキスト 2 段構成）：
+ * - 上段（選択範囲あり・切り抜き／WB スポイト外のときのみ）：選択アクション帯（調整・効果 / 塗る / 消す / 切り抜く｜整える / 反転 / 解除）
+ * - 下段：今の道具の設定（選択 7 道具では左に組み合わせ 4 択・中央に道具別設定・右端に［覆い］(Q)）
  */
 export function ToolSettings() {
   const tool = useToolStore((s) => s.tool);
@@ -249,9 +866,49 @@ export function ToolSettings() {
   const tolerance = useToolStore((s) => s.tolerance);
   const connectivity = useToolStore((s) => s.connectivity);
   const contiguous = useToolStore((s) => s.contiguous);
-  const indexed = useImageStore((s) => s.view?.format === 'indexed8');
+  const selectionAntialias = useToolStore((s) => s.selectionAntialias);
+  const wandTolerance = useToolStore((s) => s.wandTolerance);
+  const wandConnectivity = useToolStore((s) => s.wandConnectivity);
+  const wandContiguous = useToolStore((s) => s.wandContiguous);
+  const colorRangeTolerance = useToolStore((s) => s.colorRangeTolerance);
+  const colorRangeSoftness = useToolStore((s) => s.colorRangeSoftness);
+  const view = useImageStore((s) => s.view);
+  const source = useEditorStore((s) => s.source);
+  const indexed = view?.format === 'indexed8';
+  const colorSpace = view?.colorSpace ?? 'srgb';
+  const crop = useImageStore((s) => s.crop);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
+  const maskPaintMode = useImageStore((s) => s.maskPaintMode);
+  const selection = useImageStore((s) => s.selection);
+  const colorRangeColor = useImageStore((s) => s.colorRangeColor);
   const tools = useToolStore.getState();
+
+  const multiFrame = isMultiFrameImage(view, source);
+  const hasSelection = Boolean(selection?.active && !selection.empty);
+  const showActionRow =
+    !multiFrame && hasSelection && crop === null && wbPick === null && maskPaintMode === null;
+  const showOverlayToggle =
+    !multiFrame &&
+    crop === null &&
+    wbPick === null &&
+    maskPaintMode === null &&
+    (isSelectionTool(tool) || hasSelection);
+
+  const shapeHint =
+    tool === 'selectRect'
+      ? t.selection.rectHint
+      : tool === 'selectEllipse'
+        ? t.selection.ellipseHint
+        : tool === 'selectLasso'
+          ? t.selection.lassoHint
+          : tool === 'selectPolygon'
+            ? t.selection.polygonHint
+            : null;
+
+  const syncIfNonInput = (target: EventTarget | null, host: HTMLElement | null) => {
+    if (target instanceof Element && target.closest('input, textarea, select') !== null) return;
+    syncStageFocus(host);
+  };
 
   return (
     <div
@@ -259,71 +916,216 @@ export function ToolSettings() {
       data-editor-capsule=""
       role="toolbar"
       aria-label={t.toolSettings}
+      onPointerDownCapture={(e) => {
+        if (e.button === 0) syncIfNonInput(e.target, e.currentTarget);
+      }}
+      onClickCapture={(e) => syncIfNonInput(e.target, e.currentTarget)}
     >
-      {wbPick ? (
-        <>
-          <FrameGroup />
-          <span className={styles.hint}>
-            {wbPick.inNodeSpace ? t.whiteBalance.pickingNodeInput : t.whiteBalance.picking}
-          </span>
-          <button
-            type="button"
-            className={styles.pill}
-            onClick={() => void cancelWhiteBalancePick()}
-          >
-            {t.whiteBalance.cancelPick}
-          </button>
-        </>
-      ) : (
-        <>
-          {tool !== 'crop' && <FrameGroup />}
-          {tool === 'crop' && <CropGroup />}
-          {(tool === 'pen' || tool === 'eraser') && <BrushGroup />}
-          {tool === 'pen' && !indexed && (
-            <Segmented
-              label={t.blend}
-              value={blend}
-              options={[
-                { value: 'over', label: t.blendOver },
-                { value: 'replace', label: t.blendReplace },
-              ]}
-              onChange={tools.setBlend}
-            />
-          )}
-          {tool === 'fill' && (
-            <>
-              {!indexed && (
+      {showActionRow && <SelectionActionRow />}
+      <div className={styles.capsuleRow}>
+        {wbPick ? (
+          <>
+            <FrameGroup />
+            <span className={styles.hint}>
+              {wbPick.inNodeSpace ? t.whiteBalance.pickingNodeInput : t.whiteBalance.picking}
+            </span>
+            <button
+              type="button"
+              className={styles.pill}
+              onClick={() => void cancelWhiteBalancePick()}
+            >
+              {t.whiteBalance.cancelPick}
+            </button>
+          </>
+        ) : maskPaintMode ? (
+          <>
+            <SelectBrushGroup />
+            <span className={styles.capDivider} aria-hidden="true" />
+            <MaskOverlayToneButton />
+            <button
+              type="button"
+              className={`${styles.pill} ${styles.pillPrimary}`}
+              onClick={() => stopMaskPaintMode()}
+            >
+              {t.selection.paintMaskDone}
+            </button>
+          </>
+        ) : (
+          <>
+            {tool !== 'crop' && <FrameGroup />}
+            {tool === 'crop' && <CropGroup />}
+
+            {(tool === 'selectRect' ||
+              tool === 'selectEllipse' ||
+              tool === 'selectLasso' ||
+              tool === 'selectPolygon') && (
+              <>
+                <SelectionCombineGroup />
+                <label className={styles.switchLabel}>
+                  <Switch checked={selectionAntialias} onChange={tools.setSelectionAntialias} />
+                  {t.selection.antialias}
+                </label>
+                {shapeHint && <span className={styles.hint}>{shapeHint}</span>}
+              </>
+            )}
+
+            {tool === 'selectWand' && (
+              <>
+                <SelectionCombineGroup />
                 <NumberField
                   label={t.tolerance}
-                  value={tolerance}
+                  value={indexed ? 0 : wandTolerance}
                   min={0}
                   max={255}
-                  onChange={tools.setTolerance}
+                  disabled={indexed}
+                  onChange={tools.setWandTolerance}
                 />
-              )}
+                <Segmented
+                  label={t.connectivity}
+                  value={wandConnectivity}
+                  options={[
+                    { value: 'four', label: t.four },
+                    { value: 'eight', label: t.eight },
+                  ]}
+                  onChange={tools.setWandConnectivity}
+                />
+                <label className={styles.switchLabel} title={t.contiguous}>
+                  <Switch
+                    checked={wandContiguous}
+                    aria-label={t.contiguous}
+                    onChange={tools.setWandContiguous}
+                  />
+                  {t.selection.contiguousShort}
+                </label>
+                {indexed && <span className={styles.hint}>{t.selection.wandIndexedHint}</span>}
+              </>
+            )}
+
+            {tool === 'selectColorRange' && (
+              <>
+                <SelectionCombineGroup />
+                {colorRangeColor ? (
+                  <span
+                    className={styles.colorChip}
+                    role="img"
+                    style={{
+                      backgroundColor: cssColor(
+                        [colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255],
+                        colorSpace,
+                      ),
+                    }}
+                    title={t.selection.baseColorLabel(
+                      toHex([colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255]),
+                    )}
+                    aria-label={t.selection.baseColorLabel(
+                      toHex([colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255]),
+                    )}
+                  />
+                ) : (
+                  <span className={styles.hint}>{t.selection.colorRangeHint}</span>
+                )}
+                <NumberField
+                  label={t.tolerance}
+                  value={colorRangeTolerance}
+                  min={0}
+                  max={255}
+                  onChange={(v) => {
+                    tools.setColorRangeTolerance(v);
+                    void updateColorRangeSliders(
+                      v,
+                      useToolStore.getState().colorRangeSoftness,
+                      true,
+                    );
+                  }}
+                  onSeal={() => {
+                    const st = useToolStore.getState();
+                    void updateColorRangeSliders(
+                      st.colorRangeTolerance,
+                      st.colorRangeSoftness,
+                      false,
+                    );
+                  }}
+                />
+                <NumberField
+                  label={t.selection.softness}
+                  value={colorRangeSoftness}
+                  min={0}
+                  max={255}
+                  onChange={(v) => {
+                    tools.setColorRangeSoftness(v);
+                    void updateColorRangeSliders(
+                      useToolStore.getState().colorRangeTolerance,
+                      v,
+                      true,
+                    );
+                  }}
+                  onSeal={() => {
+                    const st = useToolStore.getState();
+                    void updateColorRangeSliders(
+                      st.colorRangeTolerance,
+                      st.colorRangeSoftness,
+                      false,
+                    );
+                  }}
+                />
+              </>
+            )}
+
+            {tool === 'selectBrush' && <SelectBrushGroup />}
+
+            {(tool === 'pen' || tool === 'eraser') && <BrushGroup />}
+            {tool === 'pen' && !indexed && (
               <Segmented
-                label={t.connectivity}
-                value={connectivity}
+                label={t.blend}
+                value={blend}
                 options={[
-                  { value: 'four', label: t.four },
-                  { value: 'eight', label: t.eight },
+                  { value: 'over', label: t.blendOver },
+                  { value: 'replace', label: t.blendReplace },
                 ]}
-                onChange={tools.setConnectivity}
+                onChange={tools.setBlend}
               />
-              <label className={styles.switchLabel}>
-                <Switch checked={contiguous} onChange={tools.setContiguous} />
-                {t.contiguous}
-              </label>
-            </>
-          )}
-          {(tool === 'pen' || tool === 'fill' || tool === 'eyedropper') && <ColorGroup />}
-          {tool === 'eyedropper' && <span className={styles.hint}>{t.eyedropperHint}</span>}
-          {tool === 'hand' && <span className={styles.hint}>{t.handHint}</span>}
-          {indexed && (tool === 'pen' || tool === 'fill') && (
-            <span className={styles.hint}>{t.indexedHint}</span>
-          )}
-        </>
-      )}
+            )}
+            {tool === 'fill' && (
+              <>
+                {!indexed && (
+                  <NumberField
+                    label={t.tolerance}
+                    value={tolerance}
+                    min={0}
+                    max={255}
+                    onChange={tools.setTolerance}
+                  />
+                )}
+                <Segmented
+                  label={t.connectivity}
+                  value={connectivity}
+                  options={[
+                    { value: 'four', label: t.four },
+                    { value: 'eight', label: t.eight },
+                  ]}
+                  onChange={tools.setConnectivity}
+                />
+                <label className={styles.switchLabel}>
+                  <Switch checked={contiguous} onChange={tools.setContiguous} />
+                  {t.contiguous}
+                </label>
+              </>
+            )}
+            {(tool === 'pen' || tool === 'fill' || tool === 'eyedropper') && <ColorGroup />}
+            {tool === 'eyedropper' && <span className={styles.hint}>{t.eyedropperHint}</span>}
+            {tool === 'hand' && <span className={styles.hint}>{t.handHint}</span>}
+            {indexed && (tool === 'pen' || tool === 'fill') && (
+              <span className={styles.hint}>{t.indexedHint}</span>
+            )}
+            {showOverlayToggle && (
+              <>
+                <span className={styles.capDivider} aria-hidden="true" />
+                <MaskOverlayToggle />
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -78,6 +78,7 @@ pub struct InputValue {
 }
 
 /// 計画の中のノード 1 つ。計画どうし（版の違う計画・プレビューの段）で `Arc` のまま共有する。
+#[derive(Clone)]
 struct PlannedNode {
     id: NodeId,
     op: Arc<dyn DynOp>,
@@ -219,6 +220,16 @@ impl Plan {
             .iter()
             .find(|n| n.id == id)
             .map(|n| n.inputs.as_slice())
+    }
+
+    /// 指定したノードのプレビュー段（0 は等倍、1〜MAX_LEVEL は縮小段）。
+    pub fn node_level(&self, id: NodeId) -> Option<u8> {
+        self.nodes.iter().find(|n| n.id == id).map(|n| n.level)
+    }
+
+    /// 指定したノードの操作 ID。
+    pub fn node_op_id(&self, id: NodeId) -> Option<&'static str> {
+        self.nodes.iter().find(|n| n.id == id).map(|n| n.op.id())
     }
 
     /// ノード i を描いたあとに落とす値の ID（最後の使い手の表。テストと、計画を作り直す実行器が照らす）。

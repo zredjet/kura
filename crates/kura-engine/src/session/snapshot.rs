@@ -597,6 +597,18 @@ impl Snapshot {
             .map(|n| NodeView::of(n))
     }
 
+    /// 出力 0 から入力 0 をたどる背骨主鎖のノード ID 列（起点側 → 出力 0 側）を返す。
+    pub fn backbone_chain(&self) -> Result<Vec<NodeId>, EngineError> {
+        let refs: Vec<(NodeId, &str, &[PortRef])> = self
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.op.as_ref(), n.inputs.as_ref()))
+            .collect();
+        let (_, chain) =
+            crate::doc::backbone_chain_refs(&self.head.inputs, &refs, &self.head.outputs)?;
+        Ok(chain)
+    }
+
     /// ID のノードの位置と中身。
     pub(crate) fn find(&self, id: NodeId) -> Option<(usize, &Arc<SNode>)> {
         self.nodes.iter().enumerate().find(|(_, n)| n.id == id)

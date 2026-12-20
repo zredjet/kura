@@ -18,7 +18,8 @@ use serde_json::{Map, Value};
 use crate::digest::canonical_len_within;
 use crate::doc::{
     FormatChoice, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES, MAX_USER_NODE_ID, NodeId,
-    OutputSpec, PortRef, SCHEMA,
+    OutputSpec, PortRef, SCHEMA, backbone_chain_refs, backbone_unit_refs,
+    check_exclusive_backbone_consumer, topo_dfs_indices,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::op::{self, OpStatus, Registry, Resolved};
@@ -153,85 +154,6 @@ fn replace_node(
     Ok(snap)
 }
 
-/// ノード列を決定的な深さ優先トポロジ順（後行順）の添字列へ整列し、循環や未知ノード参照があれば `BadGraph` を返す。
-/// `render::dfs_order` と同じ規則（出力から順に入力ポート順で深さ優先）で並び替え、未到達ノードも
-/// 同じ反復 3 色 DFS で循環検査しつつ有効な位相順へ並べる（深い鎖でもスタックあふれしない）。
-fn topo_dfs_indices(
-    nodes: &[(NodeId, &[PortRef])],
-    outputs: &[OutputSpec],
-) -> Result<Vec<usize>, EngineError> {
-    let n = nodes.len();
-    let index_of: BTreeMap<NodeId, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, (id, _))| (*id, i))
-        .collect();
-    // 0: 未訪問, 1: スタック上（展開中）, 2: 排出済み
-    let mut state = vec![0u8; n];
-    let mut order = Vec::with_capacity(n);
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    let visit_root = |root: usize,
-                      state: &mut [u8],
-                      order: &mut Vec<usize>,
-                      stack: &mut Vec<(usize, usize)>|
-     -> Result<(), EngineError> {
-        if state[root] != 0 {
-            return Ok(());
-        }
-        state[root] = 1;
-        stack.push((root, 0));
-        while let Some((idx, dep_pos)) = stack.last_mut() {
-            let cur = *idx;
-            let inputs = nodes[cur].1;
-            if *dep_pos < inputs.len() {
-                let port = inputs[*dep_pos];
-                *dep_pos += 1;
-                if let PortRef::Node { id: dep_id } = port {
-                    let Some(&dep_idx) = index_of.get(&dep_id) else {
-                        return Err(bad_graph(format!(
-                            "ノード {} が存在しないノード {} を参照しています",
-                            nodes[cur].0.0, dep_id.0
-                        )));
-                    };
-                    match state[dep_idx] {
-                        0 => {
-                            state[dep_idx] = 1;
-                            stack.push((dep_idx, 0));
-                        }
-                        1 => {
-                            return Err(bad_graph(format!(
-                                "ノード {} の接続に循環参照があります",
-                                nodes[cur].0.0
-                            )));
-                        }
-                        _ => {}
-                    }
-                }
-            } else {
-                state[cur] = 2;
-                order.push(cur);
-                stack.pop();
-            }
-        }
-        Ok(())
-    };
-    for out in outputs {
-        if let PortRef::Node { id } = out.from {
-            let Some(&root) = index_of.get(&id) else {
-                return Err(bad_graph(format!(
-                    "出力 {} が存在しないノード {} を参照しています",
-                    out.id.0, id.0
-                )));
-            };
-            visit_root(root, &mut state, &mut order, &mut stack)?;
-        }
-    }
-    for i in 0..n {
-        visit_root(i, &mut state, &mut order, &mut stack)?;
-    }
-    Ok(order)
-}
-
 /// `Arc<SNode>` を複製せずに DFS トポロジ順へ並べ替える。
 fn reorder_snodes(
     nodes: Vec<Arc<SNode>>,
@@ -251,41 +173,45 @@ fn apply_order(nodes: Vec<Arc<SNode>>, order: Vec<usize>) -> Vec<Arc<SNode>> {
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
-/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力に着く主鎖）を
-/// `(起点の文書の入力ポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
-/// 出力がない、または入力 0 をたどって文書の入力に着かない（0 入力操作が背骨の根にある等）なら `BadGraph`。
-fn backbone_chain(cur: &Snapshot) -> Result<(PortRef, Vec<NodeId>), EngineError> {
-    let not_backbone = || {
-        bad_graph(
-            "出力 0 から入力 0 をたどって文書の入力に着かない文書には、背骨の構造の手を当てられません",
-        )
-    };
-    let out0 = cur.head.outputs.first().ok_or_else(not_backbone)?;
-    let by_id: BTreeMap<NodeId, &Arc<SNode>> = cur.nodes.iter().map(|n| (n.id, n)).collect();
-    let mut at = out0.from;
-    let mut chain = Vec::new();
-    for _ in 0..=cur.nodes.len() {
-        match at {
-            PortRef::Input { id } => {
-                if !cur.head.inputs.iter().any(|s| s.id == id) {
-                    return Err(not_backbone());
-                }
-                chain.reverse();
-                return Ok((at, chain));
+/// `Snapshot` の全ノード参照ビュー（`doc` の背骨単位ヘルパーへ渡す用）。
+fn snapshot_refs(cur: &Snapshot) -> Vec<(NodeId, &str, &[PortRef])> {
+    cur.nodes
+        .iter()
+        .map(|n| (n.id, n.op.as_ref(), n.inputs.as_ref()))
+        .collect()
+}
+
+/// ポート単位の張り替え表から、入力が実際に変わるノードだけの新しい入力列を作る（変わらないノードは `Arc` 共有）。
+fn collect_rewired_inputs(
+    cur: &Snapshot,
+    rewires: &BTreeMap<(NodeId, usize), PortRef>,
+) -> BTreeMap<NodeId, Vec<PortRef>> {
+    let mut updated = BTreeMap::new();
+    if rewires.is_empty() {
+        return updated;
+    }
+    for n in cur.nodes.iter() {
+        let mut changed = false;
+        let mut ins = Vec::with_capacity(n.inputs.len());
+        for (k, &orig) in n.inputs.iter().enumerate() {
+            let next = rewires.get(&(n.id, k)).copied().unwrap_or(orig);
+            if next != orig {
+                changed = true;
             }
-            PortRef::Node { id } => {
-                let Some(node) = by_id.get(&id) else {
-                    return Err(not_backbone());
-                };
-                let Some(&first_in) = node.inputs.first() else {
-                    return Err(not_backbone());
-                };
-                chain.push(id);
-                at = first_in;
-            }
+            ins.push(next);
+        }
+        if changed {
+            updated.insert(n.id, ins);
         }
     }
-    Err(not_backbone())
+    updated
+}
+
+/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力に着く主鎖）を
+/// `(起点の文書の入力ポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
+fn backbone_chain(cur: &Snapshot) -> Result<(PortRef, Vec<NodeId>), EngineError> {
+    let refs = snapshot_refs(cur);
+    backbone_chain_refs(&cur.head.inputs, &refs, &cur.head.outputs)
 }
 
 /// `next_id` と出力 0 の from を替えた頭（同じなら元の頭を共有する）。
@@ -586,32 +512,27 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 Some(&prev_id) => PortRef::Node { id: prev_id },
                 None => source,
             };
-            let succ = chain.get(*at).copied();
             let mut new_inputs = Vec::with_capacity(1 + extra_inputs.len());
             new_inputs.push(prev);
             new_inputs.extend(extra_inputs.iter().copied());
 
-            // 形（循環検査・DFS 順）を canonical(params) より先に確かめる
-            let succ_inputs: Option<Vec<PortRef>> = succ.and_then(|sid| {
-                cur.nodes.iter().find(|n| n.id == sid).map(|n| {
-                    let mut v = Vec::with_capacity(n.inputs.len().max(1));
-                    v.push(PortRef::Node { id });
-                    v.extend(n.inputs.iter().skip(1).copied());
-                    v
-                })
-            });
+            // 形（BackboneUnit 検証・循環検査・DFS 順）を canonical(params) より先に確かめる
+            let mut rewires: BTreeMap<(NodeId, usize), PortRef> = BTreeMap::new();
             let mut outputs = cur.head.outputs.clone();
-            if succ.is_none()
-                && let Some(o) = outputs.first_mut()
-            {
+            if *at < chain.len() {
+                let refs = snapshot_refs(cur);
+                let succ_unit = backbone_unit_refs(&refs, &cur.head.outputs, source, &chain, *at)?;
+                for (nid, port_idx) in succ_unit.entry_ports {
+                    rewires.insert((nid, port_idx), PortRef::Node { id });
+                }
+            } else if let Some(o) = outputs.first_mut() {
                 o.from = PortRef::Node { id };
             }
+            let updated_inputs = collect_rewired_inputs(cur, &rewires);
             let order = {
                 let mut specs: Vec<(NodeId, &[PortRef])> = Vec::with_capacity(cur.nodes.len() + 1);
                 for n in cur.nodes.iter() {
-                    if Some(n.id) == succ
-                        && let Some(ref ins) = succ_inputs
-                    {
+                    if let Some(ins) = updated_inputs.get(&n.id) {
                         specs.push((n.id, ins.as_slice()));
                     } else {
                         specs.push((n.id, n.inputs.as_ref()));
@@ -636,9 +557,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             let node = Arc::new(upgraded(reg, &built)?.unwrap_or(built));
             let mut nodes = Vec::with_capacity(cur.nodes.len() + 1);
             for n in cur.nodes.iter() {
-                if Some(n.id) == succ
-                    && let Some(ref ins) = succ_inputs
-                {
+                if let Some(ins) = updated_inputs.get(&n.id) {
                     nodes.push(Arc::new(n.with_inputs(Arc::from(ins.as_slice()))?));
                 } else {
                     nodes.push(Arc::clone(n));
@@ -670,50 +589,49 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                     node.0
                 )));
             };
-            let prev = if pos == 0 {
-                source
+            let refs = snapshot_refs(cur);
+            let unit = backbone_unit_refs(&refs, &cur.head.outputs, source, &chain, pos)?;
+            let mut rewires: BTreeMap<(NodeId, usize), PortRef> = BTreeMap::new();
+            let out0 = if pos + 1 < chain.len() {
+                let succ_unit =
+                    backbone_unit_refs(&refs, &cur.head.outputs, source, &chain, pos + 1)?;
+                check_exclusive_backbone_consumer(
+                    &refs,
+                    &cur.head.outputs,
+                    &unit.nodes,
+                    *node,
+                    Some(&succ_unit.entry_ports),
+                )?;
+                for (nid, port_idx) in succ_unit.entry_ports {
+                    rewires.insert((nid, port_idx), unit.prev);
+                }
+                cur.head
+                    .outputs
+                    .first()
+                    .map(|o| o.from)
+                    .unwrap_or(unit.prev)
             } else {
-                PortRef::Node { id: chain[pos - 1] }
+                check_exclusive_backbone_consumer(
+                    &refs,
+                    &cur.head.outputs,
+                    &unit.nodes,
+                    *node,
+                    None,
+                )?;
+                unit.prev
             };
-            let succ = chain.get(pos + 1).copied();
-            let r = PortRef::Node { id: *node };
-            let read_elsewhere = cur.nodes.iter().any(|n| {
-                n.id != *node
-                    && n.inputs
-                        .iter()
-                        .enumerate()
-                        .any(|(k, x)| *x == r && !(k == 0 && Some(n.id) == succ))
-            }) || cur
-                .head
-                .outputs
-                .iter()
-                .enumerate()
-                .any(|(oi, o)| o.from == r && !(oi == 0 && succ.is_none()));
-            if read_elsewhere {
-                return Err(bad_graph(format!(
-                    "ノード {} は、ほかの枝・2 つ目からの入力・ほかの出力から参照されているため消せません",
-                    node.0
-                )));
-            }
-            let mut nodes = Vec::with_capacity(cur.nodes.len().saturating_sub(1));
+            let updated_inputs = collect_rewired_inputs(cur, &rewires);
+            let mut nodes = Vec::with_capacity(cur.nodes.len().saturating_sub(unit.nodes.len()));
             for n in cur.nodes.iter() {
-                if n.id == *node {
+                if unit.nodes.contains(&n.id) {
                     continue;
                 }
-                if Some(n.id) == succ {
-                    let mut inputs = Vec::with_capacity(n.inputs.len().max(1));
-                    inputs.push(prev);
-                    inputs.extend(n.inputs.iter().skip(1).copied());
-                    nodes.push(Arc::new(n.with_inputs(Arc::from(inputs))?));
+                if let Some(ins) = updated_inputs.get(&n.id) {
+                    nodes.push(Arc::new(n.with_inputs(Arc::from(ins.as_slice()))?));
                 } else {
                     nodes.push(Arc::clone(n));
                 }
             }
-            let out0 = if succ.is_none() {
-                prev
-            } else {
-                cur.head.outputs.first().map(|o| o.from).unwrap_or(prev)
-            };
             let head = head_with(&cur.head, cur.head.next_id, out0)?;
             let ordered = reorder_snodes(nodes, &head.outputs)?;
             sized(head, ordered).map(Outcome::of)
@@ -738,27 +656,64 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             if *to == from_pos {
                 return Ok(Outcome::of(cur.clone()));
             }
-            let mut new_chain = chain;
+            let refs = snapshot_refs(cur);
+            let moved_unit =
+                backbone_unit_refs(&refs, &cur.head.outputs, source, &chain, from_pos)?;
+            if from_pos + 1 < chain.len() {
+                let old_succ_unit =
+                    backbone_unit_refs(&refs, &cur.head.outputs, source, &chain, from_pos + 1)?;
+                check_exclusive_backbone_consumer(
+                    &refs,
+                    &cur.head.outputs,
+                    &moved_unit.nodes,
+                    *node,
+                    Some(&old_succ_unit.entry_ports),
+                )?;
+            } else {
+                check_exclusive_backbone_consumer(
+                    &refs,
+                    &cur.head.outputs,
+                    &moved_unit.nodes,
+                    *node,
+                    None,
+                )?;
+            }
+
+            let mut new_chain = chain.clone();
             let moved = new_chain.remove(from_pos);
             new_chain.insert(*to, moved);
 
-            let mut new_in0: BTreeMap<NodeId, PortRef> = BTreeMap::new();
-            let mut prev = source;
-            for &id in &new_chain {
-                new_in0.insert(id, prev);
-                prev = PortRef::Node { id };
+            let mut old_prev: BTreeMap<NodeId, PortRef> = BTreeMap::new();
+            let mut p = source;
+            for &id in &chain {
+                old_prev.insert(id, p);
+                p = PortRef::Node { id };
             }
-            let out0 = prev;
+            let mut new_prev: BTreeMap<NodeId, PortRef> = BTreeMap::new();
+            let mut p = source;
+            for &id in &new_chain {
+                new_prev.insert(id, p);
+                p = PortRef::Node { id };
+            }
+            let out0 = p;
 
+            let mut rewires: BTreeMap<(NodeId, usize), PortRef> = BTreeMap::new();
+            for (old_idx, &cid) in chain.iter().enumerate() {
+                if let (Some(&op), Some(&np)) = (old_prev.get(&cid), new_prev.get(&cid))
+                    && op != np
+                {
+                    let unit =
+                        backbone_unit_refs(&refs, &cur.head.outputs, source, &chain, old_idx)?;
+                    for (nid, port_idx) in unit.entry_ports {
+                        rewires.insert((nid, port_idx), np);
+                    }
+                }
+            }
+            let updated_inputs = collect_rewired_inputs(cur, &rewires);
             let mut nodes = Vec::with_capacity(cur.nodes.len());
             for n in cur.nodes.iter() {
-                if let Some(&want) = new_in0.get(&n.id)
-                    && n.inputs.first() != Some(&want)
-                {
-                    let mut inputs = Vec::with_capacity(n.inputs.len().max(1));
-                    inputs.push(want);
-                    inputs.extend(n.inputs.iter().skip(1).copied());
-                    nodes.push(Arc::new(n.with_inputs(Arc::from(inputs))?));
+                if let Some(ins) = updated_inputs.get(&n.id) {
+                    nodes.push(Arc::new(n.with_inputs(Arc::from(ins.as_slice()))?));
                 } else {
                     nodes.push(Arc::clone(n));
                 }

@@ -107,12 +107,13 @@ function result(over: Partial<EditStepResultDto> = {}): EditStepResultDto {
     doc: { base: 1, order: useEditorStore.getState().doc.order, nodes: [], outputs: null },
     view: { type: 'shown', view: viewDto() },
     notices: [],
+    selection: null,
     ...over,
   };
 }
 
 function node(id: number) {
-  return { id, op: 'audio.gain', v: 1, enabled: true, params: { db: 0 }, log: null };
+  return { id, op: 'audio.gain', v: 1, enabled: true, inputs: [], params: { db: 0 }, log: null };
 }
 
 function opened(session: string, over: Partial<EditStepResultDto> = {}) {

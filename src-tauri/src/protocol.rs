@@ -16,7 +16,9 @@ use kura_core::asset::{pcm, wave};
 use kura_core::edit::EngineServices;
 use kura_core::edit::editor::audio::peaks as edit_audio_peaks;
 use kura_core::edit::editor::audio::serve as edit_audio;
-use kura_core::edit::editor::{CompareTileRequest, TileFormat, TileRequest, tile};
+use kura_core::edit::editor::{
+    CompareTileRequest, MaskTileRequest, SelectionTileRequest, TileFormat, TileRequest, tile,
+};
 use kura_core::library::Layout;
 use kura_core::serve::{
     ALLOWED_METHODS, Admit, AppOrigin, RangeRequest, Route, admit, content_type, parse_range,
@@ -329,6 +331,40 @@ fn answer(
         };
         return edit_compare_response(served, &req, route.cache_control(), head);
     }
+    if let Route::EditSelection {
+        session,
+        generation,
+        level,
+        tx,
+        ty,
+    } = &route
+    {
+        let req = SelectionTileRequest {
+            session,
+            generation: *generation,
+            level: *level,
+            tx: *tx,
+            ty: *ty,
+        };
+        return edit_selection_response(served, &req, route.cache_control(), head);
+    }
+    if let Route::EditMask {
+        session,
+        key,
+        level,
+        tx,
+        ty,
+    } = &route
+    {
+        let req = MaskTileRequest {
+            session,
+            key,
+            level: *level,
+            tx: *tx,
+            ty: *ty,
+        };
+        return edit_mask_response(served, &req, route.cache_control(), head);
+    }
     let Some(file) = resolve(served.layout, &route) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -478,6 +514,60 @@ fn edit_compare_response(
         TileFormat::Rgba => "application/octet-stream",
     };
     bytes_response(body, content_type, cache_control, head)
+}
+
+/// 画像エディタの選択範囲マスクタイル（`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`）を生 `Gray8` で返す。
+fn edit_selection_response(
+    served: &Served<'_>,
+    req: &SelectionTileRequest<'_>,
+    cache_control: Option<&str>,
+    head: bool,
+) -> Response<Vec<u8>> {
+    let Some(engine) = served.engine else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let body = match tile::serve_selection(engine, req) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::debug!(
+                %err,
+                session = req.session,
+                generation = req.generation,
+                "kura:// の選択範囲タイルを返せません"
+            );
+            let code =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return empty(code);
+        }
+    };
+    bytes_response(body, "application/octet-stream", cache_control, head)
+}
+
+/// 画像エディタの確定済みマスク枝タイル（`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）を生 `Gray8` で返す。
+fn edit_mask_response(
+    served: &Served<'_>,
+    req: &MaskTileRequest<'_>,
+    cache_control: Option<&str>,
+    head: bool,
+) -> Response<Vec<u8>> {
+    let Some(engine) = served.engine else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let body = match tile::serve_mask(engine, req) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::debug!(
+                %err,
+                session = req.session,
+                key = req.key,
+                "kura:// のマスクタイルを返せません"
+            );
+            let code =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return empty(code);
+        }
+    };
+    bytes_response(body, "application/octet-stream", cache_control, head)
 }
 
 /// main への応答すべて（エラーを含む）に、ACAO・ACEH・`CSP: sandbox`・`nosniff` を付ける。
@@ -1568,5 +1658,233 @@ mod tests {
         ] {
             assert!(csp.contains(needed), "{needed}: {csp}");
         }
+    }
+
+    /// 選択範囲マスクタイル（`/edit/{s}/selection/{gen}/{level}/{tx}/{ty}`）と確定マスク枝タイル（`/edit/{s}/mask/{key}/{level}/{tx}/{ty}`）：
+    /// 非空タイルは 200（`application/octet-stream`・`immutable`・§4.1 の 4 ヘッダ・HEAD 対応）、`Tile::Zero`・古い世代・範囲外・
+    /// 未知セッション・閉鎖後は 404、エンジンなしは 503、main 以外の WebView は 403。
+    #[test]
+    fn edit_selection_and_mask_tiles_are_served_immutable_and_404_on_zero_or_stale() {
+        use kura_core::edit::editor::{
+            self, EditorEnv, ImageViewport, MaskViewOutcome, OpenRequest, SelectionCombineMode,
+            SelectionOp, SelectionOpOutcome, Step, Viewport,
+        };
+        use kura_core::import::{ImportInput, ImportOptions, start_import};
+        use kura_engine::geom::FixedRect;
+        use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
+        use kura_engine::testgen::InputGen;
+        use kura_engine::value::PixelFormat;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let img = InputGen::PixelSprite {
+            w: 320,
+            h: 320,
+            fmt: PixelFormat::Rgba8,
+            seed: 42,
+        }
+        .generate()
+        .unwrap();
+        let png = kura_core::edit::CodecSet::pinned()
+            .encode_bytes(&img, "png", &serde_json::json!({}), &kura_engine::NoMonitor)
+            .unwrap()
+            .0;
+        std::fs::write(src.join("a.png"), png).unwrap();
+
+        let services = kura_core::library::Services::new(Arc::new(kura_core::media::NoBackend))
+            .with_engine(Arc::new(Factory));
+        let session = kura_core::library::LibrarySession::create(
+            &dir.path().join("L"),
+            Arc::new(|_| {}),
+            services,
+        )
+        .unwrap();
+        start_import(
+            session.jobs(),
+            &ImportInput {
+                paths: vec![src.join("a.png")],
+                options: ImportOptions::default(),
+            },
+        )
+        .unwrap();
+        assert!(session.jobs().wait_idle(std::time::Duration::from_secs(30)));
+        let item_id: i64 = session
+            .library()
+            .db()
+            .read(|c| {
+                c.query_row("SELECT id FROM items LIMIT 1", [], |r| r.get(0))
+                    .map_err(Into::into)
+            })
+            .unwrap();
+
+        let env = EditorEnv::of(&session).unwrap();
+        let opened = editor::open(
+            &env,
+            &OpenRequest {
+                item_id,
+                viewport: Viewport::whole(),
+                from_draft: false,
+            },
+        )
+        .unwrap();
+        let s = opened.session;
+
+        // 左上タイル (0,0) のみ矩形選択 → (1,0) は Tile::Zero
+        let sel = match editor::selection_op(
+            &env,
+            &s,
+            SelectionOp::Shape {
+                kind: ShapeKind::Rect,
+                rect: FixedRect {
+                    x: 10 * 256,
+                    y: 20 * 256,
+                    w: 40 * 256,
+                    h: 30 * 256,
+                },
+                path: Vec::new(),
+                fill_rule: FillRule::Nonzero,
+                antialias: true,
+                combine: SelectionCombineMode::Replace,
+                preview: false,
+            },
+            &ImageViewport::whole(),
+        )
+        .unwrap()
+        {
+            SelectionOpOutcome::Shown(v) => *v,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let g = sel.generation;
+
+        let origin = release();
+        let with = Served {
+            layout: session.library().layout(),
+            engine: session.engine(),
+        };
+        let without = Served {
+            layout: session.library().layout(),
+            engine: None,
+        };
+        let get = |served: &Served<'_>, path: String| {
+            reply(Some(served), &request("GET", &path, &[]), &origin, false)
+        };
+
+        // 200 GET（生 Gray8 64 KiB + immutable + 4 ヘッダ）
+        let ok = get(&with, format!("/edit/{s}/selection/{g}/0/0/0"));
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            ok.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert_decorated(&ok, &origin, "selection 200");
+        assert_eq!(ok.body().len(), 256 * 256);
+        assert_eq!(ok.body()[20 * 256 + 10], 255);
+        assert_eq!(ok.body()[0], 0);
+
+        // 200 HEAD（本文空・Content-Length 正確）
+        let head = reply(
+            Some(&with),
+            &request("HEAD", &format!("/edit/{s}/selection/{g}/0/0/0"), &[]),
+            &origin,
+            true,
+        );
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.body().is_empty());
+        assert_eq!(head.headers().get(header::CONTENT_LENGTH).unwrap(), "65536");
+        assert_decorated(&head, &origin, "selection HEAD");
+
+        // 404 / 503 境界
+        for (what, served, path, status) in [
+            (
+                "Tile::Zero 空タイル",
+                &with,
+                format!("/edit/{s}/selection/{g}/0/1/0"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "古い世代",
+                &with,
+                format!("/edit/{s}/selection/{}/0/0/0", g + 1),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "違う段",
+                &with,
+                format!("/edit/{s}/selection/{g}/1/0/0"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "範囲外タイル",
+                &with,
+                format!("/edit/{s}/selection/{g}/0/9/9"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "未知セッション",
+                &with,
+                format!("/edit/deadbeef/selection/{g}/0/0/0"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "エンジンなし",
+                &without,
+                format!("/edit/{s}/selection/{g}/0/0/0"),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let r = get(served, path);
+            assert_eq!(r.status(), status, "{what}");
+            assert_decorated(&r, &origin, what);
+        }
+
+        // main でない WebView は 403
+        let req = request("GET", &format!("/edit/{s}/selection/{g}/0/0/0"), &[]);
+        let Gate::Done(r) = gate("other-webview", &req, &origin) else {
+            panic!("main 以外の WebView の /edit/selection を受け付けました");
+        };
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+        // 選択を適用して確定マスク枝の /edit/{s}/mask/{key}/{level}/{tx}/{ty} も検証
+        let applied = editor::step(
+            &env,
+            &s,
+            vec![Step::ApplySelectionAdjust {
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: serde_json::json!({ "ev": 0.5 }),
+                at: None,
+            }],
+            &Viewport::whole(),
+        )
+        .unwrap();
+        let blend_id = applied.created[0];
+        let mv = match editor::mask_view(&env, &s, blend_id, &ImageViewport::whole()).unwrap() {
+            MaskViewOutcome::Shown(v) => *v,
+            other => panic!("mask_view failed: {other:?}"),
+        };
+        let mask_ok = get(&with, format!("/edit/{s}/mask/{}/0/0/0", mv.key));
+        assert_eq!(mask_ok.status(), StatusCode::OK);
+        assert_eq!(
+            mask_ok.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(mask_ok.body().len(), 256 * 256);
+        assert_eq!(
+            get(&with, format!("/edit/{s}/mask/{}/0/1/0", mv.key)).status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // 閉じたら 404
+        editor::close(session.engine().unwrap(), &s);
+        assert_eq!(
+            get(&with, format!("/edit/{s}/mask/{}/0/0/0", mv.key)).status(),
+            StatusCode::NOT_FOUND
+        );
+        session.close();
     }
 }
