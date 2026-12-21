@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import {
+  type AppError,
   commands,
   type EntriesUpdatedDto,
   type EntryPatchDto,
@@ -12,7 +13,7 @@ import {
   type SelectionInfoDto,
   type TrashEmptiedDto,
 } from './bindings';
-import { unwrap } from './result';
+import { IpcError, unwrap } from './result';
 
 export type {
   EntriesUpdatedDto,
@@ -123,18 +124,32 @@ export interface ListOptions {
   sort?: ItemSort;
 }
 
+/** 生 `invoke` が返すプレーンな `AppError`（`{ code, message }`）かどうかを判定する。 */
+function isAppError(error: unknown): error is AppError {
+  if (typeof error !== 'object' || error === null) return false;
+  const record = error as Record<string, unknown>;
+  return typeof record.code === 'string' && typeof record.message === 'string';
+}
+
 /** 一覧の ID・縦横比・日付のグループを取る。 */
 export async function queryIds(
   view: ListView = { kind: 'all' },
   options: ListOptions = {},
 ): Promise<IdList> {
-  const buffer = await invoke<ArrayBuffer>('items_query_ids', {
-    utcOffsetMinutes: utcOffsetMinutes(),
-    view,
-    collapseUnits: options.collapseUnits ?? false,
-    query: options.query ?? null,
-    sort: options.sort ?? null,
-  });
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await invoke<ArrayBuffer>('items_query_ids', {
+      utcOffsetMinutes: utcOffsetMinutes(),
+      view,
+      collapseUnits: options.collapseUnits ?? false,
+      query: options.query ?? null,
+      sort: options.sort ?? null,
+    });
+  } catch (error: unknown) {
+    if (error instanceof Error) throw error;
+    if (isAppError(error)) throw new IpcError(error);
+    throw error;
+  }
   return parseIdList(buffer);
 }
 

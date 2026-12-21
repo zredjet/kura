@@ -6,7 +6,8 @@
  *
  * | キー | 動き |
  * |---|---|
- * | B・E・G・I・H・C | ペン・消しゴム・塗りつぶし・スポイト・手のひら・切り抜き |
+ * | V・B・E・G・I・H・C | 移動・ペン・消しゴム・塗りつぶし・スポイト・手のひら・切り抜き |
+ * | 移動ツールの間（キャンバス側）：矢印（⇧ で 10px） | 選択レイヤーを 1px / 10px 移動（`merge`） |
  * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル。L は再送除外） |
  * | Q | 覆い表示切替 |
  * | ⌘A・⌘D・⇧⌘I | すべて選択・選択解除・選択範囲を反転（⌘I 情報パネルと非衝突） |
@@ -28,8 +29,10 @@ import {
   activateSelectionToolGroup,
   applySelectionErase,
   cancelCrop,
+  cancelLayerTransformDrag,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
+  canUseEraser,
   clearNodeMaskOverlay,
   clearSelection,
   commitSelectionPolygon,
@@ -39,7 +42,9 @@ import {
   editorZoom,
   invertSelection,
   isDraggingSelectionDraft,
+  isMultiFrameImage,
   nudgeCropRect,
+  nudgeSelectedLayer,
   popSelectionPolygonPoint,
   selectAllImage,
   selectTool,
@@ -54,9 +59,9 @@ import {
   useImageStore,
 } from './imageStore';
 import { type EditorTool, type SelectionToolGroup, useToolStore } from './toolStore';
-import { formatCanBeTransparent } from './viewMath';
 
 const TOOL_KEYS: Record<string, EditorTool> = {
+  v: 'move',
   b: 'pen',
   e: 'eraser',
   g: 'fill',
@@ -177,6 +182,9 @@ function preDown(e: KeyboardEvent): boolean {
         cancelSelectionDraft();
         return true;
       }
+      if (cancelLayerTransformDrag()) {
+        return true;
+      }
       if (s.maskPaintMode) {
         stopMaskPaintMode();
         return true;
@@ -200,7 +208,13 @@ function preDown(e: KeyboardEvent): boolean {
   }
   if (!isCompareHoldKeyDown(e)) return false;
   if (isReplayed(e) || isParamDragging()) return false;
-  if (s.crop || s.drawing || s.whiteBalancePick || isDraggingSelectionDraft(s.selectionDraft)) {
+  if (
+    s.crop ||
+    s.drawing ||
+    s.whiteBalancePick ||
+    s.transformDraft !== null ||
+    isDraggingSelectionDraft(s.selectionDraft)
+  ) {
     return false;
   }
   if (e.repeat) return true;
@@ -260,6 +274,9 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
   if (key === ' ') {
     if (isReplayed(e)) return false;
+    if (s.transformDraft !== null || s.drawing || isDraggingSelectionDraft(s.selectionDraft)) {
+      return true;
+    }
     if (!e.repeat) setTemporaryTool('hand');
     return true;
   }
@@ -302,9 +319,11 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
   const tool = TOOL_KEYS[key];
   if (tool && !e.shiftKey) {
-    if (tool === 'eraser' && s.view && !formatCanBeTransparent(s.view.format)) return true;
+    if (tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) return true;
     if (useEditorStore.getState().phase === 'open') selectTool(tool);
-    else useToolStore.getState().setTool(tool);
+    else if (tool !== 'move' || !isMultiFrameImage(s.view, useEditorStore.getState().source)) {
+      useToolStore.getState().setTool(tool);
+    }
     return true;
   }
   const bracket = bracketOf(e, key);
@@ -313,6 +332,25 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     const tools = useToolStore.getState();
     if (s.maskPaintMode !== null || tools.tool === 'selectBrush') tools.stepSelectBrushSize(step);
     else tools.stepSize(step);
+    return true;
+  }
+  // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時は核へ回す）
+  const shownTool = s.temporary ?? useToolStore.getState().tool;
+  const multiFrame = isMultiFrameImage(s.view, useEditorStore.getState().source);
+  if (
+    shownTool === 'move' &&
+    !multiFrame &&
+    !s.crop &&
+    !s.compare &&
+    !s.whiteBalancePick &&
+    !s.maskPaintMode &&
+    !isInSidePanel(e.target) &&
+    (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown')
+  ) {
+    const step = e.shiftKey ? 10 : 1;
+    const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+    const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+    nudgeSelectedLayer(dx, dy);
     return true;
   }
   switch (key) {
@@ -359,6 +397,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (cancelSelectionDraft()) return true;
+    if (cancelLayerTransformDrag()) return true;
     if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
     if (s.crop) {

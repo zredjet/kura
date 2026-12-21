@@ -40,6 +40,10 @@
   overflow: hidden;
 }
 
+.canvasHost[data-cursor='move'] .canvas {
+  cursor: default;
+}
+
 .canvasHost[data-cursor='hand'] .canvas {
   cursor: grab;
 }
@@ -458,6 +462,10 @@
   gap: var(--space-1-5);
 }
 
+.fieldCompact {
+  gap: var(--space-1);
+}
+
 .fieldLabel,
 .sliderLabel {
   font-size: var(--text-xs);
@@ -480,6 +488,14 @@
 /* 5 桁（16384）まで入る幅（切り抜きの座標・大きさ） */
 .numberWide {
   width: 76px;
+}
+
+/* 移動カプセル用の省スペース幅（1280pt 窓の 2 段共存でも横溢れしない 46px 幅） */
+.numberCompact {
+  width: 46px;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+  text-align: right;
 }
 
 .number:focus-visible,
@@ -2202,7 +2218,7 @@
   opacity: 0.45;
 }
 
-/* ===== 案 1C：左端・縦ガラスツールレール（幅 44px・角丸 --radius-2xl・9 枠。M21 段 5） ===== */
+/* ===== 案 1C：左端・縦ガラスツールレール（幅 44px・角丸 --radius-2xl・10 枠・実高 390px。M21 段 5・M22 段 5） ===== */
 
 .toolRail {
   position: absolute;
@@ -2581,4 +2597,299 @@
 .maskPaintDoneBtn:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+
+/* ===== 移動・軸平行拡大縮小オーバーレイ（M22 段 5。docs/design.md §3.1） ===== */
+
+.transformLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.transformLayer[data-dragging] {
+  pointer-events: auto;
+}
+
+.transformBox {
+  position: absolute;
+  box-sizing: border-box;
+  outline: 1px solid var(--accent);
+  pointer-events: auto;
+  cursor: move;
+}
+
+.transformBox[data-locked] {
+  outline: 1px dashed var(--stroke-3);
+  pointer-events: none;
+  cursor: default;
+}
+
+.transformHandle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+}
+
+.transformHandle[data-pos='nw'] {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.transformHandle[data-pos='n'] {
+  left: 50%;
+  top: 0;
+  cursor: ns-resize;
+}
+
+.transformHandle[data-pos='ne'] {
+  left: 100%;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.transformHandle[data-pos='e'] {
+  left: 100%;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.transformHandle[data-pos='se'] {
+  left: 100%;
+  top: 100%;
+  cursor: nwse-resize;
+}
+
+.transformHandle[data-pos='s'] {
+  left: 50%;
+  top: 100%;
+  cursor: ns-resize;
+}
+
+.transformHandle[data-pos='sw'] {
+  left: 0;
+  top: 100%;
+  cursor: nesw-resize;
+}
+
+.transformHandle[data-pos='w'] {
+  left: 0;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.transformPill {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--space-1-5));
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--scrim);
+  font-size: var(--text-xs);
+  color: var(--text-on-media);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 下部カプセル：移動ツール省スペース行（1280pt 窓の選択範囲 2 段共存対応） */
+.moveGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.capBtnCompact {
+  padding: 0 var(--space-2);
+}
+
+/* 下部カプセル：比率ロック小アイコンボタン */
+.capIconToggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-2);
+  color: var(--text-secondary);
+}
+
+.capIconToggle:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.capIconToggle[aria-pressed='true'] {
+  background: var(--fill-pressed);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.capIconToggle:disabled {
+  opacity: 0.45;
+}
+
+.capIconToggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ===== ライブラリから画像レイヤーを追加ピッカー（M22 段 5） ===== */
+
+.imagePickerRoot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.imagePickerSearchWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 34px;
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-tertiary);
+}
+
+.imagePickerSearchWrap:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.imagePickerSearch {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-md);
+  outline: none;
+}
+
+.imagePickerBody {
+  min-height: 200px;
+  max-height: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.imagePickerState {
+  margin: auto;
+  padding: var(--space-4) 0;
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.imagePickerError {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.imagePickerList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow-y: auto;
+  padding: var(--space-0-5);
+  border-radius: var(--radius-md);
+}
+
+.imagePickerMoreWrap {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  padding-top: var(--space-1);
+}
+
+.imagePickerRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: default;
+}
+
+.imagePickerRow:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.imagePickerRow:hover {
+  background: var(--fill-2);
+}
+
+.imagePickerRow[data-selected] {
+  border-color: var(--accent);
+  background: var(--fill-selected);
+}
+
+.imagePickerThumb {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-media);
+  color: var(--text-tertiary);
+}
+
+.imagePickerThumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.imagePickerInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.imagePickerTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.imagePickerMeta {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }

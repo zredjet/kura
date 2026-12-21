@@ -18,6 +18,7 @@ import { create } from 'zustand';
 import { ja } from '../../../i18n/ja';
 import {
   compareViewEdit,
+  type EditChainTargetDto,
   type EditColorSpaceDto,
   type EditFixedRectDto,
   type EditFrameDto,
@@ -25,7 +26,10 @@ import {
   type EditImageNodeInfoDto,
   type EditImageView,
   type EditImageViewport,
+  type EditLayerInterpolationDto,
+  type EditLayerTreeDto,
   type EditMaskViewDto,
+  type EditPointDto,
   type EditSelectionCombineDto,
   type EditSelectionDto,
   type EditSelectionOpDto,
@@ -60,6 +64,17 @@ import { addSteps, commitStep } from '../paramSend';
 import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
 import { drawScene } from './drawScene';
+import {
+  canPaintOnSelectedLayer,
+  isLayerDocument,
+  LAYER_DIM_MAX,
+  LAYER_DIM_MIN,
+  LAYER_OFFSET_MAX,
+  LAYER_OFFSET_MIN,
+  pixelLayerPaintBounds,
+  resolveLayerTransformTarget,
+  resolveSelectedLayerId,
+} from './layerTransform';
 import { fillAction, type PendingStroke, type StrokeSpec } from './stroke';
 import {
   type EditorTool,
@@ -160,6 +175,14 @@ export interface MaskPaintModeState {
   hadNodeOverlay: boolean;
 }
 
+/** 移動・拡大縮小ドラッグ中の仮状態（M22 段 5。バウンディングボックスと吹き出しの 60fps 即時追従用）。 */
+export interface TransformDraftState {
+  layerId: number;
+  kind: 'move' | 'resize';
+  /** キャンバス座標系での仮外接矩形。 */
+  rect: Rect;
+}
+
 /** 複数フレーム画像（`ValueKind::Frames`）か。選択範囲・マスク操作は 1 枚画像専用。 */
 export function isMultiFrameImage(
   view: Pick<EditorView, 'frames'> | null,
@@ -204,6 +227,8 @@ export interface EditorView {
   unmanagedColorProfile: EditUnmanagedColorProfileDto | null;
   fallback: string | null;
   nodes: EditImageNodeInfoDto[];
+  /** 1 枚画像のレイヤー階層ツリー（M22 段 2・段 5）。 */
+  layers?: EditLayerTreeDto | null;
 }
 
 /** ヒストグラムの開閉設定を保持する localStorage キー（M19 段 7）。 */
@@ -265,6 +290,12 @@ export interface ImageEditorState {
   nodeMaskOverlay: NodeMaskOverlayState | null;
   /** 確定済みマスクの筆編集モード（M21 段 6。`［筆で直す］`）。 */
   maskPaintMode: MaskPaintModeState | null;
+  /** 選択中レイヤーの代表ノード ID（M22 段 5・段 6。`view.layers` と自動同期）。 */
+  selectedLayerId: number | null;
+  /** 移動・拡大縮小ドラッグ中の仮矩形（60fps 即時追従用）。 */
+  transformDraft: TransformDraftState | null;
+  /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
+  pendingTransformRect: { layerId: number; seq: number; rect: Rect } | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -294,6 +325,9 @@ function initialState(pixelArt: boolean): ImageEditorState {
     selectionDraft: null,
     nodeMaskOverlay: null,
     maskPaintMode: null,
+    selectedLayerId: null,
+    transformDraft: null,
+    pendingTransformRect: null,
   };
 }
 
@@ -316,6 +350,22 @@ export function hasDownstreamGeometryForNode(doc: EditorDoc, nodeId: number): bo
   return unit !== null && hasDownstreamGeometry(units, doc, unit.index + 1);
 }
 
+/** 消しゴム道具を使えるか（不透明 1 枚画像では不可、透明を持てる形式またはレイヤー文書内の画素レイヤーなら可）。 */
+export function canUseEraser(
+  view: Pick<EditorView, 'format' | 'layers'> | null,
+  selectedLayerId: number | null,
+): boolean {
+  if (!view || view.format === null) return true;
+  if (formatCanBeTransparent(view.format)) return true;
+  if (!isLayerDocument(view.layers)) return false;
+  const layers = view.layers!.layers;
+  if (selectedLayerId !== null) {
+    const sel = layers.find((l) => l.id === selectedLayerId);
+    if (sel?.kind === 'pixel') return true;
+  }
+  return layers.some((l) => l.kind === 'pixel' && !l.standalone);
+}
+
 /** 表示の結果の要約。 */
 export function summarizeView(view: EditImageView): EditorView {
   return {
@@ -329,6 +379,7 @@ export function summarizeView(view: EditImageView): EditorView {
     unmanagedColorProfile: view.unmanagedColorProfile,
     fallback: view.fallback,
     nodes: view.nodes,
+    layers: view.layers ?? null,
   };
 }
 
@@ -388,6 +439,26 @@ interface ImageRuntime {
   selectionSeq: number;
   /** 直近に選択マスクを評価した表示スケール（段変更時のみ `view` 再評価するための記録）。 */
   lastSelectionScale: number | null;
+  /** 筆開始時に検証・確定した送信先レイヤー ID（非レイヤー文書は null）。 */
+  pendingPaintTargetLayer: number | null;
+  /** 最新の `applyResult` 通し番号（変形プレビュー飛行完了判定に使う）。 */
+  lastResultSeq: number;
+  /** 未送信の最新 `SetLayerTransform(preview)` 単一スロット（IPC 氾濫・順序逆転防止）。 */
+  pendingTransformPreview: { step: EditStepDto; gen: number } | null;
+  /** 変形プレビューを含む要求が飛行中か。 */
+  transformPreviewInFlight: boolean;
+  /** 飛行中の変形プレビュー要求の通し番号。 */
+  transformPreviewFlyingSeq: number | null;
+  /** 変形プレビュー世代（確定・キャンセル・別手で進める）。 */
+  transformPreviewGen: number;
+  /** 進行中ドラッグで 1 回以上 `SetLayerTransform(preview)` を送ったか。 */
+  transformHasPreviewed: boolean;
+  /** 矢印キー・数値欄の `merge` 変形手が未封印か。 */
+  transformMergePending: boolean;
+  /** 確定／merge 変形手の送信世代番号（最新送信の応答完了時のみ `pendingTransformRect` を解放する）。 */
+  transformCommitSeq: number;
+  /** 飛行中の確定／merge 変形手を含む要求の `(req.seq, commitSeq)`。 */
+  transformCommitFlying: { reqSeq: number; commitSeq: number } | null;
 }
 
 /** 未送信の待機プレビューを破棄し、予約済み旧ランナーを世代無効化する（C3・R2-M2）。 */
@@ -551,6 +622,16 @@ function createImageAdapter(
     previewRunnerGen: 0,
     selectionSeq: 0,
     lastSelectionScale: null,
+    pendingPaintTargetLayer: null,
+    lastResultSeq: 0,
+    pendingTransformPreview: null,
+    transformPreviewInFlight: false,
+    transformPreviewFlyingSeq: null,
+    transformPreviewGen: 0,
+    transformHasPreviewed: false,
+    transformMergePending: false,
+    transformCommitSeq: 0,
+    transformCommitFlying: null,
   };
   current = img;
   // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で確定マスク筆編集／覆い表示を確実に解除する
@@ -609,9 +690,31 @@ function createImageAdapter(
       req.steps.forEach((s, i) => {
         if (s.tag) controller.strokeSent(s.tag, req.seq, i);
       });
+      if (
+        req.steps.some(
+          (s) => s.step.type === 'setLayerTransform' && s.step.commitMode === 'preview',
+        )
+      ) {
+        img.transformPreviewInFlight = true;
+        img.transformPreviewFlyingSeq = req.seq;
+      }
+      if (
+        req.steps.some(
+          (s) => s.step.type === 'setLayerTransform' && s.step.commitMode !== 'preview',
+        )
+      ) {
+        img.transformCommitFlying = { reqSeq: req.seq, commitSeq: img.transformCommitSeq };
+      }
     },
     onRejected(seq, index) {
       controller.onRejected(seq, index);
+      if (img.transformCommitFlying && seq >= img.transformCommitFlying.reqSeq) {
+        const finished = img.transformCommitFlying;
+        img.transformCommitFlying = null;
+        if (finished.commitSeq === img.transformCommitSeq) {
+          img.patch.pendingTransformRect = null;
+        }
+      }
       // 切り抜く前の画像を表示する仮の値が断られたら、切り抜きをやめる
       const crop = useImageStore.getState().crop;
       if (crop?.previewed && crop.bounds === null) {
@@ -628,16 +731,27 @@ function createImageAdapter(
       const s = useImageStore.getState();
       const summary = summarizeView(view);
       img.patch.view = summary;
+      const nextSelectedLayer = resolveSelectedLayerId(
+        summary.layers,
+        s.selectedLayerId,
+        info.created,
+      );
+      if (nextSelectedLayer !== s.selectedLayerId) {
+        img.patch.selectedLayerId = nextSelectedLayer;
+        img.patch.pendingTransformRect = null;
+      }
       if (summary.frames.length > 0 && s.frame >= summary.frames.length) {
         img.patch.frame = 0;
         controller.setFrame(0);
       }
       // 前に選んだ消しゴムのまま、透明を持てない画像を開いたらペンに戻す
       const tools = useToolStore.getState();
-      if (tools.tool === 'eraser' && !formatCanBeTransparent(summary.format)) tools.setTool('pen');
-      // 複数フレーム画像を開いたとき選択道具になっていたらペンに戻す（M21 段 5）
+      if (tools.tool === 'eraser' && !canUseEraser(summary, nextSelectedLayer)) {
+        tools.setTool('pen');
+      }
+      // 複数フレーム画像を開いたとき選択道具・移動道具になっていたらペンに戻す（M21 段 5・M22 段 5）
       if (
-        isSelectionTool(tools.tool) &&
+        (isSelectionTool(tools.tool) || tools.tool === 'move') &&
         isMultiFrameImage(summary, useEditorStore.getState().source)
       ) {
         tools.setTool('pen');
@@ -665,7 +779,8 @@ function createImageAdapter(
       // 操作停止後かつ確定済み表示のときだけ、裏で表示用ヒストグラムを取り直す（M19 段 5）
       img.wantHistogram = !requested.interacting && !info.provisional;
     },
-    applySelection(selection) {
+    applySelection(selection, info) {
+      img.lastResultSeq = Math.max(img.lastResultSeq, info.seq);
       // `stepEdit` / `viewEdit` は `serialTail` で直列化済みのため応答の `selection` を同期する
       // （先行プレビューの破棄は `stepEdit` 登録時の `enqueueSerial(..., true)` で完了済み。R2-M1）
       img.patch.selection = selection;
@@ -675,6 +790,20 @@ function createImageAdapter(
     },
     onFailed(seq) {
       controller.onFailed(seq);
+      img.lastResultSeq = Math.max(img.lastResultSeq, seq);
+      if (img.transformPreviewFlyingSeq !== null && seq >= img.transformPreviewFlyingSeq) {
+        img.transformPreviewInFlight = false;
+        img.transformPreviewFlyingSeq = null;
+        flushTransformPreview(img);
+      }
+      if (img.transformCommitFlying && seq >= img.transformCommitFlying.reqSeq) {
+        const finished = img.transformCommitFlying;
+        img.transformCommitFlying = null;
+        const curPending = useImageStore.getState().pendingTransformRect;
+        if (curPending && finished.commitSeq === img.transformCommitSeq) {
+          useImageStore.setState({ pendingTransformRect: null });
+        }
+      }
     },
     settle(doc) {
       controller.focus = focusNode(doc);
@@ -682,7 +811,31 @@ function createImageAdapter(
       const wantHist = img.wantHistogram;
       img.patch = {};
       img.wantHistogram = false;
+      if (
+        patch.view !== undefined &&
+        img.transformCommitFlying &&
+        img.lastResultSeq >= img.transformCommitFlying.reqSeq
+      ) {
+        const finished = img.transformCommitFlying;
+        img.transformCommitFlying = null;
+        const curPending = useImageStore.getState().pendingTransformRect;
+        if (
+          curPending &&
+          finished.commitSeq === img.transformCommitSeq &&
+          curPending.seq === img.transformCommitSeq
+        ) {
+          patch.pendingTransformRect = null;
+        }
+      }
       if (Object.keys(patch).length > 0) useImageStore.setState(patch);
+      if (
+        img.transformPreviewFlyingSeq !== null &&
+        img.lastResultSeq >= img.transformPreviewFlyingSeq
+      ) {
+        img.transformPreviewInFlight = false;
+        img.transformPreviewFlyingSeq = null;
+        flushTransformPreview(img);
+      }
       // ズーム段が変わって選択マスクの段とずれていれば裏で選択マスクも最新段へ追従する
       const after = useImageStore.getState();
       if (
@@ -748,6 +901,19 @@ function createImageAdapter(
     },
     beforeSteps() {
       if (useImageStore.getState().crop) cancelCrop();
+      if (
+        useImageStore.getState().transformDraft !== null ||
+        img.transformHasPreviewed ||
+        img.pendingTransformPreview !== null
+      ) {
+        cancelLayerTransformDrag();
+      }
+      img.transformMergePending = false;
+      img.transformCommitSeq++;
+      img.transformCommitFlying = null;
+      if (useImageStore.getState().pendingTransformRect !== null) {
+        useImageStore.setState({ pendingTransformRect: null });
+      }
       if (useImageStore.getState().compare) {
         // 手の送信自体が現在のビューポートで新しい表示を要求するため、ここで二重に requestView しない
         img.compareDirtyMainView = false;
@@ -761,7 +927,9 @@ function createImageAdapter(
       }
     },
     busy: () =>
-      controller.drawing || isDraggingSelectionDraft(useImageStore.getState().selectionDraft),
+      controller.drawing ||
+      isDraggingSelectionDraft(useImageStore.getState().selectionDraft) ||
+      useImageStore.getState().transformDraft !== null,
     newParams(desc, atEnd) {
       // 末尾に足すときだけ、今の出力の大きさを既定にする（途中の入力の大きさはフロントでは分からない）。切り抜きの枠を
       // 出している間の表示は切り抜く前の画像なので、切り抜きを始める前の出力の大きさを使う（足すと切り抜きはやめる）
@@ -776,6 +944,15 @@ function createImageAdapter(
       ++nodeHistSeq;
       img.selectionSeq++;
       dropPendingPreview(img);
+      img.transformPreviewGen++;
+      img.pendingTransformPreview = null;
+      img.transformPreviewInFlight = false;
+      img.transformPreviewFlyingSeq = null;
+      img.transformHasPreviewed = false;
+      img.transformMergePending = false;
+      img.transformCommitSeq++;
+      img.transformCommitFlying = null;
+      img.pendingPaintTargetLayer = null;
       clearOutputHistTimer();
       clearNodeHistTimer();
       nodeHistInFlight = null;
@@ -808,6 +985,8 @@ export function startCrop(): void {
   if (!img || s.phase !== 'open' || useImageStore.getState().crop) return;
   if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
   if (useImageStore.getState().selectionDraft) useImageStore.setState({ selectionDraft: null });
+  cancelLayerTransformDrag();
+  sealLayerTransform();
   if (useImageStore.getState().compare) stopCompare();
   strokeCancel();
   const tools = useToolStore.getState();
@@ -924,7 +1103,7 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
   return true;
 }
 
-/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択をやめる）。 */
+/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形をやめる）。 */
 export function selectTool(tool: EditorTool): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -932,9 +1111,15 @@ export function selectTool(tool: EditorTool): void {
     notify(t.selection.framesUnavailable);
     return;
   }
+  if (tool === 'move' && isMultiFrameImage(s.view, es.source)) {
+    notify(t.layers.framesMoveUnavailable);
+    return;
+  }
   if (s.maskPaintMode) stopMaskPaintMode();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  cancelLayerTransformDrag();
+  sealLayerTransform();
   if (tool === 'crop') {
     startCrop();
     return;
@@ -1506,6 +1691,8 @@ export function startMaskPaintMode(repId: number): void {
   if (s.crop) cancelCrop();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  cancelLayerTransformDrag();
+  sealLayerTransform();
   strokeCancel();
   const hadNodeOverlay =
     s.maskPaintMode?.node === repId
@@ -1688,6 +1875,8 @@ export function toggleWhiteBalancePick(nodeId: number): void {
   if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
   if (useImageStore.getState().selectionDraft) useImageStore.setState({ selectionDraft: null });
   if (useImageStore.getState().crop) cancelCrop();
+  cancelLayerTransformDrag();
+  sealLayerTransform();
   strokeCancel();
   const info = useImageStore.getState().view?.nodes.find((n) => n.id === nodeId);
   const inNodeSpace = info ? !info.mappableFromOutput : false;
@@ -1809,8 +1998,13 @@ function paletteColorReady(): boolean {
 }
 
 /** 筆の条件（道具・筆・色・フレーム）。描けなければ null。 */
-function strokeSpec(img: ImageRuntime, tool: 'pen' | 'eraser'): StrokeSpec | null {
-  const bounds = img.controller.frameBounds();
+function strokeSpec(
+  img: ImageRuntime,
+  tool: 'pen' | 'eraser',
+  boundsOverride: Rect | null = null,
+  layered = false,
+): StrokeSpec | null {
+  const bounds = boundsOverride ?? img.controller.frameBounds();
   if (!bounds) return null;
   const tools = useToolStore.getState();
   return {
@@ -1822,6 +2016,7 @@ function strokeSpec(img: ImageRuntime, tool: 'pen' | 'eraser'): StrokeSpec | nul
     frame: useImageStore.getState().frame,
     bounds,
     indexed: indexedNow(),
+    layered,
   };
 }
 
@@ -1829,14 +2024,34 @@ function strokeSpec(img: ImageRuntime, tool: 'pen' | 'eraser'): StrokeSpec | nul
 export function strokeStart(p: Point, shift: boolean): boolean {
   const img = opened();
   if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
   const tool = useToolStore.getState().tool === 'eraser' ? 'eraser' : 'pen';
-  if (tool === 'eraser' && !formatCanBeTransparent(useImageStore.getState().view?.format)) {
+  const decision = canPaintOnSelectedLayer(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  if (tool === 'eraser' && !canUseEraser(s.view, s.selectedLayerId)) {
     notify(t.eraserUnavailable);
     return false;
   }
   if (tool === 'pen' && !paletteColorReady()) return false;
-  const spec = strokeSpec(img, tool);
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  let paintBounds = canvasBounds;
+  const layered = decision.targetLayer !== null;
+  if (decision.targetLayer !== null) {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.targetLayer, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+    paintBounds = clipped;
+  }
+  const spec = strokeSpec(img, tool, paintBounds, layered);
   if (!spec) return false;
+  img.pendingPaintTargetLayer = decision.targetLayer;
   const start = shift ? img.controller.lineStart(spec.frame) : null;
   img.controller.beginStroke(spec, start ?? p);
   if (start) img.controller.extendStroke([p]);
@@ -1849,14 +2064,20 @@ export function strokeMove(points: readonly Point[]): void {
   live()?.controller.extendStroke(points);
 }
 
-/** 描き終えて送る（1 手。描く先は Rust が決める）。 */
+/** 描き終えて送る（1 手。レイヤー文書では選択中画素レイヤーへルーティングする）。 */
 export function strokeEnd(): void {
   const img = live();
   if (!img) return;
+  const targetLayer = img.pendingPaintTargetLayer;
+  img.pendingPaintTargetLayer = null;
   const done = img.controller.endStroke();
   useImageStore.setState({ drawing: false });
   if (!done) return;
-  img.ctx.push([{ step: { type: 'paint', actions: [done.action] }, tag: done.pending }]);
+  const step: EditStepDto =
+    targetLayer !== null
+      ? { type: 'paint', actions: [done.action], targetLayer }
+      : { type: 'paint', actions: [done.action] };
+  img.ctx.push([{ step, tag: done.pending }]);
   if (done.action.tool === 'pen') {
     const tools = useToolStore.getState();
     tools.rememberColor(tools.color);
@@ -1865,7 +2086,9 @@ export function strokeEnd(): void {
 
 /** 描いている筆をやめる（esc。送らない）。やめたら true。 */
 export function strokeCancel(): boolean {
-  const canceled = live()?.controller.cancelStroke() ?? false;
+  const img = live();
+  if (img) img.pendingPaintTargetLayer = null;
+  const canceled = img?.controller.cancelStroke() ?? false;
   if (canceled) useImageStore.setState({ drawing: false });
   return canceled;
 }
@@ -1873,7 +2096,15 @@ export function strokeCancel(): boolean {
 /** 塗りつぶす（仮描きしない。画像の外は何もしない）。 */
 export function fillAt(p: Point): void {
   const img = opened();
-  if (!img || !img.controller.contains(p) || !paletteColorReady()) return;
+  if (!img || !img.controller.contains(p)) return;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const decision = canPaintOnSelectedLayer(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return;
+  }
+  if (!paletteColorReady()) return;
   const tools = useToolStore.getState();
   const action = fillAction(
     {
@@ -1881,12 +2112,16 @@ export function fillAt(p: Point): void {
       tolerance: tools.tolerance,
       connectivity: tools.connectivity,
       contiguous: tools.contiguous,
-      frame: useImageStore.getState().frame,
+      frame: s.frame,
       indexed: indexedNow(),
     },
     p,
   );
-  if (img.ctx.push([{ step: { type: 'paint', actions: [action] } }])) {
+  const step: EditStepDto =
+    decision.targetLayer !== null
+      ? { type: 'paint', actions: [action], targetLayer: decision.targetLayer }
+      : { type: 'paint', actions: [action] };
+  if (img.ctx.push([{ step }])) {
     tools.rememberColor(tools.color);
   }
 }
@@ -2003,4 +2238,332 @@ export async function sampleAt(p: Point): Promise<void> {
     if (live() !== img || n !== sampleSeq) return;
     notify(t.sampleFailed(isIpcError(error) ? error.message : String(error)));
   }
+}
+
+// ===== レイヤー選択・移動／軸平行拡大縮小・画像レイヤー追加（M22 段 5） =====
+
+/** 単一スロットの未送信 `SetLayerTransform(preview)` があれば 1 件だけ送る。 */
+function flushTransformPreview(img: ImageRuntime): void {
+  if (img.transformPreviewInFlight) return;
+  const slot = img.pendingTransformPreview;
+  if (!slot || slot.gen !== img.transformPreviewGen) {
+    img.pendingTransformPreview = null;
+    return;
+  }
+  img.pendingTransformPreview = null;
+  img.transformHasPreviewed = true;
+  img.transformPreviewInFlight = true;
+  img.ctx.send([{ step: slot.step }]);
+}
+
+/** 選択中レイヤーを切り替える（段 6 の右パネル `［レイヤー｜操作］` からも直接呼ぶ公開 API）。 */
+export function selectLayer(id: number | null): void {
+  const prev = useImageStore.getState().selectedLayerId;
+  if (prev === id) return;
+  cancelLayerTransformDrag();
+  sealLayerTransform();
+  const img = live();
+  if (img) {
+    img.transformCommitSeq++;
+    img.transformCommitFlying = null;
+  }
+  useImageStore.setState({ selectedLayerId: id, pendingTransformRect: null });
+}
+
+/** 対象レイヤーの現在表示・計算基準矩形（ドラッグ中仮矩形 → 応答待ち楽観矩形 → `view.layers` 矩形）。 */
+export function effectiveTransformRectFor(layerId: number, fallbackRect: Rect): Rect {
+  const s = useImageStore.getState();
+  if (s.transformDraft && s.transformDraft.layerId === layerId) return s.transformDraft.rect;
+  if (s.pendingTransformRect && s.pendingTransformRect.layerId === layerId) {
+    return s.pendingTransformRect.rect;
+  }
+  return fallbackRect;
+}
+
+/** 移動・拡大縮小ドラッグを開始し、バウンディングボックスの即時仮矩形を置く。 */
+export function beginLayerTransformDrag(
+  layerId: number,
+  kind: 'move' | 'resize',
+  rect: Rect,
+): void {
+  sealLayerTransform();
+  useImageStore.setState({ transformDraft: { layerId, kind, rect } });
+}
+
+/**
+ * 移動・拡大縮小ドラッグ中の更新：
+ * - 手元の `transformDraft` を 60fps で即時追従させつつ、
+ * - Rust への `SetLayerTransform(preview)` は単一スロット最新合流で送り IPC 氾濫・順序逆転を防ぐ。
+ */
+export function previewLayerTransformDrag(draft: TransformDraftState, step: EditStepDto): void {
+  useImageStore.setState({ transformDraft: draft });
+  const img = opened();
+  if (!img) return;
+  img.pendingTransformPreview = { step, gen: img.transformPreviewGen };
+  flushTransformPreview(img);
+}
+
+/**
+ * 移動・拡大縮小ドラッグを終了して確定する（`finalStep === null` は変化なし：プレビュー済みなら `cancelPreview` のみ送り履歴を汚さない）。
+ * `finalRect` が渡された場合は確定応答到着まで楽観的に `pendingTransformRect` を保持してスナップバックを防ぐ。
+ */
+export function commitLayerTransformDrag(
+  finalStep: EditStepDto | null,
+  finalRect: Rect | null = null,
+): void {
+  const img = live();
+  if (!img) {
+    useImageStore.setState({ transformDraft: null, pendingTransformRect: null });
+    return;
+  }
+  img.transformPreviewGen++;
+  img.pendingTransformPreview = null;
+  img.transformPreviewInFlight = false;
+  img.transformPreviewFlyingSeq = null;
+  const hadPreview = img.transformHasPreviewed;
+  img.transformHasPreviewed = false;
+  if (finalStep === null) {
+    useImageStore.setState({ transformDraft: null });
+    if (hadPreview) img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+    return;
+  }
+  img.transformMergePending = false;
+  const commitSeq = ++img.transformCommitSeq;
+  const layerId = finalStep.type === 'setLayerTransform' ? finalStep.layer : null;
+  useImageStore.setState({
+    transformDraft: null,
+    pendingTransformRect:
+      layerId !== null && finalRect !== null
+        ? { layerId, seq: commitSeq, rect: { ...finalRect } }
+        : null,
+  });
+  img.ctx.send([{ step: finalStep }]);
+}
+
+/**
+ * 進行中の移動・拡大縮小ドラッグを中止し、送信済みプレビューがあれば `cancelPreview` のみを送る（`Escape`・`pointercancel`・ツール切替）。
+ * 中止したら true。
+ */
+export function cancelLayerTransformDrag(): boolean {
+  const img = live();
+  const hadDraft = useImageStore.getState().transformDraft !== null;
+  const hadPreview = img
+    ? img.transformHasPreviewed || img.pendingTransformPreview !== null
+    : false;
+  if (!hadDraft && !hadPreview) return false;
+  if (hadDraft) useImageStore.setState({ transformDraft: null });
+  if (img) {
+    img.transformPreviewGen++;
+    img.pendingTransformPreview = null;
+    img.transformPreviewInFlight = false;
+    img.transformPreviewFlyingSeq = null;
+    const sendCancel = img.transformHasPreviewed;
+    img.transformHasPreviewed = false;
+    if (sendCancel) img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+  }
+  return true;
+}
+
+/** 矢印キーや下部カプセルの `merge` 変形手を封印する（`seal`）。 */
+export function sealLayerTransform(): void {
+  const img = opened();
+  if (!img || !img.transformMergePending) return;
+  img.transformMergePending = false;
+  img.ctx.send([{ step: { type: 'seal' } }]);
+}
+
+/** 矢印キーで選択レイヤーを 1px / ⇧10px 微調整する（`merge` で連続打鍵を 1 Undo 手にまとめる）。 */
+export function nudgeSelectedLayer(dx: number, dy: number): boolean {
+  const img = opened();
+  if (!img || (dx === 0 && dy === 0)) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const target = resolveLayerTransformTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (target.mode === 'disabled') return false;
+  cancelLayerTransformDrag();
+  const baseRect = effectiveTransformRectFor(target.layer.id, target.rect);
+  const nextRect: Rect = { ...baseRect, x: baseRect.x + dx, y: baseRect.y + dy };
+  const commitSeq = ++img.transformCommitSeq;
+  img.transformMergePending = true;
+  useImageStore.setState({
+    pendingTransformRect: { layerId: target.layer.id, seq: commitSeq, rect: nextRect },
+  });
+  img.ctx.send([
+    {
+      step: {
+        type: 'setLayerTransform',
+        layer: target.layer.id,
+        delta: { x: dx, y: dy },
+        commitMode: 'merge',
+      },
+    },
+  ]);
+  return true;
+}
+
+/** 下部カプセルの `X / Y / W / H`・補間から選択レイヤーの変形を送る。 */
+export function applyLayerTransformFields(patch: {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  interpolation?: EditLayerInterpolationDto;
+  commitMode?: 'merge' | 'step';
+}): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const target = resolveLayerTransformTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (target.mode === 'disabled') return false;
+  cancelLayerTransformDrag();
+  const commitMode = patch.commitMode ?? 'merge';
+  const baseRect = effectiveTransformRectFor(target.layer.id, target.rect);
+
+  if (target.mode === 'moveOnly') {
+    if (patch.x === undefined && patch.y === undefined) return false;
+    const nextX =
+      patch.x !== undefined
+        ? Math.min(LAYER_OFFSET_MAX, Math.max(LAYER_OFFSET_MIN, Math.round(patch.x)))
+        : baseRect.x;
+    const nextY =
+      patch.y !== undefined
+        ? Math.min(LAYER_OFFSET_MAX, Math.max(LAYER_OFFSET_MIN, Math.round(patch.y)))
+        : baseRect.y;
+    const dx = nextX - baseRect.x;
+    const dy = nextY - baseRect.y;
+    if (dx === 0 && dy === 0) return false;
+    const commitSeq = ++img.transformCommitSeq;
+    const nextRect: Rect = { ...baseRect, x: nextX, y: nextY };
+    img.transformMergePending = commitMode === 'merge';
+    useImageStore.setState({
+      pendingTransformRect: { layerId: target.layer.id, seq: commitSeq, rect: nextRect },
+    });
+    img.ctx.send([
+      {
+        step: {
+          type: 'setLayerTransform',
+          layer: target.layer.id,
+          delta: { x: dx, y: dy },
+          commitMode,
+        },
+      },
+    ]);
+    return true;
+  }
+
+  const nextCanvasX =
+    patch.x !== undefined
+      ? Math.min(LAYER_OFFSET_MAX, Math.max(LAYER_OFFSET_MIN, Math.round(patch.x)))
+      : baseRect.x;
+  const nextCanvasY =
+    patch.y !== undefined
+      ? Math.min(LAYER_OFFSET_MAX, Math.max(LAYER_OFFSET_MIN, Math.round(patch.y)))
+      : baseRect.y;
+  const offset: EditPointDto = {
+    x: nextCanvasX - target.ancestorOffset.x,
+    y: nextCanvasY - target.ancestorOffset.y,
+  };
+  const hasResize =
+    patch.width !== undefined || patch.height !== undefined || patch.interpolation !== undefined;
+  const nextW =
+    patch.width !== undefined
+      ? Math.min(LAYER_DIM_MAX, Math.max(LAYER_DIM_MIN, Math.round(patch.width)))
+      : baseRect.w;
+  const nextH =
+    patch.height !== undefined
+      ? Math.min(LAYER_DIM_MAX, Math.max(LAYER_DIM_MIN, Math.round(patch.height)))
+      : baseRect.h;
+  const interp =
+    patch.interpolation ??
+    target.layer.interpolation ??
+    useToolStore.getState().transformInterpolation;
+
+  const samePos = nextCanvasX === baseRect.x && nextCanvasY === baseRect.y;
+  const sameSize = nextW === baseRect.w && nextH === baseRect.h;
+  const sameInterp = target.layer.interpolation === interp;
+  if (samePos && (!hasResize || (sameSize && (target.layer.resizeNode === null || sameInterp)))) {
+    return false;
+  }
+
+  const commitSeq = ++img.transformCommitSeq;
+  const nextRect: Rect = { x: nextCanvasX, y: nextCanvasY, w: nextW, h: nextH };
+  img.transformMergePending = commitMode === 'merge';
+  useImageStore.setState({
+    pendingTransformRect: { layerId: target.layer.id, seq: commitSeq, rect: nextRect },
+  });
+  const step: EditStepDto = hasResize
+    ? {
+        type: 'setLayerTransform',
+        layer: target.layer.id,
+        offset,
+        resize: { width: nextW, height: nextH, interpolation: interp },
+        commitMode,
+      }
+    : {
+        type: 'setLayerTransform',
+        layer: target.layer.id,
+        offset,
+        commitMode,
+      };
+  img.ctx.send([{ step }]);
+  return true;
+}
+
+/** 下部カプセルの補間切替：設定を記憶し、既に `resizeNode` を持つ選択レイヤーなら即 1 手更新する。 */
+export function setLayerInterpolation(interpolation: EditLayerInterpolationDto): void {
+  useToolStore.getState().setTransformInterpolation(interpolation);
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const target = resolveLayerTransformTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (
+    target.mode === 'full' &&
+    target.layer.resizeNode !== null &&
+    target.layer.interpolation !== interpolation
+  ) {
+    applyLayerTransformFields({ interpolation, commitMode: 'step' });
+  }
+}
+
+/** ライブラリから画像レイヤーを追加するピッカーシートを開く（段 6 右パネルからもそのまま呼べる公開 API）。 */
+export function openAddImageLayerPicker(options?: {
+  target?: EditChainTargetDto;
+  at?: number | null;
+}): void {
+  const es = useEditorStore.getState();
+  if (es.phase !== 'open' || es.sheet !== null) return;
+  if (isMultiFrameImage(useImageStore.getState().view, es.source)) {
+    notify(t.layers.framesMoveUnavailable);
+    return;
+  }
+  cancelLayerTransformDrag();
+  sealLayerTransform();
+  useEditorStore.setState({
+    sheet: {
+      kind: 'addImageLayer',
+      target: options?.target,
+      at: options?.at ?? null,
+    },
+  });
+}
+
+/** ピッカーで選んだライブラリ画像を `Step::AddImageLayer` で追加し、シートを閉じる。 */
+export function addImageLayerFromPicker(
+  itemId: number,
+  options?: { target?: EditChainTargetDto; at?: number | null },
+): boolean {
+  const img = opened();
+  if (!img) return false;
+  const step: EditStepDto = {
+    type: 'addImageLayer',
+    itemId,
+    target: options?.target ?? { type: 'root' },
+    at: options?.at ?? null,
+    name: null,
+  };
+  const ok = img.ctx.push([{ step }], { selectCreated: true });
+  if (ok && useEditorStore.getState().sheet?.kind === 'addImageLayer') {
+    useEditorStore.setState({ sheet: null });
+  }
+  return ok;
 }

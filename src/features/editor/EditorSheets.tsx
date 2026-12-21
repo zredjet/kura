@@ -41,6 +41,7 @@ import { formatUnavailableText, outputChoice, unavailableNote } from './formats'
 import { type EditorKind, formatsFor } from './kindTraits';
 import { opName } from './opsCatalog';
 import { issueText } from './ParamFields';
+import { AddImageLayerSheet } from './image/AddImageLayerSheet';
 import { SaveRecipeSheet } from '../recipes/SaveRecipeSheet';
 
 const t = ja.editor;
@@ -503,6 +504,8 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
       return <VersionsSheet />;
     case 'saveFailed':
       return <FailedSheet sheet={sheet} />;
+    case 'addImageLayer':
+      return <AddImageLayerSheet target={sheet.target} at={sheet.at} />;
     case 'format':
       return <FormatSheet sheet={sheet} />;
   }

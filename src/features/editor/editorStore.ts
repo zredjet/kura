@@ -23,6 +23,7 @@ import {
   cancelOpenEdit,
   closeEdit,
   discardEditDraft,
+  type EditChainTargetDto,
   type EditDocDeltaDto,
   type EditDraftDto,
   type EditNodeDto,
@@ -113,6 +114,12 @@ export type EditorSheet =
   | { kind: 'versions' }
   | { kind: 'restore'; version: number }
   | { kind: 'saveFailed'; mode: SaveMode; code: string | null; message: string }
+  | {
+      /** ライブラリから画像レイヤーを追加するピッカー（M22 段 5）。 */
+      kind: 'addImageLayer';
+      target?: EditChainTargetDto;
+      at?: number | null;
+    }
   | {
       /** 保存が FormatUnavailable で断られた：書ける形式を選んで、同じ向きで積み直す（M13）。 */
       kind: 'format';
@@ -275,6 +282,8 @@ export interface EditorViewInfo {
   viewport: EditViewportDto;
   /** 結果が仮の値（preview）を含むか。 */
   provisional: boolean;
+  /** この結果で新規作成されたノード ID 列（レイヤー選択の優先追従に使う。M22 段 5）。 */
+  created?: readonly number[];
 }
 
 /**
@@ -421,7 +430,19 @@ export function canSaveEditor(
 
 /** 文書を変える手か（まとめを閉じる・仮の値の手は文書を変えない）。 */
 export function isDocStep(step: EditStepDto): boolean {
-  return step.type !== 'seal' && step.type !== 'preview' && step.type !== 'cancelPreview';
+  if (step.type === 'seal' || step.type === 'preview' || step.type === 'cancelPreview') {
+    return false;
+  }
+  if (
+    (step.type === 'setLayerTransform' || step.type === 'setLayerBlend') &&
+    step.commitMode === 'preview'
+  ) {
+    return false;
+  }
+  if (step.type === 'handle' && step.mode === 'preview') {
+    return false;
+  }
+  return true;
 }
 
 /** 失敗の中身（IPC の誤りは code つき）。 */
@@ -835,6 +856,7 @@ function applyResult(
       seq,
       viewport,
       provisional: result.status.provisional,
+      created: hadSteps ? result.created : [],
     });
     patch.warnings = outcome.view.warnings;
     if (s.failure?.kind !== 'open') patch.failure = null;

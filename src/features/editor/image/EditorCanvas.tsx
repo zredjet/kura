@@ -35,6 +35,7 @@ import {
 } from './imageStore';
 import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
 import { SelectionOverlay } from './SelectionOverlay';
+import { TransformOverlay } from './TransformOverlay';
 import { type EditorTool, isSelectionTool, useToolStore } from './toolStore';
 import { type Insets, screenToImage, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
 
@@ -676,6 +677,7 @@ export function EditorCanvas() {
         </div>
       )}
       <SelectionOverlay />
+      <TransformOverlay />
       <RotateGuideOverlay />
       {bannerText ? (
         <p className={styles.compareBanner} role="status">

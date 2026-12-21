@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { describe, expect, it, vi } from 'vitest';
 
-import { parseIdList, utcOffsetMinutes } from './items';
+import { parseIdList, queryIds, utcOffsetMinutes } from './items';
+import { IpcError, isIpcError } from './result';
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(),
+}));
 
 function bytes(ids: number[], aspects: number[], groups: [number, number][]): ArrayBuffer {
   const size = 4 + ids.length * 6 + 4 + groups.length * 8;
@@ -57,5 +63,23 @@ describe('parseIdList', () => {
 
   it('時差は分（東が正）', () => {
     expect(typeof utcOffsetMinutes()).toBe('number');
+  });
+});
+
+describe('queryIds', () => {
+  it('生 invoke のプレーン { code, message } reject を IpcError に変換する', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce({
+      code: 'InvalidQuery',
+      message: '「)」で閉じていません',
+    });
+    let caught: unknown = null;
+    try {
+      await queryIds({ kind: 'all' }, { query: 'type:image (foo' });
+    } catch (error: unknown) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(IpcError);
+    expect(isIpcError(caught, 'InvalidQuery')).toBe(true);
+    expect((caught as IpcError).message).toBe('「)」で閉じていません');
   });
 });
