@@ -1964,6 +1964,8 @@ export type EditLayerSummaryDto = {
 	offset: EditPointDto,
 	width: number | null,
 	height: number | null,
+	/**  枝出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。 */
+	format: string | null,
 	opNode: number | null,
 	opName: string | null,
 	maskNode: number | null,
@@ -2002,6 +2004,8 @@ export type EditLayerTreeDto = {
 	rootPaintNode: number | null,
 	/**  背景（`root_input`）がアルファチャンネルを持つか（不透明背景で消しゴム警告を出す判定用）。 */
 	rootHasAlpha: boolean,
+	/**  背景（`root_input`）の画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。 */
+	rootFormat: string | null,
 	canvasWidth: number,
 	canvasHeight: number,
 	layers: EditLayerSummaryDto[],

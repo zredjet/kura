@@ -431,6 +431,13 @@ export class PulledStringStabilizer {
     this.ay += (dy * move) / dist;
     return [Number(this.ax), Number(this.ay)];
   }
+
+  /** アンカーを指定座標（`1/256 px`）へ直接同期する（⇧+クリック直線の終点引き継ぎ用）。 */
+  reset(anchor: Point): void {
+    this.initialized = true;
+    this.ax = BigInt(Math.round(anchor[0]));
+    this.ay = BigInt(Math.round(anchor[1]));
+  }
 }
 
 /**

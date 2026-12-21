@@ -15,10 +15,14 @@ import {
   reopenFlattenedLayers,
   useEditorStore,
 } from '../editorStore';
+import { BrushCursorOverlay } from './BrushCursorOverlay';
 import { CropOverlay } from './CropOverlay';
+import { GradientOverlay } from './GradientOverlay';
 import { findLayer } from './layerTransform';
 import { layerDisplayName } from './layerTree';
 import {
+  cancelGradientDrag,
+  canUseEraser,
   clearSelection,
   commitNodeMaskBrush,
   commitSelectionBrush,
@@ -29,6 +33,9 @@ import {
   draftShapeRect,
   editorController,
   fillAt,
+  gradientEnd,
+  gradientMove,
+  gradientStart,
   isMultiFrameImage,
   pickColorRangeAt,
   pickWhiteBalanceAt,
@@ -36,17 +43,20 @@ import {
   sampleAt,
   setEditorPointer,
   setSelectionDraft,
+  softStrokeMove,
+  softStrokeStart,
   stopMaskPaintMode,
   strokeCancel,
   strokeEnd,
   strokeMove,
   strokeStart,
+  targetPixelFormat,
   useImageStore,
 } from './imageStore';
 import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
 import { SelectionOverlay } from './SelectionOverlay';
 import { TransformOverlay } from './TransformOverlay';
-import { type EditorTool, isSelectionTool, useToolStore } from './toolStore';
+import { type EditorTool, isBrushCursorTool, isSelectionTool, useToolStore } from './toolStore';
 import { type Insets, screenToImage, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
 
 const t = ja.editor;
@@ -98,12 +108,21 @@ interface GestureLike extends Event {
   clientY: number;
 }
 
-/** 今の道具（押している間だけの道具を優先。⌥ を押していればペン・消しゴム・塗りつぶしはスポイト）。 */
+/** 今の道具（押している間だけの道具を優先。⌥ を押していれば柔らかい筆・ペン・消しゴム・塗りつぶし・グラデーションはスポイト）。 */
 function effectiveTool(altKey: boolean): EditorTool {
   const temporary = useImageStore.getState().temporary;
   if (temporary) return temporary;
   const tool = useToolStore.getState().tool;
-  if (altKey && (tool === 'pen' || tool === 'eraser' || tool === 'fill')) return 'eyedropper';
+  if (
+    altKey &&
+    (tool === 'softBrush' ||
+      tool === 'pen' ||
+      tool === 'eraser' ||
+      tool === 'fill' ||
+      tool === 'gradient')
+  ) {
+    return 'eyedropper';
+  }
   return tool;
 }
 
@@ -220,10 +239,15 @@ export function EditorCanvas() {
   const doc = useEditorStore((s) => s.doc);
   const layerImportWarnings = useEditorStore((s) => s.layerImportWarnings);
   const psdExport = useEditorStore((s) => s.psdExport);
+  const selectedLayerId = useImageStore((s) => s.selectedLayerId);
+  const crop = useImageStore((s) => s.crop);
   const tool = useToolStore((s) => s.tool);
+  const eraserMode = useToolStore((s) => s.eraserMode);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
   const selDrag = useRef<{ pointerId: number } | null>(null);
+  const gradDrag = useRef<{ pointerId: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [warningsExpanded, setWarningsExpanded] = useState(false);
 
   // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら測り直す
@@ -272,6 +296,10 @@ export function EditorCanvas() {
       if (selDrag.current !== null) {
         selDrag.current = null;
         setSelectionDraft(null);
+      }
+      if (gradDrag.current !== null) {
+        gradDrag.current = null;
+        cancelGradientDrag();
       }
       if (controller.drawing) strokeCancel();
       controller.detach(canvas);
@@ -344,6 +372,22 @@ export function EditorCanvas() {
     const r = host.getBoundingClientRect();
     const pt = screenToImage(controller.transform, e.clientX - r.left, e.clientY - r.top);
     return [pt.x, pt.y];
+  };
+
+  /** サブピクセル（`1/256 px` 固定小数点）のキャンバス座標。 */
+  const fixedPointOf = (e: { clientX: number; clientY: number }): Point | null => {
+    const pt = imageFloatOf(e);
+    return pt ? [Math.round(pt[0] * 256), Math.round(pt[1] * 256)] : null;
+  };
+
+  const hostLocalOf = (e: {
+    clientX: number;
+    clientY: number;
+  }): { x: number; y: number } | null => {
+    const host = hostRef.current;
+    if (!host) return null;
+    const r = host.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
 
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -477,8 +521,24 @@ export function EditorCanvas() {
       }
       return;
     }
-    if (now === 'pen' || now === 'eraser') {
+    const localPos = hostLocalOf(e);
+    if (localPos) setCursorPos(localPos);
+    const targetFmt = targetPixelFormat(imgState.view, imgState.selectedLayerId);
+    const effectiveEraserMode =
+      targetFmt === 'indexed8' ? 'pixel' : useToolStore.getState().eraserMode;
+    if (now === 'softBrush' || (now === 'eraser' && effectiveEraserMode === 'soft')) {
+      const fp = fixedPointOf(e);
+      if (fp && softStrokeStart(fp, e.shiftKey)) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
+    } else if (now === 'pen' || (now === 'eraser' && effectiveEraserMode === 'pixel')) {
       if (strokeStart(p, e.shiftKey)) e.currentTarget.setPointerCapture(e.pointerId);
+    } else if (now === 'gradient') {
+      const fp = fixedPointOf(e);
+      if (fp && gradientStart(fp)) {
+        gradDrag.current = { pointerId: e.pointerId };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
     } else if (now === 'fill') {
       fillAt(p);
     } else if (now === 'eyedropper') {
@@ -489,6 +549,8 @@ export function EditorCanvas() {
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     const controller = editorController();
     if (!controller) return;
+    const localPos = hostLocalOf(e);
+    if (localPos) setCursorPos(localPos);
     const drag = pan.current;
     if (drag && drag.id === e.pointerId) {
       controller.panBy(e.clientX - drag.x, e.clientY - drag.y);
@@ -549,12 +611,25 @@ export function EditorCanvas() {
       }
       return;
     }
+    if (gradDrag.current && gradDrag.current.pointerId === e.pointerId) {
+      if (!useImageStore.getState().gradientDraft) {
+        gradDrag.current = null;
+        return;
+      }
+      const fp = fixedPointOf(e);
+      if (fp) gradientMove(fp, e.shiftKey);
+      return;
+    }
     if (controller.drawing) {
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
-      const points = (events.length > 0 ? events : [e.nativeEvent])
-        .map(pointOf)
-        .filter((q): q is Point => q !== null);
-      strokeMove(points);
+      const src = events.length > 0 ? events : [e.nativeEvent];
+      if (controller.drawingSoft) {
+        const points = src.map(fixedPointOf).filter((q): q is Point => q !== null);
+        softStrokeMove(points);
+      } else {
+        const points = src.map(pointOf).filter((q): q is Point => q !== null);
+        strokeMove(points);
+      }
     }
   };
 
@@ -615,6 +690,18 @@ export function EditorCanvas() {
       }
       return;
     }
+    if (gradDrag.current?.pointerId === e.pointerId) {
+      gradDrag.current = null;
+      if (!useImageStore.getState().gradientDraft) return;
+      if (canceled) {
+        cancelGradientDrag();
+      } else {
+        const fp = fixedPointOf(e);
+        if (fp) gradientMove(fp, e.shiftKey);
+        gradientEnd();
+      }
+      return;
+    }
     if (editorController()?.drawing) {
       if (canceled) strokeCancel();
       else strokeEnd();
@@ -622,15 +709,29 @@ export function EditorCanvas() {
   };
 
   const shown = temporary ?? tool;
+  const targetFmt = targetPixelFormat(view, selectedLayerId);
+  const effectiveEraserMode = targetFmt === 'indexed8' ? 'pixel' : eraserMode;
+  const brushRingActive =
+    cursorPos !== null &&
+    !panning &&
+    compare === null &&
+    crop === null &&
+    wbPick === null &&
+    temporary === null &&
+    (maskPaintMode !== null ||
+      (isBrushCursorTool(shown, effectiveEraserMode) &&
+        (shown !== 'eraser' || canUseEraser(view, selectedLayerId))));
   const cursor = panning
     ? 'grabbing'
     : temporary === 'hand' || (compare !== null && !wbPick)
       ? 'hand'
       : wbPick
         ? 'eyedropper'
-        : maskPaintMode
-          ? 'selectBrush'
-          : shown;
+        : brushRingActive
+          ? 'brush'
+          : maskPaintMode
+            ? 'selectBrush'
+            : shown;
 
   const bannerText = wbPick
     ? wbPick.inNodeSpace
@@ -683,10 +784,17 @@ export function EditorCanvas() {
             commitSelectionPolygon();
           }
         }}
+        onPointerEnter={(e) => {
+          const p = hostLocalOf(e);
+          if (p) setCursorPos(p);
+        }}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => finish(e, false)}
         onPointerCancel={(e) => finish(e, true)}
-        onPointerLeave={() => setEditorPointer(null)}
+        onPointerLeave={() => {
+          setEditorPointer(null);
+          setCursorPos(null);
+        }}
         onContextMenu={(e) => e.preventDefault()}
       />
       {item && !ready && imageRect && imageRect.w > 0 && imageRect.h > 0 && (
@@ -711,6 +819,8 @@ export function EditorCanvas() {
       )}
       <SelectionOverlay />
       <TransformOverlay />
+      <GradientOverlay />
+      <BrushCursorOverlay pointer={cursorPos} panning={panning} />
       <RotateGuideOverlay />
       {hasAnyBanner && (
         <div

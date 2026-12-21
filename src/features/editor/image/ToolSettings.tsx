@@ -31,8 +31,10 @@ import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { maskableAdjustOps, type OpCategory, opName } from '../opsCatalog';
 import { NumberInput } from '../ParamFields';
+import { BrushDetailPopover } from './BrushDetailPopover';
 import { cssColor, toHex } from './color';
 import { ColorPicker, Swatch } from './ColorPicker';
+import { GradientStopPopover } from './GradientStopPopover';
 import {
   applyLayerTransformFields,
   applySelectionAdjust,
@@ -56,6 +58,7 @@ import {
   stepEditorFrame,
   stopMaskPaintMode,
   syncStageFocus,
+  targetPixelFormat,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
   updateColorRangeSliders,
@@ -72,8 +75,21 @@ import {
 import {
   BRUSH_MAX,
   BRUSH_MIN,
+  GRADIENT_KINDS,
   isSelectionTool,
   SELECTION_COMBINE_MODES,
+  SOFT_BRUSH_MAX,
+  SOFT_BRUSH_MIN,
+  SOFT_FLOW_MAX,
+  SOFT_FLOW_MIN,
+  SOFT_HARDNESS_MAX,
+  SOFT_HARDNESS_MIN,
+  SOFT_OPACITY_MAX,
+  SOFT_OPACITY_MIN,
+  SPONGE_MODES,
+  type SpongeMode,
+  TONE_RANGES,
+  type ToneRange,
   useToolStore,
 } from './toolStore';
 
@@ -107,6 +123,7 @@ function NumberField({
   max,
   wide = false,
   compact = false,
+  unit,
   disabled = false,
   onChange,
   onSeal,
@@ -118,8 +135,10 @@ function NumberField({
   max: number;
   /** 5 桁まで入る幅にする（切り抜きの座標・大きさ。16384 まで）。 */
   wide?: boolean;
-  /** 移動カプセル用の省スペース幅（1280pt 窓の 2 段共存で横溢れしない 46px 幅）。 */
+  /** 移動・ブラシカプセル用の省スペース幅（1280pt 窓の 2 段共存で横溢れしない 46px 幅）。 */
   compact?: boolean;
+  /** 入力欄の右に添える短い単位（例：`%`）。 */
+  unit?: string;
   disabled?: boolean;
   onChange: (v: number) => void;
   onSeal?: () => void;
@@ -148,7 +167,39 @@ function NumberField({
         onValue={onChange}
         onSeal={onSeal ?? (() => undefined)}
       />
+      {unit && <span className={styles.capUnit}>{unit}</span>}
     </span>
+  );
+}
+
+/** 柔らかい筆用の省スペース色見本（最近の 8 色はピッカー内で選べるため主バーは 1 見本に収める）。 */
+function CompactColorSwatch() {
+  const color = useToolStore((s) => s.color);
+  const recent = useToolStore((s) => s.recent);
+  const setColor = useToolStore((s) => s.setColor);
+  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  return (
+    <div className={styles.pickerAnchor}>
+      <Swatch
+        color={color}
+        colorSpace={colorSpace}
+        large
+        label={t.pickColor(toHex(color.rgba))}
+        pressed={open}
+        onClick={() => setOpen((v) => !v)}
+      />
+      {open && (
+        <ColorPicker
+          color={color}
+          colorSpace={colorSpace}
+          recent={recent}
+          onChange={setColor}
+          onClose={close}
+        />
+      )}
+    </div>
   );
 }
 
@@ -248,6 +299,340 @@ function BrushGroup() {
         <Switch checked={pixelPerfect} onChange={tools.setPixelPerfect} />
         {t.pixelPerfect}
       </label>
+    </>
+  );
+}
+
+/** 柔らかい筆の下部カプセル設定（［色］・大きさ 1..512・硬さ 0..100%・不透明度 1..100%・［詳細 ▾］。M23 段 5）。 */
+function SoftBrushGroup() {
+  const size = useToolStore((s) => s.softSize);
+  const hardness = useToolStore((s) => s.softHardness);
+  const opacity = useToolStore((s) => s.softOpacity);
+  const tools = useToolStore.getState();
+  return (
+    <>
+      <CompactColorSwatch />
+      <NumberField
+        label={t.brush.size}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setSoftSize}
+      />
+      <NumberField
+        label={t.brush.hardness}
+        value={hardness}
+        min={SOFT_HARDNESS_MIN}
+        max={SOFT_HARDNESS_MAX}
+        compact
+        unit="%"
+        onChange={tools.setSoftHardness}
+      />
+      <NumberField
+        label={t.brush.opacity}
+        value={opacity}
+        min={SOFT_OPACITY_MIN}
+        max={SOFT_OPACITY_MAX}
+        compact
+        unit="%"
+        onChange={tools.setSoftOpacity}
+      />
+      <BrushDetailPopover tool="softBrush" />
+    </>
+  );
+}
+
+/** 消しゴムの下部カプセル設定（［柔らかい｜ドット］切替。柔らかい・ドットとも副設定を［詳細 ▾］へ収め 1280pt 1 行収容）。 */
+function EraserGroup({ indexed }: { indexed: boolean }) {
+  const eraserMode = useToolStore((s) => s.eraserMode);
+  const pixelSize = useToolStore((s) => s.size);
+  const size = useToolStore((s) => s.softSize);
+  const opacity = useToolStore((s) => s.softOpacity);
+  const tools = useToolStore.getState();
+  const effectiveMode = indexed ? 'pixel' : eraserMode;
+  return (
+    <>
+      <Segmented
+        label={t.brush.eraserMode}
+        value={effectiveMode}
+        options={[
+          {
+            value: 'soft',
+            label: t.brush.eraserSoft,
+            disabled: indexed,
+            title: indexed ? t.brush.indexedSoftEraserUnavailable : undefined,
+          },
+          { value: 'pixel', label: t.brush.eraserPixel },
+        ]}
+        onChange={tools.setEraserMode}
+      />
+      {effectiveMode === 'soft' ? (
+        <>
+          <NumberField
+            label={t.brush.size}
+            value={size}
+            min={SOFT_BRUSH_MIN}
+            max={SOFT_BRUSH_MAX}
+            compact
+            onChange={tools.setSoftSize}
+          />
+          <NumberField
+            label={t.brush.opacity}
+            value={opacity}
+            min={SOFT_OPACITY_MIN}
+            max={SOFT_OPACITY_MAX}
+            compact
+            unit="%"
+            onChange={tools.setSoftOpacity}
+          />
+          <BrushDetailPopover key="eraser-soft" tool="eraser" />
+        </>
+      ) : (
+        <>
+          <NumberField
+            label={t.brushSize}
+            value={pixelSize}
+            min={BRUSH_MIN}
+            max={BRUSH_MAX}
+            compact
+            onChange={tools.setSize}
+          />
+          <BrushDetailPopover key="eraser-pixel" tool="eraser" pixelMode />
+        </>
+      )}
+    </>
+  );
+}
+
+/** グラデーションの下部カプセル設定（［線形｜円形｜角度］・ミニ帯＋ストップ編集・不透明度・［詳細 ▾］。M23 段 5）。 */
+function GradientGroup() {
+  const kind = useToolStore((s) => s.gradientKind);
+  const opacity = useToolStore((s) => s.gradientOpacity);
+  const tools = useToolStore.getState();
+  return (
+    <>
+      <Segmented
+        label={t.brush.gradientKind}
+        value={kind}
+        options={GRADIENT_KINDS.map((k) => ({ value: k, label: t.brush.gradientKinds[k] }))}
+        onChange={tools.setGradientKind}
+      />
+      <GradientStopPopover />
+      <NumberField
+        label={t.brush.opacity}
+        value={opacity}
+        min={SOFT_OPACITY_MIN}
+        max={SOFT_OPACITY_MAX}
+        compact
+        unit="%"
+        onChange={tools.setGradientOpacity}
+      />
+      <BrushDetailPopover tool="gradient" />
+    </>
+  );
+}
+
+/** スポット修復・修復ブラシの下部カプセル設定（大きさ・硬さ・ソース案内・［詳細 ▾］）。 */
+function HealGroup({ tool }: { tool: 'spotHeal' | 'healBrush' }) {
+  const size = useToolStore((s) => s.softSize);
+  const hardness = useToolStore((s) => s.softHardness);
+  const tools = useToolStore.getState();
+  return (
+    <>
+      <NumberField
+        label={t.brush.size}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setSoftSize}
+      />
+      <NumberField
+        label={t.brush.hardness}
+        value={hardness}
+        min={SOFT_HARDNESS_MIN}
+        max={SOFT_HARDNESS_MAX}
+        compact
+        unit="%"
+        onChange={tools.setSoftHardness}
+      />
+      {tool === 'healBrush' && <span className={styles.hint}>{t.brush.sourceHint}</span>}
+      <BrushDetailPopover key={tool} tool={tool} />
+    </>
+  );
+}
+
+/** コピースタンプの下部カプセル設定（大きさ・硬さ・流量・［詳細 ▾］）。 */
+function CloneStampGroup() {
+  const size = useToolStore((s) => s.softSize);
+  const hardness = useToolStore((s) => s.softHardness);
+  const flow = useToolStore((s) => s.cloneFlow);
+  const tools = useToolStore.getState();
+  return (
+    <>
+      <NumberField
+        label={t.brush.size}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setSoftSize}
+      />
+      <NumberField
+        label={t.brush.hardness}
+        value={hardness}
+        min={SOFT_HARDNESS_MIN}
+        max={SOFT_HARDNESS_MAX}
+        compact
+        unit="%"
+        onChange={tools.setSoftHardness}
+      />
+      <NumberField
+        label={t.brush.flow}
+        value={flow}
+        min={SOFT_FLOW_MIN}
+        max={SOFT_FLOW_MAX}
+        compact
+        unit="%"
+        onChange={tools.setCloneFlow}
+      />
+      <BrushDetailPopover tool="cloneStamp" />
+    </>
+  );
+}
+
+/** 指先・ぼかし・シャープの下部カプセル設定（大きさ・硬さ・強さ・［詳細 ▾］）。 */
+function TextureRetouchGroup({ tool }: { tool: 'smudge' | 'blur' | 'sharpen' }) {
+  const size = useToolStore((s) => s.softSize);
+  const hardness = useToolStore((s) => s.softHardness);
+  const strength = useToolStore((s) => s.retouchStrength);
+  const tools = useToolStore.getState();
+  return (
+    <>
+      <NumberField
+        label={t.brush.size}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setSoftSize}
+      />
+      <NumberField
+        label={t.brush.hardness}
+        value={hardness}
+        min={SOFT_HARDNESS_MIN}
+        max={SOFT_HARDNESS_MAX}
+        compact
+        unit="%"
+        onChange={tools.setSoftHardness}
+      />
+      <NumberField
+        label={t.brush.retouchStrength}
+        value={strength}
+        min={SOFT_FLOW_MIN}
+        max={SOFT_FLOW_MAX}
+        compact
+        unit="%"
+        onChange={tools.setRetouchStrength}
+      />
+      <BrushDetailPopover key={tool} tool={tool} />
+    </>
+  );
+}
+
+/** 覆い焼き・焼き込みの下部カプセル設定（大きさ・範囲 `<select>`・露光量・［詳細 ▾］）。 */
+function ToneRetouchGroup({ tool }: { tool: 'dodge' | 'burn' }) {
+  const size = useToolStore((s) => s.softSize);
+  const range = useToolStore((s) => s.dodgeBurnRange);
+  const exposure = useToolStore((s) => s.dodgeBurnExposure);
+  const tools = useToolStore.getState();
+  const rangeId = useId();
+  return (
+    <>
+      <NumberField
+        label={t.brush.size}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setSoftSize}
+      />
+      <span className={`${styles.field} ${styles.fieldCompact}`}>
+        <label htmlFor={rangeId} className={styles.fieldLabel}>
+          {t.brush.retouchRange}
+        </label>
+        <select
+          id={rangeId}
+          className={styles.capSelect}
+          value={range}
+          onChange={(e) => tools.setDodgeBurnRange(e.target.value as ToneRange)}
+        >
+          {TONE_RANGES.map((r) => (
+            <option key={r} value={r}>
+              {t.brush.retouchRanges[r]}
+            </option>
+          ))}
+        </select>
+      </span>
+      <NumberField
+        label={t.brush.retouchExposure}
+        value={exposure}
+        min={SOFT_FLOW_MIN}
+        max={SOFT_FLOW_MAX}
+        compact
+        unit="%"
+        onChange={tools.setDodgeBurnExposure}
+      />
+      <BrushDetailPopover key={tool} tool={tool} />
+    </>
+  );
+}
+
+/** スポンジの下部カプセル設定（大きさ・モード `<select>`・流量・［詳細 ▾］）。 */
+function SpongeGroup() {
+  const size = useToolStore((s) => s.softSize);
+  const mode = useToolStore((s) => s.spongeMode);
+  const flow = useToolStore((s) => s.spongeFlow);
+  const tools = useToolStore.getState();
+  const modeId = useId();
+  return (
+    <>
+      <NumberField
+        label={t.brush.size}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setSoftSize}
+      />
+      <span className={`${styles.field} ${styles.fieldCompact}`}>
+        <label htmlFor={modeId} className={styles.fieldLabel}>
+          {t.brush.spongeMode}
+        </label>
+        <select
+          id={modeId}
+          className={styles.capSelect}
+          value={mode}
+          onChange={(e) => tools.setSpongeMode(e.target.value as SpongeMode)}
+        >
+          {SPONGE_MODES.map((m) => (
+            <option key={m} value={m}>
+              {t.brush.spongeModes[m]}
+            </option>
+          ))}
+        </select>
+      </span>
+      <NumberField
+        label={t.brush.flow}
+        value={flow}
+        min={SOFT_FLOW_MIN}
+        max={SOFT_FLOW_MAX}
+        compact
+        unit="%"
+        onChange={tools.setSpongeFlow}
+      />
+      <BrushDetailPopover tool="sponge" />
     </>
   );
 }
@@ -1045,8 +1430,9 @@ export function ToolSettings() {
   const colorRangeTolerance = useToolStore((s) => s.colorRangeTolerance);
   const colorRangeSoftness = useToolStore((s) => s.colorRangeSoftness);
   const view = useImageStore((s) => s.view);
+  const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const source = useEditorStore((s) => s.source);
-  const indexed = view?.format === 'indexed8';
+  const indexed = targetPixelFormat(view, selectedLayerId) === 'indexed8';
   const colorSpace = view?.colorSpace ?? 'srgb';
   const crop = useImageStore((s) => s.crop);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
@@ -1054,6 +1440,7 @@ export function ToolSettings() {
   const selection = useImageStore((s) => s.selection);
   const colorRangeColor = useImageStore((s) => s.colorRangeColor);
   const tools = useToolStore.getState();
+  const capsuleRef = useRef<HTMLDivElement>(null);
 
   const multiFrame = isMultiFrameImage(view, source);
   const hasSelection = Boolean(selection?.active && !selection.empty);
@@ -1065,6 +1452,30 @@ export function ToolSettings() {
     wbPick === null &&
     maskPaintMode === null &&
     (isSelectionTool(tool) || hasSelection);
+
+  // 狭窓（960×600）で 2 行折り返しや選択 2 段カプセルになっても .floatingEditor / .opening と物理非衝突を保つ（M23 段 5 M5b）
+  useLayoutEffect(() => {
+    const cap = capsuleRef.current;
+    const stage = cap?.closest<HTMLElement>('[data-editor-stage]');
+    if (!cap || !stage) return;
+    const syncDodge = () => {
+      const sRect = stage.getBoundingClientRect();
+      const cRect = cap.getBoundingClientRect();
+      if (sRect.height <= 0 || cRect.height <= 0) return;
+      const dodge = Math.max(116, Math.ceil(sRect.bottom - cRect.top + 8));
+      stage.style.setProperty('--capsule-dodge-bottom', `${dodge}px`);
+    };
+    syncDodge();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncDodge) : null;
+    ro?.observe(cap);
+    ro?.observe(stage);
+    window.addEventListener('resize', syncDodge);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncDodge);
+      stage.style.removeProperty('--capsule-dodge-bottom');
+    };
+  }, [showActionRow, tool]);
 
   const shapeHint =
     tool === 'selectRect'
@@ -1084,6 +1495,7 @@ export function ToolSettings() {
 
   return (
     <div
+      ref={capsuleRef}
       className={styles.capsule}
       data-editor-capsule=""
       role="toolbar"
@@ -1246,7 +1658,9 @@ export function ToolSettings() {
 
             {tool === 'selectBrush' && <SelectBrushGroup />}
 
-            {(tool === 'pen' || tool === 'eraser') && <BrushGroup />}
+            {tool === 'softBrush' && <SoftBrushGroup />}
+            {tool === 'pen' && <BrushGroup />}
+            {tool === 'eraser' && <EraserGroup indexed={indexed} />}
             {tool === 'pen' && !indexed && (
               <Segmented
                 label={t.blend}
@@ -1258,6 +1672,14 @@ export function ToolSettings() {
                 onChange={tools.setBlend}
               />
             )}
+            {tool === 'gradient' && <GradientGroup />}
+            {(tool === 'spotHeal' || tool === 'healBrush') && <HealGroup tool={tool} />}
+            {tool === 'cloneStamp' && <CloneStampGroup />}
+            {(tool === 'smudge' || tool === 'blur' || tool === 'sharpen') && (
+              <TextureRetouchGroup tool={tool} />
+            )}
+            {(tool === 'dodge' || tool === 'burn') && <ToneRetouchGroup tool={tool} />}
+            {tool === 'sponge' && <SpongeGroup />}
             {tool === 'fill' && (
               <>
                 {!indexed && (

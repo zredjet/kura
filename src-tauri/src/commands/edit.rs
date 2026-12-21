@@ -2223,6 +2223,8 @@ pub struct EditLayerSummaryDto {
     pub offset: EditPointDto,
     pub width: Option<u64>,
     pub height: Option<u64>,
+    /// 枝出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    pub format: Option<String>,
     pub op_node: Option<u32>,
     pub op_name: Option<String>,
     pub mask_node: Option<u32>,
@@ -2256,6 +2258,7 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             },
             width: l.width,
             height: l.height,
+            format: l.format,
             op_node: l.op_node.map(|n| n.0),
             op_name: l.op_name,
             mask_node: l.mask_node.map(|n| n.0),
@@ -2278,6 +2281,8 @@ pub struct EditLayerTreeDto {
     pub root_paint_node: Option<u32>,
     /// 背景（`root_input`）がアルファチャンネルを持つか（不透明背景で消しゴム警告を出す判定用）。
     pub root_has_alpha: bool,
+    /// 背景（`root_input`）の画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    pub root_format: Option<String>,
     pub canvas_width: u64,
     pub canvas_height: u64,
     pub layers: Vec<EditLayerSummaryDto>,
@@ -2289,6 +2294,7 @@ impl From<LayerTree> for EditLayerTreeDto {
             root_input: t.root_input,
             root_paint_node: t.root_paint_node.map(|n| n.0),
             root_has_alpha: t.root_has_alpha,
+            root_format: t.root_format,
             canvas_width: t.canvas.0,
             canvas_height: t.canvas.1,
             layers: t.layers.into_iter().map(Into::into).collect(),
@@ -5176,6 +5182,7 @@ mod tests {
             },
             root_paint_node: Some(NodeId(4)),
             root_has_alpha: false,
+            root_format: Some("rgb8".into()),
             canvas: (1920, 1080),
             layers: Vec::new(),
         }))
@@ -5183,5 +5190,6 @@ mod tests {
         assert_eq!(tree_json["rootInput"], json!({ "from": "input", "id": 0 }));
         assert_eq!(tree_json["rootPaintNode"], json!(4));
         assert_eq!(tree_json["rootHasAlpha"], json!(false));
+        assert_eq!(tree_json["rootFormat"], json!("rgb8"));
     }
 }

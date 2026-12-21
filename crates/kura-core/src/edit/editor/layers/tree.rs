@@ -7,6 +7,7 @@ use kura_engine::geom::IPoint;
 use kura_engine::ops::image::resize::{ResizeFilter, ResizeParams};
 use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
 use kura_engine::session::Snapshot;
+use kura_engine::value::PixelFormat;
 use kura_engine::{Plan, Shape};
 
 use super::{ChainTarget, LayerInterpolation, LayerKind, LayerMode, LayerSummary, LayerTree};
@@ -305,9 +306,10 @@ pub(crate) fn build_layer_tree(
         .layers
         .iter()
         .map(|l| {
-            // バウンディングボックス用の等倍寸法：画素／画像／分離グループは枝出力、その他は代表ノード出力
+            // バウンディングボックス用の等倍寸法および枝出力画素形式：画素／画像／分離グループは枝出力、その他は代表ノード出力
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
             let dims = port_exact_dims(plan, shapes, dim_port);
+            let format = port_pixel_format(plan, shapes, dim_port).and_then(pixel_format_name);
             LayerSummary {
                 id: l.id,
                 kind: l.kind,
@@ -325,6 +327,7 @@ pub(crate) fn build_layer_tree(
                 offset: l.offset,
                 width: dims.map(|(w, _)| w),
                 height: dims.map(|(_, h)| h),
+                format,
                 op_node: l.op_node,
                 op_name: l.op_name.clone(),
                 mask_node: l.mask_port.and_then(|p| match p {
@@ -341,26 +344,39 @@ pub(crate) fn build_layer_tree(
         })
         .collect();
 
-    let root_has_alpha = port_has_alpha(plan, shapes, parsed.root_input);
+    let root_fmt = port_pixel_format(plan, shapes, parsed.root_input);
+    let root_has_alpha = root_fmt.is_some_and(PixelFormat::has_alpha);
+    let root_format = root_fmt.and_then(pixel_format_name);
 
     Some(LayerTree {
         root_input: parsed.root_input,
         root_paint_node: parsed.root_paint_node,
         root_has_alpha,
+        root_format,
         canvas,
         layers,
     })
 }
 
-fn port_has_alpha(plan: &Plan, shapes: &BTreeMap<InputId, Shape>, port: PortRef) -> bool {
+fn port_pixel_format(
+    plan: &Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    port: PortRef,
+) -> Option<PixelFormat> {
     let shape = match port {
         PortRef::Node { id } => plan.node_shape(id),
         PortRef::Input { id } => shapes.get(&id).copied(),
     };
-    matches!(
-        shape,
-        Some(Shape::Image { fmt, .. } | Shape::Frames { fmt, .. }) if fmt.has_alpha()
-    )
+    match shape {
+        Some(Shape::Image { fmt, .. } | Shape::Frames { fmt, .. }) => Some(fmt),
+        _ => None,
+    }
+}
+
+fn pixel_format_name(fmt: PixelFormat) -> Option<String> {
+    serde_json::to_value(fmt)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
 }
 
 fn port_exact_dims(

@@ -31,6 +31,7 @@ import {
   type EditLayerModeDto,
   type EditLayerTreeDto,
   type EditMaskViewDto,
+  type EditPaintTargetDto,
   type EditPointDto,
   type EditSelectionCombineDto,
   type EditSelectionDto,
@@ -45,7 +46,7 @@ import {
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { isIpcError } from '../../../ipc/result';
-import { type Brush, packPoints, type Point } from '../../../lib/paint';
+import { type Brush, type GradientKind, packPoints, type Point } from '../../../lib/paint';
 import { notify } from '../../../stores/noticeStore';
 import {
   findUnitForNode,
@@ -67,7 +68,6 @@ import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
 import { drawScene } from './drawScene';
 import {
-  canPaintOnSelectedLayer,
   findLayer,
   hasDownstreamGeometryForLayer,
   isLayerDocument,
@@ -77,6 +77,7 @@ import {
   LAYER_OFFSET_MIN,
   pixelLayerPaintBounds,
   resolveLayerTransformTarget,
+  resolvePaintTarget,
   resolveSelectedLayerId,
 } from './layerTransform';
 import {
@@ -92,12 +93,25 @@ import {
   chainItemsOf,
   insertTargetAboveLayer,
 } from './layerTree';
-import { fillAction, type PendingStroke, type StrokeSpec } from './stroke';
 import {
+  fillAction,
+  type GradientSpec,
+  type PendingStroke,
+  type SoftStrokeSpec,
+  snapGradientEnd,
+  type StrokeSpec,
+} from './stroke';
+import {
+  type BrushGroupTool,
   type EditorTool,
   groupOfSelectionTool,
+  isIndexed8UnsupportedTool,
+  isMultiFrameUnsupportedTool,
+  isRetouchTool,
   isSelectionTool,
   nextToolInGroup,
+  RETOUCH_TEXTURE_TOOLS,
+  RETOUCH_TONE_TOOLS,
   type SelectBrushMode,
   type SelectionToolGroup,
   useToolStore,
@@ -198,6 +212,25 @@ export interface TransformDraftState {
   kind: 'move' | 'resize';
   /** キャンバス座標系での仮外接矩形。 */
   rect: Rect;
+}
+
+/** グラデーションドラッグ中の仮状態（M23 段 5。始点—終点ライン＆ストップハンドル表示用）。 */
+export interface GradientDraftState {
+  kind: GradientKind;
+  /** 始点座標（`1/256 px` 固定小数点）。 */
+  start: Point;
+  /** 終点座標（`1/256 px` 固定小数点）。 */
+  end: Point;
+}
+
+/** グレースケール画素形式か（スポンジ無効判定用）。 */
+export function isGrayFormat(format: string | null | undefined): boolean {
+  return format === 'gray8' || format === 'gray16' || format === 'graya8' || format === 'graya16';
+}
+
+/** 画像種別（ドット絵判定・`Indexed8`）に対する既定のブラシ道具。 */
+export function defaultBrushFor(pixelArt: boolean, format: string | null): BrushGroupTool {
+  return pixelArt || format === 'indexed8' ? 'pen' : 'softBrush';
 }
 
 /** 複数フレーム画像（`ValueKind::Frames`）か。選択範囲・マスク操作は 1 枚画像専用。 */
@@ -330,6 +363,8 @@ export interface ImageEditorState {
   transformDraft: TransformDraftState | null;
   /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
   pendingTransformRect: { layerId: number; seq: number; rect: Rect } | null;
+  /** グラデーションドラッグ中の仮始点・終点（M23 段 5）。 */
+  gradientDraft: GradientDraftState | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -366,6 +401,7 @@ function initialState(pixelArt: boolean): ImageEditorState {
     floatingEditor: null,
     transformDraft: null,
     pendingTransformRect: null,
+    gradientDraft: null,
   };
 }
 
@@ -432,20 +468,77 @@ function nodeStillHasMask(
   return false;
 }
 
-/** 消しゴム道具を使えるか（不透明 1 枚画像では不可、透明を持てる形式またはレイヤー文書内の画素レイヤーなら可）。 */
+/**
+ * 現在の描画ターゲット（非レイヤー文書は `view.format`、レイヤー文書で背景は `layers.rootFormat`、
+ * 選択中レイヤーは `layer.format`）の実効画素形式を返す（M23 段 5 M3/M4）。
+ */
+export function targetPixelFormat(
+  view: Pick<EditorView, 'format' | 'layers'> | null,
+  selectedLayerId: number | null,
+): string | null {
+  if (!view) return null;
+  if (!isLayerDocument(view.layers)) {
+    return view.format;
+  }
+  const tree = view.layers!;
+  if (selectedLayerId === null) {
+    if (tree.rootFormat) return tree.rootFormat;
+    return tree.rootHasAlpha ? view.format : 'rgb8';
+  }
+  const sel = tree.layers.find((l) => l.id === selectedLayerId);
+  if (sel && (sel.kind === 'pixel' || sel.kind === 'image')) {
+    return sel.format ?? (sel.kind === 'pixel' ? 'rgba8' : view.format);
+  }
+  return view.format;
+}
+
+/** RGBA 色が有彩色（`R !== G || G !== B`）か（グレースケール対象への描画・グラデ事前検査用）。 */
+export function isChromaticRgba(rgba: readonly [number, number, number, number]): boolean {
+  return rgba[0] !== rgba[1] || rgba[1] !== rgba[2];
+}
+
+/**
+ * 消しゴム道具を使えるか（M23 段 5：`rootHasAlpha === false` の不透明背景および不透明 `Image` レイヤーも厳密判定）：
+ * - 非レイヤー文書：出力形式がアルファを持てるか（`Rgb*`/`Gray*` は不可）
+ * - レイヤー文書で背景ターゲット（`selectedLayerId === null`）：`layers.rootHasAlpha` が真か
+ * - レイヤー文書で画素／画像レイヤー選択中：枝出力の画素形式がアルファを持てるか（JPEG `rgb8` 等の不透明画像レイヤーは不可）
+ */
 export function canUseEraser(
   view: Pick<EditorView, 'format' | 'layers'> | null,
   selectedLayerId: number | null,
 ): boolean {
   if (!view || view.format === null) return true;
-  if (formatCanBeTransparent(view.format)) return true;
-  if (!isLayerDocument(view.layers)) return false;
-  const layers = view.layers!.layers;
-  if (selectedLayerId !== null) {
-    const sel = layers.find((l) => l.id === selectedLayerId);
-    if (sel?.kind === 'pixel') return true;
+  if (!isLayerDocument(view.layers)) {
+    return formatCanBeTransparent(view.format);
   }
-  return layers.some((l) => l.kind === 'pixel' && !l.standalone);
+  const tree = view.layers!;
+  if (selectedLayerId === null) {
+    return tree.rootHasAlpha;
+  }
+  const sel = tree.layers.find((l) => l.id === selectedLayerId);
+  if (sel && (sel.kind === 'pixel' || sel.kind === 'image')) {
+    const fmt = sel.format ?? (sel.kind === 'pixel' ? 'rgba8' : null);
+    return fmt === null ? true : formatCanBeTransparent(fmt);
+  }
+  if (formatCanBeTransparent(view.format)) return true;
+  return tree.layers.some((l) => l.kind === 'pixel' && !l.standalone);
+}
+
+/** 消しゴムを使えない理由の日本語案内（使えるなら null）。 */
+export function eraserUnavailableReason(
+  view: Pick<EditorView, 'format' | 'layers'> | null,
+  selectedLayerId: number | null,
+): string | null {
+  if (canUseEraser(view, selectedLayerId)) return null;
+  if (isLayerDocument(view?.layers) && view?.layers) {
+    if (selectedLayerId === null && !view.layers.rootHasAlpha) {
+      return t.brush.opaqueBackgroundEraserUnavailable;
+    }
+    if (selectedLayerId !== null) {
+      return t.brush.opaqueLayerEraserUnavailable;
+    }
+  }
+  return t.eraserUnavailable;
 }
 
 /** 表示の結果の要約。 */
@@ -521,8 +614,10 @@ interface ImageRuntime {
   selectionSeq: number;
   /** 直近に選択マスクを評価した表示スケール（段変更時のみ `view` 再評価するための記録）。 */
   lastSelectionScale: number | null;
-  /** 筆開始時に検証・確定した送信先レイヤー ID（非レイヤー文書は null）。 */
-  pendingPaintTargetLayer: number | null;
+  /** 筆開始時に検証・確定した送信先ターゲット（M23 段 5）。 */
+  pendingPaintTarget: EditPaintTargetDto | null;
+  /** グラデーション開始時に検証・確定した送信先ターゲット（M23 段 5）。 */
+  pendingGradientTarget: EditPaintTargetDto | null;
   /** 最新の `applyResult` 通し番号（変形プレビュー飛行完了判定に使う）。 */
   lastResultSeq: number;
   /** 未送信の最新 `SetLayerTransform(preview)` 単一スロット（IPC 氾濫・順序逆転防止）。 */
@@ -720,7 +815,8 @@ function createImageAdapter(
     previewRunnerGen: 0,
     selectionSeq: 0,
     lastSelectionScale: null,
-    pendingPaintTargetLayer: null,
+    pendingPaintTarget: null,
+    pendingGradientTarget: null,
     lastResultSeq: 0,
     pendingTransformPreview: null,
     transformPreviewInFlight: false,
@@ -793,6 +889,9 @@ function createImageAdapter(
         pixelArt: opened.pixelArt,
         rightTab: opened.layersUnfolded ? 'layers' : 'ops',
       });
+      useToolStore
+        .getState()
+        .applyDefaultBrushForImage(opened.pixelArt, opened.source.format ?? null);
       if (opened.layersUnfolded) {
         img.rightTabInitialized = true;
       }
@@ -940,17 +1039,21 @@ function createImageAdapter(
         img.patch.frame = 0;
         controller.setFrame(0);
       }
-      // 前に選んだ消しゴムのまま、透明を持てない画像を開いたらペンに戻す
+      // 前に選んだ消しゴム・選択・移動・M23 道具が現在のターゲット画素形式／複数コマに合わなければ安全な既定ブラシへ戻す
       const tools = useToolStore.getState();
+      const targetFmt = targetPixelFormat(summary, nextSelectedLayer);
+      const fallbackBrush = defaultBrushFor(s.pixelArt, targetFmt);
       if (tools.tool === 'eraser' && !canUseEraser(summary, nextSelectedLayer)) {
-        tools.setTool('pen');
-      }
-      // 複数フレーム画像を開いたとき選択道具・移動道具になっていたらペンに戻す（M21 段 5・M22 段 5）
-      if (
-        (isSelectionTool(tools.tool) || tools.tool === 'move') &&
+        tools.setTool(fallbackBrush);
+      } else if (
+        isMultiFrameUnsupportedTool(tools.tool) &&
         isMultiFrameImage(summary, useEditorStore.getState().source)
       ) {
+        tools.setTool(fallbackBrush);
+      } else if (targetFmt === 'indexed8' && isIndexed8UnsupportedTool(tools.tool)) {
         tools.setTool('pen');
+      } else if (isGrayFormat(targetFmt) && tools.tool === 'sponge') {
+        tools.setTool(fallbackBrush);
       }
       // 筆で選ぶのまま開いたときは覆い表示を自動でオンにする
       if (
@@ -1139,9 +1242,13 @@ function createImageAdapter(
       if (useImageStore.getState().selectionDraft) {
         useImageStore.setState({ selectionDraft: null });
       }
+      if (useImageStore.getState().gradientDraft !== null) {
+        cancelGradientDrag();
+      }
     },
     busy: () =>
       controller.drawing ||
+      useImageStore.getState().gradientDraft !== null ||
       isDraggingSelectionDraft(useImageStore.getState().selectionDraft) ||
       useImageStore.getState().transformDraft !== null,
     newParams(desc, atEnd) {
@@ -1173,7 +1280,8 @@ function createImageAdapter(
       img.blendHasPreviewed = false;
       img.blendMergePending = false;
       img.openFloatingOnCreated = null;
-      img.pendingPaintTargetLayer = null;
+      img.pendingPaintTarget = null;
+      img.pendingGradientTarget = null;
       clearOutputHistTimer();
       clearNodeHistTimer();
       nodeHistInFlight = null;
@@ -1210,8 +1318,15 @@ export function startCrop(): void {
   sealLayerTransform();
   if (useImageStore.getState().compare) stopCompare();
   strokeCancel();
+  cancelGradientDrag();
   const tools = useToolStore.getState();
-  const returnTool: EditorTool = tools.tool === 'crop' ? 'pen' : tools.tool;
+  const returnTool: EditorTool =
+    tools.tool === 'crop'
+      ? defaultBrushFor(
+          useImageStore.getState().pixelArt,
+          useImageStore.getState().view?.format ?? null,
+        )
+      : tools.tool;
   const pick = (id: number | null | undefined) =>
     id != null && s.doc.nodes[id]?.op === 'image.crop' ? id : null;
   const node =
@@ -1324,21 +1439,50 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
   return true;
 }
 
-/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形をやめる）。 */
+/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形・進行中描画／グラデをやめる）。 */
 export function selectTool(tool: EditorTool): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
-  if (isSelectionTool(tool) && isMultiFrameImage(s.view, es.source)) {
+  const multiFrame = isMultiFrameImage(s.view, es.source);
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  const indexed = targetFmt === 'indexed8';
+  if (isSelectionTool(tool) && multiFrame) {
     notify(t.selection.framesUnavailable);
     return;
   }
-  if (tool === 'move' && isMultiFrameImage(s.view, es.source)) {
+  if (tool === 'move' && multiFrame) {
     notify(t.layers.framesMoveUnavailable);
+    return;
+  }
+  if (isRetouchTool(tool) && multiFrame) {
+    notify(t.brush.framesRetouchUnavailable);
+    return;
+  }
+  if (indexed && tool === 'softBrush') {
+    notify(t.brush.indexedSoftBrushUnavailable);
+    return;
+  }
+  if (indexed && tool === 'gradient') {
+    notify(t.brush.indexedGradientUnavailable);
+    return;
+  }
+  if (indexed && isRetouchTool(tool)) {
+    notify(t.brush.indexedRetouchUnavailable);
+    return;
+  }
+  if (tool === 'sponge' && isGrayFormat(targetFmt)) {
+    notify(t.brush.graySpongeUnavailable);
+    return;
+  }
+  if (tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) {
+    notify(eraserUnavailableReason(s.view, s.selectedLayerId) ?? t.eraserUnavailable);
     return;
   }
   if (s.maskPaintMode) stopMaskPaintMode();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  strokeCancel();
+  cancelGradientDrag();
   cancelLayerTransformDrag();
   sealLayerTransform();
   if (tool === 'crop') {
@@ -1358,6 +1502,105 @@ export function selectTool(tool: EditorTool): void {
       useImageStore.setState({ maskOverlay: false, maskOverlayAuto: false });
     }
   }
+}
+
+/** 左ツールレールのブラシ組を選ぶ（`B` で直近、`⇧B` で 柔らかい筆 ⇔ ペン切替）。 */
+export function activateBrushGroup(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const indexed = targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8';
+  let next: EditorTool;
+  if (cycle) {
+    next = tools.tool === 'pen' ? 'softBrush' : 'pen';
+  } else {
+    next = indexed ? 'pen' : tools.toolGroups.brush;
+  }
+  if (indexed && next === 'softBrush') {
+    notify(t.brush.indexedSoftBrushUnavailable);
+    if (tools.tool !== 'pen') {
+      if (es.phase === 'open') selectTool('pen');
+      else tools.setTool('pen');
+    }
+    return;
+  }
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの塗り・グラデーション組を選ぶ（`G` で直近［既定：塗りつぶし］、`⇧G` で切替）。 */
+export function activatePaintFillGroup(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const indexed = targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8';
+  const next: EditorTool = cycle
+    ? tools.tool === 'gradient'
+      ? 'fill'
+      : 'gradient'
+    : indexed
+      ? 'fill'
+      : tools.toolGroups.paintFill;
+  if (indexed && next === 'gradient') {
+    notify(t.brush.indexedGradientUnavailable);
+    return;
+  }
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの修復（スポット修復 `J` / 修復ブラシ `⇧J`）を選ぶ。 */
+export function activateHealGroup(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.brush.framesRetouchUnavailable);
+    return;
+  }
+  if (targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8') {
+    notify(t.brush.indexedRetouchUnavailable);
+    return;
+  }
+  const tools = useToolStore.getState();
+  const next: EditorTool = cycle
+    ? tools.tool === 'healBrush'
+      ? 'spotHeal'
+      : 'healBrush'
+    : tools.toolGroups.healStamp === 'healBrush'
+      ? 'healBrush'
+      : 'spotHeal';
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの修正ブラシ組（`R`/`⇧R`：質感 3 種、`O`/`⇧O`：明暗・彩度 3 種）を選ぶ。 */
+export function activateRetouchSubgroup(subgroup: 'texture' | 'tone', cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.brush.framesRetouchUnavailable);
+    return;
+  }
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(t.brush.indexedRetouchUnavailable);
+    return;
+  }
+  const gray = isGrayFormat(targetFmt);
+  const rawSeq = subgroup === 'texture' ? RETOUCH_TEXTURE_TOOLS : RETOUCH_TONE_TOOLS;
+  const seq = gray ? rawSeq.filter((id) => id !== 'sponge') : rawSeq;
+  const tools = useToolStore.getState();
+  let next: EditorTool;
+  if (cycle) {
+    const idx = seq.indexOf(tools.tool as (typeof seq)[number]);
+    next = idx >= 0 ? (seq[(idx + 1) % seq.length] ?? seq[0]!) : (seq[1] ?? seq[0]!);
+  } else {
+    next = (seq as readonly string[]).includes(tools.toolGroups.retouch)
+      ? tools.toolGroups.retouch
+      : seq[0]!;
+  }
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
 }
 
 /** 左ツールレールの選択組を選ぶ（`cycle` が真なら組内の次の道具へ回す：⇧M・⇧L・⇧W）。 */
@@ -1922,6 +2165,7 @@ export function startMaskPaintMode(repId: number): void {
   cancelLayerTransformDrag();
   sealLayerTransform();
   strokeCancel();
+  cancelGradientDrag();
   const hadNodeOverlay =
     s.maskPaintMode?.node === repId
       ? s.maskPaintMode.hadNodeOverlay
@@ -2106,6 +2350,7 @@ export function toggleWhiteBalancePick(nodeId: number): void {
   cancelLayerTransformDrag();
   sealLayerTransform();
   strokeCancel();
+  cancelGradientDrag();
   const info = useImageStore.getState().view?.nodes.find((n) => n.id === nodeId);
   const inNodeSpace = info ? !info.mappableFromOutput : false;
   useImageStore.setState({ whiteBalancePick: { node: nodeId, inNodeSpace } });
@@ -2187,6 +2432,7 @@ export function setEditorFrame(frame: number): void {
   const count = s.view?.frames.length ?? 1;
   if (count <= 1 || frame < 0 || frame >= count || frame === s.frame) return;
   live()?.controller.cancelStroke();
+  cancelGradientDrag();
   useImageStore.setState({ frame, drawing: false });
   live()?.controller.setFrame(frame);
 }
@@ -2213,9 +2459,10 @@ export function setEditorPointer(p: Point | null): void {
 
 // ===== 描画の道具 =====
 
-/** パレットの画像か。 */
+/** 現在の描画ターゲットがパレット画像か。 */
 function indexedNow(): boolean {
-  return useImageStore.getState().view?.format === 'indexed8';
+  const s = useImageStore.getState();
+  return targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8';
 }
 
 /** 描く色を使えるか：パレットの画像は、この画像でスポイトで拾った番号の色だけで描く（なければ拾うよう知らせる）。 */
@@ -2255,22 +2502,22 @@ export function strokeStart(p: Point, shift: boolean): boolean {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const tool = useToolStore.getState().tool === 'eraser' ? 'eraser' : 'pen';
-  const decision = canPaintOnSelectedLayer(s.view?.layers, es.doc, s.selectedLayerId);
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
   if (!decision.ok) {
     notify(t.layers.paintBlocked[decision.reason]);
     return false;
   }
   if (tool === 'eraser' && !canUseEraser(s.view, s.selectedLayerId)) {
-    notify(t.eraserUnavailable);
+    notify(eraserUnavailableReason(s.view, s.selectedLayerId) ?? t.eraserUnavailable);
     return false;
   }
   if (tool === 'pen' && !paletteColorReady()) return false;
   const canvasBounds = img.controller.frameBounds();
   if (!canvasBounds) return false;
   let paintBounds = canvasBounds;
-  const layered = decision.targetLayer !== null;
-  if (decision.targetLayer !== null) {
-    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.targetLayer, canvasBounds);
+  const layered = isLayerDocument(s.view?.layers);
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
     if (!clipped) {
       notify(t.layers.paintBlocked.outsideCanvas);
       return false;
@@ -2279,7 +2526,7 @@ export function strokeStart(p: Point, shift: boolean): boolean {
   }
   const spec = strokeSpec(img, tool, paintBounds, layered);
   if (!spec) return false;
-  img.pendingPaintTargetLayer = decision.targetLayer;
+  img.pendingPaintTarget = decision.target;
   const start = shift ? img.controller.lineStart(spec.frame) : null;
   img.controller.beginStroke(spec, start ?? p);
   if (start) img.controller.extendStroke([p]);
@@ -2292,33 +2539,226 @@ export function strokeMove(points: readonly Point[]): void {
   live()?.controller.extendStroke(points);
 }
 
-/** 描き終えて送る（1 手。レイヤー文書では選択中画素レイヤーへルーティングする）。 */
+/** 描き終えて送る（1 手。レイヤー文書では選択中レイヤー／背景へルーティングする）。 */
 export function strokeEnd(): void {
   const img = live();
   if (!img) return;
-  const targetLayer = img.pendingPaintTargetLayer;
-  img.pendingPaintTargetLayer = null;
+  const target = img.pendingPaintTarget;
+  img.pendingPaintTarget = null;
+  if (img.controller.drawingSoft) {
+    const done = img.controller.endSoftStroke();
+    useImageStore.setState({ drawing: false });
+    if (!done) return;
+    const step: EditStepDto = {
+      type: 'paint',
+      actions: [done.action],
+      target: target ?? { type: 'backboneTail' },
+    };
+    const pushed = img.ctx.push([{ step, tag: done.pending }]);
+    if (!pushed) {
+      img.controller.dropPendingOverlay(done.pending);
+      return;
+    }
+    if (done.action.tool === 'brush') {
+      const tools = useToolStore.getState();
+      tools.rememberColor(tools.color);
+    }
+    return;
+  }
   const done = img.controller.endStroke();
   useImageStore.setState({ drawing: false });
   if (!done) return;
   const step: EditStepDto =
-    targetLayer !== null
-      ? { type: 'paint', actions: [done.action], targetLayer }
-      : { type: 'paint', actions: [done.action] };
-  img.ctx.push([{ step, tag: done.pending }]);
+    target?.type === 'layer'
+      ? { type: 'paint', actions: [done.action], targetLayer: target.node }
+      : target?.type === 'background'
+        ? { type: 'paint', actions: [done.action], target }
+        : { type: 'paint', actions: [done.action] };
+  const pushed = img.ctx.push([{ step, tag: done.pending }]);
+  if (!pushed) {
+    img.controller.dropPendingOverlay(done.pending);
+    return;
+  }
   if (done.action.tool === 'pen') {
     const tools = useToolStore.getState();
     tools.rememberColor(tools.color);
   }
 }
 
-/** 描いている筆をやめる（esc。送らない）。やめたら true。 */
+/**
+ * 柔らかい筆・柔らかい消しゴムを描き始める（M23 段 5。`fixedPt` は `1/256 px` 固定小数点）。
+ * - `PulledStringStabilizer`（0..=100px）＋共有整数カーネルで 60fps 仮描画する。
+ * - `pointerup`（`strokeEnd`）で `PaintAction::SoftStroke` を `EditPaintTargetDto` へ確定する。
+ */
+export function softStrokeStart(fixedPt: Point, shift: boolean): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const isEraser = tools.tool === 'eraser';
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(isEraser ? t.brush.indexedSoftEraserUnavailable : t.brush.indexedSoftBrushUnavailable);
+    return false;
+  }
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  if (isEraser && !canUseEraser(s.view, s.selectedLayerId)) {
+    notify(eraserUnavailableReason(s.view, s.selectedLayerId) ?? t.eraserUnavailable);
+    return false;
+  }
+  if (!isEraser && isGrayFormat(targetFmt) && isChromaticRgba(tools.color.rgba)) {
+    notify(t.brush.grayChromaticColorUnavailable);
+    return false;
+  }
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  let paintBounds = canvasBounds;
+  const layered = isLayerDocument(s.view?.layers);
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+    paintBounds = clipped;
+  }
+  const spec: SoftStrokeSpec = {
+    tool: isEraser ? 'eraser' : 'brush',
+    color: isEraser ? null : tools.color,
+    blend: isEraser ? 'normal' : tools.softBlend,
+    brush: {
+      shape: tools.softShape,
+      size: tools.softSize,
+      hardness: tools.softHardness,
+      spacing: tools.softSpacing,
+    },
+    flow: tools.softFlow,
+    opacity: tools.softOpacity,
+    stabilizerPx: tools.softStabilizer,
+    frame: s.frame,
+    bounds: paintBounds,
+    layered,
+  };
+  img.pendingPaintTarget = decision.target;
+  const shiftFrom = shift ? img.controller.fixedLineStart(spec.frame) : null;
+  img.controller.beginSoftStroke(spec, fixedPt, shiftFrom);
+  useImageStore.setState({ drawing: true });
+  return true;
+}
+
+/** 柔らかい筆・柔らかい消しゴムに `1/256 px` 座標列を足す。 */
+export function softStrokeMove(fixedPoints: readonly Point[]): void {
+  live()?.controller.extendSoftStroke(fixedPoints);
+}
+
+/** 描いている筆（ハード／柔らかい）をやめる（esc・pointercancel。送らない）。やめたら true。 */
 export function strokeCancel(): boolean {
   const img = live();
-  if (img) img.pendingPaintTargetLayer = null;
+  if (img) img.pendingPaintTarget = null;
   const canceled = img?.controller.cancelStroke() ?? false;
   if (canceled) useImageStore.setState({ drawing: false });
   return canceled;
+}
+
+/** グラデーションのドラッグ仮描画を始める（`startFixed` は `1/256 px` 固定小数点。M23 段 5）。 */
+export function gradientStart(startFixed: Point): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(t.brush.indexedGradientUnavailable);
+    return false;
+  }
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  const tools = useToolStore.getState();
+  if (isGrayFormat(targetFmt) && tools.gradientStops.some((st) => isChromaticRgba(st.color))) {
+    notify(t.brush.grayChromaticGradientUnavailable);
+    return false;
+  }
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  let paintBounds = canvasBounds;
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+    paintBounds = clipped;
+  }
+  const start: Point = [Math.round(startFixed[0]), Math.round(startFixed[1])];
+  const spec: GradientSpec = {
+    kind: tools.gradientKind,
+    start,
+    end: [start[0], start[1]],
+    stops: tools.gradientStops,
+    opacity: tools.gradientOpacity,
+    blend: tools.gradientBlend,
+    dither: tools.gradientDither,
+    frame: s.frame,
+    bounds: paintBounds,
+  };
+  img.pendingGradientTarget = decision.target;
+  img.controller.beginGradient(spec);
+  useImageStore.setState({
+    gradientDraft: { kind: spec.kind, start, end: [start[0], start[1]] },
+  });
+  return true;
+}
+
+/** グラデーションドラッグの終点を更新する（`⇧` で 45° 刻みスナップ）。 */
+export function gradientMove(rawFixed: Point, shift: boolean): void {
+  const img = live();
+  const draft = useImageStore.getState().gradientDraft;
+  if (!img || !draft) return;
+  const end = snapGradientEnd(draft.start, rawFixed, shift);
+  img.controller.updateGradientEnd(end);
+  if (end[0] !== draft.end[0] || end[1] !== draft.end[1]) {
+    useImageStore.setState({ gradientDraft: { ...draft, end } });
+  }
+}
+
+/** グラデーションドラッグを確定して `PaintAction::Gradient` を 1 手送信する。 */
+export function gradientEnd(): void {
+  const img = live();
+  if (!img) return;
+  const target = img.pendingGradientTarget;
+  img.pendingGradientTarget = null;
+  if (useImageStore.getState().gradientDraft !== null) {
+    useImageStore.setState({ gradientDraft: null });
+  }
+  const done = img.controller.endGradient();
+  if (!done) return;
+  const step: EditStepDto = {
+    type: 'paint',
+    actions: [done.action],
+    target: target ?? { type: 'backboneTail' },
+  };
+  const pushed = img.ctx.push([{ step, tag: done.pending }]);
+  if (!pushed) {
+    img.controller.dropPendingOverlay(done.pending);
+  }
+}
+
+/** 進行中のグラデーションドラッグを取り消す（Esc・pointercancel・ツール切替）。取り消したら true。 */
+export function cancelGradientDrag(): boolean {
+  const img = live();
+  if (img) img.pendingGradientTarget = null;
+  const hadDraft = useImageStore.getState().gradientDraft !== null;
+  const canceled = img?.controller.cancelGradient() ?? false;
+  if (hadDraft) useImageStore.setState({ gradientDraft: null });
+  return hadDraft || canceled;
 }
 
 /** 塗りつぶす（仮描きしない。画像の外は何もしない）。 */
@@ -2327,7 +2767,7 @@ export function fillAt(p: Point): void {
   if (!img || !img.controller.contains(p)) return;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
-  const decision = canPaintOnSelectedLayer(s.view?.layers, es.doc, s.selectedLayerId);
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
   if (!decision.ok) {
     notify(t.layers.paintBlocked[decision.reason]);
     return;
@@ -2346,9 +2786,11 @@ export function fillAt(p: Point): void {
     p,
   );
   const step: EditStepDto =
-    decision.targetLayer !== null
-      ? { type: 'paint', actions: [action], targetLayer: decision.targetLayer }
-      : { type: 'paint', actions: [action] };
+    decision.target.type === 'layer'
+      ? { type: 'paint', actions: [action], targetLayer: decision.target.node }
+      : decision.target.type === 'background'
+        ? { type: 'paint', actions: [action], target: decision.target }
+        : { type: 'paint', actions: [action] };
   if (img.ctx.push([{ step }])) {
     tools.rememberColor(tools.color);
   }
@@ -2550,6 +2992,17 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     pendingTransformRect: null,
     floatingEditor: nextFloating,
   });
+  // 新しいターゲットの画素形式に合わない道具（不透明ターゲットの消しゴム・Indexed8 の M23 道具・Gray* のスポンジ）なら安全な既定ブラシへ戻す
+  const tools = useToolStore.getState();
+  const targetFmt = targetPixelFormat(s.view, id);
+  const fallbackBrush = defaultBrushFor(s.pixelArt, targetFmt);
+  if (tools.tool === 'eraser' && s.view && !canUseEraser(s.view, id)) {
+    tools.setTool(fallbackBrush);
+  } else if (targetFmt === 'indexed8' && isIndexed8UnsupportedTool(tools.tool)) {
+    tools.setTool('pen');
+  } else if (isGrayFormat(targetFmt) && tools.tool === 'sponge') {
+    tools.setTool(fallbackBrush);
+  }
 }
 
 /** 複数選択（⌘ クリックでトグル、⇧ クリックで表示行順の範囲選択）。 */

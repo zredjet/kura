@@ -2,14 +2,29 @@ import { describe, expect, it } from 'vitest';
 
 import strokesText from '../../../../crates/kura-engine/tests/vectors/paint/strokes.json?raw';
 
-import { type BrushShape, type Point, strokePixels, unpackPoints } from '../../../lib/paint';
+import {
+  applySoftStrokeRgba8,
+  type BrushShape,
+  type Point,
+  strokePixels,
+  unpackFixedPoints,
+  unpackPoints,
+} from '../../../lib/paint';
 import {
   fillAction,
+  GradientOverlay,
+  type GradientSpec,
+  gradientAction,
   OverlayTracker,
   overlayMode,
+  SoftStrokeBuilder,
+  type SoftStrokeSpec,
   StrokeBuilder,
   StrokeOverlay,
   type StrokeSpec,
+  snapGradientEnd,
+  softOverlayMode,
+  softStrokeAction,
   strokeAction,
 } from './stroke';
 
@@ -280,5 +295,212 @@ describe('描画の動作の JSON（docs/editing.md §10）', () => {
     expect(
       fillAction({ ...fill, indexed: true, color: { ...fill.color, index: 2 } }, [0, 0]),
     ).toMatchObject({ color: { index: 2 }, tolerance: 0 });
+  });
+});
+
+describe('M23 段 5：柔らかい筆ビルダー・疎な 256×256 u16 仮描画・グラデーション（stroke.ts）', () => {
+  const softSpec = (over: Partial<SoftStrokeSpec> = {}): SoftStrokeSpec => ({
+    tool: 'brush',
+    color: { rgba: [220, 80, 40, 200], index: null },
+    blend: 'normal',
+    brush: { shape: 'circle', size: 12, hardness: 50, spacing: 25 },
+    flow: 60,
+    opacity: 80,
+    stabilizerPx: 0,
+    frame: 0,
+    bounds: { x: 0, y: 0, w: 64, h: 64 },
+    layered: false,
+    ...over,
+  });
+
+  it('SoftStrokeBuilder の増分ダブ仮描画は applySoftStrokeRgba8 と 1 ビット完全一致する', () => {
+    const s = softSpec();
+    const rawPts: Point[] = [
+      [10 * 256 + 64, 12 * 256 + 128],
+      [20 * 256 + 32, 16 * 256 + 16],
+      [34 * 256 + 192, 28 * 256 + 96],
+      [42 * 256, 22 * 256 + 48],
+    ];
+    const overlay = new StrokeOverlay(0, s.bounds, softOverlayMode(s), s.color!.rgba, s.blend);
+    const builder = new SoftStrokeBuilder(s, overlay);
+    builder.start(rawPts[0]!);
+    for (let i = 1; i < rawPts.length; i++) builder.add(rawPts[i]!);
+    const committed = builder.finish();
+    expect(committed).toEqual(rawPts);
+
+    // 共有エンジン等価関数 applySoftStrokeRgba8 で空キャンバスに描画した結果と全画素 1 ビット照合
+    const ref = new Uint8ClampedArray(64 * 64 * 4);
+    applySoftStrokeRgba8(ref, 64, 64, {
+      tool: 'brush',
+      color: s.color!.rgba,
+      blend: 'normal',
+      brush: s.brush,
+      flow: s.flow,
+      opacity: s.opacity,
+      points: committed,
+    });
+    const chunk = overlay.chunks.get('0,0')!;
+    expect(chunk).toBeDefined();
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const ro = (y * 64 + x) * 4;
+        const co = (y * 256 + x) * 4;
+        const aRef = ref[ro + 3] ?? 0;
+        const aGot = chunk.color[co + 3] ?? 0;
+        expect(aGot).toBe(aRef);
+        if (aRef > 0) {
+          expect(chunk.color[co]).toBe(ref[ro]);
+          expect(chunk.color[co + 1]).toBe(ref[ro + 1]);
+          expect(chunk.color[co + 2]).toBe(ref[ro + 2]);
+        }
+      }
+    }
+  });
+
+  it('Pulled String 手ぶれ補正：ひも長 40px で単クリック／40px 未満の微小移動でも始点 [P_0] 1 ダブを必ず保証する', () => {
+    const s = softSpec({ stabilizerPx: 40 });
+    const overlay = new StrokeOverlay(0, s.bounds, 'over', s.color!.rgba, 'normal');
+    const builder = new SoftStrokeBuilder(s, overlay);
+    const p0: Point = [20 * 256, 20 * 256];
+    expect(builder.start(p0)).toBe(1);
+    // 10px 移動（<= 40px）ではアンカーは動かず追加ダブなし
+    expect(builder.add([30 * 256, 20 * 256])).toBe(0);
+    const pts = builder.finish();
+    expect(pts).toEqual([p0]);
+    expect(builder.totalDabs).toBe(1);
+    expect(overlay.pixelCount).toBeGreaterThan(0);
+
+    // 40px 超の移動でアンカーが追従し複数点になる
+    const overlay2 = new StrokeOverlay(0, s.bounds, 'over', s.color!.rgba, 'normal');
+    const builder2 = new SoftStrokeBuilder(s, overlay2);
+    builder2.start(p0);
+    expect(builder2.add([70 * 256, 20 * 256])).toBeGreaterThan(0);
+    const pts2 = builder2.finish();
+    expect(pts2.length).toBe(2);
+    expect(pts2[0]).toEqual(p0);
+    // 2 点目は 70 - 40 = 30px
+    expect(pts2[1]).toEqual([30 * 256, 20 * 256]);
+  });
+
+  it('M1 回帰：⇧+クリック直線（addDirect）＋手ぶれ補正（stabilizerPx > 0）後の継続ドラッグで旧始点へ逆戻りしない', () => {
+    const s = softSpec({ stabilizerPx: 40, bounds: { x: 0, y: 0, w: 200, h: 64 } });
+    const overlay = new StrokeOverlay(0, s.bounds, 'over', s.color!.rgba, 'normal');
+    const builder = new SoftStrokeBuilder(s, overlay);
+    const shiftFrom: Point = [10 * 256, 20 * 256];
+    const atFixed: Point = [100 * 256, 20 * 256];
+    builder.start(shiftFrom);
+    builder.addDirect(atFixed);
+    // atFixed から 20px 先（<= 40px）はアンカーが同期済みのため動かない（旧 shiftFrom 側へ引っ張られない！）
+    expect(builder.add([120 * 256, 20 * 256])).toBe(0);
+    // atFixed から 50px 先（> 40px）へドラッグすると、atFixed + (50 - 40) = 110px へ前進する
+    expect(builder.add([150 * 256, 20 * 256])).toBeGreaterThan(0);
+    const pts = builder.finish();
+    expect(pts).toEqual([shiftFrom, atFixed, [110 * 256, 20 * 256]]);
+  });
+
+  it('M2 回帰：OverlayTracker.dropPending は未送信の seq=null 仮描画だけを即座に外す', () => {
+    const tr = new OverlayTracker();
+    const o1 = new StrokeOverlay(0, { x: 0, y: 0, w: 8, h: 8 }, 'over', [0, 0, 0, 255]);
+    const o2 = new StrokeOverlay(0, { x: 0, y: 0, w: 8, h: 8 }, 'over', [255, 0, 0, 255]);
+    tr.begin(o1);
+    const p1 = tr.commit()!;
+    tr.sent(p1, 1, 0);
+    tr.begin(o2);
+    const p2 = tr.commit()!;
+    expect(tr.pending).toHaveLength(2);
+    expect(tr.dropPending(p2)).toBe(true);
+    expect(tr.pending).toEqual([p1]);
+    expect(tr.dropPending(p2)).toBe(false);
+  });
+
+  it('柔らかい消しゴムのモード：非レイヤーは erase（mask 書込）、レイヤー文書は eraseGuide（非破壊白半透明）', () => {
+    expect(softOverlayMode({ tool: 'eraser', layered: false })).toBe('erase');
+    expect(softOverlayMode({ tool: 'eraser', layered: true })).toBe('eraseGuide');
+    const s = softSpec({ tool: 'eraser', color: null, layered: true });
+    const overlay = new StrokeOverlay(0, s.bounds, softOverlayMode(s), [0, 0, 0, 0], 'normal');
+    const b = new SoftStrokeBuilder(s, overlay);
+    b.start([16 * 256, 16 * 256]);
+    const c = overlay.chunks.get('0,0')!;
+    const idx = (16 * 256 + 16) * 4;
+    expect(c.color[idx]).toBe(255);
+    expect(c.color[idx + 1]).toBe(255);
+    expect(c.color[idx + 2]).toBe(255);
+    expect(c.color[idx + 3]).toBeGreaterThan(0);
+    expect(c.color[idx + 3]).toBeLessThanOrEqual(112);
+    expect(c.mask[idx + 3]).toBe(0);
+  });
+
+  it('snapGradientEnd は ⇧ 押下時に 45° 刻みへ吸着し、非押下時は丸めのみ行う', () => {
+    const start: Point = [1000, 1000];
+    // 10° 付近 → 0°（水平右）
+    expect(snapGradientEnd(start, [2000, 1170], true)).toEqual([2014, 1000]);
+    // 40° 付近 → 45°（右下対角）
+    const diag = snapGradientEnd(start, [1900, 1750], true);
+    expect(Math.abs(diag[0] - start[0] - (diag[1] - start[1]))).toBeLessThanOrEqual(1);
+    // ⇧ なしはそのまま
+    expect(snapGradientEnd(start, [2000, 1170], false)).toEqual([2000, 1170]);
+  });
+
+  it('softStrokeAction・gradientAction は paint.actions v2 仕様どおりの JSON を出力し、GradientOverlay が OverlayTracker で寿命管理される', () => {
+    const ss = softSpec({ blend: 'multiply', flow: 45, opacity: 80, frame: 1 });
+    const act = softStrokeAction(ss, [
+      [512, 768],
+      [1024, 1280],
+    ]);
+    expect(act).toMatchObject({
+      type: 'softStroke',
+      tool: 'brush',
+      color: { rgba: [220, 80, 40, 200] },
+      blend: 'multiply',
+      brush: { shape: 'circle', size: 12, hardness: 50, spacing: 25 },
+      flow: 45,
+      opacity: 80,
+      frame: 1,
+    });
+    expect(unpackFixedPoints(act.points)).toEqual([
+      [512, 768],
+      [1024, 1280],
+    ]);
+
+    const gs: GradientSpec = {
+      kind: 'angular',
+      start: [256, 512],
+      end: [2560, 512],
+      stops: [
+        { pos: 0, color: [255, 0, 0, 255] },
+        { pos: 65_535, color: [0, 0, 255, 0] },
+      ],
+      opacity: 90,
+      blend: 'linearBurn',
+      dither: true,
+      frame: 0,
+      bounds: { x: 0, y: 0, w: 64, h: 64 },
+    };
+    expect(gradientAction(gs)).toEqual({
+      type: 'gradient',
+      kind: 'angular',
+      start: { x: 256, y: 512 },
+      end: { x: 2560, y: 512 },
+      stops: [
+        { pos: 0, color: [255, 0, 0, 255] },
+        { pos: 65_535, color: [0, 0, 255, 0] },
+      ],
+      opacity: 90,
+      blend: 'linearBurn',
+      dither: true,
+      frame: 0,
+    });
+
+    const tr = new OverlayTracker();
+    const go = new GradientOverlay(gs);
+    tr.begin(go);
+    expect(go.updateEnd([3000, 512])).toBe(true);
+    expect(go.version).toBe(1);
+    const pending = tr.commit();
+    expect(pending?.overlay.kind).toBe('gradient');
+    tr.sent(pending!, 9, 0);
+    expect(tr.shown(9, new Map([['0/0/0/0', 9]]))).toBe(false);
+    expect(tr.tileReady('0/0/0/0', 9)).toBe(true);
+    expect(tr.overlays()).toHaveLength(0);
   });
 });

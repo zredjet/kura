@@ -26,17 +26,24 @@ import type {
   EditImageViewport,
 } from '../../../ipc/edit';
 import { editCompareTileUrl, editTileUrl, type EditTileFormat } from '../../../ipc/media';
-import type { Point } from '../../../lib/paint';
+import type { Point, SoftBlendMode } from '../../../lib/paint';
 import {
-  OverlayTracker,
+  CHUNK,
+  GradientOverlay,
+  type GradientSpec,
   type OverlayChunk,
   type OverlayMode,
+  OverlayTracker,
   type PendingStroke,
+  SoftStrokeBuilder,
+  type SoftStrokeSpec,
   StrokeBuilder,
   StrokeOverlay,
   type StrokeSpec,
-  CHUNK,
+  gradientAction,
   overlayMode,
+  softOverlayMode,
+  softStrokeAction,
   strokeAction,
 } from './stroke';
 import { type TileBitmap, TileTable, tileKey } from './tileTable';
@@ -104,11 +111,29 @@ export interface DrawChunk {
 }
 
 export interface DrawOverlay {
+  kind?: 'stroke';
   mode: OverlayMode;
+  /** 柔らかい筆の合成モード（既定 `'normal'`）。 */
+  softBlend?: SoftBlendMode;
   /** 縮めて見ているときだけ補間（細い線が消えないように）。 */
   smoothing: boolean;
   chunks: DrawChunk[];
 }
+
+/** 描くグラデーションのライブ仮描画（装置の画素）。 */
+export interface DrawGradientOverlay {
+  kind: 'gradient';
+  overlay: GradientOverlay;
+  /** キャンバス座標系での可視クリップ矩形。 */
+  vis: Rect;
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
+  smoothing: boolean;
+}
+
+export type SceneOverlay = DrawOverlay | DrawGradientOverlay;
 
 /** 1 回の描画の中身。 */
 export interface Scene {
@@ -120,7 +145,7 @@ export interface Scene {
   /** 画像の矩形（装置の画素。この中だけに描く）。 */
   clip: Rect | null;
   tiles: DrawTile[];
-  overlays: DrawOverlay[];
+  overlays: SceneOverlay[];
   /** 市松模様を敷く矩形（CSS px。面に切ったもの。敷かなければ null）。 */
   checker: Rect | null;
 }
@@ -266,6 +291,18 @@ export interface FinishedStroke {
   pending: PendingStroke;
 }
 
+/** 柔らかい筆／柔らかい消しゴムを描き終えた結果。 */
+export interface FinishedSoftStroke {
+  action: ReturnType<typeof softStrokeAction>;
+  pending: PendingStroke;
+}
+
+/** グラデーションを確定した結果。 */
+export interface FinishedGradient {
+  action: ReturnType<typeof gradientAction>;
+  pending: PendingStroke;
+}
+
 export class CanvasController {
   private surfaces: Surfaces | null = null;
   private stage: Size = { w: 0, h: 0 };
@@ -282,7 +319,10 @@ export class CanvasController {
   private fitMode = true;
   private session: string | null = null;
   private builder: StrokeBuilder | null = null;
+  private softBuilder: SoftStrokeBuilder | null = null;
+  private activeGradient: GradientOverlay | null = null;
   private lastEnd: { frame: number; point: Point } | null = null;
+  private lastFixedEnd: { frame: number; point: Point } | null = null;
   private loads = 0;
   /** 色空間が切り替わるたびに進める世代番号（進行中の旧色空間 ImageBitmap の混入を防ぐ）。 */
   private colorSpaceEpoch = 0;
@@ -653,16 +693,32 @@ export class CanvasController {
     if (this.overlays.failed(seq)) this.invalidate();
   }
 
-  // ===== 筆 =====
+  // ===== 筆・柔らかい筆・グラデーション =====
 
-  /** 描いている途中か。 */
+  /** 描いている途中か（ハード筆または柔らかい筆）。 */
   get drawing(): boolean {
-    return this.builder !== null;
+    return this.builder !== null || this.softBuilder !== null;
+  }
+
+  /** 柔らかい筆／柔らかい消しゴムを描いている途中か。 */
+  get drawingSoft(): boolean {
+    return this.softBuilder !== null;
+  }
+
+  /** グラデーションをドラッグ中か。 */
+  get draggingGradient(): boolean {
+    return this.activeGradient !== null;
+  }
+
+  /** Pulled String 手ぶれ補正の現在の安定化済みペン先（`1/256 px`）。 */
+  get softAnchor(): Point | null {
+    return this.softBuilder?.anchorPoint ?? null;
   }
 
   /** 筆を描き始める。 */
   beginStroke(spec: StrokeSpec, at: Point): void {
     this.cancelStroke();
+    this.cancelGradient();
     const mode = overlayMode(spec);
     const rgba: readonly [number, number, number, number] =
       mode === 'eraseGuide' ? [255, 255, 255, 112] : (spec.color?.rgba ?? [0, 0, 0, 0]);
@@ -698,18 +754,120 @@ export class CanvasController {
     return { action: strokeAction(b.spec, b.points), pending };
   }
 
-  /** 描いている筆をやめる（送らない）。やめたら true。 */
+  /** 柔らかい筆／柔らかい消しゴムを描き始める（`atFixed` は `1/256 px`）。 */
+  beginSoftStroke(spec: SoftStrokeSpec, atFixed: Point, shiftFrom: Point | null = null): void {
+    this.cancelStroke();
+    this.cancelGradient();
+    const mode = softOverlayMode(spec);
+    const rgba: readonly [number, number, number, number] =
+      mode === 'eraseGuide' ? [255, 255, 255, 112] : (spec.color?.rgba ?? [0, 0, 0, 255]);
+    const softBlend: SoftBlendMode = spec.tool === 'brush' ? spec.blend : 'normal';
+    const overlay = new StrokeOverlay(spec.frame, spec.bounds, mode, rgba, softBlend);
+    const builder = new SoftStrokeBuilder(spec, overlay);
+    this.softBuilder = builder;
+    this.overlays.begin(overlay);
+    if (shiftFrom) {
+      builder.start(shiftFrom);
+      builder.addDirect(atFixed);
+    } else {
+      builder.start(atFixed);
+    }
+    this.invalidate();
+  }
+
+  /** 柔らかい筆に `1/256 px` 固定小数点座標を足す。 */
+  extendSoftStroke(fixedPoints: readonly Point[]): void {
+    const b = this.softBuilder;
+    if (!b) return;
+    let dabs = 0;
+    for (const p of fixedPoints) dabs += b.add(p);
+    if (dabs > 0) this.invalidate();
+  }
+
+  /** 柔らかい筆／柔らかい消しゴムを描き終える。 */
+  endSoftStroke(): FinishedSoftStroke | null {
+    const b = this.softBuilder;
+    if (!b) return null;
+    this.softBuilder = null;
+    const pts = b.finish();
+    const pending = this.overlays.commit();
+    this.invalidate();
+    const last = pts[pts.length - 1];
+    if (!pending || !last) return null;
+    this.lastFixedEnd = { frame: b.spec.frame, point: [last[0], last[1]] };
+    return { action: softStrokeAction(b.spec, pts), pending };
+  }
+
+  /** 描いている筆（ハード／柔らかい）をやめる（送らない）。やめたら true。 */
   cancelStroke(): boolean {
-    if (!this.builder) return false;
+    if (!this.builder && !this.softBuilder) return false;
     this.builder = null;
+    this.softBuilder = null;
     this.overlays.cancel();
     this.invalidate();
     return true;
   }
 
+  /** グラデーションのドラッグ仮描画を始める。 */
+  beginGradient(spec: GradientSpec): void {
+    this.cancelStroke();
+    this.cancelGradient();
+    const overlay = new GradientOverlay(spec);
+    this.activeGradient = overlay;
+    this.overlays.begin(overlay);
+    this.invalidate();
+  }
+
+  /** グラデーションの終点（`1/256 px`）を更新して 60fps ライブ再描画する。 */
+  updateGradientEnd(endFixed: Point): void {
+    const g = this.activeGradient;
+    if (!g) return;
+    if (g.updateEnd(endFixed)) this.invalidate();
+  }
+
+  /** グラデーションのドラッグを確定する（始点＝終点の 0 長さドラッグは取り消し）。 */
+  endGradient(): FinishedGradient | null {
+    const g = this.activeGradient;
+    if (!g) return null;
+    this.activeGradient = null;
+    if (g.spec.start[0] === g.spec.end[0] && g.spec.start[1] === g.spec.end[1]) {
+      this.overlays.cancel();
+      this.invalidate();
+      return null;
+    }
+    const pending = this.overlays.commit();
+    this.invalidate();
+    if (!pending) return null;
+    return { action: gradientAction(g.spec), pending };
+  }
+
+  /** 進行中のグラデーション仮描画を取り消す（送らない）。やめたら true。 */
+  cancelGradient(): boolean {
+    if (!this.activeGradient) return false;
+    this.activeGradient = null;
+    this.overlays.cancel();
+    this.invalidate();
+    return true;
+  }
+
+  /** `ctx.push(...)` が false を返した未送信の仮オーバーレイを即座に破棄する（`seq: null` 永久残留防止）。 */
+  dropPendingOverlay(pending: PendingStroke): void {
+    if (this.overlays.dropPending(pending)) this.invalidate();
+  }
+
+  /** 進行中・送信待ち仮オーバーレイの件数（テスト・監視用）。 */
+  get overlayCount(): number {
+    return this.overlays.overlays().length;
+  }
+
   /** ⇧クリックの直線の始まり（そのフレームで最後に描いた筆の終わり）。 */
   lineStart(frame: number): Point | null {
     return this.lastEnd?.frame === frame ? this.lastEnd.point : null;
+  }
+
+  /** 柔らかい筆の ⇧クリック直線の始まり（`1/256 px`）。 */
+  fixedLineStart(frame: number): Point | null {
+    return this.lastFixedEnd?.frame === frame ? this.lastFixedEnd.point : null;
   }
 
   /** 仮の筆を送った。 */
@@ -769,6 +927,10 @@ export class CanvasController {
     this.compareShown = null;
     this.overlays.clear();
     this.builder = null;
+    this.softBuilder = null;
+    this.activeGradient = null;
+    this.lastEnd = null;
+    this.lastFixedEnd = null;
     this.surfaces = null;
   }
 
@@ -1120,8 +1282,27 @@ export class CanvasController {
         : null;
       this.buildTiles(scene, v, img);
     }
+    const visImg = visibleImageRect(t, this.stage, img, 0);
     for (const o of this.overlays.overlays()) {
       if (o.frame !== this.frame) continue;
+      if (o.kind === 'gradient') {
+        if (!visImg) continue;
+        const vis = intersect(visImg, o.bounds);
+        if (!vis) continue;
+        const r = roundRect(scaleRect(toScreen(t, vis), d));
+        if (r.w <= 0 || r.h <= 0) continue;
+        scene.overlays.push({
+          kind: 'gradient',
+          overlay: o,
+          vis,
+          dx: r.x,
+          dy: r.y,
+          dw: r.w,
+          dh: r.h,
+          smoothing: smoothingFor(t.zoom, d, 0),
+        });
+        continue;
+      }
       const chunks: DrawChunk[] = [];
       for (const chunk of o.chunks.values()) {
         const r = roundRect(
@@ -1132,7 +1313,13 @@ export class CanvasController {
         );
         chunks.push({ chunk, dx: r.x, dy: r.y, dw: r.w, dh: r.h });
       }
-      scene.overlays.push({ mode: o.mode, smoothing: smoothingFor(t.zoom, d, 0), chunks });
+      scene.overlays.push({
+        kind: 'stroke',
+        mode: o.mode,
+        softBlend: o.softBlend,
+        smoothing: smoothingFor(t.zoom, d, 0),
+        chunks,
+      });
     }
     return scene;
   }

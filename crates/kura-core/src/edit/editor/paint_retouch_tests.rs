@@ -582,6 +582,11 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     );
     assert_eq!(before_tree.root_paint_node, None);
     assert!(before_tree.root_has_alpha);
+    assert_eq!(before_tree.root_format.as_deref(), Some("rgba8"));
+    assert_eq!(
+        find_layer(before_tree, adj_in_grp).format.as_deref(),
+        Some("rgba8")
+    );
     let bg_init_pixels = env.render_full_rgba(s_bg, 64, 64);
 
     // 仮ストリーム → CancelPreview で 0 汚染取消（root_paint_node が None へ戻る）
@@ -682,6 +687,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     let s_rgb = &open_rgb.session;
     let rgb_v = env.ok_step(s_rgb, Vec::new());
     assert!(!layer_tree(&rgb_v).root_has_alpha);
+    assert_eq!(layer_tree(&rgb_v).root_format.as_deref(), Some("rgb8"));
     env.ok_step(
         s_rgb,
         vec![Step::Paint {
@@ -812,6 +818,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
         }],
     );
     let l_before = find_layer(layer_tree(&rz1_out), img_id);
+    assert_eq!(l_before.format.as_deref(), Some("rgba8"));
     let rz1_id = l_before.resize_node.expect("rz1 があるはず");
     let fixed_in = l_before.fixed_input.expect("fixed_input があるはず");
     assert_eq!(l_before.paint_node, None);

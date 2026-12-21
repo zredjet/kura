@@ -10,12 +10,18 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { BlurDropIcon } from '../../../components/icons/BlurDropIcon';
 import { BucketIcon } from '../../../components/icons/BucketIcon';
+import { BurnIcon } from '../../../components/icons/BurnIcon';
+import { CloneStampIcon } from '../../../components/icons/CloneStampIcon';
 import { ColorRangeIcon } from '../../../components/icons/ColorRangeIcon';
 import { CropIcon } from '../../../components/icons/CropIcon';
+import { DodgeIcon } from '../../../components/icons/DodgeIcon';
 import { EraserIcon } from '../../../components/icons/EraserIcon';
 import { EyedropperIcon } from '../../../components/icons/EyedropperIcon';
+import { GradientIcon } from '../../../components/icons/GradientIcon';
 import { HandIcon } from '../../../components/icons/HandIcon';
+import { HealBrushIcon } from '../../../components/icons/HealBrushIcon';
 import { LassoIcon } from '../../../components/icons/LassoIcon';
 import { MagicWandIcon } from '../../../components/icons/MagicWandIcon';
 import { MoveIcon } from '../../../components/icons/MoveIcon';
@@ -24,23 +30,33 @@ import { PolygonLassoIcon } from '../../../components/icons/PolygonLassoIcon';
 import { SelectBrushIcon } from '../../../components/icons/SelectBrushIcon';
 import { SelectEllipseIcon } from '../../../components/icons/SelectEllipseIcon';
 import { SelectRectIcon } from '../../../components/icons/SelectRectIcon';
+import { SharpenIcon } from '../../../components/icons/SharpenIcon';
+import { SmudgeIcon } from '../../../components/icons/SmudgeIcon';
+import { SoftBrushIcon } from '../../../components/icons/SoftBrushIcon';
+import { SpongeIcon } from '../../../components/icons/SpongeIcon';
+import { SpotHealIcon } from '../../../components/icons/SpotHealIcon';
 import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   canUseEraser,
+  eraserUnavailableReason,
+  isGrayFormat,
   isMultiFrameImage,
   selectTool,
   syncStageFocus,
+  targetPixelFormat,
   useImageStore,
 } from './imageStore';
 import {
   type EditorTool,
-  groupOfSelectionTool,
-  SELECTION_TOOL_GROUPS,
-  type SelectionTool,
+  groupOfTool,
+  RETOUCH_TEXTURE_TOOLS,
+  RETOUCH_TONE_TOOLS,
   type SelectionToolGroup,
+  TOOL_RAIL_GROUPS,
+  type ToolRailGroup,
   useToolStore,
 } from './toolStore';
 
@@ -51,8 +67,7 @@ export const LONG_PRESS_MS = 320;
 
 const POPOVER_GAP = 8;
 const EDGE_GAP = 8;
-const POPOVER_MIN_W = 214;
-const POPOVER_EST_H = 128;
+const POPOVER_MIN_W = 224;
 
 const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   move: <MoveIcon size={16} />,
@@ -65,17 +80,31 @@ const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   selectWand: <MagicWandIcon size={16} />,
   selectColorRange: <ColorRangeIcon size={16} />,
   selectBrush: <SelectBrushIcon size={16} />,
+  softBrush: <SoftBrushIcon size={16} />,
   pen: <PenIcon size={16} />,
   eraser: <EraserIcon size={16} />,
   fill: <BucketIcon size={16} />,
+  gradient: <GradientIcon size={16} />,
+  spotHeal: <SpotHealIcon size={16} />,
+  healBrush: <HealBrushIcon size={16} />,
+  cloneStamp: <CloneStampIcon size={16} />,
+  smudge: <SmudgeIcon size={16} />,
+  blur: <BlurDropIcon size={16} />,
+  sharpen: <SharpenIcon size={16} />,
+  dodge: <DodgeIcon size={16} />,
+  burn: <BurnIcon size={16} />,
+  sponge: <SpongeIcon size={16} />,
   eyedropper: <EyedropperIcon size={16} />,
 };
 
+type SingleTool = 'move' | 'hand' | 'crop' | 'eraser' | 'eyedropper';
+
 type RailSlot =
-  | { kind: 'single'; tool: Exclude<EditorTool, SelectionTool> }
-  | { kind: 'group'; group: SelectionToolGroup }
+  | { kind: 'single'; tool: SingleTool }
+  | { kind: 'group'; group: ToolRailGroup }
   | { kind: 'sep'; id: string };
 
+/** 12 枠＋区切り線 2 本＝実高 462px（案 R1・承認モック ImageBrushRetouch.html 準拠）。 */
 const RAIL_SLOTS: readonly RailSlot[] = [
   { kind: 'single', tool: 'move' },
   { kind: 'single', tool: 'hand' },
@@ -85,30 +114,47 @@ const RAIL_SLOTS: readonly RailSlot[] = [
   { kind: 'group', group: 'path' },
   { kind: 'group', group: 'colorBrush' },
   { kind: 'sep', id: 'sep-select' },
-  { kind: 'single', tool: 'pen' },
+  { kind: 'group', group: 'brush' },
   { kind: 'single', tool: 'eraser' },
-  { kind: 'single', tool: 'fill' },
+  { kind: 'group', group: 'paintFill' },
+  { kind: 'group', group: 'healStamp' },
+  { kind: 'group', group: 'retouch' },
   { kind: 'single', tool: 'eyedropper' },
 ];
 
-function computeGroupPopoverPos(anchor: DOMRect): { left: number; top: number } {
+function isSelectionGroup(group: ToolRailGroup): group is SelectionToolGroup {
+  return group === 'shape' || group === 'path' || group === 'colorBrush';
+}
+
+function estimatePopoverHeight(group: ToolRailGroup): number {
+  if (group === 'retouch') return 260;
+  return 44 + TOOL_RAIL_GROUPS[group].length * 32;
+}
+
+function computeGroupPopoverPos(
+  anchor: DOMRect,
+  group: ToolRailGroup,
+): { left: number; top: number } {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const estH = estimatePopoverHeight(group);
   const left = Math.min(
     anchor.right + POPOVER_GAP,
     Math.max(EDGE_GAP, vw - POPOVER_MIN_W - EDGE_GAP),
   );
-  const top = Math.max(EDGE_GAP, Math.min(anchor.top, vh - POPOVER_EST_H - EDGE_GAP));
+  const top = Math.max(EDGE_GAP, Math.min(anchor.top, vh - estH - EDGE_GAP));
   return { left, top };
 }
 
 /**
- * 左端の縦ガラスツールレール（M21 段 5・M22 段 5 案 1C：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・10 枠・実高 390px）。
+ * 左端の縦ガラスツールレール（M23 段 5 案 R1：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・12 枠・区切り 2 本・実高 462px）。
  *
- * - 3 つの選択組ボタン（図形・パス・色と筆）は直近の道具アイコン＋右下小三角を表示する。
+ * - 7 つの道具組（図形選択・パス選択・色・筆選択・ブラシ・塗り・グラデーション・修復・スタンプ・修正ブラシ）は
+ *   直近の道具アイコン＋右下小三角を表示する。
  * - 未選択時クリック＝直近道具へ即切替、選択中再クリック／長押し 320ms／右クリック／キーボード
  *   （Space・Enter・↓・→）＝右隣にガラス組ポップオーバーを開く（`data-key-owner="true"` でキャンバスの Space 手のひらと非衝突）。
- * - 複数フレーム画像（`ValueKind::Frames`）では移動ツールと選択 3 組を無効化する。
+ * - 複数フレーム画像では移動・選択 3 組・修復／修正 2 組を無効化し、`Indexed8` 画像では柔らかい筆・グラデーション・
+ *   修復／修正 2 組を無効化案内、アルファ非対応・不透明背景では消しゴムを無効化案内する。
  */
 export function ImageToolRail() {
   const open = useEditorStore((s) => s.phase === 'open');
@@ -118,17 +164,21 @@ export function ImageToolRail() {
   const temporary = useImageStore((s) => s.temporary);
   const tool = useToolStore((s) => s.tool);
   const selectionGroups = useToolStore((s) => s.selectionGroups);
+  const toolGroups = useToolStore((s) => s.toolGroups);
 
   const shown = temporary ?? tool;
-  const activeGroup = groupOfSelectionTool(shown);
+  const activeGroup = groupOfTool(shown);
   const multiFrame = isMultiFrameImage(view, source);
+  const targetFmt = targetPixelFormat(view, selectedLayerId);
+  const indexed = targetFmt === 'indexed8';
+  const gray = isGrayFormat(targetFmt);
 
-  const [openGroup, setOpenGroup] = useState<SelectionToolGroup | null>(null);
+  const [openGroup, setOpenGroup] = useState<ToolRailGroup | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
-  const triggerRefs = useRef<Partial<Record<SelectionToolGroup, HTMLButtonElement | null>>>({});
+  const triggerRefs = useRef<Partial<Record<ToolRailGroup, HTMLButtonElement | null>>>({});
   const popRef = useRef<HTMLDivElement>(null);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const suppressClickGroup = useRef<SelectionToolGroup | null>(null);
+  const suppressClickGroup = useRef<ToolRailGroup | null>(null);
   const focusFirstItem = useRef(false);
 
   const clearPressTimer = () => {
@@ -140,21 +190,57 @@ export function ImageToolRail() {
 
   useEffect(() => clearPressTimer, []);
 
-  // エディタ非開・複数フレーム遷移時は開いているポップオーバーを閉じる
-  const effectiveOpenGroup = open && !multiFrame ? openGroup : null;
+  const groupDisabledReason = (group: ToolRailGroup): string | null => {
+    if (isSelectionGroup(group)) {
+      return multiFrame ? t.selection.framesUnavailable : null;
+    }
+    if (group === 'healStamp' || group === 'retouch') {
+      if (multiFrame) return t.brush.framesRetouchUnavailable;
+      if (indexed) return t.brush.indexedRetouchUnavailable;
+    }
+    return null;
+  };
+
+  const itemDisabledReason = (itemTool: EditorTool): string | null => {
+    if (indexed) {
+      if (itemTool === 'softBrush') return t.brush.indexedSoftBrushUnavailable;
+      if (itemTool === 'gradient') return t.brush.indexedGradientUnavailable;
+    }
+    if (gray && itemTool === 'sponge') {
+      return t.brush.graySpongeUnavailable;
+    }
+    return null;
+  };
+
+  const rememberedToolOf = (group: ToolRailGroup): EditorTool => {
+    if (isSelectionGroup(group)) return selectionGroups[group];
+    if (group === 'brush') return indexed ? 'pen' : toolGroups.brush;
+    if (group === 'paintFill') return indexed ? 'fill' : toolGroups.paintFill;
+    if (group === 'healStamp') return toolGroups.healStamp;
+    if (gray && toolGroups.retouch === 'sponge') return 'smudge';
+    return toolGroups.retouch;
+  };
+
+  // エディタ非開・無効化グループ遷移時は開いているポップオーバーを閉じる
+  const effectiveOpenGroup =
+    open && openGroup && groupDisabledReason(openGroup) === null ? openGroup : null;
 
   useLayoutEffect(() => {
     if (!effectiveOpenGroup) return;
     const anchor = triggerRefs.current[effectiveOpenGroup];
-    if (anchor) setPos(computeGroupPopoverPos(anchor.getBoundingClientRect()));
+    if (anchor) setPos(computeGroupPopoverPos(anchor.getBoundingClientRect(), effectiveOpenGroup));
   }, [effectiveOpenGroup]);
 
   useEffect(() => {
     if (!effectiveOpenGroup) return;
     if (focusFirstItem.current) {
       focusFirstItem.current = false;
-      const checked = popRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
-      const first = popRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]');
+      const checked = popRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitemradio"][aria-checked="true"]:not(:disabled)',
+      );
+      const first = popRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitemradio"]:not(:disabled)',
+      );
       (checked ?? first)?.focus();
     }
     const onPointerDown = (e: PointerEvent) => {
@@ -178,7 +264,8 @@ export function ImageToolRail() {
     };
     const onResize = () => {
       const anchor = triggerRefs.current[effectiveOpenGroup];
-      if (anchor) setPos(computeGroupPopoverPos(anchor.getBoundingClientRect()));
+      if (anchor)
+        setPos(computeGroupPopoverPos(anchor.getBoundingClientRect(), effectiveOpenGroup));
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
@@ -190,13 +277,13 @@ export function ImageToolRail() {
     };
   }, [effectiveOpenGroup]);
 
-  const openGroupPopover = (group: SelectionToolGroup, moveFocus: boolean) => {
+  const openGroupPopover = (group: ToolRailGroup, moveFocus: boolean) => {
     focusFirstItem.current = moveFocus;
     setOpenGroup(group);
   };
 
   const onGroupPointerDown = (
-    group: SelectionToolGroup,
+    group: ToolRailGroup,
     disabled: boolean,
     e: ReactPointerEvent<HTMLButtonElement>,
   ) => {
@@ -211,8 +298,8 @@ export function ImageToolRail() {
   };
 
   const onGroupClick = (
-    group: SelectionToolGroup,
-    remembered: SelectionTool,
+    group: ToolRailGroup,
+    remembered: EditorTool,
     isActive: boolean,
     disabled: boolean,
     el: HTMLButtonElement | null,
@@ -236,7 +323,7 @@ export function ImageToolRail() {
   };
 
   const onGroupContextMenu = (
-    group: SelectionToolGroup,
+    group: ToolRailGroup,
     disabled: boolean,
     e: ReactMouseEvent<HTMLButtonElement>,
   ) => {
@@ -247,7 +334,7 @@ export function ImageToolRail() {
   };
 
   const onGroupKeyDown = (
-    group: SelectionToolGroup,
+    group: ToolRailGroup,
     disabled: boolean,
     e: ReactKeyboardEvent<HTMLButtonElement>,
   ) => {
@@ -262,7 +349,7 @@ export function ImageToolRail() {
   const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (isImeKey(e) || !popRef.current) return;
     const items = Array.from(
-      popRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+      popRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
     );
     if (items.length === 0) return;
     const idx = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -279,6 +366,35 @@ export function ImageToolRail() {
       e.preventDefault();
       items[items.length - 1]?.focus();
     }
+  };
+
+  const renderPopItem = (itemTool: EditorTool) => {
+    const checked = tool === itemTool;
+    const disabledReason = itemDisabledReason(itemTool);
+    return (
+      <button
+        key={itemTool}
+        type="button"
+        role="menuitemradio"
+        aria-checked={checked}
+        disabled={disabledReason !== null}
+        title={disabledReason ?? t.withKey(t.toolNames[itemTool], t.toolKeys[itemTool])}
+        className={styles.toolPopItem}
+        onClick={(e) => {
+          if (disabledReason !== null) return;
+          syncStageFocus(e.currentTarget);
+          suppressClickGroup.current = null;
+          selectTool(itemTool);
+          setOpenGroup(null);
+        }}
+      >
+        {TOOL_ICONS[itemTool]}
+        <span className={styles.toolPopName}>{t.toolNames[itemTool]}</span>
+        <span className={styles.toolPopKey} aria-hidden="true">
+          {t.toolKeys[itemTool]}
+        </span>
+      </button>
+    );
   };
 
   return (
@@ -298,12 +414,14 @@ export function ImageToolRail() {
           if (slot.kind === 'single') {
             const id = slot.tool;
             const label = t.withKey(t.toolNames[id], t.toolKeys[id]);
+            const eraserReason =
+              id === 'eraser' ? eraserUnavailableReason(view, selectedLayerId) : null;
             const eraserUnavailable = id === 'eraser' && !canUseEraser(view, selectedLayerId);
             const moveUnavailable = id === 'move' && multiFrame;
             const unavailable = eraserUnavailable || moveUnavailable;
             const ariaLabel = moveUnavailable ? t.layers.moveDisabledLabel : label;
             const title = eraserUnavailable
-              ? t.eraserUnavailable
+              ? (eraserReason ?? t.eraserUnavailable)
               : moveUnavailable
                 ? t.layers.framesMoveUnavailable
                 : label;
@@ -328,18 +446,19 @@ export function ImageToolRail() {
             );
           }
           const group = slot.group;
-          const remembered = selectionGroups[group];
+          const remembered = rememberedToolOf(group);
           const isActive = activeGroup === group;
-          const disabled = !open || multiFrame;
-          const groupName = t.selection.groups[group];
+          const reason = groupDisabledReason(group);
+          const disabled = !open || reason !== null;
+          const groupName = t.toolGroups[group];
           const toolName = t.toolNames[remembered];
           const toolKey = t.toolKeys[remembered];
-          const ariaLabel = multiFrame
-            ? t.selection.framesDisabledLabel(groupName)
+          const ariaLabel = reason
+            ? isSelectionGroup(group)
+              ? t.selection.framesDisabledLabel(groupName)
+              : t.brush.groupDisabledLabel(groupName, reason)
             : t.selection.groupButtonLabel(groupName, toolName, toolKey);
-          const title = multiFrame
-            ? t.selection.framesUnavailable
-            : t.selection.groupButtonTitle(toolName, toolKey);
+          const title = reason ?? t.selection.groupButtonTitle(toolName, toolKey);
           return (
             <button
               key={group}
@@ -381,35 +500,24 @@ export function ImageToolRail() {
             data-popover="true"
             role="menu"
             tabIndex={-1}
-            aria-label={t.selection.groups[effectiveOpenGroup]}
+            aria-label={t.toolGroups[effectiveOpenGroup]}
             style={{ left: pos.left, top: pos.top }}
             onKeyDown={onMenuKeyDown}
           >
-            <div className={styles.popSectionLabel}>{t.selection.groups[effectiveOpenGroup]}</div>
-            {SELECTION_TOOL_GROUPS[effectiveOpenGroup].map((itemTool) => {
-              const checked = tool === itemTool;
-              return (
-                <button
-                  key={itemTool}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={checked}
-                  className={styles.toolPopItem}
-                  onClick={(e) => {
-                    syncStageFocus(e.currentTarget);
-                    suppressClickGroup.current = null;
-                    selectTool(itemTool);
-                    setOpenGroup(null);
-                  }}
-                >
-                  {TOOL_ICONS[itemTool]}
-                  <span className={styles.toolPopName}>{t.toolNames[itemTool]}</span>
-                  <span className={styles.toolPopKey} aria-hidden="true">
-                    {t.toolKeys[itemTool]}
-                  </span>
-                </button>
-              );
-            })}
+            {effectiveOpenGroup === 'retouch' ? (
+              <>
+                <div className={styles.popSectionLabel}>{t.retouchSections.texture}</div>
+                {RETOUCH_TEXTURE_TOOLS.map(renderPopItem)}
+                <div className={styles.popSep} role="separator" />
+                <div className={styles.popSectionLabel}>{t.retouchSections.tone}</div>
+                {RETOUCH_TONE_TOOLS.map(renderPopItem)}
+              </>
+            ) : (
+              <>
+                <div className={styles.popSectionLabel}>{t.toolGroups[effectiveOpenGroup]}</div>
+                {TOOL_RAIL_GROUPS[effectiveOpenGroup].map(renderPopItem)}
+              </>
+            )}
           </div>,
           document.body,
         )}

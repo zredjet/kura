@@ -95,7 +95,10 @@ vi.mock('./image/imageStore', async (importOriginal) => {
     removeSelectedLayer: vi.fn(),
     selectAdjacentLayer: vi.fn(),
     selectAllImage: vi.fn(() => true),
-    selectTool: vi.fn((tool: EditorTool) => useToolStore.getState().setTool(tool)),
+    selectTool: vi.fn((tool: EditorTool) => {
+      if (tool === 'crop') return;
+      orig.selectTool(tool);
+    }),
     startCompare: vi.fn(
       async (mode: 'original' | 'beforeOp', source: 'key' | 'pointer' | 'wbPick' = 'pointer') => {
         useImageStore.setState({ compare: { mode, node: null, source, opName: null } });
@@ -148,20 +151,32 @@ describe('エディタのキー', () => {
     });
   });
 
-  it('B・E・G・I・H で道具を替える', () => {
-    for (const [key, tool] of [
-      ['g', 'fill'],
-      ['i', 'eyedropper'],
-      ['h', 'hand'],
-      ['e', 'eraser'],
-      ['b', 'pen'],
+  it('B/⇧B・E・G/⇧G・J/⇧J・S・R/⇧R・O/⇧O・I・H で道具を替える', () => {
+    for (const [key, init, tool] of [
+      ['g', {}, 'fill'],
+      ['G', { shiftKey: true }, 'gradient'],
+      ['i', {}, 'eyedropper'],
+      ['h', {}, 'hand'],
+      ['e', {}, 'eraser'],
+      ['b', {}, 'softBrush'],
+      ['B', { shiftKey: true }, 'pen'],
+      ['j', {}, 'spotHeal'],
+      ['J', { shiftKey: true }, 'healBrush'],
+      ['s', {}, 'cloneStamp'],
+      ['r', {}, 'smudge'],
+      ['R', { shiftKey: true }, 'blur'],
+      ['R', { shiftKey: true }, 'sharpen'],
+      ['o', {}, 'dodge'],
+      ['O', { shiftKey: true }, 'burn'],
+      ['O', { shiftKey: true }, 'sponge'],
     ] as const) {
-      expect(press(key)).toBe(true);
+      expect(press(key, init)).toBe(true);
       expect(useToolStore.getState().tool).toBe(tool);
     }
   });
 
   it('透明を持てない形式では E で消しゴムにしない', () => {
+    useToolStore.setState({ tool: 'pen' });
     useImageStore.setState({
       view: {
         rev: 1,
@@ -180,7 +195,8 @@ describe('エディタのキー', () => {
     expect(useToolStore.getState().tool).toBe('pen');
   });
 
-  it('[ ] で筆の大きさ（⇧ で 10 ずつ。1〜255）', () => {
+  it('[ ] でドット絵ペンの大きさ（⇧ で 10 ずつ。1〜255）', () => {
+    useToolStore.setState({ tool: 'pen', size: 1 });
     press(']', { code: 'BracketRight' });
     // ⇧ を押すと key は { } になる（US・JIS とも）
     expect(press('}', { shiftKey: true, code: 'BracketRight' })).toBe(true);
@@ -357,6 +373,7 @@ describe('エディタのキー', () => {
     });
 
     // JIS キーボードで `code: 'Backslash'` + `key: ']'` / `'}'` は筆サイズ拡大であり、比較を発動しない！
+    useToolStore.setState({ tool: 'pen', size: 1 });
     const prevSize = useToolStore.getState().size;
     expect(press(']', { code: 'Backslash' })).toBe(true);
     expect(startCompare).not.toHaveBeenCalled();

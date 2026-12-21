@@ -136,6 +136,8 @@ pub struct LayerSummary {
     /// 枝出力の等倍幅・高さ（推論済み。移動ツールのバウンディングボックス用）。
     pub width: Option<u64>,
     pub height: Option<u64>,
+    /// 枝出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    pub format: Option<String>,
     /// 調整・効果レイヤーの内包操作ノード ID（単独操作はそのノード ID）。
     pub op_node: Option<NodeId>,
     /// 内包操作の ID 名（例 `"adjust.exposure"`）。
@@ -166,6 +168,8 @@ pub struct LayerTree {
     pub root_paint_node: Option<NodeId>,
     /// 背景（`root_input`）がアルファチャンネルを持つ形式か（不透明背景での消しゴム無効案内に使用。M23 段 4）。
     pub root_has_alpha: bool,
+    /// 背景（`root_input`）の画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    pub root_format: Option<String>,
     /// 出力 0 の等倍キャンバス寸法（幅, 高さ）。
     pub canvas: (u64, u64),
     /// すべてのレイヤー要約（背面→前面、親→子の決定順）。
