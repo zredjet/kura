@@ -860,12 +860,12 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
       { type: 'setLayerTransform', layer: 10, delta: { x: 0, y: -10 }, commitMode: 'merge' },
     ]);
 
-    // 右パネル内フォーカス時は移動ツール矢印キー微調整は発火しない
+    // 右パネル内フォーカス時は移動ツール矢印キー微調整は発火しない（ArrowRight はレイヤー選択移動にも当たらない）
     const countBeforePanel = vi.mocked(stepEdit).mock.calls.length;
     panelBtn.focus();
     act(() => {
       const ev = new KeyboardEvent('keydown', {
-        key: 'ArrowDown',
+        key: 'ArrowRight',
         bubbles: true,
         cancelable: true,
       });

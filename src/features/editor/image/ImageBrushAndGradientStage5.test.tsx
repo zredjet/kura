@@ -37,6 +37,7 @@ import {
   gradientMove,
   gradientStart,
   IMAGE_ADAPTER,
+  type ImageStepTag,
   selectLayer,
   selectTool,
   softStrokeMove,
@@ -46,7 +47,7 @@ import {
   useImageStore,
 } from './imageStore';
 import { ImageToolRail, LONG_PRESS_MS } from './ImageToolRail';
-import { GradientOverlay, type PendingStroke, StrokeOverlay } from './stroke';
+import { GradientOverlay, StrokeOverlay } from './stroke';
 import { ToolSettings } from './ToolSettings';
 import { adaptiveBrushStep, DEFAULT_TOOLS, useToolStore } from './toolStore';
 
@@ -1038,13 +1039,14 @@ describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー
 
   it('M2 回帰：ctx.push が false を返したとき strokeEnd / gradientEnd は未送信オーバーレイを即座に破棄し最近の色も記録しない', () => {
     const view = makeView(null);
-    const fakeCtx: EditorAdapterContext<PendingStroke> = {
+    const fakeCtx: EditorAdapterContext<ImageStepTag> = {
       current: () => true,
       session: () => 'sess-m2',
       requestView: vi.fn(),
       push: vi.fn(() => false),
-      send: vi.fn(),
+      send: vi.fn(() => true),
       pushedCount: () => 0,
+      syncPending: vi.fn(),
     };
     const item = makeItem(99);
     const adapter = IMAGE_ADAPTER.create(item, fakeCtx);

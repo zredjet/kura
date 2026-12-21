@@ -433,10 +433,11 @@ function GradientGroup() {
   );
 }
 
-/** スポット修復・修復ブラシの下部カプセル設定（大きさ・硬さ・ソース案内・［詳細 ▾］）。 */
+/** スポット修復・修復ブラシの下部カプセル設定（大きさ・硬さ・ソース座標バッジ・［詳細 ▾］）。 */
 function HealGroup({ tool }: { tool: 'spotHeal' | 'healBrush' }) {
   const size = useToolStore((s) => s.softSize);
   const hardness = useToolStore((s) => s.softHardness);
+  const healSource = useImageStore((s) => s.healSource);
   const tools = useToolStore.getState();
   return (
     <>
@@ -457,13 +458,31 @@ function HealGroup({ tool }: { tool: 'spotHeal' | 'healBrush' }) {
         unit="%"
         onChange={tools.setSoftHardness}
       />
-      {tool === 'healBrush' && <span className={styles.hint}>{t.brush.sourceHint}</span>}
+      {tool === 'healBrush' ? (
+        <span
+          className={styles.sourceBadge}
+          data-source-badge="heal"
+          data-source-set={healSource ? 'true' : 'false'}
+          title={t.brush.sourceHint}
+        >
+          <span className={styles.sourceBadgeText}>
+            {healSource
+              ? t.brush.sourceCoords(
+                  formatCount(Math.round(healSource.point[0] / 256)),
+                  formatCount(Math.round(healSource.point[1] / 256)),
+                )
+              : t.brush.sourceHint}
+          </span>
+        </span>
+      ) : (
+        <span className={styles.hint}>{t.brush.spotHealHint}</span>
+      )}
       <BrushDetailPopover key={tool} tool={tool} />
     </>
   );
 }
 
-/** コピースタンプの下部カプセル設定（大きさ・硬さ・流量・［詳細 ▾］）。 */
+/** コピースタンプの下部カプセル設定（大きさ・硬さ・流量・［詳細 ▾］。コピー元座標は［詳細 ▾］内のみに集約し 1280pt 収容を保証）。 */
 function CloneStampGroup() {
   const size = useToolStore((s) => s.softSize);
   const hardness = useToolStore((s) => s.softHardness);

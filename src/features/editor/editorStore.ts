@@ -335,6 +335,15 @@ export interface EditorAdapter<Tag = unknown> {
   settle(doc: EditorDoc): void;
   /** 手を送る前（切り抜きの途中ならやめる）。`EditorAdapterContext.send` では呼ばない。 */
   beforeSteps?(): void;
+  /**
+   * 終了待機中ストリーム（`finishingRetouch`）や保留 FIFO 排出中に届いた後続ステップ群を到着順 FIFO へ保留する。
+   * `true` を返した場合はアダプタ側で保留済み（`RequestQueue` へ直接積まない）。
+   */
+  deferSteps?(steps: QueuedStep<Tag>[], options?: StepSendOptions): boolean;
+  /** アダプタ側 FIFO に保留中のステップがあるか（`pendingSteps` 整合用）。 */
+  hasDeferredSteps?(pred?: (step: EditStepDto) => boolean): boolean;
+  /** アダプタ側 FIFO で確実に `RequestQueue.push` される未送出バッチ数（楽観チケット下界算出用。R3-m1）。 */
+  deferredPushCount?(): number;
   /** 取り消す・やり直すを止めている（描いている途中）。 */
   busy?(): boolean;
   /** 取り消す・やり直すを統合履歴（`unifiedUndo` / `unifiedRedo`）へ送るか（画像エディタ M21 段 5）。 */
@@ -345,6 +354,14 @@ export interface EditorAdapter<Tag = unknown> {
   newParams?(desc: OpDescriptor, atEnd: boolean): ParamValues;
   /** 捨てる（`closing` は閉じたか。偽なら別のアイテムを開き直した）。 */
   dispose(closing: boolean): void;
+}
+
+/** 手を送る際のオプション（作成ノード選択・保留ゲート素通り）。 */
+export interface StepSendOptions {
+  selectCreated?: boolean;
+  selectCreatedOp?: string | null;
+  /** `deferSteps` 保留ゲートを素通りさせる（終了待機中ストリーム自身の確定・エラー掃除・FIFO 排出専用）。 */
+  bypassGate?: boolean;
 }
 
 /** アダプタから核を呼ぶ口（開いたエディタ 1 つ分。閉じた・開き直したあとは何もしない）。 */
@@ -360,13 +377,12 @@ export interface EditorAdapterContext<Tag = unknown> {
     steps: QueuedStep<Tag>[],
     options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
   ): boolean;
-  /** 手を送る（`beforeSteps` を呼ばない。切り抜きの仮の値を出す・捨てるとき）。 */
-  send(
-    steps: QueuedStep<Tag>[],
-    options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
-  ): void;
-  /** `RequestQueue` に積まれた手の通し番号（`acked` と比較して楽観表示を解除する）。 */
+  /** 手を送る（`beforeSteps` を呼ばない。切り抜きの仮の値を出す・捨てるとき）。送れなければ false。 */
+  send(steps: QueuedStep<Tag>[], options?: StepSendOptions): boolean;
+  /** `RequestQueue` に積まれた手の通し番号（保留中バッチ下界を含む。`acked` と比較して楽観表示を解除する）。 */
   pushedCount(): number;
+  /** アダプタ側の保留状態変化に合わせて `pendingSteps` を即時再同期する（`finishingRetouch` 遷移用）。 */
+  syncPending(): void;
 }
 
 /** 種類ごとのアダプタの作り方。 */
@@ -445,9 +461,14 @@ export function canSaveEditor(
   return formats.effectiveFormat(outputChoice(s.doc.outputs), originalFormatOf(s)).forced;
 }
 
-/** 文書を変える手か（まとめを閉じる・仮の値の手は文書を変えない）。 */
+/** 文書を変える手か（まとめを閉じる・仮の値の手・ストリーミング仮描画は文書を変えない）。 */
 export function isDocStep(step: EditStepDto): boolean {
-  if (step.type === 'seal' || step.type === 'preview' || step.type === 'cancelPreview') {
+  if (
+    step.type === 'seal' ||
+    step.type === 'preview' ||
+    step.type === 'cancelPreview' ||
+    step.type === 'paintStream'
+  ) {
     return false;
   }
   if (
@@ -625,22 +646,26 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
     push: (steps, options = {}) => {
       const rt = live();
       if (!rt?.queue) return false;
-      if (options.selectCreated) {
-        rt.selectCreated = true;
-        rt.selectCreatedOp = options.selectCreatedOp ?? null;
-      }
-      return pushSteps(steps as QueuedStep<unknown>[]);
+      return pushSteps(steps as QueuedStep<unknown>[], options);
     },
     send: (steps, options = {}) => {
       const rt = live();
-      if (!rt?.queue || steps.length === 0) return;
-      if (options.selectCreated) {
-        rt.selectCreated = true;
-        rt.selectCreatedOp = options.selectCreatedOp ?? null;
-      }
-      queueSteps(rt, steps as QueuedStep<unknown>[]);
+      if (!rt?.queue || steps.length === 0) return false;
+      queueSteps(rt, steps as QueuedStep<unknown>[], options);
+      return true;
     },
-    pushedCount: () => live()?.queue?.pushedCount ?? 0,
+    pushedCount: () => {
+      const rt = live();
+      return rt ? pushedTicket(rt) : 0;
+    },
+    syncPending: () => {
+      const rt = live();
+      if (!rt) return;
+      const pending = pendingOf(rt);
+      if (useEditorStore.getState().pendingSteps !== pending) {
+        useEditorStore.setState({ pendingSteps: pending });
+      }
+    },
   };
 }
 
@@ -813,9 +838,16 @@ export function closeEditor(options: { discardDraft?: boolean } = {}): Promise<v
   return closing;
 }
 
+/** 楽観 UI 待機用の現在チケット番号（`RequestQueue.pushedCount` ＋ 確実に後送される保留バッチ数）。 */
+function pushedTicket(rt: Runtime): number {
+  return (rt.queue?.pushedCount ?? 0) + (rt.adapter.deferredPushCount?.() ?? 0);
+}
+
 /** 応えの来ていない文書の手があるか（ストアに合わせる）。 */
 function pendingOf(rt: Runtime): boolean {
-  return rt.queue?.holds(isDocStep) ?? false;
+  return (
+    (rt.queue?.holds(isDocStep) ?? false) || (rt.adapter.hasDeferredSteps?.(isDocStep) ?? false)
+  );
 }
 
 /** 手と表示の結果を受ける（`hadSteps` は手を含む要求の結果か、`upto` はその要求に入れた手の番号の上限）。 */
@@ -829,7 +861,15 @@ function applyResult(
 ): void {
   const s = useEditorStore.getState();
   const doc = applyDocDelta(s.doc, result.doc);
-  const patch: Partial<EditorState> = { status: result.status, doc, pendingSteps: pendingOf(rt) };
+  const patch: Partial<EditorState> = { status: result.status, doc };
+  // 当該応答に対する selectCreated / selectCreatedOp を onRejected / settle より前に確定・消費する
+  // （onRejected / settle 内で次バッチが新しく設定する selectCreated を誤消去しない。R3-M1）
+  const selectCreated = hadSteps && rt.selectCreated;
+  const preferredOp = selectCreated ? rt.selectCreatedOp : null;
+  if (selectCreated && (result.created.length > 0 || result.rejected)) {
+    rt.selectCreated = false;
+    rt.selectCreatedOp = null;
+  }
   // 断られた・仮でない結果が届いたら、その要求までの手の結果は確定（引数の欄は手元の値をやめて文書の値を出す）
   if (
     hadSteps &&
@@ -848,8 +888,7 @@ function applyResult(
   if (hadSteps) patch.issues = result.rejected?.problem.issues ?? [];
   // 選んだ操作：足したノードを選ぶ・消えたら外す
   let selected = s.selected;
-  if (hadSteps && rt.selectCreated && result.created.length > 0) {
-    const preferredOp = rt.selectCreatedOp;
+  if (selectCreated && result.created.length > 0) {
     let matched: number | undefined;
     if (preferredOp !== null) {
       const revCreated = [...result.created].reverse();
@@ -868,11 +907,6 @@ function applyResult(
       }
     }
     selected = matched ?? result.created[result.created.length - 1] ?? selected;
-    rt.selectCreated = false;
-    rt.selectCreatedOp = null;
-  } else if (hadSteps && rt.selectCreated && result.rejected) {
-    rt.selectCreated = false;
-    rt.selectCreatedOp = null;
   }
   if (selected !== null && !doc.order.includes(selected)) selected = null;
   if (selected !== s.selected) {
@@ -900,6 +934,8 @@ function applyResult(
   }
   rt.adapter.applySelection?.(result.selection, { seq, hadSteps });
   rt.adapter.settle(doc);
+  // onRejected / settle 内で sendStreamFinish や保留 FIFO が新規投入した手を取りこぼさないよう、ここで再計算する（R3-M2）
+  patch.pendingSteps = pendingOf(rt);
   useEditorStore.setState(patch);
   for (const hook of resultHooks) hook(result, hadSteps);
   // 手で出力の形（レート・チャンネル数・大きさ）が変わると、書ける形式も変わる。確定の結果だけを見る（Rust は確定した頭で
@@ -921,8 +957,23 @@ function requestFailed(rt: Runtime, req: SentRequest<unknown>, error: unknown): 
 }
 
 /** 手をためて送り、応えの来ていない文書の手があるかをストアに合わせる。 */
-function queueSteps(rt: Runtime, steps: QueuedStep<unknown>[]): void {
-  if (!rt.queue) return;
+function queueSteps(
+  rt: Runtime,
+  steps: QueuedStep<unknown>[],
+  options: StepSendOptions = {},
+): void {
+  if (!rt.queue || steps.length === 0) return;
+  if (!options.bypassGate && rt.adapter.deferSteps?.(steps, options)) {
+    const pending = pendingOf(rt);
+    if (useEditorStore.getState().pendingSteps !== pending) {
+      useEditorStore.setState({ pendingSteps: pending });
+    }
+    return;
+  }
+  if (options.selectCreated) {
+    rt.selectCreated = true;
+    rt.selectCreatedOp = options.selectCreatedOp ?? null;
+  }
   rt.queue.push(steps, rt.adapter.viewport());
   const pending = pendingOf(rt);
   if (useEditorStore.getState().pendingSteps !== pending) {
@@ -931,11 +982,11 @@ function queueSteps(rt: Runtime, steps: QueuedStep<unknown>[]): void {
 }
 
 /** 手を送る（開いていなければ false）。先にアダプタの片付け（切り抜きの途中なら、切り抜きをやめて仮の値を捨てる）。 */
-function pushSteps(steps: QueuedStep<unknown>[]): boolean {
+function pushSteps(steps: QueuedStep<unknown>[], options: StepSendOptions = {}): boolean {
   const rt = runtime;
   if (!rt?.queue) return false;
   rt.adapter.beforeSteps?.();
-  queueSteps(rt, steps);
+  queueSteps(rt, steps, options);
   return true;
 }
 
@@ -946,8 +997,10 @@ export function pushEditorSteps(
 ): boolean {
   const rt = runtime;
   if (!rt?.queue || steps.length === 0) return false;
-  if (options.selectCreated) rt.selectCreated = true;
-  return pushSteps(steps.map((step) => ({ step })));
+  return pushSteps(
+    steps.map((step) => ({ step })),
+    options,
+  );
 }
 
 /** 状態を取り直す（保存のジョブのイベントのあと。同じビューポートでも頼む）。 */
@@ -1072,7 +1125,7 @@ export function moveNodeTo(id: number, to: number): void {
 export function resetNodeParams(id: number): boolean {
   const s = useEditorStore.getState();
   const node = s.doc.nodes[id];
-  if (!node || node.log) return false;
+  if (!node || node.log || node.op === 'paint.actions') return false;
   const desc = opSpec(node.op);
   if (!desc) return false;
   return pushSteps(resetNodeSteps(id, defaultParams(desc, null)).map((step) => ({ step })));
@@ -1118,11 +1171,10 @@ export function addOp(id: string): void {
   const params = rt?.adapter.newParams
     ? rt.adapter.newParams(desc, at === units.length)
     : defaultParams(desc, null);
-  if (rt) {
-    rt.selectCreated = true;
-    rt.selectCreatedOp = null;
-  }
-  pushSteps(addSteps(at, desc.id, desc.version, params).map((step) => ({ step })));
+  pushSteps(
+    addSteps(at, desc.id, desc.version, params).map((step) => ({ step })),
+    { selectCreated: true, selectCreatedOp: null },
+  );
 }
 
 /**
@@ -1131,7 +1183,7 @@ export function addOp(id: string): void {
  */
 export function sendParam(node: number, key: string, gesture: ParamGesture): number | null {
   if (!pushSteps(paramSteps(node, key, gesture).map((step) => ({ step })))) return null;
-  return runtime?.queue?.pushedCount ?? null;
+  return runtime ? pushedTicket(runtime) : null;
 }
 
 /**
@@ -1154,7 +1206,7 @@ export function sendParams(
           ? { kind: 'cancel' }
           : { kind: 'seal' };
   if (!pushSteps(paramsSteps(node, params, g).map((step) => ({ step })))) return null;
-  return runtime?.queue?.pushedCount ?? null;
+  return runtime ? pushedTicket(runtime) : null;
 }
 
 /**

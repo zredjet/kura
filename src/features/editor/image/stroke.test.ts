@@ -6,10 +6,17 @@ import {
   applySoftStrokeRgba8,
   type BrushShape,
   type Point,
+  softStrokeDabs,
   strokePixels,
   unpackFixedPoints,
   unpackPoints,
 } from '../../../lib/paint';
+import {
+  createHealMaskOverlay,
+  HealStrokeBuilder,
+  resolveHealMaskRgba,
+  RetouchStreamBuilder,
+} from './retouchStream';
 import {
   fillAction,
   GradientOverlay,
@@ -502,5 +509,155 @@ describe('M23 段 5：柔らかい筆ビルダー・疎な 256×256 u16 仮描�
     expect(tr.shown(9, new Map([['0/0/0/0', 9]]))).toBe(false);
     expect(tr.tileReady('0/0/0/0', 9)).toBe(true);
     expect(tr.overlays()).toHaveLength(0);
+  });
+});
+
+describe('M23 段 6：RetouchStreamBuilder（E21 チャンク境界厳密一致）と HealStrokeBuilder', () => {
+  it('Smudge チャンク分割で 0 ダブ微小区間を挟んでも carryRem・prevDab・全ダブ列が単一ストロークと 1 ビット完全一致する', () => {
+    const brush = { shape: 'circle' as const, size: 40, hardness: 50, spacing: 100 };
+    // step = 40 * 256 = 10240
+    const b = new RetouchStreamBuilder({
+      kind: { tool: 'smudge', strength: 60 },
+      brush,
+      stabilizerPx: 0,
+      frame: 0,
+    });
+
+    // チャンク 1: [0, 0] -> [15360, 0]（ダブ [0, 0], [10240, 0] 発火、rem = 5120）
+    b.start([0, 0]);
+    b.add([15360, 0]);
+    const c1 = b.takeChunk()!;
+    expect(c1.skipFirst).toBe(false);
+    expect(c1.carryRem).toBe(0);
+    expect('prevDab' in c1).toBe(false);
+    expect(unpackFixedPoints(c1.points)).toEqual([
+      [0, 0],
+      [15360, 0],
+    ]);
+
+    // チャンク 2（0 ダブ微小区間: [15360, 0] -> [17920, 0]、距離 2560、5120+2560=7680 < 10240 → 0 ダブ）
+    b.add([17920, 0]);
+    const c2 = b.takeChunk()!;
+    expect(c2.skipFirst).toBe(true);
+    expect(c2.carryRem).toBe(5120);
+    expect(c2.prevDab).toEqual({ x: 10240, y: 0 });
+    expect(unpackFixedPoints(c2.points)).toEqual([
+      [15360, 0],
+      [17920, 0],
+    ]);
+
+    // チャンク 3（[17920, 0] -> [25600, 0]）：チャンク 2 が 0 ダブでも直前ダブ { x: 10240, y: 0 } を維持！
+    b.add([25600, 0]);
+    const c3 = b.takeChunk()!;
+    expect(c3.skipFirst).toBe(true);
+    expect(c3.carryRem).toBe(7680);
+    expect(c3.prevDab).toEqual({ x: 10240, y: 0 });
+    expect(unpackFixedPoints(c3.points)).toEqual([
+      [17920, 0],
+      [25600, 0],
+    ]);
+
+    // チャンク 4（[25600, 0] -> [35840, 0]）：チャンク 3 で発火した [20480, 0] へ更新される
+    b.add([35840, 0]);
+    const c4 = b.takeChunk()!;
+    expect(c4.skipFirst).toBe(true);
+    expect(c4.prevDab).toEqual({ x: 20480, y: 0 });
+
+    // 分割チャンクのダブ連結が単一ストロークと 1 ビット完全一致
+    const single = softStrokeDabs(
+      [
+        [0, 0],
+        [15360, 0],
+        [17920, 0],
+        [25600, 0],
+        [35840, 0],
+      ],
+      brush,
+    ).dabs;
+    const chunked = [c1, c2, c3, c4].flatMap(
+      (c) =>
+        softStrokeDabs(unpackFixedPoints(c.points)!, brush, {
+          carryRem: c.carryRem,
+          skipFirst: c.skipFirst,
+        }).dabs,
+    );
+    expect(chunked).toEqual(single);
+  });
+
+  it('非 Smudge ストリーミング種（Clone / DodgeBurn / Sponge / BlurSharpen）の継続チャンクに prevDab を含めない', () => {
+    const brush = { shape: 'circle' as const, size: 16, hardness: 50, spacing: 25 };
+    const kinds = [
+      { tool: 'clone' as const, delta: { x: -2560, y: 1280 }, flow: 80, blend: 'normal' as const },
+      {
+        tool: 'dodgeBurn' as const,
+        kind: 'dodge' as const,
+        range: 'midtones' as const,
+        exposure: 50,
+      },
+      { tool: 'sponge' as const, mode: 'saturate' as const, flow: 60 },
+      { tool: 'blurSharpen' as const, kind: 'blur' as const, strength: 70 },
+    ];
+    for (const kind of kinds) {
+      const b = new RetouchStreamBuilder({ kind, brush, stabilizerPx: 0, frame: 0 });
+      b.start([2560, 2560]);
+      const c1 = b.takeChunk()!;
+      expect(c1.skipFirst).toBe(false);
+      expect('prevDab' in c1).toBe(false);
+      b.add([5120, 2560]);
+      const c2 = b.takeChunk()!;
+      expect(c2.skipFirst).toBe(true);
+      expect('prevDab' in c2).toBe(false);
+    }
+  });
+
+  it('resolveHealMaskRgba は --mask-overlay を実行時解決し、HealStrokeBuilder は赤マスク仮描画を bounds クリップ＋単一動作で返す', () => {
+    const probeHost = document.createElement('div');
+    document.body.appendChild(probeHost);
+    try {
+      // 未設定時は null（ハードコード色へ落ちない）
+      expect(resolveHealMaskRgba(probeHost)).toBeNull();
+      probeHost.style.setProperty('--mask-overlay', 'rgba(232, 76, 76, 0.42)');
+      const resolved = resolveHealMaskRgba(probeHost);
+      expect(resolved).toEqual([232, 76, 76, 107]);
+
+      const spec = {
+        mode: { mode: 'source' as const, delta: { x: -5120, y: -2560 } },
+        brush: { shape: 'circle' as const, size: 16, hardness: 100, spacing: 25 },
+        stabilizerPx: 0,
+        frame: 0,
+        bounds: { x: 10, y: 10, w: 20, h: 20 },
+      };
+      const overlay = createHealMaskOverlay(spec, resolved);
+      const b = new HealStrokeBuilder(spec, overlay, resolved);
+      b.start([12 * 256, 12 * 256]);
+      b.add([24 * 256, 20 * 256]);
+      const chunk = overlay.chunks.get('0,0')!;
+      // bounds 内 (12, 12) は実行時解決した --mask-overlay RGBA で塗られる
+      const inside = (12 * 256 + 12) * 4;
+      expect(chunk.color[inside]).toBe(resolved![0]);
+      expect(chunk.color[inside + 1]).toBe(resolved![1]);
+      expect(chunk.color[inside + 2]).toBe(resolved![2]);
+      expect(chunk.color[inside + 3]).toBeGreaterThan(0);
+      expect(chunk.color[inside + 3]).toBeLessThanOrEqual(resolved![3]);
+      // bounds 外 (8, 12) はクリップされて 0 のまま
+      const outside = (12 * 256 + 8) * 4;
+      expect(chunk.color[outside + 3]).toBe(0);
+
+      const act = b.finish();
+      expect(act.type).toBe('retouch');
+      expect(act.kind).toEqual({
+        tool: 'heal',
+        mode: { mode: 'source', delta: { x: -5120, y: -2560 } },
+      });
+      expect(act.skipFirst).toBe(false);
+      expect(act.carryRem).toBe(0);
+      expect('prevDab' in act).toBe(false);
+      expect(unpackFixedPoints(act.points)).toEqual([
+        [12 * 256, 12 * 256],
+        [24 * 256, 20 * 256],
+      ]);
+    } finally {
+      probeHost.remove();
+    }
   });
 });

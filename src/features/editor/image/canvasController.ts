@@ -28,6 +28,13 @@ import type {
 import { editCompareTileUrl, editTileUrl, type EditTileFormat } from '../../../ipc/media';
 import type { Point, SoftBlendMode } from '../../../lib/paint';
 import {
+  createHealMaskOverlay,
+  HealStrokeBuilder,
+  type HealStrokeSpec,
+  resolveHealMaskRgba,
+  type RetouchActionJson,
+} from './retouchStream';
+import {
   CHUNK,
   GradientOverlay,
   type GradientSpec,
@@ -303,6 +310,12 @@ export interface FinishedGradient {
   pending: PendingStroke;
 }
 
+/** 修復ブラシ（スポット修復／修復ブラシ）を確定した結果（M23 段 6）。 */
+export interface FinishedHealStroke {
+  action: RetouchActionJson;
+  pending: PendingStroke;
+}
+
 export class CanvasController {
   private surfaces: Surfaces | null = null;
   private stage: Size = { w: 0, h: 0 };
@@ -320,6 +333,7 @@ export class CanvasController {
   private session: string | null = null;
   private builder: StrokeBuilder | null = null;
   private softBuilder: SoftStrokeBuilder | null = null;
+  private healBuilder: HealStrokeBuilder | null = null;
   private activeGradient: GradientOverlay | null = null;
   private lastEnd: { frame: number; point: Point } | null = null;
   private lastFixedEnd: { frame: number; point: Point } | null = null;
@@ -695,14 +709,19 @@ export class CanvasController {
 
   // ===== 筆・柔らかい筆・グラデーション =====
 
-  /** 描いている途中か（ハード筆または柔らかい筆）。 */
+  /** 描いている途中か（ハード筆・柔らかい筆・修復ブラシ赤マスク仮描画）。 */
   get drawing(): boolean {
-    return this.builder !== null || this.softBuilder !== null;
+    return this.builder !== null || this.softBuilder !== null || this.healBuilder !== null;
   }
 
   /** 柔らかい筆／柔らかい消しゴムを描いている途中か。 */
   get drawingSoft(): boolean {
     return this.softBuilder !== null;
+  }
+
+  /** 修復ブラシの赤マスク仮描画中か（M23 段 6）。 */
+  get drawingHeal(): boolean {
+    return this.healBuilder !== null;
   }
 
   /** グラデーションをドラッグ中か。 */
@@ -712,7 +731,7 @@ export class CanvasController {
 
   /** Pulled String 手ぶれ補正の現在の安定化済みペン先（`1/256 px`）。 */
   get softAnchor(): Point | null {
-    return this.softBuilder?.anchorPoint ?? null;
+    return this.softBuilder?.anchorPoint ?? this.healBuilder?.anchorPoint ?? null;
   }
 
   /** 筆を描き始める。 */
@@ -798,11 +817,45 @@ export class CanvasController {
     return { action: softStrokeAction(b.spec, pts), pending };
   }
 
-  /** 描いている筆（ハード／柔らかい）をやめる（送らない）。やめたら true。 */
+  /** 修復ブラシの半透明赤マスク仮描画を始める（`atFixed` は `1/256 px`。M23 段 6）。 */
+  beginHealStroke(spec: HealStrokeSpec, atFixed: Point): void {
+    this.cancelStroke();
+    this.cancelGradient();
+    const maskRgba = resolveHealMaskRgba(this.surfaces?.canvas);
+    const overlay = createHealMaskOverlay(spec, maskRgba);
+    const builder = new HealStrokeBuilder(spec, overlay, maskRgba);
+    this.healBuilder = builder;
+    this.overlays.begin(overlay);
+    builder.start(atFixed);
+    this.invalidate();
+  }
+
+  /** 修復ブラシの仮描画に `1/256 px` 座標列を足す。 */
+  extendHealStroke(fixedPoints: readonly Point[]): void {
+    const b = this.healBuilder;
+    if (!b) return;
+    let dabs = 0;
+    for (const p of fixedPoints) dabs += b.add(p);
+    if (dabs > 0) this.invalidate();
+  }
+
+  /** 修復ブラシを確定し、非ストリーミング単一 `PaintAction::Retouch` と `PendingStroke` を返す。 */
+  endHealStroke(): FinishedHealStroke | null {
+    const b = this.healBuilder;
+    if (!b) return null;
+    this.healBuilder = null;
+    const pending = this.overlays.commit();
+    this.invalidate();
+    if (!pending || b.points.length === 0) return null;
+    return { action: b.finish(), pending };
+  }
+
+  /** 描いている筆（ハード／柔らかい／修復マスク）をやめる（送らない）。やめたら true。 */
   cancelStroke(): boolean {
-    if (!this.builder && !this.softBuilder) return false;
+    if (!this.builder && !this.softBuilder && !this.healBuilder) return false;
     this.builder = null;
     this.softBuilder = null;
+    this.healBuilder = null;
     this.overlays.cancel();
     this.invalidate();
     return true;
@@ -928,6 +981,7 @@ export class CanvasController {
     this.overlays.clear();
     this.builder = null;
     this.softBuilder = null;
+    this.healBuilder = null;
     this.activeGradient = null;
     this.lastEnd = null;
     this.lastFixedEnd = null;

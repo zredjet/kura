@@ -22,6 +22,7 @@ import { findLayer } from './layerTransform';
 import { layerDisplayName } from './layerTree';
 import {
   cancelGradientDrag,
+  cancelRetouchStream,
   canUseEraser,
   clearSelection,
   commitNodeMaskBrush,
@@ -36,12 +37,18 @@ import {
   gradientEnd,
   gradientMove,
   gradientStart,
+  healStrokeMove,
+  healStrokeStart,
   isMultiFrameImage,
   pickColorRangeAt,
   pickWhiteBalanceAt,
+  retouchStreamEnd,
+  retouchStreamMove,
+  retouchStreamStart,
   runSelectionWand,
   sampleAt,
   setEditorPointer,
+  setRetouchSource,
   setSelectionDraft,
   softStrokeMove,
   softStrokeStart,
@@ -53,6 +60,7 @@ import {
   targetPixelFormat,
   useImageStore,
 } from './imageStore';
+import { isStreamingRetouchTool } from './retouchStream';
 import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
 import { SelectionOverlay } from './SelectionOverlay';
 import { TransformOverlay } from './TransformOverlay';
@@ -225,7 +233,9 @@ export function EditorCanvas() {
   const ready = useImageStore((s) => s.ready);
   const imageRect = useImageStore((s) => s.imageRect);
   const temporary = useImageStore((s) => s.temporary);
+  const sourcePickMode = useImageStore((s) => s.sourcePickMode);
   const drawing = useImageStore((s) => s.drawing);
+  const retouchStreaming = useImageStore((s) => s.retouchStreaming);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
@@ -246,6 +256,7 @@ export function EditorCanvas() {
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
   const selDrag = useRef<{ pointerId: number } | null>(null);
   const gradDrag = useRef<{ pointerId: number } | null>(null);
+  const retouchDrag = useRef<{ pointerId: number } | null>(null);
   const [panning, setPanning] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [warningsExpanded, setWarningsExpanded] = useState(false);
@@ -300,6 +311,10 @@ export function EditorCanvas() {
       if (gradDrag.current !== null) {
         gradDrag.current = null;
         cancelGradientDrag();
+      }
+      if (retouchDrag.current !== null) {
+        retouchDrag.current = null;
+        cancelRetouchStream();
       }
       if (controller.drawing) strokeCancel();
       controller.detach(canvas);
@@ -523,6 +538,14 @@ export function EditorCanvas() {
     }
     const localPos = hostLocalOf(e);
     if (localPos) setCursorPos(localPos);
+    // ⌥+クリック：コピースタンプ／修復ブラシのコピー元指定（一時スポイトへ誤爆しない）
+    if (e.altKey && (now === 'cloneStamp' || now === 'healBrush')) {
+      const fp = fixedPointOf(e);
+      if (fp && editorController()?.contains(p)) {
+        setRetouchSource(now, fp);
+      }
+      return;
+    }
     const targetFmt = targetPixelFormat(imgState.view, imgState.selectedLayerId);
     const effectiveEraserMode =
       targetFmt === 'indexed8' ? 'pixel' : useToolStore.getState().eraserMode;
@@ -533,6 +556,17 @@ export function EditorCanvas() {
       }
     } else if (now === 'pen' || (now === 'eraser' && effectiveEraserMode === 'pixel')) {
       if (strokeStart(p, e.shiftKey)) e.currentTarget.setPointerCapture(e.pointerId);
+    } else if (now === 'spotHeal' || now === 'healBrush') {
+      const fp = fixedPointOf(e);
+      if (fp && healStrokeStart(fp)) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
+    } else if (isStreamingRetouchTool(now)) {
+      const fp = fixedPointOf(e);
+      if (fp && retouchStreamStart(now, fp)) {
+        retouchDrag.current = { pointerId: e.pointerId };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
     } else if (now === 'gradient') {
       const fp = fixedPointOf(e);
       if (fp && gradientStart(fp)) {
@@ -620,10 +654,24 @@ export function EditorCanvas() {
       if (fp) gradientMove(fp, e.shiftKey);
       return;
     }
+    if (retouchDrag.current && retouchDrag.current.pointerId === e.pointerId) {
+      if (!useImageStore.getState().retouchStreaming) {
+        retouchDrag.current = null;
+        return;
+      }
+      const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
+      const src = events.length > 0 ? events : [e.nativeEvent];
+      const points = src.map(fixedPointOf).filter((q): q is Point => q !== null);
+      retouchStreamMove(points);
+      return;
+    }
     if (controller.drawing) {
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
       const src = events.length > 0 ? events : [e.nativeEvent];
-      if (controller.drawingSoft) {
+      if (controller.drawingHeal) {
+        const points = src.map(fixedPointOf).filter((q): q is Point => q !== null);
+        healStrokeMove(points);
+      } else if (controller.drawingSoft) {
         const points = src.map(fixedPointOf).filter((q): q is Point => q !== null);
         softStrokeMove(points);
       } else {
@@ -702,6 +750,18 @@ export function EditorCanvas() {
       }
       return;
     }
+    if (retouchDrag.current?.pointerId === e.pointerId) {
+      retouchDrag.current = null;
+      if (!useImageStore.getState().retouchStreaming) return;
+      if (canceled) {
+        cancelRetouchStream();
+      } else {
+        const fp = fixedPointOf(e);
+        if (fp) retouchStreamMove([fp]);
+        retouchStreamEnd();
+      }
+      return;
+    }
     if (editorController()?.drawing) {
       if (canceled) strokeCancel();
       else strokeEnd();
@@ -741,7 +801,9 @@ export function EditorCanvas() {
       ? compare.mode === 'original'
         ? t.compare.showingOriginal
         : t.compare.showingBeforeOp(compare.opName ?? '')
-      : null;
+      : sourcePickMode
+        ? t.brush.pickSourceBanner
+        : null;
 
   const maskPaintTargetName = maskPaintMode
     ? (() => {
@@ -774,7 +836,7 @@ export function EditorCanvas() {
         className={styles.canvas}
         role="img"
         aria-label={item ? t.canvasOf(item.title) : t.canvas}
-        data-drawing={drawing || undefined}
+        data-drawing={drawing || retouchStreaming || undefined}
         onPointerDown={onPointerDown}
         onDoubleClick={() => {
           if (

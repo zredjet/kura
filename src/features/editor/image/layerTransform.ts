@@ -67,13 +67,15 @@ export function findLayer(
 /**
  * `view.layers` 更新時の `selectedLayerId` 自動同期：
  * 1. `createdIds` に新規作成／複製／グループ化／結合されたレイヤー ID があれば最優先（末尾側を優先）
- * 2. 現在の `prevSelectedId` がまだツリーに存在すれば維持
- * 3. 削除・Undo・初回オープン時は最前面（`layers[layers.length - 1]`）へフォールバック
+ * 2. 利用者が明示的に最下部の「背景」ターゲットを選択中（`preserveBackground && prevSelectedId === null`）なら `null` を維持
+ * 3. 現在の `prevSelectedId` がまだツリーに存在すれば維持
+ * 4. 削除・Undo・初回オープン時は最前面（`layers[layers.length - 1]`）へフォールバック
  */
 export function resolveSelectedLayerId(
   layers: EditLayerTreeDto | null | undefined,
   prevSelectedId: number | null,
   createdIds?: readonly number[],
+  preserveBackground = false,
 ): number | null {
   if (!layers || layers.layers.length === 0) return null;
   const ids = new Set(layers.layers.map((l) => l.id));
@@ -82,6 +84,9 @@ export function resolveSelectedLayerId(
       const cid = createdIds[i];
       if (cid !== undefined && ids.has(cid)) return cid;
     }
+  }
+  if (prevSelectedId === null && preserveBackground && isLayerDocument(layers)) {
+    return null;
   }
   if (prevSelectedId !== null && ids.has(prevSelectedId)) return prevSelectedId;
   return layers.layers[layers.layers.length - 1]?.id ?? null;

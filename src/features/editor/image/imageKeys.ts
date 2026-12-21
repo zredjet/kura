@@ -38,6 +38,7 @@ import {
   cancelCrop,
   cancelGradientDrag,
   cancelLayerTransformDrag,
+  cancelRetouchStream,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
   canUseEraser,
@@ -62,6 +63,7 @@ import {
   selectAdjacentLayer,
   selectAllImage,
   selectTool,
+  setSourcePickMode,
   setTemporaryTool,
   startCompare,
   stepEditorFrame,
@@ -260,6 +262,9 @@ function preDown(e: KeyboardEvent): boolean {
       if (s.drawing && strokeCancel()) {
         return true;
       }
+      if (s.retouchStreaming && cancelRetouchStream()) {
+        return true;
+      }
       if (s.maskPaintMode) {
         stopMaskPaintMode();
         return true;
@@ -268,7 +273,7 @@ function preDown(e: KeyboardEvent): boolean {
         cancelWhiteBalancePick();
         return true;
       }
-      if (!s.crop && !s.drawing && s.floatingEditor !== null) {
+      if (!s.crop && !s.drawing && !s.retouchStreaming && s.floatingEditor !== null) {
         closeFloatingEditor();
         return true;
       }
@@ -290,6 +295,7 @@ function preDown(e: KeyboardEvent): boolean {
   if (
     s.crop ||
     s.drawing ||
+    s.retouchStreaming ||
     s.gradientDraft !== null ||
     s.whiteBalancePick ||
     s.transformDraft !== null ||
@@ -343,10 +349,14 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   }
   // 押している間だけの道具（メニューが送ったキーでは替えない：離したキーが来ず、戻らなくなる）
   // 確定済みマスク筆編集（［筆で直す］）中は ⌥＝減算ブラシを優先するためスポイトにしない
+  // コピースタンプ／修復ブラシ中は ⌥＝ソース指定モード（スポイトへ切り替えない）
   if (key === 'Alt') {
     if (isReplayed(e)) return false;
-    if (s.maskPaintMode === null && PAINTING.includes(useToolStore.getState().tool)) {
+    const curTool = useToolStore.getState().tool;
+    if (s.maskPaintMode === null && PAINTING.includes(curTool)) {
       setTemporaryTool('eyedropper');
+    } else if (s.maskPaintMode === null && (curTool === 'cloneStamp' || curTool === 'healBrush')) {
+      setSourcePickMode(true);
     }
     return true;
   }
@@ -357,6 +367,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     if (
       s.transformDraft !== null ||
       s.drawing ||
+      s.retouchStreaming ||
       s.gradientDraft !== null ||
       isDraggingSelectionDraft(s.selectionDraft)
     ) {
@@ -523,8 +534,9 @@ function up(e: KeyboardEvent): boolean {
     setTemporaryTool(null);
     return true;
   }
-  if (e.key === 'Alt' && temporary === 'eyedropper') {
-    setTemporaryTool(null);
+  if (e.key === 'Alt' && (temporary === 'eyedropper' || s.sourcePickMode)) {
+    if (temporary === 'eyedropper') setTemporaryTool(null);
+    if (s.sourcePickMode) setSourcePickMode(false);
     return true;
   }
   return false;
@@ -552,6 +564,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (strokeCancel()) return true;
+    if (cancelRetouchStream()) return true;
     if (closeFloatingEditor()) return true;
     if (s.selection?.active) {
       clearSelection();
@@ -562,6 +575,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
   up,
   reset: () => {
     setTemporaryTool(null);
+    setSourcePickMode(false);
     const cmp = useImageStore.getState().compare;
     if (cmp && cmp.source !== 'wbPick') stopCompare();
   },

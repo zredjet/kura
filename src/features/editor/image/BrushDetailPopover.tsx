@@ -6,10 +6,12 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
+import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import { SOFT_BLEND_MODES, type SoftBlendMode } from '../../../lib/paint';
 import styles from '../Editor.module.css';
 import { NumberInput } from '../ParamFields';
+import { setCloneAlignedOption, useImageStore } from './imageStore';
 import {
   type EditorTool,
   SOFT_FLOW_MAX,
@@ -125,6 +127,8 @@ export function BrushDetailPopover({
   const gradientBlend = useToolStore((s) => s.gradientBlend);
   const cloneAligned = useToolStore((s) => s.cloneAligned);
   const cloneBlend = useToolStore((s) => s.cloneBlend);
+  const cloneSource = useImageStore((s) => s.cloneSource);
+  const healSource = useImageStore((s) => s.healSource);
   const tools = useToolStore.getState();
 
   const isGradient = tool === 'gradient';
@@ -276,14 +280,34 @@ export function BrushDetailPopover({
             ) : (
               <>
                 {tool === 'cloneStamp' && (
-                  <label className={styles.refineSwitchRow}>
-                    <span>{t.brush.cloneAlignedLabel}</span>
-                    <Switch
-                      checked={cloneAligned}
-                      aria-label={t.brush.cloneAligned}
-                      onChange={tools.setCloneAligned}
-                    />
-                  </label>
+                  <>
+                    <label className={styles.refineSwitchRow}>
+                      <span>{t.brush.cloneAlignedLabel}</span>
+                      <Switch
+                        checked={cloneAligned}
+                        aria-label={t.brush.cloneAligned}
+                        onChange={setCloneAlignedOption}
+                      />
+                    </label>
+                    <p className={styles.detailSourceStatus}>
+                      {cloneSource
+                        ? t.brush.sourceDetailSet(
+                            formatCount(Math.round(cloneSource.point[0] / 256)),
+                            formatCount(Math.round(cloneSource.point[1] / 256)),
+                          )
+                        : t.brush.sourceDetailUnset}
+                    </p>
+                  </>
+                )}
+                {tool === 'healBrush' && (
+                  <p className={styles.detailSourceStatus}>
+                    {healSource
+                      ? t.brush.sourceDetailSet(
+                          formatCount(Math.round(healSource.point[0] / 256)),
+                          formatCount(Math.round(healSource.point[1] / 256)),
+                        )
+                      : t.brush.sourceDetailUnset}
+                  </p>
                 )}
                 <div className={styles.refineSwitchRow}>
                   <span className={styles.paramLabel}>{t.shape}</span>
