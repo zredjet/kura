@@ -2665,6 +2665,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
         s,
         vec![Step::Paint {
             actions: vec![stroke(5, 5)],
+            target_layer: None,
         }],
     );
     assert!(
@@ -2693,6 +2694,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
         s,
         vec![Step::Paint {
             actions: vec![stroke(15, 15)],
+            target_layer: None,
         }],
     );
     assert!(

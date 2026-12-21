@@ -483,6 +483,22 @@ impl Graph {
     pub fn digest(&self) -> Result<Digest, EngineError> {
         hash_canonical("kura-doc-v1", self)
     }
+
+    /// ノード列を決定的な出力順・入力順の後行 DFS トポロジ順へ並べ替える（M22 段 2。循環参照・未知ノード参照は `BadGraph`）。
+    pub fn sort_dfs(&mut self) -> Result<(), EngineError> {
+        let order = {
+            let specs: Vec<(NodeId, &[PortRef])> = self
+                .nodes
+                .iter()
+                .map(|n| (n.id, n.inputs.as_slice()))
+                .collect();
+            topo_dfs_indices(&specs, &self.outputs)?
+        };
+        let mut slots: Vec<Option<Node>> = self.nodes.drain(..).map(Some).collect();
+        self.nodes
+            .extend(order.into_iter().filter_map(|i| slots[i].take()));
+        Ok(())
+    }
 }
 
 impl Node {

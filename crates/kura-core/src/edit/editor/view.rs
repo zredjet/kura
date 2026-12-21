@@ -519,6 +519,8 @@ pub struct ImageViewInfo {
     pub unmanaged_color_profile: Option<UnmanagedColorProfile>,
     /// 出力につながる各ノードの形式遷移・座標逆写像可否（入力 → 出力の順。M19 段 7）。
     pub nodes: Vec<ImageNodeInfo>,
+    /// 1 枚画像のレイヤー階層ツリー（M22 段 2。フレーム列や解析不能グラフは None）。
+    pub layers: Option<super::layers::LayerTree>,
     /// タイルの 1 辺。
     pub tile: u32,
     pub changed: ChangedTiles,

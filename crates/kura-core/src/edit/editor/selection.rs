@@ -8,12 +8,13 @@
 //! - 選択操作と文書操作は統合 `⌘Z` / `⇧⌘Z` タイムライン（[`TimelineEntry`]）で一元管理し、選択の足し引き・適用直後の 1 回復元・
 //!   選択維持中の文書編集取り消しを破綻なく連動させる。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
 use kura_engine::doc::{
-    Graph, InputId, Node, NodeId, OutputId, PortRef, check_backbone_insert_exclusive,
+    Graph, InputId, MAX_USER_NODE_ID, Node, NodeId, OutputId, PortRef,
+    check_backbone_insert_exclusive,
 };
 use kura_engine::geom::{FixedRect, IPoint, IRect};
 use kura_engine::imaging::pixels::down16;
@@ -132,7 +133,7 @@ impl SelectionExpr {
         }
     }
 
-    fn check_limits(&self) -> Result<(), EditorError> {
+    pub(super) fn check_limits(&self) -> Result<(), EditorError> {
         let (nodes, depth) = self.metrics();
         if depth > MAX_SELECTION_DEPTH || nodes > MAX_SELECTION_NODES {
             return Err(EditorError::Invalid {
@@ -606,7 +607,7 @@ impl SelectionState {
         Self::default()
     }
 
-    fn effective_expr(&self) -> Option<&SelectionExpr> {
+    pub(super) fn effective_expr(&self) -> Option<&SelectionExpr> {
         self.provisional.as_ref().or(self.current.as_ref())
     }
 
@@ -1711,11 +1712,34 @@ fn node_mask_port(node: &Node) -> Option<(usize, PortRef)> {
     }
 }
 
-/// 指定ノードが出力 0 の背骨上にあり、下流に座標系・種類を変える有効操作がないこと（出力 0 座標系と一致すること）を検証する。
-fn ensure_downstream_identity(
+/// 指定ノードが出力 0 の背骨上（またはレイヤー階層内）にあり、下流（および祖先分離グループ）に座標系・種類を変える
+/// 有効操作がないこと（出力 0 座標系と一致すること）を検証する。
+pub(super) fn ensure_downstream_identity(
     plan: &kura_engine::render::Plan,
     output: OutputId,
     node_id: NodeId,
+    no_chain_msg: &str,
+    non_identity_msg: &str,
+) -> Result<(), EditorError> {
+    ensure_downstream_identity_slice(plan, output, node_id, false, no_chain_msg, non_identity_msg)
+}
+
+/// 指定ノード自身を含めて出力 0 までの下流に座標系・種類を変える有効操作がないことを検証する（挿入位置チェック用）。
+pub(super) fn ensure_downstream_identity_including(
+    plan: &kura_engine::render::Plan,
+    output: OutputId,
+    node_id: NodeId,
+    no_chain_msg: &str,
+    non_identity_msg: &str,
+) -> Result<(), EditorError> {
+    ensure_downstream_identity_slice(plan, output, node_id, true, no_chain_msg, non_identity_msg)
+}
+
+fn ensure_downstream_identity_slice(
+    plan: &kura_engine::render::Plan,
+    output: OutputId,
+    node_id: NodeId,
+    include_self: bool,
     no_chain_msg: &str,
     non_identity_msg: &str,
 ) -> Result<(), EditorError> {
@@ -1732,7 +1756,8 @@ fn ensure_downstream_identity(
             message: format!("ノード {} は出力につながっていません", node_id.0),
             issues: Vec::new(),
         })?;
-    for link in &links[pos + 1..] {
+    let start = if include_self { pos } else { pos + 1 };
+    for link in &links[start..] {
         if !link.enabled {
             continue;
         }
@@ -1749,17 +1774,77 @@ fn ensure_downstream_identity(
     Ok(())
 }
 
+/// グループ・クリッピング階層内のノードも含め、マスク／描画が出力 0 座標系と一致することを検証する（M22 段 2）。
+pub(super) fn ensure_downstream_identity_for_layer(
+    plan: &kura_engine::render::Plan,
+    graph: &Graph,
+    output: OutputId,
+    node_id: NodeId,
+    no_chain_msg: &str,
+    non_identity_msg: &str,
+) -> Result<(), EditorError> {
+    let links = plan
+        .space_chain(output)
+        .ok_or_else(|| EditorError::Invalid {
+            message: no_chain_msg.into(),
+            issues: Vec::new(),
+        })?;
+    if links.iter().any(|l| l.node == node_id) {
+        return ensure_downstream_identity(plan, output, node_id, no_chain_msg, non_identity_msg);
+    }
+    // 背骨外（グループ子／クリップ子）の場合：レイヤー階層を遡って祖先分離グループの幾何変換を検証し、
+    // 最上位 Root 祖先から出力 0 までの下流恒等性を確かめる。
+    // 重要：`IsolatedGroup` `G` が `ClippedBase` となっている場合、`ChainTarget::Clip(G)` のクリップ子は
+    // `G` の外側（親の座標系）で合成されるため、`cur_chain == ChainTarget::Group(pid)` のときだけ `pl` の
+    // `offset`/`resize_node` を検査する。
+    let parsed =
+        super::layers::tree::parse_graph(graph, output).ok_or_else(|| EditorError::Invalid {
+            message: format!("ノード {} は出力につながっていません", node_id.0),
+            issues: Vec::new(),
+        })?;
+    let layer = parsed.layer(node_id).ok_or_else(|| EditorError::Invalid {
+        message: format!("ノード {} は出力につながっていません", node_id.0),
+        issues: Vec::new(),
+    })?;
+    let mut cur_chain = layer.chain;
+    let mut cur_parent = layer.parent;
+    let mut hops = 0usize;
+    while let Some(pid) = cur_parent {
+        hops += 1;
+        if hops > parsed.layers.len() + 1 {
+            break;
+        }
+        let Some(pl) = parsed.layer(pid) else {
+            break;
+        };
+        if pl.kind == super::layers::LayerKind::IsolatedGroup
+            && matches!(cur_chain, super::layers::ChainTarget::Group(gid) if gid == pid)
+            && (pl.offset != (IPoint { x: 0, y: 0 }) || pl.resize_node.is_some())
+        {
+            return Err(EditorError::Invalid {
+                message: non_identity_msg.into(),
+                issues: Vec::new(),
+            });
+        }
+        cur_chain = pl.chain;
+        cur_parent = pl.parent;
+    }
+    let root_ancestor = parsed.root_ancestor(node_id).unwrap_or(node_id);
+    ensure_downstream_identity(plan, output, root_ancestor, no_chain_msg, non_identity_msg)
+}
+
 /// 指定した確定済みマスク付き操作ノードから、そのマスク枝を [`SelectionExpr`] へ逆変換する。
 /// 下流に `SpaceMap::Identity` でない操作（`crop`/`resize`/`rotate` 等）がある場合は座標系が合わないため拒否する。
 fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionExpr, EditorError> {
-    ensure_downstream_identity(
+    let g = st.session.current().to_graph();
+    ensure_downstream_identity_for_layer(
         &st.plan,
+        &g,
         st.output,
         node_id,
         "この文書から選択範囲を読み戻せません",
         "後ろに大きさや向きを変える操作があるため、選択範囲に戻せません",
     )?;
-    let g = st.session.current().to_graph();
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let target = by_id
         .get(&node_id)
@@ -2143,11 +2228,65 @@ pub fn mask_view(
 
 // ===== 選択範囲への適用 Step（すべて InsertSubgraph / AddNode 1 手＝1 Undo 手） =====
 
-fn port_to_subgraph(p: PortRef) -> SubgraphPort {
+pub(super) fn port_to_subgraph(p: PortRef) -> SubgraphPort {
     match p {
         PortRef::Input { id } => SubgraphPort::Input { id },
         PortRef::Node { id } => SubgraphPort::Node { id },
     }
+}
+
+/// [`expand_expr_into_graph`] が返す展開済みマスク枝情報（末尾 `mask.refine` ID・生成ノード集合・基準ポート参照一覧）。
+pub(super) type ExpandedMaskGraph = (NodeId, BTreeSet<NodeId>, Vec<(NodeId, usize)>);
+
+/// 選択範囲の式木 `expr` を、末尾に恒等または反転 `mask.refine` を 1 個付けたノード群として `g` へ展開する（M22 段 2）。
+pub(super) fn expand_expr_into_graph(
+    expr: &SelectionExpr,
+    g: &mut Graph,
+    base_port: PortRef,
+    flip_invert: bool,
+) -> Result<ExpandedMaskGraph, EditorError> {
+    let sub_base = port_to_subgraph(base_port);
+    let mut sub_nodes = Vec::new();
+    let root_idx = expr.expand_with_trailing_refine(sub_base, flip_invert, &mut sub_nodes)?;
+    let base_id = g.next_id;
+    let added = u32::try_from(sub_nodes.len())
+        .map_err(|_| EditorError::TooLarge("マスクノードが多すぎます".into()))?;
+    if base_id.saturating_add(added) >= MAX_USER_NODE_ID {
+        return Err(EditorError::TooLarge("ノードの ID を使い切りました".into()));
+    }
+    let mut created_ids = BTreeSet::new();
+    let mut entry_ports = Vec::new();
+    for (i, sn) in sub_nodes.into_iter().enumerate() {
+        let id = NodeId(base_id + i as u32);
+        let mut inputs = Vec::with_capacity(sn.inputs.len());
+        for (pidx, sp) in sn.inputs.into_iter().enumerate() {
+            match sp {
+                SubgraphPort::New { index } => {
+                    inputs.push(PortRef::Node {
+                        id: NodeId(base_id + index as u32),
+                    });
+                }
+                SubgraphPort::Input { .. } | SubgraphPort::Node { .. } => {
+                    // expand_with_trailing_refine が置く外部ポートはすべて base_port
+                    inputs.push(base_port);
+                    entry_ports.push((id, pidx));
+                }
+            }
+        }
+        g.nodes.push(Node {
+            id,
+            op: sn.op,
+            v: sn.v,
+            params: sn.params,
+            inputs,
+            seed: sn.seed.unwrap_or(u64::from(id.0)),
+            enabled: sn.enabled,
+            meta: None,
+        });
+        created_ids.insert(id);
+    }
+    g.next_id = base_id + added;
+    Ok((NodeId(base_id + root_idx as u32), created_ids, entry_ports))
 }
 
 /// 現在の `head` 文書の背骨（出力 0 から入力 0 をたどる主鎖）と挿入先 `(base_port, splice_is_tail, base_shape, backbone_len)` を解決する。
@@ -2236,7 +2375,7 @@ fn resolve_insertion_boundary(
 /// マスク付き調整・効果として適用可能な操作かを検証する（`docs/editing.md` §21.5）。
 /// - 調整（`adjust.*`）または効果（`filter.*`）で、必須入力 1 つ（`ValueKind::Image` 受理）
 /// - `op.infer` の結果が `SpaceMap::Identity`・`TimeMap::Identity` かつ同じ `(w, h)` の `Shape::Image`
-fn check_masked_adjust_op(
+pub(super) fn check_masked_adjust_op(
     engine: &Engine,
     op: &str,
     v: u16,
@@ -2300,7 +2439,7 @@ fn check_masked_adjust_op(
 }
 
 /// 選択範囲をクリアし、適用直前の選択範囲を統合 `⌘Z` タイムラインへ記録する共通後処理。
-fn finish_selection_apply(
+pub(super) fn finish_selection_apply(
     editor: &Editor,
     st: &mut State,
     before_rev: Rev,
@@ -2681,14 +2820,15 @@ pub(super) fn paint_node_mask(
             .preview(|e| e.compile_snapshot(&head, &head_shapes, Some(&st.plan)))
             .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
     };
-    ensure_downstream_identity(
+    let g = head.to_graph();
+    ensure_downstream_identity_for_layer(
         &head_plan,
+        &g,
         st.output,
         node,
         "この文書のマスクを筆で編集できません",
         "後ろに大きさや向きを変える操作があるため、この操作のマスクはキャンバス上で筆編集できません",
     )?;
-    let g = head.to_graph();
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let target = by_id
         .get(&node)
@@ -2697,6 +2837,12 @@ pub(super) fn paint_node_mask(
             message: format!("ノード {} が見つかりません", node.0),
             issues: Vec::new(),
         })?;
+    if target.meta.as_ref().is_some_and(|m| m.locked) {
+        return Err(EditorError::Invalid {
+            message: "ロックされたレイヤーのマスクは筆で編集できません".into(),
+            issues: Vec::new(),
+        });
+    }
     let (mask_port_idx, mask_port) =
         node_mask_port(target).ok_or_else(|| EditorError::Invalid {
             message: format!("ノード {} にはマスクがありません", node.0),
@@ -2837,6 +2983,12 @@ pub(super) fn remove_node_mask(
             message: format!("ノード {} が見つかりません", node.0),
             issues: Vec::new(),
         })?;
+    if blend.meta.is_some_and(|m| m.locked) {
+        return Err(EditorError::Invalid {
+            message: "ロックされたレイヤーのマスクは外せません".into(),
+            issues: Vec::new(),
+        });
+    }
     if blend.op != "layer.blend"
         || blend.inputs.len() < 3
         || consumer_count(&head, node) == 0

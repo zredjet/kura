@@ -551,6 +551,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
         s,
         vec![Step::Paint {
             actions: vec![stroke(&[(2, 3), (10, 3)], red)],
+            target_layer: None,
         }],
     );
     assert_eq!(out.rejected, None);
@@ -561,6 +562,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
         s,
         vec![Step::Paint {
             actions: vec![stroke(&[(5, 20)], [0, 0, 255, 255])],
+            target_layer: None,
         }],
     );
     assert!(out.created.is_empty(), "追記");
@@ -585,6 +587,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
             },
             Step::Paint {
                 actions: vec![stroke(&[(0, 0)], red)],
+                target_layer: None,
             },
         ],
     );
@@ -1983,6 +1986,7 @@ fn sampling_does_not_supersede_a_render() {
                 &s,
                 vec![Step::Paint {
                     actions: vec![stroke(&[(1, 0), (1, 1)], [255, 0, 0, 255])],
+                    target_layer: None,
                 }],
                 &Viewport::whole(),
             )
@@ -2151,6 +2155,7 @@ fn formats_with_many_strokes() {
         let started = std::time::Instant::now();
         let steps = vec![Step::Paint {
             actions: vec![action(100_000 + i, 40)],
+            target_layer: None,
         }];
         step(&env.env(), &s, steps, &vp).unwrap();
         started.elapsed().as_secs_f64() * 1000.0
@@ -2247,6 +2252,7 @@ fn editor_step_latency() {
                 &s,
                 vec![Step::Paint {
                     actions: vec![action],
+                    target_layer: None,
                 }],
                 &vp,
             )

@@ -29,6 +29,9 @@ mod autosave;
 pub mod formats;
 pub mod histogram;
 mod image_tools;
+#[cfg(test)]
+mod layer_tests;
+pub mod layers;
 pub mod selection;
 #[cfg(test)]
 mod selection_tests;
@@ -64,13 +67,19 @@ use serde_json::Value as Json;
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
 pub use image_tools::{compare_view, detect_horizon};
+pub use layers::{
+    ChainTarget, LAYER_THUMB_LONG_EDGE, LayerInterpolation, LayerKind, LayerMaskInit, LayerMode,
+    LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome, LayerTree, MAX_LAYER_DEPTH,
+    layer_thumb,
+};
 pub use selection::{
     MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
     SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, mask_view,
     selection_op,
 };
 pub use tile::{
-    CompareTileRequest, MaskTileRequest, SelectionTileRequest, TileError, TileFormat, TileRequest,
+    CompareTileRequest, LayerTileRequest, MaskTileRequest, SelectionTileRequest, TileError,
+    TileFormat, TileRequest,
 };
 pub use view::{
     AudioViewport, ChangedTiles, CompareViewOutcome, DisplayColorSpace, DocDelta, FrameInfo,
@@ -263,10 +272,12 @@ pub enum Step {
     Redo,
     /// まとめている途中の手を閉じる（blur・Enter）。
     Seal,
-    /// 描画の動作（`paint.actions` の要素の JSON）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら
-    /// 末尾に `paint.actions` を足す（最初の 1 本も 1 手。M12 の決定）。
+    /// 描画の動作（`paint.actions` の要素の JSON）を 1 手で足す：
+    /// - `target_layer == None`：背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す（M12 の決定・従来互換）。
+    /// - `target_layer == Some(id)`：指定画素レイヤーへ累積 `offset` 逆写像して追記／`image.resize` 下流へ追加（M22 段 2）。
     Paint {
         actions: Vec<Json>,
+        target_layer: Option<NodeId>,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、対象のノードの引数にする手（`Paint` の音声版。`node` がなければ末尾に
     /// 足す。M13 段 4）。
@@ -329,6 +340,112 @@ pub enum Step {
     UnifiedUndo,
     /// 選択範囲と文書の統合やり直し（M21 段 4。`docs/editing.md` §21.5）。
     UnifiedRedo,
+    /// 画素レイヤーを追加する（M22 段 2。`docs/editing.md` §22.3）。
+    AddPixelLayer {
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+    },
+    /// ライブラリのアイテムから画像レイヤー（`InputRole::Fixed`）を追加する（M22 段 2）。
+    AddImageLayer {
+        item_id: i64,
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+        offset: Option<kura_engine::geom::IPoint>,
+    },
+    /// 調整・効果レイヤーを追加する（任意で現在の選択範囲をマスクとして添付。M22 段 2）。
+    AddAdjustmentLayer {
+        op: String,
+        v: u16,
+        params: Json,
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+        attach_selection: bool,
+    },
+    /// グループレイヤー（通過または分離）を追加する（M22 段 2）。
+    AddGroupLayer {
+        target: ChainTarget,
+        at: Option<usize>,
+        pass_through: bool,
+        name: Option<String>,
+    },
+    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。
+    RemoveLayer {
+        layer: NodeId,
+    },
+    /// 指定レイヤーを直上へ 1 手で複製する（`InputRole::Fixed` は 0 B 共有。M22 段 2）。
+    DuplicateLayer {
+        layer: NodeId,
+    },
+    /// 指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。
+    MoveLayer {
+        layer: NodeId,
+        target: ChainTarget,
+        at: usize,
+    },
+    /// 同一鎖上の選択レイヤー群を 1 手でグループ化する（`⌘G`。M22 段 2）。
+    GroupLayers {
+        layers: Vec<NodeId>,
+        pass_through: bool,
+        name: Option<String>,
+    },
+    /// 指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（`⇧⌘G`。M22 段 2）。
+    UngroupLayer {
+        layer: NodeId,
+    },
+    /// 指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（`⌥⌘G`。M22 段 2）。
+    SetLayerClipped {
+        layer: NodeId,
+        clipped: bool,
+    },
+    /// 指定レイヤーの名前・ロックを変更する（`Edit::SetNodeMeta`・再描画 0 タイル。M22 段 2）。
+    /// `name` は `None` = 名前は変更しない、`Some(None)` = 既定名へ戻す、`Some(Some(s))` = 名前を設定する。
+    SetLayerMeta {
+        layer: NodeId,
+        name: Option<Option<String>>,
+        locked: Option<bool>,
+    },
+    /// 指定レイヤーの表示／非表示を切り替える（M22 段 2）。
+    SetLayerVisible {
+        layer: NodeId,
+        visible: bool,
+    },
+    /// 指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。
+    SetLayerBlend {
+        layer: NodeId,
+        mode: Option<LayerMode>,
+        opacity: Option<f64>,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 指定レイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を追加する（M22 段 2）。
+    AddLayerMask {
+        layer: NodeId,
+        init: LayerMaskInit,
+    },
+    /// 指定レイヤーからレイヤーマスクだけを外す（M22 段 2）。
+    RemoveLayerMask {
+        layer: NodeId,
+    },
+    /// 指定レイヤーの位置・軸平行拡大縮小・通過グループ一括移動を更新する（M22 段 2）。
+    SetLayerTransform {
+        layer: NodeId,
+        offset: Option<kura_engine::geom::IPoint>,
+        delta: Option<kura_engine::geom::IPoint>,
+        resize: Option<LayerResizeSpec>,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。
+    MergeDown {
+        layer: NodeId,
+    },
+    /// 同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。
+    MergeLayers {
+        layers: Vec<NodeId>,
+    },
+    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
+    FlattenLayers,
 }
 
 /// エディタの状態（どの結果にも付ける）。
@@ -587,6 +704,8 @@ struct Published {
     selection_before: Option<selection::PublishedSelection>,
     /// 公開した確定済みマスク枝プレビューの LRU（M21 段 4・段 6。`/edit/{s}/mask/{key}/{level}/{tx}/{ty}` が読む）。
     masks: Vec<selection::PublishedMask>,
+    /// 公開したレイヤーサムネイルの LRU（M22 段 2。`/edit/{s}/layer/{key}/{level}/{tx}/{ty}` が読む）。
+    layer_thumbs: Vec<layers::PublishedLayerThumb>,
 }
 
 /// エディタのセッション中に保持する固定の素材（M20 段 7。Undo・Redo やノード削除で一時的に文書から外れても
@@ -610,6 +729,14 @@ pub struct FixedInputAdded {
     pub doc: DocDelta,
 }
 
+/// エディタが追跡する一時固定ブロブの出自情報（M22 段 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::edit::editor) struct EphemeralBlobOrigin {
+    /// 現セッション内の `bake_and_register_ephemeral`（結合・平坦化）で生成したものなら `true`、
+    /// 下書き再開時の `is_draft_only_blob` 推定なら `false`（外部作成 PNG がゴミ箱空で下書き専有化した可能性あり）。
+    pub(in crate::edit::editor) created_in_session: bool,
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
@@ -617,6 +744,9 @@ struct State {
     shapes: BTreeMap<InputId, Shape>,
     /// 固定の素材プール（`(source_hash, options_digest)` → デコード済みの値。セッション中は保持して Undo/Redo を即応させる）。
     fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
+    /// セッション中のレイヤー結合・統合で作った一時固定ブロブおよび下書き専有 PNG の追跡表。
+    /// 未保存クローズ・Redo 破棄時に厳密 GC する（M22 段 2）。
+    ephemeral_fixed_blobs: BTreeMap<Digest, EphemeralBlobOrigin>,
     cache: NodeCache,
     lease: CacheLease,
     output: OutputId,
@@ -811,6 +941,8 @@ impl Reservation {
 pub struct Editor {
     id: String,
     item_id: i64,
+    /// 終了時の一時固定ブロブ解放に使うライブラリ参照（M22 段 2）。
+    library: Arc<Library>,
     runtime: Arc<EngineRuntime>,
     codecs: Arc<CodecSet>,
     /// 取り置きの持ち主（ライブラリの `EngineServices` と共有）。
@@ -824,6 +956,8 @@ pub struct Editor {
     selection_latest: Arc<Latest>,
     /// 確定マスク枝プレビュー用の世代管理（M21 段 4・段 6）。
     mask_latest: Arc<Latest>,
+    /// レイヤーサムネイル用の世代管理（M22 段 2）。
+    layer_thumb_latest: Arc<Latest>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -1069,7 +1203,13 @@ impl Editor {
                 .filter(|m| m.value.exact().is_none())
                 .map(|m| m.bytes)
                 .fold(0u64, u64::saturating_add);
-            sel.saturating_add(masks)
+            let layer_thumbs = p
+                .layer_thumbs
+                .iter()
+                .filter(|t| t.value.exact().is_none())
+                .map(|t| t.bytes)
+                .fold(0u64, u64::saturating_add);
+            sel.saturating_add(masks).saturating_add(layer_thumbs)
         };
         st.lease.set_extra(extra);
     }
@@ -1175,9 +1315,63 @@ impl Editor {
             .map(|m| m.value.clone())
     }
 
+    /// レイヤーサムネイルを公開 LRU へ追加する（M22 段 2。同一 `(node, level)` は置換し、件数・32 MiB 上限で追い出す）。
+    fn publish_layer_thumb(&self, st: &mut State, item: layers::PublishedLayerThumb) {
+        let new_exact = item.value.exact().cloned();
+        let mut evicted: Vec<PartialValue> = Vec::new();
+        {
+            let mut p = self.lock_published();
+            let mut i = 0;
+            while i < p.layer_thumbs.len() {
+                let t = &p.layer_thumbs[i];
+                if (t.key == item.key && t.level == item.level)
+                    || (t.node == item.node && t.level == item.level)
+                {
+                    evicted.push(p.layer_thumbs.remove(i).value);
+                } else {
+                    i += 1;
+                }
+            }
+            p.layer_thumbs.push(item);
+            let mut total_bytes: u64 = p
+                .layer_thumbs
+                .iter()
+                .map(|t| t.bytes)
+                .fold(0u64, u64::saturating_add);
+            while p.layer_thumbs.len() > layers::PUBLISHED_LAYER_THUMB_LRU
+                || (p.layer_thumbs.len() > 1
+                    && total_bytes > layers::PUBLISHED_LAYER_THUMB_MAX_BYTES)
+            {
+                let removed = p.layer_thumbs.remove(0);
+                total_bytes = total_bytes.saturating_sub(removed.bytes);
+                evicted.push(removed.value);
+            }
+        }
+        if let Some(v) = new_exact.as_ref() {
+            st.cache.register_external(v);
+        }
+        for old in evicted {
+            if let Some(v) = old.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        self.sync_published_mask_extra(st);
+        settle(st);
+    }
+
+    /// 公開したレイヤーサムネイルのうち `(key, level)` が一致する値（配信用。描画の錠を待たない）。
+    pub fn published_layer_thumb_value(&self, key: &str, level: u8) -> Option<PartialValue> {
+        let p = self.lock_published();
+        p.layer_thumbs
+            .iter()
+            .rev()
+            .find(|t| t.key == key && t.level == level)
+            .map(|t| t.value.clone())
+    }
+
     /// 閉じる：中止 → 保存に貸していた入力を引き上げる → キャッシュを空に → 確保を落とす → 取り置きを 0（このエディタが取り
     /// 置きの持ち主のときだけ。閉じ終わる前に開いた次のエディタの取り置きは消さない）。待っている下書きを置いてから下書きの
-    /// スレッドを止める。2 回目からは何もしない。
+    /// スレッドを止め、未参照の一時固定ブロブを解放する。2 回目からは何もしない。
     pub(crate) fn shutdown(&self) {
         self.cancel.cancel();
         let state = self.lock_state().take();
@@ -1186,16 +1380,24 @@ impl Editor {
         if let Some(services) = self.services.upgrade() {
             services.withdraw_input(&self.id);
         }
-        if let Some(st) = state {
+        let ephemeral_hashes: Vec<Digest> = if let Some(st) = state {
             let State {
-                mut cache, lease, ..
+                mut cache,
+                lease,
+                ephemeral_fixed_blobs,
+                ..
             } = st;
             cache.clear();
             drop(lease);
-        }
+            ephemeral_fixed_blobs.into_keys().collect()
+        } else {
+            Vec::new()
+        };
         self.reservation.release(self.runtime.budget(), &self.id);
         *self.lock_published() = Published::default();
         self.autosave.close();
+        // 下書きスレッド終了後（最終 Put/Discard 完了後）に未参照の一時固定ブロブだけを厳密解放する（unreferenced == 0）
+        layers::merge::release_ephemeral_blobs(&self.library, &ephemeral_hashes);
         tracing::debug!(
             session = self.id,
             item_id = self.item_id,
@@ -1240,6 +1442,23 @@ impl Editor {
             });
         } else {
             self.autosave.request(DraftJob::Discard);
+        }
+    }
+
+    /// 間引きを待たずに下書きを即時反映する（一時固定ブロブの `edit_draft_blobs` 保護・解放のクラッシュ窓ゼロ化。M22 段 2）。
+    fn schedule_draft_immediate(&self, st: &State) {
+        let saving = st
+            .saving
+            .filter(|s| s.kind != SaveKind::Revert)
+            .map(|s| s.job);
+        if st.session.is_dirty() || saving.is_some() {
+            self.autosave.request_immediate(DraftJob::Put {
+                snapshot: st.session.head().clone(),
+                base: st.base,
+                after_job: saving,
+            });
+        } else {
+            self.autosave.request_immediate(DraftJob::Discard);
         }
     }
 
@@ -1338,20 +1557,27 @@ impl Editor {
         if !parked {
             return;
         }
-        // まずキャッシュ本体が空でも保持されている公開マスク LRU・直前選択マスクを解放して予算へ返す（C2）
-        let (evicted_masks, evicted_sel_before, sel_now_exact) = {
+        // まずキャッシュ本体が空でも保持されている公開マスク LRU・レイヤーサムネイル LRU・直前選択マスクを解放して予算へ返す（C2）
+        let (evicted_masks, evicted_thumbs, evicted_sel_before, sel_now_exact) = {
             let mut p = self.lock_published();
             let masks = std::mem::take(&mut p.masks);
+            let thumbs = std::mem::take(&mut p.layer_thumbs);
             let sel_before = p.selection_before.take();
             let sel_now = p
                 .selection_now
                 .as_ref()
                 .and_then(|s| s.value.exact().cloned());
-            (masks, sel_before, sel_now)
+            (masks, thumbs, sel_before, sel_now)
         };
-        let freed_pub_masks = !evicted_masks.is_empty() || evicted_sel_before.is_some();
+        let freed_pub_masks =
+            !evicted_masks.is_empty() || !evicted_thumbs.is_empty() || evicted_sel_before.is_some();
         for m in &evicted_masks {
             if let Some(v) = m.value.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        for t in &evicted_thumbs {
+            if let Some(v) = t.value.exact() {
                 st.cache.unregister_external(v);
             }
         }
@@ -1442,10 +1668,52 @@ impl Editor {
         }
         let head = st.session.head_rev();
         let ivp = vp.image();
-        let (created, rejected) = self.apply_steps(env, st, steps, &ivp)?;
+        let had_ephemeral = !st.ephemeral_fixed_blobs.is_empty();
+        let step_res = self.apply_steps(env, st, steps, &ivp);
+        layers::merge::reap_stale_ephemeral_blobs(env.library, st);
+        let draft_wants_head = !self.autosave.is_off()
+            && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
+        let mut ensure_res: Result<(), EditorError> = Ok(());
+        let mut head_protected_by_draft = false;
         if st.session.head_rev() != head {
-            self.schedule_draft(st);
+            if draft_wants_head {
+                match layers::merge::ensure_head_ephemeral_blobs_in_db(
+                    env.library,
+                    &self.codecs,
+                    st,
+                    true,
+                ) {
+                    Ok(out) => {
+                        if !out.missing_in_db {
+                            if had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() {
+                                self.schedule_draft_immediate(st);
+                            } else {
+                                self.schedule_draft(st);
+                            }
+                            head_protected_by_draft = true;
+                        }
+                    }
+                    Err(err) => {
+                        ensure_res = Err(err);
+                    }
+                }
+            } else if had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() {
+                self.schedule_draft_immediate(st);
+            } else {
+                self.schedule_draft(st);
+            }
+        } else {
+            head_protected_by_draft = draft_wants_head;
         }
+        // 早期 `?` を行わず無条件に未参照一時ブロブを解放し、単一バッチ `[MergeDown, Undo]`・
+        // レシピ見本モード・下書き未書込／失敗時でも `blobs` に未参照行を残さない（`unreferenced == 0`）。
+        layers::merge::release_unreferenced_ephemeral_blobs(
+            env.library,
+            st,
+            !head_protected_by_draft,
+        );
+        let (created, rejected) = step_res?;
+        ensure_res?;
         let view = self.render(st, vp, &ticket)?;
         let selection = selection::sync_after_step(self, st, &ivp);
         Ok(StepOutcome {
@@ -1537,6 +1805,152 @@ impl Editor {
                 }
                 Step::UnifiedUndo => (selection::unified_undo(self, st, ivp), TrackKind::None),
                 Step::UnifiedRedo => (selection::unified_redo(self, st, ivp), TrackKind::None),
+                Step::Paint {
+                    actions,
+                    target_layer: Some(layer_id),
+                } => (
+                    layers::ops::paint_on_layer(self, st, layer_id, actions),
+                    TrackKind::None,
+                ),
+                Step::AddPixelLayer { target, at, name } => (
+                    layers::ops::add_pixel_layer(self, st, target, at, name),
+                    TrackKind::None,
+                ),
+                Step::AddImageLayer {
+                    item_id,
+                    target,
+                    at,
+                    name,
+                    offset,
+                } => (
+                    layers::ops::add_image_layer(
+                        env,
+                        self,
+                        st,
+                        item_id,
+                        target,
+                        at,
+                        offset.unwrap_or(kura_engine::geom::IPoint { x: 0, y: 0 }),
+                        name,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::AddAdjustmentLayer {
+                    op,
+                    v,
+                    params,
+                    target,
+                    at,
+                    name,
+                    attach_selection,
+                } => (
+                    layers::ops::add_adjustment_layer(
+                        self,
+                        st,
+                        op,
+                        v,
+                        params,
+                        target,
+                        at,
+                        name,
+                        attach_selection,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::AddGroupLayer {
+                    target,
+                    at,
+                    pass_through,
+                    name,
+                } => (
+                    layers::ops::add_group_layer(self, st, target, at, pass_through, name),
+                    TrackKind::None,
+                ),
+                Step::RemoveLayer { layer } => {
+                    (layers::ops::remove_layer(self, st, layer), TrackKind::None)
+                }
+                Step::DuplicateLayer { layer } => (
+                    layers::ops::duplicate_layer(self, st, layer),
+                    TrackKind::None,
+                ),
+                Step::MoveLayer { layer, target, at } => (
+                    layers::ops::move_layer(self, st, layer, target, at),
+                    TrackKind::None,
+                ),
+                Step::GroupLayers {
+                    layers: layer_ids,
+                    pass_through,
+                    name,
+                } => (
+                    layers::ops::group_layers(self, st, layer_ids, pass_through, name),
+                    TrackKind::None,
+                ),
+                Step::UngroupLayer { layer } => {
+                    (layers::ops::ungroup_layer(self, st, layer), TrackKind::None)
+                }
+                Step::SetLayerClipped { layer, clipped } => (
+                    layers::ops::set_layer_clipped(self, st, layer, clipped),
+                    TrackKind::None,
+                ),
+                Step::SetLayerMeta {
+                    layer,
+                    name,
+                    locked,
+                } => (
+                    layers::ops::set_layer_meta(self, st, layer, name, locked),
+                    TrackKind::None,
+                ),
+                Step::SetLayerVisible { layer, visible } => (
+                    layers::ops::set_layer_visible(self, st, layer, visible),
+                    TrackKind::None,
+                ),
+                Step::SetLayerBlend {
+                    layer,
+                    mode,
+                    opacity,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_blend(self, st, layer, mode, opacity, commit_mode),
+                    TrackKind::None,
+                ),
+                Step::AddLayerMask { layer, init } => (
+                    layers::ops::add_layer_mask(self, st, layer, init),
+                    TrackKind::None,
+                ),
+                Step::RemoveLayerMask { layer } => (
+                    layers::ops::remove_layer_mask(self, st, layer),
+                    TrackKind::None,
+                ),
+                Step::SetLayerTransform {
+                    layer,
+                    offset,
+                    delta,
+                    resize,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_transform(
+                        self,
+                        st,
+                        layer,
+                        offset,
+                        delta,
+                        resize,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::MergeDown { layer } => (
+                    layers::merge::merge_down(env, self, st, layer, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
+                Step::MergeLayers { layers: layer_ids } => (
+                    layers::merge::merge_layers(env, self, st, layer_ids, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
+                Step::FlattenLayers => (
+                    layers::merge::flatten_layers(env, self, st, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
                 other => {
                     let kind = match &other {
                         Step::Undo => TrackKind::DirectUndo,
@@ -1663,6 +2077,12 @@ impl Editor {
                     color_space: display_color_space(value.format(), icc_slice),
                     unmanaged_color_profile: unmanaged_color_profile(icc_slice),
                     nodes: image_tools::build_node_infos(&st.plan, st.session.current(), st.output),
+                    layers: layers::tree::build_layer_tree(
+                        &st.plan,
+                        &st.shapes,
+                        st.session.current(),
+                        st.output,
+                    ),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,
@@ -1886,7 +2306,10 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
             st.session.seal();
             Ok(None)
         }
-        Step::Paint { actions } => paint_edit(e, st.session.head(), actions)
+        Step::Paint {
+            actions,
+            target_layer: None,
+        } => paint_edit(e, st.session.head(), actions)
             .and_then(|edit| commit_doc_checked(e, st, edit, CommitMode::Step))
             .map(|c| c.created),
         Step::Handle { handle, node, mode } => {
@@ -1943,7 +2366,30 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::PaintNodeMask { .. }
         | Step::RemoveNodeMask { .. }
         | Step::UnifiedUndo
-        | Step::UnifiedRedo => Err(EngineError::Internal("この手はプール外で処理します".into())),
+        | Step::UnifiedRedo
+        | Step::Paint {
+            target_layer: Some(_),
+            ..
+        }
+        | Step::AddPixelLayer { .. }
+        | Step::AddImageLayer { .. }
+        | Step::AddAdjustmentLayer { .. }
+        | Step::AddGroupLayer { .. }
+        | Step::RemoveLayer { .. }
+        | Step::DuplicateLayer { .. }
+        | Step::MoveLayer { .. }
+        | Step::GroupLayers { .. }
+        | Step::UngroupLayer { .. }
+        | Step::SetLayerClipped { .. }
+        | Step::SetLayerMeta { .. }
+        | Step::SetLayerVisible { .. }
+        | Step::SetLayerBlend { .. }
+        | Step::AddLayerMask { .. }
+        | Step::RemoveLayerMask { .. }
+        | Step::SetLayerTransform { .. }
+        | Step::MergeDown { .. }
+        | Step::MergeLayers { .. }
+        | Step::FlattenLayers => Err(EngineError::Internal("この手はプール外で処理します".into())),
     }
 }
 
@@ -2179,6 +2625,14 @@ pub fn save(
         }
     }
     let lengths = save_lengths(env, &editor, st, &mode);
+    let restored = if !revert {
+        // 一時固定ブロブが Undo→下書き破棄・下書き再開後の削除→Undo・別名保存後の片付け等で DB から解放されていても、
+        // 保存ジョブ登録前に固定素材プールから決定的に再登録する（M22 段 2）
+        layers::merge::ensure_head_ephemeral_blobs_in_db(env.library, &editor.codecs, st, false)?
+            .restored
+    } else {
+        Vec::new()
+    };
     let rev = st.session.head_rev();
     let (action, kind) = match mode {
         SaveMode::Overwrite => (
@@ -2197,8 +2651,9 @@ pub fn save(
         ),
         SaveMode::Revert { to } => (SaveAction::Revert { to }, SaveKind::Revert),
     };
-    // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に積んだものを含む）Busy
-    let job = start_save(
+    // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に積んだものを含む）Busy。
+    // 失敗時は今回新規に再登録した一時ブロブを即ロールバックして `unreferenced == 0` を死守する。
+    let job = match start_save(
         env.library.db(),
         env.jobs,
         &SaveRequest {
@@ -2206,15 +2661,24 @@ pub fn save(
             base: st.base,
             action,
         },
-    )
-    .map_err(|e| match e {
-        CoreError::Busy(message) => EditorError::Busy(message),
-        other => other.into(),
-    })?;
+    ) {
+        Ok(job) => job,
+        Err(e) => {
+            layers::merge::release_ephemeral_blobs(env.library, &restored);
+            return Err(match e {
+                CoreError::Busy(message) => EditorError::Busy(message),
+                other => other.into(),
+            });
+        }
+    };
     st.saving = Some(Saving { job, rev, kind });
     if !revert {
         // 保存を積んだあとも編集を続けるので、下書きは `after_job` 付きで置く（保存した文書と同じなら保存のジョブが消す）
-        editor.schedule_draft(st);
+        if !st.ephemeral_fixed_blobs.is_empty() {
+            editor.schedule_draft_immediate(st);
+        } else {
+            editor.schedule_draft(st);
+        }
     }
     Ok(SaveStarted {
         job,
@@ -2508,9 +2972,42 @@ pub fn add_fixed_input(
         .head()
         .find_input(&role, &decode)
         .ok_or_else(|| EditorError::Failed("追加した固定の素材スロットが見つかりません".into()))?;
+    let draft_wants_head = !editor.autosave.is_off()
+        && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
+    let mut ensure_res: Result<(), EditorError> = Ok(());
+    let mut head_protected_by_draft = false;
     if st.session.head_rev() != head_before {
-        editor.schedule_draft(st);
+        if draft_wants_head {
+            match layers::merge::ensure_head_ephemeral_blobs_in_db(
+                env.library,
+                &editor.codecs,
+                st,
+                true,
+            ) {
+                Ok(out) => {
+                    if !out.missing_in_db {
+                        if !st.ephemeral_fixed_blobs.is_empty() {
+                            editor.schedule_draft_immediate(st);
+                        } else {
+                            editor.schedule_draft(st);
+                        }
+                        head_protected_by_draft = true;
+                    }
+                }
+                Err(err) => {
+                    ensure_res = Err(err);
+                }
+            }
+        } else if !st.ephemeral_fixed_blobs.is_empty() {
+            editor.schedule_draft_immediate(st);
+        } else {
+            editor.schedule_draft(st);
+        }
+    } else {
+        head_protected_by_draft = draft_wants_head;
     }
+    layers::merge::release_unreferenced_ephemeral_blobs(env.library, st, !head_protected_by_draft);
+    ensure_res?;
     Ok(FixedInputAdded {
         input_id,
         hash,
@@ -2799,6 +3296,11 @@ fn open_inner(
                     let path = layout.content_path(&a.hash, &a.ext);
                     (a, path)
                 });
+            // 下書き再開時、`edit_draft_blobs` のみから参照される PNG ブロブ（結合・平坦化で生成された
+            // 一時固定ブロブ等）を識別し、再開後の削除→Undo→保存でも再登録・即時下書き保護が効くようにする。
+            let ephemeral = info.opened
+                && fmt == "png"
+                && db.read(|c| is_draft_only_blob(c, blob_id, &hash.0))?;
             fixed_parts.push(OpenFixedPart {
                 source: hash,
                 blob_id,
@@ -2807,6 +3309,7 @@ fn open_inner(
                 opts: slot.decode.clone(),
                 options_digest: opt_digest,
                 anchor: f_anchor,
+                ephemeral,
             });
         }
     }
@@ -2823,6 +3326,7 @@ fn open_inner(
     let editor = Arc::new(Editor {
         id: session_id(),
         item_id,
+        library: env.library.clone(),
         runtime: runtime.clone(),
         codecs: codecs.clone(),
         reservation: env.engine.reservation(),
@@ -2831,6 +3335,7 @@ fn open_inner(
         compare_latest: Latest::new(),
         selection_latest: Latest::new(),
         mask_latest: Latest::new(),
+        layer_thumb_latest: Latest::new(),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
@@ -2948,6 +3453,28 @@ struct OpenFixedPart {
     opts: DecodeOptions,
     options_digest: [u8; 32],
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
+    /// 下書き再開時点で `edit_draft_blobs` 専有の一時固定 PNG ブロブか。
+    ephemeral: bool,
+}
+
+/// ブロブが `edit_draft_blobs` 以外の永続・ジョブ参照元（`items`・`item_versions`・`item_version_inputs`・
+/// `edit_anchors`・`edit_job_blobs`）を 1 件も持たないか判定する。
+fn is_draft_only_blob(
+    conn: &rusqlite::Connection,
+    blob_id: i64,
+    hash: &[u8; 32],
+) -> crate::Result<bool> {
+    let other_refs: i64 = conn.query_row(
+        "SELECT
+            (SELECT EXISTS(SELECT 1 FROM items WHERE hash = ?1))
+          + (SELECT EXISTS(SELECT 1 FROM item_versions WHERE file_blob_id = ?2))
+          + (SELECT EXISTS(SELECT 1 FROM item_version_inputs WHERE blob_id = ?2))
+          + (SELECT EXISTS(SELECT 1 FROM edit_anchors WHERE blob_id = ?2))
+          + (SELECT EXISTS(SELECT 1 FROM edit_job_blobs WHERE blob_id = ?2))",
+        rusqlite::params![hash.as_slice(), blob_id],
+        |r| r.get(0),
+    )?;
+    Ok(other_refs == 0)
 }
 
 /// 元を読み、状態を作って最初の表示を描く。
@@ -3078,11 +3605,23 @@ fn finish_open(
             });
         }
     };
+    let mut ephemeral_fixed_blobs = BTreeMap::new();
+    for fp in &parts.fixed_inputs {
+        if fp.ephemeral {
+            ephemeral_fixed_blobs.insert(
+                fp.source,
+                EphemeralBlobOrigin {
+                    created_in_session: false,
+                },
+            );
+        }
+    }
     let mut st = State {
         session,
         inputs,
         shapes,
         fixed_pool,
+        ephemeral_fixed_blobs,
         cache,
         lease,
         output: parts.output,

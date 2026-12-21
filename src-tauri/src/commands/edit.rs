@@ -20,20 +20,22 @@ use kura_core::edit::editor::audio::peaks::PeaksInfo;
 use kura_core::edit::editor::audio::timeline::SourcePiece;
 use kura_core::edit::editor::formats::EditFormats;
 use kura_core::edit::editor::{
-    self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChangedSpans, ChangedTiles,
-    CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo, EditorEnv,
-    EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping, ImageCompareView,
-    ImageNodeInfo, ImageViewInfo, ImageViewport, MaskViewInfo, MaskViewOutcome, NodeSummary,
-    OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled, SaveMode, SaveStarted,
-    SelectionCombineMode, SelectionOp, SelectionOpOutcome, SelectionRefineSummary,
-    SelectionSummary, SourceInfo, Status, Step, StepOutcome, UnmanagedColorProfile, VersionSummary,
-    ViewInfo, ViewOutcome, Viewport,
+    self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChainTarget, ChangedSpans,
+    ChangedTiles, CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo,
+    EditorEnv, EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping,
+    ImageCompareView, ImageNodeInfo, ImageViewInfo, ImageViewport, LayerInterpolation, LayerKind,
+    LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
+    LayerTree, MaskViewInfo, MaskViewOutcome, NodeSummary, OpenRequest, Opened, Problem,
+    ProblemCode, Rejected, Sampled, SaveMode, SaveStarted, SelectionCombineMode, SelectionOp,
+    SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, SourceInfo, Status, Step,
+    StepOutcome, UnmanagedColorProfile, VersionSummary, ViewInfo, ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
 use kura_engine::doc::{FormatChoice, NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::geom::{FixedRect, IPoint, IRect};
 use kura_engine::op::OpDescriptor;
+use kura_engine::ops::layer::blend::LayerBlendMode;
 use kura_engine::ops::mask::fill::MaskFillBlend;
 use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
 use kura_engine::paint::{Connectivity, FixedPointList};
@@ -400,10 +402,14 @@ pub enum EditStepDto {
     Redo,
     /// まとめている途中の手を閉じる（blur・Enter）。
     Seal,
-    /// 描画の動作（`paint.actions` の要素）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。
+    /// 描画の動作（`paint.actions` の要素）を 1 手で足す：
+    /// `targetLayer` 省略時は背骨末尾互換、指定時は対象画素レイヤーへ逆写像・追記／追加（M22 段 2）。
     Paint {
         #[specta(type = Vec<JsonValue>)]
         actions: Vec<serde_json::Value>,
+        #[serde(default)]
+        #[specta(optional)]
+        target_layer: Option<u32>,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
     /// 写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
@@ -471,6 +477,382 @@ pub enum EditStepDto {
     UnifiedUndo,
     /// 選択範囲と文書の統合やり直し（M21 段 4）。
     UnifiedRedo,
+    /// 画素レイヤーを追加する（M22 段 2）。
+    AddPixelLayer {
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditChainTargetDto,
+        #[serde(default)]
+        #[specta(optional)]
+        at: Option<u32>,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+    },
+    /// ライブラリのアイテムから画像レイヤーを追加する（M22 段 2）。
+    AddImageLayer {
+        item_id: i64,
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditChainTargetDto,
+        #[serde(default)]
+        #[specta(optional)]
+        at: Option<u32>,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+        #[serde(default)]
+        #[specta(optional)]
+        offset: Option<EditPointDto>,
+    },
+    /// 調整・効果レイヤーを追加する（任意で現在の選択範囲をマスクとして添付。M22 段 2）。
+    AddAdjustmentLayer {
+        op: String,
+        v: u16,
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditChainTargetDto,
+        #[serde(default)]
+        #[specta(optional)]
+        at: Option<u32>,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+        #[serde(default)]
+        #[specta(optional)]
+        attach_selection: bool,
+    },
+    /// グループレイヤー（通過または分離）を追加する（M22 段 2）。
+    AddGroupLayer {
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditChainTargetDto,
+        #[serde(default)]
+        #[specta(optional)]
+        at: Option<u32>,
+        #[serde(default = "default_true")]
+        #[specta(optional)]
+        pass_through: bool,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+    },
+    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。
+    RemoveLayer {
+        layer: u32,
+    },
+    /// 指定レイヤーを直上へ 1 手で複製する（M22 段 2）。
+    DuplicateLayer {
+        layer: u32,
+    },
+    /// 指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。
+    MoveLayer {
+        layer: u32,
+        target: EditChainTargetDto,
+        at: u32,
+    },
+    /// 同一鎖上の選択レイヤー群を 1 手でグループ化する（M22 段 2）。
+    GroupLayers {
+        layers: Vec<u32>,
+        #[serde(default = "default_true")]
+        #[specta(optional)]
+        pass_through: bool,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+    },
+    /// 指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（M22 段 2）。
+    UngroupLayer {
+        layer: u32,
+    },
+    /// 指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（M22 段 2）。
+    SetLayerClipped {
+        layer: u32,
+        clipped: bool,
+    },
+    /// 指定レイヤーの名前・ロックを変更する（0 タイル再描画。M22 段 2）。
+    SetLayerMeta {
+        layer: u32,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+        #[serde(default)]
+        #[specta(optional)]
+        clear_name: bool,
+        #[serde(default)]
+        #[specta(optional)]
+        locked: Option<bool>,
+    },
+    /// 指定レイヤーの表示／非表示を切り替える（M22 段 2）。
+    SetLayerVisible {
+        layer: u32,
+        visible: bool,
+    },
+    /// 指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。
+    SetLayerBlend {
+        layer: u32,
+        #[serde(default)]
+        #[specta(optional)]
+        mode: Option<EditLayerModeDto>,
+        #[serde(default)]
+        #[specta(optional)]
+        opacity: Option<f64>,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 指定レイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を追加する（M22 段 2）。
+    AddLayerMask {
+        layer: u32,
+        init: EditLayerMaskInitDto,
+    },
+    /// 指定レイヤーからレイヤーマスクだけを外す（M22 段 2）。
+    RemoveLayerMask {
+        layer: u32,
+    },
+    /// 指定レイヤーの位置・軸平行拡大縮小・通過グループ一括移動を更新する（M22 段 2）。
+    SetLayerTransform {
+        layer: u32,
+        #[serde(default)]
+        #[specta(optional)]
+        offset: Option<EditPointDto>,
+        #[serde(default)]
+        #[specta(optional)]
+        delta: Option<EditPointDto>,
+        #[serde(default)]
+        #[specta(optional)]
+        resize: Option<EditLayerResizeSpecDto>,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。
+    MergeDown {
+        layer: u32,
+    },
+    /// 同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。
+    MergeLayers {
+        layers: Vec<u32>,
+    },
+    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
+    FlattenLayers,
+}
+
+fn default_handle_step() -> EditHandleModeDto {
+    EditHandleModeDto::Step
+}
+
+/// レイヤーの種類（M22 段 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditLayerKindDto {
+    Pixel,
+    Image,
+    Adjustment,
+    IsolatedGroup,
+    PassThroughGroup,
+}
+
+impl From<LayerKind> for EditLayerKindDto {
+    fn from(k: LayerKind) -> Self {
+        match k {
+            LayerKind::Pixel => Self::Pixel,
+            LayerKind::Image => Self::Image,
+            LayerKind::Adjustment => Self::Adjustment,
+            LayerKind::IsolatedGroup => Self::IsolatedGroup,
+            LayerKind::PassThroughGroup => Self::PassThroughGroup,
+        }
+    }
+}
+
+/// レイヤーの合成モード（グループの `passThrough` ＋ `layer.blend` 全 20 種。M22 段 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditLayerModeDto {
+    PassThrough,
+    Normal,
+    Darken,
+    Multiply,
+    ColorBurn,
+    LinearBurn,
+    Lighten,
+    Screen,
+    ColorDodge,
+    LinearDodge,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Difference,
+    Exclusion,
+    Subtract,
+    Divide,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl From<LayerMode> for EditLayerModeDto {
+    fn from(m: LayerMode) -> Self {
+        match m {
+            LayerMode::PassThrough => Self::PassThrough,
+            LayerMode::Blend(b) => match b {
+                LayerBlendMode::Normal => Self::Normal,
+                LayerBlendMode::Darken => Self::Darken,
+                LayerBlendMode::Multiply => Self::Multiply,
+                LayerBlendMode::ColorBurn => Self::ColorBurn,
+                LayerBlendMode::LinearBurn => Self::LinearBurn,
+                LayerBlendMode::Lighten => Self::Lighten,
+                LayerBlendMode::Screen => Self::Screen,
+                LayerBlendMode::ColorDodge => Self::ColorDodge,
+                LayerBlendMode::LinearDodge => Self::LinearDodge,
+                LayerBlendMode::Overlay => Self::Overlay,
+                LayerBlendMode::SoftLight => Self::SoftLight,
+                LayerBlendMode::HardLight => Self::HardLight,
+                LayerBlendMode::Difference => Self::Difference,
+                LayerBlendMode::Exclusion => Self::Exclusion,
+                LayerBlendMode::Subtract => Self::Subtract,
+                LayerBlendMode::Divide => Self::Divide,
+                LayerBlendMode::Hue => Self::Hue,
+                LayerBlendMode::Saturation => Self::Saturation,
+                LayerBlendMode::Color => Self::Color,
+                LayerBlendMode::Luminosity => Self::Luminosity,
+            },
+        }
+    }
+}
+
+impl From<EditLayerModeDto> for LayerMode {
+    fn from(m: EditLayerModeDto) -> Self {
+        match m {
+            EditLayerModeDto::PassThrough => Self::PassThrough,
+            EditLayerModeDto::Normal => Self::Blend(LayerBlendMode::Normal),
+            EditLayerModeDto::Darken => Self::Blend(LayerBlendMode::Darken),
+            EditLayerModeDto::Multiply => Self::Blend(LayerBlendMode::Multiply),
+            EditLayerModeDto::ColorBurn => Self::Blend(LayerBlendMode::ColorBurn),
+            EditLayerModeDto::LinearBurn => Self::Blend(LayerBlendMode::LinearBurn),
+            EditLayerModeDto::Lighten => Self::Blend(LayerBlendMode::Lighten),
+            EditLayerModeDto::Screen => Self::Blend(LayerBlendMode::Screen),
+            EditLayerModeDto::ColorDodge => Self::Blend(LayerBlendMode::ColorDodge),
+            EditLayerModeDto::LinearDodge => Self::Blend(LayerBlendMode::LinearDodge),
+            EditLayerModeDto::Overlay => Self::Blend(LayerBlendMode::Overlay),
+            EditLayerModeDto::SoftLight => Self::Blend(LayerBlendMode::SoftLight),
+            EditLayerModeDto::HardLight => Self::Blend(LayerBlendMode::HardLight),
+            EditLayerModeDto::Difference => Self::Blend(LayerBlendMode::Difference),
+            EditLayerModeDto::Exclusion => Self::Blend(LayerBlendMode::Exclusion),
+            EditLayerModeDto::Subtract => Self::Blend(LayerBlendMode::Subtract),
+            EditLayerModeDto::Divide => Self::Blend(LayerBlendMode::Divide),
+            EditLayerModeDto::Hue => Self::Blend(LayerBlendMode::Hue),
+            EditLayerModeDto::Saturation => Self::Blend(LayerBlendMode::Saturation),
+            EditLayerModeDto::Color => Self::Blend(LayerBlendMode::Color),
+            EditLayerModeDto::Luminosity => Self::Blend(LayerBlendMode::Luminosity),
+        }
+    }
+}
+
+/// 拡大縮小の補間指定（M22 段 2）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditLayerInterpolationDto {
+    #[default]
+    Auto,
+    Smooth,
+    Nearest,
+}
+
+impl From<LayerInterpolation> for EditLayerInterpolationDto {
+    fn from(i: LayerInterpolation) -> Self {
+        match i {
+            LayerInterpolation::Auto => Self::Auto,
+            LayerInterpolation::Smooth => Self::Smooth,
+            LayerInterpolation::Nearest => Self::Nearest,
+        }
+    }
+}
+
+impl From<EditLayerInterpolationDto> for LayerInterpolation {
+    fn from(i: EditLayerInterpolationDto) -> Self {
+        match i {
+            EditLayerInterpolationDto::Auto => Self::Auto,
+            EditLayerInterpolationDto::Smooth => Self::Smooth,
+            EditLayerInterpolationDto::Nearest => Self::Nearest,
+        }
+    }
+}
+
+/// レイヤー鎖の指定先（親背骨・グループ子鎖・クリッピング子鎖。M22 段 2）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditChainTargetDto {
+    #[default]
+    Root,
+    Group {
+        node: u32,
+    },
+    Clip {
+        node: u32,
+    },
+}
+
+impl From<ChainTarget> for EditChainTargetDto {
+    fn from(t: ChainTarget) -> Self {
+        match t {
+            ChainTarget::Root => Self::Root,
+            ChainTarget::Group(id) => Self::Group { node: id.0 },
+            ChainTarget::Clip(id) => Self::Clip { node: id.0 },
+        }
+    }
+}
+
+impl From<EditChainTargetDto> for ChainTarget {
+    fn from(t: EditChainTargetDto) -> Self {
+        match t {
+            EditChainTargetDto::Root => Self::Root,
+            EditChainTargetDto::Group { node } => Self::Group(NodeId(node)),
+            EditChainTargetDto::Clip { node } => Self::Clip(NodeId(node)),
+        }
+    }
+}
+
+/// 軸平行拡大縮小の指定（M22 段 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditLayerResizeSpecDto {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub interpolation: EditLayerInterpolationDto,
+}
+
+impl From<EditLayerResizeSpecDto> for LayerResizeSpec {
+    fn from(r: EditLayerResizeSpecDto) -> Self {
+        Self {
+            width: r.width,
+            height: r.height,
+            interpolation: r.interpolation.into(),
+        }
+    }
+}
+
+/// レイヤーマスク追加時の初期化方法（M22 段 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditLayerMaskInitDto {
+    RevealAll,
+    HideAll,
+    FromSelection,
+}
+
+impl From<EditLayerMaskInitDto> for LayerMaskInit {
+    fn from(i: EditLayerMaskInitDto) -> Self {
+        match i {
+            EditLayerMaskInitDto::RevealAll => Self::RevealAll,
+            EditLayerMaskInitDto::HideAll => Self::HideAll,
+            EditLayerMaskInitDto::FromSelection => Self::FromSelection,
+        }
+    }
 }
 
 /// 選択範囲を塗る合成方法（`mask.fill` の `blend`）。
@@ -552,7 +934,13 @@ impl From<EditStepDto> for Step {
             EditStepDto::Undo => Self::Undo,
             EditStepDto::Redo => Self::Redo,
             EditStepDto::Seal => Self::Seal,
-            EditStepDto::Paint { actions } => Self::Paint { actions },
+            EditStepDto::Paint {
+                actions,
+                target_layer,
+            } => Self::Paint {
+                actions,
+                target_layer: target_layer.map(NodeId),
+            },
             EditStepDto::Handle { handle, node, mode } => Self::Handle {
                 handle: handle.into(),
                 node: node.map(NodeId),
@@ -605,6 +993,135 @@ impl From<EditStepDto> for Step {
             EditStepDto::RemoveNodeMask { node } => Self::RemoveNodeMask { node: NodeId(node) },
             EditStepDto::UnifiedUndo => Self::UnifiedUndo,
             EditStepDto::UnifiedRedo => Self::UnifiedRedo,
+            EditStepDto::AddPixelLayer { target, at, name } => Self::AddPixelLayer {
+                target: target.into(),
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+                name,
+            },
+            EditStepDto::AddImageLayer {
+                item_id,
+                target,
+                at,
+                name,
+                offset,
+            } => Self::AddImageLayer {
+                item_id,
+                target: target.into(),
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+                name,
+                offset: offset.map(|p| IPoint { x: p.x, y: p.y }),
+            },
+            EditStepDto::AddAdjustmentLayer {
+                op,
+                v,
+                params,
+                target,
+                at,
+                name,
+                attach_selection,
+            } => Self::AddAdjustmentLayer {
+                op,
+                v,
+                params,
+                target: target.into(),
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+                name,
+                attach_selection,
+            },
+            EditStepDto::AddGroupLayer {
+                target,
+                at,
+                pass_through,
+                name,
+            } => Self::AddGroupLayer {
+                target: target.into(),
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+                pass_through,
+                name,
+            },
+            EditStepDto::RemoveLayer { layer } => Self::RemoveLayer {
+                layer: NodeId(layer),
+            },
+            EditStepDto::DuplicateLayer { layer } => Self::DuplicateLayer {
+                layer: NodeId(layer),
+            },
+            EditStepDto::MoveLayer { layer, target, at } => Self::MoveLayer {
+                layer: NodeId(layer),
+                target: target.into(),
+                at: usize::try_from(at).unwrap_or(usize::MAX),
+            },
+            EditStepDto::GroupLayers {
+                layers,
+                pass_through,
+                name,
+            } => Self::GroupLayers {
+                layers: layers.into_iter().map(NodeId).collect(),
+                pass_through,
+                name,
+            },
+            EditStepDto::UngroupLayer { layer } => Self::UngroupLayer {
+                layer: NodeId(layer),
+            },
+            EditStepDto::SetLayerClipped { layer, clipped } => Self::SetLayerClipped {
+                layer: NodeId(layer),
+                clipped,
+            },
+            EditStepDto::SetLayerMeta {
+                layer,
+                name,
+                clear_name,
+                locked,
+            } => Self::SetLayerMeta {
+                layer: NodeId(layer),
+                name: if clear_name {
+                    Some(None)
+                } else {
+                    name.map(Some)
+                },
+                locked,
+            },
+            EditStepDto::SetLayerVisible { layer, visible } => Self::SetLayerVisible {
+                layer: NodeId(layer),
+                visible,
+            },
+            EditStepDto::SetLayerBlend {
+                layer,
+                mode,
+                opacity,
+                commit_mode,
+            } => Self::SetLayerBlend {
+                layer: NodeId(layer),
+                mode: mode.map(Into::into),
+                opacity,
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::AddLayerMask { layer, init } => Self::AddLayerMask {
+                layer: NodeId(layer),
+                init: init.into(),
+            },
+            EditStepDto::RemoveLayerMask { layer } => Self::RemoveLayerMask {
+                layer: NodeId(layer),
+            },
+            EditStepDto::SetLayerTransform {
+                layer,
+                offset,
+                delta,
+                resize,
+                commit_mode,
+            } => Self::SetLayerTransform {
+                layer: NodeId(layer),
+                offset: offset.map(|p| IPoint { x: p.x, y: p.y }),
+                delta: delta.map(|p| IPoint { x: p.x, y: p.y }),
+                resize: resize.map(Into::into),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::MergeDown { layer } => Self::MergeDown {
+                layer: NodeId(layer),
+            },
+            EditStepDto::MergeLayers { layers } => Self::MergeLayers {
+                layers: layers.into_iter().map(NodeId).collect(),
+            },
+            EditStepDto::FlattenLayers => Self::FlattenLayers,
         }
     }
 }
@@ -1622,6 +2139,93 @@ impl From<CompareViewOutcome> for EditCompareViewResultDto {
     }
 }
 
+/// レイヤー 1 行の要約（`EditLayerTreeDto.layers`。M22 段 2）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLayerSummaryDto {
+    pub id: u32,
+    pub kind: EditLayerKindDto,
+    pub parent: Option<u32>,
+    pub chain: EditChainTargetDto,
+    pub index_in_chain: u32,
+    pub clipped: bool,
+    pub clipped_base: bool,
+    pub depth: u8,
+    pub name: Option<String>,
+    pub locked: bool,
+    pub visible: bool,
+    pub mode: EditLayerModeDto,
+    pub opacity: f64,
+    pub offset: EditPointDto,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub op_node: Option<u32>,
+    pub op_name: Option<String>,
+    pub mask_node: Option<u32>,
+    pub has_mask: bool,
+    pub resize_node: Option<u32>,
+    pub interpolation: Option<EditLayerInterpolationDto>,
+    pub paint_node: Option<u32>,
+    pub fixed_input: Option<u16>,
+    pub standalone: bool,
+}
+
+impl From<LayerSummary> for EditLayerSummaryDto {
+    fn from(l: LayerSummary) -> Self {
+        Self {
+            id: l.id.0,
+            kind: l.kind.into(),
+            parent: l.parent.map(|n| n.0),
+            chain: l.chain.into(),
+            index_in_chain: u32::try_from(l.index_in_chain).unwrap_or(u32::MAX),
+            clipped: l.clipped,
+            clipped_base: l.clipped_base,
+            depth: l.depth,
+            name: l.name,
+            locked: l.locked,
+            visible: l.visible,
+            mode: l.mode.into(),
+            opacity: l.opacity,
+            offset: EditPointDto {
+                x: l.offset.x,
+                y: l.offset.y,
+            },
+            width: l.width,
+            height: l.height,
+            op_node: l.op_node.map(|n| n.0),
+            op_name: l.op_name,
+            mask_node: l.mask_node.map(|n| n.0),
+            has_mask: l.has_mask,
+            resize_node: l.resize_node.map(|n| n.0),
+            interpolation: l.interpolation.map(Into::into),
+            paint_node: l.paint_node.map(|n| n.0),
+            fixed_input: l.fixed_input.map(|i| i.0),
+            standalone: l.standalone,
+        }
+    }
+}
+
+/// 画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLayerTreeDto {
+    pub root_input: PortRef,
+    pub canvas_width: u64,
+    pub canvas_height: u64,
+    pub layers: Vec<EditLayerSummaryDto>,
+}
+
+impl From<LayerTree> for EditLayerTreeDto {
+    fn from(t: LayerTree) -> Self {
+        Self {
+            root_input: t.root_input,
+            canvas_width: t.canvas.0,
+            canvas_height: t.canvas.1,
+            layers: t.layers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 /// 画像の表示した結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1646,6 +2250,9 @@ pub struct EditImageViewDto {
     pub unmanaged_color_profile: Option<EditUnmanagedColorProfileDto>,
     /// 出力につながる各ノードの形式遷移・座標逆写像可否（M19 段 7）。
     pub nodes: Vec<EditImageNodeInfoDto>,
+    /// 1 枚画像のレイヤー階層ツリー（M22 段 2）。
+    #[specta(optional)]
+    pub layers: Option<EditLayerTreeDto>,
     /// タイルの 1 辺（256）。
     pub tile: u32,
     pub changed: EditChangedDto,
@@ -1671,6 +2278,7 @@ impl From<ImageViewInfo> for EditImageViewDto {
             color_space: v.color_space.into(),
             unmanaged_color_profile: v.unmanaged_color_profile.map(Into::into),
             nodes: v.nodes.into_iter().map(Into::into).collect(),
+            layers: v.layers.map(Into::into),
             tile: v.tile,
             changed: v.changed.into(),
             meta_changed: v.meta_changed,
@@ -2788,6 +3396,82 @@ pub async fn edit_mask_view(
     .await
 }
 
+/// レイヤーサムネイルの情報（M22 段 2。タイルは `/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLayerThumbDto {
+    pub key: String,
+    pub rev: u64,
+    pub node: u32,
+    pub level: u8,
+    pub full_width: u64,
+    pub full_height: u64,
+    pub width: u64,
+    pub height: u64,
+    pub tile: u32,
+    pub tiles: Vec<[u32; 2]>,
+    pub empty: bool,
+    pub color_space: EditColorSpaceDto,
+    pub ms: f64,
+}
+
+impl From<LayerThumbInfo> for EditLayerThumbDto {
+    fn from(v: LayerThumbInfo) -> Self {
+        Self {
+            key: v.key,
+            rev: v.rev,
+            node: v.node.0,
+            level: v.level,
+            full_width: v.full.0,
+            full_height: v.full.1,
+            width: v.canvas.0,
+            height: v.canvas.1,
+            tile: v.tile,
+            tiles: v.tiles,
+            empty: v.empty,
+            color_space: v.color_space.into(),
+            ms: v.ms,
+        }
+    }
+}
+
+/// `edit_layer_thumb` の結果（M22 段 2）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditLayerThumbResultDto {
+    Shown { thumb: Box<EditLayerThumbDto> },
+    Superseded,
+    Failed { problem: EditProblemDto },
+}
+
+impl From<LayerThumbOutcome> for EditLayerThumbResultDto {
+    fn from(o: LayerThumbOutcome) -> Self {
+        match o {
+            LayerThumbOutcome::Shown(v) => Self::Shown {
+                thumb: Box::new((*v).into()),
+            },
+            LayerThumbOutcome::Superseded => Self::Superseded,
+            LayerThumbOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
+/// 指定レイヤーの枝出力を長辺 96 px 目標の最粗段で評価してサムネイルタイル配信可能にする（M22 段 2）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_layer_thumb(
+    state: State<'_, AppState>,
+    session: String,
+    node: u32,
+) -> Result<EditLayerThumbResultDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::layer_thumb(&env, &session, NodeId(node))?.into())
+    })
+    .await
+}
+
 /// 水平線検出の提案結果（`edit_detect_horizon`。M19 段 7）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -3251,7 +3935,13 @@ mod tests {
                 mode: CommitMode::Merge
             }
         ));
-        assert!(matches!(&steps[7], Step::Paint { actions } if actions.len() == 1));
+        assert!(matches!(
+            &steps[7],
+            Step::Paint {
+                actions,
+                target_layer: None,
+            } if actions.len() == 1
+        ));
         assert_eq!(
             steps[8],
             Step::Handle {
@@ -3546,6 +4236,7 @@ mod tests {
                 color_space: DisplayColorSpace::Srgb,
                 unmanaged_color_profile: None,
                 nodes: Vec::new(),
+                layers: None,
                 tile: 256,
                 changed: ChangedTiles::Tiles(vec![(0, vec![[1, 0]])]),
                 meta_changed: false,
@@ -4084,5 +4775,98 @@ mod tests {
         assert_eq!(sel_json["selection"]["gen"], json!(7));
         assert_eq!(sel_json["selection"]["fullWidth"], json!(6000));
         assert_eq!(sel_json["selection"]["unifiedCanUndo"], json!(true));
+    }
+
+    /// M22 段 2 のレイヤー `EditStepDto`・`EditLayerTreeDto`・`EditLayerThumbResultDto` の JSON 変換。
+    #[test]
+    fn layer_steps_and_dtos_round_trip() {
+        let steps: Vec<EditStepDto> = serde_json::from_value(json!([
+            { "type": "addPixelLayer", "name": "線画" },
+            { "type": "addImageLayer", "itemId": 42, "target": { "type": "group", "node": 3 }, "at": 0, "offset": { "x": 10, "y": -5 } },
+            { "type": "addAdjustmentLayer", "op": "adjust.exposure", "v": 1, "params": { "ev": 0.5 }, "attachSelection": true },
+            { "type": "addGroupLayer", "passThrough": false, "name": "背景群" },
+            { "type": "moveLayer", "layer": 4, "target": { "type": "clip", "node": 2 }, "at": 0 },
+            { "type": "groupLayers", "layers": [2, 3], "passThrough": true },
+            { "type": "ungroupLayer", "layer": 5 },
+            { "type": "setLayerClipped", "layer": 4, "clipped": true },
+            { "type": "setLayerMeta", "layer": 2, "name": "空", "locked": true },
+            { "type": "setLayerMeta", "layer": 2, "clearName": true },
+            { "type": "setLayerVisible", "layer": 2, "visible": false },
+            { "type": "setLayerBlend", "layer": 2, "mode": "softLight", "opacity": 0.75, "commitMode": "preview" },
+            { "type": "setLayerBlend", "layer": 5, "mode": "passThrough" },
+            { "type": "addLayerMask", "layer": 2, "init": "revealAll" },
+            { "type": "removeLayerMask", "layer": 2 },
+            { "type": "setLayerTransform", "layer": 2, "offset": { "x": 12, "y": 34 }, "resize": { "width": 200, "height": 100, "interpolation": "nearest" }, "commitMode": "merge" },
+            { "type": "paint", "actions": [], "targetLayer": 2 },
+            { "type": "mergeDown", "layer": 3 },
+            { "type": "mergeLayers", "layers": [2, 3] },
+            { "type": "flattenLayers" },
+            { "type": "removeLayer", "layer": 2 },
+            { "type": "duplicateLayer", "layer": 2 }
+        ]))
+        .unwrap();
+        let converted: Vec<Step> = steps.into_iter().map(Into::into).collect();
+        assert_eq!(converted.len(), 22);
+        assert!(matches!(
+            &converted[8],
+            Step::SetLayerMeta {
+                layer: NodeId(2),
+                name: Some(Some(n)),
+                locked: Some(true),
+            } if n == "空"
+        ));
+        assert!(matches!(
+            &converted[9],
+            Step::SetLayerMeta {
+                layer: NodeId(2),
+                name: Some(None),
+                locked: None,
+            }
+        ));
+        assert!(matches!(
+            &converted[11],
+            Step::SetLayerBlend {
+                layer: NodeId(2),
+                mode: Some(LayerMode::Blend(LayerBlendMode::SoftLight)),
+                opacity: Some(op),
+                commit_mode: HandleMode::Preview,
+            } if (*op - 0.75).abs() < 1e-12
+        ));
+        assert!(matches!(
+            &converted[12],
+            Step::SetLayerBlend {
+                layer: NodeId(5),
+                mode: Some(LayerMode::PassThrough),
+                opacity: None,
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            }
+        ));
+        assert!(matches!(
+            &converted[16],
+            Step::Paint {
+                target_layer: Some(NodeId(2)),
+                ..
+            }
+        ));
+
+        let thumb_json = serde_json::to_value(EditLayerThumbResultDto::from(
+            LayerThumbOutcome::Shown(Box::new(LayerThumbInfo {
+                key: "0123456789abcdef".into(),
+                rev: 4,
+                node: NodeId(9),
+                level: 3,
+                full: (6000, 4000),
+                canvas: (750, 500),
+                tile: 256,
+                tiles: vec![[0, 0]],
+                empty: false,
+                color_space: DisplayColorSpace::DisplayP3,
+                ms: 1.2,
+            })),
+        ))
+        .unwrap();
+        assert_eq!(thumb_json["type"], json!("shown"));
+        assert_eq!(thumb_json["thumb"]["key"], json!("0123456789abcdef"));
+        assert_eq!(thumb_json["thumb"]["colorSpace"], json!("display-p3"));
     }
 }

@@ -17,7 +17,8 @@ use kura_core::edit::EngineServices;
 use kura_core::edit::editor::audio::peaks as edit_audio_peaks;
 use kura_core::edit::editor::audio::serve as edit_audio;
 use kura_core::edit::editor::{
-    CompareTileRequest, MaskTileRequest, SelectionTileRequest, TileFormat, TileRequest, tile,
+    CompareTileRequest, LayerTileRequest, MaskTileRequest, SelectionTileRequest, TileFormat,
+    TileRequest, tile,
 };
 use kura_core::library::Layout;
 use kura_core::serve::{
@@ -365,6 +366,23 @@ fn answer(
         };
         return edit_mask_response(served, &req, route.cache_control(), head);
     }
+    if let Route::EditLayer {
+        session,
+        key,
+        level,
+        tx,
+        ty,
+    } = &route
+    {
+        let req = LayerTileRequest {
+            session,
+            key,
+            level: *level,
+            tx: *tx,
+            ty: *ty,
+        };
+        return edit_layer_response(served, &req, route.cache_control(), head);
+    }
     let Some(file) = resolve(served.layout, &route) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -561,6 +579,33 @@ fn edit_mask_response(
                 session = req.session,
                 key = req.key,
                 "kura:// のマスクタイルを返せません"
+            );
+            let code =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return empty(code);
+        }
+    };
+    bytes_response(body, "application/octet-stream", cache_control, head)
+}
+
+/// 画像エディタのレイヤーサムネイルタイル（`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）を生 RGBA8 で返す。
+fn edit_layer_response(
+    served: &Served<'_>,
+    req: &LayerTileRequest<'_>,
+    cache_control: Option<&str>,
+    head: bool,
+) -> Response<Vec<u8>> {
+    let Some(engine) = served.engine else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let body = match tile::serve_layer(engine, req) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::debug!(
+                %err,
+                session = req.session,
+                key = req.key,
+                "kura:// のレイヤーサムネイルタイルを返せません"
             );
             let code =
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -1879,12 +1924,99 @@ mod tests {
             StatusCode::NOT_FOUND
         );
 
+        // M22 段 2：画素レイヤーを作成し、レイヤーサムネイル /edit/{s}/layer/{key}/{level}/{tx}/{ty} を検証
+        let added = editor::step(
+            &env,
+            &s,
+            vec![Step::AddPixelLayer {
+                target: kura_core::edit::editor::ChainTarget::Root,
+                at: None,
+                name: Some("前景".into()),
+            }],
+            &Viewport::whole(),
+        )
+        .unwrap();
+        let pixel_layer = added.created[0];
+        let stroke = serde_json::to_value(kura_engine::paint::PaintAction::Stroke {
+            tool: kura_engine::paint::Tool::Pen,
+            color: Some(kura_engine::paint::PaintColor::Rgba([255, 40, 20, 255])),
+            blend: kura_engine::paint::Blend::Replace,
+            brush: kura_engine::paint::Brush {
+                shape: kura_engine::paint::BrushShape::Square,
+                size: 16,
+            },
+            pixel_perfect: false,
+            frame: 0,
+            points: kura_engine::paint::PointList(vec![
+                kura_engine::geom::IPoint { x: 16, y: 16 },
+                kura_engine::geom::IPoint { x: 48, y: 48 },
+            ]),
+        })
+        .unwrap();
+        let painted = editor::step(
+            &env,
+            &s,
+            vec![Step::Paint {
+                actions: vec![stroke],
+                target_layer: Some(pixel_layer),
+            }],
+            &Viewport::whole(),
+        )
+        .unwrap();
+        assert_eq!(painted.rejected, None);
+        let thumb = match editor::layer_thumb(&env, &s, pixel_layer).unwrap() {
+            kura_core::edit::editor::LayerThumbOutcome::Shown(v) => *v,
+            other => panic!("layer_thumb failed: {other:?}"),
+        };
+        assert!(!thumb.empty);
+        assert!(!thumb.tiles.is_empty());
+        let [tx, ty] = thumb.tiles[0];
+        let layer_path = format!("/edit/{s}/layer/{}/{}/{tx}/{ty}", thumb.key, thumb.level);
+        let layer_ok = get(&with, layer_path.clone());
+        assert_eq!(layer_ok.status(), StatusCode::OK);
+        assert_eq!(
+            layer_ok.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            layer_ok.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert_decorated(&layer_ok, &origin, "layer thumb 200");
+        assert!(!layer_ok.body().is_empty());
+        // HEAD 応答は本文空で Content-Length が GET と一致
+        let layer_head = reply(
+            Some(&with),
+            &request("HEAD", &layer_path, &[]),
+            &origin,
+            true,
+        );
+        assert_eq!(layer_head.status(), StatusCode::OK);
+        assert!(layer_head.body().is_empty());
+        assert_eq!(
+            layer_head.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &layer_ok.body().len().to_string()
+        );
+        assert_eq!(
+            get(
+                &with,
+                format!("/edit/{s}/layer/{}/{}/9/9", thumb.key, thumb.level)
+            )
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&without, layer_path.clone()).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
         // 閉じたら 404
         editor::close(session.engine().unwrap(), &s);
         assert_eq!(
             get(&with, format!("/edit/{s}/mask/{}/0/0/0", mv.key)).status(),
             StatusCode::NOT_FOUND
         );
+        assert_eq!(get(&with, layer_path).status(), StatusCode::NOT_FOUND);
         session.close();
     }
 }

@@ -18,6 +18,7 @@ import {
   type EditAudioSourceDto,
   type EditAudioViewDto,
   type EditAudioViewportDto,
+  type EditChainTargetDto,
   type EditChangedDto,
   type EditColorSpaceDto,
   type EditCompareMappingDto,
@@ -39,6 +40,15 @@ import {
   type EditImageNodeInfoDto,
   type EditImageViewDto,
   type EditImageViewportDto,
+  type EditLayerInterpolationDto,
+  type EditLayerKindDto,
+  type EditLayerMaskInitDto,
+  type EditLayerModeDto,
+  type EditLayerResizeSpecDto,
+  type EditLayerSummaryDto,
+  type EditLayerThumbDto,
+  type EditLayerThumbResultDto,
+  type EditLayerTreeDto,
   type EditLoudnessDto,
   type EditLoudnessStateDto,
   type EditMaskFillBlendDto,
@@ -128,6 +138,7 @@ export type {
   EditAudioSourceDto,
   EditAudioViewDto,
   EditAudioViewportDto,
+  EditChainTargetDto,
   EditChangedDto,
   EditColorSpaceDto,
   EditCompareMappingDto,
@@ -145,6 +156,15 @@ export type {
   EditImageNodeInfoDto,
   EditImageViewDto,
   EditImageViewportDto,
+  EditLayerInterpolationDto,
+  EditLayerKindDto,
+  EditLayerMaskInitDto,
+  EditLayerModeDto,
+  EditLayerResizeSpecDto,
+  EditLayerSummaryDto,
+  EditLayerThumbDto,
+  EditLayerThumbResultDto,
+  EditLayerTreeDto,
   EditLoudnessDto,
   EditLoudnessStateDto,
   EditMaskFillBlendDto,
@@ -304,6 +324,14 @@ export function maskViewEdit(
   viewport: EditImageViewportDto,
 ): Promise<EditMaskViewResultDto> {
   return unwrap(commands.editMaskView(session, node, viewport));
+}
+
+/**
+ * レイヤーサムネイル（長辺 96 px 目標の最粗段）を用意する（M22 段 2）。
+ * タイルは `src/ipc/media.ts` の `editLayerTileUrl` で取得する。
+ */
+export function layerThumbEdit(session: string, node: number): Promise<EditLayerThumbResultDto> {
+  return unwrap(commands.editLayerThumb(session, node));
 }
 
 /** スポイト：今の rev の等倍の 1 画素（キャンバスの座標）。画像の外は null。 */
