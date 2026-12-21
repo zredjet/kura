@@ -19,7 +19,7 @@ use kura_engine::doc::{InputId, NodeId, PortRef};
 use kura_engine::geom::IPoint;
 use kura_engine::ops::layer::blend::LayerBlendMode;
 
-pub use import::LayerImportWarning;
+pub use import::{LayerImportWarning, UnfoldedLayers, unfold_initial_layers};
 
 pub(super) use thumb::PublishedLayerThumb;
 pub use thumb::{

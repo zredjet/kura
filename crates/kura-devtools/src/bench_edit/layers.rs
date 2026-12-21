@@ -1,4 +1,5 @@
-//! `bench edit` の枝分かれ多レイヤー・固定素材・色管理（M20 段 8。docs/editing.md §20.8〜§20.9・requirements.md NFR-11・NFR-16・NFR-28・ADR-261）：
+//! `bench edit` の枝分かれ多レイヤー・固定素材・色管理（M20 段 8）・レイヤー合成／クリッピング／グループ（M22 段 7。
+//! docs/editing.md §20.8〜§20.9・§22.7・requirements.md NFR-11・NFR-16・NFR-28・ADR-261）：
 //!
 //! - 基準構成（24MP 6000×4000・10 レイヤー）：24MP JPEG 写真（`Rgb8` 下地、`layer.blend` の不透明下地維持）1
 //!   ＋`Rgba8` 疎な画素／`InputRole::Fixed` PNG 素材レイヤー 5（疎な画素レイヤー 3［非ゼロタイル充填率 5〜10%］＋
@@ -11,14 +12,20 @@
 //!      枝の `color.convert`）での 10 レイヤー最上段 1 手（判定。変換済み入力ピン保持込みで下層再計算 0 回）。
 //!   3. `photo-layers10-mid`：10 レイヤー中段（5 層目 `adjust.hsl`）の 1 手（参考記録。下半分はピンヒット、上半分のみ再合成）。
 //!   4. `photo-layers20-top`：20 レイヤー構成（背景 1＋疎／固定 10＋調整 9）の最上段の枝の 1 手（判定。背骨ピンヒットで下層再計算 0 回）。
+//!   5. `photo-layers10-blend-int-top`（M22）：非通常整数モード（`multiply`/`screen`/`overlay`/`hardLight`/`difference`）10 層で最上段全面 `overlay` 調整枝の 1 手（判定）。
+//!   6. `photo-layers10-blend-hsl-top`（M22）：非通常浮動小数／HSL モード（`softLight`/`hue`/`saturation`/`luminosity`/`color`）10 層で最上段全面 `color` 調整枝の 1 手（判定）。
+//!   7. `photo-layers10-clip-top`（M22）：§22.3 `ClippedBase`（疎 `B0`＋`L0_place`＋`atop` 子鎖）10 層で最上段クリップ子（`softLight`）の 1 手（判定）。
+//!   8. `photo-layers10-group-iso`（M22）：§22.3 分離グループ（`IsolatedGroup`＋マスク＋`hardLight`）10 層でグループ内最上段子（`luminosity`）の 1 手（判定）。
+//!   9. `photo-layers10-group-pass-move`（M22）：§22.3 通過グループ（`PassThroughGroup` `composite = "mix"`＋マスク）10 層で `Edit::SetMultiParams` による子レイヤー一括平行移動 1 手（判定）。
+//!   10. `photo-layers20-m22-top`（M22）：非通常モード・クリッピング・分離／通過グループを全混載した 20 レイヤー構成で最上段 `softLight` レイヤーの `offset` 移動 1 手（判定）。
 //!
 //!   ※すべてのスイープは初期パラメータと一致せず、キャッシュヒットを 1 回も混ぜない。
 //! - NFR-28（24MP 等倍保存 JPEG q90 で増える時間。同じ回の空グラフ保存との差の中央値。ADR-261）：
 //!   - 判定：`photo-save-layers10`（500 ms）・`photo-save-layers10-p3`（900 ms）・`photo-save-layers20`（1,000 ms）。
 //!   - 各レコードの `extra` に `base_p50_ms`・`total_p50_ms`・`total_max_ms`・`delta_signed_p50_ms`・`render_p50_ms`・
 //!     `encode_p50_ms`・`base_encode_p50_ms`・`estimate_peak_mib` を出力する。
-//! - NFR-16：判定スレッド数で枝分かれ 10 レイヤー＋固定素材＋`WorkingColorSpace::DisplayP3`＋`color.convert` を含む
-//!   エディタ／保存の経路を、別エンジン（1・一括・16 スレッド）とダイジェスト・バイト列で完全一致照合する。
+//! - NFR-16：判定スレッド数で枝分かれ多レイヤー・固定素材・`WorkingColorSpace::DisplayP3`・`color.convert`・M22 非通常モード／
+//!   クリッピング／分離＆通過グループを含むエディタ／保存の経路を、別エンジン（1・一括・16 スレッド）とダイジェスト・バイト列で完全一致照合する。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -26,14 +33,14 @@ use std::sync::Arc;
 
 use kura_engine::Digest;
 use kura_engine::doc::{
-    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, Node, NodeId,
-    OutputId, OutputSpec, PortRef, RULES, SCHEMA, WorkingColorSpace,
+    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, LayerRole, Node,
+    NodeId, NodeMeta, OutputId, OutputSpec, PortRef, RULES, SCHEMA, WorkingColorSpace,
 };
 use kura_engine::geom::IPoint;
 use kura_engine::imaging::color::{ColorSpace, standard_icc};
 use kura_engine::paint::{Blend, Brush, BrushShape, PaintAction, PaintColor, PointList, Tool};
 use kura_engine::render::cache::FingerprintedInput;
-use kura_engine::session::Edit;
+use kura_engine::session::{Edit, NodeParamUpdate};
 use kura_engine::shape::{Dim, Shape};
 use kura_engine::testgen::InputGen;
 use kura_engine::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
@@ -565,6 +572,688 @@ fn build_multilayer_doc(
     })
 }
 
+/// M22 多レイヤー文書ビルダー共通ヘルパ：スキーマ 5（`NodeMeta`・`layer.blend` v2）の土台を作る。
+struct M22DocBuilder {
+    g: Graph,
+    w: u32,
+    h: u32,
+    brush_sz: u8,
+    mask_sz: u8,
+    spine: PortRef,
+}
+
+impl M22DocBuilder {
+    fn new(w: u32, h: u32, fixed1_hash: Digest, fixed2_hash: Digest) -> Self {
+        let g = Graph {
+            schema: SCHEMA,
+            rules: RULES,
+            inputs: vec![
+                InputSlot {
+                    id: InputId(0),
+                    role: InputRole::Primary,
+                    decode: DecodeOptions::default(),
+                },
+                InputSlot {
+                    id: InputId(1),
+                    role: InputRole::Fixed { hash: fixed1_hash },
+                    decode: DecodeOptions::default(),
+                },
+                InputSlot {
+                    id: InputId(2),
+                    role: InputRole::Fixed { hash: fixed2_hash },
+                    decode: DecodeOptions::default(),
+                },
+            ],
+            nodes: Vec::new(),
+            outputs: vec![OutputSpec {
+                id: OutputId(0),
+                from: PortRef::Input { id: InputId(0) },
+                format: FormatChoice::Keep,
+                quantize: None,
+                expand: Expand::One,
+            }],
+            next_id: 1,
+            working_color_space: None,
+        };
+        Self {
+            g,
+            w,
+            h,
+            brush_sz: if w >= 1024 { 24 } else { 4 },
+            mask_sz: if w >= 1024 { 32 } else { 6 },
+            spine: PortRef::Input { id: InputId(0) },
+        }
+    }
+
+    fn push(
+        &mut self,
+        op: &str,
+        v: u16,
+        params: J,
+        inputs: Vec<PortRef>,
+        seed: u64,
+        meta: Option<NodeMeta>,
+    ) -> NodeId {
+        let id = NodeId(self.g.next_id);
+        self.g.next_id += 1;
+        self.g.nodes.push(Node {
+            id,
+            op: op.into(),
+            v,
+            params,
+            inputs,
+            seed,
+            enabled: true,
+            meta,
+        });
+        id
+    }
+
+    fn meta(name: &str, role: LayerRole) -> Option<NodeMeta> {
+        Some(NodeMeta {
+            name: Some(name.into()),
+            locked: false,
+            role: Some(role),
+        })
+    }
+
+    fn stroke(&self, pts: &[(i64, i64)], size: u8, rgba: [u8; 4]) -> PaintAction {
+        PaintAction::Stroke {
+            tool: Tool::Pen,
+            color: Some(PaintColor::Rgba(rgba)),
+            brush: Brush {
+                size,
+                shape: BrushShape::Circle,
+            },
+            blend: Blend::Over,
+            pixel_perfect: false,
+            frame: 0,
+            points: PointList(pts.iter().map(|&(x, y)| IPoint { x, y }).collect()),
+        }
+    }
+
+    /// 疎な手描き画素枝（指定 Y 基準。非ゼロタイル充填率 ~6〜8%）。
+    fn push_sparse_pixel_branch_at_y(&mut self, y0: i64, seed_base: u64) -> PortRef {
+        let wi = i64::from(self.w);
+        let hi = i64::from(self.h);
+        let y0 = y0.clamp(4, (hi - 8).max(4));
+        let x0 = (wi / 20).max(2);
+        let x1 = (wi * 4 / 5).max(x0 + 4);
+        let dy_h = (hi / 100).max(1);
+        let dx_v = (wi / 30).max(2);
+        let dy_v = (hi / 5).max(4);
+        let blk = self.push(
+            "image.blank",
+            1,
+            json!({ "width": self.w, "height": self.h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+            vec![],
+            seed_base + 1,
+            None,
+        );
+        let painted = self.push(
+            "paint.actions",
+            1,
+            json!({ "actions": [
+                self.stroke(&[(x0, y0), (x1, (y0 + dy_h).min(hi - 1))], self.brush_sz, [235, 95, 55, 225]),
+                self.stroke(&[(wi / 2, y0), ((wi / 2 + dx_v).min(wi - 1), (y0 + dy_v).min(hi - 1))], self.brush_sz, [65, 165, 235, 215]),
+            ] }),
+            vec![PortRef::Node { id: blk }],
+            seed_base + 2,
+            None,
+        );
+        PortRef::Node { id: painted }
+    }
+
+    /// 疎な手描き画素枝（`idx % 8` 折り返しでキャンバス全域に分散。非ゼロタイル充填率 ~6〜8%）。
+    fn push_sparse_pixel_branch(&mut self, idx: usize, seed_base: u64) -> PortRef {
+        let hi = i64::from(self.h);
+        let slot = (idx % 8) as i64;
+        let y0 = (slot * 7 + 4) * hi / 64;
+        self.push_sparse_pixel_branch_at_y(y0, seed_base)
+    }
+
+    /// 疎な `Gray8` マスク枝（`idx % 8` 折り返しでキャンバス全域に分散）。
+    fn push_sparse_mask_branch(&mut self, idx: usize, seed_base: u64) -> PortRef {
+        let wi = i64::from(self.w);
+        let hi = i64::from(self.h);
+        let slot = (idx % 8) as i64;
+        let y0 = ((slot * 7 + 6) * hi / 64).clamp(4, (hi - 8).max(4));
+        let x0 = (wi / 16).max(2);
+        let x1 = (wi * 3 / 4).max(x0 + 4);
+        let dy_h = (hi / 80).max(1);
+        let mblk = self.push(
+            "image.blank",
+            1,
+            json!({ "width": self.w, "height": self.h, "format": "gray8", "color": [0, 0, 0, 255] }),
+            vec![],
+            seed_base + 1,
+            None,
+        );
+        let mp = self.push(
+            "paint.actions",
+            1,
+            json!({ "actions": [
+                self.stroke(&[(x0, y0), (x1, (y0 + dy_h).min(hi - 1))], self.mask_sz, [220, 220, 220, 255]),
+            ] }),
+            vec![PortRef::Node { id: mblk }],
+            seed_base + 2,
+            None,
+        );
+        PortRef::Node { id: mp }
+    }
+
+    /// 矩形 `Gray8` マスク枝（`mask.shape` v1：グループ内の移動・重なり領域を確実に覆う）。
+    fn push_rect_mask_branch(&mut self, x: i64, y: i64, rw: i64, rh: i64, seed: u64) -> PortRef {
+        let id = self.push(
+            "mask.shape",
+            1,
+            json!({
+                "kind": "rect",
+                "rect": {
+                    "x": x.max(0) * 256,
+                    "y": y.max(0) * 256,
+                    "w": rw.max(1) * 256,
+                    "h": rh.max(1) * 256,
+                },
+                "antialias": false,
+                "format": "gray8",
+            }),
+            vec![PortRef::Input { id: InputId(0) }],
+            seed,
+            None,
+        );
+        PortRef::Node { id }
+    }
+
+    /// 背骨上に下層の多レイヤー（疎画素・固定素材・調整、指定モード配列）を `count` 層積む。
+    fn push_lower_layers(&mut self, count: usize, modes: &[&str], seed_offset: u64) {
+        let wi = i64::from(self.w);
+        let hi = i64::from(self.h);
+        for i in 0..count {
+            let mode = modes[i % modes.len()];
+            let sb = seed_offset + (i as u64 + 1) * 100;
+            match i % 4 {
+                0 => {
+                    let top = self.push_sparse_pixel_branch(i, sb);
+                    let blend = self.push(
+                        "layer.blend",
+                        2,
+                        json!({ "mode": mode, "opacity": 0.82, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+                        vec![self.spine, top],
+                        sb + 20,
+                        Self::meta(&format!("画素 {i}"), LayerRole::Pixel),
+                    );
+                    self.spine = PortRef::Node { id: blend };
+                }
+                1 => {
+                    let ox = (wi / 6) + (i as i64) * 6;
+                    let oy = hi / 6;
+                    let blend = self.push(
+                        "layer.blend",
+                        2,
+                        json!({ "mode": mode, "opacity": 0.85, "offset": { "x": ox, "y": oy }, "composite": "over" }),
+                        vec![self.spine, PortRef::Input { id: InputId(1) }],
+                        sb + 20,
+                        Self::meta(&format!("画像 {i}"), LayerRole::Image),
+                    );
+                    self.spine = PortRef::Node { id: blend };
+                }
+                2 => {
+                    let toned = self.push(
+                        "adjust.tone",
+                        1,
+                        json!({ "contrast": 8.0, "highlights": -8.0, "shadows": 10.0 }),
+                        vec![self.spine],
+                        sb + 10,
+                        None,
+                    );
+                    let mask = self.push_sparse_mask_branch(i, sb + 12);
+                    let blend = self.push(
+                        "layer.blend",
+                        2,
+                        json!({ "mode": mode, "opacity": 0.78, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+                        vec![self.spine, PortRef::Node { id: toned }, mask],
+                        sb + 20,
+                        Self::meta(&format!("調整 {i}"), LayerRole::Adjustment),
+                    );
+                    self.spine = PortRef::Node { id: blend };
+                }
+                _ => {
+                    let ox = wi / 2;
+                    let oy = (hi / 3) + (i as i64) * 4;
+                    let blend = self.push(
+                        "layer.blend",
+                        2,
+                        json!({ "mode": mode, "opacity": 0.80, "offset": { "x": ox, "y": oy }, "composite": "over" }),
+                        vec![self.spine, PortRef::Input { id: InputId(2) }],
+                        sb + 20,
+                        Self::meta(&format!("画像B {i}"), LayerRole::Image),
+                    );
+                    self.spine = PortRef::Node { id: blend };
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> Result<Graph, EngineError> {
+        self.g.outputs[0].from = self.spine;
+        self.g.sort_dfs()?;
+        Ok(self.g)
+    }
+}
+
+/// M22 非通常合成モード（整数／浮動小数 HSL）10 レイヤー構成：下層 8 層＋最上段全面調整 `layer.blend` v2。
+fn build_m22_blend_mode_doc(
+    w: u32,
+    h: u32,
+    fixed1_hash: Digest,
+    fixed2_hash: Digest,
+    lower_modes: &[&str],
+    top_mode: &str,
+    top_opacity: f64,
+) -> Result<(Graph, NodeId), EngineError> {
+    let mut b = M22DocBuilder::new(w, h, fixed1_hash, fixed2_hash);
+    b.push_lower_layers(8, lower_modes, 1_000);
+    let top_exp = b.push(
+        "adjust.exposure",
+        1,
+        json!({ "ev": 0.20 }),
+        vec![b.spine],
+        9_001,
+        None,
+    );
+    let top_blend = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": top_mode, "opacity": top_opacity, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![b.spine, PortRef::Node { id: top_exp }],
+        9_002,
+        M22DocBuilder::meta("最上段調整", LayerRole::Adjustment),
+    );
+    b.spine = PortRef::Node { id: top_blend };
+    Ok((b.finish()?, top_exp))
+}
+
+/// M22 クリッピング鎖（§22.3 `ClippedBase`：疎 `B0`＋`L0_place`＋`atop` クリップ子 2 枚）10 レイヤー構成。
+fn build_m22_clip_doc(
+    w: u32,
+    h: u32,
+    fixed1_hash: Digest,
+    fixed2_hash: Digest,
+) -> Result<(Graph, NodeId), EngineError> {
+    let wi = i64::from(w);
+    let hi = i64::from(h);
+    let mut b = M22DocBuilder::new(w, h, fixed1_hash, fixed2_hash);
+    b.push_lower_layers(6, &["multiply", "screen", "overlay", "hardLight"], 2_000);
+
+    // §22.3 ClippedBase: B0（疎な透明キャンバス）→ L0_place → clip1(atop) → clip2(atop) → ClippedBase 代表
+    let b0 = b.push(
+        "image.blank",
+        1,
+        json!({ "width": w, "height": h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+        vec![],
+        9_101,
+        None,
+    );
+    let l0_place = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": wi / 6, "y": hi / 6 }, "composite": "over" }),
+        vec![PortRef::Node { id: b0 }, PortRef::Input { id: InputId(1) }],
+        9_102,
+        None,
+    );
+    let clip1 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "multiply", "opacity": 0.85, "offset": { "x": wi / 5, "y": hi / 5 }, "composite": "atop" }),
+        vec![PortRef::Node { id: l0_place }, PortRef::Input { id: InputId(2) }],
+        9_103,
+        M22DocBuilder::meta("クリップ子 1", LayerRole::Image),
+    );
+    // クリップ子 2 は基底 `l0_place`（[wi/6, wi*5/12) × [hi/6, hi*5/12)）を上下 2 本のストロークで広く横断しつつ
+    // 外側にも張り出させ、`atop` の内側 `softLight` 合成と外側クリップの両方を毎手実画素計算させる。
+    let clip2_blk = b.push(
+        "image.blank",
+        1,
+        json!({ "width": w, "height": h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+        vec![],
+        9_111,
+        None,
+    );
+    let clip2_x0 = (wi / 20).max(2);
+    let clip2_x1 = (wi * 4 / 5).max(clip2_x0 + 4);
+    let clip2_y1 = (hi / 5).clamp(4, (hi - 8).max(4));
+    let clip2_y2 = (hi / 3).clamp(4, (hi - 8).max(4));
+    let clip2_dy = (hi / 100).max(1);
+    let clip2_px = PortRef::Node {
+        id: b.push(
+            "paint.actions",
+            1,
+            json!({ "actions": [
+                b.stroke(&[(clip2_x0, clip2_y1), (clip2_x1, (clip2_y1 + clip2_dy).min(hi - 1))], b.brush_sz, [165, 115, 85, 235]),
+                b.stroke(&[(clip2_x0, clip2_y2), (clip2_x1, (clip2_y2 + clip2_dy).min(hi - 1))], b.brush_sz, [85, 135, 175, 225]),
+            ] }),
+            vec![PortRef::Node { id: clip2_blk }],
+            9_112,
+            None,
+        ),
+    };
+    let clip2_exp = b.push(
+        "adjust.exposure",
+        1,
+        json!({ "ev": 0.20 }),
+        vec![clip2_px],
+        9_115,
+        None,
+    );
+    let clip2 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "softLight", "opacity": 0.80, "offset": { "x": 0, "y": 0 }, "composite": "atop" }),
+        vec![PortRef::Node { id: clip1 }, PortRef::Node { id: clip2_exp }],
+        9_116,
+        M22DocBuilder::meta("クリップ子 2", LayerRole::Pixel),
+    );
+    let rep = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.92, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![b.spine, PortRef::Node { id: clip2 }],
+        9_120,
+        M22DocBuilder::meta("クリッピング基底", LayerRole::ClippedBase),
+    );
+    b.spine = PortRef::Node { id: rep };
+    Ok((b.finish()?, clip2_exp))
+}
+
+/// M22 分離グループ（§22.3 `IsolatedGroup`：透明下地内 3 子層＋マスク＋`hardLight`）10 レイヤー構成。
+fn build_m22_isolated_group_doc(
+    w: u32,
+    h: u32,
+    fixed1_hash: Digest,
+    fixed2_hash: Digest,
+) -> Result<(Graph, NodeId), EngineError> {
+    let wi = i64::from(w);
+    let hi = i64::from(h);
+    let mut b = M22DocBuilder::new(w, h, fixed1_hash, fixed2_hash);
+    b.push_lower_layers(6, &["multiply", "screen", "overlay", "color"], 3_000);
+
+    let g_blank = b.push(
+        "image.blank",
+        1,
+        json!({ "width": w, "height": h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+        vec![],
+        9_201,
+        None,
+    );
+    let c1 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.90, "offset": { "x": wi / 8, "y": hi / 8 }, "composite": "over" }),
+        vec![PortRef::Node { id: g_blank }, PortRef::Input { id: InputId(1) }],
+        9_202,
+        M22DocBuilder::meta("分離子 1", LayerRole::Image),
+    );
+    // 分離子 2 は分離子 1（[wi/8, wi*3/8) × [hi/8, hi*3/8)）の中央を横断する疎な画素枝とし、
+    // グループマスク `g_mask` は [wi/10, wi*7/10) × [hi/10, hi*7/10)（全面積の 36%）を広く覆って
+    // 内子 3（luminosity）と代表（hardLight）の双方が実画素を十分に合成する構成にする。
+    let c2_px = b.push_sparse_pixel_branch_at_y(hi / 4, 9_210);
+    let c2 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "screen", "opacity": 0.85, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![PortRef::Node { id: c1 }, c2_px],
+        9_215,
+        M22DocBuilder::meta("分離子 2", LayerRole::Pixel),
+    );
+    let c3_exp = b.push(
+        "adjust.exposure",
+        1,
+        json!({ "ev": 0.20 }),
+        vec![PortRef::Node { id: c2 }],
+        9_216,
+        None,
+    );
+    let c3 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "luminosity", "opacity": 0.85, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![PortRef::Node { id: c2 }, PortRef::Node { id: c3_exp }],
+        9_217,
+        M22DocBuilder::meta("分離子 3 調整", LayerRole::Adjustment),
+    );
+    let g_mask = b.push_rect_mask_branch(wi / 10, hi / 10, wi * 3 / 5, hi * 3 / 5, 9_220);
+    let rep_ox = (wi / 250).max(4);
+    let rep_oy = (hi / 250).max(4);
+    let rep = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "hardLight", "opacity": 0.88, "offset": { "x": rep_ox, "y": rep_oy }, "composite": "over" }),
+        vec![b.spine, PortRef::Node { id: c3 }, g_mask],
+        9_225,
+        M22DocBuilder::meta("分離グループ", LayerRole::IsolatedGroup),
+    );
+    b.spine = PortRef::Node { id: rep };
+    Ok((b.finish()?, c3_exp))
+}
+
+/// M22 通過グループ（§22.3 `PassThroughGroup` `composite = "mix"`＋マスク＋子 3 層）10 レイヤー構成。
+/// 返す `(graph, child1_blend, child2_blend)` は `Edit::SetMultiParams` による一括平行移動の対象ノード。
+fn build_m22_passthrough_group_doc(
+    w: u32,
+    h: u32,
+    fixed1_hash: Digest,
+    fixed2_hash: Digest,
+) -> Result<(Graph, NodeId, NodeId), EngineError> {
+    let wi = i64::from(w);
+    let hi = i64::from(h);
+    let mut b = M22DocBuilder::new(w, h, fixed1_hash, fixed2_hash);
+    b.push_lower_layers(6, &["multiply", "screen", "softLight", "overlay"], 4_000);
+
+    let g_entry = b.spine;
+    let ox1 = (wi / 6).max(8);
+    let oy1 = (hi / 6).max(8);
+    let c1 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "multiply", "opacity": 0.85, "offset": { "x": ox1, "y": oy1 }, "composite": "over" }),
+        vec![g_entry, PortRef::Input { id: InputId(1) }],
+        9_301,
+        M22DocBuilder::meta("通過子 1 画像", LayerRole::Image),
+    );
+    let ox2 = (wi / 12).max(4);
+    let oy2 = (hi / 12).max(4);
+    // 通過子 2 は初期 y0 = hi/6 に描き、`offset = (wi/12 + d, hi/12 + d)` 移動中もキャンバス内かつ
+    // 通過子 1（[wi/6 + d, wi*5/12 + d) × [hi/6 + d, hi*5/12 + d)）と広く重なり続ける位置に置く。
+    // グループマスク `g_mask` は [wi/10, wi*4/5) × [hi/10, hi*4/5)（全面積の 49%）を覆い、
+    // `c1`・`c2`・`c3`・`rep(composite="mix")` の全段が毎手実画素を合成するようにする。
+    let c2_px = b.push_sparse_pixel_branch_at_y(hi / 6, 9_310);
+    let c2 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "screen", "opacity": 0.80, "offset": { "x": ox2, "y": oy2 }, "composite": "over" }),
+        vec![PortRef::Node { id: c1 }, c2_px],
+        9_315,
+        M22DocBuilder::meta("通過子 2 画素", LayerRole::Pixel),
+    );
+    let c3_tone = b.push(
+        "adjust.tone",
+        1,
+        json!({ "contrast": 12.0, "highlights": -6.0, "shadows": 8.0 }),
+        vec![PortRef::Node { id: c2 }],
+        9_316,
+        None,
+    );
+    let c3 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.75, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![PortRef::Node { id: c2 }, PortRef::Node { id: c3_tone }],
+        9_317,
+        M22DocBuilder::meta("通過子 3 調整", LayerRole::Adjustment),
+    );
+    let g_mask = b.push_rect_mask_branch(wi / 10, hi / 10, wi * 7 / 10, hi * 7 / 10, 9_320);
+    let rep = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.86, "offset": { "x": 0, "y": 0 }, "composite": "mix" }),
+        vec![g_entry, PortRef::Node { id: c3 }, g_mask],
+        9_325,
+        M22DocBuilder::meta("通過グループ", LayerRole::PassThroughGroup),
+    );
+    b.spine = PortRef::Node { id: rep };
+    Ok((b.finish()?, c1, c2))
+}
+
+/// M22 全構造混載 20 レイヤー構成（非通常モード＋クリッピング鎖＋分離／通過グループ＋最上段 `softLight` 移動対象）。
+fn build_m22_20layer_combo_doc(
+    w: u32,
+    h: u32,
+    fixed1_hash: Digest,
+    fixed2_hash: Digest,
+) -> Result<(Graph, NodeId), EngineError> {
+    let wi = i64::from(w);
+    let hi = i64::from(h);
+    let mut b = M22DocBuilder::new(w, h, fixed1_hash, fixed2_hash);
+    // 1. 下層 12 層（整数・浮動小数・HSL 非通常モード混載）
+    b.push_lower_layers(
+        12,
+        &[
+            "multiply",
+            "screen",
+            "overlay",
+            "softLight",
+            "hardLight",
+            "color",
+            "luminosity",
+            "difference",
+        ],
+        5_000,
+    );
+    // 2. 中段クリッピング鎖（基底＋子 1＝2 層）
+    let b0 = b.push(
+        "image.blank",
+        1,
+        json!({ "width": w, "height": h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+        vec![],
+        9_401,
+        None,
+    );
+    let l0 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": wi / 8, "y": hi / 8 }, "composite": "over" }),
+        vec![PortRef::Node { id: b0 }, PortRef::Input { id: InputId(1) }],
+        9_402,
+        None,
+    );
+    let clip_child = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "overlay", "opacity": 0.75, "offset": { "x": wi / 6, "y": hi / 6 }, "composite": "atop" }),
+        vec![PortRef::Node { id: l0 }, PortRef::Input { id: InputId(2) }],
+        9_403,
+        M22DocBuilder::meta("中段クリップ子", LayerRole::Image),
+    );
+    let clip_rep = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.90, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![b.spine, PortRef::Node { id: clip_child }],
+        9_404,
+        M22DocBuilder::meta("中段クリップ基底", LayerRole::ClippedBase),
+    );
+    b.spine = PortRef::Node { id: clip_rep };
+
+    // 3. 中段通過グループ（子 2 層＋mix 代表）
+    let pt_entry = b.spine;
+    let pt_c1_px = b.push_sparse_pixel_branch(13, 9_410);
+    let pt_c1 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "screen", "opacity": 0.80, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![pt_entry, pt_c1_px],
+        9_415,
+        M22DocBuilder::meta("中段通過子 1", LayerRole::Pixel),
+    );
+    let pt_c2_exp = b.push(
+        "adjust.exposure",
+        1,
+        json!({ "ev": 0.12 }),
+        vec![PortRef::Node { id: pt_c1 }],
+        9_416,
+        None,
+    );
+    let pt_c2 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "color", "opacity": 0.70, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![PortRef::Node { id: pt_c1 }, PortRef::Node { id: pt_c2_exp }],
+        9_417,
+        M22DocBuilder::meta("中段通過子 2", LayerRole::Adjustment),
+    );
+    let pt_rep = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 }, "composite": "mix" }),
+        vec![pt_entry, PortRef::Node { id: pt_c2 }],
+        9_418,
+        M22DocBuilder::meta("中段通過グループ", LayerRole::PassThroughGroup),
+    );
+    b.spine = PortRef::Node { id: pt_rep };
+
+    // 4. 分離グループ（子 2 層＋代表）
+    let iso_blank = b.push(
+        "image.blank",
+        1,
+        json!({ "width": w, "height": h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+        vec![],
+        9_420,
+        None,
+    );
+    let iso_c1 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "opacity": 0.88, "offset": { "x": wi / 4, "y": hi / 4 }, "composite": "over" }),
+        vec![PortRef::Node { id: iso_blank }, PortRef::Input { id: InputId(2) }],
+        9_421,
+        M22DocBuilder::meta("分離子 A", LayerRole::Image),
+    );
+    let iso_c2_px = b.push_sparse_pixel_branch(14, 9_425);
+    let iso_c2 = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "multiply", "opacity": 0.80, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        vec![PortRef::Node { id: iso_c1 }, iso_c2_px],
+        9_428,
+        M22DocBuilder::meta("分離子 B", LayerRole::Pixel),
+    );
+    let iso_rep = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "luminosity", "opacity": 0.82, "offset": { "x": 12, "y": 8 }, "composite": "over" }),
+        vec![b.spine, PortRef::Node { id: iso_c2 }],
+        9_429,
+        M22DocBuilder::meta("中段分離グループ", LayerRole::IsolatedGroup),
+    );
+    b.spine = PortRef::Node { id: iso_rep };
+
+    // 5. 最上段 20 層目：移動ツール（V）ドラッグ対象の `softLight` 画像レイヤー
+    let top_ox = (wi / 5).max(8);
+    let top_oy = (hi / 5).max(8);
+    let top_blend = b.push(
+        "layer.blend",
+        2,
+        json!({ "mode": "softLight", "opacity": 0.85, "offset": { "x": top_ox, "y": top_oy }, "composite": "over" }),
+        vec![b.spine, PortRef::Input { id: InputId(1) }],
+        9_430,
+        M22DocBuilder::meta("最上段移動レイヤー", LayerRole::Image),
+    );
+    b.spine = PortRef::Node { id: top_blend };
+    Ok((b.finish()?, top_blend))
+}
+
 enum Mode {
     /// NFR-11 判定対象（判定スレッド数で合否を付ける）。
     Judged,
@@ -605,7 +1294,42 @@ fn preview_cases(
     let doc10_mid = build_multilayer_doc(w, h, fixed1_hash, fixed2_hash, 5, None, false, false)?;
     let doc20_top = build_multilayer_doc(w, h, fixed1_hash, fixed2_hash, 10, None, false, false)?;
 
-    // どのスイープも初期パラメータ（ev = 0.20, saturation = 8.0）を横切らず、40 回すべて互いに異なる値にする。
+    // M22 段 7：非通常合成モード（整数・浮動小数 HSL）・クリッピング鎖・分離グループ・通過グループ一括移動・20 層混載
+    let (doc10_int, int_node) = build_m22_blend_mode_doc(
+        w,
+        h,
+        fixed1_hash,
+        fixed2_hash,
+        &["multiply", "screen", "overlay", "hardLight", "difference"],
+        "overlay",
+        0.72,
+    )?;
+    let (doc10_hsl, hsl_node) = build_m22_blend_mode_doc(
+        w,
+        h,
+        fixed1_hash,
+        fixed2_hash,
+        &["softLight", "hue", "saturation", "luminosity", "color"],
+        "color",
+        0.78,
+    )?;
+    let (doc10_clip, clip_node) = build_m22_clip_doc(w, h, fixed1_hash, fixed2_hash)?;
+    let (doc10_iso, iso_node) = build_m22_isolated_group_doc(w, h, fixed1_hash, fixed2_hash)?;
+    let (doc10_pass, pass_c1, pass_c2) =
+        build_m22_passthrough_group_doc(w, h, fixed1_hash, fixed2_hash)?;
+    let (doc20_m22, m22_top_blend) = build_m22_20layer_combo_doc(w, h, fixed1_hash, fixed2_hash)?;
+
+    let wi = i64::from(w);
+    let hi = i64::from(h);
+    let pass_ox1 = (wi / 6).max(8);
+    let pass_oy1 = (hi / 6).max(8);
+    let pass_ox2 = (wi / 12).max(4);
+    let pass_oy2 = (hi / 12).max(4);
+    let top_ox = (wi / 5).max(8);
+    let top_oy = (hi / 5).max(8);
+
+    // どのスイープも初期パラメータ（ev = 0.20, saturation = 8.0, 初期 offset）を横切らず、40 回すべて互いに異なる値にする。
+    // offset 移動は段 2（1/4 縮小）でも毎手必ずキャッシュミスするよう 4 px 刻み（+4*(i+1)）で動かす。
     Ok(vec![
         PreviewCase {
             case: "photo-layers10-top",
@@ -662,6 +1386,97 @@ fn preview_cases(
             note: "背骨ピン保持で下層再計算 0 回",
             check_nfr16: false,
             expect_max_misses: Some(2),
+        },
+        PreviewCase {
+            case: "photo-layers10-blend-int-top",
+            item: "M22 10 レイヤー（非通常整数モード：乗算／スクリーン／オーバーレイ等）最上段全面 overlay 調整の 1 手",
+            graph: doc10_int,
+            adobe_primary: false,
+            node: int_node,
+            edit: set(int_node, "ev", |i| json!(0.25 + 0.01 * ((i % 200) as f64))),
+            mode: Mode::Judged,
+            note: "背骨ピン保持・全面 overlay 合成＋調整の 2 ノードのみ再計算",
+            check_nfr16: true,
+            expect_max_misses: Some(2),
+        },
+        PreviewCase {
+            case: "photo-layers10-blend-hsl-top",
+            item: "M22 10 レイヤー（非通常浮動小数・HSL モード：ソフトライト／カラー／輝度等）最上段全面 color 調整の 1 手",
+            graph: doc10_hsl,
+            adobe_primary: false,
+            node: hsl_node,
+            edit: set(hsl_node, "ev", |i| json!(0.25 + 0.01 * ((i % 200) as f64))),
+            mode: Mode::Judged,
+            note: "背骨ピン保持・全面 HSL color 合成＋調整の 2 ノードのみ再計算",
+            check_nfr16: true,
+            expect_max_misses: Some(2),
+        },
+        PreviewCase {
+            case: "photo-layers10-clip-top",
+            item: "M22 10 レイヤー（§22.3 ClippedBase 疎 B0＋L0_place＋atop クリップ子鎖）最上段クリップ子（softLight）の 1 手",
+            graph: doc10_clip,
+            adobe_primary: false,
+            node: clip_node,
+            edit: set(clip_node, "ev", |i| json!(-1.8 + 0.07 * ((i % 60) as f64))),
+            mode: Mode::Judged,
+            note: "背骨・クリップ基底・下位クリップ子はピン保持、上位クリップ子鎖のみ再計算",
+            check_nfr16: true,
+            expect_max_misses: Some(3),
+        },
+        PreviewCase {
+            case: "photo-layers10-group-iso",
+            item: "M22 10 レイヤー（§22.3 分離グループ IsolatedGroup＋マスク＋hardLight）内最上段子（luminosity）の 1 手",
+            graph: doc10_iso,
+            adobe_primary: false,
+            node: iso_node,
+            edit: set(iso_node, "ev", |i| json!(-1.8 + 0.07 * ((i % 60) as f64))),
+            mode: Mode::Judged,
+            note: "背骨・グループ内下位子・グループマスクはピン保持",
+            check_nfr16: true,
+            expect_max_misses: Some(3),
+        },
+        PreviewCase {
+            case: "photo-layers10-group-pass-move",
+            item: "M22 10 レイヤー（§22.3 通過グループ PassThroughGroup composite=mix）の SetMultiParams 一括移動 1 手",
+            graph: doc10_pass,
+            adobe_primary: false,
+            node: pass_c1,
+            edit: Arc::new(move |i| {
+                let d = ((i % 200) as i64 + 1) * 4;
+                Edit::SetMultiParams {
+                    updates: vec![
+                        NodeParamUpdate {
+                            node: pass_c1,
+                            key: "offset".into(),
+                            value: json!({ "x": pass_ox1 + d, "y": pass_oy1 + d }),
+                        },
+                        NodeParamUpdate {
+                            node: pass_c2,
+                            key: "offset".into(),
+                            value: json!({ "x": pass_ox2 + d, "y": pass_oy2 + d }),
+                        },
+                    ],
+                }
+            }),
+            mode: Mode::Judged,
+            note: "下層背骨・固定素材・疎画素・グループマスクはピン保持、通過グループ内のみ再合成",
+            check_nfr16: true,
+            expect_max_misses: Some(5),
+        },
+        PreviewCase {
+            case: "photo-layers20-m22-top",
+            item: "M22 20 レイヤー混載（非通常モード＋クリップ＋通過／分離グループ）最上段 softLight レイヤーの offset 移動 1 手",
+            graph: doc20_m22,
+            adobe_primary: false,
+            node: m22_top_blend,
+            edit: set(m22_top_blend, "offset", move |i| {
+                let d = ((i % 200) as i64 + 1) * 4;
+                json!({ "x": top_ox + d, "y": top_oy + d })
+            }),
+            mode: Mode::Judged,
+            note: "下層 19 層すべて背骨ピン保持・最上段 1 ノードのみ再計算",
+            check_nfr16: true,
+            expect_max_misses: Some(1),
         },
     ])
 }
@@ -1026,37 +1841,73 @@ mod tests {
     use super::*;
     use kura_engine::value::Raster;
 
-    /// すべての M20 プレビュースイープが初期値と一致せず（NodeCache ヒット混入ゼロ）、40 回すべて互いに異なり、
-    /// 最上段の枝の 1 手で下層背骨がピンヒットし再計算が 2 ノード以内（下層 0 再計算）であることを検証する。
+    /// すべての M20/M22 プレビュースイープが初期値と一致せず（NodeCache ヒット混入ゼロ）、40 回すべて互いに異なり、
+    /// 縮小段（PHOTO_LEVEL）で毎手必ず再計算（`misses >= 1`）かつ下層背骨がピンヒット（`misses <= expect_max_misses`）であることを検証する。
     #[test]
     fn preview_sweeps_never_hit_initial_params_and_keep_spine_hits() {
         let h1 = Digest([0x11; 32]);
         let h2 = Digest([0x22; 32]);
         let cases = preview_cases(120, 80, h1, h2).unwrap();
+        assert_eq!(cases.len(), 10, "M20 4 件＋M22 6 件の計 10 件");
         for pc in &cases {
-            let init_node = pc.graph.nodes.iter().find(|n| n.id == pc.node).unwrap();
             let mut seen = BTreeSet::new();
             for i in 0..40 {
-                let Edit::SetParam { key, value, .. } = (pc.edit)(i) else {
-                    panic!("{}: SetParam ではありません", pc.case);
-                };
-                let init_val = init_node.params.get(&key);
-                assert_ne!(
-                    Some(&value),
-                    init_val,
-                    "{}: i={i} で初期値と一致しキャッシュヒットします（{value}）",
-                    pc.case
-                );
-                let canon = serde_json::to_string(&value).unwrap();
+                let edit = (pc.edit)(i);
+                match &edit {
+                    Edit::SetParam { node, key, value } => {
+                        let init_node = pc
+                            .graph
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == *node)
+                            .unwrap_or_else(|| panic!("{}: ノード {node:?} がありません", pc.case));
+                        let init_val = init_node.params.get(key);
+                        assert_ne!(
+                            Some(value),
+                            init_val,
+                            "{}: i={i} で初期値と一致しキャッシュヒットします（{value}）",
+                            pc.case
+                        );
+                    }
+                    Edit::SetMultiParams { updates } => {
+                        assert!(
+                            !updates.is_empty(),
+                            "{}: i={i} の SetMultiParams が空です",
+                            pc.case
+                        );
+                        for u in updates {
+                            let init_node = pc
+                                .graph
+                                .nodes
+                                .iter()
+                                .find(|n| n.id == u.node)
+                                .unwrap_or_else(|| {
+                                    panic!("{}: ノード {:?} がありません", pc.case, u.node)
+                                });
+                            let init_val = init_node.params.get(&u.key);
+                            assert_ne!(
+                                Some(&u.value),
+                                init_val,
+                                "{}: i={i} の {:?}.{} で初期値と一致します（{}）",
+                                pc.case,
+                                u.node,
+                                u.key,
+                                u.value
+                            );
+                        }
+                    }
+                    other => panic!("{}: 想定外の手です: {other:?}", pc.case),
+                }
+                let canon = serde_json::to_string(&edit).unwrap();
                 assert!(
                     seen.insert(canon),
-                    "{}: i={i} で既出の値と重複しました（{value}）",
+                    "{}: i={i} で既出の手と重複しました（{edit:?}）",
                     pc.case
                 );
             }
         }
 
-        // 実際に縮小段（PHOTO_LEVEL）で 3 手ドラッグし、最上段ケースが下層 0 再計算（misses <= 2）であることを確かめる
+        // 実際に縮小段（PHOTO_LEVEL）で 3 手ドラッグし、毎手キャッシュミス >= 1 かつ下層ピン保持（misses <= expect_max_misses）を確かめる
         let rt = runtime(3, 3, Some(1 << 30)).unwrap();
         let photo = InputGen::Photo {
             w: 120,
@@ -1112,13 +1963,47 @@ mod tests {
                 (InputId(1), FingerprintedInput::new(f1.clone(), h1).unwrap()),
                 (InputId(2), FingerprintedInput::new(f2.clone(), h2).unwrap()),
             ]);
+            let view_digest = |pv: &kura_engine::render::region::PartialValue| -> Digest {
+                let Shape::Image {
+                    w: Dim::Exact(vw),
+                    h: Dim::Exact(vh),
+                    ..
+                } = pv.shape()
+                else {
+                    panic!("プレビュー出力が確定寸法の画像ではありません");
+                };
+                let bpp = pv.format().unwrap().bytes_per_pixel();
+                let mut buf = vec![0u8; (vw as usize) * (vh as usize) * bpp];
+                pv.read_rect(
+                    0,
+                    kura_engine::geom::IRect::new(0, 0, vw as u32, vh as u32),
+                    &mut buf,
+                )
+                .unwrap();
+                hash(&buf)
+            };
             let mut editor =
                 Editor::open_multi(&rt, &pc.graph, inputs, pc.node, PHOTO_LEVEL).unwrap();
-            for i in 0..3 {
+            // M1：初期出力と全スイープ手の出力画像ダイジェストが互いにすべて異なる（1 手たりとも空振りしない）ことを強制する
+            let init_out = editor.render(PHOTO_LEVEL).unwrap();
+            let mut digests = std::collections::BTreeSet::new();
+            digests.insert(view_digest(init_out.rendered.view.value()));
+            let steps = 4usize;
+            for i in 0..steps {
                 let out = editor
                     .step(Step::Preview((pc.edit)(i)), PHOTO_LEVEL)
                     .unwrap();
                 assert_eq!(out.level, PHOTO_LEVEL, "{}: 段 0 に落ちました", pc.case);
+                assert!(
+                    out.rendered.stats.misses >= 1,
+                    "{}: i={i} で段 {PHOTO_LEVEL} がキャッシュヒット（misses=0）しました",
+                    pc.case
+                );
+                assert!(
+                    digests.insert(view_digest(out.rendered.view.value())),
+                    "{}: i={i} の出力画像ダイジェストが初期状態または過去手と重複しました（空振り合成）",
+                    pc.case
+                );
                 if let Some(want) = pc.expect_max_misses {
                     assert!(
                         out.rendered.stats.misses <= want,
@@ -1136,6 +2021,12 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(
+                digests.len(),
+                1 + steps,
+                "{}: 出力ダイジェストの一意件数が不足しています",
+                pc.case
+            );
             if pc.adobe_primary {
                 // JPEG 往復後の ICC 保持と等倍キャッシュ経路の無警告も検証する
                 let codecs = kura_engine::codec::CodecSet::pinned();
@@ -1216,6 +2107,33 @@ mod tests {
             (5.0..=10.0).contains(&pct),
             "24MP 疎レイヤーの非ゼロタイル充填率 {pct:.2}% ({nonzero}/{total}) が 5〜10% の外です"
         );
+
+        // M22DocBuilder::push_sparse_pixel_branch の idx >= 8 折り返しでも非ゼロタイル率 5〜10%・非張り付きを維持する
+        for idx in [0usize, 7, 9, 14] {
+            let mut b = M22DocBuilder::new(6000, 4000, Digest([1; 32]), Digest([2; 32]));
+            let painted = b.push_sparse_pixel_branch(idx, 1000 + idx as u64 * 10);
+            b.g.outputs[0].from = painted;
+            b.g.inputs.clear();
+            let plan = engine.compile(&b.g, &BTreeMap::new()).unwrap();
+            let rendered = engine.render(&plan, &BTreeMap::new(), &NoMonitor).unwrap();
+            let Value::Image(img) = &rendered.outputs[0].value else {
+                panic!("M22 疎画素枝が画像ではありません");
+            };
+            let px: &Raster = &img.px;
+            let mut nz = 0u64;
+            for ty in 0..px.tiles_y() {
+                for tx in 0..px.tiles_x() {
+                    if !px.is_zero_tile(tx, ty) {
+                        nz += 1;
+                    }
+                }
+            }
+            let p = nz as f64 * 100.0 / total as f64;
+            assert!(
+                (5.0..=12.0).contains(&p),
+                "M22 疎画素枝 idx={idx} の非ゼロタイル率 {p:.2}% ({nz}/{total}) が想定範囲外です"
+            );
+        }
     }
 
     /// `--quick --only 16,28` が debug でも通り、NFR-28 記録（符号付き差・描画/符号化内訳含む）と NFR-16 が記録される。
@@ -1264,7 +2182,16 @@ mod tests {
                 "NFR-16 の照合 {case} が pass していません"
             );
         }
-        for case in ["photo-layers10-top", "photo-layers10-p3-top"] {
+        for case in [
+            "photo-layers10-top",
+            "photo-layers10-p3-top",
+            "photo-layers10-blend-int-top",
+            "photo-layers10-blend-hsl-top",
+            "photo-layers10-clip-top",
+            "photo-layers10-group-iso",
+            "photo-layers10-group-pass-move",
+            "photo-layers20-m22-top",
+        ] {
             assert!(
                 records
                     .iter()

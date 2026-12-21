@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -29,8 +29,8 @@ use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
     fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
-    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_model, fuzz_peaks,
-    fuzz_png_write, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
+    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_m22_args, fuzz_model,
+    fuzz_peaks, fuzz_png_write, fuzz_psd_layers, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -501,6 +501,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     // M20 段 1・段 8：枝分かれ・任意マスク・ダイヤモンド・スキーマ 4 作業色空間・固定素材・0 入力文書
     let [m20_blend_doc, m20_diamond_fixed_doc, m20_zero_input_doc] = m20_seed_docs();
     let [m21_diamond_doc, m21_fill_erase_doc, m21_paint_doc] = m21_seed_docs();
+    let [m22_modes_doc, m22_clip_doc, m22_groups_doc] = m22_seed_docs();
     vec![
         (
             "png",
@@ -665,6 +666,9 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m21_diamond_doc.to_canonical_json().unwrap(),
                 m21_fill_erase_doc.to_canonical_json().unwrap(),
                 m21_paint_doc.to_canonical_json().unwrap(),
+                m22_modes_doc.to_canonical_json().unwrap(),
+                m22_clip_doc.to_canonical_json().unwrap(),
+                m22_groups_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -684,6 +688,9 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m21_diamond_doc,
                 &m21_fill_erase_doc,
                 &m21_paint_doc,
+                &m22_modes_doc,
+                &m22_clip_doc,
+                &m22_groups_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -727,6 +734,16 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         (
             "m21_args",
             kura_engine::testing::m21_args::m21_args_seeds().unwrap(),
+        ),
+        // M22 段 7：layer.blend v2 全 20 モード×3 composite・Op::migrate(1)・スキーマ 5 NodeMeta・Edit::SetMultiParams（cargo-fuzz の対象も m22_args）
+        (
+            "m22_args",
+            kura_engine::testing::m22_args::m22_args_seeds().unwrap(),
+        ),
+        // M22 段 7：PSD/PSB レイヤー読み込み・1 パス一括口・psd-kura-enc/1 往復（cargo-fuzz の対象も psd_layers）
+        (
+            "psd_layers",
+            kura_engine::testing::psd_layers_fuzz::psd_layers_seeds(),
         ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
@@ -1044,6 +1061,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M22 段 7：スキーマ 5 NodeMeta＋layer.blend v2 非通常モード（overlay / color）＋通過グループ（composite=mix）レシピ
+    let m22_layer_recipe = Recipe::new(
+        "非通常合成と通過グループ".into(),
+        "スキーマ 5 NodeMeta・layer.blend v2 overlay/color・composite=mix".into(),
+        RecipeKind::Each,
+        m22_recipe_graph(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1060,6 +1086,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m19_auto_recipe,
         m20_branch_recipe,
         m21_mask_recipe,
+        m22_layer_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1475,6 +1502,10 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_m20_args(input)
     } else if target == "m21_args" {
         fuzz_m21_args(input)
+    } else if target == "m22_args" {
+        fuzz_m22_args(input)
+    } else if target == "psd_layers" {
+        fuzz_psd_layers(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1567,7 +1598,8 @@ fn long() {
 /// 対象の名前は、デコーダは `decode_<形式>`、自前のエンコーダは `encode_<形式>`、文書は `document`、文書の部品は `doc_parts`、3D モデルは `model_glb`、
 /// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
 /// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`、
-/// M21 の選択範囲とマスクの引数は `m21_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
+/// M21 の選択範囲とマスクの引数は `m21_args`、M22 のレイヤー合成・メタデータ・一括更新の引数は `m22_args`、
+/// PSD レイヤー読み書きは `psd_layers`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1585,6 +1617,8 @@ fn export_seeds() {
             || target == "m19_args"
             || target == "m20_args"
             || target == "m21_args"
+            || target == "m22_args"
+            || target == "psd_layers"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -2073,6 +2107,7 @@ fn m19_seeds_pass_their_targets() {
             .filter(|s| {
                 let text = String::from_utf8_lossy(s);
                 !text.contains("mask.")
+                    && !text.contains("\"meta\":")
                     && (text.contains("adjust.exposure")
                         || text.contains("filter.gaussian_blur")
                         || text.contains("adjust.auto_levels"))
@@ -2662,6 +2697,7 @@ fn m20_seeds_pass_their_targets() {
         .filter(|s| {
             let text = String::from_utf8_lossy(s);
             !text.contains("mask.")
+                && !text.contains("\"meta\":")
                 && (text.contains("layer.blend") || text.contains("color.convert"))
         })
         .collect();
@@ -2673,7 +2709,7 @@ fn m20_seeds_pass_their_targets() {
         .into_iter()
         .filter(|s| {
             let text = String::from_utf8_lossy(s);
-            !text.contains("mask.") && text.contains("layer.blend")
+            !text.contains("mask.") && !text.contains("\"meta\":") && text.contains("layer.blend")
         })
         .collect();
     assert_eq!(m20_recipes.len(), 1);
@@ -3140,6 +3176,460 @@ fn m21_seeds_pass_their_targets() {
         .collect();
     assert_eq!(m21_recipes.len(), 1);
     for s in &m21_recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
+    }
+}
+
+/// M22 のスキーマ 5 文書種（非通常合成モード＋`NodeMeta`、`ClippedBase`＋`atop`、`IsolatedGroup`＋`PassThroughGroup` `mix`）。
+fn m22_seed_docs() -> [Graph; 3] {
+    use kura_engine::doc::{InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
+
+    let meta = |name: &str, role: LayerRole, locked: bool| {
+        Some(NodeMeta {
+            name: Some(name.into()),
+            locked,
+            role: Some(role),
+        })
+    };
+
+    // 1. 非通常合成モード（overlay + softLight + color + luminosity）＋ NodeMeta
+    let m22_modes_doc = {
+        let mut g = Graph::new_single();
+        let in0 = PortRef::Input { id: InputId(0) };
+        g.nodes.push(Node {
+            id: NodeId(1),
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.35 }),
+            inputs: vec![in0],
+            seed: 1,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(2),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "overlay", "opacity": 0.75, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+            inputs: vec![in0, PortRef::Node { id: NodeId(1) }],
+            seed: 2,
+            enabled: true,
+            meta: meta("オーバーレイ調整", LayerRole::Adjustment, false),
+        });
+        g.nodes.push(Node {
+            id: NodeId(3),
+            op: "adjust.hsl".into(),
+            v: 1,
+            params: json!({ "mode": "adjust", "saturation": 18.0 }),
+            inputs: vec![PortRef::Node { id: NodeId(2) }],
+            seed: 3,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(4),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "color", "opacity": 0.6, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+            inputs: vec![PortRef::Node { id: NodeId(2) }, PortRef::Node { id: NodeId(3) }],
+            seed: 4,
+            enabled: true,
+            meta: meta("カラー仕上げ", LayerRole::Adjustment, true),
+        });
+        g.outputs[0].from = PortRef::Node { id: NodeId(4) };
+        g.next_id = 5;
+        g
+    };
+
+    // 2. §22.3 ClippedBase（疎な image.blank B0 ＋ L0_place ＋ atop クリップ子）
+    let m22_clip_doc = {
+        let mut g = Graph::new_single();
+        let in0 = PortRef::Input { id: InputId(0) };
+        g.nodes.push(Node {
+            id: NodeId(1),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 16, "height": 12, "format": "rgba8", "color": [0, 0, 0, 0] }),
+            inputs: vec![],
+            seed: 10,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(2),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 10, "height": 8, "format": "rgba8", "color": [220, 80, 40, 220] }),
+            inputs: vec![],
+            seed: 11,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(3),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": 2, "y": 2 }, "composite": "over" }),
+            inputs: vec![PortRef::Node { id: NodeId(1) }, PortRef::Node { id: NodeId(2) }],
+            seed: 12,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(4),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 16, "height": 12, "format": "rgba8", "color": [40, 140, 230, 200] }),
+            inputs: vec![],
+            seed: 13,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(5),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "softLight", "opacity": 0.85, "offset": { "x": 0, "y": 0 }, "composite": "atop" }),
+            inputs: vec![PortRef::Node { id: NodeId(3) }, PortRef::Node { id: NodeId(4) }],
+            seed: 14,
+            enabled: true,
+            meta: meta("クリップ子", LayerRole::Pixel, false),
+        });
+        g.nodes.push(Node {
+            id: NodeId(6),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "normal", "opacity": 0.9, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+            inputs: vec![in0, PortRef::Node { id: NodeId(5) }],
+            seed: 15,
+            enabled: true,
+            meta: meta("クリップ基底", LayerRole::ClippedBase, false),
+        });
+        g.outputs[0].from = PortRef::Node { id: NodeId(6) };
+        g.next_id = 7;
+        g
+    };
+
+    // 3. IsolatedGroup ＋ PassThroughGroup（composite = "mix"）
+    let m22_groups_doc = {
+        let mut g = Graph::new_single();
+        let in0 = PortRef::Input { id: InputId(0) };
+        g.nodes.push(Node {
+            id: NodeId(1),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 16, "height": 12, "format": "rgba8", "color": [0, 0, 0, 0] }),
+            inputs: vec![],
+            seed: 20,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(2),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 8, "height": 8, "format": "rgba8", "color": [200, 180, 60, 210] }),
+            inputs: vec![],
+            seed: 21,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(3),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "screen", "opacity": 0.8, "offset": { "x": 3, "y": 2 }, "composite": "over" }),
+            inputs: vec![PortRef::Node { id: NodeId(1) }, PortRef::Node { id: NodeId(2) }],
+            seed: 22,
+            enabled: true,
+            meta: meta("分離子", LayerRole::Pixel, false),
+        });
+        g.nodes.push(Node {
+            id: NodeId(4),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "multiply", "opacity": 0.85, "offset": { "x": 1, "y": 1 }, "composite": "over" }),
+            inputs: vec![in0, PortRef::Node { id: NodeId(3) }],
+            seed: 23,
+            enabled: true,
+            meta: meta("分離グループ", LayerRole::IsolatedGroup, false),
+        });
+        g.nodes.push(Node {
+            id: NodeId(5),
+            op: "adjust.tone".into(),
+            v: 1,
+            params: json!({ "contrast": 12.0 }),
+            inputs: vec![PortRef::Node { id: NodeId(4) }],
+            seed: 24,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(Node {
+            id: NodeId(6),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "luminosity", "opacity": 0.7, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+            inputs: vec![PortRef::Node { id: NodeId(4) }, PortRef::Node { id: NodeId(5) }],
+            seed: 25,
+            enabled: true,
+            meta: meta("通過内調整", LayerRole::Adjustment, false),
+        });
+        g.nodes.push(Node {
+            id: NodeId(7),
+            op: "layer.blend".into(),
+            v: 2,
+            params: json!({ "mode": "normal", "opacity": 0.9, "offset": { "x": 0, "y": 0 }, "composite": "mix" }),
+            inputs: vec![PortRef::Node { id: NodeId(4) }, PortRef::Node { id: NodeId(6) }],
+            seed: 26,
+            enabled: true,
+            meta: meta("通過グループ", LayerRole::PassThroughGroup, false),
+        });
+        g.outputs[0].from = PortRef::Node { id: NodeId(7) };
+        g.next_id = 8;
+        g
+    };
+
+    [m22_modes_doc, m22_clip_doc, m22_groups_doc]
+}
+
+/// M22 レシピ種用グラフ（スキーマ 5 `NodeMeta`・`layer.blend` v2 非通常モード・通過グループ `composite = "mix"`。固定素材なし）。
+fn m22_recipe_graph() -> Graph {
+    use kura_engine::doc::{InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
+    let mut g = Graph::new_single();
+    let in0 = PortRef::Input { id: InputId(0) };
+    g.nodes.push(Node {
+        id: NodeId(1),
+        op: "adjust.exposure".into(),
+        v: 1,
+        params: json!({ "ev": 0.25 }),
+        inputs: vec![in0],
+        seed: 1,
+        enabled: true,
+        meta: None,
+    });
+    g.nodes.push(Node {
+        id: NodeId(2),
+        op: "layer.blend".into(),
+        v: 2,
+        params: json!({ "mode": "overlay", "opacity": 0.7, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        inputs: vec![in0, PortRef::Node { id: NodeId(1) }],
+        seed: 2,
+        enabled: true,
+        meta: Some(NodeMeta {
+            name: Some("コントラスト重ね".into()),
+            locked: false,
+            role: Some(LayerRole::Adjustment),
+        }),
+    });
+    g.nodes.push(Node {
+        id: NodeId(3),
+        op: "adjust.hsl".into(),
+        v: 1,
+        params: json!({ "mode": "adjust", "saturation": 10.0 }),
+        inputs: vec![PortRef::Node { id: NodeId(2) }],
+        seed: 3,
+        enabled: true,
+        meta: None,
+    });
+    g.nodes.push(Node {
+        id: NodeId(4),
+        op: "layer.blend".into(),
+        v: 2,
+        params: json!({ "mode": "color", "opacity": 0.55, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+        inputs: vec![PortRef::Node { id: NodeId(2) }, PortRef::Node { id: NodeId(3) }],
+        seed: 4,
+        enabled: true,
+        meta: Some(NodeMeta {
+            name: Some("色調仕上げ".into()),
+            locked: false,
+            role: Some(LayerRole::Adjustment),
+        }),
+    });
+    g.nodes.push(Node {
+        id: NodeId(5),
+        op: "layer.blend".into(),
+        v: 2,
+        params: json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 }, "composite": "mix" }),
+        inputs: vec![in0, PortRef::Node { id: NodeId(4) }],
+        seed: 5,
+        enabled: true,
+        meta: Some(NodeMeta {
+            name: Some("仕上げグループ".into()),
+            locked: false,
+            role: Some(LayerRole::PassThroughGroup),
+        }),
+    });
+    g.outputs[0].from = PortRef::Node { id: NodeId(5) };
+    g.next_id = 6;
+    g
+}
+
+/// `m22_args` の凍結範囲判定（`out_of_frozen_range`）が v1/v2 の境界と登録済み `layer.blend` v2 例を正しく判定する（M22 段 7）。
+#[test]
+fn m22_args_frozen_range_sees_each_kind() {
+    use kura_engine::testing::m22_args::{BLEND_MODES_V2, out_of_frozen_range};
+    // v1: normal + offset + opacity のみ許可、composite や multiply は拒否
+    assert_eq!(
+        out_of_frozen_range(
+            1,
+            &json!({ "mode": "normal", "opacity": 0.5, "offset": { "x": 0, "y": 0 } })
+        ),
+        None
+    );
+    assert!(out_of_frozen_range(1, &json!({ "mode": "multiply" })).is_some());
+    assert!(out_of_frozen_range(1, &json!({ "composite": "over" })).is_some());
+    // v2: 全 20 モード許可、mix は normal & offset=(0,0) 限定
+    for m in BLEND_MODES_V2 {
+        assert_eq!(
+            out_of_frozen_range(
+                2,
+                &json!({ "mode": m, "opacity": 0.8, "offset": { "x": -1, "y": 2 }, "composite": "atop" })
+            ),
+            None
+        );
+    }
+    assert_eq!(
+        out_of_frozen_range(
+            2,
+            &json!({ "mode": "normal", "opacity": 0.5, "offset": { "x": 0, "y": 0 }, "composite": "mix" })
+        ),
+        None
+    );
+    assert_eq!(
+        out_of_frozen_range(
+            2,
+            &json!({ "mode": "overlay", "opacity": 0.75, "offset": { "x": -0.0, "y": 1 }, "composite": "over" })
+        ),
+        None
+    );
+    assert!(out_of_frozen_range(2, &json!({ "mode": "multiply", "composite": "mix" })).is_some());
+    assert!(
+        out_of_frozen_range(
+            2,
+            &json!({ "mode": "normal", "offset": { "x": 1, "y": 0 }, "composite": "mix" })
+        )
+        .is_some()
+    );
+    assert!(out_of_frozen_range(2, &json!({ "composite": "in" })).is_some());
+    assert!(out_of_frozen_range(2, &json!({ "opacity": 1.01 })).is_some());
+
+    let engine = kura_engine::Engine::new().unwrap();
+    let reg = engine
+        .registry()
+        .all()
+        .into_iter()
+        .find(|r| r.id() == "layer.blend" && r.version() == 2)
+        .unwrap();
+    let examples = reg.examples().unwrap();
+    assert!(examples.len() >= 20);
+    for ex in examples {
+        assert_eq!(out_of_frozen_range(2, &ex.params), None, "{}", ex.params);
+    }
+}
+
+/// M22 の全 4 系統の種がそれぞれ `Passed` と `Refused` の両方に届き、すべて確かめを通る（M22 段 7）。
+#[test]
+fn m22_args_seeds_reach_every_case() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::testing::m22_args::{
+        M22ArgsHead, M22Case, M22Outcome, m22_args_case, m22_args_seeds,
+    };
+    let mut passed: BTreeMap<M22Case, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<M22Case, usize> = BTreeMap::new();
+    for (i, s) in m22_args_seeds().unwrap().iter().enumerate() {
+        let case = M22ArgsHead::read(s).case();
+        let got = m22_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        match got {
+            M22Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
+            M22Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
+        }
+    }
+    for &case in &M22Case::ALL {
+        let p = passed.get(&case).copied().unwrap_or(0);
+        let r = refused.get(&case).copied().unwrap_or(0);
+        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
+        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+    }
+
+    // 回帰（C2）：生バイト列が JSON 構文インジェクションや重複キーを含んでも偽陽性パニックしない
+    for payload in [
+        br#"{},"enabled":false"#.as_slice(),
+        br#"{"name":"a","name":"b"}"#.as_slice(),
+    ] {
+        let mut raw = vec![
+            M22Case::NodeMetaSession.code(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        raw.extend_from_slice(payload);
+        let got = m22_args_case(&raw)
+            .unwrap_or_else(|e| panic!("NodeMeta インジェクション回帰が失敗: {e}"));
+        assert_eq!(got, M22Outcome::Refused);
+    }
+}
+
+/// `psd_layers` の種が `Parsed` と `Refused` の両方に届き、すべての種が確かめを通る（M22 段 7）。
+#[test]
+fn psd_layers_seeds_reach_parsed_and_refused() {
+    use kura_engine::testing::psd_layers_fuzz::{
+        PsdFuzzOutcome, psd_layers_case, psd_layers_seeds,
+    };
+    let mut parsed = 0usize;
+    let mut refused = 0usize;
+    for (i, s) in psd_layers_seeds().iter().enumerate() {
+        let got = psd_layers_case(s).unwrap_or_else(|e| panic!("psd_layers 種 {i}：{e}"));
+        match got {
+            PsdFuzzOutcome::Parsed => parsed += 1,
+            PsdFuzzOutcome::Refused => refused += 1,
+        }
+    }
+    assert!(
+        parsed >= 8,
+        "psd_layers Parsed 種が不足しています: {parsed}"
+    );
+    assert!(
+        refused >= 1,
+        "psd_layers Refused 種（66 段入れ子等）が届いていません"
+    );
+}
+
+/// document・doc_parts・recipe の M22 スキーマ 5 種がそれぞれの対象の確かめを通る（M22 段 7）。
+#[test]
+fn m22_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m22_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("\"meta\":"))
+        .collect();
+    assert_eq!(m22_docs.len(), 3);
+    for s in &m22_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m22_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("\"meta\":"))
+        .collect();
+    assert_eq!(m22_recipes.len(), 1);
+    for s in &m22_recipes {
         fuzz_recipe(s).unwrap();
     }
     for s in get("doc_parts") {
