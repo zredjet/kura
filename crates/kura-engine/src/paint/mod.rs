@@ -15,6 +15,8 @@ pub mod fill;
 pub mod list;
 pub mod mask;
 pub mod points;
+/// 柔らかい筆・柔らかい消しゴムの純整数規則（M23 段 1。docs/editing.md §23.2）。
+pub mod soft_brush;
 pub mod stroke;
 
 use std::sync::Arc;
@@ -32,10 +34,14 @@ use crate::imaging::pixels::{
 use crate::monitor::Monitor;
 use crate::value::{PixelFormat, Raster, Value};
 
+pub use crate::imaging::blend_w3c::SoftBlendMode;
 pub use fill::Connectivity;
 pub use list::{ActionList, ChunkedList};
 pub use mask::Mask;
 pub use points::{FixedPointList, MAX_PATH_SUBPATHS, MAX_PATH_VERTICES, PointList};
+pub use soft_brush::{
+    MAX_SOFT_BRUSH_SIZE, MAX_SOFT_BRUSH_SPACING, MIN_DAB_STEP, SoftBrush, SoftTool,
+};
 pub use stroke::{Brush, BrushShape};
 
 /// 道具。
@@ -90,19 +96,41 @@ pub enum PaintAction {
         contiguous: bool,
         frame: u32,
     },
+    /// 柔らかい筆・柔らかい消しゴム（`paint.actions` v2。M23 段 1。docs/editing.md §23.2）。
+    SoftStroke {
+        /// 道具の種別（柔らかい筆または柔らかい消しゴム）。
+        tool: SoftTool,
+        /// 筆の色（消しゴムは null）。
+        color: Option<PaintColor>,
+        /// 合成モード（消しゴム時は `Normal` のみ）。
+        blend: SoftBlendMode,
+        /// 柔らかい筆の形・大きさ・硬さ・間隔。
+        brush: SoftBrush,
+        /// 流量（1..=100 %）。
+        flow: u8,
+        /// 不透明度（1..=100 %）。
+        opacity: u8,
+        /// フレームの番号（画像は 0）。
+        frame: u32,
+        /// 固定小数点（`1/256 px`）の点列。
+        points: FixedPointList,
+    },
 }
 
 impl PaintAction {
     /// 動作のフレームの番号。
     pub fn frame(&self) -> u32 {
         match self {
-            Self::Stroke { frame, .. } | Self::Fill { frame, .. } => *frame,
+            Self::Stroke { frame, .. }
+            | Self::Fill { frame, .. }
+            | Self::SoftStroke { frame, .. } => *frame,
         }
     }
 
     /// 手間の見積もり。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限。
     /// - ストローク：道の点の数の上限 × 筆の画素の数 ＋ 画素の集合の大きさ（外接矩形と画像の重なり ÷ 64 語）＋ タイルの数。
     /// - 塗りつぶし：画像の画素の数（同じ色の画素を画像全体で照らす）。
+    /// - 柔らかい筆：ダブ総数 × `max((size + 2)^2, 64)` ＋ 外接面積 ÷ 4 ＋ タイル数。
     pub fn work(&self, w: u64, h: u64) -> u64 {
         match self {
             Self::Stroke { brush, points, .. } => {
@@ -120,12 +148,16 @@ impl PaintAction {
                 stamp.saturating_add(area / 64).saturating_add(tiles)
             }
             Self::Fill { .. } => w.saturating_mul(h).max(1),
+            Self::SoftStroke { brush, points, .. } => {
+                soft_brush::soft_stroke_work(&points.0, *brush, w, h)
+            }
         }
     }
 
     /// 動作 1 つを当てる間の作業領域の見積もり（値を除く。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限）。
     /// - ストローク：画素の集合（外接矩形と画像の重なり。上限の画像全体で数える）＋ 筆の形の画素の列 ＋ 点の写し。
     /// - 塗りつぶし：[`fill::fill_work`]（集合と、連結なら区間の待ち行列の上限）。
+    /// - 柔らかい筆：[`soft_brush::soft_stroke_work_bytes`]（疎 `u16` 累積タイル上限＋点列バイト）。
     pub fn work_bytes(&self, w: u64, h: u64) -> u64 {
         // 筆の形・点は (i64, i64) と IPoint（どちらも 16 バイト）
         const POINT: u64 = 16;
@@ -134,6 +166,9 @@ impl PaintAction {
                 .saturating_add(stroke::footprint_len(*brush).saturating_mul(POINT))
                 .saturating_add((points.0.len() as u64).saturating_mul(POINT)),
             Self::Fill { contiguous, .. } => fill::fill_work(w, h, *contiguous),
+            Self::SoftStroke { brush, points, .. } => {
+                soft_brush::soft_stroke_work_bytes(&points.0, *brush, w, h)
+            }
         }
     }
 
@@ -205,6 +240,18 @@ impl PaintAction {
                 }
                 color_ok(color, Blend::Replace)
             }
+            Self::SoftStroke {
+                tool,
+                color,
+                blend,
+                brush,
+                flow,
+                opacity,
+                points,
+                ..
+            } => soft_brush::check_soft_stroke(
+                fmt, *tool, *color, *blend, *brush, *flow, *opacity, points,
+            ),
         }
     }
 }
@@ -407,6 +454,20 @@ fn apply_one(
                 _ => None,
             };
             (mask, ink)
+        }
+        PaintAction::SoftStroke {
+            tool,
+            color,
+            blend,
+            brush,
+            flow,
+            opacity,
+            points,
+            ..
+        } => {
+            return soft_brush::apply_soft_stroke(
+                px, offset, *tool, *color, *blend, *brush, *flow, *opacity, &points.0, mon,
+            );
         }
     };
     match mask {

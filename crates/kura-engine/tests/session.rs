@@ -75,7 +75,8 @@ fn chain(nodes: &[(&str, J)]) -> Graph {
         decode: DecodeOptions::default(),
     });
     for (i, (op, params)) in nodes.iter().enumerate() {
-        g.push_linear(op, 1, params.clone(), i as u64 * 3).unwrap();
+        let v = if *op == "paint.actions" { 2 } else { 1 };
+        g.push_linear(op, v, params.clone(), i as u64 * 3).unwrap();
     }
     g
 }
@@ -1339,7 +1340,13 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
                 4 => ("image.crop", deep(MAX_DEPTH - 3 + below(r, 2) as usize)),
                 _ => ("image.flip", json!({})),
             };
-            let v = if chance(r, 8) { 99 } else { 1 };
+            let v = if chance(r, 8) {
+                99
+            } else if op == "paint.actions" {
+                2
+            } else {
+                1
+            };
             let extra_inputs = match below(r, 6) {
                 0 => vec![PortRef::Input { id: InputId(1) }],
                 1 => vec![PortRef::Input { id: InputId(7) }],
@@ -3107,7 +3114,8 @@ fn node_keys_are_equal_iff_the_canonical_nodes_are() {
     }
     let mut g = Graph::new_single();
     for (op, p, seed, _) in &nodes {
-        g.push_linear(op, 1, p.clone(), *seed).unwrap();
+        let v = engine.registry().current_version(op).unwrap();
+        g.push_linear(op, v, p.clone(), *seed).unwrap();
     }
     for (n, (_, _, _, enabled)) in g.nodes.iter_mut().zip(&nodes) {
         n.enabled = *enabled;

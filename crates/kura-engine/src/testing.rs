@@ -2183,9 +2183,20 @@ mod tests {
                 .as_array()
                 .is_some_and(|a| a.len() >= 2)
             {
-                let g = single_node_graph("paint.actions", 1, ex.params.clone()).unwrap();
+                let g =
+                    single_node_graph("paint.actions", op.version(), ex.params.clone()).unwrap();
                 let raw = g.to_canonical_json().unwrap();
                 assert_eq!(fuzz_document(&raw), Ok(()), "{}", ex.name);
+                // v1 互換動作だけの例は v1 からの追記（自動昇格）でも一致することを確認
+                let v1_only = ex.params["actions"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .all(|x| matches!(x["type"].as_str(), Some("stroke" | "fill")))
+                });
+                if v1_only {
+                    let g1 = single_node_graph("paint.actions", 1, ex.params.clone()).unwrap();
+                    let raw1 = g1.to_canonical_json().unwrap();
+                    assert_eq!(fuzz_document(&raw1), Ok(()), "{} (v1)", ex.name);
+                }
                 checked += 1;
             }
         }

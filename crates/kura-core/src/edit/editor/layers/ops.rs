@@ -2323,6 +2323,26 @@ fn shift_paint_actions(raw: &[Json], dx: i64, dy: i64) -> Result<Vec<Json>, Edit
                     at.x = nx;
                     at.y = ny;
                 }
+                PaintAction::SoftStroke { points, .. } => {
+                    let fdx = dx
+                        .checked_mul(kura_engine::geom::FIXED_SCALE)
+                        .ok_or_else(|| invalid("描画座標が範囲外です"))?;
+                    let fdy = dy
+                        .checked_mul(kura_engine::geom::FIXED_SCALE)
+                        .ok_or_else(|| invalid("描画座標が範囲外です"))?;
+                    for pt in &mut points.0 {
+                        let nx =
+                            pt.x.checked_add(fdx)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("描画座標が範囲外です"))?;
+                        let ny =
+                            pt.y.checked_add(fdy)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("描画座標が範囲外です"))?;
+                        pt.x = nx;
+                        pt.y = ny;
+                    }
+                }
             }
         }
         let val = serde_json::to_value(&action)

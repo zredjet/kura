@@ -21,6 +21,9 @@ use serde_json::json;
 
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::geom::{IPoint, IRect, Size, coord_ok};
+use crate::imaging::blend_w3c::{
+    self, SoftBlendMode, blend_channel_int as blend_channel_int_w3c, round_div,
+};
 use crate::imaging::pixels::{self, up8};
 use crate::mapping::{IntAffine, SpaceMap, TimeMap};
 use crate::math;
@@ -91,13 +94,33 @@ impl LayerBlendMode {
         Self::Luminosity,
     ];
 
+    /// 整数 15 モードなら共有の [`SoftBlendMode`] へ変換し、浮動小数 5 モードなら `None`。
+    #[inline]
+    pub const fn to_int_mode(self) -> Option<SoftBlendMode> {
+        match self {
+            Self::Normal => Some(SoftBlendMode::Normal),
+            Self::Darken => Some(SoftBlendMode::Darken),
+            Self::Multiply => Some(SoftBlendMode::Multiply),
+            Self::ColorBurn => Some(SoftBlendMode::ColorBurn),
+            Self::LinearBurn => Some(SoftBlendMode::LinearBurn),
+            Self::Lighten => Some(SoftBlendMode::Lighten),
+            Self::Screen => Some(SoftBlendMode::Screen),
+            Self::ColorDodge => Some(SoftBlendMode::ColorDodge),
+            Self::LinearDodge => Some(SoftBlendMode::LinearDodge),
+            Self::Overlay => Some(SoftBlendMode::Overlay),
+            Self::HardLight => Some(SoftBlendMode::HardLight),
+            Self::Difference => Some(SoftBlendMode::Difference),
+            Self::Exclusion => Some(SoftBlendMode::Exclusion),
+            Self::Subtract => Some(SoftBlendMode::Subtract),
+            Self::Divide => Some(SoftBlendMode::Divide),
+            Self::SoftLight | Self::Hue | Self::Saturation | Self::Color | Self::Luminosity => None,
+        }
+    }
+
     /// 浮動小数（`Numeric::Float`）を使う 5 モードなら `true`、整数 15 モードなら `false`。
     #[inline]
     pub const fn is_float(self) -> bool {
-        matches!(
-            self,
-            Self::SoftLight | Self::Hue | Self::Saturation | Self::Color | Self::Luminosity
-        )
+        self.to_int_mode().is_none()
     }
 }
 
@@ -305,12 +328,6 @@ fn runtime_out_format(
     combine_format(is_16, is_color, has_alpha)
 }
 
-/// 整数丸め除算：`⌊(2n + d) / (2d)⌋`（`u64` 非オーバーフロー範囲専用）。
-#[inline]
-fn round_div(n: u64, d: u64) -> u64 {
-    (2 * n + d) / (2 * d)
-}
-
 /// 不透明度（`0.0..=1.0`）の整数化：`⌊opacity * 65535 + 0.5⌋ ∈ [0, 65535]`。
 #[inline]
 pub(crate) fn opacity_u16(opacity: f64) -> u64 {
@@ -329,71 +346,6 @@ fn effective_alpha(t_a: u32, o: u64, m: u64) -> u64 {
         const D2: u128 = 65_535 * 65_535;
         let num = u128::from(t_a) * u128::from(o) * u128::from(m);
         ((2 * num + D2) / (2 * D2)) as u64
-    }
-}
-
-/// 整数 15 モードのチャンネル独立合成式 $B(b, s) \in [0, M]$（docs/editing.md §22.1）。
-#[inline]
-fn blend_channel_int(mode: LayerBlendMode, b: u64, s: u64, max: u64) -> u64 {
-    match mode {
-        LayerBlendMode::Normal => s,
-        LayerBlendMode::Darken => b.min(s),
-        LayerBlendMode::Multiply => round_div(b * s, max),
-        LayerBlendMode::ColorBurn => {
-            if b == max {
-                max
-            } else if s == 0 {
-                0
-            } else {
-                max - max.min(round_div((max - b) * max, s))
-            }
-        }
-        LayerBlendMode::LinearBurn => (b + s).saturating_sub(max),
-        LayerBlendMode::Lighten => b.max(s),
-        LayerBlendMode::Screen => b + s - round_div(b * s, max),
-        LayerBlendMode::ColorDodge => {
-            if b == 0 {
-                0
-            } else if s == max {
-                max
-            } else {
-                max.min(round_div(b * max, max - s))
-            }
-        }
-        LayerBlendMode::LinearDodge => max.min(b + s),
-        LayerBlendMode::HardLight => {
-            if 2 * s <= max {
-                round_div(b * (2 * s), max)
-            } else {
-                let s2 = 2 * s - max;
-                b + s2 - round_div(b * s2, max)
-            }
-        }
-        LayerBlendMode::Overlay => {
-            if 2 * b <= max {
-                round_div(s * (2 * b), max)
-            } else {
-                let b2 = 2 * b - max;
-                s + b2 - round_div(s * b2, max)
-            }
-        }
-        LayerBlendMode::Difference => b.abs_diff(s),
-        LayerBlendMode::Exclusion => b + s - round_div(2 * b * s, max),
-        LayerBlendMode::Subtract => b.saturating_sub(s),
-        LayerBlendMode::Divide => {
-            if b == 0 {
-                0
-            } else if s == 0 {
-                max
-            } else {
-                max.min(round_div(b * max, s))
-            }
-        }
-        LayerBlendMode::SoftLight
-        | LayerBlendMode::Hue
-        | LayerBlendMode::Saturation
-        | LayerBlendMode::Color
-        | LayerBlendMode::Luminosity => s,
     }
 }
 
@@ -487,11 +439,11 @@ fn set_sat(c: [f64; 3], s: f64) -> [f64; 3] {
 /// 全 20 合成モードの RGB 色混合結果 $B(C_b, C_s) \in [0, M]^3$。
 #[inline]
 fn blend_rgb(mode: LayerBlendMode, b: [u32; 4], t: [u32; 4], max: u64) -> [u64; 3] {
-    if !mode.is_float() {
+    if let Some(int_mode) = mode.to_int_mode() {
         return [
-            blend_channel_int(mode, u64::from(b[0]), u64::from(t[0]), max),
-            blend_channel_int(mode, u64::from(b[1]), u64::from(t[1]), max),
-            blend_channel_int(mode, u64::from(b[2]), u64::from(t[2]), max),
+            blend_channel_int_w3c(int_mode, u64::from(b[0]), u64::from(t[0]), max),
+            blend_channel_int_w3c(int_mode, u64::from(b[1]), u64::from(t[1]), max),
+            blend_channel_int_w3c(int_mode, u64::from(b[2]), u64::from(t[2]), max),
         ];
     }
     let mf = max as f64;
@@ -591,47 +543,12 @@ fn blend_over(
     if a_s == 0 {
         return b;
     }
-    let a_b = u64::from(b[3]);
     // 規則 2：透明下地（a_b == 0）は全モードで top の色そのまま
-    if a_b == 0 {
+    if b[3] == 0 {
         return [t[0], t[1], t[2], a_s as u32];
     }
     let bl = blend_rgb(mode, b, t, max);
-    // 規則 3：不透明下地（a_b == M）
-    if a_b == max {
-        if a_s == max {
-            return [bl[0] as u32, bl[1] as u32, bl[2] as u32, max as u32];
-        }
-        let inv = max - a_s;
-        return [
-            round_div(bl[0] * a_s + u64::from(b[0]) * inv, max) as u32,
-            round_div(bl[1] * a_s + u64::from(b[1]) * inv, max) as u32,
-            round_div(bl[2] * a_s + u64::from(b[2]) * inv, max) as u32,
-            max as u32,
-        ];
-    }
-    // 規則 4：一般（0 < a_b < M かつ 0 < a_s <= M）
-    // mode == Normal かつ a_s == M のとき、w_src + w_both = M^2、w_base = 0 で t そのままに恒等一致。
-    let w_src = a_s * (max - a_b);
-    let w_both = a_s * a_b;
-    let w_base = a_b * (max - a_s);
-    let w_out = w_src + w_both + w_base;
-    let a_out = round_div(w_out, max) as u32;
-    [
-        round_div(
-            u64::from(t[0]) * w_src + bl[0] * w_both + u64::from(b[0]) * w_base,
-            w_out,
-        ) as u32,
-        round_div(
-            u64::from(t[1]) * w_src + bl[1] * w_both + u64::from(b[1]) * w_base,
-            w_out,
-        ) as u32,
-        round_div(
-            u64::from(t[2]) * w_src + bl[2] * w_both + u64::from(b[2]) * w_base,
-            w_out,
-        ) as u32,
-        a_out,
-    ]
+    blend_w3c::composite_over_with_bl(b, [t[0], t[1], t[2]], bl, a_s, max)
 }
 
 /// 1 画素の `composite = "atop"` 合成（クリッピング・全 20 モード・W3C Straight Alpha）。

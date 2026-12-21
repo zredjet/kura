@@ -3225,3 +3225,117 @@ fn e73_reg_r2_m1_external_png_draft_only_undo_and_s29_not_found() {
     close(&env.engine, sr);
     assert_consistent(&env.lib);
 }
+
+/// M23 段 1：`Step::Paint` でオフセット付き画素レイヤーへ `PaintAction::SoftStroke` を描くとき、
+/// `1/256 px` 固定小数点座標が `(-ox * 256, -oy * 256)` で正しく逆写像されて指定キャンバス座標に描かれること。
+#[test]
+fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
+    use kura_engine::geom::FIXED_SCALE;
+    use kura_engine::paint::{FixedPointList, SoftBlendMode, SoftBrush, SoftTool};
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(48, 48, [10, 20, 30, 255], None),
+        48,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let s = &opened.session;
+
+    let px = env
+        .ok_step(
+            s,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("ソフト筆".into()),
+            }],
+        )
+        .created[0];
+    // レイヤーを (+10, +6) 平行移動した状態でキャンバス座標 (24.5, 20.5) に柔らかい筆を打つ
+    env.ok_step(
+        s,
+        vec![Step::SetLayerTransform {
+            layer: px,
+            offset: Some(IPoint { x: 10, y: 6 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let soft = serde_json::to_value(PaintAction::SoftStroke {
+        tool: SoftTool::Brush,
+        color: Some(PaintColor::Rgba([240, 60, 20, 255])),
+        blend: SoftBlendMode::Normal,
+        brush: SoftBrush {
+            shape: BrushShape::Circle,
+            size: 6,
+            hardness: 100,
+            spacing: 25,
+        },
+        flow: 100,
+        opacity: 100,
+        frame: 0,
+        points: FixedPointList(vec![IPoint {
+            x: 24 * FIXED_SCALE + 128,
+            y: 20 * FIXED_SCALE + 128,
+        }]),
+    })
+    .unwrap();
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![soft],
+            target_layer: Some(px),
+        }],
+    );
+
+    assert_eq!(
+        env.sample_rgba(s, 24, 20),
+        [240, 60, 20, 255],
+        "逆写像後の柔らかい筆がキャンバス座標 (24, 20) へ描かれること"
+    );
+    assert_eq!(
+        env.sample_rgba(s, 34, 26),
+        [10, 20, 30, 255],
+        "二重オフセット先 (34, 26) は背景色のまま"
+    );
+
+    // 柔らかい消しゴムで同じキャンバス座標 (24.5, 20.5) を消去すると背景色に戻る
+    let erase = serde_json::to_value(PaintAction::SoftStroke {
+        tool: SoftTool::Eraser,
+        color: None,
+        blend: SoftBlendMode::Normal,
+        brush: SoftBrush {
+            shape: BrushShape::Circle,
+            size: 10,
+            hardness: 100,
+            spacing: 25,
+        },
+        flow: 100,
+        opacity: 100,
+        frame: 0,
+        points: FixedPointList(vec![IPoint {
+            x: 24 * FIXED_SCALE + 128,
+            y: 20 * FIXED_SCALE + 128,
+        }]),
+    })
+    .unwrap();
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![erase],
+            target_layer: Some(px),
+        }],
+    );
+    assert_eq!(
+        env.sample_rgba(s, 24, 20),
+        [10, 20, 30, 255],
+        "柔らかい消しゴムも同じ逆写像座標で消去できること"
+    );
+
+    close(&env.engine, s);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
