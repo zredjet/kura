@@ -193,8 +193,10 @@ fn estimate_rle_headroom(graph: &Graph, output: OutputId, canvas_frame: u64) -> 
         return canvas_frame.min(MAX_PSD_FILE_BYTES);
     };
     let by_id: BTreeMap<NodeId, &Node> = graph.nodes.iter().map(|n| (n.id, n)).collect();
-    let mut full_frame_layers: u64 =
-        u64::from(!is_transparent_blank_node(parsed.root_input, &by_id));
+    let mut full_frame_layers: u64 = u64::from(!is_transparent_blank_node(
+        parsed.root_effective_entry(),
+        &by_id,
+    ));
     let mut other_layers: u64 = 0;
 
     let mut stack: Vec<NodeId> = Vec::new();
@@ -854,8 +856,9 @@ impl LayerExportCx<'_> {
             self.sync_rle_lease()?;
             bidx + 1
         } else {
-            if !self.is_transparent_blank(parsed.root_input, &by_id) {
-                let bg_img = self.render_port(parsed.root_input, None)?;
+            let bg_port = parsed.root_effective_entry();
+            if !self.is_transparent_blank(bg_port, &by_id) {
+                let bg_img = self.render_port(bg_port, None)?;
                 self.enc.push_layer(
                     &PsdLayerMeta {
                         name: "背景".to_string(),

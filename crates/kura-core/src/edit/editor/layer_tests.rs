@@ -479,7 +479,7 @@ fn e73_four_layer_kinds_tree_meta_and_standalone_promotion() {
         },
         Step::Paint {
             actions: vec![pen_stroke(&[(4, 4)], [255, 0, 0, 255], 4)],
-            target_layer: Some(px_id),
+            target: PaintTarget::Layer(px_id),
         },
         Step::AddLayerMask {
             layer: px_id,
@@ -1001,7 +1001,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(20, 22)], [255, 0, 0, 255], 4)],
-            target_layer: Some(px_l),
+            target: PaintTarget::Layer(px_l),
         }],
     );
     assert_eq!(env.sample_rgba(s, 20, 22), [255, 0, 0, 255]);
@@ -1031,7 +1031,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(25, 25)], [0, 255, 0, 255], 2)],
-            target_layer: Some(px_l),
+            target: PaintTarget::Layer(px_l),
         }],
     );
     let paint2_id = paint_after_rz.created[0];
@@ -1223,7 +1223,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(4, 4), (20, 4)], [250, 200, 10, 255], 6)],
-            target_layer: Some(l1),
+            target: PaintTarget::Layer(l1),
         }],
     );
     let l2 = env
@@ -1260,7 +1260,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(28, 28)], [0, 255, 128, 255], 2)],
-            target_layer: Some(merged_id),
+            target: PaintTarget::Layer(merged_id),
         }],
     );
     assert_eq!(env.sample_rgba(s, 28, 28), [0, 255, 128, 255]);
@@ -1379,7 +1379,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(2, 2)], [255, 255, 0, 255], 4)],
-            target_layer: Some(l_extra),
+            target: PaintTarget::Layer(l_extra),
         }],
     );
     env.ok_step(s, vec![Step::FlattenLayers]);
@@ -1402,7 +1402,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(30, 30)], [0, 128, 255, 255], 2)],
-            target_layer: None,
+            target: PaintTarget::BackboneTail,
         }],
     );
     let ow2 = save(&env.env(), s, SaveMode::Overwrite, None).unwrap();
@@ -1438,14 +1438,14 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s2,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(10, 10)], [255, 0, 255, 255], 4)],
-            target_layer: Some(m1),
+            target: PaintTarget::Layer(m1),
         }],
     );
     env.ok_step(
         s2,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 16)], [0, 255, 255, 255], 4)],
-            target_layer: Some(m2),
+            target: PaintTarget::Layer(m2),
         }],
     );
     let before_ml = env.render_full_rgba(s2, 32, 32);
@@ -1491,7 +1491,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s16,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(8, 8)], [200, 100, 50, 255], 4)],
-            target_layer: Some(p16),
+            target: PaintTarget::Layer(p16),
         }],
     );
     let before16 = env.render_full_rgba(s16, 16, 16);
@@ -1593,7 +1593,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(4, 4)], [255, 0, 0, 255], 4)],
-            target_layer: Some(p1),
+            target: PaintTarget::Layer(p1),
         }],
     );
     // 選択範囲を作成してから平坦化
@@ -1631,7 +1631,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(24, 24)], [0, 255, 0, 255], 4)],
-            target_layer: None,
+            target: PaintTarget::BackboneTail,
         }],
     );
     assert_eq!(env.sample_rgba(s, 24, 24), [0, 255, 0, 255]);
@@ -1890,7 +1890,7 @@ fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(10, 10)], [255, 255, 255, 255], 2)],
-            target_layer: Some(clip_child),
+            target: PaintTarget::Layer(clip_child),
         }],
     );
     let blue_layer = env
@@ -1907,7 +1907,7 @@ fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 16)], [10, 20, 220, 255], 64)],
-            target_layer: Some(blue_layer),
+            target: PaintTarget::Layer(blue_layer),
         }],
     );
     // img_clip_base（ClippedBase, prev == Input(1)）を青全面レイヤーの上（at = 1）へ移動
@@ -2076,7 +2076,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(32, 32)], [200, 0, 0, 255], 128)],
-            target_layer: Some(g_child),
+            target: PaintTarget::Layer(g_child),
         }],
     );
     // G に offset=(10, 8) と resize=(48, 48) を設定（キャンバス上 [10..58, 8..56] が赤になる）
@@ -2102,7 +2102,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(20, 20)], [0, 0, 255, 255], 2)],
-            target_layer: Some(g_child),
+            target: PaintTarget::Layer(g_child),
         }],
     );
     assert!(
@@ -2128,7 +2128,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(20, 20)], [0, 255, 0, 255], 4)],
-            target_layer: Some(l1),
+            target: PaintTarget::Layer(l1),
         }],
     );
     assert_eq!(
@@ -2286,14 +2286,14 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(8, 8)], [240, 60, 20, 255], 4)],
-                target_layer: Some(p1),
+                target: PaintTarget::Layer(p1),
             }],
         );
         env.ok_step(
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(16, 16)], [20, 220, 120, 255], 4)],
-                target_layer: Some(p2),
+                target: PaintTarget::Layer(p2),
             }],
         );
         let merged_id = env.ok_step(s, vec![Step::MergeDown { layer: p2 }]).created[0];
@@ -2383,14 +2383,14 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(12, 12)], [255, 200, 0, 255], 4)],
-                target_layer: Some(q1),
+                target: PaintTarget::Layer(q1),
             }],
         );
         env.ok_step(
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(20, 20)], [0, 180, 255, 255], 4)],
-                target_layer: Some(q2),
+                target: PaintTarget::Layer(q2),
             }],
         );
         let expected_pixels = env.render_full_rgba(s, 32, 32);
@@ -2465,7 +2465,7 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(6, 6)], [255, 80, 120, 255], 4)],
-                target_layer: Some(r1),
+                target: PaintTarget::Layer(r1),
             }],
             &Viewport::whole(),
         )
@@ -2770,7 +2770,7 @@ fn e73_reg_m2_ungroup_rejects_resized_isolated_and_promotes_standalone_in_clip()
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 16)], [100, 100, 100, 255], 16)],
-            target_layer: Some(base),
+            target: PaintTarget::Layer(base),
         }],
     );
     let g_clip = env
@@ -2886,7 +2886,7 @@ fn e73_reg_m3_and_minor4_pass_through_mask_paint_wand_and_dpi_preservation() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(24, 24)], [230, 30, 30, 255], 96)],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
     env.ok_step(
@@ -3021,7 +3021,7 @@ fn e73_reg_m3_and_minor4_pass_through_mask_paint_wand_and_dpi_preservation() {
         sd,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(10, 10)], [255, 255, 0, 255], 4)],
-            target_layer: Some(lp),
+            target: PaintTarget::Layer(lp),
         }],
     );
     env.ok_step(sd, vec![Step::FlattenLayers]);
@@ -3192,14 +3192,14 @@ fn e73_reg_r2_m1_external_png_draft_only_undo_and_s29_not_found() {
         sr,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(24, 24)], [0, 200, 255, 255], 4)],
-            target_layer: Some(p1),
+            target: PaintTarget::Layer(p1),
         }],
     );
     env.ok_step(
         sr,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(26, 26)], [255, 200, 0, 255], 4)],
-            target_layer: Some(p2),
+            target: PaintTarget::Layer(p2),
         }],
     );
     let _merged_p = env.ok_step(sr, vec![Step::MergeDown { layer: p2 }]).created[0];
@@ -3287,7 +3287,7 @@ fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
         s,
         vec![Step::Paint {
             actions: vec![soft],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
 
@@ -3326,7 +3326,7 @@ fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
         s,
         vec![Step::Paint {
             actions: vec![erase],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
     assert_eq!(
@@ -3408,7 +3408,7 @@ fn m23_stage2_gradient_on_offset_pixel_layer_shifts_endpoints() {
         s,
         vec![Step::Paint {
             actions: vec![grad],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
 
@@ -3471,7 +3471,7 @@ fn m23_stage3_retouch_on_offset_pixel_layer_shifts_points_and_prev_dab_but_not_d
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 12)], [240, 30, 30, 255], 6)],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
     assert_eq!(env.sample_rgba(s, 16, 12), [240, 30, 30, 255]);
@@ -3549,7 +3549,7 @@ fn m23_stage3_retouch_on_offset_pixel_layer_shifts_points_and_prev_dab_but_not_d
         s,
         vec![Step::Paint {
             actions: vec![clone_act, smudge_cont, heal_act],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
 

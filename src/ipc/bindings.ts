@@ -1995,9 +1995,13 @@ export type EditLayerThumbDto = {
 /**  `edit_layer_thumb` の結果（M22 段 2）。 */
 export type EditLayerThumbResultDto = { type: "shown"; thumb: EditLayerThumbDto } | { type: "superseded" } | { type: "failed"; problem: EditProblemDto };
 
-/**  画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2）。 */
+/**  画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2・M23 段 4）。 */
 export type EditLayerTreeDto = {
 	rootInput: PortRef,
+	/**  背景（`root_input`）直後に接続された非破壊描画・修正ノード ID（存在しなければ `null`）。 */
+	rootPaintNode: number | null,
+	/**  背景（`root_input`）がアルファチャンネルを持つか（不透明背景で消しゴム警告を出す判定用）。 */
+	rootHasAlpha: boolean,
 	canvasWidth: number,
 	canvasHeight: number,
 	layers: EditLayerSummaryDto[],
@@ -2152,6 +2156,18 @@ export type EditOpenedDto_Serialize = {
 	/**  レイヤー展開時に検出した未対応要素警告（M22 段 3。空なら問題なし）。 */
 	layerImportWarnings: EditLayerImportWarningDto[],
 };
+
+/**
+ *  描画・修正の書き込み先（`EditStepDto::Paint` / `EditStepDto::PaintStream`。M23 段 4）。
+ *  内部タグ付きの単位変種でも未知項目を拒めるよう `{}` 形にする。
+ */
+export type EditPaintTargetDto = 
+/**  背骨末尾互換（従来の `targetLayer` 省略相当）。 */
+{ type: "backboneTail" } | 
+/**  背景（`ParsedTree.root_paint_node`）への非破壊描画・修正。 */
+{ type: "background" } | 
+/**  指定した画素・画像レイヤーの代表ノード ID。 */
+{ type: "layer"; node: number };
 
 /**  波形の段の状態（`/edit/{session}/{rev}/peaks/{bin}/{tile}` の `{rev}` は、この `rev`＝段の世代）。 */
 export type EditPeaksInfoDto = {
@@ -2574,10 +2590,16 @@ export type EditStepDto_Deserialize =
 /**  まとめている途中の手を閉じる（blur・Enter）。 */
 ({ type: "seal" }) & { actions?: never; at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; target?: never; targetLayer?: never; v?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画の動作（`paint.actions` の要素）を 1 手で足す：
- *  `targetLayer` 省略時は背骨末尾互換、指定時は対象画素レイヤーへ逆写像・追記／追加（M22 段 2）。
+ *  描画・修正の動作（`paint.actions` の要素）を 1 手で確定適用する：
+ *  `target` で背骨末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
+ *  旧 `targetLayer` も後方互換で受け付けるが、`target` との同時指定は拒否する。
  */
-({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null }) & { at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; target?: never; v?: never; visible?: never; x?: never; y?: never } | 
+({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null; target?: EditPaintTargetDto | null }) & { at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; v?: never; visible?: never; x?: never; y?: never } | 
+/**
+ *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
+ *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 手確定、中止時は `CancelPreview` で 0 汚染破棄する。
+ */
+({ type: "paintStream"; actions: JsonValue[]; target?: EditPaintTargetDto }) & { at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; targetLayer?: never; v?: never; visible?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
  *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
@@ -2660,10 +2682,16 @@ export type EditStepDto_Serialize =
 /**  まとめている途中の手を閉じる（blur・Enter）。 */
 ({ type: "seal" }) & { actions?: never; at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; target?: never; targetLayer?: never; v?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画の動作（`paint.actions` の要素）を 1 手で足す：
- *  `targetLayer` 省略時は背骨末尾互換、指定時は対象画素レイヤーへ逆写像・追記／追加（M22 段 2）。
+ *  描画・修正の動作（`paint.actions` の要素）を 1 手で確定適用する：
+ *  `target` で背骨末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
+ *  旧 `targetLayer` も後方互換で受け付けるが、`target` との同時指定は拒否する。
  */
-({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null }) & { at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; target?: never; v?: never; visible?: never; x?: never; y?: never } | 
+({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null; target?: EditPaintTargetDto | null }) & { at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; v?: never; visible?: never; x?: never; y?: never } | 
+/**
+ *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
+ *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 手確定、中止時は `CancelPreview` で 0 汚染破棄する。
+ */
+({ type: "paintStream"; actions: JsonValue[]; target?: EditPaintTargetDto }) & { at?: never; attachSelection?: never; blend?: never; clearName?: never; clipped?: never; color?: never; commitMode?: never; delta?: never; edit?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; recipeId?: never; resize?: never; targetLayer?: never; v?: never; visible?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
  *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。

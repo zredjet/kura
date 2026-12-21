@@ -263,6 +263,8 @@ function makeOpened(
 function makeLayerTree(layers: EditLayerSummaryDto[]): EditLayerTreeDto {
   return {
     rootInput: { from: 'input', id: 0 },
+    rootPaintNode: null,
+    rootHasAlpha: true,
     canvasWidth: 400,
     canvasHeight: 300,
     layers,

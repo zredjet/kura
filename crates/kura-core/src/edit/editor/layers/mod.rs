@@ -65,6 +65,18 @@ pub enum LayerMode {
     PassThrough,
 }
 
+/// 描画・修正の書き込み先（`Step::Paint` / `Step::PaintStream`。M23 段 4。docs/editing.md §23.6）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PaintTarget {
+    /// 非レイヤー平坦文書（従来互換：背骨末尾 `st.output` へ追記・追加）。
+    #[default]
+    BackboneTail,
+    /// レイヤー文書の背景（`ParsedTree.root_paint_node` へ追記、初回は `true_root` 直後へ挿入し `Root.items[0].entry_ports` 全体を繋ぎ替える）。
+    Background,
+    /// 指定レイヤー（`LayerKind::Pixel` または `LayerKind::Image`）の枝末尾へ累積 `offset` 逆写像して追記・追加。
+    Layer(NodeId),
+}
+
 /// 編集対象となる鎖（親背骨・グループ内子鎖・クリッピング鎖）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChainTarget {
@@ -136,7 +148,7 @@ pub struct LayerSummary {
     pub resize_node: Option<NodeId>,
     /// 枝末尾の `image.resize` の補間種別（あれば Some）。
     pub interpolation: Option<LayerInterpolation>,
-    /// 画素レイヤー枝末尾の `paint.actions` ノード ID（あれば Some）。
+    /// 画素・画像レイヤー枝末尾の `paint.actions` ノード ID（あれば Some）。
     pub paint_node: Option<NodeId>,
     /// 画像レイヤー／結合済み画素レイヤーが読む固定素材スロット ID（あれば Some）。
     pub fixed_input: Option<InputId>,
@@ -147,8 +159,13 @@ pub struct LayerSummary {
 /// 文書全体のレイヤー木要約（[`super::view::ImageViewInfo::layers`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerTree {
-    /// 親背骨の起点ポート（通常 `Input(0)`、平坦化後は平坦化済み固定素材スロット等）。
+    /// 親背骨の真の起点ポート（通常 `Input(0)`、展開済み PSD は `image.blank`、平坦化後は平坦化済み固定素材スロット等）。
+    /// `root_paint_node` とは厳密分離し、レイヤー文書判定（`rootInput.from === 'node'`）を壊さない。
     pub root_input: PortRef,
+    /// 真の起点ポート直後の背景 `paint.actions` ノード ID（あれば Some。M23 段 4）。
+    pub root_paint_node: Option<NodeId>,
+    /// 背景（`root_input`）がアルファチャンネルを持つ形式か（不透明背景での消しゴム無効案内に使用。M23 段 4）。
+    pub root_has_alpha: bool,
     /// 出力 0 の等倍キャンバス寸法（幅, 高さ）。
     pub canvas: (u64, u64),
     /// すべてのレイヤー要約（背面→前面、親→子の決定順）。

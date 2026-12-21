@@ -142,6 +142,8 @@ function makeTree(
 ): EditLayerTreeDto {
   return {
     rootInput: { from: 'input', id: 0 },
+    rootPaintNode: null,
+    rootHasAlpha: true,
     canvasWidth: 200,
     canvasHeight: 100,
     layers,
