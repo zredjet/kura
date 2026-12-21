@@ -515,7 +515,17 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 - [ ] 柔らかい筆の動作（`paint.actions` の新しい動作）：形・硬さ・間隔・流量・不透明度・手ぶれ補正・合成。点は 1/256 px の固定小数点、筆跡は整数で計算し、フロントの仮の描画と Rust の確定を共有のテストベクタで一致させる（docs/editing.md §10）。筆圧は持たない（対象外。ADR-249 (6)）
 - [ ] グラデーションの道具（線形・円形・角度。帯が出ないようにディザ）
 - [ ] 下の画素を読む道具：指先・コピースタンプ・修復（境界をなじませる）・覆い焼きと焼き込み・スポンジ・ぼかしとシャープの筆。ドラッグ中は点を `AppendItems` で流し、差分の適用（`apply_appended`）で描いたタイルを返す
-- [ ] NFR-12 に柔らかい筆と修正の道具の目標を足す（利用者の決定）
+- [x] NFR-12 に柔らかい筆と修正の道具の目標を足す（利用者の決定） → 2026-12-21（ADR-266・`docs/requirements.md` NFR-12 で確定：3 スレッド静穏回 p95 で柔らかい筆 4096² 32px 500 点 ≤ 15ms・24MP 段 2 64px 200 点 ≤ 25ms・全面グラデーション 4096² ≤ 25ms・修正ストリーミング 1 チャンク［4096² 32px／24MP 段 2 64px 各 16 点］≤ 25ms・修復ブラシ 24MP 段 2 直径 64px 確定 ≤ 40ms）
+
+**段の計画**（2026-12-21。ADR-266。技術仕様の正本は `docs/editing.md` §23、画面の正本は `docs/design.md` §3.1・§4・§6、NFR-12 目標は `docs/requirements.md` §3、画面確認用モックは `docs/design/mockups/ImageBrushRetouch.html`。各段で受け入れテスト先行・`/verify`・独立二重監査を通す）：
+
+- [ ] 段 1 `paint.actions` v2 基盤・柔らかい筆／柔らかい消しゴム（純整数）・共有テストベクタ：`Op::migrate(1)` による `v1.jsonl`（8 行）1 ビット互換と v1 での v2 引数拒否、`Op::numeric_for(p)`、`SoftBrush`／`SoftStroke`（`1/256 px` `FixedPointList`・純整数ダブ配置・最小 `step = 64`・純整数 3 次 smoothstep・疎 `u16` 累積マスク＋不透明度 1 回合成・`layer.blend` v2 共有の整数 15 合成モード・柔らかい消しゴム＆全ゼロタイル再圧縮・4,096 ダブごとキャンセル検査・ダブ単価下限 `max((size+2)^2, 64)`）、TS `src/lib/paint.ts` `FixedPointList`＆柔らかい筆仮描画、共有テストベクタ（`fixed-points-*`・`soft-dabs`・`soft-strokes`）・`v2.jsonl` 新設。受け入れテスト E76・E18・E21・E25・E31・E32
+- [ ] 段 2 グラデーションの道具（線形・円形・角度＋ディザ）：`math::atan2` 追加、`PaintAction::Gradient`（2〜32 点 `upper_bound` 多点ストップ・端クランプ・16 ビット乗算済み補間・$a_{16} = 0 \implies [0,0,0,0]$ 正規化・凍結 64×64 Void-and-Cluster ブルーノイズ 1 回引き無偏 RPDF ディザ［RGB 輝度相関・アルファ非ディザ・純黒／純白／フラット色斑点 0%］・整数 15 合成モード・タイル並列）、`Op::numeric_for(p)` 同期、`v2.jsonl` 追記。受け入れテスト E77・E18・E21・E25・E31・E32
+- [ ] 段 3 下の画素を読む修正 6 種と `EditSession::preview_continue_if`：指先（状態なし位置間ピックアップ・`prev_dab` 引き継ぎ・0 ダブチャンク引き継ぎ）・コピースタンプ（逐次 `flow` ビルドアップ）・修復（スポット 8 方位非重複透明除外探索＋ソース指定、最粗格子 `≤ 8` 動的深さ V-cycle 純 `f64` 四則 Poisson・1ch 直列再利用 `work_bytes = bbox_area * 64`・外接面積上限 `1024²` px・透明隣接 Neumann 境界＋孤立島 $g$ 直接コピー・非ストリーミング）・覆い焼き／焼き込み（3 帯域純整数）・スポンジ（`i64` ゼロ方向切り捨て）・ぼかし／シャープ（書込前スナップショット 5×5 分離ガウス）、`carry_rem`/`skip_first`/`prev_dab` 厳密検証・`Reach::Global`・`param_change` 保守拡大、`EditSession::preview_continue_if`（`created`/`created_input` 引き継ぎ・`merge = None` 固定）＋E33 参照モデル拡張、`v2.jsonl` 追記。受け入れテスト E78・E4・E21・E31・E32・E33
+- [ ] 段 4 `kura-core` / IPC 統合（ストリーミング描画・背景 `root_paint_node`＆`LayerKind::Image` 非破壊描画解放・PSD 連携）：`Step::PaintStream`・`ParsedTree.root_paint_node` 吸収（`is_exclusive` 不課・`root_input` 真の根維持・初回 `Root.items[0].entry_ports` 全体繋ぎ替え）・平坦文書 vs レイヤー背景経路分離・`LayerKind::Image` `paint_node` 追記＆描画後再リサイズ整合・`shift_paint_actions`（`delta` 非シフト厳守）・`export_psd` 背景 1 枚書き出し・DTO & `bindings.ts` 同期。受け入れテスト E79・`unreferenced == 0`・狭予算 `Limit`
+- [ ] 段 5 画面前半（左ツールレール 12 枠・実寸ブラシ円カーソル・柔らかい筆／消しゴム仮描画・グラデーション操作）：承認モック `ImageBrushRetouch.html` 準拠の 12 枠ツールレール（`462px`）・新アイコン群・Pulled String 手ぶれ補正（始点 1 ダブ保証）・共有規則 TS 仮描画・グラデーションハンドル＆ストップ編集ポップオーバー・`[`/`]` 適応サイズ刻み＆`⇧[`/`⇧]` 硬さ ±10%（JIS/US 非衝突）・フロントテスト網羅
+- [ ] 段 6 画面後半（修正 6 種ストリーミング UI・`⌥+クリック` ソース指定・修復マスク仮描画・下部カプセル `［詳細 ▾］`・背景／画像レイヤー UI 同期）：単一 in-flight チャンク合流・`streamGen` 割り込み打切り・`Esc` 0 汚染中断・`pointerup` 1 手 0 ms 確定・コピースタンプ／修復ソース十字追従・下部カプセル `1280pt`/`960pt` 収まり・背景ターゲット選択＆不透明背景消しゴム無効案内・フロント結合テスト網羅
+- [ ] 段 7 NFR-12 拡張実測（`bench_edit/editor.rs`）・NFR-16 照合・24MP `mem_smoke`・構造化ファズ `m23_args`・締め：M23 6 ケースの 3 スレッド静穏回実測と NFR-16 全一致、24MP 柔らかい筆＆修復 `mem_smoke`（4 GiB 内＆狭予算 `Limit`）、新設構造化ファズ `m23_args`＋v2 種拡充後の長時間リリースファズ、docs 一式・`README.md` 締め。受け入れテスト E80
 
 **完了条件**：柔らかい筆の仮の描画と確定が共有のテストベクタで一致する／筆と修正の道具の確定が NFR-12（足した目標）を満たす
 

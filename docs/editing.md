@@ -380,7 +380,7 @@ register_ops! {
 | レイヤー合成 | `layer.blend`（v1 通常モード・任意マスクは M20 段 1［§20.1］。v2 全 20 合成モード・`composite: over / atop / mix` は M22 段 1 の計画［§22.1］） |
 | マスク | `mask.shape`・`mask.paint`・`mask.combine`・`mask.refine`・`mask.wand`・`mask.color_range`・`mask.fill`・`mask.erase`（M21 段 1〜2。§21） |
 | スプライト | `sprite.split_grid`・`sprite.pack_grid` |
-| 描画 | `paint.actions`（§10） |
+| 描画 | `paint.actions`（v1 ペン・消しゴム・塗りつぶしは §10。v2 柔らかい筆・柔らかい消しゴム・グラデーション・下の画素を読む修正 6 種は M23 の計画［§23］） |
 | メタデータ | `meta.set_grid`・`meta.set_pivot`・`meta.anchor_pivot`・`audio.set_loop` |
 | 音声 | `audio.trim`・`audio.fade`・`audio.gain`・`audio.normalize`・`audio.resample`・`audio.mono`・`audio.eq`（M17 段 2。§18.5） |
 
@@ -390,7 +390,7 @@ register_ops! {
   - `image.resize`：幅・高さは画素・比・自動（縦横比を保つ）。大きさが決まらない入力の自動の軸は、もう一方の軸から求めた上限（`max_dim` で切る）を推論にする。
   - `image.convert`：フレームの列は 1 つのパレットにそろえるので、持ち上げずに全フレームを扱う。
   - `sprite.split_grid`：格子は引数で渡す（推論で数が分かるように。エディタはメタデータの格子を初期値にする）。`skipEmpty` で透明なセルを除く。メタデータは最初のセルの座標に写し、格子は消す。`sprite.pack_grid`：キャンバスをセルにして並べ、格子を書く。分割してから同じ格子で結合すると元に戻る（E14）。
-- `layers.flatten` は作らない（ADR-249 (2)）。レイヤーを読むデコーダ（M22。§22.4）は、読んだレイヤーを文書の背骨と枝に展開するので、平坦化はその文書を描くことになる（既定の `DecodeOptions` では今の aseprite・PSD のデコーダと同じく合成済みの画像を出す）。M19 以降に足す操作（調整・効果・合成・マスクなど）は docs/roadmap.md の M19〜M26 の段で、この表に足す。M19 の調整・効果・回転の仕様は §19、M20 の `image.blank`・`layer.blend`・`color.convert` の仕様は §20、M21 の `mask.*` 操作群の仕様は §21、M22 の `layer.blend` v2・レイヤー文書構造・PSD/aseprite レイヤー読み・`psd-kura-enc/1` の計画は §22。
+- `layers.flatten` は作らない（ADR-249 (2)）。レイヤーを読むデコーダ（M22。§22.4）は、読んだレイヤーを文書の背骨と枝に展開するので、平坦化はその文書を描くことになる（既定の `DecodeOptions` では今の aseprite・PSD のデコーダと同じく合成済みの画像を出す）。M19 以降に足す操作（調整・効果・合成・マスクなど）は docs/roadmap.md の M19〜M26 の段で、この表に足す。M19 の調整・効果・回転の仕様は §19、M20 の `image.blank`・`layer.blend`・`color.convert` の仕様は §20、M21 の `mask.*` 操作群の仕様は §21、M22 の `layer.blend` v2・レイヤー文書構造・PSD/aseprite レイヤー読み・`psd-kura-enc/1` の仕様は §22、M23 の `paint.actions` v2（柔らかい筆・柔らかい消しゴム・グラデーション・下の画素を読む修正 6 種・ストリーミング描画・背景／画像レイヤー非破壊描画）の計画は §23。
 - 段 6 で、`audio.trim`・`audio.fade`・`audio.mono`・`audio.set_loop`・`audio.normalize`・`audio.resample` を入れ、`audio.gain` を核に書き直した（値は同じ。ゴールデンは変わらない）。約束はソースの冒頭に書く。
   - `audio.trim`：`[start, end)`（フレーム。end が null なら終わりまで）。標本はそのまま写す（整数だけ）。ループ点・マーカーは `TimeMap::Segments`。空・長さを超える区間は断る。
   - `audio.fade`：`fadeIn`・`fadeOut`（フレーム）と `curve`（`linear`・`equalPower` = sin(πt/2)）。フレーム i の倍率は、イン c(i/a)・アウト c((N−1−i)/b) の積。長さ 0 は何も変えない（E17）。長さを超えるものは断る。
@@ -767,6 +767,7 @@ pub enum PaintAction {
 - **前の操作との関係**：描画より前の操作（切り抜きの位置など）をあとから変えても、描画の座標は描画のノードの入力の座標のまま動かない。エディタは「後ろの描画の位置はそのままです」と知らせる。
 - **点の列の詰め方**：最初の点の x・y と、2 つ目からの差 dx・dy を zigzag の LEB128 にして base64url（`=` なし）にする。読むときは詰め直して同じ文字列になるものだけを受け付ける（書き方を 1 つにする）。
 - **上限**：`paint.actions` のノード 1 つあたりの手間は `MAX_PAINT_WORK`（2³⁰）まで（推論で断る。超えた時点で数えるのをやめる）。手間は、ストロークが「道の点の数の上限 × 筆の画素の数 ＋ 画素の集合の大きさ（外接矩形と画像の重なり ÷ 64）＋ タイルの数」、塗りつぶしが「画像の画素の数」。1 本のストロークの中でも、筆を押した画素 65,536 個ごとに中止を確かめる。上限はノードごとなので、文書全体の手間はノードの数の上限（`max_nodes`）との積で抑えられる。文書の大きさは `doc::MAX_DOC_BYTES`（16 MiB）まで、入れ子の深さは `digest::MAX_DEPTH`（100 段。serde_json の読み込みの 128 段より浅い）まで。読むときは生のバイト列と保存の形（正規の JSON。移行と既定値を入れたあと）の両方で、保存するときは保存の形で確かめる。保存の形の大きさと深さは、書き出さずに数える（serde_json の直列化器に正規の数と文字の書き方を付けて、書いたバイト数を数える。並べ替えも写しも作らない）ので、読み込みと保存で同じ判定になり、読めた文書は必ず保存でき、保存できた文書は必ず読める。筆 1,000 本（各 50 点）の文書が約 0.3 MB なので、5 万本ほどまで入る（ADR-147）。
+- **M23 の版上げ（`paint.actions` v1 → v2。§23）**：M23 では上記の `Stroke`（ドット絵ハード筆・ピクセルパーフェクト・`Indexed8` パレット対応）と `Fill` の規則および既存の `goldens/paint.actions/v1.jsonl`（8 行）を 1 ビットも変えずに `Op::migrate(1)` で引き継ぎつつ、`SoftStroke`（柔らかい筆・柔らかい消しゴム）・`Gradient`（線形・円形・角度＋ディザ）・`Retouch`（指先・コピースタンプ・修復・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ）を追加する。詳細な凍結数式・共有テストベクタ・ストリーミング規則は §23 を正本とする。
 
 ## 11. 解析
 
@@ -1906,6 +1907,11 @@ M12 の段 6（2026-10-24）。段 10 の `bench edit` はエンジンの中だ�
 | E73 | レイヤー文書構造・`ChainTarget` 鎖編集・描画ルーティング・結合／平坦化・レイヤーサムネイル（M22 段 2。§22.3・§22.8）：画素・画像（`InputRole::Fixed`）・調整・分離グループ・通過グループ・クリッピング（基底をキャンバス寸法の疎 `image.blank` 上へ `offset` 配置してキャンバス座標で `composite = "atop"` 合成する座標不変条件）の構築・認識・表示 ON/OFF・不透明度・モード切替・マスク着脱・グループ化／解除。性質：`ChainTarget` による親背骨／グループ内子鎖／クリッピング鎖での追加・削除・複製・並べ替え・階層跨ぎ移動の 1 手 Undo と E33 素朴参照一致、画素レイヤー選択時の `paint.actions` 逆写像追記および `image.resize` 拡大縮小後の下流キャンバス座標 `paint.actions` 追記、軸平行拡大縮小（`image.resize`＋`offset` 1 手更新）と通過グループ移動の一括 `offset` 平行移動、下のレイヤーと結合／選択結合／画像を統合の決定的可逆 PNG（`png-kura-enc/1`・作業色空間・8/16 ビット保持）`InputRole::Fixed` 置換とセッション内 1 手 Undo・破棄／Undo 後一時ブロブ解放による `unreferenced == 0` 厳守・保存時 `item_version_inputs` 保護、レイヤーサムネイル `kura://`（32 MiB 予算・lock-free・`relieve` 優先解放）、E18/E31/E32/E4 結合（`tests/m22_stage2.rs`、`kura-core` `edit::editor::layer_tests`） |
 | E74 | PSD・Aseprite のレイヤー展開読み込みと複数 `Primary` スロット・1 パス一括口（M22 段 3。§22.4・§22.8）：`DecodeOptions::layer`（既定 `{}` 時の正規 JSON・`options_digest`・既存平坦デコード 1 ビット不変）、`Decoder::{shapes_batch, decode_batch}` 1 パス一括読みと個別 `decode` の 1 ビット完全一致、`EstimateSpec` 同一ファイル `file_len` 重複排除（100 レイヤー PSD で 1 回分計上）、複数 `InputRole::Primary` スロット対応（`save::check_doc`・`revert`・`versions::check_invariants`・削除レイヤースロット剪定・`RemoveUnusedInputs`・`Recipe::from_doc`）。`PsdCodec` の Raw(0)/RLE(1)/ZIP(2)/ZIP+予測(3)・8/16 ビット `Lr16`・外接矩形 `offset`・ユーザーマスク `-2`・`luni` UTF-16BE 日本語名・`lsct`/`lsdk` 分離／通過グループ・クリッピング・ICC `1039`・未対応要素検出通知と「合成済み 1 枚画像として開き直す」・初回展開 `dirty = false`、1 コマ Aseprite のレイヤー／グループ展開と 2 コマ以上 `Frames` 維持、E29 作り直し照合・GC・保存・版戻し・異常 PSD ファズ耐性（`tests/m22_stage3.rs`、`codec/{psd,psd_layers,aseprite}.rs` 単体テスト、`kura-core` `edit::editor::layer_io_tests`） |
 | E75 | レイヤー付き PSD 書き出し `psd-kura-enc/1` と往復・焼き込み・IPC（M22 段 4。§22.5・§22.8）：`psd-kura-enc/1` の 8 ビット直接／16 ビット `Lr16`・非ゼロ外接矩形トリム＋PackBits RLE・全 20 合成モード＋通過 `pass`・不透明度・表示フラグ・クリッピング・ユーザーマスク `-2`・`luni` UTF-16BE 日本語名・逆順 `lsct` グループ・作業色空間 ICC `1039`・DPI `1005`・`1057`（`hasRealMergedData = 1`）・EXIF `1058`・末尾合成済み平坦化画像（アルファあり時白マット＋`layer_count < 0`）。性質：出力 PSD を `psd-kura-dec/1` で読み戻したときのレイヤー階層・名前・モード・不透明度・可視・クリッピング・マスク・個別レイヤー画素および読み戻したレイヤー文書を Kura で再合成した出力の 1 ビット完全一致往復、末尾の白マット付き合成済み画像（Image Data）の不透明画素（$a = M$）・完全透明（`[0, 0, 0, 0]`）での 1 ビット一致および半透明画素（$0 < a < M$）での白マット量子化誤差内（白背景合成 RGB で $\le 1\text{ LSB}$）、調整レイヤー／フィルタ効果の適用後画素レイヤー焼き込み（ADR-249 (7) 案 E1：再合成出力と完全一致）、`psd-kura-enc/1` 決定性（時刻・非決定バイトなし、R2 一致）、24MP 多レイヤー PSD 書き出し `mem_smoke`、エディタ IPC（非同期書き出し＋`edit_cancel_export_psd` 中止対応）およびライブラリ書き出しジョブ（進捗・一時停止・中止対応）（`tests/m22_stage4.rs`、`codec/psd_write.rs` 単体テスト、`kura-core` `edit::export_psd_tests`） |
+| E76 | `paint.actions` v2 基盤・柔らかい筆／柔らかい消しゴム・共有テストベクタ（M23 段 1。§23.1・§23.2・§23.8）：`Op::migrate(1)` による `goldens/paint.actions/v1.jsonl`（8 行）1 ビット完全互換と v1 での v2 専用型／フィールド拒否（`UnknownVersion`）、`Op::numeric_for(p)` の純整数動作 `Numeric::Exact`（`*`）判定と `goldens/paint.actions/v2.jsonl` 新設。性質：`SoftBrush`（円／四角・太さ `1..=512`・硬さ `0..=100`・間隔 `1..=500`）の純整数ダブ配置（`u128::isqrt`・`div_round_half_even`）・最小 `step = 64`・純整数 3 次 smoothstep・疎 `u16` 累積マスク `acc` による流量ビルドアップ＋不透明度 1 回合成、`layer.blend` v2 共有の整数 15 合成モード＋柔らかい消しゴム（透明化画素 `[0,0,0,0]` 正規化＆`compact_tile` ゼロタイル再圧縮、不透明形式・`Indexed8` 拒否）、ダブ単価下限 `max((size+2)^2, 64)` と 4,096 ダブごと `mon.canceled()` の CPU DoS 防止、Rust ⇔ TS `src/lib/paint.ts` 共有テストベクタ（`fixed-points-{valid,invalid}`・`soft-dabs`・`soft-strokes`）の 1 ビット完全一致、E18/E21/E25/E31/E32（`tests/m23_stage1.rs`、`tests/paint_vectors.rs`、`src/lib/paint.test.ts`） |
+| E77 | グラデーションの道具（線形・円形・角度＋64×64 ブルーノイズ RPDF ディザ）（M23 段 2。§23.3・§23.8）：`math::atan2` 追加、`PaintAction::Gradient` の線形・円形・角度の位置算出、`upper_bound` 多点ストップ（2〜32 点・3 点以上同位置ストップ含む）および端クランプ・16 ビット乗算済み補間・$a_{16} = 0 \implies [0,0,0,0]$ 正規化、凍結 64×64 Void-and-Cluster ブルーノイズ 1 回引き無偏 RPDF ディザ（RGB 輝度相関・アルファ非ディザ・純黒／純白／全 8 ビットフラット色斑点 0%・中間値 50.0% 無偏・マッハバンド抑制）、整数 15 合成モード・`par_blocks` タイル並列、`Op::numeric_for(p)` の `Angular` のみ `Numeric::Float`・線形／円形 `Numeric::Exact`（`*`）判定、E18/E21（`apply == apply_appended`）/E25/E31/E32・1/3/16 スレッド決定性・全 9 画素形式（`Indexed8` 拒否）・`v2.jsonl` 追記（`tests/m23_stage2.rs`、`paint/gradient.rs` 単体テスト） |
+| E78 | 下の画素を読む修正 6 種と `EditSession::preview_continue_if`（M23 段 3。§23.4・§23.5・§23.8）：指先（状態なし位置間ピックアップ・`prev_dab` 引き継ぎ・0 ダブチャンク引き継ぎ）・コピースタンプ（逐次 `flow` ビルドアップ・ソース外無描画）・修復（動的深さ V-cycle `f64` 四則のみ・1ch 直列再利用 `work_bytes = bbox_area * 64`・外接面積上限 `1024²` 超 `TooLarge` 事前拒否・スポット 8 方位非重複透明除外探索＋Laplace フォールバック・透明隣接 Neumann 境界＋孤立島 $g$ 直接コピー・アルファ保持・非ストリーミング）・覆い焼き／焼き込み（3 帯域純整数）・スポンジ（`i64` ゼロ方向切り捨て・`Gray*` 拒否）・ぼかし／シャープ（書込前スナップショット 5×5 分離ガウス）の 6 種独立検証。`carry_rem`/`skip_first`/`prev_dab` 厳密 `check()` とチャンク分割 ⇔ 単一ストロークの E21 1 ビット完全一致、`Reach::Global` / `param_change` 末尾非局所保守拡大、`EditSession::preview_continue_if`（`created`/`created_input` 引き継ぎ・`merge = None` 固定・`same_content` 仮値消去・エラー無汚染）と E33 ランダム編集列参照モデル一致・E4/E31/E32・`v2.jsonl` 追記（`tests/m23_stage3.rs`、`tests/session.rs`） |
+| E79 | コア／IPC ストリーミング描画・背景 `root_paint_node`＆`LayerKind::Image` 非破壊描画・PSD 連携（M23 段 4。§23.5・§23.6・§23.8）：`Step::PaintStream` 連続チャンク追記 → `Esc`/割り込み `cancel_preview()` 0 汚染取消 → `pointerup` `commit_preview(CommitMode::Step)` 1 手 Undo（0 ms 確定）。`ParsedTree.root_paint_node`（`is_exclusive` 不課・`root_input` 真の根維持・初回 `Root.items[0].entry_ports` 全体繋ぎ替え・上層調整レイヤー／通過グループあり時の複数参照耐性）および平坦文書 vs レイヤー文書背景の描画経路分離、`LayerKind::Image` の `paint_node` 非破壊追記と描画後再リサイズ（下流新規 `image.resize` 挿入）、`shift_paint_actions` の絶対座標のみ逆写像・相対ベクトル `delta` 非シフト厳守、`export_psd` での背景 1 枚書き出し＋`psd-kura-dec/1` 往復一致、`unreferenced == 0`、`MemoryBudget` 狭予算 `Limit` 安全拒否（`kura-core` `edit::editor::paint_retouch_tests`） |
+| E80 | NFR-12 拡張実測・24MP `mem_smoke`・構造化ファズ `m23_args`（M23 段 7。§23.7・§23.8）：`kura-devtools bench edit`（`bench_edit/editor.rs`）での M23 追加 6 ケース（`soft-stroke-4096-32px` ≤ 15ms・`soft-stroke-24mp-64px` ≤ 25ms・`gradient-4096` ≤ 25ms・`retouch-chunk-4096-32px` ≤ 25ms・`retouch-chunk-24mp-64px` ≤ 25ms・`heal-spot-24mp-64px` ≤ 40ms、3 スレッド静穏回 p95）全達成と NFR-16（1/3/16 スレッド＋一括一致）、24MP 柔らかい筆および修復ブラシの `mem_smoke`（4 GiB 予算内・見積もり × 1.25 ＋ 4 MiB 以内・狭予算 128 MiB `Limit` 安全拒否）、新設構造化ファズ `m23_args` および v2 種拡充後の `document`/`doc_parts`/`recipe` での長時間リリースファズ異常 0 件・`fuzz/` nightly コンパイル確認（`crates/kura-devtools/src/{bench_edit/editor.rs,mem_smoke.rs}`、`crates/kura-engine/src/testing/m23_args.rs`、`fuzz/fuzz_targets/m23_args.rs`） |
 
 ## 18. 状態を運ぶ操作・EQ・ダイナミクス・スペクトル（M17・M18 の計画）
 
@@ -3661,3 +3667,197 @@ M22「レイヤー」（`docs/roadmap.md` M22・ADR-249 (2)(7)・ADR-264。2026-
   - **24MP 多レイヤー PSD 書き出し＆展開読込 `mem_smoke`（`crates/kura-devtools/src/mem_smoke.rs`・`kura-core/src/edit/editor/layers/{import,mod}.rs`、NFR-17）**：`unfold_initial_layers` を公開し、24MP 11 層 PSD 書き出し（`psd_export_24mp_multilayer_stays_within_budget`：4 GiB 予算通し **471.6 MiB**・出力 455.7 MiB・5.89 秒、狭予算 128 MiB `Limit` 安全拒否）に加え、24MP 11 層 PSD 展開読込＋1 パス `shapes_path_batch`/`decode_path_batch`＋`EstimateSpec` `file_groups` 重複排除＋全層描画（`psd_read_24mp_multilayer_stays_within_budget`＋常時スモーク `psd_read_small_smoke`）を追加・実測した。通し **765.1 MiB** ≪ 見積 **1,925.4 MiB**（読込 `1,719.4 MiB` vs 非重複排除 `7,280.9 MiB`）・1.28 秒、狭予算 128 MiB で `EngineError::Limit` 即時安全拒否（ピーク 0.4 MiB）を確認。
   - **構造化ファズ `m22_args`＆`psd_layers`・スキーマ 5 種拡充・長時間実行**（`crates/kura-engine/src/testing/{m22_args,psd_layers_fuzz}.rs`・`testing.rs`・`tests/fuzz_smoke.rs`・`fuzz/{Cargo.toml,README.md,fuzz_targets/{m22_args,psd_layers}.rs}`）：`layer.blend` v2 全 20 モード × 3 `composite` × 全 9 形式 × `260×260` 複数タイル角 × `AtMost` 曖昧拒否、`Op::migrate(1)`、スキーマ 5 `NodeMeta`（構造化 JSON 検証）、`Edit::SetMultiParams`、および PSD v1 / PSB v2・圧縮 0/1/2/3・16bit `Lr16`・20/28/36/38B マスク `-2`/`-3`・66 段 `lsct` 拒否・不正 `luni`・1 パス一致・`psd-kura-enc/1` R2 決定性＆空グループ／2 段ネスト／グループ内クリッピング含む往復（明示スタック走査）を検証する 2 ターゲットを新設し、`document`/`doc_parts`/`recipe` へスキーマ 5 種を追加、`fuzz/` nightly コンパイルも確認した。リリース長時間ファズ 5 対象（`m22_args` 60 秒 1,539,932 回・`psd_layers` 60 秒 1,551,653 回・`document` 30 秒 2,428,093 回・`doc_parts` 30 秒 7,268,106 回・`recipe` 30 秒 2,686,285 回、計 **15,474,069 回**）で crash・oom・timeout・panic 0 件を確認。
   - **実アプリ確認用サンプル PSD 出力と締めドキュメント**：`generate_m22_verify_sample` により全要素入りの 1200×800 Display P3 PSD（`notes.local/m22-verify-sample/kura-m22-layers-sample.psd`、15 レイヤーレコード・警告 0 件、git 管理外・`generate_m22_verify_sample` で再生成可）と参照 PNG を出力し、`psd-kura-dec/1` 読み戻し再合成の全画素 1 ビット完全一致および ICC `1039`/DPI `144` 保持を確認したうえで、2026-12-21 に利用者が Pixelmator で表示内容・PSD の内容（レイヤー構造）とも問題ないことを実機確認した。`docs/{architecture,editing,requirements,decisions,roadmap}.md`（ADR-265）および `README.md` を同期した。
+
+## 23. 筆と修正（M23 の計画）
+
+M23「筆と修正」（`docs/roadmap.md` M23、ADR-249 (2)(6)(8)、2026-12-21 利用者承認・ADR-266）の技術仕様と段ごとの進め方。画面仕様の正本は `docs/design.md` §3.1・§4・§6、承認確認用モックは `docs/design/mockups/ImageBrushRetouch.html`、NFR-12 追加目標は `docs/requirements.md` §3。ペンタブレットの筆圧は対象外とする（ADR-249 (6)）。
+
+### 23.1 全体方針・`paint.actions` v2・`Op::migrate(1)`・`Op::numeric_for(p)`
+
+- **既存 v1 との完全互換**：ドット絵向けの既存 `PaintAction::Stroke`（ブレゼンハム整数座標・ピクセルパーフェクト・ハード筆・`Indexed8` パレット対応）と `PaintAction::Fill`（§10）は **1 ビットも変えずに温存** し、`crates/kura-engine/src/ops/paint/actions.rs` の `Actions::VERSION` を **`1 → 2`** へ上げる（単一必須入力 `image: Image | Frames` をそのまま維持。スキーマ番号は 5 のまま変更しない）。
+- **`Op::migrate(1)` パターン（M22 `layer.blend` v1→v2 と同一設計）**：
+  - v1 実装を `legacy` に二重保守せず、`Op::migrate(1)` で v1 文書を v2 の `PaintParams` へ移行する。
+  - `v: 1` 文書では `actions` 配列内の全要素の `"type"` が `"stroke"` または `"fill"` のみであることを検証し、v2 専用型（`"softStroke"`・`"gradient"`・`"retouch"`）や v2 専用フィールドが混入していれば `Err`（`IssueCode::UnknownVersion`）で拒否する。
+  - 既存の `goldens/paint.actions/v1.jsonl`（8 行）は無変更・1 ビット完全一致のまま通過させ、`goldens/paint.actions/v2.jsonl` を新設して柔らかい筆・柔らかい消しゴム・グラデーション・修正 6 種の全凍結例を収める。
+- **`Op::numeric_for(p)` によるターゲット照合の厳密分離**：
+  - `Signature::numeric` は `Numeric::Float` としつつ、`Op::numeric_for(p)`（`crates/kura-engine/src/op.rs`、`layer.blend` v2 と同一設計）は `p.actions` に **`Gradient { kind: Angular }` または `Retouch { kind: Heal }` が含まれる場合のみ `Numeric::Float`** を返し、それ以外の純整数動作のみ（`Stroke`・`Fill`・`SoftStroke`・線形／円形 `Gradient`・`Smudge`・`Clone`・`DodgeBurn`・`Sponge`・`BlurSharpen`）では **`Numeric::Exact`** を返す。
+  - これにより v1 ゴールデン 8 行および v2 ゴールデンの大半がターゲット `*` として macOS arm64 / Ubuntu x86_64 CI の両方で 1 ビット厳密照合される。
+
+### 23.2 筆跡の純整数規則（柔らかい筆・柔らかい消しゴム、段 1）
+
+#### 座標系（`1/256 px` 固定小数点）と `FixedPointList` 共有
+
+- 座標単位は **`1/256 px`** の整数とし、M21 で導入した既存の `crates/kura-engine/src/paint/points.rs` の **`FixedPointList`** をそのまま流用する。
+- 許容範囲は `geom::FIXED_COORD_LIMIT`（$\pm 2^{31} \cdot 256 = \pm 549{,}755{,}813{,}888$）。$2^{39} < 2^{53} - 1 = \text{Number.MAX\_SAFE\_INTEGER}$ のため座標値および隣接点差分 `dx, dy`（$\pm 2^{40}$）は JavaScript `Number` で厳密表現できる。
+- 詰め方は既存の zigzag LEB128 ＋ base64url（`=` なし）＋再詰め正規一致検証＋上限 `MAX_PATH_VERTICES = 262,144` 点。フロントエンド `src/lib/paint.ts` に `packFixedPoints` / `unpackFixedPoints` を追加し、共有テストベクタ `crates/kura-engine/tests/vectors/paint/fixed-points-{valid,invalid}.json` で Rust と TS の 1 ビット完全一致を検証する。
+
+#### 手ぶれ補正（Stabilizer）の空間ベース「ひも引っ張り（Pulled String）」規則
+
+- **文書決定性の原則**：ポインタイベント時刻や OS coalescing 間隔への依存を排するため、**手ぶれ補正はフロントのポインタ収集層で空間座標のみから実行し、確定した `1/256 px` 点列（`FixedPointList`）だけを文書へ保存する**。保存済み文書の描画は Rust 確定・TS 仮描画とも 100% 同じ `FixedPointList` のみを入力とする。
+- **アルゴリズム（`stabilizer: 0..=100` px、$R_{\text{stab}} = \text{stabilizer} \cdot 256$）**：
+  1. `stabilizer == 0`：入力座標をそのまま `1/256 px` へ丸めて出力する。
+  2. `stabilizer > 0`：`pointerdown` の最初の点 $P_0$ をアンカー $A = P_0$ として **直ちに出力列の先頭へ記録する**。
+     - 後続入力点 $Q$ に対し $dx = Q_x - A_x,\; dy = Q_y - A_y$、$\text{dist} = \operatorname{isqrt}(dx^2 + dy^2)$（`BigInt`）。
+     - $\text{dist} \le R_{\text{stab}}$ の間はアンカーを動かさず点を追加しない。
+     - $\text{dist} > R_{\text{stab}}$ のとき $\text{move} = \text{dist} - R_{\text{stab}}$ だけ $Q$ 方向へアンカーを引きずる：
+       $$A'_x = A_x + \operatorname{trunc\_div}(dx \cdot \text{move},\; \text{dist}), \qquad A'_y = A_y + \operatorname{trunc\_div}(dy \cdot \text{move},\; \text{dist})$$
+       $A'$ を新アンカーとして出力点列へ追加する。
+     - **`pointerup` 時の端の扱い**：移動量が終始 $\le R_{\text{stab}}$ のまま離した場合（単クリック等）でも、先頭に記録済みの **`points = [P_0]`（1 点）が出力され始点に 1 ダブ確実に打たれる**。ドラッグ後に離したときも終端へ強制ジャンプさせず $A$ で止める。
+
+#### ダブ配置の純整数規則（折れ線区間 `isqrt`・最小ステップ・余り引き継ぎ・DoS 防止）
+
+```rust
+pub struct SoftBrush {
+    pub shape: BrushShape,   // Circle | Square
+    pub size: u16,           // 1..=512 px（既定 24）
+    pub hardness: u8,        // 0..=100 %（既定 80）
+    pub spacing: u16,        // 1..=500 %（既定 15。size に対する割合）
+}
+```
+
+1. **ダブ間隔 `step`（単位 `1/256 px`、`u64`）**：
+   $$\text{step} = \max\!\left(64,\; \left\lfloor \frac{\text{size} \cdot 256 \cdot \text{spacing}}{100} \right\rfloor\right)$$
+   最小 `64`（`= 0.25 px`）を下限とし、極小サイズ・極小間隔での無限ループや過密スタンプ DoS を構造的に防ぐ。
+2. **折れ線上のダブ中心列 `(cx, cy)`（単位 `1/256 px`）**：
+   - 単体動作（`SoftStroke` および初回チャンクの `Retouch`）は `skip_first = false, carry_rem = 0`。ストリーミング継続チャンク（`Retouch` のみ。§23.4 参照）は `skip_first = true, 0 <= carry_rem < step`。
+   - `!skip_first` かつ `points` 非空なら `points[0]` に最初のダブを配置（`rem = 0`）。`skip_first` なら `points[0]` ではダブを打たず `rem = u128::from(carry_rem)` から開始する。
+   - 連続区間 $A \to B$（`points[i] -> points[i+1]`）について：
+     - $dx = i128::\text{from}(B_x) - i128::\text{from}(A_x),\; dy = i128::\text{from}(B_y) - i128::\text{from}(A_y)$、$\text{seg\_len}: u128 = ((dx^2 + dy^2) \text{ as } u128).\operatorname{isqrt}()$（床整数平方根。Rust `u128::isqrt()` と TS `BigInt` ニュートン法 `isqrt` で 1 ビット完全一致）。`seg_len == 0` なら次区間へ進む。
+     - 次ダブまでの距離 $d = \text{step} - \text{rem}$（$1 \le d \le \text{step}$）。
+     - `while d <= seg_len`：
+       - **CPU DoS 防止キャンセル検査**：ダブ発火カウンタを数え、画像外の超長大線分であっても **4,096 ダブごとに `mon.canceled()`** を確認して `EngineError::Canceled` で即時停止する。
+       - ダブ中心 $(c_x, c_y)$（`geom::div_round_half_even` と同一の最近偶数丸め）：
+         $$c_x = A_x + \operatorname{div\_round\_half\_even}_{i128}(dx \cdot d,\; \text{seg\_len}), \qquad c_y = A_y + \operatorname{div\_round\_half\_even}_{i128}(dy \cdot d,\; \text{seg\_len})$$
+       - ダブ $(c_x, c_y)$ を出力し $d \mathrel{+}= \text{step}$。
+     - 区間終了後、$\text{rem} = \text{seg\_len} - (d - \text{step}) \in [0, \text{step})$ を次区間へ引き継ぐ。
+   - **チャンク境界の不変性**：区間途中で分割して後半 `Retouch` チャンクへ `(prev_end, carry_rem = rem, skip_first = true)`（指先ではさらに直前ダブ中心 `prev_dab = Some(last_dab)`）を渡すと、生成されるダブ中心列は分割しない 1 本の折れ線と 1 ビット完全一致する。
+
+#### 形（円・四角）と硬さ（`hardness: 0..=100`）の純整数フォールオフ式
+
+- 既存のドット絵用ハード `Pen` と明確に区別し、**`hardness = 100%` でも幅 `1.0 px`（`256/256 px`）の滑らかなアンチエイリアス縁** を持つ単一の連続式に凍結する。
+- 画素 $(px, py)$ の中心座標は $(256 \cdot px + 128,\; 256 \cdot py + 128)$（`mask.shape` と統一）。
+- 半径 $R = \text{size} \cdot 128 \in [128, 65{,}536]$、外縁半径・内側 100% 核半径（単位 `1/256 px`）：
+  $$R_{\text{out}} = R + 128 \le 65{,}664, \qquad R_{\text{in}} = \min\!\left(\left\lfloor \frac{R \cdot \text{hardness}}{100} \right\rfloor,\; R.\operatorname{saturating\_sub}(128)\right), \qquad \text{span} = R_{\text{out}} - R_{\text{in}} \ge 256$$
+  - `hardness = 100` で $R_{\text{in}} = R - 128, R_{\text{out}} = R + 128, \text{span} = 256$（`hardness = 99 → 100` も連続）、`size = 1` で $R = 128, R_{\text{in}} = 0, R_{\text{out}} = 256, \text{span} = 256$、`hardness = 0` で $R_{\text{in}} = 0, \text{span} = R + 128$。
+- 厳密外接画素範囲（負座標含む。Rust `div_euclid(256)`／TS `Math.floor(... / 256)` 一致）：
+  $$px_{\min} = \lfloor (c_x - R_{\text{out}} - 128) / 256 \rfloor + 1, \qquad px_{\max} = \lfloor (c_x + R_{\text{out}} - 129) / 256 \rfloor$$
+- 距離 `dist`（単位 `1/256 px`）：
+  - `dx: u64 = (256 * px + 128).abs_diff(cx)`・`dy: u64 = (256 * py + 128).abs_diff(cy)`（`i64::abs_diff` で符号あふれゼロ、範囲内で `dx, dy <= R_out - 1 <= 65,663`）。
+  - `Circle`：$\text{dist} = (dx^2 + dy^2).\operatorname{isqrt}()$（最大 $2 \cdot 65{,}663^2 = 8.623 \times 10^9 < 2^{34} \ll 2^{53}$ のため内ループで `u128` も TS `BigInt` も不要）。
+  - `Square`：$\text{dist} = \max(dx, dy)$。
+- カバレッジ $\text{cov}: u16$（$M = 65{,}535$）：
+  - $\text{dist} \le R_{\text{in}} \implies \text{cov} = 65{,}535$、$\text{dist} \ge R_{\text{out}} \implies \text{cov} = 0$。
+  - $R_{\text{in}} < \text{dist} < R_{\text{out}}$ では $t = \lfloor (R_{\text{out}} - \text{dist}) \cdot 65{,}535 / \text{span} \rfloor \in [0, 65{,}535]$ に対し純整数 3 次 smoothstep：
+    $$\text{cov} = \left\lfloor \frac{t^2 \cdot (3M - 2t) + \lfloor M^2 / 2 \rfloor}{M^2} \right\rfloor \in [0, 65{,}535]$$
+    分子最大値 $M^3 + M^2/2 = 2.8147 \times 10^{14} \ll 2^{53} - 1$ のため Rust `u64` でも JavaScript `Number` でも `BigInt` なしで 1 ビット完全一致する。
+
+#### 流量（`flow`）・不透明度（`opacity`）・合成 15 モード・柔らかい消しゴム
+
+- **単一ストローク専用（非チャンク分割）**：`SoftStroke` はストローク全体の不透明度上限 `opacity` を 1 回合成するためチャンク分割を行わず、フロントが共有整数規則（`src/lib/paint.ts`）で 60fps 仮描画し `pointerup` で単一 `SoftStroke` 動作として確定する（`carry_rem`・`skip_first`・`prev_dab` は `SoftStroke` に持たせない）。
+- **引数（`PaintAction::SoftStroke`）**：`tool: SoftTool`（`Brush | Eraser`）、`color: Option<PaintColor>`（`Brush` 必須・`Eraser` は `None`）、`blend: SoftBlendMode`（`Eraser` は `Normal` のみ許可）、`brush: SoftBrush`、`flow: u8`（`1..=100`）、`opacity: u8`（`1..=100`）、`frame: u32`、`points: FixedPointList`（非空）。16 ビット換算は $F_{16} = \lfloor (\text{flow} \cdot 65{,}535 + 50) / 100 \rfloor$、$O_{16} = \lfloor (\text{opacity} \cdot 65{,}535 + 50) / 100 \rfloor$。
+- **2 段構造（疎な `256×256` `u16` 累積マスク `acc` → キャンバス 1 回合成）**：
+  1. ダブが触れたタイル（画像境界でクリップ）だけを遅延確保し、各ダブの非ゼロ画素ごとに Porter-Duff ビルドアップ式で累積する：
+     $$a_{\text{dab}} = \left\lfloor \frac{\text{cov} \cdot F_{16} + 32{,}767}{65{,}535} \right\rfloor, \qquad \text{acc}' = \text{acc} + \left\lfloor \frac{(65{,}535 - \text{acc}) \cdot a_{\text{dab}} + 32{,}767}{65{,}535} \right\rfloor$$
+  2. 触れたタイルを 1 回だけ CoW 取得し、$\text{acc} > 0$ の画素に実効アルファ $a_{\text{eff}, 16} = \lfloor (\text{acc} \cdot O_{16} + 32{,}767) / 65{,}535 \rfloor$（`color` の $ca < 255$ があればさらに $\lfloor (a_{\text{eff}, 16} \cdot (ca \cdot 257) + 32{,}767) / 65{,}535 \rfloor$）を適用する。8 ビット形式は $a_{\text{eff}, 8} = \lfloor (a_{\text{eff}, 16} + 128) / 257 \rfloor$、16 ビット形式は $a_{\text{eff}, 16}$ で 1 回だけ合成する。
+- **合成モード（ADR-266 D1 案 B1）**：`layer.blend` v2 の **純整数 15 モード**（`normal`, `darken`, `multiply`, `colorBurn`, `linearBurn`, `lighten`, `screen`, `colorDodge`, `linearDodge`, `overlay`, `hardLight`, `difference`, `exclusion`, `subtract`, `divide`）の画素演算ヘルパを `crates/kura-engine/src/imaging/` へ切り出して共有する（すべて `Numeric::Exact`、TS `src/lib/paint.ts` と共有テストベクタで 1 ビット完全一致）。
+- **柔らかい消しゴム（`SoftTool::Eraser`）**：アルファ付き形式（`Rgba8`/`Rgba16`/`GrayA8`/`GrayA16`）で $da' = da - \lfloor (da \cdot a_{\text{eff}} + \lfloor M/2 \rfloor) / M \rfloor$。$da' == 0$ の画素は `[0, 0, 0, 0]` へ正規化し、タイル末尾で `px.compact_tile(tx, ty)` により全ゼロタイルを `Tile::Zero` へ再圧縮する。アルファなし形式（`Rgb*`/`Gray*`）は推論で拒否する。
+- **全 9 画素形式**：`Rgba*`/`GrayA*` は Straight Alpha 整数合成、`Rgb*`/`Gray*` は不透明下地（$da = M$）上で整数合成し不透明形式を維持（`Gray*` は $r = g = b$ 必須）、`Indexed8` は推論で拒否する。
+- **手間（`work`）と作業領域（`work_bytes`）**：ダブ単価下限を $\max((\text{size} + 2)^2,\; 64)$ とし、$\text{dabs\_bound} \times \max((\text{size} + 2)^2, 64) + \text{bbox\_area} / 4 + \text{tiles}$ を `MAX_PAINT_WORK`（$2^{30}$）で推論時検査する。`work_bytes` は疎 `u16` 累積タイル上限 $\min(\lceil w_{\text{bbox}}/256 \rceil \cdot \lceil h_{\text{bbox}}/256 \rceil \cdot 131{,}072,\; w \cdot h \cdot 2)$ ＋点列バイトを厳密申告する（E25）。
+
+### 23.3 グラデーションの道具（線形・円形・角度＋64×64 ブルーノイズ RPDF、段 2）
+
+- **配置（ADR-266 D2 案 G1）**：`PaintAction::Gradient` として `paint.actions` v2 に統合する（塗りつぶし `Fill` と同じ描画層設計・`apply_appended`・M22 レイヤー／PSD 自動対応・将来 M25 の塗りつぶしレイヤーへ同レンダラを再利用可能）。
+- **引数（`PaintAction::Gradient`）**：
+  - `kind`: `Linear | Radial | Angular`
+  - `start: IPoint`, `end: IPoint`（`1/256 px` 固定小数点、`fixed_coord_ok` 検証）
+  - `stops: Vec<GradientStop>`（`2..=32` 個、`pos: u16` [`0..=65535`] 非減少順 `stops[i].pos <= stops[i+1].pos`、`color: [u8; 4]` RGBA8）
+  - `opacity: u8`（`1..=100`）、`blend: SoftBlendMode`（整数 15 モード）、`dither: bool`（既定 `true`）、`frame: u32`
+- **位置パラメータ $t \in [0, 65{,}535]$**（画素中心 $P = (256x+128,\, 256y+128)$、$V = \text{end} - \text{start} = (dx, dy)$、$D = P - \text{start} = (px, py)$）：
+  - **線形（`Linear`）**：$\text{len}^2 = dx^2 + dy^2$（`u128`）。$\text{len}^2 = 0$ なら $t = 0$、それ以外は $t = \operatorname{clamp}(\operatorname{round\_div}_{i128}((px \cdot dx + py \cdot dy) \cdot 65{,}535,\; \text{len}^2),\; 0,\; 65{,}535)$。
+  - **円形（`Radial`）**：$r = \operatorname{isqrt}(dx^2 + dy^2)$（`u128`）。$r = 0$ なら $t = 65{,}535$、それ以外は $d = \operatorname{isqrt}(px^2 + py^2)$、$t = \operatorname{clamp}(\operatorname{round\_div}_{u128}(d \cdot 65{,}535,\; r),\; 0,\; 65{,}535)$。
+  - **角度（`Angular`）**：`crates/kura-engine/src/math.rs` へ `pub fn atan2(y: f64, x: f64) -> f64 { libm::atan2(y, x) }` を追加。$dx = dy = 0$ または $px = py = 0$ なら $t = 0$。それ以外は基準角 $a_0 = \operatorname{atan2}(dy, dx)$、画素角 $a = \operatorname{atan2}(py, px)$、$\Delta = a - a_0$（$\Delta < 0.0$ なら $+2\pi$、丸め誤差で $\Delta \ge 2\pi$ なら $0.0$ へラップ）、$t = \operatorname{clamp}(\operatorname{round\_ties\_even}(\Delta / (2\pi) \cdot 65{,}535.0),\; 0,\; 65{,}535)$。
+- **多点ストップ探索と 16 ビット乗算済み補間**：
+  - $t \le \text{stops}[0].\text{pos}$ なら `stops[0].color`、$t \ge \text{stops.last()}.\text{pos}$ なら `stops.last().color` を採用する。
+  - 中間域は `upper_bound`（$\text{stops}[i].\text{pos} > t$ となる最初の添字 $i$）を求め、区間 $[i-1, i]$（必ず分母 $> 0$ で 3 点以上同位置ストップでもゼロ除算不能かつ後ろ側ストップをハード採用）で 16 ビット乗算済み線形補間し、ストレート戻し時に **$a_{16} == 0 \implies [0, 0, 0, 0]$** へ正規化する。
+- **ディザ（ADR-266 D3 案 D2：凍結 64×64 Void-and-Cluster ブルーノイズ 1 回引き無偏 RPDF）**：
+  - `dither == true` かつ 8 ビット形式時、静的配置表 `BN[64][64]`（4 KiB・PRNG ではない・各要素 `0..=255`・TS へも共有可）から画素 $(x, y)$ ごとに 1 回だけ引き、RGB（または Gray）の全色チャンネルへ共通適用する（色ノイズゼロ、アルファチャンネルは非ディザ）：
+    $$v_8 = \left\lfloor \frac{v_{16} + \text{BN}[y \mathbin{\&} 63][x \mathbin{\&} 63] + 1}{257} \right\rfloor$$
+  - $v_{16} = 257 k$（純黒 `0`・純白 `65535`・全 8 ビットフラット色）は分子が $257k + 1 \dots 257k + 256$ のため **100% 厳密に $k$（斑点 0%）**、正中間 $v_{16} = 257k + 128$ は厳密 50.0% 無偏、クランプ不要・32px エコーなし・`Numeric::Exact`（`*`）維持。
+  - その後 `opacity`・`blend` で `par_blocks` タイル並列にキャンバスへ合成する。`Indexed8` は推論拒否。
+
+### 23.4 下の画素を読む修正の道具 6 種と動的深さ V-cycle `f64` Poisson（段 3）
+
+共通構造（`PaintAction::Retouch`）：`kind: RetouchKind`、`brush: SoftBrush`、`points: FixedPointList`、`carry_rem: u32`（`#[serde(default)]`）、`skip_first: bool`（`#[serde(default)]`）、`prev_dab: Option<IPoint>`（`#[serde(default)]`、`1/256 px`・`Smudge` 継続チャンク専用）、`frame: u32`。
+
+- **厳密な入力検証（`check()`）**：
+  - `points` 非空、`carry_rem < step`。
+  - `!skip_first` のとき：`carry_rem == 0` かつ `prev_dab.is_none()` を強制。
+  - `skip_first` のとき：`Smudge` は `prev_dab.is_some()`（`fixed_coord_ok` 範囲内）、`Smudge` 以外（`Clone`/`DodgeBurn`/`Sponge`/`BlurSharpen`）は `prev_dab.is_none()`、`Heal` は非ストリーミングのため `skip_first == false` のみ許可。
+  - `Indexed8` は全 6 種とも推論拒否、`Sponge` は `Gray*` も推論拒否。
+- **6 種の凍結アルゴリズム**：
+  1. **指先（`Smudge { strength: 1..=100 }`）**：状態なし位置間ピックアップ方式（Model S1）。`!skip_first` 時はダブ $0$ で基準中心 $c_0$ を記憶（無書込）、`skip_first` 時は `prev_dab = Some(c_prev)` を初期直前中心として引き継ぐ（1 チャンク内で 0 ダブ発火の微小移動時は同じ `prev_dab` をそのまま次チャンクへ引き継ぐ）。各ダブ $k \ge 1$ は差 $\Delta = c_k - c_{k-1}$ だけ戻した位置からダブ書込前スナップショット（最大 $(s+2)^2$）を純整数バイリニアサンプルし、乗算済み安全に $\text{cov} \cdot \text{strength}$ でブレンドする。`carry_rem`＋`skip_first`＋`prev_dab` によりチャンク境界でも単一ストロークと 1 ビット完全一致する（E21）。
+  2. **コピースタンプ（`Clone { delta: IPoint, flow: 1..=100, blend: SoftBlendMode }`）**：`⌥+クリック` でソース点 $S$ を指定し相対ベクトル $\Delta$（`aligned == true` は初筆の $\Delta = S - D_0$ を後続筆へ維持、`false` は筆ごとに $\Delta = S - D_{\text{new}}$）を `delta` へ格納。各ダブは書込前スナップショットから $P + \Delta$ を純整数バイリニアサンプルし、ダブごとに `cov * flow` で逐次ビルドアップ合成する（ソースが画像外ならカバレッジ 0 で無描画）。チャンク継ぎ目の段差ゼロ・E21 1 ビット完全一致・`pointerup` 0 ms 確定。
+  3. **修復（`Heal { mode: Spot | Source { delta: IPoint } }`、ADR-266 D4 案 H3）**：決定論・動的深さ V-cycle Multigrid Poisson Seamless Cloning（$\Delta u = \Delta g$ in $\Omega$, $u = f$ on $\partial\Omega$）。
+     - **非ストリーミング単一確定**：ドラッグ中はフロントで半透明マスク軌跡を 60fps 仮描画し、`pointerup` で単一 `Heal` 動作として確定する。
+     - **外接面積上限と `work_bytes`（`infer` で事前検査）**：筆跡外接矩形の面積 $(w_{\text{bbox}} \text{ as } u64) \times (h_{\text{bbox}} \text{ as } u64) \le \text{MAX\_HEAL\_BBOX\_AREA} = 1{,}048{,}576$（$1024^2$ 画素。`1500×20` px 電線等は通過させつつ `(0,0)→(6000,4000)` は即 `TooLarge` 拒否）。V-cycle 配列（`u`・`rhs`・`res`）は **1 チャンネルずつ直列再利用** し、`work_bytes` は **`bbox_area * 64`**（上限で最大 **64 MiB**）へ統一申告する。
+     - **ガイダンス場 $g$**：`Source` は $g(p) = \text{canvas}(p + \Delta)$（画像外は端クランプ）。`Spot` は $\Omega$ 外接矩形と重ならない最小近傍シフト（8 方位：上下左右＋4 斜め、シフト幅は各軸 $\Omega$ 幅／高さ＋4 px、画像内に収まる候補のうち **透明画素 $a = 0$ を含む候補を除外** して境界帯幅 4 px の SSD 最小候補を決定論選択。全候補不可時は純 Laplace 調和補間 $\Delta u = 0$）。
+     - **ソルバと透明隣接境界**：**IEEE-754 `f64` 純四則演算（`+ - * /`）のみ**（`libm` 超越関数・`mul_add` 不使用 → arm64/x86_64 1 ビット決定性、16 ビット画像でもバンディングゼロ）。最粗格子 $\max(w, h) \le 8$ まで降りる **動的深さ V-cycle（最大 7 段・総計算量 $O(N)$）** を 1 チャンネルずつ直列で 2 サイクル実行（各段 pre/post Red-Black Gauss-Seidel SOR 各 4 回、最粗格子 32 回）。
+     - **アルファ扱い・Neumann 境界・孤立島フォールバック**：`Rgba*`/`GrayA*` では色チャンネルのみ Poisson を解きアルファは維持する（$a = 0$ は解決対象から除外）。切り抜きレイヤー端での黒フリンジ滲み込みを防ぐため、**透明隣接画素（$a = 0$）は Dirichlet $u = 0$ ではなく画像端と同じ Neumann 境界（$\partial u / \partial n = 0$：$\Delta u$・$\Delta g$ 両ステンシルから除外）** とする。さらに $\Omega \cap \{a > 0\}$ の連結成分に不透明な Dirichlet 境界が 1 つもない孤立島ケース（純 Neumann 特異系）は **$g$ の直接コピー（$g$ も透明なら無変更）** へフォールバックする。最後にブラシ硬さマスク $\text{cov}$ で $\Omega$ 境界を滑らかにブレンドする（大面積の物体消去は M26 ② LaMa と明確分離）。
+  4. **覆い焼き・焼き込み（`DodgeBurn { kind: Dodge | Burn, range: Shadows | Midtones | Highlights, exposure: 1..=100 }`）**：純整数 16 ビット正規化 $v \in [0, M]$（$M = 65{,}535$）。輝度 $Y$ に対する帯域重み $w_{\text{shadows}} = (M - Y)^2 / M$、$w_{\text{midtones}} = 4 Y (M - Y) / M$、$w_{\text{highlights}} = Y^2 / M$、ダブ強度 $s = \lfloor \text{cov} \cdot \text{exposure}_{16} \cdot w / (4 M^2) \rfloor$。覆い焼き $v' = v + \lfloor (M - v) \cdot s / M \rfloor$、焼き込み $v' = v - \lfloor v \cdot s / M \rfloor$（アルファ保存・透明不変・E21 一致）。
+  5. **スポンジ（`Sponge { mode: Saturate | Desaturate, flow: 1..=100 }`）**：RGB 形式専用（`Gray*` 推論拒否）。Rec.709 整数輝度 $Y = (2126 R + 7152 G + 722 B + 5000) / 10000$、ダブ強度 $s = \lfloor \text{cov} \cdot F_{16} / (4 M) \rfloor$。彩度下げ $c' = c + \operatorname{trunc\_div}_{i64}((Y - c) \cdot s,\; M)$、彩度上げ $c' = \operatorname{clamp}(c + \operatorname{trunc\_div}_{i64}((c - Y) \cdot s,\; M),\; 0,\; M)$（符号付き除算は **`i64` ゼロ方向切り捨て**、アルファ保存・E21 一致）。
+  6. **ぼかし・シャープの筆（`BlurSharpen { kind: Blur | Sharpen, strength: 1..=100 }`）**：各ダブで書込前スナップショット $(w_{\text{dab}}+4) \times (h_{\text{dab}}+4)$（画像端クランプ）を切り出し、分離 5×5 純整数ガウス核 $[1, 4, 6, 4, 1]/16$ で局所ぼかし値 $b$ を算出（走査順非依存）。ぼかしは乗算済み安全に $\text{dst} \to b$ へ、シャープは $\operatorname{clamp}(\text{dst} + (\text{dst} - b),\, 0,\, M)$ へ $\text{cov} \cdot \text{strength}$ で補間（アルファ保存・E21 一致）。
+
+### 23.5 `EditSession::preview_continue_if` ストリーミング・`Reach`・`param_change`（段 3〜段 4）
+
+- **`EditSession::preview_continue_if` の厳密不変条件（`crates/kura-engine/src/session/mod.rs`）**：
+  - 既存の `preview_if` は毎回 `self.head()` を土台にするため、ドラッグ中の連続 `AppendItems` 用に `preview_continue_if` を追加する。
+  - `self.provisional` があれば `&p.snap`、なければ `self.head()` を土台に `edit::apply` を適用し、`check(&out.snap)` が通れば `self.provisional` を更新する。
+  - **作成 ID 引き継ぎ**：`created = prev_created.or(out.created)` および **`created_input = prev_created_input.or(out.created_input)`** の両方を引き継ぐ。
+  - **`merge` 禁止**：`provisional.merge` は常に **`None`** 固定（`commit_preview(CommitMode::Step)` 専用とし、別操作の `Merge` と誤合体しない）。
+  - `out.snap.same_content(self.head())` なら仮値を消して `head_rev` を返し、エラー時は状態無変更。E33 参照モデルテストへランダム編集列検証を追加する。
+- **ドラッグ 1 本の通信フロー（`Step::PaintStream` / `CommitPreview` / `CancelPreview`）と割り込み打切り**：
+  - チャンク 1 は対象に有効末尾 `paint.actions` があれば `preview_continue_if(AppendItems)`、なければ `preview_continue_if(AddNode / InsertSubgraph)` で新規ノード `N` を仮挿入する。
+  - チャンク 2..K（`rAF`・単一 in-flight・滞留点は 1 チャンクへ合流）は `preview_continue_if(AppendItems { node: N, ... })` を送り、`AppendLog` 共有・`NodeChange::Appended`・`Op::apply_appended`・24MP 段 2 の `SEAM_NODE::downscale_changed` により触れた数タイルのみ更新・配信する。
+  - `pointerup` 時は残余点フラッシュ後に `commit_preview(CommitMode::Step)` で 1 Undo 手として 0 ms 確定する。
+  - ドラッグ中に `Esc`・`pointercancel`・`Undo`/`Redo`・`SetParam`・ツール切替・`Close` が割り込んだ場合、フロントは **ストリーム世代番号（`streamGen`）を即座にインクリメントして後続チャンクを全破棄** し、`cancel_preview()` で `self.provisional` を 0 汚染破棄して `self.head()` へ戻してから割り込み操作を実行する。
+- **`Reach`・`param_change`・`Preview`**：
+  - `Op::reach`：`Fill | Smudge | Clone | Heal | BlurSharpen` を 1 つでも含めば **`Reach::Global`**、それ以外（`Stroke | SoftStroke | Gradient | DodgeBurn | Sponge` のみ）なら **`Reach::Same`**。
+  - `Op::param_change`（E31 保守性）：変更された `SoftStroke` / `Retouch` は既存 `STROKE_PIECES = 32` 区間分割の `stroke_bounds`（各区間を `size/2 + 2` 拡張）の和集合、`Gradient` は `Area::whole_frame(frame)`。末尾未変更列（`tail`）に非局所動作（`Fill | Smudge | Clone | Heal | BlurSharpen`）が変更済みフレーム上に残る場合は `Area::whole_frame(frame)` へ保守拡大する。
+  - `Op::preview`：引き続き `Preview::FullOnly`（24MP 段 2 は `apply_appended` → `SEAM_NODE::downscale_changed` の変更タイルのみ再縮小）。
+
+### 23.6 M22 レイヤー・M21 選択範囲との連携と境界（ADR-266 D5、段 4）
+
+- **背景（`Input(0)`）への非破壊描画・修正（`ParsedTree.root_paint_node` 吸収、`root_input` 厳密分離）**：
+  - `layers/tree.rs`（`find_root_entry` / `ParsedTree`）で、真の根 `true_root`（`Input(0)` または背景 `image.blank`）の直後に接続された有効単一入力 `paint.actions`（`P.inputs == [true_root]`）を **`root_paint_node: Option<NodeId>`** として背景へ吸収する。背景の上に調整レイヤーや通過グループがあると `P` は複数箇所から参照される（`consumers[P] >= 2`）ため、**`is_exclusive`（`consumers == 1`）条件は課さない**。
+  - `layerTransform.ts` が `layers.rootInput.from === 'node'` でレイヤー文書判定を行っているため、**`ParsedTree.root_input` は真の根（`Input(0)` または `image.blank`）のまま維持**し、`ChainTarget::Root.entry` と `export_psd.rs` のみ `root_paint_node.map(Node).unwrap_or(root_input)` を参照する（独立 `Adjustment (standalone)` 行として出さず、`MoveLayer`・先頭挿入位置 0 も `root_paint_node` 下流へ限定、`export_psd.rs` では背景画素 1 枚として書き出す）。
+  - 初回 `root_paint_node` 挿入時（`root_paint_node` が `None` かつ `Root.items` が非空）は **`Root.items[0]` の `entry_ports` 全体** を `true_root` から `Node(P)` へ繋ぎ替える。
+  - `Step::Paint` / `Step::PaintStream` では、非レイヤー平坦文書（背骨末尾 `st.output` へ追記・追加）とレイヤー文書の背景ターゲット（`root_paint_node` へ追記・または `true_root` 直後へ挿入＋`Root.items[0].entry_ports` 繋ぎ替え）を明確に区別する。
+- **`LayerKind::Image` への非破壊描画・再リサイズ整合**：
+  - `layers/tree.rs` の `LayerKind::Image` 構築に `paint_node` を載せ、`paint_on_layer` / `paint_stream_on_layer` で `LayerKind::Pixel`・`LayerKind::Image`・背景（root）を許可する。`LayerKind::Image` では `image.resize`（あればその下流）の枝末尾へ `paint.actions` v2 を非破壊接続・追記する（原本 `Fixed` / `Primary` 無変更、PSD 書き出し自動反映）。
+  - `LayerKind::Image` 描画後に再度 `SetLayerTransform` で拡大縮小した場合は、`LayerKind::Pixel` と同じく `paint.actions` 下流へ新規 `image.resize` を積む。
+- **`shift_paint_actions` の座標逆写像規則**：
+  - レイヤー累積オフセット `(ox, oy)` に対して、`Stroke.points`・`Fill.at`（`-ox, -oy`）、`SoftStroke.points`・`Gradient.{start, end}`・`Retouch.points`・`Retouch.prev_dab`（`-ox * 256, -oy * 256`、`fixed_coord_ok` 検査つき）のみを逆写像し、**相対ベクトル `delta`（`Clone.delta`・`Heal::Source.delta`）は絶対にシフトしない**。
+- **サンプル元と選択範囲クリップの境界（案 SB-1 + SC-2）**：
+  - サンプル元は対象レイヤー単体とする（背景・`LayerKind::Image` 直接非破壊レタッチにより写真本体をそのまま修正でき、下層背骨へのダイヤモンド依存による並べ替え時の結果変質を避ける）。
+  - `paint.actions` は 1 入力のまま純粋維持する（第 2 入力 `mask` ポート案 SC-1 には `Op::apply_appended` 署名・`Preview::FullOnly` の `plan_level` `full_set` 親背骨汚染・`layers/tree.rs` 単一入力鎖前提・`doc.rs`/`backboneUnits.ts` 拡張の 4 重構造衝突があるため不採用）。選択範囲内の塗り・消し・部分補正は既存の M21 選択アクション帯と M22 レイヤーマスクを用いる。
+
+### 23.7 画面設計・NFR-12 目標・24MP 実測・構造化ファズ（段 5〜段 7）
+
+- **画面設計（`docs/design.md` §3.1・§4・§6、`docs/design/mockups/ImageBrushRetouch.html`）**：
+  - 左端縦ガラスツールレールを 12 枠・区切り 2 本・実高 `462px`（`minHeight: 600pt` 非衝突）へ拡張し、下部カプセルへ `［詳細 ▾］`・グラデーションストップ編集・`960×600` 狭幅非衝突規則、キャンバスへ実寸ブラシ円カーソル（＋内側硬さ破線）とソース十字 `+` プレビュー、ショートカットへ `[`/`]` 適応刻み・`⇧[`/`⇧]` 硬さ ±10%・`⌥+クリック` ソース指定を追加する。
+- **NFR-12 実測（`crates/kura-devtools/src/bench_edit/editor.rs`、ADR-266 D7）**：
+  - 既存のハード筆 8 ms・全面 Fill 30 ms を維持したまま、6 ケース（`soft-stroke-4096-32px` ≤ 15ms、`soft-stroke-24mp-64px` ≤ 25ms、`gradient-4096` ≤ 25ms、`retouch-chunk-4096-32px` ≤ 25ms、`retouch-chunk-24mp-64px` ≤ 25ms、`heal-spot-24mp-64px` ≤ 40ms；3 スレッド静穏回 p95・NFR-16 同時判定、修復直径 128px は参考記録）を追加・実測する。
+- **24MP `mem_smoke` と構造化ファズ `m23_args`**：
+  - `crates/kura-devtools/src/mem_smoke.rs` に 24MP 柔らかい筆・修復ブラシケース（4 GiB 予算内＆狭予算 128 MiB `Limit` 安全拒否）を追加し、構造化ファズ `m23_args`（全 M23 動作 × 極端座標 × チャンク分割 E21 × Poisson 透明／孤立島境界 × `preview_continue_if`）を新設するとともに `document`/`doc_parts`/`recipe` へ v2 種を追加して長時間リリースファズで異常 0 件を確認する。
+
+### 23.8 段ごとの進め方と受け入れテスト対応（E76〜E80）
+
+| 段 | 内容 | 主な受け入れテスト・確認 |
+|---|---|---|
+| 段 1 | `paint.actions` v2 基盤・`Op::migrate(1)`・`Op::numeric_for(p)`・柔らかい筆／柔らかい消しゴム（純整数ダブ配置・smoothstep・疎 `u16` 累積・整数 15 モード共有・4,096 ダブキャンセル）・TS `src/lib/paint.ts` `FixedPointList`＆仮描画・共有テストベクタ | **E76**・`v1.jsonl` 8 行不変・`v2.jsonl` 新設（`*`）・Rust⇔TS 共有ベクタ 1 ビット一致・E18/E21/E25/E31/E32 |
+| 段 2 | グラデーション（線形・円形・角度・`math::atan2`・`upper_bound` 多点ストップ 16bit 乗算済み補間・凍結 64×64 ブルーノイズ 1 回引き無偏 RPDF ディザ・タイル並列） | **E77**・純黒／純白／フラット色斑点 0%・E21/E25/E31/E32・1/3/16T 決定性・`v2.jsonl` 追記 |
+| 段 3 | 修正の道具 6 種（指先・コピースタンプ・動的深さ V-cycle `f64` Poisson 修復［1ch 直列再利用 `work_bytes = bbox_area * 64`・面積上限 `1024²`・透明隣接 Neumann＆孤立島フォールバック］・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ）＋ `EditSession::preview_continue_if` | **E78**・チャンク分割 E21 1 ビット一致・`Heal` 境界＆`TooLarge`・E33 ランダム編集列・E4/E31/E32・`v2.jsonl` 追記 |
+| 段 4 | `kura-core` / IPC 統合（`Step::PaintStream`・背景 `root_paint_node` 吸収［`is_exclusive` 不課・`root_input` 維持・初回 `Root.items[0].entry_ports` 繋ぎ替え］＆`LayerKind::Image` 非破壊描画・`shift_paint_actions` `delta` 非シフト・`export_psd` 背景 1 枚書き出し・DTO & `bindings.ts` 同期） | **E79**・`Esc`/割り込み 0 汚染取消・1 手 Undo・PSD 往復・`unreferenced == 0`・狭予算 `Limit` |
+| 段 5 | 画面前半：承認モック `ImageBrushRetouch.html` 準拠の左ツールレール 12 枠（`462px`）・実寸ブラシ円カーソル・Pulled String 手ぶれ補正・共有規則 TS 仮描画・グラデーションハンドル＆ストップ編集・`[`/`]` 適応刻み＆`⇧[`/`⇧]` 硬さ ±10% | フロント単体・結合テスト・共有ベクタ一致・JIS/US 非衝突・`typecheck`/`lint`/`format:check` |
+| 段 6 | 画面後半：修正 6 種ストリーミング UI（単一 in-flight 合流・`streamGen` 割り込み打切り・`Esc` 中断・`pointerup` 1 手確定）・`⌥+クリック` ソース指定＆ソース十字追従・修復マスク仮描画・下部カプセル `［詳細 ▾］`（`1280pt`/`960pt` 非衝突）・背景ターゲット選択＆不透明背景消しゴム無効案内 | フロント結合テスト・ストリーミング合流／割り込み中断・`1280pt`/`960pt` 収まり・全フロント検証 |
+| 段 7 | NFR-12 拡張 6 ケース実測（`bench_edit/editor.rs`）・NFR-16 照合・24MP `mem_smoke`・構造化ファズ `m23_args` 新設＆長時間ファズ・`docs/` & `README.md` 締め | **E80**・NFR-12 全達成・NFR-16 全一致・NFR-17 `mem_smoke`・ファズ 0 件・`/verify` 全通過 |

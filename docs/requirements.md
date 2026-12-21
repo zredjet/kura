@@ -177,7 +177,7 @@ Pixelmator Pro 相当の画像編集を、今の操作エンジンの上に足�
 | ID | 要件（同じ条件。下の注） |
 |---|---|
 | NFR-11 | 編集の引数を変えてからプレビューが更新されるまで p95 で 50ms 以内、うちエンジンの中は 25ms 以内（24MP は縮小の段、2048² までのドット絵は等倍）。減色（Indexed8 への変換）のプレビューと、文書にレート変換（`audio.resample`）があるプレビューは対象外（引数を動かしている間は古い結果を出したまま、描けたら差し替える） |
-| NFR-12 | 筆 1 本（500 点まで、太さ 32px まで、4096² まで）の確定が 8ms 以内、全面の塗りつぶし（4096²）が 30ms 以内 |
+| NFR-12 | 筆 1 本（500 点まで、太さ 32px まで、4096² まで）の確定が 8ms 以内、全面の塗りつぶし（4096²）が 30ms 以内。M23 追加（ADR-266）：柔らかい筆 1 本の確定が 4096²（太さ 32px・500 点）で 15ms 以内・24MP 段 2（太さ 64px・200 点）で 25ms 以内、全面グラデーション（4096²・ディザあり）が 25ms 以内、修正ストリーミング 1 チャンク（4096² 太さ 32px・24MP 段 2 太さ 64px、各 16 点）が 25ms 以内、修復ブラシ（24MP 段 2・直径 64px）の確定が 40ms 以内 |
 | NFR-13 | 保存：24MP の JPEG を線形光で 50% にして JPEG で書くまで 0.5 秒以内 |
 | NFR-14 | 一括加工：ドット絵の PNG 1,000 件（トリム・4 倍）が 5 秒以内 |
 | NFR-15 | 5 分の曲の解析（波形・ラウドネス・トゥルーピーク）が 2 秒以内 |
@@ -274,6 +274,10 @@ Pixelmator Pro 相当の画像編集を、今の操作エンジンの上に足�
 レイヤー（M22）の目標。M22 段 7 で測った（architecture.md §13 の M22 の実測、ADR-265）。
 
 - **24MP 段 2 の非通常合成モード・クリッピング・分離／通過グループ・20 層混載プレビューは NFR-11 に含める**（エンジンの中 p95 25ms、条件は NFR-11〜17・27〜28 と同じ：Apple M4 Max・プール 3 スレッド・リリース・`MallocSpaceEfficient=1`・静穏回 `load < 8.0`）：`kura-devtools bench edit --only 11,16 --group layers`（`bench_edit::layers`）に追加した 6 ケース——`photo-layers10-blend-int-top`（非通常整数モード 10 層・最上段全面 `overlay` 調整）・`photo-layers10-blend-hsl-top`（非通常浮動小数／HSL モード 10 層・最上段全面 `color` 調整）・`photo-layers10-clip-top`（§22.3 `ClippedBase` 疎 `B0`＋`L0_place`＋`atop` 子鎖の最上段クリップ子 `softLight`）・`photo-layers10-group-iso`（§22.3 分離グループ `IsolatedGroup`＋マスク面積 36%＋`hardLight` 内最上段子 `luminosity`）・`photo-layers10-group-pass-move`（§22.3 通過グループ `PassThroughGroup` `composite = "mix"`＋マスク面積 49% の `Edit::SetMultiParams` 一括移動）・`photo-layers20-m22-top`（20 レイヤー全混載の最上段 `softLight` `offset` 移動）——をすべて判定対象とする。3 スレッド静穏回 3 回（ロードアベレージ 3.83〜6.31）の幅で p95 **1.05〜11.21 ms**（M20 既存判定 3 件 `2.14〜2.79 ms` を含め全 9 判定ケース達成）、NFR-16（11 ケース × 3 回＝33/33、1・3・16 スレッド）も全一致した。
+
+筆と修正（M23）の目標。2026-12-21 に利用者が確定（ADR-266）。M23 段 7 で実測し `docs/architecture.md §13` に記録する。
+
+- **NFR-12 の M23 追加判定ケース**（条件は NFR-11〜17・27〜28 と同じ：Apple M4 Max・プール 3 スレッド・リリース・`MallocSpaceEfficient=1`・静穏回 `load < 8.0`・p95、既存ハード筆 8 ms・全面 Fill 30 ms を維持）：`kura-devtools bench edit --only 12,16`（`crates/kura-devtools/src/bench_edit/editor.rs` の `bench_edit::editor::paint` 拡張）に追加する 6 ケース——`soft-stroke-4096-32px`（4096² RGBA8・500 点・太さ 32px・硬さ 50%・間隔 15%・流量 60%・不透明度 80%、`apply_appended`：目標 **≤ 15 ms**）・`soft-stroke-24mp-64px`（24MP 段 2・200 点・太さ 64px・硬さ 50%・間隔 15%、`apply_appended`＋`downscale_changed`：目標 **≤ 25 ms**）・`gradient-4096`（4096² RGBA8・線形／円形／角度＋64×64 ブルーノイズ RPDF ディザ、3 スレッドタイル並列：目標 **≤ 25 ms**）・`retouch-chunk-4096-32px`（4096² 等倍・32px・16 点・`AppendItems`→`apply_appended`、指先／コピースタンプ／覆い焼き／ぼかし代表：目標 **≤ 25 ms**）・`retouch-chunk-24mp-64px`（24MP 段 2・64px・16 点・`apply_appended`＋`downscale_changed`：目標 **≤ 25 ms**）・`heal-spot-24mp-64px`（24MP 段 2・直径 64px スポット／ソース修復、動的深さ V-cycle `f64` Poisson＋`downscale_changed`：目標 **≤ 40 ms**。直径 128px は参考記録）——をすべて判定対象とし、NFR-16（1・3・16 スレッド＋一括経路との 1 ビット完全一致）も同時に判定する。
 
 ## 4. 対象外（v1）
 
