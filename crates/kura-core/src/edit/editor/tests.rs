@@ -163,6 +163,7 @@ impl Env {
                 item_id,
                 viewport,
                 from_draft,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -375,6 +376,7 @@ fn closing_the_library_closes_the_editor() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -551,6 +553,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
         s,
         vec![Step::Paint {
             actions: vec![stroke(&[(2, 3), (10, 3)], red)],
+            target_layer: None,
         }],
     );
     assert_eq!(out.rejected, None);
@@ -561,6 +564,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
         s,
         vec![Step::Paint {
             actions: vec![stroke(&[(5, 20)], [0, 0, 255, 255])],
+            target_layer: None,
         }],
     );
     assert!(out.created.is_empty(), "追記");
@@ -585,6 +589,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
             },
             Step::Paint {
                 actions: vec![stroke(&[(0, 0)], red)],
+                target_layer: None,
             },
         ],
     );
@@ -774,6 +779,7 @@ fn opening_respects_the_budget() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(matches!(r, Err(EditorError::TooLarge(_))), "{r:?}");
@@ -794,6 +800,7 @@ fn opening_respects_the_budget() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(matches!(r, Err(EditorError::Busy(_))), "{r:?}");
@@ -821,6 +828,7 @@ fn open_refuses_other_kinds_and_replaces_the_previous_editor() {
             item_id: 999,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(matches!(r, Err(EditorError::NotFound(_))), "{r:?}");
@@ -839,6 +847,7 @@ fn open_refuses_other_kinds_and_replaces_the_previous_editor() {
                 item_id: id,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         );
         assert!(
@@ -1611,6 +1620,7 @@ fn refused_open(env: &EditorEnv<'_>, item_id: i64, from_draft: bool) -> EditorEr
             item_id,
             viewport: Viewport::whole(),
             from_draft,
+            flatten_layers: false,
         },
     ) {
         Ok(_) => panic!("前の保存が終わっていないのに開けた"),
@@ -1848,6 +1858,7 @@ fn a_paused_save_still_refuses_opening_after_a_restart() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: true,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -1910,6 +1921,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -1927,6 +1939,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -1983,6 +1996,7 @@ fn sampling_does_not_supersede_a_render() {
                 &s,
                 vec![Step::Paint {
                     actions: vec![stroke(&[(1, 0), (1, 1)], [255, 0, 0, 255])],
+                    target_layer: None,
                 }],
                 &Viewport::whole(),
             )
@@ -2151,6 +2165,7 @@ fn formats_with_many_strokes() {
         let started = std::time::Instant::now();
         let steps = vec![Step::Paint {
             actions: vec![action(100_000 + i, 40)],
+            target_layer: None,
         }];
         step(&env.env(), &s, steps, &vp).unwrap();
         started.elapsed().as_secs_f64() * 1000.0
@@ -2247,6 +2262,7 @@ fn editor_step_latency() {
                 &s,
                 vec![Step::Paint {
                     actions: vec![action],
+                    target_layer: None,
                 }],
                 &vp,
             )
@@ -2337,6 +2353,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: true,
+            flatten_layers: false,
         },
         recipe,
     )
@@ -2420,6 +2437,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
         recipe + 100,
     )
@@ -2471,6 +2489,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         item_id,
         viewport: Viewport::whole(),
         from_draft: false,
+        flatten_layers: false,
     };
     let sample = open_recipe(&env.env(), &req(id), recipe).unwrap();
     let ops: Vec<(&str, Json)> = sample
@@ -4381,6 +4400,7 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
         preset_id,
     )
@@ -4964,6 +4984,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: blank,
@@ -4978,6 +4999,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: branch_paint,
@@ -4987,6 +5009,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![PortRef::Node { id: blank }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
         Node {
             id: blend,
@@ -4999,6 +5022,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         },
         Node {
             id: exp,
@@ -5008,6 +5032,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![PortRef::Node { id: blend }],
             seed: 5,
             enabled: true,
+            meta: None,
         },
     ];
     g.outputs[0].from = PortRef::Node { id: exp };
@@ -5174,6 +5199,7 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: blend,
@@ -5183,6 +5209,7 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
             inputs: vec![PortRef::Node { id: exp }, PortRef::Input { id: in1 }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: levels,
@@ -5192,6 +5219,7 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
             inputs: vec![PortRef::Node { id: blend }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     graph.outputs[0].from = PortRef::Node { id: levels };
@@ -5295,6 +5323,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -5304,6 +5333,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -5317,6 +5347,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     dag_preset_g.outputs[0].from = PortRef::Node { id: NodeId(3) };

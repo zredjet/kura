@@ -441,6 +441,7 @@ impl<'s> Open<'s> {
                 item_id: item,
                 viewport: vp.clone().into(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .map_err(|e| format!("開けません: {e}"))?;
@@ -1531,6 +1532,7 @@ mod tests {
             color_space: kura_core::edit::editor::DisplayColorSpace::Srgb,
             unmanaged_color_profile: None,
             nodes: Vec::new(),
+            layers: None,
             tile: 256,
             changed,
             meta_changed: false,

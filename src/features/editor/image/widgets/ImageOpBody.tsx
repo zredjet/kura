@@ -1,4 +1,5 @@
 import type { EditNodeDto } from '../../../../ipc/edit';
+import type { ParamFieldOverrides } from '../../OpsPanel';
 import { ChannelMixerEditor } from './ChannelMixerEditor';
 import { ColorBalanceEditor } from './ColorBalanceEditor';
 import { CurvesEditor } from './CurvesEditor';
@@ -40,3 +41,11 @@ export function ImageOpBody({ node }: { node: EditNodeDto }) {
       return null;
   }
 }
+
+/** 画像エディタの操作本体差し込み設定（`OpsPanel`・案 L4 フローティング編集面で共有）。 */
+export const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
+  // mask.fill / mask.erase の不透明度は「調整」タブ下端・マスクタブとも 0..100% の OpacityRow へ統一する
+  hidden: (op, key) => (op === 'mask.fill' || op === 'mask.erase') && key === 'opacity',
+  hasCustomBody: hasImageCustomBody,
+  customBody: ImageOpBody,
+};

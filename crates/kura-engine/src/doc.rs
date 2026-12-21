@@ -16,7 +16,8 @@ use crate::error::{EngineError, Issue, IssueCode, Issues};
 /// - 2：`rules`（全体の規則の版）を足した。1 の文書は `rules: 1` として読む。
 /// - 3：出力の量子化（`OutputSpec.quantize`。整数への丸めとディザ）を足した。2 の文書は量子化なしとして読む。
 /// - 4：作業の色空間（`Graph.working_color_space`）を足した。3 の文書は無変換（`None`）として読む（M20 段 6）。
-pub const SCHEMA: u32 = 4;
+/// - 5：ノードの非描画メタデータ（`Node.meta`）を足した。4 の文書は `meta: None` として読む（M22 段 1）。
+pub const SCHEMA: u32 = 5;
 
 /// 出力の量子化の今の約束の版（`Quantize.v`。式は `audio::quantize`。変えるなら上げ、旧版の式を残す）。
 pub const QUANTIZE_VERSION: u16 = 1;
@@ -57,11 +58,39 @@ pub enum InputRole {
     Selection,
 }
 
-/// 読み方の設定（出力に効くので文書に入れる）。形式ごとの項目は段 2 以降で足す。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// レイヤー読み出しで取り出すチャンネル（M22 段 3。docs/editing.md §22.4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum LayerChannel {
+    /// レイヤーのカラー＋透明チャンネル（`Rgba*`/`Rgb*`/`GrayA*`/`Gray*`）。
+    Color,
+    /// ユーザーレイヤーマスク（PSD チャンネル `-2`。キャンバス寸法の `Gray8`/`Gray16`）。
+    Mask,
+}
+
+/// 同一ファイル内の特定レイヤー（およびチャンネル）を指定して読み出す設定（M22 段 3。docs/editing.md §22.4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LayerDecode {
+    /// ファイル内の 0 始まりレイヤー番号（PSD は Layer Info / `Lr16` の記録順、Aseprite はレイヤーチャンク順）。
+    pub index: u32,
+    /// 取り出すチャンネル（カラー画像またはユーザーマスク）。
+    pub channel: LayerChannel,
+}
+
+/// 読み方の設定（出力に効くので文書に入れる）。
+/// 既定値（`layer: None`）の正規 JSON は `{}` のまま不変（M22 段 3 後方互換）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct DecodeOptions {}
+pub struct DecodeOptions {
+    /// レイヤー展開読み込み用の個別レイヤー指定（`None` は従来の合成済み平坦デコード）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub layer: Option<LayerDecode>,
+}
 
 /// 文書の入力。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +118,105 @@ fn yes() -> bool {
     true
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// `NodeMeta.name` の文字数上限（Unicode スカラー値。docs/editing.md §22.2）。
+pub const MAX_NODE_META_NAME_CHARS: usize = 128;
+
+/// `NodeMeta.name` の UTF-8 バイト数上限（docs/editing.md §22.2）。
+pub const MAX_NODE_META_NAME_BYTES: usize = 512;
+
+/// ノードのレイヤー構造上の役割ヒント（M22 段 1。docs/editing.md §22.2・ADR-264）。
+/// 描画結果・キャッシュ指紋には一切影響しない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum LayerRole {
+    /// 空から描く画素レイヤー。
+    Pixel,
+    /// 固定素材や展開レイヤーを読む画像レイヤー。
+    Image,
+    /// 調整・効果レイヤー。
+    Adjustment,
+    /// 分離グループ。
+    IsolatedGroup,
+    /// 通過グループ。
+    PassThroughGroup,
+    /// クリッピング基底レイヤー。
+    ClippedBase,
+    /// 背景レイヤー。
+    Background,
+}
+
+/// ノードの非描画メタデータ（M22 段 1。docs/editing.md §22.2・ADR-264）。
+/// すべて既定値（`name: None, locked: false, role: None`）のときは `None` へ正規化する。
+/// `Engine::fingerprints`・`Plan`・`Render`・`Estimate` に一切混ぜない。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeMeta {
+    /// レイヤー名（空文字列は `None` 正規化。最大 128 文字かつ最大 512 UTF-8 バイト。制御文字不可）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub name: Option<String>,
+    /// UI 編集保護フラグ（既定 `false`）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// レイヤー構造上の役割ヒント。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub role: Option<LayerRole>,
+}
+
+impl NodeMeta {
+    /// すべての項目が既定値なら `true`。
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && !self.locked && self.role.is_none()
+    }
+
+    /// `name` の文字数・バイト数・制御文字を検証する（空文字列は正規化対象のため通す）。
+    pub fn validate(&self, node: NodeId) -> Result<(), Issue> {
+        if let Some(name) = &self.name {
+            if name.chars().any(char::is_control) {
+                return Err(Issue::error(
+                    IssueCode::BadGraph,
+                    "ノードの名前に制御文字は使えません",
+                )
+                .at(node));
+            }
+            if name.chars().count() > MAX_NODE_META_NAME_CHARS {
+                return Err(Issue::error(
+                    IssueCode::BadGraph,
+                    format!("ノードの名前は {MAX_NODE_META_NAME_CHARS} 文字までです"),
+                )
+                .at(node));
+            }
+            if name.len() > MAX_NODE_META_NAME_BYTES {
+                return Err(Issue::error(
+                    IssueCode::BadGraph,
+                    format!("ノードの名前は {MAX_NODE_META_NAME_BYTES} バイトまでです"),
+                )
+                .at(node));
+            }
+        }
+        Ok(())
+    }
+
+    /// 検証したうえで空文字列 `name` および全項目既定の `NodeMeta` を `None` へ正規化する。
+    pub fn normalize(meta: Option<Self>, node: NodeId) -> Result<Option<Self>, Issue> {
+        let Some(mut m) = meta else {
+            return Ok(None);
+        };
+        m.validate(node)?;
+        if m.name.as_deref() == Some("") {
+            m.name = None;
+        }
+        if m.is_empty() { Ok(None) } else { Ok(Some(m)) }
+    }
+}
+
 /// 操作 1 つ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -111,6 +239,10 @@ pub struct Node {
     /// false なら一時的に外す（入力 0 をそのまま通す）。
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// 非描画メタデータ（M22 段 1）。`None` は JSON へ書かず、スキーマ 4 以前の E34 部品ダイジェストを不変に保つ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub meta: Option<NodeMeta>,
 }
 
 /// 出力の形式。
@@ -273,6 +405,7 @@ impl Graph {
             inputs: vec![from],
             seed,
             enabled: true,
+            meta: None,
         });
         if let Some(out) = self.outputs.first_mut() {
             out.from = PortRef::Node { id };
@@ -339,6 +472,11 @@ impl Graph {
                         .push(bad("前にないノードか、ない入力を参照しています".into()).at(node.id));
                 }
             }
+            if let Some(meta) = &node.meta
+                && let Err(issue) = meta.validate(node.id)
+            {
+                issues.push(issue);
+            }
             seen.insert(node.id);
         }
         let mut out_ids: Vec<OutputId> = self.outputs.iter().map(|o| o.id).collect();
@@ -372,6 +510,22 @@ impl Graph {
     /// 文書のハッシュ。
     pub fn digest(&self) -> Result<Digest, EngineError> {
         hash_canonical("kura-doc-v1", self)
+    }
+
+    /// ノード列を決定的な出力順・入力順の後行 DFS トポロジ順へ並べ替える（M22 段 2。循環参照・未知ノード参照は `BadGraph`）。
+    pub fn sort_dfs(&mut self) -> Result<(), EngineError> {
+        let order = {
+            let specs: Vec<(NodeId, &[PortRef])> = self
+                .nodes
+                .iter()
+                .map(|n| (n.id, n.inputs.as_slice()))
+                .collect();
+            topo_dfs_indices(&specs, &self.outputs)?
+        };
+        let mut slots: Vec<Option<Node>> = self.nodes.drain(..).map(Some).collect();
+        self.nodes
+            .extend(order.into_iter().filter_map(|i| slots[i].take()));
+        Ok(())
     }
 }
 
@@ -435,7 +589,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
         ))));
     }
     let value = migrate_schema(value, schema as u32)?;
-    let graph: Graph = serde_json::from_value(value).map_err(|e| {
+    let mut graph: Graph = serde_json::from_value(value).map_err(|e| {
         EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
             format!("文書の形が正しくありません: {e}"),
@@ -450,7 +604,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
             ),
         ))));
     }
-    for node in &graph.nodes {
+    for node in &mut graph.nodes {
         if node.id.0 >= MAX_USER_NODE_ID {
             return Err(EngineError::Invalid(Issues::one(
                 Issue::error(
@@ -463,6 +617,8 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
                 .at(node.id),
             )));
         }
+        node.meta = NodeMeta::normalize(node.meta.take(), node.id)
+            .map_err(|issue| EngineError::Invalid(Issues::one(issue)))?;
     }
     crate::digest::canonical_len_within(&graph, MAX_DOC_BYTES).map_err(too_large)?;
     Ok(graph)
@@ -472,7 +628,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
 pub type SchemaStep = fn(serde_json::Value) -> Result<serde_json::Value, EngineError>;
 
 /// スキーマの移行の表：`SCHEMA_STEPS[i]` はスキーマ `i + 1` の文書を `i + 2` へ移す。スキーマを上げたら 1 つ足す（消さない）。
-const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3, schema_3_to_4];
+const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3, schema_3_to_4, schema_4_to_5];
 
 /// 1 → 2：`rules` を足す（1 の文書はすべて規則 1 で作った）。
 fn schema_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
@@ -491,6 +647,11 @@ fn schema_2_to_3(value: serde_json::Value) -> Result<serde_json::Value, EngineEr
 
 /// 3 → 4：形は変わらない（`workingColorSpace` がないのは入力境界での色変換なし）。
 fn schema_3_to_4(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+    Ok(value)
+}
+
+/// 4 → 5：形は変わらない（`meta` がないノードは非描画メタデータなし `None`）。
+fn schema_4_to_5(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
     Ok(value)
 }
 
@@ -622,8 +783,12 @@ pub(crate) struct BackboneUnit {
     pub entry_ports: Vec<(NodeId, usize)>,
 }
 
-/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力に着く主鎖）を
-/// `(起点の文書の入力ポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
+/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス起点に着く主鎖）を
+/// `(起点のポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
+///
+/// 0 入力の `image.blank`（レイヤー展開文書のキャンバス下地）は `chain` には積まずに起点 `source` として返すため、
+/// `RemoveNode(canvas_blank)` / `MoveNode(canvas_blank)` は引き続き拒否されつつ、背骨上への操作追加・削除・移動・
+/// プリセット挿入が一貫して動作する（M22 段 3）。
 pub(crate) fn backbone_chain_refs(
     inputs: &[InputSlot],
     nodes: &[(NodeId, &str, &[PortRef])],
@@ -632,11 +797,12 @@ pub(crate) fn backbone_chain_refs(
     let not_backbone = || {
         EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
-            "出力 0 から入力 0 をたどって文書の入力に着かない文書には、背骨の構造の手を当てられません",
+            "出力 0 から入力 0 をたどって文書の入力またはキャンバス下地に着かない文書には、背骨の構造の手を当てられません",
         )))
     };
     let out0 = outputs.first().ok_or_else(not_backbone)?;
-    let by_id: BTreeMap<NodeId, &[PortRef]> = nodes.iter().map(|&(id, _, ins)| (id, ins)).collect();
+    let by_id: BTreeMap<NodeId, (&str, &[PortRef])> =
+        nodes.iter().map(|&(id, op, ins)| (id, (op, ins))).collect();
     let mut at = out0.from;
     let mut chain = Vec::new();
     for _ in 0..=nodes.len() {
@@ -649,10 +815,14 @@ pub(crate) fn backbone_chain_refs(
                 return Ok((at, chain));
             }
             PortRef::Node { id } => {
-                let Some(ins) = by_id.get(&id) else {
+                let Some(&(op, ins)) = by_id.get(&id) else {
                     return Err(not_backbone());
                 };
                 let Some(&first_in) = ins.first() else {
+                    if op == "image.blank" {
+                        chain.reverse();
+                        return Ok((PortRef::Node { id }, chain));
+                    }
                     return Err(not_backbone());
                 };
                 chain.push(id);
@@ -926,12 +1096,7 @@ pub fn backbone_prefix(base: &Graph, at: usize) -> Result<Graph, EngineError> {
     if let PortRef::Input { id } = attach {
         used_inputs.insert(id);
     }
-    let inputs: Vec<InputSlot> = base
-        .inputs
-        .iter()
-        .filter(|s| s.role == InputRole::Primary || used_inputs.contains(&s.id))
-        .cloned()
-        .collect();
+    let inputs = retain_used_inputs(&base.inputs, &used_inputs);
     Ok(Graph {
         schema: base.schema,
         rules: base.rules,
@@ -956,6 +1121,28 @@ pub enum ComposeOutput {
     FollowRecipe,
     /// プリセット挿入用：レシピの形式・展開によらず、常に base の出力形式・設定・量子化・展開を保つ。
     KeepBase,
+}
+
+/// 参照中（`used` に含まれる）の入力スロットを残し、未使用のスロットを剪定する（M22 段 3）。
+/// ただし主入力（[`InputRole::Primary`]）が 1 つも参照されていない場合でも、
+/// 文書の「主入力が 1 つ以上」不変条件を保つため先頭の `Primary` スロット 1 つを保護する。
+pub fn retain_used_inputs(inputs: &[InputSlot], used: &BTreeSet<InputId>) -> Vec<InputSlot> {
+    let has_used_primary = inputs
+        .iter()
+        .any(|s| s.role == InputRole::Primary && used.contains(&s.id));
+    let fallback_primary = if has_used_primary {
+        None
+    } else {
+        inputs
+            .iter()
+            .find(|s| s.role == InputRole::Primary)
+            .map(|s| s.id)
+    };
+    inputs
+        .iter()
+        .filter(|s| used.contains(&s.id) || fallback_primary == Some(s.id))
+        .cloned()
+        .collect()
 }
 
 /// 編集済みの文書（`base`）の出力 0 の後ろに、レシピ（`recipe`）の操作をつなぐ（docs/editing.md §4.3。一括加工の継ぎ足し）。
@@ -1713,6 +1900,7 @@ mod tests {
             inputs: Vec::new(),
             seed: 2,
             enabled: true,
+            meta: None,
         });
         shared.nodes.push(Node {
             id: NodeId(3),
@@ -1725,6 +1913,7 @@ mod tests {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         });
         shared.nodes.push(Node {
             id: NodeId(4),
@@ -1737,6 +1926,7 @@ mod tests {
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         });
         shared.outputs[0].from = PortRef::Node { id: NodeId(4) };
         shared.next_id = 5;

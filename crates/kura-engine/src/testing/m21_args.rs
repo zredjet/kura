@@ -1248,6 +1248,7 @@ fn load_op_graph(
             inputs: node_inputs,
             seed,
             enabled: true,
+            meta: None,
         }],
         outputs: vec![OutputSpec {
             id: OutputId(0),
@@ -1558,6 +1559,7 @@ pub fn check_m21_text(
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         });
         carrier_g.nodes.push(Node {
             id: NodeId(2),
@@ -1567,6 +1569,7 @@ pub fn check_m21_text(
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 2,
             enabled: true,
+            meta: None,
         });
         let paint_params = if op == M21Op::Paint {
             g.nodes
@@ -1584,6 +1587,7 @@ pub fn check_m21_text(
             inputs: vec![PortRef::Node { id: NodeId(2) }],
             seed: 3,
             enabled: true,
+            meta: None,
         });
         carrier_g.nodes.push(Node {
             id: NodeId(4),
@@ -1597,6 +1601,7 @@ pub fn check_m21_text(
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         });
         carrier_g.outputs[0].from = PortRef::Node { id: NodeId(4) };
         carrier_g.next_id = 5;

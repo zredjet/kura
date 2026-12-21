@@ -212,6 +212,93 @@ pub fn preview_entries(
     Ok(out)
 }
 
+/// 選んだ項目（一覧の ID・ユニットは印付き）の中に、レイヤー付き PSD で書き出せる
+/// レイヤー文書持ち（現行版が `layer.blend` を含む、または文書なし［未編集／版 0 戻し］の
+/// レイヤー付き PSD・1 コマ多層 Aseprite）の画像アイテムが 1 件でも含まれるかを返す（`export_formats` 用。M22 段 4）。
+///
+/// DB ロック内では SQLite 参照のみを行い、ファイル検査は DB ロック解放後にメモリ予算管理下かつ
+/// 1 件一致で即時打ち切りで実行する（監査 M1・M3）。
+pub fn has_layered_items(
+    library: &crate::library::Library,
+    engine: Option<&std::sync::Arc<crate::edit::EngineServices>>,
+    entries: &[i64],
+) -> crate::Result<bool> {
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    enum DbScan {
+        FoundLayered,
+        Candidates(Vec<([u8; 32], String, &'static str)>),
+    }
+
+    let scan = library.db().read(|conn| -> crate::Result<DbScan> {
+        let groups = job::resolve(conn, entries)?;
+        let mut stmt =
+            conn.prepare_cached("SELECT kind, trashed_at IS NOT NULL FROM items WHERE id = ?1")?;
+        let mut checked = std::collections::BTreeSet::new();
+        let mut seen_hashes = std::collections::BTreeSet::new();
+        let mut candidates: Vec<([u8; 32], String, &'static str)> = Vec::new();
+
+        for group in groups {
+            for id in group.items {
+                if !checked.insert(id) {
+                    continue;
+                }
+                let row: Option<(String, bool)> = stmt
+                    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                let Some((kind, trashed)) = row else {
+                    continue;
+                };
+                if trashed
+                    || crate::import::MediaKind::parse(&kind)
+                        != Some(crate::import::MediaKind::Image)
+                {
+                    continue;
+                }
+                let head = crate::edit::versions::head(conn, id)?;
+                let head_doc_id = match &head {
+                    Some(h) => {
+                        crate::edit::versions::get(conn, id, h.version)?.and_then(|v| v.doc_id)
+                    }
+                    None => None,
+                };
+                if let Some(doc_id) = head_doc_id {
+                    let bytes = crate::edit::store::load_doc_bytes(conn, doc_id)?;
+                    if let Ok(g) = serde_json::from_slice::<kura_engine::doc::Graph>(&bytes)
+                        && g.nodes.iter().any(|n| n.op == "layer.blend")
+                    {
+                        return Ok(DbScan::FoundLayered);
+                    }
+                    continue;
+                }
+                // 文書なし（未編集の版 0 または版 0 へ戻した現行版）：元ファイルの形式だけを収集
+                if let Some(orig) = crate::edit::versions::original(conn, id)?
+                    && let Some(fmt) = crate::import::format_id(&orig.ext)
+                    && matches!(fmt, "psd" | "aseprite")
+                    && seen_hashes.insert(orig.hash)
+                {
+                    candidates.push((orig.hash, orig.ext, fmt));
+                }
+            }
+        }
+        Ok(DbScan::Candidates(candidates))
+    })?;
+
+    match scan {
+        DbScan::FoundLayered => Ok(true),
+        DbScan::Candidates(candidates) => {
+            for (hash, ext, fmt) in candidates {
+                let path = library.layout().content_path(&hash, &ext);
+                if crate::edit::export_psd::file_candidate_has_layers(&path, fmt, engine) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
 #[cfg(test)]
 mod preview_tests {
     use super::*;

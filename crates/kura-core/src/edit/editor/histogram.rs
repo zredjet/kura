@@ -17,7 +17,7 @@ use kura_engine::analysis::image::histogram::{
     Histogram, HistogramOutput, count_partial, count_raster,
 };
 use kura_engine::analysis::{Analysis, NoParams};
-use kura_engine::doc::{InputId, InputRole, NodeId, PortRef};
+use kura_engine::doc::{InputId, NodeId, PortRef};
 use kura_engine::ops::adjust::auto_levels::auto_levels_params;
 use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
 use kura_engine::ops::adjust::white_balance::WhiteBalanceParams;
@@ -191,8 +191,7 @@ pub(super) fn compile_port_plan(
         }
     }
     g.nodes.retain(|n| keep.contains(&n.id));
-    g.inputs
-        .retain(|slot| slot.role == InputRole::Primary || keep_inputs.contains(&slot.id));
+    g.inputs = kura_engine::doc::retain_used_inputs(&g.inputs, &keep_inputs);
     g.outputs.retain(|o| o.id == st.output);
     let Some(out) = g.outputs.iter_mut().find(|o| o.id == st.output) else {
         return Err(EngineError::Internal("文書に出力がありません".into()));

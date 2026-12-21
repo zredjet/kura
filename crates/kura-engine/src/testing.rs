@@ -9,8 +9,10 @@ pub mod limiter;
 pub mod m19_args;
 pub mod m20_args;
 pub mod m21_args;
+pub mod m22_args;
 pub mod platform;
 pub mod preview;
+pub mod psd_layers_fuzz;
 pub mod region;
 mod snapshot;
 pub mod source;
@@ -21,7 +23,9 @@ pub use eq_args::{fuzz_eq_args, fuzz_eq_args_with};
 pub use m19_args::fuzz_m19_args;
 pub use m20_args::fuzz_m20_args;
 pub use m21_args::fuzz_m21_args;
+pub use m22_args::fuzz_m22_args;
 pub use platform::{FakePlatformDecoder, FakePlatformEncoder};
+pub use psd_layers_fuzz::fuzz_psd_layers;
 pub use source::SyntheticSource;
 
 use std::collections::BTreeMap;
@@ -99,6 +103,7 @@ pub fn multi_node_graph(
             inputs: node_inputs,
             seed: 0,
             enabled: true,
+            meta: None,
         }],
         outputs: vec![OutputSpec {
             id: OutputId(0),

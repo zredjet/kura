@@ -663,12 +663,10 @@ export class CanvasController {
   /** 筆を描き始める。 */
   beginStroke(spec: StrokeSpec, at: Point): void {
     this.cancelStroke();
-    const overlay = new StrokeOverlay(
-      spec.frame,
-      spec.bounds,
-      overlayMode(spec),
-      spec.color?.rgba ?? [0, 0, 0, 0],
-    );
+    const mode = overlayMode(spec);
+    const rgba: readonly [number, number, number, number] =
+      mode === 'eraseGuide' ? [255, 255, 255, 112] : (spec.color?.rgba ?? [0, 0, 0, 0]);
+    const overlay = new StrokeOverlay(spec.frame, spec.bounds, mode, rgba);
     this.builder = new StrokeBuilder(spec, (x, y) => {
       overlay.plot(x, y);
     });

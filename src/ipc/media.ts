@@ -199,6 +199,33 @@ export function editMaskTileUrl(
   return `${BASE}/edit/${session}/mask/${key}/${level}/${tx}/${ty}`;
 }
 
+/**
+ * 画像エディタのレイヤーサムネイルタイル（M22 段 2。immutable）：`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`。
+ * `key` は `EditLayerThumbDto.key`（小文字の 16 進 16 文字）。生 RGBA8。
+ */
+export function editLayerTileUrl(
+  session: string,
+  key: string,
+  level: number,
+  tx: number,
+  ty: number,
+): string {
+  const counts = [tx, ty];
+  if (
+    !SESSION_ID.test(session) ||
+    !AUDITION_ID.test(key) ||
+    !counts.every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    !Number.isInteger(level) ||
+    level < 0 ||
+    level > 3
+  ) {
+    throw new RangeError(
+      `レイヤータイルの指定が正しくありません：${session}/${key}/${level}/${tx}/${ty}`,
+    );
+  }
+  return `${BASE}/edit/${session}/layer/${key}/${level}/${tx}/${ty}`;
+}
+
 /** 数が 0 以上の安全な整数か。 */
 function isCount(n: number): boolean {
   return Number.isSafeInteger(n) && n >= 0;

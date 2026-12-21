@@ -615,15 +615,29 @@ fn check_lineage(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
         "SELECT v.item_id, v.version FROM item_versions v
           WHERE v.kind = 'edit' AND NOT EXISTS (
                 SELECT 1 FROM item_version_inputs n
-                 WHERE n.version_id = v.id AND n.input = 0 AND n.role = 'primary')",
+                 WHERE n.version_id = v.id AND n.role = 'primary')",
         out,
-        |item, v| format!("アイテム {item}：描いた版 {v} に入力 0（元）の記録がありません"),
+        |item, v| format!("アイテム {item}：描いた版 {v} に主入力（元）の記録がありません"),
     )
 }
 
 /// 入力とアンカー：入力のアンカーは台帳の行を持ち元が同じ、固定の素材（`fixed`）は同じハッシュの台帳の行を指す、
 /// どの入力からも参照されないアンカーはない。
 fn check_inputs_and_anchors(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
+    report_pairs(
+        conn,
+        "SELECT v.item_id, v.version FROM item_version_inputs n
+           JOIN item_versions v ON v.id = n.version_id
+           LEFT JOIN item_versions v0 ON v0.item_id = v.item_id AND v0.version = 0
+          WHERE n.role = 'primary'
+            AND (n.blob_id IS NOT NULL OR v0.id IS NULL OR v0.output_hash <> n.source_hash)",
+        out,
+        |item, v| {
+            format!(
+                "アイテム {item}：版 {v} の主入力が、版 0 の元ファイルと同じハッシュを指していません"
+            )
+        },
+    )?;
     report_pairs(
         conn,
         "SELECT v.item_id, v.version FROM item_version_inputs n
@@ -1029,7 +1043,7 @@ mod tests {
             [],
         )
         .unwrap();
-        found_one(&conn, "入力 0（元）の記録がありません");
+        found_one(&conn, "主入力（元）の記録がありません");
 
         // 版 2 を「版 1 に戻した版」にする：文書・値・入力の数が版 1 と同じなら破れなし、文書が違えば破れ
         let (conn, _) = setup();

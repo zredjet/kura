@@ -6,7 +6,8 @@
  *
  * | キー | 動き |
  * |---|---|
- * | B・E・G・I・H・C | ペン・消しゴム・塗りつぶし・スポイト・手のひら・切り抜き |
+ * | V・B・E・G・I・H・C | 移動・ペン・消しゴム・塗りつぶし・スポイト・手のひら・切り抜き |
+ * | 移動ツールの間（キャンバス側）：矢印（⇧ で 10px） | 選択レイヤーを 1px / 10px 移動（`merge`） |
  * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル。L は再送除外） |
  * | Q | 覆い表示切替 |
  * | ⌘A・⌘D・⇧⌘I | すべて選択・選択解除・選択範囲を反転（⌘I 情報パネルと非衝突） |
@@ -26,21 +27,32 @@ import { useEditorStore } from '../editorStore';
 import { isParamDragging } from '../paramSend';
 import {
   activateSelectionToolGroup,
+  addPixelLayer,
   applySelectionErase,
   cancelCrop,
+  cancelLayerTransformDrag,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
+  canUseEraser,
   clearNodeMaskOverlay,
   clearSelection,
+  closeFloatingEditor,
   commitSelectionPolygon,
   confirmCrop,
+  duplicateSelectedLayer,
   editorActualSize,
   editorFit,
   editorZoom,
+  groupSelectedLayers,
   invertSelection,
   isDraggingSelectionDraft,
+  isMultiFrameImage,
+  moveSelectedLayerInChain,
   nudgeCropRect,
+  nudgeSelectedLayer,
   popSelectionPolygonPoint,
+  removeSelectedLayer,
+  selectAdjacentLayer,
   selectAllImage,
   selectTool,
   setTemporaryTool,
@@ -49,14 +61,16 @@ import {
   stopCompare,
   stopMaskPaintMode,
   strokeCancel,
+  toggleLayerClipped,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
+  ungroupSelectedLayer,
   useImageStore,
 } from './imageStore';
 import { type EditorTool, type SelectionToolGroup, useToolStore } from './toolStore';
-import { formatCanBeTransparent } from './viewMath';
 
 const TOOL_KEYS: Record<string, EditorTool> = {
+  v: 'move',
   b: 'pen',
   e: 'eraser',
   g: 'fill',
@@ -86,21 +100,68 @@ function bracketOf(e: KeyboardEvent, key: string): number {
   return 0;
 }
 
-/** イベントの発生元または現在のフォーカスが右パネルの中にあるか（⌫ 優先順位④）。 */
+/** イベントの発生元または現在のフォーカスが右パネルまたは案 L4 フローティング編集面の中にあるか（⌫ 優先順位④・S-M1）。 */
 function isInSidePanel(target: EventTarget | null): boolean {
-  if (target instanceof Element && target.closest('[data-editor-panel]') !== null) return true;
+  const selector = '[data-editor-panel], [data-editor-floating]';
+  if (target instanceof Element && target.closest(selector) !== null) return true;
   if (
     typeof document !== 'undefined' &&
     document.activeElement instanceof Element &&
-    document.activeElement.closest('[data-editor-panel]') !== null
+    document.activeElement.closest(selector) !== null
   ) {
     return true;
   }
   return false;
 }
 
-/** ⌘ の組み合わせ（表示・選択操作）。 */
+/** 右パネルが 1 枚画像エディタの「レイヤー」タブを表示中か。 */
+function isLayersTabActive(): boolean {
+  const es = useEditorStore.getState();
+  const is = useImageStore.getState();
+  return es.panel === 'ops' && is.rightTab === 'layers' && !isMultiFrameImage(is.view, es.source);
+}
+
+/** ⌘ の組み合わせ（表示・選択・レイヤー操作。⌥⌘ を含むため非 ⌥ ショートカットは `!e.altKey` を明示する）。 */
 function meta(e: KeyboardEvent, key: string): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const multiFrame = isMultiFrameImage(s.view, es.source);
+
+  // ⌥⌘↑ / ⌥⌘↓：レイヤータブ表示中は前面（↑）／背面（↓）へ 1 段移動
+  if (e.altKey && !e.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    if (isLayersTabActive()) {
+      moveSelectedLayerInChain(key === 'ArrowUp' ? -1 : 1);
+      return true;
+    }
+    return false;
+  }
+
+  // ⌥⌘G：クリッピングマスク作成／解除（macOS では e.key が '©' 等に化けるため e.code === 'KeyG' で判定）
+  if (e.altKey && !e.shiftKey && (e.code === 'KeyG' || key === 'g')) {
+    if (!multiFrame && es.phase === 'open') toggleLayerClipped();
+    return true;
+  }
+
+  if (e.altKey) return false;
+
+  // レイヤー操作（複数フレーム時も背後ライブラリへ漏らさないため true で消費する）
+  if (!e.shiftKey && (e.code === 'KeyJ' || key === 'j')) {
+    if (!multiFrame && es.phase === 'open') duplicateSelectedLayer();
+    return true;
+  }
+  if (!e.shiftKey && (e.code === 'KeyG' || key === 'g')) {
+    if (!multiFrame && es.phase === 'open') groupSelectedLayers();
+    return true;
+  }
+  if (e.shiftKey && (e.code === 'KeyG' || key === 'g')) {
+    if (!multiFrame && es.phase === 'open') ungroupSelectedLayer();
+    return true;
+  }
+  if (e.shiftKey && (e.code === 'KeyN' || key === 'n')) {
+    if (!multiFrame && es.phase === 'open') addPixelLayer();
+    return true;
+  }
+
   if (key === '0') {
     editorFit();
     return true;
@@ -118,16 +179,16 @@ function meta(e: KeyboardEvent, key: string): boolean {
     return true;
   }
   if ((key === 'a' || e.code === 'KeyA') && !e.shiftKey) {
-    if (useImageStore.getState().maskPaintMode !== null) return true;
+    if (s.maskPaintMode !== null) return true;
     return selectAllImage();
   }
   if ((key === 'd' || e.code === 'KeyD') && !e.shiftKey) {
-    if (useImageStore.getState().maskPaintMode !== null) return true;
+    if (s.maskPaintMode !== null) return true;
     clearSelection();
     return true;
   }
   if ((key === 'i' || e.code === 'KeyI') && e.shiftKey) {
-    if (useImageStore.getState().maskPaintMode !== null) return true;
+    if (s.maskPaintMode !== null) return true;
     invertSelection();
     return true;
   }
@@ -177,12 +238,19 @@ function preDown(e: KeyboardEvent): boolean {
         cancelSelectionDraft();
         return true;
       }
+      if (cancelLayerTransformDrag()) {
+        return true;
+      }
       if (s.maskPaintMode) {
         stopMaskPaintMode();
         return true;
       }
       if (s.whiteBalancePick) {
         cancelWhiteBalancePick();
+        return true;
+      }
+      if (!s.crop && !s.drawing && s.floatingEditor !== null) {
+        closeFloatingEditor();
         return true;
       }
       return false;
@@ -200,7 +268,13 @@ function preDown(e: KeyboardEvent): boolean {
   }
   if (!isCompareHoldKeyDown(e)) return false;
   if (isReplayed(e) || isParamDragging()) return false;
-  if (s.crop || s.drawing || s.whiteBalancePick || isDraggingSelectionDraft(s.selectionDraft)) {
+  if (
+    s.crop ||
+    s.drawing ||
+    s.whiteBalancePick ||
+    s.transformDraft !== null ||
+    isDraggingSelectionDraft(s.selectionDraft)
+  ) {
     return false;
   }
   if (e.repeat) return true;
@@ -260,19 +334,32 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
   if (key === ' ') {
     if (isReplayed(e)) return false;
+    if (s.transformDraft !== null || s.drawing || isDraggingSelectionDraft(s.selectionDraft)) {
+      return true;
+    }
     if (!e.repeat) setTemporaryTool('hand');
     return true;
   }
 
   // ⌫ 5 段階優先順位（①テキスト・②多角形・③data-key-owner は上で処理済み）：
-  // ④ 右パネル内フォーカス時は操作削除（核へ回す）
-  // ⑤ キャンバス側かつ有効な選択範囲あり時は選択範囲を消す（選択なし時は核の操作削除へ回す）
+  // ④ 右パネル内フォーカス時は選択レイヤー（レイヤータブ）または操作削除（操作タブ）
+  // ⑤ キャンバス側かつ有効な選択範囲あり時は選択範囲を消す（選択なし時は選択レイヤー／操作削除）
   if (key === 'Backspace' || key === 'Delete') {
-    if (isInSidePanel(e.target)) return null;
+    if (isInSidePanel(e.target)) {
+      if (isLayersTabActive()) {
+        removeSelectedLayer();
+        return true;
+      }
+      return null;
+    }
     // 確定済みマスク筆編集（［筆で直す］）中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
     if (s.maskPaintMode) return true;
     if (s.selection?.active && !s.selection.empty && !s.crop && !s.compare && !s.whiteBalancePick) {
       applySelectionErase();
+      return true;
+    }
+    if (isLayersTabActive()) {
+      removeSelectedLayer();
       return true;
     }
     return null;
@@ -302,9 +389,11 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
   const tool = TOOL_KEYS[key];
   if (tool && !e.shiftKey) {
-    if (tool === 'eraser' && s.view && !formatCanBeTransparent(s.view.format)) return true;
+    if (tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) return true;
     if (useEditorStore.getState().phase === 'open') selectTool(tool);
-    else useToolStore.getState().setTool(tool);
+    else if (tool !== 'move' || !isMultiFrameImage(s.view, useEditorStore.getState().source)) {
+      useToolStore.getState().setTool(tool);
+    }
     return true;
   }
   const bracket = bracketOf(e, key);
@@ -313,6 +402,30 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     const tools = useToolStore.getState();
     if (s.maskPaintMode !== null || tools.tool === 'selectBrush') tools.stepSelectBrushSize(step);
     else tools.stepSize(step);
+    return true;
+  }
+  // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時は核へ回す）
+  const shownTool = s.temporary ?? useToolStore.getState().tool;
+  const multiFrame = isMultiFrameImage(s.view, useEditorStore.getState().source);
+  if (
+    shownTool === 'move' &&
+    !multiFrame &&
+    !s.crop &&
+    !s.compare &&
+    !s.whiteBalancePick &&
+    !s.maskPaintMode &&
+    !isInSidePanel(e.target) &&
+    (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown')
+  ) {
+    const step = e.shiftKey ? 10 : 1;
+    const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+    const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+    nudgeSelectedLayer(dx, dy);
+    return true;
+  }
+  // レイヤータブ表示中の ↑ / ↓：表示行（上＝前面・下＝背面、折りたたみ子孫スキップ）に沿って選択移動
+  if ((key === 'ArrowUp' || key === 'ArrowDown') && !e.shiftKey && isLayersTabActive()) {
+    selectAdjacentLayer(key === 'ArrowUp' ? -1 : 1);
     return true;
   }
   switch (key) {
@@ -359,6 +472,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (cancelSelectionDraft()) return true;
+    if (cancelLayerTransformDrag()) return true;
     if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
     if (s.crop) {
@@ -366,6 +480,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (strokeCancel()) return true;
+    if (closeFloatingEditor()) return true;
     if (s.selection?.active) {
       clearSelection();
       return true;

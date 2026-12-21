@@ -1,22 +1,29 @@
-//! `layer.blend` v1：2 枚の画像（任意でマスク付き）を通常モードで合成する（M20 段 1。docs/editing.md §20.1）。
+//! `layer.blend` v2：2 枚の画像（任意でマスク付き）を全 20 合成モード・3 種合成方式（`over` / `atop` / `mix`）で
+//! 合成する（M20 段 1 v1・M22 段 1 v2。docs/editing.md §20.1・§22.1・ADR-264）。
 //!
 //! - 入力：0 `base`（必須・`Image`）、1 `top`（必須・`Image`）、2 `mask`（任意・`Image` の `Gray8` / `Gray16`）。
+//! - 版移行：`v1` 実装は持たず `Op::migrate(1)` で `v2`（既定 `composite: "over"`）へ移す（v1 に `composite` や
+//!   非 `"normal"` の `mode` が混ざっていれば `Err` → `IssueCode::UnknownVersion`）。既存の `goldens/layer.blend/v1.jsonl`
+//!   （6 行）を 1 ビット完全一致で保ち、Aseprite 用の `imaging/blend.rs` とは完全に分離温存する。
 //! - 出力の大きさとメタデータは常に `base` 基準（`SpaceMap::Identity`・`TimeMap::Identity`）。
-//! - 出力の画素形式は 8bit+16bit → 16bit、Gray+RGB → RGB、`Indexed8` → 展開とし、`base` が不透明形式
-//!   （`Rgb8`・`Rgb16`・`Gray8`・`Gray16`）のときは合成後も常に不透明なので不透明形式を維持する。
-//! - 作業色空間の符号化値での Straight Alpha 整数凍結式（`Numeric::Exact`）。
-//! - 出力形式が `base` と同じで実効アルファが 0 のタイル（`opacity == 0`・`top` 範囲外・`mask` 範囲外／`Tile::Zero`・
-//!   重なる最大 4 枚の `top` タイルがすべて透明な `Tile::Zero`）は O(1) で `base` タイルをゼロコピー共有する。
+//! - 出力の画素形式は 8bit+16bit → 16bit、Gray+RGB → RGB、`Indexed8` → 展開とする。
+//!   - `over` / `atop`：`base` が不透明形式（`Rgb8`・`Rgb16`・`Gray8`・`Gray16`）なら不透明を維持する。
+//!   - `mix`：`base`・`top` とも不透明かつ実行時に `w_top >= w_base && h_top >= h_base` が保証されるときのみ不透明を維持し、
+//!     それ以外はアルファ付きへ昇格する（不透明同士で `Dim::AtMost` により実行時まで大小が確定しない入力は `BadInput`）。
+//! - 作業色空間の符号化値での W3C/PDF 1.7 凍結式：整数 15 モードは `Numeric::Exact`（16 ビット中間演算も `u64` 非オーバーフロー、
+//!   `a_s` のみ `u128`）、`softLight`（`f64` 四則＋`sqrt`）と HSL 4 モード（`ClipColor` `0.0/0.0 = NaN` 防止 2 段ガード・
+//!   `SetSat` 固定タイブレーク $R < G < B$）は `Numeric::Float`（超越関数・OS libm 呼び出し 0 回）。
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::error::{EngineError, Issues};
+use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::geom::{IPoint, IRect, Size, coord_ok};
 use crate::imaging::pixels::{self, up8};
 use crate::mapping::{IntAffine, SpaceMap, TimeMap};
+use crate::math;
 use crate::monitor::Monitor;
 use crate::op::{
     Applied, ApplyCx, Example, InferCx, Inferred, Lift, MetaAccess, Numeric, Op, OpParams,
@@ -27,17 +34,84 @@ use crate::render::preview::{Preview, scale_point};
 use crate::render::region::{
     Area, FrameTiles, Reach, Tiles, base_image, exact_image_size, pick_of,
 };
-use crate::shape::{Shape, ValueKind};
+use crate::shape::{Dim, Shape, ValueKind};
 use crate::testgen::InputGen;
 use crate::value::raster::alloc_zeroed;
 use crate::value::{Image, PixelFormat, Raster, TILE, TileChoice, Value};
 
-/// 合成モード（M20 は通常のみ。M22 で拡張）。
+/// 合成モード全 20 種（M22 段 1。docs/editing.md §22.1）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LayerBlendMode {
     #[default]
     Normal,
+    Darken,
+    Multiply,
+    ColorBurn,
+    LinearBurn,
+    Lighten,
+    Screen,
+    ColorDodge,
+    LinearDodge,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Difference,
+    Exclusion,
+    Subtract,
+    Divide,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl LayerBlendMode {
+    /// 全 20 合成モードの定義順一覧。
+    pub const ALL: &'static [Self] = &[
+        Self::Normal,
+        Self::Darken,
+        Self::Multiply,
+        Self::ColorBurn,
+        Self::LinearBurn,
+        Self::Lighten,
+        Self::Screen,
+        Self::ColorDodge,
+        Self::LinearDodge,
+        Self::Overlay,
+        Self::SoftLight,
+        Self::HardLight,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Subtract,
+        Self::Divide,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
+    ];
+
+    /// 浮動小数（`Numeric::Float`）を使う 5 モードなら `true`、整数 15 モードなら `false`。
+    #[inline]
+    pub const fn is_float(self) -> bool {
+        matches!(
+            self,
+            Self::SoftLight | Self::Hue | Self::Saturation | Self::Color | Self::Luminosity
+        )
+    }
+}
+
+/// 合成方式（M22 段 1。docs/editing.md §22.1）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerComposite {
+    /// 通常の重ね合わせ（W3C Straight Alpha source-over）。
+    #[default]
+    Over,
+    /// クリッピング（W3C Straight Alpha source-atop：出力アルファは `base` を保持）。
+    Atop,
+    /// 通過グループ出口用の乗算済み重み補間（`mode == "normal"`・`offset == (0, 0)` 限定）。
+    Mix,
 }
 
 fn default_opacity() -> f64 {
@@ -52,7 +126,7 @@ fn default_offset() -> IPoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlendParams {
-    /// 合成モード（M20 は `"normal"` のみ）。
+    /// 合成モード（全 20 種、既定 `"normal"`）。
     #[serde(default)]
     pub mode: LayerBlendMode,
     /// 不透明度（`0.0..=1.0`、既定 `1.0`）。
@@ -61,6 +135,9 @@ pub struct BlendParams {
     /// `base` 座標系における `top` 左上の配置位置（既定 `(0, 0)`）。
     #[serde(default = "default_offset")]
     pub offset: IPoint,
+    /// 合成方式（`"over"` / `"atop"` / `"mix"`、既定 `"over"`）。
+    #[serde(default)]
+    pub composite: LayerComposite,
 }
 
 impl OpParams for BlendParams {
@@ -70,7 +147,28 @@ impl OpParams for BlendParams {
                 spec(
                     "mode",
                     ParamKind::Enum {
-                        values: &["normal"],
+                        values: &[
+                            "normal",
+                            "darken",
+                            "multiply",
+                            "colorBurn",
+                            "linearBurn",
+                            "lighten",
+                            "screen",
+                            "colorDodge",
+                            "linearDodge",
+                            "overlay",
+                            "softLight",
+                            "hardLight",
+                            "difference",
+                            "exclusion",
+                            "subtract",
+                            "divide",
+                            "hue",
+                            "saturation",
+                            "color",
+                            "luminosity",
+                        ],
                     },
                     Unit::None,
                     json!("normal"),
@@ -92,12 +190,21 @@ impl OpParams for BlendParams {
                     json!({ "x": 0, "y": 0 }),
                 )
                 .source(),
+                spec(
+                    "composite",
+                    ParamKind::Enum {
+                        values: &["over", "atop", "mix"],
+                    },
+                    Unit::None,
+                    json!("over"),
+                )
+                .advanced(),
             ],
         }
     }
 }
 
-/// 2 枚の画像を通常モードで合成する（任意マスク付き）。
+/// 2 枚の画像を合成する（全 20 合成モード・`over`/`atop`/`mix`・任意マスク付き）。
 pub struct Blend;
 
 const INPUTS: &[PortSpec] = &[
@@ -106,12 +213,7 @@ const INPUTS: &[PortSpec] = &[
     PortSpec::optional("mask", &[ValueKind::Image]),
 ];
 
-/// 出力の画素形式を決める（docs/editing.md §20.1）。
-/// `base` が不透明形式なら不透明を維持し、`base`・`top` の広い方のビット深度・カラーへ昇格する。
-pub fn out_format(base: PixelFormat, top: PixelFormat) -> PixelFormat {
-    let is_16 = pixels::is_16(base) || pixels::is_16(top);
-    let is_color = !pixels::is_gray(base) || !pixels::is_gray(top);
-    let has_alpha = base.has_alpha() || base == PixelFormat::Indexed8;
+fn combine_format(is_16: bool, is_color: bool, has_alpha: bool) -> PixelFormat {
     match (is_16, is_color, has_alpha) {
         (false, false, false) => PixelFormat::Gray8,
         (false, false, true) => PixelFormat::GrayA8,
@@ -124,7 +226,86 @@ pub fn out_format(base: PixelFormat, top: PixelFormat) -> PixelFormat {
     }
 }
 
-/// 整数丸め除算：`⌊(2n + d) / (2d)⌋`。
+/// `over` / `atop` 時の出力の画素形式を決める（docs/editing.md §20.1・§22.1）。
+/// `base` が不透明形式なら不透明を維持し、`base`・`top` の広い方のビット深度・カラーへ昇格する。
+pub fn out_format(base: PixelFormat, top: PixelFormat) -> PixelFormat {
+    let is_16 = pixels::is_16(base) || pixels::is_16(top);
+    let is_color = !pixels::is_gray(base) || !pixels::is_gray(top);
+    let has_alpha = base.has_alpha() || base == PixelFormat::Indexed8;
+    combine_format(is_16, is_color, has_alpha)
+}
+
+#[inline]
+fn dim_min(d: Dim) -> u64 {
+    match d {
+        Dim::Exact(n) => n,
+        Dim::AtMost(_) => 1,
+    }
+}
+
+/// 推論時の出力の画素形式を決める（`composite = "mix"` の不透明維持・昇格規則を含む。docs/editing.md §22.1）。
+fn infer_out_format(
+    composite: LayerComposite,
+    bw: Dim,
+    bh: Dim,
+    base: PixelFormat,
+    tw: Dim,
+    th: Dim,
+    top: PixelFormat,
+) -> Result<PixelFormat, Issues> {
+    let is_16 = pixels::is_16(base) || pixels::is_16(top);
+    let is_color = !pixels::is_gray(base) || !pixels::is_gray(top);
+    let base_alpha = base.has_alpha() || base == PixelFormat::Indexed8;
+    let has_alpha = match composite {
+        LayerComposite::Over | LayerComposite::Atop => base_alpha,
+        LayerComposite::Mix => {
+            let top_alpha = top.has_alpha() || top == PixelFormat::Indexed8;
+            if base_alpha || top_alpha {
+                true
+            } else {
+                // 不透明同士：実行時に top が base を常に覆うなら不透明、常に欠けるならアルファ昇格。
+                // Dim::AtMost により実行時まで大小が確定しない場合は infer と apply の形式一致契約を守るため拒否する。
+                let always_covers = dim_min(tw) >= bw.max() && dim_min(th) >= bh.max();
+                let never_covers = tw.max() < dim_min(bw) || th.max() < dim_min(bh);
+                if always_covers {
+                    false
+                } else if never_covers {
+                    true
+                } else {
+                    return Err(bad_input(
+                        "mix 合成で不透明画像同士の寸法が実行時まで確定しない入力は扱えません（アルファ付き形式へ変換してください）",
+                    ));
+                }
+            }
+        }
+    };
+    Ok(combine_format(is_16, is_color, has_alpha))
+}
+
+/// 実行時の具体的な寸法から出力の画素形式を決める。
+fn runtime_out_format(
+    composite: LayerComposite,
+    bw: u32,
+    bh: u32,
+    base: PixelFormat,
+    tw: u32,
+    th: u32,
+    top: PixelFormat,
+) -> PixelFormat {
+    let is_16 = pixels::is_16(base) || pixels::is_16(top);
+    let is_color = !pixels::is_gray(base) || !pixels::is_gray(top);
+    let base_alpha = base.has_alpha() || base == PixelFormat::Indexed8;
+    let has_alpha = match composite {
+        LayerComposite::Over | LayerComposite::Atop => base_alpha,
+        LayerComposite::Mix => {
+            let top_alpha = top.has_alpha() || top == PixelFormat::Indexed8;
+            base_alpha || top_alpha || tw < bw || th < bh
+        }
+    };
+    combine_format(is_16, is_color, has_alpha)
+}
+
+/// 整数丸め除算：`⌊(2n + d) / (2d)⌋`（`u64` 非オーバーフロー範囲専用）。
 #[inline]
 fn round_div(n: u64, d: u64) -> u64 {
     (2 * n + d) / (2 * d)
@@ -136,16 +317,236 @@ pub(crate) fn opacity_u16(opacity: f64) -> u64 {
     ((opacity * 65_535.0 + 0.5) as u64).min(65_535)
 }
 
-/// `p` が `base` 上で画素を変えうる領域（`top` の配置矩形と `base`・任意 `mask` の交差。`opacity == 0` や交差なしは
-/// `Area::Empty`、`base`/`top` の大きさが `AtMost` なら保守的に `Area::All`。M20 段 2）。
+/// 実効ソースアルファ：`round_div(a_top * o * m, 65535^2) ∈ [0, M]`（`u128`）。
+#[inline]
+fn effective_alpha(t_a: u32, o: u64, m: u64) -> u64 {
+    const D: u64 = 65_535;
+    if o == D && m == D {
+        u64::from(t_a)
+    } else if m == D {
+        round_div(u64::from(t_a) * o, D)
+    } else {
+        const D2: u128 = 65_535 * 65_535;
+        let num = u128::from(t_a) * u128::from(o) * u128::from(m);
+        ((2 * num + D2) / (2 * D2)) as u64
+    }
+}
+
+/// 整数 15 モードのチャンネル独立合成式 $B(b, s) \in [0, M]$（docs/editing.md §22.1）。
+#[inline]
+fn blend_channel_int(mode: LayerBlendMode, b: u64, s: u64, max: u64) -> u64 {
+    match mode {
+        LayerBlendMode::Normal => s,
+        LayerBlendMode::Darken => b.min(s),
+        LayerBlendMode::Multiply => round_div(b * s, max),
+        LayerBlendMode::ColorBurn => {
+            if b == max {
+                max
+            } else if s == 0 {
+                0
+            } else {
+                max - max.min(round_div((max - b) * max, s))
+            }
+        }
+        LayerBlendMode::LinearBurn => (b + s).saturating_sub(max),
+        LayerBlendMode::Lighten => b.max(s),
+        LayerBlendMode::Screen => b + s - round_div(b * s, max),
+        LayerBlendMode::ColorDodge => {
+            if b == 0 {
+                0
+            } else if s == max {
+                max
+            } else {
+                max.min(round_div(b * max, max - s))
+            }
+        }
+        LayerBlendMode::LinearDodge => max.min(b + s),
+        LayerBlendMode::HardLight => {
+            if 2 * s <= max {
+                round_div(b * (2 * s), max)
+            } else {
+                let s2 = 2 * s - max;
+                b + s2 - round_div(b * s2, max)
+            }
+        }
+        LayerBlendMode::Overlay => {
+            if 2 * b <= max {
+                round_div(s * (2 * b), max)
+            } else {
+                let b2 = 2 * b - max;
+                s + b2 - round_div(s * b2, max)
+            }
+        }
+        LayerBlendMode::Difference => b.abs_diff(s),
+        LayerBlendMode::Exclusion => b + s - round_div(2 * b * s, max),
+        LayerBlendMode::Subtract => b.saturating_sub(s),
+        LayerBlendMode::Divide => {
+            if b == 0 {
+                0
+            } else if s == 0 {
+                max
+            } else {
+                max.min(round_div(b * max, s))
+            }
+        }
+        LayerBlendMode::SoftLight
+        | LayerBlendMode::Hue
+        | LayerBlendMode::Saturation
+        | LayerBlendMode::Color
+        | LayerBlendMode::Luminosity => s,
+    }
+}
+
+/// W3C Compositing Level 1 §10.1 `SoftLight`（`f64` 四則＋`sqrt` のみ）。
+#[inline]
+fn soft_light_channel(b: f64, s: f64) -> f64 {
+    if s <= 0.5 {
+        b - (1.0 - 2.0 * s) * b * (1.0 - b)
+    } else {
+        let d = if b <= 0.25 {
+            ((16.0 * b - 12.0) * b + 4.0) * b
+        } else {
+            b.sqrt()
+        };
+        b + (2.0 * s - 1.0) * (d - b)
+    }
+}
+
+/// PDF 1.7 / W3C Compositing Level 1 §10.2 輝度 `Lum(C)`。
+#[inline]
+fn lum(c: [f64; 3]) -> f64 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+/// PDF 1.7 / W3C Compositing Level 1 §10.2 彩度 `Sat(C)`。
+#[inline]
+fn sat(c: [f64; 3]) -> f64 {
+    math::max(math::max(c[0], c[1]), c[2]) - math::min(math::min(c[0], c[1]), c[2])
+}
+
+/// PDF 1.7 / W3C `ClipColor(C)`（IEEE 754 `0.0/0.0 = NaN` 完全防止 2 段ガード。docs/editing.md §22.1）。
+#[inline]
+fn clip_color(mut c: [f64; 3]) -> [f64; 3] {
+    let l = lum(c);
+    let n = math::min(math::min(c[0], c[1]), c[2]);
+    if n < 0.0 {
+        if l <= 0.0 || l <= n {
+            return [0.0, 0.0, 0.0];
+        }
+        let denom = l - n;
+        c[0] = l + ((c[0] - l) * l) / denom;
+        c[1] = l + ((c[1] - l) * l) / denom;
+        c[2] = l + ((c[2] - l) * l) / denom;
+    }
+    let x = math::max(math::max(c[0], c[1]), c[2]);
+    if x > 1.0 {
+        if l >= 1.0 || x <= l {
+            return [1.0, 1.0, 1.0];
+        }
+        let denom = x - l;
+        c[0] = l + ((c[0] - l) * (1.0 - l)) / denom;
+        c[1] = l + ((c[1] - l) * (1.0 - l)) / denom;
+        c[2] = l + ((c[2] - l) * (1.0 - l)) / denom;
+    }
+    [
+        c[0].clamp(0.0, 1.0),
+        c[1].clamp(0.0, 1.0),
+        c[2].clamp(0.0, 1.0),
+    ]
+}
+
+/// PDF 1.7 / W3C `SetLum(C, l)`。
+#[inline]
+fn set_lum(c: [f64; 3], target_l: f64) -> [f64; 3] {
+    let d = target_l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+/// PDF 1.7 / W3C `SetSat(C, s)`（同値時の添字優先順を $R < G < B$ で固定凍結）。
+#[inline]
+fn set_sat(c: [f64; 3], s: f64) -> [f64; 3] {
+    let mut idx = [0usize, 1, 2];
+    if c[idx[1]] < c[idx[0]] {
+        idx.swap(0, 1);
+    }
+    if c[idx[2]] < c[idx[1]] {
+        idx.swap(1, 2);
+        if c[idx[1]] < c[idx[0]] {
+            idx.swap(0, 1);
+        }
+    }
+    let [lo, mid, hi] = idx;
+    let mut out = [0.0; 3];
+    if c[hi] > c[lo] {
+        out[mid] = ((c[mid] - c[lo]) * s) / (c[hi] - c[lo]);
+        out[hi] = s;
+    }
+    out
+}
+
+/// 全 20 合成モードの RGB 色混合結果 $B(C_b, C_s) \in [0, M]^3$。
+#[inline]
+fn blend_rgb(mode: LayerBlendMode, b: [u32; 4], t: [u32; 4], max: u64) -> [u64; 3] {
+    if !mode.is_float() {
+        return [
+            blend_channel_int(mode, u64::from(b[0]), u64::from(t[0]), max),
+            blend_channel_int(mode, u64::from(b[1]), u64::from(t[1]), max),
+            blend_channel_int(mode, u64::from(b[2]), u64::from(t[2]), max),
+        ];
+    }
+    let mf = max as f64;
+    // 仕様式どおり `c / M` で正規化（逆数乗算による 1 ULP ズレを避ける）
+    let bf = [
+        f64::from(b[0]) / mf,
+        f64::from(b[1]) / mf,
+        f64::from(b[2]) / mf,
+    ];
+    let sf = [
+        f64::from(t[0]) / mf,
+        f64::from(t[1]) / mf,
+        f64::from(t[2]) / mf,
+    ];
+    let out_f = match mode {
+        LayerBlendMode::SoftLight => [
+            soft_light_channel(bf[0], sf[0]),
+            soft_light_channel(bf[1], sf[1]),
+            soft_light_channel(bf[2], sf[2]),
+        ],
+        LayerBlendMode::Hue => set_lum(set_sat(sf, sat(bf)), lum(bf)),
+        LayerBlendMode::Saturation => set_lum(set_sat(bf, sat(sf)), lum(bf)),
+        LayerBlendMode::Color => set_lum(sf, lum(bf)),
+        LayerBlendMode::Luminosity => set_lum(bf, lum(sf)),
+        _ => sf,
+    };
+    [
+        ((out_f[0].clamp(0.0, 1.0) * mf + 0.5) as u64).min(max),
+        ((out_f[1].clamp(0.0, 1.0) * mf + 0.5) as u64).min(max),
+        ((out_f[2].clamp(0.0, 1.0) * mf + 0.5) as u64).min(max),
+    ]
+}
+
+/// `p` が `base` 上で画素を変えうる領域（`opacity == 0` は `Area::Empty`、`over`/`atop` は
+/// `base ∩ (top + offset) ∩ mask`、`mix` は `top` 外も透明側へ変化しうるため `base ∩ mask`）。
 fn active_area(p: &BlendParams, inputs: &[Shape]) -> Area {
     if opacity_u16(p.opacity) == 0 {
         return Area::Empty;
     }
-    let (Some(base_size), Some(top_size)) = (
-        inputs.first().and_then(exact_image_size),
-        inputs.get(1).and_then(exact_image_size),
-    ) else {
+    let Some(base_size) = inputs.first().and_then(exact_image_size) else {
+        return Area::All;
+    };
+    if p.composite == LayerComposite::Mix {
+        let mut x1 = i64::from(base_size.w);
+        let mut y1 = i64::from(base_size.h);
+        if let Some(Shape::Image { w: mw, h: mh, .. }) = inputs.get(2) {
+            x1 = x1.min(i64::try_from(mw.max()).unwrap_or(i64::MAX));
+            y1 = y1.min(i64::try_from(mh.max()).unwrap_or(i64::MAX));
+        }
+        if x1 <= 0 || y1 <= 0 {
+            return Area::Empty;
+        }
+        return Area::rect(0, IRect::new(0, 0, x1 as u32, y1 as u32));
+    }
+    let Some(top_size) = inputs.get(1).and_then(exact_image_size) else {
         return Area::All;
     };
     let Some(tx1) = p.offset.x.checked_add(i64::from(top_size.w)) else {
@@ -168,62 +569,143 @@ fn active_area(p: &BlendParams, inputs: &[Shape]) -> Area {
     Area::rect(0, IRect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
-/// 1 画素の通常合成（docs/editing.md §20.1 凍結整数式・Straight Alpha）。
+/// 1 画素の通常合成（docs/editing.md §20.1 凍結整数式・Straight Alpha。`mask.fill` からも共有）。
 /// `b`・`t` は出力深さ（8bit: `0..=255`, 16bit: `0..=65535`）に揃えた `[r, g, b, a]`（グレーは `r == g == b`）。
 #[inline]
 pub(crate) fn blend_normal(b: [u32; 4], t: [u32; 4], o: u64, m: u64, max: u64) -> [u32; 4] {
-    const D: u64 = 65_535;
-    let a_s = if o == D && m == D {
-        u64::from(t[3])
-    } else if m == D {
-        round_div(u64::from(t[3]) * o, D)
-    } else {
-        round_div(u64::from(t[3]) * o * m, D * D)
-    };
+    blend_over(LayerBlendMode::Normal, b, t, o, m, max)
+}
+
+/// 1 画素の `composite = "over"` 合成（全 20 モード・W3C Straight Alpha）。
+#[inline]
+fn blend_over(
+    mode: LayerBlendMode,
+    b: [u32; 4],
+    t: [u32; 4],
+    o: u64,
+    m: u64,
+    max: u64,
+) -> [u32; 4] {
+    let a_s = effective_alpha(t[3], o, m);
     // 規則 1：実効アルファ 0 は base 画素そのまま（base の α == 0 時の RGB も保持）
     if a_s == 0 {
         return b;
     }
-    // 規則 2：完全不透明の top で上書き
-    if a_s == max {
-        return [t[0], t[1], t[2], max as u32];
-    }
     let a_b = u64::from(b[3]);
-    // 規則 3：不透明下地（a_b == M）
-    if a_b == max {
-        let inv = max - a_s;
-        return [
-            round_div(u64::from(t[0]) * a_s + u64::from(b[0]) * inv, max) as u32,
-            round_div(u64::from(t[1]) * a_s + u64::from(b[1]) * inv, max) as u32,
-            round_div(u64::from(t[2]) * a_s + u64::from(b[2]) * inv, max) as u32,
-            max as u32,
-        ];
-    }
-    // 規則 4：透明下地（a_b == 0）
+    // 規則 2：透明下地（a_b == 0）は全モードで top の色そのまま
     if a_b == 0 {
         return [t[0], t[1], t[2], a_s as u32];
     }
-    // 規則 5：一般（0 < a_b < M かつ 0 < a_s < M）
-    let w_s = a_s * max;
-    let w_b = a_b * (max - a_s);
-    let w_out = w_s + w_b;
+    let bl = blend_rgb(mode, b, t, max);
+    // 規則 3：不透明下地（a_b == M）
+    if a_b == max {
+        if a_s == max {
+            return [bl[0] as u32, bl[1] as u32, bl[2] as u32, max as u32];
+        }
+        let inv = max - a_s;
+        return [
+            round_div(bl[0] * a_s + u64::from(b[0]) * inv, max) as u32,
+            round_div(bl[1] * a_s + u64::from(b[1]) * inv, max) as u32,
+            round_div(bl[2] * a_s + u64::from(b[2]) * inv, max) as u32,
+            max as u32,
+        ];
+    }
+    // 規則 4：一般（0 < a_b < M かつ 0 < a_s <= M）
+    // mode == Normal かつ a_s == M のとき、w_src + w_both = M^2、w_base = 0 で t そのままに恒等一致。
+    let w_src = a_s * (max - a_b);
+    let w_both = a_s * a_b;
+    let w_base = a_b * (max - a_s);
+    let w_out = w_src + w_both + w_base;
     let a_out = round_div(w_out, max) as u32;
     [
-        round_div(u64::from(t[0]) * w_s + u64::from(b[0]) * w_b, w_out) as u32,
-        round_div(u64::from(t[1]) * w_s + u64::from(b[1]) * w_b, w_out) as u32,
-        round_div(u64::from(t[2]) * w_s + u64::from(b[2]) * w_b, w_out) as u32,
+        round_div(
+            u64::from(t[0]) * w_src + bl[0] * w_both + u64::from(b[0]) * w_base,
+            w_out,
+        ) as u32,
+        round_div(
+            u64::from(t[1]) * w_src + bl[1] * w_both + u64::from(b[1]) * w_base,
+            w_out,
+        ) as u32,
+        round_div(
+            u64::from(t[2]) * w_src + bl[2] * w_both + u64::from(b[2]) * w_base,
+            w_out,
+        ) as u32,
         a_out,
     ]
 }
 
-/// `top` の全バイト 0 タイルが「完全透明（α == 0）」を意味するか。
+/// 1 画素の `composite = "atop"` 合成（クリッピング・全 20 モード・W3C Straight Alpha）。
+#[inline]
+fn blend_atop(
+    mode: LayerBlendMode,
+    b: [u32; 4],
+    t: [u32; 4],
+    o: u64,
+    m: u64,
+    max: u64,
+) -> [u32; 4] {
+    let a_s = effective_alpha(t[3], o, m);
+    if a_s == 0 {
+        return b;
+    }
+    if b[3] == 0 {
+        return [0, 0, 0, 0];
+    }
+    let bl = blend_rgb(mode, b, t, max);
+    if a_s == max {
+        return [bl[0] as u32, bl[1] as u32, bl[2] as u32, b[3]];
+    }
+    let inv = max - a_s;
+    [
+        round_div(u64::from(b[0]) * inv + bl[0] * a_s, max) as u32,
+        round_div(u64::from(b[1]) * inv + bl[1] * a_s, max) as u32,
+        round_div(u64::from(b[2]) * inv + bl[2] * a_s, max) as u32,
+        b[3],
+    ]
+}
+
+/// 1 画素の `composite = "mix"` 合成（通過グループ出口・乗算済み重み補間）。
+#[inline]
+fn blend_mix(b: [u32; 4], t: [u32; 4], o: u64, m: u64) -> [u32; 4] {
+    const D: u64 = 65_535;
+    let tp = if o == D && m == D {
+        D
+    } else if m == D {
+        o
+    } else {
+        round_div(o * m, D)
+    };
+    if tp == 0 {
+        return b;
+    }
+    if tp == D {
+        return t;
+    }
+    let s0 = D - tp;
+    let s1 = tp;
+    let w_b = u64::from(b[3]) * s0;
+    let w_t = u64::from(t[3]) * s1;
+    let w_out = w_b + w_t;
+    let a_out = round_div(w_out, D) as u32;
+    if a_out == 0 || w_out == 0 {
+        return [0, 0, 0, 0];
+    }
+    [
+        round_div(u64::from(b[0]) * w_b + u64::from(t[0]) * w_t, w_out) as u32,
+        round_div(u64::from(b[1]) * w_b + u64::from(t[1]) * w_t, w_out) as u32,
+        round_div(u64::from(b[2]) * w_b + u64::from(t[2]) * w_t, w_out) as u32,
+        a_out,
+    ]
+}
+
+/// ラスタの全バイト 0 タイルが「完全透明（α == 0）」を意味するか。
 /// アルファ付き形式は常に真、`Indexed8` はパレット 0 番が α == 0 のときのみ真、不透明形式（Rgb*/Gray*）は偽（黒で不透明）。
-fn top_zero_is_transparent(top: &Raster) -> bool {
-    match top.format() {
+fn zero_tile_is_transparent(r: &Raster) -> bool {
+    match r.format() {
         PixelFormat::Rgba8 | PixelFormat::Rgba16 | PixelFormat::GrayA8 | PixelFormat::GrayA16 => {
             true
         }
-        PixelFormat::Indexed8 => top
+        PixelFormat::Indexed8 => r
             .palette()
             .and_then(|p| p.colors.first())
             .is_some_and(|c| c[3] == 0),
@@ -231,15 +713,46 @@ fn top_zero_is_transparent(top: &Raster) -> bool {
     }
 }
 
-/// `base` の全バイト 0 タイルを出力形式へ広げたときも全バイト 0 になるか。
-fn base_zero_stays_zero(base: &Raster) -> bool {
-    match base.format() {
-        PixelFormat::Indexed8 => base
+/// ラスタの全バイト 0 タイルを出力形式 `out_fmt` へ広げたときも全バイト 0 になるか。
+///
+/// 不透明形式（`Rgb*`・`Gray*`）の全バイト 0 タイルは「不透明黒 `[0, 0, 0, M]`」を表すため、
+/// アルファ付き `out_fmt`（全バイト 0 が完全透明 `[0, 0, 0, 0]`）へ昇格するときは `false` を返す。
+fn zero_tile_stays_zero(r: &Raster, out_fmt: PixelFormat) -> bool {
+    match r.format() {
+        PixelFormat::Rgba8 | PixelFormat::Rgba16 | PixelFormat::GrayA8 | PixelFormat::GrayA16 => {
+            out_fmt.has_alpha()
+        }
+        PixelFormat::Rgb8 | PixelFormat::Rgb16 | PixelFormat::Gray8 | PixelFormat::Gray16 => {
+            !out_fmt.has_alpha()
+        }
+        PixelFormat::Indexed8 => {
+            out_fmt.has_alpha()
+                && r.palette()
+                    .and_then(|p| p.colors.first())
+                    .is_some_and(|&c| c == [0, 0, 0, 0])
+        }
+    }
+}
+
+/// ラスタの全バイト 0 タイルが「完全透明な黒 `[0, 0, 0, 0]`」を意味するか（出力形式に依らない）。
+fn zero_tile_is_transparent_black(r: &Raster) -> bool {
+    match r.format() {
+        PixelFormat::Rgba8 | PixelFormat::Rgba16 | PixelFormat::GrayA8 | PixelFormat::GrayA16 => {
+            true
+        }
+        PixelFormat::Rgb8 | PixelFormat::Rgb16 | PixelFormat::Gray8 | PixelFormat::Gray16 => false,
+        PixelFormat::Indexed8 => r
             .palette()
             .and_then(|p| p.colors.first())
             .is_some_and(|&c| c == [0, 0, 0, 0]),
-        _ => true,
     }
+}
+
+/// マスクのタイル `(tx, ty)` が完全に範囲外、または `Tile::Zero` か。
+fn mask_tile_is_empty(mask: &Raster, tx: u32, ty: u32, rect: IRect) -> bool {
+    rect.x >= i64::from(mask.width())
+        || rect.y >= i64::from(mask.height())
+        || mask.is_zero_tile(tx, ty)
 }
 
 /// 出力矩形 `[ix0, ix1) × [iy0, iy1)`（非空、`top` 配置矩形内）に重なる `top` のタイル（最大 4 枚）がすべて `Tile::Zero` か。
@@ -453,24 +966,36 @@ fn blend_raster(
             "マスクは gray8 または gray16 の画像だけを受け付けます",
         )));
     }
+    if p.composite == LayerComposite::Mix
+        && (p.mode != LayerBlendMode::Normal || p.offset != IPoint { x: 0, y: 0 })
+    {
+        return Err(EngineError::Invalid(bad_param(
+            "composite",
+            "mix 合成は mode = normal・offset = (0, 0) のときだけ使えます",
+        )));
+    }
     let (bw, bh) = (base.width(), base.height());
     let (tw, th) = (top.width(), top.height());
     let base_fmt = base.format();
     let top_fmt = top.format();
-    let out_fmt = out_format(base_fmt, top_fmt);
+    let out_fmt = runtime_out_format(p.composite, bw, bh, base_fmt, tw, th, top_fmt);
     let out_is_16 = pixels::is_16(out_fmt);
     let max = if out_is_16 { 65_535u64 } else { 255u64 };
     let o = opacity_u16(p.opacity);
     let (ox, oy) = (p.offset.x, p.offset.y);
     let same_fmt = out_fmt == base_fmt;
     let share = same_fmt.then_some(base);
-    let top_zero_trans = top_zero_is_transparent(top);
-    let base_zero_zero = base_zero_stays_zero(base);
+    let top_zero_trans = zero_tile_is_transparent(top);
+    let top_zero_stays = zero_tile_stays_zero(top, out_fmt);
+    let top_zero_tb = zero_tile_is_transparent_black(top);
+    let base_zero_stays = zero_tile_stays_zero(base, out_fmt);
+    let base_zero_tb = zero_tile_is_transparent_black(base);
     let base_pal = base.palette().map(|pal| pal.colors.as_slice());
     let top_pal = top.palette().map(|pal| pal.colors.as_slice());
     let out_bpp = out_fmt.bytes_per_pixel();
     let top_bpp = top.bpp();
-    let _mode = p.mode;
+    let mode = p.mode;
+    let composite = p.composite;
 
     Raster::from_tile_choices(
         bw,
@@ -482,6 +1007,115 @@ fn blend_raster(
         prev_base,
         share,
         |tx: u32, ty: u32, rect: IRect| -> Result<TileChoice, EngineError> {
+            // === composite = "mix" 専用経路（監査 C2 / C3：top ゼロタイル素通し短絡を厳禁） ===
+            if composite == LayerComposite::Mix {
+                // 短絡 ①：t_p == 0（opacity == 0 または mask 範囲外／Tile::Zero）
+                if o == 0 || mask.is_some_and(|m| mask_tile_is_empty(m, tx, ty, rect)) {
+                    if same_fmt {
+                        return Ok(TileChoice::Share);
+                    }
+                    if base_zero_stays && base.is_zero_tile(tx, ty) {
+                        return Ok(TileChoice::Zero);
+                    }
+                    let base_tile = base.tile(tx, ty);
+                    let mut buf = alloc_zeroed(rect.w as usize * rect.h as usize * out_bpp)?;
+                    copy_base_tile(base_fmt, base_pal, base_tile, out_fmt, &mut buf)?;
+                    return Ok(TileChoice::Data(buf));
+                }
+
+                let tile_outside_top = rect.x >= i64::from(tw) || rect.y >= i64::from(th);
+
+                // 短絡 ②：t_p == D（opacity == 1.0 かつ mask なし）
+                if o == 65_535 && mask.is_none() {
+                    if tile_outside_top {
+                        // top 範囲外はすべて [0, 0, 0, 0]（tw < bw || th < bh より out_fmt はアルファ付き）
+                        return Ok(TileChoice::Zero);
+                    }
+                    let top_tr = top.tile_rect(tx, ty);
+                    if top_tr.w == rect.w && top_tr.h == rect.h {
+                        if out_fmt == top_fmt {
+                            return Ok(TileChoice::ShareTile(top.share_tile(tx, ty)?));
+                        }
+                        if top_zero_stays && top.is_zero_tile(tx, ty) {
+                            return Ok(TileChoice::Zero);
+                        }
+                    }
+                }
+
+                // 短絡 ③：base・top ともに完全透明な黒 Tile::Zero
+                if out_fmt.has_alpha()
+                    && base_zero_tb
+                    && base.is_zero_tile(tx, ty)
+                    && (tile_outside_top || (top_zero_tb && top.is_zero_tile(tx, ty)))
+                {
+                    return Ok(TileChoice::Zero);
+                }
+
+                let tw_tile = rect.w as usize;
+                let th_tile = rect.h as usize;
+                let base_tile = base.tile(tx, ty);
+                let mut buf = alloc_zeroed(tw_tile * th_tile * out_bpp)?;
+                copy_base_tile(base_fmt, base_pal, base_tile, out_fmt, &mut buf)?;
+
+                let mask_info = mask.and_then(|m| {
+                    if rect.x >= i64::from(m.width()) || rect.y >= i64::from(m.height()) {
+                        None
+                    } else {
+                        let mr = m.tile_rect(tx, ty);
+                        Some((m.format(), m.tile(tx, ty), mr.w as usize, mr.h as usize))
+                    }
+                });
+                let top_info = if tile_outside_top || (top_zero_tb && top.is_zero_tile(tx, ty)) {
+                    None
+                } else {
+                    let tr = top.tile_rect(tx, ty);
+                    Some((top.tile(tx, ty), tr.w as usize, tr.h as usize))
+                };
+
+                for by in 0..th_tile {
+                    let out_row = by * tw_tile;
+                    for bx in 0..tw_tile {
+                        let m_val = match mask_info {
+                            Some((mf, mt, mw, mh)) => {
+                                if bx < mw && by < mh {
+                                    read_mask_u16(mf, mt, by * mw + bx)
+                                } else {
+                                    0
+                                }
+                            }
+                            None => {
+                                if mask.is_some() {
+                                    0
+                                } else {
+                                    65_535
+                                }
+                            }
+                        };
+                        if m_val == 0 {
+                            continue;
+                        }
+                        let t_px = match top_info {
+                            Some((tt, tw_t, th_t)) if bx < tw_t && by < th_t => {
+                                let t_off = (by * tw_t + bx) * top_bpp;
+                                read_pixel_at_depth(
+                                    top_fmt,
+                                    top_pal,
+                                    &tt[t_off..t_off + top_bpp],
+                                    out_is_16,
+                                )?
+                            }
+                            _ => [0, 0, 0, 0],
+                        };
+                        let dst_off = (out_row + bx) * out_bpp;
+                        let b_px = read_out_pixel(out_fmt, &buf[dst_off..dst_off + out_bpp]);
+                        let out_px = blend_mix(b_px, t_px, o, m_val);
+                        write_out_pixel(out_fmt, out_px, &mut buf[dst_off..dst_off + out_bpp]);
+                    }
+                }
+                return Ok(TileChoice::Data(buf));
+            }
+
+            // === composite = "over" / "atop" 経路 ===
             let ix0 = rect.x.max(ox);
             let mut ix1 = rect.right().min(ox.saturating_add(i64::from(tw)));
             let iy0 = rect.y.max(oy);
@@ -493,20 +1127,29 @@ fn blend_raster(
             let no_effect = o == 0
                 || ix0 >= ix1
                 || iy0 >= iy1
-                || mask.is_some_and(|m| m.is_zero_tile(tx, ty))
+                || mask.is_some_and(|m| mask_tile_is_empty(m, tx, ty, rect))
                 || (top_zero_trans
                     && all_overlapping_top_tiles_zero(top, ox, oy, ix0, iy0, ix1, iy1));
             if no_effect {
                 if same_fmt {
                     return Ok(TileChoice::Share);
                 }
-                if base_zero_zero && base.is_zero_tile(tx, ty) {
+                if base_zero_stays && base.is_zero_tile(tx, ty) {
                     return Ok(TileChoice::Zero);
                 }
                 let base_tile = base.tile(tx, ty);
                 let mut buf = alloc_zeroed(rect.w as usize * rect.h as usize * out_bpp)?;
                 copy_base_tile(base_fmt, base_pal, base_tile, out_fmt, &mut buf)?;
                 return Ok(TileChoice::Data(buf));
+            }
+
+            // atop 短絡：base タイルが完全透明な黒 Tile::Zero なら出力も必ず Tile::Zero
+            if composite == LayerComposite::Atop
+                && out_fmt.has_alpha()
+                && base_zero_tb
+                && base.is_zero_tile(tx, ty)
+            {
+                return Ok(TileChoice::Zero);
             }
 
             let tw_tile = rect.w as usize;
@@ -565,7 +1208,11 @@ fn blend_raster(
                             }
                             let dst_off = (out_row + bx) * out_bpp;
                             let b_px = read_out_pixel(out_fmt, &buf[dst_off..dst_off + out_bpp]);
-                            let out_px = blend_normal(b_px, t_px, o, m_val, max);
+                            let out_px = match composite {
+                                LayerComposite::Over => blend_over(mode, b_px, t_px, o, m_val, max),
+                                LayerComposite::Atop => blend_atop(mode, b_px, t_px, o, m_val, max),
+                                LayerComposite::Mix => b_px,
+                            };
                             write_out_pixel(out_fmt, out_px, &mut buf[dst_off..dst_off + out_bpp]);
                         }
                     }
@@ -579,15 +1226,46 @@ fn blend_raster(
 
 impl Op for Blend {
     const ID: &'static str = "layer.blend";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Params = BlendParams;
 
     fn signature() -> Signature {
         Signature {
             inputs: INPUTS,
             lift: Lift::None,
-            numeric: Numeric::Exact,
+            numeric: Numeric::Float,
             meta: MetaAccess::Map,
+        }
+    }
+
+    fn numeric_for(p: &BlendParams) -> Numeric {
+        if p.composite != LayerComposite::Mix && opacity_u16(p.opacity) > 0 && p.mode.is_float() {
+            Numeric::Float
+        } else {
+            Numeric::Exact
+        }
+    }
+
+    /// v1（M20）の正当な引数（`mode == "normal"` のみ・`composite` なし）を v2（既定 `composite: "over"`）へ移す。
+    /// v1 に存在しなかった `composite` や `"normal"` 以外の `mode` が混ざっていれば断る（`Registry::resolve` は `UnknownVersion`）。
+    fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
+        match from {
+            1 => {
+                let serde_json::Value::Object(mut map) = raw else {
+                    return Err("v1 の引数がオブジェクトではありません".to_owned());
+                };
+                if map.contains_key("composite") {
+                    return Err("v1 の引数に composite はありません".to_owned());
+                }
+                if let Some(mode) = map.get("mode")
+                    && mode != &json!("normal")
+                {
+                    return Err("v1 の mode は normal のみです".to_owned());
+                }
+                map.insert("composite".into(), json!("over"));
+                Ok(serde_json::Value::Object(map))
+            }
+            _ => Err(format!("版 {from} からは移せません")),
         }
     }
 
@@ -599,15 +1277,37 @@ impl Op for Blend {
         if !coord_ok(p.offset.x) || !coord_ok(p.offset.y) {
             return Err(bad_param("offset", "位置が座標の上限を超えています"));
         }
+        if p.composite == LayerComposite::Mix {
+            if p.mode != LayerBlendMode::Normal {
+                return Err(Issues::one(
+                    Issue::error(
+                        IssueCode::BadParams,
+                        "mix 合成の合成モードは normal のみです",
+                    )
+                    .param("mode"),
+                ));
+            }
+            if p.offset != (IPoint { x: 0, y: 0 }) {
+                return Err(Issues::one(
+                    Issue::error(IssueCode::BadParams, "mix 合成の位置は (0, 0) のみです")
+                        .param("offset"),
+                ));
+            }
+        }
         let Shape::Image {
-            w,
-            h,
+            w: bw,
+            h: bh,
             fmt: base_fmt,
         } = inputs[0]
         else {
             return Err(bad_input("base は画像にしてください"));
         };
-        let Shape::Image { fmt: top_fmt, .. } = inputs[1] else {
+        let Shape::Image {
+            w: tw,
+            h: th,
+            fmt: top_fmt,
+        } = inputs[1]
+        else {
             return Err(bad_input("top は画像にしてください"));
         };
         if let Some(mask_shape) = inputs.get(2) {
@@ -623,12 +1323,12 @@ impl Op for Blend {
                 }
             }
         }
-        let fmt = out_format(base_fmt, top_fmt);
+        let fmt = infer_out_format(p.composite, bw, bh, base_fmt, tw, th, top_fmt)?;
         Ok(Inferred {
-            shape: Shape::Image { w, h, fmt },
+            shape: Shape::Image { w: bw, h: bh, fmt },
             space: SpaceMap::Identity,
             time: TimeMap::Identity,
-            cost: w.max().saturating_mul(h.max()),
+            cost: bw.max().saturating_mul(bh.max()),
         })
     }
 
@@ -713,6 +1413,9 @@ impl Op for Blend {
     }
 
     fn param_change(old: &BlendParams, new: &BlendParams, inputs: &[Shape]) -> Area {
+        if old.composite != new.composite {
+            return Area::All;
+        }
         let old_o = opacity_u16(old.opacity);
         let new_o = opacity_u16(new.opacity);
         if old_o == 0 && new_o == 0 {
@@ -769,17 +1472,35 @@ impl Op for Blend {
             mode: p.mode,
             opacity: p.opacity,
             offset: scale_point(p.offset, level),
+            composite: p.composite,
         }
     }
 
     fn examples() -> Vec<Example<BlendParams>> {
-        vec![
+        let pair8 = |s1: u64, s2: u64| {
+            vec![
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgba8,
+                    seed: s1,
+                },
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgba8,
+                    seed: s2,
+                },
+            ]
+        };
+        let mut out = vec![
             Example {
                 name: "normal-rgba8-offset",
                 params: BlendParams {
                     mode: LayerBlendMode::Normal,
                     opacity: 0.75,
                     offset: IPoint { x: 200, y: 180 },
+                    composite: LayerComposite::Over,
                 },
                 inputs: vec![
                     InputGen::Noise {
@@ -802,6 +1523,7 @@ impl Op for Blend {
                     mode: LayerBlendMode::Normal,
                     opacity: 0.5,
                     offset: IPoint { x: 5, y: 5 },
+                    composite: LayerComposite::Over,
                 },
                 inputs: vec![
                     InputGen::Noise {
@@ -824,6 +1546,7 @@ impl Op for Blend {
                     mode: LayerBlendMode::Normal,
                     opacity: 1.0,
                     offset: IPoint { x: 0, y: 0 },
+                    composite: LayerComposite::Over,
                 },
                 inputs: vec![
                     InputGen::Noise {
@@ -849,9 +1572,10 @@ impl Op for Blend {
             Example {
                 name: "promote-16bit-and-gray16-mask",
                 params: BlendParams {
-                    mode: LayerBlendMode::Normal,
+                    mode: LayerBlendMode::Multiply,
                     opacity: 0.6,
                     offset: IPoint { x: -4, y: 3 },
+                    composite: LayerComposite::Over,
                 },
                 inputs: vec![
                     InputGen::Noise {
@@ -877,9 +1601,10 @@ impl Op for Blend {
             Example {
                 name: "indexed8-base-and-top",
                 params: BlendParams {
-                    mode: LayerBlendMode::Normal,
+                    mode: LayerBlendMode::Screen,
                     opacity: 0.8,
                     offset: IPoint { x: 4, y: 2 },
+                    composite: LayerComposite::Over,
                 },
                 inputs: vec![
                     InputGen::Noise {
@@ -899,9 +1624,10 @@ impl Op for Blend {
             Example {
                 name: "gray-preserves-gray",
                 params: BlendParams {
-                    mode: LayerBlendMode::Normal,
+                    mode: LayerBlendMode::Overlay,
                     opacity: 0.5,
                     offset: IPoint { x: 2, y: 2 },
+                    composite: LayerComposite::Over,
                 },
                 inputs: vec![
                     InputGen::Noise {
@@ -918,6 +1644,123 @@ impl Op for Blend {
                     },
                 ],
             },
-        ]
+        ];
+
+        // 残り全モードのゴールデン（整数 15 種は "*"・浮動小数 5 種はターゲットごと）
+        let mode_cases: &[(&str, LayerBlendMode, u64)] = &[
+            ("mode-darken", LayerBlendMode::Darken, 201),
+            ("mode-color-burn", LayerBlendMode::ColorBurn, 202),
+            ("mode-linear-burn", LayerBlendMode::LinearBurn, 203),
+            ("mode-lighten", LayerBlendMode::Lighten, 204),
+            ("mode-color-dodge", LayerBlendMode::ColorDodge, 205),
+            ("mode-linear-dodge", LayerBlendMode::LinearDodge, 206),
+            ("mode-soft-light", LayerBlendMode::SoftLight, 207),
+            ("mode-hard-light", LayerBlendMode::HardLight, 208),
+            ("mode-difference", LayerBlendMode::Difference, 209),
+            ("mode-exclusion", LayerBlendMode::Exclusion, 210),
+            ("mode-subtract", LayerBlendMode::Subtract, 211),
+            ("mode-divide", LayerBlendMode::Divide, 212),
+            ("mode-hue", LayerBlendMode::Hue, 213),
+            ("mode-saturation", LayerBlendMode::Saturation, 214),
+            ("mode-color", LayerBlendMode::Color, 215),
+            ("mode-luminosity", LayerBlendMode::Luminosity, 216),
+        ];
+        for &(name, mode, seed) in mode_cases {
+            out.push(Example {
+                name,
+                params: BlendParams {
+                    mode,
+                    opacity: 0.85,
+                    offset: IPoint { x: 0, y: 0 },
+                    composite: LayerComposite::Over,
+                },
+                inputs: pair8(seed, seed + 50),
+            });
+        }
+
+        // composite = "atop"（クリッピング）と "mix"（通過グループ出口・不透明同寸／小 top 昇格）
+        out.push(Example {
+            name: "composite-atop-clipping",
+            params: BlendParams {
+                mode: LayerBlendMode::HardLight,
+                opacity: 0.75,
+                offset: IPoint { x: -3, y: 2 },
+                composite: LayerComposite::Atop,
+            },
+            inputs: vec![
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 301,
+                },
+                InputGen::Noise {
+                    w: 20,
+                    h: 18,
+                    fmt: PixelFormat::Rgba16,
+                    seed: 302,
+                },
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Gray8,
+                    seed: 303,
+                },
+            ],
+        });
+        out.push(Example {
+            name: "composite-mix-opaque-same-size",
+            params: BlendParams {
+                mode: LayerBlendMode::Normal,
+                opacity: 0.6,
+                offset: IPoint { x: 0, y: 0 },
+                composite: LayerComposite::Mix,
+            },
+            inputs: vec![
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 304,
+                },
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 305,
+                },
+            ],
+        });
+        out.push(Example {
+            name: "composite-mix-small-top-alpha-promote",
+            params: BlendParams {
+                mode: LayerBlendMode::Normal,
+                opacity: 0.5,
+                offset: IPoint { x: 0, y: 0 },
+                composite: LayerComposite::Mix,
+            },
+            inputs: vec![
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 306,
+                },
+                InputGen::Noise {
+                    w: 14,
+                    h: 12,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 307,
+                },
+                InputGen::Noise {
+                    w: 20,
+                    h: 16,
+                    fmt: PixelFormat::Gray8,
+                    seed: 308,
+                },
+            ],
+        });
+
+        out
     }
 }

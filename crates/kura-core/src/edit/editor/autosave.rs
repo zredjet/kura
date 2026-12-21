@@ -92,6 +92,11 @@ impl Autosave {
         }
     }
 
+    /// 下書き自動保存が無効か（レシピ見本モードなど）。
+    pub(super) fn is_off(&self) -> bool {
+        self.off
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
         self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -108,6 +113,32 @@ impl Autosave {
         let mut q = self.lock();
         q.pending = Some(job);
         self.shared.1.notify_all();
+    }
+
+    /// 間引きを待たずに即座に書き、書き終えるまで待つ（レイヤー結合・統合直後の一時固定ブロブ保護用。M22 段 2）。
+    pub(super) fn request_immediate(&self, job: DraftJob) {
+        if self.off {
+            return;
+        }
+        if !self.threaded {
+            write(&self.library, self.item_id, job);
+            return;
+        }
+        let mut q = self.lock();
+        if q.stop {
+            return;
+        }
+        q.pending = Some(job);
+        q.flush = true;
+        self.shared.1.notify_all();
+        while q.pending.is_some() || q.busy {
+            q = self
+                .shared
+                .1
+                .wait(q)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        q.flush = false;
     }
 
     /// 待っている頼みを取り消す（下書きを捨てる前）。

@@ -100,12 +100,23 @@ struct PlannedNode {
     level: u8,
 }
 
+/// 同一ファイルを指す複数入力スロットを識別する鍵（`EstimateSpec` の `file_len` 重複排除用。M22 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum InputFileKey {
+    /// アイテムの元ファイル（複数 `InputRole::Primary` スロットで共有）。
+    Primary,
+    /// 同一ハッシュの固定素材ファイル。
+    Fixed(Digest),
+}
+
 /// 検証と推論を済ませた計画。
 #[derive(Clone)]
 pub struct Plan {
     /// 文書の全体の規則の版（メタデータの写し方を選ぶ。§8.4）。
     rules: u32,
     inputs: BTreeMap<InputId, Shape>,
+    /// 各入力スロットが共有するファイル実体（`Primary`・`Fixed(hash)`）。
+    input_files: BTreeMap<InputId, InputFileKey>,
     nodes: Vec<Arc<PlannedNode>>,
     outputs: Vec<(OutputId, PortRef, Shape, Option<Quantize>)>,
     primary: Option<InputId>,
@@ -135,6 +146,11 @@ impl Plan {
     /// 主入力の ID（`InputRole::Primary` のスロット。ない計画は None）。
     pub fn primary(&self) -> Option<InputId> {
         self.primary
+    }
+
+    /// 入力スロットが指す共有ファイル実体（見積もりでの `file_len` 重複排除用。M22 段 3）。
+    pub(crate) fn input_file(&self, id: InputId) -> Option<InputFileKey> {
+        self.input_files.get(&id).copied()
     }
 
     /// ノードの推論の結果（エディタの表示用）。
@@ -275,6 +291,22 @@ impl Plan {
     /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写しは
     /// `Identity`。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
     pub fn space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
+        self.space_chain_inner(output, false)
+    }
+
+    /// 出力 `output` の背骨の空間の写しの連鎖（M22 段 3。レイヤー展開文書の座標逆写像・比較写像・選択範囲適用）：
+    /// [`Plan::space_chain`] と同じく出力のポートから各ノードの入力 0 を逆にたどるが、0 入力の `image.blank`
+    /// （レイヤー文書のキャンバス下地）に到達したときも、そのノードをキャンバス起点（`links` 外）として終端し
+    /// 起点側 → 出力側の連鎖を返す。出力がない・`image.blank` 以外の 0 入力ノードに着いた・ノードが見つからなければ None。
+    pub fn spine_space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
+        self.space_chain_inner(output, true)
+    }
+
+    fn space_chain_inner(
+        &self,
+        output: OutputId,
+        allow_blank_root: bool,
+    ) -> Option<Vec<SpaceLink>> {
         let (_, mut at, _, _) = *self.outputs.iter().find(|o| o.0 == output)?;
         let mut links = Vec::new();
         for _ in 0..=self.nodes.len() {
@@ -286,7 +318,13 @@ impl Plan {
                 PortRef::Node { id } => id,
             };
             let node = self.nodes.iter().find(|n| n.id == id)?;
-            let from = *node.inputs.first()?;
+            let Some(&from) = node.inputs.first() else {
+                if allow_blank_root && node.op.id() == "image.blank" {
+                    links.reverse();
+                    return Some(links);
+                }
+                return None;
+            };
             let input = match from {
                 PortRef::Input { id } => *self.inputs.get(&id)?,
                 PortRef::Node { id } => self.nodes.iter().find(|n| n.id == id)?.inferred.shape,
@@ -732,6 +770,7 @@ impl Engine {
         Ok(Plan {
             rules: g.rules,
             inputs,
+            input_files: input_files_of(&g.inputs),
             nodes,
             outputs,
             primary: primary_input(&g.inputs),
@@ -1354,6 +1393,22 @@ fn primary_input(slots: &[InputSlot]) -> Option<InputId> {
         .map(|i| i.id)
 }
 
+fn input_files_of(slots: &[InputSlot]) -> BTreeMap<InputId, InputFileKey> {
+    let mut map = BTreeMap::new();
+    for slot in slots {
+        match slot.role {
+            InputRole::Primary => {
+                map.insert(slot.id, InputFileKey::Primary);
+            }
+            InputRole::Fixed { hash } => {
+                map.insert(slot.id, InputFileKey::Fixed(hash));
+            }
+            InputRole::Selection => {}
+        }
+    }
+    map
+}
+
 /// 操作が申告しうる解析（`Op::NEEDS`）が、すべて登録されていること（旧版・退役した操作が使う解析の旧版も含む）。
 fn check_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<(), String> {
     for op in ops.all() {
@@ -1798,6 +1853,7 @@ mod tests {
             inputs: vec![from],
             seed: 0,
             enabled: true,
+            meta: None,
         }
     }
 

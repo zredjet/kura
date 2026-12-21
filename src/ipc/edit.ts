@@ -18,6 +18,7 @@ import {
   type EditAudioSourceDto,
   type EditAudioViewDto,
   type EditAudioViewportDto,
+  type EditChainTargetDto,
   type EditChangedDto,
   type EditColorSpaceDto,
   type EditCompareMappingDto,
@@ -39,6 +40,16 @@ import {
   type EditImageNodeInfoDto,
   type EditImageViewDto,
   type EditImageViewportDto,
+  type EditLayerImportWarningDto,
+  type EditLayerInterpolationDto,
+  type EditLayerKindDto,
+  type EditLayerMaskInitDto,
+  type EditLayerModeDto,
+  type EditLayerResizeSpecDto,
+  type EditLayerSummaryDto,
+  type EditLayerThumbDto,
+  type EditLayerThumbResultDto,
+  type EditLayerTreeDto,
   type EditLoudnessDto,
   type EditLoudnessStateDto,
   type EditMaskFillBlendDto,
@@ -51,6 +62,7 @@ import {
   type EditPeaksInfoDto,
   type EditPointDto,
   type EditProblemDto,
+  type EditPsdExportedDto,
   type EditRectDto,
   type EditSampleDto,
   type EditSaveModeDto,
@@ -128,6 +140,7 @@ export type {
   EditAudioSourceDto,
   EditAudioViewDto,
   EditAudioViewportDto,
+  EditChainTargetDto,
   EditChangedDto,
   EditColorSpaceDto,
   EditCompareMappingDto,
@@ -145,6 +158,16 @@ export type {
   EditImageNodeInfoDto,
   EditImageViewDto,
   EditImageViewportDto,
+  EditLayerImportWarningDto,
+  EditLayerInterpolationDto,
+  EditLayerKindDto,
+  EditLayerMaskInitDto,
+  EditLayerModeDto,
+  EditLayerResizeSpecDto,
+  EditLayerSummaryDto,
+  EditLayerThumbDto,
+  EditLayerThumbResultDto,
+  EditLayerTreeDto,
   EditLoudnessDto,
   EditLoudnessStateDto,
   EditMaskFillBlendDto,
@@ -156,6 +179,7 @@ export type {
   EditPeaksInfoDto,
   EditPointDto,
   EditProblemDto,
+  EditPsdExportedDto,
   EditRectDto,
   EditSampleDto,
   EditSaveModeDto,
@@ -235,13 +259,17 @@ export type EditStepDto = EditStepDto_Deserialize;
 /** 出力の形式の指定（保存）。 */
 export type EditFormatChoice = Parameters<typeof commands.editSave>[2];
 
-/** エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば下書きの文書で開く。 */
+/**
+ * エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば下書きの文書で開く。
+ * `flattenLayers` が真なら PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像として開く（M22 段 3）。
+ */
 export function openEdit(
   itemId: number,
   viewport: EditViewportDto,
   fromDraft: boolean | null = null,
+  flattenLayers: boolean | null = null,
 ): Promise<EditOpenedDto> {
-  return unwrap(commands.editOpen(itemId, viewport, fromDraft));
+  return unwrap(commands.editOpen(itemId, viewport, fromDraft, flattenLayers));
 }
 
 /**
@@ -304,6 +332,14 @@ export function maskViewEdit(
   viewport: EditImageViewportDto,
 ): Promise<EditMaskViewResultDto> {
   return unwrap(commands.editMaskView(session, node, viewport));
+}
+
+/**
+ * レイヤーサムネイル（長辺 96 px 目標の最粗段）を用意する（M22 段 2）。
+ * タイルは `src/ipc/media.ts` の `editLayerTileUrl` で取得する。
+ */
+export function layerThumbEdit(session: string, node: number): Promise<EditLayerThumbResultDto> {
+  return unwrap(commands.editLayerThumb(session, node));
 }
 
 /** スポイト：今の rev の等倍の 1 画素（キャンバスの座標）。画像の外は null。 */
@@ -405,6 +441,19 @@ export function saveEdit(
   format: EditFormatChoice = null,
 ): Promise<EditSaveStartedDto> {
   return unwrap(commands.editSave(session, mode, format));
+}
+
+/**
+ * 開いているエディタの確定頭（未保存編集含む）をレイヤー付き PSD として `path` へ書き出す（M22 段 4）。
+ * セッションの rev・dirty・履歴・下書きは変更しない。ライブラリ内部へのパスは Invalid で拒否される。
+ */
+export function exportEditPsd(session: string, path: string): Promise<EditPsdExportedDto> {
+  return unwrap(commands.editExportPsd(session, path));
+}
+
+/** 実行中のエディタ PSD 書き出しを中止する（実行中でなければ false）。 */
+export function cancelExportEditPsd(session: string): Promise<boolean> {
+  return unwrap(commands.editCancelExportPsd(session));
 }
 
 /**

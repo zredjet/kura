@@ -36,10 +36,12 @@ export interface StrokeSpec {
   pixelPerfect: boolean;
   /** フレームの番号（画像は 0）。 */
   frame: number;
-  /** 描ける範囲（フレームの矩形。キャンバスの座標）。外の画素は仮描きしない。 */
+  /** 描ける範囲（フレームの矩形、レイヤー文書では対象画素レイヤーとキャンバスの交差矩形）。外の画素は仮描きしない。 */
   bounds: Rect;
   /** パレットの画像（色は番号で送り、置き換えだけ）。 */
   indexed: boolean;
+  /** レイヤー文書の画素レイヤーへ描くか（true のとき合成済み背景へ destination-out を掛けない。M22 段 5 C2）。 */
+  layered?: boolean;
 }
 
 /** 点を足しながら道と画素を求める（モジュールの説明）。 */
@@ -107,12 +109,15 @@ export interface OverlayChunk {
   version: number;
 }
 
-/** 仮の筆の描き方。 */
-export type OverlayMode = 'over' | 'replace' | 'erase';
+/** 仮の筆の描き方（`eraseGuide` はレイヤー文書での消しゴム仮軌跡：背景をくり抜かずに表示）。 */
+export type OverlayMode = 'over' | 'replace' | 'erase' | 'eraseGuide';
 
 /** 筆の条件から描き方を決める。 */
-export function overlayMode(spec: Pick<StrokeSpec, 'tool' | 'blend' | 'indexed'>): OverlayMode {
-  if (spec.tool === 'eraser') return 'erase';
+export function overlayMode(
+  spec: Pick<StrokeSpec, 'tool' | 'blend' | 'indexed' | 'layered'>,
+): OverlayMode {
+  if (spec.tool === 'eraser') return spec.layered ? 'eraseGuide' : 'erase';
+  if (spec.layered) return 'over';
   return spec.blend === 'replace' || spec.indexed ? 'replace' : 'over';
 }
 

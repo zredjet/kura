@@ -221,6 +221,8 @@ function opened(session = 'aa01', over: Partial<EditStepResultDto> = {}) {
     draft: { exists: false, fresh: true, updatedAt: null, opened: false },
     result: result(over),
     recipe: null,
+    layersUnfolded: false,
+    layerImportWarnings: [],
   };
 }
 

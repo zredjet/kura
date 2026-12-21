@@ -329,7 +329,7 @@ impl Recipe {
         }
         kept.retain(|n| reachable.contains(&n.id));
 
-        // 残ったノード・出力から参照されない非 Primary 入力（外した固定素材など）を剪定する
+        // 残ったノード・出力から参照されない入力（外した固定素材・削除済みレイヤーの Primary 等）を剪定する（M22 段 3）
         let mut used_inputs: BTreeSet<InputId> = BTreeSet::new();
         for n in &kept {
             for &r in &n.inputs {
@@ -343,12 +343,55 @@ impl Recipe {
                 used_inputs.insert(id);
             }
         }
-        let inputs: Vec<InputSlot> = doc
+        let used_primaries: Vec<&InputSlot> = doc
             .inputs
             .iter()
-            .filter(|s| s.role == InputRole::Primary || used_inputs.contains(&s.id))
+            .filter(|s| s.role == InputRole::Primary && used_inputs.contains(&s.id))
+            .collect();
+        let used_non_primaries: Vec<InputSlot> = doc
+            .inputs
+            .iter()
+            .filter(|s| s.role != InputRole::Primary && used_inputs.contains(&s.id))
             .cloned()
             .collect();
+        if used_primaries.len() > 1 {
+            return Err(EngineError::Invalid(Issues::one(Issue::error(
+                IssueCode::BadGraph,
+                "複数の主入力（レイヤー展開済みファイルなど）を参照する文書はレシピにできません",
+            ))));
+        }
+        if let Some(p) = used_primaries.first()
+            && p.decode != DecodeOptions::default()
+        {
+            return Err(EngineError::Invalid(Issues::one(Issue::error(
+                IssueCode::BadGraph,
+                "特定のレイヤーだけを読む文書はレシピにできません",
+            ))));
+        }
+        // 到達可能な主入力が 1 件（既定読み）なら InputId(0) へ正規化（非主入力がないとき）、
+        // 0 件（image.blank 等のみ）なら既定の主入力 InputId(0) を 1 つ補う。
+        let mut remap_primary: Option<InputId> = None;
+        let inputs: Vec<InputSlot> = if used_non_primaries.is_empty() {
+            if let Some(p) = used_primaries.first()
+                && p.id != InputId(0)
+            {
+                remap_primary = Some(p.id);
+            }
+            vec![InputSlot {
+                id: InputId(0),
+                role: InputRole::Primary,
+                decode: DecodeOptions::default(),
+            }]
+        } else {
+            let mut list = Vec::with_capacity(1 + used_non_primaries.len());
+            if let Some(p) = used_primaries.first() {
+                list.push((*p).clone());
+            } else if let Some(first_p) = doc.inputs.iter().find(|s| s.role == InputRole::Primary) {
+                list.push(first_p.clone());
+            }
+            list.extend(used_non_primaries);
+            list
+        };
 
         // 文書の順に 1, 2, … と付け直す
         let renumber: BTreeMap<NodeId, NodeId> = kept
@@ -359,6 +402,7 @@ impl Recipe {
         let new_id = |id: NodeId| renumber.get(&id).copied();
         let fix = |r: PortRef| match r {
             PortRef::Node { id } => new_id(id).map_or(r, |id| PortRef::Node { id }),
+            PortRef::Input { id } if remap_primary == Some(id) => PortRef::Input { id: InputId(0) },
             other => other,
         };
         for n in &mut kept {

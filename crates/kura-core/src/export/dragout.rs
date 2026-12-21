@@ -910,22 +910,41 @@ fn make(inner: &Inner, session: &DragSession, k: usize, slot: &Slot) -> Result<(
                 tag: format!("dragout-{}-{k}", session.id),
             };
             // 予算は対話の枠で待たずに確保し、足りなければ断る（利用者がその場で待つ用意。段 5 の検証の直し・利用者の決定）
-            let written = match render_converted(
-                inner.engine.as_ref(),
-                &unit,
-                slot.item_id,
-                &row,
-                format,
-                true,
-            )? {
-                Flow::Go(w) => w,
-                Flow::Stop(_) => {
-                    return Err(CoreError::Invalid("ドラッグをやめました".into()));
-                }
+            let (hash, size, ext) = if format == "psd" {
+                let staged = match crate::edit::export_psd::export_item_to_psd_staged(
+                    inner.engine.as_ref(),
+                    &unit,
+                    slot.item_id,
+                    true,
+                )? {
+                    Flow::Go(w) => w,
+                    Flow::Stop(_) => {
+                        return Err(CoreError::Invalid("ドラッグをやめました".into()));
+                    }
+                };
+                let meta = (staged.out_hash(), staged.out_size(), "psd".to_string());
+                copy_into(inner, session, staged.part(), &slot.path)?;
+                drop(staged);
+                meta
+            } else {
+                let written = match render_converted(
+                    inner.engine.as_ref(),
+                    &unit,
+                    slot.item_id,
+                    &row,
+                    format,
+                    true,
+                )? {
+                    Flow::Go(w) => w,
+                    Flow::Stop(_) => {
+                        return Err(CoreError::Invalid("ドラッグをやめました".into()));
+                    }
+                };
+                let meta = (written.out_hash(), written.out_size(), written.out_ext());
+                copy_into(inner, session, written.part(), &slot.path)?;
+                drop(written);
+                meta
             };
-            let (hash, size, ext) = (written.out_hash(), written.out_size(), written.out_ext());
-            copy_into(inner, session, written.part(), &slot.path)?;
-            drop(written);
             // 置いたら先に渡せるようにしてから記録する（記録の書き込みの列を、落とす先を待たせる時間に入れない）
             session.set(k, SlotState::Ready);
             // 形式を変えた出力の中身を記録する（落とした先のプロジェクトの照らし直しが一致させる。書けなくてもファイルは渡す）

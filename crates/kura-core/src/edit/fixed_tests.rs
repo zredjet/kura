@@ -105,6 +105,7 @@ fn blend_doc(fixed: &[([u8; 32], f64, i32, i32)]) -> Graph {
             }),
             enabled: true,
             seed: 0,
+            meta: None,
         });
         cur = PortRef::Node { id: nid };
     }
@@ -925,6 +926,7 @@ fn s29_editor_fixed_pool_end_to_end() {
         &OpenRequest {
             item_id: a,
             from_draft: false,
+            flatten_layers: false,
             viewport: vp.clone(),
         },
     )
@@ -1082,6 +1084,7 @@ fn s29_editor_fixed_pool_end_to_end() {
         &OpenRequest {
             item_id: a,
             from_draft: true,
+            flatten_layers: false,
             viewport: vp.clone(),
         },
     )
@@ -1592,6 +1595,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             &OpenRequest {
                 item_id: a,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp.clone(),
             },
         )
@@ -1696,6 +1700,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             &OpenRequest {
                 item_id: p3_item,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp.clone(),
             },
         )
@@ -1729,6 +1734,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             &OpenRequest {
                 item_id: p3_item,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp.clone(),
             },
         )
@@ -1775,6 +1781,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             &OpenRequest {
                 item_id: a,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp,
             },
         )
@@ -1840,6 +1847,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             &OpenRequest {
                 item_id: audio_id,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp,
             },
         )

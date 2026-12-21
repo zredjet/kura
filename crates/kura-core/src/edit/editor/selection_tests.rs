@@ -74,6 +74,7 @@ impl SelEnv {
                 item_id,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -577,6 +578,7 @@ fn selection_rejects_audio_and_frames_without_panic() {
             item_id: wav_id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -2665,6 +2667,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
         s,
         vec![Step::Paint {
             actions: vec![stroke(5, 5)],
+            target_layer: None,
         }],
     );
     assert!(
@@ -2693,6 +2696,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
         s,
         vec![Step::Paint {
             actions: vec![stroke(15, 15)],
+            target_layer: None,
         }],
     );
     assert!(

@@ -17,13 +17,14 @@ import { CombineAddIcon } from '../../../components/icons/CombineAddIcon';
 import { CombineIntersectIcon } from '../../../components/icons/CombineIntersectIcon';
 import { CombineReplaceIcon } from '../../../components/icons/CombineReplaceIcon';
 import { CombineSubtractIcon } from '../../../components/icons/CombineSubtractIcon';
+import { LinkIcon } from '../../../components/icons/LinkIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
-import type { EditSelectionCombineDto } from '../../../ipc/edit';
+import type { EditLayerInterpolationDto, EditSelectionCombineDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
@@ -33,6 +34,7 @@ import { NumberInput } from '../ParamFields';
 import { cssColor, toHex } from './color';
 import { ColorPicker, Swatch } from './ColorPicker';
 import {
+  applyLayerTransformFields,
   applySelectionAdjust,
   applySelectionCrop,
   applySelectionErase,
@@ -45,9 +47,12 @@ import {
   confirmCrop,
   invertSelection,
   isMultiFrameImage,
+  openAddImageLayerPicker,
   previewSelectionRefine,
+  sealLayerTransform,
   setCropRect,
   setEditorFrame,
+  setLayerInterpolation,
   stepEditorFrame,
   stopMaskPaintMode,
   syncStageFocus,
@@ -56,6 +61,14 @@ import {
   updateColorRangeSliders,
   useImageStore,
 } from './imageStore';
+import {
+  LAYER_DIM_MAX,
+  LAYER_DIM_MIN,
+  LAYER_OFFSET_MAX,
+  LAYER_OFFSET_MIN,
+  resizeFieldsKeepingRatio,
+  resolveLayerTransformTarget,
+} from './layerTransform';
 import {
   BRUSH_MAX,
   BRUSH_MIN,
@@ -88,33 +101,46 @@ function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number
  */
 function NumberField({
   label,
+  title,
   value,
   min,
   max,
   wide = false,
+  compact = false,
   disabled = false,
   onChange,
   onSeal,
 }: {
   label: string;
+  title?: string;
   value: number;
   min: number;
   max: number;
   /** 5 桁まで入る幅にする（切り抜きの座標・大きさ。16384 まで）。 */
   wide?: boolean;
+  /** 移動カプセル用の省スペース幅（1280pt 窓の 2 段共存で横溢れしない 46px 幅）。 */
+  compact?: boolean;
   disabled?: boolean;
   onChange: (v: number) => void;
   onSeal?: () => void;
 }) {
   const id = useId();
+  const inputClass = compact
+    ? `${styles.number} ${styles.numberCompact}`
+    : wide
+      ? `${styles.number} ${styles.numberWide}`
+      : styles.number;
   return (
-    <span className={styles.field}>
+    <span
+      className={compact ? `${styles.field} ${styles.fieldCompact}` : styles.field}
+      title={title}
+    >
       <label htmlFor={id} className={styles.fieldLabel}>
         {label}
       </label>
       <NumberInput
         id={id}
-        className={wide ? `${styles.number} ${styles.numberWide}` : styles.number}
+        className={inputClass}
         value={value}
         min={min}
         max={max}
@@ -812,6 +838,152 @@ function FrameGroup() {
   );
 }
 
+/** 移動・軸平行拡大縮小ツール（V）の下部カプセル設定（X/Y/W/H・比率ロック・補間・画像レイヤー追加。M22 段 5）。 */
+function MoveGroup() {
+  const doc = useEditorStore((s) => s.doc);
+  const source = useEditorStore((s) => s.source);
+  const view = useImageStore((s) => s.view);
+  const selectedLayerId = useImageStore((s) => s.selectedLayerId);
+  const transformDraft = useImageStore((s) => s.transformDraft);
+  const pendingTransformRect = useImageStore((s) => s.pendingTransformRect);
+  const aspectLock = useToolStore((s) => s.transformAspectLock);
+  const defaultInterp = useToolStore((s) => s.transformInterpolation);
+  const setAspectLock = useToolStore((s) => s.setTransformAspectLock);
+
+  const multiFrame = isMultiFrameImage(view, source);
+  const target = resolveLayerTransformTarget(view?.layers, doc, selectedLayerId);
+  const baseRect =
+    target.layer && pendingTransformRect && pendingTransformRect.layerId === target.layer.id
+      ? pendingTransformRect.rect
+      : target.rect;
+  const displayRect =
+    transformDraft && target.layer && transformDraft.layerId === target.layer.id
+      ? transformDraft.rect
+      : baseRect;
+  const full = target.mode === 'full';
+  const moveOnly = target.mode === 'moveOnly';
+  const canMove = full || moveOnly;
+  const interp: EditLayerInterpolationDto = (full && target.layer.interpolation) || defaultInterp;
+
+  return (
+    <div className={styles.moveGroup}>
+      {canMove && displayRect ? (
+        <>
+          <NumberField
+            label={t.layers.axes.x}
+            title={t.rect.x}
+            value={displayRect.x}
+            min={LAYER_OFFSET_MIN}
+            max={LAYER_OFFSET_MAX}
+            compact
+            onChange={(x) => applyLayerTransformFields({ x, commitMode: 'merge' })}
+            onSeal={sealLayerTransform}
+          />
+          <NumberField
+            label={t.layers.axes.y}
+            title={t.rect.y}
+            value={displayRect.y}
+            min={LAYER_OFFSET_MIN}
+            max={LAYER_OFFSET_MAX}
+            compact
+            onChange={(y) => applyLayerTransformFields({ y, commitMode: 'merge' })}
+            onSeal={sealLayerTransform}
+          />
+          <NumberField
+            label={t.layers.axes.w}
+            title={t.rect.w}
+            value={displayRect.w}
+            min={LAYER_DIM_MIN}
+            max={LAYER_DIM_MAX}
+            compact
+            disabled={!full}
+            onChange={(nextW) => {
+              const { width, height } = resizeFieldsKeepingRatio(
+                displayRect.w,
+                displayRect.h,
+                'w',
+                nextW,
+                aspectLock,
+              );
+              applyLayerTransformFields({ width, height, commitMode: 'merge' });
+            }}
+            onSeal={sealLayerTransform}
+          />
+          <button
+            type="button"
+            className={styles.capIconToggle}
+            aria-label={t.layers.aspectLock}
+            title={t.layers.aspectLock}
+            aria-pressed={aspectLock}
+            disabled={!full}
+            onClick={() => setAspectLock(!aspectLock)}
+          >
+            <LinkIcon size={13} strokeWidth={1.8} />
+          </button>
+          <NumberField
+            label={t.layers.axes.h}
+            title={t.rect.h}
+            value={displayRect.h}
+            min={LAYER_DIM_MIN}
+            max={LAYER_DIM_MAX}
+            compact
+            disabled={!full}
+            onChange={(nextH) => {
+              const { width, height } = resizeFieldsKeepingRatio(
+                displayRect.w,
+                displayRect.h,
+                'h',
+                nextH,
+                aspectLock,
+              );
+              applyLayerTransformFields({ width, height, commitMode: 'merge' });
+            }}
+            onSeal={sealLayerTransform}
+          />
+          <span className={styles.capDivider} aria-hidden="true" />
+          {full ? (
+            <Segmented
+              label={t.layers.interpolation}
+              value={interp}
+              options={[
+                { value: 'auto', label: t.layers.interpolations.auto },
+                { value: 'smooth', label: t.layers.interpolations.smooth },
+                { value: 'nearest', label: t.layers.interpolations.nearest },
+              ]}
+              onChange={setLayerInterpolation}
+            />
+          ) : (
+            <span className={styles.hint}>{t.layers.passThroughMoveHint}</span>
+          )}
+        </>
+      ) : (
+        <span className={styles.hint}>
+          {multiFrame
+            ? t.layers.framesMoveUnavailable
+            : target.mode === 'disabled'
+              ? t.layers.transformDisabled[target.reason]
+              : t.layers.transformDisabled.noLayer}
+        </span>
+      )}
+      {!multiFrame && (
+        <>
+          <span className={styles.capDivider} aria-hidden="true" />
+          <button
+            type="button"
+            className={`${styles.capBtn} ${styles.capBtnCompact}`}
+            aria-label={t.layers.addImageButtonTitle}
+            title={t.layers.addImageButtonTitle}
+            onClick={() => openAddImageLayerPicker()}
+          >
+            <PlusIcon size={12} strokeWidth={2.2} />
+            <span>{t.layers.addImageButton}</span>
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** 切り抜き：枠の X・Y・幅・高さと「やめる」「切り抜く」。 */
 function CropGroup() {
   const crop = useImageStore((s) => s.crop);
@@ -953,6 +1125,7 @@ export function ToolSettings() {
         ) : (
           <>
             {tool !== 'crop' && <FrameGroup />}
+            {tool === 'move' && <MoveGroup />}
             {tool === 'crop' && <CropGroup />}
 
             {(tool === 'selectRect' ||

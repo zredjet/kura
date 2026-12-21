@@ -8,7 +8,11 @@
 
 import { create } from 'zustand';
 
-import type { EditSelectionCombineDto, EditSelectionConnectivityDto } from '../../../ipc/edit';
+import type {
+  EditLayerInterpolationDto,
+  EditSelectionCombineDto,
+  EditSelectionConnectivityDto,
+} from '../../../ipc/edit';
 import type { BrushShape } from '../../../lib/paint';
 import type { Blend, PaintColor } from './stroke';
 
@@ -65,9 +69,11 @@ export function nextToolInGroup(group: SelectionToolGroup, current: SelectionToo
 }
 
 /** 道具（切り抜きは段 5b。切り抜きの枠は開き直したら戻らないので、保存した設定からは戻さない）。 */
-export type EditorTool = 'hand' | 'crop' | SelectionTool | 'pen' | 'eraser' | 'fill' | 'eyedropper';
+export type EditorTool =
+  'move' | 'hand' | 'crop' | SelectionTool | 'pen' | 'eraser' | 'fill' | 'eyedropper';
 
 export const EDITOR_TOOLS: readonly EditorTool[] = [
+  'move',
   'hand',
   'crop',
   ...SELECTION_TOOLS,
@@ -75,6 +81,13 @@ export const EDITOR_TOOLS: readonly EditorTool[] = [
   'eraser',
   'fill',
   'eyedropper',
+];
+
+/** レイヤー拡大縮小の補間選択肢（M22 段 5）。 */
+export const LAYER_INTERPOLATIONS: readonly EditLayerInterpolationDto[] = [
+  'auto',
+  'smooth',
+  'nearest',
 ];
 
 /** 選択範囲の組み合わせモード（4 択）。 */
@@ -137,6 +150,10 @@ export interface ToolSettings {
   selectBrushShape: BrushShape;
   /** 筆で選ぶの大きさ（1〜255）。 */
   selectBrushSize: number;
+  /** 移動ツールの軸平行拡大縮小で縦横比を固定するか（既定 ON。ドラッグ中の ⇧ で一時反転）。 */
+  transformAspectLock: boolean;
+  /** 移動ツールの軸平行拡大縮小で使う既定の補間（自動／滑らか／最近傍）。 */
+  transformInterpolation: EditLayerInterpolationDto;
 }
 
 interface ToolState extends ToolSettings {
@@ -161,6 +178,8 @@ interface ToolState extends ToolSettings {
   setSelectBrushShape: (shape: BrushShape) => void;
   setSelectBrushSize: (size: number) => void;
   stepSelectBrushSize: (delta: number) => void;
+  setTransformAspectLock: (on: boolean) => void;
+  setTransformInterpolation: (interpolation: EditLayerInterpolationDto) => void;
   /** 描いた色を最近の色の先頭に置く（同じ色は 1 つ）。 */
   rememberColor: (color: PaintColor) => void;
   /** 色と最近の色からパレットの番号を捨てる（別の画像を開くとき）。 */
@@ -195,6 +214,8 @@ export const DEFAULT_TOOLS: ToolSettings = {
   selectBrushMode: 'add',
   selectBrushShape: 'circle',
   selectBrushSize: 24,
+  transformAspectLock: true,
+  transformInterpolation: 'auto',
 };
 
 function clampInt(v: number, lo: number, hi: number): number {
@@ -339,6 +360,13 @@ export function parseSettings(text: string | null): ToolSettings {
       typeof r.selectBrushSize === 'number'
         ? clampInt(r.selectBrushSize, BRUSH_MIN, BRUSH_MAX)
         : d.selectBrushSize,
+    transformAspectLock:
+      typeof r.transformAspectLock === 'boolean' ? r.transformAspectLock : d.transformAspectLock,
+    transformInterpolation: LAYER_INTERPOLATIONS.includes(
+      r.transformInterpolation as EditLayerInterpolationDto,
+    )
+      ? (r.transformInterpolation as EditLayerInterpolationDto)
+      : d.transformInterpolation,
   };
 }
 
@@ -375,6 +403,8 @@ function save(s: ToolSettings): void {
       selectBrushMode: s.selectBrushMode,
       selectBrushShape: s.selectBrushShape,
       selectBrushSize: s.selectBrushSize,
+      transformAspectLock: s.transformAspectLock,
+      transformInterpolation: s.transformInterpolation,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
   } catch {
@@ -418,6 +448,8 @@ export const useToolStore = create<ToolState>((set, get) => {
       update({ selectBrushSize: clampInt(selectBrushSize, BRUSH_MIN, BRUSH_MAX) }),
     stepSelectBrushSize: (delta) =>
       update({ selectBrushSize: clampInt(get().selectBrushSize + delta, BRUSH_MIN, BRUSH_MAX) }),
+    setTransformAspectLock: (transformAspectLock) => update({ transformAspectLock }),
+    setTransformInterpolation: (transformInterpolation) => update({ transformInterpolation }),
     rememberColor: (color) => update({ recent: pushRecent(get().recent, color) }),
     forgetPaletteIndexes: () => {
       const { color, recent } = get();

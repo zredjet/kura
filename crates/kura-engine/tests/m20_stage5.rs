@@ -1274,7 +1274,9 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
         .unwrap_err();
     assert_eq!(invalid_code(&err_empty), Some(IssueCode::BadInput));
 
-    // 0 入力ノード（image.blank）が背骨の根にある文書では AddNode / RemoveNode / MoveNode が BadGraph
+    // 0 入力の `image.blank` が背骨の根にある文書（M22 段 3 レイヤー展開文書）：
+    // `image.blank` 自体（NodeId(1)）の RemoveNode / MoveNode は引き続き BadGraph で保護され、
+    // AddNode はキャンバス起点直後へ安全に挿入できる。非 `image.blank` の 0 入力根は 3 手すべて BadGraph。
     let mut g_blank = Graph::new_single();
     g_blank.nodes.push(kura_engine::Node {
         id: NodeId(1),
@@ -1284,11 +1286,60 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
         inputs: Vec::new(),
         seed: 1,
         enabled: true,
+        meta: None,
     });
     g_blank.outputs[0].from = PortRef::Node { id: NodeId(1) };
     g_blank.next_id = 2;
     let mut s_blank =
         EditSession::open(&engine, &g_blank, Digest([1; 32]), HistoryLimits::default()).unwrap();
+    for e in [
+        Edit::RemoveNode { node: NodeId(1) },
+        Edit::MoveNode {
+            node: NodeId(1),
+            to: 0,
+        },
+    ] {
+        let err = s_blank
+            .commit(&engine, e.clone(), CommitMode::Step)
+            .unwrap_err();
+        assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
+    }
+    let added = s_blank
+        .commit(
+            &engine,
+            Edit::AddNode {
+                at: 0,
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({}),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            CommitMode::Step,
+        )
+        .unwrap();
+    assert_eq!(added.created, Some(NodeId(2)));
+    assert_eq!(s_blank.head().backbone_chain().unwrap(), vec![NodeId(2)]);
+    assert_eq!(
+        s_blank
+            .head()
+            .nodes()
+            .find(|n| n.id == NodeId(2))
+            .unwrap()
+            .inputs,
+        [PortRef::Node { id: NodeId(1) }]
+    );
+
+    let mut g_unknown_root = g_blank.clone();
+    g_unknown_root.nodes[0].op = "image.flip".into();
+    g_unknown_root.nodes[0].params = json!({ "axis": "horizontal" });
+    let mut s_unknown = EditSession::open(
+        &engine,
+        &g_unknown_root,
+        Digest([1; 32]),
+        HistoryLimits::default(),
+    )
+    .unwrap();
     for e in [
         Edit::AddNode {
             at: 0,
@@ -1304,7 +1355,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
             to: 0,
         },
     ] {
-        let err = s_blank
+        let err = s_unknown
             .commit(&engine, e.clone(), CommitMode::Step)
             .unwrap_err();
         assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");

@@ -4,6 +4,7 @@ import {
   animUrl,
   editAuditionPcmUrl,
   editInputPcmUrl,
+  editLayerTileUrl,
   editMaskTileUrl,
   editPcmUrl,
   editDynUrl,
@@ -191,6 +192,17 @@ describe('URL', () => {
     expect(() => editSelectionTileUrl('0a1b', 1, 4, 0, 0)).toThrow(RangeError);
     expect(() => editMaskTileUrl('0a1b', '0123', 0, 0, 0)).toThrow(RangeError);
     expect(() => editMaskTileUrl('0a1b', '0123456789abcdef', 4, 0, 0)).toThrow(RangeError);
+  });
+
+  it('レイヤーサムネイルのタイル（M22 段 2）', () => {
+    expect(editLayerTileUrl('0a1b', '0123456789abcdef', 2, 1, 3)).toBe(
+      'kura://localhost/edit/0a1b/layer/0123456789abcdef/2/1/3',
+    );
+    expect(() => editLayerTileUrl('AB', '0123456789abcdef', 0, 0, 0)).toThrow(RangeError);
+    expect(() => editLayerTileUrl('0a1b', '0123', 0, 0, 0)).toThrow(RangeError);
+    expect(() => editLayerTileUrl('0a1b', '0123456789ABCDEF', 0, 0, 0)).toThrow(RangeError);
+    expect(() => editLayerTileUrl('0a1b', '0123456789abcdef', 4, 0, 0)).toThrow(RangeError);
+    expect(() => editLayerTileUrl('0a1b', '0123456789abcdef', 0, -1, 0)).toThrow(RangeError);
   });
 
   it('サムネイルがあるのは ready と stale（作り直すまで今の絵を出す）', () => {

@@ -483,6 +483,7 @@ fn open_err(env: &Env, item_id: i64) -> EditorError {
             item_id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap_err()
@@ -683,6 +684,7 @@ fn work_file_is_refused_when_the_budget_is_busy() {
             item_id: id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap_err();
@@ -756,6 +758,7 @@ fn work_file_creation_stops_on_cancel() {
                     item_id: id,
                     viewport: Viewport::audio_idle(),
                     from_draft: false,
+                    flatten_layers: false,
                 },
             )
         });
@@ -880,6 +883,7 @@ fn open_and_cancel_while_writing(
                     item_id,
                     viewport: Viewport::audio_idle(),
                     from_draft: false,
+                    flatten_layers: false,
                 },
             )
         });
@@ -1032,6 +1036,7 @@ fn opening_reads_the_shape_only_inside_the_budget() {
             item_id: id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap_err();
