@@ -54,6 +54,7 @@ pub(crate) mod png_old;
 pub(crate) mod png_read;
 pub(crate) mod png_write;
 pub mod psd;
+pub mod psd_write;
 pub mod recorded;
 pub mod stream;
 pub mod svg;

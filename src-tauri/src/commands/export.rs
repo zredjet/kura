@@ -214,9 +214,14 @@ fn writable_formats(
 }
 
 /// 書き出しで選べる形式（画像・音声。形式の表の順）。
+/// `entries`（一覧の ID・ユニットは印付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
+/// 1 件でもあれば画像形式一覧へレイヤー付き PSD（`"psd"`）を追加する（M22 段 4）。
 #[tauri::command]
 #[specta::specta]
-pub async fn export_formats(state: State<'_, AppState>) -> Result<ExportFormatsDto, AppError> {
+pub async fn export_formats(
+    state: State<'_, AppState>,
+    entries: Option<Vec<i64>>,
+) -> Result<ExportFormatsDto, AppError> {
     let session = state.session()?;
     blocking(move || {
         let list = writable_formats(&session).unwrap_or_default();
@@ -226,8 +231,22 @@ pub async fn export_formats(state: State<'_, AppState>) -> Result<ExportFormatsD
                 .map(|(_, f)| f.clone())
                 .collect()
         };
+        let mut image = of(MediaKind::Image);
+        if let Some(entries) = entries
+            && !entries.is_empty()
+            && !image.iter().any(|f| f == "psd")
+        {
+            let has_layered = kura_core::export::has_layered_items(
+                session.library(),
+                session.engine(),
+                &entries,
+            )?;
+            if has_layered {
+                image.push("psd".to_string());
+            }
+        }
         Ok(ExportFormatsDto {
-            image: of(MediaKind::Image),
+            image,
             audio: of(MediaKind::Audio),
         })
     })

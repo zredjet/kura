@@ -98,6 +98,8 @@ use super::save::{Base, SaveAction, SaveRequest, check_doc, pending_save, start_
 use super::versions::{self, FileState, VersionKind};
 use super::{EngineRuntime, EngineServices, anchors, drafts, store};
 use crate::CoreError;
+pub use crate::edit::export_psd::PsdExportResult;
+use crate::edit::export_psd::{check_export_path, export_graph_to_psd_file};
 use crate::import::{MediaKind, format_id};
 use crate::jobs::{JobId, JobManager, JobState};
 use crate::library::{Library, LibrarySession, hex, ledger, parse_hex32};
@@ -861,6 +863,37 @@ impl State {
         shapes_for_snapshot(&self.primary_pool, &self.fixed_pool, &self.shapes, snap)
     }
 
+    /// 確定頭 `session.head()` の入力集合に一致する値マップ（PSD 書き出し等のスナップショット取得用）。
+    fn inputs_for_head(&self) -> BTreeMap<InputId, kura_engine::render::InputValue> {
+        let mut out = BTreeMap::new();
+        for slot in self.session.head().inputs() {
+            let loaded = match slot.role {
+                DocRole::Primary => anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| self.primary_pool.get(&d))
+                    .map(|p| &p.input)
+                    .or_else(|| self.inputs.get(&slot.id))
+                    .or_else(|| self.inputs.get(&InputId(0))),
+                DocRole::Fixed { hash } => anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| self.fixed_pool.get(&(hash, d)))
+                    .map(|p| &p.input)
+                    .or_else(|| self.inputs.get(&slot.id)),
+                DocRole::Selection => None,
+            };
+            if let Some(fp) = loaded {
+                out.insert(
+                    slot.id,
+                    kura_engine::render::InputValue {
+                        value: fp.value.clone(),
+                        source: fp.source,
+                    },
+                );
+            }
+        }
+        out
+    }
+
     /// 今のスナップショット（`session.current()`）に合わせて `inputs` と `shapes` を同期する。
     fn sync_inputs_for_current(&mut self) {
         let mut next_in = BTreeMap::new();
@@ -1022,6 +1055,8 @@ pub struct Editor {
     mask_latest: Arc<Latest>,
     /// レイヤーサムネイル用の世代管理（M22 段 2）。
     layer_thumb_latest: Arc<Latest>,
+    /// レイヤー付き PSD 書き出しの中止フラグ（実行中のみ `Some`。M22 段 4）。
+    psd_export_cancel: Mutex<Option<Arc<CancelFlag>>>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -1078,6 +1113,11 @@ impl Editor {
         self.item_id
     }
 
+    #[cfg(test)]
+    pub(crate) fn psd_export_cancel_for_test(&self) -> &Mutex<Option<Arc<CancelFlag>>> {
+        &self.psd_export_cancel
+    }
+
     /// 開いている途中（開き終えていない。置き場にあるものだけに使う：閉じたものも開き終えていなければ真）。
     pub(crate) fn is_opening(&self) -> bool {
         !self.opened.load(Ordering::Acquire)
@@ -1090,6 +1130,32 @@ impl Editor {
 
     fn lock_state(&self) -> MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn snapshot_head_for_test(
+        &self,
+    ) -> (
+        Graph,
+        OutputId,
+        BTreeMap<InputId, kura_engine::render::InputValue>,
+        BTreeMap<InputId, Shape>,
+    ) {
+        let g = self.lock_state();
+        let st = g.as_ref().expect("state");
+        let head = st.session.head();
+        (
+            head.to_graph(),
+            st.output,
+            st.inputs_for_head(),
+            st.shapes_for(head),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_for_test(&self) -> &EngineRuntime {
+        &self.runtime
     }
 
     fn lock_published(&self) -> MutexGuard<'_, Published> {
@@ -1621,6 +1687,18 @@ impl Editor {
         if !parked {
             return;
         }
+        self.evict_reclaimable_caches(st, Some(notices), false);
+    }
+
+    /// 追い出し可能なキャッシュ（公開マスク LRU・レイヤーサムネイル LRU・直前選択マスク・非外部 `NodeCache`）
+    /// を解放して予算へ返す（`primary_pool`・`fixed_pool`・`inputs`・アクティブ選択 `selection_now`・
+    /// 音声保持表は維持）。`shrink_capacity == true` のときは空キャッシュ上限分も `shrink_to_used` で返却する。
+    fn evict_reclaimable_caches(
+        &self,
+        st: &mut State,
+        notices: Option<&mut Vec<String>>,
+        shrink_capacity: bool,
+    ) {
         // まずキャッシュ本体が空でも保持されている公開マスク LRU・レイヤーサムネイル LRU・直前選択マスクを解放して予算へ返す（C2）
         let (evicted_masks, evicted_thumbs, evicted_sel_before, sel_now_exact) = {
             let mut p = self.lock_published();
@@ -1652,7 +1730,9 @@ impl Editor {
         }
         if freed_pub_masks {
             self.sync_published_mask_extra(st);
-            settle(st);
+            if !shrink_capacity {
+                settle(st);
+            }
         }
         let mut inputs_only = NodeCache::new(u64::MAX);
         st.register_all_externals(&mut inputs_only);
@@ -1672,28 +1752,42 @@ impl Editor {
                 inputs_only.register_external_analysis(*k, out.clone(), *bytes);
             }
         }
-        if st.cache.bytes() <= inputs_only.bytes() {
-            return;
-        }
         let before = st.cache.bytes();
-        st.cache.clear();
-        st.reregister_cache_externals();
-        if let Some(v) = sel_now_exact.as_ref() {
-            st.cache.register_external(v);
+        if st.cache.bytes() > inputs_only.bytes() {
+            st.cache.clear();
+            st.reregister_cache_externals();
+            if let Some(v) = sel_now_exact.as_ref() {
+                st.cache.register_external(v);
+            }
+            // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
+            self.rehold(st);
+            self.rehold_audition(st);
+            self.sync_published_mask_extra(st);
+            if shrink_capacity {
+                if let Err(err) = st.lease.shrink_to_used(&mut st.cache) {
+                    tracing::warn!(%err, "エディタの確保を縮められませんでした");
+                }
+            } else if let Err(err) = st.lease.settle(&mut st.cache) {
+                tracing::warn!(%err, "エディタの確保を戻せませんでした");
+            }
+            if let Some(list) = notices {
+                tracing::info!(
+                    before,
+                    after = st.cache.bytes(),
+                    "保存が予算を待っているので、エディタのキャッシュを空にしました"
+                );
+                list.push("保存のためにエディタのキャッシュを空にしました".into());
+            } else {
+                tracing::debug!(
+                    before,
+                    after = st.cache.bytes(),
+                    lease = st.lease.bytes(),
+                    "PSD 書き出し前にエディタの追い出し可能キャッシュを解放しました"
+                );
+            }
+        } else if shrink_capacity && let Err(err) = st.lease.shrink_to_used(&mut st.cache) {
+            tracing::warn!(%err, "エディタの確保を縮められませんでした");
         }
-        // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
-        self.rehold(st);
-        self.rehold_audition(st);
-        self.sync_published_mask_extra(st);
-        if let Err(err) = st.lease.settle(&mut st.cache) {
-            tracing::warn!(%err, "エディタの確保を戻せませんでした");
-        }
-        tracing::info!(
-            before,
-            after = st.cache.bytes(),
-            "保存が予算を待っているので、エディタのキャッシュを空にしました"
-        );
-        notices.push("保存のためにエディタのキャッシュを空にしました".into());
     }
 
     /// 手を当てて表示する（[`step`] の本体）。
@@ -2592,6 +2686,113 @@ pub fn cancel_open(engine: &EngineServices, item_id: i64) -> bool {
     }
 }
 
+/// 開いているエディタの確定頭（未保存編集を含む）をレイヤー付き PSD として `path` へ原子的に書き出す
+/// （M22 段 4。docs/editing.md §22.5）。セッションの `rev`・`dirty`・履歴・下書きは一切変更しない。
+pub fn export_psd(
+    env: &EditorEnv<'_>,
+    session: &str,
+    path: &std::path::Path,
+) -> Result<PsdExportResult, EditorError> {
+    let dest = check_export_path(env.library, path)?;
+    let editor = editor_of(env, session)?;
+    if editor.recipe.is_some() {
+        return Err(EditorError::Invalid {
+            message: "レシピの見本からは PSD を書き出せません".into(),
+            issues: Vec::new(),
+        });
+    }
+
+    // 同一セッションでの二重書き出しを防ぎつつ、中止口（cancel_export_psd）とエディタ閉鎖の両方で止められるようにする
+    let export_cancel = Arc::new(CancelFlag::default());
+    {
+        let mut slot = editor
+            .psd_export_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return Err(EditorError::Busy("PSD の書き出しを実行中です".into()));
+        }
+        *slot = Some(Arc::clone(&export_cancel));
+    }
+    struct ExportCancelGuard<'a>(&'a Editor);
+    impl Drop for ExportCancelGuard<'_> {
+        fn drop(&mut self) {
+            {
+                let mut slot = self
+                    .0
+                    .psd_export_cancel
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *slot = None;
+            }
+            // 書き出し前に一時縮小したキャッシュ上限を通常の望む上限へ戻す
+            let mut guard = self.0.lock_state();
+            if let Some(st) = guard.as_mut() {
+                settle(st);
+            }
+        }
+    }
+    let _guard = ExportCancelGuard(&editor);
+
+    // 錠を短時間だけ握って追い出し可能キャッシュと空上限分を解放・予算返却し（監査 C1(b)）、
+    // 確定頭のスナップショット（Arc 共有なので画素コピー 0 B）を取り出して即解放する
+    let (graph, output, inputs, shapes) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        editor.evict_reclaimable_caches(st, None, true);
+        let head = st.session.head();
+        (
+            head.to_graph(),
+            st.output,
+            st.inputs_for_head(),
+            st.shapes_for(head),
+        )
+    };
+
+    struct PairMonitor<'a> {
+        a: &'a CancelFlag,
+        b: &'a CancelFlag,
+    }
+    impl kura_engine::Monitor for PairMonitor<'_> {
+        fn canceled(&self) -> bool {
+            self.a.canceled() || self.b.canceled()
+        }
+    }
+    let mon = PairMonitor {
+        a: editor.cancel.as_ref(),
+        b: export_cancel.as_ref(),
+    };
+    export_graph_to_psd_file(
+        &editor.runtime,
+        &graph,
+        output,
+        &inputs,
+        &shapes,
+        &dest,
+        kura_engine::budget::Class::Interactive,
+        0,
+        &mon,
+    )
+    .map_err(|e| EditorError::from_engine("レイヤー付き PSD を書き出せません", e))
+}
+
+/// 実行中のエディタ PSD 書き出しを中止する（実行中でなければ何もしない）。
+pub fn cancel_export_psd(env: &EditorEnv<'_>, session: &str) -> bool {
+    let Ok(editor) = editor_of(env, session) else {
+        return false;
+    };
+    let slot = editor
+        .psd_export_cancel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(flag) = slot.as_ref() {
+        flag.cancel();
+        true
+    } else {
+        false
+    }
+}
+
 /// 保存を積む（モジュールの説明）。`format` を渡すと、先に出力の形式を変える手を確定する（取り消せる）。
 pub fn save(
     env: &EditorEnv<'_>,
@@ -3449,6 +3650,7 @@ fn open_inner(
         selection_latest: Latest::new(),
         mask_latest: Latest::new(),
         layer_thumb_latest: Latest::new(),
+        psd_export_cancel: Mutex::new(None),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),

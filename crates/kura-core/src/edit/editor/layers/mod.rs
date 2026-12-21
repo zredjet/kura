@@ -9,11 +9,11 @@
 //!   Undo・Redo 枝切り捨て・未保存クローズ・下書き破棄・保存／版戻し全経路での厳密な GC（`unreferenced == 0`）。
 //! - [`thumb`]：右パネル `32×24px` レイヤーサムネイル用の `edit_layer_thumb`（長辺 96px 最粗段・32 MiB 予算 LRU・lock-free・`relieve` 優先解放）。
 
-pub(super) mod import;
+pub(in crate::edit) mod import;
 pub(super) mod merge;
 pub(super) mod ops;
 pub(super) mod thumb;
-pub(super) mod tree;
+pub(in crate::edit) mod tree;
 
 use kura_engine::doc::{InputId, NodeId, PortRef};
 use kura_engine::geom::IPoint;

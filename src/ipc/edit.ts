@@ -62,6 +62,7 @@ import {
   type EditPeaksInfoDto,
   type EditPointDto,
   type EditProblemDto,
+  type EditPsdExportedDto,
   type EditRectDto,
   type EditSampleDto,
   type EditSaveModeDto,
@@ -178,6 +179,7 @@ export type {
   EditPeaksInfoDto,
   EditPointDto,
   EditProblemDto,
+  EditPsdExportedDto,
   EditRectDto,
   EditSampleDto,
   EditSaveModeDto,
@@ -439,6 +441,19 @@ export function saveEdit(
   format: EditFormatChoice = null,
 ): Promise<EditSaveStartedDto> {
   return unwrap(commands.editSave(session, mode, format));
+}
+
+/**
+ * 開いているエディタの確定頭（未保存編集含む）をレイヤー付き PSD として `path` へ書き出す（M22 段 4）。
+ * セッションの rev・dirty・履歴・下書きは変更しない。ライブラリ内部へのパスは Invalid で拒否される。
+ */
+export function exportEditPsd(session: string, path: string): Promise<EditPsdExportedDto> {
+  return unwrap(commands.editExportPsd(session, path));
+}
+
+/** 実行中のエディタ PSD 書き出しを中止する（実行中でなければ false）。 */
+export function cancelExportEditPsd(session: string): Promise<boolean> {
+  return unwrap(commands.editCancelExportPsd(session));
 }
 
 /**

@@ -36,9 +36,12 @@ export function startExport(
   return unwrap(commands.exportStart(dest, entries, options));
 }
 
-/** 書き出しで選べる形式（画像・音声。今の環境で書けるもの）。 */
-export function exportFormats(): Promise<ExportFormatsDto> {
-  return unwrap(commands.exportFormats());
+/**
+ * 書き出しで選べる形式（画像・音声。今の環境で書けるもの）。
+ * `entries` を渡したとき、その中にレイヤー文書持ちの画像アイテムが含まれていれば画像形式に `"psd"` を含む。
+ */
+export function exportFormats(entries?: number[] | null): Promise<ExportFormatsDto> {
+  return unwrap(commands.exportFormats(entries ?? null));
 }
 
 /**

@@ -3810,6 +3810,73 @@ pub async fn edit_cancel_open(state: State<'_, AppState>, item_id: i64) -> Resul
     .await
 }
 
+/// エディタからのレイヤー付き PSD 書き出し結果（M22 段 4。docs/editing.md §22.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditPsdExportedDto {
+    /// 書き出し先のファイルパス。
+    pub path: String,
+    /// 書き出した PSD ファイルのバイト長。
+    pub size_bytes: u64,
+    /// 出力キャンバスの幅（px）。
+    pub width: u32,
+    /// 出力キャンバスの高さ（px）。
+    pub height: u32,
+    /// チャンネルビット深度（`8` または `16`）。
+    pub depth: u16,
+    /// 書き出した PSD レイヤーレコード数（グループ開始／終了区切りを含む）。
+    pub layer_count: u32,
+}
+
+impl From<editor::PsdExportResult> for EditPsdExportedDto {
+    fn from(r: editor::PsdExportResult) -> Self {
+        Self {
+            path: r.path.to_string_lossy().into_owned(),
+            size_bytes: r.size_bytes,
+            width: r.width,
+            height: r.height,
+            depth: r.depth,
+            layer_count: r.layer_count,
+        }
+    }
+}
+
+/// 開いているエディタの確定頭（未保存編集含む）をレイヤー付き PSD として `path` へ書き出す
+/// （M22 段 4。ライブラリ内部のパスは拒否し、セッション状態・履歴・下書きは一切変更しない）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_export_psd(
+    state: State<'_, AppState>,
+    session: String,
+    path: String,
+) -> Result<EditPsdExportedDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::export_psd(&env, &session, std::path::Path::new(&path))?.into())
+    })
+    .await
+}
+
+/// 実行中のエディタ PSD 書き出しを中止する（M22 段 4）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_cancel_export_psd(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<bool, AppError> {
+    let Some(lib) = state.current() else {
+        return Ok(false);
+    };
+    blocking(move || {
+        let Ok(env) = EditorEnv::of(&lib) else {
+            return Ok(false);
+        };
+        Ok(editor::cancel_export_psd(&env, &session))
+    })
+    .await
+}
+
 /// 保存のジョブを積む（確定した頭を保存する。`format` を渡すと先に出力の形式を変える手を確定する）。保存が待っている間は
 /// Busy。
 #[tauri::command]
@@ -4908,5 +4975,19 @@ mod tests {
         assert_eq!(thumb_json["type"], json!("shown"));
         assert_eq!(thumb_json["thumb"]["key"], json!("0123456789abcdef"));
         assert_eq!(thumb_json["thumb"]["colorSpace"], json!("display-p3"));
+
+        let psd_json = serde_json::to_value(EditPsdExportedDto::from(editor::PsdExportResult {
+            path: std::path::PathBuf::from("/tmp/out.psd"),
+            size_bytes: 12345,
+            width: 1920,
+            height: 1080,
+            depth: 16,
+            layer_count: 8,
+        }))
+        .unwrap();
+        assert_eq!(psd_json["path"], json!("/tmp/out.psd"));
+        assert_eq!(psd_json["sizeBytes"], json!(12345));
+        assert_eq!(psd_json["depth"], json!(16));
+        assert_eq!(psd_json["layerCount"], json!(8));
     }
 }

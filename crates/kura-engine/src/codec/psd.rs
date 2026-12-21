@@ -370,7 +370,7 @@ fn header(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError
 }
 
 /// PackBits を `out` の長さちょうどに展開する。
-fn unpack_bits(src: &[u8], out: &mut [u8]) -> Result<(), EngineError> {
+pub(crate) fn unpack_bits(src: &[u8], out: &mut [u8]) -> Result<(), EngineError> {
     let (mut i, mut o) = (0usize, 0usize);
     while o < out.len() {
         let n = *src.get(i).ok_or_else(|| err("RLE が途中で切れています"))? as i8;

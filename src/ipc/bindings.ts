@@ -56,8 +56,12 @@ export const commands = {
 	/**  登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確かめ、終わったら照らし直す）。 */
 	project: number | null,
 } | null) => typedError<number, AppError>(__TAURI_INVOKE("export_start", { dest, entries, options })),
-	/**  書き出しで選べる形式（画像・音声。形式の表の順）。 */
-	exportFormats: () => typedError<ExportFormatsDto, AppError>(__TAURI_INVOKE("export_formats")),
+	/**
+	 *  書き出しで選べる形式（画像・音声。形式の表の順）。
+	 *  `entries`（一覧の ID・ユニットは印付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
+	 *  1 件でもあれば画像形式一覧へレイヤー付き PSD（`"psd"`）を追加する（M22 段 4）。
+	 */
+	exportFormats: (entries: number[] | null) => typedError<ExportFormatsDto, AppError>(__TAURI_INVOKE("export_formats", { entries })),
 	/**
 	 *  選んだもの（一覧の ID。ユニットは印付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
 	 *  フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証の直し）。
@@ -194,6 +198,13 @@ export const commands = {
 { type: "keep" } | 
 /**  形式を指定する（`options` はエンコーダの設定）。 */
 { type: "to"; format: string; options?: JsonValue } | null) => typedError<EditSaveStartedDto_Serialize, AppError>(__TAURI_INVOKE("edit_save", { session, mode, format })),
+	/**
+	 *  開いているエディタの確定頭（未保存編集含む）をレイヤー付き PSD として `path` へ書き出す
+	 *  （M22 段 4。ライブラリ内部のパスは拒否し、セッション状態・履歴・下書きは一切変更しない）。
+	 */
+	editExportPsd: (session: string, path: string) => typedError<EditPsdExportedDto, AppError>(__TAURI_INVOKE("edit_export_psd", { session, path })),
+	/**  実行中のエディタ PSD 書き出しを中止する（M22 段 4）。 */
+	editCancelExportPsd: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_export_psd", { session })),
 	/**  アイテムの版の一覧（版の順。まだ保存していなければ空）。 */
 	editVersions: (itemId: number) => typedError<EditVersionDto[], AppError>(__TAURI_INVOKE("edit_versions", { itemId })),
 	/**  終わっていない保存のジョブ（古い順。エディタを閉じたあとのカプセル・開き直したエディタの保存のボタン。ADR-189）。 */
@@ -2192,6 +2203,22 @@ export type EditProblemDto = {
 	code: AppErrorCode,
 	message: string,
 	issues: Issue[],
+};
+
+/**  エディタからのレイヤー付き PSD 書き出し結果（M22 段 4。docs/editing.md §22.5）。 */
+export type EditPsdExportedDto = {
+	/**  書き出し先のファイルパス。 */
+	path: string,
+	/**  書き出した PSD ファイルのバイト長。 */
+	sizeBytes: number,
+	/**  出力キャンバスの幅（px）。 */
+	width: number,
+	/**  出力キャンバスの高さ（px）。 */
+	height: number,
+	/**  チャンネルビット深度（`8` または `16`）。 */
+	depth: number,
+	/**  書き出した PSD レイヤーレコード数（グループ開始／終了区切りを含む）。 */
+	layerCount: number,
 };
 
 /**

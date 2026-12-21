@@ -93,6 +93,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::edit::edit_close,
             commands::edit::edit_cancel_open,
             commands::edit::edit_save,
+            commands::edit::edit_export_psd,
+            commands::edit::edit_cancel_export_psd,
             commands::edit::edit_versions,
             commands::edit::edit_pending_saves,
             commands::edit::edit_draft_discard,

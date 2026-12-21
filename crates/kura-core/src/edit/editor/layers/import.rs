@@ -43,9 +43,9 @@ pub struct LayerImportWarning {
 }
 
 /// エディタ初回展開の結果（§22.3 標準形の文書グラフ＋未対応要素警告一覧）。
-pub(in crate::edit::editor) struct UnfoldedLayers {
-    pub(in crate::edit::editor) graph: Graph,
-    pub(in crate::edit::editor) warnings: Vec<LayerImportWarning>,
+pub(in crate::edit) struct UnfoldedLayers {
+    pub(in crate::edit) graph: Graph,
+    pub(in crate::edit) warnings: Vec<LayerImportWarning>,
 }
 
 /// PSD・Aseprite 共通の中間レイヤー木要素。
@@ -170,7 +170,7 @@ fn convert_aseprite_nodes(nodes: Vec<AsepriteTreeNode>) -> Vec<ImportItem> {
 
 /// ファイルがレイヤー展開対象の PSD または 1 コマ Aseprite なら、§22.3 標準形の文書グラフへ展開する。
 /// レイヤーなしの PSD・2 コマ以上のアニメ Aseprite・その他形式は `Ok(None)`（従来の平坦開きへフォールバック）。
-pub(in crate::edit::editor) fn unfold_initial_layers(
+pub(in crate::edit) fn unfold_initial_layers(
     path: &Path,
     format: &str,
     limits: &Limits,

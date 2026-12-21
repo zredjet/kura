@@ -4048,4 +4048,430 @@ mod tests {
         }
         failed
     }
+
+    /// M22 段 4 用：背景＋`pairs` 組の（疎画素レイヤー［非通常合成モード含む］＋マスク付き調整レイヤー［E1 焼き込み］）
+    /// ＝合計 `1 + 2 * pairs` 層のスキーマ 5 レイヤー文書を組み立てる。
+    fn psd_multilayer_graph(w: u32, h: u32, pairs: usize) -> Graph {
+        use kura_engine::doc::{LayerRole, Node, NodeId, NodeMeta, PortRef};
+        use kura_engine::geom::IPoint;
+        use kura_engine::paint::{
+            Blend, Brush, BrushShape, PaintAction, PaintColor, PointList, Tool,
+        };
+
+        let mut g = Graph::new_single();
+        let push_node = |g: &mut Graph,
+                         op: &str,
+                         v: u16,
+                         params: serde_json::Value,
+                         inputs: Vec<PortRef>,
+                         seed: u64,
+                         meta: Option<NodeMeta>|
+         -> NodeId {
+            let id = NodeId(g.next_id);
+            g.next_id += 1;
+            g.nodes.push(Node {
+                id,
+                op: op.to_string(),
+                v,
+                enabled: true,
+                params,
+                inputs,
+                seed,
+                meta,
+            });
+            id
+        };
+
+        let stroke = |pts: &[(i64, i64)], size: u8, rgba: [u8; 4]| PaintAction::Stroke {
+            tool: Tool::Pen,
+            color: Some(PaintColor::Rgba(rgba)),
+            blend: Blend::Replace,
+            brush: Brush {
+                shape: BrushShape::Square,
+                size,
+            },
+            pixel_perfect: false,
+            frame: 0,
+            points: PointList(pts.iter().map(|&(x, y)| IPoint { x, y }).collect()),
+        };
+
+        let modes = ["normal", "multiply", "screen", "overlay", "softLight"];
+        let mut spine = PortRef::Input { id: InputId(0) };
+
+        for i in 0..pairs {
+            let seed_base = (i as u64 + 1) * 200;
+            // 1. 疎な画素レイヤー（全面 Tile::Zero → 一部筆跡）
+            let blk = push_node(
+                &mut g,
+                "image.blank",
+                1,
+                json!({ "width": w, "height": h, "format": "rgba8", "color": [0, 0, 0, 0] }),
+                vec![],
+                seed_base + 1,
+                None,
+            );
+            let y0 = ((i as i64 * 7 + 1) * i64::from(h) / ((pairs as i64) * 8 + 2))
+                .clamp(16, i64::from(h).saturating_sub(64));
+            let x1 = (i64::from(w) * 3 / 4).max(32);
+            let painted = push_node(
+                &mut g,
+                "paint.actions",
+                1,
+                json!({ "actions": [
+                    stroke(&[(32, y0), (x1, y0 + 24)], 24, [235, 90, 50, 230]),
+                    stroke(&[(x1 / 2, y0), (x1 / 2 + 240, y0 + 360)], 24, [60, 170, 235, 220]),
+                ] }),
+                vec![PortRef::Node { id: blk }],
+                seed_base + 2,
+                None,
+            );
+            let mode = modes[i % modes.len()];
+            let px_blend = push_node(
+                &mut g,
+                "layer.blend",
+                2,
+                json!({ "mode": mode, "opacity": 0.85, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+                vec![spine, PortRef::Node { id: painted }],
+                seed_base + 3,
+                Some(NodeMeta {
+                    name: Some(format!("画素レイヤー {}", i + 1)),
+                    locked: false,
+                    role: Some(LayerRole::Pixel),
+                }),
+            );
+            spine = PortRef::Node { id: px_blend };
+
+            // 2. マスク付き調整レイヤー（E1 焼き込み対象）
+            let adj = match i % 4 {
+                0 => push_node(
+                    &mut g,
+                    "adjust.exposure",
+                    1,
+                    json!({ "ev": 0.2 }),
+                    vec![spine],
+                    seed_base + 10,
+                    None,
+                ),
+                1 => push_node(
+                    &mut g,
+                    "adjust.tone",
+                    1,
+                    json!({ "contrast": 10.0, "highlights": -10.0, "shadows": 12.0 }),
+                    vec![spine],
+                    seed_base + 10,
+                    None,
+                ),
+                2 => push_node(
+                    &mut g,
+                    "adjust.hsl",
+                    1,
+                    json!({ "mode": "adjust", "saturation": 8.0 }),
+                    vec![spine],
+                    seed_base + 10,
+                    None,
+                ),
+                _ => push_node(
+                    &mut g,
+                    "adjust.vibrance",
+                    1,
+                    json!({ "vibrance": 12.0 }),
+                    vec![spine],
+                    seed_base + 10,
+                    None,
+                ),
+            };
+            let mut adj_ins = vec![spine, PortRef::Node { id: adj }];
+            if i % 2 == 1 {
+                let shape_mask = push_node(
+                    &mut g,
+                    "mask.shape",
+                    1,
+                    json!({
+                        "kind": "rect",
+                        "rect": {
+                            "x": i64::from(w / 6) * 256,
+                            "y": i64::from(h / 6) * 256,
+                            "w": i64::from(w / 2) * 256,
+                            "h": i64::from(h / 2) * 256
+                        },
+                        "antialias": true,
+                        "format": "gray8"
+                    }),
+                    vec![spine],
+                    seed_base + 11,
+                    None,
+                );
+                adj_ins.push(PortRef::Node { id: shape_mask });
+            }
+            let adj_blend = push_node(
+                &mut g,
+                "layer.blend",
+                2,
+                json!({ "mode": "normal", "opacity": 0.75, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+                adj_ins,
+                seed_base + 12,
+                Some(NodeMeta {
+                    name: Some(format!("調整レイヤー {}", i + 1)),
+                    locked: false,
+                    role: Some(LayerRole::Adjustment),
+                }),
+            );
+            spine = PortRef::Node { id: adj_blend };
+        }
+        g.outputs[0].from = spine;
+        g
+    }
+
+    /// M22 段 4（E75・NFR-17）：小寸多レイヤー文書の `psd-kura-enc/1` 書き出し（通常予算成功＋狭予算安全拒否）常時スモーク。
+    #[test]
+    fn psd_export_small_smoke() {
+        use kura_core::edit::export_psd::export_graph_to_psd_file;
+        use kura_core::edit::{EngineRuntime, RuntimeConfig};
+        use kura_engine::budget::Class;
+        use kura_engine::codec::psd;
+
+        let dir = tempfile::tempdir().unwrap();
+        let val = InputGen::Photo {
+            w: 512,
+            h: 384,
+            seed: 41,
+        }
+        .generate()
+        .unwrap();
+        let shape = val.shape();
+        let graph = psd_multilayer_graph(512, 384, 3);
+        let inputs = BTreeMap::from([(
+            InputId(0),
+            InputValue {
+                value: val,
+                source: Digest([41u8; 32]),
+            },
+        )]);
+        let shapes = BTreeMap::from([(InputId(0), shape)]);
+
+        let rt = EngineRuntime::new(&RuntimeConfig {
+            preview_threads: Some(2),
+            bulk_threads: Some(TASKS),
+            budget: Some(128 * MIB),
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let out_psd = dir.path().join("small_7layers.psd");
+        let res = export_graph_to_psd_file(
+            &rt,
+            &graph,
+            OutputId(0),
+            &inputs,
+            &shapes,
+            &out_psd,
+            Class::Bulk,
+            0,
+            &NoMonitor,
+        )
+        .unwrap();
+        assert_eq!((res.width, res.height, res.depth), (512, 384, 8));
+        assert_eq!(res.layer_count, 7, "背景＋3組(画素+調整)=7層");
+        let doc = psd::inspect_layers_path(&out_psd, &kura_engine::Limits::default())
+            .unwrap()
+            .expect("PSD として再読込できる");
+        assert_eq!(doc.nodes.len(), 7);
+
+        // 狭予算（1 MiB）ではパニックせず Limit で安全拒否し、一時ファイルも残さない
+        let tight = EngineRuntime::new(&RuntimeConfig {
+            preview_threads: Some(2),
+            bulk_threads: Some(TASKS),
+            budget: Some(MIB),
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let tight_dir = dir.path().join("tight");
+        std::fs::create_dir_all(&tight_dir).unwrap();
+        let err = export_graph_to_psd_file(
+            &tight,
+            &graph,
+            OutputId(0),
+            &inputs,
+            &shapes,
+            &tight_dir.join("fail.psd"),
+            Class::Bulk,
+            0,
+            &NoMonitor,
+        )
+        .unwrap_err();
+        assert!(matches!(err, kura_engine::EngineError::Limit(_)), "{err:?}");
+        assert_eq!(std::fs::read_dir(&tight_dir).unwrap().count(), 0);
+    }
+
+    /// M22 段 4：24MP 多レイヤー PSD 書き出し用子プロセス（`psd_export_24mp_multilayer_stays_within_budget` が起動）。
+    #[test]
+    #[ignore = "psd_export_24mp_multilayer_stays_within_budget が子プロセスとして起こす"]
+    fn psd_export_child() {
+        use kura_core::edit::export_psd::export_graph_to_psd_file;
+        use kura_core::edit::{EngineRuntime, RuntimeConfig};
+        use kura_engine::budget::Class;
+        use kura_engine::codec::psd;
+
+        let (Some(stage), Some(file)) = (std::env::var(CASE_ENV).ok(), std::env::var_os(FILE_ENV))
+        else {
+            return;
+        };
+        let budget_bytes: u64 = std::env::var(BUDGET_ENV)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4096 * MIB);
+        if stage == "base" {
+            return;
+        }
+        let path = Path::new(&file);
+        let out_dir = path.parent().unwrap();
+        let codecs = CodecSet::pinned();
+        let rt = EngineRuntime::new(&RuntimeConfig {
+            preview_threads: Some(2),
+            bulk_threads: Some(TASKS),
+            budget: Some(budget_bytes),
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let limits = rt.bulk(|e| e.limits().clone());
+        let (val, _) = codecs
+            .decode_path(path, "jpeg", &DecodeOptions::default(), &limits, &NoMonitor)
+            .unwrap();
+        let shape = val.shape();
+        let graph = psd_multilayer_graph(6000, 4000, 5);
+        let inputs = BTreeMap::from([(
+            InputId(0),
+            InputValue {
+                value: val,
+                source: Digest([42u8; 32]),
+            },
+        )]);
+        let shapes = BTreeMap::from([(InputId(0), shape)]);
+        let t0 = std::time::Instant::now();
+        let out_psd = out_dir.join(format!("out_{stage}.psd"));
+        let res = export_graph_to_psd_file(
+            &rt,
+            &graph,
+            OutputId(0),
+            &inputs,
+            &shapes,
+            &out_psd,
+            Class::Bulk,
+            0,
+            &NoMonitor,
+        );
+        let secs = t0.elapsed().as_secs_f64();
+        match stage.as_str() {
+            "run" => {
+                let r = res.expect("4 GiB 予算内で 24MP 11 層 PSD を書き出せる");
+                let doc = psd::inspect_layers_path(&out_psd, &limits)
+                    .unwrap()
+                    .expect("書き出した 24MP PSD を再解析できる");
+                assert_eq!((doc.width, doc.height, doc.nodes.len()), (6000, 4000, 11));
+                println!(
+                    "{RESULT_MARK}{}",
+                    json!({
+                        "size_bytes": r.size_bytes,
+                        "layer_count": r.layer_count,
+                        "seconds": secs,
+                    })
+                );
+            }
+            "tight" => {
+                let err = res.unwrap_err();
+                assert!(matches!(err, kura_engine::EngineError::Limit(_)), "{err:?}");
+                assert!(!out_psd.exists());
+                println!(
+                    "{RESULT_MARK}{}",
+                    json!({ "rejected": "Limit", "seconds": secs })
+                );
+            }
+            other => panic!("unknown stage: {other}"),
+        }
+    }
+
+    /// M22 段 4（E75・NFR-17）：24MP（6000×4000）11 層（背景 1＋疎画素 5＋調整 5）の
+    /// `psd-kura-enc/1` 書き出し実測（4 GiB 予算内完了＋128 MiB 狭予算での安全拒否）。
+    /// `cargo test --release -p kura-devtools mem_smoke::tests::psd_export_24mp_multilayer_stays_within_budget -- --ignored --nocapture`
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn psd_export_24mp_multilayer_stays_within_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = InputGen::Photo {
+            w: 6000,
+            h: 4000,
+            seed: 42,
+        }
+        .generate()
+        .unwrap();
+        let (jpeg, _) = CodecSet::pinned()
+            .encode_bytes(&photo, "jpeg", &json!({ "quality": 90 }), &NoMonitor)
+            .unwrap();
+        let src_path = dir.path().join("photo_24mp.jpg");
+        std::fs::write(&src_path, &jpeg).unwrap();
+        drop(photo);
+        drop(jpeg);
+
+        let exe = std::env::current_exe().unwrap();
+        let run = |stage: &str, budget: u64| -> Option<(u64, serde_json::Value)> {
+            let out = time_l()
+                .arg(&exe)
+                .args([
+                    "--exact",
+                    "mem_smoke::tests::psd_export_child",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                    "-q",
+                ])
+                .env(CASE_ENV, stage)
+                .env(FILE_ENV, &src_path)
+                .env(BUDGET_ENV, budget.to_string())
+                .output()
+                .ok()?;
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            let footprint = stderr
+                .lines()
+                .find(|l| l.contains("peak memory footprint"))
+                .and_then(|l| l.split_whitespace().next())
+                .and_then(|n| n.parse().ok())?;
+            assert!(out.status.success(), "{stage}: {stderr}");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let got = stdout
+                .lines()
+                .find_map(|l| l.strip_prefix(RESULT_MARK))
+                .and_then(|l| serde_json::from_str(l).ok())
+                .unwrap_or_else(|| json!({}));
+            Some((footprint, got))
+        };
+
+        let Some((base, _)) = run("base", 4096 * MIB) else {
+            eprintln!("/usr/bin/time -l が使えないため 24MP PSD 書き出し実測を見送ります");
+            return;
+        };
+        let (peak, got) = run("run", 4096 * MIB).unwrap();
+        let used = peak.saturating_sub(base);
+        eprintln!(
+            "24MP 11 層 PSD 書き出し（予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・出力 {:.1} MiB・{} 層・{:.2} 秒",
+            mib(used),
+            mib(base),
+            mib(got["size_bytes"].as_u64().unwrap_or(0)),
+            got["layer_count"].as_u64().unwrap_or(0),
+            got["seconds"].as_f64().unwrap_or(0.0),
+        );
+        assert!(
+            used <= 4096 * MIB,
+            "24MP 11 層 PSD 書き出しピーク {:.1} MiB が 4 GiB 予算を超過",
+            mib(used)
+        );
+
+        let (tight_peak, tight_got) = run("tight", 128 * MIB).unwrap();
+        let tight_used = tight_peak.saturating_sub(base);
+        eprintln!(
+            "24MP 11 層 PSD 狭予算（128 MiB）: 結果 {}・ピーク {:.1} MiB・{:.2} 秒",
+            tight_got["rejected"],
+            mib(tight_used),
+            tight_got["seconds"].as_f64().unwrap_or(0.0),
+        );
+        assert_eq!(tight_got["rejected"], "Limit");
+    }
 }

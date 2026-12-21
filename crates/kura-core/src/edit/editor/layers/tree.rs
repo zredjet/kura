@@ -20,24 +20,24 @@ pub(super) enum ChainExit {
     NodeInput { node: NodeId, port: usize },
 }
 
-/// 解析済みレイヤー 1 件の内部表現（書き換えに必要なノード参照すべてを保持）。
+/// 解析済みレイヤー 1 件の内部表現（書き換え・PSD 書き出しに必要なノード参照すべてを保持）。
 #[derive(Debug, Clone)]
-pub(in crate::edit::editor) struct ParsedLayer {
-    pub(super) id: NodeId,
-    pub(in crate::edit::editor) kind: LayerKind,
-    pub(in crate::edit::editor) parent: Option<NodeId>,
-    pub(in crate::edit::editor) chain: ChainTarget,
+pub(in crate::edit) struct ParsedLayer {
+    pub(in crate::edit) id: NodeId,
+    pub(in crate::edit) kind: LayerKind,
+    pub(in crate::edit) parent: Option<NodeId>,
+    pub(in crate::edit) chain: ChainTarget,
     pub(super) index_in_chain: usize,
-    pub(super) prev: PortRef,
-    pub(super) clipped: bool,
-    pub(super) clipped_base: bool,
+    pub(in crate::edit) prev: PortRef,
+    pub(in crate::edit) clipped: bool,
+    pub(in crate::edit) clipped_base: bool,
     pub(super) depth: u8,
-    pub(super) name: Option<String>,
-    pub(super) locked: bool,
-    pub(super) visible: bool,
-    pub(super) mode: LayerMode,
-    pub(super) opacity: f64,
-    pub(in crate::edit::editor) offset: IPoint,
+    pub(in crate::edit) name: Option<String>,
+    pub(in crate::edit) locked: bool,
+    pub(in crate::edit) visible: bool,
+    pub(in crate::edit) mode: LayerMode,
+    pub(in crate::edit) opacity: f64,
+    pub(in crate::edit) offset: IPoint,
     /// `offset` を持つノード（通常は `id`、クリッピング基底では内側の配置 `L0_place`）。
     pub(super) offset_node: NodeId,
     /// クリッピング基底時の疎キャンバス `B0`（`image.blank`）と配置合流 `L0_place`。
@@ -45,7 +45,7 @@ pub(in crate::edit::editor) struct ParsedLayer {
     pub(super) clip_blank: Option<NodeId>,
     pub(super) clip_place: Option<NodeId>,
     /// 画素／画像／分離グループの枝出力ポートと、それを受ける `(ノード, ポート添字)`。
-    pub(super) branch_tail: Option<PortRef>,
+    pub(in crate::edit) branch_tail: Option<PortRef>,
     pub(super) branch_consumer: Option<(NodeId, usize)>,
     /// 分離グループの底にある `image.blank` ノード ID。
     pub(super) group_blank: Option<NodeId>,
@@ -54,23 +54,23 @@ pub(in crate::edit::editor) struct ParsedLayer {
     pub(super) group_exit_consumer: Option<ChainExit>,
     /// 調整・効果の代表操作ノード ID。
     pub(super) op_node: Option<NodeId>,
-    pub(super) op_name: Option<String>,
+    pub(in crate::edit) op_name: Option<String>,
     /// マスク入力ポート（`layer.blend` の 2 または `mask.fill`/`mask.erase` の 1）。
-    pub(super) mask_port: Option<PortRef>,
+    pub(in crate::edit) mask_port: Option<PortRef>,
     /// 枝末尾の有効・排他 `image.resize` ノード ID と補間種別。
-    pub(in crate::edit::editor) resize_node: Option<NodeId>,
+    pub(in crate::edit) resize_node: Option<NodeId>,
     pub(super) interpolation: Option<LayerInterpolation>,
     /// 画素レイヤー枝末尾の有効・排他 `paint.actions` ノード ID。
     pub(super) paint_node: Option<NodeId>,
     /// 枝の根にある固定素材（または追加主入力）スロット ID。
     pub(super) fixed_input: Option<InputId>,
     /// 既存 M19/M21 の非 `layer.blend` 単独操作か。
-    pub(super) standalone: bool,
+    pub(in crate::edit) standalone: bool,
 }
 
 /// 1 本の鎖の解析結果。
 #[derive(Debug, Clone)]
-pub(super) struct ParsedChain {
+pub(in crate::edit) struct ParsedChain {
     #[allow(dead_code)]
     pub(super) target: ChainTarget,
     pub(super) entry: PortRef,
@@ -78,14 +78,14 @@ pub(super) struct ParsedChain {
     pub(super) exit: PortRef,
     pub(super) exit_consumer: ChainExit,
     /// 背面（0）→ 前面（len-1）の順で並んだレイヤー ID 列。
-    pub(super) items: Vec<NodeId>,
+    pub(in crate::edit) items: Vec<NodeId>,
 }
 
 /// 文書全体の内部解析結果。
 #[derive(Debug, Clone)]
-pub(in crate::edit::editor) struct ParsedTree {
-    pub(super) root_input: PortRef,
-    pub(in crate::edit::editor) layers: Vec<ParsedLayer>,
+pub(in crate::edit) struct ParsedTree {
+    pub(in crate::edit) root_input: PortRef,
+    pub(in crate::edit) layers: Vec<ParsedLayer>,
     pub(super) by_id: BTreeMap<NodeId, usize>,
     pub(super) chains: BTreeMap<ChainTargetKey, ParsedChain>,
 }
@@ -109,11 +109,11 @@ impl From<ChainTarget> for ChainTargetKey {
 }
 
 impl ParsedTree {
-    pub(in crate::edit::editor) fn layer(&self, id: NodeId) -> Option<&ParsedLayer> {
+    pub(in crate::edit) fn layer(&self, id: NodeId) -> Option<&ParsedLayer> {
         self.by_id.get(&id).map(|&i| &self.layers[i])
     }
 
-    pub(super) fn chain(&self, target: ChainTarget) -> Option<&ParsedChain> {
+    pub(in crate::edit) fn chain(&self, target: ChainTarget) -> Option<&ParsedChain> {
         self.chains.get(&ChainTargetKey::from(target))
     }
 
@@ -209,7 +209,7 @@ impl ParsedTree {
 }
 
 /// グラフから [`ParsedTree`] を解析する（失敗せず任意 DAG に対しても安全にフォールバックする）。
-pub(in crate::edit::editor) fn parse_graph(g: &Graph, output: OutputId) -> Option<ParsedTree> {
+pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<ParsedTree> {
     let out_spec = g.outputs.iter().find(|o| o.id == output)?;
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let mut consumers: BTreeMap<NodeId, usize> = BTreeMap::new();
@@ -1130,7 +1130,7 @@ fn collect_layer_entry_ports(
 }
 
 /// グラフから未到達（出力 0 から到達できない）ノードと、未参照の非 `Primary` 入力スロットを取り除く。
-pub(super) fn prune_unreachable(g: &mut Graph, output: OutputId) {
+pub(in crate::edit) fn prune_unreachable(g: &mut Graph, output: OutputId) {
     let by_id: BTreeMap<NodeId, Vec<PortRef>> =
         g.nodes.iter().map(|n| (n.id, n.inputs.clone())).collect();
     let mut keep_nodes = BTreeSet::new();

@@ -1611,6 +1611,20 @@ impl CacheLease {
         self.extra = bytes;
     }
 
+    /// 一時的にキャッシュの上限を現在保持中の実使用量（`cache.bytes()`）まで縮め、
+    /// 空き上限分の確保を予算へ返却する（エディタからの PSD 書き出し等の重い対話操作前用。
+    /// 終了後は [`CacheLease::settle`] で望む上限 `want` へ戻す）。
+    pub fn shrink_to_used(&mut self, cache: &mut NodeCache) -> Result<(), EngineError> {
+        let used = cache.bytes();
+        cache.set_capacity(used);
+        let need = used.saturating_add(self.extra);
+        if need < self.lease.bytes() {
+            self.lease.shrink_to(need)?;
+        }
+        let standing = self.lease.bytes();
+        self.lease.set_standing(standing)
+    }
+
     /// 描いたあと・外の値を足したあと：確保をキャッシュの分（上限と今の大きさの大きいほう）に戻す。上限が望む量より
     /// 小さければ、予算の空きの分まで戻す（待たない）。固定した値と外の値（入力）だけで予算に収まらなければ、確保できる
     /// だけ確保して `Limit`（開くときなら、エディタを開けない）。戻した確保は手の合間も持ち続ける対話として予算に申告する

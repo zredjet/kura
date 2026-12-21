@@ -645,6 +645,239 @@ impl Saver {
             hook(stage);
         }
     }
+
+    /// ライブラリ書き出し用：指定アイテムと文書 `graph` の全入力（複数 `Primary`・`Fixed`・既存アンカー）を
+    /// 1 パス一括口（`read_multi_inputs`）で読み込む。
+    ///
+    /// 入力デコード専用（0 ノード）の見積もりと PSD 書き出し本体の見積もりの最大値から単一の作業リースを
+    /// 0 バイト保持状態で 1 回 `acquire` するため、二重計上を防ぎつつ並行 Bulk ジョブともデッドロックなく
+    /// 協調待機できる（M22 段 4・監査 C1/M2）。
+    pub(crate) fn load_graph_inputs_for_export(
+        &self,
+        ctx: &dyn UnitCx,
+        item_id: i64,
+        graph: &Graph,
+        output: OutputId,
+        interactive: bool,
+    ) -> Result<Flow<LoadedExportInputs>> {
+        let library = ctx.library();
+        let db = library.db();
+        let layout = library.layout();
+        let original = db
+            .read(|c| versions::original(c, item_id))?
+            .ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id}")))?;
+        let source_format = format_id(&original.ext)
+            .ok_or_else(|| CoreError::Unsupported(format!("形式 {} は読めません", original.ext)))?;
+        let original_path = layout.content_path(&original.hash, &original.ext);
+
+        let runtime = self.engine.runtime()?.clone();
+        let codecs = self.engine.codecs();
+        let limits = runtime.bulk(|e| e.limits().clone());
+        let mon = UnitMonitor(ctx);
+        let class = if interactive {
+            Class::Interactive
+        } else {
+            Class::Bulk
+        };
+
+        let mut sorted_slots = graph.inputs.clone();
+        sorted_slots.sort_by_key(|s| s.id);
+        let mut specs: Vec<read::MultiInputSpec> = Vec::with_capacity(sorted_slots.len());
+        let mut source_hashes: Vec<(InputId, Digest)> = Vec::with_capacity(sorted_slots.len());
+        let mut anchor_cache: BTreeMap<([u8; 32], [u8; 32]), Option<Anchor>> = BTreeMap::new();
+
+        for slot in &sorted_slots {
+            match slot.role {
+                DocRole::Primary => {
+                    let opt_digest = anchors::options_digest(&slot.decode)?;
+                    let slot_anchor =
+                        if let Some(cached) = anchor_cache.get(&(original.hash, opt_digest)) {
+                            cached.clone()
+                        } else {
+                            let a = db.read(|c| anchors::find(c, &original.hash, &opt_digest))?;
+                            anchor_cache.insert((original.hash, opt_digest), a.clone());
+                            a
+                        };
+                    let rec = slot_anchor.as_ref().map(|a| RecordedInput {
+                        source: Digest(original.hash),
+                        format: source_format.to_string(),
+                        options: slot.decode.clone(),
+                        decoded: a.decoded.clone(),
+                        anchor: Some(Digest(a.hash)),
+                    });
+                    source_hashes.push((slot.id, Digest(original.hash)));
+                    specs.push(read::MultiInputSpec {
+                        id: slot.id,
+                        original: original_path.clone(),
+                        format: source_format.to_string(),
+                        opts: slot.decode.clone(),
+                        recorded: rec,
+                        anchor: slot_anchor,
+                    });
+                }
+                DocRole::Fixed { hash } => {
+                    let (_, ext, _) =
+                        db.read(|c| ledger::blob_of(c, &hash.0))?.ok_or_else(|| {
+                            CoreError::NotFound(format!("固定の素材（{}）", hex(&hash.0)))
+                        })?;
+                    let fmt = format_id(&ext).ok_or_else(|| {
+                        CoreError::Unsupported(format!("固定の素材の形式（{ext}）を読めません"))
+                    })?;
+                    let opt_digest = anchors::options_digest(&slot.decode)?;
+                    let fixed_anchor = if let Some(cached) = anchor_cache.get(&(hash.0, opt_digest))
+                    {
+                        cached.clone()
+                    } else {
+                        let a = db.read(|c| anchors::find(c, &hash.0, &opt_digest))?;
+                        anchor_cache.insert((hash.0, opt_digest), a.clone());
+                        a
+                    };
+                    let rec = fixed_anchor.as_ref().map(|a| RecordedInput {
+                        source: hash,
+                        format: fmt.to_string(),
+                        options: slot.decode.clone(),
+                        decoded: a.decoded.clone(),
+                        anchor: Some(Digest(a.hash)),
+                    });
+                    source_hashes.push((slot.id, hash));
+                    specs.push(read::MultiInputSpec {
+                        id: slot.id,
+                        original: layout.content_path(&hash.0, &ext),
+                        format: fmt.to_string(),
+                        opts: slot.decode.clone(),
+                        recorded: rec,
+                        anchor: fixed_anchor,
+                    });
+                }
+                DocRole::Selection => {
+                    return Err(CoreError::Invalid(
+                        "書き出す文書は選択（Selection）入力を持てません".into(),
+                    ));
+                }
+            }
+        }
+
+        let mut warnings: Vec<String> = Vec::new();
+        let read = read::read_multi_inputs(
+            ctx,
+            &runtime,
+            &codecs,
+            layout,
+            &limits,
+            &mon,
+            &specs,
+            "PSD 書き出しの入力を読めません",
+            true,
+            &mut warnings,
+            |planned, shapes| {
+                // 1. 入力デコード専用見積もり（0 ノード計画：全レイヤー合成ピークを二重計上しない。監査 M2）
+                let mut spec = EstimateSpec::new(0);
+                let mut total_input_bytes = 0u64;
+                let mut file_groups: BTreeMap<PathBuf, u64> = BTreeMap::new();
+                for (id, ms, how) in planned {
+                    let path = how.path(&ms.original);
+                    let next_g = file_groups.len() as u64;
+                    let group = *file_groups.entry(path.to_path_buf()).or_insert(next_g);
+                    spec = spec
+                        .input(*id, how.source(&codecs))
+                        .input_len(*id, file_len(path))
+                        .input_file_group(*id, group);
+                    if let Some(sh) = shapes.get(id) {
+                        total_input_bytes = total_input_bytes.saturating_add(value_bytes(sh));
+                    }
+                }
+                let decode_peak = if let Some(first) = sorted_slots.first() {
+                    let decode_graph = Graph {
+                        schema: kura_engine::doc::SCHEMA,
+                        rules: kura_engine::doc::RULES,
+                        inputs: sorted_slots.clone(),
+                        nodes: Vec::new(),
+                        outputs: vec![kura_engine::doc::OutputSpec {
+                            id: OutputId(0),
+                            from: kura_engine::doc::PortRef::Input { id: first.id },
+                            format: FormatChoice::Keep,
+                            quantize: None,
+                            expand: kura_engine::doc::Expand::One,
+                        }],
+                        next_id: 1,
+                        working_color_space: None,
+                    };
+                    let decode_plan =
+                        runtime
+                            .bulk(|e| e.compile(&decode_graph, shapes))
+                            .map_err(|issues| {
+                                CoreError::Unfit(format!("入力の形が合いません：{issues}"))
+                            })?;
+                    runtime
+                        .bulk(|e| e.estimate(&decode_plan, &spec, None))
+                        .map_err(|e| from_engine("PSD 書き出しの入力メモリを見積もれません", e))?
+                        .peak
+                } else {
+                    0
+                };
+                // 2. 書き出し本体見積もりと統合し、0 バイト保持状態から単一リースを 1 回だけ協調確保（監査 C1(a)）
+                let export_est = crate::edit::export_psd::estimate_export_reserve(
+                    &runtime,
+                    graph,
+                    output,
+                    shapes,
+                    total_input_bytes,
+                )
+                .map_err(|e| from_engine("PSD 書き出しのメモリを見積もれません", e))?;
+                let hard_floor = decode_peak.max(export_est.hard_floor);
+                let ideal_reserve = decode_peak.max(export_est.ideal_reserve);
+                let initial = crate::edit::export_psd::compute_initial_reserve(
+                    runtime.budget(),
+                    class,
+                    hard_floor,
+                    ideal_reserve,
+                )
+                .map_err(|e| from_engine("PSD 書き出しのメモリを確保できません", e))?;
+                let lease = match runtime.budget().acquire(initial, class, &mon) {
+                    Ok(v) => v,
+                    Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                        if let Some(end) = stop_end(ctx) {
+                            return Ok(Flow::Stop(end));
+                        }
+                        return Err(from_engine("PSD 書き出しのメモリを確保できません", e));
+                    }
+                    Err(e) => {
+                        return Err(from_engine("PSD 書き出しのメモリを確保できません", e));
+                    }
+                };
+                Ok(Flow::Go((shapes.clone(), total_input_bytes, lease)))
+            },
+        )?;
+        let (decoded_list, (shapes, input_bytes, lease)) = match read {
+            Flow::Go(r) => r.or_mismatch()?,
+            Flow::Stop(end) => return Ok(Flow::Stop(end)),
+        };
+        let mut inputs: BTreeMap<InputId, InputValue> = BTreeMap::new();
+        for (dec, (id, source)) in decoded_list.into_iter().zip(source_hashes) {
+            inputs.insert(
+                id,
+                InputValue {
+                    value: dec.value,
+                    source,
+                },
+            );
+        }
+        Ok(Flow::Go(LoadedExportInputs {
+            inputs,
+            shapes,
+            input_bytes,
+            lease,
+        }))
+    }
+}
+
+/// ライブラリ書き出し用に読み込み終えた文書入力一式と統合単一作業リース（M22 段 4）。
+pub(crate) struct LoadedExportInputs {
+    pub(crate) inputs: BTreeMap<InputId, InputValue>,
+    pub(crate) shapes: BTreeMap<InputId, Shape>,
+    /// `lease` のうち読み込んだ入力が常時占めるバイト数。
+    pub(crate) input_bytes: u64,
+    pub(crate) lease: kura_engine::budget::Lease,
 }
 
 /// 保存のジョブの処理（`JobKind::Edit`）：入力を読み、再開を確かめ、[`Saver`] で 1 件を準備してコミットし、後のジョブを積む。
