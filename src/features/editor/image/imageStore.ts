@@ -27,6 +27,8 @@ import {
   type EditImageView,
   type EditImageViewport,
   type EditLayerInterpolationDto,
+  type EditLayerMaskInitDto,
+  type EditLayerModeDto,
   type EditLayerTreeDto,
   type EditMaskViewDto,
   type EditPointDto,
@@ -66,6 +68,8 @@ import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } fro
 import { drawScene } from './drawScene';
 import {
   canPaintOnSelectedLayer,
+  findLayer,
+  hasDownstreamGeometryForLayer,
   isLayerDocument,
   LAYER_DIM_MAX,
   LAYER_DIM_MIN,
@@ -75,6 +79,19 @@ import {
   resolveLayerTransformTarget,
   resolveSelectedLayerId,
 } from './layerTransform';
+import {
+  buildVisibleLayerRows,
+  canFlattenLayers,
+  canGroupLayers,
+  canMergeDown,
+  canMergeLayers,
+  canMoveLayer,
+  canRemoveLayer,
+  canToggleClip,
+  canUngroupLayer,
+  chainItemsOf,
+  insertTargetAboveLayer,
+} from './layerTree';
 import { fillAction, type PendingStroke, type StrokeSpec } from './stroke';
 import {
   type EditorTool,
@@ -245,6 +262,15 @@ function readHistogramOpen(): boolean {
   return true;
 }
 
+/** 右パネルのタブ（1 枚画像エディタ：レイヤー一覧 ⇔ 操作スタック。M22 段 6）。 */
+export type ImageRightTab = 'layers' | 'ops';
+
+/** 案 L4 フローティング・ガラス編集面の状態（右パネル左隣にドッキング表示。M22 段 6）。 */
+export interface FloatingEditorState {
+  layerId: number;
+  tab: 'adjust' | 'mask';
+}
+
 export interface ImageEditorState {
   pixelArt: boolean;
   view: EditorView | null;
@@ -292,6 +318,14 @@ export interface ImageEditorState {
   maskPaintMode: MaskPaintModeState | null;
   /** 選択中レイヤーの代表ノード ID（M22 段 5・段 6。`view.layers` と自動同期）。 */
   selectedLayerId: number | null;
+  /** 複数選択中のレイヤー ID 群（⌘ クリック／⇧ 範囲選択。グループ化・選択レイヤー結合に使用。M22 段 6）。 */
+  selectedLayerIds: number[];
+  /** 折りたたんでいるグループの代表ノード ID 群（セッションローカル状態。M22 段 6）。 */
+  collapsedLayerGroups: number[];
+  /** 右パネルの現在のタブ（`layers` | `ops`。PSD 展開・レイヤー文書では自動で `layers`。M22 段 6）。 */
+  rightTab: ImageRightTab;
+  /** 案 L4 フローティング・ガラス編集面（調整レイヤーまたはレイヤーマスク編集時のみ開く。M22 段 6）。 */
+  floatingEditor: FloatingEditorState | null;
   /** 移動・拡大縮小ドラッグ中の仮矩形（60fps 即時追従用）。 */
   transformDraft: TransformDraftState | null;
   /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
@@ -326,6 +360,10 @@ function initialState(pixelArt: boolean): ImageEditorState {
     nodeMaskOverlay: null,
     maskPaintMode: null,
     selectedLayerId: null,
+    selectedLayerIds: [],
+    collapsedLayerGroups: [],
+    rightTab: 'ops',
+    floatingEditor: null,
     transformDraft: null,
     pendingTransformRect: null,
   };
@@ -348,6 +386,50 @@ export function hasDownstreamGeometryForNode(doc: EditorDoc, nodeId: number): bo
   const units = parseBackboneUnits(doc);
   const unit = findUnitForNode(units, nodeId);
   return unit !== null && hasDownstreamGeometry(units, doc, unit.index + 1);
+}
+
+/** マスク対象ノード（背骨単位または階層内レイヤー）に対して下流に座標系変換があるか。 */
+export function hasDownstreamGeometryForMaskNode(
+  layers: EditLayerTreeDto | null | undefined,
+  doc: EditorDoc,
+  nodeId: number,
+): boolean {
+  const layer = layers ? findLayer(layers, nodeId) : null;
+  if (layers && layer) {
+    return hasDownstreamGeometryForLayer(layers, doc, layer);
+  }
+  return hasDownstreamGeometryForNode(doc, nodeId);
+}
+
+/** 現在の UI コンテキスト（レイヤー L4 編集面 vs 操作タブ）でマスクを所有している代表ノード ID。 */
+function activeMaskOwnerId(imgSt: ImageEditorState, doc: EditorDoc): number | null {
+  if (imgSt.rightTab === 'layers' && imgSt.floatingEditor !== null) {
+    return imgSt.floatingEditor.layerId;
+  }
+  const units = parseBackboneUnits(doc);
+  return findUnitForNode(units, useEditorStore.getState().selected)?.repId ?? null;
+}
+
+/**
+ * 指定ノードが現在もマスクポート（またはレイヤーマスク）を保持しているか（M22 段 6 M2）。
+ * `doc` 更新直後（`applyView` 前）でも正確に検知できるよう `doc.nodes[nodeId].inputs` のポート数も併せて検証する。
+ */
+function nodeStillHasMask(
+  layers: EditLayerTreeDto | null | undefined,
+  doc: EditorDoc,
+  nodeId: number,
+): boolean {
+  const node = doc.nodes[nodeId];
+  if (!node) return false;
+  if (node.op === 'layer.blend' && (node.inputs?.length ?? 0) < 3) return false;
+  if ((node.op === 'mask.fill' || node.op === 'mask.erase') && (node.inputs?.length ?? 0) < 2) {
+    return false;
+  }
+  const layer = findLayer(layers, nodeId);
+  if (layer) return layer.hasMask;
+  if (node.op === 'layer.blend') return (node.inputs?.length ?? 0) >= 3;
+  if (node.op === 'mask.fill' || node.op === 'mask.erase') return (node.inputs?.length ?? 0) >= 2;
+  return false;
 }
 
 /** 消しゴム道具を使えるか（不透明 1 枚画像では不可、透明を持てる形式またはレイヤー文書内の画素レイヤーなら可）。 */
@@ -459,6 +541,22 @@ interface ImageRuntime {
   transformCommitSeq: number;
   /** 飛行中の確定／merge 変形手を含む要求の `(req.seq, commitSeq)`。 */
   transformCommitFlying: { reqSeq: number; commitSeq: number } | null;
+  /** 未送信の最新 `SetLayerBlend(preview)` 単一スロット（不透明度スライダーの IPC 氾濫防止。M22 段 6）。 */
+  pendingBlendPreview: { step: EditStepDto; gen: number } | null;
+  /** 不透明度プレビューを含む要求が飛行中か。 */
+  blendPreviewInFlight: boolean;
+  /** 飛行中の不透明度プレビュー要求の通し番号。 */
+  blendPreviewFlyingSeq: number | null;
+  /** 不透明度プレビュー世代。 */
+  blendPreviewGen: number;
+  /** 進行中ドラッグで 1 回以上 `SetLayerBlend(preview)` を送ったか。 */
+  blendHasPreviewed: boolean;
+  /** 不透明度数値欄・キーボード操作で未封印の `merge` があるか（M22 段 6 M3）。 */
+  blendMergePending: boolean;
+  /** 次の初回 `applyView` で `rightTab` を文書構造に合わせて自動決定済みか。 */
+  rightTabInitialized: boolean;
+  /** 次に作成されたレイヤーで案 L4 フローティング編集面を自動オープンする指定（調整レイヤー追加／マスク追加直後）。 */
+  openFloatingOnCreated: 'adjust' | 'mask' | null;
 }
 
 /** 未送信の待機プレビューを破棄し、予約済み旧ランナーを世代無効化する（C3・R2-M2）。 */
@@ -632,12 +730,21 @@ function createImageAdapter(
     transformMergePending: false,
     transformCommitSeq: 0,
     transformCommitFlying: null,
+    pendingBlendPreview: null,
+    blendPreviewInFlight: false,
+    blendPreviewFlyingSeq: null,
+    blendPreviewGen: 0,
+    blendHasPreviewed: false,
+    blendMergePending: false,
+    rightTabInitialized: false,
+    openFloatingOnCreated: null,
   };
   current = img;
-  // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で確定マスク筆編集／覆い表示を確実に解除する
+  // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で L4 編集面／確定マスク筆編集／覆い表示を確実に解除する
   const unsubEditor = useEditorStore.subscribe((st, prev) => {
     if (live() !== img) return;
     if (st.panel !== 'ops') {
+      if (useImageStore.getState().floatingEditor) closeFloatingEditor();
       if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
       if (useImageStore.getState().nodeMaskOverlay) clearNodeMaskOverlay();
       return;
@@ -645,22 +752,21 @@ function createImageAdapter(
     if (st.selected === prev.selected && st.doc === prev.doc) return;
     const imgSt = useImageStore.getState();
     if (!imgSt.maskPaintMode && !imgSt.nodeMaskOverlay) return;
-    const units = parseBackboneUnits(st.doc);
-    const selectedRep = findUnitForNode(units, st.selected)?.repId ?? null;
+    const owner = activeMaskOwnerId(imgSt, st.doc);
     if (
       imgSt.maskPaintMode &&
-      (imgSt.maskPaintMode.node !== selectedRep ||
-        !st.doc.nodes[imgSt.maskPaintMode.node] ||
-        hasDownstreamGeometryForNode(st.doc, imgSt.maskPaintMode.node))
+      (imgSt.maskPaintMode.node !== owner ||
+        !nodeStillHasMask(imgSt.view?.layers, st.doc, imgSt.maskPaintMode.node) ||
+        hasDownstreamGeometryForMaskNode(imgSt.view?.layers, st.doc, imgSt.maskPaintMode.node))
     ) {
       stopMaskPaintMode();
     }
     const after = useImageStore.getState();
     if (
       after.nodeMaskOverlay &&
-      (after.nodeMaskOverlay.node !== selectedRep ||
-        !st.doc.nodes[after.nodeMaskOverlay.node] ||
-        hasDownstreamGeometryForNode(st.doc, after.nodeMaskOverlay.node))
+      (after.nodeMaskOverlay.node !== owner ||
+        !nodeStillHasMask(after.view?.layers, st.doc, after.nodeMaskOverlay.node) ||
+        hasDownstreamGeometryForMaskNode(after.view?.layers, st.doc, after.nodeMaskOverlay.node))
     ) {
       clearNodeMaskOverlay();
     }
@@ -683,7 +789,13 @@ function createImageAdapter(
         h: opened.source.height,
         pixelArt: opened.pixelArt,
       });
-      useImageStore.setState({ pixelArt: opened.pixelArt });
+      useImageStore.setState({
+        pixelArt: opened.pixelArt,
+        rightTab: opened.layersUnfolded ? 'layers' : 'ops',
+      });
+      if (opened.layersUnfolded) {
+        img.rightTabInitialized = true;
+      }
     },
     viewport: () => controller.viewport(),
     sent(req) {
@@ -704,6 +816,12 @@ function createImageAdapter(
         )
       ) {
         img.transformCommitFlying = { reqSeq: req.seq, commitSeq: img.transformCommitSeq };
+      }
+      if (
+        req.steps.some((s) => s.step.type === 'setLayerBlend' && s.step.commitMode === 'preview')
+      ) {
+        img.blendPreviewInFlight = true;
+        img.blendPreviewFlyingSeq = req.seq;
       }
     },
     onRejected(seq, index) {
@@ -736,9 +854,87 @@ function createImageAdapter(
         s.selectedLayerId,
         info.created,
       );
+      const validIds = new Set(summary.layers?.layers.map((l) => l.id) ?? []);
+      // 初回表示：PSD 展開または既に非 standalone のレイヤー構造を持つ文書は自動で「レイヤー」タブから始める（design.md L179）
+      if (!img.rightTabInitialized) {
+        img.rightTabInitialized = true;
+        if (
+          !isMultiFrameImage(summary, useEditorStore.getState().source) &&
+          (useEditorStore.getState().layersUnfolded || isLayerDocument(summary.layers))
+        ) {
+          img.patch.rightTab = 'layers';
+        }
+      }
+      if (isMultiFrameImage(summary, useEditorStore.getState().source)) {
+        if (s.rightTab !== 'ops') img.patch.rightTab = 'ops';
+        if (s.floatingEditor !== null) img.patch.floatingEditor = null;
+      }
       if (nextSelectedLayer !== s.selectedLayerId) {
         img.patch.selectedLayerId = nextSelectedLayer;
+        img.patch.selectedLayerIds = nextSelectedLayer !== null ? [nextSelectedLayer] : [];
         img.patch.pendingTransformRect = null;
+      } else {
+        const pruned = s.selectedLayerIds.filter((id) => validIds.has(id));
+        if (nextSelectedLayer !== null && !pruned.includes(nextSelectedLayer)) {
+          pruned.push(nextSelectedLayer);
+        }
+        if (
+          pruned.length !== s.selectedLayerIds.length ||
+          pruned.some((id, i) => id !== s.selectedLayerIds[i])
+        ) {
+          img.patch.selectedLayerIds = pruned;
+        }
+      }
+      const prunedCollapsed = s.collapsedLayerGroups.filter((id) => validIds.has(id));
+      if (prunedCollapsed.length !== s.collapsedLayerGroups.length) {
+        img.patch.collapsedLayerGroups = prunedCollapsed;
+      }
+      // 案 L4 フローティング編集面の対象レイヤー同期（削除・マスク削除・新規調整／マスク作成直後の自動オープン）
+      const pendingFloat = img.openFloatingOnCreated;
+      if (
+        pendingFloat !== null &&
+        info.created &&
+        info.created.length > 0 &&
+        nextSelectedLayer !== null
+      ) {
+        img.openFloatingOnCreated = null;
+        const createdLayer = findLayer(summary.layers, nextSelectedLayer);
+        if (createdLayer) {
+          const wantTab: 'adjust' | 'mask' =
+            pendingFloat === 'mask' && createdLayer.hasMask
+              ? 'mask'
+              : createdLayer.kind === 'adjustment'
+                ? 'adjust'
+                : createdLayer.hasMask
+                  ? 'mask'
+                  : 'adjust';
+          if (createdLayer.kind === 'adjustment' || createdLayer.hasMask) {
+            img.patch.floatingEditor = { layerId: createdLayer.id, tab: wantTab };
+            if (wantTab === 'adjust' && createdLayer.opNode !== null) {
+              useEditorStore.setState({ selected: createdLayer.opNode, selectedBy: 'created' });
+            }
+          }
+        }
+      } else if (s.floatingEditor !== null) {
+        const targetLayer = findLayer(summary.layers, s.floatingEditor.layerId);
+        if (!targetLayer) {
+          img.patch.floatingEditor = null;
+        } else if (s.floatingEditor.tab === 'mask' && !targetLayer.hasMask) {
+          img.patch.floatingEditor =
+            targetLayer.kind === 'adjustment' ? { layerId: targetLayer.id, tab: 'adjust' } : null;
+        } else if (s.floatingEditor.tab === 'adjust' && targetLayer.opNode === null) {
+          img.patch.floatingEditor = targetLayer.hasMask
+            ? { layerId: targetLayer.id, tab: 'mask' }
+            : null;
+        }
+      }
+      // レイヤーマスク削除／Undo により対象レイヤーの `hasMask` が消えた場合は即座に筆編集・覆いを終了する（M2）
+      const docNow = useEditorStore.getState().doc;
+      if (s.maskPaintMode && !nodeStillHasMask(summary.layers, docNow, s.maskPaintMode.node)) {
+        stopMaskPaintMode();
+      }
+      if (s.nodeMaskOverlay && !nodeStillHasMask(summary.layers, docNow, s.nodeMaskOverlay.node)) {
+        clearNodeMaskOverlay();
       }
       if (summary.frames.length > 0 && s.frame >= summary.frames.length) {
         img.patch.frame = 0;
@@ -796,6 +992,12 @@ function createImageAdapter(
         img.transformPreviewFlyingSeq = null;
         flushTransformPreview(img);
       }
+      if (img.blendPreviewFlyingSeq !== null && seq >= img.blendPreviewFlyingSeq) {
+        img.blendPreviewInFlight = false;
+        img.blendPreviewFlyingSeq = null;
+        flushBlendPreview(img);
+      }
+      img.openFloatingOnCreated = null;
       if (img.transformCommitFlying && seq >= img.transformCommitFlying.reqSeq) {
         const finished = img.transformCommitFlying;
         img.transformCommitFlying = null;
@@ -836,6 +1038,11 @@ function createImageAdapter(
         img.transformPreviewFlyingSeq = null;
         flushTransformPreview(img);
       }
+      if (img.blendPreviewFlyingSeq !== null && img.lastResultSeq >= img.blendPreviewFlyingSeq) {
+        img.blendPreviewInFlight = false;
+        img.blendPreviewFlyingSeq = null;
+        flushBlendPreview(img);
+      }
       // ズーム段が変わって選択マスクの段とずれていれば裏で選択マスクも最新段へ追従する
       const after = useImageStore.getState();
       if (
@@ -875,18 +1082,21 @@ function createImageAdapter(
       // 待機中の WB スポイト対象ノードが消えていたら解除する
       const wb = useImageStore.getState().whiteBalancePick;
       if (wb && !doc.order.includes(wb.node)) cancelWhiteBalancePick();
-      // 確定マスク筆編集モード・キャンバス覆い表示の対象ノード消失・下流幾何付与・版更新・段変化を追従する（M21 段 6）
+      // 確定マスク筆編集モード・キャンバス覆い表示の対象ノード消失・下流幾何付与・版更新・段変化を追従する（M21 段 6・M22 段 6）
       const stAfter = useImageStore.getState();
       if (
         stAfter.maskPaintMode &&
-        (!doc.nodes[stAfter.maskPaintMode.node] ||
-          hasDownstreamGeometryForNode(doc, stAfter.maskPaintMode.node))
+        (!nodeStillHasMask(stAfter.view?.layers, doc, stAfter.maskPaintMode.node) ||
+          hasDownstreamGeometryForMaskNode(stAfter.view?.layers, doc, stAfter.maskPaintMode.node))
       ) {
         stopMaskPaintMode();
       }
       const nmo = useImageStore.getState().nodeMaskOverlay;
       if (nmo) {
-        if (!doc.nodes[nmo.node] || hasDownstreamGeometryForNode(doc, nmo.node)) {
+        if (
+          !nodeStillHasMask(stAfter.view?.layers, doc, nmo.node) ||
+          hasDownstreamGeometryForMaskNode(stAfter.view?.layers, doc, nmo.node)
+        ) {
           ++nodeMaskSeq;
           useImageStore.setState({ nodeMaskOverlay: null });
         } else if (
@@ -908,6 +1118,10 @@ function createImageAdapter(
       ) {
         cancelLayerTransformDrag();
       }
+      if (img.blendHasPreviewed || img.pendingBlendPreview !== null) {
+        cancelLayerBlend();
+      }
+      img.blendMergePending = false;
       img.transformMergePending = false;
       img.transformCommitSeq++;
       img.transformCommitFlying = null;
@@ -952,6 +1166,13 @@ function createImageAdapter(
       img.transformMergePending = false;
       img.transformCommitSeq++;
       img.transformCommitFlying = null;
+      img.blendPreviewGen++;
+      img.pendingBlendPreview = null;
+      img.blendPreviewInFlight = false;
+      img.blendPreviewFlyingSeq = null;
+      img.blendHasPreviewed = false;
+      img.blendMergePending = false;
+      img.openFloatingOnCreated = null;
       img.pendingPaintTargetLayer = null;
       clearOutputHistTimer();
       clearNodeHistTimer();
@@ -1190,7 +1411,10 @@ export function setMaskOverlayTone(tone: MaskOverlayTone): void {
 export function syncStageFocus(el: HTMLElement | null): void {
   if (typeof document === 'undefined') return;
   const active = document.activeElement;
-  if (active instanceof Element && active.closest('[data-editor-panel]') !== null) {
+  if (
+    active instanceof Element &&
+    active.closest('[data-editor-panel], [data-editor-floating]') !== null
+  ) {
     const stage =
       el?.closest<HTMLElement>('[data-editor-stage]') ??
       document.querySelector<HTMLElement>('[data-editor-stage]');
@@ -1664,7 +1888,9 @@ export function toggleNodeMaskOverlay(repId: number): void {
     useImageStore.setState({ nodeMaskOverlay: null });
     return;
   }
-  if (!es.doc.nodes[repId] || hasDownstreamGeometryForNode(es.doc, repId)) return;
+  if (!es.doc.nodes[repId] || hasDownstreamGeometryForMaskNode(s.view?.layers, es.doc, repId)) {
+    return;
+  }
   useImageStore.setState({
     nodeMaskOverlay: { node: repId, view: null, forViewRev: null, forViewLevel: null },
   });
@@ -1687,7 +1913,9 @@ export function startMaskPaintMode(repId: number): void {
     notify(t.selection.framesUnavailable);
     return;
   }
-  if (!es.doc.nodes[repId] || hasDownstreamGeometryForNode(es.doc, repId)) return;
+  if (!es.doc.nodes[repId] || hasDownstreamGeometryForMaskNode(s.view?.layers, es.doc, repId)) {
+    return;
+  }
   if (s.crop) cancelCrop();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
@@ -2256,18 +2484,610 @@ function flushTransformPreview(img: ImageRuntime): void {
   img.ctx.send([{ step: slot.step }]);
 }
 
-/** 選択中レイヤーを切り替える（段 6 の右パネル `［レイヤー｜操作］` からも直接呼ぶ公開 API）。 */
-export function selectLayer(id: number | null): void {
-  const prev = useImageStore.getState().selectedLayerId;
-  if (prev === id) return;
+/**
+ * 選択中レイヤーを切り替える（段 6 の右パネル `［レイヤー｜操作］` からも直接呼ぶ公開 API）。
+ * `openAdjust = true`（既定）かつレイヤータブ表示中に調整レイヤーを選ぶ（または閉じた後に再クリックする）と
+ * 案 L4 フローティング・ガラス編集面を自動で開く（design.md L180・S-M2）。
+ */
+export function selectLayer(id: number | null, options: { openAdjust?: boolean } = {}): void {
+  const openAdjust = options.openAdjust ?? true;
+  const s = useImageStore.getState();
+  const prev = s.selectedLayerId;
+  const nextIds = id !== null ? [id] : [];
+  const sameMulti =
+    s.selectedLayerIds.length === nextIds.length &&
+    s.selectedLayerIds.every((v, i) => v === nextIds[i]);
+  const nextLayer = findLayer(s.view?.layers, id);
+  const canAutoOpenAdjust =
+    openAdjust &&
+    s.rightTab === 'layers' &&
+    nextLayer !== null &&
+    nextLayer.kind === 'adjustment' &&
+    nextLayer.opNode !== null;
+
+  if (prev === id && sameMulti) {
+    // すでに選択中の調整レイヤー行を（× / Esc で閉じた後に）再クリックしたときは案 L4 編集面を再オープン
+    if (canAutoOpenAdjust && s.floatingEditor === null) {
+      openFloatingEditor(nextLayer.id, 'adjust');
+    }
+    return;
+  }
   cancelLayerTransformDrag();
   sealLayerTransform();
+  cancelLayerBlend();
+  sealLayerBlend();
   const img = live();
   if (img) {
     img.transformCommitSeq++;
     img.transformCommitFlying = null;
   }
-  useImageStore.setState({ selectedLayerId: id, pendingTransformRect: null });
+  // 案 L4 編集面：開いている間の追従・不可レイヤーでの自動閉鎖、および調整レイヤー選択時の自動オープン
+  let nextFloating = s.floatingEditor;
+  if (nextFloating !== null && nextFloating.layerId !== id) {
+    if (nextLayer && (nextLayer.kind === 'adjustment' || nextLayer.hasMask)) {
+      const tab: 'adjust' | 'mask' =
+        nextFloating.tab === 'mask' && nextLayer.hasMask
+          ? 'mask'
+          : nextLayer.kind === 'adjustment'
+            ? 'adjust'
+            : 'mask';
+      nextFloating = { layerId: nextLayer.id, tab };
+      if (tab === 'adjust' && nextLayer.opNode !== null) {
+        useEditorStore.setState({ selected: nextLayer.opNode, selectedBy: 'pointer' });
+      }
+    } else {
+      nextFloating = null;
+    }
+    if (s.maskPaintMode) stopMaskPaintMode();
+    if (s.nodeMaskOverlay) clearNodeMaskOverlay();
+  } else if (nextFloating === null && canAutoOpenAdjust) {
+    nextFloating = { layerId: nextLayer.id, tab: 'adjust' };
+    useEditorStore.setState({ selected: nextLayer.opNode!, selectedBy: 'pointer' });
+  }
+  useImageStore.setState({
+    selectedLayerId: id,
+    selectedLayerIds: nextIds,
+    pendingTransformRect: null,
+    floatingEditor: nextFloating,
+  });
+}
+
+/** 複数選択（⌘ クリックでトグル、⇧ クリックで表示行順の範囲選択）。 */
+export function selectLayerWithModifiers(
+  id: number,
+  mods: { meta?: boolean; shift?: boolean },
+): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (mods.shift && s.selectedLayerId !== null) {
+    const rows = buildVisibleLayerRows(s.view?.layers, new Set(s.collapsedLayerGroups), es.doc);
+    const a = rows.findIndex((r) => r.layer.id === s.selectedLayerId);
+    const b = rows.findIndex((r) => r.layer.id === id);
+    if (a >= 0 && b >= 0) {
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      const range = rows.slice(lo, hi + 1).map((r) => r.layer.id);
+      useImageStore.setState({ selectedLayerId: id, selectedLayerIds: range });
+      return;
+    }
+  }
+  if (mods.meta) {
+    const exists = s.selectedLayerIds.includes(id);
+    if (exists) {
+      const next = s.selectedLayerIds.filter((v) => v !== id);
+      if (next.length === 0) {
+        useImageStore.setState({ selectedLayerId: id, selectedLayerIds: [id] });
+      } else {
+        const nextPrimary =
+          s.selectedLayerId === id ? (next[next.length - 1] ?? null) : s.selectedLayerId;
+        useImageStore.setState({ selectedLayerId: nextPrimary, selectedLayerIds: next });
+      }
+    } else {
+      const next = [...s.selectedLayerIds, id];
+      useImageStore.setState({ selectedLayerId: id, selectedLayerIds: next });
+    }
+    return;
+  }
+  selectLayer(id);
+}
+
+/** 右パネルの `［レイヤー｜操作］` タブを切り替える（M22 段 6）。 */
+export function setImageRightTab(tab: ImageRightTab): void {
+  const s = useImageStore.getState();
+  if (tab === 'layers' && isMultiFrameImage(s.view, useEditorStore.getState().source)) return;
+  if (s.rightTab === tab) return;
+  if (tab === 'ops') {
+    if (s.floatingEditor) closeFloatingEditor();
+    else {
+      if (s.maskPaintMode) stopMaskPaintMode();
+      if (s.nodeMaskOverlay) clearNodeMaskOverlay();
+    }
+  }
+  useImageStore.setState({ rightTab: tab });
+}
+
+/** グループの折りたたみ状態を切り替える（セッションローカル）。 */
+export function toggleLayerGroupCollapsed(groupId: number): void {
+  const prev = useImageStore.getState().collapsedLayerGroups;
+  const next = prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId];
+  useImageStore.setState({ collapsedLayerGroups: next });
+}
+
+/** 案 L4 フローティング・ガラス編集面を開く（調整レイヤーまたはレイヤーマスク編集用）。 */
+export function openFloatingEditor(layerId: number, tab: 'adjust' | 'mask'): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) return;
+  const layer = findLayer(s.view?.layers, layerId);
+  if (!layer) return;
+  const effectiveTab: 'adjust' | 'mask' =
+    tab === 'mask' && layer.hasMask
+      ? 'mask'
+      : layer.opNode !== null
+        ? 'adjust'
+        : layer.hasMask
+          ? 'mask'
+          : 'adjust';
+  if (effectiveTab === 'adjust' && layer.opNode === null) return;
+  if (effectiveTab === 'mask' && !layer.hasMask) return;
+  if (s.maskPaintMode && s.maskPaintMode.node !== layerId) stopMaskPaintMode();
+  if (s.nodeMaskOverlay && s.nodeMaskOverlay.node !== layerId) clearNodeMaskOverlay();
+  if (effectiveTab === 'adjust' && layer.opNode !== null) {
+    useEditorStore.setState({ selected: layer.opNode, selectedBy: 'pointer' });
+  }
+  useImageStore.setState({
+    rightTab: 'layers',
+    selectedLayerId: layerId,
+    selectedLayerIds: [layerId],
+    floatingEditor: { layerId, tab: effectiveTab },
+  });
+}
+
+/** 案 L4 フローティング編集面の内部タブ（`調整` | `マスク`）を切り替える。 */
+export function setFloatingEditorTab(tab: 'adjust' | 'mask'): void {
+  const s = useImageStore.getState();
+  const cur = s.floatingEditor;
+  if (!cur || cur.tab === tab) return;
+  const layer = findLayer(s.view?.layers, cur.layerId);
+  if (!layer) return;
+  if (tab === 'mask' && !layer.hasMask) return;
+  if (tab === 'adjust' && layer.opNode === null) return;
+  if (tab === 'adjust') {
+    if (s.maskPaintMode) stopMaskPaintMode();
+    if (s.nodeMaskOverlay) clearNodeMaskOverlay();
+    if (layer.opNode !== null) {
+      useEditorStore.setState({ selected: layer.opNode, selectedBy: 'pointer' });
+    }
+  }
+  useImageStore.setState({ floatingEditor: { layerId: cur.layerId, tab } });
+}
+
+/** 案 L4 フローティング・ガラス編集面を閉じ、連動するマスク筆編集・覆い表示も確実に終了する。 */
+export function closeFloatingEditor(): boolean {
+  const s = useImageStore.getState();
+  if (s.floatingEditor === null) return false;
+  if (s.maskPaintMode) stopMaskPaintMode();
+  if (s.nodeMaskOverlay) clearNodeMaskOverlay();
+  useImageStore.setState({ floatingEditor: null });
+  return true;
+}
+
+// ===== レイヤー合成モード・不透明度（単一スロット preview 合流）＆ 構造編集手（M22 段 6） =====
+
+function flushBlendPreview(img: ImageRuntime): void {
+  if (img.blendPreviewInFlight) return;
+  const slot = img.pendingBlendPreview;
+  if (!slot || slot.gen !== img.blendPreviewGen) {
+    img.pendingBlendPreview = null;
+    return;
+  }
+  img.pendingBlendPreview = null;
+  img.blendHasPreviewed = true;
+  img.blendPreviewInFlight = true;
+  img.ctx.send([{ step: slot.step }]);
+}
+
+/** 不透明度スライダードラッグ中の仮更新（単一スロット最新合流）。 */
+export function previewLayerBlend(layerId: number, opacity: number): void {
+  const img = opened();
+  if (!img) return;
+  const clamped = Math.min(1, Math.max(0, opacity));
+  img.pendingBlendPreview = {
+    step: { type: 'setLayerBlend', layer: layerId, opacity: clamped, commitMode: 'preview' },
+    gen: img.blendPreviewGen,
+  };
+  flushBlendPreview(img);
+}
+
+/** 不透明度スライダーを離して 1 手確定する（完了待機用チケット番号を返す。M22 段 6 M3）。 */
+export function commitLayerBlend(layerId: number, opacity: number): number | null {
+  const img = live();
+  if (!img) return null;
+  img.blendPreviewGen++;
+  img.pendingBlendPreview = null;
+  img.blendPreviewInFlight = false;
+  img.blendPreviewFlyingSeq = null;
+  img.blendHasPreviewed = false;
+  img.blendMergePending = false;
+  const clamped = Math.min(1, Math.max(0, opacity));
+  img.ctx.send([
+    { step: { type: 'setLayerBlend', layer: layerId, opacity: clamped, commitMode: 'step' } },
+  ]);
+  return img.ctx.pushedCount();
+}
+
+/** 進行中の不透明度スライダードラッグを中止する（`Escape`・`pointercancel`・アンマウント）。 */
+export function cancelLayerBlend(): boolean {
+  const img = live();
+  if (!img) return false;
+  const had = img.blendHasPreviewed || img.pendingBlendPreview !== null;
+  if (!had) return false;
+  img.blendPreviewGen++;
+  img.pendingBlendPreview = null;
+  img.blendPreviewInFlight = false;
+  img.blendPreviewFlyingSeq = null;
+  const sendCancel = img.blendHasPreviewed;
+  img.blendHasPreviewed = false;
+  if (sendCancel) img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+  return true;
+}
+
+/** 合成モードを 1 手で変更する（グループは `passThrough` ⇔ 分離モード切替にも対応）。 */
+export function setLayerBlendMode(layerId: number, mode: EditLayerModeDto): boolean {
+  const img = opened();
+  if (!img) return false;
+  img.blendMergePending = false;
+  return img.ctx.push(
+    [{ step: { type: 'setLayerBlend', layer: layerId, mode, commitMode: 'step' } }],
+    { selectCreated: true },
+  );
+}
+
+/** 不透明度数値欄の `merge` / `step` 更新（完了待機用チケット番号を返す）。 */
+export function setLayerOpacityField(
+  layerId: number,
+  opacity: number,
+  commitMode: 'merge' | 'step' = 'merge',
+): number | null {
+  const img = opened();
+  if (!img) return null;
+  const clamped = Math.min(1, Math.max(0, opacity));
+  const ok = img.ctx.push(
+    [{ step: { type: 'setLayerBlend', layer: layerId, opacity: clamped, commitMode } }],
+    { selectCreated: true },
+  );
+  if (!ok) return null;
+  img.blendMergePending = commitMode === 'merge';
+  return img.ctx.pushedCount();
+}
+
+/** 不透明度数値欄の `merge` まとめを閉じる（未封印の `merge` があるときだけ送る）。 */
+export function sealLayerBlend(): void {
+  const img = opened();
+  if (!img || !img.blendMergePending) return;
+  img.blendMergePending = false;
+  img.ctx.send([{ step: { type: 'seal' } }]);
+}
+
+/** 新規画素レイヤーを選択レイヤー直上（または指定先）へ追加する（⇧⌘N・［+ 画素］）。 */
+export function addPixelLayer(options?: {
+  target?: EditChainTargetDto;
+  at?: number | null;
+  name?: string | null;
+}): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const ins = options?.target
+    ? { target: options.target, at: options.at ?? null }
+    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId);
+  useImageStore.setState({ rightTab: 'layers' });
+  return img.ctx.push(
+    [
+      {
+        step: {
+          type: 'addPixelLayer',
+          target: ins.target,
+          at: ins.at,
+          name: options?.name ?? null,
+        },
+      },
+    ],
+    { selectCreated: true },
+  );
+}
+
+/** 調整・効果レイヤーを選択レイヤー直上へ追加し、作成後に案 L4 編集面を開く（［+ 調整 ▾］）。 */
+export function addAdjustmentLayer(
+  opId: string,
+  options?: {
+    target?: EditChainTargetDto;
+    at?: number | null;
+    name?: string | null;
+    attachSelection?: boolean;
+  },
+): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const desc = opSpec(opId);
+  if (!desc) return false;
+  const ins = options?.target
+    ? { target: options.target, at: options.at ?? null }
+    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId);
+  const params = defaultParams(desc, outputSize());
+  useImageStore.setState({ rightTab: 'layers' });
+  img.openFloatingOnCreated = 'adjust';
+  const ok = img.ctx.push(
+    [
+      {
+        step: {
+          type: 'addAdjustmentLayer',
+          op: desc.id,
+          v: desc.version,
+          params,
+          target: ins.target,
+          at: ins.at,
+          name: options?.name ?? null,
+          attachSelection: options?.attachSelection ?? false,
+        },
+      },
+    ],
+    { selectCreated: true },
+  );
+  if (!ok) img.openFloatingOnCreated = null;
+  return ok;
+}
+
+/** 空のグループレイヤーを選択レイヤー直上へ追加する（Clip 鎖内は自動で分離グループ）。 */
+export function addGroupLayer(options?: {
+  target?: EditChainTargetDto;
+  at?: number | null;
+  passThrough?: boolean;
+  name?: string | null;
+}): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const ins = options?.target
+    ? { target: options.target, at: options.at ?? null }
+    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId);
+  const passThrough = ins.target.type === 'clip' ? false : (options?.passThrough ?? true);
+  useImageStore.setState({ rightTab: 'layers' });
+  return img.ctx.push(
+    [
+      {
+        step: {
+          type: 'addGroupLayer',
+          target: ins.target,
+          at: ins.at,
+          passThrough,
+          name: options?.name ?? null,
+        },
+      },
+    ],
+    { selectCreated: true },
+  );
+}
+
+/** 選択レイヤー（複数または単一）を 1 手でグループ化する（⌘G）。 */
+export function groupSelectedLayers(ids?: readonly number[], passThrough?: boolean): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const targetIds =
+    ids && ids.length > 0
+      ? [...ids]
+      : s.selectedLayerIds.length > 0
+        ? [...s.selectedLayerIds]
+        : s.selectedLayerId !== null
+          ? [s.selectedLayerId]
+          : [];
+  if (!canGroupLayers(s.view?.layers, targetIds)) return false;
+  const first = findLayer(s.view?.layers, targetIds[0] ?? null);
+  const effectivePassThrough = first?.chain.type === 'clip' ? false : (passThrough ?? true);
+  useImageStore.setState({ rightTab: 'layers' });
+  return img.ctx.push(
+    [
+      {
+        step: {
+          type: 'groupLayers',
+          layers: targetIds,
+          passThrough: effectivePassThrough,
+          name: null,
+        },
+      },
+    ],
+    { selectCreated: true },
+  );
+}
+
+/** 選択中のグループを解除して親鎖へ展開する（⇧⌘G）。 */
+export function ungroupSelectedLayer(layerId?: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const id = layerId ?? s.selectedLayerId;
+  const layer = findLayer(s.view?.layers, id);
+  if (!layer || !canUngroupLayer(s.view?.layers, layer)) return false;
+  return img.ctx.push([{ step: { type: 'ungroupLayer', layer: layer.id } }]);
+}
+
+/** 選択レイヤーを直上へ複製する（⌘J）。 */
+export function duplicateSelectedLayer(layerId?: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const id = layerId ?? s.selectedLayerId;
+  const layer = findLayer(s.view?.layers, id);
+  if (!layer) return false;
+  return img.ctx.push([{ step: { type: 'duplicateLayer', layer: layer.id } }], {
+    selectCreated: true,
+  });
+}
+
+/** 選択レイヤーを削除する（⌫・右クリック「削除」）。 */
+export function removeSelectedLayer(layerId?: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const id = layerId ?? s.selectedLayerId;
+  const layer = findLayer(s.view?.layers, id);
+  if (!layer || !canRemoveLayer(s.view?.layers, layer)) return false;
+  return img.ctx.push([{ step: { type: 'removeLayer', layer: layer.id } }]);
+}
+
+/** レイヤーを別位置・別階層へ 1 手で移動する（D&D・⌥⌘↑/↓）。 */
+export function moveLayerStep(layerId: number, target: EditChainTargetDto, at: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  if (!canMoveLayer(s.view?.layers, layerId, target, at)) return false;
+  return img.ctx.push([{ step: { type: 'moveLayer', layer: layerId, target, at } }]);
+}
+
+/** レイヤーの可視状態を切り替える。 */
+export function setLayerVisible(layerId: number, visible: boolean): boolean {
+  const img = opened();
+  if (!img) return false;
+  return img.ctx.push([{ step: { type: 'setLayerVisible', layer: layerId, visible } }]);
+}
+
+/** レイヤー名またはロック状態を 0 タイル再描画で更新する（`Step::SetLayerMeta`）。 */
+export function setLayerMeta(
+  layerId: number,
+  patch: { name?: string | null; clearName?: boolean; locked?: boolean | null },
+): boolean {
+  const img = opened();
+  if (!img) return false;
+  return img.ctx.push([
+    {
+      step: {
+        type: 'setLayerMeta',
+        layer: layerId,
+        name: patch.name ?? null,
+        clearName: patch.clearName ?? false,
+        locked: patch.locked ?? null,
+      },
+    },
+  ]);
+}
+
+/** クリッピングマスクを作成／解除する（⌥⌘G）。 */
+export function toggleLayerClipped(layerId?: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const id = layerId ?? s.selectedLayerId;
+  const layer = findLayer(s.view?.layers, id);
+  if (!layer || !canToggleClip(s.view?.layers, layer)) return false;
+  return img.ctx.push([
+    { step: { type: 'setLayerClipped', layer: layer.id, clipped: !layer.clipped } },
+  ]);
+}
+
+/** レイヤーマスクを追加し、完了後に案 L4 フローティング編集面の「マスク」タブを開く。 */
+export function addLayerMask(layerId: number, init: EditLayerMaskInitDto): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const layer = findLayer(s.view?.layers, layerId);
+  if (!layer || layer.locked) return false;
+  img.openFloatingOnCreated = 'mask';
+  const ok = img.ctx.push([{ step: { type: 'addLayerMask', layer: layerId, init } }], {
+    selectCreated: true,
+  });
+  if (!ok) img.openFloatingOnCreated = null;
+  return ok;
+}
+
+/** レイヤー本体を残したままレイヤーマスクのみを削除する（`Step::RemoveLayerMask`）。 */
+export function removeLayerMask(layerId: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  if (!img) return false;
+  const layer = findLayer(s.view?.layers, layerId);
+  if (!layer || layer.locked || !layer.hasMask) return false;
+  if (s.maskPaintMode?.node === layerId) stopMaskPaintMode();
+  if (s.nodeMaskOverlay?.node === layerId) clearNodeMaskOverlay();
+  return img.ctx.push([{ step: { type: 'removeLayerMask', layer: layerId } }]);
+}
+
+/** 下のレイヤー（または背景）と 1 手で結合する。 */
+export function mergeDownLayer(layerId?: number): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const id = layerId ?? s.selectedLayerId;
+  const layer = findLayer(s.view?.layers, id);
+  if (!layer || !canMergeDown(s.view?.layers, layer, es.recipe !== null)) return false;
+  return img.ctx.push([{ step: { type: 'mergeDown', layer: layer.id } }], { selectCreated: true });
+}
+
+/** 複数選択中のレイヤーを 1 枚の画素レイヤーへ結合する。 */
+export function mergeSelectedLayers(ids?: readonly number[]): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  const targetIds = ids && ids.length > 0 ? [...ids] : [...s.selectedLayerIds];
+  if (!canMergeLayers(s.view?.layers, targetIds, es.recipe !== null)) return false;
+  return img.ctx.push([{ step: { type: 'mergeLayers', layers: targetIds } }], {
+    selectCreated: true,
+  });
+}
+
+/** 画像全体を 1 枚に統合（平坦化）する。 */
+export function flattenAllLayers(): boolean {
+  const img = opened();
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (!img || isMultiFrameImage(s.view, es.source)) return false;
+  if (!canFlattenLayers(s.view?.layers, es.recipe !== null)) return false;
+  return img.ctx.push([{ step: { type: 'flattenLayers' } }]);
+}
+
+/** 表示中のレイヤー一覧（上＝前面・下＝背面、折りたたみ子孫除外）に沿って上下に選択移動する（↑/↓）。 */
+export function selectAdjacentLayer(delta: -1 | 1): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const rows = buildVisibleLayerRows(s.view?.layers, new Set(s.collapsedLayerGroups), es.doc);
+  if (rows.length === 0) return false;
+  const cur =
+    s.selectedLayerId === null ? -1 : rows.findIndex((r) => r.layer.id === s.selectedLayerId);
+  const nextIdx =
+    cur < 0
+      ? delta > 0
+        ? 0
+        : rows.length - 1
+      : Math.max(0, Math.min(rows.length - 1, cur + delta));
+  const next = rows[nextIdx];
+  if (!next) return false;
+  selectLayer(next.layer.id);
+  return true;
+}
+
+/** 選択レイヤーを所属鎖内で 1 つ前面（`delta = -1`：↑）または 1 つ背面（`delta = 1`：↓）へ移動する（⌥⌘↑/⌥⌘↓）。 */
+export function moveSelectedLayerInChain(delta: -1 | 1): boolean {
+  const s = useImageStore.getState();
+  const layer = findLayer(s.view?.layers, s.selectedLayerId);
+  if (!layer || !s.view?.layers) return false;
+  const items = chainItemsOf(s.view.layers, layer.chain);
+  // 視覚上（delta = -1）は indexInChain + 1（前面）、視覚下（delta = +1）は indexInChain - 1（背面）
+  const nextAt = layer.indexInChain + (delta < 0 ? 1 : -1);
+  if (nextAt < 0 || nextAt >= items.length) return false;
+  return moveLayerStep(layer.id, layer.chain, nextAt);
 }
 
 /** 対象レイヤーの現在表示・計算基準矩形（ドラッグ中仮矩形 → 応答待ち楽観矩形 → `view.layers` 矩形）。 */
@@ -2562,8 +3382,11 @@ export function addImageLayerFromPicker(
     name: null,
   };
   const ok = img.ctx.push([{ step }], { selectCreated: true });
-  if (ok && useEditorStore.getState().sheet?.kind === 'addImageLayer') {
-    useEditorStore.setState({ sheet: null });
+  if (ok) {
+    useImageStore.setState({ rightTab: 'layers' });
+    if (useEditorStore.getState().sheet?.kind === 'addImageLayer') {
+      useEditorStore.setState({ sheet: null });
+    }
   }
   return ok;
 }

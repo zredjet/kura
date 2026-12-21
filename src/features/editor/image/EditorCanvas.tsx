@@ -1,13 +1,23 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 
+import { CloseIcon } from '../../../components/icons/CloseIcon';
+import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
 import { ja } from '../../../i18n/ja';
 import type { EditSelectionCombineDto } from '../../../ipc/edit';
+import { formatCount } from '../../../lib/format';
 import type { Point } from '../../../lib/paint';
 import { findUnitForNode, parseBackboneUnits, unitDisplayName } from '../backboneUnits';
 import styles from '../Editor.module.css';
-import { useEditorStore } from '../editorStore';
+import {
+  cancelPsdExport,
+  dismissLayerImportWarnings,
+  reopenFlattenedLayers,
+  useEditorStore,
+} from '../editorStore';
 import { CropOverlay } from './CropOverlay';
+import { findLayer } from './layerTransform';
+import { layerDisplayName } from './layerTree';
 import {
   clearSelection,
   commitNodeMaskBrush,
@@ -201,12 +211,20 @@ export function EditorCanvas() {
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
+  const view = useImageStore((s) => s.view);
+  const rightTab = useImageStore((s) => s.rightTab);
+  const floatingEditor = useImageStore((s) => s.floatingEditor);
   const phase = useEditorStore((s) => s.phase);
+  const panel = useEditorStore((s) => s.panel);
+  const source = useEditorStore((s) => s.source);
   const doc = useEditorStore((s) => s.doc);
+  const layerImportWarnings = useEditorStore((s) => s.layerImportWarnings);
+  const psdExport = useEditorStore((s) => s.psdExport);
   const tool = useToolStore((s) => s.tool);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
   const selDrag = useRef<{ pointerId: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  const [warningsExpanded, setWarningsExpanded] = useState(false);
 
   // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら測り直す
   useLayoutEffect(() => {
@@ -626,10 +644,25 @@ export function EditorCanvas() {
 
   const maskPaintTargetName = maskPaintMode
     ? (() => {
+        const layer = findLayer(view?.layers, maskPaintMode.node);
+        if (layer) return layerDisplayName(layer, doc);
         const unit = findUnitForNode(parseBackboneUnits(doc), maskPaintMode.node);
         return unit ? unitDisplayName(unit, doc) : '';
       })()
     : null;
+
+  const floatingOpen =
+    floatingEditor !== null &&
+    panel === 'ops' &&
+    rightTab === 'layers' &&
+    !isMultiFrameImage(view, source) &&
+    findLayer(view?.layers, floatingEditor.layerId) !== null;
+
+  const hasAnyBanner =
+    bannerText !== null ||
+    maskPaintMode !== null ||
+    Boolean(psdExport?.running) ||
+    layerImportWarnings.length > 0;
 
   return (
     <div ref={hostRef} className={styles.canvasHost} data-cursor={cursor}>
@@ -679,23 +712,85 @@ export function EditorCanvas() {
       <SelectionOverlay />
       <TransformOverlay />
       <RotateGuideOverlay />
-      {bannerText ? (
-        <p className={styles.compareBanner} role="status">
-          {bannerText}
-        </p>
-      ) : (
-        maskPaintMode && (
-          <div className={styles.maskPaintBanner} role="status">
-            <span>{t.selection.paintMaskBanner(maskPaintTargetName ?? '')}</span>
-            <button
-              type="button"
-              className={styles.maskPaintDoneBtn}
-              onClick={() => stopMaskPaintMode()}
-            >
-              {t.selection.paintMaskDone}
-            </button>
-          </div>
-        )
+      {hasAnyBanner && (
+        <div
+          className={styles.stageBannerStack}
+          data-floating-open={floatingOpen ? 'true' : undefined}
+        >
+          {bannerText ? (
+            <p className={styles.compareBanner} role="status">
+              {bannerText}
+            </p>
+          ) : (
+            maskPaintMode && (
+              <div className={styles.maskPaintBanner} role="status">
+                <span>{t.selection.paintMaskBanner(maskPaintTargetName ?? '')}</span>
+                <button
+                  type="button"
+                  className={styles.maskPaintDoneBtn}
+                  onClick={() => stopMaskPaintMode()}
+                >
+                  {t.selection.paintMaskDone}
+                </button>
+              </div>
+            )
+          )}
+          {psdExport?.running && (
+            <div className={styles.psdExportBanner} role="status">
+              <span>{t.layers.exportPsdRunning}</span>
+              <button type="button" className={styles.bannerBtn} onClick={() => cancelPsdExport()}>
+                {t.layers.exportPsdCancel}
+              </button>
+            </div>
+          )}
+          {layerImportWarnings.length > 0 && (
+            <div className={styles.psdWarningBanner} role="status">
+              <div className={styles.psdWarningRow}>
+                <span className={styles.psdWarningIcon} aria-hidden="true">
+                  <WarningIcon size={14} />
+                </span>
+                <span className={styles.psdWarningText}>
+                  {t.layers.importWarningsTitle(formatCount(layerImportWarnings.length))}
+                </span>
+                <button
+                  type="button"
+                  className={styles.bannerBtn}
+                  aria-expanded={warningsExpanded}
+                  onClick={() => setWarningsExpanded((v) => !v)}
+                >
+                  {warningsExpanded
+                    ? t.layers.importWarningsHideDetails
+                    : t.layers.importWarningsDetails}
+                </button>
+                <button
+                  type="button"
+                  className={styles.bannerBtnAccent}
+                  onClick={() => reopenFlattenedLayers()}
+                >
+                  {t.layers.reopenFlattened}
+                </button>
+                <button
+                  type="button"
+                  className={styles.bannerCloseBtn}
+                  aria-label={t.layers.dismissWarnings}
+                  onClick={() => {
+                    setWarningsExpanded(false);
+                    dismissLayerImportWarnings();
+                  }}
+                >
+                  <CloseIcon size={12} strokeWidth={2.2} />
+                </button>
+              </div>
+              {warningsExpanded && (
+                <ul className={styles.psdWarningList}>
+                  {layerImportWarnings.map((w, i) => (
+                    <li key={i}>{t.layers.importWarningItem(w.layerName, w.message)}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       )}
       {/* 切り抜きの枠（ホイール・ピンチはこの面が受けるので、枠の上でも動かせる） */}
       <CropOverlay />

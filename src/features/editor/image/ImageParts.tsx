@@ -4,7 +4,9 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
+  useRef,
 } from 'react';
 
 import { MinusIcon } from '../../../components/icons/MinusIcon';
@@ -19,14 +21,16 @@ import {
 } from '../backboneUnits';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
-import { OpsPanel, type ParamFieldOverrides } from '../OpsPanel';
+import { OpsPanel } from '../OpsPanel';
 import { findFirstWidenNode, insertFormatAt, predictAddWiden } from './formatWiden';
 import { formatOfExt } from './imageFormats';
+import { ImageLayersPanel } from './ImageLayersPanel';
 import { ImageMaskPane, OpacityRow } from './ImageMaskPane';
 import {
   applySelectionAdjust,
   editorZoom,
   isMultiFrameImage,
+  setImageRightTab,
   startCompare,
   stopCompare,
   useImageStore,
@@ -35,7 +39,7 @@ import { MaskThumbnail } from './MaskThumbnail';
 import { PresetPopover } from './PresetPopover';
 import { zoomPercent } from './viewMath';
 import { HistogramBox } from './widgets/HistogramBox';
-import { hasImageCustomBody, ImageOpBody } from './widgets/ImageOpBody';
+import { IMAGE_PARAM_FIELDS } from './widgets/ImageOpBody';
 
 /*
  * 画像エディタの殻に置く部品（design.md §3.1「画像エディタ」。M13 の段 6a で `Editor.tsx` から分けた）：
@@ -228,21 +232,14 @@ export function ImageStatus() {
   );
 }
 
-const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
-  // mask.fill / mask.erase の不透明度は「調整」タブ下端・マスクタブとも 0..100% の OpacityRow へ統一する
-  hidden: (op, key) => (op === 'mask.fill' || op === 'mask.erase') && key === 'opacity',
-  hasCustomBody: hasImageCustomBody,
-  customBody: ImageOpBody,
-};
-
 /**
- * 右パネルの「操作」（M19 段 7 案 A）：
- * - 上部：スリム化した出力ヒストグラム（折りたたみ可）
- * - 「操作を追加」の横に［プリセット］（レシピ見本モード `recipe !== null` では出さない。C7）
- * - 6 種の専用調整・回転部品を差し込み、形式拡張バッジ・注記を `view.nodes` から厳密に表示する。
+ * 右パネル（M19 段 7 案 A ＋ M22 段 6 案 L4）：
+ * - 複数フレーム画像：従来の「操作」パネルのみ（上部出力ヒストグラム内蔵）。
+ * - 1 枚画像：上部固定の共有出力ヒストグラム＋`［レイヤー｜操作］` WAI-ARIA 2 タブ切替。
  */
 export function ImageOps() {
   const view = useImageStore((s) => s.view);
+  const rightTab = useImageStore((s) => s.rightTab);
   const w = view?.fullWidth ?? null;
   const h = view?.fullHeight ?? null;
   const colorSpace = view?.colorSpace ?? 'srgb';
@@ -255,9 +252,14 @@ export function ImageOps() {
   const source = useEditorStore((s) => s.source);
   const selected = useEditorStore((s) => s.selected);
   const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+  const tabsId = useId();
+  const layersTabRef = useRef<HTMLButtonElement>(null);
+  const opsTabRef = useRef<HTMLButtonElement>(null);
 
-  const hasActiveSelection =
-    !isMultiFrameImage(view, source) && Boolean(selection?.active && !selection.empty);
+  const multiFrame = isMultiFrameImage(view, source);
+  const hasActiveSelection = !multiFrame && Boolean(selection?.active && !selection.empty);
+  const unitsCount = useMemo(() => parseBackboneUnits(doc).length, [doc]);
+  const layersCount = view?.layers?.layers.length ?? 0;
 
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
   const extraWarnings = useMemo(
@@ -339,13 +341,13 @@ export function ImageOps() {
     [firstWiden],
   );
 
-  return (
+  const opsPanel = (withTopHist: boolean) => (
     <OpsPanel
       size={size}
       fields={IMAGE_PARAM_FIELDS}
       colorSpace={colorSpace}
       extraWarnings={extraWarnings}
-      top={<HistogramBox />}
+      top={withTopHist ? <HistogramBox /> : undefined}
       headerActions={!isRecipeMode ? <PresetPopover /> : undefined}
       addOpBadge={addOpBadge}
       hasActiveSelection={hasActiveSelection}
@@ -356,5 +358,84 @@ export function ImageOps() {
       renderMaskPane={renderMaskPane}
       renderAdjustFooter={renderAdjustFooter}
     />
+  );
+
+  if (multiFrame) {
+    return opsPanel(true);
+  }
+
+  const layersTabId = `${tabsId}-layers`;
+  const opsTabId = `${tabsId}-ops`;
+  const panelId = `${tabsId}-panel`;
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    let next: 'layers' | 'ops' | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = rightTab === 'layers' ? 'ops' : 'layers';
+    } else if (e.key === 'Home') {
+      next = 'layers';
+    } else if (e.key === 'End') {
+      next = 'ops';
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setImageRightTab(next);
+    (next === 'layers' ? layersTabRef : opsTabRef).current?.focus();
+  };
+
+  return (
+    <div className={styles.imageRightRoot}>
+      <div className={styles.panelHistWrap}>
+        <HistogramBox />
+      </div>
+      <div className={styles.panelTabsWrap}>
+        <div
+          className={styles.segFull}
+          role="tablist"
+          aria-label={t.layers.panelTabsLabel}
+          data-key-owner="true"
+        >
+          <button
+            ref={layersTabRef}
+            id={layersTabId}
+            type="button"
+            role="tab"
+            aria-selected={rightTab === 'layers'}
+            aria-controls={panelId}
+            tabIndex={rightTab === 'layers' ? 0 : -1}
+            data-key-owner="true"
+            onClick={() => setImageRightTab('layers')}
+            onKeyDown={onTabKeyDown}
+          >
+            <span>{t.layers.tabLayers}</span>
+            <span className={styles.tabCount}>{formatCount(layersCount)}</span>
+          </button>
+          <button
+            ref={opsTabRef}
+            id={opsTabId}
+            type="button"
+            role="tab"
+            aria-selected={rightTab === 'ops'}
+            aria-controls={panelId}
+            tabIndex={rightTab === 'ops' ? 0 : -1}
+            data-key-owner="true"
+            onClick={() => setImageRightTab('ops')}
+            onKeyDown={onTabKeyDown}
+          >
+            <span>{t.layers.tabOps}</span>
+            <span className={styles.tabCount}>{formatCount(unitsCount)}</span>
+          </button>
+        </div>
+      </div>
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={rightTab === 'layers' ? layersTabId : opsTabId}
+        className={styles.panelTabContent}
+      >
+        {rightTab === 'layers' ? <ImageLayersPanel /> : opsPanel(false)}
+      </div>
+    </div>
   );
 }

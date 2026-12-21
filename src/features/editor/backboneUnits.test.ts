@@ -378,4 +378,40 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     expect(hasDownstreamGeometry(units, doc, 2)).toBe(true);
     expect(unclaimedNodeIds(doc, units)).toEqual([1]);
   });
+
+  it('M22 段 6 M4：マスクなし 2 入力調整レイヤー（通常／乗算）を hasMask=false の調整単位として集約認識する', () => {
+    for (const mode of ['normal', 'multiply'] as const) {
+      const doc = mkDoc(
+        [
+          mkNode(1, 'adjust.exposure', [{ from: 'input', id: 0 }], { ev: 1.0 }),
+          mkNode(
+            2,
+            'layer.blend',
+            [
+              { from: 'input', id: 0 },
+              { from: 'node', id: 1 },
+            ],
+            { mode, composite: 'over', opacity: 0.6, offset: { x: 0, y: 0 } },
+          ),
+        ],
+        { from: 'node', id: 2 },
+      );
+      const units = parseBackboneUnits(doc);
+      expect(units).toHaveLength(1);
+      expect(units[0]).toEqual({
+        index: 0,
+        repId: 2,
+        kind: 'maskedAdjust',
+        primaryId: 1,
+        blendId: 2,
+        maskPortNodeId: null,
+        refineId: null,
+        memberIds: [1, 2],
+        hasMask: false,
+      });
+      expect(unitDisplayName(units[0]!, doc)).toBe(opName('adjust.exposure'));
+      expect(unitSummary(units[0]!, doc)).toContain('60%');
+      expect(unclaimedNodeIds(doc, units)).toEqual([]);
+    }
+  });
 });

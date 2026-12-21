@@ -18,6 +18,7 @@ import {
 } from '../editor/backboneUnits';
 import { dismissSheet, recipeSaved } from '../editor/editorSave';
 import { type AfterClose, useEditorStore } from '../editor/editorStore';
+import { useImageStore } from '../editor/image/imageStore';
 import { opName, summarizeNode } from '../editor/opsCatalog';
 import {
   type BindChoice,
@@ -73,7 +74,9 @@ export function SaveRecipeSheet({
   const recipe = useEditorStore((s) => s.recipe);
   const session = useEditorStore((s) => s.session);
   const sourceRate = useEditorStore((s) => s.source?.audio?.rate ?? null);
+  const layersUnfolded = useEditorStore((s) => s.layersUnfolded);
   const audioNodes = useAudioStore((s) => s.view?.nodes);
+  const imageLayers = useImageStore((s) => s.view?.layers);
   const pending = useEditorStore((s) => s.pendingSteps);
   const titleId = useId();
   const nameId = useId();
@@ -139,12 +142,36 @@ export function SaveRecipeSheet({
       ),
     [saveItems],
   );
+  const fixedLayerIds = useMemo(
+    () =>
+      new Set((imageLayers?.layers ?? []).filter((l) => l.fixedInput !== null).map((l) => l.id)),
+    [imageLayers],
+  );
+  const hasFixedInput = useMemo(
+    () => (memberIds: readonly number[]) =>
+      memberIds.some((id) => {
+        if (fixedLayerIds.has(id)) return true;
+        const n = doc.nodes[id];
+        return n && Array.isArray(n.inputs)
+          ? n.inputs.some((p) => p.from === 'input' && p.id > 0)
+          : false;
+      }),
+    [doc.nodes, fixedLayerIds],
+  );
+  const isLayerExcluded = useMemo(
+    () => (it: (typeof saveItems)[number]) =>
+      hasFixedInput(it.memberIds) ||
+      it.primaryOp === 'image.blank' ||
+      it.primaryOp === 'layer.blend',
+    [hasFixedInput],
+  );
   const isDefaultIncluded = (it: (typeof saveItems)[number]): boolean =>
     isPresetMode && hasAdjustOrFilter
       ? it.isBackbone &&
         it.enabled &&
         (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
-      : sample || (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp));
+      : sample ||
+        (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
 
   // 利用者が付け外しした単位だけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
@@ -156,13 +183,14 @@ export function SaveRecipeSheet({
           ? it.isBackbone &&
             it.enabled &&
             (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
-          : sample || (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp));
+          : sample ||
+            (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
       if (toggled[it.key] ?? fallback) {
         for (const id of it.memberIds) ids.add(id);
       }
     }
     return ids;
-  }, [saveItems, toggled, sample, isPresetMode, hasAdjustOrFilter]);
+  }, [saveItems, toggled, sample, isPresetMode, hasAdjustOrFilter, isLayerExcluded]);
   const keep = useMemo(() => doc.order.filter((id) => keepSet.has(id)), [doc.order, keepSet]);
 
   const [name, setName] = useState(() => {
@@ -198,6 +226,7 @@ export function SaveRecipeSheet({
 
   const excluded = saveItems.some((it) => EXCLUDED_BY_DEFAULT.includes(it.primaryOp));
   const disabled = saveItems.some((it) => !it.enabled);
+  const hasFixedLayers = saveItems.some((it) => isLayerExcluded(it));
   const toggle = (key: number, on: boolean) => {
     setToggled((t0) => ({ ...t0, [key]: on }));
   };
@@ -340,6 +369,8 @@ export function SaveRecipeSheet({
               })}
             </ul>
             <p className={styles.note}>{t.opsHint}</p>
+            {!sample && layersUnfolded && <p className={styles.note}>{t.layersUnfoldedNote}</p>}
+            {!sample && hasFixedLayers && <p className={styles.note}>{t.fixedLayersNote}</p>}
             {!sample && excluded && <p className={styles.note}>{t.paintOff}</p>}
             {!sample && disabled && <p className={styles.note}>{t.disabledOff}</p>}
           </section>

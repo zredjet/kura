@@ -1927,14 +1927,11 @@
 
 /* 比較中／グレー点スポイト待機中の控えめな上部中央ピルバナー */
 .compareBanner {
-  position: absolute;
-  top: calc(var(--space-3) + var(--h-toolbar) + var(--space-2-5));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
+  margin: 0;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1-5);
+  max-width: 100%;
   padding: var(--space-1) var(--space-3);
   border: 1px solid var(--stroke-3);
   border-radius: var(--radius-pill);
@@ -1943,6 +1940,8 @@
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 
@@ -2559,14 +2558,10 @@
 
 /* 確定済みマスクの筆編集モード（［筆で直す］）の上部バナー */
 .maskPaintBanner {
-  position: absolute;
-  top: calc(var(--space-3) + var(--h-toolbar) + var(--space-2-5));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  max-width: 100%;
   padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
   border: 1px solid var(--stroke-3);
   border-radius: var(--radius-pill);
@@ -2575,6 +2570,7 @@
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   white-space: nowrap;
+  pointer-events: auto;
 }
 
 .maskPaintDoneBtn {
@@ -2892,4 +2888,683 @@
   font-size: var(--text-xs);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+/* ===== キャンバス上部バナー群（比較・マスク筆編集・PSD 書き出し中・PSD 未対応警告。L4 編集面と非重複。M22 段 6） ===== */
+
+.stageBannerStack {
+  position: absolute;
+  top: calc(var(--space-3) + var(--h-toolbar) + var(--space-2-5));
+  left: 56px;
+  right: var(--space-4);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1-5);
+  pointer-events: none;
+}
+
+.stageBannerStack[data-floating-open='true'] {
+  right: calc(var(--w-inspector) + var(--space-6));
+}
+
+.psdExportBanner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--glass-dialog);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.psdWarningBanner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-width: min(560px, 100%);
+  padding: var(--space-1-5) var(--space-2-5);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--stroke-3));
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  pointer-events: auto;
+}
+
+.psdWarningRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.psdWarningIcon {
+  flex: none;
+  color: var(--warning);
+}
+
+.psdWarningText {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.psdWarningList {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  max-height: 120px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+
+.bannerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.bannerBtn:hover {
+  background: var(--fill-3);
+}
+
+.bannerBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.bannerBtnAccent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.bannerBtnAccent:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+}
+
+.bannerBtnAccent:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.bannerCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+}
+
+.bannerCloseBtn:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.bannerCloseBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ===== 案 L4：右パネル左隣のフローティング・ガラス編集面（幅 300px = --w-inspector。M22 段 6） ===== */
+
+.floatingEditor {
+  position: absolute;
+  top: 56px;
+  right: var(--space-3);
+  bottom: 68px;
+  z-index: 8;
+  width: var(--w-inspector);
+  max-height: calc(100% - 124px);
+  border-radius: var(--radius-xl);
+  background: var(--glass-panel);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  border: 1px solid var(--stroke-3);
+  box-shadow: var(--shadow-dialog);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.floatHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border-bottom: 1px solid var(--stroke-1);
+  flex-shrink: 0;
+}
+
+.floatTitleWrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.floatEyebrow {
+  font-size: var(--text-2xs);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+
+.floatTitle {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.floatBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* ===== 右パネル：共有ヒストグラム＋［レイヤー｜操作］2 タブ＆レイヤーパネル（M22 段 6） ===== */
+
+.imageRightRoot {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panelHistWrap {
+  flex: none;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.panelTabsWrap {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--stroke-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tabCount {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.panelTabContent {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panelPane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 上部合成バー */
+.layerBlendBar {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--stroke-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.blendTopRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.blendSelect {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--stroke-3);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.blendSelect:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.blendSelect:disabled {
+  opacity: 0.45;
+}
+
+.blendActionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex-shrink: 0;
+}
+
+.iconBtnSm {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.iconBtnSm:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.iconBtnSm[aria-pressed='true'] {
+  background: var(--fill-pressed);
+  color: var(--accent);
+}
+
+.iconBtnSm:disabled {
+  opacity: 0.35;
+}
+
+.iconBtnSm:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.opacityCompact {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.opacityCompactLabel {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+/* レイヤー一覧（単一スクロール・上＝前面、下＝背面） */
+.layerList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.layerListEmpty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.layerItem {
+  position: relative;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.layerItem[data-selected='true'] {
+  background: var(--fill-selected);
+  border-color: var(--stroke-3);
+}
+
+.layerItem[data-dragging='true'] {
+  opacity: 0.45;
+}
+
+.layerItem[data-drop='before']::before,
+.layerItem[data-drop='after']::after {
+  content: '';
+  position: absolute;
+  left: var(--space-1);
+  right: var(--space-1);
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.layerItem[data-drop='before']::before {
+  top: -2px;
+}
+
+.layerItem[data-drop='after']::after {
+  bottom: -2px;
+}
+
+.layerItem[data-drop='into'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.layerItem[data-hidden-layer='true'] .layerName,
+.layerItem[data-hidden-layer='true'] .layerMeta {
+  color: var(--text-tertiary);
+  opacity: 0.72;
+}
+
+.layerRow {
+  min-height: 38px;
+  padding: var(--space-1) var(--space-1-5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.layerRow:hover {
+  background: var(--fill-1);
+  border-radius: var(--radius-md);
+}
+
+.indentSpacer {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 24px;
+}
+
+.indentGuide {
+  width: 14px;
+  height: 24px;
+  border-left: 1px solid var(--stroke-2);
+  margin-left: var(--space-1-5);
+}
+
+.clipIcon {
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+}
+
+.groupChevBtn {
+  width: 18px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.groupChevBtn:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.groupChevBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.layerThumb {
+  width: 32px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--stroke-3);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--checker-a);
+  background-image: repeating-conic-gradient(var(--checker-b) 0 25%, transparent 0 50%);
+  background-size: 8px 8px;
+}
+
+.layerThumb[data-kind='adjustment'] {
+  background: var(--fill-2);
+  color: var(--accent);
+}
+
+.layerThumb[data-kind='group'] {
+  background: var(--fill-2);
+  color: var(--folder-amber);
+}
+
+.layerThumbCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.maskThumbBtn {
+  width: 24px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--stroke-3);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--bg-media);
+  display: inline-flex;
+}
+
+.maskThumbBtn:hover {
+  border-color: var(--accent);
+}
+
+.maskThumbBtn[data-active='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.maskThumbBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.layerMainBtn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5) 0;
+  border-radius: var(--radius-xs);
+}
+
+.layerMainBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.layerName {
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.layerItem[data-selected='true'] .layerName {
+  font-weight: var(--weight-semibold);
+}
+
+.layerMeta {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.renameInput {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.layerRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex-shrink: 0;
+}
+
+.rowMiniBtn {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rowMiniBtn:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.rowMiniBtn[aria-pressed='true'] {
+  color: var(--text-primary);
+}
+
+.rowMiniBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.rowHoverOnly {
+  opacity: 0;
+}
+
+.layerItem[data-selected='true'] .rowHoverOnly,
+.layerRow:hover .rowHoverOnly,
+.layerRow:focus-within .rowHoverOnly {
+  opacity: 1;
+}
+
+/* 下部固定 4 列追加バー（340px 幅内に横溢れ 0px で均等収める） */
+.layerAddBar {
+  flex: none;
+  padding: var(--space-1-5) var(--space-2-5);
+  border-top: 1px solid var(--stroke-1);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+.miniActionBtn {
+  height: 26px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--stroke-2);
+  background: var(--fill-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-0-5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.miniActionBtn:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.miniActionBtn:disabled {
+  opacity: 0.4;
+}
+
+.miniActionBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ロック中調整レイヤー本体保護（M22 段 6 M1：SVG / canvas 含む全入力を完全遮断） */
+.lockedFieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  pointer-events: none;
+  opacity: 0.65;
 }

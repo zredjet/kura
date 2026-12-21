@@ -3,7 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../i18n/ja';
 import { pickExportFolder } from '../../ipc/dialogs';
-import { type ExportPresetDto, previewExportNames, startExport } from '../../ipc/export';
+import {
+  exportFormats,
+  type ExportPresetDto,
+  previewExportNames,
+  startExport,
+} from '../../ipc/export';
 import { type ProjectDto, projectForDest, projectSettings } from '../../ipc/projects';
 import { ExportSheet } from './ExportSheet';
 import { targetOf, targetOptions, targetValue } from './ExportOptionsFields';
@@ -196,5 +201,59 @@ describe('書き出しのシート', () => {
     openExportSheet([1]);
     render(<ExportSheet />);
     expect(await screen.findByText('知らない語です: {なに}')).toBeInTheDocument();
+  });
+
+  it('M22 段 6：exportFormats(entries) に entries を渡し、psd が含まれるとき「PSD（レイヤー付き）にする」で書き出せる', async () => {
+    vi.mocked(exportFormats).mockResolvedValueOnce({
+      image: ['png', 'webp', 'psd'],
+      audio: ['wav', 'ogg'],
+    });
+    vi.mocked(pickExportFolder).mockResolvedValueOnce('/Users/me/out');
+    openExportSheet([42]);
+    render(<ExportSheet />);
+    await waitFor(() => expect(exportFormats).toHaveBeenCalledWith([42]));
+    const select = screen.getByRole('combobox', { name: ja.exportOptions.image });
+    expect(
+      await screen.findByRole('option', { name: ja.exportOptions.to('psd') }),
+    ).toBeInTheDocument();
+    fireEvent.change(select, { target: { value: 'to:psd' } });
+    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    await screen.findByText('/Users/me/out');
+    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.start }));
+    await waitFor(() =>
+      expect(startExport).toHaveBeenCalledWith('/Users/me/out', [42], {
+        ...M9_PRESET,
+        image: { type: 'to', format: 'psd' },
+        project: null,
+      }),
+    );
+  });
+
+  it('M22 段 6：前回記憶に psd が残っていても対象外アイテム（psd 非返却）では original へ自動フォールバックする', async () => {
+    rememberPreset({ ...M9_PRESET, image: { type: 'to', format: 'psd' } });
+    vi.mocked(exportFormats).mockResolvedValueOnce({
+      image: ['png', 'webp'],
+      audio: ['wav', 'ogg'],
+    });
+    vi.mocked(pickExportFolder).mockResolvedValueOnce('/Users/me/out');
+    openExportSheet([99]);
+    render(<ExportSheet />);
+    const select = screen.getByRole('combobox', {
+      name: ja.exportOptions.image,
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe('original'));
+    expect(
+      screen.queryByRole('option', { name: ja.exportOptions.to('psd') }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    await screen.findByText('/Users/me/out');
+    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.start }));
+    await waitFor(() =>
+      expect(startExport).toHaveBeenCalledWith('/Users/me/out', [99], {
+        ...M9_PRESET,
+        image: { type: 'original' },
+        project: null,
+      }),
+    );
   });
 });

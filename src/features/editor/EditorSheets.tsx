@@ -17,6 +17,7 @@ import {
   answerUnsaved,
   askRestore,
   cancelEditorSave,
+  confirmReopenFlattened,
   confirmRevert,
   confirmWarnings,
   defaultFormatChoice,
@@ -480,6 +481,25 @@ function FormatSheet({ sheet }: { sheet: Extract<EditorSheet, { kind: 'format' }
   );
 }
 
+/** 未保存編集がある状態で「合成済み 1 枚画像として開き直す」ときの確認シート（M22 段 6）。 */
+function ReopenFlattenedSheet() {
+  const titleId = useId();
+  return (
+    <Dialog labelledBy={titleId} onClose={dismissSheet} size="sm">
+      <h2 id={titleId} className={styles.sheetTitle}>
+        {t.layers.reopenFlattenedTitle}
+      </h2>
+      <p className={styles.sheetMessage}>{t.layers.reopenFlattenedMessage}</p>
+      <footer className={styles.sheetActions}>
+        <Button onClick={dismissSheet}>{ja.common.cancel}</Button>
+        <Button variant="primary" onClick={confirmReopenFlattened}>
+          {t.layers.reopenFlattenedConfirm}
+        </Button>
+      </footer>
+    </Dialog>
+  );
+}
+
 function SheetOf({ sheet }: { sheet: EditorSheet }) {
   switch (sheet.kind) {
     case 'draft':
@@ -506,6 +526,8 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
       return <FailedSheet sheet={sheet} />;
     case 'addImageLayer':
       return <AddImageLayerSheet target={sheet.target} at={sheet.at} />;
+    case 'reopenFlattened':
+      return <ReopenFlattenedSheet />;
     case 'format':
       return <FormatSheet sheet={sheet} />;
   }

@@ -18,6 +18,7 @@ import {
   openVersions,
   pauseEditorSave,
   requestCloseEditor,
+  requestExportPsd,
   requestSave,
   resumeEditorSave,
 } from './editorSave';
@@ -69,6 +70,7 @@ export function Editor() {
         <ui.Stage />
         <TopBar ui={ui} />
         {ui.Rail && <ui.Rail />}
+        {phase === 'open' && ui.Floating && <ui.Floating />}
         {phase === 'open' && <ui.Capsule />}
         <ui.Status />
         <FailureCard />
@@ -85,7 +87,10 @@ function useCanSave(): boolean {
 }
 
 /** ▾ の項目：保存の間は一時停止（一時停止の間は再開）・中止を先頭に。別名で保存…・元に戻す…は保存の間は押せない。 */
-function saveMenu(state: 'idle' | 'running' | 'paused'): MenuEntry[] {
+function saveMenu(
+  state: 'idle' | 'running' | 'paused',
+  psdExportState?: () => { tooLarge: boolean; exporting: boolean } | null,
+): MenuEntry[] {
   const busy = state !== 'idle';
   const control: MenuEntry[] = busy
     ? [
@@ -96,9 +101,22 @@ function saveMenu(state: 'idle' | 'running' | 'paused'): MenuEntry[] {
         'separator',
       ]
     : [];
+  const psd = psdExportState?.() ?? null;
+  const psdEntries: MenuEntry[] = psd
+    ? [
+        {
+          label: psd.tooLarge ? t.layers.exportPsdTooLarge : t.layers.exportPsdMenu,
+          disabled: busy || psd.exporting || psd.tooLarge,
+          onSelect: () => {
+            void requestExportPsd();
+          },
+        },
+      ]
+    : [];
   return [
     ...control,
     { label: t.saveAs, shortcut: '⌘⇧S', disabled: busy, onSelect: openSaveAs },
+    ...psdEntries,
     'separator',
     { label: t.revert, disabled: busy, onSelect: openRevert },
     { label: t.versions, onSelect: openVersions },
@@ -129,7 +147,7 @@ function RecipeSaveControls() {
 }
 
 /** 主ボタン「保存」（⌘S。進捗はボタンの中。一時停止の間は「一時停止中 42%」）と ▾（このエディタで積んだ保存の操作）。 */
-function SaveControls() {
+function SaveControls({ ui }: { ui: EditorKindUi }) {
   const open = useEditorStore((s) => s.phase === 'open');
   const save = useEditorStore((s) => s.save);
   const slow = useEditorStore((s) => s.save?.slow ?? false);
@@ -172,7 +190,7 @@ function SaveControls() {
             openMenuBelow(
               e.currentTarget,
               t.saveMore,
-              saveMenu(!save ? 'idle' : paused ? 'paused' : 'running'),
+              saveMenu(!save ? 'idle' : paused ? 'paused' : 'running', ui.psdExportState),
             )
           }
         >
@@ -233,7 +251,7 @@ function TopBar({ ui }: { ui: EditorKindUi }) {
           </button>
         </div>
       )}
-      {recipe ? <RecipeSaveControls /> : <SaveControls />}
+      {recipe ? <RecipeSaveControls /> : <SaveControls ui={ui} />}
     </div>
   );
 }
