@@ -2363,6 +2363,41 @@ fn shift_paint_actions(raw: &[Json], dx: i64, dy: i64) -> Result<Vec<Json>, Edit
                         pt.y = ny;
                     }
                 }
+                PaintAction::Retouch {
+                    points, prev_dab, ..
+                } => {
+                    // 絶対座標（points / prev_dab）のみ逆写像し、相対ベクトル（Clone.delta / Heal::Source.delta）は絶対にシフトしない
+                    let fdx = dx
+                        .checked_mul(kura_engine::geom::FIXED_SCALE)
+                        .ok_or_else(|| invalid("修正座標が範囲外です"))?;
+                    let fdy = dy
+                        .checked_mul(kura_engine::geom::FIXED_SCALE)
+                        .ok_or_else(|| invalid("修正座標が範囲外です"))?;
+                    for pt in &mut points.0 {
+                        let nx =
+                            pt.x.checked_add(fdx)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("修正座標が範囲外です"))?;
+                        let ny =
+                            pt.y.checked_add(fdy)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("修正座標が範囲外です"))?;
+                        pt.x = nx;
+                        pt.y = ny;
+                    }
+                    if let Some(pd) = prev_dab {
+                        let nx =
+                            pd.x.checked_add(fdx)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("修正座標が範囲外です"))?;
+                        let ny =
+                            pd.y.checked_add(fdy)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("修正座標が範囲外です"))?;
+                        pd.x = nx;
+                        pd.y = ny;
+                    }
+                }
             }
         }
         let val = serde_json::to_value(&action)

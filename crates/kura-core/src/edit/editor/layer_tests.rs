@@ -3425,3 +3425,221 @@ fn m23_stage2_gradient_on_offset_pixel_layer_shifts_endpoints() {
     discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+/// M23 段 3：`Step::Paint` でオフセット付き画素レイヤーへ `PaintAction::Retouch` を適用するとき、
+/// `points`・`prev_dab`（絶対座標）のみ `(-ox * 256, -oy * 256)` 逆写像され、
+/// `Clone.delta`・`HealMode::Source.delta`（相対ベクトル）は 1 ビットもシフトされないこと。
+#[test]
+fn m23_stage3_retouch_on_offset_pixel_layer_shifts_points_and_prev_dab_but_not_delta() {
+    use kura_engine::geom::FIXED_SCALE;
+    use kura_engine::paint::{
+        BrushShape, FixedPointList, HealMode, RetouchKind, SoftBlendMode, SoftBrush,
+    };
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(48, 48, [10, 20, 30, 255], None),
+        48,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let s = &opened.session;
+
+    let px = env
+        .ok_step(
+            s,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("修正テスト".into()),
+            }],
+        )
+        .created[0];
+    // レイヤーを (+10, +6) へ移動し、キャンバス座標で赤点を描いてからコピースタンプ・指先・ソース修復を送る
+    env.ok_step(
+        s,
+        vec![Step::SetLayerTransform {
+            layer: px,
+            offset: Some(IPoint { x: 10, y: 6 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![pen_stroke(&[(16, 12)], [240, 30, 30, 255], 6)],
+            target_layer: Some(px),
+        }],
+    );
+    assert_eq!(env.sample_rgba(s, 16, 12), [240, 30, 30, 255]);
+
+    let brush = SoftBrush {
+        shape: BrushShape::Circle,
+        size: 6,
+        hardness: 100,
+        spacing: 25,
+    };
+    let clone_delta = IPoint {
+        x: -10 * FIXED_SCALE,
+        y: -4 * FIXED_SCALE,
+    };
+    let heal_delta = IPoint {
+        x: -8 * FIXED_SCALE,
+        y: -2 * FIXED_SCALE,
+    };
+    let clone_act = serde_json::to_value(PaintAction::Retouch {
+        kind: RetouchKind::Clone {
+            delta: clone_delta,
+            flow: 100,
+            blend: SoftBlendMode::Normal,
+        },
+        brush,
+        points: FixedPointList(vec![IPoint {
+            x: 26 * FIXED_SCALE + 128,
+            y: 16 * FIXED_SCALE + 128,
+        }]),
+        carry_rem: 0,
+        skip_first: false,
+        prev_dab: None,
+        frame: 0,
+    })
+    .unwrap();
+    let smudge_cont = serde_json::to_value(PaintAction::Retouch {
+        kind: RetouchKind::Smudge { strength: 50 },
+        brush,
+        points: FixedPointList(vec![
+            IPoint {
+                x: 34 * FIXED_SCALE + 128,
+                y: 16 * FIXED_SCALE + 128,
+            },
+            IPoint {
+                x: 36 * FIXED_SCALE + 128,
+                y: 16 * FIXED_SCALE + 128,
+            },
+        ]),
+        carry_rem: 64,
+        skip_first: true,
+        prev_dab: Some(IPoint {
+            x: 33 * FIXED_SCALE + 128,
+            y: 16 * FIXED_SCALE + 128,
+        }),
+        frame: 0,
+    })
+    .unwrap();
+    let heal_act = serde_json::to_value(PaintAction::Retouch {
+        kind: RetouchKind::Heal {
+            mode: HealMode::Source { delta: heal_delta },
+        },
+        brush,
+        points: FixedPointList(vec![IPoint {
+            x: 40 * FIXED_SCALE + 128,
+            y: 16 * FIXED_SCALE + 128,
+        }]),
+        carry_rem: 0,
+        skip_first: false,
+        prev_dab: None,
+        frame: 0,
+    })
+    .unwrap();
+
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![clone_act, smudge_cont, heal_act],
+            target_layer: Some(px),
+        }],
+    );
+
+    // キャンバス (26, 16) にソース (16, 12) の赤が正しくコピーされていること
+    assert_eq!(env.sample_rgba(s, 26, 16), [240, 30, 30, 255]);
+
+    // 文書内の保存アクションを直接検証：points / prev_dab は (-10*256, -6*256) シフト、delta は完全不変
+    let g = {
+        let ed = editor_of(&env.env(), s).unwrap();
+        let guard = ed.lock_state();
+        guard.as_ref().unwrap().session.head().to_graph()
+    };
+    let paint_node = g
+        .nodes
+        .iter()
+        .find(|n| n.op == "paint.actions")
+        .expect("paint.actions ノードがあるはず");
+    let raw_actions = paint_node.params["actions"].as_array().unwrap();
+    // [0]=pen, [1]=clone, [2]=smudge_cont, [3]=heal
+    let stored_clone: PaintAction = serde_json::from_value(raw_actions[1].clone()).unwrap();
+    let stored_smudge: PaintAction = serde_json::from_value(raw_actions[2].clone()).unwrap();
+    let stored_heal: PaintAction = serde_json::from_value(raw_actions[3].clone()).unwrap();
+
+    match stored_clone {
+        PaintAction::Retouch {
+            kind: RetouchKind::Clone { delta, .. },
+            points,
+            ..
+        } => {
+            assert_eq!(delta, clone_delta, "Clone.delta はシフトしてはならない");
+            assert_eq!(
+                points.0[0],
+                IPoint {
+                    x: 16 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }
+            );
+        }
+        other => panic!("Clone ではない: {other:?}"),
+    }
+    match stored_smudge {
+        PaintAction::Retouch {
+            kind: RetouchKind::Smudge { .. },
+            points,
+            prev_dab,
+            ..
+        } => {
+            assert_eq!(
+                points.0[0],
+                IPoint {
+                    x: 24 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }
+            );
+            assert_eq!(
+                prev_dab,
+                Some(IPoint {
+                    x: 23 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }),
+                "Smudge.prev_dab は絶対座標として逆写像されること"
+            );
+        }
+        other => panic!("Smudge ではない: {other:?}"),
+    }
+    match stored_heal {
+        PaintAction::Retouch {
+            kind:
+                RetouchKind::Heal {
+                    mode: HealMode::Source { delta },
+                },
+            points,
+            ..
+        } => {
+            assert_eq!(
+                delta, heal_delta,
+                "Heal::Source.delta はシフトしてはならない"
+            );
+            assert_eq!(
+                points.0[0],
+                IPoint {
+                    x: 30 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }
+            );
+        }
+        other => panic!("Heal ではない: {other:?}"),
+    }
+
+    close(&env.engine, s);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}

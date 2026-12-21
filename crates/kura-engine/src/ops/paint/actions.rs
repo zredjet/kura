@@ -19,9 +19,10 @@ use crate::op::{
 };
 use crate::ops::util::bad_param;
 use crate::paint::{
-    ActionList, Blend, Brush, BrushShape, Connectivity, FixedPointList, GradientKind, GradientStop,
-    PaintAction, PaintColor, PointList, SoftBlendMode, SoftBrush, SoftTool, Tool, apply_actions,
-    apply_actions_from,
+    ActionList, Blend, BlurSharpenKind, Brush, BrushShape, Connectivity, DodgeBurnKind,
+    FixedPointList, GradientKind, GradientStop, HealMode, MAX_HEAL_BBOX_AREA, PaintAction,
+    PaintColor, PointList, RetouchKind, SoftBlendMode, SoftBrush, SoftTool, SpongeMode, ToneRange,
+    Tool, apply_actions, apply_actions_from,
 };
 use crate::render::region::{Area, Reach, Rects};
 use crate::shape::{Shape, ValueKind};
@@ -97,6 +98,26 @@ impl Target {
                     format!("動作 {i}：フレーム {} はありません（{n} 枚）", a.frame()),
                 ));
             }
+            if let PaintAction::Retouch {
+                kind: RetouchKind::Heal { .. },
+                brush,
+                points,
+                ..
+            } = a
+            {
+                let area = crate::paint::heal::heal_bbox_area(&points.0, *brush, self.w, self.h);
+                if area > MAX_HEAL_BBOX_AREA {
+                    return Err(Issues::one(
+                        Issue::error(
+                            IssueCode::TooLarge,
+                            format!(
+                                "動作 {i}：修復ブラシの対象領域（{area} 画素）が上限（{MAX_HEAL_BBOX_AREA} 画素）を超えています"
+                            ),
+                        )
+                        .param("actions"),
+                    ));
+                }
+            }
             work = work.saturating_add(a.work(self.w, self.h));
             if work > MAX_PAINT_WORK {
                 return Err(Issues::one(
@@ -140,16 +161,16 @@ impl Op for Actions {
     }
 
     fn numeric_for(p: &PaintParams) -> Numeric {
-        // 角度グラデーション（`math::atan2_approx`）を含むときのみ Numeric::Float。
-        // それ以外の動作（Stroke / Fill / SoftStroke / Linear・Radial Gradient）は純整数（Numeric::Exact、`target: "*"`）。
-        if p.actions.iter().any(|a| {
-            matches!(
-                a,
-                PaintAction::Gradient {
-                    kind: GradientKind::Angular,
-                    ..
-                }
-            )
+        // 角度グラデーション（`math::atan2_approx`）または修復ブラシ（`f64` V-cycle Poisson）を含むときのみ Numeric::Float。
+        // それ以外の動作（Stroke / Fill / SoftStroke / Linear・Radial Gradient / Smudge・Clone・DodgeBurn・Sponge・BlurSharpen）は
+        // 純整数（Numeric::Exact、`target: "*"`）。
+        if p.actions.iter().any(|a| match a {
+            PaintAction::Gradient {
+                kind: GradientKind::Angular,
+                ..
+            } => true,
+            PaintAction::Retouch { kind, .. } => kind.uses_float(),
+            _ => false,
         }) {
             Numeric::Float
         } else {
@@ -1001,15 +1022,234 @@ impl Op for Actions {
                     seed: 213,
                 }],
             },
+            // M23 段 3：純整数修正 5 種（指先・コピースタンプ・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ、target: "*"）
+            Example {
+                name: "retouch-smudge-and-clone-rgba8",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Smudge { strength: 75 },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 8,
+                                hardness: 50,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 6 * 256 + 128,
+                                    y: 8 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 18 * 256 + 128,
+                                    y: 12 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Clone {
+                                delta: IPoint {
+                                    x: -10 * 256,
+                                    y: -6 * 256,
+                                },
+                                flow: 80,
+                                blend: SoftBlendMode::Normal,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 7,
+                                hardness: 60,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 20 * 256 + 128,
+                                    y: 14 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 26 * 256 + 128,
+                                    y: 18 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 36,
+                    h: 28,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 220,
+                }],
+            },
+            Example {
+                name: "retouch-dodge-sponge-blur-rgb16",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Retouch {
+                            kind: RetouchKind::DodgeBurn {
+                                kind: DodgeBurnKind::Dodge,
+                                range: ToneRange::Midtones,
+                                exposure: 60,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 7,
+                                hardness: 40,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 6 * 256 + 128,
+                                    y: 6 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 16 * 256 + 128,
+                                    y: 10 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Sponge {
+                                mode: SpongeMode::Desaturate,
+                                flow: 70,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Square,
+                                size: 6,
+                                hardness: 80,
+                                spacing: 30,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 12 * 256 + 128,
+                                    y: 14 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 22 * 256 + 128,
+                                    y: 16 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::BlurSharpen {
+                                kind: BlurSharpenKind::Sharpen,
+                                strength: 80,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 8,
+                                hardness: 50,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 18 * 256 + 128,
+                                    y: 8 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 26 * 256 + 128,
+                                    y: 18 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 32,
+                    h: 24,
+                    fmt: PixelFormat::Rgb16,
+                    seed: 221,
+                }],
+            },
+            // M23 段 3：修復ブラシ（スポット＋ソース、f64 V-cycle Poisson・Numeric::Float）
+            Example {
+                name: "retouch-heal-spot-and-source-rgba8",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Heal {
+                                mode: HealMode::Spot,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 10,
+                                hardness: 70,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 22 * 256 + 128,
+                                    y: 18 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 26 * 256 + 128,
+                                    y: 20 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Heal {
+                                mode: HealMode::Source {
+                                    delta: IPoint {
+                                        x: -16 * 256,
+                                        y: -12 * 256,
+                                    },
+                                },
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 8,
+                                hardness: 80,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![IPoint {
+                                x: 34 * 256 + 128,
+                                y: 24 * 256 + 128,
+                            }]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 48,
+                    h: 36,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 222,
+                }],
+            },
         ]
     }
 
-    // 段 10：範囲（塗りつぶしがなければ同じ位置）と、変わった範囲（筆の外接矩形。塗りつぶしはそのフレーム全体）
+    // 段 10・M23 段 3：非局所動作（Fill / Smudge / Clone / Heal / BlurSharpen）を含めば Global、それ以外は Same
     fn reach(p: &PaintParams, _inputs: &[Shape]) -> Reach {
-        if p.actions
-            .iter()
-            .any(|a| matches!(a, PaintAction::Fill { .. }))
-        {
+        if p.actions.iter().any(PaintAction::is_non_local) {
             Reach::Global
         } else {
             Reach::Same
@@ -1039,13 +1279,11 @@ impl Op for Actions {
             area.union_with(&action_area(act, clip));
             frames.insert(act.frame());
         }
-        // 後ろにある同じ動作のうち、ストロークは画素ごとの関数なので広げない。塗りつぶしは中身で範囲が決まるので、
-        // 変わったフレームのものはそのフレーム全体
+        // 後ろにある同じ動作のうち、画素ごとの関数（Stroke/SoftStroke/Gradient/DodgeBurn/Sponge）は広げない。
+        // 非局所動作（Fill/Smudge/Clone/Heal/BlurSharpen）は上流の変化が他画素へ波及するため、変わったフレーム全体へ保守拡大する。
         for act in b.iter_from(b.len() - tail) {
-            if let PaintAction::Fill { frame, .. } = act
-                && frames.contains(frame)
-            {
-                area.union_with(&Area::whole_frame(*frame));
+            if act.is_non_local() && frames.contains(&act.frame()) {
+                area.union_with(&Area::whole_frame(act.frame()));
             }
         }
         area
@@ -1133,6 +1371,41 @@ fn action_area(act: &PaintAction, clip: IRect) -> Area {
                 start = end - 1;
             }
             Area::frame(*frame, rects)
+        }
+        PaintAction::Retouch {
+            kind,
+            brush,
+            points,
+            frame,
+            ..
+        } => {
+            if matches!(kind, RetouchKind::Heal { .. }) {
+                let mut rects = Rects::new();
+                if let Some(r) =
+                    crate::paint::soft_brush::soft_stroke_bounds(&points.0, *brush, clip)
+                {
+                    rects.push(r);
+                }
+                Area::frame(*frame, rects)
+            } else {
+                let pts = &points.0;
+                let chunk = pts.len().div_ceil(STROKE_PIECES).max(STROKE_PIECE_MIN);
+                let mut rects = Rects::new();
+                let mut start = 0;
+                while start < pts.len() {
+                    let end = start.saturating_add(chunk + 1).min(pts.len());
+                    if let Some(r) =
+                        crate::paint::soft_brush::soft_stroke_bounds(&pts[start..end], *brush, clip)
+                    {
+                        rects.push(r);
+                    }
+                    if end == pts.len() {
+                        break;
+                    }
+                    start = end - 1;
+                }
+                Area::frame(*frame, rects)
+            }
         }
     }
 }
@@ -1303,7 +1576,8 @@ mod tests {
             PaintAction::Stroke { brush, .. } => *brush,
             PaintAction::Fill { .. }
             | PaintAction::SoftStroke { .. }
-            | PaintAction::Gradient { .. } => unreachable!(),
+            | PaintAction::Gradient { .. }
+            | PaintAction::Retouch { .. } => unreachable!(),
         }
     }
 
