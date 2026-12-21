@@ -339,6 +339,10 @@ pub trait Decoder: Send + Sync {
     }
     /// この形式を読めるか。
     fn can_decode(&self, format: &str) -> bool;
+    /// この形式で `DecodeOptions::layer` による個別レイヤー読み出しに対応しているか（既定は偽。M22 段 3）。
+    fn supports_layer_decode(&self, _format: &str) -> bool {
+        false
+    }
     /// 形 `shape`（[`Decoder::shape`] の結果）の値を読む間に、読んだ値のほかに使う作業領域の見積もり（バイト。§12 の
     /// メモリの予算。読む前に予算を確保するのに使う）。既定は値の 1 倍（展開した行・平面を値に写す実装が多いので、分からない
     /// ものは写しを 1 つ持つとみなす）。それより多く持つデコーダ（JPEG のプログレッシブ・ImageIO）が上書きする。
@@ -416,6 +420,86 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Value, EngineError> {
         let mut src = BufReader::new(std::fs::File::open(path)?);
         self.decode(&mut src, format, opts, limits, mon)
+    }
+    /// 同一の読み口から複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
+    /// 既定実装は各 `DecodeOptions` ごとに先頭へシークして [`Decoder::shape_monitored`] を順に呼ぶフォールバック。
+    /// 返す列は `opts` と同じ長さ・順序で、個別に [`Decoder::shape`] を呼んだ結果と一致すること。
+    fn shapes_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        let mut out = Vec::with_capacity(opts.len());
+        for o in opts {
+            if mon.canceled() {
+                return Err(EngineError::Canceled);
+            }
+            src.rewind()?;
+            out.push(self.shape_monitored(src, format, o, limits, mon)?);
+        }
+        Ok(out)
+    }
+    /// [`Decoder::shapes_batch`] のファイルパス版。既定実装は各 `DecodeOptions` ごとに
+    /// [`Decoder::shape_file_monitored`] を呼ぶ（1 パス読みに対応するデコーダはファイルを 1 回だけ開いて上書きする）。
+    fn shapes_file_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        let mut out = Vec::with_capacity(opts.len());
+        for o in opts {
+            if mon.canceled() {
+                return Err(EngineError::Canceled);
+            }
+            out.push(self.shape_file_monitored(path, format, o, limits, mon)?);
+        }
+        Ok(out)
+    }
+    /// 同一の読み口から複数の [`DecodeOptions`] に対応する値を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
+    /// 既定実装は各 `DecodeOptions` ごとに先頭へシークして [`Decoder::decode`] を順に呼ぶフォールバック。
+    /// 返す各値は個別に [`Decoder::decode`] を呼んだ結果と 1 ビット完全一致すること（E74・E29 契約）。
+    fn decode_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        let mut out = Vec::with_capacity(opts.len());
+        for o in opts {
+            if mon.canceled() {
+                return Err(EngineError::Canceled);
+            }
+            src.rewind()?;
+            out.push(self.decode(src, format, o, limits, mon)?);
+        }
+        Ok(out)
+    }
+    /// [`Decoder::decode_batch`] のファイルパス版。既定実装は各 `DecodeOptions` ごとに
+    /// [`Decoder::decode_file`] を呼ぶ（1 パス読みに対応するデコーダはファイルを 1 回だけ開いて上書きする）。
+    fn decode_file_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        let mut out = Vec::with_capacity(opts.len());
+        for o in opts {
+            if mon.canceled() {
+                return Err(EngineError::Canceled);
+            }
+            out.push(self.decode_file(path, format, o, limits, mon)?);
+        }
+        Ok(out)
     }
     /// この形式を、値を丸ごと持たずに流して読むか（M13 段 2。偽なら [`Decoder::decode_stream`] の既定は全体を読んでから
     /// 流す）。
@@ -891,6 +975,13 @@ impl CodecSet {
     ) -> Result<(&Arc<dyn Decoder>, Shape), EngineError> {
         let mut last = EngineError::Unsupported(format!("{format} を読めません"));
         for d in self.decoders_for(format) {
+            if opts.layer.is_some() && !d.supports_layer_decode(format) {
+                last = EngineError::Unsupported(format!(
+                    "デコーダ {} はレイヤー指定読み出しに対応していません",
+                    d.id()
+                ));
+                continue;
+            }
             match contain(d.id(), Stage::Decode, || {
                 input.shape(d.as_ref(), format, opts, limits, mon)
             }) {
@@ -900,6 +991,79 @@ impl CodecSet {
             }
         }
         Err(last)
+    }
+
+    /// 段の順に `shapes_batch` を試し、扱えないと答えたもの（`Unsupported`）は次へ回す。
+    fn pick_batch(
+        &self,
+        input: &mut Input<'_>,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<(&Arc<dyn Decoder>, Vec<Shape>), EngineError> {
+        let wants_layer = opts.iter().any(|o| o.layer.is_some());
+        let mut last = EngineError::Unsupported(format!("{format} を読めません"));
+        for d in self.decoders_for(format) {
+            if wants_layer && !d.supports_layer_decode(format) {
+                last = EngineError::Unsupported(format!(
+                    "デコーダ {} はレイヤー指定読み出しに対応していません",
+                    d.id()
+                ));
+                continue;
+            }
+            if opts.is_empty() {
+                return Ok((d, Vec::new()));
+            }
+            match contain(d.id(), Stage::Decode, || {
+                input.shapes_batch(d.as_ref(), format, opts, limits, mon)
+            }) {
+                Ok(shapes) => {
+                    if shapes.len() != opts.len() {
+                        return Err(EngineError::Decode {
+                            codec: d.id().to_string(),
+                            message: "一括形取得の件数が要求と一致しません".into(),
+                        });
+                    }
+                    return Ok((d, shapes));
+                }
+                Err(e @ EngineError::Unsupported(_)) => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    /// 同一の読み口から複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3）。
+    pub fn shapes_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+    ) -> Result<(Vec<Shape>, &'static str), EngineError> {
+        let (d, shapes) =
+            self.pick_batch(&mut Input::Reader(src), format, opts, limits, &NoMonitor)?;
+        for s in &shapes {
+            limits.check(s).map_err(EngineError::Limit)?;
+        }
+        Ok((shapes, d.id()))
+    }
+
+    /// 同一のファイルから複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3）。
+    pub fn shapes_path_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<(Vec<Shape>, &'static str), EngineError> {
+        let (d, shapes) = self.pick_batch(&mut Input::Path(path), format, opts, limits, mon)?;
+        for s in &shapes {
+            limits.check(s).map_err(EngineError::Limit)?;
+        }
+        Ok((shapes, d.id()))
     }
 
     /// 読み口の形（ヘッダだけ）。段の順に試し、読めたデコーダの識別子と、上限で確かめた形を返す。
@@ -956,6 +1120,12 @@ impl CodecSet {
         let Some(d) = decoders.first() else {
             return Err(EngineError::Unsupported(format!("{format} を読めません")));
         };
+        if opts.layer.is_some() && !d.supports_layer_decode(format) {
+            return Err(EngineError::Unsupported(format!(
+                "デコーダ {} はレイヤー指定読み出しに対応していません",
+                d.id()
+            )));
+        }
         let shape = contain(d.id(), Stage::Decode, || {
             d.shape_file_monitored(path, format, opts, limits, mon)
         })?;
@@ -1053,6 +1223,81 @@ impl CodecSet {
         mon: &dyn Monitor,
     ) -> Result<(Value, DecodeStamp), EngineError> {
         self.decode_any(&mut Input::Path(path), format, opts, limits, mon)
+    }
+
+    /// 段の順に 1 パス一括で読む（読み口かパス）。
+    fn decode_any_batch(
+        &self,
+        input: &mut Input<'_>,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<(Value, DecodeStamp)>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut last = EngineError::Unsupported(format!("{format} を読めません"));
+        for d in self.decoders_for(format) {
+            match decode_batch_one(d, input, format, opts, limits, mon) {
+                Err(e @ EngineError::Unsupported(_)) => last = e,
+                other => return other,
+            }
+        }
+        Err(last)
+    }
+
+    /// 同一の読み口から複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
+    /// 各要素の `(Value, DecodeStamp)` は個別 [`CodecSet::decode`] と 1 ビット完全一致する。
+    pub fn decode_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<(Value, DecodeStamp)>, EngineError> {
+        self.decode_any_batch(&mut Input::Reader(src), format, opts, limits, mon)
+    }
+
+    /// 同一のファイルから複数の [`DecodeOptions`] を 1 パスで読む（[`CodecSet::decode_batch`] のパス版。M22 段 3）。
+    pub fn decode_path_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<(Value, DecodeStamp)>, EngineError> {
+        self.decode_any_batch(&mut Input::Path(path), format, opts, limits, mon)
+    }
+
+    /// 記録した識別子のデコーダ（旧版を含む）で同一読み口から複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3）。
+    pub fn decode_with_batch(
+        &self,
+        id: &str,
+        src: &mut dyn ReadSeek,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<(Value, DecodeStamp)>, EngineError> {
+        let d = self.recorded_decoder(id, format)?;
+        decode_batch_one(d, &mut Input::Reader(src), format, opts, limits, mon)
+    }
+
+    /// 記録した識別子のデコーダ（旧版を含む）で同一ファイルから複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3）。
+    pub fn decode_with_path_batch(
+        &self,
+        id: &str,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<(Value, DecodeStamp)>, EngineError> {
+        let d = self.recorded_decoder(id, format)?;
+        decode_batch_one(d, &mut Input::Path(path), format, opts, limits, mon)
     }
 
     /// 記録した識別子のデコーダ（旧版を含む）でファイルを読む（[`CodecSet::decode_with`] のパスの版）。
@@ -1494,6 +1739,40 @@ impl Input<'_> {
             Input::Path(path) => d.decode_file(path, format, opts, limits, mon),
         }
     }
+
+    fn shapes_batch(
+        &mut self,
+        d: &dyn Decoder,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        match self {
+            Input::Reader(src) => {
+                src.rewind()?;
+                d.shapes_batch(&mut **src, format, opts, limits, mon)
+            }
+            Input::Path(path) => d.shapes_file_batch(path, format, opts, limits, mon),
+        }
+    }
+
+    fn decode_batch(
+        &mut self,
+        d: &dyn Decoder,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        match self {
+            Input::Reader(src) => {
+                src.rewind()?;
+                d.decode_batch(&mut **src, format, opts, limits, mon)
+            }
+            Input::Path(path) => d.decode_file_batch(path, format, opts, limits, mon),
+        }
+    }
 }
 
 /// 1 つのデコーダで読む：形を上限で確かめてから中身を読み、ヘッダと中身が合うか確かめる。
@@ -1505,6 +1784,12 @@ fn decode_one(
     limits: &Limits,
     mon: &dyn Monitor,
 ) -> Result<(Value, DecodeStamp), EngineError> {
+    if opts.layer.is_some() && !d.supports_layer_decode(format) {
+        return Err(EngineError::Unsupported(format!(
+            "デコーダ {} はレイヤー指定読み出しに対応していません",
+            d.id()
+        )));
+    }
     let shape = contain(d.id(), Stage::Decode, || {
         input.shape(d.as_ref(), format, opts, limits, mon)
     })?;
@@ -1529,6 +1814,71 @@ fn decode_one(
             env: d.env(),
         },
     ))
+}
+
+/// 1 つのデコーダで複数 `DecodeOptions` を 1 パスで読む（[`decode_one`] の一括版。各要素の契約は完全一致）。
+fn decode_batch_one(
+    d: &Arc<dyn Decoder>,
+    input: &mut Input<'_>,
+    format: &str,
+    opts: &[DecodeOptions],
+    limits: &Limits,
+    mon: &dyn Monitor,
+) -> Result<Vec<(Value, DecodeStamp)>, EngineError> {
+    if opts.is_empty() {
+        return Ok(Vec::new());
+    }
+    if opts.iter().any(|o| o.layer.is_some()) && !d.supports_layer_decode(format) {
+        return Err(EngineError::Unsupported(format!(
+            "デコーダ {} はレイヤー指定読み出しに対応していません",
+            d.id()
+        )));
+    }
+    let shapes = contain(d.id(), Stage::Decode, || {
+        input.shapes_batch(d.as_ref(), format, opts, limits, mon)
+    })?;
+    if shapes.len() != opts.len() {
+        return Err(EngineError::Decode {
+            codec: d.id().to_string(),
+            message: "一括形取得の件数が要求と一致しません".into(),
+        });
+    }
+    for shape in &shapes {
+        limits.check(shape).map_err(EngineError::Limit)?;
+    }
+    let values = contain(d.id(), Stage::Decode, || {
+        input.decode_batch(d.as_ref(), format, opts, limits, mon)
+    })?;
+    if values.len() != opts.len() {
+        return Err(EngineError::Decode {
+            codec: d.id().to_string(),
+            message: "一括読み込みの件数が要求と一致しません".into(),
+        });
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for (shape, value) in shapes.iter().zip(values) {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        if !shape.admits(&value.shape()) {
+            return Err(EngineError::Decode {
+                codec: d.id().to_string(),
+                message: "ヘッダと中身の大きさが合いません".into(),
+            });
+        }
+        let value_digest = value.digest()?;
+        out.push((
+            value,
+            DecodeStamp {
+                codec: d.id().to_string(),
+                tier: d.tier(),
+                reproducible: d.reproducible(),
+                value_digest,
+                env: d.env(),
+            },
+        ));
+    }
+    Ok(out)
 }
 
 /// 流して読む元（読み口か、ファイルのパス）。

@@ -302,6 +302,7 @@ impl<'s> AudioEditor<'s> {
                 item_id: item,
                 viewport: Viewport::Audio(vp.clone()),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .map_err(|e| format!("開けません: {e}"))?;

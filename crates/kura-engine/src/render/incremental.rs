@@ -142,6 +142,7 @@ impl Engine {
         Ok(Plan {
             rules: snap.head.rules,
             inputs,
+            input_files: super::input_files_of(&snap.head.inputs),
             nodes,
             outputs,
             primary: primary_input(&snap.head.inputs),

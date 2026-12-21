@@ -163,6 +163,7 @@ impl Env {
                 item_id,
                 viewport,
                 from_draft,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -375,6 +376,7 @@ fn closing_the_library_closes_the_editor() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -777,6 +779,7 @@ fn opening_respects_the_budget() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(matches!(r, Err(EditorError::TooLarge(_))), "{r:?}");
@@ -797,6 +800,7 @@ fn opening_respects_the_budget() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(matches!(r, Err(EditorError::Busy(_))), "{r:?}");
@@ -824,6 +828,7 @@ fn open_refuses_other_kinds_and_replaces_the_previous_editor() {
             item_id: 999,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(matches!(r, Err(EditorError::NotFound(_))), "{r:?}");
@@ -842,6 +847,7 @@ fn open_refuses_other_kinds_and_replaces_the_previous_editor() {
                 item_id: id,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         );
         assert!(
@@ -1614,6 +1620,7 @@ fn refused_open(env: &EditorEnv<'_>, item_id: i64, from_draft: bool) -> EditorEr
             item_id,
             viewport: Viewport::whole(),
             from_draft,
+            flatten_layers: false,
         },
     ) {
         Ok(_) => panic!("前の保存が終わっていないのに開けた"),
@@ -1851,6 +1858,7 @@ fn a_paused_save_still_refuses_opening_after_a_restart() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: true,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -1913,6 +1921,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -1930,6 +1939,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -2343,6 +2353,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: true,
+            flatten_layers: false,
         },
         recipe,
     )
@@ -2426,6 +2437,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
         recipe + 100,
     )
@@ -2477,6 +2489,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         item_id,
         viewport: Viewport::whole(),
         from_draft: false,
+        flatten_layers: false,
     };
     let sample = open_recipe(&env.env(), &req(id), recipe).unwrap();
     let ops: Vec<(&str, Json)> = sample
@@ -4387,6 +4400,7 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
             item_id: id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
         preset_id,
     )

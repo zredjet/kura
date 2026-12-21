@@ -184,7 +184,8 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         promote_working_color_space: Option<WorkingColorSpace>,
     },
-    /// どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。
+    /// どのノード・出力からも参照されていない入力スロット（未使用の追加 `Primary` を含む）を取り除く。
+    /// ただし `Primary` が 1 つも参照されていない場合も先頭の `Primary` 1 つだけは保護する（M22 段 3）。
     RemoveUnusedInputs {},
     /// 有効か無効かを替える。
     SetEnabled { node: NodeId, enabled: bool },

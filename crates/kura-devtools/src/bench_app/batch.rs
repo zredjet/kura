@@ -567,6 +567,7 @@ fn editor_matches(
                 item_id: item,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .map_err(|e| format!("{name} を開けません: {e}"))?;

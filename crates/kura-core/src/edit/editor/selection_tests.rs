@@ -74,6 +74,7 @@ impl SelEnv {
                 item_id,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -577,6 +578,7 @@ fn selection_rejects_audio_and_frames_without_panic() {
             item_id: wav_id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();

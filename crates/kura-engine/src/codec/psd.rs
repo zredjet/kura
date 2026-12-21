@@ -15,7 +15,9 @@
 //! - 解像度（1005）・ICC（1039）・EXIF（1058）を運ぶ。画素は表示のとおりに保存されているので向きは当てず、EXIF の向きは 1 にする。
 //!   インデックスの透明の番号（1047）はパレットのアルファを 0 にする。
 
-use std::io::SeekFrom;
+use std::fs::File;
+use std::io::{BufReader, SeekFrom};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::codec::{Decoder, ReadSeek, Tier, exif, try_vec};
@@ -25,6 +27,14 @@ use crate::limits::Limits;
 use crate::monitor::Monitor;
 use crate::shape::{Dim, Shape};
 use crate::value::{Image, ImageMeta, Palette, PixelFormat, RasterBuilder, Value};
+
+#[path = "psd_layers.rs"]
+mod psd_layers;
+pub use psd_layers::{
+    MAX_PSD_GROUP_DEPTH, PsdGroupInfo, PsdLayerDocument, PsdLayerInfo, PsdLayerWarning,
+    PsdMaskInfo, PsdTreeNode, PsdUnsupportedKind, inspect_layers, inspect_layers_path,
+    psd_blend_key_to_mode, sanitize_layer_name,
+};
 
 /// PSD・PSB の読み取り。
 pub struct PsdCodec;
@@ -472,13 +482,25 @@ impl Decoder for PsdCodec {
         format == "psd"
     }
 
+    fn supports_layer_decode(&self, format: &str) -> bool {
+        format == "psd"
+    }
+
+    fn file_work_bytes(&self, _format: &str, shape: &Shape, len: u64) -> u64 {
+        len.saturating_add(shape.value_bytes())
+    }
+
     fn shape(
         &self,
         src: &mut dyn ReadSeek,
         _format: &str,
-        _opts: &DecodeOptions,
+        opts: &DecodeOptions,
         limits: &Limits,
     ) -> Result<Shape, EngineError> {
+        if let Some(ld) = opts.layer {
+            let parsed = psd_layers::parse_layered_psd(src, limits)?;
+            return parsed.layer_shape(ld);
+        }
         let hd = header(src, limits)?;
         Ok(Shape::Image {
             w: Dim::Exact(u64::from(hd.w)),
@@ -491,89 +513,154 @@ impl Decoder for PsdCodec {
         &self,
         src: &mut dyn ReadSeek,
         _format: &str,
-        _opts: &DecodeOptions,
+        opts: &DecodeOptions,
         limits: &Limits,
         mon: &dyn Monitor,
     ) -> Result<Value, EngineError> {
-        let hd = header(src, limits)?;
-        let used = usize::from(hd.color_channels) + usize::from(hd.alpha);
-        let planes = read_planes(src, &hd, used, limits, mon)?;
-        let (w, h) = (hd.w as usize, hd.h as usize);
-        let row = (w * hd.depth as usize).div_ceil(8);
-        let palette = hd.palette.clone().map(|colors| Palette { colors });
-        // 白の下塗りか（下塗りした色でしか成り立たない条件が、全部の画素で成り立つか）
-        let matted = hd.alpha && {
-            let sixteen = hd.depth == 16;
-            let max: u32 = if sixteen { 65_535 } else { 255 };
-            let sample = |c: usize, i: usize| -> u32 {
-                if sixteen {
-                    u32::from(be16(&planes[c][i * 2..]))
-                } else {
-                    u32::from(planes[c][i])
-                }
-            };
-            (0..w * h).all(|i| {
-                let a = sample(used - 1, i);
-                (0..used - 1).all(|c| sample(c, i) >= max - a)
-            })
+        if let Some(ld) = opts.layer {
+            let parsed = psd_layers::parse_layered_psd(src, limits)?;
+            return parsed.decode_layer(src, ld, limits, mon);
+        }
+        decode_flat(src, limits, mon)
+    }
+
+    fn shapes_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        _format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        psd_layers::shapes_batch_impl(src, opts, limits, mon)
+    }
+
+    fn shapes_file_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut src = BufReader::new(File::open(path)?);
+        self.shapes_batch(&mut src, format, opts, limits, mon)
+    }
+
+    fn decode_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        _format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        psd_layers::decode_batch_impl(src, opts, limits, mon)
+    }
+
+    fn decode_file_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut src = BufReader::new(File::open(path)?);
+        self.decode_batch(&mut src, format, opts, limits, mon)
+    }
+}
+
+/// 合成済み平坦画像（`opts.layer == None`）の既存デコード本体（1 ビット後方互換）。
+fn decode_flat(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+    mon: &dyn Monitor,
+) -> Result<Value, EngineError> {
+    let hd = header(src, limits)?;
+    let used = usize::from(hd.color_channels) + usize::from(hd.alpha);
+    let planes = read_planes(src, &hd, used, limits, mon)?;
+    let (w, h) = (hd.w as usize, hd.h as usize);
+    let row = (w * hd.depth as usize).div_ceil(8);
+    let palette = hd.palette.clone().map(|colors| Palette { colors });
+    // 白の下塗りか（下塗りした色でしか成り立たない条件が、全部の画素で成り立つか）
+    let matted = hd.alpha && {
+        let sixteen = hd.depth == 16;
+        let max: u32 = if sixteen { 65_535 } else { 255 };
+        let sample = |c: usize, i: usize| -> u32 {
+            if sixteen {
+                u32::from(be16(&planes[c][i * 2..]))
+            } else {
+                u32::from(planes[c][i])
+            }
         };
-        let mut b = RasterBuilder::new(hd.w, hd.h, hd.fmt, palette)?;
-        let bpp = hd.fmt.bytes_per_pixel();
-        let mut out = vec![0u8; w * bpp];
-        for y in 0..h {
-            match hd.mode {
-                Mode::Bitmap => {
-                    for x in 0..w {
-                        let bit = (planes[0][y * row + x / 8] >> (7 - x % 8)) & 1;
-                        out[x] = if bit == 1 { 0 } else { 255 };
-                    }
+        (0..w * h).all(|i| {
+            let a = sample(used - 1, i);
+            (0..used - 1).all(|c| sample(c, i) >= max - a)
+        })
+    };
+    let mut b = RasterBuilder::new(hd.w, hd.h, hd.fmt, palette)?;
+    let bpp = hd.fmt.bytes_per_pixel();
+    let mut out = vec![0u8; w * bpp];
+    for y in 0..h {
+        match hd.mode {
+            Mode::Bitmap => {
+                for x in 0..w {
+                    let bit = (planes[0][y * row + x / 8] >> (7 - x % 8)) & 1;
+                    out[x] = if bit == 1 { 0 } else { 255 };
                 }
-                Mode::Indexed => out.copy_from_slice(&planes[0][y * row..(y + 1) * row]),
-                Mode::Gray | Mode::Rgb => {
-                    let sixteen = hd.depth == 16;
-                    let max: u32 = if sixteen { 65_535 } else { 255 };
-                    for x in 0..w {
-                        let sample = |c: usize| -> u32 {
-                            if sixteen {
-                                u32::from(be16(&planes[c][y * row + x * 2..]))
+            }
+            Mode::Indexed => out.copy_from_slice(&planes[0][y * row..(y + 1) * row]),
+            Mode::Gray | Mode::Rgb => {
+                let sixteen = hd.depth == 16;
+                let max: u32 = if sixteen { 65_535 } else { 255 };
+                for x in 0..w {
+                    let sample = |c: usize| -> u32 {
+                        if sixteen {
+                            u32::from(be16(&planes[c][y * row + x * 2..]))
+                        } else {
+                            u32::from(planes[c][y * row + x])
+                        }
+                    };
+                    let a = hd.alpha.then(|| sample(used - 1));
+                    for c in 0..used {
+                        let mut v = sample(c);
+                        if let Some(a) = a
+                            && matted
+                            && c < used - 1
+                        {
+                            // 白の下塗りを戻す
+                            v = if a == 0 {
+                                0
                             } else {
-                                u32::from(planes[c][y * row + x])
-                            }
-                        };
-                        let a = hd.alpha.then(|| sample(used - 1));
-                        for c in 0..used {
-                            let mut v = sample(c);
-                            if let Some(a) = a
-                                && matted
-                                && c < used - 1
-                            {
-                                // 白の下塗りを戻す
-                                v = if a == 0 {
-                                    0
-                                } else {
-                                    let base = v.saturating_sub(max - a);
-                                    ((u64::from(base) * u64::from(max) + u64::from(a) / 2)
-                                        / u64::from(a))
-                                    .min(u64::from(max)) as u32
-                                };
-                            }
-                            if sixteen {
-                                out[(x * used + c) * 2..(x * used + c) * 2 + 2]
-                                    .copy_from_slice(&(v as u16).to_le_bytes());
-                            } else {
-                                out[x * used + c] = v as u8;
-                            }
+                                let base = v.saturating_sub(max - a);
+                                ((u64::from(base) * u64::from(max) + u64::from(a) / 2)
+                                    / u64::from(a))
+                                .min(u64::from(max)) as u32
+                            };
+                        }
+                        if sixteen {
+                            out[(x * used + c) * 2..(x * used + c) * 2 + 2]
+                                .copy_from_slice(&(v as u16).to_le_bytes());
+                        } else {
+                            out[x * used + c] = v as u8;
                         }
                     }
                 }
             }
-            b.push_row(&out)?;
         }
-        Ok(Value::Image(Arc::new(Image {
-            px: b.finish()?,
-            meta: hd.meta,
-        })))
+        b.push_row(&out)?;
     }
+    Ok(Value::Image(Arc::new(Image {
+        px: b.finish()?,
+        meta: hd.meta,
+    })))
 }
 
 #[cfg(test)]

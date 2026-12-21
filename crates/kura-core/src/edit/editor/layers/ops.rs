@@ -229,9 +229,16 @@ fn detach_unit(
     }
 
     // 切り離した単位が元の prev（他レイヤーの内部ノード等）を宙ぶらりん参照し続けないよう中立ポートへ退避する
-    rewire_entry_ports(g, &unit.entry_ports, PortRef::Input { id: InputId(0) })?;
+    rewire_entry_ports(g, &unit.entry_ports, neutral_input_port(g))?;
 
     Ok((unit, layer.chain, layer.index_in_chain))
+}
+
+/// 文書内の有効な入力スロットから仮配線用の中立入力ポートを得る（`InputId(0)` が剪定済みでも安全）。
+fn neutral_input_port(g: &Graph) -> PortRef {
+    PortRef::Input {
+        id: g.inputs.first().map_or(InputId(0), |s| s.id),
+    }
 }
 
 /// 切り離された（または新規作成した）`unit` を `target` の鎖の `at` 番目（`0..=items.len()`）へ接続する。
@@ -637,7 +644,7 @@ pub(in crate::edit::editor) fn add_pixel_layer(
         blank_params_json(w, h, fmt),
         None,
     )?;
-    let dummy_prev = PortRef::Input { id: InputId(0) };
+    let dummy_prev = neutral_input_port(&g);
     let blend_id = push_node(
         &mut g,
         "layer.blend",
@@ -807,7 +814,7 @@ pub(super) fn add_image_layer_by_hash(
             id
         };
 
-        let dummy_prev = PortRef::Input { id: InputId(0) };
+        let dummy_prev = neutral_input_port(&g);
         let blend_id = push_node(
             &mut g,
             "layer.blend",
@@ -901,7 +908,7 @@ pub(in crate::edit::editor) fn add_adjustment_layer(
     }
     let composite = validate_target_for_insert(&mut g, st.output, target, blank_spec, 0)?;
 
-    let dummy_prev = PortRef::Input { id: InputId(0) };
+    let dummy_prev = neutral_input_port(&g);
     let op_id = push_node(&mut g, &op, v, vec![dummy_prev], params, None)?;
     let mut entry_ports = vec![(op_id, 0)];
     let mut unit_nodes = BTreeSet::from([op_id]);
@@ -981,7 +988,7 @@ pub(in crate::edit::editor) fn add_group_layer(
     let mut g = st.session.head().to_graph();
     let composite = validate_target_for_insert(&mut g, st.output, target, blank_spec, 0)?;
 
-    let dummy_prev = PortRef::Input { id: InputId(0) };
+    let dummy_prev = neutral_input_port(&g);
     let (group_id, unit) = if pass_through {
         let gid = push_node(
             &mut g,
@@ -1387,7 +1394,7 @@ pub(in crate::edit::editor) fn group_layers(
     } else {
         LayerComposite::Over
     };
-    let dummy_prev = PortRef::Input { id: InputId(0) };
+    let dummy_prev = neutral_input_port(&g);
     let (group_id, group_unit) = if pass_through {
         let gid = push_node(
             &mut g,
@@ -2847,7 +2854,7 @@ fn ensure_downstream_identity_for_insert(
                     no_chain_msg,
                     non_identity_msg,
                 )?;
-            } else if plan.space_chain(output).is_none() {
+            } else if plan.spine_space_chain(output).is_none() {
                 return Err(invalid(no_chain_msg));
             }
         }

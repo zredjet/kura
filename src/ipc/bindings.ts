@@ -81,8 +81,11 @@ export const commands = {
 	itemAssetSettingsSet: (ids: number[], patch: AssetSettingsPatchDto) => typedError<number, AppError>(__TAURI_INVOKE("item_asset_settings_set", { ids, patch })),
 	/**  アニメの帯の情報。帯がまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
 	itemAnimGet: (itemId: number) => typedError<AnimDto, AppError>(__TAURI_INVOKE("item_anim_get", { itemId })),
-	/**  エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば、下書きの文書と土台で開く。画像と音声。 */
-	editOpen: (itemId: number, viewport: EditViewportDto, fromDraft: boolean | null) => typedError<EditOpenedDto_Serialize, AppError>(__TAURI_INVOKE("edit_open", { itemId, viewport, fromDraft })),
+	/**
+	 *  エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば、下書きの文書と土台で開く。
+	 *  `flattenLayers` が真なら PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像として開く（M22 段 3）。画像と音声。
+	 */
+	editOpen: (itemId: number, viewport: EditViewportDto, fromDraft: boolean | null, flattenLayers: boolean | null) => typedError<EditOpenedDto_Serialize, AppError>(__TAURI_INVOKE("edit_open", { itemId, viewport, fromDraft, flattenLayers })),
 	/**
 	 *  レシピ `recipe` の見本のモードでアイテム `itemId` を開く（M14 段 7。見本の元にレシピを継ぎ足す。下書きは置かず・開かず、
 	 *  アイテムに保存しない。N → 1 のレシピ・当てられないレシピは Invalid）。
@@ -1214,8 +1217,29 @@ export type CreditsTextDto = {
 	warnings: number,
 };
 
-/**  読み方の設定（出力に効くので文書に入れる）。形式ごとの項目は段 2 以降で足す。 */
-export type DecodeOptions = Record<string, never>;
+/**
+ *  読み方の設定（出力に効くので文書に入れる）。
+ *  既定値（`layer: None`）の正規 JSON は `{}` のまま不変（M22 段 3 後方互換）。
+ */
+export type DecodeOptions = DecodeOptions_Serialize | DecodeOptions_Deserialize;
+
+/**
+ *  読み方の設定（出力に効くので文書に入れる）。
+ *  既定値（`layer: None`）の正規 JSON は `{}` のまま不変（M22 段 3 後方互換）。
+ */
+export type DecodeOptions_Deserialize = {
+	/**  レイヤー展開読み込み用の個別レイヤー指定（`None` は従来の合成済み平坦デコード）。 */
+	layer?: LayerDecode | null,
+};
+
+/**
+ *  読み方の設定（出力に効くので文書に入れる）。
+ *  既定値（`layer: None`）の正規 JSON は `{}` のまま不変（M22 段 3 後方互換）。
+ */
+export type DecodeOptions_Serialize = {
+	/**  レイヤー展開読み込み用の個別レイヤー指定（`None` は従来の合成済み平坦デコード）。 */
+	layer?: LayerDecode | null,
+};
 
 /**  URL の判定の結果。 */
 export type DetectionDto = {
@@ -1879,6 +1903,19 @@ export type EditImageViewportDto = {
 	focus: number | null,
 };
 
+/**  PSD / Aseprite レイヤー展開時の未対応要素警告 DTO（M22 段 3。docs/editing.md §22.4）。 */
+export type EditLayerImportWarningDto = {
+	/**
+	 *  未対応要素の種別コード（`textLayer`・`smartObject`・`vectorMask`・`layerEffects`・
+	 *  `adjustmentOrFillLayer`・`blendMode`・`otherAttribute`）。
+	 */
+	kind: string,
+	/**  対象レイヤー名（文書全体に関わる場合は null）。 */
+	layerName: string | null,
+	/**  利用者向けの日本語説明。 */
+	message: string,
+};
+
 /**  拡大縮小の補間指定（M22 段 2）。 */
 export type EditLayerInterpolationDto = "auto" | "smooth" | "nearest";
 
@@ -2074,6 +2111,10 @@ export type EditOpenedDto_Deserialize = {
 	result: EditStepResultDto_Deserialize,
 	/**  レシピの見本のモードで開いた（`edit_open_recipe`）。 */
 	recipe: EditRecipeDto_Deserialize | null,
+	/**  PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 3）。 */
+	layersUnfolded: boolean,
+	/**  レイヤー展開時に検出した未対応要素警告（M22 段 3。空なら問題なし）。 */
+	layerImportWarnings: EditLayerImportWarningDto[],
 };
 
 /**  開いた結果。 */
@@ -2095,6 +2136,10 @@ export type EditOpenedDto_Serialize = {
 	result: EditStepResultDto_Serialize,
 	/**  レシピの見本のモードで開いた（`edit_open_recipe`）。 */
 	recipe: EditRecipeDto_Serialize | null,
+	/**  PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 3）。 */
+	layersUnfolded: boolean,
+	/**  レイヤー展開時に検出した未対応要素警告（M22 段 3。空なら問題なし）。 */
+	layerImportWarnings: EditLayerImportWarningDto[],
 };
 
 /**  波形の段の状態（`/edit/{session}/{rev}/peaks/{bin}/{tile}` の `{rev}` は、この `rev`＝段の世代）。 */
@@ -2791,8 +2836,11 @@ export type Edit_Deserialize =
  *  新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
  *  同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
  */
-({ type: "addInput"; role: InputRole; decode?: DecodeOptions; reuseExisting?: boolean; promoteWorkingColorSpace?: WorkingColorSpace | null }) & { at?: never; colorSpace?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
-/**  どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。 */
+({ type: "addInput"; role: InputRole; decode?: DecodeOptions_Deserialize; reuseExisting?: boolean; promoteWorkingColorSpace?: WorkingColorSpace | null }) & { at?: never; colorSpace?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
+/**
+ *  どのノード・出力からも参照されていない入力スロット（未使用の追加 `Primary` を含む）を取り除く。
+ *  ただし `Primary` が 1 つも参照されていない場合も先頭の `Primary` 1 つだけは保護する（M22 段 3）。
+ */
 ({ type: "removeUnusedInputs" }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  有効か無効かを替える。 */
 ({ type: "setEnabled"; node: NodeId; enabled: boolean }) & { at?: never; colorSpace?: never; decode?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
@@ -2850,8 +2898,11 @@ export type Edit_Serialize =
  *  新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
  *  同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
  */
-({ type: "addInput"; role: InputRole; decode: DecodeOptions; reuseExisting: boolean; promoteWorkingColorSpace?: WorkingColorSpace | null }) & { at?: never; colorSpace?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
-/**  どのノード・出力からも参照されていない非 `Primary` 入力スロットをすべて取り除く（`Primary` は消さない）。 */
+({ type: "addInput"; role: InputRole; decode: DecodeOptions_Serialize; reuseExisting: boolean; promoteWorkingColorSpace?: WorkingColorSpace | null }) & { at?: never; colorSpace?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
+/**
+ *  どのノード・出力からも参照されていない入力スロット（未使用の追加 `Primary` を含む）を取り除く。
+ *  ただし `Primary` が 1 つも参照されていない場合も先頭の `Primary` 1 つだけは保護する（M22 段 3）。
+ */
 ({ type: "removeUnusedInputs" }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  有効か無効かを替える。 */
 ({ type: "setEnabled"; node: NodeId; enabled: boolean }) & { at?: never; colorSpace?: never; decode?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
@@ -3034,7 +3085,7 @@ export type Graph_Deserialize = {
 	schema: number,
 	/**  この文書を作ったときの全体の規則の版。 */
 	rules: number,
-	inputs: InputSlot[],
+	inputs: InputSlot_Deserialize[],
 	nodes: Node_Deserialize[],
 	outputs: OutputSpec_Deserialize[],
 	/**  次に払い出すノード ID。 */
@@ -3051,7 +3102,7 @@ export type Graph_Serialize = {
 	schema: number,
 	/**  この文書を作ったときの全体の規則の版。 */
 	rules: number,
-	inputs: InputSlot[],
+	inputs: InputSlot_Serialize[],
 	nodes: Node_Serialize[],
 	outputs: OutputSpec_Serialize[],
 	/**  次に払い出すノード ID。 */
@@ -3137,10 +3188,20 @@ export type InputRole =
 { type: "selection" };
 
 /**  文書の入力。 */
-export type InputSlot = {
+export type InputSlot = InputSlot_Serialize | InputSlot_Deserialize;
+
+/**  文書の入力。 */
+export type InputSlot_Deserialize = {
 	id: InputId,
 	role: InputRole,
-	decode?: DecodeOptions,
+	decode?: DecodeOptions_Deserialize,
+};
+
+/**  文書の入力。 */
+export type InputSlot_Serialize = {
+	id: InputId,
+	role: InputRole,
+	decode: DecodeOptions_Serialize,
 };
 
 /**  起動時の整合性チェックの結果。 */
@@ -3369,6 +3430,21 @@ export type KindCountsDto = {
 	font: number,
 	model: number,
 	total: number,
+};
+
+/**  レイヤー読み出しで取り出すチャンネル（M22 段 3。docs/editing.md §22.4）。 */
+export type LayerChannel = 
+/**  レイヤーのカラー＋透明チャンネル（`Rgba*`/`Rgb*`/`GrayA*`/`Gray*`）。 */
+"color" | 
+/**  ユーザーレイヤーマスク（PSD チャンネル `-2`。キャンバス寸法の `Gray8`/`Gray16`）。 */
+"mask";
+
+/**  同一ファイル内の特定レイヤー（およびチャンネル）を指定して読み出す設定（M22 段 3。docs/editing.md §22.4）。 */
+export type LayerDecode = {
+	/**  ファイル内の 0 始まりレイヤー番号（PSD は Layer Info / `Lr16` の記録順、Aseprite はレイヤーチャンク順）。 */
+	index: number,
+	/**  取り出すチャンネル（カラー画像またはユーザーマスク）。 */
+	channel: LayerChannel,
 };
 
 /**

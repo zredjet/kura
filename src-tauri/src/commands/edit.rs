@@ -23,12 +23,13 @@ use kura_core::edit::editor::{
     self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChainTarget, ChangedSpans,
     ChangedTiles, CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo,
     EditorEnv, EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping,
-    ImageCompareView, ImageNodeInfo, ImageViewInfo, ImageViewport, LayerInterpolation, LayerKind,
-    LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
-    LayerTree, MaskViewInfo, MaskViewOutcome, NodeSummary, OpenRequest, Opened, Problem,
-    ProblemCode, Rejected, Sampled, SaveMode, SaveStarted, SelectionCombineMode, SelectionOp,
-    SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, SourceInfo, Status, Step,
-    StepOutcome, UnmanagedColorProfile, VersionSummary, ViewInfo, ViewOutcome, Viewport,
+    ImageCompareView, ImageNodeInfo, ImageViewInfo, ImageViewport, LayerImportWarning,
+    LayerInterpolation, LayerKind, LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary,
+    LayerThumbInfo, LayerThumbOutcome, LayerTree, MaskViewInfo, MaskViewOutcome, NodeSummary,
+    OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled, SaveMode, SaveStarted,
+    SelectionCombineMode, SelectionOp, SelectionOpOutcome, SelectionRefineSummary,
+    SelectionSummary, SourceInfo, Status, Step, StepOutcome, UnmanagedColorProfile, VersionSummary,
+    ViewInfo, ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
@@ -2543,6 +2544,29 @@ impl From<SourceInfo> for EditSourceDto {
     }
 }
 
+/// PSD / Aseprite レイヤー展開時の未対応要素警告 DTO（M22 段 3。docs/editing.md §22.4）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLayerImportWarningDto {
+    /// 未対応要素の種別コード（`textLayer`・`smartObject`・`vectorMask`・`layerEffects`・
+    /// `adjustmentOrFillLayer`・`blendMode`・`otherAttribute`）。
+    pub kind: String,
+    /// 対象レイヤー名（文書全体に関わる場合は null）。
+    pub layer_name: Option<String>,
+    /// 利用者向けの日本語説明。
+    pub message: String,
+}
+
+impl From<LayerImportWarning> for EditLayerImportWarningDto {
+    fn from(w: LayerImportWarning) -> Self {
+        Self {
+            kind: w.kind,
+            layer_name: w.layer_name,
+            message: w.message,
+        }
+    }
+}
+
 /// 開いた結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -2562,6 +2586,10 @@ pub struct EditOpenedDto {
     pub result: EditStepResultDto,
     /// レシピの見本のモードで開いた（`edit_open_recipe`）。
     pub recipe: Option<EditRecipeDto>,
+    /// PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 3）。
+    pub layers_unfolded: bool,
+    /// レイヤー展開時に検出した未対応要素警告（M22 段 3。空なら問題なし）。
+    pub layer_import_warnings: Vec<EditLayerImportWarningDto>,
 }
 
 /// レシピの見本のモードの印（M14 段 7）：見本のアイテムの元にレシピを継ぎ足して開いた。下書きは置かず、アイテムに保存しない
@@ -2602,6 +2630,12 @@ impl From<Opened> for EditOpenedDto {
             draft: o.draft.into(),
             result: o.outcome.into(),
             recipe: o.recipe.map(Into::into),
+            layers_unfolded: o.layers_unfolded,
+            layer_import_warnings: o
+                .layer_import_warnings
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }
@@ -2829,7 +2863,8 @@ pub fn edit_ops() -> Vec<OpDescriptor> {
 
 // ===== コマンド =====
 
-/// エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば、下書きの文書と土台で開く。画像と音声。
+/// エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば、下書きの文書と土台で開く。
+/// `flattenLayers` が真なら PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像として開く（M22 段 3）。画像と音声。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_open(
@@ -2837,6 +2872,7 @@ pub async fn edit_open(
     item_id: i64,
     viewport: EditViewportDto,
     from_draft: Option<bool>,
+    flatten_layers: Option<bool>,
 ) -> Result<EditOpenedDto, AppError> {
     let session = state.session()?;
     blocking(move || {
@@ -2847,6 +2883,7 @@ pub async fn edit_open(
                 item_id,
                 viewport: viewport.into(),
                 from_draft: from_draft.unwrap_or(false),
+                flatten_layers: flatten_layers.unwrap_or(false),
             },
         )?;
         Ok(opened.into())
@@ -2873,6 +2910,7 @@ pub async fn edit_open_recipe(
                 item_id,
                 viewport: viewport.into(),
                 from_draft: false,
+                flatten_layers: false,
             },
             recipe,
         )?;
@@ -4270,6 +4308,8 @@ mod tests {
             },
             outcome: out.clone(),
             recipe: None,
+            layers_unfolded: false,
+            layer_import_warnings: Vec::new(),
         }))
         .unwrap();
         assert_eq!(opened["originalFormat"], json!("heic"));

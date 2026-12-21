@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kura_engine::doc::{
-    Graph, InputId, MAX_USER_NODE_ID, Node, NodeId, OutputId, PortRef,
-    check_backbone_insert_exclusive,
+    DecodeOptions, Graph, InputId, InputRole, InputSlot, LayerChannel, MAX_USER_NODE_ID, Node,
+    NodeId, OutputId, PortRef, check_backbone_insert_exclusive,
 };
 use kura_engine::geom::{FixedRect, IPoint, IRect};
 use kura_engine::imaging::pixels::down16;
@@ -78,6 +78,10 @@ pub enum SelectionExpr {
     Shape(ShapeParams),
     Wand(WandParams),
     ColorRange(ColorRangeParams),
+    /// PSD ユーザーマスク（`-2`）等の元ファイル主入力マスク（M22 段 3）。
+    PrimaryMask {
+        decode: DecodeOptions,
+    },
     Paint {
         base: Option<Box<SelectionExpr>>,
         actions: Vec<MaskPaintAction>,
@@ -96,10 +100,10 @@ pub enum SelectionExpr {
 }
 
 impl SelectionExpr {
-    /// 出力 0 の画素値を読むか（`Wand`・`ColorRange` を含むとき真。図形・筆のみなら偽で寸法変化以外では再計算不要）。
+    /// 出力 0 の画素値を読むか（`Wand`・`ColorRange` を含むとき真。図形・筆・元ファイルマスクのみなら偽で寸法変化以外では再計算不要）。
     pub fn reads_image_pixels(&self) -> bool {
         match self {
-            Self::Shape(_) => false,
+            Self::Shape(_) | Self::PrimaryMask { .. } => false,
             Self::Wand(_) | Self::ColorRange(_) => true,
             Self::Paint { base, .. } => base.as_deref().is_some_and(Self::reads_image_pixels),
             Self::Combine { a, b, .. } => a.reads_image_pixels() || b.reads_image_pixels(),
@@ -110,7 +114,9 @@ impl SelectionExpr {
     /// 展開時のノード数と再帰深さを見積もる（上限チェック用）。
     fn metrics(&self) -> (usize, usize) {
         match self {
-            Self::Shape(_) | Self::Wand(_) | Self::ColorRange(_) => (1, 1),
+            Self::Shape(_) | Self::Wand(_) | Self::ColorRange(_) | Self::PrimaryMask { .. } => {
+                (1, 1)
+            }
             Self::Paint { base, .. } => match base {
                 Some(b) => {
                     let (n, d) = b.metrics();
@@ -204,11 +210,15 @@ impl SelectionExpr {
     }
 
     /// `SubgraphNode` 列へ展開し、末尾ノードの添字を返す。
-    fn expand_into(
+    fn expand_into<F>(
         &self,
         base_port: SubgraphPort,
         nodes: &mut Vec<SubgraphNode>,
-    ) -> Result<usize, EditorError> {
+        resolve_primary: &mut F,
+    ) -> Result<usize, EditorError>
+    where
+        F: FnMut(&DecodeOptions) -> Result<InputId, EditorError>,
+    {
         let idx = match self {
             Self::Shape(p) => {
                 let mut sp = p.clone();
@@ -261,9 +271,35 @@ impl SelectionExpr {
                 });
                 i
             }
+            Self::PrimaryMask { decode } => {
+                let in_id = resolve_primary(decode)?;
+                let params = serde_json::to_value(RefineParams {
+                    morph: 0,
+                    feather: 0.0,
+                    invert: false,
+                })
+                .map_err(|e| {
+                    EditorError::Failed(format!("mask.refine の引数を直列化できません: {e}"))
+                })?;
+                let i = nodes.len();
+                nodes.push(SubgraphNode {
+                    op: "mask.refine".into(),
+                    v: 1,
+                    params,
+                    inputs: vec![SubgraphPort::Input { id: in_id }],
+                    seed: None,
+                    enabled: true,
+                });
+                i
+            }
             Self::Paint { base, actions } => {
-                let in_idx = match base {
-                    Some(b) => b.expand_into(base_port, nodes)?,
+                let in_port = match base.as_deref() {
+                    Some(Self::PrimaryMask { decode }) => SubgraphPort::Input {
+                        id: resolve_primary(decode)?,
+                    },
+                    Some(b) => SubgraphPort::New {
+                        index: b.expand_into(base_port, nodes, resolve_primary)?,
+                    },
                     None => {
                         let empty = ShapeParams {
                             kind: ShapeKind::Empty,
@@ -282,7 +318,7 @@ impl SelectionExpr {
                             seed: None,
                             enabled: true,
                         });
-                        i
+                        SubgraphPort::New { index: i }
                     }
                 };
                 let params = json!({
@@ -295,15 +331,15 @@ impl SelectionExpr {
                     op: "mask.paint".into(),
                     v: 1,
                     params,
-                    inputs: vec![SubgraphPort::New { index: in_idx }],
+                    inputs: vec![in_port],
                     seed: None,
                     enabled: true,
                 });
                 i
             }
             Self::Combine { mode, a, b } => {
-                let ia = a.expand_into(base_port, nodes)?;
-                let ib = b.expand_into(base_port, nodes)?;
+                let ia = a.expand_into(base_port, nodes, resolve_primary)?;
+                let ib = b.expand_into(base_port, nodes, resolve_primary)?;
                 let params = serde_json::to_value(CombineParams { mode: *mode }).map_err(|e| {
                     EditorError::Failed(format!("mask.combine の引数を直列化できません: {e}"))
                 })?;
@@ -327,7 +363,14 @@ impl SelectionExpr {
                 feather,
                 invert,
             } => {
-                let ib = base.expand_into(base_port, nodes)?;
+                let in_port = match base.as_ref() {
+                    Self::PrimaryMask { decode } => SubgraphPort::Input {
+                        id: resolve_primary(decode)?,
+                    },
+                    other => SubgraphPort::New {
+                        index: other.expand_into(base_port, nodes, resolve_primary)?,
+                    },
+                };
                 let params = serde_json::to_value(RefineParams {
                     morph: *morph,
                     feather: *feather,
@@ -341,7 +384,7 @@ impl SelectionExpr {
                     op: "mask.refine".into(),
                     v: 1,
                     params,
-                    inputs: vec![SubgraphPort::New { index: ib }],
+                    inputs: vec![in_port],
                     seed: None,
                     enabled: true,
                 });
@@ -353,22 +396,43 @@ impl SelectionExpr {
 
     /// 末尾に必ず `mask.refine` を 1 個だけ置く形で展開する（既に末尾が `Refine` なら二重にせず統合。`flip_invert` が真なら
     /// 末尾 `mask.refine` の `invert` を反転する）。
-    fn expand_with_trailing_refine(
+    fn expand_with_trailing_refine<F>(
         &self,
         base_port: SubgraphPort,
         flip_invert: bool,
         nodes: &mut Vec<SubgraphNode>,
-    ) -> Result<usize, EditorError> {
-        let (inner_idx, rp) = match self {
+        resolve_primary: &mut F,
+    ) -> Result<usize, EditorError>
+    where
+        F: FnMut(&DecodeOptions) -> Result<InputId, EditorError>,
+    {
+        let (in_port, rp) = match self {
+            Self::PrimaryMask { decode } => (
+                SubgraphPort::Input {
+                    id: resolve_primary(decode)?,
+                },
+                RefineParams {
+                    morph: 0,
+                    feather: 0.0,
+                    invert: flip_invert,
+                },
+            ),
             Self::Refine {
                 base,
                 morph,
                 feather,
                 invert,
             } => {
-                let ib = base.expand_into(base_port, nodes)?;
+                let in_port = match base.as_ref() {
+                    Self::PrimaryMask { decode } => SubgraphPort::Input {
+                        id: resolve_primary(decode)?,
+                    },
+                    other => SubgraphPort::New {
+                        index: other.expand_into(base_port, nodes, resolve_primary)?,
+                    },
+                };
                 (
-                    ib,
+                    in_port,
                     RefineParams {
                         morph: *morph,
                         feather: *feather,
@@ -377,9 +441,9 @@ impl SelectionExpr {
                 )
             }
             other => {
-                let ib = other.expand_into(base_port, nodes)?;
+                let ib = other.expand_into(base_port, nodes, resolve_primary)?;
                 (
-                    ib,
+                    SubgraphPort::New { index: ib },
                     RefineParams {
                         morph: 0,
                         feather: 0.0,
@@ -396,7 +460,7 @@ impl SelectionExpr {
             op: "mask.refine".into(),
             v: 1,
             params,
-            inputs: vec![SubgraphPort::New { index: inner_idx }],
+            inputs: vec![in_port],
             seed: None,
             enabled: true,
         });
@@ -878,8 +942,40 @@ struct SelectionEvalGraph {
     shapes: BTreeMap<InputId, Shape>,
 }
 
+/// グラフ `g` の `inputs` に指定 `(Primary, decode)` があればその `InputId` を返し、無ければ新しいスロットを追加する。
+fn ensure_primary_slot_in_graph(
+    g: &mut Graph,
+    decode: &DecodeOptions,
+) -> Result<InputId, EditorError> {
+    if let Some(slot) = g
+        .inputs
+        .iter()
+        .find(|s| s.role == InputRole::Primary && &s.decode == decode)
+    {
+        return Ok(slot.id);
+    }
+    let next_raw = g
+        .inputs
+        .iter()
+        .map(|s| s.id.0)
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
+    if g.inputs.iter().any(|s| s.id.0 == next_raw) {
+        return Err(EditorError::TooLarge(
+            "入力スロット数が上限を超えています".into(),
+        ));
+    }
+    let id = InputId(next_raw);
+    g.inputs.push(InputSlot {
+        id,
+        role: InputRole::Primary,
+        decode: decode.clone(),
+    });
+    Ok(id)
+}
+
 /// 選択式木 `expr` を評価するためのグラフ・入力・形を組む。
-/// - 画素を読まない式（図形・筆のみ）：0 B ダミー入力の極小グラフ。
+/// - 画素を読まない式（図形・筆・元ファイルマスクのみ）：0 B ダミー入力の極小グラフ（必要なら `primary_pool` の `-2` マスクを追加）。
 /// - 画素を読む式（`Wand`・`ColorRange` を含む）：現在の文書グラフの末尾へ式木を継ぎ足す（主入力・固定素材・作業色空間を継承）。
 fn build_selection_eval_graph(
     st: &State,
@@ -890,13 +986,34 @@ fn build_selection_eval_graph(
     if !expr.reads_image_pixels() {
         let (dummy, shape) = dummy_ref_input(full.0, full.1)?;
         let mut g = Graph::new_single();
+        let mut inputs = BTreeMap::from([(InputId(0), dummy)]);
+        let mut shapes = BTreeMap::from([(InputId(0), shape)]);
         let mut sub_nodes = Vec::new();
-        let root_idx = expr.expand_into(SubgraphPort::Input { id: InputId(0) }, &mut sub_nodes)?;
+        let root_idx = expr.expand_into(
+            SubgraphPort::Input { id: InputId(0) },
+            &mut sub_nodes,
+            &mut |decode| {
+                let opt_digest = crate::edit::anchors::options_digest(decode)?;
+                let loaded =
+                    st.primary_pool
+                        .get(&opt_digest)
+                        .ok_or_else(|| EditorError::Invalid {
+                            message: "元のマスク入力が読み込まれていません".into(),
+                            issues: Vec::new(),
+                        })?;
+                let slot_id = ensure_primary_slot_in_graph(&mut g, decode)?;
+                inputs
+                    .entry(slot_id)
+                    .or_insert_with(|| loaded.input.clone());
+                shapes.entry(slot_id).or_insert(loaded.shape);
+                Ok(slot_id)
+            },
+        )?;
         let base_id = g.next_id;
         let added = sub_nodes.len() as u32;
         for (i, sn) in sub_nodes.into_iter().enumerate() {
             let id = NodeId(base_id + i as u32);
-            let inputs = sn
+            let node_inputs = sn
                 .inputs
                 .into_iter()
                 .map(|p| match p {
@@ -912,7 +1029,7 @@ fn build_selection_eval_graph(
                 op: sn.op,
                 v: sn.v,
                 params: sn.params,
-                inputs,
+                inputs: node_inputs,
                 seed: sn.seed.unwrap_or(u64::from(id.0)),
                 enabled: sn.enabled,
                 meta: None,
@@ -925,8 +1042,6 @@ fn build_selection_eval_graph(
             };
             out.quantize = None;
         }
-        let inputs = BTreeMap::from([(InputId(0), dummy)]);
-        let shapes = BTreeMap::from([(InputId(0), shape)]);
         return Ok(SelectionEvalGraph {
             graph: g,
             inputs,
@@ -936,6 +1051,8 @@ fn build_selection_eval_graph(
 
     let snap = st.session.current();
     let mut g = snap.to_graph();
+    let mut shapes = st.shapes_for(snap);
+    let mut inputs = st.inputs.clone();
     let base_port = g
         .outputs
         .iter()
@@ -944,12 +1061,27 @@ fn build_selection_eval_graph(
         .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
     let sub_base = port_to_subgraph(base_port);
     let mut sub_nodes = Vec::new();
-    let root_idx = expr.expand_into(sub_base, &mut sub_nodes)?;
+    let root_idx = expr.expand_into(sub_base, &mut sub_nodes, &mut |decode| {
+        let opt_digest = crate::edit::anchors::options_digest(decode)?;
+        let loaded = st
+            .primary_pool
+            .get(&opt_digest)
+            .ok_or_else(|| EditorError::Invalid {
+                message: "元のマスク入力が読み込まれていません".into(),
+                issues: Vec::new(),
+            })?;
+        let slot_id = ensure_primary_slot_in_graph(&mut g, decode)?;
+        inputs
+            .entry(slot_id)
+            .or_insert_with(|| loaded.input.clone());
+        shapes.entry(slot_id).or_insert(loaded.shape);
+        Ok(slot_id)
+    })?;
     let base_id = g.next_id;
     let added = sub_nodes.len() as u32;
     for (i, sn) in sub_nodes.into_iter().enumerate() {
         let id = NodeId(base_id + i as u32);
-        let inputs = sn
+        let node_inputs = sn
             .inputs
             .into_iter()
             .map(|p| match p {
@@ -965,7 +1097,7 @@ fn build_selection_eval_graph(
             op: sn.op,
             v: sn.v,
             params: sn.params,
-            inputs,
+            inputs: node_inputs,
             seed: sn.seed.unwrap_or(u64::from(id.0)),
             enabled: sn.enabled,
             meta: None,
@@ -979,8 +1111,6 @@ fn build_selection_eval_graph(
         };
         out.quantize = None;
     }
-    let shapes = st.shapes_for(snap);
-    let inputs = st.inputs.clone();
     Ok(SelectionEvalGraph {
         graph: g,
         inputs,
@@ -1744,7 +1874,7 @@ fn ensure_downstream_identity_slice(
     non_identity_msg: &str,
 ) -> Result<(), EditorError> {
     let links = plan
-        .space_chain(output)
+        .spine_space_chain(output)
         .ok_or_else(|| EditorError::Invalid {
             message: no_chain_msg.into(),
             issues: Vec::new(),
@@ -1784,7 +1914,7 @@ pub(super) fn ensure_downstream_identity_for_layer(
     non_identity_msg: &str,
 ) -> Result<(), EditorError> {
     let links = plan
-        .space_chain(output)
+        .spine_space_chain(output)
         .ok_or_else(|| EditorError::Invalid {
             message: no_chain_msg.into(),
             issues: Vec::new(),
@@ -1862,7 +1992,7 @@ fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionE
         issues: Vec::new(),
     })?;
     let mut visited = 0usize;
-    let expr = parse_mask_expr(&by_id, base_port, mask_port, 0, &mut visited)?;
+    let expr = parse_mask_expr(&g.inputs, &by_id, base_port, mask_port, 0, &mut visited)?;
     // 適用時に常設した恒等 `mask.refine(0, 0, false)` が末尾にあれば素の形へ戻す
     let normalized = match expr {
         SelectionExpr::Refine {
@@ -1877,6 +2007,7 @@ fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionE
 }
 
 fn parse_mask_expr(
+    graph_inputs: &[InputSlot],
     by_id: &BTreeMap<NodeId, &Node>,
     base_port: PortRef,
     port: PortRef,
@@ -1889,11 +2020,25 @@ fn parse_mask_expr(
             issues: Vec::new(),
         });
     }
-    let PortRef::Node { id } = port else {
-        return Err(EditorError::Invalid {
-            message: "固定素材などの外部マスクは選択範囲に戻せません".into(),
-            issues: Vec::new(),
-        });
+    let id = match port {
+        PortRef::Node { id } => id,
+        PortRef::Input { id } => {
+            if let Some(slot) = graph_inputs.iter().find(|s| {
+                s.id == id
+                    && s.role == InputRole::Primary
+                    && s.decode
+                        .layer
+                        .is_some_and(|l| l.channel == LayerChannel::Mask)
+            }) {
+                return Ok(SelectionExpr::PrimaryMask {
+                    decode: slot.decode.clone(),
+                });
+            }
+            return Err(EditorError::Invalid {
+                message: "固定素材などの外部マスクは選択範囲に戻せません".into(),
+                issues: Vec::new(),
+            });
+        }
     };
     let n = by_id
         .get(&id)
@@ -1908,7 +2053,7 @@ fn parse_mask_expr(
         if matches!(n.op.as_str(), "mask.refine" | "mask.paint" | "mask.combine")
             && let Some(&in0) = n.inputs.first()
         {
-            return parse_mask_expr(by_id, base_port, in0, depth + 1, visited);
+            return parse_mask_expr(graph_inputs, by_id, base_port, in0, depth + 1, visited);
         }
         return Err(EditorError::Invalid {
             message: format!("無効化されたマスク起点（{}）は選択範囲に戻せません", n.op),
@@ -1976,6 +2121,7 @@ fn parse_mask_expr(
                 None
             } else {
                 Some(Box::new(parse_mask_expr(
+                    graph_inputs,
                     by_id,
                     base_port,
                     in0,
@@ -1997,8 +2143,8 @@ fn parse_mask_expr(
                     message: format!("mask.combine の引数を読めません：{e}"),
                     issues: Vec::new(),
                 })?;
-            let a = parse_mask_expr(by_id, base_port, a_port, depth + 1, visited)?;
-            let b = parse_mask_expr(by_id, base_port, b_port, depth + 1, visited)?;
+            let a = parse_mask_expr(graph_inputs, by_id, base_port, a_port, depth + 1, visited)?;
+            let b = parse_mask_expr(graph_inputs, by_id, base_port, b_port, depth + 1, visited)?;
             Ok(SelectionExpr::Combine {
                 mode: p.mode,
                 a: Box::new(a),
@@ -2015,7 +2161,7 @@ fn parse_mask_expr(
                     message: format!("mask.refine の引数を読めません：{e}"),
                     issues: Vec::new(),
                 })?;
-            let base = parse_mask_expr(by_id, base_port, in0, depth + 1, visited)?;
+            let base = parse_mask_expr(graph_inputs, by_id, base_port, in0, depth + 1, visited)?;
             Ok(SelectionExpr::Refine {
                 base: Box::new(base),
                 morph: p.morph,
@@ -2245,9 +2391,18 @@ pub(super) fn expand_expr_into_graph(
     base_port: PortRef,
     flip_invert: bool,
 ) -> Result<ExpandedMaskGraph, EditorError> {
-    let sub_base = port_to_subgraph(base_port);
+    // 既存の任意の `InputId`・ユーザー `NodeId` と絶対に衝突しない番兵を仮の基準ポートに使い、
+    // `PrimaryMask` の `InputId` が `base_port` と一致して誤置換・`entry_ports` 混入するのを防ぐ（M22 段 3 R2-M2）。
+    const BASE_SENTINEL: SubgraphPort = SubgraphPort::Node {
+        id: NodeId(u32::MAX),
+    };
     let mut sub_nodes = Vec::new();
-    let root_idx = expr.expand_with_trailing_refine(sub_base, flip_invert, &mut sub_nodes)?;
+    let root_idx = expr.expand_with_trailing_refine(
+        BASE_SENTINEL,
+        flip_invert,
+        &mut sub_nodes,
+        &mut |decode| ensure_primary_slot_in_graph(g, decode),
+    )?;
     let base_id = g.next_id;
     let added = u32::try_from(sub_nodes.len())
         .map_err(|_| EditorError::TooLarge("マスクノードが多すぎます".into()))?;
@@ -2266,10 +2421,16 @@ pub(super) fn expand_expr_into_graph(
                         id: NodeId(base_id + index as u32),
                     });
                 }
-                SubgraphPort::Input { .. } | SubgraphPort::Node { .. } => {
-                    // expand_with_trailing_refine が置く外部ポートはすべて base_port
+                other if other == BASE_SENTINEL => {
                     inputs.push(base_port);
                     entry_ports.push((id, pidx));
+                }
+                SubgraphPort::Input { id: in_id } => {
+                    // PSD `-2` ユーザーマスク等の独立した Primary(Mask) 入力は鎖入口 `entry_ports` に含めない
+                    inputs.push(PortRef::Input { id: in_id });
+                }
+                SubgraphPort::Node { id: nid } => {
+                    inputs.push(PortRef::Node { id: nid });
                 }
             }
         }
@@ -2287,6 +2448,172 @@ pub(super) fn expand_expr_into_graph(
     }
     g.next_id = base_id + added;
     Ok((NodeId(base_id + root_idx as u32), created_ids, entry_ports))
+}
+
+/// 選択範囲適用用：式木が参照する `PrimaryMask` スロットを `head` から解決し、欠けていれば一時一覧へ記録する。
+struct ApplyPrimarySlots {
+    slots: Vec<InputSlot>,
+    added_any: bool,
+}
+
+impl ApplyPrimarySlots {
+    fn from_head(st: &State) -> Self {
+        Self {
+            slots: st.session.head().inputs().to_vec(),
+            added_any: false,
+        }
+    }
+
+    fn resolve(&mut self, st: &State, decode: &DecodeOptions) -> Result<InputId, EditorError> {
+        let opt_digest = crate::edit::anchors::options_digest(decode)?;
+        if !st.primary_pool.contains_key(&opt_digest) {
+            return Err(EditorError::Invalid {
+                message: "元のマスク入力が読み込まれていません".into(),
+                issues: Vec::new(),
+            });
+        }
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|s| s.role == InputRole::Primary && &s.decode == decode)
+        {
+            return Ok(slot.id);
+        }
+        let next_raw = self
+            .slots
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m.saturating_add(1));
+        if self.slots.iter().any(|s| s.id.0 == next_raw) {
+            return Err(EditorError::TooLarge(
+                "入力スロット数が上限を超えています".into(),
+            ));
+        }
+        let id = InputId(next_raw);
+        self.slots.push(InputSlot {
+            id,
+            role: InputRole::Primary,
+            decode: decode.clone(),
+        });
+        self.added_any = true;
+        Ok(id)
+    }
+}
+
+/// 選択範囲サブグラフをコミットする。新規 `Primary` スロット追加が不要なら `Edit::InsertSubgraph`、
+/// 削除済み元レイヤーの `-2` マスク再接続等でスロット追加が要る場合は `Edit::Replace` で 1 手 Undo として確定する。
+fn commit_selection_subgraph(
+    editor: &Editor,
+    st: &mut State,
+    primary_slots: ApplyPrimarySlots,
+    nodes: Vec<SubgraphNode>,
+    splice: SubgraphSplice,
+    err_prefix: &str,
+) -> Result<(kura_engine::session::Committed, Vec<NodeId>), EditorError> {
+    if !primary_slots.added_any {
+        let committed = editor
+            .runtime
+            .preview(|e| {
+                commit_checked(
+                    e,
+                    st,
+                    Edit::InsertSubgraph {
+                        nodes,
+                        splice: Some(splice),
+                    },
+                    CommitMode::Step,
+                )
+            })
+            .map_err(|e| EditorError::from_engine(err_prefix, e))?;
+        let created = committed.created.into_iter().collect();
+        return Ok((committed, created));
+    }
+    let mut g = st.session.head().to_graph();
+    g.inputs = primary_slots.slots;
+    let base_id = g.next_id;
+    let added = u32::try_from(nodes.len())
+        .map_err(|_| EditorError::TooLarge("マスクノードが多すぎます".into()))?;
+    if base_id.saturating_add(added) >= MAX_USER_NODE_ID {
+        return Err(EditorError::TooLarge("ノードの ID を使い切りました".into()));
+    }
+    let mut new_nodes = Vec::with_capacity(nodes.len());
+    for (i, sn) in nodes.into_iter().enumerate() {
+        let id = NodeId(base_id + i as u32);
+        let ins = sn
+            .inputs
+            .into_iter()
+            .map(|p| match p {
+                SubgraphPort::Input { id } => PortRef::Input { id },
+                SubgraphPort::Node { id } => PortRef::Node { id },
+                SubgraphPort::New { index } => PortRef::Node {
+                    id: NodeId(base_id + index as u32),
+                },
+            })
+            .collect();
+        new_nodes.push(Node {
+            id,
+            op: sn.op,
+            v: sn.v,
+            params: sn.params,
+            inputs: ins,
+            seed: sn.seed.unwrap_or(u64::from(id.0)),
+            enabled: sn.enabled,
+            meta: None,
+        });
+    }
+    let tail_id = match splice {
+        SubgraphSplice::Output { output, new_index } => {
+            let tail_id = NodeId(base_id + new_index as u32);
+            if let Some(o) = g.outputs.iter_mut().find(|o| o.id == output) {
+                o.from = PortRef::Node { id: tail_id };
+            }
+            tail_id
+        }
+        SubgraphSplice::ReplaceConsumers { port, new_index } => {
+            let tail_id = NodeId(base_id + new_index as u32);
+            let new_port = PortRef::Node { id: tail_id };
+            for existing in &mut g.nodes {
+                for p in &mut existing.inputs {
+                    if *p == port {
+                        *p = new_port;
+                    }
+                }
+            }
+            for o in &mut g.outputs {
+                if o.from == port {
+                    o.from = new_port;
+                }
+            }
+            tail_id
+        }
+        SubgraphSplice::NodeInput {
+            node,
+            input_index,
+            new_index,
+        } => {
+            let tail_id = NodeId(base_id + new_index as u32);
+            let new_port = PortRef::Node { id: tail_id };
+            if let Some(n) = g.nodes.iter_mut().find(|n| n.id == node) {
+                if input_index < n.inputs.len() {
+                    n.inputs[input_index] = new_port;
+                } else if input_index == n.inputs.len() {
+                    n.inputs.push(new_port);
+                }
+            }
+            tail_id
+        }
+    };
+    g.nodes.extend(new_nodes);
+    g.next_id = base_id + added;
+    g.sort_dfs()
+        .map_err(|e| EditorError::from_engine(err_prefix, e))?;
+    let committed = editor
+        .runtime
+        .preview(|e| commit_checked(e, st, Edit::Replace { graph: g }, CommitMode::Step))
+        .map_err(|e| EditorError::from_engine(err_prefix, e))?;
+    // `Edit::InsertSubgraph` 分岐と対称に、つなぎ先末尾の代表ノード 1 件のみを返す（R2-M3）
+    Ok((committed, vec![tail_id]))
 }
 
 /// 現在の `head` 文書の背骨（出力 0 から入力 0 をたどる主鎖）と挿入先 `(base_port, splice_is_tail, base_shape, backbone_len)` を解決する。
@@ -2307,7 +2634,7 @@ fn resolve_insertion_boundary(
             .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
     };
     let links = head_plan
-        .space_chain(st.output)
+        .spine_space_chain(st.output)
         .ok_or_else(|| EditorError::Invalid {
             message: "この文書へ選択範囲を当てられません".into(),
             issues: Vec::new(),
@@ -2487,7 +2814,9 @@ pub(super) fn apply_selection_adjust(
 
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
-    let refine_idx = expr.expand_with_trailing_refine(sub_base, false, &mut nodes)?;
+    let mut pslots = ApplyPrimarySlots::from_head(st);
+    let refine_idx = expr
+        .expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |d| pslots.resolve(st, d))?;
     let op_idx = nodes.len();
     nodes.push(SubgraphNode {
         op,
@@ -2529,22 +2858,16 @@ pub(super) fn apply_selection_adjust(
         }
     };
     let before_rev = st.session.head_rev();
-    let committed = editor
-        .runtime
-        .preview(|e| {
-            commit_checked(
-                e,
-                st,
-                Edit::InsertSubgraph {
-                    nodes,
-                    splice: Some(splice),
-                },
-                CommitMode::Step,
-            )
-        })
-        .map_err(|e| EditorError::from_engine("選択範囲へ調整を当てられません", e))?;
+    let (committed, created) = commit_selection_subgraph(
+        editor,
+        st,
+        pslots,
+        nodes,
+        splice,
+        "選択範囲へ調整を当てられません",
+    )?;
     finish_selection_apply(editor, st, before_rev, committed, expr, full);
-    Ok(committed.created.into_iter().collect())
+    Ok(created)
 }
 
 /// `Step::ApplySelectionFill`：選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を `InsertSubgraph` 1 手で挿入）。
@@ -2569,7 +2892,9 @@ pub(super) fn apply_selection_fill(
     let (base_port, is_tail, _, _) = resolve_insertion_boundary(editor, st, at)?;
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
-    let refine_idx = expr.expand_with_trailing_refine(sub_base, false, &mut nodes)?;
+    let mut pslots = ApplyPrimarySlots::from_head(st);
+    let refine_idx = expr
+        .expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |d| pslots.resolve(st, d))?;
     let fill_params = serde_json::to_value(kura_engine::ops::mask::fill::FillParams {
         color,
         opacity,
@@ -2597,22 +2922,10 @@ pub(super) fn apply_selection_fill(
         }
     };
     let before_rev = st.session.head_rev();
-    let committed = editor
-        .runtime
-        .preview(|e| {
-            commit_checked(
-                e,
-                st,
-                Edit::InsertSubgraph {
-                    nodes,
-                    splice: Some(splice),
-                },
-                CommitMode::Step,
-            )
-        })
-        .map_err(|e| EditorError::from_engine("選択範囲を塗れません", e))?;
+    let (committed, created) =
+        commit_selection_subgraph(editor, st, pslots, nodes, splice, "選択範囲を塗れません")?;
     finish_selection_apply(editor, st, before_rev, committed, expr, full);
-    Ok(committed.created.into_iter().collect())
+    Ok(created)
 }
 
 /// `Step::ApplySelectionErase`：選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を `InsertSubgraph` 1 手で挿入）。
@@ -2635,7 +2948,9 @@ pub(super) fn apply_selection_erase(
     let (base_port, is_tail, _, _) = resolve_insertion_boundary(editor, st, at)?;
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
-    let refine_idx = expr.expand_with_trailing_refine(sub_base, false, &mut nodes)?;
+    let mut pslots = ApplyPrimarySlots::from_head(st);
+    let refine_idx = expr
+        .expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |d| pslots.resolve(st, d))?;
     let erase_params = serde_json::to_value(kura_engine::ops::mask::erase::EraseParams { opacity })
         .map_err(|e| EditorError::Failed(format!("mask.erase の引数を直列化できません: {e}")))?;
     let erase_idx = nodes.len();
@@ -2659,22 +2974,10 @@ pub(super) fn apply_selection_erase(
         }
     };
     let before_rev = st.session.head_rev();
-    let committed = editor
-        .runtime
-        .preview(|e| {
-            commit_checked(
-                e,
-                st,
-                Edit::InsertSubgraph {
-                    nodes,
-                    splice: Some(splice),
-                },
-                CommitMode::Step,
-            )
-        })
-        .map_err(|e| EditorError::from_engine("選択範囲を消せません", e))?;
+    let (committed, created) =
+        commit_selection_subgraph(editor, st, pslots, nodes, splice, "選択範囲を消せません")?;
     finish_selection_apply(editor, st, before_rev, committed, expr, full);
-    Ok(committed.created.into_iter().collect())
+    Ok(created)
 }
 
 /// `Step::ApplySelectionCrop`：選択範囲で切り抜く。
@@ -2735,8 +3038,12 @@ pub(super) fn apply_selection_crop(
     };
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
+    let mut pslots = ApplyPrimarySlots::from_head(st);
     // 選択範囲の「外側」を消すため末尾 mask.refine の invert を反転する
-    let refine_inv_idx = expr.expand_with_trailing_refine(sub_base, true, &mut nodes)?;
+    let refine_inv_idx =
+        expr.expand_with_trailing_refine(sub_base, true, &mut nodes, &mut |d| {
+            pslots.resolve(st, d)
+        })?;
     let erase_idx = nodes.len();
     nodes.push(SubgraphNode {
         op: "mask.erase".into(),
@@ -2762,25 +3069,19 @@ pub(super) fn apply_selection_crop(
         seed: None,
         enabled: true,
     });
-    let committed = editor
-        .runtime
-        .preview(|e| {
-            commit_checked(
-                e,
-                st,
-                Edit::InsertSubgraph {
-                    nodes,
-                    splice: Some(SubgraphSplice::Output {
-                        output: st.output,
-                        new_index: crop_idx,
-                    }),
-                },
-                CommitMode::Step,
-            )
-        })
-        .map_err(|e| EditorError::from_engine("選択範囲で切り抜けません", e))?;
+    let (committed, created) = commit_selection_subgraph(
+        editor,
+        st,
+        pslots,
+        nodes,
+        SubgraphSplice::Output {
+            output: st.output,
+            new_index: crop_idx,
+        },
+        "選択範囲で切り抜けません",
+    )?;
     finish_selection_apply(editor, st, before_rev, committed, expr, full);
-    Ok(committed.created.into_iter().collect())
+    Ok(created)
 }
 
 // ===== 確定済みマスクへの筆加筆（段 6：`［筆で直す］`）＆マスク取り外し（段 6：`［マスクを外す］`） =====

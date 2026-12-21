@@ -4,11 +4,14 @@
 //! - B3 ホワイトバランス［グレー点スポイト］（[`white_balance_pick_step`]）：ノード入力を等倍サンプルし線形光逆算で 1 手反映。
 //! - B4 傾き・回転［水平を提案］（[`detect_horizon`]）：段 5 粗い段描画 → 中立灰合成 RGBX8 → 錠解放後に OS 非依存トレイトで検出。
 //! - B5 プリセット適用（[`apply_preset_step`]）：`doc::compose_at(..., KeepBase)`＋既存 `Edit::Replace`（1 手 Undo）。
-//! - B6 ノード形式遷移・逆写像可否（[`build_node_infos`]）：`Plan::space_chain` からエンジン正本で導出。
+//! - B6 ノード形式遷移・逆写像可否（[`build_node_infos`]）：`Plan::spine_space_chain` からエンジン正本で導出。
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
-use kura_engine::doc::{ComposeOutput, InputId, NodeId, OutputId, PortRef};
+use kura_engine::doc::{
+    ComposeOutput, DecodeOptions, Graph, InputId, InputRole, NodeId, OutputId, PortRef,
+};
 use kura_engine::geom::IRect;
 use kura_engine::imaging::convert::for_each_rgba8_key;
 use kura_engine::imaging::linear::tables as linear_tables;
@@ -19,6 +22,7 @@ use kura_engine::ops::image::rotate::{RotateParams, inverse_point as rotate_inve
 use kura_engine::recipe::{BindError, RecipeKind, SettingKey, Source as BindSource};
 use kura_engine::render::SpaceLink;
 use kura_engine::render::area::SpoitAt;
+use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::render::estimate::{EstimateSpec, Source};
 use kura_engine::render::view::ViewRequest;
 use kura_engine::session::{CommitMode, Edit, ParamsView, Snapshot};
@@ -30,16 +34,17 @@ use super::histogram::{
     CoarseTarget, SeamLastGuard, admit_err, compile_port_plan, plan_inputs, port_shape,
     render_coarse_whole_min_short,
 };
+use super::source;
 use super::view::{
     ChangedTiles, CompareViewOutcome, ImageCompare, ImageCompareMapping, ImageCompareView,
     ImageNodeInfo, ImageViewport, display_color_space, fallback_name, format_name, frames_of,
     shape_size, view_area, view_level,
 };
 use super::{
-    Editor, EditorEnv, EditorError, Problem, ProblemCode, State, commit_doc_checked, editor_of,
-    settle,
+    Editor, EditorEnv, EditorError, LoadedPrimary, Problem, ProblemCode, State, commit_doc_checked,
+    editor_of, register_fixed_external, settle,
 };
-use crate::edit::HorizonSuggestion;
+use crate::edit::{HorizonSuggestion, anchors};
 use crate::library::hex;
 
 /// 水平線検出で要求する粗い段の最小長辺（docs/editing.md §19.3・§19.7）。
@@ -164,7 +169,7 @@ pub(super) fn build_node_infos(
     snap: &Snapshot,
     output: OutputId,
 ) -> Vec<ImageNodeInfo> {
-    let Some(links) = plan.space_chain(output) else {
+    let Some(links) = plan.spine_space_chain(output) else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(links.len());
@@ -199,7 +204,7 @@ pub(super) fn compute_compare_mapping(
     output: OutputId,
     target: ImageCompare,
 ) -> Option<ImageCompareMapping> {
-    let links = plan.space_chain(output)?;
+    let links = plan.spine_space_chain(output)?;
     let start = match target {
         ImageCompare::Original => 0,
         // `NodeInput(id)` は `id` の入力 0 を対象とするため、`id` 自身（ダイヤモンド内 `op` はその `blend`）も対象から出力までの変換に含まれる
@@ -300,11 +305,39 @@ fn clamp_frame_for_shape(shape: &Shape, frame: u32) -> Result<u32, EditorError> 
     }
 }
 
-/// B1（C1・C2・M1）：独立した読み取り専用比較表示（`edit_compare_view` の本体）。
+/// 展開済みレイヤー文書（`Primary` に `decode.layer.is_some()` を含む、または背骨起点が 0 入力 `image.blank`）か。
+fn is_layered_original(snap: &Snapshot, plan: &Plan, output: OutputId) -> bool {
+    if snap
+        .inputs()
+        .iter()
+        .any(|s| s.role == InputRole::Primary && s.decode.layer.is_some())
+    {
+        return true;
+    }
+    plan.space_chain(output).is_none() && plan.spine_space_chain(output).is_some()
+}
+
+/// 背骨起点（展開済みレイヤー文書なら `canvas_blank`、通常文書なら先頭入力）の `(幅, 高さ)` を返す。
+fn spine_root_size(plan: &Plan, output: OutputId) -> Option<(u64, u64)> {
+    let links = plan.spine_space_chain(output)?;
+    let root_shape = if let Some(first) = links.first() {
+        first.input
+    } else {
+        plan.output_shapes()
+            .into_iter()
+            .find(|(id, _)| *id == output)
+            .map(|(_, s)| s)?
+    };
+    Some(shape_size(&root_shape))
+}
+
+/// B1（C1・C2・M1・M22 段 3 M4）：独立した読み取り専用比較表示（`edit_compare_view` の本体）。
 ///
 /// - `EditSession`・`st.view`・`Published.now/before`・`self.latest` を一切変更・supersede しない。
 /// - 比較専用の `compare_latest` で古い比較要求だけを間引き、`SeamLastGuard` で通常表示の差分再縮小を保護する。
 /// - 同じ `(key, level)` のパン時は `st.compare_view` を `prev` に渡して継ぎはぎ描画する（M1）。
+/// - 展開済みレイヤー文書での `ImageCompare::Original` は、部分レイヤーやマスクではなく元ファイルを既定
+///   `DecodeOptions::default()` で平坦デコードしたキャンバス全体画像（`primary_pool` にキャッシュ）を比較対象にする（M4）。
 pub fn compare_view(
     env: &EditorEnv<'_>,
     session: &str,
@@ -332,33 +365,145 @@ pub fn compare_view(
         }));
     }
     let started = Instant::now();
-    let port = match target {
-        ImageCompare::Original => PortRef::Input {
-            id: st.plan.primary().unwrap_or(InputId(0)),
-        },
-        ImageCompare::NodeInput(node_id) => {
-            let Some(p) = st
-                .plan
-                .node_inputs(node_id)
-                .and_then(|ins| ins.first().copied())
-            else {
+
+    let use_flat_original = matches!(target, ImageCompare::Original)
+        && is_layered_original(st.session.current(), &st.plan, st.output);
+
+    let (compare_plan, flat_loaded) = if use_flat_original {
+        let default_opts = DecodeOptions::default();
+        let default_digest = match anchors::options_digest(&default_opts) {
+            Ok(d) => d,
+            Err(e) => {
+                return Ok(CompareViewOutcome::Failed(EditorError::from(e).problem()));
+            }
+        };
+        let cached = st.primary_pool.get(&default_digest).cloned();
+        let loaded = if let Some(loaded) = cached {
+            loaded
+        } else {
+            // ロック外でオンデマンド平坦デコードし、他操作・タイル配信をブロックしない
+            let limits = editor.runtime.preview(|e| e.limits().clone());
+            drop(guard);
+            let anchor = match env
+                .library
+                .db()
+                .read(|c| anchors::find(c, &editor.original_hash.0, &default_digest))
+            {
+                Ok(a) => a.map(|a| {
+                    let path = env.library.layout().content_path(&a.hash, &a.ext);
+                    (a, path)
+                }),
+                Err(e) => {
+                    return Ok(CompareViewOutcome::Failed(EditorError::from(e).problem()));
+                }
+            };
+            let read_res = source::read(&source::SourceCx {
+                runtime: &editor.runtime,
+                codecs: &editor.codecs,
+                original: &editor.original_path,
+                source: editor.original_hash,
+                format: editor.original_format,
+                opts: &default_opts,
+                anchor,
+                limits: &limits,
+                mon: &ticket,
+                shape: None,
+                check_whole: false,
+            });
+            let read = match read_res {
+                Ok(r) => r,
+                Err(EditorError::Canceled) => {
+                    return if editor.cancel.canceled() {
+                        Err(EditorError::Canceled)
+                    } else {
+                        Ok(CompareViewOutcome::Superseded)
+                    };
+                }
+                Err(e) => return Ok(CompareViewOutcome::Failed(e.problem())),
+            };
+            let sh = read.value.shape();
+            let input =
+                FingerprintedInput::decoded(read.value, editor.original_hash, &read.decoded);
+            let fresh = LoadedPrimary { input, shape: sh };
+
+            guard = editor.lock_state();
+            let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+            if ticket.canceled() {
+                return if editor.cancel.canceled() {
+                    Err(EditorError::Canceled)
+                } else {
+                    Ok(CompareViewOutcome::Superseded)
+                };
+            }
+            if st.plan_rev != st.session.rev() {
                 return Ok(CompareViewOutcome::Failed(Problem {
                     code: ProblemCode::Invalid,
-                    message: format!("比較する操作（ノード {}）が見つかりません", node_id.0),
+                    message: "今の文書の計画を作れません".into(),
                     issues: Vec::new(),
                 }));
-            };
-            p
+            }
+            if !st.primary_pool.contains_key(&default_digest) {
+                if let Err(e) = register_fixed_external(st, &editor.runtime, &fresh.input.value) {
+                    return Ok(CompareViewOutcome::Failed(e.problem()));
+                }
+                st.primary_pool.insert(default_digest, fresh.clone());
+            }
+            st.primary_pool
+                .get(&default_digest)
+                .cloned()
+                .unwrap_or(fresh)
+        };
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        let mut flat_g = Graph::new_single();
+        flat_g.working_color_space = st.session.current().working_color_space();
+        if let Some(o) = flat_g.outputs.first_mut() {
+            o.id = st.output;
         }
+        let flat_shapes = BTreeMap::from([(InputId(0), loaded.shape)]);
+        let plan = match editor.runtime.preview(|e| e.compile(&flat_g, &flat_shapes)) {
+            Ok(p) => p,
+            Err(issues) => {
+                return Ok(CompareViewOutcome::Failed(
+                    EditorError::from_engine(
+                        "比較の計画を作れません",
+                        EngineError::Invalid(issues),
+                    )
+                    .problem(),
+                ));
+            }
+        };
+        (plan, Some(loaded))
+    } else {
+        let port = match target {
+            ImageCompare::Original => PortRef::Input {
+                id: st.plan.primary().unwrap_or(InputId(0)),
+            },
+            ImageCompare::NodeInput(node_id) => {
+                let Some(p) = st
+                    .plan
+                    .node_inputs(node_id)
+                    .and_then(|ins| ins.first().copied())
+                else {
+                    return Ok(CompareViewOutcome::Failed(Problem {
+                        code: ProblemCode::Invalid,
+                        message: format!("比較する操作（ノード {}）が見つかりません", node_id.0),
+                        issues: Vec::new(),
+                    }));
+                };
+                p
+            }
+        };
+        let plan = match compile_port_plan(&editor, st, st.session.current(), port) {
+            Ok(p) => p,
+            Err(e) => {
+                return Ok(CompareViewOutcome::Failed(
+                    EditorError::from_engine("比較の計画を作れません", e).problem(),
+                ));
+            }
+        };
+        (plan, None)
     };
-    let compare_plan = match compile_port_plan(&editor, st, st.session.current(), port) {
-        Ok(p) => p,
-        Err(e) => {
-            return Ok(CompareViewOutcome::Failed(
-                EditorError::from_engine("比較の計画を作れません", e).problem(),
-            ));
-        }
-    };
+    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
     let Some(cmp_full) = compare_plan
         .output_shapes()
         .into_iter()
@@ -375,7 +520,17 @@ pub fn compare_view(
         Ok(f) => f,
         Err(e) => return Ok(CompareViewOutcome::Failed(e.problem())),
     };
-    let mapping = compute_compare_mapping(&st.plan, st.session.current(), st.output, target);
+    let raw_mapping = compute_compare_mapping(&st.plan, st.session.current(), st.output, target);
+    let mapping = if use_flat_original {
+        // 平坦合成画像の寸法と背骨キャンバス起点寸法が一致するときのみ写像を使う
+        if spine_root_size(&st.plan, st.output) == Some(shape_size(&cmp_full)) {
+            raw_mapping
+        } else {
+            None
+        }
+    } else {
+        raw_mapping
+    };
     let cmp_vp = match mapping {
         Some(m) => ImageViewport {
             frame: cmp_frame,
@@ -410,7 +565,11 @@ pub fn compare_view(
         }
     };
     let level = lp.plan.level();
-    let cmp_inputs = plan_inputs(&lp.plan, &st.inputs);
+    let cmp_inputs = if let Some(loaded) = flat_loaded {
+        BTreeMap::from([(InputId(0), loaded.input)])
+    } else {
+        plan_inputs(&lp.plan, &st.inputs)
+    };
     let fps = match editor
         .runtime
         .preview(|e| e.fingerprints(&lp.plan, &cmp_inputs))
@@ -516,7 +675,7 @@ fn map_output_to_node_input(
     y: i64,
 ) -> Result<(i64, i64), EditorError> {
     let links = plan
-        .space_chain(output)
+        .spine_space_chain(output)
         .ok_or_else(|| EditorError::Invalid {
             message: "この文書では座標を戻せません".into(),
             issues: Vec::new(),
@@ -1110,7 +1269,7 @@ pub(super) fn apply_preset_step(
                     issues: issues.0,
                 })?;
             if needs_space_id {
-                let Some(links) = prefix_plan.space_chain(st.output) else {
+                let Some(links) = prefix_plan.spine_space_chain(st.output) else {
                     return Err(EditorError::Invalid {
                         message: "前の操作の座標の対応を確かめられないため、素材の設定に結び付けたプリセットは足せません"
                             .into(),

@@ -157,7 +157,7 @@ enum ActionInput {
     },
 }
 
-/// 保存できる文書の形か：入力 0 が元（Primary）1 つ・残りは固定の素材（Fixed）0 個以上（選択なし・重複なし）、
+/// 保存できる文書の形か：主入力（Primary）が 1 つ以上・残りは固定の素材（Fixed）0 個以上（選択なし・重複なし）、
 /// 出力が 1 つのファイル（`Expand::One`）。
 pub fn check_doc(g: &Graph) -> Result<()> {
     let mut primary = false;
@@ -171,11 +171,6 @@ pub fn check_doc(g: &Graph) -> Result<()> {
         }
         match slot.role {
             DocRole::Primary => {
-                if slot.id != InputId(0) || primary {
-                    return Err(CoreError::Invalid(
-                        "保存できる文書は、入力 0 が元（Primary）1 つだけのものに限ります".into(),
-                    ));
-                }
                 primary = true;
             }
             DocRole::Fixed { .. } => {}
@@ -188,7 +183,7 @@ pub fn check_doc(g: &Graph) -> Result<()> {
     }
     if !primary {
         return Err(CoreError::Invalid(
-            "保存できる文書は、入力 0 が元（Primary）1 つだけのものに限ります".into(),
+            "保存できる文書には主入力（Primary）が 1 つ以上必要です".into(),
         ));
     }
     if !matches!(g.outputs.as_slice(), [out] if out.expand == Expand::One) {
@@ -881,13 +876,13 @@ struct Prepared {
 }
 
 impl Prepared {
-    /// 主入力（入力 0）の読み取り記録。
+    /// 先頭の主入力（`InputRole::Primary`）の読み取り記録。
     fn primary_decoded(&self) -> Result<&DecodeStamp> {
         self.inputs
             .iter()
-            .find(|i| i.input == InputId(0) && i.role == InputRole::Primary)
+            .find(|i| i.role == InputRole::Primary)
             .map(|i| &i.decoded)
-            .ok_or_else(|| CoreError::Invalid("主入力（入力 0）の記録がありません".into()))
+            .ok_or_else(|| CoreError::Invalid("主入力（Primary）の記録がありません".into()))
     }
 
     /// 結果 JSON の `anchor` 欄：いずれかの入力で新設したら `"created"`、既存を使ったら `"used"`、ほかは `None`。
@@ -1563,7 +1558,8 @@ impl Saver {
         })?;
         let opts = graph
             .inputs
-            .first()
+            .iter()
+            .find(|slot| slot.role == DocRole::Primary)
             .map(|slot| slot.decode.clone())
             .unwrap_or_default();
         let options_digest = anchors::options_digest(&opts)?;
@@ -1596,8 +1592,12 @@ impl Saver {
                 .decoders_for(source_format)
                 .iter()
                 .any(|d| !d.reproducible());
-        // 音声で単一入力、かつ出力の形式の書き手が流して書けるなら、値に組まずに流して書く（M13 段 3。save/stream.rs）
-        if graph.inputs.len() == 1 && stream::applies(&codecs, head.kind, &out_format) {
+        // 音声で単一主入力（InputId(0)）、かつ出力の形式の書き手が流して書けるなら、値に組まずに流して書く（M13 段 3。save/stream.rs）
+        if matches!(
+            graph.inputs.as_slice(),
+            [slot] if slot.id == InputId(0) && slot.role == DocRole::Primary
+        ) && stream::applies(&codecs, head.kind, &out_format)
+        {
             return self.prepare_stream(
                 ctx,
                 Decided {
@@ -1644,10 +1644,22 @@ impl Saver {
         let mut specs: Vec<read::MultiInputSpec> = Vec::with_capacity(graph.inputs.len());
         let mut sorted_slots = graph.inputs.clone();
         sorted_slots.sort_by_key(|s| s.id);
+        // 同一 (source_hash, options_digest) のアンカー照会を 1 回にまとめる
+        let mut anchor_cache: BTreeMap<([u8; 32], [u8; 32]), Option<Anchor>> = BTreeMap::new();
+        anchor_cache.insert((original.hash, options_digest), found.clone());
         for slot in &sorted_slots {
             match slot.role {
                 DocRole::Primary => {
-                    let rec = found.as_ref().map(|a| RecordedInput {
+                    let opt_digest = anchors::options_digest(&slot.decode)?;
+                    let slot_anchor =
+                        if let Some(cached) = anchor_cache.get(&(original.hash, opt_digest)) {
+                            cached.clone()
+                        } else {
+                            let a = db.read(|c| anchors::find(c, &original.hash, &opt_digest))?;
+                            anchor_cache.insert((original.hash, opt_digest), a.clone());
+                            a
+                        };
+                    let rec = slot_anchor.as_ref().map(|a| RecordedInput {
                         source: Digest(original.hash),
                         format: source_format.to_string(),
                         options: slot.decode.clone(),
@@ -1661,7 +1673,7 @@ impl Saver {
                         blob_id: None,
                         source_format,
                         opts: slot.decode.clone(),
-                        options_digest,
+                        options_digest: opt_digest,
                         may_make_anchor,
                     });
                     specs.push(read::MultiInputSpec {
@@ -1670,7 +1682,7 @@ impl Saver {
                         format: source_format.to_string(),
                         opts: slot.decode.clone(),
                         recorded: rec,
-                        anchor: found.clone(),
+                        anchor: slot_anchor,
                     });
                 }
                 DocRole::Fixed { hash } => {
@@ -1754,10 +1766,15 @@ impl Saver {
                 );
                 let mut total_input_bytes = 0u64;
                 let mut max_anchor_work = 0u64;
+                let mut file_groups: BTreeMap<PathBuf, u64> = BTreeMap::new();
                 for ((id, ms, how), meta) in planned.iter().zip(&metas) {
+                    let path = how.path(&ms.original);
+                    let next_g = file_groups.len() as u64;
+                    let group = *file_groups.entry(path.to_path_buf()).or_insert(next_g);
                     spec = spec
                         .input(*id, how.source(&codecs))
-                        .input_len(*id, file_len(how.path(&ms.original)));
+                        .input_len(*id, file_len(path))
+                        .input_file_group(*id, group);
                     if let Some(sh) = shapes.get(id) {
                         total_input_bytes = total_input_bytes.saturating_add(value_bytes(sh));
                         if meta.may_make_anchor && how.is_any() {

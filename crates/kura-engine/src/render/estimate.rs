@@ -35,6 +35,7 @@ use super::cache::{FingerprintedInput, NodeCache, analysis_fingerprint, needed_f
 use super::{Engine, Plan, PlannedNode};
 use crate::budget::{Class, Lease, MemoryBudget};
 use crate::codec::{CodecSet, Decoder, Encoder};
+use crate::digest::Digest;
 use crate::doc::{InputId, NodeId, OutputId, PortRef};
 use crate::error::EngineError;
 use crate::monitor::Monitor;
@@ -112,6 +113,10 @@ pub struct EstimateSpec<'a> {
     /// 読む入力のファイルの長さ（バイト。分かるものだけ）。読む段の作業領域を [`Decoder::file_work_bytes`] で求める
     /// （ファイル全体を読んで持つデコーダが長さを足す）。読まない入力では使わない。
     pub lens: BTreeMap<InputId, u64>,
+    /// 同一ファイルを共有して 1 パスまたは共有で読む入力の明示グループ ID（M22 段 3。docs/editing.md §22.4）。
+    /// 同じグループに属する複数入力（例：100 レイヤー PSD の複数 `Primary` スロット、同一 `Fixed` ブロブ参照）では
+    /// ファイル長さ `lens` をグループ全体で 1 回だけ計上する。未指定の入力は計画上の `InputRole`（`Primary` / `Fixed(hash)`）で自動グループ化する。
+    pub file_groups: BTreeMap<InputId, u64>,
     /// 出力ごとの書き出し。書いていない出力は書き出さない。
     pub outputs: BTreeMap<OutputId, Sink<'a>>,
     /// 同時に動く並列の仕事の数（描くプールのスレッドの数。`Work::total` に渡す）。0 は 1 とみなす。
@@ -178,6 +183,13 @@ impl<'a> EstimateSpec<'a> {
     /// 入力 `id` を読むファイルの長さを決める（[`Source::Decode`]・[`Source::Decoder`] のときに使う）。
     pub fn input_len(mut self, id: InputId, len: u64) -> Self {
         self.lens.insert(id, len);
+        self
+    }
+
+    /// 入力 `id` が属するファイル実体グループを明示する（同じ `group` の複数入力は `file_len` を 1 回だけ計上する。M22 段 3）。
+    /// アンカーファイルと元ファイルが別ファイルに分かれる経路などで、物理パス単位にグループを分けたい呼び手が使う。
+    pub fn input_file_group(mut self, id: InputId, group: u64) -> Self {
+        self.file_groups.insert(id, group);
         self
     }
 
@@ -434,6 +446,14 @@ impl Engine {
         let tasks = spec.tasks.max(1);
         let mut ledger = Ledger::default();
         // 読む：入力を順に読む。読み終えた入力は描き終えるまで呼び手が持つ。返した作業領域は残るとみなす（持ち越し）
+        // 同一ファイル実体を共有する複数入力では `file_len`（ファイル全体読み／表保持分）を 1 回だけ計上する（M22 段 3）
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum FileGroup {
+            Explicit(u64),
+            Primary,
+            Fixed(Digest),
+        }
+        let mut charged_file_len: BTreeMap<FileGroup, u64> = BTreeMap::new();
         let mut decode = 0u64;
         let mut carried = 0u64;
         let mut input_buf: BTreeMap<InputId, usize> = BTreeMap::new();
@@ -445,7 +465,33 @@ impl Engine {
                 Source::Lazy { resident } => resident,
                 _ => shape.value_bytes(),
             };
-            let len = spec.lens.get(id).copied();
+            let len = spec.lens.get(id).copied().map(|l| {
+                if !matches!(src, Source::Decode { .. } | Source::Decoder { .. }) {
+                    return l;
+                }
+                let group = spec
+                    .file_groups
+                    .get(id)
+                    .copied()
+                    .map(FileGroup::Explicit)
+                    .or_else(|| {
+                        plan.input_file(*id).map(|k| match k {
+                            super::InputFileKey::Primary => FileGroup::Primary,
+                            super::InputFileKey::Fixed(h) => FileGroup::Fixed(h),
+                        })
+                    });
+                match group {
+                    Some(g) => {
+                        let prev = charged_file_len.entry(g).or_insert(0);
+                        let delta = l.saturating_sub(*prev);
+                        if l > *prev {
+                            *prev = l;
+                        }
+                        delta
+                    }
+                    None => l,
+                }
+            });
             let work = match (src, len) {
                 (Source::Decode { codecs, format }, None) => {
                     Some(codecs.decode_work_bytes(format, shape))

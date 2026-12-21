@@ -30,6 +30,8 @@ pub mod formats;
 pub mod histogram;
 mod image_tools;
 #[cfg(test)]
+mod layer_io_tests;
+#[cfg(test)]
 mod layer_tests;
 pub mod layers;
 pub mod selection;
@@ -68,9 +70,9 @@ pub use audio::{AudioViewInfo, ChangedSpans};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
 pub use image_tools::{compare_view, detect_horizon};
 pub use layers::{
-    ChainTarget, LAYER_THUMB_LONG_EDGE, LayerInterpolation, LayerKind, LayerMaskInit, LayerMode,
-    LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome, LayerTree, MAX_LAYER_DEPTH,
-    layer_thumb,
+    ChainTarget, LAYER_THUMB_LONG_EDGE, LayerImportWarning, LayerInterpolation, LayerKind,
+    LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
+    LayerTree, MAX_LAYER_DEPTH, layer_thumb,
 };
 pub use selection::{
     MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
@@ -552,6 +554,8 @@ pub struct OpenRequest {
     pub viewport: Viewport,
     /// 下書きがあれば下書きの文書と土台で開く（なければ頭の文書）。
     pub from_draft: bool,
+    /// PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像（既定 `DecodeOptions::default()`）として開く（M22 段 3）。
+    pub flatten_layers: bool,
 }
 
 /// 開いた結果。
@@ -573,6 +577,10 @@ pub struct Opened {
     pub outcome: StepOutcome,
     /// レシピの見本のモードで開いた（[`open_recipe`]）。
     pub recipe: Option<RecipeSample>,
+    /// PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 3）。
+    pub layers_unfolded: bool,
+    /// レイヤー展開時に検出した未対応要素警告（M22 段 3。空なら問題なし）。
+    pub layer_import_warnings: Vec<LayerImportWarning>,
 }
 
 /// レシピの見本のモード（M14 段 7。見本のアイテムの元にレシピを継ぎ足して開く。下書きを置かず、アイテムに保存しない。
@@ -737,11 +745,20 @@ pub(in crate::edit::editor) struct EphemeralBlobOrigin {
     pub(in crate::edit::editor) created_in_session: bool,
 }
 
+/// エディタに読み込み済みの主入力 1 件（複数 `Primary` スロット・Undo 再同期用。M22 段 3）。
+#[derive(Clone)]
+struct LoadedPrimary {
+    input: FingerprintedInput,
+    shape: Shape,
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
     inputs: BTreeMap<InputId, FingerprintedInput>,
     shapes: BTreeMap<InputId, Shape>,
+    /// 主入力プール（`options_digest` → デコード済みの値。レイヤー削除後の Undo で即座に再同期する。M22 段 3）。
+    primary_pool: BTreeMap<[u8; 32], LoadedPrimary>,
     /// 固定の素材プール（`(source_hash, options_digest)` → デコード済みの値。セッション中は保持して Undo/Redo を即応させる）。
     fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
     /// セッション中のレイヤー結合・統合で作った一時固定ブロブおよび下書き専有 PNG の追跡表。
@@ -782,8 +799,9 @@ struct State {
     )>,
 }
 
-/// 任意のスナップショット `snap` に合わせた入力の形マップを、主入力と固定素材プールから組む。
+/// 任意のスナップショット `snap` に合わせた入力の形マップを、主入力プールと固定素材プールから組む。
 fn shapes_for_snapshot(
+    primary_pool: &BTreeMap<[u8; 32], LoadedPrimary>,
     fixed_pool: &BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
     fallback: &BTreeMap<InputId, Shape>,
     snap: &Snapshot,
@@ -792,7 +810,14 @@ fn shapes_for_snapshot(
     for slot in snap.inputs() {
         match slot.role {
             DocRole::Primary => {
-                if let Some(&sh) = fallback.get(&slot.id).or_else(|| fallback.get(&InputId(0))) {
+                let from_pool = anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| primary_pool.get(&d))
+                    .map(|p| p.shape);
+                if let Some(sh) = from_pool
+                    .or_else(|| fallback.get(&slot.id).copied())
+                    .or_else(|| fallback.get(&InputId(0)).copied())
+                {
                     out.insert(slot.id, sh);
                 }
             }
@@ -833,22 +858,31 @@ impl State {
 
     /// スナップショット `snap` の入力集合に一致する形マップ。
     pub(super) fn shapes_for(&self, snap: &Snapshot) -> BTreeMap<InputId, Shape> {
-        shapes_for_snapshot(&self.fixed_pool, &self.shapes, snap)
+        shapes_for_snapshot(&self.primary_pool, &self.fixed_pool, &self.shapes, snap)
     }
 
     /// 今のスナップショット（`session.current()`）に合わせて `inputs` と `shapes` を同期する。
     fn sync_inputs_for_current(&mut self) {
-        let primary_in = self.inputs.get(&InputId(0)).cloned();
-        let primary_sh = self.shapes.get(&InputId(0)).copied();
         let mut next_in = BTreeMap::new();
         let mut next_sh = BTreeMap::new();
         for slot in self.session.current().inputs() {
             match slot.role {
                 DocRole::Primary => {
-                    if let Some(v) = primary_in.as_ref() {
+                    let from_pool = anchors::options_digest(&slot.decode)
+                        .ok()
+                        .and_then(|d| self.primary_pool.get(&d));
+                    if let Some(loaded) = from_pool {
+                        next_in.insert(slot.id, loaded.input.clone());
+                        next_sh.insert(slot.id, loaded.shape);
+                    } else if let (Some(v), Some(&sh)) =
+                        (self.inputs.get(&slot.id), self.shapes.get(&slot.id))
+                    {
                         next_in.insert(slot.id, v.clone());
-                    }
-                    if let Some(sh) = primary_sh {
+                        next_sh.insert(slot.id, sh);
+                    } else if let (Some(v), Some(&sh)) =
+                        (self.inputs.get(&InputId(0)), self.shapes.get(&InputId(0)))
+                    {
+                        next_in.insert(slot.id, v.clone());
                         next_sh.insert(slot.id, sh);
                     }
                 }
@@ -878,23 +912,49 @@ impl State {
         histogram::plan_inputs(plan, &self.inputs)
     }
 
-    /// キャッシュへ外部値として登録するすべての値（主入力＋固定素材プール＋テスト注入分）を `cache` に登録する。
+    /// キャッシュへ外部値として登録するすべての値（主入力プール＋固定素材プール＋テスト注入分）を `cache` に登録する。
     fn register_all_externals(&self, cache: &mut NodeCache) {
-        if let Some(primary) = self.inputs.get(&InputId(0)) {
-            cache.register_external(&primary.value);
+        for loaded in self.primary_pool.values() {
+            cache.register_external(&loaded.input.value);
         }
         for loaded in self.fixed_pool.values() {
             cache.register_external(&loaded.input.value);
         }
-        // 固定素材プールを経由しないテスト注入入力も漏れなく数える
-        for (id, inp) in &self.inputs {
-            if *id != InputId(0)
-                && !self
-                    .fixed_pool
-                    .values()
-                    .any(|f| f.input.fingerprint == inp.fingerprint)
-            {
+        // プールを経由しないテスト注入入力も漏れなく数える
+        for inp in self.inputs.values() {
+            let in_primary = self
+                .primary_pool
+                .values()
+                .any(|p| p.input.fingerprint == inp.fingerprint);
+            let in_fixed = self
+                .fixed_pool
+                .values()
+                .any(|f| f.input.fingerprint == inp.fingerprint);
+            if !in_primary && !in_fixed {
                 cache.register_external(&inp.value);
+            }
+        }
+    }
+
+    /// `self.cache` へ全外部入力を再登録する（`relieve` 後の復元用）。
+    fn reregister_cache_externals(&mut self) {
+        for loaded in self.primary_pool.values() {
+            self.cache.register_external(&loaded.input.value);
+        }
+        for loaded in self.fixed_pool.values() {
+            self.cache.register_external(&loaded.input.value);
+        }
+        for inp in self.inputs.values() {
+            let in_primary = self
+                .primary_pool
+                .values()
+                .any(|p| p.input.fingerprint == inp.fingerprint);
+            let in_fixed = self
+                .fixed_pool
+                .values()
+                .any(|f| f.input.fingerprint == inp.fingerprint);
+            if !in_primary && !in_fixed {
+                self.cache.register_external(&inp.value);
             }
         }
     }
@@ -941,6 +1001,10 @@ impl Reservation {
 pub struct Editor {
     id: String,
     item_id: i64,
+    /// 元ファイル（版 0）の場所・形式・ハッシュ（展開済みレイヤー文書のオンデマンド平坦比較用。M22 段 3）。
+    original_path: std::path::PathBuf,
+    original_format: &'static str,
+    original_hash: Digest,
     /// 終了時の一時固定ブロブ解放に使うライブラリ参照（M22 段 2）。
     library: Arc<Library>,
     runtime: Arc<EngineRuntime>,
@@ -1613,23 +1677,7 @@ impl Editor {
         }
         let before = st.cache.bytes();
         st.cache.clear();
-        let primary = st.inputs.get(&InputId(0)).map(|i| i.value.clone());
-        if let Some(v) = primary {
-            st.cache.register_external(&v);
-        }
-        for loaded in st.fixed_pool.values() {
-            st.cache.register_external(&loaded.input.value);
-        }
-        for (id, inp) in &st.inputs {
-            if *id != InputId(0)
-                && !st
-                    .fixed_pool
-                    .values()
-                    .any(|f| f.input.fingerprint == inp.fingerprint)
-            {
-                st.cache.register_external(&inp.value);
-            }
-        }
+        st.reregister_cache_externals();
         if let Some(v) = sel_now_exact.as_ref() {
             st.cache.register_external(v);
         }
@@ -2194,9 +2242,10 @@ fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
 /// 頭に手を当てた文書で計画を作れるか確かめてから、仮の値にする（`EditSession::preview_if`）。作れなければ断り、状態を
 /// 変えない（前の仮の値・その計画・表示もそのまま）。作った計画は版ごとの計画に覚える。
 fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineError> {
-    let (fixed_pool, shapes, prev) = (&st.fixed_pool, &st.shapes, &st.plan);
+    let (primary_pool, fixed_pool, shapes, prev) =
+        (&st.primary_pool, &st.fixed_pool, &st.shapes, &st.plan);
     let (rev, plan) = st.session.preview_if(e, edit, |snap| {
-        let snap_shapes = shapes_for_snapshot(fixed_pool, shapes, snap);
+        let snap_shapes = shapes_for_snapshot(primary_pool, fixed_pool, shapes, snap);
         e.compile_snapshot(snap, &snap_shapes, Some(prev))
             .map_err(EngineError::Invalid)
     })?;
@@ -3037,7 +3086,7 @@ pub fn add_fixed_item(
     add_fixed_input(env, session, head.hash, decode)
 }
 
-/// 固定素材プールへ足す外部値をキャッシュへ登録し、予算確保を精算する。
+/// 主入力・固定素材プールへ足す外部値をキャッシュへ登録し、予算確保を精算する。
 /// 失敗時は登録を取り消す前に総予算超過か（`TooLarge`）一時不足か（`Busy`）を判定してから巻き戻す。
 fn register_fixed_external(
     st: &mut State,
@@ -3204,7 +3253,7 @@ fn open_inner(
         updated_at: draft.as_ref().map(|(d, _)| d.updated_at),
         opened: false,
     };
-    let (graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
+    let (mut graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
         (Some((_, graph)), _, _) => (
             graph.clone(),
             Base {
@@ -3232,12 +3281,6 @@ fn open_inner(
             )
         }
     };
-    check_doc(&graph)?;
-    let output = graph
-        .outputs
-        .first()
-        .map(|o| o.id)
-        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
     let original = db
         .read(|c| versions::original(c, item_id))?
         .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
@@ -3245,9 +3288,52 @@ fn open_inner(
         message: format!("元の形式（{}）を読めません", original.ext),
         issues: Vec::new(),
     })?;
+    let layout = env.library.layout();
+    let original_path = layout.content_path(&original.hash, &original.ext);
+
+    // 未編集（版 0・下書きなし・レシピなし）の PSD / 1 コマ Aseprite をレイヤー展開する（M22 段 3。初回 dirty = false）
+    let mut layers_unfolded = false;
+    let mut layer_import_warnings: Vec<LayerImportWarning> = Vec::new();
+    if fresh_doc
+        && head.kind == MediaKind::Image
+        && recipe.is_none()
+        && !req.flatten_layers
+        && matches!(format, "psd" | "aseprite")
+    {
+        let limits = runtime.preview(|e| e.limits().clone());
+        let open_codecs = env.engine.codecs();
+        let shape_lease = source::admit_shape_work(
+            &runtime,
+            &open_codecs,
+            &original_path,
+            format,
+            "レイヤー構造を読む",
+        )?;
+        let unfolded = layers::import::unfold_initial_layers(&original_path, format, &limits);
+        drop(shape_lease);
+        if let Some(unfolded) = unfolded? {
+            graph = unfolded.graph;
+            layer_import_warnings = unfolded.warnings;
+            layers_unfolded = true;
+        }
+    } else if graph
+        .inputs
+        .iter()
+        .any(|s| s.role == DocRole::Primary && s.decode.layer.is_some())
+    {
+        layers_unfolded = true;
+    }
+
+    check_doc(&graph)?;
+    let output = graph
+        .outputs
+        .first()
+        .map(|o| o.id)
+        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
     let opts = graph
         .inputs
-        .first()
+        .iter()
+        .find(|s| s.role == DocRole::Primary)
         .map(|slot| slot.decode.clone())
         .unwrap_or_default();
     // 試聴の置き場が持つ作業用のファイルは、同じ元（エディタと同じ鍵）なら開き終えるまで握って使い回す。違う元のものは
@@ -3268,12 +3354,36 @@ fn open_inner(
     }
     let options_digest = anchors::options_digest(&opts)?;
     let anchor = db.read(|c| anchors::find(c, &original.hash, &options_digest))?;
+    // すべての主入力スロット（複数 Primary / DecodeOptions::layer 対応。M22 段 3）を重複排除して解決する
+    let mut primary_parts: Vec<OpenPrimaryPart> = Vec::new();
+    let mut seen_primary = std::collections::BTreeSet::new();
+    for slot in &graph.inputs {
+        if slot.role != DocRole::Primary {
+            continue;
+        }
+        let opt_digest = anchors::options_digest(&slot.decode)?;
+        if !seen_primary.insert(opt_digest) {
+            continue;
+        }
+        let p_anchor = if opt_digest == options_digest {
+            anchor.clone()
+        } else {
+            db.read(|c| anchors::find(c, &original.hash, &opt_digest))?
+        };
+        primary_parts.push(OpenPrimaryPart {
+            opts: slot.decode.clone(),
+            options_digest: opt_digest,
+            anchor: p_anchor.map(|a| {
+                let path = layout.content_path(&a.hash, &a.ext);
+                (a, path)
+            }),
+        });
+    }
     let facts = if head.kind == MediaKind::Audio {
         db.read(|c| Ok(audio::source::read_facts_stamp(c, &original.hash)?))?
     } else {
         None
     };
-    let layout = env.library.layout();
     // 既存の保存版・下書きに含まれる固定素材（InputRole::Fixed）をすべて解決しておく（M20 段 7）
     let mut fixed_parts: Vec<OpenFixedPart> = Vec::new();
     let mut seen_fixed = std::collections::BTreeSet::new();
@@ -3326,6 +3436,9 @@ fn open_inner(
     let editor = Arc::new(Editor {
         id: session_id(),
         item_id,
+        original_path: original_path.clone(),
+        original_format: format,
+        original_hash: Digest(original.hash),
         library: env.library.clone(),
         runtime: runtime.clone(),
         codecs: codecs.clone(),
@@ -3372,7 +3485,7 @@ fn open_inner(
             graph,
             base,
             output,
-            original_path: layout.content_path(&original.hash, &original.ext),
+            original_path,
             source: Digest(original.hash),
             format,
             opts,
@@ -3381,6 +3494,8 @@ fn open_inner(
                 let path = layout.content_path(&a.hash, &a.ext);
                 (a, path)
             }),
+            primary_inputs: primary_parts,
+            layers_unfolded,
             pixel_art,
             from_draft: info.opened,
             fresh_image_doc: fresh_doc && head.kind == MediaKind::Image,
@@ -3404,6 +3519,8 @@ fn open_inner(
             draft: info,
             outcome,
             recipe: recipe.map(|(sample, _)| sample),
+            layers_unfolded,
+            layer_import_warnings,
         }),
         Err(err) => {
             if let Some(e) = env.engine.take_editor(Some(&editor.id)) {
@@ -3414,6 +3531,13 @@ fn open_inner(
             Err(err)
         }
     }
+}
+
+/// 開くときに読み込む主入力 1 件分（複数 `Primary` スロット対応。M22 段 3）。
+struct OpenPrimaryPart {
+    opts: DecodeOptions,
+    options_digest: [u8; 32],
+    anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
 }
 
 /// 開くのに読んだもの。
@@ -3428,6 +3552,10 @@ struct OpenParts {
     /// 読み方の設定のダイジェスト（`anchors::options_digest`。保存に貸す入力の鍵）。
     options_digest: [u8; 32],
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
+    /// 文書内のユニークな主入力スロット一覧（M22 段 3）。
+    primary_inputs: Vec<OpenPrimaryPart>,
+    /// PSD / 1 コマ Aseprite をレイヤー展開した文書か。
+    layers_unfolded: bool,
     pixel_art: bool,
     from_draft: bool,
     /// 未編集の元画像から新規に開く文書（M20 段 6：既定の作業色空間を割り当てる）。
@@ -3486,7 +3614,95 @@ fn finish_open(
     let runtime = &editor.runtime;
     let limits = runtime.preview(|e| e.limits().clone());
     let started = Instant::now();
-    let mut read = read_input(editor, &parts, &limits)?;
+    let mut primary_pool: BTreeMap<[u8; 32], LoadedPrimary> = BTreeMap::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut audio_info: Option<audio::source::InputInfo> = None;
+    let mut first_primary_value: Option<kura_engine::Value> = None;
+
+    let single_standard = parts.audio
+        || (parts.primary_inputs.len() == 1 && parts.primary_inputs[0].opts.layer.is_none());
+    if single_standard {
+        let read = read_input(editor, &parts, &limits)?;
+        warnings.extend(read.warnings);
+        audio_info = read.audio;
+        let sh = read.input.value.shape();
+        first_primary_value = Some(read.input.value.clone());
+        let key = parts
+            .primary_inputs
+            .first()
+            .map_or(parts.options_digest, |p| p.options_digest);
+        primary_pool.insert(
+            key,
+            LoadedPrimary {
+                input: read.input,
+                shape: sh,
+            },
+        );
+    } else {
+        // 複数 Primary（展開レイヤー群）：アンカーなし分を 1 パス一括デコード、アンカーあり分は個別アンカー読み
+        let mut batch_parts: Vec<&OpenPrimaryPart> = Vec::new();
+        for pp in &parts.primary_inputs {
+            if pp.anchor.is_some() {
+                let p_read = source::read(&source::SourceCx {
+                    runtime,
+                    codecs: &editor.codecs,
+                    original: &parts.original_path,
+                    source: parts.source,
+                    format: parts.format,
+                    opts: &pp.opts,
+                    anchor: pp.anchor.clone(),
+                    limits: &limits,
+                    mon: editor.cancel.as_ref(),
+                    shape: None,
+                    check_whole: false,
+                })?;
+                warnings.extend(p_read.warnings);
+                let sh = p_read.value.shape();
+                if first_primary_value.is_none() {
+                    first_primary_value = Some(p_read.value.clone());
+                }
+                let p_input =
+                    FingerprintedInput::decoded(p_read.value, parts.source, &p_read.decoded);
+                primary_pool.insert(
+                    pp.options_digest,
+                    LoadedPrimary {
+                        input: p_input,
+                        shape: sh,
+                    },
+                );
+            } else {
+                batch_parts.push(pp);
+            }
+        }
+        if !batch_parts.is_empty() {
+            let opts_list: Vec<DecodeOptions> =
+                batch_parts.iter().map(|p| p.opts.clone()).collect();
+            let decoded_batch = source::read_batch(
+                runtime,
+                &editor.codecs,
+                &parts.original_path,
+                parts.format,
+                &opts_list,
+                &limits,
+                editor.cancel.as_ref(),
+            )?;
+            for (pp, (val, stamp)) in batch_parts.into_iter().zip(decoded_batch) {
+                let sh = val.shape();
+                if first_primary_value.is_none() {
+                    first_primary_value = Some(val.clone());
+                }
+                let p_input = FingerprintedInput::decoded(val, parts.source, &stamp);
+                primary_pool.insert(
+                    pp.options_digest,
+                    LoadedPrimary {
+                        input: p_input,
+                        shape: sh,
+                    },
+                );
+            }
+        }
+    }
+
     let mut fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed> = BTreeMap::new();
     for fp in &parts.fixed_inputs {
         let f_read = source::read(&source::SourceCx {
@@ -3502,7 +3718,7 @@ fn finish_open(
             shape: None,
             check_whole: false,
         })?;
-        read.warnings.extend(f_read.warnings);
+        warnings.extend(f_read.warnings);
         let f_shape = f_read.value.shape();
         let f_input = FingerprintedInput::decoded(f_read.value, fp.source, &f_read.decoded);
         fixed_pool.insert(
@@ -3517,7 +3733,10 @@ fn finish_open(
     }
     let mut graph = parts.graph.clone();
     let default_wcs = kura_engine::imaging::color::default_working_color_space(
-        std::iter::once(&read.input.value).chain(fixed_pool.values().map(|f| &f.input.value)),
+        primary_pool
+            .values()
+            .map(|p| &p.input.value)
+            .chain(fixed_pool.values().map(|f| &f.input.value)),
     );
     if parts.fresh_image_doc && graph.working_color_space.is_none() {
         graph.working_color_space = Some(default_wcs);
@@ -3526,19 +3745,25 @@ fn finish_open(
     let explicit_color_space = !parts.fresh_image_doc
         && graph.working_color_space == Some(WorkingColorSpace::Srgb)
         && default_wcs == WorkingColorSpace::DisplayP3;
-    let shape = read.input.value.shape();
-    let source_info = source_info(&shape, read.input.value.clone(), read.audio.as_ref());
-    let input = read.input;
-    let audio_info = read.audio;
-    let mut inputs = BTreeMap::from([(InputId(0), input)]);
-    let mut shapes = BTreeMap::from([(InputId(0), shape)]);
+    let mut inputs = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
     for slot in &graph.inputs {
-        if let DocRole::Fixed { hash } = slot.role {
-            let opt_digest = anchors::options_digest(&slot.decode)?;
-            if let Some(loaded) = fixed_pool.get(&(hash, opt_digest)) {
-                inputs.insert(slot.id, loaded.input.clone());
-                shapes.insert(slot.id, loaded.shape);
+        match slot.role {
+            DocRole::Primary => {
+                let opt_digest = anchors::options_digest(&slot.decode)?;
+                if let Some(loaded) = primary_pool.get(&opt_digest) {
+                    inputs.insert(slot.id, loaded.input.clone());
+                    shapes.insert(slot.id, loaded.shape);
+                }
             }
+            DocRole::Fixed { hash } => {
+                let opt_digest = anchors::options_digest(&slot.decode)?;
+                if let Some(loaded) = fixed_pool.get(&(hash, opt_digest)) {
+                    inputs.insert(slot.id, loaded.input.clone());
+                    shapes.insert(slot.id, loaded.shape);
+                }
+            }
+            DocRole::Selection => {}
         }
     }
     let (session, plan) = runtime.preview(|e| {
@@ -3556,6 +3781,21 @@ fn finish_open(
             })?;
         Ok::<_, EditorError>((session, plan))
     })?;
+    let source_info = if parts.layers_unfolded || parts.primary_inputs.len() > 1 {
+        let canvas_shape = plan
+            .output_shapes()
+            .into_iter()
+            .find(|(id, _)| *id == parts.output)
+            .map(|(_, s)| s)
+            .or_else(|| shapes.values().next().copied())
+            .ok_or_else(|| EditorError::Failed("文書の出力形がありません".into()))?;
+        source_info_from_shape(&canvas_shape)
+    } else {
+        let v = first_primary_value
+            .ok_or_else(|| EditorError::Failed("主入力の値がありません".into()))?;
+        let sh = v.shape();
+        source_info(&sh, v, audio_info.as_ref())
+    };
     let rev = session.rev();
     let reported = (session.current().clone(), rev);
     let audio_state = audio_info.map(|info| {
@@ -3583,8 +3823,8 @@ fn finish_open(
     }
     let budget = runtime.budget();
     let mut cache = NodeCache::new(0);
-    if let Some(v) = inputs.get(&InputId(0)) {
-        cache.register_external(&v.value);
+    for loaded in primary_pool.values() {
+        cache.register_external(&loaded.input.value);
     }
     for loaded in fixed_pool.values() {
         cache.register_external(&loaded.input.value);
@@ -3620,6 +3860,7 @@ fn finish_open(
         session,
         inputs,
         shapes,
+        primary_pool,
         fixed_pool,
         ephemeral_fixed_blobs,
         cache,
@@ -3673,7 +3914,7 @@ fn finish_open(
             rejected: None,
             doc: full,
             view,
-            notices: read.warnings,
+            notices: warnings,
             selection,
         },
     ))
@@ -3886,6 +4127,52 @@ fn read_work(
     audio::source::work_input(opened, parts.source).map(|o| WorkRead::Opened(Box::new(o)))
 }
 
+/// 展開済み多レイヤー文書の出力形からキャンバス基準の `SourceInfo` を組む（M22 段 3）。
+fn source_info_from_shape(shape: &Shape) -> SourceInfo {
+    let (width, height) = shape_size(shape);
+    let fmt_str = |fmt: kura_engine::value::PixelFormat| -> String {
+        use kura_engine::value::PixelFormat::*;
+        match fmt {
+            Gray8 => "gray8",
+            GrayA8 => "grayA8",
+            Rgb8 => "rgb8",
+            Rgba8 => "rgba8",
+            Gray16 => "gray16",
+            GrayA16 => "grayA16",
+            Rgb16 => "rgb16",
+            Rgba16 => "rgba16",
+            Indexed8 => "indexed8",
+        }
+        .to_string()
+    };
+    match *shape {
+        Shape::Image { fmt, .. } => SourceInfo {
+            kind: "image",
+            width,
+            height,
+            frames: None,
+            format: Some(fmt_str(fmt)),
+            audio: None,
+        },
+        Shape::Frames { count, fmt, .. } => SourceInfo {
+            kind: "frames",
+            width,
+            height,
+            frames: Some(count.max()),
+            format: Some(fmt_str(fmt)),
+            audio: None,
+        },
+        Shape::Audio { .. } => SourceInfo {
+            kind: "audio",
+            width: 0,
+            height: 0,
+            frames: None,
+            format: None,
+            audio: None,
+        },
+    }
+}
+
 /// 元の形の要約。
 fn source_info(
     shape: &Shape,
@@ -4014,6 +4301,7 @@ mod fixed_budget_tests {
             &OpenRequest {
                 item_id: a,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp,
             },
         )

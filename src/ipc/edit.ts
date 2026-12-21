@@ -40,6 +40,7 @@ import {
   type EditImageNodeInfoDto,
   type EditImageViewDto,
   type EditImageViewportDto,
+  type EditLayerImportWarningDto,
   type EditLayerInterpolationDto,
   type EditLayerKindDto,
   type EditLayerMaskInitDto,
@@ -156,6 +157,7 @@ export type {
   EditImageNodeInfoDto,
   EditImageViewDto,
   EditImageViewportDto,
+  EditLayerImportWarningDto,
   EditLayerInterpolationDto,
   EditLayerKindDto,
   EditLayerMaskInitDto,
@@ -255,13 +257,17 @@ export type EditStepDto = EditStepDto_Deserialize;
 /** 出力の形式の指定（保存）。 */
 export type EditFormatChoice = Parameters<typeof commands.editSave>[2];
 
-/** エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば下書きの文書で開く。 */
+/**
+ * エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば下書きの文書で開く。
+ * `flattenLayers` が真なら PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像として開く（M22 段 3）。
+ */
 export function openEdit(
   itemId: number,
   viewport: EditViewportDto,
   fromDraft: boolean | null = null,
+  flattenLayers: boolean | null = null,
 ): Promise<EditOpenedDto> {
-  return unwrap(commands.editOpen(itemId, viewport, fromDraft));
+  return unwrap(commands.editOpen(itemId, viewport, fromDraft, flattenLayers));
 }
 
 /**

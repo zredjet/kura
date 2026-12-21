@@ -23,16 +23,19 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::io::SeekFrom;
+use std::fs::File;
+use std::io::{BufReader, SeekFrom};
+use std::path::Path;
 use std::sync::Arc;
 
-use crate::codec::{Decoder, ReadSeek, Tier, try_vec};
-use crate::doc::DecodeOptions;
+use crate::codec::{Decoder, ReadSeek, Tier, psd::sanitize_layer_name, try_vec};
+use crate::doc::{DecodeOptions, LayerChannel, LayerDecode};
 use crate::error::EngineError;
 use crate::geom::{IPoint, IRect};
 use crate::imaging::blend::{self, BlendMode};
 use crate::limits::Limits;
-use crate::monitor::Monitor;
+use crate::monitor::{Monitor, NoMonitor};
+use crate::ops::layer::blend::LayerBlendMode;
 use crate::shape::{Dim, Fullness, Shape};
 use crate::value::{
     AnimTag, Frames, Image, ImageMeta, Palette, PixelFormat, Raster, Slice, TagDirection, Value,
@@ -118,6 +121,7 @@ impl Depth {
 #[derive(Debug, Clone)]
 struct Layer {
     visible: bool,
+    locked: bool,
     background: bool,
     reference: bool,
     /// 0 画像・1 グループ・2 タイルマップ。
@@ -125,6 +129,7 @@ struct Layer {
     level: u16,
     blend: BlendMode,
     opacity: u8,
+    name: String,
     tileset: u32,
 }
 
@@ -296,19 +301,22 @@ fn parse(file: &[u8], limits: &Limits) -> Result<Sprite, EngineError> {
                     let blend = c.u16()?;
                     let opacity = c.u8()?;
                     c.skip(3)?;
-                    let _name = c.string()?;
+                    let name = sanitize_layer_name(&c.string()?);
                     let tileset = if lk == 2 { c.u32()? } else { 0 };
                     if layers.len() >= 65_535 {
                         return Err(EngineError::Limit("層が多すぎます".into()));
                     }
                     layers.push(Layer {
                         visible: lf & 1 != 0,
+                        // Aseprite 0x2004 flags: bit 1 (2) = Editable、bit 2 (4) = Lock movement
+                        locked: (lf & 2) == 0 || (lf & 4) != 0,
                         background: lf & 8 != 0,
                         reference: lf & 64 != 0,
                         kind: lk,
                         level,
                         blend: BlendMode::from_code(blend).unwrap_or(BlendMode::Normal),
                         opacity,
+                        name,
                         tileset,
                     });
                 }
@@ -709,12 +717,21 @@ impl Decoder for AsepriteCodec {
         format == "aseprite"
     }
 
+    fn supports_layer_decode(&self, format: &str) -> bool {
+        format == "aseprite"
+    }
+
     /// ファイル全体を読んで持つ。長さが分からなければ、ファイルは値の大きさとみなす（圧縮した絵ならふつうはもっと小さい。
     /// 縮まない画素の層が多いと超えるので、呼び手が長さを知っていれば [`Decoder::file_work_bytes`] を使う）。
     fn work_bytes(&self, _format: &str, shape: &Shape) -> u64 {
         shape
             .value_bytes()
             .saturating_add(work_besides_the_file(shape))
+    }
+
+    /// 形・レイヤー一覧の読み取りでもファイル全体（`len` バイト）をメモリに読む。
+    fn shape_work_bytes(&self, _format: &str, len: u64) -> u64 {
+        len
     }
 
     /// ファイルの長さ ＋ 持っておく展開したセル（値の大きさまで）＋ キャンバス 5 枚ぶん（`work_besides_the_file`）。
@@ -726,23 +743,537 @@ impl Decoder for AsepriteCodec {
         &self,
         src: &mut dyn ReadSeek,
         _format: &str,
-        _opts: &DecodeOptions,
+        opts: &DecodeOptions,
         limits: &Limits,
     ) -> Result<Shape, EngineError> {
         let (_, s, tree) = prepare(src, limits)?;
-        Ok(shape_of(&s, &tree))
+        match opts.layer {
+            None => Ok(shape_of(&s, &tree)),
+            Some(ld) => layer_shape_of(&s, &tree, ld),
+        }
     }
 
     fn decode(
         &self,
         src: &mut dyn ReadSeek,
         _format: &str,
-        _opts: &DecodeOptions,
+        opts: &DecodeOptions,
         limits: &Limits,
         mon: &dyn Monitor,
     ) -> Result<Value, EngineError> {
-        decode_counted(src, limits, mon).map(|(v, _)| v)
+        match opts.layer {
+            None => decode_counted(src, limits, mon).map(|(v, _)| v),
+            Some(ld) => {
+                let (file, s, tree) = prepare(src, limits)?;
+                decode_single_layer(&file, &s, &tree, ld, limits, mon)
+            }
+        }
     }
+
+    fn shapes_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        _format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let (_, s, tree) = prepare(src, limits)?;
+        let mut out = Vec::with_capacity(opts.len());
+        for o in opts {
+            if mon.canceled() {
+                return Err(EngineError::Canceled);
+            }
+            match o.layer {
+                None => out.push(shape_of(&s, &tree)),
+                Some(ld) => out.push(layer_shape_of(&s, &tree, ld)?),
+            }
+        }
+        Ok(out)
+    }
+
+    fn shapes_file_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Shape>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut src = BufReader::new(File::open(path)?);
+        self.shapes_batch(&mut src, format, opts, limits, mon)
+    }
+
+    fn decode_batch(
+        &self,
+        src: &mut dyn ReadSeek,
+        _format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let (file, s, tree) = prepare(src, limits)?;
+        let mut decoded: BTreeMap<DecodeOptions, Value> = BTreeMap::new();
+        for o in opts {
+            if mon.canceled() {
+                return Err(EngineError::Canceled);
+            }
+            if decoded.contains_key(o) {
+                continue;
+            }
+            let v = match o.layer {
+                None => {
+                    let mut held = Held::default();
+                    decode_prepared(&file, &s, &tree, limits, mon, &mut held)?
+                }
+                Some(ld) => decode_single_layer(&file, &s, &tree, ld, limits, mon)?,
+            };
+            decoded.insert(o.clone(), v);
+        }
+        let mut out = Vec::with_capacity(opts.len());
+        for o in opts {
+            let v = decoded
+                .get(o)
+                .ok_or_else(|| err("要求されたレイヤーの復号結果が見つかりません"))?;
+            out.push(v.clone());
+        }
+        Ok(out)
+    }
+
+    fn decode_file_batch(
+        &self,
+        path: &Path,
+        format: &str,
+        opts: &[DecodeOptions],
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Vec<Value>, EngineError> {
+        if opts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut src = BufReader::new(File::open(path)?);
+        self.decode_batch(&mut src, format, opts, limits, mon)
+    }
+}
+
+/// Aseprite 合成モード（0..=18）を Kura の [`LayerBlendMode`] へ写像する（全 19 種 1 対 1 対応）。
+pub fn aseprite_blend_to_layer(mode: BlendMode) -> LayerBlendMode {
+    match mode {
+        BlendMode::Normal => LayerBlendMode::Normal,
+        BlendMode::Multiply => LayerBlendMode::Multiply,
+        BlendMode::Screen => LayerBlendMode::Screen,
+        BlendMode::Overlay => LayerBlendMode::Overlay,
+        BlendMode::Darken => LayerBlendMode::Darken,
+        BlendMode::Lighten => LayerBlendMode::Lighten,
+        BlendMode::ColorDodge => LayerBlendMode::ColorDodge,
+        BlendMode::ColorBurn => LayerBlendMode::ColorBurn,
+        BlendMode::HardLight => LayerBlendMode::HardLight,
+        BlendMode::SoftLight => LayerBlendMode::SoftLight,
+        BlendMode::Difference => LayerBlendMode::Difference,
+        BlendMode::Exclusion => LayerBlendMode::Exclusion,
+        BlendMode::Hue => LayerBlendMode::Hue,
+        BlendMode::Saturation => LayerBlendMode::Saturation,
+        BlendMode::Color => LayerBlendMode::Color,
+        BlendMode::Luminosity => LayerBlendMode::Luminosity,
+        BlendMode::Addition => LayerBlendMode::LinearDodge,
+        BlendMode::Subtract => LayerBlendMode::Subtract,
+        BlendMode::Divide => LayerBlendMode::Divide,
+    }
+}
+
+/// 1 コマ Aseprite 展開時の個別レイヤー（葉）メタ情報（M22 段 3。docs/editing.md §22.4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsepriteLayerInfo {
+    /// ファイル内レイヤーチャンクの 0 始まり番号（[`LayerDecode::index`]）。
+    pub index: u32,
+    /// 無害化済みレイヤー名。
+    pub name: String,
+    /// キャンバス座標系でのセル左上オフセット `(x, y)`。
+    pub offset: (i32, i32),
+    /// 合成モード。
+    pub blend_mode: LayerBlendMode,
+    /// 実効不透明度（`mul_un8(layer_opacity, cel_opacity)`、`0..=255`）。
+    pub opacity: u8,
+    /// 可視フラグ（`flags & 1 != 0`）。
+    pub visible: bool,
+    /// 編集ロック（`Editable` でない、または移動ロック）。
+    pub locked: bool,
+    /// 背景レイヤーか（`flags & 8 != 0`）。
+    pub background: bool,
+}
+
+/// 1 コマ Aseprite 展開時のグループメタ情報（M22 段 3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsepriteGroupInfo {
+    /// ファイル内レイヤーチャンクの 0 始まり番号。
+    pub index: u32,
+    /// 無害化済みグループ名。
+    pub name: String,
+    /// `true` = 通過グループ（ヘッダ `flags & 2 == 0`）、`false` = 分離グループ（`flags & 2 != 0`）。
+    pub pass_through: bool,
+    /// 分離グループの合成モード（通過グループでは `Normal`）。
+    pub blend_mode: LayerBlendMode,
+    /// 分離グループの不透明度（通過グループでは `255`）。
+    pub opacity: u8,
+    /// 可視フラグ。
+    pub visible: bool,
+    /// ロックフラグ。
+    pub locked: bool,
+    /// 子ノード（背面→前面、z-index 反映済み）。
+    pub children: Vec<AsepriteTreeNode>,
+}
+
+/// 1 コマ Aseprite のレイヤー木ノード（背面→前面。M22 段 3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsepriteTreeNode {
+    /// 画像／タイルマップレイヤー。
+    Layer(AsepriteLayerInfo),
+    /// グループ。
+    Group(AsepriteGroupInfo),
+}
+
+/// 1 コマ Aseprite のレイヤー展開構造（M22 段 3。2 コマ以上のアニメは対象外）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsepriteLayerDocument {
+    /// キャンバス幅。
+    pub width: u32,
+    /// キャンバス高さ。
+    pub height: u32,
+    /// 文書メタデータ（ICC・スライス等）。
+    pub meta: ImageMeta,
+    /// レイヤー木（背面→前面、z-index 反映済み）。
+    pub nodes: Vec<AsepriteTreeNode>,
+}
+
+/// 1 コマ Aseprite のフレーム 0 のセル（リンクなし・フレーム 0 のみ）を層番号から引く。
+fn frame0_cel(s: &Sprite, layer: usize) -> Option<&Cel> {
+    let (_, cels) = s.frames.first()?;
+    cels.iter().find(|c| c.layer == layer)
+}
+
+/// 1 コマ Aseprite の単一レイヤー（`LayerDecode`）の形を返す。
+fn layer_shape_of(s: &Sprite, _tree: &Tree, ld: LayerDecode) -> Result<Shape, EngineError> {
+    if s.frames.len() != 1 {
+        return Err(EngineError::Unsupported(
+            "複数フレームの Aseprite はレイヤー個別読み出しに対応していません".into(),
+        ));
+    }
+    if ld.channel != LayerChannel::Color {
+        return Err(EngineError::Unsupported(
+            "Aseprite はレイヤーマスクチャンネルに対応していません".into(),
+        ));
+    }
+    let idx = ld.index as usize;
+    let layer = s
+        .layers
+        .get(idx)
+        .ok_or_else(|| err(format!("レイヤー {} がありません", ld.index)))?;
+    if layer.kind == 1 {
+        return Err(err(format!(
+            "レイヤー {} はグループのため画素を読めません",
+            ld.index
+        )));
+    }
+    match frame0_cel(s, idx) {
+        Some(cel) => match &cel.content {
+            Content::Image { w, h, .. } if *w > 0 && *h > 0 => Ok(Shape::Image {
+                w: Dim::Exact(u64::from(*w)),
+                h: Dim::Exact(u64::from(*h)),
+                fmt: PixelFormat::Rgba8,
+            }),
+            _ => Ok(Shape::Image {
+                w: Dim::Exact(u64::from(s.w)),
+                h: Dim::Exact(u64::from(s.h)),
+                fmt: PixelFormat::Rgba8,
+            }),
+        },
+        None => Ok(Shape::Image {
+            w: Dim::Exact(u64::from(s.w)),
+            h: Dim::Exact(u64::from(s.h)),
+            fmt: PixelFormat::Rgba8,
+        }),
+    }
+}
+
+/// 1 コマ Aseprite の単一レイヤー画素を `Rgba8` で復号する。
+fn decode_single_layer(
+    file: &[u8],
+    s: &Sprite,
+    tree: &Tree,
+    ld: LayerDecode,
+    limits: &Limits,
+    mon: &dyn Monitor,
+) -> Result<Value, EngineError> {
+    let shape = layer_shape_of(s, tree, ld)?;
+    limits.check(&shape).map_err(EngineError::Limit)?;
+    let idx = ld.index as usize;
+    let layer = &s.layers[idx];
+    let Some(cel) = frame0_cel(s, idx) else {
+        let px = Raster::zeroed(s.w, s.h, PixelFormat::Rgba8, None)?;
+        return Ok(Value::Image(Arc::new(Image {
+            px,
+            meta: s.meta.clone(),
+        })));
+    };
+    let to_rgba = |p: &[u8]| -> [u8; 4] {
+        match s.depth {
+            Depth::Rgba => [p[0], p[1], p[2], p[3]],
+            Depth::Gray => [p[0], p[0], p[0], p[1]],
+            Depth::Indexed => {
+                if p[0] == s.transparent && !layer.background {
+                    [0, 0, 0, 0]
+                } else {
+                    s.palette
+                        .get(usize::from(p[0]))
+                        .copied()
+                        .unwrap_or([0, 0, 0, 0])
+                }
+            }
+        }
+    };
+    match &cel.content {
+        Content::Image { w, h, .. } if *w == 0 || *h == 0 => {
+            let px = Raster::zeroed(s.w, s.h, PixelFormat::Rgba8, None)?;
+            Ok(Value::Image(Arc::new(Image {
+                px,
+                meta: s.meta.clone(),
+            })))
+        }
+        Content::Image {
+            w,
+            h,
+            data,
+            compressed,
+        } => {
+            let bpp = s.depth.bpp();
+            let raw_bytes = (*w as usize)
+                .checked_mul(*h as usize)
+                .and_then(|n| n.checked_mul(bpp))
+                .filter(|&n| {
+                    (n as u64) <= limits.max_value_bytes
+                        && u64::from(*w) <= limits.max_dim
+                        && u64::from(*h) <= limits.max_dim
+                })
+                .ok_or_else(|| EngineError::Limit("セルが大きすぎます".into()))?;
+            let raw = if *compressed {
+                inflate(file, *data, raw_bytes)?
+            } else {
+                if raw_bytes > data.1 {
+                    return Err(err("セルの画素が足りません"));
+                }
+                let end = data
+                    .0
+                    .checked_add(raw_bytes)
+                    .ok_or_else(|| err("セルの画素が足りません"))?;
+                file.get(data.0..end)
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| err("セルの画素が足りません"))?
+            };
+            let rgba_bytes = (*w as usize)
+                .checked_mul(*h as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| EngineError::Limit("画像が大きすぎます".into()))?;
+            let mut rgba = try_vec(rgba_bytes, 0u8)?;
+            for y in 0..*h as usize {
+                if y & 63 == 0 && mon.canceled() {
+                    return Err(EngineError::Canceled);
+                }
+                let src_row = y * (*w as usize) * bpp;
+                let dst_row = y * (*w as usize) * 4;
+                for x in 0..*w as usize {
+                    let p = &raw[src_row + x * bpp..src_row + (x + 1) * bpp];
+                    rgba[dst_row + x * 4..dst_row + (x + 1) * 4].copy_from_slice(&to_rgba(p));
+                }
+            }
+            let px = Raster::from_rows(*w, *h, PixelFormat::Rgba8, None, &rgba)?;
+            Ok(Value::Image(Arc::new(Image {
+                px,
+                meta: s.meta.clone(),
+            })))
+        }
+        Content::Tilemap { .. } => {
+            let retain_cap = limits.max_value_bytes.min(shape_of(s, tree).value_bytes());
+            let mut cx = RenderCx {
+                s,
+                file,
+                tree,
+                limits,
+                mon,
+                caches: Caches::default(),
+                frame_bytes: 0,
+                frame: 0,
+                last_use: BTreeMap::new(),
+                retain_cap,
+                first: Vec::new(),
+                steps: Cell::new(0),
+            };
+            let mut canvas = try_vec(s.w as usize * s.h as usize * 4, 0u8)?;
+            let cw = s.w as usize;
+            cx.for_each_cel_pixel((0, idx), cel, |x, y, p| {
+                let at = (y * cw + x) * 4;
+                canvas[at..at + 4].copy_from_slice(&to_rgba(p));
+            })?;
+            let px = Raster::from_rows(s.w, s.h, PixelFormat::Rgba8, None, &canvas)?;
+            Ok(Value::Image(Arc::new(Image {
+                px,
+                meta: s.meta.clone(),
+            })))
+        }
+        Content::Linked(_) => Err(err("1 コマ Aseprite にリンクしたセルがあります")),
+    }
+}
+
+/// 1 コマ Aseprite のレイヤー構造を検査する（読み口版。2 コマ以上のアニメ・レイヤーなしは `Ok(None)`）。
+pub fn inspect_layers(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+) -> Result<Option<AsepriteLayerDocument>, EngineError> {
+    src.rewind()?;
+    let (_, s, tree) = prepare(src, limits)?;
+    if s.frames.len() != 1 || s.layers.is_empty() {
+        return Ok(None);
+    }
+    let cx = RenderCx {
+        s: &s,
+        file: &[],
+        tree: &tree,
+        limits,
+        mon: &NoMonitor,
+        caches: Caches::default(),
+        frame_bytes: 0,
+        frame: 0,
+        last_use: BTreeMap::new(),
+        retain_cap: 0,
+        first: Vec::new(),
+        steps: Cell::new(0),
+    };
+    let mut cx = cx;
+    cx.first = cx.index_cels()?;
+    struct StackFrame {
+        group_idx: Option<usize>,
+        child_ids: Vec<usize>,
+        pos: usize,
+        built: Vec<AsepriteTreeNode>,
+    }
+    let mut stack = vec![StackFrame {
+        group_idx: None,
+        child_ids: cx.children(0, None)?,
+        pos: 0,
+        built: Vec::new(),
+    }];
+    let mut nodes = Vec::new();
+    while let Some(mut frame) = stack.pop() {
+        if frame.pos < frame.child_ids.len() {
+            let i = frame.child_ids[frame.pos];
+            frame.pos += 1;
+            let l = &s.layers[i];
+            if l.reference {
+                stack.push(frame);
+                continue;
+            }
+            if l.kind == 1 {
+                if stack.len() >= 64 {
+                    return Err(EngineError::Limit(
+                        "グループの入れ子が深すぎます（上限 64 段）".into(),
+                    ));
+                }
+                let sub_ids = cx.children(0, Some(i))?;
+                stack.push(frame);
+                stack.push(StackFrame {
+                    group_idx: Some(i),
+                    child_ids: sub_ids,
+                    pos: 0,
+                    built: Vec::new(),
+                });
+            } else {
+                let cel = frame0_cel(&s, i);
+                let (offset, opacity) = match cel {
+                    Some(c) => {
+                        let off = match &c.content {
+                            Content::Image { w, h, .. } if *w > 0 && *h > 0 => (
+                                i32::try_from(c.x).unwrap_or(0),
+                                i32::try_from(c.y).unwrap_or(0),
+                            ),
+                            _ => (0, 0),
+                        };
+                        let op = blend::mul_un8(i32::from(s.layer_opacity(l)), i32::from(c.opacity))
+                            as u8;
+                        (off, op)
+                    }
+                    None => ((0, 0), s.layer_opacity(l)),
+                };
+                frame.built.push(AsepriteTreeNode::Layer(AsepriteLayerInfo {
+                    index: i as u32,
+                    name: l.name.clone(),
+                    offset,
+                    blend_mode: aseprite_blend_to_layer(l.blend),
+                    opacity,
+                    visible: l.visible,
+                    locked: l.locked,
+                    background: l.background,
+                }));
+                stack.push(frame);
+            }
+        } else if let Some(gi) = frame.group_idx {
+            let l = &s.layers[gi];
+            let pass_through = !s.groups_separately();
+            let (blend_mode, opacity) = if pass_through {
+                (LayerBlendMode::Normal, 255)
+            } else {
+                (aseprite_blend_to_layer(l.blend), s.layer_opacity(l))
+            };
+            let group_node = AsepriteTreeNode::Group(AsepriteGroupInfo {
+                index: gi as u32,
+                name: l.name.clone(),
+                pass_through,
+                blend_mode,
+                opacity,
+                visible: l.visible,
+                locked: l.locked,
+                children: frame.built,
+            });
+            if let Some(parent) = stack.last_mut() {
+                parent.built.push(group_node);
+            } else {
+                nodes.push(group_node);
+            }
+        } else {
+            nodes = frame.built;
+        }
+    }
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(AsepriteLayerDocument {
+        width: s.w,
+        height: s.h,
+        meta: s.meta,
+        nodes,
+    }))
+}
+
+/// 1 コマ Aseprite のレイヤー構造を検査する（ファイルパス版。M22 段 3）。
+pub fn inspect_layers_path(
+    path: &Path,
+    limits: &Limits,
+) -> Result<Option<AsepriteLayerDocument>, EngineError> {
+    let mut src = BufReader::new(File::open(path)?);
+    inspect_layers(&mut src, limits)
 }
 
 /// セルの表を作る・引く手間（[`Held::steps`]）の、中止を確かめる間隔。
@@ -778,17 +1309,27 @@ fn decode_into(
     held: &mut Held,
 ) -> Result<Value, EngineError> {
     let (file, s, tree) = prepare(src, limits)?;
-    let index_mode = s.index_mode(&tree);
+    decode_prepared(&file, &s, &tree, limits, mon, held)
+}
+
+/// パース済みの `Sprite`・`Tree` から合成済みの平坦画像／フレーム列を描く（`decode`・`decode_batch` 共通）。
+fn decode_prepared(
+    file: &[u8],
+    s: &Sprite,
+    tree: &Tree,
+    limits: &Limits,
+    mon: &dyn Monitor,
+    held: &mut Held,
+) -> Result<Value, EngineError> {
+    let index_mode = s.index_mode(tree);
     let fmt = s.out_format(index_mode);
-    let background = s.has_background(&tree);
+    let background = s.has_background(tree);
     // 展開したセル・タイルセットを持っておくのは値の大きさまで（作業領域の見積もりと同じ。層 × フレームの数で増やさない）
-    let retain_cap = limits
-        .max_value_bytes
-        .min(shape_of(&s, &tree).value_bytes());
+    let retain_cap = limits.max_value_bytes.min(shape_of(s, tree).value_bytes());
     let mut cx = RenderCx {
-        s: &s,
-        file: &file,
-        tree: &tree,
+        s,
+        file,
+        tree,
         limits,
         mon,
         caches: Caches::default(),
@@ -1050,8 +1591,15 @@ impl<'a> RenderCx<'a> {
         let px = Arc::new(if compressed {
             inflate(self.file, data, n)?
         } else {
+            if n > data.1 {
+                return Err(err("セルの画素が足りません"));
+            }
+            let end = data
+                .0
+                .checked_add(n)
+                .ok_or_else(|| err("セルの画素が足りません"))?;
             self.file
-                .get(data.0..data.0 + n)
+                .get(data.0..end)
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| err("セルの画素が足りません"))?
         });

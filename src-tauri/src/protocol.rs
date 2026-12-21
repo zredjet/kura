@@ -1207,6 +1207,7 @@ mod tests {
                 item_id: 1,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap();
@@ -1367,6 +1368,7 @@ mod tests {
                 item_id: 1,
                 viewport: Viewport::audio_idle(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap();
@@ -1770,6 +1772,7 @@ mod tests {
                 item_id,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap();

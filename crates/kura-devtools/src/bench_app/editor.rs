@@ -441,6 +441,7 @@ impl<'s> Open<'s> {
                 item_id: item,
                 viewport: vp.clone().into(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .map_err(|e| format!("開けません: {e}"))?;

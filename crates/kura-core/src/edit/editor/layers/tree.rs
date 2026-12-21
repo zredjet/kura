@@ -1162,6 +1162,5 @@ pub(super) fn prune_unreachable(g: &mut Graph, output: OutputId) {
         }
     }
     g.nodes.retain(|n| keep_nodes.contains(&n.id));
-    g.inputs
-        .retain(|s| s.role == kura_engine::doc::InputRole::Primary || keep_inputs.contains(&s.id));
+    g.inputs = kura_engine::doc::retain_used_inputs(&g.inputs, &keep_inputs);
 }

@@ -117,8 +117,15 @@ function extractBackboneChain(doc: GraphDocLike): { source: PortRef; chain: numb
     }
     if (seen.has(cur.id)) return null;
     const node: GraphNodeLike | undefined = doc.nodes[cur.id];
-    const in0: PortRef | undefined = node?.inputs?.[0];
-    if (!node || !in0) return null;
+    if (!node) return null;
+    const in0: PortRef | undefined = node.inputs?.[0];
+    if (!in0) {
+      if (node.op === 'image.blank' && (!node.inputs || node.inputs.length === 0)) {
+        chain.reverse();
+        return { source: { from: 'node', id: cur.id }, chain };
+      }
+      return null;
+    }
     seen.add(cur.id);
     chain.push(cur.id);
     cur = in0;

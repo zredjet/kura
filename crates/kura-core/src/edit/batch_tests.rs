@@ -622,6 +622,7 @@ fn b4_b12_pausing_a_running_batch_keeps_the_rest_pending() {
             item_id: w,
             viewport: super::editor::Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(
@@ -3870,6 +3871,7 @@ fn editor_save_hash(bytes: &[u8], graph: &Graph) -> [u8; 32] {
             item_id: item,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -4486,6 +4488,7 @@ fn editor_save_hash_ext(bytes: &[u8], ext: &str, graph: &Graph) -> [u8; 32] {
             item_id: item,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();

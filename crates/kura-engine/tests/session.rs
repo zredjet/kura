@@ -257,7 +257,7 @@ fn model_topo_dfs(g: &mut Graph) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 背骨（出力 0 から入力 0 をたどって文書の入力に着く主鎖）。
+/// 背骨（出力 0 から入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス下地に着く主鎖）。
 fn model_backbone(g: &Graph) -> Result<(PortRef, Vec<NodeId>), EngineError> {
     let out = g.outputs.first().ok_or_else(|| model_bad("出力がない"))?;
     let mut at = out.from;
@@ -277,7 +277,13 @@ fn model_backbone(g: &Graph) -> Result<(PortRef, Vec<NodeId>), EngineError> {
                     .iter()
                     .find(|x| x.id == id)
                     .ok_or_else(|| model_bad("ノードがない"))?;
-                let first = *n.inputs.first().ok_or_else(|| model_bad("0入力"))?;
+                let Some(&first) = n.inputs.first() else {
+                    if n.op == "image.blank" {
+                        chain.reverse();
+                        return Ok((PortRef::Node { id }, chain));
+                    }
+                    return Err(model_bad("0入力"));
+                };
                 chain.push(id);
                 at = first;
             }
@@ -868,8 +874,7 @@ fn model_apply(
                     used.insert(id);
                 }
             }
-            g.inputs
-                .retain(|s| s.role == InputRole::Primary || used.contains(&s.id));
+            g.inputs = kura_engine::doc::retain_used_inputs(&g.inputs, &used);
         }
         Edit::SetEnabled { node, enabled } => {
             let n = model_node(&mut g, *node)?;
@@ -2573,7 +2578,9 @@ fn structure_edits_rewire_linear_chains() {
 #[test]
 fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     let engine = Engine::new().unwrap();
-    // 0 入力操作（image.blank）が背骨の根にある文書は入力起点の背骨がないため 3 手を断る
+    // 0 入力の `image.blank` が背骨の根にある文書（M22 段 3 レイヤー展開文書）：
+    // `image.blank` 自体（NodeId(1)）は起点扱いなので RemoveNode / MoveNode は BadGraph で保護され、
+    // その上の背骨ノード（NodeId(2)）への AddNode / MoveNode / RemoveNode は動作する。
     let mut g = Graph::new_single();
     g.nodes.push(kura_engine::Node {
         id: NodeId(1),
@@ -2598,7 +2605,22 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     g.outputs[0].from = PortRef::Node { id: NodeId(2) };
     g.next_id = 3;
     let mut s = open(&g);
-    let before = snap_json(s.head());
+    for e in [
+        Edit::RemoveNode { node: NodeId(1) },
+        Edit::MoveNode {
+            node: NodeId(1),
+            to: 0,
+        },
+    ] {
+        let err = s.commit(&engine, e.clone(), CommitMode::Step).unwrap_err();
+        assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
+    }
+    // `image.blank` 以外の 0 入力ノード（入力欠落した通常操作）が根にある文書は入力・キャンバス起点のどちらでもないため 3 手を断る
+    let mut g_non_blank = g.clone();
+    g_non_blank.nodes[0].op = "image.flip".into();
+    g_non_blank.nodes[0].params = json!({ "axis": "horizontal" });
+    let mut s_nb = open(&g_non_blank);
+    let before_nb = snap_json(s_nb.head());
     for e in [
         Edit::RemoveNode { node: NodeId(2) },
         Edit::MoveNode {
@@ -2614,16 +2636,18 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
             extra_inputs: Vec::new(),
         },
     ] {
-        let err = s.commit(&engine, e.clone(), CommitMode::Step).unwrap_err();
+        let err = s_nb
+            .commit(&engine, e.clone(), CommitMode::Step)
+            .unwrap_err();
         assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
     }
-    s.commit(
+    s_nb.commit(
         &engine,
         set_param(2, "axis", json!("vertical")),
         CommitMode::Step,
     )
     .unwrap();
-    s.commit(
+    s_nb.commit(
         &engine,
         Edit::SetEnabled {
             node: NodeId(2),
@@ -2632,7 +2656,7 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
         CommitMode::Step,
     )
     .unwrap();
-    assert_ne!(snap_json(s.head()), before);
+    assert_ne!(snap_json(s_nb.head()), before_nb);
     // 背骨外（未到達・枝）のノードは RemoveNode / MoveNode で触れない
     let mut g_branch = sample();
     g_branch.nodes[1].inputs[0] = PortRef::Input { id: InputId(0) };

@@ -328,4 +328,54 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     });
     expect(rows[0]?.summary).toContain('60%');
   });
+
+  it('0 入力 image.blank 起点の展開済みレイヤー文書でも背骨単位列を正しく抽出する（M22 段 3）', () => {
+    const doc = mkDoc(
+      [
+        mkNode(1, 'image.blank', [], { width: 20, height: 16, format: 'rgba8' }),
+        mkNode(
+          2,
+          'layer.blend',
+          [
+            { from: 'node', id: 1 },
+            { from: 'input', id: 0 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 }, composite: 'over' },
+        ),
+        mkNode(3, 'mask.shape', [{ from: 'node', id: 2 }], { kind: 'rect' }),
+        mkNode(4, 'mask.refine', [{ from: 'node', id: 3 }], {
+          morph: 0,
+          feather: 2,
+          invert: false,
+        }),
+        mkNode(5, 'adjust.exposure', [{ from: 'node', id: 2 }], { ev: 0.8 }),
+        mkNode(
+          6,
+          'layer.blend',
+          [
+            { from: 'node', id: 2 },
+            { from: 'node', id: 5 },
+            { from: 'node', id: 4 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 }, composite: 'over' },
+        ),
+        mkNode(7, 'image.crop', [{ from: 'node', id: 6 }], { x: 0, y: 0, width: 10, height: 10 }),
+      ],
+      { from: 'node', id: 7 },
+    );
+
+    const units = parseBackboneUnits(doc);
+    // 0 入力 image.blank (id=1) は背骨起点のため units には積まれない
+    expect(units.map((u) => [u.index, u.repId, u.kind, u.primaryId])).toEqual([
+      [0, 2, 'plain', 2],
+      [1, 6, 'maskedAdjust', 5],
+      [2, 7, 'plain', 7],
+    ]);
+    expect(backboneRepIds(units)).toEqual([2, 6, 7]);
+    expect(findUnitForNode(units, 5)?.repId).toBe(6);
+    expect(findUnitForNode(units, 4)?.repId).toBe(6);
+    expect(hasDownstreamGeometry(units, doc, 1)).toBe(true);
+    expect(hasDownstreamGeometry(units, doc, 2)).toBe(true);
+    expect(unclaimedNodeIds(doc, units)).toEqual([1]);
+  });
 });

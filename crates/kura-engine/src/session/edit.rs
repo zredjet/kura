@@ -1274,13 +1274,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                     used.insert(id);
                 }
             }
-            let kept: Vec<InputSlot> = cur
-                .head
-                .inputs
-                .iter()
-                .filter(|s| s.role == InputRole::Primary || used.contains(&s.id))
-                .cloned()
-                .collect();
+            let kept = crate::doc::retain_used_inputs(&cur.head.inputs, &used);
             if kept.len() == cur.head.inputs.len() {
                 return Ok(Outcome::of(cur.clone()));
             }

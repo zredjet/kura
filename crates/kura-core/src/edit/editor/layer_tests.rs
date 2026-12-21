@@ -86,6 +86,7 @@ impl LayerEnv {
                 item_id,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -98,6 +99,7 @@ impl LayerEnv {
                 item_id,
                 viewport: Viewport::whole(),
                 from_draft: true,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -1549,6 +1551,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
             item_id: bg_id,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
         recipe_id,
     )
@@ -2440,6 +2443,7 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
                 item_id: bg_c,
                 viewport: Viewport::whole(),
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap();
