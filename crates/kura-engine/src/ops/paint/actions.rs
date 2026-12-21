@@ -19,8 +19,9 @@ use crate::op::{
 };
 use crate::ops::util::bad_param;
 use crate::paint::{
-    ActionList, Blend, Brush, BrushShape, Connectivity, FixedPointList, PaintAction, PaintColor,
-    PointList, SoftBlendMode, SoftBrush, SoftTool, Tool, apply_actions, apply_actions_from,
+    ActionList, Blend, Brush, BrushShape, Connectivity, FixedPointList, GradientKind, GradientStop,
+    PaintAction, PaintColor, PointList, SoftBlendMode, SoftBrush, SoftTool, Tool, apply_actions,
+    apply_actions_from,
 };
 use crate::render::region::{Area, Reach, Rects};
 use crate::shape::{Shape, ValueKind};
@@ -138,10 +139,22 @@ impl Op for Actions {
         }
     }
 
-    fn numeric_for(_p: &PaintParams) -> Numeric {
-        // 段 1 の全動作（Stroke / Fill / SoftStroke）は純整数（Numeric::Exact）。
-        // 段 2（Gradient::Angular）・段 3（Retouch::Heal）追加時に該当動作を含む場合のみ Numeric::Float を返す。
-        Numeric::Exact
+    fn numeric_for(p: &PaintParams) -> Numeric {
+        // 角度グラデーション（`math::atan2_approx`）を含むときのみ Numeric::Float。
+        // それ以外の動作（Stroke / Fill / SoftStroke / Linear・Radial Gradient）は純整数（Numeric::Exact、`target: "*"`）。
+        if p.actions.iter().any(|a| {
+            matches!(
+                a,
+                PaintAction::Gradient {
+                    kind: GradientKind::Angular,
+                    ..
+                }
+            )
+        }) {
+            Numeric::Float
+        } else {
+            Numeric::Exact
+        }
     }
 
     /// v1（M10）の正当な引数（`"actions"` 配列のみ、かつ各要素の `"type"` が `"stroke"` または `"fill"` のみ）を
@@ -799,6 +812,195 @@ impl Op for Actions {
                     seed: 205,
                 }],
             },
+            // M23 段 2：線形グラデーション（64×64 ブルーノイズ RPDF ディザ・タイル跨ぎ・多点＋3 点ハードステップ）
+            Example {
+                name: "gradient-linear-dither-multistop-across-tiles",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::Gradient {
+                        kind: GradientKind::Linear,
+                        start: IPoint {
+                            x: 16 * 256,
+                            y: 8 * 256,
+                        },
+                        end: IPoint {
+                            x: 300 * 256,
+                            y: 260 * 256,
+                        },
+                        stops: vec![
+                            GradientStop {
+                                pos: 4_000,
+                                color: [20, 40, 220, 255],
+                            },
+                            GradientStop {
+                                pos: 30_000,
+                                color: [240, 180, 30, 160],
+                            },
+                            GradientStop {
+                                pos: 30_000,
+                                color: [10, 200, 110, 220],
+                            },
+                            GradientStop {
+                                pos: 60_000,
+                                color: [255, 255, 255, 0],
+                            },
+                        ],
+                        opacity: 90,
+                        blend: SoftBlendMode::Normal,
+                        dither: true,
+                        frame: 0,
+                    }]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 320,
+                    h: 280,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 210,
+                }],
+            },
+            // M23 段 2：円形グラデーション（半透明ストップ・乗算・不透明 Rgb8・ディザ有無）
+            Example {
+                name: "gradient-radial-rgb8-multiply-and-nodither",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Gradient {
+                            kind: GradientKind::Radial,
+                            start: IPoint {
+                                x: 24 * 256 + 128,
+                                y: 20 * 256 + 128,
+                            },
+                            end: IPoint {
+                                x: 44 * 256 + 128,
+                                y: 20 * 256 + 128,
+                            },
+                            stops: vec![
+                                GradientStop {
+                                    pos: 0,
+                                    color: [240, 100, 60, 255],
+                                },
+                                GradientStop {
+                                    pos: 65_535,
+                                    color: [0, 0, 0, 0],
+                                },
+                            ],
+                            opacity: 85,
+                            blend: SoftBlendMode::Multiply,
+                            dither: true,
+                            frame: 0,
+                        },
+                        PaintAction::Gradient {
+                            kind: GradientKind::Radial,
+                            start: IPoint {
+                                x: 10 * 256,
+                                y: 10 * 256,
+                            },
+                            end: IPoint {
+                                x: 30 * 256,
+                                y: 26 * 256,
+                            },
+                            stops: vec![
+                                GradientStop {
+                                    pos: 0,
+                                    color: [40, 220, 250, 140],
+                                },
+                                GradientStop {
+                                    pos: 65_535,
+                                    color: [255, 60, 180, 0],
+                                },
+                            ],
+                            opacity: 70,
+                            blend: SoftBlendMode::Screen,
+                            dither: false,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 48,
+                    h: 40,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 211,
+                }],
+            },
+            // M23 段 2：角度グラデーション（math::atan2_approx・Numeric::Float・RGBA16）
+            Example {
+                name: "gradient-angular-rgba16",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::Gradient {
+                        kind: GradientKind::Angular,
+                        start: IPoint {
+                            x: 16 * 256 + 128,
+                            y: 12 * 256 + 128,
+                        },
+                        end: IPoint {
+                            x: 28 * 256 + 128,
+                            y: 16 * 256 + 128,
+                        },
+                        stops: vec![
+                            GradientStop {
+                                pos: 0,
+                                color: [255, 30, 30, 255],
+                            },
+                            GradientStop {
+                                pos: 21_845,
+                                color: [30, 255, 60, 200],
+                            },
+                            GradientStop {
+                                pos: 43_690,
+                                color: [30, 80, 255, 160],
+                            },
+                            GradientStop {
+                                pos: 65_535,
+                                color: [255, 30, 30, 255],
+                            },
+                        ],
+                        opacity: 95,
+                        blend: SoftBlendMode::Overlay,
+                        dither: true,
+                        frame: 0,
+                    }]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 32,
+                    h: 24,
+                    fmt: PixelFormat::Rgba16,
+                    seed: 212,
+                }],
+            },
+            // M23 段 2：グレー 16 ビットおよびトリム済みフレーム上のグラデーション
+            Example {
+                name: "gradient-trimmed-frames-linear",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::Gradient {
+                        kind: GradientKind::Linear,
+                        start: IPoint { x: 2 * 256, y: 256 },
+                        end: IPoint {
+                            x: 10 * 256,
+                            y: 9 * 256,
+                        },
+                        stops: vec![
+                            GradientStop {
+                                pos: 0,
+                                color: [240, 200, 40, 255],
+                            },
+                            GradientStop {
+                                pos: 65_535,
+                                color: [40, 60, 220, 0],
+                            },
+                        ],
+                        opacity: 80,
+                        blend: SoftBlendMode::HardLight,
+                        dither: true,
+                        frame: 2,
+                    }]),
+                },
+                inputs: vec![InputGen::TrimmedFrames {
+                    w: 12,
+                    h: 10,
+                    fmt: PixelFormat::Rgba8,
+                    count: 4,
+                    seed: 213,
+                }],
+            },
         ]
     }
 
@@ -905,7 +1107,9 @@ fn action_area(act: &PaintAction, clip: IRect) -> Area {
             }
             Area::frame(*frame, rects)
         }
-        PaintAction::Fill { frame, .. } => Area::whole_frame(*frame),
+        PaintAction::Fill { frame, .. } | PaintAction::Gradient { frame, .. } => {
+            Area::whole_frame(*frame)
+        }
         PaintAction::SoftStroke {
             brush,
             points,
@@ -1097,7 +1301,9 @@ mod tests {
     fn act_brush(act: &PaintAction) -> Brush {
         match act {
             PaintAction::Stroke { brush, .. } => *brush,
-            PaintAction::Fill { .. } | PaintAction::SoftStroke { .. } => unreachable!(),
+            PaintAction::Fill { .. }
+            | PaintAction::SoftStroke { .. }
+            | PaintAction::Gradient { .. } => unreachable!(),
         }
     }
 

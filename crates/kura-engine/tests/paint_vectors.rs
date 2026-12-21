@@ -8,6 +8,7 @@
 //! - `tests/vectors/paint/fixed-points-invalid.json`：`1/256 px` 固定小数点の読めない点列（M23 段 1）。
 //! - `tests/vectors/paint/soft-dabs.json`：柔らかい筆のダブ間隔・折れ線配置（余り引き継ぎ含む）・smoothstep カバレッジ（M23 段 1）。
 //! - `tests/vectors/paint/soft-strokes.json`：柔らかい筆（全 15 整数合成モード・流量累積・不透明度・タイル境界）・柔らかい消しゴムの RGBA8 1 ビット出力（M23 段 1）。
+//! - `tests/vectors/paint/gradients.json`：凍結 64×64 ブルーノイズ表・線形／円形／角度の位置算出・多点乗算済み補間・RGBA8 1 ビット出力（M23 段 2）。
 //! - フロントは `src/lib/paint.test.ts` が同じファイルを読んで、`src/lib/paint.ts` の結果と照らす。
 //! - ベクタは消す・変えるのを認めない（規則を変えるなら操作の版を上げ、新しいファイルを足す）。足りなければ
 //!   `KURA_BLESS=1 cargo test -p kura-engine --test suite paint_vectors::` で書く。
@@ -19,10 +20,12 @@ use std::path::PathBuf;
 
 use kura_engine::geom::{FIXED_COORD_LIMIT, IPoint, IRect};
 use kura_engine::imaging::composite::over;
+use kura_engine::paint::gradient::{apply_gradient, gradient_t, sample_stops_16};
 use kura_engine::paint::soft_brush::{apply_soft_stroke, dab_coverage, dab_step, for_each_dab};
 use kura_engine::paint::stroke::{path, stroke_mask};
 use kura_engine::paint::{
-    Brush, BrushShape, FixedPointList, PaintColor, PointList, SoftBlendMode, SoftBrush, SoftTool,
+    BLUE_NOISE_64, Brush, BrushShape, FixedPointList, GradientKind, GradientStop, PaintColor,
+    PointList, SoftBlendMode, SoftBrush, SoftTool,
 };
 use kura_engine::value::{PixelFormat, Raster};
 use serde_json::{Value as Json, json};
@@ -812,6 +815,274 @@ fn soft_strokes_cases() -> Json {
     json!({ "version": 1, "cases": cases })
 }
 
+struct GradientCaseSpec<'a> {
+    name: &'a str,
+    w: u32,
+    h: u32,
+    offset: (i64, i64),
+    kind: GradientKind,
+    start: (i64, i64),
+    end: (i64, i64),
+    stops: Vec<GradientStop>,
+    opacity: u8,
+    blend: SoftBlendMode,
+    dither: bool,
+}
+
+fn gradient_case(spec: GradientCaseSpec<'_>) -> Json {
+    let GradientCaseSpec {
+        name,
+        w,
+        h,
+        offset,
+        kind,
+        start,
+        end,
+        stops,
+        opacity,
+        blend,
+        dither,
+    } = spec;
+    let before = synthetic_rgba8(w, h);
+    let mut raster = Raster::from_rows(w, h, PixelFormat::Rgba8, None, &before).unwrap();
+    apply_gradient(
+        &mut raster,
+        IPoint {
+            x: offset.0,
+            y: offset.1,
+        },
+        kind,
+        IPoint {
+            x: start.0,
+            y: start.1,
+        },
+        IPoint { x: end.0, y: end.1 },
+        &stops,
+        opacity,
+        blend,
+        dither,
+        &kura_engine::NoMonitor,
+    )
+    .unwrap();
+    let mut after = vec![0u8; before.len()];
+    raster
+        .read_rect(IRect::new(0, 0, w, h), &mut after)
+        .unwrap();
+    json!({
+        "name": name,
+        "width": w,
+        "height": h,
+        "offset": [offset.0, offset.1],
+        "kind": kind,
+        "start": [start.0, start.1],
+        "end": [end.0, end.1],
+        "stops": stops,
+        "opacity": opacity,
+        "blend": blend,
+        "dither": dither,
+        "beforeHex": hex_encode(&before),
+        "afterHex": hex_encode(&after),
+    })
+}
+
+/// 凍結 64×64 ブルーノイズ表・位置パラメータ・多点ストップ補間・RGBA8 グラデーションの共有ベクタ（M23 段 2）。
+fn gradient_cases() -> Json {
+    let bn_flat: Vec<u8> = BLUE_NOISE_64.iter().flatten().copied().collect();
+
+    let pos_specs = [
+        (
+            "linear-diagonal",
+            GradientKind::Linear,
+            (256i64, 512i64),
+            (2560i64, 1792i64),
+            vec![(0i64, 0i64), (1, 2), (5, 4), (10, 7), (12, 9)],
+        ),
+        (
+            "linear-degenerate",
+            GradientKind::Linear,
+            (512, 512),
+            (512, 512),
+            vec![(0, 0), (2, 2), (5, 5)],
+        ),
+        (
+            "linear-far-bigint",
+            GradientKind::Linear,
+            (-FIXED_COORD_LIMIT, 0),
+            (FIXED_COORD_LIMIT, 0),
+            vec![(-100, 0), (0, 0), (100, 0)],
+        ),
+        (
+            "radial-basic",
+            GradientKind::Radial,
+            (10 * 256 + 128, 10 * 256 + 128),
+            (20 * 256 + 128, 10 * 256 + 128),
+            vec![(10, 10), (15, 10), (10, 17), (25, 10), (13, 14)],
+        ),
+        (
+            "radial-degenerate",
+            GradientKind::Radial,
+            (1024, 1024),
+            (1024, 1024),
+            vec![(4, 4), (0, 0)],
+        ),
+        (
+            "angular-basic",
+            GradientKind::Angular,
+            (10 * 256 + 128, 10 * 256 + 128),
+            (20 * 256 + 128, 10 * 256 + 128),
+            vec![(10, 10), (15, 10), (10, 15), (5, 10), (10, 5), (14, 13)],
+        ),
+    ];
+    let mut position_cases = Vec::new();
+    for (name, kind, start, end, coords) in pos_specs {
+        let s = IPoint {
+            x: start.0,
+            y: start.1,
+        };
+        let e = IPoint { x: end.0, y: end.1 };
+        let values: Vec<u16> = coords
+            .iter()
+            .map(|&(x, y)| gradient_t(kind, s, e, x, y))
+            .collect();
+        position_cases.push(json!({
+            "name": name,
+            "kind": kind,
+            "start": [start.0, start.1],
+            "end": [end.0, end.1],
+            "coords": coords,
+            "values": values,
+        }));
+    }
+
+    let stop_list = vec![
+        GradientStop {
+            pos: 8_000,
+            color: [240, 20, 40, 255],
+        },
+        GradientStop {
+            pos: 30_000,
+            color: [255, 220, 10, 128],
+        },
+        GradientStop {
+            pos: 30_000,
+            color: [20, 220, 140, 200],
+        },
+        GradientStop {
+            pos: 30_000,
+            color: [30, 80, 250, 255],
+        },
+        GradientStop {
+            pos: 58_000,
+            color: [0, 0, 0, 0],
+        },
+    ];
+    let probe_ts: Vec<u16> = vec![
+        0, 7_999, 8_000, 15_000, 29_999, 30_000, 30_001, 44_000, 57_999, 58_000, 65_535,
+    ];
+    let stop_outputs: Vec<[u16; 4]> = probe_ts
+        .iter()
+        .map(|&t| sample_stops_16(&stop_list, t))
+        .collect();
+
+    let cases = vec![
+        gradient_case(GradientCaseSpec {
+            name: "linear-dither-multistop-offset",
+            w: 16,
+            h: 12,
+            offset: (7, 11),
+            kind: GradientKind::Linear,
+            start: (8 * 256, 12 * 256),
+            end: (22 * 256, 21 * 256),
+            stops: stop_list.clone(),
+            opacity: 85,
+            blend: SoftBlendMode::Normal,
+            dither: true,
+        }),
+        gradient_case(GradientCaseSpec {
+            name: "radial-nodither-multiply",
+            w: 14,
+            h: 12,
+            offset: (0, 0),
+            kind: GradientKind::Radial,
+            start: (6 * 256 + 128, 6 * 256 + 128),
+            end: (13 * 256 + 128, 6 * 256 + 128),
+            stops: vec![
+                GradientStop {
+                    pos: 0,
+                    color: [255, 100, 40, 255],
+                },
+                GradientStop {
+                    pos: 65_535,
+                    color: [0, 0, 0, 0],
+                },
+            ],
+            opacity: 80,
+            blend: SoftBlendMode::Multiply,
+            dither: false,
+        }),
+        gradient_case(GradientCaseSpec {
+            name: "linear-dither-overlay-opaque",
+            w: 16,
+            h: 10,
+            offset: (-3, 5),
+            kind: GradientKind::Linear,
+            start: (-2 * 256, 6 * 256),
+            end: (12 * 256, 14 * 256),
+            stops: vec![
+                GradientStop {
+                    pos: 0,
+                    color: [10, 40, 200, 255],
+                },
+                GradientStop {
+                    pos: 65_535,
+                    color: [240, 200, 30, 255],
+                },
+            ],
+            opacity: 100,
+            blend: SoftBlendMode::Overlay,
+            dither: true,
+        }),
+        gradient_case(GradientCaseSpec {
+            name: "angular-dither-screen",
+            w: 12,
+            h: 12,
+            offset: (0, 0),
+            kind: GradientKind::Angular,
+            start: (6 * 256 + 128, 6 * 256 + 128),
+            end: (11 * 256 + 128, 8 * 256 + 128),
+            stops: vec![
+                GradientStop {
+                    pos: 0,
+                    color: [255, 50, 50, 255],
+                },
+                GradientStop {
+                    pos: 32_768,
+                    color: [50, 255, 100, 180],
+                },
+                GradientStop {
+                    pos: 65_535,
+                    color: [60, 90, 255, 255],
+                },
+            ],
+            opacity: 90,
+            blend: SoftBlendMode::Screen,
+            dither: true,
+        }),
+    ];
+
+    json!({
+        "version": 1,
+        "blueNoise64Hex": hex_encode(&bn_flat),
+        "positionCases": position_cases,
+        "stopTest": {
+            "stops": stop_list,
+            "ts": probe_ts,
+            "outputs": stop_outputs,
+        },
+        "cases": cases,
+    })
+}
+
 #[test]
 fn vectors_match_the_frozen_files() {
     #[allow(clippy::disallowed_methods)]
@@ -826,6 +1097,7 @@ fn vectors_match_the_frozen_files() {
         ("fixed-points-invalid.json", fixed_invalid_points()),
         ("soft-dabs.json", soft_dabs_cases()),
         ("soft-strokes.json", soft_strokes_cases()),
+        ("gradients.json", gradient_cases()),
     ] {
         let path = dir().join(file);
         match std::fs::read_to_string(&path) {

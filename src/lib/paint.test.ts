@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import fixedInvalidText from '../../crates/kura-engine/tests/vectors/paint/fixed-points-invalid.json?raw';
 import fixedValidText from '../../crates/kura-engine/tests/vectors/paint/fixed-points-valid.json?raw';
+import gradientsText from '../../crates/kura-engine/tests/vectors/paint/gradients.json?raw';
 import overText from '../../crates/kura-engine/tests/vectors/paint/over.json?raw';
 import invalidText from '../../crates/kura-engine/tests/vectors/paint/points-invalid.json?raw';
 import validText from '../../crates/kura-engine/tests/vectors/paint/points-valid.json?raw';
@@ -10,19 +11,27 @@ import softStrokesText from '../../crates/kura-engine/tests/vectors/paint/soft-s
 import strokesText from '../../crates/kura-engine/tests/vectors/paint/strokes.json?raw';
 
 import {
+  BLUE_NOISE_64,
   type BrushShape,
   FIXED_COORD_LIMIT,
   FIXED_SCALE,
+  type GradientKind,
+  type GradientStop,
   PulledStringStabilizer,
   type SoftBlendMode,
   type SoftBrush,
   type SoftTool,
+  applyGradientRgba8,
   applySoftStrokeRgba8,
+  atan2Approx,
   dabCoverage,
+  dither16To8,
+  gradientPosition,
   over8,
   packFixedPoints,
   packPoints,
   path,
+  sampleGradientStop16,
   softBrushRadii,
   softBrushStep,
   softStrokeDabs,
@@ -85,6 +94,42 @@ interface SoftStrokeCase {
   afterHex: string;
 }
 
+interface GradientPositionCase {
+  name: string;
+  kind: GradientKind;
+  start: [number, number];
+  end: [number, number];
+  coords: [number, number][];
+  values: number[];
+}
+
+interface GradientCase {
+  name: string;
+  width: number;
+  height: number;
+  offset: [number, number];
+  kind: GradientKind;
+  start: [number, number];
+  end: [number, number];
+  stops: GradientStop[];
+  opacity: number;
+  blend: SoftBlendMode;
+  dither: boolean;
+  beforeHex: string;
+  afterHex: string;
+}
+
+interface GradientsVectorFile {
+  blueNoise64Hex: string;
+  positionCases: GradientPositionCase[];
+  stopTest: {
+    stops: GradientStop[];
+    ts: number[];
+    outputs: [number, number, number, number][];
+  };
+  cases: GradientCase[];
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) {
@@ -121,6 +166,7 @@ const softDabs = JSON.parse(softDabsText) as {
   dabCases: SoftDabCase[];
 };
 const softStrokes = (JSON.parse(softStrokesText) as { cases: SoftStrokeCase[] }).cases;
+const gradients = JSON.parse(gradientsText) as GradientsVectorFile;
 
 // エンジンが凍結したベクタと同じ結果になること（docs/editing.md §10、E21）
 describe('描画の規則（エンジンと共有のベクタ）', () => {
@@ -310,4 +356,95 @@ describe('手ぶれ補正 Pulled String（docs/editing.md §23.2）', () => {
     }
     expect(streamed).toEqual(stabilizePulledString(raw, 8));
   });
+
+  it('非有限の補正半径（NaN / Infinity）でも安全に 0 扱いになる', () => {
+    const pts: [number, number][] = [
+      [10, 20],
+      [30, 40],
+    ];
+    expect(stabilizePulledString(pts, Number.NaN)).toEqual(pts);
+    expect(stabilizePulledString(pts, Number.POSITIVE_INFINITY)).toEqual(pts);
+  });
+
+  it('softStrokeDabs は skipFirst で carryRem >= step を拒否する', () => {
+    const brush: SoftBrush = { shape: 'circle', size: 1, hardness: 100, spacing: 1 };
+    const step = softBrushStep(brush);
+    expect(() => softStrokeDabs([[0, 0]], brush, { skipFirst: true, carryRem: step })).toThrow(
+      RangeError,
+    );
+  });
+});
+
+// M23 段 2：グラデーションと凍結 64×64 ブルーノイズ表の共有ベクタ一致（docs/editing.md §23.3、E77）
+describe('グラデーションと 64×64 ブルーノイズ表（エンジンと共有のベクタ）', () => {
+  it('64×64 ブルーノイズ表の全 4,096 バイトがエンジンと 1 ビット完全一致し一様 16 回分布', () => {
+    expect(BLUE_NOISE_64.length).toBe(4096);
+    expect(bytesToHex(BLUE_NOISE_64)).toBe(gradients.blueNoise64Hex);
+    const hist = new Uint32Array(256);
+    for (const v of BLUE_NOISE_64) hist[v] = (hist[v] ?? 0) + 1;
+    for (let i = 0; i < 256; i++) {
+      expect(hist[i]).toBe(16);
+    }
+    // フラット色斑点 0%
+    for (let k = 0; k <= 255; k++) {
+      expect(dither16To8(k * 257, k, 63 - (k & 63), true)).toBe(k);
+    }
+  });
+
+  it('atan2Approx の精度上限（< 3e-7 rad）と軸・45°・符号付きゼロ・極大／極小値・Inf・NaN', () => {
+    let worst = 0;
+    for (let i = 0; i < 10_000; i++) {
+      const theta = -Math.PI + (Math.PI * 2 * (i + 0.37)) / 10_000;
+      const got = atan2Approx(Math.sin(theta), Math.cos(theta));
+      const want = Math.atan2(Math.sin(theta), Math.cos(theta));
+      let diff = Math.abs(got - want);
+      if (diff > Math.PI) diff = Math.abs(Math.PI * 2 - diff);
+      if (diff > worst) worst = diff;
+    }
+    expect(worst).toBeLessThan(3e-7);
+    expect(atan2Approx(0, 1)).toBe(0);
+    expect(atan2Approx(1, 1)).toBe(Math.PI / 4);
+    expect(atan2Approx(1, 0)).toBe(Math.PI / 2);
+    expect(atan2Approx(0, -1)).toBe(Math.PI);
+    expect(atan2Approx(-1, 0)).toBe(-Math.PI / 2);
+    expect(atan2Approx(-1, 1)).toBe(-Math.PI / 4);
+    expect(Object.is(atan2Approx(0, 0), 0)).toBe(true);
+    expect(Object.is(atan2Approx(-0, 0), -0)).toBe(true);
+    expect(atan2Approx(0, -0)).toBe(Math.PI);
+    expect(atan2Approx(-0, -0)).toBe(-Math.PI);
+    expect(atan2Approx(1e308, 1e308)).toBe(Math.PI / 4);
+    expect(atan2Approx(1e-300, 1e-300)).toBe(Math.PI / 4);
+    expect(atan2Approx(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)).toBe(Math.PI / 4);
+    expect(Number.isNaN(atan2Approx(Number.NaN, 1))).toBe(true);
+    expect(Number.isNaN(atan2Approx(1, Number.NaN))).toBe(true);
+  });
+
+  for (const c of gradients.positionCases) {
+    it(`位置パラメータ t：${c.name}`, () => {
+      const got = c.coords.map(([x, y]) => gradientPosition(c.kind, c.start, c.end, x, y));
+      expect(got).toEqual(c.values);
+    });
+  }
+
+  it('多点ストップ 16 ビット乗算済み補間（端クランプ・3 点ハードステップ・a16==0 正規化）', () => {
+    const got = gradients.stopTest.ts.map((t) => sampleGradientStop16(gradients.stopTest.stops, t));
+    expect(got).toEqual(gradients.stopTest.outputs);
+  });
+
+  for (const c of gradients.cases) {
+    it(`グラデーション RGBA8：${c.name}`, () => {
+      const buf = hexToBytes(c.beforeHex);
+      applyGradientRgba8(buf, c.width, c.height, {
+        kind: c.kind,
+        start: c.start,
+        end: c.end,
+        stops: c.stops,
+        opacity: c.opacity,
+        blend: c.blend,
+        dither: c.dither,
+        offset: c.offset,
+      });
+      expect(bytesToHex(buf)).toBe(c.afterHex);
+    });
+  }
 });

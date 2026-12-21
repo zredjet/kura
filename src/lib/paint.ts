@@ -774,3 +774,360 @@ export function applySoftStrokeRgba8(
     }
   }
 }
+
+// ===== M23 段 2：グラデーション（線形・円形・角度＋凍結 64×64 ブルーノイズ RPDF ディザ） =====
+
+/** グラデーションの種別（docs/editing.md §23.3）。 */
+export type GradientKind = 'linear' | 'radial' | 'angular';
+
+/** グラデーションの停車点（ストップ）。 */
+export interface GradientStop {
+  /** 位置（`0..=65535`）。 */
+  pos: number;
+  /** 色（RGBA8 ストレートアルファ）。 */
+  color: readonly [number, number, number, number];
+}
+
+/** `applyGradientRgba8` の入力引数。 */
+export interface GradientParams {
+  kind: GradientKind;
+  /** 始点座標（`1/256 px` 固定小数点）。 */
+  start: Point;
+  /** 終点座標（`1/256 px` 固定小数点）。 */
+  end: Point;
+  stops: readonly GradientStop[];
+  /** 不透明度（`1..=100`）。 */
+  opacity: number;
+  blend: SoftBlendMode;
+  dither: boolean;
+  /** トリム済みフレームのキャンバス座標オフセット（画像は `[0, 0]`）。 */
+  offset?: Point;
+}
+
+const BLUE_NOISE_64_B64 =
+  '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';
+
+const STD_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function decodeStdBase64(text: string): Uint8Array {
+  const clean = text.replace(/=+$/, '');
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let pos = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = STD_B64.indexOf(clean.charAt(i));
+    const c1 = STD_B64.indexOf(clean.charAt(i + 1));
+    const c2 = i + 2 < clean.length ? STD_B64.indexOf(clean.charAt(i + 2)) : -1;
+    const c3 = i + 3 < clean.length ? STD_B64.indexOf(clean.charAt(i + 3)) : -1;
+    const v = (c0 << 18) | (c1 << 12) | ((c2 >= 0 ? c2 : 0) << 6) | (c3 >= 0 ? c3 : 0);
+    out[pos++] = (v >>> 16) & 0xff;
+    if (c2 >= 0) out[pos++] = (v >>> 8) & 0xff;
+    if (c3 >= 0) out[pos++] = v & 0xff;
+  }
+  return out;
+}
+
+/** 凍結 64×64 Void-and-Cluster ブルーノイズ表（4,096 バイト、`BLUE_NOISE_64[(y & 63) * 64 + (x & 63)]`）。 */
+export const BLUE_NOISE_64: Uint8Array = decodeStdBase64(BLUE_NOISE_64_B64);
+
+const TAU = Math.PI * 2;
+const FRAC_PI_2 = Math.PI / 2;
+const FRAC_PI_4 = Math.PI / 4;
+const RAD_TO_U16 = 65_535 / TAU;
+
+const ATAN2_A0 = 0.9999989409722454;
+const ATAN2_A1 = 0.6568035033003334;
+const ATAN2_A2 = 0.04064813111547758;
+const ATAN2_B1 = 0.9900823271836042;
+const ATAN2_B2 = 0.17117887063392503;
+
+function isSignNegative(v: number): boolean {
+  return v < 0 || Object.is(v, -0);
+}
+
+function atan2ApproxFinite(y: number, x: number): number {
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  const swap = ay > ax;
+  const mn = swap ? ax : ay;
+  const mx = swap ? ay : ax;
+  const m2 = mn * mn;
+  const mx2 = mx * mx;
+  const mx4 = mx2 * mx2;
+  const num = mn * (ATAN2_A0 * mx4 + m2 * (ATAN2_A1 * mx2 + ATAN2_A2 * m2));
+  const den = mx * (mx4 + m2 * (ATAN2_B1 * mx2 + ATAN2_B2 * m2));
+  const r0 = num / den;
+  const r1 = swap ? FRAC_PI_2 - r0 : r0;
+  const r2 = x < 0 ? Math.PI - r1 : r1;
+  return isSignNegative(y) ? -r2 : r2;
+}
+
+/**
+ * 2 引数の逆正接の純 IEEE-754 `f64` 四則近似（Rust `math::atan2_approx` と 1 ビット完全一致。docs/editing.md §23.3）。
+ *
+ * `+ - * /` と `Math.abs` のみ（`[5/4]` 斉次有理式）で計算するため V8 / WebKit JSC / Rust（arm64・x86_64）間で
+ * 1 ビットまで一致する。最大誤差 `< 3 × 10⁻⁷ rad`（`u16` 1 LSB の 1/300 以下）。式と係数は凍結する。
+ */
+export function atan2Approx(y: number, x: number): number {
+  if (Number.isNaN(x) || Number.isNaN(y)) return Number.NaN;
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  if (ax === 0 && ay === 0) {
+    if (isSignNegative(x)) {
+      return isSignNegative(y) ? -Math.PI : Math.PI;
+    }
+    return isSignNegative(y) ? -0 : 0;
+  }
+  if (!Number.isFinite(ax) || !Number.isFinite(ay)) {
+    let r: number;
+    if (!Number.isFinite(ax) && !Number.isFinite(ay)) {
+      r = x < 0 ? 3 * FRAC_PI_4 : FRAC_PI_4;
+    } else if (!Number.isFinite(ay)) {
+      r = FRAC_PI_2;
+    } else if (x < 0) {
+      r = Math.PI;
+    } else {
+      r = 0;
+    }
+    return isSignNegative(y) ? -r : r;
+  }
+  const mx = ay > ax ? ay : ax;
+  if (mx > 1e50 || mx < 1e-50) {
+    return atan2ApproxFinite(y / mx, x / mx);
+  }
+  return atan2ApproxFinite(y, x);
+}
+
+function divRoundHalfEvenBigUnsigned(n: bigint, d: bigint): bigint {
+  const q = n / d;
+  const r = n - q * d;
+  const hi = d - r;
+  return r > hi || (r === hi && (q & 1n) !== 0n) ? q + 1n : q;
+}
+
+function roundTiesEven(x: number): number {
+  const f = Math.floor(x);
+  const frac = x - f;
+  if (frac > 0.5) return f + 1;
+  if (frac < 0.5) return f;
+  return f % 2 === 0 ? f : f + 1;
+}
+
+/**
+ * キャンバス整数座標 `(x, y)` の画素中心におけるグラデーション位置 `t ∈ [0, 65535]`
+ * （`linear`/`radial`/`angular` すべてエンジンの `gradient_t` と 1 ビット完全一致）。
+ */
+export function gradientPosition(
+  kind: GradientKind,
+  start: Point,
+  end: Point,
+  x: number,
+  y: number,
+): number {
+  const sx = BigInt(start[0]);
+  const sy = BigInt(start[1]);
+  const dx = BigInt(end[0]) - sx;
+  const dy = BigInt(end[1]) - sy;
+  const cx = BigInt(x) * 256n + 128n;
+  const cy = BigInt(y) * 256n + 128n;
+  const px = cx - sx;
+  const py = cy - sy;
+
+  if (kind === 'linear') {
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0n) return 0;
+    const dot = px * dx + py * dy;
+    if (dot <= 0n) return 0;
+    if (dot >= lenSq) return 65_535;
+    return Number(divRoundHalfEvenBigUnsigned(dot * 65_535n, lenSq));
+  }
+  if (kind === 'radial') {
+    const r = isqrtBig(dx * dx + dy * dy);
+    if (r === 0n) return 65_535;
+    const d = isqrtBig(px * px + py * py);
+    if (d >= r) return 65_535;
+    return Number(divRoundHalfEvenBigUnsigned(d * 65_535n, r));
+  }
+  // angular（純 IEEE-754 四則 atan2Approx で Rust と 1 ビット完全一致）
+  if ((dx === 0n && dy === 0n) || (px === 0n && py === 0n)) return 0;
+  const a0 = atan2Approx(Number(dy), Number(dx));
+  const a = atan2Approx(Number(py), Number(px));
+  const d0 = a - a0;
+  const d1 = d0 < 0 ? d0 + TAU : d0;
+  const delta = d1 >= TAU ? 0 : d1;
+  return Math.max(0, Math.min(65_535, roundTiesEven(delta * RAD_TO_U16)));
+}
+
+function expandStopColor16(
+  c: readonly [number, number, number, number],
+): [number, number, number, number] {
+  if (c[3] === 0) return [0, 0, 0, 0];
+  return [c[0] * 257, c[1] * 257, c[2] * 257, c[3] * 257];
+}
+
+/**
+ * 多点ストップを位置 `t ∈ [0, 65535]` で 16 ビット乗算済み線形補間し、ストレート RGBA16 を返す
+ * （エンジンの `sample_stops_16` と 1 ビット完全一致）。
+ */
+export function sampleGradientStop16(
+  stops: readonly GradientStop[],
+  t: number,
+): [number, number, number, number] {
+  if (stops.length === 0) return [0, 0, 0, 0];
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (!first || !last) return [0, 0, 0, 0];
+  if (t <= first.pos) return expandStopColor16(first.color);
+  if (t >= last.pos) return expandStopColor16(last.color);
+  // upper_bound: stops[i].pos > t となる最初の添字
+  let lo = 0;
+  let hi = stops.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const s = stops[mid];
+    if (s && s.pos <= t) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const s0 = stops[lo - 1];
+  const s1 = stops[lo];
+  if (!s0 || !s1) return [0, 0, 0, 0];
+  const span = s1.pos - s0.pos;
+  const w1 = t - s0.pos;
+  if (w1 === 0) return expandStopColor16(s0.color);
+  const w0 = span - w1;
+  const a0 = s0.color[3] * 257;
+  const a1 = s1.color[3] * 257;
+  const aSum = a0 * w0 + a1 * w1;
+  const a16 = roundDiv(aSum, span);
+  if (a16 === 0) return [0, 0, 0, 0];
+  const r0 = s0.color[0] * 257;
+  const g0 = s0.color[1] * 257;
+  const b0 = s0.color[2] * 257;
+  const r1 = s1.color[0] * 257;
+  const g1 = s1.color[1] * 257;
+  const b1 = s1.color[2] * 257;
+  return [
+    roundDiv(r0 * a0 * w0 + r1 * a1 * w1, aSum),
+    roundDiv(g0 * a0 * w0 + g1 * a1 * w1, aSum),
+    roundDiv(b0 * a0 * w0 + b1 * a1 * w1, aSum),
+    a16,
+  ];
+}
+
+/** 16 ビット値を 8 ビット値へ量子化する（`dither === true` 時は 64×64 ブルーノイズ無偏 RPDF）。 */
+export function dither16To8(v16: number, x: number, y: number, dither: boolean): number {
+  if (dither) {
+    const bn = BLUE_NOISE_64[((y & 63) << 6) | (x & 63)] ?? 0;
+    return Math.floor((v16 + bn + 1) / 257);
+  }
+  return Math.floor((v16 + 128) / 257);
+}
+
+/**
+ * グラデーション 1 回を RGBA8 画素バッファへ破壊的に適用する
+ * （線形・円形・角度すべてエンジンの `apply_gradient` と 1 ビット完全一致。docs/editing.md §23.3）。
+ */
+export function applyGradientRgba8(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  params: GradientParams,
+): void {
+  if (width <= 0 || height <= 0 || params.opacity <= 0 || params.stops.length === 0) return;
+  const ox = params.offset?.[0] ?? 0;
+  const oy = params.offset?.[1] ?? 0;
+  const o16 = Math.floor((params.opacity * 65_535 + 50) / 100);
+  for (let ly = 0; ly < height; ly++) {
+    const y = oy + ly;
+    const bnRowOff = (y & 63) << 6;
+    for (let lx = 0; lx < width; lx++) {
+      const x = ox + lx;
+      const t = gradientPosition(params.kind, params.start, params.end, x, y);
+      const rgba16 = sampleGradientStop16(params.stops, t);
+      const aEff16 =
+        params.opacity === 100 ? rgba16[3] : Math.floor((rgba16[3] * o16 + 32_767) / 65_535);
+      const a8 = Math.floor((aEff16 + 128) / 257);
+      if (a8 === 0) continue;
+      const bias = params.dither ? (BLUE_NOISE_64[bnRowOff | (x & 63)] ?? 0) + 1 : 128;
+      const r8 = Math.floor((rgba16[0] + bias) / 257);
+      const g8 = Math.floor((rgba16[1] + bias) / 257);
+      const b8 = Math.floor((rgba16[2] + bias) / 257);
+      const off = (ly * width + lx) * 4;
+      if (params.blend === 'normal' && a8 === 255) {
+        pixels[off] = r8;
+        pixels[off + 1] = g8;
+        pixels[off + 2] = b8;
+        pixels[off + 3] = 255;
+      } else {
+        const out = compositeOverInt8(
+          params.blend,
+          [pixels[off] ?? 0, pixels[off + 1] ?? 0, pixels[off + 2] ?? 0, pixels[off + 3] ?? 0],
+          [r8, g8, b8],
+          a8,
+        );
+        pixels[off] = out[0];
+        pixels[off + 1] = out[1];
+        pixels[off + 2] = out[2];
+        pixels[off + 3] = out[3];
+      }
+    }
+  }
+}

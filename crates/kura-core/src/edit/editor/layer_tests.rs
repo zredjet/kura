@@ -3339,3 +3339,89 @@ fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
     discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+/// M23 段 2：`Step::Paint` でオフセット付き画素レイヤーへ `PaintAction::Gradient` を描くとき、
+/// `start`/`end`（`1/256 px`）が `(-ox * 256, -oy * 256)` で正しく逆写像されること。
+#[test]
+fn m23_stage2_gradient_on_offset_pixel_layer_shifts_endpoints() {
+    use kura_engine::geom::FIXED_SCALE;
+    use kura_engine::paint::{GradientKind, GradientStop, SoftBlendMode};
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(48, 48, [10, 20, 30, 255], None),
+        48,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let s = &opened.session;
+
+    let px = env
+        .ok_step(
+            s,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("グラデ".into()),
+            }],
+        )
+        .created[0];
+    // レイヤーを (+10, +6) 平行移動した状態でキャンバス X=[20, 30] の線形グラデーション（赤→青）を適用
+    env.ok_step(
+        s,
+        vec![Step::SetLayerTransform {
+            layer: px,
+            offset: Some(IPoint { x: 10, y: 6 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let grad = serde_json::to_value(PaintAction::Gradient {
+        kind: GradientKind::Linear,
+        start: IPoint {
+            x: 20 * FIXED_SCALE,
+            y: 12 * FIXED_SCALE,
+        },
+        end: IPoint {
+            x: 30 * FIXED_SCALE,
+            y: 12 * FIXED_SCALE,
+        },
+        stops: vec![
+            GradientStop {
+                pos: 0,
+                color: [255, 0, 0, 255],
+            },
+            GradientStop {
+                pos: 65_535,
+                color: [0, 0, 255, 255],
+            },
+        ],
+        opacity: 100,
+        blend: SoftBlendMode::Normal,
+        dither: false,
+        frame: 0,
+    })
+    .unwrap();
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![grad],
+            target_layer: Some(px),
+        }],
+    );
+
+    // キャンバス x=18 (< 20) は赤、x=32 (> 30) は青、x=25 は紫中間になること
+    assert_eq!(env.sample_rgba(s, 18, 12), [255, 0, 0, 255]);
+    assert_eq!(env.sample_rgba(s, 32, 12), [0, 0, 255, 255]);
+    let mid = env.sample_rgba(s, 25, 12);
+    assert!(
+        mid[0] > 80 && mid[0] < 180 && mid[2] > 80 && mid[2] < 180,
+        "中央 x=25 が赤と青の中間色になること: {mid:?}"
+    );
+
+    close(&env.engine, s);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}

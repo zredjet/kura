@@ -2343,6 +2343,26 @@ fn shift_paint_actions(raw: &[Json], dx: i64, dy: i64) -> Result<Vec<Json>, Edit
                         pt.y = ny;
                     }
                 }
+                PaintAction::Gradient { start, end, .. } => {
+                    let fdx = dx
+                        .checked_mul(kura_engine::geom::FIXED_SCALE)
+                        .ok_or_else(|| invalid("グラデーション座標が範囲外です"))?;
+                    let fdy = dy
+                        .checked_mul(kura_engine::geom::FIXED_SCALE)
+                        .ok_or_else(|| invalid("グラデーション座標が範囲外です"))?;
+                    for pt in [start, end] {
+                        let nx =
+                            pt.x.checked_add(fdx)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("グラデーション座標が範囲外です"))?;
+                        let ny =
+                            pt.y.checked_add(fdy)
+                                .filter(|&v| kura_engine::geom::fixed_coord_ok(v))
+                                .ok_or_else(|| invalid("グラデーション座標が範囲外です"))?;
+                        pt.x = nx;
+                        pt.y = ny;
+                    }
+                }
             }
         }
         let val = serde_json::to_value(&action)

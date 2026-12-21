@@ -54,6 +54,97 @@ pub fn atan(x: f64) -> f64 {
     libm::atan(x)
 }
 
+/// 2 引数の逆正接 `atan2(y, x)`（`[-π, π]`。`libm::atan2` の正確な値）。
+pub fn atan2(y: f64, x: f64) -> f64 {
+    libm::atan2(y, x)
+}
+
+/// 有限かつ非ゼロかつ `1e-50 <= max(|x|, |y|) <= 1e50` に対する純 IEEE-754 四則 `atan2` 近似核（`mul_add`・`libm` 不使用）。
+///
+/// 八分円還元（`mn = min(|x|, |y|)`, `mx = max(|x|, |y|)`）と `[5/4]` 斉次有理式
+/// `mn * (A0*mx^4 + mn^2*(A1*mx^2 + A2*mn^2)) / (mx * (mx^4 + mn^2*(B1*mx^2 + B2*mn^2)))` により
+/// 分岐なし・単一除算で計算する（最大誤差 `< 3e-7 rad`、`u16` 1 LSB の 1/300 以下、軸上は厳密一致、45° は 2 のべき乗スケールで厳密一致・一般スケールでも数 ULP 以内）。
+/// 式と係数は凍結する（TS `src/lib/paint.ts` の `atan2Approx` と 1 ビット完全一致）。
+#[inline(always)]
+pub(crate) fn atan2_approx_finite(y: f64, x: f64) -> f64 {
+    const A0: f64 = 0.999_998_940_972_245_4;
+    const A1: f64 = 0.656_803_503_300_333_4;
+    const A2: f64 = 0.040_648_131_115_477_58;
+    const B1: f64 = 0.990_082_327_183_604_2;
+    const B2: f64 = 0.171_178_870_633_925_03;
+
+    let ax = x.abs();
+    let ay = y.abs();
+    let swap = ay > ax;
+    let mn = if swap { ax } else { ay };
+    let mx = if swap { ay } else { ax };
+    let m2 = mn * mn;
+    let mx2 = mx * mx;
+    let mx4 = mx2 * mx2;
+    let num = mn * (A0 * mx4 + m2 * (A1 * mx2 + A2 * m2));
+    let den = mx * (mx4 + m2 * (B1 * mx2 + B2 * m2));
+    let r0 = num / den;
+    let r1 = if swap {
+        std::f64::consts::FRAC_PI_2 - r0
+    } else {
+        r0
+    };
+    let r2 = if x < 0.0 {
+        std::f64::consts::PI - r1
+    } else {
+        r1
+    };
+    if y.is_sign_negative() { -r2 } else { r2 }
+}
+
+/// 2 引数の逆正接の純 IEEE-754 `f64` 四則近似（M23 段 2。角度グラデーション。docs/editing.md §23.3）。
+///
+/// `+ - * /` と `abs` のみ（`mul_add`・`libm` 不使用）で計算するため、Rust（arm64/x86_64）と
+/// TypeScript（V8/WebKit JSC）で 1 ビット完全一致する。最大誤差 `< 3 × 10⁻⁷ rad`（`u16` 1 LSB の 1/300 以下）。
+/// 軸上（`x == 0`・`y == 0`）は厳密一致、45°（`|x| == |y|`）は 2 のべき乗スケールで厳密一致（一般スケールでも数 ULP 以内）。式は凍結する（変えるなら使う操作の版を上げる）。
+#[inline]
+pub fn atan2_approx(y: f64, x: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    let ax = x.abs();
+    let ay = y.abs();
+    if ax == 0.0 && ay == 0.0 {
+        return if x.is_sign_negative() {
+            if y.is_sign_negative() {
+                -std::f64::consts::PI
+            } else {
+                std::f64::consts::PI
+            }
+        } else if y.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    if ax.is_infinite() || ay.is_infinite() {
+        let r = if ax.is_infinite() && ay.is_infinite() {
+            if x < 0.0 {
+                3.0 * std::f64::consts::FRAC_PI_4
+            } else {
+                std::f64::consts::FRAC_PI_4
+            }
+        } else if ay.is_infinite() {
+            std::f64::consts::FRAC_PI_2
+        } else if x < 0.0 {
+            std::f64::consts::PI
+        } else {
+            0.0
+        };
+        return if y.is_sign_negative() { -r } else { r };
+    }
+    let mx = if ay > ax { ay } else { ax };
+    if !(1e-50..=1e50).contains(&mx) {
+        return atan2_approx_finite(y / mx, x / mx);
+    }
+    atan2_approx_finite(y, x)
+}
+
 /// √(x² + y²)（途中であふれない）。
 pub fn hypot(x: f64, y: f64) -> f64 {
     libm::hypot(x, y)
@@ -289,6 +380,43 @@ mod tests {
         }
     }
 
+    /// `atan2` の実装を凍結する（ADR-136・M23 段 2）。
+    #[test]
+    fn frozen_atan2_bits() {
+        let cases: [(&str, f64, f64, u64); 3] = [
+            (
+                "atan2(1, 2)",
+                atan2(1.0, 2.0),
+                0.463_647_609_000_806_1,
+                0x3fdd_ac67_0561_bb4f,
+            ),
+            (
+                "atan2(-1, -2)",
+                atan2(-1.0, -2.0),
+                -2.677_945_044_588_987,
+                0xc005_6c6e_7397_f5ae,
+            ),
+            (
+                "atan2(0, -1)",
+                atan2(0.0, -1.0),
+                std::f64::consts::PI,
+                0x4009_21fb_5444_2d18,
+            ),
+        ];
+        for (name, value, truth, bits) in cases {
+            assert!(
+                (value.to_bits() as i64 - truth.to_bits() as i64).abs() <= 1,
+                "{name}: {value} と {truth} が 1 ULP より離れています"
+            );
+            assert_eq!(
+                value.to_bits(),
+                bits,
+                "{name}: got {:#018x}",
+                value.to_bits()
+            );
+        }
+    }
+
     #[test]
     fn db_round_trip_is_close() {
         for db in [-60.0, -6.0, 0.0, 3.0, 12.0] {
@@ -332,5 +460,51 @@ mod tests {
         assert_eq!(exp2_approx(1024.0), f64::INFINITY);
         assert!(exp2_approx(f64::NAN).is_nan());
         assert!((exp2_approx(1023.4) / libm::exp2(1023.4) - 1.0).abs() < 1e-8);
+    }
+
+    /// `atan2_approx`：全周誤差 `< 3e-7 rad`、軸・45°・符号付きゼロ・極大／極小値・無限大・NaN。
+    #[test]
+    fn atan2_approx_holds_its_bounds_and_exact_axes() {
+        let mut worst = 0.0f64;
+        // 360° 全周 100,000 点
+        for i in 0..100_000 {
+            let theta =
+                -std::f64::consts::PI + std::f64::consts::TAU * (f64::from(i) + 0.37) / 100_000.0;
+            let x = cos(theta);
+            let y = sin(theta);
+            let got = atan2_approx(y, x);
+            let want = libm::atan2(y, x);
+            let mut diff = (got - want).abs();
+            if diff > std::f64::consts::PI {
+                diff = (std::f64::consts::TAU - diff).abs();
+            }
+            worst = max(worst, diff);
+        }
+        assert!(worst < 3e-7, "atan2_approx 最大誤差超過: {worst:.3e}");
+
+        // 軸と 45° 対角は厳密一致
+        assert_eq!(atan2_approx(0.0, 1.0), 0.0);
+        assert_eq!(atan2_approx(1.0, 1.0), std::f64::consts::FRAC_PI_4);
+        assert_eq!(atan2_approx(1.0, 0.0), std::f64::consts::FRAC_PI_2);
+        assert_eq!(atan2_approx(0.0, -1.0), std::f64::consts::PI);
+        assert_eq!(atan2_approx(-1.0, 0.0), -std::f64::consts::FRAC_PI_2);
+        assert_eq!(atan2_approx(-1.0, 1.0), -std::f64::consts::FRAC_PI_4);
+        assert_eq!(atan2_approx(0.0, 0.0).to_bits(), 0.0f64.to_bits());
+        assert_eq!(atan2_approx(-0.0, 0.0).to_bits(), (-0.0f64).to_bits());
+        assert_eq!(atan2_approx(0.0, -0.0), std::f64::consts::PI);
+        assert_eq!(atan2_approx(-0.0, -0.0), -std::f64::consts::PI);
+        // 極大値・極小値・サブノーマルでも mx^5 があふれず・アンダーフローしない
+        assert_eq!(atan2_approx(1e308, 1e308), std::f64::consts::FRAC_PI_4);
+        assert_eq!(atan2_approx(1e-300, 1e-300), std::f64::consts::FRAC_PI_4);
+        assert_eq!(
+            atan2_approx(f64::from_bits(1), f64::from_bits(1)),
+            std::f64::consts::FRAC_PI_4
+        );
+        assert_eq!(
+            atan2_approx(f64::INFINITY, f64::INFINITY),
+            std::f64::consts::FRAC_PI_4
+        );
+        assert!(atan2_approx(f64::NAN, 1.0).is_nan());
+        assert!(atan2_approx(1.0, f64::NAN).is_nan());
     }
 }
