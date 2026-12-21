@@ -321,6 +321,7 @@ fn build_multilayer_doc(
                 inputs,
                 seed,
                 enabled: true,
+                meta: None,
             });
             id
         };

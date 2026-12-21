@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::digest::Digest;
 use crate::doc::{
-    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, NodeId, OutputId,
-    PortRef, Quantize, WorkingColorSpace,
+    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, NodeId, NodeMeta,
+    OutputId, PortRef, Quantize, WorkingColorSpace,
 };
 use crate::error::EngineError;
 use crate::render::Engine;
@@ -96,6 +96,17 @@ impl SubgraphSplice {
             | Self::ReplaceConsumers { new_index, .. } => new_index,
         }
     }
+}
+
+/// `Edit::SetMultiParams` の 1 項目：ノード `node` の引数項目 `key` を `value` へ替える（M22 段 1）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeParamUpdate {
+    pub node: NodeId,
+    pub key: String,
+    #[cfg_attr(feature = "specta", specta(type = crate::specta_types::JsonValue))]
+    pub value: serde_json::Value,
 }
 
 /// 今の文書（確定した手か仮の値）の番号。単調に増やし、中身の違う状態に同じ番号を振らない。
@@ -190,6 +201,17 @@ pub enum Edit {
         #[cfg_attr(feature = "specta", specta(type = crate::specta_types::JsonValue))]
         value: serde_json::Value,
     },
+    /// 複数ノードの引数項目を 1 手（1 プレビュー／1 Undo 手）で原子的に替える（M22 段 1）。
+    #[serde(rename_all = "camelCase")]
+    SetMultiParams { updates: Vec<NodeParamUpdate> },
+    /// ノードの非描画メタデータ（名前・ロック・役割ヒント）を替える（M22 段 1）。
+    /// `meta` は空正規化され、現在値と同じなら履歴を積まない。描画計画とキャッシュには影響しない。
+    #[serde(rename_all = "camelCase")]
+    SetNodeMeta {
+        node: NodeId,
+        #[serde(default)]
+        meta: Option<NodeMeta>,
+    },
     /// 追記だけの配列の引数（`field`）に要素を足す。
     AppendItems {
         node: NodeId,
@@ -220,6 +242,8 @@ enum MergeKey {
     Param(NodeId, String),
     /// 引数のまとめての変更（ノード）。
     Params(NodeId),
+    /// 複数ノードの引数項目の同時変更（ソート・重複除去済みの `(NodeId, key)` 列）。
+    MultiParams(Vec<(NodeId, String)>),
 }
 
 impl MergeKey {
@@ -228,6 +252,17 @@ impl MergeKey {
         match edit {
             Edit::SetParam { node, key, .. } => Some(Self::Param(*node, key.clone())),
             Edit::SetParams { node, .. } => Some(Self::Params(*node)),
+            Edit::SetMultiParams { updates } => {
+                if updates.is_empty() {
+                    None
+                } else {
+                    let mut keys: Vec<(NodeId, String)> =
+                        updates.iter().map(|u| (u.node, u.key.clone())).collect();
+                    keys.sort();
+                    keys.dedup();
+                    Some(Self::MultiParams(keys))
+                }
+            }
             _ => None,
         }
     }

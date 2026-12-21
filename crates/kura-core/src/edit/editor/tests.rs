@@ -4964,6 +4964,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: blank,
@@ -4978,6 +4979,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: branch_paint,
@@ -4987,6 +4989,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![PortRef::Node { id: blank }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
         Node {
             id: blend,
@@ -4999,6 +5002,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         },
         Node {
             id: exp,
@@ -5008,6 +5012,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
             inputs: vec![PortRef::Node { id: blend }],
             seed: 5,
             enabled: true,
+            meta: None,
         },
     ];
     g.outputs[0].from = PortRef::Node { id: exp };
@@ -5174,6 +5179,7 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: blend,
@@ -5183,6 +5189,7 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
             inputs: vec![PortRef::Node { id: exp }, PortRef::Input { id: in1 }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: levels,
@@ -5192,6 +5199,7 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
             inputs: vec![PortRef::Node { id: blend }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     graph.outputs[0].from = PortRef::Node { id: levels };
@@ -5295,6 +5303,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -5304,6 +5313,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -5317,6 +5327,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     dag_preset_g.outputs[0].from = PortRef::Node { id: NodeId(3) };

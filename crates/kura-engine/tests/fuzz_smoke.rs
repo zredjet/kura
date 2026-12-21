@@ -2325,6 +2325,7 @@ fn m20_seed_docs() -> [Graph; 3] {
             inputs: vec![],
             seed: 0,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(2),
@@ -2337,6 +2338,7 @@ fn m20_seed_docs() -> [Graph; 3] {
             ],
             seed: 0,
             enabled: true,
+            meta: None,
         });
         g.outputs[0].from = PortRef::Node { id: NodeId(2) };
         g.next_id = 3;
@@ -2377,6 +2379,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 inputs: vec![PortRef::Input { id: InputId(0) }],
                 seed: 1,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(2),
@@ -2390,6 +2393,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 ],
                 seed: 2,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(3),
@@ -2402,6 +2406,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 ],
                 seed: 3,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(4),
@@ -2411,6 +2416,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 inputs: vec![PortRef::Node { id: NodeId(3) }],
                 seed: 4,
                 enabled: true,
+                meta: None,
             },
         ],
         outputs: vec![OutputSpec {
@@ -2438,6 +2444,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 inputs: vec![],
                 seed: 10,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(2),
@@ -2447,6 +2454,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 inputs: vec![PortRef::Node { id: NodeId(1) }],
                 seed: 11,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(3),
@@ -2456,6 +2464,7 @@ fn m20_seed_docs() -> [Graph; 3] {
                 inputs: vec![PortRef::Node { id: NodeId(2) }],
                 seed: 12,
                 enabled: true,
+                meta: None,
             },
         ],
         outputs: vec![OutputSpec {
@@ -2486,6 +2495,7 @@ fn m20_recipe_graph() -> Graph {
         }],
         seed: 1,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(2),
@@ -2495,6 +2505,7 @@ fn m20_recipe_graph() -> Graph {
         inputs: vec![],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(3),
@@ -2510,6 +2521,7 @@ fn m20_recipe_graph() -> Graph {
         ],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(4),
@@ -2519,6 +2531,7 @@ fn m20_recipe_graph() -> Graph {
         inputs: vec![PortRef::Node { id: NodeId(3) }],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     g.outputs[0].from = PortRef::Node { id: NodeId(4) };
     g.next_id = 5;
@@ -2551,7 +2564,16 @@ fn m20_args_frozen_range_sees_each_kind() {
         json!({ "width": 16, "height": 16, "format": "rgba8", "color": [0, 0, 0, 0] }),
     );
 
-    bad(M20Op::Blend, json!({ "mode": "multiply" }));
+    bad(M20Op::Blend, json!({ "mode": "bogus" }));
+    bad(M20Op::Blend, json!({ "composite": "xor" }));
+    bad(
+        M20Op::Blend,
+        json!({ "composite": "mix", "mode": "multiply" }),
+    );
+    bad(
+        M20Op::Blend,
+        json!({ "composite": "mix", "offset": { "x": 1, "y": 0 } }),
+    );
     bad(M20Op::Blend, json!({ "opacity": -0.01 }));
     bad(M20Op::Blend, json!({ "opacity": 1.01 }));
     bad(M20Op::Blend, json!({ "offset": { "x": 0 } }));
@@ -2560,6 +2582,10 @@ fn m20_args_frozen_range_sees_each_kind() {
         json!({ "offset": { "x": 0, "y": kura_engine::geom::COORD_LIMIT + 1 } }),
     );
     bad(M20Op::Blend, json!({ "x": 1 }));
+    good(
+        M20Op::Blend,
+        json!({ "mode": "multiply", "composite": "atop", "opacity": 0.5 }),
+    );
     good(
         M20Op::Blend,
         json!({ "mode": "normal", "opacity": 0.5, "offset": { "x": -10, "y": 20 } }),
@@ -2701,6 +2727,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(2),
@@ -2710,6 +2737,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(3),
@@ -2719,6 +2747,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 3,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(4),
@@ -2731,6 +2760,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(5),
@@ -2740,6 +2770,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Node { id: NodeId(4) }],
             seed: 5,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(6),
@@ -2753,6 +2784,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             ],
             seed: 6,
             enabled: true,
+            meta: None,
         });
         g.outputs[0].from = PortRef::Node { id: NodeId(6) };
         g.next_id = 7;
@@ -2770,6 +2802,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 10,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(2),
@@ -2782,6 +2815,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             ],
             seed: 11,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(3),
@@ -2791,6 +2825,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Node { id: NodeId(2) }],
             seed: 12,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(4),
@@ -2803,6 +2838,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             ],
             seed: 13,
             enabled: true,
+            meta: None,
         });
         g.outputs[0].from = PortRef::Node { id: NodeId(4) };
         g.next_id = 5;
@@ -2821,6 +2857,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 20,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(2),
@@ -2830,6 +2867,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 21,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(3),
@@ -2839,6 +2877,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Node { id: NodeId(2) }],
             seed: 22,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(4),
@@ -2848,6 +2887,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             inputs: vec![PortRef::Node { id: NodeId(3) }],
             seed: 23,
             enabled: true,
+            meta: None,
         });
         g.nodes.push(Node {
             id: NodeId(5),
@@ -2861,6 +2901,7 @@ fn m21_seed_docs() -> [Graph; 3] {
             ],
             seed: 24,
             enabled: true,
+            meta: None,
         });
         g.outputs[0].from = PortRef::Node { id: NodeId(5) };
         g.next_id = 6;
@@ -2883,6 +2924,7 @@ fn m21_recipe_graph() -> Graph {
         inputs: vec![in0],
         seed: 1,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(2),
@@ -2892,6 +2934,7 @@ fn m21_recipe_graph() -> Graph {
         inputs: vec![in0],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(3),
@@ -2901,6 +2944,7 @@ fn m21_recipe_graph() -> Graph {
         inputs: vec![PortRef::Node { id: NodeId(2) }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(4),
@@ -2914,6 +2958,7 @@ fn m21_recipe_graph() -> Graph {
         ],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(5),
@@ -2926,6 +2971,7 @@ fn m21_recipe_graph() -> Graph {
         ],
         seed: 5,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(6),
@@ -2938,6 +2984,7 @@ fn m21_recipe_graph() -> Graph {
         ],
         seed: 6,
         enabled: true,
+        meta: None,
     });
     g.outputs[0].from = PortRef::Node { id: NodeId(6) };
     g.next_id = 7;

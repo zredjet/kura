@@ -187,7 +187,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
             { from: 'input', id: 0 },
             { from: 'input', id: 1 },
           ],
-          { mode: 'normal', opacity: 0.5, offset: { x: 0, y: 0 } },
+          { mode: 'normal', composite: 'over', opacity: 0.5, offset: { x: 0, y: 0 } },
         ),
       ],
       { from: 'node', id: 1 },
@@ -196,6 +196,31 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     expect(uFixed).toHaveLength(1);
     expect(uFixed[0]?.kind).toBe('plain');
     expect(uFixed[0]?.hasMask).toBe(false);
+
+    // M22 段 1：composite が over 以外（atop / mix）の layer.blend v2 はマスク付き調整と誤認しない
+    for (const composite of ['atop', 'mix'] as const) {
+      const nonOverBlend = mkDoc(
+        [
+          mkNode(1, 'mask.shape', [{ from: 'input', id: 0 }]),
+          mkNode(2, 'adjust.exposure', [{ from: 'input', id: 0 }]),
+          mkNode(
+            3,
+            'layer.blend',
+            [
+              { from: 'input', id: 0 },
+              { from: 'node', id: 2 },
+              { from: 'node', id: 1 },
+            ],
+            { mode: 'normal', composite, opacity: 1, offset: { x: 0, y: 0 } },
+          ),
+        ],
+        { from: 'node', id: 3 },
+      );
+      const uNonOver = parseBackboneUnits(nonOverBlend);
+      expect(uNonOver).toHaveLength(1);
+      expect(uNonOver[0]?.kind).toBe('plain');
+      expect(uNonOver[0]?.hasMask).toBe(false);
+    }
   });
 
   it('共有参照されたマスク枝はプライベート単位として誤集約せず unclaimedNodeIds で取りこぼさない', () => {

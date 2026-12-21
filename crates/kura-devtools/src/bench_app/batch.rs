@@ -193,6 +193,7 @@ pub(crate) fn mask_recipe_doc() -> Result<Graph, String> {
             inputs,
             seed,
             enabled: true,
+            meta: None,
         });
         id
     };

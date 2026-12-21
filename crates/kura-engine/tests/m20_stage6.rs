@@ -155,7 +155,6 @@ fn e68_1_schema_3_migration_is_bit_exact_and_doc_parts_unchanged() {
     let raw_v3 = br#"{"inputs":[{"decode":{},"id":0,"role":{"type":"primary"}}],"nextId":2,"nodes":[{"enabled":true,"id":1,"inputs":[{"from":"input","id":0}],"op":"image.flip","params":{"axis":"horizontal"},"seed":"0","v":1}],"outputs":[{"expand":{"type":"one"},"format":{"type":"keep"},"from":{"from":"node","id":1},"id":0}],"rules":1,"schema":3}"#;
     let loaded = engine.load(raw_v3).unwrap();
     assert_eq!(loaded.schema, SCHEMA);
-    assert_eq!(loaded.schema, 4);
     assert_eq!(loaded.working_color_space, None);
     let canonical = String::from_utf8(loaded.to_canonical_json().unwrap()).unwrap();
     assert!(
@@ -387,6 +386,7 @@ fn e68_3_multi_input_blend_unifies_mixed_spaces_and_matches_all_render_paths() {
                 ],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(2),
@@ -399,6 +399,7 @@ fn e68_3_multi_input_blend_unifies_mixed_spaces_and_matches_all_render_paths() {
                 ],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
             // 線形光操作（M19）：DisplayP3 作業色空間へ変換済みのため ColorSpaceAssumed 警告が出ない
             Node {
@@ -409,6 +410,7 @@ fn e68_3_multi_input_blend_unifies_mixed_spaces_and_matches_all_render_paths() {
                 inputs: vec![PortRef::Node { id: NodeId(2) }],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
         ],
         outputs: vec![OutputSpec {

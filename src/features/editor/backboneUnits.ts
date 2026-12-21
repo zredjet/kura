@@ -85,11 +85,12 @@ function asPlainUnit(index: number, id: number): BackboneUnit {
   };
 }
 
-/** `layer.blend` の引数が `mode == "normal"` かつ `offset == (0, 0)`（マスク付き調整ダイヤモンド条件）か。 */
+/** `layer.blend` の引数が `mode == "normal"`・`composite == "over"` かつ `offset == (0, 0)`（マスク付き調整ダイヤモンド条件）か。 */
 function isNormalZeroOffsetBlend(params: JsonValue | undefined): boolean {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return true;
   const obj = params as Record<string, JsonValue>;
   if (obj.mode !== undefined && obj.mode !== 'normal') return false;
+  if (obj.composite !== undefined && obj.composite !== 'over') return false;
   const off = obj.offset;
   if (off && typeof off === 'object' && !Array.isArray(off)) {
     const o = off as Record<string, JsonValue>;

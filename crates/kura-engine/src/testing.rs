@@ -99,6 +99,7 @@ pub fn multi_node_graph(
             inputs: node_inputs,
             seed: 0,
             enabled: true,
+            meta: None,
         }],
         outputs: vec![OutputSpec {
             id: OutputId(0),

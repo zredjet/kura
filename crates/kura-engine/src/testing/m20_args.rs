@@ -595,11 +595,36 @@ pub fn params_text(op: M20Op, body: &[u8]) -> String {
         M20Op::Blend => {
             let mask = at(0);
             if mask & 1 == 0 {
-                let m = match at(1) % 4 {
-                    0..=2 => "\"normal\"",
-                    _ => "\"multiply\"",
-                };
-                o.key("mode").push_str(m);
+                const MODES: [&str; 21] = [
+                    "\"normal\"",
+                    "\"darken\"",
+                    "\"multiply\"",
+                    "\"colorBurn\"",
+                    "\"linearBurn\"",
+                    "\"lighten\"",
+                    "\"screen\"",
+                    "\"colorDodge\"",
+                    "\"linearDodge\"",
+                    "\"overlay\"",
+                    "\"softLight\"",
+                    "\"hardLight\"",
+                    "\"difference\"",
+                    "\"exclusion\"",
+                    "\"subtract\"",
+                    "\"divide\"",
+                    "\"hue\"",
+                    "\"saturation\"",
+                    "\"color\"",
+                    "\"luminosity\"",
+                    "\"bogus\"",
+                ];
+                o.key("mode")
+                    .push_str(MODES[usize::from(at(1)) % MODES.len()]);
+            }
+            if mask & 8 == 0 {
+                const COMPS: [&str; 4] = ["\"over\"", "\"atop\"", "\"mix\"", "\"xor\""];
+                o.key("composite")
+                    .push_str(COMPS[usize::from(at(5)) % COMPS.len()]);
             }
             if mask & 2 == 0 {
                 write_f64_code(o.key("opacity"), at(2), 0.0, 1.0);
@@ -741,11 +766,39 @@ pub fn out_of_frozen_range(op: M20Op, v: &serde_json::Value, max_dim: u64) -> Op
             None
         }
         M20Op::Blend => {
-            if let Some(k) = unknown_key(v, &["mode", "opacity", "offset"]) {
+            if let Some(k) = unknown_key(v, &["mode", "composite", "opacity", "offset"]) {
                 return Some(k);
             }
-            if bad_word(v, "mode", &["normal"]) {
+            if bad_word(
+                v,
+                "mode",
+                &[
+                    "normal",
+                    "darken",
+                    "multiply",
+                    "colorBurn",
+                    "linearBurn",
+                    "lighten",
+                    "screen",
+                    "colorDodge",
+                    "linearDodge",
+                    "overlay",
+                    "softLight",
+                    "hardLight",
+                    "difference",
+                    "exclusion",
+                    "subtract",
+                    "divide",
+                    "hue",
+                    "saturation",
+                    "color",
+                    "luminosity",
+                ],
+            ) {
                 return Some("mode".into());
+            }
+            if bad_word(v, "composite", &["over", "atop", "mix"]) {
+                return Some("composite".into());
             }
             if bad_f64(v, "opacity", 0.0, 1.0) {
                 return Some("opacity".into());
@@ -763,6 +816,20 @@ pub fn out_of_frozen_range(op: M20Op, v: &serde_json::Value, max_dim: u64) -> Op
                     };
                     if !as_exact_i64(val).is_some_and(coord_ok) {
                         return Some(format!("offset.{axis}"));
+                    }
+                }
+            }
+            if v.get("composite").and_then(|c| c.as_str()) == Some("mix") {
+                if let Some(mode) = v.get("mode").and_then(|x| x.as_str())
+                    && mode != "normal"
+                {
+                    return Some("mode".into());
+                }
+                if let Some(off) = v.get("offset").and_then(|x| x.as_object()) {
+                    let x = off.get("x").and_then(as_exact_i64).unwrap_or(0);
+                    let y = off.get("y").and_then(as_exact_i64).unwrap_or(0);
+                    if x != 0 || y != 0 {
+                        return Some("offset".into());
                     }
                 }
             }
@@ -831,6 +898,7 @@ fn load_op_graph(
             inputs: node_inputs,
             seed,
             enabled,
+            meta: None,
         }],
         outputs: vec![OutputSpec {
             id: OutputId(0),

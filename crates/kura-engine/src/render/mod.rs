@@ -1798,6 +1798,7 @@ mod tests {
             inputs: vec![from],
             seed: 0,
             enabled: true,
+            meta: None,
         }
     }
 

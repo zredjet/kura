@@ -87,6 +87,7 @@ fn skeleton(snap: &Snapshot) -> Graph {
                 inputs: n.inputs.to_vec(),
                 seed: n.seed,
                 enabled: n.enabled,
+                meta: n.meta.clone(),
             })
             .collect(),
         outputs: snap.head.outputs.clone(),

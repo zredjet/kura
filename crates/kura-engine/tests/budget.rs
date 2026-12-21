@@ -84,6 +84,7 @@ fn node(id: u32, op: &str, params: serde_json::Value, from: PortRef, enabled: bo
         inputs: vec![from],
         seed: u64::from(id),
         enabled,
+        meta: None,
     }
 }
 

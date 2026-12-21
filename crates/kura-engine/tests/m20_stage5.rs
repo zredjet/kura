@@ -1284,6 +1284,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
         inputs: Vec::new(),
         seed: 1,
         enabled: true,
+        meta: None,
     });
     g_blank.outputs[0].from = PortRef::Node { id: NodeId(1) };
     g_blank.next_id = 2;

@@ -3425,7 +3425,7 @@ M22「レイヤー」（`docs/roadmap.md` M22・ADR-249 (2)(7)・ADR-264。2026-
   - 色／グレー：`base`・`top` のいずれかが `Rgb*`・`Rgba*`・`Indexed8` ならカラー、両方 `Gray*`・`GrayA*` ならグレー。
   - アルファ有無：
     - **`composite == "over"` または `"atop"`**：v1（§20.1）と同じく `base` が不透明（`Rgb8`/`Rgb16`/`Gray8`/`Gray16`）なら不透明形式を維持し、`base` がアルファ付き（`Rgba*`/`GrayA*`）または `Indexed8` ならアルファ付きとする。
-    - **`composite == "mix"`（監査 C3）**：`top` 範囲外が `[0, 0, 0, 0]` となるため、不透明形式を維持するのは **`base`・`top` とも不透明かつ確定寸法（`Dim::Exact`）で `w_top >= w_base && h_top >= h_base` のときのみ** とし、それ以外（`base` または `top` がアルファ付き／`Indexed8`、`top` が `base` より小さい、または寸法に `Dim::AtMost` を含む）はすべてアルファ付き形式へ昇格する（正規の通過グループは `top` と `base` が常に同寸のため、24MP `Rgb8` 背骨の性能劣化は起きず、通過グループ内で `mask.erase` 等が走った場合や小さい `top` の範囲外でもアルファを失わない）。
+    - **`composite == "mix"`（監査 C3）**：`top` 範囲外が `[0, 0, 0, 0]` となるため、不透明形式を維持するのは **`base`・`top` とも不透明かつ実行時に `w_top >= w_base && h_top >= h_base` が確定しているときのみ**（`Dim::Exact` 同士で `tw >= bw && th >= bh`）とする。いずれかがアルファ付き／`Indexed8`、または `w_top < w_base || h_top < h_base` が確定しているときはアルファ付き形式へ昇格する。不透明同士で `Dim::AtMost` を含み実行時まで `top` が `base` を覆うか確定しない組み合わせは、`Op::apply` の純粋性と推論形式一致を守るため `infer` で `IssueCode::BadInput` として拒否する（正規の通過グループは `top` と `base` が常に同寸のため、24MP `Rgb8` 背骨の性能劣化は起きず、通過グループ内で `mask.erase` 等が走った場合や小さい `top` の範囲外でもアルファを失わない）。
 - **全 20 合成モードの凍結式 $B(C_b, C_s)$（作業色空間の符号化値、8 ビット $M = 255$・16 ビット $M = 65535$）**：
   - 入力の深さ変換（8→16 は $\times 257$）・グレー→RGB（$R=G=B=Y$）・`Indexed8` パレット展開は §5.2 の凍結式を使う。整数丸め除算は $\operatorname{round\_div}(n, d) = \lfloor (2n + d) / (2d) \rfloor$ とする（整数 15 モードの 16 ビット中間演算および合成式の分子は最大でも $2 \cdot 65535^3 + 65535^2 < 2^{50} \ll 2^{64}$ のため、すべて `u64` でオーバーフローせず計算できる；`a_s` の $a_{\text{top}} \cdot o \cdot m$ のみ `u128` を使う）。
   - **整数 15 モード（`Numeric::Exact`、全ターゲットでゴールデン `*`、チャンネル独立 $b, s \in [0, M]$）**：
@@ -3474,7 +3474,7 @@ M22「レイヤー」（`docs/roadmap.md` M22・ADR-249 (2)(7)・ADR-264。2026-
      - $a_s > 0$ かつ $a_b == 0$：出力は全チャンネル `0`（`[0, 0, 0, 0]`）。
      - $a_s == M$ かつ $a_b > 0$：$a_{\text{out}} = a_b,\; c_{\text{out}} = B(c_b, c_s)$。
      - $0 < a_s < M$ かつ $a_b > 0$：$a_{\text{out}} = a_b,\; c_{\text{out}} = \operatorname{round\_div}\!\left(c_b \cdot (M - a_s) + B(c_b, c_s) \cdot a_s,\; M\right)$。
-     - **短絡**：`"over"` と同じ `base` 共有短絡に加えて、`out_fmt == base_fmt` かつ `base_fmt.has_alpha()` かつ `base` タイルが `Tile::Zero` のときは O(1) で `Tile::Zero` を返す。
+     - **短絡**：`"over"` と同じ `base` 共有短絡に加えて、`out_fmt.has_alpha()` かつ `base` の全バイト 0 タイルが完全透明な黒（`Rgba*`・`GrayA*`、またはパレット 0 番が `[0, 0, 0, 0]` の `Indexed8`）で `base` タイルが `Tile::Zero` のときは O(1) で `Tile::Zero` を返す。
   3. **`"mix"`（通過グループ出口・乗算済み重み補間・監査 C3）**：
      - 補間重み $t_p = \operatorname{round\_div}(o \cdot m,\; D) \in [0, D]$（`a_top` には依らない）、$s_0 = D - t_p,\; s_1 = t_p$。
      - $t_p == 0$：`base` を出力形式へ広げた画素そのまま。
@@ -3500,7 +3500,7 @@ M22「レイヤー」（`docs/roadmap.md` M22・ADR-249 (2)(7)・ADR-264。2026-
     - `Edit::SetNodeMeta { node: NodeId, meta: Option<NodeMeta> }` は対象ノードの `SNode` だけを CoW 更新し、変更がなければ `noop`、`rev`・`dirty`・Undo/Redo・下書き・保存・PSD 書き出しに反映する一方で、`Engine::compile_snapshot` は `Arc<PlannedNode>` 共有を保ち、**`Engine::delta` は厳密に `Area::Empty`（再描画 0 タイル・キャッシュ当たり 100%）** を返す。
     - `Recipe::from_doc` は `Node.meta` をレシピ部品へ写しても値の一致（E4）に影響しない（既存の非レイヤーレシピは `meta: None` で完全互換）。
 - **複数ノード一括引数更新 `Edit::SetMultiParams`（監査 M1・M5）**：
-  - 軸平行の拡大縮小（枝の `image.resize`＋合流 `layer.blend.offset` の同時変更）や通過グループの移動（子孫の複数 `layer.blend.offset`・`mask.shape` 座標の一括平行移動）を 1 プレビュー／1 Undo 手で原子的に実行するため、`Edit::SetMultiParams { updates: Vec<NodeParamUpdate> }`（`CommitMode::{Preview, Step, Merge}` 対応、重複 `NodeId` やいずれかの検証失敗時は無汚染ロールバック、全件無変更なら `noop`）を `EditSession` に追加する。
+  - 軸平行の拡大縮小（枝の `image.resize`＋合流 `layer.blend.offset` の同時変更）や通過グループの移動（子孫の複数 `layer.blend.offset`・`mask.shape` 座標の一括平行移動）を 1 プレビュー／1 Undo 手で原子的に実行するため、`Edit::SetMultiParams { updates: Vec<NodeParamUpdate> }`（`CommitMode::{Preview, Step, Merge}` 対応、重複 `(NodeId, key)` やいずれかの検証失敗時は無汚染ロールバック、全件無変更なら `noop`）を `EditSession` に追加する。
 
 ### 22.3 文書グラフ上のレイヤー構造・`ChainTarget` 鎖編集・描画・結合／平坦化（段 2）
 
@@ -3614,3 +3614,12 @@ M22「レイヤー」（`docs/roadmap.md` M22・ADR-249 (2)(7)・ADR-264。2026-
 | 段 5 | 画面前半：左ツールレール 10 枠 `移動 (V)`・バウンディングボックス移動／軸平行拡大縮小・下部カプセル・画素レイヤー描画ルーティング・画像レイヤー追加 | フロントテスト・`styles.test.ts`・キーボード競合検証 |
 | 段 6 | 画面後半：右パネル `［レイヤー｜操作］`（承認モックレイアウト）・レイヤー一覧／操作／D&D／結合／平坦化・PSD 書き出しメニュー・`appMenu.ts`／`editorKeys.ts` ショートカット | フロントテスト・`appMenu.test.ts`・`editorKeys.test.ts` |
 | 段 7 | 24MP 非通常モード／クリッピング／グループ実測（NFR-11・16・17）・24MP PSD 書き出し `mem_smoke`・構造化ファズ `m22_args`＆`psd_layers`・実アプリ（Pixelmator Pro 等）確認・締め | NFR-11・NFR-16・NFR-17・ファズ 0 件・実アプリ確認 |
+
+### 22.9 段ごとの実装記録
+
+- **段 1（2026-12-21）**：
+  - `layer.blend` v2（`crates/kura-engine/src/ops/layer/blend.rs`）：全 20 合成モード（整数 15 種 `Numeric::Exact`・`softLight` と HSL 4 種 `Numeric::Float`、16 ビット整数中間演算 `u64` 非オーバーフロー、`ClipColor` 2 段 `0.0/0.0 = NaN` 防止ガード、`SetSat` 固定タイブレーク $R < G < B$）および `composite: "over" | "atop" | "mix"` を実装。`Op::migrate(1)` により既存の `goldens/layer.blend/v1.jsonl`（6 行）を無変更で 1 ビット完全一致維持しつつ v1 での v2 専用引数（`composite`・非 `"normal"` `mode`）を `IssueCode::UnknownVersion` で拒否し、`goldens/layer.blend/v2.jsonl`（25 行）を新設した。`imaging/blend.rs`（`aseprite-kura-dec/1`）は分離温存。
+  - `composite == "mix"` では `mode == "normal"`・`offset == (0, 0)` 外を `IssueCode::BadParams` で拒否し、`top == Tile::Zero` 非素通し短絡、端タイル実矩形一致限定の `ShareTile`、不透明同士の曖昧 `Dim::AtMost` 拒否（`BadInput`）を実装して `infer`・`apply`・`delta` の健全性を担保。
+  - 文書スキーマ `4 → 5`・非描画 `NodeMeta`（`doc.rs`・`session/`・`render/incremental.rs`・`kura-core/src/edit/editor/view.rs`・`src-tauri/src/commands/edit.rs`）：`Node.meta: Option<NodeMeta>`（`name` 128 文字／512 バイト／制御文字禁止・`locked`・`role: LayerRole`）と空正規化・`Edit::SetNodeMeta`・`Edit::SetMultiParams`（原子的複数ノード×複数キー更新・順序非依存 `Merge`・`Preview`）を実装。`SNode.key` から `meta` を除外し、`SetNodeMeta` で `Plan::shares_node == true`・`Engine::delta == Area::Empty`・`render_cached` ミス 0 回・E34 既存 `doc_parts` ダイジェスト不変を保証した。`goldens-replay/replay.jsonl` へスキーマ 5 見本（13 行目）を追記。
+  - フロントエンド同期：`src/ipc/bindings.ts` 再生成、`src/i18n/ja.ts` へ全 20 合成モード＋`composite` 日本語ラベルを追加、`backboneUnits.ts` で `composite !== "over"` をマスク付き調整と誤認しないよう保護。
+  - 受け入れテスト：`crates/kura-engine/tests/m22_stage1.rs`（E72-1〜E72-6）、`tests/session.rs` E33 参照モデル拡張、`tests/region.rs`・`testing/{region,m20_args}.rs` の v2 対応、`opsCatalog.test.ts`・`backboneUnits.test.ts` を追加して全通過を確認。

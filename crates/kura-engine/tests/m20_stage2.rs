@@ -10,7 +10,9 @@ use kura_engine::doc::{Graph, InputId, Node, NodeId, OutputId, PortRef};
 use kura_engine::geom::{IPoint, IRect, Size};
 use kura_engine::mapping::IntAffine;
 use kura_engine::op::Op;
-use kura_engine::ops::layer::blend::{Blend as LayerBlend, BlendParams, LayerBlendMode};
+use kura_engine::ops::layer::blend::{
+    Blend as LayerBlend, BlendParams, LayerBlendMode, LayerComposite,
+};
 use kura_engine::paint::{Blend, Brush, BrushShape, PaintAction, PaintColor, PointList, Tool};
 use kura_engine::render::area::AreaRequest;
 use kura_engine::render::cache::{FingerprintedInput, NodeCache};
@@ -49,6 +51,7 @@ fn push_node(
         inputs,
         seed,
         enabled: true,
+        meta: None,
     });
     id
 }
@@ -117,6 +120,7 @@ fn blend_reach_for_all_ports_and_opacity_zero_empty() {
     // 1. 通常時（マスクなし）
     let p = BlendParams {
         mode: LayerBlendMode::Normal,
+        composite: LayerComposite::Over,
         opacity: 0.8,
         offset: IPoint { x: 100, y: -20 },
     };

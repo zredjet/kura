@@ -105,6 +105,7 @@ fn blend_doc(fixed: &[([u8; 32], f64, i32, i32)]) -> Graph {
             }),
             enabled: true,
             seed: 0,
+            meta: None,
         });
         cur = PortRef::Node { id: nid };
     }

@@ -914,6 +914,7 @@ fn build_selection_eval_graph(
                 inputs,
                 seed: sn.seed.unwrap_or(u64::from(id.0)),
                 enabled: sn.enabled,
+                meta: None,
             });
         }
         g.next_id = base_id.saturating_add(added);
@@ -966,6 +967,7 @@ fn build_selection_eval_graph(
             inputs,
             seed: sn.seed.unwrap_or(u64::from(id.0)),
             enabled: sn.enabled,
+            meta: None,
         });
     }
     g.next_id = base_id.saturating_add(added);
@@ -2358,6 +2360,7 @@ pub(super) fn apply_selection_adjust(
     });
     let blend_params = serde_json::to_value(kura_engine::ops::layer::blend::BlendParams {
         mode: kura_engine::ops::layer::blend::LayerBlendMode::Normal,
+        composite: kura_engine::ops::layer::blend::LayerComposite::Over,
         opacity: 1.0,
         offset: IPoint { x: 0, y: 0 },
     })
@@ -2365,7 +2368,7 @@ pub(super) fn apply_selection_adjust(
     let blend_idx = nodes.len();
     nodes.push(SubgraphNode {
         op: "layer.blend".into(),
-        v: 1,
+        v: 2,
         params: blend_params,
         inputs: vec![
             sub_base,

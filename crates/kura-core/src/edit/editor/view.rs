@@ -9,7 +9,7 @@
 //!   `ParamsView::Log`）。
 //! - 表示の情報（[`view_info`]）：段・大きさ・フレームの矩形・変わったタイル（1 辺 [`VIEW_TILE`]。フレームの画像の座標）。
 
-use kura_engine::doc::{NodeId, OutputSpec, PortRef};
+use kura_engine::doc::{NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::geom::{IRect, Size};
 use kura_engine::imaging::icc::{self, IccKind};
 use kura_engine::imaging::pixels::is_gray;
@@ -247,6 +247,8 @@ pub struct NodeSummary {
     /// 正規の形の引数（追記だけの配列は `[]` にしたもの。要素の数は `log`）。
     pub params: Json,
     pub log: Option<LogSummary>,
+    /// 描画に影響しないノードのメタ情報（M22 段 1）。
+    pub meta: Option<NodeMeta>,
 }
 
 /// 前にフロントへ返した文書からの差分。
@@ -288,6 +290,7 @@ fn summarize(n: &kura_engine::session::NodeView<'_>) -> NodeSummary {
         inputs: n.inputs.to_vec(),
         params,
         log,
+        meta: n.meta.cloned(),
     }
 }
 

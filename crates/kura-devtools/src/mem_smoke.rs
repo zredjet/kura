@@ -564,6 +564,7 @@ mod tests {
                 inputs,
                 seed,
                 enabled: true,
+                meta: None,
             });
             id
         }
@@ -1191,6 +1192,7 @@ mod tests {
                             inputs,
                             seed: 0,
                             enabled: true,
+                            meta: None,
                         });
                         id
                     };
@@ -1269,6 +1271,7 @@ mod tests {
                             inputs,
                             seed: 0,
                             enabled: true,
+                            meta: None,
                         });
                         id
                     };
@@ -1346,6 +1349,7 @@ mod tests {
                             inputs,
                             seed: 0,
                             enabled: true,
+                            meta: None,
                         });
                         id
                     };
@@ -1546,6 +1550,7 @@ mod tests {
                 inputs,
                 seed,
                 enabled: true,
+                meta: None,
             });
             id
         };

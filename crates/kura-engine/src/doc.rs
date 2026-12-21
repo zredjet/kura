@@ -16,7 +16,8 @@ use crate::error::{EngineError, Issue, IssueCode, Issues};
 /// - 2：`rules`（全体の規則の版）を足した。1 の文書は `rules: 1` として読む。
 /// - 3：出力の量子化（`OutputSpec.quantize`。整数への丸めとディザ）を足した。2 の文書は量子化なしとして読む。
 /// - 4：作業の色空間（`Graph.working_color_space`）を足した。3 の文書は無変換（`None`）として読む（M20 段 6）。
-pub const SCHEMA: u32 = 4;
+/// - 5：ノードの非描画メタデータ（`Node.meta`）を足した。4 の文書は `meta: None` として読む（M22 段 1）。
+pub const SCHEMA: u32 = 5;
 
 /// 出力の量子化の今の約束の版（`Quantize.v`。式は `audio::quantize`。変えるなら上げ、旧版の式を残す）。
 pub const QUANTIZE_VERSION: u16 = 1;
@@ -89,6 +90,105 @@ fn yes() -> bool {
     true
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// `NodeMeta.name` の文字数上限（Unicode スカラー値。docs/editing.md §22.2）。
+pub const MAX_NODE_META_NAME_CHARS: usize = 128;
+
+/// `NodeMeta.name` の UTF-8 バイト数上限（docs/editing.md §22.2）。
+pub const MAX_NODE_META_NAME_BYTES: usize = 512;
+
+/// ノードのレイヤー構造上の役割ヒント（M22 段 1。docs/editing.md §22.2・ADR-264）。
+/// 描画結果・キャッシュ指紋には一切影響しない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum LayerRole {
+    /// 空から描く画素レイヤー。
+    Pixel,
+    /// 固定素材や展開レイヤーを読む画像レイヤー。
+    Image,
+    /// 調整・効果レイヤー。
+    Adjustment,
+    /// 分離グループ。
+    IsolatedGroup,
+    /// 通過グループ。
+    PassThroughGroup,
+    /// クリッピング基底レイヤー。
+    ClippedBase,
+    /// 背景レイヤー。
+    Background,
+}
+
+/// ノードの非描画メタデータ（M22 段 1。docs/editing.md §22.2・ADR-264）。
+/// すべて既定値（`name: None, locked: false, role: None`）のときは `None` へ正規化する。
+/// `Engine::fingerprints`・`Plan`・`Render`・`Estimate` に一切混ぜない。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeMeta {
+    /// レイヤー名（空文字列は `None` 正規化。最大 128 文字かつ最大 512 UTF-8 バイト。制御文字不可）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub name: Option<String>,
+    /// UI 編集保護フラグ（既定 `false`）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// レイヤー構造上の役割ヒント。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub role: Option<LayerRole>,
+}
+
+impl NodeMeta {
+    /// すべての項目が既定値なら `true`。
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && !self.locked && self.role.is_none()
+    }
+
+    /// `name` の文字数・バイト数・制御文字を検証する（空文字列は正規化対象のため通す）。
+    pub fn validate(&self, node: NodeId) -> Result<(), Issue> {
+        if let Some(name) = &self.name {
+            if name.chars().any(char::is_control) {
+                return Err(Issue::error(
+                    IssueCode::BadGraph,
+                    "ノードの名前に制御文字は使えません",
+                )
+                .at(node));
+            }
+            if name.chars().count() > MAX_NODE_META_NAME_CHARS {
+                return Err(Issue::error(
+                    IssueCode::BadGraph,
+                    format!("ノードの名前は {MAX_NODE_META_NAME_CHARS} 文字までです"),
+                )
+                .at(node));
+            }
+            if name.len() > MAX_NODE_META_NAME_BYTES {
+                return Err(Issue::error(
+                    IssueCode::BadGraph,
+                    format!("ノードの名前は {MAX_NODE_META_NAME_BYTES} バイトまでです"),
+                )
+                .at(node));
+            }
+        }
+        Ok(())
+    }
+
+    /// 検証したうえで空文字列 `name` および全項目既定の `NodeMeta` を `None` へ正規化する。
+    pub fn normalize(meta: Option<Self>, node: NodeId) -> Result<Option<Self>, Issue> {
+        let Some(mut m) = meta else {
+            return Ok(None);
+        };
+        m.validate(node)?;
+        if m.name.as_deref() == Some("") {
+            m.name = None;
+        }
+        if m.is_empty() { Ok(None) } else { Ok(Some(m)) }
+    }
+}
+
 /// 操作 1 つ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -111,6 +211,10 @@ pub struct Node {
     /// false なら一時的に外す（入力 0 をそのまま通す）。
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// 非描画メタデータ（M22 段 1）。`None` は JSON へ書かず、スキーマ 4 以前の E34 部品ダイジェストを不変に保つ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub meta: Option<NodeMeta>,
 }
 
 /// 出力の形式。
@@ -273,6 +377,7 @@ impl Graph {
             inputs: vec![from],
             seed,
             enabled: true,
+            meta: None,
         });
         if let Some(out) = self.outputs.first_mut() {
             out.from = PortRef::Node { id };
@@ -338,6 +443,11 @@ impl Graph {
                     issues
                         .push(bad("前にないノードか、ない入力を参照しています".into()).at(node.id));
                 }
+            }
+            if let Some(meta) = &node.meta
+                && let Err(issue) = meta.validate(node.id)
+            {
+                issues.push(issue);
             }
             seen.insert(node.id);
         }
@@ -435,7 +545,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
         ))));
     }
     let value = migrate_schema(value, schema as u32)?;
-    let graph: Graph = serde_json::from_value(value).map_err(|e| {
+    let mut graph: Graph = serde_json::from_value(value).map_err(|e| {
         EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
             format!("文書の形が正しくありません: {e}"),
@@ -450,7 +560,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
             ),
         ))));
     }
-    for node in &graph.nodes {
+    for node in &mut graph.nodes {
         if node.id.0 >= MAX_USER_NODE_ID {
             return Err(EngineError::Invalid(Issues::one(
                 Issue::error(
@@ -463,6 +573,8 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
                 .at(node.id),
             )));
         }
+        node.meta = NodeMeta::normalize(node.meta.take(), node.id)
+            .map_err(|issue| EngineError::Invalid(Issues::one(issue)))?;
     }
     crate::digest::canonical_len_within(&graph, MAX_DOC_BYTES).map_err(too_large)?;
     Ok(graph)
@@ -472,7 +584,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
 pub type SchemaStep = fn(serde_json::Value) -> Result<serde_json::Value, EngineError>;
 
 /// スキーマの移行の表：`SCHEMA_STEPS[i]` はスキーマ `i + 1` の文書を `i + 2` へ移す。スキーマを上げたら 1 つ足す（消さない）。
-const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3, schema_3_to_4];
+const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3, schema_3_to_4, schema_4_to_5];
 
 /// 1 → 2：`rules` を足す（1 の文書はすべて規則 1 で作った）。
 fn schema_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
@@ -491,6 +603,11 @@ fn schema_2_to_3(value: serde_json::Value) -> Result<serde_json::Value, EngineEr
 
 /// 3 → 4：形は変わらない（`workingColorSpace` がないのは入力境界での色変換なし）。
 fn schema_3_to_4(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+    Ok(value)
+}
+
+/// 4 → 5：形は変わらない（`meta` がないノードは非描画メタデータなし `None`）。
+fn schema_4_to_5(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
     Ok(value)
 }
 
@@ -1713,6 +1830,7 @@ mod tests {
             inputs: Vec::new(),
             seed: 2,
             enabled: true,
+            meta: None,
         });
         shared.nodes.push(Node {
             id: NodeId(3),
@@ -1725,6 +1843,7 @@ mod tests {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         });
         shared.nodes.push(Node {
             id: NodeId(4),
@@ -1737,6 +1856,7 @@ mod tests {
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         });
         shared.outputs[0].from = PortRef::Node { id: NodeId(4) };
         shared.next_id = 5;

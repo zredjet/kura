@@ -31,7 +31,7 @@ use kura_core::edit::editor::{
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
-use kura_engine::doc::{FormatChoice, NodeId, OutputSpec, PortRef};
+use kura_engine::doc::{FormatChoice, NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::geom::{FixedRect, IPoint, IRect};
 use kura_engine::op::OpDescriptor;
 use kura_engine::ops::mask::fill::MaskFillBlend;
@@ -687,6 +687,10 @@ pub struct EditNodeDto {
     #[specta(type = JsonValue)]
     pub params: serde_json::Value,
     pub log: Option<EditLogDto>,
+    /// 描画に影響しないノードのメタ情報（M22 段 1）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub meta: Option<NodeMeta>,
 }
 
 impl From<NodeSummary> for EditNodeDto {
@@ -702,6 +706,7 @@ impl From<NodeSummary> for EditNodeDto {
                 field: l.field,
                 count: u64::try_from(l.count).unwrap_or(u64::MAX),
             }),
+            meta: n.meta,
         }
     }
 }
@@ -4028,7 +4033,7 @@ mod tests {
         let node_json = serde_json::to_value(EditNodeDto::from(NodeSummary {
             id: NodeId(3),
             op: "layer.blend".into(),
-            v: 1,
+            v: 2,
             enabled: true,
             inputs: vec![
                 PortRef::Input {
@@ -4039,6 +4044,7 @@ mod tests {
             ],
             params: json!({}),
             log: None,
+            meta: None,
         }))
         .unwrap();
         assert_eq!(
