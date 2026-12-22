@@ -1654,6 +1654,24 @@ export const ja = {
         params: { threshold: 'しきい値', mode: 'コマの扱い' },
         values: { mode: { union: 'まとめて切る', perFrame: 'コマごとに切る' } },
       },
+      'image.warp': {
+        name: 'ワープ',
+        params: {
+          cols: '横の分割数',
+          rows: '縦の分割数',
+          points: '制御点',
+          canvas: 'キャンバス',
+          outside: '外側の扱い',
+          filter: '補間',
+          previewBounds: 'プレビュー範囲',
+          previewLevel: 'プレビュー段',
+        },
+        values: {
+          canvas: { expand: '広げる', keep: '大きさを保つ' },
+          outside: { transparent: '透明', clamp: '端を延ばす', mask: 'マスク' },
+          filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
+        },
+      },
       'layer.blend': {
         name: '合成',
         params: {

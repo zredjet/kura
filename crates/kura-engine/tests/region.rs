@@ -1696,6 +1696,7 @@ fn region_declarations_match_the_implementation() {
             "image.rotate",
             "image.rotate90",
             "image.transform",
+            "image.warp",
             "layer.blend",
             "mask.color_range",
             "mask.combine",

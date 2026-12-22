@@ -522,6 +522,7 @@ fn scaled_params_infer() {
         "image.rotate90",
         "image.transform",
         "image.perspective",
+        "image.warp",
         "image.canvas",
         "image.pad",
         "image.fit_canvas",

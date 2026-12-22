@@ -629,6 +629,44 @@ impl Tiles {
 /// フレームの番号（画像は 0）ごとのタイルの集合（範囲の描画で描くタイル）。
 pub type FrameTiles = BTreeMap<u32, Tiles>;
 
+/// `Reach::Warp` 用の三角形 1 枚の逆写像範囲（M24 段 2）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct WarpReachTri {
+    /// 出力ローカル座標での三角形外接矩形 `[min_x, max_x, min_y, max_y]`。
+    pub out_bounds: [f64; 4],
+    /// Newton 最大変位マージン拡張・`[0, 1]²` クランプ後の入力物理座標範囲 `[sx_min, sx_max, sy_min, sy_max]`。
+    pub in_bounds: [f64; 4],
+}
+
+/// `Reach::Warp` 用の共有データ（M24 段 2。`Reach` 全体のサイズを抑えるため `Arc` で保持する）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct WarpReachData {
+    /// 制御格子の列数（`1..=8`）。
+    pub cols: u8,
+    /// 制御格子の行数（`1..=8`）。
+    pub rows: u8,
+    /// フィルタ核の半径（nearest: 0・bilinear: 1・lanczos3: 3）。
+    pub radius: u32,
+    /// 端延長（`OutsideFill::Clamp`）か。
+    pub clamp_edge: bool,
+    /// 入力寸法。
+    pub in_size: Size,
+    /// 出力寸法。
+    pub out_size: Size,
+    /// 各セル（行優先 `cy * cols + cx`）の双 3 次 Bézier 16 制御点の出力外接矩形 `[min_x, max_x, min_y, max_y]`。
+    pub cell_out_bounds: Vec<[f64; 4]>,
+    /// 細分化三角形の逆写像範囲一覧。
+    pub tris: Vec<WarpReachTri>,
+    /// 出力 256×256 タイル数（横）。
+    pub tiles_x: u32,
+    /// 出力 256×256 タイル数（縦）。
+    pub tiles_y: u32,
+    /// タイルバケット CSR オフセット（上限超過で直接走査に落とした場合は `None`）。
+    pub bucket_offsets: Option<Vec<u32>>,
+    /// タイルバケット CSR 三角形添字列（`bucket_offsets` が `Some` のとき有効）。
+    pub bucket_tris: Vec<u32>,
+}
+
 /// 出力が入力ポートのどこに依るか（操作の申告。`Op::reach`・`Op::reach_for`）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reach {
@@ -678,6 +716,9 @@ pub enum Reach {
         in_size: Size,
         out_size: Size,
     },
+    /// 制御格子ワープ（`image.warp`。M24 段 2）：出力タイルバケット内三角形の Newton 変位マージン拡張後
+    /// 入力範囲（`backward`）およびフィルタ半径先行拡張＋交差セル Bézier 凸包（`forward`）で保守的に写す。
+    Warp(Arc<WarpReachData>),
     /// 音声：同じ位置（全チャンネル）。
     SameTime,
     /// 音声：区間ごとのずらし（トリム。`TimeMap::Segments` と同じ形）。
@@ -769,6 +810,9 @@ impl Reach {
                     *out_size,
                 )
             }),
+            Self::Warp(data) => map_pixels(out, data.out_size, data.in_size, |r| {
+                warp_backward_rect(r, data)
+            }),
             Self::Segments(segs) => map_spans(out, |a, b, s| {
                 for seg in segs {
                     let len = seg.src_end.saturating_sub(seg.src_start);
@@ -832,6 +876,7 @@ impl Reach {
             | Self::Resample { .. }
             | Self::Rotate { .. }
             | Self::Transform { .. }
+            | Self::Warp(_)
             | Self::Segments(_)
             | Self::Rate { .. }
             | Self::Prefix { .. }
@@ -912,6 +957,9 @@ impl Reach {
                     *in_size,
                     *out_size,
                 )
+            }),
+            Self::Warp(data) => map_pixels(d, data.in_size, data.out_size, |r| {
+                warp_forward_rect(r, data)
             }),
             Self::Segments(segs) => map_spans(d, |a, b, s| {
                 for seg in segs {
@@ -1340,6 +1388,235 @@ fn transform_forward_rect(
         clamp_ceil_i64(max_y + 1.0, 0, oh_i),
     ) else {
         return Some(size_rect(out_size));
+    };
+    if ox0 >= ox1 || oy0 >= oy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        ox0,
+        oy0,
+        u32::try_from(ox1 - ox0).ok()?,
+        u32::try_from(oy1 - oy0).ok()?,
+    ))
+}
+
+/// `Reach::Warp` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
+///
+/// 対象タイルバケット内の全三角形のうち `r`（`±1.5 px` 拡張）と交差する三角形の
+/// Newton 変位マージン込み入力範囲を合併し、さらにフィルタ半径 `±(R + 1)` を加える。
+pub(crate) fn warp_backward_rect(r: IRect, data: &WarpReachData) -> Option<IRect> {
+    if data.in_size.w == 0 || data.in_size.h == 0 || data.out_size.w == 0 || data.out_size.h == 0 {
+        return None;
+    }
+    if r.w == 0
+        || r.h == 0
+        || r.right() <= 0
+        || r.bottom() <= 0
+        || r.x >= i64::from(data.out_size.w)
+        || r.y >= i64::from(data.out_size.h)
+    {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    let qx0 = r.x as f64 - 1.5;
+    let qx1 = r.right() as f64 + 1.5;
+    let qy0 = r.y as f64 - 1.5;
+    let qy1 = r.bottom() as f64 + 1.5;
+    let mut found = false;
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    let mut visit = |tri: &WarpReachTri| -> bool {
+        let b = tri.out_bounds;
+        if !b[0].is_finite() || !b[1].is_finite() || !b[2].is_finite() || !b[3].is_finite() {
+            return false;
+        }
+        if b[1] < qx0 || b[0] > qx1 || b[3] < qy0 || b[2] > qy1 {
+            return true;
+        }
+        let ib = tri.in_bounds;
+        if !ib[0].is_finite() || !ib[1].is_finite() || !ib[2].is_finite() || !ib[3].is_finite() {
+            return false;
+        }
+        found = true;
+        min_x = crate::math::min(min_x, ib[0]);
+        max_x = crate::math::max(max_x, ib[1]);
+        min_y = crate::math::min(min_y, ib[2]);
+        max_y = crate::math::max(max_y, ib[3]);
+        true
+    };
+
+    if let Some(offsets) = &data.bucket_offsets
+        && data.tiles_x > 0
+        && data.tiles_y > 0
+    {
+        let ts = i64::from(TILE);
+        let max_tx = i64::from(data.tiles_x - 1);
+        let max_ty = i64::from(data.tiles_y - 1);
+        // `qx0..qx1` / `qy0..qy1`（`±1.5 px` 拡張）と同じ拡張基準で対象タイル索引を算出し、非タイル整列クエリでも直接走査と一致させる
+        let tx0 = (r.x.saturating_sub(2).max(0) / ts).min(max_tx) as u32;
+        let ty0 = (r.y.saturating_sub(2).max(0) / ts).min(max_ty) as u32;
+        let tx1 = (r.right().saturating_add(1).max(0) / ts).min(max_tx) as u32;
+        let ty1 = (r.bottom().saturating_add(1).max(0) / ts).min(max_ty) as u32;
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let b_idx = (ty as usize) * (data.tiles_x as usize) + (tx as usize);
+                if let (Some(&start), Some(&end)) = (offsets.get(b_idx), offsets.get(b_idx + 1)) {
+                    for &ti in &data.bucket_tris[start as usize..end as usize] {
+                        if let Some(tri) = data.tris.get(ti as usize)
+                            && !visit(tri)
+                        {
+                            return Some(size_rect(data.in_size));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for tri in &data.tris {
+            if !visit(tri) {
+                return Some(size_rect(data.in_size));
+            }
+        }
+    }
+
+    if !found {
+        return Some(if data.clamp_edge {
+            IRect::new(0, 0, 1, 1)
+        } else {
+            IRect::new(0, 0, 0, 0)
+        });
+    }
+
+    let pad = f64::from(data.radius) + 1.0;
+    let lo_x = min_x - pad;
+    let hi_x = max_x + pad;
+    let lo_y = min_y - pad;
+    let hi_y = max_y + pad;
+    if data.clamp_edge {
+        let w_last = i64::from(data.in_size.w) - 1;
+        let h_last = i64::from(data.in_size.h) - 1;
+        let (Some(cx0), Some(cx1_raw), Some(cy0), Some(cy1_raw)) = (
+            clamp_floor_i64(lo_x, 0, w_last),
+            clamp_ceil_i64(hi_x, 0, i64::from(data.in_size.w)),
+            clamp_floor_i64(lo_y, 0, h_last),
+            clamp_ceil_i64(hi_y, 0, i64::from(data.in_size.h)),
+        ) else {
+            return Some(size_rect(data.in_size));
+        };
+        let cx1 = cx1_raw.saturating_sub(1).max(cx0).clamp(0, w_last);
+        let cy1 = cy1_raw.saturating_sub(1).max(cy0).clamp(0, h_last);
+        return Some(IRect::new(
+            cx0,
+            cy0,
+            u32::try_from(cx1 - cx0 + 1).ok()?,
+            u32::try_from(cy1 - cy0 + 1).ok()?,
+        ));
+    }
+    let iw_i = i64::from(data.in_size.w);
+    let ih_i = i64::from(data.in_size.h);
+    let (Some(cx0), Some(cx1), Some(cy0), Some(cy1)) = (
+        clamp_floor_i64(lo_x, 0, iw_i),
+        clamp_ceil_i64(hi_x, 0, iw_i),
+        clamp_floor_i64(lo_y, 0, ih_i),
+        clamp_ceil_i64(hi_y, 0, ih_i),
+    ) else {
+        return Some(size_rect(data.in_size));
+    };
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        cx0,
+        cy0,
+        u32::try_from(cx1 - cx0).ok()?,
+        u32::try_from(cy1 - cy0).ok()?,
+    ))
+}
+
+/// `Reach::Warp` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
+///
+/// 1. `clamp_edge` が真かつ `r` が入力 4 辺のいずれかに接する場合は出力全体へ保守フォールバックする。
+/// 2. それ以外は入力変更矩形 `r` を先にフィルタ半径 `±(R + 1)` 拡張してから各セルの入力矩形と交差判定し、
+///    交差セルの Bézier 16 制御点出力外接矩形の和へ画素中心丸め `±1 px` を加えて出力矩形へクリップする。
+fn warp_forward_rect(r: IRect, data: &WarpReachData) -> Option<IRect> {
+    if data.in_size.w == 0
+        || data.in_size.h == 0
+        || data.out_size.w == 0
+        || data.out_size.h == 0
+        || data.cols == 0
+        || data.rows == 0
+    {
+        return None;
+    }
+    if r.w == 0 || r.h == 0 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    if data.clamp_edge
+        && (r.x <= 0
+            || r.right() >= i64::from(data.in_size.w)
+            || r.y <= 0
+            || r.bottom() >= i64::from(data.in_size.h))
+    {
+        return Some(size_rect(data.out_size));
+    }
+    let pad = f64::from(data.radius) + 1.0;
+    let ix0 = r.x as f64 - pad;
+    let ix1 = r.right() as f64 + pad;
+    let iy0 = r.y as f64 - pad;
+    let iy1 = r.bottom() as f64 + pad;
+    let iw_f = f64::from(data.in_size.w);
+    let ih_f = f64::from(data.in_size.h);
+    let cols_f = f64::from(data.cols);
+    let rows_f = f64::from(data.rows);
+    let cols_u = usize::from(data.cols);
+
+    let mut found = false;
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for cy in 0..usize::from(data.rows) {
+        let cell_y0 = (cy as f64 / rows_f) * ih_f;
+        let cell_y1 = ((cy + 1) as f64 / rows_f) * ih_f;
+        if iy1 < cell_y0 || iy0 > cell_y1 {
+            continue;
+        }
+        for cx in 0..cols_u {
+            let cell_x0 = (cx as f64 / cols_f) * iw_f;
+            let cell_x1 = ((cx + 1) as f64 / cols_f) * iw_f;
+            if ix1 < cell_x0 || ix0 > cell_x1 {
+                continue;
+            }
+            let Some(&ob) = data.cell_out_bounds.get(cy * cols_u + cx) else {
+                return Some(size_rect(data.out_size));
+            };
+            if !ob[0].is_finite() || !ob[1].is_finite() || !ob[2].is_finite() || !ob[3].is_finite()
+            {
+                return Some(size_rect(data.out_size));
+            }
+            found = true;
+            min_x = crate::math::min(min_x, ob[0]);
+            max_x = crate::math::max(max_x, ob[1]);
+            min_y = crate::math::min(min_y, ob[2]);
+            max_y = crate::math::max(max_y, ob[3]);
+        }
+    }
+
+    if !found {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    let ow_i = i64::from(data.out_size.w);
+    let oh_i = i64::from(data.out_size.h);
+    let (Some(ox0), Some(ox1), Some(oy0), Some(oy1)) = (
+        clamp_floor_i64(min_x - 1.0, 0, ow_i),
+        clamp_ceil_i64(max_x + 1.0, 0, ow_i),
+        clamp_floor_i64(min_y - 1.0, 0, oh_i),
+        clamp_ceil_i64(max_y + 1.0, 0, oh_i),
+    ) else {
+        return Some(size_rect(data.out_size));
     };
     if ox0 >= ox1 || oy0 >= oy1 {
         return Some(IRect::new(0, 0, 0, 0));
@@ -2571,5 +2848,169 @@ mod tests {
             reach_nan.forward(&Area::rect(0, IRect::new(10, 10, 10, 10))),
             Area::rect(0, IRect::new(0, 0, out_size.w, out_size.h))
         );
+    }
+
+    /// `Reach::Warp`（M24 段 2）：Newton 変位マージン付き `backward` とフィルタ先行拡張＋Bézier 凸包 `forward` の
+    /// 健全性・`clamp_edge` 4 辺接触と内部局所化・空バケットタイル・`bucket_offsets: None` 直接走査一致。
+    #[test]
+    fn reach_warp_duality_overshoot_clamp_and_empty_bucket() {
+        use crate::imaging::warp::{OutsideFill, TransformCanvas, WarpFilter};
+        use crate::op::Op;
+        use crate::ops::image::warp::{Warp, WarpParams, WarpPreset, warp_preset_grid};
+        use crate::shape::Shape;
+        use crate::value::PixelFormat;
+
+        let in_size = Size { w: 120, h: 90 };
+        let in_shape = Shape::Image {
+            w: crate::shape::Dim::Exact(u64::from(in_size.w)),
+            h: crate::shape::Dim::Exact(u64::from(in_size.h)),
+            fmt: PixelFormat::Rgba8,
+        };
+        let p_arch = WarpParams {
+            cols: 3,
+            rows: 3,
+            points: warp_preset_grid(WarpPreset::Arch, 3, 3, 0.7),
+            canvas: TransformCanvas::Expand,
+            outside: OutsideFill::Transparent,
+            filter: WarpFilter::Lanczos3,
+            preview_bounds: None,
+            preview_level: 0,
+        };
+        let reach = Warp::reach(&p_arch, &[in_shape]);
+        let Reach::Warp(ref data) = reach else {
+            panic!("非恒等ワープは Reach::Warp を返すはず");
+        };
+        assert_eq!(data.in_size, in_size);
+        assert!(data.out_size.h > in_size.h, "Arch expand で高さ拡張");
+        assert!(data.bucket_offsets.is_some());
+
+        // 1. タイルバケットあり vs bucket_offsets: None 直接走査で backward が完全一致
+        let mut data_direct = (**data).clone();
+        data_direct.bucket_offsets = None;
+        data_direct.bucket_tris.clear();
+        let reach_direct = Reach::Warp(Arc::new(data_direct));
+        for rect in [
+            IRect::new(0, 0, 16, 16),
+            IRect::new(50, 40, 24, 24),
+            IRect::new(
+                i64::from(data.out_size.w) - 16,
+                i64::from(data.out_size.h) - 16,
+                16,
+                16,
+            ),
+        ] {
+            let a = Area::rect(0, rect);
+            assert_eq!(
+                reach.backward(&a),
+                reach_direct.backward(&a),
+                "bucket vs direct mismatch at {rect:?}"
+            );
+        }
+
+        // 2. 空バケット（アーチ上隅の透明角）で !clamp_edge は Empty、clamp_edge は 1×1 端を残す
+        let mut data_empty = (**data).clone();
+        data_empty.tris.clear();
+        data_empty.bucket_offsets = None;
+        data_empty.bucket_tris.clear();
+        let r_trans = Reach::Warp(Arc::new(data_empty.clone()));
+        assert_eq!(
+            r_trans.backward(&Area::rect(0, IRect::new(0, 0, 10, 10))),
+            Area::Empty
+        );
+        data_empty.clamp_edge = true;
+        let r_clamp_empty = Reach::Warp(Arc::new(data_empty));
+        assert_eq!(
+            r_clamp_empty.backward(&Area::rect(0, IRect::new(0, 0, 10, 10))),
+            Area::rect(0, IRect::new(0, 0, 1, 1))
+        );
+
+        // 3. clamp_edge の forward：4 辺接触は出力全体、内部小矩形は出力全体より狭い局所矩形
+        let p_clamp = WarpParams {
+            cols: 3,
+            rows: 3,
+            points: warp_preset_grid(WarpPreset::Wave, 3, 3, 0.35),
+            canvas: TransformCanvas::Keep,
+            outside: OutsideFill::Clamp,
+            filter: WarpFilter::Lanczos3,
+            preview_bounds: None,
+            preview_level: 0,
+        };
+        let reach_c = Warp::reach(&p_clamp, &[in_shape]);
+        let Reach::Warp(ref dc) = reach_c else {
+            panic!();
+        };
+        for edge in [
+            IRect::new(0, 40, 2, 4),
+            IRect::new(i64::from(in_size.w) - 2, 40, 2, 4),
+            IRect::new(50, 0, 4, 2),
+            IRect::new(50, i64::from(in_size.h) - 2, 4, 2),
+        ] {
+            assert_eq!(
+                reach_c.forward(&Area::rect(0, edge)),
+                Area::rect(0, IRect::new(0, 0, dc.out_size.w, dc.out_size.h)),
+                "clamp_edge 辺接触 {edge:?}"
+            );
+        }
+        // 中央セルの内部小変更は局所化される
+        let inner = reach_c.forward(&Area::rect(0, IRect::new(56, 42, 4, 4)));
+        let Area::Pixels(map) = &inner else {
+            panic!();
+        };
+        let b = map[&0].bounds().unwrap();
+        assert!(b.w < dc.out_size.w && b.h < dc.out_size.h, "inner {b:?}");
+
+        // 4. セル境界跨ぎの Lanczos3 参照漏れ防止：セル (0, 0) 右端の 1 px 手前変更がセル (1, 0) の出力も含む
+        let near_seam = reach_c.forward(&Area::rect(0, IRect::new(38, 42, 2, 2)));
+        let Area::Pixels(sm) = &near_seam else {
+            panic!();
+        };
+        let sb = sm[&0].bounds().unwrap();
+        assert!(
+            sb.right() > 60,
+            "セル境界を跨ぐフィルタ半径先行拡張がセル (1, 0) 出力まで覆うはず: {sb:?}"
+        );
+
+        // 5. 非有限 in_bounds を含む場合は空にせず入力全体へ保守フォールバックする（m2）
+        let mut data_nan = (**data).clone();
+        data_nan.tris.push(WarpReachTri {
+            out_bounds: [0.0, 20.0, 0.0, 20.0],
+            in_bounds: [f64::NAN, 10.0, 0.0, 10.0],
+        });
+        data_nan.bucket_offsets = None;
+        data_nan.bucket_tris.clear();
+        let reach_nan = Reach::Warp(Arc::new(data_nan));
+        assert_eq!(
+            reach_nan.backward(&Area::rect(0, IRect::new(0, 0, 16, 16))),
+            Area::rect(0, IRect::new(0, 0, in_size.w, in_size.h)),
+            "非有限 in_bounds は全面保守フォールバック"
+        );
+
+        // 6. タイル境界直前の 1 px 非整列クエリでもバケット有りと直接走査が完全一致（m2）
+        let big_in = Size { w: 400, h: 120 };
+        let big_shape = Shape::Image {
+            w: crate::shape::Dim::Exact(400),
+            h: crate::shape::Dim::Exact(120),
+            fmt: PixelFormat::Rgba8,
+        };
+        let reach_big = Warp::reach(&p_arch, &[big_shape]);
+        let Reach::Warp(ref big_data) = reach_big else {
+            panic!();
+        };
+        let mut big_direct = (**big_data).clone();
+        big_direct.bucket_offsets = None;
+        big_direct.bucket_tris.clear();
+        let reach_big_direct = Reach::Warp(Arc::new(big_direct));
+        for q in [
+            IRect::new(255, 0, 1, 1),
+            IRect::new(256, 0, 1, 1),
+            IRect::new(254, 40, 4, 8),
+        ] {
+            let a = Area::rect(0, q);
+            assert_eq!(
+                reach_big.backward(&a),
+                reach_big_direct.backward(&a),
+                "非整列クエリ {q:?} でバケット有り == 直接走査 ({big_in:?})"
+            );
+        }
     }
 }

@@ -482,7 +482,7 @@ pub fn homography_work_bytes(
 
 /// `WarpFilter::Nearest` を事前分岐したあとの平滑補間フィルタ種別（本番コードから `unreachable!` を排除する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SmoothFilter {
+pub(crate) enum SmoothFilter {
     Bilinear,
     Lanczos3,
 }
@@ -1188,7 +1188,7 @@ fn warp_tile_direct(
 
 /// 入力 [`Raster`] の 1 画素を直接読んで畳む 2 次元分離畳み込み（窓経路と 1 ビット完全一致）。
 #[allow(clippy::too_many_arguments)]
-fn convolve_direct(
+pub(crate) fn convolve_direct(
     px: &Raster,
     in_fmt: PixelFormat,
     palette: Option<&[[u8; 4]]>,

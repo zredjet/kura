@@ -111,6 +111,7 @@ const INDEXED_WIDENING_OPS: ReadonlySet<string> = new Set([
   'image.rotate',
   'image.resize',
   'image.transform',
+  'image.warp',
 ]);
 
 /**

@@ -94,6 +94,8 @@ pub enum ParamKind {
     MaskStrokes,
     /// 正規化 4 隅座標（`[[x, y]; 4]`、`TL, TR, BR, BL`。M24 段 1。`image.transform`・`image.perspective`）。
     Quad,
+    /// 制御格子ワープの正規化点列（`[[x, y]; (cols+1)*(rows+1)]`、行優先。M24 段 2。`image.warp`）。
+    WarpGrid,
 }
 
 /// 引数の単位。
@@ -340,6 +342,8 @@ impl ParamSchema {
                     .is_some_and(|a| a.len() > crate::paint::MAX_PATH_SUBPATHS),
                 // 正規化 4 隅座標（M24 段 1）：読める形のときだけ [-4.0, 5.0] の大枠を見る（凸性・操作別狭域は推論で見る）
                 ParamKind::Quad => crate::imaging::warp::quad_out_of_range(v),
+                // 制御格子ワープの点列（M24 段 2）：読める配列形のときだけ長さ 4..=81・値 [-4.0, 5.0] を見る
+                ParamKind::WarpGrid => crate::ops::image::warp::warp_grid_out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -385,7 +389,8 @@ impl ParamSchema {
                 ParamKind::Curve
                 | ParamKind::FixedPath
                 | ParamKind::MaskStrokes
-                | ParamKind::Quad => v.is_array(),
+                | ParamKind::Quad
+                | ParamKind::WarpGrid => v.is_array(),
                 _ => v.is_object(),
             };
             if !typed {

@@ -13,3 +13,4 @@ pub mod rotate;
 pub mod rotate90;
 pub mod transform;
 pub mod trim_alpha;
+pub mod warp;

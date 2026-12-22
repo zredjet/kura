@@ -283,6 +283,35 @@ describe('表示の条件', () => {
       'filter',
     ]);
   });
+
+  it('ワープ（M24 段 2）：WarpGrid は点数表示、hidden 引数 2 種は出ず、既定表示項目が揃う', () => {
+    expect(opCategory('image.warp')).toBe('geometry');
+    expect(changesGeometry('image.warp')).toBe(true);
+    expect(controlFor(param('image.warp', 'points'))).toBe('count');
+    expect(
+      valueSummary('image.warp', param('image.warp', 'points'), [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]),
+    ).toBe(t.pointCount('4'));
+    for (const hiddenKey of ['previewBounds', 'previewLevel']) {
+      const h = param('image.warp', hiddenKey);
+      expect(h.hidden).toBe(true);
+      expect(h.advanced).toBe(true);
+      expect(h.origin).toBe('source');
+    }
+    const warp = spec('image.warp');
+    expect(visibleParams(warp, {}).basic.map((p) => p.key)).toEqual([
+      'cols',
+      'rows',
+      'points',
+      'canvas',
+      'outside',
+      'filter',
+    ]);
+  });
 });
 
 describe('足す操作', () => {
