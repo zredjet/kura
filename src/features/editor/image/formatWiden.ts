@@ -107,8 +107,10 @@ const INDEXED_WIDENING_OPS: ReadonlySet<string> = new Set([
   'filter.unsharp_mask',
   'filter.vignette',
   'filter.noise',
+  'image.perspective',
   'image.rotate',
   'image.resize',
+  'image.transform',
 ]);
 
 /**

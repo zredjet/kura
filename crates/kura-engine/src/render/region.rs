@@ -665,6 +665,19 @@ pub enum Reach {
         in_size: Size,
         out_size: Size,
     },
+    /// ホモグラフィ変形（`image.transform`・`image.perspective`。M24 段 1）：出力画素→入力画素の逆写像 `inv` と
+    /// 入力画素→出力画素の順写像 `fwd`（どちらも重心符号正規化済み分母 `w_center > 0`）で 4 隅を写し、核の半径
+    /// `radius` と丸めの余裕を足す。1 隅でも消失線裏側（`w <= 1e-6 * w_center`）に落ちる場合は全面へ保守フォールバックする。
+    Transform {
+        inv: [[f64; 3]; 3],
+        fwd: [[f64; 3]; 3],
+        inv_w_center: f64,
+        fwd_w_center: f64,
+        radius: u32,
+        clamp_edge: bool,
+        in_size: Size,
+        out_size: Size,
+    },
     /// 音声：同じ位置（全チャンネル）。
     SameTime,
     /// 音声：区間ごとのずらし（トリム。`TimeMap::Segments` と同じ形）。
@@ -737,6 +750,25 @@ impl Reach {
             } => map_pixels(out, *out_size, *in_size, |r| {
                 rotate_backward_rect(r, *angle, *radius, *clamp_edge, *in_size, *out_size)
             }),
+            Self::Transform {
+                inv,
+                inv_w_center,
+                radius,
+                clamp_edge,
+                in_size,
+                out_size,
+                ..
+            } => map_pixels(out, *out_size, *in_size, |r| {
+                transform_backward_rect(
+                    r,
+                    inv,
+                    *inv_w_center,
+                    *radius,
+                    *clamp_edge,
+                    *in_size,
+                    *out_size,
+                )
+            }),
             Self::Segments(segs) => map_spans(out, |a, b, s| {
                 for seg in segs {
                     let len = seg.src_end.saturating_sub(seg.src_start);
@@ -799,6 +831,7 @@ impl Reach {
             Self::Affine { .. }
             | Self::Resample { .. }
             | Self::Rotate { .. }
+            | Self::Transform { .. }
             | Self::Segments(_)
             | Self::Rate { .. }
             | Self::Prefix { .. }
@@ -860,6 +893,25 @@ impl Reach {
                 out_size,
             } => map_pixels(d, *in_size, *out_size, |r| {
                 rotate_forward_rect(r, *angle, *radius, *clamp_edge, *in_size, *out_size)
+            }),
+            Self::Transform {
+                fwd,
+                fwd_w_center,
+                radius,
+                clamp_edge,
+                in_size,
+                out_size,
+                ..
+            } => map_pixels(d, *in_size, *out_size, |r| {
+                transform_forward_rect(
+                    r,
+                    fwd,
+                    *fwd_w_center,
+                    *radius,
+                    *clamp_edge,
+                    *in_size,
+                    *out_size,
+                )
             }),
             Self::Segments(segs) => map_spans(d, |a, b, s| {
                 for seg in segs {
@@ -1072,6 +1124,223 @@ fn rotate_forward_rect(
     let ox1 = f64_to_i64_checked((max_x + 1.0).ceil())?.min(i64::from(out_size.w));
     let oy0 = f64_to_i64_checked((min_y - 1.0).floor())?.max(0);
     let oy1 = f64_to_i64_checked((max_y + 1.0).ceil())?.min(i64::from(out_size.h));
+    if ox0 >= ox1 || oy0 >= oy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        ox0,
+        oy0,
+        u32::try_from(ox1 - ox0).ok()?,
+        u32::try_from(oy1 - oy0).ok()?,
+    ))
+}
+
+/// ホモグラフィ 4 隅射影の結果分類。
+enum BoxProj {
+    /// 全 4 隅が消失線の手前（`w > cutoff`）：4 隅の最小外接範囲。
+    Bounds(f64, f64, f64, f64),
+    /// 全 4 隅が有限かつ十分に消失線の裏側（丸め誤差を含めて矩形内全画素が `w <= cutoff`）。
+    AllBehind,
+    /// 消失線跨ぎ・非有限・不正分母：全面へ保守フォールバックする。
+    Fallback,
+}
+
+/// 連続矩形 `[x0, x1] × [y0, y1]` の 4 隅をホモグラフィ行列 `m`（重心正分母 `w_center`）で写した外接範囲。
+fn transform_box_bounds(
+    (x0, x1): (f64, f64),
+    (y0, y1): (f64, f64),
+    m: &[[f64; 3]; 3],
+    w_center: f64,
+) -> BoxProj {
+    if !w_center.is_finite() || w_center <= 0.0 {
+        return BoxProj::Fallback;
+    }
+    let cutoff = crate::imaging::warp::VANISHING_EPS * w_center;
+    let behind_limit = 0.5 * cutoff;
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+    let mut all_behind = true;
+    let mut any_invalid = false;
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (px, py) in corners {
+        let w = m[2][0] * px + (m[2][1] * py + m[2][2]);
+        let w_mag = m[2][0].abs() * px.abs() + m[2][1].abs() * py.abs() + m[2][2].abs();
+        if !w.is_finite() || !w_mag.is_finite() {
+            return BoxProj::Fallback;
+        }
+        // 丸め誤差上限（1e-12 * w_mag）込みでも確実にカットオフ未満であることを確認
+        if !(w <= behind_limit && w_mag * 1e-12 <= 0.25 * cutoff) {
+            all_behind = false;
+        }
+        if w <= cutoff {
+            any_invalid = true;
+            continue;
+        }
+        let u = (m[0][0] * px + (m[0][1] * py + m[0][2])) / w;
+        let v = (m[1][0] * px + (m[1][1] * py + m[1][2])) / w;
+        if !u.is_finite() || !v.is_finite() {
+            return BoxProj::Fallback;
+        }
+        min_x = crate::math::min(min_x, u);
+        max_x = crate::math::max(max_x, u);
+        min_y = crate::math::min(min_y, v);
+        max_y = crate::math::max(max_y, v);
+    }
+    if all_behind {
+        BoxProj::AllBehind
+    } else if any_invalid {
+        BoxProj::Fallback
+    } else {
+        BoxProj::Bounds(min_x, max_x, min_y, max_y)
+    }
+}
+
+/// 有限 `f64` の床を `[lo, hi]` に飽和クランプする（非有限は `None`）。
+fn clamp_floor_i64(v: f64, lo: i64, hi: i64) -> Option<i64> {
+    if !v.is_finite() {
+        return None;
+    }
+    if v <= lo as f64 {
+        Some(lo)
+    } else if v >= hi as f64 {
+        Some(hi)
+    } else {
+        Some((v.floor() as i64).clamp(lo, hi))
+    }
+}
+
+/// 有限 `f64` の天井を `[lo, hi]` に飽和クランプする（非有限は `None`）。
+fn clamp_ceil_i64(v: f64, lo: i64, hi: i64) -> Option<i64> {
+    if !v.is_finite() {
+        return None;
+    }
+    if v <= lo as f64 {
+        Some(lo)
+    } else if v >= hi as f64 {
+        Some(hi)
+    } else {
+        Some((v.ceil() as i64).clamp(lo, hi))
+    }
+}
+
+/// `Reach::Transform` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
+///
+/// 1 隅でも消失線裏側へ落ちる場合は入力全体 `size_rect(in_size)` へ保守フォールバックする。
+pub(crate) fn transform_backward_rect(
+    r: IRect,
+    inv: &[[f64; 3]; 3],
+    inv_w_center: f64,
+    radius: u32,
+    clamp_edge: bool,
+    in_size: Size,
+    out_size: Size,
+) -> Option<IRect> {
+    if in_size.w == 0 || in_size.h == 0 || out_size.w == 0 || out_size.h == 0 {
+        return None;
+    }
+    let (min_x, max_x, min_y, max_y) = match transform_box_bounds(
+        (r.x as f64, r.right() as f64),
+        (r.y as f64, r.bottom() as f64),
+        inv,
+        inv_w_center,
+    ) {
+        BoxProj::Bounds(a, b, c, d) => (a, b, c, d),
+        // 全 4 隅が十分に消失線の裏側：矩形内の全出力画素が [0,..,0] で入力を一切読まない
+        BoxProj::AllBehind => return Some(IRect::new(0, 0, 0, 0)),
+        BoxProj::Fallback => return Some(size_rect(in_size)),
+    };
+    let pad = f64::from(radius) + 1.0;
+    let lo_x = min_x - pad;
+    let hi_x = max_x + pad;
+    let lo_y = min_y - pad;
+    let hi_y = max_y + pad;
+    if clamp_edge {
+        let w_last = i64::from(in_size.w) - 1;
+        let h_last = i64::from(in_size.h) - 1;
+        let (Some(cx0), Some(cx1_raw), Some(cy0), Some(cy1_raw)) = (
+            clamp_floor_i64(lo_x, 0, w_last),
+            clamp_ceil_i64(hi_x, 0, i64::from(in_size.w)),
+            clamp_floor_i64(lo_y, 0, h_last),
+            clamp_ceil_i64(hi_y, 0, i64::from(in_size.h)),
+        ) else {
+            return Some(size_rect(in_size));
+        };
+        let cx1 = cx1_raw.saturating_sub(1).max(cx0).clamp(0, w_last);
+        let cy1 = cy1_raw.saturating_sub(1).max(cy0).clamp(0, h_last);
+        return Some(IRect::new(
+            cx0,
+            cy0,
+            u32::try_from(cx1 - cx0 + 1).ok()?,
+            u32::try_from(cy1 - cy0 + 1).ok()?,
+        ));
+    }
+    let iw_i = i64::from(in_size.w);
+    let ih_i = i64::from(in_size.h);
+    let (Some(cx0), Some(cx1), Some(cy0), Some(cy1)) = (
+        clamp_floor_i64(lo_x, 0, iw_i),
+        clamp_ceil_i64(hi_x, 0, iw_i),
+        clamp_floor_i64(lo_y, 0, ih_i),
+        clamp_ceil_i64(hi_y, 0, ih_i),
+    ) else {
+        return Some(size_rect(in_size));
+    };
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        cx0,
+        cy0,
+        u32::try_from(cx1 - cx0).ok()?,
+        u32::try_from(cy1 - cy0).ok()?,
+    ))
+}
+
+/// `Reach::Transform` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
+///
+/// 1. `clamp_edge` が真かつ `r` が入力 4 辺のいずれかに接する場合は出力全体へ保守フォールバックする。
+/// 2. それ以外は入力変更矩形をフィルタ半径 `±(radius + 1)` 拡張した 4 隅を `fwd` で前写しし、
+///    1 隅でも順写像の消失線裏側（`w_fwd <= 1e-6 * fwd_w_center`）に落ちれば出力全体へ保守フォールバックする。
+fn transform_forward_rect(
+    r: IRect,
+    fwd: &[[f64; 3]; 3],
+    fwd_w_center: f64,
+    radius: u32,
+    clamp_edge: bool,
+    in_size: Size,
+    out_size: Size,
+) -> Option<IRect> {
+    if in_size.w == 0 || in_size.h == 0 || out_size.w == 0 || out_size.h == 0 {
+        return None;
+    }
+    if clamp_edge
+        && (r.x <= 0
+            || r.right() >= i64::from(in_size.w)
+            || r.y <= 0
+            || r.bottom() >= i64::from(in_size.h))
+    {
+        return Some(size_rect(out_size));
+    }
+    let pad = f64::from(radius) + 1.0;
+    let BoxProj::Bounds(min_x, max_x, min_y, max_y) = transform_box_bounds(
+        (r.x as f64 - pad, r.right() as f64 + pad),
+        (r.y as f64 - pad, r.bottom() as f64 + pad),
+        fwd,
+        fwd_w_center,
+    ) else {
+        return Some(size_rect(out_size));
+    };
+    let ow_i = i64::from(out_size.w);
+    let oh_i = i64::from(out_size.h);
+    let (Some(ox0), Some(ox1), Some(oy0), Some(oy1)) = (
+        clamp_floor_i64(min_x - 1.0, 0, ow_i),
+        clamp_ceil_i64(max_x + 1.0, 0, ow_i),
+        clamp_floor_i64(min_y - 1.0, 0, oh_i),
+        clamp_ceil_i64(max_y + 1.0, 0, oh_i),
+    ) else {
+        return Some(size_rect(out_size));
+    };
     if ox0 >= ox1 || oy0 >= oy1 {
         return Some(IRect::new(0, 0, 0, 0));
     }
@@ -2172,5 +2441,135 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reach_transform_duality_vanishing_clamp_and_non_finite() {
+        use crate::imaging::warp::Homography;
+
+        let in_size = Size { w: 200, h: 150 };
+        let out_size = Size { w: 200, h: 150 };
+        // 1. 通常の遠近四角形での双対性検証（Lanczos3 6×6 タップ）
+        let q = [[20.0, 12.0], [188.0, 24.0], [176.0, 142.0], [10.0, 130.0]];
+        let homog = Homography::from_forward_quad(&q, 200.0, 150.0).unwrap();
+        let reach_t = Reach::Transform {
+            inv: homog.inv_px,
+            fwd: homog.fwd_px,
+            inv_w_center: homog.inv_w_center,
+            fwd_w_center: homog.fwd_w_center,
+            radius: 3,
+            clamp_edge: false,
+            in_size,
+            out_size,
+        };
+        assert!(reach_t.maps_positions());
+        for oy in (0..out_size.h).step_by(11) {
+            for ox in (0..out_size.w).step_by(13) {
+                let Some((sx, sy)) = homog.eval_inv(f64::from(ox) + 0.5, f64::from(oy) + 0.5)
+                else {
+                    continue;
+                };
+                let bx = (sx - 0.5).floor() as i64;
+                let by = (sy - 0.5).floor() as i64;
+                let back_q = reach_t.backward(&Area::rect(
+                    0,
+                    IRect::new(i64::from(ox), i64::from(oy), 1, 1),
+                ));
+                for dy in -2..=3 {
+                    for dx in -2..=3 {
+                        let ix = bx + dx;
+                        let iy = by + dy;
+                        if ix >= 0
+                            && ix < i64::from(in_size.w)
+                            && iy >= 0
+                            && iy < i64::from(in_size.h)
+                        {
+                            assert!(
+                                back_q.contains_pixel(0, ix, iy),
+                                "Reach::Transform backward missed ({ix},{iy}) for ({ox},{oy})"
+                            );
+                            let fwd_p = reach_t.forward(&Area::rect(0, IRect::new(ix, iy, 1, 1)));
+                            assert!(
+                                fwd_p.contains_pixel(0, i64::from(ox), i64::from(oy)),
+                                "Reach::Transform forward missed ({ox},{oy}) for ({ix},{iy})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. clamp_edge: 入力 4 辺接触は出力全体、内部のみの変更は局所矩形
+        let reach_clamp = Reach::Transform {
+            inv: homog.inv_px,
+            fwd: homog.fwd_px,
+            inv_w_center: homog.inv_w_center,
+            fwd_w_center: homog.fwd_w_center,
+            radius: 3,
+            clamp_edge: true,
+            in_size,
+            out_size,
+        };
+        for edge in [
+            IRect::new(0, 50, 4, 4),
+            IRect::new(196, 50, 4, 4),
+            IRect::new(80, 0, 4, 4),
+            IRect::new(80, 146, 4, 4),
+        ] {
+            assert_eq!(
+                reach_clamp.forward(&Area::rect(0, edge)),
+                Area::rect(0, IRect::new(0, 0, out_size.w, out_size.h)),
+                "clamp_edge 端接触 {edge:?} は出力全体へ"
+            );
+        }
+        let inner = reach_clamp.forward(&Area::rect(0, IRect::new(90, 60, 8, 8)));
+        let Area::Pixels(map) = &inner else { panic!() };
+        let b = map[&0].bounds().unwrap();
+        assert!(b.w < out_size.w && b.h < out_size.h, "{b:?}");
+
+        // 3. 消失線：完全裏側タイルは空矩形（入力読込 0 画素）、跨ぎタイルは入力全体へフォールバック
+        let vq = [[80.0, 45.0], [120.0, 45.0], [180.0, 135.0], [20.0, 135.0]];
+        let v_homog = Homography::from_forward_quad(&vq, 200.0, 150.0).unwrap();
+        // 消失線は y = 15.0（y = 0..10 は完全裏側、y = 10..30 は跨ぎ）
+        let reach_v = Reach::Transform {
+            inv: v_homog.inv_px,
+            fwd: v_homog.fwd_px,
+            inv_w_center: v_homog.inv_w_center,
+            fwd_w_center: v_homog.fwd_w_center,
+            radius: 1,
+            clamp_edge: true,
+            in_size,
+            out_size,
+        };
+        assert_eq!(
+            reach_v.backward(&Area::rect(0, IRect::new(0, 0, 200, 10))),
+            Area::Empty,
+            "完全消失線裏側タイルは入力読込 0"
+        );
+        assert_eq!(
+            reach_v.backward(&Area::rect(0, IRect::new(0, 10, 200, 20))),
+            Area::rect(0, IRect::new(0, 0, in_size.w, in_size.h)),
+            "消失線跨ぎタイルは入力全体へ保守フォールバック"
+        );
+
+        // 4. 非有限・ゼロ分母の安全フォールバック（panic なし）
+        let reach_nan = Reach::Transform {
+            inv: homog.inv_px,
+            fwd: homog.fwd_px,
+            inv_w_center: f64::NAN,
+            fwd_w_center: 0.0,
+            radius: 3,
+            clamp_edge: false,
+            in_size,
+            out_size,
+        };
+        assert_eq!(
+            reach_nan.backward(&Area::rect(0, IRect::new(10, 10, 10, 10))),
+            Area::rect(0, IRect::new(0, 0, in_size.w, in_size.h))
+        );
+        assert_eq!(
+            reach_nan.forward(&Area::rect(0, IRect::new(10, 10, 10, 10))),
+            Area::rect(0, IRect::new(0, 0, out_size.w, out_size.h))
+        );
     }
 }

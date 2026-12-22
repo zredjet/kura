@@ -244,6 +244,45 @@ describe('表示の条件', () => {
       ),
     ).toBe('12.5 ° · 切り抜く');
   });
+
+  it('自由変形と遠近の補正（M24 段 1）：Quad は点数表示、hidden 引数は出ず、モード別に表示条件が切り替わる', () => {
+    expect(opCategory('image.transform')).toBe('geometry');
+    expect(opCategory('image.perspective')).toBe('geometry');
+    expect(changesGeometry('image.transform')).toBe(true);
+    expect(changesGeometry('image.perspective')).toBe(true);
+    expect(controlFor(param('image.transform', 'corners'))).toBe('count');
+    expect(controlFor(param('image.perspective', 'quad'))).toBe('count');
+    expect(
+      valueSummary('image.transform', param('image.transform', 'corners'), [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ]),
+    ).toBe(t.pointCount('4'));
+    const pb = param('image.transform', 'previewBounds');
+    expect(pb.hidden).toBe(true);
+    expect(pb.advanced).toBe(true);
+    expect(pb.origin).toBe('source');
+    const pSize = param('image.perspective', 'size');
+    expect(pSize.hidden).toBe(true);
+    expect(pSize.advanced).toBe(true);
+    expect(pSize.origin).toBe('source');
+    const persp = spec('image.perspective');
+    expect(visibleParams(persp, { mode: 'sliders' }).basic.map((p) => p.key)).toEqual([
+      'mode',
+      'vertical',
+      'horizontal',
+      'aspect',
+      'canvas',
+      'filter',
+    ]);
+    expect(visibleParams(persp, { mode: 'quad' }).basic.map((p) => p.key)).toEqual([
+      'mode',
+      'quad',
+      'filter',
+    ]);
+  });
 });
 
 describe('足す操作', () => {

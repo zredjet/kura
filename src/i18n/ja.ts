@@ -1591,6 +1591,24 @@ export const ja = {
         name: '余白',
         params: { top: '上', right: '右', bottom: '下', left: '左', fill: '足した部分の色' },
       },
+      'image.perspective': {
+        name: '遠近の補正',
+        params: {
+          mode: '補正方法',
+          vertical: '垂直',
+          horizontal: '水平',
+          aspect: '縦横比',
+          quad: '4 点',
+          canvas: 'キャンバス',
+          filter: '補間',
+          size: '大きさ',
+        },
+        values: {
+          mode: { sliders: 'スライダー', quad: '4 点指定' },
+          canvas: { crop: '切り抜く', keep: '大きさを保つ', expand: '広げる' },
+          filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
+        },
+      },
       'image.resize': {
         name: '大きさを変える',
         params: { width: '幅', height: '高さ', filter: '補間' },
@@ -1615,6 +1633,21 @@ export const ja = {
         name: '90° 回転',
         params: { turn: '向き' },
         values: { turn: { cw: '右に 90°', ccw: '左に 90°', half: '180°' } },
+      },
+      'image.transform': {
+        name: '自由変形',
+        params: {
+          corners: '4 隅',
+          canvas: 'キャンバス',
+          outside: '外側の扱い',
+          filter: '補間',
+          previewBounds: 'プレビュー範囲',
+        },
+        values: {
+          canvas: { expand: '広げる', keep: '大きさを保つ' },
+          outside: { transparent: '透明', clamp: '端を延ばす', mask: 'マスク' },
+          filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
+        },
       },
       'image.trim_alpha': {
         name: '透明な余白を切る',

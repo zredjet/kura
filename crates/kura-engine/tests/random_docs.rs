@@ -194,6 +194,26 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                     }
                 }
             }
+            // 正規化 4 隅座標（M24 段 1）：凸・鏡像反転・ときどき凹／範囲外（整数でない小数で正規 JSON 往復を保つ）
+            ParamKind::Quad => {
+                let d = |r: &mut ChaCha8Rng| (below(r, 40) as f64 - 20.0 + 0.5) / 100.0;
+                match below(r, 8) {
+                    0 => json!([[0.05, 0.05], [0.95, 0.05], [0.25, 0.25], [0.05, 0.95]]),
+                    1 => json!([[-4.5, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]]),
+                    2 => json!([
+                        [0.95 + d(r), 0.05 + d(r)],
+                        [0.05 + d(r), 0.05 + d(r)],
+                        [0.05 + d(r), 0.95 + d(r)],
+                        [0.95 + d(r), 0.95 + d(r)],
+                    ]),
+                    _ => json!([
+                        [0.05 + d(r), 0.05 + d(r)],
+                        [0.95 + d(r), 0.05 + d(r)],
+                        [0.95 + d(r), 0.95 + d(r)],
+                        [0.05 + d(r), 0.95 + d(r)],
+                    ]),
+                }
+            }
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

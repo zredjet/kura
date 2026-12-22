@@ -92,6 +92,8 @@ pub enum ParamKind {
     FixedPath,
     /// マスク筆の追記動作の列（`[{mode, value, brush, points}, …]`。追記で増える。M21 段 1。`mask.paint`）。
     MaskStrokes,
+    /// 正規化 4 隅座標（`[[x, y]; 4]`、`TL, TR, BR, BL`。M24 段 1。`image.transform`・`image.perspective`）。
+    Quad,
 }
 
 /// 引数の単位。
@@ -336,6 +338,8 @@ impl ParamSchema {
                 ParamKind::FixedPath => v
                     .as_array()
                     .is_some_and(|a| a.len() > crate::paint::MAX_PATH_SUBPATHS),
+                // 正規化 4 隅座標（M24 段 1）：読める形のときだけ [-4.0, 5.0] の大枠を見る（凸性・操作別狭域は推論で見る）
+                ParamKind::Quad => crate::imaging::warp::quad_out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -378,7 +382,10 @@ impl ParamSchema {
                 ParamKind::Enum { .. } => v.is_string(),
                 ParamKind::EqBands { .. } => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
-                ParamKind::Curve | ParamKind::FixedPath | ParamKind::MaskStrokes => v.is_array(),
+                ParamKind::Curve
+                | ParamKind::FixedPath
+                | ParamKind::MaskStrokes
+                | ParamKind::Quad => v.is_array(),
                 _ => v.is_object(),
             };
             if !typed {
