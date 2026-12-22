@@ -396,7 +396,7 @@ impl Engine {
         };
         let (mut drawn, mut shared) = (0u64, 0u64);
         let params = node.params.as_ref();
-        let (value, map_warnings) =
+        let (value, _state, map_warnings) =
             apply_node(cx.plan.rules, node, ins, &mut acx, &mut |refs, _, kcx| {
                 let k = node.op.audio_kernel(params, refs, kcx).ok_or_else(|| {
                     EngineError::Internal(format!(
@@ -557,18 +557,19 @@ impl Engine {
         let count = usize::try_from(blank.frames)
             .map_err(|_| EngineError::Limit("音声が長すぎます".into()))?
             .div_ceil(AUDIO_CHUNK);
-        let (value, map_warnings) = apply_node(cx.plan.rules, node, ins, acx, &mut |_, _, kcx| {
-            let (a, _) = crate::audio::render_chunks(
-                &blank,
-                None,
-                &ChunkSet::empty(count),
-                base.as_deref(),
-                meta.clone(),
-                kcx.mon,
-            )?;
-            Ok(Applied::value(Value::Audio(Arc::new(a))))
-        })
-        .map_err(|e| e.at(node.id))?;
+        let (value, _state, map_warnings) =
+            apply_node(cx.plan.rules, node, ins, acx, &mut |_, _, kcx| {
+                let (a, _) = crate::audio::render_chunks(
+                    &blank,
+                    None,
+                    &ChunkSet::empty(count),
+                    base.as_deref(),
+                    meta.clone(),
+                    kcx.mon,
+                )?;
+                Ok(Applied::value(Value::Audio(Arc::new(a))))
+            })
+            .map_err(|e| e.at(node.id))?;
         Ok(AudioRun {
             value,
             apply_warnings: std::mem::take(&mut acx.warnings),

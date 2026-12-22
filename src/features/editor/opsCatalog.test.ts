@@ -312,6 +312,25 @@ describe('表示の条件', () => {
       'filter',
     ]);
   });
+
+  it('ゆがみ（M24 段 3）：LiquifyStrokes は本数表示、scaleLevel は hidden、既定表示項目が揃う', () => {
+    expect(opCategory('image.liquify')).toBe('geometry');
+    expect(changesGeometry('image.liquify')).toBe(true);
+    expect(controlFor(param('image.liquify', 'strokes'))).toBe('count');
+    expect(valueSummary('image.liquify', param('image.liquify', 'strokes'), [{}, {}])).toBe(
+      t.strokeCount('2'),
+    );
+    const scaleLvl = param('image.liquify', 'scaleLevel');
+    expect(scaleLvl.hidden).toBe(true);
+    expect(scaleLvl.advanced).toBe(true);
+    expect(scaleLvl.origin).toBe('source');
+    const liquify = spec('image.liquify');
+    expect(visibleParams(liquify, {}).basic.map((p) => p.key)).toEqual([
+      'strokes',
+      'filter',
+      'edge',
+    ]);
+  });
 });
 
 describe('足す操作', () => {

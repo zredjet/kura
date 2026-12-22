@@ -252,6 +252,7 @@ impl Op for TrimAlpha {
                         out: Size { w: r.w, h: r.h },
                     }),
                     time: None,
+                    state: None,
                 })
             }
             Value::Frames(fr) => match p.mode {
@@ -300,6 +301,7 @@ impl Op for TrimAlpha {
                             out: Size { w: r.w, h: r.h },
                         }),
                         time: None,
+                        state: None,
                     })
                 }
                 TrimMode::PerFrame => {

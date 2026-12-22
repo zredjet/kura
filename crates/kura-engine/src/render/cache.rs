@@ -25,7 +25,7 @@ use crate::digest::{Digest, Hasher, canonical_json};
 use crate::doc::{InputId, NodeId, OutputId, PortRef, Quantize, WorkingColorSpace};
 use crate::error::{EngineError, Issue};
 use crate::monitor::Monitor;
-use crate::op::{AnyParams, DynOp, MetaAccess};
+use crate::op::{AnyParams, DynOp, MetaAccess, OpState};
 use crate::render::region::Reach;
 use crate::shape::{Dim, Fullness, Shape};
 use crate::value::Value;
@@ -341,15 +341,17 @@ enum Stored {
 
 struct Entry {
     stored: Stored,
+    /// キャッシュ随伴内部状態（[`OpState`]。M24 段 3。`chunks`・`own` に合算計上される）。
+    state: Option<Arc<dyn OpState>>,
     origin: Origin,
     apply_warnings: Vec<Issue>,
     map_warnings: Vec<Issue>,
     /// 出力のダイジェスト（取ったときだけ）。
     digest: Option<Digest>,
     tick: u64,
-    /// この項目が数えている実体の番地（重なりなし）。
+    /// この項目が数えている実体の番地（`Value` と `OpState` の合併。重なりなし）。
     chunks: Vec<usize>,
-    /// 実体の外で数えるバイト数（解析の結果）。
+    /// 実体の外で数えるバイト数（解析の結果・`OpState::own_bytes` の合算）。
     own: u64,
 }
 
@@ -642,6 +644,32 @@ impl NodeCache {
         self.insert(fp, Stored::Value(value), origin, Vec::new(), Vec::new(), 0)
     }
 
+    /// テスト用：指紋に値と随伴状態 [`OpState`] を直接入れる（M24 段 3 の計上・CoW 共有・容量フォールバック検証用）。
+    #[doc(hidden)]
+    pub fn insert_raw_with_state(
+        &mut self,
+        fp: Fingerprint,
+        value: Value,
+        state: Option<Arc<dyn OpState>>,
+        origin: Origin,
+    ) -> bool {
+        self.insert_with_state(
+            fp,
+            Stored::Value(value),
+            state,
+            origin,
+            Vec::new(),
+            Vec::new(),
+            0,
+        )
+    }
+
+    /// テスト用：指定指紋の項目が随伴状態 [`OpState`] を保持しているか（容量フォールバックで脱落したかの検証用）。
+    #[doc(hidden)]
+    pub fn has_state(&self, fp: &Fingerprint) -> bool {
+        self.entries.get(fp).is_some_and(|e| e.state.is_some())
+    }
+
     /// エンジンに縛る（初めて使ったエンジン以外は `Internal`）。
     fn bind(&mut self, token: u64) -> Result<(), EngineError> {
         match self.engine {
@@ -724,6 +752,22 @@ impl NodeCache {
         }
     }
 
+    /// 等倍で全体を描いた値と随伴状態 [`OpState`] を、使った順を変えずに引く（M24 段 3 の追記差分適用用）。
+    pub(super) fn exact_value_and_state(
+        &self,
+        fp: &Fingerprint,
+    ) -> Option<(Value, Option<Arc<dyn OpState>>)> {
+        match self.entries.get(fp) {
+            Some(Entry {
+                stored: Stored::Value(v),
+                state,
+                origin: Origin::Exact,
+                ..
+            }) => Some((v.clone(), state.clone())),
+            _ => None,
+        }
+    }
+
     /// 解析の結果を引く（外の解析を含む）。
     pub(super) fn get_analysis(&mut self, fp: &Fingerprint) -> Option<AnyOutput> {
         if let Some((out, _)) = self.external_analyses.get(fp) {
@@ -780,12 +824,62 @@ impl NodeCache {
         }
     }
 
-    /// 項目を入れる（同じ指紋があれば入れ替える）。共有を除いた大きさが上限を超えるものは入れない。入れたあと、上限まで
-    /// 固定していないものを古い順に追い出す（入れたものがいちばん新しい）。残っていれば true。
+    /// 追い出せない項目（`externals`・`external_analyses`・`pins` に載る項目）へ `chunks`・`own` を足した最小総バイト数。
+    /// `OpState` 同梱時に固定分＋新項目が容量を圧迫するかを正確に判定するために使う（M24 段 3）。
+    fn floor_bytes_with(&self, chunks: &[(usize, u64)], own: u64) -> u64 {
+        let mut seen = BTreeSet::new();
+        let mut total = own;
+        for (_, bytes) in self.external_analyses.values() {
+            total = total.saturating_add(*bytes);
+        }
+        for (_, ext_chunks) in &self.externals {
+            for a in ext_chunks {
+                if seen.insert(*a) {
+                    total = total.saturating_add(self.chunks.get(a).map_or(0, |c| c.1));
+                }
+            }
+        }
+        for e in self.pins.iter().filter_map(|p| self.entries.get(p)) {
+            total = total.saturating_add(e.own);
+            for a in &e.chunks {
+                if seen.insert(*a) {
+                    total = total.saturating_add(self.chunks.get(a).map_or(0, |c| c.1));
+                }
+            }
+        }
+        for &(a, b) in chunks {
+            if seen.insert(a) {
+                total = total.saturating_add(b);
+            }
+        }
+        total
+    }
+
+    /// 項目を入れる（随伴状態なし）。
     fn insert(
         &mut self,
         fp: Fingerprint,
         stored: Stored,
+        origin: Origin,
+        apply_warnings: Vec<Issue>,
+        map_warnings: Vec<Issue>,
+        own: u64,
+    ) -> bool {
+        self.insert_with_state(fp, stored, None, origin, apply_warnings, map_warnings, own)
+    }
+
+    /// 項目と任意の随伴状態 [`OpState`] を入れる（同じ指紋があれば入れ替える）。
+    ///
+    /// - `Value + OpState` の増分（または固定分との合算）が上限を超える場合、**`OpState` のみを落として `Value` 単独で
+    ///   格納するフォールバック**を行う（M24 段 3。docs/editing.md §24.4）。
+    /// - `Value` 単独でも共有を除いた大きさが上限を超えるものは入れない（`stats.refused += 1`）。
+    /// - 入れたあと、上限まで固定していないものを古い順に追い出す。残っていれば true。
+    #[allow(clippy::too_many_arguments)]
+    fn insert_with_state(
+        &mut self,
+        fp: Fingerprint,
+        stored: Stored,
+        mut state: Option<Arc<dyn OpState>>,
         origin: Origin,
         apply_warnings: Vec<Issue>,
         map_warnings: Vec<Issue>,
@@ -803,33 +897,62 @@ impl NodeCache {
             return true;
         }
         self.remove(&fp);
-        let chunks = match &stored {
+        if self.capacity == 0 {
+            self.stats.refused += 1;
+            return false;
+        }
+        let val_chunks = match &stored {
             Stored::Value(v) => unique_chunks(v),
             Stored::Analysis(_) => Vec::new(),
+        };
+        let (chunks, total_own) = if let Some(ref st) = state {
+            let mut merged: BTreeMap<usize, u64> = val_chunks.iter().copied().collect();
+            for (a, b) in st.chunks() {
+                merged.entry(a).or_insert(b);
+            }
+            let all_chunks: Vec<(usize, u64)> = merged.into_iter().collect();
+            let combined_own = own.saturating_add(st.own_bytes());
+            let new_bytes_with_state = all_chunks
+                .iter()
+                .filter(|(a, _)| !self.chunks.contains_key(a))
+                .fold(combined_own, |acc, (_, b)| acc.saturating_add(*b));
+            let fits_with_state = new_bytes_with_state <= self.capacity
+                && (self.bytes.saturating_add(new_bytes_with_state) <= self.capacity
+                    || self.floor_bytes_with(&all_chunks, combined_own) <= self.capacity);
+            if fits_with_state {
+                (all_chunks, combined_own)
+            } else {
+                // `Value + OpState` が上限を超えるため `OpState` を落とし、`Value` 単独格納を試みる
+                state = None;
+                (val_chunks, own)
+            }
+        } else {
+            (val_chunks, own)
         };
         let new_bytes = chunks
             .iter()
             .filter(|(a, _)| !self.chunks.contains_key(a))
-            .fold(own, |acc, (_, b)| acc.saturating_add(*b));
-        if self.capacity == 0 || new_bytes > self.capacity {
+            .fold(total_own, |acc, (_, b)| acc.saturating_add(*b));
+        if new_bytes > self.capacity {
             self.stats.refused += 1;
             return false;
         }
         self.add_chunks(&chunks);
-        self.bytes = self.bytes.saturating_add(own);
+        self.bytes = self.bytes.saturating_add(total_own);
         let tick = self.next_tick();
         self.lru.insert(tick, fp);
         self.entries.insert(
             fp,
             Entry {
                 stored,
+                state,
                 origin,
                 apply_warnings,
                 map_warnings,
                 digest: None,
                 tick,
                 chunks: chunks.into_iter().map(|(a, _)| a).collect(),
-                own,
+                own: total_own,
             },
         );
         self.stats.inserted += 1;
@@ -1549,9 +1672,10 @@ impl Engine {
         // `area.rs` から `Reach::Empty` 確定形ポート経由で未完成の入力が渡ったとき、万一その操作が穴タイルを読んだ
         // 場合は汚染された値をキャッシュへ登録しない（呼び出し元の `holes_read` 検査で全体描画へ戻す）。
         if !ins.iter().any(Value::holes_read) {
-            cache.insert(
+            cache.insert_with_state(
                 fp,
                 Stored::Value(run.value.clone()),
+                run.state.clone(),
                 Origin::Exact,
                 run.apply_warnings.clone(),
                 run.map_warnings.clone(),

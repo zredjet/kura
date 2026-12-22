@@ -2166,6 +2166,7 @@ fn warp_value(
             })),
             space: Some(SpaceMap::Identity),
             time: None,
+            state: None,
         });
     }
 
@@ -2191,6 +2192,7 @@ fn warp_value(
         })),
         space: Some(SpaceMap::Reset),
         time: None,
+        state: None,
     })
 }
 

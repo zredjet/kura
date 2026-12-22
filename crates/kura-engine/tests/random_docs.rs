@@ -247,6 +247,44 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                     }
                 }
             }
+            // ゆがみストローク列（M24 段 3）：正当な 6 モードストローク（ときどき範囲外・不正継続）
+            ParamKind::LiquifyStrokes => {
+                let tools = [
+                    "push",
+                    "bloat",
+                    "pinch",
+                    "twirlCw",
+                    "twirlCcw",
+                    "reconstruct",
+                ];
+                let n = below(r, 3);
+                J::Array(
+                    (0..n)
+                        .map(|_| {
+                            let tool = tools[below(r, tools.len() as u64) as usize];
+                            let size = match below(r, 10) {
+                                0 => 0,
+                                _ => 1 + below(r, 32),
+                            };
+                            let x0 = (below(r, 40) as i64) * 256 + 128;
+                            let y0 = (below(r, 40) as i64) * 256 + 128;
+                            let dx = (below(r, 20) as i64 - 10) * 256;
+                            let dy = (below(r, 20) as i64 - 10) * 256;
+                            let pts = format!("{x0},{y0};{dx},{dy}");
+                            json!({
+                                "tool": tool,
+                                "size": size,
+                                "hardness": below(r, 101),
+                                "strength": 1 + below(r, 100),
+                                "spacing": 15,
+                                "points": pts,
+                                "carryRem": 0,
+                                "skipFirst": false,
+                            })
+                        })
+                        .collect(),
+                )
+            }
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

@@ -1591,6 +1591,19 @@ export const ja = {
         name: '余白',
         params: { top: '上', right: '右', bottom: '下', left: '左', fill: '足した部分の色' },
       },
+      'image.liquify': {
+        name: 'ゆがみ',
+        params: {
+          strokes: 'ストローク',
+          filter: '補間',
+          edge: '端の扱い',
+          scaleLevel: 'プレビュー段',
+        },
+        values: {
+          filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
+          edge: { clamp: '端を延ばす', transparent: '透明' },
+        },
+      },
       'image.perspective': {
         name: '遠近の補正',
         params: {

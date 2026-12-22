@@ -1028,6 +1028,7 @@ fn rotate_value(
             })),
             space: Some(SpaceMap::Identity),
             time: None,
+            state: None,
         });
     }
 
@@ -1044,6 +1045,7 @@ fn rotate_value(
             })),
             space: Some(rotate90_space(turn, iw, ih)),
             time: None,
+            state: None,
         });
     }
 
@@ -1070,6 +1072,7 @@ fn rotate_value(
         })),
         space: Some(SpaceMap::Reset),
         time: None,
+        state: None,
     })
 }
 

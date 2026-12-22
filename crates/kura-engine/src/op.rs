@@ -96,6 +96,8 @@ pub enum ParamKind {
     Quad,
     /// 制御格子ワープの正規化点列（`[[x, y]; (cols+1)*(rows+1)]`、行優先。M24 段 2。`image.warp`）。
     WarpGrid,
+    /// ゆがみストロークの追記列（`[{tool, size, hardness, strength, spacing, points, ...}, …]`。M24 段 3。`image.liquify`）。
+    LiquifyStrokes,
 }
 
 /// 引数の単位。
@@ -235,13 +237,16 @@ impl ParamSchema {
         self.params.iter().find(|p| p.key == key)
     }
 
-    /// 追記だけの配列の引数（[`ParamKind::Strokes`]・[`ParamKind::MaskStrokes`]）の名前（段 10・M21 段 1。
-    /// セッションと実行器が、追記した分だけを読み・指紋を求め直し・差分で当てる）。ない、または 2 つ以上あれば `None`（差分の口を使わない）。
+    /// 追記だけの配列の引数（[`ParamKind::Strokes`]・[`ParamKind::MaskStrokes`]・[`ParamKind::LiquifyStrokes`]）の名前
+    /// （段 10・M21 段 1・M24 段 3。セッションと実行器が、追記した分だけを読み・指紋を求め直し・差分で当てる）。
+    /// ない、または 2 つ以上あれば `None`（差分の口を使わない）。
     pub fn append_field(&self) -> Option<&'static str> {
-        let mut found = self
-            .params
-            .iter()
-            .filter(|p| matches!(p.kind, ParamKind::Strokes | ParamKind::MaskStrokes));
+        let mut found = self.params.iter().filter(|p| {
+            matches!(
+                p.kind,
+                ParamKind::Strokes | ParamKind::MaskStrokes | ParamKind::LiquifyStrokes
+            )
+        });
         let first = found.next()?;
         found.next().is_none().then_some(first.key)
     }
@@ -390,7 +395,8 @@ impl ParamSchema {
                 | ParamKind::FixedPath
                 | ParamKind::MaskStrokes
                 | ParamKind::Quad
-                | ParamKind::WarpGrid => v.is_array(),
+                | ParamKind::WarpGrid
+                | ParamKind::LiquifyStrokes => v.is_array(),
                 _ => v.is_object(),
             };
             if !typed {
@@ -563,13 +569,49 @@ impl Work {
     }
 }
 
+/// 追記差分適用（[`Op::apply_appended_with_inputs`]）で操作がノードキャッシュへ随伴保持する内部状態
+/// （例：`image.liquify` の疎 CoW 変位場。M24 段 3。docs/editing.md §24.4）。
+///
+/// - `NodeCache` は `Value::chunks()` と同じ参照カウント番地表へ [`OpState::chunks`] を合算計上し、
+///   CoW 共有タイルを重複計上しない。
+/// - 非キャッシュの [`crate::render::Engine::render`] では直ちに解放される。
+pub trait OpState: Any + Send + Sync {
+    /// 共有可能なヒープ実体（タイルなど）の `(番地, バイト数)` 列（`NodeCache::chunks` で重複排除）。
+    fn chunks(&self) -> Vec<(usize, u64)>;
+
+    /// `chunks()` に含まれない固有ヒープ占有量（タイル配列の索引テーブルなど、バイト数）。既定は 0。
+    fn own_bytes(&self) -> u64 {
+        0
+    }
+}
+
+impl dyn OpState {
+    /// 具象の状態型 `T` へダウンキャストする。
+    pub fn downcast_ref<T: OpState>(&self) -> Option<&T> {
+        (self as &dyn Any).downcast_ref::<T>()
+    }
+}
+
 /// 実行の結果。`space`・`time` は実際の写し方：推論が `Unknown` なら必ず返し、そうでなければ返さないか、推論と同じものを返す
-/// （実行器が確かめ、食い違えば内部の誤りにする。E9）。
-#[derive(Debug, Clone)]
+/// （実行器が確かめ、食い違えば内部の誤りにする。E9）。`state` は追記差分適用でキャッシュへ随伴保持する任意の内部状態（既定 `None`）。
+#[derive(Clone)]
 pub struct Applied {
     pub value: Value,
     pub space: Option<SpaceMap>,
     pub time: Option<TimeMap>,
+    /// キャッシュ随伴内部状態（[`OpState`]。`render_cached` でのみ保持し、`Engine::render` では即解放する）。
+    pub state: Option<Arc<dyn OpState>>,
+}
+
+impl Debug for Applied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Applied")
+            .field("value", &self.value)
+            .field("space", &self.space)
+            .field("time", &self.time)
+            .field("has_state", &self.state.is_some())
+            .finish()
+    }
 }
 
 impl Applied {
@@ -579,6 +621,7 @@ impl Applied {
             value,
             space: None,
             time: None,
+            state: None,
         }
     }
 }
@@ -767,6 +810,19 @@ pub trait Op: Send + Sync + 'static {
     ) -> Option<Result<Applied, EngineError>> {
         None
     }
+    /// 元入力 `inputs` と前回のキャッシュ随伴状態 `prev_state` を受け取る追記差分の適用（M24 段 3。docs/editing.md §24.4）。
+    /// 既定は [`Op::apply_appended`] へ委譲する。`inputs[0]` から直接 1 回だけ再サンプリングする操作（`image.liquify` 等）が
+    /// 上書きする。`None` を返すと実行器は通常の [`Op::apply`] へフォールバックする。
+    fn apply_appended_with_inputs(
+        prev: &Self::Params,
+        prev_out: &Value,
+        _inputs: &[&Value],
+        _prev_state: Option<&dyn OpState>,
+        p: &Self::Params,
+        cx: &mut ApplyCx<'_>,
+    ) -> Option<Result<Applied, EngineError>> {
+        Self::apply_appended(prev, prev_out, p, cx)
+    }
     /// 音声を出す操作の「核」：前計算を 1 度だけして、出力の区間を描く純粋な関数にしたもの（docs/editing.md §5.3）。
     /// 音声を出す操作は実装し、`apply` もこれを `audio::render_all` で描く。区間ごとに描いても値が同じ（E18）。
     /// 音声を出さない操作は None。
@@ -949,6 +1005,16 @@ pub trait DynOp: Send + Sync {
         &self,
         prev: &AnyParams,
         prev_out: &Value,
+        p: &AnyParams,
+        cx: &mut ApplyCx<'_>,
+    ) -> Option<Result<Applied, EngineError>>;
+    /// 元入力と随伴状態を受け取る追記差分の適用（`Op::apply_appended_with_inputs`）。
+    fn apply_appended_with_inputs(
+        &self,
+        prev: &AnyParams,
+        prev_out: &Value,
+        inputs: &[&Value],
+        prev_state: Option<&dyn OpState>,
         p: &AnyParams,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>>;
@@ -1151,6 +1217,23 @@ impl<O: Op> DynOp for OpEntry<O> {
         };
         cx.declare(O::NEEDS);
         O::apply_appended(prev, prev_out, p, cx)
+    }
+
+    fn apply_appended_with_inputs(
+        &self,
+        prev: &AnyParams,
+        prev_out: &Value,
+        inputs: &[&Value],
+        prev_state: Option<&dyn OpState>,
+        p: &AnyParams,
+        cx: &mut ApplyCx<'_>,
+    ) -> Option<Result<Applied, EngineError>> {
+        let (prev, p) = match (self.params(prev), self.params(p)) {
+            (Ok(prev), Ok(p)) => (prev, p),
+            (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+        };
+        cx.declare(O::NEEDS);
+        O::apply_appended_with_inputs(prev, prev_out, inputs, prev_state, p, cx)
     }
 
     fn audio_kernel(

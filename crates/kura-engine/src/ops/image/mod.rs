@@ -6,6 +6,7 @@ pub mod convert;
 pub mod crop;
 pub mod fit_canvas;
 pub mod flip;
+pub mod liquify;
 pub mod pad;
 pub mod perspective;
 pub mod resize;

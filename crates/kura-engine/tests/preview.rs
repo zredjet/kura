@@ -523,6 +523,7 @@ fn scaled_params_infer() {
         "image.transform",
         "image.perspective",
         "image.warp",
+        "image.liquify",
         "image.canvas",
         "image.pad",
         "image.fit_canvas",

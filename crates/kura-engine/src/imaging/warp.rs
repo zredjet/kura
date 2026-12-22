@@ -938,7 +938,7 @@ pub fn warp_homography_raster(
 /// 窓 `lin` 上での境界安全な 2 次元分離畳み込み（`bilinear` 2 タップ・`lanczos3` 6 タップ共用）。
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn convolve_window(
+pub(crate) fn convolve_window(
     lin: &[f32],
     lin_row: usize,
     ch: usize,
