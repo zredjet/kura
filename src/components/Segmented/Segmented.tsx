@@ -5,7 +5,7 @@ interface SegmentedProps<T extends string> {
   label: string;
   value: T;
   /** 選択肢（`title` はポインタを載せたときの説明。キーを添えるときに使う）。 */
-  options: readonly { value: T; label: string; title?: string }[];
+  options: readonly { value: T; label: string; title?: string; disabled?: boolean }[];
   onChange: (value: T) => void;
   disabled?: boolean;
 }
@@ -27,7 +27,7 @@ export function Segmented<T extends string>({
           className={styles.button}
           aria-pressed={option.value === value}
           title={option.title}
-          disabled={disabled}
+          disabled={disabled || option.disabled}
           onClick={(e) => {
             e.currentTarget.focus();
             if (option.value !== value) {

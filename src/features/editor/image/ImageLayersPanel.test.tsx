@@ -140,6 +140,7 @@ function makeLayer(id: number, overrides: Partial<EditLayerSummaryDto> = {}): Ed
     chain: { type: 'root' },
     width: 400,
     height: 300,
+    format: 'rgba8',
     offset: { x: 0, y: 0 },
     interpolation: null,
     standalone: false,
@@ -263,6 +264,9 @@ function makeOpened(
 function makeLayerTree(layers: EditLayerSummaryDto[]): EditLayerTreeDto {
   return {
     rootInput: { from: 'input', id: 0 },
+    rootPaintNode: null,
+    rootHasAlpha: true,
+    rootFormat: 'rgba8',
     canvasWidth: 400,
     canvasHeight: 300,
     layers,

@@ -9,7 +9,12 @@
  * - 軸平行拡大縮小は 1..=30,000 px の整数へ収め、比率ロックは既定 ON・ドラッグ中の ⇧ で一時反転・⌥ で中心基準。
  */
 
-import type { EditLayerSummaryDto, EditLayerTreeDto, EditPointDto } from '../../../ipc/edit';
+import type {
+  EditLayerSummaryDto,
+  EditLayerTreeDto,
+  EditPaintTargetDto,
+  EditPointDto,
+} from '../../../ipc/edit';
 import { findUnitForNode, hasDownstreamGeometry, parseBackboneUnits } from '../backboneUnits';
 import type { EditorDoc } from '../editorStore';
 import { changesGeometry } from '../opsCatalog';
@@ -62,13 +67,15 @@ export function findLayer(
 /**
  * `view.layers` 更新時の `selectedLayerId` 自動同期：
  * 1. `createdIds` に新規作成／複製／グループ化／結合されたレイヤー ID があれば最優先（末尾側を優先）
- * 2. 現在の `prevSelectedId` がまだツリーに存在すれば維持
- * 3. 削除・Undo・初回オープン時は最前面（`layers[layers.length - 1]`）へフォールバック
+ * 2. 利用者が明示的に最下部の「背景」ターゲットを選択中（`preserveBackground && prevSelectedId === null`）なら `null` を維持
+ * 3. 現在の `prevSelectedId` がまだツリーに存在すれば維持
+ * 4. 削除・Undo・初回オープン時は最前面（`layers[layers.length - 1]`）へフォールバック
  */
 export function resolveSelectedLayerId(
   layers: EditLayerTreeDto | null | undefined,
   prevSelectedId: number | null,
   createdIds?: readonly number[],
+  preserveBackground = false,
 ): number | null {
   if (!layers || layers.layers.length === 0) return null;
   const ids = new Set(layers.layers.map((l) => l.id));
@@ -77,6 +84,9 @@ export function resolveSelectedLayerId(
       const cid = createdIds[i];
       if (cid !== undefined && ids.has(cid)) return cid;
     }
+  }
+  if (prevSelectedId === null && preserveBackground && isLayerDocument(layers)) {
+    return null;
   }
   if (prevSelectedId !== null && ids.has(prevSelectedId)) return prevSelectedId;
   return layers.layers[layers.layers.length - 1]?.id ?? null;
@@ -192,29 +202,75 @@ export function hasDownstreamGeometryForLayer(
   return false;
 }
 
-/** 画素レイヤー描画ルーティングの拒否理由。 */
+/** `Root` 鎖（背景）より下流に有効な幾何・スプライト操作（空間変換）があるか。 */
+export function hasDownstreamGeometryForBackground(
+  layers: EditLayerTreeDto,
+  doc: EditorDoc,
+): boolean {
+  for (const other of layers.layers) {
+    if (other.chain.type !== 'root') continue;
+    const node = doc.nodes[other.id];
+    const enabled = node ? node.enabled : other.visible;
+    if (!enabled) continue;
+    const op = node?.op ?? other.opName;
+    if (op && changesGeometry(op)) return true;
+  }
+  if (doc.order.length > 0) {
+    const units = parseBackboneUnits(doc);
+    if (layers.rootPaintNode !== null) {
+      const unit = findUnitForNode(units, layers.rootPaintNode);
+      if (unit) return hasDownstreamGeometry(units, doc, unit.index + 1);
+    }
+    return hasDownstreamGeometry(units, doc, 0);
+  }
+  return false;
+}
+
+/** 画素・画像レイヤー・背景への描画ルーティングの拒否理由。 */
 export type PaintLayerBlockReason =
-  'notPixel' | 'locked' | 'hidden' | 'downstreamGeometry' | 'resizedGroupAncestor';
+  | 'notPixel'
+  | 'locked'
+  | 'hidden'
+  | 'downstreamGeometry'
+  | 'resizedGroupAncestor'
+  | 'backgroundPaintDisabled';
+
+export type PaintTargetDecision =
+  | { ok: true; target: EditPaintTargetDto; targetLayer: number | null }
+  | { ok: false; reason: PaintLayerBlockReason };
 
 export type PaintLayerDecision =
   { ok: true; targetLayer: number | null } | { ok: false; reason: PaintLayerBlockReason };
 
 /**
- * ペン・消しゴム・塗りつぶしの描画先を決定・検証する。
- * - 非レイヤー文書：`{ ok: true, targetLayer: null }`（M21 までの挙動を 100% 維持）
- * - レイヤー文書：選択中レイヤーを Rust `paint_on_layer` と同一規則で検証し、`targetLayer: null` へは絶対にフォールバックしない
+ * ペン・柔らかい筆・消しゴム・塗りつぶし・グラデーション・修正の描画先（`EditPaintTargetDto`）を決定・検証する（M23 段 4・段 5）。
+ * - 非レイヤー文書：`{ type: 'backboneTail' }`（背骨末尾互換）
+ * - レイヤー文書で `selectedLayerId === null`：`{ type: 'background' }`（`ParsedTree.root_paint_node` 吸収。無効化中・下流幾何あり時は拒否）
+ * - レイヤー文書で選択中レイヤー：`LayerKind::Pixel`・`LayerKind::Image` のみ許可し、ロック・非表示・下流幾何・拡大縮小済み親グループを検証
  */
-export function canPaintOnSelectedLayer(
+export function resolvePaintTarget(
   layers: EditLayerTreeDto | null | undefined,
   doc: EditorDoc,
   selectedLayerId: number | null,
-): PaintLayerDecision {
+): PaintTargetDecision {
   if (!isLayerDocument(layers)) {
-    return { ok: true, targetLayer: null };
+    return { ok: true, target: { type: 'backboneTail' }, targetLayer: null };
   }
   const tree = layers!;
+  if (selectedLayerId === null) {
+    if (tree.rootPaintNode !== null) {
+      const rpNode = doc.nodes[tree.rootPaintNode];
+      if (rpNode && !rpNode.enabled) {
+        return { ok: false, reason: 'backgroundPaintDisabled' };
+      }
+    }
+    if (hasDownstreamGeometryForBackground(tree, doc)) {
+      return { ok: false, reason: 'downstreamGeometry' };
+    }
+    return { ok: true, target: { type: 'background' }, targetLayer: null };
+  }
   const layer = findLayer(tree, selectedLayerId);
-  if (!layer || layer.standalone || layer.kind !== 'pixel') {
+  if (!layer || layer.standalone || (layer.kind !== 'pixel' && layer.kind !== 'image')) {
     return { ok: false, reason: 'notPixel' };
   }
   if (isEffectivelyLocked(tree, layer)) {
@@ -229,7 +285,19 @@ export function canPaintOnSelectedLayer(
   if (ancestorIsolatedGroupInfo(tree, layer).hasResizedAncestor) {
     return { ok: false, reason: 'resizedGroupAncestor' };
   }
-  return { ok: true, targetLayer: layer.id };
+  return { ok: true, target: { type: 'layer', node: layer.id }, targetLayer: layer.id };
+}
+
+/**
+ * 描画先レイヤーの検証（`resolvePaintTarget` の互換ラッパ）。
+ */
+export function canPaintOnSelectedLayer(
+  layers: EditLayerTreeDto | null | undefined,
+  doc: EditorDoc,
+  selectedLayerId: number | null,
+): PaintLayerDecision {
+  const res = resolvePaintTarget(layers, doc, selectedLayerId);
+  return res.ok ? { ok: true, targetLayer: res.targetLayer } : res;
 }
 
 /**

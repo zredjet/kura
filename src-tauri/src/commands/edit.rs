@@ -26,8 +26,8 @@ use kura_core::edit::editor::{
     ImageCompareView, ImageNodeInfo, ImageViewInfo, ImageViewport, LayerImportWarning,
     LayerInterpolation, LayerKind, LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary,
     LayerThumbInfo, LayerThumbOutcome, LayerTree, MaskViewInfo, MaskViewOutcome, NodeSummary,
-    OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled, SaveMode, SaveStarted,
-    SelectionCombineMode, SelectionOp, SelectionOpOutcome, SelectionRefineSummary,
+    OpenRequest, Opened, PaintTarget, Problem, ProblemCode, Rejected, Sampled, SaveMode,
+    SaveStarted, SelectionCombineMode, SelectionOp, SelectionOpOutcome, SelectionRefineSummary,
     SelectionSummary, SourceInfo, Status, Step, StepOutcome, UnmanagedColorProfile, VersionSummary,
     ViewInfo, ViewOutcome, Viewport,
 };
@@ -375,6 +375,35 @@ impl From<EditViewportDto> for Viewport {
     }
 }
 
+/// 描画・修正の書き込み先（`EditStepDto::Paint` / `EditStepDto::PaintStream`。M23 段 4）。
+/// 内部タグ付きの単位変種でも未知項目を拒めるよう `{}` 形にする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditPaintTargetDto {
+    /// 背骨末尾互換（従来の `targetLayer` 省略相当）。
+    BackboneTail {},
+    /// 背景（`ParsedTree.root_paint_node`）への非破壊描画・修正。
+    Background {},
+    /// 指定した画素・画像レイヤーの代表ノード ID。
+    Layer { node: u32 },
+}
+
+impl Default for EditPaintTargetDto {
+    fn default() -> Self {
+        Self::BackboneTail {}
+    }
+}
+
+impl From<EditPaintTargetDto> for PaintTarget {
+    fn from(t: EditPaintTargetDto) -> Self {
+        match t {
+            EditPaintTargetDto::BackboneTail {} => Self::BackboneTail,
+            EditPaintTargetDto::Background {} => Self::Background,
+            EditPaintTargetDto::Layer { node } => Self::Layer(NodeId(node)),
+        }
+    }
+}
+
 /// 手 1 つ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(
@@ -403,14 +432,27 @@ pub enum EditStepDto {
     Redo,
     /// まとめている途中の手を閉じる（blur・Enter）。
     Seal,
-    /// 描画の動作（`paint.actions` の要素）を 1 手で足す：
-    /// `targetLayer` 省略時は背骨末尾互換、指定時は対象画素レイヤーへ逆写像・追記／追加（M22 段 2）。
+    /// 描画・修正の動作（`paint.actions` の要素）を 1 手で確定適用する：
+    /// `target` で背骨末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
+    /// 旧 `targetLayer` も後方互換で受け付けるが、`target` との同時指定は拒否する。
     Paint {
         #[specta(type = Vec<JsonValue>)]
         actions: Vec<serde_json::Value>,
         #[serde(default)]
         #[specta(optional)]
         target_layer: Option<u32>,
+        #[serde(default)]
+        #[specta(optional)]
+        target: Option<EditPaintTargetDto>,
+    },
+    /// 描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
+    /// ポインタ離上時は `CommitPreview { mode: "step" }` で 1 手確定、中止時は `CancelPreview` で 0 汚染破棄する。
+    PaintStream {
+        #[specta(type = Vec<JsonValue>)]
+        actions: Vec<serde_json::Value>,
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditPaintTargetDto,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
     /// 写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
@@ -925,9 +967,11 @@ impl From<EditHandleModeDto> for HandleMode {
     }
 }
 
-impl From<EditStepDto> for Step {
-    fn from(s: EditStepDto) -> Self {
-        match s {
+impl TryFrom<EditStepDto> for Step {
+    type Error = AppError;
+
+    fn try_from(s: EditStepDto) -> Result<Self, AppError> {
+        let step = match s {
             EditStepDto::Commit { edit, mode } => Self::Commit { edit, mode },
             EditStepDto::Preview { edit } => Self::Preview { edit },
             EditStepDto::CommitPreview { mode } => Self::CommitPreview { mode },
@@ -938,9 +982,27 @@ impl From<EditStepDto> for Step {
             EditStepDto::Paint {
                 actions,
                 target_layer,
-            } => Self::Paint {
+                target,
+            } => {
+                let resolved = match (target, target_layer) {
+                    (Some(_), Some(_)) => {
+                        return Err(AppError::new(
+                            AppErrorCode::Invalid,
+                            "target と targetLayer は同時に指定できません",
+                        ));
+                    }
+                    (Some(t), None) => t.into(),
+                    (None, Some(node)) => PaintTarget::Layer(NodeId(node)),
+                    (None, None) => PaintTarget::BackboneTail,
+                };
+                Self::Paint {
+                    actions,
+                    target: resolved,
+                }
+            }
+            EditStepDto::PaintStream { actions, target } => Self::PaintStream {
                 actions,
-                target_layer: target_layer.map(NodeId),
+                target: target.into(),
             },
             EditStepDto::Handle { handle, node, mode } => Self::Handle {
                 handle: handle.into(),
@@ -1123,7 +1185,8 @@ impl From<EditStepDto> for Step {
                 layers: layers.into_iter().map(NodeId).collect(),
             },
             EditStepDto::FlattenLayers => Self::FlattenLayers,
-        }
+        };
+        Ok(step)
     }
 }
 
@@ -2160,6 +2223,8 @@ pub struct EditLayerSummaryDto {
     pub offset: EditPointDto,
     pub width: Option<u64>,
     pub height: Option<u64>,
+    /// 枝出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    pub format: Option<String>,
     pub op_node: Option<u32>,
     pub op_name: Option<String>,
     pub mask_node: Option<u32>,
@@ -2193,6 +2258,7 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             },
             width: l.width,
             height: l.height,
+            format: l.format,
             op_node: l.op_node.map(|n| n.0),
             op_name: l.op_name,
             mask_node: l.mask_node.map(|n| n.0),
@@ -2206,11 +2272,17 @@ impl From<LayerSummary> for EditLayerSummaryDto {
     }
 }
 
-/// 画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2）。
+/// 画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2・M23 段 4）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditLayerTreeDto {
     pub root_input: PortRef,
+    /// 背景（`root_input`）直後に接続された非破壊描画・修正ノード ID（存在しなければ `null`）。
+    pub root_paint_node: Option<u32>,
+    /// 背景（`root_input`）がアルファチャンネルを持つか（不透明背景で消しゴム警告を出す判定用）。
+    pub root_has_alpha: bool,
+    /// 背景（`root_input`）の画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    pub root_format: Option<String>,
     pub canvas_width: u64,
     pub canvas_height: u64,
     pub layers: Vec<EditLayerSummaryDto>,
@@ -2220,6 +2292,9 @@ impl From<LayerTree> for EditLayerTreeDto {
     fn from(t: LayerTree) -> Self {
         Self {
             root_input: t.root_input,
+            root_paint_node: t.root_paint_node.map(|n| n.0),
+            root_has_alpha: t.root_has_alpha,
+            root_format: t.root_format,
             canvas_width: t.canvas.0,
             canvas_height: t.canvas.1,
             layers: t.layers.into_iter().map(Into::into).collect(),
@@ -2931,7 +3006,10 @@ pub async fn edit_step(
     let lib = state.session()?;
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
-        let steps = steps.into_iter().map(Into::into).collect();
+        let steps = steps
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<Step>, AppError>>()?;
         Ok(editor::step(&env, &session, steps, &viewport.into())?.into())
     })
     .await
@@ -4026,7 +4104,11 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(steps.len(), 11);
-        let steps: Vec<Step> = steps.into_iter().map(Into::into).collect();
+        let steps: Vec<Step> = steps
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert!(matches!(
             &steps[0],
             Step::Commit {
@@ -4044,7 +4126,7 @@ mod tests {
             &steps[7],
             Step::Paint {
                 actions,
-                target_layer: None,
+                target: PaintTarget::BackboneTail,
             } if actions.len() == 1
         ));
         assert_eq!(
@@ -4823,10 +4905,13 @@ mod tests {
         .unwrap();
         assert_eq!(steps.len(), 8);
         assert!(matches!(
-            Step::from(steps[0].clone()),
+            Step::try_from(steps[0].clone()).unwrap(),
             Step::ApplySelectionAdjust { at: Some(0), .. }
         ));
-        assert!(matches!(Step::from(steps[6].clone()), Step::UnifiedUndo));
+        assert!(matches!(
+            Step::try_from(steps[6].clone()).unwrap(),
+            Step::UnifiedUndo
+        ));
 
         let node_json = serde_json::to_value(EditNodeDto::from(NodeSummary {
             id: NodeId(3),
@@ -4912,7 +4997,11 @@ mod tests {
             { "type": "duplicateLayer", "layer": 2 }
         ]))
         .unwrap();
-        let converted: Vec<Step> = steps.into_iter().map(Into::into).collect();
+        let converted: Vec<Step> = steps
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert_eq!(converted.len(), 22);
         assert!(matches!(
             &converted[8],
@@ -4951,7 +5040,7 @@ mod tests {
         assert!(matches!(
             &converted[16],
             Step::Paint {
-                target_layer: Some(NodeId(2)),
+                target: PaintTarget::Layer(NodeId(2)),
                 ..
             }
         ));
@@ -4989,5 +5078,118 @@ mod tests {
         assert_eq!(psd_json["sizeBytes"], json!(12345));
         assert_eq!(psd_json["depth"], json!(16));
         assert_eq!(psd_json["layerCount"], json!(8));
+    }
+
+    /// M23 段 4：`EditPaintTargetDto`・`EditStepDto::{Paint, PaintStream}`・同時指定拒否・`EditLayerTreeDto` 新規項目の変換。
+    #[test]
+    fn m23_stage4_paint_target_stream_and_layer_tree_dtos() {
+        let ok_steps: Vec<EditStepDto> = serde_json::from_value(json!([
+            { "type": "paint", "actions": [] },
+            { "type": "paint", "actions": [], "targetLayer": 7 },
+            { "type": "paint", "actions": [], "target": { "type": "backboneTail" } },
+            { "type": "paint", "actions": [], "target": { "type": "background" } },
+            { "type": "paint", "actions": [], "target": { "type": "layer", "node": 9 } },
+            { "type": "paintStream", "actions": [] },
+            { "type": "paintStream", "actions": [], "target": { "type": "background" } },
+            { "type": "paintStream", "actions": [], "target": { "type": "layer", "node": 11 } },
+        ]))
+        .unwrap();
+        let converted: Vec<Step> = ok_steps
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(matches!(
+            converted[0],
+            Step::Paint {
+                target: PaintTarget::BackboneTail,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[1],
+            Step::Paint {
+                target: PaintTarget::Layer(NodeId(7)),
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[2],
+            Step::Paint {
+                target: PaintTarget::BackboneTail,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[3],
+            Step::Paint {
+                target: PaintTarget::Background,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[4],
+            Step::Paint {
+                target: PaintTarget::Layer(NodeId(9)),
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[5],
+            Step::PaintStream {
+                target: PaintTarget::BackboneTail,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[6],
+            Step::PaintStream {
+                target: PaintTarget::Background,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[7],
+            Step::PaintStream {
+                target: PaintTarget::Layer(NodeId(11)),
+                ..
+            }
+        ));
+
+        // target と targetLayer の同時指定は Invalid で拒否
+        let conflict: EditStepDto = serde_json::from_value(json!({
+            "type": "paint",
+            "actions": [],
+            "targetLayer": 2,
+            "target": { "type": "background" }
+        }))
+        .unwrap();
+        let err = Step::try_from(conflict).unwrap_err();
+        assert_eq!(err.code, AppErrorCode::Invalid);
+
+        // 単位変種への未知項目も deny_unknown_fields で拒否
+        assert!(
+            serde_json::from_value::<EditPaintTargetDto>(json!({
+                "type": "background",
+                "extra": 1
+            }))
+            .is_err()
+        );
+
+        let tree_json = serde_json::to_value(EditLayerTreeDto::from(LayerTree {
+            root_input: PortRef::Input {
+                id: kura_engine::doc::InputId(0),
+            },
+            root_paint_node: Some(NodeId(4)),
+            root_has_alpha: false,
+            root_format: Some("rgb8".into()),
+            canvas: (1920, 1080),
+            layers: Vec::new(),
+        }))
+        .unwrap();
+        assert_eq!(tree_json["rootInput"], json!({ "from": "input", "id": 0 }));
+        assert_eq!(tree_json["rootPaintNode"], json!(4));
+        assert_eq!(tree_json["rootHasAlpha"], json!(false));
+        assert_eq!(tree_json["rootFormat"], json!("rgb8"));
     }
 }

@@ -3466,6 +3466,13 @@ pub(super) fn unified_undo(
     vp: &ImageViewport,
 ) -> Result<Vec<NodeId>, EditorError> {
     st.selection.provisional = None;
+    st.paint_stream = None;
+    if st.session.cancel_preview().is_some() {
+        editor
+            .runtime
+            .preview(|e| ensure_plan(e, st).map_err(EngineError::Invalid))
+            .map_err(|e| EditorError::from_engine("仮の状態を取り消せません", e))?;
+    }
     while let Some(entry) = st.selection.timeline_undo.pop_back() {
         match entry {
             TimelineEntry::Selection {
@@ -3578,6 +3585,13 @@ pub(super) fn unified_redo(
     vp: &ImageViewport,
 ) -> Result<Vec<NodeId>, EditorError> {
     st.selection.provisional = None;
+    st.paint_stream = None;
+    if st.session.cancel_preview().is_some() {
+        editor
+            .runtime
+            .preview(|e| ensure_plan(e, st).map_err(EngineError::Invalid))
+            .map_err(|e| EditorError::from_engine("仮の状態を取り消せません", e))?;
+    }
     while let Some(entry) = st.selection.timeline_redo.pop() {
         match entry {
             TimelineEntry::Selection {

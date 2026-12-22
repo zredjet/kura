@@ -1961,7 +1961,7 @@ mod tests {
             &s,
             vec![Step::Paint {
                 actions: vec![stroke],
-                target_layer: Some(pixel_layer),
+                target: kura_core::edit::editor::PaintTarget::Layer(pixel_layer),
             }],
             &Viewport::whole(),
         )

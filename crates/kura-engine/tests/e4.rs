@@ -1387,7 +1387,12 @@ fn appended_in_executor_equals_full() {
                     .unwrap();
             }
             let paint = g
-                .push_linear("paint.actions", 1, json!({ "actions": actions[..k0] }), 0)
+                .push_linear(
+                    "paint.actions",
+                    op.version(),
+                    json!({ "actions": actions[..k0] }),
+                    0,
+                )
                 .unwrap();
             if chain {
                 g.push_linear("image.flip", 1, json!({ "axis": "horizontal" }), 0)

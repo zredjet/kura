@@ -657,6 +657,8 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
       if (c.mode === 'multipleOf') return t.canvasMultiple(formatCount(c.n));
       return t.canvasModes[c.mode];
     }
+    case 'strokes':
+      return Array.isArray(value) ? t.strokeCount(formatCount(value.length)) : null;
     case 'eqBands':
       return Array.isArray(value) ? t.bandCount(formatCount(value.length)) : null;
     case 'curve':

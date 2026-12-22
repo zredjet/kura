@@ -127,9 +127,15 @@ describe('画像エディタの画面', () => {
     expect(screen.getByText('hero.png')).toBeInTheDocument();
     expect(screen.getByText(t.unsaved)).toBeInTheDocument();
     expect(screen.getByText(`${t.size('64', '32')} · PNG`)).toBeInTheDocument();
-    const pen = screen.getByRole('button', { name: t.withKey(t.toolNames.pen, 'B') });
-    expect(pen).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: t.withKey(t.toolNames.fill, 'G') }));
+    const brush = screen.getByRole('button', {
+      name: t.selection.groupButtonLabel(t.toolGroups.brush, t.toolNames.softBrush, 'B'),
+    });
+    expect(brush).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: t.selection.groupButtonLabel(t.toolGroups.paintFill, t.toolNames.fill, 'G'),
+      }),
+    );
     expect(useToolStore.getState().tool).toBe('fill');
     expect(screen.getByLabelText(t.tolerance)).toBeInTheDocument();
     expect(screen.getByText('200%')).toBeInTheDocument();
@@ -147,7 +153,7 @@ describe('画像エディタの画面', () => {
 
   it('筆の大きさの欄を空にしても 1 に戻さず、範囲の外は離したときに収める', () => {
     openState();
-    useToolStore.setState({ size: 16 });
+    useToolStore.setState({ tool: 'pen', size: 16 });
     render(<Editor />);
     const size = screen.getByRole('spinbutton', { name: t.brushSize });
     fireEvent.change(size, { target: { value: '' } });

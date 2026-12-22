@@ -53,7 +53,8 @@ fn quick_writes_a_record_for_every_nfr() {
             ["pass", "fail", "record", "out_of_scope", "skip", "busy"].contains(&verdict),
             "{r}"
         );
-        // 決めた範囲の外（NFR-12 の 32px より太い筆・NFR-11 の減色とレート変換のプレビュー）の時間は、達成・未達にしない（ADR-154。
+        // 決めた範囲の外（NFR-12 のドット筆 `stroke-*` の 32px より太い筆・M23 修復 128px の参考記録・
+        // NFR-11 の減色とレート変換のプレビュー）の時間は、達成・未達にしない（ADR-154・ADR-266・ADR-267。
         // 同じケースの正しさの照らし（NFR-16）は判定する）
         let case = r["case"].as_str().unwrap();
         let px = case
@@ -61,7 +62,8 @@ fn quick_writes_a_record_for_every_nfr() {
             .and_then(|c| c.rsplit('-').next())
             .and_then(|n| n.parse::<u32>().ok());
         let outside = matches!(r["nfr"].as_u64(), Some(11 | 12))
-            && (px.is_some_and(|px| px > 32)
+            && ((case.starts_with("stroke-") && px.is_some_and(|px| px > 32))
+                || case == "heal-spot-24mp-128px"
                 || case == "pixel-convert-indexed8"
                 || case == "audio-resample"
                 || case.ends_with("-gain-resample")

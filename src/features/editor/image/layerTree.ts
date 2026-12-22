@@ -18,7 +18,7 @@ import type {
 } from '../../../ipc/edit';
 import type { EditorDoc } from '../editorStore';
 import { opName, summarizeNode } from '../opsCatalog';
-import { findLayer } from './layerTransform';
+import { findLayer, isLayerDocument } from './layerTransform';
 
 const t = ja.editor;
 
@@ -199,13 +199,23 @@ export function buildVisibleLayerRows(
   return out;
 }
 
-/** 選択レイヤーの直上（同じ鎖の `indexInChain + 1`）を挿入先として返す。未選択時は Root 末尾。 */
+/**
+ * 選択レイヤーの直上（同じ鎖の `indexInChain + 1`）を挿入先として返す。
+ * 「背景」行を明示選択中（`backgroundSelected && selectedId === null`）のレイヤー文書では背景直上（Root 先頭 `at: 0`）、
+ * 未選択時は Root 末尾（`at: null`）。
+ */
 export function insertTargetAboveLayer(
   layers: EditLayerTreeDto | null | undefined,
   selectedId: number | null,
+  backgroundSelected = false,
 ): { target: EditChainTargetDto; at: number | null } {
   const selected = findLayer(layers, selectedId);
-  if (!selected) return { target: { type: 'root' }, at: null };
+  if (!selected) {
+    if (backgroundSelected && isLayerDocument(layers)) {
+      return { target: { type: 'root' }, at: 0 };
+    }
+    return { target: { type: 'root' }, at: null };
+  }
   return { target: selected.chain, at: selected.indexInChain + 1 };
 }
 

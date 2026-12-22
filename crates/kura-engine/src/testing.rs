@@ -10,6 +10,7 @@ pub mod m19_args;
 pub mod m20_args;
 pub mod m21_args;
 pub mod m22_args;
+pub mod m23_args;
 pub mod platform;
 pub mod preview;
 pub mod psd_layers_fuzz;
@@ -24,6 +25,7 @@ pub use m19_args::fuzz_m19_args;
 pub use m20_args::fuzz_m20_args;
 pub use m21_args::fuzz_m21_args;
 pub use m22_args::fuzz_m22_args;
+pub use m23_args::fuzz_m23_args;
 pub use platform::{FakePlatformDecoder, FakePlatformEncoder};
 pub use psd_layers_fuzz::fuzz_psd_layers;
 pub use source::SyntheticSource;
@@ -2183,9 +2185,20 @@ mod tests {
                 .as_array()
                 .is_some_and(|a| a.len() >= 2)
             {
-                let g = single_node_graph("paint.actions", 1, ex.params.clone()).unwrap();
+                let g =
+                    single_node_graph("paint.actions", op.version(), ex.params.clone()).unwrap();
                 let raw = g.to_canonical_json().unwrap();
                 assert_eq!(fuzz_document(&raw), Ok(()), "{}", ex.name);
+                // v1 互換動作だけの例は v1 からの追記（自動昇格）でも一致することを確認
+                let v1_only = ex.params["actions"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .all(|x| matches!(x["type"].as_str(), Some("stroke" | "fill")))
+                });
+                if v1_only {
+                    let g1 = single_node_graph("paint.actions", 1, ex.params.clone()).unwrap();
+                    let raw1 = g1.to_canonical_json().unwrap();
+                    assert_eq!(fuzz_document(&raw1), Ok(()), "{} (v1)", ex.name);
+                }
                 checked += 1;
             }
         }
