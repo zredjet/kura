@@ -19,13 +19,22 @@ import { CombineIntersectIcon } from '../../../components/icons/CombineIntersect
 import { CombineReplaceIcon } from '../../../components/icons/CombineReplaceIcon';
 import { CombineSubtractIcon } from '../../../components/icons/CombineSubtractIcon';
 import { LinkIcon } from '../../../components/icons/LinkIcon';
+import { LiquifyBloatIcon } from '../../../components/icons/LiquifyBloatIcon';
+import { LiquifyIcon } from '../../../components/icons/LiquifyIcon';
+import { LiquifyPinchIcon } from '../../../components/icons/LiquifyPinchIcon';
+import { LiquifyPushIcon } from '../../../components/icons/LiquifyPushIcon';
+import { LiquifyReconstructIcon } from '../../../components/icons/LiquifyReconstructIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
-import type { EditLayerInterpolationDto, EditSelectionCombineDto } from '../../../ipc/edit';
+import type {
+  EditLayerInterpolationDto,
+  EditPerspectiveModeDto,
+  EditSelectionCombineDto,
+} from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
@@ -51,11 +60,13 @@ import {
   applySelectionRefine,
   cancelCrop,
   cancelFreeTransform,
+  cancelPerspective,
   cancelSelectionRefine,
   cancelWhiteBalancePick,
   clearSelection,
   confirmCrop,
   confirmFreeTransform,
+  confirmPerspective,
   invertSelection,
   isMultiFrameImage,
   openAddImageLayerPicker,
@@ -70,14 +81,18 @@ import {
   stepEditorFrame,
   stopMaskPaintMode,
   switchFreeTransformMode,
+  switchPerspectiveMode,
   syncStageFocus,
   targetPixelFormat,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
   updateColorRangeSliders,
   updateFreeTransformField,
+  updatePerspectiveSliders,
   useImageStore,
 } from './imageStore';
+import { LiquifyDetailPopover } from './LiquifyDetailPopover';
+import { PerspectiveDetailPopover } from './PerspectiveDetailPopover';
 import { TransformDetailPopover } from './TransformDetailPopover';
 import {
   LAYER_DIM_MAX,
@@ -92,6 +107,7 @@ import {
   BRUSH_MIN,
   GRADIENT_KINDS,
   isSelectionTool,
+  LIQUIFY_SUBTOOLS,
   SELECTION_COMBINE_MODES,
   SOFT_BRUSH_MAX,
   SOFT_BRUSH_MIN,
@@ -107,6 +123,7 @@ import {
   type ToneRange,
   useToolStore,
 } from './toolStore';
+import type { LiquifySubtool } from './liquifyStream';
 
 const t = ja.editor;
 
@@ -132,6 +149,7 @@ function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number
  */
 function NumberField({
   label,
+  ariaLabel,
   title,
   value,
   min,
@@ -146,6 +164,8 @@ function NumberField({
   onSeal,
 }: {
   label: string;
+  /** 可視ラベルに単位を含めない場合に単位付きのアクセシブル名を明示する。 */
+  ariaLabel?: string;
   title?: string;
   value: number;
   min: number;
@@ -178,6 +198,7 @@ function NumberField({
       </label>
       <NumberInput
         id={id}
+        ariaLabel={ariaLabel}
         className={inputClass}
         value={value}
         min={min}
@@ -1591,10 +1612,174 @@ function FreeTransformGroup() {
   );
 }
 
+/** 遠近の補正（⇧C）の下部ガラスカプセル（M24 段 6。承認モック `ImageTransform.html` 準拠）。 */
+function PerspectiveGroup() {
+  const persp = useImageStore((s) => s.perspective);
+  const slidersTabRef = useRef<HTMLButtonElement>(null);
+  const quadTabRef = useRef<HTMLButtonElement>(null);
+
+  if (!persp) return null;
+
+  const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (isImeKey(e)) return;
+    let next: EditPerspectiveModeDto | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = persp.mode === 'sliders' ? 'quad' : 'sliders';
+    } else if (e.key === 'Home') {
+      next = 'sliders';
+    } else if (e.key === 'End') {
+      next = 'quad';
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    switchPerspectiveMode(next);
+    (next === 'sliders' ? slidersTabRef : quadTabRef).current?.focus();
+  };
+
+  return (
+    <>
+      <div
+        className={styles.segmented}
+        role="tablist"
+        aria-label={t.transform.perspModeGroup}
+        data-key-owner="true"
+      >
+        <button
+          ref={slidersTabRef}
+          type="button"
+          role="tab"
+          aria-selected={persp.mode === 'sliders'}
+          tabIndex={persp.mode === 'sliders' ? 0 : -1}
+          data-key-owner="true"
+          className={styles.segButton}
+          onClick={() => switchPerspectiveMode('sliders')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.perspModeSliders}
+        </button>
+        <button
+          ref={quadTabRef}
+          type="button"
+          role="tab"
+          aria-selected={persp.mode === 'quad'}
+          tabIndex={persp.mode === 'quad' ? 0 : -1}
+          data-key-owner="true"
+          className={styles.segButton}
+          onClick={() => switchPerspectiveMode('quad')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.perspModeQuad}
+        </button>
+      </div>
+
+      {persp.mode === 'sliders' ? (
+        <>
+          <NumberField
+            label={t.transform.perspVertical}
+            value={persp.vertical}
+            min={-100}
+            max={100}
+            step={1}
+            integer={false}
+            compact
+            onChange={(v) => updatePerspectiveSliders({ vertical: v })}
+          />
+          <NumberField
+            label={t.transform.perspHorizontal}
+            value={persp.horizontal}
+            min={-100}
+            max={100}
+            step={1}
+            integer={false}
+            compact
+            onChange={(v) => updatePerspectiveSliders({ horizontal: v })}
+          />
+        </>
+      ) : (
+        <span className={styles.capHint}>{t.transform.perspQuadHint}</span>
+      )}
+
+      <PerspectiveDetailPopover />
+
+      <button type="button" className={styles.capBtn} onClick={() => cancelPerspective()}>
+        {t.transform.cancel}
+      </button>
+      <button
+        type="button"
+        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        onClick={() => confirmPerspective()}
+      >
+        {t.transform.apply}
+      </button>
+    </>
+  );
+}
+
+const LIQUIFY_ICONS: Record<LiquifySubtool, ReactNode> = {
+  push: <LiquifyPushIcon size={14} />,
+  bloat: <LiquifyBloatIcon size={14} />,
+  pinch: <LiquifyPinchIcon size={14} />,
+  twirl: <LiquifyIcon size={14} />,
+  reconstruct: <LiquifyReconstructIcon size={14} />,
+};
+
+/** ゆがみ（Y）の下部ガラスカプセル（5 道具アイコンセグメント・大きさ・強さ・［詳細 ▾］。M24 段 6）。 */
+function LiquifyGroup() {
+  const subtool = useToolStore((s) => s.liquifySubtool);
+  const size = useToolStore((s) => s.liquifySize);
+  const strength = useToolStore((s) => s.liquifyStrength);
+  const tools = useToolStore.getState();
+
+  return (
+    <>
+      <div className={styles.iconSeg} role="group" aria-label={t.transform.liquifyToolsLabel}>
+        {LIQUIFY_SUBTOOLS.map((id) => {
+          const label = t.transform.liquifySubtools[id];
+          const title = id === 'twirl' ? t.transform.liquifyTwirlTitle : label;
+          return (
+            <button
+              key={id}
+              type="button"
+              className={styles.iconSegBtn}
+              aria-label={label}
+              title={title}
+              aria-pressed={subtool === id}
+              onClick={() => tools.setLiquifySubtool(id)}
+            >
+              {LIQUIFY_ICONS[id]}
+            </button>
+          );
+        })}
+      </div>
+      <NumberField
+        label={t.transform.liquifySize}
+        ariaLabel={t.transform.liquifySizeLabel}
+        title={t.transform.liquifySizeLabel}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setLiquifySize}
+      />
+      <NumberField
+        label={t.transform.liquifyStrength}
+        value={strength}
+        min={1}
+        max={100}
+        compact
+        unit="%"
+        onChange={tools.setLiquifyStrength}
+      />
+      <LiquifyDetailPopover />
+    </>
+  );
+}
+
 /**
  * 下のガラスのカプセル（再生バーの位置。M21 案 2A コンテキスト 2 段構成）：
- * - 上段（選択範囲あり・切り抜き／WB スポイト外のときのみ）：選択アクション帯（調整・効果 / 塗る / 消す / 切り抜く｜整える / 反転 / 解除）
- * - 下段：今の道具の設定（選択 7 道具では左に組み合わせ 4 択・中央に道具別設定・右端に［覆い］(Q)）
+ * - 上段（選択範囲あり・切り抜き／自由変形・ワープ／遠近の補正／WB スポイト外のときのみ）：選択アクション帯（調整・効果 / 塗る / 消す / 変形 / 切り抜く｜整える / 反転 / 解除）
+ * - 下段：今の道具の設定（選択 7 道具・ゆがみ等では選択あり時に右端へ［覆い］(Q) を同居、遠近の補正中は覆いトグルも抑止）
  */
 export function ToolSettings() {
   const tool = useToolStore((s) => s.tool);
@@ -1615,6 +1800,7 @@ export function ToolSettings() {
   const colorSpace = view?.colorSpace ?? 'srgb';
   const crop = useImageStore((s) => s.crop);
   const freeTransform = useImageStore((s) => s.freeTransform);
+  const perspective = useImageStore((s) => s.perspective);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const selection = useImageStore((s) => s.selection);
@@ -1629,17 +1815,21 @@ export function ToolSettings() {
     hasSelection &&
     crop === null &&
     freeTransform === null &&
+    perspective === null &&
     wbPick === null &&
     maskPaintMode === null;
   const showOverlayToggle =
     !multiFrame &&
     crop === null &&
+    perspective === null &&
     wbPick === null &&
     maskPaintMode === null &&
     (isSelectionTool(tool) || hasSelection);
 
   const freeTransformActive = freeTransform !== null;
   const freeTransformMode = freeTransform?.mode ?? null;
+  const perspectiveActive = perspective !== null;
+  const perspectiveMode = perspective?.mode ?? null;
 
   // 狭窓（960×600）で 2 行折り返しや選択 2 段カプセルになっても .floatingEditor / .opening と物理非衝突を保つ（M23 段 5 M5b）
   useLayoutEffect(() => {
@@ -1663,7 +1853,14 @@ export function ToolSettings() {
       window.removeEventListener('resize', syncDodge);
       stage.style.removeProperty('--capsule-dodge-bottom');
     };
-  }, [showActionRow, tool, freeTransformActive, freeTransformMode]);
+  }, [
+    showActionRow,
+    tool,
+    freeTransformActive,
+    freeTransformMode,
+    perspectiveActive,
+    perspectiveMode,
+  ]);
 
   const shapeHint =
     tool === 'selectRect'
@@ -1732,17 +1929,14 @@ export function ToolSettings() {
               </>
             )}
           </>
+        ) : perspective ? (
+          <PerspectiveGroup />
         ) : (
           <>
             {tool !== 'crop' && <FrameGroup />}
             {tool === 'move' && <MoveGroup />}
             {tool === 'crop' && <CropGroup />}
-            {tool === 'perspective' && (
-              <span className={styles.hint}>{t.transform.stage6PerspectiveHint}</span>
-            )}
-            {tool === 'liquify' && (
-              <span className={styles.hint}>{t.transform.stage6LiquifyHint}</span>
-            )}
+            {tool === 'liquify' && <LiquifyGroup />}
 
             {(tool === 'selectRect' ||
               tool === 'selectEllipse' ||

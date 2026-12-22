@@ -22,6 +22,10 @@ export type Quad = readonly [Vec2, Vec2, Vec2, Vec2];
 export const TRANSFORM_COORD_MIN = -4.0;
 export const TRANSFORM_COORD_MAX = 5.0;
 
+/** 遠近の補正（`image.perspective` `quad` モード）の正規化座標下限・上限（Rust `PERSPECTIVE_QUAD_MIN/MAX`）。 */
+export const PERSPECTIVE_QUAD_MIN = -1.0;
+export const PERSPECTIVE_QUAD_MAX = 2.0;
+
 /** 恒等四隅 `[[0, 0], [1, 0], [1, 1], [0, 1]]`。 */
 export const UNIT_QUAD: Quad = [
   [0, 0],
@@ -112,14 +116,28 @@ export function quadOrientation(corners: Quad): -1 | 0 | 1 {
 
 /** 四隅が Rust `validate_quad`（有限・`[-4.0, 5.0]`・厳密凸・非退化）を確実に満たすか。 */
 export function isValidTransformQuad(corners: Quad, requiredOrientation?: -1 | 1): boolean {
+  return isValidQuadInRange(corners, TRANSFORM_COORD_MIN, TRANSFORM_COORD_MAX, requiredOrientation);
+}
+
+/** 遠近の補正 `quad`（4 点正面化）が Rust `validate_quad(-1.0, 2.0)` を確実に満たすか。 */
+export function isValidPerspectiveQuad(quad: Quad, requiredOrientation?: -1 | 1): boolean {
+  return isValidQuadInRange(quad, PERSPECTIVE_QUAD_MIN, PERSPECTIVE_QUAD_MAX, requiredOrientation);
+}
+
+function isValidQuadInRange(
+  corners: Quad,
+  minCoord: number,
+  maxCoord: number,
+  requiredOrientation?: -1 | 1,
+): boolean {
   for (const [x, y] of corners) {
     if (
       !Number.isFinite(x) ||
       !Number.isFinite(y) ||
-      x < TRANSFORM_COORD_MIN ||
-      x > TRANSFORM_COORD_MAX ||
-      y < TRANSFORM_COORD_MIN ||
-      y > TRANSFORM_COORD_MAX
+      x < minCoord ||
+      x > maxCoord ||
+      y < minCoord ||
+      y > maxCoord
     ) {
       return false;
     }
@@ -128,6 +146,61 @@ export function isValidTransformQuad(corners: Quad, requiredOrientation?: -1 | 1
   if (orient === 0) return false;
   if (requiredOrientation !== undefined && orient !== requiredOrientation) return false;
   return true;
+}
+
+/**
+ * 遠近の補正 `quad` 候補が厳密凸・向き維持・`[-1.0, 2.0]` 範囲内かを検証し、
+ * 無効なら直前の有効 `prevQuad` との線分上を二分探索して最遠の有効クアッドを返す。
+ */
+export function clampPerspectiveQuadTransition(prevQuad: Quad, candidateQuad: Quad): Quad {
+  const prevOrient = quadOrientation(prevQuad);
+  const reqOrient = prevOrient !== 0 ? prevOrient : undefined;
+  const ok = (q: Quad): boolean => isValidPerspectiveQuad(q, reqOrient);
+  if (ok(candidateQuad)) return candidateQuad;
+  let lo = 0;
+  let hi = 1;
+  for (let iter = 0; iter < 24; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const test: Quad = [
+      [
+        prevQuad[0][0] + (candidateQuad[0][0] - prevQuad[0][0]) * mid,
+        prevQuad[0][1] + (candidateQuad[0][1] - prevQuad[0][1]) * mid,
+      ],
+      [
+        prevQuad[1][0] + (candidateQuad[1][0] - prevQuad[1][0]) * mid,
+        prevQuad[1][1] + (candidateQuad[1][1] - prevQuad[1][1]) * mid,
+      ],
+      [
+        prevQuad[2][0] + (candidateQuad[2][0] - prevQuad[2][0]) * mid,
+        prevQuad[2][1] + (candidateQuad[2][1] - prevQuad[2][1]) * mid,
+      ],
+      [
+        prevQuad[3][0] + (candidateQuad[3][0] - prevQuad[3][0]) * mid,
+        prevQuad[3][1] + (candidateQuad[3][1] - prevQuad[3][1]) * mid,
+      ],
+    ];
+    if (ok(test)) lo = mid;
+    else hi = mid;
+  }
+  if (lo === 0) return prevQuad;
+  return [
+    [
+      prevQuad[0][0] + (candidateQuad[0][0] - prevQuad[0][0]) * lo,
+      prevQuad[0][1] + (candidateQuad[0][1] - prevQuad[0][1]) * lo,
+    ],
+    [
+      prevQuad[1][0] + (candidateQuad[1][0] - prevQuad[1][0]) * lo,
+      prevQuad[1][1] + (candidateQuad[1][1] - prevQuad[1][1]) * lo,
+    ],
+    [
+      prevQuad[2][0] + (candidateQuad[2][0] - prevQuad[2][0]) * lo,
+      prevQuad[2][1] + (candidateQuad[2][1] - prevQuad[2][1]) * lo,
+    ],
+    [
+      prevQuad[3][0] + (candidateQuad[3][0] - prevQuad[3][0]) * lo,
+      prevQuad[3][1] + (candidateQuad[3][1] - prevQuad[3][1]) * lo,
+    ],
+  ];
 }
 
 /** 正規化四隅 → キャンバスピクセル四隅。 */

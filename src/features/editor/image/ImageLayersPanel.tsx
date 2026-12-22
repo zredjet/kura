@@ -26,6 +26,7 @@ import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { SlidersIcon } from '../../../components/icons/SlidersIcon';
 import { UnlockIcon } from '../../../components/icons/UnlockIcon';
+import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { type MenuEntry, openMenuAt, openMenuBelow } from '../../../components/Menu/menuStore';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerModeDto, EditLayerSummaryDto, EditLayerTreeDto } from '../../../ipc/edit';
@@ -1038,7 +1039,9 @@ export function ImageLayersPanel() {
   const doc = useEditorStore((s) => s.doc);
   const source = useEditorStore((s) => s.source);
   const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+  const warnings = useEditorStore((s) => s.warnings);
   const view = useImageStore((s) => s.view);
+  const hasAssetSettings = useImageStore((s) => s.hasAssetSettings);
   const selection = useImageStore((s) => s.selection);
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const selectedLayerIds = useImageStore((s) => s.selectedLayerIds);
@@ -1280,6 +1283,9 @@ export function ImageLayersPanel() {
     : layers?.rootHasAlpha
       ? t.layers.backgroundMetaAlpha
       : t.layers.backgroundMetaOpaque;
+  const hasMetadataDropped = warnings.some((w) => w.code === 'metadataDropped');
+  const showSpaceResetWarning =
+    Boolean(view?.spaceReset) && (hasMetadataDropped || hasAssetSettings === true);
 
   return (
     <div className={styles.panelPane}>
@@ -1362,6 +1368,16 @@ export function ImageLayersPanel() {
             </li>
           )}
         </ol>
+      )}
+
+      {showSpaceResetWarning && (
+        <div className={styles.spaceResetWarnBox} role="status" data-space-reset-warning="true">
+          <WarningIcon size={14} />
+          <div className={styles.spaceResetWarnCopy}>
+            <p className={styles.spaceResetWarnTitle}>{t.transform.spaceResetPanelTitle}</p>
+            <p className={styles.spaceResetWarnBody}>{t.transform.spaceResetPanelBody}</p>
+          </div>
+        </div>
       )}
 
       <div className={styles.layerAddBar} role="group" aria-label={t.layers.addBarLabel}>

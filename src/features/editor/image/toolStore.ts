@@ -11,6 +11,7 @@ import { create } from 'zustand';
 
 import type {
   EditLayerInterpolationDto,
+  EditLiquifyEdgeDto,
   EditSelectionCombineDto,
   EditSelectionConnectivityDto,
   EditWarpFilterDto,
@@ -22,6 +23,7 @@ import {
   SOFT_BLEND_MODES,
   type SoftBlendMode,
 } from '../../../lib/paint';
+import type { LiquifySubtool, LiquifyTwirlDir } from './liquifyStream';
 import type { Blend, PaintColor } from './stroke';
 
 /** 選択範囲の道具（M21 段 5）。 */
@@ -226,8 +228,23 @@ export const LAYER_INTERPOLATIONS: readonly EditLayerInterpolationDto[] = [
   'nearest',
 ];
 
-/** 自由変形・ワープの補間フィルタ選択肢（M24 段 5）。 */
+/** 自由変形・ワープ・遠近の補正の補間フィルタ選択肢（M24 段 5・段 6）。 */
 export const WARP_FILTERS: readonly EditWarpFilterDto[] = ['lanczos3', 'bilinear', 'nearest'];
+
+/** ゆがみの 5 道具選択肢（M24 段 6）。 */
+export const LIQUIFY_SUBTOOLS: readonly LiquifySubtool[] = [
+  'push',
+  'bloat',
+  'pinch',
+  'twirl',
+  'reconstruct',
+];
+/** ゆがみの渦の向き選択肢（M24 段 6）。 */
+export const LIQUIFY_TWIRL_DIRS: readonly LiquifyTwirlDir[] = ['cw', 'ccw'];
+/** ゆがみの端の扱い選択肢（M24 段 6）。 */
+export const LIQUIFY_EDGES: readonly EditLiquifyEdgeDto[] = ['clamp', 'transparent'];
+/** ゆがみの補間選択肢（高精細／滑らか。M24 段 6）。 */
+export const LIQUIFY_FILTERS: readonly ('lanczos3' | 'bilinear')[] = ['lanczos3', 'bilinear'];
 
 /** ワープ制御格子の分割数選択肢（2×2 / 3×3［既定］ / 4×4。M24 段 5）。 */
 export type WarpGridSize = 2 | 3 | 4;
@@ -302,9 +319,11 @@ export function isPixelBrushTool(tool: EditorTool, eraserMode: EraserMode): bool
   return tool === 'pen' || (tool === 'eraser' && eraserMode === 'pixel') || tool === 'selectBrush';
 }
 
-/** 実寸ブラシ輪郭カーソルを出す道具か。 */
+/** 実寸ブラシ輪郭カーソルを出す道具か（M23 ブラシ／修正＋M24 ゆがみ）。 */
 export function isBrushCursorTool(tool: EditorTool, eraserMode: EraserMode): boolean {
-  return isM23SoftBrushTool(tool, eraserMode) || isPixelBrushTool(tool, eraserMode);
+  return (
+    tool === 'liquify' || isM23SoftBrushTool(tool, eraserMode) || isPixelBrushTool(tool, eraserMode)
+  );
 }
 
 export interface SelectionGroupMemory {
@@ -368,6 +387,22 @@ export interface ToolSettings {
   warpFilter: EditWarpFilterDto;
   /** ワープ制御格子の既定分割数（2 / 3 / 4。M24 段 5）。 */
   warpGridSize: WarpGridSize;
+  /** ゆがみ（Y）の 5 道具（押し出し／膨張／収縮／渦／復元。M24 段 6）。 */
+  liquifySubtool: LiquifySubtool;
+  /** ゆがみ（Y）の渦の向き（時計回り／反時計。M24 段 6）。 */
+  liquifyTwirlDir: LiquifyTwirlDir;
+  /** ゆがみ（Y）のブラシ直径（1〜512 px、既定 72。M24 段 6）。 */
+  liquifySize: number;
+  /** ゆがみ（Y）の強さ（1〜100%、既定 60。M24 段 6）。 */
+  liquifyStrength: number;
+  /** ゆがみ（Y）の硬さ（0〜100%、既定 50。M24 段 6）。 */
+  liquifyHardness: number;
+  /** ゆがみ（Y）の間隔（1〜500%、既定 15。M24 段 6）。 */
+  liquifySpacing: number;
+  /** ゆがみ（Y）の端の扱い（端を延ばす／透明にする。M24 段 6）。 */
+  liquifyEdge: EditLiquifyEdgeDto;
+  /** ゆがみ（Y）の補間フィルタ（滑らか高精細／滑らか。M24 段 6）。 */
+  liquifyFilter: 'lanczos3' | 'bilinear';
   /** 消しゴムの種類（柔らかい／ドット。`Indexed8` では自動でドット扱い）。 */
   eraserMode: EraserMode;
   /** 柔らかい筆・修正ブラシの形（円／四角）。 */
@@ -442,6 +477,16 @@ interface ToolState extends ToolSettings {
   setTransformInterpolation: (interpolation: EditLayerInterpolationDto) => void;
   setWarpFilter: (filter: EditWarpFilterDto) => void;
   setWarpGridSize: (size: WarpGridSize) => void;
+  setLiquifySubtool: (subtool: LiquifySubtool) => void;
+  setLiquifyTwirlDir: (dir: LiquifyTwirlDir) => void;
+  setLiquifySize: (size: number) => void;
+  stepLiquifySize: (dir: -1 | 1) => void;
+  setLiquifyStrength: (strength: number) => void;
+  setLiquifyHardness: (hardness: number) => void;
+  stepLiquifyHardness: (delta: number) => void;
+  setLiquifySpacing: (spacing: number) => void;
+  setLiquifyEdge: (edge: EditLiquifyEdgeDto) => void;
+  setLiquifyFilter: (filter: 'lanczos3' | 'bilinear') => void;
   setEraserMode: (mode: EraserMode) => void;
   setSoftShape: (shape: BrushShape) => void;
   setSoftSize: (size: number) => void;
@@ -523,6 +568,14 @@ export const DEFAULT_TOOLS: ToolSettings = {
   transformInterpolation: 'auto',
   warpFilter: 'lanczos3',
   warpGridSize: 3,
+  liquifySubtool: 'push',
+  liquifyTwirlDir: 'cw',
+  liquifySize: 72,
+  liquifyStrength: 60,
+  liquifyHardness: 50,
+  liquifySpacing: 15,
+  liquifyEdge: 'clamp',
+  liquifyFilter: 'lanczos3',
   eraserMode: 'soft',
   softShape: 'circle',
   softSize: 24,
@@ -838,6 +891,34 @@ export function parseSettings(text: string | null): ToolSettings {
     cloneAligned: typeof r.cloneAligned === 'boolean' ? r.cloneAligned : d.cloneAligned,
     cloneFlow: typeof r.cloneFlow === 'number' ? clampInt(r.cloneFlow, 1, 100) : d.cloneFlow,
     cloneBlend: isSoftBlendMode(r.cloneBlend) ? r.cloneBlend : d.cloneBlend,
+    liquifySubtool: LIQUIFY_SUBTOOLS.includes(r.liquifySubtool as LiquifySubtool)
+      ? (r.liquifySubtool as LiquifySubtool)
+      : d.liquifySubtool,
+    liquifyTwirlDir: LIQUIFY_TWIRL_DIRS.includes(r.liquifyTwirlDir as LiquifyTwirlDir)
+      ? (r.liquifyTwirlDir as LiquifyTwirlDir)
+      : d.liquifyTwirlDir,
+    liquifySize:
+      typeof r.liquifySize === 'number'
+        ? clampInt(r.liquifySize, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX)
+        : d.liquifySize,
+    liquifyStrength:
+      typeof r.liquifyStrength === 'number'
+        ? clampInt(r.liquifyStrength, 1, 100)
+        : d.liquifyStrength,
+    liquifyHardness:
+      typeof r.liquifyHardness === 'number'
+        ? clampInt(r.liquifyHardness, SOFT_HARDNESS_MIN, SOFT_HARDNESS_MAX)
+        : d.liquifyHardness,
+    liquifySpacing:
+      typeof r.liquifySpacing === 'number'
+        ? clampInt(r.liquifySpacing, SOFT_SPACING_MIN, SOFT_SPACING_MAX)
+        : d.liquifySpacing,
+    liquifyEdge: LIQUIFY_EDGES.includes(r.liquifyEdge as EditLiquifyEdgeDto)
+      ? (r.liquifyEdge as EditLiquifyEdgeDto)
+      : d.liquifyEdge,
+    liquifyFilter: LIQUIFY_FILTERS.includes(r.liquifyFilter as 'lanczos3' | 'bilinear')
+      ? (r.liquifyFilter as 'lanczos3' | 'bilinear')
+      : d.liquifyFilter,
   };
 }
 
@@ -879,6 +960,14 @@ function save(s: ToolSettings): void {
       transformInterpolation: s.transformInterpolation,
       warpFilter: s.warpFilter,
       warpGridSize: s.warpGridSize,
+      liquifySubtool: s.liquifySubtool,
+      liquifyTwirlDir: s.liquifyTwirlDir,
+      liquifySize: s.liquifySize,
+      liquifyStrength: s.liquifyStrength,
+      liquifyHardness: s.liquifyHardness,
+      liquifySpacing: s.liquifySpacing,
+      liquifyEdge: s.liquifyEdge,
+      liquifyFilter: s.liquifyFilter,
       eraserMode: s.eraserMode,
       softShape: s.softShape,
       softSize: s.softSize,
@@ -969,6 +1058,29 @@ export const useToolStore = create<ToolState>((set, get) => {
     setTransformInterpolation: (transformInterpolation) => update({ transformInterpolation }),
     setWarpFilter: (warpFilter) => update({ warpFilter }),
     setWarpGridSize: (warpGridSize) => update({ warpGridSize }),
+    setLiquifySubtool: (liquifySubtool) => update({ liquifySubtool }),
+    setLiquifyTwirlDir: (liquifyTwirlDir) => update({ liquifyTwirlDir }),
+    setLiquifySize: (liquifySize) =>
+      update({ liquifySize: clampInt(liquifySize, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX) }),
+    stepLiquifySize: (dir) => update({ liquifySize: adaptiveBrushStep(get().liquifySize, dir) }),
+    setLiquifyStrength: (liquifyStrength) =>
+      update({ liquifyStrength: clampInt(liquifyStrength, 1, 100) }),
+    setLiquifyHardness: (liquifyHardness) =>
+      update({
+        liquifyHardness: clampInt(liquifyHardness, SOFT_HARDNESS_MIN, SOFT_HARDNESS_MAX),
+      }),
+    stepLiquifyHardness: (delta) =>
+      update({
+        liquifyHardness: clampInt(
+          get().liquifyHardness + delta,
+          SOFT_HARDNESS_MIN,
+          SOFT_HARDNESS_MAX,
+        ),
+      }),
+    setLiquifySpacing: (liquifySpacing) =>
+      update({ liquifySpacing: clampInt(liquifySpacing, SOFT_SPACING_MIN, SOFT_SPACING_MAX) }),
+    setLiquifyEdge: (liquifyEdge) => update({ liquifyEdge }),
+    setLiquifyFilter: (liquifyFilter) => update({ liquifyFilter }),
     setEraserMode: (eraserMode) => update({ eraserMode }),
     setSoftShape: (softShape) => update({ softShape }),
     setSoftSize: (softSize) =>

@@ -70,6 +70,7 @@
 .canvasHost[data-cursor='dodge'] .canvas,
 .canvasHost[data-cursor='burn'] .canvas,
 .canvasHost[data-cursor='sponge'] .canvas,
+.canvasHost[data-cursor='liquify'] .canvas,
 .canvasHost[data-cursor='eyedropper'] .canvas,
 .canvasHost[data-cursor='selectRect'] .canvas,
 .canvasHost[data-cursor='selectEllipse'] .canvas,
@@ -547,6 +548,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.capHint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
 }
 
@@ -4101,6 +4111,133 @@
 
 .refineTransformRow > button {
   flex: 1;
+}
+
+/* ===== 遠近の補正・ゆがみ・SpaceMap::Reset 警告（M24 段 6） ===== */
+
+.perspGuideSvg {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.perspPin {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid var(--selection-stroke-light);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  box-shadow: var(--shadow-panel);
+  cursor: grab;
+}
+
+.perspPin:hover {
+  transform: scale(1.18);
+}
+
+.perspPinSelected {
+  transform: scale(1.22);
+  box-shadow: var(--focus-ring), var(--shadow-panel);
+}
+
+.detailSliderRow {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) 1fr 40px;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.detailSliderVal {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.liquifyResetFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.spaceResetWarnBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  flex: none;
+  margin: 0 var(--space-2) var(--space-1-5);
+  padding: var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--stroke-2));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, var(--fill-1));
+  color: var(--warning);
+}
+
+.spaceResetWarnBox > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.spaceResetWarnCopy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.spaceResetWarnTitle {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.spaceResetWarnBody {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.opsFootActionRow {
+  display: flex;
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.opsFootActionBtn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.opsFootActionBtn:hover:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.opsFootActionBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 /* 最小窓幅 960pt（`.stage ≈ 590px`）での非衝突規則（docs/design.md §3.1・ImageBrushRetouch.html）：
