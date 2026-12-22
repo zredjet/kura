@@ -1027,55 +1027,30 @@ fn render_tile(
         let len_sq_u64 = geom.len_sq as u64;
         let fdiv = FastDivU64::new(len_sq_u64);
         let step_x = (geom.dx * 256) as i64;
-        if opaque_normal_rgba8 {
+        if opaque_normal_rgba8 && w <= 256 {
             let x0_u = x0 as usize;
+            let mut t_row = [0u16; 256];
             for ry in 0..h {
                 let y = y0 + ry as i64;
                 let bn_row = &BLUE_NOISE_64[(y as usize) & 63];
                 let py = i128::from(y) * 256 + 128 - geom.start_y;
                 let px0 = i128::from(x0) * 256 + 128 - geom.start_x;
                 let mut dot = (px0 * geom.dx + py * geom.dy) as i64;
-                let row = &mut buf[ry * w * 4..(ry + 1) * w * 4];
-                if dither {
-                    for (rx, dst) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                        let t = if dot <= 0 {
-                            0
+                for slot in &mut t_row[..w] {
+                    *slot = if dot <= 0 {
+                        0
+                    } else {
+                        let dot_u = dot as u64;
+                        if dot_u >= len_sq_u64 {
+                            65_535
                         } else {
-                            let dot_u = dot as u64;
-                            if dot_u >= len_sq_u64 {
-                                65_535
-                            } else {
-                                fdiv.div_half_even(dot_u * 65_535) as u16
-                            }
-                        };
-                        let c = stops.get(t);
-                        let bias = u32::from(bn_row[x0_u.wrapping_add(rx) & 63]) + 1;
-                        dst[0] = ((u32::from(c[0]) + bias) / 257) as u8;
-                        dst[1] = ((u32::from(c[1]) + bias) / 257) as u8;
-                        dst[2] = ((u32::from(c[2]) + bias) / 257) as u8;
-                        dst[3] = 255;
-                        dot = dot.wrapping_add(step_x);
-                    }
-                } else {
-                    for dst in row.as_chunks_mut::<4>().0 {
-                        let t = if dot <= 0 {
-                            0
-                        } else {
-                            let dot_u = dot as u64;
-                            if dot_u >= len_sq_u64 {
-                                65_535
-                            } else {
-                                fdiv.div_half_even(dot_u * 65_535) as u16
-                            }
-                        };
-                        let c = stops.get(t);
-                        dst[0] = ((u32::from(c[0]) + 128) / 257) as u8;
-                        dst[1] = ((u32::from(c[1]) + 128) / 257) as u8;
-                        dst[2] = ((u32::from(c[2]) + 128) / 257) as u8;
-                        dst[3] = 255;
-                        dot = dot.wrapping_add(step_x);
-                    }
+                            fdiv.div_half_even(dot_u * 65_535) as u16
+                        }
+                    };
+                    dot = dot.wrapping_add(step_x);
                 }
+                let row = &mut buf[ry * w * 4..(ry + 1) * w * 4];
+                write_opaque_rgba8_row(row, &t_row[..w], stops, bn_row, x0_u, dither);
             }
             return;
         }
@@ -1420,6 +1395,28 @@ pub fn apply_gradient(
         Some(lut) => StopLookup::Lut(lut),
         None => StopLookup::Direct(&prep),
     };
+
+    // 全ストップが不透明かつ通常合成・不透明度 100% のときは旧画素を一切読まないため、
+    // 共有タイルの旧画素 memcpy を省く `overwrite_tiles` で 1 ビット同一かつ高速に全面上書きする。
+    if prep.all_opaque && opacity == 100 && blend == SoftBlendMode::Normal {
+        return px.overwrite_tiles(mon, |rect, buf| {
+            render_tile(
+                fmt,
+                bpp,
+                offset,
+                rect,
+                buf,
+                &geom,
+                lookup,
+                prep.all_opaque,
+                o16,
+                opacity,
+                blend,
+                dither,
+            );
+            Ok(())
+        });
+    }
 
     px.update_tiles(
         mon,

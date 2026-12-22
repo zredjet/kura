@@ -224,8 +224,10 @@ const MS: u64 = 1_000_000;
 /// （JPEG q90）で増える時間の目標（実測のあとの利用者の決定で σ = 50 200 ms・σ = 250 250 ms・回転 12.5° crop Lanczos3
 /// 350 ms。ADR-259）。NFR-28 は M20 段 8 で足した 24MP 多レイヤー等倍保存（JPEG q90）で増える時間の目標（実測のあとの
 /// 利用者の決定で 10 レイヤー標準 500 ms・10 レイヤー＋Display P3 作業色空間＋`color.convert(srgb)` 900 ms・20 レイヤー
-/// 1,000 ms。ADR-261）。
-pub const TARGETS: [Target; 44] = [
+/// 1,000 ms。ADR-261）。M23 段 7 では NFR-12 に柔らかい筆（4096² 32px 15 ms・24MP 段 2 64px 25 ms）・グラデーション
+/// （4096² 25 ms）・修正ストリーミング 1 チャンク（4096² 32px 25 ms・24MP 段 2 64px 25 ms）・修復ブラシ（24MP 段 2
+/// 直径 64px 40 ms）の 6 目標を追加した（ADR-266・ADR-267）。
+pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 11,
         case: "preview",
@@ -246,6 +248,49 @@ pub const TARGETS: [Target; 44] = [
         item: "全面の塗りつぶし（4096²）",
         judge: Judge::P95,
         limit_ns: Some(30 * MS),
+    },
+    // M23 段 7：柔らかい筆・グラデーション・修正 6 種の追加判定（requirements.md の NFR-12。ADR-266）
+    Target {
+        nfr: 12,
+        case: "soft-stroke-4096-32px",
+        item: "柔らかい筆 1 本（500 点・太さ 32px・硬さ 50%・間隔 15%・流量 60%・不透明度 80%・4096²）の確定",
+        judge: Judge::P95,
+        limit_ns: Some(15 * MS),
+    },
+    Target {
+        nfr: 12,
+        case: "soft-stroke-24mp-64px",
+        item: "柔らかい筆 1 本（200 点・太さ 64px・硬さ 50%・間隔 15%・24MP 段 2 縮小更新込み）の確定",
+        judge: Judge::P95,
+        limit_ns: Some(25 * MS),
+    },
+    Target {
+        nfr: 12,
+        case: "gradient-4096",
+        item: "グラデーション 1 回（4096²・線形／円形／角度＋64×64 ブルーノイズ RPDF ディザ）",
+        judge: Judge::P95,
+        limit_ns: Some(25 * MS),
+    },
+    Target {
+        nfr: 12,
+        case: "retouch-chunk-4096-32px",
+        item: "修正ブラシのストリーミング 1 チャンク（16 点・太さ 32px・4096² 等倍・apply_appended）",
+        judge: Judge::P95,
+        limit_ns: Some(25 * MS),
+    },
+    Target {
+        nfr: 12,
+        case: "retouch-chunk-24mp-64px",
+        item: "修正ブラシのストリーミング 1 チャンク（16 点・太さ 64px・24MP 段 2 縮小更新込み）",
+        judge: Judge::P95,
+        limit_ns: Some(25 * MS),
+    },
+    Target {
+        nfr: 12,
+        case: "heal-spot-24mp-64px",
+        item: "修復ブラシ（スポット／ソース・直径 64px・24MP 段 2 縮小更新込み・動的 V-cycle Poisson）",
+        judge: Judge::P95,
+        limit_ns: Some(40 * MS),
     },
     Target {
         nfr: 13,
@@ -817,6 +862,46 @@ mod tests {
         assert_eq!(t.verdict(&slow), Some(false));
         assert_eq!(target(12, "stroke").unwrap().limit_ns, Some(8 * MS));
         assert_eq!(target(12, "fill").unwrap().limit_ns, Some(30 * MS));
+        // M23 段 7 の目標（requirements.md の NFR-12。ADR-266）
+        assert_eq!(
+            target(12, "soft-stroke-4096-32px").unwrap().judge,
+            Judge::P95
+        );
+        assert_eq!(
+            target(12, "soft-stroke-4096-32px").unwrap().limit_ns,
+            Some(15 * MS)
+        );
+        assert_eq!(
+            target(12, "soft-stroke-24mp-64px").unwrap().judge,
+            Judge::P95
+        );
+        assert_eq!(
+            target(12, "soft-stroke-24mp-64px").unwrap().limit_ns,
+            Some(25 * MS)
+        );
+        assert_eq!(target(12, "gradient-4096").unwrap().judge, Judge::P95);
+        assert_eq!(target(12, "gradient-4096").unwrap().limit_ns, Some(25 * MS));
+        assert_eq!(
+            target(12, "retouch-chunk-4096-32px").unwrap().judge,
+            Judge::P95
+        );
+        assert_eq!(
+            target(12, "retouch-chunk-4096-32px").unwrap().limit_ns,
+            Some(25 * MS)
+        );
+        assert_eq!(
+            target(12, "retouch-chunk-24mp-64px").unwrap().judge,
+            Judge::P95
+        );
+        assert_eq!(
+            target(12, "retouch-chunk-24mp-64px").unwrap().limit_ns,
+            Some(25 * MS)
+        );
+        assert_eq!(target(12, "heal-spot-24mp-64px").unwrap().judge, Judge::P95);
+        assert_eq!(
+            target(12, "heal-spot-24mp-64px").unwrap().limit_ns,
+            Some(40 * MS)
+        );
         assert_eq!(target(13, "save").unwrap().judge, Judge::Median);
         assert_eq!(target(14, "bulk").unwrap().limit_ns, Some(5_000 * MS));
         assert_eq!(target(15, "analysis").unwrap().limit_ns, Some(2_000 * MS));
@@ -827,9 +912,9 @@ mod tests {
         assert_eq!(
             nfrs,
             [
-                11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22, 23, 23, 23, 23,
-                23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25, 26, 26, 27, 27, 27, 28,
-                28, 28
+                11, 12, 12, 12, 12, 12, 12, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21,
+                21, 22, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25,
+                26, 26, 27, 27, 27, 28, 28, 28
             ]
         );
         // M17 段 9 の目標（requirements.md の NFR-19〜22）

@@ -961,6 +961,70 @@ impl Raster {
         result.map(|_| ())
     }
 
+    /// 全タイルを既存画素を読まずに並列で全面上書きする（不透明・通常合成のグラデーションなど）。
+    /// この画像だけが持つタイルはその場で再利用し、共有中のタイルは旧画素をコピーせず新規確保する。
+    /// 書き換え後に全バイト 0 になったタイルは自動的に `Tile::Zero` に戻す。結果はスレッド数によらない。
+    pub fn overwrite_tiles<F>(&mut self, mon: &dyn Monitor, f: F) -> Result<(), EngineError>
+    where
+        F: Fn(IRect, &mut [u8]) -> Result<(), EngineError> + Sync + Send,
+    {
+        let (w, h) = (self.w, self.h);
+        let bpp = self.bpp();
+        let tx_n = self.tiles_x();
+        let palette_len = self.palette.as_ref().map(|p| p.colors.len());
+        let cells: Vec<std::sync::Mutex<Tile>> = std::mem::take(&mut self.tiles)
+            .into_iter()
+            .map(std::sync::Mutex::new)
+            .collect();
+        let result = par_blocks(cells.len(), mon, |i| {
+            let (tx, ty) = (i as u32 % tx_n, i as u32 / tx_n);
+            let rect = tile_rect(w, h, tx, ty);
+            let len = rect.w as usize * rect.h as usize * bpp;
+            let mut guard = cells[i]
+                .lock()
+                .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?;
+            // 独自所有の Tile::Data はそのまま再利用し、共有中または Tile::Zero は旧画素をコピーせず新規確保する
+            let reusable = match &mut *guard {
+                Tile::Data(arc) => Arc::get_mut(arc).is_some(),
+                Tile::Zero => false,
+            };
+            if !reusable {
+                *guard = Tile::Data(Arc::new(alloc_zeroed(len)?));
+            }
+            let became_zero = match &mut *guard {
+                Tile::Data(data) => {
+                    let buf = Arc::make_mut(data);
+                    f(rect, buf)?;
+                    if let Some(n) = palette_len
+                        && buf.iter().any(|b| usize::from(*b) >= n)
+                    {
+                        return Err(EngineError::Internal(
+                            "パレットにない番号の画素があります".into(),
+                        ));
+                    }
+                    is_all_zero(buf)
+                }
+                Tile::Zero => false,
+            };
+            if became_zero {
+                *guard = Tile::Zero;
+            }
+            Ok(())
+        });
+        let mut tiles = Vec::with_capacity(cells.len());
+        for c in cells {
+            tiles.push(
+                c.into_inner()
+                    .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?,
+            );
+        }
+        self.tiles = tiles;
+        if result.is_ok() {
+            self.holes = None;
+        }
+        result.map(|_| ())
+    }
+
     /// 矩形（画像の中に収まるもの）の画素を、行を詰めて `out` に写す。
     pub fn read_rect(&self, rect: IRect, out: &mut [u8]) -> Result<(), EngineError> {
         if !rect.inside(self.w, self.h) {
@@ -1558,5 +1622,62 @@ mod tests {
                 buf[pos] = 0;
             }
         }
+    }
+
+    #[test]
+    fn overwrite_tiles_preserves_shared_clone_reuses_unique_and_compacts_zero() {
+        use crate::monitor::NoMonitor;
+        let orig = Raster::filled(300, 260, PixelFormat::Rgba8, None, &[10, 20, 30, 255]).unwrap();
+        let orig_rows = orig.to_rows().unwrap();
+
+        // 共有クローンに対して全面上書きしても元クローンを壊さない
+        let mut shared = orig.clone();
+        shared
+            .overwrite_tiles(&NoMonitor, |rect, buf| {
+                let fill = if rect.x == 0 && rect.y == 0 {
+                    [0, 0, 0, 0]
+                } else {
+                    [100, 150, 200, 255]
+                };
+                for px in buf.as_chunks_mut::<4>().0 {
+                    *px = fill;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(orig.to_rows().unwrap(), orig_rows);
+        assert!(shared.is_zero_tile(0, 0));
+        assert!(!shared.is_zero_tile(1, 0));
+
+        // 同じ操作を update_tiles と 1 ビット比較
+        let mut via_update = orig.clone();
+        via_update
+            .update_tiles(
+                &NoMonitor,
+                |_| true,
+                |rect, buf| {
+                    let fill = if rect.x == 0 && rect.y == 0 {
+                        [0, 0, 0, 0]
+                    } else {
+                        [100, 150, 200, 255]
+                    };
+                    for px in buf.as_chunks_mut::<4>().0 {
+                        *px = fill;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(shared.to_rows().unwrap(), via_update.to_rows().unwrap());
+
+        // 独自所有時はその場再利用して全ゼロ再圧縮も効く
+        shared
+            .overwrite_tiles(&NoMonitor, |_, buf| {
+                buf.fill(0);
+                Ok(())
+            })
+            .unwrap();
+        assert!(shared.is_zero_tile(0, 0));
+        assert!(shared.is_zero_tile(1, 0));
     }
 }

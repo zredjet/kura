@@ -88,9 +88,12 @@ where
     T: Send,
     F: Fn(usize) -> Result<T, EngineError> + Sync + Send,
 {
-    // 並列の口はここだけ（clippy.toml で、ほかの場所の into_par_iter などを禁じている）
+    // 並列の口はここだけ（clippy.toml で、ほかの場所の into_par_iter などを禁じている）。
+    // 3 スレッド時の Rayon 2 分割偏り（256 タイルが 64×2＋32×4 に偏り tail p95 が跳ねる現象）を防ぐため、
+    // 全体の 1/32 相当のチャンク上限を付けて動的にワークスティールさせる（出力順・結果は 1 ビット不変）。
+    let chunk_max = count.div_ceil(32).max(1);
     #[allow(clippy::disallowed_methods)]
-    let blocks = (0..count).into_par_iter();
+    let blocks = (0..count).into_par_iter().with_max_len(chunk_max);
     // 音声の源の読み方（読み通しか。値に効かない）を、呼んだスレッドから仕事へ引き継ぐ（ほかのスレッドで動く仕事も、
     // 待つ間にほかの呼び手の仕事を拾ったスレッドも、その仕事の読み方で読む）
     let mode = crate::audio::source::read_mode();
