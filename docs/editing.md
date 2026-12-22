@@ -200,7 +200,7 @@ pub enum Value {
 
 - アルファは常にストレートで持つ。乗算済み（premultiplied）にするのは、色を混ぜる計算の帯の中だけ。ドット絵では α=0 の画素の色も保つ必要があるため。
 - 形式：`Indexed8 + Palette（256 色まで、RGBA8）`、`Gray8`、`GrayA8`、`Rgb8`、`Rgba8`、`Gray16`、`GrayA16`、`Rgb16`、`Rgba16`（9 つ。`value::PixelFormat`。M19 段 1 で一覧を実装に合わせた）。チャンネル数は元のまま持つ（JPEG を RGBA にすると 33% 増えるため）。
-- f32 と線形光は、フィルタ（平滑なリサイズ・任意角の回転）の行の帯／出力タイルの有効入力窓の中、線形光の表の操作（M19 の露出・ホワイトバランス。表の各項目を線形光で求める。§19.1）の表を作るとき、および M19 段 3 のぼかし（縦帯の流しリングで 2^24 固定小数へ写す）・ビネット（タイルごと）だけで使う。画像全体を f32 にしない。行き来は `imaging::linear`（8・16 ビットの `dec` の表と `encode`。M19 段 1 でリサイズから値を変えずに切り出し、段 3 で全 `f32` で `encode` とビット一致する高速化表 `Tables::encode` を足した。段 4 の任意角の回転も `Tables::encode` を使う）。
+- f32 と線形光は、フィルタ（平滑なリサイズ・任意角の回転・M24 の自由変形／遠近の補正／ワープ／ゆがみ［マスク補間 `outside: "mask"` を除く］）の行の帯／出力タイルの有効入力窓の中、線形光の表の操作（M19 の露出・ホワイトバランス。表の各項目を線形光で求める。§19.1）の表を作るとき、および M19 段 3 のぼかし（縦帯の流しリングで 2^24 固定小数へ写す）・ビネット（タイルごと）だけで使う。画像全体を f32 にしない。行き来は `imaging::linear`（8・16 ビットの `dec` の表と `encode`。M19 段 1 でリサイズから値を変えずに切り出し、段 3 で全 `f32` で `encode` とビット一致する高速化表 `Tables::encode` を足した。段 4 の任意角の回転と M24 の変形 4 操作も `Tables::encode` を使う）。
 - 実体は 256×256 の CoW タイル（`Arc<Vec<u8>>`。`value::TILE`）で持つ。Indexed8 の番号はパレットの色の数より小さいこと（作るときに確かめる）。
   - ペン・塗りつぶしでは、触れたタイルだけを複製する。取り消しの履歴とキャッシュがタイルを共有するので、メモリが増えにくい。
   - 操作の部品の口はタイル単位だけ（`Raster::update_tiles`、段 10 の `from_tiles_picked`・`derive_picked`：選んだタイルだけを `par_blocks` で作り、ほかは前の値のタイルを共有するか無効なタイルにする）。以前の「タイルと行の帯（64 行）の 2 つの口」の帯の口は作っていない（使う操作がない。`determinism::BAND_ROWS` は並列の分け方の定数として残っている）。行の帯を使うのは、平滑なフィルタの f32 の作業（下）と、ダイジェストの帯（§8.6）の中だけ。
@@ -334,7 +334,7 @@ pub trait Op: Send + Sync + 'static {
 - 持ち上げのとき、各フレームはフレームの列のメタデータを持った 1 枚の画像として渡す（単体の画像と同じ見え方）。持ち上げられるのは、キャンバスいっぱいのフレームの列だけ（推論で `Trimmed` なら計画の段階で、`Unknown` なら実行のときに確かめて断る）。出力の大きさが決まらない（`AtMost`）入力でも、出力の大きさが入力で決まる操作なら持ち上げられ、写し方は実行で決まる。入力の大きさが決まっているのに出力が `AtMost` になる操作（中身で大きさが決まる）は、フレームごとに大きさが変わりうるので持ち上げない。
 - `Applied` の `space`・`time` は実際の写し方。推論が `Unknown` なら必ず返し、そうでなければ返さないか推論と同じものを返す。実行器が確かめ、食い違えば内部の誤りにする（E9）。
 - **段 10 で足したメソッド**（ADR-154）は、どれも既定のままで正しい（遅いだけ）。既定では、実行器は引数を全体で読み・推論し・当て直し、範囲の描画を使わずに全体を描き、変わった範囲を全体とみなし、プレビューでは等倍で描く（そこが継ぎ目になる）。等倍の値に効くのは `apply`（と `apply_appended`・`apply_region`・`audio_kernel`。どれも `apply` と同じ値を返す約束）だけ。
-- `apply_appended`（段 5 からある口）を実行器（`render_cached` と、`render_area`・`render_view` の全体で描くノード）が使う条件：持ち上げない・先に解く解析がない・メタデータを写す操作（`MetaAccess::Map`）で写し方が恒等（`space`・`time` が `Identity`。写す前と写したあとの値が同じ）・前回の描画と実装（ID・版）・規則・派生した種・段・入力の指紋が同じで鍵が違う・前回の出力（由来 `Exact`）がキャッシュにある（§12.4）。`prev_out` には前回の描画の出力（メタデータを写したあとの値）を渡す。警告は足した分だけを出す（前の分は実行器が前回の警告を前に足す）。追記でなければ None（全体を当て直す）。
+- `apply_appended`（段 5 からある口）および入力・キャッシュ状態を受け取る拡張口 `apply_appended_with_inputs`（M24 段 3 で追加。既定は `apply_appended` へ委譲し既存操作は無変更）を実行器（`render_cached` と、`render_area`・`render_view` の全体で描くノード）が使う条件：持ち上げない・先に解く解析がない・メタデータを写す操作（`MetaAccess::Map`）で `time` が `Identity` かつ `space` が `Identity` または `Reset`（M24 段 3 で `SpaceMap::Reset` を解禁。`run_appended` は常に元の入力 0 から `with_mapped_meta` を計算するため `Reset` は冪等で `apply` と値・メタデータ・警告すべて一致する）・前回の描画と実装（ID・版）・規則・派生した種・段・入力の指紋が同じで鍵が違う・前回の出力（由来 `Exact`）がキャッシュにある（§12.4）。`prev_out` には前回の描画の出力（メタデータを写したあとの値）、`apply_appended_with_inputs` にはさらに元の入力列 `inputs` と前回の不透明キャッシュ状態 `prev_state: Option<&dyn OpState>`（`Applied::state` に載せた疎変位場等、`NodeCache` の容量へ厳密計上）を渡す。警告は足した分だけを出す（前の分は実行器が前回の警告を前に足すため、空→非空の初回遷移や出力形式変更時は `None` を返して `apply` へフォールバックさせ、入力由来の一度きり警告 `ColorSpaceAssumed` を `apply` 側で 1 回だけ発行する）。追記でなければ None（全体を当て直す）。
 - `parse_appended`：読んだ引数 `prev` の追記だけの配列 `field` に、正規の形の要素 `items` を足した引数を、足した分だけ読んで作る。結果（読めない要素の指摘も）は、足したあとの JSON を全体で読んだものと同じ（文言は `op::unreadable_params` でそろえる）。`infer_appended`：同じ入力の形での `prev` の推論から、`p` の推論を足した分だけで求める。結果（指摘も）は `infer` と同じ。どちらも既定は None で、段 10 では `paint.actions` が実装する（全例のすべての切れ目で、全体と同じことを `parse_appended_equals_parse`・`infer_appended_equals_infer` が照らす）。5 万本の筆の文書でも、追記 1 回の推論が O(全点) にならない。
 - `REGION`・`apply_region`（範囲の描画。§12.5）：`REGION` が真で、`reach` が `Global` でない引数では、`apply_region` が必ず Some を返す（`region_declarations_match_the_implementation` が見張る）。偽か `Global` なら、実行器は全体を描く（入力も全体で）。`apply_region` は `tiles`（フレームごとの値のタイル）だけを `apply` と同じ値で描き、ほかのタイルは `base`（前の出力。大きさ・形式・パレットが同じ）のタイルを共有するか、無効なタイルにする。入力は逆写しで求めた範囲を覆うタイルだけが有効で、その外を読むと誤りになる。メタデータ・写し方・警告は `apply` と同じ（範囲によらない）。持ち上げる操作は 1 フレームずつ呼ばれる。段 10 で実装した操作：`image.crop`・`flip`・`rotate90`・`canvas`・`resize`（最近傍・平滑・同じ大きさ）・`convert`（Indexed8 以外）・`meta.set_grid`・`meta.set_pivot`・`palette.replace`（どれも `apply` の閉包を関数に切り出して使い回す。値は同じ）。
 - `reach`：出力が入力 0 のどこに依るか（`render::region::Reach`。§12.5）。保守的であること（大きめでよく、小さすぎてはいけない）。2 つ目からの入力には、いつも全体で依るとみなす。`param_change`：入力が同じとき、引数を `old` から `new` に変えて出力が変わりうる範囲。`effect`：出力が入力 0 と違いうる範囲（外す・入れるときに使う。出力と入力 0 の形が同じときだけ）。範囲はどれもキャンバスの座標（§5.2）で、持ち上げる操作は 1 フレームの画像の座標で返し、実行器が全フレームに広げる。段 10 の申告：`reach` は範囲の描画を持つ 9 つの操作と `paint.actions`（塗りつぶしがなければ `Same`）・`audio.gain`・`fade`・`mono`（`SameTime`）・`trim`（`Segments`）・`resample`（`Rate`）・`audio.set_loop`。`param_change`・`effect` は、`image.canvas`（`fill` だけを変えたら入力の外の部分）・`paint.actions`（`param_change` は共通の先頭と末尾を除いた違う動作の範囲の和、`effect` はすべての動作の範囲の和。ストローク 1 本の範囲は、点の列を 32 個までに区切り（1 区切り 8 点以上。境の点は両方の区切りに入れる）、区切りごとの外接矩形（`paint::stroke::stroke_bounds`。筆の広がりを足してキャンバスで切る）の和：道は隣り合う 2 点の外接矩形の中を通るので、和は押した画素をすべて覆い、1 つの外接矩形より締まる（`stroke_area_covers_long_strokes`）。塗りつぶしはそのフレーム全体（`param_change` では、違う動作のあるフレームなら、後ろの同じ塗りつぶしもそのフレーム全体））・`audio.fade`（区間）・`meta.*`・`audio.set_loop`（画素・標本が変わらない。`Empty`）と、`image.convert` の `effect`（同じ形式なら入力のまま）。`image.trim_alpha`・`sprite.split_grid`・`sprite.pack_grid`・`audio.normalize` は既定（`Global`）のまま。
@@ -342,7 +342,7 @@ pub trait Op: Send + Sync + 'static {
 - `work_bytes` と `Work { shared, per_task }`（メモリの予算。§12.10）：描く間に、入力と出力の値のほかに使う作業領域の見積もり。`shared` は描く間に 1 つだけ持つ分（色の表・重みの表・途中の平面）、`per_task` は並列の仕事（`par_blocks` の 1 ブロック・1 タイル）ごとの分で、同時に動く仕事の数（プールのスレッドの数。呼び手が知っている）を `Work::total(tasks)` に渡して足す。`inputs` は `infer` と同じ形（持ち上げる操作はフレームの画像の形。フレームは順に当てるので 1 フレームぶん）。値を変えない。既定は 0（タイル・ブロック 1 つぶんの一時の領域は数えない）。値の数倍を持つ操作だけが上書きする：Indexed8 への `image.convert`（色の表）・平滑な `image.resize`（重みの表と列の作業。`imaging::resample::smooth_work`）・`render_all` で描く音声の 6 つ（`audio.gain`・`trim`・`fade`・`mono`・`normalize`・`resample`。出力 1 チャンネルぶん）・`paint.actions`（動作は順に当てるので、動作ごとの量の最大を `shared` で申告する。フレームの列はキャンバスの大きさで求める。差分の適用も全体の申告に収まる）。0 でない操作の一覧は `ops::tests::work_bytes_are_declared_where_values_are_multiplied` が見張る。
   - `paint.actions` の動作ごとの量（`PaintAction::work_bytes`）：塗りつぶしは `paint::fill::fill_work`。画素の集合 2 枚ぶん（同じ色の画素の集合と、それを集める間のタイルごとの語。連結なら、集めたあとは塗った画素の集合。1 枚は行を 64 ビットの語にそろえた `paint::mask::mask_bytes`）で、連結ならさらに区間の待ち行列の上限ちょうど（`paint::fill::queue_cap`：画素 2 つに 1 要素 ＋ 行の数の 2 倍 ＋ 65,536。1 要素 12 バイト）。待ち行列は描く前に上限ちょうどを `try_reserve_exact` で確保して伸ばさない（倍々に伸ばすと上限の 2 倍近くまで確保しうる。申告と、上限を超えたときの `Limit` が同じ式から決まる）。1px の市松を 8 連結で塗ると区間が 1 画素ずつになって待ち行列が画素の数に比例するので、上限で数える（ふつうの形では確保だけで触れる頁は少なく、見積もりは大きめに出る）。ストロークは画素の集合 1 枚 ＋ 筆の形の画素の列 ＋ 点の写し（どれも 1 点 16 バイト）。実測は §9.9。確かめ：`ops::paint::actions` の `work_covers_the_fill_and_stroke_buffers`・`paint::fill` の `work_counts_the_masks_and_the_whole_queue`、kura-devtools の `mem_smoke` の `png-fill-png`。
 - 引数の指紋とノードの鍵（`op.rs`。段 10）：
-  - `ParamSchema::append_field()`：追記だけの配列の引数（`ParamKind::Strokes`）の名前。ちょうど 1 つのときだけ返し、ない・2 つ以上なら None（差分の口を使わない）。`Registry::append_field(op, v)` は、`resolve` が使う実装（その版か、すぐ上の実装のある版）の記述から引く。
+  - `ParamSchema::append_field()`：追記だけの配列の引数（`ParamKind::Strokes`・`ParamKind::MaskStrokes`［M21］・M24 の `ParamKind::LiquifyStrokes`）の名前。ちょうど 1 つのときだけ返し、ない・2 つ以上なら None（差分の口を使わない）。`Registry::append_field(op, v)` は、`resolve` が使う実装（その版か、すぐ上の実装のある版）の記述から引く。
   - `params_digest(schema, 正規の引数)`：追記だけの配列があれば、その配列を要素ごとの連鎖（`append_chain`：blake3("kura-param-append-v1" ‖ 前 ‖ 要素の正規の JSON)）にし、残りの項目の正規の JSON と要素の数と合わせる。なければ正規の JSON そのまま（どちらもドメイン "kura-params-v1"）。追記した分だけ求め直せる（`params_digest_with_chain`）。既定値を書いたかどうかのような書き方の違いは別の指紋になる（キャッシュが外れるだけで、誤りにはならない）。
   - `node_key(op, 文書に書いた版, 引数の指紋, seed, enabled)`（"kura-node-key-v1"）。ノード ID と入力は含めない（ID は継ぎ足しでずれ、入力は実行器の指紋が足す）。移行するノードは、移す前（文書に書いたまま）の引数で数える。セッション（`Registry::doc_node_key`）と実行器（`compile`）が同じ式・同じ実装の記述で求める（`session_keys_equal_compile_keys`）。
   - どれもメモリの中だけで使い、保存しない。版をまたいで保つ約束もない。
@@ -373,7 +373,7 @@ register_ops! {
 
 | 分類 | 操作 |
 |---|---|
-| 画像の幾何 | `image.blank`（0 入力の空白画像生成。M20 段 1。§20.1）・`image.crop`・`image.canvas`・`image.pad`・`image.fit_canvas`・`image.trim_alpha`・`image.flip`・`image.rotate90`・`image.rotate`（任意の角度の回転。M19 段 4。§19.5）・`image.resize`（最近傍・box・bilinear・Lanczos3） |
+| 画像の幾何 | `image.blank`（0 入力の空白画像生成。M20 段 1。§20.1）・`image.crop`・`image.canvas`・`image.pad`・`image.fit_canvas`・`image.trim_alpha`・`image.flip`・`image.rotate90`・`image.rotate`（任意の角度の回転。M19 段 4。§19.5）・`image.resize`（最近傍・box・bilinear・Lanczos3）・`image.transform`（自由変形：ホモグラフィ。M24 の計画。§24.1）・`image.perspective`（遠近の補正。M24 の計画。§24.2）・`image.warp`（制御格子ワープ。M24 の計画。§24.3）・`image.liquify`（ゆがみ：追記だけの筆跡ログと差分適用。M24 の計画。§24.4） |
 | 画像の変換 | `image.convert`（画素の形式・減色・ディザ）・`color.convert`（標準 4 色空間への明示的 ICC 変換。M20 段 6。§20.6）・`palette.replace` |
 | 画像の調整 | `adjust.exposure`・`adjust.tone`・`adjust.levels`・`adjust.curves`・`adjust.invert`・`adjust.posterize`・`adjust.threshold`（M19 段 1）・`adjust.white_balance`・`adjust.hsl`・`adjust.vibrance`・`adjust.color_balance`・`adjust.channel_mixer`（M19 段 2）・`adjust.auto_levels`・`adjust.auto_white_balance`（M19 段 5。§19） |
 | 画像の効果 | `filter.gaussian_blur`・`filter.unsharp_mask`・`filter.vignette`・`filter.noise`（M19 段 3。§19） |
@@ -390,7 +390,7 @@ register_ops! {
   - `image.resize`：幅・高さは画素・比・自動（縦横比を保つ）。大きさが決まらない入力の自動の軸は、もう一方の軸から求めた上限（`max_dim` で切る）を推論にする。
   - `image.convert`：フレームの列は 1 つのパレットにそろえるので、持ち上げずに全フレームを扱う。
   - `sprite.split_grid`：格子は引数で渡す（推論で数が分かるように。エディタはメタデータの格子を初期値にする）。`skipEmpty` で透明なセルを除く。メタデータは最初のセルの座標に写し、格子は消す。`sprite.pack_grid`：キャンバスをセルにして並べ、格子を書く。分割してから同じ格子で結合すると元に戻る（E14）。
-- `layers.flatten` は作らない（ADR-249 (2)）。レイヤーを読むデコーダ（M22。§22.4）は、読んだレイヤーを文書の背骨と枝に展開するので、平坦化はその文書を描くことになる（既定の `DecodeOptions` では今の aseprite・PSD のデコーダと同じく合成済みの画像を出す）。M19 以降に足す操作（調整・効果・合成・マスクなど）は docs/roadmap.md の M19〜M26 の段で、この表に足す。M19 の調整・効果・回転の仕様は §19、M20 の `image.blank`・`layer.blend`・`color.convert` の仕様は §20、M21 の `mask.*` 操作群の仕様は §21、M22 の `layer.blend` v2・レイヤー文書構造・PSD/aseprite レイヤー読み・`psd-kura-enc/1` の仕様は §22、M23 の `paint.actions` v2（柔らかい筆・柔らかい消しゴム・グラデーション・下の画素を読む修正 6 種・ストリーミング描画・背景／画像レイヤー非破壊描画）の計画は §23。
+- `layers.flatten` は作らない（ADR-249 (2)）。レイヤーを読むデコーダ（M22。§22.4）は、読んだレイヤーを文書の背骨と枝に展開するので、平坦化はその文書を描くことになる（既定の `DecodeOptions` では今の aseprite・PSD のデコーダと同じく合成済みの画像を出す）。M19 以降に足す操作（調整・効果・合成・マスクなど）は docs/roadmap.md の M19〜M26 の段で、この表に足す。M19 の調整・効果・回転の仕様は §19、M20 の `image.blank`・`layer.blend`・`color.convert` の仕様は §20、M21 の `mask.*` 操作群の仕様は §21、M22 の `layer.blend` v2・レイヤー文書構造・PSD/aseprite レイヤー読み・`psd-kura-enc/1` の仕様は §22、M23 の `paint.actions` v2（柔らかい筆・柔らかい消しゴム・グラデーション・下の画素を読む修正 6 種・ストリーミング描画・背景／画像レイヤー非破壊描画）の仕様は §23、M24 の変形 4 操作（自由変形・遠近の補正・ワープ・ゆがみ・選択範囲変形・`SpaceMap::Reset` 通知）の計画は §24。
 - 段 6 で、`audio.trim`・`audio.fade`・`audio.mono`・`audio.set_loop`・`audio.normalize`・`audio.resample` を入れ、`audio.gain` を核に書き直した（値は同じ。ゴールデンは変わらない）。約束はソースの冒頭に書く。
   - `audio.trim`：`[start, end)`（フレーム。end が null なら終わりまで）。標本はそのまま写す（整数だけ）。ループ点・マーカーは `TimeMap::Segments`。空・長さを超える区間は断る。
   - `audio.fade`：`fadeIn`・`fadeOut`（フレーム）と `curve`（`linear`・`equalPower` = sin(πt/2)）。フレーム i の倍率は、イン c(i/a)・アウト c((N−1−i)/b) の積。長さ 0 は何も変えない（E17）。長さを超えるものは断る。
@@ -961,10 +961,10 @@ impl Plan {     // M13 段 4 で足したもの（音声のエディタ。§12.8
   4. ほか：`compile` と同じ道（resolve・parse・infer）。
 - どの道でも、計画（各ノードの形・写し方・手間・申告・鍵、出力の形、最後の使い手、指摘）は `compile(&snap.to_graph(), …)` と同じ（`compile_snapshot_equals_compile`）。
 - 追記の見分けは、前の計画が持つ元のスナップショット（`compile_snapshot` で作った計画だけが持つ）との `Snapshot::diff`（`Arc` の同一性）で行う。`compile` で作った計画を渡すと、共有と推論のやり直しは効くが、追記の速い道は効かない。移行したノード（実装の版が文書の版と違う）は全体で読む。セッションの鍵は、この登録表の `append_field` と食い違わないときだけ使い、食い違えば求め直す。
-- 差分の適用（`render_cached` の外れの道。`render_area`・`render_view` の全体で描くノードも同じ道。§12.5）：次のすべてが成り立つとき、前回の出力に `Op::apply_appended` を当て、`Exact` としてキャッシュに入れる（E21 で、全体を当て直したものとビット単位で同じ）。
-  - 持ち上げない・先に解く解析がない・メタデータの写しが恒等（`MetaAccess::Map` で `space`・`time` が `Identity`）。
+- 差分の適用（`render_cached` の外れの道。`render_area`・`render_view` の全体で描くノードも同じ道。§12.5）：次のすべてが成り立つとき、前回の出力に `Op::apply_appended_with_inputs`（既定は `Op::apply_appended` へ委譲）を当て、`Exact` としてキャッシュに入れる（E21 で、全体を当て直したものとビット単位で同じ）。
+  - 持ち上げない・先に解く解析がない・メタデータの写しが `MetaAccess::Map` で `time` が `Identity` かつ `space` が `Identity` または `Reset`（M24 段 3。`Reset` でも `run_appended` が元の入力 0 から `with_mapped_meta` を組み立て直すため完全一致する）。
   - 前回の描画（`LastRun`）と、実装（ID・版）・規則・派生した種・段・入力の指紋が同じで、鍵が違う。
-  - 前回の出力（`Exact`）がキャッシュにある（引いても使った順は変えない。使えなかったときに追い出しの順を変えないため）。
+  - 前回の出力（`Exact`）がキャッシュにある（引いても使った順は変えない。使えなかったときに追い出しの順を変えないため）。不透明キャッシュ状態（`Applied::state: Option<Arc<dyn OpState>>`）が紐づいていれば併せて渡す（容量不足で `OpState` が落ちていれば `None` となり操作側が `None` を返して全体再計算へ安全退避する）。
 - 警告は [前回の操作の警告 ＋ 足した分の操作の警告 ＋ 写しの警告] で組み直す（全体を当て直したときの順と同じ。`appended_warnings_follow_the_full_order`）。`verify_hits` なら全体で描き直して照らす。描いた数は `CacheStats::appended`。
 - 描画のノードの引数を変える手・置き換えでは、引数を全体で読み直す（`compile` と同じ時間）。
 - 呼び手（M12）は、版ごとに計画を残すのがよい：5 万本の筆の文書の取り消しで、最新の計画だけを渡すと描画のノードを全体で読み直して 235／258 ms（p50／p95）、取り消した先の版の計画を渡すと 0.07／0.13 ms（`tests/bench_append.rs`）。
@@ -973,7 +973,7 @@ impl Plan {     // M13 段 4 で足したもの（音声のエディタ。§12.8
 ### 12.5 範囲と範囲の描画
 
 - 範囲の型（`render::region`）：`Area`（`Empty`・`All`・`Pixels`（フレームの番号ごとの矩形の集合 `Rects`。64 個を超えたら外接矩形に畳む。外接矩形の幅・高さは u32 で頭打ちになるので、畳んだ矩形が元の矩形をすべて覆わなければ（遠く離れた矩形の並び）フレーム全体にする）・`Samples`（音声のフレームの区間 `Spans`。64 個を超えたら 1 つに畳む））。どれも保守的（大きめでよく、小さすぎてはいけない）。座標系は §5.2。タイルの集合は `Tiles`（1 辺を持つ格子）と、フレームごとの `FrameTiles`。トリムしたフレームの列はフレーム単位の全体で扱う（段 10）。
-- `Reach`（`Op::reach`・`Op::reach_for` の申告。出力が各入力ポートのどこに依るか）：`Empty`（この入力ポートに一切依らない。M20 段 2）・`Global`（既定）・`Same`（同じ位置の画素）・`Neighborhood`（近傍畳み込み。M19 段 3）・`Affine`（平行移動・反転・90° の回転。逆写しは m⁻¹。入力の外に写る出力の画素はどこにも依らない）・`Resample`（最近傍の番号、平滑な重みの範囲）・`Rotate`（任意角回転。M19 段 4）・`SameTime`・`Segments`（トリムの区間のずらし）・`Rate`（多相 FIR の窓）・`Prefix`・`Aligned`・`Window`（状態を運ぶ音声操作。M17〜M18）。`backward`（出力の範囲 → 描くのに要る入力の範囲）と `forward`（入力の変わった範囲 → 出力の変わりうる範囲）を持つ。2 つ目以降の入力ポートも `Op::reach_for` で個別に申告できる（既定は `port == 0` が `Op::reach`、`port >= 1` は `Reach::Global`。M20 段 2・§20.2）。
+- `Reach`（`Op::reach`・`Op::reach_for` の申告。出力が各入力ポートのどこに依るか）：`Empty`（この入力ポートに一切依らない。M20 段 2）・`Global`（既定）・`Same`（同じ位置の画素）・`Neighborhood`（近傍畳み込み。M19 段 3）・`Affine`（平行移動・反転・90° の回転。逆写しは m⁻¹。入力の外に写る出力の画素はどこにも依らない）・`Resample`（最近傍の番号、平滑な重みの範囲）・`Rotate`（任意角回転。M19 段 4）・`Transform`（ホモグラフィ。M24 段 1）・`Warp`（制御格子ワープ。M24 段 2）・`SameTime`・`Segments`（トリムの区間のずらし）・`Rate`（多相 FIR の窓）・`Prefix`・`Aligned`・`Window`（状態を運ぶ音声操作。M17〜M18）。`backward`（出力の範囲 → 描くのに要る入力の範囲）と `forward`（入力の変わった範囲 → 出力の変わりうる範囲）を持つ。2 つ目以降の入力ポートも `Op::reach_for` で個別に申告できる（既定は `port == 0` が `Op::reach`、`port >= 1` は `Reach::Global`。M20 段 2・§20.2）。
 - `Engine::render_area(plan, inputs, cache, &AreaRequest { output, area }, base, mon) -> AreaRender { output, value: PartialValue, warnings, stats }`（エディタの表示の部品。表示の経路 §12.8 とスポイトが使う）：
   1. 呼び手の範囲を、出力のキャンバス（画像・フレームの列は [0, 幅) × [0, 高さ) とフレームの数。大きさの決まっていない軸は上限で切る。音声は長さ。フレーム全体と `All` はそのまま）に切ってから使う（遠い座標の足し算があふれず、畳みで覆いが欠けない。`render_view` の表示する範囲・スポイトの位置も同じ道を通る）。後ろから、各ノードの要る範囲を集める。画像の範囲の描画を持つノード（有効で、`REGION` が真、申告した解析がなく、全入力ポートの `reach_for` が `Global` でない。0 入力の `image.blank` を含む）は、要る範囲を値のタイルに広げて各入力ポート `k` へ `reach_for(..., k).backward_in` で写す（M20 段 2）。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま渡す。キャッシュに `Exact` の値があるノードで止める。
   2. 前から描く。当たりは値と警告を再生する。範囲を持つノードは、要るタイルだけを `apply_region` で描く（ほかは無効なタイル）。持たないノード（と、継ぎはぎをせず、すべてのタイルが要り、入力がどれも全体の値の範囲を持つノード）は全体を描く：入力がどれも等倍で全体を描いた値なら、`render_cached` の外れの道と同じ（継ぎ目の縮小の差分（§12.7）・差分の適用（§12.4）・申告した解析のキャッシュ・由来 `Exact` でキャッシュに入れる。cache.rs の `draw_miss`）で描き、当たったノードと合わせて描画を前回（`LastRun`）として覚える（次の差分の適用の前の出力になる）。そうでなければ（入力が範囲の描画で作った値）`apply` で素で描き、入れない。
@@ -1037,6 +1037,8 @@ impl Plan {     // M13 段 4 で足したもの（音声のエディタ。§12.8
 | `image.blank`（M20 段 1） | Scaled | `width`・`height` を `⌈n/2^k⌉` に縮める。`format`・`color` はそのまま |
 | `layer.blend`（M20 段 1） | Scaled | `offset` を偶数への丸めで `1/2^k` に縮める。`mode`・`opacity` はそのまま |
 | `color.convert`（M20 段 6） | Scaled | そのまま（位置によらない画素ごとの色空間変換。§20.6） |
+| `image.transform`・`image.perspective`・`image.warp`（M24 段 1〜2 の計画） | Scaled | 正規化座標・スライダーはそのまま、`lanczos3` は `bilinear` に替える。`image.transform`／`image.warp` は等倍 `expand` 枠から `layer.blend::scale_point` と一貫丸めした隠し `previewBounds` を注入し、`image.warp` は隠し `previewLevel` で全体分割数を段用（32）へ切り替える。`image.perspective` は等倍出力の `⌈n/2^k⌉` を隠し `size` に入れる。§24.1〜§24.3 |
+| `image.liquify`（M24 段 3 の計画） | Scaled | `strokes` の `Arc` は一切書き換えずに共有したまま、隠し `scaleLevel = level` と `filter = bilinear` のみを $O(1)$ で設定する（ダブ評価時に座標・半径を $2^{-k}$ 縮小）。§24.4 |
 
 - 段 0 に落ちる 4 つの理由（`LevelFallback`。M20 段 3 で `NotLinear` を撤廃。落ちたら等倍の計画の写しと理由を返す）：`NotImage`（出力・境界・後ろの値が量子化なしの 1 枚の画像 1 つでない。複数出力・量子化・フレームの列・音声）・`Indexed`（最終出力または段 k 領域の値が Indexed8。パレットの番号の意味を等倍と同じに保つ。一方、`full_set` 境界にある `Indexed8` スタンプ枝［`palette.replace` 等を含む］が非 `Indexed8` の `layer.blend` 等へ合流する場合は境界の `Downscale` で `Rgba8` に展開し段 0 に落とさない）・`Analysis`（段 k 領域のノードが解析を申告した：`Scaled` が解析を申告した場合や、`ScaledFullAnalysis` が非等倍ポートの解析を申告した場合）・`Infer`（段の形で推論が通らない Scaled / ScaledFullAnalysis の操作、または継ぎ目数上限超過）。今の登録表の操作では、`Analysis`・`Infer` と「Skip の推論が通らなければ外す」道には届かない（`adjust.auto_*` は `ScaledFullAnalysis` でパス 1 により解析入力ポートが等倍に保たれ、crop・canvas・resize・blank・blend は引数を段に縮めて推論が通り、`palette.replace` は中間枝なら `full_set`・最終出力なら `Indexed` に入り、set_grid・set_pivot の段の引数はいつも推論を通る）。M11 以降で操作を足したときのために、試験用の操作で確かめる（`tests/preview.rs` の `fallback_reasons_of_level_nodes`）。
 - 指紋：ノードの指紋の段は、そのノードの段（継ぎ目までは 0）。継ぎ目の縮小の値は派生の指紋（§12.2）で、ほかの項目と同じくキャッシュに入る（数え、使った順で追い出す。`register_external` は使わない：外の値にすると、継ぎ目が変わるたびに呼び手が古い縮小を外す（`unregister_external`）手間が要り、外し忘れると数えたまま残る。計画の中のノードなら、`render_cached`・`render_area`・`estimate`・`admit_cached`・`delta` をそのまま使える）。後ろのノードの鍵は等倍の文書の鍵のまま（段の引数は、鍵・段・入力の指紋から決まる）。
@@ -1912,6 +1914,11 @@ M12 の段 6（2026-10-24）。段 10 の `bench edit` はエンジンの中だ�
 | E78 | 下の画素を読む修正 6 種と `EditSession::preview_continue_if`（M23 段 3。§23.4・§23.5・§23.8）：指先（状態なし位置間ピックアップ・`prev_dab` 引き継ぎ・0 ダブチャンク引き継ぎ）・コピースタンプ（逐次 `flow` ビルドアップ・ソース外無描画）・修復（動的深さ V-cycle `f64` 四則のみ・1ch 直列再利用 `work_bytes = bbox_area * 64`・外接面積上限 `1024²` 超 `TooLarge` 事前拒否・スポット 8 方位非重複透明除外探索＋Laplace フォールバック・透明隣接 Neumann 境界＋孤立島 $g$ 直接コピー・アルファ保持・非ストリーミング）・覆い焼き／焼き込み（3 帯域純整数）・スポンジ（`i64` ゼロ方向切り捨て・`Gray*` 拒否）・ぼかし／シャープ（書込前スナップショット 5×5 分離ガウス）の 6 種独立検証。`carry_rem`/`skip_first`/`prev_dab` 厳密 `check()` とチャンク分割 ⇔ 単一ストロークの E21 1 ビット完全一致、`Reach::Global` / `param_change` 末尾非局所保守拡大、`EditSession::preview_continue_if`（`created`/`created_input` 引き継ぎ・`merge = None` 固定・`same_content` 仮値消去・エラー無汚染）と E33 ランダム編集列参照モデル一致・E4/E31/E32・`v2.jsonl` 追記（`tests/m23_stage3.rs`、`tests/session.rs`） |
 | E79 | コア／IPC ストリーミング描画・背景 `root_paint_node`＆`LayerKind::Image` 非破壊描画・PSD 連携（M23 段 4。§23.5・§23.6・§23.8）：`Step::PaintStream` 連続チャンク追記 → `Esc`/割り込み `cancel_preview()` 0 汚染取消 → `pointerup` `commit_preview(CommitMode::Step)` 1 手 Undo（0 ms 確定）。`ParsedTree.root_paint_node`（`is_exclusive` 不課・`root_input` 真の根維持・初回 `Root.items[0].entry_ports` 全体繋ぎ替え・上層調整レイヤー／通過グループあり時の複数参照耐性）および平坦文書 vs レイヤー文書背景の描画経路分離、`LayerKind::Image` の `paint_node` 非破壊追記と描画後再リサイズ（下流新規 `image.resize` 挿入）、`shift_paint_actions` の絶対座標のみ逆写像・相対ベクトル `delta` 非シフト厳守、`export_psd` での背景 1 枚書き出し＋`psd-kura-dec/1` 往復一致、`unreferenced == 0`、`MemoryBudget` 狭予算 `Limit` 安全拒否（`kura-core` `edit::editor::paint_retouch_tests`） |
 | E80 | NFR-12 拡張実測・24MP `mem_smoke`・構造化ファズ `m23_args`（M23 段 7。§23.7・§23.8）：`kura-devtools bench edit`（`bench_edit/editor.rs`）での M23 追加 6 ケース（`soft-stroke-4096-32px` ≤ 15ms・`soft-stroke-24mp-64px` ≤ 25ms・`gradient-4096` ≤ 25ms・`retouch-chunk-4096-32px` ≤ 25ms・`retouch-chunk-24mp-64px` ≤ 25ms・`heal-spot-24mp-64px` ≤ 40ms、3 スレッド静穏回 p95）全達成と NFR-16（1/3/16 スレッド＋一括一致）、24MP 柔らかい筆および修復ブラシの `mem_smoke`（4 GiB 予算内・見積もり × 1.25 ＋ 4 MiB 以内・狭予算 128 MiB `Limit` 安全拒否）、新設構造化ファズ `m23_args` および v2 種拡充後の `document`/`doc_parts`/`recipe` での長時間リリースファズ異常 0 件・`fuzz/` nightly コンパイル確認（`crates/kura-devtools/src/{bench_edit/editor.rs,mem_smoke.rs}`、`crates/kura-engine/src/testing/m23_args.rs`、`fuzz/fuzz_targets/m23_args.rs`） |
+| E81 | 自由変形 `image.transform` v1 と遠近の補正 `image.perspective` v1（M24 段 1 の計画。§24.1・§24.2・§24.8）：共有ホモグラフィ・線形光畳み込み核（`imaging/warp.rs`、既存 `image.rotate` ゴールデン 1 ビット不変）、`image.transform`（正規化 4 隅・凸性／3 点共線／自己交差事前拒否・重心符号正規化 $w_c > 0$ 後の消失線裏側 $w \le 10^{-6} \cdot w_c$［未正規化同値形 $w \cdot w_c \le 10^{-6} \cdot w_c^2$］安全除外・`expand`/`keep`・`outside: transparent / clamp / mask`［`mask` は `Gray8`/`Gray16` 限定・線形カバレッジ補間、`clamp` の消失線裏側は `[0,..,0]` 凍結］・`previewBounds: Option<Rect>` 段 2 整合・`Reach::Transform` `fallbacks == 0`・`SpaceMap::Reset`＋`MetadataDropped`）、`image.perspective`（`sliders` 垂直／水平／縦横比＋最大内接矩形自動 `crop`・`quad` 4 点正面化・`Reach::Transform`・`Preview::Scaled`・`SpaceMap::Reset`）。全 9 形式・1/3/16 スレッド決定性・E9/E15/E18/E25/E31/E32・ゴールデン新設（`tests/m24_stage1.rs`） |
+| E82 | 制御格子ワープ `image.warp` v1（M24 段 2 の計画。§24.3・§24.8）：区分双 3 次 Catmull-Rom 格子（`1×1..=8×8`）の閉形式双 3 次 Bézier 16 制御点変換による厳密凸包（1/8 オーバーシュート完全包含）、全体分割数基準（等倍 64・段 `k` 32）の細分化三角メッシュ＋タイルバケット逆写像＋決定的 z-order（自己交差耐性）＋1〜2 回 Newton 精密化（段階棄却保持・三角形局所 $(s,t) \pm \text{margin}$ クランプ）／重心座標フォールバック、線形光 `bilinear`/`lanczos3`＋`outside: mask`、`Reach::Warp`（`backward` Newton マージン＋フィルタ半径拡張・`forward` 先行フィルタ半径拡張＋Bézier 凸包 `±1px`、`fallbacks == 0`）、`Preview::Scaled`（`previewBounds: Option<Rect>`＋`previewLevel <= 3`）・`SpaceMap::Reset`・`work_bytes`・全 9 形式・E9/E15/E18/E25/E31/E32・ゴールデン新設（`tests/m24_stage2.rs`） |
+| E83 | `OpState`／`apply_appended_with_inputs`／`appended_base` `SpaceMap::Reset` 拡張とゆがみ `image.liquify` v1（M24 段 3 の計画。§24.4・§24.8）：`NodeCache` の `OpState`（`SparseDispField` CoW 256×256 タイル）容量厳密計上・`Value + OpState > cap` フォールバック・`select_focus_pins` 合算・`verify_hits` 照合・`Engine::render` 非保持、`Lift::PerFrame` 統一（`frame` フィールドなし）、5 道具 6 モード（押し出し・膨張・収縮・渦左右・復元）・`hardness 0..=100`・ダブスナップショット半径 $R_{\text{snap}} = \lceil 1.25 R \rceil + 2$・`preview_params` の `strokes` $O(1)$ `Arc` 共有＋隠し `scaleLevel`、空→非空遷移／形式不一致時 `apply_appended_with_inputs` の `None` フォールバックによる形式昇格・初回警告一本化、元画像 1 回線形光リサンプル（累積ボケ 0・復元一致）、チャンク分割 ⇔ 単一ストローク E21 1 ビット完全一致・`SpaceMap::Reset` 越し `apply_appended` 発動・E31/E32/E33・ゴールデン新設（`tests/m24_stage3.rs`） |
+| E84 | コア／IPC 統合・レイヤー木変形・選択範囲変形＆選択画素切抜 1 単位ダイヤモンド・レシピ E4・PSD 連携・`SpaceMap::Reset` 2 層通知（M24 段 4 の計画。§24.5・§24.8）：`layers/tree.rs` 末尾変形チェーン剥離（分離グループ全体変形・再編集・下流描画整合）、`SelectionExpr::{Transform, Warp}` マスク変形および選択画素切抜 1 単位ダイヤモンド DAG（外殻 `out = layer.blend(prev, F, normal, 1.0, (0,0), mix)` による `doc.rs::backbone_unit_refs` 特例ゼロ整合・レイヤー座標整合・`layers/tree.rs`／`backboneUnits.ts` 非誤分類・1 手 Undo）、`Step::{SetLayerFreeTransform, SetLayerWarp, LiquifyStream, ApplyPerspective, TransformSelection, TransformSelectedPixels}` と DTO/`bindings.ts` 同期、変形 4 操作を含む文書の `Recipe::from_doc` → 異サイズ一括加工 E4 1 バイト一致、PSD 書き出し往復、DB `asset_settings` 向け `SpaceMap::Reset` 検出（`checkAssetFit`・`batch/precheck` `Loss::Settings`）（`kura-core` `edit::editor::transform_tests`） |
+| E85 | M24 24MP 実測（NFR-11・16・17）・変形レシピ一括 E4 検証・構造化ファズ `m24_args`（M24 段 7 の計画。§24.7・§24.8）：`kura-devtools bench edit --group transform`（NFR-11：24MP 段 2 自由変形単一＆10 層・遠近の補正・ワープ 3×3・ゆがみ 64px 16 点 1 チャンク、全件 3 スレッド静穏回 p95 ≤ 25 ms・NFR-16 1/3/16T＋一括完全一致）、変形レシピ異サイズ一括 E4 1 バイト一致、24MP 自由変形・ワープ・ゆがみ（通し＋レイヤーエディタ）`mem_smoke`（4 GiB＆見積以内・終了後 0/0 B・狭予算 128 MiB `Limit` 安全拒否）、新設構造化ファズ `m24_args`＋`document`/`doc_parts`/`recipe` 長時間リリースファズ異常 0 件・`fuzz/` nightly コンパイル確認（`crates/kura-devtools/src/{bench_edit/,mem_smoke.rs}`、`crates/kura-engine/src/testing/m24_args.rs`、`fuzz/fuzz_targets/m24_args.rs`） |
 
 ## 18. 状態を運ぶ操作・EQ・ダイナミクス・スペクトル（M17・M18 の計画）
 
@@ -3499,7 +3506,7 @@ M22「レイヤー」（`docs/roadmap.md` M22・ADR-249 (2)(7)・ADR-264。2026-
   - `NodeMeta`（`#[serde(rename_all = "camelCase", deny_unknown_fields)]`）：
     - `name: Option<String>`（`skip_serializing_if = "Option::is_none"`。空文字列は `None` へ正規化、最大 128 文字［Unicode スカラー値］かつ最大 512 UTF-8 バイト、制御文字 `ch.is_control()` は `IssueCode::BadGraph`［セッション `SetNodeMeta` 検証時は `IssueCode::BadParams` または `IssueCode::BadGraph`］で拒否）。
     - `locked: bool`（既定 `false`、`skip_serializing_if = "is_false"`。UI 編集保護フラグ）。
-    - `role: Option<LayerRole>`（`skip_serializing_if = "Option::is_none"`。`Pixel`・`Image`・`Adjustment`・`IsolatedGroup`・`PassThroughGroup`・`ClippedBase`・`Background` の構造ヒント。グループ開閉 `collapsed` などの一時 UI 状態はここに入れず、フロントエンドセッション状態のみで保持する）。
+    - `role: Option<LayerRole>`（`skip_serializing_if = "Option::is_none"`、`#[serde(rename_all = "camelCase")]`。`Pixel`・`Image`・`Adjustment`・`IsolatedGroup`・`PassThroughGroup`・`ClippedBase`・`Background`・`SelectionTransform`［M24 段 4 追加］の構造ヒント。グループ開閉 `collapsed` などの一時 UI 状態はここに入れず、フロントエンドセッション状態のみで保持する）。
   - **空正規化と E34 不変性**：`name.is_none() && !locked && role.is_none()` の `NodeMeta` は常に `None` へ正規化する。これにより既存スキーマ 4 文書の正規 JSON と E34 `doc_parts` 凍結ダイジェストは 100% 不変となる。
   - **厳密な非描画契約**：
     - `Node.meta` は **`Engine::fingerprints`・`Plan`（`PlannedNode`）・`Render`・`Estimate`・`Recipe` 値計算に一切混ぜない**。
@@ -3904,3 +3911,175 @@ pub struct SoftBrush {
   - NFR-12 目標登録・ベンチマークハーネス拡張・1 ビット不変高速化（`crates/kura-engine/src/{testing/bench.rs,value/raster.rs,determinism.rs,paint/gradient.rs}`・`crates/kura-devtools/src/bench_edit{.rs,/editor.rs}`・`crates/kura-devtools/tests/bench_edit.rs`）：`TARGETS`（44→50 件）へ M23 NFR-12 6 目標（`soft-stroke-4096-32px` 15ms・`soft-stroke-24mp-64px` 25ms・`gradient-4096` 25ms・`retouch-chunk-4096-32px` 25ms・`retouch-chunk-24mp-64px` 25ms・`heal-spot-24mp-64px` 40ms）を追加し、`bench_edit/editor.rs` に `paint_m23`（全 18 ケース：判定 17＋128px 参考 1、NFR-16 同時判定、`--group brush` 単独選択対応）と空振り禁止・`stats.appended == 1` 常時強制テスト 2 本を実装した。初回実測で検出した `gradient-4096-angular` 3T tail p95 超過（29.48 ms）に対し、共有タイルの旧画素 `memcpy` を省く `Raster::overwrite_tiles`・`determinism::par_blocks` の `with_max_len(count.div_ceil(32).max(1))` による 3T 負荷均等化・`Linear` 2 段分離（`t_row`＋`write_opaque_rgba8_row`）を 1 ビット完全不変で導入（全ゴールデン・共有ベクタ不変、`overwrite_tiles` 単体テスト追加）。`MallocSpaceEfficient=1`・Apple M4 Max・リリース・3 スレッド静穏回 3 回（ロードアベレージ 3.15〜5.26［4・16T 記録込み 3.09〜5.26］、Busy 0 件）で `soft-stroke-4096-32px` p95 4.27〜4.78 ms・`soft-stroke-24mp-64px` 11.19〜11.92 ms・`gradient-4096` 線形 14.22〜17.18 / 円形 8.68〜9.15 / 角度 17.16〜20.81 ms・`retouch-chunk-4096-32px` 5 種 0.35〜0.68 ms・`retouch-chunk-24mp-64px` 5 種 8.50〜13.79 ms・`heal-spot-24mp-64px` 2 種 9.80〜13.84 ms（参考 128px 16.74〜20.01 ms）の **51 / 51 全達成**、NFR-16 **54 / 54 全一致**を確認。
   - 24MP `mem_smoke`（NFR-17：`crates/kura-devtools/src/mem_smoke.rs`）：常時 CI スモーク 2 経路（`jpeg-soft-brush-gradient-png` 1.9 / 見積 6.0 MiB・`jpeg-heal-poisson-png` 1.3 / 見積 7.1 MiB）および `m23_brush_heal_editor_small_smoke` に加え、24MP `/usr/bin/time -l` 子プロセス実測 `photo_24mp_m23_brush_and_heal_stays_within_budget` を新設。柔らかい筆＋角度グラデ＋ぼかし通し 165.3 MiB（見積 430.4 MiB）・大型修復 ~938×938 通し 139.3 MiB（見積 472.0 MiB）・背景 `root_paint_node`＋画像レイヤー＋大型修復 ~898×898 の段 2 エディタ通し 139.3 MiB（見積最大 199.8 MiB・終了後使用／取り置き 0/0 B）のすべてが 4 GiB かつ見積上限以内、狭予算 128 MiB では通し・エディタとも `EngineError::Limit` で安全拒否され使用量 0 B へ戻ることを確認。
   - 構造化ファズ `m23_args` と長時間リリースファズ（`crates/kura-engine/src/{testing.rs,testing/m23_args.rs}`・`fuzz/{Cargo.toml,README.md,fuzz_targets/m23_args.rs}`・`crates/kura-engine/tests/fuzz_smoke.rs`）：5 系統（`SoftStroke`・`Gradient`・`Retouch`［0 ダブ区間込みチャンク分割 E21＋`Heal` 透明隣接 Neumann／狭ネック／孤立島／`MAX_HEAL_BBOX_AREA`］・`MigrateV1`・`PreviewContinueSession`）と独立検査 `out_of_frozen_range`（JSON 整数浮動小数表記 `8.0` 正規化対応・構造化 `serde_json::Value` 組立によるインジェクション偽陽性ゼロ）を実装し、`document`/`doc_parts`/`recipe` へ v2 種を追加。リリース長時間ファズ 4 対象（`m23_args` 60 秒 919,803 回・`document` 30 秒 2,187,617 回・`doc_parts` 30 秒 7,492,168 回・`recipe` 30 秒 2,608,839 回、計 **13,208,427 回**）で異常・panic 0 件、`cargo +nightly check --manifest-path fuzz/Cargo.toml` 通過を確認し、`docs/{roadmap,requirements,architecture,editing,decisions}.md`・`README.md` を締めた。
+
+## 24. 変形（M24 の計画）
+
+M24（変形、`docs/roadmap.md` M24）で作るものの仕様（2026-12-22 の計画。ADR-249・ADR-268）。画面は `docs/design.md` §3.1・§4・§6 および確認用モック `docs/design/mockups/ImageTransform.html`。NFR-11・16・17・E4 の目標は `docs/requirements.md` §3。
+
+- **ねらい**：自由変形（拡大縮小・回転・傾け・遠近）・遠近の補正・ワープ（制御格子）・ゆがみ（追記だけの筆跡ログと差分適用）を、すべて非破壊かつ決定論的な線形光の平滑なフィルタ（§5.2）として Kura のエンジン・レイヤー木・選択範囲・レシピ一括（E4）・PSD 書き出しへ統合する。24MP 写真でのハンドルドラッグ・ゆがみ 1 チャンクは `Preview::Scaled`（段 2）と疎変位場 `OpState` キャッシュにより 3 スレッド静穏回 p95 `≤ 25 ms`（NFR-11）を満たし、座標を写せない変形では `SpaceMap::Reset` と DB `asset_settings` の 2 層通知で素材設定（格子・ピボット・スライス）の消失を明確に知らせる。
+- **操作の分け方（D1 推奨案）**：既存の `image.rotate`・`image.resize` は 1 ビットも変えず、`image.transform` v1（自由変形）・`image.perspective` v1（遠近の補正）・`image.warp` v1（制御格子ワープ）・`image.liquify` v1（ゆがみ）の 4 操作を新設する。ホモグラフィ計算と線形光畳み込みは共通モジュール `crates/kura-engine/src/imaging/warp.rs`（`image.rotate` からの共通化、既存ゴールデン 1 ビット不変）で共有する。
+- **対象外（M24）**：3D 空間回転・メッシュの頂点ごとの Z 深度・自動背景補完（LaMa 等は M26）・ペンタブレット筆圧（ADR-249 (6)）・Core Image / Metal による文書出力生成（ADR-249 (8)）。
+
+### 24.1 共有ホモグラフィ・線形光核（`imaging/warp.rs`）と自由変形 `image.transform` v1（段 1）
+
+- **線形光畳み込みとマスク補間の共有（§5.2）**：
+  - `image.rotate` の `lanczos3_weights`（`f > 0.5` 鏡像折り返し・加法定理・`g ≤ 1e-15` 収束）・`bilinear_weights`・`imaging::linear::Tables`（`dec` と `Tables::encode`）・有効入力窓のみの `try_reserve_exact` 展開を `imaging/warp.rs` へ抽出し、`image.rotate` と M24 の全 4 操作で共有する（`image.rotate` の出力は 1 ビット不変）。
+  - 補間フィルタ `WarpFilter`：`nearest`（半径 0）・`bilinear`（半径 1）・`lanczos3`（半径 3、既定）。プレビュー段 `k ≥ 1` では `lanczos3` を自動で `bilinear` へ切り替える。
+  - 外側領域の扱い `OutsideFill`：
+    - `transparent`（既定）：出力形式を `with_alpha(smooth_format(fmt))` とし、入力外は `(0, 0, 0, 0)` として線形光乗算済み `f32` で畳む（`ColorSpaceAssumed` 警告は `warn_assumed_linear` に統一）。
+    - `clamp`：出力形式を `smooth_format(fmt)` とし、入力外は端の画素を延長（clamp-to-edge）して線形光乗算済み `f32` で畳む。
+    - `mask`：**`Gray8` / `Gray16` 入力限定**（他形式は `infer` で `IssueCode::BadInput` 拒否）。出力形式をそのまま `Gray8` / `Gray16` に保ち（`GrayA*` へ昇格しないため `layer.blend` マスクポート・`mask.combine`・`mask.refine` へ直結可能）、入力外は `0`、画素値 `0..=M` は sRGB 伝達関数を通さず直接線形カバレッジ `[0, 1]` として `nearest` / `bilinear` / `lanczos3` 補間する（ガンマ 2.2 による 50% 境界の膨張を防止し、`ColorSpaceAssumed` 警告は出さない）。
+- **`image.transform` v1 の引数 `TransformParams`**（`#[serde(deny_unknown_fields, default)]`、`Lift::PerFrame`、`MetaAccess::Map`、`REGION = true`、`Preview::Scaled`）：
+  - `corners: [[f64; 2]; 4]`（`TL, TR, BR, BL`、入力矩形 `[0, W] × [0, H]` に対する正規化座標。既定 `[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]`、`ParamKind::Quad`、`Origin::Free`）。
+  - `canvas: TransformCanvas`（`expand`［既定］｜`keep`）。
+  - `outside: OutsideFill`（`transparent`［既定］｜`clamp`｜`mask`）。
+  - `filter: WarpFilter`（`nearest`｜`bilinear`｜`lanczos3`［既定］）。
+  - `previewBounds: Option<Rect>`（既存の `ParamKind::Rect` `{ x: i64, y: i64, w: u32, h: u32 }` を再利用、`ParamSpec.hidden().source().advanced()`）：プレビュー段 `k ≥ 1` 用。`infer` / `check` で `w >= 1 && h >= 1`・`cx.limits.check_size(w, h)`・`x, y` が `[-4 * max_dim, 5 * max_dim]` 範囲内（かつ `x + w`, `y + h` 非オーバーフロー）であることを検証し、逸脱時は `IssueCode::OutOfRange` / `TooLarge` で拒否する。
+- **検証と凍結数式（純 `f64` 四則のみ・OS `libm` 不使用）**：
+  - **恒等**：`corners == [[0,0],[1,0],[1,1],[0,1]] && preview_bounds.is_none()` のときは入力を形式・タイルともそのまま返す（`SpaceMap::Identity`・`Numeric::Exact`・`Reach::Same`）。
+  - **凸性・非退化検証（`infer`）**：全 8 値が有限かつ `[-4.0, 5.0]` 以内、4 辺すべてのユークリッド長が `≥ 1e-4`、4 頂点の連続 2 次元外積 $c_k = (P_{(k+1)\bmod 4} - P_k) \times (P_{(k+2)\bmod 4} - P_{(k+1)\bmod 4})$ が **すべて `> 1e-7` またはすべて `< -1e-7`**（鏡像反転を含む厳密凸四角形のみ受理。凹四角形・自己交差・3 点共線・極小面積は `IssueCode::OutOfRange` / `BadParams` で拒否）。
+  - **出力矩形と段 2 ガタつき防止（C3）**：
+    - 物理 4 隅 $Q_k = (c_{k,0} \cdot W,\; c_{k,1} \cdot H)$ に対し、`canvas: keep` は原点 $(x_0, y_0) = (0, 0)$・寸法 $(W, H)$。`canvas: expand` は $x_0 = \lfloor \min_k Q_{k,x} \rfloor,\; y_0 = \lfloor \min_k Q_{k,y} \rfloor,\; x_1 = \lceil \max_k Q_{k,x} \rceil,\; y_1 = \lceil \max_k Q_{k,y} \rceil$ として $(ow, oh) = (\max(1, x_1 - x_0),\; \max(1, y_1 - y_0))$（`Dim::AtMost` 入力時は上限サイズから保守推論し、`apply` 冒頭で `cx.limits.check` を必ず実行）。
+    - `preview_params(p, level, _inputs, full)` では、`lanczos3 → bilinear` に切替え、等倍入力が `Exact(iw, ih)` なら等倍出力矩形 `(x0, y0, ow, oh)` から `previewBounds = Some({ x: scale_point(x0, level), y: scale_point(y0, level), w: scale_len(ow, level), h: scale_len(oh, level) })` を注入する（`layer.blend::preview_params` の `scale_point(offset, level)` と丸め規則を一致させ、段 2 と段 0 の 4 隅位置ズレを `≤ 0.5 段 px` に抑える）。
+  - **閉形式ホモグラフィと消失線裏側安全除外**：
+    - ローカル 4 隅 $q_k = Q_k - (x_0, y_0)$ に対し、単位正方形 $(0,0)\mapsto q_0,(1,0)\mapsto q_1,(1,1)\mapsto q_2,(0,1)\mapsto q_3$ を写す射影行列 $H$ を純 `f64` 四則の閉形式で算出：
+      - $\Delta x_1 = q_{1,x} - q_{2,x},\; \Delta x_2 = q_{3,x} - q_{2,x},\; \Sigma x = q_{0,x} - q_{1,x} + q_{2,x} - q_{3,x}$
+      - $\Delta y_1 = q_{1,y} - q_{2,y},\; \Delta y_2 = q_{3,y} - q_{2,y},\; \Sigma y = q_{0,y} - q_{1,y} + q_{2,y} - q_{3,y}$
+      - $D = \Delta x_1 \Delta y_2 - \Delta x_2 \Delta y_1$（$|D| \le 10^{-12} \cdot \max(1, (W + H)^2)$ は特異拒否）
+      - $g = (\Sigma x \Delta y_2 - \Sigma y \Delta x_2) / D,\; h = (\Delta x_1 \Sigma y - \Delta y_1 \Sigma x) / D$
+      - $a = q_{1,x} - q_{0,x} + g q_{1,x},\; b = q_{3,x} - q_{0,x} + h q_{3,x},\; c = q_{0,x}$
+      - $d = q_{1,y} - q_{0,y} + g q_{1,y},\; e = q_{3,y} - q_{0,y} + h q_{3,y},\; f = q_{0,y}$
+    - 逆写像行列 $M = \operatorname{adj}(H)$（3×3 余因子行列、純 `f64` 四則のみ）を作り、変換後四角形の重心 $q_c = \frac{1}{4}\sum_k q_k$ での射影分母 $w_c = M_{20} q_{c,x} + M_{21} q_{c,y} + M_{22}$ が負なら $M \leftarrow -M,\; w_c \leftarrow -w_c$ と符号を正に統一する。
+    - 出力画素中心 $(x + 0.5, y + 0.5)$ での $w = M_{20}(x + 0.5) + M_{21}(y + 0.5) + M_{22}$ が **$w \le 10^{-6} \cdot w_c$（重心符号正規化 $w_c > 0$ 後の消失線裏側・ゼロ近傍；未正規化同値形 $w \cdot w_c \le 10^{-6} \cdot w_c^2$）のときは必ず入力外扱い**として虚像・`NaN`・遠方座標暴走を完全に防ぐ（この領域の凍結出力画素値は `outside: transparent`・`outside: mask` だけでなく **`outside: clamp` でも一律 `[0, ..., 0]`**［アルファ付き形式は完全透明、不透明形式は黒］とし、射影無限遠での不定端延長を排除する）。$w > 10^{-6} \cdot w_c$ のときは $(u, v) = (u'/w,\; v'/w),\; (s_x, s_y) = (u W,\; v H)$ を補間する。
+  - **`Reach::Transform`・`SpaceMap::Reset`・`work_bytes`**：
+    - `Reach::Transform { inv, fwd, w_center, fwd_w_center, radius, clamp_edge, in_size, out_size }`（`maps_positions() == true`）：
+      - `backward`：出力矩形の 4 隅すべてで $w > 10^{-6} \cdot w_c$ なら 4 隅逆写像の最小外接矩形を `±(R + 1)` 拡張（`clamp_edge` は完全外でも 1 px 端を残す）、1 隅でも消失線側なら入力全体へ保守フォールバック。
+      - `forward`：① `clamp_edge` が真かつ入力変更矩形 `r` が入力 4 辺（`x == 0`, `y == 0`, `x + w == in_w`, `y + h == in_h`）のいずれかに接する場合は端延長が全面へ波及しうるため **出力全体へ保守フォールバック** する。② それ以外は、まず入力変更矩形 `r` をフィルタ半径 **`±(R + 1)` 拡張** してから拡張 4 隅を `fwd`（$H$）で前写しし、1 隅でも順写像の消失線側（$w_{\text{fwd}} \le 10^{-6} \cdot w_{\text{fwd},c}$）へ到達したら **出力全体へ保守フォールバック**、全 4 隅が安全なら前写し 4 点の外接矩形へ画素中心丸め **`±1 px`** を加えて出力矩形へクリップする。`fallbacks == 0`。
+    - 非恒等時は `SpaceMap::Reset`・`Numeric::Float`。`work_bytes` は 1 タイル有効入力 `lin` 窓分を `per_task` 申告（大窓は `try_reserve_exact`）。
+
+### 24.2 遠近の補正 `image.perspective` v1（段 1）
+
+- **引数 `PerspectiveParams`**（`#[serde(deny_unknown_fields, default)]`、`Lift::PerFrame`、`MetaAccess::Map`、`REGION = true`、`Preview::Scaled`）：
+  - `mode: PerspectiveMode`（`sliders`［既定］｜`quad`）。
+  - `vertical: f64`（`-100.0..=100.0`、既定 `0.0`、`when("mode", &["sliders"])`）。
+  - `horizontal: f64`（`-100.0..=100.0`、既定 `0.0`、`when("mode", &["sliders"])`）。
+  - `aspect: f64`（`-100.0..=100.0`、既定 `0.0`、`when("mode", &["sliders"])`）。
+  - `quad: [[f64; 2]; 4]`（元画像上の歪んだ凸四角形の 4 隅正規化座標、`TL, TR, BR, BL`、既定 `[[0,0],[1,0],[1,1],[0,1]]`、`when("mode", &["quad"])`、`ParamKind::Quad`、`Origin::Free`）。
+  - `canvas: RotateCanvas`（`crop`［既定］｜`keep`｜`expand`、`when("mode", &["sliders"])`）。
+  - `filter: WarpFilter`（`nearest`｜`bilinear`｜`lanczos3`［既定］）。
+  - `size: Option<Size>`（`ParamSpec.hidden().source().advanced()`、`Preview::Scaled` 用）。
+- **決定写像式の凍結**：
+  - **恒等**：`size.is_none()` かつ（`mode == Sliders && vertical == 0.0 && horizontal == 0.0 && aspect == 0.0`、または `mode == Quad && quad == 単位正方形`）なら入力をそのまま返す（`SpaceMap::Identity`・`Numeric::Exact`）。
+  - **`sliders` モード**：
+    - 傾斜係数 $k_v = 0.35 \cdot (\text{vertical} / 100),\; k_h = 0.35 \cdot (\text{horizontal} / 100)$（$|k_v| + |k_h| \le 0.70 < 1$ により 4 隅すべての分母 $1 + k_h \xi + k_v \eta \ge 0.30$ が保証され特異点 0%）、縦横比倍率 $s_a = \text{math::pow}(2.0,\; 0.5 \cdot \text{aspect} / 100)$。
+    - 4 隅 $(\xi_k, \eta_k) \in \{(-1,-1),(1,-1),(1,1),(-1,1)\}$ を $(\xi'_k, \eta'_k) = (\frac{\xi_k s_a}{1 + k_h \xi_k + k_v \eta_k},\; \frac{\eta_k / s_a}{1 + k_h \xi_k + k_v \eta_k})$ へ写し、物理 4 隅 $Q_k = (\frac{\xi'_k + 1}{2} W,\; \frac{\eta'_k + 1}{2} H)$ を得る。
+    - `canvas: crop`（端延長 `clamp`・形式 `smooth_format` 維持）：凸四角形 $Q_0 Q_1 Q_2 Q_3$ の各辺（時計回り法線内向き $a_i x + b_i y + c_i \ge 0$）に対し、中心 $(x_c, y_c) = (W/2, H/2)$ 発で元縦横比 $W:H$ を保つ最大内接スケール $s_{\max} = \min_{i=0..4} \frac{a_i x_c + b_i y_c + c_i}{|a_i|(W/2) + |b_i|(H/2)}$（純 `f64` 四則のみ）を求め、出力寸法 $(ow, oh) = (\max(1, \lfloor s_{\max} W \rfloor),\; \max(1, \lfloor s_{\max} H \rfloor))$、出力領域を $[x_c - ow/2,\; x_c + ow/2] \times [y_c - oh/2,\; y_c + oh/2]$ として共有ホモグラフィ核へ渡す（透明余白ゼロ）。
+    - `canvas: keep`（外透明・`with_alpha`）：$[0, W) \times [0, H)$。`canvas: expand`（外透明・`with_alpha`）：$Q_k$ の外接矩形（`Limits` 検査）。
+  - **`quad` モード（4 点正面化）**：
+    - `quad` は `image.transform` と同一の厳密凸性・辺長検証を行う（各成分 `[0.0, 1.0]` に限定せず `[-1.0, 2.0]` まで許容してわずかなフレーム外ピンにも対応）。
+    - 物理 4 隅 $P_k = (q_{k,0} W,\; q_{k,1} H)$ から出力寸法を対辺長平均 $ow = \max(1, \text{round\_ties\_even}((\|P_1 - P_0\| + \|P_2 - P_3\|) / 2))$、$oh = \max(1, \text{round\_ties\_even}((\|P_3 - P_0\| + \|P_2 - P_1\|) / 2))$ で決定（`Limits` 検査、隠し `size` 指定時はその寸法）。出力矩形 $[0, ow) \times [0, oh)$ の正規化点 $(u, v) = ((x + 0.5)/ow,\; (y + 0.5)/oh)$ を単位正方形 $\to P_0 P_1 P_2 P_3$ の閉形式ホモグラフィ $H$ でそのまま入力座標へ逆写像し、共有線形光畳み込み核で描く（`outside: clamp`、画面外指定ピンがあるときは `outside: transparent` 昇格）。
+  - 非恒等時は `SpaceMap::Reset`・`Numeric::Float`、`preview_params` は `lanczos3 → bilinear` と等倍出力の `scale_len` を隠し `size` へ入れる。
+
+### 24.3 制御格子ワープ `image.warp` v1（段 2）
+
+- **引数 `WarpParams`**（`#[serde(deny_unknown_fields, default)]`、`Lift::PerFrame`、`MetaAccess::Map`、`REGION = true`、`Preview::Scaled`）：
+  - `cols: u8`（`1..=8`、既定 `3`）、`rows: u8`（`1..=8`、既定 `3`）。
+  - `points: Vec<[f64; 2]>`（長さ `(cols + 1) * (rows + 1)` 厳密一致、行優先 `(j, i)`、正規化 `[0, 1]²` 基準で各成分有限かつ `[-4.0, 5.0]`。既定は `cols=3, rows=3` の均一 16 点、`ParamKind::WarpGrid`、`Origin::Free`）。
+  - `canvas: TransformCanvas`（`keep`［既定］｜`expand`）。
+  - `outside: OutsideFill`（`transparent`［既定］｜`clamp`｜`mask`［`Gray8`/`Gray16` 限定］）。
+  - `filter: WarpFilter`（`nearest`｜`bilinear`｜`lanczos3`［既定］）。
+  - 隠し引数 `previewBounds: Option<Rect>`（既存の `ParamKind::Rect` を再利用、`image.transform` §24.1 と同一の `w, h >= 1`・`Limits`・座標範囲検証）および `previewLevel: u8`（`0..=3`、範囲外は `IssueCode::OutOfRange`、既定 `0`、どちらも `ParamSpec.hidden().source().advanced()`）。
+- **恒等**：全制御点が厳密均一格子 `(i / cols, j / rows)`（許容差 `0.0` 完全一致）かつ `previewBounds.is_none() && previewLevel == 0` のときは入力をそのまま返す（`SpaceMap::Identity`・`Numeric::Exact`・`Reach::Same`）。
+- **Catmull-Rom → 等価双 3 次 Bézier 厳密凸包と出力矩形（C4・純 `f64` 四則のみ）**：
+  - 制御格子 $P_{j,i}$ の外側仮想制御点を線形反射外挿（例：$P_{-1,i} = 2 P_{0,i} - P_{1,i}$）で拡張し、各セル $(c_x, c_y)$ の 4×4 近傍制御点から横方向・縦方向の 1 次元 Catmull-Rom→3 次 Bézier 変換（$b_0 = p_0,\; b_1 = p_0 + (p_1 - p_{-1})/6,\; b_2 = p_1 - (p_2 - p_0)/6,\; b_3 = p_1$）を順に適用して **等価な双 3 次 Bézier 16 制御点 $B_{r,s}$ ($0 \le r, s \le 3$)** を閉形式で得る。
+  - 双 3 次 Bézier 曲面は 16 制御点の凸包に数学的に厳密包含されるため、Catmull-Rom の 1/8 オーバーシュートを含めて **`canvas: expand` の出力外接矩形・`Reach::Warp`・タイルバケット境界のすべてで 1 画素の取りこぼしも生じない**（`fallbacks == 0` 保証）。
+  - **出力矩形と段 $k$ 整合**：全セルの物理 Bézier 16 制御点 $B_{c_x,c_y,r,s}$ に対し、`canvas: keep` は原点 $(x_0, y_0) = (0, 0)$・寸法 $(W, H)$。`canvas: expand` は $x_0 = \lfloor \min B_x \rfloor,\; y_0 = \lfloor \min B_y \rfloor,\; x_1 = \lceil \max B_x \rceil,\; y_1 = \lceil \max B_y \rceil$ として $(ow, oh) = (\max(1, x_1 - x_0),\; \max(1, y_1 - y_0))$（`Dim::AtMost` 入力時は上限から保守推論し `cx.limits.check` を実行）。`preview_params` では `lanczos3 → bilinear`、`previewLevel = level` を設定し、等倍入力 `Exact(iw, ih)` かつ `canvas == Expand` のときは `previewBounds = Some(Rect { x: scale_point(x0, level), y: scale_point(y0, level), w: scale_len(ow, level), h: scale_len(oh, level) })` を注入する。
+- **全体分割数基準の細分化三角メッシュ・タイルバケット逆写像と Newton 精密化（C4）**：
+  - 総分割数基準を等倍（`previewLevel == 0`）で $N_{\text{tot}} = 64$、プレビュー段（`previewLevel >= 1`）で $N_{\text{tot}} = 32$ とし、セルあたり分割数を $S_x = \max(4, \lceil N_{\text{tot}} / \text{cols} \rceil),\; S_y = \max(4, \lceil N_{\text{tot}} / \text{rows} \rceil)$ に凍結する（最大 `8×8` 格子でもプレビュー総三角形数 `2,048`・等倍 `8,192` に厳密有界化）。
+  - 各細分化クアッドを固定対角線（左上–右下）で 2 三角形へ分割し、厳密昇順 `(cell_y, cell_x, sub_y, sub_x, tri)` で出力 256×256 タイルごとのバケットへ登録する。
+  - 出力画素中心 $(x + 0.5, y + 0.5)$ は自タイルバケットの三角形を昇順走査し、重心座標 $\lambda_0, \lambda_1, \lambda_2 \ge -10^{-9}$ を満たす三角形から所属セル $(c_x, c_y)$ の初期局所座標 $(s_0, t_0) \in [0, 1]^2$ を得る（自己交差による重なりは **昇順最後勝ちの決定的 z-order** で 1 三角形を一意選択）。
+  - 続いて所属セルの双 3 次 Bézier 曲面 $F(s, t)$ に対して固定回数 $k_{\text{iter}}$（段 `k ≥ 1` は $1$ 回、等倍は $2$ 回）の 2×2 Newton 精密化 $J(s,t)\Delta = (x+0.5, y+0.5) - F(s,t)$ を適用する。1 回あたりステップ上限 $\delta_{\max} = \frac{1.5}{\min(S_x, S_y)}$、総変位マージン $\text{margin} = k_{\text{iter}} \cdot \delta_{\max}$ とし、各反復で $|\det J| \le 10^{-8} \cdot \max(1, (W+H)^2)$ または $\|\Delta\|_\infty > \delta_{\max}$ なら **その反復を棄却して直前の受理済み解で打ち切る**（2 回目棄却なら 1 回目受理済みの $(s_1, t_1)$、1 回目から棄却なら初期重心座標 $(s_0, t_0)$ を採用）。受理した解は毎回 **「初期三角形の $(s, t)$ 外接矩形 $\pm \text{margin}$」と $[0, 1]^2$ の共通部分へクランプ** し、$(u, v) = ((c_x + s)/\text{cols},\; (c_y + t)/\text{rows})$ から共有線形光畳み込み核で描く。
+- **`Reach::Warp`・`SpaceMap::Reset`・`work_bytes`**：
+  - `backward`：出力タイルバケット内の全三角形について、三角形のセル局所 $(s, t)$ 外接矩形を **Newton 最大変位マージン $\pm \text{margin} = \pm k_{\text{iter}} \cdot \frac{1.5}{\min(S_x, S_y)}$ だけ広げて $[0, 1]^2$ にクランプ** してから物理入力座標 $(u W, v H)$ へ写し、全三角形の和集合外接矩形をさらにフィルタ半径 **`±(R + 1)`** 拡張する（Newton 精密化で隣接領域へ最大移動しても必ず入力有効範囲内に収まり、ホールタイル踏み・`fallbacks > 0` を構造的に絶つ）。`clamp_edge` かつ範囲が空／入力外でも 1 px 端を残す。`fallbacks == 0`。
+  - `forward`：`clamp_edge` が真かつ入力変更矩形 `r` が入力 4 辺のいずれかに接する場合は出力全体へ保守フォールバック。それ以外は **入力変更矩形 `r` を先にフィルタ半径 `±(R + 1)` 拡張** してから各セルの入力矩形 $[c_x W/\text{cols}, (c_x+1)W/\text{cols}] \times [c_y H/\text{rows}, (c_y+1)H/\text{rows}]$ と交差判定し、交差セルの Bézier 16 制御点出力外接矩形の和集合へ画素中心丸め **`±1 px`** を加えて出力矩形へクリップする（セル境界跨ぎの Lanczos3 参照漏れによる E31 違反を防止）。
+  - 非恒等時は `SpaceMap::Reset`・`Numeric::Float`。`work_bytes` は共有細分化メッシュ＋タイルバケット（`shared`）とタイルごと有効入力 `lin` 窓（`per_task`）を申告する。
+- **プリセット（画面側純粋生成）**：文書には標準の `cols`/`rows`/`points` のみを保存し、操作仕様へプリセット列挙を混ぜない（アーチ・旗・膨らみ・魚眼・波）。
+
+### 24.4 `OpState` / `apply_appended_with_inputs` / `appended_base` 拡張とゆがみ `image.liquify` v1（段 3）
+
+- **エンジン基盤の最小拡張（C1・既存操作と全ゴールデン 1 ビット不変）**：
+  1. `op.rs`：`pub trait OpState: Any + Send + Sync { fn chunks(&self) -> Vec<(usize, u64)>; fn own_bytes(&self) -> u64 { 0 } }`、`Applied.state: Option<Arc<dyn OpState>>`（既定 `None`）、`Op::apply_appended_with_inputs(prev, prev_out, inputs, prev_state, p, cx)`（既定は `Self::apply_appended(prev, prev_out, p, cx)` へ委譲）、`ParamKind::LiquifyStrokes`（`Origin::Source`、`ParamSchema::append_field()`・`tests/param_origin.rs` E53 対応）。
+  2. `render/incremental.rs`：`appended_base()` の空間写像条件を `matches!(node.inferred.space, SpaceMap::Identity | SpaceMap::Reset)` へ拡張（`MetaAccess::Map` かつ `TimeMap::Identity`）。`run_appended()` は `cache.exact_value_and_state(&last.output)` を引き `apply_appended_with_inputs` へ `ins` と `prev_state` を渡す。
+  3. `render/cache.rs`：`Entry` に `state: Option<Arc<dyn OpState>>` を保持し、`Value` と `OpState` の `chunks()` を合算して `NodeCache::bytes` へ厳密計上する（CoW タイル `Arc` 共有で重複計上ゼロ）。`Value + OpState > capacity`（かつ `Value` 単独なら収まる）場合は **`OpState` を落として `Value` 単独のみを格納するフォールバック** を行い、`select_focus_pins` でも `Value + OpState` を合算する（`NodeCache::new(0)`・`set_capacity`・`MemoryBudget` 不変条件を完全厳守）。非キャッシュ `Engine::render` では `Applied.state` を即座に解放する。
+- **`image.liquify` v1 の引数 `LiquifyParams`**（`#[serde(deny_unknown_fields, default)]`、`Lift::PerFrame`、`MetaAccess::Map`、`REGION = false`［追記差分 `apply_appended_with_inputs` が高速経路］、`Preview::Scaled`）：
+  - `strokes: LiquifyStrokeList`（`ChunkedList<LiquifyStroke>`、`append_field = Some("strokes")`、`ParamKind::LiquifyStrokes`、`Origin::Source`）。`parse_appended` / `infer_appended` を完全実装。
+  - `filter: WarpFilter`（`bilinear`｜`lanczos3`［既定］；`nearest` も受理、段 `k ≥ 1` は `bilinear`）。
+  - `edge: LiquifyEdge`（`clamp`［既定］｜`transparent`）。
+  - 隠し引数 `scaleLevel: u8`（`0..=3`、既定 `0`、`ParamSpec.hidden().source().advanced()`）：**`preview_params` は `strokes` の `Arc` を一切書き換えずにそのまま共有し、`scaleLevel = level` と `filter = Bilinear` のみを $O(1)$ で設定する**（C1：`appended_since` の $O(N)$ 劣化および小サイズブラシの `carry_rem >= scaled_step` 推論失敗による段 0 フォールバックを根絶）。
+- **`LiquifyStroke`（5 道具 6 モード、`Lift::PerFrame` 統一のため `frame` フィールドは持たない）**：
+  - `tool: LiquifyTool`（`push`［押し出し］｜`bloat`［膨張］｜`pinch`［収縮］｜`twirlCw`［渦・時計回り］｜`twirlCcw`［渦・反時計回り］｜`reconstruct`［復元］）。
+  - `size: u16`（`1..=512` px）、`hardness: u8`（`0..=100` %）、`strength: u8`（`1..=100` %）、`spacing: u16`（`1..=500` %、既定 `15`）。
+  - `points: FixedPointList`（M23 `1/256 px`・`±2^31·256`・262,144 頂点上限）、`carryRem: u64`、`skipFirst: bool`、`prevDab: Option<IPoint>`。
+  - **厳密検証と形式昇格の一意凍結**：`!skipFirst` は `carryRem == 0 && prevDab.is_none()`、`skipFirst` は `carryRem < dab_step(size, spacing)`（等倍の `dab_step` 基準）かつ `push` のみ `prevDab.is_some()`（座標 `fixed_coord_ok`）・非 `push` は `prevDab.is_none()`。`infer` の出力形式は、`strokes.is_empty()` のときは入力形式そのまま維持（`SpaceMap::Identity`・`Numeric::Exact`）、`!strokes.is_empty()` のときは **`edge: clamp` → `smooth_format(fmt)`（`Indexed8 → Rgba8`）・`edge: transparent` → `with_alpha(smooth_format(fmt))`** に一意凍結する。
+- **疎 CoW 変位場 `SparseDispField` とダブ凍結数式（累積ボケ 0%・復元対応・E21 1 ビット一致）**：
+  - `SparseDispField { w, h, tiles_x, tiles_y, tiles: Vec<Option<Arc<Vec<[f32; 2]>>>> }`（256×256 タイル、`None`＝変位 `(0, 0)`・0 B、触ったタイルのみ 512 KiB を `try_reserve_exact` 確保）。
+  - 段 `k = scaleLevel` でのダブ評価：M23 共有 `for_each_dab` の等倍ダブ列（`carryRem`/`skipFirst`・4,096 ダブごと `mon.canceled()`・総ダブ仕事量上限）から各ダブ中心 $\mathbf{c}$ と直前ダブ $\mathbf{c}_{\text{prev}}$ を $2^{-k}$ 倍、半径 $R = \max((\text{size} / 2) \cdot 2^{-k},\; 0.5)$ とし、硬さ $h = \text{hardness} / 100$・強さ $s = \text{strength} / 100$・距離比 $t = r / R \in [0, 1)$ で減衰重みを
+    - $h = 1$ のとき $w(t) = s$（$t < 1$）
+    - $h < 1$ のとき $u = \operatorname{clamp}\!\left(\frac{t - h}{1 - h},\, 0,\, 1\right),\quad w(t) = \bigl(1 - u^2(3 - 2u)\bigr)\cdot s$
+    として求める（$t \ge 1$ は $0$）。
+  - 局所逆変位 $\Delta(\mathbf{p})$（$\mathbf{d} = \mathbf{p} - \mathbf{c}$）：
+    - `push`：移動量 $\mathbf{v} = \mathbf{c} - \mathbf{c}_{\text{prev}}$ を $\|\mathbf{v}\| \le 0.5 R$ でクランプし $\Delta = -0.5 \cdot w(t) \cdot \mathbf{v}$（0 移動は不変）。
+    - `bloat`：$\Delta = -0.25 \cdot w(t) \cdot \mathbf{d}$。
+    - `pinch`：$\Delta = +0.25 \cdot w(t) \cdot \mathbf{d}$。
+    - `twirlCw` / `twirlCcw`：$\theta = \pm 0.35 \cdot w(t)$ に対し `crate::math::sin`/`cos` で $-\theta$ 回転した変位 $\Delta = (d_x \cos\theta + d_y \sin\theta - d_x,\; -d_x \sin\theta + d_y \cos\theta - d_y)$（`twirlCcw` は $-\theta$）。
+    - `reconstruct`：変位場へ直接 $\mathbf{D}_{\text{new}}(\mathbf{p}) = (1 - 0.5 \cdot w(t)) \cdot \mathbf{D}_{\text{old}}(\mathbf{p})$（絶対値 $< 10^{-4}$ は 0 へ丸め、全 0 タイルは `None` へ再圧縮）。
+  - **押し出し・膨張・収縮・渦の逆合成とスナップショット半径**：`pinch`（外向き $+0.25 w \mathbf{d}$）および `push`（後縁 $-0.5 w \mathbf{v}$）はダブ中心から最大 $1.25 R$ 外側を参照するため、書込前変位場スナップショット `snap` の切り出し半径を **$R_{\text{snap}} = \lceil 1.25 R \rceil + 2$**（キャンバス `[0, w) × [0, h)` へクリップ、キャンバス外は変位 `(0, 0)`）に凍結する。ダブ内各画素 $\mathbf{p}$ で $\mathbf{q} = \mathbf{p} + \Delta(\mathbf{p})$ を `snap` からバイリニア補間して $\mathbf{D}_{\text{new}}(\mathbf{p}) = \operatorname{sample}(\text{snap}, \mathbf{q}) + \Delta(\mathbf{p})$ と更新する（各成分は $\pm 2 \max(w, h)$ へクランプ）。
+  - 最終画素生成：今回変位場が更新された `dirty_tiles` のみを、**元画像 `inputs[0]` から 1 回だけ線形光補間**（`imaging/warp.rs` 共有核、`edge: clamp | transparent`）して書き出し、未変更タイルは `inputs[0]`（`apply`）または `prev_out`（`apply_appended_with_inputs`）と `Arc` 0 コピー共有する。
+  - **空→非空遷移・形式不一致・警告重複の一本化フォールバック（C1）**：`apply_appended_with_inputs` は **`prev.strokes.is_empty() || prev_state.is_none() || prev_out.format() != out_fmt`** のいずれかに該当するとき **`None` を返して `apply` へフォールバック** する。これにより初回の非空遷移（`from == 0`）での形式昇格（`Indexed8 → Rgba8` / `with_alpha`）・初期 `SparseDispField` 生成・`warn_assumed_linear` の 1 回発行がすべて `apply` に一本化され、後続追記（`from >= 1`）では `prev_out.format() == out_fmt` が保証され `apply_appended_with_inputs` は警告を追加発行しない（重複ゼロ）。
+  - **`work_bytes`（C1）**：`strokes` の全外接矩形が覆うタイル数上限 × `512 KiB`（`shared`）＋最大ダブスナップショット $(2 R_{\text{snap}} + 1)^2 \times 8$ バイト（`per_task`）。
+  - **`SpaceMap` / `param_change`**：`strokes.is_empty()` のみ `SpaceMap::Identity`・`Numeric::Exact`、非空は `SpaceMap::Reset`・`Numeric::Float`。`param_change` は `old.scale_level == new.scale_level && old.filter == new.filter && old.edge == new.edge && !old.strokes.is_empty()` かつ `new` が `old` への末尾追記のときのみ新規ストローク外接矩形（段 `k = scaleLevel` 縮小座標・半径 $\max((\text{size}/2)\cdot 2^{-k}, 0.5)$＋フィルタ半径拡張、キャンバスクリップ）の和を返し、それ以外（空→非空遷移や `scaleLevel`・`filter`・`edge` 変更を含む）は `Area::All` を返す。
+
+### 24.5 選択範囲の変形・レイヤー木統合・`SpaceMap::Reset` 2 層通知・レシピ E4・PSD 連携（段 4）
+
+- **選択範囲の変形（D4 案 S2・C2）**：
+  1. **選択範囲マスク自体の自由変形・ワープ**：`SelectionExpr`（`kura-core/src/edit/editor/selection.rs`）に `Transform { base: Box<SelectionExpr>, params: TransformParams }` および `Warp { base: Box<SelectionExpr>, params: WarpParams }` を追加（常に `canvas: Keep, outside: Mask` で展開し、`Gray8` 維持・線形カバレッジ補間）。レイヤーマスク枝（`LayerSummary.mask_node`）への自由変形・ワープも同ノードを枝末尾へ追加／再編集する。
+  2. **選択範囲内画素の自由変形（外殻 `mix` 包摂による真の 1 単位ダイヤモンド DAG・C2）**：選択範囲ありの状態で「選択部分を変形」を実行すると、対象ポート `prev` に対し、
+     - `M = mask(prev)`（現在の選択式木展開。後述のレイヤー座標整合を適用）
+     - `M_inv = mask.refine(M, invert = true)`
+     - `E = mask.erase(prev, M)`（元領域のくり抜き）
+     - `C = mask.erase(prev, M_inv)`（選択画素の抽出）
+     - `T = image.transform(C, corners, canvas = keep, outside = transparent, filter)`（自由変形）
+     - `F = layer.blend(E, T, normal, 1.0, (0, 0), over)`（くり抜き下地＋変形画素の再合成）
+     - **`out = layer.blend(prev, F, normal, 1.0, (0, 0), composite = "mix")`**（`out.inputs[0] = prev`、`mask = None`、`opacity = 1.0`、`NodeMeta.role = Some(LayerRole::SelectionTransform)`［JSON `"selectionTransform"`］）
+     を **1 手 Undo** で閉じる。外殻の `out` が `inputs[0] = prev` かつ `mask = None`・`opacity = 1.0` の `"mix"`（`F` タイルとの 0 コピー `ShareTile` 通過）であるため、① `M, M_inv, E, C, T, F` すべてが `out` の第 2 入力枝へ完全に閉じ、`doc.rs::backbone_unit_refs` に一切特例を入れず削除・移動・レシピ化がそのまま通る、② `layers/tree.rs` は `NodeMeta.role == Some(LayerRole::SelectionTransform)`（JSON `"selectionTransform"`）により `IsolatedGroup`（`saw_blend` 誤分類）および `PassThroughGroup`（`composite = "mix"`＋`LayerRole::PassThroughGroup`［JSON `"passThroughGroup"`］）と明確に区別して 1 単位として扱い、`backboneUnits.ts` でも 1 行「選択部分の変形」へ集約する、③ **レイヤー対象時の座標整合**：オフセット `(ox, oy)`・寸法 `(lw, lh)` を持つ画素／画像レイヤー枝へ適用するときは、既存変形チェーンの下流（出力寸法 `(lw, lh)`・キャンバスと等倍 1:1 の `prev`）へ挿入し、キャンバス座標系の選択マスク `M_canvas` へ `image.canvas(M_canvas, rect = { x: ox, y: oy, w: lw, h: lh }, fill = Some([0, 0, 0, 255]))`（入力座標 `(+ox, +oy)` 切り出しで出力を `(-ox, -oy)` 平行移動し、不透明黒 `fill` 指定により `GrayA8` 昇格を防いで `Gray8`・外 `0` を維持）を挟んで `M` をレイヤー局所座標へ揃えてから `E`/`C` へ接続する（背景・平坦文書時は 1:1 一致のため変換不要）。`Recipe::from_doc` → 異サイズ一括適用（E4）および `export_psd.rs` とも破綻なく整合する。
+- **レイヤー木統合（C3・`crates/kura-core/src/edit/editor/layers/{tree,ops}.rs`）**：
+  - `inspect_branch` は枝末尾の有効・排他な変形チェーン（`image.resize` / `image.transform` / `image.warp` / `image.liquify` の連続）を剥離して `group_exit`（分離グループ子鎖の出口）を決定し、`ParsedLayer` / `LayerSummary` に末尾の排他 `transform_node`・`warp_node`・`liquify_node` を保持する。
+  - **再編集と結合順序**：枝末尾が同種の変形ノードなら `Edit::SetMultiParams`（`transform`/`warp` 引数と `layer.blend.offset` を同時更新）で非破壊再編集し、異なる変形種や `paint.actions` が末尾にある場合はその下流へ新規追加する。レイヤーの `canvas: expand` 自由変形時は基準オフセット `base_offset = current_offset - prev_expand_origin` から新オフセット `base_offset + next_expand_origin` を復元し、何度再編集しても 1px もドリフトさせない（`expand` 出力寸法は `Limits` 上限へ事前クランプ）。
+  - **通過グループ・背景**：通過グループは移動のみ（変形時は分離グループ化を案内）。レイヤー文書の「背景」ターゲット選択中の自由変形・ワープ・ゆがみは、`root_input`（または `root_paint_node`）直後に `canvas: keep` で適用して上位レイヤー群の座標基準を維持する。なおレイヤー枝内の `SpaceMap::Reset` は背骨合流 `layer.blend`（`SpaceMap::Identity`）で遮断されるため、レイヤー単体の変形で文書全体の格子・ピボットは消さない。
+- **`SpaceMap::Reset` の 2 層通知（D5 案 R-A）**：
+  1. **エンジン `ImageMeta`**：親背骨上の非恒等な変形 4 操作は `SpaceMap::Reset` により `grid`/`pivot`/`slices` を落として `IssueCode::MetadataDropped` を自動発行。右パネル（`レイヤー`・`操作` 両タブ）の警告表示と、素材設定を持つ画像へ初回確定したときの控えめなトーストで知らせる。
+  2. **DB `asset_settings`**：M12 決定 11 どおり版戻し可逆性のため DB 上の `asset_settings` は残しつつ、`Plan` の空間写像連鎖が `SpaceMap::Reset` を含むか（`space_reset: bool`）を `ImageView` / 保存・一括事前チェックへ流し、**出力寸法が変わらない変形（ワープ・ゆがみ・`keep` 変形等）でも `editorSave.ts`（`checkAssetFit`）の保存後通知と `batch/precheck.rs` の `Loss::Settings` 事前警告が必ず出る**ようにする。
+- **レシピ E4・PSD 連携**：
+  - 変形 4 操作を含む文書は `Recipe::from_doc` でそのままレシピ化でき、異サイズ画像への一括適用結果がエディタ保存結果と 1 バイト一致する（E4）。`image.transform`・`image.perspective`・`image.warp` は正規化座標／スライダーのため異サイズ画像でも比例再現され、`image.liquify` は `paint.actions` と同じくキャンバス外安全クリップで E4 一致を保つ。
+  - `export_psd.rs` はレイヤー枝内の変形を部分木描画して画素レイヤー書き出し、親背骨上の `SpaceMap::Reset` 変形を既存バリア判定（`export_psd.rs:728-763`）で下地 `"背景"` へ焼き込む。
+
+### 24.6 画面と操作（段 5〜段 6、正本は `docs/design.md` §3.1・§4・§6）
+
+- 確認用インタラクティブモック：`docs/design/mockups/ImageTransform.html`（`1280×800`・`960×600` 切替、6 シナリオ切替、実動作する自由変形・ワープ・遠近補正・ゆがみキャンバス、自動レイアウト自己検証付き）。
+- 左端縦ガラスツールレールは **12 枠・実高 `462px`** を完全維持し、枠 1 を **`移動・変形` 組**（`移動 (V)`・`自由変形 (⌘T)`・`ワープ`・`ゆがみ (Y)`）、枠 3 を **`切り抜き・遠近` 組**（`切り抜き (C)`・`遠近の補正 (⇧C)`）へ拡張する（`Indexed8`・複数フレーム時の項目単位無効化とフォールバック規則は `docs/design.md` §3.1）。
+
+### 24.7 性能目標（NFR-11・16・17）・E4・ファズ（段 7）
+
+- `bench_edit`（`--group transform`）で 24MP 段 2 の 4 系統（自由変形単一＆10 層・遠近の補正・ワープ 3×3・ゆがみ 64px 16 点 1 チャンク）を 3 スレッド静穏回 3 回計測し、全件 NFR-11（p95 `≤ 25 ms`）および NFR-16（1/3/16 スレッド＋一括 PNG 1 バイト一致）を判定する。
+- `mem_smoke` に 24MP 自由変形・ワープ・ゆがみ（通し保存＋レイヤー文書エディタ・狭予算 128 MiB `Limit` 安全拒否・終了後使用／取り置き 0/0 B）を追加する。
+- 新設構造化ファズ `m24_args`（4 操作の境界・凹／自己交差／消失線クアッド・折り返しワープ・ゆがみ E21＆`OpState` キャッシュ追い出し復帰・`SpaceMap::Reset`）および `document`/`doc_parts`/`recipe` 拡充で長時間リリースファズを実施し、異常 0 件・`fuzz/` nightly コンパイル通過を確認する。
+
+### 24.8 段割り計画と進捗
+
+- **段 1（計画）**：共有ホモグラフィ・線形光核（`imaging/warp.rs`）＋`image.transform` v1＋`image.perspective` v1、ゴールデン新設、受け入れテスト E81。
+- **段 2（計画）**：制御格子ワープ `image.warp` v1（双 3 次 Bézier 厳密凸包・全体分割数制御三角メッシュ逆写像）、ゴールデン新設、受け入れテスト E82。
+- **段 3（計画）**：`OpState`／`apply_appended_with_inputs`／`appended_base` `SpaceMap::Reset` 拡張＋ゆがみ `image.liquify` v1（5 道具 6 モード・疎 CoW 変位場・元画像 1 回補間・`Preview::Scaled` $O(1)$ `Arc` 共有）、ゴールデン新設、受け入れテスト E83。
+- **段 4（計画）**：`kura-core`／IPC 統合（レイヤー木末尾変形チェーン・選択範囲マスク変形＆選択画素切抜 1 単位ダイヤモンド・ゆがみストリーミング・レシピ E4・PSD 連携・`SpaceMap::Reset` 2 層通知）、受け入れテスト E84。
+- **段 5（計画）**：画面前半（左ツールレール 12 枠組化・自由変形 `⌘T`＆ワープキャンバスハンドル・選択範囲変形 UI・下部カプセル・ネイティブメニュー＆ショートカット）。
+- **段 6（計画）**：画面後半（遠近の補正 `⇧C` スライダー＋3×3 ガイド＆4 点ピン・ゆがみ `Y` 5 道具 6 モードストリーミング UI・`SpaceMap::Reset` 通知・狭窓 `960×600` 検証）。
+- **段 7（計画）**：24MP 実測（NFR-11・16・17）・変形レシピ異サイズ一括 E4 検証・構造化ファズ `m24_args`・締めドキュメント（E85）。
