@@ -18,6 +18,7 @@ import {
   removeLayerMask,
   removeNodeMask,
   startMaskPaintMode,
+  startNodeMaskTransform,
   stopMaskPaintMode,
   toggleNodeMaskOverlay,
   useImageStore,
@@ -430,6 +431,15 @@ export function ImageMaskPane(
           }}
         >
           {painting ? t.selection.paintMaskDone : t.selection.paintMask}
+        </button>
+        <button
+          type="button"
+          className={styles.smallBtn}
+          disabled={downstreamGeo || locked}
+          title={t.selection.transformNodeMaskTitle}
+          onClick={() => startNodeMaskTransform(repId, 'free')}
+        >
+          {t.selection.transformNodeMask}
         </button>
         {canRemoveMask && (
           <button

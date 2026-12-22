@@ -17,6 +17,7 @@ import {
 } from '../editorStore';
 import { BrushCursorOverlay } from './BrushCursorOverlay';
 import { CropOverlay } from './CropOverlay';
+import { FreeTransformOverlay } from './FreeTransformOverlay';
 import { GradientOverlay } from './GradientOverlay';
 import { findLayer } from './layerTransform';
 import { layerDisplayName } from './layerTree';
@@ -428,6 +429,7 @@ export function EditorCanvas() {
       return;
     }
     if (e.button !== 0 || comparePanOnly) return;
+    if (imgState.freeTransform !== null) return;
     if (activeWbPick) {
       const controller = editorController();
       const host = hostRef.current;
@@ -964,6 +966,8 @@ export function EditorCanvas() {
           )}
         </div>
       )}
+      {/* 自由変形・ワープのハンドル／制御格子オーバーレイ（M24 段 5） */}
+      <FreeTransformOverlay />
       {/* 切り抜きの枠（ホイール・ピンチはこの面が受けるので、枠の上でも動かせる） */}
       <CropOverlay />
     </div>

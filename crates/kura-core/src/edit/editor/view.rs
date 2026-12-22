@@ -457,6 +457,10 @@ pub struct ImageNodeInfo {
     pub out_format: Option<String>,
     /// 出力キャンバス座標からこのノードの入力 0 へ逆写像できるか（WB スポイト直接クリック可否）。
     pub mappable_from_output: bool,
+    /// 入力 0 の等倍幅（確定している場合。平坦背骨末尾の `image.transform` / `image.warp` 再編集 0px 基準復元用。M24 段 5）。
+    pub in_width: Option<u64>,
+    /// 入力 0 の等倍高さ（確定している場合。M24 段 5）。
+    pub in_height: Option<u64>,
 }
 
 /// 独立 IPC `edit_compare_view` の結果（M19 段 7）。

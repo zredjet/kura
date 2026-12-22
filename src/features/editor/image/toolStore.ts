@@ -13,6 +13,7 @@ import type {
   EditLayerInterpolationDto,
   EditSelectionCombineDto,
   EditSelectionConnectivityDto,
+  EditWarpFilterDto,
 } from '../../../ipc/edit';
 import {
   type BrushShape,
@@ -53,6 +54,10 @@ export const SELECTION_TOOL_GROUPS: Readonly<Record<SelectionToolGroup, readonly
     colorBrush: ['selectWand', 'selectColorRange', 'selectBrush'],
   };
 
+/** 移動・変形組の道具（M24 段 5）。 */
+export type TransformGroupTool = 'move' | 'freeTransform' | 'warp' | 'liquify';
+/** 切り抜き・遠近組の道具（M24 段 5）。 */
+export type CropPerspectiveGroupTool = 'crop' | 'perspective';
 /** ブラシ組の道具（M23 段 5）。 */
 export type BrushGroupTool = 'softBrush' | 'pen';
 /** 塗り・グラデーション組の道具（M23 段 5）。 */
@@ -64,6 +69,16 @@ export type RetouchGroupTool = 'smudge' | 'blur' | 'sharpen' | 'dodge' | 'burn' 
 /** 修復・スタンプ・修正の 9 道具。 */
 export type AnyRetouchTool = HealStampGroupTool | RetouchGroupTool;
 
+export const TRANSFORM_GROUP_TOOLS: readonly TransformGroupTool[] = [
+  'move',
+  'freeTransform',
+  'warp',
+  'liquify',
+];
+export const CROP_PERSPECTIVE_GROUP_TOOLS: readonly CropPerspectiveGroupTool[] = [
+  'crop',
+  'perspective',
+];
 export const BRUSH_GROUP_TOOLS: readonly BrushGroupTool[] = ['softBrush', 'pen'];
 export const PAINT_FILL_GROUP_TOOLS: readonly PaintFillGroupTool[] = ['fill', 'gradient'];
 export const HEAL_STAMP_GROUP_TOOLS: readonly HealStampGroupTool[] = [
@@ -82,10 +97,19 @@ export const ALL_RETOUCH_TOOLS: readonly AnyRetouchTool[] = [
   ...RETOUCH_GROUP_TOOLS,
 ];
 
-/** 左ツールレールの全 7 組（選択 3 組＋M23 4 組）。 */
-export type ToolRailGroup = SelectionToolGroup | 'brush' | 'paintFill' | 'healStamp' | 'retouch';
+/** 左ツールレールの全 9 組（移動・変形、切り抜き・遠近、選択 3 組、M23 4 組）。 */
+export type ToolRailGroup =
+  | 'transform'
+  | 'cropPerspective'
+  | SelectionToolGroup
+  | 'brush'
+  | 'paintFill'
+  | 'healStamp'
+  | 'retouch';
 
 export const TOOL_RAIL_GROUPS: Readonly<Record<ToolRailGroup, readonly EditorTool[]>> = {
+  transform: TRANSFORM_GROUP_TOOLS,
+  cropPerspective: CROP_PERSPECTIVE_GROUP_TOOLS,
   shape: SELECTION_TOOL_GROUPS.shape,
   path: SELECTION_TOOL_GROUPS.path,
   colorBrush: SELECTION_TOOL_GROUPS.colorBrush,
@@ -95,11 +119,11 @@ export const TOOL_RAIL_GROUPS: Readonly<Record<ToolRailGroup, readonly EditorToo
   retouch: RETOUCH_GROUP_TOOLS,
 };
 
-/** 道具（切り抜きは段 5b。切り抜きの枠は開き直したら戻らないので、保存した設定からは戻さない）。 */
+/** 道具（切り抜き・自由変形・ワープ・遠近の補正は確定モードのため、保存した設定からは戻さない）。 */
 export type EditorTool =
-  | 'move'
+  | TransformGroupTool
   | 'hand'
-  | 'crop'
+  | CropPerspectiveGroupTool
   | SelectionTool
   | BrushGroupTool
   | 'eraser'
@@ -109,9 +133,9 @@ export type EditorTool =
   | 'eyedropper';
 
 export const EDITOR_TOOLS: readonly EditorTool[] = [
-  'move',
+  ...TRANSFORM_GROUP_TOOLS,
   'hand',
-  'crop',
+  ...CROP_PERSPECTIVE_GROUP_TOOLS,
   ...SELECTION_TOOLS,
   ...BRUSH_GROUP_TOOLS,
   'eraser',
@@ -120,6 +144,11 @@ export const EDITOR_TOOLS: readonly EditorTool[] = [
   ...RETOUCH_GROUP_TOOLS,
   'eyedropper',
 ];
+
+/** 起動時に localStorage からそのまま復元しない確定モード道具（切り抜き・自由変形・ワープ・遠近の補正）。 */
+export function isModalConfirmTool(tool: EditorTool): boolean {
+  return tool === 'crop' || tool === 'freeTransform' || tool === 'warp' || tool === 'perspective';
+}
 
 /** 道具が選択道具か。 */
 export function isSelectionTool(tool: EditorTool): tool is SelectionTool {
@@ -131,14 +160,22 @@ export function isRetouchTool(tool: EditorTool): tool is AnyRetouchTool {
   return (ALL_RETOUCH_TOOLS as readonly string[]).includes(tool);
 }
 
-/** `Indexed8` 画像で使えない道具（柔らかい筆・グラデーション・修復／修正 9 種）か。 */
+/** `Indexed8` 画像で使えない道具（柔らかい筆・グラデーション・修復／修正 9 種。移動・変形道具は自動昇格で有効）か。 */
 export function isIndexed8UnsupportedTool(tool: EditorTool): boolean {
   return tool === 'softBrush' || tool === 'gradient' || isRetouchTool(tool);
 }
 
-/** 複数フレーム画像（`ValueKind::Frames`）で使えない道具（移動・選択 7 種・修復／修正 9 種）か。 */
+/** 複数フレーム画像（`ValueKind::Frames`）で使えない道具（移動・変形 4 種・遠近の補正・選択 7 種・修復／修正 9 種。切り抜きは有効）か。 */
 export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
-  return tool === 'move' || isSelectionTool(tool) || isRetouchTool(tool);
+  return (
+    tool === 'move' ||
+    tool === 'freeTransform' ||
+    tool === 'warp' ||
+    tool === 'liquify' ||
+    tool === 'perspective' ||
+    isSelectionTool(tool) ||
+    isRetouchTool(tool)
+  );
 }
 
 /** 選択道具が属する組（選択道具でなければ null）。 */
@@ -153,6 +190,8 @@ export function groupOfSelectionTool(tool: EditorTool): SelectionToolGroup | nul
 
 /** 道具が属する左ツールレールの組（単体ボタンなら null）。 */
 export function groupOfTool(tool: EditorTool): ToolRailGroup | null {
+  if ((TRANSFORM_GROUP_TOOLS as readonly string[]).includes(tool)) return 'transform';
+  if ((CROP_PERSPECTIVE_GROUP_TOOLS as readonly string[]).includes(tool)) return 'cropPerspective';
   const sel = groupOfSelectionTool(tool);
   if (sel) return sel;
   if (tool === 'softBrush' || tool === 'pen') return 'brush';
@@ -186,6 +225,13 @@ export const LAYER_INTERPOLATIONS: readonly EditLayerInterpolationDto[] = [
   'smooth',
   'nearest',
 ];
+
+/** 自由変形・ワープの補間フィルタ選択肢（M24 段 5）。 */
+export const WARP_FILTERS: readonly EditWarpFilterDto[] = ['lanczos3', 'bilinear', 'nearest'];
+
+/** ワープ制御格子の分割数選択肢（2×2 / 3×3［既定］ / 4×4。M24 段 5）。 */
+export type WarpGridSize = 2 | 3 | 4;
+export const WARP_GRID_SIZES: readonly WarpGridSize[] = [2, 3, 4];
 
 /** 選択範囲の組み合わせモード（4 択）。 */
 export const SELECTION_COMBINE_MODES: readonly EditSelectionCombineDto[] = [
@@ -267,8 +313,10 @@ export interface SelectionGroupMemory {
   colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush';
 }
 
-/** M23 で新設した 4 組の直近記憶。 */
+/** 選択 3 組以外の左レール 6 組の直近記憶（M23 4 組＋M24 2 組）。 */
 export interface ToolGroupMemory {
+  transform: TransformGroupTool;
+  cropPerspective: CropPerspectiveGroupTool;
   brush: BrushGroupTool;
   paintFill: PaintFillGroupTool;
   healStamp: HealStampGroupTool;
@@ -316,6 +364,10 @@ export interface ToolSettings {
   transformAspectLock: boolean;
   /** 移動ツールの軸平行拡大縮小で使う既定の補間（自動／滑らか／最近傍）。 */
   transformInterpolation: EditLayerInterpolationDto;
+  /** 自由変形・ワープの既定補間フィルタ（Lanczos3／双線形／最近傍。M24 段 5）。 */
+  warpFilter: EditWarpFilterDto;
+  /** ワープ制御格子の既定分割数（2 / 3 / 4。M24 段 5）。 */
+  warpGridSize: WarpGridSize;
   /** 消しゴムの種類（柔らかい／ドット。`Indexed8` では自動でドット扱い）。 */
   eraserMode: EraserMode;
   /** 柔らかい筆・修正ブラシの形（円／四角）。 */
@@ -388,6 +440,8 @@ interface ToolState extends ToolSettings {
   stepSelectBrushSize: (delta: number) => void;
   setTransformAspectLock: (on: boolean) => void;
   setTransformInterpolation: (interpolation: EditLayerInterpolationDto) => void;
+  setWarpFilter: (filter: EditWarpFilterDto) => void;
+  setWarpGridSize: (size: WarpGridSize) => void;
   setEraserMode: (mode: EraserMode) => void;
   setSoftShape: (shape: BrushShape) => void;
   setSoftSize: (size: number) => void;
@@ -425,6 +479,8 @@ export const DEFAULT_SELECTION_GROUPS: SelectionGroupMemory = {
 };
 
 export const DEFAULT_TOOL_GROUPS: ToolGroupMemory = {
+  transform: 'move',
+  cropPerspective: 'crop',
   brush: 'softBrush',
   paintFill: 'fill',
   healStamp: 'spotHeal',
@@ -465,6 +521,8 @@ export const DEFAULT_TOOLS: ToolSettings = {
   selectBrushSize: 24,
   transformAspectLock: true,
   transformInterpolation: 'auto',
+  warpFilter: 'lanczos3',
+  warpGridSize: 3,
   eraserMode: 'soft',
   softShape: 'circle',
   softSize: 24,
@@ -570,6 +628,14 @@ function parseToolGroups(raw: unknown): ToolGroupMemory {
   if (!raw || typeof raw !== 'object') return { ...d };
   const r = raw as Partial<Record<keyof ToolGroupMemory, unknown>>;
   return {
+    transform: TRANSFORM_GROUP_TOOLS.includes(r.transform as TransformGroupTool)
+      ? (r.transform as TransformGroupTool)
+      : d.transform,
+    cropPerspective: CROP_PERSPECTIVE_GROUP_TOOLS.includes(
+      r.cropPerspective as CropPerspectiveGroupTool,
+    )
+      ? (r.cropPerspective as CropPerspectiveGroupTool)
+      : d.cropPerspective,
     brush: BRUSH_GROUP_TOOLS.includes(r.brush as BrushGroupTool)
       ? (r.brush as BrushGroupTool)
       : d.brush,
@@ -602,8 +668,16 @@ function rememberSelectionGroupTool(
   return groups;
 }
 
-/** M23 4 組の記憶を `tool` に合わせて更新する。 */
+/** 選択 3 組以外の左レール 6 組の記憶を `tool` に合わせて更新する。 */
 function rememberToolGroup(groups: ToolGroupMemory, tool: EditorTool): ToolGroupMemory {
+  if ((TRANSFORM_GROUP_TOOLS as readonly string[]).includes(tool)) {
+    const tt = tool as TransformGroupTool;
+    return groups.transform === tt ? groups : { ...groups, transform: tt };
+  }
+  if ((CROP_PERSPECTIVE_GROUP_TOOLS as readonly string[]).includes(tool)) {
+    const ct = tool as CropPerspectiveGroupTool;
+    return groups.cropPerspective === ct ? groups : { ...groups, cropPerspective: ct };
+  }
   if (tool === 'softBrush' || tool === 'pen') {
     return groups.brush === tool ? groups : { ...groups, brush: tool };
   }
@@ -637,7 +711,7 @@ export function parseSettings(text: string | null): ToolSettings {
   const r = raw as Partial<Record<keyof ToolSettings, unknown>>;
   const d = DEFAULT_TOOLS;
   const tool: EditorTool =
-    EDITOR_TOOLS.includes(r.tool as EditorTool) && r.tool !== 'crop'
+    EDITOR_TOOLS.includes(r.tool as EditorTool) && !isModalConfirmTool(r.tool as EditorTool)
       ? (r.tool as EditorTool)
       : d.tool;
   const selectionGroups = rememberSelectionGroupTool(parseSelectionGroups(r.selectionGroups), tool);
@@ -702,6 +776,12 @@ export function parseSettings(text: string | null): ToolSettings {
     )
       ? (r.transformInterpolation as EditLayerInterpolationDto)
       : d.transformInterpolation,
+    warpFilter: WARP_FILTERS.includes(r.warpFilter as EditWarpFilterDto)
+      ? (r.warpFilter as EditWarpFilterDto)
+      : d.warpFilter,
+    warpGridSize: WARP_GRID_SIZES.includes(r.warpGridSize as WarpGridSize)
+      ? (r.warpGridSize as WarpGridSize)
+      : d.warpGridSize,
     eraserMode: r.eraserMode === 'soft' || r.eraserMode === 'pixel' ? r.eraserMode : d.eraserMode,
     softShape: r.softShape === 'circle' || r.softShape === 'square' ? r.softShape : d.softShape,
     softSize:
@@ -797,6 +877,8 @@ function save(s: ToolSettings): void {
       selectBrushSize: s.selectBrushSize,
       transformAspectLock: s.transformAspectLock,
       transformInterpolation: s.transformInterpolation,
+      warpFilter: s.warpFilter,
+      warpGridSize: s.warpGridSize,
       eraserMode: s.eraserMode,
       softShape: s.softShape,
       softSize: s.softSize,
@@ -885,6 +967,8 @@ export const useToolStore = create<ToolState>((set, get) => {
       update({ selectBrushSize: clampInt(get().selectBrushSize + delta, BRUSH_MIN, BRUSH_MAX) }),
     setTransformAspectLock: (transformAspectLock) => update({ transformAspectLock }),
     setTransformInterpolation: (transformInterpolation) => update({ transformInterpolation }),
+    setWarpFilter: (warpFilter) => update({ warpFilter }),
+    setWarpGridSize: (warpGridSize) => update({ warpGridSize }),
     setEraserMode: (eraserMode) => update({ eraserMode }),
     setSoftShape: (softShape) => update({ softShape }),
     setSoftSize: (softSize) =>

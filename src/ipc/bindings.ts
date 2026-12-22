@@ -1858,12 +1858,16 @@ export type EditImageCompareViewDto = {
 	ms: number | null,
 };
 
-/**  画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7）。 */
+/**  画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7・M24 段 5）。 */
 export type EditImageNodeInfoDto = {
 	id: number,
 	inFormat: string | null,
 	outFormat: string | null,
 	mappableFromOutput: boolean,
+	/**  入力 0 の等倍幅（確定時。平坦背骨末尾の自由変形／ワープ再編集 0px 基準復元用）。 */
+	inWidth?: number | null,
+	/**  入力 0 の等倍高さ（確定時）。 */
+	inHeight?: number | null,
 };
 
 /**  画像の表示した結果。 */
@@ -1980,6 +1984,10 @@ export type EditLayerSummaryDto = {
 	warpNode: number | null,
 	/**  枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。 */
 	liquifyNode: number | null,
+	/**  `transform_node` / `warp_node` 入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。 */
+	transformBaseWidth?: number | null,
+	/**  `transform_node` / `warp_node` 入力 0 の等倍高さ（非破壊再編集の 0px 基準復元用。M24 段 5）。 */
+	transformBaseHeight?: number | null,
 	paintNode: number | null,
 	fixedInput: number | null,
 	standalone: boolean,

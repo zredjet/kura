@@ -156,6 +156,10 @@ pub struct LayerSummary {
     pub warp_node: Option<NodeId>,
     /// 枝末尾の有効・排他 `image.liquify` ノード ID（あれば Some。M24 段 4）。
     pub liquify_node: Option<NodeId>,
+    /// `transform_node` / `warp_node` が存在するときの、そのノード入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    pub transform_base_width: Option<u64>,
+    /// `transform_node` / `warp_node` が存在するときの、そのノード入力 0 の等倍高さ（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    pub transform_base_height: Option<u64>,
     /// 画素・画像レイヤー枝末尾の `paint.actions` ノード ID（あれば Some）。
     pub paint_node: Option<NodeId>,
     /// 画像レイヤー／結合済み画素レイヤーが読む固定素材スロット ID（あれば Some）。

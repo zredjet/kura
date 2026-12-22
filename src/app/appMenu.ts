@@ -414,8 +414,8 @@ export function libraryItemsMenuItems(
 }
 
 /**
- * レイヤーメニューの中身（1 枚画像エディタ開中。M22 段 6）：
- * ライブラリの ⇧⌘N・⌘G・⇧⌘G 競合を解消し、レイヤー操作 5 種をネイティブメニューバーへ切り替える。
+ * レイヤーメニューの中身（1 枚画像エディタ開中。M22 段 6・M24 段 5）：
+ * ライブラリの ⇧⌘N・⌘G・⇧⌘G 競合を解消し、レイヤー操作・自由変形（⌘T）の 6 種をネイティブメニューバーへ切り替える。
  */
 export function imageLayerMenuItems(run: RunMenuAction): MenuItems {
   const t = ja.appMenu;
@@ -427,6 +427,8 @@ export function imageLayerMenuItems(run: RunMenuAction): MenuItems {
     keyItem(run, t.ungroupLayer, { key: 'g', code: 'KeyG', meta: true, shift: true }),
     { item: 'Separator' },
     keyItem(run, t.toggleClipLayer, { key: 'g', code: 'KeyG', meta: true, alt: true }),
+    { item: 'Separator' },
+    keyItem(run, t.freeTransform, { key: 't', code: 'KeyT', ...META }),
   ];
 }
 

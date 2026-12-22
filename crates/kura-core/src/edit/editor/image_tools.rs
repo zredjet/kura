@@ -172,15 +172,25 @@ pub(super) fn build_node_infos(
     let Some(links) = plan.spine_space_chain(output) else {
         return Vec::new();
     };
+    let exact_dims = |shape: &Shape| match *shape {
+        Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => match (w.exact(), h.exact()) {
+            (Some(iw), Some(ih)) => (Some(iw), Some(ih)),
+            _ => (None, None),
+        },
+        Shape::Audio { .. } => (None, None),
+    };
     let mut out = Vec::with_capacity(links.len());
     for (i, link) in links.iter().enumerate() {
         let mappable_from_output = links[i + 1..].iter().all(link_is_point_invertible);
+        let (in_width, in_height) = exact_dims(&link.input);
         if let Some(op_id) = diamond_op_of_blend(plan, snap, link) {
             out.push(ImageNodeInfo {
                 id: op_id,
                 in_format: shape_format_name(&link.input),
                 out_format: plan.node_shape(op_id).as_ref().and_then(shape_format_name),
                 mappable_from_output,
+                in_width,
+                in_height,
             });
         }
         out.push(ImageNodeInfo {
@@ -188,6 +198,8 @@ pub(super) fn build_node_infos(
             in_format: shape_format_name(&link.input),
             out_format: shape_format_name(&link.output),
             mappable_from_output,
+            in_width,
+            in_height,
         });
     }
     out

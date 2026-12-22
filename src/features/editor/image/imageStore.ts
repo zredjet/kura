@@ -31,6 +31,7 @@ import {
   type EditLayerModeDto,
   type EditLayerTreeDto,
   type EditMaskViewDto,
+  type EditOutsideFillDto,
   type EditPaintTargetDto,
   type EditPointDto,
   type EditSelectionCombineDto,
@@ -38,7 +39,9 @@ import {
   type EditSelectionOpDto,
   type EditSourceDto,
   type EditStepDto,
+  type EditTransformCanvasDto,
   type EditUnmanagedColorProfileDto,
+  type EditWarpFilterDto,
   histogramEdit,
   maskViewEdit,
   sampleEdit,
@@ -70,8 +73,40 @@ import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
 import { drawScene } from './drawScene';
 import {
+  canvasToQuad,
+  clampQuadTransition,
+  decomposeCanvasQuad,
+  isIdentityQuad,
+  isIdentityWarp,
+  projectBoxCornersToRef,
+  type Quad,
+  quadCenter,
+  quadToCanvas,
+  resampleWarpGrid,
+  rotateCanvasQuad,
+  sameQuad,
+  scaleCanvasQuadInBasis,
+  shearCanvasQuadX,
+  shearCanvasQuadY,
+  TRANSFORM_COORD_MAX,
+  TRANSFORM_COORD_MIN,
+  transformOutputBoundsExact,
+  translateCanvasQuad,
+  uniformWarpGrid,
+  UNIT_QUAD,
+  type Vec2,
+  verticalSkewTanOf,
+  warpGridFromQuad,
+  warpOutputBoundsExact,
+  warpPresetGrid,
+  type WarpPresetId,
+} from './freeTransformMath';
+import {
+  ancestorIsolatedGroupInfo,
   findLayer,
+  hasDownstreamGeometryForBackground,
   hasDownstreamGeometryForLayer,
+  isEffectivelyLocked,
   isLayerDocument,
   LAYER_DIM_MAX,
   LAYER_DIM_MIN,
@@ -123,10 +158,85 @@ import {
   type SelectBrushMode,
   type SelectionToolGroup,
   useToolStore,
+  type WarpGridSize,
 } from './toolStore';
 import { fitZoom, formatCanBeTransparent, type Rect } from './viewMath';
 
 const t = ja.editor;
+
+/** 自由変形・ワープの確定モード種別（M24 段 5）。 */
+export type FreeTransformMode = 'free' | 'warp';
+
+/** 自由変形・ワープの対象（レイヤー／背景／背骨・選択画素・選択マスク・確定ノードマスク）。 */
+export type FreeTransformTarget =
+  | {
+      kind: 'layer';
+      paintTarget: EditPaintTargetDto;
+      canvas: EditTransformCanvasDto;
+      outside: EditOutsideFillDto;
+      existingTransformNode: number | null;
+      existingWarpNode: number | null;
+    }
+  | {
+      kind: 'selectionPixels';
+      paintTarget: EditPaintTargetDto;
+    }
+  | {
+      kind: 'selectionMask';
+      /** セッション開始時（プレビュー適用前）の不変基準枠（`free → warp → free` 往復時の二重移動防止）。 */
+      initialBoxRect: Rect;
+    }
+  | {
+      kind: 'nodeMask';
+      node: number;
+      hadNodeOverlay: boolean;
+      existingTransformNode: number | null;
+      existingWarpNode: number | null;
+    };
+
+/** 自由変形（⌘T）・ワープ（制御格子）の確定セッション状態（M24 段 5）。 */
+export interface FreeTransformSession {
+  mode: FreeTransformMode;
+  target: FreeTransformTarget;
+  /** エンジン引数（`corners`/`points`）が正規化される基準矩形（キャンバス座標、0px ドリフト基準）。 */
+  refRect: Rect;
+  /** 自由変形ハンドル枠の基準矩形（通常 `refRect` 同一、選択範囲サブボックス時は選択矩形）。 */
+  boxRect: Rect;
+  /** 現在の自由変形四隅（`boxRect` 正規化 `[TL, TR, BR, BL]`）。 */
+  corners: Quad;
+  /** 回転中心ピボット（キャンバスピクセル座標）。 */
+  pivotCanvas: Vec2;
+  /** セッション開始時の自由変形四隅（未変更確定時の 0 手判定用）。 */
+  initialCorners: Quad;
+  /** セッション開始時のワープ制御点（未変更確定時の 0 手判定用）。 */
+  initialWarp: { cols: number; rows: number; points: [number, number][] } | null;
+  /** ワープ制御格子の列数（既定 3）。 */
+  warpCols: number;
+  /** ワープ制御格子の行数（既定 3）。 */
+  warpRows: number;
+  /** ワープ制御点列（`refRect` 正規化座標、長さ `(warpCols+1)*(warpRows+1)`）。 */
+  warpPoints: [number, number][];
+  /** 選択中ワーププリセット。 */
+  warpPreset: WarpPresetId;
+  /** 補間フィルタ。 */
+  filter: EditWarpFilterDto;
+  /** セッション開始時の補間フィルタ。 */
+  initialFilter: EditWarpFilterDto;
+  /** `［詳細 ▾］` 傾け Y のセッション内表示値。 */
+  skewYDeg: number;
+  /** 終了時に戻す道具。 */
+  returnTool: EditorTool;
+  /** ドラッグ開始時スナップショット（ドラッグ中 `esc` の 1 ドラッグロールバック用）。 */
+  dragSnapshot: {
+    corners: Quad;
+    pivotCanvas: Vec2;
+    warpPoints: [number, number][];
+    warpPreset: WarpPresetId;
+    skewYDeg: number;
+  } | null;
+  /** ドラッグ中のライブ補助数値バッジ。 */
+  liveBadge: string | null;
+}
 
 /** 切り抜きの枠（C）。 */
 export interface EditorCrop {
@@ -389,6 +499,8 @@ export interface ImageEditorState {
   transformDraft: TransformDraftState | null;
   /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
   pendingTransformRect: { layerId: number; seq: number; rect: Rect } | null;
+  /** 自由変形（⌘T）・ワープの確定モード状態（M24 段 5）。 */
+  freeTransform: FreeTransformSession | null;
   /** グラデーションドラッグ中の仮始点・終点（M23 段 5）。 */
   gradientDraft: GradientDraftState | null;
 }
@@ -432,6 +544,7 @@ function initialState(pixelArt: boolean): ImageEditorState {
     floatingEditor: null,
     transformDraft: null,
     pendingTransformRect: null,
+    freeTransform: null,
     gradientDraft: null,
   };
 }
@@ -619,11 +732,12 @@ interface PendingPreviewSlot {
   resolve: (value: EditSelectionDto | null) => void;
 }
 
-/** 画像エディタが `RequestQueue` の各ステップに付ける識別タグ（仮描画オーバーレイ／修正ストリーミング世代／切り抜き仮プレビュー／保留 FIFO ゲート）。 */
+/** 画像エディタが `RequestQueue` の各ステップに付ける識別タグ（仮描画オーバーレイ／修正ストリーミング世代／切り抜き仮プレビュー／自由変形・ワープ仮プレビュー／保留 FIFO ゲート）。 */
 export type ImageStepTag =
   | { kind: 'overlay'; pending: PendingStroke; gateId?: number }
   | { kind: 'retouchStream'; gen: number; phase: 'chunk' | 'finish' }
   | { kind: 'cropPreview'; gen: number; gateId?: number }
+  | { kind: 'freeTransformPreview'; gen: number; gateId?: number }
   | { kind: 'deferredGate'; gateId: number };
 
 interface DeferredStepBatch {
@@ -725,6 +839,18 @@ interface ImageRuntime {
   transformCommitSeq: number;
   /** 飛行中の確定／merge 変形手を含む要求の `(req.seq, commitSeq)`。 */
   transformCommitFlying: { reqSeq: number; commitSeq: number } | null;
+  /** 未送信の最新自由変形／ワープ仮更新（単一スロット最新合流。M24 段 5）。 */
+  pendingFreeTransformPreview: { step: EditStepDto; gen: number } | null;
+  /** 自由変形／ワープ仮更新を含む要求が飛行中か。 */
+  freeTransformPreviewInFlight: boolean;
+  /** 飛行中の自由変形／ワープ仮更新要求の通し番号。 */
+  freeTransformPreviewFlyingSeq: number | null;
+  /** 自由変形／ワープ仮更新の世代番号（確定・取消・切替・別手で単調増加）。 */
+  freeTransformPreviewGen: number;
+  /** 現セッションで 1 回以上 Rust へ自由変形／ワープ仮更新を送ったか。 */
+  freeTransformHasPreviewed: boolean;
+  /** 現セッションの自由変形／ワープ仮更新が 1 回以上 `RequestQueue` へ直接投入（または保留 FIFO から送出）されたか。 */
+  freeTransformQueuedDirect: boolean;
   /** 未送信の最新 `SetLayerBlend(preview)` 単一スロット（不透明度スライダーの IPC 氾濫防止。M22 段 6）。 */
   pendingBlendPreview: { step: EditStepDto; gen: number } | null;
   /** 不透明度プレビューを含む要求が飛行中か。 */
@@ -928,6 +1054,12 @@ function createImageAdapter(
     transformMergePending: false,
     transformCommitSeq: 0,
     transformCommitFlying: null,
+    pendingFreeTransformPreview: null,
+    freeTransformPreviewInFlight: false,
+    freeTransformPreviewFlyingSeq: null,
+    freeTransformPreviewGen: 0,
+    freeTransformHasPreviewed: false,
+    freeTransformQueuedDirect: false,
     pendingBlendPreview: null,
     blendPreviewInFlight: false,
     blendPreviewFlyingSeq: null,
@@ -1014,6 +1146,13 @@ function createImageAdapter(
         } else if (s.tag?.kind === 'cropPreview') {
           img.cropPreviewFlyingBySeq.set(req.seq, s.tag.gen);
           if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
+        } else if (s.tag?.kind === 'freeTransformPreview') {
+          if (s.tag.gen === img.freeTransformPreviewGen) {
+            img.freeTransformPreviewInFlight = true;
+            img.freeTransformPreviewFlyingSeq = req.seq;
+            img.freeTransformQueuedDirect = true;
+          }
+          if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
         } else if (s.tag?.kind === 'deferredGate') {
           gateId = s.tag.gateId;
         }
@@ -1059,6 +1198,11 @@ function createImageAdapter(
       if (gateId !== undefined) {
         img.deferredFlyingBySeq.delete(seq);
         completeDeferredGateBatch(img, gateId);
+      }
+      if (img.freeTransformPreviewFlyingSeq !== null && seq >= img.freeTransformPreviewFlyingSeq) {
+        img.freeTransformPreviewInFlight = false;
+        img.freeTransformPreviewFlyingSeq = null;
+        flushFreeTransformPreview(img);
       }
       if (img.transformCommitFlying && seq >= img.transformCommitFlying.reqSeq) {
         const finished = img.transformCommitFlying;
@@ -1118,6 +1262,7 @@ function createImageAdapter(
       if (isMultiFrameImage(summary, useEditorStore.getState().source)) {
         if (s.rightTab !== 'ops') img.patch.rightTab = 'ops';
         if (s.floatingEditor !== null) img.patch.floatingEditor = null;
+        if (s.freeTransform !== null) cancelFreeTransform();
       }
       if (nextSelectedLayer !== s.selectedLayerId) {
         img.patch.selectedLayerId = nextSelectedLayer;
@@ -1284,6 +1429,11 @@ function createImageAdapter(
         img.deferredFlyingBySeq.delete(seq);
         completeDeferredGateBatch(img, gateId);
       }
+      if (img.freeTransformPreviewFlyingSeq !== null && seq >= img.freeTransformPreviewFlyingSeq) {
+        img.freeTransformPreviewInFlight = false;
+        img.freeTransformPreviewFlyingSeq = null;
+        flushFreeTransformPreview(img);
+      }
       if (!isRetouchGateActive(img)) {
         img.openFloatingOnCreated = null;
       }
@@ -1326,6 +1476,14 @@ function createImageAdapter(
         img.transformPreviewInFlight = false;
         img.transformPreviewFlyingSeq = null;
         flushTransformPreview(img);
+      }
+      if (
+        img.freeTransformPreviewFlyingSeq !== null &&
+        img.lastResultSeq >= img.freeTransformPreviewFlyingSeq
+      ) {
+        img.freeTransformPreviewInFlight = false;
+        img.freeTransformPreviewFlyingSeq = null;
+        flushFreeTransformPreview(img);
       }
       if (img.blendPreviewFlyingSeq !== null && img.lastResultSeq >= img.blendPreviewFlyingSeq) {
         img.blendPreviewInFlight = false;
@@ -1435,6 +1593,13 @@ function createImageAdapter(
     beforeSteps() {
       if (useImageStore.getState().crop) cancelCrop();
       if (
+        useImageStore.getState().freeTransform !== null ||
+        img.freeTransformHasPreviewed ||
+        img.pendingFreeTransformPreview !== null
+      ) {
+        cancelFreeTransform();
+      }
+      if (
         useImageStore.getState().transformDraft !== null ||
         img.transformHasPreviewed ||
         img.pendingTransformPreview !== null
@@ -1494,10 +1659,16 @@ function createImageAdapter(
       return img.deferredBatches.some((b) => b.steps.some((s) => pred(s.step)));
     },
     deferredPushCount() {
-      // `cancelCrop` で未送出除去されうる `cropPreview` 単独バッチは除外し、確実に `RequestQueue.push` される下界のみ返す（R3-m1）
+      // `cancelCrop` / `cancelFreeTransform` で未送出除去されうる単独プレビューバッチは除外し、確実に `RequestQueue.push` される下界のみ返す（R3-m1）
       let count = 0;
       for (const batch of img.deferredBatches) {
-        if (!batch.steps.some((s) => s.tag?.kind === 'cropPreview')) count++;
+        if (
+          !batch.steps.some(
+            (s) => s.tag?.kind === 'cropPreview' || s.tag?.kind === 'freeTransformPreview',
+          )
+        ) {
+          count++;
+        }
       }
       return count;
     },
@@ -1507,7 +1678,8 @@ function createImageAdapter(
       img.activeRetouch !== null ||
       img.finishingRetouch !== null ||
       isDraggingSelectionDraft(useImageStore.getState().selectionDraft) ||
-      useImageStore.getState().transformDraft !== null,
+      useImageStore.getState().transformDraft !== null ||
+      useImageStore.getState().freeTransform?.dragSnapshot != null,
     newParams(desc, atEnd) {
       // 末尾に足すときだけ、今の出力の大きさを既定にする（途中の入力の大きさはフロントでは分からない）。切り抜きの枠を
       // 出している間の表示は切り抜く前の画像なので、切り抜きを始める前の出力の大きさを使う（足すと切り抜きはやめる）
@@ -1530,6 +1702,12 @@ function createImageAdapter(
       img.transformMergePending = false;
       img.transformCommitSeq++;
       img.transformCommitFlying = null;
+      img.freeTransformPreviewGen++;
+      img.pendingFreeTransformPreview = null;
+      img.freeTransformPreviewInFlight = false;
+      img.freeTransformPreviewFlyingSeq = null;
+      img.freeTransformHasPreviewed = false;
+      img.freeTransformQueuedDirect = false;
       img.blendPreviewGen++;
       img.pendingBlendPreview = null;
       img.blendPreviewInFlight = false;
@@ -1553,9 +1731,11 @@ function createImageAdapter(
       controller.dispose();
       if (current === img) current = null;
       if (!closing) return;
-      // 切り抜きの途中で閉じたら、道具を戻す（切り抜きは保存した設定から戻さない）
+      // 切り抜き／自由変形・ワープの途中で閉じたら、道具を戻す（確定モード道具は保存した設定から戻さない）
       const crop = useImageStore.getState().crop;
       if (crop) useToolStore.getState().setTool(crop.returnTool);
+      const ft = useImageStore.getState().freeTransform;
+      if (ft) useToolStore.getState().setTool(ft.returnTool);
       useImageStore.setState(initialState(false));
     },
   };
@@ -1577,6 +1757,7 @@ export function startCrop(): void {
   const img = opened();
   const s = useEditorStore.getState();
   if (!img || s.phase !== 'open' || useImageStore.getState().crop) return;
+  if (useImageStore.getState().freeTransform) cancelFreeTransform();
   if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
   if (useImageStore.getState().selectionDraft) useImageStore.setState({ selectionDraft: null });
   cancelLayerTransformDrag();
@@ -1748,6 +1929,14 @@ export function selectTool(tool: EditorTool): void {
     notify(t.layers.framesMoveUnavailable);
     return;
   }
+  if ((tool === 'freeTransform' || tool === 'warp' || tool === 'liquify') && multiFrame) {
+    notify(t.transform.framesUnavailable);
+    return;
+  }
+  if (tool === 'perspective' && multiFrame) {
+    notify(t.transform.perspectiveFramesUnavailable);
+    return;
+  }
   if (isRetouchTool(tool) && multiFrame) {
     notify(t.brush.framesRetouchUnavailable);
     return;
@@ -1783,6 +1972,15 @@ export function selectTool(tool: EditorTool): void {
   if (useImageStore.getState().sourcePickMode) {
     useImageStore.setState({ sourcePickMode: false });
   }
+  if (tool === 'freeTransform') {
+    startFreeTransform('free');
+    return;
+  }
+  if (tool === 'warp') {
+    startFreeTransform('warp');
+    return;
+  }
+  cancelFreeTransform();
   if (tool === 'crop') {
     startCrop();
     return;
@@ -2458,6 +2656,7 @@ export function startMaskPaintMode(repId: number): void {
     return;
   }
   if (s.crop) cancelCrop();
+  if (s.freeTransform) cancelFreeTransform();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
   cancelLayerTransformDrag();
@@ -3113,7 +3312,9 @@ function pumpDeferredBatches(img: ImageRuntime): void {
       ? { step: s.step, tag: { kind: 'overlay', pending: s.tag.pending, gateId } }
       : s.tag?.kind === 'cropPreview'
         ? { step: s.step, tag: { kind: 'cropPreview', gen: s.tag.gen, gateId } }
-        : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
+        : s.tag?.kind === 'freeTransformPreview'
+          ? { step: s.step, tag: { kind: 'freeTransformPreview', gen: s.tag.gen, gateId } }
+          : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
   );
   img.deferredInFlight = true;
   img.deferredActiveGateId = gateId;
@@ -3122,7 +3323,18 @@ function pumpDeferredBatches(img: ImageRuntime): void {
     selectCreatedOp: next.options.selectCreatedOp,
     bypassGate: true,
   });
-  if (!ok) {
+  const hasCurrentFreeTransformPreview = taggedSteps.some(
+    (s) => s.tag?.kind === 'freeTransformPreview' && s.tag.gen === img.freeTransformPreviewGen,
+  );
+  if (ok) {
+    if (hasCurrentFreeTransformPreview) {
+      img.freeTransformQueuedDirect = true;
+    }
+  } else {
+    if (hasCurrentFreeTransformPreview) {
+      img.freeTransformPreviewInFlight = false;
+      img.freeTransformPreviewFlyingSeq = null;
+    }
     for (const s of next.steps) {
       if (s.tag?.kind === 'overlay') {
         img.controller.dropPendingOverlay(s.tag.pending);
@@ -3827,6 +4039,7 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
   strokeCancel();
   cancelGradientDrag();
   cancelRetouchStream();
+  cancelFreeTransform();
   cancelLayerTransformDrag();
   sealLayerTransform();
   cancelLayerBlend();
@@ -3884,13 +4097,11 @@ export function selectLayerWithModifiers(
   id: number,
   mods: { meta?: boolean; shift?: boolean },
 ): void {
-  if (mods.shift || mods.meta) {
-    strokeCancel();
-    cancelGradientDrag();
-    cancelRetouchStream();
-  }
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
+  let nextPrimary: number | null = null;
+  let nextIds: number[] | null = null;
+
   if (mods.shift && s.selectedLayerId !== null) {
     const rows = buildVisibleLayerRows(s.view?.layers, new Set(s.collapsedLayerGroups), es.doc);
     const a = rows.findIndex((r) => r.layer.id === s.selectedLayerId);
@@ -3898,42 +4109,44 @@ export function selectLayerWithModifiers(
     if (a >= 0 && b >= 0) {
       const lo = Math.min(a, b);
       const hi = Math.max(a, b);
-      const range = rows.slice(lo, hi + 1).map((r) => r.layer.id);
-      useImageStore.setState({
-        selectedLayerId: id,
-        selectedLayerIds: range,
-        backgroundSelected: false,
-      });
-      return;
+      nextPrimary = id;
+      nextIds = rows.slice(lo, hi + 1).map((r) => r.layer.id);
     }
   }
-  if (mods.meta) {
+  if (nextIds === null && mods.meta) {
     const exists = s.selectedLayerIds.includes(id);
     if (exists) {
       const next = s.selectedLayerIds.filter((v) => v !== id);
       if (next.length === 0) {
-        useImageStore.setState({
-          selectedLayerId: id,
-          selectedLayerIds: [id],
-          backgroundSelected: false,
-        });
+        nextPrimary = id;
+        nextIds = [id];
       } else {
-        const nextPrimary =
+        nextPrimary =
           s.selectedLayerId === id ? (next[next.length - 1] ?? null) : s.selectedLayerId;
-        useImageStore.setState({
-          selectedLayerId: nextPrimary,
-          selectedLayerIds: next,
-          backgroundSelected: false,
-        });
+        nextIds = next;
       }
     } else {
-      const next = [...s.selectedLayerIds, id];
-      useImageStore.setState({
-        selectedLayerId: id,
-        selectedLayerIds: next,
-        backgroundSelected: false,
-      });
+      nextPrimary = id;
+      nextIds = [...s.selectedLayerIds, id];
     }
+  }
+
+  if (nextIds !== null) {
+    const unchanged =
+      !s.backgroundSelected &&
+      s.selectedLayerId === nextPrimary &&
+      s.selectedLayerIds.length === nextIds.length &&
+      s.selectedLayerIds.every((v, i) => v === nextIds[i]);
+    if (unchanged) return;
+    strokeCancel();
+    cancelGradientDrag();
+    cancelRetouchStream();
+    cancelFreeTransform();
+    useImageStore.setState({
+      selectedLayerId: nextPrimary,
+      selectedLayerIds: nextIds,
+      backgroundSelected: false,
+    });
     return;
   }
   selectLayer(id);
@@ -4752,4 +4965,1594 @@ export function addImageLayerFromPicker(
     }
   }
   return ok;
+}
+
+// ===== 自由変形（⌘T）・ワープ（制御格子）確定セッション（M24 段 5） =====
+
+function parseQuadParam(raw: unknown): Quad | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const pts: [number, number][] = [];
+  for (const item of raw) {
+    if (!Array.isArray(item) || item.length !== 2) return null;
+    const x = item[0];
+    const y = item[1];
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return null;
+    }
+    pts.push([x, y]);
+  }
+  return [pts[0]!, pts[1]!, pts[2]!, pts[3]!];
+}
+
+function parseWarpParams(raw: Record<string, unknown>): {
+  cols: number;
+  rows: number;
+  points: [number, number][];
+  canvas: EditTransformCanvasDto;
+  outside: EditOutsideFillDto;
+  filter: EditWarpFilterDto;
+} | null {
+  const cols = typeof raw.cols === 'number' && Number.isInteger(raw.cols) ? raw.cols : 3;
+  const rows = typeof raw.rows === 'number' && Number.isInteger(raw.rows) ? raw.rows : 3;
+  if (cols < 1 || cols > 8 || rows < 1 || rows > 8) return null;
+  if (!Array.isArray(raw.points) || raw.points.length !== (cols + 1) * (rows + 1)) return null;
+  const points: [number, number][] = [];
+  for (const item of raw.points) {
+    if (!Array.isArray(item) || item.length !== 2) return null;
+    const x = item[0];
+    const y = item[1];
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return null;
+    }
+    points.push([x, y]);
+  }
+  const canvas: EditTransformCanvasDto = raw.canvas === 'expand' ? 'expand' : 'keep';
+  const outside: EditOutsideFillDto =
+    raw.outside === 'clamp' ? 'clamp' : raw.outside === 'mask' ? 'mask' : 'transparent';
+  const filter: EditWarpFilterDto =
+    raw.filter === 'nearest' ? 'nearest' : raw.filter === 'bilinear' ? 'bilinear' : 'lanczos3';
+  return { cols, rows, points, canvas, outside, filter };
+}
+
+function parseTransformParams(
+  raw: Record<string, unknown>,
+  defaultCanvas: EditTransformCanvasDto,
+): {
+  corners: Quad;
+  canvas: EditTransformCanvasDto;
+  outside: EditOutsideFillDto;
+  filter: EditWarpFilterDto;
+} | null {
+  const corners = parseQuadParam(raw.corners);
+  if (!corners) return null;
+  const canvas: EditTransformCanvasDto =
+    raw.canvas === 'expand' ? 'expand' : raw.canvas === 'keep' ? 'keep' : defaultCanvas;
+  const outside: EditOutsideFillDto =
+    raw.outside === 'clamp' ? 'clamp' : raw.outside === 'mask' ? 'mask' : 'transparent';
+  const filter: EditWarpFilterDto =
+    raw.filter === 'nearest' ? 'nearest' : raw.filter === 'bilinear' ? 'bilinear' : 'lanczos3';
+  return { corners, canvas, outside, filter };
+}
+
+/** 既存 `image.transform` / `image.warp` ノード入力 0 の等倍寸法を復元する（Rust 申告値優先・テスト用フォールバック付き）。 */
+function resolveTransformInputDims(
+  nodeId: number,
+  doc: EditorDoc,
+  view: EditorView | null,
+  source: EditSourceDto | null,
+  layerHint: {
+    transformBaseWidth?: number | null;
+    transformBaseHeight?: number | null;
+    width?: number | null;
+    height?: number | null;
+  } | null,
+): { w: number; h: number } | null {
+  if (
+    layerHint?.transformBaseWidth != null &&
+    layerHint.transformBaseHeight != null &&
+    layerHint.transformBaseWidth > 0 &&
+    layerHint.transformBaseHeight > 0
+  ) {
+    return { w: layerHint.transformBaseWidth, h: layerHint.transformBaseHeight };
+  }
+  const nodeInfo = view?.nodes.find((n) => n.id === nodeId);
+  if (
+    nodeInfo?.inWidth != null &&
+    nodeInfo.inHeight != null &&
+    nodeInfo.inWidth > 0 &&
+    nodeInfo.inHeight > 0
+  ) {
+    return { w: nodeInfo.inWidth, h: nodeInfo.inHeight };
+  }
+  // テスト用モック等でのグラフフォールバック
+  const node = doc.nodes[nodeId];
+  const in0 = node?.inputs?.[0];
+  if (in0) {
+    if (in0.from === 'input' && in0.id === 0 && source?.kind === 'image') {
+      return { w: source.width, h: source.height };
+    }
+    if (in0.from === 'node') {
+      const up = doc.nodes[in0.id];
+      if (up) {
+        const upParams = paramsOf(up);
+        if (
+          (up.op === 'image.blank' || up.op === 'image.resize') &&
+          typeof upParams.width === 'number' &&
+          typeof upParams.height === 'number'
+        ) {
+          return { w: upParams.width, h: upParams.height };
+        }
+        if (up.op === 'image.crop') {
+          const r = readRect(upParams.rect);
+          if (r) return { w: r.w, h: r.h };
+        }
+      }
+    }
+  }
+  if (layerHint?.width != null && layerHint.height != null) {
+    return { w: layerHint.width, h: layerHint.height };
+  }
+  if (view) return { w: view.fullWidth, h: view.fullHeight };
+  return null;
+}
+
+/** 平坦背骨（非レイヤー文書）末尾の単一消費・有効な `image.transform` または `image.warp` ID を探す。 */
+function trailingBackboneOpNode(
+  doc: EditorDoc,
+  op: 'image.transform' | 'image.warp',
+): number | null {
+  const units = parseBackboneUnits(doc);
+  const last = units[units.length - 1];
+  if (!last) return null;
+  const node = doc.nodes[last.repId];
+  if (!node || node.op !== op || !node.enabled) return null;
+  let consumers = 0;
+  for (const id of doc.order) {
+    const n = doc.nodes[id];
+    if (!n?.inputs) continue;
+    for (const inp of n.inputs) {
+      if (inp.from === 'node' && inp.id === last.repId) consumers++;
+    }
+  }
+  if (consumers > 0) return null;
+  return last.repId;
+}
+
+/** 確定ノードマスク枝の末尾が単一消費・有効な `image.transform` / `image.warp` なら ID を返す。 */
+function trailingNodeMaskOpNode(
+  doc: EditorDoc,
+  ownerId: number,
+  op: 'image.transform' | 'image.warp',
+): number | null {
+  const owner = doc.nodes[ownerId];
+  if (!owner?.inputs) return null;
+  const maskPort =
+    owner.op === 'layer.blend'
+      ? owner.inputs[2]
+      : owner.op === 'mask.fill' || owner.op === 'mask.erase'
+        ? owner.inputs[1]
+        : undefined;
+  if (!maskPort || maskPort.from !== 'node') return null;
+  const mn = doc.nodes[maskPort.id];
+  if (!mn || mn.op !== op || !mn.enabled) return null;
+  let consumers = 0;
+  for (const id of doc.order) {
+    const n = doc.nodes[id];
+    if (!n?.inputs) continue;
+    for (const inp of n.inputs) {
+      if (inp.from === 'node' && inp.id === maskPort.id) consumers++;
+    }
+  }
+  return consumers === 1 ? maskPort.id : null;
+}
+
+function sameWarpPoints(a: readonly Vec2[], b: readonly Vec2[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i]![0] - b[i]![0]) > 1e-12 || Math.abs(a[i]![1] - b[i]![1]) > 1e-12) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 現在の自由変形／ワープセッションから送信すべきステップ／選択操作を組み立てる。 */
+function buildFreeTransformPayload(
+  ft: FreeTransformSession,
+  commitMode: 'preview' | 'step',
+): { kind: 'doc'; step: EditStepDto } | { kind: 'selection'; op: EditSelectionOpDto } | null {
+  const cornersDto: [[number, number], [number, number], [number, number], [number, number]] = [
+    [ft.corners[0][0], ft.corners[0][1]],
+    [ft.corners[1][0], ft.corners[1][1]],
+    [ft.corners[2][0], ft.corners[2][1]],
+    [ft.corners[3][0], ft.corners[3][1]],
+  ];
+  const pointsDto: [number, number][] = ft.warpPoints.map(([x, y]) => [x, y]);
+
+  if (ft.target.kind === 'layer') {
+    if (ft.mode === 'free') {
+      return {
+        kind: 'doc',
+        step: {
+          type: 'setLayerFreeTransform',
+          target: ft.target.paintTarget,
+          corners: cornersDto,
+          canvas: ft.target.canvas,
+          outside: ft.target.outside,
+          filter: ft.filter,
+          commitMode,
+        },
+      };
+    }
+    return {
+      kind: 'doc',
+      step: {
+        type: 'setLayerWarp',
+        target: ft.target.paintTarget,
+        cols: ft.warpCols,
+        rows: ft.warpRows,
+        points: pointsDto,
+        canvas: ft.target.canvas,
+        outside: ft.target.outside,
+        filter: ft.filter,
+        commitMode,
+      },
+    };
+  }
+  if (ft.target.kind === 'selectionPixels') {
+    const projected = projectBoxCornersToRef(ft.corners, ft.boxRect, ft.refRect);
+    if (!projected) return null;
+    return {
+      kind: 'doc',
+      step: {
+        type: 'transformSelectedPixels',
+        target: ft.target.paintTarget,
+        corners: [
+          [projected[0][0], projected[0][1]],
+          [projected[1][0], projected[1][1]],
+          [projected[2][0], projected[2][1]],
+          [projected[3][0], projected[3][1]],
+        ],
+        filter: ft.filter,
+        commitMode,
+      },
+    };
+  }
+  if (ft.target.kind === 'selectionMask') {
+    if (ft.mode === 'free') {
+      const projected = projectBoxCornersToRef(ft.corners, ft.boxRect, ft.refRect);
+      if (!projected) return null;
+      return {
+        kind: 'selection',
+        op: {
+          type: 'transform',
+          corners: [
+            [projected[0][0], projected[0][1]],
+            [projected[1][0], projected[1][1]],
+            [projected[2][0], projected[2][1]],
+            [projected[3][0], projected[3][1]],
+          ],
+          filter: ft.filter,
+          preview: commitMode === 'preview',
+        },
+      };
+    }
+    return {
+      kind: 'selection',
+      op: {
+        type: 'warp',
+        cols: ft.warpCols,
+        rows: ft.warpRows,
+        points: pointsDto,
+        filter: ft.filter,
+        preview: commitMode === 'preview',
+      },
+    };
+  }
+  // nodeMask
+  if (ft.mode === 'free') {
+    return {
+      kind: 'doc',
+      step: {
+        type: 'transformNodeMask',
+        node: ft.target.node,
+        corners: cornersDto,
+        filter: ft.filter,
+        commitMode,
+      },
+    };
+  }
+  return {
+    kind: 'doc',
+    step: {
+      type: 'warpNodeMask',
+      node: ft.target.node,
+      cols: ft.warpCols,
+      rows: ft.warpRows,
+      points: pointsDto,
+      filter: ft.filter,
+      commitMode,
+    },
+  };
+}
+
+/** 自由変形／ワープの現在値が開始時の状態と未変更か（未変更確定時は Undo を汚さない）。 */
+function isFreeTransformUnchanged(ft: FreeTransformSession): boolean {
+  if (ft.filter !== ft.initialFilter) return false;
+  if (ft.mode === 'free') {
+    return sameQuad(ft.corners, ft.initialCorners);
+  }
+  if (ft.initialWarp) {
+    return (
+      ft.warpCols === ft.initialWarp.cols &&
+      ft.warpRows === ft.initialWarp.rows &&
+      sameWarpPoints(ft.warpPoints, ft.initialWarp.points)
+    );
+  }
+  return isIdentityWarp(ft.warpCols, ft.warpRows, ft.warpPoints);
+}
+
+/** 単一スロットの未送信自由変形／ワープ仮更新があれば 1 件だけ送る。 */
+function flushFreeTransformPreview(img: ImageRuntime): void {
+  if (img.freeTransformPreviewInFlight) return;
+  const slot = img.pendingFreeTransformPreview;
+  if (!slot || slot.gen !== img.freeTransformPreviewGen) {
+    img.pendingFreeTransformPreview = null;
+    return;
+  }
+  img.pendingFreeTransformPreview = null;
+  const wasDeferred = isRetouchGateActive(img);
+  const ok = img.ctx.send([
+    {
+      step: slot.step,
+      tag: { kind: 'freeTransformPreview', gen: slot.gen },
+    },
+  ]);
+  if (ok) {
+    img.freeTransformHasPreviewed = true;
+    img.freeTransformPreviewInFlight = true;
+    if (!wasDeferred) {
+      img.freeTransformQueuedDirect = true;
+    }
+  }
+}
+
+/** 保留 FIFO に未送出のまま残っている自由変形／ワープ仮更新バッチを除去する。 */
+function removeDeferredFreeTransformPreviews(img: ImageRuntime, gen?: number): void {
+  if (img.deferredBatches.length === 0) return;
+  img.deferredBatches = img.deferredBatches.filter(
+    (b) =>
+      !b.steps.some(
+        (s) => s.tag?.kind === 'freeTransformPreview' && (gen === undefined || s.tag.gen === gen),
+      ),
+  );
+}
+
+/** 自由変形／ワープのライブ仮更新を単一スロット合流で送る（開始時と同一なら `cancelPreview` のみ）。 */
+function dispatchFreeTransformPreview(ft: FreeTransformSession): void {
+  const img = opened();
+  if (!img) return;
+  if (ft.target.kind === 'selectionMask') {
+    if (isFreeTransformUnchanged(ft)) {
+      if (img.freeTransformHasPreviewed) {
+        img.freeTransformHasPreviewed = false;
+        void runSelectionOp({ type: 'cancelPreview' });
+      }
+      return;
+    }
+    const payload = buildFreeTransformPayload(ft, 'preview');
+    if (payload?.kind === 'selection') {
+      img.freeTransformHasPreviewed = true;
+      void runSelectionOp(payload.op);
+    }
+    return;
+  }
+
+  // 文書ベース（layer / selectionPixels / nodeMask）
+  if (isFreeTransformUnchanged(ft)) {
+    const prevGen = img.freeTransformPreviewGen;
+    img.freeTransformPreviewGen++;
+    img.pendingFreeTransformPreview = null;
+    img.freeTransformPreviewInFlight = false;
+    img.freeTransformPreviewFlyingSeq = null;
+    removeDeferredFreeTransformPreviews(img, prevGen);
+    const shouldCancel = img.freeTransformQueuedDirect;
+    img.freeTransformHasPreviewed = false;
+    img.freeTransformQueuedDirect = false;
+    if (shouldCancel) {
+      img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+    }
+    img.ctx.syncPending();
+    return;
+  }
+  const payload = buildFreeTransformPayload(ft, 'preview');
+  if (!payload || payload.kind !== 'doc') return;
+  img.pendingFreeTransformPreview = { step: payload.step, gen: img.freeTransformPreviewGen };
+  flushFreeTransformPreview(img);
+}
+
+/** 自由変形／ワープ起動前の共通クリーンアップと戻り先道具の決定。 */
+function prepareFreeTransformStart(): {
+  img: ImageRuntime;
+  returnTool: EditorTool;
+} | null {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return null;
+  const s = useImageStore.getState();
+  if (s.crop) cancelCrop();
+  if (s.maskPaintMode) stopMaskPaintMode();
+  if (s.whiteBalancePick) cancelWhiteBalancePick();
+  if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  if (s.compare) stopCompare();
+  strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
+  cancelLayerTransformDrag();
+  sealLayerTransform();
+  cancelLayerBlend();
+  sealLayerBlend();
+  if (useImageStore.getState().sourcePickMode) {
+    useImageStore.setState({ sourcePickMode: false });
+  }
+  const tools = useToolStore.getState();
+  const prevFt = useImageStore.getState().freeTransform;
+  const fallback = defaultBrushFor(
+    useImageStore.getState().pixelArt,
+    targetPixelFormat(useImageStore.getState().view, useImageStore.getState().selectedLayerId),
+  );
+  const returnTool: EditorTool = prevFt
+    ? prevFt.returnTool
+    : tools.tool === 'freeTransform' ||
+        tools.tool === 'warp' ||
+        tools.tool === 'crop' ||
+        tools.tool === 'perspective'
+      ? fallback
+      : tools.tool;
+  return { img, returnTool };
+}
+
+/** レイヤー／背景／平坦背骨を対象とする自由変形セッションを構築する（拒否時は案内を出して null）。 */
+function buildLayerFreeTransformSession(
+  mode: FreeTransformMode,
+  returnTool: EditorTool,
+): FreeTransformSession | null {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const view = s.view;
+  if (!view) {
+    notify(t.transform.noBoundsBlocked);
+    return null;
+  }
+  if (isMultiFrameImage(view, es.source)) {
+    notify(t.transform.framesUnavailable);
+    return null;
+  }
+  const tools = useToolStore.getState();
+  const defaultFilter = tools.warpFilter;
+  const defaultGrid = tools.warpGridSize;
+
+  // 1) 非レイヤー文書（平坦背骨末尾）
+  if (!isLayerDocument(view.layers)) {
+    const existingT = mode === 'free' ? trailingBackboneOpNode(es.doc, 'image.transform') : null;
+    const existingW = mode === 'warp' ? trailingBackboneOpNode(es.doc, 'image.warp') : null;
+    let refRect: Rect = { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
+    let corners: Quad = UNIT_QUAD;
+    let warpCols: number = defaultGrid;
+    let warpRows: number = defaultGrid;
+    let warpPoints = uniformWarpGrid(warpCols, warpRows);
+    let canvas: EditTransformCanvasDto = 'keep';
+    let outside: EditOutsideFillDto = 'transparent';
+    let filter: EditWarpFilterDto = defaultFilter;
+    let initialWarp: FreeTransformSession['initialWarp'] = null;
+
+    if (existingT !== null) {
+      const node = es.doc.nodes[existingT];
+      const parsed = node ? parseTransformParams(paramsOf(node), 'keep') : null;
+      const inDims = resolveTransformInputDims(existingT, es.doc, view, es.source, null);
+      if (parsed && inDims) {
+        corners = parsed.corners;
+        canvas = parsed.canvas;
+        outside = parsed.outside === 'mask' ? 'transparent' : parsed.outside;
+        filter = parsed.filter;
+        const { x0, y0 } = transformOutputBoundsExact(corners, inDims.w, inDims.h, canvas);
+        refRect = { x: -x0, y: -y0, w: inDims.w, h: inDims.h };
+      }
+    } else if (existingW !== null) {
+      const node = es.doc.nodes[existingW];
+      const parsed = node ? parseWarpParams(paramsOf(node)) : null;
+      const inDims = resolveTransformInputDims(existingW, es.doc, view, es.source, null);
+      if (parsed && inDims) {
+        warpCols = parsed.cols;
+        warpRows = parsed.rows;
+        warpPoints = parsed.points;
+        canvas = parsed.canvas;
+        outside = parsed.outside === 'mask' ? 'transparent' : parsed.outside;
+        filter = parsed.filter;
+        initialWarp = {
+          cols: parsed.cols,
+          rows: parsed.rows,
+          points: parsed.points.map(([x, y]) => [x, y]),
+        };
+        const { x0, y0 } = warpOutputBoundsExact(
+          warpCols,
+          warpRows,
+          warpPoints,
+          inDims.w,
+          inDims.h,
+          canvas,
+        );
+        refRect = { x: -x0, y: -y0, w: inDims.w, h: inDims.h };
+      }
+    }
+
+    const cq = quadToCanvas(corners, refRect);
+    return {
+      mode,
+      target: {
+        kind: 'layer',
+        paintTarget: { type: 'backboneTail' },
+        canvas,
+        outside,
+        existingTransformNode: existingT,
+        existingWarpNode: existingW,
+      },
+      refRect,
+      boxRect: refRect,
+      corners,
+      pivotCanvas: quadCenter(cq),
+      initialCorners: corners,
+      initialWarp,
+      warpCols,
+      warpRows,
+      warpPoints,
+      warpPreset: 'none',
+      filter,
+      initialFilter: filter,
+      skewYDeg: 0,
+      returnTool,
+      dragSnapshot: null,
+      liveBadge: null,
+    };
+  }
+
+  const layers = view.layers!;
+
+  // 2) レイヤー文書・背景選択中
+  if (s.selectedLayerId === null) {
+    if (hasDownstreamGeometryForBackground(layers, es.doc)) {
+      notify(t.transform.downstreamGeometryBlocked);
+      return null;
+    }
+    const existingT = mode === 'free' ? layers.rootTransformNode : null;
+    const existingW = mode === 'warp' ? layers.rootWarpNode : null;
+    const refRect: Rect = { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
+    let corners: Quad = UNIT_QUAD;
+    let warpCols: number = defaultGrid;
+    let warpRows: number = defaultGrid;
+    let warpPoints = uniformWarpGrid(warpCols, warpRows);
+    let outside: EditOutsideFillDto = 'transparent';
+    let filter: EditWarpFilterDto = defaultFilter;
+    let initialWarp: FreeTransformSession['initialWarp'] = null;
+
+    if (existingT !== null) {
+      const node = es.doc.nodes[existingT];
+      const parsed = node ? parseTransformParams(paramsOf(node), 'keep') : null;
+      if (parsed) {
+        corners = parsed.corners;
+        outside = parsed.outside === 'mask' ? 'transparent' : parsed.outside;
+        filter = parsed.filter;
+      }
+    } else if (existingW !== null) {
+      const node = es.doc.nodes[existingW];
+      const parsed = node ? parseWarpParams(paramsOf(node)) : null;
+      if (parsed) {
+        warpCols = parsed.cols;
+        warpRows = parsed.rows;
+        warpPoints = parsed.points;
+        outside = parsed.outside === 'mask' ? 'transparent' : parsed.outside;
+        filter = parsed.filter;
+        initialWarp = {
+          cols: parsed.cols,
+          rows: parsed.rows,
+          points: parsed.points.map(([x, y]) => [x, y]),
+        };
+      }
+    }
+
+    const cq = quadToCanvas(corners, refRect);
+    return {
+      mode,
+      target: {
+        kind: 'layer',
+        paintTarget: { type: 'background' },
+        canvas: 'keep',
+        outside,
+        existingTransformNode: existingT,
+        existingWarpNode: existingW,
+      },
+      refRect,
+      boxRect: refRect,
+      corners,
+      pivotCanvas: quadCenter(cq),
+      initialCorners: corners,
+      initialWarp,
+      warpCols,
+      warpRows,
+      warpPoints,
+      warpPreset: 'none',
+      filter,
+      initialFilter: filter,
+      skewYDeg: 0,
+      returnTool,
+      dragSnapshot: null,
+      liveBadge: null,
+    };
+  }
+
+  // 3) レイヤー文書・通常レイヤー選択中
+  const layer = findLayer(layers, s.selectedLayerId);
+  if (!layer) {
+    notify(t.transform.noBoundsBlocked);
+    return null;
+  }
+  if (isEffectivelyLocked(layers, layer)) {
+    notify(t.transform.lockedBlocked);
+    return null;
+  }
+  if (layer.kind === 'passThroughGroup') {
+    notify(t.transform.passThroughBlocked);
+    return null;
+  }
+  if (layer.kind === 'adjustment') {
+    notify(t.transform.adjustmentBlocked);
+    return null;
+  }
+  if (hasDownstreamGeometryForLayer(layers, es.doc, layer)) {
+    notify(t.transform.downstreamGeometryBlocked);
+    return null;
+  }
+  const anc = ancestorIsolatedGroupInfo(layers, layer);
+  if (anc.hasResizedAncestor) {
+    notify(t.transform.resizedGroupAncestorBlocked);
+    return null;
+  }
+
+  const existingT = mode === 'free' ? layer.transformNode : null;
+  const existingW = mode === 'warp' ? layer.warpNode : null;
+  let refRect: Rect;
+  let corners: Quad = UNIT_QUAD;
+  let warpCols: number = defaultGrid;
+  let warpRows: number = defaultGrid;
+  let warpPoints = uniformWarpGrid(warpCols, warpRows);
+  let canvas: EditTransformCanvasDto = 'expand';
+  let outside: EditOutsideFillDto = 'transparent';
+  let filter: EditWarpFilterDto = defaultFilter;
+  let initialWarp: FreeTransformSession['initialWarp'] = null;
+
+  if (existingT !== null) {
+    const node = es.doc.nodes[existingT];
+    const parsed = node ? parseTransformParams(paramsOf(node), 'expand') : null;
+    const inDims = resolveTransformInputDims(existingT, es.doc, view, es.source, layer);
+    if (!inDims) {
+      notify(t.transform.noBoundsBlocked);
+      return null;
+    }
+    if (parsed) {
+      corners = parsed.corners;
+      canvas = parsed.canvas;
+      outside = parsed.outside === 'mask' ? 'transparent' : parsed.outside;
+      filter = parsed.filter;
+    }
+    const { x0: prevX0, y0: prevY0 } = transformOutputBoundsExact(
+      corners,
+      inDims.w,
+      inDims.h,
+      canvas,
+    );
+    refRect = {
+      x: anc.offsetX + layer.offset.x - prevX0,
+      y: anc.offsetY + layer.offset.y - prevY0,
+      w: inDims.w,
+      h: inDims.h,
+    };
+  } else if (existingW !== null) {
+    const node = es.doc.nodes[existingW];
+    const parsed = node ? parseWarpParams(paramsOf(node)) : null;
+    const inDims = resolveTransformInputDims(existingW, es.doc, view, es.source, layer);
+    if (!inDims) {
+      notify(t.transform.noBoundsBlocked);
+      return null;
+    }
+    if (parsed) {
+      warpCols = parsed.cols;
+      warpRows = parsed.rows;
+      warpPoints = parsed.points;
+      canvas = parsed.canvas;
+      outside = parsed.outside === 'mask' ? 'transparent' : parsed.outside;
+      filter = parsed.filter;
+      initialWarp = {
+        cols: parsed.cols,
+        rows: parsed.rows,
+        points: parsed.points.map(([x, y]) => [x, y]),
+      };
+    }
+    const { x0: prevX0, y0: prevY0 } = warpOutputBoundsExact(
+      warpCols,
+      warpRows,
+      warpPoints,
+      inDims.w,
+      inDims.h,
+      canvas,
+    );
+    refRect = {
+      x: anc.offsetX + layer.offset.x - prevX0,
+      y: anc.offsetY + layer.offset.y - prevY0,
+      w: inDims.w,
+      h: inDims.h,
+    };
+  } else {
+    if (layer.width == null || layer.height == null || layer.width <= 0 || layer.height <= 0) {
+      notify(t.transform.noBoundsBlocked);
+      return null;
+    }
+    refRect = {
+      x: anc.offsetX + layer.offset.x,
+      y: anc.offsetY + layer.offset.y,
+      w: layer.width,
+      h: layer.height,
+    };
+  }
+
+  const cq = quadToCanvas(corners, refRect);
+  return {
+    mode,
+    target: {
+      kind: 'layer',
+      paintTarget: { type: 'layer', node: layer.id },
+      canvas,
+      outside,
+      existingTransformNode: existingT,
+      existingWarpNode: existingW,
+    },
+    refRect,
+    boxRect: refRect,
+    corners,
+    pivotCanvas: quadCenter(cq),
+    initialCorners: corners,
+    initialWarp,
+    warpCols,
+    warpRows,
+    warpPoints,
+    warpPreset: 'none',
+    filter,
+    initialFilter: filter,
+    skewYDeg: 0,
+    returnTool,
+    dragSnapshot: null,
+    liveBadge: null,
+  };
+}
+
+/** 自由変形（`mode = 'free'`）またはワープ（`mode = 'warp'`）を現在の選択レイヤー／背景／背骨で開始する。 */
+export function startFreeTransform(mode: FreeTransformMode = 'free'): boolean {
+  const cur = useImageStore.getState().freeTransform;
+  if (cur && cur.target.kind === 'layer') {
+    if (cur.mode === mode) return true;
+    return switchFreeTransformMode(mode);
+  }
+  if (cur) {
+    cancelFreeTransform();
+  }
+  const prep = prepareFreeTransformStart();
+  if (!prep) return false;
+  const session = buildLayerFreeTransformSession(mode, prep.returnTool);
+  if (!session) return false;
+  prep.img.freeTransformPreviewGen++;
+  prep.img.pendingFreeTransformPreview = null;
+  prep.img.freeTransformPreviewInFlight = false;
+  prep.img.freeTransformPreviewFlyingSeq = null;
+  prep.img.freeTransformHasPreviewed = false;
+  prep.img.freeTransformQueuedDirect = false;
+  useToolStore.getState().setTool(mode === 'free' ? 'freeTransform' : 'warp');
+  useImageStore.setState({ freeTransform: session });
+  return true;
+}
+
+/** `⌘T` ショートカット／メニュー「自由変形」：選択範囲があれば選択画素変形、なければレイヤー／背景／背骨の自由変形を開く。 */
+export function startFreeTransformFromShortcut(): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (es.phase !== 'open') return false;
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.transform.framesUnavailable);
+    return false;
+  }
+  if (s.freeTransform) {
+    return s.freeTransform.mode === 'free' ? true : switchFreeTransformMode('free');
+  }
+  if (s.maskPaintMode) {
+    return startNodeMaskTransform(s.maskPaintMode.node, 'free');
+  }
+  if (s.selection?.active && !s.selection.empty) {
+    return startSelectionPixelsTransform();
+  }
+  return startFreeTransform('free');
+}
+
+/** 選択範囲の中身を自由変形する（選択アクション帯 `［変形］`・`Step::TransformSelectedPixels`）。 */
+export function startSelectionPixelsTransform(): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const view = s.view;
+  if (!view || es.phase !== 'open') return false;
+  if (isMultiFrameImage(view, es.source)) {
+    notify(t.transform.framesUnavailable);
+    return false;
+  }
+  if (!s.selection?.active || s.selection.empty) {
+    notify(t.transform.noSelectionBlocked);
+    return false;
+  }
+  const decision = resolvePaintTarget(view.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    const reasonMap: Record<typeof decision.reason, string> = {
+      notPixel: t.layers.paintBlocked.notPixel,
+      locked: t.transform.lockedBlocked,
+      hidden: t.transform.hiddenBlocked,
+      downstreamGeometry: t.transform.downstreamGeometryBlocked,
+      resizedGroupAncestor: t.transform.resizedGroupAncestorBlocked,
+      backgroundPaintDisabled: t.layers.paintBlocked.backgroundPaintDisabled,
+    };
+    const selLayer = findLayer(view.layers, s.selectedLayerId);
+    if (selLayer?.kind === 'passThroughGroup') {
+      notify(t.transform.passThroughBlocked);
+    } else if (selLayer?.kind === 'adjustment') {
+      notify(t.transform.adjustmentBlocked);
+    } else {
+      notify(reasonMap[decision.reason]);
+    }
+    return false;
+  }
+
+  let refRect: Rect = { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
+  if (decision.target.type === 'layer' && view.layers) {
+    const layer = findLayer(view.layers, decision.target.node);
+    if (
+      !layer ||
+      layer.width == null ||
+      layer.height == null ||
+      layer.width <= 0 ||
+      layer.height <= 0
+    ) {
+      notify(t.transform.noBoundsBlocked);
+      return false;
+    }
+    const anc = ancestorIsolatedGroupInfo(view.layers, layer);
+    refRect = {
+      x: anc.offsetX + layer.offset.x,
+      y: anc.offsetY + layer.offset.y,
+      w: layer.width,
+      h: layer.height,
+    };
+  }
+
+  const sb = s.selection.bounds;
+  const boxRect: Rect =
+    sb && sb.w >= 1 && sb.h >= 1 ? { x: sb.x, y: sb.y, w: sb.w, h: sb.h } : refRect;
+
+  if (s.freeTransform) cancelFreeTransform();
+  const prep = prepareFreeTransformStart();
+  if (!prep) return false;
+  const tools = useToolStore.getState();
+  const filter = tools.warpFilter;
+  const grid = tools.warpGridSize;
+  const cq = quadToCanvas(UNIT_QUAD, boxRect);
+  const session: FreeTransformSession = {
+    mode: 'free',
+    target: { kind: 'selectionPixels', paintTarget: decision.target },
+    refRect,
+    boxRect,
+    corners: UNIT_QUAD,
+    pivotCanvas: quadCenter(cq),
+    initialCorners: UNIT_QUAD,
+    initialWarp: null,
+    warpCols: grid,
+    warpRows: grid,
+    warpPoints: uniformWarpGrid(grid, grid),
+    warpPreset: 'none',
+    filter,
+    initialFilter: filter,
+    skewYDeg: 0,
+    returnTool: prep.returnTool,
+    dragSnapshot: null,
+    liveBadge: null,
+  };
+  prep.img.freeTransformPreviewGen++;
+  prep.img.pendingFreeTransformPreview = null;
+  prep.img.freeTransformPreviewInFlight = false;
+  prep.img.freeTransformPreviewFlyingSeq = null;
+  prep.img.freeTransformHasPreviewed = false;
+  prep.img.freeTransformQueuedDirect = false;
+  useToolStore.getState().setTool('freeTransform');
+  useImageStore.setState({ freeTransform: session });
+  return true;
+}
+
+/** 選択範囲の輪郭（マスク）を自由変形／ワープする（`［整える ▾］→［選択範囲を変形］`・`SelectionOp::{Transform, Warp}`）。 */
+export function startSelectionMaskTransform(mode: FreeTransformMode = 'free'): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const view = s.view;
+  if (!view || es.phase !== 'open') return false;
+  if (isMultiFrameImage(view, es.source)) {
+    notify(t.transform.framesUnavailable);
+    return false;
+  }
+  if (s.maskPaintMode) {
+    return startNodeMaskTransform(s.maskPaintMode.node, mode);
+  }
+  if (!s.selection?.active || s.selection.empty) {
+    notify(t.transform.noSelectionBlocked);
+    return false;
+  }
+  if (s.freeTransform) cancelFreeTransform();
+  const prep = prepareFreeTransformStart();
+  if (!prep) return false;
+  const tools = useToolStore.getState();
+  const filter = tools.warpFilter;
+  const grid = tools.warpGridSize;
+  const refRect: Rect = { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
+  const sb = s.selection.bounds;
+  const initialBoxRect: Rect =
+    sb && sb.w >= 1 && sb.h >= 1 ? { x: sb.x, y: sb.y, w: sb.w, h: sb.h } : refRect;
+  const boxRect: Rect = mode === 'free' ? initialBoxRect : refRect;
+  const cq = quadToCanvas(UNIT_QUAD, boxRect);
+  const session: FreeTransformSession = {
+    mode,
+    target: { kind: 'selectionMask', initialBoxRect },
+    refRect,
+    boxRect,
+    corners: UNIT_QUAD,
+    pivotCanvas: quadCenter(cq),
+    initialCorners: UNIT_QUAD,
+    initialWarp: null,
+    warpCols: grid,
+    warpRows: grid,
+    warpPoints: uniformWarpGrid(grid, grid),
+    warpPreset: 'none',
+    filter,
+    initialFilter: filter,
+    skewYDeg: 0,
+    returnTool: prep.returnTool,
+    dragSnapshot: null,
+    liveBadge: null,
+  };
+  prep.img.freeTransformPreviewGen++;
+  prep.img.pendingFreeTransformPreview = null;
+  prep.img.freeTransformPreviewInFlight = false;
+  prep.img.freeTransformPreviewFlyingSeq = null;
+  prep.img.freeTransformHasPreviewed = false;
+  prep.img.freeTransformQueuedDirect = false;
+  useToolStore.getState().setTool(mode === 'free' ? 'freeTransform' : 'warp');
+  useImageStore.setState({ freeTransform: session });
+  return true;
+}
+
+/** 確定済みノードマスク／レイヤーマスクを自由変形／ワープする（`Step::{TransformNodeMask, WarpNodeMask}`）。 */
+export function startNodeMaskTransform(nodeId: number, mode: FreeTransformMode = 'free'): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const view = s.view;
+  if (!view || es.phase !== 'open') return false;
+  if (isMultiFrameImage(view, es.source)) {
+    notify(t.transform.framesUnavailable);
+    return false;
+  }
+  if (!nodeStillHasMask(view.layers, es.doc, nodeId)) {
+    notify(t.transform.noMaskBlocked);
+    return false;
+  }
+  if (hasDownstreamGeometryForMaskNode(view.layers, es.doc, nodeId)) {
+    notify(t.transform.downstreamGeometryBlocked);
+    return false;
+  }
+  const layer = findLayer(view.layers, nodeId);
+  if (layer && view.layers && isEffectivelyLocked(view.layers, layer)) {
+    notify(t.transform.lockedBlocked);
+    return false;
+  }
+  const hadNodeOverlay =
+    s.freeTransform?.target.kind === 'nodeMask' && s.freeTransform.target.node === nodeId
+      ? s.freeTransform.target.hadNodeOverlay
+      : s.maskPaintMode?.node === nodeId
+        ? s.maskPaintMode.hadNodeOverlay
+        : s.nodeMaskOverlay?.node === nodeId;
+  if (s.freeTransform) cancelFreeTransform();
+  const prep = prepareFreeTransformStart();
+  if (!prep) return false;
+
+  const tools = useToolStore.getState();
+  const refRect: Rect = { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
+  const existingT =
+    mode === 'free' ? trailingNodeMaskOpNode(es.doc, nodeId, 'image.transform') : null;
+  const existingW = mode === 'warp' ? trailingNodeMaskOpNode(es.doc, nodeId, 'image.warp') : null;
+  let corners: Quad = UNIT_QUAD;
+  let warpCols: number = tools.warpGridSize;
+  let warpRows: number = tools.warpGridSize;
+  let warpPoints = uniformWarpGrid(warpCols, warpRows);
+  let filter: EditWarpFilterDto = tools.warpFilter;
+  let initialWarp: FreeTransformSession['initialWarp'] = null;
+
+  if (existingT !== null) {
+    const mn = es.doc.nodes[existingT];
+    const parsed = mn ? parseTransformParams(paramsOf(mn), 'keep') : null;
+    if (parsed) {
+      corners = parsed.corners;
+      filter = parsed.filter;
+    }
+  } else if (existingW !== null) {
+    const mn = es.doc.nodes[existingW];
+    const parsed = mn ? parseWarpParams(paramsOf(mn)) : null;
+    if (parsed) {
+      warpCols = parsed.cols;
+      warpRows = parsed.rows;
+      warpPoints = parsed.points;
+      filter = parsed.filter;
+      initialWarp = {
+        cols: parsed.cols,
+        rows: parsed.rows,
+        points: parsed.points.map(([x, y]) => [x, y]),
+      };
+    }
+  }
+
+  const cq = quadToCanvas(corners, refRect);
+  const session: FreeTransformSession = {
+    mode,
+    target: {
+      kind: 'nodeMask',
+      node: nodeId,
+      hadNodeOverlay,
+      existingTransformNode: existingT,
+      existingWarpNode: existingW,
+    },
+    refRect,
+    boxRect: refRect,
+    corners,
+    pivotCanvas: quadCenter(cq),
+    initialCorners: corners,
+    initialWarp,
+    warpCols,
+    warpRows,
+    warpPoints,
+    warpPreset: 'none',
+    filter,
+    initialFilter: filter,
+    skewYDeg: 0,
+    returnTool: prep.returnTool,
+    dragSnapshot: null,
+    liveBadge: null,
+  };
+  prep.img.freeTransformPreviewGen++;
+  prep.img.pendingFreeTransformPreview = null;
+  prep.img.freeTransformPreviewInFlight = false;
+  prep.img.freeTransformPreviewFlyingSeq = null;
+  prep.img.freeTransformHasPreviewed = false;
+  prep.img.freeTransformQueuedDirect = false;
+  useToolStore.getState().setTool(mode === 'free' ? 'freeTransform' : 'warp');
+  useImageStore.setState({
+    freeTransform: session,
+    nodeMaskOverlay:
+      useImageStore.getState().nodeMaskOverlay?.node === nodeId
+        ? useImageStore.getState().nodeMaskOverlay
+        : { node: nodeId, view: null, forViewRev: null, forViewLevel: null },
+  });
+  void requestNodeMaskOverlay(nodeId);
+  return true;
+}
+
+/** 下部カプセルの `［自由変形｜ワープ］` タブを切り替える。 */
+export function switchFreeTransformMode(nextMode: FreeTransformMode): boolean {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft) return startFreeTransform(nextMode);
+  if (ft.mode === nextMode) return true;
+  if (ft.target.kind === 'selectionPixels' && nextMode === 'warp') {
+    notify(t.transform.warpDisabledSelectionPixels);
+    return false;
+  }
+  const img = live();
+  // 既存ノード再編集セッションから別種別へ切り替える場合は座標整合のため一度プレビューを掃除して再初期化
+  if (
+    (ft.target.kind === 'layer' &&
+      (ft.target.existingTransformNode !== null || ft.target.existingWarpNode !== null)) ||
+    (ft.target.kind === 'nodeMask' &&
+      (ft.target.existingTransformNode !== null || ft.target.existingWarpNode !== null))
+  ) {
+    const returnTool = ft.returnTool;
+    const targetKind = ft.target.kind;
+    const maskNode = ft.target.kind === 'nodeMask' ? ft.target.node : null;
+    const hadOverlay = ft.target.kind === 'nodeMask' ? ft.target.hadNodeOverlay : false;
+    cancelFreeTransform();
+    if (targetKind === 'nodeMask' && maskNode !== null) {
+      const ok = startNodeMaskTransform(maskNode, nextMode);
+      const cur = useImageStore.getState().freeTransform;
+      if (ok && cur && cur.target.kind === 'nodeMask') {
+        useImageStore.setState({
+          freeTransform: {
+            ...cur,
+            returnTool,
+            target: { ...cur.target, hadNodeOverlay: hadOverlay },
+          },
+        });
+      }
+      return ok;
+    }
+    const ok = startFreeTransform(nextMode);
+    const cur = useImageStore.getState().freeTransform;
+    if (ok && cur) {
+      useImageStore.setState({ freeTransform: { ...cur, returnTool } });
+    }
+    return ok;
+  }
+
+  // 新規セッション同士のスムーズ切替（free → warp は現在の四隅を格子へ引き継ぎ可能）
+  let nextSession: FreeTransformSession;
+  if (nextMode === 'warp') {
+    const projected = projectBoxCornersToRef(ft.corners, ft.boxRect, ft.refRect);
+    const carryPoints =
+      projected && !isIdentityQuad(projected)
+        ? warpGridFromQuad(projected, ft.warpCols, ft.warpRows)
+        : ft.warpPoints;
+    nextSession = {
+      ...ft,
+      mode: 'warp',
+      boxRect: ft.refRect,
+      warpPoints: carryPoints,
+      warpPreset: 'none',
+      dragSnapshot: null,
+      liveBadge: null,
+    };
+  } else {
+    const boxRect = ft.target.kind === 'selectionMask' ? ft.target.initialBoxRect : ft.refRect;
+    nextSession = {
+      ...ft,
+      mode: 'free',
+      boxRect,
+      pivotCanvas: quadCenter(quadToCanvas(ft.corners, boxRect)),
+      dragSnapshot: null,
+      liveBadge: null,
+    };
+  }
+  if (img) {
+    img.freeTransformPreviewGen++;
+    img.pendingFreeTransformPreview = null;
+    img.freeTransformPreviewInFlight = false;
+    img.freeTransformPreviewFlyingSeq = null;
+    removeDeferredFreeTransformPreviews(img);
+  }
+  useToolStore.getState().setTool(nextMode === 'free' ? 'freeTransform' : 'warp');
+  useImageStore.setState({ freeTransform: nextSession });
+  dispatchFreeTransformPreview(nextSession);
+  return true;
+}
+
+/** ハンドル／制御点ドラッグ開始時のロールバック用スナップショットを保存する。 */
+export function beginFreeTransformDrag(): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft) return;
+  useImageStore.setState({
+    freeTransform: {
+      ...ft,
+      dragSnapshot: {
+        corners: [
+          [ft.corners[0][0], ft.corners[0][1]],
+          [ft.corners[1][0], ft.corners[1][1]],
+          [ft.corners[2][0], ft.corners[2][1]],
+          [ft.corners[3][0], ft.corners[3][1]],
+        ],
+        pivotCanvas: [ft.pivotCanvas[0], ft.pivotCanvas[1]],
+        warpPoints: ft.warpPoints.map(([x, y]) => [x, y]),
+        warpPreset: ft.warpPreset,
+        skewYDeg: ft.skewYDeg,
+      },
+    },
+  });
+}
+
+/** ハンドル／制御点ドラッグ終了（確定モード自体は維持し、ライブバッジのみ消す）。 */
+export function endFreeTransformDrag(): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft) return;
+  if (ft.dragSnapshot === null && ft.liveBadge === null) return;
+  useImageStore.setState({
+    freeTransform: { ...ft, dragSnapshot: null, liveBadge: null },
+  });
+}
+
+/** ドラッグ中の `Escape`：進行中の 1 ドラッグだけ巻き戻し、変形セッション自体は継続する。 */
+export function cancelFreeTransformDrag(): boolean {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft?.dragSnapshot) return false;
+  const snap = ft.dragSnapshot;
+  const restored: FreeTransformSession = {
+    ...ft,
+    corners: snap.corners,
+    pivotCanvas: snap.pivotCanvas,
+    warpPoints: snap.warpPoints,
+    warpPreset: snap.warpPreset,
+    skewYDeg: snap.skewYDeg,
+    dragSnapshot: null,
+    liveBadge: null,
+  };
+  useImageStore.setState({ freeTransform: restored });
+  dispatchFreeTransformPreview(restored);
+  return true;
+}
+
+/** 自由変形の四隅（および任意でピボット・バッジ）を更新しライブ仮更新を送る。 */
+export function updateFreeTransformCorners(
+  candidateCorners: Quad,
+  options?: {
+    pivotCanvas?: Vec2;
+    liveBadge?: string | null;
+    skewYDeg?: number;
+    preserveOrientation?: boolean;
+  },
+): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.mode !== 'free') return;
+  const clamped = clampQuadTransition(
+    ft.corners,
+    candidateCorners,
+    ft.boxRect,
+    ft.refRect,
+    options?.preserveOrientation ?? true,
+  );
+  const next: FreeTransformSession = {
+    ...ft,
+    corners: clamped,
+    pivotCanvas: options?.pivotCanvas ?? ft.pivotCanvas,
+    liveBadge: options?.liveBadge !== undefined ? options.liveBadge : ft.liveBadge,
+    skewYDeg: options?.skewYDeg !== undefined ? options.skewYDeg : ft.skewYDeg,
+  };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+}
+
+/** 回転中心ピボット（キャンバスピクセル座標）を更新する。 */
+export function updateFreeTransformPivot(pivotCanvas: Vec2, liveBadge?: string | null): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.mode !== 'free') return;
+  if (!Number.isFinite(pivotCanvas[0]) || !Number.isFinite(pivotCanvas[1])) return;
+  useImageStore.setState({
+    freeTransform: {
+      ...ft,
+      pivotCanvas,
+      liveBadge: liveBadge !== undefined ? liveBadge : ft.liveBadge,
+    },
+  });
+}
+
+/** 下部カプセル `回転°`・`［詳細 ▾］`（`X / Y / W / H / 傾け X / 傾け Y`）の数値入力を反映する。 */
+export function updateFreeTransformField(patch: {
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  angleDeg?: number;
+  skewXDeg?: number;
+  skewYDeg?: number;
+}): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.mode !== 'free') return;
+  const prevSkewY = ft.skewYDeg;
+  let cq = quadToCanvas(ft.corners, ft.boxRect);
+  let pivot = ft.pivotCanvas;
+  let skewY = prevSkewY;
+  let beforeSkewYCq: Quad | null = null;
+  let targetSkewY: number | null = null;
+  const cur = decomposeCanvasQuad(cq);
+
+  if (patch.x !== undefined && Number.isFinite(patch.x)) {
+    const dx = patch.x - cur.x;
+    cq = translateCanvasQuad(cq, dx, 0);
+    pivot = [pivot[0] + dx, pivot[1]];
+  }
+  if (patch.y !== undefined && Number.isFinite(patch.y)) {
+    const dy = patch.y - cur.y;
+    cq = translateCanvasQuad(cq, 0, dy);
+    pivot = [pivot[0], pivot[1] + dy];
+  }
+  if (
+    (patch.w !== undefined && Number.isFinite(patch.w)) ||
+    (patch.h !== undefined && Number.isFinite(patch.h))
+  ) {
+    const targetW = patch.w !== undefined ? Math.max(1, patch.w) : cur.w;
+    const targetH = patch.h !== undefined ? Math.max(1, patch.h) : cur.h;
+    const sx = targetW / Math.max(1e-6, cur.w);
+    const sy = targetH / Math.max(1e-6, cur.h);
+    cq = scaleCanvasQuadInBasis(cq, quadCenter(cq), sx, sy);
+  }
+  if (patch.angleDeg !== undefined && Number.isFinite(patch.angleDeg)) {
+    const deltaRad = ((patch.angleDeg - cur.angleDeg) * Math.PI) / 180;
+    cq = rotateCanvasQuad(cq, pivot, deltaRad);
+  }
+  if (patch.skewXDeg !== undefined && Number.isFinite(patch.skewXDeg)) {
+    const clampedSkewX = Math.max(-75, Math.min(75, patch.skewXDeg));
+    const curSkewX = decomposeCanvasQuad(cq).skewXDeg;
+    cq = shearCanvasQuadX(cq, curSkewX, clampedSkewX);
+  }
+  if (patch.skewYDeg !== undefined && Number.isFinite(patch.skewYDeg)) {
+    const clampedSkewY = Math.max(-75, Math.min(75, patch.skewYDeg));
+    beforeSkewYCq = cq;
+    targetSkewY = clampedSkewY;
+    cq = shearCanvasQuadY(cq, prevSkewY, clampedSkewY);
+  }
+
+  const nextQuad = canvasToQuad(cq, ft.boxRect);
+  const clampedQuad = clampQuadTransition(ft.corners, nextQuad, ft.boxRect, ft.refRect, true);
+  if (beforeSkewYCq !== null && targetSkewY !== null) {
+    if (sameQuad(clampedQuad, nextQuad)) {
+      skewY = targetSkewY;
+    } else {
+      const clampedCq = quadToCanvas(clampedQuad, ft.boxRect);
+      const actualDeltaTanY = verticalSkewTanOf(clampedCq) - verticalSkewTanOf(beforeSkewYCq);
+      const prevTanY = Math.tan((Math.max(-75, Math.min(75, prevSkewY)) * Math.PI) / 180);
+      const rawY = (Math.atan(prevTanY + actualDeltaTanY) * 180) / Math.PI;
+      const clampedY = Math.max(-75, Math.min(75, rawY));
+      skewY = Object.is(clampedY, -0) ? 0 : clampedY;
+    }
+  }
+  updateFreeTransformCorners(clampedQuad, { pivotCanvas: pivot, skewYDeg: skewY });
+}
+
+/** ワープ制御点 1 点を移動しライブ仮更新を送る。 */
+export function updateWarpPoint(index: number, nextNormPt: Vec2, liveBadge?: string | null): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.mode !== 'warp') return;
+  if (index < 0 || index >= ft.warpPoints.length) return;
+  const cx = Math.min(TRANSFORM_COORD_MAX, Math.max(TRANSFORM_COORD_MIN, nextNormPt[0]));
+  const cy = Math.min(TRANSFORM_COORD_MAX, Math.max(TRANSFORM_COORD_MIN, nextNormPt[1]));
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+  const nextPts = ft.warpPoints.map((p, i): [number, number] =>
+    i === index ? [cx, cy] : [p[0], p[1]],
+  );
+  const next: FreeTransformSession = {
+    ...ft,
+    warpPoints: nextPts,
+    warpPreset: 'none',
+    liveBadge: liveBadge !== undefined ? liveBadge : ft.liveBadge,
+  };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+}
+
+/** ワープの形プリセット（`なし`/`アーチ`/`旗`/`膨らみ`/`魚眼`/`波`）を適用する。 */
+export function setFreeTransformWarpPreset(preset: WarpPresetId): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.mode !== 'warp') return;
+  const nextPts = warpPresetGrid(preset, ft.warpCols, ft.warpRows, 0.5);
+  const next: FreeTransformSession = {
+    ...ft,
+    warpPreset: preset,
+    warpPoints: nextPts,
+  };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+}
+
+/** ワープの格子分割数（`2×2` / `3×3` / `4×4`）を変更する。 */
+export function setFreeTransformWarpGridSize(size: WarpGridSize): void {
+  useToolStore.getState().setWarpGridSize(size);
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.mode !== 'warp') return;
+  if (ft.warpCols === size && ft.warpRows === size) return;
+  const nextPts =
+    ft.warpPreset !== 'none'
+      ? warpPresetGrid(ft.warpPreset, size, size, 0.5)
+      : resampleWarpGrid(ft.warpCols, ft.warpRows, ft.warpPoints, size, size);
+  const next: FreeTransformSession = {
+    ...ft,
+    warpCols: size,
+    warpRows: size,
+    warpPoints: nextPts,
+  };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+}
+
+/** 自由変形／ワープの補間フィルタを変更する（設定記憶＋ライブ仮更新）。 */
+export function setFreeTransformFilter(filter: EditWarpFilterDto): void {
+  useToolStore.getState().setWarpFilter(filter);
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft || ft.filter === filter) return;
+  const next: FreeTransformSession = { ...ft, filter };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+}
+
+/** 自由変形／ワープの現在の変形を恒等へリセットする。 */
+export function resetFreeTransform(): void {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft) return;
+  if (ft.mode === 'free') {
+    const cq = quadToCanvas(UNIT_QUAD, ft.boxRect);
+    const next: FreeTransformSession = {
+      ...ft,
+      corners: UNIT_QUAD,
+      pivotCanvas: quadCenter(cq),
+      skewYDeg: 0,
+      dragSnapshot: null,
+      liveBadge: null,
+    };
+    useImageStore.setState({ freeTransform: next });
+    dispatchFreeTransformPreview(next);
+    return;
+  }
+  const next: FreeTransformSession = {
+    ...ft,
+    warpPoints: uniformWarpGrid(ft.warpCols, ft.warpRows),
+    warpPreset: 'none',
+    dragSnapshot: null,
+    liveBadge: null,
+  };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+}
+
+/** 矢印キーで自由変形四隅またはワープ全制御点を 1px（⇧ で 10px）移動する。 */
+export function nudgeFreeTransform(key: string, shift: boolean): boolean {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft) return false;
+  const step = shift ? 10 : 1;
+  let dx = 0;
+  let dy = 0;
+  if (key === 'ArrowLeft') dx = -step;
+  else if (key === 'ArrowRight') dx = step;
+  else if (key === 'ArrowUp') dy = -step;
+  else if (key === 'ArrowDown') dy = step;
+  else return false;
+
+  if (ft.mode === 'free') {
+    const cq = translateCanvasQuad(quadToCanvas(ft.corners, ft.boxRect), dx, dy);
+    const nextQuad = canvasToQuad(cq, ft.boxRect);
+    const clamped = clampQuadTransition(ft.corners, nextQuad, ft.boxRect, ft.refRect, true);
+    if (sameQuad(clamped, ft.corners)) return true;
+    const actualCanvas = quadToCanvas(clamped, ft.boxRect);
+    const prevCanvas = quadToCanvas(ft.corners, ft.boxRect);
+    const adx = actualCanvas[0][0] - prevCanvas[0][0];
+    const ady = actualCanvas[0][1] - prevCanvas[0][1];
+    updateFreeTransformCorners(clamped, {
+      pivotCanvas: [ft.pivotCanvas[0] + adx, ft.pivotCanvas[1] + ady],
+    });
+    return true;
+  }
+
+  const du = dx / Math.max(1e-9, ft.refRect.w);
+  const dv = dy / Math.max(1e-9, ft.refRect.h);
+  const nextPts = ft.warpPoints.map(([x, y]): [number, number] => [
+    Math.min(TRANSFORM_COORD_MAX, Math.max(TRANSFORM_COORD_MIN, x + du)),
+    Math.min(TRANSFORM_COORD_MAX, Math.max(TRANSFORM_COORD_MIN, y + dv)),
+  ]);
+  const next: FreeTransformSession = {
+    ...ft,
+    warpPoints: nextPts,
+    warpPreset: 'none',
+  };
+  useImageStore.setState({ freeTransform: next });
+  dispatchFreeTransformPreview(next);
+  return true;
+}
+
+/** 自由変形／ワープを 1 手 Undo で確定する（`［適用］`・`↵`）。未変更なら 0 手で静かに閉じる。 */
+export function confirmFreeTransform(): boolean {
+  const ft = useImageStore.getState().freeTransform;
+  if (!ft) return false;
+  if (isFreeTransformUnchanged(ft)) {
+    cancelFreeTransform();
+    return true;
+  }
+  const img = live();
+  const payload = buildFreeTransformPayload(ft, 'step');
+  if (!payload) {
+    cancelFreeTransform();
+    return false;
+  }
+
+  // セッション終了（覆い復元・道具復帰・プレビュー世代更新）
+  const patch: Partial<ImageEditorState> = { freeTransform: null };
+  if (
+    ft.target.kind === 'nodeMask' &&
+    !ft.target.hadNodeOverlay &&
+    useImageStore.getState().nodeMaskOverlay?.node === ft.target.node
+  ) {
+    ++nodeMaskSeq;
+    patch.nodeMaskOverlay = null;
+  }
+  useImageStore.setState(patch);
+  const tools = useToolStore.getState();
+  if (tools.tool === 'freeTransform' || tools.tool === 'warp') {
+    tools.setTool(ft.returnTool);
+  }
+  if (!img) return false;
+
+  const prevGen = img.freeTransformPreviewGen;
+  img.freeTransformPreviewGen++;
+  img.pendingFreeTransformPreview = null;
+  img.freeTransformPreviewInFlight = false;
+  img.freeTransformPreviewFlyingSeq = null;
+  img.freeTransformHasPreviewed = false;
+  img.freeTransformQueuedDirect = false;
+  removeDeferredFreeTransformPreviews(img, prevGen);
+
+  if (payload.kind === 'selection') {
+    void runSelectionOp(payload.op);
+    img.ctx.syncPending();
+    return true;
+  }
+  img.ctx.send([{ step: payload.step }]);
+  img.ctx.syncPending();
+  return true;
+}
+
+/** 自由変形／ワープを中止し、送信済み仮更新があれば `cancelPreview` で 0 汚染破棄する（`［やめる］`・`esc`・道具切替・レイヤー切替・`beforeSteps`）。 */
+export function cancelFreeTransform(): boolean {
+  const ft = useImageStore.getState().freeTransform;
+  const img = live();
+  const hadRuntime = img
+    ? img.freeTransformHasPreviewed ||
+      img.freeTransformQueuedDirect ||
+      img.pendingFreeTransformPreview !== null
+    : false;
+  if (!ft && !hadRuntime) return false;
+
+  const patch: Partial<ImageEditorState> = { freeTransform: null };
+  if (
+    ft &&
+    ft.target.kind === 'nodeMask' &&
+    !ft.target.hadNodeOverlay &&
+    useImageStore.getState().nodeMaskOverlay?.node === ft.target.node
+  ) {
+    ++nodeMaskSeq;
+    patch.nodeMaskOverlay = null;
+  }
+  if (ft) useImageStore.setState(patch);
+
+  if (ft) {
+    const tools = useToolStore.getState();
+    if (tools.tool === 'freeTransform' || tools.tool === 'warp') {
+      tools.setTool(ft.returnTool);
+    }
+  }
+
+  if (img) {
+    const prevGen = img.freeTransformPreviewGen;
+    img.freeTransformPreviewGen++;
+    img.pendingFreeTransformPreview = null;
+    img.freeTransformPreviewInFlight = false;
+    img.freeTransformPreviewFlyingSeq = null;
+    removeDeferredFreeTransformPreviews(img, prevGen);
+    const shouldCancelDoc = img.freeTransformQueuedDirect;
+    const shouldCancelSel = ft?.target.kind === 'selectionMask' && img.freeTransformHasPreviewed;
+    img.freeTransformHasPreviewed = false;
+    img.freeTransformQueuedDirect = false;
+    if (shouldCancelSel) {
+      void runSelectionOp({ type: 'cancelPreview' });
+    } else if (shouldCancelDoc) {
+      img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+    }
+    img.ctx.syncPending();
+  }
+  return true;
 }

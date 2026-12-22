@@ -19,13 +19,16 @@ import { CropIcon } from '../../../components/icons/CropIcon';
 import { DodgeIcon } from '../../../components/icons/DodgeIcon';
 import { EraserIcon } from '../../../components/icons/EraserIcon';
 import { EyedropperIcon } from '../../../components/icons/EyedropperIcon';
+import { FreeTransformIcon } from '../../../components/icons/FreeTransformIcon';
 import { GradientIcon } from '../../../components/icons/GradientIcon';
 import { HandIcon } from '../../../components/icons/HandIcon';
 import { HealBrushIcon } from '../../../components/icons/HealBrushIcon';
 import { LassoIcon } from '../../../components/icons/LassoIcon';
+import { LiquifyIcon } from '../../../components/icons/LiquifyIcon';
 import { MagicWandIcon } from '../../../components/icons/MagicWandIcon';
 import { MoveIcon } from '../../../components/icons/MoveIcon';
 import { PenIcon } from '../../../components/icons/PenIcon';
+import { PerspectiveIcon } from '../../../components/icons/PerspectiveIcon';
 import { PolygonLassoIcon } from '../../../components/icons/PolygonLassoIcon';
 import { SelectBrushIcon } from '../../../components/icons/SelectBrushIcon';
 import { SelectEllipseIcon } from '../../../components/icons/SelectEllipseIcon';
@@ -35,6 +38,7 @@ import { SmudgeIcon } from '../../../components/icons/SmudgeIcon';
 import { SoftBrushIcon } from '../../../components/icons/SoftBrushIcon';
 import { SpongeIcon } from '../../../components/icons/SpongeIcon';
 import { SpotHealIcon } from '../../../components/icons/SpotHealIcon';
+import { WarpIcon } from '../../../components/icons/WarpIcon';
 import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
@@ -71,8 +75,12 @@ const POPOVER_MIN_W = 224;
 
 const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   move: <MoveIcon size={16} />,
+  freeTransform: <FreeTransformIcon size={16} />,
+  warp: <WarpIcon size={16} />,
+  liquify: <LiquifyIcon size={16} />,
   hand: <HandIcon size={16} />,
   crop: <CropIcon size={16} />,
+  perspective: <PerspectiveIcon size={16} />,
   selectRect: <SelectRectIcon size={16} />,
   selectEllipse: <SelectEllipseIcon size={16} />,
   selectLasso: <LassoIcon size={16} />,
@@ -97,18 +105,18 @@ const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   eyedropper: <EyedropperIcon size={16} />,
 };
 
-type SingleTool = 'move' | 'hand' | 'crop' | 'eraser' | 'eyedropper';
+type SingleTool = 'hand' | 'eraser' | 'eyedropper';
 
 type RailSlot =
   | { kind: 'single'; tool: SingleTool }
   | { kind: 'group'; group: ToolRailGroup }
   | { kind: 'sep'; id: string };
 
-/** 12 枠＋区切り線 2 本＝実高 462px（案 R1・承認モック ImageBrushRetouch.html 準拠）。 */
+/** 12 枠＋区切り線 2 本＝実高 462px（案 T1-a・承認モック ImageTransform.html 準拠）。 */
 const RAIL_SLOTS: readonly RailSlot[] = [
-  { kind: 'single', tool: 'move' },
+  { kind: 'group', group: 'transform' },
   { kind: 'single', tool: 'hand' },
-  { kind: 'single', tool: 'crop' },
+  { kind: 'group', group: 'cropPerspective' },
   { kind: 'sep', id: 'sep-nav' },
   { kind: 'group', group: 'shape' },
   { kind: 'group', group: 'path' },
@@ -147,14 +155,15 @@ function computeGroupPopoverPos(
 }
 
 /**
- * 左端の縦ガラスツールレール（M23 段 5 案 R1：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・12 枠・区切り 2 本・実高 462px）。
+ * 左端の縦ガラスツールレール（M24 案 T1-a：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・12 枠・区切り 2 本・実高 462px）。
  *
- * - 7 つの道具組（図形選択・パス選択・色・筆選択・ブラシ・塗り・グラデーション・修復・スタンプ・修正ブラシ）は
- *   直近の道具アイコン＋右下小三角を表示する。
+ * - 9 つの道具組（移動・変形組［移動 V / 自由変形 ⌘T / ワープ / ゆがみ Y］・切り抜き組［切り抜き C / 遠近の補正 ⇧C］・
+ *   選択 3 組［図形選択 / パス選択 / 色と筆選択］・描画／修正 4 組［ブラシ / 塗り・グラデ / 修復 / 修正ブラシ］）は
+ *   直近の道具アイコン＋右下小三角を表示し、残り 3 枠（消しゴム E・スポイト I・手のひら H）は単独ボタンとして配置する。
  * - 未選択時クリック＝直近道具へ即切替、選択中再クリック／長押し 320ms／右クリック／キーボード
  *   （Space・Enter・↓・→）＝右隣にガラス組ポップオーバーを開く（`data-key-owner="true"` でキャンバスの Space 手のひらと非衝突）。
- * - 複数フレーム画像では移動・選択 3 組・修復／修正 2 組を無効化し、`Indexed8` 画像では柔らかい筆・グラデーション・
- *   修復／修正 2 組を無効化案内、アルファ非対応・不透明背景では消しゴムを無効化案内する。
+ * - 複数フレーム画像では移動・変形・遠近の補正・選択 3 組・修復／修正 2 組を無効化し、`Indexed8` 画像では柔らかい筆・
+ *   グラデーション・修復／修正 2 組を無効化案内、アルファ非対応・不透明背景では消しゴムを無効化案内する。
  */
 export function ImageToolRail() {
   const open = useEditorStore((s) => s.phase === 'open');
@@ -191,6 +200,13 @@ export function ImageToolRail() {
   useEffect(() => clearPressTimer, []);
 
   const groupDisabledReason = (group: ToolRailGroup): string | null => {
+    if (group === 'transform') {
+      return multiFrame ? t.transform.framesUnavailable : null;
+    }
+    if (group === 'cropPerspective') {
+      // 複数フレームでも切り抜き (C) を維持するため組ごと無効化せず、遠近の補正のみ個別無効化する
+      return null;
+    }
     if (isSelectionGroup(group)) {
       return multiFrame ? t.selection.framesUnavailable : null;
     }
@@ -202,6 +218,9 @@ export function ImageToolRail() {
   };
 
   const itemDisabledReason = (itemTool: EditorTool): string | null => {
+    if (multiFrame && itemTool === 'perspective') {
+      return t.transform.perspectiveFramesUnavailable;
+    }
     if (indexed) {
       if (itemTool === 'softBrush') return t.brush.indexedSoftBrushUnavailable;
       if (itemTool === 'gradient') return t.brush.indexedGradientUnavailable;
@@ -213,6 +232,8 @@ export function ImageToolRail() {
   };
 
   const rememberedToolOf = (group: ToolRailGroup): EditorTool => {
+    if (group === 'transform') return toolGroups.transform;
+    if (group === 'cropPerspective') return multiFrame ? 'crop' : toolGroups.cropPerspective;
     if (isSelectionGroup(group)) return selectionGroups[group];
     if (group === 'brush') return indexed ? 'pen' : toolGroups.brush;
     if (group === 'paintFill') return indexed ? 'fill' : toolGroups.paintFill;
@@ -390,9 +411,11 @@ export function ImageToolRail() {
       >
         {TOOL_ICONS[itemTool]}
         <span className={styles.toolPopName}>{t.toolNames[itemTool]}</span>
-        <span className={styles.toolPopKey} aria-hidden="true">
-          {t.toolKeys[itemTool]}
-        </span>
+        {t.toolKeys[itemTool] && (
+          <span className={styles.toolPopKey} aria-hidden="true">
+            {t.toolKeys[itemTool]}
+          </span>
+        )}
       </button>
     );
   };
@@ -417,23 +440,16 @@ export function ImageToolRail() {
             const eraserReason =
               id === 'eraser' ? eraserUnavailableReason(view, selectedLayerId) : null;
             const eraserUnavailable = id === 'eraser' && !canUseEraser(view, selectedLayerId);
-            const moveUnavailable = id === 'move' && multiFrame;
-            const unavailable = eraserUnavailable || moveUnavailable;
-            const ariaLabel = moveUnavailable ? t.layers.moveDisabledLabel : label;
-            const title = eraserUnavailable
-              ? (eraserReason ?? t.eraserUnavailable)
-              : moveUnavailable
-                ? t.layers.framesMoveUnavailable
-                : label;
+            const title = eraserUnavailable ? (eraserReason ?? t.eraserUnavailable) : label;
             return (
               <button
                 key={id}
                 type="button"
                 className={styles.railTool}
-                aria-label={ariaLabel}
+                aria-label={label}
                 title={title}
                 aria-pressed={shown === id}
-                disabled={!open || unavailable}
+                disabled={!open || eraserUnavailable}
                 onClick={(e) => {
                   syncStageFocus(e.currentTarget);
                   suppressClickGroup.current = null;

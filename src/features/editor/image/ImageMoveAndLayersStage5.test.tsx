@@ -467,7 +467,10 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
     const seps = rail.querySelectorAll('[role="separator"]');
     expect(buttons).toHaveLength(12);
     expect(seps).toHaveLength(2);
-    expect(buttons[0]).toHaveAttribute('aria-label', t.withKey(t.toolNames.move, t.toolKeys.move));
+    expect(buttons[0]).toHaveAttribute(
+      'aria-label',
+      t.selection.groupButtonLabel(t.toolGroups.transform, t.toolNames.move, t.toolKeys.move),
+    );
     expect(buttons[0]).not.toBeDisabled();
 
     // V キーで移動ツールへ切替
@@ -493,7 +496,7 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
     rerender(<ImageToolRail />);
     const moveBtn = container.querySelectorAll('[data-editor-rail] button')[0]!;
     expect(moveBtn).toBeDisabled();
-    expect(moveBtn).toHaveAttribute('title', t.layers.framesMoveUnavailable);
+    expect(moveBtn).toHaveAttribute('title', t.transform.framesUnavailable);
 
     act(() => {
       const e = new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true });

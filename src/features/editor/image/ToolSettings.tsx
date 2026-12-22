@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -34,6 +35,12 @@ import { NumberInput } from '../ParamFields';
 import { BrushDetailPopover } from './BrushDetailPopover';
 import { cssColor, toHex } from './color';
 import { ColorPicker, Swatch } from './ColorPicker';
+import {
+  decomposeCanvasQuad,
+  quadToCanvas,
+  WARP_PRESETS,
+  type WarpPresetId,
+} from './freeTransformMath';
 import { GradientStopPopover } from './GradientStopPopover';
 import {
   applyLayerTransformFields,
@@ -43,10 +50,12 @@ import {
   applySelectionFill,
   applySelectionRefine,
   cancelCrop,
+  cancelFreeTransform,
   cancelSelectionRefine,
   cancelWhiteBalancePick,
   clearSelection,
   confirmCrop,
+  confirmFreeTransform,
   invertSelection,
   isMultiFrameImage,
   openAddImageLayerPicker,
@@ -54,16 +63,22 @@ import {
   sealLayerTransform,
   setCropRect,
   setEditorFrame,
+  setFreeTransformWarpPreset,
   setLayerInterpolation,
+  startSelectionMaskTransform,
+  startSelectionPixelsTransform,
   stepEditorFrame,
   stopMaskPaintMode,
+  switchFreeTransformMode,
   syncStageFocus,
   targetPixelFormat,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
   updateColorRangeSliders,
+  updateFreeTransformField,
   useImageStore,
 } from './imageStore';
+import { TransformDetailPopover } from './TransformDetailPopover';
 import {
   LAYER_DIM_MAX,
   LAYER_DIM_MIN,
@@ -100,7 +115,7 @@ const POPOVER_GAP = 8;
 const ADJUST_POP_W = 340;
 const ADJUST_POP_H = 300;
 const REFINE_POP_W = 284;
-const REFINE_POP_H = 212;
+const REFINE_POP_H = 252;
 
 function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number; top: number } {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -121,6 +136,8 @@ function NumberField({
   value,
   min,
   max,
+  step = 1,
+  integer = true,
   wide = false,
   compact = false,
   unit,
@@ -133,6 +150,8 @@ function NumberField({
   value: number;
   min: number;
   max: number;
+  step?: number;
+  integer?: boolean;
   /** 5 桁まで入る幅にする（切り抜きの座標・大きさ。16384 まで）。 */
   wide?: boolean;
   /** 移動・ブラシカプセル用の省スペース幅（1280pt 窓の 2 段共存で横溢れしない 46px 幅）。 */
@@ -163,6 +182,8 @@ function NumberField({
         value={value}
         min={min}
         max={max}
+        step={step}
+        integer={integer}
         disabled={disabled}
         onValue={onChange}
         onSeal={onSeal ?? (() => undefined)}
@@ -1109,6 +1130,19 @@ function SelectionRefinePopover() {
                 onChange={(checked) => updatePreview(morph, feather, checked)}
               />
             </label>
+            <div className={styles.refineTransformRow}>
+              <button
+                type="button"
+                className={styles.smallBtn}
+                title={t.selection.refineTransformMaskTitle}
+                onClick={() => {
+                  closeAndCancel(false);
+                  startSelectionMaskTransform('free');
+                }}
+              >
+                {t.selection.refineTransformMask}
+              </button>
+            </div>
             <div className={styles.refineFooter}>
               <button
                 type="button"
@@ -1180,6 +1214,16 @@ function SelectionActionRow() {
       >
         {t.selection.applyCrop}
       </button>
+      <button
+        type="button"
+        className={styles.capBtn}
+        title={t.selection.applyTransformTitle}
+        onClick={() => {
+          startSelectionPixelsTransform();
+        }}
+      >
+        {t.selection.applyTransform}
+      </button>
       <span className={styles.capDivider} aria-hidden="true" />
       <SelectionRefinePopover />
       <button
@@ -1189,10 +1233,7 @@ function SelectionActionRow() {
         title={t.selection.invertLabel}
         onClick={invertSelection}
       >
-        <span>{t.selection.invert}</span>
-        <span className={styles.capKbd} aria-hidden="true">
-          {t.selection.invertKey}
-        </span>
+        {t.selection.invert}
       </button>
       <button
         type="button"
@@ -1201,10 +1242,7 @@ function SelectionActionRow() {
         title={t.selection.clearLabel}
         onClick={clearSelection}
       >
-        <span>{t.selection.clear}</span>
-        <span className={styles.capKbd} aria-hidden="true">
-          {t.selection.clearKey}
-        </span>
+        {t.selection.clear}
       </button>
     </div>
   );
@@ -1431,6 +1469,128 @@ function CropGroup() {
   );
 }
 
+/** 自由変形（⌘T）・ワープの下部ガラスカプセル（M24 段 5。承認モック `ImageTransform.html` 準拠）。 */
+function FreeTransformGroup() {
+  const ft = useImageStore((s) => s.freeTransform);
+  const presetId = useId();
+  const freeTabRef = useRef<HTMLButtonElement>(null);
+  const warpTabRef = useRef<HTMLButtonElement>(null);
+  if (!ft) return null;
+  const warpDisabled = ft.target.kind === 'selectionPixels';
+  const dec = ft.mode === 'free' ? decomposeCanvasQuad(quadToCanvas(ft.corners, ft.boxRect)) : null;
+
+  const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    let next: 'free' | 'warp' | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = ft.mode === 'free' ? 'warp' : 'free';
+    } else if (e.key === 'Home') {
+      next = 'free';
+    } else if (e.key === 'End') {
+      next = 'warp';
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (next === 'warp' && warpDisabled) {
+      freeTabRef.current?.focus();
+      return;
+    }
+    switchFreeTransformMode(next);
+    (next === 'free' ? freeTabRef : warpTabRef).current?.focus();
+  };
+
+  return (
+    <>
+      <div
+        className={styles.segmented}
+        role="tablist"
+        aria-label={t.transform.modeGroup}
+        data-key-owner="true"
+      >
+        <button
+          ref={freeTabRef}
+          type="button"
+          role="tab"
+          aria-selected={ft.mode === 'free'}
+          tabIndex={ft.mode === 'free' ? 0 : -1}
+          data-key-owner="true"
+          className={styles.segButton}
+          onClick={() => switchFreeTransformMode('free')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.modeFree}
+        </button>
+        <button
+          ref={warpTabRef}
+          type="button"
+          role="tab"
+          aria-selected={ft.mode === 'warp'}
+          disabled={warpDisabled}
+          tabIndex={ft.mode === 'warp' && !warpDisabled ? 0 : -1}
+          data-key-owner="true"
+          title={warpDisabled ? t.transform.warpDisabledSelectionPixels : undefined}
+          className={styles.segButton}
+          onClick={() => switchFreeTransformMode('warp')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.modeWarp}
+        </button>
+      </div>
+
+      {ft.mode === 'free' && dec && (
+        <>
+          <NumberField
+            label={t.transform.angle}
+            value={Math.round(dec.angleDeg * 10) / 10}
+            min={-180}
+            max={180}
+            step={0.5}
+            integer={false}
+            compact
+            unit="°"
+            onChange={(v) => updateFreeTransformField({ angleDeg: v })}
+          />
+          <TransformDetailPopover key="free" mode="free" />
+        </>
+      )}
+
+      {ft.mode === 'warp' && (
+        <>
+          <span className={`${styles.field} ${styles.fieldCompact}`}>
+            <label htmlFor={presetId} className={styles.fieldLabel}>
+              {t.transform.shape}
+            </label>
+            <select
+              id={presetId}
+              className={styles.capSelect}
+              value={ft.warpPreset}
+              onChange={(e) => setFreeTransformWarpPreset(e.target.value as WarpPresetId)}
+            >
+              {WARP_PRESETS.map((p) => (
+                <option key={p} value={p}>
+                  {t.transform.presets[p]}
+                </option>
+              ))}
+            </select>
+          </span>
+          <TransformDetailPopover key="warp" mode="warp" />
+        </>
+      )}
+
+      <button type="button" className={styles.capBtn} onClick={() => cancelFreeTransform()}>
+        {t.transform.cancel}
+      </button>
+      <button
+        type="button"
+        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        onClick={() => confirmFreeTransform()}
+      >
+        {t.transform.apply}
+      </button>
+    </>
+  );
+}
+
 /**
  * 下のガラスのカプセル（再生バーの位置。M21 案 2A コンテキスト 2 段構成）：
  * - 上段（選択範囲あり・切り抜き／WB スポイト外のときのみ）：選択アクション帯（調整・効果 / 塗る / 消す / 切り抜く｜整える / 反転 / 解除）
@@ -1454,6 +1614,7 @@ export function ToolSettings() {
   const indexed = targetPixelFormat(view, selectedLayerId) === 'indexed8';
   const colorSpace = view?.colorSpace ?? 'srgb';
   const crop = useImageStore((s) => s.crop);
+  const freeTransform = useImageStore((s) => s.freeTransform);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const selection = useImageStore((s) => s.selection);
@@ -1464,13 +1625,21 @@ export function ToolSettings() {
   const multiFrame = isMultiFrameImage(view, source);
   const hasSelection = Boolean(selection?.active && !selection.empty);
   const showActionRow =
-    !multiFrame && hasSelection && crop === null && wbPick === null && maskPaintMode === null;
+    !multiFrame &&
+    hasSelection &&
+    crop === null &&
+    freeTransform === null &&
+    wbPick === null &&
+    maskPaintMode === null;
   const showOverlayToggle =
     !multiFrame &&
     crop === null &&
     wbPick === null &&
     maskPaintMode === null &&
     (isSelectionTool(tool) || hasSelection);
+
+  const freeTransformActive = freeTransform !== null;
+  const freeTransformMode = freeTransform?.mode ?? null;
 
   // 狭窓（960×600）で 2 行折り返しや選択 2 段カプセルになっても .floatingEditor / .opening と物理非衝突を保つ（M23 段 5 M5b）
   useLayoutEffect(() => {
@@ -1494,7 +1663,7 @@ export function ToolSettings() {
       window.removeEventListener('resize', syncDodge);
       stage.style.removeProperty('--capsule-dodge-bottom');
     };
-  }, [showActionRow, tool]);
+  }, [showActionRow, tool, freeTransformActive, freeTransformMode]);
 
   const shapeHint =
     tool === 'selectRect'
@@ -1553,11 +1722,27 @@ export function ToolSettings() {
               {t.selection.paintMaskDone}
             </button>
           </>
+        ) : freeTransform ? (
+          <>
+            <FreeTransformGroup />
+            {showOverlayToggle && (
+              <>
+                <span className={styles.capDivider} aria-hidden="true" />
+                <MaskOverlayToggle />
+              </>
+            )}
+          </>
         ) : (
           <>
             {tool !== 'crop' && <FrameGroup />}
             {tool === 'move' && <MoveGroup />}
             {tool === 'crop' && <CropGroup />}
+            {tool === 'perspective' && (
+              <span className={styles.hint}>{t.transform.stage6PerspectiveHint}</span>
+            )}
+            {tool === 'liquify' && (
+              <span className={styles.hint}>{t.transform.stage6LiquifyHint}</span>
+            )}
 
             {(tool === 'selectRect' ||
               tool === 'selectEllipse' ||

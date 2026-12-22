@@ -367,6 +367,13 @@ pub(crate) fn build_layer_tree(
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
             let dims = port_exact_dims(plan, shapes, dim_port);
             let format = port_pixel_format(plan, shapes, dim_port).and_then(pixel_format_name);
+            let transform_base_dims = l.transform_node.or(l.warp_node).and_then(|tid| {
+                g.nodes
+                    .iter()
+                    .find(|n| n.id == tid)
+                    .and_then(|n| n.inputs.first().copied())
+                    .and_then(|in_port| port_exact_dims(plan, shapes, in_port))
+            });
             LayerSummary {
                 id: l.id,
                 kind: l.kind,
@@ -397,6 +404,8 @@ pub(crate) fn build_layer_tree(
                 transform_node: l.transform_node,
                 warp_node: l.warp_node,
                 liquify_node: l.liquify_node,
+                transform_base_width: transform_base_dims.map(|(w, _)| w),
+                transform_base_height: transform_base_dims.map(|(_, h)| h),
                 paint_node: l.paint_node,
                 fixed_input: l.fixed_input,
                 standalone: l.standalone,

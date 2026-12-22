@@ -138,13 +138,14 @@ function CompareHoldButton({
 /** 上部中央の比較ホールドカプセル（［元 \］・［操作の前 ⇧\］。M21 案 1C で道具は左縦レールへ移設）。 */
 export function ImageTools() {
   const crop = useImageStore((s) => s.crop);
+  const freeTransform = useImageStore((s) => s.freeTransform);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const open = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
   const hasSelected = useEditorStore((s) => s.selected !== null && s.doc.nodes[s.selected] != null);
-  // C4: WB スポイト待機中は比較ボタンを無効化し、ノード入力比較と衝突させない
-  const compareBaseDisabled = !open || crop !== null || wbPick !== null;
+  // C4 / M24: 切り抜き・自由変形／ワープ・WB スポイト待機中は比較ボタンを無効化する
+  const compareBaseDisabled = !open || crop !== null || freeTransform !== null || wbPick !== null;
   const activeHold = compare && compare.source !== 'wbPick' ? compare.mode : null;
 
   return (

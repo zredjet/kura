@@ -2448,7 +2448,7 @@ impl From<UnmanagedColorProfile> for EditUnmanagedColorProfileDto {
     }
 }
 
-/// 画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7）。
+/// 画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7・M24 段 5）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditImageNodeInfoDto {
@@ -2456,6 +2456,12 @@ pub struct EditImageNodeInfoDto {
     pub in_format: Option<String>,
     pub out_format: Option<String>,
     pub mappable_from_output: bool,
+    /// 入力 0 の等倍幅（確定時。平坦背骨末尾の自由変形／ワープ再編集 0px 基準復元用）。
+    #[specta(optional)]
+    pub in_width: Option<u64>,
+    /// 入力 0 の等倍高さ（確定時）。
+    #[specta(optional)]
+    pub in_height: Option<u64>,
 }
 
 impl From<ImageNodeInfo> for EditImageNodeInfoDto {
@@ -2465,6 +2471,8 @@ impl From<ImageNodeInfo> for EditImageNodeInfoDto {
             in_format: n.in_format,
             out_format: n.out_format,
             mappable_from_output: n.mappable_from_output,
+            in_width: n.in_width,
+            in_height: n.in_height,
         }
     }
 }
@@ -2607,6 +2615,12 @@ pub struct EditLayerSummaryDto {
     pub warp_node: Option<u32>,
     /// 枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
     pub liquify_node: Option<u32>,
+    /// `transform_node` / `warp_node` 入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    #[specta(optional)]
+    pub transform_base_width: Option<u64>,
+    /// `transform_node` / `warp_node` 入力 0 の等倍高さ（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    #[specta(optional)]
+    pub transform_base_height: Option<u64>,
     pub paint_node: Option<u32>,
     pub fixed_input: Option<u16>,
     pub standalone: bool,
@@ -2644,6 +2658,8 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             transform_node: l.transform_node.map(|n| n.0),
             warp_node: l.warp_node.map(|n| n.0),
             liquify_node: l.liquify_node.map(|n| n.0),
+            transform_base_width: l.transform_base_width,
+            transform_base_height: l.transform_base_height,
             paint_node: l.paint_node.map(|n| n.0),
             fixed_input: l.fixed_input.map(|i| i.0),
             standalone: l.standalone,
