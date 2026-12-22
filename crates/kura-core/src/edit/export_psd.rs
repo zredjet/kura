@@ -716,10 +716,19 @@ impl LayerExportCx<'_> {
         is_transparent_blank_node(port, by_id)
     }
 
-    /// 単独ノードが、下流との座標・アルファ整合のため焼き込みバリア（下地 `"背景"` へ統合）
-    /// となるべきかを判定する（親背骨・グループ内子鎖のどちらにも適用可能）。
+    /// 単独ノードまたは `SelectionTransform`（`composite = "mix"` の切り抜き穴あき置換）が、
+    /// 下流との座標・アルファ整合のため焼き込みバリア（下地 `"背景"` へ統合）となるべきかを判定する
+    /// （親背骨・グループ内子鎖のどちらにも適用可能）。
     fn is_standalone_barrier(&self, layer: &ParsedLayer, by_id: &BTreeMap<NodeId, &Node>) -> bool {
-        if !layer.standalone || !layer.visible {
+        if !layer.visible {
+            return false;
+        }
+        // 選択範囲内画素の自由変形（`composite = "mix"` で `prev` から切り抜いた透明穴を置換）は
+        // PSD の `Over` レイヤーでは下地穴あきを表現できないため焼き込みバリア扱いとする（M24 段 4）
+        if layer.selection_transform {
+            return true;
+        }
+        if !layer.standalone {
             return false;
         }
         let Some(node) = by_id.get(&layer.id) else {
@@ -986,7 +995,7 @@ impl LayerExportCx<'_> {
                         LayerKind::IsolatedGroup
                             if layer.offset.x == 0
                                 && layer.offset.y == 0
-                                && layer.resize_node.is_none() =>
+                                && !layer.has_branch_transform() =>
                         {
                             self.enc.begin_group()?;
                             self.sync_rle_lease()?;
@@ -1068,6 +1077,10 @@ impl LayerExportCx<'_> {
                             self.sync_rle_lease()?;
                         }
                         LayerKind::Adjustment if !layer.standalone => {
+                            // 非表示の `SelectionTransform`（`composite = "mix"`）は Over 焼き込みできないためスキップ
+                            if layer.selection_transform {
+                                continue;
+                            }
                             // ADR-249 (7) 承認案 E1：
                             // 調整本体枝 `op_chain(prev)`（`node.inputs[1]`）を画素レイヤーへ焼き込み、
                             // 元の合成モード・不透明度・ユーザーマスク・クリッピング・可視フラグをそのまま付与する

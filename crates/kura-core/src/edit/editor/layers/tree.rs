@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kura_engine::doc::{Graph, InputId, LayerRole, Node, NodeId, OutputId, PortRef};
 use kura_engine::geom::IPoint;
+use kura_engine::imaging::warp::TransformCanvas;
 use kura_engine::ops::image::resize::{ResizeFilter, ResizeParams};
+use kura_engine::ops::image::transform::TransformParams;
+use kura_engine::ops::image::warp::WarpParams;
 use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
 use kura_engine::session::Snapshot;
 use kura_engine::value::PixelFormat;
@@ -47,7 +50,7 @@ pub(in crate::edit) struct ParsedLayer {
     pub(super) clip_place: Option<NodeId>,
     /// 画素／画像／分離グループの枝出力ポートと、それを受ける `(ノード, ポート添字)`。
     pub(in crate::edit) branch_tail: Option<PortRef>,
-    pub(super) branch_consumer: Option<(NodeId, usize)>,
+    pub(in crate::edit) branch_consumer: Option<(NodeId, usize)>,
     /// 分離グループの底にある `image.blank` ノード ID。
     pub(super) group_blank: Option<NodeId>,
     /// グループ出口（`image.resize` が付いていればその手前）のポートと接続先。
@@ -61,12 +64,33 @@ pub(in crate::edit) struct ParsedLayer {
     /// 枝末尾の有効・排他 `image.resize` ノード ID と補間種別。
     pub(in crate::edit) resize_node: Option<NodeId>,
     pub(super) interpolation: Option<LayerInterpolation>,
+    /// 枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
+    pub(in crate::edit) transform_node: Option<NodeId>,
+    /// 枝末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。
+    pub(in crate::edit) warp_node: Option<NodeId>,
+    /// 枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
+    pub(in crate::edit) liquify_node: Option<NodeId>,
+    /// 枝末尾の連続変形チェーンに 1 つ以上の有効な幾何・変形操作が含まれるか（分離グループの座標・PSD 判定用。M24 段 4）。
+    pub(in crate::edit) has_branch_transform: bool,
     /// 画素・画像レイヤー枝末尾の有効・排他 `paint.actions` ノード ID。
     pub(super) paint_node: Option<NodeId>,
     /// 枝の根にある固定素材（または追加主入力）スロット ID。
     pub(super) fixed_input: Option<InputId>,
     /// 既存 M19/M21 の非 `layer.blend` 単独操作か。
     pub(in crate::edit) standalone: bool,
+    /// 選択範囲内画素の自由変形 1 単位ダイヤモンド（`LayerRole::SelectionTransform`）か（M24 段 4）。
+    pub(in crate::edit) selection_transform: bool,
+}
+
+impl ParsedLayer {
+    /// このレイヤー枝に 1 つ以上の有効な末尾変形（`resize`/`transform`/`warp`/`liquify`）が付いているか。
+    pub(in crate::edit) fn has_branch_transform(&self) -> bool {
+        self.has_branch_transform
+            || self.resize_node.is_some()
+            || self.transform_node.is_some()
+            || self.warp_node.is_some()
+            || self.liquify_node.is_some()
+    }
 }
 
 /// 1 本の鎖の解析結果。
@@ -87,11 +111,24 @@ pub(in crate::edit) struct ParsedChain {
 pub(in crate::edit) struct ParsedTree {
     /// 親背骨の真の根（`Input(0)`・展開済み `image.blank`・平坦化済み固定素材等）。`root_paint_node` とは厳密分離する。
     pub(in crate::edit) root_input: PortRef,
-    /// 真の根 `root_input` の直後に接続された単一入力 `paint.actions`（有効・無効を問わず吸収。M23 段 4）。
+    /// 背景プリアンブル（`paint.actions` / `image.transform(keep)` / `image.warp(keep)` / `image.liquify` の連続）
+    /// の末尾ポート（プリアンブルが空なら `root_input`）。`ChainTarget::Root.entry` と一致する。
+    pub(in crate::edit) root_chain_entry: PortRef,
+    /// 背景プリアンブル内で最後の有効ノードの出口（全無効または空なら `root_input`）。`export_psd` 向け。
+    pub(in crate::edit) root_effective_entry_port: PortRef,
+    /// 背景プリアンブル末尾が `paint.actions` のときのノード ID（有効・無効を問わず吸収。M23 段 4）。
     /// 背景の上に調整レイヤーや通過グループがあると `consumers >= 2` になるため排他条件は課さない。
     pub(in crate::edit) root_paint_node: Option<NodeId>,
     /// `root_paint_node` が有効（`enabled == true`）か。`root_paint_node` が `None` のときは `false`。
     pub(in crate::edit) root_paint_enabled: bool,
+    /// 背景プリアンブル末尾が有効な `image.transform`（`canvas: keep`）のときのノード ID（M24 段 4）。
+    pub(in crate::edit) root_transform_node: Option<NodeId>,
+    /// 背景プリアンブル末尾が有効な `image.warp`（`canvas: keep`）のときのノード ID（M24 段 4）。
+    pub(in crate::edit) root_warp_node: Option<NodeId>,
+    /// 背景プリアンブル末尾が `image.liquify` のときのノード ID（有効・無効を問わず吸収。M24 段 4）。
+    pub(in crate::edit) root_liquify_node: Option<NodeId>,
+    /// `root_liquify_node` が有効（`enabled == true`）か。`root_liquify_node` が `None` のときは `false`。
+    pub(in crate::edit) root_liquify_enabled: bool,
     pub(in crate::edit) layers: Vec<ParsedLayer>,
     pub(super) by_id: BTreeMap<NodeId, usize>,
     pub(super) chains: BTreeMap<ChainTargetKey, ParsedChain>,
@@ -117,14 +154,10 @@ impl From<ChainTarget> for ChainTargetKey {
 
 impl ParsedTree {
     /// 背景の視覚的な実効出口ポート（`export_psd` 向け）：
-    /// `root_paint_node` が有効ならその出力、無効化または不在なら真の根 `root_input` を返す。
+    /// 背景プリアンブル（`paint.actions`・`image.transform(keep)`・`image.warp(keep)`・`image.liquify`）内で
+    /// 最後の有効ノードの出力、すべて無効または不在なら真の根 `root_input` を返す。
     pub(in crate::edit) fn root_effective_entry(&self) -> PortRef {
-        if self.root_paint_enabled {
-            self.root_paint_node
-                .map_or(self.root_input, |id| PortRef::Node { id })
-        } else {
-            self.root_input
-        }
+        self.root_effective_entry_port
     }
 
     pub(in crate::edit) fn layer(&self, id: NodeId) -> Option<&ParsedLayer> {
@@ -202,6 +235,26 @@ impl ParsedTree {
         }
     }
 
+    /// レイヤー自身またはいずれかの祖先（グループ・クリッピング基底）がロックされているか。
+    pub(in crate::edit::editor) fn is_effectively_locked(&self, id: NodeId) -> bool {
+        let mut cur = Some(id);
+        let mut hops = 0usize;
+        while let Some(cid) = cur {
+            hops += 1;
+            if hops > self.layers.len() + 1 {
+                break;
+            }
+            let Some(l) = self.layer(cid) else {
+                break;
+            };
+            if l.locked {
+                return true;
+            }
+            cur = l.parent;
+        }
+        false
+    }
+
     /// レイヤーとその全子孫（グループ子・クリップ子）にロックされたものが含まれるか。
     pub(super) fn subtree_has_locked(&self, root: NodeId) -> bool {
         let mut stack = vec![root];
@@ -245,15 +298,13 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
     }
 
     // Root の真の起点（入力 0 連鎖をたどって着いた Input、または 0 入力ノード）と、
-    // その直後に接続された単一入力 `paint.actions`（有効・無効を問わず背景へ吸収）を特定。
-    // `ChainTarget::Root.entry` は有効・無効によらず常に `root_paint_node` 出口とし、無効化時の偽調整行化・MergeDown 破壊を防ぐ。
+    // その直後に連続する背景プリアンブル（単一入力 `paint.actions` / `image.transform(keep)` /
+    // `image.warp(keep)` / `image.liquify` および自己完結した `SelectionTransform`）を特定する。
+    // `ChainTarget::Root.entry` は有効・無効によらず常にプリアンブル出口とし、無効化時の偽調整行化・MergeDown 破壊を防ぐ。
     let root_input = find_root_entry(&by_id, out_spec.from, g.nodes.len())?;
-    let (root_paint_node, root_paint_enabled) =
-        match detect_root_paint_node(&by_id, root_input, out_spec.from, g.nodes.len()) {
-            Some((id, enabled)) => (Some(id), enabled),
-            None => (None, false),
-        };
-    let root_chain_entry = root_paint_node.map_or(root_input, |id| PortRef::Node { id });
+    let preamble =
+        detect_root_preamble(&by_id, &consumers, root_input, out_spec.from, g.nodes.len());
+    let root_chain_entry = preamble.chain_entry;
 
     let mut ctx = ParseCx {
         by_id: &by_id,
@@ -275,8 +326,14 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
 
     Some(ParsedTree {
         root_input,
-        root_paint_node,
-        root_paint_enabled,
+        root_chain_entry,
+        root_effective_entry_port: preamble.effective_entry,
+        root_paint_node: preamble.paint_node,
+        root_paint_enabled: preamble.paint_enabled,
+        root_transform_node: preamble.transform_node,
+        root_warp_node: preamble.warp_node,
+        root_liquify_node: preamble.liquify_node,
+        root_liquify_enabled: preamble.liquify_enabled,
         layers: ctx.layers,
         by_id: ctx.layer_index,
         chains: ctx.chains,
@@ -337,6 +394,9 @@ pub(crate) fn build_layer_tree(
                 has_mask: l.mask_port.is_some(),
                 resize_node: l.resize_node,
                 interpolation: l.interpolation,
+                transform_node: l.transform_node,
+                warp_node: l.warp_node,
+                liquify_node: l.liquify_node,
                 paint_node: l.paint_node,
                 fixed_input: l.fixed_input,
                 standalone: l.standalone,
@@ -351,6 +411,9 @@ pub(crate) fn build_layer_tree(
     Some(LayerTree {
         root_input: parsed.root_input,
         root_paint_node: parsed.root_paint_node,
+        root_transform_node: parsed.root_transform_node,
+        root_warp_node: parsed.root_warp_node,
+        root_liquify_node: parsed.root_liquify_node,
         root_has_alpha,
         root_format,
         canvas,
@@ -415,33 +478,252 @@ fn find_root_entry(
     None
 }
 
-/// 真の根 `root_input` の直後に接続された単一入力 `paint.actions` を有効・無効を問わず検出する（M23 段 4）。
-/// 背景の上に調整レイヤーや通過グループがあると `consumers >= 2` になるため排他条件は課さず、
-/// 無効化時も独立調整行へ分裂させないため `(id, n.enabled)` を返す。
-fn detect_root_paint_node(
+struct RootPreamble {
+    chain_entry: PortRef,
+    effective_entry: PortRef,
+    paint_node: Option<NodeId>,
+    paint_enabled: bool,
+    transform_node: Option<NodeId>,
+    warp_node: Option<NodeId>,
+    liquify_node: Option<NodeId>,
+    liquify_enabled: bool,
+}
+
+/// `SelectionTransform`（`layer.blend(..., composite = mix, role = SelectionTransform)`）の
+/// 第 2 入力枝が `prev` を入口とし、外部共有や先行プリアンブル跨ぎのない自己完結単位かを検査する。
+fn is_self_contained_selection_transform(
+    node: &Node,
+    prev: PortRef,
+    root_input: PortRef,
     by_id: &BTreeMap<NodeId, &Node>,
+    consumers: &BTreeMap<NodeId, usize>,
+    preamble_nodes: &BTreeSet<NodeId>,
+    max_nodes: usize,
+) -> bool {
+    if node.op != "layer.blend"
+        || node.inputs.len() != 2
+        || node.inputs[0] != prev
+        || node.meta.as_ref().and_then(|m| m.role) != Some(LayerRole::SelectionTransform)
+    {
+        return false;
+    }
+    let is_mix = serde_json::from_value::<BlendParams>(node.params.clone())
+        .is_ok_and(|bp| bp.composite == LayerComposite::Mix);
+    if !is_mix {
+        return false;
+    }
+    let mut unit_nodes: BTreeSet<NodeId> = BTreeSet::new();
+    let mut internal_refs: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut stack: Vec<NodeId> = Vec::new();
+    let top_port = node.inputs[1];
+    if top_port != prev
+        && let PortRef::Node { id: dep } = top_port
+    {
+        if dep == node.id
+            || preamble_nodes.contains(&dep)
+            || (PortRef::Node { id: dep }) == root_input
+        {
+            return false;
+        }
+        *internal_refs.entry(dep).or_default() += 1;
+        unit_nodes.insert(dep);
+        stack.push(dep);
+    }
+    while let Some(u) = stack.pop() {
+        if unit_nodes.len() > max_nodes {
+            return false;
+        }
+        let Some(&un) = by_id.get(&u) else {
+            return false;
+        };
+        for &inp in &un.inputs {
+            if inp == prev {
+                continue;
+            }
+            if let PortRef::Node { id: dep } = inp {
+                if dep == node.id
+                    || preamble_nodes.contains(&dep)
+                    || (PortRef::Node { id: dep }) == root_input
+                {
+                    return false;
+                }
+                *internal_refs.entry(dep).or_default() += 1;
+                if unit_nodes.insert(dep) {
+                    stack.push(dep);
+                }
+            }
+        }
+    }
+    unit_nodes.iter().all(|u| {
+        consumers.get(u).copied().unwrap_or(0) == internal_refs.get(u).copied().unwrap_or(0)
+    })
+}
+
+fn is_background_preamble_op(
+    node: &Node,
+    prev: PortRef,
+    root_input: PortRef,
+    by_id: &BTreeMap<NodeId, &Node>,
+    consumers: &BTreeMap<NodeId, usize>,
+    preamble_nodes: &BTreeSet<NodeId>,
+    max_nodes: usize,
+) -> bool {
+    if node.inputs.len() == 1 && node.inputs[0] == prev {
+        return match node.op.as_str() {
+            "paint.actions" | "image.liquify" => true,
+            "image.transform" => serde_json::from_value::<TransformParams>(node.params.clone())
+                .is_ok_and(|p| p.canvas == TransformCanvas::Keep),
+            "image.warp" => serde_json::from_value::<WarpParams>(node.params.clone())
+                .is_ok_and(|p| p.canvas == TransformCanvas::Keep),
+            _ => false,
+        };
+    }
+    is_self_contained_selection_transform(
+        node,
+        prev,
+        root_input,
+        by_id,
+        consumers,
+        preamble_nodes,
+        max_nodes,
+    )
+}
+
+/// 真の根 `root_input` の直後に連続する背景プリアンブル（`paint.actions` / `image.transform(keep)` /
+/// `image.warp(keep)` / `image.liquify` / 自己完結 `SelectionTransform`）を検出する（M23 段 4・M24 段 4）。
+/// 背景の上に調整レイヤーや通過グループがあると `consumers >= 2` になるため外殻の排他条件は課さず、
+/// 無効化時も独立調整行へ分裂させないため有効・無効を問わず吸収する。
+/// 追記・その場再編集用の `root_*_node` は必ずプリアンブル最末尾ノードのみを返し、時系列逆転を防ぐ。
+fn detect_root_preamble(
+    by_id: &BTreeMap<NodeId, &Node>,
+    consumers: &BTreeMap<NodeId, usize>,
     root_input: PortRef,
     exit: PortRef,
     max_nodes: usize,
-) -> Option<(NodeId, bool)> {
+) -> RootPreamble {
+    let default = RootPreamble {
+        chain_entry: root_input,
+        effective_entry: root_input,
+        paint_node: None,
+        paint_enabled: false,
+        transform_node: None,
+        warp_node: None,
+        liquify_node: None,
+        liquify_enabled: false,
+    };
+    let mut rev: Vec<&Node> = Vec::new();
     let mut cur = exit;
     let mut seen = BTreeSet::new();
+    let mut reached = false;
     for _ in 0..=max_nodes {
         if cur == root_input {
-            return None;
+            reached = true;
+            break;
         }
         let PortRef::Node { id } = cur else {
-            return None;
+            break;
         };
         if !seen.insert(id) {
-            return None;
+            break;
         }
-        let n = by_id.get(&id)?;
-        let prev = *n.inputs.first()?;
-        if prev == root_input {
-            return (n.op == "paint.actions" && n.inputs.len() == 1).then_some((id, n.enabled));
-        }
+        let Some(&n) = by_id.get(&id) else {
+            break;
+        };
+        let Some(&prev) = n.inputs.first() else {
+            break;
+        };
+        rev.push(n);
         cur = prev;
+    }
+    if !reached {
+        return default;
+    }
+    rev.reverse();
+
+    let mut chain_entry = root_input;
+    let mut effective_entry = root_input;
+    let mut last_node: Option<&Node> = None;
+    let mut preamble_nodes: BTreeSet<NodeId> = BTreeSet::new();
+    for n in rev {
+        if !is_background_preamble_op(
+            n,
+            chain_entry,
+            root_input,
+            by_id,
+            consumers,
+            &preamble_nodes,
+            max_nodes,
+        ) {
+            break;
+        }
+        chain_entry = PortRef::Node { id: n.id };
+        if n.enabled {
+            effective_entry = PortRef::Node { id: n.id };
+        }
+        preamble_nodes.insert(n.id);
+        last_node = Some(n);
+    }
+
+    let mut out = RootPreamble {
+        chain_entry,
+        effective_entry,
+        ..default
+    };
+    if let Some(last) = last_node {
+        match last.op.as_str() {
+            "paint.actions" => {
+                out.paint_node = Some(last.id);
+                out.paint_enabled = last.enabled;
+            }
+            "image.transform" if last.enabled => {
+                out.transform_node = Some(last.id);
+            }
+            "image.warp" if last.enabled => {
+                out.warp_node = Some(last.id);
+            }
+            "image.liquify" => {
+                out.liquify_node = Some(last.id);
+                out.liquify_enabled = last.enabled;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `LayerRole::SelectionTransform` 単位の `inputs[1]` サブツリーから内側の `image.transform` ノード ID を探す。
+fn find_selection_transform_inner_node(
+    by_id: &BTreeMap<NodeId, &Node>,
+    top_port: PortRef,
+    prev: PortRef,
+    max_steps: usize,
+) -> Option<NodeId> {
+    let mut stack = vec![top_port];
+    let mut seen = BTreeSet::new();
+    let mut steps = 0usize;
+    while let Some(port) = stack.pop() {
+        if port == prev {
+            continue;
+        }
+        steps += 1;
+        if steps > max_steps.saturating_add(16) {
+            break;
+        }
+        let PortRef::Node { id } = port else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(&n) = by_id.get(&id) else {
+            continue;
+        };
+        if n.op == "image.transform" {
+            return Some(id);
+        }
+        for &in_port in &n.inputs {
+            stack.push(in_port);
+        }
     }
     None
 }
@@ -622,9 +904,14 @@ impl<'a> ParseCx<'a> {
                 mask_port,
                 resize_node: None,
                 interpolation: None,
+                transform_node: None,
+                warp_node: None,
+                liquify_node: None,
+                has_branch_transform: false,
                 paint_node: None,
                 fixed_input: None,
                 standalone: true,
+                selection_transform: false,
             };
         }
 
@@ -637,6 +924,51 @@ impl<'a> ParseCx<'a> {
         let top_port = node.inputs.get(1).copied().unwrap_or(prev);
         let mask_port = node.inputs.get(2).copied();
         let clipped = bp.composite == LayerComposite::Atop;
+
+        // 0. 選択範囲内画素の自由変形 1 単位ダイヤモンド（out = layer.blend(prev, F, mix, role=SelectionTransform)）
+        //    通過グループや分離グループと誤分類せず 1 単位として扱う（docs/editing.md §24.5）。
+        if bp.composite == LayerComposite::Mix && role_hint == Some(LayerRole::SelectionTransform) {
+            let inner_transform =
+                find_selection_transform_inner_node(self.by_id, top_port, prev, self.max_steps);
+            return ParsedLayer {
+                id: node.id,
+                kind: LayerKind::Adjustment,
+                parent,
+                chain,
+                index_in_chain,
+                prev,
+                clipped: false,
+                clipped_base: false,
+                depth,
+                name,
+                locked,
+                visible: node.enabled,
+                mode: LayerMode::Blend(LayerBlendMode::Normal),
+                opacity: bp.opacity,
+                offset: IPoint { x: 0, y: 0 },
+                offset_node: node.id,
+                clip_blank: None,
+                clip_place: None,
+                branch_tail: None,
+                branch_consumer: None,
+                group_blank: None,
+                group_exit: None,
+                group_exit_consumer: None,
+                op_node: inner_transform,
+                op_name: Some("image.transform".into()),
+                mask_port: None,
+                resize_node: None,
+                interpolation: None,
+                transform_node: None,
+                warp_node: None,
+                liquify_node: None,
+                has_branch_transform: false,
+                paint_node: None,
+                fixed_input: None,
+                standalone: false,
+                selection_transform: true,
+            };
+        }
 
         // 1. 通過グループ（composite == "mix" かつ inputs[1] が prev へ辿り着く）
         if bp.composite == LayerComposite::Mix
@@ -675,9 +1007,14 @@ impl<'a> ParseCx<'a> {
                 mask_port,
                 resize_node: None,
                 interpolation: None,
+                transform_node: None,
+                warp_node: None,
+                liquify_node: None,
+                has_branch_transform: false,
                 paint_node: None,
                 fixed_input: None,
                 standalone: false,
+                selection_transform: false,
             };
         }
 
@@ -723,9 +1060,14 @@ impl<'a> ParseCx<'a> {
                 mask_port,
                 resize_node: branch_info.resize_node,
                 interpolation: branch_info.interpolation,
+                transform_node: branch_info.transform_node,
+                warp_node: branch_info.warp_node,
+                liquify_node: branch_info.liquify_node,
+                has_branch_transform: branch_info.has_branch_transform,
                 paint_node: branch_info.paint_node,
                 fixed_input: branch_info.fixed_input,
                 standalone: false,
+                selection_transform: false,
             };
         }
 
@@ -773,9 +1115,14 @@ impl<'a> ParseCx<'a> {
             mask_port,
             resize_node: branch_info.resize_node,
             interpolation: branch_info.interpolation,
+            transform_node: branch_info.transform_node,
+            warp_node: branch_info.warp_node,
+            liquify_node: branch_info.liquify_node,
+            has_branch_transform: branch_info.has_branch_transform,
             paint_node: branch_info.paint_node,
             fixed_input: branch_info.fixed_input,
             standalone: false,
+            selection_transform: false,
         }
     }
 
@@ -851,40 +1198,65 @@ impl<'a> ParseCx<'a> {
             };
         }
 
-        // 枝末尾の有効・排他 `image.resize` または `paint.actions` を確認
-        let (resize_node, interpolation, after_resize, after_resize_consumer) =
-            if let PortRef::Node { id } = top_port
-                && let Some(n) = self.by_id.get(&id)
-                && n.op == "image.resize"
-                && n.enabled
-                && self.is_exclusive(id)
-                && let Some(&in0) = n.inputs.first()
-            {
-                let interp = serde_json::from_value::<ResizeParams>(n.params.clone())
-                    .ok()
-                    .map(|p| match p.filter {
-                        ResizeFilter::Nearest => LayerInterpolation::Nearest,
-                        ResizeFilter::Lanczos3 | ResizeFilter::Bilinear | ResizeFilter::Box => {
-                            LayerInterpolation::Smooth
-                        }
-                    });
-                (
-                    Some(id),
-                    interp,
-                    in0,
-                    ChainExit::NodeInput { node: id, port: 0 },
-                )
-            } else {
-                (
-                    None,
-                    None,
-                    top_port,
-                    ChainExit::NodeInput {
-                        node: consumer.0,
-                        port: consumer.1,
-                    },
-                )
+        // 枝末尾の有効・排他な変形チェーン（image.resize / image.transform / image.warp / image.liquify の連続）を
+        // すべて剥離して `group_exit` を決定する（M24 段 4。docs/editing.md §24.5）。
+        // 末尾先頭の排他ノード種別のみを `resize_node` / `transform_node` / `warp_node` / `liquify_node` として記録し、
+        // 異種変形や `paint.actions` を挟んだ場合の非破壊追加順序を保つ。
+        let mut resize_node = None;
+        let mut interpolation = None;
+        let mut transform_node = None;
+        let mut warp_node = None;
+        let mut liquify_node = None;
+        let mut after_transforms = top_port;
+        let mut after_transforms_consumer = ChainExit::NodeInput {
+            node: consumer.0,
+            port: consumer.1,
+        };
+        let mut peeled_any = false;
+        let mut peel_seen = BTreeSet::new();
+        for step in 0..=self.max_steps {
+            let PortRef::Node { id } = after_transforms else {
+                break;
             };
+            if !peel_seen.insert(id) {
+                break;
+            }
+            let Some(n) = self.by_id.get(&id) else {
+                break;
+            };
+            let is_transform_op = matches!(
+                n.op.as_str(),
+                "image.resize" | "image.transform" | "image.warp" | "image.liquify"
+            );
+            if !is_transform_op || !n.enabled || !self.is_exclusive(id) {
+                break;
+            }
+            let Some(&in0) = n.inputs.first() else {
+                break;
+            };
+            if step == 0 {
+                match n.op.as_str() {
+                    "image.resize" => {
+                        resize_node = Some(id);
+                        interpolation = serde_json::from_value::<ResizeParams>(n.params.clone())
+                            .ok()
+                            .map(|p| match p.filter {
+                                ResizeFilter::Nearest => LayerInterpolation::Nearest,
+                                ResizeFilter::Lanczos3
+                                | ResizeFilter::Bilinear
+                                | ResizeFilter::Box => LayerInterpolation::Smooth,
+                            });
+                    }
+                    "image.transform" => transform_node = Some(id),
+                    "image.warp" => warp_node = Some(id),
+                    "image.liquify" => liquify_node = Some(id),
+                    _ => {}
+                }
+            }
+            peeled_any = true;
+            after_transforms = in0;
+            after_transforms_consumer = ChainExit::NodeInput { node: id, port: 0 };
+        }
 
         let paint_node = if let PortRef::Node { id } = top_port
             && let Some(n) = self.by_id.get(&id)
@@ -898,7 +1270,7 @@ impl<'a> ParseCx<'a> {
         };
 
         // 枝の入力 0 を辿って根（image.blank か Input スロット）と途中の layer.blend 有無を調べる
-        let mut cur = after_resize;
+        let mut cur = after_transforms;
         let mut saw_blend = false;
         let mut blank_root: Option<NodeId> = None;
         let mut input_root: Option<InputId> = None;
@@ -920,7 +1292,10 @@ impl<'a> ParseCx<'a> {
                         blank_root = Some(id);
                         break;
                     }
-                    if n.op == "layer.blend" {
+                    if n.op == "layer.blend"
+                        && n.meta.as_ref().and_then(|m| m.role)
+                            != Some(LayerRole::SelectionTransform)
+                    {
                         saw_blend = true;
                     }
                     match n.inputs.first().copied() {
@@ -938,10 +1313,14 @@ impl<'a> ParseCx<'a> {
             return BranchInfo {
                 kind: LayerKind::IsolatedGroup,
                 group_blank: Some(g0),
-                group_exit: Some(after_resize),
-                group_exit_consumer: Some(after_resize_consumer),
+                group_exit: Some(after_transforms),
+                group_exit_consumer: Some(after_transforms_consumer),
                 resize_node,
                 interpolation,
+                transform_node,
+                warp_node,
+                liquify_node,
+                has_branch_transform: peeled_any,
                 ..BranchInfo::default()
             };
         }
@@ -952,6 +1331,10 @@ impl<'a> ParseCx<'a> {
                 kind: LayerKind::Pixel,
                 resize_node,
                 interpolation,
+                transform_node,
+                warp_node,
+                liquify_node,
+                has_branch_transform: peeled_any,
                 paint_node,
                 fixed_input: input_root,
                 ..BranchInfo::default()
@@ -963,6 +1346,10 @@ impl<'a> ParseCx<'a> {
             kind: LayerKind::Image,
             resize_node,
             interpolation,
+            transform_node,
+            warp_node,
+            liquify_node,
+            has_branch_transform: peeled_any,
             paint_node,
             fixed_input: input_root,
             ..BranchInfo::default()
@@ -987,6 +1374,10 @@ struct BranchInfo {
     op_name: Option<String>,
     resize_node: Option<NodeId>,
     interpolation: Option<LayerInterpolation>,
+    transform_node: Option<NodeId>,
+    warp_node: Option<NodeId>,
+    liquify_node: Option<NodeId>,
+    has_branch_transform: bool,
     paint_node: Option<NodeId>,
     fixed_input: Option<InputId>,
 }

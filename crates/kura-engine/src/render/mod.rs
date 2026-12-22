@@ -302,6 +302,18 @@ impl Plan {
         self.space_chain_inner(output, true)
     }
 
+    /// 出力 `output` の背骨（入力 0 連鎖、`image.blank` 下地起点を含む）上に、
+    /// 座標系・素材設定を非可逆にリセットする有効な操作（`SpaceMap::Reset`）が 1 つでも含まれるか（M24 段 4）。
+    /// レイヤー枝内（`inputs[1]` 側）の `SpaceMap::Reset` は背骨合流 `layer.blend`（`SpaceMap::Identity`）で
+    /// 遮断されるため偽のまま保たれる。
+    pub fn has_space_reset(&self, output: OutputId) -> bool {
+        self.spine_space_chain(output).is_some_and(|links| {
+            links
+                .iter()
+                .any(|l| l.enabled && matches!(l.space, SpaceMap::Reset))
+        })
+    }
+
     fn space_chain_inner(
         &self,
         output: OutputId,

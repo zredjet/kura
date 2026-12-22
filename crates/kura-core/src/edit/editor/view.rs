@@ -521,6 +521,8 @@ pub struct ImageViewInfo {
     pub nodes: Vec<ImageNodeInfo>,
     /// 1 枚画像のレイヤー階層ツリー（M22 段 2。フレーム列や解析不能グラフは None）。
     pub layers: Option<super::layers::LayerTree>,
+    /// 親背骨（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。
+    pub space_reset: bool,
     /// タイルの 1 辺。
     pub tile: u32,
     pub changed: ChangedTiles,

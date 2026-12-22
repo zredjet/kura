@@ -156,6 +156,7 @@ interface Finished {
   outcome: SaveOutcome | null;
   before: ItemSize | null;
   after: ItemSize | null;
+  spaceReset: boolean;
 }
 
 /** エディタを閉じたあとも続いている保存（終わったら一覧を読み直し、知らせる）。 */
@@ -166,6 +167,7 @@ interface DetachedSave {
   itemTitle: string;
   before: ItemSize | null;
   after: ItemSize | null;
+  spaceReset: boolean;
   /** 積んだときのライブラリ（ほかのライブラリに替えたあとは知らせない）。 */
   library: string | null;
 }
@@ -186,8 +188,8 @@ let waitChecked: number | null = null;
 let starting = false;
 /** エディタを閉じたあとも続いている保存（ジョブ ID ごと）。 */
 const detached = new Map<number, DetachedSave>();
-/** 版に戻す保存の前後の大きさ（積んだときに覚える。戻し終えて開き直したあとに比べる）。 */
-let revertSizes: Pick<EditorSave, 'before' | 'after'> | null = null;
+/** 版に戻す保存の前後の大きさ・`spaceReset`（積んだときに覚える。戻し終えて開き直したあとに比べる）。 */
+let revertSizes: Pick<EditorSave, 'before' | 'after' | 'spaceReset'> | null = null;
 
 function setSave(patch: Partial<EditorSave> | null): void {
   const save = useEditorStore.getState().save;
@@ -391,7 +393,8 @@ async function startSave(
     applyEditorStatus(started.status, started.doc);
     const before = started.lengths ? lengthSize(started.lengths.before) : imageSize;
     const after = started.lengths ? lengthSize(started.lengths.after) : null;
-    if (kind === 'revert') revertSizes = { before, after };
+    const spaceReset = started.spaceReset === true;
+    if (kind === 'revert') revertSizes = { before, after, spaceReset };
     useEditorStore.setState({
       save: {
         job: started.job,
@@ -403,6 +406,7 @@ async function startSave(
         title,
         before,
         after,
+        spaceReset,
       },
     });
     if (s.item) {
@@ -754,22 +758,24 @@ function refreshLibrary(itemIds: readonly number[]): void {
 }
 
 /**
- * 大きさが変わり（`before` と `after` が違う）、アイテムに素材の設定（格子・ピボット・ループ点）があれば、新しい大きさに
- * 合っているか確かめるよう知らせる（設定は変えない。M12 の決定 11）。音声はフレームとレートで比べ、試聴のループ
- * （`loopRange`）があるときだけ知らせる（M13）。
+ * 大きさが変わり（`before` と `after` が違う）、または出力寸法が変わらない非可逆変形（`spaceReset`）があり、
+ * アイテムに素材の設定（格子・ピボット・ループ点）があれば確かめるよう知らせる（設定は変えない。M12 の決定 11・M24 段 4）。
+ * 音声はフレームとレートで比べ、試聴のループ（`loopRange`）があるときだけ知らせる（M13）。
  */
 async function checkAssetFit(
   itemId: number,
   before: ItemSize | null,
   after: ItemSize | null,
+  spaceReset = false,
 ): Promise<void> {
-  if (!before || !after || sameSize(before, after)) return;
+  const sizeChanged = before !== null && after !== null && !sameSize(before, after);
+  if (!sizeChanged && !spaceReset) return;
   try {
     const st = (await getAsset(itemId)).settings;
-    if (before.kind === 'audio') {
-      if (st.loopRange) notify(t.audio.assetSettingsCheckAudio);
+    if (before?.kind === 'audio') {
+      if (sizeChanged && st.loopRange) notify(t.audio.assetSettingsCheckAudio);
     } else if (st.grid || st.pivot || st.loopRange) {
-      notify(t.assetSettingsCheck);
+      notify(sizeChanged ? t.assetSettingsCheck : t.assetSettingsCheckTransform);
     }
   } catch (error) {
     console.warn('素材の設定を読めませんでした', error);
@@ -779,7 +785,7 @@ async function checkAssetFit(
 /** 上書きのあと：エディタのアイテムの概要（大きさ・中身）を新しい今にし、素材の設定が合うかを確かめる。 */
 async function afterOverwrite(
   itemId: number,
-  { before, after }: Pick<EditorSave, 'before' | 'after'>,
+  { before, after, spaceReset }: Pick<EditorSave, 'before' | 'after' | 'spaceReset'>,
   session: string | null,
 ): Promise<void> {
   try {
@@ -788,7 +794,7 @@ async function afterOverwrite(
     if (session !== null && editorSession() === session) {
       if (useEditorStore.getState().item?.id === itemId) useEditorStore.setState({ item: fresh });
     }
-    await checkAssetFit(itemId, before, after ?? sizeOf(fresh));
+    await checkAssetFit(itemId, before, after ?? sizeOf(fresh), spaceReset === true);
   } catch (error) {
     console.warn('保存したアイテムを読み直せませんでした', error);
   }
@@ -807,7 +813,12 @@ async function reopenAfterRevert(): Promise<void> {
     await closeEditor({ discardDraft: true });
     await reopenEditorWith(fresh ?? item);
     notify(t.reverted);
-    await checkAssetFit(item.id, sizes?.before ?? null, sizes?.after ?? sizeOf(fresh));
+    await checkAssetFit(
+      item.id,
+      sizes?.before ?? null,
+      sizes?.after ?? sizeOf(fresh),
+      sizes?.spaceReset === true,
+    );
   } catch (error) {
     notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
   } finally {
@@ -894,7 +905,8 @@ function finishDetached(d: DetachedSave, o: SaveOutcome | null): void {
   }
   notify(d.mode === 'revert' ? t.reverted : t.savedClosed(d.itemTitle));
   void getItems([d.itemId]).then(
-    ([fresh]) => (fresh ? checkAssetFit(fresh.id, d.before, d.after ?? sizeOf(fresh)) : undefined),
+    ([fresh]) =>
+      fresh ? checkAssetFit(fresh.id, d.before, d.after ?? sizeOf(fresh), d.spaceReset) : undefined,
     () => undefined,
   );
 }
@@ -911,6 +923,7 @@ useEditorStore.subscribe((now, before) => {
     itemTitle: before.item?.title ?? '',
     before: save.before,
     after: save.after,
+    spaceReset: save.spaceReset === true,
     library: currentLibrary(),
   };
   // 終わりを受けて、Rust の取り直しを待っていた保存は、ここで知らせる
@@ -940,6 +953,7 @@ function syncSaveJobs(): void {
       itemTitle: job.itemTitle ?? '',
       before: null,
       after: null,
+      spaceReset: false,
       library,
     });
   }
@@ -1040,6 +1054,7 @@ export function onEditorJob(event: JobProgress): void {
       outcome: parseSaveResult(event.resultJson),
       before: save.before,
       after: save.after,
+      spaceReset: save.spaceReset === true,
     };
     // Rust がもう取り直していれば（ほかの要求で）すぐ知らせる。でなければ取り直しを頼み、その結果のあとに知らせる
     if (useEditorStore.getState().status?.saving !== save.job) deliver(finished);

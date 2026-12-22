@@ -2057,6 +2057,9 @@ export const ja = {
         : `「${title}」を保存できませんでした`,
     assetSettingsCheck:
       '大きさが変わりました。格子などの素材の設定が新しい大きさに合っているか確かめてください',
+    assetSettingsCheckTransform:
+      '変形で座標が変わりました。格子やピボットなどの素材の設定が合っているか確かめてください',
+    selectionTransformName: '選択部分の変形',
     existing: (role: string) =>
       `同じ中身のアイテム（${role}）がすでにあるので、新しいアイテムは作りませんでした`,
     existingSelf: 'このアイテムと同じ中身なので、新しいアイテムは作りませんでした',
