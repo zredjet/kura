@@ -2030,4 +2030,142 @@ describe('M24 段 5：Round-1 二重監査の回帰保証', () => {
       expect(allSentSteps().some((s) => s.type === 'cancelPreview')).toBe(true);
     });
   });
+
+  it('M25 C2 回帰：effectsPad 付き通常レイヤー＆ClippedBase の自由変形・ワープ再編集・選択画素変形 refRect が本体座標・本体寸法と厳密一致する', async () => {
+    // 1. 新規自由変形（非 ClippedBase）：本体 (60, 40, 100x80)、effectsPad = [20, 15, 20, 15]
+    //    → Rust 報告 layer.offset = (40, 25)、width = 140、height = 110
+    const fxLayer = makeLayer(10, {
+      kind: 'pixel',
+      clippedBase: false,
+      offset: { x: 40, y: 25 },
+      width: 140,
+      height: 110,
+      effectsNode: 15,
+      effectsEnabled: true,
+      effectsPad: [20, 15, 20, 15],
+    });
+    await openTestEditor(makeTree([fxLayer]));
+    act(() => {
+      startFreeTransform('free');
+    });
+    expect(useImageStore.getState().freeTransform?.refRect).toEqual({
+      x: 60,
+      y: 40,
+      w: 100,
+      h: 80,
+    });
+    act(() => {
+      cancelFreeTransform();
+    });
+
+    // 2. 選択画素変形（startSelectionPixelsTransform）も本体矩形を refRect とする
+    useImageStore.setState({
+      selection: {
+        active: true,
+        provisional: false,
+        gen: 1,
+        level: 0,
+        fullWidth: 400,
+        fullHeight: 300,
+        width: 400,
+        height: 300,
+        tile: 256,
+        bounds: { x: 70, y: 50, w: 40, h: 30 },
+        tiles: [],
+        empty: false,
+        refine: { morph: 0, feather: 0, invert: false },
+        canUndo: true,
+        canRedo: false,
+        unifiedCanUndo: true,
+        unifiedCanRedo: false,
+      },
+    });
+    act(() => {
+      startSelectionPixelsTransform();
+    });
+    expect(useImageStore.getState().freeTransform?.target.kind).toBe('selectionPixels');
+    expect(useImageStore.getState().freeTransform?.refRect).toEqual({
+      x: 60,
+      y: 40,
+      w: 100,
+      h: 80,
+    });
+    act(() => {
+      cancelFreeTransform();
+    });
+
+    // 3. 既存 transform_node を持つ effectsPad 付き通常レイヤーの再編集：
+    //    本体 base_offset = (65, 20)、入力本体 200x100、effectsPad = [20, 15, 20, 15]
+    //    → Rust layer.offset = (65 + x0 - 20, 20 + y0 - 15)
+    const savedCorners: Quad = [
+      [-0.1, -0.05],
+      [1.1, 0.05],
+      [1.05, 1.1],
+      [-0.05, 0.95],
+    ];
+    const iw = 200;
+    const ih = 100;
+    const { x0, y0, ow, oh } = transformOutputBoundsExact(savedCorners, iw, ih, 'expand');
+    const tNode: EditNodeDto = {
+      id: 21,
+      op: 'image.transform',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'node', id: 20 }],
+      params: {
+        corners: savedCorners.map(([x, y]) => [x, y]),
+        canvas: 'expand',
+        outside: 'transparent',
+        filter: 'bilinear',
+      },
+      log: null,
+    };
+    const fxTransformed = makeLayer(10, {
+      kind: 'shape',
+      clippedBase: false,
+      offset: { x: 65 + x0 - 20, y: 20 + y0 - 15 },
+      width: ow + 40,
+      height: oh + 30,
+      transformNode: 21,
+      transformBaseWidth: iw,
+      transformBaseHeight: ih,
+      effectsNode: 25,
+      effectsEnabled: true,
+      effectsPad: [20, 15, 20, 15],
+    });
+    await closeEditor();
+    await openTestEditor(makeTree([fxTransformed]), { nodes: [tNode] });
+    act(() => {
+      startFreeTransform('free');
+    });
+    expect(useImageStore.getState().freeTransform?.refRect).toEqual({
+      x: 65,
+      y: 20,
+      w: 200,
+      h: 100,
+    });
+
+    // 4. ClippedBase + effectsPad：layer.offset は l0_place.offset（本体位置そのまま）なので二重加算されない
+    const cbFx = makeLayer(10, {
+      kind: 'shape',
+      clippedBase: true,
+      offset: { x: 60, y: 40 },
+      width: 100,
+      height: 80,
+      effectsNode: 35,
+      effectsEnabled: true,
+      effectsPad: [20, 15, 20, 15],
+    });
+    await closeEditor();
+    await openTestEditor(makeTree([cbFx]));
+    act(() => {
+      startFreeTransform('free');
+    });
+    expect(useImageStore.getState().freeTransform?.refRect).toEqual({
+      x: 60,
+      y: 40,
+      w: 100,
+      h: 80,
+    });
+  });
 });

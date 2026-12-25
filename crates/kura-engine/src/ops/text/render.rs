@@ -1696,6 +1696,7 @@ pub fn text_layout_metrics(
     fonts: &[&FontData],
     limits: &Limits,
 ) -> Result<TextLayoutMetrics, EngineError> {
+    p.validate().map_err(EngineError::Invalid)?;
     if fonts.is_empty() {
         return Err(EngineError::Internal("主フォントがありません".into()));
     }

@@ -12,6 +12,7 @@ pub mod dragout;
 pub mod edit;
 pub mod export;
 pub mod folders;
+pub mod fonts;
 pub mod import;
 pub mod items;
 pub mod jobs;

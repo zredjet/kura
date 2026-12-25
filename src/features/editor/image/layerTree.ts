@@ -344,7 +344,9 @@ export function canToggleClip(
     !below.clippedBase &&
     below.kind !== 'pixel' &&
     below.kind !== 'image' &&
-    below.kind !== 'isolatedGroup'
+    below.kind !== 'isolatedGroup' &&
+    below.kind !== 'text' &&
+    below.kind !== 'shape'
   ) {
     return false;
   }
@@ -388,7 +390,8 @@ export function canUngroupLayer(
     (layer.resizeNode !== null ||
       layer.transformNode !== null ||
       layer.warpNode !== null ||
-      layer.liquifyNode !== null)
+      layer.liquifyNode !== null ||
+      (layer.effectsNode ?? null) !== null)
   ) {
     return false;
   }
@@ -490,7 +493,9 @@ export function canMoveLayer(
       !base.clippedBase &&
       base.kind !== 'pixel' &&
       base.kind !== 'image' &&
-      base.kind !== 'isolatedGroup'
+      base.kind !== 'isolatedGroup' &&
+      base.kind !== 'text' &&
+      base.kind !== 'shape'
     ) {
       return false;
     }

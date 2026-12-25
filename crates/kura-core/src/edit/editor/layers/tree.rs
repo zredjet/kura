@@ -5,13 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use kura_engine::doc::{Graph, InputId, LayerRole, Node, NodeId, OutputId, PortRef};
 use kura_engine::geom::IPoint;
 use kura_engine::imaging::warp::TransformCanvas;
+use kura_engine::mapping::SpaceMap;
 use kura_engine::ops::image::resize::{ResizeFilter, ResizeParams};
 use kura_engine::ops::image::transform::TransformParams;
 use kura_engine::ops::image::warp::WarpParams;
 use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
+use kura_engine::ops::layer::effects::{LayerEffectsParams, effects_pad};
+use kura_engine::ops::shape::render::{ShapeRenderParams, shape_bounds};
+use kura_engine::ops::text::render::{TextRenderParams, text_layout_metrics};
+use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::session::Snapshot;
-use kura_engine::value::PixelFormat;
-use kura_engine::{Plan, Shape};
+use kura_engine::shape::Dim;
+use kura_engine::value::{FontData, PixelFormat, Value};
+use kura_engine::{Limits, Plan, Shape};
 
 use super::{ChainTarget, LayerInterpolation, LayerKind, LayerMode, LayerSummary, LayerTree};
 use crate::edit::editor::EditorError;
@@ -48,12 +54,16 @@ pub(in crate::edit) struct ParsedLayer {
     #[allow(dead_code)]
     pub(super) clip_blank: Option<NodeId>,
     pub(super) clip_place: Option<NodeId>,
-    /// 画素／画像／分離グループの枝出力ポートと、それを受ける `(ノード, ポート添字)`。
+    /// 画素／画像／文字／図形／分離グループの枝出力ポート（`layer.effects` があればその出力）と、それを受ける `(ノード, ポート添字)`。
     pub(in crate::edit) branch_tail: Option<PortRef>,
     pub(in crate::edit) branch_consumer: Option<(NodeId, usize)>,
+    /// レイヤー本体（`layer.effects` より上流）の枝出力ポートと接続先。
+    /// 変形・拡大縮小・描画・ゆがみは常にここへ挿入し、`layer.effects` の上流に保つ（M25 段 4）。
+    pub(in crate::edit) content_tail: Option<PortRef>,
+    pub(in crate::edit) content_consumer: Option<(NodeId, usize)>,
     /// 分離グループの底にある `image.blank` ノード ID。
     pub(super) group_blank: Option<NodeId>,
-    /// グループ出口（`image.resize` が付いていればその手前）のポートと接続先。
+    /// グループ出口（変形チェーンおよび `layer.effects` の手前）のポートと接続先。
     pub(super) group_exit: Option<PortRef>,
     pub(super) group_exit_consumer: Option<ChainExit>,
     /// 調整・効果の代表操作ノード ID。
@@ -72,7 +82,7 @@ pub(in crate::edit) struct ParsedLayer {
     pub(in crate::edit) liquify_node: Option<NodeId>,
     /// 枝末尾の連続変形チェーンに 1 つ以上の有効な幾何・変形操作が含まれるか（分離グループの座標・PSD 判定用。M24 段 4）。
     pub(in crate::edit) has_branch_transform: bool,
-    /// 画素・画像レイヤー枝末尾の有効・排他 `paint.actions` ノード ID。
+    /// 画素・画像レイヤー枝末尾（`layer.effects` 上流）の有効・排他 `paint.actions` ノード ID。
     pub(super) paint_node: Option<NodeId>,
     /// 枝の根にある固定素材（または追加主入力）スロット ID。
     pub(super) fixed_input: Option<InputId>,
@@ -80,6 +90,16 @@ pub(in crate::edit) struct ParsedLayer {
     pub(in crate::edit) standalone: bool,
     /// 選択範囲内画素の自由変形 1 単位ダイヤモンド（`LayerRole::SelectionTransform`）か（M24 段 4）。
     pub(in crate::edit) selection_transform: bool,
+    /// 文字レイヤーの `text.render` ノード ID（M25 段 4）。
+    pub(in crate::edit) text_node: Option<NodeId>,
+    /// 図形レイヤーの `shape.render` ノード ID（M25 段 4）。
+    pub(in crate::edit) shape_node: Option<NodeId>,
+    /// 枝末尾の排他 `layer.effects` ノード ID（有効・無効を問わず吸収。M25 段 4）。
+    pub(in crate::edit) effects_node: Option<NodeId>,
+    /// `effects_node` が存在し有効かつ 1 つ以上の実効効果を持つか（M25 段 4）。
+    pub(in crate::edit) effects_enabled: bool,
+    /// `effects_node` が有効なときの実拡張量 `[left, top, right, bottom]`（無効・不在時は None。M25 段 4）。
+    pub(in crate::edit) effects_pad: Option<[u32; 4]>,
 }
 
 impl ParsedLayer {
@@ -90,6 +110,35 @@ impl ParsedLayer {
             || self.transform_node.is_some()
             || self.warp_node.is_some()
             || self.liquify_node.is_some()
+    }
+
+    /// レイヤー本体（`layer.effects` 適用前）のキャンバス上左上位置を返す（M25 段 4）。
+    /// 通常枝では `offset + (effects_pad.left, effects_pad.top)`、`ClippedBase` では `offset`（`l0_place.offset`）そのもの。
+    pub(in crate::edit) fn body_offset(&self) -> Result<IPoint, EditorError> {
+        if self.clipped_base {
+            return Ok(self.offset);
+        }
+        if let Some([l, t, _, _]) = self.effects_pad {
+            let x =
+                self.offset
+                    .x
+                    .checked_add(i64::from(l))
+                    .ok_or_else(|| EditorError::Invalid {
+                        message: "オフセット X が範囲外です".into(),
+                        issues: Vec::new(),
+                    })?;
+            let y =
+                self.offset
+                    .y
+                    .checked_add(i64::from(t))
+                    .ok_or_else(|| EditorError::Invalid {
+                        message: "オフセット Y が範囲外です".into(),
+                        issues: Vec::new(),
+                    })?;
+            Ok(IPoint { x, y })
+        } else {
+            Ok(self.offset)
+        }
     }
 }
 
@@ -340,10 +389,14 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
     })
 }
 
-/// 公開用の [`LayerTree`] を `Plan`・入力形・`Snapshot` から組む（画像ビュー情報に載せる用）。
+/// 公開用の [`LayerTree`] を `Plan`・入力形・読み込み済み入力・`Limits`・`Snapshot` から組む（画像ビュー情報に載せる用）。
+/// `Dim::AtMost` 出力（`text.render` 枝およびその下流変形・効果）は `resolve_port_image_dims_and_fmt` により
+/// 冷キャッシュ・段 2 プレビュー時でも実寸法を厳密解決し、上界 `Dim::AtMost::max()` を UI バウンディングボックスへ絶対に出さない。
 pub(crate) fn build_layer_tree(
     plan: &Plan,
     shapes: &BTreeMap<InputId, Shape>,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+    limits: &Limits,
     snap: &Snapshot,
     output: OutputId,
 ) -> Option<LayerTree> {
@@ -363,17 +416,30 @@ pub(crate) fn build_layer_tree(
         .layers
         .iter()
         .map(|l| {
-            // バウンディングボックス用の等倍寸法および枝出力画素形式：画素／画像／分離グループは枝出力、その他は代表ノード出力
+            // バウンディングボックス用の等倍寸法および枝出力画素形式：
+            // 画素／画像／文字／図形／分離グループは枝出力（通常枝は効果適用後、ClippedBase は基底本体）、その他は代表ノード出力
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
-            let dims = port_exact_dims(plan, shapes, dim_port);
-            let format = port_pixel_format(plan, shapes, dim_port).and_then(pixel_format_name);
+            let resolved =
+                resolve_port_image_dims_and_fmt(&g, plan, shapes, inputs, limits, dim_port);
+            let dims = resolved.map(|(w, h, _)| (w, h));
+            let format = resolved
+                .map(|(_, _, fmt)| fmt)
+                .or_else(|| port_pixel_format(plan, shapes, dim_port))
+                .and_then(pixel_format_name);
             let transform_base_dims = l.transform_node.or(l.warp_node).and_then(|tid| {
                 g.nodes
                     .iter()
                     .find(|n| n.id == tid)
                     .and_then(|n| n.inputs.first().copied())
-                    .and_then(|in_port| port_exact_dims(plan, shapes, in_port))
+                    .and_then(|in_port| {
+                        resolve_port_image_dims_and_fmt(&g, plan, shapes, inputs, limits, in_port)
+                    })
+                    .map(|(w, h, _)| (w, h))
             });
+            let text_origin = l
+                .text_node
+                .and_then(|tid| compute_text_origin(&g, inputs, limits, tid));
+            let shape_origin = l.shape_node.and_then(|sid| compute_shape_origin(&g, sid));
             LayerSummary {
                 id: l.id,
                 kind: l.kind,
@@ -409,6 +475,14 @@ pub(crate) fn build_layer_tree(
                 paint_node: l.paint_node,
                 fixed_input: l.fixed_input,
                 standalone: l.standalone,
+                text_node: l.text_node,
+                shape_node: l.shape_node,
+                effects_node: l.effects_node,
+                effects_enabled: l.effects_enabled,
+                effects_pad: l.effects_pad,
+                text_origin,
+                shape_origin,
+                has_downstream_transform: l.has_branch_transform(),
             }
         })
         .collect();
@@ -430,6 +504,262 @@ pub(crate) fn build_layer_tree(
     })
 }
 
+/// ポート `port` の等倍実寸法と画素形式 `(w, h, fmt)` を冷キャッシュ・縮小段プレビュー時にも決定的に解決する（M25 段 4）。
+/// `Dim::Exact` は即返し、`Dim::AtMost`（`text.render` 枝およびその下流変形・効果）は `text_layout_metrics` と
+/// 下流操作の決定的寸法伝播から真の実寸を算出し、`Dim::AtMost::max()` 上界は絶対に返さない。
+pub(in crate::edit::editor) fn resolve_port_image_dims_and_fmt(
+    g: &Graph,
+    plan: &Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+    limits: &Limits,
+    port: PortRef,
+) -> Option<(u64, u64, PixelFormat)> {
+    // 1. 推論形がすでに Dim::Exact なら O(1) で即返す
+    let shape = match port {
+        PortRef::Node { id } => plan.node_shape(id),
+        PortRef::Input { id } => shapes.get(&id).copied(),
+    };
+    if let Some(
+        Shape::Image {
+            w: Dim::Exact(w),
+            h: Dim::Exact(h),
+            fmt,
+        }
+        | Shape::Frames {
+            w: Dim::Exact(w),
+            h: Dim::Exact(h),
+            fmt,
+            ..
+        },
+    ) = shape
+    {
+        return Some((w, h, fmt));
+    }
+
+    // 2. Dim::AtMost（text.render 等）を含む枝をグラフから決定的に実寸解決する
+    let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
+    let mut memo: BTreeMap<NodeId, (u64, u64, PixelFormat)> = BTreeMap::new();
+    let mut visiting: BTreeSet<NodeId> = BTreeSet::new();
+    resolve_port_rec(
+        &by_id,
+        plan,
+        shapes,
+        inputs,
+        limits,
+        port,
+        &mut memo,
+        &mut visiting,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_port_rec(
+    by_id: &BTreeMap<NodeId, &Node>,
+    plan: &Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+    limits: &Limits,
+    port: PortRef,
+    memo: &mut BTreeMap<NodeId, (u64, u64, PixelFormat)>,
+    visiting: &mut BTreeSet<NodeId>,
+) -> Option<(u64, u64, PixelFormat)> {
+    match port {
+        PortRef::Input { id } => match shapes.get(&id).copied()? {
+            Shape::Image {
+                w: Dim::Exact(w),
+                h: Dim::Exact(h),
+                fmt,
+            }
+            | Shape::Frames {
+                w: Dim::Exact(w),
+                h: Dim::Exact(h),
+                fmt,
+                ..
+            } => Some((w, h, fmt)),
+            _ => None,
+        },
+        PortRef::Node { id } => {
+            if let Some(&cached) = memo.get(&id) {
+                return Some(cached);
+            }
+            if let Some(
+                Shape::Image {
+                    w: Dim::Exact(w),
+                    h: Dim::Exact(h),
+                    fmt,
+                }
+                | Shape::Frames {
+                    w: Dim::Exact(w),
+                    h: Dim::Exact(h),
+                    fmt,
+                    ..
+                },
+            ) = plan.node_shape(id)
+            {
+                memo.insert(id, (w, h, fmt));
+                return Some((w, h, fmt));
+            }
+            if !visiting.insert(id) {
+                return None;
+            }
+            let result = (|| -> Option<(u64, u64, PixelFormat)> {
+                let node = by_id.get(&id).copied()?;
+                let inferred_fmt = port_pixel_format(plan, shapes, PortRef::Node { id });
+                if !node.enabled {
+                    let in0 = *node.inputs.first()?;
+                    return resolve_port_rec(
+                        by_id, plan, shapes, inputs, limits, in0, memo, visiting,
+                    );
+                }
+                match node.op.as_str() {
+                    "text.render" => {
+                        let mut params: TextRenderParams =
+                            serde_json::from_value(node.params.clone()).ok()?;
+                        params.scale_level = 0;
+                        let fonts = collect_node_fonts(node, inputs)?;
+                        let m = text_layout_metrics(&params, &fonts, limits).ok()?;
+                        Some((
+                            u64::from(m.width),
+                            u64::from(m.height),
+                            inferred_fmt.unwrap_or(PixelFormat::Rgba8),
+                        ))
+                    }
+                    "shape.render" => {
+                        let mut params: ShapeRenderParams =
+                            serde_json::from_value(node.params.clone()).ok()?;
+                        params.scale_level = 0;
+                        let b = shape_bounds(&params).ok()?;
+                        Some((
+                            u64::from(b.full_width),
+                            u64::from(b.full_height),
+                            inferred_fmt.unwrap_or(PixelFormat::Rgba8),
+                        ))
+                    }
+                    "layer.effects" => {
+                        let in0 = *node.inputs.first()?;
+                        let (iw, ih, in_fmt) = resolve_port_rec(
+                            by_id, plan, shapes, inputs, limits, in0, memo, visiting,
+                        )?;
+                        let mut params: LayerEffectsParams =
+                            serde_json::from_value(node.params.clone()).ok()?;
+                        params.preview_pad = None;
+                        let [l, t, r, b] = effects_pad(&params);
+                        let ow = iw.checked_add(u64::from(l))?.checked_add(u64::from(r))?;
+                        let oh = ih.checked_add(u64::from(t))?.checked_add(u64::from(b))?;
+                        Some((ow, oh, inferred_fmt.unwrap_or(in_fmt)))
+                    }
+                    "image.transform" => {
+                        let in0 = *node.inputs.first()?;
+                        let (iw, ih, in_fmt) = resolve_port_rec(
+                            by_id, plan, shapes, inputs, limits, in0, memo, visiting,
+                        )?;
+                        let mut params: TransformParams =
+                            serde_json::from_value(node.params.clone()).ok()?;
+                        params.preview_bounds = None;
+                        let (_, _, ow, oh) =
+                            kura_engine::ops::image::transform::output_bounds_exact(
+                                &params, iw, ih,
+                            );
+                        Some((ow, oh, inferred_fmt.unwrap_or(in_fmt)))
+                    }
+                    "image.warp" => {
+                        let in0 = *node.inputs.first()?;
+                        let (iw, ih, in_fmt) = resolve_port_rec(
+                            by_id, plan, shapes, inputs, limits, in0, memo, visiting,
+                        )?;
+                        let mut params: WarpParams =
+                            serde_json::from_value(node.params.clone()).ok()?;
+                        params.preview_bounds = None;
+                        params.preview_level = 0;
+                        let (_, _, ow, oh) =
+                            kura_engine::ops::image::warp::output_bounds_exact(&params, iw, ih);
+                        Some((ow, oh, inferred_fmt.unwrap_or(in_fmt)))
+                    }
+                    "image.resize" => {
+                        let in0 = *node.inputs.first()?;
+                        let (iw, ih, in_fmt) = resolve_port_rec(
+                            by_id, plan, shapes, inputs, limits, in0, memo, visiting,
+                        )?;
+                        let params: ResizeParams =
+                            serde_json::from_value(node.params.clone()).ok()?;
+                        let (ow, oh) = kura_engine::ops::image::resize::out_size(&params, iw, ih);
+                        Some((ow, oh, inferred_fmt.unwrap_or(in_fmt)))
+                    }
+                    _ => {
+                        // 空間寸法を保存する操作（paint.actions / image.liquify / layer.blend / SpaceMap::Identity の調整・フィルタ等）のみ伝播
+                        let preserves_dims =
+                            matches!(
+                                node.op.as_str(),
+                                "paint.actions" | "image.liquify" | "layer.blend"
+                            ) || matches!(plan.node_maps(id), Some((SpaceMap::Identity, _)));
+                        if !preserves_dims {
+                            return None;
+                        }
+                        let in0 = *node.inputs.first()?;
+                        let (iw, ih, in_fmt) = resolve_port_rec(
+                            by_id, plan, shapes, inputs, limits, in0, memo, visiting,
+                        )?;
+                        Some((iw, ih, inferred_fmt.unwrap_or(in_fmt)))
+                    }
+                }
+            })();
+            visiting.remove(&id);
+            if let Some(res) = result {
+                memo.insert(id, res);
+            }
+            result
+        }
+    }
+}
+
+/// `text.render` ノードの全フォント入力（主＋フォールバック）を `inputs` から収集する。
+pub(in crate::edit::editor) fn collect_node_fonts<'a>(
+    node: &Node,
+    inputs: &'a BTreeMap<InputId, FingerprintedInput>,
+) -> Option<Vec<&'a FontData>> {
+    let mut fonts = Vec::with_capacity(node.inputs.len());
+    for &port in &node.inputs {
+        let PortRef::Input { id } = port else {
+            return None;
+        };
+        let inp = inputs.get(&id)?;
+        let Value::Font(font) = &inp.value else {
+            return None;
+        };
+        fonts.push(font.as_ref());
+    }
+    if fonts.is_empty() { None } else { Some(fonts) }
+}
+
+fn compute_text_origin(
+    g: &Graph,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+    limits: &Limits,
+    text_node: NodeId,
+) -> Option<[i64; 2]> {
+    let node = g.nodes.iter().find(|n| n.id == text_node)?;
+    if node.op != "text.render" {
+        return None;
+    }
+    let mut params: TextRenderParams = serde_json::from_value(node.params.clone()).ok()?;
+    params.scale_level = 0;
+    let fonts = collect_node_fonts(node, inputs)?;
+    let m = text_layout_metrics(&params, &fonts, limits).ok()?;
+    Some([m.origin_x, m.origin_y])
+}
+
+fn compute_shape_origin(g: &Graph, shape_node: NodeId) -> Option<[i64; 2]> {
+    let node = g.nodes.iter().find(|n| n.id == shape_node)?;
+    if node.op != "shape.render" {
+        return None;
+    }
+    let mut params: ShapeRenderParams = serde_json::from_value(node.params.clone()).ok()?;
+    params.scale_level = 0;
+    let b = shape_bounds(&params).ok()?;
+    Some([b.origin_x, b.origin_y])
+}
+
 fn port_pixel_format(
     plan: &Plan,
     shapes: &BTreeMap<InputId, Shape>,
@@ -449,21 +779,6 @@ fn pixel_format_name(fmt: PixelFormat) -> Option<String> {
     serde_json::to_value(fmt)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
-}
-
-fn port_exact_dims(
-    plan: &Plan,
-    shapes: &BTreeMap<InputId, Shape>,
-    port: PortRef,
-) -> Option<(u64, u64)> {
-    let shape = match port {
-        PortRef::Node { id } => plan.node_shape(id)?,
-        PortRef::Input { id } => shapes.get(&id).copied()?,
-    };
-    match shape {
-        Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => Some((w.max(), h.max())),
-        Shape::Audio { .. } | Shape::Font { .. } => None,
-    }
 }
 
 fn find_root_entry(
@@ -805,15 +1120,28 @@ impl<'a> ParseCx<'a> {
             let pt_exit = parsed.group_exit;
             let pt_exit_consumer = parsed.group_exit_consumer;
             let clip_sub = parsed.clip_place.and_then(|lp| {
-                let top = node.inputs.get(1).copied()?;
-                Some((
-                    PortRef::Node { id: lp },
-                    top,
-                    ChainExit::NodeInput {
-                        node: rep_id,
-                        port: 1,
-                    },
-                ))
+                if let Some(fx_id) = parsed.effects_node {
+                    let fx_node = self.by_id.get(&fx_id)?;
+                    let inner_top = fx_node.inputs.first().copied()?;
+                    Some((
+                        PortRef::Node { id: lp },
+                        inner_top,
+                        ChainExit::NodeInput {
+                            node: fx_id,
+                            port: 0,
+                        },
+                    ))
+                } else {
+                    let top = node.inputs.get(1).copied()?;
+                    Some((
+                        PortRef::Node { id: lp },
+                        top,
+                        ChainExit::NodeInput {
+                            node: rep_id,
+                            port: 1,
+                        },
+                    ))
+                }
             });
 
             let layer_pos = self.layers.len();
@@ -905,6 +1233,8 @@ impl<'a> ParseCx<'a> {
                 clip_place: None,
                 branch_tail: None,
                 branch_consumer: None,
+                content_tail: None,
+                content_consumer: None,
                 group_blank: None,
                 group_exit: None,
                 group_exit_consumer: None,
@@ -921,6 +1251,11 @@ impl<'a> ParseCx<'a> {
                 fixed_input: None,
                 standalone: true,
                 selection_transform: false,
+                text_node: None,
+                shape_node: None,
+                effects_node: None,
+                effects_enabled: false,
+                effects_pad: None,
             };
         }
 
@@ -960,6 +1295,8 @@ impl<'a> ParseCx<'a> {
                 clip_place: None,
                 branch_tail: None,
                 branch_consumer: None,
+                content_tail: None,
+                content_consumer: None,
                 group_blank: None,
                 group_exit: None,
                 group_exit_consumer: None,
@@ -976,6 +1313,11 @@ impl<'a> ParseCx<'a> {
                 fixed_input: None,
                 standalone: false,
                 selection_transform: true,
+                text_node: None,
+                shape_node: None,
+                effects_node: None,
+                effects_enabled: false,
+                effects_pad: None,
             };
         }
 
@@ -1005,6 +1347,8 @@ impl<'a> ParseCx<'a> {
                 clip_place: None,
                 branch_tail: None,
                 branch_consumer: None,
+                content_tail: None,
+                content_consumer: None,
                 group_blank: None,
                 group_exit: Some(top_port),
                 group_exit_consumer: Some(ChainExit::NodeInput {
@@ -1024,64 +1368,79 @@ impl<'a> ParseCx<'a> {
                 fixed_input: None,
                 standalone: false,
                 selection_transform: false,
+                text_node: None,
+                shape_node: None,
+                effects_node: None,
+                effects_enabled: false,
+                effects_pad: None,
             };
         }
 
-        // 2. クリッピング基底（L0_place → atop... → node）
-        if bp.composite == LayerComposite::Over
-            && let Some(clip) = self.detect_clipped_base(top_port, role_hint)
-        {
-            let l0_place = clip.place_node;
-            let l0_branch = clip.l0_branch;
-            let l0_role = l0_place.meta.as_ref().and_then(|m| m.role);
-            let branch_info = self.inspect_branch(
-                l0_branch,
-                (l0_place.id, 1),
-                l0_role,
-                None, // ClippedBase の L0 は Adjustment/PassThrough 不可
-            );
-            return ParsedLayer {
-                id: node.id,
-                kind: branch_info.kind,
-                parent,
-                chain,
-                index_in_chain,
-                prev,
-                clipped: false,
-                clipped_base: true,
-                depth,
-                name,
-                locked,
-                visible: node.enabled,
-                mode: LayerMode::Blend(bp.mode),
-                opacity: bp.opacity,
-                offset: clip.l0_offset,
-                offset_node: l0_place.id,
-                clip_blank: Some(clip.blank_id),
-                clip_place: Some(l0_place.id),
-                branch_tail: Some(l0_branch),
-                branch_consumer: Some((l0_place.id, 1)),
-                group_blank: branch_info.group_blank,
-                group_exit: branch_info.group_exit,
-                group_exit_consumer: branch_info.group_exit_consumer,
-                op_node: None,
-                op_name: None,
-                mask_port,
-                resize_node: branch_info.resize_node,
-                interpolation: branch_info.interpolation,
-                transform_node: branch_info.transform_node,
-                warp_node: branch_info.warp_node,
-                liquify_node: branch_info.liquify_node,
-                has_branch_transform: branch_info.has_branch_transform,
-                paint_node: branch_info.paint_node,
-                fixed_input: branch_info.fixed_input,
-                standalone: false,
-                selection_transform: false,
-            };
+        // 2. クリッピング基底（L0_place → atop... → [排他 layer.effects] → node）
+        //    docs/editing.md §25.5：detect_clipped_base の前に node.inputs[1] 直前の排他 layer.effects（有効・無効とも）を剥離する。
+        if bp.composite == LayerComposite::Over {
+            let (peeled_fx, inner_top) = self.peel_exclusive_effects(top_port);
+            if let Some(clip) = self.detect_clipped_base(inner_top, role_hint) {
+                let l0_place = clip.place_node;
+                let l0_branch = clip.l0_branch;
+                let l0_role = l0_place.meta.as_ref().and_then(|m| m.role);
+                let branch_info = self.inspect_branch(
+                    l0_branch,
+                    (l0_place.id, 1),
+                    l0_role,
+                    None, // ClippedBase の L0 は Adjustment/PassThrough 不可
+                    false,
+                );
+                return ParsedLayer {
+                    id: node.id,
+                    kind: branch_info.kind,
+                    parent,
+                    chain,
+                    index_in_chain,
+                    prev,
+                    clipped: false,
+                    clipped_base: true,
+                    depth,
+                    name,
+                    locked,
+                    visible: node.enabled,
+                    mode: LayerMode::Blend(bp.mode),
+                    opacity: bp.opacity,
+                    offset: clip.l0_offset,
+                    offset_node: l0_place.id,
+                    clip_blank: Some(clip.blank_id),
+                    clip_place: Some(l0_place.id),
+                    branch_tail: Some(l0_branch),
+                    branch_consumer: Some((l0_place.id, 1)),
+                    content_tail: Some(l0_branch),
+                    content_consumer: Some((l0_place.id, 1)),
+                    group_blank: branch_info.group_blank,
+                    group_exit: branch_info.group_exit,
+                    group_exit_consumer: branch_info.group_exit_consumer,
+                    op_node: None,
+                    op_name: None,
+                    mask_port,
+                    resize_node: branch_info.resize_node,
+                    interpolation: branch_info.interpolation,
+                    transform_node: branch_info.transform_node,
+                    warp_node: branch_info.warp_node,
+                    liquify_node: branch_info.liquify_node,
+                    has_branch_transform: branch_info.has_branch_transform,
+                    paint_node: branch_info.paint_node,
+                    fixed_input: branch_info.fixed_input,
+                    standalone: false,
+                    selection_transform: false,
+                    text_node: branch_info.text_node,
+                    shape_node: branch_info.shape_node,
+                    effects_node: peeled_fx.map(|f| f.node),
+                    effects_enabled: peeled_fx.is_some_and(|f| f.enabled_active),
+                    effects_pad: peeled_fx.and_then(|f| f.pad),
+                };
+            }
         }
 
-        // 3. 通常レイヤー（分離グループ・調整ダイヤモンド・画素・画像）
-        let branch_info = self.inspect_branch(top_port, (node.id, 1), role_hint, Some(prev));
+        // 3. 通常レイヤー（分離グループ・調整ダイヤモンド・文字・図形・画素・画像）
+        let branch_info = self.inspect_branch(top_port, (node.id, 1), role_hint, Some(prev), true);
 
         ParsedLayer {
             id: node.id,
@@ -1116,6 +1475,16 @@ impl<'a> ParseCx<'a> {
             } else {
                 Some((node.id, 1))
             },
+            content_tail: if branch_info.kind == LayerKind::Adjustment {
+                None
+            } else {
+                Some(branch_info.content_tail.unwrap_or(top_port))
+            },
+            content_consumer: if branch_info.kind == LayerKind::Adjustment {
+                None
+            } else {
+                Some(branch_info.content_consumer.unwrap_or((node.id, 1)))
+            },
             group_blank: branch_info.group_blank,
             group_exit: branch_info.group_exit,
             group_exit_consumer: branch_info.group_exit_consumer,
@@ -1132,7 +1501,41 @@ impl<'a> ParseCx<'a> {
             fixed_input: branch_info.fixed_input,
             standalone: false,
             selection_transform: false,
+            text_node: branch_info.text_node,
+            shape_node: branch_info.shape_node,
+            effects_node: branch_info.effects_node,
+            effects_enabled: branch_info.effects_enabled,
+            effects_pad: branch_info.effects_pad,
         }
+    }
+
+    /// 枝末尾の排他 `layer.effects` ノード 1 個を有効・無効を問わず剥離する（M25 段 4。docs/editing.md §25.5）。
+    fn peel_exclusive_effects(&self, port: PortRef) -> (Option<PeeledEffects>, PortRef) {
+        if let PortRef::Node { id } = port
+            && self.is_exclusive(id)
+            && let Some(n) = self.by_id.get(&id)
+            && n.op == "layer.effects"
+            && let Some(&in0) = n.inputs.first()
+        {
+            let mut params: LayerEffectsParams =
+                serde_json::from_value(n.params.clone()).unwrap_or_default();
+            params.preview_pad = None;
+            let enabled_active = n.enabled && params.has_active();
+            let pad = if n.enabled {
+                Some(effects_pad(&params))
+            } else {
+                None
+            };
+            return (
+                Some(PeeledEffects {
+                    node: id,
+                    enabled_active,
+                    pad,
+                }),
+                in0,
+            );
+        }
+        (None, port)
     }
 
     fn detect_clipped_base(
@@ -1180,20 +1583,27 @@ impl<'a> ParseCx<'a> {
         None
     }
 
-    /// レイヤーの `inputs[1]` 枝を解析して種類・末尾 `resize`/`paint`・グループ境界・固定素材を抽出する。
+    /// レイヤーの `inputs[1]` 枝を解析して種類・末尾 `layer.effects`・変形チェーン・`paint`・グループ境界・固定素材を抽出する。
     fn inspect_branch(
         &self,
         top_port: PortRef,
         consumer: (NodeId, usize),
         role_hint: Option<LayerRole>,
         parent_prev: Option<PortRef>,
+        peel_effects: bool,
     ) -> BranchInfo {
         // 調整レイヤー判定：枝が parent_prev へ繋がっている（かつ role_hint が別種でない）
         if let Some(prev) = parent_prev
             && top_port != prev
             && !matches!(
                 role_hint,
-                Some(LayerRole::Pixel | LayerRole::Image | LayerRole::IsolatedGroup)
+                Some(
+                    LayerRole::Pixel
+                        | LayerRole::Image
+                        | LayerRole::IsolatedGroup
+                        | LayerRole::Text
+                        | LayerRole::Shape
+                )
             )
             && self.walk_chain(prev, top_port).is_some()
             && let PortRef::Node { id: op_id } = top_port
@@ -1207,19 +1617,33 @@ impl<'a> ParseCx<'a> {
             };
         }
 
-        // 枝末尾の有効・排他な変形チェーン（image.resize / image.transform / image.warp / image.liquify の連続）を
-        // すべて剥離して `group_exit` を決定する（M24 段 4。docs/editing.md §24.5）。
-        // 末尾先頭の排他ノード種別のみを `resize_node` / `transform_node` / `warp_node` / `liquify_node` として記録し、
-        // 異種変形や `paint.actions` を挟んだ場合の非破壊追加順序を保つ。
+        // 0. 枝末尾の排他 `layer.effects`（有効・無効を問わず吸収）を先に剥離する（M25 段 4。docs/editing.md §25.5）
+        let (peeled_fx, content_tail, content_consumer) = if peel_effects {
+            let (fx, inner) = self.peel_exclusive_effects(top_port);
+            let cons = if let Some(f) = fx {
+                (f.node, 0)
+            } else {
+                consumer
+            };
+            (fx, inner, cons)
+        } else {
+            (None, top_port, consumer)
+        };
+        let effects_node = peeled_fx.map(|f| f.node);
+        let effects_enabled = peeled_fx.is_some_and(|f| f.enabled_active);
+        let effects_pad = peeled_fx.and_then(|f| f.pad);
+
+        // 1. 枝末尾（layer.effects の上流）の有効・排他な変形チェーン（image.resize / image.transform / image.warp / image.liquify の連続）を
+        //    すべて剥離して `group_exit` を決定する（M24 段 4・M25 段 4）。
         let mut resize_node = None;
         let mut interpolation = None;
         let mut transform_node = None;
         let mut warp_node = None;
         let mut liquify_node = None;
-        let mut after_transforms = top_port;
+        let mut after_transforms = content_tail;
         let mut after_transforms_consumer = ChainExit::NodeInput {
-            node: consumer.0,
-            port: consumer.1,
+            node: content_consumer.0,
+            port: content_consumer.1,
         };
         let mut peeled_any = false;
         let mut peel_seen = BTreeSet::new();
@@ -1267,7 +1691,8 @@ impl<'a> ParseCx<'a> {
             after_transforms_consumer = ChainExit::NodeInput { node: id, port: 0 };
         }
 
-        let paint_node = if let PortRef::Node { id } = top_port
+        // `paint_node` は `layer.effects` の上流末尾（content_tail）を検査する
+        let paint_node = if let PortRef::Node { id } = content_tail
             && let Some(n) = self.by_id.get(&id)
             && n.op == "paint.actions"
             && n.enabled
@@ -1278,9 +1703,11 @@ impl<'a> ParseCx<'a> {
             None
         };
 
-        // 枝の入力 0 を辿って根（image.blank か Input スロット）と途中の layer.blend 有無を調べる
+        // 2. 枝の入力 0 を辿って根（text.render / shape.render / image.blank / Input スロット）と途中の layer.blend 有無を調べる
         let mut cur = after_transforms;
         let mut saw_blend = false;
+        let mut text_root: Option<NodeId> = None;
+        let mut shape_root: Option<NodeId> = None;
         let mut blank_root: Option<NodeId> = None;
         let mut input_root: Option<InputId> = None;
         let mut seen = BTreeSet::new();
@@ -1297,6 +1724,14 @@ impl<'a> ParseCx<'a> {
                     let Some(n) = self.by_id.get(&id) else {
                         break;
                     };
+                    if n.op == "text.render" {
+                        text_root = Some(id);
+                        break;
+                    }
+                    if n.op == "shape.render" {
+                        shape_root = Some(id);
+                        break;
+                    }
                     if n.op == "image.blank" {
                         blank_root = Some(id);
                         break;
@@ -1315,12 +1750,54 @@ impl<'a> ParseCx<'a> {
             }
         }
 
+        // 文字レイヤー判定（text.render 起点）
+        if let Some(tid) = text_root {
+            return BranchInfo {
+                kind: LayerKind::Text,
+                content_tail: Some(content_tail),
+                content_consumer: Some(content_consumer),
+                resize_node,
+                interpolation,
+                transform_node,
+                warp_node,
+                liquify_node,
+                has_branch_transform: peeled_any,
+                text_node: Some(tid),
+                effects_node,
+                effects_enabled,
+                effects_pad,
+                ..BranchInfo::default()
+            };
+        }
+
+        // 図形レイヤー判定（shape.render 起点）
+        if let Some(sid) = shape_root {
+            return BranchInfo {
+                kind: LayerKind::Shape,
+                content_tail: Some(content_tail),
+                content_consumer: Some(content_consumer),
+                resize_node,
+                interpolation,
+                transform_node,
+                warp_node,
+                liquify_node,
+                has_branch_transform: peeled_any,
+                shape_node: Some(sid),
+                effects_node,
+                effects_enabled,
+                effects_pad,
+                ..BranchInfo::default()
+            };
+        }
+
         // 分離グループ判定：明示 role_hint == IsolatedGroup かつ blank_root あり、または blank_root 上に子 layer.blend あり
         if let Some(g0) = blank_root
             && (role_hint == Some(LayerRole::IsolatedGroup) || saw_blend)
         {
             return BranchInfo {
                 kind: LayerKind::IsolatedGroup,
+                content_tail: Some(content_tail),
+                content_consumer: Some(content_consumer),
                 group_blank: Some(g0),
                 group_exit: Some(after_transforms),
                 group_exit_consumer: Some(after_transforms_consumer),
@@ -1330,6 +1807,9 @@ impl<'a> ParseCx<'a> {
                 warp_node,
                 liquify_node,
                 has_branch_transform: peeled_any,
+                effects_node,
+                effects_enabled,
+                effects_pad,
                 ..BranchInfo::default()
             };
         }
@@ -1338,6 +1818,8 @@ impl<'a> ParseCx<'a> {
         if role_hint == Some(LayerRole::Pixel) || blank_root.is_some() {
             return BranchInfo {
                 kind: LayerKind::Pixel,
+                content_tail: Some(content_tail),
+                content_consumer: Some(content_consumer),
                 resize_node,
                 interpolation,
                 transform_node,
@@ -1346,6 +1828,9 @@ impl<'a> ParseCx<'a> {
                 has_branch_transform: peeled_any,
                 paint_node,
                 fixed_input: input_root,
+                effects_node,
+                effects_enabled,
+                effects_pad,
                 ..BranchInfo::default()
             };
         }
@@ -1353,6 +1838,8 @@ impl<'a> ParseCx<'a> {
         // 画像レイヤー（固定素材または追加主入力。M23 段 4 で非破壊描画 paint_node を保持）
         BranchInfo {
             kind: LayerKind::Image,
+            content_tail: Some(content_tail),
+            content_consumer: Some(content_consumer),
             resize_node,
             interpolation,
             transform_node,
@@ -1361,9 +1848,19 @@ impl<'a> ParseCx<'a> {
             has_branch_transform: peeled_any,
             paint_node,
             fixed_input: input_root,
+            effects_node,
+            effects_enabled,
+            effects_pad,
             ..BranchInfo::default()
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PeeledEffects {
+    node: NodeId,
+    enabled_active: bool,
+    pad: Option<[u32; 4]>,
 }
 
 struct DetectedClippedBase<'a> {
@@ -1376,6 +1873,8 @@ struct DetectedClippedBase<'a> {
 #[derive(Default)]
 struct BranchInfo {
     kind: LayerKind,
+    content_tail: Option<PortRef>,
+    content_consumer: Option<(NodeId, usize)>,
     group_blank: Option<NodeId>,
     group_exit: Option<PortRef>,
     group_exit_consumer: Option<ChainExit>,
@@ -1389,6 +1888,11 @@ struct BranchInfo {
     has_branch_transform: bool,
     paint_node: Option<NodeId>,
     fixed_input: Option<InputId>,
+    text_node: Option<NodeId>,
+    shape_node: Option<NodeId>,
+    effects_node: Option<NodeId>,
+    effects_enabled: bool,
+    effects_pad: Option<[u32; 4]>,
 }
 
 /// 1 つのレイヤー単位が排他所有するノード集合と、`prev` を参照する入口ポート群。
@@ -1585,8 +2089,12 @@ fn collect_layer_entry_ports(
     }
 
     match layer.kind {
-        LayerKind::Pixel | LayerKind::Image | LayerKind::IsolatedGroup => {
-            // 内容枝（`inputs[1]` サブツリー）は固定素材／独立下地であり鎖入口ではないため全面除外
+        LayerKind::Pixel
+        | LayerKind::Image
+        | LayerKind::IsolatedGroup
+        | LayerKind::Text
+        | LayerKind::Shape => {
+            // 内容枝（`inputs[1]` サブツリー）は固定素材／フォント／図形／独立下地であり鎖入口ではないため全面除外
         }
         LayerKind::Adjustment => {
             if let Some(&top) = n.inputs.get(1) {

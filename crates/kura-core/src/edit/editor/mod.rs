@@ -42,6 +42,8 @@ mod selection_tests;
 mod source;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_shapes_tests;
 pub mod tile;
 #[cfg(test)]
 mod transform_tests;
@@ -524,6 +526,51 @@ pub enum Step {
         filter: kura_engine::imaging::warp::WarpFilter,
         commit_mode: audio::handles::HandleMode,
     },
+    /// 文字レイヤー（`text.render` v1＋`layer.blend` v2、`InputRole::Fixed` フォント）を追加する（M25 段 4）。
+    AddTextLayer {
+        font_item_id: i64,
+        fallback_font_item_ids: Vec<i64>,
+        params: Json,
+        anchor: kura_engine::geom::IPoint,
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+    },
+    /// 文字レイヤーの内容・書式・フォントを非破壊更新する（0 ドリフト原子補償。M25 段 4）。
+    UpdateTextLayer {
+        layer: NodeId,
+        params: Json,
+        font_item_ids: Option<Vec<i64>>,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 図形レイヤー（`shape.render` v1＋`layer.blend` v2）を追加する（M25 段 4）。
+    AddShapeLayer {
+        params: Json,
+        anchor: kura_engine::geom::IPoint,
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+    },
+    /// 図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償。M25 段 4）。
+    UpdateShapeLayer {
+        layer: NodeId,
+        params: Json,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。
+    ConvertShapeToPath {
+        layer: NodeId,
+    },
+    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。
+    SetLayerEffects {
+        layer: NodeId,
+        params: Json,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 手で復元する（M25 段 4）。
+    RemoveLayerEffects {
+        layer: NodeId,
+    },
 }
 
 /// エディタの状態（どの結果にも付ける）。
@@ -968,6 +1015,34 @@ impl State {
     /// スナップショット `snap` の入力集合に一致する形マップ。
     pub(super) fn shapes_for(&self, snap: &Snapshot) -> BTreeMap<InputId, Shape> {
         shapes_for_snapshot(&self.primary_pool, &self.fixed_pool, &self.shapes, snap)
+    }
+
+    /// スナップショット `snap` の入力集合に一致する指紋付き入力マップ（`text.render` の実寸解決等に使用。M25 段 4）。
+    pub(super) fn fingerprinted_inputs_for(
+        &self,
+        snap: &Snapshot,
+    ) -> BTreeMap<InputId, FingerprintedInput> {
+        let mut out = BTreeMap::new();
+        for slot in snap.inputs() {
+            let loaded = match slot.role {
+                DocRole::Primary => anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| self.primary_pool.get(&d))
+                    .map(|p| &p.input)
+                    .or_else(|| self.inputs.get(&slot.id))
+                    .or_else(|| self.inputs.get(&InputId(0))),
+                DocRole::Fixed { hash } => anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| self.fixed_pool.get(&(hash, d)))
+                    .map(|p| &p.input)
+                    .or_else(|| self.inputs.get(&slot.id)),
+                DocRole::Selection => None,
+            };
+            if let Some(fp) = loaded {
+                out.insert(slot.id, fp.clone());
+            }
+        }
+        out
     }
 
     /// 確定頭 `session.head()` の入力集合に一致する値マップ（PSD 書き出し等のスナップショット取得用）。
@@ -2350,6 +2425,80 @@ impl Editor {
                     ),
                     TrackKind::None,
                 ),
+                Step::AddTextLayer {
+                    font_item_id,
+                    fallback_font_item_ids,
+                    params,
+                    anchor,
+                    target,
+                    at,
+                    name,
+                } => (
+                    layers::ops::add_text_layer(
+                        env,
+                        self,
+                        st,
+                        font_item_id,
+                        fallback_font_item_ids,
+                        params,
+                        anchor,
+                        target,
+                        at,
+                        name,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::UpdateTextLayer {
+                    layer,
+                    params,
+                    font_item_ids,
+                    commit_mode,
+                } => (
+                    layers::ops::update_text_layer(
+                        env,
+                        self,
+                        st,
+                        layer,
+                        params,
+                        font_item_ids,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::AddShapeLayer {
+                    params,
+                    anchor,
+                    target,
+                    at,
+                    name,
+                } => (
+                    layers::ops::add_shape_layer(self, st, params, anchor, target, at, name),
+                    TrackKind::None,
+                ),
+                Step::UpdateShapeLayer {
+                    layer,
+                    params,
+                    commit_mode,
+                } => (
+                    layers::ops::update_shape_layer(self, st, layer, params, commit_mode),
+                    TrackKind::None,
+                ),
+                Step::ConvertShapeToPath { layer } => (
+                    layers::ops::convert_shape_to_path(self, st, layer),
+                    TrackKind::None,
+                ),
+                Step::SetLayerEffects {
+                    layer,
+                    params,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_effects(self, st, layer, params, commit_mode),
+                    TrackKind::None,
+                ),
+                Step::RemoveLayerEffects { layer } => (
+                    layers::ops::remove_layer_effects(self, st, layer),
+                    TrackKind::None,
+                ),
                 other => {
                     let kind = match &other {
                         Step::Undo => TrackKind::DirectUndo,
@@ -2465,6 +2614,7 @@ impl Editor {
                 let value = vr.view.value();
                 let icc = value.image_meta().and_then(|m| m.icc.as_deref());
                 let icc_slice = icc.map(Vec::as_slice);
+                let limits = self.runtime.preview(|e| e.limits().clone());
                 let info = ImageViewInfo {
                     rev,
                     level: vr.level(),
@@ -2479,6 +2629,8 @@ impl Editor {
                     layers: layers::tree::build_layer_tree(
                         &st.plan,
                         &st.shapes,
+                        &st.inputs,
+                        &limits,
                         st.session.current(),
                         st.output,
                     ),
@@ -2689,13 +2841,25 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
     match step {
         Step::Commit { edit, mode } => {
             let explicit_cs = matches!(edit, Edit::SetWorkingColorSpace { .. });
+            let edit =
+                match layers::ops::compensate_effects_edit(st.session.head(), st.output, &edit)? {
+                    Some(rewritten) => rewritten,
+                    None => edit,
+                };
             let c = commit_doc_checked(e, st, edit, mode)?;
             if explicit_cs {
                 st.explicit_color_space = true;
             }
             Ok(c.created)
         }
-        Step::Preview { edit } => preview_checked(e, st, edit).map(|()| None),
+        Step::Preview { edit } => {
+            let edit =
+                match layers::ops::compensate_effects_edit(st.session.head(), st.output, &edit)? {
+                    Some(rewritten) => rewritten,
+                    None => edit,
+                };
+            preview_checked(e, st, edit).map(|()| None)
+        }
         Step::CommitPreview { mode } => {
             let before_head = st.session.head_rev();
             let stream_created = st
@@ -2822,7 +2986,14 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::LiquifyStream { .. }
         | Step::TransformNodeMask { .. }
         | Step::WarpNodeMask { .. }
-        | Step::TransformSelectedPixels { .. } => {
+        | Step::TransformSelectedPixels { .. }
+        | Step::AddTextLayer { .. }
+        | Step::UpdateTextLayer { .. }
+        | Step::AddShapeLayer { .. }
+        | Step::UpdateShapeLayer { .. }
+        | Step::ConvertShapeToPath { .. }
+        | Step::SetLayerEffects { .. }
+        | Step::RemoveLayerEffects { .. } => {
             Err(EngineError::Internal("この手はプール外で処理します".into()))
         }
     }
@@ -3537,9 +3708,12 @@ pub fn add_fixed_input(
             shape: None,
             check_whole: false,
         })?;
-        if !matches!(read.value, Value::Image(_) | Value::Frames(_)) {
+        if !matches!(
+            read.value,
+            Value::Image(_) | Value::Frames(_) | Value::Font(_)
+        ) {
             return Err(EditorError::Invalid {
-                message: "固定の素材として足せるのは画像・フレーム列だけです".into(),
+                message: "固定の素材として足せるのは画像・フレーム列・フォントだけです".into(),
                 issues: Vec::new(),
             });
         }

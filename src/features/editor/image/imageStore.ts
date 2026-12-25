@@ -109,6 +109,7 @@ import {
 } from './freeTransformMath';
 import {
   ancestorIsolatedGroupInfo,
+  bodyLocalToBlendOffset,
   findLayer,
   hasDownstreamGeometryForBackground,
   hasDownstreamGeometryForLayer,
@@ -119,6 +120,8 @@ import {
   LAYER_DIM_MIN,
   LAYER_OFFSET_MAX,
   LAYER_OFFSET_MIN,
+  layerBodyDims,
+  layerBodyOffset,
   pixelLayerPaintBounds,
   resolveLayerTransformTarget,
   resolvePaintTarget,
@@ -5206,10 +5209,10 @@ export function applyLayerTransformFields(patch: {
     patch.y !== undefined
       ? Math.min(LAYER_OFFSET_MAX, Math.max(LAYER_OFFSET_MIN, Math.round(patch.y)))
       : baseRect.y;
-  const offset: EditPointDto = {
+  const offset: EditPointDto = bodyLocalToBlendOffset(target.layer, {
     x: nextCanvasX - target.ancestorOffset.x,
     y: nextCanvasY - target.ancestorOffset.y,
-  };
+  });
   const hasResize =
     patch.width !== undefined || patch.height !== undefined || patch.interpolation !== undefined;
   const nextW =
@@ -5405,6 +5408,8 @@ function resolveTransformInputDims(
     transformBaseHeight?: number | null;
     width?: number | null;
     height?: number | null;
+    clippedBase?: boolean;
+    effectsPad?: [number, number, number, number] | null;
   } | null,
 ): { w: number; h: number } | null {
   if (
@@ -5449,8 +5454,14 @@ function resolveTransformInputDims(
       }
     }
   }
-  if (layerHint?.width != null && layerHint.height != null) {
-    return { w: layerHint.width, h: layerHint.height };
+  if (layerHint) {
+    const bodyDims = layerBodyDims({
+      clippedBase: layerHint.clippedBase ?? false,
+      effectsPad: layerHint.effectsPad ?? null,
+      width: layerHint.width ?? null,
+      height: layerHint.height ?? null,
+    });
+    if (bodyDims) return bodyDims;
   }
   if (view) return { w: view.fullWidth, h: view.fullHeight };
   return null;
@@ -5991,6 +6002,7 @@ function buildLayerFreeTransformSession(
   let filter: EditWarpFilterDto = defaultFilter;
   let initialWarp: FreeTransformSession['initialWarp'] = null;
 
+  const bodyOff = layerBodyOffset(layer);
   if (existingT !== null) {
     const node = es.doc.nodes[existingT];
     const parsed = node ? parseTransformParams(paramsOf(node), 'expand') : null;
@@ -6012,8 +6024,8 @@ function buildLayerFreeTransformSession(
       canvas,
     );
     refRect = {
-      x: anc.offsetX + layer.offset.x - prevX0,
-      y: anc.offsetY + layer.offset.y - prevY0,
+      x: anc.offsetX + bodyOff.x - prevX0,
+      y: anc.offsetY + bodyOff.y - prevY0,
       w: inDims.w,
       h: inDims.h,
     };
@@ -6047,21 +6059,22 @@ function buildLayerFreeTransformSession(
       canvas,
     );
     refRect = {
-      x: anc.offsetX + layer.offset.x - prevX0,
-      y: anc.offsetY + layer.offset.y - prevY0,
+      x: anc.offsetX + bodyOff.x - prevX0,
+      y: anc.offsetY + bodyOff.y - prevY0,
       w: inDims.w,
       h: inDims.h,
     };
   } else {
-    if (layer.width == null || layer.height == null || layer.width <= 0 || layer.height <= 0) {
+    const bodyDims = layerBodyDims(layer);
+    if (!bodyDims) {
       notify(t.transform.noBoundsBlocked);
       return null;
     }
     refRect = {
-      x: anc.offsetX + layer.offset.x,
-      y: anc.offsetY + layer.offset.y,
-      w: layer.width,
-      h: layer.height,
+      x: anc.offsetX + bodyOff.x,
+      y: anc.offsetY + bodyOff.y,
+      w: bodyDims.w,
+      h: bodyDims.h,
     };
   }
 
@@ -6179,22 +6192,18 @@ export function startSelectionPixelsTransform(): boolean {
   let refRect: Rect = { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
   if (decision.target.type === 'layer' && view.layers) {
     const layer = findLayer(view.layers, decision.target.node);
-    if (
-      !layer ||
-      layer.width == null ||
-      layer.height == null ||
-      layer.width <= 0 ||
-      layer.height <= 0
-    ) {
+    const bodyDims = layer ? layerBodyDims(layer) : null;
+    if (!layer || !bodyDims) {
       notify(t.transform.noBoundsBlocked);
       return false;
     }
     const anc = ancestorIsolatedGroupInfo(view.layers, layer);
+    const bodyOff = layerBodyOffset(layer);
     refRect = {
-      x: anc.offsetX + layer.offset.x,
-      y: anc.offsetY + layer.offset.y,
-      w: layer.width,
-      h: layer.height,
+      x: anc.offsetX + bodyOff.x,
+      y: anc.offsetY + bodyOff.y,
+      w: bodyDims.w,
+      h: bodyDims.h,
     };
   }
 

@@ -233,6 +233,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::dragout::dragout_start,
             commands::dragout::dragout_target,
             commands::dragout::dragout_target_set,
+            commands::fonts::fonts_list_system,
+            commands::fonts::fonts_import_system,
+            commands::fonts::fonts_list_library,
         ])
         .events(collect_events![
             dto::JobProgress,

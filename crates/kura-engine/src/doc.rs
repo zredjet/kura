@@ -17,7 +17,8 @@ use crate::error::{EngineError, Issue, IssueCode, Issues};
 /// - 3：出力の量子化（`OutputSpec.quantize`。整数への丸めとディザ）を足した。2 の文書は量子化なしとして読む。
 /// - 4：作業の色空間（`Graph.working_color_space`）を足した。3 の文書は無変換（`None`）として読む（M20 段 6）。
 /// - 5：ノードの非描画メタデータ（`Node.meta`）を足した。4 の文書は `meta: None` として読む（M22 段 1）。
-pub const SCHEMA: u32 = 5;
+/// - 6：`LayerRole::{Text, Shape}`（`"text"`・`"shape"`）を足した。5 の文書は形を変えずそのまま読む（M25 段 4）。
+pub const SCHEMA: u32 = 6;
 
 /// 出力の量子化の今の約束の版（`Quantize.v`。式は `audio::quantize`。変えるなら上げ、旧版の式を残す）。
 pub const QUANTIZE_VERSION: u16 = 1;
@@ -150,6 +151,10 @@ pub enum LayerRole {
     Background,
     /// 選択範囲内の画素を切り出して自由変形する 1 単位ダイヤモンドの外殻 `layer.blend(..., composite = "mix")`（M24 段 4）。
     SelectionTransform,
+    /// 文字レイヤー（`text.render` 起点。M25 段 4）。
+    Text,
+    /// 図形レイヤー（`shape.render` 起点。M25 段 4）。
+    Shape,
 }
 
 /// ノードの非描画メタデータ（M22 段 1。docs/editing.md §22.2・ADR-264）。
@@ -630,7 +635,13 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
 pub type SchemaStep = fn(serde_json::Value) -> Result<serde_json::Value, EngineError>;
 
 /// スキーマの移行の表：`SCHEMA_STEPS[i]` はスキーマ `i + 1` の文書を `i + 2` へ移す。スキーマを上げたら 1 つ足す（消さない）。
-const SCHEMA_STEPS: &[SchemaStep] = &[schema_1_to_2, schema_2_to_3, schema_3_to_4, schema_4_to_5];
+const SCHEMA_STEPS: &[SchemaStep] = &[
+    schema_1_to_2,
+    schema_2_to_3,
+    schema_3_to_4,
+    schema_4_to_5,
+    schema_5_to_6,
+];
 
 /// 1 → 2：`rules` を足す（1 の文書はすべて規則 1 で作った）。
 fn schema_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
@@ -654,6 +665,11 @@ fn schema_3_to_4(value: serde_json::Value) -> Result<serde_json::Value, EngineEr
 
 /// 4 → 5：形は変わらない（`meta` がないノードは非描画メタデータなし `None`）。
 fn schema_4_to_5(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+    Ok(value)
+}
+
+/// 5 → 6：形は変わらない（`LayerRole::{Text, Shape}` 追加。既存スキーマ 5 文書は 1 ビット不変で読む）。
+fn schema_5_to_6(value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
     Ok(value)
 }
 
@@ -1968,5 +1984,101 @@ mod tests {
         let (kept, _) = compose_at(&base_one, &recipe_per, 0, ComposeOutput::KeepBase).unwrap();
         assert_eq!(kept.outputs[0].expand, Expand::One);
         assert!(compose_at(&base_one, &recipe_per, 0, ComposeOutput::FollowRecipe).is_err());
+    }
+
+    /// M25 段 4：スキーマ 5 → 6 の無変換移行と `LayerRole::{Text, Shape}` の JSON 名（`"text"`・`"shape"`）を検証する。
+    #[test]
+    fn schema_5_to_6_migration_and_text_shape_roles() {
+        assert_eq!(SCHEMA, 6);
+        assert_eq!(
+            serde_json::to_value(LayerRole::Text).unwrap(),
+            json!("text")
+        );
+        assert_eq!(
+            serde_json::to_value(LayerRole::Shape).unwrap(),
+            json!("shape")
+        );
+
+        let v5 = json!({
+            "schema": 5,
+            "rules": 1,
+            "inputs": [{ "id": 0, "role": { "type": "primary" }, "decode": {} }],
+            "nodes": [{
+                "id": 1,
+                "op": "adjust.exposure",
+                "v": 1,
+                "params": { "ev": 0.25 },
+                "inputs": [{ "from": "input", "id": 0 }],
+                "seed": "7",
+                "enabled": true,
+                "meta": { "name": "明るさ", "locked": true, "role": "adjustment" }
+            }],
+            "outputs": [{
+                "id": 0,
+                "from": { "from": "node", "id": 1 },
+                "format": { "type": "keep" },
+                "expand": { "type": "one" }
+            }],
+            "nextId": 2
+        });
+        let loaded = load(&serde_json::to_vec(&v5).unwrap()).unwrap();
+        assert_eq!(loaded.schema, 6);
+        assert_eq!(loaded.rules, 1);
+        assert_eq!(
+            loaded.nodes[0].meta.as_ref().and_then(|m| m.role),
+            Some(LayerRole::Adjustment)
+        );
+        assert_eq!(
+            loaded.nodes[0]
+                .meta
+                .as_ref()
+                .and_then(|m| m.name.as_deref()),
+            Some("明るさ")
+        );
+        assert!(loaded.nodes[0].meta.as_ref().is_some_and(|m| m.locked));
+
+        let v6_text_shape = json!({
+            "schema": 6,
+            "rules": 1,
+            "inputs": [{ "id": 0, "role": { "type": "primary" }, "decode": {} }],
+            "nodes": [
+                {
+                    "id": 1,
+                    "op": "adjust.exposure",
+                    "v": 1,
+                    "params": { "ev": 0.0 },
+                    "inputs": [{ "from": "input", "id": 0 }],
+                    "seed": "1",
+                    "enabled": true,
+                    "meta": { "role": "text" }
+                },
+                {
+                    "id": 2,
+                    "op": "adjust.exposure",
+                    "v": 1,
+                    "params": { "ev": 0.0 },
+                    "inputs": [{ "from": "node", "id": 1 }],
+                    "seed": "2",
+                    "enabled": true,
+                    "meta": { "role": "shape" }
+                }
+            ],
+            "outputs": [{
+                "id": 0,
+                "from": { "from": "node", "id": 2 },
+                "format": { "type": "keep" },
+                "expand": { "type": "one" }
+            }],
+            "nextId": 3
+        });
+        let g6 = load(&serde_json::to_vec(&v6_text_shape).unwrap()).unwrap();
+        assert_eq!(
+            g6.nodes[0].meta.as_ref().and_then(|m| m.role),
+            Some(LayerRole::Text)
+        );
+        assert_eq!(
+            g6.nodes[1].meta.as_ref().and_then(|m| m.role),
+            Some(LayerRole::Shape)
+        );
     }
 }

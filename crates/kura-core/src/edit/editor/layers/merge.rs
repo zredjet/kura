@@ -658,7 +658,8 @@ fn render_subgraph_full(
         .map_err(|issues| {
             EditorError::from_engine("結合用の計画を作れません", EngineError::Invalid(issues))
         })?;
-    let sub_fp_inputs = plan_inputs(&sub_plan, &st.inputs);
+    let head_inputs = st.fingerprinted_inputs_for(st.session.head());
+    let sub_fp_inputs = plan_inputs(&sub_plan, &head_inputs);
     let spec = EstimateSpec::new(0).all_inputs(&sub_plan, Source::Held);
     if let Err(e) = editor.runtime.admit_preview(
         &sub_plan,

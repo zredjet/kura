@@ -1198,6 +1198,8 @@ export const ja = {
         adjustment: '調整レイヤー',
         isolatedGroup: 'グループ',
         passThroughGroup: 'グループ',
+        text: '文字レイヤー',
+        shape: '図形レイヤー',
       },
       eyebrows: {
         adjustment: '調整レイヤー',
@@ -1205,6 +1207,8 @@ export const ja = {
         pixel: '画素レイヤー',
         image: '画像レイヤー',
         group: 'グループ',
+        text: '文字レイヤー',
+        shape: '図形レイヤー',
       },
       floatingEditorLabel: 'レイヤーの調整とマスクを編集',
       closeFloatingEditor: '編集面を閉じる',

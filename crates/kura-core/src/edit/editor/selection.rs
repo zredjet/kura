@@ -2104,7 +2104,8 @@ pub(super) fn ensure_downstream_identity_for_layer(
         };
         if pl.kind == super::layers::LayerKind::IsolatedGroup
             && matches!(cur_chain, super::layers::ChainTarget::Group(gid) if gid == pid)
-            && (pl.offset != (IPoint { x: 0, y: 0 }) || pl.has_branch_transform())
+            && (pl.body_offset().is_ok_and(|o| o != IPoint { x: 0, y: 0 })
+                || pl.has_branch_transform())
         {
             return Err(EditorError::Invalid {
                 message: non_identity_msg.into(),
@@ -4091,8 +4092,9 @@ pub(super) fn transform_selected_pixels(
                 "このレイヤーの選択部分を変形できません",
                 "後ろに大きさや向きを変える操作があるため、キャンバス座標から選択部分を変形できません",
             )?;
-            let mut ox = layer.offset.x;
-            let mut oy = layer.offset.y;
+            let body_off = layer.body_offset()?;
+            let mut ox = body_off.x;
+            let mut oy = body_off.y;
             let mut cur_chain = layer.chain;
             let mut cur_parent = layer.parent;
             let mut hops = 0usize;
@@ -4113,14 +4115,15 @@ pub(super) fn transform_selected_pixels(
                                 issues: Vec::new(),
                             });
                         }
+                        let p_off = pl.body_offset()?;
                         ox = ox
-                            .checked_add(pl.offset.x)
+                            .checked_add(p_off.x)
                             .ok_or_else(|| EditorError::Invalid {
                                 message: "オフセット座標が範囲外です".into(),
                                 issues: Vec::new(),
                             })?;
                         oy = oy
-                            .checked_add(pl.offset.y)
+                            .checked_add(p_off.y)
                             .ok_or_else(|| EditorError::Invalid {
                                 message: "オフセット座標が範囲外です".into(),
                                 issues: Vec::new(),
@@ -4134,10 +4137,12 @@ pub(super) fn transform_selected_pixels(
             }
 
             let prev = layer
-                .branch_tail
+                .content_tail
+                .or(layer.branch_tail)
                 .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
             let (cons_node, cons_port) = layer
-                .branch_consumer
+                .content_consumer
+                .or(layer.branch_consumer)
                 .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
             let prev_shape = super::histogram::port_shape(&head_plan, &head_shapes, prev)
                 .ok_or_else(|| EditorError::Failed("レイヤーの枝出力の形がありません".into()))?;
