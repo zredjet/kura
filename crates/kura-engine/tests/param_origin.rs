@@ -37,7 +37,8 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         | ParamKind::FixedRect
         | ParamKind::FixedPath
         | ParamKind::MaskStrokes
-        | ParamKind::LiquifyStrokes => Some(Origin::Source),
+        | ParamKind::LiquifyStrokes
+        | ParamKind::PreviewPad => Some(Origin::Source),
         ParamKind::Int { .. } if spec.unit == Unit::Samples => Some(Origin::Source),
         ParamKind::Point if FREE_POINTS.contains(&(op, spec.key)) => Some(Origin::Free),
         ParamKind::Point => Some(Origin::Source),
@@ -55,7 +56,8 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         | ParamKind::VectorFill
         | ParamKind::TextStroke
         | ParamKind::ShapeSpec
-        | ParamKind::VectorStroke => Some(Origin::Free),
+        | ParamKind::VectorStroke
+        | ParamKind::LayerEffectSpec => Some(Origin::Free),
         _ => None,
     }
 }

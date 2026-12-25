@@ -386,6 +386,49 @@ describe('表示の条件', () => {
     ).toBe('4 px');
     expect(t.ops['shape.render']?.name).toBe('図形');
   });
+
+  it('レイヤー効果（M25 段 3）：layer.effects は線形追加メニューに出ず、hidden previewPad は非表示、有効な効果を要約できる', () => {
+    const fx = spec('layer.effects');
+    expect(fx.version).toBe(1);
+    expect(fx.signature.inputs.map((i) => i.name)).toEqual(['image']);
+    expect(addableOps('image').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'layer.effects',
+    );
+    expect(addableOps('audio').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'layer.effects',
+    );
+    const pad = param('layer.effects', 'previewPad');
+    expect(pad.hidden).toBe(true);
+    expect(pad.advanced).toBe(true);
+    expect(pad.origin).toBe('source');
+    expect(visibleParams(fx, {}).basic.map((p) => p.key)).toEqual([
+      'stroke',
+      'dropShadow',
+      'outerGlow',
+      'innerGlow',
+    ]);
+    expect(
+      valueSummary('layer.effects', param('layer.effects', 'stroke'), {
+        enabled: true,
+        position: 'outside',
+        width: 4,
+        color: [255, 0, 0, 255],
+        opacity: 100,
+      }),
+    ).toBe('境界線');
+    expect(
+      valueSummary('layer.effects', param('layer.effects', 'dropShadow'), {
+        enabled: false,
+        offsetX: 4,
+        offsetY: 4,
+        blur: 6,
+        spread: 0,
+        color: [0, 0, 0, 255],
+        opacity: 60,
+      }),
+    ).toBeNull();
+    expect(t.ops['layer.effects']?.name).toBe('レイヤー効果');
+  });
 });
 
 describe('足す操作', () => {

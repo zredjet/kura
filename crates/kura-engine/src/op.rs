@@ -118,6 +118,10 @@ pub enum ParamKind {
     ShapeSpec,
     /// ベクター線の設定（`{color, width, align, cap, join, miterLimit, dash, dashOffset}` または `null`。M25 段 2。`shape.render`）。
     VectorStroke,
+    /// レイヤー効果の個別設定（境界線・ドロップシャドウ・外側光彩・内側光彩、または `null`。M25 段 3。`layer.effects`）。
+    LayerEffectSpec,
+    /// プレビュー縮小段パディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。
+    PreviewPad,
 }
 
 /// 引数の単位。
@@ -388,6 +392,10 @@ impl ParamSchema {
                 ParamKind::TextStroke => crate::ops::text::render::text_stroke_out_of_range(v),
                 ParamKind::ShapeSpec => crate::ops::shape::render::shape_spec_out_of_range(v),
                 ParamKind::VectorStroke => crate::ops::shape::render::vector_stroke_out_of_range(v),
+                ParamKind::LayerEffectSpec => {
+                    crate::ops::layer::effects::layer_effect_out_of_range(spec.key, v)
+                }
+                ParamKind::PreviewPad => crate::ops::layer::effects::preview_pad_out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -432,7 +440,10 @@ impl ParamSchema {
                 | ParamKind::IntList { .. }
                 | ParamKind::FontVariations => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
-                ParamKind::TextStroke | ParamKind::VectorStroke => v.is_null() || v.is_object(),
+                ParamKind::TextStroke | ParamKind::VectorStroke | ParamKind::LayerEffectSpec => {
+                    v.is_null() || v.is_object()
+                }
+                ParamKind::PreviewPad => v.is_null() || v.is_array(),
                 ParamKind::VectorFill | ParamKind::ShapeSpec => v.is_object(),
                 ParamKind::Curve
                 | ParamKind::FixedPath

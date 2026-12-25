@@ -563,6 +563,7 @@ fn scaled_params_infer() {
         "image.convert",
         "color.convert",
         "layer.blend",
+        "layer.effects",
         "mask.shape",
         "mask.combine",
         "mask.refine",

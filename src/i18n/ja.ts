@@ -1884,6 +1884,16 @@ export const ja = {
           },
         },
       },
+      'layer.effects': {
+        name: 'レイヤー効果',
+        params: {
+          stroke: '境界線',
+          dropShadow: 'ドロップシャドウ',
+          outerGlow: '外側光彩',
+          innerGlow: '内側光彩',
+          previewPad: 'プレビュー余白',
+        },
+      },
       'mask.color_range': {
         name: '色域マスク',
         params: {

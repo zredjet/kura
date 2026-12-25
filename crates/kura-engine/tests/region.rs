@@ -245,6 +245,28 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
             json!({ "angle": 45.0, "canvas": "expand", "filter": "lanczos3" }),
             noise(1, 1, PixelFormat::Gray8, 32),
         ),
+        (
+            "layer.effects",
+            json!({
+                "stroke": { "enabled": true, "position": "outside", "width": 6, "color": [255, 60, 40, 255], "opacity": 100 },
+                "dropShadow": { "enabled": true, "offsetX": 140, "offsetY": -120, "blur": 10, "spread": 4, "color": [0, 0, 0, 255], "opacity": 80 },
+                "outerGlow": { "enabled": true, "blur": 8, "spread": 3, "color": [60, 200, 255, 255], "opacity": 65 },
+                "innerGlow": { "enabled": true, "blur": 6, "choke": 2, "color": [255, 230, 120, 255], "opacity": 75 },
+                "previewPad": null
+            }),
+            noise(300, 270, PixelFormat::Rgba8, 33),
+        ),
+        (
+            "layer.effects",
+            json!({
+                "stroke": { "enabled": true, "position": "center", "width": 5, "color": [40, 220, 120, 255], "opacity": 90 },
+                "dropShadow": { "enabled": true, "offsetX": -180, "offsetY": 160, "blur": 1, "spread": 3, "color": [10, 20, 50, 255], "opacity": 85 },
+                "outerGlow": null,
+                "innerGlow": { "enabled": true, "blur": 5, "choke": 0, "color": [255, 255, 255, 255], "opacity": 80 },
+                "previewPad": null
+            }),
+            noise(280, 265, PixelFormat::Rgb8, 34),
+        ),
     ];
     for (id, params, make) in extra {
         let v = engine.registry().current_version(id).unwrap();
@@ -1698,6 +1720,7 @@ fn region_declarations_match_the_implementation() {
             "image.transform",
             "image.warp",
             "layer.blend",
+            "layer.effects",
             "mask.color_range",
             "mask.combine",
             "mask.erase",
