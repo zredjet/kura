@@ -19,6 +19,7 @@ import type {
 import type { EditorDoc } from '../editorStore';
 import { opName, summarizeNode } from '../opsCatalog';
 import { findLayer, isLayerDocument } from './layerTransform';
+import { parseTextRenderParams, textLayerExcerpt } from './textParams';
 
 const t = ja.editor;
 
@@ -68,7 +69,7 @@ export function chainItemsOf(
     .sort((a, b) => a.indexInChain - b.indexInChain);
 }
 
-/** レイヤーの表示名（ユーザ指定名 → 調整の操作名 → 種別既定名）。 */
+/** レイヤーの表示名（ユーザ指定名 → 調整の操作名 → 文字の先頭行 → 種別既定名）。 */
 export function layerDisplayName(layer: EditLayerSummaryDto, doc?: EditorDoc): string {
   const custom = layer.name?.trim();
   if (custom) return custom;
@@ -76,10 +77,14 @@ export function layerDisplayName(layer: EditLayerSummaryDto, doc?: EditorDoc): s
     const op = layer.opName ?? (layer.opNode !== null ? doc?.nodes[layer.opNode]?.op : null);
     if (op) return opName(op);
   }
+  if (layer.kind === 'text' && layer.textNode != null) {
+    const excerpt = textLayerExcerpt(doc?.nodes[layer.textNode]?.params);
+    if (excerpt) return excerpt;
+  }
   return t.layers.defaultNames[layer.kind];
 }
 
-/** レイヤー行 2 行目の簡潔な補助情報（合成モード・不透明度・調整要約など）。 */
+/** レイヤー行 2 行目の簡潔な補助情報（合成モード・不透明度・調整要約・文字サイズなど）。 */
 export function layerMetaSummary(layer: EditLayerSummaryDto, doc: EditorDoc): string {
   const parts: string[] = [];
   if (layer.kind === 'passThroughGroup') {
@@ -96,6 +101,12 @@ export function layerMetaSummary(layer: EditLayerSummaryDto, doc: EditorDoc): st
     if (node) {
       const sum = summarizeNode(node);
       if (sum) parts.push(sum);
+    }
+  } else if (layer.kind === 'text' && layer.textNode != null) {
+    const node = doc.nodes[layer.textNode];
+    if (node) {
+      const parsed = parseTextRenderParams(node.params);
+      parts.push(`${Math.round(parsed.fontSize)}px`);
     }
   }
   return parts.join(' · ');

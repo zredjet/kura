@@ -142,18 +142,20 @@ export function ImageTools() {
   const freeTransform = useImageStore((s) => s.freeTransform);
   const perspective = useImageStore((s) => s.perspective);
   const liquifyStreaming = useImageStore((s) => s.liquifyStreaming);
+  const textEdit = useImageStore((s) => s.textEdit);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const open = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
   const hasSelected = useEditorStore((s) => s.selected !== null && s.doc.nodes[s.selected] != null);
-  // C4 / M24: 切り抜き・自由変形／ワープ・遠近の補正・ゆがみ中・WB スポイト待機中は比較ボタンを無効化する
+  // C4 / M24 / M25: 切り抜き・自由変形／ワープ・遠近の補正・ゆがみ中・インライン文字編集中・WB スポイト待機中は比較ボタンを無効化する
   const compareBaseDisabled =
     !open ||
     crop !== null ||
     freeTransform !== null ||
     perspective !== null ||
     liquifyStreaming ||
+    textEdit !== null ||
     wbPick !== null;
   const activeHold = compare && compare.source !== 'wbPick' ? compare.mode : null;
 

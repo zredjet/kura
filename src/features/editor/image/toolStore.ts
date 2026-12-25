@@ -25,6 +25,26 @@ import {
 } from '../../../lib/paint';
 import type { LiquifySubtool, LiquifyTwirlDir } from './liquifyStream';
 import type { Blend, PaintColor } from './stroke';
+import {
+  DEFAULT_TEXT_PARAMS,
+  TEXT_ALIGNS,
+  TEXT_FACE_INDEX_MAX,
+  TEXT_FONT_SIZE_MAX,
+  TEXT_FONT_SIZE_MIN,
+  TEXT_LAYOUT_MODES,
+  TEXT_LETTER_SPACING_MAX,
+  TEXT_LETTER_SPACING_MIN,
+  TEXT_LINE_HEIGHT_MAX,
+  TEXT_LINE_HEIGHT_MIN,
+  TEXT_STROKE_WIDTH_MAX,
+  TEXT_STROKE_WIDTH_MIN,
+  TEXT_WRITING_MODES,
+  type TextAlign,
+  type TextLayoutMode,
+  type TextWritingMode,
+  VECTOR_STROKE_JOINS,
+  type VectorStrokeJoin,
+} from './textParams';
 
 /** 選択範囲の道具（M21 段 5）。 */
 export type SelectionTool =
@@ -56,23 +76,35 @@ export const SELECTION_TOOL_GROUPS: Readonly<Record<SelectionToolGroup, readonly
     colorBrush: ['selectWand', 'selectColorRange', 'selectBrush'],
   };
 
-/** 移動・変形組の道具（M24 段 5）。 */
-export type TransformGroupTool = 'move' | 'freeTransform' | 'warp' | 'liquify';
+/** 移動・変形・ナビ組の道具（M25 案 R-A1：`手のひら (H)` を枠 1 へ統合）。 */
+export type TransformGroupTool = 'move' | 'hand' | 'freeTransform' | 'warp' | 'liquify';
 /** 切り抜き・遠近組の道具（M24 段 5）。 */
 export type CropPerspectiveGroupTool = 'crop' | 'perspective';
-/** ブラシ組の道具（M23 段 5）。 */
+/** ブラシ組の道具（M23 段 5・M25 で `pen` は「ドットペン」へ名称統一）。 */
 export type BrushGroupTool = 'softBrush' | 'pen';
 /** 塗り・グラデーション組の道具（M23 段 5）。 */
 export type PaintFillGroupTool = 'fill' | 'gradient';
-/** 修復・スタンプ組の道具（M23 段 5）。 */
+/** 修復・スタンプ亜群の道具（M25 案 R-A1 で修正・修復組へ 3 群統合）。 */
 export type HealStampGroupTool = 'spotHeal' | 'healBrush' | 'cloneStamp';
-/** 修正ブラシ組の道具（M23 段 5）。 */
+/** 質感・明暗修正亜群の道具。 */
 export type RetouchGroupTool = 'smudge' | 'blur' | 'sharpen' | 'dodge' | 'burn' | 'sponge';
-/** 修復・スタンプ・修正の 9 道具。 */
+/** 修正・修復組の全 9 道具（修復 3・質感 3・明暗彩度 3）。 */
 export type AnyRetouchTool = HealStampGroupTool | RetouchGroupTool;
+/** 図形 7 種の道具（U / ⇧U。M25 段 5）。 */
+export type ShapeTool =
+  | 'shapeRect'
+  | 'shapeRoundedRect'
+  | 'shapeEllipse'
+  | 'shapePolygon'
+  | 'shapeStar'
+  | 'shapeLine'
+  | 'shapeArrow';
+/** 図形・パス組の道具（図形 7 種＋ベクターペン P。M25 段 5）。 */
+export type VectorGroupTool = ShapeTool | 'vectorPen';
 
 export const TRANSFORM_GROUP_TOOLS: readonly TransformGroupTool[] = [
   'move',
+  'hand',
   'freeTransform',
   'warp',
   'liquify',
@@ -98,16 +130,26 @@ export const ALL_RETOUCH_TOOLS: readonly AnyRetouchTool[] = [
   ...HEAL_STAMP_GROUP_TOOLS,
   ...RETOUCH_GROUP_TOOLS,
 ];
+export const SHAPE_TOOLS: readonly ShapeTool[] = [
+  'shapeRect',
+  'shapeRoundedRect',
+  'shapeEllipse',
+  'shapePolygon',
+  'shapeStar',
+  'shapeLine',
+  'shapeArrow',
+];
+export const VECTOR_GROUP_TOOLS: readonly VectorGroupTool[] = [...SHAPE_TOOLS, 'vectorPen'];
 
-/** 左ツールレールの全 9 組（移動・変形、切り抜き・遠近、選択 3 組、M23 4 組）。 */
+/** 左ツールレールの全 9 組（案 R-A1：移動・変形・ナビ、切り抜き・遠近、選択 3 組、ブラシ、塗り・グラデ、修正・修復 3 群統合、図形・パス）。 */
 export type ToolRailGroup =
   | 'transform'
   | 'cropPerspective'
   | SelectionToolGroup
   | 'brush'
   | 'paintFill'
-  | 'healStamp'
-  | 'retouch';
+  | 'retouch'
+  | 'vector';
 
 export const TOOL_RAIL_GROUPS: Readonly<Record<ToolRailGroup, readonly EditorTool[]>> = {
   transform: TRANSFORM_GROUP_TOOLS,
@@ -117,33 +159,33 @@ export const TOOL_RAIL_GROUPS: Readonly<Record<ToolRailGroup, readonly EditorToo
   colorBrush: SELECTION_TOOL_GROUPS.colorBrush,
   brush: BRUSH_GROUP_TOOLS,
   paintFill: PAINT_FILL_GROUP_TOOLS,
-  healStamp: HEAL_STAMP_GROUP_TOOLS,
-  retouch: RETOUCH_GROUP_TOOLS,
+  retouch: ALL_RETOUCH_TOOLS,
+  vector: VECTOR_GROUP_TOOLS,
 };
 
 /** 道具（切り抜き・自由変形・ワープ・遠近の補正は確定モードのため、保存した設定からは戻さない）。 */
 export type EditorTool =
   | TransformGroupTool
-  | 'hand'
   | CropPerspectiveGroupTool
   | SelectionTool
   | BrushGroupTool
   | 'eraser'
   | PaintFillGroupTool
-  | HealStampGroupTool
-  | RetouchGroupTool
+  | AnyRetouchTool
+  | 'text'
+  | VectorGroupTool
   | 'eyedropper';
 
 export const EDITOR_TOOLS: readonly EditorTool[] = [
   ...TRANSFORM_GROUP_TOOLS,
-  'hand',
   ...CROP_PERSPECTIVE_GROUP_TOOLS,
   ...SELECTION_TOOLS,
   ...BRUSH_GROUP_TOOLS,
   'eraser',
   ...PAINT_FILL_GROUP_TOOLS,
-  ...HEAL_STAMP_GROUP_TOOLS,
-  ...RETOUCH_GROUP_TOOLS,
+  ...ALL_RETOUCH_TOOLS,
+  'text',
+  ...VECTOR_GROUP_TOOLS,
   'eyedropper',
 ];
 
@@ -162,12 +204,22 @@ export function isRetouchTool(tool: EditorTool): tool is AnyRetouchTool {
   return (ALL_RETOUCH_TOOLS as readonly string[]).includes(tool);
 }
 
-/** `Indexed8` 画像で使えない道具（柔らかい筆・グラデーション・修復／修正 9 種。移動・変形道具は自動昇格で有効）か。 */
+/** 道具が図形 7 種のいずれかか。 */
+export function isShapeTool(tool: EditorTool): tool is ShapeTool {
+  return (SHAPE_TOOLS as readonly string[]).includes(tool);
+}
+
+/** 道具が図形・ベクターパス組（図形 7 種またはベクターペン P）か。 */
+export function isVectorTool(tool: EditorTool): tool is VectorGroupTool {
+  return (VECTOR_GROUP_TOOLS as readonly string[]).includes(tool);
+}
+
+/** `Indexed8` 画像で使えない道具（柔らかい筆・グラデーション・修復／修正 9 種。移動・変形・文字・図形は自動昇格で有効）か。 */
 export function isIndexed8UnsupportedTool(tool: EditorTool): boolean {
   return tool === 'softBrush' || tool === 'gradient' || isRetouchTool(tool);
 }
 
-/** 複数フレーム画像（`ValueKind::Frames`）で使えない道具（移動・変形 4 種・遠近の補正・選択 7 種・修復／修正 9 種。切り抜きは有効）か。 */
+/** 複数フレーム画像（`ValueKind::Frames`）で使えない道具（移動・変形 4 種・遠近の補正・選択 7 種・修復／修正 9 種・文字・図形／パス 8 種。手のひら・切り抜きは有効）か。 */
 export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
   return (
     tool === 'move' ||
@@ -176,7 +228,9 @@ export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
     tool === 'liquify' ||
     tool === 'perspective' ||
     isSelectionTool(tool) ||
-    isRetouchTool(tool)
+    isRetouchTool(tool) ||
+    tool === 'text' ||
+    isVectorTool(tool)
   );
 }
 
@@ -198,9 +252,15 @@ export function groupOfTool(tool: EditorTool): ToolRailGroup | null {
   if (sel) return sel;
   if (tool === 'softBrush' || tool === 'pen') return 'brush';
   if (tool === 'fill' || tool === 'gradient') return 'paintFill';
-  if (tool === 'spotHeal' || tool === 'healBrush' || tool === 'cloneStamp') return 'healStamp';
-  if ((RETOUCH_GROUP_TOOLS as readonly string[]).includes(tool)) return 'retouch';
+  if ((ALL_RETOUCH_TOOLS as readonly string[]).includes(tool)) return 'retouch';
+  if ((VECTOR_GROUP_TOOLS as readonly string[]).includes(tool)) return 'vector';
   return null;
+}
+
+/** 図形 7 種の次の道具へ回す（⇧U）。 */
+export function nextShapeTool(current: ShapeTool): ShapeTool {
+  const i = SHAPE_TOOLS.indexOf(current);
+  return SHAPE_TOOLS[(i + 1) % SHAPE_TOOLS.length] ?? SHAPE_TOOLS[0]!;
 }
 
 /** 組の中の次の道具へ回す（⇧M・⇧L・⇧W）。 */
@@ -332,14 +392,14 @@ export interface SelectionGroupMemory {
   colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush';
 }
 
-/** 選択 3 組以外の左レール 6 組の直近記憶（M23 4 組＋M24 2 組）。 */
+/** 選択 3 組以外の左レール 6 組の直近記憶（案 R-A1）。 */
 export interface ToolGroupMemory {
   transform: TransformGroupTool;
   cropPerspective: CropPerspectiveGroupTool;
   brush: BrushGroupTool;
   paintFill: PaintFillGroupTool;
-  healStamp: HealStampGroupTool;
-  retouch: RetouchGroupTool;
+  retouch: AnyRetouchTool;
+  vector: VectorGroupTool;
 }
 
 export interface ToolSettings {
@@ -447,6 +507,36 @@ export interface ToolSettings {
   cloneFlow: number;
   /** コピースタンプの合成モード（整数 15 種）。 */
   cloneBlend: SoftBlendMode;
+  /** 図形 7 種の直近記憶（`U` キーで直前の図形種別へ戻る用。M25 段 5）。 */
+  lastShapeTool: ShapeTool;
+  /** 文字ツールの既定フォント（ライブラリ内アイテム ID。ライブラリ跨ぎの誤参照防止のため localStorage へは永続化しない）。 */
+  textFontItemId: number | null;
+  /** 文字ツールの既定 TTC face 番号（`0..=65535`）。 */
+  textFaceIndex: number;
+  /** 文字ツールの既定サイズ（`1..=2000` px）。 */
+  textSize: number;
+  /** 文字ツールの既定揃え。 */
+  textAlign: TextAlign;
+  /** 文字ツールの既定組み方向。 */
+  textWritingMode: TextWritingMode;
+  /** 文字ツールの既定枠の形。 */
+  textLayout: TextLayoutMode;
+  /** 文字ツールの既定行間倍率（`0.5..=4.0`）。 */
+  textLineHeight: number;
+  /** 文字ツールの既定字間（`-500..=500` px）。 */
+  textLetterSpacing: number;
+  /** 文字ツールの既定下線。 */
+  textUnderline: boolean;
+  /** 文字ツールの既定打消し線。 */
+  textStrikethrough: boolean;
+  /** 文字ツールの既定単色塗り（RGBA8）。 */
+  textColor: [number, number, number, number];
+  /** 文字ツールの既定縁取り幅（`0..=200` px、`0` はなし）。 */
+  textStrokeWidth: number;
+  /** 文字ツールの既定縁取り色（RGBA8）。 */
+  textStrokeColor: [number, number, number, number];
+  /** 文字ツールの既定縁取り角形状。 */
+  textStrokeJoin: VectorStrokeJoin;
 }
 
 interface ToolState extends ToolSettings {
@@ -511,6 +601,19 @@ interface ToolState extends ToolSettings {
   setCloneAligned: (aligned: boolean) => void;
   setCloneFlow: (flow: number) => void;
   setCloneBlend: (blend: SoftBlendMode) => void;
+  setTextFont: (itemId: number | null, faceIndex?: number) => void;
+  setTextSize: (size: number) => void;
+  setTextAlign: (align: TextAlign) => void;
+  setTextWritingMode: (mode: TextWritingMode) => void;
+  setTextLayout: (layout: TextLayoutMode) => void;
+  setTextLineHeight: (lineHeight: number) => void;
+  setTextLetterSpacing: (letterSpacing: number) => void;
+  setTextUnderline: (underline: boolean) => void;
+  setTextStrikethrough: (strikethrough: boolean) => void;
+  setTextColor: (color: [number, number, number, number]) => void;
+  setTextStrokeWidth: (width: number) => void;
+  setTextStrokeColor: (color: [number, number, number, number]) => void;
+  setTextStrokeJoin: (join: VectorStrokeJoin) => void;
   /** 描いた色を最近の色の先頭に置く（同じ色は 1 つ）。 */
   rememberColor: (color: PaintColor) => void;
   /** 色と最近の色からパレットの番号を捨てる（別の画像を開くとき）。 */
@@ -528,8 +631,8 @@ export const DEFAULT_TOOL_GROUPS: ToolGroupMemory = {
   cropPerspective: 'crop',
   brush: 'softBrush',
   paintFill: 'fill',
-  healStamp: 'spotHeal',
-  retouch: 'smudge',
+  retouch: 'spotHeal',
+  vector: 'shapeRect',
 };
 
 export function defaultGradientStops(
@@ -598,6 +701,21 @@ export const DEFAULT_TOOLS: ToolSettings = {
   cloneAligned: true,
   cloneFlow: 100,
   cloneBlend: 'normal',
+  lastShapeTool: 'shapeRect',
+  textFontItemId: null,
+  textFaceIndex: 0,
+  textSize: DEFAULT_TEXT_PARAMS.fontSize,
+  textAlign: DEFAULT_TEXT_PARAMS.align,
+  textWritingMode: DEFAULT_TEXT_PARAMS.writingMode,
+  textLayout: DEFAULT_TEXT_PARAMS.layout,
+  textLineHeight: DEFAULT_TEXT_PARAMS.lineHeight,
+  textLetterSpacing: DEFAULT_TEXT_PARAMS.letterSpacing,
+  textUnderline: DEFAULT_TEXT_PARAMS.underline,
+  textStrikethrough: DEFAULT_TEXT_PARAMS.strikethrough,
+  textColor: [255, 255, 255, 255],
+  textStrokeWidth: 0,
+  textStrokeColor: [0, 0, 0, 255],
+  textStrokeJoin: 'round',
 };
 
 function clampInt(v: number, lo: number, hi: number): number {
@@ -679,7 +797,12 @@ function parseSelectionGroups(raw: unknown): SelectionGroupMemory {
 function parseToolGroups(raw: unknown): ToolGroupMemory {
   const d = DEFAULT_TOOL_GROUPS;
   if (!raw || typeof raw !== 'object') return { ...d };
-  const r = raw as Partial<Record<keyof ToolGroupMemory, unknown>>;
+  const r = raw as Partial<Record<keyof ToolGroupMemory | 'healStamp', unknown>>;
+  const retouchCandidate = (ALL_RETOUCH_TOOLS as readonly string[]).includes(r.retouch as string)
+    ? (r.retouch as AnyRetouchTool)
+    : (HEAL_STAMP_GROUP_TOOLS as readonly string[]).includes(r.healStamp as string)
+      ? (r.healStamp as HealStampGroupTool)
+      : d.retouch;
   return {
     transform: TRANSFORM_GROUP_TOOLS.includes(r.transform as TransformGroupTool)
       ? (r.transform as TransformGroupTool)
@@ -695,12 +818,10 @@ function parseToolGroups(raw: unknown): ToolGroupMemory {
     paintFill: PAINT_FILL_GROUP_TOOLS.includes(r.paintFill as PaintFillGroupTool)
       ? (r.paintFill as PaintFillGroupTool)
       : d.paintFill,
-    healStamp: HEAL_STAMP_GROUP_TOOLS.includes(r.healStamp as HealStampGroupTool)
-      ? (r.healStamp as HealStampGroupTool)
-      : d.healStamp,
-    retouch: RETOUCH_GROUP_TOOLS.includes(r.retouch as RetouchGroupTool)
-      ? (r.retouch as RetouchGroupTool)
-      : d.retouch,
+    retouch: retouchCandidate,
+    vector: VECTOR_GROUP_TOOLS.includes(r.vector as VectorGroupTool)
+      ? (r.vector as VectorGroupTool)
+      : d.vector,
   };
 }
 
@@ -737,12 +858,13 @@ function rememberToolGroup(groups: ToolGroupMemory, tool: EditorTool): ToolGroup
   if (tool === 'fill' || tool === 'gradient') {
     return groups.paintFill === tool ? groups : { ...groups, paintFill: tool };
   }
-  if (tool === 'spotHeal' || tool === 'healBrush' || tool === 'cloneStamp') {
-    return groups.healStamp === tool ? groups : { ...groups, healStamp: tool };
-  }
-  if ((RETOUCH_GROUP_TOOLS as readonly string[]).includes(tool)) {
-    const rt = tool as RetouchGroupTool;
+  if ((ALL_RETOUCH_TOOLS as readonly string[]).includes(tool)) {
+    const rt = tool as AnyRetouchTool;
     return groups.retouch === rt ? groups : { ...groups, retouch: rt };
+  }
+  if ((VECTOR_GROUP_TOOLS as readonly string[]).includes(tool)) {
+    const vt = tool as VectorGroupTool;
+    return groups.vector === vt ? groups : { ...groups, vector: vt };
   }
   return groups;
 }
@@ -919,6 +1041,53 @@ export function parseSettings(text: string | null): ToolSettings {
     liquifyFilter: LIQUIFY_FILTERS.includes(r.liquifyFilter as 'lanczos3' | 'bilinear')
       ? (r.liquifyFilter as 'lanczos3' | 'bilinear')
       : d.liquifyFilter,
+    lastShapeTool: isShapeTool(tool)
+      ? tool
+      : SHAPE_TOOLS.includes(r.lastShapeTool as ShapeTool)
+        ? (r.lastShapeTool as ShapeTool)
+        : d.lastShapeTool,
+    // ライブラリ内アイテム ID と対の faceIndex はライブラリごとに違うため保存・復元しない（M25 段 5）
+    textFontItemId: null,
+    textFaceIndex: 0,
+    textSize:
+      typeof r.textSize === 'number'
+        ? clampInt(r.textSize, TEXT_FONT_SIZE_MIN, TEXT_FONT_SIZE_MAX)
+        : d.textSize,
+    textAlign: TEXT_ALIGNS.includes(r.textAlign as TextAlign)
+      ? (r.textAlign as TextAlign)
+      : d.textAlign,
+    textWritingMode: TEXT_WRITING_MODES.includes(r.textWritingMode as TextWritingMode)
+      ? (r.textWritingMode as TextWritingMode)
+      : d.textWritingMode,
+    textLayout: TEXT_LAYOUT_MODES.includes(r.textLayout as TextLayoutMode)
+      ? (r.textLayout as TextLayoutMode)
+      : d.textLayout,
+    textLineHeight:
+      typeof r.textLineHeight === 'number' && Number.isFinite(r.textLineHeight)
+        ? Math.min(TEXT_LINE_HEIGHT_MAX, Math.max(TEXT_LINE_HEIGHT_MIN, r.textLineHeight))
+        : d.textLineHeight,
+    textLetterSpacing:
+      typeof r.textLetterSpacing === 'number' && Number.isFinite(r.textLetterSpacing)
+        ? Math.min(TEXT_LETTER_SPACING_MAX, Math.max(TEXT_LETTER_SPACING_MIN, r.textLetterSpacing))
+        : d.textLetterSpacing,
+    textUnderline: typeof r.textUnderline === 'boolean' ? r.textUnderline : d.textUnderline,
+    textStrikethrough:
+      typeof r.textStrikethrough === 'boolean' ? r.textStrikethrough : d.textStrikethrough,
+    textColor:
+      Array.isArray(r.textColor) && r.textColor.length === 4
+        ? (r.textColor.map(byte) as [number, number, number, number])
+        : [...d.textColor],
+    textStrokeWidth:
+      typeof r.textStrokeWidth === 'number' && Number.isFinite(r.textStrokeWidth)
+        ? Math.min(TEXT_STROKE_WIDTH_MAX, Math.max(TEXT_STROKE_WIDTH_MIN, r.textStrokeWidth))
+        : d.textStrokeWidth,
+    textStrokeColor:
+      Array.isArray(r.textStrokeColor) && r.textStrokeColor.length === 4
+        ? (r.textStrokeColor.map(byte) as [number, number, number, number])
+        : [...d.textStrokeColor],
+    textStrokeJoin: VECTOR_STROKE_JOINS.includes(r.textStrokeJoin as VectorStrokeJoin)
+      ? (r.textStrokeJoin as VectorStrokeJoin)
+      : d.textStrokeJoin,
   };
 }
 
@@ -993,6 +1162,22 @@ function save(s: ToolSettings): void {
       cloneAligned: s.cloneAligned,
       cloneFlow: s.cloneFlow,
       cloneBlend: s.cloneBlend,
+      lastShapeTool: s.lastShapeTool,
+      // ライブラリ内アイテム ID と対の faceIndex はライブラリごとに違うので保存しない
+      textFontItemId: null,
+      textFaceIndex: 0,
+      textSize: s.textSize,
+      textAlign: s.textAlign,
+      textWritingMode: s.textWritingMode,
+      textLayout: s.textLayout,
+      textLineHeight: s.textLineHeight,
+      textLetterSpacing: s.textLetterSpacing,
+      textUnderline: s.textUnderline,
+      textStrikethrough: s.textStrikethrough,
+      textColor: [...s.textColor],
+      textStrokeWidth: s.textStrokeWidth,
+      textStrokeColor: [...s.textStrokeColor],
+      textStrokeJoin: s.textStrokeJoin,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
   } catch {
@@ -1012,6 +1197,7 @@ export const useToolStore = create<ToolState>((set, get) => {
         tool,
         selectionGroups: rememberSelectionGroupTool(get().selectionGroups, tool),
         toolGroups: rememberToolGroup(get().toolGroups, tool),
+        ...(isShapeTool(tool) ? { lastShapeTool: tool } : {}),
       }),
     applyDefaultBrushForImage: (pixelArt, format) => {
       const indexed = format === 'indexed8';
@@ -1119,6 +1305,45 @@ export const useToolStore = create<ToolState>((set, get) => {
     setCloneAligned: (cloneAligned) => update({ cloneAligned }),
     setCloneFlow: (cloneFlow) => update({ cloneFlow: clampInt(cloneFlow, 1, 100) }),
     setCloneBlend: (cloneBlend) => update({ cloneBlend }),
+    setTextFont: (textFontItemId, faceIndex) =>
+      update({
+        textFontItemId,
+        ...(faceIndex !== undefined
+          ? { textFaceIndex: clampInt(faceIndex, 0, TEXT_FACE_INDEX_MAX) }
+          : {}),
+      }),
+    setTextSize: (textSize) =>
+      update({
+        textSize: Number.isFinite(textSize)
+          ? Math.min(TEXT_FONT_SIZE_MAX, Math.max(TEXT_FONT_SIZE_MIN, Math.round(textSize)))
+          : DEFAULT_TEXT_PARAMS.fontSize,
+      }),
+    setTextAlign: (textAlign) => update({ textAlign }),
+    setTextWritingMode: (textWritingMode) => update({ textWritingMode }),
+    setTextLayout: (textLayout) => update({ textLayout }),
+    setTextLineHeight: (textLineHeight) =>
+      update({
+        textLineHeight: Number.isFinite(textLineHeight)
+          ? Math.min(TEXT_LINE_HEIGHT_MAX, Math.max(TEXT_LINE_HEIGHT_MIN, textLineHeight))
+          : DEFAULT_TEXT_PARAMS.lineHeight,
+      }),
+    setTextLetterSpacing: (textLetterSpacing) =>
+      update({
+        textLetterSpacing: Number.isFinite(textLetterSpacing)
+          ? Math.min(TEXT_LETTER_SPACING_MAX, Math.max(TEXT_LETTER_SPACING_MIN, textLetterSpacing))
+          : 0,
+      }),
+    setTextUnderline: (textUnderline) => update({ textUnderline }),
+    setTextStrikethrough: (textStrikethrough) => update({ textStrikethrough }),
+    setTextColor: (textColor) => update({ textColor: [...textColor] }),
+    setTextStrokeWidth: (textStrokeWidth) =>
+      update({
+        textStrokeWidth: Number.isFinite(textStrokeWidth)
+          ? Math.min(TEXT_STROKE_WIDTH_MAX, Math.max(TEXT_STROKE_WIDTH_MIN, textStrokeWidth))
+          : 0,
+      }),
+    setTextStrokeColor: (textStrokeColor) => update({ textStrokeColor: [...textStrokeColor] }),
+    setTextStrokeJoin: (textStrokeJoin) => update({ textStrokeJoin }),
     rememberColor: (color) => update({ recent: pushRecent(get().recent, color) }),
     forgetPaletteIndexes: () => {
       const { color, recent } = get();

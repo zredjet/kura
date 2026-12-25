@@ -497,9 +497,16 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
     // 複数フレーム（非ドット絵）を開いたとき移動ツールは自動で既定の softBrush に戻る
     expect(useToolStore.getState().tool).toBe('softBrush');
     rerender(<ImageToolRail />);
+    // 案 R-A1：複数フレーム時は枠 1 は手のひら (H) へフォールバックし、メニュー内の「移動」を個別無効化
     const moveBtn = container.querySelectorAll('[data-editor-rail] button')[0]!;
-    expect(moveBtn).toBeDisabled();
-    expect(moveBtn).toHaveAttribute('title', t.transform.framesUnavailable);
+    expect(moveBtn).not.toBeDisabled();
+    expect(moveBtn.getAttribute('aria-label')).toContain(t.toolNames.hand);
+    fireEvent.contextMenu(moveBtn);
+    const tfMenu = screen.getByRole('menu', { name: t.toolGroups.transform });
+    const moveItem = within(tfMenu).getByRole('menuitemradio', { name: /移動/ });
+    expect(moveItem).toBeDisabled();
+    expect(moveItem).toHaveAttribute('title', t.layers.framesMoveUnavailable);
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     act(() => {
       const e = new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true });

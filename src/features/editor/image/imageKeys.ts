@@ -35,24 +35,29 @@ import {
   activatePaintFillGroup,
   activateRetouchSubgroup,
   activateSelectionToolGroup,
+  activateVectorShapeTool,
   addPixelLayer,
   applySelectionErase,
   cancelCrop,
   cancelFreeTransform,
   cancelFreeTransformDrag,
   cancelGradientDrag,
+  cancelLayerTextPreview,
   cancelLayerTransformDrag,
   cancelLiquifyStream,
   cancelPerspective,
   cancelPerspectiveDrag,
   cancelRetouchStream,
   cancelSelectionDraft,
+  cancelTextBoxDrag,
+  cancelTextEdit,
   cancelWhiteBalancePick,
   canUseEraser,
   clearNodeMaskOverlay,
   clearSelection,
   closeFloatingEditor,
   commitSelectionPolygon,
+  commitTextEdit,
   confirmCrop,
   confirmFreeTransform,
   confirmPerspective,
@@ -76,6 +81,7 @@ import {
   selectTool,
   setSourcePickMode,
   setTemporaryTool,
+  setTextDragBox,
   startCompare,
   startFreeTransformFromShortcut,
   stepEditorFrame,
@@ -92,16 +98,24 @@ import {
 import {
   type EditorTool,
   isM23SoftBrushTool,
+  isMultiFrameUnsupportedTool,
   isPixelBrushTool,
   type SelectionToolGroup,
   useToolStore,
 } from './toolStore';
+
+function focusEditorStage(): void {
+  if (typeof document === 'undefined') return;
+  document.querySelector<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
+}
 
 const SINGLE_TOOL_KEYS: Record<string, EditorTool> = {
   v: 'move',
   y: 'liquify',
   e: 'eraser',
   s: 'cloneStamp',
+  t: 'text',
+  p: 'vectorPen',
   i: 'eyedropper',
   h: 'hand',
 };
@@ -153,6 +167,30 @@ function meta(e: KeyboardEvent, key: string): boolean {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const multiFrame = isMultiFrameImage(s.view, es.source);
+
+  // インライン文字編集中：⌘Enter で確定、その他のレイヤー／変形系 ⌘ ショートカットを遮断
+  if (s.textEdit !== null) {
+    if (!e.altKey && !e.shiftKey && key === 'Enter') {
+      commitTextEdit();
+      focusEditorStage();
+      return true;
+    }
+    if (!e.altKey && (key === 'a' || e.code === 'KeyA') && !e.shiftKey) {
+      return selectAllImage();
+    }
+    if (
+      key === 'ArrowUp' ||
+      key === 'ArrowDown' ||
+      e.code === 'KeyG' ||
+      e.code === 'KeyJ' ||
+      e.code === 'KeyN' ||
+      e.code === 'KeyT' ||
+      e.code === 'KeyD' ||
+      (e.code === 'KeyI' && e.shiftKey)
+    ) {
+      return true;
+    }
+  }
 
   // ⌥⌘↑ / ⌥⌘↓：レイヤータブ表示中は前面（↑）／背面（↓）へ 1 段移動
   if (e.altKey && !e.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
@@ -258,9 +296,20 @@ export function isCompareHoldKeyUp(e: KeyboardEvent): boolean {
  */
 function preDown(e: KeyboardEvent): boolean {
   const s = useImageStore.getState();
+  if (
+    s.textEdit !== null &&
+    (e.metaKey || e.ctrlKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key === 'Enter'
+  ) {
+    commitTextEdit();
+    focusEditorStage();
+    return true;
+  }
   if (!e.metaKey && !e.ctrlKey && !e.altKey) {
     if (e.key === 'Escape') {
-      // design.md §6：比較中 → 作成中パス／グラデ／ドラッグ → 描画 → WB スポイトの順で解除
+      // design.md §6：比較中 → 作成中パス／グラデ／ドラッグ → 文字編集 → 描画 → WB スポイトの順で解除
       if (s.compare && s.compare.source !== 'wbPick') {
         stopCompare();
         return true;
@@ -279,6 +328,20 @@ function preDown(e: KeyboardEvent): boolean {
         return true;
       }
       if (cancelPerspectiveDrag()) {
+        return true;
+      }
+      if (cancelTextBoxDrag()) {
+        return true;
+      }
+      if (s.textDragBox) {
+        setTextDragBox(null);
+        return true;
+      }
+      if (s.textEdit && cancelTextEdit()) {
+        focusEditorStage();
+        return true;
+      }
+      if (cancelLayerTextPreview()) {
         return true;
       }
       if (s.drawing && strokeCancel()) {
@@ -329,6 +392,8 @@ function preDown(e: KeyboardEvent): boolean {
     s.crop ||
     s.freeTransform !== null ||
     s.perspective !== null ||
+    s.textEdit !== null ||
+    s.textDragBox !== null ||
     s.drawing ||
     s.retouchStreaming ||
     s.liquifyStreaming ||
@@ -356,6 +421,25 @@ function preDown(e: KeyboardEvent): boolean {
 /** ⌘・⌃ のないキー。 */
 function down(e: KeyboardEvent, key: string): boolean | null {
   const s = useImageStore.getState();
+  // インライン文字編集セッション有効中：フォーカスが一時的に textarea 外にあっても
+  // 単文字ツール切替（V/H/B/E/T/U/P/Q/\ 等）・Space 手のひら・矢印移動・⌫ レイヤー削除を完全に遮断する（M25 段 5）
+  if (s.textEdit !== null) {
+    if (key === 'Escape') {
+      if (cancelTextBoxDrag()) return true;
+      cancelTextEdit();
+      focusEditorStage();
+      return true;
+    }
+    if (key === 'Tab') return false;
+    if (
+      (key === 'Enter' || key === ' ') &&
+      e.target instanceof HTMLElement &&
+      e.target.closest('button, a[href], [role="button"], [role="tab"]') !== null
+    ) {
+      return false;
+    }
+    return true;
+  }
   // 多角形選択の入力中：↵ で確定・⌫ で直前 1 点戻し（優先順位②）・esc で中止
   if (s.selectionDraft?.kind === 'polygon') {
     if (key === 'Enter') {
@@ -436,6 +520,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       s.retouchStreaming ||
       s.liquifyStreaming ||
       s.gradientDraft !== null ||
+      s.textDragBox !== null ||
       isDraggingSelectionDraft(s.selectionDraft)
     ) {
       return true;
@@ -526,14 +611,20 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
 
-  // 単体ツールキー（V・Y・E・S・I・H）
+  // M25 図形 7 種ショートカット（U：直近図形、⇧U：7 種巡回。isReplayed は上で除外済み）
+  if (key === 'u') {
+    activateVectorShapeTool(e.shiftKey);
+    return true;
+  }
+
+  // 単体ツールキー（V・Y・E・S・T・P・I・H）
   const tool = SINGLE_TOOL_KEYS[key];
   if (tool && !e.shiftKey) {
     if (useEditorStore.getState().phase === 'open') {
       selectTool(tool);
     } else if (
       !(tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) &&
-      ((tool !== 'move' && tool !== 'liquify' && tool !== 'cloneStamp') ||
+      (!isMultiFrameUnsupportedTool(tool) ||
         !isMultiFrameImage(s.view, useEditorStore.getState().source))
     ) {
       useToolStore.getState().setTool(tool);
@@ -645,6 +736,16 @@ export const IMAGE_KEYS: EditorKindKeys = {
     if (cancelLayerTransformDrag()) return true;
     if (cancelFreeTransformDrag()) return true;
     if (cancelPerspectiveDrag()) return true;
+    if (cancelTextBoxDrag()) return true;
+    if (s.textDragBox) {
+      setTextDragBox(null);
+      return true;
+    }
+    if (cancelTextEdit()) {
+      focusEditorStage();
+      return true;
+    }
+    if (cancelLayerTextPreview()) return true;
     if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
     if (s.crop) {

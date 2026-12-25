@@ -2793,6 +2793,9 @@ pub struct EditLayerSummaryDto {
     /// 文字レイヤーのアンカー基準原点 `[originX, originY]`（M25 段 4）。
     #[specta(optional)]
     pub text_origin: Option<[i64; 2]>,
+    /// 文字レイヤーが参照する固定フォント群 `[主フォント, 補助1..=7]` の BLAKE3 16 進ハッシュ列（M25 段 5）。
+    #[specta(optional)]
+    pub text_font_hashes: Option<Vec<String>>,
     /// 図形レイヤーの切り出し原点 `[originX, originY]`（M25 段 4）。
     #[specta(optional)]
     pub shape_origin: Option<[i64; 2]>,
@@ -2844,6 +2847,7 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             effects_enabled: l.effects_enabled,
             effects_pad: l.effects_pad,
             text_origin: l.text_origin,
+            text_font_hashes: l.text_font_hashes,
             shape_origin: l.shape_origin,
             has_downstream_transform: l.has_downstream_transform,
         }
@@ -6143,6 +6147,7 @@ mod tests {
             effects_enabled: true,
             effects_pad: Some([4, 2, 12, 14]),
             text_origin: Some([-2, -38]),
+            text_font_hashes: Some(vec!["00".repeat(32)]),
             shape_origin: None,
             has_downstream_transform: false,
         };

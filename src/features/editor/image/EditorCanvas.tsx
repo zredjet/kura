@@ -34,6 +34,7 @@ import {
   commitSelectionPath,
   commitSelectionPolygon,
   commitSelectionRect,
+  commitTextEdit,
   draftShapeRect,
   editorController,
   fillAt,
@@ -42,6 +43,7 @@ import {
   gradientStart,
   healStrokeMove,
   healStrokeStart,
+  hitTestTextLayer,
   isMultiFrameImage,
   liquifyStreamEnd,
   liquifyStreamMove,
@@ -56,8 +58,11 @@ import {
   setEditorPointer,
   setRetouchSource,
   setSelectionDraft,
+  setTextDragBox,
   softStrokeMove,
   softStrokeStart,
+  startInlineTextEditForLayer,
+  startNewInlineTextEdit,
   stopMaskPaintMode,
   strokeCancel,
   strokeEnd,
@@ -69,6 +74,7 @@ import {
 import { isStreamingRetouchTool } from './retouchStream';
 import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
 import { SelectionOverlay } from './SelectionOverlay';
+import { TextInlineOverlay } from './TextInlineOverlay';
 import { TransformOverlay } from './TransformOverlay';
 import { type EditorTool, isBrushCursorTool, isSelectionTool, useToolStore } from './toolStore';
 import { type Insets, screenToImage, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
@@ -267,6 +273,14 @@ export function EditorCanvas() {
   const gradDrag = useRef<{ pointerId: number } | null>(null);
   const retouchDrag = useRef<{ pointerId: number } | null>(null);
   const liquifyDrag = useRef<{ pointerId: number } | null>(null);
+  const textPress = useRef<{
+    pointerId: number;
+    startScreenX: number;
+    startScreenY: number;
+    startImgX: number;
+    startImgY: number;
+    dragged: boolean;
+  } | null>(null);
   const streamBlurCleanup = useRef<(() => void) | null>(null);
   const [panning, setPanning] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
@@ -284,6 +298,10 @@ export function EditorCanvas() {
       if (liquifyDrag.current !== null) {
         liquifyDrag.current = null;
         cancelLiquifyStream();
+      }
+      if (textPress.current !== null) {
+        textPress.current = null;
+        setTextDragBox(null);
       }
       if (retouchDrag.current !== null) {
         retouchDrag.current = null;
@@ -354,6 +372,10 @@ export function EditorCanvas() {
       if (liquifyDrag.current !== null) {
         liquifyDrag.current = null;
         cancelLiquifyStream();
+      }
+      if (textPress.current !== null) {
+        textPress.current = null;
+        setTextDragBox(null);
       }
       streamBlurCleanup.current?.();
       streamBlurCleanup.current = null;
@@ -470,6 +492,11 @@ export function EditorCanvas() {
     }
     if (e.button !== 0 || comparePanOnly) return;
     if (imgState.freeTransform !== null || imgState.perspective !== null) return;
+    // インライン文字編集中に枠外キャンバスをクリックしたら確定して終了する（誤って新規ボックスを連続生成しない）
+    if (imgState.textEdit !== null) {
+      commitTextEdit();
+      return;
+    }
     if (activeWbPick) {
       const controller = editorController();
       const host = hostRef.current;
@@ -631,6 +658,24 @@ export function EditorCanvas() {
         gradDrag.current = { pointerId: e.pointerId };
         e.currentTarget.setPointerCapture(e.pointerId);
       }
+    } else if (now === 'text') {
+      if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
+      const pt = imageFloatOf(e);
+      if (!pt) return;
+      textPress.current = {
+        pointerId: e.pointerId,
+        startScreenX: e.clientX,
+        startScreenY: e.clientY,
+        startImgX: pt[0],
+        startImgY: pt[1],
+        dragged: false,
+      };
+      attachStreamBlur();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // jsdom 許容
+      }
     } else if (now === 'fill') {
       fillAt(p);
     } else if (now === 'eyedropper') {
@@ -710,6 +755,25 @@ export function EditorCanvas() {
       }
       const fp = fixedPointOf(e);
       if (fp) gradientMove(fp, e.shiftKey);
+      return;
+    }
+    if (textPress.current && textPress.current.pointerId === e.pointerId) {
+      const tp = textPress.current;
+      const dist = Math.hypot(e.clientX - tp.startScreenX, e.clientY - tp.startScreenY);
+      if (!tp.dragged && dist >= 4) {
+        tp.dragged = true;
+      }
+      if (tp.dragged) {
+        const pt = imageFloatOf(e);
+        if (pt) {
+          setTextDragBox({
+            startX: tp.startImgX,
+            startY: tp.startImgY,
+            curX: pt[0],
+            curY: pt[1],
+          });
+        }
+      }
       return;
     }
     if (retouchDrag.current && retouchDrag.current.pointerId === e.pointerId) {
@@ -805,6 +869,39 @@ export function EditorCanvas() {
           } else {
             void commitSelectionBrush(draft.mode, draft.brush, draft.points);
           }
+        }
+      }
+      return;
+    }
+    if (textPress.current?.pointerId === e.pointerId) {
+      const tp = textPress.current;
+      textPress.current = null;
+      detachStreamBlur();
+      setTextDragBox(null);
+      if (canceled) return;
+      if (tp.dragged) {
+        const pt = imageFloatOf(e) ?? [tp.startImgX, tp.startImgY];
+        const writingMode = useToolStore.getState().textWritingMode;
+        const x0 = Math.min(tp.startImgX, pt[0]);
+        const y0 = Math.min(tp.startImgY, pt[1]);
+        const rawExtent =
+          writingMode === 'vertical'
+            ? Math.abs(pt[1] - tp.startImgY)
+            : Math.abs(pt[0] - tp.startImgX);
+        startNewInlineTextEdit(
+          { x: Math.round(x0), y: Math.round(y0) },
+          'box',
+          Math.max(24, Math.round(rawExtent)),
+        );
+      } else {
+        const hit = hitTestTextLayer(tp.startImgX, tp.startImgY);
+        if (hit) {
+          startInlineTextEditForLayer(hit.id);
+        } else {
+          startNewInlineTextEdit(
+            { x: Math.round(tp.startImgX), y: Math.round(tp.startImgY) },
+            'point',
+          );
         }
       }
       return;
@@ -968,6 +1065,7 @@ export function EditorCanvas() {
       )}
       <SelectionOverlay />
       <TransformOverlay />
+      <TextInlineOverlay />
       <GradientOverlay />
       <BrushCursorOverlay pointer={cursorPos} panning={panning} />
       <RotateGuideOverlay />

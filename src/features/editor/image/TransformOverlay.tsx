@@ -13,6 +13,7 @@ import {
   isMultiFrameImage,
   previewLayerTransformDrag,
   setEditorPointer,
+  startInlineTextEditForLayer,
   useImageStore,
 } from './imageStore';
 import {
@@ -326,6 +327,14 @@ export function TransformOverlay() {
         onPointerCancel={interactive ? (e) => finish(e, true) : undefined}
         onPointerLeave={() => {
           if (grabRef.current === null && panRef.current === null) setEditorPointer(null);
+        }}
+        onDoubleClick={(e) => {
+          if (target.layer?.kind === 'text') {
+            e.stopPropagation();
+            grabRef.current = null;
+            cancelLayerTransformDrag();
+            startInlineTextEditForLayer(target.layer.id);
+          }
         }}
         onContextMenu={(e) => e.preventDefault()}
       >

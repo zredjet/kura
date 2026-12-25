@@ -439,6 +439,19 @@ pub(crate) fn build_layer_tree(
             let text_origin = l
                 .text_node
                 .and_then(|tid| compute_text_origin(&g, inputs, limits, tid));
+            let text_font_hashes = l.text_node.and_then(|tid| {
+                let tn = g.nodes.iter().find(|n| n.id == tid)?;
+                let mut hashes = Vec::with_capacity(tn.inputs.len());
+                for port in &tn.inputs {
+                    if let PortRef::Input { id } = *port
+                        && let Some(spec) = g.inputs.iter().find(|i| i.id == id)
+                        && let kura_engine::doc::InputRole::Fixed { hash } = spec.role
+                    {
+                        hashes.push(blake3::Hash::from(hash.0).to_hex().to_string());
+                    }
+                }
+                (!hashes.is_empty()).then_some(hashes)
+            });
             let shape_origin = l.shape_node.and_then(|sid| compute_shape_origin(&g, sid));
             LayerSummary {
                 id: l.id,
@@ -481,6 +494,7 @@ pub(crate) fn build_layer_tree(
                 effects_enabled: l.effects_enabled,
                 effects_pad: l.effects_pad,
                 text_origin,
+                text_font_hashes,
                 shape_origin,
                 has_downstream_transform: l.has_branch_transform(),
             }

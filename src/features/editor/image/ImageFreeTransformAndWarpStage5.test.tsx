@@ -478,12 +478,12 @@ describe('M24 段 5：左ツールレール 12 枠組化・空括弧ゼロ・複
       expect(svg).toHaveAttribute('aria-hidden', 'true');
     }
 
-    // 枠 1（移動・変形）を右クリック展開 → 4 項目（移動 V / 自由変形 ⌘T / ワープ [空括弧なし] / ゆがみ Y）
+    // 枠 1（移動・変形・ナビ）を右クリック展開 → 5 項目（移動 V / 手のひら H / 自由変形 ⌘T / ワープ [空括弧なし] / ゆがみ Y）
     const tfBtn = rail.querySelector<HTMLButtonElement>('[data-tool-group="transform"]')!;
     fireEvent.contextMenu(tfBtn);
     const menu = screen.getByRole('menu', { name: t.toolGroups.transform });
     const items = within(menu).getAllByRole('menuitemradio');
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
     const warpItem = within(menu).getByRole('menuitemradio', { name: t.toolNames.warp });
     expect(warpItem.textContent).not.toContain('()');
     expect(warpItem.textContent).not.toContain('（）');
@@ -507,9 +507,18 @@ describe('M24 段 5：左ツールレール 12 枠組化・空括弧ゼロ・複
     const { container, rerender } = render(<ImageToolRail />);
     const rail = container.querySelector('[data-editor-rail]')!;
 
+    // 案 R-A1：複数フレーム時も枠 1 は手のひら (H) を有効維持（他 4 項目は個別無効＋hand へフォールバック）
     const tfBtn = rail.querySelector<HTMLButtonElement>('[data-tool-group="transform"]')!;
-    expect(tfBtn).toBeDisabled();
-    expect(tfBtn).toHaveAttribute('title', t.transform.framesUnavailable);
+    expect(tfBtn).not.toBeDisabled();
+    expect(tfBtn.getAttribute('aria-label')).toContain(t.toolNames.hand);
+    fireEvent.contextMenu(tfBtn);
+    const tfMenu = screen.getByRole('menu', { name: t.toolGroups.transform });
+    expect(within(tfMenu).getByRole('menuitemradio', { name: /手のひら/ })).not.toBeDisabled();
+    expect(within(tfMenu).getByRole('menuitemradio', { name: /移動/ })).toBeDisabled();
+    expect(within(tfMenu).getByRole('menuitemradio', { name: /自由変形/ })).toBeDisabled();
+    expect(within(tfMenu).getByRole('menuitemradio', { name: /^ワープ$/ })).toBeDisabled();
+    expect(within(tfMenu).getByRole('menuitemradio', { name: /ゆがみ/ })).toBeDisabled();
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     // 枠 3 は有効のまま、表示道具は切り抜き（C）へフォールバック
     const cpBtn = rail.querySelector<HTMLButtonElement>('[data-tool-group="cropPerspective"]')!;

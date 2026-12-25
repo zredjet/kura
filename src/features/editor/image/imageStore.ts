@@ -30,6 +30,7 @@ import {
   type EditLayerInterpolationDto,
   type EditLayerMaskInitDto,
   type EditLayerModeDto,
+  type EditLayerSummaryDto,
   type EditLayerTreeDto,
   type EditLiquifyEdgeDto,
   type EditMaskViewDto,
@@ -51,6 +52,7 @@ import {
   sampleEdit,
   selectionOpEdit,
 } from '../../../ipc/edit';
+import type { LibraryFontDto } from '../../../ipc/fonts';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { isIpcError } from '../../../ipc/result';
 import { formatCount } from '../../../lib/format';
@@ -163,6 +165,9 @@ import {
   isMultiFrameUnsupportedTool,
   isRetouchTool,
   isSelectionTool,
+  isShapeTool,
+  isVectorTool,
+  nextShapeTool,
   nextToolInGroup,
   RETOUCH_TEXTURE_TOOLS,
   RETOUCH_TONE_TOOLS,
@@ -171,6 +176,17 @@ import {
   useToolStore,
   type WarpGridSize,
 } from './toolStore';
+import { ensureLibraryFonts, findLibraryFontByHash, useFontCatalogStore } from './fontCatalog';
+import {
+  cloneTextRenderParams,
+  DEFAULT_TEXT_BOX_EXTENT,
+  parseTextRenderParams,
+  sameTextRenderParams,
+  serializeTextRenderParams,
+  TEXT_BOX_EXTENT_MAX,
+  TEXT_BOX_EXTENT_MIN,
+  type TextRenderParams,
+} from './textParams';
 import { fitZoom, formatCanBeTransparent, type Rect } from './viewMath';
 
 const t = ja.editor;
@@ -478,10 +494,73 @@ function readHistogramOpen(): boolean {
 /** 右パネルのタブ（1 枚画像エディタ：レイヤー一覧 ⇔ 操作スタック。M22 段 6）。 */
 export type ImageRightTab = 'layers' | 'ops';
 
-/** 案 L4 フローティング・ガラス編集面の状態（右パネル左隣にドッキング表示。M22 段 6）。 */
+/** 案 L4 フローティング・ガラス編集面の内部タブ種別（M25 段 5 で多タブ拡張）。 */
+export type FloatingEditorTab = 'text' | 'shape' | 'adjust' | 'effects' | 'mask';
+
+/** 案 L4 フローティング・ガラス編集面の状態（右パネル左隣にドッキング表示。M22 段 6・M25 段 5）。 */
 export interface FloatingEditorState {
   layerId: number;
-  tab: 'adjust' | 'mask';
+  tab: FloatingEditorTab;
+}
+
+/** キャンバス上のインライン文字編集セッション状態（M25 段 5）。 */
+export interface TextEditSession {
+  /** 既存文字レイヤー再編集時はその代表ノード ID、新規作成時は確定前 `null`。 */
+  layerId: number | null;
+  /** 新規文字レイヤー作成セッションか。 */
+  isNew: boolean;
+  /** 新規作成時の配置アンカー（キャンバス座標）。 */
+  anchor: EditPointDto;
+  /** 新規作成時の挿入先鎖。 */
+  insertTarget: EditChainTargetDto;
+  insertAt: number | null;
+  /** 現在のローカル `text.render` 引数（0ms 追従）。 */
+  params: TextRenderParams;
+  /** 現在のフォント項目 ID 列 `[主フォント, 補助1..=7]`（既存再編集時に未解決なら空配列可）。 */
+  fontItemIds: number[];
+  /** `[主フォント, 補助1..=7]` の元スロット対応配列（未解決スロットを `null` 保持し `fallbackFaceIndices[i - 1]` と 1:1 対応させる）。 */
+  fontSlots: (number | null)[];
+  /** セッション中にフォント項目 ID 列を明示変更したか（Rust `update_text_layer` の `fontItemIds` 送信判定）。 */
+  fontChanged: boolean;
+  /** セッション開始時の引数スナップショット（未変更 0 手確定・Esc 復元用）。 */
+  initialParams: TextRenderParams;
+  /** セッション開始時のフォント項目 ID 列スナップショット。 */
+  initialFontItemIds: number[];
+  /** セッション開始時のフォントスロット配列スナップショット。 */
+  initialFontSlots: (number | null)[];
+  /** ボックス幅／高さハンドルドラッグ中のロールバック用スナップショット。 */
+  boxDragSnapshot: { boxExtent: number } | null;
+}
+
+/** `T` ツールでボックス文字をドラッグ作成中の仮矩形（キャンバス座標）。 */
+export interface TextDragBoxState {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+}
+
+/** レイヤー種別と状態に応じて案 L4 編集面で利用できるタブ一覧を返す（M25 段 5）。 */
+export function availableFloatingTabs(layer: EditLayerSummaryDto): FloatingEditorTab[] {
+  if (layer.kind === 'text') {
+    return ['text', 'effects', 'mask'];
+  }
+  if (layer.kind === 'shape') {
+    return ['shape', 'effects', 'mask'];
+  }
+  if (layer.kind === 'adjustment') {
+    const tabs: FloatingEditorTab[] = [];
+    if (layer.opNode !== null) tabs.push('adjust');
+    if (layer.hasMask) tabs.push('mask');
+    return tabs;
+  }
+  if (layer.kind === 'passThroughGroup') {
+    return layer.hasMask ? ['mask'] : [];
+  }
+  // pixel / image / isolatedGroup：効果対象（段 6 で効果 UI 本実装）＋マスク
+  const tabs: FloatingEditorTab[] = ['effects'];
+  if (layer.hasMask) tabs.push('mask');
+  return tabs;
 }
 
 export interface ImageEditorState {
@@ -563,6 +642,10 @@ export interface ImageEditorState {
   hasAssetSettings: boolean | null;
   /** グラデーションドラッグ中の仮始点・終点（M23 段 5）。 */
   gradientDraft: GradientDraftState | null;
+  /** キャンバス上インライン文字編集セッション（M25 段 5）。 */
+  textEdit: TextEditSession | null;
+  /** `T` ツールのボックス文字ドラッグ作成中プレビュー枠（M25 段 5）。 */
+  textDragBox: TextDragBoxState | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -609,6 +692,8 @@ function initialState(pixelArt: boolean): ImageEditorState {
     perspective: null,
     hasAssetSettings: null,
     gradientDraft: null,
+    textEdit: null,
+    textDragBox: null,
   };
 }
 
@@ -803,6 +888,7 @@ export type ImageStepTag =
   | { kind: 'cropPreview'; gen: number; gateId?: number }
   | { kind: 'freeTransformPreview'; gen: number; gateId?: number }
   | { kind: 'perspectivePreview'; gen: number; unwarpedGen?: number; gateId?: number }
+  | { kind: 'textPreview'; gen: number; gateId?: number }
   | { kind: 'deferredGate'; gateId: number };
 
 interface DeferredStepBatch {
@@ -973,8 +1059,22 @@ interface ImageRuntime {
   blendMergePending: boolean;
   /** 次の初回 `applyView` で `rightTab` を文書構造に合わせて自動決定済みか。 */
   rightTabInitialized: boolean;
-  /** 次に作成されたレイヤーで案 L4 フローティング編集面を自動オープンする指定（調整レイヤー追加／マスク追加直後）。 */
-  openFloatingOnCreated: 'adjust' | 'mask' | null;
+  /** 次に作成されたレイヤーで案 L4 フローティング編集面を自動オープンする指定（調整・文字・マスク追加直後）。 */
+  openFloatingOnCreated: FloatingEditorTab | null;
+  /** 未送信の最新 `UpdateTextLayer(preview)` 単一スロット（インライン文字編集・L4 文字スライダー用。M25 段 5）。 */
+  pendingTextPreview: { step: EditStepDto; gen: number } | null;
+  /** 文字仮更新を含む要求が飛行中か。 */
+  textPreviewInFlight: boolean;
+  /** 飛行中の文字仮更新要求の通し番号。 */
+  textPreviewFlyingSeq: number | null;
+  /** 文字仮更新世代（確定・取消・別手で単調増加）。 */
+  textPreviewGen: number;
+  /** 現セッションで 1 回以上 Rust へ文字仮更新を送ったか。 */
+  textHasPreviewed: boolean;
+  /** 文字仮更新が 1 回以上 `RequestQueue` へ直接投入されたか。 */
+  textQueuedDirect: boolean;
+  /** L4 文字欄で未封印の `merge` があるか。 */
+  textMergePending: boolean;
 }
 
 /** 未送信の待機プレビューを破棄し、予約済み旧ランナーを世代無効化する（C3・R2-M2）。 */
@@ -1190,6 +1290,13 @@ function createImageAdapter(
     blendMergePending: false,
     rightTabInitialized: false,
     openFloatingOnCreated: null,
+    pendingTextPreview: null,
+    textPreviewInFlight: false,
+    textPreviewFlyingSeq: null,
+    textPreviewGen: 0,
+    textHasPreviewed: false,
+    textQueuedDirect: false,
+    textMergePending: false,
   };
   current = img;
   // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で L4 編集面／確定マスク筆編集／覆い表示を確実に解除する
@@ -1286,6 +1393,13 @@ function createImageAdapter(
             img.perspectiveQueuedDirect = true;
           }
           if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
+        } else if (s.tag?.kind === 'textPreview') {
+          if (s.tag.gen === img.textPreviewGen) {
+            img.textPreviewInFlight = true;
+            img.textPreviewFlyingSeq = req.seq;
+            img.textQueuedDirect = true;
+          }
+          if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
         } else if (s.tag?.kind === 'deferredGate') {
           gateId = s.tag.gateId;
         }
@@ -1341,6 +1455,11 @@ function createImageAdapter(
         img.perspectivePreviewInFlight = false;
         img.perspectivePreviewFlyingSeq = null;
         flushPerspectivePreview(img);
+      }
+      if (img.textPreviewFlyingSeq !== null && seq >= img.textPreviewFlyingSeq) {
+        img.textPreviewInFlight = false;
+        img.textPreviewFlyingSeq = null;
+        flushTextPreview(img);
       }
       const perspUGen = img.perspectiveUnwarpedFlyingBySeq.get(seq);
       if (perspUGen !== undefined) {
@@ -1417,6 +1536,25 @@ function createImageAdapter(
         if (s.floatingEditor !== null) img.patch.floatingEditor = null;
         if (s.freeTransform !== null) cancelFreeTransform();
         if (s.perspective !== null) cancelPerspective();
+        if (s.textEdit !== null) cancelTextEdit();
+        if (s.textDragBox !== null) img.patch.textDragBox = null;
+      }
+      if (s.textEdit && s.textEdit.layerId !== null) {
+        const editedLayer = findLayer(summary.layers, s.textEdit.layerId);
+        if (
+          !editedLayer ||
+          !validIds.has(s.textEdit.layerId) ||
+          (summary.layers && isEffectivelyLocked(summary.layers, editedLayer))
+        ) {
+          textEditSessionToken++;
+          img.textPreviewGen++;
+          img.pendingTextPreview = null;
+          img.textPreviewInFlight = false;
+          img.textPreviewFlyingSeq = null;
+          img.textHasPreviewed = false;
+          img.textQueuedDirect = false;
+          img.patch.textEdit = null;
+        }
       }
       // SpaceMap::Reset 2 層通知（M24 段 6）：
       // 通常画像・非 reset 編集では不要な getAsset IPC を一切発火させず、初めて spaceReset === true になった時点で
@@ -1494,15 +1632,9 @@ function createImageAdapter(
         img.openFloatingOnCreated = null;
         const createdLayer = findLayer(summary.layers, nextSelectedLayer);
         if (createdLayer) {
-          const wantTab: 'adjust' | 'mask' =
-            pendingFloat === 'mask' && createdLayer.hasMask
-              ? 'mask'
-              : createdLayer.kind === 'adjustment'
-                ? 'adjust'
-                : createdLayer.hasMask
-                  ? 'mask'
-                  : 'adjust';
-          if (createdLayer.kind === 'adjustment' || createdLayer.hasMask) {
+          const tabs = availableFloatingTabs(createdLayer);
+          const wantTab = tabs.includes(pendingFloat) ? pendingFloat : (tabs[0] ?? null);
+          if (wantTab !== null) {
             img.patch.floatingEditor = { layerId: createdLayer.id, tab: wantTab };
             if (wantTab === 'adjust' && createdLayer.opNode !== null) {
               useEditorStore.setState({ selected: createdLayer.opNode, selectedBy: 'created' });
@@ -1513,13 +1645,21 @@ function createImageAdapter(
         const targetLayer = findLayer(summary.layers, s.floatingEditor.layerId);
         if (!targetLayer) {
           img.patch.floatingEditor = null;
-        } else if (s.floatingEditor.tab === 'mask' && !targetLayer.hasMask) {
-          img.patch.floatingEditor =
-            targetLayer.kind === 'adjustment' ? { layerId: targetLayer.id, tab: 'adjust' } : null;
-        } else if (s.floatingEditor.tab === 'adjust' && targetLayer.opNode === null) {
-          img.patch.floatingEditor = targetLayer.hasMask
-            ? { layerId: targetLayer.id, tab: 'mask' }
-            : null;
+        } else {
+          const tabs = availableFloatingTabs(targetLayer);
+          if (!tabs.includes(s.floatingEditor.tab)) {
+            const fallback =
+              targetLayer.kind === 'adjustment' && tabs.includes('adjust')
+                ? 'adjust'
+                : targetLayer.kind === 'text' && tabs.includes('text')
+                  ? 'text'
+                  : targetLayer.kind === 'shape' && tabs.includes('shape')
+                    ? 'shape'
+                    : targetLayer.hasMask && tabs.includes('mask')
+                      ? 'mask'
+                      : null;
+            img.patch.floatingEditor = fallback ? { layerId: targetLayer.id, tab: fallback } : null;
+          }
         }
       }
       // レイヤーマスク削除／Undo により対象レイヤーの `hasMask` が消えた場合は即座に筆編集・覆いを終了する（M2）
@@ -1656,6 +1796,11 @@ function createImageAdapter(
         img.perspectivePreviewFlyingSeq = null;
         flushPerspectivePreview(img);
       }
+      if (img.textPreviewFlyingSeq !== null && seq >= img.textPreviewFlyingSeq) {
+        img.textPreviewInFlight = false;
+        img.textPreviewFlyingSeq = null;
+        flushTextPreview(img);
+      }
       const perspUGen = img.perspectiveUnwarpedFlyingBySeq.get(seq);
       if (perspUGen !== undefined) {
         img.perspectiveUnwarpedFlyingBySeq.delete(seq);
@@ -1734,6 +1879,11 @@ function createImageAdapter(
         img.blendPreviewInFlight = false;
         img.blendPreviewFlyingSeq = null;
         flushBlendPreview(img);
+      }
+      if (img.textPreviewFlyingSeq !== null && img.lastResultSeq >= img.textPreviewFlyingSeq) {
+        img.textPreviewInFlight = false;
+        img.textPreviewFlyingSeq = null;
+        flushTextPreview(img);
       }
       if (img.retouchFlyingBySeq.size > 0) {
         const doneSeqs: number[] = [];
@@ -1871,6 +2021,17 @@ function createImageAdapter(
       if (img.blendHasPreviewed || img.pendingBlendPreview !== null) {
         cancelLayerBlend();
       }
+      if (
+        useImageStore.getState().textEdit !== null ||
+        img.textHasPreviewed ||
+        img.pendingTextPreview !== null
+      ) {
+        cancelTextEdit();
+      }
+      if (useImageStore.getState().textDragBox !== null) {
+        useImageStore.setState({ textDragBox: null });
+      }
+      img.textMergePending = false;
       img.blendMergePending = false;
       img.transformMergePending = false;
       img.transformCommitSeq++;
@@ -1929,6 +2090,7 @@ function createImageAdapter(
             (s) =>
               s.tag?.kind === 'cropPreview' ||
               s.tag?.kind === 'freeTransformPreview' ||
+              s.tag?.kind === 'textPreview' ||
               (s.tag?.kind === 'perspectivePreview' && s.step.type !== 'cancelPreview'),
           )
         ) {
@@ -1945,7 +2107,8 @@ function createImageAdapter(
       isDraggingSelectionDraft(useImageStore.getState().selectionDraft) ||
       useImageStore.getState().transformDraft !== null ||
       useImageStore.getState().freeTransform?.dragSnapshot != null ||
-      useImageStore.getState().perspective?.dragSnapshot != null,
+      useImageStore.getState().perspective?.dragSnapshot != null ||
+      useImageStore.getState().textEdit?.boxDragSnapshot != null,
     newParams(desc, atEnd) {
       // 末尾に足すときだけ、今の出力の大きさを既定にする（途中の入力の大きさはフロントでは分からない）。切り抜きの枠を
       // 出している間の表示は切り抜く前の画像なので、切り抜きを始める前の出力の大きさを使う（足すと切り抜きはやめる）
@@ -1993,6 +2156,14 @@ function createImageAdapter(
       img.blendPreviewFlyingSeq = null;
       img.blendHasPreviewed = false;
       img.blendMergePending = false;
+      textEditSessionToken++;
+      img.textPreviewGen++;
+      img.pendingTextPreview = null;
+      img.textPreviewInFlight = false;
+      img.textPreviewFlyingSeq = null;
+      img.textHasPreviewed = false;
+      img.textQueuedDirect = false;
+      img.textMergePending = false;
       img.openFloatingOnCreated = null;
       img.pendingPaintTarget = null;
       img.pendingGradientTarget = null;
@@ -2223,6 +2394,14 @@ export function selectTool(tool: EditorTool): void {
     notify(t.brush.framesRetouchUnavailable);
     return;
   }
+  if (tool === 'text' && multiFrame) {
+    notify(t.text.framesUnavailable);
+    return;
+  }
+  if (isVectorTool(tool) && multiFrame) {
+    notify(t.text.vectorFramesUnavailable);
+    return;
+  }
   if (indexed && tool === 'softBrush') {
     notify(t.brush.indexedSoftBrushUnavailable);
     return;
@@ -2246,6 +2425,8 @@ export function selectTool(tool: EditorTool): void {
   if (s.maskPaintMode) stopMaskPaintMode();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  if (s.textDragBox) useImageStore.setState({ textDragBox: null });
+  if (s.textEdit && tool !== 'text' && !commitTextEdit()) return;
   strokeCancel();
   cancelGradientDrag();
   cancelRetouchStream();
@@ -2276,6 +2457,9 @@ export function selectTool(tool: EditorTool): void {
   if (s.crop) cancelCrop();
   const prev = useToolStore.getState().tool;
   useToolStore.getState().setTool(tool);
+  if (tool === 'text') {
+    void ensureLibraryFonts();
+  }
   // 筆で選ぶへ入ったら覆い表示を自動 ON、別の道具へ出たら自動 ON 分だけ OFF へ戻す
   if (tool === 'selectBrush' && prev !== 'selectBrush') {
     if (!useImageStore.getState().maskOverlay) {
@@ -2350,9 +2534,25 @@ export function activateHealGroup(cycle: boolean): void {
     ? tools.tool === 'healBrush'
       ? 'spotHeal'
       : 'healBrush'
-    : tools.toolGroups.healStamp === 'healBrush'
+    : tools.toolGroups.retouch === 'healBrush'
       ? 'healBrush'
       : 'spotHeal';
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの図形・パス組の図形 7 種を選ぶ（`U` で直近図形、`⇧U` で 7 種巡回。M25 段 5）。 */
+export function activateVectorShapeTool(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.text.vectorFramesUnavailable);
+    return;
+  }
+  const tools = useToolStore.getState();
+  const next: EditorTool = cycle
+    ? nextShapeTool(isShapeTool(tools.tool) ? tools.tool : tools.lastShapeTool)
+    : tools.lastShapeTool;
   if (es.phase === 'open') selectTool(next);
   else tools.setTool(next);
 }
@@ -2759,6 +2959,17 @@ export function cancelSelectionRefine(): Promise<EditSelectionDto | null> {
 export function selectAllImage(): boolean {
   const es = useEditorStore.getState();
   if (es.phase !== 'open') return false;
+  if (useImageStore.getState().textEdit !== null) {
+    const input =
+      typeof document !== 'undefined'
+        ? document.querySelector<HTMLTextAreaElement>('[data-inline-text-input="true"]')
+        : null;
+    if (input) {
+      input.focus({ preventScroll: true });
+      input.select();
+    }
+    return true;
+  }
   if (isMultiFrameImage(useImageStore.getState().view, es.source)) {
     notify(t.selection.framesUnavailable);
     return true;
@@ -3615,7 +3826,9 @@ function pumpDeferredBatches(img: ImageRuntime): void {
                   gateId,
                 },
               }
-            : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
+            : s.tag?.kind === 'textPreview'
+              ? { step: s.step, tag: { kind: 'textPreview', gen: s.tag.gen, gateId } }
+              : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
   );
   img.deferredInFlight = true;
   img.deferredActiveGateId = gateId;
@@ -3633,12 +3846,21 @@ function pumpDeferredBatches(img: ImageRuntime): void {
       s.tag.gen === img.perspectivePreviewGen &&
       s.step.type !== 'cancelPreview',
   );
+  const hasCurrentTextPreview = taggedSteps.some(
+    (s) =>
+      s.tag?.kind === 'textPreview' &&
+      s.tag.gen === img.textPreviewGen &&
+      s.step.type !== 'cancelPreview',
+  );
   if (ok) {
     if (hasCurrentFreeTransformPreview) {
       img.freeTransformQueuedDirect = true;
     }
     if (hasCurrentPerspectivePreview) {
       img.perspectiveQueuedDirect = true;
+    }
+    if (hasCurrentTextPreview) {
+      img.textQueuedDirect = true;
     }
   } else {
     if (hasCurrentFreeTransformPreview) {
@@ -3648,6 +3870,10 @@ function pumpDeferredBatches(img: ImageRuntime): void {
     if (hasCurrentPerspectivePreview) {
       img.perspectivePreviewInFlight = false;
       img.perspectivePreviewFlyingSeq = null;
+    }
+    if (hasCurrentTextPreview) {
+      img.textPreviewInFlight = false;
+      img.textPreviewFlyingSeq = null;
     }
     for (const s of next.steps) {
       if (s.tag?.kind === 'overlay') {
@@ -4376,10 +4602,15 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     nextLayer.kind === 'adjustment' &&
     nextLayer.opNode !== null;
 
+  const shouldCommitTextEdit = Boolean(
+    s.textEdit && (s.textEdit.isNew || s.textEdit.layerId !== id),
+  );
+
   if (
     prev === id &&
     sameMulti &&
-    (id !== null || s.backgroundSelected === isLayerDocument(s.view?.layers))
+    (id !== null || s.backgroundSelected === isLayerDocument(s.view?.layers)) &&
+    !shouldCommitTextEdit
   ) {
     // すでに選択中の調整レイヤー行を（× / Esc で閉じた後に）再クリックしたときは案 L4 編集面を再オープン
     if (canAutoOpenAdjust && s.floatingEditor === null) {
@@ -4387,15 +4618,21 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     }
     return;
   }
+  if (shouldCommitTextEdit && !commitTextEdit()) return;
   strokeCancel();
   cancelGradientDrag();
   cancelRetouchStream();
   cancelFreeTransform();
   cancelPerspective();
+  if (s.textDragBox) useImageStore.setState({ textDragBox: null });
   cancelLayerTransformDrag();
   sealLayerTransform();
   cancelLayerBlend();
   sealLayerBlend();
+  if (!useImageStore.getState().textEdit) {
+    cancelLayerTextPreview();
+    sealLayerText();
+  }
   const img = live();
   if (img) {
     img.transformCommitSeq++;
@@ -4404,16 +4641,25 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
   // 案 L4 編集面：開いている間の追従・不可レイヤーでの自動閉鎖、および調整レイヤー選択時の自動オープン
   let nextFloating = s.floatingEditor;
   if (nextFloating !== null && nextFloating.layerId !== id) {
-    if (nextLayer && (nextLayer.kind === 'adjustment' || nextLayer.hasMask)) {
-      const tab: 'adjust' | 'mask' =
-        nextFloating.tab === 'mask' && nextLayer.hasMask
-          ? 'mask'
-          : nextLayer.kind === 'adjustment'
-            ? 'adjust'
-            : 'mask';
-      nextFloating = { layerId: nextLayer.id, tab };
-      if (tab === 'adjust' && nextLayer.opNode !== null) {
-        useEditorStore.setState({ selected: nextLayer.opNode, selectedBy: 'pointer' });
+    if (nextLayer) {
+      const tabs = availableFloatingTabs(nextLayer);
+      if (nextFloating.tab === 'mask' && tabs.includes('mask')) {
+        nextFloating = { layerId: nextLayer.id, tab: 'mask' };
+      } else if (nextFloating.tab === 'effects' && tabs.includes('effects')) {
+        nextFloating = { layerId: nextLayer.id, tab: 'effects' };
+      } else if (nextLayer.kind === 'adjustment' && tabs.includes('adjust')) {
+        nextFloating = { layerId: nextLayer.id, tab: 'adjust' };
+        if (nextLayer.opNode !== null) {
+          useEditorStore.setState({ selected: nextLayer.opNode, selectedBy: 'pointer' });
+        }
+      } else if (nextLayer.kind === 'text' && tabs.includes('text')) {
+        nextFloating = { layerId: nextLayer.id, tab: 'text' };
+      } else if (nextLayer.kind === 'shape' && tabs.includes('shape')) {
+        nextFloating = { layerId: nextLayer.id, tab: 'shape' };
+      } else if (nextLayer.hasMask && tabs.includes('mask')) {
+        nextFloating = { layerId: nextLayer.id, tab: 'mask' };
+      } else {
+        nextFloating = null;
       }
     } else {
       nextFloating = null;
@@ -4484,12 +4730,21 @@ export function selectLayerWithModifiers(
   }
 
   if (nextIds !== null) {
+    const shouldCommitTextEdit = Boolean(
+      s.textEdit && (s.textEdit.isNew || s.textEdit.layerId !== nextPrimary),
+    );
     const unchanged =
       !s.backgroundSelected &&
       s.selectedLayerId === nextPrimary &&
       s.selectedLayerIds.length === nextIds.length &&
       s.selectedLayerIds.every((v, i) => v === nextIds[i]);
-    if (unchanged) return;
+    if (unchanged && !shouldCommitTextEdit) return;
+    if (shouldCommitTextEdit && !commitTextEdit()) return;
+    if (s.textDragBox) useImageStore.setState({ textDragBox: null });
+    if (!useImageStore.getState().textEdit) {
+      cancelLayerTextPreview();
+      sealLayerText();
+    }
     strokeCancel();
     cancelGradientDrag();
     cancelRetouchStream();
@@ -4527,27 +4782,34 @@ export function toggleLayerGroupCollapsed(groupId: number): void {
   useImageStore.setState({ collapsedLayerGroups: next });
 }
 
-/** 案 L4 フローティング・ガラス編集面を開く（調整レイヤーまたはレイヤーマスク編集用）。 */
-export function openFloatingEditor(layerId: number, tab: 'adjust' | 'mask'): void {
+/** 案 L4 フローティング・ガラス編集面を開く（文字／図形／調整／効果／マスク対応。M25 段 5）。 */
+export function openFloatingEditor(layerId: number, tab: FloatingEditorTab): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) return;
   const layer = findLayer(s.view?.layers, layerId);
   if (!layer) return;
-  const effectiveTab: 'adjust' | 'mask' =
-    tab === 'mask' && layer.hasMask
-      ? 'mask'
-      : layer.opNode !== null
-        ? 'adjust'
-        : layer.hasMask
-          ? 'mask'
-          : 'adjust';
-  if (effectiveTab === 'adjust' && layer.opNode === null) return;
-  if (effectiveTab === 'mask' && !layer.hasMask) return;
+  if (tab === 'effects' && (layer.kind === 'adjustment' || layer.kind === 'passThroughGroup')) {
+    notify(t.text.effectsUnsupportedNotice);
+    return;
+  }
+  const tabs = availableFloatingTabs(layer);
+  if (tabs.length === 0) return;
+  if (s.textEdit && (s.textEdit.isNew || s.textEdit.layerId !== layerId) && !commitTextEdit()) {
+    return;
+  }
+  if (s.floatingEditor?.layerId !== layerId && !useImageStore.getState().textEdit) {
+    cancelLayerTextPreview();
+    sealLayerText();
+  }
+  const effectiveTab: FloatingEditorTab = tabs.includes(tab) ? tab : tabs[0]!;
   if (s.maskPaintMode && s.maskPaintMode.node !== layerId) stopMaskPaintMode();
   if (s.nodeMaskOverlay && s.nodeMaskOverlay.node !== layerId) clearNodeMaskOverlay();
   if (effectiveTab === 'adjust' && layer.opNode !== null) {
     useEditorStore.setState({ selected: layer.opNode, selectedBy: 'pointer' });
+  }
+  if (effectiveTab === 'text') {
+    void ensureLibraryFonts();
   }
   useImageStore.setState({
     rightTab: 'layers',
@@ -4558,31 +4820,38 @@ export function openFloatingEditor(layerId: number, tab: 'adjust' | 'mask'): voi
   });
 }
 
-/** 案 L4 フローティング編集面の内部タブ（`調整` | `マスク`）を切り替える。 */
-export function setFloatingEditorTab(tab: 'adjust' | 'mask'): void {
+/** 案 L4 フローティング編集面の内部タブを切り替える（M25 段 5 多タブ対応）。 */
+export function setFloatingEditorTab(tab: FloatingEditorTab): void {
   const s = useImageStore.getState();
   const cur = s.floatingEditor;
   if (!cur || cur.tab === tab) return;
   const layer = findLayer(s.view?.layers, cur.layerId);
   if (!layer) return;
-  if (tab === 'mask' && !layer.hasMask) return;
-  if (tab === 'adjust' && layer.opNode === null) return;
-  if (tab === 'adjust') {
+  const tabs = availableFloatingTabs(layer);
+  if (!tabs.includes(tab)) return;
+  if (tab !== 'mask') {
     if (s.maskPaintMode) stopMaskPaintMode();
     if (s.nodeMaskOverlay) clearNodeMaskOverlay();
-    if (layer.opNode !== null) {
-      useEditorStore.setState({ selected: layer.opNode, selectedBy: 'pointer' });
-    }
+  }
+  if (tab === 'adjust' && layer.opNode !== null) {
+    useEditorStore.setState({ selected: layer.opNode, selectedBy: 'pointer' });
+  }
+  if (tab === 'text') {
+    void ensureLibraryFonts();
   }
   useImageStore.setState({ floatingEditor: { layerId: cur.layerId, tab } });
 }
 
-/** 案 L4 フローティング・ガラス編集面を閉じ、連動するマスク筆編集・覆い表示も確実に終了する。 */
+/** 案 L4 フローティング・ガラス編集面を閉じ、連動するマスク筆編集・覆い表示・未確定文字プレビューも確実に終了する。 */
 export function closeFloatingEditor(): boolean {
   const s = useImageStore.getState();
   if (s.floatingEditor === null) return false;
   if (s.maskPaintMode) stopMaskPaintMode();
   if (s.nodeMaskOverlay) clearNodeMaskOverlay();
+  if (s.textEdit === null) {
+    cancelLayerTextPreview();
+  }
+  sealLayerText();
   useImageStore.setState({ floatingEditor: null });
   return true;
 }
@@ -7893,4 +8162,679 @@ export function resetLiquifyForCurrentTarget(): boolean {
           },
         };
   return img.ctx.push([{ step }]);
+}
+
+// ===== M25 段 5：インライン文字編集・単一スロット仮更新・フォント適用 =====
+
+function removeDeferredTextPreviews(img: ImageRuntime, gen?: number): void {
+  if (img.deferredBatches.length === 0) return;
+  img.deferredBatches = img.deferredBatches.filter(
+    (b) =>
+      !b.steps.some(
+        (s) => s.tag?.kind === 'textPreview' && (gen === undefined || s.tag.gen === gen),
+      ),
+  );
+}
+
+function flushTextPreview(img: ImageRuntime): void {
+  if (img.textPreviewInFlight) return;
+  const slot = img.pendingTextPreview;
+  if (!slot || slot.gen !== img.textPreviewGen) {
+    img.pendingTextPreview = null;
+    return;
+  }
+  img.pendingTextPreview = null;
+  const wasDeferred = isRetouchGateActive(img);
+  img.textHasPreviewed = true;
+  if (!wasDeferred) {
+    img.textPreviewInFlight = true;
+  }
+  const ok = img.ctx.send([{ step: slot.step, tag: { kind: 'textPreview', gen: slot.gen } }]);
+  if (!ok) {
+    img.textPreviewInFlight = false;
+  } else if (!wasDeferred) {
+    img.textQueuedDirect = true;
+  }
+}
+
+function clearTextPreviewRuntime(img: ImageRuntime, sendCancelIfNeeded: boolean): void {
+  const prevGen = img.textPreviewGen;
+  img.textPreviewGen++;
+  img.pendingTextPreview = null;
+  img.textPreviewInFlight = false;
+  img.textPreviewFlyingSeq = null;
+  removeDeferredTextPreviews(img, prevGen);
+  const shouldCancel = sendCancelIfNeeded && img.textQueuedDirect;
+  img.textHasPreviewed = false;
+  img.textQueuedDirect = false;
+  if (shouldCancel) {
+    img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+  }
+}
+
+let textEditSessionToken = 0;
+
+/**
+ * レイヤー要約 `textFontHashes` と `libraryFonts` から各スロット（`[主, 補助1..=7]`）の `itemId | null` を解決する。
+ * 1 スロットでもライブラリ未一致があっても他スロットを潰さず保持する（M25 段 5）。
+ */
+export function resolveTextLayerFontSlots(
+  layer: EditLayerSummaryDto | null,
+  libFonts: readonly LibraryFontDto[] = useFontCatalogStore.getState().libraryFonts,
+): (number | null)[] {
+  if (!layer?.textFontHashes || layer.textFontHashes.length === 0) return [];
+  return layer.textFontHashes.map((hash) => findLibraryFontByHash(libFonts, hash)?.itemId ?? null);
+}
+
+/**
+ * レイヤー要約 `textFontHashes` から解決済み `[主, 補助...]` itemId 列を返す。
+ * 先頭（主書体）が未解決なら空配列、補助の一部に未解決がある場合は解決済みスロットのみ抽出する。
+ */
+export function resolveTextLayerFontItemIds(
+  layer: EditLayerSummaryDto | null,
+  libFonts: readonly LibraryFontDto[] = useFontCatalogStore.getState().libraryFonts,
+): number[] {
+  const slots = resolveTextLayerFontSlots(layer, libFonts);
+  const first = slots[0];
+  if (first == null) return [];
+  const out: number[] = [first];
+  for (let i = 1; i < slots.length; i++) {
+    const id = slots[i];
+    if (id != null) out.push(id);
+  }
+  return out;
+}
+
+/** 現在の文字ツール既定フォント（またはライブラリ先頭対応フォント）の `LibraryFontDto` を返す。 */
+function resolveDefaultTextFont(
+  libFonts: readonly LibraryFontDto[] = useFontCatalogStore.getState().libraryFonts,
+): LibraryFontDto | null {
+  const preferred = useToolStore.getState().textFontItemId;
+  if (preferred !== null) {
+    const found = libFonts.find((f) => f.itemId === preferred && f.supported);
+    if (found) return found;
+  }
+  return libFonts.find((f) => f.supported) ?? null;
+}
+
+/**
+ * キャンバス座標 `(x, y)` に含まれる最前面の可視文字レイヤーを返す（`T` クリック再編集用）。
+ * ロック状態の判定と案内通知は呼び出し側の `startInlineTextEditForLayer` が行う。
+ */
+export function hitTestTextLayer(x: number, y: number): EditLayerSummaryDto | null {
+  const s = useImageStore.getState();
+  const layers = s.view?.layers;
+  if (!layers) return null;
+  for (let i = layers.layers.length - 1; i >= 0; i--) {
+    const layer = layers.layers[i];
+    if (!layer || layer.kind !== 'text') continue;
+    if (!isEffectivelyVisible(layers, layer)) continue;
+    const dims = layerBodyDims(layer);
+    if (!dims) continue;
+    const anc = ancestorIsolatedGroupInfo(layers, layer);
+    const bodyOff = layerBodyOffset(layer);
+    const left = bodyOff.x + anc.offsetX;
+    const top = bodyOff.y + anc.offsetY;
+    if (x >= left && x <= left + dims.w && y >= top && y <= top + dims.h) {
+      return layer;
+    }
+  }
+  return null;
+}
+
+/** `T` ツールでボックス文字をドラッグ作成中の仮矩形を更新する。 */
+export function setTextDragBox(box: TextDragBoxState | null): void {
+  useImageStore.setState({ textDragBox: box });
+}
+
+/** 新規インライン文字編集セッションを開始する（クリック＝`point`、4px 以上ドラッグ＝`box`）。 */
+export function startNewInlineTextEdit(
+  anchor: EditPointDto,
+  layout: 'point' | 'box',
+  boxExtent?: number,
+): boolean {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return false;
+  const s = useImageStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.text.framesUnavailable);
+    return false;
+  }
+  if (s.compare && s.compare.source !== 'wbPick') return false;
+  if (s.crop || s.freeTransform || s.perspective || s.whiteBalancePick || s.maskPaintMode) {
+    return false;
+  }
+  if (s.textEdit && !commitTextEdit()) {
+    return false;
+  }
+  const token = ++textEditSessionToken;
+  const startOpenId = es.openId;
+  void ensureLibraryFonts().then((fonts) => {
+    if (token !== textEditSessionToken || useEditorStore.getState().openId !== startOpenId) return;
+    const cur = useImageStore.getState().textEdit;
+    if (!cur || !cur.isNew || cur.fontItemIds.length > 0) return;
+    const preferred = useToolStore.getState().textFontItemId;
+    const picked =
+      (preferred !== null ? fonts.find((f) => f.itemId === preferred && f.supported) : null) ??
+      fonts.find((f) => f.supported) ??
+      null;
+    if (picked) {
+      useToolStore.getState().setTextFont(picked.itemId, 0);
+      useImageStore.setState({
+        textEdit: {
+          ...cur,
+          params: { ...cur.params, faceIndex: 0 },
+          initialParams: { ...cur.initialParams, faceIndex: 0 },
+          fontItemIds: [picked.itemId],
+          fontSlots: [picked.itemId],
+          initialFontItemIds: [picked.itemId],
+          initialFontSlots: [picked.itemId],
+        },
+      });
+    }
+  });
+  const tools = useToolStore.getState();
+  const defaultFont = resolveDefaultTextFont();
+  const maxFace = defaultFont ? Math.max(0, defaultFont.faces - 1) : 0;
+  const clampedFace = Math.min(maxFace, Math.max(0, tools.textFaceIndex));
+  const effectiveExtent =
+    layout === 'box'
+      ? Math.min(
+          TEXT_BOX_EXTENT_MAX,
+          Math.max(TEXT_BOX_EXTENT_MIN, Math.round(boxExtent ?? DEFAULT_TEXT_BOX_EXTENT)),
+        )
+      : null;
+  const params: TextRenderParams = {
+    text: '',
+    faceIndex: clampedFace,
+    fallbackFaceIndices: [],
+    fontSize: tools.textSize,
+    writingMode: tools.textWritingMode,
+    layout,
+    boxExtent: effectiveExtent,
+    align: tools.textAlign,
+    lineHeight: tools.textLineHeight,
+    letterSpacing: tools.textLetterSpacing,
+    underline: tools.textUnderline,
+    strikethrough: tools.textStrikethrough,
+    variations: [],
+    fill: { kind: 'solid', color: [...tools.textColor] },
+    stroke:
+      tools.textStrokeWidth > 0
+        ? {
+            color: [...tools.textStrokeColor],
+            width: tools.textStrokeWidth,
+            join: tools.textStrokeJoin,
+          }
+        : null,
+  };
+  const fontIds = defaultFont !== null ? [defaultFont.itemId] : [];
+  const ins = insertTargetAboveLayer(s.view?.layers, s.selectedLayerId, s.backgroundSelected);
+  useImageStore.setState({
+    textDragBox: null,
+    textEdit: {
+      layerId: null,
+      isNew: true,
+      anchor: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
+      insertTarget: ins.target,
+      insertAt: ins.at,
+      params,
+      fontItemIds: fontIds,
+      fontSlots: [...fontIds],
+      fontChanged: false,
+      initialParams: cloneTextRenderParams(params),
+      initialFontItemIds: [...fontIds],
+      initialFontSlots: [...fontIds],
+      boxDragSnapshot: null,
+    },
+  });
+  return true;
+}
+
+/** 既存文字レイヤーのインライン再編集を開始する（`T` クリック・`V` ダブルクリック・レイヤー行ダブルクリック）。 */
+export function startInlineTextEditForLayer(layerId: number): boolean {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return false;
+  const s = useImageStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.text.framesUnavailable);
+    return false;
+  }
+  const layers = s.view?.layers;
+  const layer = findLayer(layers, layerId);
+  if (!layer || layer.kind !== 'text' || layer.textNode == null) return false;
+  if (layers && isEffectivelyLocked(layers, layer)) {
+    notify(t.text.lockedBlocked);
+    return false;
+  }
+  if (s.textEdit?.layerId === layerId) return true;
+  if (s.textEdit && !commitTextEdit()) return false;
+  if (s.crop) cancelCrop();
+  if (s.freeTransform) cancelFreeTransform();
+  if (s.perspective) cancelPerspective();
+  if (s.maskPaintMode) stopMaskPaintMode();
+  if (s.whiteBalancePick) cancelWhiteBalancePick();
+  if (s.compare) stopCompare();
+  cancelLayerTextPreview();
+  sealLayerText();
+
+  const token = ++textEditSessionToken;
+  const startOpenId = es.openId;
+  const textNode = es.doc.nodes[layer.textNode];
+  const params = parseTextRenderParams(textNode?.params);
+  const resolvedSlots = resolveTextLayerFontSlots(layer);
+  const resolvedFonts = resolveTextLayerFontItemIds(layer);
+  void ensureLibraryFonts().then((fonts) => {
+    if (token !== textEditSessionToken || useEditorStore.getState().openId !== startOpenId) return;
+    const cur = useImageStore.getState().textEdit;
+    if (!cur || cur.layerId !== layerId || cur.fontChanged) return;
+    const latestLayer = findLayer(useImageStore.getState().view?.layers, layerId);
+    const lateSlots = resolveTextLayerFontSlots(latestLayer, fonts);
+    const lateIds = resolveTextLayerFontItemIds(latestLayer, fonts);
+    const lateResolvedCount = lateSlots.filter((id) => id !== null).length;
+    const curResolvedCount = cur.fontSlots.filter((id) => id !== null).length;
+    if (lateResolvedCount > curResolvedCount || lateSlots.length > cur.fontSlots.length) {
+      useImageStore.setState({
+        textEdit: {
+          ...cur,
+          fontItemIds: lateIds,
+          fontSlots: lateSlots,
+          initialFontItemIds: [...lateIds],
+          initialFontSlots: [...lateSlots],
+        },
+      });
+    }
+  });
+  const bodyOff = layerBodyOffset(layer);
+  const anc = layers ? ancestorIsolatedGroupInfo(layers, layer) : { offsetX: 0, offsetY: 0 };
+  const originX = layer.textOrigin?.[0] ?? 0;
+  const originY = layer.textOrigin?.[1] ?? 0;
+  useImageStore.setState({
+    selectedLayerId: layerId,
+    selectedLayerIds: [layerId],
+    backgroundSelected: false,
+    textDragBox: null,
+    textEdit: {
+      layerId,
+      isNew: false,
+      anchor: {
+        x: bodyOff.x + anc.offsetX - originX,
+        y: bodyOff.y + anc.offsetY - originY,
+      },
+      insertTarget: layer.chain,
+      insertAt: layer.indexInChain,
+      params,
+      fontItemIds: resolvedFonts,
+      fontSlots: resolvedSlots,
+      fontChanged: false,
+      initialParams: cloneTextRenderParams(params),
+      initialFontItemIds: [...resolvedFonts],
+      initialFontSlots: [...resolvedSlots],
+      boxDragSnapshot: null,
+    },
+  });
+  if (useToolStore.getState().tool !== 'text') {
+    useToolStore.getState().setTool('text');
+  }
+  return true;
+}
+
+function sameFontSlots(a: readonly (number | null)[], b: readonly (number | null)[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function dispatchInlineTextPreview(session: TextEditSession): void {
+  const img = opened();
+  if (!img || session.layerId === null) return;
+  const unchanged =
+    !session.fontChanged && sameTextRenderParams(session.params, session.initialParams);
+  if (unchanged) {
+    clearTextPreviewRuntime(img, true);
+    img.ctx.syncPending();
+    return;
+  }
+  const step: EditStepDto = {
+    type: 'updateTextLayer',
+    layer: session.layerId,
+    params: serializeTextRenderParams(session.params),
+    fontItemIds: session.fontChanged && session.fontItemIds.length > 0 ? session.fontItemIds : null,
+    commitMode: 'preview',
+  };
+  img.pendingTextPreview = { step, gen: img.textPreviewGen };
+  flushTextPreview(img);
+}
+
+/** 進行中インライン文字編集の引数・フォントを更新する（既存レイヤーは単一スロット preview 合流）。 */
+export function updateInlineTextParams(
+  updater: Partial<TextRenderParams> | ((prev: TextRenderParams) => TextRenderParams),
+  opts?: { fontItemIds?: number[] },
+): void {
+  const s = useImageStore.getState();
+  const cur = s.textEdit;
+  if (!cur) return;
+  const nextRaw =
+    typeof updater === 'function' ? updater(cur.params) : { ...cur.params, ...updater };
+  const nextParams = parseTextRenderParams(nextRaw);
+  const nextFonts = opts?.fontItemIds ? [...opts.fontItemIds] : cur.fontItemIds;
+  const nextSlots: (number | null)[] = opts?.fontItemIds ? [...opts.fontItemIds] : cur.fontSlots;
+  const fontChanged =
+    cur.fontChanged ||
+    (opts?.fontItemIds !== undefined && !sameFontSlots(nextSlots, cur.initialFontSlots));
+  const nextSession: TextEditSession = {
+    ...cur,
+    params: nextParams,
+    fontItemIds: nextFonts,
+    fontSlots: nextSlots,
+    fontChanged,
+  };
+  useImageStore.setState({ textEdit: nextSession });
+  if (!nextSession.isNew && nextSession.layerId !== null) {
+    dispatchInlineTextPreview(nextSession);
+  }
+}
+
+/** ボックス文字の幅／高さハンドルドラッグ開始（ドラッグ中 Esc ロールバック用スナップショット退避）。 */
+export function beginTextBoxDrag(): void {
+  const cur = useImageStore.getState().textEdit;
+  if (!cur || cur.params.layout !== 'box') return;
+  const extent = cur.params.boxExtent ?? DEFAULT_TEXT_BOX_EXTENT;
+  useImageStore.setState({
+    textEdit: { ...cur, boxDragSnapshot: { boxExtent: extent } },
+  });
+}
+
+/** ボックス文字の幅／高さハンドルドラッグ中のライブ更新。 */
+export function previewTextBoxDrag(nextExtent: number): void {
+  const cur = useImageStore.getState().textEdit;
+  if (!cur || cur.params.layout !== 'box') return;
+  const clamped = Math.min(
+    TEXT_BOX_EXTENT_MAX,
+    Math.max(TEXT_BOX_EXTENT_MIN, Math.round(nextExtent)),
+  );
+  if (cur.params.boxExtent === clamped) return;
+  updateInlineTextParams({ boxExtent: clamped });
+}
+
+/**
+ * ボックス文字の幅／高さハンドルドラッグ完了（`boxDragSnapshot` を閉じ、ライブ `preview` を維持）。
+ * 未確定本文・書式とともに `commitTextEdit()` で 1 手確定し、`Escape` でセッション全体を安全に巻き戻せる契約を守る。
+ */
+export function commitTextBoxDrag(): void {
+  const cur = useImageStore.getState().textEdit;
+  if (!cur?.boxDragSnapshot) return;
+  useImageStore.setState({
+    textEdit: { ...cur, boxDragSnapshot: null },
+  });
+}
+
+/** ボックス文字の幅／高さハンドルドラッグをキャンセルしドラッグ開始前の幅へ巻き戻す（Esc / pointercancel / blur）。 */
+export function cancelTextBoxDrag(): boolean {
+  const cur = useImageStore.getState().textEdit;
+  if (!cur?.boxDragSnapshot) return false;
+  const prevExtent = cur.boxDragSnapshot.boxExtent;
+  const restored: TextEditSession = {
+    ...cur,
+    params: { ...cur.params, boxExtent: prevExtent },
+    boxDragSnapshot: null,
+  };
+  useImageStore.setState({ textEdit: restored });
+  if (!restored.isNew && restored.layerId !== null) {
+    dispatchInlineTextPreview(restored);
+  }
+  return true;
+}
+
+/** インライン文字編集を確定する（新規空文字はゴミレイヤーを作らず破棄、新規非空は 1 手 `addTextLayer`、既存は変更時のみ 1 手 `updateTextLayer(step)`）。 */
+export function commitTextEdit(): boolean {
+  const s = useImageStore.getState();
+  const cur = s.textEdit;
+  if (!cur) return false;
+  const img = live();
+
+  if (cur.isNew) {
+    // 新規作成で 1 文字も入力していない（空白のみ含む）場合は空のゴミレイヤーを残さず破棄
+    if (cur.params.text.trim().length === 0) {
+      textEditSessionToken++;
+      useImageStore.setState({ textEdit: null, textDragBox: null });
+      return true;
+    }
+    const defaultFont = resolveDefaultTextFont();
+    const primaryFontId = cur.fontItemIds[0] ?? defaultFont?.itemId ?? null;
+    if (primaryFontId === null) {
+      notify(t.text.fontRequired);
+      return false;
+    }
+    if (!img || !img.ctx.session()) {
+      textEditSessionToken++;
+      useImageStore.setState({ textEdit: null, textDragBox: null });
+      return true;
+    }
+    const fallbackIds = cur.fontItemIds.slice(1);
+    const step: EditStepDto = {
+      type: 'addTextLayer',
+      fontItemId: primaryFontId,
+      fallbackFontItemIds: fallbackIds,
+      params: serializeTextRenderParams(cur.params),
+      anchor: cur.anchor,
+      target: cur.insertTarget,
+      at: cur.insertAt,
+      name: null,
+    };
+    textEditSessionToken++;
+    useImageStore.setState({ textEdit: null, textDragBox: null });
+    img.openFloatingOnCreated = 'text';
+    img.ctx.push([{ step }], { selectCreated: true });
+    return true;
+  }
+
+  // 既存文字レイヤーの再編集
+  const unchanged = !cur.fontChanged && sameTextRenderParams(cur.params, cur.initialParams);
+  textEditSessionToken++;
+  useImageStore.setState({ textEdit: null, textDragBox: null });
+  if (!img || !img.ctx.session() || cur.layerId === null) return true;
+  if (unchanged) {
+    clearTextPreviewRuntime(img, true);
+    img.ctx.syncPending();
+    return true;
+  }
+  clearTextPreviewRuntime(img, false);
+  const step: EditStepDto = {
+    type: 'updateTextLayer',
+    layer: cur.layerId,
+    params: serializeTextRenderParams(cur.params),
+    fontItemIds: cur.fontChanged && cur.fontItemIds.length > 0 ? cur.fontItemIds : null,
+    commitMode: 'step',
+  };
+  img.ctx.push([{ step }], { selectCreated: true });
+  return true;
+}
+
+/** インライン文字編集を中止・ロールバックする（新規は 0 IPC 破棄、既存は `cancelPreview` で元へ戻す）。 */
+export function cancelTextEdit(): boolean {
+  const cur = useImageStore.getState().textEdit;
+  const img = live();
+  if (!cur) {
+    if (img && (img.textHasPreviewed || img.pendingTextPreview !== null)) {
+      clearTextPreviewRuntime(img, true);
+      img.ctx.syncPending();
+      return true;
+    }
+    return false;
+  }
+  textEditSessionToken++;
+  useImageStore.setState({ textEdit: null, textDragBox: null });
+  if (img && !cur.isNew) {
+    clearTextPreviewRuntime(img, true);
+    img.ctx.syncPending();
+  }
+  return true;
+}
+
+/** L4「文字」タブのスライダードラッグ中など、インライン編集中でなくても単一スロット仮更新を送る。 */
+export function previewLayerText(
+  layerId: number,
+  params: TextRenderParams,
+  fontItemIds: number[] | null = null,
+): void {
+  const cur = useImageStore.getState().textEdit;
+  if (cur && cur.layerId === layerId) {
+    updateInlineTextParams(params, fontItemIds ? { fontItemIds } : undefined);
+    return;
+  }
+  const img = opened();
+  if (!img) return;
+  const step: EditStepDto = {
+    type: 'updateTextLayer',
+    layer: layerId,
+    params: serializeTextRenderParams(params),
+    fontItemIds,
+    commitMode: 'preview',
+  };
+  img.pendingTextPreview = { step, gen: img.textPreviewGen };
+  flushTextPreview(img);
+}
+
+/**
+ * L4「文字」タブまたは下部カプセルから既存文字レイヤーへ `merge` / `step` 確定更新を送る。
+ * 送出した手チケット（`acked` 照合用）を返す（インライン編集中や未送出時は `null`）。
+ */
+export function commitLayerText(
+  layerId: number,
+  params: TextRenderParams,
+  fontItemIds: number[] | null = null,
+  commitMode: 'merge' | 'step' = 'step',
+): number | null {
+  const cur = useImageStore.getState().textEdit;
+  if (cur && cur.layerId === layerId) {
+    updateInlineTextParams(params, fontItemIds ? { fontItemIds } : undefined);
+    return null;
+  }
+  const img = opened();
+  if (!img) return null;
+  clearTextPreviewRuntime(img, false);
+  const ok = img.ctx.push(
+    [
+      {
+        step: {
+          type: 'updateTextLayer',
+          layer: layerId,
+          params: serializeTextRenderParams(params),
+          fontItemIds,
+          commitMode,
+        },
+      },
+    ],
+    { selectCreated: true },
+  );
+  img.textMergePending = ok && commitMode === 'merge';
+  return ok ? img.ctx.pushedCount() : null;
+}
+
+/** L4「文字」タブの未確定仮更新を中止する。 */
+export function cancelLayerTextPreview(): boolean {
+  const img = live();
+  if (!img) return false;
+  if (!img.textHasPreviewed && img.pendingTextPreview === null) return false;
+  clearTextPreviewRuntime(img, true);
+  img.ctx.syncPending();
+  return true;
+}
+
+/** L4「文字」タブの未封印 `merge` まとめを閉じる。 */
+export function sealLayerText(): void {
+  const img = opened();
+  if (!img || !img.textMergePending) return;
+  img.textMergePending = false;
+  img.ctx.send([{ step: { type: 'seal' } }]);
+}
+
+/** 補助フォント列から主書体と `(itemId, faceIndex)` 組が完全一致するもののみ除外し、解決済み補助を残す。 */
+function filterFallbacksForPrimary(
+  fallbackSlots: readonly (number | null)[],
+  fallbackFaceIndices: readonly number[],
+  primaryItemId: number,
+  primaryFaceIndex: number,
+): { ids: number[]; faces: number[] } {
+  const ids: number[] = [];
+  const faces: number[] = [];
+  for (let i = 0; i < fallbackSlots.length; i++) {
+    const fid = fallbackSlots[i];
+    if (fid == null) continue;
+    const fface = fallbackFaceIndices[i] ?? 0;
+    if (fid === primaryItemId && fface === primaryFaceIndex) continue;
+    ids.push(fid);
+    faces.push(fface);
+  }
+  return { ids, faces };
+}
+
+/**
+ * フォントピッカーで書体を選んだときの共通適用：
+ * 1. 文字ツールの既定フォント（`toolStore`）を更新
+ * 2. インライン文字編集中ならセッションへ即反映（同一 `.ttc` の別 `faceIndex` 補助も維持）
+ * 3. 非編集中で選択中レイヤーが非ロックの文字レイヤーなら `updateTextLayer(step)` で即適用（補助フォント維持）
+ */
+export function applyFontSelection(
+  itemId: number,
+  faceIndex = 0,
+  targetLayerId?: number | null,
+): void {
+  useToolStore.getState().setTextFont(itemId, faceIndex);
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const cur = s.textEdit;
+  if (cur && (targetLayerId === undefined || cur.layerId === targetLayerId)) {
+    const kept = filterFallbacksForPrimary(
+      cur.fontSlots.slice(1),
+      cur.params.fallbackFaceIndices,
+      itemId,
+      faceIndex,
+    );
+    updateInlineTextParams(
+      { faceIndex, fallbackFaceIndices: kept.faces },
+      { fontItemIds: [itemId, ...kept.ids] },
+    );
+    return;
+  }
+  const lid = targetLayerId !== undefined ? targetLayerId : s.selectedLayerId;
+  const applyToLayer = (libFonts: readonly LibraryFontDto[]) => {
+    const imgNow = useImageStore.getState();
+    const esNow = useEditorStore.getState();
+    const layers = imgNow.view?.layers;
+    const layer = findLayer(layers, lid);
+    if (!layer || layer.kind !== 'text' || layer.textNode == null) return;
+    if (layers && isEffectivelyLocked(layers, layer)) {
+      notify(t.text.lockedBlocked);
+      return;
+    }
+    const existing = parseTextRenderParams(esNow.doc.nodes[layer.textNode]?.params);
+    const slots = resolveTextLayerFontSlots(layer, libFonts);
+    const kept = filterFallbacksForPrimary(
+      slots.slice(1),
+      existing.fallbackFaceIndices,
+      itemId,
+      faceIndex,
+    );
+    commitLayerText(
+      layer.id,
+      { ...existing, faceIndex, fallbackFaceIndices: kept.faces },
+      [itemId, ...kept.ids],
+      'step',
+    );
+  };
+  const layerNow = findLayer(s.view?.layers, lid);
+  if (
+    !useFontCatalogStore.getState().libraryLoaded &&
+    (layerNow?.textFontHashes?.length ?? 0) > 1
+  ) {
+    const startOpenId = es.openId;
+    void ensureLibraryFonts().then((fonts) => {
+      if (useEditorStore.getState().openId !== startOpenId) return;
+      applyToLayer(fonts);
+    });
+    return;
+  }
+  applyToLayer(useFontCatalogStore.getState().libraryFonts);
 }

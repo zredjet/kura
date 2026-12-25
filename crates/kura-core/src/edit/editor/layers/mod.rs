@@ -182,6 +182,8 @@ pub struct LayerSummary {
     pub effects_pad: Option<[u32; 4]>,
     /// 文字レイヤーのアンカー基準原点 `[origin_x, origin_y]`（`text_layout_metrics` より。M25 段 4）。
     pub text_origin: Option<[i64; 2]>,
+    /// 文字レイヤーが参照する固定フォント群 `[主フォント, 補助1..=7]` の BLAKE3 16 進ハッシュ列（M25 段 5）。
+    pub text_font_hashes: Option<Vec<String>>,
     /// 図形レイヤーの切り出し原点 `[origin_x, origin_y]`（`shape_bounds` より。M25 段 4）。
     pub shape_origin: Option<[i64; 2]>,
     /// 枝に 1 つ以上の有効な下流変形（`resize` / `transform` / `warp` / `liquify`）が付いているか（M25 段 4）。

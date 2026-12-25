@@ -2009,6 +2009,8 @@ export type EditLayerSummaryDto = {
 	effectsPad?: [number, number, number, number] | null,
 	/**  文字レイヤーのアンカー基準原点 `[originX, originY]`（M25 段 4）。 */
 	textOrigin?: [number, number] | null,
+	/**  文字レイヤーが参照する固定フォント群 `[主フォント, 補助1..=7]` の BLAKE3 16 進ハッシュ列（M25 段 5）。 */
+	textFontHashes?: string[] | null,
 	/**  図形レイヤーの切り出し原点 `[originX, originY]`（M25 段 4）。 */
 	shapeOrigin?: [number, number] | null,
 	/**  枝に 1 つ以上の有効な下流変形が付いているか（M25 段 4）。 */
