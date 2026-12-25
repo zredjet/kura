@@ -273,3 +273,10 @@ path = "fuzz_targets/m23_args.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "m24_args"
+path = "fuzz_targets/m24_args.rs"
+test = false
+doc = false
+bench = false

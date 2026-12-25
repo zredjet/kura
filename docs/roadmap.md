@@ -538,10 +538,10 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 
 ## M24　変形
 
-- [ ] 自由変形（拡大縮小・回転・傾け・遠近）をレイヤーと選択範囲に。補間は線形光の平滑なフィルタ（docs/editing.md §5.2）
-- [ ] ワープ（格子）・ゆがみ（筆跡を追記だけの引数で持ち、`paint.actions` と同じく差分で当てる）
-- [ ] 遠近の補正（傾きの補正は M19）
-- [ ] 座標を写せない変形では、格子・ピボットなどの素材の設定を `SpaceMap::Reset` で落として知らせる
+- [x] 自由変形（拡大縮小・回転・傾け・遠近）をレイヤーと選択範囲に。補間は線形光の平滑なフィルタ（docs/editing.md §5.2）
+- [x] ワープ（格子）・ゆがみ（筆跡を追記だけの引数で持ち、`paint.actions` と同じく差分で当てる）
+- [x] 遠近の補正（傾きの補正は M19）
+- [x] 座標を写せない変形では、格子・ピボットなどの素材の設定を `SpaceMap::Reset` で落として知らせる
 
 **段の計画**（2026-12-22。ADR-268。技術仕様の正本は `docs/editing.md` §24、画面の正本は `docs/design.md` §3.1・§4・§6、NFR-11・16・17・E4 目標は `docs/requirements.md` §3、画面確認用モックは `docs/design/mockups/ImageTransform.html`。各段で受け入れテスト先行・`/verify`・独立二重監査を通す）：
 
@@ -551,9 +551,11 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 - [x] 段 4 `kura-core`／IPC 統合（レイヤー木変形・選択範囲変形＆外殻 `mix` 選択画素切抜 1 単位ダイヤモンド・ゆがみストリーミング・レシピ E4・PSD 連携・`SpaceMap::Reset` 2 層通知）：`layers/tree.rs` 末尾変形チェーン剥離（分離グループ全体変形・再編集基準オフセット復元・背景プリアンブル・下流描画整合）、`SelectionExpr::{Transform, Warp}`・`SelectionOp::{Transform, Warp}` および外殻 `layer.blend(prev, F, normal, 1.0, (0,0), mix, role = SelectionTransform)` 包摂による選択画素切抜 1 単位ダイヤモンド DAG（`doc.rs` 特例ゼロ・レイヤー座標整合・`layers/tree.rs`／`backboneUnits.ts` 非誤分類・1 手 `UnifiedUndo`）、`Step::{SetLayerFreeTransform, SetLayerWarp, ApplyPerspective, LiquifyStream, TransformNodeMask, WarpNodeMask, TransformSelectedPixels}`・DTO & `bindings.ts` 同期、DB `asset_settings` 向け `SpaceMap::Reset` 検出（`Plan::has_space_reset`・`editorSave.ts` `checkAssetFit`・`batch/precheck` `Loss::Settings`）、変形レシピ異サイズ一括 E4・PSD 往復テスト。受け入れテスト E84（2026-12-22 完了）
 - [x] 段 5 画面前半（左ツールレール 12 枠 `462px` 組化・自由変形 `⌘T`＆ワープキャンバスハンドル・選択範囲変形 UI・下部カプセル）：確認モック `ImageTransform.html` 準拠の枠 1 `移動・変形` 組・枠 3 `切り抜き・遠近` 組、8 ハンドル＋回転中心ピボット＋`⌘` 1 隅遠近・`⇧⌘` シアー、ワープ制御格子＆プリセット、選択アクション帯 `［変形］`・`［整える ▾］→［選択範囲を変形］`、ネイティブメニュー `レイヤー › 自由変形 (⌘T)`、`OpsPanel` 連携、フロント結合テスト網羅（2026-12-22 完了）
 - [x] 段 6 画面後半（遠近の補正 `⇧C` スライダー＆4 点ピン・ゆがみ `Y` 5 道具 6 モードストリーミング UI・`SpaceMap::Reset` 2 層通知）：遠近の補正 3×3 ガイド線＆4 点正面化ピン、ゆがみ実寸ブラシ輪郭・`[`/`]` 適応刻み・`⇧[`/`⇧]` 硬さ ±10%・`preview_continue_if` 単一 in-flight 合流＋FIFO 終了ゲート、`SpaceMap::Reset` 通知、狭窓 `960×600` 非衝突確認、フロント結合テスト網羅（2026-12-22 完了）
-- [ ] 段 7 24MP 実測（NFR-11・16・17）・変形レシピ異サイズ一括 E4・構造化ファズ `m24_args`・締め：`bench_edit --group transform` 4 系統（24MP 段 2 3 スレッド静穏回 p95 ≤ 25 ms・NFR-16 全一致）、変形レシピ異サイズ一括 E4 1 バイト一致、24MP `mem_smoke`（4 GiB＆見積以内・終了後 0/0 B・狭予算 128 MiB `Limit`）、新設構造化ファズ `m24_args`＋長時間リリースファズ、`docs/`・`README.md` 締め。受け入れテスト E85
+- [x] 段 7 24MP 実測（NFR-11・16・17）・変形レシピ異サイズ一括 E4・構造化ファズ `m24_args`・締め：`bench_edit --group transform` 4 系統（24MP 段 2 3 スレッド静穏回 p95 ≤ 25 ms・NFR-16 全一致）、変形レシピ異サイズ一括 E4 1 バイト一致、24MP `mem_smoke`（4 GiB＆見積以内・終了後 0/0 B・狭予算 128 MiB `Limit`）、新設構造化ファズ `m24_args`＋長時間リリースファズ、`docs/`・`README.md` 締め。受け入れテスト E85 → 2026-12-25 完了（`docs/requirements.md` §3、`docs/architecture.md` §13、`docs/editing.md` §17 E85・§24.7〜§24.9、ADR-269。`bench_edit/transform.rs` 全 9 ケース［3T 静穏回 3 回 27/27 全達成・p95 0.94〜19.53 ms・NFR-16 27/27 全一致］、`bench_app/batch.rs --transform` 異サイズ 20 件一括 E4［上書き 1,962 ms・別名 1,547 ms・実エディタ照合 20/20 一致］、24MP `mem_smoke` 2 経路［通し保存 147.4 MiB・レイヤーエディタ 307.9 MiB・終了後 0/0 B・狭予算 128 MiB `Limit` 安全拒否・常時 CI `jpeg-transform-warp-liquify-png` 5.8 / 見積 20.9 MiB］、長時間リリースファズ 4 対象 7,092,234 回異常 0 件・`fuzz/` nightly コンパイル確認）
 
 **完了条件**：24MP で、変形のハンドルのドラッグの 1 手が NFR-11 を満たす／変形を含む文書をレシピにして一括で当てた結果がエディタと一致する（E4）
+
+**完了条件の確かめ**（2026-12-25）：NFR-11・NFR-16 は `MallocSpaceEfficient=1 kura-devtools bench edit --only 11,16 --group transform --threads 4,16 --runs 3`（Apple M4 Max・リリース・3 スレッド静穏回 3 回［ロードアベレージ 3.84〜5.77（4・16T 記録込み 3.79〜5.77）、Busy 0 件］の幅、全 9 ケースのスイープ非重複・下層背骨キャッシュピン保持・ゆがみ毎手 `stats.appended == 1`・出力画素ダイジェスト一意を単体テスト `transform_bench_cases_are_unique_and_hit_fast_paths` で常時強制）で、`photo-transform-free-expand` p95 **14.00〜14.45 ms**・`photo-transform-layers10-top` **2.48〜2.56 ms**（10 層最上段 `SetMultiParams`・`misses = 2`）・`photo-perspective-sliders` **10.24〜10.49 ms**・`photo-perspective-quad` **9.41〜9.56 ms**・`photo-warp-3x3` **19.13〜19.53 ms**・`photo-warp-8x8` **19.24〜19.48 ms**・`photo-liquify-push-chunk` **0.94〜0.98 ms**・`photo-liquify-twirl-chunk` **1.07〜1.11 ms**・`photo-liquify-reconstruct-chunk` **1.07〜1.26 ms**（全体幅 **0.94〜19.53 ms**、目標 ≤ 25 ms）の **全 9 ケース × 3 回＝27 / 27 全達成**、および NFR-16 **27 / 27 全一致**（1・3・16 スレッド＋一括 PNG）を確認した。変形レシピ一括加工 E4 は `kura-devtools bench batch --transform --items 20 --e4 20 --runs 1`（5 種の異サイズ・異アスペクト比 PNG 計 20 件へ `image.perspective` → `image.transform(expand)` → `image.warp(3×3)` → `image.liquify` → `SelectionTransform` 外殻 `mix` ダイヤモンドのレシピを適用）で、上書き `png×20` **1,962 ms**（後のジョブ 169 ms）・別名 `png×20` **1,547 ms**・実エディタ保存との 1 バイト照合 **20 / 20 完全一致（不一致 0 件）**（常時単体テスト `quick_transform_run_applies_m24_recipe_and_matches_the_editor` も通過）。メモリ NFR-17 は 24MP `mem_smoke`（`photo_24mp_m24_transform_stays_within_budget`）で通し保存 **147.4 MiB**（基準 2.3・見積 634.5・上限 797.1 MiB・終了後 0 B・2.44 秒）・レイヤー文書エディタ（段 2＋100% 等倍ズーム）**307.9 MiB**（基準 2.3・見積最大 486.9・上限 612.7 MiB・終了後使用／取り置き 0/0 B・1.66 秒）、狭予算 128 MiB で通し（ピーク 0.3 MiB・終了後 0 B）・エディタ（ピーク 143.0 MiB・終了後 0/0 B）とも `EngineError::Limit` 安全拒否、常時 CI スモーク `jpeg-transform-warp-liquify-png`（512×384 4 操作通し）**5.8 MiB** ≪ 見積 **20.9 MiB** を達成。リリース長時間ファズ 4 対象（強化後 `m24_args` 60 秒 69,386 回＋`document` 30 秒 847,041 回＋`doc_parts` 30 秒 4,646,959 回＋`recipe` 30 秒 1,528,848 回、計 **7,092,234 回**）も異常・panic 0 件、`fuzz/fuzz_targets/m24_args.rs` の nightly コンパイルも確認済み（全完了条件達成）。
 
 **依頼文**
 > docs/roadmap.md の M24 を進めてください。正本は docs/editing.md、方針は ADR-249 です。最初に段の計画を出して、私の承認を待ってください。
