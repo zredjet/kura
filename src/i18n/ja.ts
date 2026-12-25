@@ -1963,6 +1963,32 @@ export const ja = {
         name: 'コマに分ける',
         params: { grid: '格子', durationMs: 'コマの長さ', skipEmpty: '空のセルを除く' },
       },
+      'text.render': {
+        name: '文字',
+        params: {
+          text: '文字',
+          faceIndex: '書体番号',
+          fallbackFaceIndices: '補助書体番号',
+          fontSize: '大きさ',
+          writingMode: '書字方向',
+          layout: '配置',
+          boxExtent: 'ボックス幅',
+          align: '揃え',
+          lineHeight: '行間',
+          letterSpacing: '字間',
+          underline: '下線',
+          strikethrough: '打消し線',
+          variations: '可変フォント軸',
+          fill: '塗り',
+          stroke: '縁取り',
+          scaleLevel: 'プレビュー段',
+        },
+        values: {
+          writingMode: { horizontal: '横書き', vertical: '縦書き' },
+          layout: { point: 'ポイント', box: 'ボックス' },
+          align: { start: '先頭揃え', center: '中央揃え', end: '末尾揃え' },
+        },
+      },
     } as Record<
       string,
       {

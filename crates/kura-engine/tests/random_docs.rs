@@ -285,6 +285,37 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                         .collect(),
                 )
             }
+            // テキスト・可変軸・ベクター塗り・文字縁取り（M25 段 1）
+            ParamKind::Text { .. } => {
+                let samples = ["", "Hello", "日本語テスト", "「縦横」AV fi\n2行目"];
+                json!(samples[below(r, samples.len() as u64) as usize])
+            }
+            ParamKind::IntList { .. } => json!([]),
+            ParamKind::FontVariations => match below(r, 4) {
+                0 => json!([{ "tag": "wght", "value": 700.5 }]),
+                _ => json!([]),
+            },
+            ParamKind::VectorFill => match below(r, 4) {
+                0 => json!({ "kind": "none" }),
+                1 => json!({
+                    "kind": "linearGradient",
+                    "start": [0.05, 0.05],
+                    "end": [0.95, 0.95],
+                    "stops": [
+                        { "offset": 0.05, "color": random_color(r, true) },
+                        { "offset": 0.95, "color": random_color(r, true) },
+                    ]
+                }),
+                _ => json!({ "kind": "solid", "color": random_color(r, true) }),
+            },
+            ParamKind::TextStroke => match below(r, 3) {
+                0 => json!({
+                    "color": random_color(r, true),
+                    "width": 2.5,
+                    "join": "round",
+                }),
+                _ => J::Null,
+            },
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

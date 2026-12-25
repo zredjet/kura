@@ -160,6 +160,12 @@ struct WireLimits {
     max_sample_rate: u32,
     max_markers: u64,
     max_meta_bytes: u64,
+    #[serde(default = "default_max_font_bytes")]
+    max_font_bytes: u64,
+}
+
+fn default_max_font_bytes() -> u64 {
+    Limits::default().max_font_bytes
 }
 
 impl From<&Limits> for WireLimits {
@@ -175,6 +181,7 @@ impl From<&Limits> for WireLimits {
             max_sample_rate,
             max_markers,
             max_meta_bytes,
+            max_font_bytes,
         } = l.clone();
         Self {
             max_dim,
@@ -187,6 +194,7 @@ impl From<&Limits> for WireLimits {
             max_sample_rate,
             max_markers,
             max_meta_bytes,
+            max_font_bytes,
         }
     }
 }
@@ -204,6 +212,7 @@ impl From<WireLimits> for Limits {
             max_sample_rate: l.max_sample_rate,
             max_markers: l.max_markers,
             max_meta_bytes: l.max_meta_bytes,
+            max_font_bytes: l.max_font_bytes,
         }
     }
 }

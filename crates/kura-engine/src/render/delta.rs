@@ -265,6 +265,7 @@ fn pixels_only(s: &Shape) -> bool {
     match s {
         Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => *fmt != PixelFormat::Indexed8,
         Shape::Audio { .. } => true,
+        Shape::Font { .. } => false,
     }
 }
 

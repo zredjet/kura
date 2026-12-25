@@ -174,6 +174,11 @@ impl ShapeInfo {
                 channels,
                 frames: exact(frames),
             },
+            Shape::Font { .. } => Self::Image {
+                w: None,
+                h: None,
+                frames: None,
+            },
         }
     }
 }
@@ -1232,6 +1237,7 @@ fn losses_of(caps: Option<&MetaCaps>, out: &Shape, has_loop: bool) -> Vec<Loss> 
                 out_losses.push(Loss::LoopPoints);
             }
         }
+        Shape::Font { .. } => {}
     }
     out_losses
 }

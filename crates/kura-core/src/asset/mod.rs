@@ -408,7 +408,7 @@ fn read_frames(version: Option<i64>, output: Option<&[u8]>) -> Option<u64> {
     }
     match ReadRecord::from_canonical(output?)? {
         ReadRecord::Audio { frames, .. } => Some(frames),
-        ReadRecord::Image { .. } | ReadRecord::Frames { .. } => None,
+        ReadRecord::Image { .. } | ReadRecord::Frames { .. } | ReadRecord::Font { .. } => None,
     }
 }
 

@@ -687,7 +687,7 @@ fn shape_of(s: &Sprite, tree: &Tree) -> Shape {
 fn work_besides_the_file(shape: &Shape) -> u64 {
     let (w, h) = match *shape {
         Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w.max(), h.max()),
-        Shape::Audio { .. } => return 0,
+        Shape::Audio { .. } | Shape::Font { .. } => return 0,
     };
     let canvas = w.saturating_mul(h).saturating_mul(4);
     shape.value_bytes().saturating_add(canvas.saturating_mul(5))
@@ -1931,7 +1931,7 @@ mod tests {
         let mut out = match v {
             Value::Image(i) => crate::imaging::convert::to_rgba8_rows(&i.px).unwrap(),
             Value::Frames(f) => crate::imaging::convert::to_rgba8_rows(&f.frames()[0].px).unwrap(),
-            Value::Audio(_) => panic!(),
+            Value::Audio(_) | Value::Font(_) => panic!(),
         };
         for p in out.as_chunks_mut::<4>().0.iter_mut() {
             if p[3] == 0 {

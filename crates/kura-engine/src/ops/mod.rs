@@ -15,7 +15,9 @@ pub mod meta;
 pub mod paint;
 pub mod palette;
 pub mod sprite;
+pub mod text;
 pub mod util;
+pub mod vector;
 
 use crate::op::Registry;
 
@@ -85,6 +87,7 @@ register_ops! {
         meta::set_pivot::SetPivot,
         meta::anchor_pivot::AnchorPivot,
         paint::actions::Actions,
+        text::render::TextRender,
         audio::gain::Gain,
         audio::trim::Trim,
         audio::fade::Fade,
@@ -162,6 +165,7 @@ mod tests {
                 "mask.shape",
                 "mask.wand",
                 "paint.actions",
+                "text.render",
             ]
         );
     }

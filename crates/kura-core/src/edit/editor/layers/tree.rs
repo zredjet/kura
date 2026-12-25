@@ -462,7 +462,7 @@ fn port_exact_dims(
     };
     match shape {
         Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => Some((w.max(), h.max())),
-        Shape::Audio { .. } => None,
+        Shape::Audio { .. } | Shape::Font { .. } => None,
     }
 }
 

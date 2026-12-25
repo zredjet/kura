@@ -544,6 +544,11 @@ pub fn media_of(shape: &Shape) -> Media {
                 duration_ms,
             }
         }
+        Shape::Font { .. } => Media {
+            width: None,
+            height: None,
+            duration_ms: None,
+        },
     }
 }
 

@@ -3330,7 +3330,7 @@ fn audio_length(editor: &Editor, st: &State, graph: &Graph) -> Option<AudioLengt
             frames: frames.max(),
             rate,
         }),
-        Shape::Image { .. } | Shape::Frames { .. } => None,
+        Shape::Image { .. } | Shape::Frames { .. } | Shape::Font { .. } => None,
     }
 }
 
@@ -3375,7 +3375,7 @@ fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool>
     });
     let (fb_w, fb_h) = match fallback_primary {
         Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
-        Shape::Audio { .. } => (Dim::Exact(64), Dim::Exact(64)),
+        Shape::Audio { .. } | Shape::Font { .. } => (Dim::Exact(64), Dim::Exact(64)),
     };
     let fallback_mask = Shape::Image {
         w: fb_w,
@@ -4769,6 +4769,14 @@ fn source_info_from_shape(shape: &Shape) -> SourceInfo {
             format: None,
             audio: None,
         },
+        Shape::Font { .. } => SourceInfo {
+            kind: "font",
+            width: 0,
+            height: 0,
+            frames: None,
+            format: None,
+            audio: None,
+        },
     }
 }
 
@@ -4821,6 +4829,14 @@ fn source_info(
                 }),
             }
         }
+        Shape::Font { .. } => SourceInfo {
+            kind: "font",
+            width: 0,
+            height: 0,
+            frames: None,
+            format: None,
+            audio: None,
+        },
     }
 }
 

@@ -19,6 +19,8 @@ autotests = false
 # - jpeg-encoder：JPEG の書き出し（SIMD の feature は入れない）
 # - image-webp：WebP の読み取り（可逆・非可逆・アニメ）と可逆の書き出し
 # - resvg：SVG の描画。中で std の三角関数（OS の libm）を使うので、結果は環境に依存する（R1 を約束しない。§9.4 のアンカーを作る）
+# - harfrust / skrifa / tiny-skia / unicode-bidi / unicode-vo：resvg と同一版を直接指定（Cargo.lock への新規クレート追加 0）。
+#   文字組版・描画 `text.render`・図形 `shape.render`・フォント検証 `font-kura-dec/1` を OS フォント DB 非参照で直接駆動する（M25）
 # - nanomp3：MP3 の読み取り（minimp3 とビット一致の純 Rust。libm を使わない）。SIMD（wide）は外す
 # - vorbis-tables：Ogg Vorbis の書き出しの表（aoTuV b6.03 から生成してコミットしたもの。ワークスペースの中のクレート。
 #   中身を変えるとテストの凍結した値が合わなくなり、エンコーダの版を上げる）
@@ -30,6 +32,7 @@ specta = ["dep:specta"]
 
 [dependencies]
 blake3 = { version = "=1.8.7", features = ["rayon"] }
+harfrust = "=0.12.0"
 libm.workspace = true
 image-webp = "=0.2.4"
 nanomp3 = { version = "=0.2.0", default-features = false, features = ["alloc"] }
@@ -39,10 +42,14 @@ rayon.workspace = true
 resvg = { version = "=0.48.1", default-features = false, features = ["text"] }
 serde.workspace = true
 serde_json.workspace = true
+skrifa = { version = "=0.44.0", default-features = false, features = ["std"] }
 # feature `specta` のときだけ（引数の JSON の値は specta_types::JsonValue の名前で出す。specta の serde_json の型は入れ子を
 # 展開して TS に書き出せないので使わない）
 specta = { workspace = true, optional = true, features = ["derive"] }
 thiserror.workspace = true
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+unicode-bidi = "=0.3.18"
+unicode-vo = "=0.1.0"
 vorbis-tables.workspace = true
 aac-tables.workspace = true
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }

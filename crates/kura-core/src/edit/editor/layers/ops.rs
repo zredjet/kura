@@ -138,7 +138,7 @@ pub(super) fn canvas_blank_spec(st: &State) -> Result<(u32, u32, PixelFormat), E
             Ok((w, h, blank_fmt))
         }
         Shape::Image { .. } => Err(invalid("大きさが未確定の画像にはレイヤーを追加できません")),
-        Shape::Frames { .. } | Shape::Audio { .. } => {
+        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
             Err(invalid("レイヤー操作は 1 枚の画像にだけ使えます"))
         }
     }

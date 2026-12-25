@@ -1744,7 +1744,7 @@ pub fn frames_of(v: &Value) -> Vec<(u32, &Raster, IPoint)> {
             .enumerate()
             .map(|(i, f)| (u32::try_from(i).unwrap_or(u32::MAX), &f.px, f.offset))
             .collect(),
-        Value::Audio(_) => Vec::new(),
+        Value::Audio(_) | Value::Font(_) => Vec::new(),
     }
 }
 
@@ -1825,8 +1825,8 @@ pub fn map_rasters_region(
                 fr.loop_count,
             )?)))
         }
-        Value::Audio(_) => Err(EngineError::Internal(
-            "音声には画素の範囲の描画を当てられません".into(),
+        Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(
+            "画像・フレーム以外には画素の範囲の描画を当てられません".into(),
         )),
     }
 }
@@ -1929,7 +1929,7 @@ impl PartialValue {
         match &self.value {
             Value::Image(img) => Some(&img.meta),
             Value::Frames(fr) => Some(&fr.meta),
-            Value::Audio(_) => None,
+            Value::Audio(_) | Value::Font(_) => None,
         }
     }
 

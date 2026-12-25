@@ -1,6 +1,7 @@
 //! 値（docs/editing.md §5）。操作の入出力。中身は Arc で共有し、書き換えるときだけ複製する。
 
 pub mod audio;
+pub mod font;
 pub mod meta;
 pub mod pixel;
 pub mod raster;
@@ -8,6 +9,7 @@ pub mod raster;
 use std::sync::Arc;
 
 pub use audio::{AUDIO_CHUNK, Audio, AudioBuilder, Chunk, ChunkData, ChunkSet, SourceRef};
+pub use font::{FontData, FontFormat};
 pub use meta::{
     AnimTag, AudioMeta, AudioSource, Grid, ImageMeta, LoopRange, Marker, Slice, TagDirection,
 };
@@ -161,6 +163,8 @@ pub enum Value {
     Image(Arc<Image>),
     Frames(Arc<Frames>),
     Audio(Arc<Audio>),
+    /// フォントデータ（TTF / OTF / TTC / WOFF 1.0 展開済み SFNT。M25 段 1）。
+    Font(Arc<FontData>),
 }
 
 impl Value {
@@ -170,6 +174,7 @@ impl Value {
             Self::Image(_) => ValueKind::Image,
             Self::Frames(_) => ValueKind::Frames,
             Self::Audio(_) => ValueKind::Audio,
+            Self::Font(_) => ValueKind::Font,
         }
     }
 
@@ -197,10 +202,14 @@ impl Value {
                 channels: u16::try_from(a.channels()).unwrap_or(u16::MAX),
                 frames: Dim::Exact(a.frames() as u64),
             },
+            Self::Font(f) => Shape::Font {
+                bytes: f.byte_len(),
+                faces: f.faces(),
+            },
         }
     }
 
-    /// 中身の実体（画像のタイル・音声のチャンネル）ごとの（番地, バイト数）を `out` に足す（キャッシュが共有を 1 度だけ
+    /// 中身の実体（画像のタイル・音声のチャンネル・フォントバイト列）ごとの（番地, バイト数）を `out` に足す（キャッシュが共有を 1 度だけ
     /// 数えるため。同じ実体が 2 度出ることがある）。番地は値に効かず、その実体を持つ値が生きている間だけ意味を持つ。
     pub(crate) fn chunks(&self, out: &mut Vec<(usize, u64)>) {
         match self {
@@ -211,6 +220,7 @@ impl Value {
                 }
             }
             Self::Audio(a) => a.chunks_into(out),
+            Self::Font(f) => out.push(f.chunk()),
         }
     }
 
@@ -220,6 +230,7 @@ impl Value {
             Self::Image(img) => img.px.is_complete(),
             Self::Frames(fr) => fr.frames().iter().all(|f| f.px.is_complete()),
             Self::Audio(a) => a.is_complete(),
+            Self::Font(_) => true,
         }
     }
 
@@ -230,6 +241,7 @@ impl Value {
             Self::Image(img) => img.px.holes_read(),
             Self::Frames(fr) => fr.frames().iter().any(|f| f.px.holes_read()),
             Self::Audio(a) => a.holes_read(),
+            Self::Font(_) => false,
         }
     }
 
@@ -265,6 +277,12 @@ impl Value {
                 Ok(h.finish())
             }
             Self::Audio(a) => audio_digest(a, &mut || Ok(())),
+            Self::Font(f) => {
+                let mut h = Hasher::new("kura-font-v1");
+                h.u32(f.faces());
+                h.raw(f.bytes());
+                Ok(h.finish())
+            }
         }
     }
 }

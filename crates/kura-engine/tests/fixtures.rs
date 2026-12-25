@@ -66,7 +66,7 @@ fn rgba16(v: &Value) -> Vec<Vec<u16>> {
     match v {
         Value::Image(i) => vec![one(&i.px)],
         Value::Frames(f) => f.frames().iter().map(|x| one(&x.px)).collect(),
-        Value::Audio(_) => panic!(),
+        Value::Audio(_) | Value::Font(_) => panic!(),
     }
 }
 

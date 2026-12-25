@@ -152,7 +152,7 @@ impl Decoder for GifCodec {
                 .max()
                 .saturating_mul(h.max())
                 .saturating_mul(fmt.bytes_per_pixel() as u64),
-            Shape::Audio { .. } => 0,
+            Shape::Audio { .. } | Shape::Font { .. } => 0,
         };
         frame.saturating_mul(2).saturating_add(256 * 1024)
     }
@@ -309,7 +309,7 @@ impl Encoder for GifCodec {
                 Shape::Frames {
                     w, h, fmt, full, ..
                 } => eight(fmt) && fits(w, h) && *full == Fullness::Full,
-                Shape::Audio { .. } => false,
+                Shape::Audio { .. } | Shape::Font { .. } => false,
             }
     }
 
@@ -529,7 +529,7 @@ mod tests {
                 .iter()
                 .map(|x| convert::to_rgba8_rows(&x.px).unwrap())
                 .collect(),
-            Value::Audio(_) => panic!(),
+            Value::Audio(_) | Value::Font(_) => panic!(),
         }
     }
 
@@ -642,7 +642,7 @@ mod tests {
                     f.frames()[0].px.palette().map_or(0, |p| p.colors.len()),
                     f.loop_count,
                 ),
-                Value::Audio(_) => panic!(),
+                Value::Audio(_) | Value::Font(_) => panic!(),
             }
         };
         let full = |dispose| frame(0, 0, 6, 6, 0, None, dispose, false);

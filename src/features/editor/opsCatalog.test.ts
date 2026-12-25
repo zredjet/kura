@@ -331,6 +331,28 @@ describe('表示の条件', () => {
       'edge',
     ]);
   });
+
+  it('文字（M25 段 1）：text.render は線形追加メニューに出ず、hidden scaleLevel は非表示、layout=box で boxExtent が現れる', () => {
+    const tr = spec('text.render');
+    expect(tr.version).toBe(1);
+    expect(addableOps('image').flatMap((g) => g.ops.map((o) => o.id))).not.toContain('text.render');
+    expect(addableOps('audio').flatMap((g) => g.ops.map((o) => o.id))).not.toContain('text.render');
+    const scaleLvl = param('text.render', 'scaleLevel');
+    expect(scaleLvl.hidden).toBe(true);
+    expect(scaleLvl.advanced).toBe(true);
+    expect(scaleLvl.origin).toBe('source');
+    expect(controlFor(param('text.render', 'writingMode'))).toBe('segmented');
+    expect(controlFor(param('text.render', 'layout'))).toBe('segmented');
+    expect(controlFor(param('text.render', 'align'))).toBe('segmented');
+    expect(controlFor(param('text.render', 'fallbackFaceIndices'))).toBe('count');
+    expect(controlFor(param('text.render', 'variations'))).toBe('count');
+    expect(visibleParams(tr, { layout: 'point' }).basic.map((p) => p.key)).not.toContain(
+      'boxExtent',
+    );
+    expect(visibleParams(tr, { layout: 'box' }).basic.map((p) => p.key)).toContain('boxExtent');
+    expect(valueSummary('text.render', param('text.render', 'text'), '見本\n2行目')).toBe('見本');
+    expect(t.ops['text.render']?.name).toBe('文字');
+  });
 });
 
 describe('足す操作', () => {

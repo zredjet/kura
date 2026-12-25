@@ -728,6 +728,7 @@ fn tail_for(shape: &Shape) -> Option<(&'static str, Vec<serde_json::Value>)> {
             vec![json!({"axis": "horizontal"}), json!({"axis": "vertical"})],
         )),
         Shape::Audio { .. } => Some(("audio.gain", vec![json!({"db": -1.5}), json!({"db": 2.0})])),
+        Shape::Font { .. } => None,
     }
 }
 

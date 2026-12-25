@@ -1213,7 +1213,7 @@ fn spoit_via_region() {
             let (w, h) = match out {
                 Value::Image(img) => (img.px.width(), img.px.height()),
                 Value::Frames(fr) => (fr.canvas().w, fr.canvas().h),
-                Value::Audio(_) => (1, 1),
+                Value::Audio(_) | Value::Font(_) => (1, 1),
             };
             let x = below(&mut r, u64::from(w) + 4) as i64 - 2;
             let y = below(&mut r, u64::from(h) + 4) as i64 - 2;

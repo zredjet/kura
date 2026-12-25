@@ -251,6 +251,8 @@ export function controlFor(spec: ParamSpec): ParamControl {
     case 'curve':
     case 'quad':
     case 'warpGrid':
+    case 'intList':
+    case 'fontVariations':
       return 'count';
     case 'levels':
       return 'levels';
@@ -669,6 +671,12 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
     case 'quad':
     case 'warpGrid':
       return Array.isArray(value) ? t.pointCount(formatCount(value.length)) : null;
+    case 'text': {
+      if (typeof value !== 'string') return null;
+      const firstLine = value.replace(/\r\n?/g, '\n').split('\n')[0]?.trim() ?? '';
+      if (!firstLine) return null;
+      return firstLine.length > 20 ? `${firstLine.slice(0, 20)}…` : firstLine;
+    }
     case 'levels': {
       const l = readLevels(value, spec.default);
       return t.levelsSummary(

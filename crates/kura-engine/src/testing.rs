@@ -5,6 +5,7 @@ pub mod dyn_args;
 pub mod dynamics;
 pub mod eq;
 pub mod eq_args;
+pub mod font_gen;
 pub mod limiter;
 pub mod m19_args;
 pub mod m20_args;

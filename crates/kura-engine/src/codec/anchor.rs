@@ -299,6 +299,11 @@ pub fn write(
             None,
             None,
         ),
+        Value::Font(_) => {
+            return Err(EngineError::Unsupported(
+                "フォント値はアンカー書き出しの対象外です".into(),
+            ));
+        }
     };
     let header = AnchorHeader {
         v: HEADER_VERSION,
@@ -353,6 +358,9 @@ pub fn write(
             )
         }
         Value::Audio(a) => write_wav(a, &payload, &mut counter, mon),
+        Value::Font(_) => Err(EngineError::Unsupported(
+            "フォント値はアンカー書き出しの対象外です".into(),
+        )),
     })?;
     Ok(AnchorStamp {
         codec: ENC_ID,
@@ -389,7 +397,7 @@ pub fn work_bytes(shape: &Shape) -> u64 {
             shape,
             &serde_json::json!({ "compression": "fast" }),
         )),
-        Shape::Audio { .. } => value,
+        Shape::Audio { .. } | Shape::Font { .. } => value,
     }
 }
 
