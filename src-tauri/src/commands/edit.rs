@@ -35,7 +35,11 @@ use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
 use kura_engine::doc::{FormatChoice, NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::geom::{FixedRect, IPoint, IRect};
+use kura_engine::imaging::warp::{OutsideFill, TransformCanvas, UNIT_QUAD, WarpFilter};
 use kura_engine::op::OpDescriptor;
+use kura_engine::ops::image::liquify::LiquifyEdge;
+use kura_engine::ops::image::perspective::PerspectiveMode;
+use kura_engine::ops::image::rotate::RotateCanvas;
 use kura_engine::ops::layer::blend::LayerBlendMode;
 use kura_engine::ops::mask::fill::MaskFillBlend;
 use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
@@ -681,10 +685,271 @@ pub enum EditStepDto {
     },
     /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
     FlattenLayers,
+    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。
+    SetLayerFreeTransform {
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditPaintTargetDto,
+        corners: [[f64; 2]; 4],
+        #[serde(default)]
+        #[specta(optional)]
+        canvas: EditTransformCanvasDto,
+        #[serde(default)]
+        #[specta(optional)]
+        outside: EditOutsideFillDto,
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。
+    SetLayerWarp {
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditPaintTargetDto,
+        cols: u8,
+        rows: u8,
+        points: Vec<[f64; 2]>,
+        #[serde(default = "default_transform_canvas_keep")]
+        #[specta(optional)]
+        canvas: EditTransformCanvasDto,
+        #[serde(default)]
+        #[specta(optional)]
+        outside: EditOutsideFillDto,
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 背骨末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。
+    ApplyPerspective {
+        #[serde(default)]
+        #[specta(optional)]
+        mode: EditPerspectiveModeDto,
+        #[serde(default)]
+        #[specta(optional)]
+        vertical: f64,
+        #[serde(default)]
+        #[specta(optional)]
+        horizontal: f64,
+        #[serde(default)]
+        #[specta(optional)]
+        aspect: f64,
+        #[serde(default = "default_unit_quad")]
+        #[specta(optional)]
+        quad: [[f64; 2]; 4],
+        #[serde(default)]
+        #[specta(optional)]
+        canvas: EditRotateCanvasDto,
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default)]
+        #[specta(optional)]
+        node: Option<u32>,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。
+    LiquifyStream {
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditPaintTargetDto,
+        #[specta(type = Vec<JsonValue>)]
+        strokes: Vec<serde_json::Value>,
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default)]
+        #[specta(optional)]
+        edge: EditLiquifyEdgeDto,
+        #[serde(default = "default_true")]
+        #[specta(optional)]
+        stream: bool,
+    },
+    /// 確定済みマスク付き操作・レイヤーマスク枝末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    TransformNodeMask {
+        node: u32,
+        corners: [[f64; 2]; 4],
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 確定済みマスク付き操作・レイヤーマスク枝末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    WarpNodeMask {
+        node: u32,
+        cols: u8,
+        rows: u8,
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 選択範囲内の画素を切り出して自由変形する（外殻 `mix` 包摂の 1 単位ダイヤモンド DAG。M24 段 4）。
+    TransformSelectedPixels {
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditPaintTargetDto,
+        corners: [[f64; 2]; 4],
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
 }
 
 fn default_handle_step() -> EditHandleModeDto {
     EditHandleModeDto::Step
+}
+
+fn default_transform_canvas_keep() -> EditTransformCanvasDto {
+    EditTransformCanvasDto::Keep
+}
+
+fn default_unit_quad() -> [[f64; 2]; 4] {
+    UNIT_QUAD
+}
+
+/// 自由変形・ワープのキャンバス決め方（M24 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditTransformCanvasDto {
+    /// 変形後の外接矩形に合わせてキャンバスを広げる。
+    #[default]
+    Expand,
+    /// 元のキャンバス寸法を保つ。
+    Keep,
+}
+
+impl From<EditTransformCanvasDto> for TransformCanvas {
+    fn from(c: EditTransformCanvasDto) -> Self {
+        match c {
+            EditTransformCanvasDto::Expand => Self::Expand,
+            EditTransformCanvasDto::Keep => Self::Keep,
+        }
+    }
+}
+
+/// 自由変形・ワープの外側領域の扱い（M24 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditOutsideFillDto {
+    /// 外側を完全透明で埋める。
+    #[default]
+    Transparent,
+    /// 外側を画像の端の色で引き伸ばして埋める。
+    Clamp,
+    /// マスク専用（`Gray8`/`Gray16` 維持・外側は 0・線形カバレッジ補間）。
+    Mask,
+}
+
+impl From<EditOutsideFillDto> for OutsideFill {
+    fn from(o: EditOutsideFillDto) -> Self {
+        match o {
+            EditOutsideFillDto::Transparent => Self::Transparent,
+            EditOutsideFillDto::Clamp => Self::Clamp,
+            EditOutsideFillDto::Mask => Self::Mask,
+        }
+    }
+}
+
+/// 変形 4 操作の補間フィルタ（M24 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditWarpFilterDto {
+    /// 最近傍（ドット絵向け）。
+    Nearest,
+    /// バイリニア（線形光補間）。
+    Bilinear,
+    /// Lanczos3（高品質線形光補間）。
+    #[default]
+    Lanczos3,
+}
+
+impl From<EditWarpFilterDto> for WarpFilter {
+    fn from(f: EditWarpFilterDto) -> Self {
+        match f {
+            EditWarpFilterDto::Nearest => Self::Nearest,
+            EditWarpFilterDto::Bilinear => Self::Bilinear,
+            EditWarpFilterDto::Lanczos3 => Self::Lanczos3,
+        }
+    }
+}
+
+/// 遠近の補正モード（M24 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditPerspectiveModeDto {
+    /// 垂直・水平・縦横比スライダーによる補正。
+    #[default]
+    Sliders,
+    /// 4 点指定による正面化補正。
+    Quad,
+}
+
+impl From<EditPerspectiveModeDto> for PerspectiveMode {
+    fn from(m: EditPerspectiveModeDto) -> Self {
+        match m {
+            EditPerspectiveModeDto::Sliders => Self::Sliders,
+            EditPerspectiveModeDto::Quad => Self::Quad,
+        }
+    }
+}
+
+/// 遠近の補正（`sliders` モード）のキャンバス決め方（M24 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditRotateCanvasDto {
+    /// 最大内接矩形へ自動で切り抜く。
+    #[default]
+    Crop,
+    /// 元のキャンバス寸法を保つ。
+    Keep,
+    /// 補正後の外接矩形に合わせてキャンバスを広げる。
+    Expand,
+}
+
+impl From<EditRotateCanvasDto> for RotateCanvas {
+    fn from(c: EditRotateCanvasDto) -> Self {
+        match c {
+            EditRotateCanvasDto::Crop => Self::Crop,
+            EditRotateCanvasDto::Keep => Self::Keep,
+            EditRotateCanvasDto::Expand => Self::Expand,
+        }
+    }
+}
+
+/// ゆがみのキャンバス外参照の扱い（M24 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditLiquifyEdgeDto {
+    /// 外側を画像の端の色で引き伸ばして参照する。
+    #[default]
+    Clamp,
+    /// 外側を透明として参照する。
+    Transparent,
+}
+
+impl From<EditLiquifyEdgeDto> for LiquifyEdge {
+    fn from(e: EditLiquifyEdgeDto) -> Self {
+        match e {
+            EditLiquifyEdgeDto::Clamp => Self::Clamp,
+            EditLiquifyEdgeDto::Transparent => Self::Transparent,
+        }
+    }
 }
 
 /// レイヤーの種類（M22 段 2）。
@@ -1185,6 +1450,111 @@ impl TryFrom<EditStepDto> for Step {
                 layers: layers.into_iter().map(NodeId).collect(),
             },
             EditStepDto::FlattenLayers => Self::FlattenLayers,
+            EditStepDto::SetLayerFreeTransform {
+                target,
+                corners,
+                canvas,
+                outside,
+                filter,
+                commit_mode,
+            } => Self::SetLayerFreeTransform {
+                target: target.into(),
+                corners,
+                canvas: canvas.into(),
+                outside: outside.into(),
+                filter: filter.into(),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::SetLayerWarp {
+                target,
+                cols,
+                rows,
+                points,
+                canvas,
+                outside,
+                filter,
+                commit_mode,
+            } => Self::SetLayerWarp {
+                target: target.into(),
+                cols,
+                rows,
+                points,
+                canvas: canvas.into(),
+                outside: outside.into(),
+                filter: filter.into(),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::ApplyPerspective {
+                mode,
+                vertical,
+                horizontal,
+                aspect,
+                quad,
+                canvas,
+                filter,
+                node,
+                commit_mode,
+            } => Self::ApplyPerspective {
+                mode: mode.into(),
+                vertical,
+                horizontal,
+                aspect,
+                quad,
+                canvas: canvas.into(),
+                filter: filter.into(),
+                node: node.map(NodeId),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::LiquifyStream {
+                target,
+                strokes,
+                filter,
+                edge,
+                stream,
+            } => Self::LiquifyStream {
+                target: target.into(),
+                strokes,
+                filter: filter.into(),
+                edge: edge.into(),
+                stream,
+            },
+            EditStepDto::TransformNodeMask {
+                node,
+                corners,
+                filter,
+                commit_mode,
+            } => Self::TransformNodeMask {
+                node: NodeId(node),
+                corners,
+                filter: filter.into(),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::WarpNodeMask {
+                node,
+                cols,
+                rows,
+                points,
+                filter,
+                commit_mode,
+            } => Self::WarpNodeMask {
+                node: NodeId(node),
+                cols,
+                rows,
+                points,
+                filter: filter.into(),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::TransformSelectedPixels {
+                target,
+                corners,
+                filter,
+                commit_mode,
+            } => Self::TransformSelectedPixels {
+                target: target.into(),
+                corners,
+                filter: filter.into(),
+                commit_mode: commit_mode.into(),
+            },
         };
         Ok(step)
     }
@@ -2078,7 +2448,7 @@ impl From<UnmanagedColorProfile> for EditUnmanagedColorProfileDto {
     }
 }
 
-/// 画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7）。
+/// 画像ドキュメントの各ノードの形式遷移・座標逆写像可否（M19 段 7・M24 段 5）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditImageNodeInfoDto {
@@ -2086,6 +2456,12 @@ pub struct EditImageNodeInfoDto {
     pub in_format: Option<String>,
     pub out_format: Option<String>,
     pub mappable_from_output: bool,
+    /// 入力 0 の等倍幅（確定時。平坦背骨末尾の自由変形／ワープ再編集 0px 基準復元用）。
+    #[specta(optional)]
+    pub in_width: Option<u64>,
+    /// 入力 0 の等倍高さ（確定時）。
+    #[specta(optional)]
+    pub in_height: Option<u64>,
 }
 
 impl From<ImageNodeInfo> for EditImageNodeInfoDto {
@@ -2095,6 +2471,8 @@ impl From<ImageNodeInfo> for EditImageNodeInfoDto {
             in_format: n.in_format,
             out_format: n.out_format,
             mappable_from_output: n.mappable_from_output,
+            in_width: n.in_width,
+            in_height: n.in_height,
         }
     }
 }
@@ -2231,6 +2609,18 @@ pub struct EditLayerSummaryDto {
     pub has_mask: bool,
     pub resize_node: Option<u32>,
     pub interpolation: Option<EditLayerInterpolationDto>,
+    /// 枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
+    pub transform_node: Option<u32>,
+    /// 枝末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。
+    pub warp_node: Option<u32>,
+    /// 枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
+    pub liquify_node: Option<u32>,
+    /// `transform_node` / `warp_node` 入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    #[specta(optional)]
+    pub transform_base_width: Option<u64>,
+    /// `transform_node` / `warp_node` 入力 0 の等倍高さ（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    #[specta(optional)]
+    pub transform_base_height: Option<u64>,
     pub paint_node: Option<u32>,
     pub fixed_input: Option<u16>,
     pub standalone: bool,
@@ -2265,6 +2655,11 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             has_mask: l.has_mask,
             resize_node: l.resize_node.map(|n| n.0),
             interpolation: l.interpolation.map(Into::into),
+            transform_node: l.transform_node.map(|n| n.0),
+            warp_node: l.warp_node.map(|n| n.0),
+            liquify_node: l.liquify_node.map(|n| n.0),
+            transform_base_width: l.transform_base_width,
+            transform_base_height: l.transform_base_height,
             paint_node: l.paint_node.map(|n| n.0),
             fixed_input: l.fixed_input.map(|i| i.0),
             standalone: l.standalone,
@@ -2272,13 +2667,19 @@ impl From<LayerSummary> for EditLayerSummaryDto {
     }
 }
 
-/// 画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2・M23 段 4）。
+/// 画像文書のレイヤー階層ツリー（`EditImageViewDto.layers`。M22 段 2・M23 段 4・M24 段 4）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditLayerTreeDto {
     pub root_input: PortRef,
     /// 背景（`root_input`）直後に接続された非破壊描画・修正ノード ID（存在しなければ `null`）。
     pub root_paint_node: Option<u32>,
+    /// 背景プリアンブル末尾の有効な `image.transform`（`canvas: keep`）ノード ID（M24 段 4）。
+    pub root_transform_node: Option<u32>,
+    /// 背景プリアンブル末尾の有効な `image.warp`（`canvas: keep`）ノード ID（M24 段 4）。
+    pub root_warp_node: Option<u32>,
+    /// 背景プリアンブル末尾の `image.liquify` ノード ID（M24 段 4）。
+    pub root_liquify_node: Option<u32>,
     /// 背景（`root_input`）がアルファチャンネルを持つか（不透明背景で消しゴム警告を出す判定用）。
     pub root_has_alpha: bool,
     /// 背景（`root_input`）の画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
@@ -2293,6 +2694,9 @@ impl From<LayerTree> for EditLayerTreeDto {
         Self {
             root_input: t.root_input,
             root_paint_node: t.root_paint_node.map(|n| n.0),
+            root_transform_node: t.root_transform_node.map(|n| n.0),
+            root_warp_node: t.root_warp_node.map(|n| n.0),
+            root_liquify_node: t.root_liquify_node.map(|n| n.0),
             root_has_alpha: t.root_has_alpha,
             root_format: t.root_format,
             canvas_width: t.canvas.0,
@@ -2329,6 +2733,8 @@ pub struct EditImageViewDto {
     /// 1 枚画像のレイヤー階層ツリー（M22 段 2）。
     #[specta(optional)]
     pub layers: Option<EditLayerTreeDto>,
+    /// 親背骨（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。
+    pub space_reset: bool,
     /// タイルの 1 辺（256）。
     pub tile: u32,
     pub changed: EditChangedDto,
@@ -2355,6 +2761,7 @@ impl From<ImageViewInfo> for EditImageViewDto {
             unmanaged_color_profile: v.unmanaged_color_profile.map(Into::into),
             nodes: v.nodes.into_iter().map(Into::into).collect(),
             layers: v.layers.map(Into::into),
+            space_reset: v.space_reset,
             tile: v.tile,
             changed: v.changed.into(),
             meta_changed: v.meta_changed,
@@ -2758,6 +3165,7 @@ pub struct EditAudioLengthsDto {
 
 /// 保存を積んだ結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct EditSaveStartedDto {
     /// 保存のジョブ（進み具合はジョブのイベント）。
     pub job: i64,
@@ -2767,6 +3175,8 @@ pub struct EditSaveStartedDto {
     /// 音声の上書き・版に戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
     /// 同じになる）。画像・別名は null。文書を描けなくても null。
     pub lengths: Option<EditAudioLengthsDto>,
+    /// 画像の上書き・版に戻すで、親背骨上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。
+    pub space_reset: bool,
 }
 
 impl From<SaveStarted> for EditSaveStartedDto {
@@ -2779,6 +3189,7 @@ impl From<SaveStarted> for EditSaveStartedDto {
                 before: l.before.into(),
                 after: l.after.into(),
             }),
+            space_reset: s.space_reset,
         }
     }
 }
@@ -3296,6 +3707,26 @@ pub enum EditSelectionOpDto {
         #[serde(default)]
         preview: bool,
     },
+    /// 選択範囲マスク自体の自由変形（`canvas: Keep, outside: Mask` で `Gray8` 維持。M24 段 4）。
+    Transform {
+        corners: [[f64; 2]; 4],
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default)]
+        preview: bool,
+    },
+    /// 選択範囲マスク自体の制御格子ワープ（`canvas: Keep, outside: Mask` で `Gray8` 維持。M24 段 4）。
+    Warp {
+        cols: u8,
+        rows: u8,
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        #[specta(optional)]
+        filter: EditWarpFilterDto,
+        #[serde(default)]
+        preview: bool,
+    },
     CommitPreview,
     CancelPreview,
     SelectAll,
@@ -3379,6 +3810,28 @@ impl From<EditSelectionOpDto> for SelectionOp {
                 morph,
                 feather,
                 invert,
+                preview,
+            },
+            EditSelectionOpDto::Transform {
+                corners,
+                filter,
+                preview,
+            } => Self::Transform {
+                corners,
+                filter: filter.into(),
+                preview,
+            },
+            EditSelectionOpDto::Warp {
+                cols,
+                rows,
+                points,
+                filter,
+                preview,
+            } => Self::Warp {
+                cols,
+                rows,
+                points,
+                filter: filter.into(),
                 preview,
             },
             EditSelectionOpDto::CommitPreview => Self::CommitPreview,
@@ -4424,6 +4877,7 @@ mod tests {
                 unmanaged_color_profile: None,
                 nodes: Vec::new(),
                 layers: None,
+                space_reset: false,
                 tile: 256,
                 changed: ChangedTiles::Tiles(vec![(0, vec![[1, 0]])]),
                 meta_changed: false,
@@ -5181,6 +5635,9 @@ mod tests {
                 id: kura_engine::doc::InputId(0),
             },
             root_paint_node: Some(NodeId(4)),
+            root_transform_node: None,
+            root_warp_node: None,
+            root_liquify_node: None,
             root_has_alpha: false,
             root_format: Some("rgb8".into()),
             canvas: (1920, 1080),
@@ -5189,7 +5646,160 @@ mod tests {
         .unwrap();
         assert_eq!(tree_json["rootInput"], json!({ "from": "input", "id": 0 }));
         assert_eq!(tree_json["rootPaintNode"], json!(4));
+        assert_eq!(tree_json["rootTransformNode"], json!(null));
+        assert_eq!(tree_json["rootWarpNode"], json!(null));
+        assert_eq!(tree_json["rootLiquifyNode"], json!(null));
         assert_eq!(tree_json["rootHasAlpha"], json!(false));
         assert_eq!(tree_json["rootFormat"], json!("rgb8"));
+    }
+
+    /// M24 段 4：変形 7 `EditStepDto`・選択変形 2 `EditSelectionOpDto`・`EditLayerTreeDto`/`EditSaveStartedDto` 変換。
+    #[test]
+    fn m24_stage4_transform_dtos_deserialize_and_convert() {
+        let steps: Vec<EditStepDto> = serde_json::from_value(json!([
+            {
+                "type": "setLayerFreeTransform",
+                "target": { "type": "layer", "node": 5 },
+                "corners": [[0.0, 0.0], [1.0, 0.1], [0.9, 1.0], [0.0, 0.9]],
+                "canvas": "expand",
+                "outside": "transparent",
+                "filter": "lanczos3",
+                "commitMode": "preview"
+            },
+            {
+                "type": "setLayerWarp",
+                "target": { "type": "background" },
+                "cols": 1,
+                "rows": 1,
+                "points": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+                "canvas": "keep",
+                "outside": "clamp",
+                "filter": "bilinear",
+                "commitMode": "step"
+            },
+            {
+                "type": "applyPerspective",
+                "mode": "sliders",
+                "vertical": 15.0,
+                "horizontal": -5.0,
+                "aspect": 0.0,
+                "canvas": "crop",
+                "filter": "lanczos3",
+                "commitMode": "step"
+            },
+            {
+                "type": "liquifyStream",
+                "target": { "type": "backboneTail" },
+                "strokes": [],
+                "filter": "bilinear",
+                "edge": "clamp",
+                "stream": true
+            },
+            {
+                "type": "transformNodeMask",
+                "node": 9,
+                "corners": [[0.1, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                "commitMode": "step"
+            },
+            {
+                "type": "warpNodeMask",
+                "node": 9,
+                "cols": 1,
+                "rows": 1,
+                "points": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+                "commitMode": "preview"
+            },
+            {
+                "type": "transformSelectedPixels",
+                "target": { "type": "layer", "node": 7 },
+                "corners": [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]],
+                "filter": "lanczos3",
+                "commitMode": "step"
+            }
+        ]))
+        .unwrap();
+        let converted: Vec<Step> = steps
+            .into_iter()
+            .map(|s| Step::try_from(s).unwrap())
+            .collect();
+        assert!(matches!(
+            converted[0],
+            Step::SetLayerFreeTransform {
+                target: PaintTarget::Layer(NodeId(5)),
+                canvas: TransformCanvas::Expand,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[1],
+            Step::SetLayerWarp {
+                target: PaintTarget::Background,
+                cols: 1,
+                rows: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[2],
+            Step::ApplyPerspective {
+                mode: PerspectiveMode::Sliders,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[3],
+            Step::LiquifyStream {
+                target: PaintTarget::BackboneTail,
+                stream: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[4],
+            Step::TransformNodeMask {
+                node: NodeId(9),
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[5],
+            Step::WarpNodeMask {
+                node: NodeId(9),
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[6],
+            Step::TransformSelectedPixels {
+                target: PaintTarget::Layer(NodeId(7)),
+                ..
+            }
+        ));
+
+        let sel_ops: Vec<EditSelectionOpDto> = serde_json::from_value(json!([
+            {
+                "type": "transform",
+                "corners": [[0.0, 0.0], [1.0, 0.0], [0.9, 1.0], [0.1, 1.0]],
+                "filter": "bilinear",
+                "preview": true
+            },
+            {
+                "type": "warp",
+                "cols": 1,
+                "rows": 1,
+                "points": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+                "preview": false
+            }
+        ]))
+        .unwrap();
+        let sel_converted: Vec<SelectionOp> = sel_ops.into_iter().map(Into::into).collect();
+        assert!(matches!(
+            sel_converted[0],
+            SelectionOp::Transform { preview: true, .. }
+        ));
+        assert!(matches!(
+            sel_converted[1],
+            SelectionOp::Warp { preview: false, .. }
+        ));
     }
 }

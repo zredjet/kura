@@ -126,6 +126,9 @@ function makeLayer(id: number, overrides: Partial<EditLayerSummaryDto> = {}): Ed
     hasMask: false,
     resizeNode: null,
     interpolation: null,
+    transformNode: null,
+    warpNode: null,
+    liquifyNode: null,
     paintNode: null,
     fixedInput: null,
     standalone: false,
@@ -140,6 +143,9 @@ function makeTree(
   return {
     rootInput: { from: 'input', id: 0 },
     rootPaintNode: null,
+    rootTransformNode: null,
+    rootWarpNode: null,
+    rootLiquifyNode: null,
     rootHasAlpha: true,
     rootFormat: 'rgba8',
     canvasWidth: 200,
@@ -168,6 +174,7 @@ function makeView(
     unmanagedColorProfile: null,
     nodes: [],
     layers,
+    spaceReset: false,
     tile: 256,
     changed: { type: 'all' },
     metaChanged: false,
@@ -297,7 +304,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
     expect(rail.querySelectorAll('button')).toHaveLength(12);
     expect(rail.querySelectorAll('[role="separator"]')).toHaveLength(2);
     const groups = rail.querySelectorAll<HTMLButtonElement>('[data-tool-group]');
-    expect(groups).toHaveLength(7);
+    expect(groups).toHaveLength(9);
     for (const svg of rail.querySelectorAll('svg')) {
       expect(svg).toHaveAttribute('aria-hidden', 'true');
     }

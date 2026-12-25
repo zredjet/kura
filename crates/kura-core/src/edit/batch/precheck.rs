@@ -934,11 +934,17 @@ impl OneCx<'_> {
         let has_settings = facts.grid.is_some()
             || facts.pivot.is_some()
             || (matches!(out_shape, Shape::Audio { .. }) && facts.loop_range.is_some());
+        let space_reset = plan.has_space_reset(
+            graph
+                .outputs
+                .first()
+                .map_or(kura_engine::doc::OutputId(0), |o| o.id),
+        );
         let mut losses: Vec<(Loss, String)> = losses_of(caps.as_ref(), &out_shape, file_loop)
             .into_iter()
             .map(|l| (l, out_format.clone()))
             .collect();
-        if !self.save_as && resized && has_settings {
+        if !self.save_as && (resized || space_reset) && has_settings {
             losses.push((Loss::Settings, String::new()));
         }
         // 見積もり（メモリ。保存と同じ式で、予算の全体を超えるなら当てるときに失敗する）

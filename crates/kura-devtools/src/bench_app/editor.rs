@@ -1533,6 +1533,7 @@ mod tests {
             unmanaged_color_profile: None,
             nodes: Vec::new(),
             layers: None,
+            space_reset: false,
             tile: 256,
             changed,
             meta_changed: false,

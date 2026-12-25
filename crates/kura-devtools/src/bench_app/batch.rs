@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] [--runs 3] [--e4 20] [--quick]
-//!                           [--audio | --adjust | --mask] [--json <file>] [--markdown <file|->] [--keep]
+//!                           [--audio | --adjust | --mask | --transform] [--json <file>] [--markdown <file|->] [--keep]
 //! ```
 //!
 //! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ絵・同じ PNG の設定 `bulk_png`）を `--work`
@@ -51,7 +51,7 @@ use super::{Recorder, Report, Row, Verdict};
 use crate::bench_edit::{load1, loadavg};
 
 const USAGE: &str = "使い方: kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] \
-                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust | --mask] [--json <file>] [--markdown <file|->] [--keep]";
+                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust | --mask | --transform] [--json <file>] [--markdown <file|->] [--keep]";
 
 /// NFR-14 の目標（ミリ秒）。
 const NFR14_MS: f64 = 5000.0;
@@ -280,6 +280,284 @@ pub(crate) fn write_mask_inputs(src: &Path, n: usize, quick: bool) -> Result<(),
     Ok(())
 }
 
+/// M24 変形 DAG レシピの名前（M24 段 7）。
+pub(crate) const TRANSFORM_RECIPE_NAME: &str = "M24 遠近＋自由変形＋ワープ＋ゆがみ＋選択範囲内変形";
+
+/// M24 変形 DAG レシピ（遠近の補正 `sliders`/`crop` → 自由変形 `expand` → ワープ `3×3` `keep` →
+/// ゆがみ `push`/`twirlCw`/`reconstruct` → 異サイズ対応 `Origin::Free` な `mask.color_range` を用いた
+/// 選択範囲内画素の自由変形 1 単位ダイヤモンド［外殻 `mix`・`LayerRole::SelectionTransform`］を通す）。
+pub(crate) fn transform_recipe_doc() -> Result<Graph, String> {
+    use kura_engine::doc::{InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
+    use kura_engine::geom::{FIXED_SCALE, IPoint};
+    use kura_engine::ops::image::liquify::{LiquifyStroke, LiquifyTool};
+    use kura_engine::paint::FixedPointList;
+
+    let mut g = Graph::new_single();
+    let mut add = |op: &str,
+                   v: u16,
+                   params: J,
+                   inputs: Vec<PortRef>,
+                   seed: u64,
+                   meta: Option<NodeMeta>|
+     -> NodeId {
+        let id = NodeId(g.next_id);
+        g.next_id += 1;
+        g.nodes.push(Node {
+            id,
+            op: op.into(),
+            v,
+            params,
+            inputs,
+            seed,
+            enabled: true,
+            meta,
+        });
+        id
+    };
+
+    let in0 = PortRef::Input { id: InputId(0) };
+
+    // 1. 遠近の補正（sliders + 自動 crop）
+    let persp = add(
+        "image.perspective",
+        1,
+        json!({
+            "mode": "sliders",
+            "vertical": 6.0,
+            "horizontal": -4.0,
+            "aspect": 0.0,
+            "quad": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            "canvas": "crop",
+            "filter": "lanczos3"
+        }),
+        vec![in0],
+        1,
+        None,
+    );
+
+    // 2. 自由変形（射影 4 隅・expand）
+    let tx = add(
+        "image.transform",
+        1,
+        json!({
+            "corners": [[-0.02, 0.01], [1.02, -0.01], [0.99, 1.02], [0.01, 0.98]],
+            "canvas": "expand",
+            "outside": "transparent",
+            "filter": "lanczos3"
+        }),
+        vec![PortRef::Node { id: persp }],
+        2,
+        None,
+    );
+
+    // 3. ワープ（3×3 制御格子・keep）
+    let mut warp_pts: Vec<[f64; 2]> = Vec::with_capacity(16);
+    for r in 0..=3 {
+        let v = r as f64 / 3.0;
+        for c in 0..=3 {
+            let u = c as f64 / 3.0;
+            let du = if c == 1 || c == 2 {
+                if (c + r) % 2 == 0 { 0.03 } else { -0.025 }
+            } else {
+                0.0
+            };
+            let dv = if r == 1 || r == 2 {
+                if r == 1 { 0.025 } else { -0.02 }
+            } else {
+                0.0
+            };
+            warp_pts.push([u + du, v + dv]);
+        }
+    }
+    let warp = add(
+        "image.warp",
+        1,
+        json!({
+            "cols": 3,
+            "rows": 3,
+            "points": warp_pts,
+            "canvas": "keep",
+            "outside": "transparent",
+            "filter": "lanczos3"
+        }),
+        vec![PortRef::Node { id: tx }],
+        3,
+        None,
+    );
+
+    // 4. ゆがみ（push + twirlCw + reconstruct、最小入力 72×96 でも確実に有効画素へ掛かる範囲）
+    let fp = |x: i64, y: i64| IPoint {
+        x: x * FIXED_SCALE,
+        y: y * FIXED_SCALE,
+    };
+    let liq_strokes = vec![
+        LiquifyStroke {
+            tool: LiquifyTool::Push,
+            size: 24,
+            hardness: 50,
+            strength: 70,
+            spacing: 15,
+            points: FixedPointList(vec![fp(16, 20), fp(28, 24), fp(42, 30), fp(54, 34)]),
+            carry_rem: 0,
+            skip_first: false,
+            prev_dab: None,
+        },
+        LiquifyStroke {
+            tool: LiquifyTool::TwirlCw,
+            size: 20,
+            hardness: 45,
+            strength: 65,
+            spacing: 15,
+            points: FixedPointList(vec![fp(36, 42), fp(40, 44), fp(44, 46)]),
+            carry_rem: 0,
+            skip_first: false,
+            prev_dab: None,
+        },
+        LiquifyStroke {
+            tool: LiquifyTool::Reconstruct,
+            size: 18,
+            hardness: 50,
+            strength: 45,
+            spacing: 15,
+            points: FixedPointList(vec![fp(20, 22), fp(30, 26)]),
+            carry_rem: 0,
+            skip_first: false,
+            prev_dab: None,
+        },
+    ];
+    let liquify = add(
+        "image.liquify",
+        1,
+        json!({
+            "strokes": liq_strokes,
+            "filter": "lanczos3",
+            "edge": "clamp"
+        }),
+        vec![PortRef::Node { id: warp }],
+        4,
+        None,
+    );
+    let prev = PortRef::Node { id: liquify };
+
+    // 5. 選択範囲内画素の自由変形 1 単位ダイヤモンド（Origin::Free な mask.color_range + 外殻 mix role=SelectionTransform）
+    let m_id = add(
+        "mask.color_range",
+        1,
+        json!({
+            "color": [110, 140, 180],
+            "tolerance": 42,
+            "softness": 14,
+            "format": "gray8"
+        }),
+        vec![prev],
+        5,
+        None,
+    );
+    let m_inv = add(
+        "mask.refine",
+        1,
+        json!({ "morph": 0, "feather": 0.0, "invert": true }),
+        vec![PortRef::Node { id: m_id }],
+        6,
+        None,
+    );
+    let e_id = add(
+        "mask.erase",
+        1,
+        json!({ "opacity": 1.0 }),
+        vec![prev, PortRef::Node { id: m_id }],
+        7,
+        None,
+    );
+    let c_id = add(
+        "mask.erase",
+        1,
+        json!({ "opacity": 1.0 }),
+        vec![prev, PortRef::Node { id: m_inv }],
+        8,
+        None,
+    );
+    let t_id = add(
+        "image.transform",
+        1,
+        json!({
+            "corners": [[0.03, 0.02], [0.98, 0.04], [0.96, 0.97], [0.02, 0.96]],
+            "canvas": "keep",
+            "outside": "transparent",
+            "filter": "lanczos3"
+        }),
+        vec![PortRef::Node { id: c_id }],
+        9,
+        None,
+    );
+    let f_id = add(
+        "layer.blend",
+        2,
+        json!({
+            "mode": "normal",
+            "composite": "over",
+            "opacity": 1.0,
+            "offset": { "x": 0, "y": 0 }
+        }),
+        vec![PortRef::Node { id: e_id }, PortRef::Node { id: t_id }],
+        10,
+        None,
+    );
+    let out_id = add(
+        "layer.blend",
+        2,
+        json!({
+            "mode": "normal",
+            "composite": "mix",
+            "opacity": 1.0,
+            "offset": { "x": 0, "y": 0 }
+        }),
+        vec![prev, PortRef::Node { id: f_id }],
+        11,
+        Some(NodeMeta {
+            name: None,
+            locked: false,
+            role: Some(LayerRole::SelectionTransform),
+        }),
+    );
+
+    g.outputs[0].from = PortRef::Node { id: out_id };
+    Ok(g)
+}
+
+/// M24 変形入力の名前。
+pub(crate) fn transform_input_name(i: usize) -> String {
+    format!("transform-{i:04}.png")
+}
+
+/// M24 変形入力の PNG を書く（横長・縦長・異アスペクト比を含む異サイズ 5 通りを巡回し、種を変えて中身を別にする）。
+pub(crate) fn write_transform_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
+    use kura_engine::testgen::InputGen;
+    std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
+    let codecs = crate::app_codecs(src);
+    let dims: [(u32, u32); 5] = if quick {
+        [(96, 64), (72, 96), (112, 80), (88, 66), (80, 100)]
+    } else {
+        [(640, 480), (480, 640), (512, 320), (720, 405), (360, 480)]
+    };
+    let opts = json!({ "compression": "fast" });
+    for i in 0..n {
+        let (w, h) = dims[i % dims.len()];
+        let v = InputGen::Photo {
+            w,
+            h,
+            seed: 2400 + i as u64,
+        }
+        .generate()
+        .map_err(|e| e.to_string())?;
+        let (bytes, _) = codecs
+            .encode_bytes(&v, "png", &opts, &NoMonitor)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(src.join(transform_input_name(i)), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 音声の入力の名前。
 pub(crate) fn voice_name(i: usize) -> String {
     format!("voice-{i:04}.wav")
@@ -317,6 +595,8 @@ struct Opts {
     adjust: bool,
     /// 入力を異サイズ合成写真 PNG にし、M21 マスク調整＋塗り＋消しの DAG レシピを当てる（M21 段 7）。
     mask: bool,
+    /// 入力を異サイズ・異アスペクト合成写真 PNG にし、M24 変形 4 操作＋選択範囲内変形レシピを当てる（M24 段 7）。
+    transform: bool,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
     keep: bool,
@@ -334,6 +614,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         audio: false,
         adjust: false,
         mask: false,
+        transform: false,
         json: None,
         markdown: None,
         keep: false,
@@ -356,6 +637,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--audio" => o.audio = true,
             "--adjust" => o.adjust = true,
             "--mask" => o.mask = true,
+            "--transform" => o.transform = true,
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
@@ -365,10 +647,13 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     if o.work.is_none() {
         return Err(USAGE.into());
     }
-    let modes = usize::from(o.audio) + usize::from(o.adjust) + usize::from(o.mask);
+    let modes = usize::from(o.audio)
+        + usize::from(o.adjust)
+        + usize::from(o.mask)
+        + usize::from(o.transform);
     if modes > 1 {
         return Err(format!(
-            "--audio・--adjust・--mask は同時に指定できません\n{USAGE}"
+            "--audio・--adjust・--mask・--transform は同時に指定できません\n{USAGE}"
         ));
     }
     if o.quick {
@@ -631,6 +916,9 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
     } else if opts.mask {
         write_mask_inputs(&src, opts.items, opts.quick)?;
         ("png", MASK_RECIPE_NAME, mask_input_name)
+    } else if opts.transform {
+        write_transform_inputs(&src, opts.items, opts.quick)?;
+        ("png", TRANSFORM_RECIPE_NAME, transform_input_name)
     } else {
         write_inputs(&src, opts.items)?;
         ("png", RECIPE_NAME, sprite_name)
@@ -641,11 +929,13 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         adjust_recipe_doc()?
     } else if opts.mask {
         mask_recipe_doc()?
+    } else if opts.transform {
+        transform_recipe_doc()?
     } else {
         bulk_doc().map_err(|e| e.to_string())?
     };
-    // 音声・M19 調整・M21 マスクの一括の時間は記録だけ（目標なし）
-    let goal = (!opts.audio && !opts.adjust && !opts.mask).then_some(NFR14_MS);
+    // 音声・M19 調整・M21 マスク・M24 変形の一括の時間は記録だけ（目標なし）
+    let goal = (!opts.audio && !opts.adjust && !opts.mask && !opts.transform).then_some(NFR14_MS);
     let env = super::env_json(json!({
         "bench": "batch",
         "items": opts.items,
@@ -669,6 +959,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         ("batch-adjust-overwrite", "batch-adjust-save-as")
     } else if opts.mask {
         ("batch-mask-overwrite", "batch-mask-save-as")
+    } else if opts.transform {
+        ("batch-transform-overwrite", "batch-transform-save-as")
     } else {
         ("batch-overwrite", "batch-save-as")
     };
@@ -866,6 +1158,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
             "bench batch --adjust（M19 画像調整・効果・回転・自動補正の一括加工のジョブの通し。start_batch → Done の知らせ。E4 のアプリの道）"
         } else if opts.mask {
             "bench batch --mask（M21 異サイズ画像への色域マスク付き調整＋塗り＋消し DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
+        } else if opts.transform {
+            "bench batch --transform（M24 異サイズ・異アスペクト画像への変形 4 操作＋選択範囲内変形 DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
         } else {
             "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）"
         },
@@ -923,8 +1217,10 @@ mod tests {
         assert!(parse(&args("--work w --bogus")).is_err());
         assert!(parse(&args("--work w --audio --adjust")).is_err());
         assert!(parse(&args("--work w --adjust --mask")).is_err());
+        assert!(parse(&args("--work w --mask --transform")).is_err());
         assert!(parse(&args("--work w --adjust")).unwrap().adjust);
         assert!(parse(&args("--work w --mask")).unwrap().mask);
+        assert!(parse(&args("--work w --transform")).unwrap().transform);
     }
 
     /// 極小の大きさで通しで回す（debug。取り込み・別名と上書きの一括・後のジョブ・エディタで保存した結果との照らし）。
@@ -1056,6 +1352,42 @@ mod tests {
         let over = rows
             .iter()
             .find(|r| r["case"] == "batch-mask-overwrite" && r["metric"] == "job")
+            .unwrap();
+        assert_ne!(over["verdict"], "fail", "{over}");
+    }
+
+    /// M24 変形 DAG レシピ（M24 段 7）：異サイズ・異アスペクト合成写真 PNG 6 件に
+    /// 遠近の補正＋自由変形＋ワープ＋ゆがみ＋選択範囲内変形レシピを一括適用し、
+    /// エディタ保存とバイト一致（E4）する。時間は記録だけ（判定しない）。
+    #[test]
+    fn quick_transform_run_applies_m24_recipe_and_matches_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("r.json");
+        let a = vec![
+            "--work".to_string(),
+            dir.path().join("w").display().to_string(),
+            "--quick".into(),
+            "--transform".into(),
+            "--items".into(),
+            "6".into(),
+            "--json".into(),
+            out.display().to_string(),
+        ];
+        run(&a).unwrap();
+        let j: J = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let rows = j["rows"].as_array().unwrap();
+        for case in [
+            "batch-transform-save-as",
+            "batch-transform-overwrite",
+            "e4-editor",
+        ] {
+            assert!(rows.iter().any(|r| r["case"] == case), "{case}");
+        }
+        let e4 = rows.iter().find(|r| r["case"] == "e4-editor").unwrap();
+        assert_eq!(e4["verdict"], "pass", "{e4}");
+        let over = rows
+            .iter()
+            .find(|r| r["case"] == "batch-transform-overwrite" && r["metric"] == "job")
             .unwrap();
         assert_ne!(over["verdict"], "fail", "{over}");
     }

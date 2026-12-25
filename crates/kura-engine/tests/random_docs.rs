@@ -194,6 +194,97 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                     }
                 }
             }
+            // 正規化 4 隅座標（M24 段 1）：凸・鏡像反転・ときどき凹／範囲外（整数でない小数で正規 JSON 往復を保つ）
+            ParamKind::Quad => {
+                let d = |r: &mut ChaCha8Rng| (below(r, 40) as f64 - 20.0 + 0.5) / 100.0;
+                match below(r, 8) {
+                    0 => json!([[0.05, 0.05], [0.95, 0.05], [0.25, 0.25], [0.05, 0.95]]),
+                    1 => json!([[-4.5, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]]),
+                    2 => json!([
+                        [0.95 + d(r), 0.05 + d(r)],
+                        [0.05 + d(r), 0.05 + d(r)],
+                        [0.05 + d(r), 0.95 + d(r)],
+                        [0.95 + d(r), 0.95 + d(r)],
+                    ]),
+                    _ => json!([
+                        [0.05 + d(r), 0.05 + d(r)],
+                        [0.95 + d(r), 0.05 + d(r)],
+                        [0.95 + d(r), 0.95 + d(r)],
+                        [0.05 + d(r), 0.95 + d(r)],
+                    ]),
+                }
+            }
+            // 正規化ワープ制御格子（M24 段 2）：cols/rows に整合した非整数小数点列（ときどき個数不一致・範囲外）
+            ParamKind::WarpGrid => {
+                let cols = map
+                    .get("cols")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(3)
+                    .clamp(1, 8) as usize;
+                let rows = map
+                    .get("rows")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(3)
+                    .clamp(1, 8) as usize;
+                match below(r, 10) {
+                    0 => json!([[0.05, 0.05], [0.95, 0.05]]),
+                    1 => json!([[-4.5, 0.05], [0.95, 0.05], [0.05, 0.95], [0.95, 0.95]]),
+                    _ => {
+                        let mut pts = Vec::with_capacity((cols + 1) * (rows + 1));
+                        for j in 0..=rows {
+                            for i in 0..=cols {
+                                let dx = (below(r, 30) as f64 - 15.0 + 0.5) / 100.0;
+                                let dy = (below(r, 30) as f64 - 15.0 + 0.5) / 100.0;
+                                let x = (i as f64 / cols as f64) + dx;
+                                let y = (j as f64 / rows as f64) + dy;
+                                // 整数ちょうどを避ける（正規 JSON 往復で int/float 形が変わらないようにする）
+                                let nx = if x.fract() == 0.0 { x + 0.005 } else { x };
+                                let ny = if y.fract() == 0.0 { y + 0.005 } else { y };
+                                pts.push(json!([nx, ny]));
+                            }
+                        }
+                        J::Array(pts)
+                    }
+                }
+            }
+            // ゆがみストローク列（M24 段 3）：正当な 6 モードストローク（ときどき範囲外・不正継続）
+            ParamKind::LiquifyStrokes => {
+                let tools = [
+                    "push",
+                    "bloat",
+                    "pinch",
+                    "twirlCw",
+                    "twirlCcw",
+                    "reconstruct",
+                ];
+                let n = below(r, 3);
+                J::Array(
+                    (0..n)
+                        .map(|_| {
+                            let tool = tools[below(r, tools.len() as u64) as usize];
+                            let size = match below(r, 10) {
+                                0 => 0,
+                                _ => 1 + below(r, 32),
+                            };
+                            let x0 = (below(r, 40) as i64) * 256 + 128;
+                            let y0 = (below(r, 40) as i64) * 256 + 128;
+                            let dx = (below(r, 20) as i64 - 10) * 256;
+                            let dy = (below(r, 20) as i64 - 10) * 256;
+                            let pts = format!("{x0},{y0};{dx},{dy}");
+                            json!({
+                                "tool": tool,
+                                "size": size,
+                                "hardness": below(r, 101),
+                                "strength": 1 + below(r, 100),
+                                "spacing": 15,
+                                "points": pts,
+                                "carryRem": 0,
+                                "skipFirst": false,
+                            })
+                        })
+                        .collect(),
+                )
+            }
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

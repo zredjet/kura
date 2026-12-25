@@ -195,6 +195,7 @@ impl Op for Rotate90 {
             })),
             space: Some(space(p.turn, img.px.width(), img.px.height())),
             time: None,
+            state: None,
         })
     }
 
@@ -277,6 +278,7 @@ impl Op for Rotate90 {
                 })),
                 space: Some(space(p.turn, w, h)),
                 time: None,
+                state: None,
             })
         })())
     }

@@ -17,11 +17,14 @@ import {
 } from '../editorStore';
 import { BrushCursorOverlay } from './BrushCursorOverlay';
 import { CropOverlay } from './CropOverlay';
+import { FreeTransformOverlay } from './FreeTransformOverlay';
 import { GradientOverlay } from './GradientOverlay';
+import { PerspectiveOverlay } from './PerspectiveOverlay';
 import { findLayer } from './layerTransform';
 import { layerDisplayName } from './layerTree';
 import {
   cancelGradientDrag,
+  cancelLiquifyStream,
   cancelRetouchStream,
   canUseEraser,
   clearSelection,
@@ -40,6 +43,9 @@ import {
   healStrokeMove,
   healStrokeStart,
   isMultiFrameImage,
+  liquifyStreamEnd,
+  liquifyStreamMove,
+  liquifyStreamStart,
   pickColorRangeAt,
   pickWhiteBalanceAt,
   retouchStreamEnd,
@@ -236,6 +242,7 @@ export function EditorCanvas() {
   const sourcePickMode = useImageStore((s) => s.sourcePickMode);
   const drawing = useImageStore((s) => s.drawing);
   const retouchStreaming = useImageStore((s) => s.retouchStreaming);
+  const liquifyStreaming = useImageStore((s) => s.liquifyStreaming);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
@@ -251,15 +258,43 @@ export function EditorCanvas() {
   const psdExport = useEditorStore((s) => s.psdExport);
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const crop = useImageStore((s) => s.crop);
+  const freeTransform = useImageStore((s) => s.freeTransform);
+  const perspective = useImageStore((s) => s.perspective);
   const tool = useToolStore((s) => s.tool);
   const eraserMode = useToolStore((s) => s.eraserMode);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
   const selDrag = useRef<{ pointerId: number } | null>(null);
   const gradDrag = useRef<{ pointerId: number } | null>(null);
   const retouchDrag = useRef<{ pointerId: number } | null>(null);
+  const liquifyDrag = useRef<{ pointerId: number } | null>(null);
+  const streamBlurCleanup = useRef<(() => void) | null>(null);
   const [panning, setPanning] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [warningsExpanded, setWarningsExpanded] = useState(false);
+
+  const detachStreamBlur = () => {
+    streamBlurCleanup.current?.();
+    streamBlurCleanup.current = null;
+  };
+
+  const attachStreamBlur = () => {
+    if (streamBlurCleanup.current) return;
+    const onBlur = () => {
+      detachStreamBlur();
+      if (liquifyDrag.current !== null) {
+        liquifyDrag.current = null;
+        cancelLiquifyStream();
+      }
+      if (retouchDrag.current !== null) {
+        retouchDrag.current = null;
+        cancelRetouchStream();
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    streamBlurCleanup.current = () => {
+      window.removeEventListener('blur', onBlur);
+    };
+  };
 
   // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら測り直す
   useLayoutEffect(() => {
@@ -316,6 +351,12 @@ export function EditorCanvas() {
         retouchDrag.current = null;
         cancelRetouchStream();
       }
+      if (liquifyDrag.current !== null) {
+        liquifyDrag.current = null;
+        cancelLiquifyStream();
+      }
+      streamBlurCleanup.current?.();
+      streamBlurCleanup.current = null;
       if (controller.drawing) strokeCancel();
       controller.detach(canvas);
     };
@@ -428,6 +469,7 @@ export function EditorCanvas() {
       return;
     }
     if (e.button !== 0 || comparePanOnly) return;
+    if (imgState.freeTransform !== null || imgState.perspective !== null) return;
     if (activeWbPick) {
       const controller = editorController();
       const host = hostRef.current;
@@ -565,7 +607,23 @@ export function EditorCanvas() {
       const fp = fixedPointOf(e);
       if (fp && retouchStreamStart(now, fp)) {
         retouchDrag.current = { pointerId: e.pointerId };
-        e.currentTarget.setPointerCapture(e.pointerId);
+        attachStreamBlur();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // jsdom 許容
+        }
+      }
+    } else if (now === 'liquify') {
+      const fp = fixedPointOf(e);
+      if (fp && liquifyStreamStart(fp)) {
+        liquifyDrag.current = { pointerId: e.pointerId };
+        attachStreamBlur();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // jsdom 許容
+        }
       }
     } else if (now === 'gradient') {
       const fp = fixedPointOf(e);
@@ -657,12 +715,25 @@ export function EditorCanvas() {
     if (retouchDrag.current && retouchDrag.current.pointerId === e.pointerId) {
       if (!useImageStore.getState().retouchStreaming) {
         retouchDrag.current = null;
+        if (liquifyDrag.current === null) detachStreamBlur();
         return;
       }
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
       const src = events.length > 0 ? events : [e.nativeEvent];
       const points = src.map(fixedPointOf).filter((q): q is Point => q !== null);
       retouchStreamMove(points);
+      return;
+    }
+    if (liquifyDrag.current && liquifyDrag.current.pointerId === e.pointerId) {
+      if (!useImageStore.getState().liquifyStreaming) {
+        liquifyDrag.current = null;
+        if (retouchDrag.current === null) detachStreamBlur();
+        return;
+      }
+      const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
+      const src = events.length > 0 ? events : [e.nativeEvent];
+      const points = src.map(fixedPointOf).filter((q): q is Point => q !== null);
+      liquifyStreamMove(points);
       return;
     }
     if (controller.drawing) {
@@ -752,6 +823,7 @@ export function EditorCanvas() {
     }
     if (retouchDrag.current?.pointerId === e.pointerId) {
       retouchDrag.current = null;
+      if (liquifyDrag.current === null) detachStreamBlur();
       if (!useImageStore.getState().retouchStreaming) return;
       if (canceled) {
         cancelRetouchStream();
@@ -759,6 +831,19 @@ export function EditorCanvas() {
         const fp = fixedPointOf(e);
         if (fp) retouchStreamMove([fp]);
         retouchStreamEnd();
+      }
+      return;
+    }
+    if (liquifyDrag.current?.pointerId === e.pointerId) {
+      liquifyDrag.current = null;
+      if (retouchDrag.current === null) detachStreamBlur();
+      if (!useImageStore.getState().liquifyStreaming) return;
+      if (canceled) {
+        cancelLiquifyStream();
+      } else {
+        const fp = fixedPointOf(e);
+        if (fp) liquifyStreamMove([fp]);
+        liquifyStreamEnd();
       }
       return;
     }
@@ -776,6 +861,8 @@ export function EditorCanvas() {
     !panning &&
     compare === null &&
     crop === null &&
+    freeTransform === null &&
+    perspective === null &&
     wbPick === null &&
     temporary === null &&
     (maskPaintMode !== null ||
@@ -836,7 +923,7 @@ export function EditorCanvas() {
         className={styles.canvas}
         role="img"
         aria-label={item ? t.canvasOf(item.title) : t.canvas}
-        data-drawing={drawing || retouchStreaming || undefined}
+        data-drawing={drawing || retouchStreaming || liquifyStreaming || undefined}
         onPointerDown={onPointerDown}
         onDoubleClick={() => {
           if (
@@ -964,6 +1051,10 @@ export function EditorCanvas() {
           )}
         </div>
       )}
+      {/* 自由変形・ワープのハンドル／制御格子オーバーレイ（M24 段 5） */}
+      <FreeTransformOverlay />
+      {/* 遠近の補正（⇧C）の 3×3 ガイド／4 点ピンオーバーレイ（M24 段 6） */}
+      <PerspectiveOverlay />
       {/* 切り抜きの枠（ホイール・ピンチはこの面が受けるので、枠の上でも動かせる） */}
       <CropOverlay />
     </div>

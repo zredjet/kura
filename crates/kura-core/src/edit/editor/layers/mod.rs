@@ -150,6 +150,16 @@ pub struct LayerSummary {
     pub resize_node: Option<NodeId>,
     /// 枝末尾の `image.resize` の補間種別（あれば Some）。
     pub interpolation: Option<LayerInterpolation>,
+    /// 枝末尾の有効・排他 `image.transform` ノード ID（あれば Some。M24 段 4）。
+    pub transform_node: Option<NodeId>,
+    /// 枝末尾の有効・排他 `image.warp` ノード ID（あれば Some。M24 段 4）。
+    pub warp_node: Option<NodeId>,
+    /// 枝末尾の有効・排他 `image.liquify` ノード ID（あれば Some。M24 段 4）。
+    pub liquify_node: Option<NodeId>,
+    /// `transform_node` / `warp_node` が存在するときの、そのノード入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    pub transform_base_width: Option<u64>,
+    /// `transform_node` / `warp_node` が存在するときの、そのノード入力 0 の等倍高さ（非破壊再編集の 0px 基準復元用。M24 段 5）。
+    pub transform_base_height: Option<u64>,
     /// 画素・画像レイヤー枝末尾の `paint.actions` ノード ID（あれば Some）。
     pub paint_node: Option<NodeId>,
     /// 画像レイヤー／結合済み画素レイヤーが読む固定素材スロット ID（あれば Some）。
@@ -166,6 +176,12 @@ pub struct LayerTree {
     pub root_input: PortRef,
     /// 真の起点ポート直後の背景 `paint.actions` ノード ID（あれば Some。M23 段 4）。
     pub root_paint_node: Option<NodeId>,
+    /// 背景プリアンブル末尾の有効な `image.transform`（`canvas: keep`）ノード ID（あれば Some。M24 段 4）。
+    pub root_transform_node: Option<NodeId>,
+    /// 背景プリアンブル末尾の有効な `image.warp`（`canvas: keep`）ノード ID（あれば Some。M24 段 4）。
+    pub root_warp_node: Option<NodeId>,
+    /// 背景プリアンブル末尾の `image.liquify` ノード ID（あれば Some。M24 段 4）。
+    pub root_liquify_node: Option<NodeId>,
     /// 背景（`root_input`）がアルファチャンネルを持つ形式か（不透明背景での消しゴム無効案内に使用。M23 段 4）。
     pub root_has_alpha: bool,
     /// 背景（`root_input`）の画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。

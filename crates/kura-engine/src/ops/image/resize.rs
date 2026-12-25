@@ -225,6 +225,7 @@ fn resize_value(
         })),
         space: Some(space(iw, ih, ow, oh)),
         time: None,
+        state: None,
     })
 }
 

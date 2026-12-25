@@ -181,6 +181,7 @@ impl Op for Flip {
             })),
             space: Some(actual),
             time: None,
+            state: None,
         })
     }
 
@@ -277,6 +278,7 @@ impl Op for Flip {
                 })),
                 space: Some(space(p.axis, w, h)),
                 time: None,
+                state: None,
             })
         })())
     }

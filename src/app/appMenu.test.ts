@@ -402,6 +402,7 @@ describe('appMenuItems', () => {
       [ja.appMenu.groupLayers, 'CmdOrCtrl+G'],
       [ja.appMenu.ungroupLayer, 'CmdOrCtrl+Shift+G'],
       [ja.appMenu.toggleClipLayer, 'CmdOrCtrl+Alt+G'],
+      [ja.appMenu.freeTransform, 'CmdOrCtrl+T'],
     ]);
     // 各項目が正しい修飾キーと code を送る
     keyed.forEach((k) => k.action?.(''));
@@ -411,6 +412,7 @@ describe('appMenuItems', () => {
       { kind: 'key', spec: { key: 'g', code: 'KeyG', meta: true } },
       { kind: 'key', spec: { key: 'g', code: 'KeyG', meta: true, shift: true } },
       { kind: 'key', spec: { key: 'g', code: 'KeyG', meta: true, alt: true } },
+      { kind: 'key', spec: { key: 't', code: 'KeyT', meta: true } },
     ]);
 
     // 差し替え後のメニューバー全体でアクセラレータ重複が 0 件であることを確認

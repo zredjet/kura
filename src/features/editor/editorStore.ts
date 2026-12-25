@@ -170,6 +170,8 @@ export interface EditorSave {
    * （画像）。
    */
   after: ItemSize | null;
+  /** 画像の上書き・版に戻すで、出力寸法が変わらない非可逆変形（`SpaceMap::Reset`）により素材設定の確認が必要か（M24 段 4）。 */
+  spaceReset?: boolean;
 }
 
 /** 失敗（開けなかった・表示できなかった・要求が通らなかった）。 */

@@ -20,3 +20,4 @@ pub mod orient;
 pub mod pixels;
 pub mod quantize;
 pub mod resample;
+pub mod warp;

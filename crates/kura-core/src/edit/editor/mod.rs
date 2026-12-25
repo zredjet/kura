@@ -43,6 +43,8 @@ mod source;
 #[cfg(test)]
 mod tests;
 pub mod tile;
+#[cfg(test)]
+mod transform_tests;
 pub mod view;
 
 use std::collections::BTreeMap;
@@ -459,6 +461,69 @@ pub enum Step {
     },
     /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
     FlattenLayers,
+    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。
+    SetLayerFreeTransform {
+        target: PaintTarget,
+        corners: [[f64; 2]; 4],
+        canvas: kura_engine::imaging::warp::TransformCanvas,
+        outside: kura_engine::imaging::warp::OutsideFill,
+        filter: kura_engine::imaging::warp::WarpFilter,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。
+    SetLayerWarp {
+        target: PaintTarget,
+        cols: u8,
+        rows: u8,
+        points: Vec<[f64; 2]>,
+        canvas: kura_engine::imaging::warp::TransformCanvas,
+        outside: kura_engine::imaging::warp::OutsideFill,
+        filter: kura_engine::imaging::warp::WarpFilter,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 背骨末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。
+    ApplyPerspective {
+        mode: kura_engine::ops::image::perspective::PerspectiveMode,
+        vertical: f64,
+        horizontal: f64,
+        aspect: f64,
+        quad: [[f64; 2]; 4],
+        canvas: kura_engine::ops::image::rotate::RotateCanvas,
+        filter: kura_engine::imaging::warp::WarpFilter,
+        node: Option<NodeId>,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。
+    LiquifyStream {
+        target: PaintTarget,
+        strokes: Vec<Json>,
+        filter: kura_engine::imaging::warp::WarpFilter,
+        edge: kura_engine::ops::image::liquify::LiquifyEdge,
+        stream: bool,
+    },
+    /// 確定済みマスク付き操作・レイヤーマスク枝末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    TransformNodeMask {
+        node: NodeId,
+        corners: [[f64; 2]; 4],
+        filter: kura_engine::imaging::warp::WarpFilter,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 確定済みマスク付き操作・レイヤーマスク枝末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    WarpNodeMask {
+        node: NodeId,
+        cols: u8,
+        rows: u8,
+        points: Vec<[f64; 2]>,
+        filter: kura_engine::imaging::warp::WarpFilter,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 選択範囲内の画素を切り出して自由変形する（外殻 `mix` 包摂の 1 単位ダイヤモンド DAG。M24 段 4）。
+    TransformSelectedPixels {
+        target: PaintTarget,
+        corners: [[f64; 2]; 4],
+        filter: kura_engine::imaging::warp::WarpFilter,
+        commit_mode: audio::handles::HandleMode,
+    },
 }
 
 /// エディタの状態（どの結果にも付ける）。
@@ -644,6 +709,8 @@ pub struct SaveStarted {
     pub doc: DocDelta,
     /// 音声の上書き・版に戻すの前後の長さ（画像・別名は None。文書を描けなくても None）。
     pub lengths: Option<AudioLengths>,
+    /// 画像の上書き・版に戻すで、親背骨上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。
+    pub space_reset: bool,
 }
 
 /// スポイトで拾った 1 画素。
@@ -763,10 +830,19 @@ struct LoadedPrimary {
     shape: Shape,
 }
 
-/// 進行中の `Step::PaintStream` 仮描画状態（無関係な未確定プレビューの呑み込み防止と
-/// 背景初回 `Edit::Replace` 確定時の `StepOutcome.created` 補完に使う。M23 段 4）。
+/// ストリーミング仮追記の種別（描画 `Paint` とゆがみ `Liquify` を厳密隔離する。M24 段 4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamKind {
+    Paint,
+    Liquify,
+}
+
+/// 進行中の `Step::PaintStream` / `Step::LiquifyStream` 仮追記状態（無関係な未確定プレビューの呑み込み防止と
+/// 背景初回 `Edit::Replace` 確定時の `StepOutcome.created` 補完に使う。M23 段 4・M24 段 4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActivePaintStream {
+    /// ストリームの種別（`Paint` と `Liquify` は互いに継続しない）。
+    kind: StreamKind,
     /// 最後に仮更新した `st.session.rev()`。
     rev: Rev,
     /// 進行中の書き込み先（異なるターゲットなら新規ストリームとして `head()` からやり直す）。
@@ -862,12 +938,12 @@ fn shapes_for_snapshot(
 }
 
 impl State {
-    /// 進行中の `Step::PaintStream` を同じターゲット上で継続できるか（無関係な `provisional` は継続しない）。
-    fn can_continue_paint_stream(&self, target: PaintTarget) -> bool {
+    /// 進行中の `Step::PaintStream` / `Step::LiquifyStream` を同じ種別・ターゲット上で継続できるか（無関係な `provisional` は継続しない）。
+    fn can_continue_stream(&self, kind: StreamKind, target: PaintTarget) -> bool {
         self.session.is_provisional()
-            && self
-                .paint_stream
-                .is_some_and(|s| s.rev == self.session.rev() && s.target == target)
+            && self.paint_stream.is_some_and(|s| {
+                s.kind == kind && s.rev == self.session.rev() && s.target == target
+            })
     }
 
     /// 段 0 描画で確定した `rev` の等倍出力寸法を覚える（最大 64 件 LRU）。
@@ -2137,6 +2213,143 @@ impl Editor {
                     layers::merge::flatten_layers(env, self, st, self.cancel.as_ref()),
                     TrackKind::None,
                 ),
+                Step::SetLayerFreeTransform {
+                    target,
+                    corners,
+                    canvas,
+                    outside,
+                    filter,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_free_transform(
+                        self,
+                        st,
+                        target,
+                        corners,
+                        canvas,
+                        outside,
+                        filter,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::SetLayerWarp {
+                    target,
+                    cols,
+                    rows,
+                    points,
+                    canvas,
+                    outside,
+                    filter,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_warp(
+                        self,
+                        st,
+                        target,
+                        cols,
+                        rows,
+                        points,
+                        canvas,
+                        outside,
+                        filter,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::ApplyPerspective {
+                    mode,
+                    vertical,
+                    horizontal,
+                    aspect,
+                    quad,
+                    canvas,
+                    filter,
+                    node,
+                    commit_mode,
+                } => (
+                    layers::ops::apply_perspective(
+                        self,
+                        st,
+                        mode,
+                        vertical,
+                        horizontal,
+                        aspect,
+                        quad,
+                        canvas,
+                        filter,
+                        node,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::LiquifyStream {
+                    target,
+                    strokes,
+                    filter,
+                    edge,
+                    stream,
+                } => (
+                    layers::ops::liquify_target(
+                        self,
+                        st,
+                        target,
+                        strokes,
+                        filter,
+                        edge,
+                        if stream {
+                            layers::ops::PaintExecMode::Stream
+                        } else {
+                            layers::ops::PaintExecMode::Commit
+                        },
+                    ),
+                    TrackKind::None,
+                ),
+                Step::TransformNodeMask {
+                    node,
+                    corners,
+                    filter,
+                    commit_mode,
+                } => (
+                    selection::transform_node_mask(self, st, node, corners, filter, commit_mode),
+                    TrackKind::None,
+                ),
+                Step::WarpNodeMask {
+                    node,
+                    cols,
+                    rows,
+                    points,
+                    filter,
+                    commit_mode,
+                } => (
+                    selection::warp_node_mask(
+                        self,
+                        st,
+                        node,
+                        cols,
+                        rows,
+                        points,
+                        filter,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::TransformSelectedPixels {
+                    target,
+                    corners,
+                    filter,
+                    commit_mode,
+                } => (
+                    selection::transform_selected_pixels(
+                        self,
+                        st,
+                        target,
+                        corners,
+                        filter,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
                 other => {
                     let kind = match &other {
                         Step::Undo => TrackKind::DirectUndo,
@@ -2269,6 +2482,7 @@ impl Editor {
                         st.session.current(),
                         st.output,
                     ),
+                    space_reset: st.plan.has_space_reset(st.output),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,
@@ -2601,7 +2815,16 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::SetLayerTransform { .. }
         | Step::MergeDown { .. }
         | Step::MergeLayers { .. }
-        | Step::FlattenLayers => Err(EngineError::Internal("この手はプール外で処理します".into())),
+        | Step::FlattenLayers
+        | Step::SetLayerFreeTransform { .. }
+        | Step::SetLayerWarp { .. }
+        | Step::ApplyPerspective { .. }
+        | Step::LiquifyStream { .. }
+        | Step::TransformNodeMask { .. }
+        | Step::WarpNodeMask { .. }
+        | Step::TransformSelectedPixels { .. } => {
+            Err(EngineError::Internal("この手はプール外で処理します".into()))
+        }
     }
 }
 
@@ -2944,6 +3167,7 @@ pub fn save(
         }
     }
     let lengths = save_lengths(env, &editor, st, &mode);
+    let space_reset = save_space_reset(env, &editor, st, &mode);
     let restored = if !revert {
         // 一時固定ブロブが Undo→下書き破棄・下書き再開後の削除→Undo・別名保存後の片付け等で DB から解放されていても、
         // 保存ジョブ登録前に固定素材プールから決定的に再登録する（M22 段 2）
@@ -3004,6 +3228,7 @@ pub fn save(
         status: Editor::status(st),
         doc: Editor::report_doc(st),
         lengths,
+        space_reset,
     })
 }
 
@@ -3134,6 +3359,108 @@ fn save_lengths(
         before: of_version(st.base.version)?,
         after,
     })
+}
+
+/// 文書 `graph` の最初の出力の親背骨が `SpaceMap::Reset` を含むか（描かずに compile のみで判定）。
+/// 過去版に現セッション未読の `Fixed` 素材や `Primary(Mask)` スロットが含まれる場合でも
+/// 親背骨判定用のフォールバック `Shape` を補って `compile` 失敗による黙殺を防ぐ（M24 段 4）。
+fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool> {
+    use kura_engine::shape::Dim;
+    use kura_engine::value::PixelFormat;
+
+    let fallback_primary = st.shapes.get(&InputId(0)).copied().unwrap_or(Shape::Image {
+        w: Dim::Exact(64),
+        h: Dim::Exact(64),
+        fmt: PixelFormat::Rgba8,
+    });
+    let (fb_w, fb_h) = match fallback_primary {
+        Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
+        Shape::Audio { .. } => (Dim::Exact(64), Dim::Exact(64)),
+    };
+    let fallback_mask = Shape::Image {
+        w: fb_w,
+        h: fb_h,
+        fmt: PixelFormat::Gray8,
+    };
+    let fallback_rgba = Shape::Image {
+        w: fb_w,
+        h: fb_h,
+        fmt: PixelFormat::Rgba8,
+    };
+    let mut shapes = BTreeMap::new();
+    for slot in &graph.inputs {
+        let is_mask_slot = slot
+            .decode
+            .layer
+            .is_some_and(|l| l.channel == kura_engine::doc::LayerChannel::Mask);
+        match slot.role {
+            DocRole::Primary => {
+                let from_pool = anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| st.primary_pool.get(&d))
+                    .map(|p| p.shape);
+                let sh = from_pool
+                    .or_else(|| {
+                        if slot.id == InputId(0) && !is_mask_slot {
+                            st.shapes.get(&InputId(0)).copied()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(if is_mask_slot {
+                        fallback_mask
+                    } else {
+                        fallback_primary
+                    });
+                shapes.insert(slot.id, sh);
+            }
+            DocRole::Fixed { hash } => {
+                let from_pool = anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| st.fixed_pool.get(&(hash, d)))
+                    .map(|f| f.shape);
+                let sh = from_pool.unwrap_or(if is_mask_slot {
+                    fallback_mask
+                } else {
+                    fallback_rgba
+                });
+                shapes.insert(slot.id, sh);
+            }
+            DocRole::Selection => {}
+        }
+    }
+    let plan = editor.runtime.preview(|e| e.compile(graph, &shapes)).ok()?;
+    let out_id = graph.outputs.first().map_or(st.output, |o| o.id);
+    Some(plan.has_space_reset(out_id))
+}
+
+/// 画像の上書き・版に戻す保存で、出力寸法が変わらない非可逆変形（ワープ・ゆがみ・`keep` 変形等）による
+/// 素材設定（格子・ピボット）への影響通知が必要か（M24 段 4。docs/editing.md §24.5）。
+fn save_space_reset(env: &EditorEnv<'_>, editor: &Editor, st: &State, mode: &SaveMode) -> bool {
+    if st.audio.is_some() {
+        return false;
+    }
+    let of_version = |version: i64| -> bool {
+        if version <= 0 {
+            return false;
+        }
+        version_graph(env, &editor.runtime, editor.item_id, version)
+            .ok()
+            .and_then(|g| graph_space_reset(editor, st, &g))
+            .unwrap_or(false)
+    };
+    match mode {
+        SaveMode::SaveAs { .. } => false,
+        SaveMode::Overwrite => {
+            let head_reset = if st.plan_rev == st.session.head_rev() {
+                st.plan.has_space_reset(st.output)
+            } else {
+                graph_space_reset(editor, st, &st.session.head().to_graph()).unwrap_or(false)
+            };
+            head_reset || of_version(st.base.version)
+        }
+        SaveMode::Revert { to } => of_version(st.base.version) || of_version(*to),
+    }
 }
 
 /// アイテムの下書きを捨てる（あったら真）。そのアイテムのエディタが開いていれば、待っている下書きも取り消す。

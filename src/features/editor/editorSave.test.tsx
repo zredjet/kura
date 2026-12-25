@@ -179,6 +179,7 @@ function viewDto(over: Partial<EditImageView> = {}): EditImageView {
     format: 'rgba8',
     colorSpace: 'srgb',
     unmanagedColorProfile: null,
+    spaceReset: false,
     tile: 256,
     changed: { type: 'tiles', frames: [] },
     metaChanged: false,
@@ -261,6 +262,7 @@ function started() {
     status: status({ saving: 9 }),
     doc: { base: 2, order: [], nodes: [], outputs: null },
     lengths: null,
+    spaceReset: false,
   };
 }
 
@@ -1977,6 +1979,29 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
     await flush();
     expect(getAsset).toHaveBeenCalledTimes(1);
     expect(useNoticeStore.getState().message).toBe('保存しました');
+  });
+
+  it('M24 段 4：出力寸法が同じでも spaceReset=true（ワープ・ゆがみ・keep 変形）なら格子／ピボット設定の確認を知らせる', async () => {
+    await openDirty();
+    vi.mocked(saveEdit).mockResolvedValueOnce({
+      ...started(),
+      spaceReset: true,
+    } as Awaited<ReturnType<typeof saveEdit>>);
+    requestSave();
+    await flush();
+    savedRefresh();
+    // 保存後も同じ寸法（width=64, height=64）
+    vi.mocked(getItems).mockResolvedValue([item()]);
+    vi.mocked(getAsset).mockResolvedValue(
+      asset({
+        pivot: { x: 32, y: 64 },
+      }),
+    );
+    act(() => onEditorJob(event('done', { resultJson: '{"outcome":"saved","itemId":7}' })));
+    await flush();
+    await flush();
+    expect(getAsset).toHaveBeenCalledWith(7);
+    expect(useNoticeStore.getState().message).toBe(t.assetSettingsCheckTransform);
   });
 
   it('音声：上書きで長さが変わり、試聴のループがあれば、新しい長さに合うか確かめるよう知らせる（格子などは見ない）', async () => {
