@@ -114,6 +114,10 @@ pub enum ParamKind {
     VectorFill,
     /// 文字の縁取り設定（`{color, width, join}` または `null`。M25 段 1。`text.render`）。
     TextStroke,
+    /// 図形・3 次ベジェパス仕様（`rect` / `roundedRect` / `ellipse` / `polygon` / `star` / `line` / `arrow` / `path`。M25 段 2。`shape.render`）。
+    ShapeSpec,
+    /// ベクター線の設定（`{color, width, align, cap, join, miterLimit, dash, dashOffset}` または `null`。M25 段 2。`shape.render`）。
+    VectorStroke,
 }
 
 /// 引数の単位。
@@ -378,10 +382,12 @@ impl ParamSchema {
                             None => x.is_u64(),
                         })
                 }),
-                // 可変フォント軸・ベクター塗り・文字縁取り（M25 段 1）
+                // 可変フォント軸・ベクター塗り・文字縁取り・図形仕様・ベクター線（M25 段 1〜2）
                 ParamKind::FontVariations => crate::ops::text::render::variations_out_of_range(v),
                 ParamKind::VectorFill => crate::ops::vector::vector_fill_out_of_range(v),
                 ParamKind::TextStroke => crate::ops::text::render::text_stroke_out_of_range(v),
+                ParamKind::ShapeSpec => crate::ops::shape::render::shape_spec_out_of_range(v),
+                ParamKind::VectorStroke => crate::ops::shape::render::vector_stroke_out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -426,8 +432,8 @@ impl ParamSchema {
                 | ParamKind::IntList { .. }
                 | ParamKind::FontVariations => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
-                ParamKind::TextStroke => v.is_null() || v.is_object(),
-                ParamKind::VectorFill => v.is_object(),
+                ParamKind::TextStroke | ParamKind::VectorStroke => v.is_null() || v.is_object(),
+                ParamKind::VectorFill | ParamKind::ShapeSpec => v.is_object(),
                 ParamKind::Curve
                 | ParamKind::FixedPath
                 | ParamKind::MaskStrokes

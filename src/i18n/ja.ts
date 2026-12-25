@@ -1963,6 +1963,27 @@ export const ja = {
         name: 'コマに分ける',
         params: { grid: '格子', durationMs: 'コマの長さ', skipEmpty: '空のセルを除く' },
       },
+      'shape.render': {
+        name: '図形',
+        params: {
+          shape: '図形',
+          fill: '塗り',
+          stroke: '線',
+          scaleLevel: 'プレビュー段',
+        },
+        values: {
+          shape: {
+            rect: '矩形',
+            roundedRect: '角丸矩形',
+            ellipse: '楕円',
+            polygon: '多角形',
+            star: '星',
+            line: '線',
+            arrow: '矢印',
+            path: 'パス',
+          },
+        },
+      },
       'text.render': {
         name: '文字',
         params: {

@@ -677,6 +677,16 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
       if (!firstLine) return null;
       return firstLine.length > 20 ? `${firstLine.slice(0, 20)}…` : firstLine;
     }
+    case 'shapeSpec': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const kind = value.kind;
+      return typeof kind === 'string' ? enumLabel(op, spec.key, kind) : null;
+    }
+    case 'vectorStroke': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const w = value.width;
+      return typeof w === 'number' && w > 0 ? `${formatCount(w)} px` : null;
+    }
     case 'levels': {
       const l = readLevels(value, spec.default);
       return t.levelsSummary(

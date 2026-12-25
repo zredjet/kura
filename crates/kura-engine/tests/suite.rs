@@ -70,6 +70,7 @@ pub mod m24_stage1;
 pub mod m24_stage2;
 pub mod m24_stage3;
 pub mod m25_stage1;
+pub mod m25_stage2;
 pub mod model;
 pub mod ogg_vorbis;
 pub mod paint_vectors;

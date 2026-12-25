@@ -518,7 +518,7 @@ fn scaled_params_infer() {
                 if has_scale_level {
                     let orig_lvl = ex.params["scaleLevel"].as_u64().unwrap_or(0);
                     let got_lvl = got["scaleLevel"].as_u64().unwrap_or(0);
-                    if orig_lvl == 0 && op.id() == "text.render" {
+                    if orig_lvl == 0 && matches!(op.id(), "text.render" | "shape.render") {
                         assert_eq!(
                             got_lvl,
                             u64::from(level),
@@ -554,6 +554,7 @@ fn scaled_params_infer() {
         "image.perspective",
         "image.warp",
         "image.liquify",
+        "shape.render",
         "text.render",
         "image.canvas",
         "image.pad",

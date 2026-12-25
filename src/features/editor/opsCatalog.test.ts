@@ -353,6 +353,39 @@ describe('表示の条件', () => {
     expect(valueSummary('text.render', param('text.render', 'text'), '見本\n2行目')).toBe('見本');
     expect(t.ops['text.render']?.name).toBe('文字');
   });
+
+  it('図形（M25 段 2）：shape.render は線形追加メニューに出ず、hidden scaleLevel は非表示、図形種と線幅を要約できる', () => {
+    const sr = spec('shape.render');
+    expect(sr.version).toBe(1);
+    expect(sr.signature.inputs).toEqual([]);
+    expect(addableOps('image').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'shape.render',
+    );
+    expect(addableOps('audio').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'shape.render',
+    );
+    const scaleLvl = param('shape.render', 'scaleLevel');
+    expect(scaleLvl.hidden).toBe(true);
+    expect(scaleLvl.advanced).toBe(true);
+    expect(scaleLvl.origin).toBe('source');
+    expect(visibleParams(sr, {}).basic.map((p) => p.key)).toEqual(['shape', 'fill', 'stroke']);
+    expect(
+      valueSummary('shape.render', param('shape.render', 'shape'), {
+        kind: 'star',
+        width: 100,
+        height: 100,
+        points: 5,
+        innerRatio: 0.4,
+      }),
+    ).toBe('星');
+    expect(
+      valueSummary('shape.render', param('shape.render', 'stroke'), {
+        color: [0, 0, 0, 255],
+        width: 4,
+      }),
+    ).toBe('4 px');
+    expect(t.ops['shape.render']?.name).toBe('図形');
+  });
 });
 
 describe('足す操作', () => {

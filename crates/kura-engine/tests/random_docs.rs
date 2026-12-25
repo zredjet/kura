@@ -316,6 +316,29 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                 }),
                 _ => J::Null,
             },
+            ParamKind::ShapeSpec => match below(r, 4) {
+                0 => json!({ "kind": "rect", "width": 120.5, "height": 80.5 }),
+                1 => {
+                    json!({ "kind": "roundedRect", "width": 120.5, "height": 80.5, "radius": 12.5 })
+                }
+                2 => {
+                    json!({ "kind": "star", "width": 100.5, "height": 100.5, "points": 5, "innerRatio": 0.45, "rotationDeg": 15.5 })
+                }
+                _ => json!({ "kind": "line", "x1": 10.5, "y1": 10.5, "x2": 90.5, "y2": 50.5 }),
+            },
+            ParamKind::VectorStroke => match below(r, 3) {
+                0 => json!({
+                    "color": random_color(r, true),
+                    "width": 4.5,
+                    "align": "outside",
+                    "cap": "round",
+                    "join": "round",
+                    "miterLimit": 4.5,
+                    "dash": [8.5, 4.5],
+                    "dashOffset": 1.5,
+                }),
+                _ => J::Null,
+            },
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

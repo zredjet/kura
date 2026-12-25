@@ -36,8 +36,8 @@ pub struct GradientStop {
 }
 
 /// ベクター塗り設定（`text.render`・`shape.render` 共通）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum VectorFill {
     /// 塗りなし。
     None,
@@ -55,6 +55,47 @@ pub enum VectorFill {
         edge: [f64; 2],
         stops: Vec<GradientStop>,
     },
+}
+
+/// 内部タグ付き列挙の単位バリアント（`None`）でも知らない項目を確実に拒否するデシリアライズ用中間型。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+enum VectorFillWire {
+    None {},
+    Solid {
+        color: [u8; 4],
+    },
+    LinearGradient {
+        start: [f64; 2],
+        end: [f64; 2],
+        stops: Vec<GradientStop>,
+    },
+    RadialGradient {
+        center: [f64; 2],
+        edge: [f64; 2],
+        stops: Vec<GradientStop>,
+    },
+}
+
+impl<'de> Deserialize<'de> for VectorFill {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match VectorFillWire::deserialize(deserializer)? {
+            VectorFillWire::None {} => Ok(Self::None),
+            VectorFillWire::Solid { color } => Ok(Self::Solid { color }),
+            VectorFillWire::LinearGradient { start, end, stops } => {
+                Ok(Self::LinearGradient { start, end, stops })
+            }
+            VectorFillWire::RadialGradient {
+                center,
+                edge,
+                stops,
+            } => Ok(Self::RadialGradient {
+                center,
+                edge,
+                stops,
+            }),
+        }
+    }
 }
 
 impl Default for VectorFill {
@@ -274,6 +315,46 @@ pub fn make_fill_paint<'a>(fill: &VectorFill, bbox: Rect) -> Option<Paint<'a>> {
     }
 }
 
+/// `a ∈ 1..=254` に対する厳密逆数定数 $\lceil 2^{24} / a \rceil$。
+///
+/// 任意の `c ∈ 0..=255`, `a ∈ 1..=254` で `n = c * 255 + (a >> 1) <= 65_152` に対し
+/// `((u64::from(n) * u64::from(UNPREMUL_RECIP[a])) >> 24)` が `n / a` と全 65,024 組で
+/// 1 ビット完全一致する（`(a - 1) * 65_152 < 2^24`）。
+const UNPREMUL_RECIP: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut a = 1usize;
+    while a < 256 {
+        t[a] = (1u64 << 24).div_ceil(a as u64) as u32;
+        a += 1;
+    }
+    t
+};
+
+/// 乗算済み RGBA8 バイト列を決定的な純整数最近丸めでストレート RGBA8 へ逆乗算して書き込む。
+#[inline]
+pub fn unpremultiply_rgba8_slice(src: &[u8], dst: &mut [u8]) {
+    for (sp, dp) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let a = sp[3];
+        if a == 0 {
+            *dp = [0, 0, 0, 0];
+        } else if a == 255 {
+            *dp = [sp[0], sp[1], sp[2], 255];
+        } else {
+            let half = u32::from(a >> 1);
+            let recip = u64::from(UNPREMUL_RECIP[usize::from(a)]);
+            dp[0] = (((u64::from(u32::from(sp[0]) * 255 + half) * recip) >> 24).min(255)) as u8;
+            dp[1] = (((u64::from(u32::from(sp[1]) * 255 + half) * recip) >> 24).min(255)) as u8;
+            dp[2] = (((u64::from(u32::from(sp[2]) * 255 + half) * recip) >> 24).min(255)) as u8;
+            dp[3] = a;
+        }
+    }
+}
+
 /// 乗算済み RGBA8（`tiny_skia::Pixmap`）を決定的な純整数最近丸めでストレート RGBA8 へ逆乗算し、
 /// 全ゼロタイルを `Tile::Zero` として 256×256 タイル `Raster` へ収める。
 pub fn pixmap_to_raster(pm: &Pixmap, mon: &dyn Monitor) -> Result<Raster, EngineError> {
@@ -289,34 +370,7 @@ pub fn pixmap_to_raster(pm: &Pixmap, mon: &dyn Monitor) -> Result<Raster, Engine
         for row in 0..rh {
             let s_off = (ry + row) * stride + rx * 4;
             let d_off = row * rw * 4;
-            let s_row = &src[s_off..s_off + rw * 4];
-            let d_row = &mut out[d_off..d_off + rw * 4];
-            for (sp, dp) in s_row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
-            {
-                let a = sp[3];
-                if a == 0 {
-                    dp[0] = 0;
-                    dp[1] = 0;
-                    dp[2] = 0;
-                    dp[3] = 0;
-                } else if a == 255 {
-                    dp[0] = sp[0];
-                    dp[1] = sp[1];
-                    dp[2] = sp[2];
-                    dp[3] = 255;
-                } else {
-                    let au = u32::from(a);
-                    let half = au / 2;
-                    dp[0] = ((u32::from(sp[0]) * 255 + half) / au).min(255) as u8;
-                    dp[1] = ((u32::from(sp[1]) * 255 + half) / au).min(255) as u8;
-                    dp[2] = ((u32::from(sp[2]) * 255 + half) / au).min(255) as u8;
-                    dp[3] = a;
-                }
-            }
+            unpremultiply_rgba8_slice(&src[s_off..s_off + rw * 4], &mut out[d_off..d_off + rw * 4]);
         }
         Ok(())
     })
@@ -328,4 +382,23 @@ pub fn empty_transparent_raster(mon: &dyn Monitor) -> Result<Raster, EngineError
         out.fill(0);
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpremul_recip_matches_exact_division_for_all_u8_pairs() {
+        for a in 1u8..=254 {
+            let au = u32::from(a);
+            let half = au / 2;
+            let recip = u64::from(UNPREMUL_RECIP[usize::from(a)]);
+            for c in 0u8..=255 {
+                let exact = ((u32::from(c) * 255 + half) / au).min(255) as u8;
+                let fast = (((u64::from(u32::from(c) * 255 + half) * recip) >> 24).min(255)) as u8;
+                assert_eq!(fast, exact, "c={c}, a={a}");
+            }
+        }
+    }
 }

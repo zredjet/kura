@@ -14,6 +14,7 @@ pub mod mask;
 pub mod meta;
 pub mod paint;
 pub mod palette;
+pub mod shape;
 pub mod sprite;
 pub mod text;
 pub mod util;
@@ -87,6 +88,7 @@ register_ops! {
         meta::set_pivot::SetPivot,
         meta::anchor_pivot::AnchorPivot,
         paint::actions::Actions,
+        shape::render::ShapeRender,
         text::render::TextRender,
         audio::gain::Gain,
         audio::trim::Trim,
@@ -165,6 +167,7 @@ mod tests {
                 "mask.shape",
                 "mask.wand",
                 "paint.actions",
+                "shape.render",
                 "text.render",
             ]
         );

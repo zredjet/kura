@@ -53,7 +53,9 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         | ParamKind::IntList { .. }
         | ParamKind::FontVariations
         | ParamKind::VectorFill
-        | ParamKind::TextStroke => Some(Origin::Free),
+        | ParamKind::TextStroke
+        | ParamKind::ShapeSpec
+        | ParamKind::VectorStroke => Some(Origin::Free),
         _ => None,
     }
 }
