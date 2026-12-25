@@ -825,7 +825,7 @@ impl Encoder for PngCodec {
                 Shape::Image { .. } => true,
                 // APNG はキャンバスいっぱいのフレームだけ（トリムしたフレームは先に広げる）
                 Shape::Frames { full, .. } => *full == Fullness::Full,
-                Shape::Audio { .. } => false,
+                Shape::Audio { .. } | Shape::Font { .. } => false,
             }
     }
 
@@ -852,7 +852,7 @@ impl Encoder for PngCodec {
     fn work_bytes(&self, _format: &str, shape: &Shape, opts: &serde_json::Value) -> u64 {
         let (w, h, fmt) = match *shape {
             Shape::Image { w, h, fmt } | Shape::Frames { w, h, fmt, .. } => (w.max(), h.max(), fmt),
-            Shape::Audio { .. } => return 0,
+            Shape::Audio { .. } | Shape::Font { .. } => return 0,
         };
         png_write::work_bytes(level_of(opts), w, h, fmt.bytes_per_pixel() as u64)
     }

@@ -135,7 +135,7 @@ fn size_of(v: &Value) -> (i64, i64) {
     match v {
         Value::Image(img) => (i64::from(img.px.width()), i64::from(img.px.height())),
         Value::Frames(fr) => (i64::from(fr.canvas().w), i64::from(fr.canvas().h)),
-        Value::Audio(_) => panic!("音声"),
+        Value::Audio(_) | Value::Font(_) => panic!("画像でない"),
     }
 }
 

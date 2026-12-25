@@ -1476,7 +1476,7 @@ fn e72_4_migrate_v1_to_v2_and_reject_invalid_v1() {
 #[test]
 fn e72_5_schema5_node_meta_non_rendering_and_validation() {
     let engine = Engine::new().unwrap();
-    assert_eq!(SCHEMA, 5);
+    const { assert!(SCHEMA >= 5) };
 
     // 1. スキーマ 4 JSON がスキーマ 5 へロスレス移行（meta: None）
     let schema4_json = json!({
@@ -1503,7 +1503,7 @@ fn e72_5_schema5_node_meta_non_rendering_and_validation() {
     let g = engine
         .load(&serde_json::to_vec(&schema4_json).unwrap())
         .unwrap();
-    assert_eq!(g.schema, 5);
+    assert_eq!(g.schema, SCHEMA);
     assert_eq!(g.nodes[0].meta, None);
 
     // 2. 空正規化：meta: {} や meta: { name: "", locked: false } は None へ正規化

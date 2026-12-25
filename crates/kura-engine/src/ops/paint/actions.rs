@@ -77,7 +77,7 @@ impl Target {
                 w: w.max(),
                 h: h.max(),
             }),
-            Shape::Audio { .. } => Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } => Err(Issues::none()),
         }
     }
 
@@ -225,7 +225,7 @@ impl Op for Actions {
     fn work_bytes(p: &PaintParams, _inputs: &[Shape], out: &Shape) -> Work {
         let (w, h) = match *out {
             Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w.max(), h.max()),
-            Shape::Audio { .. } => return Work::ZERO,
+            Shape::Audio { .. } | Shape::Font { .. } => return Work::ZERO,
         };
         Work::shared(
             p.actions

@@ -478,7 +478,7 @@ fn rasters(v: &Value) -> Vec<&Raster> {
     match v {
         Value::Image(img) => vec![&img.px],
         Value::Frames(fr) => fr.frames().iter().map(|f| &f.px).collect(),
-        Value::Audio(_) => Vec::new(),
+        Value::Audio(_) | Value::Font(_) => Vec::new(),
     }
 }
 

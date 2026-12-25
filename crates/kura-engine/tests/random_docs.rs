@@ -285,6 +285,103 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
                         .collect(),
                 )
             }
+            // テキスト・可変軸・ベクター塗り・文字縁取り（M25 段 1）
+            ParamKind::Text { .. } => {
+                let samples = ["", "Hello", "日本語テスト", "「縦横」AV fi\n2行目"];
+                json!(samples[below(r, samples.len() as u64) as usize])
+            }
+            ParamKind::IntList { .. } => json!([]),
+            ParamKind::FontVariations => match below(r, 4) {
+                0 => json!([{ "tag": "wght", "value": 700.5 }]),
+                _ => json!([]),
+            },
+            ParamKind::VectorFill => match below(r, 4) {
+                0 => json!({ "kind": "none" }),
+                1 => json!({
+                    "kind": "linearGradient",
+                    "start": [0.05, 0.05],
+                    "end": [0.95, 0.95],
+                    "stops": [
+                        { "offset": 0.05, "color": random_color(r, true) },
+                        { "offset": 0.95, "color": random_color(r, true) },
+                    ]
+                }),
+                _ => json!({ "kind": "solid", "color": random_color(r, true) }),
+            },
+            ParamKind::TextStroke => match below(r, 3) {
+                0 => json!({
+                    "color": random_color(r, true),
+                    "width": 2.5,
+                    "join": "round",
+                }),
+                _ => J::Null,
+            },
+            ParamKind::ShapeSpec => match below(r, 4) {
+                0 => json!({ "kind": "rect", "width": 120.5, "height": 80.5 }),
+                1 => {
+                    json!({ "kind": "roundedRect", "width": 120.5, "height": 80.5, "radius": 12.5 })
+                }
+                2 => {
+                    json!({ "kind": "star", "width": 100.5, "height": 100.5, "points": 5, "innerRatio": 0.45, "rotationDeg": 15.5 })
+                }
+                _ => json!({ "kind": "line", "x1": 10.5, "y1": 10.5, "x2": 90.5, "y2": 50.5 }),
+            },
+            ParamKind::VectorStroke => match below(r, 3) {
+                0 => json!({
+                    "color": random_color(r, true),
+                    "width": 4.5,
+                    "align": "outside",
+                    "cap": "round",
+                    "join": "round",
+                    "miterLimit": 4.5,
+                    "dash": [8.5, 4.5],
+                    "dashOffset": 1.5,
+                }),
+                _ => J::Null,
+            },
+            ParamKind::LayerEffectSpec => match below(r, 3) {
+                0 => match spec.key {
+                    "stroke" => {
+                        let pos = ["outside", "center", "inside"][below(r, 3) as usize];
+                        json!({
+                            "enabled": below(r, 4) != 0,
+                            "position": pos,
+                            "width": 1 + below(r, 8),
+                            "color": random_color(r, true),
+                            "opacity": below(r, 101),
+                        })
+                    }
+                    "dropShadow" => json!({
+                        "enabled": below(r, 4) != 0,
+                        "offsetX": below(r, 25) as i64 - 12,
+                        "offsetY": below(r, 25) as i64 - 12,
+                        "blur": below(r, 8),
+                        "spread": below(r, 4),
+                        "color": random_color(r, true),
+                        "opacity": below(r, 101),
+                    }),
+                    "outerGlow" => json!({
+                        "enabled": below(r, 4) != 0,
+                        "blur": below(r, 8),
+                        "spread": below(r, 4),
+                        "color": random_color(r, true),
+                        "opacity": below(r, 101),
+                    }),
+                    "innerGlow" => json!({
+                        "enabled": below(r, 4) != 0,
+                        "blur": below(r, 8),
+                        "choke": below(r, 4),
+                        "color": random_color(r, true),
+                        "opacity": below(r, 101),
+                    }),
+                    _ => J::Null,
+                },
+                _ => J::Null,
+            },
+            ParamKind::PreviewPad => match below(r, 5) {
+                0 => json!([below(r, 12), below(r, 12), below(r, 12), below(r, 12)]),
+                _ => J::Null,
+            },
             _ => spec.default.clone(),
         };
         map.insert(spec.key.to_string(), v);

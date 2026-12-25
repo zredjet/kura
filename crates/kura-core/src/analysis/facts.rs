@@ -53,6 +53,8 @@ pub enum ReadRecord {
         frames: u64,
         bits: Option<u16>,
     },
+    /// フォント（展開後バイト数と face 数。M25 段 1）。
+    Font { bytes: u64, faces: u32 },
 }
 
 impl ReadRecord {
@@ -78,6 +80,10 @@ impl ReadRecord {
                 a.meta.source,
                 format,
             ),
+            Value::Font(f) => Self::Font {
+                bytes: f.byte_len(),
+                faces: f.faces(),
+            },
         }
     }
 
@@ -103,7 +109,7 @@ impl ReadRecord {
     fn size(&self) -> Option<(u64, u64)> {
         match *self {
             Self::Image { w, h } | Self::Frames { w, h, .. } => Some((w, h)),
-            Self::Audio { .. } => None,
+            Self::Audio { .. } | Self::Font { .. } => None,
         }
     }
 
@@ -260,7 +266,7 @@ pub fn project(
             f.channels = Some(i64::from(*channels));
             f.bits = bits.map(i64::from);
         }
-        None => {}
+        Some(ReadRecord::Font { .. }) | None => {}
     }
     let is_image = matches!(
         read,

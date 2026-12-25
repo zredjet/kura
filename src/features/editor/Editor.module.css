@@ -78,8 +78,20 @@
 .canvasHost[data-cursor='selectPolygon'] .canvas,
 .canvasHost[data-cursor='selectWand'] .canvas,
 .canvasHost[data-cursor='selectColorRange'] .canvas,
-.canvasHost[data-cursor='selectBrush'] .canvas {
+.canvasHost[data-cursor='selectBrush'] .canvas,
+.canvasHost[data-cursor='shapeRect'] .canvas,
+.canvasHost[data-cursor='shapeRoundedRect'] .canvas,
+.canvasHost[data-cursor='shapeEllipse'] .canvas,
+.canvasHost[data-cursor='shapePolygon'] .canvas,
+.canvasHost[data-cursor='shapeStar'] .canvas,
+.canvasHost[data-cursor='shapeLine'] .canvas,
+.canvasHost[data-cursor='shapeArrow'] .canvas,
+.canvasHost[data-cursor='vectorPen'] .canvas {
   cursor: crosshair;
+}
+
+.canvasHost[data-cursor='text'] .canvas {
+  cursor: text;
 }
 
 /* 市松模様（design.md §4）：画像の見えている矩形に置き、模様は面に固定（位置は CanvasController が決める） */
@@ -593,6 +605,11 @@
 
 .swatch[aria-pressed='true'] {
   box-shadow: var(--focus-ring);
+}
+
+.swatch:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .swatchColor {
@@ -2328,6 +2345,8 @@
   position: fixed;
   z-index: 40;
   min-width: 214px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: var(--space-1-5);
   border: 1px solid var(--stroke-3);
   border-radius: var(--radius-lg);
@@ -3099,10 +3118,10 @@
   position: absolute;
   top: 56px;
   right: var(--space-3);
-  bottom: 68px;
+  bottom: var(--capsule-dodge-bottom, 68px);
   z-index: 8;
   width: var(--w-inspector);
-  max-height: calc(100% - 124px);
+  max-height: calc(100% - 56px - var(--capsule-dodge-bottom, 68px));
   border-radius: var(--radius-xl);
   background: var(--glass-panel);
   -webkit-backdrop-filter: var(--glass-blur-strong);
@@ -3567,13 +3586,13 @@
   opacity: 1;
 }
 
-/* 下部固定 4 列追加バー（340px 幅内に横溢れ 0px で均等収める） */
+/* 下部固定 5 列追加バー（340px 幅内に横溢れ・文字切れ 0px で比率収容） */
 .layerAddBar {
   flex: none;
   padding: var(--space-1-5) var(--space-2-5);
   border-top: 1px solid var(--stroke-1);
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1.25fr) 32px;
   gap: var(--space-1);
 }
 
@@ -4238,6 +4257,628 @@
 .opsFootActionBtn:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+
+/* ===== M25 段 5：インライン文字編集・フォントピッカー・文字詳細・疎結合 L4 本体・fx バッジ ===== */
+
+.inlineTextLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.inlineTextDragBox {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none;
+}
+
+.inlineTextBox {
+  position: absolute;
+  pointer-events: auto;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--bg-media) 18%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--selection-stroke-dark) 50%, transparent);
+}
+
+.inlineTextHint {
+  position: absolute;
+  left: 0;
+  top: -22px;
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--scrim);
+  color: var(--text-on-media);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.inlineTextArea {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  background: transparent;
+  caret-color: var(--accent);
+  padding: var(--space-1);
+  outline: none;
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+
+.inlineTextArea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.inlineResizeHandle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--text-on-media);
+  border: 2px solid var(--accent);
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+
+.inlineResizeHandle[data-dir='horizontal'] {
+  right: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.inlineResizeHandle[data-dir='vertical'] {
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  cursor: ns-resize;
+}
+
+.inlineResizeHandle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.capFontBtn {
+  max-width: 112px;
+  overflow: hidden;
+}
+
+.panelFontBtn {
+  max-width: 170px;
+  overflow: hidden;
+}
+
+.capFontBtn svg,
+.panelFontBtn svg {
+  flex-shrink: 0;
+}
+
+.capFontName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capPopover {
+  position: fixed;
+  z-index: 60;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  border: 1px solid var(--stroke-3);
+  box-shadow: var(--shadow-dialog);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fontPopover {
+  width: 324px;
+}
+
+.fontPopHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.fontPopTitle {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+.fontSearchInput {
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--stroke-3);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+
+.fontSearchInput:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.fontList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 216px;
+  overflow-y: auto;
+}
+
+.fontRow {
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fontRow:hover:not([data-disabled='true']) {
+  background: var(--fill-3);
+}
+
+.fontRow[data-selected='true'] {
+  background: var(--fill-selected);
+  border-color: var(--accent);
+}
+
+.fontRow[data-disabled='true'] {
+  opacity: 0.56;
+}
+
+.fontRowTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.fontFamilyBtn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fontFamilyBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-xs);
+}
+
+.fontBadge {
+  font-size: var(--text-2xs);
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-2);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fontBadge[data-tone='ok'] {
+  color: var(--folder-teal);
+  border-color: color-mix(in srgb, var(--folder-teal) 50%, transparent);
+}
+
+.fontBadge[data-tone='warn'] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+}
+
+.fontMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.fontReason {
+  color: var(--warning);
+  text-align: right;
+}
+
+.ttcChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.ttcChip {
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-2);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+
+.ttcChip[aria-pressed='true'] {
+  background: var(--fill-pressed);
+  border-color: var(--accent);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.fontFootnote {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-tight);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.fontStatusMsg {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-body);
+}
+
+.fontAlert {
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--danger-text) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger-text) 45%, transparent);
+  color: var(--danger-text);
+  font-size: var(--text-xs);
+}
+
+.textToggleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.detailDivider {
+  height: 1px;
+  background: var(--stroke-1);
+  margin: var(--space-0-5) 0;
+}
+
+.fallbackList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.fallbackChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-2);
+  font-size: var(--text-2xs);
+  color: var(--text-primary);
+}
+
+.fallbackRemoveBtn {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.fallbackRemoveBtn:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.linkBtn {
+  font-size: var(--text-2xs);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+
+.linkBtn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.layerEditorInner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.textPane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.textPaneGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.textColorBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.textPaneArea {
+  width: 100%;
+  min-height: 60px;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--stroke-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+  resize: vertical;
+}
+
+.textPaneArea:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.textNoticeBox {
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+
+.textStubPane {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-2);
+}
+
+.textStubHint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-body);
+}
+
+.lockedBadge {
+  align-self: flex-start;
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-2);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+
+.fxBadgeBtn {
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  flex-shrink: 0;
+}
+
+.fxBadgeBtn:hover {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.fxBadgeBtn[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.fxBadgeBtn[data-dimmed='true'] {
+  opacity: 0.45;
+}
+
+.addFxBtn {
+  font-family: var(--font-mono);
+  font-weight: var(--weight-bold);
+}
+
+/* ===== M25 段 6：図形・ベクターペンオーバーレイ＆L4 図形／効果ペイン ===== */
+
+.vectorOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.vectorSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.vectorHitLine {
+  pointer-events: stroke;
+  cursor: move;
+}
+
+.vectorMoveArea {
+  position: absolute;
+  pointer-events: auto;
+  cursor: move;
+}
+
+.vectorHandle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--accent);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+  padding: 0;
+}
+
+.vectorHandle[data-round='true'],
+.vectorHandle[data-kind='tangent'] {
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  margin-top: -4.5px;
+  border-radius: var(--radius-pill);
+}
+
+.vectorHandle[data-selected='true'] {
+  background: var(--accent);
+  border-color: var(--text-on-media);
+}
+
+.penNodeGroup {
+  display: contents;
+}
+
+.penDraftAnchor {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  margin-top: -4px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--accent);
+  background: var(--text-on-media);
+  pointer-events: none;
+}
+
+.penDraftAnchor[data-selected='true'] {
+  background: var(--accent);
+  border-color: var(--text-on-media);
+}
+
+.penDraftAnchor[data-close-target='true'] {
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--focus-ring);
+}
+
+.shapeKindTag {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-sm);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-2);
+}
+
+.dashInput {
+  width: 124px;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--stroke-2);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+}
+
+.dashInput:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.penActionStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.effectCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-2);
+}
+
+.effectHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.effectTitle {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.effectBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--stroke-1);
 }
 
 /* 最小窓幅 960pt（`.stage ≈ 590px`）での非衝突規則（docs/design.md §3.1・ImageBrushRetouch.html）：

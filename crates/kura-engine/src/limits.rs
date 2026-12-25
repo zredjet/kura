@@ -25,6 +25,8 @@ pub struct Limits {
     pub max_markers: u64,
     /// メタデータ（ICC・テキスト・名前など）として読むバイト数の合計。
     pub max_meta_bytes: u64,
+    /// フォント 1 件の展開後バイト数（大型 CJK TTC に対応。既定 128 MiB。M25 段 1）。
+    pub max_font_bytes: u64,
 }
 
 impl Default for Limits {
@@ -41,6 +43,7 @@ impl Default for Limits {
             max_sample_rate: 768_000,
             max_markers: 10_000,
             max_meta_bytes: 16 << 20,
+            max_font_bytes: 128 << 20,
         }
     }
 }
@@ -98,6 +101,21 @@ impl Limits {
                     return Err("音声が長すぎます".to_string());
                 }
                 if shape.value_bytes() > self.max_value_bytes {
+                    return Err("値の大きさが上限を超えます".to_string());
+                }
+                Ok(())
+            }
+            Shape::Font { bytes, faces } => {
+                if *bytes == 0 || *faces == 0 {
+                    return Err("フォントが空です".to_string());
+                }
+                if *bytes > self.max_font_bytes {
+                    return Err(format!(
+                        "フォントの大きさが上限（{} B）を超えます（{bytes} B）",
+                        self.max_font_bytes
+                    ));
+                }
+                if *bytes > self.max_value_bytes {
                     return Err("値の大きさが上限を超えます".to_string());
                 }
                 Ok(())

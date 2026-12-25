@@ -98,6 +98,30 @@ pub enum ParamKind {
     WarpGrid,
     /// ゆがみストロークの追記列（`[{tool, size, hardness, strength, spacing, points, ...}, …]`。M24 段 3。`image.liquify`）。
     LiquifyStrokes,
+    /// 複数行テキスト文字列（UTF-8 バイト上限 `max_bytes`。M25 段 1。`text.render`）。
+    Text {
+        max_bytes: u32,
+    },
+    /// 整数配列（各要素 `min..=max`、最大長 `max_len`。M25 段 1。`text.render` の `fallbackFaceIndices`）。
+    IntList {
+        min: i64,
+        max: i64,
+        max_len: u32,
+    },
+    /// 可変フォント軸の列（`[{tag, value}, …]`、最大 16 軸。M25 段 1。`text.render`）。
+    FontVariations,
+    /// ベクター塗り設定（`none` / `solid` / `linearGradient` / `radialGradient`。M25 段 1〜2。`text.render`・`shape.render`）。
+    VectorFill,
+    /// 文字の縁取り設定（`{color, width, join}` または `null`。M25 段 1。`text.render`）。
+    TextStroke,
+    /// 図形・3 次ベジェパス仕様（`rect` / `roundedRect` / `ellipse` / `polygon` / `star` / `line` / `arrow` / `path`。M25 段 2。`shape.render`）。
+    ShapeSpec,
+    /// ベクター線の設定（`{color, width, align, cap, join, miterLimit, dash, dashOffset}` または `null`。M25 段 2。`shape.render`）。
+    VectorStroke,
+    /// レイヤー効果の個別設定（境界線・ドロップシャドウ・外側光彩・内側光彩、または `null`。M25 段 3。`layer.effects`）。
+    LayerEffectSpec,
+    /// プレビュー縮小段パディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。
+    PreviewPad,
 }
 
 /// 引数の単位。
@@ -349,6 +373,29 @@ impl ParamSchema {
                 ParamKind::Quad => crate::imaging::warp::quad_out_of_range(v),
                 // 制御格子ワープの点列（M24 段 2）：読める配列形のときだけ長さ 4..=81・値 [-4.0, 5.0] を見る
                 ParamKind::WarpGrid => crate::ops::image::warp::warp_grid_out_of_range(v),
+                // 文字テキスト（M25 段 1）：UTF-8 バイト数・スカラー数上限
+                ParamKind::Text { max_bytes } => v.as_str().is_some_and(|s| {
+                    s.len() > *max_bytes as usize
+                        || s.chars().count() > crate::ops::text::render::MAX_TEXT_SCALARS
+                }),
+                // 整数配列（M25 段 1）：配列長・要素範囲
+                ParamKind::IntList { min, max, max_len } => v.as_array().is_some_and(|a| {
+                    a.len() > *max_len as usize
+                        || a.iter().any(|x| match x.as_i64() {
+                            Some(n) => n < *min || n > *max,
+                            None => x.is_u64(),
+                        })
+                }),
+                // 可変フォント軸・ベクター塗り・文字縁取り・図形仕様・ベクター線（M25 段 1〜2）
+                ParamKind::FontVariations => crate::ops::text::render::variations_out_of_range(v),
+                ParamKind::VectorFill => crate::ops::vector::vector_fill_out_of_range(v),
+                ParamKind::TextStroke => crate::ops::text::render::text_stroke_out_of_range(v),
+                ParamKind::ShapeSpec => crate::ops::shape::render::shape_spec_out_of_range(v),
+                ParamKind::VectorStroke => crate::ops::shape::render::vector_stroke_out_of_range(v),
+                ParamKind::LayerEffectSpec => {
+                    crate::ops::layer::effects::layer_effect_out_of_range(spec.key, v)
+                }
+                ParamKind::PreviewPad => crate::ops::layer::effects::preview_pad_out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -388,9 +435,16 @@ impl ParamSchema {
                 ParamKind::Int { .. } => v.is_i64() || v.is_u64(),
                 ParamKind::Float { .. } => v.is_number(),
                 ParamKind::Bool => v.is_boolean(),
-                ParamKind::Enum { .. } => v.is_string(),
-                ParamKind::EqBands { .. } => v.is_array(),
+                ParamKind::Enum { .. } | ParamKind::Text { .. } => v.is_string(),
+                ParamKind::EqBands { .. }
+                | ParamKind::IntList { .. }
+                | ParamKind::FontVariations => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
+                ParamKind::TextStroke | ParamKind::VectorStroke | ParamKind::LayerEffectSpec => {
+                    v.is_null() || v.is_object()
+                }
+                ParamKind::PreviewPad => v.is_null() || v.is_array(),
+                ParamKind::VectorFill | ParamKind::ShapeSpec => v.is_object(),
                 ParamKind::Curve
                 | ParamKind::FixedPath
                 | ParamKind::MaskStrokes

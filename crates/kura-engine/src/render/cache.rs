@@ -134,6 +134,9 @@ impl Fingerprint {
                 h.u8(3).u32(rate).u32(u32::from(channels));
                 hash_dim(&mut h, frames);
             }
+            Shape::Font { bytes, faces } => {
+                h.u8(4).u64(bytes).u32(faces);
+            }
         }
         Self(h.finish())
     }

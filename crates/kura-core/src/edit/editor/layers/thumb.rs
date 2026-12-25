@@ -11,6 +11,7 @@ use kura_engine::ops::layer::blend::{BlendParams, LayerComposite};
 use kura_engine::render::area::AreaRequest;
 use kura_engine::render::estimate::{EstimateSpec, Source};
 use kura_engine::render::region::{Area, PartialValue, VIEW_TILE};
+use kura_engine::shape::Dim;
 use kura_engine::value::PixelFormat;
 use kura_engine::{EngineError, Monitor, Shape};
 
@@ -234,7 +235,34 @@ pub fn layer_thumb(
         }));
     }
 
-    let want = coarse_level_for_long_edge(&full_shape, LAYER_THUMB_LONG_EDGE);
+    // Dim::AtMost（text.render 枝）は上界ではなく実寸からサムネイル段・等倍寸法を決定する（M25 段 4）
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    let resolved_full_shape = match full_shape {
+        Shape::Image {
+            w: Dim::Exact(_),
+            h: Dim::Exact(_),
+            ..
+        } => full_shape,
+        _ => {
+            let g_now = snap.to_graph();
+            super::tree::resolve_port_image_dims_and_fmt(
+                &g_now,
+                &st.plan,
+                &st.shapes,
+                &st.inputs,
+                &limits,
+                target_port,
+            )
+            .map(|(rw, rh, fmt)| Shape::Image {
+                w: Dim::Exact(rw),
+                h: Dim::Exact(rh),
+                fmt,
+            })
+            .unwrap_or(full_shape)
+        }
+    };
+
+    let want = coarse_level_for_long_edge(&resolved_full_shape, LAYER_THUMB_LONG_EDGE);
     let lp = match editor.runtime.preview(|e| e.plan_level(&thumb_plan, want)) {
         Ok(lp) => lp,
         Err(e) => {
@@ -269,7 +297,7 @@ pub fn layer_thumb(
         }));
     };
     let key = hex(&out_fp.0.0[..8]);
-    let full = shape_size(&full_shape);
+    let full = shape_size(&resolved_full_shape);
 
     // 同じ (key, level) が公開 LRU にあれば再描画せず即返す
     if let Some(cached) = editor.published_layer_thumb_value(&key, level) {

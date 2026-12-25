@@ -24,7 +24,9 @@ import { LockIcon } from '../../../components/icons/LockIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
+import { ShapeRoundedRectIcon } from '../../../components/icons/ShapeRoundedRectIcon';
 import { SlidersIcon } from '../../../components/icons/SlidersIcon';
+import { TextToolIcon } from '../../../components/icons/TextToolIcon';
 import { UnlockIcon } from '../../../components/icons/UnlockIcon';
 import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { type MenuEntry, openMenuAt, openMenuBelow } from '../../../components/Menu/menuStore';
@@ -47,6 +49,7 @@ import {
   commitLayerBlend,
   duplicateSelectedLayer,
   flattenAllLayers,
+  type FloatingEditorTab,
   groupSelectedLayers,
   isMultiFrameImage,
   mergeDownLayer,
@@ -54,6 +57,7 @@ import {
   moveLayerStep,
   openAddImageLayerPicker,
   openFloatingEditor,
+  openLayerEffectsForSelected,
   previewLayerBlend,
   removeLayerMask,
   removeSelectedLayer,
@@ -64,6 +68,7 @@ import {
   setLayerMeta,
   setLayerOpacityField,
   setLayerVisible,
+  startInlineTextEditForLayer,
   toggleLayerClipped,
   toggleLayerGroupCollapsed,
   ungroupSelectedLayer,
@@ -136,10 +141,34 @@ function buildLayerContextMenu(args: {
   const groupIds =
     selectedIds.length >= 2 && selectedIds.includes(layer.id) ? selectedIds : [layer.id];
   const entries: MenuEntry[] = [{ label: cm.rename, onSelect: () => onStartRename(layer.id) }];
+  if (layer.kind === 'text') {
+    entries.push(
+      {
+        label: cm.editTextInline,
+        disabled: isLayerEffectivelyLocked(layers, layer),
+        onSelect: () => startInlineTextEditForLayer(layer.id),
+      },
+      {
+        label: cm.editText,
+        onSelect: () => openFloatingEditor(layer.id, 'text'),
+      },
+    );
+  } else if (layer.kind === 'shape') {
+    entries.push({
+      label: cm.editShape,
+      onSelect: () => openFloatingEditor(layer.id, 'shape'),
+    });
+  }
   if (layer.opNode !== null) {
     entries.push({
       label: cm.editAdjust,
       onSelect: () => openFloatingEditor(layer.id, 'adjust'),
+    });
+  }
+  if (layer.kind !== 'adjustment' && layer.kind !== 'passThroughGroup') {
+    entries.push({
+      label: cm.editEffects,
+      onSelect: () => openFloatingEditor(layer.id, 'effects'),
     });
   }
   if (layer.hasMask) {
@@ -849,7 +878,7 @@ const LayerRow = memo(function LayerRow({
   isRenaming: boolean;
   isDragged: boolean;
   dropKind: 'before' | 'after' | 'into' | null;
-  floatingTab: 'adjust' | 'mask' | null;
+  floatingTab: FloatingEditorTab | null;
   onSelect: (id: number, e: ReactMouseEvent<HTMLButtonElement>) => void;
   onStartRename: (id: number) => void;
   onCommitRename: (id: number, nextName: string) => void;
@@ -858,9 +887,19 @@ const LayerRow = memo(function LayerRow({
   onPointerDownDrag: (id: number, e: ReactPointerEvent<HTMLDivElement>) => void;
   shouldSuppressClick: (id: number) => boolean;
 }) {
-  const { layer, visualDepth, effectiveVisible, isGroup, collapsed, displayName } = row;
+  const { layer, visualDepth, effectiveVisible, effectiveLocked, isGroup, collapsed, displayName } =
+    row;
   const metaLine = layerMetaSummary(layer, doc);
-  const canOpenEdit = layer.opNode !== null || layer.hasMask;
+  const canOpenEdit =
+    layer.opNode !== null || layer.hasMask || layer.kind === 'text' || layer.kind === 'shape';
+  const defaultEditTab: FloatingEditorTab =
+    layer.kind === 'text'
+      ? 'text'
+      : layer.kind === 'shape'
+        ? 'shape'
+        : layer.opNode !== null
+          ? 'adjust'
+          : 'mask';
 
   return (
     <li
@@ -909,6 +948,40 @@ const LayerRow = memo(function LayerRow({
           <span className={styles.layerThumb} data-kind="adjustment" aria-hidden="true">
             <SlidersIcon size={14} strokeWidth={1.9} />
           </span>
+        ) : layer.kind === 'text' ? (
+          <button
+            type="button"
+            className={styles.layerThumb}
+            data-kind="text"
+            aria-label={t.text.editLayerOnCanvas(displayName)}
+            title={t.text.editLayerOnCanvas(displayName)}
+            disabled={effectiveLocked}
+            onClick={(e) => {
+              e.stopPropagation();
+              startInlineTextEditForLayer(layer.id);
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              startInlineTextEditForLayer(layer.id);
+            }}
+          >
+            <TextToolIcon size={14} strokeWidth={2} />
+          </button>
+        ) : layer.kind === 'shape' ? (
+          <button
+            type="button"
+            className={styles.layerThumb}
+            data-kind="shape"
+            aria-label={t.vectorShape.editLayerInPanel(displayName)}
+            title={t.vectorShape.editLayerInPanel(displayName)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (floatingTab === 'shape') closeFloatingEditor();
+              else openFloatingEditor(layer.id, 'shape');
+            }}
+          >
+            <ShapeRoundedRectIcon size={14} strokeWidth={1.9} />
+          </button>
         ) : isGroup ? (
           <span className={styles.layerThumb} data-kind="group" aria-hidden="true">
             <FolderIcon size={14} strokeWidth={1.9} />
@@ -954,7 +1027,11 @@ const LayerRow = memo(function LayerRow({
             }}
             onDoubleClick={(e) => {
               e.stopPropagation();
-              onStartRename(layer.id);
+              if (layer.kind === 'text') {
+                startInlineTextEditForLayer(layer.id);
+              } else {
+                onStartRename(layer.id);
+              }
             }}
             onKeyDown={(e: ReactKeyboardEvent<HTMLButtonElement>) => {
               if (isImeKey(e)) return;
@@ -971,6 +1048,23 @@ const LayerRow = memo(function LayerRow({
         )}
 
         <div className={styles.layerRowActions}>
+          {(layer.effectsNode != null || layer.effectsEnabled) && (
+            <button
+              type="button"
+              className={styles.fxBadgeBtn}
+              data-dimmed={!layer.effectsEnabled ? 'true' : undefined}
+              aria-label={t.text.fxBadgeLabel(displayName)}
+              title={t.text.fxBadgeLabel(displayName)}
+              aria-pressed={floatingTab === 'effects'}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (floatingTab === 'effects') closeFloatingEditor();
+                else openFloatingEditor(layer.id, 'effects');
+              }}
+            >
+              fx
+            </button>
+          )}
           {canOpenEdit && (
             <button
               type="button"
@@ -983,7 +1077,7 @@ const LayerRow = memo(function LayerRow({
                 if (floatingTab !== null) {
                   closeFloatingEditor();
                 } else {
-                  openFloatingEditor(layer.id, layer.opNode !== null ? 'adjust' : 'mask');
+                  openFloatingEditor(layer.id, defaultEditTab);
                 }
               }}
             >
@@ -1415,6 +1509,17 @@ export function ImageLayersPanel() {
         >
           <PlusIcon size={11} strokeWidth={2.2} />
           <span>{t.layers.addGroupBtn}</span>
+        </button>
+        <button
+          type="button"
+          className={`${styles.miniActionBtn} ${styles.addFxBtn}`}
+          data-add-fx-btn="true"
+          aria-label={t.layers.addEffectsBtnLabel}
+          title={t.layers.addEffectsBtnLabel}
+          disabled={!open}
+          onClick={() => openLayerEffectsForSelected()}
+        >
+          <span>{t.layers.addEffectsBtn}</span>
         </button>
       </div>
 

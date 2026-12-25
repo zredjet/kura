@@ -44,6 +44,10 @@ pub enum LayerKind {
     IsolatedGroup,
     /// 通過グループ（親の鎖へ透過的に効く `composite = "mix"` グループ）。
     PassThroughGroup,
+    /// 文字レイヤー（`text.render` 起点。M25 段 4）。
+    Text,
+    /// 図形レイヤー（`shape.render` 起点。M25 段 4）。
+    Shape,
 }
 
 /// 拡大縮小の補間方法（`Step::SetLayerTransform`・[`LayerSummary`]）。
@@ -166,6 +170,24 @@ pub struct LayerSummary {
     pub fixed_input: Option<InputId>,
     /// 既存の M19/M21 単独線形ノード（`layer.blend` 未ラップ）なら true。
     pub standalone: bool,
+    /// 文字レイヤーの `text.render` ノード ID（文字レイヤーのみ Some。M25 段 4）。
+    pub text_node: Option<NodeId>,
+    /// 図形レイヤーの `shape.render` ノード ID（図形レイヤーのみ Some。M25 段 4）。
+    pub shape_node: Option<NodeId>,
+    /// 枝末尾の排他 `layer.effects` ノード ID（有効・無効とも吸収。M25 段 4）。
+    pub effects_node: Option<NodeId>,
+    /// `effects_node` が存在し有効かつ 1 つ以上の有効効果を持つか（`fx` バッジ用。M25 段 4）。
+    pub effects_enabled: bool,
+    /// `effects_node` 有効時の実拡張量 `[left, top, right, bottom]`（無効・不在時は None。M25 段 4）。
+    pub effects_pad: Option<[u32; 4]>,
+    /// 文字レイヤーのアンカー基準原点 `[origin_x, origin_y]`（`text_layout_metrics` より。M25 段 4）。
+    pub text_origin: Option<[i64; 2]>,
+    /// 文字レイヤーが参照する固定フォント群 `[主フォント, 補助1..=7]` の BLAKE3 16 進ハッシュ列（M25 段 5）。
+    pub text_font_hashes: Option<Vec<String>>,
+    /// 図形レイヤーの切り出し原点 `[origin_x, origin_y]`（`shape_bounds` より。M25 段 4）。
+    pub shape_origin: Option<[i64; 2]>,
+    /// 枝に 1 つ以上の有効な下流変形（`resize` / `transform` / `warp` / `liquify`）が付いているか（M25 段 4）。
+    pub has_downstream_transform: bool,
 }
 
 /// 文書全体のレイヤー木要約（[`super::view::ImageViewInfo::layers`]）。

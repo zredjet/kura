@@ -116,6 +116,10 @@ pub enum FileGen {
     /// 読んだ記録として書いたもの。形式は `anchor`。その場の書き手で書いて読み直すので、読んだ値は作り方の値と必ず同じ
     /// （デコーダのゴールデンは値の作り方を守るだけ。決まったバイト列からの読み取りは凍結したアンカーのフィクスチャで守る）。
     Anchor { input: crate::testgen::InputGen },
+    /// 決定的な純 Rust 合成テストフォントファイル（TTF / TTC / WOFF 1.0。M25 段 1）。
+    Font {
+        preset: crate::testing::font_gen::FontPreset,
+    },
 }
 
 /// aseprite の層。
@@ -244,6 +248,7 @@ impl FileGen {
                 .map_or("", |f| f.id),
             Self::Wav { .. } => "wav",
             Self::Anchor { .. } => crate::codec::anchor::FORMAT,
+            Self::Font { preset } => crate::testing::font_gen::preset_format(*preset),
         }
     }
 
@@ -382,6 +387,7 @@ impl FileGen {
                 *seed,
             )),
             Self::Anchor { input } => anchor_bytes(input),
+            Self::Font { preset } => Ok(crate::testing::font_gen::preset_bytes(*preset)),
         }
     }
 }

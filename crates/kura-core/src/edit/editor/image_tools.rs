@@ -60,7 +60,7 @@ const HORIZON_STRIP_ROWS: u32 = 64;
 fn shape_format_name(shape: &Shape) -> Option<String> {
     let fmt = match *shape {
         Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => fmt,
-        Shape::Audio { .. } => return None,
+        Shape::Audio { .. } | Shape::Font { .. } => return None,
     };
     serde_json::to_value(fmt)
         .ok()
@@ -177,7 +177,7 @@ pub(super) fn build_node_infos(
             (Some(iw), Some(ih)) => (Some(iw), Some(ih)),
             _ => (None, None),
         },
-        Shape::Audio { .. } => (None, None),
+        Shape::Audio { .. } | Shape::Font { .. } => (None, None),
     };
     let mut out = Vec::with_capacity(links.len());
     for (i, link) in links.iter().enumerate() {
@@ -310,8 +310,8 @@ fn clamp_frame_for_shape(shape: &Shape, frame: u32) -> Result<u32, EditorError> 
             let max = count.max();
             Ok(u32::try_from(u64::from(frame).min(max.saturating_sub(1))).unwrap_or(0))
         }
-        Shape::Audio { .. } => Err(EditorError::Invalid {
-            message: "音声には使えません".into(),
+        Shape::Audio { .. } | Shape::Font { .. } => Err(EditorError::Invalid {
+            message: "画像以外には使えません".into(),
             issues: Vec::new(),
         }),
     }
@@ -865,9 +865,9 @@ pub(super) fn white_balance_pick_step(
         .ok_or_else(|| EditorError::Failed("ノードの入力 0 の形がありません".into()))?;
     let in_fmt = match in_shape {
         Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => fmt,
-        Shape::Audio { .. } => {
+        Shape::Audio { .. } | Shape::Font { .. } => {
             return Err(EditorError::Invalid {
-                message: "音声には使えません".into(),
+                message: "画像以外には使えません".into(),
                 issues: Vec::new(),
             });
         }
@@ -1061,9 +1061,9 @@ pub fn detect_horizon(
                         return Ok(None);
                     }
                 }
-                Shape::Audio { .. } => {
+                Shape::Audio { .. } | Shape::Font { .. } => {
                     return Err(EditorError::Invalid {
-                        message: "音声には使えません".into(),
+                        message: "画像以外には使えません".into(),
                         issues: Vec::new(),
                     });
                 }

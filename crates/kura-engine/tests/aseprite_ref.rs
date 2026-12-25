@@ -44,7 +44,7 @@ fn ours(bytes: &[u8]) -> Vec<Vec<u8>> {
             .iter()
             .map(|x| to_rgba8_rows(&x.px).unwrap())
             .collect(),
-        Value::Audio(_) => panic!(),
+        Value::Audio(_) | Value::Font(_) => panic!(),
     })
 }
 
@@ -245,7 +245,7 @@ fn index_mode_matches_asefile() {
         let fmt = match &v {
             Value::Image(i) => i.px.format(),
             Value::Frames(f) => f.frames()[0].px.format(),
-            Value::Audio(_) => panic!(),
+            Value::Audio(_) | Value::Font(_) => panic!(),
         };
         if fmt == kura_engine::value::PixelFormat::Indexed8 {
             indexed += 1;

@@ -321,8 +321,8 @@ pub fn count_partial(
                 .ok_or_else(|| EngineError::Internal(format!("フレーム {frame} がありません")))?;
             count_raster(&f.px, mon)
         }
-        Value::Audio(_) => Err(EngineError::Unsupported(
-            "音声のヒストグラムは数えません".into(),
+        Value::Audio(_) | Value::Font(_) => Err(EngineError::Unsupported(
+            "画像以外のヒストグラムは数えません".into(),
         )),
     }
 }

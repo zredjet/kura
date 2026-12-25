@@ -76,8 +76,8 @@ const CATEGORY_ORDER: readonly OpCategory[] = [
 
 /** 音声の時間の操作（切り詰め・フェード・ループ点）。 */
 const AUDIO_TIME_OPS: readonly string[] = ['audio.trim', 'audio.fade', 'audio.set_loop'];
-/** M20 は UI なし：線形追加メニューへはまだ出さない操作（色空間変換 UI は M22）。 */
-const HIDDEN_IN_LINEAR_MENU: readonly string[] = ['color.convert'];
+/** 線形追加メニューへ出さない操作（色空間変換 UI・レイヤー効果は専用面から操作する）。 */
+const HIDDEN_IN_LINEAR_MENU: readonly string[] = ['color.convert', 'layer.effects'];
 
 /** 操作の分類（docs/editing.md §7.4 の表。音声は「時間」と「音量・チャンネル・レート」）。 */
 export function opCategory(id: string): OpCategory {
@@ -251,6 +251,8 @@ export function controlFor(spec: ParamSpec): ParamControl {
     case 'curve':
     case 'quad':
     case 'warpGrid':
+    case 'intList':
+    case 'fontVariations':
       return 'count';
     case 'levels':
       return 'levels';
@@ -669,6 +671,28 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
     case 'quad':
     case 'warpGrid':
       return Array.isArray(value) ? t.pointCount(formatCount(value.length)) : null;
+    case 'text': {
+      if (typeof value !== 'string') return null;
+      const firstLine = value.replace(/\r\n?/g, '\n').split('\n')[0]?.trim() ?? '';
+      if (!firstLine) return null;
+      return firstLine.length > 20 ? `${firstLine.slice(0, 20)}…` : firstLine;
+    }
+    case 'shapeSpec': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const kind = value.kind;
+      return typeof kind === 'string' ? enumLabel(op, spec.key, kind) : null;
+    }
+    case 'vectorStroke': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const w = value.width;
+      return typeof w === 'number' && w > 0 ? `${formatCount(w)} px` : null;
+    }
+    case 'layerEffectSpec': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.enabled !== true) return null;
+      if (typeof value.opacity === 'number' && value.opacity <= 0) return null;
+      return paramLabel(op, spec.key);
+    }
     case 'levels': {
       const l = readLevels(value, spec.default);
       return t.levelsSummary(
