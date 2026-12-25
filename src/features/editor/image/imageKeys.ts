@@ -42,13 +42,19 @@ import {
   cancelFreeTransform,
   cancelFreeTransformDrag,
   cancelGradientDrag,
+  cancelLayerEffectsPreview,
+  cancelLayerShapePreview,
   cancelLayerTextPreview,
   cancelLayerTransformDrag,
   cancelLiquifyStream,
+  cancelPenCreateDraft,
+  cancelPenHandleDrag,
   cancelPerspective,
   cancelPerspectiveDrag,
   cancelRetouchStream,
   cancelSelectionDraft,
+  cancelShapeCreateDraft,
+  cancelShapeHandleDrag,
   cancelTextBoxDrag,
   cancelTextEdit,
   cancelWhiteBalancePick,
@@ -56,11 +62,13 @@ import {
   clearNodeMaskOverlay,
   clearSelection,
   closeFloatingEditor,
+  commitPenCreateDraft,
   commitSelectionPolygon,
   commitTextEdit,
   confirmCrop,
   confirmFreeTransform,
   confirmPerspective,
+  deleteSelectedPenAnchor,
   duplicateSelectedLayer,
   editorActualSize,
   editorFit,
@@ -190,6 +198,12 @@ function meta(e: KeyboardEvent, key: string): boolean {
     ) {
       return true;
     }
+  }
+
+  // ベクターペン新規パス描画中：⌘Enter で確定
+  if (s.penCreateDraft !== null && !e.altKey && !e.shiftKey && key === 'Enter') {
+    commitPenCreateDraft();
+    return true;
   }
 
   // ⌥⌘↑ / ⌥⌘↓：レイヤータブ表示中は前面（↑）／背面（↓）へ 1 段移動
@@ -344,6 +358,24 @@ function preDown(e: KeyboardEvent): boolean {
       if (cancelLayerTextPreview()) {
         return true;
       }
+      if (cancelShapeCreateDraft()) {
+        return true;
+      }
+      if (cancelShapeHandleDrag()) {
+        return true;
+      }
+      if (cancelPenHandleDrag()) {
+        return true;
+      }
+      if (cancelPenCreateDraft()) {
+        return true;
+      }
+      if (cancelLayerShapePreview()) {
+        return true;
+      }
+      if (cancelLayerEffectsPreview()) {
+        return true;
+      }
       if (s.drawing && strokeCancel()) {
         return true;
       }
@@ -385,6 +417,15 @@ function preDown(e: KeyboardEvent): boolean {
         return true;
       }
     }
+    if (s.penCreateDraft !== null) {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        return deleteSelectedPenAnchor();
+      }
+      if (e.key === 'Enter') {
+        commitPenCreateDraft();
+        return true;
+      }
+    }
   }
   if (!isCompareHoldKeyDown(e)) return false;
   if (isReplayed(e) || isParamDragging()) return false;
@@ -394,6 +435,10 @@ function preDown(e: KeyboardEvent): boolean {
     s.perspective !== null ||
     s.textEdit !== null ||
     s.textDragBox !== null ||
+    s.shapeCreateDraft !== null ||
+    s.shapeHandleDraft !== null ||
+    s.penCreateDraft !== null ||
+    s.penHandleDraft !== null ||
     s.drawing ||
     s.retouchStreaming ||
     s.liquifyStreaming ||
@@ -521,6 +566,9 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       s.liquifyStreaming ||
       s.gradientDraft !== null ||
       s.textDragBox !== null ||
+      s.shapeCreateDraft !== null ||
+      s.shapeHandleDraft !== null ||
+      s.penHandleDraft !== null ||
       isDraggingSelectionDraft(s.selectionDraft)
     ) {
       return true;
@@ -542,6 +590,16 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     }
     // 確定済みマスク筆編集（［筆で直す］）・自由変形／ワープ・遠近の補正中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
     if (s.maskPaintMode || s.freeTransform || s.perspective) return true;
+    // M25 段 6：ベクターペン（P）で選択中のアンカー点がある間はレイヤー削除ではなくアンカー点のみ 1 手削除する
+    if (
+      useToolStore.getState().tool === 'vectorPen' &&
+      !s.crop &&
+      !s.compare &&
+      !s.whiteBalancePick &&
+      deleteSelectedPenAnchor()
+    ) {
+      return true;
+    }
     if (s.selection?.active && !s.selection.empty && !s.crop && !s.compare && !s.whiteBalancePick) {
       applySelectionErase();
       return true;
@@ -746,6 +804,12 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (cancelLayerTextPreview()) return true;
+    if (cancelShapeCreateDraft()) return true;
+    if (cancelShapeHandleDrag()) return true;
+    if (cancelPenHandleDrag()) return true;
+    if (cancelPenCreateDraft()) return true;
+    if (cancelLayerShapePreview()) return true;
+    if (cancelLayerEffectsPreview()) return true;
     if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
     if (s.crop) {

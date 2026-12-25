@@ -890,7 +890,8 @@ fn e89_3_shape_layer_add_update_0_drift_and_convert_to_path_1bit() {
         &sid,
         vec![Step::UpdateShapeLayer {
             layer: lid,
-            params: shape2,
+            params: shape2.clone(),
+            anchor_delta: None,
             commit_mode: HandleMode::Commit(CommitMode::Step),
         }],
     );
@@ -902,6 +903,32 @@ fn e89_3_shape_layer_add_update_0_drift_and_convert_to_path_1bit() {
             y: anchor.y + b2.origin_y
         },
         "外側線拡幅後もアンカーは 0px ドリフト"
+    );
+
+    // M25 段 6：anchor_delta 指定で左上ハンドルリサイズ相当のオフセット＋形状更新を 1 Undo 手で原子適用・復元
+    let delta_out = env.ok_step(
+        &sid,
+        vec![Step::UpdateShapeLayer {
+            layer: lid,
+            params: shape2.clone(),
+            anchor_delta: Some(IPoint { x: -12, y: 8 }),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let s_delta = find_layer(&delta_out, lid);
+    assert_eq!(
+        s_delta.offset,
+        IPoint {
+            x: anchor.x + b2.origin_x - 12,
+            y: anchor.y + b2.origin_y + 8
+        },
+        "anchor_delta 分だけオフセットが原子更新されること"
+    );
+    let undo_delta = env.ok_step(&sid, vec![Step::Undo]);
+    assert_eq!(
+        find_layer(&undo_delta, lid).offset,
+        s2.offset,
+        "1 手 Undo で anchor_delta 更新前のオフセットへ復元されること"
     );
 
     // ConvertShapeToPath：変換前後で 1 ビット完全一致・1 手 Undo で元プリミティブへ復帰
@@ -928,6 +955,47 @@ fn e89_3_shape_layer_add_update_0_drift_and_convert_to_path_1bit() {
         .unwrap();
     let p_undo: ShapeRenderParams = serde_json::from_value(sn_u.params.clone()).unwrap();
     assert!(matches!(p_undo.shape, VectorShapeKind::Star { .. }));
+
+    // 下流変形（自由変形）ありの図形レイヤーで非ゼロ anchor_delta を渡すと安全に Invalid 拒否される（M25 段 6 m2）
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerFreeTransform {
+            target: PaintTarget::Layer(lid),
+            corners: [[-0.04, 0.0], [1.04, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            canvas: TransformCanvas::Expand,
+            outside: OutsideFill::Transparent,
+            filter: WarpFilter::Bilinear,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let rej = env.step(
+        &sid,
+        vec![Step::UpdateShapeLayer {
+            layer: lid,
+            params: shape2.clone(),
+            anchor_delta: Some(IPoint { x: 5, y: 0 }),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let prob = rej
+        .rejected
+        .expect("下流変形あり図形への非ゼロ anchor_delta は拒否されること")
+        .problem;
+    assert!(
+        prob.message.contains("anchor_delta"),
+        "予期しないエラー: {}",
+        prob.message
+    );
+    // anchor_delta: None のパラメータ更新自体は下流変形があっても通る
+    env.ok_step(
+        &sid,
+        vec![Step::UpdateShapeLayer {
+            layer: lid,
+            params: shape2,
+            anchor_delta: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
 
     close(&env.engine, &sid);
     assert_consistent(&env.lib);

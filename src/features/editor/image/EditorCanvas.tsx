@@ -21,14 +21,19 @@ import { FreeTransformOverlay } from './FreeTransformOverlay';
 import { GradientOverlay } from './GradientOverlay';
 import { PerspectiveOverlay } from './PerspectiveOverlay';
 import { findLayer } from './layerTransform';
-import { layerDisplayName } from './layerTree';
+import { insertTargetAboveLayer, layerDisplayName } from './layerTree';
 import {
+  addShapeLayerFromDrag,
+  buildDefaultShapeParams,
   cancelGradientDrag,
   cancelLiquifyStream,
+  cancelPenCreateDraft,
   cancelRetouchStream,
+  cancelShapeCreateDraft,
   canUseEraser,
   clearSelection,
   commitNodeMaskBrush,
+  commitPenCreateDraft,
   commitSelectionBrush,
   commitSelectionEllipse,
   commitSelectionPath,
@@ -58,25 +63,44 @@ import {
   setEditorPointer,
   setRetouchSource,
   setSelectionDraft,
+  setShapeCreateDraft,
   setTextDragBox,
   softStrokeMove,
   softStrokeStart,
   startInlineTextEditForLayer,
   startNewInlineTextEdit,
+  startPenCreateDraft,
   stopMaskPaintMode,
   strokeCancel,
   strokeEnd,
   strokeMove,
   strokeStart,
   targetPixelFormat,
+  updatePenCreateDraft,
   useImageStore,
 } from './imageStore';
 import { isStreamingRetouchTool } from './retouchStream';
 import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
 import { SelectionOverlay } from './SelectionOverlay';
+import { ShapeOverlay } from './ShapeOverlay';
+import {
+  computeCreateBox,
+  SHAPE_COORD_MAX,
+  type ShapeKindParam,
+  shapeToolToKind,
+  snapAngle45,
+} from './shapeParams';
 import { TextInlineOverlay } from './TextInlineOverlay';
 import { TransformOverlay } from './TransformOverlay';
-import { type EditorTool, isBrushCursorTool, isSelectionTool, useToolStore } from './toolStore';
+import {
+  type EditorTool,
+  isBrushCursorTool,
+  isSelectionTool,
+  isShapeTool,
+  type ShapeTool,
+  useToolStore,
+} from './toolStore';
+import { VectorPenOverlay } from './VectorPenOverlay';
 import { type Insets, screenToImage, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
 
 const t = ja.editor;
@@ -281,6 +305,23 @@ export function EditorCanvas() {
     startImgY: number;
     dragged: boolean;
   } | null>(null);
+  const shapeCreate = useRef<{
+    pointerId: number;
+    tool: ShapeTool;
+    startScreenX: number;
+    startScreenY: number;
+    startImgX: number;
+    startImgY: number;
+    dragged: boolean;
+  } | null>(null);
+  const penPointDrag = useRef<{
+    pointerId: number;
+    startScreenX: number;
+    startScreenY: number;
+    subpathIndex: number;
+    nodeIndex: number;
+    dragged: boolean;
+  } | null>(null);
   const streamBlurCleanup = useRef<(() => void) | null>(null);
   const [panning, setPanning] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
@@ -302,6 +343,13 @@ export function EditorCanvas() {
       if (textPress.current !== null) {
         textPress.current = null;
         setTextDragBox(null);
+      }
+      if (shapeCreate.current !== null) {
+        shapeCreate.current = null;
+        cancelShapeCreateDraft();
+      }
+      if (penPointDrag.current !== null) {
+        penPointDrag.current = null;
       }
       if (retouchDrag.current !== null) {
         retouchDrag.current = null;
@@ -376,6 +424,13 @@ export function EditorCanvas() {
       if (textPress.current !== null) {
         textPress.current = null;
         setTextDragBox(null);
+      }
+      if (shapeCreate.current !== null) {
+        shapeCreate.current = null;
+        setShapeCreateDraft(null);
+      }
+      if (penPointDrag.current !== null) {
+        penPointDrag.current = null;
       }
       streamBlurCleanup.current?.();
       streamBlurCleanup.current = null;
@@ -676,6 +731,152 @@ export function EditorCanvas() {
       } catch {
         // jsdom 許容
       }
+    } else if (isShapeTool(now)) {
+      if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
+      const pt = imageFloatOf(e);
+      if (!pt) return;
+      shapeCreate.current = {
+        pointerId: e.pointerId,
+        tool: now,
+        startScreenX: e.clientX,
+        startScreenY: e.clientY,
+        startImgX: pt[0],
+        startImgY: pt[1],
+        dragged: false,
+      };
+      attachStreamBlur();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // jsdom 許容
+      }
+    } else if (now === 'vectorPen') {
+      if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
+      const pt = imageFloatOf(e);
+      if (!pt) return;
+      const controllerNow = editorController();
+      const zoom = controllerNow?.transform.zoom ?? 1;
+      const curDraft = imgState.penCreateDraft;
+      if (curDraft && curDraft.params.shape.kind === 'path') {
+        const sp = curDraft.params.shape.path.subpaths[curDraft.activeSubpath];
+        if (sp && !sp.closed && sp.nodes.length >= 2) {
+          const first = sp.nodes[0]!;
+          const firstCanvasX = curDraft.anchor.x + first.anchor[0];
+          const firstCanvasY = curDraft.anchor.y + first.anchor[1];
+          const screenDist = Math.hypot(
+            (pt[0] - firstCanvasX) * zoom,
+            (pt[1] - firstCanvasY) * zoom,
+          );
+          if (screenDist <= 8) {
+            updatePenCreateDraft((prev) => {
+              if (prev.params.shape.kind !== 'path') return prev;
+              const nextSubpaths = prev.params.shape.path.subpaths.map((sub, si) =>
+                si === prev.activeSubpath ? { ...sub, closed: true } : sub,
+              );
+              return {
+                ...prev,
+                params: {
+                  ...prev.params,
+                  shape: {
+                    kind: 'path',
+                    path: { ...prev.params.shape.path, subpaths: nextSubpaths },
+                  },
+                },
+              };
+            });
+            commitPenCreateDraft();
+            return;
+          }
+        }
+        const lx = Math.min(
+          SHAPE_COORD_MAX,
+          Math.max(-SHAPE_COORD_MAX, Math.round((pt[0] - curDraft.anchor.x) * 100) / 100),
+        );
+        const ly = Math.min(
+          SHAPE_COORD_MAX,
+          Math.max(-SHAPE_COORD_MAX, Math.round((pt[1] - curDraft.anchor.y) * 100) / 100),
+        );
+        const nextNodeIndex = sp ? sp.nodes.length : 0;
+        updatePenCreateDraft((prev) => {
+          if (prev.params.shape.kind !== 'path') return prev;
+          const nextSubpaths = prev.params.shape.path.subpaths.map((sub, si) =>
+            si === prev.activeSubpath
+              ? {
+                  ...sub,
+                  nodes: [
+                    ...sub.nodes,
+                    { anchor: [lx, ly] as [number, number], handleIn: null, handleOut: null },
+                  ],
+                }
+              : sub,
+          );
+          return {
+            ...prev,
+            params: {
+              ...prev.params,
+              shape: {
+                kind: 'path',
+                path: { ...prev.params.shape.path, subpaths: nextSubpaths },
+              },
+            },
+            selectedNode: nextNodeIndex,
+          };
+        });
+        penPointDrag.current = {
+          pointerId: e.pointerId,
+          startScreenX: e.clientX,
+          startScreenY: e.clientY,
+          subpathIndex: curDraft.activeSubpath,
+          nodeIndex: nextNodeIndex,
+          dragged: false,
+        };
+      } else {
+        const anchor = { x: Math.round(pt[0]), y: Math.round(pt[1]) };
+        const ins = insertTargetAboveLayer(
+          imgState.view?.layers,
+          imgState.selectedLayerId,
+          imgState.backgroundSelected,
+        );
+        const tools = useToolStore.getState();
+        const params = buildDefaultShapeParams(
+          {
+            kind: 'path',
+            path: {
+              fillRule: tools.shapeFillRule,
+              subpaths: [
+                {
+                  closed: false,
+                  nodes: [{ anchor: [0, 0], handleIn: null, handleOut: null }],
+                },
+              ],
+            },
+          },
+          { forceVisibleStroke: true },
+        );
+        startPenCreateDraft({
+          targetLayerId: null,
+          anchor,
+          insertTarget: ins.target,
+          insertAt: ins.at,
+          params,
+          activeSubpath: 0,
+          selectedNode: 0,
+        });
+        penPointDrag.current = {
+          pointerId: e.pointerId,
+          startScreenX: e.clientX,
+          startScreenY: e.clientY,
+          subpathIndex: 0,
+          nodeIndex: 0,
+          dragged: false,
+        };
+      }
+      attachStreamBlur();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // jsdom 許容
+      }
     } else if (now === 'fill') {
       fillAt(p);
     } else if (now === 'eyedropper') {
@@ -771,6 +972,103 @@ export function EditorCanvas() {
             startY: tp.startImgY,
             curX: pt[0],
             curY: pt[1],
+          });
+        }
+      }
+      return;
+    }
+    if (shapeCreate.current && shapeCreate.current.pointerId === e.pointerId) {
+      const sc = shapeCreate.current;
+      if (sc.dragged && useImageStore.getState().shapeCreateDraft === null) {
+        shapeCreate.current = null;
+        detachStreamBlur();
+        return;
+      }
+      const dist = Math.hypot(e.clientX - sc.startScreenX, e.clientY - sc.startScreenY);
+      if (!sc.dragged && dist >= 4) {
+        sc.dragged = true;
+      }
+      if (sc.dragged) {
+        const pt = imageFloatOf(e);
+        if (pt) {
+          setShapeCreateDraft({
+            tool: sc.tool,
+            startX: sc.startImgX,
+            startY: sc.startImgY,
+            curX: pt[0],
+            curY: pt[1],
+            shift: e.shiftKey,
+            alt: e.altKey,
+          });
+        }
+      }
+      return;
+    }
+    if (penPointDrag.current && penPointDrag.current.pointerId === e.pointerId) {
+      const pd = penPointDrag.current;
+      if (useImageStore.getState().penCreateDraft === null) {
+        penPointDrag.current = null;
+        detachStreamBlur();
+        return;
+      }
+      const dist = Math.hypot(e.clientX - pd.startScreenX, e.clientY - pd.startScreenY);
+      if (!pd.dragged && dist >= 3) {
+        pd.dragged = true;
+      }
+      if (pd.dragged) {
+        const pt = imageFloatOf(e);
+        if (pt) {
+          updatePenCreateDraft((prev) => {
+            if (prev.params.shape.kind !== 'path') return prev;
+            const sp = prev.params.shape.path.subpaths[pd.subpathIndex];
+            const targetNode = sp?.nodes[pd.nodeIndex];
+            if (!sp || !targetNode) return prev;
+            const rawLocalX = pt[0] - prev.anchor.x;
+            const rawLocalY = pt[1] - prev.anchor.y;
+            const snapped = e.shiftKey
+              ? snapAngle45(targetNode.anchor[0], targetNode.anchor[1], rawLocalX, rawLocalY)
+              : { x: rawLocalX, y: rawLocalY };
+            const dx = Math.min(
+              SHAPE_COORD_MAX,
+              Math.max(
+                -SHAPE_COORD_MAX,
+                Math.round((snapped.x - targetNode.anchor[0]) * 100) / 100,
+              ),
+            );
+            const dy = Math.min(
+              SHAPE_COORD_MAX,
+              Math.max(
+                -SHAPE_COORD_MAX,
+                Math.round((snapped.y - targetNode.anchor[1]) * 100) / 100,
+              ),
+            );
+            const nextSubpaths = prev.params.shape.path.subpaths.map((sub, si) =>
+              si === pd.subpathIndex
+                ? {
+                    ...sub,
+                    nodes: sub.nodes.map((n, ni) =>
+                      ni === pd.nodeIndex
+                        ? {
+                            ...n,
+                            handleOut: [dx, dy] as [number, number],
+                            // 通常ドラッグは対称接線、⌥ ドラッグは片側独立折れ角（handleIn を変えない）
+                            handleIn: e.altKey ? n.handleIn : ([-dx, -dy] as [number, number]),
+                          }
+                        : n,
+                    ),
+                  }
+                : sub,
+            );
+            return {
+              ...prev,
+              params: {
+                ...prev.params,
+                shape: {
+                  kind: 'path',
+                  path: { ...prev.params.shape.path, subpaths: nextSubpaths },
+                },
+              },
+            };
           });
         }
       }
@@ -906,6 +1204,108 @@ export function EditorCanvas() {
       }
       return;
     }
+    if (shapeCreate.current?.pointerId === e.pointerId) {
+      const sc = shapeCreate.current;
+      shapeCreate.current = null;
+      detachStreamBlur();
+      const activeDraft = useImageStore.getState().shapeCreateDraft;
+      setShapeCreateDraft(null);
+      if (canceled || !sc.dragged || activeDraft === null) return;
+      const pt = imageFloatOf(e) ?? [sc.startImgX, sc.startImgY];
+      const kind = shapeToolToKind(sc.tool);
+      const tools = useToolStore.getState();
+      if (kind === 'line' || kind === 'arrow') {
+        const end = e.shiftKey
+          ? snapAngle45(sc.startImgX, sc.startImgY, pt[0], pt[1])
+          : { x: pt[0], y: pt[1] };
+        const anchor = { x: Math.round(sc.startImgX), y: Math.round(sc.startImgY) };
+        const x2 = Math.min(
+          SHAPE_COORD_MAX,
+          Math.max(-SHAPE_COORD_MAX, Math.round((end.x - anchor.x) * 100) / 100),
+        );
+        const y2 = Math.min(
+          SHAPE_COORD_MAX,
+          Math.max(-SHAPE_COORD_MAX, Math.round((end.y - anchor.y) * 100) / 100),
+        );
+        if (Math.hypot(x2, y2) < 0.5) return;
+        const shapeSpec: ShapeKindParam =
+          kind === 'line'
+            ? { kind: 'line', x1: 0, y1: 0, x2, y2 }
+            : {
+                kind: 'arrow',
+                x1: 0,
+                y1: 0,
+                x2,
+                y2,
+                headLength: tools.shapeArrowHeadLength,
+                headWidth: tools.shapeArrowHeadWidth,
+                startHead: tools.shapeArrowStartHead,
+                endHead: tools.shapeArrowEndHead,
+              };
+        addShapeLayerFromDrag(
+          buildDefaultShapeParams(shapeSpec, { forceVisibleStroke: true }),
+          anchor,
+        );
+      } else {
+        const box = computeCreateBox(
+          sc.startImgX,
+          sc.startImgY,
+          pt[0],
+          pt[1],
+          e.shiftKey,
+          e.altKey,
+        );
+        const anchor = { x: box.x, y: box.y };
+        let shapeSpec: ShapeKindParam;
+        if (kind === 'rect') {
+          shapeSpec = { kind: 'rect', width: box.w, height: box.h };
+        } else if (kind === 'roundedRect') {
+          shapeSpec = {
+            kind: 'roundedRect',
+            width: box.w,
+            height: box.h,
+            radius: Math.min(tools.shapeCornerRadius, Math.floor(Math.min(box.w, box.h) / 2)),
+          };
+        } else if (kind === 'ellipse') {
+          shapeSpec = { kind: 'ellipse', width: box.w, height: box.h };
+        } else if (kind === 'polygon') {
+          shapeSpec = {
+            kind: 'polygon',
+            width: box.w,
+            height: box.h,
+            sides: tools.shapePolygonSides,
+            rotationDeg: tools.shapeRotationDeg,
+          };
+        } else {
+          shapeSpec = {
+            kind: 'star',
+            width: box.w,
+            height: box.h,
+            points: tools.shapeStarPoints,
+            innerRatio: tools.shapeStarInnerRatio,
+            rotationDeg: tools.shapeRotationDeg,
+          };
+        }
+        addShapeLayerFromDrag(buildDefaultShapeParams(shapeSpec), anchor);
+      }
+      return;
+    }
+    if (penPointDrag.current?.pointerId === e.pointerId) {
+      penPointDrag.current = null;
+      detachStreamBlur();
+      if (canceled) {
+        const curDraft = useImageStore.getState().penCreateDraft;
+        if (
+          curDraft &&
+          curDraft.targetLayerId === null &&
+          curDraft.params.shape.kind === 'path' &&
+          curDraft.params.shape.path.subpaths.every((sp) => sp.nodes.length <= 1)
+        ) {
+          cancelPenCreateDraft();
+        }
+      }
+      return;
+    }
     if (gradDrag.current?.pointerId === e.pointerId) {
       gradDrag.current = null;
       if (!useImageStore.getState().gradientDraft) return;
@@ -1023,11 +1423,45 @@ export function EditorCanvas() {
         data-drawing={drawing || retouchStreaming || liquifyStreaming || undefined}
         onPointerDown={onPointerDown}
         onDoubleClick={() => {
+          const curTool = useToolStore.getState().tool;
           if (
-            useToolStore.getState().tool === 'selectPolygon' &&
+            curTool === 'selectPolygon' &&
             useImageStore.getState().selectionDraft?.kind === 'polygon'
           ) {
             commitSelectionPolygon();
+          } else if (curTool === 'vectorPen' && useImageStore.getState().penCreateDraft !== null) {
+            // ダブルクリックの 2 打目で末尾に重複追加された 0 長アンカーを除去してから確定する
+            updatePenCreateDraft((prev) => {
+              if (prev.params.shape.kind !== 'path') return prev;
+              const sp = prev.params.shape.path.subpaths[prev.activeSubpath];
+              if (!sp || sp.nodes.length < 2) return prev;
+              const last = sp.nodes[sp.nodes.length - 1]!;
+              const prevNode = sp.nodes[sp.nodes.length - 2]!;
+              if (
+                last.handleIn === null &&
+                last.handleOut === null &&
+                Math.hypot(
+                  last.anchor[0] - prevNode.anchor[0],
+                  last.anchor[1] - prevNode.anchor[1],
+                ) < 1
+              ) {
+                const nextSubpaths = prev.params.shape.path.subpaths.map((sub, si) =>
+                  si === prev.activeSubpath ? { ...sub, nodes: sub.nodes.slice(0, -1) } : sub,
+                );
+                return {
+                  ...prev,
+                  params: {
+                    ...prev.params,
+                    shape: {
+                      kind: 'path',
+                      path: { ...prev.params.shape.path, subpaths: nextSubpaths },
+                    },
+                  },
+                };
+              }
+              return prev;
+            });
+            commitPenCreateDraft();
           }
         }}
         onPointerEnter={(e) => {
@@ -1066,6 +1500,8 @@ export function EditorCanvas() {
       <SelectionOverlay />
       <TransformOverlay />
       <TextInlineOverlay />
+      <ShapeOverlay />
+      <VectorPenOverlay />
       <GradientOverlay />
       <BrushCursorOverlay pointer={cursorPos} panning={panning} />
       <RotateGuideOverlay />

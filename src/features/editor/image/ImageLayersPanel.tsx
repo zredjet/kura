@@ -57,6 +57,7 @@ import {
   moveLayerStep,
   openAddImageLayerPicker,
   openFloatingEditor,
+  openLayerEffectsForSelected,
   previewLayerBlend,
   removeLayerMask,
   removeSelectedLayer,
@@ -967,9 +968,20 @@ const LayerRow = memo(function LayerRow({
             <TextToolIcon size={14} strokeWidth={2} />
           </button>
         ) : layer.kind === 'shape' ? (
-          <span className={styles.layerThumb} data-kind="shape" aria-hidden="true">
+          <button
+            type="button"
+            className={styles.layerThumb}
+            data-kind="shape"
+            aria-label={t.vectorShape.editLayerInPanel(displayName)}
+            title={t.vectorShape.editLayerInPanel(displayName)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (floatingTab === 'shape') closeFloatingEditor();
+              else openFloatingEditor(layer.id, 'shape');
+            }}
+          >
             <ShapeRoundedRectIcon size={14} strokeWidth={1.9} />
-          </span>
+          </button>
         ) : isGroup ? (
           <span className={styles.layerThumb} data-kind="group" aria-hidden="true">
             <FolderIcon size={14} strokeWidth={1.9} />
@@ -1036,10 +1048,11 @@ const LayerRow = memo(function LayerRow({
         )}
 
         <div className={styles.layerRowActions}>
-          {layer.effectsEnabled && (
+          {(layer.effectsNode != null || layer.effectsEnabled) && (
             <button
               type="button"
               className={styles.fxBadgeBtn}
+              data-dimmed={!layer.effectsEnabled ? 'true' : undefined}
               aria-label={t.text.fxBadgeLabel(displayName)}
               title={t.text.fxBadgeLabel(displayName)}
               aria-pressed={floatingTab === 'effects'}
@@ -1496,6 +1509,17 @@ export function ImageLayersPanel() {
         >
           <PlusIcon size={11} strokeWidth={2.2} />
           <span>{t.layers.addGroupBtn}</span>
+        </button>
+        <button
+          type="button"
+          className={`${styles.miniActionBtn} ${styles.addFxBtn}`}
+          data-add-fx-btn="true"
+          aria-label={t.layers.addEffectsBtnLabel}
+          title={t.layers.addEffectsBtnLabel}
+          disabled={!open}
+          onClick={() => openLayerEffectsForSelected()}
+        >
+          <span>{t.layers.addEffectsBtn}</span>
         </button>
       </div>
 

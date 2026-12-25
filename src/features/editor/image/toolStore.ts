@@ -26,6 +26,28 @@ import {
 import type { LiquifySubtool, LiquifyTwirlDir } from './liquifyStream';
 import type { Blend, PaintColor } from './stroke';
 import {
+  normalizeDashArray,
+  SHAPE_ARROW_HEAD_MAX,
+  SHAPE_ARROW_HEAD_MIN,
+  SHAPE_COORD_MAX,
+  SHAPE_DASH_OFFSET_MAX,
+  SHAPE_MITER_LIMIT_MAX,
+  SHAPE_MITER_LIMIT_MIN,
+  SHAPE_POLY_SIDES_MAX,
+  SHAPE_POLY_SIDES_MIN,
+  SHAPE_ROTATION_DEG_MAX,
+  SHAPE_STAR_RATIO_MAX,
+  SHAPE_STAR_RATIO_MIN,
+  SHAPE_STROKE_WIDTH_MAX,
+  SHAPE_STROKE_WIDTH_MIN,
+  STROKE_ALIGNS,
+  STROKE_CAPS,
+  type StrokeAlign,
+  type StrokeCap,
+  VECTOR_FILL_RULES,
+  type VectorFillRule,
+} from './shapeParams';
+import {
   DEFAULT_TEXT_PARAMS,
   TEXT_ALIGNS,
   TEXT_FACE_INDEX_MAX,
@@ -42,7 +64,9 @@ import {
   type TextAlign,
   type TextLayoutMode,
   type TextWritingMode,
+  VECTOR_FILL_KINDS,
   VECTOR_STROKE_JOINS,
+  type VectorFillKind,
   type VectorStrokeJoin,
 } from './textParams';
 
@@ -537,6 +561,46 @@ export interface ToolSettings {
   textStrokeColor: [number, number, number, number];
   /** 文字ツールの既定縁取り角形状。 */
   textStrokeJoin: VectorStrokeJoin;
+  /** 図形・ベクターペンの既定塗り種別（M25 段 6）。 */
+  shapeFillKind: VectorFillKind;
+  /** 図形・ベクターペンの既定塗り色（RGBA8）。 */
+  shapeFillColor: [number, number, number, number];
+  /** 図形・ベクターペンの既定線幅（`0..=500` px、`0` は線なし）。 */
+  shapeStrokeWidth: number;
+  /** 図形・ベクターペンの既定線色（RGBA8）。 */
+  shapeStrokeColor: [number, number, number, number];
+  /** 図形・ベクターペンの既定線配置。 */
+  shapeStrokeAlign: StrokeAlign;
+  /** 図形・ベクターペンの既定線先端。 */
+  shapeStrokeCap: StrokeCap;
+  /** 図形・ベクターペンの既定線角。 */
+  shapeStrokeJoin: VectorStrokeJoin;
+  /** 図形・ベクターペンの既定マイター限界（`1..=100`）。 */
+  shapeStrokeMiterLimit: number;
+  /** 図形・ベクターペンの既定破線パターン。 */
+  shapeStrokeDash: number[];
+  /** 図形・ベクターペンの既定破線オフセット（`-10000..=10000`）。 */
+  shapeStrokeDashOffset: number;
+  /** 角丸矩形の既定角丸半径（px）。 */
+  shapeCornerRadius: number;
+  /** 多角形の既定辺数（`3..=64`）。 */
+  shapePolygonSides: number;
+  /** 星の既定頂点数（`3..=64`）。 */
+  shapeStarPoints: number;
+  /** 星の既定内径比（`0.05..=0.95`）。 */
+  shapeStarInnerRatio: number;
+  /** 多角形・星の既定回転角（`-360..=360`°）。 */
+  shapeRotationDeg: number;
+  /** 矢印の既定矢じり長さ（`2..=500` px）。 */
+  shapeArrowHeadLength: number;
+  /** 矢印の既定矢じり幅（`2..=500` px）。 */
+  shapeArrowHeadWidth: number;
+  /** 矢印の始点矢じり有無。 */
+  shapeArrowStartHead: boolean;
+  /** 矢印の終点矢じり有無。 */
+  shapeArrowEndHead: boolean;
+  /** ベクターパスの既定塗り規則。 */
+  shapeFillRule: VectorFillRule;
 }
 
 interface ToolState extends ToolSettings {
@@ -614,6 +678,26 @@ interface ToolState extends ToolSettings {
   setTextStrokeWidth: (width: number) => void;
   setTextStrokeColor: (color: [number, number, number, number]) => void;
   setTextStrokeJoin: (join: VectorStrokeJoin) => void;
+  setShapeFillKind: (kind: VectorFillKind) => void;
+  setShapeFillColor: (color: [number, number, number, number]) => void;
+  setShapeStrokeWidth: (width: number) => void;
+  setShapeStrokeColor: (color: [number, number, number, number]) => void;
+  setShapeStrokeAlign: (align: StrokeAlign) => void;
+  setShapeStrokeCap: (cap: StrokeCap) => void;
+  setShapeStrokeJoin: (join: VectorStrokeJoin) => void;
+  setShapeStrokeMiterLimit: (limit: number) => void;
+  setShapeStrokeDash: (dash: number[]) => void;
+  setShapeStrokeDashOffset: (offset: number) => void;
+  setShapeCornerRadius: (radius: number) => void;
+  setShapePolygonSides: (sides: number) => void;
+  setShapeStarPoints: (points: number) => void;
+  setShapeStarInnerRatio: (ratio: number) => void;
+  setShapeRotationDeg: (deg: number) => void;
+  setShapeArrowHeadLength: (len: number) => void;
+  setShapeArrowHeadWidth: (w: number) => void;
+  setShapeArrowStartHead: (on: boolean) => void;
+  setShapeArrowEndHead: (on: boolean) => void;
+  setShapeFillRule: (rule: VectorFillRule) => void;
   /** 描いた色を最近の色の先頭に置く（同じ色は 1 つ）。 */
   rememberColor: (color: PaintColor) => void;
   /** 色と最近の色からパレットの番号を捨てる（別の画像を開くとき）。 */
@@ -716,6 +800,26 @@ export const DEFAULT_TOOLS: ToolSettings = {
   textStrokeWidth: 0,
   textStrokeColor: [0, 0, 0, 255],
   textStrokeJoin: 'round',
+  shapeFillKind: 'solid',
+  shapeFillColor: [255, 255, 255, 255],
+  shapeStrokeWidth: 2,
+  shapeStrokeColor: [0, 0, 0, 255],
+  shapeStrokeAlign: 'center',
+  shapeStrokeCap: 'round',
+  shapeStrokeJoin: 'round',
+  shapeStrokeMiterLimit: 4,
+  shapeStrokeDash: [],
+  shapeStrokeDashOffset: 0,
+  shapeCornerRadius: 16,
+  shapePolygonSides: 6,
+  shapeStarPoints: 5,
+  shapeStarInnerRatio: 0.45,
+  shapeRotationDeg: 0,
+  shapeArrowHeadLength: 18,
+  shapeArrowHeadWidth: 14,
+  shapeArrowStartHead: false,
+  shapeArrowEndHead: true,
+  shapeFillRule: 'nonZero',
 };
 
 function clampInt(v: number, lo: number, hi: number): number {
@@ -1088,6 +1192,77 @@ export function parseSettings(text: string | null): ToolSettings {
     textStrokeJoin: VECTOR_STROKE_JOINS.includes(r.textStrokeJoin as VectorStrokeJoin)
       ? (r.textStrokeJoin as VectorStrokeJoin)
       : d.textStrokeJoin,
+    shapeFillKind: VECTOR_FILL_KINDS.includes(r.shapeFillKind as VectorFillKind)
+      ? (r.shapeFillKind as VectorFillKind)
+      : d.shapeFillKind,
+    shapeFillColor:
+      Array.isArray(r.shapeFillColor) && r.shapeFillColor.length === 4
+        ? (r.shapeFillColor.map(byte) as [number, number, number, number])
+        : [...d.shapeFillColor],
+    shapeStrokeWidth:
+      typeof r.shapeStrokeWidth === 'number' && Number.isFinite(r.shapeStrokeWidth)
+        ? Math.min(SHAPE_STROKE_WIDTH_MAX, Math.max(SHAPE_STROKE_WIDTH_MIN, r.shapeStrokeWidth))
+        : d.shapeStrokeWidth,
+    shapeStrokeColor:
+      Array.isArray(r.shapeStrokeColor) && r.shapeStrokeColor.length === 4
+        ? (r.shapeStrokeColor.map(byte) as [number, number, number, number])
+        : [...d.shapeStrokeColor],
+    shapeStrokeAlign: STROKE_ALIGNS.includes(r.shapeStrokeAlign as StrokeAlign)
+      ? (r.shapeStrokeAlign as StrokeAlign)
+      : d.shapeStrokeAlign,
+    shapeStrokeCap: STROKE_CAPS.includes(r.shapeStrokeCap as StrokeCap)
+      ? (r.shapeStrokeCap as StrokeCap)
+      : d.shapeStrokeCap,
+    shapeStrokeJoin: VECTOR_STROKE_JOINS.includes(r.shapeStrokeJoin as VectorStrokeJoin)
+      ? (r.shapeStrokeJoin as VectorStrokeJoin)
+      : d.shapeStrokeJoin,
+    shapeStrokeMiterLimit:
+      typeof r.shapeStrokeMiterLimit === 'number' && Number.isFinite(r.shapeStrokeMiterLimit)
+        ? Math.min(SHAPE_MITER_LIMIT_MAX, Math.max(SHAPE_MITER_LIMIT_MIN, r.shapeStrokeMiterLimit))
+        : d.shapeStrokeMiterLimit,
+    shapeStrokeDash:
+      r.shapeStrokeDash !== undefined
+        ? normalizeDashArray(r.shapeStrokeDash)
+        : [...d.shapeStrokeDash],
+    shapeStrokeDashOffset:
+      typeof r.shapeStrokeDashOffset === 'number' && Number.isFinite(r.shapeStrokeDashOffset)
+        ? Math.min(SHAPE_DASH_OFFSET_MAX, Math.max(-SHAPE_DASH_OFFSET_MAX, r.shapeStrokeDashOffset))
+        : d.shapeStrokeDashOffset,
+    shapeCornerRadius:
+      typeof r.shapeCornerRadius === 'number' && Number.isFinite(r.shapeCornerRadius)
+        ? Math.min(SHAPE_COORD_MAX, Math.max(0, r.shapeCornerRadius))
+        : d.shapeCornerRadius,
+    shapePolygonSides:
+      typeof r.shapePolygonSides === 'number'
+        ? clampInt(r.shapePolygonSides, SHAPE_POLY_SIDES_MIN, SHAPE_POLY_SIDES_MAX)
+        : d.shapePolygonSides,
+    shapeStarPoints:
+      typeof r.shapeStarPoints === 'number'
+        ? clampInt(r.shapeStarPoints, SHAPE_POLY_SIDES_MIN, SHAPE_POLY_SIDES_MAX)
+        : d.shapeStarPoints,
+    shapeStarInnerRatio:
+      typeof r.shapeStarInnerRatio === 'number' && Number.isFinite(r.shapeStarInnerRatio)
+        ? Math.min(SHAPE_STAR_RATIO_MAX, Math.max(SHAPE_STAR_RATIO_MIN, r.shapeStarInnerRatio))
+        : d.shapeStarInnerRatio,
+    shapeRotationDeg:
+      typeof r.shapeRotationDeg === 'number' && Number.isFinite(r.shapeRotationDeg)
+        ? Math.min(SHAPE_ROTATION_DEG_MAX, Math.max(-SHAPE_ROTATION_DEG_MAX, r.shapeRotationDeg))
+        : d.shapeRotationDeg,
+    shapeArrowHeadLength:
+      typeof r.shapeArrowHeadLength === 'number' && Number.isFinite(r.shapeArrowHeadLength)
+        ? Math.min(SHAPE_ARROW_HEAD_MAX, Math.max(SHAPE_ARROW_HEAD_MIN, r.shapeArrowHeadLength))
+        : d.shapeArrowHeadLength,
+    shapeArrowHeadWidth:
+      typeof r.shapeArrowHeadWidth === 'number' && Number.isFinite(r.shapeArrowHeadWidth)
+        ? Math.min(SHAPE_ARROW_HEAD_MAX, Math.max(SHAPE_ARROW_HEAD_MIN, r.shapeArrowHeadWidth))
+        : d.shapeArrowHeadWidth,
+    shapeArrowStartHead:
+      typeof r.shapeArrowStartHead === 'boolean' ? r.shapeArrowStartHead : d.shapeArrowStartHead,
+    shapeArrowEndHead:
+      typeof r.shapeArrowEndHead === 'boolean' ? r.shapeArrowEndHead : d.shapeArrowEndHead,
+    shapeFillRule: VECTOR_FILL_RULES.includes(r.shapeFillRule as VectorFillRule)
+      ? (r.shapeFillRule as VectorFillRule)
+      : d.shapeFillRule,
   };
 }
 
@@ -1178,6 +1353,26 @@ function save(s: ToolSettings): void {
       textStrokeWidth: s.textStrokeWidth,
       textStrokeColor: [...s.textStrokeColor],
       textStrokeJoin: s.textStrokeJoin,
+      shapeFillKind: s.shapeFillKind,
+      shapeFillColor: [...s.shapeFillColor],
+      shapeStrokeWidth: s.shapeStrokeWidth,
+      shapeStrokeColor: [...s.shapeStrokeColor],
+      shapeStrokeAlign: s.shapeStrokeAlign,
+      shapeStrokeCap: s.shapeStrokeCap,
+      shapeStrokeJoin: s.shapeStrokeJoin,
+      shapeStrokeMiterLimit: s.shapeStrokeMiterLimit,
+      shapeStrokeDash: [...s.shapeStrokeDash],
+      shapeStrokeDashOffset: s.shapeStrokeDashOffset,
+      shapeCornerRadius: s.shapeCornerRadius,
+      shapePolygonSides: s.shapePolygonSides,
+      shapeStarPoints: s.shapeStarPoints,
+      shapeStarInnerRatio: s.shapeStarInnerRatio,
+      shapeRotationDeg: s.shapeRotationDeg,
+      shapeArrowHeadLength: s.shapeArrowHeadLength,
+      shapeArrowHeadWidth: s.shapeArrowHeadWidth,
+      shapeArrowStartHead: s.shapeArrowStartHead,
+      shapeArrowEndHead: s.shapeArrowEndHead,
+      shapeFillRule: s.shapeFillRule,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
   } catch {
@@ -1344,6 +1539,72 @@ export const useToolStore = create<ToolState>((set, get) => {
       }),
     setTextStrokeColor: (textStrokeColor) => update({ textStrokeColor: [...textStrokeColor] }),
     setTextStrokeJoin: (textStrokeJoin) => update({ textStrokeJoin }),
+    setShapeFillKind: (shapeFillKind) => update({ shapeFillKind }),
+    setShapeFillColor: (shapeFillColor) => update({ shapeFillColor: [...shapeFillColor] }),
+    setShapeStrokeWidth: (shapeStrokeWidth) =>
+      update({
+        shapeStrokeWidth: Number.isFinite(shapeStrokeWidth)
+          ? Math.min(SHAPE_STROKE_WIDTH_MAX, Math.max(SHAPE_STROKE_WIDTH_MIN, shapeStrokeWidth))
+          : 0,
+      }),
+    setShapeStrokeColor: (shapeStrokeColor) => update({ shapeStrokeColor: [...shapeStrokeColor] }),
+    setShapeStrokeAlign: (shapeStrokeAlign) => update({ shapeStrokeAlign }),
+    setShapeStrokeCap: (shapeStrokeCap) => update({ shapeStrokeCap }),
+    setShapeStrokeJoin: (shapeStrokeJoin) => update({ shapeStrokeJoin }),
+    setShapeStrokeMiterLimit: (shapeStrokeMiterLimit) =>
+      update({
+        shapeStrokeMiterLimit: Number.isFinite(shapeStrokeMiterLimit)
+          ? Math.min(SHAPE_MITER_LIMIT_MAX, Math.max(SHAPE_MITER_LIMIT_MIN, shapeStrokeMiterLimit))
+          : 4,
+      }),
+    setShapeStrokeDash: (dash) => update({ shapeStrokeDash: normalizeDashArray(dash) }),
+    setShapeStrokeDashOffset: (shapeStrokeDashOffset) =>
+      update({
+        shapeStrokeDashOffset: Number.isFinite(shapeStrokeDashOffset)
+          ? Math.min(SHAPE_DASH_OFFSET_MAX, Math.max(-SHAPE_DASH_OFFSET_MAX, shapeStrokeDashOffset))
+          : 0,
+      }),
+    setShapeCornerRadius: (shapeCornerRadius) =>
+      update({
+        shapeCornerRadius: Number.isFinite(shapeCornerRadius)
+          ? Math.min(SHAPE_COORD_MAX, Math.max(0, shapeCornerRadius))
+          : 16,
+      }),
+    setShapePolygonSides: (shapePolygonSides) =>
+      update({
+        shapePolygonSides: clampInt(shapePolygonSides, SHAPE_POLY_SIDES_MIN, SHAPE_POLY_SIDES_MAX),
+      }),
+    setShapeStarPoints: (shapeStarPoints) =>
+      update({
+        shapeStarPoints: clampInt(shapeStarPoints, SHAPE_POLY_SIDES_MIN, SHAPE_POLY_SIDES_MAX),
+      }),
+    setShapeStarInnerRatio: (shapeStarInnerRatio) =>
+      update({
+        shapeStarInnerRatio: Number.isFinite(shapeStarInnerRatio)
+          ? Math.min(SHAPE_STAR_RATIO_MAX, Math.max(SHAPE_STAR_RATIO_MIN, shapeStarInnerRatio))
+          : 0.45,
+      }),
+    setShapeRotationDeg: (shapeRotationDeg) =>
+      update({
+        shapeRotationDeg: Number.isFinite(shapeRotationDeg)
+          ? Math.min(SHAPE_ROTATION_DEG_MAX, Math.max(-SHAPE_ROTATION_DEG_MAX, shapeRotationDeg))
+          : 0,
+      }),
+    setShapeArrowHeadLength: (shapeArrowHeadLength) =>
+      update({
+        shapeArrowHeadLength: Number.isFinite(shapeArrowHeadLength)
+          ? Math.min(SHAPE_ARROW_HEAD_MAX, Math.max(SHAPE_ARROW_HEAD_MIN, shapeArrowHeadLength))
+          : 18,
+      }),
+    setShapeArrowHeadWidth: (shapeArrowHeadWidth) =>
+      update({
+        shapeArrowHeadWidth: Number.isFinite(shapeArrowHeadWidth)
+          ? Math.min(SHAPE_ARROW_HEAD_MAX, Math.max(SHAPE_ARROW_HEAD_MIN, shapeArrowHeadWidth))
+          : 14,
+      }),
+    setShapeArrowStartHead: (shapeArrowStartHead) => update({ shapeArrowStartHead }),
+    setShapeArrowEndHead: (shapeArrowEndHead) => update({ shapeArrowEndHead }),
+    setShapeFillRule: (shapeFillRule) => update({ shapeFillRule }),
     rememberColor: (color) => update({ recent: pushRecent(get().recent, color) }),
     forgetPaletteIndexes: () => {
       const { color, recent } = get();

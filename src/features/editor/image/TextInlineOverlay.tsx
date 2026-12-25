@@ -26,6 +26,7 @@ import {
 import {
   ancestorIsolatedGroupInfo,
   findLayer,
+  hasVectorCanvasTransform,
   layerBodyDims,
   layerBodyOffset,
 } from './layerTransform';
@@ -140,7 +141,7 @@ export function TextInlineOverlay() {
   const { params } = textEdit;
   const layers = view?.layers;
   const existingLayer = textEdit.layerId !== null ? findLayer(layers, textEdit.layerId) : null;
-  const hasDownstreamTransform = Boolean(existingLayer?.hasDownstreamTransform);
+  const hasDownstreamTransform = hasVectorCanvasTransform(layers, existingLayer);
   const colorSpace = view?.colorSpace ?? 'srgb';
   const zoom = controller.transform.zoom;
 

@@ -26,6 +26,7 @@ import {
   updateInlineTextParams,
   useImageStore,
 } from './imageStore';
+import { hasVectorCanvasTransform } from './layerTransform';
 import { isLayerEffectivelyLocked } from './layerTree';
 import {
   COMMON_VARIATION_AXES,
@@ -278,7 +279,7 @@ export function ImageTextPane({
   const content = (
     <div className={styles.textPane}>
       {locked && <span className={styles.lockedBadge}>{t.layers.lockedBadge}</span>}
-      {layer.hasDownstreamTransform && (
+      {hasVectorCanvasTransform(view?.layers, layer) && (
         <div className={styles.textNoticeBox} data-downstream-transform-note="true" role="status">
           {t.text.downstreamTransformNote}
         </div>

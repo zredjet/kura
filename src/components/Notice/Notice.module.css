@@ -3,7 +3,7 @@
 .region {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--space-6) * 4);
+  bottom: max(calc(var(--space-6) * 4), var(--editor-capsule-dodge-bottom, 0px));
   z-index: 30;
   transform: translateX(-50%);
   pointer-events: none;

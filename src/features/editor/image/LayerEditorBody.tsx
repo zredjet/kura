@@ -7,7 +7,9 @@ import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { OpParamBody } from '../OpsPanel';
+import { ImageEffectsPane } from './ImageEffectsPane';
 import { ImageMaskPane } from './ImageMaskPane';
+import { ImageShapePane } from './ImageShapePane';
 import {
   addLayerMask,
   availableFloatingTabs,
@@ -140,17 +142,11 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
     );
   } else if (activeTab === 'effects') {
     bodyContent = (
-      <div className={styles.textStubPane} data-effects-pane="true">
-        <p className={styles.textStubHint}>
-          {layer.effectsEnabled ? t.text.effectsActiveHint : t.text.effectsEmptyHint}
-        </p>
-      </div>
+      <ImageEffectsPane key={`layer-effects:${layer.id}`} layer={layer} disabled={compareBlocked} />
     );
   } else if (activeTab === 'shape') {
     bodyContent = (
-      <div className={styles.textStubPane} data-shape-pane="true">
-        <p className={styles.textStubHint}>{t.text.shapeStubHint}</p>
-      </div>
+      <ImageShapePane key={`layer-shape:${layer.id}`} layer={layer} disabled={compareBlocked} />
     );
   }
 

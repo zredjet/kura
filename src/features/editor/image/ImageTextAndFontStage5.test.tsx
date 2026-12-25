@@ -1304,7 +1304,7 @@ describe('M25 段 5: 下部ガラスカプセル・疎結合 L4（LayerEditorBod
 
     selectTool('vectorPen');
     rerender(<ToolSettings />);
-    expect(screen.getByText(new RegExp(t.toolNames.vectorPen))).toBeTruthy();
+    expect(screen.getByRole('button', { name: t.vectorShape.closePathBtn })).toBeTruthy();
   });
 
   it('疎結合 L4：LayerEditorBody を外側シェルなしで単体マウント可能・文字 3 タブ・調整は［調整｜マスク］厳守・hasDownstreamTransform 注記・補助フォント衝突整合', async () => {

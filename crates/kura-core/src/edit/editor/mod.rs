@@ -551,10 +551,11 @@ pub enum Step {
         at: Option<usize>,
         name: Option<String>,
     },
-    /// 図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償。M25 段 4）。
+    /// 図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償＋任意のアンカー移動差分。M25 段 4・段 6）。
     UpdateShapeLayer {
         layer: NodeId,
         params: Json,
+        anchor_delta: Option<kura_engine::geom::IPoint>,
         commit_mode: audio::handles::HandleMode,
     },
     /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。
@@ -2478,9 +2479,17 @@ impl Editor {
                 Step::UpdateShapeLayer {
                     layer,
                     params,
+                    anchor_delta,
                     commit_mode,
                 } => (
-                    layers::ops::update_shape_layer(self, st, layer, params, commit_mode),
+                    layers::ops::update_shape_layer(
+                        self,
+                        st,
+                        layer,
+                        params,
+                        anchor_delta,
+                        commit_mode,
+                    ),
                     TrackKind::None,
                 ),
                 Step::ConvertShapeToPath { layer } => (

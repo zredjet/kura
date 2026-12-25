@@ -476,7 +476,9 @@ export function isDocStep(step: EditStepDto): boolean {
   if (
     (step.type === 'setLayerTransform' ||
       step.type === 'setLayerBlend' ||
-      step.type === 'updateTextLayer') &&
+      step.type === 'updateTextLayer' ||
+      step.type === 'updateShapeLayer' ||
+      step.type === 'setLayerEffects') &&
     step.commitMode === 'preview'
   ) {
     return false;

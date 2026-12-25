@@ -222,6 +222,19 @@ export function ancestorIsolatedGroupInfo(
   return { offsetX, offsetY, hasResizedAncestor };
 }
 
+/**
+ * 自身の枝下流または祖先 `IsolatedGroup` に幾何変形があるため、
+ * キャンバス上の図形／パスハンドルや文字ボックス幅ハンドルを抑止すべきか。
+ */
+export function hasVectorCanvasTransform(
+  layers: EditLayerTreeDto | null | undefined,
+  layer: EditLayerSummaryDto | null | undefined,
+): boolean {
+  if (!layer) return false;
+  if (layer.hasDownstreamTransform) return true;
+  return layers ? ancestorIsolatedGroupInfo(layers, layer).hasResizedAncestor : false;
+}
+
 /** `Root` 鎖上の最上位祖先レイヤー（`Root` 直下なら自身）。 */
 export function rootAncestorOf(
   layers: EditLayerTreeDto,

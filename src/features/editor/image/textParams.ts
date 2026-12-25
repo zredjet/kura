@@ -299,32 +299,51 @@ export function parseTextRenderParams(raw: unknown): TextRenderParams {
   };
 }
 
-export function cloneTextRenderParams(p: TextRenderParams): TextRenderParams {
-  let fill: VectorFillParams;
-  if (p.fill.kind === 'none') {
-    fill = { kind: 'none' };
-  } else if (p.fill.kind === 'solid') {
-    fill = { kind: 'solid', color: [...p.fill.color] };
-  } else if (p.fill.kind === 'linearGradient') {
-    fill = {
+export function cloneVectorFill(fill: VectorFillParams): VectorFillParams {
+  if (fill.kind === 'none') return { kind: 'none' };
+  if (fill.kind === 'solid') return { kind: 'solid', color: [...fill.color] };
+  if (fill.kind === 'linearGradient') {
+    return {
       kind: 'linearGradient',
-      start: [...p.fill.start],
-      end: [...p.fill.end],
-      stops: p.fill.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
-    };
-  } else {
-    fill = {
-      kind: 'radialGradient',
-      center: [...p.fill.center],
-      edge: [...p.fill.edge],
-      stops: p.fill.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
+      start: [...fill.start],
+      end: [...fill.end],
+      stops: fill.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
     };
   }
+  return {
+    kind: 'radialGradient',
+    center: [...fill.center],
+    edge: [...fill.edge],
+    stops: fill.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
+  };
+}
+
+export function serializeVectorFill(fill: VectorFillParams): JsonValue {
+  const norm = normalizeVectorFill(fill);
+  if (norm.kind === 'none') return { kind: 'none' };
+  if (norm.kind === 'solid') return { kind: 'solid', color: [...norm.color] };
+  if (norm.kind === 'linearGradient') {
+    return {
+      kind: 'linearGradient',
+      start: [...norm.start],
+      end: [...norm.end],
+      stops: norm.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
+    };
+  }
+  return {
+    kind: 'radialGradient',
+    center: [...norm.center],
+    edge: [...norm.edge],
+    stops: norm.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
+  };
+}
+
+export function cloneTextRenderParams(p: TextRenderParams): TextRenderParams {
   return {
     ...p,
     fallbackFaceIndices: [...p.fallbackFaceIndices],
     variations: p.variations.map((v) => ({ tag: v.tag, value: v.value })),
-    fill,
+    fill: cloneVectorFill(p.fill),
     stroke: p.stroke ? { ...p.stroke, color: [...p.stroke.color] } : null,
   };
 }
@@ -332,24 +351,7 @@ export function cloneTextRenderParams(p: TextRenderParams): TextRenderParams {
 /** Rust `TextRenderParams`（`deny_unknown_fields`）へ厳密一致する JSON 値へ直列化する。 */
 export function serializeTextRenderParams(p: TextRenderParams): Record<string, JsonValue> {
   const norm = parseTextRenderParams(p);
-  const fillJson: JsonValue =
-    norm.fill.kind === 'none'
-      ? { kind: 'none' }
-      : norm.fill.kind === 'solid'
-        ? { kind: 'solid', color: [...norm.fill.color] }
-        : norm.fill.kind === 'linearGradient'
-          ? {
-              kind: 'linearGradient',
-              start: [...norm.fill.start],
-              end: [...norm.fill.end],
-              stops: norm.fill.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
-            }
-          : {
-              kind: 'radialGradient',
-              center: [...norm.fill.center],
-              edge: [...norm.fill.edge],
-              stops: norm.fill.stops.map((s) => ({ offset: s.offset, color: [...s.color] })),
-            };
+  const fillJson = serializeVectorFill(norm.fill);
   const out: Record<string, JsonValue> = {
     text: norm.text,
     faceIndex: norm.faceIndex,

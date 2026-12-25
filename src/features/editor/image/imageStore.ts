@@ -78,6 +78,7 @@ import type { QueuedStep } from '../requestQueue';
 import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
 import { drawScene } from './drawScene';
+import { type LayerEffectsParams, serializeLayerEffectsParams } from './effectsParams';
 import {
   canvasToQuad,
   clampPerspectiveQuadTransition,
@@ -115,6 +116,7 @@ import {
   findLayer,
   hasDownstreamGeometryForBackground,
   hasDownstreamGeometryForLayer,
+  hasVectorCanvasTransform,
   isEffectivelyLocked,
   isEffectivelyVisible,
   isLayerDocument,
@@ -173,19 +175,31 @@ import {
   RETOUCH_TONE_TOOLS,
   type SelectBrushMode,
   type SelectionToolGroup,
+  type ShapeTool,
   useToolStore,
   type WarpGridSize,
 } from './toolStore';
 import { ensureLibraryFonts, findLibraryFontByHash, useFontCatalogStore } from './fontCatalog';
 import {
+  cloneShapeRenderParams,
+  parseShapeRenderParams,
+  serializeShapeRenderParams,
+  shapeCanvasAnchor,
+  type ShapeKindParam,
+  type ShapeRenderParams,
+  type VectorPathParam,
+} from './shapeParams';
+import {
   cloneTextRenderParams,
   DEFAULT_TEXT_BOX_EXTENT,
+  defaultVectorGradientStops,
   parseTextRenderParams,
   sameTextRenderParams,
   serializeTextRenderParams,
   TEXT_BOX_EXTENT_MAX,
   TEXT_BOX_EXTENT_MIN,
   type TextRenderParams,
+  type VectorFillParams,
 } from './textParams';
 import { fitZoom, formatCanBeTransparent, type Rect } from './viewMath';
 
@@ -540,6 +554,61 @@ export interface TextDragBoxState {
   curY: number;
 }
 
+/** 図形 7 種ツールでキャンバスドラッグ作成中の仮図形（キャンバス座標。M25 段 6）。 */
+export interface ShapeCreateDraft {
+  tool: ShapeTool;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  shift: boolean;
+  alt: boolean;
+}
+
+/** 既存図形レイヤーのキャンバス上ハンドルドラッグ中の仮状態（60fps 即時追従。M25 段 6）。 */
+export interface ShapeHandleDraft {
+  layerId: number;
+  /** ドラッグ開始時点の図形本体キャンバス原点（プレビュー応答の `layer.offset` 反映による二重加算防止）。 */
+  startAnchor: EditPointDto;
+  params: ShapeRenderParams;
+  anchorDelta: EditPointDto;
+}
+
+/** ベクターペン（`P`）で選択中のアンカー点（`⌫` アンカー削除・詳細ポップオーバー連動用。M25 段 6）。 */
+export interface VectorPenSelection {
+  /** 既存 `path` レイヤー選択時はその代表ノード ID、新規作成ドラフト中は `null`。 */
+  layerId: number | null;
+  subpathIndex: number;
+  nodeIndex: number;
+}
+
+/** ベクターペン（`P`）で新規パスまたは既存パスへの新規サブパスを描画中の仮状態（M25 段 6）。 */
+export interface VectorPenCreateDraft {
+  /** 新規パスレイヤー作成時は `null`、既存 `path` レイヤーへの新規サブパス追加時はその代表ノード ID。 */
+  targetLayerId: number | null;
+  /** パスのローカル原点（キャンバス座標）。 */
+  anchor: EditPointDto;
+  /** 新規レイヤー作成時の挿入先鎖。 */
+  insertTarget: EditChainTargetDto;
+  insertAt: number | null;
+  /** 現在のローカル `shape.render` 引数（`shape.kind === 'path'`）。 */
+  params: ShapeRenderParams;
+  /** 現在点を追加中のサブパス添字。 */
+  activeSubpath: number;
+  /** 現在選択中のアンカー点添字（`activeSubpath` 内）。 */
+  selectedNode: number | null;
+}
+
+/** 既存 `path` レイヤーのアンカー／接線ハンドルドラッグ中の仮状態（M25 段 6）。 */
+export interface VectorPenHandleDraft {
+  layerId: number;
+  initialParams: ShapeRenderParams;
+  params: ShapeRenderParams;
+  subpathIndex: number;
+  nodeIndex: number;
+  part: 'anchor' | 'handleIn' | 'handleOut';
+}
+
 /** レイヤー種別と状態に応じて案 L4 編集面で利用できるタブ一覧を返す（M25 段 5）。 */
 export function availableFloatingTabs(layer: EditLayerSummaryDto): FloatingEditorTab[] {
   if (layer.kind === 'text') {
@@ -646,6 +715,16 @@ export interface ImageEditorState {
   textEdit: TextEditSession | null;
   /** `T` ツールのボックス文字ドラッグ作成中プレビュー枠（M25 段 5）。 */
   textDragBox: TextDragBoxState | null;
+  /** 図形 7 種ツールのドラッグ作成中プレビュー（M25 段 6）。 */
+  shapeCreateDraft: ShapeCreateDraft | null;
+  /** 既存図形レイヤーのキャンバス上ハンドルドラッグ中仮状態（M25 段 6）。 */
+  shapeHandleDraft: ShapeHandleDraft | null;
+  /** ベクターペン（`P`）の新規パス／新規サブパス描画中ドラフト（M25 段 6）。 */
+  penCreateDraft: VectorPenCreateDraft | null;
+  /** ベクターペン（`P`）の既存パスアンカー／接線ハンドルドラッグ中仮状態（M25 段 6）。 */
+  penHandleDraft: VectorPenHandleDraft | null;
+  /** ベクターペン（`P`）で選択中のアンカー点（M25 段 6）。 */
+  penSelection: VectorPenSelection | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -694,6 +773,11 @@ function initialState(pixelArt: boolean): ImageEditorState {
     gradientDraft: null,
     textEdit: null,
     textDragBox: null,
+    shapeCreateDraft: null,
+    shapeHandleDraft: null,
+    penCreateDraft: null,
+    penHandleDraft: null,
+    penSelection: null,
   };
 }
 
@@ -889,6 +973,8 @@ export type ImageStepTag =
   | { kind: 'freeTransformPreview'; gen: number; gateId?: number }
   | { kind: 'perspectivePreview'; gen: number; unwarpedGen?: number; gateId?: number }
   | { kind: 'textPreview'; gen: number; gateId?: number }
+  | { kind: 'shapePreview'; gen: number; gateId?: number }
+  | { kind: 'effectsPreview'; gen: number; gateId?: number }
   | { kind: 'deferredGate'; gateId: number };
 
 interface DeferredStepBatch {
@@ -1075,6 +1161,34 @@ interface ImageRuntime {
   textQueuedDirect: boolean;
   /** L4 文字欄で未封印の `merge` があるか。 */
   textMergePending: boolean;
+  /** 未送信の最新 `UpdateShapeLayer(preview)` 単一スロット（図形ハンドル・ベクターペン・L4 図形スライダー用。M25 段 6）。 */
+  pendingShapePreview: { step: EditStepDto; gen: number } | null;
+  /** 図形仮更新を含む要求が飛行中か。 */
+  shapePreviewInFlight: boolean;
+  /** 飛行中の図形仮更新要求の通し番号。 */
+  shapePreviewFlyingSeq: number | null;
+  /** 図形仮更新世代（確定・取消・別手で単調増加）。 */
+  shapePreviewGen: number;
+  /** 現セッションで 1 回以上 Rust へ図形仮更新を送ったか。 */
+  shapeHasPreviewed: boolean;
+  /** 図形仮更新が 1 回以上 `RequestQueue` へ直接投入されたか。 */
+  shapeQueuedDirect: boolean;
+  /** L4 図形・カプセル欄で未封印の `merge` があるか。 */
+  shapeMergePending: boolean;
+  /** 未送信の最新 `SetLayerEffects(preview)` 単一スロット（L4 効果スライダー用。M25 段 6）。 */
+  pendingEffectsPreview: { step: EditStepDto; gen: number } | null;
+  /** 効果仮更新を含む要求が飛行中か。 */
+  effectsPreviewInFlight: boolean;
+  /** 飛行中の効果仮更新要求の通し番号。 */
+  effectsPreviewFlyingSeq: number | null;
+  /** 効果仮更新世代（確定・取消・別手で単調増加）。 */
+  effectsPreviewGen: number;
+  /** 現セッションで 1 回以上 Rust へ効果仮更新を送ったか。 */
+  effectsHasPreviewed: boolean;
+  /** 効果仮更新が 1 回以上 `RequestQueue` へ直接投入されたか。 */
+  effectsQueuedDirect: boolean;
+  /** L4 効果欄で未封印の `merge` があるか。 */
+  effectsMergePending: boolean;
 }
 
 /** 未送信の待機プレビューを破棄し、予約済み旧ランナーを世代無効化する（C3・R2-M2）。 */
@@ -1297,6 +1411,20 @@ function createImageAdapter(
     textHasPreviewed: false,
     textQueuedDirect: false,
     textMergePending: false,
+    pendingShapePreview: null,
+    shapePreviewInFlight: false,
+    shapePreviewFlyingSeq: null,
+    shapePreviewGen: 0,
+    shapeHasPreviewed: false,
+    shapeQueuedDirect: false,
+    shapeMergePending: false,
+    pendingEffectsPreview: null,
+    effectsPreviewInFlight: false,
+    effectsPreviewFlyingSeq: null,
+    effectsPreviewGen: 0,
+    effectsHasPreviewed: false,
+    effectsQueuedDirect: false,
+    effectsMergePending: false,
   };
   current = img;
   // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で L4 編集面／確定マスク筆編集／覆い表示を確実に解除する
@@ -1400,6 +1528,20 @@ function createImageAdapter(
             img.textQueuedDirect = true;
           }
           if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
+        } else if (s.tag?.kind === 'shapePreview') {
+          if (s.tag.gen === img.shapePreviewGen) {
+            img.shapePreviewInFlight = true;
+            img.shapePreviewFlyingSeq = req.seq;
+            img.shapeQueuedDirect = true;
+          }
+          if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
+        } else if (s.tag?.kind === 'effectsPreview') {
+          if (s.tag.gen === img.effectsPreviewGen) {
+            img.effectsPreviewInFlight = true;
+            img.effectsPreviewFlyingSeq = req.seq;
+            img.effectsQueuedDirect = true;
+          }
+          if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
         } else if (s.tag?.kind === 'deferredGate') {
           gateId = s.tag.gateId;
         }
@@ -1460,6 +1602,16 @@ function createImageAdapter(
         img.textPreviewInFlight = false;
         img.textPreviewFlyingSeq = null;
         flushTextPreview(img);
+      }
+      if (img.shapePreviewFlyingSeq !== null && seq >= img.shapePreviewFlyingSeq) {
+        img.shapePreviewInFlight = false;
+        img.shapePreviewFlyingSeq = null;
+        flushShapePreview(img);
+      }
+      if (img.effectsPreviewFlyingSeq !== null && seq >= img.effectsPreviewFlyingSeq) {
+        img.effectsPreviewInFlight = false;
+        img.effectsPreviewFlyingSeq = null;
+        flushEffectsPreview(img);
       }
       const perspUGen = img.perspectiveUnwarpedFlyingBySeq.get(seq);
       if (perspUGen !== undefined) {
@@ -1538,6 +1690,64 @@ function createImageAdapter(
         if (s.perspective !== null) cancelPerspective();
         if (s.textEdit !== null) cancelTextEdit();
         if (s.textDragBox !== null) img.patch.textDragBox = null;
+        if (s.shapeCreateDraft !== null) img.patch.shapeCreateDraft = null;
+        if (s.shapeHandleDraft !== null) {
+          clearShapePreviewRuntime(img, true);
+          img.patch.shapeHandleDraft = null;
+        }
+        if (s.penCreateDraft !== null) img.patch.penCreateDraft = null;
+        if (s.penHandleDraft !== null) {
+          clearShapePreviewRuntime(img, true);
+          img.patch.penHandleDraft = null;
+        }
+        if (s.penSelection !== null) img.patch.penSelection = null;
+      }
+      if (s.shapeHandleDraft) {
+        const editedShape = findLayer(summary.layers, s.shapeHandleDraft.layerId);
+        if (
+          !editedShape ||
+          editedShape.kind !== 'shape' ||
+          hasVectorCanvasTransform(summary.layers, editedShape) ||
+          (summary.layers && isEffectivelyLocked(summary.layers, editedShape))
+        ) {
+          clearShapePreviewRuntime(img, false);
+          img.patch.shapeHandleDraft = null;
+        }
+      }
+      if (s.penHandleDraft) {
+        const editedPen = findLayer(summary.layers, s.penHandleDraft.layerId);
+        if (
+          !editedPen ||
+          editedPen.kind !== 'shape' ||
+          hasVectorCanvasTransform(summary.layers, editedPen) ||
+          (summary.layers && isEffectivelyLocked(summary.layers, editedPen))
+        ) {
+          clearShapePreviewRuntime(img, false);
+          img.patch.penHandleDraft = null;
+        }
+      }
+      if (s.penCreateDraft?.targetLayerId != null) {
+        const targetPen = findLayer(summary.layers, s.penCreateDraft.targetLayerId);
+        if (
+          !targetPen ||
+          targetPen.kind !== 'shape' ||
+          hasVectorCanvasTransform(summary.layers, targetPen) ||
+          (summary.layers && isEffectivelyLocked(summary.layers, targetPen))
+        ) {
+          img.patch.penCreateDraft = null;
+        }
+      }
+      if (s.penSelection && s.penSelection.layerId !== null) {
+        const selPen = findLayer(summary.layers, s.penSelection.layerId);
+        if (
+          !selPen ||
+          selPen.kind !== 'shape' ||
+          selPen.shapeNode == null ||
+          hasVectorCanvasTransform(summary.layers, selPen) ||
+          (summary.layers && isEffectivelyLocked(summary.layers, selPen))
+        ) {
+          img.patch.penSelection = null;
+        }
       }
       if (s.textEdit && s.textEdit.layerId !== null) {
         const editedLayer = findLayer(summary.layers, s.textEdit.layerId);
@@ -1801,6 +2011,16 @@ function createImageAdapter(
         img.textPreviewFlyingSeq = null;
         flushTextPreview(img);
       }
+      if (img.shapePreviewFlyingSeq !== null && seq >= img.shapePreviewFlyingSeq) {
+        img.shapePreviewInFlight = false;
+        img.shapePreviewFlyingSeq = null;
+        flushShapePreview(img);
+      }
+      if (img.effectsPreviewFlyingSeq !== null && seq >= img.effectsPreviewFlyingSeq) {
+        img.effectsPreviewInFlight = false;
+        img.effectsPreviewFlyingSeq = null;
+        flushEffectsPreview(img);
+      }
       const perspUGen = img.perspectiveUnwarpedFlyingBySeq.get(seq);
       if (perspUGen !== undefined) {
         img.perspectiveUnwarpedFlyingBySeq.delete(seq);
@@ -1884,6 +2104,19 @@ function createImageAdapter(
         img.textPreviewInFlight = false;
         img.textPreviewFlyingSeq = null;
         flushTextPreview(img);
+      }
+      if (img.shapePreviewFlyingSeq !== null && img.lastResultSeq >= img.shapePreviewFlyingSeq) {
+        img.shapePreviewInFlight = false;
+        img.shapePreviewFlyingSeq = null;
+        flushShapePreview(img);
+      }
+      if (
+        img.effectsPreviewFlyingSeq !== null &&
+        img.lastResultSeq >= img.effectsPreviewFlyingSeq
+      ) {
+        img.effectsPreviewInFlight = false;
+        img.effectsPreviewFlyingSeq = null;
+        flushEffectsPreview(img);
       }
       if (img.retouchFlyingBySeq.size > 0) {
         const doneSeqs: number[] = [];
@@ -1970,6 +2203,33 @@ function createImageAdapter(
       if (wb && !doc.order.includes(wb.node)) cancelWhiteBalancePick();
       // 確定マスク筆編集モード・キャンバス覆い表示の対象ノード消失・下流幾何付与・版更新・段変化を追従する（M21 段 6・M22 段 6）
       const stAfter = useImageStore.getState();
+      // Undo 等で doc.nodes のサブパス／ノード数や種別が変わったときに範囲外 penSelection を即時掃除（M25 段 6 M1）
+      if (stAfter.penSelection && stAfter.penSelection.layerId !== null) {
+        const selPen = findLayer(stAfter.view?.layers, stAfter.penSelection.layerId);
+        let penSelValid = false;
+        if (
+          selPen &&
+          selPen.kind === 'shape' &&
+          selPen.shapeNode != null &&
+          !hasVectorCanvasTransform(stAfter.view?.layers, selPen) &&
+          !(stAfter.view?.layers && isEffectivelyLocked(stAfter.view.layers, selPen))
+        ) {
+          const parsed = parseShapeRenderParams(doc.nodes[selPen.shapeNode]?.params);
+          if (parsed.shape.kind === 'path') {
+            const sp = parsed.shape.path.subpaths[stAfter.penSelection.subpathIndex];
+            if (
+              sp &&
+              stAfter.penSelection.nodeIndex >= 0 &&
+              stAfter.penSelection.nodeIndex < sp.nodes.length
+            ) {
+              penSelValid = true;
+            }
+          }
+        }
+        if (!penSelValid) {
+          useImageStore.setState({ penSelection: null });
+        }
+      }
       if (
         stAfter.maskPaintMode &&
         (!nodeStillHasMask(stAfter.view?.layers, doc, stAfter.maskPaintMode.node) ||
@@ -2031,7 +2291,29 @@ function createImageAdapter(
       if (useImageStore.getState().textDragBox !== null) {
         useImageStore.setState({ textDragBox: null });
       }
+      if (useImageStore.getState().shapeCreateDraft !== null) {
+        useImageStore.setState({ shapeCreateDraft: null });
+      }
+      if (
+        useImageStore.getState().shapeHandleDraft !== null ||
+        img.shapeHasPreviewed ||
+        img.pendingShapePreview !== null
+      ) {
+        cancelShapeHandleDrag();
+        cancelLayerShapePreview();
+      }
+      if (useImageStore.getState().penHandleDraft !== null) {
+        cancelPenHandleDrag();
+      }
+      if (useImageStore.getState().penCreateDraft !== null) {
+        useImageStore.setState({ penCreateDraft: null });
+      }
+      if (img.effectsHasPreviewed || img.pendingEffectsPreview !== null) {
+        cancelLayerEffectsPreview();
+      }
       img.textMergePending = false;
+      img.shapeMergePending = false;
+      img.effectsMergePending = false;
       img.blendMergePending = false;
       img.transformMergePending = false;
       img.transformCommitSeq++;
@@ -2091,6 +2373,8 @@ function createImageAdapter(
               s.tag?.kind === 'cropPreview' ||
               s.tag?.kind === 'freeTransformPreview' ||
               s.tag?.kind === 'textPreview' ||
+              s.tag?.kind === 'shapePreview' ||
+              s.tag?.kind === 'effectsPreview' ||
               (s.tag?.kind === 'perspectivePreview' && s.step.type !== 'cancelPreview'),
           )
         ) {
@@ -2108,7 +2392,10 @@ function createImageAdapter(
       useImageStore.getState().transformDraft !== null ||
       useImageStore.getState().freeTransform?.dragSnapshot != null ||
       useImageStore.getState().perspective?.dragSnapshot != null ||
-      useImageStore.getState().textEdit?.boxDragSnapshot != null,
+      useImageStore.getState().textEdit?.boxDragSnapshot != null ||
+      useImageStore.getState().shapeCreateDraft !== null ||
+      useImageStore.getState().shapeHandleDraft !== null ||
+      useImageStore.getState().penHandleDraft !== null,
     newParams(desc, atEnd) {
       // 末尾に足すときだけ、今の出力の大きさを既定にする（途中の入力の大きさはフロントでは分からない）。切り抜きの枠を
       // 出している間の表示は切り抜く前の画像なので、切り抜きを始める前の出力の大きさを使う（足すと切り抜きはやめる）
@@ -2164,6 +2451,20 @@ function createImageAdapter(
       img.textHasPreviewed = false;
       img.textQueuedDirect = false;
       img.textMergePending = false;
+      img.shapePreviewGen++;
+      img.pendingShapePreview = null;
+      img.shapePreviewInFlight = false;
+      img.shapePreviewFlyingSeq = null;
+      img.shapeHasPreviewed = false;
+      img.shapeQueuedDirect = false;
+      img.shapeMergePending = false;
+      img.effectsPreviewGen++;
+      img.pendingEffectsPreview = null;
+      img.effectsPreviewInFlight = false;
+      img.effectsPreviewFlyingSeq = null;
+      img.effectsHasPreviewed = false;
+      img.effectsQueuedDirect = false;
+      img.effectsMergePending = false;
       img.openFloatingOnCreated = null;
       img.pendingPaintTarget = null;
       img.pendingGradientTarget = null;
@@ -2427,6 +2728,15 @@ export function selectTool(tool: EditorTool): void {
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
   if (s.textDragBox) useImageStore.setState({ textDragBox: null });
   if (s.textEdit && tool !== 'text' && !commitTextEdit()) return;
+  if (s.shapeCreateDraft) useImageStore.setState({ shapeCreateDraft: null });
+  if (s.shapeHandleDraft) cancelShapeHandleDrag();
+  if (s.penHandleDraft) cancelPenHandleDrag();
+  if (s.penCreateDraft && tool !== 'vectorPen') commitPenCreateDraft();
+  if (s.penSelection && tool !== 'vectorPen') useImageStore.setState({ penSelection: null });
+  cancelLayerShapePreview();
+  sealLayerShape();
+  cancelLayerEffectsPreview();
+  sealLayerEffects();
   strokeCancel();
   cancelGradientDrag();
   cancelRetouchStream();
@@ -3828,7 +4138,11 @@ function pumpDeferredBatches(img: ImageRuntime): void {
               }
             : s.tag?.kind === 'textPreview'
               ? { step: s.step, tag: { kind: 'textPreview', gen: s.tag.gen, gateId } }
-              : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
+              : s.tag?.kind === 'shapePreview'
+                ? { step: s.step, tag: { kind: 'shapePreview', gen: s.tag.gen, gateId } }
+                : s.tag?.kind === 'effectsPreview'
+                  ? { step: s.step, tag: { kind: 'effectsPreview', gen: s.tag.gen, gateId } }
+                  : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
   );
   img.deferredInFlight = true;
   img.deferredActiveGateId = gateId;
@@ -3852,6 +4166,18 @@ function pumpDeferredBatches(img: ImageRuntime): void {
       s.tag.gen === img.textPreviewGen &&
       s.step.type !== 'cancelPreview',
   );
+  const hasCurrentShapePreview = taggedSteps.some(
+    (s) =>
+      s.tag?.kind === 'shapePreview' &&
+      s.tag.gen === img.shapePreviewGen &&
+      s.step.type !== 'cancelPreview',
+  );
+  const hasCurrentEffectsPreview = taggedSteps.some(
+    (s) =>
+      s.tag?.kind === 'effectsPreview' &&
+      s.tag.gen === img.effectsPreviewGen &&
+      s.step.type !== 'cancelPreview',
+  );
   if (ok) {
     if (hasCurrentFreeTransformPreview) {
       img.freeTransformQueuedDirect = true;
@@ -3861,6 +4187,12 @@ function pumpDeferredBatches(img: ImageRuntime): void {
     }
     if (hasCurrentTextPreview) {
       img.textQueuedDirect = true;
+    }
+    if (hasCurrentShapePreview) {
+      img.shapeQueuedDirect = true;
+    }
+    if (hasCurrentEffectsPreview) {
+      img.effectsQueuedDirect = true;
     }
   } else {
     if (hasCurrentFreeTransformPreview) {
@@ -3874,6 +4206,14 @@ function pumpDeferredBatches(img: ImageRuntime): void {
     if (hasCurrentTextPreview) {
       img.textPreviewInFlight = false;
       img.textPreviewFlyingSeq = null;
+    }
+    if (hasCurrentShapePreview) {
+      img.shapePreviewInFlight = false;
+      img.shapePreviewFlyingSeq = null;
+    }
+    if (hasCurrentEffectsPreview) {
+      img.effectsPreviewInFlight = false;
+      img.effectsPreviewFlyingSeq = null;
     }
     for (const s of next.steps) {
       if (s.tag?.kind === 'overlay') {
@@ -4605,12 +4945,17 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
   const shouldCommitTextEdit = Boolean(
     s.textEdit && (s.textEdit.isNew || s.textEdit.layerId !== id),
   );
+  const shouldCommitPenDraft = Boolean(
+    s.penCreateDraft &&
+    (s.penCreateDraft.targetLayerId === null || s.penCreateDraft.targetLayerId !== id),
+  );
 
   if (
     prev === id &&
     sameMulti &&
     (id !== null || s.backgroundSelected === isLayerDocument(s.view?.layers)) &&
-    !shouldCommitTextEdit
+    !shouldCommitTextEdit &&
+    !shouldCommitPenDraft
   ) {
     // すでに選択中の調整レイヤー行を（× / Esc で閉じた後に）再クリックしたときは案 L4 編集面を再オープン
     if (canAutoOpenAdjust && s.floatingEditor === null) {
@@ -4633,6 +4978,17 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     cancelLayerTextPreview();
     sealLayerText();
   }
+  if (s.shapeCreateDraft) useImageStore.setState({ shapeCreateDraft: null });
+  if (s.shapeHandleDraft) cancelShapeHandleDrag();
+  if (s.penHandleDraft) cancelPenHandleDrag();
+  if (shouldCommitPenDraft) commitPenCreateDraft();
+  if (s.penSelection && s.penSelection.layerId !== id) {
+    useImageStore.setState({ penSelection: null });
+  }
+  cancelLayerShapePreview();
+  sealLayerShape();
+  cancelLayerEffectsPreview();
+  sealLayerEffects();
   const img = live();
   if (img) {
     img.transformCommitSeq++;
@@ -4733,18 +5089,35 @@ export function selectLayerWithModifiers(
     const shouldCommitTextEdit = Boolean(
       s.textEdit && (s.textEdit.isNew || s.textEdit.layerId !== nextPrimary),
     );
+    const shouldCommitPenDraft = Boolean(
+      s.penCreateDraft &&
+      (s.penCreateDraft.targetLayerId === null || s.penCreateDraft.targetLayerId !== nextPrimary),
+    );
     const unchanged =
       !s.backgroundSelected &&
       s.selectedLayerId === nextPrimary &&
       s.selectedLayerIds.length === nextIds.length &&
       s.selectedLayerIds.every((v, i) => v === nextIds[i]);
-    if (unchanged && !shouldCommitTextEdit) return;
+    if (unchanged && !shouldCommitTextEdit && !shouldCommitPenDraft) return;
     if (shouldCommitTextEdit && !commitTextEdit()) return;
     if (s.textDragBox) useImageStore.setState({ textDragBox: null });
     if (!useImageStore.getState().textEdit) {
       cancelLayerTextPreview();
       sealLayerText();
     }
+    if (s.shapeCreateDraft) useImageStore.setState({ shapeCreateDraft: null });
+    if (s.shapeHandleDraft) cancelShapeHandleDrag();
+    if (s.penHandleDraft) cancelPenHandleDrag();
+    if (shouldCommitPenDraft) {
+      commitPenCreateDraft();
+    }
+    if (s.penSelection && s.penSelection.layerId !== nextPrimary) {
+      useImageStore.setState({ penSelection: null });
+    }
+    cancelLayerShapePreview();
+    sealLayerShape();
+    cancelLayerEffectsPreview();
+    sealLayerEffects();
     strokeCancel();
     cancelGradientDrag();
     cancelRetouchStream();
@@ -4798,9 +5171,37 @@ export function openFloatingEditor(layerId: number, tab: FloatingEditorTab): voi
   if (s.textEdit && (s.textEdit.isNew || s.textEdit.layerId !== layerId) && !commitTextEdit()) {
     return;
   }
-  if (s.floatingEditor?.layerId !== layerId && !useImageStore.getState().textEdit) {
+  if (
+    s.penCreateDraft &&
+    (s.penCreateDraft.targetLayerId === null || s.penCreateDraft.targetLayerId !== layerId)
+  ) {
+    commitPenCreateDraft();
+  }
+  const switchingLayer = s.selectedLayerId !== layerId;
+  const switchingFloating = s.floatingEditor !== null && s.floatingEditor.layerId !== layerId;
+  if (switchingLayer) {
+    if (s.shapeCreateDraft) useImageStore.setState({ shapeCreateDraft: null });
+    if (s.shapeHandleDraft) cancelShapeHandleDrag();
+    if (s.penHandleDraft) cancelPenHandleDrag();
+    if (s.penSelection && s.penSelection.layerId !== layerId) {
+      useImageStore.setState({ penSelection: null });
+    }
+  }
+  if ((switchingLayer || switchingFloating) && !useImageStore.getState().textEdit) {
     cancelLayerTextPreview();
     sealLayerText();
+  }
+  if (
+    (switchingLayer || switchingFloating) &&
+    useImageStore.getState().shapeHandleDraft === null &&
+    useImageStore.getState().penHandleDraft === null
+  ) {
+    cancelLayerShapePreview();
+    sealLayerShape();
+  }
+  if (switchingLayer || switchingFloating) {
+    cancelLayerEffectsPreview();
+    sealLayerEffects();
   }
   const effectiveTab: FloatingEditorTab = tabs.includes(tab) ? tab : tabs[0]!;
   if (s.maskPaintMode && s.maskPaintMode.node !== layerId) stopMaskPaintMode();
@@ -4833,6 +5234,18 @@ export function setFloatingEditorTab(tab: FloatingEditorTab): void {
     if (s.maskPaintMode) stopMaskPaintMode();
     if (s.nodeMaskOverlay) clearNodeMaskOverlay();
   }
+  if (cur.tab === 'text' && s.textEdit === null) {
+    cancelLayerTextPreview();
+    sealLayerText();
+  }
+  if (cur.tab === 'shape' && s.shapeHandleDraft === null && s.penHandleDraft === null) {
+    cancelLayerShapePreview();
+    sealLayerShape();
+  }
+  if (cur.tab === 'effects') {
+    cancelLayerEffectsPreview();
+    sealLayerEffects();
+  }
   if (tab === 'adjust' && layer.opNode !== null) {
     useEditorStore.setState({ selected: layer.opNode, selectedBy: 'pointer' });
   }
@@ -4852,6 +5265,12 @@ export function closeFloatingEditor(): boolean {
     cancelLayerTextPreview();
   }
   sealLayerText();
+  if (s.shapeHandleDraft === null && s.penHandleDraft === null) {
+    cancelLayerShapePreview();
+  }
+  sealLayerShape();
+  cancelLayerEffectsPreview();
+  sealLayerEffects();
   useImageStore.setState({ floatingEditor: null });
   return true;
 }
@@ -8612,12 +9031,19 @@ export function commitTextEdit(): boolean {
       return true;
     }
     const fallbackIds = cur.fontItemIds.slice(1);
+    const groupOff = insertTargetGroupOffset(
+      useImageStore.getState().view?.layers,
+      cur.insertTarget,
+    );
     const step: EditStepDto = {
       type: 'addTextLayer',
       fontItemId: primaryFontId,
       fallbackFontItemIds: fallbackIds,
       params: serializeTextRenderParams(cur.params),
-      anchor: cur.anchor,
+      anchor: {
+        x: Math.round(cur.anchor.x) - groupOff.x,
+        y: Math.round(cur.anchor.y) - groupOff.y,
+      },
       target: cur.insertTarget,
       at: cur.insertAt,
       name: null,
@@ -8837,4 +9263,739 @@ export function applyFontSelection(
     return;
   }
   applyToLayer(useFontCatalogStore.getState().libraryFonts);
+}
+
+// ===== M25 段 6：図形 7 種・ベクターペン（3 次ベジェパス）・レイヤー効果単一スロット仮更新 =====
+
+function removeDeferredShapePreviews(img: ImageRuntime, gen?: number): void {
+  if (img.deferredBatches.length === 0) return;
+  img.deferredBatches = img.deferredBatches.filter(
+    (b) =>
+      !b.steps.some(
+        (s) => s.tag?.kind === 'shapePreview' && (gen === undefined || s.tag.gen === gen),
+      ),
+  );
+}
+
+function flushShapePreview(img: ImageRuntime): void {
+  if (img.shapePreviewInFlight) return;
+  const slot = img.pendingShapePreview;
+  if (!slot || slot.gen !== img.shapePreviewGen) {
+    img.pendingShapePreview = null;
+    return;
+  }
+  img.pendingShapePreview = null;
+  const wasDeferred = isRetouchGateActive(img);
+  img.shapeHasPreviewed = true;
+  if (!wasDeferred) {
+    img.shapePreviewInFlight = true;
+  }
+  const ok = img.ctx.send([{ step: slot.step, tag: { kind: 'shapePreview', gen: slot.gen } }]);
+  if (!ok) {
+    img.shapePreviewInFlight = false;
+  } else if (!wasDeferred) {
+    img.shapeQueuedDirect = true;
+  }
+}
+
+function clearShapePreviewRuntime(img: ImageRuntime, sendCancelIfNeeded: boolean): void {
+  const prevGen = img.shapePreviewGen;
+  img.shapePreviewGen++;
+  img.pendingShapePreview = null;
+  img.shapePreviewInFlight = false;
+  img.shapePreviewFlyingSeq = null;
+  removeDeferredShapePreviews(img, prevGen);
+  const shouldCancel = sendCancelIfNeeded && img.shapeQueuedDirect;
+  img.shapeHasPreviewed = false;
+  img.shapeQueuedDirect = false;
+  if (shouldCancel) {
+    img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+  }
+}
+
+function removeDeferredEffectsPreviews(img: ImageRuntime, gen?: number): void {
+  if (img.deferredBatches.length === 0) return;
+  img.deferredBatches = img.deferredBatches.filter(
+    (b) =>
+      !b.steps.some(
+        (s) => s.tag?.kind === 'effectsPreview' && (gen === undefined || s.tag.gen === gen),
+      ),
+  );
+}
+
+function flushEffectsPreview(img: ImageRuntime): void {
+  if (img.effectsPreviewInFlight) return;
+  const slot = img.pendingEffectsPreview;
+  if (!slot || slot.gen !== img.effectsPreviewGen) {
+    img.pendingEffectsPreview = null;
+    return;
+  }
+  img.pendingEffectsPreview = null;
+  const wasDeferred = isRetouchGateActive(img);
+  img.effectsHasPreviewed = true;
+  if (!wasDeferred) {
+    img.effectsPreviewInFlight = true;
+  }
+  const ok = img.ctx.send([{ step: slot.step, tag: { kind: 'effectsPreview', gen: slot.gen } }]);
+  if (!ok) {
+    img.effectsPreviewInFlight = false;
+  } else if (!wasDeferred) {
+    img.effectsQueuedDirect = true;
+  }
+}
+
+function clearEffectsPreviewRuntime(img: ImageRuntime, sendCancelIfNeeded: boolean): void {
+  const prevGen = img.effectsPreviewGen;
+  img.effectsPreviewGen++;
+  img.pendingEffectsPreview = null;
+  img.effectsPreviewInFlight = false;
+  img.effectsPreviewFlyingSeq = null;
+  removeDeferredEffectsPreviews(img, prevGen);
+  const shouldCancel = sendCancelIfNeeded && img.effectsQueuedDirect;
+  img.effectsHasPreviewed = false;
+  img.effectsQueuedDirect = false;
+  if (shouldCancel) {
+    img.ctx.send([{ step: { type: 'cancelPreview' } }]);
+  }
+}
+
+/** `buildDefaultShapeParams` へ渡せる図形ツール既定値の抜粋型。 */
+export interface ShapeToolDefaults {
+  shapeFillKind: 'none' | 'solid' | 'linearGradient' | 'radialGradient';
+  shapeFillColor: readonly [number, number, number, number];
+  shapeStrokeWidth: number;
+  shapeStrokeColor: readonly [number, number, number, number];
+  shapeStrokeAlign: 'center' | 'inside' | 'outside';
+  shapeStrokeCap: 'butt' | 'round' | 'square';
+  shapeStrokeJoin: 'miter' | 'round' | 'bevel';
+  shapeStrokeMiterLimit: number;
+  shapeStrokeDash: readonly number[];
+  shapeStrokeDashOffset: number;
+}
+
+/** 現在の `toolStore`（または明示既定値）から新規 `ShapeRenderParams` を組み立てる。 */
+export function buildDefaultShapeParams(
+  shape: ShapeKindParam,
+  opts?: { forceVisibleStroke?: boolean },
+  defaults?: ShapeToolDefaults,
+): ShapeRenderParams {
+  const tools = defaults ?? useToolStore.getState();
+  const baseColor: [number, number, number, number] = [...tools.shapeFillColor];
+  let fill: VectorFillParams;
+  if (shape.kind === 'line') {
+    fill = { kind: 'none' };
+  } else if (tools.shapeFillKind === 'none') {
+    fill = { kind: 'none' };
+  } else if (tools.shapeFillKind === 'linearGradient') {
+    fill = {
+      kind: 'linearGradient',
+      start: [0, 0],
+      end: [1, 1],
+      stops: defaultVectorGradientStops(baseColor),
+    };
+  } else if (tools.shapeFillKind === 'radialGradient') {
+    fill = {
+      kind: 'radialGradient',
+      center: [0.5, 0.5],
+      edge: [1, 0.5],
+      stops: defaultVectorGradientStops(baseColor),
+    };
+  } else {
+    fill = { kind: 'solid', color: baseColor };
+  }
+  const effectiveStrokeWidth =
+    opts?.forceVisibleStroke && tools.shapeStrokeWidth <= 0 ? 2 : tools.shapeStrokeWidth;
+  const stroke =
+    effectiveStrokeWidth > 0
+      ? {
+          color: [...tools.shapeStrokeColor] as [number, number, number, number],
+          width: effectiveStrokeWidth,
+          align: tools.shapeStrokeAlign,
+          cap: tools.shapeStrokeCap,
+          join: tools.shapeStrokeJoin,
+          miterLimit: tools.shapeStrokeMiterLimit,
+          dash: [...tools.shapeStrokeDash],
+          dashOffset: tools.shapeStrokeDashOffset,
+        }
+      : null;
+  return { shape, fill, stroke };
+}
+
+/** 図形 7 種ツールのドラッグ作成プレビュー状態を更新する。 */
+export function setShapeCreateDraft(draft: ShapeCreateDraft | null): void {
+  useImageStore.setState({ shapeCreateDraft: draft });
+}
+
+/** 図形 7 種ツールのドラッグ作成プレビューをキャンセルする。 */
+export function cancelShapeCreateDraft(): boolean {
+  if (useImageStore.getState().shapeCreateDraft === null) return false;
+  useImageStore.setState({ shapeCreateDraft: null });
+  return true;
+}
+
+/**
+ * 挿入先鎖が移動済み `IsolatedGroup`（またはその配下の通過グループ・クリッピング鎖）のとき、
+ * Rust `add_shape_layer` のローカル座標系へ変換するためにキャンバス座標から減算すべき累積本体オフセットを返す（M25 段 6 C2）。
+ */
+function insertTargetGroupOffset(
+  layers: EditLayerTreeDto | null | undefined,
+  target: EditChainTargetDto,
+): EditPointDto {
+  if (!layers || target.type === 'root') return { x: 0, y: 0 };
+  if (target.type === 'group') {
+    const group = findLayer(layers, target.node);
+    if (!group) return { x: 0, y: 0 };
+    const anc = ancestorIsolatedGroupInfo(layers, group);
+    if (group.kind === 'isolatedGroup') {
+      const body = layerBodyOffset(group);
+      return { x: body.x + anc.offsetX, y: body.y + anc.offsetY };
+    }
+    return { x: anc.offsetX, y: anc.offsetY };
+  }
+  const base = findLayer(layers, target.node);
+  if (!base) return { x: 0, y: 0 };
+  const anc = ancestorIsolatedGroupInfo(layers, base);
+  return { x: anc.offsetX, y: anc.offsetY };
+}
+
+/** 図形ドラッグ完了時に `Step::AddShapeLayer` を 1 Undo 手で追加し、L4 `図形` タブを自動オープンする。 */
+export function addShapeLayerFromDrag(params: ShapeRenderParams, anchor: EditPointDto): boolean {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return false;
+  const s = useImageStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.text.vectorFramesUnavailable);
+    return false;
+  }
+  const ins = insertTargetAboveLayer(s.view?.layers, s.selectedLayerId, s.backgroundSelected);
+  const groupOff = insertTargetGroupOffset(s.view?.layers, ins.target);
+  const step: EditStepDto = {
+    type: 'addShapeLayer',
+    params: serializeShapeRenderParams(params),
+    anchor: {
+      x: Math.round(anchor.x) - groupOff.x,
+      y: Math.round(anchor.y) - groupOff.y,
+    },
+    target: ins.target,
+    at: ins.at,
+    name: null,
+  };
+  useImageStore.setState({ shapeCreateDraft: null });
+  img.openFloatingOnCreated = 'shape';
+  return img.ctx.push([{ step }], { selectCreated: true });
+}
+
+/** 既存図形レイヤーのキャンバス上ハンドルドラッグ中のローカル仮状態を更新する。 */
+export function setShapeHandleDraft(draft: ShapeHandleDraft | null): void {
+  useImageStore.setState({ shapeHandleDraft: draft });
+}
+
+/** 既存図形レイヤーのキャンバス上ハンドルドラッグをロールバックし `cancelPreview` する。 */
+export function cancelShapeHandleDrag(): boolean {
+  if (useImageStore.getState().shapeHandleDraft === null) return false;
+  useImageStore.setState({ shapeHandleDraft: null });
+  cancelLayerShapePreview();
+  return true;
+}
+
+/** 図形レイヤーの単一スロット仮更新（`UpdateShapeLayer(preview)`）を送出する。 */
+export function previewLayerShape(
+  layerId: number,
+  params: ShapeRenderParams,
+  anchorDelta: EditPointDto | null = null,
+): void {
+  const img = opened();
+  if (!img) return;
+  const step: EditStepDto = {
+    type: 'updateShapeLayer',
+    layer: layerId,
+    params: serializeShapeRenderParams(params),
+    ...(anchorDelta && (anchorDelta.x !== 0 || anchorDelta.y !== 0)
+      ? { anchorDelta: { x: Math.round(anchorDelta.x), y: Math.round(anchorDelta.y) } }
+      : {}),
+    commitMode: 'preview',
+  };
+  img.pendingShapePreview = { step, gen: img.shapePreviewGen };
+  flushShapePreview(img);
+}
+
+/** 図形レイヤーの確定／`merge` 更新（`UpdateShapeLayer`）を送出し、投入 ticket を返す。 */
+export function commitLayerShape(
+  layerId: number,
+  params: ShapeRenderParams,
+  anchorDelta: EditPointDto | null = null,
+  commitMode: 'merge' | 'step' = 'step',
+): number | null {
+  const img = opened();
+  if (!img) return null;
+  clearShapePreviewRuntime(img, false);
+  const step: EditStepDto = {
+    type: 'updateShapeLayer',
+    layer: layerId,
+    params: serializeShapeRenderParams(params),
+    ...(anchorDelta && (anchorDelta.x !== 0 || anchorDelta.y !== 0)
+      ? { anchorDelta: { x: Math.round(anchorDelta.x), y: Math.round(anchorDelta.y) } }
+      : {}),
+    commitMode,
+  };
+  const ok = img.ctx.push([{ step }]);
+  img.shapeMergePending = ok && commitMode === 'merge';
+  return ok ? img.ctx.pushedCount() : null;
+}
+
+/** 図形レイヤーの未確定仮更新を中止する。 */
+export function cancelLayerShapePreview(): boolean {
+  const img = live();
+  if (!img) return false;
+  if (!img.shapeHasPreviewed && img.pendingShapePreview === null) return false;
+  clearShapePreviewRuntime(img, true);
+  img.ctx.syncPending();
+  return true;
+}
+
+/** 図形レイヤーの未封印 `merge` まとめを閉じる。 */
+export function sealLayerShape(): void {
+  const img = opened();
+  if (!img || !img.shapeMergePending) return;
+  img.shapeMergePending = false;
+  img.ctx.send([{ step: { type: 'seal' } }]);
+}
+
+/** 選択中または指定の図形レイヤーを 1 Undo 手で 3 次ベジェパスへ変換する（`Step::ConvertShapeToPath`）。 */
+export function convertSelectedShapeToPath(targetLayerId?: number): boolean {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return false;
+  const s = useImageStore.getState();
+  const lid = targetLayerId ?? s.selectedLayerId;
+  const layer = findLayer(s.view?.layers, lid);
+  if (!layer || layer.kind !== 'shape' || layer.shapeNode == null) return false;
+  if (s.view?.layers && isEffectivelyLocked(s.view.layers, layer)) {
+    notify(t.vectorShape.lockedBlocked);
+    return false;
+  }
+  const currentParams = parseShapeRenderParams(es.doc.nodes[layer.shapeNode]?.params);
+  if (currentParams.shape.kind === 'path') return false;
+  if (s.shapeHandleDraft) useImageStore.setState({ shapeHandleDraft: null });
+  clearShapePreviewRuntime(img, false);
+  sealLayerShape();
+  const ok = img.ctx.push([{ step: { type: 'convertShapeToPath', layer: layer.id } }]);
+  if (ok) {
+    notify(t.vectorShape.convertedToPathNotice);
+  }
+  return ok;
+}
+
+/** ベクターペンの選択中アンカー点を設定する。 */
+export function setPenSelection(selection: VectorPenSelection | null): void {
+  useImageStore.setState({ penSelection: selection });
+}
+
+/** ベクターペンの新規パス作成（または既存パスへの新規サブパス追加）ドラフトを開始する。 */
+export function startPenCreateDraft(draft: VectorPenCreateDraft): void {
+  useImageStore.setState({
+    penCreateDraft: draft,
+    penSelection:
+      draft.selectedNode !== null
+        ? {
+            layerId: draft.targetLayerId,
+            subpathIndex: draft.activeSubpath,
+            nodeIndex: draft.selectedNode,
+          }
+        : null,
+  });
+}
+
+/** ベクターペン作成ドラフトを更新する。 */
+export function updatePenCreateDraft(
+  updater: (prev: VectorPenCreateDraft) => VectorPenCreateDraft | null,
+): void {
+  const cur = useImageStore.getState().penCreateDraft;
+  if (!cur) return;
+  const next = updater(cur);
+  useImageStore.setState({
+    penCreateDraft: next,
+    penSelection:
+      next && next.selectedNode !== null
+        ? {
+            layerId: next.targetLayerId,
+            subpathIndex: next.activeSubpath,
+            nodeIndex: next.selectedNode,
+          }
+        : null,
+  });
+}
+
+/** ベクターペン作成ドラフトを確定する（2 点未満の未成立時はゴミを残さずクリーン破棄）。 */
+export function commitPenCreateDraft(): boolean {
+  const s = useImageStore.getState();
+  const draft = s.penCreateDraft;
+  if (!draft) return false;
+  const img = opened();
+  const es = useEditorStore.getState();
+  useImageStore.setState({ penCreateDraft: null, penSelection: null });
+  if (!img || es.phase !== 'open' || draft.params.shape.kind !== 'path') return true;
+
+  if (draft.targetLayerId === null) {
+    const nonEmpty = draft.params.shape.path.subpaths.filter((sp) => sp.nodes.length >= 2);
+    if (nonEmpty.length === 0) return true;
+    const finalParams: ShapeRenderParams = {
+      ...cloneShapeRenderParams(draft.params),
+      shape: {
+        kind: 'path',
+        path: { fillRule: draft.params.shape.path.fillRule, subpaths: nonEmpty },
+      },
+    };
+    const groupOff = insertTargetGroupOffset(s.view?.layers, draft.insertTarget);
+    const step: EditStepDto = {
+      type: 'addShapeLayer',
+      params: serializeShapeRenderParams(finalParams),
+      anchor: {
+        x: Math.round(draft.anchor.x) - groupOff.x,
+        y: Math.round(draft.anchor.y) - groupOff.y,
+      },
+      target: draft.insertTarget,
+      at: draft.insertAt,
+      name: null,
+    };
+    img.openFloatingOnCreated = 'shape';
+    return img.ctx.push([{ step }], { selectCreated: true });
+  }
+
+  // 既存 path レイヤーへ新規サブパスを追加
+  const layer = findLayer(s.view?.layers, draft.targetLayerId);
+  if (!layer || layer.kind !== 'shape' || layer.shapeNode == null) return true;
+  if (s.view?.layers && isEffectivelyLocked(s.view.layers, layer)) return true;
+  const addedSp = draft.params.shape.path.subpaths[draft.activeSubpath];
+  if (!addedSp || addedSp.nodes.length < 2) return true;
+  const existing = parseShapeRenderParams(es.doc.nodes[layer.shapeNode]?.params);
+  if (existing.shape.kind !== 'path') return true;
+  const nextParams: ShapeRenderParams = {
+    ...cloneShapeRenderParams(draft.params),
+    shape: {
+      kind: 'path',
+      path: {
+        fillRule: draft.params.shape.path.fillRule,
+        subpaths: [...existing.shape.path.subpaths, addedSp],
+      },
+    },
+  };
+  return commitLayerShape(layer.id, nextParams, null, 'step') !== null;
+}
+
+/** ベクターペン作成ドラフトを 0 IPC で破棄する。 */
+export function cancelPenCreateDraft(): boolean {
+  if (useImageStore.getState().penCreateDraft === null) return false;
+  useImageStore.setState({ penCreateDraft: null, penSelection: null });
+  return true;
+}
+
+/** 既存 `path` レイヤーのアンカー／接線ハンドルドラッグ中の仮状態を更新する。 */
+export function setPenHandleDraft(draft: VectorPenHandleDraft | null): void {
+  useImageStore.setState({ penHandleDraft: draft });
+}
+
+/** 既存 `path` レイヤーのアンカー／接線ハンドルドラッグを中止し `cancelPreview` する。 */
+export function cancelPenHandleDrag(): boolean {
+  if (useImageStore.getState().penHandleDraft === null) return false;
+  useImageStore.setState({ penHandleDraft: null });
+  cancelLayerShapePreview();
+  return true;
+}
+
+/** 既存 `path` レイヤーへ新しいサブパスを描き始める。 */
+export function startPenNewSubpathOnLayer(layerId: number): boolean {
+  const s = useImageStore.getState();
+  if (s.penCreateDraft?.targetLayerId === layerId) {
+    if (useToolStore.getState().tool !== 'vectorPen') {
+      useToolStore.getState().setTool('vectorPen');
+    }
+    return true;
+  }
+  if (s.penCreateDraft !== null) {
+    commitPenCreateDraft();
+  }
+  const sNow = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const layers = sNow.view?.layers;
+  const layer = findLayer(layers, layerId);
+  if (!layer || layer.kind !== 'shape' || layer.shapeNode == null) return false;
+  if (hasVectorCanvasTransform(layers, layer)) return false;
+  if (layers && isEffectivelyLocked(layers, layer)) {
+    notify(t.vectorShape.lockedBlocked);
+    return false;
+  }
+  const existing = parseShapeRenderParams(es.doc.nodes[layer.shapeNode]?.params);
+  if (existing.shape.kind !== 'path') return false;
+  const anchor = shapeCanvasAnchor(layers, layer);
+  const nextSubpaths = [...existing.shape.path.subpaths, { closed: false, nodes: [] }];
+  const draftParams: ShapeRenderParams = {
+    ...cloneShapeRenderParams(existing),
+    shape: {
+      kind: 'path',
+      path: { fillRule: existing.shape.path.fillRule, subpaths: nextSubpaths },
+    },
+  };
+  if (useToolStore.getState().tool !== 'vectorPen') {
+    selectTool('vectorPen');
+  }
+  startPenCreateDraft({
+    targetLayerId: layer.id,
+    anchor,
+    insertTarget: layer.chain,
+    insertAt: layer.indexInChain,
+    params: draftParams,
+    activeSubpath: nextSubpaths.length - 1,
+    selectedNode: null,
+  });
+  return true;
+}
+
+/**
+ * ベクターペン（`P`）で選択中のアンカー点を削除する（`⌫` キーおよび詳細ポップオーバー共用）。
+ * 対象がある間は常に `true` を返し、レイヤー削除へ誤爆させない。
+ */
+export function deleteSelectedPenAnchor(): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.penHandleDraft !== null) {
+    cancelPenHandleDrag();
+    return true;
+  }
+  const draft = s.penCreateDraft;
+  if (draft && draft.params.shape.kind === 'path') {
+    const sp = draft.params.shape.path.subpaths[draft.activeSubpath];
+    if (!sp || sp.nodes.length === 0) {
+      cancelPenCreateDraft();
+      return true;
+    }
+    const idx =
+      draft.selectedNode !== null && draft.selectedNode >= 0 && draft.selectedNode < sp.nodes.length
+        ? draft.selectedNode
+        : sp.nodes.length - 1;
+    const nextNodes = sp.nodes.filter((_, i) => i !== idx);
+    if (nextNodes.length === 0) {
+      cancelPenCreateDraft();
+      return true;
+    }
+    const nextSubpaths = draft.params.shape.path.subpaths.map((sub, si) =>
+      si === draft.activeSubpath ? { ...sub, nodes: nextNodes } : sub,
+    );
+    const nextSel = Math.min(idx, nextNodes.length - 1);
+    startPenCreateDraft({
+      ...draft,
+      params: {
+        ...draft.params,
+        shape: {
+          kind: 'path',
+          path: { ...draft.params.shape.path, subpaths: nextSubpaths },
+        },
+      },
+      selectedNode: nextSel,
+    });
+    return true;
+  }
+
+  const sel = s.penSelection;
+  if (!sel || sel.layerId === null) return false;
+  const layers = s.view?.layers;
+  const layer = findLayer(layers, sel.layerId);
+  if (
+    !layer ||
+    layer.id !== s.selectedLayerId ||
+    layer.kind !== 'shape' ||
+    layer.shapeNode == null ||
+    hasVectorCanvasTransform(layers, layer)
+  ) {
+    return false;
+  }
+  if (layers && isEffectivelyLocked(layers, layer)) {
+    notify(t.vectorShape.lockedBlocked);
+    return true;
+  }
+  const existing = parseShapeRenderParams(es.doc.nodes[layer.shapeNode]?.params);
+  if (existing.shape.kind !== 'path') {
+    useImageStore.setState({ penSelection: null });
+    return false;
+  }
+  const curPath = existing.shape.path;
+  const sp = curPath.subpaths[sel.subpathIndex];
+  if (!sp || sel.nodeIndex < 0 || sel.nodeIndex >= sp.nodes.length) {
+    useImageStore.setState({ penSelection: null });
+    return true;
+  }
+
+  // 1 点孤立サブパスを作らないよう nodes.length >= 2 のサブパスのみ残す（M25 段 6 M1）
+  const nextSubpaths = curPath.subpaths
+    .map((sub, si) =>
+      si === sel.subpathIndex
+        ? { ...sub, nodes: sub.nodes.filter((_, ni) => ni !== sel.nodeIndex) }
+        : sub,
+    )
+    .filter((sub) => sub.nodes.length >= 2);
+  if (nextSubpaths.length === 0) {
+    notify(t.vectorShape.deleteAnchorMinNotice);
+    return true;
+  }
+  const nextPath: VectorPathParam = { fillRule: curPath.fillRule, subpaths: nextSubpaths };
+
+  const nextSubIdx = Math.min(sel.subpathIndex, nextSubpaths.length - 1);
+  const nextSp = nextSubpaths[nextSubIdx];
+  const nextNodeIdx = nextSp ? Math.min(sel.nodeIndex, nextSp.nodes.length - 1) : 0;
+  useImageStore.setState({
+    penSelection: nextSp
+      ? { layerId: layer.id, subpathIndex: nextSubIdx, nodeIndex: nextNodeIdx }
+      : null,
+  });
+  const nextParams: ShapeRenderParams = {
+    ...cloneShapeRenderParams(existing),
+    shape: { kind: 'path', path: nextPath },
+  };
+  commitLayerShape(layer.id, nextParams, null, 'step');
+  return true;
+}
+
+/** アクティブなベクターパスの開閉状態（`closed`）を切り替える（新規ドラフトまたは選択中既存 `path` レイヤー）。 */
+export function togglePenSubpathClosed(): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const draft = s.penCreateDraft;
+  if (draft && draft.params.shape.kind === 'path') {
+    const sp = draft.params.shape.path.subpaths[draft.activeSubpath];
+    if (!sp || sp.nodes.length < 2) return false;
+    const nextClosed = !sp.closed;
+    const nextSubpaths = draft.params.shape.path.subpaths.map((sub, si) =>
+      si === draft.activeSubpath ? { ...sub, closed: nextClosed } : sub,
+    );
+    startPenCreateDraft({
+      ...draft,
+      params: {
+        ...draft.params,
+        shape: {
+          kind: 'path',
+          path: { ...draft.params.shape.path, subpaths: nextSubpaths },
+        },
+      },
+    });
+    if (nextClosed) {
+      return commitPenCreateDraft();
+    }
+    return true;
+  }
+
+  const layers = s.view?.layers;
+  const layer = findLayer(layers, s.selectedLayerId);
+  if (!layer || layer.kind !== 'shape' || layer.shapeNode == null) return false;
+  if (layers && isEffectivelyLocked(layers, layer)) {
+    notify(t.vectorShape.lockedBlocked);
+    return false;
+  }
+  const existing = parseShapeRenderParams(es.doc.nodes[layer.shapeNode]?.params);
+  if (existing.shape.kind !== 'path' || existing.shape.path.subpaths.length === 0) return false;
+  const subIdx =
+    s.penSelection &&
+    s.penSelection.layerId === layer.id &&
+    s.penSelection.subpathIndex < existing.shape.path.subpaths.length
+      ? s.penSelection.subpathIndex
+      : 0;
+  const sp = existing.shape.path.subpaths[subIdx];
+  if (!sp || sp.nodes.length < 2) return false;
+  const nextSubpaths = existing.shape.path.subpaths.map((sub, si) =>
+    si === subIdx ? { ...sub, closed: !sub.closed } : sub,
+  );
+  const nextParams: ShapeRenderParams = {
+    ...cloneShapeRenderParams(existing),
+    shape: {
+      kind: 'path',
+      path: { ...existing.shape.path, subpaths: nextSubpaths },
+    },
+  };
+  return commitLayerShape(layer.id, nextParams, null, 'step') !== null;
+}
+
+/** レイヤー効果の単一スロット仮更新（`SetLayerEffects(preview)`）を送出する。 */
+export function previewLayerEffects(layerId: number, params: LayerEffectsParams): void {
+  const img = opened();
+  if (!img) return;
+  const step: EditStepDto = {
+    type: 'setLayerEffects',
+    layer: layerId,
+    params: serializeLayerEffectsParams(params),
+    commitMode: 'preview',
+  };
+  img.pendingEffectsPreview = { step, gen: img.effectsPreviewGen };
+  flushEffectsPreview(img);
+}
+
+/** レイヤー効果の確定／`merge` 更新（`SetLayerEffects`）を送出し、投入 ticket を返す。 */
+export function commitLayerEffects(
+  layerId: number,
+  params: LayerEffectsParams,
+  commitMode: 'merge' | 'step' = 'step',
+): number | null {
+  const img = opened();
+  if (!img) return null;
+  clearEffectsPreviewRuntime(img, false);
+  const step: EditStepDto = {
+    type: 'setLayerEffects',
+    layer: layerId,
+    params: serializeLayerEffectsParams(params),
+    commitMode,
+  };
+  const ok = img.ctx.push([{ step }]);
+  img.effectsMergePending = ok && commitMode === 'merge';
+  return ok ? img.ctx.pushedCount() : null;
+}
+
+/** レイヤー効果の未確定仮更新を中止する。 */
+export function cancelLayerEffectsPreview(): boolean {
+  const img = live();
+  if (!img) return false;
+  if (!img.effectsHasPreviewed && img.pendingEffectsPreview === null) return false;
+  clearEffectsPreviewRuntime(img, true);
+  img.ctx.syncPending();
+  return true;
+}
+
+/** レイヤー効果の未封印 `merge` まとめを閉じる。 */
+export function sealLayerEffects(): void {
+  const img = opened();
+  if (!img || !img.effectsMergePending) return;
+  img.effectsMergePending = false;
+  img.ctx.send([{ step: { type: 'seal' } }]);
+}
+
+/** 選択レイヤーの `layer.effects` ノードを 1 手 Undo で撤去する（`Step::RemoveLayerEffects`）。 */
+export function removeLayerEffectsFromLayer(layerId: number): boolean {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return false;
+  const s = useImageStore.getState();
+  const layer = findLayer(s.view?.layers, layerId);
+  if (!layer || layer.effectsNode == null) return false;
+  if (s.view?.layers && isEffectivelyLocked(s.view.layers, layer)) {
+    notify(t.effects.lockedBlocked);
+    return false;
+  }
+  clearEffectsPreviewRuntime(img, false);
+  sealLayerEffects();
+  return img.ctx.push([{ step: { type: 'removeLayerEffects', layer: layer.id } }]);
+}
+
+/** レイヤーパネル下部 `.addBar` の `［fx］` ボタン押下時のハンドラ（対象外種別は案内トースト表示）。 */
+export function openLayerEffectsForSelected(): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) return;
+  const layer = findLayer(s.view?.layers, s.selectedLayerId);
+  if (!layer || layer.kind === 'adjustment' || layer.kind === 'passThroughGroup') {
+    notify(t.text.effectsUnsupportedNotice);
+    return;
+  }
+  if (s.floatingEditor?.layerId === layer.id && s.floatingEditor.tab === 'effects') {
+    closeFloatingEditor();
+    return;
+  }
+  openFloatingEditor(layer.id, 'effects');
 }

@@ -5474,12 +5474,13 @@ pub(in crate::edit::editor) fn add_shape_layer(
     commit_graph_replace(editor, st, g, vec![blend_id])
 }
 
-/// `Step::UpdateShapeLayer`：図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償。M25 段 4）。
+/// `Step::UpdateShapeLayer`：図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償＋任意アンカー移動差分。M25 段 4・段 6）。
 pub(in crate::edit::editor) fn update_shape_layer(
     editor: &Editor,
     st: &mut State,
     layer_id: NodeId,
     params_json: Json,
+    anchor_delta: Option<IPoint>,
     mode: HandleMode,
 ) -> Result<Vec<NodeId>, EditorError> {
     if st.audio.is_some() {
@@ -5539,14 +5540,27 @@ pub(in crate::edit::editor) fn update_shape_layer(
                 .map_err(|e| EditorError::Failed(format!("stroke を直列化できません: {e}")))?,
         },
     ];
-    if !layer.has_branch_transform() {
-        let dx = next_b
+    let has_nonzero_delta = anchor_delta.is_some_and(|d| d.x != 0 || d.y != 0);
+    if layer.has_branch_transform() {
+        if has_nonzero_delta {
+            return Err(invalid(
+                "下流に変形がある図形レイヤーではアンカー移動（anchor_delta）を指定できません",
+            ));
+        }
+    } else {
+        let origin_dx = next_b
             .origin_x
             .checked_sub(prev_b.origin_x)
             .ok_or_else(|| invalid("図形原点差分 X があふれます"))?;
-        let dy = next_b
+        let origin_dy = next_b
             .origin_y
             .checked_sub(prev_b.origin_y)
+            .ok_or_else(|| invalid("図形原点差分 Y があふれます"))?;
+        let dx = origin_dx
+            .checked_add(anchor_delta.map_or(0, |d| d.x))
+            .ok_or_else(|| invalid("図形原点差分 X があふれます"))?;
+        let dy = origin_dy
+            .checked_add(anchor_delta.map_or(0, |d| d.y))
             .ok_or_else(|| invalid("図形原点差分 Y があふれます"))?;
         if dx != 0 || dy != 0 {
             let next_offset = checked_offset_add(layer.offset, dx, dy)?;

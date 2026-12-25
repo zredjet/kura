@@ -859,11 +859,14 @@ pub enum EditStepDto {
         #[specta(optional)]
         name: Option<String>,
     },
-    /// 図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償。M25 段 4）。
+    /// 図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償＋任意アンカー移動差分。M25 段 4・段 6）。
     UpdateShapeLayer {
         layer: u32,
         #[specta(type = JsonValue)]
         params: serde_json::Value,
+        #[serde(default)]
+        #[specta(optional)]
+        anchor_delta: Option<EditPointDto>,
         #[serde(default = "default_handle_step")]
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
@@ -1685,10 +1688,12 @@ impl TryFrom<EditStepDto> for Step {
             EditStepDto::UpdateShapeLayer {
                 layer,
                 params,
+                anchor_delta,
                 commit_mode,
             } => Self::UpdateShapeLayer {
                 layer: NodeId(layer),
                 params,
+                anchor_delta: anchor_delta.map(|p| kura_engine::geom::IPoint { x: p.x, y: p.y }),
                 commit_mode: commit_mode.into(),
             },
             EditStepDto::ConvertShapeToPath { layer } => Self::ConvertShapeToPath {
