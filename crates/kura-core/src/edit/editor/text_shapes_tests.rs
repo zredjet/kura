@@ -2308,3 +2308,167 @@ fn e89_9_text_layer_draft_save_reopen_and_unreferenced_zero() {
     discard_draft(&env.env(), img_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+/// E90-2（`kura-core` 独立ライブラリ間）：OS フォント列挙を一切呼ばず、2 つの独立ライブラリへ
+/// 同一写真と固定素材フォント（ライブラリ A は Standard TTF、ライブラリ B は同一 SFNT の WOFF 1.0＋
+/// 可変フォント＋補助フォント）を取り込み、横書き（可変軸＋フォールバック）＋縦書き＋図形＋4 種同時
+/// レイヤー効果の文書を保存したとき、書き出し PNG が 1 バイトまで完全一致することを実証する。
+#[test]
+fn e90_os_font_independent_determinism_across_libraries() {
+    let run_in_library = |use_woff1: bool| -> Vec<u8> {
+        let env = M25Env::new();
+        let dir = tempfile::tempdir().unwrap();
+        let img_id = env.add_png("canvas.png", 320, 240, [36, 44, 62, 255]);
+        let primary_font = if use_woff1 {
+            env.import_preset_font(dir.path(), "Standard.woff", FontPreset::Woff1)
+        } else {
+            env.import_preset_font(dir.path(), "Standard.ttf", FontPreset::Standard)
+        };
+        let var_font = env.import_preset_font(dir.path(), "Var.ttf", FontPreset::Variable);
+        let fb_font = env.import_preset_font(dir.path(), "Fallback.ttf", FontPreset::FallbackExtra);
+
+        let opened = env.open(img_id);
+        let sid = opened.session.clone();
+
+        // 1. 図形＋4 種同時効果
+        let shape_lid = env
+            .ok_step(
+                &sid,
+                vec![Step::AddShapeLayer {
+                    params: json!({
+                        "shape": { "kind": "roundedRect", "width": 120.0, "height": 76.0, "radius": 14.0 },
+                        "fill": {
+                            "kind": "linearGradient",
+                            "start": [0.0, 0.0],
+                            "end": [1.0, 1.0],
+                            "stops": [
+                                { "offset": 0.0, "color": [255, 200, 80, 240] },
+                                { "offset": 1.0, "color": [210, 72, 110, 240] }
+                            ]
+                        },
+                        "stroke": {
+                            "color": [240, 244, 252, 255],
+                            "width": 3.0,
+                            "align": "outside",
+                            "cap": "round",
+                            "join": "round"
+                        }
+                    }),
+                    anchor: IPoint { x: 24, y: 120 },
+                    target: ChainTarget::Root,
+                    at: None,
+                    name: Some("図形".into()),
+                }],
+            )
+            .created[0];
+        let fx_all4 = json!({
+            "stroke": {
+                "enabled": true,
+                "position": "outside",
+                "width": 2,
+                "color": [255, 250, 230, 255],
+                "opacity": 95
+            },
+            "dropShadow": {
+                "enabled": true,
+                "offsetX": 4,
+                "offsetY": 6,
+                "blur": 6,
+                "spread": 1,
+                "color": [10, 12, 20, 255],
+                "opacity": 80
+            },
+            "outerGlow": {
+                "enabled": true,
+                "blur": 5,
+                "spread": 1,
+                "color": [80, 190, 255, 255],
+                "opacity": 70
+            },
+            "innerGlow": {
+                "enabled": true,
+                "blur": 3,
+                "choke": 1,
+                "color": [255, 240, 150, 255],
+                "opacity": 60
+            }
+        });
+        env.ok_step(
+            &sid,
+            vec![Step::SetLayerEffects {
+                layer: shape_lid,
+                params: fx_all4.clone(),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            }],
+        );
+
+        // 2. 横書き日英混在（可変フォント軸＋補助フォールバック）＋効果
+        let horiz_lid = env
+            .ok_step(
+                &sid,
+                vec![Step::AddTextLayer {
+                    font_item_id: var_font,
+                    fallback_font_item_ids: vec![fb_font],
+                    params: json!({
+                        "text": "日本語 Kura 2026 ★αβγ♠",
+                        "fontSize": 24.0,
+                        "writingMode": "horizontal",
+                        "layout": "box",
+                        "boxExtent": 200.0,
+                        "variations": [{ "tag": "wght", "value": 760.0 }],
+                        "fill": { "kind": "solid", "color": [248, 244, 232, 255] },
+                        "stroke": { "color": [16, 20, 32, 255], "width": 1.5, "join": "round" }
+                    }),
+                    anchor: IPoint { x: 18, y: 24 },
+                    target: ChainTarget::Root,
+                    at: None,
+                    name: Some("横書き".into()),
+                }],
+            )
+            .created[0];
+        env.ok_step(
+            &sid,
+            vec![Step::SetLayerEffects {
+                layer: horiz_lid,
+                params: fx_all4,
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            }],
+        );
+
+        // 3. 縦書き日英混在（TTF vs WOFF1 同一 SFNT）
+        env.ok_step(
+            &sid,
+            vec![Step::AddTextLayer {
+                font_item_id: primary_font,
+                fallback_font_item_ids: Vec::new(),
+                params: json!({
+                    "text": "「縦書き（2026）」ーKura!",
+                    "fontSize": 22.0,
+                    "writingMode": "vertical",
+                    "layout": "box",
+                    "boxExtent": 180.0,
+                    "fill": { "kind": "solid", "color": [255, 190, 120, 255] }
+                }),
+                anchor: IPoint { x: 260, y: 20 },
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("縦書き".into()),
+            }],
+        );
+
+        let saved = save(&env.env(), &sid, SaveMode::Overwrite, None).unwrap();
+        env.wait_done(saved.job);
+        close(&env.engine, &sid);
+        let bytes = env.head_blob_bytes(img_id);
+        assert_consistent(&env.lib);
+        bytes
+    };
+
+    let png_lib_a = run_in_library(false);
+    let png_lib_b = run_in_library(true);
+    assert!(!png_lib_a.is_empty());
+    assert_eq!(
+        png_lib_a, png_lib_b,
+        "独立ライブラリ間（TTF vs WOFF1・OS フォント非参照）で保存 PNG が 1 バイト一致すること"
+    );
+}

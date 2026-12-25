@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] [--runs 3] [--e4 20] [--quick]
-//!                           [--audio | --adjust | --mask | --transform] [--json <file>] [--markdown <file|->] [--keep]
+//!                           [--audio | --adjust | --mask | --transform | --text-shapes] [--json <file>] [--markdown <file|->] [--keep]
 //! ```
 //!
 //! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ絵・同じ PNG の設定 `bulk_png`）を `--work`
@@ -51,7 +51,7 @@ use super::{Recorder, Report, Row, Verdict};
 use crate::bench_edit::{load1, loadavg};
 
 const USAGE: &str = "使い方: kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] \
-                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust | --mask | --transform] [--json <file>] [--markdown <file|->] [--keep]";
+                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust | --mask | --transform | --text-shapes] [--json <file>] [--markdown <file|->] [--keep]";
 
 /// NFR-14 の目標（ミリ秒）。
 const NFR14_MS: f64 = 5000.0;
@@ -558,6 +558,265 @@ pub(crate) fn write_transform_inputs(src: &Path, n: usize, quick: bool) -> Resul
     Ok(())
 }
 
+/// M25 図形＆レイヤー効果 DAG レシピの名前（M25 段 7）。
+pub(crate) const TEXT_SHAPES_RECIPE_NAME: &str = "M25 図形＋3 次ベジェ＋レイヤー効果 4 種";
+
+/// M25 図形＆レイヤー効果 DAG レシピ（異サイズ画像へ適用可能な全 `Origin::Free` 構成：
+/// 角丸図形［線形グラデ＋`outside` ストローク］→ 4 効果同時 `layer.effects` → `layer.blend` に加え、
+/// 3 次ベジェ複合パス［`evenOdd`＋円形グラデ＋破線］→ `layer.effects` → `layer.blend` を重ねる）。
+pub(crate) fn text_shapes_recipe_doc() -> Result<Graph, String> {
+    use kura_engine::doc::{InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
+    use kura_engine::ops::layer::effects::{
+        DropShadowEffect, InnerGlowEffect, LayerEffectsParams, OuterGlowEffect, StrokeEffect,
+        StrokePosition, effects_pad,
+    };
+
+    let mut g = Graph::new_single();
+    let mut add = |op: &str,
+                   v: u16,
+                   params: J,
+                   inputs: Vec<PortRef>,
+                   seed: u64,
+                   role: Option<LayerRole>|
+     -> NodeId {
+        let id = NodeId(g.next_id);
+        g.next_id += 1;
+        g.nodes.push(Node {
+            id,
+            op: op.into(),
+            v,
+            params,
+            inputs,
+            seed,
+            enabled: true,
+            meta: role.map(|r| NodeMeta {
+                name: None,
+                locked: false,
+                role: Some(r),
+            }),
+        });
+        id
+    };
+
+    let in0 = PortRef::Input { id: InputId(0) };
+
+    // 1. 角丸図形（線形グラデ＋outside ストローク）→ 4 種同時 layer.effects
+    let s1 = add(
+        "shape.render",
+        1,
+        json!({
+            "shape": { "kind": "roundedRect", "width": 56.0, "height": 40.0, "radius": 8.0 },
+            "fill": {
+                "kind": "linearGradient",
+                "start": [0.0, 0.0],
+                "end": [1.0, 1.0],
+                "stops": [
+                    { "offset": 0.0, "color": [250, 200, 72, 232] },
+                    { "offset": 1.0, "color": [210, 68, 128, 232] }
+                ]
+            },
+            "stroke": {
+                "color": [248, 248, 255, 255],
+                "width": 2.0,
+                "align": "outside",
+                "cap": "round",
+                "join": "round"
+            }
+        }),
+        vec![],
+        1,
+        Some(LayerRole::Shape),
+    );
+    let fx1_p = LayerEffectsParams {
+        stroke: Some(StrokeEffect {
+            enabled: true,
+            position: StrokePosition::Outside,
+            width: 2,
+            color: [28, 32, 46, 255],
+            opacity: 96,
+        }),
+        drop_shadow: Some(DropShadowEffect {
+            enabled: true,
+            offset_x: 3,
+            offset_y: 4,
+            blur: 4,
+            spread: 1,
+            color: [10, 14, 22, 255],
+            opacity: 76,
+        }),
+        outer_glow: Some(OuterGlowEffect {
+            enabled: true,
+            blur: 4,
+            spread: 1,
+            color: [72, 196, 255, 255],
+            opacity: 68,
+        }),
+        inner_glow: Some(InnerGlowEffect {
+            enabled: true,
+            blur: 3,
+            choke: 1,
+            color: [255, 240, 164, 255],
+            opacity: 64,
+        }),
+        preview_pad: None,
+    };
+    let [p1l, p1t, _, _] = effects_pad(&fx1_p);
+    let fx1 = add(
+        "layer.effects",
+        1,
+        serde_json::to_value(&fx1_p).map_err(|e| e.to_string())?,
+        vec![PortRef::Node { id: s1 }],
+        2,
+        None,
+    );
+    let b1 = add(
+        "layer.blend",
+        2,
+        json!({
+            "mode": "normal",
+            "composite": "over",
+            "opacity": 0.95,
+            "offset": { "x": 10 - i64::from(p1l), "y": 8 - i64::from(p1t) }
+        }),
+        vec![in0, PortRef::Node { id: fx1 }],
+        3,
+        None,
+    );
+
+    // 2. 自由 3 次ベジェ複合パス（evenOdd＋円形グラデ＋破線）→ layer.effects
+    let s2 = add(
+        "shape.render",
+        1,
+        json!({
+            "shape": {
+                "kind": "path",
+                "path": {
+                    "fillRule": "evenOdd",
+                    "subpaths": [
+                        {
+                            "closed": true,
+                            "nodes": [
+                                { "anchor": [22.0, 2.0], "handleIn": [-10.0, 0.0], "handleOut": [10.0, 0.0] },
+                                { "anchor": [42.0, 22.0], "handleIn": [0.0, -10.0], "handleOut": [0.0, 10.0] },
+                                { "anchor": [22.0, 42.0], "handleIn": [10.0, 0.0], "handleOut": [-10.0, 0.0] },
+                                { "anchor": [2.0, 22.0], "handleIn": [0.0, 10.0], "handleOut": [0.0, -10.0] }
+                            ]
+                        },
+                        {
+                            "closed": true,
+                            "nodes": [
+                                { "anchor": [22.0, 12.0], "handleIn": [-5.0, 0.0], "handleOut": [5.0, 0.0] },
+                                { "anchor": [32.0, 22.0], "handleIn": [0.0, -5.0], "handleOut": [0.0, 5.0] },
+                                { "anchor": [22.0, 32.0], "handleIn": [5.0, 0.0], "handleOut": [-5.0, 0.0] },
+                                { "anchor": [12.0, 22.0], "handleIn": [0.0, 5.0], "handleOut": [0.0, -5.0] }
+                            ]
+                        }
+                    ]
+                }
+            },
+            "fill": {
+                "kind": "radialGradient",
+                "center": [0.45, 0.45],
+                "edge": [1.0, 0.5],
+                "stops": [
+                    { "offset": 0.0, "color": [96, 228, 240, 236] },
+                    { "offset": 1.0, "color": [54, 120, 224, 236] }
+                ]
+            },
+            "stroke": {
+                "color": [255, 244, 200, 255],
+                "width": 2.0,
+                "align": "center",
+                "cap": "round",
+                "join": "round",
+                "dash": [6.0, 3.0],
+                "dashOffset": 1.5
+            }
+        }),
+        vec![],
+        4,
+        Some(LayerRole::Shape),
+    );
+    let fx2_p = LayerEffectsParams {
+        stroke: Some(StrokeEffect {
+            enabled: true,
+            position: StrokePosition::Center,
+            width: 2,
+            color: [24, 30, 44, 255],
+            opacity: 88,
+        }),
+        drop_shadow: Some(DropShadowEffect {
+            enabled: true,
+            offset_x: 2,
+            offset_y: 3,
+            blur: 3,
+            spread: 0,
+            color: [12, 16, 28, 255],
+            opacity: 72,
+        }),
+        outer_glow: None,
+        inner_glow: None,
+        preview_pad: None,
+    };
+    let [p2l, p2t, _, _] = effects_pad(&fx2_p);
+    let fx2 = add(
+        "layer.effects",
+        1,
+        serde_json::to_value(&fx2_p).map_err(|e| e.to_string())?,
+        vec![PortRef::Node { id: s2 }],
+        5,
+        None,
+    );
+    let b2 = add(
+        "layer.blend",
+        2,
+        json!({
+            "mode": "normal",
+            "composite": "over",
+            "opacity": 1.0,
+            "offset": { "x": 20 - i64::from(p2l), "y": 18 - i64::from(p2t) }
+        }),
+        vec![PortRef::Node { id: b1 }, PortRef::Node { id: fx2 }],
+        6,
+        None,
+    );
+    g.outputs[0].from = PortRef::Node { id: b2 };
+    Ok(g)
+}
+
+/// M25 図形＆効果入力の名前。
+pub(crate) fn text_shapes_input_name(i: usize) -> String {
+    format!("text-shapes-{i:04}.png")
+}
+
+/// M25 図形＆効果入力の PNG を書く（異サイズ 5 通りを巡回し、種を変えて中身を別にする）。
+pub(crate) fn write_text_shapes_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
+    use kura_engine::testgen::InputGen;
+    std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
+    let codecs = crate::app_codecs(src);
+    let dims: [(u32, u32); 5] = if quick {
+        [(96, 64), (72, 96), (112, 80), (88, 66), (80, 100)]
+    } else {
+        [(640, 480), (480, 640), (512, 320), (720, 405), (360, 480)]
+    };
+    let opts = json!({ "compression": "fast" });
+    for i in 0..n {
+        let (w, h) = dims[i % dims.len()];
+        let v = InputGen::Photo {
+            w,
+            h,
+            seed: 2500 + i as u64,
+        }
+        .generate()
+        .map_err(|e| e.to_string())?;
+        let (bytes, _) = codecs
+            .encode_bytes(&v, "png", &opts, &NoMonitor)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(src.join(text_shapes_input_name(i)), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 音声の入力の名前。
 pub(crate) fn voice_name(i: usize) -> String {
     format!("voice-{i:04}.wav")
@@ -597,6 +856,8 @@ struct Opts {
     mask: bool,
     /// 入力を異サイズ・異アスペクト合成写真 PNG にし、M24 変形 4 操作＋選択範囲内変形レシピを当てる（M24 段 7）。
     transform: bool,
+    /// 入力を異サイズ合成写真 PNG にし、M25 図形＋3 次ベジェ＋レイヤー効果 4 種レシピを当てる（M25 段 7）。
+    text_shapes: bool,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
     keep: bool,
@@ -615,6 +876,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         adjust: false,
         mask: false,
         transform: false,
+        text_shapes: false,
         json: None,
         markdown: None,
         keep: false,
@@ -638,6 +900,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--adjust" => o.adjust = true,
             "--mask" => o.mask = true,
             "--transform" => o.transform = true,
+            "--text-shapes" => o.text_shapes = true,
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
@@ -650,10 +913,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     let modes = usize::from(o.audio)
         + usize::from(o.adjust)
         + usize::from(o.mask)
-        + usize::from(o.transform);
+        + usize::from(o.transform)
+        + usize::from(o.text_shapes);
     if modes > 1 {
         return Err(format!(
-            "--audio・--adjust・--mask・--transform は同時に指定できません\n{USAGE}"
+            "--audio・--adjust・--mask・--transform・--text-shapes は同時に指定できません\n{USAGE}"
         ));
     }
     if o.quick {
@@ -919,6 +1183,9 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
     } else if opts.transform {
         write_transform_inputs(&src, opts.items, opts.quick)?;
         ("png", TRANSFORM_RECIPE_NAME, transform_input_name)
+    } else if opts.text_shapes {
+        write_text_shapes_inputs(&src, opts.items, opts.quick)?;
+        ("png", TEXT_SHAPES_RECIPE_NAME, text_shapes_input_name)
     } else {
         write_inputs(&src, opts.items)?;
         ("png", RECIPE_NAME, sprite_name)
@@ -931,11 +1198,14 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         mask_recipe_doc()?
     } else if opts.transform {
         transform_recipe_doc()?
+    } else if opts.text_shapes {
+        text_shapes_recipe_doc()?
     } else {
         bulk_doc().map_err(|e| e.to_string())?
     };
-    // 音声・M19 調整・M21 マスク・M24 変形の一括の時間は記録だけ（目標なし）
-    let goal = (!opts.audio && !opts.adjust && !opts.mask && !opts.transform).then_some(NFR14_MS);
+    // 音声・M19 調整・M21 マスク・M24 変形・M25 図形＆効果の一括の時間は記録だけ（目標なし）
+    let goal = (!opts.audio && !opts.adjust && !opts.mask && !opts.transform && !opts.text_shapes)
+        .then_some(NFR14_MS);
     let env = super::env_json(json!({
         "bench": "batch",
         "items": opts.items,
@@ -961,6 +1231,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         ("batch-mask-overwrite", "batch-mask-save-as")
     } else if opts.transform {
         ("batch-transform-overwrite", "batch-transform-save-as")
+    } else if opts.text_shapes {
+        ("batch-text-shapes-overwrite", "batch-text-shapes-save-as")
     } else {
         ("batch-overwrite", "batch-save-as")
     };
@@ -1160,6 +1432,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
             "bench batch --mask（M21 異サイズ画像への色域マスク付き調整＋塗り＋消し DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
         } else if opts.transform {
             "bench batch --transform（M24 異サイズ・異アスペクト画像への変形 4 操作＋選択範囲内変形 DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
+        } else if opts.text_shapes {
+            "bench batch --text-shapes（M25 異サイズ画像への図形＋3 次ベジェ＋レイヤー効果 4 種 DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
         } else {
             "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）"
         },
@@ -1218,9 +1492,11 @@ mod tests {
         assert!(parse(&args("--work w --audio --adjust")).is_err());
         assert!(parse(&args("--work w --adjust --mask")).is_err());
         assert!(parse(&args("--work w --mask --transform")).is_err());
+        assert!(parse(&args("--work w --transform --text-shapes")).is_err());
         assert!(parse(&args("--work w --adjust")).unwrap().adjust);
         assert!(parse(&args("--work w --mask")).unwrap().mask);
         assert!(parse(&args("--work w --transform")).unwrap().transform);
+        assert!(parse(&args("--work w --text-shapes")).unwrap().text_shapes);
     }
 
     /// 極小の大きさで通しで回す（debug。取り込み・別名と上書きの一括・後のジョブ・エディタで保存した結果との照らし）。
@@ -1388,6 +1664,42 @@ mod tests {
         let over = rows
             .iter()
             .find(|r| r["case"] == "batch-transform-overwrite" && r["metric"] == "job")
+            .unwrap();
+        assert_ne!(over["verdict"], "fail", "{over}");
+    }
+
+    /// M25 図形＆レイヤー効果 DAG レシピ（M25 段 7）：異サイズ 5 通り合成写真 PNG 6 件に
+    /// 角丸図形＋3 次ベジェ複合パス＋4 種レイヤー効果レシピを一括適用し、
+    /// エディタ保存とバイト一致（E4）する。時間は記録だけ（判定しない）。
+    #[test]
+    fn quick_text_shapes_run_applies_m25_recipe_and_matches_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("r.json");
+        let a = vec![
+            "--work".to_string(),
+            dir.path().join("w").display().to_string(),
+            "--quick".into(),
+            "--text-shapes".into(),
+            "--items".into(),
+            "6".into(),
+            "--json".into(),
+            out.display().to_string(),
+        ];
+        run(&a).unwrap();
+        let j: J = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let rows = j["rows"].as_array().unwrap();
+        for case in [
+            "batch-text-shapes-save-as",
+            "batch-text-shapes-overwrite",
+            "e4-editor",
+        ] {
+            assert!(rows.iter().any(|r| r["case"] == case), "{case}");
+        }
+        let e4 = rows.iter().find(|r| r["case"] == "e4-editor").unwrap();
+        assert_eq!(e4["verdict"], "pass", "{e4}");
+        let over = rows
+            .iter()
+            .find(|r| r["case"] == "batch-text-shapes-overwrite" && r["metric"] == "job")
             .unwrap();
         assert_ne!(over["verdict"], "fail", "{over}");
     }

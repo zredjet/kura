@@ -564,10 +564,10 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 
 ## M25　文字と図形
 
-- [ ] 文字レイヤー：フォントはライブラリの種類 font のアイテムを固定の素材で指す（OS のフォントは使うときにライブラリへ取り込む）。組版と描画は既存依存の `skrifa`・`harfrust`・`tiny-skia`（`resvg` 構成クレート群の直接駆動、`usvg` XML 層を介さない）で作る（ADR-249 (4)・ADR-270）
-- [ ] 図形（矩形・角丸・楕円・多角形・星・線・矢印）とベクターペンツール（3 次ベジェパス）、塗りと線
-- [ ] レイヤーの効果：境界線・影・光彩
-- [ ] PSD への書き出しでの文字・図形の扱い（M22 の決定 ADR-264 案 E1 に合わせ適用後画素レイヤーとして焼き込む）
+- [x] 文字レイヤー：フォントはライブラリの種類 font のアイテムを固定の素材で指す（OS のフォントは使うときにライブラリへ取り込む）。組版と描画は既存依存の `skrifa`・`harfrust`・`tiny-skia`（`resvg` 構成クレート群の直接駆動、`usvg` XML 層を介さない）で作る（ADR-249 (4)・ADR-270）
+- [x] 図形（矩形・角丸・楕円・多角形・星・線・矢印）とベクターペンツール（3 次ベジェパス）、塗りと線
+- [x] レイヤーの効果：境界線・影・光彩
+- [x] PSD への書き出しでの文字・図形の扱い（M22 の決定 ADR-264 案 E1 に合わせ適用後画素レイヤーとして焼き込む）
 
 **段の計画**（2026-12-25。ADR-270。技術仕様の正本は `docs/editing.md` §25、画面の正本は `docs/design.md` §3.1・§4・§6、NFR-11・16・17・E4 目標は `docs/requirements.md` §3、画面確認用モックは `docs/design/mockups/ImageTextShapes.html`。各段で受け入れテスト先行・`/verify`・独立二重監査を通す）：
 
@@ -577,7 +577,7 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 - [x] 段 4 `kura-core`／`kura-mac`／IPC 統合（スキーマ `5 → 6`・実寸解決・レイヤー木・`effects_pad` 0 ドリフト同期・`ClippedBase` 効果・OS フォント 1 ファイル取り込み・PSD E1・レシピ E4）：`LayerRole::{Text, Shape}` スキーマ `5 → 6`、`resolve_port_image_dims_and_fmt` による冷キャッシュ／縮小段 `Dim::AtMost` 枝の実寸解決、`layers/tree.rs` 枝カノニカル順認識（無効化 `layer.effects` 排他吸収および `ClippedBase` 外側 `layer.blend` 直前＋`offset = (-left, -top)` 認識含む）・`LayerSummary::{text_node, shape_node, effects_node, effects_enabled, effects_pad, text_origin, shape_origin, has_downstream_transform}`・`SetMultiParams`（および `compensate_effects_edit` による操作タブ `SetEnabled`/`RemoveNode`/`SetParam`/`SetParams`/`SetMultiParams` 補償）による `effects_pad`・アンカー 0 ドリフト同期、`kura-mac` CoreText OS フォント列挙 `fonts_list_system`・1 ファイル重複排除同期取り込み `fonts_import_system`・ライブラリフォント一覧 `fonts_list_library`、PSD `psd-kura-enc/1` 適用後画素焼き込み往復、図形＆効果異サイズ一括 E4、DTO & `bindings.ts` 同期。受け入れテスト E89・`unreferenced == 0`（2026-12-25：`text_shapes_tests` 9 本＋`kura-mac` `fonts` 5 本＋`kura-app` DTO 往復テスト）
 - [x] 段 5 画面前半（承認モック `ImageTextShapes.html` 準拠の左ツールレール 12 枠 `462px` 案 R-A1・キャンバス上インライン文字編集・フォントピッカー「ライブラリ｜この Mac」・疎結合案 L4 `［文字｜効果｜マスク］`）：枠 1 `移動・変形・ナビ組`・枠 9 `修正・修復組`・枠 10 `文字 (T)`・枠 11 `図形・パス組 (U / P)`（ドットペン `⇧B` 名称統一）、インライン文字入力（`Enter` 改行・`⌘Enter` 確定・`Esc` ポップオーバー優先終了・単文字キー＆`⌫` 遮断・`isReplayed` `T`/`P`/`U` 除外・IME 保護・横⇔縦・ボックス幅ドラッグ＆`hasDownstreamTransform` 抑止）、フォントピッカー 2 タブ（遅延 OS 列挙・検索・TTC `faceIndex` チップ・取り込み済みバッジ・非対応注記・1 ファイル同期取込）、下部カプセル＆疎結合案 L4（`ImageFloatingEditor` 外側シェル／`LayerEditorBody` 内側本体分離・調整は `［調整｜マスク］` 厳守）、フロント結合テスト網羅（2026-12-25：`ImageTextAndFontStage5.test.tsx` 24 本＋既存レール結合テスト R-A1 同期）
 - [x] 段 6 画面後半（図形 7 種ハンドル編集・ベクターペン `P` 3 次ベジェパス編集・レイヤー効果 UI＆`fx` バッジ・本体吸着バウンディングボックス・狭窓 `960×600`）：図形 7 種ドラッグ生成＆ハンドル操作（`UpdateShapeLayer::anchor_delta` 1 手原子リサイズ・角丸／星内径／始終点 `⇧` 45°）・塗り（単色／グラデ）・線（配置／先端／角／マイター／破線）・`［ベクターパスに変換］`、ベクターペン `P` アンカー点＆左右接線ハンドルドラッグ（`⌥` 独立折れ角 cusp・8px 閉路・`⌫` アンカー優先削除）、右パネルレイヤー行 `fx` バッジ（有効／無効薄表示）＆`.addBar` `［fx］` ボタン＆疎結合案 L4 `図形`／`効果` タブ（境界線・ドロップシャドウ・外側／内側光彩＋下流変形時注記）、`effects_pad` 分離の本体吸着バウンディングボックス（通常＆`ClippedBase`）、狭窓 `960×600` 非衝突（`bottom` 基準 `maxHeight` クランプ＆`--editor-capsule-dodge-bottom` トースト回避）、フロント結合テスト網羅（2026-12-25：`ImageShapesAndEffectsStage6.test.tsx` 23 本＋`text_shapes_tests` `anchor_delta` 1 手原子＆下流変形拒否検証）
-- [ ] 段 7 24MP 実測（NFR-11・16・17）・OS フォント非依存決定性・図形＆効果異サイズ一括 E4・構造化ファズ `m25_args`＆`font_decode`・締め：`bench_edit --group text_shapes`（24MP 段 2 3 スレッド静穏回 p95 ≤ 25 ms・NFR-16 全一致）、OS フォント非依存 1 ビット一致テスト、図形＆効果レシピ異サイズ一括 E4 1 バイト一致、24MP＆常時 CI `mem_smoke`（4 GiB＆見積以内・終了後 0/0 B・狭予算 128 MiB `Limit`）、新設ファズ `m25_args`＆`font_decode`＋長時間リリースファズ、`docs/`・`README.md` 締め。受け入れテスト E90
+- [x] 段 7 24MP 実測（NFR-11・16・17）・OS フォント非依存決定性・図形＆効果異サイズ一括 E4・構造化ファズ `m25_args`＆`font_decode`・締め：`bench_edit --group text_shapes`（24MP 段 2 3 スレッド静穏回 3 回・7 ケース全 21/21 達成 p95 `0.62〜5.53 ms` ≪ 25 ms・NFR-16 21/21 全一致）、OS フォント非依存 1 ビット一致テスト（`tests/m25_stage7.rs` 独立エンジン・1/3/16T・TTF⇔WOFF1・JSON 往復・`shape_to_vector_path` ＋ `kura-core` 独立ライブラリ間 1 バイト一致）、図形＆効果レシピ異サイズ一括 E4（`bench batch --text-shapes` 5 異サイズ PNG 計 20 件で上書き `249 ms`・別名 `252 ms`・実エディタ 20/20 1 バイト一致）、24MP＆常時 CI `mem_smoke`（24MP 通し保存 `139.3 MiB` ≪ 見積 `531.8 MiB`・レイヤーエディタ段 2＋100% 等倍ズーム `139.3 MiB` ≪ 見積最大 `272.8 MiB`・終了後 `0 / 0 B`・狭予算 `128 MiB` `Limit` 安全拒否・常時 CI `jpeg-text-shape-effects-png` `3.4 / 13.0 MiB`）、新設ファズ `m25_args`（60 秒・91,324 回）＆`font_decode`（60 秒・2,420,660 回）＋`document`/`doc_parts`/`recipe`（各 30 秒、計 **13,746,956 回** 異常 0 件、`fuzz/` nightly コンパイル確認）、`docs/`・`README.md` 締め（ADR-271）。受け入れテスト E90（2026-12-25）
 
 **完了条件**：同じ文書とフォントの素材からは、OS のフォントが変わっても同じ画素になる／文字・図形の編集の 1 手が NFR-11 を満たす
 
