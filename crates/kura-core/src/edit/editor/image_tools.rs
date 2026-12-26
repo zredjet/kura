@@ -37,8 +37,8 @@ use super::histogram::{
 use super::source;
 use super::view::{
     ChangedTiles, CompareViewOutcome, ImageCompare, ImageCompareMapping, ImageCompareView,
-    ImageNodeInfo, ImageViewport, display_color_space, fallback_name, format_name, frames_of,
-    shape_size, view_area, view_level,
+    ImageNodeInfo, ImageViewport, display_color_space_with_working, fallback_name, format_name,
+    frames_of, shape_size, view_area, view_level,
 };
 use super::{
     Editor, EditorEnv, EditorError, LoadedPrimary, Problem, ProblemCode, State, commit_doc_checked,
@@ -643,6 +643,7 @@ pub fn compare_view(
             let value = vr.view.value();
             let icc = value.image_meta().and_then(|m| m.icc.as_deref());
             let icc_slice = icc.map(Vec::as_slice);
+            let cmp_wcs = st.session.current().working_color_space();
             let info = ImageCompareView {
                 key: key.clone(),
                 rev,
@@ -652,7 +653,7 @@ pub fn compare_view(
                 canvas: shape_size(&value.shape()),
                 frames: frames_of(value),
                 format: format_name(value),
-                color_space: display_color_space(value.format(), icc_slice),
+                color_space: display_color_space_with_working(value.format(), icc_slice, cmp_wcs),
                 tile: super::TILE,
                 // フロントが比較解除時に比較タイル表を破棄して同じ (key, level) を再表示しても
                 // 全可視タイルを確実に取得できるよう常に All を返す（Rust 側は `prev` でタイル描画を継ぎはぎ再利用する）
@@ -660,7 +661,7 @@ pub fn compare_view(
                 mapping,
                 ms: started.elapsed().as_secs_f64() * 1000.0,
             };
-            editor.publish_compare(key.clone(), info.level, vr.view.clone());
+            editor.publish_compare(key.clone(), info.level, vr.view.clone(), cmp_wcs);
             st.compare_view = Some((key, info.level, vr.view));
             Ok(CompareViewOutcome::Shown(Box::new(info)))
         }

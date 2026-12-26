@@ -518,6 +518,34 @@ pub fn resolve_generator(
     Ok(Some((first.clone(), true)))
 }
 
+/// ブロブの BLAKE3 ハッシュから `blob_id` を引き、[`resolve_generator`] で `(generator, stale)` を解決する。
+pub fn resolve_generator_by_hash(
+    conn: &Connection,
+    hash: &[u8; 32],
+    current_input_key: &[u8; 32],
+    remembered: Option<&str>,
+) -> Result<Option<(String, bool)>> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM blobs WHERE hash = ?1")?;
+    let blob_id: Option<i64> = stmt.query_row([&hash[..]], |r| r.get(0)).optional()?;
+    let Some(blob_id) = blob_id else {
+        return Ok(None);
+    };
+    resolve_generator(conn, blob_id, current_input_key, remembered)
+}
+
+/// 指定ハッシュのブロブが `edit_ml_assets` に由来行を持つか（セッション開始時の `BlobPin` 取得判定用）。
+pub fn has_asset_for_hash(conn: &Connection, hash: &[u8; 32]) -> Result<bool> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(
+            SELECT 1
+              FROM blobs b
+              JOIN edit_ml_assets a ON a.blob_id = b.id
+             WHERE b.hash = ?1
+         )",
+    )?;
+    Ok(stmt.query_row([&hash[..]], |r| r.get(0))?)
+}
+
 /// 永続表（`items`・`item_versions`・`edit_anchors`・`item_version_inputs`・`edit_draft_blobs`・
 /// `edit_job_blobs`）のいずれからも参照されていない `edit_ml_assets` 行を列挙する問い合わせ。
 const UNREFERENCED_ASSETS_SQL: &str = "SELECT a.id, b.hash, b.ext
@@ -536,6 +564,61 @@ pub fn unreferenced_asset_count(conn: &Connection) -> Result<u64> {
     let mut stmt = conn.prepare_cached(&sql)?;
     let n: i64 = stmt.query_row([], |r| r.get(0))?;
     Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// 同一トランザクション内（`empty_trash`・`drafts::discard_in` など、`ingest_exclusive()` 保持下）で、
+/// `candidate_hashes` に対応する `edit_ml_assets` 行のうち、6 つの永続参照表（`items`・`item_versions`・
+/// `edit_anchors`・`item_version_inputs`・`edit_draft_blobs`・`edit_job_blobs`）のどれからも参照されておらず、
+/// かつ `pinned`（開中セッションの `BlobPin` スナップショット）にも含まれない行を **`ledger::release` より先に**
+/// 削除する（docs/editing.md §26.3・M26 段 3）。
+///
+/// ピン保護中のため削除をスキップした未参照候補が 1 件でもあれば `gc.ml_assets` を立てて将来の GC 回収を保証する。
+pub(crate) fn delete_unreferenced_in_tx(
+    tx: &Connection,
+    candidate_hashes: &[[u8; 32]],
+    pinned: &BTreeSet<[u8; 32]>,
+) -> Result<u64> {
+    if candidate_hashes.is_empty() {
+        return Ok(0);
+    }
+    let mut find_stmt = tx.prepare_cached(
+        "SELECT a.id
+           FROM blobs b
+           JOIN edit_ml_assets a ON a.blob_id = b.id
+          WHERE b.hash = ?1
+            AND NOT EXISTS (SELECT 1 FROM items i WHERE i.hash = b.hash)
+            AND NOT EXISTS (SELECT 1 FROM item_versions v WHERE v.file_blob_id = a.blob_id)
+            AND NOT EXISTS (SELECT 1 FROM edit_anchors an WHERE an.blob_id = a.blob_id)
+            AND NOT EXISTS (SELECT 1 FROM item_version_inputs ni WHERE ni.blob_id = a.blob_id)
+            AND NOT EXISTS (SELECT 1 FROM edit_draft_blobs d WHERE d.blob_id = a.blob_id)
+            AND NOT EXISTS (SELECT 1 FROM edit_job_blobs j WHERE j.blob_id = a.blob_id)",
+    )?;
+    let mut del_stmt = tx.prepare_cached("DELETE FROM edit_ml_assets WHERE id = ?1")?;
+    let mut removed = 0u64;
+    let mut skipped_pinned = false;
+    let mut seen = BTreeSet::new();
+    for hash in candidate_hashes {
+        if !seen.insert(*hash) {
+            continue;
+        }
+        let ids: Vec<i64> = find_stmt
+            .query_map([&hash[..]], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if ids.is_empty() {
+            continue;
+        }
+        if pinned.contains(hash) {
+            skipped_pinned = true;
+            continue;
+        }
+        for id in ids {
+            removed += del_stmt.execute([id])? as u64;
+        }
+    }
+    if skipped_pinned {
+        gc::mark_ml_assets(tx)?;
+    }
+    Ok(removed)
 }
 
 /// どの永続表からも参照されず、かつ [`Library`] に [`BlobPin`] されていない `edit_ml_assets` 行を

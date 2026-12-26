@@ -24,10 +24,11 @@ use kura_engine::codec::psd_write::{
     PsdWriteMask, opacity_f64_to_u8,
 };
 use kura_engine::doc::{FormatChoice, Graph, InputId, InputRole, Node, NodeId, OutputId, PortRef};
+use kura_engine::geom::IPoint;
 use kura_engine::imaging::color::standard_icc;
 use kura_engine::mapping::SpaceMap;
 use kura_engine::ops::image::blank::BlankParams;
-use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode};
+use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
 use kura_engine::ops::mask::fill::{FillParams, MaskFillBlend};
 use kura_engine::render::estimate::{EstimateSpec, Source};
 use kura_engine::render::{InputValue, Plan};
@@ -581,6 +582,209 @@ fn resolve_output_meta(
         }
     }
     meta
+}
+
+/// 通常保存（`save.rs`）・版照合（`verify_version`）・版戻し（`Revert`）で共有する出力 `ImageMeta` 決定的補完
+/// （M26 段 3。docs/editing.md §26.4・ADR-272）。
+///
+/// 「背景を削除」等で親背骨の起点が透明 `image.blank` へ昇格すると、`layer.blend` の出力 `meta` が
+/// `ImageMeta::default()` となる。出力 0 の入力 0 連鎖が有効な `image.blank` へ到達する静止画に限り、
+/// `working_color_space` と先頭 `Primary` 入力（`decode.layer.is_none()` 優先）から欠落している
+/// Display P3 ICC・EXIF・DPI を決定的に補完した `Value::Image` を返す。
+/// 空間座標に依存する `grid` / `pivot` / `slices` は、出力寸法が `Primary` と同寸であり、かつ
+/// ① 親背骨 `plan.spine_space_chain(output)` の全有効リンクが `SpaceMap::Identity`、かつ
+/// ② `Primary` から最下層背景 `layer.blend`（`composite == Over` かつ `offset == (0, 0)`）に至る
+/// 経路の全有効ノードも `SpaceMap::Identity` である場合に限り継承する（同寸幾何変換・背景移動時の過剰復活を防止）。
+/// 補完によって `meta` が変化しなかった場合は `None` を返す（通常編集や無メタデータ画像では `output_meta_resolved = false` のまま不変）。
+pub(crate) fn resolve_save_output_meta(
+    graph: &Graph,
+    plan: &Plan,
+    output: OutputId,
+    inputs: &BTreeMap<InputId, InputValue>,
+    value: &Value,
+) -> Option<Value> {
+    let Value::Image(img) = value else {
+        return None;
+    };
+    if !output_has_blank_root(graph, output) {
+        return None;
+    }
+    let primary: Option<(InputId, &Image)> = graph
+        .inputs
+        .iter()
+        .find_map(|slot| {
+            if slot.role != InputRole::Primary || slot.decode.layer.is_some() {
+                return None;
+            }
+            match &inputs.get(&slot.id)?.value {
+                Value::Image(p) => Some((slot.id, p.as_ref())),
+                _ => None,
+            }
+        })
+        .or_else(|| {
+            graph.inputs.iter().find_map(|slot| {
+                if slot.role != InputRole::Primary {
+                    return None;
+                }
+                match &inputs.get(&slot.id)?.value {
+                    Value::Image(p) => Some((slot.id, p.as_ref())),
+                    _ => None,
+                }
+            })
+        });
+    let primary_meta = primary.map(|(_, p)| &p.meta);
+    let mut meta = img.meta.clone();
+    let mut changed = false;
+
+    if meta.dpi.is_none()
+        && let Some(pm) = primary_meta
+        && pm.dpi.is_some()
+    {
+        meta.dpi = pm.dpi;
+        changed = true;
+    }
+    if meta.exif.is_none()
+        && let Some(pm) = primary_meta
+        && pm.exif.is_some()
+    {
+        meta.exif = pm.exif.clone();
+        changed = true;
+    }
+    if let Some((primary_id, pimg)) = primary
+        && pimg.px.width() == img.px.width()
+        && pimg.px.height() == img.px.height()
+        && can_inherit_spatial_meta(graph, plan, output, primary_id)
+    {
+        if meta.grid.is_none() && pimg.meta.grid.is_some() {
+            meta.grid = pimg.meta.grid;
+            changed = true;
+        }
+        if meta.pivot.is_none() && pimg.meta.pivot.is_some() {
+            meta.pivot = pimg.meta.pivot;
+            changed = true;
+        }
+        if meta.slices.is_empty() && !pimg.meta.slices.is_empty() {
+            meta.slices = pimg.meta.slices.clone();
+            changed = true;
+        }
+    }
+    if meta.icc.is_none() && !kura_engine::imaging::pixels::is_gray(img.px.format()) {
+        let resolved_icc = match graph.working_color_space {
+            Some(kura_engine::doc::WorkingColorSpace::DisplayP3) => Some(standard_icc(
+                kura_engine::doc::WorkingColorSpace::DisplayP3.into(),
+            )),
+            Some(kura_engine::doc::WorkingColorSpace::Srgb) => {
+                // 元画像に ICC があった場合のみ標準 sRGB を明示付与し、無プロファイル sRGB の不要膨張を避ける
+                primary_meta
+                    .and_then(|pm| pm.icc.as_ref())
+                    .map(|_| standard_icc(kura_engine::doc::WorkingColorSpace::Srgb.into()))
+            }
+            None => primary_meta.and_then(|pm| pm.icc.clone()),
+        };
+        if resolved_icc.is_some() {
+            meta.icc = resolved_icc;
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    Some(Value::Image(Arc::new(Image {
+        px: img.px.clone(),
+        meta,
+    })))
+}
+
+/// `Primary`（`primary_id`）の空間座標系に紐づく `grid` / `pivot` / `slices` を安全に継承できるか判定する：
+/// ① 親背骨 `plan.spine_space_chain(output)` の全有効リンクが `SpaceMap::Identity`、かつ
+/// ② 最下層有効背景 `layer.blend`（`Over`・`offset == (0, 0)`）の `inputs[1]` から `primary_id` への経路上の
+///    全有効ノードが `SpaceMap::Identity`（かつ非 `layer.blend`）であること。
+fn can_inherit_spatial_meta(
+    graph: &Graph,
+    plan: &Plan,
+    output: OutputId,
+    primary_id: InputId,
+) -> bool {
+    let Some(links) = plan.spine_space_chain(output) else {
+        return false;
+    };
+    if !links
+        .iter()
+        .all(|l| !l.enabled || matches!(l.space, SpaceMap::Identity))
+    {
+        return false;
+    }
+    let Some(bg_link) = links.iter().find(|l| l.enabled) else {
+        return false;
+    };
+    let by_id: BTreeMap<NodeId, &Node> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+    let Some(bg_node) = by_id.get(&bg_link.node).copied() else {
+        return false;
+    };
+    if bg_node.op != "layer.blend" {
+        return false;
+    }
+    let Ok(bp) = serde_json::from_value::<BlendParams>(bg_node.params.clone()) else {
+        return false;
+    };
+    if bp.composite != LayerComposite::Over || bp.offset != (IPoint { x: 0, y: 0 }) {
+        return false;
+    }
+    let Some(mut cur) = bg_node.inputs.get(1).copied() else {
+        return false;
+    };
+    let limit = graph.nodes.len().saturating_add(1);
+    for _ in 0..limit {
+        match cur {
+            PortRef::Input { id } => return id == primary_id,
+            PortRef::Node { id } => {
+                let Some(node) = by_id.get(&id).copied() else {
+                    return false;
+                };
+                if node.enabled {
+                    if node.op == "layer.blend" {
+                        return false;
+                    }
+                    if !matches!(plan.node_maps(id), Some((SpaceMap::Identity, _))) {
+                        return false;
+                    }
+                }
+                let Some(next) = node.inputs.first().copied() else {
+                    return false;
+                };
+                cur = next;
+            }
+        }
+    }
+    false
+}
+
+/// 出力 `output` から入力 0 連鎖をたどった真の起点が有効な `image.blank` ノードか。
+fn output_has_blank_root(graph: &Graph, output: OutputId) -> bool {
+    let Some(out_spec) = graph.outputs.iter().find(|o| o.id == output) else {
+        return false;
+    };
+    let by_id: BTreeMap<NodeId, &Node> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+    let mut cur = out_spec.from;
+    let mut hops = 0usize;
+    let limit = graph.nodes.len().saturating_add(1);
+    while hops < limit {
+        hops += 1;
+        let PortRef::Node { id } = cur else {
+            return false;
+        };
+        let Some(node) = by_id.get(&id) else {
+            return false;
+        };
+        if node.enabled && node.op == "image.blank" {
+            return true;
+        }
+        let Some(&next) = node.inputs.first() else {
+            return false;
+        };
+        cur = next;
+    }
+    false
 }
 
 /// 単一作業リース（`work_lease`）の上で完全な出力（`output`）を描画して返す。

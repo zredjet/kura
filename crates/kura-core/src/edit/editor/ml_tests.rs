@@ -1,0 +1,2982 @@
+//! M26 段 3 受け入れテスト（E92：`SelectionExpr::FixedMask`・非破壊「背景を削除」＆Display P3 ライブ／保存／
+//! 版照合／版戻し＆M22〜M25 後方互換・配置レイヤー `body_offset`/`L.prev` 埋込・各種拒否・錠外ワーカー＆競合／中止／未検出・
+//! `MemoryBudget` `TooLarge`/`Busy`・O(1) 鮮度検知＆`ml_regenerate_mask`・GC 3 経路・PSD `-2` 往復・レシピ拒否）。
+
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use kura_engine::budget::Class;
+use kura_engine::codec::{CodecSet, psd};
+use kura_engine::doc::{DecodeOptions, InputRole, PortRef, WorkingColorSpace};
+use kura_engine::geom::{FixedRect, IPoint, IRect};
+use kura_engine::imaging::color::standard_icc;
+use kura_engine::imaging::icc;
+use kura_engine::imaging::warp::WarpFilter;
+use kura_engine::ops::layer::effects::{DropShadowEffect, LayerEffectsParams};
+use kura_engine::ops::mask::paint::{MaskPaintAction, MaskPaintMode};
+use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
+use kura_engine::ops::shape::render::{ShapeKind as VectorShapeKind, ShapeRenderParams};
+use kura_engine::ops::text::render::TextRenderParams;
+use kura_engine::paint::{
+    Brush, BrushShape, FixedPointList, PaintAction, PaintColor, PointList, SoftBlendMode,
+    SoftBrush, SoftTool,
+};
+use kura_engine::session::{CommitMode, Edit};
+use kura_engine::testing::font_gen::{FontPreset, preset_bytes};
+use kura_engine::value::{
+    Frame, Frames, Grid, Image, ImageMeta, PixelFormat, Raster, Slice, Value,
+};
+use kura_engine::{Monitor, NoMonitor};
+use serde_json::json;
+
+const FIXED_SCALE: i64 = 256;
+
+use super::audio::handles::HandleMode;
+use super::layers::tree::{inspect_single_ml_mask_root, parse_graph};
+use super::ml::{
+    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, ml_regenerate_mask,
+    ml_remove_background, ml_select, set_test_after_register_png_hook,
+    set_test_before_finish_render_hook,
+};
+use super::selection::{SelectionCombineMode, SelectionOp, SelectionOpOutcome, selection_op};
+use super::tile::{TileFormat, TileRequest, serve as serve_tile};
+use super::view::{DisplayColorSpace, ImageViewport, ViewInfo, Viewport};
+use super::*;
+use crate::edit::gc::{self, GcClock, GcHandler};
+use crate::edit::ml_assets::{self, NewMlAsset, unreferenced_asset_count};
+use crate::edit::recipes::{self, EditorPick};
+use crate::edit::save_tests::{assert_consistent, assert_done};
+use crate::edit::services::fake::FakeEngineFactory;
+use crate::edit::versions::{self, VersionRecord};
+use crate::edit::{ENGINE_WORK_DIR, EditHandler, EngineFactory, drafts, store};
+use crate::import::MediaKind;
+use crate::jobs::{EventSink, JobKind, JobManager};
+use crate::library::{Library, ledger};
+use crate::ml_worker::{
+    MlGeneratedMask, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
+};
+use crate::time::now_ms;
+
+const WAIT: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+enum FakeMode {
+    /// `Foreground`: 中央 1/2 矩形、`Person`: 左寄り矩形（生成元ごとに異なるマスク PNG）。
+    DistinctByGenerator,
+    /// `Foreground` と `Person` で 1 バイト完全同一のマスク PNG を返す（同 `blob_id` 異 `generator` 試験用）。
+    IdenticalAcrossGenerators,
+    /// 先頭画素の R 値に応じてマスク矩形の横位置をずらす（上流変更後の再生成検証用）。
+    ReactiveToFirstPixel,
+    /// 常に未検出（`Empty`）。
+    AlwaysEmpty,
+}
+
+struct BarrierControl {
+    entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+    release_rx: Mutex<mpsc::Receiver<()>>,
+}
+
+struct FakeMlProvider {
+    mode: Mutex<FakeMode>,
+    calls: AtomicUsize,
+    last_generator: Mutex<Option<MlGenerator>>,
+    last_color_space: Mutex<Option<crate::ml_worker::MlColorSpace>>,
+    barrier: Mutex<Option<Arc<BarrierControl>>>,
+    saw_cancel: AtomicBool,
+}
+
+impl FakeMlProvider {
+    fn new(mode: FakeMode) -> Arc<Self> {
+        Arc::new(Self {
+            mode: Mutex::new(mode),
+            calls: AtomicUsize::new(0),
+            last_generator: Mutex::new(None),
+            last_color_space: Mutex::new(None),
+            barrier: Mutex::new(None),
+            saw_cancel: AtomicBool::new(false),
+        })
+    }
+
+    fn set_mode(&self, mode: FakeMode) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn set_barrier(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *self.barrier.lock().unwrap() = Some(Arc::new(BarrierControl {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(release_rx),
+        }));
+        (entered_rx, release_tx)
+    }
+
+    fn clear_barrier(&self) {
+        *self.barrier.lock().unwrap() = None;
+    }
+}
+
+impl MlMaskProvider for FakeMlProvider {
+    fn generate_mask(
+        &self,
+        req: MlMaskRequest,
+        mon: &dyn Monitor,
+    ) -> Result<MlMaskOutcome, MlWorkerError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_generator.lock().unwrap() = Some(req.generator);
+        *self.last_color_space.lock().unwrap() = Some(req.color_space);
+
+        if let Some(ctrl) = self.barrier.lock().unwrap().clone() {
+            if let Some(tx) = ctrl.entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let deadline = Instant::now() + WAIT;
+            loop {
+                if mon.canceled() {
+                    self.saw_cancel.store(true, Ordering::SeqCst);
+                    return Err(MlWorkerError::Canceled);
+                }
+                match ctrl
+                    .release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_millis(10))
+                {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if Instant::now() >= deadline {
+                            return Err(MlWorkerError::Timeout("テストバリア時間切れ".into()));
+                        }
+                    }
+                }
+            }
+        }
+        if mon.canceled() {
+            self.saw_cancel.store(true, Ordering::SeqCst);
+            return Err(MlWorkerError::Canceled);
+        }
+
+        let mode = self.mode.lock().unwrap().clone();
+        if matches!(mode, FakeMode::AlwaysEmpty) {
+            return Ok(MlMaskOutcome::Empty);
+        }
+
+        let w = req.width;
+        let h = req.height;
+        let (x0, x1, y0, y1) = match mode {
+            FakeMode::DistinctByGenerator => match req.generator {
+                MlGenerator::Foreground => (
+                    w / 4,
+                    (w * 3 / 4).max(w / 4 + 1),
+                    h / 4,
+                    (h * 3 / 4).max(h / 4 + 1),
+                ),
+                MlGenerator::Person => (0, (w / 2).max(1), 0, (h / 2).max(1)),
+            },
+            FakeMode::IdenticalAcrossGenerators => (
+                w / 4,
+                (w * 3 / 4).max(w / 4 + 1),
+                h / 4,
+                (h * 3 / 4).max(h / 4 + 1),
+            ),
+            FakeMode::ReactiveToFirstPixel => {
+                let first_r = req.rgba_premultiplied.first().copied().unwrap_or(0);
+                if first_r >= 128 {
+                    (w / 2, w, 0, h)
+                } else {
+                    (0, (w / 2).max(1), 0, h)
+                }
+            }
+            FakeMode::AlwaysEmpty => unreachable!(),
+        };
+
+        let mut buf = vec![0u8; (w as usize) * (h as usize)];
+        let mut non_zero = 0u64;
+        for y in y0.min(h)..y1.min(h) {
+            for x in x0.min(w)..x1.min(w) {
+                buf[(y as usize) * (w as usize) + (x as usize)] = 255;
+                non_zero += 1;
+            }
+        }
+        if non_zero == 0 {
+            return Ok(MlMaskOutcome::Empty);
+        }
+        let px = Raster::from_rows(w, h, PixelFormat::Gray8, None, &buf)
+            .map_err(|e| MlWorkerError::Failed(e.to_string()))?;
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        let png_bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .map_err(|e| MlWorkerError::Failed(e.to_string()))?
+            .0;
+        Ok(MlMaskOutcome::Generated(MlGeneratedMask {
+            png_bytes,
+            width: w,
+            height: h,
+            non_zero_pixels: non_zero,
+            os_version: "macOS 26.2 (Fake)".into(),
+            compute_device: "FakeVision".into(),
+            elapsed_ms: 1,
+        }))
+    }
+}
+
+struct M26Env {
+    _dir: tempfile::TempDir,
+    lib: Arc<Library>,
+    jobs: Arc<JobManager>,
+    engine: Arc<EngineServices>,
+    provider: Arc<FakeMlProvider>,
+    clock_offset_ms: Arc<AtomicI64>,
+}
+
+impl M26Env {
+    fn new(mode: FakeMode) -> Self {
+        Self::with_budget_and_start(mode, None, true)
+    }
+
+    fn new_unstarted(mode: FakeMode) -> Self {
+        Self::with_budget_and_start(mode, None, false)
+    }
+
+    fn with_budget(mode: FakeMode, budget_bytes: Option<u64>) -> Self {
+        Self::with_budget_and_start(mode, budget_bytes, true)
+    }
+
+    fn with_budget_and_start(mode: FakeMode, budget_bytes: Option<u64>, start_jobs: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
+        let provider = FakeMlProvider::new(mode);
+        let mut factory = FakeEngineFactory::default().with_ml_provider(provider.clone());
+        if let Some(bytes) = budget_bytes {
+            factory = factory.with_budget(bytes);
+        }
+        let factory: Arc<dyn EngineFactory> = Arc::new(factory);
+        let engine = Arc::new(EngineServices::new(
+            factory,
+            lib.layout().staging_dir().join(ENGINE_WORK_DIR),
+        ));
+        let clock_offset_ms = Arc::new(AtomicI64::new(0));
+        let off = clock_offset_ms.clone();
+        let clock = GcClock::new(
+            Arc::new(move || now_ms().saturating_add(off.load(Ordering::SeqCst))),
+            Arc::new(|_| Ok(Vec::new())),
+        );
+        let sink: EventSink = Arc::new(|_| {});
+        let jobs = Arc::new(
+            JobManager::new(
+                lib.clone(),
+                vec![
+                    (JobKind::Edit, Arc::new(EditHandler::new(engine.clone()))),
+                    (JobKind::Gc, Arc::new(GcHandler::new(engine.clone(), clock))),
+                ],
+                sink,
+            )
+            .unwrap(),
+        );
+        if start_jobs {
+            jobs.start().unwrap();
+        }
+        Self {
+            _dir: dir,
+            lib,
+            jobs,
+            engine,
+            provider,
+            clock_offset_ms,
+        }
+    }
+
+    fn env(&self) -> EditorEnv<'_> {
+        EditorEnv {
+            library: &self.lib,
+            jobs: &self.jobs,
+            engine: &self.engine,
+        }
+    }
+
+    fn add_blob_item(
+        &self,
+        bytes: &[u8],
+        ext: &str,
+        kind: MediaKind,
+        title: &str,
+    ) -> (i64, [u8; 32]) {
+        let hash = *blake3::hash(bytes).as_bytes();
+        let path = self.lib.layout().content_path(&hash, ext);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let size = bytes.len() as u64;
+        let ext_s = ext.to_string();
+        let title_s = title.to_string();
+        let orig_name = format!("{title}.{ext}");
+        let id = self
+            .lib
+            .db()
+            .write(move |tx| {
+                ledger::register(tx, &hash, &ext_s, size, 1_000)?;
+                tx.execute(
+                    "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name,
+                                        source_site, imported_at, updated_at, proxy_state, analysis_state)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'local', 1000, 1000, 'not_needed', 'not_needed')",
+                    rusqlite::params![&hash[..], &ext_s, kind.as_str(), size as i64, &title_s, &orig_name],
+                )?;
+                Ok(tx.last_insert_rowid())
+            })
+            .unwrap();
+        (id, hash)
+    }
+
+    fn add_solid_rgb_png(&self, w: u32, h: u32, rgb: [u8; 3], title: &str) -> (i64, [u8; 32]) {
+        let mut rows = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            rows.extend_from_slice(&rgb);
+        }
+        let px = Raster::from_rows(w, h, PixelFormat::Rgb8, None, &rows).unwrap();
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        let bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0;
+        self.add_blob_item(&bytes, "png", MediaKind::Image, title)
+    }
+
+    fn add_solid_rgba_png(&self, w: u32, h: u32, rgba: [u8; 4], title: &str) -> (i64, [u8; 32]) {
+        let mut rows = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            rows.extend_from_slice(&rgba);
+        }
+        let px = Raster::from_rows(w, h, PixelFormat::Rgba8, None, &rows).unwrap();
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        let bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0;
+        self.add_blob_item(&bytes, "png", MediaKind::Image, title)
+    }
+
+    fn add_solid_rgb16_png(&self, w: u32, h: u32, rgb: [u16; 3], title: &str) -> (i64, [u8; 32]) {
+        let mut rows = Vec::with_capacity((w * h * 6) as usize);
+        for _ in 0..(w * h) {
+            for c in rgb {
+                rows.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let px = Raster::from_rows(w, h, PixelFormat::Rgb16, None, &rows).unwrap();
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        let bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0;
+        self.add_blob_item(&bytes, "png", MediaKind::Image, title)
+    }
+
+    fn add_p3_exif_dpi_png(&self, w: u32, h: u32, title: &str) -> (i64, [u8; 32]) {
+        self.add_p3_exif_dpi_png_rgb(w, h, [240, 40, 20], title)
+    }
+
+    fn add_p3_exif_dpi_png_rgb(
+        &self,
+        w: u32,
+        h: u32,
+        rgb: [u8; 3],
+        title: &str,
+    ) -> (i64, [u8; 32]) {
+        let mut rows = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            rows.extend_from_slice(&rgb);
+        }
+        let px = Raster::from_rows(w, h, PixelFormat::Rgb8, None, &rows).unwrap();
+        let exif = vec![b'M', b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00];
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta {
+                icc: Some(standard_icc(WorkingColorSpace::DisplayP3.into())),
+                dpi: Some((300, 300)),
+                exif: Some(Arc::new(exif)),
+                ..ImageMeta::default()
+            },
+        }));
+        let bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0;
+        self.add_blob_item(&bytes, "png", MediaKind::Image, title)
+    }
+
+    fn add_solid_gray8_png(&self, w: u32, h: u32, y: u8, title: &str) -> (i64, [u8; 32]) {
+        let rows = vec![y; (w * h) as usize];
+        let px = Raster::from_rows(w, h, PixelFormat::Gray8, None, &rows).unwrap();
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        let bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0;
+        self.add_blob_item(&bytes, "png", MediaKind::Image, title)
+    }
+
+    fn open_img(&self, item_id: i64) -> Opened {
+        open(
+            &self.env(),
+            &OpenRequest {
+                item_id,
+                viewport: Viewport::Image(full_ivp()),
+                from_draft: false,
+                flatten_layers: false,
+            },
+        )
+        .unwrap()
+    }
+
+    fn save_overwrite(&self, session: &str) -> crate::jobs::JobRecord {
+        let started = save(&self.env(), session, SaveMode::Overwrite, None).unwrap();
+        assert!(self.jobs.wait_idle(WAIT));
+        let rec = self.jobs.get(started.job).unwrap();
+        assert_done(&rec);
+        rec
+    }
+}
+
+fn full_ivp() -> ImageViewport {
+    ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 1.0,
+        interacting: false,
+        focus: None,
+    }
+}
+
+fn full_vp() -> Viewport {
+    Viewport::Image(full_ivp())
+}
+
+fn image_view_of(out: &StepOutcome) -> &ImageViewInfo {
+    match &out.view {
+        ViewOutcome::Shown(ViewInfo::Image(info)) => info,
+        other => panic!("expected Shown ImageViewInfo, got {other:?}"),
+    }
+}
+
+fn image_meta_of(v: &Value) -> Option<&ImageMeta> {
+    match v {
+        Value::Image(img) => Some(&img.meta),
+        _ => None,
+    }
+}
+
+fn soft_dot_action(x: i64, y: i64, rgba: [u8; 4], size: u16) -> serde_json::Value {
+    serde_json::to_value(PaintAction::SoftStroke {
+        tool: SoftTool::Brush,
+        color: Some(PaintColor::Rgba(rgba)),
+        blend: SoftBlendMode::Normal,
+        brush: SoftBrush {
+            shape: BrushShape::Circle,
+            size,
+            hardness: 100,
+            spacing: 25,
+        },
+        flow: 100,
+        opacity: 100,
+        frame: 0,
+        points: FixedPointList(vec![IPoint {
+            x: x * FIXED_SCALE + 128,
+            y: y * FIXED_SCALE + 128,
+        }]),
+    })
+    .unwrap()
+}
+
+fn mask_dot_action(x: i64, y: i64, size: u8) -> serde_json::Value {
+    serde_json::to_value(MaskPaintAction {
+        mode: MaskPaintMode::Add,
+        value: 255,
+        brush: Brush {
+            shape: BrushShape::Circle,
+            size,
+        },
+        points: PointList(vec![IPoint { x, y }]),
+    })
+    .unwrap()
+}
+
+fn assert_clean_ml_ledger(lib: &Library) {
+    assert_consistent(lib);
+    let unref = lib.db().read(unreferenced_asset_count).unwrap();
+    assert_eq!(unref, 0, "永続未参照 edit_ml_assets 行は 0 件であること");
+}
+
+/// E92-1：`SelectionExpr::FixedMask` の 4 結合モード・`Refine`・`Paint`・`Transform`・`ApplySelectionAdjust`・
+/// `UnifiedUndo`/`Redo`・`LoadFromNode` 往復・`BlobPin` 保護とクローズ回収。
+#[test]
+fn e92_1_fixed_mask_selection_combine_refine_paint_transform_load_and_pin() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgb_png(32, 32, [180, 120, 90], "subject");
+    let opened = env.open_img(item_id);
+    let session = opened.session.clone();
+
+    // 1. Replace で被写体選択 → FixedMask 活性・タイル配信可能・BlobPin 保護中
+    let sel = match ml_select(
+        &env.env(),
+        &session,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap()
+    {
+        MlSelectOutcome::Applied(s) => s,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    assert!(sel.active && !sel.empty);
+    assert_eq!(sel.bounds.unwrap().w, 16);
+    assert_eq!(sel.bounds.unwrap().h, 16);
+    assert_eq!(env.provider.calls(), 1);
+    let fg_hash: [u8; 32] = env
+        .lib
+        .db()
+        .read(|c| {
+            let v: Vec<u8> = c.query_row(
+                "SELECT b.hash FROM edit_ml_assets a JOIN blobs b ON b.id = a.blob_id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut h = [0u8; 32];
+            h.copy_from_slice(&v);
+            Ok(h)
+        })
+        .unwrap();
+    assert!(
+        env.lib.is_blob_pinned(&fg_hash),
+        "選択中の ML マスクは BlobPin 保護される"
+    );
+
+    // 2. Add / Subtract / Intersect の 3 結合モードすべて動作
+    let sel_add = match ml_select(
+        &env.env(),
+        &session,
+        MlGenerator::Person,
+        SelectionCombineMode::Add,
+        &full_ivp(),
+    )
+    .unwrap()
+    {
+        MlSelectOutcome::Applied(s) => s,
+        other => panic!("expected Applied on Add, got {other:?}"),
+    };
+    assert!(sel_add.bounds.unwrap().w > 16);
+
+    let sel_sub = match ml_select(
+        &env.env(),
+        &session,
+        MlGenerator::Person,
+        SelectionCombineMode::Subtract,
+        &full_ivp(),
+    )
+    .unwrap()
+    {
+        MlSelectOutcome::Applied(s) => s,
+        other => panic!("expected Applied on Subtract, got {other:?}"),
+    };
+    assert!(!sel_sub.empty);
+
+    let sel_inter = match ml_select(
+        &env.env(),
+        &session,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Intersect,
+        &full_ivp(),
+    )
+    .unwrap()
+    {
+        MlSelectOutcome::Applied(s) => s,
+        other => panic!("expected Applied on Intersect, got {other:?}"),
+    };
+    assert!(!sel_inter.empty);
+
+    // 3. Refine・Paint・Transform がそのまま動く
+    let refined = selection_op(
+        &env.env(),
+        &session,
+        SelectionOp::Refine {
+            morph: 1,
+            feather: 1.5,
+            invert: false,
+            preview: false,
+        },
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(matches!(refined, SelectionOpOutcome::Shown(_)));
+
+    let painted = selection_op(
+        &env.env(),
+        &session,
+        SelectionOp::Paint {
+            actions: vec![mask_dot_action(4, 4, 4)],
+        },
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(matches!(painted, SelectionOpOutcome::Shown(_)));
+
+    let transformed = selection_op(
+        &env.env(),
+        &session,
+        SelectionOp::Transform {
+            corners: [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]],
+            filter: WarpFilter::Bilinear,
+            preview: false,
+        },
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(matches!(transformed, SelectionOpOutcome::Shown(_)));
+
+    // 4. 新規 Replace の単一 ML 選択を ApplySelectionAdjust で適用 → UnifiedUndo で選択復元 → Redo → LoadFromNode 往復
+    let _ = ml_select(
+        &env.env(),
+        &session,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    let applied = step(
+        &env.env(),
+        &session,
+        vec![Step::ApplySelectionAdjust {
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.5 }),
+            at: None,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(applied.rejected.is_none());
+    assert!(!applied.selection.as_ref().unwrap().active);
+    let blend_id = *applied.created.last().unwrap();
+
+    // UnifiedUndo で文書取り消し＋選択範囲復元
+    let undone = step(&env.env(), &session, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+    assert!(undone.selection.as_ref().unwrap().active);
+    let redone = step(&env.env(), &session, vec![Step::UnifiedRedo], &full_vp()).unwrap();
+    assert!(!redone.selection.as_ref().unwrap().active);
+
+    // LoadFromNode で確定済み FixedMask を選択範囲へ戻せる（reads_image_pixels == false）
+    let loaded = selection_op(
+        &env.env(),
+        &session,
+        SelectionOp::LoadFromNode {
+            node: blend_id,
+            combine: SelectionCombineMode::Replace,
+        },
+        &full_ivp(),
+    )
+    .unwrap();
+    match loaded {
+        SelectionOpOutcome::Shown(s) => {
+            assert!(s.active && !s.empty);
+            assert_eq!(s.bounds.unwrap().w, 16);
+        }
+        other => panic!("expected Shown on LoadFromNode, got {other:?}"),
+    }
+
+    // 閉じて下書きを破棄するとピンが外れ未参照 ML 素材 0 件になる
+    close(&env.engine, &session);
+    drafts::discard_in(&env.lib, item_id).unwrap();
+    assert!(!env.lib.is_blob_pinned(&fg_hash));
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// E92-2：背景への 1 手非破壊「背景を削除」（平坦 8bit・既存単独操作あり・背景プリアンブル＋上層あり・
+/// 16bit `rgba16` 昇格・1 手 Undo・透明下地再実行拒否）。
+#[test]
+fn e92_2_background_remove_bg_flat_standalone_preamble_8bit_and_16bit_undo() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+
+    // A. 平坦 8bit 写真 → 1 手昇格（image.blank rgba8 + 最下層「背景」LayerKind::Image + ML マスク）・1 手 Undo
+    let (id8, _) = env.add_solid_rgb_png(32, 24, [200, 100, 50], "flat8");
+    let opened = env.open_img(id8);
+    let s = opened.session.clone();
+    let res = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let iv = image_view_of(&res);
+    let tree = iv.layers.as_ref().unwrap();
+    assert!(matches!(tree.root_input, PortRef::Node { .. }));
+    assert_eq!(tree.layers.len(), 1);
+    assert_eq!(tree.layers[0].kind, LayerKind::Image);
+    assert_eq!(tree.layers[0].name.as_deref(), Some("背景"));
+    assert_eq!(
+        tree.layers[0].ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(!tree.layers[0].ml_mask_stale);
+
+    // 外側 (0, 0) は透明、中央 (16, 12) は元画素が保たれる
+    let corner = sample(&env.env(), &s, 0, 0, 0).unwrap().unwrap();
+    let center = sample(&env.env(), &s, 0, 16, 12).unwrap().unwrap();
+    assert_eq!(corner.rgba[3], 0);
+    assert_eq!(center.rgba, [200, 100, 50, 255]);
+
+    // 既に透明下地へ昇格済みなので、Background 再指定は理由付き拒否
+    let again =
+        ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp()).unwrap();
+    assert!(matches!(
+        again,
+        MlStepOutcome::Failed(p) if p.code == ProblemCode::Invalid
+    ));
+
+    // 1 手 Undo で元の平坦 Input(0) 文書へ完全復帰
+    let undone = step(&env.env(), &s, vec![Step::Undo], &full_vp()).unwrap();
+    let tree_after_undo = image_view_of(&undone).layers.as_ref().unwrap();
+    assert_eq!(
+        tree_after_undo.root_input,
+        PortRef::Input { id: InputId(0) }
+    );
+    assert!(tree_after_undo.layers.is_empty());
+    let corner_undo = sample(&env.env(), &s, 0, 0, 0).unwrap().unwrap();
+    assert_eq!(corner_undo.rgba, [200, 100, 50, 255]);
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, id8).unwrap();
+
+    // B. 平坦文書上に単独操作（exposure + crop）がある場合も下流を維持して昇格
+    let opened = env.open_img(id8);
+    let s = opened.session.clone();
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.25 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.crop".into(),
+                    v: 1,
+                    params: json!({ "rect": { "x": 0, "y": 0, "w": 24, "h": 20 } }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+        &full_vp(),
+    )
+    .unwrap();
+    let res = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied with standalone ops, got {other:?}"),
+    };
+    let iv = image_view_of(&res);
+    assert_eq!(iv.full, (24, 20), "下流 crop の寸法を維持");
+    assert_eq!(iv.layers.as_ref().unwrap().layers.len(), 3);
+    assert_eq!(sample(&env.env(), &s, 0, 0, 0).unwrap().unwrap().rgba[3], 0);
+    assert_eq!(
+        sample(&env.env(), &s, 0, 16, 12).unwrap().unwrap().rgba[3],
+        255
+    );
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, id8).unwrap();
+
+    // C. 背景プリアンブル（paint.actions）＋上層 Pixel レイヤーあり文書
+    let opened = env.open_img(id8);
+    let s = opened.session.clone();
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![
+            Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("上層".into()),
+            },
+            Step::Paint {
+                target: PaintTarget::Background,
+                actions: vec![soft_dot_action(16, 12, [10, 220, 30, 255], 4)],
+            },
+        ],
+        &full_vp(),
+    )
+    .unwrap();
+    let res = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied with preamble+upper layer, got {other:?}"),
+    };
+    let tree = image_view_of(&res).layers.as_ref().unwrap();
+    assert_eq!(tree.layers.len(), 2);
+    assert_eq!(tree.layers[0].name.as_deref(), Some("背景"));
+    assert_eq!(tree.layers[1].name.as_deref(), Some("上層"));
+    assert!(
+        tree.layers[0].paint_node.is_some(),
+        "背景プリアンブルの描画ノードが背景レイヤー枝へ引き継がれる"
+    );
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, id8).unwrap();
+
+    // D. 16bit 写真 → canvas_blank が rgba16 になり 16bit 精度を維持
+    let (id16, _) = env.add_solid_rgb16_png(24, 24, [50_000, 30_000, 10_000], "flat16");
+    let opened = env.open_img(id16);
+    let s = opened.session.clone();
+    let res = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied for 16bit, got {other:?}"),
+    };
+    assert_eq!(image_view_of(&res).format.as_deref(), Some("rgba16"));
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, id16).unwrap();
+
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// E92-3：Display P3 ライブ表示フォールバック（`ImageViewInfo`・`tile::serve` PNG `iCCP`）・
+/// `save.rs` 出力メタ補完（`output_meta_resolved: true`）・`save::verify_version`・`Revert`・
+/// M22〜M25 既存版（`output_meta_resolved: false`）の後方互換検証。
+#[test]
+fn e92_3_display_p3_live_fallback_and_save_verify_revert_meta_and_pre_m26_compat() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_p3_exif_dpi_png(32, 32, "p3-photo");
+    let opened = env.open_img(item_id);
+    let s = opened.session.clone();
+
+    let res = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let iv = image_view_of(&res);
+    assert_eq!(
+        iv.color_space,
+        DisplayColorSpace::DisplayP3,
+        "背景昇格後もライブ表示が Display P3 を維持する"
+    );
+    assert_eq!(
+        *env.provider.last_color_space.lock().unwrap(),
+        Some(crate::ml_worker::MlColorSpace::DisplayP3)
+    );
+
+    // ライブ PNG タイル配信にも Display P3 の iCCP チャンクが載る
+    let png_tile = serve_tile(
+        &env.engine,
+        &TileRequest {
+            session: &s,
+            rev: iv.rev,
+            level: iv.level,
+            frame: 0,
+            tx: 0,
+            ty: 0,
+            format: TileFormat::Png,
+        },
+    )
+    .unwrap();
+    let (tile_val, _) = CodecSet::pinned()
+        .decode(
+            &mut Cursor::new(&png_tile),
+            "png",
+            &DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let tile_icc = image_meta_of(&tile_val).and_then(|m| m.icc.as_deref());
+    assert!(
+        tile_icc.is_some_and(|b| icc::is_display_p3(b)),
+        "Display P3 ライブ PNG タイルに iCCP が含まれる"
+    );
+
+    // 上書き保存（版 1）：output_meta_resolved == true かつ保存ファイルに Display P3 ICC + EXIF + DPI が残る
+    let _ = env.save_overwrite(&s);
+    let vers = env.lib.db().read(|c| versions::list(c, item_id)).unwrap();
+    assert_eq!(vers.len(), 2);
+    let v1 = &vers[1];
+    let v1_rec: VersionRecord = v1.record().unwrap();
+    assert!(
+        v1_rec.output_meta_resolved,
+        "blank 根のメタ補完保存で output_meta_resolved == true が記録される"
+    );
+    let v1_path = env.lib.layout().content_path(&v1.output_hash, &v1.ext);
+    let (v1_val, _) = CodecSet::pinned()
+        .decode(
+            &mut Cursor::new(std::fs::read(&v1_path).unwrap()),
+            "png",
+            &DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let v1_meta = image_meta_of(&v1_val).unwrap();
+    assert!(
+        v1_meta
+            .icc
+            .as_deref()
+            .is_some_and(|b| icc::is_display_p3(b))
+    );
+    assert!(v1_meta.exif.is_some());
+    assert!(v1_meta.dpi.is_some());
+
+    // さらに版 2 を保存し、版 1 へ Revert（再構築・ダイジェスト一致・メタ復元を検証）
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 1,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.4 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = env.save_overwrite(&s);
+
+    let revert_started = save(&env.env(), &s, SaveMode::Revert { to: 1 }, None).unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    let revert_rec = env.jobs.get(revert_started.job).unwrap();
+    assert_done(&revert_rec);
+    let vers_after = env.lib.db().read(|c| versions::list(c, item_id)).unwrap();
+    let v3 = vers_after.last().unwrap();
+    assert_eq!(
+        v3.output_hash, v1.output_hash,
+        "版 1 への Revert が Display P3/EXIF/DPI 込みで 1 バイト一致する"
+    );
+    assert!(v3.record().unwrap().output_meta_resolved);
+    close(&env.engine, &s);
+
+    // M22〜M25 後方互換（output_meta_resolved == false）：
+    // blank 根でも output_meta_resolved == false の旧版レコードはメタ補完せず元バイト通り照合一致する
+    let (legacy_item, _) = env.add_p3_exif_dpi_png_rgb(32, 32, [210, 60, 40], "legacy-p3");
+    let opened_l = env.open_img(legacy_item);
+    let sl = opened_l.session.clone();
+    let _ =
+        ml_remove_background(&env.env(), &sl, MlRemoveBgTarget::Background, &full_vp()).unwrap();
+    let _ = env.save_overwrite(&sl);
+    let _ = step(
+        &env.env(),
+        &sl,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 1,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": -0.3 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = env.save_overwrite(&sl);
+    close(&env.engine, &sl);
+
+    let legacy_v1 = env
+        .lib
+        .db()
+        .read(|c| Ok(versions::list(c, legacy_item)?[1].clone()))
+        .unwrap();
+    let old_file_bytes = {
+        let raw_val = render_saved_version_raw(&env, &legacy_v1);
+        CodecSet::pinned()
+            .encode_bytes(&raw_val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0
+    };
+    let old_hash = *blake3::hash(&old_file_bytes).as_bytes();
+    assert_ne!(
+        old_hash, legacy_v1.output_hash,
+        "メタ補完ありと無しで PNG バイト列は実際に異なる"
+    );
+    let mut legacy_rec = legacy_v1.record().unwrap();
+    legacy_rec.output_meta_resolved = false;
+
+    let legacy_path = env.lib.layout().content_path(&old_hash, "png");
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_path, &old_file_bytes).unwrap();
+    let legacy_json = serde_json::to_string(&legacy_rec).unwrap();
+    let old_len = old_file_bytes.len() as u64;
+    let legacy_v1_id = legacy_v1.id;
+    let orig_v1_hash = legacy_v1.output_hash;
+    let released_orig = env
+        .lib
+        .db()
+        .write(move |tx| {
+            let new_blob_id = ledger::register(tx, &old_hash, "png", old_len, 1_000)?;
+            tx.execute(
+                "UPDATE item_versions
+                    SET output_hash = ?1, file_blob_id = ?2, record = ?3, size_bytes = ?4
+                  WHERE id = ?5",
+                rusqlite::params![
+                    &old_hash[..],
+                    new_blob_id,
+                    &legacy_json,
+                    old_len as i64,
+                    legacy_v1_id
+                ],
+            )?;
+            ledger::release(tx, &[orig_v1_hash])
+        })
+        .unwrap();
+    for b in released_orig {
+        let _ = std::fs::remove_file(env.lib.layout().content_path(&b.hash, &b.ext));
+    }
+    // GC を 8 日後で走らせ、旧版（output_meta_resolved = false）が Mismatch(Kept) にならず Match → Released になることを検証
+    env.clock_offset_ms.store(8 * 86_400_000, Ordering::SeqCst);
+    let gc_job = env.jobs.enqueue(JobKind::Gc, "{}".into()).unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    assert_done(&env.jobs.get(gc_job).unwrap());
+    env.clock_offset_ms.store(0, Ordering::SeqCst);
+    let legacy_vers = env
+        .lib
+        .db()
+        .read(|c| versions::list(c, legacy_item))
+        .unwrap();
+    assert_eq!(
+        legacy_vers[1].file_state,
+        versions::FileState::Released,
+        "output_meta_resolved == false の M22〜M25 互換版は verify_version で Match し Released になる"
+    );
+    assert_clean_ml_ledger(&env.lib);
+}
+
+fn render_saved_version_raw(env: &M26Env, v: &versions::Version) -> Value {
+    let inputs_rows = env.lib.db().read(|c| versions::inputs(c, v.id)).unwrap();
+    let engine = kura_engine::Engine::new().unwrap();
+    let doc_id = v.doc_id.unwrap();
+    let graph = env
+        .lib
+        .db()
+        .read(|c| store::load_doc(c, &engine, doc_id))
+        .unwrap();
+    let orig_hash = env
+        .lib
+        .db()
+        .read(|c| Ok(versions::list(c, v.item_id)?[0].output_hash))
+        .unwrap();
+    let mut shapes = BTreeMap::new();
+    let mut values = BTreeMap::new();
+    for slot in &graph.inputs {
+        let hash = match slot.role {
+            InputRole::Primary => orig_hash,
+            InputRole::Fixed { hash } => hash.0,
+            InputRole::Selection => continue,
+        };
+        let ext = inputs_rows
+            .iter()
+            .find(|r| r.source_hash == hash)
+            .and_then(|r| {
+                env.lib
+                    .db()
+                    .read(|c| ledger::ext_of(c, &r.source_hash))
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_else(|| "png".into());
+        let p = env.lib.layout().content_path(&hash, &ext);
+        let bytes = std::fs::read(&p).unwrap();
+        let (val, _) = CodecSet::pinned()
+            .decode(
+                &mut Cursor::new(&bytes),
+                "png",
+                &slot.decode,
+                engine.limits(),
+                &NoMonitor,
+            )
+            .unwrap();
+        shapes.insert(slot.id, val.shape());
+        values.insert(
+            slot.id,
+            kura_engine::render::InputValue {
+                value: val,
+                source: kura_engine::Digest(hash),
+            },
+        );
+    }
+    let plan = engine.compile(&graph, &shapes).unwrap();
+    let out = engine.render(&plan, &values, &NoMonitor).unwrap();
+    out.outputs[0].value.clone()
+}
+
+/// E92-4：配置済み `Image`（オフセット＋`effects_pad` 補償）・`IsolatedGroup` 内 `Image`・`IsolatedGroup` 本体・
+/// 完全画面外 `Empty`・全画面選択との 100% キャッシュ共有・既存マスク 1 手置換＆1 手 Undo。
+#[test]
+fn e92_4_placed_layers_body_offset_effects_pad_group_out_of_bounds_cache_share_and_replace() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (bg_id, _) = env.add_solid_rgb_png(64, 64, [20, 20, 20], "bg64");
+    let (sprite_id, _) = env.add_solid_rgba_png(20, 20, [220, 40, 40, 255], "sprite20");
+    let opened = env.open_img(bg_id);
+    let s = opened.session.clone();
+
+    // 1. 全画面背景で ml_select → ml_remove_background(Background) の 100% キャッシュ共有
+    let _ = ml_select(
+        &env.env(),
+        &s,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    assert_eq!(env.provider.calls(), 1);
+    let _ = ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp()).unwrap();
+    assert_eq!(
+        env.provider.calls(),
+        1,
+        "全画面背景と選択範囲で params_json=\"{{}}\" キャッシュが 100% 共有される"
+    );
+
+    // 2. 配置済み Image レイヤー（offset=(10, 8)）＋ドロップシャドウ（非対称 effects_pad）へ背景削除
+    let added = step(
+        &env.env(),
+        &s,
+        vec![Step::AddImageLayer {
+            item_id: sprite_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("配置画像".into()),
+            offset: Some(IPoint { x: 10, y: 8 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let img_layer = added.created[0];
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::SetLayerEffects {
+            layer: img_layer,
+            params: serde_json::to_value(LayerEffectsParams {
+                drop_shadow: Some(DropShadowEffect {
+                    enabled: true,
+                    color: [0, 0, 0, 200],
+                    opacity: 255,
+                    offset_x: 6,
+                    offset_y: 4,
+                    blur: 4,
+                    spread: 0,
+                }),
+                ..LayerEffectsParams::default()
+            })
+            .unwrap(),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let before_calls = env.provider.calls();
+    let placed_res = match ml_remove_background(
+        &env.env(),
+        &s,
+        MlRemoveBgTarget::Layer(img_layer),
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on placed image with effects, got {other:?}"),
+    };
+    assert_eq!(env.provider.calls(), before_calls + 1);
+    let placed_summary = image_view_of(&placed_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == img_layer)
+        .unwrap();
+    assert_eq!(
+        placed_summary.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(!placed_summary.ml_mask_stale);
+    // sprite (20×20) の body_offset=(10, 8) の中央 (10+10, 8+10)=(20, 18) は赤画素残り、
+    // sprite の左上角 (10, 8) はマスク外なので赤が見えない（effects_pad ズレ 0）
+    let inside = sample(&env.env(), &s, 0, 20, 18).unwrap().unwrap();
+    let corner = sample(&env.env(), &s, 0, 10, 8).unwrap().unwrap();
+    assert_eq!(inside.rgba[0], 220);
+    assert_ne!(corner.rgba[0], 220);
+
+    // 3. 既存マスク付きレイヤーへの 1 手置換＆1 手 Undo 復帰
+    let px_res = step(
+        &env.env(),
+        &s,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("画素".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let px_layer = px_res.created[0];
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::AddLayerMask {
+            layer: px_layer,
+            init: LayerMaskInit::RevealAll,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let old_mask_node = image_view_of(&view(&env.env(), &s, &full_vp()).unwrap())
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == px_layer)
+        .unwrap()
+        .mask_node;
+    let rep_res = match ml_remove_background(
+        &env.env(),
+        &s,
+        MlRemoveBgTarget::Layer(px_layer),
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied replacing existing mask, got {other:?}"),
+    };
+    let rep_summary = image_view_of(&rep_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == px_layer)
+        .unwrap();
+    assert_eq!(
+        rep_summary.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    let undo_rep = step(&env.env(), &s, vec![Step::Undo], &full_vp()).unwrap();
+    let restored = image_view_of(&undo_rep)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == px_layer)
+        .unwrap();
+    assert_eq!(restored.mask_node, old_mask_node);
+    assert!(restored.ml_mask_generator.is_none());
+
+    // 4. 分離グループ本体および分離グループ内の子 Image レイヤー
+    let grp_res = step(
+        &env.env(),
+        &s,
+        vec![Step::AddGroupLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("分離G".into()),
+            pass_through: false,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let grp_id = grp_res.created[0];
+    let child_res = step(
+        &env.env(),
+        &s,
+        vec![Step::AddImageLayer {
+            item_id: sprite_id,
+            target: ChainTarget::Group(grp_id),
+            at: None,
+            name: Some("G子".into()),
+            offset: Some(IPoint { x: 4, y: 4 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let child_id = child_res.created[0];
+    assert!(matches!(
+        ml_remove_background(
+            &env.env(),
+            &s,
+            MlRemoveBgTarget::Layer(child_id),
+            &full_vp()
+        )
+        .unwrap(),
+        MlStepOutcome::Applied(_)
+    ));
+    assert!(matches!(
+        ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Layer(grp_id), &full_vp()).unwrap(),
+        MlStepOutcome::Applied(_)
+    ));
+
+    // 5. キャンバス完全範囲外の配置レイヤー → ワーカー起動 0 回で Empty
+    let oob_res = step(
+        &env.env(),
+        &s,
+        vec![Step::AddImageLayer {
+            item_id: sprite_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("画面外".into()),
+            offset: Some(IPoint { x: 200, y: 200 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let oob_id = oob_res.created[0];
+    let calls_before_oob = env.provider.calls();
+    let oob_out =
+        ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Layer(oob_id), &full_vp()).unwrap();
+    assert!(matches!(oob_out, MlStepOutcome::Empty { .. }));
+    assert_eq!(
+        env.provider.calls(),
+        calls_before_oob,
+        "完全非交差時はワーカーを起動しない"
+    );
+
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, bg_id).unwrap();
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// E92-5：拒否対象すべて（調整・通過グループ・文字・図形・SelectionTransform・直接ロック・
+/// 祖先グループロック `is_effectively_locked`・複数フレームアニメ・音声）。
+#[test]
+fn e92_5_refusals_adjustment_passthrough_text_shape_seltransform_locked_ancestor_animated_audio() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (bg_id, _) = env.add_solid_rgb_png(32, 32, [100, 150, 200], "bg");
+    let (font_id, _) = env.add_blob_item(
+        &preset_bytes(FontPreset::Standard),
+        "ttf",
+        MediaKind::Font,
+        "latin",
+    );
+    let opened = env.open_img(bg_id);
+    let s = opened.session.clone();
+
+    let adj = step(
+        &env.env(),
+        &s,
+        vec![Step::AddAdjustmentLayer {
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.2 }),
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("調整".into()),
+            attach_selection: false,
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+
+    let pt = step(
+        &env.env(),
+        &s,
+        vec![Step::AddGroupLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("通過G".into()),
+            pass_through: true,
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+
+    let txt = step(
+        &env.env(),
+        &s,
+        vec![Step::AddTextLayer {
+            font_item_id: font_id,
+            fallback_font_item_ids: Vec::new(),
+            params: serde_json::to_value(TextRenderParams {
+                text: "A".into(),
+                font_size: 16.0,
+                ..TextRenderParams::default()
+            })
+            .unwrap(),
+            anchor: IPoint { x: 0, y: 0 },
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("文字".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+
+    let shp = step(
+        &env.env(),
+        &s,
+        vec![Step::AddShapeLayer {
+            params: serde_json::to_value(ShapeRenderParams {
+                shape: VectorShapeKind::Rect {
+                    width: 10.0,
+                    height: 10.0,
+                },
+                ..ShapeRenderParams::default()
+            })
+            .unwrap(),
+            anchor: IPoint { x: 0, y: 0 },
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("図形".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+
+    let locked_px = step(
+        &env.env(),
+        &s,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("直接ロック".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::SetLayerMeta {
+            layer: locked_px,
+            name: None,
+            locked: Some(true),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+
+    let locked_grp = step(
+        &env.env(),
+        &s,
+        vec![Step::AddGroupLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("ロック親G".into()),
+            pass_through: false,
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+    let child_in_locked = step(
+        &env.env(),
+        &s,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Group(locked_grp),
+            at: None,
+            name: Some("子".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::SetLayerMeta {
+            layer: locked_grp,
+            name: None,
+            locked: Some(true),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+
+    // SelectionTransform レイヤーを生成
+    let _ = selection_op(
+        &env.env(),
+        &s,
+        SelectionOp::Shape {
+            kind: ShapeKind::Rect,
+            rect: FixedRect {
+                x: 4 * 256,
+                y: 4 * 256,
+                w: 8 * 256,
+                h: 8 * 256,
+            },
+            path: Vec::new(),
+            fill_rule: FillRule::Nonzero,
+            antialias: false,
+            combine: SelectionCombineMode::Replace,
+            preview: false,
+        },
+        &full_ivp(),
+    )
+    .unwrap();
+    let sel_tf = step(
+        &env.env(),
+        &s,
+        vec![Step::TransformSelectedPixels {
+            target: PaintTarget::Background,
+            corners: [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+            filter: WarpFilter::Bilinear,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+
+    for refused in [adj, pt, txt, shp, locked_px, child_in_locked, sel_tf] {
+        let out =
+            ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Layer(refused), &full_vp())
+                .unwrap();
+        assert!(
+            matches!(out, MlStepOutcome::Failed(ref p) if p.code == ProblemCode::Invalid),
+            "対象 {refused:?} は Invalid 拒否されること: {out:?}"
+        );
+    }
+    assert_eq!(
+        env.provider.calls(),
+        0,
+        "拒否対象はワーカーを一切起動しない"
+    );
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, bg_id).unwrap();
+
+    // 複数フレーム画像（GIF 2 コマ）→ ml_select・ml_remove_background とも拒否
+    let f1 = Raster::from_rows(8, 8, PixelFormat::Rgba8, None, &vec![255u8; 8 * 8 * 4]).unwrap();
+    let f2 = Raster::from_rows(8, 8, PixelFormat::Rgba8, None, &vec![128u8; 8 * 8 * 4]).unwrap();
+    let anim = Value::Frames(Arc::new(
+        Frames::new(
+            vec![
+                Frame {
+                    px: f1,
+                    offset: IPoint { x: 0, y: 0 },
+                    duration_ms: 100,
+                },
+                Frame {
+                    px: f2,
+                    offset: IPoint { x: 0, y: 0 },
+                    duration_ms: 100,
+                },
+            ],
+            kura_engine::geom::Size { w: 8, h: 8 },
+            ImageMeta::default(),
+            0,
+        )
+        .unwrap(),
+    ));
+    let gif_bytes = CodecSet::pinned()
+        .encode_bytes(&anim, "gif", &json!({}), &NoMonitor)
+        .unwrap()
+        .0;
+    let (gif_id, _) = env.add_blob_item(&gif_bytes, "gif", MediaKind::Image, "anim");
+    let opened_gif = env.open_img(gif_id);
+    assert!(matches!(
+        ml_select(
+            &env.env(),
+            &opened_gif.session,
+            MlGenerator::Foreground,
+            SelectionCombineMode::Replace,
+            &full_ivp()
+        )
+        .unwrap(),
+        MlSelectOutcome::Failed(p) if p.code == ProblemCode::Invalid
+    ));
+    assert!(matches!(
+        ml_remove_background(
+            &env.env(),
+            &opened_gif.session,
+            MlRemoveBgTarget::Background,
+            &full_vp()
+        )
+        .unwrap(),
+        MlStepOutcome::Failed(p) if p.code == ProblemCode::Invalid
+    ));
+    close(&env.engine, &opened_gif.session);
+
+    // 音声エディタ（WAV）→ ml_select・ml_remove_background とも拒否
+    let audio_val = kura_engine::testgen::InputGen::Sine {
+        rate: 48_000,
+        channels: 1,
+        frames: 1024,
+        freq: 440,
+        loop_range: None,
+    }
+    .generate()
+    .unwrap();
+    let wav_bytes = CodecSet::pinned()
+        .encode_bytes(&audio_val, "wav", &json!({}), &NoMonitor)
+        .unwrap()
+        .0;
+    let (wav_id, _) = env.add_blob_item(&wav_bytes, "wav", MediaKind::Audio, "snd");
+    let opened_wav = open(
+        &env.env(),
+        &OpenRequest {
+            item_id: wav_id,
+            viewport: Viewport::Audio(AudioViewport::idle()),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        ml_select(
+            &env.env(),
+            &opened_wav.session,
+            MlGenerator::Foreground,
+            SelectionCombineMode::Replace,
+            &full_ivp()
+        )
+        .unwrap(),
+        MlSelectOutcome::Failed(p) if p.code == ProblemCode::Invalid
+    ));
+    assert!(matches!(
+        ml_remove_background(
+            &env.env(),
+            &opened_wav.session,
+            MlRemoveBgTarget::Background,
+            &full_vp()
+        )
+        .unwrap(),
+        MlStepOutcome::Failed(p) if p.code == ProblemCode::Invalid
+    ));
+    close(&env.engine, &opened_wav.session);
+    assert_eq!(env.provider.calls(), 0);
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// E92-6：セッション錠外でのワーカー実行（待機中に `sample`/`view` 可能）・同時実行 `Busy`・
+/// `Superseded`（選択変化／文書変化）・`Canceled`（`cancel_ml`）・`Empty` すべてで DB／blobs 0 書き込み。
+#[test]
+fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgb_png(32, 32, [80, 120, 200], "race");
+    let opened = env.open_img(item_id);
+    let s = opened.session.clone();
+
+    // 1. 待機中に State 錠が解放されている確認 + 重複呼び出し Busy + 選択変更による Superseded（DB 0 件）
+    let (entered_rx, release_tx) = env.provider.set_barrier();
+    let s_bg = s.clone();
+    let lib_bg = env.lib.clone();
+    let jobs_bg = env.jobs.clone();
+    let eng_bg = env.engine.clone();
+    let handle = std::thread::spawn(move || {
+        let e = EditorEnv {
+            library: &lib_bg,
+            jobs: &jobs_bg,
+            engine: &eng_bg,
+        };
+        ml_select(
+            &e,
+            &s_bg,
+            MlGenerator::Foreground,
+            SelectionCombineMode::Replace,
+            &full_ivp(),
+        )
+    });
+    entered_rx.recv_timeout(WAIT).unwrap();
+
+    // ワーカー待機中に sample（State 錠取得）がブロックされず即返る
+    assert!(sample(&env.env(), &s, 0, 4, 4).unwrap().is_some());
+    // 2 本目の ML 要求は即 Busy
+    assert!(matches!(
+        ml_select(
+            &env.env(),
+            &s,
+            MlGenerator::Person,
+            SelectionCombineMode::Replace,
+            &full_ivp()
+        )
+        .unwrap(),
+        MlSelectOutcome::Failed(p) if p.code == ProblemCode::Busy
+    ));
+    // 待機中に選択範囲を変更 → 戻ってきた結果は Superseded で未登録破棄
+    let _ = selection_op(&env.env(), &s, SelectionOp::SelectAll, &full_ivp()).unwrap();
+    let _ = release_tx.send(());
+    let out1 = handle.join().unwrap().unwrap();
+    assert!(matches!(out1, MlSelectOutcome::Superseded));
+    assert_eq!(
+        env.lib
+            .db()
+            .read(|c| Ok(c.query_row::<i64, _, _>(
+                "SELECT count(*) FROM edit_ml_assets",
+                [],
+                |r| r.get(0)
+            )?))
+            .unwrap(),
+        0,
+        "Superseded 時は edit_ml_assets へ 1 行も書かない"
+    );
+
+    // 2. ml_remove_background 待機中の文書変更 → Superseded（DB 0 件）
+    let (entered_rx, release_tx) = env.provider.set_barrier();
+    let s_bg = s.clone();
+    let lib_bg = env.lib.clone();
+    let jobs_bg = env.jobs.clone();
+    let eng_bg = env.engine.clone();
+    let handle = std::thread::spawn(move || {
+        let e = EditorEnv {
+            library: &lib_bg,
+            jobs: &jobs_bg,
+            engine: &eng_bg,
+        };
+        ml_remove_background(&e, &s_bg, MlRemoveBgTarget::Background, &full_vp())
+    });
+    entered_rx.recv_timeout(WAIT).unwrap();
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("割り込み".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = release_tx.send(());
+    let out2 = handle.join().unwrap().unwrap();
+    assert!(matches!(out2, MlStepOutcome::Superseded));
+    assert_eq!(
+        env.lib
+            .db()
+            .read(|c| Ok(c.query_row::<i64, _, _>(
+                "SELECT count(*) FROM edit_ml_assets",
+                [],
+                |r| r.get(0)
+            )?))
+            .unwrap(),
+        0
+    );
+
+    // 3. cancel_ml による即時中止 → Canceled（DB 0 件）
+    let (entered_rx, _release_tx) = env.provider.set_barrier();
+    let s_bg = s.clone();
+    let lib_bg = env.lib.clone();
+    let jobs_bg = env.jobs.clone();
+    let eng_bg = env.engine.clone();
+    let handle = std::thread::spawn(move || {
+        let e = EditorEnv {
+            library: &lib_bg,
+            jobs: &jobs_bg,
+            engine: &eng_bg,
+        };
+        ml_select(
+            &e,
+            &s_bg,
+            MlGenerator::Person,
+            SelectionCombineMode::Replace,
+            &full_ivp(),
+        )
+    });
+    entered_rx.recv_timeout(WAIT).unwrap();
+    assert!(cancel_ml(&env.env(), &s));
+    let out3 = handle.join().unwrap().unwrap();
+    assert!(matches!(out3, MlSelectOutcome::Canceled));
+    assert!(env.provider.saw_cancel.load(Ordering::SeqCst));
+    assert!(!cancel_ml(&env.env(), &s));
+    env.provider.clear_barrier();
+
+    // 4. Empty（未検出）→ 日本語案内、DB 0 件
+    env.provider.set_mode(FakeMode::AlwaysEmpty);
+    let empty_fg = ml_select(
+        &env.env(),
+        &s,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(matches!(
+        empty_fg,
+        MlSelectOutcome::Empty { ref message } if message.contains("被写体")
+    ));
+    let empty_person = ml_select(
+        &env.env(),
+        &s,
+        MlGenerator::Person,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(matches!(
+        empty_person,
+        MlSelectOutcome::Empty { ref message } if message.contains("人物")
+    ));
+    assert_eq!(
+        env.lib
+            .db()
+            .read(|c| Ok(c.query_row::<i64, _, _>(
+                "SELECT count(*) FROM edit_ml_assets",
+                [],
+                |r| r.get(0)
+            )?))
+            .unwrap(),
+        0
+    );
+
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, item_id).unwrap();
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// E92-7：狭予算（`TooLarge`）および他ジョブ占有（`Busy`）時にワーカーを起動せず安全拒否し、予算漏れ 0。
+#[test]
+fn e92_7_memory_budget_too_large_and_busy() {
+    // A. TooLarge：Gray8 512×512（開く見積もり 512 KiB < 1 MiB、ML ピーク 512*512*5 = 1.25 MiB > 1 MiB）
+    let env_small = M26Env::with_budget(FakeMode::DistinctByGenerator, Some(1024 * 1024));
+    let (id, _) = env_small.add_solid_gray8_png(512, 512, 120, "budget-tl");
+    let opened = env_small.open_img(id);
+    let s = opened.session.clone();
+    let out_tl = ml_select(
+        &env_small.env(),
+        &s,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(
+        matches!(out_tl, MlSelectOutcome::Failed(ref p) if p.code == ProblemCode::TooLarge),
+        "総予算超過は TooLarge: {out_tl:?}"
+    );
+    assert_eq!(env_small.provider.calls(), 0);
+    close(&env_small.engine, &s);
+    assert_eq!(
+        env_small.engine.runtime().unwrap().budget().used().unwrap(),
+        0
+    );
+
+    // B. Busy：全体 2 MiB・Gray8 512×512（ピーク 1.25 MiB < 2 MiB）で他者が 900 KiB 占有 → キャッシュ解放後も Busy・ワーカー起動 0 回
+    let env_busy = M26Env::with_budget(FakeMode::DistinctByGenerator, Some(2 << 20));
+    let (id2, _) = env_busy.add_solid_gray8_png(512, 512, 120, "budget-busy");
+    let opened2 = env_busy.open_img(id2);
+    let s2 = opened2.session.clone();
+    let budget = env_busy.engine.runtime().unwrap().budget().clone();
+    let usage = budget.usage().unwrap();
+    let free = budget
+        .total()
+        .saturating_sub(usage.interactive + usage.bulk);
+    // エディタキャッシュを実使用 256 KiB まで縮めても残りが ML ピーク (1.25 MiB) に届かない量を占有する
+    let hog_bytes = free.min(900 << 10);
+    let hog = budget
+        .try_acquire(hog_bytes, Class::Interactive)
+        .unwrap()
+        .unwrap();
+    let out_busy = ml_remove_background(
+        &env_busy.env(),
+        &s2,
+        MlRemoveBgTarget::Background,
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(
+        matches!(out_busy, MlStepOutcome::Failed(ref p) if p.code == ProblemCode::Busy),
+        "空き不足は Busy: {out_busy:?}"
+    );
+    assert_eq!(env_busy.provider.calls(), 0);
+    drop(hog);
+    close(&env_busy.engine, &s2);
+    assert_eq!(budget.used().unwrap(), 0);
+    assert_clean_ml_ledger(&env_busy.lib);
+}
+
+/// E92-8：O(1) `ml_mask_stale`（多文書キャッシュヒット非偽陽性・再オープン維持・マスク調整は stale 化せず・
+/// 上流変更で stale 化＆自動再推論ゼロ・`ml_regenerate_mask` 下流 `mask.paint`+`mask.refine` 保持＆1 手 Undo・
+/// 同一 `blob_id` 異 `generator` 解決・複合マスク鎖の単一 ML 根外拒否）。
+#[test]
+fn e92_8_o1_staleness_multi_doc_reopen_same_blob_diff_generator_complex_chain_and_regenerate() {
+    let env = M26Env::new(FakeMode::ReactiveToFirstPixel);
+    let (id_a, _) = env.add_solid_rgb_png(32, 32, [40, 80, 120], "doc-a");
+    let (id_b, _) = env.add_solid_rgb_png(32, 32, [10, 15, 20], "doc-b");
+
+    // 1. doc-a で背景削除 → fresh（別名保存で id_a 元画像を残しつつ下書きでも永続化）
+    let oa = env.open_img(id_a);
+    let sa = oa.session.clone();
+    let res_a =
+        match ml_remove_background(&env.env(), &sa, MlRemoveBgTarget::Background, &full_vp())
+            .unwrap()
+        {
+            MlStepOutcome::Applied(r) => r,
+            other => panic!("expected Applied, got {other:?}"),
+        };
+    let bg_layer_a = image_view_of(&res_a).layers.as_ref().unwrap().layers[0].id;
+    assert_eq!(env.provider.calls(), 1);
+    close(&env.engine, &sa);
+
+    // 2. doc-b（別文書）へ id_a と同じ画素の画像を画像レイヤー配置して背景削除 → 異 input_key でキャッシュヒット（calls == 1）＆ fresh
+    let ob = env.open_img(id_b);
+    let sb = ob.session.clone();
+    let placed_on_b = step(
+        &env.env(),
+        &sb,
+        vec![Step::AddImageLayer {
+            item_id: id_a,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("複製配置".into()),
+            offset: Some(IPoint { x: 0, y: 0 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+    let res_b = match ml_remove_background(
+        &env.env(),
+        &sb,
+        MlRemoveBgTarget::Layer(placed_on_b),
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    assert_eq!(
+        env.provider.calls(),
+        1,
+        "別文書でも同一 input_digest でキャッシュヒット"
+    );
+    assert!(
+        !image_view_of(&res_b)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == placed_on_b)
+            .unwrap()
+            .ml_mask_stale
+    );
+    let _ = env.save_overwrite(&sb);
+    close(&env.engine, &sb);
+
+    // 3. doc-a を下書きから再オープンして保存→再オープン → 両方の input_key が edit_ml_asset_keys にあり非偽陽性 fresh のまま
+    let oa_draft = open(
+        &env.env(),
+        &OpenRequest {
+            item_id: id_a,
+            viewport: full_vp(),
+            from_draft: true,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    let _ = env.save_overwrite(&oa_draft.session);
+    close(&env.engine, &oa_draft.session);
+
+    let oa2 = env.open_img(id_a);
+    let sa2 = oa2.session.clone();
+    let l0 = &image_view_of(&oa2.outcome).layers.as_ref().unwrap().layers[0];
+    assert_eq!(l0.id, bg_layer_a);
+    assert_eq!(l0.ml_mask_generator.as_deref(), Some("vision.foreground/1"));
+    assert!(
+        !l0.ml_mask_stale,
+        "多文書キャッシュヒット＆再オープン後も fresh を維持"
+    );
+
+    // 4. マスクへの mask.refine 編集＋mask.paint 追記では stale にならない
+    let refine_id = l0.mask_node.unwrap();
+    let _ = step(
+        &env.env(),
+        &sa2,
+        vec![
+            Step::Commit {
+                edit: Edit::SetParams {
+                    node: refine_id,
+                    params: json!({ "morph": 2, "feather": 3.0, "invert": false }),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::PaintNodeMask {
+                node: bg_layer_a,
+                actions: vec![mask_dot_action(2, 2, 2)],
+            },
+        ],
+        &full_vp(),
+    )
+    .unwrap();
+    let after_mask_edit = view(&env.env(), &sa2, &full_vp()).unwrap();
+    let l_mask = &image_view_of(&after_mask_edit)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers[0];
+    assert!(
+        !l_mask.ml_mask_stale,
+        "マスクの整え・筆加筆では stale 化しない"
+    );
+    let mask_tail_before = l_mask.mask_node.unwrap();
+
+    // 5. 上流の「背景」枝へ描画して先頭画素の R を 220 へ変更 → stale == true・自動再推論 0 回
+    let calls_before_upstream = env.provider.calls();
+    let after_paint = step(
+        &env.env(),
+        &sa2,
+        vec![Step::Paint {
+            target: PaintTarget::Layer(bg_layer_a),
+            actions: vec![soft_dot_action(0, 0, [220, 220, 220, 255], 16)],
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(
+        env.provider.calls(),
+        calls_before_upstream,
+        "上流変更で自動再推論しない"
+    );
+    let l_stale = &image_view_of(&after_paint).layers.as_ref().unwrap().layers[0];
+    assert_eq!(
+        l_stale.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(
+        l_stale.ml_mask_stale,
+        "上流変更で O(1) ml_mask_stale == true になる"
+    );
+
+    // 6. 明示 ml_regenerate_mask → 下流 mask.paint + mask.refine を保ったまま根 Fixed のみ 1 手差し替え
+    let regen = match ml_regenerate_mask(&env.env(), &sa2, bg_layer_a, &full_vp()).unwrap() {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on regenerate, got {other:?}"),
+    };
+    assert_eq!(env.provider.calls(), calls_before_upstream + 1);
+    let l_fresh = &image_view_of(&regen).layers.as_ref().unwrap().layers[0];
+    assert!(!l_fresh.ml_mask_stale, "作り直し後は fresh に戻る");
+    assert_eq!(
+        l_fresh.mask_node.unwrap(),
+        mask_tail_before,
+        "下流 mask.refine ノード ID がそのまま保持される"
+    );
+    // 1 手 Undo で旧マスク＆stale == true に完全復帰
+    let undone_regen = step(&env.env(), &sa2, vec![Step::Undo], &full_vp()).unwrap();
+    assert!(image_view_of(&undone_regen).layers.as_ref().unwrap().layers[0].ml_mask_stale);
+
+    // 7. 複合マスク鎖（image.transform をマスクへ追加）→ 単一 ML 根外になり ml_mask_generator = None / 作り直し拒否
+    let after_tf_mask = step(
+        &env.env(),
+        &sa2,
+        vec![Step::TransformNodeMask {
+            node: bg_layer_a,
+            corners: [[0.1, 0.0], [1.0, 0.0], [1.0, 1.0], [0.1, 1.0]],
+            filter: WarpFilter::Bilinear,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let l_complex = &image_view_of(&after_tf_mask)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers[0];
+    assert!(l_complex.ml_mask_generator.is_none());
+    assert!(!l_complex.ml_mask_stale);
+    let refuse_complex = ml_regenerate_mask(&env.env(), &sa2, bg_layer_a, &full_vp()).unwrap();
+    assert!(matches!(
+        refuse_complex,
+        MlStepOutcome::Failed(p) if p.code == ProblemCode::Invalid
+    ));
+    close(&env.engine, &sa2);
+    drafts::discard_in(&env.lib, id_a).unwrap();
+
+    // 8. 同一 blob_id・異なる generator の決定的解決（セッション記憶優先 → 再オープン後 created_at/id DESC）
+    let env_same = M26Env::new(FakeMode::IdenticalAcrossGenerators);
+    let (id_same, _) = env_same.add_solid_rgb_png(32, 32, [90, 90, 90], "same-blob");
+    let os = env_same.open_img(id_same);
+    let ss = os.session.clone();
+    let _ = ml_select(
+        &env_same.env(),
+        &ss,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    let _ = ml_select(
+        &env_same.env(),
+        &ss,
+        MlGenerator::Person,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    let added_adj = step(
+        &env_same.env(),
+        &ss,
+        vec![Step::ApplySelectionAdjust {
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.2 }),
+            at: None,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let adj_layer = image_view_of(&added_adj).layers.as_ref().unwrap().layers[0].clone();
+    assert_eq!(
+        adj_layer.ml_mask_generator.as_deref(),
+        Some("vision.person/1"),
+        "同一 blob_id でもセッション内で最後に適用した vision.person/1 を解決"
+    );
+    assert!(!adj_layer.ml_mask_stale);
+    let _ = env_same.save_overwrite(&ss);
+    close(&env_same.engine, &ss);
+    let os2 = env_same.open_img(id_same);
+    let adj_reopen = &image_view_of(&os2.outcome).layers.as_ref().unwrap().layers[0];
+    assert_eq!(
+        adj_reopen.ml_mask_generator.as_deref(),
+        Some("vision.person/1")
+    );
+    close(&env_same.engine, &os2.session);
+
+    assert_clean_ml_ledger(&env.lib);
+    assert_clean_ml_ledger(&env_same.lib);
+}
+
+/// E92-9：3 経路 GC（`Editor::close`・`prune_fixed_pool`＋`discard_draft`・`empty_trash`・`JobKind::Gc`＋`BlobPin` スキップ）で
+/// `missing == orphan == unreferenced == 0` かつ `unreferenced_asset_count == 0`。
+#[test]
+fn e92_9_gc_all_three_paths_close_discard_prune_empty_trash_and_gc_job_with_pin_guard() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (id1, _) = env.add_solid_rgb_png(32, 32, [10, 20, 30], "gc-1");
+    let (id2, _) = env.add_solid_rgb_png(32, 32, [40, 50, 60], "gc-2");
+
+    // 経路 1a：未保存 ml_select → Editor::close で即時 0 件回収
+    let o1 = env.open_img(id1);
+    let _ = ml_select(
+        &env.env(),
+        &o1.session,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    close(&env.engine, &o1.session);
+    assert_clean_ml_ledger(&env.lib);
+
+    // 経路 1b：ml_remove_background（下書き保存）→ Undo＋別手で履歴から脱落 → prune_fixed_pool → discard_in
+    let o2 = env.open_img(id1);
+    let _ = ml_remove_background(
+        &env.env(),
+        &o2.session,
+        MlRemoveBgTarget::Background,
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = step(
+        &env.env(),
+        &o2.session,
+        vec![
+            Step::Undo,
+            Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("別枝".into()),
+            },
+        ],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = prune_fixed_pool(&env.env(), &o2.session).unwrap();
+    close(&env.engine, &o2.session);
+    drafts::discard_in(&env.lib, id1).unwrap();
+    assert_clean_ml_ledger(&env.lib);
+
+    // 経路 2：ML マスクを版保存 → ゴミ箱へ移動 → Library::empty_trash で ledger::release 前削除＆完全回収
+    let o3 = env.open_img(id2);
+    let _ = ml_remove_background(
+        &env.env(),
+        &o3.session,
+        MlRemoveBgTarget::Background,
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = env.save_overwrite(&o3.session);
+    close(&env.engine, &o3.session);
+    env.lib
+        .db()
+        .write(move |tx| crate::items::trash(tx, &[id2], 2_000).map(|_| ()))
+        .unwrap();
+    let _ = env.lib.empty_trash().unwrap();
+    assert_clean_ml_ledger(&env.lib);
+
+    // 経路 3：JobKind::Gc で BlobPin 保持中はスキップ＆gc.ml_assets 非消去、ピン解放後の再 GC で 0 件化
+    let dummy_png = {
+        let px = Raster::from_rows(4, 4, PixelFormat::Gray8, None, &[255u8; 16]).unwrap();
+        CodecSet::pinned()
+            .encode_bytes(
+                &Value::Image(Arc::new(Image {
+                    px,
+                    meta: ImageMeta::default(),
+                })),
+                "png",
+                &json!({}),
+                &NoMonitor,
+            )
+            .unwrap()
+            .0
+    };
+    let hit = ml_assets::register_png(
+        &env.lib,
+        &dummy_png,
+        &NewMlAsset {
+            generator: "vision.foreground/1",
+            params_json: "{}",
+            input_digest: [0xAB; 32],
+            input_key: [0xCD; 32],
+            os_version: "macOS 26.2",
+            compute_device: "FakeVision",
+        },
+    )
+    .unwrap();
+    let j1 = env.jobs.enqueue(JobKind::Gc, "{}".into()).unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    assert_done(&env.jobs.get(j1).unwrap());
+    assert!(
+        env.lib.db().read(gc::ml_assets_marked).unwrap(),
+        "BlobPin スキップ残存時は gc.ml_assets を消さない"
+    );
+    drop(hit);
+    let j2 = env.jobs.enqueue(JobKind::Gc, "{}".into()).unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    assert_done(&env.jobs.get(j2).unwrap());
+    assert!(!env.lib.db().read(gc::ml_assets_marked).unwrap());
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// E92-10：ML マスク付き文書の PSD `-2` ユーザーマスク書き出し＆再インポート 1 ビット一致、
+/// および `RECIPE_SCHEMA 1` 固定素材レシピ拒否。
+#[test]
+fn e92_10_psd_user_mask_roundtrip_and_recipe_schema_1_refusal() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgb_png(32, 24, [180, 70, 210], "psd-ml");
+    let opened = env.open_img(item_id);
+    let s = opened.session.clone();
+
+    let _ = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let center_before = sample(&env.env(), &s, 0, 16, 12).unwrap().unwrap().rgba;
+    let corner_before = sample(&env.env(), &s, 0, 0, 0).unwrap().unwrap().rgba;
+    assert_eq!(corner_before[3], 0);
+    assert_eq!(center_before, [180, 70, 210, 255]);
+
+    // 1. レシピ RECIPE_SCHEMA 1 は固定素材（ML マスク）を理由付き拒否する
+    let g_head = head_graph(&env.env(), &s).unwrap();
+    let keep_ids: Vec<NodeId> = g_head.nodes.iter().map(|n| n.id).collect();
+    let runtime = env.engine.runtime().unwrap();
+    let recipe_err = recipes::create_from_editor(
+        env.lib.db(),
+        runtime,
+        "ML入りレシピ",
+        "",
+        EditorPick {
+            graph: &g_head,
+            keep: &keep_ids,
+            with_format: false,
+            bindings: Vec::new(),
+        },
+    );
+    assert!(
+        recipe_err.is_err(),
+        "ML 固定素材を含む文書はレシピ化を拒否する"
+    );
+
+    // 2. PSD 書き出し → -2 ユーザーマスク格納確認 → 再取り込み＆展開表示で画素 1 ビット一致
+    let out_dir = tempfile::tempdir().unwrap();
+    let psd_path = out_dir.path().join("ml-cutout.psd");
+    let exported = export_psd(&env.env(), &s, &psd_path).unwrap();
+    assert_eq!((exported.width, exported.height), (32, 24));
+    let psd_bytes = std::fs::read(&psd_path).unwrap();
+    let info = psd::inspect_layers(
+        &mut Cursor::new(&psd_bytes),
+        &kura_engine::Limits::default(),
+    )
+    .unwrap()
+    .expect("書き出した PSD はレイヤー文書");
+    let has_user_mask = info.nodes.iter().any(|n| match n {
+        psd::PsdTreeNode::Layer(l) => l.mask.is_some(),
+        psd::PsdTreeNode::Group(g) => g.mask.is_some(),
+    });
+    assert!(
+        has_user_mask,
+        "書き出した PSD に -2 ユーザーマスクが含まれる"
+    );
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, item_id).unwrap();
+
+    let (psd_item_id, _) = env.add_blob_item(&psd_bytes, "psd", MediaKind::Image, "reimported");
+    let re = env.open_img(psd_item_id);
+    assert!(re.layers_unfolded);
+    assert_eq!(
+        sample(&env.env(), &re.session, 0, 16, 12)
+            .unwrap()
+            .unwrap()
+            .rgba,
+        center_before
+    );
+    assert_eq!(
+        sample(&env.env(), &re.session, 0, 0, 0)
+            .unwrap()
+            .unwrap()
+            .rgba,
+        corner_before
+    );
+    close(&env.engine, &re.session);
+
+    // inspect_single_ml_mask_root が空文書・非 ML 文書を誤認しないことも念押し確認
+    let g_check = kura_engine::Graph::new_single();
+    let parsed_empty = parse_graph(&g_check, OutputId(0)).unwrap();
+    for l in &parsed_empty.layers {
+        assert!(inspect_single_ml_mask_root(&g_check, l).is_none());
+    }
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// 回帰テスト（Major 1）：`resolve_save_output_meta` が同寸幾何変換（`image.transform(canvas="keep")`・
+/// `image.flip`・背景レイヤー移動・背景削除前の `image.transform`）の後に `grid`/`pivot`/`slices` を
+/// 過剰復活させないこと（`dpi`/`exif`/`icc` は保持）、かつ無変換の背景削除のみでは `grid`/`pivot`/`slices` も保持されること。
+#[test]
+fn e92_reg_m1_resolve_save_output_meta_never_revives_spatial_meta_after_geometry_or_offset() {
+    let engine = kura_engine::Engine::new().unwrap();
+    let grid = Grid {
+        cell_w: 8,
+        cell_h: 8,
+        offset_x: 0,
+        offset_y: 0,
+        gap_x: 0,
+        gap_y: 0,
+    };
+    let pivot = IPoint { x: 16, y: 24 };
+    let slice = Slice {
+        name: "body".into(),
+        rect: IRect::new(4, 4, 24, 24),
+        center: None,
+        pivot: Some(IPoint { x: 12, y: 12 }),
+    };
+    let exif = Arc::new(vec![
+        b'M', b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00,
+    ]);
+    let p3_icc = standard_icc(WorkingColorSpace::DisplayP3.into());
+    let primary_meta = ImageMeta {
+        grid: Some(grid),
+        pivot: Some(pivot),
+        slices: vec![slice.clone()],
+        dpi: Some((300, 300)),
+        icc: Some(p3_icc.clone()),
+        exif: Some(exif.clone()),
+        ..ImageMeta::default()
+    };
+
+    let resolve_for_graph = |env: &M26Env, g: &kura_engine::Graph| -> ImageMeta {
+        let mut shapes = BTreeMap::new();
+        let mut inputs = BTreeMap::new();
+        let primary_px =
+            Raster::from_rows(32, 32, PixelFormat::Rgb8, None, &[180u8; 32 * 32 * 3]).unwrap();
+        let primary_val = Value::Image(Arc::new(Image {
+            px: primary_px,
+            meta: primary_meta.clone(),
+        }));
+        for slot in &g.inputs {
+            let (val, src_digest) = match slot.role {
+                InputRole::Primary => (primary_val.clone(), kura_engine::Digest([1; 32])),
+                InputRole::Fixed { hash } => {
+                    let ext = env
+                        .lib
+                        .db()
+                        .read(|c| ledger::ext_of(c, &hash.0))
+                        .unwrap()
+                        .unwrap();
+                    let bytes =
+                        std::fs::read(env.lib.layout().content_path(&hash.0, &ext)).unwrap();
+                    let v = CodecSet::pinned()
+                        .decode(
+                            &mut Cursor::new(&bytes),
+                            &ext,
+                            &slot.decode,
+                            engine.limits(),
+                            &NoMonitor,
+                        )
+                        .unwrap()
+                        .0;
+                    (v, hash)
+                }
+                InputRole::Selection => continue,
+            };
+            shapes.insert(slot.id, val.shape());
+            inputs.insert(
+                slot.id,
+                kura_engine::render::InputValue {
+                    value: val,
+                    source: src_digest,
+                },
+            );
+        }
+        let plan = engine.compile(g, &shapes).unwrap();
+        let rendered = engine.render(&plan, &inputs, &NoMonitor).unwrap();
+        let out_val = rendered.outputs[0].value.clone();
+        let resolved = crate::edit::export_psd::resolve_save_output_meta(
+            g,
+            &plan,
+            OutputId(0),
+            &inputs,
+            &out_val,
+        )
+        .expect("DPI/EXIF/ICC 補完で Some が返るはず");
+        image_meta_of(&resolved).unwrap().clone()
+    };
+
+    // 1. 幾何変換なしの背景削除：grid / pivot / slices + dpi / exif / Display P3 ICC すべて継承される
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_p3_exif_dpi_png(32, 32, "spatial-meta-base");
+    let opened = env.open_img(item_id);
+    let s = opened.session.clone();
+    let _ = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let g_identity = head_graph(&env.env(), &s).unwrap();
+    let m_identity = resolve_for_graph(&env, &g_identity);
+    assert_eq!(m_identity.grid, Some(grid));
+    assert_eq!(m_identity.pivot, Some(pivot));
+    assert_eq!(m_identity.slices, vec![slice.clone()]);
+    assert_eq!(m_identity.dpi, Some((300, 300)));
+    assert!(m_identity.exif.is_some());
+    assert!(
+        m_identity
+            .icc
+            .as_deref()
+            .is_some_and(|b| icc::is_display_p3(b))
+    );
+
+    // 2. 背景削除 + 同寸 image.transform(canvas="keep")（親背骨 SpaceMap::Reset）：
+    //    grid / pivot / slices は復活せず None / 空、dpi / exif / Display P3 ICC は維持される
+    let mut g_transform = g_identity.clone();
+    let next_id = NodeId(g_transform.next_id);
+    g_transform.next_id += 1;
+    let prev_out = g_transform.outputs[0].from;
+    g_transform.nodes.push(kura_engine::doc::Node {
+        id: next_id,
+        op: "image.transform".into(),
+        v: 1,
+        params: json!({
+            "corners": [[0.06, 0.0], [1.0, 0.06], [0.94, 1.0], [0.0, 0.94]],
+            "filter": "bilinear",
+            "outside": "transparent",
+            "canvas": "keep",
+        }),
+        inputs: vec![prev_out],
+        seed: 1,
+        enabled: true,
+        meta: None,
+    });
+    g_transform.outputs[0].from = PortRef::Node { id: next_id };
+    let m_transform = resolve_for_graph(&env, &g_transform);
+    assert_eq!(
+        m_transform.grid, None,
+        "同寸 transform 後に grid を復活させない"
+    );
+    assert_eq!(
+        m_transform.pivot, None,
+        "同寸 transform 後に pivot を復活させない"
+    );
+    assert!(
+        m_transform.slices.is_empty(),
+        "同寸 transform 後に slices を復活させない"
+    );
+    assert_eq!(m_transform.dpi, Some((300, 300)));
+    assert!(m_transform.exif.is_some());
+    assert!(
+        m_transform
+            .icc
+            .as_deref()
+            .is_some_and(|b| icc::is_display_p3(b))
+    );
+
+    // 3. 背景削除 + 同寸 image.flip（親背骨非 Identity）：grid / pivot / slices は復活しない
+    let mut g_flip = g_identity.clone();
+    let flip_id = NodeId(g_flip.next_id);
+    g_flip.next_id += 1;
+    let prev_out = g_flip.outputs[0].from;
+    g_flip.nodes.push(kura_engine::doc::Node {
+        id: flip_id,
+        op: "image.flip".into(),
+        v: 1,
+        params: json!({ "axis": "horizontal" }),
+        inputs: vec![prev_out],
+        seed: 2,
+        enabled: true,
+        meta: None,
+    });
+    g_flip.outputs[0].from = PortRef::Node { id: flip_id };
+    let m_flip = resolve_for_graph(&env, &g_flip);
+    assert_eq!(m_flip.grid, None);
+    assert_eq!(m_flip.pivot, None);
+    assert!(m_flip.slices.is_empty());
+    assert_eq!(m_flip.dpi, Some((300, 300)));
+    assert!(m_flip.exif.is_some());
+
+    // 4. 昇格済み「背景」レイヤーを移動（offset != (0, 0)）：grid / pivot / slices は復活しない
+    let bg_id = parse_graph(&g_identity, OutputId(0)).unwrap().layers[0].id;
+    let _ = step(
+        &env.env(),
+        &s,
+        vec![Step::SetLayerTransform {
+            layer: bg_id,
+            offset: Some(IPoint { x: 4, y: 0 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let g_moved = head_graph(&env.env(), &s).unwrap();
+    let m_moved = resolve_for_graph(&env, &g_moved);
+    assert_eq!(m_moved.grid, None);
+    assert_eq!(m_moved.pivot, None);
+    assert!(m_moved.slices.is_empty());
+    assert_eq!(m_moved.dpi, Some((300, 300)));
+    assert!(m_moved.exif.is_some());
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, item_id).unwrap();
+
+    // 5. 背景削除前に image.transform(canvas="keep") が背景プリアンブルに入っている場合も復活しない
+    let (item2, _) = env.add_p3_exif_dpi_png_rgb(32, 32, [30, 120, 210], "pre-transform-bg");
+    let o2 = env.open_img(item2);
+    let _ = step(
+        &env.env(),
+        &o2.session,
+        vec![Step::SetLayerFreeTransform {
+            target: PaintTarget::Background,
+            corners: [[0.05, 0.0], [1.0, 0.05], [0.95, 1.0], [0.0, 0.95]],
+            canvas: kura_engine::imaging::warp::TransformCanvas::Keep,
+            outside: kura_engine::imaging::warp::OutsideFill::Transparent,
+            filter: WarpFilter::Bilinear,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = match ml_remove_background(
+        &env.env(),
+        &o2.session,
+        MlRemoveBgTarget::Background,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let g_pre_tf = head_graph(&env.env(), &o2.session).unwrap();
+    let m_pre_tf = resolve_for_graph(&env, &g_pre_tf);
+    assert_eq!(m_pre_tf.grid, None);
+    assert_eq!(m_pre_tf.pivot, None);
+    assert!(m_pre_tf.slices.is_empty());
+    assert_eq!(m_pre_tf.dpi, Some((300, 300)));
+    assert!(m_pre_tf.exif.is_some());
+    assert!(
+        m_pre_tf
+            .icc
+            .as_deref()
+            .is_some_and(|b| icc::is_display_p3(b))
+    );
+    // 実保存経路（save_overwrite）でも Display P3 ICC + EXIF + DPI が残ることを確認
+    let _ = env.save_overwrite(&o2.session);
+    let saved_v = env
+        .lib
+        .db()
+        .read(|c| Ok(versions::list(c, item2)?.pop().unwrap()))
+        .unwrap();
+    let saved_path = env
+        .lib
+        .layout()
+        .content_path(&saved_v.output_hash, &saved_v.ext);
+    let (saved_val, _) = CodecSet::pinned()
+        .decode(
+            &mut Cursor::new(std::fs::read(&saved_path).unwrap()),
+            "png",
+            &DecodeOptions::default(),
+            engine.limits(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let saved_meta = image_meta_of(&saved_val).unwrap();
+    assert!(
+        saved_meta
+            .icc
+            .as_deref()
+            .is_some_and(|b| icc::is_display_p3(b))
+    );
+    assert!(saved_meta.exif.is_some());
+    assert_eq!(saved_meta.dpi, Some((300, 300)));
+    close(&env.engine, &o2.session);
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// 回帰テスト（Major 2）：
+/// (a) コミット・下書きスケジュール完了後の `editor.render` で `EditorError::Canceled` が発生したとき、
+///     「無変更」を示す `Ok(MlStepOutcome::Canceled)` に丸めず `Err(EditorError::Canceled)` を伝播すること。
+/// (b) `ml_regenerate_mask` の同一ハッシュ分岐でも未確定仮プレビュー（`provisional`）が確実に解除されること。
+#[test]
+fn e92_reg_m2_post_commit_cancel_propagates_err_and_identical_hash_regenerate_cancels_provisional()
+{
+    // (a) コミット完了後の描画キャンセルは Err(EditorError::Canceled) で伝播する
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgb_png(32, 32, [90, 140, 200], "post-commit-cancel");
+    let opened = env.open_img(item_id);
+    let s = opened.session.clone();
+    let rev_before = opened.outcome.status.rev;
+    let ed = env.engine.editor_for(&s).unwrap();
+    set_test_before_finish_render_hook(Some(Box::new(move || {
+        ed.cancel.cancel();
+    })));
+    let res = ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp());
+    set_test_before_finish_render_hook(None);
+    assert!(
+        matches!(res, Err(EditorError::Canceled)),
+        "コミット後の描画キャンセルは Ok(Canceled) ではなく Err(EditorError::Canceled) を返す: {res:?}"
+    );
+    // 実際にセッション上の文書はコミット済み（rev が進んでいる）
+    let rev_after = env
+        .engine
+        .editor_for(&s)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .rev()
+        .0;
+    assert!(rev_after > rev_before);
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, item_id).unwrap();
+    assert_clean_ml_ledger(&env.lib);
+
+    // (b) ml_regenerate_mask 同一ハッシュ分岐での仮プレビュー（provisional）解除対称化
+    //     背景削除 → 背景レイヤーへ恒等ペイント（input_key 変化・画素同一→同一ハッシュ帰着）→
+    //     未確定プレビュー（Step::Preview）を立てた状態で ml_regenerate_mask → provisional が false へ解除される
+    let env2 = M26Env::new(FakeMode::IdenticalAcrossGenerators);
+    let (id2, _) = env2.add_solid_rgb_png(32, 32, [100, 110, 120], "regen-provisional");
+    let o2 = env2.open_img(id2);
+    let s2 = o2.session.clone();
+    let r_bg =
+        match ml_remove_background(&env2.env(), &s2, MlRemoveBgTarget::Background, &full_vp())
+            .unwrap()
+        {
+            MlStepOutcome::Applied(r) => r,
+            other => panic!("expected Applied, got {other:?}"),
+        };
+    let bg_layer = image_view_of(&r_bg).layers.as_ref().unwrap().layers[0].id;
+    // 背景レイヤーへオフセット変更をせず、無害な背景色と同一色で 1 点ペイントして input_key だけ変える
+    // （FakeMode::IdenticalAcrossGenerators は任意の入力に対し同一マスク PNG を返すため new_hash == verify.root.hash になる）
+    let after_paint = step(
+        &env2.env(),
+        &s2,
+        vec![Step::Paint {
+            actions: vec![soft_dot_action(16, 16, [100, 110, 120, 255], 1)],
+            target: PaintTarget::Layer(bg_layer),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(
+        image_view_of(&after_paint).layers.as_ref().unwrap().layers[0].ml_mask_stale,
+        "上流ペイントで input_key が変わり stale == true になる"
+    );
+    // ここで未確定の仮プレビューを立てる
+    let prov = step(
+        &env2.env(),
+        &s2,
+        vec![Step::Preview {
+            edit: Edit::AddNode {
+                at: 1,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 1.0 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(prov.status.provisional, "仮プレビューが立っていること");
+
+    // 同一ハッシュ帰着の ml_regenerate_mask を実行
+    let regen = match ml_regenerate_mask(&env2.env(), &s2, bg_layer, &full_vp()).unwrap() {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    assert!(
+        !regen.status.provisional,
+        "同一ハッシュ分岐でも仮プレビューが確実に解除される"
+    );
+    assert!(
+        !image_view_of(&regen).layers.as_ref().unwrap().layers[0].ml_mask_stale,
+        "同一ハッシュ帰着後も stale が false へ更新される"
+    );
+    close(&env2.engine, &s2);
+    drafts::discard_in(&env2.lib, id2).unwrap();
+    assert_clean_ml_ledger(&env2.lib);
+}
+
+/// 回帰テスト（Major 3）：`SaveAs` の既存アイテム一致（`Tx1::Existing` → `finish_existing`）において、
+/// `edit_job_blobs` のみが最後の永続参照であり `gc.ml_assets` が既に消去済みの状態でも、
+/// `finish_existing` が `ml_assets::delete_unreferenced_in_tx` → `ledger::release` で ML マスクを完全回収すること。
+#[test]
+fn e92_reg_m3_save_as_existing_finish_existing_releases_ml_asset_and_blob() {
+    let env = M26Env::new_unstarted(FakeMode::DistinctByGenerator);
+    let (id_a, _) = env.add_solid_rgb_png(32, 32, [55, 66, 77], "src-a");
+    // `ml_remove_background(Background)` と 1 バイト同一の出力 PNG を持つ既存アイテムを ML 参照なしで登録
+    let expected_png = {
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 8..24 {
+            for x in 8..24 {
+                let i = (y * 32 + x) * 4;
+                rgba[i] = 55;
+                rgba[i + 1] = 66;
+                rgba[i + 2] = 77;
+                rgba[i + 3] = 255;
+            }
+        }
+        let px = Raster::from_rows(32, 32, PixelFormat::Rgba8, None, &rgba).unwrap();
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0
+    };
+    let (id_existing, _) = env.add_blob_item(&expected_png, "png", MediaKind::Image, "existing");
+
+    // id_a で背景削除し、ワーカー未起動の JobManager へ SaveAs を積む（edit_job_blobs が登録される）
+    let opened = env.open_img(id_a);
+    let s = opened.session.clone();
+    let _ = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+        .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let started = save(
+        &env.env(),
+        &s,
+        SaveMode::SaveAs {
+            title: "既存と一致".into(),
+            stem: "existing-dup".into(),
+        },
+        None,
+    )
+    .unwrap();
+    // エディタを閉じて下書きも破棄し、さらに sweep_unreferenced で gc.ml_assets を消去
+    // → edit_job_blobs のみが ML マスクの最後の永続参照となる状態を作る
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, id_a).unwrap();
+    let sweep_before = ml_assets::sweep_unreferenced(&env.lib).unwrap();
+    assert_eq!(
+        sweep_before.removed_rows, 0,
+        "edit_job_blobs が保護しているため削除されない"
+    );
+    assert!(
+        !env.lib.db().read(gc::ml_assets_marked).unwrap(),
+        "gc.ml_assets は既に消去済み"
+    );
+    let (job_blob_cnt, ml_cnt): (i64, i64) = env
+        .lib
+        .db()
+        .read(|c| {
+            Ok((
+                c.query_row("SELECT count(*) FROM edit_job_blobs", [], |r| r.get(0))?,
+                c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(job_blob_cnt, 1);
+    assert_eq!(ml_cnt, 1);
+
+    // ワーカーを起動して SaveAs を完走させる → Tx1::Existing → finish_existing
+    env.jobs.start().unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    let rec = env.jobs.get(started.job).unwrap();
+    assert_done(&rec);
+    let result: serde_json::Value =
+        serde_json::from_str(rec.result_json.as_deref().unwrap()).unwrap();
+    assert_eq!(result["outcome"], json!("existing"));
+    assert_eq!(result["itemId"], json!(id_existing));
+
+    let (job_blob_after, ml_after): (i64, i64) = env
+        .lib
+        .db()
+        .read(|c| {
+            Ok((
+                c.query_row("SELECT count(*) FROM edit_job_blobs", [], |r| r.get(0))?,
+                c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(job_blob_after, 0);
+    assert_eq!(
+        ml_after, 0,
+        "finish_existing が edit_ml_assets とブロブを完全回収する"
+    );
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// 回帰テスト（Minor 3a）：一度も版保存せず下書き（`edit_draft_blobs`＋`edit_ml_assets`）のみに
+/// ML マスクを持つアイテムをゴミ箱へ入れて `empty_trash` したとき完全回収されること。
+#[test]
+fn e92_reg_minor_draft_only_trash_and_empty_trash_collects_ml_asset() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgb_png(32, 32, [12, 34, 56], "draft-only-trash");
+    let opened = env.open_img(item_id);
+    let _ = match ml_remove_background(
+        &env.env(),
+        &opened.session,
+        MlRemoveBgTarget::Background,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    // 版保存せず閉じて下書きのみを残す
+    close(&env.engine, &opened.session);
+    let (draft_cnt, ml_cnt): (i64, i64) = env
+        .lib
+        .db()
+        .read(|c| {
+            Ok((
+                c.query_row("SELECT count(*) FROM edit_draft_blobs", [], |r| r.get(0))?,
+                c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(draft_cnt, 1);
+    assert_eq!(ml_cnt, 1);
+
+    // ゴミ箱へ移動して empty_trash → 下書き由来 ML 素材も完全回収される
+    env.lib
+        .db()
+        .write(move |tx| crate::items::trash(tx, &[item_id], 3_000).map(|_| ()))
+        .unwrap();
+    let _ = env.lib.empty_trash().unwrap();
+    let ml_after: i64 = env
+        .lib
+        .db()
+        .read(|c| Ok(c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(ml_after, 0);
+    assert_clean_ml_ledger(&env.lib);
+}
+
+/// 回帰テスト（Minor 3b）：Phase 3（`ml_assets::register_png` 完了）直後〜Phase 4 `State` 錠再取得の隙間に
+/// `Superseded` が割り込んだ場合、`discard_unused_pin` が `edit_ml_assets`・`blobs`・`files/` 実ファイルを
+/// すべて 0 件まで巻き戻すことを決定的に検証する。
+#[test]
+fn e92_reg_minor_phase3_to_phase4_gap_superseded_rolls_back_registered_ml_asset() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgb_png(32, 32, [77, 88, 99], "gap-superseded");
+    let opened = env.open_img(item_id);
+    let s = opened.session.clone();
+
+    let lib_for_hook = env.lib.clone();
+    let jobs_for_hook = env.jobs.clone();
+    let engine_for_hook = env.engine.clone();
+    let s_for_hook = s.clone();
+    set_test_after_register_png_hook(Some(Box::new(move || {
+        // Phase 3 完了直後：まだ Phase 4 未到達なので edit_ml_assets == 1 かつ blobs 登録済み
+        let ml_mid: i64 = lib_for_hook
+            .db()
+            .read(|c| Ok(c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(ml_mid, 1, "フック時点で register_png は完了している");
+        // Phase 4 の State 錠再取得より前に文書 rev を進めて Superseded を強制誘発する
+        let eenv = EditorEnv {
+            library: &lib_for_hook,
+            jobs: &jobs_for_hook,
+            engine: &engine_for_hook,
+        };
+        let _ = step(
+            &eenv,
+            &s_for_hook,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("割り込み".into()),
+            }],
+            &full_vp(),
+        )
+        .unwrap();
+    })));
+    let out =
+        ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp()).unwrap();
+    set_test_after_register_png_hook(None);
+    assert!(
+        matches!(out, MlStepOutcome::Superseded),
+        "Phase 3→4 隙間の割り込みで Superseded が返る: {out:?}"
+    );
+
+    // discard_unused_pin が edit_ml_assets・blobs・files/ 実ファイルを即座に巻き戻していること
+    let ml_after: i64 = env
+        .lib
+        .db()
+        .read(|c| Ok(c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(ml_after, 0, "未適用 ML 素材が即座に巻き戻される");
+    close(&env.engine, &s);
+    drafts::discard_in(&env.lib, item_id).unwrap();
+    assert_clean_ml_ledger(&env.lib);
+}

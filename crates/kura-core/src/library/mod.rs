@@ -344,6 +344,8 @@ impl Library {
 
     fn empty_trash_with(&self, _fault: TrashFault) -> Result<TrashEmptied> {
         let _gate = self.ingest_exclusive();
+        // ロック順 `ingest_exclusive → BlobPin 錠 → Db::write()` を厳守して開中セッション保護ピンをスナップショット
+        let pinned = self.pinned_blobs_snapshot();
         // (1) 予告
         let (plan, pending) = self.db.write(|tx| {
             let plan = crate::items::plan_empty_trash(tx)?;
@@ -364,9 +366,9 @@ impl Library {
         if plan.items.is_empty() {
             return Ok(TrashEmptied::default());
         }
-        // (2) 行を消して台帳を解放する
+        // (2) 行を消し、未参照・未ピン `edit_ml_assets` 行を `ledger::release` より先に削除して台帳を解放する
         let (deleted, pending) = self.db.write(move |tx| {
-            let deleted = crate::items::delete_trashed(tx, &plan.items)?;
+            let deleted = crate::items::delete_trashed_with_pins(tx, &plan.items, &pinned)?;
             // 予告していない中身は解放しないはずだが（門を持ち、消すアイテムは決めてある）、念のため、解放したものは必ず予告
             // してからファイルを消す（同じトランザクションでコミットするので、消す前にコミットされている）
             let mut pending = pending;
