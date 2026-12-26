@@ -8,7 +8,7 @@
 use std::mem::{offset_of, size_of};
 
 /// ABI の版（`KURA_FFI_ABI` と同じ値）。
-pub(crate) const ABI: u32 = 2;
+pub(crate) const ABI: u32 = 3;
 
 /// アルファの扱い（`KURA_ALPHA_*`）。
 pub(crate) const ALPHA_NONE: i32 = 0;
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn bridge_declarations_match_the_header() {
         let (h, b) = (header_functions(), bridge_functions());
-        assert_eq!(h.len(), 19, "{:?}", h.keys());
+        assert_eq!(h.len(), 23, "{:?}", h.keys());
         assert_eq!(
             h.keys().collect::<Vec<_>>(),
             b.keys().collect::<Vec<_>>(),

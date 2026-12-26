@@ -159,7 +159,11 @@ pub(crate) fn fill_latest(conn: &Connection) {
          INSERT INTO edit_draft_blobs (item_id, blob_id)
            SELECT 4, id FROM blobs WHERE hash = x'04';
          INSERT INTO edit_job_blobs (job_id, blob_id)
-           SELECT 9, id FROM blobs WHERE hash = x'04';",
+           SELECT 9, id FROM blobs WHERE hash = x'04';
+         INSERT INTO edit_ml_assets (id, blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+           SELECT 1, id, 'vision.foreground/1', '{}', x'01', 'macOS 26', 'Apple Vision', 98
+             FROM blobs WHERE hash = x'04';
+         INSERT INTO edit_ml_asset_keys (asset_id, input_key) VALUES (1, x'02');",
     )
     .unwrap();
 }

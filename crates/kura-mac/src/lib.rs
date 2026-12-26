@@ -32,6 +32,7 @@ mod external;
 mod files;
 pub mod fonts;
 mod horizon;
+pub mod ml;
 mod process;
 mod thumbs;
 
@@ -55,6 +56,7 @@ pub use fonts::{
     list_system_fonts, pinned_options, system_svg_fonts,
 };
 pub use horizon::MacHorizonDetector;
+pub use ml::VisionMlBackend;
 pub use process::{current_executable, executable_path};
 pub use thumbs::{
     FONT_SAMPLES, FontInfo, FontProbe, font_thumbnails, image_thumbnails_keep_alpha, probe_font,

@@ -99,7 +99,7 @@ Kura Library.kuralib/
 | `0016_export_files` | Kura が書き出したファイルの記録（M15 段 3 の検証の直し。§4「プロジェクトと使った記録（M15）」の「書き出したファイル」、ADR-205 (6)）：書いたファイルの絶対パス（書き出し先を正規化したフォルダ＋書いた名前）・アイテム・中身・大きさ・書いた直後の更新時刻・書いたジョブ `export_files`。書き出し先の同じ名前のファイルは、この記録どおりのままのものだけを置き換える。新しい表だけなので Plain（合成 10 万件 `--history` で 0.06〜0.07 ms。照合の差 0。`bench migrate --runs 3`、2026-11-21）。アイテムを消すと記録も消える（CASCADE） |
 | `0017_retire_job` | 退役する読み手の記録をアンカーへ移すジョブ（M16 段 5。§4「退役する読み手の移し替え（M16）」、docs/editing.md §9.4、ADR-222）：`jobs_kind` に `retire` を足す（名前付きの CHECK の入れ替えだけ。表・列・索引は足さない。移したアンカーは `edit_anchors` の行で、鍵の `options_digest` を別のドメインにする）。Plain（合成 10 万件 `--history` で 0.60〜0.61 ms。照合の差 0。`bench migrate --runs 3`、2026-11-23） |
 | `0018_fixed_inputs` | 固定の素材（`InputRole::Fixed`）の参照保護（M20 段 7。docs/editing.md §20.7、ADR-260）：版の入力 `item_version_inputs` に台帳 `blobs(id)` への外部キー `blob_id` と索引 `idx_item_version_inputs_blob` を足し（既存行はすべて `primary` のため NULL のまま、表の書き換えなし）、未保存の下書き `edit_draft_blobs`（`item_id` は `edit_drafts(item_id)` へ CASCADE、`blob_id` は ON DELETE なし）と保存ジョブ `edit_job_blobs`（`job_id` は外部キーなし、`blob_id` は ON DELETE なし）および各 `blob_id` 索引を足す。3 表すべてを `library::ledger::REFERRERS` へ登録。Plain（合成 10 万件 `--history` で **0.42〜0.43 ms**。照合の差 0。`bench migrate --runs 3`、2026-12-20） |
-| `0019_ml_assets`（M26 段 2 計画） | 機械学習で生成した固定素材の由来台帳 `edit_ml_assets` と構造指紋子表 `edit_ml_asset_keys`（M26 段 2。docs/editing.md §26.3、ADR-272）：`edit_ml_assets` は `blob_id`（`blobs(id)` への ON DELETE なし外部キー、`library::ledger::REFERRERS` 7 表目へ登録。異入力から同一マスク PNG が生成された場合に衝突しないよう `blob_id` は非一意）・`generator`・`params_json`・`input_digest`（32B）・`os_version`・`compute_device`・`created_at` と `UNIQUE(input_digest, generator, params_json)`・`idx_edit_ml_assets_blob` を持ち、同一 `input_digest` へ複数の構造指紋 `input_key`（別文書・別レイヤー）がキャッシュヒットしても互いに `stale` 化しないよう `edit_ml_asset_keys(asset_id REFERENCES edit_ml_assets(id) ON DELETE CASCADE, input_key BLOB(32), PRIMARY KEY(asset_id, input_key)) WITHOUT ROWID` と `idx_edit_ml_asset_keys_key(input_key, asset_id)` へ 1 対多分離する。新しい表だけなので Plain（表の書き換えなし。段 2 で 10 万件 `bench migrate` と `EXPLAIN` 索引検索を実測する） |
+| `0019_ml_assets` | 機械学習で生成した固定素材の由来台帳 `edit_ml_assets` と構造指紋子表 `edit_ml_asset_keys`（M26 段 2。docs/editing.md §26.3、ADR-272）：`edit_ml_assets` は `blob_id`（`blobs(id)` への ON DELETE なし外部キー、`library::ledger::REFERRERS` 7 表目へ登録。異入力から同一マスク PNG が生成された場合に衝突しないよう `blob_id` は非一意）・`generator`・`params_json`・`input_digest`（32B）・`os_version`・`compute_device`・`created_at` と `UNIQUE(input_digest, generator, params_json)`・`idx_edit_ml_assets_blob` を持ち、同一 `input_digest` へ複数の構造指紋 `input_key`（別文書・別レイヤー）がキャッシュヒットしても互いに `stale` 化しないよう `edit_ml_asset_keys(asset_id REFERENCES edit_ml_assets(id) ON DELETE CASCADE, input_key BLOB(32), PRIMARY KEY(asset_id, input_key)) WITHOUT ROWID` と `idx_edit_ml_asset_keys_key(input_key, asset_id)` へ 1 対多分離する。新しい表だけなので Plain（表の書き換えなし。合成 10 万件 `--history` で **0.18〜0.20 ms**。照合の差 0・FK 違反 0・`fts`/`quick_check` ok。`bench migrate --runs 3`、2026-12-25） |
 
 ```sql
 -- ===== 実ファイルの台帳（0007。files/ab/cd/<hash>.<ext> 1 つに 1 行）=====
@@ -695,7 +695,7 @@ CREATE TABLE edit_job_blobs (
 ) WITHOUT ROWID;
 CREATE INDEX idx_edit_job_blobs_blob ON edit_job_blobs(blob_id);
 
--- ===== 機械学習で生成した固定素材の由来台帳（0019 計画。M26 段 2。docs/editing.md §26.3、ADR-272。REFERRERS 7 表目）=====
+-- ===== 機械学習で生成した固定素材の由来台帳（0019。M26 段 2。docs/editing.md §26.3、ADR-272。REFERRERS 7 表目）=====
 -- 異入力から同一マスク PNG（同一 blob_id）が生成されうるため blob_id は非一意とし、キャッシュ再利用キー (input_digest, generator, params_json) を UNIQUE とする。
 CREATE TABLE edit_ml_assets (
   id             INTEGER PRIMARY KEY,
@@ -932,7 +932,7 @@ GROUP BY item_id HAVING COUNT(*) = 3;
   ゴミ箱を空にする処理は書きの側 `Library::ingest_exclusive`、取り込みは読みの側 `ingest_guard`）。
 - 「どの表からも参照されない」は、`blobs` を参照する CASCADE でない外部キーをすべて見る（`ledger::REFERRERS`：`items.hash`・
   `item_versions.file_blob_id`・`edit_anchors.blob_id`（M12）・`item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・
-  `edit_job_blobs.blob_id`（M20 段 7、0018）・および M26 段 2 計画の `edit_ml_assets.blob_id`（0019）。各 NOT EXISTS はそれぞれ `sqlite_autoindex_items_1`・
+  `edit_job_blobs.blob_id`（M20 段 7、0018）・および `edit_ml_assets.blob_id`（M26 段 2、0019）。各 NOT EXISTS はそれぞれ `sqlite_autoindex_items_1`・
   `idx_item_versions_file_blob`・`idx_edit_anchors_blob`・`idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・
   `idx_edit_job_blobs_blob`・`idx_edit_ml_assets_blob` で引く。表を足すとテスト `release_sees_every_table_that_references_the_ledger` が落ちる。`edit_ml_assets` の参照切れ行は `Library` の RAII `BlobPin`（Pin-before-commit・ロック順 `ingest_* → BlobPin 錠 → Db::write()`）で開中セッション保護しつつ、`Editor::close`・`empty_trash`（同一 `ingest_exclusive` 内で `ledger::release` より先に削除）・`JobKind::Gc`［`gc.rs::SHARED` 7 表目整合＋`gc.ml_assets` 印（`BlobPin` スキップ残存時は消さない）］が 2 相 `'delete'` 手順で解放し、子表 `edit_ml_asset_keys` は CASCADE で同時掃除される）。
 - 取り込み・ダウンロード・キャプチャで置いたコピー（`files/<hash>.<取り込んだ拡張子>`）は、書き込みのトランザクションの中で台帳と

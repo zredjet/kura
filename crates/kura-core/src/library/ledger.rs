@@ -22,7 +22,7 @@ use crate::{CoreError, Result};
 
 /// 台帳の行を参照する表と列（ON DELETE CASCADE で付いているもの＝中身ごとの事実と結果は除く）。
 /// `blobs` を参照する表を足したら、ここにも足す（`release_sees_every_table_that_references_the_ledger` が見張る）。
-/// アイテムの今（hash）・版のファイル（猶予中の版と元。M12）・アンカー（M12）・版の固定素材入力・下書きの固定素材・保存ジョブの固定素材（M20 段 7）。
+/// アイテムの今（hash）・版のファイル（猶予中の版と元。M12）・アンカー（M12）・版の固定素材入力・下書きの固定素材・保存ジョブの固定素材（M20 段 7）・ML 固定素材台帳（M26 段 2）。
 const REFERRERS: &[(&str, &str, &str)] = &[
     ("items", "hash", "hash"),
     ("item_versions", "file_blob_id", "id"),
@@ -30,6 +30,7 @@ const REFERRERS: &[(&str, &str, &str)] = &[
     ("item_version_inputs", "blob_id", "id"),
     ("edit_draft_blobs", "blob_id", "id"),
     ("edit_job_blobs", "blob_id", "id"),
+    ("edit_ml_assets", "blob_id", "id"),
 ];
 
 /// 台帳の予告の種類（`ledger_pending.kind`）。
@@ -492,6 +493,7 @@ mod tests {
             "idx_item_version_inputs_blob",
             "idx_edit_draft_blobs_blob",
             "idx_edit_job_blobs_blob",
+            "idx_edit_ml_assets_blob",
         ] {
             assert!(plan.contains(index), "{index}: {plan}");
         }
