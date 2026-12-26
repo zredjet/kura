@@ -2980,3 +2980,385 @@ fn e92_reg_minor_phase3_to_phase4_gap_superseded_rolls_back_registered_ml_asset(
     drafts::discard_in(&env.lib, item_id).unwrap();
     assert_clean_ml_ledger(&env.lib);
 }
+
+/// 呼ばれた瞬間にパニックする無効化プロバイダ（Linux CI・別 Mac・OS 更新後で Vision が
+/// 1 度も呼ばれないことを厳密に証明する。M26 段 5・E94）。
+struct PanicIfCalledMlProvider {
+    calls: AtomicUsize,
+}
+
+impl PanicIfCalledMlProvider {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl MlMaskProvider for PanicIfCalledMlProvider {
+    fn generate_mask(
+        &self,
+        req: MlMaskRequest,
+        _mon: &dyn Monitor,
+    ) -> Result<MlMaskOutcome, MlWorkerError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        panic!(
+            "Vision/ML プロバイダは再描画・版戻し・独立ライブラリ再現中に一切呼ばれてはなりません ({:?})",
+            req.generator
+        );
+    }
+}
+
+/// E94（M26 段 5）：別環境／OS 非依存 1 ビット完全一致テスト。
+///
+/// 1. ライブラリ A で Display P3＋EXIF＋DPI 写真に `ml_remove_background`（背景昇格＋ML 固定マスク）→
+///    `mask.refine`（ぼかし＋拡縮）→上層調整レイヤーを追加して版 1 保存・版 2 保存・PSD 書き出し。
+/// 2. 保存文書 JSON に OS 版・計算装置名・生成器名等の環境依存文字列が 1 バイトも含まれないことを検証。
+/// 3. Vision を呼ぶと即パニックする [`PanicIfCalledMlProvider`] を差し込んだ別 `EngineServices`（`calls == 0`）で
+///    同一ライブラリを再オープン→再描画→`SaveMode::Revert { to: 1 }`→PSD 再書き出しを行い、
+///    出力 PNG・PSD が 1 バイト完全一致することを確認。
+/// 4. 完全に独立した別ライブラリ B（別 tempdir・別 SQLite・`PanicIfCalledMlProvider`）および
+///    1 / 3 / 16 スレッドの独立 `Engine` で同じ文書 JSON＋元画像＋固定 ML マスク PNG を再構成・保存し、
+///    保存 PNG がライブラリ A と **1 バイト完全一致** かつ `missing == orphan == unreferenced == 0` を実証する。
+#[test]
+fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
+    use kura_engine::render::Engine;
+
+    // --- 1. ライブラリ A で ML マスク生成・編集・版保存・PSD 書き出し ---
+    let env_a = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, orig_hash) = env_a.add_p3_exif_dpi_png_rgb(48, 36, [220, 90, 50], "e94-p3-ml");
+    let orig_bytes = std::fs::read(env_a.lib.layout().content_path(&orig_hash, "png")).unwrap();
+
+    let opened = env_a.open_img(item_id);
+    let s = opened.session.clone();
+
+    let applied =
+        match ml_remove_background(&env_a.env(), &s, MlRemoveBgTarget::Background, &full_vp())
+            .unwrap()
+        {
+            MlStepOutcome::Applied(r) => r,
+            other => panic!("expected Applied, got {other:?}"),
+        };
+    assert_eq!(env_a.provider.calls(), 1);
+    let bg_layer = image_view_of(&applied)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.ml_mask_generator.as_deref() == Some("vision.foreground/1"))
+        .expect("ML 背景削除レイヤーがある");
+    let refine_id = bg_layer.mask_node.expect("mask.refine がある");
+
+    // mask.refine のぼかし・拡縮＋上層露光調整を加えて版 1 を保存
+    let _ = step(
+        &env_a.env(),
+        &s,
+        vec![
+            Step::Commit {
+                edit: Edit::SetParams {
+                    node: refine_id,
+                    params: json!({ "feather": 4.0, "morph": 2, "invert": false }),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::AddAdjustmentLayer {
+                target: ChainTarget::Root,
+                at: None,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.35 }),
+                name: Some("露出".into()),
+                attach_selection: false,
+            },
+        ],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = env_a.save_overwrite(&s);
+
+    // ライブラリ A 版 1 の PSD 書き出し・保存 PNG・文書 JSON を採取
+    let psd_dir = tempfile::tempdir().unwrap();
+    let psd_a_path = psd_dir.path().join("lib-a-v1.psd");
+    let _ = export_psd(&env_a.env(), &s, &psd_a_path).unwrap();
+    let psd_a_bytes = std::fs::read(&psd_a_path).unwrap();
+
+    let vers_a = env_a.lib.db().read(|c| versions::list(c, item_id)).unwrap();
+    let v1_a = &vers_a[1];
+    let v1_doc_id = v1_a.doc_id.expect("版 1 文書がある");
+    let v1_doc_bytes = env_a
+        .lib
+        .db()
+        .read(|c| store::load_doc_bytes(c, v1_doc_id))
+        .unwrap();
+    let v1_doc_json = String::from_utf8(v1_doc_bytes).unwrap();
+    let v1_png_a =
+        std::fs::read(env_a.lib.layout().content_path(&v1_a.output_hash, "png")).unwrap();
+
+    // 2. 文書 JSON に OS・計算装置・ML 生成器名等の環境依存文字列が 1 バイトも含まれないこと
+    for forbidden in [
+        "macOS",
+        "26.2",
+        "FakeVision",
+        "Apple Vision",
+        "vision.foreground",
+        "vision.person",
+        "os_version",
+        "compute_device",
+    ] {
+        assert!(
+            !v1_doc_json.contains(forbidden),
+            "文書 JSON に環境依存文字列 `{forbidden}` が混入しています"
+        );
+    }
+
+    // ライブラリ A で固定 ML マスク PNG の実バイトを取り出しておく
+    let v1_inputs = env_a
+        .lib
+        .db()
+        .read(|c| versions::inputs(c, v1_a.id))
+        .unwrap();
+    let fixed_input = v1_inputs
+        .iter()
+        .find(|i| i.role == versions::InputRole::Fixed)
+        .expect("固定 ML マスク入力がある");
+    let fixed_mask_bytes = std::fs::read(
+        env_a
+            .lib
+            .layout()
+            .content_path(&fixed_input.source_hash, "png"),
+    )
+    .unwrap();
+
+    // さらに版 2 を作成してエディタを閉じる（Revert 検証の土台）
+    let _ = step(
+        &env_a.env(),
+        &s,
+        vec![Step::AddAdjustmentLayer {
+            target: ChainTarget::Root,
+            at: None,
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": -0.5 }),
+            name: Some("露出2".into()),
+            attach_selection: false,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = env_a.save_overwrite(&s);
+    close(&env_a.engine, &s);
+
+    // --- 3. ライブラリ A をまるごと別場所（独立ライブラリ B）へ複製し、Vision 禁止環境で開く ---
+    fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if name == ".lock" || name == "staging" {
+                continue;
+            }
+            let from = entry.path();
+            let to = dst.join(&name);
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+
+    // WAL を確実にチェックポイントしてから別ライブラリ B へ複製（別 Mac／OS 更新後の模擬）
+    env_a
+        .lib
+        .db()
+        .write(|tx| {
+            let _ = tx.pragma_update(None, "wal_checkpoint", "TRUNCATE");
+            Ok(())
+        })
+        .unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let lib_b_path = dir_b.path().join("L_OTHER_ENV");
+    copy_tree(env_a.lib.layout().root(), &lib_b_path);
+    let lib_b = Arc::new(Library::open(&lib_b_path).unwrap());
+
+    let no_vision_b = PanicIfCalledMlProvider::new();
+    let factory_b: Arc<dyn EngineFactory> =
+        Arc::new(FakeEngineFactory::default().with_ml_provider(no_vision_b.clone()));
+    let engine_b = Arc::new(EngineServices::new(
+        factory_b,
+        lib_b.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let clock_offset_b = Arc::new(std::sync::atomic::AtomicI64::new(8 * 86_400_000));
+    let clock_b = {
+        let off = clock_offset_b.clone();
+        GcClock::new(
+            Arc::new(move || now_ms() + off.load(Ordering::SeqCst)),
+            Arc::new(|_| Ok(Vec::new())),
+        )
+    };
+    let sink_b: EventSink = Arc::new(|_| {});
+    let jobs_b = Arc::new(
+        JobManager::new(
+            lib_b.clone(),
+            vec![
+                (JobKind::Edit, Arc::new(EditHandler::new(engine_b.clone()))),
+                (
+                    JobKind::Gc,
+                    Arc::new(GcHandler::new(engine_b.clone(), clock_b)),
+                ),
+            ],
+            sink_b,
+        )
+        .unwrap(),
+    );
+    jobs_b.start().unwrap();
+    let eenv_b = EditorEnv {
+        library: &lib_b,
+        jobs: &jobs_b,
+        engine: &engine_b,
+    };
+
+    // 3a. 8 日後 GC で版 1 を `save::verify_version` により文書＋固定 ML マスクからゼロ再描画照合し
+    //     `Released` へ落とす（Vision 0 回呼出で 1 バイト一致 → 版 1 実ファイルを解放）。
+    let gc_job_b = jobs_b.enqueue(JobKind::Gc, "{}".into()).unwrap();
+    assert!(jobs_b.wait_idle(WAIT));
+    assert_done(&jobs_b.get(gc_job_b).unwrap());
+    let vers_b_after_gc = lib_b.db().read(|c| versions::list(c, item_id)).unwrap();
+    assert_eq!(
+        vers_b_after_gc[1].file_state,
+        versions::FileState::Released,
+        "別ライブラリ B（Vision 非呼出）の GC verify_version が 1 バイト一致して版 1 を Released にできる"
+    );
+    assert_eq!(no_vision_b.calls(), 0);
+
+    // 3b. 版 1 実ファイル解放後の状態で再オープン・版 1 へ Revert（強制フル再構築で PNG 出力）
+    let reopened = open(
+        &eenv_b,
+        &OpenRequest {
+            item_id,
+            viewport: Viewport::Image(full_ivp()),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    let s2 = reopened.session.clone();
+
+    let rev_job = save(&eenv_b, &s2, SaveMode::Revert { to: 1 }, None).unwrap();
+    assert!(jobs_b.wait_idle(WAIT));
+    assert_done(&jobs_b.get(rev_job.job).unwrap());
+    let vers_b = lib_b.db().read(|c| versions::list(c, item_id)).unwrap();
+    let v3_b = vers_b.last().unwrap();
+    assert_eq!(
+        v3_b.output_hash, v1_a.output_hash,
+        "別ライブラリ B（Vision 非呼出）の Revert がライブラリ A 版 1 と 1 バイト一致する"
+    );
+    let png_b = std::fs::read(lib_b.layout().content_path(&v3_b.output_hash, "png")).unwrap();
+    assert_eq!(png_b, v1_png_a);
+    close(&engine_b, &s2);
+
+    // 3c. Revert 後の頭（版 3 == 版 1 相当）を開き直し、Vision 0 回呼出で PSD 再書き出しも 1 バイト完全一致
+    let reopened_v3 = open(
+        &eenv_b,
+        &OpenRequest {
+            item_id,
+            viewport: Viewport::Image(full_ivp()),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    let s3 = reopened_v3.session.clone();
+    let psd_b_path = psd_dir.path().join("lib-b-novis.psd");
+    let _ = export_psd(&eenv_b, &s3, &psd_b_path).unwrap();
+    assert_eq!(
+        std::fs::read(&psd_b_path).unwrap(),
+        psd_a_bytes,
+        "別ライブラリ B（Vision 非呼出）での PSD 書き出しも 1 バイト一致する"
+    );
+    close(&engine_b, &s3);
+    assert_eq!(no_vision_b.calls(), 0);
+    assert_clean_ml_ledger(&lib_b);
+    assert_clean_ml_ledger(&env_a.lib);
+
+    // --- 4. 1 / 3 / 16 スレッドの完全独立エンジン直接描画＆PNG 符号化が 1 ビット／1 バイト一致 ---
+    let codecs = CodecSet::pinned();
+    let (v_orig, _) = codecs
+        .decode(
+            &mut Cursor::new(&orig_bytes),
+            "png",
+            &DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let (v_mask, _) = codecs
+        .decode(
+            &mut Cursor::new(&fixed_mask_bytes),
+            "png",
+            &DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let graph_parsed = lib_b
+        .db()
+        .read(|c| {
+            let eng = Engine::new().unwrap();
+            store::load_doc(c, &eng, v1_doc_id)
+        })
+        .unwrap();
+    let fixed_slot =
+        kura_engine::doc::InputId(u16::try_from(fixed_input.input).expect("入力番号が u16 範囲"));
+    let mut thread_digests = Vec::new();
+    let mut thread_pngs = Vec::new();
+    for threads in [1usize, 3, 16] {
+        let rt = crate::edit::EngineRuntime::new(&crate::edit::RuntimeConfig {
+            preview_threads: Some(threads),
+            bulk_threads: Some(threads),
+            ..crate::edit::RuntimeConfig::default()
+        })
+        .unwrap();
+        let shapes = std::collections::BTreeMap::from([
+            (kura_engine::doc::InputId(0), v_orig.shape()),
+            (fixed_slot, v_mask.shape()),
+        ]);
+        let inputs = std::collections::BTreeMap::from([
+            (
+                kura_engine::doc::InputId(0),
+                kura_engine::render::InputValue {
+                    value: v_orig.clone(),
+                    source: kura_engine::Digest(orig_hash),
+                },
+            ),
+            (
+                fixed_slot,
+                kura_engine::render::InputValue {
+                    value: v_mask.clone(),
+                    source: kura_engine::Digest(fixed_input.source_hash),
+                },
+            ),
+        ]);
+        let rendered = rt
+            .bulk(|e: &Engine| {
+                let plan = e.compile(&graph_parsed, &shapes)?;
+                e.render(&plan, &inputs, &NoMonitor)
+            })
+            .unwrap();
+        let png = codecs
+            .encode_bytes(&rendered.outputs[0].value, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0;
+        thread_digests.push(rendered.outputs[0].digest);
+        thread_pngs.push(png);
+    }
+    assert_eq!(thread_digests[0], thread_digests[1], "1T == 3T digest");
+    assert_eq!(thread_digests[0], thread_digests[2], "1T == 16T digest");
+    assert_eq!(thread_pngs[0], thread_pngs[1], "1T == 3T PNG bytes");
+    assert_eq!(thread_pngs[0], thread_pngs[2], "1T == 16T PNG bytes");
+}

@@ -10,6 +10,7 @@
 //!   全プロセス隔離・中止・タイムアウト・クラッシュ・`AllocMeter` 超過テストが動作する。
 
 pub mod child;
+pub mod fuzz;
 pub mod parent;
 pub mod resize;
 pub mod wire;

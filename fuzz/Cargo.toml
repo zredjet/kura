@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 kura-engine = { path = "../crates/kura-engine" }
+kura-core = { path = "../crates/kura-core" }
 
 [workspace]
 
@@ -291,6 +292,13 @@ bench = false
 [[bin]]
 name = "font_decode"
 path = "fuzz_targets/font_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ml_wire"
+path = "fuzz_targets/ml_wire.rs"
 test = false
 doc = false
 bench = false
