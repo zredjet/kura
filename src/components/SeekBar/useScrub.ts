@@ -99,6 +99,23 @@ export function useScrub({
   const [hover, setHover] = useState<ScrubPointer | null>(null);
   const length = durationMs !== null && durationMs > 0 ? durationMs : null;
   const enabled = !disabled && length !== null;
+  const [prevEnabled, setPrevEnabled] = useState(enabled);
+  if (prevEnabled !== enabled) {
+    setPrevEnabled(enabled);
+    if (!enabled) {
+      setShown(null);
+      setHover(null);
+    }
+  }
+
+  // 無効になった（操作非表示へ入ったなど）：進行中のドラッグを捨て、終わりだけ知らせる（ADR-274）
+  useEffect(() => {
+    if (!enabled && drag.current !== null) {
+      drag.current = null;
+      cancelFrame(frame);
+      latest.current.onScrubEnd?.();
+    }
+  }, [enabled]);
 
   // アイテムが替わった：そのドラッグを捨て、終わりだけ知らせる
   useEffect(() => {

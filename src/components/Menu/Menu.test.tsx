@@ -87,4 +87,28 @@ describe('Menu', () => {
     expect(auto).not.toHaveBeenCalled();
     expect(useMenuStore.getState().menu).toBeNull();
   });
+
+  it('サブメニューがないフラットメニューだけ data-scrollable を付け、サブメニュー付きは付けない（ADR-274）', async () => {
+    render(<Menu />);
+    act(() =>
+      openMenuAt(10, 10, '表示時間', [
+        { label: '3秒', onSelect: vi.fn() },
+        { label: '120秒', onSelect: vi.fn() },
+      ]),
+    );
+    expect(await screen.findByRole('menu', { name: '表示時間' })).toHaveAttribute(
+      'data-scrollable',
+      'true',
+    );
+
+    act(() =>
+      openMenuAt(10, 10, '項目の操作', [
+        { label: '再生', onSelect: vi.fn() },
+        { label: '子', submenu: [{ label: 'はい', onSelect: vi.fn() }] },
+      ]),
+    );
+    expect(await screen.findByRole('menu', { name: '項目の操作' })).not.toHaveAttribute(
+      'data-scrollable',
+    );
+  });
 });

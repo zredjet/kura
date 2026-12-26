@@ -42,8 +42,8 @@ import styles from './Settings.module.css';
 
 const t = ja.settings;
 
-/** 画像の表示時間の選択肢（秒）。 */
-const IMAGE_SECONDS = [2, 3, 5, 8, 10, 15, 20, 30, 60];
+/** 画像の表示時間の選択肢（秒。30 秒以降は 10 秒刻みで 120 秒まで。ADR-274）。 */
+const IMAGE_SECONDS = [2, 3, 5, 8, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
 
 function fail(error: unknown): void {
   notify(error instanceof Error ? error.message : String(error));
