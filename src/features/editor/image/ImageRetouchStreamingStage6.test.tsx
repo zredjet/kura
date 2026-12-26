@@ -997,6 +997,8 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       send: sendSpy,
       pushedCount: () => 0,
       syncPending: vi.fn(),
+      setMlBusy: vi.fn(),
+      applyExternalResult: vi.fn(),
     };
     const item = makeItem(42);
     const adapter = IMAGE_ADAPTER.create(item, fakeCtx);

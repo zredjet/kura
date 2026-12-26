@@ -119,6 +119,11 @@ export class RequestQueue<T = unknown> {
     this.lastSent = viewport;
   }
 
+  /** キュー外の外部ステップ適用（ML 背景削除・マスク作り直し）に単調増加の通し番号を払い出す。 */
+  nextExternalSeq(): number {
+    return ++this.seq;
+  }
+
   /** 閉じる（ためた手を捨て、出している要求の応えも捨てる）。 */
   close(): void {
     this.closed = true;

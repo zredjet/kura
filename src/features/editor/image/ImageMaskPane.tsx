@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
+import { ResetIcon } from '../../../components/icons/ResetIcon';
+import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerSummaryDto, JsonValue } from '../../../ipc/edit';
@@ -15,8 +17,10 @@ import { issueText, NumberInput } from '../ParamFields';
 import { type ParamGesture, registerParamDrag, unregisterParamDrag } from '../paramSend';
 import {
   loadSelectionFromNode,
+  mlMaskOriginLabel,
   removeLayerMask,
   removeNodeMask,
+  runMlRegenerateMask,
   startMaskPaintMode,
   startNodeMaskTransform,
   stopMaskPaintMode,
@@ -304,7 +308,10 @@ export function ImageMaskPane(
   const layers = useImageStore((s) => s.view?.layers);
   const nodeMaskOverlay = useImageStore((s) => s.nodeMaskOverlay);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
+  const compare = useImageStore((s) => s.compare);
+  const mlBusy = useImageStore((s) => s.mlBusy !== null);
 
+  const compareBlocked = compare !== null && compare.source !== 'wbPick';
   const isLayer = props.layer !== undefined;
   const repId = isLayer ? props.layer.id : props.unit.repId;
   const opacityNodeId = isLayer ? props.layer.id : (props.unit.blendId ?? props.unit.repId);
@@ -315,6 +322,16 @@ export function ImageMaskPane(
     : props.unit.refineId;
   const refineParams = refineId !== null ? doc.nodes[refineId]?.params : undefined;
   const locked = isLayer ? isLayerEffectivelyLocked(layers, props.layer) : false;
+  const controlsDisabled = locked || compareBlocked || mlBusy;
+  const mlOriginLabel = isLayer ? mlMaskOriginLabel(props.layer.mlMaskGenerator) : null;
+  const mlStale = Boolean(isLayer && props.layer.mlMaskStale);
+  const regenDisabledReason = locked
+    ? t.ml.disabledReasons.locked
+    : mlBusy
+      ? t.ml.disabledReasons.busy
+      : compareBlocked
+        ? t.ml.disabledReasons.compare
+        : undefined;
   const canRemoveMask = isLayer
     ? props.layer.hasMask && doc.nodes[props.layer.id]?.op === 'layer.blend'
     : props.unit.kind === 'maskedAdjust';
@@ -349,12 +366,20 @@ export function ImageMaskPane(
           <MaskThumbnail nodeId={repId} variant="large" className={styles.maskThumbCanvas} />
         </div>
         <div className={styles.maskPreviewMeta}>
+          {mlOriginLabel && (
+            <span
+              className={styles.mlOriginChip}
+              data-ml-origin={isLayer ? (props.layer.mlMaskGenerator ?? undefined) : undefined}
+            >
+              {mlOriginLabel}
+            </span>
+          )}
           <p className={styles.maskPreviewDesc}>{t.selection.maskPreviewDesc}</p>
           <button
             type="button"
             className={styles.smallBtn}
             aria-pressed={overlayActive}
-            disabled={painting || downstreamGeo}
+            disabled={painting || downstreamGeo || mlBusy || compareBlocked}
             onClick={() => toggleNodeMaskOverlay(repId)}
           >
             {t.selection.showCanvasOverlay}
@@ -362,11 +387,38 @@ export function ImageMaskPane(
         </div>
       </div>
 
+      {isLayer && mlStale && (
+        <div className={styles.staleCard} data-ml-stale-card="true" role="status">
+          <div className={styles.staleHead}>
+            <span className={styles.staleIcon} aria-hidden="true">
+              <WarningIcon size={14} />
+            </span>
+            <div>
+              {t.ml.staleTitle}
+              <span className={styles.staleSub}>{t.ml.staleBody}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.regenBtn}
+            data-ml-regenerate-btn="true"
+            disabled={controlsDisabled}
+            title={regenDisabledReason}
+            onClick={() => {
+              if (!controlsDisabled) void runMlRegenerateMask(props.layer.id);
+            }}
+          >
+            <ResetIcon size={13} strokeWidth={2} />
+            <span>{t.ml.regenerateMaskBtn}</span>
+          </button>
+        </div>
+      )}
+
       {(!isLayer ||
         doc.nodes[opacityNodeId]?.op === 'layer.blend' ||
         doc.nodes[opacityNodeId]?.op === 'mask.fill' ||
         doc.nodes[opacityNodeId]?.op === 'mask.erase') && (
-        <OpacityRow nodeId={opacityNodeId} disabled={locked} />
+        <OpacityRow nodeId={opacityNodeId} disabled={controlsDisabled} />
       )}
 
       {refineId !== null && (
@@ -382,7 +434,7 @@ export function ImageMaskPane(
             step={0.5}
             integer={false}
             unit={t.units.px ?? ''}
-            disabled={locked}
+            disabled={controlsDisabled}
           />
           <MaskParamSlider
             key={`${refineId}:morph`}
@@ -395,13 +447,13 @@ export function ImageMaskPane(
             step={1}
             integer
             unit={t.units.px ?? ''}
-            disabled={locked}
+            disabled={controlsDisabled}
           />
           <label className={styles.refineSwitchRow}>
             <span className={styles.paramLabel}>{t.selection.maskInvert}</span>
             <Switch
               checked={invert}
-              disabled={locked}
+              disabled={controlsDisabled}
               aria-label={t.selection.maskInvert}
               onChange={(checked) => {
                 sendParam(refineId, 'invert', { kind: 'set', value: checked });
@@ -415,7 +467,7 @@ export function ImageMaskPane(
         <button
           type="button"
           className={styles.smallBtn}
-          disabled={downstreamGeo}
+          disabled={downstreamGeo || mlBusy || compareBlocked}
           onClick={() => void loadSelectionFromNode(repId)}
         >
           {t.selection.loadToSelection}
@@ -424,7 +476,7 @@ export function ImageMaskPane(
           type="button"
           className={styles.smallBtn}
           aria-pressed={painting}
-          disabled={downstreamGeo || locked}
+          disabled={downstreamGeo || controlsDisabled}
           onClick={() => {
             if (painting) stopMaskPaintMode();
             else startMaskPaintMode(repId);
@@ -435,7 +487,7 @@ export function ImageMaskPane(
         <button
           type="button"
           className={styles.smallBtn}
-          disabled={downstreamGeo || locked}
+          disabled={downstreamGeo || controlsDisabled}
           title={t.selection.transformNodeMaskTitle}
           onClick={() => startNodeMaskTransform(repId, 'free')}
         >
@@ -445,7 +497,7 @@ export function ImageMaskPane(
           <button
             type="button"
             className={`${styles.smallBtn} ${styles.smallBtnDanger}`}
-            disabled={locked}
+            disabled={controlsDisabled}
             onClick={() => {
               if (isLayer) removeLayerMask(repId);
               else removeNodeMask(repId);
