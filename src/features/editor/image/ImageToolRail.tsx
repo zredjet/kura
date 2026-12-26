@@ -33,6 +33,7 @@ import { PolygonLassoIcon } from '../../../components/icons/PolygonLassoIcon';
 import { SelectBrushIcon } from '../../../components/icons/SelectBrushIcon';
 import { SelectEllipseIcon } from '../../../components/icons/SelectEllipseIcon';
 import { SelectRectIcon } from '../../../components/icons/SelectRectIcon';
+import { SelectSubjectIcon } from '../../../components/icons/SelectSubjectIcon';
 import { ShapeArrowIcon } from '../../../components/icons/ShapeArrowIcon';
 import { ShapeEllipseIcon } from '../../../components/icons/ShapeEllipseIcon';
 import { ShapeLineIcon } from '../../../components/icons/ShapeLineIcon';
@@ -99,6 +100,7 @@ const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   selectWand: <MagicWandIcon size={16} />,
   selectColorRange: <ColorRangeIcon size={16} />,
   selectBrush: <SelectBrushIcon size={16} />,
+  selectSubject: <SelectSubjectIcon size={16} />,
   softBrush: <SoftBrushIcon size={16} />,
   pen: <PenIcon size={16} />,
   eraser: <EraserIcon size={16} />,
@@ -196,6 +198,7 @@ export function ImageToolRail() {
   const view = useImageStore((s) => s.view);
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const temporary = useImageStore((s) => s.temporary);
+  const mlBusy = useImageStore((s) => s.mlBusy !== null);
   const tool = useToolStore((s) => s.tool);
   const selectionGroups = useToolStore((s) => s.selectionGroups);
   const toolGroups = useToolStore((s) => s.toolGroups);
@@ -275,9 +278,9 @@ export function ImageToolRail() {
     return toolGroups.retouch;
   };
 
-  // エディタ非開・無効化グループ遷移時は開いているポップオーバーを閉じる
+  // エディタ非開・ML 推論中・無効化グループ遷移時は開いているポップオーバーを閉じる
   const effectiveOpenGroup =
-    open && openGroup && groupDisabledReason(openGroup) === null ? openGroup : null;
+    open && !mlBusy && openGroup && groupDisabledReason(openGroup) === null ? openGroup : null;
 
   useLayoutEffect(() => {
     if (!effectiveOpenGroup) return;
@@ -495,7 +498,7 @@ export function ImageToolRail() {
                 aria-label={label}
                 title={title}
                 aria-pressed={shown === id}
-                disabled={!open || unavailable}
+                disabled={!open || mlBusy || unavailable}
                 onClick={(e) => {
                   syncStageFocus(e.currentTarget);
                   suppressClickGroup.current = null;
@@ -511,7 +514,7 @@ export function ImageToolRail() {
           const remembered = rememberedToolOf(group);
           const isActive = activeGroup === group;
           const reason = groupDisabledReason(group);
-          const disabled = !open || reason !== null;
+          const disabled = !open || mlBusy || reason !== null;
           const groupName = t.toolGroups[group];
           const toolName = t.toolNames[remembered];
           const toolKey = t.toolKeys[remembered];
@@ -576,6 +579,15 @@ export function ImageToolRail() {
                 <div className={styles.popSep} role="separator" />
                 <div className={styles.popSectionLabel}>{t.retouchSections.tone}</div>
                 {RETOUCH_TONE_TOOLS.map(renderPopItem)}
+              </>
+            ) : effectiveOpenGroup === 'colorBrush' ? (
+              <>
+                <div className={styles.popSectionLabel}>{t.toolGroups.colorBrush}</div>
+                {renderPopItem('selectWand')}
+                {renderPopItem('selectColorRange')}
+                {renderPopItem('selectBrush')}
+                <div className={styles.popSep} role="separator" />
+                {renderPopItem('selectSubject')}
               </>
             ) : effectiveOpenGroup === 'vector' ? (
               <>

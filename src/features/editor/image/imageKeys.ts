@@ -47,6 +47,7 @@ import {
   cancelLayerTextPreview,
   cancelLayerTransformDrag,
   cancelLiquifyStream,
+  cancelMlOperation,
   cancelPenCreateDraft,
   cancelPenHandleDrag,
   cancelPerspective,
@@ -173,6 +174,7 @@ function isLayersTabActive(): boolean {
 /** ⌘ の組み合わせ（表示・選択・レイヤー操作。⌥⌘ を含むため非 ⌥ ショートカットは `!e.altKey` を明示する）。 */
 function meta(e: KeyboardEvent, key: string): boolean {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return true;
   const es = useEditorStore.getState();
   const multiFrame = isMultiFrameImage(s.view, es.source);
 
@@ -323,9 +325,13 @@ function preDown(e: KeyboardEvent): boolean {
   }
   if (!e.metaKey && !e.ctrlKey && !e.altKey) {
     if (e.key === 'Escape') {
-      // design.md §6：比較中 → 作成中パス／グラデ／ドラッグ → 文字編集 → 描画 → WB スポイトの順で解除
+      // design.md §6：比較中 → ML 推論中止 → 作成中パス／グラデ／ドラッグ → 文字編集 → 描画 → WB スポイトの順で解除
       if (s.compare && s.compare.source !== 'wbPick') {
         stopCompare();
+        return true;
+      }
+      if (s.mlBusy !== null) {
+        cancelMlOperation();
         return true;
       }
       if (s.selectionDraft) {
@@ -427,6 +433,7 @@ function preDown(e: KeyboardEvent): boolean {
       }
     }
   }
+  if (s.mlBusy !== null) return false;
   if (!isCompareHoldKeyDown(e)) return false;
   if (isReplayed(e) || isParamDragging()) return false;
   if (
@@ -466,6 +473,11 @@ function preDown(e: KeyboardEvent): boolean {
 /** ⌘・⌃ のないキー。 */
 function down(e: KeyboardEvent, key: string): boolean | null {
   const s = useImageStore.getState();
+  // ML 推論中は単独呼び出しでもすべての編集・ツール・レイヤー操作キーを遮断する（Esc は推論中止のみ）
+  if (s.mlBusy !== null) {
+    if (key === 'Escape') cancelMlOperation();
+    return true;
+  }
   // インライン文字編集セッション有効中：フォーカスが一時的に textarea 外にあっても
   // 単文字ツール切替（V/H/B/E/T/U/P/Q/\ 等）・Space 手のひら・矢印移動・⌫ レイヤー削除を完全に遮断する（M25 段 5）
   if (s.textEdit !== null) {
@@ -787,6 +799,10 @@ export const IMAGE_KEYS: EditorKindKeys = {
     const s = useImageStore.getState();
     if (s.compare && s.compare.source !== 'wbPick') {
       stopCompare();
+      return true;
+    }
+    if (s.mlBusy !== null) {
+      cancelMlOperation();
       return true;
     }
     if (cancelSelectionDraft()) return true;

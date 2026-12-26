@@ -34,6 +34,9 @@ mod layer_io_tests;
 #[cfg(test)]
 mod layer_tests;
 pub mod layers;
+pub mod ml;
+#[cfg(test)]
+mod ml_tests;
 #[cfg(test)]
 mod paint_retouch_tests;
 pub mod selection;
@@ -80,6 +83,10 @@ pub use layers::{
     LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
     LayerTree, MAX_LAYER_DEPTH, PaintTarget, layer_thumb,
 };
+pub use ml::{
+    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, ml_regenerate_mask,
+    ml_remove_background, ml_select,
+};
 pub use selection::{
     MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
     SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, mask_view,
@@ -97,7 +104,7 @@ pub use view::{
 
 use self::autosave::{Autosave, DraftJob};
 use self::view::{
-    changed_tiles, display_color_space, doc_delta, format_name, frames_of, shape_size,
+    changed_tiles, display_color_space_with_working, doc_delta, format_name, frames_of, shape_size,
     unmanaged_color_profile, view_area, view_level,
 };
 use super::save::{Base, SaveAction, SaveRequest, check_doc, pending_save, start_save};
@@ -811,6 +818,8 @@ struct Shown {
     view: View,
     /// 音声の出力の指紋（`samplesId`。画像は None）。
     samples_id: Option<String>,
+    /// 表示時点の文書作業色空間（`image.blank` 根で `icc == None` の Display P3 PNG タイル配信フォールバック用。M26 段 3）。
+    working_color_space: Option<WorkingColorSpace>,
 }
 
 #[derive(Default)]
@@ -830,9 +839,9 @@ struct Published {
     /// 同じ）。
     audition_now: Option<(String, View)>,
     audition_before: Option<(String, View)>,
-    /// 公開した今と直前の比較表示の値（M19 段 7。`(key, level, view)`。`/edit/{s}/compare/{key}/{level}/…` が読む）。
-    compare_now: Option<(String, u8, View)>,
-    compare_before: Option<(String, u8, View)>,
+    /// 公開した今と直前の比較表示の値（M19 段 7。`(key, level, view, working_color_space)`。`/edit/{s}/compare/{key}/{level}/…` が読む）。
+    compare_now: Option<(String, u8, View, Option<WorkingColorSpace>)>,
+    compare_before: Option<(String, u8, View, Option<WorkingColorSpace>)>,
     /// 公開した今と直前の選択範囲マスク（M21 段 4。`/edit/{s}/selection/{gen}/{level}/{tx}/{ty}` が読む）。
     selection_now: Option<selection::PublishedSelection>,
     selection_before: Option<selection::PublishedSelection>,
@@ -911,6 +920,17 @@ struct State {
     /// セッション中のレイヤー結合・統合で作った一時固定ブロブおよび下書き専有 PNG の追跡表。
     /// 未保存クローズ・Redo 破棄時に厳密 GC する（M22 段 2）。
     ephemeral_fixed_blobs: BTreeMap<Digest, EphemeralBlobOrigin>,
+    /// セッション内（`session` 履歴および `selection` 履歴）が参照している ML 固定素材の `BlobPin`（M26 段 3）。
+    /// `State` 錠を保持したまま drop せず、必ず錠の外へ退避してから drop する（デッドロック防止ロック階層）。
+    ml_pins: BTreeMap<[u8; 32], crate::library::BlobPin>,
+    /// セッション内で対象レイヤーへ直近適用した ML 生成器識別子（同一 `blob_id` 異 `generator` 時の `stale` 解決優先用。M26 段 3）。
+    ml_remembered_generators: BTreeMap<NodeId, String>,
+    /// セッション内で選択・マスク生成した固定素材ハッシュの直近 ML 生成器識別子（`ApplySelection*`・`AddLayerMask(FromSelection)` 経由の同 `blob_id` 解決用。M26 段 3）。
+    ml_remembered_hash_generators: BTreeMap<Digest, String>,
+    /// `build_layer_tree` の O(1) ML 由来・鮮度照合キャッシュ（`(layer_id, mask_hash, input_key, remembered) -> (generator, stale)`。M26 段 3）。
+    ml_meta_cache: layers::tree::MlMetaCache,
+    /// このセッションで ML 固定素材が開かれた／生成された履歴があるか（終了時の未参照掃き出し判定用。M26 段 3）。
+    had_ml_activity: bool,
     cache: NodeCache,
     lease: CacheLease,
     output: OutputId,
@@ -1240,6 +1260,8 @@ pub struct Editor {
     layer_thumb_latest: Arc<Latest>,
     /// レイヤー付き PSD 書き出しの中止フラグ（実行中のみ `Some`。M22 段 4）。
     psd_export_cancel: Mutex<Option<Arc<CancelFlag>>>,
+    /// ML 働き手推論の中止フラグ（実行中のみ `Some`。M26 段 3）。
+    ml_cancel: Mutex<Option<Arc<CancelFlag>>>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -1349,15 +1371,30 @@ impl Editor {
 
     /// 表示した今か直前の表示のうち、rev と段が同じものの値（配信用。なければ None）。
     pub fn published_value(&self, rev: u64, level: u8) -> Option<PartialValue> {
+        self.published_value_with_wcs(rev, level).map(|(v, _)| v)
+    }
+
+    /// 表示した今か直前の表示のうち、rev と段が同じものの値と作業色空間（PNG タイル `iCCP` フォールバック用。M26 段 3）。
+    pub(super) fn published_value_with_wcs(
+        &self,
+        rev: u64,
+        level: u8,
+    ) -> Option<(PartialValue, Option<WorkingColorSpace>)> {
         let p = self.lock_published();
         [p.now.as_ref(), p.before.as_ref()]
             .into_iter()
             .flatten()
             .find(|s| s.rev == rev && s.level == level)
-            .map(|s| s.view.value().clone())
+            .map(|s| (s.view.value().clone(), s.working_color_space))
     }
 
-    fn publish(&self, rev: u64, level: u8, view: View) {
+    fn publish(
+        &self,
+        rev: u64,
+        level: u8,
+        view: View,
+        working_color_space: Option<WorkingColorSpace>,
+    ) {
         let mut p = self.lock_published();
         p.before = p.now.take();
         p.now = Some(Shown {
@@ -1365,6 +1402,7 @@ impl Editor {
             level,
             view,
             samples_id: None,
+            working_color_space,
         });
     }
 
@@ -1377,6 +1415,7 @@ impl Editor {
             level: 0,
             view,
             samples_id: Some(samples_id),
+            working_color_space: None,
         });
     }
 
@@ -1472,10 +1511,16 @@ impl Editor {
     }
 
     /// 比較表示を公開する（今のものは直前になる。通常の `now`/`before` には触らない）。
-    fn publish_compare(&self, key: String, level: u8, view: View) {
+    fn publish_compare(
+        &self,
+        key: String,
+        level: u8,
+        view: View,
+        working_color_space: Option<WorkingColorSpace>,
+    ) {
         let mut p = self.lock_published();
         p.compare_before = p.compare_now.take();
-        p.compare_now = Some((key, level, view));
+        p.compare_now = Some((key, level, view, working_color_space));
     }
 
     /// 公開した今か直前の比較表示のうち、`(key, level)` が一致し指定タイル `(frame, tx, ty)` が有効な値（M1：パン中の 404 を防ぐ）。
@@ -1487,14 +1532,26 @@ impl Editor {
         tx: u32,
         ty: u32,
     ) -> Option<PartialValue> {
+        self.published_compare_tile_with_wcs(key, level, frame, tx, ty)
+            .map(|(v, _)| v)
+    }
+
+    /// 公開した今か直前の比較表示のうち、`(key, level)` が一致し指定タイルが有効な値と作業色空間（M26 段 3）。
+    pub(super) fn published_compare_tile_with_wcs(
+        &self,
+        key: &str,
+        level: u8,
+        frame: u32,
+        tx: u32,
+        ty: u32,
+    ) -> Option<(PartialValue, Option<WorkingColorSpace>)> {
         let p = self.lock_published();
         [p.compare_now.as_ref(), p.compare_before.as_ref()]
             .into_iter()
             .flatten()
-            .filter(|(k, l, _)| k == key && *l == level)
-            .map(|(_, _, v)| v.value())
-            .find(|v| v.valid(frame).is_some_and(|t| t.contains(tx, ty)))
-            .cloned()
+            .filter(|(k, l, _, _)| k == key && *l == level)
+            .find(|(_, _, v, _)| v.value().valid(frame).is_some_and(|t| t.contains(tx, ty)))
+            .map(|(_, _, v, wcs)| (v.value().clone(), *wcs))
     }
 
     /// 公開中の選択範囲・確定マスクのうち `Origin::Scaled`（`exact()` が None）の常駐バイトを `lease.extra` へ反映する（画像のみ）。
@@ -1687,30 +1744,53 @@ impl Editor {
     /// スレッドを止め、未参照の一時固定ブロブを解放する。2 回目からは何もしない。
     pub(crate) fn shutdown(&self) {
         self.cancel.cancel();
+        if let Some(flag) = self
+            .ml_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            flag.cancel();
+        }
+        // State 錠を即解放してから下の掃除へ進む（BlobPin 解放を絶対に State 錠内で行わない）
         let state = self.lock_state().take();
         // 貸すのは開き終える状態の錠の中（`finish_open`）なので、錠を取ったあとに引き上げれば貸し残さない。保存が借りている
         // 写し（作業用のファイルの参照を含む）はそのまま使える
         if let Some(services) = self.services.upgrade() {
             services.withdraw_input(&self.id);
         }
-        let ephemeral_hashes: Vec<Digest> = if let Some(st) = state {
+        let (ephemeral_hashes, ml_pins, had_ml_activity): (
+            Vec<Digest>,
+            BTreeMap<[u8; 32], crate::library::BlobPin>,
+            bool,
+        ) = if let Some(st) = state {
             let State {
                 mut cache,
                 lease,
                 ephemeral_fixed_blobs,
+                ml_pins,
+                had_ml_activity,
                 ..
             } = st;
             cache.clear();
             drop(lease);
-            ephemeral_fixed_blobs.into_keys().collect()
+            let had_ml = had_ml_activity || !ml_pins.is_empty();
+            (ephemeral_fixed_blobs.into_keys().collect(), ml_pins, had_ml)
         } else {
-            Vec::new()
+            (Vec::new(), BTreeMap::new(), false)
         };
         self.reservation.release(self.runtime.budget(), &self.id);
         *self.lock_published() = Published::default();
+        // 下書きスレッド終了（最終 Put/Discard 完了）まで ml_pins を保ってから drop し、その後で未参照掃き出しを行う
         self.autosave.close();
+        drop(ml_pins);
         // 下書きスレッド終了後（最終 Put/Discard 完了後）に未参照の一時固定ブロブだけを厳密解放する（unreferenced == 0）
         layers::merge::release_ephemeral_blobs(&self.library, &ephemeral_hashes);
+        if had_ml_activity
+            && let Err(err) = crate::edit::ml_assets::sweep_unreferenced(&self.library)
+        {
+            tracing::warn!(%err, "セッション終了時の未参照 ML 固定素材を回収できませんでした");
+        }
         tracing::debug!(
             session = self.id,
             item_id = self.item_id,
@@ -1982,8 +2062,25 @@ impl Editor {
     ) -> Result<StepOutcome, EditorError> {
         let ticket = self.latest.issue(self.cancel.clone());
         self.latest.supersede(ticket.generation());
-        let mut guard = self.lock_state();
-        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        let (res, evicted_pins) = {
+            let mut guard = self.lock_state();
+            let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+            let res = self.run_locked(env, st, steps, vp, &ticket);
+            let evicted = sync_ml_pins(st);
+            (res, evicted)
+        };
+        drop_ml_pins_outside_lock(&self.library, evicted_pins);
+        res
+    }
+
+    fn run_locked(
+        &self,
+        env: &EditorEnv<'_>,
+        st: &mut State,
+        steps: Vec<Step>,
+        vp: &Viewport,
+        ticket: &Ticket,
+    ) -> Result<StepOutcome, EditorError> {
         let mut notices = Vec::new();
         self.sync_save(env, st, &mut notices);
         if st.needs_reopen && !steps.is_empty() {
@@ -2000,6 +2097,8 @@ impl Editor {
             && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
         let mut ensure_res: Result<(), EditorError> = Ok(());
         let mut head_protected_by_draft = false;
+        let immediate_draft =
+            had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() || st.had_ml_activity;
         if st.session.head_rev() != head {
             if draft_wants_head {
                 match layers::merge::ensure_head_ephemeral_blobs_in_db(
@@ -2010,7 +2109,7 @@ impl Editor {
                 ) {
                     Ok(out) => {
                         if !out.missing_in_db {
-                            if had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() {
+                            if immediate_draft {
                                 self.schedule_draft_immediate(st);
                             } else {
                                 self.schedule_draft(st);
@@ -2022,7 +2121,7 @@ impl Editor {
                         ensure_res = Err(err);
                     }
                 }
-            } else if had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() {
+            } else if immediate_draft {
                 self.schedule_draft_immediate(st);
             } else {
                 self.schedule_draft(st);
@@ -2039,7 +2138,7 @@ impl Editor {
         );
         let (created, rejected) = step_res?;
         ensure_res?;
-        let view = self.render(st, vp, &ticket)?;
+        let view = self.render(st, vp, ticket)?;
         let selection = selection::sync_after_step(self, st, &ivp);
         Ok(StepOutcome {
             status: Self::status(st),
@@ -2623,6 +2722,7 @@ impl Editor {
                 let value = vr.view.value();
                 let icc = value.image_meta().and_then(|m| m.icc.as_deref());
                 let icc_slice = icc.map(Vec::as_slice);
+                let wcs = st.session.current().working_color_space();
                 let limits = self.runtime.preview(|e| e.limits().clone());
                 let info = ImageViewInfo {
                     rev,
@@ -2632,7 +2732,7 @@ impl Editor {
                     canvas: shape_size(&value.shape()),
                     frames: frames_of(value),
                     format: format_name(value),
-                    color_space: display_color_space(value.format(), icc_slice),
+                    color_space: display_color_space_with_working(value.format(), icc_slice, wcs),
                     unmanaged_color_profile: unmanaged_color_profile(icc_slice),
                     nodes: image_tools::build_node_infos(&st.plan, st.session.current(), st.output),
                     layers: layers::tree::build_layer_tree(
@@ -2642,6 +2742,13 @@ impl Editor {
                         &limits,
                         st.session.current(),
                         st.output,
+                        Some(layers::tree::MlLayerMetaCtx {
+                            runtime: &self.runtime,
+                            db: self.library.db(),
+                            remembered_generators: &st.ml_remembered_generators,
+                            remembered_hash_generators: &st.ml_remembered_hash_generators,
+                            meta_cache: &mut st.ml_meta_cache,
+                        }),
                     ),
                     space_reset: st.plan.has_space_reset(st.output),
                     tile: TILE,
@@ -2651,7 +2758,7 @@ impl Editor {
                     drawn_nodes: vr.drawn_nodes(),
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 };
-                self.publish(rev, info.level, vr.view.clone());
+                self.publish(rev, info.level, vr.view.clone(), wcs);
                 if info.level == 0
                     && let Some(r) = vr.view.value().frame_rect(0)
                 {
@@ -3887,35 +3994,104 @@ fn register_fixed_external(
     Ok(())
 }
 
-/// 履歴全体（Undo・現在・Redo・仮の値）のどのスナップショットからも参照されていない固定素材プール項目を
+/// セッション履歴（`session.referenced_inputs()`）および選択範囲（`selection.referenced_fixed_hashes()`）
+/// のいずれからも参照されなくなった ML 固定素材の `BlobPin` を外して返す（解放は必ず `State` 錠の外で行う）。
+/// 当該ハッシュが `fixed_pool` に残っていれば同時に `unregister_external` ＋精算して RAM も回収する（M26 段 3）。
+fn sync_ml_pins(st: &mut State) -> Vec<crate::library::BlobPin> {
+    if st.ml_pins.is_empty() {
+        return Vec::new();
+    }
+    let mut live: std::collections::BTreeSet<[u8; 32]> = st.selection.referenced_fixed_hashes();
+    for slot in st.session.referenced_inputs() {
+        if let DocRole::Fixed { hash } = slot.role {
+            live.insert(hash.0);
+        }
+    }
+    let stale_hashes: Vec<[u8; 32]> = st
+        .ml_pins
+        .keys()
+        .filter(|h| !live.contains(*h))
+        .copied()
+        .collect();
+    if stale_hashes.is_empty() {
+        return Vec::new();
+    }
+    let mut evicted = Vec::with_capacity(stale_hashes.len());
+    let mut pool_removed = false;
+    for h in stale_hashes {
+        if let Some(pin) = st.ml_pins.remove(&h) {
+            evicted.push(pin);
+        }
+        let digest = Digest(h);
+        let keys: Vec<(Digest, [u8; 32])> = st
+            .fixed_pool
+            .keys()
+            .filter(|(d, _)| *d == digest)
+            .copied()
+            .collect();
+        for k in keys {
+            if let Some(removed) = st.fixed_pool.remove(&k) {
+                st.cache.unregister_external(&removed.input.value);
+                pool_removed = true;
+            }
+        }
+    }
+    if pool_removed {
+        settle(st);
+    }
+    evicted
+}
+
+/// `State` 錠を解放した**外**で退避済み `BlobPin` を drop し、1 件以上外れた場合は未参照 ML 固定素材を即回収する（M26 段 3）。
+fn drop_ml_pins_outside_lock(library: &Library, pins: Vec<crate::library::BlobPin>) {
+    if pins.is_empty() {
+        return;
+    }
+    drop(pins);
+    if let Err(err) = crate::edit::ml_assets::sweep_unreferenced(library) {
+        tracing::warn!(%err, "未参照の ML 固定素材を回収できませんでした");
+    }
+}
+
+/// 履歴全体（Undo・現在・Redo・仮の値）および選択範囲履歴のどこからも参照されていない固定素材プール項目を
 /// 明示的に解放する（`unregister_external` ＋確保精算）。解放した件数を返す。
 pub fn prune_fixed_pool(env: &EditorEnv<'_>, session: &str) -> Result<usize, EditorError> {
     let editor = editor_of(env, session)?;
-    let mut guard = editor.lock_state();
-    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
-    let mut used = std::collections::BTreeSet::new();
-    for slot in st.session.referenced_inputs() {
-        if let DocRole::Fixed { hash } = slot.role
-            && let Ok(d) = anchors::options_digest(&slot.decode)
-        {
-            used.insert((hash, d));
+    let (count, evicted_pins) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        let mut used = std::collections::BTreeSet::new();
+        for slot in st.session.referenced_inputs() {
+            if let DocRole::Fixed { hash } = slot.role
+                && let Ok(d) = anchors::options_digest(&slot.decode)
+            {
+                used.insert((hash, d));
+            }
         }
-    }
-    let stale: Vec<(Digest, [u8; 32])> = st
-        .fixed_pool
-        .keys()
-        .filter(|k| !used.contains(*k))
-        .copied()
-        .collect();
-    let count = stale.len();
-    for key in stale {
-        if let Some(removed) = st.fixed_pool.remove(&key) {
-            st.cache.unregister_external(&removed.input.value);
+        if let Ok(default_opt) = anchors::options_digest(&DecodeOptions::default()) {
+            for h in st.selection.referenced_fixed_hashes() {
+                used.insert((Digest(h), default_opt));
+            }
         }
-    }
-    if count > 0 {
-        settle(st);
-    }
+        let stale: Vec<(Digest, [u8; 32])> = st
+            .fixed_pool
+            .keys()
+            .filter(|k| !used.contains(*k))
+            .copied()
+            .collect();
+        let count = stale.len();
+        for key in stale {
+            if let Some(removed) = st.fixed_pool.remove(&key) {
+                st.cache.unregister_external(&removed.input.value);
+            }
+        }
+        if count > 0 {
+            settle(st);
+        }
+        let evicted = sync_ml_pins(st);
+        (count, evicted)
+    };
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
     Ok(count)
 }
 
@@ -4230,6 +4406,7 @@ fn open_inner(
         mask_latest: Latest::new(),
         layer_thumb_latest: Latest::new(),
         psd_export_cancel: Mutex::new(None),
+        ml_cancel: Mutex::new(None),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
@@ -4597,6 +4774,26 @@ fn finish_open(
             script: None,
         }
     });
+    // 開く文書が参照している ML 固定素材を `State` 錠取得前にピン保護する（ロック順: ingest_guard → BlobPin → Db）。
+    // `ml_pins` を `guard` より前に宣言し、早期 Err リターン時も必ず `guard` が先に drop される順序を保つ（M26 段 3）。
+    let mut ml_pins: BTreeMap<[u8; 32], crate::library::BlobPin> = BTreeMap::new();
+    if !parts.fixed_inputs.is_empty() {
+        let _ingest = editor.library.ingest_guard();
+        let db = editor.library.db();
+        for fp in &parts.fixed_inputs {
+            if ml_pins.contains_key(&fp.source.0) {
+                continue;
+            }
+            if db
+                .read(|c| crate::edit::ml_assets::has_asset_for_hash(c, &fp.source.0))
+                .unwrap_or(false)
+            {
+                let pin = editor.library.pin_blob(fp.source.0);
+                ml_pins.insert(fp.source.0, pin);
+            }
+        }
+    }
+    let had_ml_activity = !ml_pins.is_empty();
     // 閉じる・ほかを開くのと競らないよう、錠の中で中止を確かめてから取り置き・確保を立てる
     let mut guard = editor.lock_state();
     if editor.cancel.canceled() {
@@ -4644,6 +4841,11 @@ fn finish_open(
         primary_pool,
         fixed_pool,
         ephemeral_fixed_blobs,
+        ml_pins,
+        ml_remembered_generators: BTreeMap::new(),
+        ml_remembered_hash_generators: BTreeMap::new(),
+        ml_meta_cache: BTreeMap::new(),
+        had_ml_activity,
         cache,
         lease,
         output: parts.output,

@@ -46,6 +46,7 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
   const view = useImageStore((s) => s.view);
   const selection = useImageStore((s) => s.selection);
   const compare = useImageStore((s) => s.compare);
+  const mlBusy = useImageStore((s) => s.mlBusy !== null);
   const tabsId = useId();
   const tabRefs = useRef<Partial<Record<FloatingEditorTab, HTMLButtonElement | null>>>({});
 
@@ -54,6 +55,7 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
   const colorSpace = view?.colorSpace ?? 'srgb';
   const compareBlocked = compare !== null && compare.source !== 'wbPick';
+  const interactionsBlocked = compareBlocked || mlBusy;
 
   const tabs = availableFloatingTabs(layer);
   if (tabs.length === 0) return null;
@@ -84,7 +86,7 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
   const panelId = `${tabsId}-panel`;
 
   const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (isImeKey(e)) return;
+    if (interactionsBlocked || isImeKey(e)) return;
     const idx = tabs.indexOf(activeTab);
     let nextIdx: number | null = null;
     if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
@@ -103,24 +105,18 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
   let bodyContent = null;
   if (activeTab === 'text') {
     bodyContent = (
-      <ImageTextPane key={`layer-text:${layer.id}`} layer={layer} disabled={compareBlocked} />
+      <ImageTextPane key={`layer-text:${layer.id}`} layer={layer} disabled={interactionsBlocked} />
     );
   } else if (activeTab === 'mask') {
     bodyContent = layer.hasMask ? (
-      compareBlocked ? (
-        <fieldset className={styles.lockedFieldset} disabled inert aria-disabled="true">
-          <ImageMaskPane key={`layer-mask:${layer.id}`} layer={layer} />
-        </fieldset>
-      ) : (
-        <ImageMaskPane key={`layer-mask:${layer.id}`} layer={layer} />
-      )
+      <ImageMaskPane key={`layer-mask:${layer.id}`} layer={layer} />
     ) : (
       <div className={styles.textStubPane} data-mask-empty-pane="true">
         <p className={styles.textStubHint}>{t.text.maskEmptyHint}</p>
         <button
           type="button"
           className={styles.capBtn}
-          disabled={locked || compareBlocked}
+          disabled={locked || interactionsBlocked}
           onClick={() => addLayerMask(layer.id, hasActiveSelection ? 'fromSelection' : 'revealAll')}
         >
           {t.text.maskAddReveal}
@@ -133,8 +129,8 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
         key={`layer-op:${opNode.id}`}
         node={opNode}
         repId={layer.id}
-        disabled={!layer.visible || !opNode.enabled || compareBlocked}
-        locked={locked || compareBlocked}
+        disabled={!layer.visible || !opNode.enabled || interactionsBlocked}
+        locked={locked || interactionsBlocked}
         size={size}
         fields={IMAGE_PARAM_FIELDS}
         colorSpace={colorSpace}
@@ -142,11 +138,19 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
     );
   } else if (activeTab === 'effects') {
     bodyContent = (
-      <ImageEffectsPane key={`layer-effects:${layer.id}`} layer={layer} disabled={compareBlocked} />
+      <ImageEffectsPane
+        key={`layer-effects:${layer.id}`}
+        layer={layer}
+        disabled={interactionsBlocked}
+      />
     );
   } else if (activeTab === 'shape') {
     bodyContent = (
-      <ImageShapePane key={`layer-shape:${layer.id}`} layer={layer} disabled={compareBlocked} />
+      <ImageShapePane
+        key={`layer-shape:${layer.id}`}
+        layer={layer}
+        disabled={interactionsBlocked}
+      />
     );
   }
 
@@ -165,6 +169,7 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
             className={styles.iconBtnSm}
             aria-label={t.layers.closeFloatingEditor}
             title={t.withKey(t.layers.closeFloatingEditor, 'esc')}
+            disabled={mlBusy}
             onClick={onClose}
           >
             <CloseIcon size={14} strokeWidth={2} />
@@ -199,9 +204,9 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
                   aria-selected={selected}
                   aria-controls={panelId}
                   tabIndex={selected ? 0 : -1}
-                  disabled={compareBlocked}
+                  disabled={interactionsBlocked}
                   data-key-owner="true"
-                  onClick={() => !compareBlocked && onSelectTab(k)}
+                  onClick={() => !interactionsBlocked && onSelectTab(k)}
                   onKeyDown={onTabKeyDown}
                 >
                   {label}

@@ -24,12 +24,89 @@ pub use session::{EventSink, LibraryInfo, LibrarySession, Services};
 pub use upgrade::{UpgradeEvent, UpgradeHooks};
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
 use crate::db::{Db, MigrationReport};
 use crate::{CoreError, Result};
+
+/// 開中セッション・選択範囲が保持する台帳ブロブのインメモリ参照カウンタ表。
+/// 単方向ロック順 `ingest_* → BlobPin 錠 → Db::write()` を守るため、この錠を持ったまま
+/// `ingest_*` や `Db::write()` を決して呼ばない。
+#[derive(Debug, Default)]
+struct BlobPinTable {
+    counts: Mutex<BTreeMap<[u8; 32], usize>>,
+}
+
+impl BlobPinTable {
+    fn acquire(&self, hash: [u8; 32]) {
+        let mut guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = guard.entry(hash).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    fn release(&self, hash: &[u8; 32]) {
+        let mut guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = guard.get_mut(hash) {
+            if *count <= 1 {
+                guard.remove(hash);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    fn is_pinned(&self, hash: &[u8; 32]) -> bool {
+        let guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.get(hash).is_some_and(|&c| c > 0)
+    }
+
+    fn count(&self, hash: &[u8; 32]) -> usize {
+        let guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.get(hash).copied().unwrap_or(0)
+    }
+
+    fn snapshot(&self) -> BTreeSet<[u8; 32]> {
+        let guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .iter()
+            .filter_map(|(k, &v)| (v > 0).then_some(*k))
+            .collect()
+    }
+}
+
+/// 開中セッションや画面選択範囲が保持する台帳ブロブ（特に `edit_ml_assets` 由来固定素材）を
+/// 並行 GC や `empty_trash` の誤回収から守る RAII ピン。ドロップ時に自動解放する。
+#[derive(Debug)]
+pub struct BlobPin {
+    table: Arc<BlobPinTable>,
+    hash: [u8; 32],
+}
+
+impl BlobPin {
+    /// ピン保護している台帳ブロブの BLAKE3 ハッシュ。
+    pub fn hash(&self) -> [u8; 32] {
+        self.hash
+    }
+}
+
+impl Clone for BlobPin {
+    fn clone(&self) -> Self {
+        self.table.acquire(self.hash);
+        Self {
+            table: Arc::clone(&self.table),
+            hash: self.hash,
+        }
+    }
+}
+
+impl Drop for BlobPin {
+    fn drop(&mut self) {
+        self.table.release(&self.hash);
+    }
+}
 
 /// `path` のライブラリを開くとマイグレーションを当てるか（開く前に「ライブラリを更新しています」を出すのに使う）。
 /// DB がなければ false。読み取り専用で版（user_version）だけを読む。
@@ -56,6 +133,8 @@ pub struct Library {
     /// 予告から後始末まで・段 3 の GC）を直列にする鍵（台帳の門）。取り込みどうしは並べてよい（読み取りの側）。
     /// 台帳の門を通る処理は 1 つだけ（書き込みの側）。
     ingest: RwLock<()>,
+    /// 開中セッション・選択範囲が保持する台帳ブロブの RAII ピン表（M26 段 2）。
+    pins: Arc<BlobPinTable>,
     /// ライブラリのロック（`library.lock`。ほかのアプリが同じライブラリを開くのを断る）。閉じるときに DB を閉じてから放す
     /// （[`Library::close`]）。
     lock: LibraryLock,
@@ -154,6 +233,7 @@ impl Library {
             db,
             migration,
             ingest: RwLock::new(()),
+            pins: Arc::new(BlobPinTable::default()),
             lock,
         })
     }
@@ -183,6 +263,32 @@ impl Library {
     /// 描く・エンコードする間は持たない。同じスレッドで重ねて取らないこと（読み取りの側とも）。
     pub fn ingest_exclusive(&self) -> RwLockWriteGuard<'_, ()> {
         self.ingest.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 台帳ブロブ `hash` を RAII ピンで保護する（M26 段 2。Pin-before-commit 用）。
+    /// まだ永続表に参照されない ML 素材を保護するときは、必ず `ingest_guard()` 保持中に呼ぶこと。
+    /// ドロップ時に自動解除され、ロック順 `ingest_* → BlobPin 錠 → Db::write()` を常に保つ。
+    pub fn pin_blob(&self, hash: [u8; 32]) -> BlobPin {
+        self.pins.acquire(hash);
+        BlobPin {
+            table: Arc::clone(&self.pins),
+            hash,
+        }
+    }
+
+    /// 台帳ブロブ `hash` が 1 つ以上の [`BlobPin`] で保護されているか。
+    pub fn is_blob_pinned(&self, hash: &[u8; 32]) -> bool {
+        self.pins.is_pinned(hash)
+    }
+
+    /// 台帳ブロブ `hash` の現在のピン参照数。
+    pub fn pinned_blob_count(&self, hash: &[u8; 32]) -> usize {
+        self.pins.count(hash)
+    }
+
+    /// 現在ピン保護されている全ハッシュのスナップショットを返す（GC・掃除で `ingest_exclusive()` 保持中に呼ぶ）。
+    pub fn pinned_blobs_snapshot(&self) -> BTreeSet<[u8; 32]> {
+        self.pins.snapshot()
     }
 
     /// 開いたときに当てたマイグレーション（当てていなければ `applied` が空）。
@@ -238,6 +344,8 @@ impl Library {
 
     fn empty_trash_with(&self, _fault: TrashFault) -> Result<TrashEmptied> {
         let _gate = self.ingest_exclusive();
+        // ロック順 `ingest_exclusive → BlobPin 錠 → Db::write()` を厳守して開中セッション保護ピンをスナップショット
+        let pinned = self.pinned_blobs_snapshot();
         // (1) 予告
         let (plan, pending) = self.db.write(|tx| {
             let plan = crate::items::plan_empty_trash(tx)?;
@@ -258,9 +366,9 @@ impl Library {
         if plan.items.is_empty() {
             return Ok(TrashEmptied::default());
         }
-        // (2) 行を消して台帳を解放する
+        // (2) 行を消し、未参照・未ピン `edit_ml_assets` 行を `ledger::release` より先に削除して台帳を解放する
         let (deleted, pending) = self.db.write(move |tx| {
-            let deleted = crate::items::delete_trashed(tx, &plan.items)?;
+            let deleted = crate::items::delete_trashed_with_pins(tx, &plan.items, &pinned)?;
             // 予告していない中身は解放しないはずだが（門を持ち、消すアイテムは決めてある）、念のため、解放したものは必ず予告
             // してからファイルを消す（同じトランザクションでコミットするので、消す前にコミットされている）
             let mut pending = pending;

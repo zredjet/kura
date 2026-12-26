@@ -25,13 +25,14 @@ use kura_core::edit::editor::{
     EditorEnv, EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping,
     ImageCompareView, ImageNodeInfo, ImageViewInfo, ImageViewport, LayerImportWarning,
     LayerInterpolation, LayerKind, LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary,
-    LayerThumbInfo, LayerThumbOutcome, LayerTree, MaskViewInfo, MaskViewOutcome, NodeSummary,
-    OpenRequest, Opened, PaintTarget, Problem, ProblemCode, Rejected, Sampled, SaveMode,
-    SaveStarted, SelectionCombineMode, SelectionOp, SelectionOpOutcome, SelectionRefineSummary,
-    SelectionSummary, SourceInfo, Status, Step, StepOutcome, UnmanagedColorProfile, VersionSummary,
-    ViewInfo, ViewOutcome, Viewport,
+    LayerThumbInfo, LayerThumbOutcome, LayerTree, MaskViewInfo, MaskViewOutcome, MlRemoveBgTarget,
+    MlSelectOutcome, MlStepOutcome, NodeSummary, OpenRequest, Opened, PaintTarget, Problem,
+    ProblemCode, Rejected, Sampled, SaveMode, SaveStarted, SelectionCombineMode, SelectionOp,
+    SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, SourceInfo, Status, Step,
+    StepOutcome, UnmanagedColorProfile, VersionSummary, ViewInfo, ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
+use kura_core::ml_worker::MlGenerator;
 use kura_engine::Issue;
 use kura_engine::doc::{FormatChoice, NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::geom::{FixedRect, IPoint, IRect};
@@ -2807,6 +2808,12 @@ pub struct EditLayerSummaryDto {
     /// 枝に 1 つ以上の有効な下流変形が付いているか（M25 段 4）。
     #[specta(optional)]
     pub has_downstream_transform: bool,
+    /// 単一 ML 根を持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。M26 段 3）。
+    #[specta(optional)]
+    pub ml_mask_generator: Option<String>,
+    /// 単一 ML 根の由来 `input_key` と現入力が食い違っているか（M26 段 3）。
+    #[specta(optional)]
+    pub ml_mask_stale: bool,
 }
 
 impl From<LayerSummary> for EditLayerSummaryDto {
@@ -2855,6 +2862,8 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             text_font_hashes: l.text_font_hashes,
             shape_origin: l.shape_origin,
             has_downstream_transform: l.has_downstream_transform,
+            ml_mask_generator: l.ml_mask_generator,
+            ml_mask_stale: l.ml_mask_stale,
         }
     }
 }
@@ -4600,6 +4609,197 @@ pub async fn edit_cancel_export_psd(
     .await
 }
 
+/// ML マスク生成器識別子（`edit_ml_select`。M26 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum EditMlGeneratorDto {
+    /// 被写体マスク（Apple Vision `VNGenerateForegroundInstanceMaskRequest`）。
+    #[serde(rename = "vision.foreground/1")]
+    Foreground,
+    /// 人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。
+    #[serde(rename = "vision.person/1")]
+    Person,
+}
+
+impl From<EditMlGeneratorDto> for MlGenerator {
+    fn from(g: EditMlGeneratorDto) -> Self {
+        match g {
+            EditMlGeneratorDto::Foreground => Self::Foreground,
+            EditMlGeneratorDto::Person => Self::Person,
+        }
+    }
+}
+
+/// 非破壊「背景を削除」（`edit_ml_remove_background`）の対象（M26 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMlRemoveBgTargetDto {
+    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。
+    Background,
+    /// 指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。
+    Layer {
+        /// 対象レイヤーのノード ID。
+        node: u32,
+    },
+}
+
+impl From<EditMlRemoveBgTargetDto> for MlRemoveBgTarget {
+    fn from(t: EditMlRemoveBgTargetDto) -> Self {
+        match t {
+            EditMlRemoveBgTargetDto::Background => Self::Background,
+            EditMlRemoveBgTargetDto::Layer { node } => Self::Layer(NodeId(node)),
+        }
+    }
+}
+
+/// `edit_ml_select` の戻り値（M26 段 3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMlSelectOutcomeDto {
+    /// マスクを適用して選択範囲を更新した。
+    Applied {
+        /// 更新後の画面選択要約。
+        selection: Box<EditSelectionDto>,
+    },
+    /// 被写体／人物が見つからなかった（文書・選択・台帳は無変更）。
+    Empty {
+        /// 利用者向けの日本語案内文。
+        message: String,
+    },
+    /// 利用者操作またはセッション閉鎖により中止した。
+    Canceled,
+    /// 待機中に文書や選択範囲が変わったため未登録のまま破棄した。
+    Superseded,
+    /// 検証・予算・働き手エラー。
+    Failed {
+        /// エラー詳細。
+        problem: EditProblemDto,
+    },
+}
+
+impl From<MlSelectOutcome> for EditMlSelectOutcomeDto {
+    fn from(o: MlSelectOutcome) -> Self {
+        match o {
+            MlSelectOutcome::Applied(s) => Self::Applied {
+                selection: Box::new((*s).into()),
+            },
+            MlSelectOutcome::Empty { message } => Self::Empty { message },
+            MlSelectOutcome::Canceled => Self::Canceled,
+            MlSelectOutcome::Superseded => Self::Superseded,
+            MlSelectOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
+/// `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMlStepOutcomeDto {
+    /// マスクを 1 手で適用し、最新の表示・文書差分を返した。
+    Applied {
+        /// 1 手適用後のステップ結果。
+        result: Box<EditStepResultDto>,
+    },
+    /// 被写体／人物が見つからなかった（文書・台帳は無変更）。
+    Empty {
+        /// 利用者向けの日本語案内文。
+        message: String,
+    },
+    /// 利用者操作またはセッション閉鎖により中止した。
+    Canceled,
+    /// 待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。
+    Superseded,
+    /// 検証・予算・働き手エラー。
+    Failed {
+        /// エラー詳細。
+        problem: EditProblemDto,
+    },
+}
+
+impl From<MlStepOutcome> for EditMlStepOutcomeDto {
+    fn from(o: MlStepOutcome) -> Self {
+        match o {
+            MlStepOutcome::Applied(r) => Self::Applied {
+                result: Box::new((*r).into()),
+            },
+            MlStepOutcome::Empty { message } => Self::Empty { message },
+            MlStepOutcome::Canceled => Self::Canceled,
+            MlStepOutcome::Superseded => Self::Superseded,
+            MlStepOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
+/// 静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_ml_select(
+    state: State<'_, AppState>,
+    session: String,
+    generator: EditMlGeneratorDto,
+    combine: EditSelectionCombineDto,
+    viewport: EditImageViewportDto,
+) -> Result<EditMlSelectOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp: ImageViewport = viewport.into();
+        Ok(editor::ml_select(&env, &session, generator.into(), combine.into(), &vp)?.into())
+    })
+    .await
+}
+
+/// 背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_ml_remove_background(
+    state: State<'_, AppState>,
+    session: String,
+    target: EditMlRemoveBgTargetDto,
+    viewport: EditImageViewportDto,
+) -> Result<EditMlStepOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp = Viewport::Image(viewport.into());
+        Ok(editor::ml_remove_background(&env, &session, target.into(), &vp)?.into())
+    })
+    .await
+}
+
+/// 単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_ml_regenerate_mask(
+    state: State<'_, AppState>,
+    session: String,
+    layer: u32,
+    viewport: EditImageViewportDto,
+) -> Result<EditMlStepOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp = Viewport::Image(viewport.into());
+        Ok(editor::ml_regenerate_mask(&env, &session, NodeId(layer), &vp)?.into())
+    })
+    .await
+}
+
+/// 実行中の ML 働き手推論を中止する（M26 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_cancel_ml(state: State<'_, AppState>, session: String) -> Result<bool, AppError> {
+    let Some(lib) = state.current() else {
+        return Ok(false);
+    };
+    blocking(move || {
+        let Ok(env) = EditorEnv::of(&lib) else {
+            return Ok(false);
+        };
+        Ok(editor::cancel_ml(&env, &session))
+    })
+    .await
+}
+
 /// 保存のジョブを積む（確定した頭を保存する。`format` を渡すと先に出力の形式を変える手を確定する）。保存が待っている間は
 /// Busy。
 #[tauri::command]
@@ -6155,6 +6355,8 @@ mod tests {
             text_font_hashes: Some(vec!["00".repeat(32)]),
             shape_origin: None,
             has_downstream_transform: false,
+            ml_mask_generator: Some("vision.foreground/1".into()),
+            ml_mask_stale: true,
         };
         let dto: EditLayerSummaryDto = summary.into();
         let val = serde_json::to_value(&dto).unwrap();
@@ -6167,5 +6369,69 @@ mod tests {
         assert_eq!(val["textOrigin"], json!([-2, -38]));
         assert_eq!(val["shapeOrigin"], json!(null));
         assert_eq!(val["hasDownstreamTransform"], json!(false));
+        assert_eq!(val["mlMaskGenerator"], json!("vision.foreground/1"));
+        assert_eq!(val["mlMaskStale"], json!(true));
+    }
+
+    /// M26 段 3（E92）ML コマンド入力・出力 DTO のシリアライズ／デシリアライズ往復検証。
+    #[test]
+    fn m26_ml_dtos_roundtrip() {
+        let fg: EditMlGeneratorDto = serde_json::from_value(json!("vision.foreground/1")).unwrap();
+        let person: EditMlGeneratorDto = serde_json::from_value(json!("vision.person/1")).unwrap();
+        assert_eq!(MlGenerator::from(fg), MlGenerator::Foreground);
+        assert_eq!(MlGenerator::from(person), MlGenerator::Person);
+        assert_eq!(
+            serde_json::to_value(fg).unwrap(),
+            json!("vision.foreground/1")
+        );
+        assert_eq!(
+            serde_json::to_value(person).unwrap(),
+            json!("vision.person/1")
+        );
+
+        let bg: EditMlRemoveBgTargetDto =
+            serde_json::from_value(json!({ "type": "background" })).unwrap();
+        let layer: EditMlRemoveBgTargetDto =
+            serde_json::from_value(json!({ "type": "layer", "node": 42 })).unwrap();
+        assert_eq!(MlRemoveBgTarget::from(bg), MlRemoveBgTarget::Background);
+        assert_eq!(
+            MlRemoveBgTarget::from(layer),
+            MlRemoveBgTarget::Layer(NodeId(42))
+        );
+
+        let empty: EditMlSelectOutcomeDto = MlSelectOutcome::Empty {
+            message: "被写体が見つかりませんでした".into(),
+        }
+        .into();
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap(),
+            json!({ "type": "empty", "message": "被写体が見つかりませんでした" })
+        );
+        assert_eq!(
+            serde_json::to_value(EditMlSelectOutcomeDto::from(MlSelectOutcome::Canceled)).unwrap(),
+            json!({ "type": "canceled" })
+        );
+        assert_eq!(
+            serde_json::to_value(EditMlSelectOutcomeDto::from(MlSelectOutcome::Superseded))
+                .unwrap(),
+            json!({ "type": "superseded" })
+        );
+        let failed: EditMlStepOutcomeDto = MlStepOutcome::Failed(Problem {
+            code: ProblemCode::TooLarge,
+            message: "大きすぎます".into(),
+            issues: Vec::new(),
+        })
+        .into();
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap(),
+            json!({
+                "type": "failed",
+                "problem": {
+                    "code": "TooLarge",
+                    "message": "大きすぎます",
+                    "issues": []
+                }
+            })
+        );
     }
 }

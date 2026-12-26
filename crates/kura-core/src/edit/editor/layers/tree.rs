@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kura_engine::doc::{Graph, InputId, LayerRole, Node, NodeId, OutputId, PortRef};
+use kura_engine::doc::{
+    DecodeOptions, Graph, InputId, InputRole, LayerRole, Node, NodeId, OutputId, PortRef,
+};
 use kura_engine::geom::IPoint;
 use kura_engine::imaging::warp::TransformCanvas;
 use kura_engine::mapping::SpaceMap;
@@ -13,11 +15,11 @@ use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite
 use kura_engine::ops::layer::effects::{LayerEffectsParams, effects_pad};
 use kura_engine::ops::shape::render::{ShapeRenderParams, shape_bounds};
 use kura_engine::ops::text::render::{TextRenderParams, text_layout_metrics};
-use kura_engine::render::cache::FingerprintedInput;
+use kura_engine::render::cache::{Fingerprint, FingerprintedInput};
 use kura_engine::session::Snapshot;
 use kura_engine::shape::Dim;
 use kura_engine::value::{FontData, PixelFormat, Value};
-use kura_engine::{Limits, Plan, Shape};
+use kura_engine::{Digest, Limits, Plan, Shape};
 
 use super::{ChainTarget, LayerInterpolation, LayerKind, LayerMode, LayerSummary, LayerTree};
 use crate::edit::editor::EditorError;
@@ -389,16 +391,162 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
     })
 }
 
+/// 単一 ML 根（`InputRole::Fixed` → 0 個以上の `mask.paint` → 任意の末尾 `mask.refine`）の解析結果（M26 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::edit::editor) struct SingleMlMaskRoot {
+    /// 根スロットの固定素材ハッシュ（`edit_ml_assets` 登録済みかは別途照合）。
+    pub(in crate::edit::editor) hash: Digest,
+    /// 根の入力スロット ID。
+    pub(in crate::edit::editor) input_id: InputId,
+    /// 根スロットを受け取る `(ノード ID, 入力ポート添字)`（`edit_ml_regenerate_mask` の 1 手差し替え先）。
+    pub(in crate::edit::editor) consumer: (NodeId, usize),
+}
+
+/// 対象レイヤーのマスク鎖が「単一の `InputRole::Fixed`（既定デコード）→ 0 個以上の `mask.paint` →
+/// 任意の末尾 `mask.refine`」の線形排他鎖であるか検査し、該当すれば根と接続先を返す（docs/editing.md §26.4）。
+/// 複数 `Fixed` を混ぜた `mask.combine` や `image.transform`/`image.warp` を含む複合マスク鎖、`SelectionTransform` は `None`。
+pub(in crate::edit::editor) fn inspect_single_ml_mask_root(
+    g: &Graph,
+    layer: &ParsedLayer,
+) -> Option<SingleMlMaskRoot> {
+    if layer.selection_transform {
+        return None;
+    }
+    let mask_port = layer.mask_port?;
+    let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
+    let mut consumer_counts: BTreeMap<NodeId, usize> = BTreeMap::new();
+    for n in &g.nodes {
+        for p in &n.inputs {
+            if let PortRef::Node { id } = *p {
+                *consumer_counts.entry(id).or_insert(0) += 1;
+            }
+        }
+    }
+    for o in &g.outputs {
+        if let PortRef::Node { id } = o.from {
+            *consumer_counts.entry(id).or_insert(0) += 1;
+        }
+    }
+    let owner = by_id.get(&layer.id).copied()?;
+    let mask_port_idx = match owner.op.as_str() {
+        "layer.blend" => 2,
+        "mask.fill" | "mask.erase" => 1,
+        _ => return None,
+    };
+    let default_decode = DecodeOptions::default();
+    let mut cur = mask_port;
+    let mut consumer = (layer.id, mask_port_idx);
+    let mut allow_refine = true;
+    let mut steps = 0usize;
+    loop {
+        match cur {
+            PortRef::Input { id } => {
+                let slot = g.inputs.iter().find(|s| s.id == id)?;
+                if let InputRole::Fixed { hash } = slot.role
+                    && slot.decode == default_decode
+                {
+                    return Some(SingleMlMaskRoot {
+                        hash,
+                        input_id: id,
+                        consumer,
+                    });
+                }
+                return None;
+            }
+            PortRef::Node { id } => {
+                steps += 1;
+                if steps > 64 {
+                    return None;
+                }
+                if consumer_counts.get(&id).copied().unwrap_or(0) != 1 {
+                    return None;
+                }
+                let n = by_id.get(&id).copied()?;
+                if ((n.op == "mask.refine" && allow_refine) || n.op == "mask.paint")
+                    && n.inputs.len() == 1
+                {
+                    allow_refine = false;
+                    consumer = (id, 0);
+                    cur = n.inputs[0];
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// 構造指紋 `input_key`（32 バイト）を、対象入力ポートの等倍構造指紋＋配置 `(body_offset, prev_dims)` から決定的に算出する（docs/editing.md §26.3）。
+pub(in crate::edit::editor) fn compute_ml_input_key(
+    port_fp: Fingerprint,
+    body_offset: IPoint,
+    prev_dims: (u64, u64),
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kura.ml.input_key/1");
+    h.update(&port_fp.0.0);
+    h.update(&body_offset.x.to_le_bytes());
+    h.update(&body_offset.y.to_le_bytes());
+    h.update(&prev_dims.0.to_le_bytes());
+    h.update(&prev_dims.1.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// 指定レイヤーに対する ML 推論・鮮度判定の入力ポート・本体配置座標・目標キャンバス寸法 `(port, body_offset, prev_dims)` を解決する。
+pub(in crate::edit::editor) fn layer_ml_input_spec(
+    g: &Graph,
+    plan: &Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+    limits: &Limits,
+    layer: &ParsedLayer,
+) -> Option<(PortRef, IPoint, (u64, u64))> {
+    if layer.selection_transform {
+        return None;
+    }
+    let prev_dims = resolve_port_image_dims_and_fmt(g, plan, shapes, inputs, limits, layer.prev)
+        .map(|(w, h, _)| (w, h))?;
+    match layer.kind {
+        LayerKind::Image | LayerKind::Pixel | LayerKind::IsolatedGroup => {
+            let port = layer.content_tail?;
+            let offset = layer.body_offset().ok()?;
+            Some((port, offset, prev_dims))
+        }
+        LayerKind::Adjustment
+        | LayerKind::PassThroughGroup
+        | LayerKind::Text
+        | LayerKind::Shape => Some((layer.prev, IPoint { x: 0, y: 0 }, prev_dims)),
+    }
+}
+
+/// `build_layer_tree` の O(1) ML 由来・鮮度キャッシュの鍵（M26 段 3）。
+pub(in crate::edit::editor) type MlMetaCacheKey = (NodeId, Digest, [u8; 32], Option<String>);
+
+/// `build_layer_tree` の O(1) ML 由来・鮮度キャッシュ（M26 段 3）。
+pub(in crate::edit::editor) type MlMetaCache = BTreeMap<MlMetaCacheKey, (Option<String>, bool)>;
+
+/// [`build_layer_tree`] の ML マスク由来・鮮度（O(1)）解決に使うセッション内コンテキスト（M26 段 3）。
+pub(in crate::edit::editor) struct MlLayerMetaCtx<'a> {
+    pub(in crate::edit::editor) runtime: &'a crate::edit::runtime::EngineRuntime,
+    pub(in crate::edit::editor) db: &'a crate::db::Db,
+    pub(in crate::edit::editor) remembered_generators: &'a BTreeMap<NodeId, String>,
+    pub(in crate::edit::editor) remembered_hash_generators: &'a BTreeMap<Digest, String>,
+    pub(in crate::edit::editor) meta_cache: &'a mut MlMetaCache,
+}
+
 /// 公開用の [`LayerTree`] を `Plan`・入力形・読み込み済み入力・`Limits`・`Snapshot` から組む（画像ビュー情報に載せる用）。
 /// `Dim::AtMost` 出力（`text.render` 枝およびその下流変形・効果）は `resolve_port_image_dims_and_fmt` により
 /// 冷キャッシュ・段 2 プレビュー時でも実寸法を厳密解決し、上界 `Dim::AtMost::max()` を UI バウンディングボックスへ絶対に出さない。
-pub(crate) fn build_layer_tree(
+/// `ml_ctx` が与えられ、かつ単一 ML 根候補を持つレイヤーが存在するときのみ、画素描画 0 の `Engine::fingerprints` と
+/// `edit_ml_assets`/`edit_ml_asset_keys` の O(1) 索引照合（＋セッション内キャッシュ）で `ml_mask_generator`・`ml_mask_stale` を埋める。
+pub(in crate::edit::editor) fn build_layer_tree(
     plan: &Plan,
     shapes: &BTreeMap<InputId, Shape>,
     inputs: &BTreeMap<InputId, FingerprintedInput>,
     limits: &Limits,
     snap: &Snapshot,
     output: OutputId,
+    mut ml_ctx: Option<MlLayerMetaCtx<'_>>,
 ) -> Option<LayerTree> {
     let full = plan
         .output_shapes()
@@ -412,10 +560,25 @@ pub(crate) fn build_layer_tree(
     let parsed = parse_graph(&g, output)?;
     let canvas = shape_size(&full);
 
+    let single_ml_roots: Vec<Option<SingleMlMaskRoot>> = parsed
+        .layers
+        .iter()
+        .map(|l| inspect_single_ml_mask_root(&g, l))
+        .collect();
+    let fingerprints = if single_ml_roots.iter().any(Option::is_some) {
+        ml_ctx.as_ref().and_then(|ctx| {
+            let plan_in = crate::edit::editor::histogram::plan_inputs(plan, inputs);
+            ctx.runtime.preview(|e| e.fingerprints(plan, &plan_in)).ok()
+        })
+    } else {
+        None
+    };
+
     let layers = parsed
         .layers
         .iter()
-        .map(|l| {
+        .zip(single_ml_roots.iter())
+        .map(|(l, single_root)| {
             // バウンディングボックス用の等倍寸法および枝出力画素形式：
             // 画素／画像／文字／図形／分離グループは枝出力（通常枝は効果適用後、ClippedBase は基底本体）、その他は代表ノード出力
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
@@ -453,6 +616,51 @@ pub(crate) fn build_layer_tree(
                 (!hashes.is_empty()).then_some(hashes)
             });
             let shape_origin = l.shape_node.and_then(|sid| compute_shape_origin(&g, sid));
+            let (ml_mask_generator, ml_mask_stale) = match (single_root, &fingerprints, &mut ml_ctx)
+            {
+                (Some(root), Some(fps), Some(ctx)) => {
+                    if let Some((in_port, body_offset, prev_dims)) =
+                        layer_ml_input_spec(&g, plan, shapes, inputs, limits, l)
+                        && let Some(port_fp) = fps.port(in_port)
+                    {
+                        let input_key = compute_ml_input_key(port_fp, body_offset, prev_dims);
+                        let remembered = ctx
+                            .remembered_generators
+                            .get(&l.id)
+                            .or_else(|| ctx.remembered_hash_generators.get(&root.hash))
+                            .cloned();
+                        let cache_key = (l.id, root.hash, input_key, remembered.clone());
+                        if let Some(cached) = ctx.meta_cache.get(&cache_key) {
+                            cached.clone()
+                        } else {
+                            let resolved_ml = ctx
+                                .db
+                                .read(|c| {
+                                    crate::edit::ml_assets::resolve_generator_by_hash(
+                                        c,
+                                        &root.hash.0,
+                                        &input_key,
+                                        remembered.as_deref(),
+                                    )
+                                })
+                                .ok()
+                                .flatten();
+                            let pair = match resolved_ml {
+                                Some((generator, stale)) => (Some(generator), stale),
+                                None => (None, false),
+                            };
+                            if ctx.meta_cache.len() >= 256 {
+                                ctx.meta_cache.clear();
+                            }
+                            ctx.meta_cache.insert(cache_key, pair.clone());
+                            pair
+                        }
+                    } else {
+                        (None, false)
+                    }
+                }
+                _ => (None, false),
+            };
             LayerSummary {
                 id: l.id,
                 kind: l.kind,
@@ -497,6 +705,8 @@ pub(crate) fn build_layer_tree(
                 text_font_hashes,
                 shape_origin,
                 has_downstream_transform: l.has_branch_transform(),
+                ml_mask_generator,
+                ml_mask_stale,
             }
         })
         .collect();

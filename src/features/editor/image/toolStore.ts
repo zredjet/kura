@@ -70,7 +70,7 @@ import {
   type VectorStrokeJoin,
 } from './textParams';
 
-/** 選択範囲の道具（M21 段 5）。 */
+/** 選択範囲の道具（M21 段 5・M26 段 4）。 */
 export type SelectionTool =
   | 'selectRect'
   | 'selectEllipse'
@@ -78,7 +78,8 @@ export type SelectionTool =
   | 'selectPolygon'
   | 'selectWand'
   | 'selectColorRange'
-  | 'selectBrush';
+  | 'selectBrush'
+  | 'selectSubject';
 
 export const SELECTION_TOOLS: readonly SelectionTool[] = [
   'selectRect',
@@ -88,6 +89,7 @@ export const SELECTION_TOOLS: readonly SelectionTool[] = [
   'selectWand',
   'selectColorRange',
   'selectBrush',
+  'selectSubject',
 ];
 
 /** 左ツールレールの選択 3 組（案 1C）。 */
@@ -97,7 +99,7 @@ export const SELECTION_TOOL_GROUPS: Readonly<Record<SelectionToolGroup, readonly
   {
     shape: ['selectRect', 'selectEllipse'],
     path: ['selectLasso', 'selectPolygon'],
-    colorBrush: ['selectWand', 'selectColorRange', 'selectBrush'],
+    colorBrush: ['selectWand', 'selectColorRange', 'selectBrush', 'selectSubject'],
   };
 
 /** 移動・変形・ナビ組の道具（M25 案 R-A1：`手のひら (H)` を枠 1 へ統合）。 */
@@ -413,7 +415,7 @@ export function isBrushCursorTool(tool: EditorTool, eraserMode: EraserMode): boo
 export interface SelectionGroupMemory {
   shape: 'selectRect' | 'selectEllipse';
   path: 'selectLasso' | 'selectPolygon';
-  colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush';
+  colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush' | 'selectSubject';
 }
 
 /** 選択 3 組以外の左レール 6 組の直近記憶（案 R-A1）。 */
@@ -892,7 +894,8 @@ function parseSelectionGroups(raw: unknown): SelectionGroupMemory {
     colorBrush:
       r.colorBrush === 'selectWand' ||
       r.colorBrush === 'selectColorRange' ||
-      r.colorBrush === 'selectBrush'
+      r.colorBrush === 'selectBrush' ||
+      r.colorBrush === 'selectSubject'
         ? r.colorBrush
         : d.colorBrush,
   };
@@ -940,7 +943,12 @@ function rememberSelectionGroupTool(
   if (tool === 'selectLasso' || tool === 'selectPolygon') {
     return groups.path === tool ? groups : { ...groups, path: tool };
   }
-  if (tool === 'selectWand' || tool === 'selectColorRange' || tool === 'selectBrush') {
+  if (
+    tool === 'selectWand' ||
+    tool === 'selectColorRange' ||
+    tool === 'selectBrush' ||
+    tool === 'selectSubject'
+  ) {
     return groups.colorBrush === tool ? groups : { ...groups, colorBrush: tool };
   }
   return groups;

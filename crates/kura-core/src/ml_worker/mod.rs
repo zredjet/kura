@@ -1,0 +1,355 @@
+//! 機械学習（ML）マスク生成の別プロセス働き手 `--kura-ml-worker`（M26 段 2。docs/editing.md §26.1・§26.2、
+//! docs/architecture.md §7、ADR-272）。
+//!
+//! - `kura-engine` は OS・ML を一切知らない純粋決定コアのまま保ち、Apple Vision 等の推論処理はすべて
+//!   別プロセス働き手へ隔離する。プロセス終了時に macOS が Vision／ANE／Metal メモリを 100% OS へ返却する。
+//! - 24MP `Rgba8`（96 MiB）は `staging/ml-<pid>-<seq>/` 一時ファイル経由で受け渡し、標準入出力は上限 64 KiB の
+//!   長さ付き JSON ヘッダのみとする。
+//! - `crates/kura-core/` には `#[cfg(target_os)]` を書かず、OS 固有実装（`kura_mac::VisionMlBackend`）は
+//!   [`MlBackend`] トレイト経由で各 `main.rs` から注入する。テスト用バイナリ `kura-ml-worker` により Linux CI でも
+//!   全プロセス隔離・中止・タイムアウト・クラッシュ・`AllocMeter` 超過テストが動作する。
+
+pub mod child;
+pub mod fuzz;
+pub mod parent;
+pub mod resize;
+pub mod wire;
+
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use kura_engine::Monitor;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub use crate::codec_ext::svg_worker::{AllocMeter, WorkerCommand};
+pub use parent::ProcessMlMaskProvider;
+pub use resize::resize_gray8_bilinear;
+
+/// 働き手として起動するコマンドライン引数（`<アプリ> --kura-ml-worker`）。
+pub const WORKER_ARG: &str = "--kura-ml-worker";
+
+/// 親の既定タイムアウト上限（30 秒：初回 ANE 準備と M1 相当 24MP を見込む）。
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// 親が落ちたときに子が自発終了するまでの猶予（`deadline + SELF_GRACE`）。
+pub const SELF_GRACE: Duration = Duration::from_secs(2);
+
+/// 確保上限超過時のエラー文言。
+pub const MEMORY_LIMIT: &str = "ML マスク生成でメモリの上限を超えました";
+
+/// タイムアウト超過時のエラー文言。
+pub const TIME_LIMIT: &str = "ML マスク生成に時間がかかりすぎます";
+
+/// 子が自発終了するときの終了コード（EX_TEMPFAIL）。
+const SELF_DEADLINE_EXIT: i32 = 75;
+
+/// 要求 JSON ヘッダを読み取るまでの初期確保上限（16 MiB）。
+const REQUEST_ALLOWANCE: u64 = 16 << 20;
+
+/// M26 第 1 弾の ML マスク生成器識別子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MlGenerator {
+    /// Apple Vision `VNGenerateForegroundInstanceMaskRequest`（被写体・背景削除）。
+    #[serde(rename = "vision.foreground/1")]
+    Foreground,
+    /// Apple Vision `VNGeneratePersonSegmentationRequest`（人物選択）。
+    #[serde(rename = "vision.person/1")]
+    Person,
+}
+
+impl MlGenerator {
+    /// 仕様・台帳上の固定識別子文字列。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Foreground => "vision.foreground/1",
+            Self::Person => "vision.person/1",
+        }
+    }
+
+    /// 文字列から生成器識別子へ変換する。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "vision.foreground/1" => Some(Self::Foreground),
+            "vision.person/1" => Some(Self::Person),
+            _ => None,
+        }
+    }
+}
+
+/// 働き手へ渡す乗算済み `Rgba8` 入力画像の色空間。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MlColorSpace {
+    /// sRGB。
+    Srgb,
+    /// Display P3。
+    DisplayP3,
+}
+
+/// 推論バックエンドが返す生の `Gray8` マスク（人物セグメンテーションでは入力より小寸法になりうる）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawMask {
+    /// マスクの幅（1 以上）。
+    pub width: u32,
+    /// マスクの高さ（1 以上）。
+    pub height: u32,
+    /// 行詰めの `Gray8` 画素列（`width * height` バイト）。
+    pub pixels: Vec<u8>,
+}
+
+/// 推論バックエンドの実行環境メタデータ（`edit_ml_assets` 記録専用。文書 JSON には含めない）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MlBackendMeta {
+    /// 実行時 OS 版（例：`"macOS 26.2"`）。
+    pub os_version: String,
+    /// 計算装置名（例：`"Apple Vision"`）。
+    pub compute_device: String,
+}
+
+/// 推論バックエンド（子プロセス内部）のエラー。
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum MlBackendError {
+    /// 未対応環境・未対応生成器。
+    #[error("{0}")]
+    Unsupported(String),
+    /// 不正な入力。
+    #[error("{0}")]
+    Invalid(String),
+    /// 制限超過。
+    #[error("{0}")]
+    Limit(String),
+    /// 推論失敗。
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// 子プロセス内で実際の推論を行うバックエンド（macOS 本番は `kura_mac::VisionMlBackend`）。
+pub trait MlBackend: Send + Sync {
+    /// 実行環境のメタデータを返す。
+    fn env_meta(&self) -> MlBackendMeta;
+
+    /// 乗算済み `Rgba8` 画像（`width * height * 4` バイト）から `Gray8` マスクを推論する。
+    /// 検出対象 0 件または全画素 0 のときは `Ok(None)` を返す。
+    fn run(
+        &self,
+        generator: MlGenerator,
+        color_space: MlColorSpace,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<Option<RawMask>, MlBackendError>;
+}
+
+/// 親側から [`MlMaskProvider`] へ渡す ML マスク生成要求。
+///
+/// 24MP（96 MiB）級の乗算済み `Rgba8` バッファを所有権で受け取り、一時ファイル `input.raw` 書き出し直後に
+/// 子プロセス起動より先に解放できるようにする（docs/editing.md §26.2）。
+#[derive(Debug, Clone)]
+pub struct MlMaskRequest {
+    /// 生成器識別子。
+    pub generator: MlGenerator,
+    /// 入力画像の色空間。
+    pub color_space: MlColorSpace,
+    /// 入力画像の幅（px）。
+    pub width: u32,
+    /// 入力画像の高さ（px）。
+    pub height: u32,
+    /// 乗算済み `Rgba8` 生バイト列（`width * height * 4` バイト）。一時ファイル書き出し後に即解放される。
+    pub rgba_premultiplied: Vec<u8>,
+    /// 一時フォルダ `ml-<pid>-<seq>/` を置くライブラリの `staging/` ディレクトリ。
+    pub staging_dir: PathBuf,
+}
+
+/// 非空マスクの生成結果（決定的 `Gray8` PNG バイト列＋環境メタデータ）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MlGeneratedMask {
+    /// `CodecSet::pinned().encode_bytes`（`png-kura-enc/1`）で符号化した決定的 `Gray8` PNG。
+    pub png_bytes: Vec<u8>,
+    /// 出力マスクの幅（入力幅と一致）。
+    pub width: u32,
+    /// 出力マスクの高さ（入力高さと一致）。
+    pub height: u32,
+    /// 非ゼロ画素数（1 以上）。
+    pub non_zero_pixels: u64,
+    /// 実行時 OS 版。
+    pub os_version: String,
+    /// 実行装置情報。
+    pub compute_device: String,
+    /// 子側処理時間（ミリ秒）。
+    pub elapsed_ms: u64,
+}
+
+/// [`MlMaskProvider::generate_mask`] の正常戻り値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MlMaskOutcome {
+    /// 非空マスクを生成した。
+    Generated(MlGeneratedMask),
+    /// 対象が見つからない、または全画素 0（文書・台帳を変更しない）。
+    Empty,
+}
+
+/// [`MlMaskProvider::generate_mask`] の失敗理由。
+#[derive(Debug, Error)]
+pub enum MlWorkerError {
+    /// 別の ML 働き手が実行中（同時実行 1 本上限）。
+    #[error("{0}")]
+    Busy(String),
+    /// 利用者操作による中止（`SIGKILL` 済み）。
+    #[error("ML 処理を中止しました")]
+    Canceled,
+    /// タイムアウト上限超過（`SIGKILL` 済み）。
+    #[error("{0}")]
+    Timeout(String),
+    /// 働き手の `AllocMeter` 確保上限超過またはメモリ不足。
+    #[error("{0}")]
+    MemoryLimit(String),
+    /// 画像画素数上限など処理制限超過。
+    #[error("{0}")]
+    Limit(String),
+    /// 働き手実行ファイルが見つからない・起動不能・別ビルド不一致。
+    #[error("{0}")]
+    Unavailable(String),
+    /// 未対応環境・未対応生成器。
+    #[error("{0}")]
+    Unsupported(String),
+    /// 不正な入力引数・寸法。
+    #[error("{0}")]
+    Invalid(String),
+    /// 働き手の異常終了・破損応答・推論失敗。
+    #[error("{0}")]
+    Failed(String),
+    /// 一時ファイル入出力失敗。
+    #[error("入出力エラー: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// 親側（`kura-core` エディタ・テスト）が ML マスク生成を依頼する OS 非依存トレイト。
+pub trait MlMaskProvider: Send + Sync {
+    /// 要求に従い、等倍の決定的 `Gray8` マスク PNG を生成する。
+    fn generate_mask(
+        &self,
+        req: MlMaskRequest,
+        mon: &dyn Monitor,
+    ) -> Result<MlMaskOutcome, MlWorkerError>;
+}
+
+/// 親と子が同一ビルドであることを確認するビルド印（`protocol`・`core` 版・`engine` 版・`profile`・`arch`）。
+pub fn build_stamp() -> String {
+    serde_json::json!({
+        "protocol": wire::PROTOCOL_VERSION,
+        "core": env!("CARGO_PKG_VERSION"),
+        "engine": kura_engine::VERSION,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "arch": std::env::consts::ARCH,
+    })
+    .to_string()
+}
+
+/// 子プロセスの `AllocMeter` 上限式：`max(input_bytes + w * h, w * h * 3) + 64 MiB`（docs/editing.md §26.2）。
+pub fn alloc_limit_bytes(width: u32, height: u32) -> u64 {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let input_bytes = pixels.saturating_mul(4);
+    input_bytes
+        .saturating_add(pixels)
+        .max(pixels.saturating_mul(3))
+        .saturating_add(64 << 20)
+}
+
+/// コマンドライン引数が厳密に `<exe> --kura-ml-worker`（追加引数なし）か。各 `main.rs` の先頭で判定する。
+pub fn is_worker_invocation() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    args.next().as_deref() == Some(OsStr::new(WORKER_ARG)) && args.next().is_none()
+}
+
+/// 子プロセスとして 1 要求を処理し終了する（`src-tauri`・`kura-devtools` の `main.rs` から呼ぶ）。
+pub fn serve(backend: &dyn MlBackend, meter: &'static AllocMeter) -> ExitCode {
+    serve_with_stamp(backend, &build_stamp(), meter)
+}
+
+/// 任意のビルド印 `stamp` で子プロセス 1 要求を処理する（テストバイナリの別ビルド検証用）。
+pub fn serve_with_stamp(
+    backend: &dyn MlBackend,
+    stamp: &str,
+    meter: &'static AllocMeter,
+) -> ExitCode {
+    meter.start(REQUEST_ALLOWANCE);
+    let metered = counts_allocations(meter);
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
+    let request = wire::read_request(&mut input, stamp);
+    if let Ok(r) = &request {
+        exit_after(Duration::from_millis(r.deadline_ms).saturating_add(SELF_GRACE));
+    }
+    let written = child::serve_request(backend, stamp, request, Some(meter), metered, &mut output)
+        .and_then(|()| output.flush());
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "ML 応答を書けません: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `after` 経過後にこの子プロセスを自発終了する（親プロセス死亡時の残留防止）。
+fn exit_after(after: Duration) {
+    let spawned = std::thread::Builder::new()
+        .name("kura-ml-worker-deadline".into())
+        .spawn(move || {
+            std::thread::sleep(after);
+            let _ = writeln!(
+                std::io::stderr(),
+                "ML 働き手が時間上限を過ぎたため終了します"
+            );
+            std::process::exit(SELF_DEADLINE_EXIT);
+        });
+    if spawned.is_err() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "ML 働き手の自発終了スレッドを起動できません"
+        );
+    }
+}
+
+/// 確保器が `meter` を実際にカウントしているか小確保 1 回で検証する。
+fn counts_allocations(meter: &AllocMeter) -> bool {
+    let before = meter.used();
+    let probe: Vec<u8> = std::hint::black_box(Vec::with_capacity(4_096));
+    let counted = meter.used() >= before.saturating_add(4_096);
+    drop(probe);
+    counted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alloc_limit_formula_matches_spec_for_24mp_and_64mp() {
+        // 24MP: input=96MB, w*h=24MB => max(120MB, 72MB) + 64 MiB
+        let lim_24 = alloc_limit_bytes(6000, 4000);
+        assert_eq!(lim_24, 120_000_000 + (64 << 20));
+        // 64MP: input=256MB, w*h=64MB => max(320MB, 192MB) + 64 MiB
+        let lim_64 = alloc_limit_bytes(8000, 8000);
+        assert_eq!(lim_64, 320_000_000 + (64 << 20));
+        // 1×1: max(5, 3) + 64 MiB
+        assert_eq!(alloc_limit_bytes(1, 1), 5 + (64 << 20));
+    }
+
+    #[test]
+    fn generator_round_trips() {
+        assert_eq!(
+            MlGenerator::parse(MlGenerator::Foreground.as_str()),
+            Some(MlGenerator::Foreground)
+        );
+        assert_eq!(
+            MlGenerator::parse(MlGenerator::Person.as_str()),
+            Some(MlGenerator::Person)
+        );
+        assert_eq!(MlGenerator::parse("unknown/1"), None);
+    }
+}

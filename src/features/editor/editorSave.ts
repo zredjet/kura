@@ -494,6 +494,10 @@ export function submitFormat(format: string): void {
  */
 export function requestSave(closeAfter: AfterClose | null = null): void {
   const s = useEditorStore.getState();
+  if (s.mlBusy) {
+    if (closeAfter !== null) settleClose(false);
+    return;
+  }
   if (s.recipe) {
     // レシピの見本：アイテムには保存せず、レシピを保存のシート（M14 段 7）
     if (s.phase === 'open' && !s.sheet) {
@@ -530,7 +534,7 @@ export function confirmWarnings(): void {
 /** 別名で保存…（⌘⇧S）：名前のシート。 */
 export function openSaveAs(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
   if (s.save) {
     notifyBusy(s);
     return;
@@ -555,14 +559,14 @@ export function submitSaveAs(name: string): void {
 /** 元に戻す…：確認のシート。 */
 export function openRevert(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
   useEditorStore.setState({ sheet: { kind: 'revert' } });
 }
 
 /** 版の一覧…。 */
 export function openVersions(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
   useEditorStore.setState({ sheet: { kind: 'versions' } });
 }
 
@@ -608,7 +612,7 @@ export function dismissSheet(): void {
 /** レシピとして保存…（エディタの ▾。見本で編集では［レシピを保存］）。 */
 export function openSaveRecipe(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet) return;
+  if (s.phase !== 'open' || s.sheet || s.mlBusy) return;
   useEditorStore.setState({ sheet: { kind: 'saveRecipe', closeAfter: null } });
 }
 
@@ -723,7 +727,8 @@ export function requestCloseEditor(then: AfterClose = 'none'): Promise<boolean> 
 
 /** 未保存で閉じるときのシートの答え。 */
 export function answerUnsaved(answer: 'discard' | 'cancel' | 'save'): void {
-  const sheet = useEditorStore.getState().sheet;
+  const s = useEditorStore.getState();
+  const sheet = s.sheet;
   if (sheet?.kind !== 'unsaved') return;
   if (answer === 'cancel') {
     useEditorStore.setState({ sheet: null });
@@ -735,6 +740,7 @@ export function answerUnsaved(answer: 'discard' | 'cancel' | 'save'): void {
     finishClose({ discardDraft: true });
     return;
   }
+  if (s.mlBusy) return;
   useEditorStore.setState({ sheet: null });
   requestSave(sheet.then);
 }
@@ -1121,6 +1127,7 @@ export async function requestExportPsd(): Promise<void> {
     s0.kind !== 'image' ||
     s0.recipe !== null ||
     s0.sheet !== null ||
+    s0.mlBusy ||
     s0.psdExport?.running ||
     psdExportBusy
   ) {

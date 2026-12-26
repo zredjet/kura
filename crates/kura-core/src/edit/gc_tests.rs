@@ -1276,3 +1276,58 @@ fn gc_sweeps_unreferenced_anchors() {
         assert_consistent(&lib);
     }
 }
+
+/// E91（M26 段 2）：`edit_ml_assets` 登録で `gc::due` が発動し、`BlobPin` 保持中の `GcHandler` 実行では
+/// 行・実ファイルが保護され `gc.ml_assets` も消えず、ピン解除後の再 GC で 0 件・実ファイル削除・`gc.ml_assets` 消去まで完了する。
+#[test]
+fn e91_gc_handler_preserves_pinned_ml_asset_mark_and_sweeps_after_unpin() {
+    use super::ml_assets::{NewMlAsset, register_png, unreferenced_asset_count};
+
+    let env = Env::new();
+    let png = b"\x89PNG\r\n\x1a\nml-gc-handler-integration-mask";
+    let hit = register_png(
+        &env.lib,
+        png,
+        &NewMlAsset {
+            generator: "vision.foreground/1",
+            params_json: "{}",
+            input_digest: [0x55u8; 32],
+            input_key: [0x66u8; 32],
+            os_version: "macOS 26.2",
+            compute_device: "Apple Vision",
+        },
+    )
+    .unwrap();
+    let hash = hit.record.hash;
+    let ext = hit.record.ext.clone();
+    let path = env.lib.layout().content_path(&hash, &ext);
+    assert!(path.is_file());
+
+    // 登録直後に gc.ml_assets が立ち、gc::due() が true になる（10 万件走査なしで発動）
+    assert!(env.lib.db().read(gc::ml_assets_marked).unwrap());
+    assert!(env.lib.db().read(|c| gc::due(c, now_ms())).unwrap());
+
+    // BlobPin 保持中の GC では行・実ファイルを残し、gc.ml_assets 印も消さない
+    let r1 = env.gc_at(None);
+    assert_done(&r1);
+    assert!(path.is_file());
+    assert_eq!(env.count("SELECT count(*) FROM edit_ml_assets"), 1);
+    assert!(
+        env.lib.db().read(gc::ml_assets_marked).unwrap(),
+        "BlobPin 保護中のスキップ残存時は gc.ml_assets を維持する"
+    );
+    assert!(env.lib.db().read(|c| gc::due(c, now_ms())).unwrap());
+    assert_consistent(&env.lib);
+
+    // BlobPin を解放してから再 GC → 行・子表・実ファイル・blobs が全解放され gc.ml_assets が消える
+    drop(hit);
+    let r2 = env.gc_at(None);
+    assert_done(&r2);
+    assert!(!path.exists());
+    assert_eq!(env.count("SELECT count(*) FROM edit_ml_assets"), 0);
+    assert_eq!(env.count("SELECT count(*) FROM edit_ml_asset_keys"), 0);
+    assert_eq!(env.lib.db().read(unreferenced_asset_count).unwrap(), 0);
+    assert!(!env.lib.db().read(gc::ml_assets_marked).unwrap());
+    assert!(!env.lib.db().read(|c| gc::due(c, now_ms())).unwrap());
+    assert_consistent(&env.lib);
+}

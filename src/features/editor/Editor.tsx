@@ -127,7 +127,9 @@ function saveMenu(
 
 /** レシピの見本の主ボタン「レシピを保存」（⌘S。応えの来ていない手があれば待つ。M14 段 7）。 */
 function RecipeSaveControls() {
-  const ready = useEditorStore((s) => s.phase === 'open' && !s.pendingSteps && !s.sheet);
+  const ready = useEditorStore(
+    (s) => s.phase === 'open' && !s.pendingSteps && !s.sheet && !s.mlBusy,
+  );
   return (
     <div className={styles.saveArea}>
       <div className={styles.saveGroup}>
@@ -149,6 +151,7 @@ function RecipeSaveControls() {
 /** 主ボタン「保存」（⌘S。進捗はボタンの中。一時停止の間は「一時停止中 42%」）と ▾（このエディタで積んだ保存の操作）。 */
 function SaveControls({ ui }: { ui: EditorKindUi }) {
   const open = useEditorStore((s) => s.phase === 'open');
+  const mlBusy = useEditorStore((s) => s.mlBusy);
   const save = useEditorStore((s) => s.save);
   const slow = useEditorStore((s) => s.save?.slow ?? false);
   const canSave = useCanSave();
@@ -185,7 +188,7 @@ function SaveControls({ ui }: { ui: EditorKindUi }) {
           aria-label={t.saveMore}
           title={t.saveMore}
           aria-haspopup="menu"
-          disabled={!open}
+          disabled={!open || mlBusy}
           onClick={(e) =>
             openMenuBelow(
               e.currentTarget,
@@ -215,6 +218,7 @@ function TopBar({ ui }: { ui: EditorKindUi }) {
   const panel = useEditorStore((s) => s.panel);
   const recipe = useEditorStore((s) => s.recipe);
   const dirty = useEditorStore((s) => s.status?.dirty ?? false);
+  const mlBusy = useEditorStore((s) => s.mlBusy);
   return (
     <div className={styles.top} data-editor-top="" data-tauri-drag-region>
       <button
@@ -245,6 +249,7 @@ function TopBar({ ui }: { ui: EditorKindUi }) {
             aria-label={t.info}
             title={t.withKey(t.info, '⌘I')}
             aria-pressed={panel === 'info'}
+            disabled={mlBusy}
             onClick={toggleEditorInfo}
           >
             <InfoIcon size={16} />

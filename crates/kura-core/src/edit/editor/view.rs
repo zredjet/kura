@@ -405,10 +405,28 @@ pub struct UnmanagedColorProfile {
 /// 出力の画素形式と ICC から表示色空間を決める（`view` と `tile` で共有する）。
 /// グレースケール形式は原色を持たないため sRGB（Display P3 の ICC が付いていても P3 にしない）。
 pub fn display_color_space(fmt: Option<PixelFormat>, icc: Option<&[u8]>) -> DisplayColorSpace {
+    display_color_space_with_working(fmt, icc, None)
+}
+
+/// 出力の画素形式・ICC・文書の作業色空間から表示色空間を決める（M26 段 3。docs/editing.md §26.4）。
+/// `image.blank` が `root_input` となって出力 `meta.icc` が `None` になった RGB 系出力でも、
+/// `working == Some(WorkingColorSpace::DisplayP3)` なら `DisplayP3` へフォールバックして色落ちを防ぐ。
+pub fn display_color_space_with_working(
+    fmt: Option<PixelFormat>,
+    icc: Option<&[u8]>,
+    working: Option<kura_engine::doc::WorkingColorSpace>,
+) -> DisplayColorSpace {
     if fmt.is_some_and(is_gray) {
         return DisplayColorSpace::Srgb;
     }
-    if icc.is_some_and(icc::is_display_p3) {
+    if let Some(bytes) = icc {
+        return if icc::is_display_p3(bytes) {
+            DisplayColorSpace::DisplayP3
+        } else {
+            DisplayColorSpace::Srgb
+        };
+    }
+    if working == Some(kura_engine::doc::WorkingColorSpace::DisplayP3) {
         DisplayColorSpace::DisplayP3
     } else {
         DisplayColorSpace::Srgb

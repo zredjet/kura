@@ -1101,6 +1101,16 @@ pub fn plan_empty_trash(conn: &Connection) -> Result<TrashPlan> {
 /// 版・下書きの文書の部品のうち、ほかから辿れないものも消す。実ファイルと派生のファイルは `Library::empty_trash` がコミットの
 /// あとで消す（'delete' の予告を先にコミットしてある）。
 pub fn delete_trashed(conn: &Connection, ids: &[i64]) -> Result<TrashDeleted> {
+    delete_trashed_with_pins(conn, ids, &std::collections::BTreeSet::new())
+}
+
+/// ゴミ箱のアイテム `ids` を消し、未参照かつ `pinned`（開中セッション `BlobPin`）外の
+/// `edit_ml_assets` 行を `ledger::release` より先に削除してから台帳解放・文書部品掃除を行う（M26 段 3）。
+pub(crate) fn delete_trashed_with_pins(
+    conn: &Connection,
+    ids: &[i64],
+    pinned: &std::collections::BTreeSet<[u8; 32]>,
+) -> Result<TrashDeleted> {
     let mut items = Vec::with_capacity(ids.len());
     let mut hashes: Vec<[u8; 32]> = Vec::new();
     let mut anchors: Vec<i64> = Vec::new();
@@ -1163,6 +1173,8 @@ pub fn delete_trashed(conn: &Connection, ids: &[i64]) -> Result<TrashDeleted> {
     hashes.extend(crate::edit::anchors::sweep_unreferenced(conn, &anchors)?);
     hashes.sort_unstable();
     hashes.dedup();
+    // M26 段 3: 削除対象アイテムから外れた未参照・未ピン `edit_ml_assets` 行を `ledger::release` より先に削除する
+    crate::edit::ml_assets::delete_unreferenced_in_tx(conn, &hashes, pinned)?;
     let released = crate::library::ledger::release(conn, &hashes)?;
     docs.sort_unstable();
     docs.dedup();

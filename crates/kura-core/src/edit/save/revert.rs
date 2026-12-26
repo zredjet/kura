@@ -73,6 +73,8 @@ pub(super) struct Out {
     shared: bool,
     /// 作り直しでアンカーから読んだ（結果の `anchor`）。
     anchor: Option<&'static str>,
+    /// 戻す先の版が `output_meta_resolved == true` で出力 `ImageMeta` 補完済みだったか（M26 段 3）。
+    output_meta_resolved: bool,
 }
 
 impl Out {
@@ -113,6 +115,7 @@ impl Out {
             reused_file: true,
             shared: true,
             anchor: None,
+            output_meta_resolved: record.output_meta_resolved,
         })
     }
 
@@ -144,6 +147,7 @@ impl Out {
             reused_file: false,
             shared: go.reused,
             anchor: p.anchor_label(),
+            output_meta_resolved: p.output_meta_resolved,
         })
     }
 }
@@ -237,8 +241,10 @@ impl Saver {
                 })?;
                 let record = record.clone();
                 let delete_announced_err = delete_announced.clone();
+                // ロック階層: ingest_exclusive 保持下・Db::write() 前に BlobPin スナップショットを採取（M26 段 3）
+                let pinned = library.pinned_blobs_snapshot();
                 let (outcome, released) =
-                    match db.write(move |tx| commit_revert(tx, &out, now_ms(), &record)) {
+                    match db.write(move |tx| commit_revert(tx, &out, now_ms(), &pinned, &record)) {
                         Ok(v) => v,
                         Err(err) => {
                             if !delete_announced_err.is_empty() {
@@ -359,6 +365,7 @@ impl Saver {
                 encoded: r.encoded,
                 warnings,
                 batch: None,
+                output_meta_resolved: r.output_meta_resolved,
             },
             staging,
         }))
@@ -443,6 +450,8 @@ struct Rebuilt {
     warnings: Vec<String>,
     /// 流して作り直したときの作業用の PCM（呼び手が止める指示を見るまで持つ。画像・アンカー・源から読んだときは None）。
     work: Option<WorkHandle>,
+    /// 記録の `output_meta_resolved` に従って出力 `ImageMeta` を補完して符号化したか（M26 段 3）。
+    output_meta_resolved: bool,
 }
 
 /// 版 k を作り直す（段 1〜5。画像は staging には書かない）：版 k の文書を読み、全入力の記録（主入力＋固定の素材）で
@@ -756,7 +765,6 @@ fn rebuild(
         "描けません",
         runtime.bulk(|e| e.render(&plan, &render_inputs, &mon))
     );
-    drop(render_inputs);
     warnings.extend(rendered.warnings.iter().map(|w| w.message.clone()));
     let out = rendered
         .outputs
@@ -764,18 +772,35 @@ fn rebuild(
         .next()
         .ok_or_else(|| CoreError::Invalid("描いた出力がありません".into()))?;
     if out.digest != want {
+        drop(render_inputs);
         return Err(RebuildFail::Mismatch(format!(
             "版 {k} を作り直した値が記録と違うので、戻しません（記録 {want}、作り直し {}）",
             out.digest
         )));
     }
+    // M26 段 3: M22〜M25 の既存 PSD 展開版との 1 バイト後方互換を守るため、
+    // `record.output_meta_resolved == true` の版にのみ `resolve_save_output_meta` を適用してから符号化する。
+    let resolved_val = if record.output_meta_resolved {
+        crate::edit::export_psd::resolve_save_output_meta(
+            &graph,
+            &plan,
+            OutputId(0),
+            &render_inputs,
+            &out.value,
+        )
+    } else {
+        None
+    };
+    drop(render_inputs);
+    let encode_target = resolved_val.as_ref().unwrap_or(&out.value);
 
     // 5. 書く
     progress(0.75, "書いています");
     let encoded = match &encoder {
-        Some(e) => runtime
-            .bulk(|_| codecs.encode_bytes_with(e.id(), &out.value, &out_format, &enc_opts, &mon)),
-        None => runtime.bulk(|_| codecs.encode_bytes(&out.value, &out_format, &enc_opts, &mon)),
+        Some(e) => runtime.bulk(|_| {
+            codecs.encode_bytes_with(e.id(), encode_target, &out_format, &enc_opts, &mon)
+        }),
+        None => runtime.bulk(|_| codecs.encode_bytes(encode_target, &out_format, &enc_opts, &mon)),
     };
     let (bytes, encoded) = go!(ctx, "書けません", encoded);
     if encoder.is_none() {
@@ -787,6 +812,7 @@ fn rebuild(
     }
     let media = media_of(&out.value.shape());
     let value_digest = out.digest;
+    drop(resolved_val);
     drop(out);
     drop(lease);
     Ok(Flow::Go(Rebuilt {
@@ -801,6 +827,7 @@ fn rebuild(
         inputs: prepared_inputs,
         warnings,
         work: None,
+        output_meta_resolved: record.output_meta_resolved,
     }))
 }
 
@@ -1037,6 +1064,7 @@ fn rebuild_stream_in(
         }],
         warnings,
         work: work.take(),
+        output_meta_resolved: false,
     }))
 }
 
@@ -1134,6 +1162,7 @@ pub(super) fn commit_revert(
     tx: &Connection,
     o: &Out,
     now: i64,
+    pinned: &std::collections::BTreeSet<[u8; 32]>,
     record_result: &Record,
 ) -> Result<(serde_json::Value, Vec<ledger::ReleasedBlob>)> {
     let id = o.item_id;
@@ -1204,6 +1233,7 @@ pub(super) fn commit_revert(
             reused: o.reused_file,
             rebuilt,
         }),
+        output_meta_resolved: o.output_meta_resolved,
         ..VersionRecord::new()
     };
     let vid = versions::insert_version(
@@ -1264,6 +1294,8 @@ pub(super) fn commit_revert(
     let released = if dropped.is_empty() {
         Vec::new()
     } else {
+        // M26 段 3: 未ピン・参照ゼロになった `edit_ml_assets` 行を `ledger::release` より先に削除する
+        crate::edit::ml_assets::delete_unreferenced_in_tx(tx, &dropped, pinned)?;
         ledger::release(tx, &dropped)?
     };
     ledger::clear_pending(tx, &o.announced)?;

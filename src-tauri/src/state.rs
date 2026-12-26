@@ -332,25 +332,23 @@ mod tests {
         }
     }
 
-    /// 1 つ前の版（最後のマイグレーション 0018 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
+    /// 1 つ前の版（最後のマイグレーション 0019 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
     /// 最後のものに替える）。
     fn library_before_last_migration(root: &Path) {
         let library = kura_core::library::Library::create(root).unwrap();
         let before = kura_core::db::MIGRATIONS.len() - 1;
         assert_eq!(
             kura_core::db::MIGRATIONS[before].name,
-            "0018_fixed_inputs",
+            "0019_ml_assets",
             "取り消すマイグレーションを最後のものに替える"
         );
         library
             .db()
             .write(move |tx| {
-                // 0018 を取り消す：追加した 2 表・索引・列を落とす
+                // 0019 を取り消す：追加した 2 表（索引は表削除で自動削除）を落とす
                 tx.execute_batch(&format!(
-                    "DROP TABLE edit_job_blobs;
-                     DROP TABLE edit_draft_blobs;
-                     DROP INDEX idx_item_version_inputs_blob;
-                     ALTER TABLE item_version_inputs DROP COLUMN blob_id;
+                    "DROP TABLE edit_ml_asset_keys;
+                     DROP TABLE edit_ml_assets;
                      PRAGMA user_version = {before};"
                 ))?;
                 Ok(())

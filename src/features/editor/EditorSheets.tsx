@@ -157,6 +157,7 @@ function PendingSaveSheet() {
 function UnsavedSheet() {
   const title = useEditorStore((s) => s.item?.title ?? '');
   const recipe = useEditorStore((s) => s.recipe?.name ?? null);
+  const mlBusy = useEditorStore((s) => s.mlBusy);
   const titleId = useId();
   return (
     <Dialog labelledBy={titleId} onClose={dismissSheet} size="sm">
@@ -171,7 +172,7 @@ function UnsavedSheet() {
           {t.dontSave}
         </Button>
         <Button onClick={() => answerUnsaved('cancel')}>{ja.common.cancel}</Button>
-        <Button variant="primary" onClick={() => answerUnsaved('save')}>
+        <Button variant="primary" disabled={mlBusy} onClick={() => answerUnsaved('save')}>
           {t.save}
         </Button>
       </footer>

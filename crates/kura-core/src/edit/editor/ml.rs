@@ -1,0 +1,2223 @@
+//! 機械学習（ML）による選択範囲生成・非破壊「背景を削除」・上流変更時のマスク作り直し
+//! （M26 段 3。docs/editing.md §26.3・§26.4、docs/architecture.md §3、ADR-272）。
+//!
+//! - `kura-engine` へは一切手を入れず、推論はセッションの `State` 錠を**解放した外**で
+//!   [`crate::ml_worker::MlMaskProvider`]（本番は別プロセス働き手 `--kura-ml-worker`）へ委譲する。
+//! - 親側は推論・出力 PNG 復号完了まで `MemoryBudget`（`Class::Interactive`）のピーク枠を保持し、
+//!   超過時は働き手を起動せず `TooLarge` / `Busy` を返す。
+//! - 待機中に文書 `rev`・選択世代・対象レイヤー・ロック状態・`input_key` が変化した場合（`Superseded`）
+//!   や中止された場合（`Canceled`）は、`blobs`・`edit_ml_assets` へ登録する前に即破棄する。
+//! - デッドロック防止ロック階層（`ingest_* → BlobPin 錠 → Db::write()`、および `State` 錠内で
+//!   `BlobPin` を drop しない・`ingest_*` を取らない）を全経路で厳守する。
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::sync::{Arc, PoisonError};
+
+use kura_engine::budget::{Class, Lease};
+use kura_engine::doc::{
+    DecodeOptions, Graph, InputId, LayerRole, MAX_USER_NODE_ID, Node, NodeId, NodeMeta, PortRef,
+    WorkingColorSpace,
+};
+use kura_engine::geom::IPoint;
+use kura_engine::imaging::convert::for_each_rgba8_key;
+use kura_engine::imaging::icc;
+use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
+use kura_engine::ops::mask::refine::RefineParams;
+use kura_engine::render::cache::{FingerprintedInput, RenderOptions};
+use kura_engine::render::estimate::{EstimateSpec, Source};
+use kura_engine::session::{CommitMode, Edit, Rev};
+use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
+use kura_engine::{Digest, EngineError, Monitor, Value};
+use serde_json::json;
+
+use super::histogram::{admit_err, compile_port_plan, plan_inputs};
+use super::layers::LayerKind;
+use super::layers::ops::splice_after_root_preamble;
+use super::layers::tree::{
+    SingleMlMaskRoot, compute_ml_input_key, inspect_single_ml_mask_root, layer_ml_input_spec,
+    parse_graph, prune_unreachable, resolve_port_image_dims_and_fmt,
+};
+use super::selection::{
+    self, SelectionCombineMode, SelectionSummary, apply_fixed_mask_selection,
+    ensure_fixed_slot_in_graph, require_single_image,
+};
+use super::view::{ImageViewport, Viewport};
+use super::{
+    Editor, EditorEnv, EditorError, LoadedFixed, Problem, ProblemCode, State, StepOutcome,
+    commit_doc_checked, drop_ml_pins_outside_lock, editor_of, ensure_plan, register_fixed_external,
+    settle, sync_ml_pins,
+};
+use crate::edit::anchors;
+use crate::edit::ml_assets::{self, MlAssetHit, NewMlAsset};
+use crate::library::BlobPin;
+use crate::ml_worker::{
+    MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
+};
+
+/// 推論対象として受理する最大辺（px。docs/editing.md §26.1）。
+const MAX_ML_SIDE: u64 = 16_384;
+/// 推論対象として受理する最大画素数（64MP。docs/editing.md §26.1）。
+const MAX_ML_PIXELS: u64 = 64_000_000;
+
+#[cfg(test)]
+type MlTestHook = Box<dyn FnOnce()>;
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_AFTER_REGISTER_PNG_HOOK: std::cell::RefCell<Option<MlTestHook>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_BEFORE_FINISH_RENDER_HOOK: std::cell::RefCell<Option<MlTestHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// テスト専用：Phase 3（`register_png` 完了直後）と Phase 4（`State` 錠再取得前）の間に 1 回だけ呼ぶフックを設定する。
+#[cfg(test)]
+pub(super) fn set_test_after_register_png_hook(hook: Option<MlTestHook>) {
+    TEST_AFTER_REGISTER_PNG_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+/// テスト専用：Phase 4 のグラフ確定・下書きスケジュール完了後、`editor.render` 直前に 1 回だけ呼ぶフックを設定する。
+#[cfg(test)]
+pub(super) fn set_test_before_finish_render_hook(hook: Option<MlTestHook>) {
+    TEST_BEFORE_FINISH_RENDER_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn fire_test_after_register_png_hook() {
+    let hook = TEST_AFTER_REGISTER_PNG_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(f) = hook {
+        f();
+    }
+}
+
+#[cfg(test)]
+fn fire_test_before_finish_render_hook() {
+    let hook = TEST_BEFORE_FINISH_RENDER_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(f) = hook {
+        f();
+    }
+}
+
+/// 非破壊「背景を削除」（[`ml_remove_background`]）の対象。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlRemoveBgTarget {
+    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。
+    Background,
+    /// 指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。
+    Layer(NodeId),
+}
+
+/// [`ml_select`] の戻り値。
+#[derive(Debug, Clone, PartialEq)]
+pub enum MlSelectOutcome {
+    /// マスクを適用して選択範囲を更新した。
+    Applied(Box<SelectionSummary>),
+    /// 被写体／人物が見つからなかった（文書・選択・台帳は無変更）。
+    Empty {
+        /// 利用者向けの日本語案内文。
+        message: String,
+    },
+    /// 利用者操作またはセッション閉鎖により中止した（文書・選択・台帳は無変更）。
+    Canceled,
+    /// 待機中に文書や選択範囲が変わったため未登録のまま破棄した。
+    Superseded,
+    /// 検証・予算・働き手エラー。
+    Failed(Problem),
+}
+
+/// [`ml_remove_background`] および [`ml_regenerate_mask`] の戻り値。
+#[derive(Debug, Clone)]
+pub enum MlStepOutcome {
+    /// マスクを 1 手で適用し、最新の表示・文書差分を返した。
+    Applied(Box<StepOutcome>),
+    /// 被写体／人物が見つからなかった（文書・台帳は無変更）。
+    Empty {
+        /// 利用者向けの日本語案内文。
+        message: String,
+    },
+    /// 利用者操作またはセッション閉鎖により中止した（文書・台帳は無変更）。
+    Canceled,
+    /// 待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。
+    Superseded,
+    /// 検証・予算・働き手エラー。
+    Failed(Problem),
+}
+
+/// セッション閉鎖と操作中止の双方を監視する合成 [`Monitor`]。
+struct CombinedCancel {
+    session: Arc<kura_engine::monitor::CancelFlag>,
+    op: Arc<kura_engine::monitor::CancelFlag>,
+}
+
+impl Monitor for CombinedCancel {
+    fn canceled(&self) -> bool {
+        self.session.canceled() || self.op.canceled()
+    }
+}
+
+/// `Editor::ml_cancel` の実行中スロットを確実に解放するガード。
+struct MlCancelGuard<'a> {
+    editor: &'a Editor,
+}
+
+impl Drop for MlCancelGuard<'_> {
+    fn drop(&mut self) {
+        let mut slot = self
+            .editor
+            .ml_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = None;
+    }
+}
+
+fn acquire_ml_slot(editor: &Editor) -> Result<(MlCancelGuard<'_>, CombinedCancel), Problem> {
+    let op_flag = Arc::new(kura_engine::monitor::CancelFlag::default());
+    {
+        let mut slot = editor
+            .ml_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return Err(Problem {
+                code: ProblemCode::Busy,
+                message: "機械学習の選択・背景削除を実行中です".into(),
+                issues: Vec::new(),
+            });
+        }
+        *slot = Some(op_flag.clone());
+    }
+    let mon = CombinedCancel {
+        session: editor.cancel.clone(),
+        op: op_flag,
+    };
+    Ok((MlCancelGuard { editor }, mon))
+}
+
+fn empty_message(generator: MlGenerator) -> String {
+    match generator {
+        MlGenerator::Foreground => "被写体が見つかりませんでした".into(),
+        MlGenerator::Person => "人物が見つかりませんでした".into(),
+    }
+}
+
+fn invalid_err(msg: impl Into<String>) -> EditorError {
+    EditorError::Invalid {
+        message: msg.into(),
+        issues: Vec::new(),
+    }
+}
+
+fn worker_err_to_editor(err: MlWorkerError) -> EditorError {
+    match err {
+        MlWorkerError::Busy(m) => EditorError::Busy(m),
+        MlWorkerError::Canceled => EditorError::Canceled,
+        MlWorkerError::MemoryLimit(m) | MlWorkerError::Limit(m) => EditorError::TooLarge(m),
+        MlWorkerError::Unsupported(m)
+        | MlWorkerError::Timeout(m)
+        | MlWorkerError::Unavailable(m)
+        | MlWorkerError::Failed(m) => EditorError::Unavailable(m),
+        MlWorkerError::Invalid(m) => invalid_err(m),
+        MlWorkerError::Io(e) => EditorError::Unavailable(format!("入出力エラー: {e}")),
+    }
+}
+
+/// 実行中の ML 働き手（`--kura-ml-worker`）へ中止フラグを立てる（`edit_cancel_ml` の本体）。
+/// 該当セッションで実行中なら `true`、未実行またはセッション不在なら `false` を返す。
+pub fn cancel_ml(env: &EditorEnv<'_>, session: &str) -> bool {
+    let Ok(editor) = editor_of(env, session) else {
+        return false;
+    };
+    let slot = editor
+        .ml_cancel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(flag) = slot.as_ref() {
+        flag.cancel();
+        true
+    } else {
+        false
+    }
+}
+
+/// Phase 1 で抽出した推論入力のスナップショット。
+struct PreparedMlInput {
+    image: Arc<Image>,
+    input_digest: [u8; 32],
+    input_key: [u8; 32],
+    params_json: String,
+    color_space: MlColorSpace,
+    target_w: u32,
+    target_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    body_offset: IPoint,
+    /// レイヤーの本体領域が目標キャンバス `[0, canvas_w) × [0, canvas_h)` と完全に非交差か。
+    completely_outside: bool,
+}
+
+/// Phase 2〜3（`State` 錠の外）で解決・復号した登録済み ML マスク素材の実体。
+struct ResolvedMaskReady {
+    hit: MlAssetHit,
+    decoded_val: Value,
+    decoded_stamp: kura_engine::codec::DecodeStamp,
+    lease: Lease,
+}
+
+/// Phase 2〜3（`State` 錠の外）で解決・復号した登録済み ML マスク素材。
+enum ResolvedMask {
+    Ready(Box<ResolvedMaskReady>),
+    Empty,
+    Canceled,
+    Superseded,
+}
+
+/// 作業色空間と画像の ICC から働き手へ渡す [`MlColorSpace`] を決める（docs/editing.md §26.1）。
+fn resolve_ml_color_space(working: Option<WorkingColorSpace>, img: &Image) -> MlColorSpace {
+    match working {
+        Some(WorkingColorSpace::DisplayP3) => MlColorSpace::DisplayP3,
+        Some(WorkingColorSpace::Srgb) => MlColorSpace::Srgb,
+        None => {
+            if img
+                .meta
+                .icc
+                .as_deref()
+                .is_some_and(|b| icc::is_display_p3(b))
+            {
+                MlColorSpace::DisplayP3
+            } else {
+                MlColorSpace::Srgb
+            }
+        }
+    }
+}
+
+/// 推論入力寸法とキャンバス寸法が M26 範囲内か検証する。
+fn check_ml_dims(w: u64, h: u64, label: &str) -> Result<(u32, u32), EditorError> {
+    if w == 0 || h == 0 {
+        return Err(invalid_err(format!("{label}の大きさが 0 です")));
+    }
+    if w > MAX_ML_SIDE || h > MAX_ML_SIDE || w.saturating_mul(h) > MAX_ML_PIXELS {
+        return Err(EditorError::TooLarge(format!(
+            "{label}が大きすぎます（{w}×{h} px。上限は一辺 {MAX_ML_SIDE} px・64MP です）"
+        )));
+    }
+    let w32 = u32::try_from(w).map_err(|_| EditorError::TooLarge("画像が大きすぎます".into()))?;
+    let h32 = u32::try_from(h).map_err(|_| EditorError::TooLarge("画像が大きすぎます".into()))?;
+    Ok((w32, h32))
+}
+
+/// 正規 `params_json` を算出する（全画面 `(0, 0)` 同寸法時は `"{}"` で選択と 100% キャッシュ共有）。
+fn canonical_params_json(
+    target_w: u32,
+    target_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    body_offset: IPoint,
+) -> String {
+    if body_offset == (IPoint { x: 0, y: 0 }) && target_w == canvas_w && target_h == canvas_h {
+        "{}".to_string()
+    } else {
+        format!(
+            "{{\"canvas\":[{canvas_w},{canvas_h}],\"offset\":[{},{}]}}",
+            body_offset.x, body_offset.y
+        )
+    }
+}
+
+/// レイヤー本体 `[body_offset, body_offset + (tw, th))` が `[0, cw) × [0, ch)` と 1 画素以上交差するか。
+fn intersects_canvas(
+    target_w: u32,
+    target_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    body_offset: IPoint,
+) -> bool {
+    let x0 = body_offset.x.max(0);
+    let y0 = body_offset.y.max(0);
+    let x1 = body_offset
+        .x
+        .saturating_add(i64::from(target_w))
+        .min(i64::from(canvas_w));
+    let y1 = body_offset
+        .y
+        .saturating_add(i64::from(target_h))
+        .min(i64::from(canvas_h));
+    x1 > x0 && y1 > y0
+}
+
+/// 指定スナップショットの任意ポートを等倍（段 0）で描画して `Arc<Image>` と正規 `input_digest` を得る。
+fn render_port_level0(
+    editor: &Editor,
+    st: &mut State,
+    snap: &kura_engine::session::Snapshot,
+    port: PortRef,
+    mon: &dyn Monitor,
+) -> Result<(Arc<Image>, [u8; 32]), EditorError> {
+    let port_plan = compile_port_plan(editor, st, snap, port)
+        .map_err(|e| EditorError::from_engine("推論用の入力計画を作れません", e))?;
+    let all_inputs = st.fingerprinted_inputs_for(snap);
+    let lp_inputs = plan_inputs(&port_plan, &all_inputs);
+    let spec = EstimateSpec::new(0).all_inputs(&port_plan, Source::Held);
+    if let Err(e) = editor.runtime.admit_preview(
+        &port_plan,
+        spec.clone(),
+        &lp_inputs,
+        &mut st.cache,
+        &mut st.lease,
+    ) {
+        return Err(admit_err(editor, &port_plan, spec, st, e));
+    }
+    let rendered = editor.runtime.preview(|e| {
+        e.render_cached(
+            &port_plan,
+            &lp_inputs,
+            &mut st.cache,
+            &RenderOptions {
+                digests: false,
+                ..RenderOptions::default()
+            },
+            mon,
+        )
+    });
+    settle(st);
+    let out = rendered
+        .map_err(|e| EditorError::from_engine("推論用の入力画像を描けません", e))?
+        .outputs
+        .into_iter()
+        .find(|o| o.id == st.output)
+        .ok_or_else(|| EditorError::Failed("推論用の出力がありません".into()))?;
+    let digest = out
+        .value
+        .digest()
+        .map_err(|e| EditorError::from_engine("入力画像の指紋を計算できません", e))?;
+    let Value::Image(img) = out.value else {
+        return Err(invalid_err(
+            "機械学習の選択・背景削除は 1 枚の静止画にだけ使えます",
+        ));
+    };
+    Ok((img, digest.0))
+}
+
+/// 任意の 9 画素形式 [`Image`] を、Swift／Apple Vision 受け渡し用の乗算済み `Rgba8`
+/// （行詰め `w * h * 4` バイト、`r' = round(r * a / 255)`）へ変換する（docs/editing.md §26.1）。
+fn image_to_premultiplied_rgba8(img: &Image) -> Result<Vec<u8>, EditorError> {
+    let w = img.px.width();
+    let h = img.px.height();
+    let total = usize::try_from(u64::from(w) * u64::from(h) * 4)
+        .map_err(|_| EditorError::TooLarge("入力画像が大きすぎます".into()))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| EditorError::TooLarge("入力画像用のメモリを確保できません".into()))?;
+    out.resize(total, 0);
+    let fmt = img.px.format();
+    let palette = img.px.palette().map(|p| p.colors.as_slice());
+    let w_usize = w as usize;
+    for ty in 0..img.px.tiles_y() {
+        for tx in 0..img.px.tiles_x() {
+            let rect = img.px.tile_rect(tx, ty);
+            let bytes = img.px.tile(tx, ty);
+            let tw = rect.w as usize;
+            let ox = rect.x as usize;
+            let oy = rect.y as usize;
+            let mut idx = 0usize;
+            for_each_rgba8_key(fmt, palette, bytes, |key| {
+                let [r, g, b, a] = key.to_be_bytes();
+                let lx = idx % tw;
+                let ly = idx / tw;
+                idx += 1;
+                let dst = ((oy + ly) * w_usize + (ox + lx)) * 4;
+                if a == 255 {
+                    out[dst] = r;
+                    out[dst + 1] = g;
+                    out[dst + 2] = b;
+                    out[dst + 3] = 255;
+                } else if a > 0 {
+                    let a16 = u16::from(a);
+                    out[dst] = ((u16::from(r) * a16 + 127) / 255) as u8;
+                    out[dst + 1] = ((u16::from(g) * a16 + 127) / 255) as u8;
+                    out[dst + 2] = ((u16::from(b) * a16 + 127) / 255) as u8;
+                    out[dst + 3] = a;
+                }
+                true
+            })
+            .map_err(|e| EditorError::from_engine("入力画像を RGBA8 へ変換できません", e))?;
+        }
+    }
+    Ok(out)
+}
+
+/// 推論マスク（`target_w × target_h` の `Gray8` PNG）を、`body_offset` 基準で目標キャンバス
+/// `(canvas_w × canvas_h)` の `Gray8` PNG へ交差クリップ埋込する（docs/editing.md §26.4）。
+/// 交差領域に非ゼロ画素が 1 つも無ければ `Ok(None)`（未検出扱い）を返す。
+fn embed_mask_png_to_canvas(
+    editor: &Editor,
+    worker_png: &[u8],
+    target: (u32, u32),
+    canvas: (u32, u32),
+    body_offset: IPoint,
+    mon: &dyn Monitor,
+) -> Result<Option<Vec<u8>>, EditorError> {
+    let (target_w, target_h) = target;
+    let (canvas_w, canvas_h) = canvas;
+    if body_offset == (IPoint { x: 0, y: 0 }) && target_w == canvas_w && target_h == canvas_h {
+        return Ok(Some(worker_png.to_vec()));
+    }
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    let (decoded, _) = editor
+        .runtime
+        .preview(|_| {
+            editor.codecs.decode(
+                &mut Cursor::new(worker_png),
+                "png",
+                &DecodeOptions::default(),
+                &limits,
+                mon,
+            )
+        })
+        .map_err(|e| EditorError::from_engine("生成されたマスク PNG を読めません", e))?;
+    let Value::Image(src_img) = decoded else {
+        return Err(EditorError::Failed(
+            "生成されたマスク PNG が画像ではありません".into(),
+        ));
+    };
+    if src_img.px.format() != PixelFormat::Gray8
+        || src_img.px.width() != target_w
+        || src_img.px.height() != target_h
+    {
+        return Err(EditorError::Failed(format!(
+            "生成されたマスクの形式・大きさが合いません（{:?} {}×{}）",
+            src_img.px.format(),
+            src_img.px.width(),
+            src_img.px.height()
+        )));
+    }
+    let total = usize::try_from(u64::from(canvas_w) * u64::from(canvas_h))
+        .map_err(|_| EditorError::TooLarge("マスクが大きすぎます".into()))?;
+    let mut canvas_buf = Vec::new();
+    canvas_buf
+        .try_reserve_exact(total)
+        .map_err(|_| EditorError::TooLarge("マスク用のメモリを確保できません".into()))?;
+    canvas_buf.resize(total, 0);
+
+    let dst_x0 = body_offset.x.max(0).min(i64::from(canvas_w)) as u32;
+    let dst_y0 = body_offset.y.max(0).min(i64::from(canvas_h)) as u32;
+    let dst_x1 = body_offset
+        .x
+        .saturating_add(i64::from(target_w))
+        .max(0)
+        .min(i64::from(canvas_w)) as u32;
+    let dst_y1 = body_offset
+        .y
+        .saturating_add(i64::from(target_h))
+        .max(0)
+        .min(i64::from(canvas_h)) as u32;
+    if dst_x1 <= dst_x0 || dst_y1 <= dst_y0 {
+        return Ok(None);
+    }
+
+    let cw_usize = canvas_w as usize;
+    let mut non_zero = 0u64;
+    for ty in 0..src_img.px.tiles_y() {
+        for tx in 0..src_img.px.tiles_x() {
+            let rect = src_img.px.tile_rect(tx, ty);
+            let tile_x0 = body_offset.x.saturating_add(rect.x);
+            let tile_y0 = body_offset.y.saturating_add(rect.y);
+            let tile_x1 = tile_x0.saturating_add(i64::from(rect.w));
+            let tile_y1 = tile_y0.saturating_add(i64::from(rect.h));
+            let ix0 = tile_x0.max(i64::from(dst_x0));
+            let iy0 = tile_y0.max(i64::from(dst_y0));
+            let ix1 = tile_x1.min(i64::from(dst_x1));
+            let iy1 = tile_y1.min(i64::from(dst_y1));
+            if ix1 <= ix0 || iy1 <= iy0 {
+                continue;
+            }
+            let bytes = src_img.px.tile(tx, ty);
+            let tw = rect.w as usize;
+            for dy in iy0..iy1 {
+                let sy = (dy - tile_y0) as usize;
+                let sx0 = (ix0 - tile_x0) as usize;
+                let copy_len = (ix1 - ix0) as usize;
+                let src_row = &bytes[sy * tw + sx0..sy * tw + sx0 + copy_len];
+                let dst_start = (dy as usize) * cw_usize + (ix0 as usize);
+                for (i, &v) in src_row.iter().enumerate() {
+                    if v > 0 {
+                        canvas_buf[dst_start + i] = v;
+                        non_zero += 1;
+                    }
+                }
+            }
+        }
+    }
+    if non_zero == 0 {
+        return Ok(None);
+    }
+    drop(src_img);
+
+    let encoded = editor
+        .runtime
+        .preview(|_| -> Result<Vec<u8>, EngineError> {
+            let px = Raster::from_rows(canvas_w, canvas_h, PixelFormat::Gray8, None, &canvas_buf)?;
+            // 符号化前に行バッファを即解放して同時確保ピークを抑える
+            drop(canvas_buf);
+            let val = Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }));
+            Ok(editor.codecs.encode_bytes(&val, "png", &json!({}), mon)?.0)
+        })
+        .map_err(|e| EditorError::from_engine("埋込マスクを PNG へ符号化できません", e))?;
+    Ok(Some(encoded))
+}
+
+/// 親側 NFR-17 予算枠（`Class::Interactive`）を確保する。初回 `Ok(None)` 時は追い出し可能な
+/// エディタキャッシュを 1 回だけ解放して再試行する。
+fn acquire_ml_budget(editor: &Editor, bytes: u64) -> Result<Lease, EditorError> {
+    let budget = editor.runtime.budget();
+    match budget.try_acquire(bytes, Class::Interactive) {
+        Ok(Some(lease)) => return Ok(lease),
+        Ok(None) => {}
+        Err(e) => {
+            return Err(EditorError::TooLarge(format!(
+                "機械学習マスク生成のメモリ予算を超えます：{e}"
+            )));
+        }
+    }
+    // 追い出し可能なキャッシュを 1 回だけ縮めてから再試行する（State 錠は短時間のみ）
+    {
+        let mut guard = editor.lock_state();
+        if let Some(st) = guard.as_mut() {
+            editor.evict_reclaimable_caches(st, None, true);
+        }
+    }
+    match budget.try_acquire(bytes, Class::Interactive) {
+        Ok(Some(lease)) => Ok(lease),
+        Ok(None) => Err(EditorError::Busy(
+            "メモリ予算が混み合っているため機械学習マスクを生成できません".into(),
+        )),
+        Err(e) => Err(EditorError::TooLarge(format!(
+            "機械学習マスク生成のメモリ予算を超えます：{e}"
+        ))),
+    }
+}
+
+/// PNG バイト列をエディタ標準デコーダで復号する（`open`・`save`・`layers/merge` と 1 ビット同一の `DecodeStamp`）。
+fn decode_mask_png(
+    editor: &Editor,
+    png_bytes: &[u8],
+    mon: &dyn Monitor,
+) -> Result<(Value, kura_engine::codec::DecodeStamp), EditorError> {
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    editor
+        .runtime
+        .preview(|_| {
+            editor.codecs.decode(
+                &mut Cursor::new(png_bytes),
+                "png",
+                &DecodeOptions::default(),
+                &limits,
+                mon,
+            )
+        })
+        .map_err(|e| EditorError::from_engine("ML マスク PNG を読み込めません", e))
+}
+
+/// Phase 2〜3 共通本体（`State` 錠を保持しない状態で呼ぶこと）：
+/// 1. `edit_ml_assets` キャッシュ照合（ヒット時はワーカー起動 0 回・復号のみ）
+/// 2. ミス時は `MemoryBudget` 事前予約 → 乗算済み `Rgba8` 変換 → `input` 画像解放 → `provider.generate_mask` →
+///    必要なら `(canvas_w, canvas_h)` 埋込 → `pre_register_check()` で登録前競合検査 → `ml_assets::register_png` → 復号。
+fn resolve_or_generate_mask<F>(
+    editor: &Editor,
+    provider: Option<Arc<dyn MlMaskProvider>>,
+    generator: MlGenerator,
+    prepared: PreparedMlInput,
+    mon: &CombinedCancel,
+    pre_register_check: F,
+) -> Result<ResolvedMask, EditorError>
+where
+    F: Fn() -> Result<bool, EditorError>,
+{
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if prepared.completely_outside {
+        return Ok(ResolvedMask::Empty);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State 錠は非保持）
+    if let Some(hit) = ml_assets::lookup_cached(
+        &editor.library,
+        &prepared.input_digest,
+        generator.as_str(),
+        &prepared.params_json,
+        &prepared.input_key,
+    )? {
+        if mon.canceled() {
+            drop(hit.pin);
+            return Ok(ResolvedMask::Canceled);
+        }
+        // キャッシュヒット時はワーカー不要・元画像参照も即解放する
+        let canvas_bytes =
+            u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
+        drop(prepared.image);
+        let lease = match acquire_ml_budget(editor, canvas_bytes) {
+            Ok(l) => l,
+            Err(err) => {
+                drop(hit.pin);
+                return Err(err);
+            }
+        };
+        let path = editor
+            .library
+            .layout()
+            .content_path(&hit.record.hash, &hit.record.ext);
+        let png_bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                drop(lease);
+                drop(hit.pin);
+                return Err(EditorError::Failed(format!(
+                    "キャッシュ済み ML マスクを読み込めません: {err}"
+                )));
+            }
+        };
+        let (decoded_val, decoded_stamp) = match decode_mask_png(editor, &png_bytes, mon) {
+            Ok(pair) => pair,
+            Err(err) => {
+                drop(lease);
+                drop(hit.pin);
+                if matches!(err, EditorError::Canceled) || mon.canceled() {
+                    return Ok(ResolvedMask::Canceled);
+                }
+                return Err(err);
+            }
+        };
+        return Ok(ResolvedMask::Ready(Box::new(ResolvedMaskReady {
+            hit,
+            decoded_val,
+            decoded_stamp,
+            lease,
+        })));
+    }
+
+    // 2. キャッシュミス：働き手提供元と親側 NFR-17 ピーク枠を確保してから起動する
+    let Some(provider) = provider else {
+        return Err(EditorError::Unavailable(
+            "この環境では機械学習のマスク生成に対応していません".into(),
+        ));
+    };
+    let needs_embed = prepared.body_offset != IPoint { x: 0, y: 0 }
+        || prepared.target_w != prepared.canvas_w
+        || prepared.target_h != prepared.canvas_h;
+    let target_pixels = u64::from(prepared.target_w).saturating_mul(u64::from(prepared.target_h));
+    let canvas_pixels = u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
+    let peak_bytes = if needs_embed {
+        // 推論段階（乗算済み RGBA8 + 出力 PNG 復号）と、埋込符号化段階（大キャンバス canvas_buf + Raster + PNG 出力余裕）の
+        // 同時確保ピークの大きい方を保守的に予約する（大キャンバス上の小配置レイヤーでも実ピークを下回らない）。
+        let worker_phase_peak = target_pixels
+            .saturating_mul(4)
+            .saturating_add(target_pixels);
+        let embed_phase_peak = canvas_pixels
+            .saturating_mul(2)
+            .saturating_add(target_pixels.max(canvas_pixels / 2))
+            .saturating_add(64 * 1024);
+        worker_phase_peak.max(embed_phase_peak)
+    } else {
+        target_pixels
+            .saturating_mul(4)
+            .saturating_add(canvas_pixels)
+    };
+    let lease = acquire_ml_budget(editor, peak_bytes)?;
+
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+
+    let rgba_premultiplied = image_to_premultiplied_rgba8(&prepared.image)?;
+    // 変換直後に描画済み元画像ハンドルを解放してピーク実メモリを抑える
+    drop(prepared.image);
+
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+
+    let req = MlMaskRequest {
+        generator,
+        color_space: prepared.color_space,
+        width: prepared.target_w,
+        height: prepared.target_h,
+        rgba_premultiplied,
+        staging_dir: editor.library.layout().staging_dir(),
+    };
+    let generated = match provider.generate_mask(req, mon) {
+        Ok(MlMaskOutcome::Generated(g)) => g,
+        Ok(MlMaskOutcome::Empty) => return Ok(ResolvedMask::Empty),
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
+        Err(err) => {
+            if mon.canceled() {
+                return Ok(ResolvedMask::Canceled);
+            }
+            return Err(worker_err_to_editor(err));
+        }
+    };
+
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+
+    let final_png = match embed_mask_png_to_canvas(
+        editor,
+        &generated.png_bytes,
+        (prepared.target_w, prepared.target_h),
+        (prepared.canvas_w, prepared.canvas_h),
+        prepared.body_offset,
+        mon,
+    )? {
+        Some(bytes) => bytes,
+        None => return Ok(ResolvedMask::Empty),
+    };
+
+    // 登録前競合検査：待機中にキャンセルまたは文書・選択・対象の変化があれば DB・blobs を 1 バイトも書かずに即破棄する
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    // 出力 PNG を事前復号（予算 lease 保持下）
+    let (decoded_val, decoded_stamp) = match decode_mask_png(editor, &final_png, mon) {
+        Ok(pair) => pair,
+        Err(err) if matches!(err, EditorError::Canceled) || mon.canceled() => {
+            return Ok(ResolvedMask::Canceled);
+        }
+        Err(err) => return Err(err),
+    };
+
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    // 台帳登録（Pin-before-commit：State 錠非保持下）
+    let hit = ml_assets::register_png(
+        &editor.library,
+        &final_png,
+        &NewMlAsset {
+            generator: generator.as_str(),
+            params_json: &prepared.params_json,
+            input_digest: prepared.input_digest,
+            input_key: prepared.input_key,
+            os_version: &generated.os_version,
+            compute_device: &generated.compute_device,
+        },
+    )?;
+
+    #[cfg(test)]
+    fire_test_after_register_png_hook();
+
+    Ok(ResolvedMask::Ready(Box::new(ResolvedMaskReady {
+        hit,
+        decoded_val,
+        decoded_stamp,
+        lease,
+    })))
+}
+
+/// Phase 4 の失敗・競合時に `State` 錠を解放した**外**で `BlobPin` を drop し、
+/// 未参照となった新規登録 ML 素材を即座に回収する。
+fn discard_unused_pin(library: &crate::library::Library, pin: BlobPin) {
+    drop(pin);
+    if let Err(err) = ml_assets::sweep_unreferenced(library) {
+        tracing::warn!(%err, "未適用 ML 固定素材の回収に失敗しました");
+    }
+}
+
+/// Phase 4 共通：`fixed_pool` へ復号済みマスクを登録（未登録時のみ `register_fixed_external`）し、
+/// 呼び手側でロールバックできるよう `(opt_digest, inserted_into_pool)` を返す。
+fn ensure_mask_in_fixed_pool(
+    editor: &Editor,
+    st: &mut State,
+    hash: Digest,
+    blob_id: i64,
+    decoded_val: Value,
+    decoded_stamp: &kura_engine::codec::DecodeStamp,
+    lease: Lease,
+) -> Result<((Digest, [u8; 32]), bool), EditorError> {
+    let opt_digest = anchors::options_digest(&DecodeOptions::default())?;
+    let pool_key = (hash, opt_digest);
+    if st.fixed_pool.contains_key(&pool_key) {
+        drop(lease);
+        return Ok((pool_key, false));
+    }
+    let shape = decoded_val.shape();
+    let fp_input = FingerprintedInput::decoded(decoded_val, hash, decoded_stamp);
+    // ピーク予約 lease を直前に解放し、同じ復号値の枠を st.lease へ隙間・二重計上なしで引き継ぐ
+    drop(lease);
+    register_fixed_external(st, &editor.runtime, &fp_input.value)?;
+    st.fixed_pool.insert(
+        pool_key,
+        LoadedFixed {
+            input: fp_input,
+            shape,
+            blob_id,
+            format: "png",
+        },
+    );
+    Ok((pool_key, true))
+}
+
+fn rollback_fixed_pool_insert(
+    st: &mut State,
+    pool_key: (Digest, [u8; 32]),
+    inserted_into_pool: bool,
+) {
+    if inserted_into_pool && let Some(removed) = st.fixed_pool.remove(&pool_key) {
+        st.cache.unregister_external(&removed.input.value);
+        settle(st);
+    }
+}
+
+fn push_node(
+    g: &mut Graph,
+    op: &str,
+    v: u16,
+    inputs: Vec<PortRef>,
+    params: serde_json::Value,
+    meta: Option<NodeMeta>,
+) -> Result<NodeId, EditorError> {
+    let id = NodeId(g.next_id);
+    if id.0 >= MAX_USER_NODE_ID {
+        return Err(EditorError::TooLarge("ノードの ID を使い切りました".into()));
+    }
+    g.next_id = g.next_id.saturating_add(1);
+    g.nodes.push(Node {
+        id,
+        op: op.to_string(),
+        v,
+        params,
+        inputs,
+        seed: u64::from(id.0),
+        enabled: true,
+        meta,
+    });
+    Ok(id)
+}
+
+fn identity_refine_params_json() -> Result<serde_json::Value, EditorError> {
+    serde_json::to_value(RefineParams {
+        morph: 0,
+        feather: 0.0,
+        invert: false,
+    })
+    .map_err(|e| EditorError::Failed(format!("mask.refine の引数を直列化できません: {e}")))
+}
+
+fn default_blend_params_json() -> Result<serde_json::Value, EditorError> {
+    serde_json::to_value(BlendParams {
+        mode: LayerBlendMode::Normal,
+        composite: LayerComposite::Over,
+        opacity: 1.0,
+        offset: IPoint { x: 0, y: 0 },
+    })
+    .map_err(|e| EditorError::Failed(format!("layer.blend の引数を直列化できません: {e}")))
+}
+
+/// 1 コマ静止画エディタで被写体（`Foreground`）または人物（`Person`）を検出し、現在の選択範囲へ
+/// `combine` モードで合成する（`edit_ml_select` の本体。docs/editing.md §26.4）。
+pub fn ml_select(
+    env: &EditorEnv<'_>,
+    session: &str,
+    generator: MlGenerator,
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+) -> Result<MlSelectOutcome, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+        Ok(ok) => ok,
+        Err(problem) => return Ok(MlSelectOutcome::Failed(problem)),
+    };
+
+    // Phase 1: 短時間だけ State 錠を取り、対象検証・等倍描画・スナップショット採取を行う
+    let (prepared, snap_rev, snap_sel_seq, snap_full) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if mon.canceled() {
+            return Ok(MlSelectOutcome::Canceled);
+        }
+        if st.audio.is_some() {
+            return Ok(MlSelectOutcome::Failed(
+                invalid_err("音声のエディタでは機械学習の選択を使えません").problem(),
+            ));
+        }
+        let (full, _) = match require_single_image(st) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+        };
+        let (w32, h32) = match check_ml_dims(full.0, full.1, "キャンバス画像") {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+        };
+        let snap = st.session.current().clone();
+        let out_port = match snap.outputs().iter().find(|o| o.id == st.output) {
+            Some(o) => o.from,
+            None => {
+                return Ok(MlSelectOutcome::Failed(
+                    EditorError::Failed("文書に出力がありません".into()).problem(),
+                ));
+            }
+        };
+        let cur_plan_in = st.plan_inputs(&st.plan);
+        let fps = match editor
+            .runtime
+            .preview(|e| e.fingerprints(&st.plan, &cur_plan_in))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(MlSelectOutcome::Failed(
+                    EditorError::from_engine("出力指紋を計算できません", e).problem(),
+                ));
+            }
+        };
+        let Some(port_fp) = fps.port(out_port) else {
+            return Ok(MlSelectOutcome::Failed(
+                EditorError::Failed("出力ポートの指紋がありません".into()).problem(),
+            ));
+        };
+        let input_key = compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, full);
+        let (img, input_digest) = match render_port_level0(&editor, st, &snap, out_port, &mon) {
+            Ok(ok) => ok,
+            Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
+            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+        };
+        if img.px.width() != w32 || img.px.height() != h32 {
+            // Dim::AtMost 等で実寸が推論上限と異なる場合、実寸を再検証して input_key を実寸へ合わせる
+            let actual = (u64::from(img.px.width()), u64::from(img.px.height()));
+            let (aw, ah) = match check_ml_dims(actual.0, actual.1, "キャンバス画像") {
+                Ok(ok) => ok,
+                Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+            };
+            let actual_key = compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, actual);
+            let cs = resolve_ml_color_space(snap.working_color_space(), &img);
+            (
+                PreparedMlInput {
+                    image: img,
+                    input_digest,
+                    input_key: actual_key,
+                    params_json: "{}".to_string(),
+                    color_space: cs,
+                    target_w: aw,
+                    target_h: ah,
+                    canvas_w: aw,
+                    canvas_h: ah,
+                    body_offset: IPoint { x: 0, y: 0 },
+                    completely_outside: false,
+                },
+                st.session.rev(),
+                st.selection.change_seq(),
+                actual,
+            )
+        } else {
+            let cs = resolve_ml_color_space(snap.working_color_space(), &img);
+            (
+                PreparedMlInput {
+                    image: img,
+                    input_digest,
+                    input_key,
+                    params_json: "{}".to_string(),
+                    color_space: cs,
+                    target_w: w32,
+                    target_h: h32,
+                    canvas_w: w32,
+                    canvas_h: h32,
+                    body_offset: IPoint { x: 0, y: 0 },
+                    completely_outside: false,
+                },
+                st.session.rev(),
+                st.selection.change_seq(),
+                full,
+            )
+        }
+    };
+
+    let check_select_fresh = |st: &State| -> bool {
+        if st.session.rev() != snap_rev || st.selection.change_seq() != snap_sel_seq {
+            return false;
+        }
+        matches!(require_single_image(st), Ok((full, _)) if full == snap_full)
+    };
+
+    // Phase 2〜3: State 錠の外でキャッシュ照合・ワーカー推論・台帳登録を実行
+    let provider = env.engine.ml_mask_provider();
+    let resolved =
+        match resolve_or_generate_mask(&editor, provider, generator, prepared, &mon, || {
+            let guard = editor.lock_state();
+            let Some(st) = guard.as_ref() else {
+                return Ok(false);
+            };
+            Ok(check_select_fresh(st))
+        }) {
+            Ok(r) => r,
+            Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
+            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+        };
+
+    let (hit, decoded_val, decoded_stamp, lease) = match resolved {
+        ResolvedMask::Ready(ready) => (
+            ready.hit,
+            ready.decoded_val,
+            ready.decoded_stamp,
+            ready.lease,
+        ),
+        ResolvedMask::Empty => {
+            return Ok(MlSelectOutcome::Empty {
+                message: empty_message(generator),
+            });
+        }
+        ResolvedMask::Canceled => return Ok(MlSelectOutcome::Canceled),
+        ResolvedMask::Superseded => return Ok(MlSelectOutcome::Superseded),
+    };
+
+    // Phase 4: State 錠を再取得して最終整合確認 → fixed_pool & ml_pins 登録 → 選択範囲へ合成
+    let mut redundant_pins: Vec<BlobPin> = Vec::new();
+    let mut unused_pin: Option<BlobPin> = None;
+    let mut evicted_pins: Vec<BlobPin> = Vec::new();
+    let outcome = {
+        let mut guard = editor.lock_state();
+        if mon.canceled() {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlSelectOutcome::Canceled)
+        } else if let Some(st) = guard.as_mut() {
+            if !check_select_fresh(st) {
+                drop(lease);
+                unused_pin = Some(hit.pin);
+                Ok(MlSelectOutcome::Superseded)
+            } else {
+                let hash = Digest(hit.record.hash);
+                let sel_ticket = editor.selection_latest.issue(editor.cancel.clone());
+                editor.selection_latest.supersede(sel_ticket.generation());
+                match ensure_mask_in_fixed_pool(
+                    &editor,
+                    st,
+                    hash,
+                    hit.record.blob_id,
+                    decoded_val,
+                    &decoded_stamp,
+                    lease,
+                ) {
+                    Ok((pool_key, inserted_into_pool)) => {
+                        match apply_fixed_mask_selection(&editor, st, hash, combine, vp, &mon) {
+                            Ok(summary) => {
+                                if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                    redundant_pins.push(old);
+                                }
+                                st.had_ml_activity = true;
+                                st.ml_remembered_hash_generators
+                                    .insert(hash, generator.as_str().to_string());
+                                st.ml_meta_cache.clear();
+                                evicted_pins = sync_ml_pins(st);
+                                Ok(MlSelectOutcome::Applied(Box::new(summary)))
+                            }
+                            Err(err) => {
+                                rollback_fixed_pool_insert(st, pool_key, inserted_into_pool);
+                                unused_pin = Some(hit.pin);
+                                if matches!(err, EditorError::Canceled) || mon.canceled() {
+                                    Ok(MlSelectOutcome::Canceled)
+                                } else {
+                                    Ok(MlSelectOutcome::Failed(err.problem()))
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        unused_pin = Some(hit.pin);
+                        Ok(MlSelectOutcome::Failed(err.problem()))
+                    }
+                }
+            }
+        } else {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlSelectOutcome::Canceled)
+        }
+    };
+    drop(redundant_pins);
+    if let Some(pin) = unused_pin {
+        discard_unused_pin(&editor.library, pin);
+    }
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    outcome
+}
+
+/// Phase 1 の `ml_remove_background` 用スナップショット検証情報。
+#[derive(Debug, Clone)]
+enum RemoveBgVerify {
+    Background {
+        root_input: PortRef,
+        root_chain_entry: PortRef,
+        blank_fmt: PixelFormat,
+        canvas_w: u32,
+        canvas_h: u32,
+        input_key: [u8; 32],
+    },
+    Layer {
+        layer_id: NodeId,
+        kind: LayerKind,
+        input_key: [u8; 32],
+    },
+}
+
+fn compile_head_plan(
+    editor: &Editor,
+    st: &State,
+    head: &kura_engine::session::Snapshot,
+) -> Result<(kura_engine::Plan, BTreeMap<InputId, kura_engine::Shape>), EditorError> {
+    let head_shapes = st.shapes_for(head);
+    let plan = if st.plan_rev == st.session.head_rev() {
+        st.plan.clone()
+    } else {
+        editor
+            .runtime
+            .preview(|e| e.compile_snapshot(head, &head_shapes, Some(&st.plan)))
+            .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
+    };
+    Ok((plan, head_shapes))
+}
+
+fn verify_remove_bg_still_fresh(
+    editor: &Editor,
+    st: &State,
+    snap_rev: Rev,
+    snap_head_rev: Rev,
+    verify: &RemoveBgVerify,
+) -> bool {
+    if st.session.rev() != snap_rev || st.session.head_rev() != snap_head_rev || st.needs_reopen {
+        return false;
+    }
+    let head = st.session.head();
+    let g = head.to_graph();
+    let Some(parsed) = parse_graph(&g, st.output) else {
+        return false;
+    };
+    let Ok((head_plan, head_shapes)) = compile_head_plan(editor, st, head) else {
+        return false;
+    };
+    let head_inputs = st.fingerprinted_inputs_for(head);
+    let plan_in = plan_inputs(&head_plan, &head_inputs);
+    let Ok(fps) = editor
+        .runtime
+        .preview(|e| e.fingerprints(&head_plan, &plan_in))
+    else {
+        return false;
+    };
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    match verify {
+        RemoveBgVerify::Background {
+            root_input,
+            root_chain_entry,
+            canvas_w,
+            canvas_h,
+            input_key,
+            ..
+        } => {
+            if parsed.root_input != *root_input || parsed.root_chain_entry != *root_chain_entry {
+                return false;
+            }
+            let Some(fp) = fps.port(parsed.root_chain_entry) else {
+                return false;
+            };
+            compute_ml_input_key(
+                fp,
+                IPoint { x: 0, y: 0 },
+                (u64::from(*canvas_w), u64::from(*canvas_h)),
+            ) == *input_key
+        }
+        RemoveBgVerify::Layer {
+            layer_id,
+            kind,
+            input_key,
+        } => {
+            let Some(layer) = parsed.layer(*layer_id) else {
+                return false;
+            };
+            if layer.kind != *kind
+                || layer.selection_transform
+                || parsed.is_effectively_locked(*layer_id)
+            {
+                return false;
+            }
+            let Some((in_port, body_offset, prev_dims)) =
+                layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
+            else {
+                return false;
+            };
+            let Some(fp) = fps.port(in_port) else {
+                return false;
+            };
+            compute_ml_input_key(fp, body_offset, prev_dims) == *input_key
+        }
+    }
+}
+
+/// 対象（背景または `Image`・`Pixel`・`IsolatedGroup` レイヤー）へ `vision.foreground/1` による
+/// 非破壊レイヤーマスクを 1 手で適用する（`edit_ml_remove_background` の本体。docs/editing.md §26.4）。
+pub fn ml_remove_background(
+    env: &EditorEnv<'_>,
+    session: &str,
+    target: MlRemoveBgTarget,
+    vp: &Viewport,
+) -> Result<MlStepOutcome, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+        Ok(ok) => ok,
+        Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
+    };
+    let generator = MlGenerator::Foreground;
+
+    // Phase 1: State 錠内で対象検証・等倍入力描画・スナップショット採取
+    let (prepared, snap_rev, snap_head_rev, verify) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if mon.canceled() {
+            return Ok(MlStepOutcome::Canceled);
+        }
+        if st.audio.is_some() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("音声のエディタでは背景を削除できません").problem(),
+            ));
+        }
+        if st.needs_reopen {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
+                    .problem(),
+            ));
+        }
+        if let Err(e) = require_single_image(st) {
+            return Ok(MlStepOutcome::Failed(e.problem()));
+        }
+        let head = st.session.head().clone();
+        let g = head.to_graph();
+        let Some(parsed) = parse_graph(&g, st.output) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("この文書のレイヤー構造を解析できません").problem(),
+            ));
+        };
+        let (head_plan, head_shapes) = match compile_head_plan(&editor, st, &head) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let head_inputs = st.fingerprinted_inputs_for(&head);
+        let plan_in = plan_inputs(&head_plan, &head_inputs);
+        let fps = match editor
+            .runtime
+            .preview(|e| e.fingerprints(&head_plan, &plan_in))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(MlStepOutcome::Failed(
+                    EditorError::from_engine("構造指紋を計算できません", e).problem(),
+                ));
+            }
+        };
+        let limits = editor.runtime.preview(|e| e.limits().clone());
+
+        let (in_port, port_fp, body_offset, prev_dims, mut verify_template) = match target {
+            MlRemoveBgTarget::Background => {
+                if let PortRef::Node { id } = parsed.root_input
+                    && g.nodes.iter().any(|n| n.id == id && n.op == "image.blank")
+                {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err(
+                            "透明な背景からは背景を削除できません（対象のレイヤーを選んでください）",
+                        )
+                        .problem(),
+                    ));
+                }
+                let Some((rw, rh, rfmt)) = resolve_port_image_dims_and_fmt(
+                    &g,
+                    &head_plan,
+                    &head_shapes,
+                    &head_inputs,
+                    &limits,
+                    parsed.root_chain_entry,
+                ) else {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err("背景の大きさを解決できません").problem(),
+                    ));
+                };
+                let (cw, ch) = match check_ml_dims(rw, rh, "背景画像") {
+                    Ok(ok) => ok,
+                    Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+                };
+                let blank_fmt = if matches!(
+                    rfmt,
+                    PixelFormat::Rgb16
+                        | PixelFormat::Rgba16
+                        | PixelFormat::Gray16
+                        | PixelFormat::GrayA16
+                ) {
+                    PixelFormat::Rgba16
+                } else {
+                    PixelFormat::Rgba8
+                };
+                let Some(fp) = fps.port(parsed.root_chain_entry) else {
+                    return Ok(MlStepOutcome::Failed(
+                        EditorError::Failed("背景ポートの指紋がありません".into()).problem(),
+                    ));
+                };
+                let key = compute_ml_input_key(fp, IPoint { x: 0, y: 0 }, (rw, rh));
+                (
+                    parsed.root_chain_entry,
+                    fp,
+                    IPoint { x: 0, y: 0 },
+                    (rw, rh),
+                    RemoveBgVerify::Background {
+                        root_input: parsed.root_input,
+                        root_chain_entry: parsed.root_chain_entry,
+                        blank_fmt,
+                        canvas_w: cw,
+                        canvas_h: ch,
+                        input_key: key,
+                    },
+                )
+            }
+            MlRemoveBgTarget::Layer(layer_id) => {
+                let Some(layer) = parsed.layer(layer_id) else {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err("対象のレイヤーが見つかりません").problem(),
+                    ));
+                };
+                if parsed.is_effectively_locked(layer_id) {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err("ロックされたレイヤーには背景を削除を使えません").problem(),
+                    ));
+                }
+                if layer.selection_transform {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err("選択範囲の変形レイヤーには背景を削除を使えません").problem(),
+                    ));
+                }
+                match layer.kind {
+                    LayerKind::Image | LayerKind::Pixel | LayerKind::IsolatedGroup => {}
+                    LayerKind::Adjustment => {
+                        return Ok(MlStepOutcome::Failed(
+                            invalid_err("調整・効果レイヤーには背景を削除を使えません").problem(),
+                        ));
+                    }
+                    LayerKind::PassThroughGroup => {
+                        return Ok(MlStepOutcome::Failed(
+                            invalid_err(
+                                "通過グループには背景を削除を使えません（分離グループへ切り替えてください）",
+                            )
+                            .problem(),
+                        ));
+                    }
+                    LayerKind::Text => {
+                        return Ok(MlStepOutcome::Failed(
+                            invalid_err("文字レイヤーには背景を削除を使えません").problem(),
+                        ));
+                    }
+                    LayerKind::Shape => {
+                        return Ok(MlStepOutcome::Failed(
+                            invalid_err("図形レイヤーには背景を削除を使えません").problem(),
+                        ));
+                    }
+                }
+                let Some((in_port, body_offset, prev_dims)) =
+                    layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
+                else {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err("対象レイヤーの入力を解決できません").problem(),
+                    ));
+                };
+                let Some(fp) = fps.port(in_port) else {
+                    return Ok(MlStepOutcome::Failed(
+                        EditorError::Failed("対象レイヤーの指紋がありません".into()).problem(),
+                    ));
+                };
+                let key = compute_ml_input_key(fp, body_offset, prev_dims);
+                (
+                    in_port,
+                    fp,
+                    body_offset,
+                    prev_dims,
+                    RemoveBgVerify::Layer {
+                        layer_id,
+                        kind: layer.kind,
+                        input_key: key,
+                    },
+                )
+            }
+        };
+
+        let (mut cw, mut ch) = match check_ml_dims(prev_dims.0, prev_dims.1, "マスク対象キャンバス")
+        {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let Some((tw64, th64, _)) = resolve_port_image_dims_and_fmt(
+            &g,
+            &head_plan,
+            &head_shapes,
+            &head_inputs,
+            &limits,
+            in_port,
+        ) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("対象画像の大きさを解決できません").problem(),
+            ));
+        };
+        let (tw, th) = match check_ml_dims(tw64, th64, "対象画像") {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let completely_outside = !intersects_canvas(tw, th, cw, ch, body_offset);
+        let mut input_key = match &verify_template {
+            RemoveBgVerify::Background { input_key, .. }
+            | RemoveBgVerify::Layer { input_key, .. } => *input_key,
+        };
+        let (img, input_digest) = if completely_outside {
+            // 完全非交差時は描画もワーカー起動も不要（即 Empty へ）
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(generator),
+            });
+        } else {
+            match render_port_level0(&editor, st, &head, in_port, &mon) {
+                Ok(ok) => ok,
+                Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+                Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+            }
+        };
+        let actual_tw = img.px.width();
+        let actual_th = img.px.height();
+        let (actual_tw, actual_th) =
+            match check_ml_dims(u64::from(actual_tw), u64::from(actual_th), "対象画像") {
+                Ok(ok) => ok,
+                Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+            };
+        // `Dim::AtMost` 等で背景の実寸が推論寸法と異なる場合、`ml_select` と対称に
+        // `cw`/`ch`・`verify_template`・`input_key` を実寸へ同期する。
+        if let RemoveBgVerify::Background {
+            canvas_w,
+            canvas_h,
+            input_key: bg_key,
+            ..
+        } = &mut verify_template
+            && (actual_tw != cw || actual_th != ch)
+        {
+            cw = actual_tw;
+            ch = actual_th;
+            *canvas_w = actual_tw;
+            *canvas_h = actual_th;
+            let actual_key = compute_ml_input_key(
+                port_fp,
+                IPoint { x: 0, y: 0 },
+                (u64::from(actual_tw), u64::from(actual_th)),
+            );
+            *bg_key = actual_key;
+            input_key = actual_key;
+        }
+        let cs = resolve_ml_color_space(head.working_color_space(), &img);
+        let params_json = canonical_params_json(actual_tw, actual_th, cw, ch, body_offset);
+        let outside_actual = !intersects_canvas(actual_tw, actual_th, cw, ch, body_offset);
+        (
+            PreparedMlInput {
+                image: img,
+                input_digest,
+                input_key,
+                params_json,
+                color_space: cs,
+                target_w: actual_tw,
+                target_h: actual_th,
+                canvas_w: cw,
+                canvas_h: ch,
+                body_offset,
+                completely_outside: outside_actual,
+            },
+            st.session.rev(),
+            st.session.head_rev(),
+            verify_template,
+        )
+    };
+
+    // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
+    let provider = env.engine.ml_mask_provider();
+    let resolved =
+        match resolve_or_generate_mask(&editor, provider, generator, prepared, &mon, || {
+            let guard = editor.lock_state();
+            let Some(st) = guard.as_ref() else {
+                return Ok(false);
+            };
+            Ok(verify_remove_bg_still_fresh(
+                &editor,
+                st,
+                snap_rev,
+                snap_head_rev,
+                &verify,
+            ))
+        }) {
+            Ok(r) => r,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+
+    let (hit, decoded_val, decoded_stamp, lease) = match resolved {
+        ResolvedMask::Ready(ready) => (
+            ready.hit,
+            ready.decoded_val,
+            ready.decoded_stamp,
+            ready.lease,
+        ),
+        ResolvedMask::Empty => {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(generator),
+            });
+        }
+        ResolvedMask::Canceled => return Ok(MlStepOutcome::Canceled),
+        ResolvedMask::Superseded => return Ok(MlStepOutcome::Superseded),
+    };
+
+    // Phase 4: State 錠を再取得して最終検証 → 1 手グラフ適用 → 下書き即時反映 → 描画
+    let mut redundant_pins: Vec<BlobPin> = Vec::new();
+    let mut unused_pin: Option<BlobPin> = None;
+    let mut evicted_pins: Vec<BlobPin> = Vec::new();
+    let outcome = {
+        let mut guard = editor.lock_state();
+        if mon.canceled() {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        } else if let Some(st) = guard.as_mut() {
+            if !verify_remove_bg_still_fresh(&editor, st, snap_rev, snap_head_rev, &verify) {
+                drop(lease);
+                unused_pin = Some(hit.pin);
+                Ok(MlStepOutcome::Superseded)
+            } else {
+                let hash = Digest(hit.record.hash);
+                match ensure_mask_in_fixed_pool(
+                    &editor,
+                    st,
+                    hash,
+                    hit.record.blob_id,
+                    decoded_val,
+                    &decoded_stamp,
+                    lease,
+                ) {
+                    Ok((pool_key, inserted_into_pool)) => {
+                        let apply_res = apply_remove_bg_graph(&editor, st, hash, &verify);
+                        match apply_res {
+                            Ok((created_ids, target_layer_id)) => {
+                                if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                    redundant_pins.push(old);
+                                }
+                                st.had_ml_activity = true;
+                                st.ml_remembered_generators
+                                    .insert(target_layer_id, generator.as_str().to_string());
+                                st.ml_remembered_hash_generators
+                                    .insert(hash, generator.as_str().to_string());
+                                st.ml_meta_cache.clear();
+                                let ticket = editor.latest.issue(editor.cancel.clone());
+                                editor.latest.supersede(ticket.generation());
+                                let step_res = finish_ml_graph_step(
+                                    &editor,
+                                    env,
+                                    st,
+                                    created_ids,
+                                    vp,
+                                    &ticket,
+                                );
+                                evicted_pins = sync_ml_pins(st);
+                                // コミット＆下書きスケジュール完了後の描画失敗・セッション閉鎖は
+                                // 「無変更」を示す Ok(Canceled) へ丸めず Editor::run と同じく Err で伝播する
+                                step_res.map(|step_out| MlStepOutcome::Applied(Box::new(step_out)))
+                            }
+                            Err(err) => {
+                                rollback_fixed_pool_insert(st, pool_key, inserted_into_pool);
+                                unused_pin = Some(hit.pin);
+                                Ok(MlStepOutcome::Failed(err.problem()))
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        unused_pin = Some(hit.pin);
+                        Ok(MlStepOutcome::Failed(err.problem()))
+                    }
+                }
+            }
+        } else {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        }
+    };
+    drop(redundant_pins);
+    if let Some(pin) = unused_pin {
+        discard_unused_pin(&editor.library, pin);
+    }
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    outcome
+}
+
+/// `ml_remove_background` のグラフ 1 手書き換え本体（成功時は `(created_ids, マスク付きレイヤー ID)` を返す）。
+fn apply_remove_bg_graph(
+    editor: &Editor,
+    st: &mut State,
+    mask_hash: Digest,
+    verify: &RemoveBgVerify,
+) -> Result<(Vec<NodeId>, NodeId), EditorError> {
+    st.paint_stream = None;
+    let mut next_g = st.session.head().to_graph();
+    let parsed = parse_graph(&next_g, st.output)
+        .ok_or_else(|| invalid_err("この文書のレイヤー構造を解析できません"))?;
+    let mask_slot_id = ensure_fixed_slot_in_graph(&mut next_g, mask_hash)?;
+    let refine_id = push_node(
+        &mut next_g,
+        "mask.refine",
+        1,
+        vec![PortRef::Input { id: mask_slot_id }],
+        identity_refine_params_json()?,
+        None,
+    )?;
+
+    let (created_ids, target_layer_id) = match verify {
+        RemoveBgVerify::Background {
+            blank_fmt,
+            canvas_w,
+            canvas_h,
+            ..
+        } => {
+            let fmt_str = match blank_fmt {
+                PixelFormat::Rgba16 => "rgba16",
+                _ => "rgba8",
+            };
+            let blank_id = push_node(
+                &mut next_g,
+                "image.blank",
+                1,
+                Vec::new(),
+                json!({
+                    "width": canvas_w,
+                    "height": canvas_h,
+                    "format": fmt_str,
+                    "color": [0, 0, 0, 0],
+                }),
+                None,
+            )?;
+            let bg_blend_id = push_node(
+                &mut next_g,
+                "layer.blend",
+                2,
+                vec![
+                    PortRef::Node { id: blank_id },
+                    parsed.root_chain_entry,
+                    PortRef::Node { id: refine_id },
+                ],
+                default_blend_params_json()?,
+                Some(NodeMeta {
+                    name: Some("背景".to_string()),
+                    locked: false,
+                    role: Some(LayerRole::Image),
+                }),
+            )?;
+            splice_after_root_preamble(&mut next_g, &parsed, bg_blend_id)?;
+            (vec![bg_blend_id], bg_blend_id)
+        }
+        RemoveBgVerify::Layer { layer_id, .. } => {
+            let blend_node = next_g
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == *layer_id)
+                .ok_or_else(|| invalid_err("対象のレイヤーが見つかりません"))?;
+            if blend_node.op != "layer.blend" {
+                return Err(invalid_err("対象レイヤーへマスクを付けられません"));
+            }
+            if blend_node.inputs.len() >= 3 {
+                blend_node.inputs[2] = PortRef::Node { id: refine_id };
+            } else {
+                blend_node.inputs.push(PortRef::Node { id: refine_id });
+            }
+            (vec![refine_id], *layer_id)
+        }
+    };
+
+    prune_unreachable(&mut next_g, st.output);
+    next_g
+        .sort_dfs()
+        .map_err(|e| EditorError::from_engine("グラフを整列できません", e))?;
+
+    editor
+        .runtime
+        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: next_g }, CommitMode::Step))
+        .map_err(|e| EditorError::from_engine("背景を削除できません", e))?;
+    Ok((created_ids, target_layer_id))
+}
+
+/// Phase 1 の `ml_regenerate_mask` 用検証情報。
+#[derive(Debug, Clone)]
+struct RegenerateVerify {
+    layer_id: NodeId,
+    root: SingleMlMaskRoot,
+    input_key: [u8; 32],
+}
+
+fn verify_regenerate_still_fresh(
+    editor: &Editor,
+    st: &State,
+    snap_rev: Rev,
+    snap_head_rev: Rev,
+    verify: &RegenerateVerify,
+) -> bool {
+    if st.session.rev() != snap_rev || st.session.head_rev() != snap_head_rev || st.needs_reopen {
+        return false;
+    }
+    let head = st.session.head();
+    let g = head.to_graph();
+    let Some(parsed) = parse_graph(&g, st.output) else {
+        return false;
+    };
+    let Some(layer) = parsed.layer(verify.layer_id) else {
+        return false;
+    };
+    if parsed.is_effectively_locked(verify.layer_id) || layer.selection_transform {
+        return false;
+    }
+    if inspect_single_ml_mask_root(&g, layer) != Some(verify.root) {
+        return false;
+    }
+    let Ok((head_plan, head_shapes)) = compile_head_plan(editor, st, head) else {
+        return false;
+    };
+    let head_inputs = st.fingerprinted_inputs_for(head);
+    let plan_in = plan_inputs(&head_plan, &head_inputs);
+    let Ok(fps) = editor
+        .runtime
+        .preview(|e| e.fingerprints(&head_plan, &plan_in))
+    else {
+        return false;
+    };
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    let Some((in_port, body_offset, prev_dims)) =
+        layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
+    else {
+        return false;
+    };
+    let Some(fp) = fps.port(in_port) else {
+        return false;
+    };
+    compute_ml_input_key(fp, body_offset, prev_dims) == verify.input_key
+}
+
+/// 単一 ML 根を持つレイヤーマスクを同じ `generator` で現入力から再推論し、下流 `mask.paint`・
+/// `mask.refine` をすべて保ったまま根の `InputRole::Fixed` スロットのみを 1 手で差し替える
+/// （`edit_ml_regenerate_mask` の本体。docs/editing.md §26.4）。
+pub fn ml_regenerate_mask(
+    env: &EditorEnv<'_>,
+    session: &str,
+    layer_id: NodeId,
+    vp: &Viewport,
+) -> Result<MlStepOutcome, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+        Ok(ok) => ok,
+        Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
+    };
+
+    // Phase 1: State 錠内で単一 ML 根・生成器識別子・現入力描画・スナップショット採取
+    let (prepared, generator, snap_rev, snap_head_rev, verify) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if mon.canceled() {
+            return Ok(MlStepOutcome::Canceled);
+        }
+        if st.audio.is_some() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("音声のエディタではマスクを作り直せません").problem(),
+            ));
+        }
+        if st.needs_reopen {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
+                    .problem(),
+            ));
+        }
+        if let Err(e) = require_single_image(st) {
+            return Ok(MlStepOutcome::Failed(e.problem()));
+        }
+        let head = st.session.head().clone();
+        let g = head.to_graph();
+        let Some(parsed) = parse_graph(&g, st.output) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("この文書のレイヤー構造を解析できません").problem(),
+            ));
+        };
+        let Some(layer) = parsed.layer(layer_id) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("対象のレイヤーが見つかりません").problem(),
+            ));
+        };
+        if parsed.is_effectively_locked(layer_id) {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("ロックされたレイヤーのマスクは作り直せません").problem(),
+            ));
+        }
+        if layer.selection_transform {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("選択範囲の変形レイヤーのマスクは作り直せません").problem(),
+            ));
+        }
+        let Some(root) = inspect_single_ml_mask_root(&g, layer) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("単一の機械学習マスクではないため、マスクを作り直せません").problem(),
+            ));
+        };
+        let (head_plan, head_shapes) = match compile_head_plan(&editor, st, &head) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let head_inputs = st.fingerprinted_inputs_for(&head);
+        let plan_in = plan_inputs(&head_plan, &head_inputs);
+        let fps = match editor
+            .runtime
+            .preview(|e| e.fingerprints(&head_plan, &plan_in))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(MlStepOutcome::Failed(
+                    EditorError::from_engine("構造指紋を計算できません", e).problem(),
+                ));
+            }
+        };
+        let limits = editor.runtime.preview(|e| e.limits().clone());
+        let Some((in_port, body_offset, prev_dims)) =
+            layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
+        else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("対象レイヤーの入力を解決できません").problem(),
+            ));
+        };
+        let Some(fp) = fps.port(in_port) else {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Failed("対象レイヤーの指紋がありません".into()).problem(),
+            ));
+        };
+        let input_key = compute_ml_input_key(fp, body_offset, prev_dims);
+
+        let remembered = st
+            .ml_remembered_generators
+            .get(&layer_id)
+            .or_else(|| st.ml_remembered_hash_generators.get(&root.hash))
+            .cloned();
+        let resolved_gen = match editor.library.db().read(|c| {
+            ml_assets::resolve_generator_by_hash(c, &root.hash.0, &input_key, remembered.as_deref())
+        }) {
+            Ok(Some((g_str, _))) => g_str,
+            Ok(None) => {
+                return Ok(MlStepOutcome::Failed(
+                    invalid_err("機械学習で生成されたマスクではないため、マスクを作り直せません")
+                        .problem(),
+                ));
+            }
+            Err(e) => return Ok(MlStepOutcome::Failed(EditorError::from(e).problem())),
+        };
+        let Some(generator) = MlGenerator::parse(&resolved_gen) else {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Unavailable(format!(
+                    "この版では生成器 {resolved_gen} のマスクを作り直せません"
+                ))
+                .problem(),
+            ));
+        };
+
+        let (cw, ch) = match check_ml_dims(prev_dims.0, prev_dims.1, "マスク対象キャンバス")
+        {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let Some((tw64, th64, _)) = resolve_port_image_dims_and_fmt(
+            &g,
+            &head_plan,
+            &head_shapes,
+            &head_inputs,
+            &limits,
+            in_port,
+        ) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("対象画像の大きさを解決できません").problem(),
+            ));
+        };
+        let (tw, th) = match check_ml_dims(tw64, th64, "対象画像") {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        if !intersects_canvas(tw, th, cw, ch, body_offset) {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(generator),
+            });
+        }
+        let (img, input_digest) = match render_port_level0(&editor, st, &head, in_port, &mon) {
+            Ok(ok) => ok,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let (actual_tw, actual_th) = match check_ml_dims(
+            u64::from(img.px.width()),
+            u64::from(img.px.height()),
+            "対象画像",
+        ) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let cs = resolve_ml_color_space(head.working_color_space(), &img);
+        let params_json = canonical_params_json(actual_tw, actual_th, cw, ch, body_offset);
+        let outside_actual = !intersects_canvas(actual_tw, actual_th, cw, ch, body_offset);
+        (
+            PreparedMlInput {
+                image: img,
+                input_digest,
+                input_key,
+                params_json,
+                color_space: cs,
+                target_w: actual_tw,
+                target_h: actual_th,
+                canvas_w: cw,
+                canvas_h: ch,
+                body_offset,
+                completely_outside: outside_actual,
+            },
+            generator,
+            st.session.rev(),
+            st.session.head_rev(),
+            RegenerateVerify {
+                layer_id,
+                root,
+                input_key,
+            },
+        )
+    };
+
+    // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
+    let provider = env.engine.ml_mask_provider();
+    let resolved =
+        match resolve_or_generate_mask(&editor, provider, generator, prepared, &mon, || {
+            let guard = editor.lock_state();
+            let Some(st) = guard.as_ref() else {
+                return Ok(false);
+            };
+            Ok(verify_regenerate_still_fresh(
+                &editor,
+                st,
+                snap_rev,
+                snap_head_rev,
+                &verify,
+            ))
+        }) {
+            Ok(r) => r,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+
+    let (hit, decoded_val, decoded_stamp, lease) = match resolved {
+        ResolvedMask::Ready(ready) => (
+            ready.hit,
+            ready.decoded_val,
+            ready.decoded_stamp,
+            ready.lease,
+        ),
+        ResolvedMask::Empty => {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(generator),
+            });
+        }
+        ResolvedMask::Canceled => return Ok(MlStepOutcome::Canceled),
+        ResolvedMask::Superseded => return Ok(MlStepOutcome::Superseded),
+    };
+
+    // Phase 4: State 錠を再取得して最終検証 → 根 Fixed スロットのみ 1 手差し替え → 描画
+    let mut redundant_pins: Vec<BlobPin> = Vec::new();
+    let mut unused_pin: Option<BlobPin> = None;
+    let mut evicted_pins: Vec<BlobPin> = Vec::new();
+    let outcome = {
+        let mut guard = editor.lock_state();
+        if mon.canceled() {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        } else if let Some(st) = guard.as_mut() {
+            if !verify_regenerate_still_fresh(&editor, st, snap_rev, snap_head_rev, &verify) {
+                drop(lease);
+                unused_pin = Some(hit.pin);
+                Ok(MlStepOutcome::Superseded)
+            } else {
+                let new_hash = Digest(hit.record.hash);
+                if new_hash == verify.root.hash {
+                    // 同じマスク PNG へ帰着：`edit_ml_asset_keys` へ現 input_key は登録済みなので
+                    // 余分な Undo 履歴を積まずに鮮度表示だけ最新化して返す。
+                    // 異ハッシュ分岐と対称に、未確定の仮プレビュー（paint_stream / provisional）はここで確実に解除する。
+                    st.paint_stream = None;
+                    let cancel_res = if st.session.cancel_preview().is_some() {
+                        editor.runtime.preview(|e| ensure_plan(e, st)).map_err(|e| {
+                            EditorError::from_engine("計画を作れません", EngineError::Invalid(e))
+                        })
+                    } else {
+                        Ok(())
+                    };
+                    match cancel_res {
+                        Ok(()) => {
+                            drop(lease);
+                            if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                redundant_pins.push(old);
+                            }
+                            st.had_ml_activity = true;
+                            st.ml_remembered_generators
+                                .insert(layer_id, generator.as_str().to_string());
+                            st.ml_remembered_hash_generators
+                                .insert(new_hash, generator.as_str().to_string());
+                            st.ml_meta_cache.clear();
+                            let ticket = editor.latest.issue(editor.cancel.clone());
+                            editor.latest.supersede(ticket.generation());
+                            let step_res =
+                                finish_ml_graph_step(&editor, env, st, Vec::new(), vp, &ticket);
+                            evicted_pins = sync_ml_pins(st);
+                            step_res.map(|step_out| MlStepOutcome::Applied(Box::new(step_out)))
+                        }
+                        Err(err) => {
+                            drop(lease);
+                            unused_pin = Some(hit.pin);
+                            Ok(MlStepOutcome::Failed(err.problem()))
+                        }
+                    }
+                } else {
+                    match ensure_mask_in_fixed_pool(
+                        &editor,
+                        st,
+                        new_hash,
+                        hit.record.blob_id,
+                        decoded_val,
+                        &decoded_stamp,
+                        lease,
+                    ) {
+                        Ok((pool_key, inserted_into_pool)) => {
+                            let apply_res =
+                                apply_regenerate_mask_graph(&editor, st, verify.root, new_hash);
+                            match apply_res {
+                                Ok(()) => {
+                                    if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                        redundant_pins.push(old);
+                                    }
+                                    st.had_ml_activity = true;
+                                    st.ml_remembered_generators
+                                        .insert(layer_id, generator.as_str().to_string());
+                                    st.ml_remembered_hash_generators
+                                        .insert(new_hash, generator.as_str().to_string());
+                                    st.ml_meta_cache.clear();
+                                    let ticket = editor.latest.issue(editor.cancel.clone());
+                                    editor.latest.supersede(ticket.generation());
+                                    let step_res = finish_ml_graph_step(
+                                        &editor,
+                                        env,
+                                        st,
+                                        Vec::new(),
+                                        vp,
+                                        &ticket,
+                                    );
+                                    evicted_pins = sync_ml_pins(st);
+                                    step_res
+                                        .map(|step_out| MlStepOutcome::Applied(Box::new(step_out)))
+                                }
+                                Err(err) => {
+                                    rollback_fixed_pool_insert(st, pool_key, inserted_into_pool);
+                                    unused_pin = Some(hit.pin);
+                                    Ok(MlStepOutcome::Failed(err.problem()))
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            unused_pin = Some(hit.pin);
+                            Ok(MlStepOutcome::Failed(err.problem()))
+                        }
+                    }
+                }
+            }
+        } else {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        }
+    };
+    drop(redundant_pins);
+    if let Some(pin) = unused_pin {
+        discard_unused_pin(&editor.library, pin);
+    }
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    outcome
+}
+
+/// 単一 ML 根の接続先 `root.consumer` の入力ポートだけを新固定素材スロットへ 1 手差し替える。
+/// 下流の `mask.paint`・`mask.refine` はノード ID・引数ともそのまま保持する。
+fn apply_regenerate_mask_graph(
+    editor: &Editor,
+    st: &mut State,
+    root: SingleMlMaskRoot,
+    new_hash: Digest,
+) -> Result<(), EditorError> {
+    st.paint_stream = None;
+    let mut next_g = st.session.head().to_graph();
+    let new_slot_id = ensure_fixed_slot_in_graph(&mut next_g, new_hash)?;
+    let (consumer_node, consumer_port) = root.consumer;
+    let node = next_g
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == consumer_node)
+        .ok_or_else(|| invalid_err("マスクの接続先ノードが見つかりません"))?;
+    let slot = node
+        .inputs
+        .get_mut(consumer_port)
+        .ok_or_else(|| invalid_err("マスクの接続先ポートが見つかりません"))?;
+    *slot = PortRef::Input { id: new_slot_id };
+    prune_unreachable(&mut next_g, st.output);
+    next_g
+        .sort_dfs()
+        .map_err(|e| EditorError::from_engine("グラフを整列できません", e))?;
+    editor
+        .runtime
+        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: next_g }, CommitMode::Step))
+        .map_err(|e| EditorError::from_engine("マスクを作り直せません", e))?;
+    Ok(())
+}
+
+/// ML グラフ適用後の共通後処理（下書き即時反映・表示描画・選択同期・`StepOutcome` 構築）。
+fn finish_ml_graph_step(
+    editor: &Editor,
+    env: &EditorEnv<'_>,
+    st: &mut State,
+    created: Vec<NodeId>,
+    vp: &Viewport,
+    ticket: &kura_engine::monitor::Ticket,
+) -> Result<StepOutcome, EditorError> {
+    let mut notices = Vec::new();
+    editor.sync_save(env, st, &mut notices);
+    if !editor.autosave.is_off() {
+        editor.schedule_draft_immediate(st);
+    }
+    #[cfg(test)]
+    fire_test_before_finish_render_hook();
+    let view = editor.render(st, vp, ticket)?;
+    let ivp = vp.image();
+    let selection = selection::sync_after_step(editor, st, &ivp);
+    Ok(StepOutcome {
+        status: Editor::status(st),
+        created,
+        rejected: None,
+        doc: Editor::report_doc(st),
+        view,
+        notices,
+        selection,
+    })
+}

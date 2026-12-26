@@ -1111,6 +1111,8 @@ struct Prepared {
     warnings: Vec<String>,
     /// 版の記録に足す一括の出どころ（`VersionRecord::batch`。保存のジョブは None）。
     batch: Option<serde_json::Value>,
+    /// `image.blank` 下地への出力 `ImageMeta` 補完を適用して符号化したか（`VersionRecord::output_meta_resolved`）。
+    output_meta_resolved: bool,
 }
 
 impl Prepared {
@@ -2118,24 +2120,36 @@ impl Saver {
             "描けません",
             runtime.bulk(|e| e.render(&plan, &render_inputs, &mon))
         );
-        drop(render_inputs);
         warnings.extend(rendered.warnings.iter().map(|w| w.message.clone()));
         let out = rendered
             .outputs
             .into_iter()
             .next()
             .ok_or_else(|| CoreError::Invalid("描いた出力がありません".into()))?;
+        // M26 段 3: `drop(render_inputs)` 前に `image.blank` 起点の欠落 `ImageMeta`（Display P3 ICC・EXIF・DPI 等）を補完する。
+        // `value_digest` はエンジン生出力の `out.digest` をそのまま記録する（docs/editing.md §26.4）。
+        let resolved_val = crate::edit::export_psd::resolve_save_output_meta(
+            graph,
+            &plan,
+            OutputId(0),
+            &render_inputs,
+            &out.value,
+        );
+        let output_meta_resolved = resolved_val.is_some();
+        drop(render_inputs);
+        let encode_target = resolved_val.as_ref().unwrap_or(&out.value);
 
         // 5. 書く
         ctx.progress(0.75, "書いています");
         let encoded = go!(
             ctx,
             "書けません",
-            runtime.bulk(|_| codecs.encode_bytes(&out.value, &out_format, &enc_opts, &mon))
+            runtime.bulk(|_| codecs.encode_bytes(encode_target, &out_format, &enc_opts, &mon))
         );
         let (bytes, encoded) = encoded;
         let media = media_of(&out.value.shape());
         let value_digest = out.digest;
+        drop(resolved_val);
         drop(out);
         let out_hash = *blake3::hash(&bytes).as_bytes();
         let out_size = bytes.len() as u64;
@@ -2173,6 +2187,7 @@ impl Saver {
                 encoded,
                 warnings,
                 batch,
+                output_meta_resolved,
             },
             staging,
         }))
@@ -2421,6 +2436,7 @@ impl Saver {
                 encoded,
                 warnings,
                 batch: d.batch,
+                output_meta_resolved: false,
             },
             staging,
         }))
@@ -2471,7 +2487,7 @@ impl Saver {
                 });
                 // 版を足さずに done になる保存（SaveAs の既存一致など）：このジョブの固定素材参照解放と
                 // 途中経過の committed 記録を同一トランザクションで行い、直後の強制終了でも冪等に再開できるようにする
-                finish_existing(db, layout, job, p.version_job.is_some(), &outcome, &message)?;
+                finish_existing(library, job, p.version_job.is_some(), &outcome, &message)?;
                 drop(gate);
                 drop(staging);
                 ctx.log(&message);
@@ -2503,6 +2519,8 @@ impl Saver {
         // 8. コミット
         let committed = {
             let (p, go) = (p.clone(), go.clone());
+            // ロック階層: ingest_exclusive 保持下・Db::write() 前に BlobPin スナップショットを採取（M26 段 3）
+            let pinned = library.pinned_blobs_snapshot();
             db.write(move |tx| {
                 let now = now_ms();
                 match &p.act {
@@ -2512,14 +2530,26 @@ impl Saver {
                             store::put_doc(tx, parts, now)?;
                         }
                         match names {
-                            None => commit_overwrite(tx, &p, doc, &go, now, &record),
-                            Some(names) => commit_save_as(tx, &p, doc, names, &go, now, &record),
+                            None => commit_overwrite(tx, &p, doc, &go, now, &pinned, &record),
+                            Some(names) => commit_save_as(
+                                tx,
+                                &p,
+                                doc,
+                                names,
+                                &SaveCommitCtx {
+                                    go: &go,
+                                    now,
+                                    pinned: &pinned,
+                                    record: &record,
+                                },
+                            ),
                         }
                     }
                     Act::Revert(target) => revert::commit_revert(
                         tx,
                         &revert::Out::rebuilt(&p, target, &go)?,
                         now,
+                        &pinned,
                         &record,
                     ),
                 }
@@ -2831,16 +2861,17 @@ fn place_files(layout: &Layout, p: &Prepared, go: &Go) -> Result<()> {
 }
 
 /// 完了して版を足さなかった保存ジョブ（`Tx1::Existing`）の後始末：台帳の門の中で `edit_job_blobs` を外し、他から参照されなくなった
-/// 固定素材ブロブを予告・解放・実ファイル削除し、単発保存ジョブ（`record_partial`）なら同一トランザクションで `committed` を記録して
-/// 直後の強制終了からの冪等復帰を保証する。
+/// 固定素材ブロブ（および未ピン `edit_ml_assets` 行）を予告・解放・実ファイル削除し、単発保存ジョブ（`record_partial`）なら同一トランザクションで
+/// `committed` を記録して直後の強制終了からの冪等復帰を保証する。
 fn finish_existing(
-    db: &Db,
-    layout: &Layout,
+    library: &crate::library::Library,
     job: i64,
     record_partial: bool,
     outcome: &serde_json::Value,
     message: &str,
 ) -> Result<()> {
+    let db = library.db();
+    let layout = library.layout();
     let rows = db.read(|c| job_blobs(c, job))?;
     if rows.is_empty() && !record_partial {
         return Ok(());
@@ -2868,6 +2899,8 @@ fn finish_existing(
     let pending_clone = pending.clone();
     let partial_body = record_partial.then(|| json!({ "v": 1, "committed": outcome }).to_string());
     let msg = message.to_string();
+    // ロック階層: ingest_exclusive 保持下・Db::write() 前に BlobPin スナップショットを採取（M26 段 3）
+    let pinned = library.pinned_blobs_snapshot();
     let released = match db.write(move |tx| {
         if !hashes.is_empty() {
             tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
@@ -2876,6 +2909,8 @@ fn finish_existing(
         let released = if hashes.is_empty() {
             Vec::new()
         } else {
+            // M26 段 3: `edit_job_blobs` 削除で参照ゼロになった未ピン `edit_ml_assets` 行を `ledger::release` より先に削除する
+            super::ml_assets::delete_unreferenced_in_tx(tx, &hashes, &pinned)?;
             ledger::release(tx, &hashes)?
         };
         if let Some(body) = &partial_body {
@@ -3018,6 +3053,7 @@ fn add_head(
         }),
         warnings: p.warnings.clone(),
         batch: p.batch.clone(),
+        output_meta_resolved: p.output_meta_resolved,
         ..VersionRecord::new()
     };
     let vid = versions::insert_version(
@@ -3087,6 +3123,7 @@ fn commit_overwrite(
     doc: &Digest,
     go: &Go,
     now: i64,
+    pinned: &std::collections::BTreeSet<[u8; 32]>,
     record: &Record,
 ) -> Result<(serde_json::Value, Vec<ledger::ReleasedBlob>)> {
     let id = p.item_id;
@@ -3186,6 +3223,8 @@ fn commit_overwrite(
     let released = if dropped.is_empty() {
         Vec::new()
     } else {
+        // M26 段 3: 未ピン・参照ゼロになった `edit_ml_assets` 行を `ledger::release` より先に削除する
+        super::ml_assets::delete_unreferenced_in_tx(tx, &dropped, pinned)?;
         ledger::release(tx, &dropped)?
     };
     // (j)(l) 予告を消し、結果を呼び手の行に（保存のジョブは途中経過）
@@ -3193,6 +3232,13 @@ fn commit_overwrite(
     let outcome = saved_json(p, go, id, version, vid);
     record(tx, &outcome)?;
     Ok((outcome, released))
+}
+
+struct SaveCommitCtx<'a> {
+    go: &'a Go,
+    now: i64,
+    pinned: &'a std::collections::BTreeSet<[u8; 32]>,
+    record: &'a Record,
 }
 
 /// トランザクション 2（別名で保存）：元のアイテム A の土台を確かめ直し、新しいアイテム B を入れ、B の版 0（A の元）・
@@ -3203,10 +3249,14 @@ fn commit_save_as(
     p: &Prepared,
     doc: &Digest,
     names: &(String, String),
-    go: &Go,
-    now: i64,
-    record: &Record,
+    ctx: &SaveCommitCtx<'_>,
 ) -> Result<(serde_json::Value, Vec<ledger::ReleasedBlob>)> {
+    let SaveCommitCtx {
+        go,
+        now,
+        pinned,
+        record,
+    } = *ctx;
     let a = p.item_id;
     let head =
         versions::head(tx, a)?.ok_or_else(|| CoreError::NotFound(format!("アイテム {a}")))?;
@@ -3281,6 +3331,8 @@ fn commit_save_as(
     let released = if dropped.is_empty() {
         Vec::new()
     } else {
+        // M26 段 3: 未ピン・参照ゼロになった `edit_ml_assets` 行を `ledger::release` より先に削除する
+        super::ml_assets::delete_unreferenced_in_tx(tx, &dropped, pinned)?;
         ledger::release(tx, &dropped)?
     };
     tx.prepare_cached(

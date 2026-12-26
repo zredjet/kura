@@ -89,6 +89,11 @@ pub enum SelectionExpr {
     PrimaryMask {
         decode: DecodeOptions,
     },
+    /// ML 生成マスク等の固定素材マスク（`InputRole::Fixed { hash }`、`Gray8`/`Gray16`、M26 段 3）。
+    FixedMask {
+        /// 固定素材（`blobs`）の BLAKE3 ハッシュ。
+        hash: Digest,
+    },
     Paint {
         base: Option<Box<SelectionExpr>>,
         actions: Vec<MaskPaintAction>,
@@ -116,11 +121,17 @@ pub enum SelectionExpr {
     },
 }
 
+/// `expand_into` / `expand_with_trailing_refine` 用の単一スロット解決要求（二重可変借用を避ける）。
+enum MaskSlotRequest<'a> {
+    Primary(&'a DecodeOptions),
+    Fixed(Digest),
+}
+
 impl SelectionExpr {
-    /// 出力 0 の画素値を読むか（`Wand`・`ColorRange` を含むとき真。図形・筆・元ファイルマスクのみなら偽で寸法変化以外では再計算不要）。
+    /// 出力 0 の画素値を読むか（`Wand`・`ColorRange` を含むとき真。図形・筆・元ファイルマスク・固定マスクのみなら偽で寸法変化以外では再計算不要）。
     pub fn reads_image_pixels(&self) -> bool {
         match self {
-            Self::Shape(_) | Self::PrimaryMask { .. } => false,
+            Self::Shape(_) | Self::PrimaryMask { .. } | Self::FixedMask { .. } => false,
             Self::Wand(_) | Self::ColorRange(_) => true,
             Self::Paint { base, .. } => base.as_deref().is_some_and(Self::reads_image_pixels),
             Self::Combine { a, b, .. } => a.reads_image_pixels() || b.reads_image_pixels(),
@@ -130,12 +141,36 @@ impl SelectionExpr {
         }
     }
 
+    /// 式木が参照しているすべての `FixedMask` ハッシュを `out` へ集める（`BlobPin` 寿命同期用。M26 段 3）。
+    pub(super) fn collect_fixed_hashes(&self, out: &mut BTreeSet<[u8; 32]>) {
+        match self {
+            Self::FixedMask { hash } => {
+                out.insert(hash.0);
+            }
+            Self::Shape(_) | Self::Wand(_) | Self::ColorRange(_) | Self::PrimaryMask { .. } => {}
+            Self::Paint { base, .. } => {
+                if let Some(b) = base.as_deref() {
+                    b.collect_fixed_hashes(out);
+                }
+            }
+            Self::Combine { a, b, .. } => {
+                a.collect_fixed_hashes(out);
+                b.collect_fixed_hashes(out);
+            }
+            Self::Refine { base, .. } | Self::Transform { base, .. } | Self::Warp { base, .. } => {
+                base.collect_fixed_hashes(out);
+            }
+        }
+    }
+
     /// 展開時のノード数と再帰深さを見積もる（上限チェック用）。
     fn metrics(&self) -> (usize, usize) {
         match self {
-            Self::Shape(_) | Self::Wand(_) | Self::ColorRange(_) | Self::PrimaryMask { .. } => {
-                (1, 1)
-            }
+            Self::Shape(_)
+            | Self::Wand(_)
+            | Self::ColorRange(_)
+            | Self::PrimaryMask { .. }
+            | Self::FixedMask { .. } => (1, 1),
             Self::Paint { base, .. } => match base {
                 Some(b) => {
                     let (n, d) = b.metrics();
@@ -233,10 +268,10 @@ impl SelectionExpr {
         &self,
         base_port: SubgraphPort,
         nodes: &mut Vec<SubgraphNode>,
-        resolve_primary: &mut F,
+        resolve_slot: &mut F,
     ) -> Result<usize, EditorError>
     where
-        F: FnMut(&DecodeOptions) -> Result<InputId, EditorError>,
+        F: FnMut(MaskSlotRequest<'_>) -> Result<InputId, EditorError>,
     {
         let idx = match self {
             Self::Shape(p) => {
@@ -291,7 +326,28 @@ impl SelectionExpr {
                 i
             }
             Self::PrimaryMask { decode } => {
-                let in_id = resolve_primary(decode)?;
+                let in_id = resolve_slot(MaskSlotRequest::Primary(decode))?;
+                let params = serde_json::to_value(RefineParams {
+                    morph: 0,
+                    feather: 0.0,
+                    invert: false,
+                })
+                .map_err(|e| {
+                    EditorError::Failed(format!("mask.refine の引数を直列化できません: {e}"))
+                })?;
+                let i = nodes.len();
+                nodes.push(SubgraphNode {
+                    op: "mask.refine".into(),
+                    v: 1,
+                    params,
+                    inputs: vec![SubgraphPort::Input { id: in_id }],
+                    seed: None,
+                    enabled: true,
+                });
+                i
+            }
+            Self::FixedMask { hash } => {
+                let in_id = resolve_slot(MaskSlotRequest::Fixed(*hash))?;
                 let params = serde_json::to_value(RefineParams {
                     morph: 0,
                     feather: 0.0,
@@ -314,10 +370,13 @@ impl SelectionExpr {
             Self::Paint { base, actions } => {
                 let in_port = match base.as_deref() {
                     Some(Self::PrimaryMask { decode }) => SubgraphPort::Input {
-                        id: resolve_primary(decode)?,
+                        id: resolve_slot(MaskSlotRequest::Primary(decode))?,
+                    },
+                    Some(Self::FixedMask { hash }) => SubgraphPort::Input {
+                        id: resolve_slot(MaskSlotRequest::Fixed(*hash))?,
                     },
                     Some(b) => SubgraphPort::New {
-                        index: b.expand_into(base_port, nodes, resolve_primary)?,
+                        index: b.expand_into(base_port, nodes, resolve_slot)?,
                     },
                     None => {
                         let empty = ShapeParams {
@@ -357,8 +416,8 @@ impl SelectionExpr {
                 i
             }
             Self::Combine { mode, a, b } => {
-                let ia = a.expand_into(base_port, nodes, resolve_primary)?;
-                let ib = b.expand_into(base_port, nodes, resolve_primary)?;
+                let ia = a.expand_into(base_port, nodes, resolve_slot)?;
+                let ib = b.expand_into(base_port, nodes, resolve_slot)?;
                 let params = serde_json::to_value(CombineParams { mode: *mode }).map_err(|e| {
                     EditorError::Failed(format!("mask.combine の引数を直列化できません: {e}"))
                 })?;
@@ -384,10 +443,13 @@ impl SelectionExpr {
             } => {
                 let in_port = match base.as_ref() {
                     Self::PrimaryMask { decode } => SubgraphPort::Input {
-                        id: resolve_primary(decode)?,
+                        id: resolve_slot(MaskSlotRequest::Primary(decode))?,
+                    },
+                    Self::FixedMask { hash } => SubgraphPort::Input {
+                        id: resolve_slot(MaskSlotRequest::Fixed(*hash))?,
                     },
                     other => SubgraphPort::New {
-                        index: other.expand_into(base_port, nodes, resolve_primary)?,
+                        index: other.expand_into(base_port, nodes, resolve_slot)?,
                     },
                 };
                 let params = serde_json::to_value(RefineParams {
@@ -412,10 +474,13 @@ impl SelectionExpr {
             Self::Transform { base, params } => {
                 let in_port = match base.as_ref() {
                     Self::PrimaryMask { decode } => SubgraphPort::Input {
-                        id: resolve_primary(decode)?,
+                        id: resolve_slot(MaskSlotRequest::Primary(decode))?,
+                    },
+                    Self::FixedMask { hash } => SubgraphPort::Input {
+                        id: resolve_slot(MaskSlotRequest::Fixed(*hash))?,
                     },
                     other => SubgraphPort::New {
-                        index: other.expand_into(base_port, nodes, resolve_primary)?,
+                        index: other.expand_into(base_port, nodes, resolve_slot)?,
                     },
                 };
                 let mut tp = params.clone();
@@ -439,10 +504,13 @@ impl SelectionExpr {
             Self::Warp { base, params } => {
                 let in_port = match base.as_ref() {
                     Self::PrimaryMask { decode } => SubgraphPort::Input {
-                        id: resolve_primary(decode)?,
+                        id: resolve_slot(MaskSlotRequest::Primary(decode))?,
+                    },
+                    Self::FixedMask { hash } => SubgraphPort::Input {
+                        id: resolve_slot(MaskSlotRequest::Fixed(*hash))?,
                     },
                     other => SubgraphPort::New {
-                        index: other.expand_into(base_port, nodes, resolve_primary)?,
+                        index: other.expand_into(base_port, nodes, resolve_slot)?,
                     },
                 };
                 let mut wp = params.clone();
@@ -475,15 +543,25 @@ impl SelectionExpr {
         base_port: SubgraphPort,
         flip_invert: bool,
         nodes: &mut Vec<SubgraphNode>,
-        resolve_primary: &mut F,
+        resolve_slot: &mut F,
     ) -> Result<usize, EditorError>
     where
-        F: FnMut(&DecodeOptions) -> Result<InputId, EditorError>,
+        F: FnMut(MaskSlotRequest<'_>) -> Result<InputId, EditorError>,
     {
         let (in_port, rp) = match self {
             Self::PrimaryMask { decode } => (
                 SubgraphPort::Input {
-                    id: resolve_primary(decode)?,
+                    id: resolve_slot(MaskSlotRequest::Primary(decode))?,
+                },
+                RefineParams {
+                    morph: 0,
+                    feather: 0.0,
+                    invert: flip_invert,
+                },
+            ),
+            Self::FixedMask { hash } => (
+                SubgraphPort::Input {
+                    id: resolve_slot(MaskSlotRequest::Fixed(*hash))?,
                 },
                 RefineParams {
                     morph: 0,
@@ -499,10 +577,13 @@ impl SelectionExpr {
             } => {
                 let in_port = match base.as_ref() {
                     Self::PrimaryMask { decode } => SubgraphPort::Input {
-                        id: resolve_primary(decode)?,
+                        id: resolve_slot(MaskSlotRequest::Primary(decode))?,
+                    },
+                    Self::FixedMask { hash } => SubgraphPort::Input {
+                        id: resolve_slot(MaskSlotRequest::Fixed(*hash))?,
                     },
                     other => SubgraphPort::New {
-                        index: other.expand_into(base_port, nodes, resolve_primary)?,
+                        index: other.expand_into(base_port, nodes, resolve_slot)?,
                     },
                 };
                 (
@@ -515,7 +596,7 @@ impl SelectionExpr {
                 )
             }
             other => {
-                let ib = other.expand_into(base_port, nodes, resolve_primary)?;
+                let ib = other.expand_into(base_port, nodes, resolve_slot)?;
                 (
                     SubgraphPort::New { index: ib },
                     RefineParams {
@@ -752,6 +833,8 @@ pub(super) struct SelectionState {
     timeline_redo: Vec<TimelineEntry>,
     /// 公開マスクの単調増加世代番号（1 から開始）。
     next_gen: u64,
+    /// 選択範囲の変更を 1 回ごとに数える単調増加番号（Clear・Undo・Redo・Preview 変化も含め ML 推論の競合判定に使う。M26 段 3）。
+    change_seq: u64,
     /// 直近の評価結果メタデータ（`effective_expr` が `None` なら `None`）。
     eval: Option<EvalMeta>,
 }
@@ -763,6 +846,52 @@ impl SelectionState {
 
     pub(super) fn effective_expr(&self) -> Option<&SelectionExpr> {
         self.provisional.as_ref().or(self.current.as_ref())
+    }
+
+    /// 選択範囲の現在変更世代（ML 非同期推論中の選択変化を検出するために比較する。M26 段 3）。
+    pub(super) fn change_seq(&self) -> u64 {
+        self.change_seq
+    }
+
+    /// 選択状態に変更が入ったことを記録する。
+    pub(super) fn bump_change_seq(&mut self) {
+        self.change_seq = self.change_seq.saturating_add(1);
+    }
+
+    /// 現在・仮・選択履歴・統合タイムラインのいずれかが参照する全 `FixedMask` ハッシュを集める（`BlobPin` 保護用。M26 段 3）。
+    pub(super) fn referenced_fixed_hashes(&self) -> BTreeSet<[u8; 32]> {
+        let mut out = BTreeSet::new();
+        if let Some(e) = self.current.as_ref() {
+            e.collect_fixed_hashes(&mut out);
+        }
+        if let Some(e) = self.provisional.as_ref() {
+            e.collect_fixed_hashes(&mut out);
+        }
+        for e in self.undo_stack.iter().flatten() {
+            e.collect_fixed_hashes(&mut out);
+        }
+        for e in self.redo_stack.iter().flatten() {
+            e.collect_fixed_hashes(&mut out);
+        }
+        for entry in self.timeline_undo.iter().chain(self.timeline_redo.iter()) {
+            match entry {
+                TimelineEntry::Selection { before, after, .. } => {
+                    if let Some(e) = before.as_ref() {
+                        e.collect_fixed_hashes(&mut out);
+                    }
+                    if let Some(e) = after.as_ref() {
+                        e.collect_fixed_hashes(&mut out);
+                    }
+                }
+                TimelineEntry::Apply { saved, .. } => {
+                    if let Some(e) = saved.as_ref() {
+                        e.collect_fixed_hashes(&mut out);
+                    }
+                }
+                TimelineEntry::Doc { .. } => {}
+            }
+        }
+        out
     }
 
     fn alloc_gen(&mut self) -> u64 {
@@ -861,6 +990,9 @@ impl SelectionState {
 
 /// 現在選択中・公開中のマスクをクリアし、`NodeCache` 外部登録と `lease.extra` も解放する。
 fn clear_active_and_published(editor: &Editor, st: &mut State) {
+    if st.selection.current.is_some() || st.selection.provisional.is_some() {
+        st.selection.bump_change_seq();
+    }
     st.selection.current = None;
     st.selection.provisional = None;
     st.selection.canvas = None;
@@ -937,7 +1069,7 @@ fn current_image_size(st: &State) -> Option<(u64, u64)> {
 }
 
 /// 出力 0 が 1 枚の画像であることを要求し、等倍寸法 `(w, h)` と出力形を返す。
-fn require_single_image(st: &State) -> Result<((u64, u64), Shape), EditorError> {
+pub(super) fn require_single_image(st: &State) -> Result<((u64, u64), Shape), EditorError> {
     if st.plan_rev != st.session.rev() {
         return Err(EditorError::Invalid {
             message: "今の文書の計画を作れません".into(),
@@ -1066,8 +1198,66 @@ fn ensure_primary_slot_in_graph(
     Ok(id)
 }
 
+/// グラフ `g` 内に `InputRole::Fixed { hash }`（既定の `DecodeOptions`）スロットがあれば再利用し、なければ末尾に 1 つ足す（M26 段 3）。
+pub(super) fn ensure_fixed_slot_in_graph(
+    g: &mut Graph,
+    hash: Digest,
+) -> Result<InputId, EditorError> {
+    let default_decode = DecodeOptions::default();
+    if let Some(slot) = g
+        .inputs
+        .iter()
+        .find(|s| s.role == InputRole::Fixed { hash } && s.decode == default_decode)
+    {
+        return Ok(slot.id);
+    }
+    let next_raw = g
+        .inputs
+        .iter()
+        .map(|s| s.id.0)
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
+    if g.inputs.iter().any(|s| s.id.0 == next_raw) {
+        return Err(EditorError::TooLarge(
+            "入力スロット数が上限を超えています".into(),
+        ));
+    }
+    let id = InputId(next_raw);
+    g.inputs.push(InputSlot {
+        id,
+        role: InputRole::Fixed { hash },
+        decode: default_decode,
+    });
+    Ok(id)
+}
+
+/// `fixed_pool` から `InputRole::Fixed { hash }`（既定 `DecodeOptions`）の読み込み済み値を取り出し、
+/// 評価用グラフ・入力・形へ登録する。
+fn resolve_fixed_for_eval(
+    st: &State,
+    g: &mut Graph,
+    inputs: &mut BTreeMap<InputId, FingerprintedInput>,
+    shapes: &mut BTreeMap<InputId, Shape>,
+    hash: Digest,
+) -> Result<InputId, EditorError> {
+    let opt_digest = crate::edit::anchors::options_digest(&DecodeOptions::default())?;
+    let loaded = st
+        .fixed_pool
+        .get(&(hash, opt_digest))
+        .ok_or_else(|| EditorError::Invalid {
+            message: "固定マスク素材がセッションへ読み込まれていません".into(),
+            issues: Vec::new(),
+        })?;
+    let slot_id = ensure_fixed_slot_in_graph(g, hash)?;
+    inputs
+        .entry(slot_id)
+        .or_insert_with(|| loaded.input.clone());
+    shapes.entry(slot_id).or_insert(loaded.shape);
+    Ok(slot_id)
+}
+
 /// 選択式木 `expr` を評価するためのグラフ・入力・形を組む。
-/// - 画素を読まない式（図形・筆・元ファイルマスクのみ）：0 B ダミー入力の極小グラフ（必要なら `primary_pool` の `-2` マスクを追加）。
+/// - 画素を読まない式（図形・筆・元ファイルマスク・固定マスクのみ）：0 B ダミー入力の極小グラフ（必要なら `primary_pool`/`fixed_pool` から追加）。
 /// - 画素を読む式（`Wand`・`ColorRange` を含む）：現在の文書グラフの末尾へ式木を継ぎ足す（主入力・固定素材・作業色空間を継承）。
 fn build_selection_eval_graph(
     st: &State,
@@ -1081,26 +1271,57 @@ fn build_selection_eval_graph(
         let mut inputs = BTreeMap::from([(InputId(0), dummy)]);
         let mut shapes = BTreeMap::from([(InputId(0), shape)]);
         let mut sub_nodes = Vec::new();
+        let mut fixed_hashes: Vec<Digest> = Vec::new();
+        let mut primary_decodes: Vec<DecodeOptions> = Vec::new();
+        // 先に式木から必要な Primary / Fixed スロットを確定してから展開する
         let root_idx = expr.expand_into(
             SubgraphPort::Input { id: InputId(0) },
             &mut sub_nodes,
-            &mut |decode| {
-                let opt_digest = crate::edit::anchors::options_digest(decode)?;
-                let loaded =
-                    st.primary_pool
-                        .get(&opt_digest)
-                        .ok_or_else(|| EditorError::Invalid {
+            &mut |req| match req {
+                MaskSlotRequest::Primary(decode) => {
+                    let opt_digest = crate::edit::anchors::options_digest(decode)?;
+                    if !st.primary_pool.contains_key(&opt_digest) {
+                        return Err(EditorError::Invalid {
                             message: "元のマスク入力が読み込まれていません".into(),
                             issues: Vec::new(),
-                        })?;
-                let slot_id = ensure_primary_slot_in_graph(&mut g, decode)?;
-                inputs
-                    .entry(slot_id)
-                    .or_insert_with(|| loaded.input.clone());
-                shapes.entry(slot_id).or_insert(loaded.shape);
-                Ok(slot_id)
+                        });
+                    }
+                    let slot_id = ensure_primary_slot_in_graph(&mut g, decode)?;
+                    primary_decodes.push(decode.clone());
+                    Ok(slot_id)
+                }
+                MaskSlotRequest::Fixed(hash) => {
+                    let opt_digest =
+                        crate::edit::anchors::options_digest(&DecodeOptions::default())?;
+                    if !st.fixed_pool.contains_key(&(hash, opt_digest)) {
+                        return Err(EditorError::Invalid {
+                            message: "固定マスク素材がセッションへ読み込まれていません".into(),
+                            issues: Vec::new(),
+                        });
+                    }
+                    let slot_id = ensure_fixed_slot_in_graph(&mut g, hash)?;
+                    fixed_hashes.push(hash);
+                    Ok(slot_id)
+                }
             },
         )?;
+        for decode in primary_decodes {
+            let opt_digest = crate::edit::anchors::options_digest(&decode)?;
+            if let Some(loaded) = st.primary_pool.get(&opt_digest)
+                && let Some(slot) = g
+                    .inputs
+                    .iter()
+                    .find(|s| s.role == InputRole::Primary && s.decode == decode)
+            {
+                inputs
+                    .entry(slot.id)
+                    .or_insert_with(|| loaded.input.clone());
+                shapes.entry(slot.id).or_insert(loaded.shape);
+            }
+        }
+        for hash in fixed_hashes {
+            let _ = resolve_fixed_for_eval(st, &mut g, &mut inputs, &mut shapes, hash)?;
+        }
         let base_id = g.next_id;
         let added = sub_nodes.len() as u32;
         for (i, sn) in sub_nodes.into_iter().enumerate() {
@@ -1153,22 +1374,51 @@ fn build_selection_eval_graph(
         .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
     let sub_base = port_to_subgraph(base_port);
     let mut sub_nodes = Vec::new();
-    let root_idx = expr.expand_into(sub_base, &mut sub_nodes, &mut |decode| {
-        let opt_digest = crate::edit::anchors::options_digest(decode)?;
-        let loaded = st
-            .primary_pool
-            .get(&opt_digest)
-            .ok_or_else(|| EditorError::Invalid {
-                message: "元のマスク入力が読み込まれていません".into(),
-                issues: Vec::new(),
-            })?;
-        let slot_id = ensure_primary_slot_in_graph(&mut g, decode)?;
-        inputs
-            .entry(slot_id)
-            .or_insert_with(|| loaded.input.clone());
-        shapes.entry(slot_id).or_insert(loaded.shape);
-        Ok(slot_id)
+    let mut primary_decodes: Vec<DecodeOptions> = Vec::new();
+    let mut fixed_hashes: Vec<Digest> = Vec::new();
+    let root_idx = expr.expand_into(sub_base, &mut sub_nodes, &mut |req| match req {
+        MaskSlotRequest::Primary(decode) => {
+            let opt_digest = crate::edit::anchors::options_digest(decode)?;
+            if !st.primary_pool.contains_key(&opt_digest) {
+                return Err(EditorError::Invalid {
+                    message: "元のマスク入力が読み込まれていません".into(),
+                    issues: Vec::new(),
+                });
+            }
+            let slot_id = ensure_primary_slot_in_graph(&mut g, decode)?;
+            primary_decodes.push(decode.clone());
+            Ok(slot_id)
+        }
+        MaskSlotRequest::Fixed(hash) => {
+            let opt_digest = crate::edit::anchors::options_digest(&DecodeOptions::default())?;
+            if !st.fixed_pool.contains_key(&(hash, opt_digest)) {
+                return Err(EditorError::Invalid {
+                    message: "固定マスク素材がセッションへ読み込まれていません".into(),
+                    issues: Vec::new(),
+                });
+            }
+            let slot_id = ensure_fixed_slot_in_graph(&mut g, hash)?;
+            fixed_hashes.push(hash);
+            Ok(slot_id)
+        }
     })?;
+    for decode in primary_decodes {
+        let opt_digest = crate::edit::anchors::options_digest(&decode)?;
+        if let Some(loaded) = st.primary_pool.get(&opt_digest)
+            && let Some(slot) = g
+                .inputs
+                .iter()
+                .find(|s| s.role == InputRole::Primary && s.decode == decode)
+        {
+            inputs
+                .entry(slot.id)
+                .or_insert_with(|| loaded.input.clone());
+            shapes.entry(slot.id).or_insert(loaded.shape);
+        }
+    }
+    for hash in fixed_hashes {
+        let _ = resolve_fixed_for_eval(st, &mut g, &mut inputs, &mut shapes, hash)?;
+    }
     let base_id = g.next_id;
     let added = sub_nodes.len() as u32;
     for (i, sn) in sub_nodes.into_iter().enumerate() {
@@ -1483,8 +1733,25 @@ pub fn selection_op(
     let supersedeable = op.is_supersedeable();
     let ticket = editor.selection_latest.issue(editor.cancel.clone());
     editor.selection_latest.supersede(ticket.generation());
-    let mut guard = editor.lock_state();
-    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+    let (res, evicted_pins) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        let res = selection_op_locked(&editor, st, op, vp, supersedeable, &ticket);
+        let evicted = super::sync_ml_pins(st);
+        (res, evicted)
+    };
+    super::drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    res
+}
+
+fn selection_op_locked(
+    editor: &Editor,
+    st: &mut State,
+    op: SelectionOp,
+    vp: &ImageViewport,
+    supersedeable: bool,
+    ticket: &kura_engine::monitor::Ticket,
+) -> Result<SelectionOpOutcome, EditorError> {
     if editor.cancel.canceled() {
         return Err(EditorError::Canceled);
     }
@@ -1492,7 +1759,7 @@ pub fn selection_op(
         return Ok(SelectionOpOutcome::Superseded);
     }
     let mon: &dyn Monitor = if supersedeable {
-        &ticket
+        ticket
     } else {
         editor.cancel.as_ref()
     };
@@ -1505,14 +1772,14 @@ pub fn selection_op(
     // 確定済みの寸法が前回の選択範囲と異なっていれば先に自動クリア（Dim::AtMost の未確定 rev では保留）
     if matches!(image_size_status(st), ImageSizeStatus::Exact(exact_full) if st.selection.canvas.is_some_and(|prev| prev != exact_full))
     {
-        auto_clear_for_size_change(&editor, st);
+        auto_clear_for_size_change(editor, st);
     }
 
     // 1 つの網羅的 match で制御系と式木生成系を処理する（unreachable!() なし・M3）
     let (candidate, is_preview): (Option<SelectionExpr>, bool) = match op {
         SelectionOp::View => {
-            if let Err(e) = evaluate_and_publish(&editor, st, vp, mon) {
-                return selection_err_to_outcome(&editor, e);
+            if let Err(e) = evaluate_and_publish(editor, st, vp, mon) {
+                return selection_err_to_outcome(editor, e);
             }
             return Ok(SelectionOpOutcome::Shown(Box::new(st.selection.summary(
                 full,
@@ -1522,6 +1789,7 @@ pub fn selection_op(
         }
         SelectionOp::CommitPreview => {
             if let Some(prov) = st.selection.provisional.take() {
+                st.selection.bump_change_seq();
                 let prev = st.selection.current.clone();
                 if prev.as_ref() != Some(&prov) {
                     st.session.seal();
@@ -1539,9 +1807,9 @@ pub fn selection_op(
                     .eval
                     .as_ref()
                     .is_none_or(|ev| ev.level != want || ev.full != full)
-                    && let Err(e) = evaluate_and_publish_or_clear(&editor, st, vp, mon)
+                    && let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon)
                 {
-                    return selection_err_to_outcome(&editor, e);
+                    return selection_err_to_outcome(editor, e);
                 }
             }
             return Ok(SelectionOpOutcome::Shown(Box::new(st.selection.summary(
@@ -1551,10 +1819,11 @@ pub fn selection_op(
             ))));
         }
         SelectionOp::CancelPreview => {
-            if st.selection.provisional.take().is_some()
-                && let Err(e) = evaluate_and_publish_or_clear(&editor, st, vp, mon)
-            {
-                return selection_err_to_outcome(&editor, e);
+            if st.selection.provisional.take().is_some() {
+                st.selection.bump_change_seq();
+                if let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon) {
+                    return selection_err_to_outcome(editor, e);
+                }
             }
             return Ok(SelectionOpOutcome::Shown(Box::new(st.selection.summary(
                 full,
@@ -1563,8 +1832,9 @@ pub fn selection_op(
             ))));
         }
         SelectionOp::Undo => {
-            st.selection.provisional = None;
+            let had_prov = st.selection.provisional.take().is_some();
             if let Some(prev) = st.selection.undo_stack.pop_back() {
+                st.selection.bump_change_seq();
                 st.session.seal();
                 let cur = st.selection.current.replace_with_opt(prev.clone());
                 st.selection.redo_stack.push(cur.clone());
@@ -1576,8 +1846,13 @@ pub fn selection_op(
                 {
                     st.selection.timeline_redo.push(e);
                 }
-                if let Err(e) = evaluate_and_publish_or_clear(&editor, st, vp, mon) {
-                    return selection_err_to_outcome(&editor, e);
+                if let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon) {
+                    return selection_err_to_outcome(editor, e);
+                }
+            } else if had_prov {
+                st.selection.bump_change_seq();
+                if let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon) {
+                    return selection_err_to_outcome(editor, e);
                 }
             }
             return Ok(SelectionOpOutcome::Shown(Box::new(st.selection.summary(
@@ -1587,8 +1862,9 @@ pub fn selection_op(
             ))));
         }
         SelectionOp::Redo => {
-            st.selection.provisional = None;
+            let had_prov = st.selection.provisional.take().is_some();
             if let Some(next) = st.selection.redo_stack.pop() {
+                st.selection.bump_change_seq();
                 st.session.seal();
                 let cur = st.selection.current.replace_with_opt(next.clone());
                 if st.selection.undo_stack.len() >= SELECTION_HISTORY_MAX {
@@ -1602,8 +1878,13 @@ pub fn selection_op(
                 {
                     st.selection.timeline_undo.push_back(e);
                 }
-                if let Err(e) = evaluate_and_publish_or_clear(&editor, st, vp, mon) {
-                    return selection_err_to_outcome(&editor, e);
+                if let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon) {
+                    return selection_err_to_outcome(editor, e);
+                }
+            } else if had_prov {
+                st.selection.bump_change_seq();
+                if let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon) {
+                    return selection_err_to_outcome(editor, e);
                 }
             }
             return Ok(SelectionOpOutcome::Shown(Box::new(st.selection.summary(
@@ -1898,19 +2179,23 @@ pub fn selection_op(
 
     // 候補を先に評価（コンパイル・検証・描画）。失敗・中断時は状態を一切変更しない
     let eval_res = match &candidate {
-        Some(expr) => match evaluate_selection_expr(&editor, st, expr, full, want, mon) {
+        Some(expr) => match evaluate_selection_expr(editor, st, expr, full, want, mon) {
             Ok(v) => Some(v),
-            Err(e) => return selection_err_to_outcome(&editor, e),
+            Err(e) => return selection_err_to_outcome(editor, e),
         },
         None => None,
     };
 
     if is_preview {
+        if st.selection.provisional != candidate {
+            st.selection.bump_change_seq();
+        }
         st.selection.provisional = candidate;
     } else {
-        st.selection.provisional = None;
+        let had_prov = st.selection.provisional.take().is_some();
         let prev = st.selection.current.clone();
         if prev != candidate {
+            st.selection.bump_change_seq();
             st.session.seal();
             st.selection.push_selection_undo(prev.clone());
             st.selection.push_timeline(TimelineEntry::Selection {
@@ -1919,6 +2204,8 @@ pub fn selection_op(
                 canvas: full,
             });
             st.selection.current = candidate;
+        } else if had_prov {
+            st.selection.bump_change_seq();
         }
     }
 
@@ -1958,6 +2245,81 @@ pub fn selection_op(
         st.session.can_undo(),
         st.session.can_redo(),
     ))))
+}
+
+/// 固定素材マスク `hash`（`fixed_pool` に読込済み）を現在の画面選択範囲へ `combine` モードで合成し、
+/// 選択履歴・統合タイムライン・公開タイルを更新する（M26 段 3 `edit_ml_select` 専用）。
+pub(super) fn apply_fixed_mask_selection(
+    editor: &Editor,
+    st: &mut State,
+    hash: Digest,
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+    mon: &dyn Monitor,
+) -> Result<SelectionSummary, EditorError> {
+    let (full, full_shape) = require_single_image(st)?;
+    let want = view_level(&full_shape, vp.scale, vp.interacting, st.pixel_art);
+    if matches!(image_size_status(st), ImageSizeStatus::Exact(exact_full) if st.selection.canvas.is_some_and(|prev| prev != exact_full))
+    {
+        auto_clear_for_size_change(editor, st);
+    }
+    let leaf = SelectionExpr::FixedMask { hash };
+    let candidate = combine_expr(st.selection.current.clone(), leaf, combine);
+    let eval_res = match &candidate {
+        Some(expr) => Some(evaluate_selection_expr(editor, st, expr, full, want, mon)?),
+        None => None,
+    };
+
+    let had_prov = st.selection.provisional.take().is_some();
+    let prev = st.selection.current.clone();
+    if prev != candidate {
+        st.selection.bump_change_seq();
+        st.session.seal();
+        st.selection.push_selection_undo(prev.clone());
+        st.selection.push_timeline(TimelineEntry::Selection {
+            before: prev,
+            after: candidate.clone(),
+            canvas: full,
+        });
+        st.selection.current = candidate;
+    } else if had_prov {
+        st.selection.bump_change_seq();
+    }
+
+    match eval_res {
+        Some(eval) => {
+            let generation = st.selection.alloc_gen();
+            let empty = eval.tiles.is_empty();
+            editor.publish_selection(
+                st,
+                PublishedSelection {
+                    generation,
+                    level: eval.level,
+                    value: eval.value,
+                },
+            );
+            st.selection.canvas = Some(full);
+            st.selection.eval = Some(EvalMeta {
+                generation,
+                rev: st.session.rev(),
+                level: eval.level,
+                full,
+                canvas: eval.canvas,
+                bounds: eval.bounds,
+                tiles: eval.tiles,
+                empty,
+            });
+        }
+        None => {
+            st.selection.eval = None;
+            st.selection.canvas = None;
+            editor.clear_published_selection(st);
+        }
+    }
+
+    Ok(st
+        .selection
+        .summary(full, st.session.can_undo(), st.session.can_redo()))
 }
 
 fn selection_err_to_outcome(
@@ -2147,8 +2509,17 @@ fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionE
         message: format!("ノード {} にはマスクがありません", node_id.0),
         issues: Vec::new(),
     })?;
+    let shapes = st.shapes_for(st.session.current());
     let mut visited = 0usize;
-    let expr = parse_mask_expr(&g.inputs, &by_id, base_port, mask_port, 0, &mut visited)?;
+    let expr = parse_mask_expr(
+        &g.inputs,
+        &shapes,
+        &by_id,
+        base_port,
+        mask_port,
+        0,
+        &mut visited,
+    )?;
     // 適用時に常設した恒等 `mask.refine(0, 0, false)` が末尾にあれば素の形へ戻す
     let normalized = match expr {
         SelectionExpr::Refine {
@@ -2164,6 +2535,7 @@ fn extract_selection_from_node(st: &State, node_id: NodeId) -> Result<SelectionE
 
 fn parse_mask_expr(
     graph_inputs: &[InputSlot],
+    shapes: &BTreeMap<InputId, Shape>,
     by_id: &BTreeMap<NodeId, &Node>,
     base_port: PortRef,
     port: PortRef,
@@ -2179,16 +2551,29 @@ fn parse_mask_expr(
     let id = match port {
         PortRef::Node { id } => id,
         PortRef::Input { id } => {
-            if let Some(slot) = graph_inputs.iter().find(|s| {
-                s.id == id
-                    && s.role == InputRole::Primary
-                    && s.decode
+            if let Some(slot) = graph_inputs.iter().find(|s| s.id == id) {
+                if slot.role == InputRole::Primary
+                    && slot
+                        .decode
                         .layer
                         .is_some_and(|l| l.channel == LayerChannel::Mask)
-            }) {
-                return Ok(SelectionExpr::PrimaryMask {
-                    decode: slot.decode.clone(),
-                });
+                {
+                    return Ok(SelectionExpr::PrimaryMask {
+                        decode: slot.decode.clone(),
+                    });
+                }
+                if let InputRole::Fixed { hash } = slot.role
+                    && slot.decode == DecodeOptions::default()
+                    && matches!(
+                        shapes.get(&id),
+                        Some(Shape::Image {
+                            fmt: PixelFormat::Gray8 | PixelFormat::Gray16,
+                            ..
+                        })
+                    )
+                {
+                    return Ok(SelectionExpr::FixedMask { hash });
+                }
             }
             return Err(EditorError::Invalid {
                 message: "固定素材などの外部マスクは選択範囲に戻せません".into(),
@@ -2211,7 +2596,15 @@ fn parse_mask_expr(
             "mask.refine" | "mask.paint" | "mask.combine" | "image.transform" | "image.warp"
         ) && let Some(&in0) = n.inputs.first()
         {
-            return parse_mask_expr(graph_inputs, by_id, base_port, in0, depth + 1, visited);
+            return parse_mask_expr(
+                graph_inputs,
+                shapes,
+                by_id,
+                base_port,
+                in0,
+                depth + 1,
+                visited,
+            );
         }
         return Err(EditorError::Invalid {
             message: format!("無効化されたマスク起点（{}）は選択範囲に戻せません", n.op),
@@ -2280,6 +2673,7 @@ fn parse_mask_expr(
             } else {
                 Some(Box::new(parse_mask_expr(
                     graph_inputs,
+                    shapes,
                     by_id,
                     base_port,
                     in0,
@@ -2301,8 +2695,24 @@ fn parse_mask_expr(
                     message: format!("mask.combine の引数を読めません：{e}"),
                     issues: Vec::new(),
                 })?;
-            let a = parse_mask_expr(graph_inputs, by_id, base_port, a_port, depth + 1, visited)?;
-            let b = parse_mask_expr(graph_inputs, by_id, base_port, b_port, depth + 1, visited)?;
+            let a = parse_mask_expr(
+                graph_inputs,
+                shapes,
+                by_id,
+                base_port,
+                a_port,
+                depth + 1,
+                visited,
+            )?;
+            let b = parse_mask_expr(
+                graph_inputs,
+                shapes,
+                by_id,
+                base_port,
+                b_port,
+                depth + 1,
+                visited,
+            )?;
             Ok(SelectionExpr::Combine {
                 mode: p.mode,
                 a: Box::new(a),
@@ -2319,7 +2729,15 @@ fn parse_mask_expr(
                     message: format!("mask.refine の引数を読めません：{e}"),
                     issues: Vec::new(),
                 })?;
-            let base = parse_mask_expr(graph_inputs, by_id, base_port, in0, depth + 1, visited)?;
+            let base = parse_mask_expr(
+                graph_inputs,
+                shapes,
+                by_id,
+                base_port,
+                in0,
+                depth + 1,
+                visited,
+            )?;
             Ok(SelectionExpr::Refine {
                 base: Box::new(base),
                 morph: p.morph,
@@ -2344,7 +2762,15 @@ fn parse_mask_expr(
                 });
             }
             p.preview_bounds = None;
-            let base = parse_mask_expr(graph_inputs, by_id, base_port, in0, depth + 1, visited)?;
+            let base = parse_mask_expr(
+                graph_inputs,
+                shapes,
+                by_id,
+                base_port,
+                in0,
+                depth + 1,
+                visited,
+            )?;
             Ok(SelectionExpr::Transform {
                 base: Box::new(base),
                 params: p,
@@ -2368,7 +2794,15 @@ fn parse_mask_expr(
             }
             p.preview_bounds = None;
             p.preview_level = 0;
-            let base = parse_mask_expr(graph_inputs, by_id, base_port, in0, depth + 1, visited)?;
+            let base = parse_mask_expr(
+                graph_inputs,
+                shapes,
+                by_id,
+                base_port,
+                in0,
+                depth + 1,
+                visited,
+            )?;
             Ok(SelectionExpr::Warp {
                 base: Box::new(base),
                 params: p,
@@ -2602,12 +3036,13 @@ pub(super) fn expand_expr_into_graph(
         id: NodeId(u32::MAX),
     };
     let mut sub_nodes = Vec::new();
-    let root_idx = expr.expand_with_trailing_refine(
-        BASE_SENTINEL,
-        flip_invert,
-        &mut sub_nodes,
-        &mut |decode| ensure_primary_slot_in_graph(g, decode),
-    )?;
+    let root_idx =
+        expr.expand_with_trailing_refine(BASE_SENTINEL, flip_invert, &mut sub_nodes, &mut |req| {
+            match req {
+                MaskSlotRequest::Primary(decode) => ensure_primary_slot_in_graph(g, decode),
+                MaskSlotRequest::Fixed(hash) => ensure_fixed_slot_in_graph(g, hash),
+            }
+        })?;
     let base_id = g.next_id;
     let added = u32::try_from(sub_nodes.len())
         .map_err(|_| EditorError::TooLarge("マスクノードが多すぎます".into()))?;
@@ -2700,6 +3135,43 @@ impl ApplyPrimarySlots {
             id,
             role: InputRole::Primary,
             decode: decode.clone(),
+        });
+        self.added_any = true;
+        Ok(id)
+    }
+
+    fn resolve_fixed(&mut self, st: &State, hash: Digest) -> Result<InputId, EditorError> {
+        let default_decode = DecodeOptions::default();
+        let opt_digest = crate::edit::anchors::options_digest(&default_decode)?;
+        if !st.fixed_pool.contains_key(&(hash, opt_digest)) {
+            return Err(EditorError::Invalid {
+                message: "固定マスク素材がセッションへ読み込まれていません".into(),
+                issues: Vec::new(),
+            });
+        }
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|s| s.role == InputRole::Fixed { hash } && s.decode == default_decode)
+        {
+            return Ok(slot.id);
+        }
+        let next_raw = self
+            .slots
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m.saturating_add(1));
+        if self.slots.iter().any(|s| s.id.0 == next_raw) {
+            return Err(EditorError::TooLarge(
+                "入力スロット数が上限を超えています".into(),
+            ));
+        }
+        let id = InputId(next_raw);
+        self.slots.push(InputSlot {
+            id,
+            role: InputRole::Fixed { hash },
+            decode: default_decode,
         });
         self.added_any = true;
         Ok(id)
@@ -3020,8 +3492,11 @@ pub(super) fn apply_selection_adjust(
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
     let mut pslots = ApplyPrimarySlots::from_head(st);
-    let refine_idx = expr
-        .expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |d| pslots.resolve(st, d))?;
+    let refine_idx =
+        expr.expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |req| match req {
+            MaskSlotRequest::Primary(d) => pslots.resolve(st, d),
+            MaskSlotRequest::Fixed(h) => pslots.resolve_fixed(st, h),
+        })?;
     let op_idx = nodes.len();
     nodes.push(SubgraphNode {
         op,
@@ -3098,8 +3573,11 @@ pub(super) fn apply_selection_fill(
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
     let mut pslots = ApplyPrimarySlots::from_head(st);
-    let refine_idx = expr
-        .expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |d| pslots.resolve(st, d))?;
+    let refine_idx =
+        expr.expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |req| match req {
+            MaskSlotRequest::Primary(d) => pslots.resolve(st, d),
+            MaskSlotRequest::Fixed(h) => pslots.resolve_fixed(st, h),
+        })?;
     let fill_params = serde_json::to_value(kura_engine::ops::mask::fill::FillParams {
         color,
         opacity,
@@ -3154,8 +3632,11 @@ pub(super) fn apply_selection_erase(
     let sub_base = port_to_subgraph(base_port);
     let mut nodes = Vec::new();
     let mut pslots = ApplyPrimarySlots::from_head(st);
-    let refine_idx = expr
-        .expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |d| pslots.resolve(st, d))?;
+    let refine_idx =
+        expr.expand_with_trailing_refine(sub_base, false, &mut nodes, &mut |req| match req {
+            MaskSlotRequest::Primary(d) => pslots.resolve(st, d),
+            MaskSlotRequest::Fixed(h) => pslots.resolve_fixed(st, h),
+        })?;
     let erase_params = serde_json::to_value(kura_engine::ops::mask::erase::EraseParams { opacity })
         .map_err(|e| EditorError::Failed(format!("mask.erase の引数を直列化できません: {e}")))?;
     let erase_idx = nodes.len();
@@ -3246,8 +3727,9 @@ pub(super) fn apply_selection_crop(
     let mut pslots = ApplyPrimarySlots::from_head(st);
     // 選択範囲の「外側」を消すため末尾 mask.refine の invert を反転する
     let refine_inv_idx =
-        expr.expand_with_trailing_refine(sub_base, true, &mut nodes, &mut |d| {
-            pslots.resolve(st, d)
+        expr.expand_with_trailing_refine(sub_base, true, &mut nodes, &mut |req| match req {
+            MaskSlotRequest::Primary(d) => pslots.resolve(st, d),
+            MaskSlotRequest::Fixed(h) => pslots.resolve_fixed(st, h),
         })?;
     let erase_idx = nodes.len();
     nodes.push(SubgraphNode {
@@ -4322,6 +4804,7 @@ pub(super) fn on_direct_doc_undo(
                 st.selection.provisional = None;
                 st.selection.current = saved;
                 st.selection.canvas = st.selection.current.as_ref().map(|_| canvas);
+                st.selection.bump_change_seq();
                 let _ = evaluate_and_publish_or_clear(editor, st, vp, &NoMonitor);
             }
             ImageSizeStatus::UnresolvedAtMost(_) => {
@@ -4330,6 +4813,7 @@ pub(super) fn on_direct_doc_undo(
                 st.selection.current = saved;
                 st.selection.canvas = st.selection.current.as_ref().map(|_| canvas);
                 st.selection.eval = None;
+                st.selection.bump_change_seq();
             }
             _ => {}
         }
@@ -4384,7 +4868,9 @@ pub(super) fn unified_undo(
     st: &mut State,
     vp: &ImageViewport,
 ) -> Result<Vec<NodeId>, EditorError> {
-    st.selection.provisional = None;
+    if st.selection.provisional.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     st.paint_stream = None;
     if st.session.cancel_preview().is_some() {
         editor
@@ -4411,6 +4897,7 @@ pub(super) fn unified_undo(
                 st.session.seal();
                 st.selection.current = before.clone();
                 st.selection.canvas = before.as_ref().map(|_| canvas);
+                st.selection.bump_change_seq();
                 if st.selection.undo_stack.pop_back().is_some() {
                     st.selection.redo_stack.push(after.clone());
                 }
@@ -4450,12 +4937,14 @@ pub(super) fn unified_undo(
                         ImageSizeStatus::Exact(sz) if sz == canvas => {
                             st.selection.current = saved;
                             st.selection.canvas = st.selection.current.as_ref().map(|_| canvas);
+                            st.selection.bump_change_seq();
                             let _ = evaluate_and_publish_or_clear(editor, st, vp, &NoMonitor);
                         }
                         ImageSizeStatus::UnresolvedAtMost(_) => {
                             st.selection.current = saved;
                             st.selection.canvas = st.selection.current.as_ref().map(|_| canvas);
                             st.selection.eval = None;
+                            st.selection.bump_change_seq();
                         }
                         _ => {}
                     }
@@ -4503,7 +4992,9 @@ pub(super) fn unified_redo(
     st: &mut State,
     vp: &ImageViewport,
 ) -> Result<Vec<NodeId>, EditorError> {
-    st.selection.provisional = None;
+    if st.selection.provisional.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     st.paint_stream = None;
     if st.session.cancel_preview().is_some() {
         editor
@@ -4531,6 +5022,7 @@ pub(super) fn unified_redo(
                 st.session.seal();
                 st.selection.current = after.clone();
                 st.selection.canvas = after.as_ref().map(|_| canvas);
+                st.selection.bump_change_seq();
                 if st.selection.redo_stack.pop().is_some() {
                     if st.selection.undo_stack.len() >= SELECTION_HISTORY_MAX {
                         st.selection.undo_stack.pop_front();

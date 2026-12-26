@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /// ABI の版。
-#define KURA_FFI_ABI 2u
+#define KURA_FFI_ABI 3u
 
 /// 状態の番号。
 #define KURA_OK 0
@@ -164,5 +164,17 @@ int64_t kura_codec_caps(uint8_t *buf, int64_t cap);
 int32_t kura_detect_horizon(const uint8_t *rgba, int64_t len, int64_t width, int64_t height, int64_t row_bytes,
                             double *out_angle_rad, float *out_confidence, int32_t *out_found, uint8_t *err,
                             int64_t err_cap);
+
+/// 乗算済み 8 ビット RGBA から Apple Vision で前景被写体（kind=1）または人物（kind=2）の Gray8 マスクを生成する。
+/// color_space は 0=sRGB, 1=Display P3。未検出・全 0 時は out_found=0・status=KURA_OK で NULL を返す。
+void *kura_ml_mask_run(int32_t kind, int32_t color_space, const uint8_t *rgba, int64_t len, int64_t width,
+                       int64_t height, int64_t row_bytes, uint32_t *out_w, uint32_t *out_h, int32_t *out_found,
+                       int32_t *status, uint8_t *err, int64_t err_cap);
+/// 生成済み ML マスクハンドルから len（out_w * out_h）バイトを buf へ写す。
+int32_t kura_ml_mask_copy(void *handle, uint8_t *buf, int64_t len, uint8_t *err, int64_t err_cap);
+/// ML マスクハンドルを閉じる（1 度だけ）。
+void kura_ml_mask_close(void *handle);
+/// ML 実行環境の OS 版と装置情報を UTF-8 NUL 終端で書く。
+int32_t kura_ml_env_info(uint8_t *os_buf, int64_t os_cap, uint8_t *dev_buf, int64_t dev_cap);
 
 #endif

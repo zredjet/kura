@@ -72,8 +72,29 @@ export function handleEditorKey(e: KeyboardEvent): boolean {
   if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && cancelParamDrag()) {
     return true;
   }
-  if (isTextEntry(e.target)) return false;
   const kind = editorKindKeys(s.kind);
+  // ML 推論中は入力欄フォーカス残存時も含め競合ショートカット・メニュー再送キーをすべて抑止する
+  // （比較解除優先の Esc 中止、Tab フォーカス移動、［中止］ボタン上の Enter/Space は通す）
+  if (s.mlBusy) {
+    if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      kind?.escape?.();
+      return true;
+    }
+    if (e.key === 'Tab') return false;
+    if (
+      (e.key === 'Enter' || e.key === ' ') &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      e.target instanceof HTMLElement &&
+      e.target.closest('button') !== null
+    ) {
+      return false;
+    }
+    if (e.ctrlKey) return false;
+    return true;
+  }
+  if (isTextEntry(e.target)) return false;
   // 比較ホールドキー（`\` / `⇧\`）や比較中の Escape は、スライダー・ボタン・カスタム操作部品の上でも受ける（C8）
   if (kind?.preDown?.(e)) return true;
   // 選択・スライダー・スイッチ・カスタムキー部品の上では、矢印・Space・⌫ などは部品に任せ、⌘ の組み合わせだけを受ける
@@ -134,6 +155,7 @@ export function handleEditorKey(e: KeyboardEvent): boolean {
 export function editorSelectAll(): boolean {
   const s = useEditorStore.getState();
   if (s.phase === 'closed' || isBlocked()) return false;
+  if (s.mlBusy) return true;
   return editorKindKeys(s.kind)?.selectAll?.() ?? false;
 }
 

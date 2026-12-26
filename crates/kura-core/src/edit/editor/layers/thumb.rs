@@ -18,7 +18,7 @@ use kura_engine::{EngineError, Monitor, Shape};
 use crate::edit::editor::histogram::{
     SeamLastGuard, coarse_level_for_long_edge, compile_port_plan, plan_inputs,
 };
-use crate::edit::editor::view::{DisplayColorSpace, display_color_space, shape_size};
+use crate::edit::editor::view::{DisplayColorSpace, display_color_space_with_working, shape_size};
 use crate::edit::editor::{EditorEnv, EditorError, Problem, ProblemCode, editor_of, settle};
 use crate::library::hex;
 
@@ -300,10 +300,12 @@ pub fn layer_thumb(
     let full = shape_size(&resolved_full_shape);
 
     // 同じ (key, level) が公開 LRU にあれば再描画せず即返す
+    let wcs = st.session.current().working_color_space();
     if let Some(cached) = editor.published_layer_thumb_value(&key, level) {
         let canvas = shape_size(&cached.shape());
         let icc = cached.image_meta().and_then(|m| m.icc.as_deref());
-        let color_space = display_color_space(cached.format(), icc.map(Vec::as_slice));
+        let color_space =
+            display_color_space_with_working(cached.format(), icc.map(Vec::as_slice), wcs);
         let tiles = scan_layer_tiles(&cached);
         return Ok(LayerThumbOutcome::Shown(Box::new(LayerThumbInfo {
             key,
@@ -348,7 +350,8 @@ pub fn layer_thumb(
         Ok(ar) => {
             let canvas = shape_size(&ar.value.shape());
             let icc = ar.value.image_meta().and_then(|m| m.icc.as_deref());
-            let color_space = display_color_space(ar.value.format(), icc.map(Vec::as_slice));
+            let color_space =
+                display_color_space_with_working(ar.value.format(), icc.map(Vec::as_slice), wcs);
             let tiles = scan_layer_tiles(&ar.value);
             let bytes = ar.value.resident_bytes();
             editor.publish_layer_thumb(
