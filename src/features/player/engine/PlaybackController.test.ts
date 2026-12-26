@@ -336,15 +336,20 @@ describe('スロットの進み方', () => {
     expect(h.last().index).toBe(1);
   });
 
-  it('[ / ] で画像の表示時間を変える（1〜60 秒）', async () => {
+  it('[ / ] と ⇧[ / ⇧] で画像の表示時間を変える（1〜120 秒。ADR-274）', async () => {
     const h = setup([item(1, 'image')]);
     h.controller.start(queueOf([1]));
     await advance(0);
     h.controller.stepImage(1000);
     expect(h.last().imageMs).toBe(9000);
     expect(h.last().imageOverridden).toBe(true);
+    h.controller.stepImage(10_000);
+    expect(h.last().imageMs).toBe(19_000);
     expect(stepImageMs(1000, -1000)).toBe(1000);
-    expect(stepImageMs(60_000, 1000)).toBe(60_000);
+    expect(stepImageMs(5000, -10_000)).toBe(1000);
+    expect(stepImageMs(60_000, 10_000)).toBe(70_000);
+    expect(stepImageMs(115_000, 10_000)).toBe(120_000);
+    expect(stepImageMs(120_000, 1000)).toBe(120_000);
   });
 
   it('前へ：3 秒以上なら頭に戻り、未満なら前のスロット', async () => {

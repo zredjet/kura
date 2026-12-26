@@ -56,8 +56,13 @@ describe('SettingsSheet', () => {
   it('一般：画像の表示時間を変え、まとめて表示を切り替える', () => {
     render(<SettingsSheet />);
     expect(screen.getByRole('heading', { name: t.title })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(t.imageDuration), { target: { value: '10' } });
+    const select = screen.getByLabelText(t.imageDuration) as HTMLSelectElement;
+    const values = Array.from(select.options).map((o) => Number(o.value));
+    expect(values).toEqual([2, 3, 5, 8, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
+    fireEvent.change(select, { target: { value: '10' } });
     expect(updatePlayerPrefs).toHaveBeenCalledWith({ imageDurationMs: 10_000 });
+    fireEvent.change(select, { target: { value: '120' } });
+    expect(updatePlayerPrefs).toHaveBeenCalledWith({ imageDurationMs: 120_000 });
     fireEvent.click(screen.getByRole('switch', { name: ja.library.collapseUnits }));
     expect(useViewStore.getState().collapseUnits).toBe(true);
   });
