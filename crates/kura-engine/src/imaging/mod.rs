@@ -8,6 +8,7 @@
 
 pub mod blend;
 pub mod bounds;
+pub mod color;
 pub mod composite;
 pub mod convert;
 pub mod dither;

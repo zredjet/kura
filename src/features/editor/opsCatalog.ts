@@ -76,12 +76,16 @@ const CATEGORY_ORDER: readonly OpCategory[] = [
 
 /** 音声の時間の操作（切り詰め・フェード・ループ点）。 */
 const AUDIO_TIME_OPS: readonly string[] = ['audio.trim', 'audio.fade', 'audio.set_loop'];
+/** M20 は UI なし：線形追加メニューへはまだ出さない操作（色空間変換 UI は M22）。 */
+const HIDDEN_IN_LINEAR_MENU: readonly string[] = ['color.convert'];
 
 /** 操作の分類（docs/editing.md §7.4 の表。音声は「時間」と「音量・チャンネル・レート」）。 */
 export function opCategory(id: string): OpCategory {
   if (AUDIO_TIME_OPS.includes(id)) return 'audioTime';
   if (id.startsWith('audio.')) return 'audioSignal';
-  if (id === 'image.convert' || id.startsWith('palette.')) return 'convert';
+  if (id === 'image.convert' || id === 'color.convert' || id.startsWith('palette.')) {
+    return 'convert';
+  }
   if (id.startsWith('adjust.')) return 'adjust';
   if (id.startsWith('filter.')) return 'filter';
   if (id.startsWith('image.')) return 'geometry';
@@ -117,15 +121,19 @@ export function editableSpec(
 }
 
 /**
- * その種類のエディタで足せる操作（最初の入力が種類の入力のどれかを受けるもの。画像は画像かフレームの列）を分類ごとに。
- * 相対の指定（余白・キャンバスを合わせる・9 点のピボット）も、段 7 で欄を作ったので足せる。
+ * その種類のエディタで足せる操作（必須入力がちょうど 1 つで、最初の入力が種類の入力のどれかを受けるもの。
+ * 画像は画像かフレームの列。0 入力の `image.blank` や 2 入力の `layer.blend` は線形の追加メニューに出さない。M20 段 1）。
  */
 export function addableOps(
   kind: EditorKind,
   catalog: readonly OpDescriptor[] = EDIT_CATALOG,
 ): { category: OpCategory; ops: OpDescriptor[] }[] {
   const inputs = opInputsOf(kind);
-  const ops = catalog.filter((o) => o.signature.inputs[0]?.accepts.some((k) => inputs.includes(k)));
+  const ops = catalog.filter((o) => {
+    if (HIDDEN_IN_LINEAR_MENU.includes(o.id)) return false;
+    const required = o.signature.inputs.filter((p) => !p.optional);
+    return required.length === 1 && (required[0]?.accepts.some((k) => inputs.includes(k)) ?? false);
+  });
   return CATEGORY_ORDER.map((category) => ({
     category,
     ops: ops.filter((o) => opCategory(o.id) === category),

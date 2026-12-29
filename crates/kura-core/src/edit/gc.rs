@@ -127,8 +127,8 @@ pub fn cutoff(now: i64, backups: &[i64]) -> i64 {
     }
 }
 
-/// GC の候補があるか（積むか）：上限 `cutoff` までに置き換えた消し待ちの版（部分索引 `idx_item_versions_waiting` で引く）か、
-/// 文書の部品の印。
+/// GC の候補があるか（積むか）：上限 `cutoff` までに置き換えた消し待ちの版（部分索引 `idx_item_versions_waiting` で引く）、
+/// 文書の部品の印、または期限切れの保存ジョブ固定素材参照（`edit_job_blobs`。実行中・7 日以内の保存ジョブだけの小さな表）。
 pub fn due(conn: &Connection, cutoff: i64) -> Result<bool> {
     let mut stmt = conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM item_versions WHERE file_state = 'waiting' AND replaced_at <= ?1)",
@@ -136,7 +136,19 @@ pub fn due(conn: &Connection, cutoff: i64) -> Result<bool> {
     if stmt.query_row([cutoff], |r| r.get::<_, bool>(0))? {
         return Ok(true);
     }
-    parts_marked(conn)
+    if parts_marked(conn)? {
+        return Ok(true);
+    }
+    let mut jb = conn.prepare_cached(
+        "SELECT EXISTS (
+            SELECT 1 FROM edit_job_blobs jb
+              LEFT JOIN jobs j ON j.id = jb.job_id
+             WHERE j.id IS NULL
+                OR j.state = 'done'
+                OR (j.state IN ('failed', 'canceled') AND coalesce(j.finished_at, 0) <= ?1)
+         )",
+    )?;
+    Ok(jb.query_row([cutoff], |r| r.get::<_, bool>(0))?)
 }
 
 /// 上限 `cutoff` までに置き換えた消し待ちの版の数（進捗と、整合性の確かめの「7 日を過ぎた消し待ち」）。
@@ -283,12 +295,16 @@ struct Cursor {
     id: i64,
 }
 
-/// 台帳の行 `blob_id`（中身 `hash`）を、ほかの hold の版・アイテムの今・アンカーが参照しているか（3 つとも索引で引く：
-/// `sqlite_autoindex_items_1`・`idx_item_versions_file_blob`・`idx_edit_anchors_blob`）。照合が一致したあと、門の中で見る
+/// 台帳の行 `blob_id`（中身 `hash`）を、ほかの hold の版・アイテムの今・アンカー・固定素材（版・下書き・保存ジョブ）が
+/// 参照しているか（6 つとも索引で引く：`sqlite_autoindex_items_1`・`idx_item_versions_file_blob`・`idx_edit_anchors_blob`・
+/// `idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・`idx_edit_job_blobs_blob`）。照合が一致したあと、門の中で見る
 /// （共有していれば released にするだけで、ファイルは消さない）。
 const SHARED: &str = "EXISTS (SELECT 1 FROM items i WHERE i.hash = ?2)
      OR EXISTS (SELECT 1 FROM item_versions w WHERE w.file_blob_id = ?1 AND w.file_state = 'hold')
-     OR EXISTS (SELECT 1 FROM edit_anchors a WHERE a.blob_id = ?1)";
+     OR EXISTS (SELECT 1 FROM edit_anchors a WHERE a.blob_id = ?1)
+     OR EXISTS (SELECT 1 FROM item_version_inputs n WHERE n.blob_id = ?1)
+     OR EXISTS (SELECT 1 FROM edit_draft_blobs d WHERE d.blob_id = ?1)
+     OR EXISTS (SELECT 1 FROM edit_job_blobs j WHERE j.blob_id = ?1)";
 
 /// 上限 `cutoff` までに置き換えた消し待ちの版を、カーソル `after` の次から置き換えの古い順に `limit` 個（部分索引
 /// `idx_item_versions_waiting` で引く）。共有しているかはここでは見ない（どの候補も照合してから、門の中で [`SHARED`] を見る）。
@@ -367,6 +383,49 @@ fn release_row(tx: &Connection, c: &Candidate) -> Result<bool> {
         )?
         .execute(params![c.id, c.blob_id])?;
     Ok(n == 1)
+}
+
+/// 完了・期限切れの保存ジョブが参照していた固定素材の集まり。
+struct ExpiredJobBlobs {
+    job_ids: Vec<i64>,
+    blobs: Vec<([u8; 32], String)>,
+}
+
+/// 完了・削除済み、または `cutoff` 以下（7 日経過かつ最古バックアップ以前）に失敗・中止した保存ジョブの固定素材参照
+/// （`edit_job_blobs` は進行中・7 日以内の保存ジョブだけの小さな表なので走査し、`blobs` と `jobs` は整数主キーで引く）。
+fn expired_job_blobs(conn: &Connection, cutoff: i64) -> Result<ExpiredJobBlobs> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT jb.job_id, b.hash, b.ext
+           FROM edit_job_blobs jb
+           CROSS JOIN blobs b ON b.id = jb.blob_id
+           LEFT JOIN jobs j ON j.id = jb.job_id
+          WHERE j.id IS NULL
+             OR j.state = 'done'
+             OR (j.state IN ('failed', 'canceled') AND coalesce(j.finished_at, 0) <= ?1)",
+    )?;
+    let rows = stmt.query_map([cutoff], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Vec<u8>>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut jobs = BTreeSet::new();
+    let mut seen_hashes = BTreeSet::new();
+    let mut blobs = Vec::new();
+    for row in rows {
+        let (job_id, hash, ext) = row?;
+        jobs.insert(job_id);
+        if let Ok(hash) = <[u8; 32]>::try_from(hash.as_slice())
+            && seen_hashes.insert(hash)
+        {
+            blobs.push((hash, ext));
+        }
+    }
+    Ok(ExpiredJobBlobs {
+        job_ids: jobs.into_iter().collect(),
+        blobs,
+    })
 }
 
 /// どの版の入力からも参照されないアンカーと、そのファイルの台帳の行（`edit_anchors` は元 × 読み方の設定ごとの小さな表なので
@@ -603,6 +662,10 @@ impl JobHandler for GcHandler {
             if let Some(end) = interrupted(ctx, &st) {
                 return Ok(end);
             }
+            self.sweep_job_blobs(ctx, &mut st)?;
+            if let Some(end) = interrupted(ctx, &st) {
+                return Ok(end);
+            }
             self.sweep_anchors(ctx, &mut st)?;
         }
         if let Some(end) = interrupted(ctx, &st) {
@@ -788,6 +851,56 @@ impl GcHandler {
         Ok(())
     }
 
+    /// 完了・期限切れ（失敗・中止から 7 日経過かつ最古バックアップ以前）の保存ジョブの固定素材参照（`edit_job_blobs`）を、
+    /// 消す手順で片付ける。
+    fn sweep_job_blobs(&self, ctx: &JobContext, st: &mut GcState) -> Result<()> {
+        let library = ctx.library();
+        let db = library.db();
+        let job = ctx.id();
+        let cutoff = self.clock.cutoff(library.layout())?;
+        let _gate = library.ingest_exclusive();
+        let (job_ids, hashes, pending) = db.write(move |tx| {
+            let ExpiredJobBlobs { job_ids, blobs } = expired_job_blobs(tx, cutoff)?;
+            if job_ids.is_empty() {
+                return Ok((Vec::new(), Vec::new(), Vec::new()));
+            }
+            let now = now_ms();
+            let mut pending = Vec::with_capacity(blobs.len());
+            let mut hashes = Vec::with_capacity(blobs.len());
+            for (hash, ext) in &blobs {
+                pending.push(ledger::announce(
+                    tx,
+                    hash,
+                    ext,
+                    ledger::PendingKind::Delete,
+                    Some(job),
+                    now,
+                )?);
+                hashes.push(*hash);
+            }
+            Ok((job_ids, hashes, pending))
+        })?;
+        if job_ids.is_empty() {
+            return Ok(());
+        }
+        let mut next = st.clone();
+        let (released, next) = db.write(move |tx| {
+            let mut del = tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?;
+            for jid in &job_ids {
+                del.execute([*jid])?;
+            }
+            let released = ledger::release(tx, &hashes)?;
+            next.files += released.len() as u64;
+            save_partial(tx, job, &next.json(), 0.85, "アンカーを片付けています")?;
+            Ok((released, next))
+        })?;
+        *st = next;
+        if ledger::remove_files(library.layout(), &released) == 0 && !pending.is_empty() {
+            db.write(move |tx| ledger::clear_pending(tx, &pending).map(|_| ()))?;
+        }
+        Ok(())
+    }
+
     /// どの版の入力からも参照されないアンカーを、消す手順で片付ける（ふつうは 0 個。ゴミ箱を空にする処理が片付けるので）。
     fn sweep_anchors(&self, ctx: &JobContext, st: &mut GcState) -> Result<()> {
         let library = ctx.library();
@@ -927,6 +1040,9 @@ mod tests {
             "sqlite_autoindex_items_1",
             "idx_item_versions_file_blob",
             "idx_edit_anchors_blob",
+            "idx_item_version_inputs_blob",
+            "idx_edit_draft_blobs_blob",
+            "idx_edit_job_blobs_blob",
         ] {
             assert!(plan.contains(index), "{index}: {plan}");
         }
@@ -1190,6 +1306,50 @@ mod tests {
               WHERE NOT EXISTS (SELECT 1 FROM item_version_inputs n WHERE n.anchor_id = a.id)",
         );
         assert!(plan.contains("idx_item_version_inputs_anchor"), "{plan}");
+    }
+
+    /// `due` と `expired_job_blobs` の問い合わせは、小さな `edit_job_blobs` のみを起点とし、
+    /// `jobs` と `blobs` は整数主キー検索（`SCAN jobs` / `SCAN blobs` なし）で行う（M20 段 7）。
+    #[test]
+    fn job_blobs_queries_search_jobs_and_blobs_by_primary_key() {
+        let conn = test_conn();
+        let due_plan = query_plan(
+            &conn,
+            "SELECT EXISTS (
+                SELECT 1 FROM edit_job_blobs jb
+                  LEFT JOIN jobs j ON j.id = jb.job_id
+                 WHERE j.id IS NULL
+                    OR j.state = 'done'
+                    OR (j.state IN ('failed', 'canceled') AND coalesce(j.finished_at, 0) <= 100)
+             )",
+        );
+        assert!(
+            !due_plan.contains("SCAN jobs"),
+            "due must not scan jobs: {due_plan}"
+        );
+        assert!(
+            due_plan.contains("SEARCH j USING INTEGER PRIMARY KEY"),
+            "{due_plan}"
+        );
+        let exp_plan = query_plan(
+            &conn,
+            "SELECT jb.job_id, b.hash, b.ext
+               FROM edit_job_blobs jb
+               CROSS JOIN blobs b ON b.id = jb.blob_id
+               LEFT JOIN jobs j ON j.id = jb.job_id
+              WHERE j.id IS NULL
+                 OR j.state = 'done'
+                 OR (j.state IN ('failed', 'canceled') AND coalesce(j.finished_at, 0) <= 100)",
+        );
+        assert!(
+            !exp_plan.contains("SCAN jobs") && !exp_plan.contains("SCAN blobs"),
+            "expired_job_blobs must not scan jobs/blobs: {exp_plan}"
+        );
+        assert!(
+            exp_plan.contains("SEARCH b USING INTEGER PRIMARY KEY")
+                && exp_plan.contains("SEARCH j USING INTEGER PRIMARY KEY"),
+            "{exp_plan}"
+        );
     }
 
     /// 途中経過の形（再開のカーソルと数）。知らない項目は読み捨て、足りない項目は 0。

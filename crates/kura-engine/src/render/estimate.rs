@@ -486,6 +486,30 @@ impl Engine {
             }
             (None, None, None) => None,
         };
+        // 縮小段の計画で region == None のとき（エディタの admit_preview）も、SEAM_NODE ヒット＋解析キャッシュヒットで
+        // 描かれない等倍上流ノードと不要入力を過大計上しない（render_cached / render_area の実際の走査と一致させる）
+        let needed_nodes = if region.is_none()
+            && plan.level != 0
+            && (!hits.nodes.is_empty() || !hits.analyses.is_empty())
+        {
+            Some(needed_for_outputs(
+                plan,
+                &|n| hits.nodes.contains(&n.id),
+                &|n, k| Ok(hits.analyses.contains(&(n.id, k))),
+            )?)
+        } else {
+            None
+        };
+        // 作業色空間の入力境界変換が新しく確保するラスタ分を帳簿へ計上する（M20 段 6）
+        account_working_color_inputs(
+            plan,
+            spec,
+            &hits,
+            region.as_ref(),
+            needed_nodes.as_ref(),
+            cache,
+            &mut ledger,
+        );
         // 流す出力（`output_stream`）は解いた結果を呼び出しをまたいで持つので、2 つ目からの窓では、表は窓の頭から生きている：
         // 描く結果をすべて頭から数えておく（保守的。M17 段 1）
         let mut pre = BTreeSet::new();
@@ -506,6 +530,7 @@ impl Engine {
             &input_buf,
             &hits,
             region.as_ref(),
+            needed_nodes.as_ref(),
             tasks,
             &pre,
         )?;
@@ -695,6 +720,19 @@ impl Engine {
         })
     }
 
+    /// ノードの出力値のヒープ見積もり（持ち上げなしは `Op::output_bytes` に委譲し、全ゼロ `image.blank` は 0 B）。
+    fn node_output_bytes(
+        &self,
+        node: &PlannedNode,
+        in_shapes: &[Shape],
+    ) -> Result<u64, EngineError> {
+        if node.lifted {
+            return Ok(node.inferred.shape.value_bytes());
+        }
+        node.op
+            .output_bytes(node.params.as_ref(), in_shapes, &node.inferred.shape)
+    }
+
     /// ノードの作業領域：操作の申告（持ち上げたノードはフレームの画像の形で。フレームは順に当てるので 1 フレーム分）を
     /// 並列の数で足したものと、申告した解析（キャッシュにないもの。形は `need_ports` の等倍形）の結果の見積もり。
     fn node_work(
@@ -748,6 +786,7 @@ impl Engine {
         input_buf: &BTreeMap<InputId, usize>,
         hits: &Hits,
         region: Option<&RegionCost>,
+        needed: Option<&BTreeSet<NodeId>>,
         tasks: u64,
         pre: &BTreeSet<(NodeId, usize)>,
     ) -> Result<(u64, Vec<NodeEstimate>), EngineError> {
@@ -760,20 +799,6 @@ impl Engine {
         let buf_of = |node_buf: &BTreeMap<NodeId, usize>, r: &PortRef| match r {
             PortRef::Input { id } => input_buf.get(id).copied(),
             PortRef::Node { id } => node_buf.get(id).copied(),
-        };
-        // 縮小段の計画で region == None のとき（エディタの admit_preview）も、SEAM_NODE ヒット＋解析キャッシュヒットで
-        // 描かれない等倍上流ノードを過大計上しない（render_cached / render_area の実際の走査と一致させる）
-        let needed = if region.is_none()
-            && plan.level != 0
-            && (!hits.nodes.is_empty() || !hits.analyses.is_empty())
-        {
-            Some(needed_for_outputs(
-                plan,
-                &|n| hits.nodes.contains(&n.id),
-                &|n, k| Ok(hits.analyses.contains(&(n.id, k))),
-            )?)
-        } else {
-            None
         };
         for (i, node) in plan.nodes.iter().enumerate() {
             let in_shapes = node
@@ -794,17 +819,17 @@ impl Engine {
             let (value, work, presolve, held) = match region {
                 _ if !node.enabled || hit || skipped => (0, 0, 0, &empty),
                 Some(rc) if !rc.drawn.contains(&node.id) => (0, 0, 0, &empty),
-                Some(rc) => (
-                    rc.bytes
-                        .get(&node.id)
-                        .copied()
-                        .unwrap_or_else(|| node.inferred.shape.value_bytes()),
-                    self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
-                    rc.presolve.get(&node.id).copied().unwrap_or(0),
-                    rc.held.get(&node.id).unwrap_or(&empty),
-                ),
+                Some(rc) => {
+                    let out_bytes = self.node_output_bytes(node, &in_shapes)?;
+                    (
+                        rc.bytes.get(&node.id).copied().unwrap_or(out_bytes),
+                        self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
+                        rc.presolve.get(&node.id).copied().unwrap_or(0),
+                        rc.held.get(&node.id).unwrap_or(&empty),
+                    )
+                }
                 None => (
-                    node.inferred.shape.value_bytes(),
+                    self.node_output_bytes(node, &in_shapes)?,
                     self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
                     0,
                     &empty,
@@ -1173,6 +1198,7 @@ impl Engine {
                                                 &inputs,
                                                 hits,
                                                 Some(&inner),
+                                                None,
                                                 tasks,
                                                 &solved,
                                             )?
@@ -1242,11 +1268,7 @@ impl Engine {
             ));
         }
         let fps = self.fingerprints(plan, probe.inputs)?;
-        let input_fps: BTreeMap<InputId, super::cache::Fingerprint> = probe
-            .inputs
-            .iter()
-            .map(|(k, v)| (*k, v.fingerprint))
-            .collect();
+        let input_fps = &fps.inputs;
         let mut hits = Hits::default();
         for node in plan.nodes.iter().filter(|n| n.enabled) {
             if fps
@@ -1257,7 +1279,7 @@ impl Engine {
                 hits.nodes.insert(node.id);
             }
             for (k, (need, port)) in node.needs.iter().zip(&node.need_ports).enumerate() {
-                if let Some(port_fp) = super::lookup(&fps.nodes, &input_fps, port) {
+                if let Some(port_fp) = super::lookup(&fps.nodes, input_fps, port) {
                     let key = analysis_fingerprint(port_fp, need.id, need.v, &need.params)?;
                     if probe.cache.contains_analysis(&key) {
                         hits.analyses.insert((node.id, k));
@@ -1356,6 +1378,117 @@ impl Engine {
             // 追い出した当たりの分は、見積もり直しで外れとして数える（確保はまだ縮めない：Limit のときに元のまま残すため。
             // 確保は上限の分より大きいままなので、次の try_grow_to は下がった need に対して確かめる）
         }
+    }
+}
+
+/// 作業色空間が指定された計画の入力境界色変換（`prepare_inputs_direct` / `prepare_inputs_cached`）が
+/// 新しく確保する変換済みラスタ分を `ledger` に計上する（M20 段 6）。
+///
+/// - `plan.working_color_space == None` では 0 B（スキーマ 3 互換）。
+/// - `Indexed8` はパレット変換のみでタイル共有のため 0 B、音声は対象外で 0 B。
+/// - `cache: Some(probe)` 時は、到達使用される入力のうち `plan_value_conversion` が実変換（`Rgb`/`Gray`）かつ
+///   まだ `NodeCache` に未登録のものだけを計上する（キャッシュ済み・`Identity`・`RetagOnly`・`Unconvertible` は 0 B）。
+/// - `cache: None`（保存・一括）時は保守的に対象の非 `Indexed8` 画像／フレーム入力ごとに `shape.value_bytes()` を計上する。
+fn account_working_color_inputs(
+    plan: &Plan,
+    spec: &EstimateSpec<'_>,
+    hits: &Hits,
+    region: Option<&RegionCost>,
+    needed_nodes: Option<&BTreeSet<NodeId>>,
+    cache: Option<CacheProbe<'_>>,
+    ledger: &mut Ledger,
+) {
+    let Some(ws) = plan.working_color_space else {
+        return;
+    };
+    let target = crate::imaging::color::ColorSpace::from(ws);
+    let needed_inputs: Option<BTreeSet<InputId>> = if cache.is_some() || region.is_some() {
+        let mut set = BTreeSet::new();
+        if let Some(rc) = region {
+            if let Some((PortRef::Input { id }, _)) = &spec.port_area {
+                set.insert(*id);
+            }
+            for node in &plan.nodes {
+                if !rc.drawn.contains(&node.id) {
+                    continue;
+                }
+                if !node.enabled {
+                    if let Some(PortRef::Input { id }) = node.inputs.first() {
+                        set.insert(*id);
+                    }
+                } else {
+                    for r in node.inputs.iter().chain(&node.need_ports) {
+                        if let PortRef::Input { id } = *r {
+                            set.insert(id);
+                        }
+                    }
+                }
+            }
+        } else if let Some((out, _)) = &spec.area {
+            if let Some((_, PortRef::Input { id }, _, _)) =
+                plan.outputs.iter().find(|o| o.0 == *out)
+            {
+                set.insert(*id);
+            }
+        } else {
+            for (_, from, _, _) in &plan.outputs {
+                if let PortRef::Input { id } = *from {
+                    set.insert(id);
+                }
+            }
+            for node in &plan.nodes {
+                if needed_nodes.is_some_and(|s| !s.contains(&node.id)) {
+                    continue;
+                }
+                if !node.enabled {
+                    if let Some(PortRef::Input { id }) = node.inputs.first() {
+                        set.insert(*id);
+                    }
+                    continue;
+                }
+                if !hits.nodes.contains(&node.id) {
+                    for r in node.inputs.iter().chain(&node.need_ports) {
+                        if let PortRef::Input { id } = *r {
+                            set.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+        Some(set)
+    } else {
+        None
+    };
+
+    for (id, shape) in &plan.inputs {
+        let is_raster_input = matches!(
+            shape,
+            Shape::Image { fmt, .. } | Shape::Frames { fmt, .. }
+                if *fmt != crate::value::PixelFormat::Indexed8
+        );
+        if !is_raster_input {
+            continue;
+        }
+        if needed_inputs.as_ref().is_some_and(|s| !s.contains(id)) {
+            continue;
+        }
+        if let Some(probe) = cache
+            && let Some(fi) = probe.inputs.get(id)
+        {
+            let eff_fp = super::cache::working_input_fingerprint(fi.fingerprint, Some(ws));
+            if probe.cache.contains(&eff_fp) {
+                continue;
+            }
+            let allocates = matches!(
+                crate::imaging::color::plan_value_conversion(&fi.value, target, true),
+                crate::imaging::color::ConversionPlan::Rgb(_)
+                    | crate::imaging::color::ConversionPlan::Gray { .. }
+            );
+            if !allocates {
+                continue;
+            }
+        }
+        ledger.add(shape.value_bytes());
     }
 }
 

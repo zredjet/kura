@@ -51,7 +51,7 @@ use kura_engine::op::{
 };
 use kura_engine::render::{Engine, InputValue};
 use kura_engine::shape::Shape;
-use kura_engine::testing::{render_with, single_node_graph, source_of};
+use kura_engine::testing::{multi_node_graph, render_with, single_node_graph, source_of};
 use kura_engine::value::AudioMeta;
 use kura_engine::{Digest, EngineError, Issues, Limits, NoMonitor, Value};
 
@@ -391,20 +391,31 @@ fn render(
     engine: &Engine,
     op: &dyn DynOp,
     ex: &DynExample,
-    input: &Value,
+    inputs: &[Value],
     source: Digest,
     solver: &dyn Solver,
 ) -> Result<Value, EngineError> {
-    let g = single_node_graph(op.id(), op.version(), ex.params.clone())?;
-    let plan = engine.compile(&g, &BTreeMap::from([(InputId(0), input.shape())]))?;
-    let inputs = BTreeMap::from([(
-        InputId(0),
-        InputValue {
-            value: input.clone(),
-            source,
-        },
-    )]);
-    let mut r = engine.render_with_solver(&plan, &inputs, &NoMonitor, solver)?;
+    let g = multi_node_graph(op.id(), op.version(), ex.params.clone(), inputs.len())?;
+    let shapes: BTreeMap<InputId, _> = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (InputId(i as u16), v.shape()))
+        .collect();
+    let input_map = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            (
+                InputId(i as u16),
+                InputValue {
+                    value: v.clone(),
+                    source: if i == 0 { source } else { Digest::default() },
+                },
+            )
+        })
+        .collect();
+    let plan = engine.compile(&g, &shapes)?;
+    let mut r = engine.render_with_solver(&plan, &input_map, &NoMonitor, solver)?;
     Ok(r.outputs.swap_remove(0).value)
 }
 
@@ -649,16 +660,20 @@ fn e26_declared_analyses_match_and_are_used() {
         let mut kernel: Option<Engine> = None;
         for ex in op.examples().unwrap() {
             let ctx = format!("{} v{} {}", op.id(), op.version(), ex.name);
-            let input = ex.inputs[0].generate().unwrap();
+            let inputs: Vec<Value> = ex.inputs.iter().map(|g| g.generate().unwrap()).collect();
+            let shapes: BTreeMap<InputId, _> = inputs
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (InputId(i as u16), v.shape()))
+                .collect();
             let source = source_of(&ex.inputs).unwrap();
-            let g = single_node_graph(op.id(), op.version(), ex.params.clone()).unwrap();
-            let plan = engine
-                .compile(&g, &BTreeMap::from([(InputId(0), input.shape())]))
-                .unwrap();
+            let g =
+                multi_node_graph(op.id(), op.version(), ex.params.clone(), inputs.len()).unwrap();
+            let plan = engine.compile(&g, &shapes).unwrap();
             let node = g.nodes[0].id;
             let planned = plan.node_needs(node).unwrap().to_vec();
             let rec = Recording::default();
-            let plain = render(&engine, op, &ex, &input, source, &rec)
+            let plain = render(&engine, op, &ex, &inputs, source, &rec)
                 .unwrap_or_else(|e| panic!("{ctx}: {e}"));
             let seen = rec.seen.into_inner().unwrap();
             // 計画の申告どおりに、その順で解いた
@@ -697,7 +712,11 @@ fn e26_declared_analyses_match_and_are_used() {
             for (at, need, v, bytes) in &seen {
                 assert_eq!(*at, node);
                 // 解析した値はノードの入力
-                assert_eq!(v.digest().unwrap(), input.digest().unwrap(), "{ctx}");
+                assert_eq!(
+                    v.digest().unwrap(),
+                    inputs[need.input].digest().unwrap(),
+                    "{ctx}"
+                );
                 let alone = engine
                     .analyze_dyn(
                         &AnalysisRequest {
@@ -759,7 +778,10 @@ fn e26_declared_analyses_match_and_are_used() {
                 checks.push((need, row, fields));
             }
             // 核の経路（音声を出す操作）：同じ申告を同じ値で解き、同じ出力
-            let keng = if has_kernel(op, &ex.params, &input) {
+            let keng = if inputs
+                .first()
+                .is_some_and(|v| has_kernel(op, &ex.params, v))
+            {
                 Some(&*kernel.get_or_insert_with(|| kernel_engine(op)))
             } else {
                 None
@@ -767,7 +789,7 @@ fn e26_declared_analyses_match_and_are_used() {
             if let Some(k) = keng {
                 kernels += 1;
                 let krec = Recording::default();
-                let kplain = render(k, op, &ex, &input, source, &krec);
+                let kplain = render(k, op, &ex, &inputs, source, &krec);
                 assert!(
                     same_result(&Ok(plain.clone()), &kplain),
                     "{ctx}：核の経路の出力が apply の経路と違う: {:?}",
@@ -807,11 +829,11 @@ fn e26_declared_analyses_match_and_are_used() {
                     );
                     let at = format!("{ctx}：{} の偽の値（{what}）", need.id);
                     let fake = Fake::new(need, set.clone());
-                    let got = render(&engine, op, &ex, &input, source, &fake);
+                    let got = render(&engine, op, &ex, &inputs, source, &fake);
                     let result = outcome(&got, &plain, fake.failed(), &at);
                     if let Some(k) = keng {
                         let kfake = Fake::new(need, set);
-                        let kgot = render(k, op, &ex, &input, source, &kfake);
+                        let kgot = render(k, op, &ex, &inputs, source, &kfake);
                         outcome(&kgot, &plain, kfake.failed(), &format!("{at}（核の経路）"));
                         assert!(
                             same_result(&got, &kgot),

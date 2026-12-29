@@ -21,7 +21,6 @@ pub(super) struct ReadCx<'a> {
     pub(super) ctx: &'a dyn UnitCx,
     pub(super) runtime: &'a EngineRuntime,
     pub(super) codecs: &'a CodecSet,
-    pub(super) layout: &'a Layout,
     /// 元のファイル。
     pub(super) original: &'a Path,
     pub(super) limits: &'a Limits,
@@ -66,29 +65,6 @@ impl Reading<'_> {
         matches!(self, Self::Anchor { .. })
     }
 
-    /// 読むファイル（アンカーか元 `original`）。
-    pub(super) fn path<'p>(&'p self, original: &'p Path) -> &'p Path {
-        match self {
-            Self::Anchor { path, .. } => path,
-            Self::Recorded { .. } | Self::Any { .. } => original,
-        }
-    }
-
-    /// 予算の見積もりでの読み手。
-    pub(super) fn source<'s>(&'s self, codecs: &'s CodecSet) -> Source<'s> {
-        match self {
-            Self::Anchor { .. } => Source::Decoder {
-                decoder: &anchor::AnchorDecoder,
-                format: anchor::FORMAT,
-            },
-            Self::Recorded { decoder, rec } => Source::Decoder {
-                decoder: decoder.as_ref(),
-                format: &rec.format,
-            },
-            Self::Any { format, .. } => Source::Decode { codecs, format },
-        }
-    }
-
     /// 形（見出し）を読む。
     fn shape(&self, cx: &ReadCx<'_>) -> std::result::Result<Shape, EngineError> {
         match self {
@@ -106,31 +82,19 @@ impl Reading<'_> {
     }
 }
 
-/// 1 回分の読みの結果。
-pub(super) enum Attempt<P> {
-    /// 読めた：値・元を読んだ記録（記録と照らす読みでは記録のもの）・呼び手の計画と予算。
-    Read {
-        value: Value,
-        decoded: DecodeStamp,
-        prep: P,
-    },
-    /// 使えない（理由）：アンカーが読めない・ない・壊れている・別の値か、元を記録のデコーダで読み直した値が記録と違う。
-    Unusable(String),
-}
-
 /// 読みでつまずいたとき：止める指示による中止は止め方に、アンカーの誤り（中止を除く）は使えないことに、ほかは失敗に。
-fn trip<P>(
+fn trip_err(
     ctx: &dyn UnitCx,
     what: &str,
     e: EngineError,
     from_anchor: bool,
-) -> Result<Flow<Attempt<P>>> {
+) -> Result<Flow<String>> {
     let canceled = matches!(e.root(), EngineError::Canceled);
     if canceled && let Some(end) = stop_end(ctx) {
         return Ok(Flow::Stop(end));
     }
     if from_anchor && !canceled {
-        return Ok(Flow::Go(Attempt::Unusable(format!("{what}：{e}"))));
+        return Ok(Flow::Go(format!("{what}：{e}")));
     }
     Err(from_engine(what, e))
 }
@@ -171,24 +135,126 @@ pub(super) fn while_decoding_at<T>(
     }
 }
 
-/// 1 回分：形を読み、`plan` で計画と予算を作り、値を読む（OS のデコーダを通りうるなら、形を読む間と値を読む間に印を置く。
-/// 予算の確保を待つ間は外す：一括の k 本が予算を待つ間に別の 1 本が落ちても、待っていただけの行を「読む途中で落ちた」に
-/// しない。M14 段 4 の検証の直し）。
-pub(super) fn read_once<P>(
+/// 複数入力（主入力＋固定の素材。M20 段 7）の 1 入力分の仕様。
+pub(super) struct MultiInputSpec {
+    pub(super) id: InputId,
+    pub(super) original: PathBuf,
+    pub(super) format: String,
+    pub(super) opts: DecodeOptions,
+    /// 既存の記録（作り直し・GC 照合は常に Some。保存は既存アンカーがあるときだけ Some）。
+    pub(super) recorded: Option<RecordedInput>,
+    /// 既存のアンカー（あれば）。
+    pub(super) anchor: Option<Anchor>,
+}
+
+/// 形を読み終えた 1 入力分の読み方。
+pub(super) enum PlannedReading {
+    Anchor {
+        anchor: Anchor,
+        path: PathBuf,
+        rec: RecordedInput,
+    },
+    Recorded {
+        fallback_from: Option<Anchor>,
+        decoder: Arc<dyn Decoder>,
+        rec: RecordedInput,
+    },
+    Any {
+        format: String,
+        opts: DecodeOptions,
+    },
+}
+
+impl PlannedReading {
+    fn as_reading(&self) -> Reading<'_> {
+        match self {
+            Self::Anchor { path, rec, .. } => Reading::Anchor {
+                path: path.clone(),
+                rec,
+            },
+            Self::Recorded { decoder, rec, .. } => Reading::Recorded {
+                decoder: decoder.clone(),
+                rec,
+            },
+            Self::Any { format, opts } => Reading::Any { format, opts },
+        }
+    }
+
+    pub(super) fn source<'s>(&'s self, codecs: &'s CodecSet) -> Source<'s> {
+        match self {
+            Self::Anchor { .. } => Source::Decoder {
+                decoder: &anchor::AnchorDecoder,
+                format: anchor::FORMAT,
+            },
+            Self::Recorded { decoder, rec, .. } => Source::Decoder {
+                decoder: decoder.as_ref(),
+                format: &rec.format,
+            },
+            Self::Any { format, .. } => Source::Decode { codecs, format },
+        }
+    }
+
+    pub(super) fn path<'p>(&'p self, original: &'p Path) -> &'p Path {
+        match self {
+            Self::Anchor { path, .. } => path,
+            Self::Recorded { .. } | Self::Any { .. } => original,
+        }
+    }
+
+    pub(super) fn is_any(&self) -> bool {
+        matches!(self, Self::Any { .. })
+    }
+}
+
+/// 複数入力の 1 入力分の読み結果。
+pub(super) struct DecodedMultiInput {
+    pub(super) value: Value,
+    pub(super) decoded: DecodeStamp,
+    pub(super) anchor: AnchorUse,
+}
+
+/// 複数入力の読みの結果。
+pub(super) enum MultiRead<P> {
+    Read {
+        inputs: Vec<DecodedMultiInput>,
+        prep: P,
+    },
+    Unavailable(String),
+    Mismatch(String),
+}
+
+impl<P> MultiRead<P> {
+    pub(super) fn or_mismatch(self) -> Result<(Vec<DecodedMultiInput>, P)> {
+        match self {
+            Self::Read { inputs, prep } => Ok((inputs, prep)),
+            Self::Unavailable(why) | Self::Mismatch(why) => Err(CoreError::Mismatch(why)),
+        }
+    }
+}
+
+/// 1 入力分の形を読む。
+fn read_shape_only(
     cx: &ReadCx<'_>,
     how: &Reading<'_>,
-    plan: impl FnOnce(&Shape) -> Result<Flow<P>>,
-) -> Result<Flow<Attempt<P>>> {
+) -> Result<Flow<std::result::Result<Shape, String>>> {
     let platform = how.platform(cx.codecs);
     let from_anchor = how.is_anchor();
-    let shape = match while_decoding_at(cx.ctx, platform, 0.1, || 0.1, || Ok(how.shape(cx)))? {
-        Ok(shape) => shape,
-        Err(e) => return trip(cx.ctx, "元の大きさを読めません", e, from_anchor),
-    };
-    let prep = match plan(&shape)? {
-        Flow::Go(prep) => prep,
-        Flow::Stop(end) => return Ok(Flow::Stop(end)),
-    };
+    match while_decoding_at(cx.ctx, platform, 0.1, || 0.1, || Ok(how.shape(cx)))? {
+        Ok(shape) => Ok(Flow::Go(Ok(shape))),
+        Err(e) => match trip_err(cx.ctx, "元の大きさを読めません", e, from_anchor)? {
+            Flow::Stop(end) => Ok(Flow::Stop(end)),
+            Flow::Go(why) => Ok(Flow::Go(Err(why))),
+        },
+    }
+}
+
+/// 1 入力分の値を読む。
+fn read_value_only(
+    cx: &ReadCx<'_>,
+    how: &Reading<'_>,
+) -> Result<Flow<std::result::Result<(Value, DecodeStamp), String>>> {
+    let platform = how.platform(cx.codecs);
+    let from_anchor = how.is_anchor();
     while_decoding(cx.ctx, platform, || {
         cx.ctx.progress(0.15, "元を読んでいます");
         let (codecs, original, limits, mon) = (cx.codecs, cx.original, cx.limits, cx.mon);
@@ -220,136 +286,285 @@ pub(super) fn read_once<P>(
                 .map(Ok),
         });
         match read {
-            Ok(Ok((value, decoded))) => Ok(Flow::Go(Attempt::Read {
-                value,
-                decoded,
-                prep,
-            })),
-            Ok(Err(why)) => Ok(Flow::Go(Attempt::Unusable(why))),
-            Err(e) => trip(cx.ctx, "元を読めません", e, from_anchor),
+            Ok(Ok(pair)) => Ok(Flow::Go(Ok(pair))),
+            Ok(Err(why)) => Ok(Flow::Go(Err(why))),
+            Err(e) => match trip_err(cx.ctx, "元を読めません", e, from_anchor)? {
+                Flow::Stop(end) => Ok(Flow::Stop(end)),
+                Flow::Go(why) => Ok(Flow::Go(Err(why))),
+            },
         }
     })
 }
 
-/// 記録に合う入力を読んだ結果（[`read_recorded_input`]）。
-#[allow(clippy::large_enum_variant)] // 1 回の読みで 1 度だけ返して、すぐ取り出す（値を箱に入れ直さない）
-pub(super) enum RecordedRead<P> {
-    /// 読めた：値・元を読んだ記録・アンカーの使い方・呼び手の計画と予算。
-    Read {
-        value: Value,
-        decoded: DecodeStamp,
-        anchor: AnchorUse,
-        prep: P,
-    },
-    /// 読めない：アンカーが使えず、記録の識別子のデコーダがこの環境にない（`platform` が偽なら、OS のデコーダでしか読めない
-    /// ときも）。文は呼び手の言葉（`cant`）から始まる。
-    Unavailable(String),
-    /// 読み直した値が記録と違う（アンカーも使えない）。文は呼び手の言葉から始まる。
-    Mismatch(String),
-}
-
-impl<P> RecordedRead<P> {
-    /// 保存・版に戻すの扱い：読めない・違うはどちらも Mismatch（docs/editing.md §14「作り直しの照合の決まり」）。
-    pub(super) fn or_mismatch(self) -> Result<(Value, DecodeStamp, AnchorUse, P)> {
-        match self {
-            Self::Read {
-                value,
-                decoded,
-                anchor,
-                prep,
-            } => Ok((value, decoded, anchor, prep)),
-            Self::Unavailable(why) | Self::Mismatch(why) => Err(CoreError::Mismatch(why)),
-        }
-    }
-}
-
-/// 記録 `rec` に合う入力を読む（保存でアンカーがあるとき・版に戻す作り直し・GC の照合）：アンカー `anchor` があればアンカーから、
-/// 使えなければ元を記録の識別子のデコーダで読み直す（知らせを `warnings` に足す）。記録のデコーダがない（`platform` が偽で、
-/// それが OS のデコーダのときも）なら Unavailable、読み直した値が記録と違えば Mismatch（`cant` は何ができないかの言葉）。
-/// GC は同じプロセスで OS のデコーダを呼ばない（ライブラリを開くたびに動くので、落ちる読みを繰り返さない）ので `platform` を
-/// 偽にする。
-pub(super) fn read_recorded_input<P>(
-    cx: &ReadCx<'_>,
+/// 記録のデコーダを解決する（`allow_platform` が偽で Platform デコーダなら Unavailable）。
+fn resolve_recorded_decoder(
+    codecs: &CodecSet,
     rec: &RecordedInput,
-    anchor: Option<Anchor>,
     cant: &str,
-    platform: bool,
-    warnings: &mut Vec<String>,
-    mut plan: impl FnMut(&Reading<'_>, &Shape) -> Result<Flow<P>>,
-) -> Result<Flow<RecordedRead<P>>> {
-    let mut unusable = None;
-    if let Some(a) = anchor {
-        let how = Reading::Anchor {
-            path: cx.layout.content_path(&a.hash, &a.ext),
-            rec,
-        };
-        match read_once(cx, &how, |shape| plan(&how, shape))? {
-            Flow::Stop(end) => return Ok(Flow::Stop(end)),
-            Flow::Go(Attempt::Read {
-                value,
-                decoded,
-                prep,
-            }) => {
-                return Ok(Flow::Go(RecordedRead::Read {
-                    value,
-                    decoded,
-                    anchor: AnchorUse::Existing(a),
-                    prep,
-                }));
-            }
-            Flow::Go(Attempt::Unusable(why)) => {
-                warnings.push(format!(
-                    "アンカーが使えないので、元を読み直しました（{why}）"
-                ));
-                unusable = Some((a, why));
-            }
-        }
-    }
-    let also = |unusable: &Option<(Anchor, String)>| match unusable {
-        Some((_, why)) => format!("（アンカーも使えません：{why}）"),
+    allow_platform: bool,
+    unusable: Option<&str>,
+) -> std::result::Result<Arc<dyn Decoder>, String> {
+    let also = match unusable {
+        Some(why) => format!("（アンカーも使えません：{why}）"),
         None => String::new(),
     };
-    let Some(decoder) = cx
-        .codecs
+    let Some(decoder) = codecs
         .decoder_by_id(&rec.decoded.codec)
         .filter(|d| d.can_decode(&rec.format))
         .cloned()
     else {
-        return Ok(Flow::Go(RecordedRead::Unavailable(format!(
-            "{cant}：記録のデコーダ {} がこの環境にありません{}",
-            rec.decoded.codec,
-            also(&unusable)
-        ))));
+        return Err(format!(
+            "{cant}：記録のデコーダ {} がこの環境にありません{also}",
+            rec.decoded.codec
+        ));
     };
-    if !platform && decoder.tier() == Tier::Platform {
-        return Ok(Flow::Go(RecordedRead::Unavailable(format!(
-            "{cant}：記録のデコーダ {} は OS のデコーダなので、ここでは読みません{}",
-            rec.decoded.codec,
-            also(&unusable)
-        ))));
+    if !allow_platform && decoder.tier() == Tier::Platform {
+        return Err(format!(
+            "{cant}：記録のデコーダ {} は OS のデコーダなので、ここでは読みません{also}",
+            rec.decoded.codec
+        ));
     }
-    let how = Reading::Recorded { decoder, rec };
-    match read_once(cx, &how, |shape| plan(&how, shape))? {
-        Flow::Stop(end) => Ok(Flow::Stop(end)),
-        Flow::Go(Attempt::Read {
-            value,
-            decoded,
-            prep,
-        }) => {
-            let used = match unusable {
-                Some((a, _)) => AnchorUse::Fallback(a),
-                None => AnchorUse::None,
-            };
-            Ok(Flow::Go(RecordedRead::Read {
-                value,
-                decoded,
-                anchor: used,
-                prep,
-            }))
+    Ok(decoder)
+}
+
+/// 複数入力（主入力＋固定素材）を 3 段で読む：(1) 全入力の形を読む（アンカー見出し不可時は記録デコーダへフォールバック）、
+/// (2) 全入力の形で計画・予算確保（`plan_fn`）、(3) 全入力の値を読む（アンカー本文不可時は記録デコーダへフォールバック）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_multi_inputs<P>(
+    ctx: &dyn UnitCx,
+    runtime: &EngineRuntime,
+    codecs: &CodecSet,
+    layout: &Layout,
+    limits: &Limits,
+    mon: &UnitMonitor<'_>,
+    specs: &[MultiInputSpec],
+    cant: &str,
+    allow_platform: bool,
+    warnings: &mut Vec<String>,
+    plan_fn: impl FnOnce(
+        &[(InputId, &MultiInputSpec, &PlannedReading)],
+        &BTreeMap<InputId, Shape>,
+    ) -> Result<Flow<P>>,
+) -> Result<Flow<MultiRead<P>>> {
+    let mut planned: Vec<PlannedReading> = Vec::with_capacity(specs.len());
+    let mut shapes: BTreeMap<InputId, Shape> = BTreeMap::new();
+    // 1. 全入力の形を読む
+    for spec in specs {
+        let cx = ReadCx {
+            ctx,
+            runtime,
+            codecs,
+            original: &spec.original,
+            limits,
+            mon,
+        };
+        let (reading, shape) = match (&spec.recorded, &spec.anchor) {
+            (Some(rec), Some(a)) => {
+                let path = layout.content_path(&a.hash, &a.ext);
+                let anchor_how = Reading::Anchor {
+                    path: path.clone(),
+                    rec,
+                };
+                match read_shape_only(&cx, &anchor_how)? {
+                    Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                    Flow::Go(Ok(shape)) => (
+                        PlannedReading::Anchor {
+                            anchor: a.clone(),
+                            path,
+                            rec: rec.clone(),
+                        },
+                        shape,
+                    ),
+                    Flow::Go(Err(why)) => {
+                        warnings.push(format!(
+                            "アンカーが使えないので、元を読み直しました（{why}）"
+                        ));
+                        let decoder = match resolve_recorded_decoder(
+                            codecs,
+                            rec,
+                            cant,
+                            allow_platform,
+                            Some(&why),
+                        ) {
+                            Ok(d) => d,
+                            Err(msg) => return Ok(Flow::Go(MultiRead::Unavailable(msg))),
+                        };
+                        let rec_how = Reading::Recorded {
+                            decoder: decoder.clone(),
+                            rec,
+                        };
+                        match read_shape_only(&cx, &rec_how)? {
+                            Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                            Flow::Go(Ok(shape)) => (
+                                PlannedReading::Recorded {
+                                    fallback_from: Some(a.clone()),
+                                    decoder,
+                                    rec: rec.clone(),
+                                },
+                                shape,
+                            ),
+                            Flow::Go(Err(err)) => {
+                                return Ok(Flow::Go(MultiRead::Mismatch(format!(
+                                    "{cant}：{err}（アンカーも使えません：{why}）"
+                                ))));
+                            }
+                        }
+                    }
+                }
+            }
+            (Some(rec), None) => {
+                let decoder =
+                    match resolve_recorded_decoder(codecs, rec, cant, allow_platform, None) {
+                        Ok(d) => d,
+                        Err(msg) => return Ok(Flow::Go(MultiRead::Unavailable(msg))),
+                    };
+                let rec_how = Reading::Recorded {
+                    decoder: decoder.clone(),
+                    rec,
+                };
+                match read_shape_only(&cx, &rec_how)? {
+                    Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                    Flow::Go(Ok(shape)) => (
+                        PlannedReading::Recorded {
+                            fallback_from: None,
+                            decoder,
+                            rec: rec.clone(),
+                        },
+                        shape,
+                    ),
+                    Flow::Go(Err(err)) => {
+                        return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{err}"))));
+                    }
+                }
+            }
+            (None, _) => {
+                let any_how = Reading::Any {
+                    format: &spec.format,
+                    opts: &spec.opts,
+                };
+                match read_shape_only(&cx, &any_how)? {
+                    Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                    Flow::Go(Ok(shape)) => (
+                        PlannedReading::Any {
+                            format: spec.format.clone(),
+                            opts: spec.opts.clone(),
+                        },
+                        shape,
+                    ),
+                    Flow::Go(Err(err)) => {
+                        return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{err}"))));
+                    }
+                }
+            }
+        };
+        shapes.insert(spec.id, shape);
+        planned.push(reading);
+    }
+
+    // 2. 全入力の形で計画と予算を作る
+    let refs: Vec<(InputId, &MultiInputSpec, &PlannedReading)> = specs
+        .iter()
+        .zip(&planned)
+        .map(|(s, p)| (s.id, s, p))
+        .collect();
+    let prep = match plan_fn(&refs, &shapes)? {
+        Flow::Go(prep) => prep,
+        Flow::Stop(end) => return Ok(Flow::Stop(end)),
+    };
+
+    // 3. 全入力の値を読む
+    let mut decoded_inputs = Vec::with_capacity(specs.len());
+    for (spec, reading) in specs.iter().zip(planned) {
+        let cx = ReadCx {
+            ctx,
+            runtime,
+            codecs,
+            original: &spec.original,
+            limits,
+            mon,
+        };
+        let how = reading.as_reading();
+        match (read_value_only(&cx, &how)?, reading) {
+            (Flow::Stop(end), _) => return Ok(Flow::Stop(end)),
+            (Flow::Go(Ok((value, decoded))), PlannedReading::Anchor { anchor, .. }) => {
+                decoded_inputs.push(DecodedMultiInput {
+                    value,
+                    decoded,
+                    anchor: AnchorUse::Existing(anchor),
+                });
+            }
+            (Flow::Go(Ok((value, decoded))), PlannedReading::Recorded { fallback_from, .. }) => {
+                let anchor = match fallback_from {
+                    Some(a) => AnchorUse::Fallback(a),
+                    None => AnchorUse::None,
+                };
+                decoded_inputs.push(DecodedMultiInput {
+                    value,
+                    decoded,
+                    anchor,
+                });
+            }
+            (Flow::Go(Ok((value, decoded))), PlannedReading::Any { .. }) => {
+                decoded_inputs.push(DecodedMultiInput {
+                    value,
+                    decoded,
+                    anchor: AnchorUse::None,
+                });
+            }
+            (Flow::Go(Err(why)), PlannedReading::Anchor { anchor, rec, .. }) => {
+                // アンカーのヘッダは読めたが中身が壊れていた／食い違った：元を記録デコーダで読み直す
+                warnings.push(format!(
+                    "アンカーが使えないので、元を読み直しました（{why}）"
+                ));
+                let decoder = match resolve_recorded_decoder(
+                    codecs,
+                    &rec,
+                    cant,
+                    allow_platform,
+                    Some(&why),
+                ) {
+                    Ok(d) => d,
+                    Err(msg) => return Ok(Flow::Go(MultiRead::Unavailable(msg))),
+                };
+                let rec_how = Reading::Recorded { decoder, rec: &rec };
+                match read_value_only(&cx, &rec_how)? {
+                    Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                    Flow::Go(Ok((value, decoded))) => {
+                        if shapes.get(&spec.id) != Some(&value.shape()) {
+                            return Ok(Flow::Go(MultiRead::Mismatch(format!(
+                                "{cant}：元を読み直した大きさがアンカーと違います（アンカーも使えません：{why}）"
+                            ))));
+                        }
+                        decoded_inputs.push(DecodedMultiInput {
+                            value,
+                            decoded,
+                            anchor: AnchorUse::Fallback(anchor),
+                        });
+                    }
+                    Flow::Go(Err(err)) => {
+                        return Ok(Flow::Go(MultiRead::Mismatch(format!(
+                            "{cant}：{err}（アンカーも使えません：{why}）"
+                        ))));
+                    }
+                }
+            }
+            (Flow::Go(Err(why)), PlannedReading::Recorded { fallback_from, .. }) => {
+                let suffix = if fallback_from.is_some() {
+                    "（アンカーも使えません）"
+                } else {
+                    ""
+                };
+                return Ok(Flow::Go(MultiRead::Mismatch(format!(
+                    "{cant}：{why}{suffix}"
+                ))));
+            }
+            (Flow::Go(Err(why)), PlannedReading::Any { .. }) => {
+                return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{why}"))));
+            }
         }
-        Flow::Go(Attempt::Unusable(why)) => Ok(Flow::Go(RecordedRead::Mismatch(format!(
-            "{cant}：{why}{}",
-            also(&unusable)
-        )))),
     }
+    Ok(Flow::Go(MultiRead::Read {
+        inputs: decoded_inputs,
+        prep,
+    }))
 }

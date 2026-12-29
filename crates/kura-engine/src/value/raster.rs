@@ -18,6 +18,47 @@ use crate::value::pixel::{Palette, PixelFormat};
 /// タイルの 1 辺。
 pub const TILE: u32 = 256;
 
+/// 最大タイル容量（256 × 256 × Rgba16 の 8 B = 512 KiB）の静的ゼロ配列（M20 段 1）。
+/// `Tile::Zero` の読み取りはここからタイルの実バイト長を切り出して返し、ヒープ確保を 0 バイトにする。
+static ZERO_TILE: [u8; (TILE as usize) * (TILE as usize) * 8] =
+    [0u8; (TILE as usize) * (TILE as usize) * 8];
+
+/// タイル 1 枚の中身（M20 段 1。docs/editing.md §20.1）。
+/// 全バイトが `0` のタイルだけを `Zero` とし、ヒープ確保と `NodeCache` 計上を 0 バイトにする。
+/// Straight Alpha の「α = 0 でも RGB を保持する」契約を崩さないため、1 バイトでも非ゼロなら `Data` を保つ。
+#[derive(Debug, Clone)]
+enum Tile {
+    Zero,
+    Data(Arc<Vec<u8>>),
+}
+
+impl Tile {
+    fn from_vec(buf: Vec<u8>) -> Self {
+        if is_all_zero(&buf) {
+            Self::Zero
+        } else {
+            Self::Data(Arc::new(buf))
+        }
+    }
+}
+
+/// バイト列がすべて 0 か（8 バイト単位で速く調べる）。
+#[inline]
+fn is_all_zero(buf: &[u8]) -> bool {
+    let (chunks, rem) = buf.as_chunks::<8>();
+    chunks.iter().all(|c| u64::from_ne_bytes(*c) == 0) && rem.iter().all(|&b| b == 0)
+}
+
+/// タイル生成の結果（[`Raster::from_tile_choices`] 用。M20 段 1）。
+pub enum TileChoice {
+    /// 全バイト 0 の疎タイル（ヒープ確保なし）。
+    Zero,
+    /// 共有元の画像（`share`）の同じタイル `(tx, ty)` をゼロコピーでそのまま共有する。
+    Share,
+    /// 計算したバイト列（全バイト 0 なら自動的に `Tile::Zero` として格納する）。
+    Data(Vec<u8>),
+}
+
 /// ダイジェストで行を詰める帯の大きさの上限（バイト）。足し方だけを決め、値に効かない。幅が最大（32,768）の Rgba16 でも
 /// 一時の領域がこれを超えない（1 行がこれを超えるときだけ 1 行の帯）。
 pub const DIGEST_BAND_BYTES: usize = 4 << 20;
@@ -35,7 +76,7 @@ pub struct Raster {
     fmt: PixelFormat,
     palette: Option<Arc<Palette>>,
     /// タイルを行の順に並べたもの（`ty * tiles_x + tx`）。各タイルは行を詰めて並べる。
-    tiles: Vec<Arc<Vec<u8>>>,
+    tiles: Vec<Tile>,
     /// 範囲の描画（段 10。`render::region`）で描かなかった無効なタイル。全体を描いた値は None。
     holes: Option<Arc<Holes>>,
 }
@@ -164,18 +205,78 @@ impl Raster {
         tile_rect(self.w, self.h, tx, ty)
     }
 
+    /// タイル (tx, ty) のバイト長。
+    fn tile_len(&self, tx: u32, ty: u32) -> usize {
+        let r = self.tile_rect(tx, ty);
+        r.w as usize * r.h as usize * self.bpp()
+    }
+
     /// タイルの中身（行を詰めたもの）。無効なタイル（範囲の描画で描かなかったもの）は仮の中身を返し、読んだことを記録する。
     pub fn tile(&self, tx: u32, ty: u32) -> &[u8] {
         let i = (ty * self.tiles_x() + tx) as usize;
         self.touch(i);
-        &self.tiles[i]
+        match &self.tiles[i] {
+            Tile::Zero => &ZERO_TILE[..self.tile_len(tx, ty)],
+            Tile::Data(data) => data,
+        }
     }
 
-    /// タイルを書き換える（共有していれば複製してから）。
+    /// タイルを書き換える（共有していれば複製してから。`Tile::Zero` はここで実体化する）。
     pub fn tile_mut(&mut self, tx: u32, ty: u32) -> &mut [u8] {
         let i = (ty * self.tiles_x() + tx) as usize;
         self.touch(i);
-        Arc::make_mut(&mut self.tiles[i]).as_mut_slice()
+        let len = self.tile_len(tx, ty);
+        let data = match &mut self.tiles[i] {
+            Tile::Data(data) => data,
+            slot @ Tile::Zero => {
+                *slot = Tile::Data(Arc::new(vec![0u8; len]));
+                match slot {
+                    Tile::Data(data) => data,
+                    Tile::Zero => return &mut [],
+                }
+            }
+        };
+        Arc::make_mut(data).as_mut_slice()
+    }
+
+    /// タイルを書き換える（失敗しうる確保版：`Tile::Zero` を `alloc_zeroed` で実体化する。M20 段 1）。
+    pub fn try_tile_mut(&mut self, tx: u32, ty: u32) -> Result<&mut [u8], EngineError> {
+        let i = (ty * self.tiles_x() + tx) as usize;
+        self.touch(i);
+        let len = self.tile_len(tx, ty);
+        if matches!(self.tiles[i], Tile::Zero) {
+            self.tiles[i] = Tile::Data(Arc::new(alloc_zeroed(len)?));
+        }
+        match &mut self.tiles[i] {
+            Tile::Data(data) => Ok(Arc::make_mut(data).as_mut_slice()),
+            Tile::Zero => Err(EngineError::Internal("タイルの実体化に失敗しました".into())),
+        }
+    }
+
+    /// タイル (tx, ty) が全バイト 0 なら疎タイル（`Tile::Zero`）へ戻す（M20 段 1）。
+    pub fn compact_tile(&mut self, tx: u32, ty: u32) {
+        if tx >= self.tiles_x() || ty >= self.tiles_y() {
+            return;
+        }
+        let i = (ty * self.tiles_x() + tx) as usize;
+        if let Tile::Data(data) = &self.tiles[i]
+            && is_all_zero(data)
+        {
+            self.tiles[i] = Tile::Zero;
+        }
+    }
+
+    /// タイル (tx, ty) が全バイト 0 の疎タイルなら true（範囲外・無効なタイルは false。M20 段 1）。
+    /// 無効なタイルを調べた場合は読んだことを記録する（範囲の描画の依存漏れを防ぐ）。
+    pub fn is_zero_tile(&self, tx: u32, ty: u32) -> bool {
+        if tx >= self.tiles_x() || ty >= self.tiles_y() {
+            return false;
+        }
+        let i = (ty * self.tiles_x() + tx) as usize;
+        if self.touch(i) {
+            return false;
+        }
+        matches!(self.tiles[i], Tile::Zero)
     }
 
     /// タイル i が無効なら、読んだことを記録して true。
@@ -220,13 +321,80 @@ impl Raster {
         t
     }
 
-    /// 同じタイルの実体を共有していれば true（複製が起きていないことのテスト用）。
+    /// 同じタイルの実体を共有していれば true（複製が起きていないことのテスト・絞り込み用）。
+    /// `Tile::Zero` 同士は、大きさ・形式が一致し、どちらも無効なタイル（`holes`）でないときに共有とみなす（M20 段 1）。
     pub fn shares_tile(&self, other: &Raster, tx: u32, ty: u32) -> bool {
+        if tx >= self.tiles_x()
+            || ty >= self.tiles_y()
+            || tx >= other.tiles_x()
+            || ty >= other.tiles_y()
+        {
+            return false;
+        }
         let i = (ty * self.tiles_x() + tx) as usize;
-        self.tiles
-            .get(i)
-            .zip(other.tiles.get(i))
-            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        let j = (ty * other.tiles_x() + tx) as usize;
+        match (self.tiles.get(i), other.tiles.get(j)) {
+            (Some(Tile::Zero), Some(Tile::Zero)) => {
+                self.fmt == other.fmt
+                    && self.tile_rect(tx, ty) == other.tile_rect(tx, ty)
+                    && !self.is_hole(tx, ty)
+                    && !other.is_hole(tx, ty)
+            }
+            (Some(Tile::Data(a)), Some(Tile::Data(b))) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// 全バイトが 0 の疎画像（画素データのヒープ確保は 0 バイト。M20 段 1）。
+    pub fn zeroed(
+        w: u32,
+        h: u32,
+        fmt: PixelFormat,
+        palette: Option<Palette>,
+    ) -> Result<Self, EngineError> {
+        Self::check_header(w, h, fmt, palette.as_ref())?;
+        let (tx_n, ty_n) = Self::tiles_of(w, h);
+        let count = (tx_n as usize)
+            .checked_mul(ty_n as usize)
+            .ok_or_else(|| EngineError::Limit("画像が大きすぎます".into()))?;
+        let mut tiles = Vec::new();
+        tiles
+            .try_reserve_exact(count)
+            .map_err(|_| EngineError::Limit(format!("{count} タイル分の領域を確保できません")))?;
+        tiles.resize(count, Tile::Zero);
+        Ok(Self {
+            w,
+            h,
+            fmt,
+            palette: palette.map(Arc::new),
+            tiles,
+            holes: None,
+        })
+    }
+
+    /// 範囲の描画用の疎ゼロ画像：`pick` のタイルを `Tile::Zero`（ヒープ確保なし）とし、ほかは `base` のタイルか無効なタイルにする（M20 段 1）。
+    pub fn zeroed_picked(
+        w: u32,
+        h: u32,
+        fmt: PixelFormat,
+        palette: Option<Palette>,
+        pick: &Tiles,
+        base: Option<&Raster>,
+    ) -> Result<Self, EngineError> {
+        Self::check_header(w, h, fmt, palette.as_ref())?;
+        Self::check_pick(w, h, pick)?;
+        let palette = palette.map(Arc::new);
+        if let Some(b) = base
+            && (b.w != w || b.h != h || b.fmt != fmt || b.palette != palette)
+        {
+            return Err(EngineError::Internal(
+                "範囲の描画の前の値の大きさ・形式・パレットが違います".into(),
+            ));
+        }
+        let (tx_n, _) = Self::tiles_of(w, h);
+        Self::assemble(w, h, fmt, palette, tx_n, base, |tx, ty| {
+            pick.contains(tx, ty).then_some(Tile::Zero)
+        })
     }
 
     /// 1 画素の色で埋めた画像。
@@ -242,6 +410,9 @@ impl Raster {
             return Err(EngineError::Internal(
                 "画素の大きさが形式と合いません".into(),
             ));
+        }
+        if px.iter().all(|&b| b == 0) {
+            return Self::zeroed(w, h, fmt, palette);
         }
         Self::from_tile_fn(w, h, fmt, palette, &crate::monitor::NoMonitor, |_, out| {
             for chunk in out.chunks_exact_mut(px.len()) {
@@ -317,7 +488,7 @@ impl Raster {
                     "パレットにない番号の画素があります".into(),
                 ));
             }
-            Ok(Arc::new(buf))
+            Ok(Tile::from_vec(buf))
         })?;
         Ok(Self {
             w,
@@ -405,7 +576,7 @@ impl Raster {
                     "パレットにない番号の画素があります".into(),
                 ));
             }
-            Ok(Arc::new(buf))
+            Ok(Tile::from_vec(buf))
         })?;
         let mut made = made.into_iter();
         Self::assemble(w, h, fmt, palette, tx_n, base, |tx, ty| {
@@ -415,6 +586,107 @@ impl Raster {
                 None
             }
         })
+    }
+
+    /// タイルごとに「全ゼロ・`share` の同じタイルをゼロコピー共有・新規計算」を選んで並列に画像を作る（M20 段 1）。
+    /// `pick` が `Some(t)` なら選んだタイルだけを `f` で作り、ほかは `base` のタイルか無効なタイルにする（`apply_region` 用）。
+    /// `share` のタイルを共有しようとしたときに無効なタイルだった場合は読んだことを記録してエラーを返す。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_tile_choices<F>(
+        w: u32,
+        h: u32,
+        fmt: PixelFormat,
+        palette: Option<Palette>,
+        mon: &dyn Monitor,
+        pick: Option<&Tiles>,
+        base: Option<&Raster>,
+        share: Option<&Raster>,
+        f: F,
+    ) -> Result<Self, EngineError>
+    where
+        F: Fn(u32, u32, IRect) -> Result<TileChoice, EngineError> + Sync + Send,
+    {
+        Self::check_header(w, h, fmt, palette.as_ref())?;
+        if let Some(p) = pick {
+            Self::check_pick(w, h, p)?;
+        }
+        let palette = palette.map(Arc::new);
+        if let Some(b) = base
+            && (b.w != w || b.h != h || b.fmt != fmt || b.palette != palette)
+        {
+            return Err(EngineError::Internal(
+                "範囲の描画の前の値の大きさ・形式・パレットが違います".into(),
+            ));
+        }
+        if let Some(s) = share
+            && (s.w != w || s.h != h || s.fmt != fmt || s.palette != palette)
+        {
+            return Err(EngineError::Internal(
+                "共有元の画像の大きさ・形式・パレットが違います".into(),
+            ));
+        }
+        let (tx_n, ty_n) = Self::tiles_of(w, h);
+        let bpp = fmt.bytes_per_pixel();
+        let make = |tx: u32, ty: u32| -> Result<Tile, EngineError> {
+            let rect = tile_rect(w, h, tx, ty);
+            match f(tx, ty, rect)? {
+                TileChoice::Zero => Ok(Tile::Zero),
+                TileChoice::Share => {
+                    let s = share
+                        .ok_or_else(|| EngineError::Internal("共有元の画像がありません".into()))?;
+                    let idx = (ty * tx_n + tx) as usize;
+                    if s.touch(idx) {
+                        return Err(hole_error());
+                    }
+                    Ok(s.tiles[idx].clone())
+                }
+                TileChoice::Data(buf) => {
+                    let want = rect.w as usize * rect.h as usize * bpp;
+                    if buf.len() != want {
+                        return Err(EngineError::Internal(
+                            "タイルのバイト数が大きさと合いません".into(),
+                        ));
+                    }
+                    if let Some(p) = &palette
+                        && buf.iter().any(|b| usize::from(*b) >= p.colors.len())
+                    {
+                        return Err(EngineError::Internal(
+                            "パレットにない番号の画素があります".into(),
+                        ));
+                    }
+                    Ok(Tile::from_vec(buf))
+                }
+            }
+        };
+        if let Some(p) = pick {
+            let picked: Vec<(u32, u32)> = p.iter().collect();
+            let made = par_blocks(picked.len(), mon, |k| {
+                let (tx, ty) = picked[k];
+                make(tx, ty)
+            })?;
+            let mut made = made.into_iter();
+            Self::assemble(w, h, fmt, palette, tx_n, base, |tx, ty| {
+                if p.contains(tx, ty) {
+                    made.next()
+                } else {
+                    None
+                }
+            })
+        } else {
+            let count = (tx_n as usize) * (ty_n as usize);
+            let tiles = par_blocks(count, mon, |i| {
+                let (tx, ty) = (i as u32 % tx_n, i as u32 / tx_n);
+                make(tx, ty)
+            })?;
+            Ok(Self {
+                w,
+                h,
+                fmt,
+                palette,
+                tiles,
+                holes: None,
+            })
+        }
     }
 
     /// 計算済みのタイル群（`(tx, ty, バイト列)`。重複不可、範囲内かつ長さ一致）から値を作る。
@@ -439,7 +711,7 @@ impl Raster {
         let (tx_n, ty_n) = Self::tiles_of(w, h);
         let count = tx_n as usize * ty_n as usize;
         let bpp = fmt.bytes_per_pixel();
-        let mut slots: Vec<Option<Arc<Vec<u8>>>> = Vec::new();
+        let mut slots: Vec<Option<Tile>> = Vec::new();
         slots
             .try_reserve_exact(count)
             .map_err(|_| EngineError::Limit(format!("{count} タイル分の領域を確保できません")))?;
@@ -466,7 +738,7 @@ impl Raster {
             if slots[idx].is_some() {
                 return Err(EngineError::Internal("同じタイルが重複しています".into()));
             }
-            slots[idx] = Some(Arc::new(buf));
+            slots[idx] = Some(Tile::from_vec(buf));
         }
         Self::assemble(w, h, fmt, palette, tx_n, base, |tx, ty| {
             slots[(ty * tx_n + tx) as usize].take()
@@ -536,7 +808,7 @@ impl Raster {
     }
 
     /// タイルを並べて値にする：`made(tx, ty)` が返すタイルを使い、なければ `base` のタイル（`base` の無効は無効のまま）、
-    /// それもなければ無効な仮のタイル。
+    /// それもなければ無効な仮のタイル（`Tile::Zero` ＋ `holes` ビット）。
     fn assemble(
         w: u32,
         h: u32,
@@ -544,13 +816,11 @@ impl Raster {
         palette: Option<Arc<Palette>>,
         tx_n: u32,
         base: Option<&Raster>,
-        mut made: impl FnMut(u32, u32) -> Option<Arc<Vec<u8>>>,
+        mut made: impl FnMut(u32, u32) -> Option<Tile>,
     ) -> Result<Self, EngineError> {
         let (_, ty_n) = Self::tiles_of(w, h);
         let count = tx_n as usize * ty_n as usize;
-        let bpp = fmt.bytes_per_pixel();
         let mut holes = Holes::new(count);
-        let mut blanks: Vec<(Blank, Arc<Vec<u8>>)> = Vec::new();
         let mut tiles = Vec::with_capacity(count);
         for ty in 0..ty_n {
             for tx in 0..tx_n {
@@ -566,17 +836,7 @@ impl Raster {
                     }
                     continue;
                 }
-                let rect = tile_rect(w, h, tx, ty);
-                let key = (rect.w, rect.h);
-                let blank = match blanks.iter().find(|(k, _)| *k == key) {
-                    Some((_, t)) => t.clone(),
-                    None => {
-                        let t = Arc::new(alloc_zeroed(rect.w as usize * rect.h as usize * bpp)?);
-                        blanks.push((key, t.clone()));
-                        t
-                    }
-                };
-                tiles.push(blank);
+                tiles.push(Tile::Zero);
                 holes.set(i);
             }
         }
@@ -592,7 +852,7 @@ impl Raster {
 
     /// `pick` が真のタイルだけを、並列に書き換える。ほかと共有しているタイルだけを複製し（CoW）、
     /// この画像だけが持つタイルはその場で書き換える。`f` はタイルの矩形と中身を受け取って書き換える。
-    /// 結果はスレッド数によらない。
+    /// 書き換え後に全バイト 0 になったタイルは自動的に `Tile::Zero` に戻す。結果はスレッド数によらない。
     pub fn update_tiles<P, F>(
         &mut self,
         mon: &dyn Monitor,
@@ -604,11 +864,12 @@ impl Raster {
         F: Fn(IRect, &mut [u8]) -> Result<(), EngineError> + Sync + Send,
     {
         let (w, h) = (self.w, self.h);
+        let bpp = self.bpp();
         let tx_n = self.tiles_x();
         let palette_len = self.palette.as_ref().map(|p| p.colors.len());
         let holes = self.holes.clone();
         // 各タイルを 1 つのスレッドだけが触るように、タイルごとの鍵に入れて渡す（鍵の取り合いは起きない）
-        let cells: Vec<std::sync::Mutex<Arc<Vec<u8>>>> = std::mem::take(&mut self.tiles)
+        let cells: Vec<std::sync::Mutex<Tile>> = std::mem::take(&mut self.tiles)
             .into_iter()
             .map(std::sync::Mutex::new)
             .collect();
@@ -624,14 +885,27 @@ impl Raster {
             let mut guard = cells[i]
                 .lock()
                 .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?;
-            let buf = Arc::make_mut(&mut guard);
-            f(rect, buf)?;
-            if let Some(n) = palette_len
-                && buf.iter().any(|b| usize::from(*b) >= n)
-            {
-                return Err(EngineError::Internal(
-                    "パレットにない番号の画素があります".into(),
-                ));
+            if matches!(*guard, Tile::Zero) {
+                let len = rect.w as usize * rect.h as usize * bpp;
+                *guard = Tile::Data(Arc::new(alloc_zeroed(len)?));
+            }
+            let became_zero = match &mut *guard {
+                Tile::Data(data) => {
+                    let buf = Arc::make_mut(data);
+                    f(rect, buf)?;
+                    if let Some(n) = palette_len
+                        && buf.iter().any(|b| usize::from(*b) >= n)
+                    {
+                        return Err(EngineError::Internal(
+                            "パレットにない番号の画素があります".into(),
+                        ));
+                    }
+                    is_all_zero(buf)
+                }
+                Tile::Zero => false,
+            };
+            if became_zero {
+                *guard = Tile::Zero;
             }
             Ok(())
         });
@@ -716,8 +990,11 @@ impl Raster {
         }
         self.digest_header(h);
         if self.tiles_x() == 1 {
-            for tile in &self.tiles {
-                h.raw(tile);
+            for (ty, tile) in self.tiles.iter().enumerate() {
+                match tile {
+                    Tile::Zero => h.raw(&ZERO_TILE[..self.tile_len(0, ty as u32)]),
+                    Tile::Data(data) => h.raw(data),
+                };
             }
             return;
         }
@@ -794,10 +1071,12 @@ impl Raster {
     }
 
     /// タイルの実体ごとの（番地, バイト数）を `out` に足す。番地は `Arc` の指す先で、値には効かない（キャッシュが共有を
-    /// 数えるため）。番地は、そのタイルを持つ値が生きている間だけ意味を持つ。
+    /// 数えるため）。`Tile::Zero` はヒープを持たないため 0 バイト（出力しない。M20 段 1）。
     pub(crate) fn chunks(&self, out: &mut Vec<(usize, u64)>) {
         for t in &self.tiles {
-            out.push((Arc::as_ptr(t).addr(), t.len() as u64));
+            if let Tile::Data(data) = t {
+                out.push((Arc::as_ptr(data).addr(), data.len() as u64));
+            }
         }
     }
 
@@ -806,11 +1085,14 @@ impl Raster {
     pub fn with_palette(&self, palette: Palette, mon: &dyn Monitor) -> Result<Self, EngineError> {
         Self::check_header(self.w, self.h, self.fmt, Some(&palette))?;
         if palette.colors.len() < self.palette.as_ref().map_or(0, |p| p.colors.len()) {
-            // 色を減らすときは、使っている番号が収まるかを確かめる
+            // 色を減らすときは、使っている番号が収まるかを確かめる（Tile::Zero は番号 0 なので n >= 1 に必ず収まる）
             let n = palette.colors.len();
             let hole = |i: usize| self.holes.as_ref().is_some_and(|h| h.get(i));
             par_blocks(self.tiles.len(), mon, |i| {
-                if !hole(i) && self.tiles[i].iter().any(|b| usize::from(*b) >= n) {
+                if !hole(i)
+                    && let Tile::Data(data) = &self.tiles[i]
+                    && data.iter().any(|b| usize::from(*b) >= n)
+                {
                     Err(EngineError::Internal(
                         "パレットにない番号の画素があります".into(),
                     ))
@@ -830,9 +1112,6 @@ impl Raster {
     }
 }
 
-/// 仮のタイルの大きさ（幅, 高さ）。
-type Blank = (u32, u32);
-
 /// 無効なタイルを読んだときの誤り。
 fn hole_error() -> EngineError {
     EngineError::Internal("範囲の描画で、無効なタイル（申告した依存の外）を読みました".into())
@@ -849,7 +1128,7 @@ pub struct RasterBuilder {
     band: Vec<u8>,
     /// 受け取った行の数。
     rows: u32,
-    tiles: Vec<Arc<Vec<u8>>>,
+    tiles: Vec<Tile>,
 }
 
 impl RasterBuilder {
@@ -919,13 +1198,21 @@ impl RasterBuilder {
         for tx in 0..self.w.div_ceil(TILE) {
             let rect = tile_rect(self.w, self.h, tx, ty);
             let tile_row = rect.w as usize * bpp;
-            let mut buf = alloc_zeroed(tile_row * rect.h as usize)?;
-            for r in 0..rect.h as usize {
+            let all_zero = (0..rect.h as usize).all(|r| {
                 let src = r * row_len + rect.x as usize * bpp;
-                buf[r * tile_row..(r + 1) * tile_row]
-                    .copy_from_slice(&self.band[src..src + tile_row]);
+                is_all_zero(&self.band[src..src + tile_row])
+            });
+            if all_zero {
+                self.tiles.push(Tile::Zero);
+            } else {
+                let mut buf = alloc_zeroed(tile_row * rect.h as usize)?;
+                for r in 0..rect.h as usize {
+                    let src = r * row_len + rect.x as usize * bpp;
+                    buf[r * tile_row..(r + 1) * tile_row]
+                        .copy_from_slice(&self.band[src..src + tile_row]);
+                }
+                self.tiles.push(Tile::Data(Arc::new(buf)));
             }
-            self.tiles.push(Arc::new(buf));
         }
         Ok(())
     }
@@ -960,7 +1247,11 @@ impl PartialEq for Raster {
                 .tiles
                 .iter()
                 .zip(&other.tiles)
-                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+                .all(|(a, b)| match (a, b) {
+                    (Tile::Zero, Tile::Zero) => true,
+                    (Tile::Data(x), Tile::Data(y)) => Arc::ptr_eq(x, y) || x == y,
+                    (Tile::Data(x), Tile::Zero) | (Tile::Zero, Tile::Data(x)) => is_all_zero(x),
+                })
     }
 }
 
@@ -1207,5 +1498,25 @@ mod tests {
         };
         assert!(Raster::from_rows(2, 1, PixelFormat::Indexed8, Some(two.clone()), &[0, 1]).is_ok());
         assert!(Raster::from_rows(2, 1, PixelFormat::Indexed8, Some(two), &[0, 2]).is_err());
+    }
+
+    #[test]
+    fn zero_tile_covers_every_pixel_format_and_is_all_zero_checks_tail_bytes() {
+        for fmt in PixelFormat::ALL {
+            let max_tile_bytes = (TILE as usize) * (TILE as usize) * fmt.bytes_per_pixel();
+            assert!(
+                max_tile_bytes <= ZERO_TILE.len(),
+                "{fmt:?} のタイル容量 {max_tile_bytes} が ZERO_TILE を超える"
+            );
+        }
+        for len in 0..=24usize {
+            let mut buf = vec![0u8; len];
+            assert!(is_all_zero(&buf), "len={len}");
+            for pos in 0..len {
+                buf[pos] = 1;
+                assert!(!is_all_zero(&buf), "len={len} pos={pos}");
+                buf[pos] = 0;
+            }
+        }
     }
 }

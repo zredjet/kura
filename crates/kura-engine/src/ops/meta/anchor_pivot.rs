@@ -100,6 +100,7 @@ impl Op for AnchorPivot {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image, ValueKind::Frames],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Exact,

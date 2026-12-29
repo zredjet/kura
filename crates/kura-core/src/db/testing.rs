@@ -141,8 +141,9 @@ pub(crate) fn fill_v14(conn: &Connection) {
     .unwrap();
 }
 
-/// 最新の版で足した表（[`fill_v14`] の表と、0015 のプロジェクト・見たファイル・持ち出した出力、0016 の書き出したファイル）にも行を入れる。`fill_v6` の
-/// あとに使う（表を足したらここにも行を足す。`fixture_fills_every_table_at_the_latest_version` が見張る）。
+/// 最新の版で足した表（[`fill_v14`] の表と、0015 のプロジェクト・見たファイル・持ち出した出力、0016 の書き出したファイル、
+/// 0018 の固定素材の下書き・保存ジョブの参照）にも行を入れる。`fill_v6` のあとに使う（表を足したらここにも行を足す。
+/// `fixture_fills_every_table_at_the_latest_version` が見張る）。
 pub(crate) fn fill_latest(conn: &Connection) {
     fill_v14(conn);
     conn.execute_batch(
@@ -154,7 +155,11 @@ pub(crate) fn fill_latest(conn: &Connection) {
            VALUES (x'0c', 1, x'01', 'png', 30, 97);
          INSERT INTO jobs (kind, state, input_json, created_at) VALUES ('project', 'done', '{}', 97);
          INSERT INTO export_files (path, item_id, hash, size_bytes, mtime_ns, job_id, written_at)
-           VALUES ('/Users/x/game/art/a.png', 1, x'01', 10, 5, 97, 98);",
+           VALUES ('/Users/x/game/art/a.png', 1, x'01', 10, 5, 97, 98);
+         INSERT INTO edit_draft_blobs (item_id, blob_id)
+           SELECT 4, id FROM blobs WHERE hash = x'04';
+         INSERT INTO edit_job_blobs (job_id, blob_id)
+           SELECT 9, id FROM blobs WHERE hash = x'04';",
     )
     .unwrap();
 }

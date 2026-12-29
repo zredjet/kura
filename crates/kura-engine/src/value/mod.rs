@@ -12,7 +12,7 @@ pub use meta::{
     AnimTag, AudioMeta, AudioSource, Grid, ImageMeta, LoopRange, Marker, Slice, TagDirection,
 };
 pub use pixel::{Palette, PixelFormat};
-pub use raster::{Raster, RasterBuilder, TILE};
+pub use raster::{Raster, RasterBuilder, TILE, TileChoice};
 
 use crate::digest::{Digest, Hasher, canonical};
 use crate::error::EngineError;

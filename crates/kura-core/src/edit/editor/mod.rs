@@ -42,7 +42,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kura_engine::budget::default_reserved;
 use kura_engine::codec::CodecSet;
-use kura_engine::doc::{FormatChoice, InputId, NodeId, OutputId};
+use kura_engine::doc::{
+    DecodeOptions, FormatChoice, InputId, InputRole as DocRole, NodeId, OutputId, WorkingColorSpace,
+};
 use kura_engine::monitor::{CancelFlag, Latest, Ticket};
 use kura_engine::render::area::SpoitAt;
 use kura_engine::render::cache::{FingerprintedInput, NodeCache};
@@ -50,7 +52,7 @@ use kura_engine::render::estimate::{CacheLease, CacheProbe, EstimateSpec, Source
 use kura_engine::render::region::PartialValue;
 use kura_engine::render::view::{View, ViewRequest};
 use kura_engine::session::{CommitMode, Edit, EditSession, HistoryLimits, Rev, Snapshot};
-use kura_engine::{Digest, Engine, EngineError, Graph, Issue, Issues, Monitor, Plan, Shape};
+use kura_engine::{Digest, Engine, EngineError, Graph, Issue, Issues, Monitor, Plan, Shape, Value};
 use rusqlite::Connection;
 use serde_json::Value as Json;
 
@@ -75,7 +77,7 @@ use super::{EngineRuntime, EngineServices, anchors, drafts, store};
 use crate::CoreError;
 use crate::import::{MediaKind, format_id};
 use crate::jobs::{JobId, JobManager, JobState};
-use crate::library::{Library, LibrarySession, hex, parse_hex32};
+use crate::library::{Library, LibrarySession, hex, ledger, parse_hex32};
 
 /// 版ごとの計画を覚える数（取り消し・やり直しで描画のノードを読み直さない。docs/editing.md §12.4）。
 const PLAN_LRU: usize = 8;
@@ -534,11 +536,34 @@ struct Published {
     compare_before: Option<(String, u8, View)>,
 }
 
+/// エディタのセッション中に保持する固定の素材（M20 段 7。Undo・Redo やノード削除で一時的に文書から外れても
+/// 再デコードしないよう保持し、現在の計画の入力集合へ射影してエンジンへ渡す）。
+pub(super) struct LoadedFixed {
+    pub(super) input: FingerprintedInput,
+    pub(super) shape: Shape,
+    #[allow(dead_code)] // デバッグ・将来の参照検査用
+    pub(super) blob_id: i64,
+    #[allow(dead_code)] // 元の形式（デバッグ・将来の検査用）
+    pub(super) format: &'static str,
+}
+
+/// 固定の素材をエディタへ足した結果（[`add_fixed_input`]・[`add_fixed_item`]）。
+#[derive(Debug, Clone)]
+pub struct FixedInputAdded {
+    pub input_id: InputId,
+    pub hash: [u8; 32],
+    pub shape: Shape,
+    pub status: Status,
+    pub doc: DocDelta,
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
     inputs: BTreeMap<InputId, FingerprintedInput>,
     shapes: BTreeMap<InputId, Shape>,
+    /// 固定の素材プール（`(source_hash, options_digest)` → デコード済みの値。セッション中は保持して Undo/Redo を即応させる）。
+    fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
     cache: NodeCache,
     lease: CacheLease,
     output: OutputId,
@@ -555,6 +580,8 @@ struct State {
     reported: (Snapshot, Rev),
     base: Base,
     pixel_art: bool,
+    /// 利用者が作業の色空間を明示変更したか（偽なら広色域の固定素材を追加したとき `Srgb → DisplayP3` へ自動引き上げ）。
+    explicit_color_space: bool,
     saving: Option<Saving>,
     needs_reopen: bool,
     /// 音声のエディタの状態（画像は None）。
@@ -564,6 +591,105 @@ struct State {
         (kura_engine::render::cache::Fingerprint, u8, u32),
         kura_engine::analysis::image::histogram::HistogramOutput,
     )>,
+}
+
+/// 任意のスナップショット `snap` に合わせた入力の形マップを、主入力と固定素材プールから組む。
+fn shapes_for_snapshot(
+    fixed_pool: &BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
+    fallback: &BTreeMap<InputId, Shape>,
+    snap: &Snapshot,
+) -> BTreeMap<InputId, Shape> {
+    let mut out = BTreeMap::new();
+    for slot in snap.inputs() {
+        match slot.role {
+            DocRole::Primary => {
+                if let Some(&sh) = fallback.get(&slot.id).or_else(|| fallback.get(&InputId(0))) {
+                    out.insert(slot.id, sh);
+                }
+            }
+            DocRole::Fixed { hash } => {
+                let from_pool = anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| fixed_pool.get(&(hash, d)))
+                    .map(|f| f.shape);
+                if let Some(sh) = from_pool.or_else(|| fallback.get(&slot.id).copied()) {
+                    out.insert(slot.id, sh);
+                }
+            }
+            DocRole::Selection => {}
+        }
+    }
+    out
+}
+
+impl State {
+    /// スナップショット `snap` の入力集合に一致する形マップ。
+    pub(super) fn shapes_for(&self, snap: &Snapshot) -> BTreeMap<InputId, Shape> {
+        shapes_for_snapshot(&self.fixed_pool, &self.shapes, snap)
+    }
+
+    /// 今のスナップショット（`session.current()`）に合わせて `inputs` と `shapes` を同期する。
+    fn sync_inputs_for_current(&mut self) {
+        let primary_in = self.inputs.get(&InputId(0)).cloned();
+        let primary_sh = self.shapes.get(&InputId(0)).copied();
+        let mut next_in = BTreeMap::new();
+        let mut next_sh = BTreeMap::new();
+        for slot in self.session.current().inputs() {
+            match slot.role {
+                DocRole::Primary => {
+                    if let Some(v) = primary_in.as_ref() {
+                        next_in.insert(slot.id, v.clone());
+                    }
+                    if let Some(sh) = primary_sh {
+                        next_sh.insert(slot.id, sh);
+                    }
+                }
+                DocRole::Fixed { hash } => {
+                    let from_pool = anchors::options_digest(&slot.decode)
+                        .ok()
+                        .and_then(|d| self.fixed_pool.get(&(hash, d)));
+                    if let Some(loaded) = from_pool {
+                        next_in.insert(slot.id, loaded.input.clone());
+                        next_sh.insert(slot.id, loaded.shape);
+                    } else if let (Some(v), Some(&sh)) =
+                        (self.inputs.get(&slot.id), self.shapes.get(&slot.id))
+                    {
+                        next_in.insert(slot.id, v.clone());
+                        next_sh.insert(slot.id, sh);
+                    }
+                }
+                DocRole::Selection => {}
+            }
+        }
+        self.inputs = next_in;
+        self.shapes = next_sh;
+    }
+
+    /// 計画 `plan` の入力集合へ `inputs` を射影する（Undo/Redo・部分計画の入力数不一致を防ぐ）。
+    pub(super) fn plan_inputs(&self, plan: &Plan) -> BTreeMap<InputId, FingerprintedInput> {
+        histogram::plan_inputs(plan, &self.inputs)
+    }
+
+    /// キャッシュへ外部値として登録するすべての値（主入力＋固定素材プール＋テスト注入分）を `cache` に登録する。
+    fn register_all_externals(&self, cache: &mut NodeCache) {
+        if let Some(primary) = self.inputs.get(&InputId(0)) {
+            cache.register_external(&primary.value);
+        }
+        for loaded in self.fixed_pool.values() {
+            cache.register_external(&loaded.input.value);
+        }
+        // 固定素材プールを経由しないテスト注入入力も漏れなく数える
+        for (id, inp) in &self.inputs {
+            if *id != InputId(0)
+                && !self
+                    .fixed_pool
+                    .values()
+                    .any(|f| f.input.fingerprint == inp.fingerprint)
+            {
+                cache.register_external(&inp.value);
+            }
+        }
+    }
 }
 
 /// エディタの取り置き（`default_reserved`）の持ち主（エディタのセッション。ライブラリに 1 つ。`EngineServices` が持つ）。
@@ -1006,9 +1132,7 @@ impl Editor {
             return;
         }
         let mut inputs_only = NodeCache::new(u64::MAX);
-        for input in st.inputs.values() {
-            inputs_only.register_external(&input.value);
-        }
+        st.register_all_externals(&mut inputs_only);
         // 握る計画の結果（古い計画の道。M17 段 3。空にしても入れ直す）も、空にしたあとに残る分に数える（駐車している間、
         // 手ごとに空にし直さない）
         if let Some(h) = st.audio.as_ref().and_then(|a| a.held.as_ref()) {
@@ -1027,8 +1151,22 @@ impl Editor {
         }
         let before = st.cache.bytes();
         st.cache.clear();
-        for input in st.inputs.values() {
-            st.cache.register_external(&input.value);
+        let primary = st.inputs.get(&InputId(0)).map(|i| i.value.clone());
+        if let Some(v) = primary {
+            st.cache.register_external(&v);
+        }
+        for loaded in st.fixed_pool.values() {
+            st.cache.register_external(&loaded.input.value);
+        }
+        for (id, inp) in &st.inputs {
+            if *id != InputId(0)
+                && !st
+                    .fixed_pool
+                    .values()
+                    .any(|f| f.input.fingerprint == inp.fingerprint)
+            {
+                st.cache.register_external(&inp.value);
+            }
         }
         // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
         self.rehold(st);
@@ -1180,11 +1318,12 @@ impl Editor {
         };
         let level = lp.plan.level();
         let area = view_area(&full, &ivp, level);
+        let lp_inputs = st.plan_inputs(&lp.plan);
         let spec = EstimateSpec::new(0).all_inputs(&lp.plan, Source::Held);
         if let Err(e) = self.runtime.admit_preview(
             &lp.plan,
             spec.clone(),
-            &st.inputs,
+            &lp_inputs,
             &mut st.cache,
             &mut st.lease,
         ) {
@@ -1197,10 +1336,10 @@ impl Editor {
             area,
             focus: ivp.focus,
         };
-        let (inputs, cache, prev) = (&st.inputs, &mut st.cache, st.view.as_ref());
+        let (cache, prev) = (&mut st.cache, st.view.as_ref());
         let r = self
             .runtime
-            .preview(|e| e.render_view(&lp.plan, inputs, cache, &req, prev, ticket));
+            .preview(|e| e.render_view(&lp.plan, &lp_inputs, cache, &req, prev, ticket));
         settle(st);
         match r {
             Ok(vr) => {
@@ -1255,9 +1394,10 @@ impl Editor {
         }
         let total = self.runtime.budget().total();
         let spec = spec.tasks(self.runtime.preview_threads() as u64);
+        let p_inputs = histogram::plan_inputs(plan, &st.inputs);
         let probe = CacheProbe {
             cache: &st.cache,
-            inputs: &st.inputs,
+            inputs: &p_inputs,
         };
         let peak = self
             .runtime
@@ -1305,6 +1445,7 @@ fn remember(plans: &mut Vec<(Rev, Plan)>, rev: Rev, plan: Plan) {
 
 /// 今の文書（仮の値を含む）の計画を用意する（覚えていればそれ、なければ今の計画から差分で作る）。
 fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
+    st.sync_inputs_for_current();
     let rev = st.session.rev();
     if rev == st.plan_rev {
         return Ok(());
@@ -1322,11 +1463,13 @@ fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
 /// 頭に手を当てた文書で計画を作れるか確かめてから、仮の値にする（`EditSession::preview_if`）。作れなければ断り、状態を
 /// 変えない（前の仮の値・その計画・表示もそのまま）。作った計画は版ごとの計画に覚える。
 fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineError> {
-    let (shapes, prev) = (&st.shapes, &st.plan);
+    let (fixed_pool, shapes, prev) = (&st.fixed_pool, &st.shapes, &st.plan);
     let (rev, plan) = st.session.preview_if(e, edit, |snap| {
-        e.compile_snapshot(snap, shapes, Some(prev))
+        let snap_shapes = shapes_for_snapshot(fixed_pool, shapes, snap);
+        e.compile_snapshot(snap, &snap_shapes, Some(prev))
             .map_err(EngineError::Invalid)
     })?;
+    st.sync_inputs_for_current();
     remember(&mut st.plans, rev, plan.clone());
     st.plan = plan;
     st.plan_rev = rev;
@@ -1377,7 +1520,14 @@ pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edi
 /// プール内で完結する手 1 つを当てる（[`Step::AutoAdjust`] はプール外で予算確保を伴うため呼び出し側で処理する）。
 fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeId>, EngineError> {
     match step {
-        Step::Commit { edit, mode } => commit_checked(e, st, edit, mode),
+        Step::Commit { edit, mode } => {
+            let explicit_cs = matches!(edit, Edit::SetWorkingColorSpace { .. });
+            let created = commit_checked(e, st, edit, mode)?;
+            if explicit_cs {
+                st.explicit_color_space = true;
+            }
+            Ok(created)
+        }
         Step::Preview { edit } => preview_checked(e, st, edit).map(|()| None),
         Step::CommitPreview { mode } => st.session.commit_preview(mode).and_then(|c| {
             ensure_plan(e, st)
@@ -1551,13 +1701,12 @@ pub fn sample(
     }
     let spec = EstimateSpec::new(0).all_inputs(&st.plan, Source::Held);
     let plan = st.plan.clone();
-    if let Err(e) = editor.runtime.admit_preview(
-        &plan,
-        spec.clone(),
-        &st.inputs,
-        &mut st.cache,
-        &mut st.lease,
-    ) {
+    let p_inputs = st.plan_inputs(&plan);
+    if let Err(e) =
+        editor
+            .runtime
+            .admit_preview(&plan, spec.clone(), &p_inputs, &mut st.cache, &mut st.lease)
+    {
         let problem = editor.admit_problem(&plan, spec, st, e);
         settle(st);
         return Err(match problem.code {
@@ -1571,10 +1720,10 @@ pub fn sample(
         x,
         y,
     };
-    let (inputs, cache, mon) = (&st.inputs, &mut st.cache, editor.cancel.as_ref());
+    let (cache, mon) = (&mut st.cache, editor.cancel.as_ref());
     let r = editor
         .runtime
-        .preview(|e| e.spoit(&plan, inputs, cache, &at, mon));
+        .preview(|e| e.spoit(&plan, &p_inputs, cache, &at, mon));
     settle(st);
     match r {
         Ok(s) => Ok(s.map(|s| Sampled {
@@ -1675,7 +1824,8 @@ pub fn save(
             .db()
             .read(|c| crate::edit::versions::original(c, editor.item_id))?
             .and_then(|o| format_id(&o.ext));
-        let plan = editor.runtime.preview(|e| e.compile(&graph, &st.shapes));
+        let head_shapes = st.shapes_for(st.session.head());
+        let plan = editor.runtime.preview(|e| e.compile(&graph, &head_shapes));
         if let (Some(source), Ok(plan), Some(out)) = (
             source,
             plan,
@@ -1791,23 +1941,33 @@ fn recipe_sample(
     ))
 }
 
+fn version_graph_fresh(
+    env: &EditorEnv<'_>,
+    runtime: &EngineRuntime,
+    item_id: i64,
+    version: i64,
+) -> Result<(Graph, bool), EditorError> {
+    let db = env.library.db();
+    let v = db.read(|c| versions::get(c, item_id, version))?;
+    match v.and_then(|v| v.doc_id) {
+        Some(doc_id) => {
+            let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
+            let g = runtime
+                .preview(|e| e.load(&bytes))
+                .map_err(|e| EditorError::from_engine("版の文書を読めません", e))?;
+            Ok((g, false))
+        }
+        None => Ok((Graph::new_single(), true)),
+    }
+}
+
 fn version_graph(
     env: &EditorEnv<'_>,
     runtime: &EngineRuntime,
     item_id: i64,
     version: i64,
 ) -> Result<Graph, EditorError> {
-    let db = env.library.db();
-    let v = db.read(|c| versions::get(c, item_id, version))?;
-    match v.and_then(|v| v.doc_id) {
-        Some(doc_id) => {
-            let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
-            runtime
-                .preview(|e| e.load(&bytes))
-                .map_err(|e| EditorError::from_engine("版の文書を読めません", e))
-        }
-        None => Ok(Graph::new_single()),
-    }
+    version_graph_fresh(env, runtime, item_id, version).map(|(g, _)| g)
 }
 
 /// 文書 `graph` の最初の出力の音声の長さ（音声でない・描けなければ None）。
@@ -1853,13 +2013,243 @@ fn save_lengths(
 }
 
 /// アイテムの下書きを捨てる（あったら真）。そのアイテムのエディタが開いていれば、待っている下書きも取り消す。
+/// この下書きだけが参照していた固定素材ブロブがあれば台帳の門の中で解放・実ファイル削除する。
 pub fn discard_draft(env: &EditorEnv<'_>, item_id: i64) -> Result<bool, EditorError> {
     if let Some(editor) = env.engine.current_editor()
         && editor.item_id == item_id
     {
         editor.autosave.cancel_pending();
     }
-    Ok(drafts::discard(env.library.db(), item_id)?)
+    Ok(drafts::discard_in(env.library, item_id)?)
+}
+
+/// 台帳のハッシュ `hash` が指す固定の素材（画像・フレーム列）をエディタの固定素材プールへ読み込み、
+/// 文書へ `InputRole::Fixed` スロットを追加する（M20 段 7。同一 `(hash, decode)` が既に文書にあれば再利用する）。
+/// 作業色空間が自動選定の `Srgb` かつ追加した素材が広色域（Display P3 / Adobe RGB / ProPhoto 等）なら `DisplayP3` へ引き上げる。
+pub fn add_fixed_input(
+    env: &EditorEnv<'_>,
+    session: &str,
+    hash: [u8; 32],
+    decode: DecodeOptions,
+) -> Result<FixedInputAdded, EditorError> {
+    let editor = editor_of(env, session)?;
+    let db = env.library.db();
+    let layout = env.library.layout();
+    let (blob_id, ext, _) = db
+        .read(|c| ledger::blob_of(c, &hash))?
+        .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash))))?;
+    let format = format_id(&ext).ok_or_else(|| EditorError::Invalid {
+        message: format!("固定の素材の形式（{ext}）を読めません"),
+        issues: Vec::new(),
+    })?;
+    let options_digest = anchors::options_digest(&decode)?;
+    let key = (Digest(hash), options_digest);
+
+    // 既にプールにあるか軽く確認（なければ錠の外で読む）。音声セッションは即座に拒否する
+    let already_pooled = {
+        let guard = editor.lock_state();
+        let st = guard.as_ref().ok_or(EditorError::NoSession)?;
+        if st.needs_reopen {
+            return Err(EditorError::Conflict(
+                "版に戻したので、エディタを開き直してください".into(),
+            ));
+        }
+        if st.audio.is_some() {
+            return Err(EditorError::Invalid {
+                message: "音声のエディタには固定の素材を足せません".into(),
+                issues: Vec::new(),
+            });
+        }
+        st.fixed_pool.contains_key(&key)
+    };
+    let freshly_loaded = if already_pooled {
+        None
+    } else {
+        let anchor = db
+            .read(|c| anchors::find(c, &hash, &options_digest))?
+            .map(|a| {
+                let path = layout.content_path(&a.hash, &a.ext);
+                (a, path)
+            });
+        let limits = editor.runtime.preview(|e| e.limits().clone());
+        let original_path = layout.content_path(&hash, &ext);
+        let read = source::read(&source::SourceCx {
+            runtime: &editor.runtime,
+            codecs: &editor.codecs,
+            original: &original_path,
+            source: Digest(hash),
+            format,
+            opts: &decode,
+            anchor,
+            limits: &limits,
+            mon: editor.cancel.as_ref(),
+            shape: None,
+            check_whole: false,
+        })?;
+        if !matches!(read.value, Value::Image(_) | Value::Frames(_)) {
+            return Err(EditorError::Invalid {
+                message: "固定の素材として足せるのは画像・フレーム列だけです".into(),
+                issues: Vec::new(),
+            });
+        }
+        let shape = read.value.shape();
+        let input = FingerprintedInput::decoded(read.value, Digest(hash), &read.decoded);
+        Some(LoadedFixed {
+            input,
+            shape,
+            blob_id,
+            format,
+        })
+    };
+
+    let mut guard = editor.lock_state();
+    if editor.cancel.canceled() {
+        return Err(EditorError::Canceled);
+    }
+    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+    if st.needs_reopen {
+        return Err(EditorError::Conflict(
+            "版に戻したので、エディタを開き直してください".into(),
+        ));
+    }
+    if st.audio.is_some() {
+        return Err(EditorError::Invalid {
+            message: "音声のエディタには固定の素材を足せません".into(),
+            issues: Vec::new(),
+        });
+    }
+    let inserted_into_pool = if let Some(loaded) = freshly_loaded
+        && !st.fixed_pool.contains_key(&key)
+    {
+        register_fixed_external(st, &editor.runtime, &loaded.input.value)?;
+        st.fixed_pool.insert(key, loaded);
+        true
+    } else {
+        false
+    };
+    let shape = st
+        .fixed_pool
+        .get(&key)
+        .map(|f| f.shape)
+        .ok_or_else(|| EditorError::Failed("固定の素材プールに値がありません".into()))?;
+    // §20.6：作業色空間が自動選定の Srgb で、追加する固定素材が広色域なら同じ 1 Undo 手の中で DisplayP3 へ自動引き上げする
+    let promote_working_color_space = if !st.explicit_color_space
+        && st.session.head().working_color_space() == Some(WorkingColorSpace::Srgb)
+        && let Some(loaded) = st.fixed_pool.get(&key)
+        && kura_engine::imaging::color::default_working_color_space(std::iter::once(
+            &loaded.input.value,
+        )) == WorkingColorSpace::DisplayP3
+    {
+        Some(WorkingColorSpace::DisplayP3)
+    } else {
+        None
+    };
+    let role = DocRole::Fixed { hash: Digest(hash) };
+    let edit = Edit::AddInput {
+        role: role.clone(),
+        decode: decode.clone(),
+        reuse_existing: true,
+        promote_working_color_space,
+    };
+    let head_before = st.session.head_rev();
+    let commit_res = editor
+        .runtime
+        .preview(|e| commit_checked(e, st, edit, CommitMode::Step));
+    if let Err(err) = commit_res {
+        if inserted_into_pool && let Some(removed) = st.fixed_pool.remove(&key) {
+            st.cache.unregister_external(&removed.input.value);
+            let _ = st.lease.settle(&mut st.cache);
+        }
+        return Err(EditorError::from_engine("固定の素材を足せません", err));
+    }
+    let input_id = st
+        .session
+        .head()
+        .find_input(&role, &decode)
+        .ok_or_else(|| EditorError::Failed("追加した固定の素材スロットが見つかりません".into()))?;
+    if st.session.head_rev() != head_before {
+        editor.schedule_draft(st);
+    }
+    Ok(FixedInputAdded {
+        input_id,
+        hash,
+        shape,
+        status: Editor::status(st),
+        doc: Editor::report_doc(st),
+    })
+}
+
+/// アイテム `item_id` の今の中身を固定の素材としてエディタへ足す（[`add_fixed_input`] のアイテム版）。
+pub fn add_fixed_item(
+    env: &EditorEnv<'_>,
+    session: &str,
+    item_id: i64,
+    decode: DecodeOptions,
+) -> Result<FixedInputAdded, EditorError> {
+    let head = env
+        .library
+        .db()
+        .read(|c| versions::head(c, item_id))?
+        .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
+    if head.trashed {
+        return Err(EditorError::Conflict(
+            "ゴミ箱のアイテムは固定の素材として使えません".into(),
+        ));
+    }
+    add_fixed_input(env, session, head.hash, decode)
+}
+
+/// 固定素材プールへ足す外部値をキャッシュへ登録し、予算確保を精算する。
+/// 失敗時は登録を取り消す前に総予算超過か（`TooLarge`）一時不足か（`Busy`）を判定してから巻き戻す。
+fn register_fixed_external(
+    st: &mut State,
+    runtime: &EngineRuntime,
+    value: &Value,
+) -> Result<(), EditorError> {
+    st.cache.register_external(value);
+    if let Err(err) = st.lease.settle(&mut st.cache) {
+        let over_total = st.cache.bytes() > runtime.budget().total();
+        st.cache.unregister_external(value);
+        let _ = st.lease.settle(&mut st.cache);
+        return Err(if over_total {
+            EditorError::TooLarge(err.to_string())
+        } else {
+            EditorError::Busy(err.to_string())
+        });
+    }
+    Ok(())
+}
+
+/// 履歴全体（Undo・現在・Redo・仮の値）のどのスナップショットからも参照されていない固定素材プール項目を
+/// 明示的に解放する（`unregister_external` ＋確保精算）。解放した件数を返す。
+pub fn prune_fixed_pool(env: &EditorEnv<'_>, session: &str) -> Result<usize, EditorError> {
+    let editor = editor_of(env, session)?;
+    let mut guard = editor.lock_state();
+    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+    let mut used = std::collections::BTreeSet::new();
+    for slot in st.session.referenced_inputs() {
+        if let DocRole::Fixed { hash } = slot.role
+            && let Ok(d) = anchors::options_digest(&slot.decode)
+        {
+            used.insert((hash, d));
+        }
+    }
+    let stale: Vec<(Digest, [u8; 32])> = st
+        .fixed_pool
+        .keys()
+        .filter(|k| !used.contains(*k))
+        .copied()
+        .collect();
+    let count = stale.len();
+    for key in stale {
+        if let Some(removed) = st.fixed_pool.remove(&key) {
+            st.cache.unregister_external(&removed.input.value);
+        }
+    }
+    if count > 0 {
+        settle(st);
+    }
+    Ok(count)
 }
 
 /// アイテムの版の一覧（版の順。まだ保存していなければ空）。
@@ -1976,29 +2366,31 @@ fn open_inner(
         updated_at: draft.as_ref().map(|(d, _)| d.updated_at),
         opened: false,
     };
-    let (graph, base) = match (&recipe, req.from_draft, &draft) {
+    let (graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
         (Some((_, graph)), _, _) => (
             graph.clone(),
             Base {
                 hash: head.hash,
                 version: head.version,
             },
+            false,
         ),
         (None, true, Some(_)) => {
             let opened = drafts::open(db, &runtime, item_id)?
                 .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id} の下書き")))?;
             info.opened = true;
             info.fresh = opened.fresh;
-            (opened.graph, opened.base)
+            (opened.graph, opened.base, false)
         }
         (None, _, _) => {
-            let graph = version_graph(env, &runtime, item_id, head.version)?;
+            let (graph, fresh) = version_graph_fresh(env, &runtime, item_id, head.version)?;
             (
                 graph,
                 Base {
                     hash: head.hash,
                     version: head.version,
                 },
+                fresh,
             )
         }
     };
@@ -2044,6 +2436,39 @@ fn open_inner(
         None
     };
     let layout = env.library.layout();
+    // 既存の保存版・下書きに含まれる固定素材（InputRole::Fixed）をすべて解決しておく（M20 段 7）
+    let mut fixed_parts: Vec<OpenFixedPart> = Vec::new();
+    let mut seen_fixed = std::collections::BTreeSet::new();
+    for slot in &graph.inputs {
+        if let DocRole::Fixed { hash } = slot.role {
+            let opt_digest = anchors::options_digest(&slot.decode)?;
+            if !seen_fixed.insert((hash, opt_digest)) {
+                continue;
+            }
+            let (blob_id, ext, _) = db
+                .read(|c| ledger::blob_of(c, &hash.0))?
+                .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash.0))))?;
+            let fmt = format_id(&ext).ok_or_else(|| EditorError::Invalid {
+                message: format!("固定の素材の形式（{ext}）を読めません"),
+                issues: Vec::new(),
+            })?;
+            let f_anchor = db
+                .read(|c| anchors::find(c, &hash.0, &opt_digest))?
+                .map(|a| {
+                    let path = layout.content_path(&a.hash, &a.ext);
+                    (a, path)
+                });
+            fixed_parts.push(OpenFixedPart {
+                source: hash,
+                blob_id,
+                original_path: layout.content_path(&hash.0, &ext),
+                format: fmt,
+                opts: slot.decode.clone(),
+                options_digest: opt_digest,
+                anchor: f_anchor,
+            });
+        }
+    }
     let pixel_art = db
         .read(|c| crate::asset::get(c, item_id))
         .map(|a| a.effective.pixel_art)
@@ -2110,11 +2535,13 @@ fn open_inner(
             }),
             pixel_art,
             from_draft: info.opened,
+            fresh_image_doc: fresh_doc && head.kind == MediaKind::Image,
             audio: head.kind == MediaKind::Audio,
             facts,
             peaks_path: (head.kind == MediaKind::Audio)
                 .then(|| layout.peaks_path(&crate::library::hex(&original.hash))),
             work_pcm: (head.kind == MediaKind::Audio).then(|| env.engine.work_pcm().clone()),
+            fixed_inputs: fixed_parts,
         },
         &req.viewport,
     );
@@ -2155,6 +2582,8 @@ struct OpenParts {
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
     pixel_art: bool,
     from_draft: bool,
+    /// 未編集の元画像から新規に開く文書（M20 段 6：既定の作業色空間を割り当てる）。
+    fresh_image_doc: bool,
     /// 音声のアイテム。
     audio: bool,
     /// 元の中身の事実の行の読み取りの記録（音声だけ）。
@@ -2163,6 +2592,19 @@ struct OpenParts {
     peaks_path: Option<std::path::PathBuf>,
     /// 作業用の PCM の置き場（音声だけ。直接読めない形式の長い音声を作業用のファイルから開く）。
     work_pcm: Option<Arc<crate::edit::work_pcm::WorkPcmStore>>,
+    /// 既存の文書（保存版・下書き）に含まれる固定の素材（M20 段 7）。
+    fixed_inputs: Vec<OpenFixedPart>,
+}
+
+/// 開くときに読み込む固定の素材 1 件分。
+struct OpenFixedPart {
+    source: Digest,
+    blob_id: i64,
+    original_path: std::path::PathBuf,
+    format: &'static str,
+    opts: DecodeOptions,
+    options_digest: [u8; 32],
+    anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
 }
 
 /// 元を読み、状態を作って最初の表示を描く。
@@ -2174,21 +2616,65 @@ fn finish_open(
     let runtime = &editor.runtime;
     let limits = runtime.preview(|e| e.limits().clone());
     let started = Instant::now();
-    let read = read_input(editor, &parts, &limits)?;
+    let mut read = read_input(editor, &parts, &limits)?;
+    let mut fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed> = BTreeMap::new();
+    for fp in &parts.fixed_inputs {
+        let f_read = source::read(&source::SourceCx {
+            runtime,
+            codecs: &editor.codecs,
+            original: &fp.original_path,
+            source: fp.source,
+            format: fp.format,
+            opts: &fp.opts,
+            anchor: fp.anchor.clone(),
+            limits: &limits,
+            mon: editor.cancel.as_ref(),
+            shape: None,
+            check_whole: false,
+        })?;
+        read.warnings.extend(f_read.warnings);
+        let f_shape = f_read.value.shape();
+        let f_input = FingerprintedInput::decoded(f_read.value, fp.source, &f_read.decoded);
+        fixed_pool.insert(
+            (fp.source, fp.options_digest),
+            LoadedFixed {
+                input: f_input,
+                shape: f_shape,
+                blob_id: fp.blob_id,
+                format: fp.format,
+            },
+        );
+    }
+    let mut graph = parts.graph.clone();
+    let default_wcs = kura_engine::imaging::color::default_working_color_space(
+        std::iter::once(&read.input.value).chain(fixed_pool.values().map(|f| &f.input.value)),
+    );
+    if parts.fresh_image_doc && graph.working_color_space.is_none() {
+        graph.working_color_space = Some(default_wcs);
+    }
+    // 既存の保存版・下書きで、広色域入力を含むのに明示的に Srgb が保存されていた場合は自動昇格を抑制する
+    let explicit_color_space = !parts.fresh_image_doc
+        && graph.working_color_space == Some(WorkingColorSpace::Srgb)
+        && default_wcs == WorkingColorSpace::DisplayP3;
     let shape = read.input.value.shape();
     let source_info = source_info(&shape, read.input.value.clone(), read.audio.as_ref());
     let input = read.input;
     let audio_info = read.audio;
-    let inputs = BTreeMap::from([(InputId(0), input)]);
-    let shapes = BTreeMap::from([(InputId(0), shape)]);
+    let mut inputs = BTreeMap::from([(InputId(0), input)]);
+    let mut shapes = BTreeMap::from([(InputId(0), shape)]);
+    for slot in &graph.inputs {
+        if let DocRole::Fixed { hash } = slot.role {
+            let opt_digest = anchors::options_digest(&slot.decode)?;
+            if let Some(loaded) = fixed_pool.get(&(hash, opt_digest)) {
+                inputs.insert(slot.id, loaded.input.clone());
+                shapes.insert(slot.id, loaded.shape);
+            }
+        }
+    }
     let (session, plan) = runtime.preview(|e| {
-        let mut session = EditSession::open(
-            e,
-            &parts.graph,
-            Digest(parts.base.hash),
-            HistoryLimits::default(),
-        )
-        .map_err(|err| EditorError::from_engine("文書を開けません", err))?;
+        let mut session =
+            EditSession::open(e, &graph, Digest(parts.base.hash), HistoryLimits::default())
+                .map_err(|err| EditorError::from_engine("文書を開けません", err))?;
         if parts.from_draft {
             // 下書きはまだ保存していない文書
             session.clear_saved();
@@ -2227,8 +2713,11 @@ fn finish_open(
     }
     let budget = runtime.budget();
     let mut cache = NodeCache::new(0);
-    for v in inputs.values() {
+    if let Some(v) = inputs.get(&InputId(0)) {
         cache.register_external(&v.value);
+    }
+    for loaded in fixed_pool.values() {
+        cache.register_external(&loaded.input.value);
     }
     let reserved = default_reserved(budget.total());
     editor
@@ -2250,6 +2739,7 @@ fn finish_open(
         session,
         inputs,
         shapes,
+        fixed_pool,
         cache,
         lease,
         output: parts.output,
@@ -2261,6 +2751,7 @@ fn finish_open(
         reported,
         base: parts.base,
         pixel_art: parts.pixel_art,
+        explicit_color_space,
         saving: None,
         needs_reopen: false,
         audio: audio_state,
@@ -2582,5 +3073,85 @@ pub(crate) mod tests_support {
             points: PointList(points.iter().map(|&(x, y)| IPoint { x, y }).collect()),
         })
         .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod fixed_budget_tests {
+    use super::*;
+    use crate::edit::services::fake::FakeEngineFactory;
+    use kura_engine::budget::Class;
+    use kura_engine::testgen::InputGen;
+    use kura_engine::value::PixelFormat;
+
+    /// `register_fixed_external` が `unregister_external` より前に総予算超過を判定し、
+    /// 総予算超えで `TooLarge`・一時不足で `Busy` を返してキャッシュ計上を綺麗に巻き戻す（M20 段 7）。
+    #[test]
+    fn register_fixed_external_distinguishes_too_large_and_busy_and_rolls_back() {
+        let huge = InputGen::PixelSprite {
+            w: 1024,
+            h: 768,
+            fmt: PixelFormat::Rgba8,
+            seed: 2,
+        }
+        .generate()
+        .unwrap(); // 3 MiB > 2 MiB 総予算
+        let mid = InputGen::PixelSprite {
+            w: 512,
+            h: 512,
+            fmt: PixelFormat::Rgba8,
+            seed: 3,
+        }
+        .generate()
+        .unwrap(); // 1 MiB <= 2 MiB 総予算
+
+        let env = crate::edit::save_tests::Env::with(
+            FakeEngineFactory::default().with_budget(2 << 20),
+            None,
+        );
+        let (a, _, _) = env.png(1);
+        let eenv = EditorEnv {
+            library: &env.lib,
+            jobs: &env.jobs,
+            engine: &env.engine,
+        };
+        let vp = Viewport::Image(ImageViewport {
+            scale: 1.0,
+            interacting: false,
+            rect: None,
+            frame: 0,
+            focus: None,
+        });
+        let opened = open(
+            &eenv,
+            &OpenRequest {
+                item_id: a,
+                from_draft: false,
+                viewport: vp,
+            },
+        )
+        .unwrap();
+        let ed = editor_of(&eenv, &opened.session).unwrap();
+        {
+            let mut g = ed.lock_state();
+            let st = g.as_mut().unwrap();
+            let before = st.cache.bytes();
+            // 1. 総予算超過（3 MiB > 2 MiB）→ TooLarge かつキャッシュ巻き戻し
+            let err = register_fixed_external(st, &ed.runtime, &huge).unwrap_err();
+            assert!(matches!(err, EditorError::TooLarge(_)), "{err:?}");
+            assert_eq!(st.cache.bytes(), before);
+
+            // 2. 別の一括確保で残量が足りないだけ（1 MiB <= 2 MiB 総予算）→ Busy かつキャッシュ巻き戻し
+            let bulk_hold = ed
+                .runtime
+                .budget()
+                .try_acquire(1 << 20, Class::Bulk)
+                .unwrap();
+            let err_busy = register_fixed_external(st, &ed.runtime, &mid).unwrap_err();
+            assert!(matches!(err_busy, EditorError::Busy(_)), "{err_busy:?}");
+            assert_eq!(st.cache.bytes(), before);
+            drop(bulk_hold);
+        }
+        close(&env.engine, &opened.session);
     }
 }

@@ -79,6 +79,7 @@ const SIG: Signature = Signature {
     inputs: &[PortSpec {
         name: "audio",
         accepts: &[ValueKind::Audio],
+        optional: false,
     }],
     lift: Lift::None,
     numeric: Numeric::Exact,
@@ -187,6 +188,7 @@ impl Op for Lifted {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image, ValueKind::Frames],
+                optional: false,
             }],
             lift: Lift::PerFrame,
             ..SIG

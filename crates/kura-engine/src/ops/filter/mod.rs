@@ -27,6 +27,7 @@ use crate::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 const INPUTS: &[PortSpec] = &[PortSpec {
     name: "image",
     accepts: &[ValueKind::Image],
+    optional: false,
 }];
 
 /// 効果の記述（入力 1 つ・各フレームに持ち上げる・メタデータを写す）。

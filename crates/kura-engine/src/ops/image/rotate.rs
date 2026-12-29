@@ -1494,6 +1494,7 @@ impl Op for Rotate {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Float,

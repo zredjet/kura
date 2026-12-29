@@ -98,6 +98,7 @@ Kura Library.kuralib/
 | `0015_projects` | プロジェクトと使った記録（M15 段 2。§4「プロジェクトと使った記録（M15）」、ADR-202・204）：登録したプロジェクト `projects`（名前・正規化した絶対パス（一意）・エンジン（godot・unity・folder）・持ち出しの既定 `settings`（段 3）・並び・見つからない印 `missing`・照らし終えた時刻）、照らし直しが見たファイル `project_files`（相対パス・大きさ・更新時刻・ハッシュ・一致したアイテムと何と一致したか）、持ち出した出力 `item_outputs`（段 3・5 が書く中身とアイテム）を足し、`jobs_kind` に `project`（照らし直し）を足す（名前付きの CHECK の入れ替え）。新しい表と CHECK の入れ替えだけなので Plain（合成 10 万件 `--history` で 0.83〜0.84 ms。jobs の CHECK の入れ替えが全行を確かめる分。照合の差 0。`bench migrate --runs 3`、2026-11-21）。プロジェクトを消すとファイルの行も消え（CASCADE）、アイテムを消すとファイルの行は残って未一致（SET NULL）、持ち出した出力は消える（CASCADE） |
 | `0016_export_files` | Kura が書き出したファイルの記録（M15 段 3 の検証の直し。§4「プロジェクトと使った記録（M15）」の「書き出したファイル」、ADR-205 (6)）：書いたファイルの絶対パス（書き出し先を正規化したフォルダ＋書いた名前）・アイテム・中身・大きさ・書いた直後の更新時刻・書いたジョブ `export_files`。書き出し先の同じ名前のファイルは、この記録どおりのままのものだけを置き換える。新しい表だけなので Plain（合成 10 万件 `--history` で 0.06〜0.07 ms。照合の差 0。`bench migrate --runs 3`、2026-11-21）。アイテムを消すと記録も消える（CASCADE） |
 | `0017_retire_job` | 退役する読み手の記録をアンカーへ移すジョブ（M16 段 5。§4「退役する読み手の移し替え（M16）」、docs/editing.md §9.4、ADR-222）：`jobs_kind` に `retire` を足す（名前付きの CHECK の入れ替えだけ。表・列・索引は足さない。移したアンカーは `edit_anchors` の行で、鍵の `options_digest` を別のドメインにする）。Plain（合成 10 万件 `--history` で 0.60〜0.61 ms。照合の差 0。`bench migrate --runs 3`、2026-11-23） |
+| `0018_fixed_inputs` | 固定の素材（`InputRole::Fixed`）の参照保護（M20 段 7。docs/editing.md §20.7、ADR-260）：版の入力 `item_version_inputs` に台帳 `blobs(id)` への外部キー `blob_id` と索引 `idx_item_version_inputs_blob` を足し（既存行はすべて `primary` のため NULL のまま、表の書き換えなし）、未保存の下書き `edit_draft_blobs`（`item_id` は `edit_drafts(item_id)` へ CASCADE、`blob_id` は ON DELETE なし）と保存ジョブ `edit_job_blobs`（`job_id` は外部キーなし、`blob_id` は ON DELETE なし）および各 `blob_id` 索引を足す。3 表すべてを `library::ledger::REFERRERS` へ登録。Plain（合成 10 万件 `--history` で **0.42〜0.43 ms**。照合の差 0。`bench migrate --runs 3`、2026-12-20） |
 
 ```sql
 -- ===== 実ファイルの台帳（0007。files/ab/cd/<hash>.<ext> 1 つに 1 行）=====
@@ -628,7 +629,7 @@ CREATE UNIQUE INDEX idx_item_versions_job ON item_versions(job_id) WHERE job_id 
 -- 版 0 と頭は hold（ほかの版は hold でない）。頭の output_hash・ext は items.hash・ext に等しい。hold・waiting・kept の file_blob_id が指す
 -- 台帳の行の hash は output_hash と同じ。土台は 1 つ前の版。edit は入力 0 を持ち、revert は戻した先と文書・値・入力の数が同じ
 
--- ===== 版の入力（0011。版ごとの入力の記録）=====
+-- ===== 版の入力（0011、0018 で blob_id を追加。版ごとの入力の記録）=====
 CREATE TABLE item_version_inputs (
   version_id    INTEGER NOT NULL REFERENCES item_versions(id) ON DELETE CASCADE,
   input         INTEGER NOT NULL CONSTRAINT item_version_inputs_input CHECK (input >= 0),
@@ -636,10 +637,12 @@ CREATE TABLE item_version_inputs (
   source_hash   BLOB    NOT NULL,
   value_digest  BLOB    NOT NULL,
   recorded      TEXT    NOT NULL,                    -- RecordedInput の正規の JSON
-  anchor_id     INTEGER REFERENCES edit_anchors(id),  -- 読んだアンカー（あれば）
+  anchor_id     INTEGER REFERENCES edit_anchors(id), -- 読んだアンカー（あれば）
+  blob_id       INTEGER REFERENCES blobs(id),        -- 0018。固定素材（role = 'fixed'）が指す台帳の行（primary は NULL。ON DELETE なし。REFERRERS）
   PRIMARY KEY (version_id, input)
 ) WITHOUT ROWID;
 CREATE INDEX idx_item_version_inputs_anchor ON item_version_inputs(anchor_id);
+CREATE INDEX idx_item_version_inputs_blob   ON item_version_inputs(blob_id);   -- 0018。台帳の行が固定素材として参照されているか（REFERRERS）
 
 -- ===== 来歴（0011。別名で保存したアイテムが、どのアイテムのどの版から作られたか）=====
 CREATE TABLE item_derivations (
@@ -674,6 +677,22 @@ CREATE TABLE edit_drafts (
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX idx_edit_drafts_doc ON edit_drafts(doc_id);
+
+-- ===== 下書きが参照する固定素材（0018。M20 段 7。未保存の下書きが指す固定素材ブロブを保護。REFERRERS）=====
+CREATE TABLE edit_draft_blobs (
+  item_id INTEGER NOT NULL REFERENCES edit_drafts(item_id) ON DELETE CASCADE,
+  blob_id INTEGER NOT NULL REFERENCES blobs(id),     -- ON DELETE なし（REFERRERS）
+  PRIMARY KEY (item_id, blob_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_edit_draft_blobs_blob ON edit_draft_blobs(blob_id);
+
+-- ===== 保存ジョブが参照する固定素材（0018。M20 段 7。実行中・待機中・7 日以内失敗/中止の保存ジョブが指す固定素材ブロブを保護。REFERRERS）=====
+CREATE TABLE edit_job_blobs (
+  job_id  INTEGER NOT NULL,                          -- 保存ジョブ（jobs を参照される表にしないため外部キーなし）
+  blob_id INTEGER NOT NULL REFERENCES blobs(id),     -- ON DELETE なし（REFERRERS）
+  PRIMARY KEY (job_id, blob_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_edit_job_blobs_blob ON edit_job_blobs(blob_id);
 
 -- ===== 台帳の予告（0011。台帳にまだない中身を files/ に置く・台帳から外した中身を消す前に書く。§4「保存と版（M12）」）=====
 CREATE TABLE ledger_pending (                      -- 索引なし（実行中の保存・GC の分だけの小さな表。§4 の例外）
@@ -888,9 +907,10 @@ GROUP BY item_id HAVING COUNT(*) = 3;
   取り込み（files/ に置く → DB に書く）とは `Library` の 1 つの鍵で直列にする（置いたばかりの同じ中身を消さないように。
   ゴミ箱を空にする処理は書きの側 `Library::ingest_exclusive`、取り込みは読みの側 `ingest_guard`）。
 - 「どの表からも参照されない」は、`blobs` を参照する CASCADE でない外部キーをすべて見る（`ledger::REFERRERS`：`items.hash`・
-  `item_versions.file_blob_id`・`edit_anchors.blob_id`（M12）。3 つの NOT EXISTS はそれぞれ `sqlite_autoindex_items_1`・
-  `idx_item_versions_file_blob`・`idx_edit_anchors_blob` で引く。表を足すとテスト `release_sees_every_table_that_references_the_ledger`
-  が落ちる）。
+  `item_versions.file_blob_id`・`edit_anchors.blob_id`（M12）・`item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・
+  `edit_job_blobs.blob_id`（M20 段 7、0018）。6 つの NOT EXISTS はそれぞれ `sqlite_autoindex_items_1`・
+  `idx_item_versions_file_blob`・`idx_edit_anchors_blob`・`idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・
+  `idx_edit_job_blobs_blob` で引く。表を足すとテスト `release_sees_every_table_that_references_the_ledger` が落ちる）。
 - 取り込み・ダウンロード・キャプチャで置いたコピー（`files/<hash>.<取り込んだ拡張子>`）は、書き込みのトランザクションの中で台帳と
   比べ、台帳にその中身が同じ拡張子で載っているときだけ残す。違う拡張子のコピーと、持ち主（今・元・過去の版）がいるのに台帳に
   行がない（消えた過去の版と同じ中身の）コピーは消す（取り込みはコミットのあと、ダウンロード・キャプチャはトランザクションの
@@ -971,12 +991,19 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
   下の「退役する読み手の移し替え」）が作るアンカーは鍵を `anchors::retired_key`（ドメイン `kura-decode-options-retired-v1` の、読み方の
   設定の正規の JSON と記録の識別子のダイジェスト）にするので、保存・エディタ・一括が元 × 読み方で引いても当たらず、版の入力の
   `anchor_id` から `anchors::get` でだけ引ける。
-- **保存のトランザクション 1（予告）**（`edit::save`。台帳の門を持って）：土台（`versions::head`）を確かめ直し、読んだアンカー（前からあった
-  もの）の行がまだ同じ台帳の行を指して残っていることを `anchors::get` で確かめ直し（描いている間にゴミ箱を空にして片付けられていれば、何も
-  置かずに Conflict。トランザクション 2 の外部キーの誤りにしない）、出力の中身 H の持ち主を
+- **保存のトランザクション 1（予告）**（`edit::save`。台帳の門を持って）：土台（`versions::head`）を確かめ直し、読んだすべての
+  固定素材（`InputRole::Fixed`。M20 段 7）の `blobs.id` が台帳にまだ残っていることを `ledger::blob_by_id` で確かめ直し、さらに読んだ
+  アンカー（前からあったもの。Primary・Fixed 共通）の行がまだ同じ台帳の行を指して残っていることを `anchors::get` で確かめ直し（描いている
+  間にゴミ箱を空にして片付けられていれば、何も置かずに Conflict。トランザクション 2 の外部キーの誤りにしない）、出力の中身 H の持ち主を
   `find_owner` で引いて決める（上書き：ほかのアイテムの今なら Conflict、自分の今なら版だけ足す、元・過去の版なら通す。別名：持ち主が
-  いれば existing）。拡張子は台帳に H の行があればその拡張子（`ledger::ext_of`。items のトリガが食い違いで断らないように）、形式が今と
-  同じなら今の拡張子、ほかは形式の代表。台帳にない H と今回作ったアンカーを `ledger::announce(…, 'place', job)`。
+  いれば existing。別名で existing に落ちたときも台帳の門の中で `finish_existing` がそのジョブの `edit_job_blobs` を掃除・`ledger::release` し、
+  単発保存ジョブなら同一トランザクションで `committed` 途中経過を書いて直後の強制終了でも冪等に完了できるようにする）。拡張子は台帳に H の行があればその拡張子（`ledger::ext_of`。items のトリガが食い違いで断らないように）、形式が今と
+  同じなら今の拡張子、ほかは形式の代表。台帳にない H と今回作ったアンカー（Primary・Fixed とも）を `'place'` 予告し、トランザクション 2 で外れうる
+  `edit_job_blobs` と `edit_draft_blobs` 候補を `'delete'` 予告する（トランザクション 2 で `ledger::release` し、コミット後に実ファイルを消してから
+  `'delete'` 予告を消す）。なお保存を積む `start_save` は `JobManager::enqueue_then` を使い、文書の部品・ジョブ行と同じトランザクションで文書内の全 `Fixed` 入力の
+  `blob_id` を `edit_job_blobs` に書き（待機中・一時停止中・期限内失敗／中止の保護。同じアイテムの待機チェックは新しい自ジョブ ID を除いて判定）、
+  トランザクション 2 のコミットで `edit_job_blobs` の行を消す。期限後 GC で `edit_job_blobs` が消えた失敗保存ジョブを再試行するときは、
+  `EditHandler::check_retry` が文書・対象アイテム・全 `Fixed` ブロブの残存を確かめて `edit_job_blobs` を再登録する（消失済みなら `NotFound` で拒否）。
 - **置き換えの UPDATE**（上書きのトランザクション 2）：土台を確かめ直し、`SELECT id FROM items WHERE hash = ?H AND id <> ?1`（ゴミ箱を含む
   ほかのアイテムの今。hash の一意の索引）があれば Conflict。最初の保存なら版 0（出力＝今、`file_blob_id`＝今の台帳の行、hold。
   メディア情報と元を読んだ記録を写す）を足してから、
@@ -1032,18 +1059,21 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
   直した。利用者の決定 6：猶予中のファイル・元・アンカーも照合せずにすぐ消す）：台帳の門を持って、
   1. トランザクション 1：消すアイテム（ゴミ箱の部分索引 `idx_items_trashed` の順に `SELECT id FROM items WHERE trashed_at IS NOT NULL
      ORDER BY trashed_at, id`。`ORDER BY id` にすると items を走査する）と、消しうる中身（アイテムの今・版が持つファイル・版の入力が
-     使うアンカーのファイル）を集め、`'delete'` で予告してコミット（このあとゴミ箱に入れられたものは、次に空にするまで残す）。
+     使うアンカーのファイル・版の固定素材入力 `item_version_inputs.blob_id`・下書きの固定素材 `edit_draft_blobs.blob_id`［M20 段 7］）を
+     集め、`'delete'` で予告してコミット（このあとゴミ箱に入れられたものは、次に空にするまで残す）。
   2. トランザクション 2：決めたアイテムを 1 件ずつ（主キー・`UNIQUE(item_id, version)`・入力の主キー・下書きの主キーで）消す前に、版が持つ
-     ファイルの hash・入力が使うアンカーの ID・版と下書きの文書の根を集めてから行を消す（版・入力・下書きは CASCADE）。どの入力からも
+     ファイルの hash・版の固定素材入力と下書きの固定素材の hash・入力が使うアンカーの ID・版と下書きの文書の根を集めてから行を消す
+     （版・入力・下書き・`edit_draft_blobs` は CASCADE）。どの入力からも
      参照されなくなったアンカーの行を消し（`edit::anchors::sweep_unreferenced`。`idx_item_version_inputs_anchor`）、items ∪ 版 ∪
-     アンカーの hash を `ledger::release` に渡す。消したアイテムの版・下書きの文書の部品のうち、ほかから辿れないものを消す
+     固定素材（版・下書き） ∪ アンカーの hash を `ledger::release` に渡す。消したアイテムの版・下書きの文書の部品のうち、ほかから辿れないものを消す
      （`gc::sweep_parts` の根の範囲。下の「文書の部品の片付け」）。予告していない中身を解放したら（ないはずだが）同じトランザクションで
      予告する。
   3. コミットのあとで、解放した中身の実ファイルと派生のファイルを消し（`ledger::remove_files`）、4. 予告を行の ID で消す（消せない
      ファイルがあれば予告を残し、次に開くときの照合が消す）。
 
-  ほかのアイテムの版が持つ同じ中身（別名で保存したアイテムの版 0 が持つ元のアイテムの元）・ほかの版の入力が使うアンカーは REFERRERS で
-  解放されない。途中で落ちても、2 のあとなら開くときの照合が台帳にないファイルを消す（`s16_emptying_the_trash_of_edited_items`）。
+  ほかのアイテムの版が持つ同じ中身（別名で保存したアイテムの版 0 が持つ元のアイテムの元）・ほかの版の入力が使うアンカー・ほかの版や下書きや
+  保存ジョブが使う固定素材（`item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・`edit_job_blobs.blob_id`）は REFERRERS で
+  解放されない。途中で落ちても、2 のあとなら開くときの照合が台帳にないファイルを消す（`s16_emptying_the_trash_of_edited_items`・`s26`）。
 
   ```sql
   -- 1 の消しうる中身（ゴミ箱の部分索引からたどる。CROSS JOIN で結ぶ順を決める。統計のない小さな表で版の表を走査しないよう）
@@ -1054,9 +1084,21 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
   UNION
   SELECT b.hash, b.ext FROM items i CROSS JOIN item_versions v ON v.item_id = i.id
     CROSS JOIN item_version_inputs n ON n.version_id = v.id JOIN edit_anchors a ON a.id = n.anchor_id
-    JOIN blobs b ON b.id = a.blob_id WHERE i.trashed_at IS NOT NULL;
+    JOIN blobs b ON b.id = a.blob_id WHERE i.trashed_at IS NOT NULL
+  UNION
+  SELECT b.hash, b.ext FROM items i CROSS JOIN item_versions v ON v.item_id = i.id
+    CROSS JOIN item_version_inputs n ON n.version_id = v.id JOIN blobs b ON b.id = n.blob_id
+   WHERE i.trashed_at IS NOT NULL AND n.blob_id IS NOT NULL
+  UNION
+  SELECT b.hash, b.ext FROM items i CROSS JOIN edit_draft_blobs d ON d.item_id = i.id
+    JOIN blobs b ON b.id = d.blob_id WHERE i.trashed_at IS NOT NULL;
   -- 2 のアイテムごと
-  SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = ?1;
+  SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = ?1
+  UNION
+  SELECT b.hash FROM item_versions v CROSS JOIN item_version_inputs n ON n.version_id = v.id
+    JOIN blobs b ON b.id = n.blob_id WHERE v.item_id = ?1 AND n.blob_id IS NOT NULL
+  UNION
+  SELECT b.hash FROM edit_draft_blobs d JOIN blobs b ON b.id = d.blob_id WHERE d.item_id = ?1;
   SELECT n.anchor_id FROM item_versions v CROSS JOIN item_version_inputs n ON n.version_id = v.id
    WHERE v.item_id = ?1 AND n.anchor_id IS NOT NULL;
   SELECT doc_id FROM item_versions WHERE item_id = ?1 AND doc_id IS NOT NULL UNION SELECT doc_id FROM edit_drafts WHERE item_id = ?1;
@@ -1070,7 +1112,7 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
 
   ```sql
   SELECT EXISTS (SELECT 1 FROM item_versions WHERE file_state = 'waiting' AND replaced_at <= ?cutoff);   -- idx_item_versions_waiting
-  -- ほかに settings の 'gc.parts'（文書の部品の印）があれば積む
+  -- ほかに settings の 'gc.parts'（文書の部品の印）か、終わった・7 日を過ぎた失敗/中止の edit_job_blobs 行があれば積む（M20 段 7）
   ```
 
   候補は、カーソル（置き換えの時刻と版の行の ID）の次から 16 個ずつ、置き換えの古い順に読む（共有していても候補にする。共有は照合が
@@ -1081,11 +1123,15 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
     FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id
    WHERE v.file_state = 'waiting' AND v.replaced_at <= ?1 AND (v.replaced_at, v.id) > (?2, ?3)
    ORDER BY v.replaced_at, v.id LIMIT ?4;
-  -- 共有（ほかの hold の版・アイテムの今・アンカーが同じ台帳の行を参照する。門の中で。3 つの EXISTS はそれぞれ
-  -- sqlite_autoindex_items_1・idx_item_versions_file_blob・idx_edit_anchors_blob。candidates_follow_the_cursor_and_sharing_uses_indexes の EXPLAIN）
+  -- 共有（ほかの hold の版・アイテムの今・アンカー・固定素材［版・下書き・保存ジョブ］が同じ台帳の行を参照する。門の中で。6 つの EXISTS は
+  -- sqlite_autoindex_items_1・idx_item_versions_file_blob・idx_edit_anchors_blob・idx_item_version_inputs_blob・
+  -- idx_edit_draft_blobs_blob・idx_edit_job_blobs_blob。candidates_follow_the_cursor_and_sharing_uses_indexes の EXPLAIN）
   SELECT EXISTS (SELECT 1 FROM items i WHERE i.hash = ?hash)
       OR EXISTS (SELECT 1 FROM item_versions w WHERE w.file_blob_id = ?blob AND w.file_state = 'hold')
-      OR EXISTS (SELECT 1 FROM edit_anchors a WHERE a.blob_id = ?blob);
+      OR EXISTS (SELECT 1 FROM edit_anchors a WHERE a.blob_id = ?blob)
+      OR EXISTS (SELECT 1 FROM item_version_inputs n WHERE n.blob_id = ?blob)
+      OR EXISTS (SELECT 1 FROM edit_draft_blobs d WHERE d.blob_id = ?blob)
+      OR EXISTS (SELECT 1 FROM edit_job_blobs j WHERE j.blob_id = ?blob);
   ```
 
 - **GC の手順**（候補ごと。途中経過 `{"v":1,"phase","cursor","released","shared","kept","deferred","anchors","parts","files"}` は候補ごとの
@@ -1104,9 +1150,11 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
     ```
 
     をコミットしてから、解放した中身の実ファイルと派生のファイルを消し、予告を ID で消す。
-  - アンカー：`SELECT a.id, b.hash, b.ext FROM edit_anchors a JOIN blobs b ON b.id = a.blob_id WHERE NOT EXISTS (SELECT 1 FROM item_version_inputs n
+  - アンカーと保存ジョブの固定素材：`SELECT a.id, b.hash, b.ext FROM edit_anchors a JOIN blobs b ON b.id = a.blob_id WHERE NOT EXISTS (SELECT 1 FROM item_version_inputs n
     WHERE n.anchor_id = a.id)`（アンカーの表は元 × 読み方の設定ごとの小さな表なので走査する。入力は `idx_item_version_inputs_anchor`）を
-    同じく予告 → `sweep_unreferenced` と `ledger::release` → ファイル → 予告の順で片付ける。
+    同じく予告 → `sweep_unreferenced` と `ledger::release` → ファイル → 予告の順で片付ける。続けて同じフェーズで、終わった・消えた・
+    `cutoff`（7 日経過かつ最古バックアップ以前）以前に失敗／中止した保存ジョブの `edit_job_blobs` 行（小さな表。`jobs`・`blobs` は整数主キーで引く）も
+    台帳の門の中で予告 → 行の削除と `ledger::release` → ファイル → 予告の順で片付ける（`sweep_job_blobs`。M20 段 7）。
 - **文書の部品の片付け**（`gc::sweep_parts`。1 つのトランザクション）：根は版の `doc_id`・下書きの `doc_id` と、保存のジョブの入力の
   `action.doc`（根のダイジェスト）のうち、終わっていないものと 7 日以内に失敗・中止したもの（`save::gc_roots`。利用者がやり直せるように）：
 
@@ -1172,9 +1220,12 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
     新しい記録）・版 0 なら元を読んだ記録・メディア情報・警告と `revert: {to, reused, rebuilt}`。入力は版 k の行を写す
     （`INSERT INTO item_version_inputs … ` を版 k の行ごとに。アンカーの参照も写すので、アンカーは参照されたまま）。下書きの片付け・予告の
     消去・途中経過は上書きと同じ。
-- **下書き**（`edit::drafts`。意味は docs/editing.md §12.12）：アイテムごとに 1 行（主キー `item_id`）。置く（`drafts::save`）ときは文書を
-  `put_doc` で部品にしてから `INSERT … ON CONFLICT(item_id) DO UPDATE`。`after_job` のジョブがもうコミットしていれば（`versions::by_job`）、
-  そのとき付け替える。開く（`drafts::open`）ときは `SELECT … FROM edit_drafts d JOIN edit_objects o ON o.id = d.doc_id WHERE d.item_id = ?`
+- **下書き**（`edit::drafts`。意味は docs/editing.md §12.12）：アイテムごとに 1 行（主キー `item_id`）。置く（`drafts::save` / `drafts::save_in`）ときは文書を
+  `put_doc` で部品にしてから `INSERT … ON CONFLICT(item_id) DO UPDATE`（`REPLACE` は使わないので `edit_draft_blobs` の CASCADE は走らない）し、
+  同じトランザクションで文書内の全 `InputRole::Fixed` の `blob_id` を `edit_draft_blobs` と同期する（M20 段 7）。`after_job` のジョブがもう
+  コミットしていれば（`versions::by_job`）、そのとき付け替える。下書きの更新で固定素材が外れたとき（`drafts::save_in`）・下書きを捨てるとき（`drafts::discard_in`）・
+  保存／別名保存／版戻しコミットの `settle_after_save` で下書きが消えたときに、参照されなくなった固定素材ブロブは常に台帳の門（`ingest_exclusive`）の中で
+  `'delete'` 予告 → `ledger::release` → ファイル削除 → 予告消去で即座に解放する。開く（`drafts::open`）ときは `SELECT … FROM edit_drafts d JOIN edit_objects o ON o.id = d.doc_id WHERE d.item_id = ?`
   と、fresh の判定に `versions::head` と `SELECT state IN ('queued','running','paused') FROM jobs WHERE id = ?after_job`（どれも主キー）。
   保存のトランザクション 2 の片付け（`settle_after_save`。保存した文書の根の行 `?saved`。版 0 に戻したときは空の文書の根の行）：
 
@@ -1193,7 +1244,8 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
      （`load_doc_bytes`。本文からダイジェストを求め直す）。
   4. edit の版は入力 0（primary）の行を持つ。revert の版は戻した先の版がそのアイテムにあり、文書・値のダイジェスト・入力の数が同じ。
   5. 入力の `anchor_id` はアンカーの行を指し、アンカーは台帳の行を持ち、元（`source_hash`）が入力の元と同じ。どの入力からも参照されない
-     アンカーはない（ゴミ箱を空にする処理が片付ける。残っていれば GC も）。
+     アンカーはない（ゴミ箱を空にする処理が片付ける。残っていれば GC も）。`role = 'fixed'` の入力は `blob_id IS NOT NULL` で、指す台帳の行の
+     `hash` が `source_hash` と一致する（M20 段 7）。
   6. 終わっていない（待ち・実行中・一時停止の）保存のジョブの入力の文書は、根の部品があってつなぎ直せる（GC の部品の片付けが消さない。
      段 3）。
 
@@ -1358,11 +1410,12 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
   `json_extract` が問い合わせごと失敗させるので、`json_valid` で守って対象にしない）。版の入力の全件の走査で、
   移し終えた印（settings の `'edit.retired'`）が今の退役の識別子の一覧と同じになるまでの一度きり（例外。`target_queries_use_the_primary_key`）。
   進み具合の数え上げ（同じ条件の `count(*)`）も、ジョブを始める・再開するときだけ。
-- **1 件**：記録の元がアイテムの元（`versions::original`）と同じか確かめ、退役の鍵（`anchors::retired_key`）のアンカーがあれば、記録の
+- **1 件**：`primary` は記録の元がアイテムの元（`versions::original`）と同じか確かめ、`fixed`（M20 段 7）は `item_version_inputs.blob_id` から
+  `ledger::blob_by_id` で台帳のファイルを引きハッシュ一致を確かめる。退役の鍵（`anchors::retired_key`）のアンカーがあれば、記録の
   読み取りの記録（`DecodeStamp` の全体）が同じで、アンカーのファイルがあるときだけ結び付ける（書くトランザクションの中で
-  `anchors::get` で確かめ直し、決めたあとに片付けられていれば、もう一度決めて作る）。なければ元を記録の識別子のデコーダで作業用の PCM へ流して読み、値の
-  ダイジェストと封の読み取りの記録が版の記録と同じなら（進捗はジョブが対象の数で送り、読みの回は送らない）、staging に写して照らし（`anchor::verify_stream`）、台帳の門を持って
-  予告（`ledger::announce(…, 'place', job)`）→ `files/<hash>.wav` へ置く → 1 つのトランザクションで `ledger::register`・アンカーの行
+  `anchors::get` で確かめ直し、決めたあとに片付けられていれば、もう一度決めて作る）。なければ元を記録の識別子のデコーダで読み直す（音声は作業用の PCM へ流して読み `files/<hash>.wav`、画像は `CodecSet::decode_with_path` で読み `files/<hash>.png`［M20 段 7］）、値の
+  ダイジェストと封の読み取りの記録が版の記録と同じなら（進捗はジョブが対象の数で送り、読みの回は送らない）、staging に写して照らし（音声は `anchor::verify_stream`、画像は `anchor::write`）、台帳の門を持って
+  予告（`ledger::announce(…, 'place', job)`）→ `files/<hash>.<wav|png>` へ置く → 1 つのトランザクションで `ledger::register`・アンカーの行
   （退役の鍵）・結び付け・予告の消去（`ledger::clear_pending`）・途中経過。結び付けは、同じアイテムの版の入力のうちアンカーがなく、記録
   の元・形式・読み方・読み取りの記録が同じもの（戻した版の写しを含む）にまとめて `anchor_id` と記録の `anchor` を付ける：
 
@@ -1561,3 +1614,7 @@ set ユニットの件数・合計時間・種類は表示のたびに集計し�
 ログの `upgrade_ms` で、`MigrationReport::total_ms`）、更新直後の 2 回目は 0.39 秒だった（docs/requirements.md の NFR-01）。
 サムネイルの作り方の指紋で 46,860 件を stale にする 71ms（§4「サムネイルの作り直し」）は、DB を開き終えたあとに起動のスレッド
 （`media::prepare_on_open`）で最初のタイルの詳細と並んで動くので、更新の時間には入らない。
+
+M20 段 7 の `0018_fixed_inputs` を足したあと（2026-12-20、M4 Max、release、`bench migrate --items 100000 --history --runs 3`）：
+`0018_fixed_inputs` 単体は **0.420〜0.429 ms**（0.42〜0.43 ms）、スキーマ 6 → 18 の合計は **1,008〜1,030 ms**（バックアップ 53.0〜54.3 ms、
+2 回目に開く 2.40〜2.60 ms、当てたあと DB 95.94 MB・WAL 0、726,484 行、台帳 100,000 行、`foreign_key_check` 0 件・FTS ok・`quick_check` ok）。

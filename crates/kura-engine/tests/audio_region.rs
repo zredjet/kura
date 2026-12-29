@@ -273,7 +273,10 @@ fn audio_cases(engine: &Engine) -> Vec<(Arc<dyn DynOp>, String, serde_json::Valu
     let mut out = Vec::new();
     for op in engine.registry().current() {
         for ex in op.examples().unwrap() {
-            let input = ex.inputs[0].generate().unwrap();
+            let Some(first) = ex.inputs.first() else {
+                continue;
+            };
+            let input = first.generate().unwrap();
             if matches!(input, Value::Audio(_)) {
                 out.push((op.clone(), ex.name.to_string(), ex.params, input));
             }

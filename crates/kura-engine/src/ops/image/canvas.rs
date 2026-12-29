@@ -225,6 +225,7 @@ impl Op for Canvas {
             inputs: &[PortSpec {
                 name: "image",
                 accepts: &[ValueKind::Image],
+                optional: false,
             }],
             lift: Lift::PerFrame,
             numeric: Numeric::Exact,

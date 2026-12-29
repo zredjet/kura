@@ -148,6 +148,7 @@ impl Op for Resample {
             inputs: &[PortSpec {
                 name: "audio",
                 accepts: &[ValueKind::Audio],
+                optional: false,
             }],
             lift: Lift::None,
             numeric: Numeric::Float,

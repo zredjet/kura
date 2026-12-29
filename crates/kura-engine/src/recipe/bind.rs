@@ -237,6 +237,7 @@ fn prefix(g: &Graph, upto: usize, from: PortRef) -> Graph {
             expand: Expand::One,
         }],
         next_id: g.next_id,
+        working_color_space: g.working_color_space,
     }
 }
 

@@ -629,9 +629,11 @@ impl Tiles {
 /// フレームの番号（画像は 0）ごとのタイルの集合（範囲の描画で描くタイル）。
 pub type FrameTiles = BTreeMap<u32, Tiles>;
 
-/// 出力が入力 0 のどこに依るか（操作の申告。`Op::reach`）。2 つ目からの入力には、いつも全体で依るとみなす。
+/// 出力が入力ポートのどこに依るか（操作の申告。`Op::reach`・`Op::reach_for`）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reach {
+    /// この入力ポートに一切依らない（例：`layer.blend` の `opacity == 0` 時の `top`・`mask`。M20 段 2）。
+    Empty,
     /// 全体に依る（既定。保守的）。
     Global,
     /// 同じフレームの同じ位置の画素だけに依る。
@@ -696,13 +698,14 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// 逆写し：出力の範囲 `out` を描くのに要る入力 0 の範囲（範囲の描画）。`out` の `All` は、呼び手が `Area::expand` で
+    /// 逆写し：出力の範囲 `out` を描くのに要る入力の範囲（範囲の描画）。`out` の `All` は、呼び手が `Area::expand` で
     /// 開いておくと狭く求まる（開いていなければ `All`）。
     pub fn backward(&self, out: &Area) -> Area {
         if out.is_empty() {
             return Area::Empty;
         }
         match self {
+            Self::Empty => Area::Empty,
             Self::Global => Area::All,
             Self::Same | Self::SameTime => out.clone(),
             Self::Neighborhood { rx, ry } => expand_pixels(out, *rx, *ry),
@@ -788,7 +791,11 @@ impl Reach {
     /// 求まるもの）。型を足したら、どちらかに入れる（網羅の match）。
     fn maps_positions(&self) -> bool {
         match self {
-            Self::Global | Self::Same | Self::Neighborhood { .. } | Self::SameTime => false,
+            Self::Empty
+            | Self::Global
+            | Self::Same
+            | Self::Neighborhood { .. }
+            | Self::SameTime => false,
             Self::Affine { .. }
             | Self::Resample { .. }
             | Self::Rotate { .. }
@@ -809,7 +816,7 @@ impl Reach {
         }
     }
 
-    /// [`Reach::forward`] の、入力 0 の形 `in_shape` で `All` を開いてから写す版（位置を写さない申告は `All` のまま）。
+    /// [`Reach::forward`] の、対象入力ポートの形 `in_shape` で `All` を開いてから写す版（位置を写さない申告は `All` のまま）。
     pub fn forward_in(&self, d: &Area, in_shape: &Shape) -> Area {
         if self.maps_positions() {
             self.forward(&d.expand(in_shape))
@@ -818,13 +825,14 @@ impl Reach {
         }
     }
 
-    /// 前へ写す：入力 0 の範囲 `d` が変わったとき、出力の変わりうる範囲（変わった範囲の伝播）。`All` は `Area::expand` で
+    /// 前へ写す：入力の範囲 `d` が変わったとき、出力の変わりうる範囲（変わった範囲の伝播）。`All` は `Area::expand` で
     /// 開いておくと狭く求まる。
     pub fn forward(&self, d: &Area) -> Area {
         if d.is_empty() {
             return Area::Empty;
         }
         match self {
+            Self::Empty => Area::Empty,
             Self::Global => Area::All,
             Self::Same | Self::SameTime => d.clone(),
             Self::Neighborhood { rx, ry } => expand_pixels(d, *rx, *ry),
@@ -1740,6 +1748,10 @@ mod tests {
             up.forward(&Area::rect(0, IRect::new(2, 2, 2, 2))),
             Area::rect(0, IRect::new(4, 4, 4, 4))
         );
+        assert!(Reach::Empty.backward(&out).is_empty());
+        assert!(Reach::Empty.backward(&Area::All).is_empty());
+        assert!(Reach::Empty.forward(&out).is_empty());
+        assert!(Reach::Empty.forward(&Area::All).is_empty());
         assert!(Reach::Global.backward(&out).is_all());
         assert!(Reach::Global.forward(&Area::Empty).is_empty());
         assert_eq!(Reach::Same.backward(&out), out);

@@ -337,6 +337,7 @@ impl Recipe {
             next_id: kept.len() as u32 + 1,
             nodes: kept,
             outputs,
+            working_color_space: None,
         };
         Self::new(name, description, RecipeKind::Each, graph, moved)
     }

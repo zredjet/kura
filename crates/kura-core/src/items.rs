@@ -1068,6 +1068,17 @@ pub fn plan_empty_trash(conn: &Connection) -> Result<TrashPlan> {
            CROSS JOIN item_version_inputs n ON n.version_id = v.id
            JOIN edit_anchors a ON a.id = n.anchor_id
            JOIN blobs b ON b.id = a.blob_id
+          WHERE i.trashed_at IS NOT NULL
+         UNION
+         SELECT b.hash, b.ext FROM items i
+           CROSS JOIN item_versions v ON v.item_id = i.id
+           CROSS JOIN item_version_inputs n ON n.version_id = v.id
+           JOIN blobs b ON b.id = n.blob_id
+          WHERE i.trashed_at IS NOT NULL AND n.blob_id IS NOT NULL
+         UNION
+         SELECT b.hash, b.ext FROM items i
+           CROSS JOIN edit_draft_blobs d ON d.item_id = i.id
+           JOIN blobs b ON b.id = d.blob_id
           WHERE i.trashed_at IS NOT NULL",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1098,7 +1109,16 @@ pub fn delete_trashed(conn: &Connection, ids: &[i64]) -> Result<TrashDeleted> {
         "SELECT hash, ext, size_bytes FROM items WHERE id = ?1 AND trashed_at IS NOT NULL",
     )?;
     let mut files_of = conn.prepare_cached(
-        "SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = ?1",
+        "SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = ?1
+         UNION
+         SELECT b.hash FROM item_versions v
+           CROSS JOIN item_version_inputs n ON n.version_id = v.id
+           JOIN blobs b ON b.id = n.blob_id
+          WHERE v.item_id = ?1 AND n.blob_id IS NOT NULL
+         UNION
+         SELECT b.hash FROM edit_draft_blobs d
+           JOIN blobs b ON b.id = d.blob_id
+          WHERE d.item_id = ?1",
     )?;
     let mut anchors_of = conn.prepare_cached(
         "SELECT n.anchor_id FROM item_versions v CROSS JOIN item_version_inputs n ON n.version_id = v.id
@@ -1921,7 +1941,7 @@ mod tests {
         assert!(plan.contains("idx_items_trashed"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
-        // 予告する中身を集める問い合わせは、ゴミ箱の部分索引からたどる（items・版を走査しない）
+        // 予告する中身を集める問い合わせは、ゴミ箱の部分索引からたどる（items・版・固定素材を走査しない）
         let plan = query_plan(
             &conn,
             "SELECT b.hash, b.ext FROM items i CROSS JOIN blobs b ON b.hash = i.hash
@@ -1937,17 +1957,41 @@ mod tests {
                CROSS JOIN item_version_inputs n ON n.version_id = v.id
                JOIN edit_anchors a ON a.id = n.anchor_id
                JOIN blobs b ON b.id = a.blob_id
+              WHERE i.trashed_at IS NOT NULL
+             UNION
+             SELECT b.hash, b.ext FROM items i
+               CROSS JOIN item_versions v ON v.item_id = i.id
+               CROSS JOIN item_version_inputs n ON n.version_id = v.id
+               JOIN blobs b ON b.id = n.blob_id
+              WHERE i.trashed_at IS NOT NULL AND n.blob_id IS NOT NULL
+             UNION
+             SELECT b.hash, b.ext FROM items i
+               CROSS JOIN edit_draft_blobs d ON d.item_id = i.id
+               JOIN blobs b ON b.id = d.blob_id
               WHERE i.trashed_at IS NOT NULL",
         );
         assert!(plan.contains("idx_items_trashed"), "{plan}");
         assert!(
-            !plan.contains("SCAN i") && !plan.contains("SCAN v") && !plan.contains("SCAN b"),
+            !plan.contains("SCAN i")
+                && !plan.contains("SCAN v")
+                && !plan.contains("SCAN b")
+                && !plan.contains("SCAN n")
+                && !plan.contains("SCAN d"),
             "{plan}"
         );
         // アイテムごとの問い合わせは主キー・版の一意の索引・下書きの主キーで引く
         for sql in [
             "SELECT hash, ext, size_bytes FROM items WHERE id = 1 AND trashed_at IS NOT NULL",
-            "SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = 1",
+            "SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = 1
+             UNION
+             SELECT b.hash FROM item_versions v
+               CROSS JOIN item_version_inputs n ON n.version_id = v.id
+               JOIN blobs b ON b.id = n.blob_id
+              WHERE v.item_id = 1 AND n.blob_id IS NOT NULL
+             UNION
+             SELECT b.hash FROM edit_draft_blobs d
+               JOIN blobs b ON b.id = d.blob_id
+              WHERE d.item_id = 1",
             "SELECT n.anchor_id FROM item_versions v CROSS JOIN item_version_inputs n ON n.version_id = v.id
               WHERE v.item_id = 1 AND n.anchor_id IS NOT NULL",
             "SELECT doc_id FROM item_versions WHERE item_id = 1 AND doc_id IS NOT NULL

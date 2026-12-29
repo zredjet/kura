@@ -104,9 +104,10 @@ pub(super) fn head_shape(editor: &Editor, st: &State) -> Result<Shape, EditorErr
     let plan = match known {
         Some(plan) => plan,
         None => {
+            let head_shapes = st.shapes_for(st.session.head());
             made = editor
                 .runtime
-                .preview(|e| e.compile_snapshot(st.session.head(), &st.shapes, Some(&st.plan)))
+                .preview(|e| e.compile_snapshot(st.session.head(), &head_shapes, Some(&st.plan)))
                 .map_err(|issues| {
                     EditorError::from_engine("文書を描けません", EngineError::Invalid(issues))
                 })?;

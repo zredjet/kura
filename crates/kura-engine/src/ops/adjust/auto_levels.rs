@@ -35,6 +35,7 @@ use crate::value::{Image, PixelFormat, Value};
 const INPUTS: &[PortSpec] = &[PortSpec {
     name: "image",
     accepts: &[ValueKind::Image],
+    optional: false,
 }];
 
 /// 自動レベルの引数。

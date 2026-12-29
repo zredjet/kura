@@ -572,10 +572,9 @@ pub fn format_name(value: &PartialValue) -> Option<String> {
 /// タイルの 1 辺（配信の単位）。
 pub const TILE: u32 = VIEW_TILE;
 
-/// 段 0 に落ちた理由の名前（`notLinear`・`notImage`・`indexed`・`analysis`・`infer`。docs/editing.md §12.7）。
+/// 段 0 に落ちた理由の名前（`notImage`・`indexed`・`analysis`・`infer`。docs/editing.md §12.7・§20.3）。
 pub fn fallback_name(f: &LevelFallback) -> String {
     match f {
-        LevelFallback::NotLinear => "notLinear",
         LevelFallback::NotImage(_) => "notImage",
         LevelFallback::Indexed(_) => "indexed",
         LevelFallback::Analysis(_) => "analysis",

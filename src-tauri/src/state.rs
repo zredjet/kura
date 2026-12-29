@@ -332,24 +332,25 @@ mod tests {
         }
     }
 
-    /// 1 つ前の版（最後のマイグレーション 0017 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
+    /// 1 つ前の版（最後のマイグレーション 0018 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
     /// 最後のものに替える）。
     fn library_before_last_migration(root: &Path) {
         let library = kura_core::library::Library::create(root).unwrap();
         let before = kura_core::db::MIGRATIONS.len() - 1;
         assert_eq!(
             kura_core::db::MIGRATIONS[before].name,
-            "0017_retire_job",
+            "0018_fixed_inputs",
             "取り消すマイグレーションを最後のものに替える"
         );
         library
             .db()
             .write(move |tx| {
-                // 0017 を取り消す：jobs_kind の CHECK を 0015 の形に戻す
+                // 0018 を取り消す：追加した 2 表・索引・列を落とす
                 tx.execute_batch(&format!(
-                    "ALTER TABLE jobs DROP CONSTRAINT jobs_kind;
-                     ALTER TABLE jobs ADD CONSTRAINT jobs_kind
-                       CHECK (kind IN ('import','thumbnail','proxy','download','capture','export','analyze','edit','gc','batch','project'));
+                    "DROP TABLE edit_job_blobs;
+                     DROP TABLE edit_draft_blobs;
+                     DROP INDEX idx_item_version_inputs_blob;
+                     ALTER TABLE item_version_inputs DROP COLUMN blob_id;
                      PRAGMA user_version = {before};"
                 ))?;
                 Ok(())

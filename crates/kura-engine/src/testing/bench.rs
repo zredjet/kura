@@ -195,10 +195,10 @@ pub enum Judge {
     Budget,
 }
 
-/// 目標（NFR-11〜17・19〜27。requirements.md と editing.md §16・§18.9・§19.9）。
+/// 目標（NFR-11〜17・19〜28。requirements.md と editing.md §16・§18.9・§19.9・§20.8）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
-    /// NFR の番号（11〜17・19〜27）。
+    /// NFR の番号（11〜17・19〜28）。
     pub nfr: u8,
     /// ケースの名前（JSON のレコードの `case`）。
     pub case: &'static str,
@@ -211,7 +211,7 @@ pub struct Target {
 
 const MS: u64 = 1_000_000;
 
-/// NFR-11〜17・19〜27 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
+/// NFR-11〜17・19〜28 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
 /// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。NFR-19〜22 は M17 段 9 で足した
 /// イコライザとスペクトルの目標（requirements.md）。19・21 は画面の自己点検（`VITE_KURA_CHECK`）で測るので、`bench edit` は
 /// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
@@ -222,8 +222,10 @@ const MS: u64 = 1_000_000;
 /// 1.2 秒・60 分 14 秒、鎖 5 分 3 秒・60 分 30 秒）、24 は保存で増える時間（実測 33.8〜39.4 秒のあとの利用者の決定で 40 秒）、
 /// 25 は圧縮量の段、26 は画面の自己点検で測る（`bench edit` は記録を作らない）。NFR-27 は M19 段 8 で足した 24MP 等倍保存
 /// （JPEG q90）で増える時間の目標（実測のあとの利用者の決定で σ = 50 200 ms・σ = 250 250 ms・回転 12.5° crop Lanczos3
-/// 350 ms。ADR-259）。
-pub const TARGETS: [Target; 41] = [
+/// 350 ms。ADR-259）。NFR-28 は M20 段 8 で足した 24MP 多レイヤー等倍保存（JPEG q90）で増える時間の目標（実測のあとの
+/// 利用者の決定で 10 レイヤー標準 500 ms・10 レイヤー＋Display P3 作業色空間＋`color.convert(srgb)` 900 ms・20 レイヤー
+/// 1,000 ms。ADR-261）。
+pub const TARGETS: [Target; 44] = [
     Target {
         nfr: 11,
         case: "preview",
@@ -511,6 +513,27 @@ pub const TARGETS: [Target; 41] = [
         item: "24MP の等倍保存（JPEG q90）で任意角度回転（12.5°・crop・Lanczos3）を含めて増える時間",
         judge: Judge::Median,
         limit_ns: Some(350 * MS),
+    },
+    Target {
+        nfr: 28,
+        case: "photo-save-layers10",
+        item: "24MP の等倍保存（JPEG q90）で 10 レイヤー構成（背景 1＋疎／固定 5＋調整 4）を含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(500 * MS),
+    },
+    Target {
+        nfr: 28,
+        case: "photo-save-layers10-p3",
+        item: "24MP の等倍保存（JPEG q90）で 10 レイヤー構成＋Display P3 作業色空間＋color.convert(srgb) を含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(900 * MS),
+    },
+    Target {
+        nfr: 28,
+        case: "photo-save-layers20",
+        item: "24MP の等倍保存（JPEG q90）で 20 レイヤー構成（背景 1＋疎／固定 10＋調整 9）を含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(1_000 * MS),
     },
 ];
 
@@ -805,7 +828,8 @@ mod tests {
             nfrs,
             [
                 11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22, 23, 23, 23, 23,
-                23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25, 26, 26, 27, 27, 27
+                23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25, 26, 26, 27, 27, 27, 28,
+                28, 28
             ]
         );
         // M17 段 9 の目標（requirements.md の NFR-19〜22）
@@ -858,6 +882,31 @@ mod tests {
         assert_eq!(
             target(27, "photo-save-rotate-crop").unwrap().limit_ns,
             Some(350 * MS)
+        );
+        // M20 段 8 の目標（requirements.md の NFR-28。ADR-261）
+        assert_eq!(
+            target(28, "photo-save-layers10").unwrap().judge,
+            Judge::Median
+        );
+        assert_eq!(
+            target(28, "photo-save-layers10").unwrap().limit_ns,
+            Some(500 * MS)
+        );
+        assert_eq!(
+            target(28, "photo-save-layers10-p3").unwrap().judge,
+            Judge::Median
+        );
+        assert_eq!(
+            target(28, "photo-save-layers10-p3").unwrap().limit_ns,
+            Some(900 * MS)
+        );
+        assert_eq!(
+            target(28, "photo-save-layers20").unwrap().judge,
+            Judge::Median
+        );
+        assert_eq!(
+            target(28, "photo-save-layers20").unwrap().limit_ns,
+            Some(1_000 * MS)
         );
         for (a, t) in TARGETS.iter().enumerate() {
             assert!(

@@ -28,7 +28,7 @@ pub mod region;
 pub mod series;
 pub mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -40,10 +40,11 @@ use crate::determinism;
 use crate::digest::Digest;
 use crate::doc::{
     self, Graph, InputId, InputRole, InputSlot, NodeId, OutputId, OutputSpec, PortRef,
-    QUANTIZE_VERSION, Quantize,
+    QUANTIZE_VERSION, Quantize, WorkingColorSpace,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::geom::Size;
+use crate::imaging::color::{self, ColorSpace, ConversionPlan};
 use crate::limits::Limits;
 use crate::mapping::{SpaceMap, TimeMap, map_audio_meta_for, map_image_meta_for};
 use crate::monitor::Monitor;
@@ -115,9 +116,16 @@ pub struct Plan {
     engine: u64,
     /// 計画の元のスナップショット（`compile_snapshot` で作った計画だけ。次の差分の計画が追記を見分けるのに使う）。
     source: Option<crate::session::Snapshot>,
+    /// 文書の作業の色空間（M20 段 6。`None` は入力境界で色変換しない）。
+    working_color_space: Option<WorkingColorSpace>,
 }
 
 impl Plan {
+    /// 文書の作業の色空間（`None` は無変換。M20 段 6）。
+    pub fn working_color_space(&self) -> Option<WorkingColorSpace> {
+        self.working_color_space
+    }
+
     /// 出力の形（描かずに分かる）。
     pub fn output_shapes(&self) -> Vec<(OutputId, Shape)> {
         self.outputs.iter().map(|(id, _, s, _)| (*id, *s)).collect()
@@ -176,6 +184,20 @@ impl Plan {
     /// ノードの鍵（`op::node_key`。キャッシュの指紋の静的な部分）。
     pub fn node_key(&self, id: NodeId) -> Option<Digest> {
         self.nodes.iter().find(|n| n.id == id).map(|n| n.key)
+    }
+
+    /// 計画に含まれるすべての入力スロット ID（昇順。部分計画の入力射影に使う）。
+    pub fn input_ids(&self) -> Vec<InputId> {
+        self.inputs.keys().copied().collect()
+    }
+
+    /// 計画に含まれるすべての合成 `Downscale` 継ぎ目ノードの ID（計画の順。段 0 は空）。
+    pub fn seam_node_ids(&self) -> Vec<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| n.op.id() == preview::DOWNSCALE_ID)
+            .map(|n| n.id)
+            .collect()
     }
 
     /// 解像度の段（0 は等倍）。
@@ -302,6 +324,73 @@ pub struct TimeLink {
     pub output: Shape,
 }
 
+/// 計画のノード列を決定的な深さ優先トポロジ順（後行順）へ正規化する（M20 段 4。docs/editing.md §20.4）。
+///
+/// - 各出力の参照ポートから始め、各ノードの依存ポート順（`inputs`・`need_ports`）に深さ優先で遡って後行順に並べる。
+/// - 外部 JSON が幅優先順（全枝を先に並べて最後に `layer.blend` を並べる）であっても、各枝のノード列が合流ノードの
+///   直前に連続配置されるため、`release_schedule` が枝ごとに中間ラスタを即座に解放し `estimate.peak` を $O(1)$ に抑える。
+/// - 線形の鎖・既に DFS 順の文書では元の並びと完全に一致する。出力から到達できないノードは末尾へ元の順で残す。
+/// - 深い鎖（上限 10,000 ノード）でもスタックあふれしないよう明示的な反復スタックで実装する。
+fn dfs_order(
+    nodes: Vec<Arc<PlannedNode>>,
+    outputs: &[(OutputId, PortRef, Shape, Option<Quantize>)],
+) -> Vec<Arc<PlannedNode>> {
+    if nodes.len() <= 1 {
+        return nodes;
+    }
+    let index_of: BTreeMap<NodeId, usize> =
+        nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+    // 0: 未訪問, 1: スタック上（展開中）, 2: 排出済み
+    let mut state = vec![0u8; nodes.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(nodes.len());
+    // (ノード配列添字, 次に辿る依存ポートの位置)
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for (_, from, _, _) in outputs {
+        let PortRef::Node { id } = *from else {
+            continue;
+        };
+        let Some(&root) = index_of.get(&id) else {
+            continue;
+        };
+        if state[root] != 0 {
+            continue;
+        }
+        state[root] = 1;
+        stack.push((root, 0));
+        while let Some((idx, dep_pos)) = stack.last_mut() {
+            let cur = *idx;
+            let n = &nodes[cur];
+            let total_deps = n.inputs.len() + n.need_ports.len();
+            if *dep_pos < total_deps {
+                let port = if *dep_pos < n.inputs.len() {
+                    n.inputs[*dep_pos]
+                } else {
+                    n.need_ports[*dep_pos - n.inputs.len()]
+                };
+                *dep_pos += 1;
+                if let PortRef::Node { id: dep_id } = port
+                    && let Some(&dep_idx) = index_of.get(&dep_id)
+                    && state[dep_idx] == 0
+                {
+                    state[dep_idx] = 1;
+                    stack.push((dep_idx, 0));
+                }
+            } else {
+                state[cur] = 2;
+                order.push(cur);
+                stack.pop();
+            }
+        }
+    }
+    for (i, &s) in state.iter().enumerate() {
+        if s == 0 {
+            order.push(i);
+        }
+    }
+    let mut slots: Vec<Option<Arc<PlannedNode>>> = nodes.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
 /// 最後の使い手の表：ノード i を描いたあとに落としてよい値。出力が使う値は落とさない。どこからも使われない値は、
 /// 描いた直後に落とす。入力（`PortRef::Input`）は呼び手が持つので数えない。
 fn release_schedule(
@@ -311,10 +400,14 @@ fn release_schedule(
     let mut last: BTreeMap<NodeId, usize> = BTreeMap::new();
     for (i, node) in nodes.iter().enumerate() {
         last.insert(node.id, i);
-        for r in node.inputs.iter().chain(&node.need_ports) {
-            if let PortRef::Node { id } = r {
-                last.insert(*id, i);
+        if node.enabled {
+            for r in node.inputs.iter().chain(&node.need_ports) {
+                if let PortRef::Node { id } = r {
+                    last.insert(*id, i);
+                }
             }
+        } else if let Some(PortRef::Node { id }) = node.inputs.first() {
+            last.insert(*id, i);
         }
     }
     for (_, from, _, _) in outputs {
@@ -623,6 +716,7 @@ impl Engine {
             nodes.push(Arc::new(planned));
         }
         let outputs = plan_outputs(&g.outputs, &shapes, &inputs)?;
+        let nodes = dfs_order(nodes, &outputs);
         let release = release_schedule(&nodes, &outputs);
         Ok(Plan {
             rules: g.rules,
@@ -634,6 +728,7 @@ impl Engine {
             level: 0,
             engine: self.token,
             source: None,
+            working_color_space: g.working_color_space,
         })
     }
 
@@ -885,17 +980,15 @@ impl Engine {
             .and_then(|id| inputs.get(&id))
             .map(|v| v.source)
             .unwrap_or_default();
-        let input_values: BTreeMap<InputId, Value> =
-            inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect();
+        let (input_values, mut warnings) = prepare_inputs_direct(plan, inputs, mon)?;
         let mut values: BTreeMap<NodeId, Value> = BTreeMap::new();
-        let mut warnings = Vec::new();
         let mut progress = Progress::start(plan, mon);
         for (i, node) in plan.nodes.iter().enumerate() {
             if mon.canceled() {
                 return Err(EngineError::Canceled);
             }
-            let ins = node_inputs(node, &values, &input_values)?;
             let (out, node_warnings) = if node.enabled {
+                let ins = node_inputs(node, &values, &input_values)?;
                 let need_vals = node_need_values(node, &values, &input_values);
                 let run = self.run_node(
                     plan,
@@ -915,7 +1008,7 @@ impl Engine {
                 all.extend(run.map_warnings);
                 (run.value, all)
             } else {
-                (pass_through(&ins)?, Vec::new())
+                (pass_through_port(node, &values, &input_values)?, Vec::new())
             };
             check_node_shape(node, &out)?;
             push_warnings(&mut warnings, node.id, node_warnings);
@@ -1404,11 +1497,18 @@ fn node_need_values(
         .collect()
 }
 
-/// 外したノードは入力 0 をそのまま通す。
-fn pass_through(ins: &[Value]) -> Result<Value, EngineError> {
-    ins.first()
-        .cloned()
-        .ok_or_else(|| EngineError::Internal("外したノードに入力がありません".into()))
+/// 外したノードは入力 0 だけをそのまま通す（2 つ目以降の入力枝は参照しない。M20 段 1）。
+fn pass_through_port(
+    node: &PlannedNode,
+    values: &BTreeMap<NodeId, Value>,
+    inputs: &BTreeMap<InputId, Value>,
+) -> Result<Value, EngineError> {
+    let first = node
+        .inputs
+        .first()
+        .ok_or_else(|| EngineError::Internal("外したノードに入力がありません".into()))?;
+    lookup(values, inputs, first)
+        .ok_or_else(|| EngineError::Internal("入力の値がありません".into()))
 }
 
 /// ノードの出力の形が推論と合うか（E9。合わなければ操作の不具合）。
@@ -1423,6 +1523,97 @@ fn check_node_shape(node: &PlannedNode, out: &Value) -> Result<(), EngineError> 
             out.shape()
         )))
     }
+}
+
+/// 入力境界の作業色空間変換（キャッシュなし：`render` の道。M20 段 6）。
+fn prepare_inputs_direct(
+    plan: &Plan,
+    inputs: &BTreeMap<InputId, InputValue>,
+    mon: &dyn Monitor,
+) -> Result<(BTreeMap<InputId, Value>, Vec<Issue>), EngineError> {
+    let Some(ws) = plan.working_color_space else {
+        return Ok((
+            inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect(),
+            Vec::new(),
+        ));
+    };
+    let target = ColorSpace::from(ws);
+    let mut out = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (id, iv) in inputs {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let (v, warn) = color::convert_value(&iv.value, target, true, mon)?;
+        if let Some(w) = warn
+            && !warnings.contains(&w)
+        {
+            warnings.push(w);
+        }
+        out.insert(*id, v);
+    }
+    Ok((out, warnings))
+}
+
+/// 入力境界の作業色空間変換（`NodeCache` 利用：`render_cached`・`render_area` の道。M20 段 6）。
+/// 変換が必要な入力は派生指紋で `NodeCache` から引き、未キャッシュかつ `needed` に含まれない入力の画素変換は省く
+/// （ただし変換不能 ICC の警告判定は O(1) で全入力に対して行い、`render` と警告をそろえる）。
+pub(super) fn prepare_inputs_cached(
+    plan: &Plan,
+    inputs: &BTreeMap<InputId, Value>,
+    input_fps: &BTreeMap<InputId, cache::Fingerprint>,
+    needed: Option<&BTreeSet<InputId>>,
+    cache: &mut cache::NodeCache,
+    mon: &dyn Monitor,
+) -> Result<(BTreeMap<InputId, Value>, Vec<Issue>), EngineError> {
+    let Some(ws) = plan.working_color_space else {
+        return Ok((inputs.clone(), Vec::new()));
+    };
+    let target = ColorSpace::from(ws);
+    let mut out = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (id, raw) in inputs {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let conv = color::plan_value_conversion(raw, target, true);
+        match conv {
+            ConversionPlan::Identity => {
+                out.insert(*id, raw.clone());
+            }
+            ConversionPlan::Unconvertible(w) => {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+                out.insert(*id, raw.clone());
+            }
+            other => {
+                let eff_fp = input_fps.get(id).copied();
+                if let Some(fp) = eff_fp
+                    && let Some(hit) = cache.get_value_silent(&fp)
+                {
+                    out.insert(*id, hit);
+                    continue;
+                }
+                if needed.is_some_and(|set| !set.contains(id)) {
+                    continue;
+                }
+                let (v, warn) = color::apply_plan(raw, other, None, mon)?;
+                if let Some(w) = warn {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                    out.insert(*id, v);
+                } else {
+                    if let Some(fp) = eff_fp {
+                        cache.insert_input_converted(fp, v.clone());
+                    }
+                    out.insert(*id, v);
+                }
+            }
+        }
+    }
+    Ok((out, warnings))
 }
 
 /// ノードの警告を、ノードを付けて足す。持ち上げた操作はフレームごとに同じ警告を出すので、ノードごとに同じものは
@@ -1625,19 +1816,21 @@ mod tests {
         assert_eq!(plan.released_after(0), &[] as &[NodeId]);
         assert_eq!(plan.released_after(1), &[NodeId(1)]);
         assert_eq!(plan.released_after(2), &[NodeId(2)]);
-        // 枝分かれ：1 を 2 と 3 が使い、2 は使われない。出力は 3 と 1（1 は落とさない）
+        // 枝分かれ：1 を 2 と 3 が使い、2 は使われない。DFS 正規化で到達可能な [1, 3] が先、未到達の 2 が末尾に並ぶ
         g.nodes = vec![node(1, input), node(2, n(1)), node(3, n(1))];
         g.outputs[0].from = n(3);
         let mut out1 = g.outputs[0].clone();
         out1.id = OutputId(1);
         out1.from = n(1);
         let plan = engine.compile(&g, &image_shape()).unwrap();
+        assert_eq!(plan.node_ids(), vec![NodeId(1), NodeId(3), NodeId(2)]);
         assert_eq!(plan.released_after(0), &[] as &[NodeId]);
-        assert_eq!(plan.released_after(1), &[NodeId(2)]);
-        assert_eq!(plan.released_after(2), &[NodeId(1)]);
+        assert_eq!(plan.released_after(1), &[] as &[NodeId]);
+        assert_eq!(plan.released_after(2), &[NodeId(1), NodeId(2)]);
+        // 出力は 3 と 1（1 は落とさない）
         g.outputs.push(out1);
         let plan = engine.compile(&g, &image_shape()).unwrap();
-        assert_eq!(plan.released_after(2), &[] as &[NodeId]);
+        assert_eq!(plan.released_after(2), &[NodeId(2)]);
         assert!(plan.released_after(9).is_empty());
     }
 
@@ -1669,6 +1862,7 @@ mod tests {
                 inputs: &[crate::op::PortSpec {
                     name: "image",
                     accepts: &[ValueKind::Image],
+                    optional: false,
                 }],
                 lift: Lift::None,
                 numeric: Numeric::Exact,

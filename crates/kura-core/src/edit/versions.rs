@@ -276,6 +276,8 @@ pub struct VersionInput {
     /// `RecordedInput` の正規の JSON。
     pub recorded: String,
     pub anchor_id: Option<i64>,
+    /// 固定素材（`role == Fixed`）の台帳の行（M20 段 7。`Primary` は None）。
+    pub blob_id: Option<i64>,
 }
 
 fn hash32(v: Vec<u8>, what: &str) -> rusqlite::Result<[u8; 32]> {
@@ -419,7 +421,7 @@ pub fn by_job(conn: &Connection, job_id: i64) -> Result<Option<Version>> {
 /// 版の入力の行（入力の順）。
 pub fn inputs(conn: &Connection, version_id: i64) -> Result<Vec<VersionInput>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT input, role, source_hash, value_digest, recorded, anchor_id
+        "SELECT input, role, source_hash, value_digest, recorded, anchor_id, blob_id
            FROM item_version_inputs WHERE version_id = ?1 ORDER BY input",
     )?;
     let rows = stmt.query_map([version_id], |row| {
@@ -432,6 +434,7 @@ pub fn inputs(conn: &Connection, version_id: i64) -> Result<Vec<VersionInput>> {
             value_digest: Digest(hash32(row.get(3)?, "item_version_inputs.value_digest")?),
             recorded: row.get(4)?,
             anchor_id: row.get(5)?,
+            blob_id: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -618,8 +621,23 @@ fn check_lineage(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
     )
 }
 
-/// 入力とアンカー：入力のアンカーは台帳の行を持ち元が同じ、どの入力からも参照されないアンカーはない。
+/// 入力とアンカー：入力のアンカーは台帳の行を持ち元が同じ、固定の素材（`fixed`）は同じハッシュの台帳の行を指す、
+/// どの入力からも参照されないアンカーはない。
 fn check_inputs_and_anchors(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
+    report_pairs(
+        conn,
+        "SELECT v.item_id, v.version FROM item_version_inputs n
+           JOIN item_versions v ON v.id = n.version_id
+           LEFT JOIN blobs b ON b.id = n.blob_id
+          WHERE n.role = 'fixed'
+            AND (n.blob_id IS NULL OR b.id IS NULL OR b.hash <> n.source_hash)",
+        out,
+        |item, v| {
+            format!(
+                "アイテム {item}：版 {v} の固定の素材入力が、同じハッシュの台帳の行を指していません"
+            )
+        },
+    )?;
     report_pairs(
         conn,
         "SELECT v.item_id, v.version FROM item_version_inputs n
@@ -835,6 +853,7 @@ pub(crate) struct NewInput<'a> {
     pub value_digest: Digest,
     pub recorded: &'a str,
     pub anchor_id: Option<i64>,
+    pub blob_id: Option<i64>,
 }
 
 /// 版の入力の行を足す（呼び手のトランザクションの中で）。
@@ -844,8 +863,8 @@ pub(crate) fn insert_inputs(
     inputs: &[NewInput<'_>],
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
-        "INSERT INTO item_version_inputs (version_id, input, role, source_hash, value_digest, recorded, anchor_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO item_version_inputs (version_id, input, role, source_hash, value_digest, recorded, anchor_id, blob_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for i in inputs {
         stmt.execute(params![
@@ -856,6 +875,7 @@ pub(crate) fn insert_inputs(
             &i.value_digest.0[..],
             i.recorded,
             i.anchor_id,
+            i.blob_id,
         ])?;
     }
     Ok(())

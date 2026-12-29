@@ -1,5 +1,6 @@
 //! 画像の操作。
 
+pub mod blank;
 pub mod canvas;
 pub mod convert;
 pub mod crop;

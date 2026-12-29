@@ -11,6 +11,7 @@
 //! - アイテムを消すと下書きも消える（CASCADE）。下書きを置き換える・捨てると前の文書の部品が孤立しうるので、GC の部品の印
 //!   （`gc::mark_parts`）を置く（片付けるのは段 3 の GC。ゴミ箱を空にする処理は、消したアイテムの分をその場で片付ける）。
 
+use kura_engine::doc::InputRole as DocRole;
 use kura_engine::doc_parts::{DocParts, split};
 use kura_engine::{Digest, Graph};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::save::Base;
 use super::{EngineRuntime, from_engine, gc, store, versions};
 use crate::db::Db;
+use crate::library::{Library, hex, ledger};
 use crate::time::now_ms;
 use crate::{CoreError, Result};
 
@@ -49,9 +51,50 @@ pub struct OpenedDraft {
     pub updated_at: i64,
 }
 
+/// 文書が参照する固定素材（`InputRole::Fixed`）のハッシュ一覧（重複除去・昇順）。
+pub(crate) fn fixed_hashes(graph: &Graph) -> Vec<[u8; 32]> {
+    let mut hashes: Vec<[u8; 32]> = graph
+        .inputs
+        .iter()
+        .filter_map(|slot| match slot.role {
+            DocRole::Fixed { hash } => Some(hash.0),
+            DocRole::Primary | DocRole::Selection => None,
+        })
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes
+}
+
+/// アイテムの下書きが参照している固定素材の `(blob_id, hash, ext)` 一覧。
+pub(crate) fn draft_blobs(conn: &Connection, item_id: i64) -> Result<Vec<(i64, [u8; 32], String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.blob_id, b.hash, b.ext
+           FROM edit_draft_blobs d
+           JOIN blobs b ON b.id = d.blob_id
+          WHERE d.item_id = ?1",
+    )?;
+    let rows = stmt.query_map([item_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Vec<u8>>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (blob_id, hash, ext) = row?;
+        if let Ok(hash) = <[u8; 32]>::try_from(hash.as_slice()) {
+            out.push((blob_id, hash, ext));
+        }
+    }
+    Ok(out)
+}
+
 /// 下書きを置く（アイテムごとに 1 つ。前のものは置き換える）。文書を部品に分けて DB に置き、根のダイジェストを返す。
 /// `after_job` は、エディタが積んだ保存のジョブ（`base` はそのジョブの土台）。そのジョブがもうコミットしていれば、置くときに
-/// 付け替える（保存した文書と同じなら下書きを置かない）。アイテムがなければ NotFound。
+/// 付け替える（保存した文書と同じなら下書きを置かない）。アイテムがなければ NotFound。固定素材を含む場合は `edit_draft_blobs`
+/// も同期する（ファイルの解放までその場で行うには [`save_in`] を使う）。
 pub fn save(
     db: &Db,
     item_id: i64,
@@ -61,22 +104,113 @@ pub fn save(
 ) -> Result<Digest> {
     let parts = split(graph).map_err(|e| from_engine("下書きの文書を部品に分けられません", e))?;
     let root = parts.root;
-    db.write(move |tx| put_draft(tx, item_id, &parts, base, after_job, now_ms()))?;
+    let fixed = fixed_hashes(graph);
+    db.write(move |tx| put_draft(tx, item_id, &parts, &fixed, base, after_job, now_ms()))?;
     Ok(root)
 }
 
-/// [`save`] の DB の側（呼び手のトランザクションの中で）。
+/// ライブラリ上で下書きを置く（[`save`] に加え、前の下書きだけが参照していた固定素材ブロブが外れたら台帳の門の中で
+/// 予告・解放・実ファイル削除まで行う）。常に `ingest_exclusive()` の中で旧参照を確かめるので、並行する下書き保存や
+/// ゴミ箱空にしとの TOCTOU で孤立ブロブを残さない。
+pub fn save_in(
+    library: &Library,
+    item_id: i64,
+    graph: &Graph,
+    base: Base,
+    after_job: Option<i64>,
+) -> Result<Digest> {
+    let fixed = fixed_hashes(graph);
+    let parts = split(graph).map_err(|e| from_engine("下書きの文書を部品に分けられません", e))?;
+    let root = parts.root;
+    let db = library.db();
+    let _gate = library.ingest_exclusive();
+    enum Tx1Out {
+        Done,
+        Announced {
+            pending: Vec<i64>,
+            parts: DocParts,
+            fixed: Vec<[u8; 32]>,
+        },
+    }
+    let tx1 = db.write(move |tx| {
+        let old = draft_blobs(tx, item_id)?;
+        let now = now_ms();
+        let mut pending = Vec::new();
+        for (_, hash, ext) in old {
+            // after_job が既にコミットしていれば下書きごと消える可能性があるため、その場合は全旧ブロブを予告する
+            if after_job.is_some() || !fixed.contains(&hash) {
+                pending.push(ledger::announce(
+                    tx,
+                    &hash,
+                    &ext,
+                    ledger::PendingKind::Delete,
+                    None,
+                    now,
+                )?);
+            }
+        }
+        if pending.is_empty() {
+            // 外れる固定素材はないので 1 トランザクションで完結する
+            let _ = put_draft(tx, item_id, &parts, &fixed, base, after_job, now)?;
+            return Ok(Tx1Out::Done);
+        }
+        Ok(Tx1Out::Announced {
+            pending,
+            parts,
+            fixed,
+        })
+    })?;
+    let Tx1Out::Announced {
+        pending,
+        parts,
+        fixed,
+    } = tx1
+    else {
+        return Ok(root);
+    };
+    let pending_clone = pending.clone();
+    let released = match db.write(move |tx| {
+        let removed = put_draft(tx, item_id, &parts, &fixed, base, after_job, now_ms())?;
+        if removed.is_empty() {
+            Ok(Vec::new())
+        } else {
+            ledger::release(tx, &removed)
+        }
+    }) {
+        Ok(released) => released,
+        Err(err) => {
+            if !pending_clone.is_empty() {
+                let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_clone).map(|_| ()));
+            }
+            return Err(err);
+        }
+    };
+    if ledger::remove_files(library.layout(), &released) == 0 && !pending.is_empty() {
+        db.write(move |tx| ledger::clear_pending(tx, &pending).map(|_| ()))?;
+    }
+    Ok(root)
+}
+
+/// [`save`] の DB の側（呼び手のトランザクションの中で）。前の下書きから外れた固定素材のハッシュ一覧を返す。
 fn put_draft(
     tx: &Connection,
     item_id: i64,
     parts: &DocParts,
+    fixed: &[[u8; 32]],
     base: Base,
     after_job: Option<i64>,
     now: i64,
-) -> Result<()> {
+) -> Result<Vec<[u8; 32]>> {
     if versions::head(tx, item_id)?.is_none() {
         return Err(CoreError::NotFound(format!("アイテム {item_id}")));
     }
+    let mut new_blobs: Vec<(i64, [u8; 32])> = Vec::with_capacity(fixed.len());
+    for hash in fixed {
+        let blob_id = ledger::id_of(tx, hash)?
+            .ok_or_else(|| CoreError::NotFound(format!("固定の素材（{}）", hex(hash))))?;
+        new_blobs.push((blob_id, *hash));
+    }
+    let old_blobs = draft_blobs(tx, item_id)?;
     let doc_id = store::put_doc(tx, parts, now)?;
     // 前の下書きの文書と違えば、前の文書の部品が孤立しうる（GC の部品の印）
     let previous: Option<i64> = tx
@@ -96,7 +230,7 @@ fn put_draft(
         if saved_doc_of(tx, &v)? == Some(doc_id) {
             tx.prepare_cached("DELETE FROM edit_drafts WHERE item_id = ?1")?
                 .execute([item_id])?;
-            return Ok(());
+            return Ok(old_blobs.into_iter().map(|(_, h, _)| h).collect());
         }
         if v.item_id == item_id {
             base = Base {
@@ -121,7 +255,23 @@ fn put_draft(
         after_job,
         now
     ])?;
-    Ok(())
+    // edit_draft_blobs を新しい固定素材の集合へ同期する
+    let mut removed = Vec::new();
+    let mut del_blob =
+        tx.prepare_cached("DELETE FROM edit_draft_blobs WHERE item_id = ?1 AND blob_id = ?2")?;
+    for (old_id, old_hash, _) in old_blobs {
+        if !new_blobs.iter().any(|(id, _)| *id == old_id) {
+            del_blob.execute(params![item_id, old_id])?;
+            removed.push(old_hash);
+        }
+    }
+    let mut ins_blob = tx.prepare_cached(
+        "INSERT OR IGNORE INTO edit_draft_blobs (item_id, blob_id) VALUES (?1, ?2)",
+    )?;
+    for (blob_id, _) in new_blobs {
+        ins_blob.execute(params![item_id, blob_id])?;
+    }
+    Ok(removed)
 }
 
 /// アイテムの下書き（なければ None）。
@@ -211,7 +361,8 @@ pub fn open(db: &Db, runtime: &EngineRuntime, item_id: i64) -> Result<Option<Ope
     }))
 }
 
-/// 下書きを捨てる（あったら真）。部品の行は残り、段 3 の GC が片付ける（部品の印を置く）。
+/// 下書きを捨てる（あったら真）。部品の行は残り、段 3 の GC が片付ける（部品の印を置く）。固定素材の参照解放まで
+/// その場で行うには [`discard_in`] を使う。
 pub fn discard(db: &Db, item_id: i64) -> Result<bool> {
     let n = db.write(move |tx| {
         let n = tx
@@ -223,6 +374,77 @@ pub fn discard(db: &Db, item_id: i64) -> Result<bool> {
         Ok(n)
     })?;
     Ok(n > 0)
+}
+
+/// ライブラリ上で下書きを捨てる（[`discard`] に加え、この下書きだけが参照していた固定素材ブロブがあれば台帳の門の中で
+/// 予告・解放・実ファイル削除まで行う）。常に `ingest_exclusive()` の中で旧参照を確かめるので TOCTOU が起きない。
+pub fn discard_in(library: &Library, item_id: i64) -> Result<bool> {
+    let db = library.db();
+    let _gate = library.ingest_exclusive();
+    enum Tx1Out {
+        Done(bool),
+        Announced(Vec<[u8; 32]>, Vec<i64>),
+    }
+    let tx1 = db.write(move |tx| {
+        let old = draft_blobs(tx, item_id)?;
+        if old.is_empty() {
+            let n = tx
+                .prepare_cached("DELETE FROM edit_drafts WHERE item_id = ?1")?
+                .execute([item_id])?;
+            if n > 0 {
+                gc::mark_parts(tx)?;
+            }
+            return Ok(Tx1Out::Done(n > 0));
+        }
+        let now = now_ms();
+        let mut hashes = Vec::with_capacity(old.len());
+        let mut pending = Vec::with_capacity(old.len());
+        for (_, hash, ext) in old {
+            pending.push(ledger::announce(
+                tx,
+                &hash,
+                &ext,
+                ledger::PendingKind::Delete,
+                None,
+                now,
+            )?);
+            hashes.push(hash);
+        }
+        Ok(Tx1Out::Announced(hashes, pending))
+    })?;
+    let Tx1Out::Announced(hashes, pending) = tx1 else {
+        let Tx1Out::Done(removed) = tx1 else {
+            unreachable!();
+        };
+        return Ok(removed);
+    };
+    let pending_clone = pending.clone();
+    let (removed, released) = match db.write(move |tx| {
+        let n = tx
+            .prepare_cached("DELETE FROM edit_drafts WHERE item_id = ?1")?
+            .execute([item_id])?;
+        if n > 0 {
+            gc::mark_parts(tx)?;
+        }
+        let released = if hashes.is_empty() {
+            Vec::new()
+        } else {
+            ledger::release(tx, &hashes)?
+        };
+        Ok((n > 0, released))
+    }) {
+        Ok(v) => v,
+        Err(err) => {
+            if !pending_clone.is_empty() {
+                let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_clone).map(|_| ()));
+            }
+            return Err(err);
+        }
+    };
+    if ledger::remove_files(library.layout(), &released) == 0 && !pending.is_empty() {
+        db.write(move |tx| ledger::clear_pending(tx, &pending).map(|_| ()))?;
+    }
+    Ok(removed)
 }
 
 /// 空の文書（版 0 と、版 0 に戻した版の文書）の根の行（DB になければ None。下書きが空の文書なら、その行がある）。
@@ -243,20 +465,27 @@ fn saved_doc_of(conn: &Connection, v: &versions::Version) -> Result<Option<i64>>
 /// 保存のジョブ `job` のトランザクション 2 で呼ぶ：アイテムの下書きが保存した文書（`saved_doc_id`）と同じで、どのジョブも
 /// 待っていないか `job` を待っていたなら消す。`job` を待っていた下書き（保存を積んだあとも編集を続けたもの）は、土台を
 /// 新しい頭 `new_base` に付け替える。ほかの下書き（別の保存の前に置いたもの）は残す（開くと fresh が偽）。
+/// 下書きを削除したときは、CASCADE で消えた `edit_draft_blobs` のハッシュ一覧を返す（呼び手が同じトランザクションで
+/// `ledger::release` を通す）。
 pub(crate) fn settle_after_save(
     tx: &Connection,
     item_id: i64,
     saved_doc_id: Option<i64>,
     job: i64,
     new_base: Base,
-) -> Result<()> {
+) -> Result<Vec<[u8; 32]>> {
+    let mut dropped = Vec::new();
     if let Some(doc_id) = saved_doc_id {
+        let old = draft_blobs(tx, item_id)?;
         let n = tx
             .prepare_cached(
                 "DELETE FROM edit_drafts
                   WHERE item_id = ?1 AND doc_id = ?2 AND (after_job IS NULL OR after_job = ?3)",
             )?
             .execute(params![item_id, doc_id, job])?;
+        if n > 0 {
+            dropped.extend(old.into_iter().map(|(_, h, _)| h));
+        }
         // 版 0 に戻したときの空の文書は、どの版も指さない（版 0 の文書は NULL）ので孤立しうる
         let held: bool = tx
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM item_versions WHERE doc_id = ?1)")?
@@ -270,7 +499,7 @@ pub(crate) fn settle_after_save(
           WHERE item_id = ?1 AND after_job = ?2",
     )?
     .execute(params![item_id, job, &new_base.hash[..], new_base.version])?;
-    Ok(())
+    Ok(dropped)
 }
 
 #[cfg(test)]
@@ -409,11 +638,29 @@ mod tests {
         let parts = |g: &Graph| split(g).unwrap();
         let editing = doc("vertical");
         // 上書き（ジョブ 7）のあと：版 1 が土台
-        put_draft(&conn, a, &parts(&editing), base([5; 32], 0), Some(7), 2).unwrap();
+        put_draft(
+            &conn,
+            a,
+            &parts(&editing),
+            &[],
+            base([5; 32], 0),
+            Some(7),
+            2,
+        )
+        .unwrap();
         let d = get(&conn, a).unwrap().unwrap();
         assert_eq!((d.base, d.after_job), (base([1; 32], 1), None));
         // 別名で保存（ジョブ 8 の版は b のもの）のあと：a の土台はそのまま
-        put_draft(&conn, a, &parts(&editing), base([5; 32], 0), Some(8), 3).unwrap();
+        put_draft(
+            &conn,
+            a,
+            &parts(&editing),
+            &[],
+            base([5; 32], 0),
+            Some(8),
+            3,
+        )
+        .unwrap();
         let d = get(&conn, a).unwrap().unwrap();
         assert_eq!((d.base, d.after_job), (base([5; 32], 0), None));
         // 保存した文書（テストの版の文書は空の文書）と同じなら置かない
@@ -421,6 +668,7 @@ mod tests {
             &conn,
             a,
             &parts(&Graph::new_single()),
+            &[],
             base([5; 32], 0),
             Some(7),
             4,
@@ -428,10 +676,19 @@ mod tests {
         .unwrap();
         assert!(get(&conn, a).unwrap().is_none());
         // まだコミットしていないジョブ：そのまま待つ
-        put_draft(&conn, a, &parts(&editing), base([1; 32], 1), Some(9), 5).unwrap();
+        put_draft(
+            &conn,
+            a,
+            &parts(&editing),
+            &[],
+            base([1; 32], 1),
+            Some(9),
+            5,
+        )
+        .unwrap();
         assert_eq!(get(&conn, a).unwrap().unwrap().after_job, Some(9));
         assert!(matches!(
-            put_draft(&conn, 99, &parts(&editing), base([1; 32], 1), None, 6),
+            put_draft(&conn, 99, &parts(&editing), &[], base([1; 32], 1), None, 6),
             Err(CoreError::NotFound(_))
         ));
     }
@@ -449,9 +706,15 @@ mod tests {
             "DELETE FROM edit_drafts WHERE item_id = 1 AND doc_id = 2 AND (after_job IS NULL OR after_job = 3)",
             "UPDATE edit_drafts SET base_hash = x'00', base_version = 1, after_job = NULL WHERE item_id = 1 AND after_job = 3",
             "SELECT state IN ('queued', 'running', 'paused') FROM jobs WHERE id = 1",
+            "SELECT d.blob_id, b.hash, b.ext FROM edit_draft_blobs d JOIN blobs b ON b.id = d.blob_id WHERE d.item_id = 1",
+            "SELECT EXISTS (SELECT 1 FROM edit_draft_blobs WHERE item_id = 1)",
+            "DELETE FROM edit_draft_blobs WHERE item_id = 1 AND blob_id = 2",
         ] {
             let plan = query_plan(&conn, sql);
-            assert!(!plan.contains("SCAN"), "{sql}: {plan}");
+            assert!(
+                !plan.replace("SCAN CONSTANT ROW", "").contains("SCAN"),
+                "{sql}: {plan}"
+            );
         }
     }
 }

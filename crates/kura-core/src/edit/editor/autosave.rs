@@ -213,8 +213,8 @@ fn write(library: &Library, item_id: i64, job: DraftJob) {
             snapshot,
             base,
             after_job,
-        } => drafts::save(library.db(), item_id, &snapshot.to_graph(), base, after_job).map(|_| ()),
-        DraftJob::Discard => drafts::discard(library.db(), item_id).map(|_| ()),
+        } => drafts::save_in(library, item_id, &snapshot.to_graph(), base, after_job).map(|_| ()),
+        DraftJob::Discard => drafts::discard_in(library, item_id).map(|_| ()),
     };
     match r {
         Ok(()) => tracing::debug!(

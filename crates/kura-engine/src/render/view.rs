@@ -157,9 +157,8 @@ impl Engine {
             })
             .unwrap_or(Area::All);
         let fps = self.fingerprints(plan, inputs)?;
-        let input_fps: BTreeMap<InputId, Fingerprint> =
-            inputs.iter().map(|(k, v)| (*k, v.fingerprint)).collect();
-        let focus = cache.pin_before(plan, &fps, &input_fps, req.focus);
+        let input_fps = fps.inputs.clone();
+        cache.pin_before(plan, &fps, &input_fps, req.focus);
         let before = cache.stats();
         let base = prev.map(|p| Base {
             value: &p.value,
@@ -170,7 +169,7 @@ impl Engine {
             area: req.area.clone(),
         };
         let result = self.render_area(plan, inputs, cache, &area_req, base.as_ref(), mon);
-        cache.unpin_after(plan, focus);
+        cache.unpin_after(plan, &fps, &input_fps, req.focus);
         let r = result?;
         let (changed, meta_changed) = match prev {
             Some(p) => {

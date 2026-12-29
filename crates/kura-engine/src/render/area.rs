@@ -33,11 +33,13 @@ use super::cache::{
     analysis_fingerprint, node_input_fingerprints, node_need_fingerprints, quantized_output,
 };
 use super::region::{
-    Area, Base, FrameTiles, PartialValue, Rects, Spans, Tiles, frames_of, invalidate, tiles_in,
+    Area, Base, FrameTiles, PartialValue, Reach, Rects, Spans, Tiles, frames_of, invalidate,
+    tiles_in,
 };
 use super::{
     Engine, Plan, PlannedNode, apply_node, bad_input, check_node_shape, lookup, node_inputs,
-    node_need_values, node_seed, op_shapes, pass_through, push_warnings,
+    node_need_values, node_seed, op_shapes, pass_through_port, prepare_inputs_cached,
+    push_warnings,
 };
 use crate::analysis::AnyOutput;
 use crate::digest::Digest;
@@ -109,10 +111,12 @@ impl<'a> PassCx<'a> {
         plan: &'a Plan,
         inputs: &BTreeMap<InputId, FingerprintedInput>,
     ) -> Result<Self, EngineError> {
+        let fps = engine.fingerprints(plan, inputs)?;
+        let input_fps = fps.inputs.clone();
         Ok(Self {
             plan,
-            fps: engine.fingerprints(plan, inputs)?,
-            input_fps: inputs.iter().map(|(k, v)| (*k, v.fingerprint)).collect(),
+            fps,
+            input_fps,
             input_values: inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect(),
             source: plan
                 .primary
@@ -302,7 +306,7 @@ impl Engine {
 
     /// 後ろからの走査（範囲の描画と見積もりが同じ部品を通る）：出力のノード `out_node` の範囲 `target` から、各ノードの要る
     /// 範囲を集める。範囲を持つノード（画像は `image_regional`、音声は `audio_ok`）は、要る範囲を値のタイル・チャンクに広げて
-    /// `reach`・`audio_reach` で入力 0 へ写す。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。当たる
+    /// 画像は各入力ポートへ `reach_for` で、音声は入力 0 へ `audio_reach` で写す。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。当たる
     /// ノード（`is_hit`）で止める。要る範囲が空でも、使い手があるノードは要る（範囲の描画を持つノードは無効なタイル・チャンク
     /// だけの値を作る。使い手は形・メタデータだけを見る）。`full` なら範囲を持つノードはない。`pad` なら（見積もりだけ）、
     /// `out_node` のほかの音声の範囲を持つノードの要る区間を、チャンクに揃えたうえで両側へ 1 チャンク広げる（流れの間の窓の
@@ -343,13 +347,17 @@ impl Engine {
                 }
                 continue;
             }
+            enum Found {
+                Image(Area, Vec<Reach>),
+                Audio(Area, Reach),
+            }
             let found = if full {
                 None
-            } else if self.image_regional(node, &in_shapes)? {
-                let reach = node
-                    .op
-                    .reach(node.params.as_ref(), &op_shapes(node, &in_shapes))?;
-                Some((round_to_tiles(&n_need, &node.inferred.shape), reach))
+            } else if let Some(reaches) = self.image_reaches(node, &in_shapes)? {
+                Some(Found::Image(
+                    round_to_tiles(&n_need, &node.inferred.shape),
+                    reaches,
+                ))
             } else if audio_ok(node, &in_shapes)? {
                 let reach = node
                     .op
@@ -360,12 +368,19 @@ impl Engine {
                 } else {
                     rounded
                 };
-                Some((rounded, reach))
+                Some(Found::Audio(rounded, reach))
             } else {
                 None
             };
             match found {
-                Some((rounded, reach)) => {
+                Some(Found::Image(rounded, reaches)) => {
+                    for (r, reach) in node.inputs.iter().zip(&reaches) {
+                        let in_need = reach.backward_in(&rounded, &node.inferred.shape);
+                        add(r, &in_need);
+                    }
+                    regional.insert(node.id, rounded);
+                }
+                Some(Found::Audio(rounded, reach)) => {
                     let in_need = reach.backward_in(&rounded, &node.inferred.shape);
                     if let Some(r) = node.inputs.first() {
                         add(r, &in_need);
@@ -396,19 +411,35 @@ impl Engine {
         })
     }
 
-    /// 画像の範囲を持つノードか（`Op::REGION` で、申告した解析がなく、`reach` が `Global` でない）。
-    fn image_regional(&self, node: &PlannedNode, in_shapes: &[Shape]) -> Result<bool, EngineError> {
+    /// 画像の範囲を持つノードなら各入力ポートの `Reach`（`Op::REGION` で、申告した解析がなく、音声でなく、
+    /// 全入力ポートの `reach_for` が `Global` でない。0 入力の `image.blank` は空の `Vec` で真。M20 段 2）。
+    fn image_reaches(
+        &self,
+        node: &PlannedNode,
+        in_shapes: &[Shape],
+    ) -> Result<Option<Vec<Reach>>, EngineError> {
         if !node.enabled
             || !node.op.region()
             || !node.needs.is_empty()
             || matches!(node.inferred.shape, Shape::Audio { .. })
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let reach = node
-            .op
-            .reach(node.params.as_ref(), &op_shapes(node, in_shapes))?;
-        Ok(reach != super::region::Reach::Global)
+        let shapes = op_shapes(node, in_shapes);
+        let mut reaches = Vec::with_capacity(node.inputs.len());
+        for port in 0..node.inputs.len() {
+            let reach = node.op.reach_for(node.params.as_ref(), &shapes, port)?;
+            if reach == Reach::Global {
+                return Ok(None);
+            }
+            reaches.push(reach);
+        }
+        Ok(Some(reaches))
+    }
+
+    /// 画像の範囲を持つノードか（`Op::REGION` で、申告した解析がなく、音声でなく、全入力ポートの `reach_for` が `Global` でない）。
+    fn image_regional(&self, node: &PlannedNode, in_shapes: &[Shape]) -> Result<bool, EngineError> {
+        Ok(self.image_reaches(node, in_shapes)?.is_some())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -446,7 +477,25 @@ impl Engine {
         // 入力をそのまま出す出力は、入力の値（全体。共有した実体なので、音声でも切らない）。量子化があれば共有した実体では
         // ないので、ほかの出力と同じく頼んだ区間のチャンクだけを量子化して切る
         let PortRef::Node { id: out_node } = from else {
-            let v = lookup(&BTreeMap::new(), &cx.input_values, from)
+            let (working_inputs, input_warnings) = if plan.working_color_space.is_some() {
+                let mut set = BTreeSet::new();
+                if let PortRef::Input { id } = *from {
+                    set.insert(id);
+                }
+                let (vals, ws) = prepare_inputs_cached(
+                    plan,
+                    &cx.input_values,
+                    &cx.input_fps,
+                    Some(&set),
+                    cache,
+                    mon,
+                )?;
+                (Some(vals), ws)
+            } else {
+                (None, Vec::new())
+            };
+            let in_vals = working_inputs.as_ref().unwrap_or(&cx.input_values);
+            let v = lookup(&BTreeMap::new(), in_vals, from)
                 .ok_or_else(|| EngineError::Internal("出力の値がありません".into()))?;
             let (value, exact) = match (&v, quantize) {
                 (Value::Audio(a), Some(_)) => finish.apply(cache, a, true, None, mon)?,
@@ -460,7 +509,7 @@ impl Engine {
             return Ok(AreaRender {
                 output: req.output,
                 value: PartialValue::new(value, origin),
-                warnings: Vec::new(),
+                warnings: input_warnings,
                 stats,
             });
         };
@@ -625,10 +674,41 @@ impl Engine {
                 hits.insert(*id, hit);
             }
         }
-        // 2. 前から描く
+        // 2. 作業色空間が指定されていれば、未キャッシュの必要ノードが読む入力だけを境界変換（キャッシュ引き＋警告収集）
+        let (working_inputs, mut warnings) = if plan.working_color_space.is_some() {
+            let mut needed_inputs = BTreeSet::new();
+            for node in &plan.nodes {
+                if !need.contains_key(&node.id) || hits.contains_key(&node.id) {
+                    continue;
+                }
+                if !node.enabled {
+                    if let Some(PortRef::Input { id }) = node.inputs.first() {
+                        needed_inputs.insert(*id);
+                    }
+                    continue;
+                }
+                for r in node.inputs.iter().chain(&node.need_ports) {
+                    if let PortRef::Input { id } = *r {
+                        needed_inputs.insert(id);
+                    }
+                }
+            }
+            let (vals, ws) = prepare_inputs_cached(
+                plan,
+                &cx.input_values,
+                &cx.input_fps,
+                Some(&needed_inputs),
+                cache,
+                mon,
+            )?;
+            (Some(vals), ws)
+        } else {
+            (None, Vec::new())
+        };
+        let in_vals = working_inputs.as_ref().unwrap_or(&cx.input_values);
+        // 3. 前から描く
         let mut values: BTreeMap<NodeId, Value> = BTreeMap::new();
         let mut exact: BTreeMap<NodeId, bool> = BTreeMap::new();
-        let mut warnings = Vec::new();
         // 前の値のタイルを実際に使ったか（出力のノードがキャッシュに当たれば使わない）
         let mut patched = false;
         for (i, node) in plan.nodes.iter().enumerate() {
@@ -650,8 +730,17 @@ impl Engine {
                 all.extend(mw);
                 push_warnings(&mut warnings, node.id, all);
                 (v, true)
+            } else if !node.enabled {
+                let first = node.inputs.first().ok_or_else(|| {
+                    EngineError::Internal("外したノードに入力がありません".into())
+                })?;
+                let first_exact = match first {
+                    PortRef::Input { .. } => true,
+                    PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
+                };
+                (pass_through_port(node, &values, in_vals)?, first_exact)
             } else {
-                let ins = node_inputs(node, &values, &cx.input_values)?;
+                let ins = node_inputs(node, &values, in_vals)?;
                 let ins_exact = node.inputs.iter().all(|r| match r {
                     PortRef::Input { .. } => true,
                     PortRef::Node { id } => exact.get(id).copied().unwrap_or(false),
@@ -662,7 +751,7 @@ impl Engine {
                     .map(|p| &p.base);
                 let audio_node = matches!(node.inferred.shape, Shape::Audio { .. });
                 let region: Option<Region> = match regional.get(&node.id) {
-                    Some(rounded) if node.enabled && audio_node => {
+                    Some(rounded) if audio_node => {
                         // すべてのチャンクが要り、入力がどれも全体の値なら、全体の描画と同じなので全体で描く（等倍の値として
                         // キャッシュに入れられる）
                         let all_chunks = match node.inferred.shape {
@@ -678,7 +767,7 @@ impl Engine {
                             base_v.is_none() && all_chunks && ins.iter().all(Value::is_complete);
                         (!whole).then(|| Region::Chunks(rounded.clone()))
                     }
-                    Some(rounded) if node.enabled => {
+                    Some(rounded) => {
                         let geometry = out_geometry(node, &ins)?;
                         let tiles: FrameTiles = geometry
                             .iter()
@@ -699,9 +788,7 @@ impl Engine {
                     }
                     _ => None,
                 };
-                if !node.enabled {
-                    (pass_through(&ins)?, ins_exact)
-                } else if let Some(Region::Tiles(tiles)) = region {
+                if let Some(Region::Tiles(tiles)) = region {
                     stats.drawn_tiles += tiles.values().map(|t| t.count() as u64).sum::<u64>();
                     patched |= base_v.is_some();
                     let run = self.run_region(plan, node, &ins, &tiles, base_v, &cx.source, mon);
@@ -752,7 +839,7 @@ impl Engine {
                     (r.value, false)
                 } else {
                     // 全体で描くノードの入力（と解析入力で手元にある値）は、どれも全体の値であること（範囲の値なら全体で描き直す）
-                    let need_vals = node_need_values(node, &values, &cx.input_values);
+                    let need_vals = node_need_values(node, &values, in_vals);
                     if !ins.iter().all(Value::is_complete)
                         || !need_vals.iter().flatten().all(Value::is_complete)
                     {
