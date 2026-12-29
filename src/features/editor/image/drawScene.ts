@@ -8,11 +8,14 @@
  * - 市松模様は canvas の下の要素の位置・大きさを決め、模様を面に固定する（`background-position`）。
  */
 
+import type { EditColorSpaceDto } from '../../../ipc/edit';
 import type { DrawScene, Scene } from './canvasController';
 import { CHUNK, type OverlayChunk } from './stroke';
+import { makeImageData } from './tiles';
 
 interface ChunkSurfaces {
   version: number;
+  colorSpace: EditColorSpaceDto;
   color: HTMLCanvasElement;
   mask: HTMLCanvasElement;
 }
@@ -26,22 +29,29 @@ function blankCanvas(): HTMLCanvasElement {
   return c;
 }
 
-function upload(target: HTMLCanvasElement, data: Uint8ClampedArray): void {
-  const ctx = target.getContext('2d');
+function upload(
+  target: HTMLCanvasElement,
+  data: Uint8ClampedArray,
+  colorSpace: EditColorSpaceDto,
+): void {
+  const ctx =
+    colorSpace === 'display-p3'
+      ? target.getContext('2d', { colorSpace: 'display-p3' })
+      : target.getContext('2d');
   if (!ctx) return;
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(data), CHUNK, CHUNK), 0, 0);
+  ctx.putImageData(makeImageData(new Uint8ClampedArray(data), CHUNK, CHUNK, colorSpace), 0, 0);
 }
 
-/** 区画の canvas（中身が変わっていれば貼り直す）。 */
-function surfacesOf(chunk: OverlayChunk): ChunkSurfaces {
+/** 区画の canvas（色空間が変わったら canvas 自体を作り直し、中身が変わっていれば貼り直す）。 */
+function surfacesOf(chunk: OverlayChunk, colorSpace: EditColorSpaceDto): ChunkSurfaces {
   let s = chunkSurfaces.get(chunk);
-  if (!s) {
-    s = { version: -1, color: blankCanvas(), mask: blankCanvas() };
+  if (!s || s.colorSpace !== colorSpace) {
+    s = { version: -1, colorSpace, color: blankCanvas(), mask: blankCanvas() };
     chunkSurfaces.set(chunk, s);
   }
   if (s.version !== chunk.version) {
-    upload(s.color, chunk.color);
-    upload(s.mask, chunk.mask);
+    upload(s.color, chunk.color, colorSpace);
+    upload(s.mask, chunk.mask, colorSpace);
     s.version = chunk.version;
   }
   return s;
@@ -64,13 +74,18 @@ function placeChecker(el: HTMLElement, scene: Scene): void {
 
 export const drawScene: DrawScene = ({ canvas, checker }, scene) => {
   if (checker) placeChecker(checker, scene);
-  const ctx = canvas.getContext('2d');
+  // view が届く前（phase === 'opening' など）に getContext('2d') を呼ぶと初回 canvas が sRGB に固定されるため早期終了する
+  const clip = scene.clip;
+  const colorSpace = scene.colorSpace;
+  if (!clip || !colorSpace) return;
+  const ctx =
+    colorSpace === 'display-p3'
+      ? canvas.getContext('2d', { colorSpace: 'display-p3' })
+      : canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = 'source-over';
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const clip = scene.clip;
-  if (!clip) return;
   ctx.save();
   ctx.beginPath();
   ctx.rect(clip.x, clip.y, clip.w, clip.h);
@@ -90,7 +105,7 @@ export const drawScene: DrawScene = ({ canvas, checker }, scene) => {
   for (const overlay of scene.overlays) {
     ctx.imageSmoothingEnabled = overlay.smoothing;
     for (const c of overlay.chunks) {
-      const s = surfacesOf(c.chunk);
+      const s = surfacesOf(c.chunk, colorSpace);
       if (overlay.mode !== 'over') {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.drawImage(s.mask, c.dx, c.dy, c.dw, c.dh);

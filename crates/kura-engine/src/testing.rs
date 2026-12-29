@@ -6,6 +6,7 @@ pub mod dynamics;
 pub mod eq;
 pub mod eq_args;
 pub mod limiter;
+pub mod m19_args;
 pub mod platform;
 pub mod preview;
 pub mod region;
@@ -15,6 +16,7 @@ pub mod stateful;
 
 pub use dyn_args::{fuzz_dyn_args, fuzz_dyn_args_with};
 pub use eq_args::{fuzz_eq_args, fuzz_eq_args_with};
+pub use m19_args::fuzz_m19_args;
 pub use platform::{FakePlatformDecoder, FakePlatformEncoder};
 pub use source::SyntheticSource;
 
@@ -664,6 +666,51 @@ pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
     });
     match r {
         Err(at) => Err(format!("lzw: 自前のコードの panic（{at}）")),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(r)) => r,
+    }
+}
+
+/// ファズの対象（`fuzz/` の `icc` と `tests/fuzz_smoke.rs` の `icc`。M19 段 6）：ICC プロファイルの分類と説明文の読み取り
+/// （`imaging::icc`）に任意のバイト列を流し、panic・分類関数同士の食い違い・説明文の長さ上限超えを見つける。
+pub fn fuzz_icc(data: &[u8]) -> Result<(), String> {
+    use crate::imaging::icc::{self, IccKind};
+    let r = catch_own_panic(|| -> Result<Result<(), String>, EngineError> {
+        let check = || -> Result<(), String> {
+            let kind = icc::classify(data);
+            if icc::is_srgb(data) != (kind == IccKind::Srgb) {
+                return Err(format!("icc: is_srgb と classify({kind:?}) が食い違う"));
+            }
+            if icc::is_display_p3(data) != (kind == IccKind::DisplayP3) {
+                return Err(format!(
+                    "icc: is_display_p3 と classify({kind:?}) が食い違う"
+                ));
+            }
+            let want_transfer =
+                matches!(kind, IccKind::Srgb | IccKind::DisplayP3 | IccKind::GraySrgb);
+            if icc::has_srgb_transfer(data) != want_transfer {
+                return Err(format!(
+                    "icc: has_srgb_transfer と classify({kind:?}) が食い違う"
+                ));
+            }
+            if let Some(desc) = icc::description(data) {
+                if desc.is_empty() {
+                    return Err("icc: 空文字の description を返した".into());
+                }
+                // MAX_DESC_BYTES (1024 B) の上限に対する UTF-8 置換込みの安全上限（3 KiB）
+                if desc.len() > 3_072 {
+                    return Err(format!(
+                        "icc: description が上限を超えた（{} B）",
+                        desc.len()
+                    ));
+                }
+            }
+            Ok(())
+        };
+        Ok(check())
+    });
+    match r {
+        Err(at) => Err(format!("icc: 自前のコードの panic（{at}）")),
         Ok(Err(e)) => Err(e.to_string()),
         Ok(Ok(r)) => r,
     }

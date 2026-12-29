@@ -40,16 +40,20 @@ export function TimeField({
   const [bad, setBad] = useState(false);
   const shown = text ?? (frames === null ? '' : timeText(frames, rate));
   const finish = () => {
+    let changed = false;
     if (text !== null) {
       const f = parseFrames(text, rate, min, max);
       if (f === null) setBad(text.trim() !== '');
       else {
         setBad(false);
-        if (f !== frames) onValue(f);
+        if (f !== frames) {
+          onValue(f);
+          changed = true;
+        }
       }
     }
     setText(null);
-    onSeal?.();
+    if (changed) onSeal?.();
   };
   return (
     <span className={styles.timeField}>

@@ -106,7 +106,7 @@ fn at(case: &str) -> impl Fn(EngineError) -> String + '_ {
 
 /// NFR-16：エディタの経路の今の文書を、別のエンジン・キャッシュなしの一括の経路（1・一括の数・16 スレッド）で描き直し、
 /// 値のダイジェストと書き出し（固定のコーデックの PNG・WAV）のバイト列が同じかを記録する。
-fn check_paths(
+pub(super) fn check_paths(
     ctx: &mut Ctx,
     editor: &mut Editor<'_>,
     case: &str,

@@ -31,10 +31,19 @@ export function isTextEntry(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.isContentEditable === true;
 }
 
-/** 文字は打たないが、矢印・Space などのキーを自分で使う部品か（選択・スライダー・チェックボックスなど）。 */
+/**
+ * 文字は打たないが、矢印・Space・⌫ などのキーを自分で使う部品か（選択・スライダー・チェックボックス・
+ * `role="slider"`・`data-key-owner="true"` のカスタム調整部品など。C8）。
+ */
 export function isKeyControl(target: EventTarget | null): boolean {
   if (target instanceof HTMLSelectElement) return true;
-  return target instanceof HTMLInputElement && NON_TEXT_INPUTS.has(target.type);
+  if (target instanceof HTMLInputElement && NON_TEXT_INPUTS.has(target.type)) return true;
+  if (target instanceof HTMLElement) {
+    if (target.getAttribute('role') === 'slider') return true;
+    if (target.dataset.keyOwner === 'true') return true;
+    if (target.closest('[data-key-owner="true"]') !== null) return true;
+  }
+  return false;
 }
 
 /** スライダーが自分で使うキー（位置を動かす）。 */

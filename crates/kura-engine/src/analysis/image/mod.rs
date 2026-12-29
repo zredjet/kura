@@ -17,6 +17,7 @@
 
 pub mod alpha;
 pub mod colors;
+pub mod histogram;
 pub mod opaque_bounds;
 pub mod pixel_scale;
 pub mod sprite_grid;
@@ -30,6 +31,7 @@ crate::analysis::register_analyses! {
     current: [
         alpha::Alpha,
         colors::Colors,
+        histogram::Histogram,
         opaque_bounds::OpaqueBounds,
         pixel_scale::PixelScale,
         sprite_grid::SpriteGrid,

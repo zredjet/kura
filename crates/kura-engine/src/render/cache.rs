@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{
-    Engine, Plan, PlannedNode, bad_input, check_node_shape, lookup, node_inputs, node_seed,
-    pass_through, push_warnings,
+    Engine, Plan, PlannedNode, bad_input, check_node_shape, lookup, node_inputs, node_need_values,
+    node_seed, pass_through, push_warnings,
 };
 use crate::analysis::{AnyOutput, DynAnalysis, Need};
 use crate::codec::DecodeStamp;
@@ -246,6 +246,9 @@ pub struct LastRun {
     pub map_warnings: Vec<Issue>,
 }
 
+/// [`NodeCache::take_last`] で退避した前回の描画（不透明な持ち手）。
+pub struct SavedLast(LastRun);
+
 /// 項目の中身。
 enum Stored {
     Value(Value),
@@ -394,6 +397,23 @@ impl NodeCache {
         }
     }
 
+    /// 等倍で全体を描いた値（由来 Exact）を使った順を変えずに引く（エディタの［自動］など）。
+    pub fn peek_value(&self, fp: &Fingerprint) -> Option<Value> {
+        self.exact_value(fp)
+    }
+
+    /// 解析の結果をキャッシュへ入れる（エディタの［自動］で前段の入力を解析した結果を共有するため）。
+    pub fn put_analysis(&mut self, key: Fingerprint, out: AnyOutput, bytes: u64) {
+        self.insert(
+            key,
+            Stored::Analysis(out),
+            Origin::Exact,
+            Vec::new(),
+            Vec::new(),
+            bytes,
+        );
+    }
+
     /// 呼び手が持つ解析の結果（エディタが握る計画の状態の表など。M17 段 3）を、鍵 `key`・大きさ `bytes` で数えに入れる
     /// （追い出さない。同じ鍵の項目があれば項目から移す。同じ鍵の外の解析があれば入れ替える）。[`NodeCache::clear`] で
     /// 外れる。数えに足したバイト数を返す。
@@ -457,6 +477,17 @@ impl NodeCache {
     /// ノードの前回の描画（差分の適用に使う）。
     pub fn last(&self, id: NodeId) -> Option<&LastRun> {
         self.last.get(&id)
+    }
+
+    /// ノードの前回の描画を一時退避する（表示用ヒストグラム等の別段描画が `SEAM_NODE` の前回段を上書きして
+    /// 差分再縮小が外れるのを防ぐ）。
+    pub fn take_last(&mut self, id: NodeId) -> Option<SavedLast> {
+        self.last.remove(&id).map(SavedLast)
+    }
+
+    /// 退避したノードの前回の描画を戻す。
+    pub fn restore_last(&mut self, id: NodeId, saved: SavedLast) {
+        self.last.insert(id, saved.0);
     }
 
     /// 呼び手が持つ値（エディタの入力・配信のために持つ全体の値など）を数えに入れる（追い出さない。それと共有する項目は、
@@ -779,6 +810,14 @@ impl NodeCache {
             {
                 pins.insert(*fp);
             }
+            for (need, port) in node.needs.iter().zip(&node.need_ports) {
+                if let Some(port_fp) = lookup(&fps.nodes, input_fps, port)
+                    && let Ok(key) = analysis_fingerprint(port_fp, need.id, need.v, &need.params)
+                    && self.contains_analysis(&key)
+                {
+                    pins.insert(key);
+                }
+            }
         }
         for (_, fp) in &fps.outputs {
             if self.contains(fp) {
@@ -945,6 +984,31 @@ impl Engine {
         let source = primary_source(plan, inputs);
         let input_values: BTreeMap<InputId, Value> =
             inputs.iter().map(|(k, v)| (*k, v.value.clone())).collect();
+        // 縮小段の計画（!verify_hits）では、SEAM_NODE ヒット＋解析キャッシュヒットのときに
+        // 追い出された等倍上流ノードを描き直さない（段の警告は約束しない。docs/editing.md §12.7）
+        let needed = if plan.level != 0 && !opts.verify_hits {
+            let cache_ref = &*cache;
+            Some(needed_for_outputs(
+                plan,
+                &|n| {
+                    fps.nodes
+                        .get(&n.id)
+                        .is_some_and(|fp| cache_ref.contains(fp))
+                },
+                &|n, k| {
+                    let (Some(need), Some(port)) = (n.needs.get(k), n.need_ports.get(k)) else {
+                        return Ok(false);
+                    };
+                    let Some(port_fp) = lookup(&fps.nodes, input_fps, port) else {
+                        return Ok(false);
+                    };
+                    let key = analysis_fingerprint(port_fp, need.id, need.v, &need.params)?;
+                    Ok(cache_ref.contains_analysis(&key))
+                },
+            )?)
+        } else {
+            None
+        };
         let mut values: BTreeMap<NodeId, Value> = BTreeMap::new();
         let mut warnings = Vec::new();
         let mut progress = super::Progress::start(plan, mon);
@@ -952,12 +1016,16 @@ impl Engine {
             if mon.canceled() {
                 return Err(EngineError::Canceled);
             }
+            if needed.as_ref().is_some_and(|s| !s.contains(&node.id)) {
+                progress.node_done(node);
+                continue;
+            }
             let fp = *fps
                 .nodes
                 .get(&node.id)
                 .ok_or_else(|| EngineError::Internal("ノードの指紋がありません".into()))?;
-            let ins = node_inputs(node, &values, &input_values)?;
             let (out, apply_warnings, map_warnings) = if !node.enabled {
+                let ins = node_inputs(node, &values, &input_values)?;
                 (pass_through(&ins)?, Vec::new(), Vec::new())
             } else {
                 let in_fps = node_input_fingerprints(node, &fps.nodes, input_fps)?;
@@ -965,14 +1033,20 @@ impl Engine {
                     Some(hit) => {
                         cache.stats.hits += 1;
                         if opts.verify_hits {
-                            self.verify_hit(plan, node, &ins, &source, mon, &hit, fp)?;
+                            let ins = node_inputs(node, &values, &input_values)?;
+                            let need_vals = node_need_values(node, &values, &input_values);
+                            self.verify_hit(plan, node, &ins, &need_vals, &source, mon, &hit, fp)?;
                             cache.stats.verified += 1;
                         }
                         (hit.value, hit.apply_warnings, hit.map_warnings)
                     }
                     None => {
+                        let ins = node_inputs(node, &values, &input_values)?;
+                        let need_fps = node_need_fingerprints(node, &fps.nodes, input_fps)?;
+                        let need_vals = node_need_values(node, &values, &input_values);
                         let run = self.draw_miss(
-                            plan, node, &ins, &in_fps, &source, fp, cache, opts, None, mon,
+                            plan, node, &ins, &in_fps, &need_vals, &need_fps, &source, fp, cache,
+                            opts, None, mon,
                         )?;
                         (run.value, run.apply_warnings, run.map_warnings)
                     }
@@ -1045,6 +1119,8 @@ impl Engine {
         node: &PlannedNode,
         ins: &[Value],
         in_fps: &[Fingerprint],
+        need_vals: &[Option<Value>],
+        need_fps: &[Fingerprint],
         source: &Digest,
         fp: Fingerprint,
         cache: &mut NodeCache,
@@ -1066,24 +1142,32 @@ impl Engine {
             Some(run) => run,
             // 範囲の描画の中（`presolved` がある）では、解いた解析をこの描画の表にも入れて引く（キャッシュの上限が 0 でも、
             // 流し解きの窓・下流の範囲の描画で同じ表を解き直さない。M17 段 1）
-            None => self.run_node(plan, node, ins, source, mon, &mut |need, v, a, acx| {
-                let key = match (presolved.is_some(), in_fps.get(need.input)) {
-                    (true, Some(fp)) => {
-                        Some(analysis_fingerprint(*fp, need.id, need.v, &need.params)?)
+            None => self.run_node(
+                plan,
+                node,
+                ins,
+                need_vals,
+                source,
+                mon,
+                &mut |k, need, v, a, acx| {
+                    let key = match (presolved.is_some(), need_fps.get(k)) {
+                        (true, Some(fp)) => {
+                            Some(analysis_fingerprint(*fp, need.id, need.v, &need.params)?)
+                        }
+                        _ => None,
+                    };
+                    if let (Some(p), Some(k)) = (presolved.as_deref(), key.as_ref())
+                        && let Some(out) = p.get(k)
+                    {
+                        return Ok(out.clone());
                     }
-                    _ => None,
-                };
-                if let (Some(p), Some(k)) = (presolved.as_deref(), key.as_ref())
-                    && let Some(out) = p.get(k)
-                {
-                    return Ok(out.clone());
-                }
-                let out = solve_cached(cache, in_fps, need, v, a, acx, opts.verify_hits)?;
-                if let (Some(p), Some(k)) = (presolved.as_deref_mut(), key) {
-                    p.insert(k, out.clone());
-                }
-                Ok(out)
-            })?,
+                    let out = solve_cached(cache, need_fps, k, need, v, a, acx, opts.verify_hits)?;
+                    if let (Some(p), Some(k)) = (presolved.as_deref_mut(), key) {
+                        p.insert(k, out.clone());
+                    }
+                    Ok(out)
+                },
+            )?,
         };
         cache.insert(
             fp,
@@ -1103,14 +1187,26 @@ impl Engine {
         plan: &Plan,
         node: &PlannedNode,
         ins: &[Value],
+        need_vals: &[Option<Value>],
         source: &Digest,
         mon: &dyn Monitor,
         hit: &Hit,
         fp: Fingerprint,
     ) -> Result<(), EngineError> {
-        let fresh = self.run_node(plan, node, ins, source, mon, &mut |need, v, a, acx| {
-            a.run_any(&need.params, v, acx)
-        })?;
+        let fresh = self.run_node(
+            plan,
+            node,
+            ins,
+            need_vals,
+            source,
+            mon,
+            &mut |_k, need, v, a, acx| {
+                let v = v.ok_or_else(|| {
+                    EngineError::Internal("解析を照合する入力の値がありません".into())
+                })?;
+                a.run_any(&need.params, v, acx)
+            },
+        )?;
         if fresh.value.digest()? != hit.value.digest()?
             || fresh.apply_warnings != hit.apply_warnings
             || fresh.map_warnings != hit.map_warnings
@@ -1174,22 +1270,28 @@ pub(super) fn insert_analysis(cache: &mut NodeCache, key: Fingerprint, out: AnyO
 }
 
 /// 申告した解析をキャッシュから引き、なければ既定の解き方で解いて入れる。`verify` なら当たっても解き直して照らす。
+/// 鍵は `need_fps[k]`（等倍ポートの指紋）から作り、キャッシュ当たり＆`!verify` なら `v` が `None` でも解を返す。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn solve_cached(
     cache: &mut NodeCache,
-    in_fps: &[Fingerprint],
+    need_fps: &[Fingerprint],
+    k: usize,
     need: &Need,
-    v: &Value,
+    v: Option<&Value>,
     a: &dyn DynAnalysis,
     acx: &crate::analysis::AnalyzeCx<'_>,
     verify: bool,
 ) -> Result<AnyOutput, EngineError> {
-    let input = in_fps
-        .get(need.input)
+    let input = need_fps
+        .get(k)
         .ok_or_else(|| EngineError::Internal("解析する入力の指紋がありません".into()))?;
     let key = analysis_fingerprint(*input, need.id, need.v, &need.params)?;
     if let Some(out) = cache.get_analysis(&key) {
         cache.stats.analysis_hits += 1;
         if verify {
+            let v = v.ok_or_else(|| {
+                EngineError::Internal("解析を照合する入力の値がありません".into())
+            })?;
             let fresh = a.run_any(&need.params, v, acx)?;
             if a.encode_any(&fresh)? != a.encode_any(&out)? {
                 return Err(EngineError::Internal(format!(
@@ -1201,6 +1303,7 @@ pub(super) fn solve_cached(
         }
         return Ok(out);
     }
+    let v = v.ok_or_else(|| EngineError::Internal("解析する入力の値がありません".into()))?;
     let out = a.run_any(&need.params, v, acx)?;
     cache.stats.analysis_solved += 1;
     // 大きさは解析の見積もり（正規の形の上の見積もり）で数える
@@ -1237,7 +1340,62 @@ pub(super) fn node_input_fingerprints(
         .ok_or_else(|| bad_input("ノードの入力の指紋がありません"))
 }
 
-/// focus のノードの入力と出力の指紋。
+/// 申告した解析の入力ポートの指紋（`node.need_ports` の順）。
+pub(super) fn node_need_fingerprints(
+    node: &PlannedNode,
+    nodes: &BTreeMap<NodeId, Fingerprint>,
+    inputs: &BTreeMap<InputId, Fingerprint>,
+) -> Result<Vec<Fingerprint>, EngineError> {
+    node.need_ports
+        .iter()
+        .map(|r| lookup(nodes, inputs, r))
+        .collect::<Option<_>>()
+        .ok_or_else(|| bad_input("解析する入力の指紋がありません"))
+}
+
+/// 縮小段の計画で、出力を作るために実際に値が必要なノードの集合を後ろ向きに求める（`render_cached` と `estimate` が共有）。
+/// キャッシュに当たるノードで止め、外れるノードは `inputs` と「解析キャッシュにない `need_ports`」だけを要求する。
+pub(super) fn needed_for_outputs(
+    plan: &Plan,
+    is_node_hit: &dyn Fn(&PlannedNode) -> bool,
+    is_analysis_hit: &dyn Fn(&PlannedNode, usize) -> Result<bool, EngineError>,
+) -> Result<BTreeSet<NodeId>, EngineError> {
+    let mut needed: BTreeSet<NodeId> = BTreeSet::new();
+    for (_, from, _, _) in &plan.outputs {
+        if let PortRef::Node { id } = from {
+            needed.insert(*id);
+        }
+    }
+    for node in plan.nodes.iter().rev() {
+        if !needed.contains(&node.id) {
+            continue;
+        }
+        if !node.enabled {
+            if let Some(PortRef::Node { id }) = node.inputs.first() {
+                needed.insert(*id);
+            }
+            continue;
+        }
+        if is_node_hit(node) {
+            continue;
+        }
+        for r in &node.inputs {
+            if let PortRef::Node { id } = r {
+                needed.insert(*id);
+            }
+        }
+        for (k, r) in node.need_ports.iter().enumerate() {
+            if let PortRef::Node { id } = r
+                && !is_analysis_hit(node, k)?
+            {
+                needed.insert(*id);
+            }
+        }
+    }
+    Ok(needed)
+}
+
+/// focus のノードの入力・出力・申告した解析の指紋。
 fn focus_pins(
     plan: &Plan,
     fps: &Fingerprints,
@@ -1254,6 +1412,13 @@ fn focus_pins(
             PortRef::Node { id } => fps.nodes.get(id),
         };
         pins.extend(fp.copied());
+    }
+    for (need, port) in node.needs.iter().zip(&node.need_ports) {
+        if let Some(port_fp) = lookup(&fps.nodes, inputs, port)
+            && let Ok(key) = analysis_fingerprint(port_fp, need.id, need.v, &need.params)
+        {
+            pins.insert(key);
+        }
     }
     pins.extend(fps.nodes.get(&node.id).copied());
     pins

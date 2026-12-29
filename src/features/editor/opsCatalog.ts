@@ -3,8 +3,8 @@
  *
  * - 引数パネルは `ParamSchema` から組む（`controlFor`）：整数・小数は数の欄とスライダー、真偽はスイッチ、列挙は 4 個以下が
  *   セグメント・多ければ選択、矩形・点・大きさ（鎖）・長さ（px｜%｜自動）・色・格子は専用の欄。描いたもの・色の対応表は数だけ。
- * - 表示の条件（`ParamSpec.visible`）：同じ操作の列挙の引数の値が `values` のどれかのときだけ出す。値の検証・既定値には
- *   効かない（出さない引数も文書に残る）。
+ * - 表示の条件（`ParamSpec.visible`・`ParamSpec.hidden`）：`hidden` の引数は画面に出さない。それ以外は同じ操作の列挙の
+ *   引数の値が `values` のどれかのときだけ出す。値の検証・既定値には効かない（出さない引数も文書に残る）。
  * - 文言は `ja.editor.ops[id]`（名前・引数・列挙の値）。
  */
 
@@ -49,6 +49,10 @@ export type ParamControl =
   | 'anchor'
   /** コンプレッサーの比（数の欄と［∞］のスイッチ。`audio.compress`）。M18 段 2。 */
   | 'compressionRatio'
+  /** レベルのチャンネル 1 つ（入力の黒・白・ガンマ・出力の黒・白の 5 つの数の欄。`adjust.levels`）。M19 段 1。 */
+  | 'levels'
+  /** チャンネルミキサーの行 1 つ（R・G・B・定数の 4 つの % の欄。`adjust.channel_mixer`）。M19 段 2。 */
+  | 'mixerRow'
   | 'readonly';
 
 /** 列挙をセグメントにする数の上限（それより多ければ選択）。 */
@@ -60,6 +64,8 @@ export type OpCategory = keyof typeof ja.editor.opCategories;
 const CATEGORY_ORDER: readonly OpCategory[] = [
   'geometry',
   'convert',
+  'adjust',
+  'filter',
   'sprite',
   'paint',
   'audioTime',
@@ -76,6 +82,8 @@ export function opCategory(id: string): OpCategory {
   if (AUDIO_TIME_OPS.includes(id)) return 'audioTime';
   if (id.startsWith('audio.')) return 'audioSignal';
   if (id === 'image.convert' || id.startsWith('palette.')) return 'convert';
+  if (id.startsWith('adjust.')) return 'adjust';
+  if (id.startsWith('filter.')) return 'filter';
   if (id.startsWith('image.')) return 'geometry';
   if (id.startsWith('sprite.')) return 'sprite';
   if (id.startsWith('paint.')) return 'paint';
@@ -151,12 +159,13 @@ export function paramValue(params: ParamValues, spec: ParamSpec): JsonValue {
     : spec.default;
 }
 
-/** 表示の条件を満たすか（条件がなければいつも出す）。 */
+/** 表示の条件を満たすか（`hidden` は常に出さない。条件がなければいつも出す）。 */
 export function isParamVisible(
   spec: ParamSpec,
   params: ParamValues,
   all: readonly ParamSpec[],
 ): boolean {
+  if (spec.hidden) return false;
   const cond = spec.visible;
   if (!cond) return true;
   const target = all.find((p) => p.key === cond.key);
@@ -203,11 +212,17 @@ export function controlFor(spec: ParamSpec): ParamControl {
       return 'grid';
     case 'ratio':
       return 'ratio';
-    // イコライザのバンドの列（eqBands。M17 段 2）は、欄をスペクトルの面と右パネルで段 5 に作る。今は数だけ
+    // イコライザのバンドの列（eqBands。M17 段 2）は、欄をスペクトルの面と右パネルで段 5 に作る。今は数だけ。
+    // カーブの点の列（curve。M19 段 1）も、点を動かす欄は段 7 で作る。今は点の数だけ
     case 'strokes':
     case 'paletteEntries':
     case 'eqBands':
+    case 'curve':
       return 'count';
+    case 'levels':
+      return 'levels';
+    case 'mixerRow':
+      return 'mixerRow';
     case 'frameRange':
       return 'frameRange';
     case 'compressionRatio':
@@ -275,6 +290,52 @@ export const POINT_KEYS = ['x', 'y'] as const;
 export const SIZE_KEYS = ['w', 'h'] as const;
 export const RATIO_KEYS = ['num', 'den'] as const;
 export const GRID_KEYS = ['cellW', 'cellH', 'offsetX', 'offsetY', 'gapX', 'gapY'] as const;
+
+/** レベルのチャンネル 1 つの欄（`levels`。M19 段 1）。 */
+export const LEVELS_KEYS = ['inBlack', 'inWhite', 'gamma', 'outBlack', 'outWhite'] as const;
+
+/** レベルの欄の範囲（gamma は 0.1〜10、ほかは 0〜1）。 */
+export function levelsRange(key: string): { min: number; max: number; step: number } {
+  return key === 'gamma' ? { min: 0.1, max: 10, step: 0.01 } : { min: 0, max: 1, step: 0.001 };
+}
+
+/** 小数の欄を並べた引数の今の値（ない項目は既定値 `fallback`、そこにもなければ `rest` の値、なければ 0）。 */
+function readNumbers(
+  keys: readonly string[],
+  value: JsonValue,
+  fallback: JsonValue,
+  rest: Record<string, number> = {},
+): Record<string, number> {
+  const pick = (v: JsonValue, key: string): number | null => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const n = v[key];
+    return typeof n === 'number' ? n : null;
+  };
+  const out: Record<string, number> = {};
+  for (const key of keys) {
+    out[key] = pick(value, key) ?? pick(fallback, key) ?? rest[key] ?? 0;
+  }
+  return out;
+}
+
+/** レベルのチャンネル 1 つの今の値（ない項目は既定値 `fallback` の値。既定値にもなければ恒等の値）。 */
+export function readLevels(value: JsonValue, fallback: JsonValue): Record<string, number> {
+  const identity = { inBlack: 0, inWhite: 1, gamma: 1, outBlack: 0, outWhite: 1 };
+  return readNumbers(LEVELS_KEYS, value, fallback, identity);
+}
+
+/** チャンネルミキサーの行の欄（`mixerRow`。M19 段 2）。 */
+export const MIXER_KEYS = ['r', 'g', 'b', 'constant'] as const;
+
+/** ミキサーの行の欄の範囲（%。R・G・B は −200〜200、定数は −100〜100）。 */
+export function mixerRange(key: string): { min: number; max: number; step: number } {
+  return key === 'constant' ? { min: -100, max: 100, step: 1 } : { min: -200, max: 200, step: 1 };
+}
+
+/** ミキサーの行の今の値（ない項目は既定値 `fallback` の値。既定値にもなければ 0）。 */
+export function readMixerRow(value: JsonValue, fallback: JsonValue): Record<string, number> {
+  return readNumbers(MIXER_KEYS, value, fallback);
+}
 
 /** 9 点の揃えの値（左上から行の順）。 */
 export const ANCHOR_VALUES = [
@@ -559,6 +620,25 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
     }
     case 'eqBands':
       return Array.isArray(value) ? t.bandCount(formatCount(value.length)) : null;
+    case 'curve':
+      return Array.isArray(value) ? t.pointCount(formatCount(value.length)) : null;
+    case 'levels': {
+      const l = readLevels(value, spec.default);
+      return t.levelsSummary(
+        formatCount(l.inBlack ?? 0),
+        formatCount(l.inWhite ?? 1),
+        formatCount(l.gamma ?? 1),
+      );
+    }
+    case 'mixerRow': {
+      const m = readMixerRow(value, spec.default);
+      return t.mixerSummary(
+        formatCount(m.r ?? 0),
+        formatCount(m.g ?? 0),
+        formatCount(m.b ?? 0),
+        formatCount(m.constant ?? 0),
+      );
+    }
     case 'compressionRatio':
       if (value === 'inf') return t.compressionRatioInfinite;
       return typeof value === 'number' ? t.compressionRatio(formatCount(value)) : null;

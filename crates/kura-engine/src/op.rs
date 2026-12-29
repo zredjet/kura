@@ -78,6 +78,14 @@ pub enum ParamKind {
         max: f64,
         step: f64,
     },
+    /// チャンネル 1 つのレベル（`{inBlack, inWhite, gamma, outBlack, outWhite}`。値は 0〜1、gamma は 0.1〜10、
+    /// `inWhite − inBlack ≥ 0.5/255`。M19 段 1。`ops::adjust::levels`）。
+    Levels,
+    /// カーブの点の列（`[[x, y], …]`。2〜16 点、x は狭義の増加、どれも 0〜1。M19 段 1。`ops::adjust::curves`）。
+    Curve,
+    /// チャンネルミキサーの出力の行 1 つ（`{r, g, b, constant}`。% で、r・g・b は −200〜200、constant は −100〜100。4 つとも
+    /// 欠かせない。M19 段 2。`ops::adjust::channel_mixer`）。
+    MixerRow,
 }
 
 /// 引数の単位。
@@ -97,6 +105,8 @@ pub enum Unit {
     Samples,
     Hz,
     Times,
+    /// 露出の段（EV。2 倍が 1。M19 段 1）。
+    Ev,
 }
 
 /// 引数を表示する条件（docs/editing.md §7.2 の「表示の条件」）：同じ操作の列挙の引数 `key` の値が `values` のどれかのとき
@@ -153,6 +163,9 @@ pub struct ParamSpec {
     pub default: serde_json::Value,
     /// 詳細な設定（ふだんは畳んでおく）。
     pub advanced: bool,
+    /// 画面（汎用の引数パネル・ノード要約）に出さない内部引数（M19 段 4：`image.rotate` の `size`）。
+    /// 値の検証・既定値・文書の保存には効かない。
+    pub hidden: bool,
     /// 表示の条件（None はいつも出す）。
     pub visible: Option<Visible>,
     /// 値が元（見本）によるか（[`Origin`]。[`spec`] の既定は `Free`）。
@@ -162,6 +175,18 @@ pub struct ParamSpec {
 }
 
 impl ParamSpec {
+    /// 詳細な設定にする（`advanced = true`）。
+    pub fn advanced(mut self) -> Self {
+        self.advanced = true;
+        self
+    }
+
+    /// 画面に出さない引数にする（`hidden = true`。M19 段 4）。
+    pub fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
     /// 列挙の引数 `key` の値が `values` のどれかのときだけ出す（[`Visible`]）。
     pub fn when(mut self, key: &'static str, values: &'static [&'static str]) -> Self {
         self.visible = Some(Visible { key, values });
@@ -258,6 +283,15 @@ impl ParamSchema {
                             .is_some_and(|n| n > crate::geom::COORD_LIMIT as u64)
                     })
                 }
+                // 大きさの w・h は 2^31 まで（null は素通し。0 や max_dim 超えは推論で断る）
+                ParamKind::Size => {
+                    !v.is_null()
+                        && ["w", "h"].iter().any(|k| {
+                            v.get(k)
+                                .and_then(serde_json::Value::as_u64)
+                                .is_some_and(|n| n > crate::geom::COORD_LIMIT as u64)
+                        })
+                }
                 // 余白の px は ±2^31 まで（i64 に収まらない正の整数も外。比の項の範囲は操作の検証で見る）
                 ParamKind::Margin => v.get("px").is_some_and(|px| match px.as_i64() {
                     Some(n) => !crate::geom::coord_ok(n),
@@ -274,6 +308,11 @@ impl ParamSchema {
                         .as_f64()
                         .is_some_and(|n| !n.is_finite() || n < *min || n > *max),
                 },
+                // レベル・カーブ（M19 段 1）：読める形のときだけ範囲を見る（型の違いは serde の読みに任せる）
+                ParamKind::Levels => crate::ops::adjust::levels::out_of_range(v),
+                ParamKind::Curve => crate::ops::adjust::curves::out_of_range(v),
+                // チャンネルミキサーの行（M19 段 2）：読める形のときだけ範囲を見る
+                ParamKind::MixerRow => crate::ops::adjust::channel_mixer::out_of_range(v),
                 _ => false,
             };
             if bad {
@@ -316,6 +355,7 @@ impl ParamSchema {
                 ParamKind::Enum { .. } => v.is_string(),
                 ParamKind::EqBands { .. } => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
+                ParamKind::Curve => v.is_array(),
                 _ => v.is_object(),
             };
             if !typed {
@@ -752,15 +792,16 @@ pub trait Op: Send + Sync + 'static {
 
     // 段 10：プレビューの段（render/preview.rs）。既定のままで正しく、等倍で描く（鎖の継ぎ目になる）だけ。
 
-    /// プレビューの段での扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::Skip`：画素を描かずメタデータを段の座標で
-    /// 書く）。既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろを段で描く）。
+    /// プレビューの段での扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::ScaledFullAnalysis`：入力 0 の解析だけを
+    /// 等倍の継ぎ目ポートで解き適用は段 k の値で行う、`Preview::Skip`：画素を描かずメタデータを段の座標で書く）。
+    /// 既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろを段で描く）。
     fn preview(_p: &Self::Params) -> Preview {
         Preview::FullOnly
     }
-    /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
+    /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・ScaledFullAnalysis・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
     /// `full` は等倍の計画での同じノードの入力の形（どちらも `infer` に渡すのと同じ形）。矩形を入力の中に収める必要のある操作は、
     /// 段の入力に収める（clamp。docs/editing.md §7.1）。大きさを決める操作は、等倍の出力の大きさの ⌈n/2^level⌉ を目指す。
-    /// 結果は段の形で推論し直す（通らなければ Scaled は計画を段 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
+    /// 結果は段の形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画を段 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
     fn preview_params(
         p: &Self::Params,
         _level: u8,
@@ -1573,6 +1614,7 @@ pub fn spec(
         unit,
         default,
         advanced: false,
+        hidden: false,
         visible: None,
         origin: Origin::Free,
         binds: &[],
@@ -2064,7 +2106,17 @@ mod tests {
         let base = spec("grid", ParamKind::Grid, Unit::Px, serde_json::json!(null));
         assert_eq!(base.origin, Origin::Free);
         assert!(base.binds.is_empty());
-        assert!(!base.advanced && base.visible.is_none());
+        assert!(!base.advanced && !base.hidden && base.visible.is_none());
+        let adv_hid = base.clone().advanced().hidden();
+        assert!(adv_hid.advanced && adv_hid.hidden);
+        assert_eq!(
+            ParamSpec {
+                advanced: false,
+                hidden: false,
+                ..adv_hid
+            },
+            base
+        );
 
         let ratio = base.clone().ratio();
         assert_eq!(ratio.origin, Origin::Ratio);
@@ -2292,6 +2344,7 @@ mod tests {
                 "unit": "none",
                 "default": 8,
                 "advanced": false,
+                "hidden": false,
                 "visible": null,
                 "origin": "free",
                 "binds": [],

@@ -78,7 +78,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::edit::edit_open_recipe,
             commands::edit::edit_step,
             commands::edit::edit_view,
+            commands::edit::edit_compare_view,
             commands::edit::edit_sample,
+            commands::edit::edit_histogram,
+            commands::edit::edit_detect_horizon,
             commands::edit::edit_snap,
             commands::edit::edit_eq_curve,
             commands::edit::edit_measure,
@@ -406,10 +409,13 @@ mod tests {
             "\"frameMs\" | ",
             "origin: Origin,",
             "binds: BindKind[],",
+            "hidden: boolean,",
             "{ type: \"margin\" }",
             "{ type: \"canvasLength\" }",
             "\"binds\":[],",
             "\"origin\":\"free\",",
+            "\"hidden\":false,",
+            "\"hidden\":true,",
         ] {
             assert!(ts.contains(needle), "bindings に {needle} がありません");
         }

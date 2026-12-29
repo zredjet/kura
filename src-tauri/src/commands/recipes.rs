@@ -32,6 +32,8 @@ pub struct RecipeSummaryDto {
     pub kind: RecipeKind,
     /// 操作（ノード）の数。
     pub nodes: i64,
+    /// 文書の順の操作 ID 列（プリセット種別判定・操作列プレビュー用。M19 段 7）。
+    pub ops: Vec<String>,
     /// 結び付けの数。
     pub bindings: i64,
     pub created_at: i64,
@@ -46,6 +48,7 @@ impl From<RecipeSummary> for RecipeSummaryDto {
             description: r.description,
             kind: r.kind,
             nodes: r.nodes,
+            ops: r.ops,
             bindings: r.bindings,
             created_at: r.created_at,
             updated_at: r.updated_at,

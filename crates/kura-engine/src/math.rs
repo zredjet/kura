@@ -29,6 +29,11 @@ pub fn log10(x: f64) -> f64 {
     libm::log10(x)
 }
 
+/// 2 を底とする対数（自動ホワイトバランスなどの正確な対数。標本ごとの近似は [`log2_approx`]）。
+pub fn log2(x: f64) -> f64 {
+    libm::log2(x)
+}
+
 /// 正弦。
 pub fn sin(x: f64) -> f64 {
     libm::sin(x)
@@ -209,7 +214,7 @@ mod tests {
     /// 値はこの実装で一度計算して書き写したもの。真の値との差が 1 ULP 以内であることも確かめる。
     #[test]
     fn frozen_bits() {
-        let cases: [(&str, f64, f64, u64); 9] = [
+        let cases: [(&str, f64, f64, u64); 10] = [
             (
                 "exp(1)",
                 exp(1.0),
@@ -227,6 +232,12 @@ mod tests {
                 log10(2.0),
                 std::f64::consts::LOG10_2,
                 0x3fd3_4413_509f_79ff,
+            ),
+            (
+                "log2(3)",
+                log2(3.0),
+                1.584_962_500_721_156_3,
+                0x3ff9_5c01_a39f_bd68,
             ),
             (
                 "sin(1)",

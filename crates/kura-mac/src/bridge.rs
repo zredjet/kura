@@ -132,6 +132,19 @@ unsafe extern "C" {
     fn kura_aac_close(handle: *mut c_void);
 
     fn kura_codec_caps(buf: *mut u8, cap: i64) -> i64;
+
+    fn kura_detect_horizon(
+        rgba: *const u8,
+        len: i64,
+        width: i64,
+        height: i64,
+        row_bytes: i64,
+        out_angle_rad: *mut f64,
+        out_confidence: *mut f32,
+        out_found: *mut i32,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> i32;
 }
 
 /// エラーの文言を受け取る領域の大きさ。
@@ -575,6 +588,60 @@ impl SwiftAac {
             )
         };
         err.check(status)
+    }
+}
+
+/// 8 ビット不透明 RGBX8 画素列から水平線の補正角（時計回り正のラジアン）と信頼度を検出する（`kura_detect_horizon`）。
+pub(crate) fn detect_horizon_rgba8(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Option<(f64, f32)>, BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    let row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .ok_or_else(|| BackendError::Limit("行幅が大きすぎます".into()))?;
+    let expected = row_bytes
+        .checked_mul(usize::try_from(height).unwrap_or(usize::MAX))
+        .ok_or_else(|| BackendError::Limit("画像が大きすぎます".into()))?;
+    if rgba.len() < expected {
+        return Err(BackendError::Invalid(format!(
+            "画素バッファが不足しています（{} < {expected}）",
+            rgba.len()
+        )));
+    }
+    let len = len_i64(rgba.len())?;
+    let w_i64 = i64::from(width);
+    let h_i64 = i64::from(height);
+    let stride = len_i64(row_bytes)?;
+    let mut angle_rad = 0.0_f64;
+    let mut confidence = 0.0_f32;
+    let mut found = 0_i32;
+    let mut err = ErrBuf::new();
+    // SAFETY: rgba は len バイト読める（expected 以上）。出力 3 変数はスタック上の有効な領域、
+    // err は err.cap() バイト書ける。Swift は呼び出し中のみ読み書きする。
+    let status = unsafe {
+        kura_detect_horizon(
+            rgba.as_ptr(),
+            len,
+            w_i64,
+            h_i64,
+            stride,
+            &raw mut angle_rad,
+            &raw mut confidence,
+            &raw mut found,
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    err.check(status)?;
+    if found == 0 {
+        Ok(None)
+    } else {
+        Ok(Some((angle_rad, confidence)))
     }
 }
 

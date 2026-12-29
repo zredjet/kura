@@ -1,4 +1,4 @@
-//! 編集のベンチ（`kura-devtools bench edit`。E30・requirements.md の NFR-11〜17・docs/editing.md §16）。
+//! 編集のベンチ（`kura-devtools bench edit`。E30・requirements.md の NFR-11〜17・20〜25・27・docs/editing.md §16・§18.9・§19.9）。
 //!
 //! ```text
 //! kura-devtools bench edit [--preview-threads 3] [--bulk-threads 3] [--threads 3,4,16] [--budget 4GiB]
@@ -31,8 +31,12 @@
 //! - ダイナミクス（M18 段 6。[`dynamics`]）：NFR-11 の短い音声のコンプ・リミッター・ダイナミック EQ の手、NFR-23 の長い音声
 //!   （5 分・60 分）の手から流し解きを終えるまで、NFR-24 の 60 分の FLAC の保存の差、NFR-25 の圧縮量の段（メーター・曲の全体・
 //!   区切り）。`--only 23`・`24`・`25` で選ぶ（NFR-26 の画面の分は自己点検 `edit-dynamics` で測る）。
+//! - 画像の調整・効果・回転・自動補正（M19 段 8。[`adjust`]）：NFR-11 の 24MP 段 2 プレビュー（典型 6 操作鎖・16 ビット 65,536 × 3 LUT・
+//!   ぼかし σ = 50/250・任意角度回転 `crop`/`expand`・自動補正引数変更、上流変更は範囲外の記録）と、NFR-27 の 24MP 等倍保存増分
+//!   （JPEG q90 基準との差の中央値：`blur σ=50`・`blur σ=250`・`rotate 12.5° crop Lanczos3`、参考 2 件）。`--only 27` で選ぶ。
 //! - 出力：表（標準出力に 1 行ずつ）、`--json`（環境・回・レコード）、`--markdown`（architecture.md §13 の M9 の表の形）。
 
+pub(crate) mod adjust;
 pub(crate) mod audio;
 pub(crate) mod batch;
 pub(crate) mod dynamics;
@@ -163,11 +167,14 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                         .parse::<u8>()
                         .ok()
                         .filter(|n| {
-                            (11..=17).contains(n) || (20..=22).contains(n) || (23..=25).contains(n)
+                            (11..=17).contains(n)
+                                || (20..=22).contains(n)
+                                || (23..=25).contains(n)
+                                || *n == 27
                         })
                         .ok_or_else(|| {
                             format!(
-                                "--only は 11〜17・20〜25 です（19・21 の画面の分と 26 は画面で測る）: {list}"
+                                "--only は 11〜17・20〜25・27 です（19・21 の画面の分と 26 は画面で測る）: {list}"
                             )
                         })?;
                     o.only.insert(nfr);
@@ -687,6 +694,9 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.wants(11) || check {
         editor::preview(ctx, ctx.wants(11), check)?;
     }
+    if ctx.wants(11) || ctx.wants(27) || check {
+        adjust::bench(ctx, check)?;
+    }
     if ctx.wants(11) {
         audio::bench(ctx)?;
     }
@@ -735,6 +745,10 @@ mod tests {
         assert_eq!(o.budget, Some(2 << 30));
         assert!(o.quick);
         assert_eq!(o.only, BTreeSet::from([11, 17]));
+        assert_eq!(
+            parse(&args("--only 27")).unwrap().only,
+            BTreeSet::from([27])
+        );
         assert_eq!(o.runs, 3);
         assert_eq!(o.markdown, Some(PathBuf::from("-")));
         let d = parse(&[]).unwrap();

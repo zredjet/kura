@@ -172,6 +172,9 @@ pub const OUT_OF_SCOPE_REDUCE: &str = "範囲外（NFR-11 の対象外。減色�
 /// レート変換のケースの注（NFR-11 の対象外。M13 段 7。ADR-187）。
 pub const OUT_OF_SCOPE_RESAMPLE: &str = "範囲外（NFR-11 の対象外。レート変換があるプレビューは古い結果を出したまま、描けたら差し替える。ADR-187）";
 
+/// 自動補正の上流変更のケースの注（NFR-11 の対象外。M19 段 8。docs/editing.md §19.9）。
+pub const OUT_OF_SCOPE_AUTO_UPSTREAM: &str = "範囲外（NFR-11 の対象外。自動補正の上流変更は等倍ヒストグラムを再計算するため記録のみ。docs/editing.md §19.9）";
+
 /// 筆の太さ `size`（px）が NFR-12 の目標の範囲か。
 pub fn stroke_in_scope(size: u8) -> bool {
     size <= STROKE_SIZE_LIMIT
@@ -192,10 +195,10 @@ pub enum Judge {
     Budget,
 }
 
-/// 目標（NFR-11〜17。requirements.md と editing.md §16）。
+/// 目標（NFR-11〜17・19〜27。requirements.md と editing.md §16・§18.9・§19.9）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
-    /// NFR の番号（11〜17）。
+    /// NFR の番号（11〜17・19〜27）。
     pub nfr: u8,
     /// ケースの名前（JSON のレコードの `case`）。
     pub case: &'static str,
@@ -208,7 +211,7 @@ pub struct Target {
 
 const MS: u64 = 1_000_000;
 
-/// NFR-11〜17・19〜26 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
+/// NFR-11〜17・19〜27 の目標の表。NFR-11 はエンジンの中（編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで。
 /// ダイジェスト・エンコード・IPC・WebKit を含めない）の 25 ms。全体の 50 ms は M12 で測る。NFR-19〜22 は M17 段 9 で足した
 /// イコライザとスペクトルの目標（requirements.md）。19・21 は画面の自己点検（`VITE_KURA_CHECK`）で測るので、`bench edit` は
 /// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
@@ -217,8 +220,10 @@ const MS: u64 = 1_000_000;
 /// 利用者の決定。ADR-241）。NFR-23〜26 は M18 段 6 で足したダイナミクスの目標（ADR-248）：23 は手間の大きい音声のコンプ・
 /// リミッター・ダイナミック EQ・鎖の手（区切りと間の手は NFR-20 と同じ。パンチと鎖は実測のあとの利用者の決定でパンチ 5 分
 /// 1.2 秒・60 分 14 秒、鎖 5 分 3 秒・60 分 30 秒）、24 は保存で増える時間（実測 33.8〜39.4 秒のあとの利用者の決定で 40 秒）、
-/// 25 は圧縮量の段、26 は画面の自己点検で測る（`bench edit` は記録を作らない）。
-pub const TARGETS: [Target; 38] = [
+/// 25 は圧縮量の段、26 は画面の自己点検で測る（`bench edit` は記録を作らない）。NFR-27 は M19 段 8 で足した 24MP 等倍保存
+/// （JPEG q90）で増える時間の目標（実測のあとの利用者の決定で σ = 50 200 ms・σ = 250 250 ms・回転 12.5° crop Lanczos3
+/// 350 ms。ADR-259）。
+pub const TARGETS: [Target; 41] = [
     Target {
         nfr: 11,
         case: "preview",
@@ -484,6 +489,28 @@ pub const TARGETS: [Target; 38] = [
         item: "伝達の曲線のドラッグ：引数の往復と曲線・点の描き直し（画面の `edit-dynamics`）",
         judge: Judge::P95,
         limit_ns: Some(FRAME_NS),
+    },
+    // M19 段 8：24MP 等倍保存（JPEG q90）で増える時間（requirements.md の NFR-27。ADR-259）
+    Target {
+        nfr: 27,
+        case: "photo-save-blur50",
+        item: "24MP の等倍保存（JPEG q90）でガウスぼかし（σ = 50）を含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(200 * MS),
+    },
+    Target {
+        nfr: 27,
+        case: "photo-save-blur250",
+        item: "24MP の等倍保存（JPEG q90）でガウスぼかし（σ = 250）を含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(250 * MS),
+    },
+    Target {
+        nfr: 27,
+        case: "photo-save-rotate-crop",
+        item: "24MP の等倍保存（JPEG q90）で任意角度回転（12.5°・crop・Lanczos3）を含めて増える時間",
+        judge: Judge::Median,
+        limit_ns: Some(350 * MS),
     },
 ];
 
@@ -778,7 +805,7 @@ mod tests {
             nfrs,
             [
                 11, 12, 12, 13, 14, 15, 16, 17, 19, 19, 20, 20, 20, 20, 21, 21, 22, 23, 23, 23, 23,
-                23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25, 26, 26
+                23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 25, 25, 25, 25, 26, 26, 27, 27, 27
             ]
         );
         // M17 段 9 の目標（requirements.md の NFR-19〜22）
@@ -807,6 +834,31 @@ mod tests {
         assert_eq!(target(23, "dyn-step").unwrap().limit_ns, Some(25 * MS));
         assert_eq!(target(25, "dyn-meter").unwrap().limit_ns, Some(100 * MS));
         assert_eq!(target(26, "dyn-curve").unwrap().limit_ns, Some(FRAME_NS));
+        // M19 段 8 の目標（requirements.md の NFR-27。ADR-259）
+        assert_eq!(
+            target(27, "photo-save-blur50").unwrap().judge,
+            Judge::Median
+        );
+        assert_eq!(
+            target(27, "photo-save-blur50").unwrap().limit_ns,
+            Some(200 * MS)
+        );
+        assert_eq!(
+            target(27, "photo-save-blur250").unwrap().judge,
+            Judge::Median
+        );
+        assert_eq!(
+            target(27, "photo-save-blur250").unwrap().limit_ns,
+            Some(250 * MS)
+        );
+        assert_eq!(
+            target(27, "photo-save-rotate-crop").unwrap().judge,
+            Judge::Median
+        );
+        assert_eq!(
+            target(27, "photo-save-rotate-crop").unwrap().limit_ns,
+            Some(350 * MS)
+        );
         for (a, t) in TARGETS.iter().enumerate() {
             assert!(
                 TARGETS[a + 1..]

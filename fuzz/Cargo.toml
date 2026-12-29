@@ -224,3 +224,17 @@ path = "fuzz_targets/dyn_args.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "icc"
+path = "fuzz_targets/icc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "m19_args"
+path = "fuzz_targets/m19_args.rs"
+test = false
+doc = false
+bench = false

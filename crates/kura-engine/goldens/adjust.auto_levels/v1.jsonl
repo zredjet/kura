@@ -1,0 +1,5 @@
+{"digest":"71b12e116782c2e2adcff7c007429d8902a8bee1670ba9c72c7faff93203adc4","inputs":[{"h":48,"seed":61,"type":"photo","w":64}],"name":"master-photo","params":{"clip":2,"perChannel":false},"target":"aarch64-macos"}
+{"digest":"3fba70dcac4916a36d5001b23c944e2273598e3d0aaddd55854c962482a67e69","inputs":[{"h":48,"seed":62,"type":"photo","w":64}],"name":"per-channel-photo","params":{"clip":2,"perChannel":true},"target":"aarch64-macos"}
+{"digest":"ae70e00c4e5d097c579c71ebad78c0be7e853a597712472c462a5aa85a068cec","inputs":[{"fmt":"gray8","h":23,"seed":63,"type":"noise","w":37}],"name":"gray8-per-channel-stays-gray","params":{"clip":1,"perChannel":true},"target":"aarch64-macos"}
+{"digest":"a4b47fe0ddfe3233ea79161ea65199ca3ed0fc38b8789a393a33413bcc61d1ec","inputs":[{"fmt":"rgb16","h":30,"seed":64,"type":"noise","w":40}],"name":"rgb16-default","params":{"clip":0.1,"perChannel":false},"target":"aarch64-macos"}
+{"digest":"1037a0fb3c33983baa720951a9f0fc18bef680b39751e5d3bc391003324cd84f","inputs":[{"fmt":"indexed8","h":19,"seed":65,"type":"noise","w":31}],"name":"indexed8-palette","params":{"clip":1.5,"perChannel":false},"target":"aarch64-macos"}

@@ -516,6 +516,19 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "rgb-is-untouched",
         "アルファのない形式（Rgb8）は透明を表せず、何もしないので解かない",
     ),
+    // M19 段 5：自動ホワイトバランス。amount 0 とグレー形式は常に恒等のためヒストグラムを申告しない
+    (
+        "adjust.auto_white_balance",
+        1,
+        "gray8-stays-gray",
+        "グレー入力は R = G = B で色かぶりが常に 0 の恒等なのでヒストグラムを申告しない",
+    ),
+    (
+        "adjust.auto_white_balance",
+        1,
+        "identity",
+        "amount 0 は恒等なのでヒストグラムを申告しない",
+    ),
     // M17 段 2：イコライザ。段が残らない引数（0 dB のベル・オフのバンド）は入力のまま（Identity）、出力の利得だけなら
     // 利得の核で、どちらも状態の表を申告しない
     (
@@ -1056,6 +1069,16 @@ const DIRECT_NG: &[(&str, Ng, &str)] = &[
         "frames_opaque_bounds",
         Ng::Fn,
         "フレームの列の不透明な範囲（image.opaque_bounds の中身）",
+    ),
+    (
+        "count_raster",
+        Ng::Fn,
+        "画像のヒストグラム集計（image.histogram の中身。申告して受け取る）",
+    ),
+    (
+        "count_partial",
+        Ng::Fn,
+        "表示用ヒストグラム集計（image.histogram の中身。操作からは呼ばない）",
     ),
 ];
 

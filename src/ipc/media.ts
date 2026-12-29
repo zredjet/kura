@@ -114,6 +114,36 @@ export function editTileUrl(
   return `${BASE}/edit/${session}/${rev}/${level}/${frame}/${tx}/${ty}${ext}`;
 }
 
+/**
+ * 画像エディタの比較表示タイル（M19 段 7。immutable）：`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}`。
+ * `key` は `EditImageCompareViewDto.key`（小文字の 16 進 16 文字）。Display P3 時は `.png` で `iCCP` 付き PNG を受け取る。
+ */
+export function editCompareTileUrl(
+  session: string,
+  key: string,
+  level: number,
+  frame: number,
+  tx: number,
+  ty: number,
+  format: EditTileFormat,
+): string {
+  const counts = [frame, tx, ty];
+  if (
+    !SESSION_ID.test(session) ||
+    !AUDITION_ID.test(key) ||
+    !counts.every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    !Number.isInteger(level) ||
+    level < 0 ||
+    level > 3
+  ) {
+    throw new RangeError(
+      `比較タイルの指定が正しくありません：${session}/${key}/${level}/${frame}/${tx}/${ty}`,
+    );
+  }
+  const ext = format === 'png' ? '.png' : '';
+  return `${BASE}/edit/${session}/compare/${key}/${level}/${frame}/${tx}/${ty}${ext}`;
+}
+
 /** 数が 0 以上の安全な整数か。 */
 function isCount(n: number): boolean {
   return Number.isSafeInteger(n) && n >= 0;

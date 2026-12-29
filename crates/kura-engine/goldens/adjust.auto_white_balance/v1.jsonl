@@ -1,0 +1,6 @@
+{"digest":"8784b3cab87be455fe866c22a2f1e4ab063d41025ebfc1c221224f8a0c53dccd","inputs":[{"h":48,"seed":71,"type":"photo","w":64}],"name":"full-photo","params":{"amount":100},"target":"aarch64-macos"}
+{"digest":"f9eba24b01f67ffeecd7132c987bac97dc9dce89566ec5fd465d11bb296b1f93","inputs":[{"fmt":"rgba8","h":36,"seed":72,"type":"pixelSprite","w":48}],"name":"half-rgba8","params":{"amount":50},"target":"aarch64-macos"}
+{"digest":"e126a8248378eb1d2a09026beb7f6ab46b906b1adb736c18d5ec8c2921d57a3c","inputs":[{"fmt":"rgb16","h":30,"seed":73,"type":"noise","w":40}],"name":"rgb16-noise","params":{"amount":80},"target":"aarch64-macos"}
+{"digest":"355215edccedaa8bd3cc5ebf5cbd85874b3b56c30b62bbe87cf12ad7f700fec0","inputs":[{"fmt":"indexed8","h":19,"seed":74,"type":"noise","w":31}],"name":"indexed8-palette","params":{"amount":100},"target":"aarch64-macos"}
+{"digest":"270626c8c5254f7735dc048c16e33a76c139f2d414477f1a16f380b35a55c1ad","inputs":[{"fmt":"gray8","h":16,"seed":75,"type":"noise","w":24}],"name":"gray8-stays-gray","params":{"amount":100},"target":"aarch64-macos"}
+{"digest":"9935a6819fea75fdeda0c8b2c9d606aceaec5378fdf254b5218b25f50a3c89e9","inputs":[{"h":24,"seed":76,"type":"photo","w":32}],"name":"identity","params":{"amount":0},"target":"*"}

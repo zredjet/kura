@@ -94,11 +94,20 @@ impl Durability for Counting {
 struct Factory {
     inner: FakeEngineFactory,
     durability: Arc<Counting>,
+    budget: Option<u64>,
+    bulk_threads: Option<usize>,
 }
 
 impl EngineFactory for Factory {
     fn runtime_config(&self) -> RuntimeConfig {
-        self.inner.runtime_config()
+        let mut cfg = self.inner.runtime_config();
+        if let Some(budget) = self.budget {
+            cfg.budget = Some(budget);
+        }
+        if let Some(threads) = self.bulk_threads {
+            cfg.bulk_threads = Some(threads);
+        }
+        cfg
     }
 
     fn codecs(&self, work_dir: &Path) -> CodecSet {
@@ -162,11 +171,27 @@ impl BatchEnv {
         )
     }
 
+    /// メモリ予算と一括スレッド数を指定した場（M19 段 8 の事前チェック・決定性の検証）。
+    fn with_runtime(budget: Option<u64>, bulk_threads: Option<usize>) -> Self {
+        Self::build_with_runtime(None, None, true, Hooks::default(), budget, bulk_threads)
+    }
+
     fn build(
         codecs: Option<Arc<Mutex<CodecSet>>>,
         crash: Option<(usize, Fault)>,
         start: bool,
         hooks: Hooks,
+    ) -> Self {
+        Self::build_with_runtime(codecs, crash, start, hooks, None, None)
+    }
+
+    fn build_with_runtime(
+        codecs: Option<Arc<Mutex<CodecSet>>>,
+        crash: Option<(usize, Fault)>,
+        start: bool,
+        hooks: Hooks,
+        budget: Option<u64>,
+        bulk_threads: Option<usize>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
@@ -177,6 +202,8 @@ impl BatchEnv {
                 None => FakeEngineFactory::default(),
             },
             durability: durability.clone(),
+            budget,
+            bulk_threads,
         };
         let engine = Arc::new(EngineServices::new(
             Arc::new(factory),
@@ -3626,5 +3653,816 @@ fn m8_sheet_params_are_checked_before_queueing() {
     )
     .unwrap();
     assert_eq!(p.sheet.unwrap().columns, 1);
+    assert_consistent(&env.lib);
+}
+
+// ---- M19 段 8：画像の調整・効果・任意角回転・自動補正の一括通し（B18）と事前チェック（C6）----
+
+/// 合成の Display P3 ICC プロファイル（`imaging::icc::is_display_p3` が true になる最小構成）。
+fn display_p3_icc() -> Vec<u8> {
+    let pack_s15 = |v: f64| ((v * 65_536.0).round() as i32).to_be_bytes();
+    let xyz = |v: [f64; 3]| -> Vec<u8> {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        for c in v {
+            t.extend_from_slice(&pack_s15(c));
+        }
+        t
+    };
+    let mut trc = b"para\0\0\0\0".to_vec();
+    trc.extend_from_slice(&3u16.to_be_bytes());
+    trc.extend_from_slice(&0u16.to_be_bytes());
+    for p in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.040_45] {
+        trc.extend_from_slice(&pack_s15(p));
+    }
+    let tags: &[(&[u8; 4], Vec<u8>)] = &[
+        (b"wtpt", xyz([0.964_2, 1.0, 0.824_9])),
+        (b"rXYZ", xyz([0.515_121, 0.241_196, -0.001_053])),
+        (b"gXYZ", xyz([0.291_977, 0.692_245, 0.041_885])),
+        (b"bXYZ", xyz([0.157_104, 0.066_574, 0.784_073])),
+        (b"rTRC", trc.clone()),
+        (b"gTRC", trc.clone()),
+        (b"bTRC", trc),
+    ];
+    let mut header = vec![0u8; 128];
+    header[16..20].copy_from_slice(b"RGB ");
+    header[20..24].copy_from_slice(b"XYZ ");
+    header[36..40].copy_from_slice(b"acsp");
+    let mut table = (tags.len() as u32).to_be_bytes().to_vec();
+    let mut body = Vec::new();
+    let base = 132 + tags.len() * 12;
+    for (sig, data) in tags {
+        table.extend_from_slice(*sig);
+        table.extend_from_slice(&((base + body.len()) as u32).to_be_bytes());
+        table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        body.extend_from_slice(data);
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+    }
+    let mut out = [header, table, body].concat();
+    let len = out.len() as u32;
+    out[0..4].copy_from_slice(&len.to_be_bytes());
+    out
+}
+
+/// グラデーション＋色かぶりを持つ PNG を作る（アイテムごとに明暗・色味を変えられる）。
+fn gradient_png(w: u32, h: u32, fmt: PixelFormat, bias: [i16; 3], icc: Option<Vec<u8>>) -> Vec<u8> {
+    use kura_engine::value::{Image, ImageMeta, Palette, Raster};
+    let bpp = fmt.bytes_per_pixel();
+    let mut raw = vec![0u8; (w as usize) * (h as usize) * bpp];
+    let clamp = |v: i16| v.clamp(0, 255) as u8;
+    let palette = (fmt == PixelFormat::Indexed8).then(|| Palette {
+        colors: (0..16u8)
+            .map(|i| {
+                let v = i * 16;
+                [
+                    clamp(i16::from(v) + bias[0]),
+                    clamp(i16::from(v) + bias[1]),
+                    clamp(i16::from(255 - v) + bias[2]),
+                    if i == 0 { 0 } else { 255 },
+                ]
+            })
+            .collect(),
+    });
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) as usize) * bpp;
+            let gx = (x * 200 / w.max(1)) as i16 + 20;
+            let gy = (y * 180 / h.max(1)) as i16 + 30;
+            let r = clamp(gx + bias[0]);
+            let g = clamp(((gx + gy) / 2) + bias[1]);
+            let b = clamp(gy + bias[2]);
+            let a = if (x + y) % 5 == 0 { 160 } else { 255 };
+            match fmt {
+                PixelFormat::Rgb8 => raw[i..i + 3].copy_from_slice(&[r, g, b]),
+                PixelFormat::Rgba8 => raw[i..i + 4].copy_from_slice(&[r, g, b, a]),
+                PixelFormat::Rgb16 => {
+                    let r16 = (u16::from(r) * 257).to_le_bytes();
+                    let g16 = (u16::from(g) * 257).to_le_bytes();
+                    let b16 = (u16::from(b) * 257).to_le_bytes();
+                    raw[i..i + 2].copy_from_slice(&r16);
+                    raw[i + 2..i + 4].copy_from_slice(&g16);
+                    raw[i + 4..i + 6].copy_from_slice(&b16);
+                }
+                PixelFormat::Gray8 => raw[i] = clamp((gx + gy) / 2 + bias[0]),
+                PixelFormat::Indexed8 => raw[i] = ((x + y) % 16) as u8,
+                other => panic!("想定外の形式 {other:?}"),
+            }
+        }
+    }
+    let px = Raster::from_rows(w, h, fmt, palette, &raw).unwrap();
+    let value = Value::Image(Arc::new(Image {
+        px,
+        meta: ImageMeta {
+            icc: icc.map(Arc::new),
+            ..Default::default()
+        },
+    }));
+    CodecSet::pinned()
+        .encode_bytes(&value, "png", &json!({}), &NoMonitor)
+        .unwrap()
+        .0
+}
+
+/// M19 レシピ A：調整 9 + 任意角回転 1 + 効果 4（種つき noise 込み）+ 自動補正 2 = 16 操作。
+fn m19_recipe_a() -> Graph {
+    let mut g = Graph::new_single();
+    for (op, params, seed) in [
+        (
+            "adjust.auto_levels",
+            json!({ "clip": 0.5, "perChannel": false }),
+            0u64,
+        ),
+        ("adjust.auto_white_balance", json!({ "amount": 75 }), 0),
+        ("adjust.exposure", json!({ "ev": 0.35 }), 0),
+        (
+            "adjust.tone",
+            json!({ "brightness": 6, "contrast": 14, "highlights": -12, "shadows": 18, "whites": 5, "blacks": -5 }),
+            0,
+        ),
+        (
+            "adjust.levels",
+            json!({ "master": { "inBlack": 0.02, "inWhite": 0.96, "gamma": 1.08, "outBlack": 0.0, "outWhite": 1.0 } }),
+            0,
+        ),
+        (
+            "adjust.curves",
+            json!({ "master": [[0.0, 0.0], [0.25, 0.21], [0.75, 0.80], [1.0, 1.0]] }),
+            0,
+        ),
+        (
+            "adjust.hsl",
+            json!({ "mode": "adjust", "hue": 6, "saturation": 12, "lightness": 3 }),
+            0,
+        ),
+        (
+            "adjust.vibrance",
+            json!({ "vibrance": 16, "saturation": 5 }),
+            0,
+        ),
+        (
+            "adjust.white_balance",
+            json!({ "temperature": 10, "tint": -4 }),
+            0,
+        ),
+        (
+            "adjust.color_balance",
+            json!({ "midtonesCyanRed": 8, "highlightsYellowBlue": -6, "preserveLuminosity": true }),
+            0,
+        ),
+        (
+            "adjust.channel_mixer",
+            json!({ "mode": "color", "red": { "r": 102, "g": -2, "b": 0, "constant": 0 } }),
+            0,
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 7.5, "canvas": "crop", "filter": "lanczos3" }),
+            0,
+        ),
+        ("filter.gaussian_blur", json!({ "radius": 1.8 }), 0),
+        (
+            "filter.unsharp_mask",
+            json!({ "amount": 70, "radius": 1.2, "threshold": 3 }),
+            0,
+        ),
+        (
+            "filter.vignette",
+            json!({ "amount": -20, "midpoint": 50, "roundness": 0, "feather": 50 }),
+            0,
+        ),
+        (
+            "filter.noise",
+            json!({ "amount": 12, "monochrome": false }),
+            1908,
+        ),
+    ] {
+        g.push_linear(op, 1, params, seed).unwrap();
+    }
+    g
+}
+
+/// M19 レシピ B：残りの調整 3 操作（ポスタライズ・2 値化・階調反転）。A と合わせて M19 全 19 操作。
+fn m19_recipe_b() -> Graph {
+    let mut g = Graph::new_single();
+    g.push_linear("adjust.posterize", 1, json!({ "levels": 10 }), 0)
+        .unwrap();
+    g.push_linear("adjust.threshold", 1, json!({ "level": 128 }), 0)
+        .unwrap();
+    g.push_linear("adjust.invert", 1, json!({}), 0).unwrap();
+    g
+}
+
+/// 別の新しい環境で 1 件をエディタ経路（open → Edit::Replace → save）で保存した頭のハッシュを返す（E4 検証用）。
+fn editor_save_hash(bytes: &[u8], graph: &Graph) -> [u8; 32] {
+    use super::editor::{self, EditorEnv, OpenRequest, SaveMode, Step, Viewport};
+    use kura_engine::session::{CommitMode, Edit};
+    let env = BatchEnv::new();
+    let (item, _) = add_item(&env.lib, bytes, "png", "比較");
+    let ed = EditorEnv {
+        library: &env.lib,
+        jobs: &env.jobs,
+        engine: &env.engine,
+    };
+    let opened = editor::open(
+        &ed,
+        &OpenRequest {
+            item_id: item,
+            viewport: Viewport::whole(),
+            from_draft: false,
+        },
+    )
+    .unwrap();
+    let out = editor::step(
+        &ed,
+        &opened.session,
+        vec![Step::Commit {
+            edit: Edit::Replace {
+                graph: graph.clone(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &Viewport::whole(),
+    )
+    .unwrap();
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    let started = editor::save(&ed, &opened.session, SaveMode::Overwrite, None).unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    assert_done(&env.jobs.get(started.job).unwrap());
+    editor::close(ed.engine, &opened.session);
+    head(&env.lib, item).hash
+}
+
+/// B18（M19 段 8。docs/editing.md §19.8・roadmap M19 完了条件）：
+/// M19 の全 19 操作（調整 12・効果 4［種つき noise 込み］・任意角回転 1・自動補正 2）を含むレシピを
+/// `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムに一括適用し、次を確かめる：
+/// 1. 上書き・別名・編集済みアイテムへの継ぎ足し・一括 Undo がすべて正しく動く。
+/// 2. E4：全アイテムでエディタ保存（`editor::open` → `Edit::Replace` → `editor::save`）と一括保存の出力ファイル BLAKE3 ハッシュが
+///    バイト単位で完全一致する。Display P3 ICC も保持される。
+/// 3. 自動補正（`auto_levels`・`auto_white_balance`）はアイテムごとに独立に解析される。
+/// 4. 種つき `filter.noise` を含むレシピはスレッド数（1 vs 4）に依らずバイト一致する（E4・NFR-16）。
+#[test]
+fn b18_m19_image_recipes_match_editor_e4() {
+    let env = BatchEnv::new();
+    let p3 = display_p3_icc();
+    assert!(kura_engine::imaging::icc::is_display_p3(&p3));
+
+    let sources: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "rgb_warm",
+            gradient_png(48, 36, PixelFormat::Rgb8, [-35, -45, -75], None),
+        ),
+        (
+            "rgb_cool",
+            gradient_png(48, 36, PixelFormat::Rgb8, [10, 25, 55], None),
+        ),
+        (
+            "rgba",
+            gradient_png(48, 36, PixelFormat::Rgba8, [0, 0, 0], None),
+        ),
+        (
+            "gray",
+            gradient_png(48, 36, PixelFormat::Gray8, [-10, 0, 0], None),
+        ),
+        (
+            "indexed",
+            gradient_png(48, 36, PixelFormat::Indexed8, [5, -5, 10], None),
+        ),
+        (
+            "p3",
+            gradient_png(48, 36, PixelFormat::Rgb8, [12, -8, 4], Some(p3.clone())),
+        ),
+        (
+            "rgb16",
+            gradient_png(48, 36, PixelFormat::Rgb16, [-12, 8, 18], None),
+        ),
+    ];
+    let items: Vec<(i64, [u8; 32], &str, &[u8])> = sources
+        .iter()
+        .map(|(name, bytes)| {
+            let (id, orig_hash) = add_item(&env.lib, bytes, "png", name);
+            (id, orig_hash, *name, bytes.as_slice())
+        })
+        .collect();
+    let ids: Vec<i64> = items.iter().map(|i| i.0).collect();
+
+    // 1. レシピ A（16 操作）を上書き一括適用＋E4 バイト一致
+    let graph_a = m19_recipe_a();
+    let recipe_a = env.recipe("M19 総合", &graph_a, Vec::new());
+    let pre = precheck_of(
+        &env,
+        RecipeSource::Recipe(recipe_a),
+        &ids,
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(pre.apply, ids);
+    assert!(pre.skips.is_empty(), "{pre:#?}");
+    let rec_a = env.run(recipe_a, &ids, BatchMode::Overwrite);
+    assert_done(&rec_a);
+    assert_eq!(outcomes(&env, rec_a.id), predicted(&pre));
+    for (id, orig_hash, name, bytes) in &items {
+        let batch_hash = head(&env.lib, *id).hash;
+        assert_ne!(batch_hash, *orig_hash, "{name}: 変化していません");
+        let ed_hash = editor_save_hash(bytes, &graph_a);
+        assert_eq!(
+            batch_hash, ed_hash,
+            "{name}: E4 違反（一括とエディタ保存のバイト列が違います）"
+        );
+    }
+    // Display P3 ICC が保存後のファイルにも保持される
+    let Value::Image(p3_out) = sheet_value(&env, items[5].0) else {
+        panic!("画像ではありません")
+    };
+    assert_eq!(p3_out.meta.icc.as_deref(), Some(&p3));
+
+    // 2. 一括 Undo：全 7 アイテムが元のハッシュへ戻る
+    let undo_a = undo_and_wait(&env, rec_a.id);
+    assert_done(&undo_a);
+    for (id, orig_hash, name, _) in &items {
+        assert_eq!(
+            head(&env.lib, *id).hash,
+            *orig_hash,
+            "{name}: Undo 後に元に戻っていません"
+        );
+    }
+
+    // 3. レシピ B（残り 3 操作）の別名一括適用＋E4 バイト一致（元は変わらない）
+    let graph_b = m19_recipe_b();
+    let recipe_b = env.recipe("M19 グラフィック", &graph_b, Vec::new());
+    let save_as = BatchMode::SaveAs {
+        name: super::batch::DEFAULT_SAVE_AS_NAME.into(),
+    };
+    let rec_b = env.run(recipe_b, &[items[2].0, items[3].0], save_as);
+    assert_done(&rec_b);
+    for (row, &(_, orig_hash, name, bytes)) in env.rows(rec_b.id).iter().zip(&[items[2], items[3]])
+    {
+        assert_eq!(row.1, "saved", "{name}: {row:?}");
+        assert_eq!(
+            head(&env.lib, row.0).hash,
+            orig_hash,
+            "{name}: 別名で元が変わっています"
+        );
+        let out_id = row.4.unwrap();
+        assert_eq!(
+            head(&env.lib, out_id).hash,
+            editor_save_hash(bytes, &graph_b),
+            "{name}: 別名保存が E4 違反"
+        );
+    }
+
+    // 4. 編集済みアイテムへの継ぎ足し（exposure 適用済み → レシピ B を上書き）
+    let mut pre_edit = Graph::new_single();
+    pre_edit
+        .push_linear("adjust.exposure", 1, json!({ "ev": 0.5 }), 0)
+        .unwrap();
+    overwrite(&env, items[0].0, pre_edit.clone());
+    let pre_comp = precheck_of(
+        &env,
+        RecipeSource::Recipe(recipe_b),
+        &[items[0].0],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(pre_comp.composed, vec![items[0].0]);
+    let rec_comp = env.run(recipe_b, &[items[0].0], BatchMode::Overwrite);
+    assert_done(&rec_comp);
+    let combined = kura_engine::doc::compose(&pre_edit, &graph_b).unwrap();
+    assert_eq!(
+        head(&env.lib, items[0].0).hash,
+        editor_save_hash(items[0].3, &combined),
+        "編集済みアイテムへの継ぎ足しが E4 違反"
+    );
+
+    // 5. 自動補正のアイテム別解析検証（明暗・色かぶりの異なる 2 枚でそれぞれ固有の解析結果が当たる）
+    use kura_engine::analysis::AnalysisOutput as _;
+    use kura_engine::analysis::image::histogram::HistogramOutput;
+    use kura_engine::ops::adjust::auto_levels::auto_levels_params;
+    use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
+    let engine = kura_engine::Engine::new().unwrap();
+    let hist_of = |bytes: &[u8]| {
+        let v = decode_pinned(bytes, "png");
+        let req = kura_engine::analysis::AnalysisRequest {
+            id: "image.histogram".into(),
+            v: None,
+            params: json!({}),
+        };
+        let res = engine.analyze_dyn(&req, &v, &NoMonitor).unwrap();
+        HistogramOutput::from_canonical(&res.output).unwrap()
+    };
+    let warm_h = hist_of(items[0].3);
+    let cool_h = hist_of(items[1].3);
+    let warm_lvl = auto_levels_params(&warm_h, 0.5, false);
+    let cool_lvl = auto_levels_params(&cool_h, 0.5, false);
+    assert_ne!(
+        warm_lvl, cool_lvl,
+        "auto_levels が異なる画像で同じ解析結果になりました"
+    );
+    let warm_wb = auto_white_balance_params(&warm_h, 100.0);
+    let cool_wb = auto_white_balance_params(&cool_h, 100.0);
+    assert_ne!(
+        warm_wb, cool_wb,
+        "auto_white_balance が異なる画像で同じ解析結果になりました"
+    );
+    // 同じ自動補正レシピを 2 枚へ一括適用すると、それぞれの解析結果が独立に効く
+    let auto_env = BatchEnv::new();
+    let (w_item, _) = add_item(&auto_env.lib, items[0].3, "png", "auto暖");
+    let (c_item, _) = add_item(&auto_env.lib, items[1].3, "png", "auto寒");
+    let auto_graph = doc(
+        &[
+            (
+                "adjust.auto_levels",
+                json!({ "clip": 0.5, "perChannel": false }),
+            ),
+            ("adjust.auto_white_balance", json!({ "amount": 100 })),
+        ],
+        None,
+    );
+    let auto_rec = auto_env.recipe("自動補正", &auto_graph, Vec::new());
+    assert_done(&auto_env.run(auto_rec, &[w_item, c_item], BatchMode::Overwrite));
+    assert_eq!(
+        head(&auto_env.lib, w_item).hash,
+        editor_save_hash(items[0].3, &auto_graph)
+    );
+    assert_eq!(
+        head(&auto_env.lib, c_item).hash,
+        editor_save_hash(items[1].3, &auto_graph)
+    );
+    assert_consistent(&auto_env.lib);
+    // 暖側の静的解を寒側に当てた結果とは異なる（寒側固有の解析が効いている証拠）
+    let warm_static = doc(
+        &[("adjust.levels", serde_json::to_value(&warm_lvl).unwrap())],
+        None,
+    );
+    let cool_auto_lvl = doc(
+        &[(
+            "adjust.auto_levels",
+            json!({ "clip": 0.5, "perChannel": false }),
+        )],
+        None,
+    );
+    assert_ne!(
+        editor_save_hash(items[1].3, &warm_static),
+        editor_save_hash(items[1].3, &cool_auto_lvl),
+        "auto_levels がアイテムごとに独立に効いていません"
+    );
+
+    // 6. 種つき filter.noise を含むレシピ A のスレッド数非依存決定性（1 スレッド vs 4 スレッド）
+    let env_1t = BatchEnv::with_runtime(None, Some(1));
+    let env_4t = BatchEnv::with_runtime(None, Some(4));
+    let (id_1t, _) = add_item(&env_1t.lib, items[0].3, "png", "1t");
+    let (id_4t, _) = add_item(&env_4t.lib, items[0].3, "png", "4t");
+    let r_1t = env_1t.recipe("A", &graph_a, Vec::new());
+    let r_4t = env_4t.recipe("A", &graph_a, Vec::new());
+    assert_done(&env_1t.run(r_1t, &[id_1t], BatchMode::Overwrite));
+    assert_done(&env_4t.run(r_4t, &[id_4t], BatchMode::Overwrite));
+    assert_eq!(
+        head(&env_1t.lib, id_1t).hash,
+        head(&env_4t.lib, id_4t).hash,
+        "種つき filter.noise の結果がスレッド数（1 vs 4）で異なりました"
+    );
+    assert_consistent(&env.lib);
+    assert_consistent(&env_1t.lib);
+    assert_consistent(&env_4t.lib);
+}
+
+/// C6（M19 段 8。docs/editing.md §19.8・ADR-195）：
+/// 1. `filter.gaussian_blur(σ=250)`・`filter.unsharp_mask(r=250)`・`image.rotate(15°, expand, lanczos3)` の
+///    `precheck.memory_peak` に各 `Op::work_bytes` が確実に加算される。
+/// 2. 狭いメモリ予算で軽量 `adjust.exposure` は成功見込み、大作業領域操作は `TooLarge` 失敗見込みと予測され、
+///    実際の一括実行結果（`outcomes == predicted`）と完全一致する。
+/// 3. `Gray8 → Rgb8` の形式拡張が `disk.new_bytes` の 3 倍見積もりに反映され、`Rgb8` への `rotate(keep)`＋JPEG 保存で
+///    `Loss::Alpha` が事前警告される（`rotate(crop)`＋JPEG では `Loss::Alpha` が出ず保存できる）。
+/// 4. `auto_levels`・`auto_white_balance` が音声・アニメーション（`Frames`）に対して `NotApplicable` スキップと予測し、
+///    実結果と一致する。
+#[test]
+fn c6_m19_precheck_work_bytes_format_widening_and_skips() {
+    // 1. work_bytes の加算確認（320×240 Rgb8）
+    let big_png = gradient_png(320, 240, PixelFormat::Rgb8, [0, 0, 0], None);
+    let probe = BatchEnv::with_runtime(None, Some(2));
+    let (img_id, _) = add_item(&probe.lib, &big_png, "png", "大画像");
+
+    let g_exp = doc(&[("adjust.exposure", json!({ "ev": 0.5 }))], None);
+    let g_blur = doc(
+        &[("filter.gaussian_blur", json!({ "radius": 250.0 }))],
+        None,
+    );
+    let g_usm = doc(
+        &[(
+            "filter.unsharp_mask",
+            json!({ "amount": 150.0, "radius": 250.0, "threshold": 0 }),
+        )],
+        None,
+    );
+    let g_rot_exp = doc(
+        &[(
+            "image.rotate",
+            json!({ "angle": 15.0, "canvas": "expand", "filter": "lanczos3" }),
+        )],
+        None,
+    );
+    let g_rot_exp_nearest = doc(
+        &[(
+            "image.rotate",
+            json!({ "angle": 15.0, "canvas": "expand", "filter": "nearest" }),
+        )],
+        None,
+    );
+    let g_rot_crop = doc(
+        &[(
+            "image.rotate",
+            json!({ "angle": 15.0, "canvas": "crop", "filter": "lanczos3" }),
+        )],
+        None,
+    );
+
+    let r_exp = probe.recipe("露光", &g_exp, Vec::new());
+    let r_blur = probe.recipe("ぼかし250", &g_blur, Vec::new());
+    let r_usm = probe.recipe("シャープ250", &g_usm, Vec::new());
+    let r_rot = probe.recipe("回転expand", &g_rot_exp, Vec::new());
+    let r_rot_nearest = probe.recipe("回転expand_nearest", &g_rot_exp_nearest, Vec::new());
+    let r_rot_crop = probe.recipe("回転crop", &g_rot_crop, Vec::new());
+
+    let p_exp = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_exp),
+        &[img_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_blur = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_blur),
+        &[img_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_usm = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_usm),
+        &[img_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_rot = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_rot),
+        &[img_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_rot_nearest = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_rot_nearest),
+        &[img_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_rot_crop = precheck_of(
+        &probe,
+        RecipeSource::Recipe(r_rot_crop),
+        &[img_id],
+        BatchMode::Overwrite,
+        false,
+    );
+
+    assert!(
+        p_blur.memory_peak > p_exp.memory_peak,
+        "gaussian_blur(250) の work_bytes が見積もりに載っていません: blur={} vs exp={}",
+        p_blur.memory_peak,
+        p_exp.memory_peak
+    );
+    assert!(
+        p_usm.memory_peak > p_exp.memory_peak,
+        "unsharp_mask(250) の work_bytes が見積もりに載っていません: usm={} vs exp={}",
+        p_usm.memory_peak,
+        p_exp.memory_peak
+    );
+    assert!(
+        p_rot.memory_peak > p_rot_nearest.memory_peak,
+        "rotate(expand, lanczos3) の work_bytes が同一出力サイズの nearest より大きくありません: lanczos3={} vs nearest={}",
+        p_rot.memory_peak,
+        p_rot_nearest.memory_peak
+    );
+    assert!(
+        p_rot_crop.memory_peak > p_exp.memory_peak,
+        "出力が縮小する rotate(crop, lanczos3) でも Rotate::work_bytes が見積もりに載っていません: rot_crop={} vs exp={}",
+        p_rot_crop.memory_peak,
+        p_exp.memory_peak
+    );
+
+    // 2. 狭い予算で exposure は成功見込み、大作業領域 3 操作は TooLarge 予測＆実結果一致
+    let min_heavy = p_blur
+        .memory_peak
+        .min(p_usm.memory_peak)
+        .min(p_rot.memory_peak);
+    assert!(
+        min_heavy > p_exp.memory_peak + 1024,
+        "重い操作 ({min_heavy}) と軽量操作 ({}) の差が小さすぎます",
+        p_exp.memory_peak
+    );
+    let tight_budget = p_exp.memory_peak + (min_heavy - p_exp.memory_peak) / 2;
+    let tight = BatchEnv::with_runtime(Some(tight_budget), Some(2));
+    let (tight_img, _) = add_item(&tight.lib, &big_png, "png", "予算確認");
+    let tr_exp = tight.recipe("露光", &g_exp, Vec::new());
+    let tr_blur = tight.recipe("ぼかし250", &g_blur, Vec::new());
+    let tr_usm = tight.recipe("シャープ250", &g_usm, Vec::new());
+    let tr_rot = tight.recipe("回転expand", &g_rot_exp, Vec::new());
+
+    for (name, rec, expect_too_large) in [
+        ("exposure", tr_exp, false),
+        ("blur250", tr_blur, true),
+        ("usm250", tr_usm, true),
+        ("rotate_expand", tr_rot, true),
+    ] {
+        let p = precheck_of(
+            &tight,
+            RecipeSource::Recipe(rec),
+            &[tight_img],
+            BatchMode::Overwrite,
+            false,
+        );
+        if expect_too_large {
+            assert!(
+                p.apply.is_empty(),
+                "{name}: 予算超過なのに apply 扱い {p:#?}"
+            );
+            assert_eq!(
+                p.skips.len(),
+                1,
+                "{name}: TooLarge スキップが 1 件ではありません {p:#?}"
+            );
+            assert_eq!(
+                (p.skips[0].state.as_str(), p.skips[0].code.as_str()),
+                ("failed", "TooLarge"),
+                "{name}: {p:#?}"
+            );
+        } else {
+            assert_eq!(p.apply, vec![tight_img], "{name}: {p:#?}");
+            assert!(p.skips.is_empty(), "{name}: {p:#?}");
+        }
+        let job = tight.run(rec, &[tight_img], BatchMode::Overwrite);
+        assert_done(&job);
+        assert_eq!(
+            outcomes(&tight, job.id),
+            predicted(&p),
+            "{name}: 事前チェックの見込みと実結果が一致しません"
+        );
+    }
+
+    // 3. Gray8 → Rgb8 形式拡張のディスク見積もり 3 倍反映と、Rgb8 + rotate(keep/crop) + JPEG の Loss::Alpha
+    let env = BatchEnv::new();
+    let gray_bytes = gradient_png(64, 64, PixelFormat::Gray8, [0, 0, 0], None);
+    let rgb_bytes = gradient_png(64, 64, PixelFormat::Rgb8, [0, 0, 0], None);
+    let (gray_id, _) = add_item(&env.lib, &gray_bytes, "png", "グレー");
+    let (rgb_id, _) = add_item(&env.lib, &rgb_bytes, "png", "RGB");
+
+    let r_gray_keep = env.recipe("露光", &g_exp, Vec::new());
+    let r_gray_widen = env.recipe(
+        "HSL 着色",
+        &doc(
+            &[(
+                "adjust.hsl",
+                json!({ "mode": "colorize", "colorHue": 210.0, "colorSaturation": 45.0 }),
+            )],
+            None,
+        ),
+        Vec::new(),
+    );
+    let p_keep = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_gray_keep),
+        &[gray_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    let p_widen = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_gray_widen),
+        &[gray_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(
+        p_widen.disk.new_bytes,
+        p_keep.disk.new_bytes * 3,
+        "Gray8 → Rgb8 の 3 倍ディスク見積もりが反映されていません: widen={} vs keep={}",
+        p_widen.disk.new_bytes,
+        p_keep.disk.new_bytes
+    );
+
+    let r_rot_keep_jpg = env.recipe(
+        "回転keep JPEG",
+        &doc(
+            &[(
+                "image.rotate",
+                json!({ "angle": 15.0, "canvas": "keep", "filter": "lanczos3" }),
+            )],
+            Some("jpeg"),
+        ),
+        Vec::new(),
+    );
+    let p_keep_jpg = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_rot_keep_jpg),
+        &[rgb_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(
+        p_keep_jpg
+            .losses
+            .iter()
+            .any(|l| l.loss == Loss::Alpha && l.items == vec![rgb_id]),
+        "rotate(keep)+JPEG で Rgb8→Rgba8 による Loss::Alpha が出ていません: {p_keep_jpg:#?}"
+    );
+    let job_keep_jpg = env.run(r_rot_keep_jpg, &[rgb_id], BatchMode::Overwrite);
+    assert_eq!(
+        outcomes(&env, job_keep_jpg.id)[&rgb_id],
+        ("failed".into(), Some("Unsupported".into()))
+    );
+
+    let r_rot_crop_jpg = env.recipe(
+        "回転crop JPEG",
+        &doc(
+            &[(
+                "image.rotate",
+                json!({ "angle": 15.0, "canvas": "crop", "filter": "lanczos3" }),
+            )],
+            Some("jpeg"),
+        ),
+        Vec::new(),
+    );
+    let p_crop_jpg = precheck_of(
+        &env,
+        RecipeSource::Recipe(r_rot_crop_jpg),
+        &[rgb_id],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(
+        p_crop_jpg.losses.iter().all(|l| l.loss != Loss::Alpha),
+        "rotate(crop)+JPEG に不要な Loss::Alpha が出ています: {p_crop_jpg:#?}"
+    );
+    let job_crop_jpg = env.run(r_rot_crop_jpg, &[rgb_id], BatchMode::Overwrite);
+    assert_eq!(env.rows(job_crop_jpg.id)[0].1, "saved");
+
+    // 4. auto_levels / auto_white_balance の Audio・Frames に対する NotApplicable スキップ予測と一致
+    let (still, _) = env.png(41);
+    let anim = anim_gif(&env);
+    let wav = noise_file(&CodecSet::pinned(), "wav", 2, 4_000, 42);
+    let (sound, _) = add_audio(&env.lib, &wav, "wav", "音声");
+    let mix = [still, anim, sound];
+
+    for (name, g) in [
+        (
+            "auto_levels",
+            doc(
+                &[(
+                    "adjust.auto_levels",
+                    json!({ "clip": 0.5, "perChannel": false }),
+                )],
+                None,
+            ),
+        ),
+        (
+            "auto_white_balance",
+            doc(
+                &[("adjust.auto_white_balance", json!({ "amount": 80 }))],
+                None,
+            ),
+        ),
+    ] {
+        let rec = env.recipe(name, &g, Vec::new());
+        let p = precheck_of(
+            &env,
+            RecipeSource::Recipe(rec),
+            &mix,
+            BatchMode::Overwrite,
+            false,
+        );
+        assert_eq!(p.apply, vec![still], "{name}: {p:#?}");
+        let skipped: BTreeMap<i64, (String, Option<String>)> = predicted(&p);
+        assert_eq!(
+            skipped[&anim],
+            ("skipped".into(), Some("NotApplicable".into())),
+            "{name}: Frames が NotApplicable になりません"
+        );
+        assert_eq!(
+            skipped[&sound],
+            ("skipped".into(), Some("NotApplicable".into())),
+            "{name}: Audio が NotApplicable になりません"
+        );
+        let job = env.run(rec, &mix, BatchMode::Overwrite);
+        assert_done(&job);
+        assert_eq!(
+            outcomes(&env, job.id),
+            skipped,
+            "{name}: 事前チェックと実結果が一致しません"
+        );
+    }
+
+    assert_consistent(&probe.lib);
+    assert_consistent(&tight.lib);
     assert_consistent(&env.lib);
 }

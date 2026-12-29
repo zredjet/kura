@@ -417,6 +417,62 @@ impl Raster {
         })
     }
 
+    /// 計算済みのタイル群（`(tx, ty, バイト列)`。重複不可、範囲内かつ長さ一致）から値を作る。
+    /// 含まれないタイルは `base` のタイルか無効なタイルにする（全体の描画にも範囲の描画にも使える）。
+    pub fn from_ready_tiles(
+        w: u32,
+        h: u32,
+        fmt: PixelFormat,
+        palette: Option<Palette>,
+        base: Option<&Raster>,
+        made: Vec<(u32, u32, Vec<u8>)>,
+    ) -> Result<Self, EngineError> {
+        Self::check_header(w, h, fmt, palette.as_ref())?;
+        let palette = palette.map(Arc::new);
+        if let Some(b) = base
+            && (b.w != w || b.h != h || b.fmt != fmt || b.palette != palette)
+        {
+            return Err(EngineError::Internal(
+                "範囲の描画の前の値の大きさ・形式・パレットが違います".into(),
+            ));
+        }
+        let (tx_n, ty_n) = Self::tiles_of(w, h);
+        let count = tx_n as usize * ty_n as usize;
+        let bpp = fmt.bytes_per_pixel();
+        let mut slots: Vec<Option<Arc<Vec<u8>>>> = Vec::new();
+        slots
+            .try_reserve_exact(count)
+            .map_err(|_| EngineError::Limit(format!("{count} タイル分の領域を確保できません")))?;
+        slots.resize(count, None);
+        for (tx, ty, buf) in made {
+            if tx >= tx_n || ty >= ty_n {
+                return Err(EngineError::Internal("タイルの位置が範囲の外です".into()));
+            }
+            let rect = tile_rect(w, h, tx, ty);
+            let want = rect.w as usize * rect.h as usize * bpp;
+            if buf.len() != want {
+                return Err(EngineError::Internal(
+                    "タイルのバイト数が大きさと合いません".into(),
+                ));
+            }
+            if let Some(p) = &palette
+                && buf.iter().any(|b| usize::from(*b) >= p.colors.len())
+            {
+                return Err(EngineError::Internal(
+                    "パレットにない番号の画素があります".into(),
+                ));
+            }
+            let idx = (ty * tx_n + tx) as usize;
+            if slots[idx].is_some() {
+                return Err(EngineError::Internal("同じタイルが重複しています".into()));
+            }
+            slots[idx] = Some(Arc::new(buf));
+        }
+        Self::assemble(w, h, fmt, palette, tx_n, base, |tx, ty| {
+            slots[(ty * tx_n + tx) as usize].take()
+        })
+    }
+
     /// 範囲の描画（段 10）：`pick` のタイルは `src`（中身をそのまま使う操作の入力）のタイルを共有し、ほかは `base`（大きさ・
     /// 形式が同じ前の値）のタイルか無効なタイルにする。パレットは `src` のもの。`src` の選んだタイルが無効なら `Internal`。
     pub fn splice(src: &Raster, pick: &Tiles, base: Option<&Raster>) -> Result<Self, EngineError> {

@@ -187,6 +187,66 @@ fn cases(engine: &Engine) -> Vec<(Arc<dyn DynOp>, String, serde_json::Value, Inp
                 seed: 18,
             },
         ),
+        (
+            "filter.gaussian_blur",
+            json!({ "radius": 40.0 }),
+            noise(513, 300, PixelFormat::Rgba8, 21),
+        ),
+        (
+            "filter.gaussian_blur",
+            json!({ "radius": 2.5 }),
+            noise(257, 1, PixelFormat::Gray8, 22),
+        ),
+        (
+            "filter.gaussian_blur",
+            json!({ "radius": 1.2 }),
+            noise(1, 1, PixelFormat::Rgb16, 23),
+        ),
+        (
+            "filter.unsharp_mask",
+            json!({ "amount": 180.0, "radius": 40.0, "threshold": 5 }),
+            noise(513, 300, PixelFormat::Rgb8, 24),
+        ),
+        (
+            "filter.vignette",
+            json!({ "amount": -70.0, "midpoint": 45.0, "roundness": -60.0, "feather": 60.0 }),
+            noise(513, 300, PixelFormat::Rgba8, 25),
+        ),
+        (
+            "filter.noise",
+            json!({ "amount": 25.0, "monochrome": false }),
+            noise(513, 300, PixelFormat::Gray8, 26),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 17.5, "canvas": "crop", "filter": "lanczos3" }),
+            noise(513, 300, PixelFormat::Rgba8, 27),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": -23.0, "canvas": "keep", "filter": "bilinear" }),
+            noise(513, 300, PixelFormat::Rgb16, 28),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 31.25, "canvas": "expand", "filter": "lanczos3" }),
+            noise(300, 260, PixelFormat::GrayA8, 29),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 12.0, "canvas": "crop", "filter": "nearest", "size": { "w": 600, "h": 400 } }),
+            noise(16, 12, PixelFormat::Rgb8, 30),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 90.0, "canvas": "crop", "filter": "lanczos3", "size": { "w": 600, "h": 400 } }),
+            noise(300, 200, PixelFormat::Rgba8, 31),
+        ),
+        (
+            "image.rotate",
+            json!({ "angle": 45.0, "canvas": "expand", "filter": "lanczos3" }),
+            noise(1, 1, PixelFormat::Gray8, 32),
+        ),
     ];
     for (id, params, make) in extra {
         let v = engine.registry().current_version(id).unwrap();
@@ -208,10 +268,11 @@ fn region_pixels(
     input: &Value,
     tiles: &FrameTiles,
     base: Option<&Value>,
+    seed: u64,
 ) -> Result<Vec<Raster>, EngineError> {
     let p = op.parse(params).unwrap();
     let limits = Limits::default();
-    let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
+    let mut cx = ApplyCx::new(&NoMonitor, &limits, seed, kura_engine::doc::RULES);
     let lifted = op.signature().lift == Lift::PerFrame && matches!(input, Value::Frames(_));
     if !lifted {
         let applied = op
@@ -354,7 +415,8 @@ fn reach_is_sound() {
                 let tiles = tiles_in(&full, &out_area, TILE);
                 let need_t = reach.backward(&tiles_area(&full, &tiles).expand(&full.shape()));
                 let partial = only_tiles(&input, &need_t).unwrap();
-                let got = region_pixels(op.as_ref(), &params, &partial, &tiles, None)
+                let seed = determinism::seed(g.nodes[0].seed, &source.0, op.id());
+                let got = region_pixels(op.as_ref(), &params, &partial, &tiles, None, seed)
                     .unwrap_or_else(|e| panic!("{} {name}: 範囲の描画が失敗: {e}", op.id()));
                 assert!(
                     !holes_read(&partial),
@@ -465,9 +527,9 @@ fn region_equals_full_crop() {
             pool.install(|| {
                 // 1 スレッドは 4 通りすべて、3・16 スレッドは市松だけ（debug のビルドで数秒に収める）
                 for (what, tiles) in sets.iter().filter(|(w, _)| *threads == 1 || *w == "市松") {
-                    let got = region_pixels(op.as_ref(), &params, &input, tiles, None).unwrap();
+                    let got = region_pixels(op.as_ref(), &params, &input, tiles, None, 0).unwrap();
                     let with_base = base_value.as_ref().map(|b| {
-                        region_pixels(op.as_ref(), &params, &input, tiles, Some(b)).unwrap()
+                        region_pixels(op.as_ref(), &params, &input, tiles, Some(b), 0).unwrap()
                     });
                     let base_px: Option<Vec<Raster>> = base_value.as_ref().map(|b| {
                         frames_of(b)
@@ -1344,6 +1406,22 @@ fn region_declarations_match_the_implementation() {
     assert_eq!(
         with.into_iter().collect::<Vec<_>>(),
         [
+            "adjust.channel_mixer",
+            "adjust.color_balance",
+            "adjust.curves",
+            "adjust.exposure",
+            "adjust.hsl",
+            "adjust.invert",
+            "adjust.levels",
+            "adjust.posterize",
+            "adjust.threshold",
+            "adjust.tone",
+            "adjust.vibrance",
+            "adjust.white_balance",
+            "filter.gaussian_blur",
+            "filter.noise",
+            "filter.unsharp_mask",
+            "filter.vignette",
             "image.canvas",
             "image.convert",
             "image.crop",
@@ -1351,6 +1429,7 @@ fn region_declarations_match_the_implementation() {
             "image.flip",
             "image.pad",
             "image.resize",
+            "image.rotate",
             "image.rotate90",
             "meta.anchor_pivot",
             "meta.set_grid",

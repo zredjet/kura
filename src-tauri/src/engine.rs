@@ -33,6 +33,10 @@ impl EngineFactory for MacEngineFactory {
     fn durability(&self) -> std::sync::Arc<dyn kura_core::edit::Durability> {
         std::sync::Arc::new(kura_mac::MacDurability)
     }
+
+    fn horizon_detector(&self) -> Option<std::sync::Arc<dyn kura_core::edit::HorizonDetector>> {
+        Some(std::sync::Arc::new(kura_mac::MacHorizonDetector))
+    }
 }
 
 #[cfg(test)]

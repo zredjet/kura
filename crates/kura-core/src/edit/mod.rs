@@ -36,6 +36,7 @@ pub use runtime::{EngineRuntime, RuntimeConfig, pool_sizes};
 pub use save::{Base, EditHandler, SaveAction, SaveRequest, start_save};
 pub use services::{
     CodecSet, Durability, ENGINE_WORK_DIR, EngineFactory, EngineServices, FullSync,
+    HorizonDetector, HorizonSuggestion,
 };
 
 use kura_engine::EngineError;

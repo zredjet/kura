@@ -94,6 +94,67 @@ export function moveSteps(order: readonly number[], node: number, delta: number)
   return [commitStep({ type: 'moveNode', node, to })];
 }
 
+/** ノードを指定インデックス `to` へ 1 手で動かす（ドラッグ並べ替え用。M7）。 */
+export function moveToSteps(order: readonly number[], node: number, to: number): EditStepDto[] {
+  const from = order.indexOf(node);
+  if (from < 0 || to < 0 || to >= order.length || to === from) return [];
+  return [commitStep({ type: 'moveNode', node, to })];
+}
+
+/** ノードの引数を既定値へ 1 手で戻す（M19 段 7）。 */
+export function resetNodeSteps(node: number, params: Record<string, JsonValue>): EditStepDto[] {
+  return [commitStep({ type: 'setParams', node, params })];
+}
+
+/** プリセット（レシピ）を指定位置 `at` へ 1 手で足す（M19 段 7）。 */
+export function applyPresetSteps(recipeId: number, at: number): EditStepDto[] {
+  return [{ type: 'applyPreset', recipeId, at }];
+}
+
+/** ホワイトバランスのグレー点スポイトを 1 手で送る（M19 段 7）。 */
+export function whiteBalancePickSteps(
+  node: number,
+  frame: number,
+  x: number,
+  y: number,
+  inNodeSpace: boolean,
+): EditStepDto[] {
+  return [{ type: 'whiteBalancePick', node, frame, x, y, inNodeSpace }];
+}
+
+// ===== 進行中のパラメータドラッグの統一キャンセル口（M19 段 7） =====
+
+/** スライダー・カーブ・レベル等の進行中ドラッグを中断する関数。 */
+let activeDragCancel: (() => void) | null = null;
+
+/** 進行中のパラメータドラッグを登録する（既に別ドラッグがあれば先に安全キャンセルする）。 */
+export function registerParamDrag(cancel: () => void): void {
+  if (activeDragCancel && activeDragCancel !== cancel) activeDragCancel();
+  activeDragCancel = cancel;
+}
+
+/** 登録済みのドラッグ解除口を外す（自分が登録した口だけ）。 */
+export function unregisterParamDrag(cancel: () => void): void {
+  if (activeDragCancel === cancel) activeDragCancel = null;
+}
+
+/** いまパラメータドラッグが進行中か（比較ホールドキーの競合防止用）。 */
+export function isParamDragging(): boolean {
+  return activeDragCancel !== null;
+}
+
+/**
+ * パラメータドラッグの途中ならやめる（esc。仮の値を捨て、後続の release / seal を抑止する）。
+ * やめたら true（`editorKeys.ts` の esc 先頭が呼ぶ）。
+ */
+export function cancelParamDrag(): boolean {
+  const fn = activeDragCancel;
+  if (!fn) return false;
+  activeDragCancel = null;
+  fn();
+  return true;
+}
+
 /** 操作を `at` 番目に足す。 */
 export function addSteps(
   at: number,

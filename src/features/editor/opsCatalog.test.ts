@@ -8,7 +8,12 @@ import {
   makeMargin,
   readCanvasLength,
   readMargin,
+  readLevels,
+  levelsRange,
+  readMixerRow,
+  mixerRange,
   addableOps,
+  changesGeometry,
   controlFor,
   defaultParams,
   hasLaterPaint,
@@ -16,6 +21,7 @@ import {
   isParamVisible,
   makeColor,
   makeLength,
+  numberRange,
   opCategory,
   editableSpec,
   opSpec,
@@ -67,6 +73,75 @@ describe('引数の欄の種類', () => {
     expect(controlFor(param('audio.compress', 'sidechain'))).toBe('count');
   });
 
+  it('調整（M19 段 1）：レベルは 5 つの数の欄（ない項目は既定値）、カーブは点の数、露出は EV', () => {
+    const master = param('adjust.levels', 'master');
+    expect(controlFor(master)).toBe('levels');
+    expect(readLevels({ inWhite: 0.6 }, master.default)).toEqual({
+      inBlack: 0,
+      inWhite: 0.6,
+      gamma: 1,
+      outBlack: 0,
+      outWhite: 1,
+    });
+    expect(readLevels(null, null).gamma).toBe(1);
+    expect(levelsRange('gamma')).toEqual({ min: 0.1, max: 10, step: 0.01 });
+    expect(levelsRange('inBlack').max).toBe(1);
+    expect(valueSummary('adjust.levels', master, { inBlack: 0.1, gamma: 1.5 })).toBe(
+      t.levelsSummary('0.1', '1', '1.5'),
+    );
+    const curve = param('adjust.curves', 'red');
+    expect(controlFor(curve)).toBe('count');
+    expect(
+      valueSummary('adjust.curves', curve, [
+        [0, 0],
+        [0.5, 0.7],
+        [1, 1],
+      ]),
+    ).toBe(t.pointCount('3'));
+    expect(valueSummary('adjust.exposure', param('adjust.exposure', 'ev'), 1.5)).toBe('1.5 EV');
+  });
+
+  it('色の調整（M19 段 2）：ミキサーの行は 4 つの % の欄（ない項目は既定値）、モードで出す引数が変わる', () => {
+    const red = param('adjust.channel_mixer', 'red');
+    expect(controlFor(red)).toBe('mixerRow');
+    expect(readMixerRow({ g: 30 }, red.default)).toEqual({ r: 100, g: 30, b: 0, constant: 0 });
+    expect(readMixerRow(null, null)).toEqual({ r: 0, g: 0, b: 0, constant: 0 });
+    expect(mixerRange('r')).toEqual({ min: -200, max: 200, step: 1 });
+    expect(mixerRange('constant').max).toBe(100);
+    expect(valueSummary('adjust.channel_mixer', red, { r: 80, g: 20, b: 0, constant: -5 })).toBe(
+      t.mixerSummary('80', '20', '0', '-5'),
+    );
+    const keys = (op: string, mode: string) =>
+      visibleParams(spec(op), { mode }).basic.map((p) => p.key);
+    expect(keys('adjust.channel_mixer', 'color')).toEqual(['mode', 'red', 'green', 'blue']);
+    expect(keys('adjust.channel_mixer', 'monochrome')).toEqual(['mode', 'gray']);
+    expect(keys('adjust.hsl', 'adjust')).toEqual(['mode', 'hue', 'saturation', 'lightness']);
+    expect(keys('adjust.hsl', 'colorize')).toEqual([
+      'mode',
+      'colorHue',
+      'colorSaturation',
+      'lightness',
+    ]);
+    expect(valueSummary('adjust.hsl', param('adjust.hsl', 'hue'), 30)).toBe('30 °');
+    expect(opCategory('adjust.white_balance')).toBe('adjust');
+  });
+
+  it('自動補正（M19 段 5）：auto_levels・auto_white_balance が調整分類とカタログに載り文言がある', () => {
+    expect(opCategory('adjust.auto_levels')).toBe('adjust');
+    expect(opCategory('adjust.auto_white_balance')).toBe('adjust');
+    expect(controlFor(param('adjust.auto_levels', 'clip'))).toBe('number');
+    expect(controlFor(param('adjust.auto_levels', 'perChannel'))).toBe('switch');
+    expect(controlFor(param('adjust.auto_white_balance', 'amount'))).toBe('number');
+    expect(valueSummary('adjust.auto_levels', param('adjust.auto_levels', 'clip'), 0.1)).toBe(
+      '0.1 %',
+    );
+    expect(
+      valueSummary('adjust.auto_white_balance', param('adjust.auto_white_balance', 'amount'), 100),
+    ).toBe('100 %');
+    expect(t.ops['adjust.auto_levels']?.name).toBe('自動レベル補正');
+    expect(t.ops['adjust.auto_white_balance']?.name).toBe('自動ホワイトバランス');
+  });
+
   it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {
     const ratio = param('audio.compress', 'ratio');
     expect(controlFor(ratio)).toBe('compressionRatio');
@@ -116,14 +191,57 @@ describe('表示の条件', () => {
     expect(isParamVisible(param('image.convert', 'format'), {}, convert.schema.params)).toBe(true);
   });
 
-  it('カタログの表示の条件は、どれも同じ操作の列挙の引数を指す', () => {
+  it('カタログの表示の条件は、どれも同じ操作の列挙の引数を指し、hidden は条件を持たず条件先にもされない', () => {
     for (const op of EDIT_CATALOG) {
       for (const p of op.schema.params) {
+        if (p.hidden) {
+          expect(p.visible, `${op.id}.${p.key}`).toBeNull();
+        }
         if (!p.visible) continue;
         const target = op.schema.params.find((x) => x.key === p.visible?.key);
         expect(target?.kind.type, `${op.id}.${p.key}`).toBe('enum');
+        expect(target?.hidden, `${op.id}.${p.key}`).toBe(false);
       }
     }
+  });
+
+  it('任意の角度の回転（M19 段 4）：size は hidden で画面にも要約にも出ず、angle はスライダー付きの角度', () => {
+    const rot = spec('image.rotate');
+    expect(opCategory('image.rotate')).toBe('geometry');
+    expect(changesGeometry('image.rotate')).toBe(true);
+    const angle = param('image.rotate', 'angle');
+    expect(controlFor(angle)).toBe('number');
+    expect(numberRange(angle)).toEqual({
+      min: -180,
+      max: 180,
+      step: 0.01,
+      slider: true,
+      integer: false,
+    });
+    expect(controlFor(param('image.rotate', 'canvas'))).toBe('segmented');
+    expect(controlFor(param('image.rotate', 'filter'))).toBe('segmented');
+    const size = param('image.rotate', 'size');
+    expect(size.hidden).toBe(true);
+    expect(size.advanced).toBe(true);
+    expect(size.origin).toBe('source');
+    const shown = visibleParams(rot, {
+      angle: 12.5,
+      canvas: 'crop',
+      filter: 'lanczos3',
+      size: { w: 400, h: 300 },
+    });
+    expect(shown.basic.map((p) => p.key)).toEqual(['angle', 'canvas', 'filter']);
+    expect(shown.advanced).toEqual([]);
+    expect(
+      summarizeNode(
+        node(8, 'image.rotate', {
+          angle: 12.5,
+          canvas: 'crop',
+          filter: 'lanczos3',
+          size: { w: 400, h: 300 },
+        }),
+      ),
+    ).toBe('12.5 ° · 切り抜く');
   });
 });
 
@@ -137,6 +255,8 @@ describe('足す操作', () => {
     expect(groups.map((g) => g.category)).toEqual([
       'geometry',
       'convert',
+      'adjust',
+      'filter',
       'sprite',
       'paint',
       'meta',
@@ -147,6 +267,8 @@ describe('足す操作', () => {
     expect(opCategory('audio.gain')).toBe('audioSignal');
     expect(opCategory('audio.resample')).toBe('audioSignal');
     expect(opCategory('image.rotate90')).toBe('geometry');
+    expect(opCategory('adjust.levels')).toBe('adjust');
+    expect(opCategory('filter.gaussian_blur')).toBe('filter');
   });
 
   it('相対の指定の操作（余白・キャンバスを合わせる・9 点のピボット）は画像のエディタで足せ、専用の欄で出す（M14 段 7）', () => {

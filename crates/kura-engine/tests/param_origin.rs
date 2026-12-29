@@ -29,6 +29,7 @@ const BOUND: &[(&str, &str, &[BindKind])] = &[
 fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
     match spec.kind {
         ParamKind::Rect
+        | ParamKind::Size
         | ParamKind::FrameRange
         | ParamKind::Strokes
         | ParamKind::PaletteEntries
@@ -37,6 +38,8 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         ParamKind::Point if FREE_POINTS.contains(&(op, spec.key)) => Some(Origin::Free),
         ParamKind::Point => Some(Origin::Source),
         ParamKind::Length | ParamKind::Margin | ParamKind::CanvasLength => Some(Origin::Ratio),
+        // 値の高さ・曲線の点（0〜1 の値どうしの写し）・ミキサーの行（%）は座標でない（M19 段 1・2）
+        ParamKind::Levels | ParamKind::Curve | ParamKind::MixerRow => Some(Origin::Free),
         _ => None,
     }
 }
@@ -123,6 +126,8 @@ fn the_rules_catch_missing_marks() {
     use serde_json::json;
     let rect = spec("rect", ParamKind::Rect, Unit::Px, json!({}));
     assert_eq!(expected_origin("x", &rect), Some(Origin::Source));
+    let size = spec("size", ParamKind::Size, Unit::Px, json!(null));
+    assert_eq!(expected_origin("x", &size), Some(Origin::Source));
     let samples = spec(
         "start",
         ParamKind::Int {

@@ -315,6 +315,7 @@ pub fn frames(
     let icc = if same_icc {
         iccs.first().copied().flatten().cloned()
     } else {
+        // 混在時は ICC を落として sRGB 扱いとするため、Display P3 でも原色が変わる。ここは `is_srgb` のまま維持する（§19.6）
         if iccs
             .iter()
             .flatten()

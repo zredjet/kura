@@ -54,6 +54,31 @@ pub trait EngineFactory: Send + Sync {
     fn durability(&self) -> Arc<dyn Durability> {
         Arc::new(FullSync)
     }
+    /// 画像（不透明 RGBX8）から水平線の補正角（時計回り正の度）を提案する検出器（M19 段 7。kura-mac は Vision）。
+    /// 既定は `None`（OS 非依存テスト・非 macOS ビルド用）。
+    fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
+        None
+    }
+}
+
+/// 水平線検出の提案結果（`image.rotate` の時計回り正の補正角［度］と信頼度 `0.0..=1.0`）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizonSuggestion {
+    /// ノード入力を水平に戻すための回転角（度、`[-180, 180]`、時計回り正）。
+    pub angle_deg: f64,
+    /// 検出器の信頼度（`0.0..=1.0`）。
+    pub confidence: f32,
+}
+
+/// 8 ビット不透明 RGBX8 画素列から水平線の傾き補正角を提案する OS 非依存トレイト（M19 段 7）。
+pub trait HorizonDetector: Send + Sync {
+    /// 行を詰めた `width × height × 4` バイトの RGBX8 から水平線を検出し、見つかれば補正角を返す。
+    fn detect_horizon(
+        &self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> std::result::Result<Option<HorizonSuggestion>, String>;
 }
 
 /// ファイルの耐久の取り方（一括加工。M14 段 4）：1 件ずつは安い同期で置き、まとまりのコミットの前に 1 回だけ区切りの同期を
@@ -99,6 +124,8 @@ pub struct EngineServices {
     lent: Mutex<BTreeMap<String, LentInput>>,
     /// ライブラリの開いている間だけ有効な中止の印（閉じる・切り替えるときに立てる。M13 段 7）。
     closing: CancelFlag,
+    /// 水平線検出器（ファクトリから遅延取得。M19 段 7）。
+    horizon: OnceLock<Option<Arc<dyn HorizonDetector>>>,
     /// テストの割り込み（保存の流れの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証の直し）。
     #[cfg(test)]
     hook: Mutex<Option<crate::edit::save::Hook>>,
@@ -157,9 +184,17 @@ impl EngineServices {
             reservation: Arc::new(Reservation::default()),
             lent: Mutex::new(BTreeMap::new()),
             closing: CancelFlag::default(),
+            horizon: OnceLock::new(),
             #[cfg(test)]
             hook: Mutex::new(None),
         }
+    }
+
+    /// 水平線検出器（環境が提供していなければ `None`）。
+    pub fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
+        self.horizon
+            .get_or_init(|| self.factory.horizon_detector())
+            .clone()
     }
 
     /// ライブラリを閉じる・切り替える：中止の印（[`EngineServices::closing`]）を立てる。試聴の `/pcm` の作業用のファイル作り

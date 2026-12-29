@@ -18,8 +18,10 @@
 import { isReplayed } from '../../../lib/keys';
 import type { EditorKindKeys } from '../editorKeys';
 import { useEditorStore } from '../editorStore';
+import { isParamDragging } from '../paramSend';
 import {
   cancelCrop,
+  cancelWhiteBalancePick,
   confirmCrop,
   editorActualSize,
   editorFit,
@@ -27,7 +29,9 @@ import {
   nudgeCropRect,
   selectTool,
   setTemporaryTool,
+  startCompare,
   stepEditorFrame,
+  stopCompare,
   strokeCancel,
   useImageStore,
 } from './imageStore';
@@ -77,6 +81,65 @@ function meta(e: KeyboardEvent, key: string): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * 比較ホールドキー押下判定（M19 段 7 C8）：
+ * JIS キーボードでは `]` / `}` が `e.code === 'Backslash'` を送るため、`]` / `}` を必ず除外し、
+ * `e.code === 'Backslash'` 単独判定は禁止する。
+ */
+export function isCompareHoldKeyDown(e: KeyboardEvent): boolean {
+  if (e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (e.key === ']' || e.key === '}') return false;
+  return e.key === '\\' || e.key === '¥' || e.key === '|' || e.code === 'IntlYen';
+}
+
+/**
+ * 比較ホールドキー離し判定（M19 段 7 C8）：
+ * `Shift` を先に離してから `\` / `¥` を離しても確実に解除されるよう、比較中のみ `Backslash` も含める。
+ */
+export function isCompareHoldKeyUp(e: KeyboardEvent): boolean {
+  return (
+    e.key === '\\' ||
+    e.key === '¥' ||
+    e.key === '|' ||
+    e.code === 'IntlYen' ||
+    e.code === 'Backslash'
+  );
+}
+
+/**
+ * `isKeyControl` ガードより前で受けるキー（C8）：
+ * スライダー・ボタン・カスタム調整部品上でも `\` / `⇧\` 比較ホールドと、比較中・WB スポイト中の Escape が効く。
+ */
+function preDown(e: KeyboardEvent): boolean {
+  const s = useImageStore.getState();
+  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (s.compare && s.compare.source !== 'wbPick') {
+      stopCompare();
+      return true;
+    }
+    if (s.whiteBalancePick) {
+      cancelWhiteBalancePick();
+      return true;
+    }
+    return false;
+  }
+  if (!isCompareHoldKeyDown(e)) return false;
+  if (isReplayed(e) || isParamDragging()) return false;
+  if (s.crop || s.drawing || s.whiteBalancePick) return false;
+  if (e.repeat) return true;
+  const es = useEditorStore.getState();
+  if (es.phase !== 'open') return false;
+  const beforeOp = e.shiftKey || e.key === '|';
+  if (beforeOp) {
+    if (es.selected === null) return false;
+    void startCompare('beforeOp', 'key');
+    return true;
+  }
+  if (es.doc.order.length === 0) return false;
+  void startCompare('original', 'key');
+  return true;
 }
 
 /** ⌘・⌃ のないキー。 */
@@ -131,9 +194,14 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   }
 }
 
-/** キーを離したとき（押している間だけの道具を戻す）。 */
+/** キーを離したとき（押している間だけの道具・比較表示を戻す）。 */
 function up(e: KeyboardEvent): boolean {
-  const temporary = useImageStore.getState().temporary;
+  const s = useImageStore.getState();
+  if (s.compare?.source === 'key' && isCompareHoldKeyUp(e)) {
+    stopCompare();
+    return true;
+  }
+  const temporary = s.temporary;
   if (e.key === ' ' && temporary === 'hand') {
     setTemporaryTool(null);
     return true;
@@ -148,8 +216,21 @@ function up(e: KeyboardEvent): boolean {
 /** 画像エディタのキー。 */
 export const IMAGE_KEYS: EditorKindKeys = {
   meta,
+  preDown,
   down,
-  escape: () => strokeCancel(),
+  escape: () => {
+    const s = useImageStore.getState();
+    if (s.compare && s.compare.source !== 'wbPick') {
+      stopCompare();
+      return true;
+    }
+    if (cancelWhiteBalancePick()) return true;
+    return strokeCancel();
+  },
   up,
-  reset: () => setTemporaryTool(null),
+  reset: () => {
+    setTemporaryTool(null);
+    const cmp = useImageStore.getState().compare;
+    if (cmp && cmp.source !== 'wbPick') stopCompare();
+  },
 };

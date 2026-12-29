@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::cache::{FingerprintedInput, NodeCache};
+use super::cache::{FingerprintedInput, NodeCache, analysis_fingerprint, needed_for_outputs};
 use super::{Engine, Plan, PlannedNode};
 use crate::budget::{Class, Lease, MemoryBudget};
 use crate::codec::{CodecSet, Decoder, Encoder};
@@ -362,11 +362,12 @@ type Held = BTreeMap<(NodeId, usize), u64>;
 /// （k 段で 3^k 回にならない。M17 段 1）。
 type PresolveMemo = BTreeMap<(NodeId, u64, Vec<(NodeId, usize)>), (u64, Held)>;
 
-/// キャッシュに当たるもの（描かないノードと、量子化した出力の番号）。
+/// キャッシュに当たるもの（描かないノード・量子化した出力の番号・キャッシュにある申告解析）。
 #[derive(Default)]
 struct Hits {
     nodes: BTreeSet<NodeId>,
     outputs: BTreeSet<usize>,
+    analyses: BTreeSet<(NodeId, usize)>,
 }
 
 impl Engine {
@@ -695,11 +696,13 @@ impl Engine {
     }
 
     /// ノードの作業領域：操作の申告（持ち上げたノードはフレームの画像の形で。フレームは順に当てるので 1 フレーム分）を
-    /// 並列の数で足したものと、申告した解析の結果の見積もり。
+    /// 並列の数で足したものと、申告した解析（キャッシュにないもの。形は `need_ports` の等倍形）の結果の見積もり。
     fn node_work(
         &self,
         node: &PlannedNode,
         in_shapes: &[Shape],
+        need_shapes: &[Shape],
+        hits: &Hits,
         tasks: u64,
     ) -> Result<u64, EngineError> {
         let mut ins = in_shapes.to_vec();
@@ -714,9 +717,12 @@ impl Engine {
             .op
             .work_bytes(node.params.as_ref(), &ins, &out)?
             .total(tasks);
-        for need in &node.needs {
+        for (k, need) in node.needs.iter().enumerate() {
+            if hits.analyses.contains(&(node.id, k)) {
+                continue;
+            }
             let a = self.solvable(need)?;
-            let shape = in_shapes.get(need.input).ok_or_else(|| {
+            let shape = need_shapes.get(k).ok_or_else(|| {
                 EngineError::Internal("解析する入力の形がありません".into()).at(node.id)
             })?;
             let estimate = a.estimate(&need.params, shape).map_err(|_| {
@@ -755,6 +761,20 @@ impl Engine {
             PortRef::Input { id } => input_buf.get(id).copied(),
             PortRef::Node { id } => node_buf.get(id).copied(),
         };
+        // 縮小段の計画で region == None のとき（エディタの admit_preview）も、SEAM_NODE ヒット＋解析キャッシュヒットで
+        // 描かれない等倍上流ノードを過大計上しない（render_cached / render_area の実際の走査と一致させる）
+        let needed = if region.is_none()
+            && plan.level != 0
+            && (!hits.nodes.is_empty() || !hits.analyses.is_empty())
+        {
+            Some(needed_for_outputs(
+                plan,
+                &|n| hits.nodes.contains(&n.id),
+                &|n, k| Ok(hits.analyses.contains(&(n.id, k))),
+            )?)
+        } else {
+            None
+        };
         for (i, node) in plan.nodes.iter().enumerate() {
             let in_shapes = node
                 .inputs
@@ -762,23 +782,30 @@ impl Engine {
                 .map(|r| super::lookup(&shapes, &plan.inputs, r))
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| EngineError::Internal("ノードの入力の形がありません".into()))?;
+            let need_shapes = node
+                .need_ports
+                .iter()
+                .map(|r| super::lookup(&shapes, &plan.inputs, r))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| EngineError::Internal("解析する入力の形がありません".into()))?;
             let hit = node.enabled && hits.nodes.contains(&node.id);
+            let skipped = needed.as_ref().is_some_and(|s| !s.contains(&node.id));
             let empty = Held::new();
             let (value, work, presolve, held) = match region {
-                _ if !node.enabled || hit => (0, 0, 0, &empty),
+                _ if !node.enabled || hit || skipped => (0, 0, 0, &empty),
                 Some(rc) if !rc.drawn.contains(&node.id) => (0, 0, 0, &empty),
                 Some(rc) => (
                     rc.bytes
                         .get(&node.id)
                         .copied()
                         .unwrap_or_else(|| node.inferred.shape.value_bytes()),
-                    self.node_work(node, &in_shapes, tasks)?,
+                    self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
                     rc.presolve.get(&node.id).copied().unwrap_or(0),
                     rc.held.get(&node.id).unwrap_or(&empty),
                 ),
                 None => (
                     node.inferred.shape.value_bytes(),
-                    self.node_work(node, &in_shapes, tasks)?,
+                    self.node_work(node, &in_shapes, &need_shapes, hits, tasks)?,
                     0,
                     &empty,
                 ),
@@ -966,6 +993,7 @@ impl Engine {
             pad,
             &audio_ok,
             &|n| hits.nodes.contains(&n.id),
+            &|n, k| Ok(hits.analyses.contains(&(n.id, k))),
         )?;
         let index: BTreeMap<NodeId, &PlannedNode> =
             plan.nodes.iter().map(|n| (n.id, n.as_ref())).collect();
@@ -1017,7 +1045,10 @@ impl Engine {
                 continue;
             };
             for (k, need) in node.needs.iter().enumerate() {
-                let Some(shape) = node.inputs.get(need.input).and_then(|r| shapes.port(r)) else {
+                if hits.analyses.contains(&(*id, k)) {
+                    continue;
+                }
+                let Some(shape) = node.need_ports.get(k).and_then(|r| shapes.port(r)) else {
                     continue;
                 };
                 let bytes = self
@@ -1059,7 +1090,7 @@ impl Engine {
                     let mut extra = 0u64;
                     let mut inner_all = Held::new();
                     for (k, need) in node.needs.iter().enumerate() {
-                        let Some(r) = node.inputs.get(need.input) else {
+                        let Some(r) = node.need_ports.get(k) else {
                             continue;
                         };
                         // 前のノードが解いてある（この描画の表にある）
@@ -1211,6 +1242,11 @@ impl Engine {
             ));
         }
         let fps = self.fingerprints(plan, probe.inputs)?;
+        let input_fps: BTreeMap<InputId, super::cache::Fingerprint> = probe
+            .inputs
+            .iter()
+            .map(|(k, v)| (*k, v.fingerprint))
+            .collect();
         let mut hits = Hits::default();
         for node in plan.nodes.iter().filter(|n| n.enabled) {
             if fps
@@ -1219,6 +1255,14 @@ impl Engine {
                 .is_some_and(|fp| probe.cache.contains(fp))
             {
                 hits.nodes.insert(node.id);
+            }
+            for (k, (need, port)) in node.needs.iter().zip(&node.need_ports).enumerate() {
+                if let Some(port_fp) = super::lookup(&fps.nodes, &input_fps, port) {
+                    let key = analysis_fingerprint(port_fp, need.id, need.v, &need.params)?;
+                    if probe.cache.contains_analysis(&key) {
+                        hits.analyses.insert((node.id, k));
+                    }
+                }
             }
         }
         for (k, ((_, _, _, q), (_, fp))) in plan.outputs.iter().zip(&fps.outputs).enumerate() {

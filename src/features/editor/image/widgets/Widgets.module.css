@@ -1,0 +1,589 @@
+/*
+ * 画像エディタ M19 段 7 の専用部品（ヒストグラム・トーンカーブ・レベル・カラーバランス・チャンネルミキサー・
+ * ホワイトバランス・傾き回転・ポップオーバー）。色・余白・角丸・文字サイズは src/styles/tokens.css の変数のみ使う。
+ */
+
+/* ===== ヒストグラム（右パネル上部固定） ===== */
+
+.histBox {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-lg);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-2);
+}
+
+.histHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+}
+
+.histToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+.histToggle:hover {
+  color: var(--text-primary);
+  background: var(--fill-2);
+}
+
+.histToggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.histBody {
+  position: relative;
+  height: 60px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--stroke-2);
+  overflow: hidden;
+}
+
+.histCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.clipInd {
+  position: absolute;
+  top: var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--scrim);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.clipLeft {
+  left: var(--space-1);
+}
+
+.clipRight {
+  right: var(--space-1);
+}
+
+.clipInd[data-clipped='true'] {
+  color: var(--warning);
+}
+
+.clipDot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+
+/* ===== 共通の部品（小セグメント・タブ・色付きスライダー・アクション行） ===== */
+
+.widget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.seg {
+  display: inline-flex;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-2);
+}
+
+.segFull {
+  display: flex;
+  width: 100%;
+}
+
+.segBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.segFull .segBtn {
+  flex: 1;
+  height: 24px;
+  font-size: var(--text-sm);
+}
+
+.segBtn:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.segBtn[aria-pressed='true'] {
+  background: var(--fill-pressed);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.segBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.editedDot {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex: none;
+}
+
+.chSwatch {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  flex: none;
+}
+
+.chRed {
+  background: var(--hist-r);
+}
+
+.chGreen {
+  background: var(--hist-g);
+}
+
+.chBlue {
+  background: var(--hist-b);
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.smallBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: 26px;
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-sm);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.actionRow .smallBtn {
+  flex: 1;
+}
+
+.smallBtn:hover:not(:disabled) {
+  background: var(--fill-3);
+}
+
+.smallBtn[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--fill-pressed);
+}
+
+.smallBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.smallBtn:disabled {
+  opacity: 0.45;
+}
+
+/* 色付きグラデーションスライダー */
+
+.sliderBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sliderHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.sliderHeadLabel {
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+
+.sliderRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.trackWrap {
+  position: relative;
+  flex: 1;
+  min-width: 60px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+}
+
+.trackBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--stroke-3);
+  background: var(--fill-track);
+}
+
+.trackCenter {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.trackWbTemp {
+  background: linear-gradient(90deg, var(--wb-cool), var(--fill-2) 50%, var(--wb-warm));
+}
+
+.trackWbTint {
+  background: linear-gradient(90deg, var(--wb-green), var(--fill-2) 50%, var(--wb-magenta));
+}
+
+.trackCbCr {
+  background: linear-gradient(90deg, var(--cb-cyan), var(--fill-2) 50%, var(--cb-red));
+}
+
+.trackCbMg {
+  background: linear-gradient(90deg, var(--wb-magenta), var(--fill-2) 50%, var(--wb-green));
+}
+
+.trackCbYb {
+  background: linear-gradient(90deg, var(--cb-yellow), var(--fill-2) 50%, var(--cb-blue));
+}
+
+.trackRange {
+  position: relative;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.trackRange::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--text-primary);
+  border: 2px solid var(--bg-media);
+  box-shadow: var(--shadow-panel);
+}
+
+.trackRange:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.unitLabel {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+/* ===== トーンカーブ ===== */
+
+.curveStage {
+  position: relative;
+  width: 236px;
+  height: 236px;
+  margin: 0 auto;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--stroke-3);
+  overflow: hidden;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.curveStage:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.curveCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.curvePoints {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.curveDot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--text-primary);
+  background: var(--bg-media);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.curveDot[data-selected='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  width: 14px;
+  height: 14px;
+}
+
+.curveDot:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.curveCoords {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: var(--space-1-5);
+}
+
+.miniField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.miniLabel {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.miniInput {
+  width: 100%;
+  height: 26px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.miniInput:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.curveMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== レベル補正 ===== */
+
+.levelsGraph {
+  display: flex;
+  flex-direction: column;
+}
+
+.levelsHist {
+  position: relative;
+  height: 80px;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--bg-input);
+  border: 1px solid var(--stroke-3);
+  border-bottom: 0;
+  overflow: hidden;
+}
+
+.levelsTrack {
+  position: relative;
+  height: 22px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-3);
+  touch-action: none;
+}
+
+.levelsOutBar {
+  height: 12px;
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+  border: 1px solid var(--stroke-3);
+  border-bottom: 0;
+  background: linear-gradient(90deg, var(--bg-theater), var(--text-primary));
+}
+
+.levelsHandle {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 18px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  cursor: ew-resize;
+  touch-action: none;
+  border-radius: var(--radius-xs);
+}
+
+.levelsHandle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.handleBlack {
+  color: var(--bg-window);
+}
+
+.handleGamma {
+  color: var(--text-secondary);
+}
+
+.handleWhite {
+  color: var(--text-primary);
+}
+
+.levelsNums3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1-5);
+}
+
+.levelsNums2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1-5);
+}
+
+.subLabel {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+
+/* ===== チャンネルミキサー ===== */
+
+.mixerSum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mixerSum[data-warn='true'] {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  color: var(--warning);
+}
+
+/* ===== 傾き・回転の水平提案 ===== */
+
+.horizonBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  border: 1px solid var(--stroke-2);
+}
+
+.horizonRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.horizonMsg {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-body);
+  color: var(--text-secondary);
+}
+
+.horizonUndo {
+  flex: none;
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--accent);
+}
+
+.horizonUndo:hover {
+  background: var(--fill-2);
+}
+
+.horizonUndo:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}

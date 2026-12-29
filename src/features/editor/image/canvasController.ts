@@ -17,8 +17,15 @@
  * - 描く関数・タイルを読む口・時計は差し込める（テスト）。閉じたら（`dispose`）絵をすべて close する。
  */
 
-import type { EditFrameDto, EditImageView, EditImageViewport } from '../../../ipc/edit';
-import { editTileUrl, type EditTileFormat } from '../../../ipc/media';
+import type {
+  EditColorSpaceDto,
+  EditCompareMappingDto,
+  EditFrameDto,
+  EditImageCompareViewDto,
+  EditImageView,
+  EditImageViewport,
+} from '../../../ipc/edit';
+import { editCompareTileUrl, editTileUrl, type EditTileFormat } from '../../../ipc/media';
 import type { Point } from '../../../lib/paint';
 import {
   OverlayTracker,
@@ -108,6 +115,8 @@ export interface Scene {
   /** canvas の大きさ（装置の画素）。 */
   width: number;
   height: number;
+  /** 描く色空間（最初の view が届く前は null。drawScene は null の間 getContext を呼ばない）。 */
+  colorSpace: EditColorSpaceDto | null;
   /** 画像の矩形（装置の画素。この中だけに描く）。 */
   clip: Rect | null;
   tiles: DrawTile[];
@@ -128,6 +137,7 @@ export type LoadTile = (
   format: EditTileFormat,
   w: number,
   h: number,
+  colorSpace: EditColorSpaceDto,
 ) => Promise<TileBitmap>;
 
 /** 時計（描く時刻と、止まってからの待ち）。 */
@@ -173,12 +183,56 @@ export interface ImageModel {
   pixelArt: boolean;
 }
 
+/** 比較タイルの内部 rev（`(key, level)` ごとに不変のため定数 1 を使う）。 */
+const COMPARE_REV = 1;
+
 /** 表示の結果のフレームの矩形。 */
-export function frameOf(view: EditImageView, frame: number): EditFrameDto | null {
+export function frameOf(view: Pick<EditImageView, 'frames'>, frame: number): EditFrameDto | null {
   return (
     view.frames.find((f) => f.index === frame) ??
     (view.frames.length === 1 ? (view.frames[0] ?? null) : null)
   );
+}
+
+/** 比較表示のフレーム番号を範囲内へ収める。 */
+function clampCompareFrame(view: EditImageCompareViewDto, frame: number): number {
+  if (view.frames.length <= 1) return view.frames[0]?.index ?? 0;
+  return Math.max(0, Math.min(view.frames.length - 1, frame));
+}
+
+/** 有効な正の軸平行アフィン対応か検証して返す。 */
+function validMapping(
+  m: EditCompareMappingDto | null,
+): { scaleX: number; scaleY: number; offsetX: number; offsetY: number } | null {
+  if (!m) return null;
+  const { scaleX, scaleY, offsetX, offsetY } = m;
+  if (
+    scaleX === null ||
+    scaleY === null ||
+    offsetX === null ||
+    offsetY === null ||
+    !Number.isFinite(scaleX) ||
+    !Number.isFinite(scaleY) ||
+    !Number.isFinite(offsetX) ||
+    !Number.isFinite(offsetY) ||
+    scaleX <= 0 ||
+    scaleY <= 0
+  ) {
+    return null;
+  }
+  return { scaleX, scaleY, offsetX, offsetY };
+}
+
+/** 出力ビューポート矩形を比較対象の等倍座標へ逆写像する（`image_tools.rs::inverse_compare_rect` と同式）。 */
+function inverseCompareRect(
+  r: Rect,
+  m: { scaleX: number; scaleY: number; offsetX: number; offsetY: number },
+): Rect {
+  const x0 = Math.floor((r.x - m.offsetX) / m.scaleX);
+  const y0 = Math.floor((r.y - m.offsetY) / m.scaleY);
+  const x1 = Math.ceil((r.x + r.w - m.offsetX) / m.scaleX);
+  const y1 = Math.ceil((r.y + r.h - m.offsetY) / m.scaleY);
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
 
 /** 同じ変換か。 */
@@ -230,6 +284,20 @@ export class CanvasController {
   private builder: StrokeBuilder | null = null;
   private lastEnd: { frame: number; point: Point } | null = null;
   private loads = 0;
+  /** 色空間が切り替わるたびに進める世代番号（進行中の旧色空間 ImageBitmap の混入を防ぐ）。 */
+  private colorSpaceEpoch = 0;
+  /** 比較表示専用の状態（通常の `tiles`・`view`・`colorSpaceEpoch` とは完全に独立。M19 段 7 C1/C2/M2）。 */
+  private compareView: EditImageCompareViewDto | null = null;
+  private compareShown: {
+    key: string;
+    level: number;
+    frame: number;
+    range: TileRange | null;
+  } | null = null;
+  private compareEpoch = 0;
+  private compareLoads = 0;
+  /** 比較表示が一度描画可能になったか（パン／範囲更新時に通常画像へフリッカー戻ししない。M4）。 */
+  private compareReady = false;
   private frameId: number | null = null;
   private idleId: number | null = null;
   private disposed = false;
@@ -242,6 +310,7 @@ export class CanvasController {
   private readonly scheduler: Scheduler;
   private readonly format: EditTileFormat;
   readonly tiles: TileTable<TileBitmap>;
+  readonly compareTiles: TileTable<TileBitmap>;
   readonly overlays = new OverlayTracker();
   /** 表示しているフレーム。 */
   frame = 0;
@@ -254,15 +323,23 @@ export class CanvasController {
     this.scheduler = options.scheduler ?? realScheduler;
     this.format = options.format ?? TILE_FORMAT;
     this.tiles = new TileTable(options.budget);
+    this.compareTiles = new TileTable(options.budget);
   }
 
   // ===== 面・画像 =====
 
-  /** 描く先をつなぐ。 */
+  /**
+   * 描く先をつなぐ（既に表示中のタイルがあるマウント／再接続時の 1 フレーム空白を防ぐため同期描画する。
+   * なお色空間切替時は `applyView` が旧色空間タイルを `tiles.clear()` で破棄するため、新色空間タイルの到着後に描画される）。
+   */
   attach(surfaces: Surfaces): void {
     this.surfaces = surfaces;
     this.sizeCanvas();
-    this.invalidate();
+    if (this.view && this.stage.w > 0 && this.stage.h > 0) {
+      this.render();
+    } else {
+      this.invalidate();
+    }
   }
 
   /** 描く先を外す（同じ canvas のときだけ）。 */
@@ -412,6 +489,76 @@ export class CanvasController {
     return imagePixel(this.t, sx, sy);
   }
 
+  /**
+   * 比較表示中（WB グレー点スポイトのノード入力表示を含む）の画面座標 `(sx, sy)` を
+   * 比較対象の等倍画素座標へ変換する。比較表示中でない・画像範囲外のときは null。
+   */
+  compareImagePoint(sx: number, sy: number): Point | null {
+    const cv = this.compareView;
+    if (!cv) return null;
+    const layout = this.compareLayout(cv);
+    const p = layout.screenToPixel(sx, sy);
+    if (p[0] < 0 || p[1] < 0 || p[0] >= cv.fullWidth || p[1] >= cv.fullHeight) return null;
+    return p;
+  }
+
+  /** 比較表示中か。 */
+  get comparing(): boolean {
+    return this.compareView !== null;
+  }
+
+  /**
+   * 比較表示の結果を受ける（メインの `view`・`tiles`・`fallback`・`colorSpaceEpoch` には一切触れない。C1/C2/M2）。
+   */
+  setCompareView(view: EditImageCompareViewDto, requested: EditImageViewport): void {
+    if (this.disposed) return;
+    const prev = this.compareView;
+    const changed =
+      !prev ||
+      prev.key !== view.key ||
+      prev.level !== view.level ||
+      prev.colorSpace !== view.colorSpace;
+    const targetChanged = !prev || prev.key !== view.key || prev.colorSpace !== view.colorSpace;
+    if (changed) {
+      this.compareEpoch++;
+      this.compareTiles.clear();
+      this.compareTiles.markAll(view.level, COMPARE_REV);
+    }
+    if (targetChanged) {
+      this.compareReady = false;
+    }
+    this.compareTiles.clearFailures();
+    this.compareView = view;
+    const cmpFrame = clampCompareFrame(view, requested.frame);
+    const fr = frameOf(view, cmpFrame);
+    const m = validMapping(view.mapping);
+    const area: Rect =
+      m && requested.rect
+        ? inverseCompareRect(requested.rect, m)
+        : { x: 0, y: 0, w: view.fullWidth, h: view.fullHeight };
+    this.compareShown = {
+      key: view.key,
+      level: view.level,
+      frame: cmpFrame,
+      range: fr ? tileRange(area, view.level, fr, view.tile) : null,
+    };
+    this.pumpCompare();
+    this.invalidate();
+  }
+
+  /**
+   * 比較表示を解除し、無傷のメイン `TileTable` から 0 ms で即座に通常表示へ戻す（C2）。
+   */
+  clearCompare(): void {
+    if (!this.compareView && this.compareTiles.count === 0) return;
+    this.compareEpoch++;
+    this.compareReady = false;
+    this.compareView = null;
+    this.compareShown = null;
+    this.compareTiles.clear();
+    this.invalidate();
+  }
+
   /** 描ける範囲（フレームの列はそのフレームの矩形、ほかは画像全体。キャンバスの座標）。 */
   frameBounds(): Rect | null {
     const img = this.image;
@@ -455,10 +602,18 @@ export class CanvasController {
   applyView(view: EditImageView, seq: number, requested: EditImageViewport): void {
     if (this.disposed) return;
     const prev = this.view;
+    const colorSpaceChanged = prev !== null && prev.colorSpace !== view.colorSpace;
     const levelChanged = prev !== null && prev.level !== view.level;
-    // 前の段のタイルで埋めるのは、その段を表示していたときと中身が同じ rev の間だけ
-    if (prev && levelChanged) this.fallback = { level: prev.level, rev: prev.rev };
-    if (view.changed.type === 'all') {
+    if (colorSpaceChanged) {
+      // 旧色空間で解いた ImageBitmap を破棄し、進行中の読み込みも世代差で捨てる（markAll より先に clear する）
+      this.colorSpaceEpoch++;
+      this.tiles.clear();
+      this.fallback = null;
+    } else if (prev && levelChanged) {
+      // 前の段のタイルで埋めるのは、その段を表示していたときと中身が同じ rev の間だけ
+      this.fallback = { level: prev.level, rev: prev.rev };
+    }
+    if (colorSpaceChanged || view.changed.type === 'all') {
       this.tiles.markAll(view.level, view.rev);
       // 段を替えた・形が変わったとき、その段に前から残っている古い絵は出さない（形が変わると位置が合わない）
       if (levelChanged || (prev && !sameShape(prev, view))) {
@@ -572,6 +727,7 @@ export class CanvasController {
     rev: number;
     level: number;
     frame: number;
+    colorSpace: EditColorSpaceDto;
     tiles: { tx: number; ty: number; w: number; h: number }[];
   } | null {
     const v = this.view;
@@ -591,6 +747,7 @@ export class CanvasController {
       rev: v.rev,
       level: v.level,
       frame: s.frame,
+      colorSpace: v.colorSpace,
       tiles: ordered
         .slice(0, limit)
         .map(([tx, ty]) => ({ tx, ty, ...tileSize(fr, tx, ty, v.tile) })),
@@ -608,6 +765,10 @@ export class CanvasController {
     this.frameId = null;
     this.idleId = null;
     this.tiles.clear();
+    this.compareTiles.clear();
+    this.compareReady = false;
+    this.compareView = null;
+    this.compareShown = null;
     this.overlays.clear();
     this.builder = null;
     this.surfaces = null;
@@ -667,11 +828,152 @@ export class CanvasController {
     this.emitInfo();
     this.invalidate();
     this.pump();
+    if (this.compareView) this.pumpCompare();
     if (this.idleId !== null) this.scheduler.cancelLater(this.idleId);
     this.idleId = this.scheduler.later(() => {
       this.idleId = null;
       if (!this.disposed) this.options.onIdle?.(this.viewport());
     }, IDLE_MS);
+  }
+
+  /** 比較表示の画面配置（`mapping` があれば軸ごと `scaleX`/`scaleY` で 1px もずらさず、なければフィット領域へ収める）。 */
+  private compareLayout(cv: EditImageCompareViewDto): {
+    imageRect: Rect;
+    toScreenRect: (r: Rect) => Rect;
+    screenToPixel: (sx: number, sy: number) => Point;
+    visibleRect: () => Rect | null;
+    smoothing: boolean;
+  } {
+    const m = validMapping(cv.mapping);
+    if (m) {
+      const t = this.t;
+      const toScreenRect = (r: Rect): Rect => ({
+        x: t.ox + (r.x * m.scaleX + m.offsetX) * t.zoom,
+        y: t.oy + (r.y * m.scaleY + m.offsetY) * t.zoom,
+        w: r.w * m.scaleX * t.zoom,
+        h: r.h * m.scaleY * t.zoom,
+      });
+      const imageRect = toScreenRect({ x: 0, y: 0, w: cv.fullWidth, h: cv.fullHeight });
+      const screenToPixel = (sx: number, sy: number): Point => [
+        Math.floor(((sx - t.ox) / t.zoom - m.offsetX) / m.scaleX),
+        Math.floor(((sy - t.oy) / t.zoom - m.offsetY) / m.scaleY),
+      ];
+      const visibleRect = (): Rect | null => {
+        if (!(t.zoom > 0)) return null;
+        const x0 = Math.max(0, Math.floor((-t.ox / t.zoom - m.offsetX) / m.scaleX));
+        const y0 = Math.max(0, Math.floor((-t.oy / t.zoom - m.offsetY) / m.scaleY));
+        const x1 = Math.min(
+          cv.fullWidth,
+          Math.ceil(((this.stage.w - t.ox) / t.zoom - m.offsetX) / m.scaleX),
+        );
+        const y1 = Math.min(
+          cv.fullHeight,
+          Math.ceil(((this.stage.h - t.oy) / t.zoom - m.offsetY) / m.scaleY),
+        );
+        return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+      };
+      const smoothing =
+        Math.min(m.scaleX, m.scaleY) * t.zoom * safeDpr(this.dpr) * 2 ** cv.level < 1 - 1e-9;
+      return { imageRect, toScreenRect, screenToPixel, visibleRect, smoothing };
+    }
+    const cmpT: Transform =
+      this.stage.w > 0 && this.stage.h > 0
+        ? fitTransform(
+            cv.fullWidth,
+            cv.fullHeight,
+            fitArea(this.stage, this.insets),
+            this.dpr,
+            this.image?.pixelArt ?? false,
+          )
+        : { zoom: 1, ox: 0, oy: 0 };
+    const cmpSize = { w: cv.fullWidth, h: cv.fullHeight };
+    return {
+      imageRect: imageScreenRect(cmpT, cmpSize),
+      toScreenRect: (r) => toScreen(cmpT, r),
+      screenToPixel: (sx, sy) => imagePixel(cmpT, sx, sy),
+      visibleRect: () => visibleImageRect(cmpT, this.stage, cmpSize, 0),
+      smoothing: smoothingFor(cmpT.zoom, this.dpr, cv.level),
+    };
+  }
+
+  /** 比較表示で見えているタイルを取りに行く（`compareTiles` 専用。メイン `tiles` とは独立）。 */
+  private pumpCompare(): void {
+    const cv = this.compareView;
+    const cs = this.compareShown;
+    if (!cv || !cs || !this.session || cs.key !== cv.key || cs.level !== cv.level) return;
+    const fr = frameOf(cv, cs.frame);
+    const layout = this.compareLayout(cv);
+    const vis = layout.visibleRect();
+    if (!fr || !vis) return;
+    const keep = new Set<string>();
+    for (const [tx, ty] of tilesIn(tileRange(vis, cv.level, fr, cv.tile))) {
+      const key = tileKey(cv.level, cs.frame, tx, ty);
+      keep.add(key);
+      if (!inRange(cs.range, tx, ty)) continue;
+      if (
+        this.compareTiles.holds(key, COMPARE_REV) ||
+        this.compareTiles.failedAt(key, COMPARE_REV)
+      ) {
+        continue;
+      }
+      if (this.compareLoads < MAX_LOADS && this.compareTiles.needsLoad(key, COMPARE_REV)) {
+        this.startCompareLoad(cv, cs.frame, fr, tx, ty);
+      }
+    }
+    this.compareTiles.evict(keep);
+  }
+
+  private startCompareLoad(
+    cv: EditImageCompareViewDto,
+    frame: number,
+    fr: FrameRect,
+    tx: number,
+    ty: number,
+  ): void {
+    const session = this.session;
+    if (!session) return;
+    const epoch = this.compareEpoch;
+    const key = tileKey(cv.level, frame, tx, ty);
+    const size = tileSize(fr, tx, ty, cv.tile);
+    this.compareTiles.startLoad(key, COMPARE_REV);
+    this.compareLoads++;
+    let req: Promise<TileBitmap>;
+    try {
+      req = this.load(
+        editCompareTileUrl(session, cv.key, cv.level, frame, tx, ty, this.format),
+        this.format,
+        size.w,
+        size.h,
+        cv.colorSpace,
+      );
+    } catch (error) {
+      req = Promise.reject(error);
+    }
+    req.then(
+      (bitmap) => {
+        this.compareLoads--;
+        if (this.disposed || session !== this.session || epoch !== this.compareEpoch) {
+          bitmap.close();
+          if (!this.disposed) this.pumpCompare();
+          return;
+        }
+        this.compareTiles.finishLoad(key, COMPARE_REV, bitmap);
+        this.invalidate();
+        this.pumpCompare();
+      },
+      (error: unknown) => {
+        this.compareLoads--;
+        if (this.disposed) return;
+        if (session !== this.session || epoch !== this.compareEpoch) {
+          this.pumpCompare();
+          return;
+        }
+        if (!(error instanceof TileHttpError)) console.warn('比較タイルを解けませんでした', error);
+        this.compareTiles.failLoad(key, COMPARE_REV);
+        this.invalidate();
+        this.pumpCompare();
+      },
+    );
   }
 
   /**
@@ -711,6 +1013,8 @@ export class CanvasController {
     if (!session) return;
     const level = v.level;
     const frame = this.frame;
+    const colorSpace = v.colorSpace;
+    const epoch = this.colorSpaceEpoch;
     const key = tileKey(level, frame, tx, ty);
     const size = tileSize(fr, tx, ty, v.tile);
     const shownRev = v.rev;
@@ -720,6 +1024,7 @@ export class CanvasController {
         this.format,
         size.w,
         size.h,
+        colorSpace,
       );
     this.tiles.startLoad(key, rev);
     this.loads++;
@@ -734,7 +1039,12 @@ export class CanvasController {
       .catch((error: unknown) => {
         // 古い rev は Rust がもう配らない（今と直前の表示だけ。WebKit も覚えていなかった）。タイルがその rev のまま
         // 変わっていなければ、いま表示している rev で同じ中身を取る（読んでいる間に表示が進んでいれば、進んだ先の rev）
-        if (error instanceof TileHttpError && error.status === 404 && !this.disposed) {
+        if (
+          error instanceof TileHttpError &&
+          error.status === 404 &&
+          !this.disposed &&
+          epoch === this.colorSpaceEpoch
+        ) {
           const now = this.view;
           const retry = session === this.session && now?.level === level ? now.rev : shownRev;
           if (retry !== rev && this.tiles.revOf(key) === rev) return fetchAt(retry);
@@ -744,9 +1054,15 @@ export class CanvasController {
       .then(
         (bitmap) => {
           this.loads--;
-          if (this.disposed || session !== this.session) {
+          if (this.disposed) {
             bitmap.close();
-            this.tiles.cancelLoad(key, rev);
+            return;
+          }
+          // 色空間切替・セッション変更済みの旧世代応答は新世代の loadingRev を壊さないよう cancelLoad せず破棄し、
+          // MAX_LOADS 枠が空いた直後に新世代タイルの読み込みを進める
+          if (session !== this.session || epoch !== this.colorSpaceEpoch) {
+            bitmap.close();
+            this.pump();
             return;
           }
           this.tiles.finishLoad(key, rev, bitmap);
@@ -755,6 +1071,10 @@ export class CanvasController {
         (error: unknown) => {
           this.loads--;
           if (this.disposed) return;
+          if (session !== this.session || epoch !== this.colorSpaceEpoch) {
+            this.pump();
+            return;
+          }
           if (!(error instanceof TileHttpError)) console.warn('タイルを解けませんでした', error);
           this.tiles.failLoad(key, rev);
           this.arrived(key, rev);
@@ -780,6 +1100,7 @@ export class CanvasController {
     const scene: Scene = {
       width: Math.max(1, Math.round(this.stage.w * d)),
       height: Math.max(1, Math.round(this.stage.h * d)),
+      colorSpace: this.view?.colorSpace ?? null,
       clip: null,
       tiles: [],
       overlays: [],
@@ -787,6 +1108,10 @@ export class CanvasController {
     };
     const img = this.image;
     if (!img) return scene;
+    // 比較表示中：表示範囲の比較タイルが揃ったら比較画像だけを描く（揃うまでは通常表示を維持して黒点滅を防ぐ）
+    if (this.compareView && this.compareShown && this.buildCompareScene(scene)) {
+      return scene;
+    }
     const t = this.t;
     const imgRect = imageScreenRect(t, img);
     scene.clip = roundRect(scaleRect(imgRect, d));
@@ -812,6 +1137,54 @@ export class CanvasController {
       scene.overlays.push({ mode: o.mode, smoothing: smoothingFor(t.zoom, d, 0), chunks });
     }
     return scene;
+  }
+
+  private buildCompareScene(scene: Scene): boolean {
+    const cv = this.compareView;
+    const cs = this.compareShown;
+    if (!cv || !cs) return false;
+    const d = this.dpr;
+    const fr = frameOf(cv, cs.frame);
+    if (!fr) return false;
+    const layout = this.compareLayout(cv);
+    const vis = layout.visibleRect();
+    const cmpTiles: DrawTile[] = [];
+    let pending = 0;
+    if (vis) {
+      const range = tileRange(vis, cv.level, fr, cv.tile);
+      for (const [tx, ty] of tilesIn(range)) {
+        const key = tileKey(cv.level, cs.frame, tx, ty);
+        const got = this.compareTiles.get(key);
+        if (got) {
+          const dest = roundRect(
+            scaleRect(layout.toScreenRect(tileImageRect(cv.level, fr, tx, ty, cv.tile)), d),
+          );
+          cmpTiles.push({
+            image: got.bitmap,
+            dx: dest.x,
+            dy: dest.y,
+            dw: dest.w,
+            dh: dest.h,
+            smoothing: layout.smoothing,
+            clip: null,
+          });
+        } else if (inRange(cs.range, tx, ty) && !this.compareTiles.failedAt(key, COMPARE_REV)) {
+          pending++;
+        }
+      }
+    }
+    if (pending === 0 && (cmpTiles.length > 0 || !vis)) {
+      this.compareReady = true;
+    }
+    if (!this.compareReady && pending > 0 && this.view) return false;
+    scene.colorSpace = this.view?.colorSpace ?? cv.colorSpace;
+    scene.clip = roundRect(scaleRect(layout.imageRect, d));
+    scene.checker = formatCanBeTransparent(cv.format)
+      ? intersect(layout.imageRect, { x: 0, y: 0, w: this.stage.w, h: this.stage.h })
+      : null;
+    scene.tiles = cmpTiles;
+    scene.overlays = [];
+    return true;
   }
 
   private buildTiles(scene: Scene, v: EditImageView, img: ImageModel): void {

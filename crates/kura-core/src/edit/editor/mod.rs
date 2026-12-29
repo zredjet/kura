@@ -27,6 +27,8 @@
 pub mod audio;
 mod autosave;
 pub mod formats;
+pub mod histogram;
+mod image_tools;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -53,15 +55,19 @@ use rusqlite::Connection;
 use serde_json::Value as Json;
 
 pub use audio::{AudioViewInfo, ChangedSpans};
-pub use tile::{TileError, TileFormat, TileRequest};
+pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
+pub use image_tools::{compare_view, detect_horizon};
+pub use tile::{CompareTileRequest, TileError, TileFormat, TileRequest};
 pub use view::{
-    AudioViewport, ChangedTiles, DocDelta, FrameInfo, ImageViewInfo, ImageViewport, LogSummary,
-    NodeSummary, TILE, ViewInfo, Viewport,
+    AudioViewport, ChangedTiles, CompareViewOutcome, DisplayColorSpace, DocDelta, FrameInfo,
+    ImageCompare, ImageCompareMapping, ImageCompareView, ImageNodeInfo, ImageViewInfo,
+    ImageViewport, LogSummary, NodeSummary, TILE, UnmanagedColorProfile, ViewInfo, Viewport,
 };
 
 use self::autosave::{Autosave, DraftJob};
 use self::view::{
-    changed_tiles, doc_delta, format_name, frames_of, shape_size, view_area, view_level,
+    changed_tiles, display_color_space, doc_delta, format_name, frames_of, shape_size,
+    unmanaged_color_profile, view_area, view_level,
 };
 use super::save::{Base, SaveAction, SaveRequest, check_doc, pending_save, start_save};
 use super::versions::{self, FileState, VersionKind};
@@ -254,6 +260,26 @@ pub enum Step {
         handle: audio::handles::Handle,
         node: Option<NodeId>,
         mode: audio::handles::HandleMode,
+    },
+    /// レベル・ホワイトバランスの［自動］（M19 段 5。docs/editing.md §19.3）：対象ノードの入力 0 を等倍で解析して
+    /// 求めた引数を通常の `Edit::SetParams`（取り消し 1 手）で書き込む。1 枚の画像のときだけ通る。
+    AutoAdjust {
+        node: NodeId,
+    },
+    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、中立グレーにする
+    /// `(temperature, tint)` を線形光から逆算して通常の `Edit::SetParams`（取り消し 1 手）で書き込む。
+    WhiteBalancePick {
+        node: NodeId,
+        frame: u32,
+        x: i64,
+        y: i64,
+        /// 真のとき `(x, y)` はノード入力座標そのまま（下流逆写像不能時のフォールバック用）。
+        in_node_space: bool,
+    },
+    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7。出力形式は常に現在を維持）。
+    ApplyPreset {
+        recipe_id: i64,
+        at: usize,
     },
 }
 
@@ -503,6 +529,9 @@ struct Published {
     /// 同じ）。
     audition_now: Option<(String, View)>,
     audition_before: Option<(String, View)>,
+    /// 公開した今と直前の比較表示の値（M19 段 7。`(key, level, view)`。`/edit/{s}/compare/{key}/{level}/…` が読む）。
+    compare_now: Option<(String, u8, View)>,
+    compare_before: Option<(String, u8, View)>,
 }
 
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
@@ -520,6 +549,8 @@ struct State {
     plans: Vec<(Rev, Plan)>,
     /// 前回の表示（`render_view` の前の値）。
     view: Option<View>,
+    /// 前回の比較表示（同じ `(key, level)` のパン時に継ぎはぎするため通常 `view` と別に保持。M19 段 7）。
+    compare_view: Option<(String, u8, View)>,
     /// 前にフロントへ返した文書とその番号。
     reported: (Snapshot, Rev),
     base: Base,
@@ -528,6 +559,11 @@ struct State {
     needs_reopen: bool,
     /// 音声のエディタの状態（画像は None）。
     audio: Option<audio::AudioState>,
+    /// 表示用ヒストグラムのキャッシュ（出力指紋 × 段 × フレーム → 結果。古い順）。
+    histograms: Vec<(
+        (kura_engine::render::cache::Fingerprint, u8, u32),
+        kura_engine::analysis::image::histogram::HistogramOutput,
+    )>,
 }
 
 /// エディタの取り置き（`default_reserved`）の持ち主（エディタのセッション。ライブラリに 1 つ。`EngineServices` が持つ）。
@@ -578,6 +614,8 @@ pub struct Editor {
     /// ライブラリのエンジンの部品（音声の入力を保存に貸す・閉じるときに引き上げる。部品がエディタを持つので弱い参照）。
     services: Weak<EngineServices>,
     latest: Arc<Latest>,
+    /// 比較表示専用の世代管理（通常の `latest` を supersede せず、比較要求どうしだけ間引く。M19 段 7）。
+    compare_latest: Arc<Latest>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -775,6 +813,32 @@ impl Editor {
             .filter(|(i, _)| i == id)
             .map(|(_, v)| v.value())
             .find(|v| v.covers(area))
+            .cloned()
+    }
+
+    /// 比較表示を公開する（今のものは直前になる。通常の `now`/`before` には触らない）。
+    fn publish_compare(&self, key: String, level: u8, view: View) {
+        let mut p = self.lock_published();
+        p.compare_before = p.compare_now.take();
+        p.compare_now = Some((key, level, view));
+    }
+
+    /// 公開した今か直前の比較表示のうち、`(key, level)` が一致し指定タイル `(frame, tx, ty)` が有効な値（M1：パン中の 404 を防ぐ）。
+    pub fn published_compare_tile(
+        &self,
+        key: &str,
+        level: u8,
+        frame: u32,
+        tx: u32,
+        ty: u32,
+    ) -> Option<PartialValue> {
+        let p = self.lock_published();
+        [p.compare_now.as_ref(), p.compare_before.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|(k, l, _)| k == key && *l == level)
+            .map(|(_, _, v)| v.value())
+            .find(|v| v.valid(frame).is_some_and(|t| t.contains(tx, ty)))
             .cloned()
     }
 
@@ -999,7 +1063,7 @@ impl Editor {
             ));
         }
         let head = st.session.head_rev();
-        let (created, rejected) = self.runtime.preview(|e| apply_steps(e, st, steps));
+        let (created, rejected) = self.apply_steps(env, st, steps)?;
         if st.session.head_rev() != head {
             self.schedule_draft(st);
         }
@@ -1012,6 +1076,68 @@ impl Editor {
             view,
             notices,
         })
+    }
+
+    /// 手を順に当てる（断った手で止める。それより前の手は残る）。`Step::AutoAdjust`・`Step::WhiteBalancePick`・
+    /// `Step::ApplyPreset` はプール外での予算確保・DB 読込が必要なためプール外で制御し、ほかの手はプレビューのプールの中で当てる。
+    /// プール外の手には `Latest` の `ticket` ではなく `self.cancel` を渡し、新しい要求による `supersede` で
+    /// 手自体が消えることを防ぐ（表示の描画だけ `self.render` で `Superseded` になる）。
+    fn apply_steps(
+        &self,
+        env: &EditorEnv<'_>,
+        st: &mut State,
+        steps: Vec<Step>,
+    ) -> Result<(Vec<NodeId>, Option<Rejected>), EditorError> {
+        let mut created = Vec::new();
+        for (index, step) in steps.into_iter().enumerate() {
+            let r: Result<Vec<NodeId>, EditorError> = match step {
+                Step::AutoAdjust { node } => {
+                    histogram::auto_adjust_step(self, st, node, self.cancel.as_ref())
+                        .map(|opt| opt.into_iter().collect())
+                }
+                Step::WhiteBalancePick {
+                    node,
+                    frame,
+                    x,
+                    y,
+                    in_node_space,
+                } => image_tools::white_balance_pick_step(
+                    self,
+                    st,
+                    node,
+                    frame,
+                    x,
+                    y,
+                    in_node_space,
+                    self.cancel.as_ref(),
+                ),
+                Step::ApplyPreset { recipe_id, at } => {
+                    image_tools::apply_preset_step(env, self, st, recipe_id, at)
+                }
+                other => self
+                    .runtime
+                    .preview(|e| apply_one_step(e, st, other))
+                    .map(|opt| opt.into_iter().collect())
+                    .map_err(|err| EditorError::from_engine("手を当てられません", err)),
+            };
+            match r {
+                Ok(ids) => created.extend(ids),
+                Err(EditorError::Canceled) => return Err(EditorError::Canceled),
+                Err(err) => {
+                    if let Err(issues) = self.runtime.preview(|e| ensure_plan(e, st)) {
+                        tracing::warn!(?issues, "断った手のあと、今の文書の計画を作れません");
+                    }
+                    return Ok((
+                        created,
+                        Some(Rejected {
+                            index,
+                            problem: err.problem(),
+                        }),
+                    ));
+                }
+            }
+        }
+        Ok((created, None))
     }
 
     /// 今の文書を表示の経路で描く（段は Rust が決める）。描けなければ `Failed`、新しい要求に取って代わられたら `Superseded`、
@@ -1080,6 +1206,8 @@ impl Editor {
             Ok(vr) => {
                 let rev = st.session.rev().0;
                 let value = vr.view.value();
+                let icc = value.image_meta().and_then(|m| m.icc.as_deref());
+                let icc_slice = icc.map(Vec::as_slice);
                 let info = ImageViewInfo {
                     rev,
                     level: vr.level(),
@@ -1088,6 +1216,9 @@ impl Editor {
                     canvas: shape_size(&value.shape()),
                     frames: frames_of(value),
                     format: format_name(value),
+                    color_space: display_color_space(value.format(), icc_slice),
+                    unmanaged_color_profile: unmanaged_color_profile(icc_slice),
+                    nodes: image_tools::build_node_infos(&st.plan, st.output),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,
@@ -1097,7 +1228,7 @@ impl Editor {
                 };
                 self.publish(rev, info.level, vr.view.clone());
                 st.view = Some(vr.view);
-                Ok(ViewOutcome::Shown(ViewInfo::Image(info)))
+                Ok(ViewOutcome::Shown(ViewInfo::Image(Box::new(info))))
             }
             Err(e) if matches!(e.root(), EngineError::Canceled) => {
                 if self.cancel.canceled() {
@@ -1243,104 +1374,86 @@ pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edi
     })
 }
 
-/// 手を順に当てる（断った手で止める。それより前の手は残る）。足したノードと、断った手を返す。
-fn apply_steps(e: &Engine, st: &mut State, steps: Vec<Step>) -> (Vec<NodeId>, Option<Rejected>) {
-    let mut created = Vec::new();
-    for (index, step) in steps.into_iter().enumerate() {
-        let r: Result<Option<NodeId>, EngineError> = match step {
-            Step::Commit { edit, mode } => commit_checked(e, st, edit, mode),
-            Step::Preview { edit } => preview_checked(e, st, edit).map(|()| None),
-            Step::CommitPreview { mode } => st.session.commit_preview(mode).and_then(|c| {
-                ensure_plan(e, st)
-                    .map_err(EngineError::Invalid)
-                    .map(|()| c.created)
-            }),
-            Step::CancelPreview => {
-                st.session.cancel_preview();
-                ensure_plan(e, st)
-                    .map_err(EngineError::Invalid)
-                    .map(|()| None)
-            }
-            Step::Undo => {
-                st.session.undo();
-                ensure_plan(e, st)
-                    .map_err(EngineError::Invalid)
-                    .map(|()| None)
-            }
-            Step::Redo => {
-                st.session.redo();
-                ensure_plan(e, st)
-                    .map_err(EngineError::Invalid)
-                    .map(|()| None)
-            }
-            Step::Seal => {
-                st.session.seal();
-                Ok(None)
-            }
-            Step::Paint { actions } => paint_edit(e, st.session.head(), actions)
-                .and_then(|edit| commit_checked(e, st, edit, CommitMode::Step)),
-            Step::Handle { handle, node, mode } => {
-                let chain = handle_chain(e, st, &handle, node);
-                if let Some(err) = audio::solve::handle_blocked(st, &chain) {
-                    Err(err)
-                } else {
-                    let output = st
-                        .plan
-                        .output_shapes()
-                        .into_iter()
-                        .find(|(id, _)| *id == st.output)
-                        .map(|(_, s)| s);
-                    output
-                        .ok_or_else(|| EngineError::Internal("文書に出力がありません".into()))
-                        .and_then(|output| {
-                            audio::handles::handle_edit(
-                                e,
-                                &chain,
-                                &output,
-                                st.session.head(),
-                                &handle,
-                                node,
-                            )
-                        })
-                        .and_then(|edit| {
-                            // 外したノードを直す手（引数と有効を 1 手で替える Replace）は、続く同じノードの引数の手（SetParams）
-                            // と同じまとめの鍵にする（数の欄からの merge の手が 1 手にまとまり、⌘Z 1 回で外す前に戻る）
-                            let replace = matches!(edit, Edit::Replace { .. });
-                            preview_checked(e, st, edit)?;
-                            if let (true, Some(id)) = (replace, node) {
-                                st.session.merge_preview_as_params(id);
+/// プール内で完結する手 1 つを当てる（[`Step::AutoAdjust`] はプール外で予算確保を伴うため呼び出し側で処理する）。
+fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeId>, EngineError> {
+    match step {
+        Step::Commit { edit, mode } => commit_checked(e, st, edit, mode),
+        Step::Preview { edit } => preview_checked(e, st, edit).map(|()| None),
+        Step::CommitPreview { mode } => st.session.commit_preview(mode).and_then(|c| {
+            ensure_plan(e, st)
+                .map_err(EngineError::Invalid)
+                .map(|()| c.created)
+        }),
+        Step::CancelPreview => {
+            st.session.cancel_preview();
+            ensure_plan(e, st)
+                .map_err(EngineError::Invalid)
+                .map(|()| None)
+        }
+        Step::Undo => {
+            st.session.undo();
+            ensure_plan(e, st)
+                .map_err(EngineError::Invalid)
+                .map(|()| None)
+        }
+        Step::Redo => {
+            st.session.redo();
+            ensure_plan(e, st)
+                .map_err(EngineError::Invalid)
+                .map(|()| None)
+        }
+        Step::Seal => {
+            st.session.seal();
+            Ok(None)
+        }
+        Step::Paint { actions } => paint_edit(e, st.session.head(), actions)
+            .and_then(|edit| commit_checked(e, st, edit, CommitMode::Step)),
+        Step::Handle { handle, node, mode } => {
+            let chain = handle_chain(e, st, &handle, node);
+            if let Some(err) = audio::solve::handle_blocked(st, &chain) {
+                Err(err)
+            } else {
+                let output = st
+                    .plan
+                    .output_shapes()
+                    .into_iter()
+                    .find(|(id, _)| *id == st.output)
+                    .map(|(_, s)| s);
+                output
+                    .ok_or_else(|| EngineError::Internal("文書に出力がありません".into()))
+                    .and_then(|output| {
+                        audio::handles::handle_edit(
+                            e,
+                            &chain,
+                            &output,
+                            st.session.head(),
+                            &handle,
+                            node,
+                        )
+                    })
+                    .and_then(|edit| {
+                        // 外したノードを直す手（引数と有効を 1 手で替える Replace）は、続く同じノードの引数の手（SetParams）
+                        // と同じまとめの鍵にする（数の欄からの merge の手が 1 手にまとまり、⌘Z 1 回で外す前に戻る）
+                        let replace = matches!(edit, Edit::Replace { .. });
+                        preview_checked(e, st, edit)?;
+                        if let (true, Some(id)) = (replace, node) {
+                            st.session.merge_preview_as_params(id);
+                        }
+                        match mode {
+                            audio::handles::HandleMode::Preview => Ok(None),
+                            audio::handles::HandleMode::Commit(m) => {
+                                let c = st.session.commit_preview(m)?;
+                                ensure_plan(e, st).map_err(EngineError::Invalid)?;
+                                Ok(c.created)
                             }
-                            match mode {
-                                audio::handles::HandleMode::Preview => Ok(None),
-                                audio::handles::HandleMode::Commit(m) => {
-                                    let c = st.session.commit_preview(m)?;
-                                    ensure_plan(e, st).map_err(EngineError::Invalid)?;
-                                    Ok(c.created)
-                                }
-                            }
-                        })
-                }
-            }
-        };
-        match r {
-            Ok(Some(id)) => created.push(id),
-            Ok(None) => {}
-            Err(err) => {
-                // 断った手は状態を変えないが、念のため計画を今の番号に合わせる（同じなら何もしない。覚えていればそれ）
-                if let Err(issues) = ensure_plan(e, st) {
-                    tracing::warn!(?issues, "断った手のあと、今の文書の計画を作れません");
-                }
-                return (
-                    created,
-                    Some(Rejected {
-                        index,
-                        problem: EditorError::from_engine("手を当てられません", err).problem(),
-                    }),
-                );
+                        }
+                    })
             }
         }
+        Step::AutoAdjust { .. } | Step::WhiteBalancePick { .. } | Step::ApplyPreset { .. } => {
+            Err(EngineError::Internal("この手はプール外で処理します".into()))
+        }
     }
-    (created, None)
 }
 
 /// ハンドルの手の下流の写しに使う時間の写しの連鎖。切り詰めは、今の文書（仮の値を含む）で対象のノードを外した計画の連鎖
@@ -1949,6 +2062,7 @@ fn open_inner(
         reservation: env.engine.reservation(),
         services: Arc::downgrade(env.engine),
         latest: Latest::new(),
+        compare_latest: Latest::new(),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
@@ -2143,12 +2257,14 @@ fn finish_open(
         plan,
         plan_rev: rev,
         view: None,
+        compare_view: None,
         reported,
         base: parts.base,
         pixel_art: parts.pixel_art,
         saving: None,
         needs_reopen: false,
         audio: audio_state,
+        histograms: Vec::new(),
     };
     if let (Some(a), Some(input)) = (&st.audio, st.inputs.get(&InputId(0))) {
         editor.lock_published().input = Some((input.value.clone(), a.input.decoder.clone()));

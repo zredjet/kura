@@ -862,12 +862,199 @@ export const ja = {
     panels: '右パネルの内容',
     info: '情報',
     opsTitle: '操作',
+    collapseAll: 'すべて畳む',
+    resetOp: 'リセット',
+    resetOpLabel: (name: string) => `${name}を既定に戻す`,
+    opProblem: 'この操作に問題があります',
+    widenBadgeRgb: 'RGB へ',
+    widenBadgeRgba: 'RGBA へ',
+    widenNoteGrayToRgb: (from: string, to: string) =>
+      `この操作から画素の形式が${from} → ${to} に広がります（メモリ使用量が増えます）`,
+    widenNoteIndexedToRgba: 'この操作からパレット（Indexed8）→ RGBA 8 ビットに広がります',
+    autoAdjust: '自動',
+    autoAdjustLabel: (op: string) => `${op}を自動補正`,
+    compare: {
+      group: '元の画像や操作の前と比べる',
+      original: '元',
+      originalKey: '\\',
+      originalLabel: '元の画像と比べる（\\ を押している間）',
+      originalTitle: '押している間、元の画像を表示（\\）',
+      beforeOp: '操作の前',
+      beforeOpKey: '⇧\\',
+      beforeOpLabel: '選んだ操作の前と比べる（⇧\\ を押している間）',
+      beforeOpTitle: '押している間、選んだ操作の前を表示（⇧\\）',
+      showingOriginal: '元の画像を表示中',
+      showingBeforeOp: (name: string) => `「${name}」の前を表示中`,
+    },
+    histogram: {
+      title: 'ヒストグラム',
+      toggleLabel: 'ヒストグラムを開閉',
+      mode: 'ヒストグラムの表示',
+      rgb: 'RGB',
+      luma: '輝度',
+      shadowClip: (pct: string) => `黒つぶれ ${pct}`,
+      highlightClip: (pct: string) => `白飛び ${pct}`,
+      canvasLabel: '画像のヒストグラム',
+    },
+    curves: {
+      channel: 'チャンネル',
+      channels: { master: '全体', red: 'R', green: 'G', blue: 'B' } as Record<string, string>,
+      stageLabel: 'トーンカーブ（クリックで点を追加、ドラッグで移動、⌫ で削除）',
+      input: '入力',
+      output: '出力',
+      deletePoint: '点を削除',
+      pointLabel: (i: number, x: number, y: number) => `点 ${i}（入力 ${x}・出力 ${y}）`,
+      pointCountInfo: (n: number, max: number) => `${n} / ${max} 点`,
+      hint: 'クリックで追加・外へドラッグまたは ⌫ で削除',
+    },
+    levelsWidget: {
+      channel: 'チャンネル',
+      channels: { master: '全体', red: 'R', green: 'G', blue: 'B' } as Record<string, string>,
+      inputRange: '入力レベル',
+      outputRange: '出力レベル',
+      inBlack: '入力の黒',
+      gamma: 'ガンマ',
+      inWhite: '入力の白',
+      outBlack: '出力の黒',
+      outWhite: '出力の白',
+    },
+    colorBalance: {
+      band: '明るさの帯',
+      bands: { shadows: 'シャドウ', midtones: '中間調', highlights: 'ハイライト' } as Record<
+        string,
+        string
+      >,
+      cyan: 'シアン',
+      red: 'レッド',
+      magenta: 'マゼンタ',
+      green: 'グリーン',
+      yellow: 'イエロー',
+      blue: 'ブルー',
+      cyanRed: 'シアン–レッド',
+      magentaGreen: 'マゼンタ–グリーン',
+      yellowBlue: 'イエロー–ブルー',
+      preserveLuminosity: '輝度を保つ',
+    },
+    channelMixer: {
+      monochrome: 'モノクロ',
+      outputChannel: '出力チャンネル',
+      channels: { red: 'レッド', green: 'グリーン', blue: 'ブルー' } as Record<string, string>,
+      total: '合計',
+      totalWarn: '明るさが変わります',
+    },
+    whiteBalance: {
+      eyedropper: 'グレー点スポイト',
+      eyedropperActive: 'スポイトを終了',
+      picking: '画像の中立な灰色をクリックしてください',
+      pickingNodeInput: 'この操作の入力を表示中：中立な灰色をクリックしてください',
+      cancelPick: 'やめる（esc）',
+      cool: '冷たく',
+      warm: '暖かく',
+      green: 'グリーン',
+      magenta: 'マゼンタ',
+    },
+    rotate: {
+      detectHorizon: '水平を提案',
+      detectingHorizon: '水平を検出中…',
+      horizonNotFound: '水平線が見つかりませんでした',
+      horizonAlreadyLevel: 'すでに水平です',
+      horizonApplied: (deg: string) => `水平を ${deg}° に合わせました`,
+      horizonFailed: (msg: string) => `水平を検出できませんでした：${msg}`,
+      guideLabel: '水平確認ガイド',
+    },
+    preset: {
+      button: 'プリセット',
+      title: 'プリセットを足す',
+      searchPlaceholder: 'プリセット名で探す',
+      searchLabel: 'プリセットを探す',
+      empty: '画像のプリセット（レシピ）はまだありません',
+      noMatch: '一致するプリセットはありません',
+      hint: '選んだ操作の直後に 1 手で足します（⌘Z でまとめて戻せます）',
+      saveCurrent: '今の調整・効果をプリセットとして保存…',
+    },
     opsEmpty: 'まだ操作はありません',
     /**
      * 操作の文言（キーは bindings の `EDIT_OPS` の ID）：名前・引数の名前（`params`。キーは引数の `key`）・列挙の値の名前
      * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
      */
     ops: {
+      'adjust.auto_levels': {
+        name: '自動レベル補正',
+        params: { clip: 'クリップ', perChannel: 'チャンネルごと' },
+      },
+      'adjust.auto_white_balance': {
+        name: '自動ホワイトバランス',
+        params: { amount: '強さ' },
+      },
+      'adjust.channel_mixer': {
+        name: 'チャンネルミキサー',
+        params: {
+          mode: 'モード',
+          red: 'レッドの出力',
+          green: 'グリーンの出力',
+          blue: 'ブルーの出力',
+          gray: 'グレーの出力',
+        },
+        values: { mode: { color: 'カラー', monochrome: 'モノクロ' } },
+      },
+      'adjust.color_balance': {
+        name: 'カラーバランス',
+        params: {
+          shadowsCyanRed: 'シャドウ：シアン–レッド',
+          shadowsMagentaGreen: 'シャドウ：マゼンタ–グリーン',
+          shadowsYellowBlue: 'シャドウ：イエロー–ブルー',
+          midtonesCyanRed: '中間：シアン–レッド',
+          midtonesMagentaGreen: '中間：マゼンタ–グリーン',
+          midtonesYellowBlue: '中間：イエロー–ブルー',
+          highlightsCyanRed: 'ハイライト：シアン–レッド',
+          highlightsMagentaGreen: 'ハイライト：マゼンタ–グリーン',
+          highlightsYellowBlue: 'ハイライト：イエロー–ブルー',
+          preserveLuminosity: '輝度を保つ',
+        },
+      },
+      'adjust.curves': {
+        name: 'トーンカーブ',
+        params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
+      },
+      'adjust.exposure': { name: '露出', params: { ev: '露出' } },
+      'adjust.hsl': {
+        name: '色相・彩度・明度',
+        params: {
+          mode: 'モード',
+          hue: '色相',
+          saturation: '彩度',
+          colorHue: '色付けの色相',
+          colorSaturation: '色付けの彩度',
+          lightness: '明度',
+        },
+        values: { mode: { adjust: '調整', colorize: '色付け' } },
+      },
+      'adjust.invert': { name: '階調の反転', params: {} },
+      'adjust.levels': {
+        name: 'レベル補正',
+        params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
+      },
+      'adjust.posterize': { name: 'ポスタリゼーション', params: { levels: '階調の数' } },
+      'adjust.threshold': { name: '2 値化', params: { level: 'しきい値' } },
+      'adjust.tone': {
+        name: 'トーン',
+        params: {
+          brightness: '明るさ',
+          contrast: 'コントラスト',
+          highlights: 'ハイライト',
+          shadows: 'シャドウ',
+          whites: '白レベル',
+          blacks: '黒レベル',
+        },
+      },
+      'adjust.vibrance': {
+        name: '自然な彩度',
+        params: { vibrance: '自然な彩度', saturation: '彩度' },
+      },
+      'adjust.white_balance': {
+        name: 'ホワイトバランス',
+        params: { temperature: '色温度', tint: '色かぶり' },
+      },
       'audio.compress': {
         name: 'コンプレッサー',
         params: {
@@ -921,6 +1108,16 @@ export const ja = {
       'audio.resample': { name: 'サンプルレートを変える', params: { rate: 'サンプルレート' } },
       'audio.set_loop': { name: 'ループ点', params: { loop: 'ループの区間' } },
       'audio.trim': { name: '切り詰め', params: { start: '始め', end: '終わり' } },
+      'filter.gaussian_blur': { name: 'ガウスぼかし', params: { radius: '半径' } },
+      'filter.noise': { name: 'ノイズ', params: { amount: '量', monochrome: 'モノクロ' } },
+      'filter.unsharp_mask': {
+        name: 'アンシャープマスク',
+        params: { amount: '量', radius: '半径', threshold: 'しきい値' },
+      },
+      'filter.vignette': {
+        name: 'ビネット',
+        params: { amount: '強さ', midpoint: '中間点', roundness: '丸さ', feather: 'ぼかし幅' },
+      },
       'image.canvas': {
         name: 'キャンバスの大きさ',
         params: { rect: '新しいキャンバス', fill: '広げた部分の色' },
@@ -976,8 +1173,16 @@ export const ja = {
           },
         },
       },
+      'image.rotate': {
+        name: '傾き・回転',
+        params: { angle: '角度', canvas: 'キャンバス', filter: '補間', size: '大きさ' },
+        values: {
+          canvas: { crop: '切り抜く', keep: '大きさを保つ', expand: '広げる' },
+          filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
+        },
+      },
       'image.rotate90': {
-        name: '回転',
+        name: '90° 回転',
         params: { turn: '向き' },
         values: { turn: { cw: '右に 90°', ccw: '左に 90°', half: '180°' } },
       },
@@ -1015,6 +1220,8 @@ export const ja = {
     opCategories: {
       geometry: '画像の幾何',
       convert: '画像の変換',
+      adjust: '画像の調整',
+      filter: '画像の効果',
       sprite: 'スプライト',
       paint: '描画',
       audioTime: '時間',
@@ -1035,6 +1242,7 @@ export const ja = {
       samples: 'サンプル',
       hz: 'Hz',
       times: '倍',
+      ev: 'EV',
     } as Record<string, string>,
     toolSettings: '道具の設定',
     shape: '筆の形',
@@ -1101,6 +1309,27 @@ export const ja = {
     strokeCount: (n: string) => `${n} 本`,
     /** イコライザのバンドの数（M17 段 2）。 */
     bandCount: (n: string) => `バンド ${n} 個`,
+    /** カーブの点の数（`curve`。点を動かす欄は M19 段 7）。 */
+    pointCount: (n: string) => `${n} 点`,
+    /** レベル（`levels`）の 5 つの欄と、要約（入力の黒〜白・ガンマ）。M19 段 1。 */
+    levels: {
+      inBlack: '入力の黒',
+      inWhite: '入力の白',
+      gamma: 'ガンマ',
+      outBlack: '出力の黒',
+      outWhite: '出力の白',
+    } as Record<string, string>,
+    levelsSummary: (inBlack: string, inWhite: string, gamma: string) =>
+      `${inBlack}–${inWhite} γ${gamma}`,
+    /** チャンネルミキサーの行（`mixerRow`）の 4 つの欄と、要約（R・G・B・定数の %）。M19 段 2。 */
+    mixer: {
+      r: 'レッド',
+      g: 'グリーン',
+      b: 'ブルー',
+      constant: '定数',
+    } satisfies Record<string, string>,
+    mixerSummary: (r: string, g: string, b: string, constant: string) =>
+      `R ${r}% G ${g}% B ${b}% 定数 ${constant}%`,
     colorCount: (n: string) => `${n} 色`,
     laterPaint: '後ろの描画の位置はそのままです',
     legacyOp: 'この操作は古い版で作られています。設定は変えられません',
@@ -1143,6 +1372,15 @@ export const ja = {
     warnings: '警告',
     /** 警告の 1 行（「操作の名前：言葉」。操作を指さない警告は言葉だけ）。 */
     warningLine: (op: string | null, text: string) => (op ? `${op}：${text}` : text),
+    /** 表示色空間の表記（ヘッダのメタ行）。 */
+    colorSpaces: {
+      displayP3: 'Display P3',
+    },
+    /** sRGB・Display P3 以外の ICC プロファイルを sRGB で代替表示しているときの案内（保存は止めない）。 */
+    unmanagedColorProfile: (name: string | null) =>
+      name
+        ? `この画像の色空間（${name}）は未対応のため、sRGB として表示しています（元の色空間は保存時に保たれます）`
+        : 'この画像の色空間は未対応のため、sRGB として表示しています（元の色空間は保存時に保たれます）',
     /** 指摘の種類（bindings の `IssueCode`）。 */
     issues: {
       badGraph: '文書の形が正しくありません',
@@ -1154,7 +1392,7 @@ export const ja = {
       badInput: 'この入力には使えません',
       tooLarge: '大きすぎます',
       metadataDropped: 'メタデータの一部を書き出せません',
-      colorSpaceAssumed: 'sRGB とみなして色を混ぜました',
+      colorSpaceAssumed: 'sRGB の伝達関数とみなして計算しました',
       loudnessUnmeasurable: 'ラウドネスを計れないので、そろえませんでした',
       gainLimited: 'ピークの上限に当たるので、利得を抑えました',
       nonFiniteSamples: 'NaN・∞ の標本を 0 として処理し、その位置は元の値のまま出しました',
@@ -2236,6 +2474,7 @@ export const ja = {
   saveRecipe: {
     menu: 'レシピとして保存…',
     title: 'レシピとして保存',
+    presetTitle: 'プリセットとして保存',
     replaceTitle: (name: string) => `レシピ「${name}」を保存`,
     name: '名前',
     description: '説明（任意）',

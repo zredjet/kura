@@ -14,6 +14,7 @@ import styles from '../Editor.module.css';
 import { NumberInput } from '../ParamFields';
 import {
   cancelCrop,
+  cancelWhiteBalancePick,
   confirmCrop,
   setCropRect,
   setEditorFrame,
@@ -68,6 +69,7 @@ function ColorGroup() {
   const color = useToolStore((s) => s.color);
   const recent = useToolStore((s) => s.recent);
   const setColor = useToolStore((s) => s.setColor);
+  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return (
@@ -75,12 +77,21 @@ function ColorGroup() {
       <div className={styles.pickerAnchor}>
         <Swatch
           color={color}
+          colorSpace={colorSpace}
           large
           label={t.pickColor(toHex(color.rgba))}
           pressed={open}
           onClick={() => setOpen((v) => !v)}
         />
-        {open && <ColorPicker color={color} recent={recent} onChange={setColor} onClose={close} />}
+        {open && (
+          <ColorPicker
+            color={color}
+            colorSpace={colorSpace}
+            recent={recent}
+            onChange={setColor}
+            onClose={close}
+          />
+        )}
       </div>
       {recent.length > 0 && (
         <div className={styles.recent} role="group" aria-label={t.recent}>
@@ -88,6 +99,7 @@ function ColorGroup() {
             <Swatch
               key={`${c.rgba.join(',')}:${c.index ?? ''}`}
               color={c}
+              colorSpace={colorSpace}
               label={t.useRecent(toHex(c.rgba))}
               onClick={() => setColor(c)}
             />
@@ -238,6 +250,7 @@ export function ToolSettings() {
   const connectivity = useToolStore((s) => s.connectivity);
   const contiguous = useToolStore((s) => s.contiguous);
   const indexed = useImageStore((s) => s.view?.format === 'indexed8');
+  const wbPick = useImageStore((s) => s.whiteBalancePick);
   const tools = useToolStore.getState();
 
   return (
@@ -247,51 +260,69 @@ export function ToolSettings() {
       role="toolbar"
       aria-label={t.toolSettings}
     >
-      {tool !== 'crop' && <FrameGroup />}
-      {tool === 'crop' && <CropGroup />}
-      {(tool === 'pen' || tool === 'eraser') && <BrushGroup />}
-      {tool === 'pen' && !indexed && (
-        <Segmented
-          label={t.blend}
-          value={blend}
-          options={[
-            { value: 'over', label: t.blendOver },
-            { value: 'replace', label: t.blendReplace },
-          ]}
-          onChange={tools.setBlend}
-        />
-      )}
-      {tool === 'fill' && (
+      {wbPick ? (
         <>
-          {!indexed && (
-            <NumberField
-              label={t.tolerance}
-              value={tolerance}
-              min={0}
-              max={255}
-              onChange={tools.setTolerance}
+          <FrameGroup />
+          <span className={styles.hint}>
+            {wbPick.inNodeSpace ? t.whiteBalance.pickingNodeInput : t.whiteBalance.picking}
+          </span>
+          <button
+            type="button"
+            className={styles.pill}
+            onClick={() => void cancelWhiteBalancePick()}
+          >
+            {t.whiteBalance.cancelPick}
+          </button>
+        </>
+      ) : (
+        <>
+          {tool !== 'crop' && <FrameGroup />}
+          {tool === 'crop' && <CropGroup />}
+          {(tool === 'pen' || tool === 'eraser') && <BrushGroup />}
+          {tool === 'pen' && !indexed && (
+            <Segmented
+              label={t.blend}
+              value={blend}
+              options={[
+                { value: 'over', label: t.blendOver },
+                { value: 'replace', label: t.blendReplace },
+              ]}
+              onChange={tools.setBlend}
             />
           )}
-          <Segmented
-            label={t.connectivity}
-            value={connectivity}
-            options={[
-              { value: 'four', label: t.four },
-              { value: 'eight', label: t.eight },
-            ]}
-            onChange={tools.setConnectivity}
-          />
-          <label className={styles.switchLabel}>
-            <Switch checked={contiguous} onChange={tools.setContiguous} />
-            {t.contiguous}
-          </label>
+          {tool === 'fill' && (
+            <>
+              {!indexed && (
+                <NumberField
+                  label={t.tolerance}
+                  value={tolerance}
+                  min={0}
+                  max={255}
+                  onChange={tools.setTolerance}
+                />
+              )}
+              <Segmented
+                label={t.connectivity}
+                value={connectivity}
+                options={[
+                  { value: 'four', label: t.four },
+                  { value: 'eight', label: t.eight },
+                ]}
+                onChange={tools.setConnectivity}
+              />
+              <label className={styles.switchLabel}>
+                <Switch checked={contiguous} onChange={tools.setContiguous} />
+                {t.contiguous}
+              </label>
+            </>
+          )}
+          {(tool === 'pen' || tool === 'fill' || tool === 'eyedropper') && <ColorGroup />}
+          {tool === 'eyedropper' && <span className={styles.hint}>{t.eyedropperHint}</span>}
+          {tool === 'hand' && <span className={styles.hint}>{t.handHint}</span>}
+          {indexed && (tool === 'pen' || tool === 'fill') && (
+            <span className={styles.hint}>{t.indexedHint}</span>
+          )}
         </>
-      )}
-      {(tool === 'pen' || tool === 'fill' || tool === 'eyedropper') && <ColorGroup />}
-      {tool === 'eyedropper' && <span className={styles.hint}>{t.eyedropperHint}</span>}
-      {tool === 'hand' && <span className={styles.hint}>{t.handHint}</span>}
-      {indexed && (tool === 'pen' || tool === 'fill') && (
-        <span className={styles.hint}>{t.indexedHint}</span>
       )}
     </div>
   );

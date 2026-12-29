@@ -1199,8 +1199,8 @@ fn superseded_renders_are_reported() {
     let mut guard = editor.lock_state();
     let st = guard.as_mut().unwrap();
     let applied = editor
-        .runtime
-        .preview(|e| apply_steps(e, st, vec![flip("horizontal")]));
+        .apply_steps(&env.env(), st, vec![flip("horizontal")])
+        .unwrap();
     assert_eq!(applied.1, None);
     // 前回の表示があると継ぎはぎで描くので、確実に描くところを通すよう前回の表示を捨てる
     st.view = None;
@@ -2516,4 +2516,2363 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         matches!(pending, EditorError::SavePending { job: j } if j == job),
         "{pending:?}"
     );
+}
+
+/// M19 段 5：［自動］（`Step::AutoAdjust`）が `adjust.levels` / `adjust.white_balance` の入力 0 を等倍で解析して
+/// `Edit::SetParams`（取り消し 1 手）で書き込むこと（直結・未キャッシュの上流ありの両方、対応外操作・フレームの列は拒否）。
+#[test]
+fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
+    use kura_engine::analysis::image::histogram::Histogram;
+    use kura_engine::analysis::{Analysis, NoParams};
+    use kura_engine::ops::adjust::auto_levels::auto_levels_params;
+    use kura_engine::ops::adjust::auto_white_balance::auto_white_balance_params;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 64,
+        h: 48,
+        seed: 91,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 64, 48);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 1. 入力直結の adjust.levels に［自動］（非既定の R/G/B チャンネルが既定恒等へリセットされ、1 手 Undo で元へ戻る）
+    let custom_rgb = json!({
+        "red": { "inBlack": 0.15, "inWhite": 0.85, "gamma": 1.4, "outBlack": 0.05, "outWhite": 0.95 },
+        "green": { "inBlack": 0.1, "inWhite": 0.9, "gamma": 0.8, "outBlack": 0.0, "outWhite": 1.0 },
+        "blue": { "inBlack": 0.0, "inWhite": 0.8, "gamma": 1.2, "outBlack": 0.1, "outWhite": 1.0 }
+    });
+    let add_levels = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.levels".into(),
+                v: 1,
+                params: custom_rgb.clone(),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let levels_id = add_levels.created[0];
+    let auto_l = env.step(s, vec![Step::AutoAdjust { node: levels_id }]);
+    assert!(auto_l.rejected.is_none(), "{:?}", auto_l.rejected);
+    let got_params = auto_l
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.id == levels_id)
+        .unwrap()
+        .params
+        .clone();
+    let engine = Engine::new().unwrap();
+    let hist = engine
+        .analyze::<Histogram>(&photo_val, &NoParams {}, &kura_engine::NoMonitor)
+        .unwrap();
+    let got_lp: kura_engine::ops::adjust::levels::LevelsParams =
+        serde_json::from_value(got_params).unwrap();
+    let want_lp = auto_levels_params(&hist, 0.1, false);
+    assert_eq!(got_lp, want_lp);
+    let default_lp = kura_engine::ops::adjust::levels::LevelsParams::default();
+    assert_eq!(got_lp.red, default_lp.red);
+    assert_eq!(got_lp.green, default_lp.green);
+    assert_eq!(got_lp.blue, default_lp.blue);
+
+    // 1 回の Undo で元の非既定 RGB 値へ戻る（通常の SetParams 1 手）
+    let undone = env.step(s, vec![Step::Undo]);
+    let after_undo: kura_engine::ops::adjust::levels::LevelsParams = serde_json::from_value(
+        undone
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == levels_id)
+            .unwrap()
+            .params
+            .clone(),
+    )
+    .unwrap();
+    let want_before: kura_engine::ops::adjust::levels::LevelsParams =
+        serde_json::from_value(custom_rgb).unwrap();
+    assert_eq!(after_undo, want_before);
+
+    // 2. 上流に adjust.exposure を挟んだ adjust.white_balance に［自動］（キャッシュを空にしても前段を描画して解析）
+    let add_chain = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.4 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "adjust.white_balance".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let exp_id = add_chain.created[0];
+    let wb_id = add_chain.created[1];
+    // キャッシュを空にして「未キャッシュの上流ノードを前段計画で描く経路」を確実に通す
+    {
+        let ed = env.engine.editor_for(s).unwrap();
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.cache.clear();
+        for inp in st.inputs.values() {
+            st.cache.register_external(&inp.value);
+        }
+    }
+    let auto_wb = env.step(s, vec![Step::AutoAdjust { node: wb_id }]);
+    assert!(auto_wb.rejected.is_none(), "{:?}", auto_wb.rejected);
+    let got_wb = auto_wb
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.id == wb_id)
+        .unwrap()
+        .params
+        .clone();
+    // 期待値：exposure(0.4) の出力を直接解析したものと完全一致
+    let mut exp_graph = Graph::new_single();
+    exp_graph
+        .push_linear("adjust.exposure", 1, json!({ "ev": 0.4 }), 1)
+        .unwrap();
+    let exp_out = rendered(&png, &exp_graph);
+    let exp_hist = engine
+        .analyze::<Histogram>(&exp_out, &NoParams {}, &kura_engine::NoMonitor)
+        .unwrap();
+    let got_wb: kura_engine::ops::adjust::white_balance::WhiteBalanceParams =
+        serde_json::from_value(got_wb).unwrap();
+    let want_wb = auto_white_balance_params(&exp_hist, 100.0);
+    assert_eq!(got_wb, want_wb);
+
+    // 3. 対応外の操作（adjust.exposure）への AutoAdjust は rejected
+    let bad_op = env.step(s, vec![Step::AutoAdjust { node: exp_id }]);
+    assert!(bad_op.rejected.is_some());
+    close(&env.engine, s);
+
+    // 4. フレームの列（GIF）では AutoAdjust が拒否される
+    let frames = (InputGen::NoiseFrames {
+        w: 16,
+        h: 12,
+        fmt: kura_engine::value::PixelFormat::Indexed8,
+        count: 3,
+        seed: 92,
+    })
+    .generate()
+    .unwrap();
+    let (gif_bytes, _) = env
+        .engine
+        .codecs()
+        .encode_bytes(&frames, "gif", &json!({}), &kura_engine::NoMonitor)
+        .unwrap();
+    let gif_id = add_item_as(&env.lib, &gif_bytes, "gif", 16, 12);
+    let opened_gif = env.open(gif_id);
+    let sg = &opened_gif.session;
+    let added = env.step(
+        sg,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.levels".into(),
+                v: 1,
+                params: json!({}),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let rej = env.step(
+        sg,
+        vec![Step::AutoAdjust {
+            node: added.created[0],
+        }],
+    );
+    assert!(rej.rejected.is_some(), "フレームの列では［自動］を断ること");
+    close(&env.engine, sg);
+
+    // 5. Gray8 入力の adjust.white_balance は等倍ヒストグラムを取らず中立 (0, 0) へ短絡する
+    let gray_val = (InputGen::Noise {
+        w: 32,
+        h: 24,
+        fmt: kura_engine::value::PixelFormat::Gray8,
+        seed: 95,
+    })
+    .generate()
+    .unwrap();
+    let gray_png = png_of(&gray_val);
+    let gray_id = add_item(&env.lib, &gray_png, 32, 24);
+    let opened_gray = env.open(gray_id);
+    let sgr = &opened_gray.session;
+    let add_wb = env.step(
+        sgr,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.white_balance".into(),
+                v: 1,
+                params: json!({ "temperature": 40.0, "tint": -20.0 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let gray_wb_id = add_wb.created[0];
+    let before_cache_len = {
+        let ed = env.engine.editor_for(sgr).unwrap();
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.cache.clear();
+        for inp in st.inputs.values() {
+            st.cache.register_external(&inp.value);
+        }
+        st.cache.len()
+    };
+    let auto_gray = env.step(sgr, vec![Step::AutoAdjust { node: gray_wb_id }]);
+    assert!(auto_gray.rejected.is_none(), "{:?}", auto_gray.rejected);
+    let got_gray_wb: kura_engine::ops::adjust::white_balance::WhiteBalanceParams =
+        serde_json::from_value(
+            auto_gray
+                .doc
+                .nodes
+                .iter()
+                .find(|n| n.id == gray_wb_id)
+                .unwrap()
+                .params
+                .clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        got_gray_wb,
+        kura_engine::ops::adjust::white_balance::WhiteBalanceParams::default()
+    );
+    let hist_cached = {
+        let ed = env.engine.editor_for(sgr).unwrap();
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        let in_fp = st.inputs.values().next().unwrap().fingerprint;
+        let key = kura_engine::render::cache::analysis_fingerprint(
+            in_fp,
+            Histogram::ID,
+            Histogram::VERSION,
+            &json!({}),
+        )
+        .unwrap();
+        st.cache.contains_analysis(&key)
+    };
+    assert_eq!(before_cache_len, 0);
+    assert!(!hist_cached, "グレー入力の WB は解析を実行・登録しない");
+    close(&env.engine, sgr);
+}
+
+/// M19 段 5：表示用ヒストグラム（`editor::histogram`）が 1 枚画像・フレームの列の両方で動作し、
+/// `SEAM_NODE` の前回段を壊さず、ズーム中で `View` が部分タイルでも画像全体を数えること。
+#[test]
+fn display_histogram_counts_whole_output_and_preserves_seam_last() {
+    use kura_engine::render::preview::SEAM_NODE;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 1200,
+        h: 800,
+        seed: 93,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 1200, 800);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // ズームイン（左上 200×200 のみ表示・scale = 1.0 → 段 0 の部分描画）
+    let zoomed = Viewport::Image(ImageViewport {
+        frame: 0,
+        rect: Some(kura_engine::geom::IRect::new(0, 0, 200, 200)),
+        scale: 1.0,
+        interacting: false,
+        focus: None,
+    });
+    let step_res = step(
+        &env.env(),
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.2 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &zoomed,
+    )
+    .unwrap();
+    // 1200×800 の粗い段（長辺 ≥ 512）は段 1（600×400 = 240,000 画素）。部分 View (200×200) ではなく全体が数えられる
+    let h1 = histogram(&env.env(), s, 0).unwrap().unwrap();
+    assert_eq!(h1.rev, step_res.status.rev);
+    assert_eq!(h1.frame, 0);
+    assert_eq!(h1.count, 600 * 400);
+    assert_eq!(h1.r.iter().sum::<u64>(), h1.count);
+    assert_eq!(h1.y.iter().sum::<u64>(), h1.count);
+    // 2 回目は LRU キャッシュから同一値が返る
+    let h2 = histogram(&env.env(), s, 0).unwrap().unwrap();
+    assert_eq!(h1, h2);
+
+    // キャンバスを段 2 で表示したあとに段 1 のヒストグラムを呼んでも SEAM_NODE の last.level が上書きされない
+    let zoomed_out = Viewport::Image(ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.25,
+        interacting: false,
+        focus: None,
+    });
+    let _ = view(&env.env(), s, &zoomed_out).unwrap();
+    let before_level = {
+        let ed = env.engine.editor_for(s).unwrap();
+        let g = ed.lock_state();
+        g.as_ref().unwrap().cache.last(SEAM_NODE).map(|l| l.level)
+    };
+    let _ = histogram(&env.env(), s, 0).unwrap().unwrap();
+    let after_level = {
+        let ed = env.engine.editor_for(s).unwrap();
+        let g = ed.lock_state();
+        g.as_ref().unwrap().cache.last(SEAM_NODE).map(|l| l.level)
+    };
+    assert_eq!(before_level, after_level, "SEAM_NODE の前回段を壊さない");
+    close(&env.engine, s);
+
+    // フレームの列（GIF）：指定フレームのみを 1 枚の画像として数える
+    let frames = (InputGen::NoiseFrames {
+        w: 20,
+        h: 15,
+        fmt: kura_engine::value::PixelFormat::Indexed8,
+        count: 3,
+        seed: 94,
+    })
+    .generate()
+    .unwrap();
+    let (gif_bytes, _) = env
+        .engine
+        .codecs()
+        .encode_bytes(&frames, "gif", &json!({}), &kura_engine::NoMonitor)
+        .unwrap();
+    let gif_id = add_item_as(&env.lib, &gif_bytes, "gif", 20, 15);
+    let opened_gif = env.open(gif_id);
+    let sg = &opened_gif.session;
+    let hf1 = histogram(&env.env(), sg, 1).unwrap().unwrap();
+    assert_eq!(hf1.frame, 1);
+    assert!(hf1.count > 0 && hf1.count <= 20 * 15);
+    // 範囲外フレームは Invalid
+    assert!(matches!(
+        histogram(&env.env(), sg, 9),
+        Err(EditorError::Invalid { .. })
+    ));
+    close(&env.engine, sg);
+}
+
+/// M19 段 5：
+/// - `edit_histogram` は進行中の表示（`Latest`）を supersede せず、逆に自身が supersede されたら `Ok(None)` で即中断する。
+/// - `SEAM_NODE` の前回記録が無い状態（`None`）で粗い段描画をしても Drop ガードで `None` のまま保つ。
+/// - `compile_port_plan` が下流ノードを切り詰め、下流に重い操作がある鎖の `CoarseTarget::NodeInput` も粗い段（段 1）で描ける。
+#[test]
+fn display_histogram_cancel_and_coarse_node_input_pruning() {
+    use kura_engine::render::preview::SEAM_NODE;
+    use kura_engine::testgen::InputGen;
+
+    let env = Env::new();
+    let photo_val = (InputGen::Photo {
+        w: 1200,
+        h: 800,
+        seed: 96,
+    })
+    .generate()
+    .unwrap();
+    let png = png_of(&photo_val);
+    let id = add_item(&env.lib, &png, 1200, 800);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 1. edit_histogram は既存のアクティブ描画チケットを supersede しない
+    let ed = env.engine.editor_for(s).unwrap();
+    let active = ed.latest.issue(ed.cancel.clone());
+    // もともと SEAM_NODE の last が無い状態から始める
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        let _ = st.cache.take_last(SEAM_NODE);
+    }
+    let h = histogram(&env.env(), s, 0).unwrap();
+    assert!(h.is_some());
+    assert!(
+        !active.canceled(),
+        "edit_histogram は進行中の表示チケットを中断しないこと"
+    );
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert!(
+            st.cache.last(SEAM_NODE).is_none(),
+            "もともと None の SEAM_NODE.last を Drop ガードで掃除すること"
+        );
+    }
+
+    // 2. 自身が新しい要求に supersede されたら Ok(None) を返し、エラーや状態破壊を起こさない
+    let stale = ed.latest.issue(ed.cancel.clone());
+    let newer = ed.latest.issue(ed.cancel.clone());
+    ed.latest.supersede(newer.generation());
+    assert!(stale.canceled());
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        st.histograms.clear();
+        let got =
+            histogram::histogram_with_monitor(&ed, st, 0, HistogramTarget::Output, &stale).unwrap();
+        assert!(got.is_none(), "supersede されたヒストグラム要求は None");
+    }
+
+    // 3. exposure -> levels -> gaussian_blur の鎖で levels の入力 0 を粗い段描画：
+    //    下流の levels・gaussian_blur が切り詰められ、NotLinear に落ちず段 1 (600×400) で描ける
+    let added = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.2 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "adjust.levels".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 2,
+                    op: "filter.gaussian_blur".into(),
+                    v: 1,
+                    params: json!({ "radius": 40.0 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let exp_id = added.created[0];
+    let levels_id = added.created[1];
+    let blur_id = added.created[2];
+    {
+        let mut g = ed.lock_state();
+        let st = g.as_mut().unwrap();
+        // compile_port_plan が下流ノードを切り詰めていることを直接検証
+        let prefix = histogram::compile_port_plan(
+            &ed,
+            st,
+            st.session.current(),
+            kura_engine::doc::PortRef::Node { id: exp_id },
+        )
+        .unwrap();
+        assert!(prefix.node_shape(exp_id).is_some());
+        assert!(
+            prefix.node_shape(levels_id).is_none() && prefix.node_shape(blur_id).is_none(),
+            "下流の levels・blur が切り詰められること"
+        );
+        let (pv, level, _, ef) = histogram::render_coarse_whole(
+            &ed,
+            st,
+            histogram::CoarseTarget::NodeInput(levels_id),
+            512,
+            0,
+            &kura_engine::NoMonitor,
+        )
+        .unwrap();
+        assert_eq!(level, 1, "NotLinear で段 0 に落ちず段 1 で描けること");
+        assert_eq!(ef, 0);
+        let cnt =
+            kura_engine::analysis::image::histogram::count_partial(&pv, 0, &kura_engine::NoMonitor)
+                .unwrap();
+        assert_eq!(cnt.count, 600 * 400);
+        // supersede 後も Step::AutoAdjust は手自体を消さずに適用する（self.cancel 監視のみ）
+        let t_old = ed.latest.issue(ed.cancel.clone());
+        let t_new = ed.latest.issue(ed.cancel.clone());
+        ed.latest.supersede(t_new.generation());
+        assert!(t_old.canceled());
+        let (_created, rej) = ed
+            .apply_steps(&env.env(), st, vec![Step::AutoAdjust { node: levels_id }])
+            .unwrap();
+        assert!(
+            rej.is_none(),
+            "supersede されても AutoAdjust の手は残ること"
+        );
+    }
+    close(&env.engine, s);
+}
+
+/// M19 段 6：Display P3 の表示色空間・`.png` タイルの `iCCP` 埋め込み・Gray8 変換時の sRGB 整合・
+/// 非対応（Adobe RGB / 無名破損）ICC の `unmanaged_color_profile` 通知を検証する。
+#[test]
+fn display_p3_view_info_and_png_tile_icc() {
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    fn pack_s15(v: f64) -> [u8; 4] {
+        ((v * 65_536.0).round() as i32).to_be_bytes()
+    }
+    fn xyz(v: [f64; 3]) -> Vec<u8> {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        for c in v {
+            t.extend_from_slice(&pack_s15(c));
+        }
+        t
+    }
+    fn para_srgb() -> Vec<u8> {
+        let mut t = b"para\0\0\0\0".to_vec();
+        t.extend_from_slice(&3u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        for p in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.040_45] {
+            t.extend_from_slice(&pack_s15(p));
+        }
+        t
+    }
+    fn desc_ascii(text: &str) -> Vec<u8> {
+        let mut b = text.as_bytes().to_vec();
+        b.push(0);
+        let mut t = b"desc\0\0\0\0".to_vec();
+        t.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        t.extend_from_slice(&b);
+        t
+    }
+    fn curv_gamma(g: f64) -> Vec<u8> {
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&((g * 256.0).round() as u16).to_be_bytes());
+        t
+    }
+    fn build_icc(cspace: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut h = vec![0u8; 128];
+        h[16..20].copy_from_slice(cspace);
+        h[20..24].copy_from_slice(b"XYZ ");
+        h[36..40].copy_from_slice(b"acsp");
+        let mut table = Vec::new();
+        table.extend_from_slice(&(tags.len() as u32).to_be_bytes());
+        let mut body = Vec::new();
+        let base = 132 + tags.len() * 12;
+        for (sig, data) in tags {
+            table.extend_from_slice(*sig);
+            table.extend_from_slice(&((base + body.len()) as u32).to_be_bytes());
+            table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&h);
+        out.extend_from_slice(&table);
+        out.extend_from_slice(&body);
+        let len = out.len() as u32;
+        out[0..4].copy_from_slice(&len.to_be_bytes());
+        out
+    }
+
+    let trc = para_srgb();
+    let p3_icc = build_icc(
+        b"RGB ",
+        &[
+            (b"desc", desc_ascii("Display P3")),
+            (b"wtpt", xyz([0.964_2, 1.0, 0.824_9])),
+            (b"rXYZ", xyz([0.515_121, 0.241_196, -0.001_053])),
+            (b"gXYZ", xyz([0.291_977, 0.692_245, 0.041_885])),
+            (b"bXYZ", xyz([0.157_104, 0.066_574, 0.784_073])),
+            (b"rTRC", trc.clone()),
+            (b"gTRC", trc.clone()),
+            (b"bTRC", trc),
+        ],
+    );
+    let g22 = curv_gamma(2.2);
+    let adobe_icc = build_icc(
+        b"RGB ",
+        &[
+            (b"desc", desc_ascii("Adobe RGB (1998)")),
+            (b"wtpt", xyz([0.950_45, 1.0, 1.089_05])),
+            (b"rXYZ", xyz([0.609_741, 0.311_111, 0.019_470])),
+            (b"gXYZ", xyz([0.205_276, 0.625_671, 0.060_867])),
+            (b"bXYZ", xyz([0.149_185, 0.063_217, 0.744_568])),
+            (b"rTRC", g22.clone()),
+            (b"gTRC", g22.clone()),
+            (b"bTRC", g22),
+        ],
+    );
+    let bogus_icc = vec![0xABu8; 200];
+
+    let make_png = |fmt: PixelFormat, fill: &[u8], icc: Option<Vec<u8>>| -> Vec<u8> {
+        let px = Raster::filled(16, 16, fmt, None, fill).unwrap();
+        let v = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta {
+                icc: icc.map(Arc::new),
+                ..ImageMeta::default()
+            },
+        }));
+        png_of(&v)
+    };
+    let tile_png_icc = |env: &Env, session: &str, rev: u64, level: u8| -> Option<Vec<u8>> {
+        let bytes = tile::serve(
+            &env.engine,
+            &TileRequest {
+                session,
+                rev,
+                level,
+                frame: 0,
+                tx: 0,
+                ty: 0,
+                format: TileFormat::Png,
+            },
+        )
+        .unwrap();
+        let decoded = CodecSet::pinned()
+            .decode(
+                &mut std::io::Cursor::new(&bytes),
+                "png",
+                &kura_engine::doc::DecodeOptions::default(),
+                &kura_engine::Limits::default(),
+                &NoMonitor,
+            )
+            .unwrap()
+            .0;
+        match decoded {
+            Value::Image(img) => img.meta.icc.as_deref().cloned(),
+            _ => panic!("expected image"),
+        }
+    };
+
+    let env = Env::new();
+
+    // 1. Display P3 RGB8 → color_space = DisplayP3, unmanaged = None, PNG タイルに iCCP あり
+    let id_p3 = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[255, 0, 0], Some(p3_icc.clone())),
+        16,
+        16,
+    );
+    let opened = env.open(id_p3);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::DisplayP3);
+    assert_eq!(info.unmanaged_color_profile, None);
+    assert!(info.warnings.is_empty());
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, info.rev, info.level).as_deref(),
+        Some(p3_icc.as_slice())
+    );
+    // Gray8 へ形式変換すると color_space = Srgb に切り替わり、PNG タイルからも iCCP が外れる
+    let conv = env.step(
+        &opened.session,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.convert".into(),
+                v: 1,
+                params: json!({
+                    "format": "gray8",
+                    "colors": 256,
+                    "dither": "none",
+                    "matte": [0, 0, 0]
+                }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(conv.rejected.is_none(), "{:?}", conv.rejected);
+    let cinfo = shown(&conv.view);
+    assert_eq!(cinfo.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(cinfo.unmanaged_color_profile, None);
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, cinfo.rev, cinfo.level),
+        None
+    );
+    close(&env.engine, &opened.session);
+
+    // 2. Gray8 + Display P3 ICC → Srgb, unmanaged = None, PNG タイル iCCP なし
+    let id_gray_p3 = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Gray8, &[128], Some(p3_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_gray_p3);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(info.unmanaged_color_profile, None);
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, info.rev, info.level),
+        None
+    );
+    close(&env.engine, &opened.session);
+
+    // 3. Adobe RGB → Srgb, unmanaged = Some(Some("Adobe RGB (1998)")), warnings は空（保存を止めない）
+    let id_adobe = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[200, 100, 50], Some(adobe_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_adobe);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(
+        info.unmanaged_color_profile,
+        Some(UnmanagedColorProfile {
+            name: Some("Adobe RGB (1998)".into()),
+        })
+    );
+    assert!(info.warnings.is_empty());
+    assert_eq!(
+        tile_png_icc(&env, &opened.session, info.rev, info.level),
+        None
+    );
+    close(&env.engine, &opened.session);
+
+    // 4. 破損・無名 ICC → Srgb, unmanaged = Some(None)（警告が消えない）
+    let id_bogus = add_item(
+        &env.lib,
+        &make_png(PixelFormat::Rgb8, &[10, 20, 30], Some(bogus_icc)),
+        16,
+        16,
+    );
+    let opened = env.open(id_bogus);
+    let info = shown(&opened.outcome.view);
+    assert_eq!(info.color_space, DisplayColorSpace::Srgb);
+    assert_eq!(
+        info.unmanaged_color_profile,
+        Some(UnmanagedColorProfile { name: None })
+    );
+    assert!(info.warnings.is_empty());
+    close(&env.engine, &opened.session);
+}
+
+/// M19 段 7（B1・C1・C2・C3・M1）：独立した `compare_view` は `EditSession`・`dirty`・`st.view`・`Latest`・`SEAM_NODE` を
+/// 汚さず、Display P3 比較タイルの PNG に `iCCP` が載り、パン時の継ぎはぎと 2 スロット探索で 404 が起きず、
+/// 下流の `crop` では正確なアフィン対応を返し、反転・回転・`trim_alpha`・`split_grid` では `mapping = None` になる。
+#[test]
+fn m19_stage7_compare_view_isolation_p3_iccp_pan_and_mapping() {
+    use kura_engine::geom::IRect;
+    use kura_engine::render::preview::SEAM_NODE;
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    fn pack_s15(v: f64) -> [u8; 4] {
+        ((v * 65_536.0).round() as i32).to_be_bytes()
+    }
+    fn make_p3_icc() -> Vec<u8> {
+        let xyz = |v: [f64; 3]| -> Vec<u8> {
+            let mut t = b"XYZ \0\0\0\0".to_vec();
+            for c in v {
+                t.extend_from_slice(&pack_s15(c));
+            }
+            t
+        };
+        let mut trc = b"para\0\0\0\0".to_vec();
+        trc.extend_from_slice(&3u16.to_be_bytes());
+        trc.extend_from_slice(&0u16.to_be_bytes());
+        for p in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.040_45] {
+            trc.extend_from_slice(&pack_s15(p));
+        }
+        let mut desc = b"desc\0\0\0\0".to_vec();
+        let label = b"Display P3\0";
+        desc.extend_from_slice(&(label.len() as u32).to_be_bytes());
+        desc.extend_from_slice(label);
+        let tags: &[(&[u8; 4], Vec<u8>)] = &[
+            (b"desc", desc),
+            (b"wtpt", xyz([0.964_2, 1.0, 0.824_9])),
+            (b"rXYZ", xyz([0.515_121, 0.241_196, -0.001_053])),
+            (b"gXYZ", xyz([0.291_977, 0.692_245, 0.041_885])),
+            (b"bXYZ", xyz([0.157_104, 0.066_574, 0.784_073])),
+            (b"rTRC", trc.clone()),
+            (b"gTRC", trc.clone()),
+            (b"bTRC", trc),
+        ];
+        let mut h = vec![0u8; 128];
+        h[16..20].copy_from_slice(b"RGB ");
+        h[20..24].copy_from_slice(b"XYZ ");
+        h[36..40].copy_from_slice(b"acsp");
+        let mut table = Vec::new();
+        table.extend_from_slice(&(tags.len() as u32).to_be_bytes());
+        let mut body = Vec::new();
+        let base = 132 + tags.len() * 12;
+        for (sig, data) in tags {
+            table.extend_from_slice(*sig);
+            table.extend_from_slice(&((base + body.len()) as u32).to_be_bytes());
+            table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&h);
+        out.extend_from_slice(&table);
+        out.extend_from_slice(&body);
+        let total = out.len() as u32;
+        out[0..4].copy_from_slice(&total.to_be_bytes());
+        out
+    }
+
+    let p3_icc = make_p3_icc();
+    let (w, h) = (400u32, 300u32);
+    let mut raw = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            raw.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 120]);
+        }
+    }
+    let val = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(w, h, PixelFormat::Rgb8, None, &raw).unwrap(),
+        meta: ImageMeta {
+            icc: Some(Arc::new(p3_icc.clone())),
+            ..ImageMeta::default()
+        },
+    }));
+    let png = png_of(&val);
+
+    let env = Env::new();
+    let id = add_item(&env.lib, &png, i64::from(w), i64::from(h));
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // exposure → crop(100, 50, 200, 150) を追加
+    let added = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 1.0 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.crop".into(),
+                    v: 1,
+                    params: json!({ "rect": { "x": 100, "y": 50, "w": 200, "h": 150 } }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    assert!(added.rejected.is_none());
+    let crop_id = added.created[1];
+    let rev_before = added.status.rev;
+    let main_info = shown(&added.view).clone();
+
+    // 進行中の通常 Latest チケットおよび SEAM_NODE.last が compare_view に壊されないことを検証
+    let ed = env.engine.editor_for(s).unwrap();
+    let active_main_ticket = ed.latest.issue(ed.cancel.clone());
+    {
+        let mut g = ed.lock_state();
+        let _ = g.as_mut().unwrap().cache.take_last(SEAM_NODE);
+    }
+
+    // 1. Original 比較（パン用タイル 0,0 の範囲だけ要求）
+    let vp1 = ImageViewport {
+        frame: 0,
+        rect: Some(IRect::new(0, 0, 100, 100)),
+        scale: 1.0,
+        interacting: false,
+        focus: None,
+    };
+    let CompareViewOutcome::Shown(cmp1) =
+        compare_view(&env.env(), s, &vp1, ImageCompare::Original).unwrap()
+    else {
+        panic!("compare original should succeed");
+    };
+    assert_eq!(cmp1.rev, rev_before);
+    assert_eq!(cmp1.full, (400, 300));
+    assert_eq!(cmp1.color_space, DisplayColorSpace::DisplayP3);
+    assert_eq!(
+        cmp1.mapping,
+        Some(ImageCompareMapping {
+            scale_x: 1.0,
+            scale_y: 1.0,
+            offset_x: -100.0,
+            offset_y: -50.0,
+        })
+    );
+    assert!(
+        !active_main_ticket.canceled(),
+        "compare_view は通常の Latest を supersede しないこと"
+    );
+    {
+        let g = ed.lock_state();
+        let st = g.as_ref().unwrap();
+        assert_eq!(st.session.rev().0, rev_before, "rev は進まない");
+        assert!(
+            st.cache.last(SEAM_NODE).is_none(),
+            "SEAM_NODE.last を汚さない"
+        );
+    }
+    // 通常表示タイルも無傷で残っている（0 ms 復帰可能）
+    assert!(
+        tile::serve(
+            &env.engine,
+            &TileRequest {
+                session: s,
+                rev: main_info.rev,
+                level: main_info.level,
+                frame: 0,
+                tx: 0,
+                ty: 0,
+                format: TileFormat::Rgba,
+            },
+        )
+        .is_ok()
+    );
+
+    // 2. Display P3 比較タイルの PNG に iCCP が載っていること（M1）
+    let cmp_png = tile::serve_compare(
+        &env.engine,
+        &CompareTileRequest {
+            session: s,
+            key: &cmp1.key,
+            level: cmp1.level,
+            frame: 0,
+            tx: 0,
+            ty: 0,
+            format: TileFormat::Png,
+        },
+    )
+    .unwrap();
+    let decoded_cmp = CodecSet::pinned()
+        .decode(
+            &mut std::io::Cursor::new(&cmp_png),
+            "png",
+            &kura_engine::doc::DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    let Value::Image(decoded_img) = decoded_cmp else {
+        panic!("expected image");
+    };
+    assert_eq!(
+        decoded_img.meta.icc.as_deref().map(Vec::as_slice),
+        Some(p3_icc.as_slice()),
+        "Display P3 比較 PNG タイルにも iCCP が載ること"
+    );
+
+    // 3. パンして右側のタイル (1, 0) を描画した後も、継ぎはぎ＋2 スロット探索で (0,0) と (1,0) の両方が 404 にならない（M1）
+    let vp2 = ImageViewport {
+        frame: 0,
+        rect: Some(IRect::new(160, 0, 40, 100)), // 逆写像先 x ∈ [260, 300) → tx = 1
+        scale: 1.0,
+        interacting: false,
+        focus: None,
+    };
+    let CompareViewOutcome::Shown(cmp2) =
+        compare_view(&env.env(), s, &vp2, ImageCompare::Original).unwrap()
+    else {
+        panic!("compare pan should succeed");
+    };
+    assert_eq!(cmp2.key, cmp1.key);
+    for tx in [0u32, 1u32] {
+        assert!(
+            tile::serve_compare(
+                &env.engine,
+                &CompareTileRequest {
+                    session: s,
+                    key: &cmp2.key,
+                    level: cmp2.level,
+                    frame: 0,
+                    tx,
+                    ty: 0,
+                    format: TileFormat::Rgba,
+                },
+            )
+            .is_ok(),
+            "パン後もタイル ({tx},0) が取得できること"
+        );
+    }
+
+    // 4. NodeInput(crop_id) 比較：exposure 適用後・crop 前の画像で、mapping は crop の平行移動
+    let CompareViewOutcome::Shown(cmp_before_crop) =
+        compare_view(&env.env(), s, &vp1, ImageCompare::NodeInput(crop_id)).unwrap()
+    else {
+        panic!("compare before crop should succeed");
+    };
+    assert_ne!(cmp_before_crop.key, cmp1.key);
+    assert_eq!(cmp_before_crop.full, (400, 300));
+    assert_eq!(cmp_before_crop.mapping, cmp1.mapping);
+
+    // 5. 存在しないノードは Failed(Invalid)
+    assert!(matches!(
+        compare_view(&env.env(), s, &vp1, ImageCompare::NodeInput(NodeId(999))).unwrap(),
+        CompareViewOutcome::Failed(Problem {
+            code: ProblemCode::Invalid,
+            ..
+        })
+    ));
+
+    // 6. C3：下流に image.flip や sprite.split_grid があると mapping = None、split_grid 後のフレーム 3 も元画像 0 にクランプ
+    let _ = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 2,
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({ "axis": "horizontal" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let CompareViewOutcome::Shown(cmp_flip) =
+        compare_view(&env.env(), s, &vp1, ImageCompare::Original).unwrap()
+    else {
+        panic!("compare after flip should succeed");
+    };
+    assert_eq!(cmp_flip.mapping, None, "反転があると mapping = None");
+
+    let split_added = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 3,
+                op: "sprite.split_grid".into(),
+                v: 1,
+                params: json!({
+                    "grid": { "cellW": 100, "cellH": 75, "offsetX": 0, "offsetY": 0, "gapX": 0, "gapY": 0 },
+                    "durationMs": 100,
+                    "skipEmpty": false
+                }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(split_added.rejected.is_none());
+    let vp_frame3 = ImageViewport {
+        frame: 3,
+        ..ImageViewport::whole()
+    };
+    let CompareViewOutcome::Shown(cmp_split) =
+        compare_view(&env.env(), s, &vp_frame3, ImageCompare::Original).unwrap()
+    else {
+        panic!("compare original with frame=3 should clamp to frame 0");
+    };
+    assert_eq!(cmp_split.mapping, None);
+    assert_eq!(cmp_split.frames.len(), 1);
+    close(&env.engine, s);
+}
+
+/// M19 段 7（B2・B6・C3）：ノード入力ヒストグラム（出力と LRU 共存・下流編集で入力キャッシュ維持）と
+/// `ImageViewInfo.nodes` の形式遷移（`Gray8 → Rgb8`）・`mappable_from_output` 判定を検証する。
+#[test]
+fn m19_stage7_node_input_histogram_and_node_infos() {
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    let gray_val = Value::Image(Arc::new(Image {
+        px: Raster::filled(64, 64, PixelFormat::Gray8, None, &[100]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let env = Env::new();
+    let id = add_item(&env.lib, &png_of(&gray_val), 64, 64);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // levels(master で暗くする: Gray8 のまま) → white_balance(temp=40: Gray8→Rgb8 拡張) → crop
+    let added = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.levels".into(),
+                    v: 1,
+                    params: json!({ "master": { "inBlack": 0.0, "inWhite": 1.0, "gamma": 0.5, "outBlack": 0.0, "outWhite": 1.0 } }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "adjust.white_balance".into(),
+                    v: 1,
+                    params: json!({ "temperature": 40.0, "tint": 0.0 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 2,
+                    op: "image.crop".into(),
+                    v: 1,
+                    params: json!({ "rect": { "x": 8, "y": 8, "w": 32, "h": 32 } }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    assert!(added.rejected.is_none());
+    let (levels_id, wb_id, crop_id) = (added.created[0], added.created[1], added.created[2]);
+    let info = shown(&added.view);
+    assert_eq!(info.nodes.len(), 3);
+    assert_eq!(
+        info.nodes[0],
+        ImageNodeInfo {
+            id: levels_id,
+            in_format: Some("gray8".into()),
+            out_format: Some("gray8".into()),
+            mappable_from_output: true,
+        }
+    );
+    assert_eq!(
+        info.nodes[1],
+        ImageNodeInfo {
+            id: wb_id,
+            in_format: Some("gray8".into()),
+            out_format: Some("rgb8".into()),
+            mappable_from_output: true,
+        }
+    );
+    assert_eq!(
+        info.nodes[2],
+        ImageNodeInfo {
+            id: crop_id,
+            in_format: Some("rgb8".into()),
+            out_format: Some("rgb8".into()),
+            mappable_from_output: true,
+        }
+    );
+
+    // 出力ヒストグラム（crop 後 32×32 = 1024 px, WB 済みで R != B）と WB 入力ヒストグラム（64×64 = 4096 px, Gray なので R == B）
+    let h_out = histogram_target(&env.env(), s, 0, HistogramTarget::Output)
+        .unwrap()
+        .unwrap();
+    let h_wb_in = histogram_target(&env.env(), s, 0, HistogramTarget::NodeInput(wb_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(h_out.node, None);
+    assert_eq!(h_out.count, 32 * 32);
+    assert_ne!(h_out.r, h_out.b);
+    assert_eq!(h_wb_in.node, Some(wb_id));
+    assert_eq!(h_wb_in.count, 64 * 64);
+    assert_eq!(h_wb_in.r, h_wb_in.b);
+
+    // 下流に image.trim_alpha を足すと上流ノードの mappable_from_output が false になる（C3）
+    let trim_added = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 3,
+                op: "image.trim_alpha".into(),
+                v: 1,
+                params: json!({ "threshold": 0, "mode": "union" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let tinfo = shown(&trim_added.view);
+    assert!(!tinfo.nodes[1].mappable_from_output);
+    close(&env.engine, s);
+}
+
+/// M19 段 7（B3・C4・M4）：`Step::WhiteBalancePick` の 8bit・16bit・Indexed8（パレット解決）・Gray8・
+/// 黒/白飛び/透明拒否・下流幾何操作（crop＋flip＋rotate）逆写像・`in_node_space: true`＋フレームクランプ・1 手 Undo。
+#[test]
+fn m19_stage7_white_balance_pick_formats_geometry_and_edges() {
+    use kura_engine::value::{Image, ImageMeta, Palette, Raster};
+
+    // 1. 8bit RGB8：左半分に暖色 (210, 180, 140)、右上に黒 (0,0,0)、右下に純白 (255,255,255)
+    let (w, h) = (32u32, 32u32);
+    let mut raw = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let px = if x < 16 {
+                [210u8, 180, 140, 255]
+            } else if y < 10 {
+                [0, 0, 0, 255]
+            } else if y < 20 {
+                [255, 255, 255, 255]
+            } else {
+                [120, 130, 140, 0]
+            };
+            raw.extend_from_slice(&px);
+        }
+    }
+    let val = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(w, h, PixelFormat::Rgba8, None, &raw).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let env = Env::new();
+    let id = add_item(&env.lib, &png_of(&val), i64::from(w), i64::from(h));
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // WB → crop(0, 0, 32, 32) → flip(horizontal) → rotate(angle=90, canvas=expand)
+    let added = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.white_balance".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.flip".into(),
+                    v: 1,
+                    params: json!({ "axis": "horizontal" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 2,
+                    op: "image.rotate".into(),
+                    v: 1,
+                    params: json!({ "angle": 90.0, "canvas": "expand", "filter": "nearest" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let wb_id = added.created[0];
+    // 元 (4, 5)（暖色 (210,180,140)）→ flip_h で (27, 5) → rotate_cw90 で (32-1-5, 27) = (26, 27)
+    let picked = env.step(
+        s,
+        vec![Step::WhiteBalancePick {
+            node: wb_id,
+            frame: 0,
+            x: 26,
+            y: 27,
+            in_node_space: false,
+        }],
+    );
+    assert!(picked.rejected.is_none(), "{:?}", picked.rejected);
+    // 適用後の出力 (26, 27) をサンプルすると中立グレー（±1 LSB）になっている
+    let out_px = sample(&env.env(), s, 0, 26, 27).unwrap().unwrap();
+    let max_c = out_px.rgba[0].max(out_px.rgba[1]).max(out_px.rgba[2]);
+    let min_c = out_px.rgba[0].min(out_px.rgba[1]).min(out_px.rgba[2]);
+    assert!(
+        max_c - min_c <= 1,
+        "中立グレーになっていません: {:?}",
+        out_px.rgba
+    );
+
+    // 1 手 Undo で初期値（{}）に戻る
+    let undone = env.step(s, vec![Step::Undo]);
+    assert!(undone.rejected.is_none());
+    let wb_node = undone.doc.nodes.iter().find(|n| n.id == wb_id).unwrap();
+    assert_eq!(wb_node.params, json!({}));
+
+    // 黒 (20, 4)・純白 (20, 14)・透明 (20, 24) は in_node_space=true で直接拾っても拒否される
+    for (bx, by) in [(20, 4), (20, 14), (20, 24), (99, 99)] {
+        let rej = env.step(
+            s,
+            vec![Step::WhiteBalancePick {
+                node: wb_id,
+                frame: 0,
+                x: bx,
+                y: by,
+                in_node_space: true,
+            }],
+        );
+        assert!(rej.rejected.is_some(), "({bx},{by}) は拒否されること");
+    }
+
+    // M4：下流に split_grid を足して frame = 3 で in_node_space = true を送っても frame = 0 にクランプされて成功する
+    let _ = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 3,
+                op: "sprite.split_grid".into(),
+                v: 1,
+                params: json!({
+                    "grid": { "cellW": 16, "cellH": 16, "offsetX": 0, "offsetY": 0, "gapX": 0, "gapY": 0 },
+                    "durationMs": 100,
+                    "skipEmpty": false
+                }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let fallback_pick = env.step(
+        s,
+        vec![Step::WhiteBalancePick {
+            node: wb_id,
+            frame: 3,
+            x: 4,
+            y: 5,
+            in_node_space: true,
+        }],
+    );
+    assert!(
+        fallback_pick.rejected.is_none(),
+        "{:?}",
+        fallback_pick.rejected
+    );
+    close(&env.engine, s);
+
+    // 2. C4：Indexed8（パレット解決済み sample.rgba で動作し read_rgba エラーにならないこと）
+    let pal = Palette {
+        colors: vec![[210, 180, 140, 255], [0, 0, 0, 255]],
+    };
+    let idx_val = Value::Image(Arc::new(Image {
+        px: Raster::filled(16, 16, PixelFormat::Indexed8, Some(pal), &[0]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let id_idx = add_item(&env.lib, &png_of(&idx_val), 16, 16);
+    let opened_idx = env.open(id_idx);
+    let added_idx = env.step(
+        &opened_idx.session,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.white_balance".into(),
+                v: 1,
+                params: json!({}),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let wb_idx = added_idx.created[0];
+    let picked_idx = env.step(
+        &opened_idx.session,
+        vec![Step::WhiteBalancePick {
+            node: wb_idx,
+            frame: 0,
+            x: 4,
+            y: 4,
+            in_node_space: false,
+        }],
+    );
+    assert!(picked_idx.rejected.is_none(), "{:?}", picked_idx.rejected);
+    let out_idx = sample(&env.env(), &opened_idx.session, 0, 4, 4)
+        .unwrap()
+        .unwrap();
+    assert!(
+        out_idx.rgba[0].max(out_idx.rgba[1]).max(out_idx.rgba[2])
+            - out_idx.rgba[0].min(out_idx.rgba[1]).min(out_idx.rgba[2])
+            <= 1
+    );
+    close(&env.engine, &opened_idx.session);
+
+    // 3. 16bit Rgb16 精度検証
+    let mut px16 = [0u8; 6];
+    px16[0..2].copy_from_slice(&42_000u16.to_le_bytes());
+    px16[2..4].copy_from_slice(&36_000u16.to_le_bytes());
+    px16[4..6].copy_from_slice(&31_000u16.to_le_bytes());
+    let val16 = Value::Image(Arc::new(Image {
+        px: Raster::filled(16, 16, PixelFormat::Rgb16, None, &px16).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let id16 = add_item(&env.lib, &png_of(&val16), 16, 16);
+    let opened16 = env.open(id16);
+    let added16 = env.step(
+        &opened16.session,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.white_balance".into(),
+                v: 1,
+                params: json!({}),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let wb16 = added16.created[0];
+    let picked16 = env.step(
+        &opened16.session,
+        vec![Step::WhiteBalancePick {
+            node: wb16,
+            frame: 0,
+            x: 3,
+            y: 3,
+            in_node_space: false,
+        }],
+    );
+    assert!(picked16.rejected.is_none(), "{:?}", picked16.rejected);
+    let out16 = sample(&env.env(), &opened16.session, 0, 3, 3)
+        .unwrap()
+        .unwrap();
+    assert!(
+        out16.rgba[0].max(out16.rgba[1]).max(out16.rgba[2])
+            - out16.rgba[0].min(out16.rgba[1]).min(out16.rgba[2])
+            <= 1
+    );
+    close(&env.engine, &opened16.session);
+}
+
+/// M19 段 7（B4・M5）：OS 非依存 `HorizonDetector` トレイト経由の水平検出、
+/// 透明画素の中立灰 (128,128,128) 合成、非 `image.rotate` 拒否、検出器なし時の `Unavailable`。
+#[test]
+fn m19_stage7_detect_horizon_trait_injection_and_alpha_composite() {
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    use crate::edit::{HorizonDetector, HorizonSuggestion};
+
+    struct CaptureDetector {
+        captured: Mutex<Option<(Vec<u8>, u32, u32)>>,
+        reply: Mutex<Option<HorizonSuggestion>>,
+    }
+    impl HorizonDetector for CaptureDetector {
+        fn detect_horizon(
+            &self,
+            rgba: &[u8],
+            width: u32,
+            height: u32,
+        ) -> std::result::Result<Option<HorizonSuggestion>, String> {
+            *self.captured.lock().unwrap() = Some((rgba.to_vec(), width, height));
+            Ok(*self.reply.lock().unwrap())
+        }
+    }
+    struct HorizonFactory(Arc<CaptureDetector>);
+    impl EngineFactory for HorizonFactory {
+        fn runtime_config(&self) -> RuntimeConfig {
+            FakeEngineFactory::default().runtime_config()
+        }
+        fn codecs(&self, work_dir: &Path) -> CodecSet {
+            FakeEngineFactory::default().codecs(work_dir)
+        }
+        fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let det = Arc::new(CaptureDetector {
+        captured: Mutex::new(None),
+        reply: Mutex::new(Some(HorizonSuggestion {
+            angle_deg: -3.4,
+            confidence: 0.92,
+        })),
+    });
+    let env = Env::with(Arc::new(HorizonFactory(det.clone())));
+
+    // 左半分：完全透明でゴミ RGB=(255, 0, 255, 0)、右半分：不透明 (10, 20, 30, 255)
+    let mut raw = Vec::with_capacity(32 * 32 * 4);
+    for _y in 0..32 {
+        for x in 0..32 {
+            if x < 16 {
+                raw.extend_from_slice(&[255, 0, 255, 0]);
+            } else {
+                raw.extend_from_slice(&[10, 20, 30, 255]);
+            }
+        }
+    }
+    let val = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(32, 32, PixelFormat::Rgba8, None, &raw).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let id = add_item(&env.lib, &png_of(&val), 32, 32);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    let added = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.0 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.rotate".into(),
+                    v: 1,
+                    params: json!({ "angle": 12.0, "canvas": "crop", "filter": "bilinear" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let (exp_id, rot_id) = (added.created[0], added.created[1]);
+
+    // image.rotate 以外は拒否
+    assert!(matches!(
+        detect_horizon(&env.env(), s, exp_id, 0),
+        Err(EditorError::Invalid { .. })
+    ));
+
+    // image.rotate で検出：透明画素が中立灰 (128,128,128,255) に合成されていること（M5）
+    let sug = detect_horizon(&env.env(), s, rot_id, 0).unwrap().unwrap();
+    assert_eq!(sug.angle_deg, -3.4);
+    let (buf, cw, ch) = det.captured.lock().unwrap().clone().unwrap();
+    assert_eq!((cw, ch), (32, 32));
+    assert_eq!(
+        &buf[0..4],
+        &[128, 128, 128, 255],
+        "透明画素のゴミ RGB が中立灰へ合成されること"
+    );
+    assert_eq!(&buf[16 * 4..16 * 4 + 4], &[10, 20, 30, 255]);
+
+    // 見つからないときは Ok(None)
+    *det.reply.lock().unwrap() = None;
+    assert_eq!(detect_horizon(&env.env(), s, rot_id, 0).unwrap(), None);
+    close(&env.engine, s);
+
+    // 検出器未注入（既定 FakeEngineFactory）は Unavailable
+    let plain = Env::new();
+    let pid = add_item(&plain.lib, &sprite_png(16, 16, 1), 16, 16);
+    let pop = plain.open(pid);
+    let padd = plain.step(
+        &pop.session,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.rotate".into(),
+                v: 1,
+                params: json!({ "angle": 0.0, "canvas": "crop", "filter": "bilinear" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(matches!(
+        detect_horizon(&plain.env(), &pop.session, padd.created[0], 0),
+        Err(EditorError::Unavailable(_))
+    ));
+    close(&plain.engine, &pop.session);
+}
+
+/// M19 段 7（B5・C7）：`Step::ApplyPreset` の途中挿入・`created` 複数返却・`KeepBase` 出力形式保持・1 手 Undo・
+/// レシピ見本モード拒否・結び付け付きレシピの `prefix.next_id` 保護と `Moved` 検査・Merge/音声レシピ拒否。
+#[test]
+fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
+    use kura_engine::recipe::{Binding, Recipe, RecipeKind, SettingKey, Source as BindSource};
+
+    let env = Env::new();
+    let id = add_item(&env.lib, &sprite_png(64, 64, 7), 64, 64);
+
+    // ピボット素材設定を DB へ登録（結び付けテスト用）
+    env.lib
+        .db()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO asset_settings (item_id, pivot_x, pivot_y, updated_at) VALUES (?1, 12.0, 20.0, 1)",
+                params![id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 1. 通常の画像プリセット（exposure → tone、出力形式 To("webp")）
+    let mut preset_g = Graph::new_single();
+    preset_g
+        .push_linear("adjust.exposure", 1, json!({ "ev": 0.4 }), 1)
+        .unwrap();
+    preset_g
+        .push_linear("adjust.tone", 1, json!({ "contrast": 15.0 }), 2)
+        .unwrap();
+    preset_g.outputs[0].format = FormatChoice::To {
+        format: "webp".into(),
+        options: json!({}),
+    };
+    let preset_recipe = Recipe {
+        name: "暖色コントラスト".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: preset_g,
+        bindings: Vec::new(),
+    };
+    let preset_id = env
+        .lib
+        .db()
+        .write(move |tx| super::super::recipes::insert(tx, &preset_recipe, 1))
+        .unwrap();
+
+    // 2. ピボット結び付け付きレシピ
+    let mut bound_g = Graph::new_single();
+    let pv_node = bound_g
+        .push_linear(
+            "meta.set_pivot",
+            1,
+            json!({ "pivot": { "x": 0, "y": 0 } }),
+            1,
+        )
+        .unwrap();
+    let bound_recipe = Recipe {
+        name: "ピボット適用".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: bound_g,
+        bindings: vec![Binding {
+            node: pv_node,
+            param: "pivot".into(),
+            part: None,
+            from: BindSource::Setting {
+                key: SettingKey::Pivot,
+            },
+        }],
+    };
+    let bound_id = env
+        .lib
+        .db()
+        .write(move |tx| super::super::recipes::insert(tx, &bound_recipe, 2))
+        .unwrap();
+
+    // 3. 音声レシピ（画像エディタでは拒否）
+    let mut aud_g = Graph::new_single();
+    aud_g
+        .push_linear("audio.gain", 1, json!({ "db": -3.0 }), 1)
+        .unwrap();
+    let aud_recipe = Recipe {
+        name: "音声用".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: aud_g,
+        bindings: Vec::new(),
+    };
+    let aud_id = env
+        .lib
+        .db()
+        .write(move |tx| super::super::recipes::insert(tx, &aud_recipe, 3))
+        .unwrap();
+
+    // エディタを開いて [invert, flip] + 出力形式 To("png") を設定
+    let opened = env.open(id);
+    let s = &opened.session;
+    let setup = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.invert".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.flip".into(),
+                    v: 1,
+                    params: json!({ "axis": "horizontal" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::SetOutput {
+                    output: OutputId(0),
+                    format: FormatChoice::To {
+                        format: "png".into(),
+                        options: json!({}),
+                    },
+                    quantize: None,
+                    expand: kura_engine::doc::Expand::One,
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let (inv_id, flip_id) = (setup.created[0], setup.created[1]);
+
+    // 途中挿入 at = 1（invert と flip の間）
+    let applied = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: preset_id,
+            at: 1,
+        }],
+    );
+    assert!(applied.rejected.is_none(), "{:?}", applied.rejected);
+    assert_eq!(applied.created.len(), 2, "挿入した全ノード ID を返すこと");
+    assert_eq!(
+        applied.doc.order,
+        vec![inv_id, applied.created[0], applied.created[1], flip_id]
+    );
+    // 出力形式はレシピの webp ではなく現在の png を維持（KeepBase）
+    let head_g = head_graph(&env.env(), s).unwrap();
+    assert_eq!(
+        head_g.outputs[0].format,
+        FormatChoice::To {
+            format: "png".into(),
+            options: json!({}),
+        }
+    );
+
+    // 1 回の Undo で挿入した 2 ノードがまとめて戻る
+    let undone = env.step(s, vec![Step::Undo]);
+    assert_eq!(undone.doc.order, vec![inv_id, flip_id]);
+
+    // C7：結び付け付きレシピを at = 1（invert は SpaceMap::Identity）へ途中挿入 → prefix.next_id で ID 衝突せず成功
+    let bound_ok = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: bound_id,
+            at: 1,
+        }],
+    );
+    assert!(bound_ok.rejected.is_none(), "{:?}", bound_ok.rejected);
+    assert_eq!(bound_ok.created.len(), 1);
+    let pv_inserted = bound_ok
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.id == bound_ok.created[0])
+        .unwrap();
+    assert_eq!(pv_inserted.params, json!({ "pivot": { "x": 12, "y": 20 } }));
+
+    // C7：flip（SpaceMap::Affine で座標変化）の後ろ at = 3 へピボット結び付け付きレシピを挿入 → Moved 相当で拒否
+    let bound_moved = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: bound_id,
+            at: 3,
+        }],
+    );
+    assert!(
+        bound_moved.rejected.is_some(),
+        "座標変化後の設定結び付けは拒否されること"
+    );
+
+    // 音声レシピの適用は拒否
+    let bad_media = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: aud_id,
+            at: 0,
+        }],
+    );
+    assert!(bad_media.rejected.is_some());
+    close(&env.engine, s);
+
+    // C7：レシピ見本モード（open_recipe）では Step::ApplyPreset を拒否する
+    let sample_opened = open_recipe(
+        &env.env(),
+        &OpenRequest {
+            item_id: id,
+            viewport: Viewport::whole(),
+            from_draft: false,
+        },
+        preset_id,
+    )
+    .unwrap();
+    let sample_rej = env.step(
+        &sample_opened.session,
+        vec![Step::ApplyPreset {
+            recipe_id: preset_id,
+            at: 0,
+        }],
+    );
+    assert!(
+        sample_rej.rejected.is_some(),
+        "レシピ見本モードでは ApplyPreset を拒否すること"
+    );
+    close(&env.engine, &sample_opened.session);
+}
+
+/// M19 段 7 修正（Major 2）：`detect_horizon` の極小画像（`7×7`）・細長バナー（`4000×12`）・`trim_alpha` 後 `< 8px` は
+/// Swift を呼ばず `Ok(None)`、有効細長（`2048×12`）は段 0 維持、段 0 フォールバック大画像（`2500×2500 Indexed8`）は
+/// フルサイズ一時確保なしに `2048×2048` へ中立灰合成付き箱縮小して検出へ渡す。
+#[test]
+fn m19_stage7_detect_horizon_tiny_narrow_and_large_indexed8() {
+    use kura_engine::value::{Image, ImageMeta, Palette, Raster};
+
+    use crate::edit::{HorizonDetector, HorizonSuggestion};
+
+    struct HorizonCall {
+        w: u32,
+        h: u32,
+        first: [u8; 4],
+        last: [u8; 4],
+    }
+    struct SpyDetector {
+        calls: Mutex<Vec<HorizonCall>>,
+    }
+    impl HorizonDetector for SpyDetector {
+        fn detect_horizon(
+            &self,
+            rgba: &[u8],
+            width: u32,
+            height: u32,
+        ) -> std::result::Result<Option<HorizonSuggestion>, String> {
+            assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
+            let first = [rgba[0], rgba[1], rgba[2], rgba[3]];
+            let last_off = rgba.len() - 4;
+            let last = [
+                rgba[last_off],
+                rgba[last_off + 1],
+                rgba[last_off + 2],
+                rgba[last_off + 3],
+            ];
+            self.calls.lock().unwrap().push(HorizonCall {
+                w: width,
+                h: height,
+                first,
+                last,
+            });
+            Ok(Some(HorizonSuggestion {
+                angle_deg: -1.5,
+                confidence: 0.9,
+            }))
+        }
+    }
+    struct SpyFactory(Arc<SpyDetector>);
+    impl EngineFactory for SpyFactory {
+        fn runtime_config(&self) -> RuntimeConfig {
+            FakeEngineFactory::default().runtime_config()
+        }
+        fn codecs(&self, work_dir: &Path) -> CodecSet {
+            FakeEngineFactory::default().codecs(work_dir)
+        }
+        fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let spy = Arc::new(SpyDetector {
+        calls: Mutex::new(Vec::new()),
+    });
+    let env = Env::with(Arc::new(SpyFactory(spy.clone())));
+
+    let run_on = |val: &Value, w: u32, h: u32, add_trim: bool| -> Option<HorizonSuggestion> {
+        let id = add_item(&env.lib, &png_of(val), i64::from(w), i64::from(h));
+        let opened = env.open(id);
+        let mut steps = Vec::new();
+        if add_trim {
+            steps.push(Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "image.trim_alpha".into(),
+                    v: 1,
+                    params: json!({ "threshold": 0, "mode": "union" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            });
+        }
+        steps.push(Step::Commit {
+            edit: Edit::AddNode {
+                at: usize::from(add_trim),
+                op: "image.rotate".into(),
+                v: 1,
+                params: json!({ "angle": 0.0, "canvas": "crop", "filter": "bilinear" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        });
+        let added = env.step(&opened.session, steps);
+        assert!(added.rejected.is_none(), "{:?}", added.rejected);
+        let rot_id = *added.created.last().unwrap();
+        let res = detect_horizon(&env.env(), &opened.session, rot_id, 0).unwrap();
+        close(&env.engine, &opened.session);
+        res
+    };
+
+    // 1. 極小 7×7：Swift を呼ばず Ok(None)
+    let tiny = Value::Image(Arc::new(Image {
+        px: Raster::filled(7, 7, PixelFormat::Rgba8, None, &[80, 90, 100, 255]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    assert_eq!(run_on(&tiny, 7, 7, false), None);
+    assert!(spy.calls.lock().unwrap().is_empty());
+
+    // 2. 極端な細長バナー 4000×12（2048 縮小で短辺 6 < 8）：Swift を呼ばず Ok(None)
+    let banner = Value::Image(Arc::new(Image {
+        px: Raster::filled(4000, 12, PixelFormat::Rgb8, None, &[80, 90, 100]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    assert_eq!(run_on(&banner, 4000, 12, false), None);
+    assert!(spy.calls.lock().unwrap().is_empty());
+
+    // 3. trim_alpha 後に 4×4 へ縮む Dim::AtMost 画像：Swift を呼ばず Ok(None)
+    let mut sparse = vec![0u8; 32 * 32 * 4];
+    for y in 14..18 {
+        for x in 14..18 {
+            let o = (y * 32 + x) * 4;
+            sparse[o..o + 4].copy_from_slice(&[200, 100, 50, 255]);
+        }
+    }
+    let trim_tiny = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(32, 32, PixelFormat::Rgba8, None, &sparse).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    assert_eq!(run_on(&trim_tiny, 32, 32, true), None);
+    assert!(spy.calls.lock().unwrap().is_empty());
+
+    // 4. 有効な細長画像 2048×12：短辺 >= 8 を保つため段 0 のまま 2048×12 で呼ばれる
+    let narrow_ok = Value::Image(Arc::new(Image {
+        px: Raster::filled(2048, 12, PixelFormat::Rgb8, None, &[30, 60, 90]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    assert!(run_on(&narrow_ok, 2048, 12, false).is_some());
+    {
+        let calls = spy.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].w, calls[0].h), (2048, 12));
+    }
+
+    // 5. 段 0 フォールバック大画像（2500×2500 Indexed8）：2048×2048 へ中立灰合成付き箱縮小される
+    let pal = Palette {
+        colors: vec![[255, 0, 255, 0], [40, 80, 120, 255]],
+    };
+    let mut idx_rows = vec![0u8; 2500 * 2500];
+    for y in 0..2500usize {
+        for x in 1250..2500usize {
+            idx_rows[y * 2500 + x] = 1;
+        }
+    }
+    let big_idx = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(2500, 2500, PixelFormat::Indexed8, Some(pal), &idx_rows).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    assert!(run_on(&big_idx, 2500, 2500, false).is_some());
+    {
+        let calls = spy.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!((calls[1].w, calls[1].h), (2048, 2048));
+        assert_eq!(
+            calls[1].first,
+            [128, 128, 128, 255],
+            "左上の透明画素が中立灰へ合成されていること"
+        );
+        assert_eq!(calls[1].last, [40, 80, 120, 255]);
+    }
+}
+
+/// M19 段 7 修正（Major 3）：`WB → flip(horizontal) → rotate(15°, crop)` 端クランプの連鎖成功と、
+/// `WB → crop` の出力外座標拒否（クロップ前の隠れた画素へ抜けないこと）。
+#[test]
+fn m19_stage7_wb_pick_flip_rotate_crop_edge_and_out_of_bounds() {
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    // (10..22, 10..22) に暖色 (210, 180, 140)、外周に別色 (140, 180, 210) を置いた 32×32 画像
+    let mut raw = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            let px = if (10..22).contains(&x) && (10..22).contains(&y) {
+                [210u8, 180, 140, 255]
+            } else {
+                [140u8, 180, 210, 255]
+            };
+            raw.extend_from_slice(&px);
+        }
+    }
+    let val = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(32, 32, PixelFormat::Rgba8, None, &raw).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let env = Env::new();
+    let id = add_item(&env.lib, &png_of(&val), 32, 32);
+
+    // 1. WB → flip(horizontal) → rotate(15°, crop, size=32×32)：四隅すべてが sx=0.5 端クランプ連鎖で有効に拾える
+    let op1 = env.open(id);
+    let s1 = &op1.session;
+    let add1 = env.step(
+        s1,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.white_balance".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.flip".into(),
+                    v: 1,
+                    params: json!({ "axis": "horizontal" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 2,
+                    op: "image.rotate".into(),
+                    v: 1,
+                    params: json!({
+                        "angle": 15.0,
+                        "canvas": "crop",
+                        "filter": "bilinear",
+                        "size": { "w": 32, "h": 32 }
+                    }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    assert!(add1.rejected.is_none(), "{:?}", add1.rejected);
+    let wb1 = add1.created[0];
+    for (cx, cy) in [(0, 0), (31, 0), (0, 31), (31, 31)] {
+        let res = env.step(
+            s1,
+            vec![Step::WhiteBalancePick {
+                node: wb1,
+                frame: 0,
+                x: cx,
+                y: cy,
+                in_node_space: false,
+            }],
+        );
+        assert!(
+            res.rejected.is_none(),
+            "WB → flip_h → rotate(15°, crop) corner ({cx},{cy}) failed: {:?}",
+            res.rejected
+        );
+    }
+    close(&env.engine, s1);
+
+    // 2. WB → crop(10, 10, 12, 12)：出力外 (-5,-5) / (12,5) はクロップ前画素へ抜けず拒否、出力内 (0,0) は成功
+    let op2 = env.open(id);
+    let s2 = &op2.session;
+    let add2 = env.step(
+        s2,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.white_balance".into(),
+                    v: 1,
+                    params: json!({}),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "image.crop".into(),
+                    v: 1,
+                    params: json!({ "rect": { "x": 10, "y": 10, "w": 12, "h": 12 } }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    assert!(add2.rejected.is_none(), "{:?}", add2.rejected);
+    let wb2 = add2.created[0];
+    for (bx, by) in [(-5, -5), (-1, 5), (12, 5), (5, 12)] {
+        let rej = env.step(
+            s2,
+            vec![Step::WhiteBalancePick {
+                node: wb2,
+                frame: 0,
+                x: bx,
+                y: by,
+                in_node_space: false,
+            }],
+        );
+        assert!(
+            rej.rejected.is_some(),
+            "crop 出力外座標 ({bx},{by}) は拒否されること"
+        );
+    }
+    let ok = env.step(
+        s2,
+        vec![Step::WhiteBalancePick {
+            node: wb2,
+            frame: 0,
+            x: 0,
+            y: 0,
+            in_node_space: false,
+        }],
+    );
+    assert!(ok.rejected.is_none(), "{:?}", ok.rejected);
+    let px0 = sample(&env.env(), s2, 0, 0, 0).unwrap().unwrap();
+    assert!(
+        px0.rgba[0].max(px0.rgba[1]).max(px0.rgba[2])
+            - px0.rgba[0].min(px0.rgba[1]).min(px0.rgba[2])
+            <= 1
+    );
+    close(&env.engine, s2);
+}
+
+/// M19 段 7 修正（Major 4・Minor 3）：異方性リサイズ時の比較ミップ段が拡大側の軸（`.max()`）で選ばれること、
+/// 同じ `(key, level)` を再表示しても `ChangedTiles::All` が返りフロントキャッシュ破棄後も全タイル取得できること。
+#[test]
+fn m19_stage7_compare_view_anisotropic_mip_and_reentry_changed() {
+    use kura_engine::value::{Image, ImageMeta, Raster};
+
+    let val = Value::Image(Arc::new(Image {
+        px: Raster::filled(512, 512, PixelFormat::Rgb8, None, &[120, 150, 180]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let env = Env::new();
+    let id = add_item(&env.lib, &png_of(&val), 512, 512);
+    let opened = env.open(id);
+    let s = &opened.session;
+
+    // 512×512 → 1024×256（scale_x = 2.0, scale_y = 0.5）
+    let resized = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.resize".into(),
+                v: 1,
+                params: json!({
+                    "width": { "px": 1024 },
+                    "height": { "px": 256 },
+                    "filter": "bilinear"
+                }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    assert!(resized.rejected.is_none(), "{:?}", resized.rejected);
+
+    // vp.scale = 0.6：拡大側 X は 0.6 * 2.0 = 1.2 → 段 0（旧 .min() だと 0.6 * 0.5 = 0.3 → 段 1 でぼやけていた）
+    let vp = ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.6,
+        interacting: false,
+        focus: None,
+    };
+    let CompareViewOutcome::Shown(first) =
+        compare_view(&env.env(), s, &vp, ImageCompare::Original).unwrap()
+    else {
+        panic!("first compare_view should succeed");
+    };
+    assert_eq!(first.level, 0, "拡大側軸の倍率で段 0 が選ばれること");
+    assert_eq!(first.changed, ChangedTiles::All);
+    let m = first.mapping.unwrap();
+    assert!((m.scale_x - 2.0).abs() < 1e-6 && (m.scale_y - 0.5).abs() < 1e-6);
+
+    // Minor 3：同一 (key, level)・同一ビューポートで再表示しても ChangedTiles::All が返り、タイル配信も 200 OK
+    let CompareViewOutcome::Shown(second) =
+        compare_view(&env.env(), s, &vp, ImageCompare::Original).unwrap()
+    else {
+        panic!("second compare_view should succeed");
+    };
+    assert_eq!(second.key, first.key);
+    assert_eq!(second.level, first.level);
+    assert_eq!(
+        second.changed,
+        ChangedTiles::All,
+        "再比較時も ChangedTiles::All を返しフロントの破棄済みキャッシュで空白にならないこと"
+    );
+    assert!(
+        tile::serve_compare(
+            &env.engine,
+            &CompareTileRequest {
+                session: s,
+                key: &second.key,
+                level: second.level,
+                frame: 0,
+                tx: 0,
+                ty: 0,
+                format: TileFormat::Rgba,
+            },
+        )
+        .is_ok()
+    );
+    close(&env.engine, s);
+}
+
+/// M19 段 7 修正（Minor 1）：`Expand::PerElement` を持つ文書へ結び付け付きプリセットを当てても
+/// `prefix` 側が `One / quantize: None` へ正規化されて成功し、文書の `PerElement` が保持されること。
+#[test]
+fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
+    use kura_engine::doc::Expand;
+    use kura_engine::recipe::{Binding, Recipe, RecipeKind, SettingKey, Source as BindSource};
+
+    let env = Env::new();
+    let id = add_item(&env.lib, &sprite_png(64, 64, 9), 64, 64);
+    env.lib
+        .db()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO asset_settings (item_id, pivot_x, pivot_y, updated_at) VALUES (?1, 8.0, 16.0, 1)",
+                params![id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let mut bound_g = Graph::new_single();
+    let pv_node = bound_g
+        .push_linear(
+            "meta.set_pivot",
+            1,
+            json!({ "pivot": { "x": 0, "y": 0 } }),
+            1,
+        )
+        .unwrap();
+    let bound_recipe = Recipe {
+        name: "ピボット適用".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: bound_g,
+        bindings: vec![Binding {
+            node: pv_node,
+            param: "pivot".into(),
+            part: None,
+            from: BindSource::Setting {
+                key: SettingKey::Pivot,
+            },
+        }],
+    };
+    let bound_id = env
+        .lib
+        .db()
+        .write(move |tx| super::super::recipes::insert(tx, &bound_recipe, 1))
+        .unwrap();
+
+    let opened = env.open(id);
+    let s = &opened.session;
+    let per = Expand::PerElement {
+        name: "{stem}_{index:03}".into(),
+    };
+    let setup = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 0,
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": 0.1 }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: "sprite.split_grid".into(),
+                    v: 1,
+                    params: json!({
+                        "grid": { "cellW": 32, "cellH": 32, "offsetX": 0, "offsetY": 0, "gapX": 0, "gapY": 0 },
+                        "durationMs": 100,
+                        "skipEmpty": false
+                    }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::SetOutput {
+                    output: OutputId(0),
+                    format: FormatChoice::Keep,
+                    quantize: None,
+                    expand: per.clone(),
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    assert!(setup.rejected.is_none(), "{:?}", setup.rejected);
+
+    // at = 1（exposure の後ろ・split_grid の前）へ結び付け付きプリセットを挿入しても PerElement が保たれる
+    let applied = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: bound_id,
+            at: 1,
+        }],
+    );
+    assert!(applied.rejected.is_none(), "{:?}", applied.rejected);
+    let head = head_graph(&env.env(), s).unwrap();
+    assert_eq!(head.outputs[0].expand, per);
+    close(&env.engine, s);
 }

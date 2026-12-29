@@ -56,7 +56,14 @@ function slotOptions(slot: BindSlot): SelectOption[] {
  * レシピとして保存…（エディタの ▾）と、見本で編集の［レシピを保存］（M14 段 7。docs/editing.md §4.3）：含める操作（無効・描画・
  * パレットの置き換えは初めから外す）・出力の形式を含めるか・アイテムごとに決める値（結び付け）。作るときは名前と説明も。
  */
-export function SaveRecipeSheet({ closeAfter }: { closeAfter: AfterClose | null }) {
+export function SaveRecipeSheet({
+  closeAfter,
+  presetDefaults = false,
+}: {
+  closeAfter: AfterClose | null;
+  /** プリセットポップオーバーから開いたときは、有効な調整・効果のみを既定チェックし出力形式はオフにする（M19 段 7）。 */
+  presetDefaults?: boolean;
+}) {
   const doc = useEditorStore((s) => s.doc);
   const recipe = useEditorStore((s) => s.recipe);
   const session = useEditorStore((s) => s.session);
@@ -71,22 +78,46 @@ export function SaveRecipeSheet({ closeAfter }: { closeAfter: AfterClose | null 
     [doc],
   );
   const sample = recipe !== null;
+  const isPresetMode = presetDefaults && !sample;
+  // プリセット保存の既定：有効な調整・効果のみ。1 つもなければ通常の既定へフォールバック
+  const hasAdjustOrFilter = useMemo(
+    () =>
+      nodes.some((n) => n.enabled && (n.op.startsWith('adjust.') || n.op.startsWith('filter.'))),
+    [nodes],
+  );
   // 利用者が付け外ししたものだけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
   const keep = useMemo(
-    () => nodes.filter((n) => toggled[n.id] ?? includedByDefault(n, sample)).map((n) => n.id),
-    [nodes, toggled, sample],
+    () =>
+      nodes
+        .filter((n) => {
+          const fallback =
+            isPresetMode && hasAdjustOrFilter
+              ? n.enabled && (n.op.startsWith('adjust.') || n.op.startsWith('filter.'))
+              : includedByDefault(n, sample);
+          return toggled[n.id] ?? fallback;
+        })
+        .map((n) => n.id),
+    [nodes, toggled, sample, isPresetMode, hasAdjustOrFilter],
   );
-  const [name, setName] = useState(() =>
-    defaultRecipeName(defaultKeep(nodes).map((id) => doc.nodes[id]?.op ?? '')),
-  );
+  const [name, setName] = useState(() => {
+    const initialIds =
+      isPresetMode && hasAdjustOrFilter
+        ? nodes
+            .filter((n) => n.enabled && (n.op.startsWith('adjust.') || n.op.startsWith('filter.')))
+            .map((n) => n.id)
+        : defaultKeep(nodes);
+    return defaultRecipeName(initialIds.map((id) => doc.nodes[id]?.op ?? ''));
+  });
   const [description, setDescription] = useState('');
   const format = outputFormat(doc.outputs);
-  // 見本で編集は、前に保存した（開いた）ときの選びを引き継ぐ。見本で形式を変えていれば含める
+  // 見本で編集は、前に保存した（開いた）ときの選びを引き継ぐ。プリセット保存は出力形式を含めないのが既定
   const [withFormat, setWithFormat] = useState(() =>
     recipe
       ? format !== null && (format !== recipe.savedFormat || recipe.withFormat)
-      : format !== null,
+      : isPresetMode
+        ? false
+        : format !== null,
   );
   const slots = useMemo(() => bindSlots(nodes, keep), [nodes, keep]);
   const [choices, setChoices] = useState<Record<string, BindChoice>>(() =>
@@ -185,7 +216,7 @@ export function SaveRecipeSheet({ closeAfter }: { closeAfter: AfterClose | null 
     <Dialog labelledBy={titleId} onClose={dismissSheet} size="md">
       <div className={styles.sheet}>
         <h2 id={titleId} className={styles.title}>
-          {recipe ? t.replaceTitle(recipe.name) : t.title}
+          {recipe ? t.replaceTitle(recipe.name) : isPresetMode ? t.presetTitle : t.title}
         </h2>
         <div className={styles.body}>
           {!recipe && (

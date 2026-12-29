@@ -1,0 +1,6 @@
+{"digest":"b9c038809bf7817826c4ab130b22ca0eede5730f4f74f8706432a5fd1123b770","input":{"h":48,"seed":51,"type":"photo","w":64},"name":"photo-rgb8","params":{},"target":"*"}
+{"digest":"97793899b69556c835d06bd606e0f6d6d66064fd9cff732a34dc707e82eeb2c7","input":{"h":280,"rect":{"h":90,"w":90,"x":200,"y":180},"type":"sprite","w":300},"name":"rgba8-with-clear","params":{},"target":"*"}
+{"digest":"b605808e51b4e49fef1991649ae8fdba0dfab1cf28a6cdf5032409675f2cd4fc","input":{"fmt":"gray8","h":29,"seed":52,"type":"noise","w":37},"name":"gray8-noise","params":{},"target":"*"}
+{"digest":"11e3ff3650cd7eb1960bdd46ca2784aa9f7b82f6599a569419cd61faf70462d6","input":{"fmt":"grayA16","h":17,"seed":53,"type":"noise","w":33},"name":"graya16-deep","params":{},"target":"*"}
+{"digest":"5698e8938d723b8301d1e50d9236578745e23c630aa4a26910d1c0d4589c575c","input":{"fmt":"rgba16","h":23,"seed":54,"type":"noise","w":41},"name":"rgba16-noise","params":{},"target":"*"}
+{"digest":"5be59358786e51d0009b50bb8943b3cd0e6d1a6c2e54e54ca32d9fb80e02d605","input":{"fmt":"indexed8","h":19,"seed":55,"type":"noise","w":29},"name":"indexed8-palette","params":{},"target":"*"}

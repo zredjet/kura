@@ -16,7 +16,7 @@ use kura_core::asset::{pcm, wave};
 use kura_core::edit::EngineServices;
 use kura_core::edit::editor::audio::peaks as edit_audio_peaks;
 use kura_core::edit::editor::audio::serve as edit_audio;
-use kura_core::edit::editor::{TileFormat, TileRequest, tile};
+use kura_core::edit::editor::{CompareTileRequest, TileFormat, TileRequest, tile};
 use kura_core::library::Layout;
 use kura_core::serve::{
     ALLOWED_METHODS, Admit, AppOrigin, RangeRequest, Route, admit, content_type, parse_range,
@@ -304,6 +304,31 @@ fn answer(
         };
         return edit_response(served, &req, route.cache_control(), head);
     }
+    if let Route::EditCompare {
+        session,
+        key,
+        level,
+        frame,
+        tx,
+        ty,
+        png,
+    } = &route
+    {
+        let req = CompareTileRequest {
+            session,
+            key,
+            level: *level,
+            frame: *frame,
+            tx: *tx,
+            ty: *ty,
+            format: if *png {
+                TileFormat::Png
+            } else {
+                TileFormat::Rgba
+            },
+        };
+        return edit_compare_response(served, &req, route.cache_control(), head);
+    }
     let Some(file) = resolve(served.layout, &route) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -417,6 +442,32 @@ fn edit_response(
         Ok(body) => body,
         Err(err) => {
             tracing::debug!(%err, session = req.session, rev = req.rev, "kura:// のエディタのタイルを返せません");
+            let code =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return empty(code);
+        }
+    };
+    let content_type = match req.format {
+        TileFormat::Png => "image/png",
+        TileFormat::Rgba => "application/octet-stream",
+    };
+    bytes_response(body, content_type, cache_control, head)
+}
+
+/// 画像エディタの比較表示タイル（`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}[.png]`）をその場で作って返す。
+fn edit_compare_response(
+    served: &Served<'_>,
+    req: &CompareTileRequest<'_>,
+    cache_control: Option<&str>,
+    head: bool,
+) -> Response<Vec<u8>> {
+    let Some(engine) = served.engine else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let body = match tile::serve_compare(engine, req) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::debug!(%err, session = req.session, key = req.key, "kura:// の比較タイルを返せません");
             let code =
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             return empty(code);

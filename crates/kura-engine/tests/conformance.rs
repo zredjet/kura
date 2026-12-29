@@ -685,6 +685,14 @@ fn visibility_conditions_name_enum_params() {
     for op in engine.registry().all() {
         let schema = op.schema();
         for p in &schema.params {
+            if p.hidden {
+                assert!(
+                    p.visible.is_none(),
+                    "{}.{}: 非表示引数に visible 条件を付けています",
+                    op.id(),
+                    p.key
+                );
+            }
             let Some(vis) = p.visible else { continue };
             conditioned += 1;
             assert_ne!(
@@ -701,6 +709,13 @@ fn visibility_conditions_name_enum_params() {
                 .unwrap_or_else(|| {
                     panic!("{}.{}: 条件の引数 {} がありません", op.id(), p.key, vis.key)
                 });
+            assert!(
+                !target.hidden,
+                "{}.{}: 条件の引数 {} が非表示引数です",
+                op.id(),
+                p.key,
+                vis.key
+            );
             assert!(
                 target.visible.is_none(),
                 "{}.{}: 条件の引数 {} も条件付きです",

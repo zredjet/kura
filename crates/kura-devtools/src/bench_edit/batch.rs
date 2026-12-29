@@ -40,6 +40,38 @@ pub(crate) fn save_once(
     format: &str,
     out: &Path,
 ) -> Result<(Vec<u8>, u64), EngineError> {
+    save_once_format(rt, codecs, graph, path, format, "jpeg", &save_jpeg(), out)
+}
+
+/// 任意の出力形式・設定で 1 回保存する（NFR-13・NFR-27 共通）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_once_format(
+    rt: &EngineRuntime,
+    codecs: &CodecSet,
+    graph: &Graph,
+    path: &Path,
+    format: &str,
+    out_format: &str,
+    opts: &serde_json::Value,
+    out: &Path,
+) -> Result<(Vec<u8>, u64), EngineError> {
+    let (bytes, est, _, _) =
+        save_once_format_timed(rt, codecs, graph, path, format, out_format, opts, out)?;
+    Ok((bytes, est))
+}
+
+/// 任意の出力形式・設定で 1 回保存し、`(書いたバイト列, 見積もりピーク, 純描画 ns, 符号化 ns)` を返す（NFR-27 内訳用）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_once_format_timed(
+    rt: &EngineRuntime,
+    codecs: &CodecSet,
+    graph: &Graph,
+    path: &Path,
+    format: &str,
+    out_format: &str,
+    opts: &serde_json::Value,
+    out: &Path,
+) -> Result<(Vec<u8>, u64, u64, u64), EngineError> {
     let bytes = std::fs::read(path)?;
     let source = hash(&bytes);
     let decode = DecodeOptions::default();
@@ -51,48 +83,55 @@ pub(crate) fn save_once(
     )?;
     let shapes = BTreeMap::from([(InputId(0), shape)]);
     let plan = rt.bulk(|e| e.compile(graph, &shapes))?;
-    let opts = save_jpeg();
     let spec = EstimateSpec::new(0)
         .input(InputId(0), Source::Decode { codecs, format })
         .output(
             OutputId(0),
             Sink::Encode {
                 codecs,
-                format: "jpeg",
-                opts: &opts,
+                format: out_format,
+                opts,
             },
         )
         .digests(true);
     let admission = rt.admit_bulk(&plan, spec, &NoMonitor)?;
-    let encoded = rt.bulk(|e| -> Result<Vec<u8>, EngineError> {
-        let (value, _) = codecs.decode(
-            &mut Cursor::new(bytes.as_slice()),
-            format,
-            &decode,
-            e.limits(),
-            &NoMonitor,
-        )?;
-        let inputs = BTreeMap::from([(InputId(0), InputValue { value, source })]);
-        let rendered = e.render(&plan, &inputs, &NoMonitor)?;
-        let first = rendered
-            .outputs
-            .first()
-            .ok_or_else(|| EngineError::Internal("出力がありません".into()))?;
-        Ok(codecs
-            .encode_bytes(&first.value, "jpeg", &opts, &NoMonitor)?
-            .0)
-    })?;
+    let (encoded, render_ns, encode_ns) =
+        rt.bulk(|e| -> Result<(Vec<u8>, u64, u64), EngineError> {
+            let (value, _) = codecs.decode(
+                &mut Cursor::new(bytes.as_slice()),
+                format,
+                &decode,
+                e.limits(),
+                &NoMonitor,
+            )?;
+            let inputs = BTreeMap::from([(InputId(0), InputValue { value, source })]);
+            let t_render = std::time::Instant::now();
+            let rendered = e.render(&plan, &inputs, &NoMonitor)?;
+            let render_ns = u64::try_from(t_render.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            let first = rendered
+                .outputs
+                .first()
+                .ok_or_else(|| EngineError::Internal("出力がありません".into()))?;
+            let t_encode = std::time::Instant::now();
+            let enc = codecs
+                .encode_bytes(&first.value, out_format, opts, &NoMonitor)?
+                .0;
+            let encode_ns = u64::try_from(t_encode.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            Ok((enc, render_ns, encode_ns))
+        })?;
     let estimate = admission.estimate.peak;
     drop(admission);
     std::fs::write(out, &encoded)?;
-    Ok((encoded, estimate))
+    Ok((encoded, estimate, render_ns, encode_ns))
 }
 
-/// 別のエンジン・`threads` スレッドのプールで、キャッシュなしに作り直した保存のバイト列（NFR-16）。
-fn save_fresh(
+/// 別のエンジン・`threads` スレッドのプールで、キャッシュなしに作り直した保存のバイト列（任意の出力形式・NFR-16）。
+pub(super) fn save_fresh_format(
     codecs: &CodecSet,
     graph: &Graph,
     photo: &Photo,
+    out_format: &str,
+    opts: &serde_json::Value,
     threads: usize,
 ) -> Result<Vec<u8>, String> {
     let engine = Engine::new().map_err(|e| e.to_string())?;
@@ -124,14 +163,24 @@ fn save_fresh(
             .first()
             .ok_or_else(|| EngineError::Internal("出力がありません".into()))?;
         Ok(codecs
-            .encode_bytes(&first.value, "jpeg", &save_jpeg(), &NoMonitor)?
+            .encode_bytes(&first.value, out_format, opts, &NoMonitor)?
             .0)
     })
     .map_err(|e| e.to_string())
 }
 
+/// 別のエンジン・`threads` スレッドのプールで、キャッシュなしに作り直した保存のバイト列（NFR-16）。
+fn save_fresh(
+    codecs: &CodecSet,
+    graph: &Graph,
+    photo: &Photo,
+    threads: usize,
+) -> Result<Vec<u8>, String> {
+    save_fresh_format(codecs, graph, photo, "jpeg", &save_jpeg(), threads)
+}
+
 /// NFR-16 のレコード（結果のダイジェストを、別のエンジンで作り直したものと比べる）。
-fn match_record(
+pub(super) fn match_record(
     ctx: &mut Ctx,
     case: &str,
     item: &str,

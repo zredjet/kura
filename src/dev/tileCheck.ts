@@ -12,8 +12,10 @@
  */
 
 import { commands } from '../ipc/bindings';
+import type { EditColorSpaceDto } from '../ipc/edit';
 import { editTileUrl, type EditTileFormat } from '../ipc/media';
 import type { CanvasController } from '../features/editor/image/canvasController';
+import { makeImageData } from '../features/editor/image/tiles';
 
 /** 測るタイル。 */
 export interface TileProbe {
@@ -29,7 +31,13 @@ export interface CheckIo {
   /** 読む（本体を読み終えるまで）。RGBA8 は ArrayBuffer、PNG は Blob。 */
   read(url: string, format: EditTileFormat): Promise<ArrayBuffer | Blob>;
   /** 解く（解いた絵は閉じる）。 */
-  decode(body: ArrayBuffer | Blob, format: EditTileFormat, w: number, h: number): Promise<void>;
+  decode(
+    body: ArrayBuffer | Blob,
+    format: EditTileFormat,
+    w: number,
+    h: number,
+    colorSpace?: EditColorSpaceDto,
+  ): Promise<void>;
 }
 
 /** 分布の要約（ミリ秒）。 */
@@ -96,11 +104,11 @@ const realIo: CheckIo = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return format === 'png' ? res.blob() : res.arrayBuffer();
   },
-  decode: async (body, format, w, h) => {
+  decode: async (body, format, w, h, colorSpace = 'srgb') => {
     const bitmap =
       format === 'png' || body instanceof Blob
         ? await createImageBitmap(body as Blob)
-        : await createImageBitmap(new ImageData(new Uint8ClampedArray(body), w, h));
+        : await createImageBitmap(makeImageData(new Uint8ClampedArray(body), w, h, colorSpace));
     bitmap.close();
   },
 };
@@ -114,6 +122,7 @@ async function measureOnce(
   urlOf: (p: TileProbe, format: EditTileFormat) => string,
   probes: readonly TileProbe[],
   format: EditTileFormat,
+  colorSpace: EditColorSpaceDto,
   io: CheckIo,
   acc: {
     fetch: number[];
@@ -130,7 +139,7 @@ async function measureOnce(
       const t0 = io.now();
       const body = await io.read(urlOf(p, format), format);
       const t1 = io.now();
-      await io.decode(body, format, p.w, p.h);
+      await io.decode(body, format, p.w, p.h, colorSpace);
       const t2 = io.now();
       acc.fetch.push(t1 - t0);
       acc.decode.push(t2 - t1);
@@ -143,7 +152,9 @@ async function measureOnce(
   acc.bytes = bytes;
   const start = io.now();
   const results = await Promise.allSettled(
-    probes.map(async (p) => io.decode(await io.read(urlOf(p, format), format), format, p.w, p.h)),
+    probes.map(async (p) =>
+      io.decode(await io.read(urlOf(p, format), format), format, p.w, p.h, colorSpace),
+    ),
   );
   acc.parallel.push(Math.round((io.now() - start) * 100) / 100);
   acc.errors += results.filter((r) => r.status === 'rejected').length;
@@ -157,12 +168,14 @@ export async function runTileCheck(
     level: number;
     frame: number;
     dpr: number;
+    colorSpace?: EditColorSpaceDto;
     tiles: TileProbe[];
   },
   io: CheckIo = realIo,
   rounds = 3,
 ): Promise<TileCheckReport> {
   const started = io.now();
+  const colorSpace = input.colorSpace ?? 'srgb';
   const urlOf = (p: TileProbe, format: EditTileFormat) =>
     editTileUrl(input.session, input.rev, input.level, input.frame, p.tx, p.ty, format);
   const fresh = () => ({ fetch: [], decode: [], total: [], parallel: [], bytes: 0, errors: 0 });
@@ -170,7 +183,7 @@ export async function runTileCheck(
   for (let r = 0; r < rounds; r++) {
     const order: EditTileFormat[] = r % 2 === 0 ? ['rgba', 'png'] : ['png', 'rgba'];
     for (const format of order) {
-      await measureOnce(urlOf, input.tiles, format, io, acc[format]);
+      await measureOnce(urlOf, input.tiles, format, colorSpace, io, acc[format]);
     }
   }
   const report = (format: EditTileFormat): FormatReport => ({
