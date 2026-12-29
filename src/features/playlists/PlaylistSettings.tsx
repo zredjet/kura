@@ -49,7 +49,7 @@ export function Choice<T extends string | number>({
   );
 }
 
-const IMAGE_SECONDS = [3, 5, 8, 10, 15, 20, 30];
+const IMAGE_SECONDS = [3, 5, 8, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
 
 function OptionRow({ label, children }: { label: string; children: ReactNode }) {
   return (

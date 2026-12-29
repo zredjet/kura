@@ -203,6 +203,11 @@ pub fn create(conn: &Connection, new: &NewPlaylist, now: i64) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
+/// プレイリストの画像表示時間の下限（1 秒）。
+pub const IMAGE_DURATION_MIN_MS: i64 = 1_000;
+/// プレイリストの画像表示時間の上限（120 秒。ADR-274）。
+pub const IMAGE_DURATION_MAX_MS: i64 = 120_000;
+
 /// 変える項目（None は変えない）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlaylistPatch {
@@ -236,7 +241,7 @@ pub fn update(conn: &Connection, id: i64, patch: &PlaylistPatch, now: i64) -> Re
     let image_ms = patch
         .image_duration_ms
         .unwrap_or(current.image_duration_ms)
-        .clamp(1000, 60_000);
+        .clamp(IMAGE_DURATION_MIN_MS, IMAGE_DURATION_MAX_MS);
     let rule = match (&patch.rule, current.kind) {
         (Some(rule), PlaylistKind::Smart) => {
             rule.expr()?;

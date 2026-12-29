@@ -196,6 +196,46 @@ describe('SeekBar', () => {
     expect(onSeek).toHaveBeenLastCalledWith(30_000);
   });
 
+  it('ドラッグ中に disabled になったら、進行中のドラッグを破棄して終わりを知らせ、復帰後に再びドラッグできる（ADR-274）', () => {
+    const { onSeek, onScrubStart, onScrubEnd, rerender } = setup();
+    const bar = barOf();
+    fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientX: 400 });
+    expect(bar).toHaveAttribute('data-scrubbing', 'true');
+    expect(onScrubStart).toHaveBeenCalledOnce();
+    onSeek.mockClear();
+
+    rerender(
+      <SeekBar
+        label={ja.seek.label}
+        positionMs={30_000}
+        durationMs={LENGTH}
+        onSeek={onSeek}
+        onScrubStart={onScrubStart}
+        onScrubEnd={onScrubEnd}
+        disabled
+      />,
+    );
+    expect(barOf()).not.toHaveAttribute('data-scrubbing');
+    expect(onScrubEnd).toHaveBeenCalledOnce();
+
+    // 再度有効になったら新しいドラッグを問題なく始められる
+    rerender(
+      <SeekBar
+        label={ja.seek.label}
+        positionMs={30_000}
+        durationMs={LENGTH}
+        onSeek={onSeek}
+        onScrubStart={onScrubStart}
+        onScrubEnd={onScrubEnd}
+        disabled={false}
+      />,
+    );
+    fireEvent.pointerDown(barOf(), { button: 0, pointerId: 2, clientX: 200 });
+    expect(barOf()).toHaveAttribute('data-scrubbing', 'true');
+    expect(onScrubStart).toHaveBeenCalledTimes(2);
+    expect(onSeek).toHaveBeenLastCalledWith(10_000);
+  });
+
   it('修飾キーつきの矢印は動かさず、既定の動きも止める', () => {
     const { onSeek } = setup();
     const input = screen.getByRole('slider');

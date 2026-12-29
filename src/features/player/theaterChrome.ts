@@ -1,15 +1,20 @@
 /**
- * シアターの操作（上の操作・再生バー）の出し方の決まり（純粋関数。design.md §3.1・ADR-128）。
+ * シアターの操作（上の操作・再生バー）の出し方の決まり（純粋関数。design.md §3.1・ADR-128・ADR-274）。
  * - 再生中にマウスを `HIDE_AFTER_MS` 動かさなければ隠す。一時停止中・操作の上にポインタやフォーカスが
  *   あるとき・メニューやシートを開いているとき・入力欄で文字を入れているとき・シークバーや波形をドラッグしているときは
  *   隠さない。
- * - フルスクリーンに入ったら右のパネルを閉じ、出たら入る前の状態に戻す。
+ * - 明示的な操作非表示（`chromeHidden`、H キー・上部ボタン）では再生中・一時停止中を問わず上下バー・右パネルを隠し、
+ *   ポインタ静止 `CURSOR_HIDE_AFTER_MS` でカーソルのみ隠す。
+ * - フルスクリーン／操作非表示のいずれも右のパネルを退避し、出入りが交差しても元の状態を失わずに復元する。
  */
 
 import type { PlayerPanel } from './playerStore';
 
 /** 操作を隠すまでの、マウスを動かしていない時間。 */
 export const HIDE_AFTER_MS = 3000;
+
+/** 操作非表示モード（`chromeHidden`）中に、マウスカーソルのみを隠すまでの静止時間（ADR-274）。 */
+export const CURSOR_HIDE_AFTER_MS = 1800;
 
 export interface HideContext {
   playing: boolean;
@@ -57,24 +62,82 @@ export function hoverTracker(): HoverTracker {
   };
 }
 
-export interface FullscreenPanels {
+export interface TheaterChromeState {
   fullscreen: boolean;
+  chromeHidden: boolean;
   panel: PlayerPanel;
   /** フルスクリーンに入る前のパネル（出たら戻す。フルスクリーンでないときは undefined）。 */
   panelBeforeFullscreen: PlayerPanel | undefined;
+  /** 操作を隠す前のパネル（出し直したら戻す。隠していないときは undefined）。 */
+  panelBeforeChromeHidden: PlayerPanel | undefined;
 }
 
-/** ウィンドウのフルスクリーンが `on` になったときのパネル。 */
-export function onFullscreenChange(state: FullscreenPanels, on: boolean): FullscreenPanels {
+/**
+ * ウィンドウのフルスクリーンが `on` になったときのパネルと退避状態（ADR-128・ADR-274）。
+ * 操作非表示（`chromeHidden`）とフルスクリーンの出入りが交差しても元の右パネルを失わない。
+ */
+export function onFullscreenChange(state: TheaterChromeState, on: boolean): TheaterChromeState {
   if (on === state.fullscreen) {
     return state;
   }
   if (on) {
-    return { fullscreen: true, panel: null, panelBeforeFullscreen: state.panel };
+    if (state.chromeHidden) {
+      return {
+        ...state,
+        fullscreen: true,
+        panel: null,
+        panelBeforeFullscreen:
+          state.panelBeforeChromeHidden === undefined ? state.panel : state.panelBeforeChromeHidden,
+        panelBeforeChromeHidden: null,
+      };
+    }
+    return {
+      ...state,
+      fullscreen: true,
+      panel: null,
+      panelBeforeFullscreen: state.panel,
+    };
+  }
+  const restored =
+    state.panelBeforeFullscreen === undefined ? state.panel : state.panelBeforeFullscreen;
+  if (state.chromeHidden) {
+    return {
+      ...state,
+      fullscreen: false,
+      panel: null,
+      panelBeforeFullscreen: undefined,
+      panelBeforeChromeHidden: restored,
+    };
   }
   return {
+    ...state,
     fullscreen: false,
-    panel: state.panelBeforeFullscreen === undefined ? state.panel : state.panelBeforeFullscreen,
+    panel: restored,
     panelBeforeFullscreen: undefined,
+  };
+}
+
+/** 明示的な操作非表示（`chromeHidden`、H キー・上部ボタン）を切り替えたときのパネルと退避状態（ADR-274）。 */
+export function onChromeHiddenChange(
+  state: TheaterChromeState,
+  hidden: boolean,
+): TheaterChromeState {
+  if (hidden === state.chromeHidden) {
+    return state;
+  }
+  if (hidden) {
+    return {
+      ...state,
+      chromeHidden: true,
+      panel: null,
+      panelBeforeChromeHidden: state.panel,
+    };
+  }
+  return {
+    ...state,
+    chromeHidden: false,
+    panel:
+      state.panelBeforeChromeHidden === undefined ? state.panel : state.panelBeforeChromeHidden,
+    panelBeforeChromeHidden: undefined,
   };
 }

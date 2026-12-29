@@ -161,6 +161,7 @@ export function Menu() {
 
   const openedEntry = sub ? menu.entries[sub.index] : undefined;
   const subEntry: MenuSubmenu | null = openedEntry && isSubmenu(openedEntry) ? openedEntry : null;
+  const scrollable = !menu.entries.some(isSubmenu);
 
   const actionRow = (entry: MenuAction, key: string, onPointerEnter?: () => void) => (
     <button
@@ -189,6 +190,7 @@ export function Menu() {
       aria-label={menu.label}
       tabIndex={-1}
       className={styles.menu}
+      data-scrollable={scrollable || undefined}
       style={position ?? { left: menu.x, top: menu.y, visibility: 'hidden' }}
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}

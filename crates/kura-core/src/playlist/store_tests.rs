@@ -134,6 +134,35 @@ fn creates_updates_and_deletes_playlists() {
         (p.name.as_str(), p.image_duration_ms, p.max_same_kind_run),
         ("朝", 1000, 0)
     );
+    // 画像の表示時間は 120 秒まで保存でき、上限を超えると 120 秒に丸める（ADR-274）
+    store::update(
+        &conn,
+        manual,
+        &PlaylistPatch {
+            image_duration_ms: Some(120_000),
+            ..PlaylistPatch::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(
+        store::get(&conn, manual).unwrap().image_duration_ms,
+        120_000
+    );
+    store::update(
+        &conn,
+        manual,
+        &PlaylistPatch {
+            image_duration_ms: Some(180_000),
+            ..PlaylistPatch::default()
+        },
+        5,
+    )
+    .unwrap();
+    assert_eq!(
+        store::get(&conn, manual).unwrap().image_duration_ms,
+        120_000
+    );
     // 手動に条件は付けられない。解析できない条件は保存しない
     let bad = |rule: &str| PlaylistPatch {
         rule: Some(SmartRule {

@@ -46,8 +46,8 @@ pub struct PlayerPrefs {
     pub sfx_audition: bool,
 }
 
-/// 画像の表示時間として受け付ける範囲（1〜60 秒）。
-pub const IMAGE_DURATION_RANGE: std::ops::RangeInclusive<i64> = 1000..=60_000;
+/// 画像の表示時間として受け付ける範囲（1〜120 秒。ADR-274）。
+pub const IMAGE_DURATION_RANGE: std::ops::RangeInclusive<i64> = 1000..=120_000;
 
 impl Default for PlayerPrefs {
     fn default() -> Self {
@@ -164,12 +164,26 @@ mod tests {
 
     #[test]
     fn clamps_player_prefs() {
-        let prefs = PlayerPrefs {
+        let low = PlayerPrefs {
             volume: 300,
             image_duration_ms: 0,
             ..PlayerPrefs::default()
         }
         .clamped();
-        assert_eq!((prefs.volume, prefs.image_duration_ms), (100, 1000));
+        assert_eq!((low.volume, low.image_duration_ms), (100, 1000));
+
+        let exact_max = PlayerPrefs {
+            image_duration_ms: 120_000,
+            ..PlayerPrefs::default()
+        }
+        .clamped();
+        assert_eq!(exact_max.image_duration_ms, 120_000);
+
+        let over_max = PlayerPrefs {
+            image_duration_ms: 200_000,
+            ..PlayerPrefs::default()
+        }
+        .clamped();
+        assert_eq!(over_max.image_duration_ms, 120_000);
     }
 }

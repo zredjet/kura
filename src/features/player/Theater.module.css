@@ -30,12 +30,24 @@
   background: var(--bg-media);
 }
 
-.theater[data-fullscreen] {
+.stage:focus-visible {
+  box-shadow: none;
+}
+
+.theater[data-fullscreen],
+.theater[data-chrome-hidden] {
   padding: 0;
 }
 
-.theater[data-fullscreen] .stage {
+.theater[data-fullscreen] .stage,
+.theater[data-chrome-hidden] .stage {
   border-radius: 0;
+}
+
+.theater[data-chrome-hidden] .video,
+.theater[data-chrome-hidden] .image {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 /* 上の操作の文字が明るいメディアの上でも読めるよう、上端に薄い暗幕 */
@@ -58,7 +70,8 @@
   transition: opacity var(--dur-base) var(--ease-out);
 }
 
-.stage[data-idle] {
+.stage[data-idle],
+.stage[data-cursor-hidden] {
   cursor: none;
 }
 
@@ -66,7 +79,12 @@
 .stage[data-idle] .top,
 .stage[data-idle] .bgm,
 .stage[data-idle] .chrome,
-.stage[data-idle] .animControls {
+.stage[data-idle] .animControls,
+.stage[data-chrome-hidden] .shade,
+.stage[data-chrome-hidden] .top,
+.stage[data-chrome-hidden] .bgm,
+.stage[data-chrome-hidden] .chrome,
+.stage[data-chrome-hidden] .animControls {
   opacity: 0;
   pointer-events: none;
 }

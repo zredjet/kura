@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
 
-import { controlOwnsKey, isTextEntry } from '../../lib/keys';
+import { isImeKey } from '../../lib/ime';
+import { controlOwnsKey, isReplayed, isTextEntry } from '../../lib/keys';
 import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
 import { setRating } from '../library/actions';
-import { IMAGE_STEP_MS } from './PlayBar';
+import { IMAGE_BIG_STEP_MS, IMAGE_STEP_MS } from './PlayBar';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import {
   cycleRepeat,
@@ -19,13 +20,29 @@ function isBlocked(): boolean {
   return document.querySelector('[data-sheet], [role="menu"], [data-editor]') !== null;
 }
 
-/** シアターで今出している項目（画像・音声）をエディタで開く（再生は一時停止する）。開けない種類なら false。 */
+/**
+ * 画像の表示時間の増減キー（[ / ⇧[ は −1、] / ⇧] は +1、ほかは 0。ADR-274）。
+ * US・macOS JIS 両配列とも英数入力時の `e.key` が `[` / `{` / `]` / `}` として届くため、
+ * `src/lib/seekKeys.ts` と同様に `e.key` のみで判定し、物理 `e.code` フォールバックによる
+ * JIS かな・全角（`「`・`゛`・`＠`）や欧州配列での誤爆・方向逆転を防ぐ。
+ */
+function imageStepDirection(key: string): -1 | 0 | 1 {
+  if (key === '[' || key === '{') return -1;
+  if (key === ']' || key === '}') return 1;
+  return 0;
+}
+
+/** シアターで今出している項目（画像・音声）をエディタで開く（再生は一時停止し、操作非表示も戻す）。開けない種類なら false。 */
 export function editCurrentItem(): boolean {
   const controller = playerController();
-  const itemId = usePlayerStore.getState().snapshot.itemId;
+  const store = usePlayerStore.getState();
+  const itemId = store.snapshot.itemId;
   const item = itemId !== null ? controller.item(itemId) : undefined;
   if (!item || !canEdit(item)) {
     return false;
+  }
+  if (store.chromeHidden) {
+    store.setChromeHidden(false);
   }
   controller.pause();
   void openEditor(item);
@@ -34,7 +51,7 @@ export function editCurrentItem(): boolean {
 
 /** シアターのキー操作（docs/playlists.md §6.3、design.md §6）。処理したら true。 */
 export function handlePlayerKey(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented || isBlocked()) {
+  if (e.defaultPrevented || isBlocked() || isImeKey(e)) {
     return false;
   }
   // 文字を打つ欄の中ではキーを受けない（esc もシアターを閉じず、入力欄から抜けるだけ）。スライダー・選択などの上では、
@@ -82,12 +99,6 @@ export function handlePlayerKey(e: KeyboardEvent): boolean {
     case 's':
       void toggleShuffle();
       return true;
-    case '[':
-      controller.stepImage(-IMAGE_STEP_MS);
-      return true;
-    case ']':
-      controller.stepImage(IMAGE_STEP_MS);
-      return true;
     case 't':
       store.requestTagFocus();
       return true;
@@ -97,9 +108,19 @@ export function handlePlayerKey(e: KeyboardEvent): boolean {
     case 'f':
       toggleFullscreen();
       return true;
+    case 'h':
+      if (!e.shiftKey && !isReplayed(e)) {
+        if (!e.repeat) {
+          store.toggleChromeHidden();
+        }
+        return true;
+      }
+      return false;
     case 'Escape':
-      // フルスクリーンならまずフルスクリーンを抜け、もう一度でライブラリへ（ADR-128）
-      if (store.fullscreen) {
+      // 操作非表示ならまず出し直し、次にフルスクリーンを抜け、最後でライブラリへ（ADR-128・ADR-274）
+      if (store.chromeHidden) {
+        store.setChromeHidden(false);
+      } else if (store.fullscreen) {
         toggleFullscreen();
       } else {
         store.setMode('mini');
@@ -107,6 +128,14 @@ export function handlePlayerKey(e: KeyboardEvent): boolean {
       return true;
     default:
       break;
+  }
+  if (!isReplayed(e)) {
+    const imageDir = imageStepDirection(key);
+    if (imageDir !== 0) {
+      const step = e.shiftKey || key === '{' || key === '}' ? IMAGE_BIG_STEP_MS : IMAGE_STEP_MS;
+      controller.stepImage(imageDir * step);
+      return true;
+    }
   }
   if (/^[0-5]$/.test(key)) {
     const itemId = store.snapshot.itemId;

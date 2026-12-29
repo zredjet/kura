@@ -148,6 +148,24 @@ describe('再生バーのシーク（ADR-230）', () => {
     render(<PlayBar />);
     expect(screen.getByRole('slider', { name: ja.seek.label })).toBeDisabled();
   });
+
+  it('画像の表示時間 −／＋ は 1 秒刻み、⇧＋クリックで 10 秒刻み、120 秒も表示する（ADR-274）', () => {
+    usePlayerStore.setState({
+      snapshot: { ...usePlayerStore.getState().snapshot, imageMs: 120_000 },
+    });
+    render(<PlayBar />);
+    expect(screen.getByText(ja.player.imageSeconds('120'))).toBeInTheDocument();
+    const shorter = screen.getByRole('button', { name: ja.player.shorter });
+    const longer = screen.getByRole('button', { name: ja.player.longer });
+    fireEvent.click(shorter);
+    expect(controller.stepImage).toHaveBeenLastCalledWith(-1000);
+    fireEvent.click(longer);
+    expect(controller.stepImage).toHaveBeenLastCalledWith(1000);
+    fireEvent.click(shorter, { shiftKey: true });
+    expect(controller.stepImage).toHaveBeenLastCalledWith(-10_000);
+    fireEvent.click(longer, { shiftKey: true });
+    expect(controller.stepImage).toHaveBeenLastCalledWith(10_000);
+  });
 });
 
 describe('slotEnd', () => {

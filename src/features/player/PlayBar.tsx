@@ -19,6 +19,8 @@ const t = ja.player;
 
 /** 画像の表示時間を変える幅（[ / ] と −／＋）。 */
 export const IMAGE_STEP_MS = 1000;
+/** 画像の表示時間を大きく変える幅（⇧[ / ⇧] と ⇧＋クリック。ADR-274）。 */
+export const IMAGE_BIG_STEP_MS = 10_000;
 
 /**
  * 再生バー（Player.dc.html の下のガラスのカプセル）：再生位置（共通のシークの行。時刻の入力・ドラッグ・⌥ の微調整。
@@ -27,6 +29,7 @@ export const IMAGE_STEP_MS = 1000;
 export function PlayBar() {
   const snapshot = usePlayerStore((s) => s.snapshot);
   const volume = usePlayerStore((s) => s.prefs.volume);
+  const chromeHidden = usePlayerStore((s) => s.chromeHidden);
   const shuffle = usePlayerStore((s) => s.queue?.playlist?.shuffle ?? s.shuffle);
   const controller = playerController();
   const item = snapshot.itemId !== null ? controller.item(snapshot.itemId) : undefined;
@@ -45,7 +48,7 @@ export function PlayBar() {
         onScrubStart={() => controller.beginScrub()}
         onScrubEnd={() => controller.endScrub()}
         resetKey={`${snapshot.index}:${snapshot.itemId ?? ''}`}
-        disabled={snapshot.itemId === null}
+        disabled={snapshot.itemId === null || chromeHidden}
       />
       <div className={styles.controls}>
         <div className={styles.meta}>
@@ -108,7 +111,10 @@ export function PlayBar() {
               type="button"
               className={styles.stepButton}
               aria-label={t.shorter}
-              onClick={() => controller.stepImage(-IMAGE_STEP_MS)}
+              title={t.shorterTitle}
+              onClick={(e) =>
+                controller.stepImage(-(e.shiftKey ? IMAGE_BIG_STEP_MS : IMAGE_STEP_MS))
+              }
             >
               −
             </button>
@@ -119,7 +125,8 @@ export function PlayBar() {
               type="button"
               className={styles.stepButton}
               aria-label={t.longer}
-              onClick={() => controller.stepImage(IMAGE_STEP_MS)}
+              title={t.longerTitle}
+              onClick={(e) => controller.stepImage(e.shiftKey ? IMAGE_BIG_STEP_MS : IMAGE_STEP_MS)}
             >
               ＋
             </button>

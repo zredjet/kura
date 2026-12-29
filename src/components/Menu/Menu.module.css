@@ -16,6 +16,17 @@
   backdrop-filter: var(--glass-blur-strong);
 }
 
+/* サブメニューを持たないフラットメニューだけ縦スクロールを許す（横展開の .submenu をクリップしないため。ADR-274） */
+.menu[data-scrollable] {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.menu[data-scrollable] .item,
+.menu[data-scrollable] .separator {
+  flex-shrink: 0;
+}
+
 .item {
   display: flex;
   align-items: center;

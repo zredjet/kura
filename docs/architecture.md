@@ -142,7 +142,7 @@
 | | `query_suggest(word, limit)` → `Suggestion[]` | 入力中の語の候補：タグ → フィールド名・値 → 保存済みの検索（`kind` / `insert` / `prefix` / `label` / `count` / `id`） |
 | プレイリスト | `playlists_list()` → `PlaylistSummary[]` / `playlist_get(id)` → `Playlist` | サイドバーの一覧（並び順・件数）と、画面用の設定一式（保存した再開の位置 `resume` を含む） |
 | | `playlists_reorder(ids)` | サイドバーの並びを変える（`ids` の順。含まれないものは後ろに今の順で。M9） |
-| | `playlist_create(name, kind, granularity)` / `playlist_update(id, patch)` / `playlist_delete(id)` | smart は作るとき シャッフル・条件なし（すべて）・上限 50 件で始める。`patch` は名前・設定・条件（`rule`：`{ match, clauses }`、解析できなければ `InvalidQuery`）・上限・並び順。画像の表示時間は 1〜60 秒 |
+| | `playlist_create(name, kind, granularity)` / `playlist_update(id, patch)` / `playlist_delete(id)` | smart は作るとき シャッフル・条件なし（すべて）・上限 50 件で始める。`patch` は名前・設定・条件（`rule`：`{ match, clauses }`、解析できなければ `InvalidQuery`）・上限・並び順。画像の表示時間は 1〜120 秒（ADR-274） |
 | | `playlist_set_granularity(id, granularity)` | 非破壊（§3.4）。値を変えるだけ |
 | | `playlist_contents(id)` → `{ rows, flatEntryIds, flatItemIds, itemCount, images, audios, videos, fonts, models, totalMs }` | 画面の一覧：エントリごとの行（名前・表紙・件数・長さ・種類、unit / folder は中身のアイテム）と、展開後のアイテムとそのエントリ（ファイル単位の一覧。並び順）・件数・合計。種類ごとの件数のうちフォント・3D（`fonts`・`models`。M11）は、一覧には出すがキューには入らないもの |
 | | `playlist_add(id, sources, invert, groupName?, before?)` → `{ entryIds, unitId? }` | §3.5 の表どおりに追加する（`invert` は ⌥、`groupName` は「1 つのユニットにまとめて追加」で set ユニットを作る）。`before` のエントリの前に、なければ末尾に |
@@ -155,7 +155,7 @@
 | | `playback_report({ itemId, unitId, unitStart, playlistId, playedMs, completed, durationMs })` → 記録したか | スロットを離れたときに送る。再生済みの判定（playlists.md §6.4）は Rust がし、再生済みなら `play_events` と回数・日時を更新する |
 | | `proxy_request(ids, force)` | 再生キューの今と次のプロキシを先に作ってもらう。`force` は元のまま再生できなかったものを作成待ちに戻す（§8） |
 | | `open_external(hash)` → `mpv` \| `quickTime` | 元のファイルを外部プレイヤーで開く（mpv があれば mpv） |
-| | `player_prefs_get()` / `player_prefs_set(prefs)` | 再生の設定（音量・画像の間も直前の音楽を流す・BGM をループ・画像の表示時間の既定値・選んだ短い音声をすぐ鳴らす `sfxAudition`（M11。既定でオン。前の app.json にない場合もオン））。app.json に保存 |
+| | `player_prefs_get()` / `player_prefs_set(prefs)` | 再生の設定（音量・画像の間も直前の音楽を流す・BGM をループ・画像の表示時間の既定値［1〜120 秒、ADR-274］・選んだ短い音声をすぐ鳴らす `sfxAudition`（M11。既定でオン。前の app.json にない場合もオン））。app.json に保存 |
 | ジョブ | `jobs_list(filter)` / `job_cancel(id)` / `job_pause(id)` / `job_resume(id)` / `job_retry(id)` / `job_log(id)` | 進捗はイベント `job://progress` |
 | 解析 | `request_analysis(ids)` → 待っているか | インスペクタで選んだものを先に解析する（まだなら解析のジョブを積む。取り込み・サムネイルが動いている間はそれを待つ。§5） |
 | | `retry_analysis(ids)` → 戻した数 | 解析できなかったもの（failed）を解析待ちに戻し、先に解く |
@@ -513,7 +513,7 @@ import_start:    ジョブとして実行
 - ガラス表現は CSS の `backdrop-filter` で行う（`docs/decisions.md` ADR-12）。ウィンドウの透明化・private API は使わない。ネイティブの `NSGlassEffectView` は M9 で試作して見送った（ADR-124）。
 - 「透明度を下げる」がオンなら `<html data-reduce-transparency="true">` を付け、ガラスを不透明な面に置き換える。
 - ファイルのドラッグ＆ドロップは `getCurrentWebview().onDragDropEvent` で受ける（`enter` で重ね表示、`drop` で取り込みシート）。
-- フルスクリーン（M9 のあと。ADR-128）：シアターのボタン・F・緑のボタン・メニューのどれでも、ウィンドウの大きさの変化で状態を読み（`watchFullscreen`）、シアターの右のパネルを閉じる・戻す。出入りが終わったら kura-mac の `keep_webview_focus_on_fullscreen` が WKWebView にキーボードのフォーカスを戻す（そうしないと esc などが届かない）。
+- フルスクリーン（M9 のあと。ADR-128）・操作非表示（ADR-274）：シアターのボタン・F・緑のボタン・メニューのどれでも、ウィンドウの大きさの変化で状態を読み（`watchFullscreen`）、シアターの右のパネルを閉じる・戻す。出入りが終わったら kura-mac の `keep_webview_focus_on_fullscreen` が WKWebView にキーボードのフォーカスを戻す（そうしないと esc などが届かない）。これと直交する明示的な操作非表示（`chromeHidden`、H キー・上部ボタン）でも右パネルを退避・復元し、フルスクリーンとの交差遷移は `theaterChrome.ts` で整合管理する。
 - 窓を閉じるときの画像エディタの未保存の見張り（M12）：エディタに保存していない変更（応えの来ていない手も）がある間だけ、フロントが main の窓の `onCloseRequested` を受けて閉じるのを止め、「編集を保存しますか？」のシートを出す（`editorSave.ts` の `watchWindowClose`）。答えが出たら（［保存しない］は下書きを捨て終えてから、［保存］は保存が終わってから）受け口を外して `destroy()` で窓を壊す（閉じる要求の受け口があると Tauri は窓を閉じないため）。そのために main の窓の権限（`capabilities/default.json`。main だけ）に `core:window:allow-destroy` を足した。⌘Q（アプリの終了）は止めず、Rust がエディタを閉じるときに置く下書きで次に戻せる。
 - `backgroundThrottling: "disabled"`（M5）：既定では、ウィンドウがほかのウィンドウに隠れると WebKit が動画の再生開始や CSS アニメーションを止め、再生キューが動画のところで止まる。メディアプレーヤーなので隠れていても再生を続ける（ADR-72）。
 - メニューバーはフロントで組む（`src/app/appMenu.ts`）。文言は ja.ts。「すべてを選択」（⌘A）だけは自前の項目で、入力欄なら文字、それ以外は一覧のすべてを選ぶ（ADR-76）。Kura の操作の項目は、押すとそのキーのイベントをフォーカスのある要素から送る（`replayKey`）ので、キーの処理と同じ条件で動く。表示形式・まとめて表示のチェックとサイドバーの項目の文字は、表示の設定に合わせて書き換える（ADR-116）。「項目 › ドット絵として表示 ▸」（M11）はキーを送らず、一覧で選んでいる画像に直接当てる（`pixelArtMenu.ts` の `applyPixelArtToSelection`。右クリックの ▸ と同じ当て方）。▸ の無効とチェックは、選択・表示・一覧のキャッシュの変化を 100ms にまとめて合わせ直す（`pixelArtSyncer`。ADR-160 (3)）。アプリの言語は `src-tauri/Info.plist` で日本語と宣言し、OS が出す文言も日本語にする（ADR-77）。

@@ -1,7 +1,8 @@
-import { type PointerEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
+import { type PointerEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { ExpandIcon } from '../../components/icons/ExpandIcon';
+import { EyeOffIcon } from '../../components/icons/EyeOffIcon';
 import { InfoIcon } from '../../components/icons/InfoIcon';
 import { InspectorIcon } from '../../components/icons/InspectorIcon';
 import { MusicIcon } from '../../components/icons/MusicIcon';
@@ -30,7 +31,12 @@ import {
 } from './playerActions';
 import { usePlayerStore } from './playerStore';
 import { SidePanel } from './SidePanel';
-import { canHideControls, HIDE_AFTER_MS, hoverTracker } from './theaterChrome';
+import {
+  canHideControls,
+  CURSOR_HIDE_AFTER_MS,
+  HIDE_AFTER_MS,
+  hoverTracker,
+} from './theaterChrome';
 import styles from './Theater.module.css';
 import { editCurrentItem, usePlayerKeys } from './usePlayerKeys';
 
@@ -104,8 +110,41 @@ function useControlsIdle(visible: boolean): {
 }
 
 /**
+ * 操作非表示モード（`chromeHidden`）中にポインタが静止したらマウスカーソルのみを隠す（ADR-274）。
+ * ポインタ移動では操作パネルを再表示せずカーソルのみを出し直し、キー操作には反応しない。
+ */
+function useHiddenCursorIdle(active: boolean): boolean {
+  const [cursorHidden, setCursorHidden] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setCursorHidden(true), CURSOR_HIDE_AFTER_MS);
+    };
+    const wake = () => {
+      setCursorHidden(false);
+      schedule();
+    };
+    schedule();
+    const events = ['mousemove', 'pointermove'] as const;
+    events.forEach((name) => window.addEventListener(name, wake, { passive: true }));
+    return () => {
+      clearTimeout(timer);
+      events.forEach((name) => window.removeEventListener(name, wake));
+      setCursorHidden(false);
+    };
+  }, [active]);
+  return active && cursorHidden;
+}
+
+/**
  * シアター（Player.dc.html）：黒地にメディアを置き、上に戻る・見出し、下に再生バー、右にキュー。
  * 操作はメディアの上に重ね、再生中はマウスを動かさなければ隠す。フルスクリーンでは右のパネルを閉じる（ADR-128）。
+ * 明示的な操作非表示（`chromeHidden`、H キー・上部ボタン）では一時停止中も含めて上下バー・右パネルを完全に隠し、
+ * キー移動中も維持し、画面クリック・H・Esc で戻す（ADR-274）。
  * 再生キューがあるあいだは隠しても残しておく（`<video>` を DOM から外すと再生が止まるため）。
  */
 export function Theater() {
@@ -113,10 +152,74 @@ export function Theater() {
   const mode = usePlayerStore((s) => s.mode);
   const panel = usePlayerStore((s) => s.panel);
   const fullscreen = usePlayerStore((s) => s.fullscreen);
+  const chromeHidden = usePlayerStore((s) => s.chromeHidden);
+  const setChromeHidden = usePlayerStore((s) => s.setChromeHidden);
   const visible = active && mode === 'theater';
+  const stageRef = useRef<HTMLElement>(null);
   usePlayerKeys(visible);
-  const { idle, onPointerEnter, onPointerLeave } = useControlsIdle(visible);
-  const chrome = { 'data-chrome': '', onPointerEnter, onPointerLeave };
+  const { idle, onPointerEnter, onPointerLeave } = useControlsIdle(visible && !chromeHidden);
+  const cursorHidden = useHiddenCursorIdle(visible && chromeHidden);
+
+  // 操作非表示へ入ったとき、不可視になった操作バーや背後 <AppShell> 等にフォーカスが残って Space / Enter が誤発火しないよう逃がす
+  useEffect(() => {
+    if (!visible || !chromeHidden) {
+      return;
+    }
+    const focused = document.activeElement;
+    // 上位モーダル／メニュー／エディタ内、または .stage 内の非 [data-chrome]（案内カード等・.stage 自身）はそのまま残す
+    const keepFocus =
+      focused instanceof HTMLElement &&
+      (focused.closest('[data-sheet], [role="menu"], [data-editor]') !== null ||
+        (stageRef.current?.contains(focused) === true &&
+          focused.closest('[data-chrome]') === null));
+    if (!keepFocus) {
+      if (
+        focused instanceof HTMLElement &&
+        focused !== document.body &&
+        focused !== document.documentElement
+      ) {
+        focused.blur();
+      }
+      stageRef.current?.focus({ preventScroll: true });
+    }
+  }, [visible, chromeHidden]);
+
+  // 操作非表示中のメディア領域左クリックで操作パネルを再表示する（案内カード等のボタン・修飾キー付きクリックは妨げない）
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!visible || !chromeHidden || !stage) {
+      return;
+    }
+    const onClick = (e: MouseEvent) => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+      if (document.querySelector('[data-sheet], [role="menu"], [data-editor]') !== null) {
+        return;
+      }
+      if (
+        e.target instanceof Element &&
+        e.target.closest(
+          'button, a, input, select, textarea, [role="status"], [data-chrome], [data-seekable]',
+        ) !== null
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      setChromeHidden(false);
+    };
+    stage.addEventListener('click', onClick);
+    return () => stage.removeEventListener('click', onClick);
+  }, [visible, chromeHidden, setChromeHidden]);
+
+  const chrome: ChromeProps = {
+    'data-chrome': '',
+    inert: chromeHidden || undefined,
+    'aria-hidden': chromeHidden ? true : undefined,
+    onPointerEnter,
+    onPointerLeave,
+  };
 
   return (
     <div
@@ -124,14 +227,23 @@ export function Theater() {
       hidden={!visible}
       data-theater={visible ? '' : undefined}
       data-fullscreen={fullscreen || undefined}
+      data-chrome-hidden={chromeHidden || undefined}
       aria-label={t.label}
       role="region"
     >
-      <section className={styles.stage} aria-label={t.label} data-idle={idle || undefined}>
-        <Stage active={visible} chrome={chrome} />
+      <section
+        ref={stageRef}
+        tabIndex={-1}
+        className={styles.stage}
+        aria-label={t.label}
+        data-idle={idle || undefined}
+        data-chrome-hidden={chromeHidden || undefined}
+        data-cursor-hidden={cursorHidden || undefined}
+      >
+        <Stage active={visible} chrome={chrome} chromeHidden={chromeHidden} />
         {visible && <div className={styles.shade} aria-hidden="true" />}
         {visible && <TopBar chrome={chrome} />}
-        {visible && <BgmPill />}
+        {visible && <BgmPill hidden={chromeHidden} />}
         {visible && (
           <div className={styles.chrome} {...chrome}>
             <PlayBar />
@@ -143,16 +255,20 @@ export function Theater() {
   );
 }
 
-/** シアターの操作（上部・再生バー・アニメの操作の行）に付けるもの：隠してよいかを見るための印とポインタの出入り。 */
+/** シアターの操作（上部・再生バー・アニメの操作の行）に付けるもの：隠してよいかを見るための印・操作非表示時の inert とポインタの出入り。 */
 export interface ChromeProps {
   'data-chrome': string;
+  inert?: boolean;
+  'aria-hidden'?: true;
   onPointerEnter: (event: PointerEvent<Element>) => void;
   onPointerLeave: () => void;
 }
 
-/** 上部：戻る・見出し・フルスクリーン・右パネルの切り替え。 */
+/** 上部：戻る・見出し・操作非表示・フルスクリーン・右パネルの切り替え。 */
 function TopBar({ chrome }: { chrome: ChromeProps }) {
   const fullscreen = usePlayerStore((s) => s.fullscreen);
+  const chromeHidden = usePlayerStore((s) => s.chromeHidden);
+  const setChromeHidden = usePlayerStore((s) => s.setChromeHidden);
   const title = usePlayerStore((s) => s.title);
   const snapshot = usePlayerStore((s) => s.snapshot);
   const shuffle = usePlayerStore((s) => s.queue?.playlist?.shuffle ?? s.shuffle);
@@ -166,7 +282,7 @@ function TopBar({ chrome }: { chrome: ChromeProps }) {
     snapshot.itemId !== null && snapshot.kind !== null && canEdit({ kind: snapshot.kind });
 
   return (
-    <div className={styles.top} data-tauri-drag-region {...chrome}>
+    <div className={styles.top} data-tauri-drag-region={chromeHidden ? undefined : ''} {...chrome}>
       <button
         type="button"
         className={styles.back}
@@ -175,7 +291,7 @@ function TopBar({ chrome }: { chrome: ChromeProps }) {
       >
         <ChevronLeftIcon size={16} strokeWidth={2} />
       </button>
-      <div className={styles.heading} data-tauri-drag-region>
+      <div className={styles.heading} data-tauri-drag-region={chromeHidden ? undefined : ''}>
         <span className={styles.title}>{title}</span>
         <span className={styles.position}>
           {[
@@ -203,6 +319,18 @@ function TopBar({ chrome }: { chrome: ChromeProps }) {
           {ja.editor.edit}
         </button>
       )}
+      <button
+        type="button"
+        className={styles.back}
+        aria-label={t.hideControls}
+        title={t.hideControlsTitle}
+        onClick={(e) => {
+          e.stopPropagation();
+          setChromeHidden(true);
+        }}
+      >
+        <EyeOffIcon size={15} strokeWidth={1.9} />
+      </button>
       <button
         type="button"
         className={styles.back}
@@ -252,7 +380,15 @@ function TopBar({ chrome }: { chrome: ChromeProps }) {
  * メディア（動画・画像・音楽のジャケット）と、待ち・失敗・終わりの案内。`active` はシアターを出しているか（隠して
  * いる間も `<video>` は残すが、アニメは回さない）。
  */
-function Stage({ active, chrome }: { active: boolean; chrome: ChromeProps }) {
+function Stage({
+  active,
+  chrome,
+  chromeHidden,
+}: {
+  active: boolean;
+  chrome: ChromeProps;
+  chromeHidden: boolean;
+}) {
   const snapshot = usePlayerStore((s) => s.snapshot);
   const attach = useCallback((el: HTMLVideoElement | null) => {
     playerController().attachVideo(el);
@@ -274,7 +410,9 @@ function Stage({ active, chrome }: { active: boolean; chrome: ChromeProps }) {
       {item && snapshot.kind === 'image' && (
         <ImageLayer key={item.id} item={item} active={active} chrome={chrome} />
       )}
-      {item && snapshot.kind === 'audio' && showMedia && <AudioArt key={item.id} item={item} />}
+      {item && snapshot.kind === 'audio' && showMedia && (
+        <AudioArt key={item.id} item={item} interactive={!chromeHidden} />
+      )}
       {snapshot.phase === 'waiting' && (
         <Status title={t.waiting} hint={t.waitingHint}>
           <button type="button" className={styles.statusButton} onClick={openCurrentExternally}>
@@ -364,8 +502,15 @@ export function ImageLayer({
 /**
  * 音楽：ジャケット（なければ音符）と波形（解析の前は飾りの波形。M11）。インスペクタと同じくループの区間を出す（試聴の設定が
  * 長さに収まればそれ、なければファイルのループ点。M13）。波形は押す・ドラッグでシークする（ADR-230）。
+ * 操作非表示中（`interactive = false`）はシークを無効にし、波形クリック復帰時の二重発火とカーソル非消去を防ぐ（ADR-274）。
  */
-export function AudioArt({ item }: { item: ItemSummaryDto }) {
+export function AudioArt({
+  item,
+  interactive = true,
+}: {
+  item: ItemSummaryDto;
+  interactive?: boolean;
+}) {
   const positionMs = usePlayerStore((s) => s.snapshot.positionMs);
   const loop = useLoopRange(item.id);
   return (
@@ -387,8 +532,8 @@ export function AudioArt({ item }: { item: ItemSummaryDto }) {
         positionMs={positionMs}
         className={styles.waveform}
         fallback={<Waveform />}
-        onSeek={(ms) => playerController().seek(ms)}
-        onScrubStart={() => playerController().beginScrub()}
+        onSeek={interactive ? (ms) => playerController().seek(ms) : undefined}
+        onScrubStart={interactive ? () => playerController().beginScrub() : undefined}
         onScrubEnd={() => playerController().endScrub()}
       />
     </div>
@@ -406,7 +551,7 @@ function Status({ title, hint, children }: { title: string; hint?: string; child
 }
 
 /** 画像の間に流している音楽（Player.dc.html の「… を背景で再生中 · 2:41 / 4:18」）。 */
-function BgmPill() {
+function BgmPill({ hidden = false }: { hidden?: boolean }) {
   const bgm = usePlayerStore((s) => s.snapshot.bgm);
   const title = bgm ? playerController().item(bgm.itemId)?.title : undefined;
   if (!bgm || title === undefined) {
@@ -417,7 +562,7 @@ function BgmPill() {
       ? `${formatDuration(bgm.positionMs)} / ${formatDuration(bgm.durationMs)}`
       : formatDuration(bgm.positionMs);
   return (
-    <div className={styles.bgm}>
+    <div className={styles.bgm} aria-hidden={hidden || undefined}>
       <span className={styles.bgmIcon}>
         <MusicIcon size={12} strokeWidth={2.4} />
       </span>

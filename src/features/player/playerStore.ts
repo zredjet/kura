@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 import type { PlayerPrefsDto, PlaySourceDto } from '../../ipc/player';
 import type { PlayerSnapshot, Queue } from './engine/types';
-import { onFullscreenChange } from './theaterChrome';
+import { onChromeHiddenChange, onFullscreenChange } from './theaterChrome';
 
 /** シアター（全画面）か、ライブラリの上のミニプレーヤーか。 */
 export type PlayerMode = 'theater' | 'mini';
@@ -62,6 +62,10 @@ interface PlayerState {
   fullscreen: boolean;
   /** フルスクリーンに入る前のパネル（出たら戻す）。 */
   panelBeforeFullscreen: PlayerPanel | undefined;
+  /** 操作パネル（上下バー・右パネル）を明示的に隠しているか（H キー・上部ボタン。ADR-274）。 */
+  chromeHidden: boolean;
+  /** 操作を隠す前のパネル（出し直したら戻す）。 */
+  panelBeforeChromeHidden: PlayerPanel | undefined;
   open: (queue: Queue, title: string, source: PlaySourceDto, shuffle: boolean) => void;
   /** キューを作り直した（同じ元から）。 */
   replaceQueue: (queue: Queue, shuffle: boolean) => void;
@@ -75,6 +79,10 @@ interface PlayerState {
   requestTagFocus: () => void;
   /** ウィンドウのフルスクリーンが変わった（入ったらパネルを閉じ、出たら戻す）。 */
   setFullscreen: (on: boolean) => void;
+  /** 操作パネルの明示的な非表示（純粋な全画面）を設定する（ADR-274）。 */
+  setChromeHidden: (hidden: boolean) => void;
+  /** 操作パネルの明示的な非表示（純粋な全画面）を切り替える（ADR-274）。 */
+  toggleChromeHidden: () => void;
 }
 
 export const usePlayerStore = create<PlayerState>((set) => ({
@@ -92,20 +100,77 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   focusTags: 0,
   fullscreen: false,
   panelBeforeFullscreen: undefined,
+  chromeHidden: false,
+  panelBeforeChromeHidden: undefined,
   open: (queue, title, source, shuffle) =>
-    set({ active: true, mode: 'theater', title, source, shuffle, queue, history: [] }),
+    set((s) => {
+      const restored = onChromeHiddenChange(s, false);
+      return {
+        active: true,
+        mode: 'theater',
+        title,
+        source,
+        shuffle,
+        queue,
+        history: [],
+        chromeHidden: false,
+        panel: restored.panel,
+        panelBeforeChromeHidden: undefined,
+      };
+    }),
   replaceQueue: (queue, shuffle) => set({ queue, shuffle }),
-  close: () => set({ active: false, queue: null, source: null, snapshot: IDLE, history: [] }),
-  setMode: (mode) => set({ mode }),
-  setPanel: (panel) => set({ panel }),
-  togglePanel: (panel) => set((s) => ({ panel: s.panel === panel ? null : panel })),
+  close: () =>
+    set((s) => {
+      const restored = onChromeHiddenChange(s, false);
+      return {
+        active: false,
+        queue: null,
+        source: null,
+        snapshot: IDLE,
+        history: [],
+        chromeHidden: false,
+        panel: restored.panel,
+        panelBeforeChromeHidden: undefined,
+      };
+    }),
+  setMode: (mode) =>
+    set((s) => {
+      if (mode !== 'theater' && s.chromeHidden) {
+        const restored = onChromeHiddenChange(s, false);
+        return {
+          mode,
+          chromeHidden: false,
+          panel: restored.panel,
+          panelBeforeChromeHidden: undefined,
+        };
+      }
+      return { mode };
+    }),
+  setPanel: (panel) =>
+    set((s) =>
+      panel !== null && s.chromeHidden
+        ? { panel, chromeHidden: false, panelBeforeChromeHidden: undefined }
+        : { panel },
+    ),
+  togglePanel: (panel) =>
+    set((s) =>
+      s.chromeHidden
+        ? { panel, chromeHidden: false, panelBeforeChromeHidden: undefined }
+        : { panel: s.panel === panel ? null : panel },
+    ),
   setTab: (tab) => set({ tab }),
   addHistory: (itemId) =>
     set((s) => ({
       history: [itemId, ...s.history.filter((id) => id !== itemId)].slice(0, HISTORY_LIMIT),
     })),
   setPrefs: (prefs) => set({ prefs }),
-  requestTagFocus: () => set((s) => ({ panel: 'info', focusTags: s.focusTags + 1 })),
+  requestTagFocus: () =>
+    set((s) => ({
+      panel: 'info',
+      chromeHidden: false,
+      panelBeforeChromeHidden: undefined,
+      focusTags: s.focusTags + 1,
+    })),
   setFullscreen: (on) =>
     set((s) => {
       const next = onFullscreenChange(s, on);
@@ -115,6 +180,27 @@ export const usePlayerStore = create<PlayerState>((set) => ({
             fullscreen: next.fullscreen,
             panel: next.panel,
             panelBeforeFullscreen: next.panelBeforeFullscreen,
+            panelBeforeChromeHidden: next.panelBeforeChromeHidden,
           };
+    }),
+  setChromeHidden: (hidden) =>
+    set((s) => {
+      const next = onChromeHiddenChange(s, hidden);
+      return next === s
+        ? {}
+        : {
+            chromeHidden: next.chromeHidden,
+            panel: next.panel,
+            panelBeforeChromeHidden: next.panelBeforeChromeHidden,
+          };
+    }),
+  toggleChromeHidden: () =>
+    set((s) => {
+      const next = onChromeHiddenChange(s, !s.chromeHidden);
+      return {
+        chromeHidden: next.chromeHidden,
+        panel: next.panel,
+        panelBeforeChromeHidden: next.panelBeforeChromeHidden,
+      };
     }),
 }));

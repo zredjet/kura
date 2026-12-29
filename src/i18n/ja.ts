@@ -3218,6 +3218,8 @@ export const ja = {
   player: {
     fullscreen: 'フルスクリーンにする',
     exitFullscreen: 'フルスクリーンを解除',
+    hideControls: '操作を隠す',
+    hideControlsTitle: '操作を隠す（H）',
     label: '再生中',
     miniLabel: 'ミニプレーヤー',
     play: '再生',
@@ -3245,7 +3247,9 @@ export const ja = {
     volume: '音量',
     imageDuration: '画像の表示時間',
     shorter: '表示時間を短く',
+    shorterTitle: '表示時間を短く（[ ／ ⇧[ で 10秒）',
     longer: '表示時間を長く',
+    longerTitle: '表示時間を長く（] ／ ⇧] で 10秒）',
     imageSeconds: (s: string) => `画像 ${s}秒`,
     bgm: (title: string, time: string) => `${title} を背景で再生中 · ${time}`,
     queueTitle: '次に再生',

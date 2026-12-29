@@ -1,8 +1,8 @@
 /** 「前へ」で頭に戻すか前のスロットへ行くかの境目（docs/playlists.md §6.3）。 */
 export const RESTART_THRESHOLD_MS = 3000;
-/** 画像の表示時間の範囲（1〜60 秒）。 */
+/** 画像の表示時間の範囲（1〜120 秒。ADR-274）。 */
 export const IMAGE_MS_MIN = 1000;
-export const IMAGE_MS_MAX = 60_000;
+export const IMAGE_MS_MAX = 120_000;
 
 /** 「前へ」の行き先：再生位置が 3 秒以上なら今のスロットの頭、未満なら前のスロット（先頭なら頭）。 */
 export function prevTarget(index: number, positionMs: number): { index: number; restart: boolean } {
@@ -20,7 +20,7 @@ export function nextIndex(index: number, length: number, repeat: boolean): numbe
   return repeat && length > 0 ? 0 : null;
 }
 
-/** 画像の表示時間を `deltaMs` だけ変える（1〜60 秒に収める）。 */
+/** 画像の表示時間を `deltaMs` だけ変える（1〜120 秒に収める）。 */
 export function stepImageMs(currentMs: number, deltaMs: number): number {
   return Math.min(IMAGE_MS_MAX, Math.max(IMAGE_MS_MIN, currentMs + deltaMs));
 }
