@@ -1,0 +1,802 @@
+/*
+ * 画像エディタ右パネル：レイヤー一覧ツリー・共有ヒストグラム／タブ枠・マスクタブ・
+ * ライブラリから画像レイヤーを追加ピッカー・背景ターゲット／効果バッジ（共有プリミティブは `../Editor.module.css`）。
+ */
+
+.maskThumbCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.opacityFooter {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.maskPane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.maskPreviewRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+
+.maskLargeThumb {
+  flex: none;
+  width: 96px;
+  height: 64px;
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-media);
+  overflow: hidden;
+}
+
+.maskPreviewMeta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.maskPreviewDesc {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-tight);
+  color: var(--text-secondary);
+}
+
+.mlOriginChip {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--folder-teal) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--folder-teal) 40%, transparent);
+  color: var(--folder-teal);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.staleCard {
+  padding: var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 36%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.staleHead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  line-height: var(--leading-body);
+}
+
+.staleIcon {
+  color: var(--warning);
+  flex: none;
+  margin-top: var(--space-0-5);
+}
+
+.staleSub {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.regenBtn {
+  height: 28px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+}
+
+.regenBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+}
+
+.regenBtn:disabled {
+  opacity: 0.45;
+}
+
+.regenBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ===== ライブラリから画像レイヤーを追加ピッカー（M22 段 5） ===== */
+
+.imagePickerRoot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.imagePickerSearchWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 34px;
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-tertiary);
+}
+
+.imagePickerSearchWrap:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.imagePickerSearch {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-md);
+  outline: none;
+}
+
+.imagePickerBody {
+  min-height: 200px;
+  max-height: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.imagePickerState {
+  margin: auto;
+  padding: var(--space-4) 0;
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.imagePickerError {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.imagePickerList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow-y: auto;
+  padding: var(--space-0-5);
+  border-radius: var(--radius-md);
+}
+
+.imagePickerMoreWrap {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  padding-top: var(--space-1);
+}
+
+.imagePickerRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: default;
+}
+
+.imagePickerRow:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.imagePickerRow:hover {
+  background: var(--fill-2);
+}
+
+.imagePickerRow[data-selected] {
+  border-color: var(--accent);
+  background: var(--fill-selected);
+}
+
+.imagePickerThumb {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-media);
+  color: var(--text-tertiary);
+}
+
+.imagePickerThumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.imagePickerInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.imagePickerTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.imagePickerMeta {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== 右パネル：共有ヒストグラム＋［レイヤー｜操作］2 タブ＆レイヤーパネル（M22 段 6） ===== */
+
+.imageRightRoot {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panelHistWrap {
+  flex: none;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.panelTabsWrap {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--stroke-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tabCount {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.panelTabContent {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panelPane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 上部合成バー */
+
+.layerBlendBar {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--stroke-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.blendTopRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.blendActionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex-shrink: 0;
+}
+
+.opacityCompact {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.opacityCompactLabel {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.blendQuickRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding-top: var(--space-0-5);
+}
+
+.removeBgQuickBtn {
+  flex: 1 1 auto;
+  height: 26px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-sm);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-3);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  white-space: nowrap;
+}
+
+.removeBgQuickBtn:hover:not(:disabled) {
+  background: var(--fill-3);
+  border-color: var(--accent);
+}
+
+.removeBgQuickBtn:disabled {
+  opacity: 0.42;
+}
+
+.removeBgQuickBtn[data-applied='true'] {
+  color: var(--folder-teal);
+  border-color: color-mix(in srgb, var(--folder-teal) 45%, transparent);
+}
+
+.removeBgQuickBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* レイヤー一覧（単一スクロール・上＝前面、下＝背面） */
+
+.layerList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.layerListEmpty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.layerItem {
+  position: relative;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.layerItem[data-selected='true'] {
+  background: var(--fill-selected);
+  border-color: var(--stroke-3);
+}
+
+.layerItem[data-dragging='true'] {
+  opacity: 0.45;
+}
+
+.layerItem[data-drop='before']::before,
+.layerItem[data-drop='after']::after {
+  content: '';
+  position: absolute;
+  left: var(--space-1);
+  right: var(--space-1);
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.layerItem[data-drop='before']::before {
+  top: -2px;
+}
+
+.layerItem[data-drop='after']::after {
+  bottom: -2px;
+}
+
+.layerItem[data-drop='into'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.layerItem[data-hidden-layer='true'] .layerName,
+.layerItem[data-hidden-layer='true'] .layerMeta {
+  color: var(--text-tertiary);
+  opacity: 0.72;
+}
+
+.layerRow {
+  min-height: 38px;
+  padding: var(--space-1) var(--space-1-5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.layerRow:hover {
+  background: var(--fill-1);
+  border-radius: var(--radius-md);
+}
+
+.indentSpacer {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 24px;
+}
+
+.indentGuide {
+  width: 14px;
+  height: 24px;
+  border-left: 1px solid var(--stroke-2);
+  margin-left: var(--space-1-5);
+}
+
+.clipIcon {
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+}
+
+.groupChevBtn {
+  width: 18px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.groupChevBtn:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.groupChevBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.layerThumb {
+  width: 32px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--stroke-3);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--checker-a);
+  background-image: repeating-conic-gradient(var(--checker-b) 0 25%, transparent 0 50%);
+  background-size: 8px 8px;
+}
+
+.layerThumb[data-kind='adjustment'] {
+  background: var(--fill-2);
+  color: var(--accent);
+}
+
+.layerThumb[data-kind='group'] {
+  background: var(--fill-2);
+  color: var(--folder-amber);
+}
+
+.layerThumbCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.maskThumbBtn {
+  width: 24px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--stroke-3);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--bg-media);
+  display: inline-flex;
+}
+
+.maskThumbBtn:hover {
+  border-color: var(--accent);
+}
+
+.maskThumbBtn[data-active='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.maskThumbBtn[data-stale='true'] {
+  border-color: var(--warning);
+}
+
+.maskThumbBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.layerMainBtn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5) 0;
+  border-radius: var(--radius-xs);
+}
+
+.layerMainBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.layerName {
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.layerItem[data-selected='true'] .layerName {
+  font-weight: var(--weight-semibold);
+}
+
+.layerMeta {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.renameInput {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.layerRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex-shrink: 0;
+}
+
+.rowMiniBtn {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rowMiniBtn:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.rowMiniBtn[aria-pressed='true'] {
+  color: var(--text-primary);
+}
+
+.rowMiniBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.rowHoverOnly {
+  opacity: 0;
+}
+
+.layerItem[data-selected='true'] .rowHoverOnly,
+.layerRow:hover .rowHoverOnly,
+.layerRow:focus-within .rowHoverOnly {
+  opacity: 1;
+}
+
+/* 下部固定 5 列追加バー（340px 幅内に横溢れ・文字切れ 0px で比率収容） */
+
+.layerAddBar {
+  flex: none;
+  padding: var(--space-1-5) var(--space-2-5);
+  border-top: 1px solid var(--stroke-1);
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1.25fr) 32px;
+  gap: var(--space-1);
+}
+
+.layerBgItem {
+  margin-top: var(--space-1);
+  padding-top: var(--space-1);
+  border-top: 1px dashed var(--stroke-2);
+}
+
+.layerBgThumb {
+  color: var(--text-secondary);
+}
+
+.layerBgThumb[data-opaque='true'] {
+  background: var(--bg-input);
+}
+
+.layerBgNameRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.layerBgTag {
+  flex: none;
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--stroke-2);
+  background: var(--fill-2);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.layerBgTag[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+  color: var(--warning);
+}
+
+.spaceResetWarnBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  flex: none;
+  margin: 0 var(--space-2) var(--space-1-5);
+  padding: var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--stroke-2));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, var(--fill-1));
+  color: var(--warning);
+}
+
+.spaceResetWarnBox > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.spaceResetWarnCopy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.spaceResetWarnTitle {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.spaceResetWarnBody {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.fxBadgeBtn {
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  flex-shrink: 0;
+}
+
+.fxBadgeBtn:hover {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.fxBadgeBtn[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.fxBadgeBtn[data-dimmed='true'] {
+  opacity: 0.45;
+}
+
+.addFxBtn {
+  font-family: var(--font-mono);
+  font-weight: var(--weight-bold);
+}

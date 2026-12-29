@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef } from 'react';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './ToolCapsule.module.css';
 import { useEditorStore } from '../editorStore';
 import { cssColor, toHex } from './color';
 import {
@@ -160,7 +161,7 @@ export function ToolSettings() {
   return (
     <div
       ref={capsuleRef}
-      className={styles.capsule}
+      className={editorStyles.capsule}
       data-editor-capsule=""
       role="toolbar"
       aria-label={t.toolSettings}
@@ -170,7 +171,7 @@ export function ToolSettings() {
       onClickCapture={(e) => syncIfNonInput(e.target, e.currentTarget)}
     >
       {showActionRow && <SelectionActionRow disabled={mlBusy || compareHold} />}
-      <div className={styles.capsuleRow}>
+      <div className={editorStyles.capsuleRow}>
         <fieldset
           className={styles.capsuleInlineFieldset}
           disabled={mlBusy}
@@ -185,7 +186,7 @@ export function ToolSettings() {
               </span>
               <button
                 type="button"
-                className={styles.pill}
+                className={editorStyles.pill}
                 onClick={() => void cancelWhiteBalancePick()}
               >
                 {t.whiteBalance.cancelPick}
@@ -198,7 +199,7 @@ export function ToolSettings() {
               <MaskOverlayToneButton />
               <button
                 type="button"
-                className={`${styles.pill} ${styles.pillPrimary}`}
+                className={`${editorStyles.pill} ${editorStyles.pillPrimary}`}
                 onClick={() => stopMaskPaintMode()}
               >
                 {t.selection.paintMaskDone}
@@ -229,7 +230,7 @@ export function ToolSettings() {
                 tool === 'selectPolygon') && (
                 <>
                   <SelectionCombineGroup />
-                  <label className={styles.switchLabel}>
+                  <label className={editorStyles.switchLabel}>
                     <Switch checked={selectionAntialias} onChange={tools.setSelectionAntialias} />
                     {t.selection.antialias}
                   </label>
@@ -261,7 +262,7 @@ export function ToolSettings() {
                     ]}
                     onChange={tools.setWandConnectivity}
                   />
-                  <label className={styles.switchLabel} title={t.contiguous}>
+                  <label className={editorStyles.switchLabel} title={t.contiguous}>
                     <Switch
                       checked={wandContiguous}
                       aria-label={t.contiguous}
@@ -390,7 +391,7 @@ export function ToolSettings() {
                     ]}
                     onChange={tools.setConnectivity}
                   />
-                  <label className={styles.switchLabel}>
+                  <label className={editorStyles.switchLabel}>
                     <Switch checked={contiguous} onChange={tools.setContiguous} />
                     {t.contiguous}
                   </label>

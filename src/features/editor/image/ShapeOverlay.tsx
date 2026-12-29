@@ -2,7 +2,7 @@ import { type PointerEvent, useEffect, useReducer, useRef } from 'react';
 
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
-import styles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   cancelLayerShapePreview,

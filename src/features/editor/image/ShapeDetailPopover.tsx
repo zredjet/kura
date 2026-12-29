@@ -8,7 +8,8 @@ import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { NumberInput } from '../ParamFields';
 import { cancelParamDrag } from '../paramSend';
 import { toHex } from './color';
@@ -291,7 +292,7 @@ export function ShapeDetailPopover({
       <button
         ref={btnRef}
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         aria-haspopup="dialog"
         aria-expanded={effectiveOpen}
         disabled={disabled}
@@ -323,7 +324,7 @@ export function ShapeDetailPopover({
               <span className={styles.fontPopTitle}>{t.vectorShape.detailTitle}</span>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.vectorShape.closeDetail}
                 onClick={() => closePopover(true)}
               >
@@ -332,11 +333,11 @@ export function ShapeDetailPopover({
             </div>
 
             {shape.kind === 'roundedRect' && (
-              <div className={styles.paramRow}>
-                <label htmlFor={radiusId} className={styles.paramLabel}>
+              <div className={editorStyles.paramRow}>
+                <label htmlFor={radiusId} className={editorStyles.paramLabel}>
                   {t.vectorShape.cornerRadius}
                 </label>
-                <div className={styles.paramControls}>
+                <div className={editorStyles.paramControls}>
                   <TextRangeSlider
                     ariaLabel={t.vectorShape.cornerRadius}
                     min={0}
@@ -354,7 +355,7 @@ export function ShapeDetailPopover({
                   />
                   <NumberInput
                     id={radiusId}
-                    className={`${styles.number} ${styles.numberCompact}`}
+                    className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                     value={Math.round(shape.radius)}
                     min={0}
                     max={Math.max(0, maxCornerR)}
@@ -362,18 +363,18 @@ export function ShapeDetailPopover({
                     onValue={(v) => onPatchParams({ shape: { ...shape, radius: v } }, 'merge')}
                     onSeal={onSeal ?? (() => undefined)}
                   />
-                  <span className={styles.paramUnit}>px</span>
+                  <span className={editorStyles.paramUnit}>px</span>
                 </div>
               </div>
             )}
 
             {shape.kind === 'polygon' && (
               <>
-                <div className={styles.paramRow}>
-                  <label htmlFor={sidesId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={sidesId} className={editorStyles.paramLabel}>
                     {t.vectorShape.sides}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <TextRangeSlider
                       ariaLabel={t.vectorShape.sides}
                       min={SHAPE_POLY_SIDES_MIN}
@@ -391,7 +392,7 @@ export function ShapeDetailPopover({
                     />
                     <NumberInput
                       id={sidesId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={shape.sides}
                       min={SHAPE_POLY_SIDES_MIN}
                       max={SHAPE_POLY_SIDES_MAX}
@@ -401,11 +402,11 @@ export function ShapeDetailPopover({
                     />
                   </div>
                 </div>
-                <div className={styles.paramRow}>
-                  <label htmlFor={rotId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={rotId} className={editorStyles.paramLabel}>
                     {t.vectorShape.rotationDeg}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <TextRangeSlider
                       ariaLabel={t.vectorShape.rotationDeg}
                       min={-180}
@@ -429,7 +430,7 @@ export function ShapeDetailPopover({
                     />
                     <NumberInput
                       id={rotId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={Math.round(shape.rotationDeg)}
                       min={-SHAPE_ROTATION_DEG_MAX}
                       max={SHAPE_ROTATION_DEG_MAX}
@@ -439,7 +440,7 @@ export function ShapeDetailPopover({
                       }
                       onSeal={onSeal ?? (() => undefined)}
                     />
-                    <span className={styles.paramUnit}>°</span>
+                    <span className={editorStyles.paramUnit}>°</span>
                   </div>
                 </div>
               </>
@@ -447,11 +448,11 @@ export function ShapeDetailPopover({
 
             {shape.kind === 'star' && (
               <>
-                <div className={styles.paramRow}>
-                  <label htmlFor={sidesId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={sidesId} className={editorStyles.paramLabel}>
                     {t.vectorShape.points}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <TextRangeSlider
                       ariaLabel={t.vectorShape.points}
                       min={SHAPE_POLY_SIDES_MIN}
@@ -471,7 +472,7 @@ export function ShapeDetailPopover({
                     />
                     <NumberInput
                       id={sidesId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={shape.points}
                       min={SHAPE_POLY_SIDES_MIN}
                       max={SHAPE_POLY_SIDES_MAX}
@@ -481,11 +482,11 @@ export function ShapeDetailPopover({
                     />
                   </div>
                 </div>
-                <div className={styles.paramRow}>
-                  <label htmlFor={innerId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={innerId} className={editorStyles.paramLabel}>
                     {t.vectorShape.innerRatio}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <TextRangeSlider
                       ariaLabel={t.vectorShape.innerRatio}
                       min={Math.round(SHAPE_STAR_RATIO_MIN * 100)}
@@ -509,7 +510,7 @@ export function ShapeDetailPopover({
                     />
                     <NumberInput
                       id={innerId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={Math.round(shape.innerRatio * 100)}
                       min={Math.round(SHAPE_STAR_RATIO_MIN * 100)}
                       max={Math.round(SHAPE_STAR_RATIO_MAX * 100)}
@@ -519,14 +520,14 @@ export function ShapeDetailPopover({
                       }
                       onSeal={onSeal ?? (() => undefined)}
                     />
-                    <span className={styles.paramUnit}>%</span>
+                    <span className={editorStyles.paramUnit}>%</span>
                   </div>
                 </div>
-                <div className={styles.paramRow}>
-                  <label htmlFor={rotId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={rotId} className={editorStyles.paramLabel}>
                     {t.vectorShape.rotationDeg}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <TextRangeSlider
                       ariaLabel={t.vectorShape.rotationDeg}
                       min={-180}
@@ -550,7 +551,7 @@ export function ShapeDetailPopover({
                     />
                     <NumberInput
                       id={rotId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={Math.round(shape.rotationDeg)}
                       min={-SHAPE_ROTATION_DEG_MAX}
                       max={SHAPE_ROTATION_DEG_MAX}
@@ -560,7 +561,7 @@ export function ShapeDetailPopover({
                       }
                       onSeal={onSeal ?? (() => undefined)}
                     />
-                    <span className={styles.paramUnit}>°</span>
+                    <span className={editorStyles.paramUnit}>°</span>
                   </div>
                 </div>
               </>
@@ -568,14 +569,14 @@ export function ShapeDetailPopover({
 
             {shape.kind === 'arrow' && (
               <>
-                <div className={styles.paramRow}>
-                  <label htmlFor={headLenId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={headLenId} className={editorStyles.paramLabel}>
                     {t.vectorShape.headLength}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <NumberInput
                       id={headLenId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={Math.round(shape.headLength)}
                       min={SHAPE_ARROW_HEAD_MIN}
                       max={SHAPE_ARROW_HEAD_MAX}
@@ -585,17 +586,17 @@ export function ShapeDetailPopover({
                       }
                       onSeal={onSeal ?? (() => undefined)}
                     />
-                    <span className={styles.paramUnit}>px</span>
+                    <span className={editorStyles.paramUnit}>px</span>
                   </div>
                 </div>
-                <div className={styles.paramRow}>
-                  <label htmlFor={headWId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={headWId} className={editorStyles.paramLabel}>
                     {t.vectorShape.headWidth}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <NumberInput
                       id={headWId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={Math.round(shape.headWidth)}
                       min={SHAPE_ARROW_HEAD_MIN}
                       max={SHAPE_ARROW_HEAD_MAX}
@@ -603,19 +604,19 @@ export function ShapeDetailPopover({
                       onValue={(v) => onPatchParams({ shape: { ...shape, headWidth: v } }, 'merge')}
                       onSeal={onSeal ?? (() => undefined)}
                     />
-                    <span className={styles.paramUnit}>px</span>
+                    <span className={editorStyles.paramUnit}>px</span>
                   </div>
                 </div>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.startHead}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.startHead}</span>
                   <Switch
                     checked={shape.startHead}
                     aria-label={t.vectorShape.startHead}
                     onChange={(v) => onPatchParams({ shape: { ...shape, startHead: v } }, 'step')}
                   />
                 </div>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.endHead}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.endHead}</span>
                   <Switch
                     checked={shape.endHead}
                     aria-label={t.vectorShape.endHead}
@@ -628,10 +629,10 @@ export function ShapeDetailPopover({
             {shape.kind !== 'line' && (
               <>
                 <div className={styles.detailDivider} />
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.fillLabel}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.fillLabel}</span>
                   <select
-                    className={styles.capSelect}
+                    className={editorStyles.capSelect}
                     aria-label={t.vectorShape.fillLabel}
                     value={params.fill.kind}
                     onChange={(e) => setFillKind(e.target.value as VectorFillKind)}
@@ -646,9 +647,9 @@ export function ShapeDetailPopover({
                 {(params.fill.kind === 'linearGradient' ||
                   params.fill.kind === 'radialGradient') && (
                   <div className={styles.textColorBlock}>
-                    <div className={styles.paramRow}>
-                      <span className={styles.paramLabel}>{t.text.gradientStart}</span>
-                      <div className={styles.paramControls}>
+                    <div className={editorStyles.paramRow}>
+                      <span className={editorStyles.paramLabel}>{t.text.gradientStart}</span>
+                      <div className={editorStyles.paramControls}>
                         <Swatch
                           color={{
                             rgba: params.fill.stops[0]?.color ?? [255, 255, 255, 255],
@@ -659,7 +660,7 @@ export function ShapeDetailPopover({
                           pressed={gradPicker === 'start'}
                           onClick={() => setGradPicker((v) => (v === 'start' ? null : 'start'))}
                         />
-                        <span className={styles.paramLabel}>{t.text.gradientEnd}</span>
+                        <span className={editorStyles.paramLabel}>{t.text.gradientEnd}</span>
                         <Swatch
                           color={{
                             rgba: params.fill.stops[params.fill.stops.length - 1]?.color ?? [
@@ -704,8 +705,8 @@ export function ShapeDetailPopover({
             {strokeEnabled && (
               <>
                 <div className={styles.detailDivider} />
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.strokeAlign}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.strokeAlign}</span>
                   <Segmented<StrokeAlign>
                     label={t.vectorShape.strokeAlign}
                     value={stroke.align}
@@ -716,8 +717,8 @@ export function ShapeDetailPopover({
                     onChange={(align) => patchStroke({ align }, 'step')}
                   />
                 </div>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.strokeCap}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.strokeCap}</span>
                   <Segmented<StrokeCap>
                     label={t.vectorShape.strokeCap}
                     value={stroke.cap}
@@ -728,8 +729,8 @@ export function ShapeDetailPopover({
                     onChange={(cap) => patchStroke({ cap }, 'step')}
                   />
                 </div>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.strokeJoin}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.strokeJoin}</span>
                   <Segmented<VectorStrokeJoin>
                     label={t.vectorShape.strokeJoin}
                     value={stroke.join}
@@ -741,14 +742,14 @@ export function ShapeDetailPopover({
                   />
                 </div>
                 {stroke.join === 'miter' && (
-                  <div className={styles.paramRow}>
-                    <label htmlFor={miterId} className={styles.paramLabel}>
+                  <div className={editorStyles.paramRow}>
+                    <label htmlFor={miterId} className={editorStyles.paramLabel}>
                       {t.vectorShape.miterLimit}
                     </label>
-                    <div className={styles.paramControls}>
+                    <div className={editorStyles.paramControls}>
                       <NumberInput
                         id={miterId}
-                        className={`${styles.number} ${styles.numberCompact}`}
+                        className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                         value={Math.round(stroke.miterLimit * 10) / 10}
                         min={SHAPE_MITER_LIMIT_MIN}
                         max={SHAPE_MITER_LIMIT_MAX}
@@ -759,8 +760,8 @@ export function ShapeDetailPopover({
                     </div>
                   </div>
                 )}
-                <div className={styles.paramRow}>
-                  <label htmlFor={dashId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={dashId} className={editorStyles.paramLabel}>
                     {t.vectorShape.dashPattern}
                   </label>
                   <input
@@ -789,14 +790,14 @@ export function ShapeDetailPopover({
                   />
                 </div>
                 {stroke.dash.length > 0 && (
-                  <div className={styles.paramRow}>
-                    <label htmlFor={dashOffId} className={styles.paramLabel}>
+                  <div className={editorStyles.paramRow}>
+                    <label htmlFor={dashOffId} className={editorStyles.paramLabel}>
                       {t.vectorShape.dashOffset}
                     </label>
-                    <div className={styles.paramControls}>
+                    <div className={editorStyles.paramControls}>
                       <NumberInput
                         id={dashOffId}
-                        className={`${styles.number} ${styles.numberCompact}`}
+                        className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                         value={Math.round(stroke.dashOffset)}
                         min={-SHAPE_DASH_OFFSET_MAX}
                         max={SHAPE_DASH_OFFSET_MAX}
@@ -804,7 +805,7 @@ export function ShapeDetailPopover({
                         onValue={(v) => patchStroke({ dashOffset: v }, 'merge')}
                         onSeal={onSeal ?? (() => undefined)}
                       />
-                      <span className={styles.paramUnit}>px</span>
+                      <span className={editorStyles.paramUnit}>px</span>
                     </div>
                   </div>
                 )}
@@ -816,7 +817,7 @@ export function ShapeDetailPopover({
                 <div className={styles.detailDivider} />
                 <button
                   type="button"
-                  className={styles.capBtn}
+                  className={editorStyles.capBtn}
                   onClick={() => {
                     onConvertToPath();
                     closePopover(false);

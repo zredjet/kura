@@ -8,7 +8,8 @@ import { Segmented } from '../../../components/Segmented/Segmented';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
 import { NumberInput } from '../ParamFields';
 import { toHex } from './color';
@@ -287,12 +288,12 @@ export function ImageTextPane({
 
       <div className={styles.textPaneGroup}>
         <div className={styles.fontPopHead}>
-          <label htmlFor={bodyId} className={styles.paramLabel}>
+          <label htmlFor={bodyId} className={editorStyles.paramLabel}>
             {t.text.bodyTextLabel}
           </label>
           <button
             type="button"
-            className={styles.miniActionBtn}
+            className={editorStyles.miniActionBtn}
             disabled={isDisabled}
             onClick={() => startInlineTextEditForLayer(layer.id)}
           >
@@ -356,23 +357,23 @@ export function ImageTextPane({
         />
       </div>
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.text.fontButtonLabel}</span>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.text.fontButtonLabel}</span>
         <FontPickerPopover
           selectedItemId={primaryFontId}
           selectedFaceIndex={params.faceIndex}
-          buttonClassName={`${styles.capBtn} ${styles.panelFontBtn}`}
+          buttonClassName={`${editorStyles.capBtn} ${styles.panelFontBtn}`}
           disabled={isDisabled}
           placement="left"
           onPick={(itemId, faceIndex) => applyFontSelection(itemId, faceIndex, layer.id)}
         />
       </div>
 
-      <div className={styles.paramRow}>
-        <label htmlFor={sizeId} className={styles.paramLabel}>
+      <div className={editorStyles.paramRow}>
+        <label htmlFor={sizeId} className={editorStyles.paramLabel}>
           {t.text.size}
         </label>
-        <div className={styles.paramControls}>
+        <div className={editorStyles.paramControls}>
           <TextRangeSlider
             ariaLabel={t.text.sizeLabel}
             min={8}
@@ -389,7 +390,7 @@ export function ImageTextPane({
           />
           <NumberInput
             id={sizeId}
-            className={`${styles.number} ${styles.numberCompact}`}
+            className={`${editorStyles.number} ${editorStyles.numberCompact}`}
             value={Math.round(params.fontSize)}
             min={TEXT_FONT_SIZE_MIN}
             max={TEXT_FONT_SIZE_MAX}
@@ -398,18 +399,18 @@ export function ImageTextPane({
             onValue={(v) => applyParams({ fontSize: v }, { mode: 'merge' })}
             onSeal={sealLayerText}
           />
-          <span className={styles.paramUnit}>px</span>
+          <span className={editorStyles.paramUnit}>px</span>
         </div>
       </div>
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.text.alignLabel}</span>
-        <div className={styles.iconSeg} role="group" aria-label={t.text.alignLabel}>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.text.alignLabel}</span>
+        <div className={editorStyles.iconSeg} role="group" aria-label={t.text.alignLabel}>
           {TEXT_ALIGNS.map((al) => (
             <button
               key={al}
               type="button"
-              className={styles.iconSegBtn}
+              className={editorStyles.iconSegBtn}
               aria-label={alignLabels[al]}
               title={alignLabels[al]}
               aria-pressed={params.align === al}
@@ -422,8 +423,8 @@ export function ImageTextPane({
         </div>
       </div>
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.text.writingMode}</span>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.text.writingMode}</span>
         <Segmented<TextWritingMode>
           label={t.text.writingMode}
           value={params.writingMode}
@@ -435,8 +436,8 @@ export function ImageTextPane({
         />
       </div>
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.text.layout}</span>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.text.layout}</span>
         <Segmented<TextLayoutMode>
           label={t.text.layout}
           value={params.layout}
@@ -457,14 +458,14 @@ export function ImageTextPane({
       </div>
 
       {params.layout === 'box' && (
-        <div className={styles.paramRow}>
-          <label htmlFor={boxId} className={styles.paramLabel}>
+        <div className={editorStyles.paramRow}>
+          <label htmlFor={boxId} className={editorStyles.paramLabel}>
             {params.writingMode === 'vertical' ? t.text.boxExtentVertical : t.text.boxExtent}
           </label>
-          <div className={styles.paramControls}>
+          <div className={editorStyles.paramControls}>
             <NumberInput
               id={boxId}
-              className={`${styles.number} ${styles.numberWide}`}
+              className={`${editorStyles.number} ${editorStyles.numberWide}`}
               value={Math.round(params.boxExtent ?? DEFAULT_TEXT_BOX_EXTENT)}
               min={TEXT_BOX_EXTENT_MIN}
               max={TEXT_BOX_EXTENT_MAX}
@@ -473,16 +474,16 @@ export function ImageTextPane({
               onValue={(v) => applyParams({ boxExtent: v }, { mode: 'merge' })}
               onSeal={sealLayerText}
             />
-            <span className={styles.paramUnit}>px</span>
+            <span className={editorStyles.paramUnit}>px</span>
           </div>
         </div>
       )}
 
-      <div className={styles.paramRow}>
-        <label htmlFor={lineHId} className={styles.paramLabel}>
+      <div className={editorStyles.paramRow}>
+        <label htmlFor={lineHId} className={editorStyles.paramLabel}>
           {t.text.lineHeight}
         </label>
-        <div className={styles.paramControls}>
+        <div className={editorStyles.paramControls}>
           <TextRangeSlider
             ariaLabel={t.text.lineHeight}
             min={Math.round(TEXT_LINE_HEIGHT_MIN * 100)}
@@ -499,7 +500,7 @@ export function ImageTextPane({
           />
           <NumberInput
             id={lineHId}
-            className={`${styles.number} ${styles.numberCompact}`}
+            className={`${editorStyles.number} ${editorStyles.numberCompact}`}
             value={Math.round(params.lineHeight * 100) / 100}
             min={TEXT_LINE_HEIGHT_MIN}
             max={TEXT_LINE_HEIGHT_MAX}
@@ -512,11 +513,11 @@ export function ImageTextPane({
         </div>
       </div>
 
-      <div className={styles.paramRow}>
-        <label htmlFor={lsId} className={styles.paramLabel}>
+      <div className={editorStyles.paramRow}>
+        <label htmlFor={lsId} className={editorStyles.paramLabel}>
           {t.text.letterSpacing}
         </label>
-        <div className={styles.paramControls}>
+        <div className={editorStyles.paramControls}>
           <TextRangeSlider
             ariaLabel={t.text.letterSpacing}
             min={-40}
@@ -533,7 +534,7 @@ export function ImageTextPane({
           />
           <NumberInput
             id={lsId}
-            className={`${styles.number} ${styles.numberCompact}`}
+            className={`${editorStyles.number} ${editorStyles.numberCompact}`}
             value={Math.round(params.letterSpacing)}
             min={TEXT_LETTER_SPACING_MIN}
             max={TEXT_LETTER_SPACING_MAX}
@@ -542,16 +543,16 @@ export function ImageTextPane({
             onValue={(v) => applyParams({ letterSpacing: v }, { mode: 'merge' })}
             onSeal={sealLayerText}
           />
-          <span className={styles.paramUnit}>px</span>
+          <span className={editorStyles.paramUnit}>px</span>
         </div>
       </div>
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.text.decoration}</span>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.text.decoration}</span>
         <div className={styles.textToggleGroup} role="group" aria-label={t.text.decoration}>
           <button
             type="button"
-            className={styles.capBtn}
+            className={editorStyles.capBtn}
             aria-pressed={params.underline}
             disabled={isDisabled}
             onClick={() => applyParams({ underline: !params.underline }, { mode: 'step' })}
@@ -560,7 +561,7 @@ export function ImageTextPane({
           </button>
           <button
             type="button"
-            className={styles.capBtn}
+            className={editorStyles.capBtn}
             aria-pressed={params.strikethrough}
             disabled={isDisabled}
             onClick={() => applyParams({ strikethrough: !params.strikethrough }, { mode: 'step' })}
@@ -572,10 +573,10 @@ export function ImageTextPane({
 
       <div className={styles.detailDivider} />
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.text.fill}</span>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.text.fill}</span>
         <select
-          className={styles.capSelect}
+          className={editorStyles.capSelect}
           aria-label={t.text.fill}
           value={params.fill.kind}
           disabled={isDisabled}
@@ -591,8 +592,8 @@ export function ImageTextPane({
 
       {params.fill.kind === 'solid' && (
         <div className={styles.textColorBlock}>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.text.fillKinds.solid}</span>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.text.fillKinds.solid}</span>
             <Swatch
               color={{ rgba: params.fill.color, index: null }}
               colorSpace={colorSpace}
@@ -626,11 +627,11 @@ export function ImageTextPane({
 
       {(params.fill.kind === 'linearGradient' || params.fill.kind === 'radialGradient') && (
         <div className={styles.textColorBlock}>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>
               {t.text.gradientStart} / {t.text.gradientEnd}
             </span>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <Swatch
                 color={{
                   rgba: params.fill.stops[0]?.color ?? [255, 255, 255, 255],
@@ -701,11 +702,11 @@ export function ImageTextPane({
       <div className={styles.detailDivider} />
 
       <div className={styles.textColorBlock}>
-        <div className={styles.paramRow}>
-          <label htmlFor={strokeWId} className={styles.paramLabel}>
+        <div className={editorStyles.paramRow}>
+          <label htmlFor={strokeWId} className={editorStyles.paramLabel}>
             {t.text.stroke}
           </label>
-          <div className={styles.paramControls}>
+          <div className={editorStyles.paramControls}>
             <Swatch
               color={{ rgba: strokeColor, index: null }}
               colorSpace={colorSpace}
@@ -716,7 +717,7 @@ export function ImageTextPane({
             />
             <NumberInput
               id={strokeWId}
-              className={`${styles.number} ${styles.numberCompact}`}
+              className={`${editorStyles.number} ${editorStyles.numberCompact}`}
               value={Math.round(strokeWidth)}
               min={TEXT_STROKE_WIDTH_MIN}
               max={TEXT_STROKE_WIDTH_MAX}
@@ -730,7 +731,7 @@ export function ImageTextPane({
               }
               onSeal={sealLayerText}
             />
-            <span className={styles.paramUnit}>px</span>
+            <span className={editorStyles.paramUnit}>px</span>
           </div>
         </div>
         {strokePickerOpen && !isDisabled && (
@@ -761,8 +762,8 @@ export function ImageTextPane({
       </div>
 
       {strokeWidth > 0 && (
-        <div className={styles.paramRow}>
-          <span className={styles.paramLabel}>{t.text.strokeJoin}</span>
+        <div className={editorStyles.paramRow}>
+          <span className={editorStyles.paramLabel}>{t.text.strokeJoin}</span>
           <Segmented<VectorStrokeJoin>
             label={t.text.strokeJoin}
             value={strokeJoin}
@@ -785,7 +786,7 @@ export function ImageTextPane({
         <>
           <div className={styles.detailDivider} />
           <div className={styles.fontPopHead}>
-            <span className={styles.paramLabel}>{t.text.variations}</span>
+            <span className={editorStyles.paramLabel}>{t.text.variations}</span>
             {params.variations.length > 0 && (
               <button
                 type="button"
@@ -802,11 +803,11 @@ export function ImageTextPane({
               params.variations.find((v) => v.tag === axis.tag)?.value ?? axis.defaultValue;
             const shownCur = pendingAxes[axis.tag] ?? cur;
             return (
-              <div key={axis.tag} className={styles.paramRow}>
-                <span className={styles.paramLabel}>
+              <div key={axis.tag} className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>
                   {t.text.variationAxes[axis.tag] ?? axis.tag}
                 </span>
-                <div className={styles.paramControls}>
+                <div className={editorStyles.paramControls}>
                   <TextRangeSlider
                     ariaLabel={t.text.variationAxes[axis.tag] ?? axis.tag}
                     min={axis.min}
@@ -831,7 +832,7 @@ export function ImageTextPane({
                       )
                     }
                   />
-                  <span className={styles.paramUnit}>{Math.round(shownCur)}</span>
+                  <span className={editorStyles.paramUnit}>{Math.round(shownCur)}</span>
                 </div>
               </div>
             );
@@ -841,12 +842,12 @@ export function ImageTextPane({
 
       <div className={styles.detailDivider} />
       <div className={styles.fontPopHead}>
-        <span className={styles.paramLabel}>{t.text.fallbackFonts}</span>
+        <span className={editorStyles.paramLabel}>{t.text.fallbackFonts}</span>
         <FontPickerPopover
           selectedItemId={null}
           buttonLabel={t.text.fallbackAdd}
           ariaLabel={t.text.fallbackAdd}
-          buttonClassName={styles.miniActionBtn}
+          buttonClassName={editorStyles.miniActionBtn}
           disabled={
             isDisabled || primaryFontId === null || fallbackEntries.length >= TEXT_MAX_FALLBACKS
           }
@@ -889,7 +890,7 @@ export function ImageTextPane({
 
   if (isDisabled) {
     return (
-      <fieldset className={styles.lockedFieldset} disabled inert aria-disabled="true">
+      <fieldset className={editorStyles.lockedFieldset} disabled inert aria-disabled="true">
         {content}
       </fieldset>
     );

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ja } from '../../../../i18n/ja';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import styles from '../ToolCapsule.module.css';
 import { useEditorStore } from '../../editorStore';
 import { toHex } from '../color';
 import { ColorPicker, Swatch } from '../ColorPicker';
@@ -245,7 +246,7 @@ export function VectorPenGroup({ compareDisabled }: { compareDisabled: boolean }
     <>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled || !canToggleClose}
         onClick={() => togglePenSubpathClosed()}
       >

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 
-import styles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import { editorController, type ImageEditorState, useImageStore } from './imageStore';
 import {

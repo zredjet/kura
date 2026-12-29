@@ -7,7 +7,8 @@ import { Segmented } from '../../../components/Segmented/Segmented';
 import { ja } from '../../../i18n/ja';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { NumberInput } from '../ParamFields';
 import { cancelParamDrag } from '../paramSend';
 import { toHex } from './color';
@@ -274,7 +275,7 @@ export function PenDetailPopover({
       <button
         ref={btnRef}
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         aria-haspopup="dialog"
         aria-expanded={effectiveOpen}
         disabled={disabled}
@@ -306,7 +307,7 @@ export function PenDetailPopover({
               <span className={styles.fontPopTitle}>{t.vectorShape.penDetailTitle}</span>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.vectorShape.closePenDetail}
                 onClick={() => closePopover(true)}
               >
@@ -314,8 +315,8 @@ export function PenDetailPopover({
               </button>
             </div>
 
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.vectorShape.fillRule}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.vectorShape.fillRule}</span>
               <Segmented<VectorFillRule>
                 label={t.vectorShape.fillRule}
                 value={fillRule}
@@ -327,10 +328,10 @@ export function PenDetailPopover({
               />
             </div>
 
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.vectorShape.fillLabel}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.vectorShape.fillLabel}</span>
               <select
-                className={styles.capSelect}
+                className={editorStyles.capSelect}
                 aria-label={t.vectorShape.fillLabel}
                 value={params.fill.kind}
                 onChange={(e) => setFillKind(e.target.value as VectorFillKind)}
@@ -345,9 +346,9 @@ export function PenDetailPopover({
 
             {(params.fill.kind === 'linearGradient' || params.fill.kind === 'radialGradient') && (
               <div className={styles.textColorBlock}>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.text.gradientStart}</span>
-                  <div className={styles.paramControls}>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.text.gradientStart}</span>
+                  <div className={editorStyles.paramControls}>
                     <Swatch
                       color={{
                         rgba: params.fill.stops[0]?.color ?? [255, 255, 255, 255],
@@ -358,7 +359,7 @@ export function PenDetailPopover({
                       pressed={gradPicker === 'start'}
                       onClick={() => setGradPicker((v) => (v === 'start' ? null : 'start'))}
                     />
-                    <span className={styles.paramLabel}>{t.text.gradientEnd}</span>
+                    <span className={editorStyles.paramLabel}>{t.text.gradientEnd}</span>
                     <Swatch
                       color={{
                         rgba: params.fill.stops[params.fill.stops.length - 1]?.color ?? [
@@ -401,8 +402,8 @@ export function PenDetailPopover({
             {strokeEnabled && (
               <>
                 <div className={styles.detailDivider} />
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.strokeAlign}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.strokeAlign}</span>
                   <Segmented<StrokeAlign>
                     label={t.vectorShape.strokeAlign}
                     value={stroke.align}
@@ -413,8 +414,8 @@ export function PenDetailPopover({
                     onChange={(align) => patchStroke({ align }, 'step')}
                   />
                 </div>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.strokeCap}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.strokeCap}</span>
                   <Segmented<StrokeCap>
                     label={t.vectorShape.strokeCap}
                     value={stroke.cap}
@@ -425,8 +426,8 @@ export function PenDetailPopover({
                     onChange={(cap) => patchStroke({ cap }, 'step')}
                   />
                 </div>
-                <div className={styles.paramRow}>
-                  <span className={styles.paramLabel}>{t.vectorShape.strokeJoin}</span>
+                <div className={editorStyles.paramRow}>
+                  <span className={editorStyles.paramLabel}>{t.vectorShape.strokeJoin}</span>
                   <Segmented<VectorStrokeJoin>
                     label={t.vectorShape.strokeJoin}
                     value={stroke.join}
@@ -438,14 +439,14 @@ export function PenDetailPopover({
                   />
                 </div>
                 {stroke.join === 'miter' && (
-                  <div className={styles.paramRow}>
-                    <label htmlFor={miterId} className={styles.paramLabel}>
+                  <div className={editorStyles.paramRow}>
+                    <label htmlFor={miterId} className={editorStyles.paramLabel}>
                       {t.vectorShape.miterLimit}
                     </label>
-                    <div className={styles.paramControls}>
+                    <div className={editorStyles.paramControls}>
                       <NumberInput
                         id={miterId}
-                        className={`${styles.number} ${styles.numberCompact}`}
+                        className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                         value={Math.round(stroke.miterLimit * 10) / 10}
                         min={SHAPE_MITER_LIMIT_MIN}
                         max={SHAPE_MITER_LIMIT_MAX}
@@ -456,8 +457,8 @@ export function PenDetailPopover({
                     </div>
                   </div>
                 )}
-                <div className={styles.paramRow}>
-                  <label htmlFor={dashId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={dashId} className={editorStyles.paramLabel}>
                     {t.vectorShape.dashPattern}
                   </label>
                   <input
@@ -486,14 +487,14 @@ export function PenDetailPopover({
                   />
                 </div>
                 {stroke.dash.length > 0 && (
-                  <div className={styles.paramRow}>
-                    <label htmlFor={dashOffId} className={styles.paramLabel}>
+                  <div className={editorStyles.paramRow}>
+                    <label htmlFor={dashOffId} className={editorStyles.paramLabel}>
                       {t.vectorShape.dashOffset}
                     </label>
-                    <div className={styles.paramControls}>
+                    <div className={editorStyles.paramControls}>
                       <NumberInput
                         id={dashOffId}
-                        className={`${styles.number} ${styles.numberCompact}`}
+                        className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                         value={Math.round(stroke.dashOffset)}
                         min={-SHAPE_DASH_OFFSET_MAX}
                         max={SHAPE_DASH_OFFSET_MAX}
@@ -501,7 +502,7 @@ export function PenDetailPopover({
                         onValue={(v) => patchStroke({ dashOffset: v }, 'merge')}
                         onSeal={onSeal ?? (() => undefined)}
                       />
-                      <span className={styles.paramUnit}>px</span>
+                      <span className={editorStyles.paramUnit}>px</span>
                     </div>
                   </div>
                 )}
@@ -512,7 +513,7 @@ export function PenDetailPopover({
             <div className={styles.penActionStack}>
               <button
                 type="button"
-                className={styles.capBtn}
+                className={editorStyles.capBtn}
                 disabled={!canDeleteAnchor}
                 onClick={onDeleteAnchor}
               >
@@ -521,7 +522,7 @@ export function PenDetailPopover({
               {canAddSubpath && (
                 <button
                   type="button"
-                  className={styles.capBtn}
+                  className={editorStyles.capBtn}
                   onClick={() => {
                     onAddSubpath();
                     closePopover(false);

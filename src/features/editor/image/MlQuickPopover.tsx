@@ -15,7 +15,8 @@ import { SelectSubjectIcon } from '../../../components/icons/SelectSubjectIcon';
 import { ja } from '../../../i18n/ja';
 import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './ToolCapsule.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   isMultiFrameImage,
@@ -209,7 +210,7 @@ export function MlQuickPopover({ disabled }: { disabled: boolean }) {
       <button
         ref={btnRef}
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         data-ml-quick-trigger="true"
         aria-haspopup="menu"
         aria-expanded={open}

@@ -6,7 +6,8 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { ja } from '../../../i18n/ja';
 import type { EditRotateCanvasDto, EditWarpFilterDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import {
   resetPerspective,
   updatePerspectiveCanvas,
@@ -113,7 +114,7 @@ export function PerspectiveDetailPopover() {
       <button
         ref={btnRef}
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnCompact}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnCompact}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={title}
@@ -128,17 +129,17 @@ export function PerspectiveDetailPopover() {
         createPortal(
           <div
             ref={popRef}
-            className={styles.detailPopover}
+            className={editorStyles.detailPopover}
             data-popover="true"
             role="dialog"
             aria-label={title}
             style={{ left: pos.left, top: pos.top }}
           >
-            <div className={styles.detailHead}>
-              <h3 className={styles.popTitle}>{title}</h3>
+            <div className={editorStyles.detailHead}>
+              <h3 className={editorStyles.popTitle}>{title}</h3>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.transform.closeDetail}
                 title={t.transform.closeDetail}
                 onClick={() => closePopover(true)}
@@ -150,13 +151,13 @@ export function PerspectiveDetailPopover() {
             {persp.mode === 'sliders' && (
               <>
                 <div className={styles.detailSliderRow}>
-                  <label htmlFor={verticalId} className={styles.paramLabel}>
+                  <label htmlFor={verticalId} className={editorStyles.paramLabel}>
                     {t.transform.perspVertical}
                   </label>
                   <input
                     id={verticalId}
                     type="range"
-                    className={styles.paramSlider}
+                    className={editorStyles.paramSlider}
                     min={-100}
                     max={100}
                     step={1}
@@ -169,13 +170,13 @@ export function PerspectiveDetailPopover() {
                 </div>
 
                 <div className={styles.detailSliderRow}>
-                  <label htmlFor={horizontalId} className={styles.paramLabel}>
+                  <label htmlFor={horizontalId} className={editorStyles.paramLabel}>
                     {t.transform.perspHorizontal}
                   </label>
                   <input
                     id={horizontalId}
                     type="range"
-                    className={styles.paramSlider}
+                    className={editorStyles.paramSlider}
                     min={-100}
                     max={100}
                     step={1}
@@ -190,13 +191,13 @@ export function PerspectiveDetailPopover() {
                 </div>
 
                 <div className={styles.detailSliderRow}>
-                  <label htmlFor={aspectId} className={styles.paramLabel}>
+                  <label htmlFor={aspectId} className={editorStyles.paramLabel}>
                     {t.transform.perspAspect}
                   </label>
                   <input
                     id={aspectId}
                     type="range"
-                    className={styles.paramSlider}
+                    className={editorStyles.paramSlider}
                     min={-100}
                     max={100}
                     step={1}
@@ -206,13 +207,13 @@ export function PerspectiveDetailPopover() {
                   <span className={styles.detailSliderVal}>{formatSignedValue(persp.aspect)}</span>
                 </div>
 
-                <div className={styles.paramRow}>
-                  <label htmlFor={canvasId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={canvasId} className={editorStyles.paramLabel}>
                     {t.transform.perspCanvas}
                   </label>
                   <select
                     id={canvasId}
-                    className={styles.capSelect}
+                    className={editorStyles.capSelect}
                     value={persp.canvas}
                     onChange={(e) => updatePerspectiveCanvas(e.target.value as EditRotateCanvasDto)}
                   >
@@ -226,13 +227,13 @@ export function PerspectiveDetailPopover() {
               </>
             )}
 
-            <div className={styles.paramRow}>
-              <label htmlFor={filterId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={filterId} className={editorStyles.paramLabel}>
                 {t.transform.perspFilterLabel}
               </label>
               <select
                 id={filterId}
-                className={styles.capSelect}
+                className={editorStyles.capSelect}
                 value={persp.filter}
                 onChange={(e) => updatePerspectiveFilter(e.target.value as EditWarpFilterDto)}
               >
@@ -245,7 +246,11 @@ export function PerspectiveDetailPopover() {
             </div>
 
             <div className={styles.ftDetailFooter}>
-              <button type="button" className={styles.resetBtn} onClick={() => resetPerspective()}>
+              <button
+                type="button"
+                className={editorStyles.resetBtn}
+                onClick={() => resetPerspective()}
+              >
                 {t.transform.perspResetLabel}
               </button>
             </div>

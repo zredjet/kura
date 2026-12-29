@@ -6,7 +6,8 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { ja } from '../../../i18n/ja';
 import type { EditLiquifyEdgeDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import { NumberInput } from '../ParamFields';
 import { liquifyTargetNodes, resetLiquifyForCurrentTarget, useImageStore } from './imageStore';
@@ -112,7 +113,7 @@ export function LiquifyDetailPopover() {
       <button
         ref={btnRef}
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnCompact}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnCompact}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={title}
@@ -127,17 +128,17 @@ export function LiquifyDetailPopover() {
         createPortal(
           <div
             ref={popRef}
-            className={styles.detailPopover}
+            className={editorStyles.detailPopover}
             data-popover="true"
             role="dialog"
             aria-label={title}
             style={{ left: pos.left, top: pos.top }}
           >
-            <div className={styles.detailHead}>
-              <h3 className={styles.popTitle}>{title}</h3>
+            <div className={editorStyles.detailHead}>
+              <h3 className={editorStyles.popTitle}>{title}</h3>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.transform.closeDetail}
                 title={t.transform.closeDetail}
                 onClick={() => closePopover(true)}
@@ -147,13 +148,13 @@ export function LiquifyDetailPopover() {
             </div>
 
             <div className={styles.detailSliderRow}>
-              <label htmlFor={hardnessId} className={styles.paramLabel}>
+              <label htmlFor={hardnessId} className={editorStyles.paramLabel}>
                 {t.transform.liquifyHardnessLabel}
               </label>
               <input
                 id={hardnessId}
                 type="range"
-                className={styles.paramSlider}
+                className={editorStyles.paramSlider}
                 min={0}
                 max={100}
                 step={1}
@@ -163,8 +164,8 @@ export function LiquifyDetailPopover() {
               <span className={styles.detailSliderVal}>{`${hardness}%`}</span>
             </div>
 
-            <div className={styles.paramRow}>
-              <label htmlFor={spacingId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={spacingId} className={editorStyles.paramLabel}>
                 {t.transform.liquifySpacing}
               </label>
               <div className={styles.ftDetailField}>
@@ -178,14 +179,14 @@ export function LiquifyDetailPopover() {
                   onValue={setSpacing}
                   onSeal={() => undefined}
                 />
-                <span className={styles.capUnit}>%</span>
+                <span className={editorStyles.capUnit}>%</span>
               </div>
             </div>
 
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.transform.liquifyTwirlDir}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.transform.liquifyTwirlDir}</span>
               <div
-                className={styles.segmented}
+                className={editorStyles.segmented}
                 role="group"
                 aria-label={t.transform.liquifyTwirlDir}
               >
@@ -193,7 +194,7 @@ export function LiquifyDetailPopover() {
                   <button
                     key={dir}
                     type="button"
-                    className={styles.segButton}
+                    className={editorStyles.segButton}
                     aria-pressed={twirlDir === dir}
                     onClick={() => setTwirlDir(dir)}
                   >
@@ -203,13 +204,13 @@ export function LiquifyDetailPopover() {
               </div>
             </div>
 
-            <div className={styles.paramRow}>
-              <label htmlFor={edgeId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={edgeId} className={editorStyles.paramLabel}>
                 {t.transform.liquifyEdge}
               </label>
               <select
                 id={edgeId}
-                className={styles.capSelect}
+                className={editorStyles.capSelect}
                 value={edge}
                 onChange={(e) => setEdge(e.target.value as EditLiquifyEdgeDto)}
               >
@@ -221,13 +222,13 @@ export function LiquifyDetailPopover() {
               </select>
             </div>
 
-            <div className={styles.paramRow}>
-              <label htmlFor={filterId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={filterId} className={editorStyles.paramLabel}>
                 {t.transform.perspFilterLabel}
               </label>
               <select
                 id={filterId}
-                className={styles.capSelect}
+                className={editorStyles.capSelect}
                 value={filter}
                 onChange={(e) => setFilter(e.target.value as 'lanczos3' | 'bilinear')}
               >
@@ -240,10 +241,10 @@ export function LiquifyDetailPopover() {
             </div>
 
             <div className={styles.liquifyResetFooter}>
-              <span className={styles.paramLabel}>{t.transform.liquifyResetLabel}</span>
+              <span className={editorStyles.paramLabel}>{t.transform.liquifyResetLabel}</span>
               <button
                 type="button"
-                className={styles.resetBtn}
+                className={editorStyles.resetBtn}
                 disabled={!canReset}
                 onClick={() => {
                   if (resetLiquifyForCurrentTarget()) {

@@ -1,0 +1,737 @@
+/*
+ * 右パネル：操作スタック（案 A インライン・アコーディオン）・「操作を追加」分類ポップオーバー・
+ * プリセットポップオーバー（共有プリミティブは `./Editor.module.css`）。
+ */
+
+.ops {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.opsTop {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.opsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-1-5);
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+}
+
+.collapseAll {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.collapseAll:hover {
+  background: var(--fill-2);
+  color: var(--text-primary);
+}
+
+.collapseAll:focus-visible,
+.presetBtn:focus-visible,
+.addOpCatBtn:focus-visible,
+.addOpItemBtn:focus-visible,
+.presetItem:focus-visible,
+.presetSaveBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.stackActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.opsEmpty,
+.opsHint {
+  margin: 0;
+  padding: 0 var(--space-1-5);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-tertiary);
+}
+
+/* 中央の単一スクロール領域（案 A インライン・アコーディオン） */
+
+.opsScroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-y: auto;
+  padding-right: 1px;
+}
+
+.opsList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* 案 A 項目：ヘッダ行 + 展開時のインライン本体 */
+
+.opItem {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--fill-1);
+}
+
+.opItem[data-selected] {
+  border-color: var(--stroke-2);
+  background: var(--fill-1);
+}
+
+.opItem[data-selected] > .opRow {
+  background: var(--fill-selected);
+  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+}
+
+.opItem[data-disabled] .opName,
+.opItem[data-disabled] .opSummary {
+  color: var(--text-tertiary);
+}
+
+.opItem[data-dragging] {
+  opacity: 0.45;
+}
+
+.opItem[data-drop-before]::before,
+.opItem[data-drop-after]::after {
+  content: '';
+  position: absolute;
+  left: var(--space-1-5);
+  right: var(--space-1-5);
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.opItem[data-drop-before]::before {
+  top: -3px;
+}
+
+.opItem[data-drop-after]::after {
+  bottom: -3px;
+}
+
+/* 1 行 36px：シェブロン・名前・要約・問題印・形式拡張バッジ・有効スイッチ・並べ替え・消す */
+
+.opRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 36px;
+  padding: 0 var(--space-1) 0 0;
+  border-radius: var(--radius-lg);
+  font-size: var(--text-md);
+}
+
+.opMain {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1-5) 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.opMain:focus-visible,
+.addOp:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.opChevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  color: var(--text-tertiary);
+}
+
+.opName {
+  flex: none;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.opItem[data-selected] .opName {
+  font-weight: var(--weight-semibold);
+}
+
+/* 要約は 12px tertiary（design.md §3.1） */
+
+.opSummary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.opProblemIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--warning);
+}
+
+.opWidenBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-xs);
+  background: var(--fill-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.opSwitchWrap {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.opTools {
+  display: flex;
+  flex: none;
+  gap: var(--space-0-5);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.opRow:hover .opTools,
+.opRow:focus-within .opTools,
+.opItem[data-selected] .opTools {
+  opacity: 1;
+}
+
+/* `.iconButton` は Editor.module.css の共有プリミティブのため、`> button`（詳細度 0,1,1 > 0,1,0）で
+ * 読み込み順に依存せず 22×22 寸法を適用する。 */
+.opTools > button {
+  width: 22px;
+  height: 22px;
+}
+
+/* インライン展開本体（案 A。音声 DynamicsHeader 304px が縦折り返ししないよう左右は 6px） */
+
+.opBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-2-5) var(--space-1-5) var(--space-3);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.opBody[hidden] {
+  display: none;
+}
+
+.opBodyBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.opBodyBadges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* 点線の「操作を追加」（design.md §3.1 の「ルールを追加」と同じ点線のボタン） */
+
+.addOp {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  height: 32px;
+  border: 1px dashed var(--stroke-dashed);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.addOp:hover:not(:disabled) {
+  background: var(--fill-1);
+  color: var(--text-primary);
+}
+
+.addOp:disabled {
+  opacity: 0.45;
+}
+
+.presetBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: 32px;
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.presetBtn:hover:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.presetBtn:disabled {
+  opacity: 0.45;
+}
+
+.warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-1-5) 0;
+  border-top: 1px solid var(--stroke-1);
+}
+
+/* レベル補正・ホワイトバランスの［自動］ボタン行（M19 段 5） */
+
+.autoRow {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.autoButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-sm);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.autoButton:hover:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.autoButton:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.autoButton:disabled {
+  opacity: 0.45;
+}
+
+.advanced > summary {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.advanced[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.warningList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  line-height: var(--leading-body);
+  color: var(--text-secondary);
+}
+
+.warning > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+/* 下部固定エリア（出力の形式。音声のラウドネス等が入っても中央スクロールを潰さない上限付き） */
+
+.opsBottom {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--stroke-1);
+}
+
+/* 出力の形式 */
+
+.output {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 0 var(--space-1-5);
+}
+
+/* ===== 「操作を追加」分類ポップオーバー（M19 段 7） ===== */
+
+.addOpPopover {
+  position: fixed;
+  z-index: 40;
+  width: 360px;
+  max-height: 340px;
+  display: grid;
+  grid-template-columns: 142px 1fr;
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  box-shadow: var(--shadow-dialog);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  overflow: hidden;
+}
+
+.addOpPopover[data-has-banner] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.addOpMaskBanner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  background: color-mix(in srgb, var(--accent) 14%, var(--fill-1));
+  border-bottom: 1px solid var(--stroke-1);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+
+.addOpMaskCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-weight: var(--weight-semibold);
+}
+
+.addOpMaskCheck input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.addOpMaskTag {
+  flex: none;
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.addOpCats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
+  border-right: 1px solid var(--stroke-1);
+  overflow-y: auto;
+}
+
+.addOpCatBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.addOpCatBtn:hover {
+  background: var(--fill-1);
+  color: var(--text-primary);
+}
+
+.addOpCatBtn[aria-selected='true'] {
+  background: var(--fill-selected);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.addOpCatLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addOpItems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
+  overflow-y: auto;
+}
+
+.addOpItemBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.addOpItemBtn:hover {
+  background: var(--fill-selected);
+}
+
+.addOpItemLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===== プリセットポップオーバー（M19 段 7） ===== */
+
+.presetPopover {
+  position: fixed;
+  z-index: 40;
+  width: 304px;
+  max-height: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  box-shadow: var(--shadow-dialog);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+}
+
+.presetSearchWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 30px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-tertiary);
+}
+
+.presetSearch {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.presetList {
+  flex: 1;
+  min-height: 0;
+  max-height: 230px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  overflow-y: auto;
+}
+
+.presetEmpty {
+  margin: 0;
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.presetItem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-0-5);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.presetItem:hover {
+  background: var(--fill-selected);
+}
+
+.presetName {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.presetOps {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+
+.presetDesc {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.presetHint {
+  margin: 0;
+  padding: 0 var(--space-1);
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.presetFooter {
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.presetSaveBtn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.presetSaveBtn:hover:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.presetSaveBtn:disabled {
+  opacity: 0.45;
+}
+
+/* ===== 案 3A：マスク付き操作行のサムネイル（M21 段 6） ===== */
+
+.opMaskThumbBtn {
+  flex: none;
+  width: 24px;
+  height: 18px;
+  padding: 1px;
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-xs);
+  background: var(--bg-media);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.opMaskThumbBtn:hover {
+  border-color: var(--accent);
+}
+
+.opMaskThumbBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.stackActionsFieldset {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: inherit;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}

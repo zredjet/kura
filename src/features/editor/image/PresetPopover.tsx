@@ -7,7 +7,7 @@ import { ja } from '../../../i18n/ja';
 import type { RecipeSummaryDto } from '../../../ipc/recipes';
 import { isImeKey } from '../../../lib/ime';
 import { useRecipeStore } from '../../recipes/recipeStore';
-import styles from '../Editor.module.css';
+import styles from '../OpsPanel.module.css';
 import { applyPreset, openSavePreset, useEditorStore } from '../editorStore';
 import { opName } from '../opsCatalog';
 

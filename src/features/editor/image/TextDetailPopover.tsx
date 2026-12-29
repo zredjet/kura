@@ -7,7 +7,8 @@ import { Segmented } from '../../../components/Segmented/Segmented';
 import { ja } from '../../../i18n/ja';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { NumberInput } from '../ParamFields';
 import { cancelParamDrag } from '../paramSend';
 import { toHex } from './color';
@@ -239,7 +240,7 @@ export function TextDetailPopover({
       <button
         ref={btnRef}
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         aria-haspopup="dialog"
         aria-expanded={effectiveOpen}
         disabled={disabled}
@@ -271,7 +272,7 @@ export function TextDetailPopover({
               <span className={styles.fontPopTitle}>{t.text.detailTitle}</span>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.text.closeDetail}
                 onClick={() => closePopover(true)}
               >
@@ -279,8 +280,8 @@ export function TextDetailPopover({
               </button>
             </div>
 
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.text.writingMode}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.text.writingMode}</span>
               <Segmented<TextWritingMode>
                 label={t.text.writingMode}
                 value={params.writingMode}
@@ -292,8 +293,8 @@ export function TextDetailPopover({
               />
             </div>
 
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.text.layout}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.text.layout}</span>
               <Segmented<TextLayoutMode>
                 label={t.text.layout}
                 value={params.layout}
@@ -315,14 +316,14 @@ export function TextDetailPopover({
             </div>
 
             {params.layout === 'box' && (
-              <div className={styles.paramRow}>
-                <label htmlFor={boxId} className={styles.paramLabel}>
+              <div className={editorStyles.paramRow}>
+                <label htmlFor={boxId} className={editorStyles.paramLabel}>
                   {params.writingMode === 'vertical' ? t.text.boxExtentVertical : t.text.boxExtent}
                 </label>
-                <div className={styles.paramControls}>
+                <div className={editorStyles.paramControls}>
                   <NumberInput
                     id={boxId}
-                    className={`${styles.number} ${styles.numberWide}`}
+                    className={`${editorStyles.number} ${editorStyles.numberWide}`}
                     value={Math.round(params.boxExtent ?? DEFAULT_TEXT_BOX_EXTENT)}
                     min={TEXT_BOX_EXTENT_MIN}
                     max={TEXT_BOX_EXTENT_MAX}
@@ -330,16 +331,16 @@ export function TextDetailPopover({
                     onValue={(v) => onPatchParams({ boxExtent: v }, { mode: 'merge' })}
                     onSeal={onSeal ?? (() => undefined)}
                   />
-                  <span className={styles.paramUnit}>px</span>
+                  <span className={editorStyles.paramUnit}>px</span>
                 </div>
               </div>
             )}
 
-            <div className={styles.paramRow}>
-              <label htmlFor={lineHId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={lineHId} className={editorStyles.paramLabel}>
                 {t.text.lineHeight}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={t.text.lineHeight}
                   min={Math.round(TEXT_LINE_HEIGHT_MIN * 100)}
@@ -355,7 +356,7 @@ export function TextDetailPopover({
                 />
                 <NumberInput
                   id={lineHId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={Math.round(params.lineHeight * 100) / 100}
                   min={TEXT_LINE_HEIGHT_MIN}
                   max={TEXT_LINE_HEIGHT_MAX}
@@ -367,11 +368,11 @@ export function TextDetailPopover({
               </div>
             </div>
 
-            <div className={styles.paramRow}>
-              <label htmlFor={lsId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={lsId} className={editorStyles.paramLabel}>
                 {t.text.letterSpacing}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={t.text.letterSpacing}
                   min={-40}
@@ -387,7 +388,7 @@ export function TextDetailPopover({
                 />
                 <NumberInput
                   id={lsId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={Math.round(params.letterSpacing)}
                   min={TEXT_LETTER_SPACING_MIN}
                   max={TEXT_LETTER_SPACING_MAX}
@@ -395,16 +396,16 @@ export function TextDetailPopover({
                   onValue={(v) => onPatchParams({ letterSpacing: v }, { mode: 'merge' })}
                   onSeal={onSeal ?? (() => undefined)}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
 
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.text.decoration}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.text.decoration}</span>
               <div className={styles.textToggleGroup} role="group" aria-label={t.text.decoration}>
                 <button
                   type="button"
-                  className={styles.capBtn}
+                  className={editorStyles.capBtn}
                   aria-pressed={params.underline}
                   onClick={() => onPatchParams({ underline: !params.underline }, { mode: 'step' })}
                 >
@@ -412,7 +413,7 @@ export function TextDetailPopover({
                 </button>
                 <button
                   type="button"
-                  className={styles.capBtn}
+                  className={editorStyles.capBtn}
                   aria-pressed={params.strikethrough}
                   onClick={() =>
                     onPatchParams({ strikethrough: !params.strikethrough }, { mode: 'step' })
@@ -426,11 +427,11 @@ export function TextDetailPopover({
             <div className={styles.detailDivider} />
 
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <label htmlFor={strokeWId} className={styles.paramLabel}>
+              <div className={editorStyles.paramRow}>
+                <label htmlFor={strokeWId} className={editorStyles.paramLabel}>
                   {t.text.stroke}
                 </label>
-                <div className={styles.paramControls}>
+                <div className={editorStyles.paramControls}>
                   <Swatch
                     color={{ rgba: strokeColor, index: null }}
                     colorSpace={colorSpace}
@@ -440,7 +441,7 @@ export function TextDetailPopover({
                   />
                   <NumberInput
                     id={strokeWId}
-                    className={`${styles.number} ${styles.numberCompact}`}
+                    className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                     value={Math.round(strokeWidth)}
                     min={TEXT_STROKE_WIDTH_MIN}
                     max={TEXT_STROKE_WIDTH_MAX}
@@ -455,7 +456,7 @@ export function TextDetailPopover({
                     }
                     onSeal={onSeal ?? (() => undefined)}
                   />
-                  <span className={styles.paramUnit}>px</span>
+                  <span className={editorStyles.paramUnit}>px</span>
                 </div>
               </div>
               {strokeColorOpen && (
@@ -486,8 +487,8 @@ export function TextDetailPopover({
             </div>
 
             {strokeWidth > 0 && (
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.text.strokeJoin}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.text.strokeJoin}</span>
                 <Segmented<VectorStrokeJoin>
                   label={t.text.strokeJoin}
                   value={strokeJoin}
@@ -509,7 +510,7 @@ export function TextDetailPopover({
               <>
                 <div className={styles.detailDivider} />
                 <div className={styles.fontPopHead}>
-                  <span className={styles.paramLabel}>{t.text.variations}</span>
+                  <span className={editorStyles.paramLabel}>{t.text.variations}</span>
                   {params.variations.length > 0 && (
                     <button
                       type="button"
@@ -525,11 +526,11 @@ export function TextDetailPopover({
                     params.variations.find((v) => v.tag === axis.tag)?.value ?? axis.defaultValue;
                   const shownCur = pendingAxes[axis.tag] ?? cur;
                   return (
-                    <div key={axis.tag} className={styles.paramRow}>
-                      <span className={styles.paramLabel}>
+                    <div key={axis.tag} className={editorStyles.paramRow}>
+                      <span className={editorStyles.paramLabel}>
                         {t.text.variationAxes[axis.tag] ?? axis.tag}
                       </span>
-                      <div className={styles.paramControls}>
+                      <div className={editorStyles.paramControls}>
                         <TextRangeSlider
                           ariaLabel={t.text.variationAxes[axis.tag] ?? axis.tag}
                           min={axis.min}
@@ -553,7 +554,7 @@ export function TextDetailPopover({
                             )
                           }
                         />
-                        <span className={styles.paramUnit}>{Math.round(shownCur)}</span>
+                        <span className={editorStyles.paramUnit}>{Math.round(shownCur)}</span>
                       </div>
                     </div>
                   );
@@ -563,12 +564,12 @@ export function TextDetailPopover({
 
             <div className={styles.detailDivider} />
             <div className={styles.fontPopHead}>
-              <span className={styles.paramLabel}>{t.text.fallbackFonts}</span>
+              <span className={editorStyles.paramLabel}>{t.text.fallbackFonts}</span>
               <FontPickerPopover
                 selectedItemId={null}
                 buttonLabel={t.text.fallbackAdd}
                 ariaLabel={t.text.fallbackAdd}
-                buttonClassName={styles.miniActionBtn}
+                buttonClassName={editorStyles.miniActionBtn}
                 disabled={
                   disabled || primaryFontId === null || fallbackEntries.length >= TEXT_MAX_FALLBACKS
                 }

@@ -3,7 +3,8 @@ import { ChevronLeftIcon } from '../../../../components/icons/ChevronLeftIcon';
 import { ChevronRightIcon } from '../../../../components/icons/ChevronRightIcon';
 import { ja } from '../../../../i18n/ja';
 import { formatCount } from '../../../../lib/format';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import styles from '../ToolCapsule.module.css';
 import { NumberInput } from '../../ParamFields';
 import { toHex } from '../color';
 import { ColorPicker, Swatch } from '../ColorPicker';
@@ -70,10 +71,10 @@ export function NumberField({
 }) {
   const id = useId();
   const inputClass = compact
-    ? `${styles.number} ${styles.numberCompact}`
+    ? `${editorStyles.number} ${editorStyles.numberCompact}`
     : wide
-      ? `${styles.number} ${styles.numberWide}`
-      : styles.number;
+      ? `${editorStyles.number} ${editorStyles.numberWide}`
+      : editorStyles.number;
   return (
     <span
       className={compact ? `${styles.field} ${styles.fieldCompact}` : styles.field}
@@ -95,7 +96,7 @@ export function NumberField({
         onValue={onChange}
         onSeal={onSeal ?? (() => undefined)}
       />
-      {unit && <span className={styles.capUnit}>{unit}</span>}
+      {unit && <span className={editorStyles.capUnit}>{unit}</span>}
     </span>
   );
 }
@@ -186,7 +187,7 @@ export function FrameGroup() {
     <div className={styles.frames} role="group" aria-label={t.frames}>
       <button
         type="button"
-        className={styles.iconButton}
+        className={editorStyles.iconButton}
         aria-label={t.prevFrame}
         title={t.prevFrame}
         onClick={() => stepEditorFrame(-1)}
@@ -198,7 +199,7 @@ export function FrameGroup() {
       </span>
       <button
         type="button"
-        className={styles.iconButton}
+        className={editorStyles.iconButton}
         aria-label={t.nextFrame}
         title={t.nextFrame}
         onClick={() => setEditorFrame((frame + 1) % count)}

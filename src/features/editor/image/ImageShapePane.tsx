@@ -5,7 +5,8 @@ import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
 import { NumberInput } from '../ParamFields';
 import { toHex } from './color';
@@ -245,21 +246,21 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
         </div>
       )}
 
-      <div className={styles.paramRow}>
-        <span className={styles.paramLabel}>{t.vectorShape.kindLabel}</span>
+      <div className={editorStyles.paramRow}>
+        <span className={editorStyles.paramLabel}>{t.vectorShape.kindLabel}</span>
         <span className={styles.shapeKindTag}>{t.vectorShape.kinds[shape.kind]}</span>
       </div>
 
       {isBoxShapeKind(shape) && (
         <>
-          <div className={styles.paramRow}>
-            <label htmlFor={widthId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={widthId} className={editorStyles.paramLabel}>
               {t.vectorShape.width}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <NumberInput
                 id={widthId}
-                className={`${styles.number} ${styles.numberWide}`}
+                className={`${editorStyles.number} ${editorStyles.numberWide}`}
                 value={Math.round(shape.width)}
                 min={SHAPE_DIM_MIN}
                 max={SHAPE_COORD_MAX}
@@ -268,17 +269,17 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(w) => applyParams({ shape: { ...shape, width: w } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <span className={styles.paramUnit}>px</span>
+              <span className={editorStyles.paramUnit}>px</span>
             </div>
           </div>
-          <div className={styles.paramRow}>
-            <label htmlFor={heightId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={heightId} className={editorStyles.paramLabel}>
               {t.vectorShape.height}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <NumberInput
                 id={heightId}
-                className={`${styles.number} ${styles.numberWide}`}
+                className={`${editorStyles.number} ${editorStyles.numberWide}`}
                 value={Math.round(shape.height)}
                 min={SHAPE_DIM_MIN}
                 max={SHAPE_COORD_MAX}
@@ -287,18 +288,18 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(h) => applyParams({ shape: { ...shape, height: h } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <span className={styles.paramUnit}>px</span>
+              <span className={editorStyles.paramUnit}>px</span>
             </div>
           </div>
         </>
       )}
 
       {shape.kind === 'roundedRect' && (
-        <div className={styles.paramRow}>
-          <label htmlFor={radiusId} className={styles.paramLabel}>
+        <div className={editorStyles.paramRow}>
+          <label htmlFor={radiusId} className={editorStyles.paramLabel}>
             {t.vectorShape.cornerRadius}
           </label>
-          <div className={styles.paramControls}>
+          <div className={editorStyles.paramControls}>
             <TextRangeSlider
               ariaLabel={t.vectorShape.cornerRadius}
               min={0}
@@ -315,7 +316,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
             />
             <NumberInput
               id={radiusId}
-              className={`${styles.number} ${styles.numberCompact}`}
+              className={`${editorStyles.number} ${editorStyles.numberCompact}`}
               value={Math.round(shape.radius)}
               min={0}
               max={Math.max(0, maxCornerR)}
@@ -324,18 +325,18 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               onValue={(v) => applyParams({ shape: { ...shape, radius: v } }, 'merge')}
               onSeal={sealLayerShape}
             />
-            <span className={styles.paramUnit}>px</span>
+            <span className={editorStyles.paramUnit}>px</span>
           </div>
         </div>
       )}
 
       {shape.kind === 'polygon' && (
         <>
-          <div className={styles.paramRow}>
-            <label htmlFor={sidesId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={sidesId} className={editorStyles.paramLabel}>
               {t.vectorShape.sides}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <TextRangeSlider
                 ariaLabel={t.vectorShape.sides}
                 min={SHAPE_POLY_SIDES_MIN}
@@ -352,7 +353,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
               <NumberInput
                 id={sidesId}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={shape.sides}
                 min={SHAPE_POLY_SIDES_MIN}
                 max={SHAPE_POLY_SIDES_MAX}
@@ -363,11 +364,11 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
             </div>
           </div>
-          <div className={styles.paramRow}>
-            <label htmlFor={rotId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={rotId} className={editorStyles.paramLabel}>
               {t.vectorShape.rotationDeg}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <TextRangeSlider
                 ariaLabel={t.vectorShape.rotationDeg}
                 min={-180}
@@ -384,7 +385,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
               <NumberInput
                 id={rotId}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.rotationDeg)}
                 min={-SHAPE_ROTATION_DEG_MAX}
                 max={SHAPE_ROTATION_DEG_MAX}
@@ -393,7 +394,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(v) => applyParams({ shape: { ...shape, rotationDeg: v } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <span className={styles.paramUnit}>°</span>
+              <span className={editorStyles.paramUnit}>°</span>
             </div>
           </div>
         </>
@@ -401,11 +402,11 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
       {shape.kind === 'star' && (
         <>
-          <div className={styles.paramRow}>
-            <label htmlFor={sidesId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={sidesId} className={editorStyles.paramLabel}>
               {t.vectorShape.points}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <TextRangeSlider
                 ariaLabel={t.vectorShape.points}
                 min={SHAPE_POLY_SIDES_MIN}
@@ -422,7 +423,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
               <NumberInput
                 id={sidesId}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={shape.points}
                 min={SHAPE_POLY_SIDES_MIN}
                 max={SHAPE_POLY_SIDES_MAX}
@@ -433,11 +434,11 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
             </div>
           </div>
-          <div className={styles.paramRow}>
-            <label htmlFor={innerId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={innerId} className={editorStyles.paramLabel}>
               {t.vectorShape.innerRatio}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <TextRangeSlider
                 ariaLabel={t.vectorShape.innerRatio}
                 min={Math.round(SHAPE_STAR_RATIO_MIN * 100)}
@@ -456,7 +457,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
               <NumberInput
                 id={innerId}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.innerRatio * 100)}
                 min={Math.round(SHAPE_STAR_RATIO_MIN * 100)}
                 max={Math.round(SHAPE_STAR_RATIO_MAX * 100)}
@@ -465,14 +466,14 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(v) => applyParams({ shape: { ...shape, innerRatio: v / 100 } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <span className={styles.paramUnit}>%</span>
+              <span className={editorStyles.paramUnit}>%</span>
             </div>
           </div>
-          <div className={styles.paramRow}>
-            <label htmlFor={rotId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={rotId} className={editorStyles.paramLabel}>
               {t.vectorShape.rotationDeg}
             </label>
-            <div className={styles.paramControls}>
+            <div className={editorStyles.paramControls}>
               <TextRangeSlider
                 ariaLabel={t.vectorShape.rotationDeg}
                 min={-180}
@@ -489,7 +490,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
               <NumberInput
                 id={rotId}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.rotationDeg)}
                 min={-SHAPE_ROTATION_DEG_MAX}
                 max={SHAPE_ROTATION_DEG_MAX}
@@ -498,7 +499,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(v) => applyParams({ shape: { ...shape, rotationDeg: v } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <span className={styles.paramUnit}>°</span>
+              <span className={editorStyles.paramUnit}>°</span>
             </div>
           </div>
         </>
@@ -506,15 +507,15 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
       {isLineShapeKind(shape) && (
         <>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.startPoint}</span>
-            <div className={styles.paramControls}>
-              <label htmlFor={x1Id} className={styles.paramUnit}>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.startPoint}</span>
+            <div className={editorStyles.paramControls}>
+              <label htmlFor={x1Id} className={editorStyles.paramUnit}>
                 X
               </label>
               <NumberInput
                 id={x1Id}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.x1)}
                 min={-SHAPE_COORD_MAX}
                 max={SHAPE_COORD_MAX}
@@ -523,12 +524,12 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(v) => applyParams({ shape: { ...shape, x1: v } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <label htmlFor={y1Id} className={styles.paramUnit}>
+              <label htmlFor={y1Id} className={editorStyles.paramUnit}>
                 Y
               </label>
               <NumberInput
                 id={y1Id}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.y1)}
                 min={-SHAPE_COORD_MAX}
                 max={SHAPE_COORD_MAX}
@@ -539,15 +540,15 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               />
             </div>
           </div>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.endPoint}</span>
-            <div className={styles.paramControls}>
-              <label htmlFor={x2Id} className={styles.paramUnit}>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.endPoint}</span>
+            <div className={editorStyles.paramControls}>
+              <label htmlFor={x2Id} className={editorStyles.paramUnit}>
                 X
               </label>
               <NumberInput
                 id={x2Id}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.x2)}
                 min={-SHAPE_COORD_MAX}
                 max={SHAPE_COORD_MAX}
@@ -556,12 +557,12 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                 onValue={(v) => applyParams({ shape: { ...shape, x2: v } }, 'merge')}
                 onSeal={sealLayerShape}
               />
-              <label htmlFor={y2Id} className={styles.paramUnit}>
+              <label htmlFor={y2Id} className={editorStyles.paramUnit}>
                 Y
               </label>
               <NumberInput
                 id={y2Id}
-                className={`${styles.number} ${styles.numberCompact}`}
+                className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                 value={Math.round(shape.y2)}
                 min={-SHAPE_COORD_MAX}
                 max={SHAPE_COORD_MAX}
@@ -574,14 +575,14 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
           </div>
           {shape.kind === 'arrow' && (
             <>
-              <div className={styles.paramRow}>
-                <label htmlFor={headLenId} className={styles.paramLabel}>
+              <div className={editorStyles.paramRow}>
+                <label htmlFor={headLenId} className={editorStyles.paramLabel}>
                   {t.vectorShape.headLength}
                 </label>
-                <div className={styles.paramControls}>
+                <div className={editorStyles.paramControls}>
                   <NumberInput
                     id={headLenId}
-                    className={`${styles.number} ${styles.numberCompact}`}
+                    className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                     value={Math.round(shape.headLength)}
                     min={SHAPE_ARROW_HEAD_MIN}
                     max={SHAPE_ARROW_HEAD_MAX}
@@ -590,17 +591,17 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                     onValue={(v) => applyParams({ shape: { ...shape, headLength: v } }, 'merge')}
                     onSeal={sealLayerShape}
                   />
-                  <span className={styles.paramUnit}>px</span>
+                  <span className={editorStyles.paramUnit}>px</span>
                 </div>
               </div>
-              <div className={styles.paramRow}>
-                <label htmlFor={headWId} className={styles.paramLabel}>
+              <div className={editorStyles.paramRow}>
+                <label htmlFor={headWId} className={editorStyles.paramLabel}>
                   {t.vectorShape.headWidth}
                 </label>
-                <div className={styles.paramControls}>
+                <div className={editorStyles.paramControls}>
                   <NumberInput
                     id={headWId}
-                    className={`${styles.number} ${styles.numberCompact}`}
+                    className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                     value={Math.round(shape.headWidth)}
                     min={SHAPE_ARROW_HEAD_MIN}
                     max={SHAPE_ARROW_HEAD_MAX}
@@ -609,11 +610,11 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                     onValue={(v) => applyParams({ shape: { ...shape, headWidth: v } }, 'merge')}
                     onSeal={sealLayerShape}
                   />
-                  <span className={styles.paramUnit}>px</span>
+                  <span className={editorStyles.paramUnit}>px</span>
                 </div>
               </div>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.vectorShape.startHead}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.vectorShape.startHead}</span>
                 <Switch
                   checked={shape.startHead}
                   aria-label={t.vectorShape.startHead}
@@ -621,8 +622,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                   onChange={(v) => applyParams({ shape: { ...shape, startHead: v } }, 'step')}
                 />
               </div>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.vectorShape.endHead}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.vectorShape.endHead}</span>
                 <Switch
                   checked={shape.endHead}
                   aria-label={t.vectorShape.endHead}
@@ -637,16 +638,16 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
       {shape.kind === 'path' && (
         <>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>
               {t.vectorShape.pathSummary(
                 shape.path.subpaths.length,
                 totalVectorPathNodes(shape.path),
               )}
             </span>
           </div>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.fillRule}</span>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.fillRule}</span>
             <Segmented<VectorFillRule>
               label={t.vectorShape.fillRule}
               value={shape.path.fillRule}
@@ -661,8 +662,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
             />
           </div>
           {activeSubpath && (
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.vectorShape.subpathClosed}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.vectorShape.subpathClosed}</span>
               <Switch
                 checked={activeSubpath.closed}
                 aria-label={t.vectorShape.subpathClosed}
@@ -686,7 +687,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
           <div className={styles.penActionStack}>
             <button
               type="button"
-              className={styles.capBtn}
+              className={editorStyles.capBtn}
               disabled={isDisabled}
               onClick={() => {
                 selectLayer(layer.id, { openAdjust: false });
@@ -697,7 +698,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
             </button>
             <button
               type="button"
-              className={styles.capBtn}
+              className={editorStyles.capBtn}
               disabled={isDisabled || hasCanvasTransform}
               onClick={() => startPenNewSubpathOnLayer(layer.id)}
             >
@@ -710,10 +711,10 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
       {shape.kind !== 'line' && (
         <>
           <div className={styles.detailDivider} />
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.fillLabel}</span>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.fillLabel}</span>
             <select
-              className={styles.capSelect}
+              className={editorStyles.capSelect}
               aria-label={t.vectorShape.fillLabel}
               value={params.fill.kind}
               disabled={isDisabled}
@@ -729,8 +730,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
           {params.fill.kind === 'solid' && (
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.vectorShape.fillLabel}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.vectorShape.fillLabel}</span>
                 <Swatch
                   color={{ rgba: params.fill.color, index: null }}
                   colorSpace={colorSpace}
@@ -761,9 +762,9 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
           {(params.fill.kind === 'linearGradient' || params.fill.kind === 'radialGradient') && (
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.text.gradientStart}</span>
-                <div className={styles.paramControls}>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.text.gradientStart}</span>
+                <div className={editorStyles.paramControls}>
                   <Swatch
                     color={{
                       rgba: params.fill.stops[0]?.color ?? [255, 255, 255, 255],
@@ -775,7 +776,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                     pressed={fillPicker === 'start'}
                     onClick={() => setFillPicker((v) => (v === 'start' ? null : 'start'))}
                   />
-                  <span className={styles.paramLabel}>{t.text.gradientEnd}</span>
+                  <span className={editorStyles.paramLabel}>{t.text.gradientEnd}</span>
                   <Swatch
                     color={{
                       rgba: params.fill.stops[params.fill.stops.length - 1]?.color ?? [
@@ -820,11 +821,11 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
       <div className={styles.detailDivider} />
       <div className={styles.textColorBlock}>
-        <div className={styles.paramRow}>
-          <label htmlFor={strokeWId} className={styles.paramLabel}>
+        <div className={editorStyles.paramRow}>
+          <label htmlFor={strokeWId} className={editorStyles.paramLabel}>
             {t.vectorShape.strokeLabel}
           </label>
-          <div className={styles.paramControls}>
+          <div className={editorStyles.paramControls}>
             <Swatch
               color={{ rgba: strokeColor, index: null }}
               colorSpace={colorSpace}
@@ -855,7 +856,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
             />
             <NumberInput
               id={strokeWId}
-              className={`${styles.number} ${styles.numberCompact}`}
+              className={`${editorStyles.number} ${editorStyles.numberCompact}`}
               value={Math.round(strokeWidth)}
               min={SHAPE_STROKE_WIDTH_MIN}
               max={SHAPE_STROKE_WIDTH_MAX}
@@ -864,7 +865,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               onValue={(v) => patchStroke({ width: v }, 'merge')}
               onSeal={sealLayerShape}
             />
-            <span className={styles.paramUnit}>px</span>
+            <span className={editorStyles.paramUnit}>px</span>
           </div>
         </div>
         {strokeColorOpen && !isDisabled && (
@@ -887,8 +888,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
       {stroke && stroke.width > 0 && (
         <>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.strokeAlign}</span>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.strokeAlign}</span>
             <Segmented<StrokeAlign>
               label={t.vectorShape.strokeAlign}
               value={stroke.align}
@@ -900,8 +901,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               onChange={(align) => patchStroke({ align }, 'step')}
             />
           </div>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.strokeCap}</span>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.strokeCap}</span>
             <Segmented<StrokeCap>
               label={t.vectorShape.strokeCap}
               value={stroke.cap}
@@ -913,8 +914,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               onChange={(cap) => patchStroke({ cap }, 'step')}
             />
           </div>
-          <div className={styles.paramRow}>
-            <span className={styles.paramLabel}>{t.vectorShape.strokeJoin}</span>
+          <div className={editorStyles.paramRow}>
+            <span className={editorStyles.paramLabel}>{t.vectorShape.strokeJoin}</span>
             <Segmented<VectorStrokeJoin>
               label={t.vectorShape.strokeJoin}
               value={stroke.join}
@@ -927,14 +928,14 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
             />
           </div>
           {stroke.join === 'miter' && (
-            <div className={styles.paramRow}>
-              <label htmlFor={miterId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={miterId} className={editorStyles.paramLabel}>
                 {t.vectorShape.miterLimit}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <NumberInput
                   id={miterId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={Math.round(stroke.miterLimit * 10) / 10}
                   min={SHAPE_MITER_LIMIT_MIN}
                   max={SHAPE_MITER_LIMIT_MAX}
@@ -946,8 +947,8 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
               </div>
             </div>
           )}
-          <div className={styles.paramRow}>
-            <label htmlFor={dashId} className={styles.paramLabel}>
+          <div className={editorStyles.paramRow}>
+            <label htmlFor={dashId} className={editorStyles.paramLabel}>
               {t.vectorShape.dashPattern}
             </label>
             <input
@@ -978,14 +979,14 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
             />
           </div>
           {stroke.dash.length > 0 && (
-            <div className={styles.paramRow}>
-              <label htmlFor={dashOffId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={dashOffId} className={editorStyles.paramLabel}>
                 {t.vectorShape.dashOffset}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <NumberInput
                   id={dashOffId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={Math.round(stroke.dashOffset)}
                   min={-SHAPE_DASH_OFFSET_MAX}
                   max={SHAPE_DASH_OFFSET_MAX}
@@ -994,7 +995,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
                   onValue={(v) => patchStroke({ dashOffset: v }, 'merge')}
                   onSeal={sealLayerShape}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
           )}
@@ -1006,7 +1007,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
           <div className={styles.detailDivider} />
           <button
             type="button"
-            className={styles.capBtn}
+            className={editorStyles.capBtn}
             disabled={isDisabled}
             onClick={() => convertSelectedShapeToPath(layer.id)}
           >
@@ -1019,7 +1020,7 @@ export function ImageShapePane({ layer, disabled = false }: ImageShapePaneProps)
 
   if (isDisabled) {
     return (
-      <fieldset className={styles.lockedFieldset} disabled inert aria-disabled="true">
+      <fieldset className={editorStyles.lockedFieldset} disabled inert aria-disabled="true">
         {content}
       </fieldset>
     );

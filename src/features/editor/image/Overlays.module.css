@@ -1,0 +1,925 @@
+/*
+ * 画像エディタキャンバス上オーバーレイ＆上部バナー群：
+ * 選択／ブラシ輪郭／グラデーション／切り抜き／移動・拡大縮小／自由変形・ワープ／遠近／図形・ペン、
+ * 変形・遠近・ゆがみ詳細ポップオーバー、上部バナー・ML 進捗・トースト（共有プリミティブは `../Editor.module.css`）。
+ */
+
+/* 選択範囲専用のオーバーレイキャンバス（メインタイルとは分離。pointer-events: none） */
+
+.selectionCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* M23 実寸ブラシ輪郭カーソル＆グラデーション始点終点オーバーレイ（軽量 SVG。pointer-events: none） */
+
+.brushCursorOverlay,
+.gradientOverlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 3;
+}
+
+/* ===== 切り抜きの枠 ===== */
+
+.cropLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Space（押している間の手のひら）はキャンバスへ通す */
+
+.cropLayer[data-passthrough] {
+  pointer-events: none;
+}
+
+/* 枠の外を暗くする（枠の影を面いっぱいに広げる） */
+
+.cropBox {
+  position: absolute;
+  box-shadow: 0 0 0 100vmax var(--scrim);
+  outline: 1px solid var(--text-on-media);
+  cursor: move;
+}
+
+.cropHandle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-xs);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+}
+
+.cropHandle[data-pos='nw'] {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.cropHandle[data-pos='n'] {
+  left: 50%;
+  top: 0;
+  cursor: ns-resize;
+}
+
+.cropHandle[data-pos='ne'] {
+  left: 100%;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.cropHandle[data-pos='e'] {
+  left: 100%;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.cropHandle[data-pos='se'] {
+  left: 100%;
+  top: 100%;
+  cursor: nwse-resize;
+}
+
+.cropHandle[data-pos='s'] {
+  left: 50%;
+  top: 100%;
+  cursor: ns-resize;
+}
+
+.cropHandle[data-pos='sw'] {
+  left: 0;
+  top: 100%;
+  cursor: nesw-resize;
+}
+
+.cropHandle[data-pos='w'] {
+  left: 0;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.cropSize {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--space-1-5));
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--scrim);
+  font-size: var(--text-xs);
+  color: var(--text-on-media);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cropWaiting {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  padding: var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--scrim);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* 比較中／グレー点スポイト待機中の控えめな上部中央ピルバナー */
+
+.compareBanner {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--scrim);
+  color: var(--text-on-media);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* 回転角ドラッグ中の 3×3 水平確認グリッド */
+
+.rotateGuide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 確定済みマスクの筆編集モード（［筆で直す］）の上部バナー */
+
+.maskPaintBanner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--scrim);
+  color: var(--text-on-media);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.maskPaintDoneBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.maskPaintDoneBtn:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+}
+
+.maskPaintDoneBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ===== 移動・軸平行拡大縮小オーバーレイ（M22 段 5。docs/design.md §3.1） ===== */
+
+.transformLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.transformLayer[data-dragging] {
+  pointer-events: auto;
+}
+
+.transformBox {
+  position: absolute;
+  box-sizing: border-box;
+  outline: 1px solid var(--accent);
+  pointer-events: auto;
+  cursor: move;
+}
+
+.transformBox[data-locked] {
+  outline: 1px dashed var(--stroke-3);
+  pointer-events: none;
+  cursor: default;
+}
+
+.transformHandle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+}
+
+.transformHandle[data-pos='nw'] {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.transformHandle[data-pos='n'] {
+  left: 50%;
+  top: 0;
+  cursor: ns-resize;
+}
+
+.transformHandle[data-pos='ne'] {
+  left: 100%;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.transformHandle[data-pos='e'] {
+  left: 100%;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.transformHandle[data-pos='se'] {
+  left: 100%;
+  top: 100%;
+  cursor: nwse-resize;
+}
+
+.transformHandle[data-pos='s'] {
+  left: 50%;
+  top: 100%;
+  cursor: ns-resize;
+}
+
+.transformHandle[data-pos='sw'] {
+  left: 0;
+  top: 100%;
+  cursor: nesw-resize;
+}
+
+.transformHandle[data-pos='w'] {
+  left: 0;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.transformPill {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--space-1-5));
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--scrim);
+  font-size: var(--text-xs);
+  color: var(--text-on-media);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ===== キャンバス上部バナー群（比較・マスク筆編集・PSD 書き出し中・PSD 未対応警告。L4 編集面と非重複。M22 段 6） ===== */
+
+.stageBannerStack {
+  position: absolute;
+  top: calc(var(--space-3) + var(--h-toolbar) + var(--space-2-5));
+  left: 64px;
+  right: var(--space-4);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1-5);
+  pointer-events: none;
+}
+
+.stageBannerStack[data-floating-open='true'] {
+  right: calc(var(--w-inspector) + var(--space-6));
+}
+
+.progressPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 34px;
+  max-width: 100%;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--glass-capsule);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  box-shadow: var(--shadow-capsule);
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.mlSpinner {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--accent);
+  animation: kuraMlSpin 0.9s linear infinite;
+}
+
+@keyframes kuraMlSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mlSpinner {
+    animation: none;
+  }
+}
+
+.progressText {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  color: var(--text-primary);
+}
+
+.progressCancelBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.progressCancelBtn:hover:not(:disabled) {
+  background: var(--fill-pressed);
+}
+
+.progressCancelBtn:disabled {
+  opacity: 0.45;
+}
+
+.progressCancelBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.stageToastWrap {
+  position: absolute;
+  left: 64px;
+  right: var(--space-4);
+  bottom: var(--capsule-dodge-bottom, 72px);
+  z-index: 9;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.stageToastWrap[data-floating-open='true'] {
+  right: calc(var(--w-inspector) + var(--space-6));
+}
+
+.stageToast {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: min(460px, 100%);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-1-5) var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--glass-capsule);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  box-shadow: var(--shadow-capsule);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  pointer-events: auto;
+}
+
+.stageToast[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--stroke-3));
+}
+
+.stageToastIcon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.stageToast[data-tone='warn'] .stageToastIcon {
+  color: var(--warning);
+}
+
+.stageToastText {
+  line-height: var(--leading-tight);
+}
+
+.psdExportBanner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--glass-dialog);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.psdWarningBanner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-width: min(560px, 100%);
+  padding: var(--space-1-5) var(--space-2-5);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--stroke-3));
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  pointer-events: auto;
+}
+
+.psdWarningRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.psdWarningIcon {
+  flex: none;
+  color: var(--warning);
+}
+
+.psdWarningText {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.psdWarningList {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  max-height: 120px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}
+
+.bannerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.bannerBtn:hover {
+  background: var(--fill-3);
+}
+
+.bannerBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.bannerBtnAccent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.bannerBtnAccent:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+}
+
+.bannerBtnAccent:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.bannerCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+}
+
+.bannerCloseBtn:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.bannerCloseBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ===== M24 段 5：自由変形（⌘T）・ワープ制御格子オーバーレイ・詳細ポップオーバー ===== */
+
+.ftLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.ftLayer[data-zone='move'] {
+  cursor: move;
+}
+
+.ftLayer[data-zone='rotate'] {
+  cursor: grab;
+}
+
+.ftLayer[data-zone='warp'] {
+  cursor: default;
+}
+
+.ftSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ftQuadOutline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.ftGuideLine {
+  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.ftWarpOuter {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.ftWarpInner {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 60%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.ftCornerHandle,
+.ftEdgeHandle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+  cursor: pointer;
+}
+
+.ftEdgeHandle {
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+}
+
+.ftCornerHandle:hover,
+.ftEdgeHandle:hover {
+  transform: scale(1.18);
+}
+
+.ftPivot {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text-on-media) 30%, transparent);
+  box-shadow: var(--shadow-panel);
+  cursor: move;
+}
+
+.ftPivot::before,
+.ftPivot::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.ftPivot::before {
+  width: 10px;
+  height: 1.5px;
+  transform: translate(-50%, -50%);
+}
+
+.ftPivot::after {
+  width: 1.5px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+}
+
+.ftWarpCornerPt,
+.ftWarpPt {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-pill);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+  cursor: grab;
+}
+
+.ftWarpCornerPt {
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 0 -5.5px;
+}
+
+.ftWarpPt {
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+}
+
+.ftWarpCornerPt:hover,
+.ftWarpPt:hover {
+  transform: scale(1.22);
+}
+
+.ftLiveBadge {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-pill);
+  background: var(--scrim);
+  color: var(--text-on-media);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ftDetailGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1-5) var(--space-2);
+}
+
+.ftDetailField {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.ftDetailField input {
+  width: 0;
+  flex: 1;
+  min-width: 48px;
+}
+
+.ftDetailFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--stroke-1);
+}
+
+/* ===== 遠近の補正・ゆがみ詳細（M24 段 6） ===== */
+
+.perspGuideSvg {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.perspPin {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid var(--selection-stroke-light);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  box-shadow: var(--shadow-panel);
+  cursor: grab;
+}
+
+.perspPin:hover {
+  transform: scale(1.18);
+}
+
+.perspPinSelected {
+  transform: scale(1.22);
+  box-shadow: var(--focus-ring), var(--shadow-panel);
+}
+
+.detailSliderRow {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) 1fr 40px;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.detailSliderVal {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.liquifyResetFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--stroke-1);
+}
+
+/* ===== M25 段 6：図形・ベクターペンオーバーレイ ===== */
+
+.vectorOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.vectorSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.vectorHitLine {
+  pointer-events: stroke;
+  cursor: move;
+}
+
+.vectorMoveArea {
+  position: absolute;
+  pointer-events: auto;
+  cursor: move;
+}
+
+.vectorHandle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--accent);
+  background: var(--text-on-media);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+  padding: 0;
+}
+
+.vectorHandle[data-round='true'],
+.vectorHandle[data-kind='tangent'] {
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  margin-top: -4.5px;
+  border-radius: var(--radius-pill);
+}
+
+.vectorHandle[data-selected='true'] {
+  background: var(--accent);
+  border-color: var(--text-on-media);
+}
+
+.penNodeGroup {
+  display: contents;
+}
+
+.penDraftAnchor {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  margin-top: -4px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--accent);
+  background: var(--text-on-media);
+  pointer-events: none;
+}
+
+.penDraftAnchor[data-selected='true'] {
+  background: var(--accent);
+  border-color: var(--text-on-media);
+}
+
+.penDraftAnchor[data-close-target='true'] {
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--focus-ring);
+}
+
+/* 最小窓幅 960pt（`.stage ≈ 590px`）での上部バナー／トースト右端退避（.stageBannerStack / .stageToastWrap と同居）。 */
+
+@media (max-width: 1120px) {
+  .stageBannerStack[data-floating-open='true'] {
+    right: var(--space-3);
+  }
+
+  .stageToastWrap,
+  .stageToastWrap[data-floating-open='true'] {
+    right: var(--space-3);
+  }
+}

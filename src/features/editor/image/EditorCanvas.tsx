@@ -9,7 +9,8 @@ import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import type { Point } from '../../../lib/paint';
 import { findUnitForNode, parseBackboneUnits, unitDisplayName } from '../backboneUnits';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import {
   cancelPsdExport,
   dismissLayerImportWarnings,
@@ -1492,12 +1493,12 @@ export function EditorCanvas() {
   ) : null;
 
   return (
-    <div ref={hostRef} className={styles.canvasHost} data-cursor={cursor}>
-      <div ref={checkerRef} className={styles.checker} hidden aria-hidden="true" />
+    <div ref={hostRef} className={editorStyles.canvasHost} data-cursor={cursor}>
+      <div ref={checkerRef} className={editorStyles.checker} hidden aria-hidden="true" />
       <canvas
         key={`${openId}:${colorSpace}`}
         ref={canvasRef}
-        className={styles.canvas}
+        className={editorStyles.canvas}
         role="img"
         aria-label={item ? t.canvasOf(item.title) : t.canvas}
         data-drawing={drawing || retouchStreaming || liquifyStreaming || undefined}
@@ -1560,7 +1561,7 @@ export function EditorCanvas() {
       />
       {item && !ready && imageRect && imageRect.w > 0 && imageRect.h > 0 && (
         <div
-          className={styles.placeholder}
+          className={editorStyles.placeholder}
           style={{
             left: imageRect.x,
             top: imageRect.y,
@@ -1574,7 +1575,7 @@ export function EditorCanvas() {
             size="l"
             fit="contain"
             box={{ w: imageRect.w, h: imageRect.h }}
-            className={styles.placeholderImage}
+            className={editorStyles.placeholderImage}
           />
         </div>
       )}
@@ -1620,7 +1621,7 @@ export function EditorCanvas() {
                 onClick={() => cancelMlOperation()}
               >
                 <span>{t.ml.cancelBtn}</span>
-                <span className={styles.capKbd} aria-hidden="true">
+                <span className={editorStyles.capKbd} aria-hidden="true">
                   {t.ml.cancelKey}
                 </span>
               </button>
