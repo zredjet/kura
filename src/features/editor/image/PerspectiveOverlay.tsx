@@ -2,7 +2,7 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } f
 
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
-import styles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   clampPerspectiveQuadTransition,

@@ -3,7 +3,7 @@ import { type PointerEvent, useEffect, useReducer, useRef } from 'react';
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
 import { CROP_HANDLES, type CropHandle, dragCrop, newCropRect } from './crop';
-import styles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import { editorController, setCropRect, useImageStore } from './imageStore';
 import { type Rect, screenToImage, toScreen } from './viewMath';

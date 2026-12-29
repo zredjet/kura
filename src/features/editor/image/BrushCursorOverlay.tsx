@@ -1,7 +1,7 @@
 import { useEffect, useReducer } from 'react';
 
 import { softBrushRadii } from '../../../lib/paint';
-import styles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   activeRetouchAnchor,

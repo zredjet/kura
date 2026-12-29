@@ -4,7 +4,8 @@ import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
 import { NumberInput } from '../ParamFields';
 import { toHex } from './color';
@@ -141,8 +142,8 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
         </div>
         {stroke?.enabled && (
           <div className={styles.effectBody}>
-            <div className={styles.paramRow}>
-              <span className={styles.paramLabel}>{t.effects.position}</span>
+            <div className={editorStyles.paramRow}>
+              <span className={editorStyles.paramLabel}>{t.effects.position}</span>
               <Segmented<EffectStrokePosition>
                 label={t.effects.position}
                 value={stroke.position}
@@ -156,11 +157,11 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 }
               />
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={strokeWId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={strokeWId} className={editorStyles.paramLabel}>
                 {t.effects.width}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.stroke} ${t.effects.width}`}
                   min={EFFECT_STROKE_WIDTH_MIN}
@@ -183,7 +184,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={strokeWId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={stroke.width}
                   min={EFFECT_STROKE_WIDTH_MIN}
                   max={EFFECT_STROKE_WIDTH_MAX}
@@ -194,14 +195,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={strokeOpId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={strokeOpId} className={editorStyles.paramLabel}>
                 {t.effects.opacity}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.stroke} ${t.effects.opacity}`}
                   min={EFFECT_OPACITY_MIN}
@@ -224,7 +225,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={strokeOpId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={stroke.opacity}
                   min={EFFECT_OPACITY_MIN}
                   max={EFFECT_OPACITY_MAX}
@@ -235,12 +236,12 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>%</span>
+                <span className={editorStyles.paramUnit}>%</span>
               </div>
             </div>
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.effects.color}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.effects.color}</span>
                 <Swatch
                   color={{ rgba: stroke.color, index: null }}
                   colorSpace={colorSpace}
@@ -292,11 +293,11 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
         </div>
         {dropShadow?.enabled && (
           <div className={styles.effectBody}>
-            <div className={styles.paramRow}>
-              <label htmlFor={dsXId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={dsXId} className={editorStyles.paramLabel}>
                 {t.effects.offsetX}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.dropShadow} ${t.effects.offsetX}`}
                   min={-100}
@@ -322,7 +323,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={dsXId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={dropShadow.offsetX}
                   min={EFFECT_SHADOW_OFFSET_MIN}
                   max={EFFECT_SHADOW_OFFSET_MAX}
@@ -333,14 +334,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={dsYId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={dsYId} className={editorStyles.paramLabel}>
                 {t.effects.offsetY}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.dropShadow} ${t.effects.offsetY}`}
                   min={-100}
@@ -366,7 +367,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={dsYId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={dropShadow.offsetY}
                   min={EFFECT_SHADOW_OFFSET_MIN}
                   max={EFFECT_SHADOW_OFFSET_MAX}
@@ -377,14 +378,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={dsBlurId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={dsBlurId} className={editorStyles.paramLabel}>
                 {t.effects.blur}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.dropShadow} ${t.effects.blur}`}
                   min={EFFECT_BLUR_MIN}
@@ -407,7 +408,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={dsBlurId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={dropShadow.blur}
                   min={EFFECT_BLUR_MIN}
                   max={EFFECT_BLUR_MAX}
@@ -418,14 +419,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={dsSpreadId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={dsSpreadId} className={editorStyles.paramLabel}>
                 {t.effects.spread}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.dropShadow} ${t.effects.spread}`}
                   min={EFFECT_SPREAD_MIN}
@@ -448,7 +449,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={dsSpreadId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={dropShadow.spread}
                   min={EFFECT_SPREAD_MIN}
                   max={EFFECT_SPREAD_MAX}
@@ -459,14 +460,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={dsOpId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={dsOpId} className={editorStyles.paramLabel}>
                 {t.effects.opacity}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.dropShadow} ${t.effects.opacity}`}
                   min={EFFECT_OPACITY_MIN}
@@ -492,7 +493,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={dsOpId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={dropShadow.opacity}
                   min={EFFECT_OPACITY_MIN}
                   max={EFFECT_OPACITY_MAX}
@@ -503,12 +504,12 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>%</span>
+                <span className={editorStyles.paramUnit}>%</span>
               </div>
             </div>
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.effects.color}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.effects.color}</span>
                 <Swatch
                   color={{ rgba: dropShadow.color, index: null }}
                   colorSpace={colorSpace}
@@ -563,11 +564,11 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
         </div>
         {outerGlow?.enabled && (
           <div className={styles.effectBody}>
-            <div className={styles.paramRow}>
-              <label htmlFor={ogBlurId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={ogBlurId} className={editorStyles.paramLabel}>
                 {t.effects.blur}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.outerGlow} ${t.effects.blur}`}
                   min={EFFECT_BLUR_MIN}
@@ -590,7 +591,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={ogBlurId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={outerGlow.blur}
                   min={EFFECT_BLUR_MIN}
                   max={EFFECT_BLUR_MAX}
@@ -601,14 +602,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={ogSpreadId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={ogSpreadId} className={editorStyles.paramLabel}>
                 {t.effects.spread}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.outerGlow} ${t.effects.spread}`}
                   min={EFFECT_SPREAD_MIN}
@@ -631,7 +632,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={ogSpreadId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={outerGlow.spread}
                   min={EFFECT_SPREAD_MIN}
                   max={EFFECT_SPREAD_MAX}
@@ -642,14 +643,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={ogOpId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={ogOpId} className={editorStyles.paramLabel}>
                 {t.effects.opacity}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.outerGlow} ${t.effects.opacity}`}
                   min={EFFECT_OPACITY_MIN}
@@ -672,7 +673,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={ogOpId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={outerGlow.opacity}
                   min={EFFECT_OPACITY_MIN}
                   max={EFFECT_OPACITY_MAX}
@@ -683,12 +684,12 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>%</span>
+                <span className={editorStyles.paramUnit}>%</span>
               </div>
             </div>
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.effects.color}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.effects.color}</span>
                 <Swatch
                   color={{ rgba: outerGlow.color, index: null }}
                   colorSpace={colorSpace}
@@ -743,11 +744,11 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
         </div>
         {innerGlow?.enabled && (
           <div className={styles.effectBody}>
-            <div className={styles.paramRow}>
-              <label htmlFor={igBlurId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={igBlurId} className={editorStyles.paramLabel}>
                 {t.effects.blur}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.innerGlow} ${t.effects.blur}`}
                   min={EFFECT_BLUR_MIN}
@@ -770,7 +771,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={igBlurId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={innerGlow.blur}
                   min={EFFECT_BLUR_MIN}
                   max={EFFECT_BLUR_MAX}
@@ -781,14 +782,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={igChokeId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={igChokeId} className={editorStyles.paramLabel}>
                 {t.effects.choke}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.innerGlow} ${t.effects.choke}`}
                   min={EFFECT_SPREAD_MIN}
@@ -811,7 +812,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={igChokeId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={innerGlow.choke}
                   min={EFFECT_SPREAD_MIN}
                   max={EFFECT_SPREAD_MAX}
@@ -822,14 +823,14 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>px</span>
+                <span className={editorStyles.paramUnit}>px</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={igOpId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={igOpId} className={editorStyles.paramLabel}>
                 {t.effects.opacity}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <TextRangeSlider
                   ariaLabel={`${t.effects.innerGlow} ${t.effects.opacity}`}
                   min={EFFECT_OPACITY_MIN}
@@ -852,7 +853,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                 />
                 <NumberInput
                   id={igOpId}
-                  className={`${styles.number} ${styles.numberCompact}`}
+                  className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                   value={innerGlow.opacity}
                   min={EFFECT_OPACITY_MIN}
                   max={EFFECT_OPACITY_MAX}
@@ -863,12 +864,12 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
                   }
                   onSeal={sealLayerEffects}
                 />
-                <span className={styles.paramUnit}>%</span>
+                <span className={editorStyles.paramUnit}>%</span>
               </div>
             </div>
             <div className={styles.textColorBlock}>
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.effects.color}</span>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.effects.color}</span>
                 <Swatch
                   color={{ rgba: innerGlow.color, index: null }}
                   colorSpace={colorSpace}
@@ -907,7 +908,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
           <div className={styles.detailDivider} />
           <button
             type="button"
-            className={styles.capBtn}
+            className={editorStyles.capBtn}
             disabled={isDisabled}
             onClick={() => removeLayerEffectsFromLayer(layer.id)}
           >
@@ -920,7 +921,7 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
 
   if (isDisabled) {
     return (
-      <fieldset className={styles.lockedFieldset} disabled inert aria-disabled="true">
+      <fieldset className={editorStyles.lockedFieldset} disabled inert aria-disabled="true">
         {content}
       </fieldset>
     );

@@ -17,7 +17,8 @@ import type { EditChainTargetDto } from '../../../ipc/edit';
 import { getItems, isUnitEntry, type ItemSummaryDto, queryIds } from '../../../ipc/items';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './LayersPanel.module.css';
 import { dismissSheet } from '../editorSave';
 import { addImageLayerFromPicker } from './imageStore';
 
@@ -259,7 +260,7 @@ export function AddImageLayerSheet({ target, at }: AddImageLayerSheetProps) {
   return (
     <Dialog labelledBy={titleId} onClose={dismissSheet} size="md">
       <div className={styles.imagePickerRoot}>
-        <h2 id={titleId} className={styles.sheetTitle}>
+        <h2 id={titleId} className={editorStyles.sheetTitle}>
           {t.layers.addImageTitle}
         </h2>
         <div className={styles.imagePickerSearchWrap}>
@@ -288,7 +289,7 @@ export function AddImageLayerSheet({ target, at }: AddImageLayerSheetProps) {
             </p>
           ) : error !== null ? (
             <div className={styles.imagePickerError} role="alert">
-              <p className={styles.sheetMessage}>{t.layers.addImageLoadFailed(error)}</p>
+              <p className={editorStyles.sheetMessage}>{t.layers.addImageLoadFailed(error)}</p>
               <Button size="sm" onClick={() => void loadImages(query)}>
                 {t.layers.addImageRetry}
               </Button>
@@ -345,7 +346,7 @@ export function AddImageLayerSheet({ target, at }: AddImageLayerSheetProps) {
                           {dims && <span>{dims}</span>}
                         </span>
                       </span>
-                      <span className={styles.badge}>{formatBadge(item.ext)}</span>
+                      <span className={editorStyles.badge}>{formatBadge(item.ext)}</span>
                     </button>
                   );
                 })}
@@ -362,7 +363,7 @@ export function AddImageLayerSheet({ target, at }: AddImageLayerSheetProps) {
             </>
           )}
         </div>
-        <footer className={styles.sheetActions}>
+        <footer className={editorStyles.sheetActions}>
           <Button onClick={dismissSheet} disabled={submitting}>
             {ja.common.cancel}
           </Button>

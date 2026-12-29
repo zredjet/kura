@@ -3,7 +3,8 @@ import { AlignCenterIcon } from '../../../../components/icons/AlignCenterIcon';
 import { AlignEndIcon } from '../../../../components/icons/AlignEndIcon';
 import { AlignStartIcon } from '../../../../components/icons/AlignStartIcon';
 import { ja } from '../../../../i18n/ja';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import styles from '../ToolCapsule.module.css';
 import { useEditorStore } from '../../editorStore';
 import { toHex } from '../color';
 import { ColorPicker, Swatch } from '../ColorPicker';
@@ -250,12 +251,12 @@ export function TextGroup({ compareDisabled }: { compareDisabled: boolean }) {
           />
         )}
       </div>
-      <div className={styles.iconSeg} role="group" aria-label={t.text.alignLabel}>
+      <div className={editorStyles.iconSeg} role="group" aria-label={t.text.alignLabel}>
         {TEXT_ALIGNS.map((al) => (
           <button
             key={al}
             type="button"
-            className={styles.iconSegBtn}
+            className={editorStyles.iconSegBtn}
             aria-label={alignLabels[al]}
             title={alignLabels[al]}
             aria-pressed={activeParams.align === al}

@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { ja } from '../../../../i18n/ja';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import styles from '../ToolCapsule.module.css';
 import { useEditorStore } from '../../editorStore';
 import { toHex } from '../color';
 import { ColorPicker, Swatch } from '../ColorPicker';
@@ -227,7 +228,7 @@ export function VectorShapeGroup({
     <>
       <select
         id={selectId}
-        className={styles.capSelect}
+        className={editorStyles.capSelect}
         aria-label={t.text.vectorCapsuleShapeKind}
         value={tool}
         disabled={compareDisabled}

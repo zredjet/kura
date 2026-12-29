@@ -6,7 +6,8 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { ja } from '../../../i18n/ja';
 import type { EditWarpFilterDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { NumberInput } from '../ParamFields';
 import { decomposeCanvasQuad, quadToCanvas } from './freeTransformMath';
 import {
@@ -110,7 +111,7 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
       <button
         ref={btnRef}
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnCompact}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnCompact}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={title}
@@ -125,17 +126,17 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
         createPortal(
           <div
             ref={popRef}
-            className={styles.detailPopover}
+            className={editorStyles.detailPopover}
             data-popover="true"
             role="dialog"
             aria-label={title}
             style={{ left: pos.left, top: pos.top }}
           >
-            <div className={styles.detailHead}>
-              <h3 className={styles.popTitle}>{title}</h3>
+            <div className={editorStyles.detailHead}>
+              <h3 className={editorStyles.popTitle}>{title}</h3>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.transform.closeDetail}
                 title={t.transform.closeDetail}
                 onClick={() => closePopover(true)}
@@ -146,11 +147,11 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
 
             {mode === 'free' && dec && (
               <>
-                <div className={styles.detailFieldCol}>
-                  <span className={styles.paramLabel}>{t.transform.positionSize}</span>
+                <div className={editorStyles.detailFieldCol}>
+                  <span className={editorStyles.paramLabel}>{t.transform.positionSize}</span>
                   <div className={styles.ftDetailGrid2}>
                     <div className={styles.ftDetailField}>
-                      <label htmlFor={xId} className={styles.paramCellLabel}>
+                      <label htmlFor={xId} className={editorStyles.paramCellLabel}>
                         {t.layers.axes.x}
                       </label>
                       <NumberInput
@@ -165,7 +166,7 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
                       />
                     </div>
                     <div className={styles.ftDetailField}>
-                      <label htmlFor={yId} className={styles.paramCellLabel}>
+                      <label htmlFor={yId} className={editorStyles.paramCellLabel}>
                         {t.layers.axes.y}
                       </label>
                       <NumberInput
@@ -180,7 +181,7 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
                       />
                     </div>
                     <div className={styles.ftDetailField}>
-                      <label htmlFor={wId} className={styles.paramCellLabel}>
+                      <label htmlFor={wId} className={editorStyles.paramCellLabel}>
                         {t.layers.axes.w}
                       </label>
                       <NumberInput
@@ -195,7 +196,7 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
                       />
                     </div>
                     <div className={styles.ftDetailField}>
-                      <label htmlFor={hId} className={styles.paramCellLabel}>
+                      <label htmlFor={hId} className={editorStyles.paramCellLabel}>
                         {t.layers.axes.h}
                       </label>
                       <NumberInput
@@ -214,7 +215,7 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
 
                 <div className={styles.ftDetailGrid2}>
                   <div className={styles.ftDetailField}>
-                    <label htmlFor={skewXId} className={styles.paramCellLabel}>
+                    <label htmlFor={skewXId} className={editorStyles.paramCellLabel}>
                       {t.transform.skewX}
                     </label>
                     <NumberInput
@@ -227,10 +228,10 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
                       onValue={(v) => updateFreeTransformField({ skewXDeg: v })}
                       onSeal={() => undefined}
                     />
-                    <span className={styles.capUnit}>°</span>
+                    <span className={editorStyles.capUnit}>°</span>
                   </div>
                   <div className={styles.ftDetailField}>
-                    <label htmlFor={skewYId} className={styles.paramCellLabel}>
+                    <label htmlFor={skewYId} className={editorStyles.paramCellLabel}>
                       {t.transform.skewY}
                     </label>
                     <NumberInput
@@ -243,23 +244,23 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
                       onValue={(v) => updateFreeTransformField({ skewYDeg: v })}
                       onSeal={() => undefined}
                     />
-                    <span className={styles.capUnit}>°</span>
+                    <span className={editorStyles.capUnit}>°</span>
                   </div>
                 </div>
               </>
             )}
 
             {mode === 'warp' && (
-              <div className={styles.paramRow}>
-                <span className={styles.paramLabel}>{t.transform.grid}</span>
-                <div className={styles.segmented} role="group" aria-label={t.transform.grid}>
+              <div className={editorStyles.paramRow}>
+                <span className={editorStyles.paramLabel}>{t.transform.grid}</span>
+                <div className={editorStyles.segmented} role="group" aria-label={t.transform.grid}>
                   {WARP_GRID_SIZES.map((sz) => {
                     const active = ft.warpCols === sz && ft.warpRows === sz;
                     return (
                       <button
                         key={sz}
                         type="button"
-                        className={styles.segButton}
+                        className={editorStyles.segButton}
                         aria-pressed={active}
                         onClick={() => setFreeTransformWarpGridSize(sz)}
                       >
@@ -271,13 +272,13 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
               </div>
             )}
 
-            <div className={styles.paramRow}>
-              <label htmlFor={filterId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={filterId} className={editorStyles.paramLabel}>
                 {t.transform.filter}
               </label>
               <select
                 id={filterId}
-                className={styles.capSelect}
+                className={editorStyles.capSelect}
                 value={ft.filter}
                 onChange={(e) => setFreeTransformFilter(e.target.value as EditWarpFilterDto)}
               >
@@ -292,7 +293,7 @@ export function TransformDetailPopover({ mode }: { mode: FreeTransformMode }) {
             <div className={styles.ftDetailFooter}>
               <button
                 type="button"
-                className={styles.resetBtn}
+                className={editorStyles.resetBtn}
                 onClick={() => resetFreeTransform()}
               >
                 {t.transform.reset}

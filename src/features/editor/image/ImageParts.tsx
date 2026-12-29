@@ -19,7 +19,8 @@ import {
   insertionBackboneIndex,
   parseBackboneUnits,
 } from '../backboneUnits';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './LayersPanel.module.css';
 import { useEditorStore } from '../editorStore';
 import { OpsPanel } from '../OpsPanel';
 import { findFirstWidenNode, insertFormatAt, predictAddWiden } from './formatWiden';
@@ -114,7 +115,7 @@ function CompareHoldButton({
   return (
     <button
       type="button"
-      className={styles.cmpBtn}
+      className={editorStyles.cmpBtn}
       data-key-owner="true"
       aria-label={ariaLabel}
       title={title}
@@ -129,7 +130,7 @@ function CompareHoldButton({
       onKeyUp={onKeyUp}
     >
       <span>{label}</span>
-      <span className={styles.cmpKey} aria-hidden="true">
+      <span className={editorStyles.cmpKey} aria-hidden="true">
         {shortcut}
       </span>
     </button>
@@ -170,8 +171,8 @@ export function ImageTools() {
   const activeHold = compare && compare.source !== 'wbPick' ? compare.mode : null;
 
   return (
-    <div className={styles.topToolsWrap}>
-      <div className={styles.compareBar} role="group" aria-label={t.compare.group}>
+    <div className={editorStyles.topToolsWrap}>
+      <div className={editorStyles.compareBar} role="group" aria-label={t.compare.group}>
         <CompareHoldButton
           mode="original"
           label={t.compare.original}
@@ -213,7 +214,7 @@ export function ImageMeta() {
   ]
     .filter(Boolean)
     .join(' · ');
-  return <span className={styles.meta}>{meta}</span>;
+  return <span className={editorStyles.meta}>{meta}</span>;
 }
 
 /** 左下に座標と「縮小して表示中」、右下に倍率。 */
@@ -225,24 +226,24 @@ export function ImageStatus() {
   if (!open) return null;
   return (
     <>
-      <div className={styles.coords} aria-live="off">
+      <div className={editorStyles.coords} aria-live="off">
         {pointer && <span>{t.coords(formatCount(pointer[0]), formatCount(pointer[1]))}</span>}
-        {level > 0 && <span className={styles.reduced}>{t.reduced}</span>}
+        {level > 0 && <span className={editorStyles.reduced}>{t.reduced}</span>}
       </div>
-      <div className={styles.zoom} role="group" aria-label={t.zoom}>
+      <div className={editorStyles.zoom} role="group" aria-label={t.zoom}>
         <button
           type="button"
-          className={styles.iconButton}
+          className={editorStyles.iconButton}
           aria-label={t.zoomOut}
           title={t.zoomOut}
           onClick={() => editorZoom(-1)}
         >
           <MinusIcon size={14} strokeWidth={2} />
         </button>
-        <span className={styles.zoomValue}>{zoomPercent(zoom)}</span>
+        <span className={editorStyles.zoomValue}>{zoomPercent(zoom)}</span>
         <button
           type="button"
-          className={styles.iconButton}
+          className={editorStyles.iconButton}
           aria-label={t.zoomIn}
           title={t.zoomIn}
           onClick={() => editorZoom(1)}
@@ -342,10 +343,10 @@ export function ImageOps() {
       ) {
         const enabled = doc.nodes[unit.repId]?.enabled ?? false;
         return (
-          <div className={styles.opsFootActionRow}>
+          <div className={editorStyles.opsFootActionRow}>
             <button
               type="button"
-              className={styles.opsFootActionBtn}
+              className={editorStyles.opsFootActionBtn}
               disabled={!enabled}
               onClick={() => startPerspective(unit.repId)}
             >
@@ -387,7 +388,7 @@ export function ImageOps() {
               pixelFormatLabel(firstWiden.outFormat),
             )
           : t.widenNoteIndexedToRgba;
-      return <p className={styles.widenNote}>{text}</p>;
+      return <p className={editorStyles.widenNote}>{text}</p>;
     },
     [firstWiden],
   );
@@ -443,7 +444,7 @@ export function ImageOps() {
       </div>
       <div className={styles.panelTabsWrap}>
         <div
-          className={styles.segFull}
+          className={editorStyles.segFull}
           role="tablist"
           aria-label={t.layers.panelTabsLabel}
           data-key-owner="true"

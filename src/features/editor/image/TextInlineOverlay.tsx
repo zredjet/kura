@@ -8,7 +8,7 @@ import {
 
 import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
 import { cssColor } from './color';
 import {

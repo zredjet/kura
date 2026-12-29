@@ -11,7 +11,8 @@ import {
   parseBackboneUnits,
   unitDisplayName,
 } from '../backboneUnits';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './LayersPanel.module.css';
 import { sendParam, useEditorStore } from '../editorStore';
 import { issueText, NumberInput } from '../ParamFields';
 import { type ParamGesture, registerParamDrag, unregisterParamDrag } from '../paramSend';
@@ -158,15 +159,15 @@ function MaskParamSlider({
   };
 
   return (
-    <div className={styles.paramRow}>
-      <label htmlFor={id} className={styles.paramLabel}>
+    <div className={editorStyles.paramRow}>
+      <label htmlFor={id} className={editorStyles.paramLabel}>
         {label}
       </label>
-      <div className={styles.paramControls}>
+      <div className={editorStyles.paramControls}>
         <input
           ref={sliderRef}
           type="range"
-          className={styles.paramSlider}
+          className={editorStyles.paramSlider}
           aria-label={label}
           min={min}
           max={max}
@@ -254,7 +255,7 @@ function MaskParamSlider({
             send({ kind: 'seal' });
           }}
         />
-        <span className={styles.paramUnit}>{unit}</span>
+        <span className={editorStyles.paramUnit}>{unit}</span>
       </div>
     </div>
   );
@@ -377,7 +378,7 @@ export function ImageMaskPane(
           <p className={styles.maskPreviewDesc}>{t.selection.maskPreviewDesc}</p>
           <button
             type="button"
-            className={styles.smallBtn}
+            className={editorStyles.smallBtn}
             aria-pressed={overlayActive}
             disabled={painting || downstreamGeo || mlBusy || compareBlocked}
             onClick={() => toggleNodeMaskOverlay(repId)}
@@ -449,8 +450,8 @@ export function ImageMaskPane(
             unit={t.units.px ?? ''}
             disabled={controlsDisabled}
           />
-          <label className={styles.refineSwitchRow}>
-            <span className={styles.paramLabel}>{t.selection.maskInvert}</span>
+          <label className={editorStyles.refineSwitchRow}>
+            <span className={editorStyles.paramLabel}>{t.selection.maskInvert}</span>
             <Switch
               checked={invert}
               disabled={controlsDisabled}
@@ -463,10 +464,10 @@ export function ImageMaskPane(
         </>
       )}
 
-      <div className={styles.maskActions}>
+      <div className={editorStyles.maskActions}>
         <button
           type="button"
-          className={styles.smallBtn}
+          className={editorStyles.smallBtn}
           disabled={downstreamGeo || mlBusy || compareBlocked}
           onClick={() => void loadSelectionFromNode(repId)}
         >
@@ -474,7 +475,7 @@ export function ImageMaskPane(
         </button>
         <button
           type="button"
-          className={styles.smallBtn}
+          className={editorStyles.smallBtn}
           aria-pressed={painting}
           disabled={downstreamGeo || controlsDisabled}
           onClick={() => {
@@ -486,7 +487,7 @@ export function ImageMaskPane(
         </button>
         <button
           type="button"
-          className={styles.smallBtn}
+          className={editorStyles.smallBtn}
           disabled={downstreamGeo || controlsDisabled}
           title={t.selection.transformNodeMaskTitle}
           onClick={() => startNodeMaskTransform(repId, 'free')}
@@ -496,7 +497,7 @@ export function ImageMaskPane(
         {canRemoveMask && (
           <button
             type="button"
-            className={`${styles.smallBtn} ${styles.smallBtnDanger}`}
+            className={`${editorStyles.smallBtn} ${editorStyles.smallBtnDanger}`}
             disabled={controlsDisabled}
             onClick={() => {
               if (isLayer) removeLayerMask(repId);
@@ -508,10 +509,12 @@ export function ImageMaskPane(
         )}
       </div>
 
-      {downstreamGeo && <p className={styles.note}>{t.selection.downstreamGeometryMaskHint}</p>}
+      {downstreamGeo && (
+        <p className={editorStyles.note}>{t.selection.downstreamGeometryMaskHint}</p>
+      )}
 
       {maskIssues.map((issue, i) => (
-        <p key={i} className={styles.paramIssue} role="alert">
+        <p key={i} className={editorStyles.paramIssue} role="alert">
           {issueText(issue)}
         </p>
       ))}

@@ -39,7 +39,9 @@ import {
 import { ja } from '../../../i18n/ja';
 import type { EditLayerModeDto, EditLayerSummaryDto, EditLayerTreeDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import opsStyles from '../OpsPanel.module.css';
+import styles from './LayersPanel.module.css';
 import { type EditorDoc, useEditorStore } from '../editorStore';
 import { maskableAdjustOps, type OpCategory, opName } from '../opsCatalog';
 import { FormatOutputRow } from '../OpsPanel';
@@ -420,7 +422,7 @@ function LayerOpacityControl({
       <input
         ref={sliderRef}
         type="range"
-        className={styles.paramSlider}
+        className={editorStyles.paramSlider}
         aria-label={t.layers.opacity}
         min={0}
         max={100}
@@ -526,7 +528,7 @@ function LayerOpacityControl({
           sealLayerBlend();
         }}
       />
-      <span className={styles.paramUnit}>{t.units.percent ?? '%'}</span>
+      <span className={editorStyles.paramUnit}>{t.units.percent ?? '%'}</span>
     </div>
   );
 }
@@ -579,7 +581,7 @@ function LayerBlendBar({
     <div className={styles.layerBlendBar}>
       <div className={styles.blendTopRow}>
         <select
-          className={styles.blendSelect}
+          className={editorStyles.blendSelect}
           aria-label={t.layers.blendMode}
           value={selectedLayer?.mode ?? 'normal'}
           disabled={controlDisabled}
@@ -602,7 +604,7 @@ function LayerBlendBar({
         <div className={styles.blendActionGroup}>
           <button
             type="button"
-            className={styles.iconBtnSm}
+            className={editorStyles.iconBtnSm}
             aria-label={t.layers.clipToggle}
             title={t.layers.clipToggle}
             aria-pressed={selectedLayer?.clipped ?? false}
@@ -615,7 +617,7 @@ function LayerBlendBar({
           </button>
           <button
             type="button"
-            className={styles.iconBtnSm}
+            className={editorStyles.iconBtnSm}
             aria-label={selectedLayer?.hasMask ? t.layers.maskQuickEdit : t.layers.maskQuickAdd}
             title={selectedLayer?.hasMask ? t.layers.maskQuickEdit : t.layers.maskQuickAdd}
             aria-pressed={maskEditActive}
@@ -641,7 +643,7 @@ function LayerBlendBar({
           </button>
           <button
             type="button"
-            className={styles.iconBtnSm}
+            className={editorStyles.iconBtnSm}
             aria-label={t.layers.lockToggle}
             title={t.layers.lockToggle}
             aria-pressed={directLocked}
@@ -658,7 +660,7 @@ function LayerBlendBar({
           </button>
           <button
             type="button"
-            className={styles.iconBtnSm}
+            className={editorStyles.iconBtnSm}
             aria-label={t.layers.moreMenu}
             title={t.layers.moreMenu}
             aria-haspopup="menu"
@@ -843,7 +845,7 @@ function AddAdjustLayerPopover({
       <button
         ref={btnRef}
         type="button"
-        className={styles.miniActionBtn}
+        className={editorStyles.miniActionBtn}
         aria-label={t.layers.addAdjustTitle}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -865,7 +867,7 @@ function AddAdjustLayerPopover({
         createPortal(
           <div
             ref={popRef}
-            className={styles.addOpPopover}
+            className={opsStyles.addOpPopover}
             data-popover="true"
             data-has-banner={hasActiveSelection || undefined}
             role="dialog"
@@ -873,8 +875,8 @@ function AddAdjustLayerPopover({
             style={{ left: pos.left, top: pos.top }}
           >
             {hasActiveSelection && (
-              <div className={styles.addOpMaskBanner}>
-                <label className={styles.addOpMaskCheck}>
+              <div className={opsStyles.addOpMaskBanner}>
+                <label className={opsStyles.addOpMaskCheck}>
                   <input
                     type="checkbox"
                     checked={attachSelection}
@@ -885,7 +887,7 @@ function AddAdjustLayerPopover({
               </div>
             )}
             <div
-              className={styles.addOpCats}
+              className={opsStyles.addOpCats}
               role="tablist"
               aria-orientation="vertical"
               aria-label={t.layers.addAdjustTitle}
@@ -902,7 +904,7 @@ function AddAdjustLayerPopover({
                     role="tab"
                     aria-selected={selected}
                     tabIndex={selected ? 0 : -1}
-                    className={styles.addOpCatBtn}
+                    className={opsStyles.addOpCatBtn}
                     onMouseEnter={() => setActiveCategory(g.category)}
                     onClick={() => setActiveCategory(g.category)}
                     onKeyDown={(e) => {
@@ -921,19 +923,19 @@ function AddAdjustLayerPopover({
                       catRefs.current[nextIdx]?.focus();
                     }}
                   >
-                    <span className={styles.addOpCatLabel}>{t.opCategories[g.category]}</span>
+                    <span className={opsStyles.addOpCatLabel}>{t.opCategories[g.category]}</span>
                     <ChevronRightIcon size={12} strokeWidth={2} />
                   </button>
                 );
               })}
             </div>
-            <div className={styles.addOpItems} role="menu" aria-label={t.layers.addAdjustTitle}>
+            <div className={opsStyles.addOpItems} role="menu" aria-label={t.layers.addAdjustTitle}>
               {activeGroup?.ops.map((op) => (
                 <button
                   key={op.id}
                   type="button"
                   role="menuitem"
-                  className={styles.addOpItemBtn}
+                  className={opsStyles.addOpItemBtn}
                   onClick={() => {
                     addAdjustmentLayer(op.id, {
                       attachSelection: hasActiveSelection && attachSelection,
@@ -941,9 +943,11 @@ function AddAdjustLayerPopover({
                     setOpen(false);
                   }}
                 >
-                  <span className={styles.addOpItemLabel}>{opName(op.id)}</span>
+                  <span className={opsStyles.addOpItemLabel}>{opName(op.id)}</span>
                   {hasActiveSelection && attachSelection && (
-                    <span className={styles.addOpMaskTag}>{t.selection.addWithSelectionTag}</span>
+                    <span className={opsStyles.addOpMaskTag}>
+                      {t.selection.addWithSelectionTag}
+                    </span>
                   )}
                 </button>
               ))}
@@ -1574,7 +1578,7 @@ export function ImageLayersPanel() {
 
       {rows.length === 0 && !showBackgroundRow ? (
         <div className={styles.layerListEmpty}>
-          <p className={styles.opsEmpty}>{t.layers.empty}</p>
+          <p className={opsStyles.opsEmpty}>{t.layers.empty}</p>
         </div>
       ) : (
         <ol ref={listRef} className={styles.layerList} aria-label={t.layers.listLabel}>
@@ -1659,7 +1663,7 @@ export function ImageLayersPanel() {
       <div className={styles.layerAddBar} role="group" aria-label={t.layers.addBarLabel}>
         <button
           type="button"
-          className={styles.miniActionBtn}
+          className={editorStyles.miniActionBtn}
           disabled={!open || mlBusy}
           onClick={() => addPixelLayer()}
         >
@@ -1669,7 +1673,7 @@ export function ImageLayersPanel() {
         <AddAdjustLayerPopover disabled={!open || mlBusy} hasActiveSelection={hasActiveSelection} />
         <button
           type="button"
-          className={styles.miniActionBtn}
+          className={editorStyles.miniActionBtn}
           disabled={!open || mlBusy}
           onClick={() =>
             openAddImageLayerPicker(
@@ -1682,7 +1686,7 @@ export function ImageLayersPanel() {
         </button>
         <button
           type="button"
-          className={styles.miniActionBtn}
+          className={editorStyles.miniActionBtn}
           disabled={!open || mlBusy}
           onClick={() => {
             if (canGroupMulti) groupSelectedLayers(selectedLayerIds);
@@ -1694,7 +1698,7 @@ export function ImageLayersPanel() {
         </button>
         <button
           type="button"
-          className={`${styles.miniActionBtn} ${styles.addFxBtn}`}
+          className={`${editorStyles.miniActionBtn} ${styles.addFxBtn}`}
           data-add-fx-btn="true"
           aria-label={t.layers.addEffectsBtnLabel}
           title={t.layers.addEffectsBtnLabel}
@@ -1705,11 +1709,11 @@ export function ImageLayersPanel() {
         </button>
       </div>
 
-      <div className={styles.opsBottom}>
+      <div className={opsStyles.opsBottom}>
         <fieldset
           disabled={mlBusy}
           inert={mlBusy || undefined}
-          className={styles.lockedFieldset}
+          className={editorStyles.lockedFieldset}
           aria-disabled={mlBusy || undefined}
         >
           <FormatOutputRow />

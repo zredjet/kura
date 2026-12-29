@@ -23,7 +23,9 @@ import { Switch } from '../../../../components/Switch/Switch';
 import { ja } from '../../../../i18n/ja';
 import type { EditSelectionCombineDto } from '../../../../ipc/edit';
 import { isImeKey } from '../../../../lib/ime';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import opsStyles from '../../OpsPanel.module.css';
+import styles from '../ToolCapsule.module.css';
 import { maskableAdjustOps, type OpCategory, opName } from '../../opsCatalog';
 import { NumberInput } from '../../ParamFields';
 import {
@@ -85,7 +87,7 @@ export function SelectBrushGroup() {
       <span className={styles.sizeGroup}>
         <button
           type="button"
-          className={styles.iconButton}
+          className={editorStyles.iconButton}
           aria-label={t.withKey(t.smaller, '[')}
           title={t.withKey(t.smaller, '[')}
           disabled={size <= BRUSH_MIN}
@@ -102,7 +104,7 @@ export function SelectBrushGroup() {
         />
         <button
           type="button"
-          className={styles.iconButton}
+          className={editorStyles.iconButton}
           aria-label={t.withKey(t.larger, ']')}
           title={t.withKey(t.larger, ']')}
           disabled={size >= BRUSH_MAX}
@@ -127,14 +129,14 @@ export function SelectionCombineGroup() {
   const mode = useToolStore((s) => s.selectionCombine);
   const setMode = useToolStore((s) => s.setSelectionCombine);
   return (
-    <div className={styles.iconSeg} role="group" aria-label={t.selection.combineLabel}>
+    <div className={editorStyles.iconSeg} role="group" aria-label={t.selection.combineLabel}>
       {SELECTION_COMBINE_MODES.map((id) => {
         const label = t.selection.combine[id];
         return (
           <button
             key={id}
             type="button"
-            className={styles.iconSegBtn}
+            className={editorStyles.iconSegBtn}
             aria-label={label}
             title={label}
             aria-pressed={mode === id}
@@ -173,7 +175,7 @@ export function MaskOverlayToggle() {
     <span className={styles.overlayGroup}>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         aria-pressed={on}
         aria-label={t.selection.overlayLabel}
         title={t.selection.overlayLabel}
@@ -185,7 +187,7 @@ export function MaskOverlayToggle() {
       >
         <MaskOverlayIcon size={14} />
         <span>{t.selection.overlay}</span>
-        <span className={styles.capKbd} aria-hidden="true">
+        <span className={editorStyles.capKbd} aria-hidden="true">
           {t.selection.overlayKey}
         </span>
       </button>
@@ -257,7 +259,7 @@ function SelectionAdjustPopover({ disabled = false }: { disabled?: boolean }) {
       <button
         ref={btnRef}
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnAccent}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnAccent}`}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
@@ -272,14 +274,14 @@ function SelectionAdjustPopover({ disabled = false }: { disabled?: boolean }) {
         createPortal(
           <div
             ref={popRef}
-            className={styles.addOpPopover}
+            className={opsStyles.addOpPopover}
             data-popover="true"
             role="dialog"
             aria-label={t.selection.applyAdjustMenu}
             style={{ left: pos.left, top: pos.top }}
           >
             <div
-              className={styles.addOpCats}
+              className={opsStyles.addOpCats}
               role="tablist"
               aria-label={t.selection.applyAdjustMenu}
             >
@@ -289,28 +291,32 @@ function SelectionAdjustPopover({ disabled = false }: { disabled?: boolean }) {
                   type="button"
                   role="tab"
                   aria-selected={g.category === effectiveCat}
-                  className={styles.addOpCatBtn}
+                  className={opsStyles.addOpCatBtn}
                   onMouseEnter={() => setActiveCat(g.category)}
                   onClick={() => setActiveCat(g.category)}
                 >
-                  <span className={styles.addOpCatLabel}>{t.opCategories[g.category]}</span>
+                  <span className={opsStyles.addOpCatLabel}>{t.opCategories[g.category]}</span>
                   <ChevronRightIcon size={12} strokeWidth={2} />
                 </button>
               ))}
             </div>
-            <div className={styles.addOpItems} role="menu" aria-label={t.selection.applyAdjustMenu}>
+            <div
+              className={opsStyles.addOpItems}
+              role="menu"
+              aria-label={t.selection.applyAdjustMenu}
+            >
               {activeGroup?.ops.map((op) => (
                 <button
                   key={op.id}
                   type="button"
                   role="menuitem"
-                  className={styles.addOpItemBtn}
+                  className={opsStyles.addOpItemBtn}
                   onClick={() => {
                     applySelectionAdjust(op.id);
                     setOpen(false);
                   }}
                 >
-                  <span className={styles.addOpItemLabel}>{opName(op.id)}</span>
+                  <span className={opsStyles.addOpItemLabel}>{opName(op.id)}</span>
                 </button>
               ))}
             </div>
@@ -431,7 +437,7 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
       <button
         ref={btnRef}
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
@@ -452,15 +458,15 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
             aria-label={t.selection.refineTitle}
             style={{ left: pos.left, top: pos.top }}
           >
-            <h3 className={styles.popTitle}>{t.selection.refineTitle}</h3>
-            <div className={styles.paramRow}>
-              <label htmlFor={featherId} className={styles.paramLabel}>
+            <h3 className={editorStyles.popTitle}>{t.selection.refineTitle}</h3>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={featherId} className={editorStyles.paramLabel}>
                 {t.selection.refineFeather}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <input
                   type="range"
-                  className={styles.paramSlider}
+                  className={editorStyles.paramSlider}
                   aria-label={t.selection.refineFeather}
                   min={0}
                   max={250}
@@ -481,17 +487,17 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
                   onValue={(v) => updatePreview(morph, v)}
                   onSeal={() => undefined}
                 />
-                <span className={styles.paramUnit}>{t.units.px}</span>
+                <span className={editorStyles.paramUnit}>{t.units.px}</span>
               </div>
             </div>
-            <div className={styles.paramRow}>
-              <label htmlFor={morphId} className={styles.paramLabel}>
+            <div className={editorStyles.paramRow}>
+              <label htmlFor={morphId} className={editorStyles.paramLabel}>
                 {t.selection.refineMorph}
               </label>
-              <div className={styles.paramControls}>
+              <div className={editorStyles.paramControls}>
                 <input
                   type="range"
-                  className={styles.paramSlider}
+                  className={editorStyles.paramSlider}
                   aria-label={t.selection.refineMorph}
                   min={-100}
                   max={100}
@@ -514,10 +520,10 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
                   onValue={(v) => updatePreview(v, feather)}
                   onSeal={() => undefined}
                 />
-                <span className={styles.paramUnit}>{t.units.px}</span>
+                <span className={editorStyles.paramUnit}>{t.units.px}</span>
               </div>
             </div>
-            <label className={styles.refineSwitchRow}>
+            <label className={editorStyles.refineSwitchRow}>
               <span>{t.selection.refineInvert}</span>
               <Switch
                 checked={invert}
@@ -528,7 +534,7 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
             <div className={styles.refineTransformRow}>
               <button
                 type="button"
-                className={styles.smallBtn}
+                className={editorStyles.smallBtn}
                 title={t.selection.refineTransformMaskTitle}
                 onClick={() => {
                   closeAndCancel(false);
@@ -541,7 +547,7 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
             <div className={styles.refineFooter}>
               <button
                 type="button"
-                className={styles.resetBtn}
+                className={editorStyles.resetBtn}
                 onClick={() => updatePreview(0, 0, false)}
               >
                 {t.selection.refineReset}
@@ -549,14 +555,14 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
               <span className={styles.refineFooterActions}>
                 <button
                   type="button"
-                  className={styles.capBtn}
+                  className={editorStyles.capBtn}
                   onClick={() => closeAndCancel(true)}
                 >
                   {t.selection.refineCancel}
                 </button>
                 <button
                   type="button"
-                  className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+                  className={`${editorStyles.capBtn} ${editorStyles.capBtnPrimary}`}
                   onClick={commit}
                 >
                   {t.selection.refineApply}
@@ -574,14 +580,14 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
 export function SelectionActionRow({ disabled = false }: { disabled?: boolean }) {
   return (
     <div
-      className={`${styles.capsuleRow} ${styles.actionRow}`}
+      className={`${editorStyles.capsuleRow} ${editorStyles.actionRow}`}
       role="group"
       aria-label={t.selection.actionsLabel}
     >
       <SelectionAdjustPopover disabled={disabled} />
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled}
         title={t.selection.applyFillTitle}
         onClick={() => {
@@ -592,7 +598,7 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       </button>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled}
         title={t.selection.applyEraseTitle}
         onClick={() => {
@@ -603,7 +609,7 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       </button>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled}
         title={t.selection.applyCropTitle}
         onClick={() => {
@@ -614,7 +620,7 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       </button>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled}
         title={t.selection.applyTransformTitle}
         onClick={() => {
@@ -627,7 +633,7 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       <SelectionRefinePopover disabled={disabled} />
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled}
         aria-label={t.selection.invertLabel}
         title={t.selection.invertLabel}
@@ -637,7 +643,7 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       </button>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         disabled={disabled}
         aria-label={t.selection.clearLabel}
         title={t.selection.clearLabel}
@@ -666,7 +672,7 @@ export function SelectSubjectGroup({ disabled }: { disabled: boolean }) {
       <span className={styles.capDivider} aria-hidden="true" />
       <button
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnPrimary}`}
         data-ml-select-subject="true"
         disabled={disabled}
         onClick={(e) => {
@@ -677,7 +683,7 @@ export function SelectSubjectGroup({ disabled }: { disabled: boolean }) {
       </button>
       <button
         type="button"
-        className={styles.capBtn}
+        className={editorStyles.capBtn}
         data-ml-select-person="true"
         disabled={disabled}
         onClick={(e) => {

@@ -5,7 +5,7 @@ import { ja } from '../../../i18n/ja';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import { cssColor, type Hsv, hsvToRgb, hueStops, parseHex, rgbToHsv, toHex } from './color';
-import styles from '../Editor.module.css';
+import styles from './ToolCapsule.module.css';
 import type { PaintColor } from './stroke';
 
 const t = ja.editor;

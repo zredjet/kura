@@ -15,7 +15,8 @@ import { ja } from '../../../i18n/ja';
 import type { LibraryFontDto, SystemFontDto } from '../../../ipc/fonts';
 import { isImeKey } from '../../../lib/ime';
 import { notify } from '../../../stores/noticeStore';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   ensureLibraryFonts,
@@ -348,7 +349,7 @@ export function FontPickerPopover({
       <button
         ref={btnRef}
         type="button"
-        className={buttonClassName ?? `${styles.capBtn} ${styles.capFontBtn}`}
+        className={buttonClassName ?? `${editorStyles.capBtn} ${styles.capFontBtn}`}
         aria-label={ariaLabel ?? t.text.fontButtonLabel}
         title={shownLabel}
         aria-haspopup="dialog"
@@ -391,7 +392,7 @@ export function FontPickerPopover({
             </div>
 
             <div
-              className={styles.segFull}
+              className={editorStyles.segFull}
               role="tablist"
               aria-label={t.text.fontTabsLabel}
               data-key-owner="true"

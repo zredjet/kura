@@ -10,7 +10,8 @@ import { Segmented } from '../../../../components/Segmented/Segmented';
 import { ja } from '../../../../i18n/ja';
 import type { EditLayerInterpolationDto, EditPerspectiveModeDto } from '../../../../ipc/edit';
 import { isImeKey } from '../../../../lib/ime';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import styles from '../ToolCapsule.module.css';
 import { useEditorStore } from '../../editorStore';
 import {
   decomposeCanvasQuad,
@@ -187,7 +188,7 @@ export function MoveGroup() {
           <span className={styles.capDivider} aria-hidden="true" />
           <button
             type="button"
-            className={`${styles.capBtn} ${styles.capBtnCompact}`}
+            className={`${editorStyles.capBtn} ${editorStyles.capBtnCompact}`}
             aria-label={t.layers.addImageButtonTitle}
             title={t.layers.addImageButtonTitle}
             onClick={() => openAddImageLayerPicker()}
@@ -229,12 +230,12 @@ export function CropGroup() {
         </>
       )}
       <span className={styles.hint}>{t.cropHint}</span>
-      <button type="button" className={styles.pill} onClick={cancelCrop}>
+      <button type="button" className={editorStyles.pill} onClick={cancelCrop}>
         {t.cropCancel}
       </button>
       <button
         type="button"
-        className={`${styles.pill} ${styles.pillPrimary}`}
+        className={`${editorStyles.pill} ${editorStyles.pillPrimary}`}
         disabled={!b}
         onClick={confirmCrop}
       >
@@ -277,7 +278,7 @@ export function FreeTransformGroup() {
   return (
     <>
       <div
-        className={styles.segmented}
+        className={editorStyles.segmented}
         role="tablist"
         aria-label={t.transform.modeGroup}
         data-key-owner="true"
@@ -289,7 +290,7 @@ export function FreeTransformGroup() {
           aria-selected={ft.mode === 'free'}
           tabIndex={ft.mode === 'free' ? 0 : -1}
           data-key-owner="true"
-          className={styles.segButton}
+          className={editorStyles.segButton}
           onClick={() => switchFreeTransformMode('free')}
           onKeyDown={onTabKeyDown}
         >
@@ -304,7 +305,7 @@ export function FreeTransformGroup() {
           tabIndex={ft.mode === 'warp' && !warpDisabled ? 0 : -1}
           data-key-owner="true"
           title={warpDisabled ? t.transform.warpDisabledSelectionPixels : undefined}
-          className={styles.segButton}
+          className={editorStyles.segButton}
           onClick={() => switchFreeTransformMode('warp')}
           onKeyDown={onTabKeyDown}
         >
@@ -337,7 +338,7 @@ export function FreeTransformGroup() {
             </label>
             <select
               id={presetId}
-              className={styles.capSelect}
+              className={editorStyles.capSelect}
               value={ft.warpPreset}
               onChange={(e) => setFreeTransformWarpPreset(e.target.value as WarpPresetId)}
             >
@@ -352,12 +353,12 @@ export function FreeTransformGroup() {
         </>
       )}
 
-      <button type="button" className={styles.capBtn} onClick={() => cancelFreeTransform()}>
+      <button type="button" className={editorStyles.capBtn} onClick={() => cancelFreeTransform()}>
         {t.transform.cancel}
       </button>
       <button
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnPrimary}`}
         onClick={() => confirmFreeTransform()}
       >
         {t.transform.apply}
@@ -394,7 +395,7 @@ export function PerspectiveGroup() {
   return (
     <>
       <div
-        className={styles.segmented}
+        className={editorStyles.segmented}
         role="tablist"
         aria-label={t.transform.perspModeGroup}
         data-key-owner="true"
@@ -406,7 +407,7 @@ export function PerspectiveGroup() {
           aria-selected={persp.mode === 'sliders'}
           tabIndex={persp.mode === 'sliders' ? 0 : -1}
           data-key-owner="true"
-          className={styles.segButton}
+          className={editorStyles.segButton}
           onClick={() => switchPerspectiveMode('sliders')}
           onKeyDown={onTabKeyDown}
         >
@@ -419,7 +420,7 @@ export function PerspectiveGroup() {
           aria-selected={persp.mode === 'quad'}
           tabIndex={persp.mode === 'quad' ? 0 : -1}
           data-key-owner="true"
-          className={styles.segButton}
+          className={editorStyles.segButton}
           onClick={() => switchPerspectiveMode('quad')}
           onKeyDown={onTabKeyDown}
         >
@@ -456,12 +457,12 @@ export function PerspectiveGroup() {
 
       <PerspectiveDetailPopover />
 
-      <button type="button" className={styles.capBtn} onClick={() => cancelPerspective()}>
+      <button type="button" className={editorStyles.capBtn} onClick={() => cancelPerspective()}>
         {t.transform.cancel}
       </button>
       <button
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnPrimary}`}
         onClick={() => confirmPerspective()}
       >
         {t.transform.apply}
@@ -487,7 +488,7 @@ export function LiquifyGroup() {
 
   return (
     <>
-      <div className={styles.iconSeg} role="group" aria-label={t.transform.liquifyToolsLabel}>
+      <div className={editorStyles.iconSeg} role="group" aria-label={t.transform.liquifyToolsLabel}>
         {LIQUIFY_SUBTOOLS.map((id) => {
           const label = t.transform.liquifySubtools[id];
           const title = id === 'twirl' ? t.transform.liquifyTwirlTitle : label;
@@ -495,7 +496,7 @@ export function LiquifyGroup() {
             <button
               key={id}
               type="button"
-              className={styles.iconSegBtn}
+              className={editorStyles.iconSegBtn}
               aria-label={label}
               title={title}
               aria-pressed={subtool === id}

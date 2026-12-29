@@ -4,7 +4,8 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
 import { OpParamBody } from '../OpsPanel';
 import { ImageEffectsPane } from './ImageEffectsPane';
@@ -115,7 +116,7 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
         <p className={styles.textStubHint}>{t.text.maskEmptyHint}</p>
         <button
           type="button"
-          className={styles.capBtn}
+          className={editorStyles.capBtn}
           disabled={locked || interactionsBlocked}
           onClick={() => addLayerMask(layer.id, hasActiveSelection ? 'fromSelection' : 'revealAll')}
         >
@@ -156,17 +157,17 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
 
   return (
     <div className={styles.layerEditorInner} data-layer-editor-body="">
-      <header className={styles.floatHead}>
-        <div className={styles.floatTitleWrap}>
-          <span className={styles.floatEyebrow}>{eyebrow}</span>
-          <h3 className={styles.floatTitle} title={title}>
+      <header className={editorStyles.floatHead}>
+        <div className={editorStyles.floatTitleWrap}>
+          <span className={editorStyles.floatEyebrow}>{eyebrow}</span>
+          <h3 className={editorStyles.floatTitle} title={title}>
             {title}
           </h3>
         </div>
         {onClose && (
           <button
             type="button"
-            className={styles.iconBtnSm}
+            className={editorStyles.iconBtnSm}
             aria-label={t.layers.closeFloatingEditor}
             title={t.withKey(t.layers.closeFloatingEditor, 'esc')}
             disabled={mlBusy}
@@ -176,10 +177,10 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
           </button>
         )}
       </header>
-      <div className={styles.floatBody}>
+      <div className={editorStyles.floatBody}>
         {showTabs && (
           <div
-            className={styles.segFull}
+            className={editorStyles.segFull}
             role="tablist"
             aria-label={layer.kind === 'adjustment' ? t.selection.tabsLabel : t.text.tabsAriaLabel}
             data-key-owner="true"
@@ -220,7 +221,7 @@ export function LayerEditorBody({ layer, tab, onSelectTab, onClose }: LayerEdito
             id={panelId}
             role="tabpanel"
             aria-labelledby={tabIdOf(activeTab)}
-            className={styles.opTabPanel}
+            className={editorStyles.opTabPanel}
           >
             {bodyContent}
           </div>

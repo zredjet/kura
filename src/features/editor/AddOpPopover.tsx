@@ -5,7 +5,7 @@ import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
 import { ja } from '../../i18n/ja';
 import { isImeKey } from '../../lib/ime';
-import styles from './Editor.module.css';
+import styles from './OpsPanel.module.css';
 import { addOp, useEditorStore } from './editorStore';
 import { addableOps, maskableAdjustOps, type OpCategory, opName } from './opsCatalog';
 

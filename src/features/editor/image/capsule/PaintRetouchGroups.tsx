@@ -5,7 +5,8 @@ import { Segmented } from '../../../../components/Segmented/Segmented';
 import { Switch } from '../../../../components/Switch/Switch';
 import { ja } from '../../../../i18n/ja';
 import { formatCount } from '../../../../lib/format';
-import styles from '../../Editor.module.css';
+import editorStyles from '../../Editor.module.css';
+import styles from '../ToolCapsule.module.css';
 import { BrushDetailPopover } from '../BrushDetailPopover';
 import { GradientStopPopover } from '../GradientStopPopover';
 import { useImageStore } from '../imageStore';
@@ -51,7 +52,7 @@ export function BrushGroup() {
       <span className={styles.sizeGroup}>
         <button
           type="button"
-          className={styles.iconButton}
+          className={editorStyles.iconButton}
           aria-label={t.withKey(t.smaller, '[')}
           title={t.withKey(t.smaller, '[')}
           disabled={size <= BRUSH_MIN}
@@ -68,7 +69,7 @@ export function BrushGroup() {
         />
         <button
           type="button"
-          className={styles.iconButton}
+          className={editorStyles.iconButton}
           aria-label={t.withKey(t.larger, ']')}
           title={t.withKey(t.larger, ']')}
           disabled={size >= BRUSH_MAX}
@@ -77,7 +78,7 @@ export function BrushGroup() {
           <PlusIcon size={14} strokeWidth={2} />
         </button>
       </span>
-      <label className={styles.switchLabel}>
+      <label className={editorStyles.switchLabel}>
         <Switch checked={pixelPerfect} onChange={tools.setPixelPerfect} />
         {t.pixelPerfect}
       </label>
@@ -365,7 +366,7 @@ export function ToneRetouchGroup({ tool }: { tool: 'dodge' | 'burn' }) {
         </label>
         <select
           id={rangeId}
-          className={styles.capSelect}
+          className={editorStyles.capSelect}
           value={range}
           onChange={(e) => tools.setDodgeBurnRange(e.target.value as ToneRange)}
         >
@@ -413,7 +414,7 @@ export function SpongeGroup() {
         </label>
         <select
           id={modeId}
-          className={styles.capSelect}
+          className={editorStyles.capSelect}
           value={mode}
           onChange={(e) => tools.setSpongeMode(e.target.value as SpongeMode)}
         >

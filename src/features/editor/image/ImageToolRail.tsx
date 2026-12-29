@@ -51,7 +51,7 @@ import { VectorPenIcon } from '../../../components/icons/VectorPenIcon';
 import { WarpIcon } from '../../../components/icons/WarpIcon';
 import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
-import styles from '../Editor.module.css';
+import styles from './ToolCapsule.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   canUseEraser,

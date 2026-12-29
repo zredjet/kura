@@ -30,7 +30,8 @@ import {
   unitDisplayName,
   unitSummary,
 } from './backboneUnits';
-import styles from './Editor.module.css';
+import editorStyles from './Editor.module.css';
+import styles from './OpsPanel.module.css';
 import {
   moveNode,
   moveNodeTo,
@@ -256,13 +257,13 @@ export function OpParamBody({
       {showBar && (
         <div className={styles.opBodyBar}>
           <span className={styles.opBodyBadges}>
-            {locked && <span className={styles.badge}>{t.layers.lockedBadge}</span>}
-            {disabled && <span className={styles.badge}>{t.disabledOp}</span>}
+            {locked && <span className={editorStyles.badge}>{t.layers.lockedBadge}</span>}
+            {disabled && <span className={editorStyles.badge}>{t.disabledOp}</span>}
           </span>
           {canReset && (
             <button
               type="button"
-              className={styles.resetBtn}
+              className={editorStyles.resetBtn}
               aria-label={t.resetOpLabel(name)}
               disabled={locked}
               onClick={() => {
@@ -276,7 +277,7 @@ export function OpParamBody({
         </div>
       )}
       {locked ? (
-        <fieldset disabled inert className={styles.lockedFieldset} aria-disabled="true">
+        <fieldset disabled inert className={editorStyles.lockedFieldset} aria-disabled="true">
           {body}
           {footer}
         </fieldset>
@@ -288,12 +289,12 @@ export function OpParamBody({
       )}
       {nodeNote}
       {nodeIssues.map((issue, i) => (
-        <p key={i} className={styles.paramIssue} role="alert">
+        <p key={i} className={editorStyles.paramIssue} role="alert">
           {issueText(issue)}
         </p>
       ))}
       {node.op !== 'paint.actions' && hasLaterPaint(doc, repId) && (
-        <p className={styles.note}>{t.laterPaint}</p>
+        <p className={editorStyles.note}>{t.laterPaint}</p>
       )}
     </>
   );
@@ -362,7 +363,7 @@ function OpInlineBody({
         {isDisabled && (
           <div className={styles.opBodyBar}>
             <span className={styles.opBodyBadges}>
-              <span className={styles.badge}>{t.disabledOp}</span>
+              <span className={editorStyles.badge}>{t.disabledOp}</span>
             </span>
           </div>
         )}
@@ -386,7 +387,7 @@ function OpInlineBody({
     <section className={styles.opBody} data-op-body="" aria-label={name} hidden={hidden}>
       {showMaskTabs && (
         <div
-          className={styles.segFull}
+          className={editorStyles.segFull}
           role="tablist"
           aria-label={t.selection.tabsLabel}
           data-key-owner="true"
@@ -426,7 +427,7 @@ function OpInlineBody({
           id={panelId}
           role="tabpanel"
           aria-labelledby={tab === 'mask' ? maskTabId : adjustTabId}
-          className={styles.opTabPanel}
+          className={editorStyles.opTabPanel}
         >
           {tabContent}
         </div>
@@ -576,7 +577,7 @@ function OpItem({
         <span data-op-nodrag="true" className={styles.opTools}>
           <button
             type="button"
-            className={styles.iconButton}
+            className={editorStyles.iconButton}
             aria-label={t.moveUp}
             title={t.moveUp}
             disabled={unit.index === 0}
@@ -586,7 +587,7 @@ function OpItem({
           </button>
           <button
             type="button"
-            className={styles.iconButton}
+            className={editorStyles.iconButton}
             aria-label={t.moveDown}
             title={t.moveDown}
             disabled={unit.index === count - 1}
@@ -596,7 +597,7 @@ function OpItem({
           </button>
           <button
             type="button"
-            className={styles.iconButton}
+            className={editorStyles.iconButton}
             aria-label={t.removeOp(name)}
             title={t.removeOp(name)}
             onClick={() => removeNode(unit.repId)}
@@ -849,7 +850,7 @@ function Warnings({ extraWarnings = [] }: { extraWarnings?: readonly string[] })
   if (warnings.length === 0 && extraWarnings.length === 0) return null;
   return (
     <section className={styles.warnings} aria-label={t.warnings}>
-      <h3 className={styles.paramsTitle}>{t.warnings}</h3>
+      <h3 className={editorStyles.paramsTitle}>{t.warnings}</h3>
       <ul className={styles.warningList}>
         {extraWarnings.map((text, i) => (
           <li key={`extra-${i}`} className={styles.warning}>
@@ -941,8 +942,8 @@ export function FormatOutputRow() {
     : null;
   return (
     <section className={styles.output} aria-labelledby={id}>
-      <div className={styles.paramRow}>
-        <span id={id} className={styles.paramLabel}>
+      <div className={editorStyles.paramRow}>
+        <span id={id} className={editorStyles.paramLabel}>
           {t.output}
         </span>
         <Select
@@ -956,14 +957,18 @@ export function FormatOutputRow() {
         />
       </div>
       {eff.forced && (
-        <p className={styles.note}>
+        <p className={editorStyles.note}>
           {t.outputUnwritable(formatName(sourceFormat), formatName(eff.format))}
         </p>
       )}
       {effRow && (
-        <p className={styles.note}>{formatUnavailableText(formatName(eff.format), effRow, kind)}</p>
+        <p className={editorStyles.note}>
+          {formatUnavailableText(formatName(eff.format), effRow, kind)}
+        </p>
       )}
-      {name && original && name !== original && <p className={styles.note}>{t.exportName(name)}</p>}
+      {name && original && name !== original && (
+        <p className={editorStyles.note}>{t.exportName(name)}</p>
+      )}
     </section>
   );
 }
@@ -1065,7 +1070,7 @@ export function OpsPanel({
         <fieldset
           disabled={mlBusy}
           inert={mlBusy || undefined}
-          className={styles.lockedFieldset}
+          className={editorStyles.lockedFieldset}
           aria-disabled={mlBusy || undefined}
         >
           <OpStack
@@ -1089,7 +1094,7 @@ export function OpsPanel({
         <fieldset
           disabled={mlBusy}
           inert={mlBusy || undefined}
-          className={styles.lockedFieldset}
+          className={editorStyles.lockedFieldset}
           aria-disabled={mlBusy || undefined}
         >
           {output ?? <FormatOutputRow />}

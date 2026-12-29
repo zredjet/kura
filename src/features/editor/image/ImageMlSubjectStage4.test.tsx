@@ -27,7 +27,6 @@ import {
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { markReplayed } from '../../../lib/keys';
 import appTokensRaw from '../../../styles/tokens.css?raw';
-import editorCssRaw from '../Editor.module.css?raw';
 import { handleEditorKey } from '../editorKeys';
 import { openEditor } from '../editorKinds';
 import { answerUnsaved, openSaveAs, requestExportPsd, requestSave } from '../editorSave';
@@ -1593,10 +1592,35 @@ describe('M26 段 4（E93）：L4 マスクタブ由来チップ・stale カー�
   });
 });
 
+const editorCssByPath = import.meta.glob<string>('/src/features/editor/**/*.module.css', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+const editorCssModules = Object.entries(editorCssByPath);
+const allEditorCssRaw = Object.values(editorCssByPath).join('\n');
+
 describe('M26 段 4 静的規約・L4 疎結合・用語・トークン整合ガード', () => {
-  it('Editor.module.css に .floatingEditor 子孫セレクタが 0 件である（L4 疎結合不変条件）', () => {
-    const matches = editorCssRaw.match(/\.floatingEditor\s+[^\s{,]/g) ?? [];
-    expect(matches).toEqual([]);
+  it('エディタ配下の全 CSS Modules に .floatingEditor 子孫セレクタが 0 件である（L4 疎結合不変条件）', () => {
+    const loadedPaths = editorCssModules.map(([path]) => path);
+    for (const expected of [
+      '/src/features/editor/Editor.module.css',
+      '/src/features/editor/OpsPanel.module.css',
+      '/src/features/editor/image/LayersPanel.module.css',
+      '/src/features/editor/image/Overlays.module.css',
+      '/src/features/editor/image/VectorTextPanes.module.css',
+      '/src/features/editor/image/ToolCapsule.module.css',
+    ]) {
+      expect(loadedPaths).toContain(expected);
+    }
+
+    const hasFloatingShell = editorCssModules.some(([, css]) => /\.floatingEditor\b/.test(css));
+    expect(hasFloatingShell).toBe(true);
+
+    const violations = editorCssModules.flatMap(([path, css]) =>
+      (css.match(/\.floatingEditor\s+[^\s{,]/g) ?? []).map((match) => `${path}: ${match}`),
+    );
+    expect(violations).toEqual([]);
   });
 
   it('src/styles/tokens.css と docs/design/tokens.css が 1 バイト単位で一致する', () => {
@@ -1646,39 +1670,48 @@ describe('M26 段 4 静的規約・L4 疎結合・用語・トークン整合ガ
   });
 
   it('Round-1 回帰（C1・C2・M1・M4・Minor 11）：.lockedFieldset は :disabled 限定、.stackActionsFieldset は全幅 flex、未定義トークン・生 2px・左レール接触・詳細度負けが 0 件', () => {
+    const overlaysCssRaw = editorCssByPath['/src/features/editor/image/Overlays.module.css'] ?? '';
+
     // C1: .lockedFieldset 自体に pointer-events: none や opacity がなく、:disabled ルール側に限定されている
-    const baseLockedMatch = editorCssRaw.match(/\.lockedFieldset\s*\{([^}]*)\}/);
+    const baseLockedMatch = allEditorCssRaw.match(/\.lockedFieldset\s*\{([^}]*)\}/);
     expect(baseLockedMatch).not.toBeNull();
     expect(baseLockedMatch![1]).not.toMatch(/pointer-events:\s*none/);
     expect(baseLockedMatch![1]).not.toMatch(/opacity:/);
-    const disabledLockedMatch = editorCssRaw.match(/\.lockedFieldset:disabled\s*\{([^}]*)\}/);
+    const disabledLockedMatch = allEditorCssRaw.match(/\.lockedFieldset:disabled\s*\{([^}]*)\}/);
     expect(disabledLockedMatch).not.toBeNull();
     expect(disabledLockedMatch![1]).toMatch(/pointer-events:\s*none/);
 
     // C2: .stackActionsFieldset が flex: 1; width: 100% を持つ
-    const stackFsMatch = editorCssRaw.match(/\.stackActionsFieldset\s*\{([^}]*)\}/);
+    const stackFsMatch = allEditorCssRaw.match(/\.stackActionsFieldset\s*\{([^}]*)\}/);
     expect(stackFsMatch).not.toBeNull();
     expect(stackFsMatch![1]).toMatch(/display:\s*flex/);
     expect(stackFsMatch![1]).toMatch(/flex:\s*1/);
     expect(stackFsMatch![1]).toMatch(/width:\s*100%/);
 
     // M1: 未定義トークン --weight-medium ゼロ＆.mlOriginChip/.staleIcon に生 2px ゼロ
-    expect(editorCssRaw).not.toContain('--weight-medium');
-    const originChipMatch = editorCssRaw.match(/\.mlOriginChip\s*\{([^}]*)\}/);
+    expect(allEditorCssRaw).not.toContain('--weight-medium');
+    const originChipMatch = allEditorCssRaw.match(/\.mlOriginChip\s*\{([^}]*)\}/);
+    expect(originChipMatch).not.toBeNull();
     expect(originChipMatch![1]).not.toContain('2px');
-    const staleIconMatch = editorCssRaw.match(/\.staleIcon\s*\{([^}]*)\}/);
+    const staleIconMatch = allEditorCssRaw.match(/\.staleIcon\s*\{([^}]*)\}/);
+    expect(staleIconMatch).not.toBeNull();
     expect(staleIconMatch![1]).not.toContain('2px');
 
-    // M4: .stageBannerStack / .stageToastWrap は left: 64px（.toolRail 56px + 8px 余白）＆狭窓 @media で [data-floating-open='true'] にも勝つ
-    const bannerStackMatch = editorCssRaw.match(/\.stageBannerStack\s*\{([^}]*)\}/);
+    // M4: .stageBannerStack / .stageToastWrap は left: 64px（.toolRail 56px + 8px 余白）＆同一モジュールの狭窓 @media で [data-floating-open='true'] にも勝つ
+    const bannerStackMatch = overlaysCssRaw.match(/\.stageBannerStack\s*\{([^}]*)\}/);
+    expect(bannerStackMatch).not.toBeNull();
     expect(bannerStackMatch![1]).toMatch(/left:\s*64px/);
-    const toastWrapMatch = editorCssRaw.match(/\.stageToastWrap\s*\{([^}]*)\}/);
+    const toastWrapMatch = overlaysCssRaw.match(/\.stageToastWrap\s*\{([^}]*)\}/);
+    expect(toastWrapMatch).not.toBeNull();
     expect(toastWrapMatch![1]).toMatch(/left:\s*64px/);
-    const narrowMedia = editorCssRaw.slice(editorCssRaw.lastIndexOf('@media (max-width: 1120px)'));
+    const narrowMediaIdx = overlaysCssRaw.lastIndexOf('@media (max-width: 1120px)');
+    expect(narrowMediaIdx).toBeGreaterThan(overlaysCssRaw.indexOf('.stageToastWrap'));
+    const narrowMedia = overlaysCssRaw.slice(narrowMediaIdx);
     expect(narrowMedia).toContain(".stageToastWrap[data-floating-open='true']");
 
     // Minor 11: .capsuleInlineFieldset に justify-content: inherit
-    const capFsMatch = editorCssRaw.match(/\.capsuleInlineFieldset\s*\{([^}]*)\}/);
+    const capFsMatch = allEditorCssRaw.match(/\.capsuleInlineFieldset\s*\{([^}]*)\}/);
+    expect(capFsMatch).not.toBeNull();
     expect(capFsMatch![1]).toMatch(/justify-content:\s*inherit/);
   });
 

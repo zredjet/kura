@@ -9,7 +9,8 @@ import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import { SOFT_BLEND_MODES, type SoftBlendMode } from '../../../lib/paint';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './ToolCapsule.module.css';
 import { NumberInput } from '../ParamFields';
 import { setCloneAlignedOption, useImageStore } from './imageStore';
 import {
@@ -60,14 +61,14 @@ function DetailSliderRow({
 }) {
   const id = useId();
   return (
-    <div className={styles.paramRow}>
-      <label htmlFor={id} className={styles.paramLabel}>
+    <div className={editorStyles.paramRow}>
+      <label htmlFor={id} className={editorStyles.paramLabel}>
         {label}
       </label>
-      <div className={styles.paramControls}>
+      <div className={editorStyles.paramControls}>
         <input
           type="range"
-          className={styles.paramSlider}
+          className={editorStyles.paramSlider}
           aria-label={label}
           min={min}
           max={max}
@@ -80,14 +81,14 @@ function DetailSliderRow({
         />
         <NumberInput
           id={id}
-          className={`${styles.number} ${styles.numberCompact}`}
+          className={`${editorStyles.number} ${editorStyles.numberCompact}`}
           value={value}
           min={min}
           max={max}
           onValue={onChange}
           onSeal={() => undefined}
         />
-        <span className={styles.paramUnit}>{unit}</span>
+        <span className={editorStyles.paramUnit}>{unit}</span>
       </div>
     </div>
   );
@@ -194,7 +195,7 @@ export function BrushDetailPopover({
       <button
         ref={btnRef}
         type="button"
-        className={`${styles.capBtn} ${styles.capBtnCompact}`}
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnCompact}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={title}
@@ -209,17 +210,17 @@ export function BrushDetailPopover({
         createPortal(
           <div
             ref={popRef}
-            className={styles.detailPopover}
+            className={editorStyles.detailPopover}
             data-popover="true"
             role="dialog"
             aria-label={title}
             style={{ left: pos.left, top: pos.top }}
           >
-            <div className={styles.detailHead}>
-              <h3 className={styles.popTitle}>{title}</h3>
+            <div className={editorStyles.detailHead}>
+              <h3 className={editorStyles.popTitle}>{title}</h3>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.brush.closeDetail}
                 onClick={() => closePopover(true)}
               >
@@ -228,8 +229,8 @@ export function BrushDetailPopover({
             </div>
             {isPixelEraser ? (
               <>
-                <div className={styles.refineSwitchRow}>
-                  <span className={styles.paramLabel}>{t.shape}</span>
+                <div className={editorStyles.refineSwitchRow}>
+                  <span className={editorStyles.paramLabel}>{t.shape}</span>
                   <Segmented
                     label={t.shape}
                     value={shape}
@@ -240,7 +241,7 @@ export function BrushDetailPopover({
                     onChange={tools.setShape}
                   />
                 </div>
-                <label className={styles.refineSwitchRow}>
+                <label className={editorStyles.refineSwitchRow}>
                   <span>{t.pixelPerfect}</span>
                   <Switch
                     checked={pixelPerfect}
@@ -251,7 +252,7 @@ export function BrushDetailPopover({
               </>
             ) : isGradient ? (
               <>
-                <label className={styles.refineSwitchRow}>
+                <label className={editorStyles.refineSwitchRow}>
                   <span>{t.brush.gradientDitherLabel}</span>
                   <Switch
                     checked={gradientDither}
@@ -259,13 +260,13 @@ export function BrushDetailPopover({
                     onChange={tools.setGradientDither}
                   />
                 </label>
-                <div className={styles.detailFieldCol}>
-                  <label htmlFor={blendId} className={styles.paramLabel}>
+                <div className={editorStyles.detailFieldCol}>
+                  <label htmlFor={blendId} className={editorStyles.paramLabel}>
                     {t.brush.blendModeDetail}
                   </label>
                   <select
                     id={blendId}
-                    className={styles.blendSelect}
+                    className={editorStyles.blendSelect}
                     value={blendValue}
                     onChange={(e) => onBlendChange(e.target.value as SoftBlendMode)}
                   >
@@ -281,7 +282,7 @@ export function BrushDetailPopover({
               <>
                 {tool === 'cloneStamp' && (
                   <>
-                    <label className={styles.refineSwitchRow}>
+                    <label className={editorStyles.refineSwitchRow}>
                       <span>{t.brush.cloneAlignedLabel}</span>
                       <Switch
                         checked={cloneAligned}
@@ -309,8 +310,8 @@ export function BrushDetailPopover({
                       : t.brush.sourceDetailUnset}
                   </p>
                 )}
-                <div className={styles.refineSwitchRow}>
-                  <span className={styles.paramLabel}>{t.shape}</span>
+                <div className={editorStyles.refineSwitchRow}>
+                  <span className={editorStyles.paramLabel}>{t.shape}</span>
                   <Segmented
                     label={t.shape}
                     value={softShape}
@@ -358,13 +359,13 @@ export function BrushDetailPopover({
                   onChange={tools.setSoftStabilizer}
                 />
                 {needBlend && (
-                  <div className={styles.detailFieldCol}>
-                    <label htmlFor={blendId} className={styles.paramLabel}>
+                  <div className={editorStyles.detailFieldCol}>
+                    <label htmlFor={blendId} className={editorStyles.paramLabel}>
                       {t.brush.blendModeDetail}
                     </label>
                     <select
                       id={blendId}
-                      className={styles.blendSelect}
+                      className={editorStyles.blendSelect}
                       value={blendValue}
                       onChange={(e) => onBlendChange(e.target.value as SoftBlendMode)}
                     >

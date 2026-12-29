@@ -1,6 +1,6 @@
 import { useEffect, useReducer } from 'react';
 
-import styles from '../Editor.module.css';
+import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import { cssColor } from './color';
 import { editorController, useImageStore } from './imageStore';

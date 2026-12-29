@@ -16,7 +16,8 @@ import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import { type GradientStop, sampleGradientStop16 } from '../../../lib/paint';
-import styles from '../Editor.module.css';
+import editorStyles from '../Editor.module.css';
+import styles from './ToolCapsule.module.css';
 import { NumberInput } from '../ParamFields';
 import { cssColor } from './color';
 import { isGrayFormat, targetPixelFormat, useImageStore } from './imageStore';
@@ -397,13 +398,13 @@ export function GradientStopPopover() {
             aria-label={t.brush.gradientPopoverTitle(formatCount(tracked.length))}
             style={{ left: pos.left, top: pos.top }}
           >
-            <div className={styles.detailHead}>
-              <h3 className={styles.popTitle}>
+            <div className={editorStyles.detailHead}>
+              <h3 className={editorStyles.popTitle}>
                 {t.brush.gradientPopoverTitle(formatCount(tracked.length))}
               </h3>
               <button
                 type="button"
-                className={styles.iconBtnSm}
+                className={editorStyles.iconBtnSm}
                 aria-label={t.brush.gradientClose}
                 onClick={() => closePopover(true)}
               >
@@ -451,7 +452,7 @@ export function GradientStopPopover() {
             {activeStop && (
               <>
                 <div className={styles.gradStopRow}>
-                  <label htmlFor={colorInputId} className={styles.paramLabel}>
+                  <label htmlFor={colorInputId} className={editorStyles.paramLabel}>
                     {t.brush.gradientStopColor}
                   </label>
                   <input
@@ -462,36 +463,36 @@ export function GradientStopPopover() {
                     value={rgbToHex6(activeStop.color)}
                     onChange={(e) => updateActiveColorHex(e.target.value)}
                   />
-                  <label htmlFor={posInputId} className={styles.paramLabel}>
+                  <label htmlFor={posInputId} className={editorStyles.paramLabel}>
                     {t.brush.gradientStopPos}
                   </label>
                   <NumberInput
                     id={posInputId}
-                    className={`${styles.number} ${styles.numberCompact}`}
+                    className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                     value={activePosPct}
                     min={0}
                     max={100}
                     onValue={updateActivePosPct}
                     onSeal={() => undefined}
                   />
-                  <span className={styles.paramUnit}>%</span>
+                  <span className={editorStyles.paramUnit}>%</span>
                   <button
                     type="button"
-                    className={`${styles.smallBtn} ${styles.smallBtnDanger}`}
+                    className={`${editorStyles.smallBtn} ${editorStyles.smallBtnDanger}`}
                     disabled={tracked.length <= GRADIENT_MIN_STOPS}
                     onClick={deleteActiveStop}
                   >
                     {t.brush.gradientDeleteStop}
                   </button>
                 </div>
-                <div className={styles.paramRow}>
-                  <label htmlFor={alphaInputId} className={styles.paramLabel}>
+                <div className={editorStyles.paramRow}>
+                  <label htmlFor={alphaInputId} className={editorStyles.paramLabel}>
                     {t.brush.gradientStopAlpha}
                   </label>
-                  <div className={styles.paramControls}>
+                  <div className={editorStyles.paramControls}>
                     <input
                       type="range"
-                      className={styles.paramSlider}
+                      className={editorStyles.paramSlider}
                       aria-label={t.brush.gradientStopAlpha}
                       min={0}
                       max={100}
@@ -504,14 +505,14 @@ export function GradientStopPopover() {
                     />
                     <NumberInput
                       id={alphaInputId}
-                      className={`${styles.number} ${styles.numberCompact}`}
+                      className={`${editorStyles.number} ${editorStyles.numberCompact}`}
                       value={activeAlphaPct}
                       min={0}
                       max={100}
                       onValue={updateActiveAlphaPct}
                       onSeal={() => undefined}
                     />
-                    <span className={styles.paramUnit}>%</span>
+                    <span className={editorStyles.paramUnit}>%</span>
                   </div>
                 </div>
               </>
@@ -519,7 +520,7 @@ export function GradientStopPopover() {
             <div className={styles.gradPresetRow}>
               <button
                 type="button"
-                className={styles.smallBtn}
+                className={editorStyles.smallBtn}
                 disabled={tracked.length >= GRADIENT_MAX_STOPS}
                 onClick={() => addStopAt(largestGapMidpoint(tracked))}
               >
@@ -527,28 +528,32 @@ export function GradientStopPopover() {
               </button>
               <button
                 type="button"
-                className={styles.smallBtn}
+                className={editorStyles.smallBtn}
                 onClick={() => applyPreset('fgTrans')}
               >
                 {t.brush.gradientPresets.fgTrans}
               </button>
-              <button type="button" className={styles.smallBtn} onClick={() => applyPreset('fgBw')}>
+              <button
+                type="button"
+                className={editorStyles.smallBtn}
+                onClick={() => applyPreset('fgBw')}
+              >
                 {t.brush.gradientPresets.fgBw}
               </button>
               <button
                 type="button"
-                className={styles.smallBtn}
+                className={editorStyles.smallBtn}
                 disabled={grayTarget}
                 title={grayTarget ? t.brush.grayChromaticGradientUnavailable : undefined}
                 onClick={() => applyPreset('rainbow')}
               >
                 {t.brush.gradientPresets.rainbow}
               </button>
-              <button type="button" className={styles.smallBtn} onClick={reverseStops}>
+              <button type="button" className={editorStyles.smallBtn} onClick={reverseStops}>
                 {t.brush.gradientReverse}
               </button>
             </div>
-            <p className={styles.note}>{t.brush.gradientHelp}</p>
+            <p className={editorStyles.note}>{t.brush.gradientHelp}</p>
           </div>,
           document.body,
         )}
