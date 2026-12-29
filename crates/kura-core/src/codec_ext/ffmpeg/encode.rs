@@ -10,6 +10,8 @@
 //!   4,096 フレームずつインターリーブした f32le を標準入力に書く。
 //! - 出力は作業フォルダの一時ファイル（シークできる出力でないと Xing/LAME のフレームが書かれず、gapless の長さが失われる）。
 //!   書いた大きさを 320 kbps の上限から決めた大きさで確かめてから `out` に写す。ID3・タグ・ループ点・マーカーは書かない。
+//!   FFmpeg 9.1 の不具合（MPEG-2/2.5 で `enc_delay` が 529 標本欠けて `47` になる。上流 `c31a781412` 導入・`b0b86104e1` で
+//!   修正済み）に当たる先頭の Xing/Info タグだけは、写す前に `enc_delay` と `tag_crc` を直す（正常な ffmpeg の出力は触らない）。
 //! - バイト列は同じ ffmpeg・同じ LAME・同じ設定なら同じ（`+bitexact`）だが、約束しない（`reproducible()` は偽）。
 
 use std::io::{Read, Write};
@@ -43,6 +45,18 @@ pub const MODES: &[&str] = &["cbr", "vbr"];
 pub const WRITE_FRAMES: usize = 4_096;
 /// 写すときの区切り（合間で中止を見る）。
 const COPY_CHUNK: usize = 1 << 20;
+/// 先頭の MPEG-2/2.5 フレームを確実に収める読み出し長（最大フレーム長 160 kbps @ 8 kHz + pad で 1,441 B）。
+const FIRST_FRAME_PEEK: usize = 2_048;
+/// MP3 Layer III デコーダの固有遅延（528 + 1 標本）。
+const MP3_DECODER_DELAY: u16 = 529;
+/// MPEG-2 / MPEG-2.5 Layer III の 1 フレームあたりの標本数。
+const MPEG2_FRAME_SAMPLES: u64 = 576;
+/// FFmpeg 9.1 の `mp3enc.c` が MPEG-2/2.5 で誤って書く `enc_delay`（`576 - 529`）。
+const FFMPEG91_BUGGY_DELAY: u16 = 47;
+/// Xing/Info（LAME/Lavf 拡張）の長さ（`Xing`/`Info` の先頭から `tag_crc` の終わりまで）。
+const XING_SIZE: usize = 156;
+/// FFmpeg `mp3enc.c` が常に立てる Xing フラグ（FRAMES | BYTES | TOC | VBR_SCALE）。
+const XING_ALL_FLAGS: u32 = 0x0000_000F;
 
 /// MPEG-1 のビットレート（kbps）。
 const MPEG1: [u32; 14] = [
@@ -77,6 +91,213 @@ pub fn max_output_bytes(frames: u64, rate: u32) -> u64 {
     u64::try_from(body)
         .unwrap_or(u64::MAX)
         .saturating_add(64 << 10)
+}
+
+/// CRC-16/ANSI-LE（反転多項式 `0xA001`、初期値 `0`）。LAME Info Tag および FFmpeg `mp3dec.c` の `ff_crcA001_update` と同じ。
+fn crc16_ansi_le(bytes: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in bytes {
+        crc ^= u16::from(b);
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xA001;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc
+}
+
+/// FFmpeg 9.1 の `mp3enc.c` 不具合（上流 `c31a781412` 導入・`b0b86104e1` 修正・`release/9.1` 未反映）で MPEG-2/2.5 の
+/// Xing/Info タグの `enc_delay` が本来の `576` ではなく `47`（529 標本不足）になった出力を検出し、先頭フレーム内で直す。
+///
+/// 以下のすべてを満たすときだけ書き換え、それ以外（正常な ffmpeg 9.0.2 / 修正済み 9.2・MPEG-1・偽 ffmpeg 等）は 1 バイトも
+/// 触らず `false` を返す：
+/// - `rate < 32_000` かつ `channels` が 1 または 2
+/// - 先頭 4 バイトが有効な MPEG-2 (`0b10`) / MPEG-2.5 (`0b00`) Layer III・CRC なし・`bitrate_idx` 1..=14・`rate` と
+///   `channels` が一致するフレームヘッダで、算出した `frame_size` が `xing_off + 156` 以上かつ `buf.len() >= frame_size`
+/// - `xing_off`（mono 13 / stereo 21）に `Xing` または `Info` があり、`flags == 0x0000_000F`（`+120` 固定オフセットの前提）、
+///   `+120..+124` が `Lavf`
+/// - `delay == 47` かつ `padding >= 529` かつ `tag_frames * 576 - 47 - padding == expected_frames + 529`
+///
+/// `tag_crc` の再計算方針：
+/// FFmpeg `mp3enc.c` は MPEG-1 stereo 前提の 190 バイト固定（`frame_size < 190` の小フレームでは 0 埋め 190 バイト）で
+/// CRC を書くため、MPEG-2/2.5 では `tag_crc` スロット（mono `167..169`・stereo `175..177`）が 190 バイトの内側にあり、
+/// ファイル先頭 190 バイトをそのまま読むと旧 `tag_crc` や小フレーム（`180B`/`182B`）時の第 2 フレームを巻き込む。
+/// ここでは LAME Info Tag 標準仕様かつ FFmpeg 自身のデコーダ `libavformat/mp3dec.c`（`ffprobe`）が検証する
+/// `&frame[..tag_crc_off]`（mono `167B`・stereo `175B`、常に第 1 フレーム内に閉じる）の `crc16_ansi_le` を書き込む。
+fn fix_ffmpeg91_xing_delay(buf: &mut [u8], rate: u32, channels: u16, expected_frames: u64) -> bool {
+    if rate >= 32_000 || (channels != 1 && channels != 2) || buf.len() < 4 {
+        return false;
+    }
+    let hdr = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    // 11bit sync
+    if (hdr >> 21) != 0x7FF {
+        return false;
+    }
+    let ver_id = (hdr >> 19) & 0x3;
+    // MPEG-2 (0b10) または MPEG-2.5 (0b00) のみ
+    let rates: [u32; 3] = match ver_id {
+        0b10 => [22_050, 24_000, 16_000],
+        0b00 => [11_025, 12_000, 8_000],
+        _ => return false,
+    };
+    // Layer III (0b01) かつ CRC なし (protection_bit == 1)
+    if ((hdr >> 17) & 0x3) != 0b01 || ((hdr >> 16) & 0x1) != 1 {
+        return false;
+    }
+    let bitrate_idx = ((hdr >> 12) & 0xF) as usize;
+    if !(1..=14).contains(&bitrate_idx) {
+        return false;
+    }
+    let sr_idx = ((hdr >> 10) & 0x3) as usize;
+    if sr_idx >= rates.len() {
+        return false;
+    }
+    let hdr_rate = rates[sr_idx];
+    if hdr_rate != rate {
+        return false;
+    }
+    let pad_bit = ((hdr >> 9) & 0x1) as usize;
+    let mode = (hdr >> 6) & 0x3;
+    let mono = mode == 0b11;
+    if mono != (channels == 1) {
+        return false;
+    }
+    let kbps = MPEG2[bitrate_idx - 1] as usize;
+    let frame_size = (72_000 * kbps) / (hdr_rate as usize) + pad_bit;
+    let xing_off = 4 + if mono { 9 } else { 17 };
+    if frame_size < xing_off + XING_SIZE || buf.len() < frame_size {
+        return false;
+    }
+    // これ以降は先頭 1 フレームのスライスだけに閉じ込め、第 2 フレーム以降へ絶対に触れない
+    let frame = &mut buf[..frame_size];
+    let magic = &frame[xing_off..xing_off + 4];
+    if magic != b"Xing" && magic != b"Info" {
+        return false;
+    }
+    let flags = u32::from_be_bytes([
+        frame[xing_off + 4],
+        frame[xing_off + 5],
+        frame[xing_off + 6],
+        frame[xing_off + 7],
+    ]);
+    if flags != XING_ALL_FLAGS {
+        return false;
+    }
+    if &frame[xing_off + 120..xing_off + 124] != b"Lavf" {
+        return false;
+    }
+    let tag_frames = u32::from_be_bytes([
+        frame[xing_off + 8],
+        frame[xing_off + 9],
+        frame[xing_off + 10],
+        frame[xing_off + 11],
+    ]);
+    let d_off = xing_off + 141;
+    let delay = (u16::from(frame[d_off]) << 4) | u16::from(frame[d_off + 1] >> 4);
+    let padding = (u16::from(frame[d_off + 1] & 0x0F) << 8) | u16::from(frame[d_off + 2]);
+    if delay != FFMPEG91_BUGGY_DELAY || padding < MP3_DECODER_DELAY {
+        return false;
+    }
+    let Some(total_raw) = u64::from(tag_frames).checked_mul(MPEG2_FRAME_SAMPLES) else {
+        return false;
+    };
+    let Some(decoded_len) = total_raw
+        .checked_sub(u64::from(delay))
+        .and_then(|v| v.checked_sub(u64::from(padding)))
+    else {
+        return false;
+    };
+    let Some(buggy_expected) = expected_frames.checked_add(u64::from(MP3_DECODER_DELAY)) else {
+        return false;
+    };
+    if decoded_len != buggy_expected {
+        return false;
+    }
+    let Some(fixed_delay) = delay
+        .checked_add(MP3_DECODER_DELAY)
+        .filter(|&d| d < (1 << 12))
+    else {
+        return false;
+    };
+    frame[d_off] = (fixed_delay >> 4) as u8;
+    frame[d_off + 1] = (((fixed_delay & 0x0F) as u8) << 4) | ((padding >> 8) as u8);
+    frame[d_off + 2] = (padding & 0xFF) as u8;
+    let tag_crc_off = xing_off + XING_SIZE - 2;
+    let crc = crc16_ansi_le(&frame[..tag_crc_off]);
+    frame[tag_crc_off..tag_crc_off + 2].copy_from_slice(&crc.to_be_bytes());
+    true
+}
+
+/// 一時ファイルから `out` へ写す。先頭ブロックは short-read されても先頭フレーム全体がそろう長さ（最大
+/// [`FIRST_FRAME_PEEK`]、または EOF）まで読んでから [`fix_ffmpeg91_xing_delay`] を当て、長さと中止を見張る。
+fn copy_mp3_output(
+    src: &mut dyn Read,
+    out: &mut dyn Write,
+    len: u64,
+    rate: u32,
+    channels: u16,
+    expected_frames: u64,
+    mon: &dyn Monitor,
+) -> Result<u64, EngineError> {
+    let mut buf = vec![0u8; COPY_CHUNK];
+    let want_head = usize::try_from(len.min(FIRST_FRAME_PEEK as u64)).unwrap_or(FIRST_FRAME_PEEK);
+    let mut filled = 0usize;
+    while filled < want_head {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let n = match src.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        filled += n;
+        if (filled as u64) > len {
+            return Err(io_error(
+                ID,
+                Stage::Encode,
+                "出力の大きさが途中で変わりました",
+            ));
+        }
+    }
+    let mut copied = 0u64;
+    if filled > 0 {
+        fix_ffmpeg91_xing_delay(&mut buf[..filled], rate, channels, expected_frames);
+        out.write_all(&buf[..filled])?;
+        copied = filled as u64;
+    }
+    loop {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let n = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        copied = copied.saturating_add(n as u64);
+        if copied > len {
+            return Err(io_error(
+                ID,
+                Stage::Encode,
+                "出力の大きさが途中で変わりました",
+            ));
+        }
+        out.write_all(&buf[..n])?;
+    }
+    if copied != len {
+        return Err(io_error(
+            ID,
+            Stage::Encode,
+            "出力の大きさが途中で変わりました",
+        ));
+    }
+    Ok(copied)
 }
 
 /// 既定のビットレート：192 が選べればそれ、なければ 192 以下で最大のもの、それもなければ最小のもの。
@@ -378,36 +599,7 @@ impl Encoder for Mp3FfmpegEncoder {
             ));
         }
         let mut f = std::fs::File::open(tmp.path())?;
-        let mut buf = vec![0u8; COPY_CHUNK];
-        let mut copied = 0u64;
-        loop {
-            if mon.canceled() {
-                return Err(EngineError::Canceled);
-            }
-            let n = match f.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
-            };
-            copied += n as u64;
-            if copied > len {
-                return Err(io_error(
-                    ID,
-                    Stage::Encode,
-                    "出力の大きさが途中で変わりました",
-                ));
-            }
-            out.write_all(&buf[..n])?;
-        }
-        if copied != len {
-            return Err(io_error(
-                ID,
-                Stage::Encode,
-                "出力の大きさが途中で変わりました",
-            ));
-        }
-        Ok(copied)
+        copy_mp3_output(&mut f, out, len, rate, channels, total, mon)
     }
 }
 
@@ -810,6 +1002,443 @@ mod tests {
         assert_eq!(max_output_bytes(0, 44_100), 65_536);
         assert_eq!(max_output_bytes(1, 0), 0);
         assert!(max_output_bytes(u64::MAX, 8_000) == u64::MAX);
+        // MPEG-2 / MPEG-2.5 Layer III の最大フレーム長（160 kbps @ 8 kHz + pad = 1,441 B）が収まる
+        const MAX_MPEG2_FRAME: usize = 72_000 * 160 / 8_000 + 1;
+        const { assert!(MAX_MPEG2_FRAME == 1_441 && MAX_MPEG2_FRAME <= FIRST_FRAME_PEEK) };
+        const { assert!(FIRST_FRAME_PEEK < COPY_CHUNK) };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn synth_mpeg2_xing(
+        ver_id: u32,
+        bitrate_idx: u32,
+        sr_idx: u32,
+        pad_bit: u32,
+        mono: bool,
+        magic: &[u8; 4],
+        flags: u32,
+        tag_frames: u32,
+        encoder: &[u8; 9],
+        delay: u16,
+        padding: u16,
+        trailing: &[u8],
+    ) -> (Vec<u8>, usize, usize) {
+        let rate = match ver_id {
+            0b10 => [22_050, 24_000, 16_000][sr_idx as usize],
+            0b00 => [11_025, 12_000, 8_000][sr_idx as usize],
+            _ => 44_100,
+        };
+        let kbps = if ver_id == 0b11 {
+            MPEG1[(bitrate_idx - 1) as usize] as usize
+        } else {
+            MPEG2[(bitrate_idx - 1) as usize] as usize
+        };
+        let factor = if ver_id == 0b11 { 144_000 } else { 72_000 };
+        let frame_size = (factor * kbps) / (rate as usize) + pad_bit as usize;
+        let xing_off = if ver_id == 0b11 {
+            4 + if mono { 17 } else { 32 }
+        } else {
+            4 + if mono { 9 } else { 17 }
+        };
+        let mode: u32 = if mono { 0b11 } else { 0b01 };
+        let hdr: u32 = (0x7FF << 21)
+            | (ver_id << 19)
+            | (0b01 << 17)
+            | (1 << 16)
+            | (bitrate_idx << 12)
+            | (sr_idx << 10)
+            | (pad_bit << 9)
+            | (mode << 6);
+        let mut buf = vec![0u8; frame_size + trailing.len()];
+        buf[..4].copy_from_slice(&hdr.to_be_bytes());
+        buf[xing_off..xing_off + 4].copy_from_slice(magic);
+        buf[xing_off + 4..xing_off + 8].copy_from_slice(&flags.to_be_bytes());
+        buf[xing_off + 8..xing_off + 12].copy_from_slice(&tag_frames.to_be_bytes());
+        buf[xing_off + 120..xing_off + 129].copy_from_slice(encoder);
+        let d_off = xing_off + 141;
+        buf[d_off] = (delay >> 4) as u8;
+        buf[d_off + 1] = (((delay & 0x0F) as u8) << 4) | ((padding >> 8) as u8);
+        buf[d_off + 2] = (padding & 0xFF) as u8;
+        // 意図的に非ゼロの旧 tag_crc を入れておき、再計算が旧値を巻き込まないことも確かめる
+        let crc_off = xing_off + XING_SIZE - 2;
+        buf[crc_off..crc_off + 2].copy_from_slice(&0xDEADu16.to_be_bytes());
+        buf[frame_size..].copy_from_slice(trailing);
+        (buf, frame_size, xing_off)
+    }
+
+    fn read_delay_padding(buf: &[u8], xing_off: usize) -> (u16, u16) {
+        let d_off = xing_off + 141;
+        let delay = (u16::from(buf[d_off]) << 4) | u16::from(buf[d_off + 1] >> 4);
+        let padding = (u16::from(buf[d_off + 1] & 0x0F) << 8) | u16::from(buf[d_off + 2]);
+        (delay, padding)
+    }
+
+    /// FFmpeg 9.1 の MPEG-2 / MPEG-2.5 の Xing/Info 修復：CBR の大きいフレームだけでなく、`frame_size < 190` の
+    /// VBR 小フレーム（182B・180B）でも第 2 フレームや旧 `tag_crc` を一切巻き込まずに `delay` と `tag_crc` を直し、
+    /// 2 回目はべき等に無変更。
+    #[test]
+    fn fixes_ffmpeg91_mpeg2_xing_delay_and_preserves_second_frame() {
+        let frame2: Vec<u8> = (0..256u16).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
+        let cases = [
+            // (ver_id, bitrate_idx, sr_idx, pad, rate, ch, magic, want_fsize)
+            (0b10, 14, 0, 0, 22_050, 1u16, *b"Info", 522usize), // 22050 1ch 160k CBR
+            (0b10, 14, 0, 0, 22_050, 2, *b"Info", 522),         // 22050 2ch 160k CBR
+            (0b10, 7, 0, 0, 22_050, 1, *b"Xing", 182),          // 22050 1ch 56k VBR (<190B)
+            (0b10, 7, 0, 0, 22_050, 2, *b"Xing", 182),          // 22050 2ch 56k VBR (<190B)
+            (0b10, 5, 2, 0, 16_000, 1, *b"Xing", 180),          // 16000 1ch 40k VBR (<190B)
+            (0b10, 5, 2, 0, 16_000, 2, *b"Xing", 180),          // 16000 2ch 40k VBR (<190B)
+            (0b00, 8, 2, 0, 8_000, 1, *b"Info", 576),           // 8000 1ch 64k MPEG-2.5
+            (0b00, 8, 0, 1, 11_025, 2, *b"Info", 418),          // 11025 2ch 64k + pad MPEG-2.5
+        ];
+        for (ver, br, sr, pad, rate, ch, magic, want_fsize) in cases {
+            // 20 * 576 - 47 - 944 = 10_529 = 10_000 + 529
+            let (mut buf, fsize, xing_off) = synth_mpeg2_xing(
+                ver,
+                br,
+                sr,
+                pad,
+                ch == 1,
+                &magic,
+                XING_ALL_FLAGS,
+                20,
+                b"Lavf lame",
+                47,
+                944,
+                &frame2,
+            );
+            assert_eq!(fsize, want_fsize, "{rate} {ch}");
+            assert!(
+                fix_ffmpeg91_xing_delay(&mut buf, rate, ch, 10_000),
+                "{rate} {ch}"
+            );
+            assert_eq!(read_delay_padding(&buf, xing_off), (576, 944));
+            let crc_off = xing_off + XING_SIZE - 2;
+            let got_crc = u16::from_be_bytes([buf[crc_off], buf[crc_off + 1]]);
+            assert_eq!(got_crc, crc16_ansi_le(&buf[..crc_off]), "{rate} {ch}");
+            // 第 2 フレーム以降が 1 バイトも変わっていない
+            assert_eq!(&buf[fsize..], frame2.as_slice(), "{rate} {ch}");
+            // 2 回目は no-op（べき等）
+            let snapshot = buf.clone();
+            assert!(!fix_ffmpeg91_xing_delay(&mut buf, rate, ch, 10_000));
+            assert_eq!(buf, snapshot);
+        }
+    }
+
+    /// 正常な ffmpeg の出力・MPEG-1・不正なヘッダ・非 Lavf・flags 不一致・padding < 529・切り詰め・あふれでは
+    /// 1 バイトも書き換えず安全に `false` を返す。
+    #[test]
+    fn ffmpeg91_xing_fix_leaves_valid_and_unmatched_inputs_untouched() {
+        let base = |delay, padding, flags, enc: &[u8; 9], tag_frames| {
+            synth_mpeg2_xing(
+                0b10, 7, 0, 0, true, b"Xing", flags, tag_frames, enc, delay, padding, b"FRAME2",
+            )
+            .0
+        };
+        let mut cases: Vec<(&str, Vec<u8>, u32, u16, u64)> = vec![
+            (
+                "normal delay 576",
+                base(576, 944, XING_ALL_FLAGS, b"Lavf lame", 20),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "mpeg1 44100",
+                synth_mpeg2_xing(
+                    0b11,
+                    11,
+                    0,
+                    0,
+                    true,
+                    b"Info",
+                    XING_ALL_FLAGS,
+                    10,
+                    b"Lavf lame",
+                    47,
+                    944,
+                    b"F2",
+                )
+                .0,
+                44_100,
+                1,
+                10_000,
+            ),
+            (
+                "flags 0x01",
+                base(47, 944, 0x01, b"Lavf lame", 20),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "flags 0x07",
+                base(47, 944, 0x07, b"Lavf lame", 20),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "flags 0x1f",
+                base(47, 944, 0x1F, b"Lavf lame", 20),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "non-Lavf LAME",
+                base(47, 944, XING_ALL_FLAGS, b"LAME3.100", 20),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "non-Lavf Lavc",
+                base(47, 944, XING_ALL_FLAGS, b"Lavc63.24", 20),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "padding 528 < 529",
+                base(47, 528, XING_ALL_FLAGS, b"Lavf lame", 20),
+                22_050,
+                1,
+                20 * 576 - 47 - 528 - 529,
+            ),
+            (
+                "padding 0",
+                base(47, 0, XING_ALL_FLAGS, b"Lavf lame", 20),
+                22_050,
+                1,
+                20 * 576 - 47 - 529,
+            ),
+            (
+                "length mismatch",
+                base(47, 944, XING_ALL_FLAGS, b"Lavf lame", 20),
+                22_050,
+                1,
+                10_001,
+            ),
+            (
+                "rate mismatch",
+                base(47, 944, XING_ALL_FLAGS, b"Lavf lame", 20),
+                24_000,
+                1,
+                10_000,
+            ),
+            (
+                "channel mismatch",
+                base(47, 944, XING_ALL_FLAGS, b"Lavf lame", 20),
+                22_050,
+                2,
+                10_000,
+            ),
+            ("empty", Vec::new(), 22_050, 1, 10_000),
+            ("too short 3B", vec![0xFF, 0xF3, 0x70], 22_050, 1, 10_000),
+            (
+                "truncated frame_size - 1",
+                base(47, 944, XING_ALL_FLAGS, b"Lavf lame", 20)[..181].to_vec(),
+                22_050,
+                1,
+                10_000,
+            ),
+            (
+                "overflow expected_frames",
+                base(47, 944, XING_ALL_FLAGS, b"Lavf lame", u32::MAX),
+                22_050,
+                1,
+                u64::MAX,
+            ),
+            (
+                "fake cksum output",
+                b"123456789 4096\n".to_vec(),
+                22_050,
+                1,
+                10_000,
+            ),
+        ];
+        // ヘッダの異常（CRC あり・Layer II・free format・bad bitrate）
+        for (name, mask_clear, mask_set) in [
+            ("with CRC", 1u32 << 16, 0u32),
+            ("layer II", 0b11 << 17, 0b10 << 17),
+            ("free format bitrate 0", 0xF << 12, 0),
+            ("bad bitrate 15", 0xF << 12, 0xF << 12),
+            ("reserved sr_idx 3", 0b11 << 10, 0b11 << 10),
+        ] {
+            let mut b = base(47, 944, XING_ALL_FLAGS, b"Lavf lame", 20);
+            let h = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) & !mask_clear) | mask_set;
+            b[..4].copy_from_slice(&h.to_be_bytes());
+            cases.push((name, b, 22_050, 1, 10_000));
+        }
+        for (name, mut buf, rate, ch, expected) in cases {
+            let before = buf.clone();
+            assert!(
+                !fix_ffmpeg91_xing_delay(&mut buf, rate, ch, expected),
+                "{name}"
+            );
+            assert_eq!(buf, before, "{name}");
+        }
+    }
+
+    /// `copy_mp3_output` は 1 バイトずつ・7 バイトずつ・`Interrupted` を挟む short-read でも先頭フレームを
+    /// 確実に集めて Xing 修復し、第 2 フレーム以降を保ったまま写す。長さの食い違い・中止も検出する。
+    #[test]
+    fn copy_mp3_output_handles_short_reads_and_fixes_xing() {
+        struct ShortReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            step: usize,
+            calls: usize,
+        }
+        impl Read for ShortReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                if self.calls.is_multiple_of(5) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "interrupted",
+                    ));
+                }
+                let rem = self.data.len() - self.pos;
+                if rem == 0 {
+                    return Ok(0);
+                }
+                let n = rem.min(self.step).min(buf.len());
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let big_tail: Vec<u8> = (0..3_000u32).map(|i| ((i * 19 + 7) & 0xFF) as u8).collect();
+        for (br, step, tail) in [
+            (7u32, 1usize, &big_tail[..64]), // fsize=182, 1B ずつ
+            (7, 7, &big_tail[..]),           // fsize=182, 7B ずつ + >2048B
+            (14, 13, &big_tail[..]),         // fsize=522, 13B ずつ + >2048B
+        ] {
+            let (raw, fsize, xing_off) = synth_mpeg2_xing(
+                0b10,
+                br,
+                0,
+                0,
+                true,
+                b"Xing",
+                XING_ALL_FLAGS,
+                20,
+                b"Lavf lame",
+                47,
+                944,
+                tail,
+            );
+            let mut want = raw.clone();
+            assert!(fix_ffmpeg91_xing_delay(&mut want, 22_050, 1, 10_000));
+            let mut r = ShortReader {
+                data: &raw,
+                pos: 0,
+                step,
+                calls: 0,
+            };
+            let mut out = Vec::new();
+            let copied = copy_mp3_output(
+                &mut r,
+                &mut out,
+                raw.len() as u64,
+                22_050,
+                1,
+                10_000,
+                &NoMonitor,
+            )
+            .unwrap();
+            assert_eq!(copied, raw.len() as u64);
+            assert_eq!(out, want);
+            assert_eq!(read_delay_padding(&out, xing_off), (576, 944));
+            assert_eq!(&out[fsize..], tail);
+        }
+        // 長さが想定より短い・長いとエラー
+        let data = vec![0u8; 50];
+        let mut out = Vec::new();
+        assert!(matches!(
+            copy_mp3_output(
+                &mut Cursor::new(&data),
+                &mut out,
+                60,
+                22_050,
+                1,
+                10_000,
+                &NoMonitor
+            ),
+            Err(EngineError::Encode { .. })
+        ));
+        let mut out = Vec::new();
+        assert!(matches!(
+            copy_mp3_output(
+                &mut Cursor::new(&data),
+                &mut out,
+                40,
+                22_050,
+                1,
+                10_000,
+                &NoMonitor
+            ),
+            Err(EngineError::Encode { .. })
+        ));
+        // 中止
+        struct Canceled;
+        impl Monitor for Canceled {
+            fn canceled(&self) -> bool {
+                true
+            }
+        }
+        let mut out = Vec::new();
+        assert!(matches!(
+            copy_mp3_output(
+                &mut Cursor::new(&data),
+                &mut out,
+                50,
+                22_050,
+                1,
+                10_000,
+                &Canceled
+            ),
+            Err(EngineError::Canceled)
+        ));
+    }
+
+    /// 偽の ffmpeg が FFmpeg 9.1 相当の `delay = 47` の小フレーム（182B）付き MP3 を一時ファイルへ書いたとき、
+    /// `Mp3FfmpegEncoder::encode` の通し経路で `delay = 576` と `tag_crc` が修復され、第 2 フレーム以降が保たれる。
+    #[test]
+    fn fake_ffmpeg91_encode_path_repairs_xing_delay() {
+        let frame2: Vec<u8> = (0..128u8)
+            .map(|i| i.wrapping_mul(17).wrapping_add(5))
+            .collect();
+        let (broken, fsize, xing_off) = synth_mpeg2_xing(
+            0b10,
+            7,
+            0,
+            0,
+            true,
+            b"Xing",
+            XING_ALL_FLAGS,
+            20,
+            b"Lavf lame",
+            47,
+            944,
+            &frame2,
+        );
+        assert_eq!(fsize, 182);
+        let t = fake("cat > /dev/null; cp \"$(dirname \"$0\")/buggy.mp3\" \"$out\"");
+        std::fs::write(t.path("buggy.mp3"), &broken).unwrap();
+        let set = set_with(&t.codecs());
+        let v = audio_value(22_050, vec![vec![0.0; 10_000]]);
+        let (got, _) = set
+            .encode_bytes(&v, "mp3", &json!({ "mode": "vbr" }), &NoMonitor)
+            .unwrap();
+        assert_eq!(got.len(), broken.len());
+        assert_eq!(read_delay_padding(&got, xing_off), (576, 944));
+        let crc_off = xing_off + XING_SIZE - 2;
+        let got_crc = u16::from_be_bytes([got[crc_off], got[crc_off + 1]]);
+        assert_eq!(got_crc, crc16_ansi_le(&got[..crc_off]));
+        assert_eq!(&got[fsize..], frame2.as_slice());
     }
 
     // ---- 実物の ffmpeg（あるときだけ） ----
@@ -882,6 +1511,93 @@ mod tests {
         let (a, _) = set.encode_bytes(&v, "mp3", &json!({}), &NoMonitor).unwrap();
         let (b, _) = set.encode_bytes(&v, "mp3", &json!({}), &NoMonitor).unwrap();
         assert_eq!(a, b);
+    }
+
+    /// 実物の ffmpeg（9.0.2 でも 9.1 でも）：MPEG-2 / MPEG-2.5 の CBR・VBR（180B・182B の小フレームを含む）で、
+    /// FFmpeg 9.1 の不具合と同じ `delay = 47` へ壊した実 MP3 を `nanomp3` で読むと `10,529` 標本になること、
+    /// `fix_ffmpeg91_xing_delay` で直すと第 2 フレーム以降を変えずに `nanomp3` でちょうど `10,000` 標本かつ
+    /// 元のデコード波形とビット一致に戻り、`ffprobe`（`mp3dec.c`）の `tag_crc` 検証も通ることを確かめる。
+    #[test]
+    fn real_ffmpeg_mp3_simulates_ffmpeg91_bug_and_round_trips_exact_length() {
+        let Some((codecs, dir)) = real() else {
+            return;
+        };
+        let (_, ffprobe) = real_tools().unwrap();
+        let set = set_with(&codecs);
+        let frames = 10_000usize;
+        for (i, (rate, ch, opts, expect_small_frame)) in [
+            (22_050u32, 1usize, json!({}), false),       // fsize=522
+            (22_050, 1, json!({ "mode": "vbr" }), true), // fsize=182 (<190B)
+            (22_050, 2, json!({ "mode": "vbr" }), true), // fsize=182 (<190B)
+            (16_000, 1, json!({ "mode": "vbr" }), true), // fsize=180 (<190B)
+            (8_000, 2, json!({}), false),                // MPEG-2.5 fsize=576
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let v = audio_value(rate, noise(ch, frames, rate + ch as u32));
+            let (good, _) = set.encode_bytes(&v, "mp3", &opts, &NoMonitor).unwrap();
+            let (r0, c0, f0, good_planes) = read_back(&good);
+            assert_eq!((r0, c0, f0), (rate, ch, frames), "{rate} {ch} {opts}");
+
+            // 実 MP3 の先頭フレーム長と Xing 位置を確かめ、FFmpeg 9.1 と同じく delay = 47 に書き換える
+            let hdr = u32::from_be_bytes([good[0], good[1], good[2], good[3]]);
+            let kbps = MPEG2[(((hdr >> 12) & 0xF) - 1) as usize] as usize;
+            let pad = ((hdr >> 9) & 1) as usize;
+            let fsize = (72_000 * kbps) / (rate as usize) + pad;
+            if expect_small_frame {
+                assert!(fsize < 190, "{rate} {ch} {opts}: fsize={fsize}");
+            }
+            let xing_off = 4 + if ch == 1 { 9 } else { 17 };
+            let (orig_delay, orig_padding) = read_delay_padding(&good, xing_off);
+            assert_eq!(orig_delay, 576, "{rate} {ch} {opts}");
+            assert!(orig_padding >= MP3_DECODER_DELAY, "{rate} {ch} {opts}");
+
+            let mut broken = good.clone();
+            let d_off = xing_off + 141;
+            broken[d_off] = (FFMPEG91_BUGGY_DELAY >> 4) as u8;
+            broken[d_off + 1] =
+                (((FFMPEG91_BUGGY_DELAY & 0x0F) as u8) << 4) | ((orig_padding >> 8) as u8);
+            broken[d_off + 2] = (orig_padding & 0xFF) as u8;
+            // 壊れた状態では nanomp3 がちょうど +529 標本多く読む
+            assert_eq!(read_back(&broken).2, frames + 529, "{rate} {ch} {opts}");
+
+            // 修復すると第 2 フレーム以降を一切変えずにちょうど 10,000 標本・同一 PCM に戻る
+            let mut fixed = broken.clone();
+            assert!(
+                fix_ffmpeg91_xing_delay(&mut fixed, rate, ch as u16, frames as u64),
+                "{rate} {ch} {opts}"
+            );
+            assert_eq!(&fixed[fsize..], &good[fsize..], "{rate} {ch} {opts}");
+            let crc_off = xing_off + XING_SIZE - 2;
+            let got_crc = u16::from_be_bytes([fixed[crc_off], fixed[crc_off + 1]]);
+            assert_eq!(got_crc, crc16_ansi_le(&fixed[..crc_off]));
+            let (r1, c1, f1, fixed_planes) = read_back(&fixed);
+            assert_eq!((r1, c1, f1), (rate, ch, frames), "{rate} {ch} {opts}");
+            assert_eq!(fixed_planes, good_planes, "{rate} {ch} {opts}");
+
+            // ffprobe（mp3dec.c）が tag_crc を検証して `encoder` タグ（"Lavf lame"）を認識する
+            let p = dir.path().join(format!("fixed-{i}-{rate}-{ch}.mp3"));
+            std::fs::write(&p, &fixed).unwrap();
+            let out = std::process::Command::new(&ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream_tags=encoder",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(&p)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{rate} {ch} {opts}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "Lavf lame",
+                "{rate} {ch} {opts}"
+            );
+        }
     }
 
     /// 実物の ffmpeg：読み直した値は元に近い（gapless で位置がそろう）。NaN・∞・f32::MAX を含んでも LAME が止まらない。
