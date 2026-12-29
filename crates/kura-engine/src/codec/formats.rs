@@ -88,6 +88,7 @@ pub struct FormatDesc {
 const IMG: &[ValueKind] = &[ValueKind::Image];
 const IMG_ANIM: &[ValueKind] = &[ValueKind::Image, ValueKind::Frames];
 const AUD: &[ValueKind] = &[ValueKind::Audio];
+const FONT: &[ValueKind] = &[ValueKind::Font];
 
 /// すべての形式。
 pub const FORMATS: &[FormatDesc] = &[
@@ -375,7 +376,7 @@ pub const FORMATS: &[FormatDesc] = &[
         exts: &["ttf"],
         mime: "font/ttf",
         item_kind: ItemKind::Font,
-        decodes_to: &[],
+        decodes_to: FONT,
         caps: NONE,
     },
     FormatDesc {
@@ -383,7 +384,7 @@ pub const FORMATS: &[FormatDesc] = &[
         exts: &["otf"],
         mime: "font/otf",
         item_kind: ItemKind::Font,
-        decodes_to: &[],
+        decodes_to: FONT,
         caps: NONE,
     },
     // TrueType・OpenType のコレクション（複数の書体を 1 つのファイルに持つ）
@@ -392,7 +393,7 @@ pub const FORMATS: &[FormatDesc] = &[
         exts: &["ttc"],
         mime: "font/collection",
         item_kind: ItemKind::Font,
-        decodes_to: &[],
+        decodes_to: FONT,
         caps: NONE,
     },
     FormatDesc {
@@ -400,7 +401,7 @@ pub const FORMATS: &[FormatDesc] = &[
         exts: &["woff"],
         mime: "font/woff",
         item_kind: ItemKind::Font,
-        decodes_to: &[],
+        decodes_to: FONT,
         caps: NONE,
     },
     FormatDesc {
@@ -504,9 +505,9 @@ mod tests {
         assert!(format_by_ext("txt").is_none());
     }
 
-    /// フォント・3D の行は取り込みと配信のためだけにあり、値に読まない（編集しない。デコーダを付けない）。
+    /// フォントのうち ttf/otf/ttc/woff は `ValueKind::Font` として読み込み（M25 段 1）、woff2 と 3D モデルは値に読まない。
     #[test]
-    fn font_and_model_rows_decode_to_nothing() {
+    fn font_and_model_rows_decode_to_expected_kinds() {
         let rows: Vec<(&str, ItemKind)> = FORMATS
             .iter()
             .filter(|f| matches!(f.item_kind, ItemKind::Font | ItemKind::Model))
@@ -523,7 +524,14 @@ mod tests {
                 ("glb", ItemKind::Model),
             ]
         );
-        for (id, _) in rows {
+        for id in ["ttf", "otf", "ttc", "woff"] {
+            assert_eq!(
+                format_by_id(id).map(|f| f.decodes_to),
+                Some(&[ValueKind::Font][..]),
+                "{id}"
+            );
+        }
+        for id in ["woff2", "glb"] {
             assert!(
                 format_by_id(id).is_some_and(|f| f.decodes_to.is_empty()),
                 "{id}"

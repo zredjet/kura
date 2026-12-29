@@ -76,7 +76,7 @@ fn image_dims(shape: &Shape) -> Option<(u64, u64, PixelFormat, u64)> {
         Shape::Frames {
             w, h, fmt, count, ..
         } => Some((w.max(), h.max(), fmt, count.max())),
-        Shape::Audio { .. } => None,
+        Shape::Audio { .. } | Shape::Font { .. } => None,
     }
 }
 

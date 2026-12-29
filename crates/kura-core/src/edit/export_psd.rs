@@ -27,7 +27,7 @@ use kura_engine::doc::{FormatChoice, Graph, InputId, InputRole, Node, NodeId, Ou
 use kura_engine::imaging::color::standard_icc;
 use kura_engine::mapping::SpaceMap;
 use kura_engine::ops::image::blank::BlankParams;
-use kura_engine::ops::layer::blend::LayerBlendMode;
+use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode};
 use kura_engine::ops::mask::fill::{FillParams, MaskFillBlend};
 use kura_engine::render::estimate::{EstimateSpec, Source};
 use kura_engine::render::{InputValue, Plan};
@@ -210,9 +210,19 @@ fn estimate_rle_headroom(graph: &Graph, output: OutputId, canvas_frame: u64) -> 
         if !layer.visible {
             continue;
         }
+        if layer.clipped_base && layer.effects_enabled {
+            // ClippedBase に有効な layer.effects がある場合は基底＋クリップ子＋効果を 1 枚焼き込みで書き出す
+            full_frame_layers = full_frame_layers.saturating_add(1);
+            continue;
+        }
         match layer.kind {
             LayerKind::Adjustment => full_frame_layers = full_frame_layers.saturating_add(1),
-            LayerKind::Pixel | LayerKind::Image => other_layers = other_layers.saturating_add(1),
+            LayerKind::Pixel | LayerKind::Image | LayerKind::Text | LayerKind::Shape => {
+                other_layers = other_layers.saturating_add(1);
+            }
+            LayerKind::IsolatedGroup if layer.effects_enabled => {
+                other_layers = other_layers.saturating_add(1);
+            }
             LayerKind::IsolatedGroup | LayerKind::PassThroughGroup => {
                 if let Some(gch) = parsed.chain(ChainTarget::Group(lid)) {
                     stack.extend(gch.items.iter().copied());
@@ -825,7 +835,7 @@ impl LayerExportCx<'_> {
             Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => {
                 fmt.has_alpha() || fmt == PixelFormat::Indexed8
             }
-            Shape::Audio { .. } => true,
+            Shape::Audio { .. } | Shape::Font { .. } => true,
         })
     }
 
@@ -952,6 +962,41 @@ impl LayerExportCx<'_> {
                     };
 
                     let child_hidden = ancestor_hidden || !layer.visible;
+                    // クリッピング基底に有効な外側 layer.effects がある場合は、基底＋クリップ子＋効果を
+                    // 1 枚の画素レイヤーへ焼き込んで 1 ビット完全再現する（ADR-264 E1・docs/editing.md §25.5）。
+                    if layer.clipped_base && layer.effects_enabled {
+                        let outer_node = by_id.get(&lid).ok_or_else(|| {
+                            EngineError::Internal("クリッピング基底ノードがありません".into())
+                        })?;
+                        let outer_bp: BlendParams =
+                            serde_json::from_value(outer_node.params.clone()).map_err(|e| {
+                                EngineError::Internal(format!("layer.blend 引数を読めません: {e}"))
+                            })?;
+                        let top_port = outer_node.inputs.get(1).copied().ok_or_else(|| {
+                            EngineError::Internal("クリッピング基底の入力 1 がありません".into())
+                        })?;
+                        let offset = offset_to_i32(outer_bp.offset)?;
+                        let branch_img = self.render_port(top_port, None)?;
+                        let mask = self.eval_mask(layer.mask_port)?;
+                        self.enc.push_layer(
+                            &PsdLayerMeta {
+                                name,
+                                offset,
+                                blend_mode,
+                                opacity,
+                                visible: layer.visible,
+                                locked: layer.locked,
+                                clipping: is_clip_child,
+                            },
+                            Some(&branch_img.px),
+                            mask.as_ref(),
+                            self.mon,
+                        )?;
+                        drop(branch_img);
+                        drop(mask);
+                        self.sync_rle_lease()?;
+                        continue;
+                    }
                     // クリッピング基底なら、自分（＋グループ本体）の出力直後にクリップ子鎖を出力するよう先に積む
                     if layer.clipped_base
                         && let Some(clip_ch) = parsed.chain(ChainTarget::Clip(lid))
@@ -995,7 +1040,8 @@ impl LayerExportCx<'_> {
                         LayerKind::IsolatedGroup
                             if layer.offset.x == 0
                                 && layer.offset.y == 0
-                                && !layer.has_branch_transform() =>
+                                && !layer.has_branch_transform()
+                                && !layer.effects_enabled =>
                         {
                             self.enc.begin_group()?;
                             self.sync_rle_lease()?;
@@ -1049,7 +1095,10 @@ impl LayerExportCx<'_> {
                             drop(mask);
                             self.sync_rle_lease()?;
                         }
-                        LayerKind::Pixel | LayerKind::Image => {
+                        LayerKind::Pixel
+                        | LayerKind::Image
+                        | LayerKind::Text
+                        | LayerKind::Shape => {
                             let offset = offset_to_i32(layer.offset)?;
                             let branch_img = match layer.branch_tail {
                                 Some(bp) if !self.is_transparent_blank(bp, &by_id) => {
@@ -1163,6 +1212,8 @@ fn default_layer_name(layer: &ParsedLayer) -> String {
     match layer.kind {
         LayerKind::Pixel => "画素レイヤー".to_string(),
         LayerKind::Image => "画像レイヤー".to_string(),
+        LayerKind::Text => "文字レイヤー".to_string(),
+        LayerKind::Shape => "図形レイヤー".to_string(),
         LayerKind::Adjustment => layer
             .op_name
             .clone()

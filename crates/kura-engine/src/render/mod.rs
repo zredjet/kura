@@ -1504,7 +1504,7 @@ fn image_meta_and_size(v: &Value) -> Option<(&crate::value::ImageMeta, Size)> {
             },
         )),
         Value::Frames(fr) => Some((&fr.meta, fr.canvas())),
-        Value::Audio(_) => None,
+        Value::Audio(_) | Value::Font(_) => None,
     }
 }
 

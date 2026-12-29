@@ -1,5 +1,6 @@
 //! 取り込み（docs/architecture.md §6）。走査・所属の決定・配置は純粋関数またはそれに近い形に分け、ジョブがそれらを順に呼ぶ。
 
+mod font;
 mod job;
 mod kind;
 pub(crate) mod place;
@@ -8,6 +9,7 @@ mod preview;
 mod scan;
 pub(crate) mod store;
 
+pub use font::{ImportedFont, LibraryFontEntry, import_font_file, list_library_fonts};
 pub use job::{
     ImportFailure, ImportHandler, ImportInput, ImportResult, MAX_IMPORT_THREADS, start_import,
 };

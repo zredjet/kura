@@ -170,6 +170,10 @@ pub enum InputGen {
         fmt: PixelFormat,
         seed: u64,
     },
+    /// 決定的な純 Rust 合成テストフォント（M25 段 1。OS フォント非依存）。
+    Font {
+        preset: crate::testing::font_gen::FontPreset,
+    },
 }
 
 /// `InputGen::NonFinite` で置く値。
@@ -561,6 +565,7 @@ impl InputGen {
                         meta.apply_audio(&mut a.meta);
                         Value::Audio(Arc::new(a))
                     }
+                    Value::Font(f) => Value::Font(f),
                 });
             }
         }
@@ -761,7 +766,9 @@ impl InputGen {
                             fr.loop_count,
                         )?)))
                     }
-                    Value::Audio(_) => Err(EngineError::Internal("音声は拡大できません".into())),
+                    Value::Audio(_) | Value::Font(_) => {
+                        Err(EngineError::Internal("画像以外は拡大できません".into()))
+                    }
                 }
             }
             Self::Crop { ref base, rect } => {
@@ -1041,6 +1048,7 @@ impl InputGen {
                 px: pixel_sprite(w, h, fmt, seed)?,
                 meta: ImageMeta::default(),
             }))),
+            Self::Font { preset } => crate::testing::font_gen::generate_font_value(preset),
             // 上で扱った
             Self::WithMeta { .. } => Err(EngineError::Internal("WithMeta は上で扱う".into())),
         }

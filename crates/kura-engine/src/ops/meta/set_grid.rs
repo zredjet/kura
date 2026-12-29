@@ -75,7 +75,7 @@ impl Op for SetGrid {
         expect_inputs(inputs, &Self::signature())?;
         let (w, h) = match inputs[0] {
             Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
-            Shape::Audio { .. } => return Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } => return Err(Issues::none()),
         };
         if let Some(g) = &p.grid {
             // 大きさが決まっていなければ上限で確かめ、実行で確かめ直す
@@ -123,9 +123,9 @@ impl Op for SetGrid {
                 fr.meta.grid = p.grid.map(Grid::from);
                 Value::Frames(Arc::new(fr))
             }
-            Value::Audio(_) => {
+            Value::Audio(_) | Value::Font(_) => {
                 return Err(EngineError::Internal(
-                    "meta.set_grid の入力が音声です".into(),
+                    "meta.set_grid の入力が画像ではありません".into(),
                 ));
             }
         };

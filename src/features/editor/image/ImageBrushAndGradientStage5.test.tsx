@@ -309,15 +309,16 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
       expect(svg).toHaveAttribute('aria-hidden', 'true');
     }
 
-    // 修正ブラシ組を右クリック展開 → 質感 3 種＋区切り線＋明暗・彩度 3 種（計 6 種）
+    // 修正・修復組を右クリック展開 → 修復・スタンプ 3 種＋区切り線＋質感 3 種＋区切り線＋明暗・彩度 3 種（計 9 種。案 R-A1）
     const retouchBtn = rail.querySelector<HTMLButtonElement>('[data-tool-group="retouch"]')!;
     fireEvent.contextMenu(retouchBtn);
     const menu = screen.getByRole('menu', { name: t.toolGroups.retouch });
+    expect(within(menu).getByText(t.retouchSections.heal)).toBeInTheDocument();
     expect(within(menu).getByText(t.retouchSections.texture)).toBeInTheDocument();
     expect(within(menu).getByText(t.retouchSections.tone)).toBeInTheDocument();
-    expect(within(menu).getByRole('separator')).toBeInTheDocument();
+    expect(within(menu).getAllByRole('separator')).toHaveLength(2);
     const items = within(menu).getAllByRole('menuitemradio');
-    expect(items).toHaveLength(6);
+    expect(items).toHaveLength(9);
 
     // 覆い焼きを選んで記憶される
     fireEvent.click(within(menu).getByRole('menuitemradio', { name: /覆い焼き/ }));
@@ -372,20 +373,18 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
   });
 
   it('Indexed8・Gray8・不透明背景（rootHasAlpha=false）の無効化と案内・フォールバックが仕様どおり動く', async () => {
-    // 1. Indexed8：修復・修正 2 組全体が無効、ブラシ組内の柔らかい筆・塗り組内のグラデーションも無効（キーボード移動は有効項目へ着地）
+    // 1. Indexed8：統合された修正・修復組全体が無効、ブラシ組内の柔らかい筆・塗り組内のグラデーションも無効（キーボード移動は有効項目へ着地）
     await openImageEditor({ format: 'indexed8' });
     const { rerender, unmount } = render(<ImageToolRail />);
-    const healBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="healStamp"]')!;
     const retouchBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="retouch"]')!;
-    expect(healBtn).toBeDisabled();
-    expect(healBtn).toHaveAttribute('title', t.brush.indexedRetouchUnavailable);
     expect(retouchBtn).toBeDisabled();
+    expect(retouchBtn).toHaveAttribute('title', t.brush.indexedRetouchUnavailable);
 
     const brushBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="brush"]')!;
     fireEvent.keyDown(brushBtn, { key: 'ArrowDown' });
     const brushMenu = screen.getByRole('menu', { name: t.toolGroups.brush });
     const softItem = within(brushMenu).getByRole('menuitemradio', { name: /柔らかい筆/ });
-    const penItem = within(brushMenu).getByRole('menuitemradio', { name: /ペン（ドット絵）/ });
+    const penItem = within(brushMenu).getByRole('menuitemradio', { name: /ドットペン/ });
     expect(softItem).toBeDisabled();
     expect(softItem).toHaveAttribute('title', t.brush.indexedSoftBrushUnavailable);
     expect(document.activeElement).toBe(penItem);
@@ -1130,13 +1129,10 @@ describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー
     expect(useToolStore.getState().tool).not.toBe('eraser');
     expect(useNoticeStore.getState().message).toBe(t.brush.opaqueLayerEraserUnavailable);
 
-    // 2. Indexed8 画像レイヤー選択：柔らかい筆からペンへ自動退避、修復・修正 2 組も無効化
+    // 2. Indexed8 画像レイヤー選択：柔らかい筆からドットペンへ自動退避、修正・修復組も無効化
     act(() => selectLayer(31));
     expect(useToolStore.getState().tool).toBe('pen');
     rerender(<ImageToolRail />);
-    expect(
-      document.querySelector<HTMLButtonElement>('[data-tool-group="healStamp"]'),
-    ).toBeDisabled();
     expect(document.querySelector<HTMLButtonElement>('[data-tool-group="retouch"]')).toBeDisabled();
 
     // 3. Gray8 画像レイヤー選択：スポンジ自動退避、有彩色の柔らかい筆・グラデーションを仮描画開始前に拒否（色は黙って変えない）

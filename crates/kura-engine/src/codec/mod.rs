@@ -29,6 +29,7 @@ pub(crate) mod common;
 pub mod exif;
 pub mod flac;
 pub(crate) mod flac_read;
+pub mod font;
 pub mod fonts;
 pub mod formats;
 #[cfg(test)]
@@ -786,6 +787,7 @@ impl CodecSet {
                 Arc::new(alac::AlacCodec),
                 Arc::new(aac::read::AacCodec::m4a()),
                 Arc::new(aac::read::AacCodec::adts()),
+                Arc::new(font::FontCodec),
                 Arc::new(anchor::AnchorDecoder),
             ],
             // 旧版：PNG の /1（M16 段 2・4 で自作に替えた symphonia の Ogg Vorbis・AAC は、段 5 でアンカーに移してから段 10 で

@@ -364,7 +364,7 @@ impl Encoder for OldGif {
                 Shape::Frames {
                     w, h, fmt, full, ..
                 } => eight(fmt) && fits(w, h) && *full == Fullness::Full,
-                Shape::Audio { .. } => false,
+                Shape::Audio { .. } | Shape::Font { .. } => false,
             }
     }
 

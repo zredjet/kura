@@ -504,12 +504,42 @@ fn scaled_params_infer() {
                     .preview_params(params.as_ref(), level, &ins, &full)
                     .unwrap();
                 let what = format!("{} {} 段 {level}", op.id(), ex.name);
-                if let Err(e) = op.infer(scaled.as_ref(), &ins, &cx) {
-                    panic!("{what}：段の引数が推論を通りません（{e:?}）");
-                }
+                let scaled_inferred = match op.infer(scaled.as_ref(), &ins, &cx) {
+                    Ok(inf) => inf,
+                    Err(e) => panic!("{what}：段の引数が推論を通りません（{e:?}）"),
+                };
                 let got = op.params_json(scaled.as_ref()).unwrap();
-                for spec in schema.params.iter().filter(|s| s.unit == Unit::Px) {
-                    px_seen += px_shrunk(&ex.params[spec.key], &got[spec.key], level, &what);
+                // 隠し引数 `scaleLevel` で等倍レイアウト座標のまま直接 2^-k 縮小ラスタライズする操作
+                // （image.liquify / text.render / shape.render）は Px 引数を割らず `scaleLevel` と出力形の縮小を照合する
+                let has_scale_level = schema
+                    .params
+                    .iter()
+                    .any(|s| s.key == "scaleLevel" && s.hidden);
+                if has_scale_level {
+                    let orig_lvl = ex.params["scaleLevel"].as_u64().unwrap_or(0);
+                    let got_lvl = got["scaleLevel"].as_u64().unwrap_or(0);
+                    if orig_lvl == 0 && matches!(op.id(), "text.render" | "shape.render") {
+                        assert_eq!(
+                            got_lvl,
+                            u64::from(level),
+                            "{what}：scaleLevel が段 {level} へ設定されていません（{got_lvl}）"
+                        );
+                        let full_inferred = op.infer(params.as_ref(), &full, &cx).unwrap();
+                        assert_eq!(
+                            scaled_inferred.shape,
+                            level_shape(&full_inferred.shape, level),
+                            "{what}：scaleLevel 推論形が level_shape と一致しません"
+                        );
+                    } else {
+                        assert!(
+                            got_lvl <= u64::from(MAX_LEVEL),
+                            "{what}：scaleLevel が上限を超えています（{got_lvl}）"
+                        );
+                    }
+                } else {
+                    for spec in schema.params.iter().filter(|s| s.unit == Unit::Px) {
+                        px_seen += px_shrunk(&ex.params[spec.key], &got[spec.key], level, &what);
+                    }
                 }
             }
         }
@@ -524,6 +554,8 @@ fn scaled_params_infer() {
         "image.perspective",
         "image.warp",
         "image.liquify",
+        "shape.render",
+        "text.render",
         "image.canvas",
         "image.pad",
         "image.fit_canvas",
@@ -531,6 +563,7 @@ fn scaled_params_infer() {
         "image.convert",
         "color.convert",
         "layer.blend",
+        "layer.effects",
         "mask.shape",
         "mask.combine",
         "mask.refine",

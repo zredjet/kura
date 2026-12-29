@@ -227,6 +227,7 @@ fn random_values_round_trip() {
                 }
                 Value::Audio(Arc::new(Audio::new(a.rate(), planes, meta).unwrap()))
             }
+            Value::Font(f) => Value::Font(f),
         };
         let stamp = fake_stamp(&v);
         round_trip(&v, &stamp);

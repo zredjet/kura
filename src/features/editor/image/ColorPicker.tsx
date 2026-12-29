@@ -17,6 +17,7 @@ export function Swatch({
   onClick,
   pressed,
   large,
+  disabled,
   colorSpace = 'srgb',
 }: {
   color: PaintColor;
@@ -24,6 +25,7 @@ export function Swatch({
   onClick: (e: MouseEvent<HTMLButtonElement>) => void;
   pressed?: boolean;
   large?: boolean;
+  disabled?: boolean;
   colorSpace?: EditColorSpaceDto;
 }) {
   return (
@@ -33,6 +35,7 @@ export function Swatch({
       aria-label={label}
       aria-pressed={pressed}
       title={label}
+      disabled={disabled}
       onClick={onClick}
     >
       <span

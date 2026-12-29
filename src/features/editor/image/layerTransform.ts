@@ -128,6 +128,61 @@ export function isEffectivelyVisible(
 }
 
 /**
+ * 非 `ClippedBase` レイヤーに有効な `layer.effects` があるとき、外側 `layer.blend.offset` が
+ * 本体位置から左上へズレている量 `[left, top, right, bottom]` を返す（`ClippedBase` や効果なしは `null`）。
+ */
+export function layerBodyEffectsPad(
+  layer: Pick<EditLayerSummaryDto, 'clippedBase' | 'effectsPad'>,
+): readonly [number, number, number, number] | null {
+  return !layer.clippedBase && layer.effectsPad ? layer.effectsPad : null;
+}
+
+/**
+ * レイヤーの本体オフセット（親ローカル座標）を返す。
+ * 非 `ClippedBase` で `effectsPad` があるときは `offset + (padL, padT)`、`ClippedBase` や効果なしは `offset` そのまま。
+ */
+export function layerBodyOffset(
+  layer: Pick<EditLayerSummaryDto, 'clippedBase' | 'effectsPad' | 'offset'>,
+): EditPointDto {
+  const pad = layerBodyEffectsPad(layer);
+  return {
+    x: layer.offset.x + (pad ? pad[0] : 0),
+    y: layer.offset.y + (pad ? pad[1] : 0),
+  };
+}
+
+/**
+ * レイヤーの本体寸法（`!clippedBase && effectsPad` のとき効果余白を差し引いた幅・高さ）を返す。
+ */
+export function layerBodyDims(
+  layer: Pick<EditLayerSummaryDto, 'clippedBase' | 'effectsPad' | 'width' | 'height'>,
+): { w: number; h: number } | null {
+  if (layer.width == null || layer.height == null || layer.width <= 0 || layer.height <= 0) {
+    return null;
+  }
+  const pad = layerBodyEffectsPad(layer);
+  return {
+    w: pad ? Math.max(1, layer.width - pad[0] - pad[2]) : layer.width,
+    h: pad ? Math.max(1, layer.height - pad[1] - pad[3]) : layer.height,
+  };
+}
+
+/**
+ * 本体ローカル座標（`canvasRect - ancestorOffset`）を `Step::SetLayerTransform { offset }` 用の
+ * 外側 `layer.blend.offset`（`ClippedBase` では `l0_place.offset`）へ逆変換する。
+ */
+export function bodyLocalToBlendOffset(
+  layer: Pick<EditLayerSummaryDto, 'clippedBase' | 'effectsPad'>,
+  bodyLocal: EditPointDto,
+): EditPointDto {
+  const pad = layerBodyEffectsPad(layer);
+  return {
+    x: bodyLocal.x - (pad ? pad[0] : 0),
+    y: bodyLocal.y - (pad ? pad[1] : 0),
+  };
+}
+
+/**
  * 自身が `ChainTarget::Group` として属する祖先 `IsolatedGroup` 群の累積オフセットと `resizeNode` 有無。
  * Rust `layers/ops.rs` (`paint_on_layer`) と 1:1 一致：
  * `ChainTarget::Clip` のクリップ子は基底 `IsolatedGroup` の外側（親座標系）で合成されるため、
@@ -157,13 +212,27 @@ export function ancestorIsolatedGroupInfo(
       ) {
         hasResizedAncestor = true;
       }
-      offsetX += pl.offset.x;
-      offsetY += pl.offset.y;
+      const bodyOff = layerBodyOffset(pl);
+      offsetX += bodyOff.x;
+      offsetY += bodyOff.y;
     }
     curChain = pl.chain;
     curParent = pl.parent;
   }
   return { offsetX, offsetY, hasResizedAncestor };
+}
+
+/**
+ * 自身の枝下流または祖先 `IsolatedGroup` に幾何変形があるため、
+ * キャンバス上の図形／パスハンドルや文字ボックス幅ハンドルを抑止すべきか。
+ */
+export function hasVectorCanvasTransform(
+  layers: EditLayerTreeDto | null | undefined,
+  layer: EditLayerSummaryDto | null | undefined,
+): boolean {
+  if (!layer) return false;
+  if (layer.hasDownstreamTransform) return true;
+  return layers ? ancestorIsolatedGroupInfo(layers, layer).hasResizedAncestor : false;
 }
 
 /** `Root` 鎖上の最上位祖先レイヤー（`Root` 直下なら自身）。 */
@@ -376,28 +445,24 @@ function unionRect(a: Rect | null, b: Rect): Rect {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-/** 単一移動可能レイヤー（`pixel`/`image`/`isolatedGroup`）のキャンバス矩形。 */
+/** 単一移動可能レイヤー（`pixel`/`image`/`isolatedGroup`/`text`/`shape`）の本体キャンバス矩形。 */
 function singleLayerCanvasRect(
   layers: EditLayerTreeDto,
   layer: EditLayerSummaryDto,
 ): { rect: Rect | null; ancestorOffset: EditPointDto; hasResizedAncestor: boolean } {
   const anc = ancestorIsolatedGroupInfo(layers, layer);
   const ancestorOffset = { x: anc.offsetX, y: anc.offsetY };
-  if (
-    anc.hasResizedAncestor ||
-    layer.width === null ||
-    layer.height === null ||
-    layer.width <= 0 ||
-    layer.height <= 0
-  ) {
+  const dims = layerBodyDims(layer);
+  if (anc.hasResizedAncestor || !dims) {
     return { rect: null, ancestorOffset, hasResizedAncestor: anc.hasResizedAncestor };
   }
+  const bodyOff = layerBodyOffset(layer);
   return {
     rect: {
-      x: layer.offset.x + anc.offsetX,
-      y: layer.offset.y + anc.offsetY,
-      w: layer.width,
-      h: layer.height,
+      x: bodyOff.x + anc.offsetX,
+      y: bodyOff.y + anc.offsetY,
+      w: dims.w,
+      h: dims.h,
     },
     ancestorOffset,
     hasResizedAncestor: false,
@@ -442,7 +507,13 @@ function passThroughDescendantsInfo(
     if (l.kind === 'passThroughGroup') {
       const kids = groupChildren.get(l.id);
       if (kids) stack.push(...kids);
-    } else if (l.kind === 'pixel' || l.kind === 'image' || l.kind === 'isolatedGroup') {
+    } else if (
+      l.kind === 'pixel' ||
+      l.kind === 'image' ||
+      l.kind === 'isolatedGroup' ||
+      l.kind === 'text' ||
+      l.kind === 'shape'
+    ) {
       const info = singleLayerCanvasRect(layers, l);
       if (info.hasResizedAncestor) hasResizedDescendantGroup = true;
       if (info.rect) {

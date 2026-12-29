@@ -50,7 +50,10 @@ pub use files::{
     VolumeCapacity, keep_webview_focus_on_fullscreen, physical_memory, reveal_in_finder,
     volume_capacity,
 };
-pub use fonts::{pinned_options, system_svg_fonts};
+pub use fonts::{
+    FontFileSupport, SystemFontEntry, inspect_font_file_support, inspect_font_file_support_with,
+    list_system_fonts, pinned_options, system_svg_fonts,
+};
 pub use horizon::MacHorizonDetector;
 pub use process::{current_executable, executable_path};
 pub use thumbs::{

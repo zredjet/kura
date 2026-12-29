@@ -331,6 +331,104 @@ describe('表示の条件', () => {
       'edge',
     ]);
   });
+
+  it('文字（M25 段 1）：text.render は線形追加メニューに出ず、hidden scaleLevel は非表示、layout=box で boxExtent が現れる', () => {
+    const tr = spec('text.render');
+    expect(tr.version).toBe(1);
+    expect(addableOps('image').flatMap((g) => g.ops.map((o) => o.id))).not.toContain('text.render');
+    expect(addableOps('audio').flatMap((g) => g.ops.map((o) => o.id))).not.toContain('text.render');
+    const scaleLvl = param('text.render', 'scaleLevel');
+    expect(scaleLvl.hidden).toBe(true);
+    expect(scaleLvl.advanced).toBe(true);
+    expect(scaleLvl.origin).toBe('source');
+    expect(controlFor(param('text.render', 'writingMode'))).toBe('segmented');
+    expect(controlFor(param('text.render', 'layout'))).toBe('segmented');
+    expect(controlFor(param('text.render', 'align'))).toBe('segmented');
+    expect(controlFor(param('text.render', 'fallbackFaceIndices'))).toBe('count');
+    expect(controlFor(param('text.render', 'variations'))).toBe('count');
+    expect(visibleParams(tr, { layout: 'point' }).basic.map((p) => p.key)).not.toContain(
+      'boxExtent',
+    );
+    expect(visibleParams(tr, { layout: 'box' }).basic.map((p) => p.key)).toContain('boxExtent');
+    expect(valueSummary('text.render', param('text.render', 'text'), '見本\n2行目')).toBe('見本');
+    expect(t.ops['text.render']?.name).toBe('文字');
+  });
+
+  it('図形（M25 段 2）：shape.render は線形追加メニューに出ず、hidden scaleLevel は非表示、図形種と線幅を要約できる', () => {
+    const sr = spec('shape.render');
+    expect(sr.version).toBe(1);
+    expect(sr.signature.inputs).toEqual([]);
+    expect(addableOps('image').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'shape.render',
+    );
+    expect(addableOps('audio').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'shape.render',
+    );
+    const scaleLvl = param('shape.render', 'scaleLevel');
+    expect(scaleLvl.hidden).toBe(true);
+    expect(scaleLvl.advanced).toBe(true);
+    expect(scaleLvl.origin).toBe('source');
+    expect(visibleParams(sr, {}).basic.map((p) => p.key)).toEqual(['shape', 'fill', 'stroke']);
+    expect(
+      valueSummary('shape.render', param('shape.render', 'shape'), {
+        kind: 'star',
+        width: 100,
+        height: 100,
+        points: 5,
+        innerRatio: 0.4,
+      }),
+    ).toBe('星');
+    expect(
+      valueSummary('shape.render', param('shape.render', 'stroke'), {
+        color: [0, 0, 0, 255],
+        width: 4,
+      }),
+    ).toBe('4 px');
+    expect(t.ops['shape.render']?.name).toBe('図形');
+  });
+
+  it('レイヤー効果（M25 段 3）：layer.effects は線形追加メニューに出ず、hidden previewPad は非表示、有効な効果を要約できる', () => {
+    const fx = spec('layer.effects');
+    expect(fx.version).toBe(1);
+    expect(fx.signature.inputs.map((i) => i.name)).toEqual(['image']);
+    expect(addableOps('image').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'layer.effects',
+    );
+    expect(addableOps('audio').flatMap((g) => g.ops.map((o) => o.id))).not.toContain(
+      'layer.effects',
+    );
+    const pad = param('layer.effects', 'previewPad');
+    expect(pad.hidden).toBe(true);
+    expect(pad.advanced).toBe(true);
+    expect(pad.origin).toBe('source');
+    expect(visibleParams(fx, {}).basic.map((p) => p.key)).toEqual([
+      'stroke',
+      'dropShadow',
+      'outerGlow',
+      'innerGlow',
+    ]);
+    expect(
+      valueSummary('layer.effects', param('layer.effects', 'stroke'), {
+        enabled: true,
+        position: 'outside',
+        width: 4,
+        color: [255, 0, 0, 255],
+        opacity: 100,
+      }),
+    ).toBe('境界線');
+    expect(
+      valueSummary('layer.effects', param('layer.effects', 'dropShadow'), {
+        enabled: false,
+        offsetX: 4,
+        offsetY: 4,
+        blur: 6,
+        spread: 0,
+        color: [0, 0, 0, 255],
+        opacity: 60,
+      }),
+    ).toBeNull();
+    expect(t.ops['layer.effects']?.name).toBe('レイヤー効果');
+  });
 });
 
 describe('足す操作', () => {

@@ -13,9 +13,11 @@ import {
   isMultiFrameImage,
   previewLayerTransformDrag,
   setEditorPointer,
+  startInlineTextEditForLayer,
   useImageStore,
 } from './imageStore';
 import {
+  bodyLocalToBlendOffset,
   dragTransformMove,
   dragTransformResize,
   resolveLayerTransformTarget,
@@ -36,6 +38,8 @@ interface Grab {
   kind: GrabKind;
   startRect: Rect;
   ancestorOffset: { x: number; y: number };
+  clippedBase: boolean;
+  effectsPad: [number, number, number, number] | null;
   startX: number;
   startY: number;
   lastRect: Rect;
@@ -164,10 +168,10 @@ export function TransformOverlay() {
         commitMode,
       };
     }
-    const localOffset = {
+    const localOffset = bodyLocalToBlendOffset(g, {
       x: nextRect.x - g.ancestorOffset.x,
       y: nextRect.y - g.ancestorOffset.y,
-    };
+    });
     if (g.kind === 'move') {
       return {
         type: 'setLayerTransform',
@@ -215,6 +219,8 @@ export function TransformOverlay() {
       kind,
       startRect,
       ancestorOffset: { ...target.ancestorOffset },
+      clippedBase: target.layer.clippedBase,
+      effectsPad: target.layer.effectsPad ? [...target.layer.effectsPad] : null,
       startX: p.x,
       startY: p.y,
       lastRect: startRect,
@@ -321,6 +327,14 @@ export function TransformOverlay() {
         onPointerCancel={interactive ? (e) => finish(e, true) : undefined}
         onPointerLeave={() => {
           if (grabRef.current === null && panRef.current === null) setEditorPointer(null);
+        }}
+        onDoubleClick={(e) => {
+          if (target.layer?.kind === 'text') {
+            e.stopPropagation();
+            grabRef.current = null;
+            cancelLayerTransformDrag();
+            startInlineTextEditForLayer(target.layer.id);
+          }
         }}
         onContextMenu={(e) => e.preventDefault()}
       >

@@ -1318,7 +1318,7 @@ fn is_indexed(v: &Value) -> bool {
             .frames()
             .first()
             .is_some_and(|f| f.px.format() == PixelFormat::Indexed8),
-        Value::Audio(_) => false,
+        Value::Audio(_) | Value::Font(_) => false,
     }
 }
 

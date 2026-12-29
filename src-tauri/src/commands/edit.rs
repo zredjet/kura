@@ -809,6 +809,85 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
+    /// 文字レイヤー（`text.render` v1＋`layer.blend` v2、`InputRole::Fixed` フォント）を追加する（M25 段 4）。
+    AddTextLayer {
+        font_item_id: i64,
+        #[serde(default)]
+        #[specta(optional)]
+        fallback_font_item_ids: Vec<i64>,
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default)]
+        #[specta(optional)]
+        anchor: EditPointDto,
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditChainTargetDto,
+        #[serde(default)]
+        #[specta(optional)]
+        at: Option<u32>,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+    },
+    /// 文字レイヤーの内容・書式・フォントを非破壊更新する（0 ドリフト原子補償。M25 段 4）。
+    UpdateTextLayer {
+        layer: u32,
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default)]
+        #[specta(optional)]
+        font_item_ids: Option<Vec<i64>>,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 図形レイヤー（`shape.render` v1＋`layer.blend` v2）を追加する（M25 段 4）。
+    AddShapeLayer {
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default)]
+        #[specta(optional)]
+        anchor: EditPointDto,
+        #[serde(default)]
+        #[specta(optional)]
+        target: EditChainTargetDto,
+        #[serde(default)]
+        #[specta(optional)]
+        at: Option<u32>,
+        #[serde(default)]
+        #[specta(optional)]
+        name: Option<String>,
+    },
+    /// 図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償＋任意アンカー移動差分。M25 段 4・段 6）。
+    UpdateShapeLayer {
+        layer: u32,
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default)]
+        #[specta(optional)]
+        anchor_delta: Option<EditPointDto>,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。
+    ConvertShapeToPath {
+        layer: u32,
+    },
+    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。
+    SetLayerEffects {
+        layer: u32,
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default = "default_handle_step")]
+        #[specta(optional)]
+        commit_mode: EditHandleModeDto,
+    },
+    /// レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 手で復元する（M25 段 4）。
+    RemoveLayerEffects {
+        layer: u32,
+    },
 }
 
 fn default_handle_step() -> EditHandleModeDto {
@@ -952,7 +1031,7 @@ impl From<EditLiquifyEdgeDto> for LiquifyEdge {
     }
 }
 
-/// レイヤーの種類（M22 段 2）。
+/// レイヤーの種類（M22 段 2・M25 段 4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EditLayerKindDto {
@@ -961,6 +1040,8 @@ pub enum EditLayerKindDto {
     Adjustment,
     IsolatedGroup,
     PassThroughGroup,
+    Text,
+    Shape,
 }
 
 impl From<LayerKind> for EditLayerKindDto {
@@ -971,6 +1052,8 @@ impl From<LayerKind> for EditLayerKindDto {
             LayerKind::Adjustment => Self::Adjustment,
             LayerKind::IsolatedGroup => Self::IsolatedGroup,
             LayerKind::PassThroughGroup => Self::PassThroughGroup,
+            LayerKind::Text => Self::Text,
+            LayerKind::Shape => Self::Shape,
         }
     }
 }
@@ -1554,6 +1637,79 @@ impl TryFrom<EditStepDto> for Step {
                 corners,
                 filter: filter.into(),
                 commit_mode: commit_mode.into(),
+            },
+            EditStepDto::AddTextLayer {
+                font_item_id,
+                fallback_font_item_ids,
+                params,
+                anchor,
+                target,
+                at,
+                name,
+            } => Self::AddTextLayer {
+                font_item_id,
+                fallback_font_item_ids,
+                params,
+                anchor: IPoint {
+                    x: anchor.x,
+                    y: anchor.y,
+                },
+                target: target.into(),
+                at: at.map(|n| n as usize),
+                name,
+            },
+            EditStepDto::UpdateTextLayer {
+                layer,
+                params,
+                font_item_ids,
+                commit_mode,
+            } => Self::UpdateTextLayer {
+                layer: NodeId(layer),
+                params,
+                font_item_ids,
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::AddShapeLayer {
+                params,
+                anchor,
+                target,
+                at,
+                name,
+            } => Self::AddShapeLayer {
+                params,
+                anchor: IPoint {
+                    x: anchor.x,
+                    y: anchor.y,
+                },
+                target: target.into(),
+                at: at.map(|n| n as usize),
+                name,
+            },
+            EditStepDto::UpdateShapeLayer {
+                layer,
+                params,
+                anchor_delta,
+                commit_mode,
+            } => Self::UpdateShapeLayer {
+                layer: NodeId(layer),
+                params,
+                anchor_delta: anchor_delta.map(|p| kura_engine::geom::IPoint { x: p.x, y: p.y }),
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::ConvertShapeToPath { layer } => Self::ConvertShapeToPath {
+                layer: NodeId(layer),
+            },
+            EditStepDto::SetLayerEffects {
+                layer,
+                params,
+                commit_mode,
+            } => Self::SetLayerEffects {
+                layer: NodeId(layer),
+                params,
+                commit_mode: commit_mode.into(),
+            },
+            EditStepDto::RemoveLayerEffects { layer } => Self::RemoveLayerEffects {
+                layer: NodeId(layer),
             },
         };
         Ok(step)
@@ -2624,6 +2780,33 @@ pub struct EditLayerSummaryDto {
     pub paint_node: Option<u32>,
     pub fixed_input: Option<u16>,
     pub standalone: bool,
+    /// 文字レイヤーの `text.render` ノード ID（M25 段 4）。
+    #[specta(optional)]
+    pub text_node: Option<u32>,
+    /// 図形レイヤーの `shape.render` ノード ID（M25 段 4）。
+    #[specta(optional)]
+    pub shape_node: Option<u32>,
+    /// 枝末尾の排他 `layer.effects` ノード ID（有効・無効とも吸収。M25 段 4）。
+    #[specta(optional)]
+    pub effects_node: Option<u32>,
+    /// `effects_node` が存在し有効かつ 1 つ以上の実効効果を持つか（`fx` バッジ用。M25 段 4）。
+    #[specta(optional)]
+    pub effects_enabled: bool,
+    /// `effects_node` 有効時の実拡張量 `[left, top, right, bottom]`（無効・不在時は `null`。M25 段 4）。
+    #[specta(optional)]
+    pub effects_pad: Option<[u32; 4]>,
+    /// 文字レイヤーのアンカー基準原点 `[originX, originY]`（M25 段 4）。
+    #[specta(optional)]
+    pub text_origin: Option<[i64; 2]>,
+    /// 文字レイヤーが参照する固定フォント群 `[主フォント, 補助1..=7]` の BLAKE3 16 進ハッシュ列（M25 段 5）。
+    #[specta(optional)]
+    pub text_font_hashes: Option<Vec<String>>,
+    /// 図形レイヤーの切り出し原点 `[originX, originY]`（M25 段 4）。
+    #[specta(optional)]
+    pub shape_origin: Option<[i64; 2]>,
+    /// 枝に 1 つ以上の有効な下流変形が付いているか（M25 段 4）。
+    #[specta(optional)]
+    pub has_downstream_transform: bool,
 }
 
 impl From<LayerSummary> for EditLayerSummaryDto {
@@ -2663,6 +2846,15 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             paint_node: l.paint_node.map(|n| n.0),
             fixed_input: l.fixed_input.map(|i| i.0),
             standalone: l.standalone,
+            text_node: l.text_node.map(|n| n.0),
+            shape_node: l.shape_node.map(|n| n.0),
+            effects_node: l.effects_node.map(|n| n.0),
+            effects_enabled: l.effects_enabled,
+            effects_pad: l.effects_pad,
+            text_origin: l.text_origin,
+            text_font_hashes: l.text_font_hashes,
+            shape_origin: l.shape_origin,
+            has_downstream_transform: l.has_downstream_transform,
         }
     }
 }
@@ -5801,5 +5993,179 @@ mod tests {
             sel_converted[1],
             SelectionOp::Warp { preview: false, .. }
         ));
+    }
+
+    #[test]
+    fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
+        let steps: Vec<EditStepDto> = serde_json::from_value(json!([
+            {
+                "type": "addTextLayer",
+                "fontItemId": 42,
+                "fallbackFontItemIds": [43, 44],
+                "params": { "text": "Kura 文字", "fontSize": 36.0 },
+                "anchor": { "x": 120, "y": 80 },
+                "target": { "type": "root" },
+                "name": "見出し"
+            },
+            {
+                "type": "updateTextLayer",
+                "layer": 10,
+                "params": { "text": "更新後", "fontSize": 48.0 },
+                "fontItemIds": [42],
+                "commitMode": "merge"
+            },
+            {
+                "type": "addShapeLayer",
+                "params": { "shape": { "kind": "rect", "width": 120.0, "height": 80.0 } },
+                "anchor": { "x": 10, "y": 20 }
+            },
+            {
+                "type": "updateShapeLayer",
+                "layer": 12,
+                "params": { "shape": { "kind": "ellipse", "width": 100.0, "height": 60.0 } },
+                "commitMode": "preview"
+            },
+            {
+                "type": "convertShapeToPath",
+                "layer": 12
+            },
+            {
+                "type": "setLayerEffects",
+                "layer": 10,
+                "params": {
+                    "dropShadow": {
+                        "enabled": true,
+                        "color": [0, 0, 0, 255],
+                        "opacity": 60,
+                        "offsetX": 4,
+                        "offsetY": 6,
+                        "blur": 8,
+                        "spread": 0
+                    }
+                },
+                "commitMode": "step"
+            },
+            {
+                "type": "removeLayerEffects",
+                "layer": 10
+            }
+        ]))
+        .unwrap();
+        let converted: Vec<Step> = steps
+            .into_iter()
+            .map(|s| Step::try_from(s).unwrap())
+            .collect();
+        assert!(matches!(
+            &converted[0],
+            Step::AddTextLayer {
+                font_item_id: 42,
+                fallback_font_item_ids,
+                anchor: IPoint { x: 120, y: 80 },
+                ..
+            } if fallback_font_item_ids == &[43, 44]
+        ));
+        assert!(matches!(
+            &converted[1],
+            Step::UpdateTextLayer {
+                layer: NodeId(10),
+                font_item_ids: Some(ids),
+                commit_mode: HandleMode::Commit(CommitMode::Merge),
+                ..
+            } if ids == &[42]
+        ));
+        assert!(matches!(
+            converted[2],
+            Step::AddShapeLayer {
+                anchor: IPoint { x: 10, y: 20 },
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[3],
+            Step::UpdateShapeLayer {
+                layer: NodeId(12),
+                commit_mode: HandleMode::Preview,
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[4],
+            Step::ConvertShapeToPath { layer: NodeId(12) }
+        ));
+        assert!(matches!(
+            converted[5],
+            Step::SetLayerEffects {
+                layer: NodeId(10),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+                ..
+            }
+        ));
+        assert!(matches!(
+            converted[6],
+            Step::RemoveLayerEffects { layer: NodeId(10) }
+        ));
+
+        // LayerSummary -> EditLayerSummaryDto の新規 M25 フィールドと EditLayerKindDto::{Text, Shape}
+        assert_eq!(
+            serde_json::to_value(EditLayerKindDto::Text).unwrap(),
+            json!("text")
+        );
+        assert_eq!(
+            serde_json::to_value(EditLayerKindDto::Shape).unwrap(),
+            json!("shape")
+        );
+        let summary = LayerSummary {
+            id: NodeId(10),
+            kind: LayerKind::Text,
+            parent: None,
+            chain: ChainTarget::Root,
+            index_in_chain: 0,
+            clipped: false,
+            clipped_base: false,
+            depth: 0,
+            name: Some("タイトル".into()),
+            locked: false,
+            visible: true,
+            mode: LayerMode::Blend(LayerBlendMode::Normal),
+            opacity: 1.0,
+            offset: IPoint { x: 96, y: 40 },
+            width: Some(180),
+            height: Some(72),
+            format: Some("rgba8".into()),
+            op_node: None,
+            op_name: None,
+            mask_node: None,
+            has_mask: false,
+            resize_node: None,
+            interpolation: None,
+            transform_node: None,
+            warp_node: None,
+            liquify_node: None,
+            transform_base_width: None,
+            transform_base_height: None,
+            paint_node: None,
+            fixed_input: None,
+            standalone: false,
+            text_node: Some(NodeId(9)),
+            shape_node: None,
+            effects_node: Some(NodeId(11)),
+            effects_enabled: true,
+            effects_pad: Some([4, 2, 12, 14]),
+            text_origin: Some([-2, -38]),
+            text_font_hashes: Some(vec!["00".repeat(32)]),
+            shape_origin: None,
+            has_downstream_transform: false,
+        };
+        let dto: EditLayerSummaryDto = summary.into();
+        let val = serde_json::to_value(&dto).unwrap();
+        assert_eq!(val["kind"], json!("text"));
+        assert_eq!(val["textNode"], json!(9));
+        assert_eq!(val["shapeNode"], json!(null));
+        assert_eq!(val["effectsNode"], json!(11));
+        assert_eq!(val["effectsEnabled"], json!(true));
+        assert_eq!(val["effectsPad"], json!([4, 2, 12, 14]));
+        assert_eq!(val["textOrigin"], json!([-2, -38]));
+        assert_eq!(val["shapeOrigin"], json!(null));
+        assert_eq!(val["hasDownstreamTransform"], json!(false));
     }
 }

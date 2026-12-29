@@ -11,9 +11,17 @@
 //!   cursive = Apple Chancery、fantasy = Papyrus）。
 //! - unsafe は、このファイルの `map` の中（mmap・munmap・写した領域をスライスとして見る・Send と Sync・fstatfs）だけ。
 
+#[cfg(target_os = "macos")]
+use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use kura_engine::codec::{FontBytes, FontSource, GenericFamilies, PinnedOptions, SvgFonts};
+use kura_engine::codec::{
+    CodecSet, FontBytes, FontSource, GenericFamilies, PinnedOptions, SvgFonts,
+};
+use kura_engine::doc::DecodeOptions;
+use kura_engine::{EngineError, Limits, Shape};
+use serde::{Deserialize, Serialize};
 
 /// システムのフォントのフォルダ（入れ子は見ない）。
 pub const SYSTEM_FONT_DIRS: [&str; 2] = [
@@ -197,6 +205,254 @@ mod map {
     }
 }
 
+/// OS にインストールされたシステムフォント 1 書体の情報（M25 段 4。docs/editing.md §25.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemFontEntry {
+    /// 書体ファミリー名（例：`"Hiragino Sans"`・`"Helvetica Neue"`）。
+    pub family: String,
+    /// ウェイト・スタイル名（例：`"Regular"`・`"W6"`・`"Bold Italic"`）。
+    pub style: String,
+    /// PostScript 名（書体識別子）。
+    pub postscript_name: String,
+    /// フォントファイルの絶対パス。
+    pub path: String,
+    /// TTC 等のフォントコレクション内の 0 始まり書体番号。
+    pub face_index: u32,
+    /// 検出されたフォント形式名（`"ttf"` / `"otf"` / `"ttc"` / `"woff"` / `"woff2"` 等）。
+    pub format: String,
+    /// 文字レイヤー（`font-kura-dec/1`）で利用可能か。
+    pub supported: bool,
+    /// 利用不可時の日本語案内理由（利用可能時は `None`）。
+    pub unsupported_reason: Option<String>,
+}
+
+/// フォントファイル 1 件の文字レイヤー対応判定結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontFileSupport {
+    /// 検出されたフォント形式名。
+    pub format: String,
+    /// 文字レイヤー（`font-kura-dec/1`）で利用可能か。
+    pub supported: bool,
+    /// 含まれる書体数（TTC 等で複数、判定不能・非対応時は `None`）。
+    pub faces: Option<u32>,
+    /// 利用不可時の日本語案内理由（利用可能時は `None`）。
+    pub unsupported_reason: Option<String>,
+}
+
+/// 先頭 4 バイトのマジックからフォント形式名を推定する（判定できなければ拡張子へフォールバック）。
+fn detect_font_format(path: &Path) -> String {
+    let mut head = [0u8; 4];
+    if let Ok(mut f) = std::fs::File::open(path)
+        && f.read_exact(&mut head).is_ok()
+    {
+        match &head {
+            b"\x00\x01\x00\x00" | b"true" => return "ttf".into(),
+            b"OTTO" => return "otf".into(),
+            b"ttcf" => return "ttc".into(),
+            b"wOFF" => return "woff".into(),
+            b"wOF2" => return "woff2".into(),
+            _ => {}
+        }
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+/// 指定パスのフォントファイルが文字レイヤー（`font-kura-dec/1`）で利用可能かを非パニックで判定する。
+/// WOFF2・`sbix`/`CBDT`/`EBDT` 等のビットマップ専用絵文字フォント・`128 MiB` 超過・破損ファイルを明確な理由付きで拒否する。
+pub fn inspect_font_file_support(path: &Path) -> FontFileSupport {
+    let codecs = CodecSet::pinned();
+    inspect_font_file_support_with(&codecs, path)
+}
+
+/// 既存の [`CodecSet`] を再利用してフォントファイルの対応可否を判定する。
+pub fn inspect_font_file_support_with(codecs: &CodecSet, path: &Path) -> FontFileSupport {
+    let limits = Limits::default();
+    let meta = match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            return FontFileSupport {
+                format: path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default(),
+                supported: false,
+                faces: None,
+                unsupported_reason: Some("フォントファイルを読み込めません".into()),
+            };
+        }
+    };
+    let len = meta.len();
+    let format = detect_font_format(path);
+    if len == 0 {
+        return FontFileSupport {
+            format,
+            supported: false,
+            faces: None,
+            unsupported_reason: Some("フォントファイルが空です".into()),
+        };
+    }
+    if len > limits.max_font_bytes {
+        return FontFileSupport {
+            format,
+            supported: false,
+            faces: None,
+            unsupported_reason: Some(format!(
+                "ファイルサイズが上限（{} MiB）を超えています",
+                limits.max_font_bytes / (1024 * 1024)
+            )),
+        };
+    }
+    if format == "woff2" {
+        return FontFileSupport {
+            format,
+            supported: false,
+            faces: None,
+            unsupported_reason: Some(
+                "WOFF2 形式は文字レイヤーでは使えません（TTF / OTF / TTC / WOFF に対応）".into(),
+            ),
+        };
+    }
+    if !matches!(format.as_str(), "ttf" | "otf" | "ttc" | "woff") {
+        return FontFileSupport {
+            format,
+            supported: false,
+            faces: None,
+            unsupported_reason: Some(
+                "文字レイヤーで対応していないフォント形式です（TTF / OTF / TTC / WOFF に対応）"
+                    .into(),
+            ),
+        };
+    }
+    match codecs.shape_path(path, &format, &DecodeOptions::default(), &limits) {
+        Ok((Shape::Font { faces, .. }, _)) => FontFileSupport {
+            format,
+            supported: true,
+            faces: Some(faces),
+            unsupported_reason: None,
+        },
+        Ok(_) => FontFileSupport {
+            format,
+            supported: false,
+            faces: None,
+            unsupported_reason: Some("フォントとして解釈できません".into()),
+        },
+        Err(err) => {
+            let reason = match err.root() {
+                EngineError::Unsupported(msg) => msg.clone(),
+                EngineError::Limit(msg) => msg.clone(),
+                other => format!("フォントファイルを読み込めません（{other}）"),
+            };
+            FontFileSupport {
+                format,
+                supported: false,
+                faces: None,
+                unsupported_reason: Some(reason),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system_list {
+    use std::ffi::{CStr, c_char};
+
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(super) struct RawSystemFont {
+        pub(super) family: String,
+        pub(super) style: String,
+        pub(super) postscript_name: String,
+        pub(super) path: String,
+        pub(super) face_index: u32,
+    }
+
+    unsafe extern "C" {
+        fn kura_list_system_fonts() -> *mut c_char;
+        fn kura_free_string(pointer: *mut c_char);
+    }
+
+    pub(super) fn fetch_raw() -> Vec<RawSystemFont> {
+        // SAFETY: 引数なしでヒープ確保済み NUL 終端 UTF-8 JSON 文字列（または NULL）を返す Swift 関数。
+        let ptr = unsafe { kura_list_system_fonts() };
+        if ptr.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: Swift の `strdup` が返した有効な NUL 終端 C 文字列を読み取り、直後に `kura_free_string` で解放する。
+        let json = unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() };
+        // SAFETY: `kura_list_system_fonts` が返したポインタをちょうど 1 度だけ解放する。
+        unsafe { kura_free_string(ptr) };
+        serde_json::from_str(&json).unwrap_or_default()
+    }
+}
+
+/// CoreText で利用可能なシステムフォント一覧を決定的なソート順で返す（M25 段 4。docs/editing.md §25.5）。
+/// macOS 以外では空の `Vec` を返す。
+pub fn list_system_fonts() -> Vec<SystemFontEntry> {
+    #[cfg(target_os = "macos")]
+    {
+        let raw_entries = system_list::fetch_raw();
+        let codecs = CodecSet::pinned();
+        let mut support_cache: BTreeMap<String, FontFileSupport> = BTreeMap::new();
+        let mut entries: Vec<SystemFontEntry> = Vec::with_capacity(raw_entries.len());
+        for raw in raw_entries {
+            let support = support_cache
+                .entry(raw.path.clone())
+                .or_insert_with(|| inspect_font_file_support_with(&codecs, Path::new(&raw.path)));
+            let (supported, unsupported_reason) = if support.supported {
+                if let Some(faces) = support.faces
+                    && raw.face_index >= faces
+                {
+                    (
+                        false,
+                        Some("この書体番号はフォントファイル内にありません".into()),
+                    )
+                } else {
+                    (true, None)
+                }
+            } else {
+                (false, support.unsupported_reason.clone())
+            };
+            entries.push(SystemFontEntry {
+                family: raw.family,
+                style: raw.style,
+                postscript_name: raw.postscript_name,
+                path: raw.path,
+                face_index: raw.face_index,
+                format: support.format.clone(),
+                supported,
+                unsupported_reason,
+            });
+        }
+        entries.sort_by(|a, b| {
+            a.family
+                .to_ascii_lowercase()
+                .cmp(&b.family.to_ascii_lowercase())
+                .then_with(|| a.family.cmp(&b.family))
+                .then_with(|| {
+                    a.style
+                        .to_ascii_lowercase()
+                        .cmp(&b.style.to_ascii_lowercase())
+                })
+                .then_with(|| a.style.cmp(&b.style))
+                .then_with(|| a.postscript_name.cmp(&b.postscript_name))
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.face_index.cmp(&b.face_index))
+        });
+        entries
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod tests {
@@ -351,6 +607,193 @@ mod tests {
             );
             drop(set);
             drop(fonts);
+        }
+    }
+
+    /// M25 段 4 (E89)：CoreText システムフォント列挙の決定性・属性・非対応判定（Apple Color Emoji.ttc 等）を検証する。
+    #[test]
+    fn list_system_fonts_is_deterministic_and_classifies_support() {
+        let t0 = std::time::Instant::now();
+        let first = list_system_fonts();
+        let elapsed = t0.elapsed();
+        let second = list_system_fonts();
+
+        assert!(
+            first.len() >= 100,
+            "macOS システムフォントが 100 件以上列挙されるはず: got {}",
+            first.len()
+        );
+        assert_eq!(first, second, "同一環境での 2 回呼び出しは完全一致");
+        assert!(
+            first
+                .iter()
+                .any(|e| e.supported && !e.family.is_empty() && !e.path.is_empty()),
+            "対応済みシステムフォントが 1 件以上あるはず"
+        );
+        // 決定的なソート順を維持
+        for pair in first.windows(2) {
+            let key = |e: &SystemFontEntry| {
+                (
+                    e.family.to_ascii_lowercase(),
+                    e.family.clone(),
+                    e.style.to_ascii_lowercase(),
+                    e.style.clone(),
+                    e.postscript_name.clone(),
+                    e.path.clone(),
+                    e.face_index,
+                )
+            };
+            assert!(
+                key(&pair[0]) <= key(&pair[1]),
+                "ソート順違反: {:?} > {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // 非対応の項目には必ず日本語理由が付き、対応済み項目は理由 None
+        for entry in &first {
+            assert!(!entry.family.starts_with('.'));
+            if entry.supported {
+                assert!(entry.unsupported_reason.is_none(), "{entry:?}");
+                assert!(
+                    matches!(entry.format.as_str(), "ttf" | "otf" | "ttc" | "woff"),
+                    "対応済み形式の整合: {entry:?}"
+                );
+            } else {
+                assert!(
+                    entry
+                        .unsupported_reason
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty()),
+                    "非対応理由が欠落: {entry:?}"
+                );
+            }
+        }
+        // Apple Color Emoji.ttc がシステムにあれば必ず supported == false（128 MiB 超過またはビットマップ専用）
+        if let Some(emoji) = first
+            .iter()
+            .find(|e| e.path.ends_with("Apple Color Emoji.ttc"))
+        {
+            assert!(
+                !emoji.supported,
+                "Apple Color Emoji は非対応のはず: {emoji:?}"
+            );
+            assert!(emoji.unsupported_reason.is_some());
+        }
+        eprintln!(
+            "list_system_fonts: {} entries ({} supported) in {:?}",
+            first.len(),
+            first.iter().filter(|e| e.supported).count(),
+            elapsed
+        );
+    }
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+
+    /// 最小のビットマップ専用 SFNT（`head` + `maxp` + `cmap` + `sbix`、`glyf`/`CFF` なし）を合成する。
+    fn make_bitmap_only_sfnt(bitmap_tag: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        // SFNT header: TrueType flavor, numTables = 4
+        out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+        out.extend_from_slice(&4u16.to_be_bytes());
+        out.extend_from_slice(&64u16.to_be_bytes());
+        out.extend_from_slice(&2u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        let mut tags = [*b"cmap", *b"head", *b"maxp", bitmap_tag];
+        tags.sort();
+        let mut offset = 12u32 + 4 * 16;
+        for tag in tags {
+            out.extend_from_slice(&tag);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&offset.to_be_bytes());
+            out.extend_from_slice(&16u32.to_be_bytes());
+            offset += 16;
+        }
+        out.resize(offset as usize, 0);
+        out
+    }
+
+    #[test]
+    fn inspect_font_file_support_handles_valid_woff2_bitmap_corrupt_and_missing() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. WOFF2 は非対応＋日本語理由
+        let woff2 = dir.path().join("sample.woff2");
+        std::fs::write(&woff2, b"wOF2\x00\x01\x00\x00\x00\x00\x00\x40dummy").unwrap();
+        let sup_woff2 = inspect_font_file_support(&woff2);
+        assert!(!sup_woff2.supported);
+        assert_eq!(sup_woff2.format, "woff2");
+        assert!(
+            sup_woff2
+                .unsupported_reason
+                .as_deref()
+                .is_some_and(|s| s.contains("WOFF2"))
+        );
+
+        // 2. ビットマップ専用（sbix / CBDT）SFNT は非対応＋日本語理由
+        for (name, tag) in [("emoji_sbix.ttf", *b"sbix"), ("emoji_cbdt.ttf", *b"CBDT")] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, make_bitmap_only_sfnt(tag)).unwrap();
+            let sup = inspect_font_file_support(&p);
+            assert!(!sup.supported, "{name} は非対応のはず: {sup:?}");
+            assert_eq!(sup.format, "ttf");
+            assert!(
+                sup.unsupported_reason
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty()),
+                "{sup:?}"
+            );
+        }
+
+        // 3. 破損・空・不在ファイルで絶対にパニックしない
+        let corrupt = dir.path().join("broken.ttf");
+        std::fs::write(&corrupt, b"\x00\x01\x00\x00\xff\xfftruncated").unwrap();
+        let sup_corrupt = inspect_font_file_support(&corrupt);
+        assert!(!sup_corrupt.supported);
+        assert!(sup_corrupt.unsupported_reason.is_some());
+
+        let empty = dir.path().join("empty.otf");
+        std::fs::write(&empty, b"").unwrap();
+        let sup_empty = inspect_font_file_support(&empty);
+        assert!(!sup_empty.supported);
+        assert!(sup_empty.unsupported_reason.is_some());
+
+        let missing = dir.path().join("does-not-exist.ttf");
+        let sup_missing = inspect_font_file_support(&missing);
+        assert!(!sup_missing.supported);
+        assert!(sup_missing.unsupported_reason.is_some());
+
+        // 4. 正常な TTF / TTC / WOFF1（kura-engine 合成テストフォント）は対応済み
+        for (name, preset, expect_fmt, expect_faces) in [
+            (
+                "valid.ttf",
+                kura_engine::testing::font_gen::FontPreset::Standard,
+                "ttf",
+                1u32,
+            ),
+            (
+                "valid.ttc",
+                kura_engine::testing::font_gen::FontPreset::Ttc2Face,
+                "ttc",
+                2u32,
+            ),
+            (
+                "valid.woff",
+                kura_engine::testing::font_gen::FontPreset::Woff1,
+                "woff",
+                1u32,
+            ),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, kura_engine::testing::font_gen::preset_bytes(preset)).unwrap();
+            let sup = inspect_font_file_support(&p);
+            assert!(sup.supported, "{name}: {sup:?}");
+            assert_eq!(sup.format, expect_fmt);
+            assert_eq!(sup.faces, Some(expect_faces));
+            assert!(sup.unsupported_reason.is_none());
         }
     }
 }

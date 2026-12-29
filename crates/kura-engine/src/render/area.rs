@@ -1290,8 +1290,8 @@ fn out_geometry(
             .into_iter()
             .map(|(i, px, o)| (i, o, px.width(), px.height()))
             .collect()),
-        Shape::Audio { .. } => Err(EngineError::Internal(
-            "音声には範囲の描画を当てられません".into(),
+        Shape::Audio { .. } | Shape::Font { .. } => Err(EngineError::Internal(
+            "画像・フレーム以外には範囲の描画を当てられません".into(),
         )),
     }
 }

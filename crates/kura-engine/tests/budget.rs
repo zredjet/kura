@@ -210,7 +210,7 @@ fn convert_infer_formula(input: &Shape) -> u64 {
     let (frame_px, frames) = match input {
         Shape::Image { w, h, .. } => (w.max() * h.max(), 1),
         Shape::Frames { count, w, h, .. } => (w.max() * h.max(), count.max()),
-        Shape::Audio { .. } => (0, 0),
+        Shape::Audio { .. } | Shape::Font { .. } => (0, 0),
     };
     frame_px * 8 + (frame_px * frames).min(1 << 32) * 32
 }

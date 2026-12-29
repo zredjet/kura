@@ -99,7 +99,7 @@ pub fn plan_for(kind: MediaKind, format: &str) -> Plan {
 pub fn read_after_header(shape: &Shape) -> bool {
     match shape {
         Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => fmt.has_alpha(),
-        Shape::Audio { .. } => false,
+        Shape::Audio { .. } | Shape::Font { .. } => false,
     }
 }
 
@@ -131,6 +131,7 @@ pub fn stage1(read: &ReadRecord) -> Vec<AnalysisRequest> {
             request::<SilenceAnalysis>(json!({})),
             request::<PeaksAnalysis>(peaks_params(*frames)),
         ],
+        ReadRecord::Font { .. } => Vec::new(),
     }
 }
 

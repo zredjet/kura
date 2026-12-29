@@ -928,7 +928,7 @@ pub fn default_working_color_space<'a>(
                 Some(f) => (f.px.format(), fr.meta.icc.as_deref()),
                 None => continue,
             },
-            Value::Audio(_) => continue,
+            Value::Audio(_) | Value::Font(_) => continue,
         };
         if is_gray(fmt) {
             continue;
@@ -1289,7 +1289,7 @@ pub fn plan_value_conversion(v: &Value, target: ColorSpace, boundary_mode: bool)
             Some(f) => plan_conversion(f.px.format(), &fr.meta, target, boundary_mode),
             None => ConversionPlan::Identity,
         },
-        Value::Audio(_) => ConversionPlan::Identity,
+        Value::Audio(_) | Value::Font(_) => ConversionPlan::Identity,
     }
 }
 
@@ -1580,7 +1580,7 @@ fn retag_value(v: &Value, icc: Arc<Vec<u8>>) -> Value {
                 Err(_) => v.clone(),
             }
         }
-        Value::Audio(_) => v.clone(),
+        Value::Audio(_) | Value::Font(_) => v.clone(),
     }
 }
 
@@ -1636,7 +1636,7 @@ fn splice_identity(
                 fr.loop_count,
             )?)))
         }
-        Value::Audio(_) => Ok(v.clone()),
+        Value::Audio(_) | Value::Font(_) => Ok(v.clone()),
     }
 }
 
@@ -1799,7 +1799,7 @@ fn run_raster_conversion(
                 None,
             ))
         }
-        Value::Audio(_) => Ok((v.clone(), None)),
+        Value::Audio(_) | Value::Font(_) => Ok((v.clone(), None)),
     }
 }
 

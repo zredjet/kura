@@ -12,6 +12,8 @@ pub enum ValueKind {
     Image,
     Frames,
     Audio,
+    /// フォント（TTF・OTF・TTC・展開済み WOFF 1.0。M25 段 1）。
+    Font,
 }
 
 /// 大きさ。中身で決まる操作（透明・無音のトリム）は `AtMost`。
@@ -96,6 +98,11 @@ pub enum Shape {
         channels: u16,
         frames: Dim,
     },
+    /// フォント（展開後 SFNT / TTC のバイト数と含まれる face 数。M25 段 1）。
+    Font {
+        bytes: u64,
+        faces: u32,
+    },
 }
 
 impl Shape {
@@ -105,6 +112,7 @@ impl Shape {
             Self::Image { .. } => ValueKind::Image,
             Self::Frames { .. } => ValueKind::Frames,
             Self::Audio { .. } => ValueKind::Audio,
+            Self::Font { .. } => ValueKind::Font,
         }
     }
 
@@ -153,6 +161,13 @@ impl Shape {
                     frames: af,
                 },
             ) => rate == ar && channels == ac && frames.admits(af.max()),
+            (
+                Self::Font { bytes, faces },
+                Self::Font {
+                    bytes: ab,
+                    faces: af,
+                },
+            ) => bytes == ab && faces == af,
             _ => false,
         }
     }
@@ -178,6 +193,7 @@ impl Shape {
                 .max()
                 .saturating_mul(u64::from(*channels))
                 .saturating_mul(4),
+            Self::Font { bytes, .. } => *bytes,
         }
     }
 

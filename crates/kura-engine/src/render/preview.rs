@@ -191,7 +191,7 @@ pub fn level_shape(s: &Shape, level: u8) -> Shape {
             fmt,
             full,
         },
-        Shape::Audio { .. } => *s,
+        Shape::Audio { .. } | Shape::Font { .. } => *s,
     }
 }
 
@@ -788,7 +788,7 @@ impl Engine {
             PortRef::Input { .. } => SEAM_NODE,
         };
         match out_full_shape {
-            Shape::Frames { .. } | Shape::Audio { .. } => {
+            Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
                 return Ok(Err(LevelFallback::NotImage(out_blame)));
             }
             Shape::Image { .. } => {}
@@ -854,6 +854,7 @@ impl Engine {
                 n.inferred.shape,
                 Shape::Frames { .. }
                     | Shape::Audio { .. }
+                    | Shape::Font { .. }
                     | Shape::Image {
                         fmt: PixelFormat::Indexed8,
                         ..
@@ -982,12 +983,18 @@ impl Engine {
                 let f_shape = full_port_shape(src)?;
                 full_shapes.push(f_shape);
                 if is_full_port(src) {
-                    let (seam_id, seam_shape) = match builder.ensure_seam(*src, f_shape)? {
-                        Ok(pair) => pair,
-                        Err(f) => return Ok(Err(f)),
-                    };
-                    mapped_inputs.push(PortRef::Node { id: seam_id });
-                    in_shapes.push(seam_shape);
+                    if matches!(f_shape, Shape::Font { .. }) {
+                        // フォント入力は無縮小素通し（Downscale 継ぎ目を挟まず Preview::Scaled ノードへ直接渡す）
+                        mapped_inputs.push(*src);
+                        in_shapes.push(f_shape);
+                    } else {
+                        let (seam_id, seam_shape) = match builder.ensure_seam(*src, f_shape)? {
+                            Ok(pair) => pair,
+                            Err(f) => return Ok(Err(f)),
+                        };
+                        mapped_inputs.push(PortRef::Node { id: seam_id });
+                        in_shapes.push(seam_shape);
+                    }
                 } else if let PortRef::Node { id } = *src {
                     let s_shape = *scaled_shapes.get(&id).ok_or_else(|| {
                         EngineError::Internal("段の計画の入力ノードの形がありません".into())
@@ -1251,7 +1258,9 @@ fn level_value(shape: &Shape, node: NodeId) -> Result<(), LevelFallback> {
             Err(LevelFallback::Indexed(node))
         }
         Shape::Image { .. } => Ok(()),
-        Shape::Frames { .. } | Shape::Audio { .. } => Err(LevelFallback::NotImage(node)),
+        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
+            Err(LevelFallback::NotImage(node))
+        }
     }
 }
 

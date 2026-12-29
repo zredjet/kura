@@ -1049,6 +1049,7 @@ fn codec_goldens_match_and_are_complete() {
                 (w.max(), h.max())
             }
             kura_engine::Shape::Audio { frames, .. } => (frames.max(), 0),
+            kura_engine::Shape::Font { bytes, faces } => (*bytes, u64::from(*faces)),
         };
         assert_eq!(back.kind(), value.kind(), "{name}");
         assert_eq!(size(&back.shape()), size(&value.shape()), "{name}");
@@ -1954,6 +1955,24 @@ fn decode_examples() -> Vec<(&'static str, FileGen)> {
                 (0, 3, kura_engine::testgen::NonFiniteSample::NegInf),
             ],
         }),
+    ));
+    v.push((
+        "font-standard-ttf",
+        FileGen::Font {
+            preset: kura_engine::testing::font_gen::FontPreset::Standard,
+        },
+    ));
+    v.push((
+        "font-ttc-2face",
+        FileGen::Font {
+            preset: kura_engine::testing::font_gen::FontPreset::Ttc2Face,
+        },
+    ));
+    v.push((
+        "font-woff1",
+        FileGen::Font {
+            preset: kura_engine::testing::font_gen::FontPreset::Woff1,
+        },
     ));
     v
 }

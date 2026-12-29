@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { resetFontCatalog } from '../features/editor/image/fontCatalog';
+import { useToolStore } from '../features/editor/image/toolStore';
 import { prune } from '../features/library/selection';
 import { joinClauses } from '../features/search/clauses';
 import { type IdList, queryIds } from '../ipc/items';
@@ -208,9 +210,11 @@ function appErrorOf(error: unknown): AppError {
   return { code: 'Internal', message: error instanceof Error ? error.message : String(error) };
 }
 
-/** ライブラリを切り替えたときに、前のライブラリの表示を捨てる。 */
+/** ライブラリを切り替えたときに、前のライブラリの表示・フォントキャッシュを捨てる。 */
 function resetForLibrary(): void {
   clearItems();
+  resetFontCatalog();
+  useToolStore.getState().setTextFont(null, 0);
   useSidebarStore.getState().clear();
   useViewStore.getState().setView({ kind: 'all' });
 }

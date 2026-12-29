@@ -534,13 +534,13 @@ describe('7 選択道具のキャンバスジェスチャ・修飾キー共存�
     const stage = container.querySelector<HTMLElement>('[data-editor-stage]')!;
     const rowBtn = screen.getByRole('button', { name: t.selectOp('露出') });
 
-    // 1. 右パネル行クリック後に左ツールレールのボタンをクリック → 舞台へフォーカス復帰
+    // 1. 右パネル行クリック後に左ツールレールのボタン（スポイト I）をクリック → 舞台へフォーカス復帰
     fireEvent.click(rowBtn);
     expect(document.activeElement?.closest('[data-editor-panel]')).not.toBeNull();
-    const handBtn = screen.getByRole('button', {
-      name: t.withKey(t.toolNames.hand, t.toolKeys.hand),
+    const eyedropperBtn = screen.getByRole('button', {
+      name: t.withKey(t.toolNames.eyedropper, t.toolKeys.eyedropper),
     });
-    fireEvent.click(handBtn);
+    fireEvent.click(eyedropperBtn);
     expect(document.activeElement).toBe(stage);
 
     // 2. 右パネル行クリック後に下部カプセルの［反転］をクリック → 舞台へフォーカス復帰

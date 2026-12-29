@@ -719,6 +719,18 @@ pub enum Reach {
     /// 制御格子ワープ（`image.warp`。M24 段 2）：出力タイルバケット内三角形の Newton 変位マージン拡張後
     /// 入力範囲（`backward`）およびフィルタ半径先行拡張＋交差セル Bézier 凸包（`forward`）で保守的に写す。
     Warp(Arc<WarpReachData>),
+    /// レイヤー効果（`layer.effects`。M25 段 3）：非対称パディング平行移動 `(pad_left, pad_top)` と
+    /// 各有効効果の厳密ハロー和 `(halo_left, halo_top, halo_right, halo_bottom)` で逆写し・前写しを厳密に行う。
+    Effects {
+        pad_left: u32,
+        pad_top: u32,
+        halo_left: u32,
+        halo_top: u32,
+        halo_right: u32,
+        halo_bottom: u32,
+        in_size: Size,
+        out_size: Size,
+    },
     /// 音声：同じ位置（全チャンネル）。
     SameTime,
     /// 音声：区間ごとのずらし（トリム。`TimeMap::Segments` と同じ形）。
@@ -813,6 +825,27 @@ impl Reach {
             Self::Warp(data) => map_pixels(out, data.out_size, data.in_size, |r| {
                 warp_backward_rect(r, data)
             }),
+            Self::Effects {
+                pad_left,
+                pad_top,
+                halo_left,
+                halo_top,
+                halo_right,
+                halo_bottom,
+                in_size,
+                out_size,
+            } => map_pixels(out, *out_size, *in_size, |r| {
+                effects_backward_rect(
+                    r,
+                    *pad_left,
+                    *pad_top,
+                    *halo_left,
+                    *halo_top,
+                    *halo_right,
+                    *halo_bottom,
+                    *in_size,
+                )
+            }),
             Self::Segments(segs) => map_spans(out, |a, b, s| {
                 for seg in segs {
                     let len = seg.src_end.saturating_sub(seg.src_start);
@@ -877,6 +910,7 @@ impl Reach {
             | Self::Rotate { .. }
             | Self::Transform { .. }
             | Self::Warp(_)
+            | Self::Effects { .. }
             | Self::Segments(_)
             | Self::Rate { .. }
             | Self::Prefix { .. }
@@ -960,6 +994,27 @@ impl Reach {
             }),
             Self::Warp(data) => map_pixels(d, data.in_size, data.out_size, |r| {
                 warp_forward_rect(r, data)
+            }),
+            Self::Effects {
+                pad_left,
+                pad_top,
+                halo_left,
+                halo_top,
+                halo_right,
+                halo_bottom,
+                in_size,
+                out_size,
+            } => map_pixels(d, *in_size, *out_size, |r| {
+                effects_forward_rect(
+                    r,
+                    *pad_left,
+                    *pad_top,
+                    *halo_left,
+                    *halo_top,
+                    *halo_right,
+                    *halo_bottom,
+                    *out_size,
+                )
             }),
             Self::Segments(segs) => map_spans(d, |a, b, s| {
                 for seg in segs {
@@ -1629,6 +1684,94 @@ fn warp_forward_rect(r: IRect, data: &WarpReachData) -> Option<IRect> {
     ))
 }
 
+/// `Reach::Effects` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
+#[allow(clippy::too_many_arguments)]
+fn effects_backward_rect(
+    r: IRect,
+    pad_left: u32,
+    pad_top: u32,
+    halo_left: u32,
+    halo_top: u32,
+    halo_right: u32,
+    halo_bottom: u32,
+    in_size: Size,
+) -> Option<IRect> {
+    if in_size.w == 0 || in_size.h == 0 || r.w == 0 || r.h == 0 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    let ix0 =
+        r.x.saturating_sub(i64::from(pad_left))
+            .saturating_sub(i64::from(halo_left))
+            .max(0);
+    let iy0 =
+        r.y.saturating_sub(i64::from(pad_top))
+            .saturating_sub(i64::from(halo_top))
+            .max(0);
+    let ix1 = r
+        .right()
+        .saturating_sub(i64::from(pad_left))
+        .saturating_add(i64::from(halo_right))
+        .min(i64::from(in_size.w));
+    let iy1 = r
+        .bottom()
+        .saturating_sub(i64::from(pad_top))
+        .saturating_add(i64::from(halo_bottom))
+        .min(i64::from(in_size.h));
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        ix0,
+        iy0,
+        u32::try_from(ix1 - ix0).ok()?,
+        u32::try_from(iy1 - iy0).ok()?,
+    ))
+}
+
+/// `Reach::Effects` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
+#[allow(clippy::too_many_arguments)]
+fn effects_forward_rect(
+    r: IRect,
+    pad_left: u32,
+    pad_top: u32,
+    halo_left: u32,
+    halo_top: u32,
+    halo_right: u32,
+    halo_bottom: u32,
+    out_size: Size,
+) -> Option<IRect> {
+    if out_size.w == 0 || out_size.h == 0 || r.w == 0 || r.h == 0 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    let ox0 =
+        r.x.saturating_add(i64::from(pad_left))
+            .saturating_sub(i64::from(halo_right))
+            .max(0);
+    let oy0 =
+        r.y.saturating_add(i64::from(pad_top))
+            .saturating_sub(i64::from(halo_bottom))
+            .max(0);
+    let ox1 = r
+        .right()
+        .saturating_add(i64::from(pad_left))
+        .saturating_add(i64::from(halo_left))
+        .min(i64::from(out_size.w));
+    let oy1 = r
+        .bottom()
+        .saturating_add(i64::from(pad_top))
+        .saturating_add(i64::from(halo_top))
+        .min(i64::from(out_size.h));
+    if ox0 >= ox1 || oy0 >= oy1 {
+        return Some(IRect::new(0, 0, 0, 0));
+    }
+    Some(IRect::new(
+        ox0,
+        oy0,
+        u32::try_from(ox1 - ox0).ok()?,
+        u32::try_from(oy1 - oy0).ok()?,
+    ))
+}
+
 /// 画素の範囲を、フレームごと・矩形ごとに上下 `ry`・左右 `rx` だけ広げる（幅・高さが u32 を超えるときはフレーム全体へフォールバック）。
 fn expand_pixels(area: &Area, rx: u32, ry: u32) -> Area {
     let Area::Pixels(map) = area else {
@@ -1744,7 +1887,7 @@ pub fn frames_of(v: &Value) -> Vec<(u32, &Raster, IPoint)> {
             .enumerate()
             .map(|(i, f)| (u32::try_from(i).unwrap_or(u32::MAX), &f.px, f.offset))
             .collect(),
-        Value::Audio(_) => Vec::new(),
+        Value::Audio(_) | Value::Font(_) => Vec::new(),
     }
 }
 
@@ -1825,8 +1968,8 @@ pub fn map_rasters_region(
                 fr.loop_count,
             )?)))
         }
-        Value::Audio(_) => Err(EngineError::Internal(
-            "音声には画素の範囲の描画を当てられません".into(),
+        Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(
+            "画像・フレーム以外には画素の範囲の描画を当てられません".into(),
         )),
     }
 }
@@ -1929,7 +2072,7 @@ impl PartialValue {
         match &self.value {
             Value::Image(img) => Some(&img.meta),
             Value::Frames(fr) => Some(&fr.meta),
-            Value::Audio(_) => None,
+            Value::Audio(_) | Value::Font(_) => None,
         }
     }
 

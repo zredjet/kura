@@ -33,11 +33,20 @@ import { PolygonLassoIcon } from '../../../components/icons/PolygonLassoIcon';
 import { SelectBrushIcon } from '../../../components/icons/SelectBrushIcon';
 import { SelectEllipseIcon } from '../../../components/icons/SelectEllipseIcon';
 import { SelectRectIcon } from '../../../components/icons/SelectRectIcon';
+import { ShapeArrowIcon } from '../../../components/icons/ShapeArrowIcon';
+import { ShapeEllipseIcon } from '../../../components/icons/ShapeEllipseIcon';
+import { ShapeLineIcon } from '../../../components/icons/ShapeLineIcon';
+import { ShapePolygonIcon } from '../../../components/icons/ShapePolygonIcon';
+import { ShapeRectIcon } from '../../../components/icons/ShapeRectIcon';
+import { ShapeRoundedRectIcon } from '../../../components/icons/ShapeRoundedRectIcon';
+import { ShapeStarIcon } from '../../../components/icons/ShapeStarIcon';
 import { SharpenIcon } from '../../../components/icons/SharpenIcon';
 import { SmudgeIcon } from '../../../components/icons/SmudgeIcon';
 import { SoftBrushIcon } from '../../../components/icons/SoftBrushIcon';
 import { SpongeIcon } from '../../../components/icons/SpongeIcon';
 import { SpotHealIcon } from '../../../components/icons/SpotHealIcon';
+import { TextToolIcon } from '../../../components/icons/TextToolIcon';
+import { VectorPenIcon } from '../../../components/icons/VectorPenIcon';
 import { WarpIcon } from '../../../components/icons/WarpIcon';
 import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
@@ -56,9 +65,11 @@ import {
 import {
   type EditorTool,
   groupOfTool,
+  HEAL_STAMP_GROUP_TOOLS,
   RETOUCH_TEXTURE_TOOLS,
   RETOUCH_TONE_TOOLS,
   type SelectionToolGroup,
+  SHAPE_TOOLS,
   TOOL_RAIL_GROUPS,
   type ToolRailGroup,
   useToolStore,
@@ -102,20 +113,28 @@ const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   dodge: <DodgeIcon size={16} />,
   burn: <BurnIcon size={16} />,
   sponge: <SpongeIcon size={16} />,
+  text: <TextToolIcon size={16} />,
+  shapeRect: <ShapeRectIcon size={16} />,
+  shapeRoundedRect: <ShapeRoundedRectIcon size={16} />,
+  shapeEllipse: <ShapeEllipseIcon size={16} />,
+  shapePolygon: <ShapePolygonIcon size={16} />,
+  shapeStar: <ShapeStarIcon size={16} />,
+  shapeLine: <ShapeLineIcon size={16} />,
+  shapeArrow: <ShapeArrowIcon size={16} />,
+  vectorPen: <VectorPenIcon size={16} />,
   eyedropper: <EyedropperIcon size={16} />,
 };
 
-type SingleTool = 'hand' | 'eraser' | 'eyedropper';
+type SingleTool = 'eraser' | 'text' | 'eyedropper';
 
 type RailSlot =
   | { kind: 'single'; tool: SingleTool }
   | { kind: 'group'; group: ToolRailGroup }
   | { kind: 'sep'; id: string };
 
-/** 12 枠＋区切り線 2 本＝実高 462px（案 T1-a・承認モック ImageTransform.html 準拠）。 */
+/** 12 枠（2 + 3 + 7）＋区切り線 2 本＝実高 462px（案 R-A1・承認モック ImageTextShapes.html 準拠）。 */
 const RAIL_SLOTS: readonly RailSlot[] = [
   { kind: 'group', group: 'transform' },
-  { kind: 'single', tool: 'hand' },
   { kind: 'group', group: 'cropPerspective' },
   { kind: 'sep', id: 'sep-nav' },
   { kind: 'group', group: 'shape' },
@@ -125,8 +144,9 @@ const RAIL_SLOTS: readonly RailSlot[] = [
   { kind: 'group', group: 'brush' },
   { kind: 'single', tool: 'eraser' },
   { kind: 'group', group: 'paintFill' },
-  { kind: 'group', group: 'healStamp' },
   { kind: 'group', group: 'retouch' },
+  { kind: 'single', tool: 'text' },
+  { kind: 'group', group: 'vector' },
   { kind: 'single', tool: 'eyedropper' },
 ];
 
@@ -135,35 +155,40 @@ function isSelectionGroup(group: ToolRailGroup): group is SelectionToolGroup {
 }
 
 function estimatePopoverHeight(group: ToolRailGroup): number {
-  if (group === 'retouch') return 260;
+  if (group === 'retouch') return 380;
+  if (group === 'vector') return 352;
   return 44 + TOOL_RAIL_GROUPS[group].length * 32;
 }
 
 function computeGroupPopoverPos(
   anchor: DOMRect,
   group: ToolRailGroup,
+  measuredH?: number,
 ): { left: number; top: number } {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const estH = estimatePopoverHeight(group);
+  const maxH = Math.max(120, vh - EDGE_GAP * 2);
+  const h = Math.min(measuredH && measuredH > 0 ? measuredH : estimatePopoverHeight(group), maxH);
   const left = Math.min(
     anchor.right + POPOVER_GAP,
     Math.max(EDGE_GAP, vw - POPOVER_MIN_W - EDGE_GAP),
   );
-  const top = Math.max(EDGE_GAP, Math.min(anchor.top, vh - estH - EDGE_GAP));
+  const top = Math.max(EDGE_GAP, Math.min(anchor.top, vh - h - EDGE_GAP));
   return { left, top };
 }
 
 /**
- * 左端の縦ガラスツールレール（M24 案 T1-a：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・12 枠・区切り 2 本・実高 462px）。
+ * 左端の縦ガラスツールレール（M25 案 R-A1：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・12 枠［2+3+7］・区切り 2 本・実高 462px）。
  *
- * - 9 つの道具組（移動・変形組［移動 V / 自由変形 ⌘T / ワープ / ゆがみ Y］・切り抜き組［切り抜き C / 遠近の補正 ⇧C］・
- *   選択 3 組［図形選択 / パス選択 / 色と筆選択］・描画／修正 4 組［ブラシ / 塗り・グラデ / 修復 / 修正ブラシ］）は
- *   直近の道具アイコン＋右下小三角を表示し、残り 3 枠（消しゴム E・スポイト I・手のひら H）は単独ボタンとして配置する。
+ * - 9 つの道具組（移動・変形・ナビ組［移動 V / 自由変形 ⌘T / ワープ / ゆがみ Y / 手のひら H］・切り抜き組［切り抜き C / 遠近の補正 ⇧C］・
+ *   選択 3 組［図形選択 / パス選択 / 色と筆選択］・ブラシ組［柔らかい筆 B / ドットペン ⇧B］・塗り組［塗りつぶし G / グラデーション ⇧G］・
+ *   修正・修復組［スポット修復 J / 修復ブラシ ⇧J / コピースタンプ S｜指先 R / ぼかし / シャープ｜覆い焼き O / 焼き込み / スポンジ］・
+ *   図形・パス組［図形 7 種 U・⇧U｜ベクターペン P］）は直近の道具アイコン＋右下小三角を表示し、残り 3 枠（消しゴム E・文字 T・スポイト I）は
+ *   単独ボタンとして配置する。
  * - 未選択時クリック＝直近道具へ即切替、選択中再クリック／長押し 320ms／右クリック／キーボード
  *   （Space・Enter・↓・→）＝右隣にガラス組ポップオーバーを開く（`data-key-owner="true"` でキャンバスの Space 手のひらと非衝突）。
- * - 複数フレーム画像では移動・変形・遠近の補正・選択 3 組・修復／修正 2 組を無効化し、`Indexed8` 画像では柔らかい筆・
- *   グラデーション・修復／修正 2 組を無効化案内、アルファ非対応・不透明背景では消しゴムを無効化案内する。
+ * - 複数フレーム画像では枠 1 の手のひら H のみ有効（他 4 項目個別無効）・遠近の補正・選択 3 組・修正修復組・文字 T・図形パス組を無効化し、
+ *   `Indexed8` 画像では柔らかい筆・グラデーション・修正修復組を無効化案内、アルファ非対応・不透明背景では消しゴムを無効化案内する。
  */
 export function ImageToolRail() {
   const open = useEditorStore((s) => s.phase === 'open');
@@ -201,7 +226,8 @@ export function ImageToolRail() {
 
   const groupDisabledReason = (group: ToolRailGroup): string | null => {
     if (group === 'transform') {
-      return multiFrame ? t.transform.framesUnavailable : null;
+      // 複数フレームでも手のひら (H) を維持するため組ごと無効化せず、移動・変形 4 項目のみ個別無効化する（案 R-A1）
+      return null;
     }
     if (group === 'cropPerspective') {
       // 複数フレームでも切り抜き (C) を維持するため組ごと無効化せず、遠近の補正のみ個別無効化する
@@ -210,16 +236,23 @@ export function ImageToolRail() {
     if (isSelectionGroup(group)) {
       return multiFrame ? t.selection.framesUnavailable : null;
     }
-    if (group === 'healStamp' || group === 'retouch') {
+    if (group === 'retouch') {
       if (multiFrame) return t.brush.framesRetouchUnavailable;
       if (indexed) return t.brush.indexedRetouchUnavailable;
+    }
+    if (group === 'vector') {
+      return multiFrame ? t.text.vectorFramesUnavailable : null;
     }
     return null;
   };
 
   const itemDisabledReason = (itemTool: EditorTool): string | null => {
-    if (multiFrame && itemTool === 'perspective') {
-      return t.transform.perspectiveFramesUnavailable;
+    if (multiFrame) {
+      if (itemTool === 'move') return t.layers.framesMoveUnavailable;
+      if (itemTool === 'freeTransform' || itemTool === 'warp' || itemTool === 'liquify') {
+        return t.transform.framesUnavailable;
+      }
+      if (itemTool === 'perspective') return t.transform.perspectiveFramesUnavailable;
     }
     if (indexed) {
       if (itemTool === 'softBrush') return t.brush.indexedSoftBrushUnavailable;
@@ -232,12 +265,12 @@ export function ImageToolRail() {
   };
 
   const rememberedToolOf = (group: ToolRailGroup): EditorTool => {
-    if (group === 'transform') return toolGroups.transform;
+    if (group === 'transform') return multiFrame ? 'hand' : toolGroups.transform;
     if (group === 'cropPerspective') return multiFrame ? 'crop' : toolGroups.cropPerspective;
     if (isSelectionGroup(group)) return selectionGroups[group];
     if (group === 'brush') return indexed ? 'pen' : toolGroups.brush;
     if (group === 'paintFill') return indexed ? 'fill' : toolGroups.paintFill;
-    if (group === 'healStamp') return toolGroups.healStamp;
+    if (group === 'vector') return toolGroups.vector;
     if (gray && toolGroups.retouch === 'sponge') return 'smudge';
     return toolGroups.retouch;
   };
@@ -249,7 +282,11 @@ export function ImageToolRail() {
   useLayoutEffect(() => {
     if (!effectiveOpenGroup) return;
     const anchor = triggerRefs.current[effectiveOpenGroup];
-    if (anchor) setPos(computeGroupPopoverPos(anchor.getBoundingClientRect(), effectiveOpenGroup));
+    if (!anchor) return;
+    const measuredH = popRef.current
+      ? Math.max(popRef.current.scrollHeight, popRef.current.getBoundingClientRect().height)
+      : undefined;
+    setPos(computeGroupPopoverPos(anchor.getBoundingClientRect(), effectiveOpenGroup, measuredH));
   }, [effectiveOpenGroup]);
 
   useEffect(() => {
@@ -285,8 +322,11 @@ export function ImageToolRail() {
     };
     const onResize = () => {
       const anchor = triggerRefs.current[effectiveOpenGroup];
-      if (anchor)
-        setPos(computeGroupPopoverPos(anchor.getBoundingClientRect(), effectiveOpenGroup));
+      if (!anchor) return;
+      const measuredH = popRef.current
+        ? Math.max(popRef.current.scrollHeight, popRef.current.getBoundingClientRect().height)
+        : undefined;
+      setPos(computeGroupPopoverPos(anchor.getBoundingClientRect(), effectiveOpenGroup, measuredH));
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
@@ -440,7 +480,13 @@ export function ImageToolRail() {
             const eraserReason =
               id === 'eraser' ? eraserUnavailableReason(view, selectedLayerId) : null;
             const eraserUnavailable = id === 'eraser' && !canUseEraser(view, selectedLayerId);
-            const title = eraserUnavailable ? (eraserReason ?? t.eraserUnavailable) : label;
+            const textUnavailable = id === 'text' && multiFrame;
+            const unavailable = eraserUnavailable || textUnavailable;
+            const title = eraserUnavailable
+              ? (eraserReason ?? t.eraserUnavailable)
+              : textUnavailable
+                ? t.text.framesUnavailable
+                : label;
             return (
               <button
                 key={id}
@@ -449,7 +495,7 @@ export function ImageToolRail() {
                 aria-label={label}
                 title={title}
                 aria-pressed={shown === id}
-                disabled={!open || eraserUnavailable}
+                disabled={!open || unavailable}
                 onClick={(e) => {
                   syncStageFocus(e.currentTarget);
                   suppressClickGroup.current = null;
@@ -522,11 +568,22 @@ export function ImageToolRail() {
           >
             {effectiveOpenGroup === 'retouch' ? (
               <>
+                <div className={styles.popSectionLabel}>{t.retouchSections.heal}</div>
+                {HEAL_STAMP_GROUP_TOOLS.map(renderPopItem)}
+                <div className={styles.popSep} role="separator" />
                 <div className={styles.popSectionLabel}>{t.retouchSections.texture}</div>
                 {RETOUCH_TEXTURE_TOOLS.map(renderPopItem)}
                 <div className={styles.popSep} role="separator" />
                 <div className={styles.popSectionLabel}>{t.retouchSections.tone}</div>
                 {RETOUCH_TONE_TOOLS.map(renderPopItem)}
+              </>
+            ) : effectiveOpenGroup === 'vector' ? (
+              <>
+                <div className={styles.popSectionLabel}>{t.vectorSections.shapes}</div>
+                {SHAPE_TOOLS.map(renderPopItem)}
+                <div className={styles.popSep} role="separator" />
+                <div className={styles.popSectionLabel}>{t.vectorSections.path}</div>
+                {renderPopItem('vectorPen')}
               </>
             ) : (
               <>

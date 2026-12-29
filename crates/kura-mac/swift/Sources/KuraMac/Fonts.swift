@@ -167,3 +167,60 @@ func probeFont(_ url: URL) -> [String: Any]? {
     info["variable"] = !axes.isEmpty
     return ["codec": loaded.format, "font": info]
 }
+
+/// OS に利用可能なシステムフォント一覧を CoreText で列挙し JSON 配列で返す（M25 段 4。docs/editing.md §25.5）。
+/// 各要素は `{"family", "style", "postscriptName", "path", "faceIndex"}`。
+/// 返した文字列は `kura_free_string` で解放する。
+@_cdecl("kura_list_system_fonts")
+public func kuraListSystemFonts() -> UnsafeMutablePointer<CChar>? {
+    autoreleasepool {
+        guard let urls = CTFontManagerCopyAvailableFontURLs() as? [URL] else {
+            return strdup("[]")
+        }
+        var seenPaths = Set<String>()
+        var uniqueUrls: [URL] = []
+        for url in urls {
+            guard url.isFileURL else { continue }
+            let path = url.path
+            if seenPaths.insert(path).inserted {
+                uniqueUrls.append(url)
+            }
+        }
+        uniqueUrls.sort { $0.path < $1.path }
+
+        var entries: [[String: Any]] = []
+        for url in uniqueUrls {
+            autoreleasepool {
+                guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+                      !descriptors.isEmpty
+                else {
+                    return
+                }
+                let path = url.path
+                for (idx, desc) in descriptors.enumerated() {
+                    let rawFamily = (CTFontDescriptorCopyAttribute(desc, kCTFontFamilyNameAttribute) as? String) ?? ""
+                    let style = (CTFontDescriptorCopyAttribute(desc, kCTFontStyleNameAttribute) as? String) ?? ""
+                    let psName = (CTFontDescriptorCopyAttribute(desc, kCTFontNameAttribute) as? String) ?? ""
+                    let family = rawFamily.isEmpty ? psName : rawFamily
+                    // 先頭 `.` のシステム UI 内部専用フォント（.SF NS / .LastResort 等）は一覧から除外する
+                    if family.isEmpty || family.hasPrefix(".") {
+                        continue
+                    }
+                    entries.append([
+                        "family": family,
+                        "style": style,
+                        "postscriptName": psName,
+                        "path": path,
+                        "faceIndex": idx,
+                    ])
+                }
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: entries),
+              let json = String(data: data, encoding: .utf8)
+        else {
+            return strdup("[]")
+        }
+        return strdup(json)
+    }
+}

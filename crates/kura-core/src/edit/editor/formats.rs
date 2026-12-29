@@ -129,6 +129,7 @@ pub fn formats_for(
 ) -> EditFormats {
     let kind = match shape {
         Shape::Audio { .. } => MediaKind::Audio,
+        Shape::Font { .. } => MediaKind::Font,
         Shape::Image { .. } | Shape::Frames { .. } => MediaKind::Image,
     };
     let writable: Vec<String> = writable_formats(codecs, kind, shape)

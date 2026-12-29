@@ -327,9 +327,9 @@ fn prepare_coarse(
                 u32::try_from(u64::from(frame).min(max.saturating_sub(1))).unwrap_or(0)
             }
         }
-        Shape::Audio { .. } => {
+        Shape::Audio { .. } | Shape::Font { .. } => {
             return Err(EditorError::Invalid {
-                message: "音声には使えません".into(),
+                message: "画像以外には使えません".into(),
                 issues: Vec::new(),
             });
         }

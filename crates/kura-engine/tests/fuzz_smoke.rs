@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`・`fuzz_m25_args`・`fuzz_font_decode`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかい筆・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`、変形 4 操作と選択範囲内変形の引数（M24 段 7）は `m24_args`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかい筆・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`、変形 4 操作と選択範囲内変形の引数（M24 段 7）は `m24_args`、文字・図形・レイヤー効果の引数（M25 段 7）は `m25_args`、フォント復号（M25 段 7）は `font_decode`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -28,10 +28,10 @@ use kura_engine::testfiles::{ApngFrame, AseCel, AseFrame, AseLayer, FileGen, Gif
 use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
-    fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
-    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_m22_args,
-    fuzz_m23_args, fuzz_m24_args, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_psd_layers,
-    fuzz_recipe, fuzz_state_table, fuzz_svg_text,
+    fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args,
+    fuzz_font_decode, fuzz_icc, fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args,
+    fuzz_m21_args, fuzz_m22_args, fuzz_m23_args, fuzz_m24_args, fuzz_m25_args, fuzz_model,
+    fuzz_peaks, fuzz_png_write, fuzz_psd_layers, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -505,6 +505,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m22_modes_doc, m22_clip_doc, m22_groups_doc] = m22_seed_docs();
     let [m23_soft_grad_doc, m23_retouch_heal_doc] = m23_seed_docs();
     let [m24_transform_warp_doc, m24_liquify_sel_doc] = m24_seed_docs();
+    let [m25_text_fx_doc, m25_shape_fx_doc] = m25_seed_docs();
     vec![
         (
             "png",
@@ -676,6 +677,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m23_retouch_heal_doc.to_canonical_json().unwrap(),
                 m24_transform_warp_doc.to_canonical_json().unwrap(),
                 m24_liquify_sel_doc.to_canonical_json().unwrap(),
+                m25_text_fx_doc.to_canonical_json().unwrap(),
+                m25_shape_fx_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -702,6 +705,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m23_retouch_heal_doc,
                 &m24_transform_warp_doc,
                 &m24_liquify_sel_doc,
+                &m25_text_fx_doc,
+                &m25_shape_fx_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -765,6 +770,16 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         (
             "m24_args",
             kura_engine::testing::m24_args::m24_args_seeds().unwrap(),
+        ),
+        // M25 段 7：text.render / shape.render / layer.effects・shape_to_vector_path・Dim::AtMost SpaceMap（cargo-fuzz の対象も m25_args）
+        (
+            "m25_args",
+            kura_engine::testing::m25_args::m25_args_seeds().unwrap(),
+        ),
+        // M25 段 7：FontCodec（TTF/OTF/TTC/WOFF1/WOFF2/sbix）復号＋skrifa/harfrust/text.render 通過（cargo-fuzz の対象も font_decode）
+        (
+            "font_decode",
+            kura_engine::testing::font_decode_fuzz::font_decode_seeds(),
         ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
@@ -1109,6 +1124,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M25 段 7：図形＋3 次ベジェ複合パス＋4 種レイヤー効果レシピ
+    let m25_shape_fx_recipe = Recipe::new(
+        "図形とレイヤー効果".into(),
+        "shape.render（角丸・3 次ベジェ複合パス）＋layer.effects 4 種".into(),
+        RecipeKind::Each,
+        m25_recipe_graph(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1128,6 +1152,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m22_layer_recipe,
         m23_brush_recipe,
         m24_transform_recipe,
+        m25_shape_fx_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1551,6 +1576,10 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_m23_args(input)
     } else if target == "m24_args" {
         fuzz_m24_args(input)
+    } else if target == "m25_args" {
+        fuzz_m25_args(input)
+    } else if target == "font_decode" {
+        fuzz_font_decode(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1644,7 +1673,8 @@ fn long() {
 /// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
 /// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`、
 /// M21 の選択範囲とマスクの引数は `m21_args`、M22 のレイヤー合成・メタデータ・一括更新の引数は `m22_args`、
-/// PSD レイヤー読み書きは `psd_layers`、M23 の筆と修正の引数は `m23_args`、M24 の変形の引数は `m24_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
+/// PSD レイヤー読み書きは `psd_layers`、M23 の筆と修正の引数は `m23_args`、M24 の変形の引数は `m24_args`、
+/// M25 の文字・図形・レイヤー効果の引数は `m25_args`、フォント復号は `font_decode`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1666,6 +1696,8 @@ fn export_seeds() {
             || target == "psd_layers"
             || target == "m23_args"
             || target == "m24_args"
+            || target == "m25_args"
+            || target == "font_decode"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -3673,7 +3705,10 @@ fn m22_seeds_pass_their_targets() {
         .into_iter()
         .filter(|s| {
             let text = String::from_utf8_lossy(s);
-            text.contains("\"meta\":") && !text.contains("\"selectionTransform\"")
+            text.contains("\"meta\":")
+                && !text.contains("\"selectionTransform\"")
+                && !text.contains("\"text.render\"")
+                && !text.contains("\"shape.render\"")
         })
         .collect();
     assert_eq!(m22_docs.len(), 3);
@@ -3684,7 +3719,10 @@ fn m22_seeds_pass_their_targets() {
         .into_iter()
         .filter(|s| {
             let text = String::from_utf8_lossy(s);
-            text.contains("\"meta\":") && !text.contains("\"selectionTransform\"")
+            text.contains("\"meta\":")
+                && !text.contains("\"selectionTransform\"")
+                && !text.contains("\"text.render\"")
+                && !text.contains("\"shape.render\"")
         })
         .collect();
     assert_eq!(m22_recipes.len(), 1);
@@ -4618,6 +4656,461 @@ fn m24_seeds_pass_their_targets() {
         .collect();
     assert_eq!(m24_recipes.len(), 1);
     for s in &m24_recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
+    }
+}
+
+/// M25 段 7：`document`・`doc_parts`・`recipe` 用の文字・図形・レイヤー効果文書 2 種を組み立てる。
+fn m25_seed_docs() -> [Graph; 2] {
+    use kura_engine::Digest;
+    use kura_engine::doc::{
+        InputId, InputRole, InputSlot, LayerRole, Node, NodeId, NodeMeta, PortRef,
+    };
+
+    let add = |g: &mut Graph,
+               op: &str,
+               v: u16,
+               params: serde_json::Value,
+               inputs: Vec<PortRef>,
+               role: Option<LayerRole>|
+     -> NodeId {
+        let id = NodeId(g.next_id);
+        g.next_id += 1;
+        g.nodes.push(Node {
+            id,
+            op: op.into(),
+            v,
+            params,
+            inputs,
+            seed: u64::from(id.0),
+            enabled: true,
+            meta: role.map(|r| NodeMeta {
+                name: None,
+                locked: false,
+                role: Some(r),
+            }),
+        });
+        id
+    };
+
+    // 1. スキーマ 6 固定フォント入力付き文字レイヤー＋4 種レイヤー効果文書
+    let mut g1 = Graph::new_single();
+    g1.inputs.push(InputSlot {
+        id: InputId(1),
+        role: InputRole::Fixed {
+            hash: Digest([0x51; 32]),
+        },
+        decode: Default::default(),
+    });
+    g1.inputs.push(InputSlot {
+        id: InputId(2),
+        role: InputRole::Fixed {
+            hash: Digest([0x52; 32]),
+        },
+        decode: Default::default(),
+    });
+    let t1 = add(
+        &mut g1,
+        "text.render",
+        1,
+        json!({
+            "text": "日本語 Kura 2026 ★αβγ",
+            "fontSize": 24.0,
+            "writingMode": "horizontal",
+            "layout": "box",
+            "boxExtent": 160.0,
+            "fallbackFaceIndices": [0],
+            "variations": [{ "tag": "wght", "value": 700.0 }],
+            "fill": { "kind": "solid", "color": [255, 240, 200, 255] },
+            "stroke": { "color": [20, 24, 36, 255], "width": 2.0, "join": "round" }
+        }),
+        vec![
+            PortRef::Input { id: InputId(1) },
+            PortRef::Input { id: InputId(2) },
+        ],
+        Some(LayerRole::Text),
+    );
+    let fx1 = add(
+        &mut g1,
+        "layer.effects",
+        1,
+        json!({
+            "stroke": { "enabled": true, "position": "outside", "width": 2, "color": [240, 248, 255, 255], "opacity": 95 },
+            "dropShadow": { "enabled": true, "offsetX": 3, "offsetY": 4, "blur": 4, "spread": 1, "color": [8, 12, 20, 255], "opacity": 80 },
+            "outerGlow": { "enabled": true, "blur": 4, "spread": 1, "color": [72, 196, 255, 255], "opacity": 70 },
+            "innerGlow": { "enabled": true, "blur": 3, "choke": 1, "color": [255, 236, 140, 255], "opacity": 65 }
+        }),
+        vec![PortRef::Node { id: t1 }],
+        None,
+    );
+    let b1 = add(
+        &mut g1,
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "composite": "over", "opacity": 1.0, "offset": { "x": 10, "y": 10 } }),
+        vec![PortRef::Input { id: InputId(0) }, PortRef::Node { id: fx1 }],
+        None,
+    );
+    g1.outputs[0].from = PortRef::Node { id: b1 };
+
+    // 2. スキーマ 6 図形＋3 次ベジェ複合パス＋4 種レイヤー効果（recipe 互換・単一主入力）
+    let mut g2 = Graph::new_single();
+    let s1 = add(
+        &mut g2,
+        "shape.render",
+        1,
+        json!({
+            "shape": { "kind": "roundedRect", "width": 48.0, "height": 32.0, "radius": 6.0 },
+            "fill": {
+                "kind": "linearGradient",
+                "start": [0.0, 0.0],
+                "end": [1.0, 1.0],
+                "stops": [
+                    { "offset": 0.0, "color": [250, 200, 80, 240] },
+                    { "offset": 1.0, "color": [210, 70, 130, 240] }
+                ]
+            },
+            "stroke": { "color": [248, 248, 255, 255], "width": 2.0, "align": "outside" }
+        }),
+        vec![],
+        Some(LayerRole::Shape),
+    );
+    let fx2 = add(
+        &mut g2,
+        "layer.effects",
+        1,
+        json!({
+            "stroke": { "enabled": true, "position": "outside", "width": 2, "color": [24, 28, 42, 255], "opacity": 95 },
+            "dropShadow": { "enabled": true, "offsetX": 3, "offsetY": 4, "blur": 4, "spread": 1, "color": [8, 12, 20, 255], "opacity": 78 },
+            "outerGlow": { "enabled": true, "blur": 4, "spread": 1, "color": [72, 196, 255, 255], "opacity": 68 },
+            "innerGlow": { "enabled": true, "blur": 3, "choke": 1, "color": [255, 236, 148, 255], "opacity": 64 }
+        }),
+        vec![PortRef::Node { id: s1 }],
+        None,
+    );
+    let b2 = add(
+        &mut g2,
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "composite": "over", "opacity": 1.0, "offset": { "x": 8, "y": 8 } }),
+        vec![PortRef::Input { id: InputId(0) }, PortRef::Node { id: fx2 }],
+        None,
+    );
+    let s2 = add(
+        &mut g2,
+        "shape.render",
+        1,
+        json!({
+            "shape": {
+                "kind": "path",
+                "path": {
+                    "fillRule": "evenOdd",
+                    "subpaths": [
+                        {
+                            "closed": true,
+                            "nodes": [
+                                { "anchor": [16.0, 2.0], "handleOut": [8.0, 0.0] },
+                                { "anchor": [30.0, 16.0], "handleIn": [0.0, -8.0] },
+                                { "anchor": [16.0, 30.0] },
+                                { "anchor": [2.0, 16.0] }
+                            ]
+                        }
+                    ]
+                }
+            },
+            "fill": { "kind": "solid", "color": [96, 210, 240, 230] },
+            "stroke": { "color": [255, 244, 200, 255], "width": 2.0, "dash": [5.0, 3.0], "dashOffset": 1.0 }
+        }),
+        vec![],
+        Some(LayerRole::Shape),
+    );
+    let b3 = add(
+        &mut g2,
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "composite": "over", "opacity": 1.0, "offset": { "x": 14, "y": 14 } }),
+        vec![PortRef::Node { id: b2 }, PortRef::Node { id: s2 }],
+        None,
+    );
+    g2.outputs[0].from = PortRef::Node { id: b3 };
+    [g1, g2]
+}
+
+fn m25_recipe_graph() -> Graph {
+    m25_seed_docs()[1].clone()
+}
+
+/// `m25_args` の独立凍結範囲判定（`out_of_frozen_range`）が `text.render`・`shape.render`・`layer.effects`
+/// の有効値・範囲外・未知キー・型違いを正しく判定する（M25 段 7）。
+#[test]
+fn m25_args_frozen_range_sees_each_op() {
+    use kura_engine::testing::m25_args::out_of_frozen_range;
+
+    // 1. text.render
+    assert!(
+        out_of_frozen_range(
+            "text.render",
+            &json!({
+                "text": "日本語",
+                "fontSize": 24,
+                "layout": "box",
+                "boxExtent": 120.0,
+                "variations": [{ "tag": "wght", "value": 700 }],
+                "scaleLevel": 2
+            })
+        )
+        .is_none()
+    );
+    assert!(out_of_frozen_range("text.render", &json!({ "layout": "box" })).is_some());
+    assert!(out_of_frozen_range("text.render", &json!({ "fontSize": 0.5 })).is_some());
+    assert!(out_of_frozen_range("text.render", &json!({ "scaleLevel": 4 })).is_some());
+    assert!(out_of_frozen_range("text.render", &json!({ "unknownKey": 1 })).is_some());
+    assert!(
+        out_of_frozen_range(
+            "text.render",
+            &json!({ "variations": [{ "tag": "wght", "value": 400 }, { "tag": "wght", "value": 700 }] })
+        )
+        .is_some()
+    );
+
+    // 2. shape.render
+    assert!(
+        out_of_frozen_range(
+            "shape.render",
+            &json!({
+                "shape": { "kind": "star", "width": 80, "height": 80, "points": 5, "innerRatio": 0.45 },
+                "fill": { "kind": "none" },
+                "stroke": { "color": [10, 20, 30, 255], "width": 4.0, "align": "outside", "dash": [5.0, 2.0, 3.0], "dashOffset": -2.0 }
+            })
+        )
+        .is_none()
+    );
+    assert!(
+        out_of_frozen_range(
+            "shape.render",
+            &json!({ "fill": { "kind": "none", "extra": 1 } })
+        )
+        .is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "shape.render",
+            &json!({ "shape": { "kind": "polygon", "width": 40, "height": 40, "sides": 2 } })
+        )
+        .is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "shape.render",
+            &json!({ "stroke": { "color": [0, 0, 0, 255], "width": 2.0, "dash": [0.0, 0.0] } })
+        )
+        .is_some()
+    );
+
+    // 3. layer.effects
+    assert!(
+        out_of_frozen_range(
+            "layer.effects",
+            &json!({
+                "stroke": { "enabled": true, "position": "outside", "width": 4, "color": [255, 255, 255, 255], "opacity": 100 },
+                "dropShadow": { "enabled": true, "offsetX": -500, "offsetY": 500, "blur": 250, "spread": 100, "color": [0, 0, 0, 255], "opacity": 80 },
+                "previewPad": [0, 10, 20, 4096]
+            })
+        )
+        .is_none()
+    );
+    assert!(
+        out_of_frozen_range(
+            "layer.effects",
+            &json!({ "stroke": { "enabled": true, "position": "outside", "width": 0, "color": [0, 0, 0, 255], "opacity": 100 } })
+        )
+        .is_some()
+    );
+    assert!(
+        out_of_frozen_range("layer.effects", &json!({ "previewPad": [4097, 0, 0, 0] })).is_some()
+    );
+    assert!(out_of_frozen_range("layer.effects", &json!({ "unknown": true })).is_some());
+
+    // 4. 整数相当浮動小数は canonical_params と整合して受理、端数あり浮動小数は拒否（R1-M1）
+    assert!(
+        out_of_frozen_range("text.render", &json!({ "text": "A", "faceIndex": 0.0 })).is_none()
+    );
+    assert!(
+        out_of_frozen_range("text.render", &json!({ "text": "A", "faceIndex": 0.5 })).is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "shape.render",
+            &json!({ "shape": { "kind": "polygon", "width": 20.0, "height": 20.0, "sides": 5.0 } })
+        )
+        .is_none()
+    );
+    assert!(
+        out_of_frozen_range(
+            "shape.render",
+            &json!({ "shape": { "kind": "polygon", "width": 20.0, "height": 20.0, "sides": 5.5 } })
+        )
+        .is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "layer.effects",
+            &json!({ "dropShadow": { "enabled": true, "offsetX": -2.0, "offsetY": 3.0, "blur": 4.0, "spread": 0.0, "color": [0.0, 0.0, 0.0, 255.0], "opacity": 80.0 } })
+        )
+        .is_none()
+    );
+    assert!(
+        out_of_frozen_range(
+            "layer.effects",
+            &json!({ "dropShadow": { "enabled": true, "offsetX": -2.5, "offsetY": 3.0, "blur": 4.0, "spread": 0.0, "color": [0, 0, 0, 255], "opacity": 80 } })
+        )
+        .is_some()
+    );
+}
+
+/// `m25_args` の全 4 系統の種が `Passed` / `Refused` の双方に届き、生 JSON インジェクションでも偽陽性パニックしない（M25 段 7）。
+#[test]
+fn m25_args_seeds_reach_every_case() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::testing::m25_args::{
+        M25ArgsHead, M25Case, M25Outcome, m25_args_case, m25_args_seeds,
+    };
+    let mut passed: BTreeMap<M25Case, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<M25Case, usize> = BTreeMap::new();
+    for (i, s) in m25_args_seeds().unwrap().iter().enumerate() {
+        let case = M25ArgsHead::read(s).case();
+        let got = m25_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        match got {
+            M25Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
+            M25Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
+        }
+    }
+    for &case in &M25Case::ALL {
+        let p = passed.get(&case).copied().unwrap_or(0);
+        let r = refused.get(&case).copied().unwrap_or(0);
+        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
+        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+    }
+
+    // 生 JSON 構文インジェクション・未知キーでも偽陽性パニックせず Refused になる
+    for case in M25Case::ALL {
+        for payload in [
+            br#"{},"enabled":false"#.as_slice(),
+            br#"{"unknownKey":1}"#.as_slice(),
+            br#"{"fill":{"kind":"none","extra":true}}"#.as_slice(),
+        ] {
+            let mut raw = M25ArgsHead {
+                case: case.code(),
+                fmt: 1,
+                w: 8,
+                h: 8,
+                ..M25ArgsHead::default()
+            }
+            .bytes()
+            .to_vec();
+            raw.extend_from_slice(payload);
+            let got = m25_args_case(&raw).unwrap_or_else(|e| {
+                panic!("{} 生 JSON インジェクション回帰失敗: {e}", case.name())
+            });
+            assert_eq!(got, M25Outcome::Refused);
+        }
+    }
+
+    // 整数相当浮動小数（0.0 / 5.0 / 4.0 / -2.0 等）を含む生 JSON でも canonical_params と整合し
+    // 偽陽性 Internal を起こさず Passed かつ後続オラクル検査を通過する（M25 段 7 監査 R1-M1 回帰）
+    let float_int_cases: &[(M25Case, &[u8])] = &[
+        (
+            M25Case::TextRender,
+            br#"{"text":"Ab","fontSize":16.0,"faceIndex":0.0,"scaleLevel":0.0,"fill":{"kind":"solid","color":[255.0,200.0,100.0,255.0]}}"#,
+        ),
+        (
+            M25Case::ShapeRender,
+            br#"{"shape":{"kind":"polygon","width":24.0,"height":24.0,"sides":5.0},"scaleLevel":0.0,"fill":{"kind":"solid","color":[120.0,180.0,240.0,255.0]}}"#,
+        ),
+        (
+            M25Case::LayerEffects,
+            br#"{"stroke":{"enabled":true,"position":"outside","width":2.0,"color":[240.0,240.0,255.0,255.0],"opacity":90.0},"dropShadow":{"enabled":true,"offsetX":-2.0,"offsetY":3.0,"blur":4.0,"spread":1.0,"color":[0.0,0.0,0.0,255.0],"opacity":75.0}}"#,
+        ),
+        (
+            M25Case::TextEffectsChain,
+            br#"{"outerGlow":{"enabled":true,"blur":4.0,"spread":1.0,"color":[80.0,200.0,255.0,255.0],"opacity":80.0}}"#,
+        ),
+    ];
+    for &(case, payload) in float_int_cases {
+        let mut raw = M25ArgsHead {
+            case: case.code(),
+            fmt: 1,
+            w: 16,
+            h: 16,
+            ..M25ArgsHead::default()
+        }
+        .bytes()
+        .to_vec();
+        raw.extend_from_slice(payload);
+        let got = m25_args_case(&raw)
+            .unwrap_or_else(|e| panic!("{} 整数相当浮動小数 JSON 回帰失敗: {e}", case.name()));
+        assert_eq!(
+            got,
+            M25Outcome::Passed,
+            "{} 整数相当浮動小数 JSON が Passed になりませんでした",
+            case.name()
+        );
+    }
+}
+
+/// `font_decode` の種が `Decoded` と `Refused`（`sbix`・WOFF2・悪意ある TTC・WOFF1 破損）の両方に届く（M25 段 7）。
+#[test]
+fn font_decode_seeds_reach_decoded_and_refused() {
+    use kura_engine::testing::font_decode_fuzz::{
+        FontFuzzOutcome, font_decode_case, font_decode_seeds,
+    };
+    let mut decoded = 0usize;
+    let mut refused = 0usize;
+    for (i, s) in font_decode_seeds().iter().enumerate() {
+        let got = font_decode_case(s).unwrap_or_else(|e| panic!("font_decode 種 {i}：{e}"));
+        match got {
+            FontFuzzOutcome::Decoded => decoded += 1,
+            FontFuzzOutcome::Refused => refused += 1,
+        }
+    }
+    assert!(decoded >= 5, "font_decode Decoded 種が不足: {decoded}");
+    assert!(refused >= 8, "font_decode Refused 種が不足: {refused}");
+}
+
+/// `document`・`doc_parts`・`recipe` の M25 文字・図形・レイヤー効果種がそれぞれの対象の確かめを通る（M25 段 7）。
+#[test]
+fn m25_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m25_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"text.render\"") || txt.contains("\"shape.render\"")
+        })
+        .collect();
+    assert_eq!(m25_docs.len(), 2);
+    for s in &m25_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m25_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"shape.render\"") && txt.contains("\"layer.effects\"")
+        })
+        .collect();
+    assert_eq!(m25_recipes.len(), 1);
+    for s in &m25_recipes {
         fuzz_recipe(s).unwrap();
     }
     for s in get("doc_parts") {

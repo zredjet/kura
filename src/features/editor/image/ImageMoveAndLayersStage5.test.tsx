@@ -38,9 +38,12 @@ import {
 import { ImageToolRail } from './ImageToolRail';
 import {
   ancestorIsolatedGroupInfo,
+  bodyLocalToBlendOffset,
   canPaintOnSelectedLayer,
   dragTransformMove,
   dragTransformResize,
+  layerBodyDims,
+  layerBodyOffset,
   pixelLayerPaintBounds,
   resizeFieldsKeepingRatio,
   resolveLayerTransformTarget,
@@ -494,9 +497,16 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
     // 複数フレーム（非ドット絵）を開いたとき移動ツールは自動で既定の softBrush に戻る
     expect(useToolStore.getState().tool).toBe('softBrush');
     rerender(<ImageToolRail />);
+    // 案 R-A1：複数フレーム時は枠 1 は手のひら (H) へフォールバックし、メニュー内の「移動」を個別無効化
     const moveBtn = container.querySelectorAll('[data-editor-rail] button')[0]!;
-    expect(moveBtn).toBeDisabled();
-    expect(moveBtn).toHaveAttribute('title', t.transform.framesUnavailable);
+    expect(moveBtn).not.toBeDisabled();
+    expect(moveBtn.getAttribute('aria-label')).toContain(t.toolNames.hand);
+    fireEvent.contextMenu(moveBtn);
+    const tfMenu = screen.getByRole('menu', { name: t.toolGroups.transform });
+    const moveItem = within(tfMenu).getByRole('menuitemradio', { name: /移動/ });
+    expect(moveItem).toBeDisabled();
+    expect(moveItem).toHaveAttribute('title', t.layers.framesMoveUnavailable);
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     act(() => {
       const e = new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true });
@@ -1706,5 +1716,122 @@ describe('M22 段 5：AddImageLayerSheet ピッカー・検索・確定・シー
     fireEvent.change(search, { target: { value: '復帰' } });
     expect(await within(dialog).findByText('復帰後の画像')).toBeInTheDocument();
     expect(within(dialog).queryByRole('alert')).toBeNull();
+  });
+
+  it('M25 C2 回帰：effectsPad 付き通常レイヤーと ClippedBase の移動・数値入力で (+padL, +padT) テレポートしない', async () => {
+    // 1. 通常レイヤー：本体 (60, 40, 100x80)、effectsPad = [20, 15, 20, 15]
+    //    → Rust の layer.offset = (40, 25)、width = 140、height = 110
+    const fxLayer = makeLayer(31, {
+      kind: 'shape',
+      clippedBase: false,
+      offset: { x: 40, y: 25 },
+      width: 140,
+      height: 110,
+      effectsNode: 32,
+      effectsEnabled: true,
+      effectsPad: [20, 15, 20, 15],
+    });
+    expect(layerBodyOffset(fxLayer)).toEqual({ x: 60, y: 40 });
+    expect(layerBodyDims(fxLayer)).toEqual({ w: 100, h: 80 });
+    expect(bodyLocalToBlendOffset(fxLayer, { x: 65, y: 42 })).toEqual({ x: 45, y: 27 });
+
+    const tree = makeTree([fxLayer]);
+    const target = resolveLayerTransformTarget(tree, { order: [], nodes: {}, outputs: [] }, 31);
+    expect(target.mode).toBe('full');
+    if (target.mode === 'full') {
+      expect(target.rect).toEqual({ x: 60, y: 40, w: 100, h: 80 });
+    }
+
+    // 数値入力で X=70（本体 +10px）→ blend.offset は 70 - 20 = 50, Y は 40 - 15 = 25 を送る（テレポート 0）
+    await openLayeredEditor(tree);
+    selectTool('move');
+    vi.mocked(stepEdit)
+      .mockReset()
+      .mockResolvedValue(makeStepResult(tree, {}, { rev: 2 }, { rev: 2 }));
+
+    const { unmount } = render(<ToolSettings />);
+    const xInput = screen.getByLabelText(t.layers.axes.x);
+    fireEvent.change(xInput, { target: { value: '70' } });
+    await waitFor(() => {
+      expect(stepEdit).toHaveBeenCalled();
+    });
+    const fieldStep = vi
+      .mocked(stepEdit)
+      .mock.calls.flatMap((c) => c[1] as EditStepDto[])
+      .find((s) => s.type === 'setLayerTransform');
+    expect(fieldStep).toEqual({
+      type: 'setLayerTransform',
+      layer: 31,
+      offset: { x: 50, y: 25 },
+      commitMode: 'merge',
+    });
+    unmount();
+
+    // TransformOverlay ドラッグ：+10px 右・+5px 下 → 本体 (70, 45) → blend.offset = (50, 30)
+    await closeEditor();
+    await openLayeredEditor(tree);
+    selectTool('move');
+    vi.mocked(stepEdit)
+      .mockReset()
+      .mockResolvedValue(makeStepResult(tree, {}, { rev: 2 }, { rev: 2 }));
+    const ctrl = editorController()!;
+    ctrl.resize(400, 300, 1);
+    const { container } = render(<TransformOverlay />);
+    const overlay = container.querySelector<HTMLDivElement>('[role="group"]')!;
+    const box = container.querySelector<HTMLDivElement>('[data-handle="move"]')!;
+    overlay.setPointerCapture = vi.fn();
+    overlay.releasePointerCapture = vi.fn();
+    box.setPointerCapture = vi.fn();
+    box.releasePointerCapture = vi.fn();
+    overlay.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 300,
+        width: 400,
+        height: 300,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const z = ctrl.transform.zoom;
+    const sx = (ix: number) => ctrl.transform.ox + ix * z;
+    const sy = (iy: number) => ctrl.transform.oy + iy * z;
+    fireEvent.pointerDown(box, { button: 0, pointerId: 1, clientX: sx(80), clientY: sy(60) });
+    fireEvent.pointerMove(box, { pointerId: 1, clientX: sx(90), clientY: sy(65) });
+    fireEvent.pointerUp(box, { pointerId: 1, clientX: sx(90), clientY: sy(65) });
+    await waitFor(() => {
+      const steps = vi.mocked(stepEdit).mock.calls.flatMap((c) => c[1] as EditStepDto[]);
+      expect(steps.some((s) => s.type === 'setLayerTransform' && s.commitMode === 'step')).toBe(
+        true,
+      );
+    });
+    const commitDrag = vi
+      .mocked(stepEdit)
+      .mock.calls.flatMap((c) => c[1] as EditStepDto[])
+      .find((s) => s.type === 'setLayerTransform' && s.commitMode === 'step');
+    expect(commitDrag).toEqual({
+      type: 'setLayerTransform',
+      layer: 31,
+      offset: { x: 50, y: 30 },
+      commitMode: 'step',
+    });
+
+    // 2. ClippedBase レイヤー：offset は l0_place.offset（本体位置そのまま）・width/height も本体寸法
+    const cbLayer = makeLayer(41, {
+      kind: 'shape',
+      clippedBase: true,
+      offset: { x: 60, y: 40 },
+      width: 100,
+      height: 80,
+      effectsNode: 42,
+      effectsEnabled: true,
+      effectsPad: [20, 15, 20, 15],
+    });
+    expect(layerBodyOffset(cbLayer)).toEqual({ x: 60, y: 40 });
+    expect(layerBodyDims(cbLayer)).toEqual({ w: 100, h: 80 });
+    expect(bodyLocalToBlendOffset(cbLayer, { x: 75, y: 48 })).toEqual({ x: 75, y: 48 });
   });
 });

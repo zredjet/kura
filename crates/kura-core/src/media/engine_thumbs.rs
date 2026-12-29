@@ -427,7 +427,7 @@ pub fn image_estimate(codecs: &CodecSet, format: &str, shape: &Shape, len: u64) 
     let (w, h, fmt, frames) = match shape {
         Shape::Image { w, h, fmt } => (w.max(), h.max(), *fmt, false),
         Shape::Frames { w, h, fmt, .. } => (w.max(), h.max(), *fmt, true),
-        Shape::Audio { .. } => (0, 0, PixelFormat::Rgba8, false),
+        Shape::Audio { .. } | Shape::Font { .. } => (0, 0, PixelFormat::Rgba8, false),
     };
     let to32 = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
     let canvas_fmt = if frames { PixelFormat::Rgba8 } else { fmt };
@@ -598,8 +598,8 @@ pub fn first_frame(value: &Value) -> Result<Raster, EngineError> {
             }
             Raster::from_rows(canvas.w, canvas.h, PixelFormat::Rgba8, None, &out)
         }
-        Value::Audio(_) => Err(EngineError::Unsupported(
-            "音声からはサムネイルを作りません".into(),
+        Value::Audio(_) | Value::Font(_) => Err(EngineError::Unsupported(
+            "画像以外からはサムネイルを作りません".into(),
         )),
     }
 }
@@ -609,7 +609,7 @@ fn color_icc(value: &Value) -> Option<Arc<Vec<u8>>> {
     let (fmt, meta) = match value {
         Value::Image(img) => (img.px.format(), &img.meta),
         Value::Frames(f) => (f.first().px.format(), &f.meta),
-        Value::Audio(_) => return None,
+        Value::Audio(_) | Value::Font(_) => return None,
     };
     if is_gray(fmt) {
         return None;
