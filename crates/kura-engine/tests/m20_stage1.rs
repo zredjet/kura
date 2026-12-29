@@ -402,6 +402,7 @@ fn image_blank_validation_disabled_rejection_and_space_chain() {
         inputs: vec![],
         seed: 0,
         enabled: true,
+        meta: None,
     });
     dag.nodes.push(Node {
         id: NodeId(2),
@@ -414,6 +415,7 @@ fn image_blank_validation_disabled_rejection_and_space_chain() {
         ],
         seed: 0,
         enabled: true,
+        meta: None,
     });
     dag.outputs[0].from = PortRef::Node { id: NodeId(2) };
     dag.next_id = 3;
@@ -907,6 +909,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 inputs: vec![PortRef::Input { id: InputId(0) }],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
             // top 枝（image.blank → image.flip）
             Node {
@@ -917,6 +920,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 inputs: vec![],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
             Node {
                 id: NodeId(3),
@@ -926,6 +930,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 inputs: vec![PortRef::Node { id: NodeId(2) }],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
             // mask 枝（image.blank）
             Node {
@@ -936,6 +941,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 inputs: vec![],
                 seed: 0,
                 enabled: true,
+                meta: None,
             },
             // 無効にした 3 入力 layer.blend（inputs[0] の Node(1) のみ通すべき）
             Node {
@@ -950,6 +956,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 ],
                 seed: 0,
                 enabled: false,
+                meta: None,
             },
         ],
         outputs: vec![OutputSpec {

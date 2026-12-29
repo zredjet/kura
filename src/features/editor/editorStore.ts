@@ -20,11 +20,14 @@
 import { create } from 'zustand';
 
 import {
+  cancelExportEditPsd,
   cancelOpenEdit,
   closeEdit,
   discardEditDraft,
+  type EditChainTargetDto,
   type EditDocDeltaDto,
   type EditDraftDto,
+  type EditLayerImportWarningDto,
   type EditNodeDto,
   type EditOpenedDto,
   type EditProblemDto,
@@ -113,6 +116,16 @@ export type EditorSheet =
   | { kind: 'versions' }
   | { kind: 'restore'; version: number }
   | { kind: 'saveFailed'; mode: SaveMode; code: string | null; message: string }
+  | {
+      /** ライブラリから画像レイヤーを追加するピッカー（M22 段 5）。 */
+      kind: 'addImageLayer';
+      target?: EditChainTargetDto;
+      at?: number | null;
+    }
+  | {
+      /** 未保存編集がある状態で「合成済み 1 枚画像として開き直す」ときの確認（M22 段 6）。 */
+      kind: 'reopenFlattened';
+    }
   | {
       /** 保存が FormatUnavailable で断られた：書ける形式を選んで、同じ向きで積み直す（M13）。 */
       kind: 'format';
@@ -232,6 +245,12 @@ export interface EditorState {
   writableFormats: EditWritableFormatDto[] | null;
   /** レシピの見本のモードで開いていれば、そのレシピ。 */
   recipe: EditorRecipe | null;
+  /** PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 6）。 */
+  layersUnfolded: boolean;
+  /** レイヤー展開時に検出した未対応要素警告（閉じるボタンで UI 非表示にできる。M22 段 6）。 */
+  layerImportWarnings: EditLayerImportWarningDto[];
+  /** エディタからのレイヤー付き PSD 書き出し実行状態（M22 段 6）。 */
+  psdExport: { running: boolean; path: string | null; cancelRequested?: boolean } | null;
 }
 
 const EMPTY_DOC: EditorDoc = { order: [], nodes: {}, outputs: [] };
@@ -260,6 +279,9 @@ function closedState(panel: EditorPanel, openId: number): EditorState {
     acked: 0,
     writableFormats: null,
     recipe: null,
+    layersUnfolded: false,
+    layerImportWarnings: [],
+    psdExport: null,
   };
 }
 
@@ -275,6 +297,8 @@ export interface EditorViewInfo {
   viewport: EditViewportDto;
   /** 結果が仮の値（preview）を含むか。 */
   provisional: boolean;
+  /** この結果で新規作成されたノード ID 列（レイヤー選択の優先追従に使う。M22 段 5）。 */
+  created?: readonly number[];
 }
 
 /**
@@ -341,6 +365,8 @@ export interface EditorAdapterContext<Tag = unknown> {
     steps: QueuedStep<Tag>[],
     options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
   ): void;
+  /** `RequestQueue` に積まれた手の通し番号（`acked` と比較して楽観表示を解除する）。 */
+  pushedCount(): number;
 }
 
 /** 種類ごとのアダプタの作り方。 */
@@ -421,7 +447,19 @@ export function canSaveEditor(
 
 /** 文書を変える手か（まとめを閉じる・仮の値の手は文書を変えない）。 */
 export function isDocStep(step: EditStepDto): boolean {
-  return step.type !== 'seal' && step.type !== 'preview' && step.type !== 'cancelPreview';
+  if (step.type === 'seal' || step.type === 'preview' || step.type === 'cancelPreview') {
+    return false;
+  }
+  if (
+    (step.type === 'setLayerTransform' || step.type === 'setLayerBlend') &&
+    step.commitMode === 'preview'
+  ) {
+    return false;
+  }
+  if (step.type === 'handle' && step.mode === 'preview') {
+    return false;
+  }
+  return true;
 }
 
 /** 失敗の中身（IPC の誤りは code つき）。 */
@@ -602,6 +640,7 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
       }
       queueSteps(rt, steps as QueuedStep<unknown>[]);
     },
+    pushedCount: () => live()?.queue?.pushedCount ?? 0,
   };
 }
 
@@ -609,7 +648,7 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
 export async function openEditorAs<Tag>(
   factory: EditorAdapterFactory<Tag>,
   item: ItemSummaryDto,
-  options: { fromDraft?: boolean; recipe?: number | null } = {},
+  options: { fromDraft?: boolean; recipe?: number | null; flattenLayers?: boolean } = {},
 ): Promise<void> {
   lastFactory = factory as EditorAdapterFactory;
   lastRecipe = options.recipe ?? null;
@@ -650,7 +689,9 @@ export async function openEditorAs<Tag>(
     }
     const opened =
       recipeId === null
-        ? await openEdit(item.id, viewport, options.fromDraft ?? null)
+        ? options.flattenLayers !== undefined
+          ? await openEdit(item.id, viewport, options.fromDraft ?? null, options.flattenLayers)
+          : await openEdit(item.id, viewport, options.fromDraft ?? null)
         : await openEditRecipe(item.id, viewport, recipeId);
     if (runtime !== rt) {
       // 閉じた・替えたあとに開き終えた（開く途中の中止が間に合わなかった）
@@ -707,6 +748,9 @@ export async function openEditorAs<Tag>(
             savedFormat: outputFormatOf(opened.result.doc.outputs),
           }
         : null,
+      layersUnfolded: opened.layersUnfolded ?? false,
+      layerImportWarnings: opened.layerImportWarnings ?? [],
+      psdExport: null,
     });
     applyResult(rt, opened.result, 0, viewport, false, null);
     // 開いたあとの実際の大きさ・倍率で頼み直す（見積もりと同じなら送らない）
@@ -725,15 +769,22 @@ export async function openEditorAs<Tag>(
   }
 }
 
-/** 同じ種類の口で開き直す（版に戻したあと・下書きから開く。開いたことがなければ何もしない）。 */
+/** 同じ種類の口で開き直す（版に戻したあと・下書きから開く・合成済み 1 枚画像として開き直す。開いたことがなければ何もしない）。 */
 export function reopenEditorWith(
   item: ItemSummaryDto,
-  options: { fromDraft?: boolean } = {},
+  options: { fromDraft?: boolean; flattenLayers?: boolean } = {},
 ): Promise<void> {
   // レシピの見本は同じレシピで開き直す
   return lastFactory
     ? openEditorAs(lastFactory, item, { ...options, recipe: lastRecipe })
     : Promise.resolve();
+}
+
+/** PSD 未対応要素バナーを閉じる（文書自体は変えない）。 */
+export function dismissLayerImportWarnings(): void {
+  if (useEditorStore.getState().layerImportWarnings.length > 0) {
+    useEditorStore.setState({ layerImportWarnings: [] });
+  }
 }
 
 /** 開き直す（失敗のあと・Rust がセッションを閉じたあと）。 */
@@ -835,6 +886,7 @@ function applyResult(
       seq,
       viewport,
       provisional: result.status.provisional,
+      created: hadSteps ? result.created : [],
     });
     patch.warnings = outcome.view.warnings;
     if (s.failure?.kind !== 'open') patch.failure = null;
@@ -1139,4 +1191,25 @@ export function toggleEditorInfo(): void {
   // レシピの見本は見本のアイテムの情報を出さない
   if (s.recipe) return;
   useEditorStore.setState({ panel: s.panel === 'info' ? 'ops' : 'info' });
+}
+
+/** 合成済み 1 枚画像として開き直す（未対応 PSD 要素バナーから。M22 段 6）。 */
+export function reopenFlattenedLayers(): void {
+  const s = useEditorStore.getState();
+  if (s.phase !== 'open' || !s.item || s.sheet || s.recipe) return;
+  if (hasUnsavedChanges(s)) {
+    useEditorStore.setState({ sheet: { kind: 'reopenFlattened' } });
+    return;
+  }
+  const item = s.item;
+  void reopenEditorWith(item, { flattenLayers: true });
+}
+
+/** 実行中のエディタ PSD 書き出しを中止する（M22 段 6）。 */
+export function cancelPsdExport(): void {
+  const session = editorSession();
+  const cur = useEditorStore.getState().psdExport;
+  if (!session || !cur?.running) return;
+  useEditorStore.setState({ psdExport: { ...cur, cancelRequested: true } });
+  void cancelExportEditPsd(session).catch(() => undefined);
 }

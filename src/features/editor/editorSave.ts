@@ -38,18 +38,21 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isTauri } from '@tauri-apps/api/core';
 
 import { ja } from '../../i18n/ja';
+import { pickPsdSaveLocation } from '../../ipc/dialogs';
 import {
   discardEditDraft,
   type EditAudioLengthDto,
   type EditFormatChoice,
   type EditSaveModeDto,
   type EditWritableFormatDto,
+  exportEditPsd,
   listEditFormats,
   listEditVersions,
   saveEdit,
 } from '../../ipc/edit';
 import { getAsset } from '../../ipc/asset';
 import { getItems, type ItemSummaryDto } from '../../ipc/items';
+import { revealPath } from '../../ipc/library';
 import {
   cancelJob,
   listJobs,
@@ -69,6 +72,7 @@ import { selectOne } from '../library/selection';
 import {
   type AfterClose,
   applyEditorStatus,
+  cancelPsdExport,
   canSaveEditor,
   closeEditor,
   editorSession,
@@ -81,10 +85,13 @@ import {
   originalFormatOf,
   refreshEditorView,
   reopenEditorWith,
+  reopenFlattenedLayers,
   type SaveMode,
   useEditorStore,
   whenEditorSettled,
 } from './editorStore';
+
+export { cancelPsdExport, reopenFlattenedLayers };
 import { type FormatTable, outputChoice } from './formats';
 import { formatsFor } from './kindTraits';
 
@@ -99,6 +106,12 @@ export const FIRST_STAGE = 0.05;
 export type SaveOutcome =
   | { outcome: 'saved' | 'unchanged'; itemId: number | null }
   | { outcome: 'existing'; itemId: number; role: string; trashed: boolean };
+
+/** PSD v1 の最大辺長（px）。 */
+export const PSD_MAX_SIDE = 30_000;
+
+/** PSD 書き出しのダイアログ選択中〜実行中の重複起動ガード。 */
+let psdExportBusy = false;
 
 /** 結果の JSON を読む（読めなければ null）。 */
 export function parseSaveResult(json: string | null): SaveOutcome | null {
@@ -1065,6 +1078,88 @@ onEditorResult((result) => {
 
 // 進捗イベントは jobsStore が受けて、ここへ回す（jobsStore からエディタを読み込まないための口）
 onAnyJob(onEditorJob);
+
+/** 未保存確認シートで「開き直す」を選んだとき：下書きを捨てて合成済み 1 枚画像として開き直す。 */
+export function confirmReopenFlattened(): void {
+  const s = useEditorStore.getState();
+  const item = s.item;
+  if (!item || s.sheet?.kind !== 'reopenFlattened') return;
+  const closingOpenId = s.openId;
+  useEditorStore.setState({ sheet: null });
+  void closeEditor({ discardDraft: true }).then(() => {
+    const now = useEditorStore.getState();
+    if (now.openId !== closingOpenId || now.phase !== 'closed') return;
+    void reopenEditorWith(item, { flattenLayers: true });
+  });
+}
+
+/**
+ * エディタからレイヤー付き PSD を書き出す（`［保存 ▾］` → `［レイヤー付きで書き出す（PSD）…］`。M22 段 6）。
+ * セッションの rev・dirty・履歴・下書きは一切変えず、完了時に Finder 表示アクション付き通知を出す。
+ */
+export async function requestExportPsd(): Promise<void> {
+  const s0 = useEditorStore.getState();
+  const session = editorSession();
+  if (
+    !session ||
+    s0.phase !== 'open' ||
+    s0.kind !== 'image' ||
+    s0.recipe !== null ||
+    s0.sheet !== null ||
+    s0.psdExport?.running ||
+    psdExportBusy
+  ) {
+    return;
+  }
+  const rawTitle = (s0.item?.title ?? 'image').replace(/[\\/\0]/g, '-').trim() || 'image';
+  const defaultStem = rawTitle.replace(/\.psd$/i, '') || 'image';
+  psdExportBusy = true;
+  let picked: string | null;
+  try {
+    picked = await pickPsdSaveLocation(
+      t.layers.exportPsdTitle,
+      defaultStem,
+      t.layers.exportPsdFilter,
+    );
+  } catch (error) {
+    psdExportBusy = false;
+    notify(t.layers.exportPsdFailed(error instanceof Error ? error.message : String(error)));
+    return;
+  }
+  if (!picked || editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+    psdExportBusy = false;
+    return;
+  }
+  try {
+    await whenEditorSettled();
+    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+      return;
+    }
+    useEditorStore.setState({ psdExport: { running: true, path: picked, cancelRequested: false } });
+    const exported = await exportEditPsd(session, picked);
+    if (editorSession() === session) {
+      useEditorStore.setState({ psdExport: null });
+    }
+    notify(t.layers.exportPsdDone, {
+      label: t.layers.revealInFinder,
+      run: () => {
+        void revealPath(exported.path).catch(() => undefined);
+      },
+    });
+  } catch (error) {
+    const cancelRequested = Boolean(useEditorStore.getState().psdExport?.cancelRequested);
+    if (editorSession() === session) {
+      useEditorStore.setState({ psdExport: null });
+    }
+    if (cancelRequested || isIpcError(error, 'Conflict')) {
+      notify(t.layers.exportPsdCanceled);
+    } else {
+      notify(t.layers.exportPsdFailed(error instanceof Error ? error.message : String(error)));
+    }
+  } finally {
+    psdExportBusy = false;
+  }
+}
 
 // ===== 窓を閉じる =====
 

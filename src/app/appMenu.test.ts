@@ -26,13 +26,18 @@ import {
   historyCommand,
   historyMenuState,
   historySyncer,
+  imageEditorFileItems,
+  imageLayerMenuItems,
+  isImageLayerMenuActive,
   isTextTarget,
+  libraryFileItems,
   libraryViewItems,
   pixelArtItemOptions,
   type PixelArtState,
   pixelArtSyncer,
   replayKey,
   runMenuAction,
+  saveItemOptions,
   selectAllCommand,
   viewItemOptions,
 } from './appMenu';
@@ -376,6 +381,110 @@ describe('appMenuItems', () => {
       text: ja.appMenu.hideSidebar,
       accelerator: 'CmdOrCtrl+Alt+S',
     });
+  });
+
+  it('1 枚画像エディタ開中はファイルから ⇧⌘N を外し、項目をレイヤーメニュー（5 種ショートカット）へ切り替えてアクセラレータ重複ゼロ（M22 段 6）', () => {
+    const run = vi.fn();
+    const save = saveItemOptions(run);
+    const libFile = libraryFileItems(run, save) as Item[];
+    const imgFile = imageEditorFileItems(run, save) as Item[];
+    expect(libFile.some((i) => 'text' in i && i.text === ja.appMenu.newFolder)).toBe(true);
+    expect(imgFile.some((i) => 'text' in i && i.text === ja.appMenu.newFolder)).toBe(false);
+    expect(imgFile.some((i) => 'accelerator' in i && i.accelerator === 'CmdOrCtrl+Shift+N')).toBe(
+      false,
+    );
+
+    const layerItems = imageLayerMenuItems(run) as Item[];
+    const keyed = layerItems.filter((i): i is MenuItemOptions => 'accelerator' in i);
+    expect(keyed.map((i) => [i.text, i.accelerator])).toEqual([
+      [ja.appMenu.newPixelLayer, 'CmdOrCtrl+Shift+N'],
+      [ja.appMenu.duplicateLayer, 'CmdOrCtrl+J'],
+      [ja.appMenu.groupLayers, 'CmdOrCtrl+G'],
+      [ja.appMenu.ungroupLayer, 'CmdOrCtrl+Shift+G'],
+      [ja.appMenu.toggleClipLayer, 'CmdOrCtrl+Alt+G'],
+    ]);
+    // 各項目が正しい修飾キーと code を送る
+    keyed.forEach((k) => k.action?.(''));
+    expect(run.mock.calls.map((c) => c[0])).toEqual([
+      { kind: 'key', spec: { key: 'n', code: 'KeyN', meta: true, shift: true } },
+      { kind: 'key', spec: { key: 'j', code: 'KeyJ', meta: true } },
+      { kind: 'key', spec: { key: 'g', code: 'KeyG', meta: true } },
+      { kind: 'key', spec: { key: 'g', code: 'KeyG', meta: true, shift: true } },
+      { kind: 'key', spec: { key: 'g', code: 'KeyG', meta: true, alt: true } },
+    ]);
+
+    // 差し替え後のメニューバー全体でアクセラレータ重複が 0 件であることを確認
+    const swappedFile = { text: ja.appMenu.file, items: imgFile } as unknown as Submenu;
+    const swappedView = {
+      text: ja.appMenu.view,
+      items: editorViewItemOptions(run, 'image'),
+    } as unknown as Submenu;
+    const swappedLayer = { text: ja.appMenu.layer, items: layerItems } as unknown as Submenu;
+    const full = appMenuItems(
+      run,
+      viewItemOptions(run, STATE, 'test'),
+      pixelArtItemOptions(run, PIXEL_ART, 'test'),
+      undefined,
+      swappedView,
+      save,
+      swappedFile,
+      swappedLayer,
+    ) as Item[];
+    const accels: string[] = [];
+    const collect = (list: Item[]) => {
+      for (const it of list) {
+        if ('accelerator' in it && it.accelerator) accels.push(it.accelerator);
+        if ('items' in it && Array.isArray(it.items)) collect(it.items as Item[]);
+      }
+    };
+    collect(full);
+    expect(new Set(accels).size).toBe(accels.length);
+  });
+
+  it('isImageLayerMenuActive は 1 枚画像エディタ開完了後のみ true（閉・opening・音声・複数フレーム画像は false）', () => {
+    expect(
+      isImageLayerMenuActive({ phase: 'closed', kind: null, source: null }, { view: null }),
+    ).toBe(false);
+    expect(
+      isImageLayerMenuActive({ phase: 'opening', kind: 'image', source: null }, { view: null }),
+    ).toBe(false);
+    expect(
+      isImageLayerMenuActive({ phase: 'open', kind: 'audio', source: null }, { view: null }),
+    ).toBe(false);
+    expect(
+      isImageLayerMenuActive(
+        {
+          phase: 'open',
+          kind: 'image',
+          source: {
+            kind: 'image',
+            width: 64,
+            height: 64,
+            frames: null,
+            format: 'rgba8',
+            audio: null,
+          },
+        },
+        { view: null },
+      ),
+    ).toBe(true);
+    expect(
+      isImageLayerMenuActive(
+        {
+          phase: 'open',
+          kind: 'image',
+          source: {
+            kind: 'frames',
+            width: 64,
+            height: 64,
+            frames: 4,
+            format: 'rgba8',
+            audio: null,
+          },
+        },
+        { view: null },
+      ),
+    ).toBe(false);
   });
 });
 

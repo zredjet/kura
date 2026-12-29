@@ -40,7 +40,7 @@ import { cancelParamDrag } from './paramSend';
 
 /** 種類ごとのキー（核のキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
 export interface EditorKindKeys {
-  /** ⌘ の組み合わせ（⌥・⌃ を含むものは来ない）。処理したら true。 */
+  /** ⌘ の組み合わせ（⌥ 付き含む、⌃ を含むものは来ない。非 ⌥ ショートカットは `!e.altKey` を明示確認する）。処理したら true。 */
   meta?(e: KeyboardEvent, key: string): boolean;
   /**
    * `isKeyControl` ガードより前で受けるキー（`isTextEntry`・シート・メニュー・IME・パラメータドラッグは除外済み）。
@@ -87,17 +87,18 @@ export function handleEditorKey(e: KeyboardEvent): boolean {
       return true;
     }
     if (e.altKey && !e.ctrlKey && !e.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      if (kind?.meta?.(e, key)) return true;
       moveSelected(key === 'ArrowUp' ? -1 : 1);
       return true;
     }
-    if (e.code === 'KeyZ' || key === 'z') {
+    if ((e.code === 'KeyZ' || key === 'z') && !e.altKey && !e.ctrlKey) {
       if (e.shiftKey) editorRedo();
       else editorUndo();
       return true;
     }
-    if (e.altKey || e.ctrlKey) return false;
+    if (e.ctrlKey) return false;
     if (kind?.meta?.(e, key)) return true;
-    if (key === 'i' && !e.shiftKey) {
+    if (!e.altKey && key === 'i' && !e.shiftKey) {
       toggleEditorInfo();
       return true;
     }

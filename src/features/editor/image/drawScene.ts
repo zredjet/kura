@@ -106,7 +106,7 @@ export const drawScene: DrawScene = ({ canvas, checker }, scene) => {
     ctx.imageSmoothingEnabled = overlay.smoothing;
     for (const c of overlay.chunks) {
       const s = surfacesOf(c.chunk, colorSpace);
-      if (overlay.mode !== 'over') {
+      if (overlay.mode === 'replace' || overlay.mode === 'erase') {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.drawImage(s.mask, c.dx, c.dy, c.dw, c.dh);
       }

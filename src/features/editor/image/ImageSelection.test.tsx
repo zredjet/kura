@@ -168,7 +168,7 @@ afterEach(() => {
 });
 
 describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上部比較バー', () => {
-  it('上部バーは比較カプセルのみになり、左レールに 9 枠と 3 選択組（data-key-owner）を置く', () => {
+  it('上部バーは比較カプセルのみになり、左レールに 10 枠（先頭 移動）と 3 選択組（data-key-owner）を置く', () => {
     const { container } = render(
       <>
         <ImageTools />
@@ -181,7 +181,11 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
     const rail = container.querySelector('[data-editor-rail]');
     expect(rail).not.toBeNull();
     const railButtons = rail!.querySelectorAll('button');
-    expect(railButtons).toHaveLength(9);
+    expect(railButtons).toHaveLength(10);
+    expect(railButtons[0]).toHaveAttribute(
+      'aria-label',
+      t.withKey(t.toolNames.move, t.toolKeys.move),
+    );
 
     // 選択 3 組すべてに data-key-owner="true" が付く
     const groups = rail!.querySelectorAll<HTMLButtonElement>('[data-tool-group]');

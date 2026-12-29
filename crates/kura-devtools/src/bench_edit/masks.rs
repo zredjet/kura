@@ -68,6 +68,7 @@ fn push_node(g: &mut Graph, op: &str, params: J, inputs: Vec<PortRef>, seed: u64
         inputs,
         seed,
         enabled: true,
+        meta: None,
     });
     id
 }

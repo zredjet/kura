@@ -256,17 +256,17 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
             .unwrap();
         out.push((op, format!("境界 {id}"), params, vec![make]));
     }
-    // 多入力 layer.blend の境界（opacity=0・負/正/画面外オフセット・小マスク・タイル跨ぎ Indexed8）
+    // 多入力 layer.blend v2 の境界（opacity=0・負/正/画面外オフセット・小マスク・タイル跨ぎ Indexed8・20 モード・atop/mix）
     let blend_op = engine
         .registry()
         .all()
         .into_iter()
-        .find(|o| o.id() == "layer.blend" && o.version() == 1)
+        .find(|o| o.id() == "layer.blend" && o.version() == 2)
         .unwrap();
     let blend_extra: Vec<(&str, serde_json::Value, Vec<InputGen>)> = vec![
         (
             "境界 layer.blend opacity=0",
-            json!({ "mode": "normal", "opacity": 0.0, "offset": { "x": 10, "y": 20 } }),
+            json!({ "mode": "normal", "composite": "over", "opacity": 0.0, "offset": { "x": 10, "y": 20 } }),
             vec![
                 noise(300, 270, PixelFormat::Rgba8, 41),
                 noise(300, 270, PixelFormat::Rgba8, 42),
@@ -275,7 +275,7 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
         ),
         (
             "境界 layer.blend 負オフセット＋小マスク",
-            json!({ "mode": "normal", "opacity": 0.7, "offset": { "x": -100, "y": -50 } }),
+            json!({ "mode": "multiply", "composite": "over", "opacity": 0.7, "offset": { "x": -100, "y": -50 } }),
             vec![
                 noise(513, 300, PixelFormat::Rgb8, 44),
                 noise(300, 270, PixelFormat::Rgba8, 45),
@@ -283,8 +283,8 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
             ],
         ),
         (
-            "境界 layer.blend タイル跨ぎスタンプ",
-            json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 200, "y": 200 } }),
+            "境界 layer.blend タイル跨ぎスタンプ（atop）",
+            json!({ "mode": "softLight", "composite": "atop", "opacity": 0.85, "offset": { "x": 200, "y": 200 } }),
             vec![
                 noise(520, 300, PixelFormat::Rgba16, 47),
                 noise(120, 120, PixelFormat::Rgba8, 48),
@@ -292,15 +292,24 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
         ),
         (
             "境界 layer.blend 画面外スタンプ",
-            json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": 700, "y": 500 } }),
+            json!({ "mode": "color", "composite": "over", "opacity": 1.0, "offset": { "x": 700, "y": 500 } }),
             vec![
                 noise(300, 270, PixelFormat::Rgba8, 49),
                 noise(80, 60, PixelFormat::Rgba8, 50),
             ],
         ),
         (
+            "境界 layer.blend mix 小 top＋小マスク",
+            json!({ "mode": "normal", "composite": "mix", "opacity": 0.65, "offset": { "x": 0, "y": 0 } }),
+            vec![
+                noise(300, 270, PixelFormat::Rgb8, 53),
+                noise(200, 180, PixelFormat::Rgba8, 54),
+                noise(240, 220, PixelFormat::Gray8, 55),
+            ],
+        ),
+        (
             "境界 layer.blend Indexed8 タイル跨ぎ",
-            json!({ "mode": "normal", "opacity": 0.6, "offset": { "x": 150, "y": -20 } }),
+            json!({ "mode": "normal", "composite": "over", "opacity": 0.6, "offset": { "x": 150, "y": -20 } }),
             vec![
                 noise(300, 270, PixelFormat::Indexed8, 51),
                 noise(200, 200, PixelFormat::Indexed8, 52),

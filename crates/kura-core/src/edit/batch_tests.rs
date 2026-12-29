@@ -622,6 +622,7 @@ fn b4_b12_pausing_a_running_batch_keeps_the_rest_pending() {
             item_id: w,
             viewport: super::editor::Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     );
     assert!(
@@ -3870,6 +3871,7 @@ fn editor_save_hash(bytes: &[u8], graph: &Graph) -> [u8; 32] {
             item_id: item,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -4486,6 +4488,7 @@ fn editor_save_hash_ext(bytes: &[u8], ext: &str, graph: &Graph) -> [u8; 32] {
             item_id: item,
             viewport: Viewport::whole(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap();
@@ -4532,6 +4535,7 @@ fn m21_masked_adjust_graph(op: &str, op_params: serde_json::Value) -> Graph {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2101,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -4541,6 +4545,7 @@ fn m21_masked_adjust_graph(op: &str, op_params: serde_json::Value) -> Graph {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2102,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -4550,12 +4555,13 @@ fn m21_masked_adjust_graph(op: &str, op_params: serde_json::Value) -> Graph {
             inputs: vec![PortRef::Node { id: NodeId(2) }],
             seed: 2103,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(4),
             op: "layer.blend".into(),
-            v: 1,
-            params: json!({ "mode": "normal", "opacity": 0.85 }),
+            v: 2,
+            params: json!({ "mode": "normal", "composite": "over", "opacity": 0.85 }),
             inputs: vec![
                 PortRef::Input { id: InputId(0) },
                 PortRef::Node { id: NodeId(1) },
@@ -4563,6 +4569,7 @@ fn m21_masked_adjust_graph(op: &str, op_params: serde_json::Value) -> Graph {
             ],
             seed: 2104,
             enabled: true,
+            meta: None,
         },
     ];
     g.outputs[0].from = PortRef::Node { id: NodeId(4) };
@@ -4583,6 +4590,7 @@ fn m21_mask_fill_graph(color: [u8; 4], opacity: f64, blend: &str, out_fmt: Optio
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2111,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -4592,6 +4600,7 @@ fn m21_mask_fill_graph(color: [u8; 4], opacity: f64, blend: &str, out_fmt: Optio
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 2112,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -4604,6 +4613,7 @@ fn m21_mask_fill_graph(color: [u8; 4], opacity: f64, blend: &str, out_fmt: Optio
             ],
             seed: 2113,
             enabled: true,
+            meta: None,
         },
     ];
     g.outputs[0].from = PortRef::Node { id: NodeId(3) };
@@ -4630,6 +4640,7 @@ fn m21_mask_erase_graph(opacity: f64, out_fmt: Option<&str>) -> Graph {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2121,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -4642,6 +4653,7 @@ fn m21_mask_erase_graph(opacity: f64, out_fmt: Option<&str>) -> Graph {
             ],
             seed: 2122,
             enabled: true,
+            meta: None,
         },
     ];
     g.outputs[0].from = PortRef::Node { id: NodeId(2) };
@@ -4713,18 +4725,20 @@ fn b19_m21_mask_recipes_match_editor_e4() {
         inputs: Vec::new(),
         seed: 5,
         enabled: true,
+        meta: None,
     });
     editor_doc.nodes.push(Node {
         id: NodeId(6),
         op: "layer.blend".into(),
-        v: 1,
-        params: json!({ "mode": "normal", "opacity": 0.5 }),
+        v: 2,
+        params: json!({ "mode": "normal", "composite": "over", "opacity": 0.5 }),
         inputs: vec![
             PortRef::Node { id: NodeId(4) },
             PortRef::Node { id: NodeId(5) },
         ],
         seed: 6,
         enabled: true,
+        meta: None,
     });
     editor_doc.outputs[0].from = PortRef::Node { id: NodeId(6) };
     editor_doc.next_id = 7;
@@ -5043,6 +5057,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -5055,6 +5070,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             ],
             seed: 2,
             enabled: true,
+            meta: None,
         },
     ];
     g_wand.outputs[0].from = PortRef::Node { id: NodeId(2) };
@@ -5071,6 +5087,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -5080,6 +5097,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -5092,6 +5110,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     g_refine.outputs[0].from = PortRef::Node { id: NodeId(3) };
@@ -5121,6 +5140,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -5133,6 +5153,7 @@ fn c7_m21_precheck_mask_widening_alpha_loss_and_work_bytes() {
             ],
             seed: 2,
             enabled: true,
+            meta: None,
         },
     ];
     g_path.outputs[0].from = PortRef::Node { id: NodeId(2) };

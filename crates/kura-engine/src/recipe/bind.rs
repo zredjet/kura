@@ -260,12 +260,7 @@ fn prefix_for(g: &Graph, from: PortRef) -> Graph {
     if let PortRef::Input { id } = from {
         used_inputs.insert(id);
     }
-    let inputs: Vec<crate::doc::InputSlot> = g
-        .inputs
-        .iter()
-        .filter(|s| s.role == crate::doc::InputRole::Primary || used_inputs.contains(&s.id))
-        .cloned()
-        .collect();
+    let inputs = crate::doc::retain_used_inputs(&g.inputs, &used_inputs);
     Graph {
         schema: g.schema,
         rules: g.rules,

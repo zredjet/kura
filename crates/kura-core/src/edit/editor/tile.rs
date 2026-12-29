@@ -74,6 +74,16 @@ pub struct MaskTileRequest<'a> {
     pub ty: u32,
 }
 
+/// レイヤーサムネイルタイルの要求（M22 段 2。`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerTileRequest<'a> {
+    pub session: &'a str,
+    pub key: &'a str,
+    pub level: u8,
+    pub tx: u32,
+    pub ty: u32,
+}
+
 /// タイルを返せない理由。
 #[derive(Debug, thiserror::Error)]
 pub enum TileError {
@@ -334,6 +344,44 @@ pub fn serve_mask(
         .published_mask_value(req.key, req.level)
         .ok_or_else(|| TileError::NotFound(format!("マスク {}・段 {}", req.key, req.level)))?;
     tile_mask_gray8(&value, req.tx, req.ty)
+}
+
+/// レイヤーサムネイルのタイルを返す（M22 段 2。`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。
+/// 描いている途中の錠（`Editor::state`）を待たず、公開 LRU（`Published.layer_thumbs`）だけから生 RGBA8 を返す。
+/// アルファ付き形式（または透過パレット 0 の `Indexed8`）の全透明タイルは 404 を返すが、
+/// 不透明形式（`Rgb*` / `Gray*`）の `Tile::Zero` は不透明黒 `[0, 0, 0, 255]` の 200 応答を返す。
+pub fn serve_layer(
+    engine: &EngineServices,
+    req: &LayerTileRequest<'_>,
+) -> Result<Vec<u8>, TileError> {
+    let editor = engine
+        .editor_for(req.session)
+        .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
+    let value = editor
+        .published_layer_thumb_value(req.key, req.level)
+        .ok_or_else(|| {
+            TileError::NotFound(format!("レイヤーサムネイル {}・段 {}", req.key, req.level))
+        })?;
+    let missing = || TileError::NotFound(format!("レイヤータイル {},{}", req.tx, req.ty));
+    let fmt = value.format().unwrap_or(PixelFormat::Rgba8);
+    let zero_is_transparent = match fmt {
+        PixelFormat::Rgba8 | PixelFormat::Rgba16 | PixelFormat::GrayA8 | PixelFormat::GrayA16 => {
+            true
+        }
+        PixelFormat::Indexed8 => value
+            .palette()
+            .and_then(|p| p.colors.first())
+            .is_some_and(|c| c[3] == 0),
+        PixelFormat::Rgb8 | PixelFormat::Rgb16 | PixelFormat::Gray8 | PixelFormat::Gray16 => false,
+    };
+    if zero_is_transparent && value.is_zero_tile(0, req.tx, req.ty) {
+        return Err(missing());
+    }
+    let (_, _, rgba) = tile_rgba(&value, 0, req.tx, req.ty)?;
+    if zero_is_transparent && rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
+        return Err(missing());
+    }
+    Ok(rgba)
 }
 
 #[cfg(test)]

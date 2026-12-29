@@ -93,6 +93,7 @@ impl Env {
                 item_id,
                 viewport,
                 from_draft: false,
+                flatten_layers: false,
             },
         )
         .unwrap()
@@ -471,6 +472,7 @@ fn anchored_long_audio_that_cannot_be_used_lazily_is_too_large() {
             item_id: id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap_err();
@@ -506,6 +508,7 @@ fn other_kinds_are_refused() {
             item_id: id,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap_err();

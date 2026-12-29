@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use crate::digest::{Digest, MAX_DEPTH, canonical_len_within};
 use crate::doc::{
-    DecodeOptions, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES, Node, NodeId, OutputSpec,
-    PortRef, WorkingColorSpace,
+    DecodeOptions, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES, Node, NodeId, NodeMeta,
+    OutputSpec, PortRef, WorkingColorSpace,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::op::{self, ParamSchema};
@@ -246,10 +246,12 @@ pub(crate) struct SNode {
     pub(crate) inputs: Arc<[PortRef]>,
     pub(crate) seed: u64,
     pub(crate) enabled: bool,
+    /// 非描画メタデータ（M22 段 1。`key` や実行器には一切混ぜない）。
+    pub(crate) meta: Option<NodeMeta>,
     pub(crate) params: SParams,
     /// 引数の指紋（`op::params_digest`）。
     pub(crate) params_digest: Digest,
-    /// ノードの鍵（`op::node_key`）。
+    /// ノードの鍵（`op::node_key`）。`meta` は含めない。
     pub(crate) key: Digest,
     /// 引数を `null` にしたノードの正規の JSON の長さ。
     pub(crate) frame_len: usize,
@@ -263,6 +265,7 @@ fn frame_len(
     inputs: &[PortRef],
     seed: u64,
     enabled: bool,
+    meta: Option<&NodeMeta>,
 ) -> Result<usize, EngineError> {
     let node = Node {
         id,
@@ -272,12 +275,14 @@ fn frame_len(
         inputs: inputs.to_vec(),
         seed,
         enabled,
+        meta: meta.cloned(),
     };
     measure(&node, PARAMS_DEPTH - 1)
 }
 
 impl SNode {
     /// ノードを作り、引数の指紋・鍵・長さを求める。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: NodeId,
         op: Arc<str>,
@@ -285,11 +290,12 @@ impl SNode {
         inputs: Arc<[PortRef]>,
         seed: u64,
         enabled: bool,
+        meta: Option<NodeMeta>,
         params: SParams,
     ) -> Result<Self, EngineError> {
         let params_digest = params.digest()?;
         let key = op::node_key(&op, v, &params_digest, seed, enabled);
-        let frame_len = frame_len(id, &op, v, &inputs, seed, enabled)?;
+        let frame_len = frame_len(id, &op, v, &inputs, seed, enabled, meta.as_ref())?;
         Ok(Self {
             id,
             op,
@@ -297,6 +303,7 @@ impl SNode {
             inputs,
             seed,
             enabled,
+            meta,
             params,
             params_digest,
             key,
@@ -315,6 +322,7 @@ impl SNode {
             inputs: self.inputs.clone(),
             seed: self.seed,
             enabled: self.enabled,
+            meta: self.meta.clone(),
             params,
             params_digest,
             key,
@@ -324,7 +332,15 @@ impl SNode {
 
     /// 入力だけを替えたノード（鍵は変わらない）。
     pub(crate) fn with_inputs(&self, inputs: Arc<[PortRef]>) -> Result<Self, EngineError> {
-        let frame_len = frame_len(self.id, &self.op, self.v, &inputs, self.seed, self.enabled)?;
+        let frame_len = frame_len(
+            self.id,
+            &self.op,
+            self.v,
+            &inputs,
+            self.seed,
+            self.enabled,
+            self.meta.as_ref(),
+        )?;
         Ok(Self {
             id: self.id,
             op: self.op.clone(),
@@ -332,6 +348,7 @@ impl SNode {
             inputs,
             seed: self.seed,
             enabled: self.enabled,
+            meta: self.meta.clone(),
             params: self.params.clone(),
             params_digest: self.params_digest,
             key: self.key,
@@ -341,7 +358,15 @@ impl SNode {
 
     /// 有効か無効かだけを替えたノード。
     pub(crate) fn with_enabled(&self, enabled: bool) -> Result<Self, EngineError> {
-        let frame_len = frame_len(self.id, &self.op, self.v, &self.inputs, self.seed, enabled)?;
+        let frame_len = frame_len(
+            self.id,
+            &self.op,
+            self.v,
+            &self.inputs,
+            self.seed,
+            enabled,
+            self.meta.as_ref(),
+        )?;
         Ok(Self {
             id: self.id,
             op: self.op.clone(),
@@ -349,9 +374,36 @@ impl SNode {
             inputs: self.inputs.clone(),
             seed: self.seed,
             enabled,
+            meta: self.meta.clone(),
             params: self.params.clone(),
             params_digest: self.params_digest,
             key: op::node_key(&self.op, self.v, &self.params_digest, self.seed, enabled),
+            frame_len,
+        })
+    }
+
+    /// 非描画メタデータだけを替えたノード（`key`・`params_digest` は変わらない）。
+    pub(crate) fn with_meta(&self, meta: Option<NodeMeta>) -> Result<Self, EngineError> {
+        let frame_len = frame_len(
+            self.id,
+            &self.op,
+            self.v,
+            &self.inputs,
+            self.seed,
+            self.enabled,
+            meta.as_ref(),
+        )?;
+        Ok(Self {
+            id: self.id,
+            op: self.op.clone(),
+            v: self.v,
+            inputs: self.inputs.clone(),
+            seed: self.seed,
+            enabled: self.enabled,
+            meta,
+            params: self.params.clone(),
+            params_digest: self.params_digest,
+            key: self.key,
             frame_len,
         })
     }
@@ -373,12 +425,16 @@ impl SNode {
             inputs: self.inputs.to_vec(),
             seed: self.seed,
             enabled: self.enabled,
+            meta: self.meta.clone(),
         }
     }
 
-    /// 中身が同じか（ID・入力・鍵。鍵は操作・版・引数・種・有効かを含む）。
+    /// 中身が同じか（ID・入力・鍵・非描画メタデータ。鍵は操作・版・引数・種・有効かを含む）。
     pub(crate) fn same(&self, other: &SNode) -> bool {
-        self.id == other.id && self.key == other.key && self.inputs == other.inputs
+        self.id == other.id
+            && self.key == other.key
+            && self.inputs == other.inputs
+            && self.meta == other.meta
     }
 
     /// `older` と共有していない分の見積もり（バイト）。
@@ -442,6 +498,8 @@ pub struct NodeView<'a> {
     pub inputs: &'a [PortRef],
     pub seed: u64,
     pub enabled: bool,
+    /// 非描画メタデータ（M22 段 1）。
+    pub meta: Option<&'a NodeMeta>,
     /// ノードの鍵（`op::node_key`。`Registry::doc_node_key` と同じ値）。
     pub key: Digest,
     /// 引数の指紋（`op::params_digest`）。
@@ -458,6 +516,7 @@ impl<'a> NodeView<'a> {
             inputs: &n.inputs,
             seed: n.seed,
             enabled: n.enabled,
+            meta: n.meta.as_ref(),
             key: n.key,
             params_digest: n.params_digest,
             params: match &n.params {
@@ -716,6 +775,7 @@ fn appended(old: &SNode, new: &SNode) -> Option<NodeChange> {
         && old.seed == new.seed
         && old.enabled == new.enabled
         && old.inputs == new.inputs
+        && old.meta == new.meta
         && fa == fb
         && (Arc::ptr_eq(sa, sb) || sa == sb);
     (same_rest && lb.len() > la.len() && lb.shared_prefix(la) == la.len()).then_some(

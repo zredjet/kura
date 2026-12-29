@@ -231,6 +231,8 @@ function opened(
     draft: { exists: false, fresh: true, updatedAt: null, opened: false, ...draft },
     result: result(over),
     recipe: null,
+    layersUnfolded: false,
+    layerImportWarnings: [],
   };
 }
 

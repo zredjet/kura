@@ -187,7 +187,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
             { from: 'input', id: 0 },
             { from: 'input', id: 1 },
           ],
-          { mode: 'normal', opacity: 0.5, offset: { x: 0, y: 0 } },
+          { mode: 'normal', composite: 'over', opacity: 0.5, offset: { x: 0, y: 0 } },
         ),
       ],
       { from: 'node', id: 1 },
@@ -196,6 +196,31 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     expect(uFixed).toHaveLength(1);
     expect(uFixed[0]?.kind).toBe('plain');
     expect(uFixed[0]?.hasMask).toBe(false);
+
+    // M22 段 1：composite が over 以外（atop / mix）の layer.blend v2 はマスク付き調整と誤認しない
+    for (const composite of ['atop', 'mix'] as const) {
+      const nonOverBlend = mkDoc(
+        [
+          mkNode(1, 'mask.shape', [{ from: 'input', id: 0 }]),
+          mkNode(2, 'adjust.exposure', [{ from: 'input', id: 0 }]),
+          mkNode(
+            3,
+            'layer.blend',
+            [
+              { from: 'input', id: 0 },
+              { from: 'node', id: 2 },
+              { from: 'node', id: 1 },
+            ],
+            { mode: 'normal', composite, opacity: 1, offset: { x: 0, y: 0 } },
+          ),
+        ],
+        { from: 'node', id: 3 },
+      );
+      const uNonOver = parseBackboneUnits(nonOverBlend);
+      expect(uNonOver).toHaveLength(1);
+      expect(uNonOver[0]?.kind).toBe('plain');
+      expect(uNonOver[0]?.hasMask).toBe(false);
+    }
   });
 
   it('共有参照されたマスク枝はプライベート単位として誤集約せず unclaimedNodeIds で取りこぼさない', () => {
@@ -302,5 +327,91 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
       masked: true,
     });
     expect(rows[0]?.summary).toContain('60%');
+  });
+
+  it('0 入力 image.blank 起点の展開済みレイヤー文書でも背骨単位列を正しく抽出する（M22 段 3）', () => {
+    const doc = mkDoc(
+      [
+        mkNode(1, 'image.blank', [], { width: 20, height: 16, format: 'rgba8' }),
+        mkNode(
+          2,
+          'layer.blend',
+          [
+            { from: 'node', id: 1 },
+            { from: 'input', id: 0 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 }, composite: 'over' },
+        ),
+        mkNode(3, 'mask.shape', [{ from: 'node', id: 2 }], { kind: 'rect' }),
+        mkNode(4, 'mask.refine', [{ from: 'node', id: 3 }], {
+          morph: 0,
+          feather: 2,
+          invert: false,
+        }),
+        mkNode(5, 'adjust.exposure', [{ from: 'node', id: 2 }], { ev: 0.8 }),
+        mkNode(
+          6,
+          'layer.blend',
+          [
+            { from: 'node', id: 2 },
+            { from: 'node', id: 5 },
+            { from: 'node', id: 4 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 }, composite: 'over' },
+        ),
+        mkNode(7, 'image.crop', [{ from: 'node', id: 6 }], { x: 0, y: 0, width: 10, height: 10 }),
+      ],
+      { from: 'node', id: 7 },
+    );
+
+    const units = parseBackboneUnits(doc);
+    // 0 入力 image.blank (id=1) は背骨起点のため units には積まれない
+    expect(units.map((u) => [u.index, u.repId, u.kind, u.primaryId])).toEqual([
+      [0, 2, 'plain', 2],
+      [1, 6, 'maskedAdjust', 5],
+      [2, 7, 'plain', 7],
+    ]);
+    expect(backboneRepIds(units)).toEqual([2, 6, 7]);
+    expect(findUnitForNode(units, 5)?.repId).toBe(6);
+    expect(findUnitForNode(units, 4)?.repId).toBe(6);
+    expect(hasDownstreamGeometry(units, doc, 1)).toBe(true);
+    expect(hasDownstreamGeometry(units, doc, 2)).toBe(true);
+    expect(unclaimedNodeIds(doc, units)).toEqual([1]);
+  });
+
+  it('M22 段 6 M4：マスクなし 2 入力調整レイヤー（通常／乗算）を hasMask=false の調整単位として集約認識する', () => {
+    for (const mode of ['normal', 'multiply'] as const) {
+      const doc = mkDoc(
+        [
+          mkNode(1, 'adjust.exposure', [{ from: 'input', id: 0 }], { ev: 1.0 }),
+          mkNode(
+            2,
+            'layer.blend',
+            [
+              { from: 'input', id: 0 },
+              { from: 'node', id: 1 },
+            ],
+            { mode, composite: 'over', opacity: 0.6, offset: { x: 0, y: 0 } },
+          ),
+        ],
+        { from: 'node', id: 2 },
+      );
+      const units = parseBackboneUnits(doc);
+      expect(units).toHaveLength(1);
+      expect(units[0]).toEqual({
+        index: 0,
+        repId: 2,
+        kind: 'maskedAdjust',
+        primaryId: 1,
+        blendId: 2,
+        maskPortNodeId: null,
+        refineId: null,
+        memberIds: [1, 2],
+        hasMask: false,
+      });
+      expect(unitDisplayName(units[0]!, doc)).toBe(opName('adjust.exposure'));
+      expect(unitSummary(units[0]!, doc)).toContain('60%');
+      expect(unclaimedNodeIds(doc, units)).toEqual([]);
+    }
   });
 });

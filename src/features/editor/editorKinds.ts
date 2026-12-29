@@ -28,6 +28,8 @@ export interface EditorKindUi {
   Stage: ComponentType;
   /** 左端の縦ツールレール（画像エディタ。M21 案 1C）。なければ出さない。 */
   Rail?: ComponentType;
+  /** キャンバス右端（右パネル左隣）にドッキングするフローティング編集面（画像エディタ M22 案 L4）。 */
+  Floating?: ComponentType;
   /** 上部の道具のカプセル（名前と「情報」の間）。 */
   Tools: ComponentType;
   /** 上部の名前の下の一行（「64 × 64 · PNG · 未保存」）。 */
@@ -38,6 +40,11 @@ export interface EditorKindUi {
   Status: ComponentType;
   /** 右パネルの「操作」（核の `OpsPanel` に、引数の欄の大きさ・出力の行を種類ごとに渡す）。 */
   Ops: ComponentType;
+  /**
+   * レイヤー付き PSD 書き出しメニュー項目を出せるか（画像エディタの 1 枚画像のみ。M22 段 6）。
+   * `null` なら出さない（レシピ編集中・複数フレーム画像・音声）。`imageKind.ts` から `editorSave.ts` へ依存しないための薄い口。
+   */
+  psdExportState?: () => { tooLarge: boolean; exporting: boolean } | null;
   /**
    * 形式を選ぶシート（保存が書けない形式で断られたとき。`EditorSheets.tsx`）で、選んだ形式で失うもの（音声のループ点・
    * マーカー・非可逆など）。なければ出さない。

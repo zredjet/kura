@@ -9,18 +9,18 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kura_engine::digest::{Digest, MAX_DEPTH};
 use kura_engine::doc::{
-    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES,
-    NodeId, OutputId, PortRef, SCHEMA,
+    DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, LayerRole,
+    MAX_DOC_BYTES, NodeId, NodeMeta, OutputId, PortRef, SCHEMA,
 };
 use kura_engine::mapping::{SpaceMap, TimeMap};
 use kura_engine::op::{
     Applied, ApplyCx, Example, InferCx, Inferred, Lift, MetaAccess, Numeric, Op, OpParams,
-    ParamKind, ParamSchema, PortSpec, Signature, Unit, spec,
+    OpStatus, ParamKind, ParamSchema, PortSpec, Resolved, Signature, Unit, canonical_params, spec,
 };
 use kura_engine::render::{Engine, InputValue};
 use kura_engine::session::{
-    CommitMode, Committed, Edit, EditSession, HistoryLimits, NodeChange, ParamsView, Rev, Snapshot,
-    SubgraphNode, SubgraphPort, SubgraphSplice,
+    CommitMode, Committed, Edit, EditSession, HistoryLimits, NodeChange, NodeParamUpdate,
+    ParamsView, Rev, Snapshot, SubgraphNode, SubgraphPort, SubgraphSplice,
 };
 use kura_engine::shape::{Shape, ValueKind};
 use kura_engine::testgen::InputGen;
@@ -171,12 +171,20 @@ fn check_invariants(engine: &Engine, s: &EditSession) {
 enum Key {
     Param(NodeId, String),
     Params(NodeId),
+    MultiParams(Vec<(NodeId, String)>),
 }
 
 fn merge_key(e: &Edit) -> Option<Key> {
     match e {
         Edit::SetParam { node, key, .. } => Some(Key::Param(*node, key.clone())),
         Edit::SetParams { node, .. } => Some(Key::Params(*node)),
+        Edit::SetMultiParams { updates } if !updates.is_empty() => {
+            let mut ks: Vec<(NodeId, String)> =
+                updates.iter().map(|u| (u.node, u.key.clone())).collect();
+            ks.sort();
+            ks.dedup();
+            Some(Key::MultiParams(ks))
+        }
         _ => None,
     }
 }
@@ -249,7 +257,7 @@ fn model_topo_dfs(g: &mut Graph) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 背骨（出力 0 から入力 0 をたどって文書の入力に着く主鎖）。
+/// 背骨（出力 0 から入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス下地に着く主鎖）。
 fn model_backbone(g: &Graph) -> Result<(PortRef, Vec<NodeId>), EngineError> {
     let out = g.outputs.first().ok_or_else(|| model_bad("出力がない"))?;
     let mut at = out.from;
@@ -269,7 +277,13 @@ fn model_backbone(g: &Graph) -> Result<(PortRef, Vec<NodeId>), EngineError> {
                     .iter()
                     .find(|x| x.id == id)
                     .ok_or_else(|| model_bad("ノードがない"))?;
-                let first = *n.inputs.first().ok_or_else(|| model_bad("0入力"))?;
+                let Some(&first) = n.inputs.first() else {
+                    if n.op == "image.blank" {
+                        chain.reverse();
+                        return Ok((PortRef::Node { id }, chain));
+                    }
+                    return Err(model_bad("0入力"));
+                };
                 chain.push(id);
                 at = first;
             }
@@ -283,6 +297,24 @@ fn model_node(g: &mut Graph, id: NodeId) -> Result<&mut kura_engine::Node, Engin
         .iter_mut()
         .find(|n| n.id == id)
         .ok_or_else(|| model_bad("ノードがない"))
+}
+
+/// 実装を消した古い版（`OpStatus::Migrated`）を現在版＋移行後引数へ昇格させる（`session/edit.rs::upgraded` と同じ規則）。
+fn model_upgrade(engine: &Engine, n: &mut kura_engine::Node) -> Result<(), EngineError> {
+    let reg = engine.registry();
+    let Ok(OpStatus::Migrated { current }) = reg.status(&n.op, n.v) else {
+        return Ok(());
+    };
+    let canon =
+        canonical_params(&n.params).map_err(|i| EngineError::Invalid(Issues::one(i.at(n.id))))?;
+    let moved = match reg.resolve(&n.op, n.v, &canon) {
+        Ok(Resolved::Migrated(_, p)) => p,
+        Ok(Resolved::Direct(..)) => return Ok(()),
+        Err(i) => return Err(EngineError::Invalid(Issues::one(i.at(n.id)))),
+    };
+    n.v = current;
+    n.params = moved;
+    Ok(())
 }
 
 struct ModelUnit {
@@ -463,7 +495,7 @@ fn model_apply(
             } else {
                 g.outputs[0].from = PortRef::Node { id };
             }
-            g.nodes.push(kura_engine::Node {
+            let mut added_node = kura_engine::Node {
                 id,
                 op: op.clone(),
                 v: *v,
@@ -471,8 +503,21 @@ fn model_apply(
                 inputs,
                 seed: seed.unwrap_or(u64::from(id.0)),
                 enabled: true,
-            });
+                meta: None,
+            };
+            // 先に形と値の長さを確かめる（model_upgrade が不正な深い値で走らないよう）
+            let pre_bytes = g.to_canonical_json();
+            let _ = pre_bytes;
+            g.nodes.push(added_node.clone());
             model_topo_dfs(&mut g)?;
+            if let Ok(c) = canonical_params(&added_node.params) {
+                added_node.params = c;
+                model_upgrade(engine, &mut added_node)?;
+                if let Some(slot) = g.nodes.iter_mut().find(|n| n.id == id) {
+                    slot.v = added_node.v;
+                    slot.params = added_node.params;
+                }
+            }
             created = Some(id);
         }
         Edit::RemoveNode { node } => {
@@ -600,6 +645,7 @@ fn model_apply(
                     inputs: ins,
                     seed: sn.seed.unwrap_or(u64::from(assigned[k].0)),
                     enabled: sn.enabled,
+                    meta: None,
                 });
             }
             let root_idx = match *splice {
@@ -664,6 +710,14 @@ fn model_apply(
             g.next_id = end as u32;
             g.nodes.extend(new_nodes);
             model_topo_dfs(&mut g)?;
+            for &aid in &assigned {
+                let Some(slot) = g.nodes.iter_mut().find(|n| n.id == aid) else {
+                    continue;
+                };
+                if canonical_params(&slot.params).is_ok() {
+                    model_upgrade(engine, slot)?;
+                }
+            }
             created = Some(assigned[root_idx]);
         }
         Edit::RemoveSubgraph { node, replacement } => {
@@ -820,8 +874,7 @@ fn model_apply(
                     used.insert(id);
                 }
             }
-            g.inputs
-                .retain(|s| s.role == InputRole::Primary || used.contains(&s.id));
+            g.inputs = kura_engine::doc::retain_used_inputs(&g.inputs, &used);
         }
         Edit::SetEnabled { node, enabled } => {
             let n = model_node(&mut g, *node)?;
@@ -834,10 +887,13 @@ fn model_apply(
             n.enabled = *enabled;
         }
         Edit::SetParams { node, params } => {
-            model_node(&mut g, *node)?.params = params.clone();
+            let n = model_node(&mut g, *node)?;
+            model_upgrade(engine, n)?;
+            n.params = params.clone();
         }
         Edit::SetParam { node, key, value } => {
             let n = model_node(&mut g, *node)?;
+            model_upgrade(engine, n)?;
             if n.params.is_null() {
                 n.params = json!({});
             }
@@ -846,8 +902,44 @@ fn model_apply(
             };
             map.insert(key.clone(), value.clone());
         }
+        Edit::SetMultiParams { updates } => {
+            if updates.is_empty() {
+                return Ok((head.clone(), None, None));
+            }
+            let mut seen = BTreeSet::new();
+            for u in updates {
+                if !seen.insert((u.node, u.key.as_str())) {
+                    return Err(EngineError::Invalid(Issues::one(
+                        kura_engine::Issue::error(IssueCode::BadParams, "重複キー")
+                            .at(u.node)
+                            .param(&u.key),
+                    )));
+                }
+            }
+            for u in updates {
+                let n = model_node(&mut g, u.node)?;
+                model_upgrade(engine, n)?;
+                if n.params.is_null() {
+                    n.params = json!({});
+                }
+                let Some(map) = n.params.as_object_mut() else {
+                    return Err(model_bad("オブジェクトでない"));
+                };
+                map.insert(u.key.clone(), u.value.clone());
+            }
+        }
+        Edit::SetNodeMeta { node, meta } => {
+            let norm = NodeMeta::normalize(meta.clone(), *node)
+                .map_err(|i| EngineError::Invalid(Issues::one(i)))?;
+            let n = model_node(&mut g, *node)?;
+            if n.meta == norm {
+                return Ok((head.clone(), None, None));
+            }
+            n.meta = norm;
+        }
         Edit::AppendItems { node, field, items } => {
             let n = model_node(&mut g, *node)?;
+            model_upgrade(engine, n)?;
             if engine.registry().append_field(&n.op, n.v) != Some(field.as_str()) {
                 return Err(model_bad("追記できない"));
             }
@@ -1197,7 +1289,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             }
         }
     };
-    match below(r, 35) {
+    match below(r, 39) {
         0..=5 => {
             let node = pick_node(r, g, sticky);
             let key = match sticky {
@@ -1512,6 +1604,62 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
                 _ => Some(kura_engine::doc::WorkingColorSpace::DisplayP3),
             },
         },
+        // M22 段 1：SetNodeMeta（空正規化・有効値・制御文字・長さ超過・欠損ノード）
+        35 | 36 => Edit::SetNodeMeta {
+            node: pick_node(r, g, sticky),
+            meta: match below(r, 6) {
+                0 => None,
+                1 => Some(NodeMeta {
+                    name: Some(String::new()),
+                    locked: false,
+                    role: None,
+                }),
+                2 => Some(NodeMeta {
+                    name: Some(pick(r, &["背景", "レイヤー 1", "調整"]).into()),
+                    locked: chance(r, 50),
+                    role: Some(pick(
+                        r,
+                        &[
+                            LayerRole::Pixel,
+                            LayerRole::Image,
+                            LayerRole::Adjustment,
+                            LayerRole::Background,
+                        ],
+                    )),
+                }),
+                3 => Some(NodeMeta {
+                    name: Some("改行\n禁止".into()),
+                    locked: false,
+                    role: None,
+                }),
+                4 => Some(NodeMeta {
+                    name: Some("a".repeat(129)),
+                    locked: false,
+                    role: None,
+                }),
+                _ => Some(NodeMeta {
+                    name: None,
+                    locked: true,
+                    role: None,
+                }),
+            },
+        },
+        // M22 段 1：SetMultiParams（空・複数ノード・重複キー・欠損ノード・深い値）
+        37 | 38 => {
+            let count = below(r, 4) as usize;
+            let mut updates = Vec::with_capacity(count);
+            for _ in 0..count {
+                let node = pick_node(r, g, sticky);
+                let key = ["axis", "x", "y", "actions"][below(r, 4) as usize].to_string();
+                let value = if key == "x" || key == "y" {
+                    json!(pick(r, &[1, 2, 3]))
+                } else {
+                    param_value(r, 4)
+                };
+                updates.push(NodeParamUpdate { node, key, value });
+            }
+            Edit::SetMultiParams { updates }
+        }
         // 何も変えない手
         _ => match g.nodes.first() {
             Some(first) => Edit::SetEnabled {
@@ -1552,6 +1700,8 @@ fn edit_name(e: &Edit) -> &'static str {
         Edit::SetEnabled { .. } => "SetEnabled",
         Edit::SetParams { .. } => "SetParams",
         Edit::SetParam { .. } => "SetParam",
+        Edit::SetMultiParams { .. } => "SetMultiParams",
+        Edit::SetNodeMeta { .. } => "SetNodeMeta",
         Edit::AppendItems { .. } => "AppendItems",
         Edit::SetOutput { .. } => "SetOutput",
         Edit::SetWorkingColorSpace { .. } => "SetWorkingColorSpace",
@@ -2428,7 +2578,9 @@ fn structure_edits_rewire_linear_chains() {
 #[test]
 fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     let engine = Engine::new().unwrap();
-    // 0 入力操作（image.blank）が背骨の根にある文書は入力起点の背骨がないため 3 手を断る
+    // 0 入力の `image.blank` が背骨の根にある文書（M22 段 3 レイヤー展開文書）：
+    // `image.blank` 自体（NodeId(1)）は起点扱いなので RemoveNode / MoveNode は BadGraph で保護され、
+    // その上の背骨ノード（NodeId(2)）への AddNode / MoveNode / RemoveNode は動作する。
     let mut g = Graph::new_single();
     g.nodes.push(kura_engine::Node {
         id: NodeId(1),
@@ -2438,6 +2590,7 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
         inputs: Vec::new(),
         seed: 1,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(kura_engine::Node {
         id: NodeId(2),
@@ -2447,11 +2600,27 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
         inputs: vec![PortRef::Node { id: NodeId(1) }],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g.outputs[0].from = PortRef::Node { id: NodeId(2) };
     g.next_id = 3;
     let mut s = open(&g);
-    let before = snap_json(s.head());
+    for e in [
+        Edit::RemoveNode { node: NodeId(1) },
+        Edit::MoveNode {
+            node: NodeId(1),
+            to: 0,
+        },
+    ] {
+        let err = s.commit(&engine, e.clone(), CommitMode::Step).unwrap_err();
+        assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
+    }
+    // `image.blank` 以外の 0 入力ノード（入力欠落した通常操作）が根にある文書は入力・キャンバス起点のどちらでもないため 3 手を断る
+    let mut g_non_blank = g.clone();
+    g_non_blank.nodes[0].op = "image.flip".into();
+    g_non_blank.nodes[0].params = json!({ "axis": "horizontal" });
+    let mut s_nb = open(&g_non_blank);
+    let before_nb = snap_json(s_nb.head());
     for e in [
         Edit::RemoveNode { node: NodeId(2) },
         Edit::MoveNode {
@@ -2467,16 +2636,18 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
             extra_inputs: Vec::new(),
         },
     ] {
-        let err = s.commit(&engine, e.clone(), CommitMode::Step).unwrap_err();
+        let err = s_nb
+            .commit(&engine, e.clone(), CommitMode::Step)
+            .unwrap_err();
         assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
     }
-    s.commit(
+    s_nb.commit(
         &engine,
         set_param(2, "axis", json!("vertical")),
         CommitMode::Step,
     )
     .unwrap();
-    s.commit(
+    s_nb.commit(
         &engine,
         Edit::SetEnabled {
             node: NodeId(2),
@@ -2485,7 +2656,7 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
         CommitMode::Step,
     )
     .unwrap();
-    assert_ne!(snap_json(s.head()), before);
+    assert_ne!(snap_json(s_nb.head()), before_nb);
     // 背骨外（未到達・枝）のノードは RemoveNode / MoveNode で触れない
     let mut g_branch = sample();
     g_branch.nodes[1].inputs[0] = PortRef::Input { id: InputId(0) };

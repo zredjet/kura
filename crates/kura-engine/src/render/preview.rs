@@ -1066,6 +1066,7 @@ impl Engine {
             plan: Plan {
                 rules: plan.rules,
                 inputs: plan.inputs.clone(),
+                input_files: plan.input_files.clone(),
                 nodes,
                 outputs,
                 primary: plan.primary,

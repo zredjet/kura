@@ -1576,6 +1576,7 @@ fn open_editor(env: &Env, item: i64) -> String {
             item_id: item,
             viewport: Viewport::audio_idle(),
             from_draft: false,
+            flatten_layers: false,
         },
     )
     .unwrap()

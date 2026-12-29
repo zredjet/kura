@@ -25,7 +25,10 @@ use kura_engine::budget::{Class, Lease};
 use kura_engine::codec::anchor;
 use kura_engine::codec::recorded::{self, Recorded, RecordedInput};
 use kura_engine::codec::{CodecSet, DecodeStamp, Decoder};
-use kura_engine::doc::{DecodeOptions, InputId};
+use kura_engine::doc::{
+    DecodeOptions, Expand, FormatChoice, InputId, InputRole, InputSlot, OutputId, OutputSpec,
+    PortRef, RULES, SCHEMA,
+};
 use kura_engine::render::estimate::{EstimateSpec, Source};
 use kura_engine::{Digest, EngineError, Graph, Limits, Monitor, Shape, Value};
 
@@ -322,4 +325,99 @@ fn admit_read(cx: &SourceCx<'_>, how: &How<'_>, shape: &Shape) -> Result<Lease, 
         ))),
         Err(e) => Err(EditorError::Busy(e.to_string())),
     }
+}
+
+/// 形・レイヤー一覧の読み取り作業分（[`CodecSet::shape_work_bytes`]）を予算で一時確保する（M22 段 3）。
+pub(super) fn admit_shape_work(
+    runtime: &EngineRuntime,
+    codecs: &CodecSet,
+    path: &Path,
+    format: &str,
+    what: &str,
+) -> Result<Option<Lease>, EditorError> {
+    let len = std::fs::metadata(path).map_or(0, |m| m.len());
+    let need = codecs.shape_work_bytes(format, len);
+    admit(runtime.budget(), need, what)
+}
+
+/// 同一元ファイルから複数の [`DecodeOptions`]（展開レイヤー群）を予算確保のうえ 1 パスで一括読み込みする（M22 段 3）。
+pub(super) fn read_batch(
+    runtime: &EngineRuntime,
+    codecs: &CodecSet,
+    original: &Path,
+    format: &str,
+    opts_list: &[DecodeOptions],
+    limits: &Limits,
+    mon: &dyn Monitor,
+) -> Result<Vec<(Value, DecodeStamp)>, EditorError> {
+    if opts_list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shape_lease = admit_shape_work(runtime, codecs, original, format, "元の大きさを読む")?;
+    let (shapes, _) = runtime
+        .preview(|_| codecs.shapes_path_batch(original, format, opts_list, limits, mon))
+        .map_err(|e| EditorError::from_engine("元の大きさを読めません", e))?;
+    drop(shape_lease);
+    let file_len = std::fs::metadata(original).map(|m| m.len()).ok();
+    let need = runtime
+        .preview(|e| {
+            let mut inputs = Vec::with_capacity(shapes.len());
+            let mut shape_map = BTreeMap::new();
+            for (i, sh) in shapes.iter().enumerate() {
+                let id = InputId(u16::try_from(i).map_err(|_| {
+                    EngineError::Limit("入力スロット数が上限を超えています".into())
+                })?);
+                inputs.push(InputSlot {
+                    id,
+                    role: InputRole::Primary,
+                    decode: opts_list[i].clone(),
+                });
+                shape_map.insert(id, *sh);
+            }
+            let g = Graph {
+                schema: SCHEMA,
+                rules: RULES,
+                inputs,
+                nodes: Vec::new(),
+                outputs: vec![OutputSpec {
+                    id: OutputId(0),
+                    from: PortRef::Input { id: InputId(0) },
+                    format: FormatChoice::Keep,
+                    quantize: None,
+                    expand: Expand::One,
+                }],
+                next_id: 1,
+                working_color_space: None,
+            };
+            let plan = e.compile(&g, &shape_map).map_err(EngineError::Invalid)?;
+            let src = Source::Decode { codecs, format };
+            let mut spec = EstimateSpec::new(runtime.preview_threads() as u64);
+            for id in shape_map.keys() {
+                spec = spec.input(*id, src).input_file_group(*id, 0);
+                if let Some(len) = file_len {
+                    spec = spec.input_len(*id, len);
+                }
+            }
+            e.estimate(&plan, &spec, None).map(|est| est.peak)
+        })
+        .map_err(|e| EditorError::from_engine("元を読むメモリを見積もれません", e))?;
+    let budget = runtime.budget();
+    if need > budget.total() {
+        return Err(EditorError::TooLarge(format!(
+            "元を読むのにメモリの予算を超えます（見積もり {need} バイト。予算は {} バイト）",
+            budget.total()
+        )));
+    }
+    let _lease = match budget.try_acquire(need, Class::Interactive) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return Err(EditorError::Busy(format!(
+                "元を読むメモリ（{need} バイト）が空いていません。少し待ってから開き直してください"
+            )));
+        }
+        Err(e) => return Err(EditorError::Busy(e.to_string())),
+    };
+    runtime
+        .preview(|_| codecs.decode_path_batch(original, format, opts_list, limits, mon))
+        .map_err(|e| EditorError::from_engine("元を読めません", e))
 }

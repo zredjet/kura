@@ -482,6 +482,7 @@ fn open_draft(env: &Env, id: i64, viewport: Viewport) -> crate::edit::editor::Op
             item_id: id,
             viewport,
             from_draft: true,
+            flatten_layers: false,
         },
     )
     .unwrap();

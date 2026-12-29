@@ -1,0 +1,1359 @@
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  memo,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
+
+import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
+import { ChevronRightIcon } from '../../../components/icons/ChevronRightIcon';
+import { ClipArrowIcon } from '../../../components/icons/ClipArrowIcon';
+import { EyeIcon } from '../../../components/icons/EyeIcon';
+import { EyeOffIcon } from '../../../components/icons/EyeOffIcon';
+import { FolderIcon } from '../../../components/icons/FolderIcon';
+import { LockIcon } from '../../../components/icons/LockIcon';
+import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
+import { MoreIcon } from '../../../components/icons/MoreIcon';
+import { PlusIcon } from '../../../components/icons/PlusIcon';
+import { SlidersIcon } from '../../../components/icons/SlidersIcon';
+import { UnlockIcon } from '../../../components/icons/UnlockIcon';
+import { type MenuEntry, openMenuAt, openMenuBelow } from '../../../components/Menu/menuStore';
+import { ja } from '../../../i18n/ja';
+import type { EditLayerModeDto, EditLayerSummaryDto, EditLayerTreeDto } from '../../../ipc/edit';
+import { isImeKey } from '../../../lib/ime';
+import styles from '../Editor.module.css';
+import { type EditorDoc, useEditorStore } from '../editorStore';
+import { maskableAdjustOps, type OpCategory, opName } from '../opsCatalog';
+import { FormatOutputRow } from '../OpsPanel';
+import { NumberInput } from '../ParamFields';
+import { registerParamDrag, unregisterParamDrag } from '../paramSend';
+import {
+  addAdjustmentLayer,
+  addGroupLayer,
+  addLayerMask,
+  addPixelLayer,
+  cancelLayerBlend,
+  closeFloatingEditor,
+  commitLayerBlend,
+  duplicateSelectedLayer,
+  flattenAllLayers,
+  groupSelectedLayers,
+  isMultiFrameImage,
+  mergeDownLayer,
+  mergeSelectedLayers,
+  moveLayerStep,
+  openAddImageLayerPicker,
+  openFloatingEditor,
+  previewLayerBlend,
+  removeLayerMask,
+  removeSelectedLayer,
+  sealLayerBlend,
+  selectLayer,
+  selectLayerWithModifiers,
+  setLayerBlendMode,
+  setLayerMeta,
+  setLayerOpacityField,
+  setLayerVisible,
+  toggleLayerClipped,
+  toggleLayerGroupCollapsed,
+  ungroupSelectedLayer,
+  useImageStore,
+} from './imageStore';
+import { LayerThumbnail } from './LayerThumbnail';
+import { findLayer } from './layerTransform';
+import {
+  BLEND_MODE_GROUPS,
+  blendModeLabel,
+  buildVisibleLayerRows,
+  canFlattenLayers,
+  canGroupLayers,
+  canMergeDown,
+  canMergeLayers,
+  canRemoveLayer,
+  canToggleClip,
+  canUngroupLayer,
+  computeLayerDropTarget,
+  insertTargetAboveLayer,
+  isGroupLayer,
+  isLayerEffectivelyLocked,
+  layerDisplayName,
+  type LayerDropPlan,
+  layerMetaSummary,
+  type VisibleLayerRow,
+} from './layerTree';
+import { MaskThumbnail } from './MaskThumbnail';
+
+const t = ja.editor;
+
+/** ドラッグ並べ替えを開始する縦移動しきい値（px）。 */
+const DRAG_THRESHOLD = 4;
+const POPOVER_W = 340;
+const POPOVER_MAX_H = 340;
+const EDGE_GAP = 8;
+
+function clampPopoverPos(anchor: DOMRect): { left: number; top: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.max(EDGE_GAP, Math.min(anchor.right - POPOVER_W, vw - POPOVER_W - EDGE_GAP));
+  const above = anchor.top - POPOVER_MAX_H - 6;
+  const top =
+    above >= EDGE_GAP
+      ? above
+      : Math.max(EDGE_GAP, Math.min(anchor.bottom + 6, vh - POPOVER_MAX_H - EDGE_GAP));
+  return { left, top };
+}
+
+/** レイヤーの右クリック・上部 `…` 共通コンテキストメニューを組む。 */
+function buildLayerContextMenu(args: {
+  layers: EditLayerTreeDto | null | undefined;
+  layer: EditLayerSummaryDto | null;
+  selectedIds: readonly number[];
+  hasActiveSelection: boolean;
+  isRecipeMode: boolean;
+  onStartRename: (id: number) => void;
+}): MenuEntry[] {
+  const { layers, layer, selectedIds, hasActiveSelection, isRecipeMode, onStartRename } = args;
+  const cm = t.layers.contextMenu;
+  if (!layer) {
+    return [
+      {
+        label: cm.flatten,
+        disabled: !canFlattenLayers(layers, isRecipeMode),
+        onSelect: () => flattenAllLayers(),
+      },
+    ];
+  }
+  const groupIds =
+    selectedIds.length >= 2 && selectedIds.includes(layer.id) ? selectedIds : [layer.id];
+  const entries: MenuEntry[] = [{ label: cm.rename, onSelect: () => onStartRename(layer.id) }];
+  if (layer.opNode !== null) {
+    entries.push({
+      label: cm.editAdjust,
+      onSelect: () => openFloatingEditor(layer.id, 'adjust'),
+    });
+  }
+  if (layer.hasMask) {
+    entries.push({
+      label: cm.editMask,
+      onSelect: () => openFloatingEditor(layer.id, 'mask'),
+    });
+  }
+  entries.push(
+    'separator',
+    {
+      label: cm.duplicate,
+      shortcut: '⌘J',
+      onSelect: () => duplicateSelectedLayer(layer.id),
+    },
+    {
+      label: cm.group,
+      shortcut: '⌘G',
+      disabled: !canGroupLayers(layers, groupIds),
+      onSelect: () => groupSelectedLayers(groupIds),
+    },
+  );
+  if (isGroupLayer(layer)) {
+    entries.push({
+      label: cm.ungroup,
+      shortcut: '⇧⌘G',
+      disabled: !canUngroupLayer(layers, layer),
+      onSelect: () => ungroupSelectedLayer(layer.id),
+    });
+  }
+  entries.push({
+    label: layer.clipped ? cm.clipRelease : cm.clipCreate,
+    shortcut: '⌥⌘G',
+    disabled: !canToggleClip(layers, layer),
+    onSelect: () => toggleLayerClipped(layer.id),
+  });
+  entries.push('separator');
+  if (!layer.hasMask) {
+    entries.push({
+      label: cm.addMask,
+      disabled: layer.locked,
+      submenu: [
+        {
+          label: cm.maskRevealAll,
+          disabled: layer.locked,
+          onSelect: () => addLayerMask(layer.id, 'revealAll'),
+        },
+        {
+          label: cm.maskHideAll,
+          disabled: layer.locked,
+          onSelect: () => addLayerMask(layer.id, 'hideAll'),
+        },
+        {
+          label: cm.maskFromSelection,
+          disabled: layer.locked || !hasActiveSelection,
+          onSelect: () => addLayerMask(layer.id, 'fromSelection'),
+        },
+      ],
+    });
+  } else {
+    entries.push({
+      label: cm.removeMask,
+      disabled: layer.locked,
+      onSelect: () => removeLayerMask(layer.id),
+    });
+  }
+  entries.push(
+    'separator',
+    {
+      label: cm.mergeDown,
+      disabled: !canMergeDown(layers, layer, isRecipeMode),
+      onSelect: () => mergeDownLayer(layer.id),
+    },
+    {
+      label: cm.mergeSelected,
+      disabled: !canMergeLayers(layers, selectedIds, isRecipeMode),
+      onSelect: () => mergeSelectedLayers(selectedIds),
+    },
+    {
+      label: cm.flatten,
+      disabled: !canFlattenLayers(layers, isRecipeMode),
+      onSelect: () => flattenAllLayers(),
+    },
+    'separator',
+    {
+      label: layer.locked ? cm.unlock : cm.lock,
+      onSelect: () => setLayerMeta(layer.id, { locked: !layer.locked }),
+    },
+    {
+      label: cm.remove,
+      shortcut: '⌫',
+      danger: true,
+      disabled: !canRemoveLayer(layers, layer),
+      onSelect: () => removeSelectedLayer(layer.id),
+    },
+  );
+  return entries;
+}
+
+/** 上部合成バーの不透明度スライダー＋`0–100%` 数値欄（単一スロット preview 合流＋`Escape` 中止）。 */
+function LayerOpacityControl({
+  layer,
+  disabled,
+}: {
+  layer: EditLayerSummaryDto | null;
+  disabled: boolean;
+}) {
+  const inputId = useId();
+  const acked = useEditorStore((s) => s.acked);
+  const committedPct =
+    layer?.opacity !== null && layer?.opacity !== undefined
+      ? Math.round(Math.min(1, Math.max(0, layer.opacity)) * 100)
+      : 100;
+  const layerId = layer?.id ?? null;
+
+  const [pending, setPending] = useState<
+    | { kind: 'dragging'; layerId: number; pct: number }
+    | { kind: 'committing'; layerId: number; pct: number; ticket: number }
+    | null
+  >(null);
+  if (
+    pending &&
+    (pending.layerId !== layerId ||
+      (pending.kind === 'committing' &&
+        (Object.is(pending.pct, committedPct) || acked >= pending.ticket)))
+  ) {
+    setPending(null);
+  }
+  const shownPct = pending && pending.layerId === layerId ? pending.pct : committedPct;
+
+  const sliderRef = useRef<HTMLInputElement>(null);
+  const drag = useRef<{
+    pointerId: number;
+    layerId: number;
+    sent: boolean;
+    ended: false | 'cancel' | 'release';
+    detach: () => void;
+  } | null>(null);
+  const dirty = useRef(false);
+  const layerIdRef = useRef(layerId);
+  const committedRef = useRef(committedPct);
+  const shownRef = useRef(shownPct);
+  const finishDragRef = useRef<(cancel: boolean, releasePointer: boolean) => void>(() => undefined);
+  const cancelMine = useRef(() => finishDragRef.current(true, false));
+
+  const finishDrag = (cancel: boolean, releasePointer: boolean) => {
+    const d = drag.current;
+    if (!d) return;
+    unregisterParamDrag(cancelMine.current);
+    if (!d.ended) {
+      d.ended = cancel ? 'cancel' : 'release';
+      if (d.sent) {
+        if (cancel) {
+          cancelLayerBlend();
+          setPending(null);
+          if (sliderRef.current) sliderRef.current.value = String(committedRef.current);
+        } else {
+          const nextPct = shownRef.current;
+          const ticket = commitLayerBlend(d.layerId, nextPct / 100);
+          setPending(
+            ticket !== null
+              ? { kind: 'committing', layerId: d.layerId, pct: nextPct, ticket }
+              : null,
+          );
+        }
+      } else {
+        setPending(null);
+      }
+    }
+    if (releasePointer) {
+      drag.current = null;
+      d.detach();
+    }
+  };
+
+  useLayoutEffect(() => {
+    layerIdRef.current = layerId;
+    committedRef.current = committedPct;
+    shownRef.current = shownPct;
+    finishDragRef.current = finishDrag;
+  });
+
+  // 対象レイヤー切替・無効化・アンマウント時に旧ドラッグを安全キャンセルし、未封印 merge を閉じる（M3）
+  useEffect(
+    () => () => {
+      finishDragRef.current(true, true);
+      if (dirty.current) {
+        dirty.current = false;
+        sealLayerBlend();
+      }
+    },
+    [layerId, disabled],
+  );
+
+  return (
+    <div className={styles.opacityCompact}>
+      <label htmlFor={inputId} className={styles.opacityCompactLabel}>
+        {t.layers.opacity}
+      </label>
+      <input
+        ref={sliderRef}
+        type="range"
+        className={styles.paramSlider}
+        aria-label={t.layers.opacity}
+        min={0}
+        max={100}
+        step={1}
+        value={shownPct}
+        disabled={disabled || layerId === null}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || e.ctrlKey || disabled || layerId === null) return;
+          if (drag.current) {
+            if (!drag.current.ended) return;
+            finishDrag(false, true);
+          }
+          const pointerId = e.pointerId;
+          const onUp = (ev: PointerEvent) => {
+            if (ev.pointerId === pointerId) finishDragRef.current(false, true);
+          };
+          const onCancel = (ev: PointerEvent) => {
+            if (ev.pointerId === pointerId) finishDragRef.current(true, true);
+          };
+          const onWindowBlur = () => finishDragRef.current(false, true);
+          window.addEventListener('pointerup', onUp, true);
+          window.addEventListener('pointercancel', onCancel, true);
+          window.addEventListener('blur', onWindowBlur);
+          const detach = () => {
+            window.removeEventListener('pointerup', onUp, true);
+            window.removeEventListener('pointercancel', onCancel, true);
+            window.removeEventListener('blur', onWindowBlur);
+          };
+          drag.current = { pointerId, layerId, sent: false, ended: false, detach };
+          registerParamDrag(cancelMine.current);
+        }}
+        onFocus={() => {
+          if (drag.current?.ended) finishDrag(false, true);
+        }}
+        onKeyDown={(e) => {
+          if (drag.current?.ended && e.key !== 'Escape') finishDrag(false, true);
+        }}
+        onChange={(e) => {
+          const id = layerIdRef.current;
+          if (id === null) return;
+          const d = drag.current;
+          if (d?.ended) {
+            const fallback =
+              d.ended === 'cancel' && d.sent ? committedRef.current : shownRef.current;
+            e.currentTarget.value = String(fallback);
+            return;
+          }
+          const raw = Number(e.target.value);
+          if (!Number.isFinite(raw)) return;
+          const pct = Math.min(100, Math.max(0, Math.round(raw)));
+          if (d) {
+            if (d.layerId !== id) {
+              finishDrag(true, true);
+              return;
+            }
+            if (dirty.current) {
+              dirty.current = false;
+              sealLayerBlend();
+            }
+            d.sent = true;
+            setPending({ kind: 'dragging', layerId: id, pct });
+            previewLayerBlend(id, pct / 100);
+          } else {
+            const ticket = setLayerOpacityField(id, pct / 100, 'merge');
+            if (ticket !== null) {
+              dirty.current = true;
+              setPending({ kind: 'committing', layerId: id, pct, ticket });
+            } else {
+              setPending(null);
+              e.currentTarget.value = String(committedRef.current);
+            }
+          }
+        }}
+        onBlur={() => {
+          finishDrag(false, false);
+          if (dirty.current) {
+            dirty.current = false;
+            sealLayerBlend();
+          }
+        }}
+      />
+      <NumberInput
+        id={inputId}
+        value={shownPct}
+        min={0}
+        max={100}
+        step={1}
+        integer
+        disabled={disabled || layerId === null}
+        onValue={(v) => {
+          if (layerId === null) return;
+          const pct = Math.min(100, Math.max(0, Math.round(v)));
+          const ticket = setLayerOpacityField(layerId, pct / 100, 'merge');
+          if (ticket !== null) {
+            dirty.current = true;
+            setPending({ kind: 'committing', layerId, pct, ticket });
+          } else {
+            setPending(null);
+          }
+        }}
+        onSeal={() => {
+          dirty.current = false;
+          sealLayerBlend();
+        }}
+      />
+      <span className={styles.paramUnit}>{t.units.percent ?? '%'}</span>
+    </div>
+  );
+}
+
+/** 上部合成バー：合成モード 20 種（グループ時は `通過` 含む）＋クイック操作 4 種＋不透明度。 */
+function LayerBlendBar({
+  layers,
+  selectedLayer,
+  selectedIds,
+  hasActiveSelection,
+  isRecipeMode,
+  open,
+  onStartRename,
+}: {
+  layers: EditLayerTreeDto | null | undefined;
+  selectedLayer: EditLayerSummaryDto | null;
+  selectedIds: readonly number[];
+  hasActiveSelection: boolean;
+  isRecipeMode: boolean;
+  open: boolean;
+  onStartRename: (id: number) => void;
+}) {
+  const floating = useImageStore((s) => s.floatingEditor);
+  const directLocked = selectedLayer?.locked ?? false;
+  const effectiveLocked = isLayerEffectivelyLocked(layers, selectedLayer);
+  const controlDisabled = !open || !selectedLayer || effectiveLocked;
+  const isGroup = selectedLayer !== null && isGroupLayer(selectedLayer);
+  const canClip = open && canToggleClip(layers, selectedLayer);
+  const maskEditActive =
+    selectedLayer !== null && floating?.layerId === selectedLayer.id && floating.tab === 'mask';
+
+  return (
+    <div className={styles.layerBlendBar}>
+      <div className={styles.blendTopRow}>
+        <select
+          className={styles.blendSelect}
+          aria-label={t.layers.blendMode}
+          value={selectedLayer?.mode ?? 'normal'}
+          disabled={controlDisabled}
+          onChange={(e) => {
+            if (!selectedLayer) return;
+            setLayerBlendMode(selectedLayer.id, e.target.value as EditLayerModeDto);
+          }}
+        >
+          {isGroup && <option value="passThrough">{blendModeLabel('passThrough')}</option>}
+          {BLEND_MODE_GROUPS.map((grp) => (
+            <optgroup key={grp.key} label={t.layers.blendGroups[grp.key]}>
+              {grp.modes.map((mode) => (
+                <option key={mode} value={mode}>
+                  {blendModeLabel(mode)}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <div className={styles.blendActionGroup}>
+          <button
+            type="button"
+            className={styles.iconBtnSm}
+            aria-label={t.layers.clipToggle}
+            title={t.layers.clipToggle}
+            aria-pressed={selectedLayer?.clipped ?? false}
+            disabled={!canClip}
+            onClick={() => {
+              if (selectedLayer) toggleLayerClipped(selectedLayer.id);
+            }}
+          >
+            <ClipArrowIcon size={13} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtnSm}
+            aria-label={selectedLayer?.hasMask ? t.layers.maskQuickEdit : t.layers.maskQuickAdd}
+            title={selectedLayer?.hasMask ? t.layers.maskQuickEdit : t.layers.maskQuickAdd}
+            aria-pressed={maskEditActive}
+            disabled={!open || !selectedLayer || (!selectedLayer.hasMask && effectiveLocked)}
+            onClick={(e) => {
+              if (!selectedLayer) return;
+              if (selectedLayer.hasMask) {
+                if (maskEditActive) closeFloatingEditor();
+                else openFloatingEditor(selectedLayer.id, 'mask');
+              } else {
+                const init = hasActiveSelection
+                  ? 'fromSelection'
+                  : e.altKey
+                    ? 'hideAll'
+                    : 'revealAll';
+                addLayerMask(selectedLayer.id, init);
+              }
+            }}
+          >
+            <MaskOverlayIcon size={14} strokeWidth={1.9} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtnSm}
+            aria-label={t.layers.lockToggle}
+            title={t.layers.lockToggle}
+            aria-pressed={directLocked}
+            disabled={!open || !selectedLayer}
+            onClick={() => {
+              if (selectedLayer) setLayerMeta(selectedLayer.id, { locked: !selectedLayer.locked });
+            }}
+          >
+            {directLocked ? (
+              <LockIcon size={13} strokeWidth={2} />
+            ) : (
+              <UnlockIcon size={13} strokeWidth={2} />
+            )}
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtnSm}
+            aria-label={t.layers.moreMenu}
+            title={t.layers.moreMenu}
+            aria-haspopup="menu"
+            disabled={!open}
+            onClick={(e) =>
+              openMenuBelow(
+                e.currentTarget,
+                t.layers.moreMenu,
+                buildLayerContextMenu({
+                  layers,
+                  layer: selectedLayer,
+                  selectedIds,
+                  hasActiveSelection,
+                  isRecipeMode,
+                  onStartRename,
+                }),
+              )
+            }
+          >
+            <MoreIcon size={14} strokeWidth={2} />
+          </button>
+        </div>
+      </div>
+      <LayerOpacityControl layer={selectedLayer} disabled={controlDisabled} />
+    </div>
+  );
+}
+
+/** インラインリネーム入力欄（IME 変換 Enter 除外・Escape キャンセル・フォーカス喪失確定）。 */
+function LayerRenameInput({
+  initialName,
+  onCommit,
+  onCancel,
+}: {
+  initialName: string;
+  onCommit: (nextName: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initialName);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const doneRef = useRef(false);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  const commit = (text: string) => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onCommit(text);
+  };
+
+  const cancel = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onCancel();
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className={styles.renameInput}
+      aria-label={t.layers.renameInputLabel}
+      value={value}
+      spellCheck={false}
+      autoComplete="off"
+      onChange={(e) => setValue(e.target.value)}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (isImeKey(e)) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          commit(value);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cancel();
+        }
+      }}
+      onBlur={() => commit(value)}
+    />
+  );
+}
+
+/** 下部追加バーの `［+ 調整 ▾］` ポップオーバー（調整・効果カテゴリ＋選択範囲マスク添付トグル）。 */
+function AddAdjustLayerPopover({
+  disabled,
+  hasActiveSelection,
+}: {
+  disabled: boolean;
+  hasActiveSelection: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [attachSelection, setAttachSelection] = useState(true);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const catRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const groups = useMemo(() => maskableAdjustOps(), []);
+  const [activeCategory, setActiveCategory] = useState<OpCategory | null>(null);
+  const effectiveCategory =
+    activeCategory && groups.some((g) => g.category === activeCategory)
+      ? activeCategory
+      : (groups[0]?.category ?? null);
+  const activeGroup = groups.find((g) => g.category === effectiveCategory) ?? groups[0] ?? null;
+
+  useLayoutEffect(() => {
+    if (!open || !btnRef.current) return;
+    setPos(clampPopoverPos(btnRef.current.getBoundingClientRect()));
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popRef.current?.contains(target) || btnRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        btnRef.current?.focus();
+      }
+    };
+    const onResize = () => {
+      if (btnRef.current) setPos(clampPopoverPos(btnRef.current.getBoundingClientRect()));
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={styles.miniActionBtn}
+        aria-label={t.layers.addAdjustTitle}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled || groups.length === 0}
+        onClick={() => {
+          setOpen((v) => {
+            const next = !v;
+            if (next) setAttachSelection(true);
+            return next;
+          });
+        }}
+      >
+        <PlusIcon size={11} strokeWidth={2.2} />
+        <span>{t.layers.addAdjustBtn}</span>
+        <ChevronDownIcon size={9} strokeWidth={2.4} />
+      </button>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popRef}
+            className={styles.addOpPopover}
+            data-popover="true"
+            data-has-banner={hasActiveSelection || undefined}
+            role="dialog"
+            aria-label={t.layers.addAdjustTitle}
+            style={{ left: pos.left, top: pos.top }}
+          >
+            {hasActiveSelection && (
+              <div className={styles.addOpMaskBanner}>
+                <label className={styles.addOpMaskCheck}>
+                  <input
+                    type="checkbox"
+                    checked={attachSelection}
+                    onChange={(e) => setAttachSelection(e.target.checked)}
+                  />
+                  <span>{t.layers.addAdjustWithSelection}</span>
+                </label>
+              </div>
+            )}
+            <div
+              className={styles.addOpCats}
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t.layers.addAdjustTitle}
+            >
+              {groups.map((g, idx) => {
+                const selected = g.category === effectiveCategory;
+                return (
+                  <button
+                    key={g.category}
+                    ref={(el) => {
+                      catRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
+                    className={styles.addOpCatBtn}
+                    onMouseEnter={() => setActiveCategory(g.category)}
+                    onClick={() => setActiveCategory(g.category)}
+                    onKeyDown={(e) => {
+                      let nextIdx: number | null = null;
+                      if (e.key === 'ArrowDown') nextIdx = (idx + 1) % groups.length;
+                      else if (e.key === 'ArrowUp')
+                        nextIdx = (idx - 1 + groups.length) % groups.length;
+                      else if (e.key === 'Home') nextIdx = 0;
+                      else if (e.key === 'End') nextIdx = groups.length - 1;
+                      if (nextIdx === null) return;
+                      const nextGroup = groups[nextIdx];
+                      if (!nextGroup) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setActiveCategory(nextGroup.category);
+                      catRefs.current[nextIdx]?.focus();
+                    }}
+                  >
+                    <span className={styles.addOpCatLabel}>{t.opCategories[g.category]}</span>
+                    <ChevronRightIcon size={12} strokeWidth={2} />
+                  </button>
+                );
+              })}
+            </div>
+            <div className={styles.addOpItems} role="menu" aria-label={t.layers.addAdjustTitle}>
+              {activeGroup?.ops.map((op) => (
+                <button
+                  key={op.id}
+                  type="button"
+                  role="menuitem"
+                  className={styles.addOpItemBtn}
+                  onClick={() => {
+                    addAdjustmentLayer(op.id, {
+                      attachSelection: hasActiveSelection && attachSelection,
+                    });
+                    setOpen(false);
+                  }}
+                >
+                  <span className={styles.addOpItemLabel}>{opName(op.id)}</span>
+                  {hasActiveSelection && attachSelection && (
+                    <span className={styles.addOpMaskTag}>{t.selection.addWithSelectionTag}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** レイヤー一覧 1 行（サムネイル到着等の再描画で編集中 input やダブルクリックを崩さないよう分離）。 */
+const LayerRow = memo(function LayerRow({
+  row,
+  doc,
+  selected,
+  primarySelected,
+  isRenaming,
+  isDragged,
+  dropKind,
+  floatingTab,
+  onSelect,
+  onStartRename,
+  onCommitRename,
+  onCancelRename,
+  onOpenContextMenu,
+  onPointerDownDrag,
+  shouldSuppressClick,
+}: {
+  row: VisibleLayerRow;
+  doc: EditorDoc;
+  selected: boolean;
+  primarySelected: boolean;
+  isRenaming: boolean;
+  isDragged: boolean;
+  dropKind: 'before' | 'after' | 'into' | null;
+  floatingTab: 'adjust' | 'mask' | null;
+  onSelect: (id: number, e: ReactMouseEvent<HTMLButtonElement>) => void;
+  onStartRename: (id: number) => void;
+  onCommitRename: (id: number, nextName: string) => void;
+  onCancelRename: () => void;
+  onOpenContextMenu: (layer: EditLayerSummaryDto, e: ReactMouseEvent<HTMLLIElement>) => void;
+  onPointerDownDrag: (id: number, e: ReactPointerEvent<HTMLDivElement>) => void;
+  shouldSuppressClick: (id: number) => boolean;
+}) {
+  const { layer, visualDepth, effectiveVisible, isGroup, collapsed, displayName } = row;
+  const metaLine = layerMetaSummary(layer, doc);
+  const canOpenEdit = layer.opNode !== null || layer.hasMask;
+
+  return (
+    <li
+      className={styles.layerItem}
+      data-layer-item={layer.id}
+      data-selected={selected ? 'true' : undefined}
+      data-primary-selected={primarySelected ? 'true' : undefined}
+      data-hidden-layer={!effectiveVisible ? 'true' : undefined}
+      data-dragging={isDragged ? 'true' : undefined}
+      data-drop={dropKind ?? undefined}
+      onContextMenu={(e) => onOpenContextMenu(layer, e)}
+    >
+      <div className={styles.layerRow} onPointerDown={(e) => onPointerDownDrag(layer.id, e)}>
+        {visualDepth > 0 && (
+          <span className={styles.indentSpacer} aria-hidden="true">
+            {Array.from({ length: visualDepth }, (_, i) => (
+              <span key={i} className={styles.indentGuide} />
+            ))}
+          </span>
+        )}
+        {layer.clipped && (
+          <span className={styles.clipIcon} title={t.layers.clipIndicator} aria-hidden="true">
+            <ClipArrowIcon size={12} strokeWidth={2} />
+          </span>
+        )}
+        {isGroup && (
+          <button
+            type="button"
+            className={styles.groupChevBtn}
+            aria-label={t.layers.toggleGroupFold(displayName, !collapsed)}
+            aria-expanded={!collapsed}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleLayerGroupCollapsed(layer.id);
+            }}
+          >
+            {collapsed ? (
+              <ChevronRightIcon size={12} strokeWidth={2.2} />
+            ) : (
+              <ChevronDownIcon size={12} strokeWidth={2.2} />
+            )}
+          </button>
+        )}
+
+        {layer.kind === 'adjustment' ? (
+          <span className={styles.layerThumb} data-kind="adjustment" aria-hidden="true">
+            <SlidersIcon size={14} strokeWidth={1.9} />
+          </span>
+        ) : isGroup ? (
+          <span className={styles.layerThumb} data-kind="group" aria-hidden="true">
+            <FolderIcon size={14} strokeWidth={1.9} />
+          </span>
+        ) : (
+          <span className={styles.layerThumb} data-kind={layer.kind} aria-hidden="true">
+            <LayerThumbnail nodeId={layer.id} className={styles.layerThumbCanvas} />
+          </span>
+        )}
+
+        {layer.hasMask && (
+          <button
+            type="button"
+            className={styles.maskThumbBtn}
+            data-active={floatingTab === 'mask' ? 'true' : undefined}
+            aria-label={t.layers.openMaskEdit(displayName)}
+            title={t.layers.openMaskEdit(displayName)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (floatingTab === 'mask') closeFloatingEditor();
+              else openFloatingEditor(layer.id, 'mask');
+            }}
+          >
+            <MaskThumbnail nodeId={layer.id} variant="row" className={styles.maskThumbCanvas} />
+          </button>
+        )}
+
+        {isRenaming ? (
+          <LayerRenameInput
+            initialName={layer.name ?? displayName}
+            onCommit={(nextName) => onCommitRename(layer.id, nextName)}
+            onCancel={onCancelRename}
+          />
+        ) : (
+          <button
+            type="button"
+            className={styles.layerMainBtn}
+            data-layer-main=""
+            aria-pressed={selected}
+            onClick={(e) => {
+              if (shouldSuppressClick(layer.id)) return;
+              onSelect(layer.id, e);
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              onStartRename(layer.id);
+            }}
+            onKeyDown={(e: ReactKeyboardEvent<HTMLButtonElement>) => {
+              if (isImeKey(e)) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                onStartRename(layer.id);
+              }
+            }}
+          >
+            <span className={styles.layerName}>{displayName}</span>
+            {metaLine && <span className={styles.layerMeta}>{metaLine}</span>}
+          </button>
+        )}
+
+        <div className={styles.layerRowActions}>
+          {canOpenEdit && (
+            <button
+              type="button"
+              className={`${styles.rowMiniBtn} ${floatingTab === null ? styles.rowHoverOnly : ''}`}
+              aria-label={t.layers.openEdit(displayName)}
+              title={t.layers.openEdit(displayName)}
+              aria-pressed={floatingTab !== null}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (floatingTab !== null) {
+                  closeFloatingEditor();
+                } else {
+                  openFloatingEditor(layer.id, layer.opNode !== null ? 'adjust' : 'mask');
+                }
+              }}
+            >
+              <SlidersIcon size={12} strokeWidth={2} />
+            </button>
+          )}
+          {layer.locked && (
+            <button
+              type="button"
+              className={styles.rowMiniBtn}
+              aria-label={t.layers.unlockLayer(displayName)}
+              title={t.layers.unlockLayer(displayName)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setLayerMeta(layer.id, { locked: false });
+              }}
+            >
+              <LockIcon size={12} strokeWidth={2} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.rowMiniBtn}
+            aria-label={t.layers.toggleVisible(displayName, layer.visible)}
+            title={t.layers.toggleVisible(displayName, layer.visible)}
+            aria-pressed={layer.visible}
+            onClick={(e) => {
+              e.stopPropagation();
+              setLayerVisible(layer.id, !layer.visible);
+            }}
+          >
+            {layer.visible ? (
+              <EyeIcon size={13} strokeWidth={1.9} />
+            ) : (
+              <EyeOffIcon size={13} strokeWidth={1.9} />
+            )}
+          </button>
+        </div>
+      </div>
+    </li>
+  );
+});
+
+/**
+ * 右パネル「レイヤー」タブ本体（M22 段 6。承認モック `ImageLayers.html` 案 L4 準拠）：
+ * - 上部固定：合成モード 20 種（グループ時は `通過` 含む）＋クイック操作 4 種＋不透明度スライダー
+ * - 中央単一スクロール：前面→背面レイヤーツリー（サムネイル・マスクサムネイル・折りたたみ・クリッピング `↳`・
+ *   インラインリネーム・複数選択・階層跨ぎ D&D・右クリックメニュー）
+ * - 下部固定：4 列追加バー（`［+ 画素］［+ 調整 ▾］［+ 画像…］［+ グループ］`）＋共有出力の形式行
+ */
+export function ImageLayersPanel() {
+  const open = useEditorStore((s) => s.phase === 'open');
+  const doc = useEditorStore((s) => s.doc);
+  const source = useEditorStore((s) => s.source);
+  const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+  const view = useImageStore((s) => s.view);
+  const selection = useImageStore((s) => s.selection);
+  const selectedLayerId = useImageStore((s) => s.selectedLayerId);
+  const selectedLayerIds = useImageStore((s) => s.selectedLayerIds);
+  const collapsedGroups = useImageStore((s) => s.collapsedLayerGroups);
+  const floating = useImageStore((s) => s.floatingEditor);
+
+  const layers = view?.layers;
+  const hasActiveSelection =
+    !isMultiFrameImage(view, source) && Boolean(selection?.active && !selection.empty);
+  const collapsedSet = useMemo(() => new Set(collapsedGroups), [collapsedGroups]);
+  const rows = useMemo(
+    () => buildVisibleLayerRows(layers, collapsedSet, doc),
+    [layers, collapsedSet, doc],
+  );
+  const selectedLayer = useMemo(
+    () => findLayer(layers, selectedLayerId),
+    [layers, selectedLayerId],
+  );
+  const selectedSet = useMemo(() => new Set(selectedLayerIds), [selectedLayerIds]);
+
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const [dragState, setDragState] = useState<{ id: number; plan: LayerDropPlan | null } | null>(
+    null,
+  );
+  const listRef = useRef<HTMLOListElement>(null);
+  const cleanupDrag = useRef<(() => void) | null>(null);
+  const suppressClickId = useRef<number | null>(null);
+  const rowsRef = useRef(rows);
+  const layersRef = useRef(layers);
+  useLayoutEffect(() => {
+    rowsRef.current = rows;
+    layersRef.current = layers;
+  });
+
+  useEffect(
+    () => () => {
+      cleanupDrag.current?.();
+    },
+    [],
+  );
+
+  // 編集中レイヤーが削除されたらリネーム状態を解除
+  const activeRenamingId =
+    renamingId !== null && findLayer(layers, renamingId) !== null ? renamingId : null;
+
+  const onSelectRow = useCallback((id: number, e: ReactMouseEvent<HTMLButtonElement>) => {
+    selectLayerWithModifiers(id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey });
+  }, []);
+
+  const onStartRename = useCallback((id: number) => {
+    selectLayer(id, { openAdjust: false });
+    setRenamingId(id);
+  }, []);
+
+  const onCommitRename = useCallback((id: number, nextName: string) => {
+    setRenamingId(null);
+    const currentLayer = findLayer(layersRef.current, id);
+    if (!currentLayer) return;
+    const trimmed = nextName.trim();
+    const prevCustom = (currentLayer.name ?? '').trim();
+    if (trimmed === prevCustom) return;
+    if (currentLayer.name === null) {
+      const defaultName = layerDisplayName(currentLayer, useEditorStore.getState().doc).trim();
+      if (trimmed === defaultName) return;
+    }
+    if (trimmed.length === 0) {
+      if (currentLayer.name !== null) setLayerMeta(id, { clearName: true });
+    } else {
+      setLayerMeta(id, { name: trimmed });
+    }
+  }, []);
+
+  const onCancelRename = useCallback(() => {
+    setRenamingId(null);
+  }, []);
+
+  const onOpenContextMenu = useCallback(
+    (layer: EditLayerSummaryDto, e: ReactMouseEvent<HTMLLIElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const s = useImageStore.getState();
+      const ids = s.selectedLayerIds.includes(layer.id) ? s.selectedLayerIds : [layer.id];
+      if (!s.selectedLayerIds.includes(layer.id)) {
+        selectLayer(layer.id, { openAdjust: false });
+      }
+      openMenuAt(
+        e.clientX,
+        e.clientY,
+        t.layers.moreMenu,
+        buildLayerContextMenu({
+          layers: s.view?.layers,
+          layer,
+          selectedIds: ids,
+          hasActiveSelection,
+          isRecipeMode,
+          onStartRename,
+        }),
+      );
+    },
+    [hasActiveSelection, isRecipeMode, onStartRename],
+  );
+
+  const shouldSuppressClick = useCallback((id: number): boolean => {
+    if (suppressClickId.current === id) {
+      suppressClickId.current = null;
+      return true;
+    }
+    return false;
+  }, []);
+
+  const onPointerDownDrag = useCallback((id: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // ボタン（行本体ボタン除く）・入力欄上からのドラッグは開始しない
+    if (target.closest('input, select, textarea')) return;
+    const btn = target.closest('button');
+    if (btn && !btn.hasAttribute('data-layer-main')) return;
+    const srcLayer = findLayer(layersRef.current, id);
+    if (!srcLayer || srcLayer.locked) return;
+
+    cleanupDrag.current?.();
+    const pointerId = e.pointerId;
+    const startY = e.clientY;
+    const prevUserSelect = document.body.style.userSelect;
+    let active = false;
+    let currentPlan: LayerDropPlan | null = null;
+
+    const computeDrop = (clientY: number): LayerDropPlan | null => {
+      const list = listRef.current;
+      if (!list) return null;
+      const items = list.querySelectorAll<HTMLElement>('[data-layer-item]');
+      if (items.length === 0) return null;
+      let overIdx = items.length - 1;
+      let ratioY = 1;
+      for (let i = 0; i < items.length; i++) {
+        const rect = items[i]?.getBoundingClientRect();
+        if (!rect || rect.height <= 0) continue;
+        if (clientY < rect.top) {
+          overIdx = i;
+          ratioY = 0;
+          break;
+        }
+        if (clientY <= rect.bottom) {
+          overIdx = i;
+          ratioY = (clientY - rect.top) / rect.height;
+          break;
+        }
+      }
+      return computeLayerDropTarget(rowsRef.current, layersRef.current, id, overIdx, ratioY);
+    };
+
+    const stop = () => {
+      unregisterParamDrag(cancelDrag);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+      document.body.style.userSelect = prevUserSelect;
+      cleanupDrag.current = null;
+      setDragState(null);
+    };
+
+    const cancelDrag = () => {
+      suppressClickId.current = id;
+      const clearAfterUp = () => {
+        window.setTimeout(() => {
+          if (suppressClickId.current === id) suppressClickId.current = null;
+        }, 0);
+      };
+      window.addEventListener('pointerup', clearAfterUp, { once: true });
+      window.addEventListener('pointercancel', clearAfterUp, { once: true });
+      stop();
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!active) {
+        if (Math.abs(ev.clientY - startY) < DRAG_THRESHOLD) return;
+        active = true;
+        document.body.style.userSelect = 'none';
+        registerParamDrag(cancelDrag);
+      }
+      const plan = computeDrop(ev.clientY);
+      currentPlan = plan;
+      setDragState({ id, plan });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const wasActive = active;
+      const plan = currentPlan;
+      stop();
+      if (!wasActive) return;
+      suppressClickId.current = id;
+      window.setTimeout(() => {
+        if (suppressClickId.current === id) suppressClickId.current = null;
+      }, 0);
+      if (plan) {
+        moveLayerStep(id, plan.target, plan.at);
+      }
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      stop();
+    };
+
+    const onBlur = () => {
+      stop();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && active) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelDrag();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    cleanupDrag.current = stop;
+  }, []);
+
+  const canGroupMulti = selectedLayerIds.length >= 2 && canGroupLayers(layers, selectedLayerIds);
+
+  return (
+    <div className={styles.panelPane}>
+      <LayerBlendBar
+        layers={layers}
+        selectedLayer={selectedLayer}
+        selectedIds={selectedLayerIds}
+        hasActiveSelection={hasActiveSelection}
+        isRecipeMode={isRecipeMode}
+        open={open}
+        onStartRename={onStartRename}
+      />
+
+      {rows.length === 0 ? (
+        <div className={styles.layerListEmpty}>
+          <p className={styles.opsEmpty}>{t.layers.empty}</p>
+        </div>
+      ) : (
+        <ol ref={listRef} className={styles.layerList} aria-label={t.layers.listLabel}>
+          {rows.map((row, rowIndex) => {
+            const dropKind =
+              dragState?.plan && dragState.plan.indicator.rowIndex === rowIndex
+                ? dragState.plan.indicator.kind
+                : null;
+            const floatingTab = floating && floating.layerId === row.layer.id ? floating.tab : null;
+            return (
+              <LayerRow
+                key={row.layer.id}
+                row={row}
+                doc={doc}
+                selected={selectedSet.has(row.layer.id) || selectedLayerId === row.layer.id}
+                primarySelected={selectedLayerId === row.layer.id}
+                isRenaming={activeRenamingId === row.layer.id}
+                isDragged={dragState?.id === row.layer.id}
+                dropKind={dropKind}
+                floatingTab={floatingTab}
+                onSelect={onSelectRow}
+                onStartRename={onStartRename}
+                onCommitRename={onCommitRename}
+                onCancelRename={onCancelRename}
+                onOpenContextMenu={onOpenContextMenu}
+                onPointerDownDrag={onPointerDownDrag}
+                shouldSuppressClick={shouldSuppressClick}
+              />
+            );
+          })}
+        </ol>
+      )}
+
+      <div className={styles.layerAddBar} role="group" aria-label={t.layers.addBarLabel}>
+        <button
+          type="button"
+          className={styles.miniActionBtn}
+          disabled={!open}
+          onClick={() => addPixelLayer()}
+        >
+          <PlusIcon size={11} strokeWidth={2.2} />
+          <span>{t.layers.addPixelBtn}</span>
+        </button>
+        <AddAdjustLayerPopover disabled={!open} hasActiveSelection={hasActiveSelection} />
+        <button
+          type="button"
+          className={styles.miniActionBtn}
+          disabled={!open}
+          onClick={() => openAddImageLayerPicker(insertTargetAboveLayer(layers, selectedLayerId))}
+        >
+          <PlusIcon size={11} strokeWidth={2.2} />
+          <span>{t.layers.addImageBarBtn}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.miniActionBtn}
+          disabled={!open}
+          onClick={() => {
+            if (canGroupMulti) groupSelectedLayers(selectedLayerIds);
+            else addGroupLayer();
+          }}
+        >
+          <PlusIcon size={11} strokeWidth={2.2} />
+          <span>{t.layers.addGroupBtn}</span>
+        </button>
+      </div>
+
+      <div className={styles.opsBottom}>
+        <FormatOutputRow />
+      </div>
+    </div>
+  );
+}

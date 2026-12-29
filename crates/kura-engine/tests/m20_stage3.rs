@@ -57,6 +57,7 @@ fn push_node(
         inputs,
         seed,
         enabled: true,
+        meta: None,
     });
     id
 }
@@ -993,6 +994,7 @@ fn e65_user_node_id_reserved_band_prevents_seam_collision() {
         inputs: vec![PortRef::Input { id: InputId(0) }],
         seed: 0,
         enabled: true,
+        meta: None,
     });
     bad_node.outputs[0].from = PortRef::Node {
         id: NodeId(MAX_USER_NODE_ID),
@@ -1047,6 +1049,7 @@ fn e65_user_node_id_reserved_band_prevents_seam_collision() {
         inputs: vec![PortRef::Input { id: InputId(0) }],
         seed: 0,
         enabled: true,
+        meta: None,
     });
     edge.outputs[0].from = PortRef::Node { id: max_user };
     let loaded = doc::load(&edge.to_canonical_json().unwrap()).unwrap();

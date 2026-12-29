@@ -52,6 +52,8 @@ describe('道具の設定', () => {
         selectBrushMode: 'subtract',
         selectBrushShape: 'square',
         selectBrushSize: 0,
+        transformAspectLock: false,
+        transformInterpolation: 'nearest',
       }),
     );
     expect(s).toEqual({
@@ -81,6 +83,8 @@ describe('道具の設定', () => {
       selectBrushMode: 'subtract',
       selectBrushShape: 'square',
       selectBrushSize: 1,
+      transformAspectLock: false,
+      transformInterpolation: 'nearest',
     });
     expect(normalizeColor({ rgba: 'x' })).toBeNull();
     expect(normalizeColor({ rgba: [1, 2, 3, 4], index: 3 })).toEqual({
@@ -126,5 +130,23 @@ describe('道具の設定', () => {
     expect(useToolStore.getState().size).toBe(255);
     useToolStore.getState().rememberColor(c(9));
     expect(useToolStore.getState().recent).toEqual([c(9)]);
+  });
+
+  it('移動ツール（move）と変形設定（比率ロック・補間）を保存・復元できる', () => {
+    expect(DEFAULT_TOOLS.transformAspectLock).toBe(true);
+    expect(DEFAULT_TOOLS.transformInterpolation).toBe('auto');
+    useToolStore.setState({ ...DEFAULT_TOOLS });
+    useToolStore.getState().setTool('move');
+    useToolStore.getState().setTransformAspectLock(false);
+    useToolStore.getState().setTransformInterpolation('smooth');
+    const saved = window.localStorage.getItem('kura.editor.tools');
+    const parsed = parseSettings(saved);
+    expect(parsed.tool).toBe('move');
+    expect(parsed.transformAspectLock).toBe(false);
+    expect(parsed.transformInterpolation).toBe('smooth');
+    // 不正な補間値は既定 'auto' に戻る
+    expect(
+      parseSettings(JSON.stringify({ transformInterpolation: 'lanczos99' })).transformInterpolation,
+    ).toBe('auto');
   });
 });

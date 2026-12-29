@@ -81,6 +81,7 @@ fn push_node(g: &mut Graph, op: &str, params: serde_json::Value, inputs: Vec<Por
         inputs,
         seed: u64::from(id.0) + 1,
         enabled: true,
+        meta: None,
     });
     id
 }

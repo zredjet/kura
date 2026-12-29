@@ -134,6 +134,170 @@ export interface ParamFieldOverrides {
   customBody?: ComponentType<{ node: EditNodeDto }>;
 }
 
+/**
+ * 単一操作ノードの調整本体（リセット行・専用部品または汎用 `ParamField`・指摘・後ろ描画注記）。
+ * `OpsPanel` のインライン展開と M22 案 L4 フローティング・ガラス編集面の両方から共有する。
+ */
+export function OpParamBody({
+  node,
+  repId = node.id,
+  disabled = !node.enabled,
+  locked = false,
+  size,
+  time,
+  fields,
+  colorSpace,
+  nodeNote,
+  footer,
+}: {
+  node: EditNodeDto;
+  /** 後ろの描画検査（`hasLaterPaint`）に使う代表ノード ID（背骨合流ノード）。 */
+  repId?: number;
+  disabled?: boolean;
+  /** ロック済みレイヤー（またはロック親グループ配下）の編集保護（M22 段 6 M1）。 */
+  locked?: boolean;
+  size: ParamSize;
+  time?: ParamTime;
+  fields?: ParamFieldOverrides;
+  colorSpace: EditColorSpaceDto;
+  nodeNote?: ReactNode;
+  footer?: ReactNode;
+}) {
+  const doc = useEditorStore((s) => s.doc);
+  const issues = useEditorStore((s) => s.issues);
+  const warnings = useEditorStore((s) => s.warnings);
+  // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
+  const desc = editableSpec(node.op, node.v);
+  const latest = opSpec(node.op);
+  const params = paramsOf(node);
+  const all = [...issues, ...warnings];
+  const shownKeys = new Set<string>();
+  const canReset = isNodeResettable(node, desc, params);
+  const name = opName(node.op);
+
+  let body: ReactNode;
+  if (!desc) {
+    body = <p className={styles.opsHint}>{latest ? t.legacyOp : t.unknownOp}</p>;
+  } else if (fields?.hasCustomBody?.(node.op) && fields.customBody) {
+    const CustomBody = fields.customBody;
+    body = <CustomBody key={node.id} node={node} />;
+  } else {
+    const shownParams = visibleParams(desc, params);
+    const keep = (spec: (typeof shownParams.basic)[number]) => !fields?.hidden?.(node.op, spec.key);
+    const basic = shownParams.basic.filter(keep);
+    const advanced = shownParams.advanced.filter(keep);
+    for (const spec of basic) shownKeys.add(spec.key);
+    for (const spec of advanced) shownKeys.add(spec.key);
+    const EqBands = fields?.eqBands;
+    const Sidechain = fields?.sidechain;
+    const Note = fields?.note;
+    const Header = fields?.header;
+    const headerAfter = fields?.headerAfter?.(node.op) ?? null;
+    // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
+    const bare = (spec: (typeof basic)[number]) =>
+      spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
+        <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
+      ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
+        <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
+      ) : (
+        <ParamField
+          key={`${node.id}:${spec.key}`}
+          node={node.id}
+          op={node.op}
+          spec={spec}
+          value={paramValue(params, spec)}
+          issues={all}
+          size={size}
+          count={node.log?.field === spec.key ? node.log.count : null}
+          time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
+          colorSpace={colorSpace}
+        />
+      );
+    const header = Header ? <Header key={`${node.id}:header`} node={node.id} op={node.op} /> : null;
+    const headerPlaced = headerAfter !== null && basic.some((spec) => spec.key === headerAfter);
+    const field = (spec: (typeof basic)[number]) =>
+      Note || (header && spec.key === headerAfter) ? (
+        <Fragment key={`${node.id}:${spec.key}`}>
+          {bare(spec)}
+          {Note && <Note node={node.id} op={node.op} param={spec.key} />}
+          {spec.key === headerAfter && header}
+        </Fragment>
+      ) : (
+        bare(spec)
+      );
+    body =
+      basic.length + advanced.length === 0 ? (
+        footer ? null : (
+          <p className={styles.opsHint}>{t.noParams}</p>
+        )
+      ) : (
+        <>
+          {!headerPlaced && header}
+          {basic.map(field)}
+          {advanced.length > 0 && (
+            <details className={styles.advanced}>
+              <summary>{t.advanced}</summary>
+              {advanced.map(field)}
+            </details>
+          )}
+        </>
+      );
+  }
+
+  // 指摘のうち、引数を指さないもの・今画面に出ていない引数（`hidden`・条件隠し・専用部品の引数）を指すもの
+  const nodeIssues = issues.filter(
+    (i) => i.node === node.id && (i.param === null || !shownKeys.has(i.param)),
+  );
+  const showBar = disabled || locked || canReset;
+
+  return (
+    <>
+      {showBar && (
+        <div className={styles.opBodyBar}>
+          <span className={styles.opBodyBadges}>
+            {locked && <span className={styles.badge}>{t.layers.lockedBadge}</span>}
+            {disabled && <span className={styles.badge}>{t.disabledOp}</span>}
+          </span>
+          {canReset && (
+            <button
+              type="button"
+              className={styles.resetBtn}
+              aria-label={t.resetOpLabel(name)}
+              disabled={locked}
+              onClick={() => {
+                if (!locked) resetNodeParams(node.id);
+              }}
+            >
+              <ResetIcon size={12} strokeWidth={2} />
+              <span>{t.resetOp}</span>
+            </button>
+          )}
+        </div>
+      )}
+      {locked ? (
+        <fieldset disabled inert className={styles.lockedFieldset} aria-disabled="true">
+          {body}
+          {footer}
+        </fieldset>
+      ) : (
+        <>
+          {body}
+          {footer}
+        </>
+      )}
+      {nodeNote}
+      {nodeIssues.map((issue, i) => (
+        <p key={i} className={styles.paramIssue} role="alert">
+          {issueText(issue)}
+        </p>
+      ))}
+      {node.op !== 'paint.actions' && hasLaterPaint(doc, repId) && (
+        <p className={styles.note}>{t.laterPaint}</p>
+      )}
+    </>
+  );
+}
+
 /** 展開中ノードのインライン本体（`.opBody`）。重複見出し `<h3>` を置かず、タブ・リセット行・引数・注記・警告を収める。 */
 function OpInlineBody({
   unit,
@@ -164,103 +328,13 @@ function OpInlineBody({
   adjustFooter?: ReactNode;
   hidden?: boolean;
 }) {
-  const doc = useEditorStore((s) => s.doc);
-  const issues = useEditorStore((s) => s.issues);
-  const warnings = useEditorStore((s) => s.warnings);
   const tabsId = useId();
   const adjustTabRef = useRef<HTMLButtonElement>(null);
   const maskTabRef = useRef<HTMLButtonElement>(null);
-  // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
-  const desc = editableSpec(node.op, node.v);
-  const latest = opSpec(node.op);
-  const params = paramsOf(node);
-  const all = [...issues, ...warnings];
-  const shownKeys = new Set<string>();
-  const canReset = isNodeResettable(node, desc, params);
   const name = opName(node.op);
   const showMaskTabs = unit.hasMask && maskPane !== undefined && maskPane !== null;
   const tab = showMaskTabs ? activeTab : 'adjust';
   const isDisabled = !repNode.enabled || !node.enabled;
-
-  let body: ReactNode = null;
-  if (tab === 'adjust') {
-    if (!desc) {
-      body = <p className={styles.opsHint}>{latest ? t.legacyOp : t.unknownOp}</p>;
-    } else if (fields?.hasCustomBody?.(node.op) && fields.customBody) {
-      const CustomBody = fields.customBody;
-      body = <CustomBody key={node.id} node={node} />;
-    } else {
-      const shownParams = visibleParams(desc, params);
-      const keep = (spec: (typeof shownParams.basic)[number]) =>
-        !fields?.hidden?.(node.op, spec.key);
-      const basic = shownParams.basic.filter(keep);
-      const advanced = shownParams.advanced.filter(keep);
-      for (const spec of basic) shownKeys.add(spec.key);
-      for (const spec of advanced) shownKeys.add(spec.key);
-      const EqBands = fields?.eqBands;
-      const Sidechain = fields?.sidechain;
-      const Note = fields?.note;
-      const Header = fields?.header;
-      const headerAfter = fields?.headerAfter?.(node.op) ?? null;
-      // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
-      const bare = (spec: (typeof basic)[number]) =>
-        spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
-          <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
-        ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
-          <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
-        ) : (
-          <ParamField
-            key={`${node.id}:${spec.key}`}
-            node={node.id}
-            op={node.op}
-            spec={spec}
-            value={paramValue(params, spec)}
-            issues={all}
-            size={size}
-            count={node.log?.field === spec.key ? node.log.count : null}
-            time={time ? { rate: time.rate(node.id), frames: time.frames(node.id) } : undefined}
-            colorSpace={colorSpace}
-          />
-        );
-      const header = Header ? (
-        <Header key={`${node.id}:header`} node={node.id} op={node.op} />
-      ) : null;
-      const headerPlaced = headerAfter !== null && basic.some((spec) => spec.key === headerAfter);
-      const field = (spec: (typeof basic)[number]) =>
-        Note || (header && spec.key === headerAfter) ? (
-          <Fragment key={`${node.id}:${spec.key}`}>
-            {bare(spec)}
-            {Note && <Note node={node.id} op={node.op} param={spec.key} />}
-            {spec.key === headerAfter && header}
-          </Fragment>
-        ) : (
-          bare(spec)
-        );
-      body =
-        basic.length + advanced.length === 0 ? (
-          adjustFooter ? null : (
-            <p className={styles.opsHint}>{t.noParams}</p>
-          )
-        ) : (
-          <>
-            {!headerPlaced && header}
-            {basic.map(field)}
-            {advanced.length > 0 && (
-              <details className={styles.advanced}>
-                <summary>{t.advanced}</summary>
-                {advanced.map(field)}
-              </details>
-            )}
-          </>
-        );
-    }
-  }
-
-  // 指摘のうち、引数を指さないもの・今画面に出ていない引数（`hidden`・条件隠し・専用部品の引数）を指すもの
-  const nodeIssues = issues.filter(
-    (i) => i.node === node.id && (i.param === null || !shownKeys.has(i.param)),
-  );
-  const showBar = tab === 'adjust' ? isDisabled || canReset : isDisabled;
   const adjustTabId = `${tabsId}-adjust`;
   const maskTabId = `${tabsId}-mask`;
   const panelId = `${tabsId}-panel`;
@@ -284,47 +358,27 @@ function OpInlineBody({
   const tabContent =
     tab === 'mask' ? (
       <>
-        {showBar && (
+        {isDisabled && (
           <div className={styles.opBodyBar}>
             <span className={styles.opBodyBadges}>
-              {isDisabled && <span className={styles.badge}>{t.disabledOp}</span>}
+              <span className={styles.badge}>{t.disabledOp}</span>
             </span>
           </div>
         )}
         {maskPane}
       </>
     ) : (
-      <>
-        {showBar && (
-          <div className={styles.opBodyBar}>
-            <span className={styles.opBodyBadges}>
-              {isDisabled && <span className={styles.badge}>{t.disabledOp}</span>}
-            </span>
-            {canReset && (
-              <button
-                type="button"
-                className={styles.resetBtn}
-                aria-label={t.resetOpLabel(name)}
-                onClick={() => resetNodeParams(node.id)}
-              >
-                <ResetIcon size={12} strokeWidth={2} />
-                <span>{t.resetOp}</span>
-              </button>
-            )}
-          </div>
-        )}
-        {body}
-        {adjustFooter}
-        {nodeNote}
-        {nodeIssues.map((issue, i) => (
-          <p key={i} className={styles.paramIssue} role="alert">
-            {issueText(issue)}
-          </p>
-        ))}
-        {node.op !== 'paint.actions' && hasLaterPaint(doc, unit.repId) && (
-          <p className={styles.note}>{t.laterPaint}</p>
-        )}
-      </>
+      <OpParamBody
+        node={node}
+        repId={unit.repId}
+        disabled={isDisabled}
+        size={size}
+        time={time}
+        fields={fields}
+        colorSpace={colorSpace}
+        nodeNote={nodeNote}
+        footer={adjustFooter}
+      />
     );
 
   return (

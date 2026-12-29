@@ -835,6 +835,7 @@ fn random_fixed_doc(rng: &mut ChaCha8Rng, fixed_hash: [u8; 32]) -> Result<Graph,
         }),
         enabled: true,
         seed: 0,
+        meta: None,
     });
     g.outputs[0].from = PortRef::Node { id: nid };
     Ok(g)

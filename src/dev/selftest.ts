@@ -489,7 +489,7 @@ async function probe(m: Manifest, el: HTMLElement): Promise<Record<string, Check
         interacting: false,
         focus: null,
       };
-      const opened = await commands.editOpen(m.p3Png.itemId, vp, false);
+      const opened = await commands.editOpen(m.p3Png.itemId, vp, false, false);
       if (opened.status === 'ok') {
         const session = opened.data.session;
         try {

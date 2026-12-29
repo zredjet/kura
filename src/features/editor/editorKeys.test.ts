@@ -14,25 +14,34 @@ import {
 } from './editorStore';
 import {
   activateSelectionToolGroup,
+  addPixelLayer,
   applySelectionErase,
   cancelCrop,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
   clearSelection,
+  closeFloatingEditor,
   commitSelectionPolygon,
   confirmCrop,
+  duplicateSelectedLayer,
   editorActualSize,
   editorFit,
   editorZoom,
+  groupSelectedLayers,
   invertSelection,
+  moveSelectedLayerInChain,
   nudgeCropRect,
   popSelectionPolygonPoint,
+  removeSelectedLayer,
+  selectAdjacentLayer,
   selectAllImage,
   selectTool,
   startCompare,
   stepEditorFrame,
   stopCompare,
   strokeCancel,
+  toggleLayerClipped,
+  ungroupSelectedLayer,
   useImageStore,
 } from './image/imageStore';
 import { registerParamDrag, unregisterParamDrag } from './paramSend';
@@ -59,6 +68,7 @@ vi.mock('./image/imageStore', async (importOriginal) => {
   return {
     ...orig,
     activateSelectionToolGroup: vi.fn(orig.activateSelectionToolGroup),
+    addPixelLayer: vi.fn(),
     applySelectionErase: vi.fn(() => true),
     cancelCrop: vi.fn(),
     cancelSelectionDraft: vi.fn(orig.cancelSelectionDraft),
@@ -70,14 +80,20 @@ vi.mock('./image/imageStore', async (importOriginal) => {
     clearSelection: vi.fn(() => {
       useImageStore.setState({ selection: null, selectionDraft: null });
     }),
+    closeFloatingEditor: vi.fn(orig.closeFloatingEditor),
     commitSelectionPolygon: vi.fn(() => {
       useImageStore.setState({ selectionDraft: null });
       return true;
     }),
     confirmCrop: vi.fn(),
+    duplicateSelectedLayer: vi.fn(),
+    groupSelectedLayers: vi.fn(),
     invertSelection: vi.fn(),
+    moveSelectedLayerInChain: vi.fn(),
     nudgeCropRect: vi.fn(() => true),
     popSelectionPolygonPoint: vi.fn(orig.popSelectionPolygonPoint),
+    removeSelectedLayer: vi.fn(),
+    selectAdjacentLayer: vi.fn(),
     selectAllImage: vi.fn(() => true),
     selectTool: vi.fn((tool: EditorTool) => useToolStore.getState().setTool(tool)),
     startCompare: vi.fn(
@@ -88,7 +104,9 @@ vi.mock('./image/imageStore', async (importOriginal) => {
     stopCompare: vi.fn(() => {
       useImageStore.setState({ compare: null });
     }),
+    toggleLayerClipped: vi.fn(),
     toggleMaskOverlay: vi.fn(orig.toggleMaskOverlay),
+    ungroupSelectedLayer: vi.fn(),
     editorActualSize: vi.fn(),
     editorFit: vi.fn(),
     editorZoom: vi.fn(),
@@ -106,8 +124,13 @@ function press(key: string, init: KeyboardEventInit = {}, target?: EventTarget):
 describe('エディタのキー', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useEditorStore.setState({ phase: 'open', kind: 'image' });
-    useImageStore.setState({ temporary: null, view: null });
+    useEditorStore.setState({ phase: 'open', kind: 'image', panel: 'ops', source: null });
+    useImageStore.setState({
+      temporary: null,
+      view: null,
+      rightTab: 'ops',
+      floatingEditor: null,
+    });
     useToolStore.setState({ ...DEFAULT_TOOLS });
   });
 
@@ -623,5 +646,107 @@ describe('エディタのキー', () => {
     // 4. 選択範囲も消えたら次の Esc でエディタを閉じる
     expect(press('Escape')).toBe(true);
     expect(requestCloseEditor).toHaveBeenCalledOnce();
+  });
+
+  it('M22 段 6：レイヤーショートカット 5 種（⌘J・⌘G・⇧⌘G・⌥⌘G macOS 化け文字対応・⇧⌘N）と複数フレーム時の非漏洩', () => {
+    expect(press('j', { metaKey: true, code: 'KeyJ' })).toBe(true);
+    expect(duplicateSelectedLayer).toHaveBeenCalledOnce();
+
+    expect(press('g', { metaKey: true, code: 'KeyG' })).toBe(true);
+    expect(groupSelectedLayers).toHaveBeenCalledOnce();
+
+    expect(press('G', { metaKey: true, shiftKey: true, code: 'KeyG' })).toBe(true);
+    expect(ungroupSelectedLayer).toHaveBeenCalledOnce();
+
+    // macOS では ⌥⌘G で e.key が '©' に化けるため e.code === 'KeyG' で確実に捕捉する
+    expect(press('©', { metaKey: true, altKey: true, code: 'KeyG' })).toBe(true);
+    expect(toggleLayerClipped).toHaveBeenCalledOnce();
+
+    expect(press('N', { metaKey: true, shiftKey: true, code: 'KeyN' })).toBe(true);
+    expect(addPixelLayer).toHaveBeenCalledOnce();
+
+    // 複数フレーム画像ではレイヤー操作を実行せず、かつ true を返して背後ライブラリへ漏らさない
+    vi.clearAllMocks();
+    useEditorStore.setState({
+      source: { kind: 'frames', width: 32, height: 32, frames: 4, format: 'rgba8', audio: null },
+    });
+    expect(press('j', { metaKey: true, code: 'KeyJ' })).toBe(true);
+    expect(press('g', { metaKey: true, code: 'KeyG' })).toBe(true);
+    expect(press('G', { metaKey: true, shiftKey: true, code: 'KeyG' })).toBe(true);
+    expect(press('©', { metaKey: true, altKey: true, code: 'KeyG' })).toBe(true);
+    expect(press('N', { metaKey: true, shiftKey: true, code: 'KeyN' })).toBe(true);
+    expect(duplicateSelectedLayer).not.toHaveBeenCalled();
+    expect(groupSelectedLayers).not.toHaveBeenCalled();
+    expect(ungroupSelectedLayer).not.toHaveBeenCalled();
+    expect(toggleLayerClipped).not.toHaveBeenCalled();
+    expect(addPixelLayer).not.toHaveBeenCalled();
+  });
+
+  it('M22 段 6：レイヤータブ表示中は ↑↓・⌥⌘↑↓・⌫ がレイヤー操作へ切り替わり、Esc は案 L4 フローティング編集面を先に閉じる', () => {
+    useImageStore.setState({ rightTab: 'layers' });
+    expect(press('ArrowUp')).toBe(true);
+    expect(press('ArrowDown')).toBe(true);
+    expect(vi.mocked(selectAdjacentLayer).mock.calls).toEqual([[-1], [1]]);
+    expect(selectAdjacent).not.toHaveBeenCalled();
+
+    expect(press('ArrowUp', { metaKey: true, altKey: true })).toBe(true);
+    expect(press('ArrowDown', { metaKey: true, altKey: true })).toBe(true);
+    expect(vi.mocked(moveSelectedLayerInChain).mock.calls).toEqual([[-1], [1]]);
+    expect(moveSelected).not.toHaveBeenCalled();
+
+    // 選択範囲なし時の ⌫ は選択レイヤー削除
+    expect(press('Backspace')).toBe(true);
+    expect(removeSelectedLayer).toHaveBeenCalledOnce();
+    expect(removeSelected).not.toHaveBeenCalled();
+
+    // 案 L4 フローティング編集面が開いているとき、スライダー等の isKeyControl 上からも Escape で閉じる
+    useImageStore.setState({
+      floatingEditor: { layerId: 10, tab: 'adjust' },
+      selection: {
+        active: true,
+        provisional: false,
+        gen: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 32,
+        width: 64,
+        height: 32,
+        tile: 256,
+        bounds: { x: 0, y: 0, w: 16, h: 16 },
+        tiles: [[0, 0]],
+        empty: false,
+        refine: { morph: 0, feather: null, invert: false },
+        canUndo: true,
+        canRedo: false,
+        unifiedCanUndo: true,
+        unifiedCanRedo: false,
+      },
+    });
+    const range = document.createElement('input');
+    range.type = 'range';
+    expect(press('Escape', {}, range)).toBe(true);
+    expect(closeFloatingEditor).toHaveBeenCalledOnce();
+    expect(useImageStore.getState().floatingEditor).toBeNull();
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(requestCloseEditor).not.toHaveBeenCalled();
+
+    // 案 L4 フローティング編集面（[data-editor-floating]）内にフォーカスがあるときの ⌫ は選択範囲消去へ誤爆させない（S-M1）
+    const floating = document.createElement('aside');
+    floating.setAttribute('data-editor-floating', '');
+    const floatBtn = document.createElement('button');
+    floating.append(floatBtn);
+    document.body.append(floating);
+    floatBtn.focus();
+    vi.mocked(applySelectionErase).mockClear();
+    vi.mocked(removeSelectedLayer).mockClear();
+    expect(press('Backspace', {}, floatBtn)).toBe(true);
+    expect(applySelectionErase).not.toHaveBeenCalled();
+    expect(removeSelectedLayer).toHaveBeenCalledOnce();
+    floating.remove();
+
+    // 情報パネル（panel: 'info'）や操作タブでは従来の操作リスト挙動へ戻る
+    useEditorStore.setState({ panel: 'info' });
+    expect(press('ArrowDown')).toBe(true);
+    expect(selectAdjacent).toHaveBeenCalledWith(1);
   });
 });

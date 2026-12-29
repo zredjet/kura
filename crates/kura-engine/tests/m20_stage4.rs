@@ -50,6 +50,7 @@ fn push_node(
         inputs,
         seed,
         enabled: true,
+        meta: None,
     });
     id
 }

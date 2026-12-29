@@ -39,6 +39,22 @@ export function ExportSheet() {
   return <Sheet key={entries.join(',')} entries={entries} />;
 }
 
+/** `formats` に含まれない `'psd'` 選択が残っていれば `'original'` へフォールバックする（M22 段 6）。 */
+function normalizeImageTarget(
+  preset: ExportPresetDto,
+  formats: ExportFormatsDto | null,
+): ExportPresetDto {
+  if (
+    formats &&
+    preset.image.type === 'to' &&
+    preset.image.format === 'psd' &&
+    !formats.image.includes('psd')
+  ) {
+    return { ...preset, image: { type: 'original' } };
+  }
+  return preset;
+}
+
 function Sheet({ entries }: { entries: number[] }) {
   const titleId = useId();
   const [dest, setDest] = useState<string | null>(null);
@@ -53,10 +69,18 @@ function Sheet({ entries }: { entries: number[] }) {
   const picking = useRef(0);
 
   useEffect(() => {
-    exportFormats()
-      .then(setFormats)
+    let alive = true;
+    exportFormats(entries)
+      .then((got) => {
+        if (!alive) return;
+        setFormats(got);
+        setPreset((prev) => normalizeImageTarget(prev, got));
+      })
       .catch((e: unknown) => console.warn('書き出しの形式を読めませんでした', e));
-  }, []);
+    return () => {
+      alive = false;
+    };
+  }, [entries]);
 
   /**
    * 書き出し先を選ぶ。照会し終えてから書き出し先・プロジェクト・名前と形式を一度にそろえる。既定を入れ替えるのは、
@@ -82,7 +106,7 @@ function Sheet({ entries }: { entries: number[] }) {
     setDest(picked);
     setProject(found);
     if (nextPreset) {
-      setPreset(nextPreset);
+      setPreset(normalizeImageTarget(nextPreset, formats));
       setPresetKey((k) => k + 1);
     }
   };

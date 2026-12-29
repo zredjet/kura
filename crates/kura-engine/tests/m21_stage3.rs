@@ -161,6 +161,7 @@ fn masked_adjust_recipe(ev: f64, output_fmt: FormatChoice) -> Graph {
         inputs: vec![PortRef::Input { id: InputId(0) }],
         seed: 101,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(2),
@@ -170,6 +171,7 @@ fn masked_adjust_recipe(ev: f64, output_fmt: FormatChoice) -> Graph {
         inputs: vec![PortRef::Input { id: InputId(0) }],
         seed: 102,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(3),
@@ -179,6 +181,7 @@ fn masked_adjust_recipe(ev: f64, output_fmt: FormatChoice) -> Graph {
         inputs: vec![PortRef::Node { id: NodeId(2) }],
         seed: 103,
         enabled: true,
+        meta: None,
     });
     g.nodes.push(Node {
         id: NodeId(4),
@@ -192,6 +195,7 @@ fn masked_adjust_recipe(ev: f64, output_fmt: FormatChoice) -> Graph {
         ],
         seed: 104,
         enabled: true,
+        meta: None,
     });
     g.outputs[0].from = PortRef::Node { id: NodeId(4) };
     g.outputs[0].format = output_fmt;
@@ -812,6 +816,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp }],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g1.nodes.push(Node {
         id: blend1,
@@ -821,6 +826,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp }, PortRef::Node { id: tone1 }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     g1.nodes.push(Node {
         id: tone2,
@@ -830,6 +836,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp }],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     g1.nodes.push(Node {
         id: blend2,
@@ -839,6 +846,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: blend1 }, PortRef::Node { id: tone2 }],
         seed: 5,
         enabled: true,
+        meta: None,
     });
     g1.outputs[0].from = PortRef::Node { id: blend2 };
     g1.next_id = 6;
@@ -905,6 +913,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: Vec::new(),
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g2.nodes.push(Node {
         id: tone_a,
@@ -914,6 +923,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp2 }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     g2.nodes.push(Node {
         id: blend_a,
@@ -927,6 +937,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         ],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     g2.nodes.push(Node {
         id: blend_b,
@@ -939,6 +950,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         ],
         seed: 5,
         enabled: true,
+        meta: None,
     });
     g2.outputs[0].from = PortRef::Node { id: blend_b };
     g2.next_id = 6;
@@ -989,6 +1001,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Input { id: InputId(0) }],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g3.nodes.push(Node {
         id: blend3,
@@ -998,6 +1011,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp3 }, PortRef::Node { id: raw_tone }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     g3.outputs[0].from = PortRef::Node { id: blend3 };
     g3.next_id = 4;
@@ -1041,6 +1055,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp4 }],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     g4.nodes.push(Node {
         id: blend4,
@@ -1050,6 +1065,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: exp4 }, PortRef::Node { id: tone4 }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     g4.nodes.push(Node {
         id: detached,
@@ -1059,6 +1075,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         inputs: vec![PortRef::Node { id: tone4 }],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     g4.outputs[0].from = PortRef::Node { id: blend4 };
     g4.outputs.push(OutputSpec {
@@ -1111,6 +1128,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         inputs: vec![PortRef::Node { id: exp }],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(3),
@@ -1120,6 +1138,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         inputs: vec![PortRef::Node { id: exp }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(4),
@@ -1129,6 +1148,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         inputs: vec![PortRef::Node { id: NodeId(3) }],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(5),
@@ -1142,6 +1162,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         ],
         seed: 5,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(6),
@@ -1151,6 +1172,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         inputs: vec![PortRef::Node { id: NodeId(5) }],
         seed: 6,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(7),
@@ -1163,6 +1185,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         ],
         seed: 7,
         enabled: true,
+        meta: None,
     });
     base.outputs[0].from = PortRef::Node { id: NodeId(7) };
     base.outputs[0].format = FormatChoice::To {
@@ -1246,6 +1269,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         inputs: Vec::new(),
         seed: 1,
         enabled: true,
+        meta: None,
     });
     blank_root.outputs[0].from = PortRef::Node { id: NodeId(1) };
     blank_root.next_id = 2;
@@ -1302,6 +1326,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d1_tone,
@@ -1311,6 +1336,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Node { id: flip }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d1_shape,
@@ -1320,6 +1346,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Node { id: flip }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d1_refine,
@@ -1329,12 +1356,13 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Node { id: d1_shape }],
             seed: 4,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d1_blend,
             op: "layer.blend".into(),
-            v: 1,
-            params: json!({ "mode": "normal", "opacity": 0.8 }),
+            v: 2,
+            params: json!({ "mode": "normal", "composite": "over", "opacity": 0.8 }),
             inputs: vec![
                 PortRef::Node { id: flip },
                 PortRef::Node { id: d1_tone },
@@ -1342,6 +1370,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             ],
             seed: 5,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d2_blank,
@@ -1351,6 +1380,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: Vec::new(),
             seed: 6,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d2_paint,
@@ -1360,6 +1390,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Node { id: d2_blank }],
             seed: 7,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d2_blend,
@@ -1372,6 +1403,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             ],
             seed: 8,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d3_exp_fixed,
@@ -1381,18 +1413,20 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Input { id: InputId(1) }],
             seed: 9,
             enabled: true,
+            meta: None,
         },
         Node {
             id: d3_blend,
             op: "layer.blend".into(),
-            v: 1,
-            params: json!({ "mode": "normal", "opacity": 0.4 }),
+            v: 2,
+            params: json!({ "mode": "normal", "composite": "over", "opacity": 0.4 }),
             inputs: vec![
                 PortRef::Node { id: d2_blend },
                 PortRef::Node { id: d3_exp_fixed },
             ],
             seed: 10,
             enabled: true,
+            meta: None,
         },
         Node {
             id: exp_tail,
@@ -1402,6 +1436,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Node { id: d3_blend }],
             seed: 11,
             enabled: true,
+            meta: None,
         },
     ];
     doc.outputs[0].from = PortRef::Node { id: exp_tail };
@@ -1500,6 +1535,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -1512,6 +1548,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
             ],
             seed: 2,
             enabled: true,
+            meta: None,
         },
     ];
     doc_bind.outputs[0].from = PortRef::Node { id: NodeId(2) };
@@ -1578,6 +1615,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -1587,6 +1625,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -1596,6 +1635,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(4),
@@ -1609,6 +1649,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(5),
@@ -1618,6 +1659,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Node { id: NodeId(4) }],
             seed: 5,
             enabled: true,
+            meta: None,
         },
     ];
     dag_bound_g.outputs[0].from = PortRef::Node { id: NodeId(5) };
@@ -1652,6 +1694,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
         inputs: vec![PortRef::Node { id: exp }],
         seed: 2,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(3),
@@ -1661,6 +1704,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
         inputs: vec![PortRef::Node { id: exp }],
         seed: 3,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(4),
@@ -1674,6 +1718,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
         ],
         seed: 4,
         enabled: true,
+        meta: None,
     });
     base.nodes.push(Node {
         id: NodeId(5),
@@ -1683,6 +1728,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
         inputs: vec![PortRef::Node { id: NodeId(4) }],
         seed: 5,
         enabled: true,
+        meta: None,
     });
     base.outputs[0].from = PortRef::Node { id: NodeId(5) };
     base.outputs[0].format = FormatChoice::To {
@@ -1756,6 +1802,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -1765,6 +1812,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         // inputs[0] = Node(2)（pivot）、inputs[1] = Node(1)（grid）→ DFS 順は [Node(2), Node(1), Node(3)] で反転！
         Node {
@@ -1778,6 +1826,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     twin_g.outputs[0].from = PortRef::Node { id: NodeId(3) };
@@ -1853,6 +1902,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Input { id: InputId(0) }],
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -1862,6 +1912,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -1871,6 +1922,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 3,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(4),
@@ -1884,6 +1936,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             ],
             seed: 4,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(5),
@@ -1893,6 +1946,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Node { id: NodeId(4) }],
             seed: 5,
             enabled: true,
+            meta: None,
         },
     ];
     moved_g.outputs[0].from = PortRef::Node { id: NodeId(5) };
@@ -1940,6 +1994,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
         ],
         seed: 6,
         enabled: true,
+        meta: None,
     });
     base_with_later_fixed.outputs[0].from = PortRef::Node { id: NodeId(6) };
     base_with_later_fixed.next_id = 7;
@@ -1972,6 +2027,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: Vec::new(),
             seed: 1,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(2),
@@ -1981,6 +2037,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             inputs: vec![PortRef::Node { id: NodeId(1) }],
             seed: 2,
             enabled: true,
+            meta: None,
         },
         Node {
             id: NodeId(3),
@@ -1993,6 +2050,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
             ],
             seed: 3,
             enabled: true,
+            meta: None,
         },
     ];
     blank_branch_g.outputs[0].from = PortRef::Node { id: NodeId(3) };

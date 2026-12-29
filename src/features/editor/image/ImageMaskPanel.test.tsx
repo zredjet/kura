@@ -394,7 +394,9 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
     fireEvent.keyDown(adjustTab, { key: 'ArrowRight' });
     expect(maskTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(maskTab);
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(maskTab.id);
+    expect(
+      screen.getByRole('tabpanel', { name: t.selection.tabMask }).getAttribute('aria-labelledby'),
+    ).toBe(maskTab.id);
     fireEvent.keyDown(maskTab, { key: 'ArrowLeft' });
     expect(adjustTab.getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(adjustTab, { key: 'End' });

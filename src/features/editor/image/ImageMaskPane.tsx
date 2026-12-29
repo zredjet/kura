@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
-import type { JsonValue } from '../../../ipc/edit';
+import type { EditLayerSummaryDto, JsonValue } from '../../../ipc/edit';
 import {
   type BackboneUnit,
   hasDownstreamGeometry,
@@ -15,12 +15,15 @@ import { issueText, NumberInput } from '../ParamFields';
 import { type ParamGesture, registerParamDrag, unregisterParamDrag } from '../paramSend';
 import {
   loadSelectionFromNode,
+  removeLayerMask,
   removeNodeMask,
   startMaskPaintMode,
   stopMaskPaintMode,
   toggleNodeMaskOverlay,
   useImageStore,
 } from './imageStore';
+import { hasDownstreamGeometryForLayer } from './layerTransform';
+import { isLayerEffectivelyLocked, layerDisplayName } from './layerTree';
 import { MaskThumbnail } from './MaskThumbnail';
 
 const t = ja.editor;
@@ -51,6 +54,7 @@ function MaskParamSlider({
   step,
   integer,
   unit,
+  disabled = false,
   toWire = (v) => v,
 }: {
   nodeId: number;
@@ -63,6 +67,7 @@ function MaskParamSlider({
   step: number;
   integer: boolean;
   unit: string;
+  disabled?: boolean;
   /** UI 表示値から Rust のノード引数へ変換する関数（不透明度は `% → 0..1`）。 */
   toWire?: (v: number) => number;
 }) {
@@ -162,8 +167,9 @@ function MaskParamSlider({
           max={max}
           step={step}
           value={shown}
+          disabled={disabled}
           onPointerDown={(e) => {
-            if (e.button !== 0 || e.ctrlKey) return;
+            if (e.button !== 0 || e.ctrlKey || disabled) return;
             if (drag.current) {
               if (!drag.current.ended) return;
               finishDrag(false, true);
@@ -233,6 +239,7 @@ function MaskParamSlider({
           max={max}
           step={step}
           integer={integer}
+          disabled={disabled}
           onValue={(v) => {
             const clamped = clamp(v);
             const ticket = send({ kind: 'nudge', value: toWireRef.current(clamped) });
@@ -249,7 +256,15 @@ function MaskParamSlider({
 }
 
 /** マスク付き調整の「調整」タブ最下部・および「マスク」タブ共通の不透明度行（0..100% ↔ 0..1）。 */
-export function OpacityRow({ nodeId, footer = false }: { nodeId: number; footer?: boolean }) {
+export function OpacityRow({
+  nodeId,
+  footer = false,
+  disabled = false,
+}: {
+  nodeId: number;
+  footer?: boolean;
+  disabled?: boolean;
+}) {
   const params = useEditorStore((s) => s.doc.nodes[nodeId]?.params);
   const pct = Math.round(Math.min(1, Math.max(0, readNum(params, 'opacity', 1))) * 100);
   const row = (
@@ -264,6 +279,7 @@ export function OpacityRow({ nodeId, footer = false }: { nodeId: number; footer?
       step={1}
       integer
       unit={t.units.percent ?? ''}
+      disabled={disabled}
       toWire={(v) => Math.round(v) / 100}
     />
   );
@@ -271,32 +287,54 @@ export function OpacityRow({ nodeId, footer = false }: { nodeId: number; footer?
 }
 
 /**
- * 案 3A マスクタブ本体（M21 段 6。docs/design.md §3.1・docs/editing.md §21.6）：
+ * 案 3A／案 L4 共有マスクタブ本体（M21 段 6・M22 段 6）：
+ * - 背骨単位（`unit`：操作タブ）またはレイヤー（`layer`：案 L4 フローティング編集面）の両方に対応。
  * - 大きめマスクサムネイル（96×64px）＋「白＝適用 · 黒＝保護」＋［キャンバスに覆いを表示］トグル
  * - 不透明度（`layer.blend` / `mask.fill` / `mask.erase` の `opacity`）
  * - `mask.refine` の 3 項目（境界のぼかし `0..250`・広げる／狭める `-100..100`・マスクを反転）
- * - 3 アクション（［選択範囲に戻す］・［筆で直す］・［マスクを外す］※マスク付き調整のみ）
+ * - 3 アクション（［選択範囲に戻す］・［筆で直す］・［マスクを外す／削除］）
  */
-export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
-  const opacityNodeId = unit.blendId ?? unit.repId;
+export function ImageMaskPane(
+  props:
+    { unit: BackboneUnit; layer?: undefined } | { layer: EditLayerSummaryDto; unit?: undefined },
+) {
   const doc = useEditorStore((s) => s.doc);
-  const refineParams = unit.refineId !== null ? doc.nodes[unit.refineId]?.params : undefined;
   const issues = useEditorStore((s) => s.issues);
+  const layers = useImageStore((s) => s.view?.layers);
   const nodeMaskOverlay = useImageStore((s) => s.nodeMaskOverlay);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
 
-  const units = parseBackboneUnits(doc);
-  const downstreamGeo = hasDownstreamGeometry(units, doc, unit.index + 1);
-  const name = unitDisplayName(unit, doc);
+  const isLayer = props.layer !== undefined;
+  const repId = isLayer ? props.layer.id : props.unit.repId;
+  const opacityNodeId = isLayer ? props.layer.id : (props.unit.blendId ?? props.unit.repId);
+  const refineId = isLayer
+    ? props.layer.maskNode !== null && doc.nodes[props.layer.maskNode]?.op === 'mask.refine'
+      ? props.layer.maskNode
+      : null
+    : props.unit.refineId;
+  const refineParams = refineId !== null ? doc.nodes[refineId]?.params : undefined;
+  const locked = isLayer ? isLayerEffectivelyLocked(layers, props.layer) : false;
+  const canRemoveMask = isLayer
+    ? props.layer.hasMask && doc.nodes[props.layer.id]?.op === 'layer.blend'
+    : props.unit.kind === 'maskedAdjust';
 
-  const overlayActive = nodeMaskOverlay?.node === unit.repId;
-  const painting = maskPaintMode?.node === unit.repId;
+  const downstreamGeo = isLayer
+    ? layers
+      ? hasDownstreamGeometryForLayer(layers, doc, props.layer)
+      : false
+    : hasDownstreamGeometry(parseBackboneUnits(doc), doc, props.unit.index + 1);
+  const name = isLayer ? layerDisplayName(props.layer, doc) : unitDisplayName(props.unit, doc);
+
+  const overlayActive = nodeMaskOverlay?.node === repId;
+  const painting = maskPaintMode?.node === repId;
 
   const feather = Math.min(250, Math.max(0, readNum(refineParams, 'feather', 0)));
   const morph = Math.min(100, Math.max(-100, Math.round(readNum(refineParams, 'morph', 0))));
   const invert = readBool(refineParams, 'invert', false);
 
-  const branchIds = new Set(unit.memberIds.filter((id) => id !== unit.primaryId));
+  const branchIds = isLayer
+    ? new Set([props.layer.id, ...(props.layer.maskNode !== null ? [props.layer.maskNode] : [])])
+    : new Set(props.unit.memberIds.filter((id) => id !== props.unit.primaryId));
   const maskIssues = issues.filter((i) => i.node !== null && branchIds.has(i.node));
 
   return (
@@ -307,7 +345,7 @@ export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
           role="img"
           aria-label={t.selection.maskThumbLabel(name)}
         >
-          <MaskThumbnail nodeId={unit.repId} variant="large" className={styles.maskThumbCanvas} />
+          <MaskThumbnail nodeId={repId} variant="large" className={styles.maskThumbCanvas} />
         </div>
         <div className={styles.maskPreviewMeta}>
           <p className={styles.maskPreviewDesc}>{t.selection.maskPreviewDesc}</p>
@@ -316,20 +354,25 @@ export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
             className={styles.smallBtn}
             aria-pressed={overlayActive}
             disabled={painting || downstreamGeo}
-            onClick={() => toggleNodeMaskOverlay(unit.repId)}
+            onClick={() => toggleNodeMaskOverlay(repId)}
           >
             {t.selection.showCanvasOverlay}
           </button>
         </div>
       </div>
 
-      <OpacityRow nodeId={opacityNodeId} />
+      {(!isLayer ||
+        doc.nodes[opacityNodeId]?.op === 'layer.blend' ||
+        doc.nodes[opacityNodeId]?.op === 'mask.fill' ||
+        doc.nodes[opacityNodeId]?.op === 'mask.erase') && (
+        <OpacityRow nodeId={opacityNodeId} disabled={locked} />
+      )}
 
-      {unit.refineId !== null && (
+      {refineId !== null && (
         <>
           <MaskParamSlider
-            key={`${unit.refineId}:feather`}
-            nodeId={unit.refineId}
+            key={`${refineId}:feather`}
+            nodeId={refineId}
             paramKey="feather"
             label={t.selection.refineFeather}
             value={feather}
@@ -338,10 +381,11 @@ export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
             step={0.5}
             integer={false}
             unit={t.units.px ?? ''}
+            disabled={locked}
           />
           <MaskParamSlider
-            key={`${unit.refineId}:morph`}
-            nodeId={unit.refineId}
+            key={`${refineId}:morph`}
+            nodeId={refineId}
             paramKey="morph"
             label={t.selection.refineMorph}
             value={morph}
@@ -350,16 +394,16 @@ export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
             step={1}
             integer
             unit={t.units.px ?? ''}
+            disabled={locked}
           />
           <label className={styles.refineSwitchRow}>
             <span className={styles.paramLabel}>{t.selection.maskInvert}</span>
             <Switch
               checked={invert}
+              disabled={locked}
               aria-label={t.selection.maskInvert}
               onChange={(checked) => {
-                if (unit.refineId !== null) {
-                  sendParam(unit.refineId, 'invert', { kind: 'set', value: checked });
-                }
+                sendParam(refineId, 'invert', { kind: 'set', value: checked });
               }}
             />
           </label>
@@ -371,7 +415,7 @@ export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
           type="button"
           className={styles.smallBtn}
           disabled={downstreamGeo}
-          onClick={() => void loadSelectionFromNode(unit.repId)}
+          onClick={() => void loadSelectionFromNode(repId)}
         >
           {t.selection.loadToSelection}
         </button>
@@ -379,21 +423,25 @@ export function ImageMaskPane({ unit }: { unit: BackboneUnit }) {
           type="button"
           className={styles.smallBtn}
           aria-pressed={painting}
-          disabled={downstreamGeo}
+          disabled={downstreamGeo || locked}
           onClick={() => {
             if (painting) stopMaskPaintMode();
-            else startMaskPaintMode(unit.repId);
+            else startMaskPaintMode(repId);
           }}
         >
           {painting ? t.selection.paintMaskDone : t.selection.paintMask}
         </button>
-        {unit.kind === 'maskedAdjust' && (
+        {canRemoveMask && (
           <button
             type="button"
             className={`${styles.smallBtn} ${styles.smallBtnDanger}`}
-            onClick={() => removeNodeMask(unit.repId)}
+            disabled={locked}
+            onClick={() => {
+              if (isLayer) removeLayerMask(repId);
+              else removeNodeMask(repId);
+            }}
           >
-            {t.selection.removeMask}
+            {isLayer ? t.layers.contextMenu.removeMask : t.selection.removeMask}
           </button>
         )}
       </div>

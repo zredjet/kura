@@ -448,6 +448,7 @@ mod tests {
             inputs: vec![from],
             seed: 7,
             enabled: true,
+            meta: None,
         };
         Graph {
             schema: 3,

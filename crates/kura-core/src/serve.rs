@@ -110,6 +110,15 @@ pub enum Route {
         tx: u32,
         ty: u32,
     },
+    /// 画像エディタのレイヤーサムネイルタイル（M22 段 2）：`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`。
+    /// `key` はレイヤー枝出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。生 RGBA8・不変（immutable）。
+    EditLayer {
+        session: String,
+        key: String,
+        level: u8,
+        tx: u32,
+        ty: u32,
+    },
     /// 音声のエディタの出力の PCM（M13 段 4）：公開した今か直前の rev の、出力のフレーム `[start, end)`（`start < end`）。
     EditPcm {
         session: String,
@@ -181,6 +190,7 @@ impl Route {
                 | Self::EditCompare { .. }
                 | Self::EditSelection { .. }
                 | Self::EditMask { .. }
+                | Self::EditLayer { .. }
                 | Self::EditPeaks { .. }
                 | Self::EditSpec { .. }
                 | Self::EditDyn { .. }
@@ -199,6 +209,7 @@ impl Route {
             | Self::EditCompare { .. }
             | Self::EditSelection { .. }
             | Self::EditMask { .. }
+            | Self::EditLayer { .. }
             | Self::EditPeaks { .. }
             | Self::EditSpec { .. }
             | Self::EditDyn { .. } => Some(IMMUTABLE),
@@ -327,6 +338,25 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
             return None;
         }
         return Some(Route::EditMask {
+            session,
+            key,
+            level,
+            tx,
+            ty,
+        });
+    }
+    if second == "layer" {
+        let key = parts.next().filter(|k| is_audition_id(k))?.to_string();
+        let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
+        let level = u8::try_from(canonical(parts.next()?)?)
+            .ok()
+            .filter(|l| *l <= MAX_LEVEL)?;
+        let tx = u32::try_from(canonical(parts.next()?)?).ok()?;
+        let ty = u32::try_from(canonical(parts.next()?)?).ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return Some(Route::EditLayer {
             session,
             key,
             level,
@@ -491,6 +521,7 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         | Route::EditCompare { .. }
         | Route::EditSelection { .. }
         | Route::EditMask { .. }
+        | Route::EditLayer { .. }
         | Route::EditPcm { .. }
         | Route::EditInputPcm { .. }
         | Route::EditAuditionPcm { .. }
@@ -1201,8 +1232,26 @@ mod tests {
             "/edit/3fa9c0de/mask/0123456789abcdef/4/0/0",
             "/edit/3fa9c0de/mask/0123456789abcdef/0/01/0",
             "/edit/3fa9c0de/mask/0123456789abcdef/0/0/0.png",
+            "/edit/3fa9c0de/layer/0123456789abcde/0/0/0",
+            "/edit/3fa9c0de/layer/0123456789ABCDEF/0/0/0",
+            "/edit/3fa9c0de/layer/0123456789abcdef/4/0/0",
+            "/edit/3fa9c0de/layer/0123456789abcdef/0/01/0",
+            "/edit/3fa9c0de/layer/0123456789abcdef/0/0/0.png",
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
         }
+        let layer_route = parse_route("/edit/3fa9c0de/layer/0123456789abcdef/2/1/3").unwrap();
+        assert_eq!(
+            layer_route,
+            Route::EditLayer {
+                session: "3fa9c0de".into(),
+                key: "0123456789abcdef".into(),
+                level: 2,
+                tx: 1,
+                ty: 3,
+            }
+        );
+        assert!(layer_route.immutable());
+        assert_eq!(layer_route.cache_control(), Some(IMMUTABLE));
     }
 }

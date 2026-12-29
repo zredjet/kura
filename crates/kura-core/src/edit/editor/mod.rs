@@ -29,6 +29,11 @@ mod autosave;
 pub mod formats;
 pub mod histogram;
 mod image_tools;
+#[cfg(test)]
+mod layer_io_tests;
+#[cfg(test)]
+mod layer_tests;
+pub mod layers;
 pub mod selection;
 #[cfg(test)]
 mod selection_tests;
@@ -64,13 +69,19 @@ use serde_json::Value as Json;
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
 pub use image_tools::{compare_view, detect_horizon};
+pub use layers::{
+    ChainTarget, LAYER_THUMB_LONG_EDGE, LayerImportWarning, LayerInterpolation, LayerKind,
+    LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
+    LayerTree, MAX_LAYER_DEPTH, layer_thumb,
+};
 pub use selection::{
     MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
     SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, mask_view,
     selection_op,
 };
 pub use tile::{
-    CompareTileRequest, MaskTileRequest, SelectionTileRequest, TileError, TileFormat, TileRequest,
+    CompareTileRequest, LayerTileRequest, MaskTileRequest, SelectionTileRequest, TileError,
+    TileFormat, TileRequest,
 };
 pub use view::{
     AudioViewport, ChangedTiles, CompareViewOutcome, DisplayColorSpace, DocDelta, FrameInfo,
@@ -87,6 +98,8 @@ use super::save::{Base, SaveAction, SaveRequest, check_doc, pending_save, start_
 use super::versions::{self, FileState, VersionKind};
 use super::{EngineRuntime, EngineServices, anchors, drafts, store};
 use crate::CoreError;
+pub use crate::edit::export_psd::PsdExportResult;
+use crate::edit::export_psd::{check_export_path, export_graph_to_psd_file};
 use crate::import::{MediaKind, format_id};
 use crate::jobs::{JobId, JobManager, JobState};
 use crate::library::{Library, LibrarySession, hex, ledger, parse_hex32};
@@ -263,10 +276,12 @@ pub enum Step {
     Redo,
     /// まとめている途中の手を閉じる（blur・Enter）。
     Seal,
-    /// 描画の動作（`paint.actions` の要素の JSON）を 1 手で足す：末尾が有効な `paint.actions` ならそこへ追記、ほかなら
-    /// 末尾に `paint.actions` を足す（最初の 1 本も 1 手。M12 の決定）。
+    /// 描画の動作（`paint.actions` の要素の JSON）を 1 手で足す：
+    /// - `target_layer == None`：背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す（M12 の決定・従来互換）。
+    /// - `target_layer == Some(id)`：指定画素レイヤーへ累積 `offset` 逆写像して追記／`image.resize` 下流へ追加（M22 段 2）。
     Paint {
         actions: Vec<Json>,
+        target_layer: Option<NodeId>,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、対象のノードの引数にする手（`Paint` の音声版。`node` がなければ末尾に
     /// 足す。M13 段 4）。
@@ -329,6 +344,112 @@ pub enum Step {
     UnifiedUndo,
     /// 選択範囲と文書の統合やり直し（M21 段 4。`docs/editing.md` §21.5）。
     UnifiedRedo,
+    /// 画素レイヤーを追加する（M22 段 2。`docs/editing.md` §22.3）。
+    AddPixelLayer {
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+    },
+    /// ライブラリのアイテムから画像レイヤー（`InputRole::Fixed`）を追加する（M22 段 2）。
+    AddImageLayer {
+        item_id: i64,
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+        offset: Option<kura_engine::geom::IPoint>,
+    },
+    /// 調整・効果レイヤーを追加する（任意で現在の選択範囲をマスクとして添付。M22 段 2）。
+    AddAdjustmentLayer {
+        op: String,
+        v: u16,
+        params: Json,
+        target: ChainTarget,
+        at: Option<usize>,
+        name: Option<String>,
+        attach_selection: bool,
+    },
+    /// グループレイヤー（通過または分離）を追加する（M22 段 2）。
+    AddGroupLayer {
+        target: ChainTarget,
+        at: Option<usize>,
+        pass_through: bool,
+        name: Option<String>,
+    },
+    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。
+    RemoveLayer {
+        layer: NodeId,
+    },
+    /// 指定レイヤーを直上へ 1 手で複製する（`InputRole::Fixed` は 0 B 共有。M22 段 2）。
+    DuplicateLayer {
+        layer: NodeId,
+    },
+    /// 指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。
+    MoveLayer {
+        layer: NodeId,
+        target: ChainTarget,
+        at: usize,
+    },
+    /// 同一鎖上の選択レイヤー群を 1 手でグループ化する（`⌘G`。M22 段 2）。
+    GroupLayers {
+        layers: Vec<NodeId>,
+        pass_through: bool,
+        name: Option<String>,
+    },
+    /// 指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（`⇧⌘G`。M22 段 2）。
+    UngroupLayer {
+        layer: NodeId,
+    },
+    /// 指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（`⌥⌘G`。M22 段 2）。
+    SetLayerClipped {
+        layer: NodeId,
+        clipped: bool,
+    },
+    /// 指定レイヤーの名前・ロックを変更する（`Edit::SetNodeMeta`・再描画 0 タイル。M22 段 2）。
+    /// `name` は `None` = 名前は変更しない、`Some(None)` = 既定名へ戻す、`Some(Some(s))` = 名前を設定する。
+    SetLayerMeta {
+        layer: NodeId,
+        name: Option<Option<String>>,
+        locked: Option<bool>,
+    },
+    /// 指定レイヤーの表示／非表示を切り替える（M22 段 2）。
+    SetLayerVisible {
+        layer: NodeId,
+        visible: bool,
+    },
+    /// 指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。
+    SetLayerBlend {
+        layer: NodeId,
+        mode: Option<LayerMode>,
+        opacity: Option<f64>,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 指定レイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を追加する（M22 段 2）。
+    AddLayerMask {
+        layer: NodeId,
+        init: LayerMaskInit,
+    },
+    /// 指定レイヤーからレイヤーマスクだけを外す（M22 段 2）。
+    RemoveLayerMask {
+        layer: NodeId,
+    },
+    /// 指定レイヤーの位置・軸平行拡大縮小・通過グループ一括移動を更新する（M22 段 2）。
+    SetLayerTransform {
+        layer: NodeId,
+        offset: Option<kura_engine::geom::IPoint>,
+        delta: Option<kura_engine::geom::IPoint>,
+        resize: Option<LayerResizeSpec>,
+        commit_mode: audio::handles::HandleMode,
+    },
+    /// 指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。
+    MergeDown {
+        layer: NodeId,
+    },
+    /// 同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。
+    MergeLayers {
+        layers: Vec<NodeId>,
+    },
+    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
+    FlattenLayers,
 }
 
 /// エディタの状態（どの結果にも付ける）。
@@ -435,6 +556,8 @@ pub struct OpenRequest {
     pub viewport: Viewport,
     /// 下書きがあれば下書きの文書と土台で開く（なければ頭の文書）。
     pub from_draft: bool,
+    /// PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像（既定 `DecodeOptions::default()`）として開く（M22 段 3）。
+    pub flatten_layers: bool,
 }
 
 /// 開いた結果。
@@ -456,6 +579,10 @@ pub struct Opened {
     pub outcome: StepOutcome,
     /// レシピの見本のモードで開いた（[`open_recipe`]）。
     pub recipe: Option<RecipeSample>,
+    /// PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 3）。
+    pub layers_unfolded: bool,
+    /// レイヤー展開時に検出した未対応要素警告（M22 段 3。空なら問題なし）。
+    pub layer_import_warnings: Vec<LayerImportWarning>,
 }
 
 /// レシピの見本のモード（M14 段 7。見本のアイテムの元にレシピを継ぎ足して開く。下書きを置かず、アイテムに保存しない。
@@ -587,6 +714,8 @@ struct Published {
     selection_before: Option<selection::PublishedSelection>,
     /// 公開した確定済みマスク枝プレビューの LRU（M21 段 4・段 6。`/edit/{s}/mask/{key}/{level}/{tx}/{ty}` が読む）。
     masks: Vec<selection::PublishedMask>,
+    /// 公開したレイヤーサムネイルの LRU（M22 段 2。`/edit/{s}/layer/{key}/{level}/{tx}/{ty}` が読む）。
+    layer_thumbs: Vec<layers::PublishedLayerThumb>,
 }
 
 /// エディタのセッション中に保持する固定の素材（M20 段 7。Undo・Redo やノード削除で一時的に文書から外れても
@@ -610,13 +739,33 @@ pub struct FixedInputAdded {
     pub doc: DocDelta,
 }
 
+/// エディタが追跡する一時固定ブロブの出自情報（M22 段 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::edit::editor) struct EphemeralBlobOrigin {
+    /// 現セッション内の `bake_and_register_ephemeral`（結合・平坦化）で生成したものなら `true`、
+    /// 下書き再開時の `is_draft_only_blob` 推定なら `false`（外部作成 PNG がゴミ箱空で下書き専有化した可能性あり）。
+    pub(in crate::edit::editor) created_in_session: bool,
+}
+
+/// エディタに読み込み済みの主入力 1 件（複数 `Primary` スロット・Undo 再同期用。M22 段 3）。
+#[derive(Clone)]
+struct LoadedPrimary {
+    input: FingerprintedInput,
+    shape: Shape,
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
     inputs: BTreeMap<InputId, FingerprintedInput>,
     shapes: BTreeMap<InputId, Shape>,
+    /// 主入力プール（`options_digest` → デコード済みの値。レイヤー削除後の Undo で即座に再同期する。M22 段 3）。
+    primary_pool: BTreeMap<[u8; 32], LoadedPrimary>,
     /// 固定の素材プール（`(source_hash, options_digest)` → デコード済みの値。セッション中は保持して Undo/Redo を即応させる）。
     fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
+    /// セッション中のレイヤー結合・統合で作った一時固定ブロブおよび下書き専有 PNG の追跡表。
+    /// 未保存クローズ・Redo 破棄時に厳密 GC する（M22 段 2）。
+    ephemeral_fixed_blobs: BTreeMap<Digest, EphemeralBlobOrigin>,
     cache: NodeCache,
     lease: CacheLease,
     output: OutputId,
@@ -652,8 +801,9 @@ struct State {
     )>,
 }
 
-/// 任意のスナップショット `snap` に合わせた入力の形マップを、主入力と固定素材プールから組む。
+/// 任意のスナップショット `snap` に合わせた入力の形マップを、主入力プールと固定素材プールから組む。
 fn shapes_for_snapshot(
+    primary_pool: &BTreeMap<[u8; 32], LoadedPrimary>,
     fixed_pool: &BTreeMap<(Digest, [u8; 32]), LoadedFixed>,
     fallback: &BTreeMap<InputId, Shape>,
     snap: &Snapshot,
@@ -662,7 +812,14 @@ fn shapes_for_snapshot(
     for slot in snap.inputs() {
         match slot.role {
             DocRole::Primary => {
-                if let Some(&sh) = fallback.get(&slot.id).or_else(|| fallback.get(&InputId(0))) {
+                let from_pool = anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| primary_pool.get(&d))
+                    .map(|p| p.shape);
+                if let Some(sh) = from_pool
+                    .or_else(|| fallback.get(&slot.id).copied())
+                    .or_else(|| fallback.get(&InputId(0)).copied())
+                {
                     out.insert(slot.id, sh);
                 }
             }
@@ -703,22 +860,62 @@ impl State {
 
     /// スナップショット `snap` の入力集合に一致する形マップ。
     pub(super) fn shapes_for(&self, snap: &Snapshot) -> BTreeMap<InputId, Shape> {
-        shapes_for_snapshot(&self.fixed_pool, &self.shapes, snap)
+        shapes_for_snapshot(&self.primary_pool, &self.fixed_pool, &self.shapes, snap)
+    }
+
+    /// 確定頭 `session.head()` の入力集合に一致する値マップ（PSD 書き出し等のスナップショット取得用）。
+    fn inputs_for_head(&self) -> BTreeMap<InputId, kura_engine::render::InputValue> {
+        let mut out = BTreeMap::new();
+        for slot in self.session.head().inputs() {
+            let loaded = match slot.role {
+                DocRole::Primary => anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| self.primary_pool.get(&d))
+                    .map(|p| &p.input)
+                    .or_else(|| self.inputs.get(&slot.id))
+                    .or_else(|| self.inputs.get(&InputId(0))),
+                DocRole::Fixed { hash } => anchors::options_digest(&slot.decode)
+                    .ok()
+                    .and_then(|d| self.fixed_pool.get(&(hash, d)))
+                    .map(|p| &p.input)
+                    .or_else(|| self.inputs.get(&slot.id)),
+                DocRole::Selection => None,
+            };
+            if let Some(fp) = loaded {
+                out.insert(
+                    slot.id,
+                    kura_engine::render::InputValue {
+                        value: fp.value.clone(),
+                        source: fp.source,
+                    },
+                );
+            }
+        }
+        out
     }
 
     /// 今のスナップショット（`session.current()`）に合わせて `inputs` と `shapes` を同期する。
     fn sync_inputs_for_current(&mut self) {
-        let primary_in = self.inputs.get(&InputId(0)).cloned();
-        let primary_sh = self.shapes.get(&InputId(0)).copied();
         let mut next_in = BTreeMap::new();
         let mut next_sh = BTreeMap::new();
         for slot in self.session.current().inputs() {
             match slot.role {
                 DocRole::Primary => {
-                    if let Some(v) = primary_in.as_ref() {
+                    let from_pool = anchors::options_digest(&slot.decode)
+                        .ok()
+                        .and_then(|d| self.primary_pool.get(&d));
+                    if let Some(loaded) = from_pool {
+                        next_in.insert(slot.id, loaded.input.clone());
+                        next_sh.insert(slot.id, loaded.shape);
+                    } else if let (Some(v), Some(&sh)) =
+                        (self.inputs.get(&slot.id), self.shapes.get(&slot.id))
+                    {
                         next_in.insert(slot.id, v.clone());
-                    }
-                    if let Some(sh) = primary_sh {
+                        next_sh.insert(slot.id, sh);
+                    } else if let (Some(v), Some(&sh)) =
+                        (self.inputs.get(&InputId(0)), self.shapes.get(&InputId(0)))
+                    {
+                        next_in.insert(slot.id, v.clone());
                         next_sh.insert(slot.id, sh);
                     }
                 }
@@ -748,23 +945,49 @@ impl State {
         histogram::plan_inputs(plan, &self.inputs)
     }
 
-    /// キャッシュへ外部値として登録するすべての値（主入力＋固定素材プール＋テスト注入分）を `cache` に登録する。
+    /// キャッシュへ外部値として登録するすべての値（主入力プール＋固定素材プール＋テスト注入分）を `cache` に登録する。
     fn register_all_externals(&self, cache: &mut NodeCache) {
-        if let Some(primary) = self.inputs.get(&InputId(0)) {
-            cache.register_external(&primary.value);
+        for loaded in self.primary_pool.values() {
+            cache.register_external(&loaded.input.value);
         }
         for loaded in self.fixed_pool.values() {
             cache.register_external(&loaded.input.value);
         }
-        // 固定素材プールを経由しないテスト注入入力も漏れなく数える
-        for (id, inp) in &self.inputs {
-            if *id != InputId(0)
-                && !self
-                    .fixed_pool
-                    .values()
-                    .any(|f| f.input.fingerprint == inp.fingerprint)
-            {
+        // プールを経由しないテスト注入入力も漏れなく数える
+        for inp in self.inputs.values() {
+            let in_primary = self
+                .primary_pool
+                .values()
+                .any(|p| p.input.fingerprint == inp.fingerprint);
+            let in_fixed = self
+                .fixed_pool
+                .values()
+                .any(|f| f.input.fingerprint == inp.fingerprint);
+            if !in_primary && !in_fixed {
                 cache.register_external(&inp.value);
+            }
+        }
+    }
+
+    /// `self.cache` へ全外部入力を再登録する（`relieve` 後の復元用）。
+    fn reregister_cache_externals(&mut self) {
+        for loaded in self.primary_pool.values() {
+            self.cache.register_external(&loaded.input.value);
+        }
+        for loaded in self.fixed_pool.values() {
+            self.cache.register_external(&loaded.input.value);
+        }
+        for inp in self.inputs.values() {
+            let in_primary = self
+                .primary_pool
+                .values()
+                .any(|p| p.input.fingerprint == inp.fingerprint);
+            let in_fixed = self
+                .fixed_pool
+                .values()
+                .any(|f| f.input.fingerprint == inp.fingerprint);
+            if !in_primary && !in_fixed {
+                self.cache.register_external(&inp.value);
             }
         }
     }
@@ -811,6 +1034,12 @@ impl Reservation {
 pub struct Editor {
     id: String,
     item_id: i64,
+    /// 元ファイル（版 0）の場所・形式・ハッシュ（展開済みレイヤー文書のオンデマンド平坦比較用。M22 段 3）。
+    original_path: std::path::PathBuf,
+    original_format: &'static str,
+    original_hash: Digest,
+    /// 終了時の一時固定ブロブ解放に使うライブラリ参照（M22 段 2）。
+    library: Arc<Library>,
     runtime: Arc<EngineRuntime>,
     codecs: Arc<CodecSet>,
     /// 取り置きの持ち主（ライブラリの `EngineServices` と共有）。
@@ -824,6 +1053,10 @@ pub struct Editor {
     selection_latest: Arc<Latest>,
     /// 確定マスク枝プレビュー用の世代管理（M21 段 4・段 6）。
     mask_latest: Arc<Latest>,
+    /// レイヤーサムネイル用の世代管理（M22 段 2）。
+    layer_thumb_latest: Arc<Latest>,
+    /// レイヤー付き PSD 書き出しの中止フラグ（実行中のみ `Some`。M22 段 4）。
+    psd_export_cancel: Mutex<Option<Arc<CancelFlag>>>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -880,6 +1113,11 @@ impl Editor {
         self.item_id
     }
 
+    #[cfg(test)]
+    pub(crate) fn psd_export_cancel_for_test(&self) -> &Mutex<Option<Arc<CancelFlag>>> {
+        &self.psd_export_cancel
+    }
+
     /// 開いている途中（開き終えていない。置き場にあるものだけに使う：閉じたものも開き終えていなければ真）。
     pub(crate) fn is_opening(&self) -> bool {
         !self.opened.load(Ordering::Acquire)
@@ -892,6 +1130,32 @@ impl Editor {
 
     fn lock_state(&self) -> MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn snapshot_head_for_test(
+        &self,
+    ) -> (
+        Graph,
+        OutputId,
+        BTreeMap<InputId, kura_engine::render::InputValue>,
+        BTreeMap<InputId, Shape>,
+    ) {
+        let g = self.lock_state();
+        let st = g.as_ref().expect("state");
+        let head = st.session.head();
+        (
+            head.to_graph(),
+            st.output,
+            st.inputs_for_head(),
+            st.shapes_for(head),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_for_test(&self) -> &EngineRuntime {
+        &self.runtime
     }
 
     fn lock_published(&self) -> MutexGuard<'_, Published> {
@@ -1069,7 +1333,13 @@ impl Editor {
                 .filter(|m| m.value.exact().is_none())
                 .map(|m| m.bytes)
                 .fold(0u64, u64::saturating_add);
-            sel.saturating_add(masks)
+            let layer_thumbs = p
+                .layer_thumbs
+                .iter()
+                .filter(|t| t.value.exact().is_none())
+                .map(|t| t.bytes)
+                .fold(0u64, u64::saturating_add);
+            sel.saturating_add(masks).saturating_add(layer_thumbs)
         };
         st.lease.set_extra(extra);
     }
@@ -1175,9 +1445,63 @@ impl Editor {
             .map(|m| m.value.clone())
     }
 
+    /// レイヤーサムネイルを公開 LRU へ追加する（M22 段 2。同一 `(node, level)` は置換し、件数・32 MiB 上限で追い出す）。
+    fn publish_layer_thumb(&self, st: &mut State, item: layers::PublishedLayerThumb) {
+        let new_exact = item.value.exact().cloned();
+        let mut evicted: Vec<PartialValue> = Vec::new();
+        {
+            let mut p = self.lock_published();
+            let mut i = 0;
+            while i < p.layer_thumbs.len() {
+                let t = &p.layer_thumbs[i];
+                if (t.key == item.key && t.level == item.level)
+                    || (t.node == item.node && t.level == item.level)
+                {
+                    evicted.push(p.layer_thumbs.remove(i).value);
+                } else {
+                    i += 1;
+                }
+            }
+            p.layer_thumbs.push(item);
+            let mut total_bytes: u64 = p
+                .layer_thumbs
+                .iter()
+                .map(|t| t.bytes)
+                .fold(0u64, u64::saturating_add);
+            while p.layer_thumbs.len() > layers::PUBLISHED_LAYER_THUMB_LRU
+                || (p.layer_thumbs.len() > 1
+                    && total_bytes > layers::PUBLISHED_LAYER_THUMB_MAX_BYTES)
+            {
+                let removed = p.layer_thumbs.remove(0);
+                total_bytes = total_bytes.saturating_sub(removed.bytes);
+                evicted.push(removed.value);
+            }
+        }
+        if let Some(v) = new_exact.as_ref() {
+            st.cache.register_external(v);
+        }
+        for old in evicted {
+            if let Some(v) = old.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        self.sync_published_mask_extra(st);
+        settle(st);
+    }
+
+    /// 公開したレイヤーサムネイルのうち `(key, level)` が一致する値（配信用。描画の錠を待たない）。
+    pub fn published_layer_thumb_value(&self, key: &str, level: u8) -> Option<PartialValue> {
+        let p = self.lock_published();
+        p.layer_thumbs
+            .iter()
+            .rev()
+            .find(|t| t.key == key && t.level == level)
+            .map(|t| t.value.clone())
+    }
+
     /// 閉じる：中止 → 保存に貸していた入力を引き上げる → キャッシュを空に → 確保を落とす → 取り置きを 0（このエディタが取り
     /// 置きの持ち主のときだけ。閉じ終わる前に開いた次のエディタの取り置きは消さない）。待っている下書きを置いてから下書きの
-    /// スレッドを止める。2 回目からは何もしない。
+    /// スレッドを止め、未参照の一時固定ブロブを解放する。2 回目からは何もしない。
     pub(crate) fn shutdown(&self) {
         self.cancel.cancel();
         let state = self.lock_state().take();
@@ -1186,16 +1510,24 @@ impl Editor {
         if let Some(services) = self.services.upgrade() {
             services.withdraw_input(&self.id);
         }
-        if let Some(st) = state {
+        let ephemeral_hashes: Vec<Digest> = if let Some(st) = state {
             let State {
-                mut cache, lease, ..
+                mut cache,
+                lease,
+                ephemeral_fixed_blobs,
+                ..
             } = st;
             cache.clear();
             drop(lease);
-        }
+            ephemeral_fixed_blobs.into_keys().collect()
+        } else {
+            Vec::new()
+        };
         self.reservation.release(self.runtime.budget(), &self.id);
         *self.lock_published() = Published::default();
         self.autosave.close();
+        // 下書きスレッド終了後（最終 Put/Discard 完了後）に未参照の一時固定ブロブだけを厳密解放する（unreferenced == 0）
+        layers::merge::release_ephemeral_blobs(&self.library, &ephemeral_hashes);
         tracing::debug!(
             session = self.id,
             item_id = self.item_id,
@@ -1240,6 +1572,23 @@ impl Editor {
             });
         } else {
             self.autosave.request(DraftJob::Discard);
+        }
+    }
+
+    /// 間引きを待たずに下書きを即時反映する（一時固定ブロブの `edit_draft_blobs` 保護・解放のクラッシュ窓ゼロ化。M22 段 2）。
+    fn schedule_draft_immediate(&self, st: &State) {
+        let saving = st
+            .saving
+            .filter(|s| s.kind != SaveKind::Revert)
+            .map(|s| s.job);
+        if st.session.is_dirty() || saving.is_some() {
+            self.autosave.request_immediate(DraftJob::Put {
+                snapshot: st.session.head().clone(),
+                base: st.base,
+                after_job: saving,
+            });
+        } else {
+            self.autosave.request_immediate(DraftJob::Discard);
         }
     }
 
@@ -1338,20 +1687,39 @@ impl Editor {
         if !parked {
             return;
         }
-        // まずキャッシュ本体が空でも保持されている公開マスク LRU・直前選択マスクを解放して予算へ返す（C2）
-        let (evicted_masks, evicted_sel_before, sel_now_exact) = {
+        self.evict_reclaimable_caches(st, Some(notices), false);
+    }
+
+    /// 追い出し可能なキャッシュ（公開マスク LRU・レイヤーサムネイル LRU・直前選択マスク・非外部 `NodeCache`）
+    /// を解放して予算へ返す（`primary_pool`・`fixed_pool`・`inputs`・アクティブ選択 `selection_now`・
+    /// 音声保持表は維持）。`shrink_capacity == true` のときは空キャッシュ上限分も `shrink_to_used` で返却する。
+    fn evict_reclaimable_caches(
+        &self,
+        st: &mut State,
+        notices: Option<&mut Vec<String>>,
+        shrink_capacity: bool,
+    ) {
+        // まずキャッシュ本体が空でも保持されている公開マスク LRU・レイヤーサムネイル LRU・直前選択マスクを解放して予算へ返す（C2）
+        let (evicted_masks, evicted_thumbs, evicted_sel_before, sel_now_exact) = {
             let mut p = self.lock_published();
             let masks = std::mem::take(&mut p.masks);
+            let thumbs = std::mem::take(&mut p.layer_thumbs);
             let sel_before = p.selection_before.take();
             let sel_now = p
                 .selection_now
                 .as_ref()
                 .and_then(|s| s.value.exact().cloned());
-            (masks, sel_before, sel_now)
+            (masks, thumbs, sel_before, sel_now)
         };
-        let freed_pub_masks = !evicted_masks.is_empty() || evicted_sel_before.is_some();
+        let freed_pub_masks =
+            !evicted_masks.is_empty() || !evicted_thumbs.is_empty() || evicted_sel_before.is_some();
         for m in &evicted_masks {
             if let Some(v) = m.value.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        for t in &evicted_thumbs {
+            if let Some(v) = t.value.exact() {
                 st.cache.unregister_external(v);
             }
         }
@@ -1362,7 +1730,9 @@ impl Editor {
         }
         if freed_pub_masks {
             self.sync_published_mask_extra(st);
-            settle(st);
+            if !shrink_capacity {
+                settle(st);
+            }
         }
         let mut inputs_only = NodeCache::new(u64::MAX);
         st.register_all_externals(&mut inputs_only);
@@ -1382,44 +1752,42 @@ impl Editor {
                 inputs_only.register_external_analysis(*k, out.clone(), *bytes);
             }
         }
-        if st.cache.bytes() <= inputs_only.bytes() {
-            return;
-        }
         let before = st.cache.bytes();
-        st.cache.clear();
-        let primary = st.inputs.get(&InputId(0)).map(|i| i.value.clone());
-        if let Some(v) = primary {
-            st.cache.register_external(&v);
-        }
-        for loaded in st.fixed_pool.values() {
-            st.cache.register_external(&loaded.input.value);
-        }
-        for (id, inp) in &st.inputs {
-            if *id != InputId(0)
-                && !st
-                    .fixed_pool
-                    .values()
-                    .any(|f| f.input.fingerprint == inp.fingerprint)
-            {
-                st.cache.register_external(&inp.value);
+        if st.cache.bytes() > inputs_only.bytes() {
+            st.cache.clear();
+            st.reregister_cache_externals();
+            if let Some(v) = sel_now_exact.as_ref() {
+                st.cache.register_external(v);
             }
+            // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
+            self.rehold(st);
+            self.rehold_audition(st);
+            self.sync_published_mask_extra(st);
+            if shrink_capacity {
+                if let Err(err) = st.lease.shrink_to_used(&mut st.cache) {
+                    tracing::warn!(%err, "エディタの確保を縮められませんでした");
+                }
+            } else if let Err(err) = st.lease.settle(&mut st.cache) {
+                tracing::warn!(%err, "エディタの確保を戻せませんでした");
+            }
+            if let Some(list) = notices {
+                tracing::info!(
+                    before,
+                    after = st.cache.bytes(),
+                    "保存が予算を待っているので、エディタのキャッシュを空にしました"
+                );
+                list.push("保存のためにエディタのキャッシュを空にしました".into());
+            } else {
+                tracing::debug!(
+                    before,
+                    after = st.cache.bytes(),
+                    lease = st.lease.bytes(),
+                    "PSD 書き出し前にエディタの追い出し可能キャッシュを解放しました"
+                );
+            }
+        } else if shrink_capacity && let Err(err) = st.lease.shrink_to_used(&mut st.cache) {
+            tracing::warn!(%err, "エディタの確保を縮められませんでした");
         }
-        if let Some(v) = sel_now_exact.as_ref() {
-            st.cache.register_external(v);
-        }
-        // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
-        self.rehold(st);
-        self.rehold_audition(st);
-        self.sync_published_mask_extra(st);
-        if let Err(err) = st.lease.settle(&mut st.cache) {
-            tracing::warn!(%err, "エディタの確保を戻せませんでした");
-        }
-        tracing::info!(
-            before,
-            after = st.cache.bytes(),
-            "保存が予算を待っているので、エディタのキャッシュを空にしました"
-        );
-        notices.push("保存のためにエディタのキャッシュを空にしました".into());
     }
 
     /// 手を当てて表示する（[`step`] の本体）。
@@ -1442,10 +1810,52 @@ impl Editor {
         }
         let head = st.session.head_rev();
         let ivp = vp.image();
-        let (created, rejected) = self.apply_steps(env, st, steps, &ivp)?;
+        let had_ephemeral = !st.ephemeral_fixed_blobs.is_empty();
+        let step_res = self.apply_steps(env, st, steps, &ivp);
+        layers::merge::reap_stale_ephemeral_blobs(env.library, st);
+        let draft_wants_head = !self.autosave.is_off()
+            && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
+        let mut ensure_res: Result<(), EditorError> = Ok(());
+        let mut head_protected_by_draft = false;
         if st.session.head_rev() != head {
-            self.schedule_draft(st);
+            if draft_wants_head {
+                match layers::merge::ensure_head_ephemeral_blobs_in_db(
+                    env.library,
+                    &self.codecs,
+                    st,
+                    true,
+                ) {
+                    Ok(out) => {
+                        if !out.missing_in_db {
+                            if had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() {
+                                self.schedule_draft_immediate(st);
+                            } else {
+                                self.schedule_draft(st);
+                            }
+                            head_protected_by_draft = true;
+                        }
+                    }
+                    Err(err) => {
+                        ensure_res = Err(err);
+                    }
+                }
+            } else if had_ephemeral || !st.ephemeral_fixed_blobs.is_empty() {
+                self.schedule_draft_immediate(st);
+            } else {
+                self.schedule_draft(st);
+            }
+        } else {
+            head_protected_by_draft = draft_wants_head;
         }
+        // 早期 `?` を行わず無条件に未参照一時ブロブを解放し、単一バッチ `[MergeDown, Undo]`・
+        // レシピ見本モード・下書き未書込／失敗時でも `blobs` に未参照行を残さない（`unreferenced == 0`）。
+        layers::merge::release_unreferenced_ephemeral_blobs(
+            env.library,
+            st,
+            !head_protected_by_draft,
+        );
+        let (created, rejected) = step_res?;
+        ensure_res?;
         let view = self.render(st, vp, &ticket)?;
         let selection = selection::sync_after_step(self, st, &ivp);
         Ok(StepOutcome {
@@ -1537,6 +1947,152 @@ impl Editor {
                 }
                 Step::UnifiedUndo => (selection::unified_undo(self, st, ivp), TrackKind::None),
                 Step::UnifiedRedo => (selection::unified_redo(self, st, ivp), TrackKind::None),
+                Step::Paint {
+                    actions,
+                    target_layer: Some(layer_id),
+                } => (
+                    layers::ops::paint_on_layer(self, st, layer_id, actions),
+                    TrackKind::None,
+                ),
+                Step::AddPixelLayer { target, at, name } => (
+                    layers::ops::add_pixel_layer(self, st, target, at, name),
+                    TrackKind::None,
+                ),
+                Step::AddImageLayer {
+                    item_id,
+                    target,
+                    at,
+                    name,
+                    offset,
+                } => (
+                    layers::ops::add_image_layer(
+                        env,
+                        self,
+                        st,
+                        item_id,
+                        target,
+                        at,
+                        offset.unwrap_or(kura_engine::geom::IPoint { x: 0, y: 0 }),
+                        name,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::AddAdjustmentLayer {
+                    op,
+                    v,
+                    params,
+                    target,
+                    at,
+                    name,
+                    attach_selection,
+                } => (
+                    layers::ops::add_adjustment_layer(
+                        self,
+                        st,
+                        op,
+                        v,
+                        params,
+                        target,
+                        at,
+                        name,
+                        attach_selection,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::AddGroupLayer {
+                    target,
+                    at,
+                    pass_through,
+                    name,
+                } => (
+                    layers::ops::add_group_layer(self, st, target, at, pass_through, name),
+                    TrackKind::None,
+                ),
+                Step::RemoveLayer { layer } => {
+                    (layers::ops::remove_layer(self, st, layer), TrackKind::None)
+                }
+                Step::DuplicateLayer { layer } => (
+                    layers::ops::duplicate_layer(self, st, layer),
+                    TrackKind::None,
+                ),
+                Step::MoveLayer { layer, target, at } => (
+                    layers::ops::move_layer(self, st, layer, target, at),
+                    TrackKind::None,
+                ),
+                Step::GroupLayers {
+                    layers: layer_ids,
+                    pass_through,
+                    name,
+                } => (
+                    layers::ops::group_layers(self, st, layer_ids, pass_through, name),
+                    TrackKind::None,
+                ),
+                Step::UngroupLayer { layer } => {
+                    (layers::ops::ungroup_layer(self, st, layer), TrackKind::None)
+                }
+                Step::SetLayerClipped { layer, clipped } => (
+                    layers::ops::set_layer_clipped(self, st, layer, clipped),
+                    TrackKind::None,
+                ),
+                Step::SetLayerMeta {
+                    layer,
+                    name,
+                    locked,
+                } => (
+                    layers::ops::set_layer_meta(self, st, layer, name, locked),
+                    TrackKind::None,
+                ),
+                Step::SetLayerVisible { layer, visible } => (
+                    layers::ops::set_layer_visible(self, st, layer, visible),
+                    TrackKind::None,
+                ),
+                Step::SetLayerBlend {
+                    layer,
+                    mode,
+                    opacity,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_blend(self, st, layer, mode, opacity, commit_mode),
+                    TrackKind::None,
+                ),
+                Step::AddLayerMask { layer, init } => (
+                    layers::ops::add_layer_mask(self, st, layer, init),
+                    TrackKind::None,
+                ),
+                Step::RemoveLayerMask { layer } => (
+                    layers::ops::remove_layer_mask(self, st, layer),
+                    TrackKind::None,
+                ),
+                Step::SetLayerTransform {
+                    layer,
+                    offset,
+                    delta,
+                    resize,
+                    commit_mode,
+                } => (
+                    layers::ops::set_layer_transform(
+                        self,
+                        st,
+                        layer,
+                        offset,
+                        delta,
+                        resize,
+                        commit_mode,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::MergeDown { layer } => (
+                    layers::merge::merge_down(env, self, st, layer, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
+                Step::MergeLayers { layers: layer_ids } => (
+                    layers::merge::merge_layers(env, self, st, layer_ids, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
+                Step::FlattenLayers => (
+                    layers::merge::flatten_layers(env, self, st, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
                 other => {
                     let kind = match &other {
                         Step::Undo => TrackKind::DirectUndo,
@@ -1663,6 +2219,12 @@ impl Editor {
                     color_space: display_color_space(value.format(), icc_slice),
                     unmanaged_color_profile: unmanaged_color_profile(icc_slice),
                     nodes: image_tools::build_node_infos(&st.plan, st.session.current(), st.output),
+                    layers: layers::tree::build_layer_tree(
+                        &st.plan,
+                        &st.shapes,
+                        st.session.current(),
+                        st.output,
+                    ),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,
@@ -1774,9 +2336,10 @@ fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
 /// 頭に手を当てた文書で計画を作れるか確かめてから、仮の値にする（`EditSession::preview_if`）。作れなければ断り、状態を
 /// 変えない（前の仮の値・その計画・表示もそのまま）。作った計画は版ごとの計画に覚える。
 fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineError> {
-    let (fixed_pool, shapes, prev) = (&st.fixed_pool, &st.shapes, &st.plan);
+    let (primary_pool, fixed_pool, shapes, prev) =
+        (&st.primary_pool, &st.fixed_pool, &st.shapes, &st.plan);
     let (rev, plan) = st.session.preview_if(e, edit, |snap| {
-        let snap_shapes = shapes_for_snapshot(fixed_pool, shapes, snap);
+        let snap_shapes = shapes_for_snapshot(primary_pool, fixed_pool, shapes, snap);
         e.compile_snapshot(snap, &snap_shapes, Some(prev))
             .map_err(EngineError::Invalid)
     })?;
@@ -1886,7 +2449,10 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
             st.session.seal();
             Ok(None)
         }
-        Step::Paint { actions } => paint_edit(e, st.session.head(), actions)
+        Step::Paint {
+            actions,
+            target_layer: None,
+        } => paint_edit(e, st.session.head(), actions)
             .and_then(|edit| commit_doc_checked(e, st, edit, CommitMode::Step))
             .map(|c| c.created),
         Step::Handle { handle, node, mode } => {
@@ -1943,7 +2509,30 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::PaintNodeMask { .. }
         | Step::RemoveNodeMask { .. }
         | Step::UnifiedUndo
-        | Step::UnifiedRedo => Err(EngineError::Internal("この手はプール外で処理します".into())),
+        | Step::UnifiedRedo
+        | Step::Paint {
+            target_layer: Some(_),
+            ..
+        }
+        | Step::AddPixelLayer { .. }
+        | Step::AddImageLayer { .. }
+        | Step::AddAdjustmentLayer { .. }
+        | Step::AddGroupLayer { .. }
+        | Step::RemoveLayer { .. }
+        | Step::DuplicateLayer { .. }
+        | Step::MoveLayer { .. }
+        | Step::GroupLayers { .. }
+        | Step::UngroupLayer { .. }
+        | Step::SetLayerClipped { .. }
+        | Step::SetLayerMeta { .. }
+        | Step::SetLayerVisible { .. }
+        | Step::SetLayerBlend { .. }
+        | Step::AddLayerMask { .. }
+        | Step::RemoveLayerMask { .. }
+        | Step::SetLayerTransform { .. }
+        | Step::MergeDown { .. }
+        | Step::MergeLayers { .. }
+        | Step::FlattenLayers => Err(EngineError::Internal("この手はプール外で処理します".into())),
     }
 }
 
@@ -2097,6 +2686,113 @@ pub fn cancel_open(engine: &EngineServices, item_id: i64) -> bool {
     }
 }
 
+/// 開いているエディタの確定頭（未保存編集を含む）をレイヤー付き PSD として `path` へ原子的に書き出す
+/// （M22 段 4。docs/editing.md §22.5）。セッションの `rev`・`dirty`・履歴・下書きは一切変更しない。
+pub fn export_psd(
+    env: &EditorEnv<'_>,
+    session: &str,
+    path: &std::path::Path,
+) -> Result<PsdExportResult, EditorError> {
+    let dest = check_export_path(env.library, path)?;
+    let editor = editor_of(env, session)?;
+    if editor.recipe.is_some() {
+        return Err(EditorError::Invalid {
+            message: "レシピの見本からは PSD を書き出せません".into(),
+            issues: Vec::new(),
+        });
+    }
+
+    // 同一セッションでの二重書き出しを防ぎつつ、中止口（cancel_export_psd）とエディタ閉鎖の両方で止められるようにする
+    let export_cancel = Arc::new(CancelFlag::default());
+    {
+        let mut slot = editor
+            .psd_export_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return Err(EditorError::Busy("PSD の書き出しを実行中です".into()));
+        }
+        *slot = Some(Arc::clone(&export_cancel));
+    }
+    struct ExportCancelGuard<'a>(&'a Editor);
+    impl Drop for ExportCancelGuard<'_> {
+        fn drop(&mut self) {
+            {
+                let mut slot = self
+                    .0
+                    .psd_export_cancel
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *slot = None;
+            }
+            // 書き出し前に一時縮小したキャッシュ上限を通常の望む上限へ戻す
+            let mut guard = self.0.lock_state();
+            if let Some(st) = guard.as_mut() {
+                settle(st);
+            }
+        }
+    }
+    let _guard = ExportCancelGuard(&editor);
+
+    // 錠を短時間だけ握って追い出し可能キャッシュと空上限分を解放・予算返却し（監査 C1(b)）、
+    // 確定頭のスナップショット（Arc 共有なので画素コピー 0 B）を取り出して即解放する
+    let (graph, output, inputs, shapes) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        editor.evict_reclaimable_caches(st, None, true);
+        let head = st.session.head();
+        (
+            head.to_graph(),
+            st.output,
+            st.inputs_for_head(),
+            st.shapes_for(head),
+        )
+    };
+
+    struct PairMonitor<'a> {
+        a: &'a CancelFlag,
+        b: &'a CancelFlag,
+    }
+    impl kura_engine::Monitor for PairMonitor<'_> {
+        fn canceled(&self) -> bool {
+            self.a.canceled() || self.b.canceled()
+        }
+    }
+    let mon = PairMonitor {
+        a: editor.cancel.as_ref(),
+        b: export_cancel.as_ref(),
+    };
+    export_graph_to_psd_file(
+        &editor.runtime,
+        &graph,
+        output,
+        &inputs,
+        &shapes,
+        &dest,
+        kura_engine::budget::Class::Interactive,
+        0,
+        &mon,
+    )
+    .map_err(|e| EditorError::from_engine("レイヤー付き PSD を書き出せません", e))
+}
+
+/// 実行中のエディタ PSD 書き出しを中止する（実行中でなければ何もしない）。
+pub fn cancel_export_psd(env: &EditorEnv<'_>, session: &str) -> bool {
+    let Ok(editor) = editor_of(env, session) else {
+        return false;
+    };
+    let slot = editor
+        .psd_export_cancel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(flag) = slot.as_ref() {
+        flag.cancel();
+        true
+    } else {
+        false
+    }
+}
+
 /// 保存を積む（モジュールの説明）。`format` を渡すと、先に出力の形式を変える手を確定する（取り消せる）。
 pub fn save(
     env: &EditorEnv<'_>,
@@ -2179,6 +2875,14 @@ pub fn save(
         }
     }
     let lengths = save_lengths(env, &editor, st, &mode);
+    let restored = if !revert {
+        // 一時固定ブロブが Undo→下書き破棄・下書き再開後の削除→Undo・別名保存後の片付け等で DB から解放されていても、
+        // 保存ジョブ登録前に固定素材プールから決定的に再登録する（M22 段 2）
+        layers::merge::ensure_head_ephemeral_blobs_in_db(env.library, &editor.codecs, st, false)?
+            .restored
+    } else {
+        Vec::new()
+    };
     let rev = st.session.head_rev();
     let (action, kind) = match mode {
         SaveMode::Overwrite => (
@@ -2197,8 +2901,9 @@ pub fn save(
         ),
         SaveMode::Revert { to } => (SaveAction::Revert { to }, SaveKind::Revert),
     };
-    // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に積んだものを含む）Busy
-    let job = start_save(
+    // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に積んだものを含む）Busy。
+    // 失敗時は今回新規に再登録した一時ブロブを即ロールバックして `unreferenced == 0` を死守する。
+    let job = match start_save(
         env.library.db(),
         env.jobs,
         &SaveRequest {
@@ -2206,15 +2911,24 @@ pub fn save(
             base: st.base,
             action,
         },
-    )
-    .map_err(|e| match e {
-        CoreError::Busy(message) => EditorError::Busy(message),
-        other => other.into(),
-    })?;
+    ) {
+        Ok(job) => job,
+        Err(e) => {
+            layers::merge::release_ephemeral_blobs(env.library, &restored);
+            return Err(match e {
+                CoreError::Busy(message) => EditorError::Busy(message),
+                other => other.into(),
+            });
+        }
+    };
     st.saving = Some(Saving { job, rev, kind });
     if !revert {
         // 保存を積んだあとも編集を続けるので、下書きは `after_job` 付きで置く（保存した文書と同じなら保存のジョブが消す）
-        editor.schedule_draft(st);
+        if !st.ephemeral_fixed_blobs.is_empty() {
+            editor.schedule_draft_immediate(st);
+        } else {
+            editor.schedule_draft(st);
+        }
     }
     Ok(SaveStarted {
         job,
@@ -2508,9 +3222,42 @@ pub fn add_fixed_input(
         .head()
         .find_input(&role, &decode)
         .ok_or_else(|| EditorError::Failed("追加した固定の素材スロットが見つかりません".into()))?;
+    let draft_wants_head = !editor.autosave.is_off()
+        && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
+    let mut ensure_res: Result<(), EditorError> = Ok(());
+    let mut head_protected_by_draft = false;
     if st.session.head_rev() != head_before {
-        editor.schedule_draft(st);
+        if draft_wants_head {
+            match layers::merge::ensure_head_ephemeral_blobs_in_db(
+                env.library,
+                &editor.codecs,
+                st,
+                true,
+            ) {
+                Ok(out) => {
+                    if !out.missing_in_db {
+                        if !st.ephemeral_fixed_blobs.is_empty() {
+                            editor.schedule_draft_immediate(st);
+                        } else {
+                            editor.schedule_draft(st);
+                        }
+                        head_protected_by_draft = true;
+                    }
+                }
+                Err(err) => {
+                    ensure_res = Err(err);
+                }
+            }
+        } else if !st.ephemeral_fixed_blobs.is_empty() {
+            editor.schedule_draft_immediate(st);
+        } else {
+            editor.schedule_draft(st);
+        }
+    } else {
+        head_protected_by_draft = draft_wants_head;
     }
+    layers::merge::release_unreferenced_ephemeral_blobs(env.library, st, !head_protected_by_draft);
+    ensure_res?;
     Ok(FixedInputAdded {
         input_id,
         hash,
@@ -2540,7 +3287,7 @@ pub fn add_fixed_item(
     add_fixed_input(env, session, head.hash, decode)
 }
 
-/// 固定素材プールへ足す外部値をキャッシュへ登録し、予算確保を精算する。
+/// 主入力・固定素材プールへ足す外部値をキャッシュへ登録し、予算確保を精算する。
 /// 失敗時は登録を取り消す前に総予算超過か（`TooLarge`）一時不足か（`Busy`）を判定してから巻き戻す。
 fn register_fixed_external(
     st: &mut State,
@@ -2707,7 +3454,7 @@ fn open_inner(
         updated_at: draft.as_ref().map(|(d, _)| d.updated_at),
         opened: false,
     };
-    let (graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
+    let (mut graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
         (Some((_, graph)), _, _) => (
             graph.clone(),
             Base {
@@ -2735,12 +3482,6 @@ fn open_inner(
             )
         }
     };
-    check_doc(&graph)?;
-    let output = graph
-        .outputs
-        .first()
-        .map(|o| o.id)
-        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
     let original = db
         .read(|c| versions::original(c, item_id))?
         .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
@@ -2748,9 +3489,52 @@ fn open_inner(
         message: format!("元の形式（{}）を読めません", original.ext),
         issues: Vec::new(),
     })?;
+    let layout = env.library.layout();
+    let original_path = layout.content_path(&original.hash, &original.ext);
+
+    // 未編集（版 0・下書きなし・レシピなし）の PSD / 1 コマ Aseprite をレイヤー展開する（M22 段 3。初回 dirty = false）
+    let mut layers_unfolded = false;
+    let mut layer_import_warnings: Vec<LayerImportWarning> = Vec::new();
+    if fresh_doc
+        && head.kind == MediaKind::Image
+        && recipe.is_none()
+        && !req.flatten_layers
+        && matches!(format, "psd" | "aseprite")
+    {
+        let limits = runtime.preview(|e| e.limits().clone());
+        let open_codecs = env.engine.codecs();
+        let shape_lease = source::admit_shape_work(
+            &runtime,
+            &open_codecs,
+            &original_path,
+            format,
+            "レイヤー構造を読む",
+        )?;
+        let unfolded = layers::import::unfold_initial_layers(&original_path, format, &limits);
+        drop(shape_lease);
+        if let Some(unfolded) = unfolded? {
+            graph = unfolded.graph;
+            layer_import_warnings = unfolded.warnings;
+            layers_unfolded = true;
+        }
+    } else if graph
+        .inputs
+        .iter()
+        .any(|s| s.role == DocRole::Primary && s.decode.layer.is_some())
+    {
+        layers_unfolded = true;
+    }
+
+    check_doc(&graph)?;
+    let output = graph
+        .outputs
+        .first()
+        .map(|o| o.id)
+        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
     let opts = graph
         .inputs
-        .first()
+        .iter()
+        .find(|s| s.role == DocRole::Primary)
         .map(|slot| slot.decode.clone())
         .unwrap_or_default();
     // 試聴の置き場が持つ作業用のファイルは、同じ元（エディタと同じ鍵）なら開き終えるまで握って使い回す。違う元のものは
@@ -2771,12 +3555,36 @@ fn open_inner(
     }
     let options_digest = anchors::options_digest(&opts)?;
     let anchor = db.read(|c| anchors::find(c, &original.hash, &options_digest))?;
+    // すべての主入力スロット（複数 Primary / DecodeOptions::layer 対応。M22 段 3）を重複排除して解決する
+    let mut primary_parts: Vec<OpenPrimaryPart> = Vec::new();
+    let mut seen_primary = std::collections::BTreeSet::new();
+    for slot in &graph.inputs {
+        if slot.role != DocRole::Primary {
+            continue;
+        }
+        let opt_digest = anchors::options_digest(&slot.decode)?;
+        if !seen_primary.insert(opt_digest) {
+            continue;
+        }
+        let p_anchor = if opt_digest == options_digest {
+            anchor.clone()
+        } else {
+            db.read(|c| anchors::find(c, &original.hash, &opt_digest))?
+        };
+        primary_parts.push(OpenPrimaryPart {
+            opts: slot.decode.clone(),
+            options_digest: opt_digest,
+            anchor: p_anchor.map(|a| {
+                let path = layout.content_path(&a.hash, &a.ext);
+                (a, path)
+            }),
+        });
+    }
     let facts = if head.kind == MediaKind::Audio {
         db.read(|c| Ok(audio::source::read_facts_stamp(c, &original.hash)?))?
     } else {
         None
     };
-    let layout = env.library.layout();
     // 既存の保存版・下書きに含まれる固定素材（InputRole::Fixed）をすべて解決しておく（M20 段 7）
     let mut fixed_parts: Vec<OpenFixedPart> = Vec::new();
     let mut seen_fixed = std::collections::BTreeSet::new();
@@ -2799,6 +3607,11 @@ fn open_inner(
                     let path = layout.content_path(&a.hash, &a.ext);
                     (a, path)
                 });
+            // 下書き再開時、`edit_draft_blobs` のみから参照される PNG ブロブ（結合・平坦化で生成された
+            // 一時固定ブロブ等）を識別し、再開後の削除→Undo→保存でも再登録・即時下書き保護が効くようにする。
+            let ephemeral = info.opened
+                && fmt == "png"
+                && db.read(|c| is_draft_only_blob(c, blob_id, &hash.0))?;
             fixed_parts.push(OpenFixedPart {
                 source: hash,
                 blob_id,
@@ -2807,6 +3620,7 @@ fn open_inner(
                 opts: slot.decode.clone(),
                 options_digest: opt_digest,
                 anchor: f_anchor,
+                ephemeral,
             });
         }
     }
@@ -2823,6 +3637,10 @@ fn open_inner(
     let editor = Arc::new(Editor {
         id: session_id(),
         item_id,
+        original_path: original_path.clone(),
+        original_format: format,
+        original_hash: Digest(original.hash),
+        library: env.library.clone(),
         runtime: runtime.clone(),
         codecs: codecs.clone(),
         reservation: env.engine.reservation(),
@@ -2831,6 +3649,8 @@ fn open_inner(
         compare_latest: Latest::new(),
         selection_latest: Latest::new(),
         mask_latest: Latest::new(),
+        layer_thumb_latest: Latest::new(),
+        psd_export_cancel: Mutex::new(None),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
@@ -2867,7 +3687,7 @@ fn open_inner(
             graph,
             base,
             output,
-            original_path: layout.content_path(&original.hash, &original.ext),
+            original_path,
             source: Digest(original.hash),
             format,
             opts,
@@ -2876,6 +3696,8 @@ fn open_inner(
                 let path = layout.content_path(&a.hash, &a.ext);
                 (a, path)
             }),
+            primary_inputs: primary_parts,
+            layers_unfolded,
             pixel_art,
             from_draft: info.opened,
             fresh_image_doc: fresh_doc && head.kind == MediaKind::Image,
@@ -2899,6 +3721,8 @@ fn open_inner(
             draft: info,
             outcome,
             recipe: recipe.map(|(sample, _)| sample),
+            layers_unfolded,
+            layer_import_warnings,
         }),
         Err(err) => {
             if let Some(e) = env.engine.take_editor(Some(&editor.id)) {
@@ -2909,6 +3733,13 @@ fn open_inner(
             Err(err)
         }
     }
+}
+
+/// 開くときに読み込む主入力 1 件分（複数 `Primary` スロット対応。M22 段 3）。
+struct OpenPrimaryPart {
+    opts: DecodeOptions,
+    options_digest: [u8; 32],
+    anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
 }
 
 /// 開くのに読んだもの。
@@ -2923,6 +3754,10 @@ struct OpenParts {
     /// 読み方の設定のダイジェスト（`anchors::options_digest`。保存に貸す入力の鍵）。
     options_digest: [u8; 32],
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
+    /// 文書内のユニークな主入力スロット一覧（M22 段 3）。
+    primary_inputs: Vec<OpenPrimaryPart>,
+    /// PSD / 1 コマ Aseprite をレイヤー展開した文書か。
+    layers_unfolded: bool,
     pixel_art: bool,
     from_draft: bool,
     /// 未編集の元画像から新規に開く文書（M20 段 6：既定の作業色空間を割り当てる）。
@@ -2948,6 +3783,28 @@ struct OpenFixedPart {
     opts: DecodeOptions,
     options_digest: [u8; 32],
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
+    /// 下書き再開時点で `edit_draft_blobs` 専有の一時固定 PNG ブロブか。
+    ephemeral: bool,
+}
+
+/// ブロブが `edit_draft_blobs` 以外の永続・ジョブ参照元（`items`・`item_versions`・`item_version_inputs`・
+/// `edit_anchors`・`edit_job_blobs`）を 1 件も持たないか判定する。
+fn is_draft_only_blob(
+    conn: &rusqlite::Connection,
+    blob_id: i64,
+    hash: &[u8; 32],
+) -> crate::Result<bool> {
+    let other_refs: i64 = conn.query_row(
+        "SELECT
+            (SELECT EXISTS(SELECT 1 FROM items WHERE hash = ?1))
+          + (SELECT EXISTS(SELECT 1 FROM item_versions WHERE file_blob_id = ?2))
+          + (SELECT EXISTS(SELECT 1 FROM item_version_inputs WHERE blob_id = ?2))
+          + (SELECT EXISTS(SELECT 1 FROM edit_anchors WHERE blob_id = ?2))
+          + (SELECT EXISTS(SELECT 1 FROM edit_job_blobs WHERE blob_id = ?2))",
+        rusqlite::params![hash.as_slice(), blob_id],
+        |r| r.get(0),
+    )?;
+    Ok(other_refs == 0)
 }
 
 /// 元を読み、状態を作って最初の表示を描く。
@@ -2959,7 +3816,95 @@ fn finish_open(
     let runtime = &editor.runtime;
     let limits = runtime.preview(|e| e.limits().clone());
     let started = Instant::now();
-    let mut read = read_input(editor, &parts, &limits)?;
+    let mut primary_pool: BTreeMap<[u8; 32], LoadedPrimary> = BTreeMap::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut audio_info: Option<audio::source::InputInfo> = None;
+    let mut first_primary_value: Option<kura_engine::Value> = None;
+
+    let single_standard = parts.audio
+        || (parts.primary_inputs.len() == 1 && parts.primary_inputs[0].opts.layer.is_none());
+    if single_standard {
+        let read = read_input(editor, &parts, &limits)?;
+        warnings.extend(read.warnings);
+        audio_info = read.audio;
+        let sh = read.input.value.shape();
+        first_primary_value = Some(read.input.value.clone());
+        let key = parts
+            .primary_inputs
+            .first()
+            .map_or(parts.options_digest, |p| p.options_digest);
+        primary_pool.insert(
+            key,
+            LoadedPrimary {
+                input: read.input,
+                shape: sh,
+            },
+        );
+    } else {
+        // 複数 Primary（展開レイヤー群）：アンカーなし分を 1 パス一括デコード、アンカーあり分は個別アンカー読み
+        let mut batch_parts: Vec<&OpenPrimaryPart> = Vec::new();
+        for pp in &parts.primary_inputs {
+            if pp.anchor.is_some() {
+                let p_read = source::read(&source::SourceCx {
+                    runtime,
+                    codecs: &editor.codecs,
+                    original: &parts.original_path,
+                    source: parts.source,
+                    format: parts.format,
+                    opts: &pp.opts,
+                    anchor: pp.anchor.clone(),
+                    limits: &limits,
+                    mon: editor.cancel.as_ref(),
+                    shape: None,
+                    check_whole: false,
+                })?;
+                warnings.extend(p_read.warnings);
+                let sh = p_read.value.shape();
+                if first_primary_value.is_none() {
+                    first_primary_value = Some(p_read.value.clone());
+                }
+                let p_input =
+                    FingerprintedInput::decoded(p_read.value, parts.source, &p_read.decoded);
+                primary_pool.insert(
+                    pp.options_digest,
+                    LoadedPrimary {
+                        input: p_input,
+                        shape: sh,
+                    },
+                );
+            } else {
+                batch_parts.push(pp);
+            }
+        }
+        if !batch_parts.is_empty() {
+            let opts_list: Vec<DecodeOptions> =
+                batch_parts.iter().map(|p| p.opts.clone()).collect();
+            let decoded_batch = source::read_batch(
+                runtime,
+                &editor.codecs,
+                &parts.original_path,
+                parts.format,
+                &opts_list,
+                &limits,
+                editor.cancel.as_ref(),
+            )?;
+            for (pp, (val, stamp)) in batch_parts.into_iter().zip(decoded_batch) {
+                let sh = val.shape();
+                if first_primary_value.is_none() {
+                    first_primary_value = Some(val.clone());
+                }
+                let p_input = FingerprintedInput::decoded(val, parts.source, &stamp);
+                primary_pool.insert(
+                    pp.options_digest,
+                    LoadedPrimary {
+                        input: p_input,
+                        shape: sh,
+                    },
+                );
+            }
+        }
+    }
+
     let mut fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed> = BTreeMap::new();
     for fp in &parts.fixed_inputs {
         let f_read = source::read(&source::SourceCx {
@@ -2975,7 +3920,7 @@ fn finish_open(
             shape: None,
             check_whole: false,
         })?;
-        read.warnings.extend(f_read.warnings);
+        warnings.extend(f_read.warnings);
         let f_shape = f_read.value.shape();
         let f_input = FingerprintedInput::decoded(f_read.value, fp.source, &f_read.decoded);
         fixed_pool.insert(
@@ -2990,7 +3935,10 @@ fn finish_open(
     }
     let mut graph = parts.graph.clone();
     let default_wcs = kura_engine::imaging::color::default_working_color_space(
-        std::iter::once(&read.input.value).chain(fixed_pool.values().map(|f| &f.input.value)),
+        primary_pool
+            .values()
+            .map(|p| &p.input.value)
+            .chain(fixed_pool.values().map(|f| &f.input.value)),
     );
     if parts.fresh_image_doc && graph.working_color_space.is_none() {
         graph.working_color_space = Some(default_wcs);
@@ -2999,19 +3947,25 @@ fn finish_open(
     let explicit_color_space = !parts.fresh_image_doc
         && graph.working_color_space == Some(WorkingColorSpace::Srgb)
         && default_wcs == WorkingColorSpace::DisplayP3;
-    let shape = read.input.value.shape();
-    let source_info = source_info(&shape, read.input.value.clone(), read.audio.as_ref());
-    let input = read.input;
-    let audio_info = read.audio;
-    let mut inputs = BTreeMap::from([(InputId(0), input)]);
-    let mut shapes = BTreeMap::from([(InputId(0), shape)]);
+    let mut inputs = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
     for slot in &graph.inputs {
-        if let DocRole::Fixed { hash } = slot.role {
-            let opt_digest = anchors::options_digest(&slot.decode)?;
-            if let Some(loaded) = fixed_pool.get(&(hash, opt_digest)) {
-                inputs.insert(slot.id, loaded.input.clone());
-                shapes.insert(slot.id, loaded.shape);
+        match slot.role {
+            DocRole::Primary => {
+                let opt_digest = anchors::options_digest(&slot.decode)?;
+                if let Some(loaded) = primary_pool.get(&opt_digest) {
+                    inputs.insert(slot.id, loaded.input.clone());
+                    shapes.insert(slot.id, loaded.shape);
+                }
             }
+            DocRole::Fixed { hash } => {
+                let opt_digest = anchors::options_digest(&slot.decode)?;
+                if let Some(loaded) = fixed_pool.get(&(hash, opt_digest)) {
+                    inputs.insert(slot.id, loaded.input.clone());
+                    shapes.insert(slot.id, loaded.shape);
+                }
+            }
+            DocRole::Selection => {}
         }
     }
     let (session, plan) = runtime.preview(|e| {
@@ -3029,6 +3983,21 @@ fn finish_open(
             })?;
         Ok::<_, EditorError>((session, plan))
     })?;
+    let source_info = if parts.layers_unfolded || parts.primary_inputs.len() > 1 {
+        let canvas_shape = plan
+            .output_shapes()
+            .into_iter()
+            .find(|(id, _)| *id == parts.output)
+            .map(|(_, s)| s)
+            .or_else(|| shapes.values().next().copied())
+            .ok_or_else(|| EditorError::Failed("文書の出力形がありません".into()))?;
+        source_info_from_shape(&canvas_shape)
+    } else {
+        let v = first_primary_value
+            .ok_or_else(|| EditorError::Failed("主入力の値がありません".into()))?;
+        let sh = v.shape();
+        source_info(&sh, v, audio_info.as_ref())
+    };
     let rev = session.rev();
     let reported = (session.current().clone(), rev);
     let audio_state = audio_info.map(|info| {
@@ -3056,8 +4025,8 @@ fn finish_open(
     }
     let budget = runtime.budget();
     let mut cache = NodeCache::new(0);
-    if let Some(v) = inputs.get(&InputId(0)) {
-        cache.register_external(&v.value);
+    for loaded in primary_pool.values() {
+        cache.register_external(&loaded.input.value);
     }
     for loaded in fixed_pool.values() {
         cache.register_external(&loaded.input.value);
@@ -3078,11 +4047,24 @@ fn finish_open(
             });
         }
     };
+    let mut ephemeral_fixed_blobs = BTreeMap::new();
+    for fp in &parts.fixed_inputs {
+        if fp.ephemeral {
+            ephemeral_fixed_blobs.insert(
+                fp.source,
+                EphemeralBlobOrigin {
+                    created_in_session: false,
+                },
+            );
+        }
+    }
     let mut st = State {
         session,
         inputs,
         shapes,
+        primary_pool,
         fixed_pool,
+        ephemeral_fixed_blobs,
         cache,
         lease,
         output: parts.output,
@@ -3134,7 +4116,7 @@ fn finish_open(
             rejected: None,
             doc: full,
             view,
-            notices: read.warnings,
+            notices: warnings,
             selection,
         },
     ))
@@ -3347,6 +4329,52 @@ fn read_work(
     audio::source::work_input(opened, parts.source).map(|o| WorkRead::Opened(Box::new(o)))
 }
 
+/// 展開済み多レイヤー文書の出力形からキャンバス基準の `SourceInfo` を組む（M22 段 3）。
+fn source_info_from_shape(shape: &Shape) -> SourceInfo {
+    let (width, height) = shape_size(shape);
+    let fmt_str = |fmt: kura_engine::value::PixelFormat| -> String {
+        use kura_engine::value::PixelFormat::*;
+        match fmt {
+            Gray8 => "gray8",
+            GrayA8 => "grayA8",
+            Rgb8 => "rgb8",
+            Rgba8 => "rgba8",
+            Gray16 => "gray16",
+            GrayA16 => "grayA16",
+            Rgb16 => "rgb16",
+            Rgba16 => "rgba16",
+            Indexed8 => "indexed8",
+        }
+        .to_string()
+    };
+    match *shape {
+        Shape::Image { fmt, .. } => SourceInfo {
+            kind: "image",
+            width,
+            height,
+            frames: None,
+            format: Some(fmt_str(fmt)),
+            audio: None,
+        },
+        Shape::Frames { count, fmt, .. } => SourceInfo {
+            kind: "frames",
+            width,
+            height,
+            frames: Some(count.max()),
+            format: Some(fmt_str(fmt)),
+            audio: None,
+        },
+        Shape::Audio { .. } => SourceInfo {
+            kind: "audio",
+            width: 0,
+            height: 0,
+            frames: None,
+            format: None,
+            audio: None,
+        },
+    }
+}
+
 /// 元の形の要約。
 fn source_info(
     shape: &Shape,
@@ -3475,6 +4503,7 @@ mod fixed_budget_tests {
             &OpenRequest {
                 item_id: a,
                 from_draft: false,
+                flatten_layers: false,
                 viewport: vp,
             },
         )

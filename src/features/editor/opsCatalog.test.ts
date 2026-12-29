@@ -16,6 +16,7 @@ import {
   changesGeometry,
   controlFor,
   defaultParams,
+  enumLabel,
   hasLaterPaint,
   initialValue,
   isParamVisible,
@@ -254,6 +255,27 @@ describe('足す操作', () => {
     expect(ids).not.toContain('image.blank');
     expect(ids).not.toContain('layer.blend');
     expect(ids).not.toContain('color.convert');
+    // M22 段 1：layer.blend は v2（migrated=[1]・20 モード・composite 3 種）でカタログに載り、全列挙に日本語ラベルがある
+    const blend = spec('layer.blend');
+    expect(blend.version).toBe(2);
+    expect(blend.migrated).toEqual([1]);
+    const modeParam = blend.schema.params.find((p) => p.key === 'mode');
+    expect(modeParam?.kind.type).toBe('enum');
+    if (modeParam?.kind.type === 'enum') {
+      expect(modeParam.kind.values).toHaveLength(20);
+      for (const v of modeParam.kind.values) {
+        expect(enumLabel('layer.blend', 'mode', v)).not.toBe(v);
+      }
+    }
+    const compParam = blend.schema.params.find((p) => p.key === 'composite');
+    expect(compParam?.advanced).toBe(true);
+    expect(compParam?.kind.type).toBe('enum');
+    if (compParam?.kind.type === 'enum') {
+      expect(compParam.kind.values).toEqual(['over', 'atop', 'mix']);
+      for (const v of compParam.kind.values) {
+        expect(enumLabel('layer.blend', 'composite', v)).not.toBe(v);
+      }
+    }
     expect(ids).not.toContain('mask.shape');
     expect(ids).not.toContain('mask.paint');
     expect(ids).not.toContain('mask.combine');

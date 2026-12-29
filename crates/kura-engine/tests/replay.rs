@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use kura_engine::NoMonitor;
 use kura_engine::digest::canonical;
-use kura_engine::doc::{Graph, InputId, NodeId};
+use kura_engine::doc::{Graph, InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
 use kura_engine::ops::util::GridParam;
 use kura_engine::recipe::{
     Binding, Facts, RangePart, Recipe, RecipeKind, SettingKey, Source, TimeAnchor,
@@ -309,6 +309,60 @@ fn examples() -> Vec<(&'static str, bool, Graph, Vec<InputGen>)> {
                     ),
                     ..MetaGen::default()
                 },
+            }],
+        ),
+        // スキーマ 5（非描画 `NodeMeta`・`layer.blend` v2 の新モードと `composite` を持つ文書）で凍結する見本（M22 段 1）
+        (
+            "schema5-layer-blend-v2-meta",
+            true,
+            {
+                let mut g = Graph::new_single();
+                g.nodes.push(Node {
+                    id: NodeId(1),
+                    op: "image.blank".into(),
+                    v: 1,
+                    params: json!({
+                        "width": 24,
+                        "height": 20,
+                        "format": "rgba8",
+                        "color": [210, 140, 80, 220]
+                    }),
+                    inputs: Vec::new(),
+                    seed: 1,
+                    enabled: true,
+                    meta: None,
+                });
+                g.nodes.push(Node {
+                    id: NodeId(2),
+                    op: "layer.blend".into(),
+                    v: 2,
+                    params: json!({
+                        "mode": "multiply",
+                        "composite": "atop",
+                        "opacity": 0.75,
+                        "offset": { "x": 4, "y": 2 }
+                    }),
+                    inputs: vec![
+                        PortRef::Input { id: InputId(0) },
+                        PortRef::Node { id: NodeId(1) },
+                    ],
+                    seed: 2,
+                    enabled: true,
+                    meta: Some(NodeMeta {
+                        name: Some("影のせ".into()),
+                        locked: true,
+                        role: Some(LayerRole::Pixel),
+                    }),
+                });
+                g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+                g.next_id = 3;
+                g
+            },
+            vec![InputGen::Noise {
+                w: 32,
+                h: 24,
+                fmt: PixelFormat::Rgba8,
+                seed: 31,
             }],
         ),
     ]

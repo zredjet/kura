@@ -85,11 +85,11 @@ function asPlainUnit(index: number, id: number): BackboneUnit {
   };
 }
 
-/** `layer.blend` の引数が `mode == "normal"` かつ `offset == (0, 0)`（マスク付き調整ダイヤモンド条件）か。 */
-function isNormalZeroOffsetBlend(params: JsonValue | undefined): boolean {
+/** `layer.blend` の引数が `composite == "over"` かつ `offset == (0, 0)`（調整レイヤー／マスク付き調整条件）か。 */
+function isZeroOffsetOverBlend(params: JsonValue | undefined): boolean {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return true;
   const obj = params as Record<string, JsonValue>;
-  if (obj.mode !== undefined && obj.mode !== 'normal') return false;
+  if (obj.composite !== undefined && obj.composite !== 'over') return false;
   const off = obj.offset;
   if (off && typeof off === 'object' && !Array.isArray(off)) {
     const o = off as Record<string, JsonValue>;
@@ -116,8 +116,15 @@ function extractBackboneChain(doc: GraphDocLike): { source: PortRef; chain: numb
     }
     if (seen.has(cur.id)) return null;
     const node: GraphNodeLike | undefined = doc.nodes[cur.id];
-    const in0: PortRef | undefined = node?.inputs?.[0];
-    if (!node || !in0) return null;
+    if (!node) return null;
+    const in0: PortRef | undefined = node.inputs?.[0];
+    if (!in0) {
+      if (node.op === 'image.blank' && (!node.inputs || node.inputs.length === 0)) {
+        chain.reverse();
+        return { source: { from: 'node', id: cur.id }, chain };
+      }
+      return null;
+    }
     seen.add(cur.id);
     chain.push(cur.id);
     cur = in0;
@@ -255,18 +262,25 @@ export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
       return { maskPortNodeId: maskRef.id, refineId };
     };
 
-    if (rep.op === 'layer.blend' && repInputs.length >= 3 && isNormalZeroOffsetBlend(rep.params)) {
+    if (rep.op === 'layer.blend' && repInputs.length >= 2 && isZeroOffsetOverBlend(rep.params)) {
       const topRef = repInputs[1];
-      const maskRef = repInputs[2];
+      const hasMask = repInputs.length >= 3;
+      const maskRef = hasMask ? repInputs[2] : undefined;
       if (topRef?.from === 'node' && privateSet.has(topRef.id)) {
         const opNode = doc.nodes[topRef.id];
+        const isAdjustOrFilter =
+          opNode !== undefined &&
+          (opNode.op.startsWith('adjust.') || opNode.op.startsWith('filter.'));
         if (
           opNode &&
           (opNode.inputs?.length ?? 0) === 1 &&
           samePort(opNode.inputs?.[0], prev) &&
-          (consumers.get(topRef.id) ?? 0) === 1
+          (consumers.get(topRef.id) ?? 0) === 1 &&
+          (hasMask || isAdjustOrFilter)
         ) {
-          const { maskPortNodeId, refineId } = findTrailingRefine(maskRef);
+          const { maskPortNodeId, refineId } = hasMask
+            ? findTrailingRefine(maskRef)
+            : { maskPortNodeId: null, refineId: null };
           units.push({
             index: idx,
             repId,
@@ -276,7 +290,7 @@ export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
             maskPortNodeId,
             refineId,
             memberIds,
-            hasMask: true,
+            hasMask,
           });
           continue;
         }

@@ -859,6 +859,34 @@ impl ExportHandler {
                     state: one.state,
                     cursor: one.cursor,
                 };
+                if format == "psd" {
+                    let staged = match crate::edit::export_psd::export_item_to_psd_staged(
+                        self.engine.as_ref(),
+                        &unit,
+                        one.item_id,
+                        false,
+                    )? {
+                        Flow::Go(w) => w,
+                        Flow::Stop(end) => {
+                            return Ok(Done {
+                                stopped: Some(end),
+                                ..Done::default()
+                            });
+                        }
+                    };
+                    let (hash, size, ext) = (staged.out_hash(), staged.out_size(), "psd");
+                    let name = rule_name(&one.options.name, &parts, ext);
+                    let placed = place_recorded(&place(hash, size), staged.part(), &name);
+                    drop(staged);
+                    let (name, replaced) = placed?;
+                    record_output(library, one.item_id, &row, hash, ext, size)?;
+                    return Ok(Done {
+                        name,
+                        converted: true,
+                        replaced,
+                        ..Done::default()
+                    });
+                }
                 let written = match render_converted(
                     self.engine.as_ref(),
                     &unit,

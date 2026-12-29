@@ -127,3 +127,17 @@ export function pickCreditsPath(
     filters: [{ name: filter.name, extensions: [filter.ext] }],
   });
 }
+
+/** レイヤー付き PSD を書き出す場所を選ぶ（名前の既定は `<defaultName>.psd`。M22 段 6）。キャンセルなら null。 */
+export function pickPsdSaveLocation(
+  title: string,
+  defaultName: string,
+  filterName: string,
+): Promise<string | null> {
+  return save({
+    title,
+    defaultPath: `${defaultName}.psd`,
+    canCreateDirectories: true,
+    filters: [{ name: filterName, extensions: ['psd'] }],
+  });
+}

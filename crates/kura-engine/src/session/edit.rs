@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use crate::digest::canonical_len_within;
 use crate::doc::{
     FormatChoice, Graph, InputId, InputRole, InputSlot, MAX_DOC_BYTES, MAX_USER_NODE_ID, NodeId,
-    OutputSpec, PortRef, SCHEMA, backbone_chain_refs, backbone_unit_refs,
+    NodeMeta, OutputSpec, PortRef, SCHEMA, backbone_chain_refs, backbone_unit_refs,
     check_exclusive_backbone_consumer, topo_dfs_indices,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
@@ -115,6 +115,7 @@ fn upgraded(reg: &Registry, node: &SNode) -> Result<Option<SNode>, EngineError> 
         node.inputs.clone(),
         node.seed,
         node.enabled,
+        node.meta.clone(),
         params,
     )
     .map(Some)
@@ -309,6 +310,8 @@ pub(crate) fn from_graph(
         .unwrap_or_default();
     let mut nodes = Vec::with_capacity(g.nodes.len());
     for (node, canon) in g.nodes.iter().zip(canonical) {
+        let meta = NodeMeta::normalize(node.meta.clone(), node.id)
+            .map_err(|issue| EngineError::Invalid(Issues::one(issue)))?;
         let params = SParams::build(reg.append_field(&node.op, node.v), canon)?;
         let built = SNode::new(
             node.id,
@@ -317,6 +320,7 @@ pub(crate) fn from_graph(
             Arc::from(node.inputs.as_slice()),
             node.seed,
             node.enabled,
+            meta,
             params,
         )?;
         let shared = old_nodes.get(&node.id).filter(|old| old.same(&built));
@@ -326,6 +330,67 @@ pub(crate) fn from_graph(
         });
     }
     sized(head, nodes)
+}
+
+/// `SParams` の複数項目 `(key, value)` を 1 回のクローン・1 回の `SParams::build`（$O(K)$）でまとめて置き換える
+/// 共通ヘルパー（`SetParam` と `SetMultiParams` で共有）。`fields` は非空であること。
+fn apply_param_fields(
+    reg: &Registry,
+    op: &str,
+    v: u16,
+    node: NodeId,
+    params: &SParams,
+    fields: &[(&str, &Value)],
+) -> Result<SParams, EngineError> {
+    match params {
+        SParams::Log {
+            shell, field, log, ..
+        } if !fields.iter().any(|(k, _)| *k == *field) => {
+            let mut shell = (**shell).clone();
+            if let Value::Object(map) = &mut shell {
+                for &(key, value) in fields {
+                    let (canon, _) = canonical(value, FIELD_DEPTH, Some(node))?;
+                    map.insert(key.to_string(), canon);
+                }
+            }
+            let shell_len = measure(&shell, PARAMS_DEPTH)?;
+            Ok(SParams::Log {
+                shell: Arc::new(shell),
+                shell_len,
+                field,
+                log: log.clone(),
+            })
+        }
+        SParams::Log { shell, field, .. } => {
+            let mut whole = (**shell).clone();
+            if let Value::Object(map) = &mut whole {
+                for &(key, value) in fields {
+                    let (canon, _) = canonical(value, FIELD_DEPTH, Some(node))?;
+                    map.insert(key.to_string(), canon);
+                }
+            }
+            SParams::build(Some(field), whole)
+        }
+        SParams::Plain { value: prev, .. } => {
+            let mut map = match prev.as_ref() {
+                Value::Null => Map::new(),
+                Value::Object(m) => m.clone(),
+                _ => {
+                    let first_key = fields.first().map_or("", |(k, _)| *k);
+                    return Err(bad_params(
+                        node,
+                        first_key,
+                        "引数がオブジェクトではないので、項目を替えられません",
+                    ));
+                }
+            };
+            for &(key, value) in fields {
+                let (canon, _) = canonical(value, FIELD_DEPTH, Some(node))?;
+                map.insert(key.to_string(), canon);
+            }
+            SParams::build(reg.append_field(op, v), Value::Object(map))
+        }
+    }
 }
 
 /// 手を確定した頭 `cur` に当てる。断ったら誤りを返す（`cur` は変えない）。
@@ -345,50 +410,76 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             let (i, found) = cur.find(*node).ok_or_else(|| missing(*node))?;
             let up = upgraded(reg, found)?;
             let old: &SNode = up.as_ref().unwrap_or(found);
-            let p = match &old.params {
-                SParams::Log {
-                    shell, field, log, ..
-                } if key != field => {
-                    let (canon, _) = canonical(value, FIELD_DEPTH, Some(*node))?;
-                    let mut shell = (**shell).clone();
-                    if let Value::Object(map) = &mut shell {
-                        map.insert(key.clone(), canon);
-                    }
-                    let shell_len = measure(&shell, PARAMS_DEPTH)?;
-                    SParams::Log {
-                        shell: Arc::new(shell),
-                        shell_len,
-                        field,
-                        log: log.clone(),
-                    }
-                }
-                SParams::Log { shell, field, .. } => {
-                    let (canon, _) = canonical(value, FIELD_DEPTH, Some(*node))?;
-                    let mut whole = (**shell).clone();
-                    if let Value::Object(map) = &mut whole {
-                        map.insert(key.clone(), canon);
-                    }
-                    SParams::build(Some(field), whole)?
-                }
-                SParams::Plain { value: prev, .. } => {
-                    let mut map = match prev.as_ref() {
-                        Value::Null => Map::new(),
-                        Value::Object(m) => m.clone(),
-                        _ => {
-                            return Err(bad_params(
-                                *node,
-                                key,
-                                "引数がオブジェクトではないので、項目を替えられません",
-                            ));
-                        }
-                    };
-                    let (canon, _) = canonical(value, FIELD_DEPTH, Some(*node))?;
-                    map.insert(key.clone(), canon);
-                    SParams::build(reg.append_field(&old.op, old.v), Value::Object(map))?
-                }
-            };
+            let p = apply_param_fields(
+                reg,
+                &old.op,
+                old.v,
+                *node,
+                &old.params,
+                &[(key.as_str(), value)],
+            )?;
             let new = old.with_params(p)?;
             replace_node(cur, i, new, Some(reg)).map(Outcome::of)
+        }
+        Edit::SetMultiParams { updates } => {
+            if updates.is_empty() {
+                return Ok(Outcome::of(cur.clone()));
+            }
+            let mut seen_keys: BTreeSet<(NodeId, &str)> = BTreeSet::new();
+            // 1 パス目：重複 `(node, key)` と全ノードの存在を検証しつつ、ノード添字ごとに変更キーを集約する
+            let mut per_node: BTreeMap<usize, Vec<(&str, &Value)>> = BTreeMap::new();
+            for u in updates {
+                if !seen_keys.insert((u.node, u.key.as_str())) {
+                    return Err(bad_params(
+                        u.node,
+                        &u.key,
+                        "同じノードの同じ引数が重複しています",
+                    ));
+                }
+                let (i, _) = cur.find(u.node).ok_or_else(|| missing(u.node))?;
+                per_node
+                    .entry(i)
+                    .or_default()
+                    .push((u.key.as_str(), &u.value));
+            }
+            // 2 パス目：対象ノードごとに 1 回だけ昇格・`Map` 適用・`SParams::build` を行う（$O(K)$）
+            let mut replacements: Vec<(usize, SNode)> = Vec::with_capacity(per_node.len());
+            for (i, fields) in per_node {
+                let found = &cur.nodes[i];
+                let up = upgraded(reg, found)?;
+                let base: &SNode = up.as_ref().unwrap_or(found);
+                let next_params =
+                    apply_param_fields(reg, &base.op, base.v, base.id, &base.params, &fields)?;
+                let new = base.with_params(next_params)?;
+                if !found.same(&new) {
+                    replacements.push((i, new));
+                }
+            }
+            if replacements.is_empty() {
+                return Ok(Outcome::of(cur.clone()));
+            }
+            let mut nodes = cur.nodes.to_vec();
+            let mut check_nodes = Vec::with_capacity(replacements.len());
+            for (i, new) in replacements {
+                let arc = Arc::new(new);
+                nodes[i] = arc.clone();
+                check_nodes.push(arc);
+            }
+            let snap = sized(cur.head.clone(), nodes)?;
+            for node in &check_nodes {
+                check_resolvable(reg, node)?;
+            }
+            Ok(Outcome::of(snap))
+        }
+        Edit::SetNodeMeta { node, meta } => {
+            let (i, found) = cur.find(*node).ok_or_else(|| missing(*node))?;
+            let normalized = NodeMeta::normalize(meta.clone(), *node)
+                .map_err(|issue| EngineError::Invalid(Issues::one(issue)))?;
+            if found.meta == normalized {
+                return Ok(Outcome::of(cur.clone()));
+            }
+            let new = found.with_meta(normalized)?;
+            replace_node(cur, i, new, None).map(Outcome::of)
         }
         Edit::AppendItems { node, field, items } => {
             let (i, found) = cur.find(*node).ok_or_else(|| missing(*node))?;
@@ -551,6 +642,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 Arc::from(new_inputs),
                 seed.unwrap_or(u64::from(id.0)),
                 true,
+                None,
                 p,
             )?;
             // 実装を消した古い版を指したら、今の版で足す
@@ -898,6 +990,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                     Arc::from(ins),
                     sn.seed.unwrap_or(u64::from(id.0)),
                     sn.enabled,
+                    None,
                     p,
                 )?;
                 let node = Arc::new(upgraded(reg, &built)?.unwrap_or(built));
@@ -1181,13 +1274,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                     used.insert(id);
                 }
             }
-            let kept: Vec<InputSlot> = cur
-                .head
-                .inputs
-                .iter()
-                .filter(|s| s.role == InputRole::Primary || used.contains(&s.id))
-                .cloned()
-                .collect();
+            let kept = crate::doc::retain_used_inputs(&cur.head.inputs, &used);
             if kept.len() == cur.head.inputs.len() {
                 return Ok(Outcome::of(cur.clone()));
             }

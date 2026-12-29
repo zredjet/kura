@@ -526,12 +526,6 @@ fn rebuild(
             .map_err(|e| CoreError::Invalid(format!("版 {k} の入力の記録を読めません: {e}")))?;
         let (path, blob_id) = match inp.role {
             InputRole::Primary => {
-                if id != InputId(0) || has_primary {
-                    return Err(CoreError::Invalid(format!(
-                        "版 {k} の主入力（Primary）の形が正しくありません"
-                    ))
-                    .into());
-                }
                 if rec.source.0 != original.hash {
                     return Err(CoreError::Invalid(format!(
                         "版 {k} の入力の元が、アイテムの元と違います"
@@ -590,7 +584,7 @@ fn rebuild(
     }
     if !has_primary {
         return Err(
-            CoreError::Invalid(format!("版 {k} に入力 0（Primary）の記録がありません")).into(),
+            CoreError::Invalid(format!("版 {k} に主入力（Primary）の記録がありません")).into(),
         );
     }
 
@@ -709,10 +703,15 @@ fn rebuild(
                 },
             };
             let mut spec = EstimateSpec::new(0).digests(true).output(OutputId(0), sink);
+            let mut file_groups: BTreeMap<PathBuf, u64> = BTreeMap::new();
             for (id, ms, how) in planned {
+                let path = how.path(&ms.original);
+                let next_g = file_groups.len() as u64;
+                let group = *file_groups.entry(path.to_path_buf()).or_insert(next_g);
                 spec = spec
                     .input(*id, how.source(&codecs))
-                    .input_len(*id, file_len(how.path(&ms.original)));
+                    .input_len(*id, file_len(path))
+                    .input_file_group(*id, group);
             }
             let (_estimate, lease) = go!(
                 ctx,

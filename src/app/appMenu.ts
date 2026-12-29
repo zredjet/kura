@@ -15,7 +15,7 @@ import {
 import { AUDIO_FACES, type AudioFace, useAudioStore } from '../features/editor/audio/audioStore';
 import { editorSelectAll } from '../features/editor/editorKeys';
 import { canSaveEditor, useEditorStore } from '../features/editor/editorStore';
-import { useImageStore } from '../features/editor/image/imageStore';
+import { isMultiFrameImage, useImageStore } from '../features/editor/image/imageStore';
 import { EDITOR_KINDS, type EditorKind } from '../features/editor/kindTraits';
 import {
   applyPixelArtToSelection,
@@ -344,12 +344,113 @@ export function pixelArtItemOptions(
   };
 }
 
+/** ファイルメニューの中身（ライブラリ：⇧⌘N 新規フォルダを含む）。 */
+export function libraryFileItems(run: RunMenuAction, save: SaveItems): MenuItems {
+  const t = ja.appMenu;
+  return [
+    keyItem(run, t.import, { key: 'o', code: 'KeyO', ...META }),
+    keyItem(run, t.newFolder, { key: 'n', code: 'KeyN', meta: true, shift: true }),
+    { text: t.newPlaylist, action: () => run({ kind: 'command', id: 'newPlaylist' }) },
+    { item: 'Separator' },
+    save.save,
+    save.saveAs,
+    { item: 'Separator' },
+    keyItem(run, t.export, { key: 'e', code: 'KeyE', meta: true, shift: true }),
+    { item: 'Separator' },
+    { item: 'CloseWindow', text: t.closeWindow },
+  ];
+}
+
+/**
+ * ファイルメニューの中身（1 枚画像エディタ開中。M22 段 6）：
+ * ⇧⌘N は「レイヤー › 新規画素レイヤー」へ動的切替するため「新しいフォルダ」を外して重複アクセラレータを防ぐ。
+ */
+export function imageEditorFileItems(run: RunMenuAction, save: SaveItems): MenuItems {
+  const t = ja.appMenu;
+  return [
+    keyItem(run, t.import, { key: 'o', code: 'KeyO', ...META }),
+    { text: t.newPlaylist, action: () => run({ kind: 'command', id: 'newPlaylist' }) },
+    { item: 'Separator' },
+    save.save,
+    save.saveAs,
+    { item: 'Separator' },
+    keyItem(run, t.export, { key: 'e', code: 'KeyE', meta: true, shift: true }),
+    { item: 'Separator' },
+    { item: 'CloseWindow', text: t.closeWindow },
+  ];
+}
+
+/** 項目メニューの中身（ライブラリ）。 */
+export function libraryItemsMenuItems(
+  run: RunMenuAction,
+  pixelArt: SubmenuOptions | Submenu,
+): MenuItems {
+  const t = ja.appMenu;
+  return [
+    keyItem(run, t.play, { key: 'Enter', code: 'Enter', ...META }),
+    keyItem(run, t.quickLook, { key: ' ', code: 'Space' }, 'Space'),
+    keyItem(run, t.editItem, { key: 'e', code: 'KeyE', ...META }),
+    keyItem(run, t.applyRecipe, { key: 'e', code: 'KeyE', meta: true, alt: true }),
+    keyItem(run, ja.asset.menuAudition, { key: 'l', code: 'KeyL' }, 'L'),
+    { item: 'Separator' },
+    keyItem(run, t.group, { key: 'g', code: 'KeyG', ...META }),
+    keyItem(run, t.ungroup, { key: 'g', code: 'KeyG', meta: true, shift: true }),
+    { item: 'Separator' },
+    {
+      text: t.rating,
+      items: [0, 1, 2, 3, 4, 5].map((n) =>
+        keyItem(
+          run,
+          n === 0 ? t.clearRating : t.stars(n),
+          { key: String(n), code: `Digit${n}` },
+          String(n),
+        ),
+      ),
+    },
+    pixelArt,
+    { item: 'Separator' },
+    keyItem(run, t.trash, { key: 'Backspace', code: 'Backspace', ...META }),
+  ];
+}
+
+/**
+ * レイヤーメニューの中身（1 枚画像エディタ開中。M22 段 6）：
+ * ライブラリの ⇧⌘N・⌘G・⇧⌘G 競合を解消し、レイヤー操作 5 種をネイティブメニューバーへ切り替える。
+ */
+export function imageLayerMenuItems(run: RunMenuAction): MenuItems {
+  const t = ja.appMenu;
+  return [
+    keyItem(run, t.newPixelLayer, { key: 'n', code: 'KeyN', meta: true, shift: true }),
+    keyItem(run, t.duplicateLayer, { key: 'j', code: 'KeyJ', ...META }),
+    { item: 'Separator' },
+    keyItem(run, t.groupLayers, { key: 'g', code: 'KeyG', ...META }),
+    keyItem(run, t.ungroupLayer, { key: 'g', code: 'KeyG', meta: true, shift: true }),
+    { item: 'Separator' },
+    keyItem(run, t.toggleClipLayer, { key: 'g', code: 'KeyG', meta: true, alt: true }),
+  ];
+}
+
+/** ネイティブメニューをレイヤー操作モードへ切り替えるべきか（1 枚画像エディタ開完了後のみ true。m3）。 */
+export function isImageLayerMenuActive(
+  editor: Pick<
+    ReturnType<typeof useEditorStore.getState>,
+    'phase' | 'kind' | 'source'
+  > = useEditorStore.getState(),
+  image: Pick<ReturnType<typeof useImageStore.getState>, 'view'> = useImageStore.getState(),
+): boolean {
+  return (
+    editor.phase === 'open' &&
+    editor.kind === 'image' &&
+    !isMultiFrameImage(image.view, editor.source)
+  );
+}
+
 /**
  * メニューバーの中身。Tauri の既定のメニューと同じ項目を日本語で並べ、Kura の操作を足す（design.md §6）。
  * - 「すべてを選択」は既定の項目（`selectAll:`）をやめて自前の項目にする（ADR-76）。「取り消す」「やり直す」も自前
  *   （M12。`historyItemOptions`）。
  * - Kura の操作は、そのキーを押したことにする（`run` の `key`）。キーの処理と同じ場所で、同じ条件で動く。
- * - 表示メニューは、画像エディタを開いている間だけ中身を差し替える（`viewMenu` を渡せばその Submenu を置く）。
+ * - 表示・ファイル・項目（レイヤー）メニューは、エディタを開いている間だけ中身を差し替える。
  */
 export function appMenuItems(
   run: RunMenuAction,
@@ -358,6 +459,8 @@ export function appMenuItems(
   history: HistoryItems = historyItemOptions(run),
   viewMenu?: Submenu,
   save: SaveItems = saveItemOptions(run),
+  fileMenu?: Submenu,
+  itemsMenu?: Submenu,
 ): MenuItems {
   const t = ja.appMenu;
   const app = ja.app.name;
@@ -381,21 +484,7 @@ export function appMenuItems(
         { item: 'Quit', text: t.quit(app) },
       ],
     },
-    {
-      text: t.file,
-      items: [
-        keyItem(run, t.import, { key: 'o', code: 'KeyO', ...META }),
-        keyItem(run, t.newFolder, { key: 'n', code: 'KeyN', meta: true, shift: true }),
-        { text: t.newPlaylist, action: () => run({ kind: 'command', id: 'newPlaylist' }) },
-        { item: 'Separator' },
-        save.save,
-        save.saveAs,
-        { item: 'Separator' },
-        keyItem(run, t.export, { key: 'e', code: 'KeyE', meta: true, shift: true }),
-        { item: 'Separator' },
-        { item: 'CloseWindow', text: t.closeWindow },
-      ],
-    },
+    fileMenu ?? { text: t.file, items: libraryFileItems(run, save) },
     {
       text: t.edit,
       items: [
@@ -418,34 +507,7 @@ export function appMenuItems(
       ],
     },
     viewMenu ?? { text: t.view, items: libraryViewItems(run, view) },
-    {
-      text: t.items,
-      items: [
-        keyItem(run, t.play, { key: 'Enter', code: 'Enter', ...META }),
-        keyItem(run, t.quickLook, { key: ' ', code: 'Space' }, 'Space'),
-        keyItem(run, t.editItem, { key: 'e', code: 'KeyE', ...META }),
-        keyItem(run, t.applyRecipe, { key: 'e', code: 'KeyE', meta: true, alt: true }),
-        keyItem(run, ja.asset.menuAudition, { key: 'l', code: 'KeyL' }, 'L'),
-        { item: 'Separator' },
-        keyItem(run, t.group, { key: 'g', code: 'KeyG', ...META }),
-        keyItem(run, t.ungroup, { key: 'g', code: 'KeyG', meta: true, shift: true }),
-        { item: 'Separator' },
-        {
-          text: t.rating,
-          items: [0, 1, 2, 3, 4, 5].map((n) =>
-            keyItem(
-              run,
-              n === 0 ? t.clearRating : t.stars(n),
-              { key: String(n), code: `Digit${n}` },
-              String(n),
-            ),
-          ),
-        },
-        pixelArt,
-        { item: 'Separator' },
-        keyItem(run, t.trash, { key: 'Backspace', code: 'Backspace', ...META }),
-      ],
-    },
+    itemsMenu ?? { text: t.items, items: libraryItemsMenuItems(run, pixelArt) },
     {
       text: t.go,
       items: [
@@ -645,8 +707,15 @@ async function toMenuObjects(items: MenuItems): Promise<MenuObject[]> {
       out.push(item);
     } else if ('item' in item) {
       out.push(await PredefinedMenuItem.new(item));
-    } else if (!('items' in item) && !('checked' in item) && !('icon' in item)) {
-      // 表示メニューの中身は、実体・区切りなどの既定の項目・ふつうの項目だけ
+    } else if ('items' in item) {
+      const sub = item as SubmenuOptions;
+      out.push(
+        await Submenu.new({
+          ...sub,
+          items: sub.items ? await toMenuObjects(sub.items) : [],
+        }),
+      );
+    } else if (!('checked' in item) && !('icon' in item)) {
       out.push(await MenuItem.new(item as MenuItemOptions));
     }
   }
@@ -756,15 +825,25 @@ export async function installAppMenu(): Promise<void> {
     useAudioStore.subscribe((now, before) => {
       if (now.face !== before.face) syncAudioFace?.(false);
     });
+    // ファイルメニューは「新しいフォルダ (⇧⌘N)」1 項目だけを remove / insert(1) で出し入れし、
+    // `save.save` / `save.saveAs` の親付け替えや重複アクセラレータの一瞬の発生すら防ぐ
+    const libraryFile = await toMenuObjects(libraryFileItems(run, save));
+    const newFolderItem = libraryFile[1];
+    const libraryItems = await toMenuObjects(libraryItemsMenuItems(run, pixelArt));
+    const imageLayerItems = await toMenuObjects(imageLayerMenuItems(run));
+    const fileMenu = await Submenu.new({ text: ja.appMenu.file, items: libraryFile });
     const viewMenu = await Submenu.new({ text: ja.appMenu.view, items: libraryView });
+    const itemsMenu = await Submenu.new({ text: ja.appMenu.items, items: libraryItems });
     const menu = await Menu.new({
-      items: appMenuItems(run, view, pixelArt, history, viewMenu, save),
+      items: appMenuItems(run, view, pixelArt, history, viewMenu, save, fileMenu, itemsMenu),
     });
     await menu.setAsAppMenu();
     const syncHistory = historySyncer(history);
     syncHistory();
-    // エディタを開いている間は表示メニューをその種類のものに差し替える（順に。開く・閉じるが続いても最後の状態になる）
+    // エディタを開いている間は表示・ファイル・項目（レイヤー）メニューを動的に差し替える
     let shownKind: EditorKind | null = null;
+    let shownLayerMenu = false;
+    let newFolderAttached = Boolean(newFolderItem);
     let swapping = Promise.resolve();
     const swapView = (kind: EditorKind | null) => {
       if (kind === shownKind) {
@@ -780,6 +859,42 @@ export async function installAppMenu(): Promise<void> {
         })
         .catch((error: unknown) => console.warn('表示のメニューを替えられませんでした', error));
     };
+    const swapLayerMenu = (active: boolean) => {
+      if (active === shownLayerMenu) {
+        return;
+      }
+      shownLayerMenu = active;
+      swapping = swapping
+        .then(async () => {
+          if (active) {
+            // 先にファイルメニューから ⇧⌘N を外してからレイヤーメニューへ ⇧⌘N・⌘G・⇧⌘G を移す
+            if (newFolderItem && newFolderAttached) {
+              await fileMenu.remove(newFolderItem);
+              newFolderAttached = false;
+            }
+            for (const item of await itemsMenu.items()) {
+              await itemsMenu.remove(item);
+            }
+            await itemsMenu.setText(ja.appMenu.layer);
+            await itemsMenu.append(imageLayerItems);
+          } else {
+            // 先にレイヤーメニューを外してから項目メニュー・ファイルメニューの ⇧⌘N を戻す
+            for (const item of await itemsMenu.items()) {
+              await itemsMenu.remove(item);
+            }
+            await itemsMenu.setText(ja.appMenu.items);
+            await itemsMenu.append(libraryItems);
+            if (newFolderItem && !newFolderAttached) {
+              await fileMenu.insert(newFolderItem, 1);
+              newFolderAttached = true;
+            }
+          }
+        })
+        .catch((error: unknown) => console.warn('レイヤーのメニューを替えられませんでした', error));
+    };
+    const syncLayerMenu = () => {
+      swapLayerMenu(isImageLayerMenuActive());
+    };
     /** 表示メニューに出す種類（閉じていればライブラリ）。 */
     const viewKind = (s: { phase: string; kind: EditorKind | null }) =>
       s.phase === 'closed' ? null : s.kind;
@@ -788,6 +903,9 @@ export async function installAppMenu(): Promise<void> {
     useEditorStore.subscribe((now, before) => {
       if (viewKind(now) !== viewKind(before)) {
         swapView(viewKind(now));
+      }
+      if (now.phase !== before.phase || now.kind !== before.kind || now.source !== before.source) {
+        syncLayerMenu();
       }
       // 見本で編集（レシピのモード）では別名で保存を出さず、保存はレシピを保存のシート（M14 段 7）
       const saveAsOk = (st: typeof now) => st.phase === 'open' && !st.recipe;
@@ -803,10 +921,13 @@ export async function installAppMenu(): Promise<void> {
         syncHistory();
       }
     });
-    // 画像エディタ：文書未編集でも選択範囲の履歴が変わったら「取り消す」「やり直す」を同期する（M21 段 5）
+    // 画像エディタ：選択範囲履歴同期・複数フレーム判定変化によるレイヤーメニュー同期
     useImageStore.subscribe((now, before) => {
       if (now.selection !== before.selection) {
         syncHistory();
+      }
+      if (now.view !== before.view) {
+        syncLayerMenu();
       }
     });
     // 入力欄に入った・出たら（入力欄の中は文字の取り消しなので押せる）

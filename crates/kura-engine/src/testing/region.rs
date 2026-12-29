@@ -541,6 +541,7 @@ pub fn random_edit(
                             inputs: vec![crate::doc::PortRef::Input { id: InputId(0) }],
                             seed: r.next_u64(),
                             enabled: true,
+                            meta: None,
                         },
                     );
                 }
@@ -719,6 +720,7 @@ fn push_dag_node(
         inputs,
         seed,
         enabled,
+        meta: None,
     });
     Some(id)
 }
@@ -1104,11 +1106,34 @@ pub fn random_dag(
                         y: below(r, u64::from(bh).max(1)) as i64 - 20,
                     },
                 };
+                let mode = [
+                    "normal",
+                    "darken",
+                    "multiply",
+                    "colorBurn",
+                    "linearBurn",
+                    "lighten",
+                    "screen",
+                    "colorDodge",
+                    "linearDodge",
+                    "overlay",
+                    "softLight",
+                    "hardLight",
+                    "difference",
+                    "exclusion",
+                    "subtract",
+                    "divide",
+                    "hue",
+                    "saturation",
+                    "color",
+                    "luminosity",
+                ][below(r, 20) as usize];
+                let composite = ["over", "atop", "mix"][below(r, 3) as usize];
                 push_dag_node(
                     &mut cand,
                     "layer.blend",
-                    1,
-                    json!({ "mode": "normal", "opacity": opacity, "offset": offset }),
+                    2,
+                    json!({ "mode": mode, "composite": composite, "opacity": opacity, "offset": offset }),
                     blend_inputs,
                     r.next_u64(),
                     enabled,
@@ -1155,7 +1180,7 @@ fn random_dag_edit_once(
         let mut next = g.clone();
         let node = next.nodes.get_mut(i)?;
         let kind: &'static str = match node.op.as_str() {
-            "layer.blend" => match below(r, 3) {
+            "layer.blend" => match below(r, 5) {
                 0 => {
                     let opacity = match below(r, 5) {
                         0 => 0.0,
@@ -1179,6 +1204,37 @@ fn random_dag_edit_once(
                     };
                     node.params["offset"] = json!(offset);
                     "blend_offset"
+                }
+                2 if node.v >= 2 => {
+                    let mode = [
+                        "normal",
+                        "darken",
+                        "multiply",
+                        "colorBurn",
+                        "linearBurn",
+                        "lighten",
+                        "screen",
+                        "colorDodge",
+                        "linearDodge",
+                        "overlay",
+                        "softLight",
+                        "hardLight",
+                        "difference",
+                        "exclusion",
+                        "subtract",
+                        "divide",
+                        "hue",
+                        "saturation",
+                        "color",
+                        "luminosity",
+                    ][below(r, 20) as usize];
+                    node.params["mode"] = json!(mode);
+                    "blend_mode"
+                }
+                3 if node.v >= 2 => {
+                    let composite = ["over", "atop", "mix"][below(r, 3) as usize];
+                    node.params["composite"] = json!(composite);
+                    "blend_composite"
                 }
                 _ => {
                     node.enabled = !node.enabled;
@@ -2608,6 +2664,7 @@ pub fn random_audio_edit_in(
                         inputs: vec![crate::doc::PortRef::Input { id: InputId(0) }],
                         seed: r.next_u64(),
                         enabled: true,
+                        meta: None,
                     },
                 );
                 relink(&mut next);

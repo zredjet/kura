@@ -18,6 +18,7 @@ import { EyedropperIcon } from '../../../components/icons/EyedropperIcon';
 import { HandIcon } from '../../../components/icons/HandIcon';
 import { LassoIcon } from '../../../components/icons/LassoIcon';
 import { MagicWandIcon } from '../../../components/icons/MagicWandIcon';
+import { MoveIcon } from '../../../components/icons/MoveIcon';
 import { PenIcon } from '../../../components/icons/PenIcon';
 import { PolygonLassoIcon } from '../../../components/icons/PolygonLassoIcon';
 import { SelectBrushIcon } from '../../../components/icons/SelectBrushIcon';
@@ -27,7 +28,13 @@ import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
-import { isMultiFrameImage, selectTool, syncStageFocus, useImageStore } from './imageStore';
+import {
+  canUseEraser,
+  isMultiFrameImage,
+  selectTool,
+  syncStageFocus,
+  useImageStore,
+} from './imageStore';
 import {
   type EditorTool,
   groupOfSelectionTool,
@@ -36,7 +43,6 @@ import {
   type SelectionToolGroup,
   useToolStore,
 } from './toolStore';
-import { formatCanBeTransparent } from './viewMath';
 
 const t = ja.editor;
 
@@ -49,6 +55,7 @@ const POPOVER_MIN_W = 214;
 const POPOVER_EST_H = 128;
 
 const TOOL_ICONS: Record<EditorTool, ReactNode> = {
+  move: <MoveIcon size={16} />,
   hand: <HandIcon size={16} />,
   crop: <CropIcon size={16} />,
   selectRect: <SelectRectIcon size={16} />,
@@ -70,6 +77,7 @@ type RailSlot =
   | { kind: 'sep'; id: string };
 
 const RAIL_SLOTS: readonly RailSlot[] = [
+  { kind: 'single', tool: 'move' },
   { kind: 'single', tool: 'hand' },
   { kind: 'single', tool: 'crop' },
   { kind: 'sep', id: 'sep-nav' },
@@ -95,24 +103,24 @@ function computeGroupPopoverPos(anchor: DOMRect): { left: number; top: number } 
 }
 
 /**
- * 左端の縦ガラスツールレール（M21 段 5 案 1C：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・9 枠）。
+ * 左端の縦ガラスツールレール（M21 段 5・M22 段 5 案 1C：幅 44px・角丸 `--radius-2xl`・余白 `--space-1`・10 枠・実高 390px）。
  *
  * - 3 つの選択組ボタン（図形・パス・色と筆）は直近の道具アイコン＋右下小三角を表示する。
  * - 未選択時クリック＝直近道具へ即切替、選択中再クリック／長押し 320ms／右クリック／キーボード
  *   （Space・Enter・↓・→）＝右隣にガラス組ポップオーバーを開く（`data-key-owner="true"` でキャンバスの Space 手のひらと非衝突）。
- * - 複数フレーム画像（`ValueKind::Frames`）では選択 3 組を無効化する。
+ * - 複数フレーム画像（`ValueKind::Frames`）では移動ツールと選択 3 組を無効化する。
  */
 export function ImageToolRail() {
   const open = useEditorStore((s) => s.phase === 'open');
   const source = useEditorStore((s) => s.source);
   const view = useImageStore((s) => s.view);
+  const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const temporary = useImageStore((s) => s.temporary);
   const tool = useToolStore((s) => s.tool);
   const selectionGroups = useToolStore((s) => s.selectionGroups);
 
   const shown = temporary ?? tool;
   const activeGroup = groupOfSelectionTool(shown);
-  const format = view?.format ?? null;
   const multiFrame = isMultiFrameImage(view, source);
 
   const [openGroup, setOpenGroup] = useState<SelectionToolGroup | null>(null);
@@ -290,15 +298,22 @@ export function ImageToolRail() {
           if (slot.kind === 'single') {
             const id = slot.tool;
             const label = t.withKey(t.toolNames[id], t.toolKeys[id]);
-            const unavailable =
-              id === 'eraser' && format !== null && !formatCanBeTransparent(format);
+            const eraserUnavailable = id === 'eraser' && !canUseEraser(view, selectedLayerId);
+            const moveUnavailable = id === 'move' && multiFrame;
+            const unavailable = eraserUnavailable || moveUnavailable;
+            const ariaLabel = moveUnavailable ? t.layers.moveDisabledLabel : label;
+            const title = eraserUnavailable
+              ? t.eraserUnavailable
+              : moveUnavailable
+                ? t.layers.framesMoveUnavailable
+                : label;
             return (
               <button
                 key={id}
                 type="button"
                 className={styles.railTool}
-                aria-label={label}
-                title={unavailable ? t.eraserUnavailable : label}
+                aria-label={ariaLabel}
+                title={title}
                 aria-pressed={shown === id}
                 disabled={!open || unavailable}
                 onClick={(e) => {

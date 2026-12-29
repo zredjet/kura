@@ -346,10 +346,133 @@ pub(super) fn read_multi_inputs<P>(
         &BTreeMap<InputId, Shape>,
     ) -> Result<Flow<P>>,
 ) -> Result<Flow<MultiRead<P>>> {
-    let mut planned: Vec<PlannedReading> = Vec::with_capacity(specs.len());
+    let mut planned_opt: Vec<Option<PlannedReading>> = (0..specs.len()).map(|_| None).collect();
     let mut shapes: BTreeMap<InputId, Shape> = BTreeMap::new();
-    // 1. 全入力の形を読む
-    for spec in specs {
+
+    // 1a. 同一ファイル×同一形式の `Any` 複数入力は `shapes_path_batch` で 1 パス一括取得する（M22 段 3）
+    let mut any_shape_groups: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
+    let mut rec_shape_groups: BTreeMap<(PathBuf, String, String), Vec<usize>> = BTreeMap::new();
+    for (idx, spec) in specs.iter().enumerate() {
+        match (&spec.recorded, &spec.anchor) {
+            (None, _) => {
+                any_shape_groups
+                    .entry((spec.original.clone(), spec.format.clone()))
+                    .or_default()
+                    .push(idx);
+            }
+            (Some(rec), None) => {
+                rec_shape_groups
+                    .entry((
+                        spec.original.clone(),
+                        rec.format.clone(),
+                        rec.decoded.codec.clone(),
+                    ))
+                    .or_default()
+                    .push(idx);
+            }
+            (Some(_), Some(_)) => {}
+        }
+    }
+    for ((path, format), indices) in any_shape_groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        let opts: Vec<DecodeOptions> = indices.iter().map(|&i| specs[i].opts.clone()).collect();
+        let platform = codecs
+            .decoders_for(&format)
+            .iter()
+            .any(|d| d.tier() == Tier::Platform);
+        let batch = while_decoding_at(
+            ctx,
+            platform,
+            0.1,
+            || 0.1,
+            || Ok(runtime.bulk(|_| codecs.shapes_path_batch(&path, &format, &opts, limits, mon))),
+        )?;
+        match batch {
+            Ok((batch_shapes, _)) => {
+                for (&idx, shape) in indices.iter().zip(batch_shapes) {
+                    shapes.insert(specs[idx].id, shape);
+                    planned_opt[idx] = Some(PlannedReading::Any {
+                        format: specs[idx].format.clone(),
+                        opts: specs[idx].opts.clone(),
+                    });
+                }
+            }
+            Err(e) => match trip_err(ctx, "元の大きさを読めません", e, false)? {
+                Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                Flow::Go(why) => {
+                    return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{why}"))));
+                }
+            },
+        }
+    }
+    for ((path, format, _codec_id), indices) in rec_shape_groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        let Some(first_rec) = specs[indices[0]].recorded.as_ref() else {
+            continue;
+        };
+        let decoder = match resolve_recorded_decoder(codecs, first_rec, cant, allow_platform, None)
+        {
+            Ok(d) => d,
+            Err(msg) => return Ok(Flow::Go(MultiRead::Unavailable(msg))),
+        };
+        let opts: Vec<DecodeOptions> = indices.iter().map(|&i| specs[i].opts.clone()).collect();
+        let platform = decoder.tier() == Tier::Platform;
+        let batch = while_decoding_at(
+            ctx,
+            platform,
+            0.1,
+            || 0.1,
+            || {
+                Ok(runtime.bulk(|_| {
+                    if opts.iter().any(|o| o.layer.is_some())
+                        && !decoder.supports_layer_decode(&format)
+                    {
+                        return Err(EngineError::Unsupported(format!(
+                            "デコーダ {} はレイヤー指定読み出しに対応していません",
+                            decoder.id()
+                        )));
+                    }
+                    let batch_shapes =
+                        decoder.shapes_file_batch(&path, &format, &opts, limits, mon)?;
+                    for sh in &batch_shapes {
+                        limits.check(sh).map_err(EngineError::Limit)?;
+                    }
+                    Ok(batch_shapes)
+                }))
+            },
+        )?;
+        match batch {
+            Ok(batch_shapes) => {
+                for (&idx, shape) in indices.iter().zip(batch_shapes) {
+                    let Some(rec) = specs[idx].recorded.clone() else {
+                        continue;
+                    };
+                    shapes.insert(specs[idx].id, shape);
+                    planned_opt[idx] = Some(PlannedReading::Recorded {
+                        fallback_from: None,
+                        decoder: decoder.clone(),
+                        rec,
+                    });
+                }
+            }
+            Err(e) => match trip_err(ctx, "元の大きさを読めません", e, false)? {
+                Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                Flow::Go(why) => {
+                    return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{why}"))));
+                }
+            },
+        }
+    }
+
+    // 1b. 残りの単独・アンカー入力の形を個別に読む
+    for (idx, spec) in specs.iter().enumerate() {
+        if planned_opt[idx].is_some() {
+            continue;
+        }
         let cx = ReadCx {
             ctx,
             runtime,
@@ -458,7 +581,11 @@ pub(super) fn read_multi_inputs<P>(
             }
         };
         shapes.insert(spec.id, shape);
-        planned.push(reading);
+        planned_opt[idx] = Some(reading);
+    }
+    let mut planned: Vec<PlannedReading> = Vec::with_capacity(specs.len());
+    for p in planned_opt {
+        planned.push(p.ok_or_else(|| CoreError::Invalid("入力の形が揃いませんでした".into()))?);
     }
 
     // 2. 全入力の形で計画と予算を作る
@@ -472,9 +599,150 @@ pub(super) fn read_multi_inputs<P>(
         Flow::Stop(end) => return Ok(Flow::Stop(end)),
     };
 
-    // 3. 全入力の値を読む
-    let mut decoded_inputs = Vec::with_capacity(specs.len());
-    for (spec, reading) in specs.iter().zip(planned) {
+    // 3a. 同一ファイルの複数 `Any` / `Recorded` 入力を 1 パス一括読み込みする（M22 段 3）
+    let mut decoded_slots: Vec<Option<DecodedMultiInput>> =
+        (0..specs.len()).map(|_| None).collect();
+    let mut any_val_groups: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
+    let mut rec_val_groups: BTreeMap<(PathBuf, String, String), Vec<usize>> = BTreeMap::new();
+    for (idx, (spec, reading)) in specs.iter().zip(&planned).enumerate() {
+        match reading {
+            PlannedReading::Any { format, .. } => {
+                any_val_groups
+                    .entry((spec.original.clone(), format.clone()))
+                    .or_default()
+                    .push(idx);
+            }
+            PlannedReading::Recorded { decoder, rec, .. } => {
+                rec_val_groups
+                    .entry((
+                        spec.original.clone(),
+                        rec.format.clone(),
+                        decoder.id().to_string(),
+                    ))
+                    .or_default()
+                    .push(idx);
+            }
+            PlannedReading::Anchor { .. } => {}
+        }
+    }
+    for ((path, format), indices) in any_val_groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        let opts: Vec<DecodeOptions> = indices.iter().map(|&i| specs[i].opts.clone()).collect();
+        let platform = codecs
+            .decoders_for(&format)
+            .iter()
+            .any(|d| d.tier() == Tier::Platform);
+        let batch = while_decoding(ctx, platform, || {
+            ctx.progress(0.15, "元を読んでいます");
+            match runtime.bulk(|_| codecs.decode_path_batch(&path, &format, &opts, limits, mon)) {
+                Ok(pairs) => Ok(Flow::Go(Ok(pairs))),
+                Err(e) => match trip_err(ctx, "元を読めません", e, false)? {
+                    Flow::Stop(end) => Ok(Flow::Stop(end)),
+                    Flow::Go(why) => Ok(Flow::Go(Err(why))),
+                },
+            }
+        })?;
+        match batch {
+            Flow::Stop(end) => return Ok(Flow::Stop(end)),
+            Flow::Go(Err(why)) => {
+                return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{why}"))));
+            }
+            Flow::Go(Ok(pairs)) => {
+                for (&idx, (value, decoded)) in indices.iter().zip(pairs) {
+                    decoded_slots[idx] = Some(DecodedMultiInput {
+                        value,
+                        decoded,
+                        anchor: AnchorUse::None,
+                    });
+                }
+            }
+        }
+    }
+    for ((path, format, codec_id), indices) in rec_val_groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        let opts: Vec<DecodeOptions> = indices.iter().map(|&i| specs[i].opts.clone()).collect();
+        let platform = codecs
+            .decoder_by_id(&codec_id)
+            .is_some_and(|d| d.tier() == Tier::Platform);
+        let batch = while_decoding(ctx, platform, || {
+            ctx.progress(0.15, "元を読んでいます");
+            match runtime.bulk(|_| {
+                codecs.decode_with_path_batch(&codec_id, &path, &format, &opts, limits, mon)
+            }) {
+                Ok(pairs) => Ok(Flow::Go(Ok(pairs))),
+                Err(e) => match trip_err(ctx, "元を読めません", e, false)? {
+                    Flow::Stop(end) => Ok(Flow::Stop(end)),
+                    Flow::Go(why) => Ok(Flow::Go(Err(why))),
+                },
+            }
+        })?;
+        match batch {
+            Flow::Stop(end) => return Ok(Flow::Stop(end)),
+            Flow::Go(Err(why)) => {
+                let any_fallback = indices.iter().any(|&i| {
+                    matches!(
+                        &planned[i],
+                        PlannedReading::Recorded {
+                            fallback_from: Some(_),
+                            ..
+                        }
+                    )
+                });
+                let suffix = if any_fallback {
+                    "（アンカーも使えません）"
+                } else {
+                    ""
+                };
+                return Ok(Flow::Go(MultiRead::Mismatch(format!(
+                    "{cant}：{why}{suffix}"
+                ))));
+            }
+            Flow::Go(Ok(pairs)) => {
+                for (&idx, (value, stamp)) in indices.iter().zip(pairs) {
+                    let PlannedReading::Recorded {
+                        fallback_from, rec, ..
+                    } = &planned[idx]
+                    else {
+                        continue;
+                    };
+                    if stamp.value_digest != rec.decoded.value_digest {
+                        let mismatch = kura_engine::error::Mismatch::SourceChanged {
+                            codec: codec_id.clone(),
+                            expected: rec.decoded.value_digest,
+                            got: stamp.value_digest,
+                        };
+                        let suffix = if fallback_from.is_some() {
+                            "（アンカーも使えません）"
+                        } else {
+                            ""
+                        };
+                        return Ok(Flow::Go(MultiRead::Mismatch(format!(
+                            "{cant}：{mismatch}{suffix}"
+                        ))));
+                    }
+                    let anchor = match fallback_from {
+                        Some(a) => AnchorUse::Fallback(a.clone()),
+                        None => AnchorUse::None,
+                    };
+                    decoded_slots[idx] = Some(DecodedMultiInput {
+                        value,
+                        decoded: rec.decoded.clone(),
+                        anchor,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3b. 残りの単独・アンカー入力の値を個別に読む
+    for (idx, (spec, reading)) in specs.iter().zip(planned).enumerate() {
+        if decoded_slots[idx].is_some() {
+            continue;
+        }
         let cx = ReadCx {
             ctx,
             runtime,
@@ -487,7 +755,7 @@ pub(super) fn read_multi_inputs<P>(
         match (read_value_only(&cx, &how)?, reading) {
             (Flow::Stop(end), _) => return Ok(Flow::Stop(end)),
             (Flow::Go(Ok((value, decoded))), PlannedReading::Anchor { anchor, .. }) => {
-                decoded_inputs.push(DecodedMultiInput {
+                decoded_slots[idx] = Some(DecodedMultiInput {
                     value,
                     decoded,
                     anchor: AnchorUse::Existing(anchor),
@@ -498,14 +766,14 @@ pub(super) fn read_multi_inputs<P>(
                     Some(a) => AnchorUse::Fallback(a),
                     None => AnchorUse::None,
                 };
-                decoded_inputs.push(DecodedMultiInput {
+                decoded_slots[idx] = Some(DecodedMultiInput {
                     value,
                     decoded,
                     anchor,
                 });
             }
             (Flow::Go(Ok((value, decoded))), PlannedReading::Any { .. }) => {
-                decoded_inputs.push(DecodedMultiInput {
+                decoded_slots[idx] = Some(DecodedMultiInput {
                     value,
                     decoded,
                     anchor: AnchorUse::None,
@@ -535,7 +803,7 @@ pub(super) fn read_multi_inputs<P>(
                                 "{cant}：元を読み直した大きさがアンカーと違います（アンカーも使えません：{why}）"
                             ))));
                         }
-                        decoded_inputs.push(DecodedMultiInput {
+                        decoded_slots[idx] = Some(DecodedMultiInput {
                             value,
                             decoded,
                             anchor: AnchorUse::Fallback(anchor),
@@ -562,6 +830,12 @@ pub(super) fn read_multi_inputs<P>(
                 return Ok(Flow::Go(MultiRead::Mismatch(format!("{cant}：{why}"))));
             }
         }
+    }
+    let mut decoded_inputs = Vec::with_capacity(specs.len());
+    for slot in decoded_slots {
+        decoded_inputs.push(
+            slot.ok_or_else(|| CoreError::Invalid("入力の読み込み結果が揃いませんでした".into()))?,
+        );
     }
     Ok(Flow::Go(MultiRead::Read {
         inputs: decoded_inputs,

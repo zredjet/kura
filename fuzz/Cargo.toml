@@ -252,3 +252,17 @@ path = "fuzz_targets/m21_args.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "m22_args"
+path = "fuzz_targets/m22_args.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "psd_layers"
+path = "fuzz_targets/psd_layers.rs"
+test = false
+doc = false
+bench = false
