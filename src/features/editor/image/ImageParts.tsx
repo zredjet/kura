@@ -32,6 +32,7 @@ import {
   isMultiFrameImage,
   setImageRightTab,
   startCompare,
+  startPerspective,
   stopCompare,
   useImageStore,
 } from './imageStore';
@@ -138,13 +139,22 @@ function CompareHoldButton({
 /** 上部中央の比較ホールドカプセル（［元 \］・［操作の前 ⇧\］。M21 案 1C で道具は左縦レールへ移設）。 */
 export function ImageTools() {
   const crop = useImageStore((s) => s.crop);
+  const freeTransform = useImageStore((s) => s.freeTransform);
+  const perspective = useImageStore((s) => s.perspective);
+  const liquifyStreaming = useImageStore((s) => s.liquifyStreaming);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const open = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
   const hasSelected = useEditorStore((s) => s.selected !== null && s.doc.nodes[s.selected] != null);
-  // C4: WB スポイト待機中は比較ボタンを無効化し、ノード入力比較と衝突させない
-  const compareBaseDisabled = !open || crop !== null || wbPick !== null;
+  // C4 / M24: 切り抜き・自由変形／ワープ・遠近の補正・ゆがみ中・WB スポイト待機中は比較ボタンを無効化する
+  const compareBaseDisabled =
+    !open ||
+    crop !== null ||
+    freeTransform !== null ||
+    perspective !== null ||
+    liquifyStreaming ||
+    wbPick !== null;
   const activeHold = compare && compare.source !== 'wbPick' ? compare.mode : null;
 
   return (
@@ -247,6 +257,8 @@ export function ImageOps() {
   const unmanagedName = view?.unmanagedColorProfile?.name ?? null;
   const viewFormat = view?.format ?? null;
   const viewNodes = view?.nodes;
+  const spaceReset = Boolean(view?.spaceReset);
+  const hasAssetSettings = useImageStore((s) => s.hasAssetSettings);
   const selection = useImageStore((s) => s.selection);
   const doc = useEditorStore((s) => s.doc);
   const source = useEditorStore((s) => s.source);
@@ -262,10 +274,14 @@ export function ImageOps() {
   const layersCount = view?.layers?.layers.length ?? 0;
 
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
-  const extraWarnings = useMemo(
-    () => (hasUnmanaged ? [t.unmanagedColorProfile(unmanagedName)] : undefined),
-    [hasUnmanaged, unmanagedName],
-  );
+  const extraWarnings = useMemo(() => {
+    const list: string[] = [];
+    if (hasUnmanaged) list.push(t.unmanagedColorProfile(unmanagedName));
+    if (spaceReset && hasAssetSettings === true) {
+      list.push(t.transform.spaceResetOpsWarning);
+    }
+    return list.length > 0 ? list : undefined;
+  }, [hasUnmanaged, unmanagedName, spaceReset, hasAssetSettings]);
   const firstWiden = useMemo(() => findFirstWidenNode(doc, viewNodes), [doc, viewNodes]);
   const insertFmt = useMemo(
     () => insertFormatAt(selected, viewFormat, viewNodes, doc),
@@ -295,18 +311,40 @@ export function ImageOps() {
     [],
   );
 
-  const renderAdjustFooter = useCallback((unit: BackboneUnit) => {
-    if (unit.kind === 'maskedAdjust' && unit.blendId !== null) {
-      return <OpacityRow nodeId={unit.blendId} footer />;
-    }
-    if (unit.kind === 'maskFill') {
-      return <OpacityRow nodeId={unit.repId} footer />;
-    }
-    if (unit.kind === 'maskErase') {
-      return <OpacityRow nodeId={unit.repId} />;
-    }
-    return null;
-  }, []);
+  const renderAdjustFooter = useCallback(
+    (unit: BackboneUnit) => {
+      if (unit.kind === 'maskedAdjust' && unit.blendId !== null) {
+        return <OpacityRow nodeId={unit.blendId} footer />;
+      }
+      if (unit.kind === 'maskFill') {
+        return <OpacityRow nodeId={unit.repId} footer />;
+      }
+      if (unit.kind === 'maskErase') {
+        return <OpacityRow nodeId={unit.repId} />;
+      }
+      if (
+        unit.kind === 'plain' &&
+        !multiFrame &&
+        doc.nodes[unit.repId]?.op === 'image.perspective'
+      ) {
+        const enabled = doc.nodes[unit.repId]?.enabled ?? false;
+        return (
+          <div className={styles.opsFootActionRow}>
+            <button
+              type="button"
+              className={styles.opsFootActionBtn}
+              disabled={!enabled}
+              onClick={() => startPerspective(unit.repId)}
+            >
+              {t.transform.perspEditOnCanvas}
+            </button>
+          </div>
+        );
+      }
+      return null;
+    },
+    [doc.nodes, multiFrame],
+  );
 
   const addOpBadge = useCallback(
     (opId: string): string | null => {

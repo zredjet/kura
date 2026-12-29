@@ -244,6 +244,93 @@ describe('表示の条件', () => {
       ),
     ).toBe('12.5 ° · 切り抜く');
   });
+
+  it('自由変形と遠近の補正（M24 段 1）：Quad は点数表示、hidden 引数は出ず、モード別に表示条件が切り替わる', () => {
+    expect(opCategory('image.transform')).toBe('geometry');
+    expect(opCategory('image.perspective')).toBe('geometry');
+    expect(changesGeometry('image.transform')).toBe(true);
+    expect(changesGeometry('image.perspective')).toBe(true);
+    expect(controlFor(param('image.transform', 'corners'))).toBe('count');
+    expect(controlFor(param('image.perspective', 'quad'))).toBe('count');
+    expect(
+      valueSummary('image.transform', param('image.transform', 'corners'), [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ]),
+    ).toBe(t.pointCount('4'));
+    const pb = param('image.transform', 'previewBounds');
+    expect(pb.hidden).toBe(true);
+    expect(pb.advanced).toBe(true);
+    expect(pb.origin).toBe('source');
+    const pSize = param('image.perspective', 'size');
+    expect(pSize.hidden).toBe(true);
+    expect(pSize.advanced).toBe(true);
+    expect(pSize.origin).toBe('source');
+    const persp = spec('image.perspective');
+    expect(visibleParams(persp, { mode: 'sliders' }).basic.map((p) => p.key)).toEqual([
+      'mode',
+      'vertical',
+      'horizontal',
+      'aspect',
+      'canvas',
+      'filter',
+    ]);
+    expect(visibleParams(persp, { mode: 'quad' }).basic.map((p) => p.key)).toEqual([
+      'mode',
+      'quad',
+      'filter',
+    ]);
+  });
+
+  it('ワープ（M24 段 2）：WarpGrid は点数表示、hidden 引数 2 種は出ず、既定表示項目が揃う', () => {
+    expect(opCategory('image.warp')).toBe('geometry');
+    expect(changesGeometry('image.warp')).toBe(true);
+    expect(controlFor(param('image.warp', 'points'))).toBe('count');
+    expect(
+      valueSummary('image.warp', param('image.warp', 'points'), [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]),
+    ).toBe(t.pointCount('4'));
+    for (const hiddenKey of ['previewBounds', 'previewLevel']) {
+      const h = param('image.warp', hiddenKey);
+      expect(h.hidden).toBe(true);
+      expect(h.advanced).toBe(true);
+      expect(h.origin).toBe('source');
+    }
+    const warp = spec('image.warp');
+    expect(visibleParams(warp, {}).basic.map((p) => p.key)).toEqual([
+      'cols',
+      'rows',
+      'points',
+      'canvas',
+      'outside',
+      'filter',
+    ]);
+  });
+
+  it('ゆがみ（M24 段 3）：LiquifyStrokes は本数表示、scaleLevel は hidden、既定表示項目が揃う', () => {
+    expect(opCategory('image.liquify')).toBe('geometry');
+    expect(changesGeometry('image.liquify')).toBe(true);
+    expect(controlFor(param('image.liquify', 'strokes'))).toBe('count');
+    expect(valueSummary('image.liquify', param('image.liquify', 'strokes'), [{}, {}])).toBe(
+      t.strokeCount('2'),
+    );
+    const scaleLvl = param('image.liquify', 'scaleLevel');
+    expect(scaleLvl.hidden).toBe(true);
+    expect(scaleLvl.advanced).toBe(true);
+    expect(scaleLvl.origin).toBe('source');
+    const liquify = spec('image.liquify');
+    expect(visibleParams(liquify, {}).basic.map((p) => p.key)).toEqual([
+      'strokes',
+      'filter',
+      'edge',
+    ]);
+  });
 });
 
 describe('足す操作', () => {

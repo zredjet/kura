@@ -385,6 +385,7 @@ fn downscale_value(
         value: Value::Image(Arc::new(Image { px, meta })),
         space: Some(space),
         time: None,
+        state: None,
     })
 }
 
@@ -1236,6 +1237,7 @@ impl Engine {
         }
         Ok(Some(super::NodeRun {
             value,
+            state: None,
             apply_warnings: Vec::new(),
             map_warnings: Vec::new(),
         }))

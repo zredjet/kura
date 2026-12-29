@@ -1,4 +1,4 @@
-//! 編集のベンチ（`kura-devtools bench edit`。E30・requirements.md の NFR-11〜17・20〜25・27〜28・docs/editing.md §16・§18.9・§19.9・§20.8）。
+//! 編集のベンチ（`kura-devtools bench edit`。E30・requirements.md の NFR-11〜17・20〜25・27〜28・docs/editing.md §16・§18.9・§19.9・§20.8・§21.8・§22.7・§23.7・§24.7）。
 //!
 //! ```text
 //! kura-devtools bench edit [--preview-threads 3] [--bulk-threads 3] [--threads 3,4,16] [--budget 4GiB]
@@ -39,6 +39,9 @@
 //!   Display P3 10 レイヤー・20 レイヤー）。`--only 28` で選ぶ。
 //! - 選択範囲とマスク（M21 段 7。[`masks`]）：NFR-11 の 24MP 段 2 プレビュー（選択の手 7 種＋整え、マスク付き調整・マスク整え・
 //!   上流背骨ドラッグ）と NFR-16 決定性照合・参考保存記録。`--group masks` で絞れる。
+//! - 変形 4 操作（M24 段 7。[`transform`]）：NFR-11 の 24MP 段 2 プレビュー（自由変形単一＆10 層最上段 `SetMultiParams`、
+//!   遠近の補正 `sliders`/`quad`、ワープ `3×3`/`8×8`、ゆがみ 64px 16 点チャンク追記 `push`/`twirlCw`/`reconstruct`）と
+//!   NFR-16 決定性照合。`--group transform` で絞れる。
 //! - 出力：表（標準出力に 1 行ずつ）、`--json`（環境・回・レコード）、`--markdown`（architecture.md §13 の M9 の表の形）。
 
 pub(crate) mod adjust;
@@ -51,6 +54,7 @@ pub(crate) mod layers;
 pub(crate) mod masks;
 mod mem;
 mod report;
+pub(crate) mod transform;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -69,7 +73,7 @@ use serde_json::{Value as J, json};
 use report::{Record, Report, emit};
 
 const USAGE: &str = "使い方: kura-devtools bench edit [--preview-threads N] [--bulk-threads N] [--threads 3,4,16] \
-                     [--budget <バイト|MiB|GiB>] [--photo <file>] [--quick] [--only 11,12,…] [--group editor,brush,adjust,layers,masks,…] \
+                     [--budget <バイト|MiB|GiB>] [--photo <file>] [--quick] [--only 11,12,…] [--group editor,brush,adjust,layers,masks,transform,…] \
                      [--runs N] [--json <file>] [--markdown <file|->] [--audio-minutes N]";
 
 const MIB: u64 = 1 << 20;
@@ -89,7 +93,7 @@ pub(crate) struct Opts {
     pub quick: bool,
     /// 回す NFR（空ならすべて）。
     pub only: BTreeSet<u8>,
-    /// 回すグループ（空ならすべて：`editor`・`brush`・`adjust`・`layers`・`masks`・`audio`・`eq`・`dynamics`・`batch`・`mem`）。
+    /// 回すグループ（空ならすべて：`editor`・`brush`・`adjust`・`layers`・`masks`・`transform`・`audio`・`eq`・`dynamics`・`batch`・`mem`）。
     pub groups: BTreeSet<String>,
     pub json: Option<PathBuf>,
     pub markdown: Option<PathBuf>,
@@ -193,8 +197,17 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             }
             "--group" => {
                 const VALID: &[&str] = &[
-                    "editor", "brush", "adjust", "layers", "masks", "audio", "eq", "dynamics",
-                    "batch", "mem",
+                    "editor",
+                    "brush",
+                    "adjust",
+                    "layers",
+                    "masks",
+                    "transform",
+                    "audio",
+                    "eq",
+                    "dynamics",
+                    "batch",
+                    "mem",
                 ];
                 let list = it
                     .next()
@@ -738,6 +751,9 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.wants_group("masks") && (ctx.wants(11) || check) {
         masks::bench(ctx, check)?;
     }
+    if ctx.wants_group("transform") && (ctx.wants(11) || check) {
+        transform::bench(ctx, check)?;
+    }
     if ctx.wants_group("audio") && ctx.wants(11) {
         audio::bench(ctx)?;
     }
@@ -795,8 +811,14 @@ mod tests {
             BTreeSet::from([27, 28])
         );
         assert_eq!(
-            parse(&args("--group masks,layers")).unwrap().groups,
-            BTreeSet::from(["masks".to_string(), "layers".to_string()])
+            parse(&args("--group masks,layers,transform"))
+                .unwrap()
+                .groups,
+            BTreeSet::from([
+                "masks".to_string(),
+                "layers".to_string(),
+                "transform".to_string()
+            ])
         );
         assert!(parse(&args("--group bogus")).is_err());
         assert_eq!(o.runs, 3);

@@ -90,6 +90,7 @@ export function issueText(issue: Issue): string {
 export function NumberInput({
   id,
   label,
+  ariaLabel,
   value,
   min,
   max,
@@ -103,6 +104,8 @@ export function NumberInput({
 }: {
   id?: string;
   label?: string;
+  /** 可視 `<label htmlFor={id}>` より詳しい単位付きアクセシブル名を明示指定するときに使う。 */
+  ariaLabel?: string;
   value: number | null;
   min: number | null;
   max: number | null;
@@ -160,7 +163,7 @@ export function NumberInput({
   return (
     <input
       id={id}
-      aria-label={id ? undefined : label}
+      aria-label={ariaLabel ?? (id ? undefined : label)}
       className={className}
       type="number"
       inputMode={integer ? 'numeric' : 'decimal'}

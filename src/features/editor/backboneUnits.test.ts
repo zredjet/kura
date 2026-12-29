@@ -414,4 +414,68 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
       expect(unclaimedNodeIds(doc, units)).toEqual([]);
     }
   });
+
+  it('M24 段 4：選択部分の変形（外殻 mix＋role=selectionTransform 1 単位ダイヤモンド）を 1 行へ集約する', () => {
+    const prev: PortRef = { from: 'input', id: 0 };
+    const doc = mkDoc(
+      [
+        mkNode(1, 'mask.shape', [prev], { kind: 'rect' }),
+        mkNode(2, 'mask.refine', [{ from: 'node', id: 1 }], {
+          morph: 0,
+          feather: 0,
+          invert: false,
+        }),
+        mkNode(3, 'mask.refine', [{ from: 'node', id: 2 }], { morph: 0, feather: 0, invert: true }),
+        mkNode(4, 'mask.erase', [prev, { from: 'node', id: 2 }], { opacity: 1 }),
+        mkNode(5, 'mask.erase', [prev, { from: 'node', id: 3 }], { opacity: 1 }),
+        mkNode(6, 'image.transform', [{ from: 'node', id: 5 }], {
+          corners: [
+            [0.1, 0.1],
+            [0.9, 0.1],
+            [0.9, 0.9],
+            [0.1, 0.9],
+          ],
+          canvas: 'keep',
+          outside: 'transparent',
+          filter: 'lanczos3',
+        }),
+        mkNode(
+          7,
+          'layer.blend',
+          [
+            { from: 'node', id: 4 },
+            { from: 'node', id: 6 },
+          ],
+          { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
+        ),
+        {
+          ...mkNode(8, 'layer.blend', [prev, { from: 'node', id: 7 }], {
+            mode: 'normal',
+            composite: 'mix',
+            opacity: 1,
+            offset: { x: 0, y: 0 },
+          }),
+          meta: { locked: false, role: 'selectionTransform' },
+        },
+      ],
+      { from: 'node', id: 8 },
+    );
+
+    const units = parseBackboneUnits(doc);
+    expect(units).toHaveLength(1);
+    expect(units[0]).toEqual({
+      index: 0,
+      repId: 8,
+      kind: 'selectionTransform',
+      primaryId: 6,
+      blendId: 8,
+      maskPortNodeId: null,
+      refineId: null,
+      memberIds: [1, 2, 3, 4, 5, 6, 7, 8],
+      hasMask: false,
+    });
+    expect(unitDisplayName(units[0]!, doc)).toBe('選択部分の変形');
+    expect(hasDownstreamGeometry(units, doc, 0)).toBe(false);
+    expect(unclaimedNodeIds(doc, units)).toEqual([]);
+  });
 });

@@ -149,7 +149,14 @@ export function ancestorIsolatedGroupInfo(
     const pl = byId.get(curParent);
     if (!pl) break;
     if (pl.kind === 'isolatedGroup' && curChain.type === 'group' && curChain.node === curParent) {
-      if (pl.resizeNode !== null) hasResizedAncestor = true;
+      if (
+        pl.resizeNode !== null ||
+        pl.transformNode !== null ||
+        pl.warpNode !== null ||
+        pl.liquifyNode !== null
+      ) {
+        hasResizedAncestor = true;
+      }
       offsetX += pl.offset.x;
       offsetY += pl.offset.y;
     }

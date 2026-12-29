@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかい筆・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかい筆・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`、変形 4 操作と選択範囲内変形の引数（M24 段 7）は `m24_args`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -30,8 +30,8 @@ use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
     fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
     fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_m22_args,
-    fuzz_m23_args, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_psd_layers, fuzz_recipe,
-    fuzz_state_table, fuzz_svg_text,
+    fuzz_m23_args, fuzz_m24_args, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_psd_layers,
+    fuzz_recipe, fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -504,6 +504,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m21_diamond_doc, m21_fill_erase_doc, m21_paint_doc] = m21_seed_docs();
     let [m22_modes_doc, m22_clip_doc, m22_groups_doc] = m22_seed_docs();
     let [m23_soft_grad_doc, m23_retouch_heal_doc] = m23_seed_docs();
+    let [m24_transform_warp_doc, m24_liquify_sel_doc] = m24_seed_docs();
     vec![
         (
             "png",
@@ -673,6 +674,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m22_groups_doc.to_canonical_json().unwrap(),
                 m23_soft_grad_doc.to_canonical_json().unwrap(),
                 m23_retouch_heal_doc.to_canonical_json().unwrap(),
+                m24_transform_warp_doc.to_canonical_json().unwrap(),
+                m24_liquify_sel_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -697,6 +700,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m22_groups_doc,
                 &m23_soft_grad_doc,
                 &m23_retouch_heal_doc,
+                &m24_transform_warp_doc,
+                &m24_liquify_sel_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -755,6 +760,11 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         (
             "m23_args",
             kura_engine::testing::m23_args::m23_args_seeds().unwrap(),
+        ),
+        // M24 段 7：image.transform / image.perspective / image.warp / image.liquify・SelectionTransform・SpaceMap::Reset（cargo-fuzz の対象も m24_args）
+        (
+            "m24_args",
+            kura_engine::testing::m24_args::m24_args_seeds().unwrap(),
         ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
@@ -1090,6 +1100,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M24 段 7：遠近＋自由変形＋ワープ＋ゆがみ＋選択範囲内変形（外殻 mix）レシピ
+    let m24_transform_recipe = Recipe::new(
+        "変形と選択範囲内変形".into(),
+        "image.perspective・image.transform・image.warp・image.liquify・SelectionTransform".into(),
+        RecipeKind::Each,
+        m24_recipe_graph(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1108,6 +1127,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m21_mask_recipe,
         m22_layer_recipe,
         m23_brush_recipe,
+        m24_transform_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1529,6 +1549,8 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_psd_layers(input)
     } else if target == "m23_args" {
         fuzz_m23_args(input)
+    } else if target == "m24_args" {
+        fuzz_m24_args(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1622,7 +1644,7 @@ fn long() {
 /// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
 /// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`、
 /// M21 の選択範囲とマスクの引数は `m21_args`、M22 のレイヤー合成・メタデータ・一括更新の引数は `m22_args`、
-/// PSD レイヤー読み書きは `psd_layers`、M23 の筆と修正の引数は `m23_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
+/// PSD レイヤー読み書きは `psd_layers`、M23 の筆と修正の引数は `m23_args`、M24 の変形の引数は `m24_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1643,6 +1665,7 @@ fn export_seeds() {
             || target == "m22_args"
             || target == "psd_layers"
             || target == "m23_args"
+            || target == "m24_args"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -3188,7 +3211,10 @@ fn m21_seeds_pass_their_targets() {
     };
     let m21_docs: Vec<Vec<u8>> = get("document")
         .into_iter()
-        .filter(|s| String::from_utf8_lossy(s).contains("mask."))
+        .filter(|s| {
+            let text = String::from_utf8_lossy(s);
+            text.contains("mask.") && !text.contains("\"selectionTransform\"")
+        })
         .collect();
     assert_eq!(m21_docs.len(), 3);
     for s in &m21_docs {
@@ -3196,7 +3222,10 @@ fn m21_seeds_pass_their_targets() {
     }
     let m21_recipes: Vec<Vec<u8>> = recipe_seeds()
         .into_iter()
-        .filter(|s| String::from_utf8_lossy(s).contains("mask."))
+        .filter(|s| {
+            let text = String::from_utf8_lossy(s);
+            text.contains("mask.") && !text.contains("\"selectionTransform\"")
+        })
         .collect();
     assert_eq!(m21_recipes.len(), 1);
     for s in &m21_recipes {
@@ -3642,7 +3671,10 @@ fn m22_seeds_pass_their_targets() {
     };
     let m22_docs: Vec<Vec<u8>> = get("document")
         .into_iter()
-        .filter(|s| String::from_utf8_lossy(s).contains("\"meta\":"))
+        .filter(|s| {
+            let text = String::from_utf8_lossy(s);
+            text.contains("\"meta\":") && !text.contains("\"selectionTransform\"")
+        })
         .collect();
     assert_eq!(m22_docs.len(), 3);
     for s in &m22_docs {
@@ -3650,7 +3682,10 @@ fn m22_seeds_pass_their_targets() {
     }
     let m22_recipes: Vec<Vec<u8>> = recipe_seeds()
         .into_iter()
-        .filter(|s| String::from_utf8_lossy(s).contains("\"meta\":"))
+        .filter(|s| {
+            let text = String::from_utf8_lossy(s);
+            text.contains("\"meta\":") && !text.contains("\"selectionTransform\"")
+        })
         .collect();
     assert_eq!(m22_recipes.len(), 1);
     for s in &m22_recipes {
@@ -4050,6 +4085,539 @@ fn m23_seeds_pass_their_targets() {
         .collect();
     assert_eq!(m23_recipes.len(), 1);
     for s in &m23_recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
+    }
+}
+
+/// M24 段 7：`document`・`doc_parts` 用の変形 4 操作＋選択範囲内変形（外殻 `mix` `SelectionTransform`）種 2 本。
+fn m24_seed_docs() -> [Graph; 2] {
+    use kura_engine::doc::{InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
+    use kura_engine::geom::{FIXED_SCALE, IPoint};
+    use kura_engine::ops::image::liquify::{LiquifyStroke, LiquifyTool};
+    use kura_engine::ops::image::warp::{WarpPreset, warp_preset_grid};
+    use kura_engine::paint::FixedPointList;
+
+    // 1. 遠近の補正（sliders）＋自由変形（expand）＋ワープ（3×3）
+    let mut g1 = Graph::new_single();
+    g1.push_linear(
+        "image.perspective",
+        1,
+        json!({
+            "mode": "sliders",
+            "vertical": 12.0,
+            "horizontal": -8.0,
+            "aspect": 4.0,
+            "quad": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            "canvas": "crop",
+            "filter": "lanczos3"
+        }),
+        0,
+    )
+    .unwrap();
+    g1.push_linear(
+        "image.transform",
+        1,
+        json!({
+            "corners": [[-0.04, 0.02], [1.03, -0.02], [0.98, 1.03], [0.02, 0.98]],
+            "canvas": "expand",
+            "outside": "transparent",
+            "filter": "lanczos3"
+        }),
+        0,
+    )
+    .unwrap();
+    g1.push_linear(
+        "image.warp",
+        1,
+        json!({
+            "cols": 3,
+            "rows": 3,
+            "points": warp_preset_grid(WarpPreset::Wave, 3, 3, 0.35),
+            "canvas": "keep",
+            "outside": "transparent",
+            "filter": "lanczos3"
+        }),
+        0,
+    )
+    .unwrap();
+
+    // 2. ゆがみ（push + reconstruct）＋選択範囲内変形 1 単位ダイヤモンド（外殻 mix role=SelectionTransform）
+    let mut g2 = Graph::new_single();
+    let add = |g: &mut Graph,
+               op: &str,
+               v: u16,
+               params: serde_json::Value,
+               inputs: Vec<PortRef>,
+               meta: Option<NodeMeta>| {
+        let id = NodeId(g.next_id);
+        g.next_id += 1;
+        g.nodes.push(Node {
+            id,
+            op: op.into(),
+            v,
+            params,
+            inputs,
+            seed: 0,
+            enabled: true,
+            meta,
+        });
+        id
+    };
+    let fp = |x: i64, y: i64| IPoint {
+        x: x * FIXED_SCALE,
+        y: y * FIXED_SCALE,
+    };
+    let liq = add(
+        &mut g2,
+        "image.liquify",
+        1,
+        json!({
+            "strokes": [
+                LiquifyStroke {
+                    tool: LiquifyTool::Push,
+                    size: 12,
+                    hardness: 50,
+                    strength: 75,
+                    spacing: 15,
+                    points: FixedPointList(vec![fp(2, 2), fp(10, 6)]),
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                },
+                LiquifyStroke {
+                    tool: LiquifyTool::Reconstruct,
+                    size: 10,
+                    hardness: 40,
+                    strength: 50,
+                    spacing: 15,
+                    points: FixedPointList(vec![fp(4, 3), fp(8, 5)]),
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                },
+            ],
+            "filter": "lanczos3",
+            "edge": "clamp"
+        }),
+        vec![PortRef::Input { id: InputId(0) }],
+        None,
+    );
+    let prev = PortRef::Node { id: liq };
+    let m_id = add(
+        &mut g2,
+        "mask.color_range",
+        1,
+        json!({ "color": [120, 140, 160], "tolerance": 40, "softness": 8, "format": "gray8" }),
+        vec![prev],
+        None,
+    );
+    let m_inv = add(
+        &mut g2,
+        "mask.refine",
+        1,
+        json!({ "morph": 0, "feather": 0.0, "invert": true }),
+        vec![PortRef::Node { id: m_id }],
+        None,
+    );
+    let e_id = add(
+        &mut g2,
+        "mask.erase",
+        1,
+        json!({ "opacity": 1.0 }),
+        vec![prev, PortRef::Node { id: m_id }],
+        None,
+    );
+    let c_id = add(
+        &mut g2,
+        "mask.erase",
+        1,
+        json!({ "opacity": 1.0 }),
+        vec![prev, PortRef::Node { id: m_inv }],
+        None,
+    );
+    let t_id = add(
+        &mut g2,
+        "image.transform",
+        1,
+        json!({
+            "corners": [[0.03, 0.02], [0.97, 0.04], [0.95, 0.98], [0.02, 0.96]],
+            "canvas": "keep",
+            "outside": "transparent",
+            "filter": "lanczos3"
+        }),
+        vec![PortRef::Node { id: c_id }],
+        None,
+    );
+    let f_id = add(
+        &mut g2,
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "composite": "over", "opacity": 1.0, "offset": { "x": 0, "y": 0 } }),
+        vec![PortRef::Node { id: e_id }, PortRef::Node { id: t_id }],
+        None,
+    );
+    let out_id = add(
+        &mut g2,
+        "layer.blend",
+        2,
+        json!({ "mode": "normal", "composite": "mix", "opacity": 1.0, "offset": { "x": 0, "y": 0 } }),
+        vec![prev, PortRef::Node { id: f_id }],
+        Some(NodeMeta {
+            name: None,
+            locked: false,
+            role: Some(LayerRole::SelectionTransform),
+        }),
+    );
+    g2.outputs[0].from = PortRef::Node { id: out_id };
+    [g1, g2]
+}
+
+/// M24 段 7：`recipe` 用の変形 4 操作＋選択範囲内変形（外殻 `mix` `SelectionTransform`）レシピグラフ。
+fn m24_recipe_graph() -> Graph {
+    let [mut g1, g2] = m24_seed_docs();
+    let base_ref = g1.outputs[0].from;
+    let offset = g1.next_id - 1;
+    let remap = |p: kura_engine::doc::PortRef| match p {
+        kura_engine::doc::PortRef::Input { .. } => base_ref,
+        kura_engine::doc::PortRef::Node { id } => kura_engine::doc::PortRef::Node {
+            id: kura_engine::doc::NodeId(id.0 + offset),
+        },
+    };
+    for mut n in g2.nodes {
+        n.id = kura_engine::doc::NodeId(n.id.0 + offset);
+        n.inputs = n.inputs.into_iter().map(remap).collect();
+        g1.nodes.push(n);
+    }
+    g1.outputs[0].from = remap(g2.outputs[0].from);
+    g1.next_id = g2.next_id + offset;
+    g1
+}
+
+/// `m24_args` の凍結範囲判定（`out_of_frozen_range`）が変形 4 操作・無効化ノード・浮動小数整数 `8.0`・
+/// `prevDab` 座標範囲・隠し引数（`previewBounds`/`previewLevel`/`scaleLevel`/`size`）を正しく判定する（M24 段 7）。
+#[test]
+fn m24_args_frozen_range_sees_each_op() {
+    use kura_engine::geom::{FIXED_COORD_LIMIT, FIXED_SCALE, IPoint};
+    use kura_engine::paint::FixedPointList;
+    use kura_engine::testing::m24_args::{FUZZ_MAX_DIM, out_of_frozen_range};
+
+    // 1. image.transform
+    let ok_tx = json!({
+        "corners": [[-0.05, 0.02], [1.04, -0.01], [0.98, 1.03], [0.01, 0.97]],
+        "canvas": "expand",
+        "outside": "transparent",
+        "filter": "lanczos3",
+        "previewBounds": { "x": -4.0, "y": 0.0, "w": 16.0, "h": 12.0 }
+    });
+    assert!(
+        out_of_frozen_range("image.transform", PixelFormat::Rgba8, FUZZ_MAX_DIM, &ok_tx).is_none()
+    );
+    // outside=mask は Gray8/Gray16 専用
+    let mask_tx = json!({ "outside": "mask" });
+    assert!(
+        out_of_frozen_range(
+            "image.transform",
+            PixelFormat::Gray8,
+            FUZZ_MAX_DIM,
+            &mask_tx
+        )
+        .is_none()
+    );
+    assert!(
+        out_of_frozen_range(
+            "image.transform",
+            PixelFormat::Rgba8,
+            FUZZ_MAX_DIM,
+            &mask_tx
+        )
+        .is_some()
+    );
+    // 凹四角形・previewBounds.w=0 は拒否
+    assert!(
+        out_of_frozen_range(
+            "image.transform",
+            PixelFormat::Rgba8,
+            FUZZ_MAX_DIM,
+            &json!({
+                "corners": [[0.0, 0.0], [1.0, 0.0], [0.2, 0.2], [0.0, 1.0]]
+            })
+        )
+        .is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "image.transform",
+            PixelFormat::Rgba8,
+            FUZZ_MAX_DIM,
+            &json!({
+                "previewBounds": { "x": 0, "y": 0, "w": 0, "h": 8 }
+            })
+        )
+        .is_some()
+    );
+
+    // 2. image.perspective（浮動小数整数 size + 範囲外 vertical）
+    let ok_persp = json!({
+        "mode": "sliders",
+        "vertical": 20.0,
+        "horizontal": -15.0,
+        "aspect": 5.0,
+        "size": { "w": 16.0, "h": 12.0 }
+    });
+    assert!(
+        out_of_frozen_range(
+            "image.perspective",
+            PixelFormat::Rgb8,
+            FUZZ_MAX_DIM,
+            &ok_persp
+        )
+        .is_none()
+    );
+    assert!(
+        out_of_frozen_range(
+            "image.perspective",
+            PixelFormat::Rgb8,
+            FUZZ_MAX_DIM,
+            &json!({
+                "vertical": 100.5
+            })
+        )
+        .is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "image.perspective",
+            PixelFormat::Rgb8,
+            FUZZ_MAX_DIM,
+            &json!({
+                "size": { "w": FUZZ_MAX_DIM + 1, "h": 8 }
+            })
+        )
+        .is_some()
+    );
+
+    // 3. image.warp（浮動小数整数 cols=8.0, previewLevel=2.0 + 超過 previewLevel=4）
+    let mut pts8 = Vec::with_capacity(81);
+    for r in 0..=8 {
+        for c in 0..=8 {
+            pts8.push([c as f64 / 8.0, r as f64 / 8.0]);
+        }
+    }
+    let ok_warp = json!({
+        "cols": 8.0,
+        "rows": 8.0,
+        "points": pts8,
+        "canvas": "keep",
+        "outside": "mask",
+        "filter": "bilinear",
+        "previewLevel": 2.0
+    });
+    assert!(
+        out_of_frozen_range("image.warp", PixelFormat::Gray16, FUZZ_MAX_DIM, &ok_warp).is_none()
+    );
+    assert!(
+        out_of_frozen_range("image.warp", PixelFormat::Rgba8, FUZZ_MAX_DIM, &ok_warp).is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "image.warp",
+            PixelFormat::Gray16,
+            FUZZ_MAX_DIM,
+            &json!({
+                "previewLevel": 4
+            })
+        )
+        .is_some()
+    );
+
+    // 4. image.liquify（prevDab 境界 ±FIXED_COORD_LIMIT・浮動小数整数 scaleLevel=2.0・push skipFirst）
+    let pts = FixedPointList(vec![IPoint {
+        x: FIXED_SCALE,
+        y: FIXED_SCALE,
+    }])
+    .pack();
+    let mut ok_liq = json!({
+        "strokes": [{
+            "tool": "push",
+            "size": 16.0,
+            "hardness": 50.0,
+            "strength": 80.0,
+            "spacing": 15.0,
+            "points": pts,
+            "carryRem": 10.0,
+            "skipFirst": true,
+            "prevDab": { "x": FIXED_COORD_LIMIT, "y": -FIXED_COORD_LIMIT }
+        }],
+        "scaleLevel": 2.0
+    });
+    assert!(
+        out_of_frozen_range("image.liquify", PixelFormat::Rgba8, FUZZ_MAX_DIM, &ok_liq).is_none()
+    );
+    ok_liq["strokes"][0]["prevDab"]["x"] = json!(FIXED_COORD_LIMIT + 1);
+    assert!(
+        out_of_frozen_range("image.liquify", PixelFormat::Rgba8, FUZZ_MAX_DIM, &ok_liq).is_some()
+    );
+    assert!(
+        out_of_frozen_range(
+            "image.liquify",
+            PixelFormat::Rgba8,
+            FUZZ_MAX_DIM,
+            &json!({
+                "scaleLevel": 4
+            })
+        )
+        .is_some()
+    );
+}
+
+/// M24 の全 5 系統の種がそれぞれ `Passed` と `Refused` の両方に届き、生 JSON インジェクションでも偽陽性パニックしない（M24 段 7）。
+#[test]
+fn m24_args_seeds_reach_every_case() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::testing::m24_args::{
+        M24ArgsHead, M24Case, M24Outcome, m24_args_case, m24_args_seeds,
+    };
+    let mut passed: BTreeMap<M24Case, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<M24Case, usize> = BTreeMap::new();
+    for (i, s) in m24_args_seeds().unwrap().iter().enumerate() {
+        let case = M24ArgsHead::read(s).case();
+        let got = m24_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        match got {
+            M24Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
+            M24Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
+        }
+    }
+    for &case in &M24Case::ALL {
+        let p = passed.get(&case).copied().unwrap_or(0);
+        let r = refused.get(&case).copied().unwrap_or(0);
+        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
+        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+    }
+
+    // 生 JSON 構文インジェクション・未知キーでも偽陽性パニックせず Refused になる
+    for case in M24Case::ALL {
+        for payload in [
+            br#"{},"enabled":false"#.as_slice(),
+            br#"{"unknownKey":1}"#.as_slice(),
+            br#"{"strokes":[{"tool":"push","size":16,"hardness":50,"strength":50,"points":"AAA","unknown":1}]}"#.as_slice(),
+        ] {
+            let mut raw = M24ArgsHead {
+                case: case.code(),
+                fmt: 1,
+                w: 8,
+                h: 8,
+                aux0: 1,
+                ..M24ArgsHead::default()
+            }
+            .bytes()
+            .to_vec();
+            raw.extend_from_slice(payload);
+            let got = m24_args_case(&raw)
+                .unwrap_or_else(|e| panic!("{} 生 JSON インジェクション回帰失敗: {e}", case.name()));
+            assert_eq!(got, M24Outcome::Refused);
+        }
+    }
+}
+
+/// M24 変形 4 操作＋複数タイル（`260×260`）＋`SelectionTransform` が 1 / 4 / 8 スレッドで 1 ビット一致する（M24 段 7）。
+#[test]
+fn m24_args_seeds_pass_multithread_determinism() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::Digest;
+    use kura_engine::doc::InputId;
+    use kura_engine::render::{Engine, InputValue};
+
+    let engine = Engine::new().unwrap();
+    let img = InputGen::Photo {
+        w: 260,
+        h: 260,
+        seed: 2424,
+    }
+    .generate()
+    .unwrap();
+    let shapes = BTreeMap::from([(InputId(0), img.shape())]);
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        InputValue {
+            value: img,
+            source: Digest([0x24; 32]),
+        },
+    )]);
+
+    let [g1, g2] = m24_seed_docs();
+    let p1 = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let p4 = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let p8 = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap();
+
+    for (name, g) in [("m24_transform_warp", &g1), ("m24_liquify_sel", &g2)] {
+        let plan = engine.compile(g, &shapes).unwrap();
+        let d1 = p1.install(|| {
+            engine.render(&plan, &inputs, &NoMonitor).unwrap().outputs[0]
+                .value
+                .digest()
+                .unwrap()
+        });
+        let d4 = p4.install(|| {
+            engine.render(&plan, &inputs, &NoMonitor).unwrap().outputs[0]
+                .value
+                .digest()
+                .unwrap()
+        });
+        let d8 = p8.install(|| {
+            engine.render(&plan, &inputs, &NoMonitor).unwrap().outputs[0]
+                .value
+                .digest()
+                .unwrap()
+        });
+        assert_eq!(d1, d4, "{name}: 1T != 4T");
+        assert_eq!(d1, d8, "{name}: 1T != 8T");
+    }
+}
+
+/// `document`・`doc_parts`・`recipe` の M24 変形 4 操作＋`SelectionTransform` 種がそれぞれの対象の確かめを通る（M24 段 7）。
+#[test]
+fn m24_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m24_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"image.warp\"") || txt.contains("\"selectionTransform\"")
+        })
+        .collect();
+    assert_eq!(m24_docs.len(), 2);
+    for s in &m24_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m24_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"image.liquify\"") && txt.contains("\"selectionTransform\"")
+        })
+        .collect();
+    assert_eq!(m24_recipes.len(), 1);
+    for s in &m24_recipes {
         fuzz_recipe(s).unwrap();
     }
     for s in get("doc_parts") {

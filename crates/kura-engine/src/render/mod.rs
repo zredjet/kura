@@ -49,7 +49,7 @@ use crate::limits::Limits;
 use crate::mapping::{SpaceMap, TimeMap, map_audio_meta_for, map_image_meta_for};
 use crate::monitor::Monitor;
 use crate::op::{
-    AnyParams, ApplyCx, DynOp, InferCx, Inferred, Lift, MetaAccess, Registry, Resolved,
+    AnyParams, ApplyCx, DynOp, InferCx, Inferred, Lift, MetaAccess, OpState, Registry, Resolved,
 };
 use crate::shape::{Dim, Fullness, Shape, ValueKind};
 use crate::value::{Frames, Image, Raster, Value};
@@ -300,6 +300,18 @@ impl Plan {
     /// 起点側 → 出力側の連鎖を返す。出力がない・`image.blank` 以外の 0 入力ノードに着いた・ノードが見つからなければ None。
     pub fn spine_space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
         self.space_chain_inner(output, true)
+    }
+
+    /// 出力 `output` の背骨（入力 0 連鎖、`image.blank` 下地起点を含む）上に、
+    /// 座標系・素材設定を非可逆にリセットする有効な操作（`SpaceMap::Reset`）が 1 つでも含まれるか（M24 段 4）。
+    /// レイヤー枝内（`inputs[1]` 側）の `SpaceMap::Reset` は背骨合流 `layer.blend`（`SpaceMap::Identity`）で
+    /// 遮断されるため偽のまま保たれる。
+    pub fn has_space_reset(&self, output: OutputId) -> bool {
+        self.spine_space_chain(output).is_some_and(|links| {
+            links
+                .iter()
+                .any(|l| l.enabled && matches!(l.space, SpaceMap::Reset))
+        })
     }
 
     fn space_chain_inner(
@@ -1054,6 +1066,8 @@ impl Engine {
                         solver.solve(node.id, need, v, a, acx)
                     },
                 )?;
+                // 非キャッシュの保存・一括経路では OpState を一切保持せず即座に解放する（M24 段 3）
+                drop(run.state);
                 let mut all = run.apply_warnings;
                 all.extend(run.map_warnings);
                 (run.value, all)
@@ -1150,7 +1164,7 @@ impl Engine {
             let out = solve(k, need, solve_v, a.as_ref(), &acx).map_err(|e| e.at(node.id))?;
             cx.preload(need, apply_v, out)?;
         }
-        let (value, map_warnings) =
+        let (value, state, map_warnings) =
             apply_node(plan.rules, node, ins, &mut cx, &mut |refs, _, cx| {
                 node.op.apply(node.params.as_ref(), refs, cx)
             })
@@ -1164,6 +1178,7 @@ impl Engine {
         }
         Ok(NodeRun {
             value,
+            state,
             apply_warnings: cx.warnings,
             map_warnings,
         })
@@ -1183,18 +1198,21 @@ impl Engine {
 type ApplyFn<'a> = dyn FnMut(&[&Value], Option<usize>, &mut ApplyCx<'_>) -> Result<crate::op::Applied, EngineError>
     + 'a;
 
+/// [`apply_node`] の戻り値（出力値・任意の随伴状態・メタデータ写し警告）。
+type AppliedNode = (Value, Option<Arc<dyn OpState>>, Vec<Issue>);
+
 /// ノード 1 つを実行し、メタデータを写す（全体の描画と範囲の描画が同じ道を通る：持ち上げ・写し方の確かめ・メタデータの
-/// 写し。操作の呼び方だけを `call` で替える）。返すのは値と、写したときの警告。
+/// 写し。操作の呼び方だけを `call` で替える）。返すのは値・随伴状態（持ち上げ時は `None`）・写したときの警告。
 fn apply_node(
     rules: u32,
     node: &PlannedNode,
     ins: &[Value],
     cx: &mut ApplyCx<'_>,
     call: &mut ApplyFn<'_>,
-) -> Result<(Value, Vec<Issue>), EngineError> {
+) -> Result<AppliedNode, EngineError> {
     let sig = node.op.signature();
     let refs: Vec<&Value> = ins.iter().collect();
-    let (value, space, time) = if node.lifted {
+    let (value, state, space, time) = if node.lifted {
         let Some(Value::Frames(frames)) = ins.first() else {
             return Err(EngineError::Internal(
                 "持ち上げの入力がフレームの列ではありません".into(),
@@ -1220,6 +1238,8 @@ fn apply_node(
                 *first = &single;
             }
             let applied = call(&frame_refs, Some(i), cx)?;
+            // 持ち上げ経路は差分追記の対象外のため、フレームごとの随伴状態は即解放する
+            drop(applied.state);
             let Value::Image(img) = applied.value else {
                 return Err(EngineError::Internal(
                     "持ち上げた操作が画像を返しませんでした".into(),
@@ -1261,6 +1281,7 @@ fn apply_node(
         )?));
         (
             value,
+            None,
             space.unwrap_or(SpaceMap::Identity),
             node.inferred.time.clone(),
         )
@@ -1280,14 +1301,17 @@ fn apply_node(
             applied.time,
             &TimeMap::Unknown,
         )?;
-        (applied.value, space, time)
+        (applied.value, applied.state, space, time)
     };
     if sig.meta == MetaAccess::Write {
-        return Ok((value, Vec::new()));
+        return Ok((value, state, Vec::new()));
     }
     match ins.first() {
-        Some(input) => with_mapped_meta(rules, value, input, &space, &time),
-        None => Ok((value, Vec::new())),
+        Some(input) => {
+            let (mapped, warnings) = with_mapped_meta(rules, value, input, &space, &time)?;
+            Ok((mapped, state, warnings))
+        }
+        None => Ok((value, state, Vec::new())),
     }
 }
 
@@ -1529,6 +1553,7 @@ type SolveFn<'a> = dyn FnMut(
 /// 有効なノード 1 つを描いた結果。警告は、操作の警告とメタデータを写したときの警告を分けて持つ（並びは操作 → 写し）。
 struct NodeRun {
     value: Value,
+    state: Option<Arc<dyn OpState>>,
     apply_warnings: Vec<Issue>,
     map_warnings: Vec<Issue>,
 }

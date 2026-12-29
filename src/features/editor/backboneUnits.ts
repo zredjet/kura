@@ -10,11 +10,13 @@
  * - 既存の単体テストモック等（`outputs` が空または `inputs` 未設定の線形文書）でも破綻せず線形単位列へフォールバックする。
  */
 
+import { ja } from '../../i18n/ja';
 import type { EditNodeDto, JsonValue, PortRef } from '../../ipc/edit';
 import { changesGeometry, opName, summarizeNode } from './opsCatalog';
 
 /** 背骨単位の種別。 */
-export type BackboneUnitKind = 'plain' | 'maskedAdjust' | 'maskFill' | 'maskErase';
+export type BackboneUnitKind =
+  'plain' | 'maskedAdjust' | 'maskFill' | 'maskErase' | 'selectionTransform';
 
 /** 構造解析に必要なノード最小形状（`EditNodeDto` と `RecipeDto.graph.nodes` の双方を受理）。 */
 export interface GraphNodeLike {
@@ -25,6 +27,7 @@ export interface GraphNodeLike {
   inputs?: readonly PortRef[];
   params?: JsonValue;
   log?: EditNodeDto['log'];
+  meta?: { name?: string | null; locked?: boolean; role?: string | null } | null;
 }
 
 /** 構造解析に必要な出力最小形状。 */
@@ -90,6 +93,21 @@ function isZeroOffsetOverBlend(params: JsonValue | undefined): boolean {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return true;
   const obj = params as Record<string, JsonValue>;
   if (obj.composite !== undefined && obj.composite !== 'over') return false;
+  const off = obj.offset;
+  if (off && typeof off === 'object' && !Array.isArray(off)) {
+    const o = off as Record<string, JsonValue>;
+    if ((typeof o.x === 'number' && o.x !== 0) || (typeof o.y === 'number' && o.y !== 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** `layer.blend` の引数が `composite == "mix"` かつ `offset == (0, 0)`（選択部分の変形外殻条件）か。 */
+function isZeroOffsetMixBlend(params: JsonValue | undefined): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  const obj = params as Record<string, JsonValue>;
+  if (obj.composite !== 'mix') return false;
   const off = obj.offset;
   if (off && typeof off === 'object' && !Array.isArray(off)) {
     const o = off as Record<string, JsonValue>;
@@ -262,6 +280,29 @@ export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
       return { maskPortNodeId: maskRef.id, refineId };
     };
 
+    if (
+      rep.op === 'layer.blend' &&
+      repInputs.length >= 2 &&
+      isZeroOffsetMixBlend(rep.params) &&
+      rep.meta?.role === 'selectionTransform'
+    ) {
+      const transformId =
+        memberIds.find((id) => privateSet.has(id) && doc.nodes[id]?.op === 'image.transform') ??
+        repId;
+      units.push({
+        index: idx,
+        repId,
+        kind: 'selectionTransform',
+        primaryId: transformId,
+        blendId: repId,
+        maskPortNodeId: null,
+        refineId: null,
+        memberIds,
+        hasMask: false,
+      });
+      continue;
+    }
+
     if (rep.op === 'layer.blend' && repInputs.length >= 2 && isZeroOffsetOverBlend(rep.params)) {
       const topRef = repInputs[1];
       const hasMask = repInputs.length >= 3;
@@ -368,6 +409,7 @@ export function hasDownstreamGeometry(
     const u = units[i]!;
     const rep = doc.nodes[u.repId];
     if (!rep || rep.enabled === false) continue;
+    if (u.kind === 'selectionTransform') continue;
     const primary = doc.nodes[u.primaryId];
     if (changesGeometry(rep.op) || (primary && changesGeometry(primary.op))) {
       return true;
@@ -398,8 +440,9 @@ function toSummaryNode(n: GraphNodeLike): EditNodeDto {
   };
 }
 
-/** 背骨単位の表示名（マスク付き調整は調整本体の名前、それ以外は代表ノードの名前）。 */
+/** 背骨単位の表示名（選択部分の変形は専用名、マスク付き調整は調整本体の名前、それ以外は代表ノードの名前）。 */
 export function unitDisplayName(unit: BackboneUnit, doc: GraphDocLike): string {
+  if (unit.kind === 'selectionTransform') return ja.editor.selectionTransformName;
   const n = doc.nodes[unit.primaryId] ?? doc.nodes[unit.repId];
   return n ? opName(n.op) : '';
 }

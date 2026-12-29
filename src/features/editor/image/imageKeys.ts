@@ -6,21 +6,23 @@
  *
  * | キー | 動き |
  * |---|---|
- * | V・H・C・I | 移動・手のひら・切り抜き・スポイト |
+ * | V・Y・C / ⇧C・H・I | 移動・ゆがみ・切り抜き／遠近の補正・手のひら・スポイト |
+ * | ⌘T | 自由変形を開始（選択あり時は選択範囲内の画素を 1 単位として変形） |
  * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル） |
  * | B / ⇧B・E・G / ⇧G | 柔らかい筆／ペン・消しゴム・塗りつぶし／グラデーション |
  * | J / ⇧J・S・R / ⇧R・O / ⇧O | スポット修復／修復ブラシ・コピースタンプ・指先／ぼかし／シャープ・覆い焼き／焼き込み／スポンジ |
  * | 移動ツールの間（キャンバス側）：矢印（⇧ で 10px） | 選択レイヤーを 1px / 10px 移動（`merge`） |
  * | Q | 覆い表示切替 |
  * | ⌘A・⌘D・⇧⌘I | すべて選択・選択解除・選択範囲を反転（⌘I 情報パネルと非衝突） |
+ * | 自由変形・ワープ・遠近の補正の間：矢印（⇧ で 10px）・↵・esc | 枠／制御点／ピン／スライダーを動かす・適用・ドラッグ中ロールバック／やめる |
  * | 切り抜きの間：矢印（⇧ で 10px）・↵・esc | 枠を動かす・切り抜く・やめる |
  * | Space（押している間） | 手のひら |
  * | ⌥（押している間） | スポイト（柔らかい筆・ペン・消しゴム・塗りつぶし・グラデーション時。選択道具・修正道具中は各道具優先） |
- * | [ ] / ⇧[ ⇧]（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突） | M23 柔らかい筆・修正：適応刻み＆硬さ ±10%／ドットペン・ドット消しゴム・筆で選ぶ：±1／±10／非ブラシ：無反応 |
+ * | [ ] / ⇧[ ⇧]（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突） | M23 柔らかい筆・修正・ゆがみ：適応刻み＆硬さ ±10%／ドットペン・ドット消しゴム・筆で選ぶ：±1／±10／非ブラシ：無反応 |
  * | ← → | 前・次のコマ（アニメの画像） |
  * | ⌘0・⌘1・⌘+・⌘− | 全体を表示・100%・拡大・縮小（表示メニューの項目もこのキー） |
  * | ⌫ | ① 文字入力 → ② 多角形 1 点戻し → ③ `data-key-owner` → ④ 右パネル内フォーカス時は操作削除 → ⑤ キャンバス＆選択あり時は選択範囲を消す |
- * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／ドラッグ中止 → WB・切り抜き・描いている筆 → L4 編集面 → 選択範囲解除 → 閉じる |
+ * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／変形・遠近ドラッグ 1 段ロールバック → 描画・修正・ゆがみストリーミング中止 → WB・切り抜き・自由変形・ワープ・遠近の補正 → L4 編集面 → 選択範囲解除 → 閉じる |
  */
 
 import { isReplayed } from '../../../lib/keys';
@@ -36,8 +38,13 @@ import {
   addPixelLayer,
   applySelectionErase,
   cancelCrop,
+  cancelFreeTransform,
+  cancelFreeTransformDrag,
   cancelGradientDrag,
   cancelLayerTransformDrag,
+  cancelLiquifyStream,
+  cancelPerspective,
+  cancelPerspectiveDrag,
   cancelRetouchStream,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
@@ -47,6 +54,8 @@ import {
   closeFloatingEditor,
   commitSelectionPolygon,
   confirmCrop,
+  confirmFreeTransform,
+  confirmPerspective,
   duplicateSelectedLayer,
   editorActualSize,
   editorFit,
@@ -57,6 +66,8 @@ import {
   isMultiFrameImage,
   moveSelectedLayerInChain,
   nudgeCropRect,
+  nudgeFreeTransform,
+  nudgePerspective,
   nudgeSelectedLayer,
   popSelectionPolygonPoint,
   removeSelectedLayer,
@@ -66,6 +77,7 @@ import {
   setSourcePickMode,
   setTemporaryTool,
   startCompare,
+  startFreeTransformFromShortcut,
   stepEditorFrame,
   stopCompare,
   stopMaskPaintMode,
@@ -87,11 +99,11 @@ import {
 
 const SINGLE_TOOL_KEYS: Record<string, EditorTool> = {
   v: 'move',
+  y: 'liquify',
   e: 'eraser',
   s: 'cloneStamp',
   i: 'eyedropper',
   h: 'hand',
-  c: 'crop',
 };
 
 const SELECTION_GROUP_KEYS: Record<string, SelectionToolGroup> = {
@@ -174,6 +186,10 @@ function meta(e: KeyboardEvent, key: string): boolean {
   }
   if (e.shiftKey && (e.code === 'KeyN' || key === 'n')) {
     if (!multiFrame && es.phase === 'open') addPixelLayer();
+    return true;
+  }
+  if (!e.shiftKey && (e.code === 'KeyT' || key === 't')) {
+    if (es.phase === 'open') startFreeTransformFromShortcut();
     return true;
   }
 
@@ -259,10 +275,19 @@ function preDown(e: KeyboardEvent): boolean {
       if (cancelLayerTransformDrag()) {
         return true;
       }
+      if (cancelFreeTransformDrag()) {
+        return true;
+      }
+      if (cancelPerspectiveDrag()) {
+        return true;
+      }
       if (s.drawing && strokeCancel()) {
         return true;
       }
       if (s.retouchStreaming && cancelRetouchStream()) {
+        return true;
+      }
+      if (s.liquifyStreaming && cancelLiquifyStream()) {
         return true;
       }
       if (s.maskPaintMode) {
@@ -273,7 +298,15 @@ function preDown(e: KeyboardEvent): boolean {
         cancelWhiteBalancePick();
         return true;
       }
-      if (!s.crop && !s.drawing && !s.retouchStreaming && s.floatingEditor !== null) {
+      if (
+        !s.crop &&
+        !s.freeTransform &&
+        !s.perspective &&
+        !s.drawing &&
+        !s.retouchStreaming &&
+        !s.liquifyStreaming &&
+        s.floatingEditor !== null
+      ) {
         closeFloatingEditor();
         return true;
       }
@@ -294,8 +327,11 @@ function preDown(e: KeyboardEvent): boolean {
   if (isReplayed(e) || isParamDragging()) return false;
   if (
     s.crop ||
+    s.freeTransform !== null ||
+    s.perspective !== null ||
     s.drawing ||
     s.retouchStreaming ||
+    s.liquifyStreaming ||
     s.gradientDraft !== null ||
     s.whiteBalancePick ||
     s.transformDraft !== null ||
@@ -335,6 +371,34 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       return true;
     }
   }
+  // 自由変形・ワープの確定モード：矢印で移動（1px／⇧10px）・↵ で確定・esc でやめる
+  if (s.freeTransform) {
+    if (key === 'Enter') {
+      confirmFreeTransform();
+      return true;
+    }
+    if (key === 'Escape') {
+      cancelFreeTransform();
+      return true;
+    }
+    if (!e.altKey && !isInSidePanel(e.target) && nudgeFreeTransform(key, e.shiftKey)) {
+      return true;
+    }
+  }
+  // 遠近の補正の確定モード：矢印で微調整・↵ で適用・esc でやめる
+  if (s.perspective) {
+    if (key === 'Enter') {
+      confirmPerspective();
+      return true;
+    }
+    if (key === 'Escape') {
+      cancelPerspective();
+      return true;
+    }
+    if (!e.altKey && !isInSidePanel(e.target) && nudgePerspective(key, e.shiftKey)) {
+      return true;
+    }
+  }
   // 切り抜きの枠：矢印で動かす・↵ で切り抜く・esc でやめる
   if (s.crop) {
     if (key === 'Enter') {
@@ -366,8 +430,11 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     if (isReplayed(e)) return false;
     if (
       s.transformDraft !== null ||
+      s.freeTransform?.dragSnapshot != null ||
+      s.perspective?.dragSnapshot != null ||
       s.drawing ||
       s.retouchStreaming ||
+      s.liquifyStreaming ||
       s.gradientDraft !== null ||
       isDraggingSelectionDraft(s.selectionDraft)
     ) {
@@ -388,8 +455,8 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       }
       return null;
     }
-    // 確定済みマスク筆編集（［筆で直す］）中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
-    if (s.maskPaintMode) return true;
+    // 確定済みマスク筆編集（［筆で直す］）・自由変形／ワープ・遠近の補正中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
+    if (s.maskPaintMode || s.freeTransform || s.perspective) return true;
     if (s.selection?.active && !s.selection.empty && !s.crop && !s.compare && !s.whiteBalancePick) {
       applySelectionErase();
       return true;
@@ -445,14 +512,28 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
 
-  // 単体ツールキー（V・E・S・I・H・C）
+  // 切り抜き（C）と遠近の補正（⇧C）
+  if (key === 'c') {
+    const nextTool: EditorTool = e.shiftKey ? 'perspective' : 'crop';
+    if (useEditorStore.getState().phase === 'open') {
+      selectTool(nextTool);
+    } else if (
+      nextTool !== 'perspective' ||
+      !isMultiFrameImage(s.view, useEditorStore.getState().source)
+    ) {
+      useToolStore.getState().setTool(nextTool);
+    }
+    return true;
+  }
+
+  // 単体ツールキー（V・Y・E・S・I・H）
   const tool = SINGLE_TOOL_KEYS[key];
   if (tool && !e.shiftKey) {
     if (useEditorStore.getState().phase === 'open') {
       selectTool(tool);
     } else if (
       !(tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) &&
-      ((tool !== 'move' && tool !== 'cloneStamp') ||
+      ((tool !== 'move' && tool !== 'liquify' && tool !== 'cloneStamp') ||
         !isMultiFrameImage(s.view, useEditorStore.getState().source))
     ) {
       useToolStore.getState().setTool(tool);
@@ -476,6 +557,11 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     }
     if (isPixelBrushTool(tools.tool, effectiveEraserMode)) {
       tools.stepSize(bracket * (shifted ? 10 : 1));
+      return true;
+    }
+    if (tools.tool === 'liquify') {
+      if (shifted) tools.stepLiquifyHardness(bracket * 10);
+      else tools.stepLiquifySize(bracket < 0 ? -1 : 1);
       return true;
     }
     if (isM23SoftBrushTool(tools.tool, effectiveEraserMode)) {
@@ -557,14 +643,25 @@ export const IMAGE_KEYS: EditorKindKeys = {
     if (cancelSelectionDraft()) return true;
     if (cancelGradientDrag()) return true;
     if (cancelLayerTransformDrag()) return true;
+    if (cancelFreeTransformDrag()) return true;
+    if (cancelPerspectiveDrag()) return true;
     if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
     if (s.crop) {
       cancelCrop();
       return true;
     }
+    if (s.freeTransform) {
+      cancelFreeTransform();
+      return true;
+    }
+    if (s.perspective) {
+      cancelPerspective();
+      return true;
+    }
     if (strokeCancel()) return true;
     if (cancelRetouchStream()) return true;
+    if (cancelLiquifyStream()) return true;
     if (closeFloatingEditor()) return true;
     if (s.selection?.active) {
       clearSelection();

@@ -89,6 +89,7 @@ function viewDto(rev = 1): EditViewDto {
     format: null,
     colorSpace: 'srgb',
     unmanagedColorProfile: null,
+    spaceReset: false,
     tile: 256,
     changed: { type: 'all' },
     metaChanged: false,

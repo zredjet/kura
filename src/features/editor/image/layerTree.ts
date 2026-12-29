@@ -383,7 +383,15 @@ export function canUngroupLayer(
 ): boolean {
   if (!layers || !layer || !isGroupLayer(layer)) return false;
   if (layer.locked || layer.clippedBase) return false;
-  if (layer.kind === 'isolatedGroup' && layer.resizeNode !== null) return false;
+  if (
+    layer.kind === 'isolatedGroup' &&
+    (layer.resizeNode !== null ||
+      layer.transformNode !== null ||
+      layer.warpNode !== null ||
+      layer.liquifyNode !== null)
+  ) {
+    return false;
+  }
   if (layer.chain.type === 'clip') {
     const children = chainItemsOf(layers, { type: 'group', node: layer.id });
     if (children.some((c) => c.kind === 'passThroughGroup' || c.clippedBase)) {

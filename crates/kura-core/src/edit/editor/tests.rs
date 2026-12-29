@@ -3744,6 +3744,8 @@ fn m19_stage7_node_input_histogram_and_node_infos() {
             in_format: Some("gray8".into()),
             out_format: Some("gray8".into()),
             mappable_from_output: true,
+            in_width: Some(64),
+            in_height: Some(64),
         }
     );
     assert_eq!(
@@ -3753,6 +3755,8 @@ fn m19_stage7_node_input_histogram_and_node_infos() {
             in_format: Some("gray8".into()),
             out_format: Some("rgb8".into()),
             mappable_from_output: true,
+            in_width: Some(64),
+            in_height: Some(64),
         }
     );
     assert_eq!(
@@ -3762,6 +3766,8 @@ fn m19_stage7_node_input_histogram_and_node_infos() {
             in_format: Some("rgb8".into()),
             out_format: Some("rgb8".into()),
             mappable_from_output: true,
+            in_width: Some(64),
+            in_height: Some(64),
         }
     );
 

@@ -130,6 +130,9 @@ function makeLayer(id: number, overrides: Partial<EditLayerSummaryDto> = {}): Ed
     hasMask: false,
     resizeNode: null,
     interpolation: null,
+    transformNode: null,
+    warpNode: null,
+    liquifyNode: null,
     paintNode: null,
     fixedInput: null,
     standalone: false,
@@ -144,6 +147,9 @@ function makeTree(
   return {
     rootInput: { from: 'input', id: 0 },
     rootPaintNode: null,
+    rootTransformNode: null,
+    rootWarpNode: null,
+    rootLiquifyNode: null,
     rootHasAlpha: true,
     rootFormat: 'rgba8',
     canvasWidth: 200,
@@ -186,6 +192,7 @@ function makeImageView(
     unmanagedColorProfile: null,
     nodes: [],
     layers,
+    spaceReset: false,
     tile: 256,
     changed: { type: 'all' },
     metaChanged: false,
@@ -460,7 +467,10 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
     const seps = rail.querySelectorAll('[role="separator"]');
     expect(buttons).toHaveLength(12);
     expect(seps).toHaveLength(2);
-    expect(buttons[0]).toHaveAttribute('aria-label', t.withKey(t.toolNames.move, t.toolKeys.move));
+    expect(buttons[0]).toHaveAttribute(
+      'aria-label',
+      t.selection.groupButtonLabel(t.toolGroups.transform, t.toolNames.move, t.toolKeys.move),
+    );
     expect(buttons[0]).not.toBeDisabled();
 
     // V キーで移動ツールへ切替
@@ -486,7 +496,7 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
     rerender(<ImageToolRail />);
     const moveBtn = container.querySelectorAll('[data-editor-rail] button')[0]!;
     expect(moveBtn).toBeDisabled();
-    expect(moveBtn).toHaveAttribute('title', t.layers.framesMoveUnavailable);
+    expect(moveBtn).toHaveAttribute('title', t.transform.framesUnavailable);
 
     act(() => {
       const e = new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true });

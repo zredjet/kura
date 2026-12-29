@@ -9,9 +9,16 @@ use kura_engine::doc::{
     WorkingColorSpace,
 };
 use kura_engine::geom::{FixedRect, IPoint, Length, coord_ok, fixed_coord_ok};
-use kura_engine::imaging::pixels::is_16;
+use kura_engine::imaging::pixels::{is_16, with_alpha};
+use kura_engine::imaging::resample::smooth_format;
+use kura_engine::imaging::warp::{OutsideFill, TransformCanvas, WarpFilter};
 use kura_engine::mapping::SpaceMap;
+use kura_engine::ops::image::liquify::{LiquifyEdge, LiquifyStroke};
+use kura_engine::ops::image::perspective::{PerspectiveMode, PerspectiveParams};
 use kura_engine::ops::image::resize::{ResizeFilter, ResizeParams};
+use kura_engine::ops::image::rotate::RotateCanvas;
+use kura_engine::ops::image::transform::TransformParams;
+use kura_engine::ops::image::warp::WarpParams;
 use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
 use kura_engine::ops::mask::paint::{MaskActionList, MaskPaintAction, MaskPaintParams};
 use kura_engine::ops::mask::shape::{ShapeKind, ShapeParams};
@@ -31,9 +38,9 @@ use super::{
 use crate::edit::editor::audio::handles::HandleMode;
 use crate::edit::editor::selection;
 use crate::edit::editor::{
-    ActivePaintStream, Editor, EditorEnv, EditorError, LoadedFixed, State, commit_checked,
-    commit_doc_checked, ensure_plan, paint_edit, preview_checked, preview_continue_checked,
-    register_fixed_external, source,
+    ActivePaintStream, Editor, EditorEnv, EditorError, LoadedFixed, State, StreamKind,
+    commit_checked, commit_doc_checked, ensure_plan, paint_edit, preview_checked,
+    preview_continue_checked, register_fixed_external, source,
 };
 use crate::edit::{anchors, versions};
 use crate::import::format_id;
@@ -1246,6 +1253,9 @@ pub(in crate::edit::editor) fn move_layer(
             }
         }
         ChainTarget::Clip(bid) => {
+            if layer.selection_transform {
+                return Err(invalid("選択部分の変形はクリップ子レイヤーにできません"));
+            }
             if layer.kind == LayerKind::PassThroughGroup {
                 return Err(invalid("通過グループはクリップ子レイヤーにできません"));
             }
@@ -1501,9 +1511,9 @@ pub(in crate::edit::editor) fn ungroup_layer(
             "クリップされた子レイヤーが付いたグループは先にクリッピングを解除してください",
         ));
     }
-    if group.kind == LayerKind::IsolatedGroup && group.resize_node.is_some() {
+    if group.kind == LayerKind::IsolatedGroup && group.has_branch_transform() {
         return Err(invalid(
-            "拡大縮小が付いた分離グループはグループ解除できません",
+            "変形や拡大縮小が付いた分離グループはグループ解除できません",
         ));
     }
 
@@ -1603,6 +1613,9 @@ pub(in crate::edit::editor) fn set_layer_clipped(
     if clipped {
         if layer.clipped {
             return Ok(Vec::new());
+        }
+        if layer.selection_transform {
+            return Err(invalid("選択部分の変形はクリッピングできません"));
         }
         if layer.kind == LayerKind::PassThroughGroup {
             return Err(invalid("通過グループはクリッピングできません"));
@@ -1733,6 +1746,11 @@ pub(in crate::edit::editor) fn set_layer_blend(
             "ロックされたレイヤーの合成モード・不透明度は変更できません",
         ));
     }
+    if layer.selection_transform {
+        return Err(invalid(
+            "選択部分の変形の合成モード・不透明度は変更できません",
+        ));
+    }
 
     let is_group = matches!(
         layer.kind,
@@ -1806,9 +1824,9 @@ pub(in crate::edit::editor) fn set_layer_blend(
                         "クリッピング中の分離グループは通過グループへ切り替えられません",
                     ));
                 }
-                if layer.resize_node.is_some() {
+                if layer.has_branch_transform() {
                     return Err(invalid(
-                        "拡大縮小が付いた分離グループは通過グループへ切り替えられません",
+                        "変形や拡大縮小が付いた分離グループは通過グループへ切り替えられません",
                     ));
                 }
                 if layer.offset != (IPoint { x: 0, y: 0 }) {
@@ -1961,6 +1979,9 @@ pub(in crate::edit::editor) fn add_layer_mask(
         .clone();
     if layer.locked {
         return Err(invalid("ロックされたレイヤーにはマスクを追加できません"));
+    }
+    if layer.selection_transform {
+        return Err(invalid("選択部分の変形にはマスクを追加できません"));
     }
     if layer.mask_port.is_some() {
         return Err(invalid("このレイヤーにはすでにマスクが付いています"));
@@ -2185,9 +2206,11 @@ impl ResolvedPaintMode {
     }
 }
 
-fn apply_paint_edit(
+#[allow(clippy::too_many_arguments)]
+fn apply_stream_edit(
     editor: &Editor,
     st: &mut State,
+    kind: StreamKind,
     target: PaintTarget,
     edit: Edit,
     mode: ResolvedPaintMode,
@@ -2215,6 +2238,7 @@ fn apply_paint_edit(
                 .preview(|e| preview_continue_checked(e, st, edit))
                 .map_err(|e| EditorError::from_engine(what, e))?;
             st.paint_stream = st.session.is_provisional().then(|| ActivePaintStream {
+                kind,
                 rev: st.session.rev(),
                 target,
                 created: prev_created.or(explicit_created),
@@ -2222,12 +2246,13 @@ fn apply_paint_edit(
             Ok(Vec::new())
         }
         ResolvedPaintMode::StreamStart => {
-            // 無関係な未確定プレビューや別ターゲットの仮ストリームは呑み込まず `head()` から新規開始する
+            // 無関係な未確定プレビューや別種／別ターゲットの仮ストリームは呑み込まず `head()` から新規開始する
             editor
                 .runtime
                 .preview(|e| preview_checked(e, st, edit))
                 .map_err(|e| EditorError::from_engine(what, e))?;
             st.paint_stream = st.session.is_provisional().then(|| ActivePaintStream {
+                kind,
                 rev: st.session.rev(),
                 target,
                 created: explicit_created,
@@ -2250,7 +2275,7 @@ pub(in crate::edit::editor) fn paint_target(
     }
     let mode = match exec_mode {
         PaintExecMode::Commit => ResolvedPaintMode::Commit,
-        PaintExecMode::Stream if st.can_continue_paint_stream(target) => {
+        PaintExecMode::Stream if st.can_continue_stream(StreamKind::Paint, target) => {
             ResolvedPaintMode::StreamContinue
         }
         PaintExecMode::Stream => ResolvedPaintMode::StreamStart,
@@ -2266,11 +2291,47 @@ pub(in crate::edit::editor) fn paint_target(
                 .runtime
                 .preview(|e| paint_edit(e, &base_snap, raw_actions))
                 .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
-            apply_paint_edit(editor, st, target, edit, mode, "手を当てられません", None)
+            apply_stream_edit(
+                editor,
+                st,
+                StreamKind::Paint,
+                target,
+                edit,
+                mode,
+                "手を当てられません",
+                None,
+            )
         }
         PaintTarget::Background => paint_on_background(editor, st, raw_actions, mode),
         PaintTarget::Layer(layer_id) => paint_on_layer(editor, st, layer_id, raw_actions, mode),
     }
+}
+
+/// 背景プリアンブル末尾（`parsed.root_chain_entry`）直後へ新ノード `new_id` を挿入し、
+/// `Root.items[0]` の全 `entry_ports`（空なら `Root.exit_consumer`）を原子的に繋ぎ替える共通補助。
+pub(in crate::edit::editor) fn splice_after_root_preamble(
+    g: &mut Graph,
+    parsed: &ParsedTree,
+    new_id: NodeId,
+) -> Result<(), EditorError> {
+    let root_chain = parsed
+        .chain(ChainTarget::Root)
+        .ok_or_else(|| invalid("背景の接続先が見つかりません"))?
+        .clone();
+    let first_entry_ports = if let Some(&first_id) = root_chain.items.first() {
+        let first_layer = parsed
+            .layer(first_id)
+            .ok_or_else(|| EditorError::Failed("先頭レイヤーが見つかりません".into()))?;
+        Some(extract_unit(g, parsed, first_layer)?.entry_ports)
+    } else {
+        None
+    };
+    if let Some(entry_ports) = first_entry_ports {
+        rewire_entry_ports(g, &entry_ports, PortRef::Node { id: new_id })?;
+    } else {
+        rewire_exit(g, root_chain.exit_consumer, PortRef::Node { id: new_id })?;
+    }
+    Ok(())
 }
 
 /// 背景（`ParsedTree.root_paint_node`）への非破壊描画・修正（M23 段 4。docs/editing.md §23.6）。
@@ -2319,9 +2380,10 @@ fn paint_on_background(
             field: "actions".into(),
             items: raw_actions,
         };
-        return apply_paint_edit(
+        return apply_stream_edit(
             editor,
             st,
+            StreamKind::Paint,
             PaintTarget::Background,
             edit,
             mode,
@@ -2350,42 +2412,24 @@ fn paint_on_background(
         .runtime
         .preview(|e| e.registry().current_version("paint.actions"))
         .ok_or_else(|| EditorError::Failed("paint.actions がありません".into()))?;
-    let first_entry_ports = if let Some(&first_id) = root_chain.items.first() {
-        // 初回 `root_paint_node` 挿入時は `Root.items[0]` の `entry_ports` 全体
-        // （調整レイヤー `[blend.base, op.in0, mask...]` や通過グループを含む全入口ポート）を
-        // `true_root` から `Node(p_id)` へ原子的に繋ぎ替え、内容枝の `Input` 参照は触らない。
-        let first_layer = parsed
-            .layer(first_id)
-            .ok_or_else(|| EditorError::Failed("先頭レイヤーが見つかりません".into()))?;
-        Some(extract_unit(&g, &parsed, first_layer)?.entry_ports)
-    } else {
-        None
-    };
     let mut next_g = g;
     let p_id = push_node(
         &mut next_g,
         "paint.actions",
         v,
-        vec![parsed.root_input],
+        vec![parsed.root_chain_entry],
         json!({ "actions": raw_actions }),
         None,
     )?;
-    if let Some(entry_ports) = first_entry_ports {
-        rewire_entry_ports(&mut next_g, &entry_ports, PortRef::Node { id: p_id })?;
-    } else {
-        rewire_exit(
-            &mut next_g,
-            root_chain.exit_consumer,
-            PortRef::Node { id: p_id },
-        )?;
-    }
+    splice_after_root_preamble(&mut next_g, &parsed, p_id)?;
     prune_unreachable(&mut next_g, st.output);
     next_g
         .sort_dfs()
         .map_err(|e| EditorError::from_engine("背景描画の並びを整列できません", e))?;
-    apply_paint_edit(
+    apply_stream_edit(
         editor,
         st,
+        StreamKind::Paint,
         PaintTarget::Background,
         Edit::Replace { graph: next_g },
         mode,
@@ -2482,9 +2526,9 @@ fn paint_on_layer(
             if pl.kind == LayerKind::IsolatedGroup
                 && matches!(cur_chain, ChainTarget::Group(gid) if gid == pid)
             {
-                if pl.resize_node.is_some() {
+                if pl.has_branch_transform() {
                     return Err(invalid(
-                        "拡大縮小されたグループ内のレイヤーへは直接描画できません",
+                        "変形や拡大縮小されたグループ内のレイヤーへは直接描画できません",
                     ));
                 }
                 ox = ox
@@ -2545,9 +2589,10 @@ fn paint_on_layer(
         }
     };
 
-    apply_paint_edit(
+    apply_stream_edit(
         editor,
         st,
+        StreamKind::Paint,
         PaintTarget::Layer(layer_id),
         edit,
         mode,
@@ -3215,7 +3260,7 @@ fn ensure_downstream_identity_for_insert(
                 .layer(gid)
                 .ok_or_else(|| EditorError::NotFound(format!("グループ {}", gid.0)))?;
             if gl.kind == LayerKind::IsolatedGroup
-                && (gl.offset != (IPoint { x: 0, y: 0 }) || gl.resize_node.is_some())
+                && (gl.offset != (IPoint { x: 0, y: 0 }) || gl.has_branch_transform())
             {
                 return Err(invalid(non_identity_msg));
             }
@@ -3276,4 +3321,1586 @@ fn apply_offset_delta_to_group_children(
         }
     }
     Ok(())
+}
+
+// ===== 6. 自由変形・ワープ・遠近の補正・ゆがみストリーミング（M24 段 4。docs/editing.md §24.5） =====
+
+fn cancel_preview_only(editor: &Editor, st: &mut State) -> Result<Vec<NodeId>, EditorError> {
+    st.paint_stream = None;
+    if st.session.cancel_preview().is_some() {
+        editor
+            .runtime
+            .preview(|e| ensure_plan(e, st))
+            .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?;
+    }
+    Ok(Vec::new())
+}
+
+fn preview_or_commit_with_created(
+    editor: &Editor,
+    st: &mut State,
+    edit: Edit,
+    mode: HandleMode,
+    what: &str,
+    explicit_created: Option<NodeId>,
+) -> Result<Vec<NodeId>, EditorError> {
+    editor
+        .runtime
+        .preview(|e| match mode {
+            HandleMode::Preview => preview_checked(e, st, edit).map(|()| Vec::new()),
+            HandleMode::Commit(m) => commit_doc_checked(e, st, edit, m).map(|c| {
+                if let Some(id) = c.created {
+                    vec![id]
+                } else if !c.noop {
+                    explicit_created.into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }),
+        })
+        .map_err(|e| EditorError::from_engine(what, e))
+}
+
+fn head_plan_for(
+    editor: &Editor,
+    st: &State,
+    head: &kura_engine::session::Snapshot,
+) -> Result<(kura_engine::Plan, BTreeMap<InputId, Shape>), EditorError> {
+    let head_shapes = st.shapes_for(head);
+    let head_plan = if st.plan_rev == st.session.head_rev() {
+        st.plan.clone()
+    } else {
+        editor
+            .runtime
+            .preview(|e| e.compile_snapshot(head, &head_shapes, Some(&st.plan)))
+            .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
+    };
+    Ok((head_plan, head_shapes))
+}
+
+fn port_exact_image_dims_and_fmt(
+    plan: &kura_engine::Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    port: PortRef,
+) -> Option<(u64, u64, PixelFormat)> {
+    let shape = match port {
+        PortRef::Node { id } => plan.node_shape(id)?,
+        PortRef::Input { id } => shapes.get(&id).copied()?,
+    };
+    match shape {
+        Shape::Image {
+            w: Dim::Exact(w),
+            h: Dim::Exact(h),
+            fmt,
+        }
+        | Shape::Frames {
+            w: Dim::Exact(w),
+            h: Dim::Exact(h),
+            fmt,
+            ..
+        } => Some((w, h, fmt)),
+        _ => None,
+    }
+}
+
+/// `expand` 出力が `Limits`（辺長・画素数・値バイト上限）を超える場合、重心基準で一様縮小して上限内へ事前クランプする。
+/// 既に上限内なら 1 ULP も変更しない。
+fn clamp_transform_to_limits(
+    params: &mut TransformParams,
+    iw: u64,
+    ih: u64,
+    in_fmt: PixelFormat,
+    limits: &kura_engine::Limits,
+) {
+    if params.canvas != TransformCanvas::Expand || iw == 0 || ih == 0 {
+        return;
+    }
+    if !params.corners.iter().all(|c| {
+        c[0].is_finite()
+            && c[1].is_finite()
+            && (kura_engine::ops::image::transform::TRANSFORM_COORD_MIN
+                ..=kura_engine::ops::image::transform::TRANSFORM_COORD_MAX)
+                .contains(&c[0])
+            && (kura_engine::ops::image::transform::TRANSFORM_COORD_MIN
+                ..=kura_engine::ops::image::transform::TRANSFORM_COORD_MAX)
+                .contains(&c[1])
+    }) {
+        return;
+    }
+    let out_fmt = match params.outside {
+        OutsideFill::Transparent => with_alpha(smooth_format(in_fmt)),
+        OutsideFill::Clamp => smooth_format(in_fmt),
+        OutsideFill::Mask => in_fmt,
+    };
+    let fits = |p: &TransformParams| -> bool {
+        let (_, _, ow, oh) = kura_engine::ops::image::transform::output_bounds_exact(p, iw, ih);
+        limits
+            .check(&Shape::Image {
+                w: Dim::Exact(ow),
+                h: Dim::Exact(oh),
+                fmt: out_fmt,
+            })
+            .is_ok()
+    };
+    if fits(params) {
+        return;
+    }
+    let (_, _, ow, oh) = kura_engine::ops::image::transform::output_bounds_exact(params, iw, ih);
+    let bpp = out_fmt.bytes_per_pixel().max(1) as f64;
+    let max_px_by_bytes = (limits.max_value_bytes as f64 / bpp).max(1.0);
+    let max_px = (limits.max_pixels as f64).min(max_px_by_bytes);
+    let s_dim =
+        (limits.max_dim as f64 / ow.max(1) as f64).min(limits.max_dim as f64 / oh.max(1) as f64);
+    let area = (ow.max(1) as f64) * (oh.max(1) as f64);
+    let s_area = (max_px / area).sqrt();
+    let mut s = s_dim.min(s_area).min(1.0) * 0.999;
+    if !s.is_finite() || s <= 0.0 {
+        return;
+    }
+    let orig = params.corners;
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &[x, y] in &orig {
+        if x < min_x {
+            min_x = x;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        if y > max_y {
+            max_y = y;
+        }
+    }
+    let cx = 0.5 * (min_x + max_x);
+    let cy = 0.5 * (min_y + max_y);
+    for _ in 0..16 {
+        for (dst, &[x, y]) in params.corners.iter_mut().zip(&orig) {
+            *dst = [cx + (x - cx) * s, cy + (y - cy) * s];
+        }
+        if fits(params) {
+            return;
+        }
+        s *= 0.95;
+    }
+}
+
+/// ワープの `expand` 出力が `Limits` を超える場合、重心基準で一様縮小して上限内へ事前クランプする。
+/// 既に上限内なら 1 ULP も変更しない。
+fn clamp_warp_to_limits(
+    params: &mut WarpParams,
+    iw: u64,
+    ih: u64,
+    in_fmt: PixelFormat,
+    limits: &kura_engine::Limits,
+) {
+    if params.canvas != TransformCanvas::Expand || iw == 0 || ih == 0 || params.points.is_empty() {
+        return;
+    }
+    let expected = (usize::from(params.cols) + 1) * (usize::from(params.rows) + 1);
+    if params.points.len() != expected
+        || !params.points.iter().all(|c| {
+            c[0].is_finite()
+                && c[1].is_finite()
+                && (kura_engine::ops::image::warp::WARP_COORD_MIN
+                    ..=kura_engine::ops::image::warp::WARP_COORD_MAX)
+                    .contains(&c[0])
+                && (kura_engine::ops::image::warp::WARP_COORD_MIN
+                    ..=kura_engine::ops::image::warp::WARP_COORD_MAX)
+                    .contains(&c[1])
+        })
+    {
+        return;
+    }
+    let out_fmt = match params.outside {
+        OutsideFill::Transparent => with_alpha(smooth_format(in_fmt)),
+        OutsideFill::Clamp => smooth_format(in_fmt),
+        OutsideFill::Mask => in_fmt,
+    };
+    let fits = |p: &WarpParams| -> bool {
+        let (_, _, ow, oh) = kura_engine::ops::image::warp::output_bounds_exact(p, iw, ih);
+        limits
+            .check(&Shape::Image {
+                w: Dim::Exact(ow),
+                h: Dim::Exact(oh),
+                fmt: out_fmt,
+            })
+            .is_ok()
+    };
+    if fits(params) {
+        return;
+    }
+    let (_, _, ow, oh) = kura_engine::ops::image::warp::output_bounds_exact(params, iw, ih);
+    let bpp = out_fmt.bytes_per_pixel().max(1) as f64;
+    let max_px_by_bytes = (limits.max_value_bytes as f64 / bpp).max(1.0);
+    let max_px = (limits.max_pixels as f64).min(max_px_by_bytes);
+    let s_dim =
+        (limits.max_dim as f64 / ow.max(1) as f64).min(limits.max_dim as f64 / oh.max(1) as f64);
+    let area = (ow.max(1) as f64) * (oh.max(1) as f64);
+    let s_area = (max_px / area).sqrt();
+    let mut s = s_dim.min(s_area).min(1.0) * 0.999;
+    if !s.is_finite() || s <= 0.0 {
+        return;
+    }
+    let orig = params.points.clone();
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &[x, y] in &orig {
+        if x < min_x {
+            min_x = x;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        if y > max_y {
+            max_y = y;
+        }
+    }
+    let cx = 0.5 * (min_x + max_x);
+    let cy = 0.5 * (min_y + max_y);
+    for _ in 0..16 {
+        for (dst, &[x, y]) in params.points.iter_mut().zip(&orig) {
+            *dst = [cx + (x - cx) * s, cy + (y - cy) * s];
+        }
+        if fits(params) {
+            return;
+        }
+        s *= 0.95;
+    }
+}
+
+fn node_consumer_count(g: &Graph, id: NodeId) -> usize {
+    let target = PortRef::Node { id };
+    let node_refs = g
+        .nodes
+        .iter()
+        .map(|n| n.inputs.iter().filter(|&&p| p == target).count())
+        .sum::<usize>();
+    let out_refs = g.outputs.iter().filter(|o| o.from == target).count();
+    node_refs + out_refs
+}
+
+fn checked_offset_sub(a: IPoint, dx: i64, dy: i64) -> Result<IPoint, EditorError> {
+    let x =
+        a.x.checked_sub(dx)
+            .ok_or_else(|| invalid("基準オフセット X があふれます"))?;
+    let y =
+        a.y.checked_sub(dy)
+            .ok_or_else(|| invalid("基準オフセット Y があふれます"))?;
+    Ok(IPoint { x, y })
+}
+
+fn checked_offset_add(a: IPoint, dx: i64, dy: i64) -> Result<IPoint, EditorError> {
+    let x =
+        a.x.checked_add(dx)
+            .filter(|&v| coord_ok(v))
+            .ok_or_else(|| invalid("オフセット X が範囲外です（±2^31 以内）"))?;
+    let y =
+        a.y.checked_add(dy)
+            .filter(|&v| coord_ok(v))
+            .ok_or_else(|| invalid("オフセット Y が範囲外です（±2^31 以内）"))?;
+    Ok(IPoint { x, y })
+}
+
+/// `Step::SetLayerFreeTransform`：平坦背骨・背景・画素／画像／分離グループへの自由変形（`image.transform` v1）。
+/// 枝末尾が同種の `image.transform` なら `SetMultiParams` で `offset` と同時再編集し、`base_offset = current_offset - prev_expand_origin`
+/// で移動後の再変形でも 1px もドリフトさせない。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::edit::editor) fn set_layer_free_transform(
+    editor: &Editor,
+    st: &mut State,
+    target: PaintTarget,
+    corners: [[f64; 2]; 4],
+    canvas: TransformCanvas,
+    outside: OutsideFill,
+    filter: WarpFilter,
+    mode: HandleMode,
+) -> Result<Vec<NodeId>, EditorError> {
+    if st.audio.is_some() {
+        return Err(invalid("音声のエディタでは自由変形できません"));
+    }
+    if outside == OutsideFill::Mask {
+        return Err(invalid(
+            "画像の自由変形では outside に mask を指定できません（マスク変形を使ってください）",
+        ));
+    }
+    let head = st.session.head().clone();
+    let g_head = head.to_graph();
+    let (head_plan, head_shapes) = head_plan_for(editor, st, &head)?;
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+
+    match target {
+        PaintTarget::BackboneTail => {
+            let chain = head
+                .backbone_chain()
+                .map_err(|e| EditorError::from_engine("自由変形を適用できません", e))?;
+            let existing = chain.last().copied().filter(|&id| {
+                head.node(id).is_some_and(|n| {
+                    n.op == "image.transform" && n.enabled && node_consumer_count(&g_head, id) == 1
+                })
+            });
+            let mut next_params = TransformParams {
+                corners,
+                canvas,
+                outside,
+                filter,
+                preview_bounds: None,
+            };
+            let in_port = if let Some(tid) = existing {
+                g_head
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == tid)
+                    .and_then(|n| n.inputs.first().copied())
+            } else {
+                head.outputs()
+                    .iter()
+                    .find(|o| o.id == st.output)
+                    .map(|o| o.from)
+            };
+            if let Some(port) = in_port
+                && let Some((iw, ih, in_fmt)) =
+                    port_exact_image_dims_and_fmt(&head_plan, &head_shapes, port)
+            {
+                clamp_transform_to_limits(&mut next_params, iw, ih, in_fmt, &limits);
+            }
+            if let Some(tid) = existing {
+                let updates = vec![
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "corners".into(),
+                        value: json!(next_params.corners),
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "canvas".into(),
+                        value: serde_json::to_value(next_params.canvas).map_err(|e| {
+                            EditorError::Failed(format!("canvas を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "outside".into(),
+                        value: serde_json::to_value(next_params.outside).map_err(|e| {
+                            EditorError::Failed(format!("outside を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "filter".into(),
+                        value: serde_json::to_value(next_params.filter).map_err(|e| {
+                            EditorError::Failed(format!("filter を直列化できません: {e}"))
+                        })?,
+                    },
+                ];
+                return preview_or_commit_edit(
+                    editor,
+                    st,
+                    Edit::SetMultiParams { updates },
+                    mode,
+                    "自由変形を更新できません",
+                );
+            }
+            if kura_engine::ops::image::transform::is_identity(&next_params) {
+                return cancel_preview_only(editor, st);
+            }
+            let params_json = serde_json::to_value(&next_params).map_err(|e| {
+                EditorError::Failed(format!("image.transform の引数を直列化できません: {e}"))
+            })?;
+            preview_or_commit_edit(
+                editor,
+                st,
+                Edit::AddNode {
+                    at: chain.len(),
+                    op: "image.transform".into(),
+                    v: 1,
+                    params: params_json,
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode,
+                "自由変形を適用できません",
+            )
+        }
+        PaintTarget::Background => {
+            let parsed = parse_graph(&g_head, st.output)
+                .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+            // 背景ターゲットでは上位レイヤーの座標基準を守るため常に canvas: Keep を強制する
+            let next_params = TransformParams {
+                corners,
+                canvas: TransformCanvas::Keep,
+                outside,
+                filter,
+                preview_bounds: None,
+            };
+            if let Some(tid) = parsed.root_transform_node {
+                let updates = vec![
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "corners".into(),
+                        value: json!(next_params.corners),
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "canvas".into(),
+                        value: json!("keep"),
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "outside".into(),
+                        value: serde_json::to_value(next_params.outside).map_err(|e| {
+                            EditorError::Failed(format!("outside を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "filter".into(),
+                        value: serde_json::to_value(next_params.filter).map_err(|e| {
+                            EditorError::Failed(format!("filter を直列化できません: {e}"))
+                        })?,
+                    },
+                ];
+                return preview_or_commit_edit(
+                    editor,
+                    st,
+                    Edit::SetMultiParams { updates },
+                    mode,
+                    "背景の自由変形を更新できません",
+                );
+            }
+            if kura_engine::ops::image::transform::is_identity(&next_params) {
+                return cancel_preview_only(editor, st);
+            }
+            let params_json = serde_json::to_value(&next_params).map_err(|e| {
+                EditorError::Failed(format!("image.transform の引数を直列化できません: {e}"))
+            })?;
+            let mut next_g = g_head;
+            let tid = push_node(
+                &mut next_g,
+                "image.transform",
+                1,
+                vec![parsed.root_chain_entry],
+                params_json,
+                None,
+            )?;
+            splice_after_root_preamble(&mut next_g, &parsed, tid)?;
+            prune_unreachable(&mut next_g, st.output);
+            next_g
+                .sort_dfs()
+                .map_err(|e| EditorError::from_engine("背景自由変形の並びを整列できません", e))?;
+            preview_or_commit_with_created(
+                editor,
+                st,
+                Edit::Replace { graph: next_g },
+                mode,
+                "背景を自由変形できません",
+                Some(tid),
+            )
+        }
+        PaintTarget::Layer(layer_id) => {
+            let parsed = parse_graph(&g_head, st.output)
+                .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+            let layer = parsed
+                .layer(layer_id)
+                .ok_or_else(|| EditorError::NotFound(format!("レイヤー {}", layer_id.0)))?
+                .clone();
+            if parsed.is_effectively_locked(layer_id) {
+                return Err(invalid("ロックされたレイヤーは自由変形できません"));
+            }
+            match layer.kind {
+                LayerKind::PassThroughGroup => {
+                    return Err(invalid(
+                        "通過グループは変形できません（分離グループへ切り替えるか個別に変形してください）",
+                    ));
+                }
+                LayerKind::Adjustment => {
+                    return Err(invalid("調整レイヤーは自由変形できません"));
+                }
+                LayerKind::Pixel | LayerKind::Image | LayerKind::IsolatedGroup => {}
+            }
+            let mut next_params = TransformParams {
+                corners,
+                canvas,
+                outside,
+                filter,
+                preview_bounds: None,
+            };
+
+            if let Some(tid) = layer.transform_node {
+                let t_node =
+                    g_head.nodes.iter().find(|n| n.id == tid).ok_or_else(|| {
+                        EditorError::Failed("自由変形ノードが見つかりません".into())
+                    })?;
+                let prev_params: TransformParams = serde_json::from_value(t_node.params.clone())
+                    .map_err(|e| invalid(format!("既存の自由変形引数を読めません: {e}")))?;
+                let t_in = *t_node.inputs.first().ok_or_else(|| {
+                    EditorError::Failed("自由変形ノードの入力がありません".into())
+                })?;
+                let (iw, ih, in_fmt) =
+                    port_exact_image_dims_and_fmt(&head_plan, &head_shapes, t_in)
+                        .ok_or_else(|| invalid("幅と高さが確定したレイヤーだけ自由変形できます"))?;
+                clamp_transform_to_limits(&mut next_params, iw, ih, in_fmt, &limits);
+                let (prev_x0, prev_y0, _, _) =
+                    kura_engine::ops::image::transform::output_bounds_exact(&prev_params, iw, ih);
+                let base_offset = checked_offset_sub(layer.offset, prev_x0, prev_y0)?;
+                let (next_x0, next_y0, _, _) =
+                    kura_engine::ops::image::transform::output_bounds_exact(&next_params, iw, ih);
+                let next_offset = checked_offset_add(base_offset, next_x0, next_y0)?;
+
+                let updates = vec![
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "corners".into(),
+                        value: json!(next_params.corners),
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "canvas".into(),
+                        value: serde_json::to_value(next_params.canvas).map_err(|e| {
+                            EditorError::Failed(format!("canvas を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "outside".into(),
+                        value: serde_json::to_value(next_params.outside).map_err(|e| {
+                            EditorError::Failed(format!("outside を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: tid,
+                        key: "filter".into(),
+                        value: serde_json::to_value(next_params.filter).map_err(|e| {
+                            EditorError::Failed(format!("filter を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: layer.offset_node,
+                        key: "offset".into(),
+                        value: json!({ "x": next_offset.x, "y": next_offset.y }),
+                    },
+                ];
+                return preview_or_commit_edit(
+                    editor,
+                    st,
+                    Edit::SetMultiParams { updates },
+                    mode,
+                    "レイヤーの自由変形を更新できません",
+                );
+            }
+
+            if kura_engine::ops::image::transform::is_identity(&next_params) {
+                return cancel_preview_only(editor, st);
+            }
+            let branch_tail = layer
+                .branch_tail
+                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+            let (cons_node, cons_port) = layer
+                .branch_consumer
+                .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+            let (iw, ih, in_fmt) =
+                port_exact_image_dims_and_fmt(&head_plan, &head_shapes, branch_tail)
+                    .ok_or_else(|| invalid("幅と高さが確定したレイヤーだけ自由変形できます"))?;
+            clamp_transform_to_limits(&mut next_params, iw, ih, in_fmt, &limits);
+            let (next_x0, next_y0, _, _) =
+                kura_engine::ops::image::transform::output_bounds_exact(&next_params, iw, ih);
+            let next_offset = checked_offset_add(layer.offset, next_x0, next_y0)?;
+
+            let params_json = serde_json::to_value(&next_params).map_err(|e| {
+                EditorError::Failed(format!("image.transform の引数を直列化できません: {e}"))
+            })?;
+            let mut next_g = g_head;
+            let tid = push_node(
+                &mut next_g,
+                "image.transform",
+                1,
+                vec![branch_tail],
+                params_json,
+                None,
+            )?;
+            if let Some(cn) = next_g.nodes.iter_mut().find(|n| n.id == cons_node) {
+                cn.inputs[cons_port] = PortRef::Node { id: tid };
+            }
+            if let Some(on) = next_g.nodes.iter_mut().find(|n| n.id == layer.offset_node) {
+                let bp = parse_blend_params(on)?;
+                on.v = 2;
+                on.params = blend_params_json(bp.mode, bp.opacity, next_offset, bp.composite)?;
+            }
+            prune_unreachable(&mut next_g, st.output);
+            next_g
+                .sort_dfs()
+                .map_err(|e| EditorError::from_engine("自由変形の並びを整列できません", e))?;
+            preview_or_commit_with_created(
+                editor,
+                st,
+                Edit::Replace { graph: next_g },
+                mode,
+                "レイヤーを自由変形できません",
+                Some(tid),
+            )
+        }
+    }
+}
+
+/// `Step::SetLayerWarp`：平坦背骨・背景・画素／画像／分離グループへの制御格子ワープ（`image.warp` v1）。
+/// 枝末尾が同種の `image.warp` なら `SetMultiParams` で `offset` と同時再編集し、`base_offset` でドリフトを 0 に保つ。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::edit::editor) fn set_layer_warp(
+    editor: &Editor,
+    st: &mut State,
+    target: PaintTarget,
+    cols: u8,
+    rows: u8,
+    points: Vec<[f64; 2]>,
+    canvas: TransformCanvas,
+    outside: OutsideFill,
+    filter: WarpFilter,
+    mode: HandleMode,
+) -> Result<Vec<NodeId>, EditorError> {
+    if st.audio.is_some() {
+        return Err(invalid("音声のエディタではワープできません"));
+    }
+    if outside == OutsideFill::Mask {
+        return Err(invalid(
+            "画像のワープでは outside に mask を指定できません（マスク変形を使ってください）",
+        ));
+    }
+    let head = st.session.head().clone();
+    let g_head = head.to_graph();
+    let (head_plan, head_shapes) = head_plan_for(editor, st, &head)?;
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+
+    match target {
+        PaintTarget::BackboneTail => {
+            let chain = head
+                .backbone_chain()
+                .map_err(|e| EditorError::from_engine("ワープを適用できません", e))?;
+            let existing = chain.last().copied().filter(|&id| {
+                head.node(id).is_some_and(|n| {
+                    n.op == "image.warp" && n.enabled && node_consumer_count(&g_head, id) == 1
+                })
+            });
+            let mut next_params = WarpParams {
+                cols,
+                rows,
+                points,
+                canvas,
+                outside,
+                filter,
+                preview_bounds: None,
+                preview_level: 0,
+            };
+            let in_port = if let Some(wid) = existing {
+                g_head
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == wid)
+                    .and_then(|n| n.inputs.first().copied())
+            } else {
+                head.outputs()
+                    .iter()
+                    .find(|o| o.id == st.output)
+                    .map(|o| o.from)
+            };
+            if let Some(port) = in_port
+                && let Some((iw, ih, in_fmt)) =
+                    port_exact_image_dims_and_fmt(&head_plan, &head_shapes, port)
+            {
+                clamp_warp_to_limits(&mut next_params, iw, ih, in_fmt, &limits);
+            }
+            if let Some(wid) = existing {
+                let updates = vec![
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "cols".into(),
+                        value: json!(next_params.cols),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "rows".into(),
+                        value: json!(next_params.rows),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "points".into(),
+                        value: json!(next_params.points),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "canvas".into(),
+                        value: serde_json::to_value(next_params.canvas).map_err(|e| {
+                            EditorError::Failed(format!("canvas を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "outside".into(),
+                        value: serde_json::to_value(next_params.outside).map_err(|e| {
+                            EditorError::Failed(format!("outside を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "filter".into(),
+                        value: serde_json::to_value(next_params.filter).map_err(|e| {
+                            EditorError::Failed(format!("filter を直列化できません: {e}"))
+                        })?,
+                    },
+                ];
+                return preview_or_commit_edit(
+                    editor,
+                    st,
+                    Edit::SetMultiParams { updates },
+                    mode,
+                    "ワープを更新できません",
+                );
+            }
+            if kura_engine::ops::image::warp::is_identity(&next_params) {
+                return cancel_preview_only(editor, st);
+            }
+            let params_json = serde_json::to_value(&next_params).map_err(|e| {
+                EditorError::Failed(format!("image.warp の引数を直列化できません: {e}"))
+            })?;
+            preview_or_commit_edit(
+                editor,
+                st,
+                Edit::AddNode {
+                    at: chain.len(),
+                    op: "image.warp".into(),
+                    v: 1,
+                    params: params_json,
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode,
+                "ワープを適用できません",
+            )
+        }
+        PaintTarget::Background => {
+            let parsed = parse_graph(&g_head, st.output)
+                .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+            let next_params = WarpParams {
+                cols,
+                rows,
+                points,
+                canvas: TransformCanvas::Keep,
+                outside,
+                filter,
+                preview_bounds: None,
+                preview_level: 0,
+            };
+            if let Some(wid) = parsed.root_warp_node {
+                let updates = vec![
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "cols".into(),
+                        value: json!(next_params.cols),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "rows".into(),
+                        value: json!(next_params.rows),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "points".into(),
+                        value: json!(next_params.points),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "canvas".into(),
+                        value: json!("keep"),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "outside".into(),
+                        value: serde_json::to_value(next_params.outside).map_err(|e| {
+                            EditorError::Failed(format!("outside を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "filter".into(),
+                        value: serde_json::to_value(next_params.filter).map_err(|e| {
+                            EditorError::Failed(format!("filter を直列化できません: {e}"))
+                        })?,
+                    },
+                ];
+                return preview_or_commit_edit(
+                    editor,
+                    st,
+                    Edit::SetMultiParams { updates },
+                    mode,
+                    "背景のワープを更新できません",
+                );
+            }
+            if kura_engine::ops::image::warp::is_identity(&next_params) {
+                return cancel_preview_only(editor, st);
+            }
+            let params_json = serde_json::to_value(&next_params).map_err(|e| {
+                EditorError::Failed(format!("image.warp の引数を直列化できません: {e}"))
+            })?;
+            let mut next_g = g_head;
+            let wid = push_node(
+                &mut next_g,
+                "image.warp",
+                1,
+                vec![parsed.root_chain_entry],
+                params_json,
+                None,
+            )?;
+            splice_after_root_preamble(&mut next_g, &parsed, wid)?;
+            prune_unreachable(&mut next_g, st.output);
+            next_g
+                .sort_dfs()
+                .map_err(|e| EditorError::from_engine("背景ワープの並びを整列できません", e))?;
+            preview_or_commit_with_created(
+                editor,
+                st,
+                Edit::Replace { graph: next_g },
+                mode,
+                "背景をワープできません",
+                Some(wid),
+            )
+        }
+        PaintTarget::Layer(layer_id) => {
+            let parsed = parse_graph(&g_head, st.output)
+                .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+            let layer = parsed
+                .layer(layer_id)
+                .ok_or_else(|| EditorError::NotFound(format!("レイヤー {}", layer_id.0)))?
+                .clone();
+            if parsed.is_effectively_locked(layer_id) {
+                return Err(invalid("ロックされたレイヤーはワープできません"));
+            }
+            match layer.kind {
+                LayerKind::PassThroughGroup => {
+                    return Err(invalid(
+                        "通過グループは変形できません（分離グループへ切り替えるか個別に変形してください）",
+                    ));
+                }
+                LayerKind::Adjustment => {
+                    return Err(invalid("調整レイヤーはワープできません"));
+                }
+                LayerKind::Pixel | LayerKind::Image | LayerKind::IsolatedGroup => {}
+            }
+            let mut next_params = WarpParams {
+                cols,
+                rows,
+                points,
+                canvas,
+                outside,
+                filter,
+                preview_bounds: None,
+                preview_level: 0,
+            };
+
+            if let Some(wid) = layer.warp_node {
+                let w_node =
+                    g_head.nodes.iter().find(|n| n.id == wid).ok_or_else(|| {
+                        EditorError::Failed("ワープノードが見つかりません".into())
+                    })?;
+                let prev_params: WarpParams = serde_json::from_value(w_node.params.clone())
+                    .map_err(|e| invalid(format!("既存のワープ引数を読めません: {e}")))?;
+                let w_in = *w_node
+                    .inputs
+                    .first()
+                    .ok_or_else(|| EditorError::Failed("ワープノードの入力がありません".into()))?;
+                let (iw, ih, in_fmt) =
+                    port_exact_image_dims_and_fmt(&head_plan, &head_shapes, w_in)
+                        .ok_or_else(|| invalid("幅と高さが確定したレイヤーだけワープできます"))?;
+                clamp_warp_to_limits(&mut next_params, iw, ih, in_fmt, &limits);
+                let (prev_x0, prev_y0, _, _) =
+                    kura_engine::ops::image::warp::output_bounds_exact(&prev_params, iw, ih);
+                let base_offset = checked_offset_sub(layer.offset, prev_x0, prev_y0)?;
+                let (next_x0, next_y0, _, _) =
+                    kura_engine::ops::image::warp::output_bounds_exact(&next_params, iw, ih);
+                let next_offset = checked_offset_add(base_offset, next_x0, next_y0)?;
+
+                let updates = vec![
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "cols".into(),
+                        value: json!(next_params.cols),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "rows".into(),
+                        value: json!(next_params.rows),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "points".into(),
+                        value: json!(next_params.points),
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "canvas".into(),
+                        value: serde_json::to_value(next_params.canvas).map_err(|e| {
+                            EditorError::Failed(format!("canvas を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "outside".into(),
+                        value: serde_json::to_value(next_params.outside).map_err(|e| {
+                            EditorError::Failed(format!("outside を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: wid,
+                        key: "filter".into(),
+                        value: serde_json::to_value(next_params.filter).map_err(|e| {
+                            EditorError::Failed(format!("filter を直列化できません: {e}"))
+                        })?,
+                    },
+                    NodeParamUpdate {
+                        node: layer.offset_node,
+                        key: "offset".into(),
+                        value: json!({ "x": next_offset.x, "y": next_offset.y }),
+                    },
+                ];
+                return preview_or_commit_edit(
+                    editor,
+                    st,
+                    Edit::SetMultiParams { updates },
+                    mode,
+                    "レイヤーのワープを更新できません",
+                );
+            }
+
+            if kura_engine::ops::image::warp::is_identity(&next_params) {
+                return cancel_preview_only(editor, st);
+            }
+            let branch_tail = layer
+                .branch_tail
+                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+            let (cons_node, cons_port) = layer
+                .branch_consumer
+                .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+            let (iw, ih, in_fmt) =
+                port_exact_image_dims_and_fmt(&head_plan, &head_shapes, branch_tail)
+                    .ok_or_else(|| invalid("幅と高さが確定したレイヤーだけワープできます"))?;
+            clamp_warp_to_limits(&mut next_params, iw, ih, in_fmt, &limits);
+            let (next_x0, next_y0, _, _) =
+                kura_engine::ops::image::warp::output_bounds_exact(&next_params, iw, ih);
+            let next_offset = checked_offset_add(layer.offset, next_x0, next_y0)?;
+
+            let params_json = serde_json::to_value(&next_params).map_err(|e| {
+                EditorError::Failed(format!("image.warp の引数を直列化できません: {e}"))
+            })?;
+            let mut next_g = g_head;
+            let wid = push_node(
+                &mut next_g,
+                "image.warp",
+                1,
+                vec![branch_tail],
+                params_json,
+                None,
+            )?;
+            if let Some(cn) = next_g.nodes.iter_mut().find(|n| n.id == cons_node) {
+                cn.inputs[cons_port] = PortRef::Node { id: wid };
+            }
+            if let Some(on) = next_g.nodes.iter_mut().find(|n| n.id == layer.offset_node) {
+                let bp = parse_blend_params(on)?;
+                on.v = 2;
+                on.params = blend_params_json(bp.mode, bp.opacity, next_offset, bp.composite)?;
+            }
+            prune_unreachable(&mut next_g, st.output);
+            next_g
+                .sort_dfs()
+                .map_err(|e| EditorError::from_engine("ワープの並びを整列できません", e))?;
+            preview_or_commit_with_created(
+                editor,
+                st,
+                Edit::Replace { graph: next_g },
+                mode,
+                "レイヤーをワープできません",
+                Some(wid),
+            )
+        }
+    }
+}
+
+/// `Step::ApplyPerspective`：背骨末尾（または指定 `image.perspective` ノード）への遠近の補正（`image.perspective` v1）。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::edit::editor) fn apply_perspective(
+    editor: &Editor,
+    st: &mut State,
+    mode: PerspectiveMode,
+    vertical: f64,
+    horizontal: f64,
+    aspect: f64,
+    quad: [[f64; 2]; 4],
+    canvas: RotateCanvas,
+    filter: WarpFilter,
+    node: Option<NodeId>,
+    commit_mode: HandleMode,
+) -> Result<Vec<NodeId>, EditorError> {
+    if st.audio.is_some() {
+        return Err(invalid("音声のエディタでは遠近の補正ができません"));
+    }
+    let head = st.session.head().clone();
+    let g_head = head.to_graph();
+    let params = PerspectiveParams {
+        mode,
+        vertical,
+        horizontal,
+        aspect,
+        quad,
+        canvas,
+        filter,
+        size: None,
+    };
+
+    let target_node = if let Some(nid) = node {
+        let Some(n) = head.node(nid) else {
+            return Err(EditorError::NotFound(format!("ノード {}", nid.0)));
+        };
+        if n.op != "image.perspective" {
+            return Err(invalid(format!(
+                "ノード {} は遠近の補正ではありません",
+                nid.0
+            )));
+        }
+        Some(nid)
+    } else {
+        let chain = head
+            .backbone_chain()
+            .map_err(|e| EditorError::from_engine("遠近の補正を適用できません", e))?;
+        chain.last().copied().filter(|&id| {
+            head.node(id).is_some_and(|n| {
+                n.op == "image.perspective" && n.enabled && node_consumer_count(&g_head, id) == 1
+            })
+        })
+    };
+
+    if let Some(pid) = target_node {
+        let locked_direct = head
+            .node(pid)
+            .is_some_and(|n| n.meta.as_ref().is_some_and(|m| m.locked));
+        let locked_tree =
+            parse_graph(&g_head, st.output).is_some_and(|p| p.is_effectively_locked(pid));
+        if locked_direct || locked_tree {
+            return Err(invalid("ロックされた遠近の補正ノードは変更できません"));
+        }
+        let updates = vec![
+            NodeParamUpdate {
+                node: pid,
+                key: "mode".into(),
+                value: serde_json::to_value(params.mode)
+                    .map_err(|e| EditorError::Failed(format!("mode を直列化できません: {e}")))?,
+            },
+            NodeParamUpdate {
+                node: pid,
+                key: "vertical".into(),
+                value: json!(params.vertical),
+            },
+            NodeParamUpdate {
+                node: pid,
+                key: "horizontal".into(),
+                value: json!(params.horizontal),
+            },
+            NodeParamUpdate {
+                node: pid,
+                key: "aspect".into(),
+                value: json!(params.aspect),
+            },
+            NodeParamUpdate {
+                node: pid,
+                key: "quad".into(),
+                value: json!(params.quad),
+            },
+            NodeParamUpdate {
+                node: pid,
+                key: "canvas".into(),
+                value: serde_json::to_value(params.canvas)
+                    .map_err(|e| EditorError::Failed(format!("canvas を直列化できません: {e}")))?,
+            },
+            NodeParamUpdate {
+                node: pid,
+                key: "filter".into(),
+                value: serde_json::to_value(params.filter)
+                    .map_err(|e| EditorError::Failed(format!("filter を直列化できません: {e}")))?,
+            },
+        ];
+        return preview_or_commit_edit(
+            editor,
+            st,
+            Edit::SetMultiParams { updates },
+            commit_mode,
+            "遠近の補正を更新できません",
+        );
+    }
+
+    if kura_engine::ops::image::perspective::is_identity(&params) {
+        return cancel_preview_only(editor, st);
+    }
+
+    let chain = head
+        .backbone_chain()
+        .map_err(|e| EditorError::from_engine("遠近の補正を適用できません", e))?;
+    let params_json = serde_json::to_value(&params).map_err(|e| {
+        EditorError::Failed(format!("image.perspective の引数を直列化できません: {e}"))
+    })?;
+    preview_or_commit_edit(
+        editor,
+        st,
+        Edit::AddNode {
+            at: chain.len(),
+            op: "image.perspective".into(),
+            v: 1,
+            params: params_json,
+            seed: None,
+            extra_inputs: Vec::new(),
+        },
+        commit_mode,
+        "遠近の補正を適用できません",
+    )
+}
+
+/// `Step::LiquifyStream`：平坦背骨・背景・レイヤー（画素／画像／分離グループ）へのゆがみストリーミング追記・確定。
+/// M23 `ActivePaintStream` と同一の隔離・`preview_continue_if`・`created` 補完・オフセット逆写像規則に従う。
+pub(in crate::edit::editor) fn liquify_target(
+    editor: &Editor,
+    st: &mut State,
+    target: PaintTarget,
+    raw_strokes: Vec<Json>,
+    filter: WarpFilter,
+    edge: LiquifyEdge,
+    exec_mode: PaintExecMode,
+) -> Result<Vec<NodeId>, EditorError> {
+    if st.audio.is_some() {
+        return Err(invalid("音声のエディタではゆがみを使えません"));
+    }
+    if raw_strokes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mode = match exec_mode {
+        PaintExecMode::Commit => ResolvedPaintMode::Commit,
+        PaintExecMode::Stream if st.can_continue_stream(StreamKind::Liquify, target) => {
+            ResolvedPaintMode::StreamContinue
+        }
+        PaintExecMode::Stream => ResolvedPaintMode::StreamStart,
+    };
+    match target {
+        PaintTarget::BackboneTail => {
+            let base_snap = if mode.uses_current() {
+                st.session.current().clone()
+            } else {
+                st.session.head().clone()
+            };
+            let is_cont = is_liquify_continuation(&raw_strokes);
+            let chain = base_snap
+                .backbone_chain()
+                .map_err(|e| EditorError::from_engine("ゆがみを適用できません", e))?;
+            let edit = if let Some(&last_id) = chain.last()
+                && let Some(last) = base_snap.node(last_id)
+                && last.op == "image.liquify"
+                && last.enabled
+                && snapshot_consumer_count(&base_snap, last_id) == 1
+                && (is_cont || liquify_params_view_match(last.params, filter, edge))
+            {
+                Edit::AppendItems {
+                    node: last.id,
+                    field: "strokes".into(),
+                    items: raw_strokes,
+                }
+            } else {
+                Edit::AddNode {
+                    at: chain.len(),
+                    op: "image.liquify".into(),
+                    v: 1,
+                    params: json!({
+                        "strokes": raw_strokes,
+                        "filter": filter,
+                        "edge": edge,
+                    }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                }
+            };
+            apply_stream_edit(
+                editor,
+                st,
+                StreamKind::Liquify,
+                target,
+                edit,
+                mode,
+                "ゆがみを適用できません",
+                None,
+            )
+        }
+        PaintTarget::Background => {
+            liquify_on_background(editor, st, raw_strokes, filter, edge, mode)
+        }
+        PaintTarget::Layer(layer_id) => {
+            liquify_on_layer(editor, st, layer_id, raw_strokes, filter, edge, mode)
+        }
+    }
+}
+
+fn liquify_on_background(
+    editor: &Editor,
+    st: &mut State,
+    raw_strokes: Vec<Json>,
+    filter: WarpFilter,
+    edge: LiquifyEdge,
+    mode: ResolvedPaintMode,
+) -> Result<Vec<NodeId>, EditorError> {
+    let (base_snap, base_rev) = if mode.uses_current() {
+        (st.session.current().clone(), st.session.rev())
+    } else {
+        (st.session.head().clone(), st.session.head_rev())
+    };
+    let g = base_snap.to_graph();
+    let parsed = parse_graph(&g, st.output)
+        .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+    let base_shapes = st.shapes_for(&base_snap);
+    let base_plan = if st.plan_rev == base_rev {
+        st.plan.clone()
+    } else {
+        editor
+            .runtime
+            .preview(|e| e.compile_snapshot(&base_snap, &base_shapes, Some(&st.plan)))
+            .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
+    };
+
+    let is_cont = is_liquify_continuation(&raw_strokes);
+    if let Some(lq_id) = parsed.root_liquify_node {
+        if !parsed.root_liquify_enabled {
+            return Err(invalid(
+                "背景のゆがみ操作が無効になっているため操作できません。操作タブで有効に戻すか削除してください",
+            ));
+        }
+        if is_cont
+            || g.nodes
+                .iter()
+                .find(|n| n.id == lq_id)
+                .is_some_and(|n| liquify_params_match(&n.params, filter, edge))
+        {
+            selection::ensure_downstream_identity(
+                &base_plan,
+                st.output,
+                lq_id,
+                "背景へゆがみを適用できません",
+                "後ろに大きさや向きを変える操作があるため、キャンバス座標から背景へゆがみを適用できません",
+            )?;
+            let edit = Edit::AppendItems {
+                node: lq_id,
+                field: "strokes".into(),
+                items: raw_strokes,
+            };
+            return apply_stream_edit(
+                editor,
+                st,
+                StreamKind::Liquify,
+                PaintTarget::Background,
+                edit,
+                mode,
+                "背景へゆがみを適用できません",
+                None,
+            );
+        }
+    }
+
+    let root_chain = parsed
+        .chain(ChainTarget::Root)
+        .ok_or_else(|| invalid("背景の接続先が見つかりません"))?
+        .clone();
+    if let Some(&first_id) = root_chain.items.first() {
+        selection::ensure_downstream_identity_including(
+            &base_plan,
+            st.output,
+            first_id,
+            "背景へゆがみを適用できません",
+            "後ろに大きさや向きを変える操作があるため、キャンバス座標から背景へゆがみを適用できません",
+        )?;
+    } else if base_plan.spine_space_chain(st.output).is_none() {
+        return Err(invalid("背景へゆがみを適用できません"));
+    }
+
+    let mut next_g = g;
+    let lq_id = push_node(
+        &mut next_g,
+        "image.liquify",
+        1,
+        vec![parsed.root_chain_entry],
+        json!({
+            "strokes": raw_strokes,
+            "filter": filter,
+            "edge": edge,
+        }),
+        None,
+    )?;
+    splice_after_root_preamble(&mut next_g, &parsed, lq_id)?;
+    prune_unreachable(&mut next_g, st.output);
+    next_g
+        .sort_dfs()
+        .map_err(|e| EditorError::from_engine("背景ゆがみの並びを整列できません", e))?;
+    apply_stream_edit(
+        editor,
+        st,
+        StreamKind::Liquify,
+        PaintTarget::Background,
+        Edit::Replace { graph: next_g },
+        mode,
+        "背景へゆがみを適用できません",
+        Some(lq_id),
+    )
+}
+
+fn liquify_on_layer(
+    editor: &Editor,
+    st: &mut State,
+    layer_id: NodeId,
+    raw_strokes: Vec<Json>,
+    filter: WarpFilter,
+    edge: LiquifyEdge,
+    mode: ResolvedPaintMode,
+) -> Result<Vec<NodeId>, EditorError> {
+    let (base_snap, base_rev) = if mode.uses_current() {
+        (st.session.current().clone(), st.session.rev())
+    } else {
+        (st.session.head().clone(), st.session.head_rev())
+    };
+    let g = base_snap.to_graph();
+    let parsed = parse_graph(&g, st.output)
+        .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+    let layer = parsed
+        .layer(layer_id)
+        .ok_or_else(|| EditorError::NotFound(format!("レイヤー {}", layer_id.0)))?
+        .clone();
+
+    let mut check_id = Some(layer_id);
+    let mut check_hops = 0usize;
+    while let Some(cid) = check_id {
+        check_hops += 1;
+        if check_hops > parsed.layers.len() + 1 {
+            break;
+        }
+        if let Some(cl) = parsed.layer(cid) {
+            if cl.locked {
+                return Err(invalid("ロックされたレイヤーはゆがみできません"));
+            }
+            if !cl.visible {
+                return Err(invalid("非表示のレイヤーはゆがみできません"));
+            }
+            check_id = cl.parent;
+        } else {
+            break;
+        }
+    }
+
+    match layer.kind {
+        LayerKind::PassThroughGroup => {
+            return Err(invalid(
+                "通過グループは変形できません（分離グループへ切り替えるか個別に変形してください）",
+            ));
+        }
+        LayerKind::Adjustment => {
+            return Err(invalid("調整レイヤーはゆがみできません"));
+        }
+        LayerKind::Pixel | LayerKind::Image | LayerKind::IsolatedGroup => {}
+    }
+
+    let base_shapes = st.shapes_for(&base_snap);
+    let base_plan = if st.plan_rev == base_rev {
+        st.plan.clone()
+    } else {
+        editor
+            .runtime
+            .preview(|e| e.compile_snapshot(&base_snap, &base_shapes, Some(&st.plan)))
+            .map_err(|e| EditorError::from_engine("計画を作れません", EngineError::Invalid(e)))?
+    };
+    let root_ancestor = parsed.root_ancestor(layer_id).unwrap_or(layer_id);
+    selection::ensure_downstream_identity(
+        &base_plan,
+        st.output,
+        root_ancestor,
+        "この文書へゆがみを適用できません",
+        "後ろに大きさや向きを変える操作があるため、キャンバス座標からレイヤーへゆがみを適用できません",
+    )?;
+
+    // 累積オフセット（自身 + 自身が `ChainTarget::Group` として属する祖先 `IsolatedGroup`）を算出
+    let mut ox = layer.offset.x;
+    let mut oy = layer.offset.y;
+    let mut cur_chain = layer.chain;
+    let mut cur_parent = layer.parent;
+    let mut hops = 0usize;
+    while let Some(pid) = cur_parent {
+        hops += 1;
+        if hops > parsed.layers.len() + 1 {
+            break;
+        }
+        if let Some(pl) = parsed.layer(pid) {
+            if pl.kind == LayerKind::IsolatedGroup
+                && matches!(cur_chain, ChainTarget::Group(gid) if gid == pid)
+            {
+                if pl.has_branch_transform() {
+                    return Err(invalid(
+                        "変形や拡大縮小されたグループ内のレイヤーへは直接ゆがみを適用できません",
+                    ));
+                }
+                ox = ox
+                    .checked_add(pl.offset.x)
+                    .ok_or_else(|| invalid("オフセット座標が範囲外です"))?;
+                oy = oy
+                    .checked_add(pl.offset.y)
+                    .ok_or_else(|| invalid("オフセット座標が範囲外です"))?;
+            }
+            cur_chain = pl.chain;
+            cur_parent = pl.parent;
+        } else {
+            break;
+        }
+    }
+
+    let is_cont = is_liquify_continuation(&raw_strokes);
+    let shifted_strokes = if ox != 0 || oy != 0 {
+        shift_liquify_strokes(&raw_strokes, -ox, -oy)?
+    } else {
+        raw_strokes
+    };
+
+    let (consumer_node, consumer_port) = layer
+        .branch_consumer
+        .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+    let branch_tail = layer
+        .branch_tail
+        .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+
+    let edit = if let Some(lq_id) = layer.liquify_node
+        && (is_cont
+            || g.nodes
+                .iter()
+                .find(|n| n.id == lq_id)
+                .is_some_and(|n| liquify_params_match(&n.params, filter, edge)))
+    {
+        Edit::AppendItems {
+            node: lq_id,
+            field: "strokes".into(),
+            items: shifted_strokes,
+        }
+    } else {
+        Edit::InsertSubgraph {
+            nodes: vec![SubgraphNode {
+                op: "image.liquify".into(),
+                v: 1,
+                params: json!({
+                    "strokes": shifted_strokes,
+                    "filter": filter,
+                    "edge": edge,
+                }),
+                inputs: vec![selection::port_to_subgraph(branch_tail)],
+                seed: None,
+                enabled: true,
+            }],
+            splice: Some(SubgraphSplice::NodeInput {
+                node: consumer_node,
+                input_index: consumer_port,
+                new_index: 0,
+            }),
+        }
+    };
+
+    apply_stream_edit(
+        editor,
+        st,
+        StreamKind::Liquify,
+        PaintTarget::Layer(layer_id),
+        edit,
+        mode,
+        "レイヤーへゆがみを適用できません",
+        None,
+    )
+}
+
+fn snapshot_consumer_count(snap: &kura_engine::session::Snapshot, id: NodeId) -> usize {
+    let target = PortRef::Node { id };
+    let node_refs = snap
+        .nodes()
+        .map(|n| n.inputs.iter().filter(|&&p| p == target).count())
+        .sum::<usize>();
+    let out_refs = snap.outputs().iter().filter(|o| o.from == target).count();
+    node_refs + out_refs
+}
+
+fn is_liquify_continuation(raw_strokes: &[Json]) -> bool {
+    raw_strokes
+        .first()
+        .and_then(|v| v.get("skipFirst"))
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+}
+
+fn liquify_params_view_match(
+    params: kura_engine::session::ParamsView<'_>,
+    filter: WarpFilter,
+    edge: LiquifyEdge,
+) -> bool {
+    let shell = match params {
+        kura_engine::session::ParamsView::Json(v)
+        | kura_engine::session::ParamsView::Log { shell: v, .. } => v,
+    };
+    liquify_params_match(shell, filter, edge)
+}
+
+fn liquify_params_match(params: &Json, filter: WarpFilter, edge: LiquifyEdge) -> bool {
+    let node_filter: WarpFilter = params
+        .get("filter")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(WarpFilter::Lanczos3);
+    let node_edge: LiquifyEdge = params
+        .get("edge")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(LiquifyEdge::Clamp);
+    node_filter == filter && node_edge == edge
+}
+
+fn shift_liquify_strokes(raw: &[Json], dx: i64, dy: i64) -> Result<Vec<Json>, EditorError> {
+    let fdx = dx
+        .checked_mul(kura_engine::geom::FIXED_SCALE)
+        .ok_or_else(|| invalid("ゆがみ座標が範囲外です"))?;
+    let fdy = dy
+        .checked_mul(kura_engine::geom::FIXED_SCALE)
+        .ok_or_else(|| invalid("ゆがみ座標が範囲外です"))?;
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let mut stroke: LiquifyStroke = serde_json::from_value(item.clone())
+            .map_err(|e| invalid(format!("ゆがみストロークが正しくありません: {e}")))?;
+        for pt in &mut stroke.points.0 {
+            let nx =
+                pt.x.checked_add(fdx)
+                    .filter(|&v| fixed_coord_ok(v))
+                    .ok_or_else(|| invalid("ゆがみ座標が範囲外です"))?;
+            let ny =
+                pt.y.checked_add(fdy)
+                    .filter(|&v| fixed_coord_ok(v))
+                    .ok_or_else(|| invalid("ゆがみ座標が範囲外です"))?;
+            pt.x = nx;
+            pt.y = ny;
+        }
+        if let Some(pd) = &mut stroke.prev_dab {
+            let nx =
+                pd.x.checked_add(fdx)
+                    .filter(|&v| fixed_coord_ok(v))
+                    .ok_or_else(|| invalid("ゆがみ座標が範囲外です"))?;
+            let ny =
+                pd.y.checked_add(fdy)
+                    .filter(|&v| fixed_coord_ok(v))
+                    .ok_or_else(|| invalid("ゆがみ座標が範囲外です"))?;
+            pd.x = nx;
+            pd.y = ny;
+        }
+        let val = serde_json::to_value(&stroke)
+            .map_err(|e| EditorError::Failed(format!("ゆがみストロークを直列化できません: {e}")))?;
+        out.push(val);
+    }
+    Ok(out)
 }

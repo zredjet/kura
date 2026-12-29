@@ -136,6 +136,11 @@ pub(in crate::edit::editor) fn merge_down(
     if top.index_in_chain == 0 {
         return Err(invalid("このレイヤーの下に結合できるレイヤーがありません"));
     }
+    if top.selection_transform {
+        return Err(invalid(
+            "選択部分の変形は直下のレイヤーと直接結合できません（画像を統合または背景との結合を使ってください）",
+        ));
+    }
     let bottom_id = chain.items[top.index_in_chain - 1];
     let bottom = parsed
         .layer(bottom_id)

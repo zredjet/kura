@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -18,13 +19,22 @@ import { CombineIntersectIcon } from '../../../components/icons/CombineIntersect
 import { CombineReplaceIcon } from '../../../components/icons/CombineReplaceIcon';
 import { CombineSubtractIcon } from '../../../components/icons/CombineSubtractIcon';
 import { LinkIcon } from '../../../components/icons/LinkIcon';
+import { LiquifyBloatIcon } from '../../../components/icons/LiquifyBloatIcon';
+import { LiquifyIcon } from '../../../components/icons/LiquifyIcon';
+import { LiquifyPinchIcon } from '../../../components/icons/LiquifyPinchIcon';
+import { LiquifyPushIcon } from '../../../components/icons/LiquifyPushIcon';
+import { LiquifyReconstructIcon } from '../../../components/icons/LiquifyReconstructIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
-import type { EditLayerInterpolationDto, EditSelectionCombineDto } from '../../../ipc/edit';
+import type {
+  EditLayerInterpolationDto,
+  EditPerspectiveModeDto,
+  EditSelectionCombineDto,
+} from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import styles from '../Editor.module.css';
@@ -34,6 +44,12 @@ import { NumberInput } from '../ParamFields';
 import { BrushDetailPopover } from './BrushDetailPopover';
 import { cssColor, toHex } from './color';
 import { ColorPicker, Swatch } from './ColorPicker';
+import {
+  decomposeCanvasQuad,
+  quadToCanvas,
+  WARP_PRESETS,
+  type WarpPresetId,
+} from './freeTransformMath';
 import { GradientStopPopover } from './GradientStopPopover';
 import {
   applyLayerTransformFields,
@@ -43,10 +59,14 @@ import {
   applySelectionFill,
   applySelectionRefine,
   cancelCrop,
+  cancelFreeTransform,
+  cancelPerspective,
   cancelSelectionRefine,
   cancelWhiteBalancePick,
   clearSelection,
   confirmCrop,
+  confirmFreeTransform,
+  confirmPerspective,
   invertSelection,
   isMultiFrameImage,
   openAddImageLayerPicker,
@@ -54,16 +74,26 @@ import {
   sealLayerTransform,
   setCropRect,
   setEditorFrame,
+  setFreeTransformWarpPreset,
   setLayerInterpolation,
+  startSelectionMaskTransform,
+  startSelectionPixelsTransform,
   stepEditorFrame,
   stopMaskPaintMode,
+  switchFreeTransformMode,
+  switchPerspectiveMode,
   syncStageFocus,
   targetPixelFormat,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
   updateColorRangeSliders,
+  updateFreeTransformField,
+  updatePerspectiveSliders,
   useImageStore,
 } from './imageStore';
+import { LiquifyDetailPopover } from './LiquifyDetailPopover';
+import { PerspectiveDetailPopover } from './PerspectiveDetailPopover';
+import { TransformDetailPopover } from './TransformDetailPopover';
 import {
   LAYER_DIM_MAX,
   LAYER_DIM_MIN,
@@ -77,6 +107,7 @@ import {
   BRUSH_MIN,
   GRADIENT_KINDS,
   isSelectionTool,
+  LIQUIFY_SUBTOOLS,
   SELECTION_COMBINE_MODES,
   SOFT_BRUSH_MAX,
   SOFT_BRUSH_MIN,
@@ -92,6 +123,7 @@ import {
   type ToneRange,
   useToolStore,
 } from './toolStore';
+import type { LiquifySubtool } from './liquifyStream';
 
 const t = ja.editor;
 
@@ -100,7 +132,7 @@ const POPOVER_GAP = 8;
 const ADJUST_POP_W = 340;
 const ADJUST_POP_H = 300;
 const REFINE_POP_W = 284;
-const REFINE_POP_H = 212;
+const REFINE_POP_H = 252;
 
 function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number; top: number } {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -117,10 +149,13 @@ function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number
  */
 function NumberField({
   label,
+  ariaLabel,
   title,
   value,
   min,
   max,
+  step = 1,
+  integer = true,
   wide = false,
   compact = false,
   unit,
@@ -129,10 +164,14 @@ function NumberField({
   onSeal,
 }: {
   label: string;
+  /** 可視ラベルに単位を含めない場合に単位付きのアクセシブル名を明示する。 */
+  ariaLabel?: string;
   title?: string;
   value: number;
   min: number;
   max: number;
+  step?: number;
+  integer?: boolean;
   /** 5 桁まで入る幅にする（切り抜きの座標・大きさ。16384 まで）。 */
   wide?: boolean;
   /** 移動・ブラシカプセル用の省スペース幅（1280pt 窓の 2 段共存で横溢れしない 46px 幅）。 */
@@ -159,10 +198,13 @@ function NumberField({
       </label>
       <NumberInput
         id={id}
+        ariaLabel={ariaLabel}
         className={inputClass}
         value={value}
         min={min}
         max={max}
+        step={step}
+        integer={integer}
         disabled={disabled}
         onValue={onChange}
         onSeal={onSeal ?? (() => undefined)}
@@ -1109,6 +1151,19 @@ function SelectionRefinePopover() {
                 onChange={(checked) => updatePreview(morph, feather, checked)}
               />
             </label>
+            <div className={styles.refineTransformRow}>
+              <button
+                type="button"
+                className={styles.smallBtn}
+                title={t.selection.refineTransformMaskTitle}
+                onClick={() => {
+                  closeAndCancel(false);
+                  startSelectionMaskTransform('free');
+                }}
+              >
+                {t.selection.refineTransformMask}
+              </button>
+            </div>
             <div className={styles.refineFooter}>
               <button
                 type="button"
@@ -1180,6 +1235,16 @@ function SelectionActionRow() {
       >
         {t.selection.applyCrop}
       </button>
+      <button
+        type="button"
+        className={styles.capBtn}
+        title={t.selection.applyTransformTitle}
+        onClick={() => {
+          startSelectionPixelsTransform();
+        }}
+      >
+        {t.selection.applyTransform}
+      </button>
       <span className={styles.capDivider} aria-hidden="true" />
       <SelectionRefinePopover />
       <button
@@ -1189,10 +1254,7 @@ function SelectionActionRow() {
         title={t.selection.invertLabel}
         onClick={invertSelection}
       >
-        <span>{t.selection.invert}</span>
-        <span className={styles.capKbd} aria-hidden="true">
-          {t.selection.invertKey}
-        </span>
+        {t.selection.invert}
       </button>
       <button
         type="button"
@@ -1201,10 +1263,7 @@ function SelectionActionRow() {
         title={t.selection.clearLabel}
         onClick={clearSelection}
       >
-        <span>{t.selection.clear}</span>
-        <span className={styles.capKbd} aria-hidden="true">
-          {t.selection.clearKey}
-        </span>
+        {t.selection.clear}
       </button>
     </div>
   );
@@ -1431,10 +1490,296 @@ function CropGroup() {
   );
 }
 
+/** 自由変形（⌘T）・ワープの下部ガラスカプセル（M24 段 5。承認モック `ImageTransform.html` 準拠）。 */
+function FreeTransformGroup() {
+  const ft = useImageStore((s) => s.freeTransform);
+  const presetId = useId();
+  const freeTabRef = useRef<HTMLButtonElement>(null);
+  const warpTabRef = useRef<HTMLButtonElement>(null);
+  if (!ft) return null;
+  const warpDisabled = ft.target.kind === 'selectionPixels';
+  const dec = ft.mode === 'free' ? decomposeCanvasQuad(quadToCanvas(ft.corners, ft.boxRect)) : null;
+
+  const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    let next: 'free' | 'warp' | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = ft.mode === 'free' ? 'warp' : 'free';
+    } else if (e.key === 'Home') {
+      next = 'free';
+    } else if (e.key === 'End') {
+      next = 'warp';
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (next === 'warp' && warpDisabled) {
+      freeTabRef.current?.focus();
+      return;
+    }
+    switchFreeTransformMode(next);
+    (next === 'free' ? freeTabRef : warpTabRef).current?.focus();
+  };
+
+  return (
+    <>
+      <div
+        className={styles.segmented}
+        role="tablist"
+        aria-label={t.transform.modeGroup}
+        data-key-owner="true"
+      >
+        <button
+          ref={freeTabRef}
+          type="button"
+          role="tab"
+          aria-selected={ft.mode === 'free'}
+          tabIndex={ft.mode === 'free' ? 0 : -1}
+          data-key-owner="true"
+          className={styles.segButton}
+          onClick={() => switchFreeTransformMode('free')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.modeFree}
+        </button>
+        <button
+          ref={warpTabRef}
+          type="button"
+          role="tab"
+          aria-selected={ft.mode === 'warp'}
+          disabled={warpDisabled}
+          tabIndex={ft.mode === 'warp' && !warpDisabled ? 0 : -1}
+          data-key-owner="true"
+          title={warpDisabled ? t.transform.warpDisabledSelectionPixels : undefined}
+          className={styles.segButton}
+          onClick={() => switchFreeTransformMode('warp')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.modeWarp}
+        </button>
+      </div>
+
+      {ft.mode === 'free' && dec && (
+        <>
+          <NumberField
+            label={t.transform.angle}
+            value={Math.round(dec.angleDeg * 10) / 10}
+            min={-180}
+            max={180}
+            step={0.5}
+            integer={false}
+            compact
+            unit="°"
+            onChange={(v) => updateFreeTransformField({ angleDeg: v })}
+          />
+          <TransformDetailPopover key="free" mode="free" />
+        </>
+      )}
+
+      {ft.mode === 'warp' && (
+        <>
+          <span className={`${styles.field} ${styles.fieldCompact}`}>
+            <label htmlFor={presetId} className={styles.fieldLabel}>
+              {t.transform.shape}
+            </label>
+            <select
+              id={presetId}
+              className={styles.capSelect}
+              value={ft.warpPreset}
+              onChange={(e) => setFreeTransformWarpPreset(e.target.value as WarpPresetId)}
+            >
+              {WARP_PRESETS.map((p) => (
+                <option key={p} value={p}>
+                  {t.transform.presets[p]}
+                </option>
+              ))}
+            </select>
+          </span>
+          <TransformDetailPopover key="warp" mode="warp" />
+        </>
+      )}
+
+      <button type="button" className={styles.capBtn} onClick={() => cancelFreeTransform()}>
+        {t.transform.cancel}
+      </button>
+      <button
+        type="button"
+        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        onClick={() => confirmFreeTransform()}
+      >
+        {t.transform.apply}
+      </button>
+    </>
+  );
+}
+
+/** 遠近の補正（⇧C）の下部ガラスカプセル（M24 段 6。承認モック `ImageTransform.html` 準拠）。 */
+function PerspectiveGroup() {
+  const persp = useImageStore((s) => s.perspective);
+  const slidersTabRef = useRef<HTMLButtonElement>(null);
+  const quadTabRef = useRef<HTMLButtonElement>(null);
+
+  if (!persp) return null;
+
+  const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (isImeKey(e)) return;
+    let next: EditPerspectiveModeDto | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = persp.mode === 'sliders' ? 'quad' : 'sliders';
+    } else if (e.key === 'Home') {
+      next = 'sliders';
+    } else if (e.key === 'End') {
+      next = 'quad';
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    switchPerspectiveMode(next);
+    (next === 'sliders' ? slidersTabRef : quadTabRef).current?.focus();
+  };
+
+  return (
+    <>
+      <div
+        className={styles.segmented}
+        role="tablist"
+        aria-label={t.transform.perspModeGroup}
+        data-key-owner="true"
+      >
+        <button
+          ref={slidersTabRef}
+          type="button"
+          role="tab"
+          aria-selected={persp.mode === 'sliders'}
+          tabIndex={persp.mode === 'sliders' ? 0 : -1}
+          data-key-owner="true"
+          className={styles.segButton}
+          onClick={() => switchPerspectiveMode('sliders')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.perspModeSliders}
+        </button>
+        <button
+          ref={quadTabRef}
+          type="button"
+          role="tab"
+          aria-selected={persp.mode === 'quad'}
+          tabIndex={persp.mode === 'quad' ? 0 : -1}
+          data-key-owner="true"
+          className={styles.segButton}
+          onClick={() => switchPerspectiveMode('quad')}
+          onKeyDown={onTabKeyDown}
+        >
+          {t.transform.perspModeQuad}
+        </button>
+      </div>
+
+      {persp.mode === 'sliders' ? (
+        <>
+          <NumberField
+            label={t.transform.perspVertical}
+            value={persp.vertical}
+            min={-100}
+            max={100}
+            step={1}
+            integer={false}
+            compact
+            onChange={(v) => updatePerspectiveSliders({ vertical: v })}
+          />
+          <NumberField
+            label={t.transform.perspHorizontal}
+            value={persp.horizontal}
+            min={-100}
+            max={100}
+            step={1}
+            integer={false}
+            compact
+            onChange={(v) => updatePerspectiveSliders({ horizontal: v })}
+          />
+        </>
+      ) : (
+        <span className={styles.capHint}>{t.transform.perspQuadHint}</span>
+      )}
+
+      <PerspectiveDetailPopover />
+
+      <button type="button" className={styles.capBtn} onClick={() => cancelPerspective()}>
+        {t.transform.cancel}
+      </button>
+      <button
+        type="button"
+        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        onClick={() => confirmPerspective()}
+      >
+        {t.transform.apply}
+      </button>
+    </>
+  );
+}
+
+const LIQUIFY_ICONS: Record<LiquifySubtool, ReactNode> = {
+  push: <LiquifyPushIcon size={14} />,
+  bloat: <LiquifyBloatIcon size={14} />,
+  pinch: <LiquifyPinchIcon size={14} />,
+  twirl: <LiquifyIcon size={14} />,
+  reconstruct: <LiquifyReconstructIcon size={14} />,
+};
+
+/** ゆがみ（Y）の下部ガラスカプセル（5 道具アイコンセグメント・大きさ・強さ・［詳細 ▾］。M24 段 6）。 */
+function LiquifyGroup() {
+  const subtool = useToolStore((s) => s.liquifySubtool);
+  const size = useToolStore((s) => s.liquifySize);
+  const strength = useToolStore((s) => s.liquifyStrength);
+  const tools = useToolStore.getState();
+
+  return (
+    <>
+      <div className={styles.iconSeg} role="group" aria-label={t.transform.liquifyToolsLabel}>
+        {LIQUIFY_SUBTOOLS.map((id) => {
+          const label = t.transform.liquifySubtools[id];
+          const title = id === 'twirl' ? t.transform.liquifyTwirlTitle : label;
+          return (
+            <button
+              key={id}
+              type="button"
+              className={styles.iconSegBtn}
+              aria-label={label}
+              title={title}
+              aria-pressed={subtool === id}
+              onClick={() => tools.setLiquifySubtool(id)}
+            >
+              {LIQUIFY_ICONS[id]}
+            </button>
+          );
+        })}
+      </div>
+      <NumberField
+        label={t.transform.liquifySize}
+        ariaLabel={t.transform.liquifySizeLabel}
+        title={t.transform.liquifySizeLabel}
+        value={size}
+        min={SOFT_BRUSH_MIN}
+        max={SOFT_BRUSH_MAX}
+        compact
+        onChange={tools.setLiquifySize}
+      />
+      <NumberField
+        label={t.transform.liquifyStrength}
+        value={strength}
+        min={1}
+        max={100}
+        compact
+        unit="%"
+        onChange={tools.setLiquifyStrength}
+      />
+      <LiquifyDetailPopover />
+    </>
+  );
+}
+
 /**
  * 下のガラスのカプセル（再生バーの位置。M21 案 2A コンテキスト 2 段構成）：
- * - 上段（選択範囲あり・切り抜き／WB スポイト外のときのみ）：選択アクション帯（調整・効果 / 塗る / 消す / 切り抜く｜整える / 反転 / 解除）
- * - 下段：今の道具の設定（選択 7 道具では左に組み合わせ 4 択・中央に道具別設定・右端に［覆い］(Q)）
+ * - 上段（選択範囲あり・切り抜き／自由変形・ワープ／遠近の補正／WB スポイト外のときのみ）：選択アクション帯（調整・効果 / 塗る / 消す / 変形 / 切り抜く｜整える / 反転 / 解除）
+ * - 下段：今の道具の設定（選択 7 道具・ゆがみ等では選択あり時に右端へ［覆い］(Q) を同居、遠近の補正中は覆いトグルも抑止）
  */
 export function ToolSettings() {
   const tool = useToolStore((s) => s.tool);
@@ -1454,6 +1799,8 @@ export function ToolSettings() {
   const indexed = targetPixelFormat(view, selectedLayerId) === 'indexed8';
   const colorSpace = view?.colorSpace ?? 'srgb';
   const crop = useImageStore((s) => s.crop);
+  const freeTransform = useImageStore((s) => s.freeTransform);
+  const perspective = useImageStore((s) => s.perspective);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const selection = useImageStore((s) => s.selection);
@@ -1464,13 +1811,25 @@ export function ToolSettings() {
   const multiFrame = isMultiFrameImage(view, source);
   const hasSelection = Boolean(selection?.active && !selection.empty);
   const showActionRow =
-    !multiFrame && hasSelection && crop === null && wbPick === null && maskPaintMode === null;
+    !multiFrame &&
+    hasSelection &&
+    crop === null &&
+    freeTransform === null &&
+    perspective === null &&
+    wbPick === null &&
+    maskPaintMode === null;
   const showOverlayToggle =
     !multiFrame &&
     crop === null &&
+    perspective === null &&
     wbPick === null &&
     maskPaintMode === null &&
     (isSelectionTool(tool) || hasSelection);
+
+  const freeTransformActive = freeTransform !== null;
+  const freeTransformMode = freeTransform?.mode ?? null;
+  const perspectiveActive = perspective !== null;
+  const perspectiveMode = perspective?.mode ?? null;
 
   // 狭窓（960×600）で 2 行折り返しや選択 2 段カプセルになっても .floatingEditor / .opening と物理非衝突を保つ（M23 段 5 M5b）
   useLayoutEffect(() => {
@@ -1494,7 +1853,14 @@ export function ToolSettings() {
       window.removeEventListener('resize', syncDodge);
       stage.style.removeProperty('--capsule-dodge-bottom');
     };
-  }, [showActionRow, tool]);
+  }, [
+    showActionRow,
+    tool,
+    freeTransformActive,
+    freeTransformMode,
+    perspectiveActive,
+    perspectiveMode,
+  ]);
 
   const shapeHint =
     tool === 'selectRect'
@@ -1553,11 +1919,24 @@ export function ToolSettings() {
               {t.selection.paintMaskDone}
             </button>
           </>
+        ) : freeTransform ? (
+          <>
+            <FreeTransformGroup />
+            {showOverlayToggle && (
+              <>
+                <span className={styles.capDivider} aria-hidden="true" />
+                <MaskOverlayToggle />
+              </>
+            )}
+          </>
+        ) : perspective ? (
+          <PerspectiveGroup />
         ) : (
           <>
             {tool !== 'crop' && <FrameGroup />}
             {tool === 'move' && <MoveGroup />}
             {tool === 'crop' && <CropGroup />}
+            {tool === 'liquify' && <LiquifyGroup />}
 
             {(tool === 'selectRect' ||
               tool === 'selectEllipse' ||

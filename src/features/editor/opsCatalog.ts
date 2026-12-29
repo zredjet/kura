@@ -244,10 +244,13 @@ export function controlFor(spec: ParamSpec): ParamControl {
     // カーブの点の列（curve。M19 段 1）も、点を動かす欄は段 7 で作る。今は点の数だけ
     case 'strokes':
     case 'maskStrokes':
+    case 'liquifyStrokes':
     case 'fixedPath':
     case 'paletteEntries':
     case 'eqBands':
     case 'curve':
+    case 'quad':
+    case 'warpGrid':
       return 'count';
     case 'levels':
       return 'levels';
@@ -658,10 +661,13 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
       return t.canvasModes[c.mode];
     }
     case 'strokes':
+    case 'liquifyStrokes':
       return Array.isArray(value) ? t.strokeCount(formatCount(value.length)) : null;
     case 'eqBands':
       return Array.isArray(value) ? t.bandCount(formatCount(value.length)) : null;
     case 'curve':
+    case 'quad':
+    case 'warpGrid':
       return Array.isArray(value) ? t.pointCount(formatCount(value.length)) : null;
     case 'levels': {
       const l = readLevels(value, spec.default);

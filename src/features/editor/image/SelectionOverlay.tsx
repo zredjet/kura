@@ -28,9 +28,9 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 動く点線（60fps rAF）を回すべき状態か（ノード覆い表示・筆で直す・筆仮描き単独・比較ホールド・切り抜き中は回さない）。 */
+/** 動く点線（60fps rAF）を回すべき状態か（ノード覆い表示・筆で直す・筆仮描き単独・比較ホールド・切り抜き・遠近の補正中は回さない）。 */
 function needsAntsAnimation(st: ImageEditorState, reduced: boolean): boolean {
-  if (reduced || st.compare !== null || st.crop !== null) return false;
+  if (reduced || st.compare !== null || st.crop !== null || st.perspective !== null) return false;
   if (st.nodeMaskOverlay !== null || st.maskPaintMode !== null) return false;
   if (st.selection?.active && !st.selection.empty) return true;
   return st.selectionDraft !== null && st.selectionDraft.kind !== 'brush';
@@ -43,7 +43,7 @@ function needsAntsAnimation(st: ImageEditorState, reduced: boolean): boolean {
  *   初回マウントや `openId` 切替の実行順バグを防ぐ（C1）。
  * - `draft` や選択更新はストア購読で受け、毎ポインタ移動で `ResizeObserver` / `rAF` / `phase` を破棄しない（C2）。
  * - `sizeCanvas()` は初回マウントと `ResizeObserver` 通知時のみ実行し、60fps ループ内の強制リフローを排除する（C2）。
- * - 比較ホールド（`\` / `⇧\`）中および切り抜き枠（`C`）中はキャッシュを保持したまま視覚のみ一時非表示にする。
+ * - 比較ホールド（`\` / `⇧\`）中・切り抜き枠（`C`）中・遠近の補正（`⇧C`）中はキャッシュを保持したまま視覚のみ一時非表示にする。
  * - `prefers-reduced-motion: reduce` では `requestAnimationFrame` を回さず静止した白黒 2 重破線を描画する。
  */
 export function SelectionOverlay() {
@@ -51,7 +51,9 @@ export function SelectionOverlay() {
   const colorsRef = useRef<SelectionOverlayColors | null>(null);
   const openId = useEditorStore((s) => s.openId);
   const session = useEditorStore((s) => s.session);
-  const suppressed = useImageStore((s) => s.compare !== null || s.crop !== null);
+  const suppressed = useImageStore(
+    (s) => s.compare !== null || s.crop !== null || s.perspective !== null,
+  );
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -99,7 +101,7 @@ export function SelectionOverlay() {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       const st = useImageStore.getState();
-      if (st.compare !== null || st.crop !== null) {
+      if (st.compare !== null || st.crop !== null || st.perspective !== null) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         return;

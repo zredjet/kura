@@ -21,6 +21,7 @@ function view(over: Partial<EditImageView> = {}): EditImageView {
     format: 'rgba8',
     colorSpace: 'srgb',
     unmanagedColorProfile: null,
+    spaceReset: false,
     tile: 256,
     changed: { type: 'all' },
     metaChanged: true,

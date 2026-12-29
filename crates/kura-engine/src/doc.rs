@@ -148,6 +148,8 @@ pub enum LayerRole {
     ClippedBase,
     /// 背景レイヤー。
     Background,
+    /// 選択範囲内の画素を切り出して自由変形する 1 単位ダイヤモンドの外殻 `layer.blend(..., composite = "mix")`（M24 段 4）。
+    SelectionTransform,
 }
 
 /// ノードの非描画メタデータ（M22 段 1。docs/editing.md §22.2・ADR-264）。

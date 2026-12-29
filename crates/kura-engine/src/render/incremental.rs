@@ -25,7 +25,7 @@ use crate::doc::{self, Graph, InputId, NodeId};
 use crate::error::{EngineError, Issues};
 use crate::mapping::{SpaceMap, TimeMap};
 use crate::monitor::Monitor;
-use crate::op::{AnyParams, ApplyCx, DynOp, InferCx, Inferred, MetaAccess};
+use crate::op::{AnyParams, ApplyCx, DynOp, InferCx, Inferred, MetaAccess, OpState};
 use crate::session::snapshot::{SNode, SParams};
 use crate::session::{NodeChange, Snapshot};
 use crate::shape::Shape;
@@ -276,10 +276,20 @@ impl Engine {
         let Some(last) = appended_base(plan, node, in_fps, source, cache) else {
             return Ok(None);
         };
-        let Some(prev_out) = cache.exact_value(&last.output) else {
+        let Some((prev_out, prev_state)) = cache.exact_value_and_state(&last.output) else {
             return Ok(None);
         };
-        let Some(run) = self.run_appended(plan, node, ins, &last, &prev_out, source, mon)? else {
+        let Some(run) = self.run_appended(
+            plan,
+            node,
+            ins,
+            &last,
+            &prev_out,
+            prev_state.as_deref(),
+            source,
+            mon,
+        )?
+        else {
             return Ok(None);
         };
         cache.stats.appended += 1;
@@ -313,8 +323,8 @@ impl Engine {
         Ok(Some(run))
     }
 
-    /// 前回の描画の出力 `prev_out` に差分の適用で描く。追記でなければ None。警告は [前回の操作の警告 ＋ 足した分の操作の
-    /// 警告 ＋ 写しの警告] に組み直す。
+    /// 前回の描画の出力 `prev_out` と随伴状態 `prev_state` に差分の適用で描く。追記でなければ None。
+    /// 警告は [前回の操作の警告 ＋ 足した分の操作の警告 ＋ 写しの警告] に組み直す。
     #[allow(clippy::too_many_arguments)]
     fn run_appended(
         &self,
@@ -323,13 +333,17 @@ impl Engine {
         ins: &[Value],
         last: &LastRun,
         prev_out: &Value,
+        prev_state: Option<&dyn OpState>,
         source: &Digest,
         mon: &dyn Monitor,
     ) -> Result<Option<NodeRun>, EngineError> {
         let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules);
-        let Some(applied) = node.op.apply_appended(
+        let in_refs: Vec<&Value> = ins.iter().collect();
+        let Some(applied) = node.op.apply_appended_with_inputs(
             last.params.as_ref(),
             prev_out,
+            &in_refs,
+            prev_state,
             node.params.as_ref(),
             &mut cx,
         ) else {
@@ -368,14 +382,16 @@ impl Engine {
         apply_warnings.extend(cx.warnings);
         Ok(Some(NodeRun {
             value,
+            state: applied.state,
             apply_warnings,
             map_warnings,
         }))
     }
 }
 
-/// 差分の適用を試してよいノードなら、前回の描画を返す：前回と入力の指紋・実装・規則・種・段が同じで鍵が違い、メタデータの
-/// 写しが恒等（`MetaAccess::Map` で写し方が `Identity`）、持ち上げず、先に解く解析がない。
+/// 差分の適用を試してよいノードなら、前回の描画を返す：前回と入力の指紋・実装・規則・種・段が同じで鍵が違い、
+/// `MetaAccess::Map`・空間写像が `Identity` または `Reset`（M24 段 3 で `image.liquify` 用に解禁）・`TimeMap::Identity`、
+/// 持ち上げず、先に解く解析がない。
 fn appended_base(
     plan: &Plan,
     node: &PlannedNode,
@@ -386,7 +402,7 @@ fn appended_base(
     if node.lifted
         || !node.needs.is_empty()
         || node.op.signature().meta != MetaAccess::Map
-        || node.inferred.space != SpaceMap::Identity
+        || !matches!(node.inferred.space, SpaceMap::Identity | SpaceMap::Reset)
         || node.inferred.time != TimeMap::Identity
     {
         return None;

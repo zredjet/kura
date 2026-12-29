@@ -106,10 +106,13 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
   const sourcePickMode = useImageStore((s) => s.sourcePickMode);
   const compare = useImageStore((s) => s.compare);
   const crop = useImageStore((s) => s.crop);
+  const freeTransform = useImageStore((s) => s.freeTransform);
+  const perspective = useImageStore((s) => s.perspective);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const drawing = useImageStore((s) => s.drawing);
   const retouchStreaming = useImageStore((s) => s.retouchStreaming);
+  const liquifyStreaming = useImageStore((s) => s.liquifyStreaming);
   const cloneSource = useImageStore((s) => s.cloneSource);
   const healSource = useImageStore((s) => s.healSource);
 
@@ -124,6 +127,8 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
   const softHardness = useToolStore((s) => s.softHardness);
   const softStabilizer = useToolStore((s) => s.softStabilizer);
   const cloneAligned = useToolStore((s) => s.cloneAligned);
+  const liquifySize = useToolStore((s) => s.liquifySize);
+  const liquifyHardness = useToolStore((s) => s.liquifyHardness);
 
   const [, redraw] = useReducer((n: number) => n + 1, 0);
 
@@ -131,6 +136,8 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
     panning ||
     compare !== null ||
     crop !== null ||
+    freeTransform !== null ||
+    perspective !== null ||
     wbPick !== null ||
     temporary === 'hand' ||
     temporary === 'eyedropper';
@@ -153,7 +160,7 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
   const controller = editorController();
   const indexed = targetPixelFormat(view, selectedLayerId) === 'indexed8';
   const effectiveEraserMode = indexed ? 'pixel' : eraserMode;
-  const isDrawingAny = drawing || retouchStreaming;
+  const isDrawingAny = drawing || retouchStreaming || liquifyStreaming;
   const currentAnchor = controller?.softAnchor ?? activeRetouchAnchor();
 
   // ソース十字 `+` 座標（画像 px → 画面 CSS px）
@@ -208,6 +215,12 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
         }
         showPointerBrush = true;
       }
+    } else if (tool === 'liquify') {
+      brushShape = 'circle';
+      brushSize = liquifySize;
+      hardness = liquifyHardness;
+      isSoft = true;
+      showPointerBrush = true;
     } else if (isM23SoftBrushTool(tool, effectiveEraserMode)) {
       brushShape = softShape;
       brushSize = softSize;
@@ -231,6 +244,7 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
   if (
     showPointerBrush &&
     !isSourcePickCursor &&
+    tool !== 'liquify' &&
     isDrawingAny &&
     isSoft &&
     softStabilizer > 0 &&

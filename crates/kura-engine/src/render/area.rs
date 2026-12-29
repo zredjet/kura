@@ -1007,7 +1007,7 @@ impl Engine {
             ))
         };
         let params = node.params.as_ref();
-        let (value, map_warnings) =
+        let (value, _state, map_warnings) =
             apply_node(plan.rules, node, ins, &mut cx, &mut |refs, frame, cx| {
                 let Some(i) = frame else {
                     return node

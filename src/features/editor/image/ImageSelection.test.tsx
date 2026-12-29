@@ -184,12 +184,12 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
     expect(railButtons).toHaveLength(12);
     expect(railButtons[0]).toHaveAttribute(
       'aria-label',
-      t.withKey(t.toolNames.move, t.toolKeys.move),
+      t.selection.groupButtonLabel(t.toolGroups.transform, t.toolNames.move, t.toolKeys.move),
     );
 
-    // 選択 3 組＋M23 4 組の計 7 組すべてに data-key-owner="true" が付く
+    // 移動・変形、切り抜き・遠近、選択 3 組、M23 4 組の計 9 組すべてに data-key-owner="true" が付く
     const groups = rail!.querySelectorAll<HTMLButtonElement>('[data-tool-group]');
-    expect(groups).toHaveLength(7);
+    expect(groups).toHaveLength(9);
     for (const btn of groups) {
       expect(btn).toHaveAttribute('data-key-owner', 'true');
       expect(btn).toHaveAttribute('aria-haspopup', 'menu');
