@@ -1,9 +1,10 @@
-//! `paint.actions` v1：ペン・消しゴム・塗りつぶしの動作を順に当てる（docs/editing.md §10。規則は `crate::paint`）。
+//! `paint.actions` v2：ペン・消しゴム・塗りつぶし（v1 互換）および柔らかい筆・柔らかい消しゴム（M23 段 1）の動作を順に当てる
+//! （docs/editing.md §10・§23。規則は `crate::paint`）。
 //!
-//! 引数は追記だけで増える。前の引数の出力に追記した動作だけを当てる差分の適用（`apply_appended`）は、
-//! 全体を当て直したものとビット単位で同じ（E21）。手間（`PaintAction::work`：ストロークの道の点の数 × 筆の画素の数と
-//! 画素の集合の大きさ、塗りつぶしは画像の画素の数）の合計は、ノード 1 つあたり `MAX_PAINT_WORK` まで（遠く離れた点・大きな筆・
-//! 塗りつぶしの繰り返しで、描くのに時間のかかりすぎる文書を推論の段階で断る。超えた時点で数えるのをやめる）。
+//! - 版移行：`v1` 実装は持たず `Op::migrate(1)` で `v2` へ移す（v1 に `"stroke"` / `"fill"` 以外が混ざっていれば
+//!   `Err` → `IssueCode::UnknownVersion`）。既存の `goldens/paint.actions/v1.jsonl`（8 行）を 1 ビット完全一致で保つ。
+//! - 引数は追記だけで増える。前の引数の出力に追記した動作だけを当てる差分の適用（`apply_appended`）は、
+//!   全体を当て直したものとビット単位で同じ（E21）。手間（`PaintAction::work`）の合計はノード 1 つあたり `MAX_PAINT_WORK` まで。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -18,8 +19,10 @@ use crate::op::{
 };
 use crate::ops::util::bad_param;
 use crate::paint::{
-    ActionList, Blend, Brush, BrushShape, Connectivity, PaintAction, PaintColor, PointList, Tool,
-    apply_actions, apply_actions_from,
+    ActionList, Blend, BlurSharpenKind, Brush, BrushShape, Connectivity, DodgeBurnKind,
+    FixedPointList, GradientKind, GradientStop, HealMode, MAX_HEAL_BBOX_AREA, PaintAction,
+    PaintColor, PointList, RetouchKind, SoftBlendMode, SoftBrush, SoftTool, SpongeMode, ToneRange,
+    Tool, apply_actions, apply_actions_from,
 };
 use crate::render::region::{Area, Reach, Rects};
 use crate::shape::{Shape, ValueKind};
@@ -95,6 +98,26 @@ impl Target {
                     format!("動作 {i}：フレーム {} はありません（{n} 枚）", a.frame()),
                 ));
             }
+            if let PaintAction::Retouch {
+                kind: RetouchKind::Heal { .. },
+                brush,
+                points,
+                ..
+            } = a
+            {
+                let area = crate::paint::heal::heal_bbox_area(&points.0, *brush, self.w, self.h);
+                if area > MAX_HEAL_BBOX_AREA {
+                    return Err(Issues::one(
+                        Issue::error(
+                            IssueCode::TooLarge,
+                            format!(
+                                "動作 {i}：修復ブラシの対象領域（{area} 画素）が上限（{MAX_HEAL_BBOX_AREA} 画素）を超えています"
+                            ),
+                        )
+                        .param("actions"),
+                    ));
+                }
+            }
             work = work.saturating_add(a.work(self.w, self.h));
             if work > MAX_PAINT_WORK {
                 return Err(Issues::one(
@@ -121,7 +144,7 @@ impl Target {
 
 impl Op for Actions {
     const ID: &'static str = "paint.actions";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Params = PaintParams;
 
     fn signature() -> Signature {
@@ -132,8 +155,62 @@ impl Op for Actions {
                 optional: false,
             }],
             lift: Lift::None,
-            numeric: Numeric::Exact,
+            numeric: Numeric::Float,
             meta: MetaAccess::Map,
+        }
+    }
+
+    fn numeric_for(p: &PaintParams) -> Numeric {
+        // 角度グラデーション（`math::atan2_approx`）または修復ブラシ（`f64` V-cycle Poisson）を含むときのみ Numeric::Float。
+        // それ以外の動作（Stroke / Fill / SoftStroke / Linear・Radial Gradient / Smudge・Clone・DodgeBurn・Sponge・BlurSharpen）は
+        // 純整数（Numeric::Exact、`target: "*"`）。
+        if p.actions.iter().any(|a| match a {
+            PaintAction::Gradient {
+                kind: GradientKind::Angular,
+                ..
+            } => true,
+            PaintAction::Retouch { kind, .. } => kind.uses_float(),
+            _ => false,
+        }) {
+            Numeric::Float
+        } else {
+            Numeric::Exact
+        }
+    }
+
+    /// v1（M10）の正当な引数（`"actions"` 配列のみ、かつ各要素の `"type"` が `"stroke"` または `"fill"` のみ）を
+    /// v2 へそのまま移す。v1 に存在しない動作種別や未知のトップレベル項目が含まれていれば断る（`UnknownVersion`）。
+    fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
+        match from {
+            1 => {
+                let serde_json::Value::Object(ref map) = raw else {
+                    return Err("v1 の引数がオブジェクトではありません".to_owned());
+                };
+                for k in map.keys() {
+                    if k != "actions" {
+                        return Err(format!("v1 の引数に未知の項目 `{k}` があります"));
+                    }
+                }
+                let Some(actions) = map.get("actions") else {
+                    return Err("v1 の引数に actions がありません".to_owned());
+                };
+                let serde_json::Value::Array(items) = actions else {
+                    return Err("v1 の actions が配列ではありません".to_owned());
+                };
+                for (i, item) in items.iter().enumerate() {
+                    let serde_json::Value::Object(obj) = item else {
+                        return Err(format!("v1 の動作 {i} がオブジェクトではありません"));
+                    };
+                    let Some(ty) = obj.get("type").and_then(serde_json::Value::as_str) else {
+                        return Err(format!("v1 の動作 {i} に type がありません"));
+                    };
+                    if ty != "stroke" && ty != "fill" {
+                        return Err(format!("v1 の動作 {i} の種類 `{ty}` は v1 にはありません"));
+                    }
+                }
+                Ok(raw)
+            }
+            _ => Err(format!("版 {from} からは移せません")),
         }
     }
 
@@ -501,15 +578,678 @@ impl Op for Actions {
                     seed: 104,
                 }],
             },
+            // M23 段 1：柔らかい筆（円／四角・タイル境界跨ぎ・流量／不透明度・合成モード・柔らかい消しゴム）
+            Example {
+                name: "soft-brush-circle-square-eraser-across-tiles",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::SoftStroke {
+                            tool: SoftTool::Brush,
+                            color: Some(PaintColor::Rgba([240, 80, 40, 255])),
+                            blend: SoftBlendMode::Normal,
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 18,
+                                hardness: 50,
+                                spacing: 20,
+                            },
+                            flow: 60,
+                            opacity: 80,
+                            frame: 0,
+                            points: FixedPointList(
+                                [(-512, 2560), (64000, 10240), (67072, 76800)]
+                                    .into_iter()
+                                    .map(|(x, y)| IPoint { x, y })
+                                    .collect(),
+                            ),
+                        },
+                        PaintAction::SoftStroke {
+                            tool: SoftTool::Brush,
+                            color: Some(PaintColor::Rgba([40, 120, 230, 200])),
+                            blend: SoftBlendMode::Multiply,
+                            brush: SoftBrush {
+                                shape: BrushShape::Square,
+                                size: 12,
+                                hardness: 100,
+                                spacing: 25,
+                            },
+                            flow: 100,
+                            opacity: 75,
+                            frame: 0,
+                            points: FixedPointList(
+                                [(25600, 25600), (102400, 30720)]
+                                    .into_iter()
+                                    .map(|(x, y)| IPoint { x, y })
+                                    .collect(),
+                            ),
+                        },
+                        PaintAction::SoftStroke {
+                            tool: SoftTool::Eraser,
+                            color: None,
+                            blend: SoftBlendMode::Normal,
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 10,
+                                hardness: 25,
+                                spacing: 15,
+                            },
+                            flow: 80,
+                            opacity: 100,
+                            frame: 0,
+                            points: FixedPointList(
+                                [(65280, 0), (65280, 76544)]
+                                    .into_iter()
+                                    .map(|(x, y)| IPoint { x, y })
+                                    .collect(),
+                            ),
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 520,
+                    h: 300,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 201,
+                }],
+            },
+            // M23 段 1：size=1 サブピクセル・flow=1% 蓄積・全 15 整数合成モード（RGBA16）
+            Example {
+                name: "soft-brush-size1-low-flow-and-15-modes-rgba16",
+                params: PaintParams {
+                    actions: ActionList::from({
+                        let mut acts = vec![PaintAction::SoftStroke {
+                            tool: SoftTool::Brush,
+                            color: Some(PaintColor::Rgba([255, 220, 60, 180])),
+                            blend: SoftBlendMode::Normal,
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 1,
+                                hardness: 100,
+                                spacing: 100,
+                            },
+                            flow: 1,
+                            opacity: 90,
+                            frame: 0,
+                            points: FixedPointList(vec![
+                                IPoint { x: 128, y: 128 },
+                                IPoint { x: 3200, y: 1600 },
+                                IPoint { x: 128, y: 128 },
+                            ]),
+                        }];
+                        for (idx, &mode) in SoftBlendMode::ALL.iter().enumerate() {
+                            let col = (idx % 5) as i64;
+                            let row = (idx / 5) as i64;
+                            let cx = (col * 12 + 6) * 256 + 128;
+                            let cy = (row * 16 + 8) * 256 + 128;
+                            acts.push(PaintAction::SoftStroke {
+                                tool: SoftTool::Brush,
+                                color: Some(PaintColor::Rgba([
+                                    (40 + idx * 14) as u8,
+                                    (230 - idx * 11) as u8,
+                                    (100 + idx * 9) as u8,
+                                    220,
+                                ])),
+                                blend: mode,
+                                brush: SoftBrush {
+                                    shape: if idx % 2 == 0 {
+                                        BrushShape::Circle
+                                    } else {
+                                        BrushShape::Square
+                                    },
+                                    size: 7,
+                                    hardness: 60,
+                                    spacing: 30,
+                                },
+                                flow: 75,
+                                opacity: 85,
+                                frame: 0,
+                                points: FixedPointList(vec![
+                                    IPoint { x: cx - 512, y: cy },
+                                    IPoint {
+                                        x: cx + 512,
+                                        y: cy + 256,
+                                    },
+                                ]),
+                            });
+                        }
+                        acts
+                    }),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 64,
+                    h: 52,
+                    fmt: PixelFormat::Rgba16,
+                    seed: 202,
+                }],
+            },
+            // M23 段 1：不透明形式（Rgb8）への半透明柔らかい筆・合成モード
+            Example {
+                name: "soft-brush-rgb8-opaque-and-screen",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::SoftStroke {
+                        tool: SoftTool::Brush,
+                        color: Some(PaintColor::Rgba([180, 90, 210, 160])),
+                        blend: SoftBlendMode::Screen,
+                        brush: SoftBrush {
+                            shape: BrushShape::Circle,
+                            size: 9,
+                            hardness: 0,
+                            spacing: 20,
+                        },
+                        flow: 50,
+                        opacity: 70,
+                        frame: 0,
+                        points: FixedPointList(vec![
+                            IPoint { x: 1024, y: 1024 },
+                            IPoint { x: 6400, y: 4096 },
+                        ]),
+                    }]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 32,
+                    h: 24,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 203,
+                }],
+            },
+            // M23 段 1：GrayA16 への柔らかい筆＋柔らかい消しゴム
+            Example {
+                name: "soft-brush-and-eraser-graya16",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::SoftStroke {
+                            tool: SoftTool::Brush,
+                            color: Some(PaintColor::Rgba([180, 180, 180, 255])),
+                            blend: SoftBlendMode::Overlay,
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 6,
+                                hardness: 70,
+                                spacing: 25,
+                            },
+                            flow: 80,
+                            opacity: 90,
+                            frame: 0,
+                            points: FixedPointList(vec![
+                                IPoint { x: 512, y: 512 },
+                                IPoint { x: 3584, y: 2560 },
+                            ]),
+                        },
+                        PaintAction::SoftStroke {
+                            tool: SoftTool::Eraser,
+                            color: None,
+                            blend: SoftBlendMode::Normal,
+                            brush: SoftBrush {
+                                shape: BrushShape::Square,
+                                size: 5,
+                                hardness: 100,
+                                spacing: 20,
+                            },
+                            flow: 100,
+                            opacity: 100,
+                            frame: 0,
+                            points: FixedPointList(vec![
+                                IPoint { x: 1536, y: 1536 },
+                                IPoint { x: 2560, y: 1536 },
+                            ]),
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 20,
+                    h: 16,
+                    fmt: PixelFormat::GrayA16,
+                    seed: 204,
+                }],
+            },
+            // M23 段 1：トリムしたフレームの列上の柔らかい筆（キャンバス座標）
+            Example {
+                name: "soft-brush-trimmed-frames",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::SoftStroke {
+                        tool: SoftTool::Brush,
+                        color: Some(PaintColor::Rgba([220, 40, 120, 240])),
+                        blend: SoftBlendMode::HardLight,
+                        brush: SoftBrush {
+                            shape: BrushShape::Circle,
+                            size: 5,
+                            hardness: 50,
+                            spacing: 25,
+                        },
+                        flow: 70,
+                        opacity: 85,
+                        frame: 2,
+                        points: FixedPointList(vec![
+                            IPoint { x: 256, y: 256 },
+                            IPoint { x: 2816, y: 2304 },
+                        ]),
+                    }]),
+                },
+                inputs: vec![InputGen::TrimmedFrames {
+                    w: 12,
+                    h: 10,
+                    fmt: PixelFormat::Rgba8,
+                    count: 4,
+                    seed: 205,
+                }],
+            },
+            // M23 段 2：線形グラデーション（64×64 ブルーノイズ RPDF ディザ・タイル跨ぎ・多点＋3 点ハードステップ）
+            Example {
+                name: "gradient-linear-dither-multistop-across-tiles",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::Gradient {
+                        kind: GradientKind::Linear,
+                        start: IPoint {
+                            x: 16 * 256,
+                            y: 8 * 256,
+                        },
+                        end: IPoint {
+                            x: 300 * 256,
+                            y: 260 * 256,
+                        },
+                        stops: vec![
+                            GradientStop {
+                                pos: 4_000,
+                                color: [20, 40, 220, 255],
+                            },
+                            GradientStop {
+                                pos: 30_000,
+                                color: [240, 180, 30, 160],
+                            },
+                            GradientStop {
+                                pos: 30_000,
+                                color: [10, 200, 110, 220],
+                            },
+                            GradientStop {
+                                pos: 60_000,
+                                color: [255, 255, 255, 0],
+                            },
+                        ],
+                        opacity: 90,
+                        blend: SoftBlendMode::Normal,
+                        dither: true,
+                        frame: 0,
+                    }]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 320,
+                    h: 280,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 210,
+                }],
+            },
+            // M23 段 2：円形グラデーション（半透明ストップ・乗算・不透明 Rgb8・ディザ有無）
+            Example {
+                name: "gradient-radial-rgb8-multiply-and-nodither",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Gradient {
+                            kind: GradientKind::Radial,
+                            start: IPoint {
+                                x: 24 * 256 + 128,
+                                y: 20 * 256 + 128,
+                            },
+                            end: IPoint {
+                                x: 44 * 256 + 128,
+                                y: 20 * 256 + 128,
+                            },
+                            stops: vec![
+                                GradientStop {
+                                    pos: 0,
+                                    color: [240, 100, 60, 255],
+                                },
+                                GradientStop {
+                                    pos: 65_535,
+                                    color: [0, 0, 0, 0],
+                                },
+                            ],
+                            opacity: 85,
+                            blend: SoftBlendMode::Multiply,
+                            dither: true,
+                            frame: 0,
+                        },
+                        PaintAction::Gradient {
+                            kind: GradientKind::Radial,
+                            start: IPoint {
+                                x: 10 * 256,
+                                y: 10 * 256,
+                            },
+                            end: IPoint {
+                                x: 30 * 256,
+                                y: 26 * 256,
+                            },
+                            stops: vec![
+                                GradientStop {
+                                    pos: 0,
+                                    color: [40, 220, 250, 140],
+                                },
+                                GradientStop {
+                                    pos: 65_535,
+                                    color: [255, 60, 180, 0],
+                                },
+                            ],
+                            opacity: 70,
+                            blend: SoftBlendMode::Screen,
+                            dither: false,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 48,
+                    h: 40,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 211,
+                }],
+            },
+            // M23 段 2：角度グラデーション（math::atan2_approx・Numeric::Float・RGBA16）
+            Example {
+                name: "gradient-angular-rgba16",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::Gradient {
+                        kind: GradientKind::Angular,
+                        start: IPoint {
+                            x: 16 * 256 + 128,
+                            y: 12 * 256 + 128,
+                        },
+                        end: IPoint {
+                            x: 28 * 256 + 128,
+                            y: 16 * 256 + 128,
+                        },
+                        stops: vec![
+                            GradientStop {
+                                pos: 0,
+                                color: [255, 30, 30, 255],
+                            },
+                            GradientStop {
+                                pos: 21_845,
+                                color: [30, 255, 60, 200],
+                            },
+                            GradientStop {
+                                pos: 43_690,
+                                color: [30, 80, 255, 160],
+                            },
+                            GradientStop {
+                                pos: 65_535,
+                                color: [255, 30, 30, 255],
+                            },
+                        ],
+                        opacity: 95,
+                        blend: SoftBlendMode::Overlay,
+                        dither: true,
+                        frame: 0,
+                    }]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 32,
+                    h: 24,
+                    fmt: PixelFormat::Rgba16,
+                    seed: 212,
+                }],
+            },
+            // M23 段 2：グレー 16 ビットおよびトリム済みフレーム上のグラデーション
+            Example {
+                name: "gradient-trimmed-frames-linear",
+                params: PaintParams {
+                    actions: ActionList::from(vec![PaintAction::Gradient {
+                        kind: GradientKind::Linear,
+                        start: IPoint { x: 2 * 256, y: 256 },
+                        end: IPoint {
+                            x: 10 * 256,
+                            y: 9 * 256,
+                        },
+                        stops: vec![
+                            GradientStop {
+                                pos: 0,
+                                color: [240, 200, 40, 255],
+                            },
+                            GradientStop {
+                                pos: 65_535,
+                                color: [40, 60, 220, 0],
+                            },
+                        ],
+                        opacity: 80,
+                        blend: SoftBlendMode::HardLight,
+                        dither: true,
+                        frame: 2,
+                    }]),
+                },
+                inputs: vec![InputGen::TrimmedFrames {
+                    w: 12,
+                    h: 10,
+                    fmt: PixelFormat::Rgba8,
+                    count: 4,
+                    seed: 213,
+                }],
+            },
+            // M23 段 3：純整数修正 5 種（指先・コピースタンプ・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ、target: "*"）
+            Example {
+                name: "retouch-smudge-and-clone-rgba8",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Smudge { strength: 75 },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 8,
+                                hardness: 50,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 6 * 256 + 128,
+                                    y: 8 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 18 * 256 + 128,
+                                    y: 12 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Clone {
+                                delta: IPoint {
+                                    x: -10 * 256,
+                                    y: -6 * 256,
+                                },
+                                flow: 80,
+                                blend: SoftBlendMode::Normal,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 7,
+                                hardness: 60,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 20 * 256 + 128,
+                                    y: 14 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 26 * 256 + 128,
+                                    y: 18 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 36,
+                    h: 28,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 220,
+                }],
+            },
+            Example {
+                name: "retouch-dodge-sponge-blur-rgb16",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Retouch {
+                            kind: RetouchKind::DodgeBurn {
+                                kind: DodgeBurnKind::Dodge,
+                                range: ToneRange::Midtones,
+                                exposure: 60,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 7,
+                                hardness: 40,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 6 * 256 + 128,
+                                    y: 6 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 16 * 256 + 128,
+                                    y: 10 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Sponge {
+                                mode: SpongeMode::Desaturate,
+                                flow: 70,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Square,
+                                size: 6,
+                                hardness: 80,
+                                spacing: 30,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 12 * 256 + 128,
+                                    y: 14 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 22 * 256 + 128,
+                                    y: 16 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::BlurSharpen {
+                                kind: BlurSharpenKind::Sharpen,
+                                strength: 80,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 8,
+                                hardness: 50,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 18 * 256 + 128,
+                                    y: 8 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 26 * 256 + 128,
+                                    y: 18 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 32,
+                    h: 24,
+                    fmt: PixelFormat::Rgb16,
+                    seed: 221,
+                }],
+            },
+            // M23 段 3：修復ブラシ（スポット＋ソース、f64 V-cycle Poisson・Numeric::Float）
+            Example {
+                name: "retouch-heal-spot-and-source-rgba8",
+                params: PaintParams {
+                    actions: ActionList::from(vec![
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Heal {
+                                mode: HealMode::Spot,
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 10,
+                                hardness: 70,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![
+                                IPoint {
+                                    x: 22 * 256 + 128,
+                                    y: 18 * 256 + 128,
+                                },
+                                IPoint {
+                                    x: 26 * 256 + 128,
+                                    y: 20 * 256 + 128,
+                                },
+                            ]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                        PaintAction::Retouch {
+                            kind: RetouchKind::Heal {
+                                mode: HealMode::Source {
+                                    delta: IPoint {
+                                        x: -16 * 256,
+                                        y: -12 * 256,
+                                    },
+                                },
+                            },
+                            brush: SoftBrush {
+                                shape: BrushShape::Circle,
+                                size: 8,
+                                hardness: 80,
+                                spacing: 25,
+                            },
+                            points: FixedPointList(vec![IPoint {
+                                x: 34 * 256 + 128,
+                                y: 24 * 256 + 128,
+                            }]),
+                            carry_rem: 0,
+                            skip_first: false,
+                            prev_dab: None,
+                            frame: 0,
+                        },
+                    ]),
+                },
+                inputs: vec![InputGen::Noise {
+                    w: 48,
+                    h: 36,
+                    fmt: PixelFormat::Rgba8,
+                    seed: 222,
+                }],
+            },
         ]
     }
 
-    // 段 10：範囲（塗りつぶしがなければ同じ位置）と、変わった範囲（筆の外接矩形。塗りつぶしはそのフレーム全体）
+    // 段 10・M23 段 3：非局所動作（Fill / Smudge / Clone / Heal / BlurSharpen）を含めば Global、それ以外は Same
     fn reach(p: &PaintParams, _inputs: &[Shape]) -> Reach {
-        if p.actions
-            .iter()
-            .any(|a| matches!(a, PaintAction::Fill { .. }))
-        {
+        if p.actions.iter().any(PaintAction::is_non_local) {
             Reach::Global
         } else {
             Reach::Same
@@ -539,13 +1279,11 @@ impl Op for Actions {
             area.union_with(&action_area(act, clip));
             frames.insert(act.frame());
         }
-        // 後ろにある同じ動作のうち、ストロークは画素ごとの関数なので広げない。塗りつぶしは中身で範囲が決まるので、
-        // 変わったフレームのものはそのフレーム全体
+        // 後ろにある同じ動作のうち、画素ごとの関数（Stroke/SoftStroke/Gradient/DodgeBurn/Sponge）は広げない。
+        // 非局所動作（Fill/Smudge/Clone/Heal/BlurSharpen）は上流の変化が他画素へ波及するため、変わったフレーム全体へ保守拡大する。
         for act in b.iter_from(b.len() - tail) {
-            if let PaintAction::Fill { frame, .. } = act
-                && frames.contains(frame)
-            {
-                area.union_with(&Area::whole_frame(*frame));
+            if act.is_non_local() && frames.contains(&act.frame()) {
+                area.union_with(&Area::whole_frame(act.frame()));
             }
         }
         area
@@ -607,7 +1345,68 @@ fn action_area(act: &PaintAction, clip: IRect) -> Area {
             }
             Area::frame(*frame, rects)
         }
-        PaintAction::Fill { frame, .. } => Area::whole_frame(*frame),
+        PaintAction::Fill { frame, .. } | PaintAction::Gradient { frame, .. } => {
+            Area::whole_frame(*frame)
+        }
+        PaintAction::SoftStroke {
+            brush,
+            points,
+            frame,
+            ..
+        } => {
+            let pts = &points.0;
+            let chunk = pts.len().div_ceil(STROKE_PIECES).max(STROKE_PIECE_MIN);
+            let mut rects = Rects::new();
+            let mut start = 0;
+            while start < pts.len() {
+                let end = start.saturating_add(chunk + 1).min(pts.len());
+                if let Some(r) =
+                    crate::paint::soft_brush::soft_stroke_bounds(&pts[start..end], *brush, clip)
+                {
+                    rects.push(r);
+                }
+                if end == pts.len() {
+                    break;
+                }
+                start = end - 1;
+            }
+            Area::frame(*frame, rects)
+        }
+        PaintAction::Retouch {
+            kind,
+            brush,
+            points,
+            frame,
+            ..
+        } => {
+            if matches!(kind, RetouchKind::Heal { .. }) {
+                let mut rects = Rects::new();
+                if let Some(r) =
+                    crate::paint::soft_brush::soft_stroke_bounds(&points.0, *brush, clip)
+                {
+                    rects.push(r);
+                }
+                Area::frame(*frame, rects)
+            } else {
+                let pts = &points.0;
+                let chunk = pts.len().div_ceil(STROKE_PIECES).max(STROKE_PIECE_MIN);
+                let mut rects = Rects::new();
+                let mut start = 0;
+                while start < pts.len() {
+                    let end = start.saturating_add(chunk + 1).min(pts.len());
+                    if let Some(r) =
+                        crate::paint::soft_brush::soft_stroke_bounds(&pts[start..end], *brush, clip)
+                    {
+                        rects.push(r);
+                    }
+                    if end == pts.len() {
+                        break;
+                    }
+                    start = end - 1;
+                }
+                Area::frame(*frame, rects)
+            }
+        }
     }
 }
 
@@ -620,7 +1419,7 @@ mod tests {
     fn run(input: InputGen, actions: Vec<PaintAction>) -> Result<Value, EngineError> {
         render_single(
             Actions::ID,
-            1,
+            Actions::VERSION,
             serde_json::to_value(PaintParams {
                 actions: actions.into(),
             })
@@ -775,7 +1574,10 @@ mod tests {
     fn act_brush(act: &PaintAction) -> Brush {
         match act {
             PaintAction::Stroke { brush, .. } => *brush,
-            PaintAction::Fill { .. } => unreachable!(),
+            PaintAction::Fill { .. }
+            | PaintAction::SoftStroke { .. }
+            | PaintAction::Gradient { .. }
+            | PaintAction::Retouch { .. } => unreachable!(),
         }
     }
 

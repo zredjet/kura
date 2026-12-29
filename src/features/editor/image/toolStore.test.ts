@@ -57,6 +57,7 @@ describe('道具の設定', () => {
       }),
     );
     expect(s).toEqual({
+      ...DEFAULT_TOOLS,
       tool: 'fill',
       shape: DEFAULT_TOOLS.shape,
       size: 255,

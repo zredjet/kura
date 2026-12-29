@@ -139,10 +139,12 @@ pub(crate) fn check_snapshot(
             if s.commit(engine, edit, CommitMode::Step).is_err() {
                 continue;
             }
-            let full = engine.compile(g, &shapes);
+            let full = engine.compile(&s.current().to_graph(), &shapes);
             let next = engine.compile_snapshot(s.current(), &shapes, Some(&first));
             same_plans("追記", &next, &full)?;
-            let (Ok(next), Ok(full), Ok(_)) = (next, full, before) else {
+            // 移行した古い版（Migrated）への追記でノードの版が今の版へ上がった場合も、描画結果は元の文書 g と一致する
+            let orig_full = engine.compile(g, &shapes);
+            let (Ok(next), Ok(full), Ok(_)) = (next, orig_full, before) else {
                 continue;
             };
             if full.cost() > 1 << 22 {

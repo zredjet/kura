@@ -494,6 +494,53 @@ impl EditSession {
         Ok((rev, checked))
     }
 
+    /// 今の仮の値（なければ確定した頭）を土台に `edit` を積み重ねて仮の値を更新する（M23 段 3。docs/editing.md §23.5）。
+    ///
+    /// ドラッグ中の連続 `AppendItems` ストリーミング用：
+    /// - 前の仮の値で作成された `created`・`created_input` を引き継ぐ（同一仮列内で削除・剪定された ID は除外）。
+    /// - `provisional.merge` は常に `None` 固定（`commit_preview(CommitMode::Step)` 専用とし、別操作の `Merge` と誤合体しない）。
+    /// - 結果が確定した頭と同一内容（`same_content(self.head())`）に戻れば仮の値を消して `head_rev` を返す。
+    /// - `edit` または `check` が断れば状態は一切変えない（前の仮の値も無傷で残す）。
+    pub fn preview_continue_if<T, E: From<EngineError>>(
+        &mut self,
+        engine: &Engine,
+        edit: Edit,
+        check: impl FnOnce(&Snapshot) -> Result<T, E>,
+    ) -> Result<(Rev, T), E> {
+        let out = edit::apply(engine, self.current(), &edit)?;
+        let checked = check(&out.snap)?;
+        let prev_created = self.provisional.as_ref().and_then(|p| p.created);
+        let prev_created_input = self.provisional.as_ref().and_then(|p| p.created_input);
+        self.discard_provisional();
+        if out.snap.same_content(self.head()) {
+            return Ok((self.head_rev(), checked));
+        }
+        let created = prev_created
+            .filter(|&id| out.snap.node(id).is_some())
+            .or_else(|| out.created.filter(|&id| out.snap.node(id).is_some()));
+        let created_input = prev_created_input
+            .filter(|&id| out.snap.inputs().iter().any(|s| s.id == id))
+            .or_else(|| {
+                out.created_input
+                    .filter(|&id| out.snap.inputs().iter().any(|s| s.id == id))
+            });
+        let rev = self.fresh_rev();
+        self.provisional = Some(Provisional {
+            rev,
+            snap: out.snap,
+            merge: None,
+            created,
+            created_input,
+        });
+        Ok((rev, checked))
+    }
+
+    /// [`Self::preview_continue_if`] の検査なし版。
+    pub fn preview_continue(&mut self, engine: &Engine, edit: Edit) -> Result<Rev, EngineError> {
+        self.preview_continue_if(engine, edit, |_| Ok::<(), EngineError>(()))
+            .map(|(rev, ())| rev)
+    }
+
     /// 今の仮の値を、ノード `node` の引数をまとめて変える手として扱う（まとめの鍵を `SetParams` と同じ `Params(node)` に
     /// する）。`Merge` で確定すると、続く同じノードの `SetParams` の `Merge` がこの手にまとまる。引数と有効を 1 手で替える
     /// `Replace`（外したノードをハンドルで直す。M13 段 4）に使う。仮の値がなければ何もしない。

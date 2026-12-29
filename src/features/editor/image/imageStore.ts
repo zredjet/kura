@@ -31,6 +31,7 @@ import {
   type EditLayerModeDto,
   type EditLayerTreeDto,
   type EditMaskViewDto,
+  type EditPaintTargetDto,
   type EditPointDto,
   type EditSelectionCombineDto,
   type EditSelectionDto,
@@ -45,7 +46,8 @@ import {
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { isIpcError } from '../../../ipc/result';
-import { type Brush, packPoints, type Point } from '../../../lib/paint';
+import { formatCount } from '../../../lib/format';
+import { type Brush, type GradientKind, packPoints, type Point } from '../../../lib/paint';
 import { notify } from '../../../stores/noticeStore';
 import {
   findUnitForNode,
@@ -63,11 +65,11 @@ import {
 } from '../editorStore';
 import { defaultParams, opName, opSpec, paramsOf } from '../opsCatalog';
 import { addSteps, commitStep } from '../paramSend';
+import type { QueuedStep } from '../requestQueue';
 import { CanvasController, type ControllerInfo } from './canvasController';
 import { type Bounds, clampCrop, isFullCrop, nudgeCrop, readRect, sameRect } from './crop';
 import { drawScene } from './drawScene';
 import {
-  canPaintOnSelectedLayer,
   findLayer,
   hasDownstreamGeometryForLayer,
   isLayerDocument,
@@ -77,6 +79,7 @@ import {
   LAYER_OFFSET_MIN,
   pixelLayerPaintBounds,
   resolveLayerTransformTarget,
+  resolvePaintTarget,
   resolveSelectedLayerId,
 } from './layerTransform';
 import {
@@ -92,12 +95,31 @@ import {
   chainItemsOf,
   insertTargetAboveLayer,
 } from './layerTree';
-import { fillAction, type PendingStroke, type StrokeSpec } from './stroke';
 import {
+  type HealStrokeSpec,
+  RetouchStreamBuilder,
+  type RetouchStreamSpec,
+  type StreamingRetouchTool,
+} from './retouchStream';
+import {
+  fillAction,
+  type GradientSpec,
+  type PendingStroke,
+  type SoftStrokeSpec,
+  snapGradientEnd,
+  type StrokeSpec,
+} from './stroke';
+import {
+  type BrushGroupTool,
   type EditorTool,
   groupOfSelectionTool,
+  isIndexed8UnsupportedTool,
+  isMultiFrameUnsupportedTool,
+  isRetouchTool,
   isSelectionTool,
   nextToolInGroup,
+  RETOUCH_TEXTURE_TOOLS,
+  RETOUCH_TONE_TOOLS,
   type SelectBrushMode,
   type SelectionToolGroup,
   useToolStore,
@@ -200,6 +222,33 @@ export interface TransformDraftState {
   rect: Rect;
 }
 
+/** グラデーションドラッグ中の仮状態（M23 段 5。始点—終点ライン＆ストップハンドル表示用）。 */
+export interface GradientDraftState {
+  kind: GradientKind;
+  /** 始点座標（`1/256 px` 固定小数点）。 */
+  start: Point;
+  /** 終点座標（`1/256 px` 固定小数点）。 */
+  end: Point;
+}
+
+/** コピースタンプ／修復ブラシの `⌥+クリック` 指定済みコピー元（M23 段 6）。 */
+export interface RetouchSourceState {
+  /** `⌥+クリック` で指定したキャンバス基準座標（`1/256 px` 固定小数点）。 */
+  point: Point;
+  /** ドラッグ中、または `aligned` ON 確定後に維持する相対ベクトル `S - D`（`1/256 px`）。未確定は null。 */
+  delta: Point | null;
+}
+
+/** グレースケール画素形式か（スポンジ無効判定用）。 */
+export function isGrayFormat(format: string | null | undefined): boolean {
+  return format === 'gray8' || format === 'gray16' || format === 'graya8' || format === 'graya16';
+}
+
+/** 画像種別（ドット絵判定・`Indexed8`）に対する既定のブラシ道具。 */
+export function defaultBrushFor(pixelArt: boolean, format: string | null): BrushGroupTool {
+  return pixelArt || format === 'indexed8' ? 'pen' : 'softBrush';
+}
+
 /** 複数フレーム画像（`ValueKind::Frames`）か。選択範囲・マスク操作は 1 枚画像専用。 */
 export function isMultiFrameImage(
   view: Pick<EditorView, 'frames'> | null,
@@ -284,7 +333,17 @@ export interface ImageEditorState {
   pointer: Point | null;
   /** 押している間だけの道具（Space の手のひら・⌥ のスポイト）。 */
   temporary: 'hand' | 'eyedropper' | null;
+  /** コピースタンプ／修復ブラシで `⌥` を押している間のソース指定モードか（M23 段 6）。 */
+  sourcePickMode: boolean;
   drawing: boolean;
+  /** 修正ブラシ 5 種の `Step::PaintStream` ストリーミングドラッグ中か（M23 段 6）。 */
+  retouchStreaming: boolean;
+  /** コピースタンプ（S）のコピー元座標と相対ベクトル（M23 段 6）。 */
+  cloneSource: RetouchSourceState | null;
+  /** 修復ブラシ（⇧J）のコピー元座標とドラッグ中相対ベクトル（M23 段 6）。 */
+  healSource: RetouchSourceState | null;
+  /** 右パネル最下部の「背景」ターゲット行を明示選択中か（`applyView` で最前面へ戻さない。M23 段 6）。 */
+  backgroundSelected: boolean;
   crop: EditorCrop | null;
   /** 比較表示中（通常表示 `view` / `RequestQueue` とは独立）。 */
   compare: ImageCompareState | null;
@@ -330,6 +389,8 @@ export interface ImageEditorState {
   transformDraft: TransformDraftState | null;
   /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
   pendingTransformRect: { layerId: number; seq: number; rect: Rect } | null;
+  /** グラデーションドラッグ中の仮始点・終点（M23 段 5）。 */
+  gradientDraft: GradientDraftState | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -342,7 +403,12 @@ function initialState(pixelArt: boolean): ImageEditorState {
     imageRect: null,
     pointer: null,
     temporary: null,
+    sourcePickMode: false,
     drawing: false,
+    retouchStreaming: false,
+    cloneSource: null,
+    healSource: null,
+    backgroundSelected: false,
     crop: null,
     compare: null,
     whiteBalancePick: null,
@@ -366,6 +432,7 @@ function initialState(pixelArt: boolean): ImageEditorState {
     floatingEditor: null,
     transformDraft: null,
     pendingTransformRect: null,
+    gradientDraft: null,
   };
 }
 
@@ -432,20 +499,77 @@ function nodeStillHasMask(
   return false;
 }
 
-/** 消しゴム道具を使えるか（不透明 1 枚画像では不可、透明を持てる形式またはレイヤー文書内の画素レイヤーなら可）。 */
+/**
+ * 現在の描画ターゲット（非レイヤー文書は `view.format`、レイヤー文書で背景は `layers.rootFormat`、
+ * 選択中レイヤーは `layer.format`）の実効画素形式を返す（M23 段 5 M3/M4）。
+ */
+export function targetPixelFormat(
+  view: Pick<EditorView, 'format' | 'layers'> | null,
+  selectedLayerId: number | null,
+): string | null {
+  if (!view) return null;
+  if (!isLayerDocument(view.layers)) {
+    return view.format;
+  }
+  const tree = view.layers!;
+  if (selectedLayerId === null) {
+    if (tree.rootFormat) return tree.rootFormat;
+    return tree.rootHasAlpha ? view.format : 'rgb8';
+  }
+  const sel = tree.layers.find((l) => l.id === selectedLayerId);
+  if (sel && (sel.kind === 'pixel' || sel.kind === 'image')) {
+    return sel.format ?? (sel.kind === 'pixel' ? 'rgba8' : view.format);
+  }
+  return view.format;
+}
+
+/** RGBA 色が有彩色（`R !== G || G !== B`）か（グレースケール対象への描画・グラデ事前検査用）。 */
+export function isChromaticRgba(rgba: readonly [number, number, number, number]): boolean {
+  return rgba[0] !== rgba[1] || rgba[1] !== rgba[2];
+}
+
+/**
+ * 消しゴム道具を使えるか（M23 段 5：`rootHasAlpha === false` の不透明背景および不透明 `Image` レイヤーも厳密判定）：
+ * - 非レイヤー文書：出力形式がアルファを持てるか（`Rgb*`/`Gray*` は不可）
+ * - レイヤー文書で背景ターゲット（`selectedLayerId === null`）：`layers.rootHasAlpha` が真か
+ * - レイヤー文書で画素／画像レイヤー選択中：枝出力の画素形式がアルファを持てるか（JPEG `rgb8` 等の不透明画像レイヤーは不可）
+ */
 export function canUseEraser(
   view: Pick<EditorView, 'format' | 'layers'> | null,
   selectedLayerId: number | null,
 ): boolean {
   if (!view || view.format === null) return true;
-  if (formatCanBeTransparent(view.format)) return true;
-  if (!isLayerDocument(view.layers)) return false;
-  const layers = view.layers!.layers;
-  if (selectedLayerId !== null) {
-    const sel = layers.find((l) => l.id === selectedLayerId);
-    if (sel?.kind === 'pixel') return true;
+  if (!isLayerDocument(view.layers)) {
+    return formatCanBeTransparent(view.format);
   }
-  return layers.some((l) => l.kind === 'pixel' && !l.standalone);
+  const tree = view.layers!;
+  if (selectedLayerId === null) {
+    return tree.rootHasAlpha;
+  }
+  const sel = tree.layers.find((l) => l.id === selectedLayerId);
+  if (sel && (sel.kind === 'pixel' || sel.kind === 'image')) {
+    const fmt = sel.format ?? (sel.kind === 'pixel' ? 'rgba8' : null);
+    return fmt === null ? true : formatCanBeTransparent(fmt);
+  }
+  if (formatCanBeTransparent(view.format)) return true;
+  return tree.layers.some((l) => l.kind === 'pixel' && !l.standalone);
+}
+
+/** 消しゴムを使えない理由の日本語案内（使えるなら null）。 */
+export function eraserUnavailableReason(
+  view: Pick<EditorView, 'format' | 'layers'> | null,
+  selectedLayerId: number | null,
+): string | null {
+  if (canUseEraser(view, selectedLayerId)) return null;
+  if (isLayerDocument(view?.layers) && view?.layers) {
+    if (selectedLayerId === null && !view.layers.rootHasAlpha) {
+      return t.brush.opaqueBackgroundEraserUnavailable;
+    }
+    if (selectedLayerId !== null) {
+      return t.brush.opaqueLayerEraserUnavailable;
+    }
+  }
+  return t.eraserUnavailable;
 }
 
 /** 表示の結果の要約。 */
@@ -495,8 +619,40 @@ interface PendingPreviewSlot {
   resolve: (value: EditSelectionDto | null) => void;
 }
 
+/** 画像エディタが `RequestQueue` の各ステップに付ける識別タグ（仮描画オーバーレイ／修正ストリーミング世代／切り抜き仮プレビュー／保留 FIFO ゲート）。 */
+export type ImageStepTag =
+  | { kind: 'overlay'; pending: PendingStroke; gateId?: number }
+  | { kind: 'retouchStream'; gen: number; phase: 'chunk' | 'finish' }
+  | { kind: 'cropPreview'; gen: number; gateId?: number }
+  | { kind: 'deferredGate'; gateId: number };
+
+interface DeferredStepBatch {
+  steps: QueuedStep<ImageStepTag>[];
+  options: { selectCreated?: boolean; selectCreatedOp?: string | null };
+}
+
+interface RetouchStreamEntry {
+  tool: StreamingRetouchTool;
+  builder: RetouchStreamBuilder;
+  target: EditPaintTargetDto;
+  gen: number;
+  /** このストリームのチャンクまたは確定要求が飛行中（あるいは送信待ち）か。 */
+  inFlight: boolean;
+  /** Rust 側へ 1 回以上 `paintStream` をキュー投入したか（失敗・取消時の `cancelPreview` 掃除判定）。 */
+  provisionalDirty: boolean;
+  /** 正常完了（`settle`）済みの `paintStream` チャンク数（`onRejected` 時の `cancelPreview` 判定）。 */
+  completedChunks: number;
+  /** `pointerup` 到着済みで先行チャンク完了を待っている（または最終 `finish` 完了待ち）か。 */
+  finishing: boolean;
+  /** 最終 `[tail?, commitPreview(step)]` をキューへ送出済みか。 */
+  finishSent: boolean;
+  /** `cloneStamp` キャンセル／失敗時に初回確定前の `cloneSource.delta` を復元するための退避値。 */
+  prevCloneDelta: Point | null;
+  cloneSourcePoint: Point | null;
+}
+
 interface ImageRuntime {
-  ctx: EditorAdapterContext<PendingStroke>;
+  ctx: EditorAdapterContext<ImageStepTag>;
   controller: CanvasController;
   /** 自己点検（VITE_KURA_CHECK）にタイルを渡したか。 */
   checked: boolean;
@@ -521,8 +677,36 @@ interface ImageRuntime {
   selectionSeq: number;
   /** 直近に選択マスクを評価した表示スケール（段変更時のみ `view` 再評価するための記録）。 */
   lastSelectionScale: number | null;
-  /** 筆開始時に検証・確定した送信先レイヤー ID（非レイヤー文書は null）。 */
-  pendingPaintTargetLayer: number | null;
+  /** 筆開始時に検証・確定した送信先ターゲット（M23 段 5）。 */
+  pendingPaintTarget: EditPaintTargetDto | null;
+  /** グラデーション開始時に検証・確定した送信先ターゲット（M23 段 5）。 */
+  pendingGradientTarget: EditPaintTargetDto | null;
+  /** 現在ポインタドラッグ中の修正ストリーミング（`!finishing`。M23 段 6）。 */
+  activeRetouch: RetouchStreamEntry | null;
+  /** `pointerup` 済みで先行チャンク完了または最終 `[tail?, commitPreview]` 完了を待つ修正ストリーミング（C1/C2）。 */
+  finishingRetouch: RetouchStreamEntry | null;
+  /** `finishingRetouch` 完了待ち・排出中に到着した全後続要求の単一 FIFO 保留キュー（各要求を別バッチで保持し混載しない。R2-C1/R2-M1）。 */
+  deferredBatches: DeferredStepBatch[];
+  /** 保留 FIFO バッチを 1 件ずつ排出中で応答待ちか。 */
+  deferredInFlight: boolean;
+  /** 現在排出飛行中の保留 FIFO バッチ ID。 */
+  deferredActiveGateId: number | null;
+  /** 保留 FIFO バッチの単調通し番号。 */
+  deferredGateSeq: number;
+  /** `sent(req)` で記録した排出飛行中の保留 FIFO バッチ ID（`req.seq -> gateId`）。 */
+  deferredFlyingBySeq: Map<number, number>;
+  /** `sent(req)` で記録した飛行中リタッチ要求タグ（`req.seq -> [{ gen, phase }]`。厳密タグ照合用）。 */
+  retouchFlyingBySeq: Map<number, { gen: number; phase: 'chunk' | 'finish' }[]>;
+  /** ストリーミング世代番号（単調増加）。 */
+  retouchStreamGen: number;
+  /** `startCrop()` で送出する仮プレビューの世代番号（R3-C1）。 */
+  cropPreviewGen: number;
+  /** 応答待機中の現世代 `cropPreview`（`cancelCrop`／`confirmCrop`／応答完了で null）。 */
+  activeCropPreviewGen: number | null;
+  /** `superseded` 応答後に後続 `edit_view` で枠確定を許可する確認済み `cropPreview` 世代。 */
+  cropPreviewConfirmedGen: number | null;
+  /** `sent(req)` で記録した飛行中 `cropPreview` 世代（`req.seq -> gen`）。 */
+  cropPreviewFlyingBySeq: Map<number, number>;
   /** 最新の `applyResult` 通し番号（変形プレビュー飛行完了判定に使う）。 */
   lastResultSeq: number;
   /** 未送信の最新 `SetLayerTransform(preview)` 単一スロット（IPC 氾濫・順序逆転防止）。 */
@@ -688,8 +872,8 @@ function outputSize(): Bounds | null {
 /** 画像のアダプタを作る。 */
 function createImageAdapter(
   item: ItemSummaryDto,
-  ctx: EditorAdapterContext<PendingStroke>,
-): EditorAdapter<PendingStroke> {
+  ctx: EditorAdapterContext<ImageStepTag>,
+): EditorAdapter<ImageStepTag> {
   // パレットの番号は画像ごとに意味が違うので、開くたびに捨てる（スポイトで拾い直す）
   useToolStore.getState().forgetPaletteIndexes();
   const controller = new CanvasController({
@@ -720,7 +904,21 @@ function createImageAdapter(
     previewRunnerGen: 0,
     selectionSeq: 0,
     lastSelectionScale: null,
-    pendingPaintTargetLayer: null,
+    pendingPaintTarget: null,
+    pendingGradientTarget: null,
+    activeRetouch: null,
+    finishingRetouch: null,
+    deferredBatches: [],
+    deferredInFlight: false,
+    deferredActiveGateId: null,
+    deferredGateSeq: 0,
+    deferredFlyingBySeq: new Map(),
+    retouchFlyingBySeq: new Map(),
+    retouchStreamGen: 0,
+    cropPreviewGen: 0,
+    activeCropPreviewGen: null,
+    cropPreviewConfirmedGen: null,
+    cropPreviewFlyingBySeq: new Map(),
     lastResultSeq: 0,
     pendingTransformPreview: null,
     transformPreviewInFlight: false,
@@ -793,15 +991,39 @@ function createImageAdapter(
         pixelArt: opened.pixelArt,
         rightTab: opened.layersUnfolded ? 'layers' : 'ops',
       });
+      useToolStore
+        .getState()
+        .applyDefaultBrushForImage(opened.pixelArt, opened.source.format ?? null);
       if (opened.layersUnfolded) {
         img.rightTabInitialized = true;
       }
     },
     viewport: () => controller.viewport(),
     sent(req) {
+      const retouchTags: { gen: number; phase: 'chunk' | 'finish' }[] = [];
+      let gateId: number | null = null;
       req.steps.forEach((s, i) => {
-        if (s.tag) controller.strokeSent(s.tag, req.seq, i);
+        if (s.tag?.kind === 'overlay') {
+          controller.strokeSent(s.tag.pending, req.seq, i);
+          if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
+        } else if (s.tag?.kind === 'retouchStream') {
+          const { gen, phase } = s.tag;
+          if (!retouchTags.some((t) => t.gen === gen && t.phase === phase)) {
+            retouchTags.push({ gen, phase });
+          }
+        } else if (s.tag?.kind === 'cropPreview') {
+          img.cropPreviewFlyingBySeq.set(req.seq, s.tag.gen);
+          if (s.tag.gateId !== undefined) gateId = s.tag.gateId;
+        } else if (s.tag?.kind === 'deferredGate') {
+          gateId = s.tag.gateId;
+        }
       });
+      if (retouchTags.length > 0) {
+        img.retouchFlyingBySeq.set(req.seq, retouchTags);
+      }
+      if (gateId !== null) {
+        img.deferredFlyingBySeq.set(req.seq, gateId);
+      }
       if (
         req.steps.some(
           (s) => s.step.type === 'setLayerTransform' && s.step.commitMode === 'preview',
@@ -826,6 +1048,18 @@ function createImageAdapter(
     },
     onRejected(seq, index) {
       controller.onRejected(seq, index);
+      const retouchTags = img.retouchFlyingBySeq.get(seq);
+      if (retouchTags) {
+        img.retouchFlyingBySeq.delete(seq);
+        for (const tag of retouchTags) {
+          handleRetouchError(img, tag, 'rejected');
+        }
+      }
+      const gateId = img.deferredFlyingBySeq.get(seq);
+      if (gateId !== undefined) {
+        img.deferredFlyingBySeq.delete(seq);
+        completeDeferredGateBatch(img, gateId);
+      }
       if (img.transformCommitFlying && seq >= img.transformCommitFlying.reqSeq) {
         const finished = img.transformCommitFlying;
         img.transformCommitFlying = null;
@@ -833,12 +1067,21 @@ function createImageAdapter(
           img.patch.pendingTransformRect = null;
         }
       }
-      // 切り抜く前の画像を表示する仮の値が断られたら、切り抜きをやめる
-      const crop = useImageStore.getState().crop;
-      if (crop?.previewed && crop.bounds === null) {
-        img.patch.crop = null;
-        const tools = useToolStore.getState();
-        if (tools.tool === 'crop') tools.setTool(crop.returnTool);
+      // 切り抜く前の画像を表示する仮の値「自身」が断られたときだけ切り抜きをやめる
+      // （先行バッチや保留前段の reject で保留中 startCrop を誤破棄して Rust provisional を孤立させない。R3-C1）
+      const cropGen = img.cropPreviewFlyingBySeq.get(seq);
+      if (cropGen !== undefined) {
+        img.cropPreviewFlyingBySeq.delete(seq);
+        if (cropGen === img.activeCropPreviewGen) {
+          img.activeCropPreviewGen = null;
+          img.cropPreviewConfirmedGen = null;
+          const crop = useImageStore.getState().crop;
+          if (crop?.previewed && crop.bounds === null) {
+            img.patch.crop = null;
+            const tools = useToolStore.getState();
+            if (tools.tool === 'crop') tools.setTool(crop.returnTool);
+          }
+        }
       }
     },
     applyView(view, info) {
@@ -853,8 +1096,15 @@ function createImageAdapter(
         summary.layers,
         s.selectedLayerId,
         info.created,
+        s.backgroundSelected,
       );
       const validIds = new Set(summary.layers?.layers.map((l) => l.id) ?? []);
+      if (
+        s.backgroundSelected &&
+        (nextSelectedLayer !== null || !isLayerDocument(summary.layers))
+      ) {
+        img.patch.backgroundSelected = false;
+      }
       // 初回表示：PSD 展開または既に非 standalone のレイヤー構造を持つ文書は自動で「レイヤー」タブから始める（design.md L179）
       if (!img.rightTabInitialized) {
         img.rightTabInitialized = true;
@@ -893,6 +1143,7 @@ function createImageAdapter(
       const pendingFloat = img.openFloatingOnCreated;
       if (
         pendingFloat !== null &&
+        img.finishingRetouch === null &&
         info.created &&
         info.created.length > 0 &&
         nextSelectedLayer !== null
@@ -940,17 +1191,21 @@ function createImageAdapter(
         img.patch.frame = 0;
         controller.setFrame(0);
       }
-      // 前に選んだ消しゴムのまま、透明を持てない画像を開いたらペンに戻す
+      // 前に選んだ消しゴム・選択・移動・M23 道具が現在のターゲット画素形式／複数コマに合わなければ安全な既定ブラシへ戻す
       const tools = useToolStore.getState();
+      const targetFmt = targetPixelFormat(summary, nextSelectedLayer);
+      const fallbackBrush = defaultBrushFor(s.pixelArt, targetFmt);
       if (tools.tool === 'eraser' && !canUseEraser(summary, nextSelectedLayer)) {
-        tools.setTool('pen');
-      }
-      // 複数フレーム画像を開いたとき選択道具・移動道具になっていたらペンに戻す（M21 段 5・M22 段 5）
-      if (
-        (isSelectionTool(tools.tool) || tools.tool === 'move') &&
+        tools.setTool(fallbackBrush);
+      } else if (
+        isMultiFrameUnsupportedTool(tools.tool) &&
         isMultiFrameImage(summary, useEditorStore.getState().source)
       ) {
+        tools.setTool(fallbackBrush);
+      } else if (targetFmt === 'indexed8' && isIndexed8UnsupportedTool(tools.tool)) {
         tools.setTool('pen');
+      } else if (isGrayFormat(targetFmt) && tools.tool === 'sponge') {
+        tools.setTool(fallbackBrush);
       }
       // 筆で選ぶのまま開いたときは覆い表示を自動でオンにする
       if (
@@ -962,10 +1217,22 @@ function createImageAdapter(
         img.patch.maskOverlayAuto = true;
       }
       // 切り抜きの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その大きさで枠を置く
+      // （`previewed` 時は `startCrop` 自身の `cropPreview` タグ応答またはその `superseded` 後続 `view` でのみ確定する。R3-C1）
       const crop = s.crop;
-      if (crop && crop.bounds === null && (!crop.previewed || info.provisional)) {
-        const bounds = { w: summary.fullWidth, h: summary.fullHeight };
-        img.patch.crop = { ...crop, bounds, rect: clampCrop(crop.rect, bounds) };
+      if (crop && crop.bounds === null) {
+        const cropMatchesOwnPreview =
+          info.provisional &&
+          img.activeCropPreviewGen !== null &&
+          (img.cropPreviewFlyingBySeq.get(info.seq) === img.activeCropPreviewGen ||
+            img.cropPreviewConfirmedGen === img.activeCropPreviewGen);
+        if (!crop.previewed || cropMatchesOwnPreview) {
+          const bounds = { w: summary.fullWidth, h: summary.fullHeight };
+          img.patch.crop = { ...crop, bounds, rect: clampCrop(crop.rect, bounds) };
+          if (cropMatchesOwnPreview) {
+            img.activeCropPreviewGen = null;
+            img.cropPreviewConfirmedGen = null;
+          }
+        }
       }
       const session = ctx.session();
       if (!img.checked && session && tileCheckHook) {
@@ -997,7 +1264,29 @@ function createImageAdapter(
         img.blendPreviewFlyingSeq = null;
         flushBlendPreview(img);
       }
-      img.openFloatingOnCreated = null;
+      const retouchTags = img.retouchFlyingBySeq.get(seq);
+      if (retouchTags) {
+        img.retouchFlyingBySeq.delete(seq);
+        for (const tag of retouchTags) {
+          handleRetouchError(img, tag, 'failed');
+        }
+      }
+      const cropGen = img.cropPreviewFlyingBySeq.get(seq);
+      if (cropGen !== undefined) {
+        img.cropPreviewFlyingBySeq.delete(seq);
+        if (cropGen === img.activeCropPreviewGen) {
+          img.activeCropPreviewGen = null;
+          img.cropPreviewConfirmedGen = null;
+        }
+      }
+      const gateId = img.deferredFlyingBySeq.get(seq);
+      if (gateId !== undefined) {
+        img.deferredFlyingBySeq.delete(seq);
+        completeDeferredGateBatch(img, gateId);
+      }
+      if (!isRetouchGateActive(img)) {
+        img.openFloatingOnCreated = null;
+      }
       if (img.transformCommitFlying && seq >= img.transformCommitFlying.reqSeq) {
         const finished = img.transformCommitFlying;
         img.transformCommitFlying = null;
@@ -1042,6 +1331,40 @@ function createImageAdapter(
         img.blendPreviewInFlight = false;
         img.blendPreviewFlyingSeq = null;
         flushBlendPreview(img);
+      }
+      if (img.retouchFlyingBySeq.size > 0) {
+        const doneSeqs: number[] = [];
+        const doneTags: { gen: number; phase: 'chunk' | 'finish' }[] = [];
+        for (const [reqSeq, tags] of img.retouchFlyingBySeq) {
+          if (reqSeq <= img.lastResultSeq) {
+            doneSeqs.push(reqSeq);
+            for (const tag of tags) doneTags.push(tag);
+          }
+        }
+        for (const reqSeq of doneSeqs) img.retouchFlyingBySeq.delete(reqSeq);
+        for (const tag of doneTags) handleRetouchSettled(img, tag);
+      }
+      if (img.cropPreviewFlyingBySeq.size > 0) {
+        for (const [reqSeq, cropGen] of [...img.cropPreviewFlyingBySeq.entries()]) {
+          if (reqSeq <= img.lastResultSeq) {
+            img.cropPreviewFlyingBySeq.delete(reqSeq);
+            if (cropGen === img.activeCropPreviewGen) {
+              img.cropPreviewConfirmedGen = cropGen;
+            }
+          }
+        }
+      }
+      if (img.deferredFlyingBySeq.size > 0) {
+        const doneGateSeqs: number[] = [];
+        const doneGateIds: number[] = [];
+        for (const [reqSeq, gateId] of img.deferredFlyingBySeq) {
+          if (reqSeq <= img.lastResultSeq) {
+            doneGateSeqs.push(reqSeq);
+            doneGateIds.push(gateId);
+          }
+        }
+        for (const reqSeq of doneGateSeqs) img.deferredFlyingBySeq.delete(reqSeq);
+        for (const gateId of doneGateIds) completeDeferredGateBatch(img, gateId);
       }
       // ズーム段が変わって選択マスクの段とずれていれば裏で選択マスクも最新段へ追従する
       const after = useImageStore.getState();
@@ -1139,9 +1462,50 @@ function createImageAdapter(
       if (useImageStore.getState().selectionDraft) {
         useImageStore.setState({ selectionDraft: null });
       }
+      if (useImageStore.getState().gradientDraft !== null) {
+        cancelGradientDrag();
+      }
+      // 未完了のアクティブドラッグのみ破棄する（既に pointerup 済みの finishingRetouch は FIFO 保留ゲートで順序確定させる。R2-M1）
+      if (img.activeRetouch !== null) {
+        cancelRetouchStream();
+      }
+    },
+    deferSteps(steps, options) {
+      if (!isRetouchGateActive(img)) return false;
+      img.deferredBatches.push({
+        steps: [...steps],
+        options: {
+          selectCreated: options?.selectCreated,
+          selectCreatedOp: options?.selectCreatedOp,
+        },
+      });
+      return true;
+    },
+    hasDeferredSteps(pred) {
+      // pointerup 直後でまだ commitPreview(step) を送出していない finishingRetouch も未確定の文書手として計上する（R3-M2）
+      if (
+        img.finishingRetouch !== null &&
+        !img.finishingRetouch.finishSent &&
+        (!pred || pred({ type: 'commitPreview', mode: 'step' }))
+      ) {
+        return true;
+      }
+      if (!pred) return img.deferredBatches.length > 0;
+      return img.deferredBatches.some((b) => b.steps.some((s) => pred(s.step)));
+    },
+    deferredPushCount() {
+      // `cancelCrop` で未送出除去されうる `cropPreview` 単独バッチは除外し、確実に `RequestQueue.push` される下界のみ返す（R3-m1）
+      let count = 0;
+      for (const batch of img.deferredBatches) {
+        if (!batch.steps.some((s) => s.tag?.kind === 'cropPreview')) count++;
+      }
+      return count;
     },
     busy: () =>
       controller.drawing ||
+      useImageStore.getState().gradientDraft !== null ||
+      img.activeRetouch !== null ||
+      img.finishingRetouch !== null ||
       isDraggingSelectionDraft(useImageStore.getState().selectionDraft) ||
       useImageStore.getState().transformDraft !== null,
     newParams(desc, atEnd) {
@@ -1173,7 +1537,16 @@ function createImageAdapter(
       img.blendHasPreviewed = false;
       img.blendMergePending = false;
       img.openFloatingOnCreated = null;
-      img.pendingPaintTargetLayer = null;
+      img.pendingPaintTarget = null;
+      img.pendingGradientTarget = null;
+      img.retouchStreamGen++;
+      img.activeRetouch = null;
+      img.finishingRetouch = null;
+      img.activeCropPreviewGen = null;
+      img.cropPreviewConfirmedGen = null;
+      img.cropPreviewFlyingBySeq.clear();
+      dropDeferredBatches(img);
+      img.retouchFlyingBySeq.clear();
       clearOutputHistTimer();
       clearNodeHistTimer();
       nodeHistInFlight = null;
@@ -1189,7 +1562,7 @@ function createImageAdapter(
 }
 
 /** 画像のアダプタの作り方（`editorKinds.ts` が開く口に渡す）。 */
-export const IMAGE_ADAPTER: EditorAdapterFactory<PendingStroke> = {
+export const IMAGE_ADAPTER: EditorAdapterFactory<ImageStepTag> = {
   kind: 'image',
   create: createImageAdapter,
 };
@@ -1210,8 +1583,17 @@ export function startCrop(): void {
   sealLayerTransform();
   if (useImageStore.getState().compare) stopCompare();
   strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
+  if (useImageStore.getState().sourcePickMode) useImageStore.setState({ sourcePickMode: false });
   const tools = useToolStore.getState();
-  const returnTool: EditorTool = tools.tool === 'crop' ? 'pen' : tools.tool;
+  const returnTool: EditorTool =
+    tools.tool === 'crop'
+      ? defaultBrushFor(
+          useImageStore.getState().pixelArt,
+          useImageStore.getState().view?.format ?? null,
+        )
+      : tools.tool;
   const pick = (id: number | null | undefined) =>
     id != null && s.doc.nodes[id]?.op === 'image.crop' ? id : null;
   const node =
@@ -1247,9 +1629,18 @@ export function startCrop(): void {
   });
   // その操作の入力を表示する（仮に無効にする。履歴に入らない。後ろに幾何の操作はないので、出力がその入力になる）
   if (previewed) {
-    img.ctx.send([
-      { step: { type: 'preview', edit: { type: 'setEnabled', node, enabled: false } } },
+    const cropGen = ++img.cropPreviewGen;
+    img.activeCropPreviewGen = cropGen;
+    img.cropPreviewConfirmedGen = null;
+    const sent = img.ctx.send([
+      {
+        step: { type: 'preview', edit: { type: 'setEnabled', node, enabled: false } },
+        tag: { kind: 'cropPreview', gen: cropGen },
+      },
     ]);
+    if (!sent) {
+      img.activeCropPreviewGen = null;
+    }
   }
 }
 
@@ -1260,14 +1651,32 @@ function endCrop(steps: EditStepDto[] = [], selectCreated = false): void {
   useImageStore.setState({ crop: null });
   const tools = useToolStore.getState();
   if (tools.tool === 'crop') tools.setTool(crop.returnTool);
+  const img = live();
+  let elidedUnsentPreview = false;
+  if (img) {
+    const prevCropGen = img.activeCropPreviewGen;
+    img.activeCropPreviewGen = null;
+    img.cropPreviewConfirmedGen = null;
+    // `startCrop` の `preview(setEnabled: false)` が保留 FIFO に未送出のまま残っていれば直接取り除き、冗長な `cancelPreview` も省略する（R3-C1）
+    if (crop.previewed && prevCropGen !== null && img.deferredBatches.length > 0) {
+      const idx = img.deferredBatches.findIndex((b) =>
+        b.steps.some((s) => s.tag?.kind === 'cropPreview' && s.tag.gen === prevCropGen),
+      );
+      if (idx >= 0) {
+        img.deferredBatches.splice(idx, 1);
+        elidedUnsentPreview = true;
+      }
+    }
+  }
   const all: EditStepDto[] = [
-    ...(crop.previewed ? [{ type: 'cancelPreview' as const }] : []),
+    ...(crop.previewed && !elidedUnsentPreview ? [{ type: 'cancelPreview' as const }] : []),
     ...steps,
   ];
-  live()?.ctx.send(
+  img?.ctx.send(
     all.map((step) => ({ step })),
     { selectCreated },
   );
+  img?.ctx.syncPending();
 }
 
 /** 切り抜きをやめる（esc・ほかの道具・ほかの手）。 */
@@ -1324,23 +1733,56 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
   return true;
 }
 
-/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形をやめる）。 */
+/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形・進行中描画／グラデをやめる）。 */
 export function selectTool(tool: EditorTool): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
-  if (isSelectionTool(tool) && isMultiFrameImage(s.view, es.source)) {
+  const multiFrame = isMultiFrameImage(s.view, es.source);
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  const indexed = targetFmt === 'indexed8';
+  if (isSelectionTool(tool) && multiFrame) {
     notify(t.selection.framesUnavailable);
     return;
   }
-  if (tool === 'move' && isMultiFrameImage(s.view, es.source)) {
+  if (tool === 'move' && multiFrame) {
     notify(t.layers.framesMoveUnavailable);
+    return;
+  }
+  if (isRetouchTool(tool) && multiFrame) {
+    notify(t.brush.framesRetouchUnavailable);
+    return;
+  }
+  if (indexed && tool === 'softBrush') {
+    notify(t.brush.indexedSoftBrushUnavailable);
+    return;
+  }
+  if (indexed && tool === 'gradient') {
+    notify(t.brush.indexedGradientUnavailable);
+    return;
+  }
+  if (indexed && isRetouchTool(tool)) {
+    notify(t.brush.indexedRetouchUnavailable);
+    return;
+  }
+  if (tool === 'sponge' && isGrayFormat(targetFmt)) {
+    notify(t.brush.graySpongeUnavailable);
+    return;
+  }
+  if (tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) {
+    notify(eraserUnavailableReason(s.view, s.selectedLayerId) ?? t.eraserUnavailable);
     return;
   }
   if (s.maskPaintMode) stopMaskPaintMode();
   if (s.whiteBalancePick) cancelWhiteBalancePick();
   if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
   cancelLayerTransformDrag();
   sealLayerTransform();
+  if (useImageStore.getState().sourcePickMode) {
+    useImageStore.setState({ sourcePickMode: false });
+  }
   if (tool === 'crop') {
     startCrop();
     return;
@@ -1358,6 +1800,105 @@ export function selectTool(tool: EditorTool): void {
       useImageStore.setState({ maskOverlay: false, maskOverlayAuto: false });
     }
   }
+}
+
+/** 左ツールレールのブラシ組を選ぶ（`B` で直近、`⇧B` で 柔らかい筆 ⇔ ペン切替）。 */
+export function activateBrushGroup(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const indexed = targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8';
+  let next: EditorTool;
+  if (cycle) {
+    next = tools.tool === 'pen' ? 'softBrush' : 'pen';
+  } else {
+    next = indexed ? 'pen' : tools.toolGroups.brush;
+  }
+  if (indexed && next === 'softBrush') {
+    notify(t.brush.indexedSoftBrushUnavailable);
+    if (tools.tool !== 'pen') {
+      if (es.phase === 'open') selectTool('pen');
+      else tools.setTool('pen');
+    }
+    return;
+  }
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの塗り・グラデーション組を選ぶ（`G` で直近［既定：塗りつぶし］、`⇧G` で切替）。 */
+export function activatePaintFillGroup(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const indexed = targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8';
+  const next: EditorTool = cycle
+    ? tools.tool === 'gradient'
+      ? 'fill'
+      : 'gradient'
+    : indexed
+      ? 'fill'
+      : tools.toolGroups.paintFill;
+  if (indexed && next === 'gradient') {
+    notify(t.brush.indexedGradientUnavailable);
+    return;
+  }
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの修復（スポット修復 `J` / 修復ブラシ `⇧J`）を選ぶ。 */
+export function activateHealGroup(cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.brush.framesRetouchUnavailable);
+    return;
+  }
+  if (targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8') {
+    notify(t.brush.indexedRetouchUnavailable);
+    return;
+  }
+  const tools = useToolStore.getState();
+  const next: EditorTool = cycle
+    ? tools.tool === 'healBrush'
+      ? 'spotHeal'
+      : 'healBrush'
+    : tools.toolGroups.healStamp === 'healBrush'
+      ? 'healBrush'
+      : 'spotHeal';
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
+}
+
+/** 左ツールレールの修正ブラシ組（`R`/`⇧R`：質感 3 種、`O`/`⇧O`：明暗・彩度 3 種）を選ぶ。 */
+export function activateRetouchSubgroup(subgroup: 'texture' | 'tone', cycle: boolean): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.brush.framesRetouchUnavailable);
+    return;
+  }
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(t.brush.indexedRetouchUnavailable);
+    return;
+  }
+  const gray = isGrayFormat(targetFmt);
+  const rawSeq = subgroup === 'texture' ? RETOUCH_TEXTURE_TOOLS : RETOUCH_TONE_TOOLS;
+  const seq = gray ? rawSeq.filter((id) => id !== 'sponge') : rawSeq;
+  const tools = useToolStore.getState();
+  let next: EditorTool;
+  if (cycle) {
+    const idx = seq.indexOf(tools.tool as (typeof seq)[number]);
+    next = idx >= 0 ? (seq[(idx + 1) % seq.length] ?? seq[0]!) : (seq[1] ?? seq[0]!);
+  } else {
+    next = (seq as readonly string[]).includes(tools.toolGroups.retouch)
+      ? tools.toolGroups.retouch
+      : seq[0]!;
+  }
+  if (es.phase === 'open') selectTool(next);
+  else tools.setTool(next);
 }
 
 /** 左ツールレールの選択組を選ぶ（`cycle` が真なら組内の次の道具へ回す：⇧M・⇧L・⇧W）。 */
@@ -1922,6 +2463,9 @@ export function startMaskPaintMode(repId: number): void {
   cancelLayerTransformDrag();
   sealLayerTransform();
   strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
+  if (useImageStore.getState().sourcePickMode) useImageStore.setState({ sourcePickMode: false });
   const hadNodeOverlay =
     s.maskPaintMode?.node === repId
       ? s.maskPaintMode.hadNodeOverlay
@@ -2106,6 +2650,9 @@ export function toggleWhiteBalancePick(nodeId: number): void {
   cancelLayerTransformDrag();
   sealLayerTransform();
   strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
+  if (useImageStore.getState().sourcePickMode) useImageStore.setState({ sourcePickMode: false });
   const info = useImageStore.getState().view?.nodes.find((n) => n.id === nodeId);
   const inNodeSpace = info ? !info.mappableFromOutput : false;
   useImageStore.setState({ whiteBalancePick: { node: nodeId, inNodeSpace } });
@@ -2187,6 +2734,8 @@ export function setEditorFrame(frame: number): void {
   const count = s.view?.frames.length ?? 1;
   if (count <= 1 || frame < 0 || frame >= count || frame === s.frame) return;
   live()?.controller.cancelStroke();
+  cancelGradientDrag();
+  cancelRetouchStream();
   useImageStore.setState({ frame, drawing: false });
   live()?.controller.setFrame(frame);
 }
@@ -2204,6 +2753,13 @@ export function setTemporaryTool(tool: 'hand' | 'eyedropper' | null): void {
   if (useImageStore.getState().temporary !== tool) useImageStore.setState({ temporary: tool });
 }
 
+/** コピースタンプ／修復ブラシの `⌥` 押下中ソース指定モードを切り替える（M23 段 6）。 */
+export function setSourcePickMode(active: boolean): void {
+  if (useImageStore.getState().sourcePickMode !== active) {
+    useImageStore.setState({ sourcePickMode: active });
+  }
+}
+
 /** ポインタの下の画素（画像の外は null）。 */
 export function setEditorPointer(p: Point | null): void {
   const now = useImageStore.getState().pointer;
@@ -2213,9 +2769,10 @@ export function setEditorPointer(p: Point | null): void {
 
 // ===== 描画の道具 =====
 
-/** パレットの画像か。 */
+/** 現在の描画ターゲットがパレット画像か。 */
 function indexedNow(): boolean {
-  return useImageStore.getState().view?.format === 'indexed8';
+  const s = useImageStore.getState();
+  return targetPixelFormat(s.view, s.selectedLayerId) === 'indexed8';
 }
 
 /** 描く色を使えるか：パレットの画像は、この画像でスポイトで拾った番号の色だけで描く（なければ拾うよう知らせる）。 */
@@ -2255,22 +2812,22 @@ export function strokeStart(p: Point, shift: boolean): boolean {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const tool = useToolStore.getState().tool === 'eraser' ? 'eraser' : 'pen';
-  const decision = canPaintOnSelectedLayer(s.view?.layers, es.doc, s.selectedLayerId);
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
   if (!decision.ok) {
     notify(t.layers.paintBlocked[decision.reason]);
     return false;
   }
   if (tool === 'eraser' && !canUseEraser(s.view, s.selectedLayerId)) {
-    notify(t.eraserUnavailable);
+    notify(eraserUnavailableReason(s.view, s.selectedLayerId) ?? t.eraserUnavailable);
     return false;
   }
   if (tool === 'pen' && !paletteColorReady()) return false;
   const canvasBounds = img.controller.frameBounds();
   if (!canvasBounds) return false;
   let paintBounds = canvasBounds;
-  const layered = decision.targetLayer !== null;
-  if (decision.targetLayer !== null) {
-    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.targetLayer, canvasBounds);
+  const layered = isLayerDocument(s.view?.layers);
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
     if (!clipped) {
       notify(t.layers.paintBlocked.outsideCanvas);
       return false;
@@ -2279,7 +2836,7 @@ export function strokeStart(p: Point, shift: boolean): boolean {
   }
   const spec = strokeSpec(img, tool, paintBounds, layered);
   if (!spec) return false;
-  img.pendingPaintTargetLayer = decision.targetLayer;
+  img.pendingPaintTarget = decision.target;
   const start = shift ? img.controller.lineStart(spec.frame) : null;
   img.controller.beginStroke(spec, start ?? p);
   if (start) img.controller.extendStroke([p]);
@@ -2292,33 +2849,782 @@ export function strokeMove(points: readonly Point[]): void {
   live()?.controller.extendStroke(points);
 }
 
-/** 描き終えて送る（1 手。レイヤー文書では選択中画素レイヤーへルーティングする）。 */
+/** 描き終えて送る（1 手。レイヤー文書では選択中レイヤー／背景へルーティングする）。 */
 export function strokeEnd(): void {
   const img = live();
   if (!img) return;
-  const targetLayer = img.pendingPaintTargetLayer;
-  img.pendingPaintTargetLayer = null;
+  const target = img.pendingPaintTarget;
+  img.pendingPaintTarget = null;
+  if (img.controller.drawingHeal) {
+    const curHeal = useImageStore.getState().healSource;
+    const done = img.controller.endHealStroke();
+    useImageStore.setState({
+      drawing: false,
+      ...(curHeal && curHeal.delta !== null
+        ? { healSource: { point: curHeal.point, delta: null } }
+        : {}),
+    });
+    if (!done) return;
+    const step: EditStepDto = {
+      type: 'paint',
+      actions: [done.action],
+      target: target ?? { type: 'backboneTail' },
+    };
+    const pushed = img.ctx.push([{ step, tag: { kind: 'overlay', pending: done.pending } }]);
+    if (!pushed) {
+      img.controller.dropPendingOverlay(done.pending);
+    }
+    return;
+  }
+  if (img.controller.drawingSoft) {
+    const done = img.controller.endSoftStroke();
+    useImageStore.setState({ drawing: false });
+    if (!done) return;
+    const step: EditStepDto = {
+      type: 'paint',
+      actions: [done.action],
+      target: target ?? { type: 'backboneTail' },
+    };
+    const pushed = img.ctx.push([{ step, tag: { kind: 'overlay', pending: done.pending } }]);
+    if (!pushed) {
+      img.controller.dropPendingOverlay(done.pending);
+      return;
+    }
+    if (done.action.tool === 'brush') {
+      const tools = useToolStore.getState();
+      tools.rememberColor(tools.color);
+    }
+    return;
+  }
   const done = img.controller.endStroke();
   useImageStore.setState({ drawing: false });
   if (!done) return;
   const step: EditStepDto =
-    targetLayer !== null
-      ? { type: 'paint', actions: [done.action], targetLayer }
-      : { type: 'paint', actions: [done.action] };
-  img.ctx.push([{ step, tag: done.pending }]);
+    target?.type === 'layer'
+      ? { type: 'paint', actions: [done.action], targetLayer: target.node }
+      : target?.type === 'background'
+        ? { type: 'paint', actions: [done.action], target }
+        : { type: 'paint', actions: [done.action] };
+  const pushed = img.ctx.push([{ step, tag: { kind: 'overlay', pending: done.pending } }]);
+  if (!pushed) {
+    img.controller.dropPendingOverlay(done.pending);
+    return;
+  }
   if (done.action.tool === 'pen') {
     const tools = useToolStore.getState();
     tools.rememberColor(tools.color);
   }
 }
 
-/** 描いている筆をやめる（esc。送らない）。やめたら true。 */
+/**
+ * 柔らかい筆・柔らかい消しゴムを描き始める（M23 段 5。`fixedPt` は `1/256 px` 固定小数点）。
+ * - `PulledStringStabilizer`（0..=100px）＋共有整数カーネルで 60fps 仮描画する。
+ * - `pointerup`（`strokeEnd`）で `PaintAction::SoftStroke` を `EditPaintTargetDto` へ確定する。
+ */
+export function softStrokeStart(fixedPt: Point, shift: boolean): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const isEraser = tools.tool === 'eraser';
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(isEraser ? t.brush.indexedSoftEraserUnavailable : t.brush.indexedSoftBrushUnavailable);
+    return false;
+  }
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  if (isEraser && !canUseEraser(s.view, s.selectedLayerId)) {
+    notify(eraserUnavailableReason(s.view, s.selectedLayerId) ?? t.eraserUnavailable);
+    return false;
+  }
+  if (!isEraser && isGrayFormat(targetFmt) && isChromaticRgba(tools.color.rgba)) {
+    notify(t.brush.grayChromaticColorUnavailable);
+    return false;
+  }
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  let paintBounds = canvasBounds;
+  const layered = isLayerDocument(s.view?.layers);
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+    paintBounds = clipped;
+  }
+  const spec: SoftStrokeSpec = {
+    tool: isEraser ? 'eraser' : 'brush',
+    color: isEraser ? null : tools.color,
+    blend: isEraser ? 'normal' : tools.softBlend,
+    brush: {
+      shape: tools.softShape,
+      size: tools.softSize,
+      hardness: tools.softHardness,
+      spacing: tools.softSpacing,
+    },
+    flow: tools.softFlow,
+    opacity: tools.softOpacity,
+    stabilizerPx: tools.softStabilizer,
+    frame: s.frame,
+    bounds: paintBounds,
+    layered,
+  };
+  img.pendingPaintTarget = decision.target;
+  const shiftFrom = shift ? img.controller.fixedLineStart(spec.frame) : null;
+  img.controller.beginSoftStroke(spec, fixedPt, shiftFrom);
+  useImageStore.setState({ drawing: true });
+  return true;
+}
+
+/** 柔らかい筆・柔らかい消しゴムに `1/256 px` 座標列を足す。 */
+export function softStrokeMove(fixedPoints: readonly Point[]): void {
+  live()?.controller.extendSoftStroke(fixedPoints);
+}
+
+/** 描いている筆（ハード／柔らかい／修復マスク）をやめる（esc・pointercancel。送らない）。やめたら true。 */
 export function strokeCancel(): boolean {
   const img = live();
-  if (img) img.pendingPaintTargetLayer = null;
+  const wasHeal = img?.controller.drawingHeal ?? false;
+  if (img) img.pendingPaintTarget = null;
   const canceled = img?.controller.cancelStroke() ?? false;
-  if (canceled) useImageStore.setState({ drawing: false });
+  if (canceled) {
+    const curHeal = wasHeal ? useImageStore.getState().healSource : null;
+    useImageStore.setState({
+      drawing: false,
+      ...(curHeal && curHeal.delta !== null
+        ? { healSource: { point: curHeal.point, delta: null } }
+        : {}),
+    });
+  }
   return canceled;
+}
+
+// ===== 修正 6 種ストリーミング・⌥+クリック ソース指定・修復赤マスク仮描画（M23 段 6） =====
+
+/** `⌥+クリック` でコピースタンプ／修復ブラシのコピー元座標（`1/256 px`）を指定する。 */
+export function setRetouchSource(tool: 'cloneStamp' | 'healBrush', fixedPt: Point): void {
+  const pt: Point = [Math.round(fixedPt[0]), Math.round(fixedPt[1])];
+  const next: RetouchSourceState = { point: pt, delta: null };
+  if (tool === 'cloneStamp') {
+    useImageStore.setState({ cloneSource: next });
+  } else {
+    useImageStore.setState({ healSource: next });
+  }
+  notify(
+    t.brush.sourcePicked(
+      formatCount(Math.round(pt[0] / 256)),
+      formatCount(Math.round(pt[1] / 256)),
+    ),
+  );
+}
+
+/** コピースタンプの位置合わせ（aligned）を切り替え、OFF 時はロック済み `delta` を解除する。 */
+export function setCloneAlignedOption(aligned: boolean): void {
+  useToolStore.getState().setCloneAligned(aligned);
+  if (!aligned) {
+    const cur = useImageStore.getState().cloneSource;
+    if (cur && cur.delta !== null) {
+      useImageStore.setState({ cloneSource: { point: cur.point, delta: null } });
+    }
+  }
+}
+
+/** ストリーミング修正中の安定化済みペン先（`1/256 px`。Pulled String ガイド＆ソース十字追従用）。 */
+export function activeRetouchAnchor(): Point | null {
+  return live()?.activeRetouch?.builder.anchorPoint ?? null;
+}
+
+/** コピースタンプの中断・失敗時に、他ストロークが引き継いでいなければ元の `cloneSource.delta` を復元する。 */
+function restoreCloneDeltaIfNeeded(img: ImageRuntime, stream: RetouchStreamEntry): void {
+  if (stream.tool !== 'cloneStamp' || !stream.cloneSourcePoint) return;
+  if (img.activeRetouch?.tool === 'cloneStamp') return;
+  const cur = useImageStore.getState().cloneSource;
+  if (
+    cur &&
+    cur.point[0] === stream.cloneSourcePoint[0] &&
+    cur.point[1] === stream.cloneSourcePoint[1]
+  ) {
+    useImageStore.setState({ cloneSource: { point: cur.point, delta: stream.prevCloneDelta } });
+  }
+}
+
+/** アクティブな修正ストリーミングを安全打切りし、必要なら `cancelPreview` で Rust 仮値を掃除する。 */
+function abortActiveRetouch(img: ImageRuntime, sendCancel: boolean): void {
+  const stream = img.activeRetouch;
+  img.activeRetouch = null;
+  img.retouchStreamGen++;
+  const patch: Partial<ImageEditorState> = { retouchStreaming: false };
+  if (stream?.tool === 'cloneStamp' && stream.cloneSourcePoint) {
+    const cur = useImageStore.getState().cloneSource;
+    if (
+      cur &&
+      cur.point[0] === stream.cloneSourcePoint[0] &&
+      cur.point[1] === stream.cloneSourcePoint[1]
+    ) {
+      patch.cloneSource = { point: cur.point, delta: stream.prevCloneDelta };
+    }
+  }
+  useImageStore.setState(patch);
+  if (sendCancel) {
+    img.ctx.send([{ step: { type: 'cancelPreview' } }], { bypassGate: true });
+  }
+}
+
+/** `finishingRetouch` または保留 FIFO 排出が進行中で、後続要求を単一 FIFO へ保留すべきか（R2-C1/R2-M1）。 */
+function isRetouchGateActive(img: ImageRuntime): boolean {
+  return img.finishingRetouch !== null || img.deferredBatches.length > 0 || img.deferredInFlight;
+}
+
+/** 保留中 FIFO バッチを全破棄し、未送信の `overlay` 仮描画があれば `dropPendingOverlay` で綺麗に解放する。 */
+function dropDeferredBatches(img: ImageRuntime): void {
+  const batches = img.deferredBatches;
+  img.deferredBatches = [];
+  img.deferredInFlight = false;
+  img.deferredActiveGateId = null;
+  img.deferredFlyingBySeq.clear();
+  for (const batch of batches) {
+    for (const s of batch.steps) {
+      if (s.tag?.kind === 'overlay') {
+        img.controller.dropPendingOverlay(s.tag.pending);
+      }
+    }
+  }
+}
+
+/** 保留 FIFO の先頭バッチ 1 件を独立要求として送出する。空なら待機中の `activeRetouch` 初回チャンクを流す。 */
+function pumpDeferredBatches(img: ImageRuntime): void {
+  if (img.finishingRetouch !== null || img.deferredInFlight) return;
+  const next = img.deferredBatches.shift();
+  if (!next) {
+    if (img.activeRetouch !== null) {
+      flushRetouchStream(img);
+    }
+    return;
+  }
+  const gateId = ++img.deferredGateSeq;
+  const taggedSteps: QueuedStep<ImageStepTag>[] = next.steps.map((s) =>
+    s.tag?.kind === 'overlay'
+      ? { step: s.step, tag: { kind: 'overlay', pending: s.tag.pending, gateId } }
+      : s.tag?.kind === 'cropPreview'
+        ? { step: s.step, tag: { kind: 'cropPreview', gen: s.tag.gen, gateId } }
+        : { step: s.step, tag: s.tag ?? { kind: 'deferredGate', gateId } },
+  );
+  img.deferredInFlight = true;
+  img.deferredActiveGateId = gateId;
+  const ok = img.ctx.send(taggedSteps, {
+    selectCreated: next.options.selectCreated,
+    selectCreatedOp: next.options.selectCreatedOp,
+    bypassGate: true,
+  });
+  if (!ok) {
+    for (const s of next.steps) {
+      if (s.tag?.kind === 'overlay') {
+        img.controller.dropPendingOverlay(s.tag.pending);
+      }
+    }
+    dropDeferredBatches(img);
+    if (img.activeRetouch !== null) abortActiveRetouch(img, false);
+  }
+}
+
+/** 飛行中だった保留 FIFO バッチ 1 件の完了（正常／拒否／失敗）を受けて次バッチを送り出す。 */
+function completeDeferredGateBatch(img: ImageRuntime, gateId: number): void {
+  if (img.deferredActiveGateId === gateId) {
+    img.deferredInFlight = false;
+    img.deferredActiveGateId = null;
+  }
+  pumpDeferredBatches(img);
+}
+
+/** ストリーミング修正の未送出バッファを 1 チャンクへ合流して単一 in-flight 送信する。 */
+function flushRetouchStream(img: ImageRuntime): void {
+  if (isRetouchGateActive(img)) return;
+  const stream = img.activeRetouch;
+  if (!stream || stream.inFlight) return;
+  const chunk = stream.builder.takeChunk();
+  if (!chunk) return;
+  const ok = img.ctx.send(
+    [
+      {
+        step: { type: 'paintStream', actions: [chunk], target: stream.target },
+        tag: { kind: 'retouchStream', gen: stream.gen, phase: 'chunk' },
+      },
+    ],
+    { bypassGate: true },
+  );
+  if (!ok) {
+    // `ctx.send` がキュー無効等で false を返した場合は inFlight を立てず安全破棄する（C2-2）
+    abortActiveRetouch(img, false);
+    return;
+  }
+  stream.inFlight = true;
+  stream.provisionalDirty = true;
+}
+
+/** 終了待機中ストリームの残余点と `commitPreview(step)` を単独 1 要求で送出する（C1-1 / R2-C1）。 */
+function sendStreamFinish(img: ImageRuntime, stream: RetouchStreamEntry): void {
+  const tail = stream.builder.takeChunk();
+  const finishTag: ImageStepTag = { kind: 'retouchStream', gen: stream.gen, phase: 'finish' };
+  const steps: QueuedStep<ImageStepTag>[] = [];
+  if (tail) {
+    steps.push({
+      step: { type: 'paintStream', actions: [tail], target: stream.target },
+      tag: finishTag,
+    });
+  }
+  steps.push({ step: { type: 'commitPreview', mode: 'step' }, tag: finishTag });
+  const ok = img.ctx.send(steps, { bypassGate: true });
+  if (!ok) {
+    if (img.finishingRetouch?.gen === stream.gen) {
+      img.finishingRetouch = null;
+    }
+    restoreCloneDeltaIfNeeded(img, stream);
+    dropDeferredBatches(img);
+    if (img.activeRetouch !== null) abortActiveRetouch(img, false);
+    img.ctx.syncPending();
+    return;
+  }
+  stream.finishSent = true;
+  stream.inFlight = true;
+  img.finishingRetouch = stream;
+  img.ctx.syncPending();
+}
+
+/** 飛行中リタッチ要求の正常完了（`settle`）を `(gen, phase)` タグで厳密処理する（C1-1 / C2-1）。 */
+function handleRetouchSettled(
+  img: ImageRuntime,
+  tag: { gen: number; phase: 'chunk' | 'finish' },
+): void {
+  if (img.activeRetouch && img.activeRetouch.gen === tag.gen) {
+    const stream = img.activeRetouch;
+    stream.inFlight = false;
+    if (tag.phase === 'chunk') {
+      stream.completedChunks++;
+      flushRetouchStream(img);
+    }
+    return;
+  }
+  if (img.finishingRetouch && img.finishingRetouch.gen === tag.gen) {
+    const stream = img.finishingRetouch;
+    stream.inFlight = false;
+    if (tag.phase === 'chunk') {
+      stream.completedChunks++;
+      sendStreamFinish(img, stream);
+    } else {
+      img.finishingRetouch = null;
+      pumpDeferredBatches(img);
+    }
+  }
+}
+
+/**
+ * 飛行中リタッチ要求の拒否（`onRejected`）／失敗（`onFailed`）を `(gen, phase)` タグで厳密処理する（C1-1〜C1-3 / R2-M1）。
+ * - `finishing` 待機中に先行チャンクが失敗した場合は `tail`・`commitPreview` を即座に破棄する。
+ * - 末尾 `finish` 失敗時・`onFailed` 時・既に成功チャンクがある `onRejected` 時は、保留 FIFO の**先頭**へ `cancelPreview` を差し込み、
+ *   すべての後続保留バッチより先に Rust 側 `provisional` を 100% 掃除する。
+ */
+function handleRetouchError(
+  img: ImageRuntime,
+  tag: { gen: number; phase: 'chunk' | 'finish' },
+  kind: 'rejected' | 'failed',
+): void {
+  if (img.activeRetouch && img.activeRetouch.gen === tag.gen) {
+    const stream = img.activeRetouch;
+    const sendCancel =
+      kind === 'failed'
+        ? stream.provisionalDirty
+        : tag.phase === 'finish'
+          ? stream.provisionalDirty
+          : stream.completedChunks > 0;
+    abortActiveRetouch(img, sendCancel);
+    return;
+  }
+  if (img.finishingRetouch && img.finishingRetouch.gen === tag.gen) {
+    const stream = img.finishingRetouch;
+    const sendCancel =
+      kind === 'failed'
+        ? stream.provisionalDirty
+        : tag.phase === 'finish'
+          ? stream.provisionalDirty
+          : stream.completedChunks > 0;
+    img.finishingRetouch = null;
+    restoreCloneDeltaIfNeeded(img, stream);
+    if (sendCancel) {
+      img.deferredBatches.unshift({
+        steps: [{ step: { type: 'cancelPreview' } }],
+        options: {},
+      });
+    }
+    pumpDeferredBatches(img);
+    img.ctx.syncPending();
+  }
+}
+
+/** 修正ブラシ 5 種（7 UI 道具）のストリーミングドラッグを開始し、初回チャンク（`skipFirst: false`）を送る。 */
+export function retouchStreamStart(tool: StreamingRetouchTool, fixedPt: Point): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.brush.framesRetouchUnavailable);
+    return false;
+  }
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(t.brush.indexedRetouchUnavailable);
+    return false;
+  }
+  if (tool === 'sponge' && isGrayFormat(targetFmt)) {
+    notify(t.brush.graySpongeUnavailable);
+    return false;
+  }
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+  }
+
+  const tools = useToolStore.getState();
+  const startPt: Point = [Math.round(fixedPt[0]), Math.round(fixedPt[1])];
+  let kind: RetouchStreamSpec['kind'];
+  let prevCloneDelta: Point | null = null;
+  let cloneSourcePoint: Point | null = null;
+  let nextCloneSource: RetouchSourceState | null = null;
+
+  if (tool === 'cloneStamp') {
+    const src = s.cloneSource;
+    if (!src) {
+      notify(t.brush.sourceRequired);
+      return false;
+    }
+    prevCloneDelta = src.delta;
+    cloneSourcePoint = src.point;
+    const delta: Point =
+      tools.cloneAligned && src.delta !== null
+        ? src.delta
+        : [src.point[0] - startPt[0], src.point[1] - startPt[1]];
+    nextCloneSource = { point: src.point, delta };
+    kind = {
+      tool: 'clone',
+      delta: { x: delta[0], y: delta[1] },
+      flow: tools.cloneFlow,
+      blend: tools.cloneBlend,
+    };
+  } else if (tool === 'smudge') {
+    kind = { tool: 'smudge', strength: tools.retouchStrength };
+  } else if (tool === 'dodge' || tool === 'burn') {
+    kind = {
+      tool: 'dodgeBurn',
+      kind: tool,
+      range: tools.dodgeBurnRange,
+      exposure: tools.dodgeBurnExposure,
+    };
+  } else if (tool === 'sponge') {
+    kind = { tool: 'sponge', mode: tools.spongeMode, flow: tools.spongeFlow };
+  } else {
+    kind = { tool: 'blurSharpen', kind: tool, strength: tools.retouchStrength };
+  }
+
+  // アクティブな旧ドラッグのみ取り消す（既に pointerup 済みの finishingRetouch は完了を待つ）
+  if (img.activeRetouch !== null) {
+    cancelRetouchStream();
+  }
+  strokeCancel();
+  cancelGradientDrag();
+  sealLayerTransform();
+  sealLayerBlend();
+
+  const spec: RetouchStreamSpec = {
+    kind,
+    brush: {
+      shape: tools.softShape,
+      size: tools.softSize,
+      hardness: tools.softHardness,
+      spacing: tools.softSpacing,
+    },
+    stabilizerPx: tools.softStabilizer,
+    frame: s.frame,
+  };
+  const builder = new RetouchStreamBuilder(spec);
+  builder.start(startPt);
+  const gen = ++img.retouchStreamGen;
+  img.activeRetouch = {
+    tool,
+    builder,
+    target: decision.target,
+    gen,
+    inFlight: false,
+    provisionalDirty: false,
+    completedChunks: 0,
+    finishing: false,
+    finishSent: false,
+    prevCloneDelta,
+    cloneSourcePoint,
+  };
+
+  useImageStore.setState({
+    retouchStreaming: true,
+    ...(nextCloneSource ? { cloneSource: nextCloneSource } : {}),
+  });
+  flushRetouchStream(img);
+  return img.activeRetouch?.gen === gen;
+}
+
+/** ストリーミング修正ドラッグ中の `1/256 px` 座標列をバッファへ積み、待機中でなければ即 1 チャンクへ合流送信する。 */
+export function retouchStreamMove(fixedPoints: readonly Point[]): void {
+  const img = live();
+  const stream = img?.activeRetouch;
+  if (!img || !stream) return;
+  let added = false;
+  for (const p of fixedPoints) {
+    if (stream.builder.add(p)) added = true;
+  }
+  if (added) {
+    flushRetouchStream(img);
+  }
+}
+
+/**
+ * ストリーミング修正ドラッグを終了して 1 手確定する（`pointerup`）。
+ * - 先行チャンクが飛行中なら `finishing = true` で保持し、先行チャンク正常 `settle` 後にのみ `[tail?, commitPreview(step)]` を送出する（C1-1）。
+ * - 先行チャンク完了済みなら即座に `[tail?, commitPreview(step)]` を送出する。
+ * - まだ 1 チャンクも送っていなければ単一 `paint` 1 手として確定する（`finishingRetouch` 待機中なら完了直後へ遅延積載）。
+ */
+export function retouchStreamEnd(): void {
+  const img = live();
+  const stream = img?.activeRetouch;
+  if (!img || !stream) return;
+  img.activeRetouch = null;
+  const isClone = stream.tool === 'cloneStamp';
+
+  const patch: Partial<ImageEditorState> = { retouchStreaming: false };
+  if (isClone && !useToolStore.getState().cloneAligned) {
+    const cur = useImageStore.getState().cloneSource;
+    if (cur && cur.delta !== null) {
+      patch.cloneSource = { point: cur.point, delta: null };
+    }
+  }
+  useImageStore.setState(patch);
+
+  if (!stream.provisionalDirty) {
+    const tail = stream.builder.takeChunk();
+    if (!tail) return;
+    img.ctx.push([{ step: { type: 'paint', actions: [tail], target: stream.target } }]);
+    return;
+  }
+
+  stream.finishing = true;
+  img.finishingRetouch = stream;
+  if (!stream.inFlight) {
+    sendStreamFinish(img, stream);
+  } else {
+    // 先行チャンク完了前に `pendingSteps = true` へ即時同期し、未保存確認なしの誤閉鎖を防ぐ（R3-M2）
+    img.ctx.syncPending();
+  }
+}
+
+/**
+ * 進行中のアクティブ修正ドラッグを即座に打ち切り（`streamGen++`）、仮送信済みがあれば `cancelPreview` で 0 汚染破棄する。
+ * `Escape`・`pointercancel`・ツール切替・レイヤー切替・`beforeSteps` から呼ばれる。
+ */
+export function cancelRetouchStream(): boolean {
+  const img = live();
+  const hadStore = useImageStore.getState().retouchStreaming;
+  if (!img) {
+    if (hadStore) useImageStore.setState({ retouchStreaming: false });
+    return hadStore;
+  }
+  const stream = img.activeRetouch;
+  if (!stream && !hadStore) return false;
+  abortActiveRetouch(img, stream?.provisionalDirty ?? false);
+  return true;
+}
+
+/** 修復ブラシ（スポット修復 `J`／修復ブラシ `⇧J`）の 60fps 赤マスク仮描画を開始する（非ストリーミング単一確定）。 */
+export function healStrokeStart(fixedPt: Point): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const tools = useToolStore.getState();
+  const isSourceMode = tools.tool === 'healBrush';
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.brush.framesRetouchUnavailable);
+    return false;
+  }
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(t.brush.indexedRetouchUnavailable);
+    return false;
+  }
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  let paintBounds = canvasBounds;
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+    paintBounds = clipped;
+  }
+
+  const startPt: Point = [Math.round(fixedPt[0]), Math.round(fixedPt[1])];
+  let mode: HealStrokeSpec['mode'] = { mode: 'spot' };
+  let nextHealSource: RetouchSourceState | null = null;
+  if (isSourceMode) {
+    const src = s.healSource;
+    if (!src) {
+      notify(t.brush.sourceRequired);
+      return false;
+    }
+    const delta: Point = [src.point[0] - startPt[0], src.point[1] - startPt[1]];
+    mode = { mode: 'source', delta: { x: delta[0], y: delta[1] } };
+    nextHealSource = { point: src.point, delta };
+  }
+
+  const spec: HealStrokeSpec = {
+    mode,
+    brush: {
+      shape: tools.softShape,
+      size: tools.softSize,
+      hardness: tools.softHardness,
+      spacing: tools.softSpacing,
+    },
+    stabilizerPx: tools.softStabilizer,
+    frame: s.frame,
+    bounds: paintBounds,
+  };
+  cancelRetouchStream();
+  img.pendingPaintTarget = decision.target;
+  img.controller.beginHealStroke(spec, startPt);
+  useImageStore.setState({
+    drawing: true,
+    ...(nextHealSource ? { healSource: nextHealSource } : {}),
+  });
+  return true;
+}
+
+/** 修復ブラシの赤マスク仮描画へ `1/256 px` 座標列を足す。 */
+export function healStrokeMove(fixedPoints: readonly Point[]): void {
+  live()?.controller.extendHealStroke(fixedPoints);
+}
+
+/** グラデーションのドラッグ仮描画を始める（`startFixed` は `1/256 px` 固定小数点。M23 段 5）。 */
+export function gradientStart(startFixed: Point): boolean {
+  const img = opened();
+  if (!img) return false;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+  if (targetFmt === 'indexed8') {
+    notify(t.brush.indexedGradientUnavailable);
+    return false;
+  }
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
+  if (!decision.ok) {
+    notify(t.layers.paintBlocked[decision.reason]);
+    return false;
+  }
+  const tools = useToolStore.getState();
+  if (isGrayFormat(targetFmt) && tools.gradientStops.some((st) => isChromaticRgba(st.color))) {
+    notify(t.brush.grayChromaticGradientUnavailable);
+    return false;
+  }
+  const canvasBounds = img.controller.frameBounds();
+  if (!canvasBounds) return false;
+  let paintBounds = canvasBounds;
+  if (decision.target.type === 'layer') {
+    const clipped = pixelLayerPaintBounds(s.view?.layers, decision.target.node, canvasBounds);
+    if (!clipped) {
+      notify(t.layers.paintBlocked.outsideCanvas);
+      return false;
+    }
+    paintBounds = clipped;
+  }
+  const start: Point = [Math.round(startFixed[0]), Math.round(startFixed[1])];
+  const spec: GradientSpec = {
+    kind: tools.gradientKind,
+    start,
+    end: [start[0], start[1]],
+    stops: tools.gradientStops,
+    opacity: tools.gradientOpacity,
+    blend: tools.gradientBlend,
+    dither: tools.gradientDither,
+    frame: s.frame,
+    bounds: paintBounds,
+  };
+  img.pendingGradientTarget = decision.target;
+  img.controller.beginGradient(spec);
+  useImageStore.setState({
+    gradientDraft: { kind: spec.kind, start, end: [start[0], start[1]] },
+  });
+  return true;
+}
+
+/** グラデーションドラッグの終点を更新する（`⇧` で 45° 刻みスナップ）。 */
+export function gradientMove(rawFixed: Point, shift: boolean): void {
+  const img = live();
+  const draft = useImageStore.getState().gradientDraft;
+  if (!img || !draft) return;
+  const end = snapGradientEnd(draft.start, rawFixed, shift);
+  img.controller.updateGradientEnd(end);
+  if (end[0] !== draft.end[0] || end[1] !== draft.end[1]) {
+    useImageStore.setState({ gradientDraft: { ...draft, end } });
+  }
+}
+
+/** グラデーションドラッグを確定して `PaintAction::Gradient` を 1 手送信する。 */
+export function gradientEnd(): void {
+  const img = live();
+  if (!img) return;
+  const target = img.pendingGradientTarget;
+  img.pendingGradientTarget = null;
+  if (useImageStore.getState().gradientDraft !== null) {
+    useImageStore.setState({ gradientDraft: null });
+  }
+  const done = img.controller.endGradient();
+  if (!done) return;
+  const step: EditStepDto = {
+    type: 'paint',
+    actions: [done.action],
+    target: target ?? { type: 'backboneTail' },
+  };
+  const pushed = img.ctx.push([{ step, tag: { kind: 'overlay', pending: done.pending } }]);
+  if (!pushed) {
+    img.controller.dropPendingOverlay(done.pending);
+  }
+}
+
+/** 進行中のグラデーションドラッグを取り消す（Esc・pointercancel・ツール切替）。取り消したら true。 */
+export function cancelGradientDrag(): boolean {
+  const img = live();
+  if (img) img.pendingGradientTarget = null;
+  const hadDraft = useImageStore.getState().gradientDraft !== null;
+  const canceled = img?.controller.cancelGradient() ?? false;
+  if (hadDraft) useImageStore.setState({ gradientDraft: null });
+  return hadDraft || canceled;
 }
 
 /** 塗りつぶす（仮描きしない。画像の外は何もしない）。 */
@@ -2327,7 +3633,7 @@ export function fillAt(p: Point): void {
   if (!img || !img.controller.contains(p)) return;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
-  const decision = canPaintOnSelectedLayer(s.view?.layers, es.doc, s.selectedLayerId);
+  const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
   if (!decision.ok) {
     notify(t.layers.paintBlocked[decision.reason]);
     return;
@@ -2346,9 +3652,11 @@ export function fillAt(p: Point): void {
     p,
   );
   const step: EditStepDto =
-    decision.targetLayer !== null
-      ? { type: 'paint', actions: [action], targetLayer: decision.targetLayer }
-      : { type: 'paint', actions: [action] };
+    decision.target.type === 'layer'
+      ? { type: 'paint', actions: [action], targetLayer: decision.target.node }
+      : decision.target.type === 'background'
+        ? { type: 'paint', actions: [action], target: decision.target }
+        : { type: 'paint', actions: [action] };
   if (img.ctx.push([{ step }])) {
     tools.rememberColor(tools.color);
   }
@@ -2505,13 +3813,20 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     nextLayer.kind === 'adjustment' &&
     nextLayer.opNode !== null;
 
-  if (prev === id && sameMulti) {
+  if (
+    prev === id &&
+    sameMulti &&
+    (id !== null || s.backgroundSelected === isLayerDocument(s.view?.layers))
+  ) {
     // すでに選択中の調整レイヤー行を（× / Esc で閉じた後に）再クリックしたときは案 L4 編集面を再オープン
     if (canAutoOpenAdjust && s.floatingEditor === null) {
       openFloatingEditor(nextLayer.id, 'adjust');
     }
     return;
   }
+  strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
   cancelLayerTransformDrag();
   sealLayerTransform();
   cancelLayerBlend();
@@ -2547,9 +3862,21 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
   useImageStore.setState({
     selectedLayerId: id,
     selectedLayerIds: nextIds,
+    backgroundSelected: id === null && isLayerDocument(s.view?.layers),
     pendingTransformRect: null,
     floatingEditor: nextFloating,
   });
+  // 新しいターゲットの画素形式に合わない道具（不透明ターゲットの消しゴム・Indexed8 の M23 道具・Gray* のスポンジ）なら安全な既定ブラシへ戻す
+  const tools = useToolStore.getState();
+  const targetFmt = targetPixelFormat(s.view, id);
+  const fallbackBrush = defaultBrushFor(s.pixelArt, targetFmt);
+  if (tools.tool === 'eraser' && s.view && !canUseEraser(s.view, id)) {
+    tools.setTool(fallbackBrush);
+  } else if (targetFmt === 'indexed8' && isIndexed8UnsupportedTool(tools.tool)) {
+    tools.setTool('pen');
+  } else if (isGrayFormat(targetFmt) && tools.tool === 'sponge') {
+    tools.setTool(fallbackBrush);
+  }
 }
 
 /** 複数選択（⌘ クリックでトグル、⇧ クリックで表示行順の範囲選択）。 */
@@ -2557,6 +3884,11 @@ export function selectLayerWithModifiers(
   id: number,
   mods: { meta?: boolean; shift?: boolean },
 ): void {
+  if (mods.shift || mods.meta) {
+    strokeCancel();
+    cancelGradientDrag();
+    cancelRetouchStream();
+  }
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   if (mods.shift && s.selectedLayerId !== null) {
@@ -2567,7 +3899,11 @@ export function selectLayerWithModifiers(
       const lo = Math.min(a, b);
       const hi = Math.max(a, b);
       const range = rows.slice(lo, hi + 1).map((r) => r.layer.id);
-      useImageStore.setState({ selectedLayerId: id, selectedLayerIds: range });
+      useImageStore.setState({
+        selectedLayerId: id,
+        selectedLayerIds: range,
+        backgroundSelected: false,
+      });
       return;
     }
   }
@@ -2576,15 +3912,27 @@ export function selectLayerWithModifiers(
     if (exists) {
       const next = s.selectedLayerIds.filter((v) => v !== id);
       if (next.length === 0) {
-        useImageStore.setState({ selectedLayerId: id, selectedLayerIds: [id] });
+        useImageStore.setState({
+          selectedLayerId: id,
+          selectedLayerIds: [id],
+          backgroundSelected: false,
+        });
       } else {
         const nextPrimary =
           s.selectedLayerId === id ? (next[next.length - 1] ?? null) : s.selectedLayerId;
-        useImageStore.setState({ selectedLayerId: nextPrimary, selectedLayerIds: next });
+        useImageStore.setState({
+          selectedLayerId: nextPrimary,
+          selectedLayerIds: next,
+          backgroundSelected: false,
+        });
       }
     } else {
       const next = [...s.selectedLayerIds, id];
-      useImageStore.setState({ selectedLayerId: id, selectedLayerIds: next });
+      useImageStore.setState({
+        selectedLayerId: id,
+        selectedLayerIds: next,
+        backgroundSelected: false,
+      });
     }
     return;
   }
@@ -2639,6 +3987,7 @@ export function openFloatingEditor(layerId: number, tab: 'adjust' | 'mask'): voi
     rightTab: 'layers',
     selectedLayerId: layerId,
     selectedLayerIds: [layerId],
+    backgroundSelected: false,
     floatingEditor: { layerId, tab: effectiveTab },
   });
 }
@@ -2710,9 +4059,10 @@ export function commitLayerBlend(layerId: number, opacity: number): number | nul
   img.blendHasPreviewed = false;
   img.blendMergePending = false;
   const clamped = Math.min(1, Math.max(0, opacity));
-  img.ctx.send([
+  const ok = img.ctx.send([
     { step: { type: 'setLayerBlend', layer: layerId, opacity: clamped, commitMode: 'step' } },
   ]);
+  if (!ok) return null;
   return img.ctx.pushedCount();
 }
 
@@ -2781,7 +4131,7 @@ export function addPixelLayer(options?: {
   if (!img || isMultiFrameImage(s.view, es.source)) return false;
   const ins = options?.target
     ? { target: options.target, at: options.at ?? null }
-    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId);
+    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId, s.backgroundSelected);
   useImageStore.setState({ rightTab: 'layers' });
   return img.ctx.push(
     [
@@ -2816,7 +4166,7 @@ export function addAdjustmentLayer(
   if (!desc) return false;
   const ins = options?.target
     ? { target: options.target, at: options.at ?? null }
-    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId);
+    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId, s.backgroundSelected);
   const params = defaultParams(desc, outputSize());
   useImageStore.setState({ rightTab: 'layers' });
   img.openFloatingOnCreated = 'adjust';
@@ -2854,7 +4204,7 @@ export function addGroupLayer(options?: {
   if (!img || isMultiFrameImage(s.view, es.source)) return false;
   const ins = options?.target
     ? { target: options.target, at: options.at ?? null }
-    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId);
+    : insertTargetAboveLayer(s.view?.layers, s.selectedLayerId, s.backgroundSelected);
   const passThrough = ins.target.type === 'clip' ? false : (options?.passThrough ?? true);
   useImageStore.setState({ rightTab: 'layers' });
   return img.ctx.push(
@@ -3058,23 +4408,36 @@ export function flattenAllLayers(): boolean {
   return img.ctx.push([{ step: { type: 'flattenLayers' } }]);
 }
 
-/** 表示中のレイヤー一覧（上＝前面・下＝背面、折りたたみ子孫除外）に沿って上下に選択移動する（↑/↓）。 */
+/**
+ * 表示中のレイヤー一覧（上＝前面・下＝背面、折りたたみ子孫除外）に沿って上下に選択移動する（↑/↓）。
+ * レイヤー文書時は最下部の「背景」ターゲット行（`null`）も遷移列末尾に含める（最背面 → ↓ で背景、背景 → ↑ で最背面、背景 → ↓ は停止）。
+ */
 export function selectAdjacentLayer(delta: -1 | 1): boolean {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
-  const rows = buildVisibleLayerRows(s.view?.layers, new Set(s.collapsedLayerGroups), es.doc);
+  const layers = s.view?.layers;
+  const rows = buildVisibleLayerRows(layers, new Set(s.collapsedLayerGroups), es.doc);
   if (rows.length === 0) return false;
+  const hasBackground = isLayerDocument(layers);
+  const slots: (number | null)[] = hasBackground
+    ? [...rows.map((r) => r.layer.id), null]
+    : rows.map((r) => r.layer.id);
   const cur =
-    s.selectedLayerId === null ? -1 : rows.findIndex((r) => r.layer.id === s.selectedLayerId);
+    s.selectedLayerId !== null
+      ? slots.indexOf(s.selectedLayerId)
+      : hasBackground
+        ? slots.length - 1
+        : -1;
   const nextIdx =
     cur < 0
       ? delta > 0
         ? 0
-        : rows.length - 1
-      : Math.max(0, Math.min(rows.length - 1, cur + delta));
-  const next = rows[nextIdx];
-  if (!next) return false;
-  selectLayer(next.layer.id);
+        : slots.length - 1
+      : Math.max(0, Math.min(slots.length - 1, cur + delta));
+  if (nextIdx === cur) return false;
+  const nextId = slots[nextIdx];
+  if (nextId === undefined) return false;
+  selectLayer(nextId);
   return true;
 }
 

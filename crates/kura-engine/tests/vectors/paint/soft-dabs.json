@@ -1,0 +1,1753 @@
+{
+  "coverageCases": [
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-1-h0-0"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-1-h0-1"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 1,
+      "dy": 0,
+      "name": "Circle-1-h0-2"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 64,
+      "dy": 0,
+      "name": "Circle-1-h0-3"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 128,
+      "dy": 0,
+      "name": "Circle-1-h0-4"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 192,
+      "dy": 0,
+      "name": "Circle-1-h0-5"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 255,
+      "dy": 0,
+      "name": "Circle-1-h0-6"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 256,
+      "dy": 0,
+      "name": "Circle-1-h0-7"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-1-h0-8"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 33919,
+      "dx": 89,
+      "dy": 89,
+      "name": "Circle-1-h0-9"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-1-h100-0"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-1-h100-1"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 1,
+      "dy": 0,
+      "name": "Circle-1-h100-2"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 64,
+      "dy": 0,
+      "name": "Circle-1-h100-3"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 128,
+      "dy": 0,
+      "name": "Circle-1-h100-4"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 192,
+      "dy": 0,
+      "name": "Circle-1-h100-5"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 255,
+      "dy": 0,
+      "name": "Circle-1-h100-6"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 256,
+      "dy": 0,
+      "name": "Circle-1-h100-7"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-1-h100-8"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 25
+      },
+      "cov": 33919,
+      "dx": 89,
+      "dy": 89,
+      "name": "Circle-1-h100-9"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-2-h50-0"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 128,
+      "dy": 0,
+      "name": "Circle-2-h50-1"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 129,
+      "dy": 0,
+      "name": "Circle-2-h50-2"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 192,
+      "dy": 0,
+      "name": "Circle-2-h50-3"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 256,
+      "dy": 0,
+      "name": "Circle-2-h50-4"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 320,
+      "dy": 0,
+      "name": "Circle-2-h50-5"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 383,
+      "dy": 0,
+      "name": "Circle-2-h50-6"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 384,
+      "dy": 0,
+      "name": "Circle-2-h50-7"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 64,
+      "dy": 64,
+      "name": "Circle-2-h50-8"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 25
+      },
+      "cov": 33919,
+      "dx": 179,
+      "dy": 179,
+      "name": "Circle-2-h50-9"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-16-h0-0"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-16-h0-1"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1,
+      "dy": 0,
+      "name": "Circle-16-h0-2"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 544,
+      "dy": 0,
+      "name": "Circle-16-h0-3"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 1088,
+      "dy": 0,
+      "name": "Circle-16-h0-4"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 1632,
+      "dy": 0,
+      "name": "Circle-16-h0-5"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2175,
+      "dy": 0,
+      "name": "Circle-16-h0-6"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2176,
+      "dy": 0,
+      "name": "Circle-16-h0-7"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-16-h0-8"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 33308,
+      "dx": 761,
+      "dy": 761,
+      "name": "Circle-16-h0-9"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-16-h50-0"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1024,
+      "dy": 0,
+      "name": "Circle-16-h50-1"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1025,
+      "dy": 0,
+      "name": "Circle-16-h50-2"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 1312,
+      "dy": 0,
+      "name": "Circle-16-h50-3"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 1600,
+      "dy": 0,
+      "name": "Circle-16-h50-4"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 1888,
+      "dy": 0,
+      "name": "Circle-16-h50-5"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2175,
+      "dy": 0,
+      "name": "Circle-16-h50-6"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2176,
+      "dy": 0,
+      "name": "Circle-16-h50-7"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 512,
+      "dy": 512,
+      "name": "Circle-16-h50-8"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 34217,
+      "dx": 1120,
+      "dy": 1120,
+      "name": "Circle-16-h50-9"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-16-h99-0"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1920,
+      "dy": 0,
+      "name": "Circle-16-h99-1"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 1921,
+      "dy": 0,
+      "name": "Circle-16-h99-2"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 1984,
+      "dy": 0,
+      "name": "Circle-16-h99-3"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 2048,
+      "dy": 0,
+      "name": "Circle-16-h99-4"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 2112,
+      "dy": 0,
+      "name": "Circle-16-h99-5"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 2175,
+      "dy": 0,
+      "name": "Circle-16-h99-6"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2176,
+      "dy": 0,
+      "name": "Circle-16-h99-7"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 960,
+      "dy": 960,
+      "name": "Circle-16-h99-8"
+    },
+    {
+      "brush": {
+        "hardness": 99,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 41132,
+      "dx": 1433,
+      "dy": 1433,
+      "name": "Circle-16-h99-9"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-16-h100-0"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1920,
+      "dy": 0,
+      "name": "Circle-16-h100-1"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 1921,
+      "dy": 0,
+      "name": "Circle-16-h100-2"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 1984,
+      "dy": 0,
+      "name": "Circle-16-h100-3"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 2048,
+      "dy": 0,
+      "name": "Circle-16-h100-4"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 2112,
+      "dy": 0,
+      "name": "Circle-16-h100-5"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 2175,
+      "dy": 0,
+      "name": "Circle-16-h100-6"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2176,
+      "dy": 0,
+      "name": "Circle-16-h100-7"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 960,
+      "dy": 960,
+      "name": "Circle-16-h100-8"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 41132,
+      "dx": 1433,
+      "dy": 1433,
+      "name": "Circle-16-h100-9"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Square-16-h50-0"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1024,
+      "dy": 0,
+      "name": "Square-16-h50-1"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1025,
+      "dy": 0,
+      "name": "Square-16-h50-2"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 1312,
+      "dy": 0,
+      "name": "Square-16-h50-3"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 1600,
+      "dy": 0,
+      "name": "Square-16-h50-4"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 1888,
+      "dy": 0,
+      "name": "Square-16-h50-5"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2175,
+      "dy": 0,
+      "name": "Square-16-h50-6"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 2176,
+      "dy": 0,
+      "name": "Square-16-h50-7"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 512,
+      "dy": 512,
+      "name": "Square-16-h50-8"
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "square",
+        "size": 16,
+        "spacing": 25
+      },
+      "cov": 64245,
+      "dx": 1120,
+      "dy": 1120,
+      "name": "Square-16-h50-9"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Square-33-h100-0"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 4096,
+      "dy": 0,
+      "name": "Square-33-h100-1"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 4097,
+      "dy": 0,
+      "name": "Square-33-h100-2"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 4160,
+      "dy": 0,
+      "name": "Square-33-h100-3"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 4224,
+      "dy": 0,
+      "name": "Square-33-h100-4"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 4288,
+      "dy": 0,
+      "name": "Square-33-h100-5"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 4351,
+      "dy": 0,
+      "name": "Square-33-h100-6"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 4352,
+      "dy": 0,
+      "name": "Square-33-h100-7"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 2048,
+      "dy": 2048,
+      "name": "Square-33-h100-8"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "square",
+        "size": 33,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 2956,
+      "dy": 2956,
+      "name": "Square-33-h100-9"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-512-h0-0"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-512-h0-1"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 1,
+      "dy": 0,
+      "name": "Circle-512-h0-2"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 16416,
+      "dy": 0,
+      "name": "Circle-512-h0-3"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 32832,
+      "dy": 0,
+      "name": "Circle-512-h0-4"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 49248,
+      "dy": 0,
+      "name": "Circle-512-h0-5"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 65663,
+      "dy": 0,
+      "name": "Circle-512-h0-6"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 65664,
+      "dy": 0,
+      "name": "Circle-512-h0-7"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-512-h0-8"
+    },
+    {
+      "brush": {
+        "hardness": 0,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 33262,
+      "dx": 22982,
+      "dy": 22982,
+      "name": "Circle-512-h0-9"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-512-h80-0"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 52428,
+      "dy": 0,
+      "name": "Circle-512-h80-1"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 52429,
+      "dy": 0,
+      "name": "Circle-512-h80-2"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 55737,
+      "dy": 0,
+      "name": "Circle-512-h80-3"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 59046,
+      "dy": 0,
+      "name": "Circle-512-h80-4"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 62355,
+      "dy": 0,
+      "name": "Circle-512-h80-5"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 65663,
+      "dy": 0,
+      "name": "Circle-512-h80-6"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 65664,
+      "dy": 0,
+      "name": "Circle-512-h80-7"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 26214,
+      "dy": 26214,
+      "name": "Circle-512-h80-8"
+    },
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 37166,
+      "dx": 41332,
+      "dy": 41332,
+      "name": "Circle-512-h80-9"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 0,
+      "dy": 0,
+      "name": "Circle-512-h100-0"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 65408,
+      "dy": 0,
+      "name": "Circle-512-h100-1"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65532,
+      "dx": 65409,
+      "dy": 0,
+      "name": "Circle-512-h100-2"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 55295,
+      "dx": 65472,
+      "dy": 0,
+      "name": "Circle-512-h100-3"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 32767,
+      "dx": 65536,
+      "dy": 0,
+      "name": "Circle-512-h100-4"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 10239,
+      "dx": 65600,
+      "dy": 0,
+      "name": "Circle-512-h100-5"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 3,
+      "dx": 65663,
+      "dy": 0,
+      "name": "Circle-512-h100-6"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 0,
+      "dx": 65664,
+      "dy": 0,
+      "name": "Circle-512-h100-7"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 32704,
+      "dy": 32704,
+      "name": "Circle-512-h100-8"
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 25
+      },
+      "cov": 65535,
+      "dx": 45875,
+      "dy": 45875,
+      "name": "Circle-512-h100-9"
+    }
+  ],
+  "dabCases": [
+    {
+      "brush": {
+        "hardness": 80,
+        "shape": "circle",
+        "size": 16,
+        "spacing": 15
+      },
+      "carryRem": 0,
+      "dabs": [
+        [
+          128,
+          128
+        ]
+      ],
+      "name": "single-point",
+      "points": [
+        [
+          128,
+          128
+        ]
+      ],
+      "rem": 0,
+      "skipFirst": false,
+      "step": 614
+    },
+    {
+      "brush": {
+        "hardness": 100,
+        "shape": "circle",
+        "size": 1,
+        "spacing": 1
+      },
+      "carryRem": 0,
+      "dabs": [
+        [
+          0,
+          0
+        ],
+        [
+          64,
+          0
+        ],
+        [
+          128,
+          0
+        ],
+        [
+          192,
+          0
+        ]
+      ],
+      "name": "min-step-64",
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          200,
+          0
+        ]
+      ],
+      "rem": 8,
+      "skipFirst": false,
+      "step": 64
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 2,
+        "spacing": 50
+      },
+      "carryRem": 0,
+      "dabs": [
+        [
+          0,
+          0
+        ],
+        [
+          229,
+          115
+        ],
+        [
+          458,
+          229
+        ],
+        [
+          651,
+          117
+        ],
+        [
+          832,
+          -64
+        ],
+        [
+          1013,
+          -245
+        ],
+        [
+          796,
+          -332
+        ],
+        [
+          553,
+          -413
+        ],
+        [
+          311,
+          -494
+        ],
+        [
+          68,
+          -575
+        ],
+        [
+          -175,
+          -656
+        ],
+        [
+          -418,
+          -737
+        ]
+      ],
+      "name": "diagonal-half-even-ties",
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          512,
+          256
+        ],
+        [
+          1024,
+          -256
+        ],
+        [
+          -512,
+          -768
+        ]
+      ],
+      "rem": 99,
+      "skipFirst": false,
+      "step": 256
+    },
+    {
+      "brush": {
+        "hardness": 60,
+        "shape": "square",
+        "size": 10,
+        "spacing": 25
+      },
+      "carryRem": 0,
+      "dabs": [
+        [
+          100,
+          200
+        ],
+        [
+          683,
+          459
+        ],
+        [
+          1241,
+          773
+        ],
+        [
+          1799,
+          1087
+        ]
+      ],
+      "name": "duplicate-and-substep-carry",
+      "points": [
+        [
+          100,
+          200
+        ],
+        [
+          100,
+          200
+        ],
+        [
+          250,
+          250
+        ],
+        [
+          400,
+          300
+        ],
+        [
+          2000,
+          1200
+        ]
+      ],
+      "rem": 231,
+      "skipFirst": false,
+      "step": 640
+    },
+    {
+      "brush": {
+        "hardness": 60,
+        "shape": "circle",
+        "size": 10,
+        "spacing": 25
+      },
+      "carryRem": 317,
+      "dabs": [
+        [
+          682,
+          458
+        ],
+        [
+          1240,
+          772
+        ],
+        [
+          1798,
+          1086
+        ],
+        [
+          1863,
+          1584
+        ],
+        [
+          1647,
+          2187
+        ]
+      ],
+      "name": "continuation-chunk",
+      "points": [
+        [
+          400,
+          300
+        ],
+        [
+          2000,
+          1200
+        ],
+        [
+          1500,
+          2600
+        ]
+      ],
+      "rem": 438,
+      "skipFirst": true,
+      "step": 640
+    },
+    {
+      "brush": {
+        "hardness": 50,
+        "shape": "circle",
+        "size": 512,
+        "spacing": 500
+      },
+      "carryRem": 0,
+      "dabs": [
+        [
+          -549755813888,
+          0
+        ],
+        [
+          -549755420672,
+          524288
+        ],
+        [
+          -549755027456,
+          1048576
+        ],
+        [
+          -549754634240,
+          1572864
+        ],
+        [
+          -549754241024,
+          2097152
+        ],
+        [
+          -549753847808,
+          2621440
+        ],
+        [
+          -549753454592,
+          3145728
+        ],
+        [
+          -549753061376,
+          3670016
+        ]
+      ],
+      "name": "large-fixed-coords-bigint",
+      "points": [
+        [
+          -549755813888,
+          0
+        ],
+        [
+          -549752813888,
+          4000000
+        ]
+      ],
+      "rem": 412480,
+      "skipFirst": false,
+      "step": 655360
+    }
+  ],
+  "version": 1
+}

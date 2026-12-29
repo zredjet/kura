@@ -34,6 +34,8 @@ mod layer_io_tests;
 #[cfg(test)]
 mod layer_tests;
 pub mod layers;
+#[cfg(test)]
+mod paint_retouch_tests;
 pub mod selection;
 #[cfg(test)]
 mod selection_tests;
@@ -72,7 +74,7 @@ pub use image_tools::{compare_view, detect_horizon};
 pub use layers::{
     ChainTarget, LAYER_THUMB_LONG_EDGE, LayerImportWarning, LayerInterpolation, LayerKind,
     LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
-    LayerTree, MAX_LAYER_DEPTH, layer_thumb,
+    LayerTree, MAX_LAYER_DEPTH, PaintTarget, layer_thumb,
 };
 pub use selection::{
     MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
@@ -276,12 +278,19 @@ pub enum Step {
     Redo,
     /// まとめている途中の手を閉じる（blur・Enter）。
     Seal,
-    /// 描画の動作（`paint.actions` の要素の JSON）を 1 手で足す：
-    /// - `target_layer == None`：背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す（M12 の決定・従来互換）。
-    /// - `target_layer == Some(id)`：指定画素レイヤーへ累積 `offset` 逆写像して追記／`image.resize` 下流へ追加（M22 段 2）。
+    /// 描画・修正の動作（`paint.actions` の要素の JSON）を 1 手で確定する（M12・M22 段 2・M23 段 4）：
+    /// - `PaintTarget::BackboneTail`：非レイヤー平坦文書互換（背骨末尾の有効な `paint.actions` へ追記、ほかは末尾に足す）。
+    /// - `PaintTarget::Background`：レイヤー文書の背景（`root_paint_node` へ追記、初回は `true_root` 直後へ挿入＋`Root.items[0].entry_ports` 繋ぎ替え）。
+    /// - `PaintTarget::Layer(id)`：指定画素／画像レイヤーへ累積 `offset` 逆写像して追記／`image.resize` 下流へ追加。
     Paint {
         actions: Vec<Json>,
-        target_layer: Option<NodeId>,
+        target: PaintTarget,
+    },
+    /// ドラッグ中のストリーミング描画・修正チャンクを `EditSession::preview_continue_if` で仮追記する（M23 段 4）。
+    /// `pointerup` で `CommitPreview { mode: CommitMode::Step }`、`Esc`／割り込みで `CancelPreview` を送る。
+    PaintStream {
+        actions: Vec<Json>,
+        target: PaintTarget,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、対象のノードの引数にする手（`Paint` の音声版。`node` がなければ末尾に
     /// 足す。M13 段 4）。
@@ -754,6 +763,18 @@ struct LoadedPrimary {
     shape: Shape,
 }
 
+/// 進行中の `Step::PaintStream` 仮描画状態（無関係な未確定プレビューの呑み込み防止と
+/// 背景初回 `Edit::Replace` 確定時の `StepOutcome.created` 補完に使う。M23 段 4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActivePaintStream {
+    /// 最後に仮更新した `st.session.rev()`。
+    rev: Rev,
+    /// 進行中の書き込み先（異なるターゲットなら新規ストリームとして `head()` からやり直す）。
+    target: PaintTarget,
+    /// このストリームのチャンク 1 が `Edit::Replace` 等で明示作成したノード ID（`CommitPreview` 時の補完用）。
+    created: Option<NodeId>,
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
@@ -784,6 +805,8 @@ struct State {
     compare_view: Option<(String, u8, View)>,
     /// セッション外の選択範囲状態と統合 `⌘Z` タイムライン（M21 段 4）。
     selection: selection::SelectionState,
+    /// 進行中の `Step::PaintStream` 追跡状態（非ストリーム操作で必ずクリア。M23 段 4）。
+    paint_stream: Option<ActivePaintStream>,
     /// 前にフロントへ返した文書とその番号。
     reported: (Snapshot, Rev),
     base: Base,
@@ -839,6 +862,14 @@ fn shapes_for_snapshot(
 }
 
 impl State {
+    /// 進行中の `Step::PaintStream` を同じターゲット上で継続できるか（無関係な `provisional` は継続しない）。
+    fn can_continue_paint_stream(&self, target: PaintTarget) -> bool {
+        self.session.is_provisional()
+            && self
+                .paint_stream
+                .is_some_and(|s| s.rev == self.session.rev() && s.target == target)
+    }
+
     /// 段 0 描画で確定した `rev` の等倍出力寸法を覚える（最大 64 件 LRU）。
     pub(super) fn remember_resolved_size(&mut self, rev: Rev, size: (u64, u64)) {
         const RESOLVED_SIZE_LRU: usize = 64;
@@ -1947,11 +1978,24 @@ impl Editor {
                 }
                 Step::UnifiedUndo => (selection::unified_undo(self, st, ivp), TrackKind::None),
                 Step::UnifiedRedo => (selection::unified_redo(self, st, ivp), TrackKind::None),
-                Step::Paint {
-                    actions,
-                    target_layer: Some(layer_id),
-                } => (
-                    layers::ops::paint_on_layer(self, st, layer_id, actions),
+                Step::Paint { actions, target } => (
+                    layers::ops::paint_target(
+                        self,
+                        st,
+                        target,
+                        actions,
+                        layers::ops::PaintExecMode::Commit,
+                    ),
+                    TrackKind::None,
+                ),
+                Step::PaintStream { actions, target } => (
+                    layers::ops::paint_target(
+                        self,
+                        st,
+                        target,
+                        actions,
+                        layers::ops::PaintExecMode::Stream,
+                    ),
                     TrackKind::None,
                 ),
                 Step::AddPixelLayer { target, at, name } => (
@@ -2343,6 +2387,24 @@ fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineE
         e.compile_snapshot(snap, &snap_shapes, Some(prev))
             .map_err(EngineError::Invalid)
     })?;
+    st.paint_stream = None;
+    st.sync_inputs_for_current();
+    remember(&mut st.plans, rev, plan.clone());
+    st.plan = plan;
+    st.plan_rev = rev;
+    Ok(())
+}
+
+/// 今の文書（仮の値があればその続き、なければ確定した頭）に手を積み重ねて計画を作れるか確かめてから、
+/// 仮の値を更新する（`EditSession::preview_continue_if`、M23 段 4）。作れなければ断り、状態は一切変えない。
+fn preview_continue_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineError> {
+    let (primary_pool, fixed_pool, shapes, prev) =
+        (&st.primary_pool, &st.fixed_pool, &st.shapes, &st.plan);
+    let (rev, plan) = st.session.preview_continue_if(e, edit, |snap| {
+        let snap_shapes = shapes_for_snapshot(primary_pool, fixed_pool, shapes, snap);
+        e.compile_snapshot(snap, &snap_shapes, Some(prev))
+            .map_err(EngineError::Invalid)
+    })?;
     st.sync_inputs_for_current();
     remember(&mut st.plans, rev, plan.clone());
     st.plan = plan;
@@ -2378,7 +2440,8 @@ fn commit_doc_checked(
     Ok(c)
 }
 
-/// 描画の動作を 1 手にする手（[`Step::Paint`]）：背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す。
+/// 描画の動作を 1 手またはストリーム仮追記にする手（[`Step::Paint`] / [`Step::PaintStream`] の `BackboneTail` 共用）：
+/// 背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す。
 pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edit, EngineError> {
     const OP: &str = "paint.actions";
     let chain = head.backbone_chain()?;
@@ -2421,40 +2484,48 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         Step::Preview { edit } => preview_checked(e, st, edit).map(|()| None),
         Step::CommitPreview { mode } => {
             let before_head = st.session.head_rev();
+            let stream_created = st
+                .paint_stream
+                .take()
+                .filter(|s| st.session.is_provisional() && s.rev == st.session.rev())
+                .and_then(|s| s.created);
             st.session.commit_preview(mode).and_then(|c| {
                 ensure_plan(e, st).map_err(EngineError::Invalid)?;
                 selection::record_doc_commit(st, before_head, c);
-                Ok(c.created)
+                let created = if c.noop {
+                    None
+                } else {
+                    c.created.or(stream_created)
+                };
+                Ok(created)
             })
         }
         Step::CancelPreview => {
+            st.paint_stream = None;
             st.session.cancel_preview();
             ensure_plan(e, st)
                 .map_err(EngineError::Invalid)
                 .map(|()| None)
         }
         Step::Undo => {
+            st.paint_stream = None;
             st.session.undo();
             ensure_plan(e, st)
                 .map_err(EngineError::Invalid)
                 .map(|()| None)
         }
         Step::Redo => {
+            st.paint_stream = None;
             st.session.redo();
             ensure_plan(e, st)
                 .map_err(EngineError::Invalid)
                 .map(|()| None)
         }
         Step::Seal => {
+            st.paint_stream = None;
             st.session.seal();
             Ok(None)
         }
-        Step::Paint {
-            actions,
-            target_layer: None,
-        } => paint_edit(e, st.session.head(), actions)
-            .and_then(|edit| commit_doc_checked(e, st, edit, CommitMode::Step))
-            .map(|c| c.created),
         Step::Handle { handle, node, mode } => {
             let chain = handle_chain(e, st, &handle, node);
             if let Some(err) = audio::solve::handle_blocked(st, &chain) {
@@ -2510,10 +2581,8 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::RemoveNodeMask { .. }
         | Step::UnifiedUndo
         | Step::UnifiedRedo
-        | Step::Paint {
-            target_layer: Some(_),
-            ..
-        }
+        | Step::Paint { .. }
+        | Step::PaintStream { .. }
         | Step::AddPixelLayer { .. }
         | Step::AddImageLayer { .. }
         | Step::AddAdjustmentLayer { .. }
@@ -4076,6 +4145,7 @@ fn finish_open(
         resolved_sizes: Vec::new(),
         compare_view: None,
         selection: selection::SelectionState::new(),
+        paint_stream: None,
         reported,
         base: parts.base,
         pixel_art: parts.pixel_art,

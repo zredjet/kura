@@ -40,7 +40,8 @@ use serde_json::{Value as J, json};
 fn chain(steps: &[(&str, J)]) -> Graph {
     let mut g = Graph::new_single();
     for (op, params) in steps {
-        g.push_linear(op, 1, params.clone(), 0).unwrap();
+        let v = if *op == "paint.actions" { 2 } else { 1 };
+        g.push_linear(op, v, params.clone(), 0).unwrap();
     }
     g
 }

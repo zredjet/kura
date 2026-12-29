@@ -7,6 +7,7 @@
 //! - 結果の式は凍結する。変えるなら、使うコーデック・操作の版を上げる（§8.4）。
 
 pub mod blend;
+pub mod blend_w3c;
 pub mod bounds;
 pub mod color;
 pub mod composite;

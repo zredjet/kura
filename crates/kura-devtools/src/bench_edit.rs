@@ -69,7 +69,7 @@ use serde_json::{Value as J, json};
 use report::{Record, Report, emit};
 
 const USAGE: &str = "使い方: kura-devtools bench edit [--preview-threads N] [--bulk-threads N] [--threads 3,4,16] \
-                     [--budget <バイト|MiB|GiB>] [--photo <file>] [--quick] [--only 11,12,…] [--group editor,adjust,layers,masks,…] \
+                     [--budget <バイト|MiB|GiB>] [--photo <file>] [--quick] [--only 11,12,…] [--group editor,brush,adjust,layers,masks,…] \
                      [--runs N] [--json <file>] [--markdown <file|->] [--audio-minutes N]";
 
 const MIB: u64 = 1 << 20;
@@ -89,7 +89,7 @@ pub(crate) struct Opts {
     pub quick: bool,
     /// 回す NFR（空ならすべて）。
     pub only: BTreeSet<u8>,
-    /// 回すグループ（空ならすべて：`editor`・`adjust`・`layers`・`masks`・`audio`・`eq`・`dynamics`・`batch`・`mem`）。
+    /// 回すグループ（空ならすべて：`editor`・`brush`・`adjust`・`layers`・`masks`・`audio`・`eq`・`dynamics`・`batch`・`mem`）。
     pub groups: BTreeSet<String>,
     pub json: Option<PathBuf>,
     pub markdown: Option<PathBuf>,
@@ -193,8 +193,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             }
             "--group" => {
                 const VALID: &[&str] = &[
-                    "editor", "adjust", "layers", "masks", "audio", "eq", "dynamics", "batch",
-                    "mem",
+                    "editor", "brush", "adjust", "layers", "masks", "audio", "eq", "dynamics",
+                    "batch", "mem",
                 ];
                 let list = it
                     .next()
@@ -752,6 +752,8 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     }
     if ctx.wants_group("editor") && (ctx.wants(12) || check) {
         editor::paint(ctx, ctx.wants(12), check)?;
+    } else if ctx.wants_group("brush") && (ctx.wants(12) || check) {
+        editor::paint_m23(ctx, ctx.wants(12), check)?;
     }
     if ctx.wants_group("batch") && (ctx.wants(13) || check) {
         batch::save(ctx, ctx.wants(13), check)?;

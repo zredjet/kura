@@ -726,10 +726,16 @@ fn eq_v1_migrates_to_v2_without_changing_values() {
         .find(|d| d.id == "layer.blend")
         .unwrap();
     assert_eq!((blend.version, blend.migrated.clone()), (2, vec![1]));
+    let paint = reg
+        .catalog()
+        .into_iter()
+        .find(|d| d.id == "paint.actions")
+        .unwrap();
+    assert_eq!((paint.version, paint.migrated.clone()), (2, vec![1]));
     assert!(
         reg.catalog()
             .iter()
-            .filter(|d| !matches!(d.id, "audio.eq" | "layer.blend"))
+            .filter(|d| !matches!(d.id, "audio.eq" | "layer.blend" | "paint.actions"))
             .all(|d| d.migrated.is_empty()),
         "ほかの操作はまだ実装を消した古い版がない"
     );

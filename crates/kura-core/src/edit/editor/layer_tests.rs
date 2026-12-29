@@ -479,7 +479,7 @@ fn e73_four_layer_kinds_tree_meta_and_standalone_promotion() {
         },
         Step::Paint {
             actions: vec![pen_stroke(&[(4, 4)], [255, 0, 0, 255], 4)],
-            target_layer: Some(px_id),
+            target: PaintTarget::Layer(px_id),
         },
         Step::AddLayerMask {
             layer: px_id,
@@ -1001,7 +1001,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(20, 22)], [255, 0, 0, 255], 4)],
-            target_layer: Some(px_l),
+            target: PaintTarget::Layer(px_l),
         }],
     );
     assert_eq!(env.sample_rgba(s, 20, 22), [255, 0, 0, 255]);
@@ -1031,7 +1031,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(25, 25)], [0, 255, 0, 255], 2)],
-            target_layer: Some(px_l),
+            target: PaintTarget::Layer(px_l),
         }],
     );
     let paint2_id = paint_after_rz.created[0];
@@ -1223,7 +1223,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(4, 4), (20, 4)], [250, 200, 10, 255], 6)],
-            target_layer: Some(l1),
+            target: PaintTarget::Layer(l1),
         }],
     );
     let l2 = env
@@ -1260,7 +1260,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(28, 28)], [0, 255, 128, 255], 2)],
-            target_layer: Some(merged_id),
+            target: PaintTarget::Layer(merged_id),
         }],
     );
     assert_eq!(env.sample_rgba(s, 28, 28), [0, 255, 128, 255]);
@@ -1379,7 +1379,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(2, 2)], [255, 255, 0, 255], 4)],
-            target_layer: Some(l_extra),
+            target: PaintTarget::Layer(l_extra),
         }],
     );
     env.ok_step(s, vec![Step::FlattenLayers]);
@@ -1402,7 +1402,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(30, 30)], [0, 128, 255, 255], 2)],
-            target_layer: None,
+            target: PaintTarget::BackboneTail,
         }],
     );
     let ow2 = save(&env.env(), s, SaveMode::Overwrite, None).unwrap();
@@ -1438,14 +1438,14 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s2,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(10, 10)], [255, 0, 255, 255], 4)],
-            target_layer: Some(m1),
+            target: PaintTarget::Layer(m1),
         }],
     );
     env.ok_step(
         s2,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 16)], [0, 255, 255, 255], 4)],
-            target_layer: Some(m2),
+            target: PaintTarget::Layer(m2),
         }],
     );
     let before_ml = env.render_full_rgba(s2, 32, 32);
@@ -1491,7 +1491,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         s16,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(8, 8)], [200, 100, 50, 255], 4)],
-            target_layer: Some(p16),
+            target: PaintTarget::Layer(p16),
         }],
     );
     let before16 = env.render_full_rgba(s16, 16, 16);
@@ -1593,7 +1593,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(4, 4)], [255, 0, 0, 255], 4)],
-            target_layer: Some(p1),
+            target: PaintTarget::Layer(p1),
         }],
     );
     // 選択範囲を作成してから平坦化
@@ -1631,7 +1631,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(24, 24)], [0, 255, 0, 255], 4)],
-            target_layer: None,
+            target: PaintTarget::BackboneTail,
         }],
     );
     assert_eq!(env.sample_rgba(s, 24, 24), [0, 255, 0, 255]);
@@ -1890,7 +1890,7 @@ fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(10, 10)], [255, 255, 255, 255], 2)],
-            target_layer: Some(clip_child),
+            target: PaintTarget::Layer(clip_child),
         }],
     );
     let blue_layer = env
@@ -1907,7 +1907,7 @@ fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 16)], [10, 20, 220, 255], 64)],
-            target_layer: Some(blue_layer),
+            target: PaintTarget::Layer(blue_layer),
         }],
     );
     // img_clip_base（ClippedBase, prev == Input(1)）を青全面レイヤーの上（at = 1）へ移動
@@ -2076,7 +2076,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(32, 32)], [200, 0, 0, 255], 128)],
-            target_layer: Some(g_child),
+            target: PaintTarget::Layer(g_child),
         }],
     );
     // G に offset=(10, 8) と resize=(48, 48) を設定（キャンバス上 [10..58, 8..56] が赤になる）
@@ -2102,7 +2102,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(20, 20)], [0, 0, 255, 255], 2)],
-            target_layer: Some(g_child),
+            target: PaintTarget::Layer(g_child),
         }],
     );
     assert!(
@@ -2128,7 +2128,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(20, 20)], [0, 255, 0, 255], 4)],
-            target_layer: Some(l1),
+            target: PaintTarget::Layer(l1),
         }],
     );
     assert_eq!(
@@ -2286,14 +2286,14 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(8, 8)], [240, 60, 20, 255], 4)],
-                target_layer: Some(p1),
+                target: PaintTarget::Layer(p1),
             }],
         );
         env.ok_step(
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(16, 16)], [20, 220, 120, 255], 4)],
-                target_layer: Some(p2),
+                target: PaintTarget::Layer(p2),
             }],
         );
         let merged_id = env.ok_step(s, vec![Step::MergeDown { layer: p2 }]).created[0];
@@ -2383,14 +2383,14 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(12, 12)], [255, 200, 0, 255], 4)],
-                target_layer: Some(q1),
+                target: PaintTarget::Layer(q1),
             }],
         );
         env.ok_step(
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(20, 20)], [0, 180, 255, 255], 4)],
-                target_layer: Some(q2),
+                target: PaintTarget::Layer(q2),
             }],
         );
         let expected_pixels = env.render_full_rgba(s, 32, 32);
@@ -2465,7 +2465,7 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
             s,
             vec![Step::Paint {
                 actions: vec![pen_stroke(&[(6, 6)], [255, 80, 120, 255], 4)],
-                target_layer: Some(r1),
+                target: PaintTarget::Layer(r1),
             }],
             &Viewport::whole(),
         )
@@ -2770,7 +2770,7 @@ fn e73_reg_m2_ungroup_rejects_resized_isolated_and_promotes_standalone_in_clip()
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(16, 16)], [100, 100, 100, 255], 16)],
-            target_layer: Some(base),
+            target: PaintTarget::Layer(base),
         }],
     );
     let g_clip = env
@@ -2886,7 +2886,7 @@ fn e73_reg_m3_and_minor4_pass_through_mask_paint_wand_and_dpi_preservation() {
         s,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(24, 24)], [230, 30, 30, 255], 96)],
-            target_layer: Some(px),
+            target: PaintTarget::Layer(px),
         }],
     );
     env.ok_step(
@@ -3021,7 +3021,7 @@ fn e73_reg_m3_and_minor4_pass_through_mask_paint_wand_and_dpi_preservation() {
         sd,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(10, 10)], [255, 255, 0, 255], 4)],
-            target_layer: Some(lp),
+            target: PaintTarget::Layer(lp),
         }],
     );
     env.ok_step(sd, vec![Step::FlattenLayers]);
@@ -3192,14 +3192,14 @@ fn e73_reg_r2_m1_external_png_draft_only_undo_and_s29_not_found() {
         sr,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(24, 24)], [0, 200, 255, 255], 4)],
-            target_layer: Some(p1),
+            target: PaintTarget::Layer(p1),
         }],
     );
     env.ok_step(
         sr,
         vec![Step::Paint {
             actions: vec![pen_stroke(&[(26, 26)], [255, 200, 0, 255], 4)],
-            target_layer: Some(p2),
+            target: PaintTarget::Layer(p2),
         }],
     );
     let _merged_p = env.ok_step(sr, vec![Step::MergeDown { layer: p2 }]).created[0];
@@ -3223,5 +3223,423 @@ fn e73_reg_r2_m1_external_png_draft_only_undo_and_s29_not_found() {
     env.wait_done(saved.job);
     env.ok_step(sr, Vec::new());
     close(&env.engine, sr);
+    assert_consistent(&env.lib);
+}
+
+/// M23 段 1：`Step::Paint` でオフセット付き画素レイヤーへ `PaintAction::SoftStroke` を描くとき、
+/// `1/256 px` 固定小数点座標が `(-ox * 256, -oy * 256)` で正しく逆写像されて指定キャンバス座標に描かれること。
+#[test]
+fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
+    use kura_engine::geom::FIXED_SCALE;
+    use kura_engine::paint::{FixedPointList, SoftBlendMode, SoftBrush, SoftTool};
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(48, 48, [10, 20, 30, 255], None),
+        48,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let s = &opened.session;
+
+    let px = env
+        .ok_step(
+            s,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("ソフト筆".into()),
+            }],
+        )
+        .created[0];
+    // レイヤーを (+10, +6) 平行移動した状態でキャンバス座標 (24.5, 20.5) に柔らかい筆を打つ
+    env.ok_step(
+        s,
+        vec![Step::SetLayerTransform {
+            layer: px,
+            offset: Some(IPoint { x: 10, y: 6 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let soft = serde_json::to_value(PaintAction::SoftStroke {
+        tool: SoftTool::Brush,
+        color: Some(PaintColor::Rgba([240, 60, 20, 255])),
+        blend: SoftBlendMode::Normal,
+        brush: SoftBrush {
+            shape: BrushShape::Circle,
+            size: 6,
+            hardness: 100,
+            spacing: 25,
+        },
+        flow: 100,
+        opacity: 100,
+        frame: 0,
+        points: FixedPointList(vec![IPoint {
+            x: 24 * FIXED_SCALE + 128,
+            y: 20 * FIXED_SCALE + 128,
+        }]),
+    })
+    .unwrap();
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![soft],
+            target: PaintTarget::Layer(px),
+        }],
+    );
+
+    assert_eq!(
+        env.sample_rgba(s, 24, 20),
+        [240, 60, 20, 255],
+        "逆写像後の柔らかい筆がキャンバス座標 (24, 20) へ描かれること"
+    );
+    assert_eq!(
+        env.sample_rgba(s, 34, 26),
+        [10, 20, 30, 255],
+        "二重オフセット先 (34, 26) は背景色のまま"
+    );
+
+    // 柔らかい消しゴムで同じキャンバス座標 (24.5, 20.5) を消去すると背景色に戻る
+    let erase = serde_json::to_value(PaintAction::SoftStroke {
+        tool: SoftTool::Eraser,
+        color: None,
+        blend: SoftBlendMode::Normal,
+        brush: SoftBrush {
+            shape: BrushShape::Circle,
+            size: 10,
+            hardness: 100,
+            spacing: 25,
+        },
+        flow: 100,
+        opacity: 100,
+        frame: 0,
+        points: FixedPointList(vec![IPoint {
+            x: 24 * FIXED_SCALE + 128,
+            y: 20 * FIXED_SCALE + 128,
+        }]),
+    })
+    .unwrap();
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![erase],
+            target: PaintTarget::Layer(px),
+        }],
+    );
+    assert_eq!(
+        env.sample_rgba(s, 24, 20),
+        [10, 20, 30, 255],
+        "柔らかい消しゴムも同じ逆写像座標で消去できること"
+    );
+
+    close(&env.engine, s);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+/// M23 段 2：`Step::Paint` でオフセット付き画素レイヤーへ `PaintAction::Gradient` を描くとき、
+/// `start`/`end`（`1/256 px`）が `(-ox * 256, -oy * 256)` で正しく逆写像されること。
+#[test]
+fn m23_stage2_gradient_on_offset_pixel_layer_shifts_endpoints() {
+    use kura_engine::geom::FIXED_SCALE;
+    use kura_engine::paint::{GradientKind, GradientStop, SoftBlendMode};
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(48, 48, [10, 20, 30, 255], None),
+        48,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let s = &opened.session;
+
+    let px = env
+        .ok_step(
+            s,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("グラデ".into()),
+            }],
+        )
+        .created[0];
+    // レイヤーを (+10, +6) 平行移動した状態でキャンバス X=[20, 30] の線形グラデーション（赤→青）を適用
+    env.ok_step(
+        s,
+        vec![Step::SetLayerTransform {
+            layer: px,
+            offset: Some(IPoint { x: 10, y: 6 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let grad = serde_json::to_value(PaintAction::Gradient {
+        kind: GradientKind::Linear,
+        start: IPoint {
+            x: 20 * FIXED_SCALE,
+            y: 12 * FIXED_SCALE,
+        },
+        end: IPoint {
+            x: 30 * FIXED_SCALE,
+            y: 12 * FIXED_SCALE,
+        },
+        stops: vec![
+            GradientStop {
+                pos: 0,
+                color: [255, 0, 0, 255],
+            },
+            GradientStop {
+                pos: 65_535,
+                color: [0, 0, 255, 255],
+            },
+        ],
+        opacity: 100,
+        blend: SoftBlendMode::Normal,
+        dither: false,
+        frame: 0,
+    })
+    .unwrap();
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![grad],
+            target: PaintTarget::Layer(px),
+        }],
+    );
+
+    // キャンバス x=18 (< 20) は赤、x=32 (> 30) は青、x=25 は紫中間になること
+    assert_eq!(env.sample_rgba(s, 18, 12), [255, 0, 0, 255]);
+    assert_eq!(env.sample_rgba(s, 32, 12), [0, 0, 255, 255]);
+    let mid = env.sample_rgba(s, 25, 12);
+    assert!(
+        mid[0] > 80 && mid[0] < 180 && mid[2] > 80 && mid[2] < 180,
+        "中央 x=25 が赤と青の中間色になること: {mid:?}"
+    );
+
+    close(&env.engine, s);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+/// M23 段 3：`Step::Paint` でオフセット付き画素レイヤーへ `PaintAction::Retouch` を適用するとき、
+/// `points`・`prev_dab`（絶対座標）のみ `(-ox * 256, -oy * 256)` 逆写像され、
+/// `Clone.delta`・`HealMode::Source.delta`（相対ベクトル）は 1 ビットもシフトされないこと。
+#[test]
+fn m23_stage3_retouch_on_offset_pixel_layer_shifts_points_and_prev_dab_but_not_delta() {
+    use kura_engine::geom::FIXED_SCALE;
+    use kura_engine::paint::{
+        BrushShape, FixedPointList, HealMode, RetouchKind, SoftBlendMode, SoftBrush,
+    };
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(48, 48, [10, 20, 30, 255], None),
+        48,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let s = &opened.session;
+
+    let px = env
+        .ok_step(
+            s,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("修正テスト".into()),
+            }],
+        )
+        .created[0];
+    // レイヤーを (+10, +6) へ移動し、キャンバス座標で赤点を描いてからコピースタンプ・指先・ソース修復を送る
+    env.ok_step(
+        s,
+        vec![Step::SetLayerTransform {
+            layer: px,
+            offset: Some(IPoint { x: 10, y: 6 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![pen_stroke(&[(16, 12)], [240, 30, 30, 255], 6)],
+            target: PaintTarget::Layer(px),
+        }],
+    );
+    assert_eq!(env.sample_rgba(s, 16, 12), [240, 30, 30, 255]);
+
+    let brush = SoftBrush {
+        shape: BrushShape::Circle,
+        size: 6,
+        hardness: 100,
+        spacing: 25,
+    };
+    let clone_delta = IPoint {
+        x: -10 * FIXED_SCALE,
+        y: -4 * FIXED_SCALE,
+    };
+    let heal_delta = IPoint {
+        x: -8 * FIXED_SCALE,
+        y: -2 * FIXED_SCALE,
+    };
+    let clone_act = serde_json::to_value(PaintAction::Retouch {
+        kind: RetouchKind::Clone {
+            delta: clone_delta,
+            flow: 100,
+            blend: SoftBlendMode::Normal,
+        },
+        brush,
+        points: FixedPointList(vec![IPoint {
+            x: 26 * FIXED_SCALE + 128,
+            y: 16 * FIXED_SCALE + 128,
+        }]),
+        carry_rem: 0,
+        skip_first: false,
+        prev_dab: None,
+        frame: 0,
+    })
+    .unwrap();
+    let smudge_cont = serde_json::to_value(PaintAction::Retouch {
+        kind: RetouchKind::Smudge { strength: 50 },
+        brush,
+        points: FixedPointList(vec![
+            IPoint {
+                x: 34 * FIXED_SCALE + 128,
+                y: 16 * FIXED_SCALE + 128,
+            },
+            IPoint {
+                x: 36 * FIXED_SCALE + 128,
+                y: 16 * FIXED_SCALE + 128,
+            },
+        ]),
+        carry_rem: 64,
+        skip_first: true,
+        prev_dab: Some(IPoint {
+            x: 33 * FIXED_SCALE + 128,
+            y: 16 * FIXED_SCALE + 128,
+        }),
+        frame: 0,
+    })
+    .unwrap();
+    let heal_act = serde_json::to_value(PaintAction::Retouch {
+        kind: RetouchKind::Heal {
+            mode: HealMode::Source { delta: heal_delta },
+        },
+        brush,
+        points: FixedPointList(vec![IPoint {
+            x: 40 * FIXED_SCALE + 128,
+            y: 16 * FIXED_SCALE + 128,
+        }]),
+        carry_rem: 0,
+        skip_first: false,
+        prev_dab: None,
+        frame: 0,
+    })
+    .unwrap();
+
+    env.ok_step(
+        s,
+        vec![Step::Paint {
+            actions: vec![clone_act, smudge_cont, heal_act],
+            target: PaintTarget::Layer(px),
+        }],
+    );
+
+    // キャンバス (26, 16) にソース (16, 12) の赤が正しくコピーされていること
+    assert_eq!(env.sample_rgba(s, 26, 16), [240, 30, 30, 255]);
+
+    // 文書内の保存アクションを直接検証：points / prev_dab は (-10*256, -6*256) シフト、delta は完全不変
+    let g = {
+        let ed = editor_of(&env.env(), s).unwrap();
+        let guard = ed.lock_state();
+        guard.as_ref().unwrap().session.head().to_graph()
+    };
+    let paint_node = g
+        .nodes
+        .iter()
+        .find(|n| n.op == "paint.actions")
+        .expect("paint.actions ノードがあるはず");
+    let raw_actions = paint_node.params["actions"].as_array().unwrap();
+    // [0]=pen, [1]=clone, [2]=smudge_cont, [3]=heal
+    let stored_clone: PaintAction = serde_json::from_value(raw_actions[1].clone()).unwrap();
+    let stored_smudge: PaintAction = serde_json::from_value(raw_actions[2].clone()).unwrap();
+    let stored_heal: PaintAction = serde_json::from_value(raw_actions[3].clone()).unwrap();
+
+    match stored_clone {
+        PaintAction::Retouch {
+            kind: RetouchKind::Clone { delta, .. },
+            points,
+            ..
+        } => {
+            assert_eq!(delta, clone_delta, "Clone.delta はシフトしてはならない");
+            assert_eq!(
+                points.0[0],
+                IPoint {
+                    x: 16 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }
+            );
+        }
+        other => panic!("Clone ではない: {other:?}"),
+    }
+    match stored_smudge {
+        PaintAction::Retouch {
+            kind: RetouchKind::Smudge { .. },
+            points,
+            prev_dab,
+            ..
+        } => {
+            assert_eq!(
+                points.0[0],
+                IPoint {
+                    x: 24 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }
+            );
+            assert_eq!(
+                prev_dab,
+                Some(IPoint {
+                    x: 23 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }),
+                "Smudge.prev_dab は絶対座標として逆写像されること"
+            );
+        }
+        other => panic!("Smudge ではない: {other:?}"),
+    }
+    match stored_heal {
+        PaintAction::Retouch {
+            kind:
+                RetouchKind::Heal {
+                    mode: HealMode::Source { delta },
+                },
+            points,
+            ..
+        } => {
+            assert_eq!(
+                delta, heal_delta,
+                "Heal::Source.delta はシフトしてはならない"
+            );
+            assert_eq!(
+                points.0[0],
+                IPoint {
+                    x: 30 * FIXED_SCALE + 128,
+                    y: 10 * FIXED_SCALE + 128,
+                }
+            );
+        }
+        other => panic!("Heal ではない: {other:?}"),
+    }
+
+    close(&env.engine, s);
+    discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }

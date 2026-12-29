@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
 //! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
 //! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかい筆・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -29,8 +29,9 @@ use kura_engine::testgen::{InputGen, MetaGen};
 use kura_engine::testing::{
     FuzzEncodeMeta, fuzz_audio_source, fuzz_decode, fuzz_deflate, fuzz_doc_parts, fuzz_document,
     fuzz_dyn_args, fuzz_encode, fuzz_encode_input, fuzz_encode_input_meta, fuzz_eq_args, fuzz_icc,
-    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_m22_args, fuzz_model,
-    fuzz_peaks, fuzz_png_write, fuzz_psd_layers, fuzz_recipe, fuzz_state_table, fuzz_svg_text,
+    fuzz_inflate, fuzz_lzw, fuzz_m19_args, fuzz_m20_args, fuzz_m21_args, fuzz_m22_args,
+    fuzz_m23_args, fuzz_model, fuzz_peaks, fuzz_png_write, fuzz_psd_layers, fuzz_recipe,
+    fuzz_state_table, fuzz_svg_text,
 };
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{NoMonitor, Value};
@@ -502,6 +503,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m20_blend_doc, m20_diamond_fixed_doc, m20_zero_input_doc] = m20_seed_docs();
     let [m21_diamond_doc, m21_fill_erase_doc, m21_paint_doc] = m21_seed_docs();
     let [m22_modes_doc, m22_clip_doc, m22_groups_doc] = m22_seed_docs();
+    let [m23_soft_grad_doc, m23_retouch_heal_doc] = m23_seed_docs();
     vec![
         (
             "png",
@@ -669,6 +671,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m22_modes_doc.to_canonical_json().unwrap(),
                 m22_clip_doc.to_canonical_json().unwrap(),
                 m22_groups_doc.to_canonical_json().unwrap(),
+                m23_soft_grad_doc.to_canonical_json().unwrap(),
+                m23_retouch_heal_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -691,6 +695,8 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m22_modes_doc,
                 &m22_clip_doc,
                 &m22_groups_doc,
+                &m23_soft_grad_doc,
+                &m23_retouch_heal_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -744,6 +750,11 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         (
             "psd_layers",
             kura_engine::testing::psd_layers_fuzz::psd_layers_seeds(),
+        ),
+        // M23 段 7：paint.actions v2 柔らかい筆・グラデーション・修正 6 種・Op::migrate(1)・preview_continue_if（cargo-fuzz の対象も m23_args）
+        (
+            "m23_args",
+            kura_engine::testing::m23_args::m23_args_seeds().unwrap(),
         ),
         // M16 段 6：zlib・deflate の展開（cargo-fuzz の対象も inflate）。miniz_oxide の水準ごとの圧縮と、圧縮しない zlib
         (
@@ -1070,6 +1081,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M23 段 7：paint.actions v2 グラデーション＋柔らかい筆＋修正レシピ
+    let m23_brush_recipe = Recipe::new(
+        "グラデーションと柔らかい筆".into(),
+        "paint.actions v2 グラデーション・柔らかい筆・ぼかし筆".into(),
+        RecipeKind::Each,
+        m23_recipe_graph(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1087,6 +1107,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m20_branch_recipe,
         m21_mask_recipe,
         m22_layer_recipe,
+        m23_brush_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -1506,6 +1527,8 @@ fn run(target: &str, input: &[u8]) -> Result<(), String> {
         fuzz_m22_args(input)
     } else if target == "psd_layers" {
         fuzz_psd_layers(input)
+    } else if target == "m23_args" {
+        fuzz_m23_args(input)
     } else if target == "inflate" {
         fuzz_inflate(input)
     } else if target == "deflate" {
@@ -1599,7 +1622,7 @@ fn long() {
 /// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
 /// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`、
 /// M21 の選択範囲とマスクの引数は `m21_args`、M22 のレイヤー合成・メタデータ・一括更新の引数は `m22_args`、
-/// PSD レイヤー読み書きは `psd_layers`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
+/// PSD レイヤー読み書きは `psd_layers`、M23 の筆と修正の引数は `m23_args`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
 fn export_seeds() {
@@ -1619,6 +1642,7 @@ fn export_seeds() {
             || target == "m21_args"
             || target == "m22_args"
             || target == "psd_layers"
+            || target == "m23_args"
             || target == "inflate"
             || target == "deflate"
             || target == "png_write"
@@ -3630,6 +3654,402 @@ fn m22_seeds_pass_their_targets() {
         .collect();
     assert_eq!(m22_recipes.len(), 1);
     for s in &m22_recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
+    }
+}
+
+/// M23 段 7：`document`・`doc_parts` 用の `paint.actions` v2 種文書 2 本（柔らかい筆＋グラデーション、修正 6 種＋修復）。
+fn m23_seed_docs() -> [Graph; 2] {
+    use kura_engine::geom::{FIXED_SCALE, IPoint};
+    use kura_engine::paint::{
+        BlurSharpenKind, BrushShape, DodgeBurnKind, FixedPointList, GradientKind, GradientStop,
+        HealMode, PaintAction, PaintColor, RetouchKind, SoftBlendMode, SoftBrush, SoftTool,
+        SpongeMode, ToneRange,
+    };
+    let pts = FixedPointList(vec![
+        IPoint {
+            x: 2 * FIXED_SCALE,
+            y: 2 * FIXED_SCALE,
+        },
+        IPoint {
+            x: 10 * FIXED_SCALE,
+            y: 8 * FIXED_SCALE,
+        },
+    ]);
+    let mut g1 = Graph::new_single();
+    g1.push_linear(
+        "paint.actions",
+        2,
+        json!({
+            "actions": [
+                PaintAction::SoftStroke {
+                    tool: SoftTool::Brush,
+                    color: Some(PaintColor::Rgba([220, 80, 40, 220])),
+                    blend: SoftBlendMode::Multiply,
+                    brush: SoftBrush {
+                        shape: BrushShape::Circle,
+                        size: 8,
+                        hardness: 50,
+                        spacing: 15,
+                    },
+                    flow: 60,
+                    opacity: 80,
+                    frame: 0,
+                    points: pts.clone(),
+                },
+                PaintAction::Gradient {
+                    kind: GradientKind::Angular,
+                    start: IPoint { x: 4 * FIXED_SCALE, y: 4 * FIXED_SCALE },
+                    end: IPoint { x: 12 * FIXED_SCALE, y: 4 * FIXED_SCALE },
+                    stops: vec![
+                        GradientStop { pos: 0, color: [10, 20, 30, 255] },
+                        GradientStop { pos: 32_768, color: [200, 120, 60, 200] },
+                        GradientStop { pos: 65_535, color: [240, 240, 240, 255] },
+                    ],
+                    opacity: 75,
+                    blend: SoftBlendMode::Overlay,
+                    dither: true,
+                    frame: 0,
+                },
+            ]
+        }),
+        0,
+    )
+    .unwrap();
+
+    let mut g2 = Graph::new_single();
+    let br = SoftBrush {
+        shape: BrushShape::Circle,
+        size: 6,
+        hardness: 50,
+        spacing: 25,
+    };
+    g2.push_linear(
+        "paint.actions",
+        2,
+        json!({
+            "actions": [
+                PaintAction::Retouch {
+                    kind: RetouchKind::Smudge { strength: 60 },
+                    brush: br,
+                    points: pts.clone(),
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                    frame: 0,
+                },
+                PaintAction::Retouch {
+                    kind: RetouchKind::DodgeBurn {
+                        kind: DodgeBurnKind::Dodge,
+                        range: ToneRange::Midtones,
+                        exposure: 40,
+                    },
+                    brush: br,
+                    points: pts.clone(),
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                    frame: 0,
+                },
+                PaintAction::Retouch {
+                    kind: RetouchKind::Sponge {
+                        mode: SpongeMode::Saturate,
+                        flow: 50,
+                    },
+                    brush: br,
+                    points: pts.clone(),
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                    frame: 0,
+                },
+                PaintAction::Retouch {
+                    kind: RetouchKind::BlurSharpen {
+                        kind: BlurSharpenKind::Blur,
+                        strength: 50,
+                    },
+                    brush: br,
+                    points: pts.clone(),
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                    frame: 0,
+                },
+                PaintAction::Retouch {
+                    kind: RetouchKind::Heal { mode: HealMode::Spot },
+                    brush: br,
+                    points: pts,
+                    carry_rem: 0,
+                    skip_first: false,
+                    prev_dab: None,
+                    frame: 0,
+                },
+            ]
+        }),
+        0,
+    )
+    .unwrap();
+
+    [g1, g2]
+}
+
+/// M23 段 7：`recipe` 用の `paint.actions` v2 レシピグラフ。
+fn m23_recipe_graph() -> Graph {
+    use kura_engine::geom::{FIXED_SCALE, IPoint};
+    use kura_engine::paint::{
+        BrushShape, FixedPointList, GradientKind, GradientStop, PaintAction, PaintColor,
+        SoftBlendMode, SoftBrush, SoftTool,
+    };
+    let mut g = Graph::new_single();
+    g.push_linear(
+        "paint.actions",
+        2,
+        json!({
+            "actions": [
+                PaintAction::Gradient {
+                    kind: GradientKind::Linear,
+                    start: IPoint { x: 0, y: 0 },
+                    end: IPoint { x: 16 * FIXED_SCALE, y: 16 * FIXED_SCALE },
+                    stops: vec![
+                        GradientStop { pos: 0, color: [0, 0, 0, 120] },
+                        GradientStop { pos: 65_535, color: [255, 255, 255, 120] },
+                    ],
+                    opacity: 50,
+                    blend: SoftBlendMode::Overlay,
+                    dither: true,
+                    frame: 0,
+                },
+                PaintAction::SoftStroke {
+                    tool: SoftTool::Brush,
+                    color: Some(PaintColor::Rgba([240, 200, 100, 180])),
+                    blend: SoftBlendMode::Screen,
+                    brush: SoftBrush {
+                        shape: BrushShape::Circle,
+                        size: 6,
+                        hardness: 40,
+                        spacing: 20,
+                    },
+                    flow: 60,
+                    opacity: 70,
+                    frame: 0,
+                    points: FixedPointList(vec![
+                        IPoint { x: 2 * FIXED_SCALE, y: 2 * FIXED_SCALE },
+                        IPoint { x: 8 * FIXED_SCALE, y: 6 * FIXED_SCALE },
+                    ]),
+                },
+            ]
+        }),
+        0,
+    )
+    .unwrap();
+    g
+}
+
+/// `m23_args` の凍結範囲判定（`out_of_frozen_range`）が v1/v2・柔らかい筆／消しゴム・グラデーション・修正 6 種を
+/// 正しく判定することを検証する（M23 段 7）。
+#[test]
+fn m23_args_frozen_range_sees_each_kind() {
+    use kura_engine::geom::{FIXED_SCALE, IPoint};
+    use kura_engine::paint::{FixedPointList, PaintAction};
+    use kura_engine::testing::m23_args::out_of_frozen_range;
+
+    let pts = serde_json::to_value(FixedPointList(vec![IPoint {
+        x: FIXED_SCALE,
+        y: FIXED_SCALE,
+    }]))
+    .unwrap();
+
+    // 正常 SoftStroke（Rgba8）
+    let ok_soft = json!({
+        "actions": [{
+            "type": "softStroke",
+            "tool": "brush",
+            "color": { "rgba": [10, 20, 30, 255] },
+            "blend": "normal",
+            "brush": { "shape": "circle", "size": 16, "hardness": 50, "spacing": 15 },
+            "flow": 60,
+            "opacity": 80,
+            "frame": 0,
+            "points": pts,
+        }]
+    });
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &ok_soft).is_none());
+    // 整数相当の JSON 浮動小数表記（例：8.0）も正規化後の整数と同等に判定する（ファズ回帰）
+    let mut ok_soft_float_int = ok_soft.clone();
+    ok_soft_float_int["actions"][0]["opacity"] = json!(8.0);
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &ok_soft_float_int).is_none());
+    // v1 で SoftStroke は拒否
+    assert!(out_of_frozen_range(1, PixelFormat::Rgba8, &ok_soft).is_some());
+    // Indexed8 / Gray8 有彩色は拒否
+    assert!(out_of_frozen_range(2, PixelFormat::Indexed8, &ok_soft).is_some());
+    assert!(out_of_frozen_range(2, PixelFormat::Gray8, &ok_soft).is_some());
+
+    // 柔らかい消しゴム：Rgb8 不透明は拒否、Rgba8 normal+null は受理
+    let eraser = json!({
+        "actions": [{
+            "type": "softStroke",
+            "tool": "eraser",
+            "color": null,
+            "blend": "normal",
+            "brush": { "shape": "circle", "size": 8, "hardness": 50, "spacing": 15 },
+            "flow": 50,
+            "opacity": 100,
+            "frame": 0,
+            "points": pts,
+        }]
+    });
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &eraser).is_none());
+    assert!(out_of_frozen_range(2, PixelFormat::Rgb8, &eraser).is_some());
+
+    // Gradient：逆順ストップ・1 ストップ・Indexed8 は拒否
+    let bad_grad = json!({
+        "actions": [{
+            "type": "gradient",
+            "kind": "linear",
+            "start": { "x": 0, "y": 0 },
+            "end": { "x": 256, "y": 256 },
+            "stops": [
+                { "pos": 50000, "color": [0, 0, 0, 255] },
+                { "pos": 10000, "color": [255, 255, 255, 255] },
+            ],
+            "opacity": 100,
+            "blend": "normal",
+            "dither": true,
+            "frame": 0,
+        }]
+    });
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &bad_grad).is_some());
+
+    // Retouch：Heal skipFirst=true・Sponge Gray8・Smudge skipFirst=true かつ prevDab=None は拒否
+    let bad_heal = json!({
+        "actions": [{
+            "type": "retouch",
+            "kind": { "tool": "heal", "mode": { "mode": "spot" } },
+            "brush": { "shape": "circle", "size": 8, "hardness": 50, "spacing": 15 },
+            "points": pts,
+            "carryRem": 0,
+            "skipFirst": true,
+            "frame": 0,
+        }]
+    });
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &bad_heal).is_some());
+    let sponge = json!({
+        "actions": [{
+            "type": "retouch",
+            "kind": { "tool": "sponge", "mode": "saturate", "flow": 50 },
+            "brush": { "shape": "circle", "size": 8, "hardness": 50, "spacing": 15 },
+            "points": pts,
+            "carryRem": 0,
+            "skipFirst": false,
+            "frame": 0,
+        }]
+    });
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &sponge).is_none());
+    assert!(out_of_frozen_range(2, PixelFormat::Gray8, &sponge).is_some());
+    // Smudge skipFirst=true の prevDab 座標範囲（±2^31 * 256 の境界内は受理・+1 超過は拒否）
+    let mut smudge_prev = json!({
+        "actions": [{
+            "type": "retouch",
+            "kind": { "tool": "smudge", "strength": 50 },
+            "brush": { "shape": "circle", "size": 8, "hardness": 50, "spacing": 15 },
+            "points": pts,
+            "carryRem": 0,
+            "skipFirst": true,
+            "prevDab": { "x": kura_engine::geom::FIXED_COORD_LIMIT, "y": 0 },
+            "frame": 0,
+        }]
+    });
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &smudge_prev).is_none());
+    smudge_prev["actions"][0]["prevDab"]["x"] = json!(kura_engine::geom::FIXED_COORD_LIMIT + 1);
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &smudge_prev).is_some());
+    assert!(out_of_frozen_range(2, PixelFormat::Rgba8, &json!(123)).is_some());
+    let _ = std::mem::size_of::<PaintAction>();
+}
+
+/// M23 の全 5 系統の種がそれぞれ `Passed` と `Refused` の両方に届き、生 JSON インジェクションでも偽陽性パニックしない（M23 段 7）。
+#[test]
+fn m23_args_seeds_reach_every_case() {
+    use std::collections::BTreeMap;
+
+    use kura_engine::testing::m23_args::{
+        M23ArgsHead, M23Case, M23Outcome, m23_args_case, m23_args_seeds,
+    };
+    let mut passed: BTreeMap<M23Case, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<M23Case, usize> = BTreeMap::new();
+    for (i, s) in m23_args_seeds().unwrap().iter().enumerate() {
+        let case = M23ArgsHead::read(s).case();
+        let got = m23_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        match got {
+            M23Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
+            M23Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
+        }
+    }
+    for &case in &M23Case::ALL {
+        let p = passed.get(&case).copied().unwrap_or(0);
+        let r = refused.get(&case).copied().unwrap_or(0);
+        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
+        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+    }
+
+    // 生 JSON 構文インジェクション・未知キーでも偽陽性パニックせず Refused になる
+    for case in [
+        M23Case::SoftStroke,
+        M23Case::Gradient,
+        M23Case::Retouch,
+        M23Case::MigrateV1,
+    ] {
+        for payload in [
+            br#"{},"enabled":false"#.as_slice(),
+            br#"{"actions":[{"type":"softStroke","unknown":1}]}"#.as_slice(),
+            br#"{"actions":[{"type":"retouch","kind":{"tool":"heal","mode":{"mode":"spot","extra":1}}}]}"#.as_slice(),
+        ] {
+            let mut raw = M23ArgsHead {
+                case: case.code(),
+                fmt: 1,
+                w: 8,
+                h: 8,
+                ..M23ArgsHead::default()
+            }
+            .bytes()
+            .to_vec();
+            raw.extend_from_slice(payload);
+            let got = m23_args_case(&raw)
+                .unwrap_or_else(|e| panic!("{} 生 JSON インジェクション回帰失敗: {e}", case.name()));
+            assert_eq!(got, M23Outcome::Refused);
+        }
+    }
+}
+
+/// `document`・`doc_parts`・`recipe` の M23 `paint.actions` v2 種がそれぞれの対象の確かめを通る（M23 段 7）。
+#[test]
+fn m23_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m23_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"softStroke\"") || txt.contains("\"retouch\"")
+        })
+        .collect();
+    assert_eq!(m23_docs.len(), 2);
+    for s in &m23_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m23_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("\"softStroke\""))
+        .collect();
+    assert_eq!(m23_recipes.len(), 1);
+    for s in &m23_recipes {
         fuzz_recipe(s).unwrap();
     }
     for s in get("doc_parts") {

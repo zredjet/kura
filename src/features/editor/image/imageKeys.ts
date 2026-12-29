@@ -2,23 +2,25 @@
  * 画像エディタのキー（design.md §6 の「画像エディタ」の列。種類によらないキーは `../editorKeys.ts`）。
  *
  * メニューが送ったキー（離したキーが来ない、あるいはライブラリ向けの「ループを試聴（L）」等）では、
- * 押している間だけの道具・比較・選択道具（M/L/W/Q）にしない。
+ * 押している間だけの道具・比較・1 文字ツールキーを起動しない。
  *
  * | キー | 動き |
  * |---|---|
- * | V・B・E・G・I・H・C | 移動・ペン・消しゴム・塗りつぶし・スポイト・手のひら・切り抜き |
+ * | V・H・C・I | 移動・手のひら・切り抜き・スポイト |
+ * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル） |
+ * | B / ⇧B・E・G / ⇧G | 柔らかい筆／ペン・消しゴム・塗りつぶし／グラデーション |
+ * | J / ⇧J・S・R / ⇧R・O / ⇧O | スポット修復／修復ブラシ・コピースタンプ・指先／ぼかし／シャープ・覆い焼き／焼き込み／スポンジ |
  * | 移動ツールの間（キャンバス側）：矢印（⇧ で 10px） | 選択レイヤーを 1px / 10px 移動（`merge`） |
- * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル。L は再送除外） |
  * | Q | 覆い表示切替 |
  * | ⌘A・⌘D・⇧⌘I | すべて選択・選択解除・選択範囲を反転（⌘I 情報パネルと非衝突） |
  * | 切り抜きの間：矢印（⇧ で 10px）・↵・esc | 枠を動かす・切り抜く・やめる |
  * | Space（押している間） | 手のひら |
- * | ⌥（押している間） | スポイト（ペン・消しゴム・塗りつぶしのとき。選択道具中は引くを優先） |
- * | [ ]（⇧ で 10 ずつ。⇧ を押すと `key` は { } になる） | 筆の大きさ（筆で選ぶでも有効） |
+ * | ⌥（押している間） | スポイト（柔らかい筆・ペン・消しゴム・塗りつぶし・グラデーション時。選択道具・修正道具中は各道具優先） |
+ * | [ ] / ⇧[ ⇧]（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突） | M23 柔らかい筆・修正：適応刻み＆硬さ ±10%／ドットペン・ドット消しゴム・筆で選ぶ：±1／±10／非ブラシ：無反応 |
  * | ← → | 前・次のコマ（アニメの画像） |
  * | ⌘0・⌘1・⌘+・⌘− | 全体を表示・100%・拡大・縮小（表示メニューの項目もこのキー） |
  * | ⌫ | ① 文字入力 → ② 多角形 1 点戻し → ③ `data-key-owner` → ④ 右パネル内フォーカス時は操作削除 → ⑤ キャンバス＆選択あり時は選択範囲を消す |
- * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／ドラッグ中止 → WB・切り抜き・描いている筆 → 選択範囲解除 → 閉じる |
+ * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／ドラッグ中止 → WB・切り抜き・描いている筆 → L4 編集面 → 選択範囲解除 → 閉じる |
  */
 
 import { isReplayed } from '../../../lib/keys';
@@ -26,11 +28,17 @@ import type { EditorKindKeys } from '../editorKeys';
 import { useEditorStore } from '../editorStore';
 import { isParamDragging } from '../paramSend';
 import {
+  activateBrushGroup,
+  activateHealGroup,
+  activatePaintFillGroup,
+  activateRetouchSubgroup,
   activateSelectionToolGroup,
   addPixelLayer,
   applySelectionErase,
   cancelCrop,
+  cancelGradientDrag,
   cancelLayerTransformDrag,
+  cancelRetouchStream,
   cancelSelectionDraft,
   cancelWhiteBalancePick,
   canUseEraser,
@@ -55,25 +63,32 @@ import {
   selectAdjacentLayer,
   selectAllImage,
   selectTool,
+  setSourcePickMode,
   setTemporaryTool,
   startCompare,
   stepEditorFrame,
   stopCompare,
   stopMaskPaintMode,
   strokeCancel,
+  targetPixelFormat,
   toggleLayerClipped,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
   ungroupSelectedLayer,
   useImageStore,
 } from './imageStore';
-import { type EditorTool, type SelectionToolGroup, useToolStore } from './toolStore';
+import {
+  type EditorTool,
+  isM23SoftBrushTool,
+  isPixelBrushTool,
+  type SelectionToolGroup,
+  useToolStore,
+} from './toolStore';
 
-const TOOL_KEYS: Record<string, EditorTool> = {
+const SINGLE_TOOL_KEYS: Record<string, EditorTool> = {
   v: 'move',
-  b: 'pen',
   e: 'eraser',
-  g: 'fill',
+  s: 'cloneStamp',
   i: 'eyedropper',
   h: 'hand',
   c: 'crop',
@@ -85,12 +100,12 @@ const SELECTION_GROUP_KEYS: Record<string, SelectionToolGroup> = {
   w: 'colorBrush',
 };
 
-/** ⌥ で一時的にスポイトにする道具（選択道具は ⌥＝引くを優先するため含めない）。 */
-const PAINTING: readonly EditorTool[] = ['pen', 'eraser', 'fill'];
+/** ⌥ で一時的にスポイトにする道具（選択道具は ⌥＝引く、修復・コピースタンプは ⌥＝ソース指定を優先するため含めない）。 */
+const PAINTING: readonly EditorTool[] = ['softBrush', 'pen', 'eraser', 'fill', 'gradient'];
 
 /**
- * 筆の大きさのキー（[ は −1、] は +1、ほかは 0）。⇧ を押すと `key` は { } になる（US・JIS とも）。`key` が括弧でない配列
- * では、キーの位置（`code`）で見る。
+ * 筆の大きさ／硬さのキー（[ は −1、] は +1、ほかは 0）。⇧ を押すと `key` は { } になる（US・JIS とも）。
+ * `key` が括弧でない配列では、キーの位置（`code`）で見る。
  */
 function bracketOf(e: KeyboardEvent, key: string): number {
   if (key === '[' || key === '{') return -1;
@@ -222,14 +237,14 @@ export function isCompareHoldKeyUp(e: KeyboardEvent): boolean {
 
 /**
  * `isKeyControl` ガードより前で受けるキー（C8・M21 5 段階優先順位②）：
- * - スライダー・ボタン・カスタム調整部品上でも `\` / `⇧\` 比較ホールドと、比較中 → 作成中パス → WB スポイト中の Escape が効く。
+ * - スライダー・ボタン・カスタム調整部品上でも `\` / `⇧\` 比較ホールドと、比較中 → 作成中パス／グラデ／ドラッグ → WB スポイト中の Escape が効く。
  * - 多角形選択の作成中は `data-key-owner`（優先順位③）より先に `Backspace`/`Delete`（優先順位②：1 点戻し）と `Enter`（確定）を受ける。
  */
 function preDown(e: KeyboardEvent): boolean {
   const s = useImageStore.getState();
   if (!e.metaKey && !e.ctrlKey && !e.altKey) {
     if (e.key === 'Escape') {
-      // design.md §6：比較中 → 作成中パス／ドラッグ → WB スポイトの順で解除
+      // design.md §6：比較中 → 作成中パス／グラデ／ドラッグ → 描画 → WB スポイトの順で解除
       if (s.compare && s.compare.source !== 'wbPick') {
         stopCompare();
         return true;
@@ -238,7 +253,16 @@ function preDown(e: KeyboardEvent): boolean {
         cancelSelectionDraft();
         return true;
       }
+      if (s.gradientDraft && cancelGradientDrag()) {
+        return true;
+      }
       if (cancelLayerTransformDrag()) {
+        return true;
+      }
+      if (s.drawing && strokeCancel()) {
+        return true;
+      }
+      if (s.retouchStreaming && cancelRetouchStream()) {
         return true;
       }
       if (s.maskPaintMode) {
@@ -249,7 +273,7 @@ function preDown(e: KeyboardEvent): boolean {
         cancelWhiteBalancePick();
         return true;
       }
-      if (!s.crop && !s.drawing && s.floatingEditor !== null) {
+      if (!s.crop && !s.drawing && !s.retouchStreaming && s.floatingEditor !== null) {
         closeFloatingEditor();
         return true;
       }
@@ -271,6 +295,8 @@ function preDown(e: KeyboardEvent): boolean {
   if (
     s.crop ||
     s.drawing ||
+    s.retouchStreaming ||
+    s.gradientDraft !== null ||
     s.whiteBalancePick ||
     s.transformDraft !== null ||
     isDraggingSelectionDraft(s.selectionDraft)
@@ -323,10 +349,14 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   }
   // 押している間だけの道具（メニューが送ったキーでは替えない：離したキーが来ず、戻らなくなる）
   // 確定済みマスク筆編集（［筆で直す］）中は ⌥＝減算ブラシを優先するためスポイトにしない
+  // コピースタンプ／修復ブラシ中は ⌥＝ソース指定モード（スポイトへ切り替えない）
   if (key === 'Alt') {
     if (isReplayed(e)) return false;
-    if (s.maskPaintMode === null && PAINTING.includes(useToolStore.getState().tool)) {
+    const curTool = useToolStore.getState().tool;
+    if (s.maskPaintMode === null && PAINTING.includes(curTool)) {
       setTemporaryTool('eyedropper');
+    } else if (s.maskPaintMode === null && (curTool === 'cloneStamp' || curTool === 'healBrush')) {
+      setSourcePickMode(true);
     }
     return true;
   }
@@ -334,7 +364,13 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
   if (key === ' ') {
     if (isReplayed(e)) return false;
-    if (s.transformDraft !== null || s.drawing || isDraggingSelectionDraft(s.selectionDraft)) {
+    if (
+      s.transformDraft !== null ||
+      s.drawing ||
+      s.retouchStreaming ||
+      s.gradientDraft !== null ||
+      isDraggingSelectionDraft(s.selectionDraft)
+    ) {
       return true;
     }
     if (!e.repeat) setTemporaryTool('hand');
@@ -365,7 +401,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return null;
   }
 
-  // メニュー再送（ライブラリ向け「ループを試聴（L）」等）の 1 文字キーでは選択道具・覆い表示を起動しない
+  // メニュー再送（ライブラリ向け「ループを試聴（L）」等）の 1 文字キーでは選択道具・覆い表示・M23 道具を起動しない
   if (key.length === 1 && isReplayed(e)) return false;
 
   // 選択道具 3 組（M/⇧M・L/⇧L・W/⇧W）
@@ -387,23 +423,69 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
 
-  const tool = TOOL_KEYS[key];
+  // M23 組ショートカット（B/⇧B・G/⇧G・J/⇧J・R/⇧R・O/⇧O）
+  if (key === 'b') {
+    activateBrushGroup(e.shiftKey);
+    return true;
+  }
+  if (key === 'g') {
+    activatePaintFillGroup(e.shiftKey);
+    return true;
+  }
+  if (key === 'j') {
+    activateHealGroup(e.shiftKey);
+    return true;
+  }
+  if (key === 'r') {
+    activateRetouchSubgroup('texture', e.shiftKey);
+    return true;
+  }
+  if (key === 'o') {
+    activateRetouchSubgroup('tone', e.shiftKey);
+    return true;
+  }
+
+  // 単体ツールキー（V・E・S・I・H・C）
+  const tool = SINGLE_TOOL_KEYS[key];
   if (tool && !e.shiftKey) {
-    if (tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) return true;
-    if (useEditorStore.getState().phase === 'open') selectTool(tool);
-    else if (tool !== 'move' || !isMultiFrameImage(s.view, useEditorStore.getState().source)) {
+    if (useEditorStore.getState().phase === 'open') {
+      selectTool(tool);
+    } else if (
+      !(tool === 'eraser' && s.view && !canUseEraser(s.view, s.selectedLayerId)) &&
+      ((tool !== 'move' && tool !== 'cloneStamp') ||
+        !isMultiFrameImage(s.view, useEditorStore.getState().source))
+    ) {
       useToolStore.getState().setTool(tool);
     }
     return true;
   }
+
+  // [ / ]・⇧[ / ⇧] 厳密 3 分岐（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突）：
+  // ① M23 柔らかい筆・柔らかい消しゴム・修復／スタンプ・修正 6 種：[ / ] 適応刻み・⇧[ / ⇧] 硬さ ±10%
+  // ② ドット絵ペン・ドット消しゴム・筆で選ぶ・マスク筆編集：[ / ] ±1・⇧[ / ⇧] ±10
+  // ③ 非ブラシ道具：無反応（値を一切変えず、背後のプレイヤーにも漏らさない）
   const bracket = bracketOf(e, key);
   if (bracket !== 0) {
-    const step = bracket * (e.shiftKey ? 10 : 1);
     const tools = useToolStore.getState();
-    if (s.maskPaintMode !== null || tools.tool === 'selectBrush') tools.stepSelectBrushSize(step);
-    else tools.stepSize(step);
+    const shifted = e.shiftKey || e.key === '{' || e.key === '}';
+    const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
+    const effectiveEraserMode = targetFmt === 'indexed8' ? 'pixel' : tools.eraserMode;
+    if (s.maskPaintMode !== null || tools.tool === 'selectBrush') {
+      tools.stepSelectBrushSize(bracket * (shifted ? 10 : 1));
+      return true;
+    }
+    if (isPixelBrushTool(tools.tool, effectiveEraserMode)) {
+      tools.stepSize(bracket * (shifted ? 10 : 1));
+      return true;
+    }
+    if (isM23SoftBrushTool(tools.tool, effectiveEraserMode)) {
+      if (shifted) tools.stepSoftHardness(bracket * 10);
+      else tools.stepSoftSize(bracket < 0 ? -1 : 1);
+      return true;
+    }
     return true;
   }
+
   // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時は核へ回す）
   const shownTool = s.temporary ?? useToolStore.getState().tool;
   const multiFrame = isMultiFrameImage(s.view, useEditorStore.getState().source);
@@ -452,8 +534,9 @@ function up(e: KeyboardEvent): boolean {
     setTemporaryTool(null);
     return true;
   }
-  if (e.key === 'Alt' && temporary === 'eyedropper') {
-    setTemporaryTool(null);
+  if (e.key === 'Alt' && (temporary === 'eyedropper' || s.sourcePickMode)) {
+    if (temporary === 'eyedropper') setTemporaryTool(null);
+    if (s.sourcePickMode) setSourcePickMode(false);
     return true;
   }
   return false;
@@ -472,6 +555,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (cancelSelectionDraft()) return true;
+    if (cancelGradientDrag()) return true;
     if (cancelLayerTransformDrag()) return true;
     if (stopMaskPaintMode()) return true;
     if (cancelWhiteBalancePick()) return true;
@@ -480,6 +564,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
       return true;
     }
     if (strokeCancel()) return true;
+    if (cancelRetouchStream()) return true;
     if (closeFloatingEditor()) return true;
     if (s.selection?.active) {
       clearSelection();
@@ -490,6 +575,7 @@ export const IMAGE_KEYS: EditorKindKeys = {
   up,
   reset: () => {
     setTemporaryTool(null);
+    setSourcePickMode(false);
     const cmp = useImageStore.getState().compare;
     if (cmp && cmp.source !== 'wbPick') stopCompare();
   },

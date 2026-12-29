@@ -11,10 +11,20 @@
 //!   グレーの形式は灰色、置き換えでアルファのない形式は不透明な色だけ）。形式が分かる推論の段階で確かめる。
 //! - 座標はキャンバスの座標。トリムしたフレームでは、フレームの外の画素は描かない。
 
+/// 凍結 64×64 Void-and-Cluster ブルーノイズ表（M23 段 2。docs/editing.md §23.3）。
+pub mod blue_noise;
 pub mod fill;
+/// グラデーションの道具（線形・円形・角度＋ブルーノイズ RPDF ディザ。M23 段 2。docs/editing.md §23.3）。
+pub mod gradient;
+/// 修復ブラシ（動的深さ V-cycle 純 `f64` 四則 Poisson Seamless Cloning。M23 段 3。docs/editing.md §23.4）。
+pub mod heal;
 pub mod list;
 pub mod mask;
 pub mod points;
+/// 下の画素を読む修正の道具 6 種（M23 段 3。docs/editing.md §23.4）。
+pub mod retouch;
+/// 柔らかい筆・柔らかい消しゴムの純整数規則（M23 段 1。docs/editing.md §23.2）。
+pub mod soft_brush;
 pub mod stroke;
 
 use std::sync::Arc;
@@ -32,10 +42,18 @@ use crate::imaging::pixels::{
 use crate::monitor::Monitor;
 use crate::value::{PixelFormat, Raster, Value};
 
+pub use crate::imaging::blend_w3c::SoftBlendMode;
+pub use blue_noise::BLUE_NOISE_64;
 pub use fill::Connectivity;
+pub use gradient::{GradientKind, GradientStop, MAX_GRADIENT_STOPS, MIN_GRADIENT_STOPS};
+pub use heal::MAX_HEAL_BBOX_AREA;
 pub use list::{ActionList, ChunkedList};
 pub use mask::Mask;
 pub use points::{FixedPointList, MAX_PATH_SUBPATHS, MAX_PATH_VERTICES, PointList};
+pub use retouch::{BlurSharpenKind, DodgeBurnKind, HealMode, RetouchKind, SpongeMode, ToneRange};
+pub use soft_brush::{
+    MAX_SOFT_BRUSH_SIZE, MAX_SOFT_BRUSH_SPACING, MIN_DAB_STEP, SoftBrush, SoftTool,
+};
 pub use stroke::{Brush, BrushShape};
 
 /// 道具。
@@ -90,19 +108,99 @@ pub enum PaintAction {
         contiguous: bool,
         frame: u32,
     },
+    /// 柔らかい筆・柔らかい消しゴム（`paint.actions` v2。M23 段 1。docs/editing.md §23.2）。
+    SoftStroke {
+        /// 道具の種別（柔らかい筆または柔らかい消しゴム）。
+        tool: SoftTool,
+        /// 筆の色（消しゴムは null）。
+        color: Option<PaintColor>,
+        /// 合成モード（消しゴム時は `Normal` のみ）。
+        blend: SoftBlendMode,
+        /// 柔らかい筆の形・大きさ・硬さ・間隔。
+        brush: SoftBrush,
+        /// 流量（1..=100 %）。
+        flow: u8,
+        /// 不透明度（1..=100 %）。
+        opacity: u8,
+        /// フレームの番号（画像は 0）。
+        frame: u32,
+        /// 固定小数点（`1/256 px`）の点列。
+        points: FixedPointList,
+    },
+    /// グラデーション（`paint.actions` v2。M23 段 2。docs/editing.md §23.3）。
+    Gradient {
+        /// グラデーションの種別（線形・円形・角度）。
+        kind: GradientKind,
+        /// 始点座標（`1/256 px` 固定小数点）。
+        start: IPoint,
+        /// 終点座標（`1/256 px` 固定小数点）。
+        end: IPoint,
+        /// 停車点の列（2〜32 個、`pos` 非減少順）。
+        stops: Vec<GradientStop>,
+        /// 全体の不透明度（1..=100 %）。
+        opacity: u8,
+        /// 合成モード（純整数 15 モード）。
+        blend: SoftBlendMode,
+        /// 8 ビット形式での 64×64 ブルーノイズ RPDF ディザを有効にするか（既定 `true`）。
+        #[serde(default = "default_true")]
+        dither: bool,
+        /// フレームの番号（画像は 0）。
+        frame: u32,
+    },
+    /// 下の画素を読む修正の道具 6 種（`paint.actions` v2。M23 段 3。docs/editing.md §23.4）。
+    Retouch {
+        /// 修正の道具の種類と固有引数（指先・コピースタンプ・修復・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ）。
+        kind: RetouchKind,
+        /// 柔らかい筆の形・大きさ・硬さ・間隔。
+        brush: SoftBrush,
+        /// 固定小数点（`1/256 px`）の点列。
+        points: FixedPointList,
+        /// 継続チャンク引き継ぎ用の余り距離（`0 <= carry_rem < dab_step(brush)`、`!skip_first` 時は 0）。
+        #[serde(default)]
+        carry_rem: u32,
+        /// 継続チャンクか（`true` なら `points[0]` にダブを打たず `carry_rem` から再開、`Heal` では不可）。
+        #[serde(default)]
+        skip_first: bool,
+        /// `Smudge` 継続チャンク専用の直前ダブ中心（`1/256 px`）。`Smudge` かつ `skip_first` 時のみ `Some`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prev_dab: Option<IPoint>,
+        /// フレームの番号（画像は 0）。
+        frame: u32,
+    },
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl PaintAction {
     /// 動作のフレームの番号。
     pub fn frame(&self) -> u32 {
         match self {
-            Self::Stroke { frame, .. } | Self::Fill { frame, .. } => *frame,
+            Self::Stroke { frame, .. }
+            | Self::Fill { frame, .. }
+            | Self::SoftStroke { frame, .. }
+            | Self::Gradient { frame, .. }
+            | Self::Retouch { frame, .. } => *frame,
+        }
+    }
+
+    /// 非局所（他画素を参照する）動作か（`Reach::Global` および `param_change` の末尾保守拡大判定に使う）。
+    #[inline]
+    pub fn is_non_local(&self) -> bool {
+        match self {
+            Self::Fill { .. } => true,
+            Self::Retouch { kind, .. } => kind.is_non_local(),
+            Self::Stroke { .. } | Self::SoftStroke { .. } | Self::Gradient { .. } => false,
         }
     }
 
     /// 手間の見積もり。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限。
     /// - ストローク：道の点の数の上限 × 筆の画素の数 ＋ 画素の集合の大きさ（外接矩形と画像の重なり ÷ 64 語）＋ タイルの数。
     /// - 塗りつぶし：画像の画素の数（同じ色の画素を画像全体で照らす）。
+    /// - 柔らかい筆：ダブ総数 × `max((size + 2)^2, 64)` ＋ 外接面積 ÷ 4 ＋ タイル数。
+    /// - グラデーション：画像の画素の数。
+    /// - 修正：指先・コピースタンプ・覆い焼き／焼き込み・スポンジは柔らかい筆と同じ、ぼかし／シャープはその 2 倍、修復は柔らかい筆の手間 ＋ 外接面積 × 64。
     pub fn work(&self, w: u64, h: u64) -> u64 {
         match self {
             Self::Stroke { brush, points, .. } => {
@@ -120,12 +218,25 @@ impl PaintAction {
                 stamp.saturating_add(area / 64).saturating_add(tiles)
             }
             Self::Fill { .. } => w.saturating_mul(h).max(1),
+            Self::SoftStroke { brush, points, .. } => {
+                soft_brush::soft_stroke_work(&points.0, *brush, w, h)
+            }
+            Self::Gradient { .. } => gradient::gradient_work(w, h),
+            Self::Retouch {
+                kind,
+                brush,
+                points,
+                ..
+            } => retouch::retouch_work(*kind, *brush, &points.0, w, h),
         }
     }
 
     /// 動作 1 つを当てる間の作業領域の見積もり（値を除く。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限）。
     /// - ストローク：画素の集合（外接矩形と画像の重なり。上限の画像全体で数える）＋ 筆の形の画素の列 ＋ 点の写し。
     /// - 塗りつぶし：[`fill::fill_work`]（集合と、連結なら区間の待ち行列の上限）。
+    /// - 柔らかい筆：[`soft_brush::soft_stroke_work_bytes`]（疎 `u16` 累積タイル上限＋点列バイト）。
+    /// - グラデーション：[`gradient::gradient_work_bytes`]（タイル管理配列＋512×512 以上の大画像時の 512 KiB ストップ LUT）。
+    /// - 修正：[`retouch::retouch_work_bytes`]（`Heal` は `bbox_area * 64`、他はダブスナップショット上限＋点列バイト）。
     pub fn work_bytes(&self, w: u64, h: u64) -> u64 {
         // 筆の形・点は (i64, i64) と IPoint（どちらも 16 バイト）
         const POINT: u64 = 16;
@@ -134,6 +245,16 @@ impl PaintAction {
                 .saturating_add(stroke::footprint_len(*brush).saturating_mul(POINT))
                 .saturating_add((points.0.len() as u64).saturating_mul(POINT)),
             Self::Fill { contiguous, .. } => fill::fill_work(w, h, *contiguous),
+            Self::SoftStroke { brush, points, .. } => {
+                soft_brush::soft_stroke_work_bytes(&points.0, *brush, w, h)
+            }
+            Self::Gradient { .. } => gradient::gradient_work_bytes(w, h),
+            Self::Retouch {
+                kind,
+                brush,
+                points,
+                ..
+            } => retouch::retouch_work_bytes(*kind, *brush, &points.0, w, h),
         }
     }
 
@@ -205,6 +326,42 @@ impl PaintAction {
                 }
                 color_ok(color, Blend::Replace)
             }
+            Self::SoftStroke {
+                tool,
+                color,
+                blend,
+                brush,
+                flow,
+                opacity,
+                points,
+                ..
+            } => soft_brush::check_soft_stroke(
+                fmt, *tool, *color, *blend, *brush, *flow, *opacity, points,
+            ),
+            Self::Gradient {
+                start,
+                end,
+                stops,
+                opacity,
+                ..
+            } => gradient::check_gradient(fmt, *start, *end, stops, *opacity),
+            Self::Retouch {
+                kind,
+                brush,
+                points,
+                carry_rem,
+                skip_first,
+                prev_dab,
+                ..
+            } => retouch::check_retouch(
+                fmt,
+                *kind,
+                *brush,
+                points,
+                *carry_rem,
+                *skip_first,
+                *prev_dab,
+            ),
         }
     }
 }
@@ -407,6 +564,55 @@ fn apply_one(
                 _ => None,
             };
             (mask, ink)
+        }
+        PaintAction::SoftStroke {
+            tool,
+            color,
+            blend,
+            brush,
+            flow,
+            opacity,
+            points,
+            ..
+        } => {
+            return soft_brush::apply_soft_stroke(
+                px, offset, *tool, *color, *blend, *brush, *flow, *opacity, &points.0, mon,
+            );
+        }
+        PaintAction::Gradient {
+            kind,
+            start,
+            end,
+            stops,
+            opacity,
+            blend,
+            dither,
+            ..
+        } => {
+            return gradient::apply_gradient(
+                px, offset, *kind, *start, *end, stops, *opacity, *blend, *dither, mon,
+            );
+        }
+        PaintAction::Retouch {
+            kind,
+            brush,
+            points,
+            carry_rem,
+            skip_first,
+            prev_dab,
+            ..
+        } => {
+            return retouch::apply_retouch(
+                px,
+                offset,
+                *kind,
+                *brush,
+                &points.0,
+                *carry_rem,
+                *skip_first,
+                *prev_dab,
+                mon,
+            );
         }
     };
     match mask {

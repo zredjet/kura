@@ -123,6 +123,7 @@ function makeLayer(id: number, overrides: Partial<EditLayerSummaryDto> = {}): Ed
     offset: { x: 0, y: 0 },
     width: 200,
     height: 100,
+    format: 'rgba8',
     opNode: null,
     opName: null,
     maskNode: null,
@@ -142,6 +143,9 @@ function makeTree(
 ): EditLayerTreeDto {
   return {
     rootInput: { from: 'input', id: 0 },
+    rootPaintNode: null,
+    rootHasAlpha: true,
+    rootFormat: 'rgba8',
     canvasWidth: 200,
     canvasHeight: 100,
     layers,
@@ -445,8 +449,8 @@ describe('M22 段 5：layerTransform 純粋計算と座標不変条件', () => {
 
 // ===== 2. 左ツールレール 10 枠・V キー・複数フレーム無効化 =====
 
-describe('M22 段 5：左端縦ツールレール 10 枠化と V キー', () => {
-  it('先頭に移動（V）を置いた 10 枠＋区切り線 2 本で、V キー切替および複数フレーム無効化が動く', async () => {
+describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V キー', () => {
+  it('先頭に移動（V）を置いた 12 枠＋区切り線 2 本で、V キー切替および複数フレーム無効化が動く', async () => {
     const tree = makeTree([makeLayer(10)]);
     await openLayeredEditor(tree);
 
@@ -454,7 +458,7 @@ describe('M22 段 5：左端縦ツールレール 10 枠化と V キー', () => 
     const rail = container.querySelector('[data-editor-rail]')!;
     const buttons = rail.querySelectorAll('button');
     const seps = rail.querySelectorAll('[role="separator"]');
-    expect(buttons).toHaveLength(10);
+    expect(buttons).toHaveLength(12);
     expect(seps).toHaveLength(2);
     expect(buttons[0]).toHaveAttribute('aria-label', t.withKey(t.toolNames.move, t.toolKeys.move));
     expect(buttons[0]).not.toBeDisabled();
@@ -477,8 +481,8 @@ describe('M22 段 5：左端縦ツールレール 10 枠化と V キー', () => 
         ],
       },
     });
-    // 複数フレームを開いたとき移動ツールは自動で pen に戻る
-    expect(useToolStore.getState().tool).toBe('pen');
+    // 複数フレーム（非ドット絵）を開いたとき移動ツールは自動で既定の softBrush に戻る
+    expect(useToolStore.getState().tool).toBe('softBrush');
     rerender(<ImageToolRail />);
     const moveBtn = container.querySelectorAll('[data-editor-rail] button')[0]!;
     expect(moveBtn).toBeDisabled();
@@ -488,7 +492,7 @@ describe('M22 段 5：左端縦ツールレール 10 枠化と V キー', () => 
       const e = new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true });
       handleEditorKey(e);
     });
-    expect(useToolStore.getState().tool).toBe('pen');
+    expect(useToolStore.getState().tool).toBe('softBrush');
     expect(useNoticeStore.getState().message).toBe(t.layers.framesMoveUnavailable);
   });
 });
@@ -856,12 +860,12 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
       { type: 'setLayerTransform', layer: 10, delta: { x: 0, y: -10 }, commitMode: 'merge' },
     ]);
 
-    // 右パネル内フォーカス時は移動ツール矢印キー微調整は発火しない
+    // 右パネル内フォーカス時は移動ツール矢印キー微調整は発火しない（ArrowRight はレイヤー選択移動にも当たらない）
     const countBeforePanel = vi.mocked(stepEdit).mock.calls.length;
     panelBtn.focus();
     act(() => {
       const ev = new KeyboardEvent('keydown', {
-        key: 'ArrowDown',
+        key: 'ArrowRight',
         bubbles: true,
         cancelable: true,
       });
@@ -1312,8 +1316,21 @@ describe('M22 段 5：画素レイヤー描画ルーティングと非レイヤ�
         .targetLayer,
     ).toBe(20);
 
-    // 2. 画像レイヤー選択時は拒否＋通知、stepEdit は呼ばれない
+    // 2. 画像レイヤー選択時は M23 から非破壊直接描画が許可され、グループ（23）選択時は拒否＋通知、stepEdit は呼ばれない
     selectLayer(21);
+    selectTool('pen');
+    vi.mocked(stepEdit).mockReset().mockResolvedValue(makeStepResult(tree));
+    expect(strokeStart([10, 10], false)).toBe(true);
+    strokeEnd();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      ((vi.mocked(stepEdit).mock.calls[0]![1] as EditStepDto[])[0] as { targetLayer?: number })
+        .targetLayer,
+    ).toBe(21);
+
+    selectLayer(23);
     selectTool('pen');
     vi.mocked(stepEdit).mockReset();
     expect(strokeStart([10, 10], false)).toBe(false);
@@ -1497,7 +1514,7 @@ describe('M22 段 5：AddImageLayerSheet ピッカー・検索・確定・シー
     // C1 回帰：初回読み込みは SQL フィルタ 'type:image' を渡す
     const dialog = await screen.findByRole('dialog', { name: t.layers.addImageTitle });
     expect(vi.mocked(queryIds)).toHaveBeenCalledWith({ kind: 'all' }, { query: 'type:image' });
-    expect(within(dialog).getByText('空の風景')).toBeInTheDocument();
+    expect(await within(dialog).findByText('空の風景')).toBeInTheDocument();
     expect(within(dialog).getByText('猫のスタンプ')).toBeInTheDocument();
     expect(within(dialog).queryByText('BGM')).toBeNull();
 

@@ -1220,7 +1220,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
         s,
         vec![Step::Paint {
             actions: vec![pen(&[(15, 12)], [250, 10, 240, 255])],
-            target_layer: Some(l2_empty_id),
+            target: PaintTarget::Layer(l2_empty_id),
         }],
     );
     assert_eq!(
@@ -1242,7 +1242,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
         s,
         vec![Step::Paint {
             actions: vec![pen(&[(18, 14)], [5, 255, 250, 255])],
-            target_layer: Some(new_px_id),
+            target: PaintTarget::Layer(new_px_id),
         }],
     );
     assert_eq!(
@@ -1495,7 +1495,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
         sa,
         vec![Step::Paint {
             actions: vec![pen(&[(0, 0)], [1, 2, 3, 255])],
-            target_layer: Some(px_ase.created[0]),
+            target: PaintTarget::Layer(px_ase.created[0]),
         }],
     );
     assert_eq!(

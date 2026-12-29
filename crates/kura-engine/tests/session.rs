@@ -75,7 +75,8 @@ fn chain(nodes: &[(&str, J)]) -> Graph {
         decode: DecodeOptions::default(),
     });
     for (i, (op, params)) in nodes.iter().enumerate() {
-        g.push_linear(op, 1, params.clone(), i as u64 * 3).unwrap();
+        let v = if *op == "paint.actions" { 2 } else { 1 };
+        g.push_linear(op, v, params.clone(), i as u64 * 3).unwrap();
     }
     g
 }
@@ -1154,6 +1155,30 @@ impl Model {
         });
         Ok(rev)
     }
+    fn preview_continue(&mut self, engine: &Engine, edit: &Edit) -> Result<Rev, EngineError> {
+        let (g, created, created_input) = model_apply(engine, self.current(), edit)?;
+        let prev_created = self.prov.as_ref().and_then(|p| p.created);
+        let prev_created_input = self.prov.as_ref().and_then(|p| p.created_input);
+        self.discard();
+        if json_of(&g) == json_of(self.head()) {
+            return Ok(self.head_rev());
+        }
+        let created = prev_created
+            .filter(|&id| g.nodes.iter().any(|n| n.id == id))
+            .or_else(|| created.filter(|&id| g.nodes.iter().any(|n| n.id == id)));
+        let created_input = prev_created_input
+            .filter(|&id| g.inputs.iter().any(|s| s.id == id))
+            .or_else(|| created_input.filter(|&id| g.inputs.iter().any(|s| s.id == id)));
+        let rev = self.fresh();
+        self.prov = Some(Prov {
+            rev,
+            g,
+            key: None,
+            created,
+            created_input,
+        });
+        Ok(rev)
+    }
     fn cancel(&mut self) -> Option<Rev> {
         self.prov.as_ref()?;
         self.discard();
@@ -1339,7 +1364,13 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
                 4 => ("image.crop", deep(MAX_DEPTH - 3 + below(r, 2) as usize)),
                 _ => ("image.flip", json!({})),
             };
-            let v = if chance(r, 8) { 99 } else { 1 };
+            let v = if chance(r, 8) {
+                99
+            } else if op == "paint.actions" {
+                2
+            } else {
+                1
+            };
             let extra_inputs = match below(r, 6) {
                 0 => vec![PortRef::Input { id: InputId(1) }],
                 1 => vec![PortRef::Input { id: InputId(7) }],
@@ -1791,12 +1822,20 @@ fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
                 assert_eq!(a, b, "{ctx}: commit {e:?} {mode:?}");
                 format!("{a:?}")
             }
-            50..=64 => {
+            50..=57 => {
                 let e = random_edit(&mut r, m.head(), &mut sticky);
                 label = format!("preview:{}", edit_name(&e));
                 let a = s.preview(&engine, e.clone()).map_err(|e| kind(&e));
                 let b = m.preview(&engine, &e).map_err(|e| kind(&e));
                 assert_eq!(a, b, "{ctx}: preview {e:?}");
+                format!("{a:?}")
+            }
+            58..=64 => {
+                let e = random_edit(&mut r, m.current(), &mut sticky);
+                label = format!("preview_continue:{}", edit_name(&e));
+                let a = s.preview_continue(&engine, e.clone()).map_err(|e| kind(&e));
+                let b = m.preview_continue(&engine, &e).map_err(|e| kind(&e));
+                assert_eq!(a, b, "{ctx}: preview_continue {e:?}");
                 format!("{a:?}")
             }
             65..=69 => {
@@ -3107,7 +3146,8 @@ fn node_keys_are_equal_iff_the_canonical_nodes_are() {
     }
     let mut g = Graph::new_single();
     for (op, p, seed, _) in &nodes {
-        g.push_linear(op, 1, p.clone(), *seed).unwrap();
+        let v = engine.registry().current_version(op).unwrap();
+        g.push_linear(op, v, p.clone(), *seed).unwrap();
     }
     for (n, (_, _, _, enabled)) in g.nodes.iter_mut().zip(&nodes) {
         n.enabled = *enabled;
@@ -3728,4 +3768,197 @@ fn m21_backbone_unit_random_sequences_match_model() {
     assert!(ok_mv >= 20, "ok_mv={ok_mv}");
     assert!(rej_rm >= 5, "rej_rm={rej_rm}");
     assert!(rej_mv >= 5, "rej_mv={rej_mv}");
+}
+
+/// M23 段 3（E78・§23.5）：`EditSession::preview_continue_if` の厳密不変条件。
+/// - `created` / `created_input` 引き継ぎ（`prev.or(out)`）
+/// - `provisional.merge == None` 固定（別操作 `Merge` と誤合体しない）
+/// - `same_content(head)` で仮値消去＆`head_rev` 返却
+/// - `edit`／`check` 失敗時は前の仮値を無傷維持
+/// - `cancel_preview` 0 汚染取消・`commit_preview(Step)` 1 手 Undo
+#[test]
+fn preview_continue_if_invariants() {
+    let engine = Engine::new().unwrap();
+    let base = Graph::new_single();
+    let mut s = open(&base);
+    let head0 = s.head_rev();
+
+    // 1. AddInput → AddNode → AppendItems の連続 preview_continue_if で created / created_input 両方を引き継ぐ
+    let (r1, tag1) = s
+        .preview_continue_if(
+            &engine,
+            Edit::AddInput {
+                role: InputRole::Fixed {
+                    hash: Digest([9; 32]),
+                },
+                decode: DecodeOptions::default(),
+                reuse_existing: false,
+                promote_working_color_space: None,
+            },
+            |snap| Ok::<usize, EngineError>(snap.inputs().len()),
+        )
+        .unwrap();
+    assert_eq!(tag1, 2);
+    assert!(s.is_provisional());
+
+    let (r2, created_node) = s
+        .preview_continue_if(
+            &engine,
+            Edit::AddNode {
+                at: 0,
+                op: "paint.actions".into(),
+                v: 2,
+                params: json!({ "actions": [{ "k": 1 }] }),
+                seed: Some(11),
+                extra_inputs: Vec::new(),
+            },
+            |snap| Ok::<NodeId, EngineError>(snap.nodes().next().unwrap().id),
+        )
+        .unwrap();
+    assert_ne!(r2, r1);
+    assert!(s.snapshot(r1).is_some(), "前の仮値も recent から引けること");
+
+    // 2. check 失敗・不正 edit 失敗時は前の仮値 (r2) を 1 ビットも変えずに保持
+    let before_json = snap_json(s.current());
+    let err_check: Result<(Rev, ()), EngineError> = s.preview_continue_if(
+        &engine,
+        append(created_node.0, vec![json!({ "k": 2 })]),
+        |_| Err(EngineError::Limit("check 拒否".into())),
+    );
+    assert!(matches!(err_check, Err(EngineError::Limit(_))));
+    assert_eq!(s.rev(), r2);
+    assert_eq!(snap_json(s.current()), before_json);
+
+    let err_edit = s.preview_continue(&engine, append(999, vec![json!({ "k": 3 })]));
+    assert!(err_edit.is_err());
+    assert_eq!(s.rev(), r2);
+    assert_eq!(snap_json(s.current()), before_json);
+
+    // 3. 連続 AppendItems → commit_preview(Step) で created / created_input 両方返却・1 手 Undo
+    let r3 = s
+        .preview_continue(&engine, append(created_node.0, vec![json!({ "k": 2 })]))
+        .unwrap();
+    assert_ne!(r3, r2);
+    let committed = s.commit_preview(CommitMode::Step).unwrap();
+    assert_eq!(committed.rev, r3);
+    assert_eq!(committed.created, Some(created_node));
+    assert_eq!(committed.created_input, Some(InputId(1)));
+    assert!(!committed.merged && !committed.noop);
+    assert_eq!(s.history_len(), 2);
+    assert_eq!(s.undo(), Some(head0));
+    assert_eq!(snap_json(s.head()), json_of(&base));
+
+    // 4. preview_continue_if で head と同一内容に戻れば仮値が消えて head_rev が返る
+    let g_flip = chain(&[("image.flip", json!({ "axis": "horizontal" }))]);
+    let flip_id = g_flip.nodes[0].id.0;
+    let mut s2 = open(&g_flip);
+    let h2 = s2.head_rev();
+    let r_a = s2
+        .preview_continue(&engine, set_param(flip_id, "axis", json!("vertical")))
+        .unwrap();
+    assert!(s2.is_provisional());
+    assert_ne!(r_a, h2);
+    let r_back = s2
+        .preview_continue(&engine, set_param(flip_id, "axis", json!("horizontal")))
+        .unwrap();
+    assert_eq!(r_back, h2);
+    assert!(!s2.is_provisional());
+
+    // 5. provisional.merge は常に None 固定：先行 Merge 手があっても誤合体しない
+    let c1 = s2
+        .commit(
+            &engine,
+            set_param(flip_id, "axis", json!("vertical")),
+            CommitMode::Merge,
+        )
+        .unwrap();
+    assert!(!c1.noop);
+    let len_before = s2.history_len();
+    // preview で一度 merge key を付けた後に preview_continue すると merge = None へ落ちる
+    let _ = s2
+        .preview(&engine, set_param(flip_id, "axis", json!("horizontal")))
+        .unwrap();
+    let _ = s2
+        .preview_continue(&engine, set_param(flip_id, "axis", json!("both")))
+        .unwrap();
+    let c2 = s2.commit_preview(CommitMode::Merge).unwrap();
+    assert!(
+        !c2.merged,
+        "preview_continue_if の仮値は CommitMode::Merge でも先行手へ合体してはならない"
+    );
+    assert_eq!(s2.history_len(), len_before + 1);
+
+    // 6. cancel_preview で 0 汚染取消
+    let h_cur = s2.head_rev();
+    let h_json = snap_json(s2.head());
+    let _ = s2
+        .preview_continue(&engine, set_param(flip_id, "axis", json!("horizontal")))
+        .unwrap();
+    assert_eq!(s2.cancel_preview(), Some(h_cur));
+    assert!(!s2.is_provisional());
+    assert_eq!(snap_json(s2.head()), h_json);
+
+    // 7. 同一仮列内で作成後に削除・剪定された created / created_input は残留しないこと
+    let mut s3 = open(&g_flip);
+    let _ = s3
+        .preview_continue(
+            &engine,
+            Edit::AddInput {
+                role: InputRole::Fixed {
+                    hash: Digest([42; 32]),
+                },
+                decode: DecodeOptions::default(),
+                reuse_existing: false,
+                promote_working_color_space: None,
+            },
+        )
+        .unwrap();
+    let added_input = s3
+        .current()
+        .inputs()
+        .iter()
+        .find(|inp| inp.id != InputId(0))
+        .unwrap()
+        .id;
+    let (_, added_node) = s3
+        .preview_continue_if(
+            &engine,
+            Edit::AddNode {
+                at: 1,
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({ "axis": "vertical" }),
+                seed: Some(77),
+                extra_inputs: Vec::new(),
+            },
+            |snap| Ok::<NodeId, EngineError>(snap.nodes().last().unwrap().id),
+        )
+        .unwrap();
+    // 元の flip ノードの引数も変えて head と差分を保ったまま、仮作成したノードと入力を削除する
+    let _ = s3
+        .preview_continue(&engine, set_param(flip_id, "axis", json!("vertical")))
+        .unwrap();
+    let _ = s3
+        .preview_continue(&engine, Edit::RemoveNode { node: added_node })
+        .unwrap();
+    let _ = s3
+        .preview_continue(&engine, Edit::RemoveUnusedInputs {})
+        .unwrap();
+    assert!(
+        !s3.current()
+            .inputs()
+            .iter()
+            .any(|inp| inp.id == added_input),
+        "未使用入力が剪定されていること"
+    );
+    let c3 = s3.commit_preview(CommitMode::Step).unwrap();
+    assert!(!c3.noop);
+    assert_eq!(
+        c3.created, None,
+        "同一仮列内で削除されたノード ID は created に残留してはならない"
+    );
+    assert_eq!(
+        c3.created_input, None,
+        "同一仮列内で削除された入力 ID は created_input に残留してはならない"
+    );
 }

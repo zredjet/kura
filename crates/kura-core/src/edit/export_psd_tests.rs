@@ -24,7 +24,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use crate::edit::editor::audio::handles::HandleMode;
-use crate::edit::editor::layers::{ChainTarget, LayerMaskInit, LayerMode};
+use crate::edit::editor::layers::{ChainTarget, LayerMaskInit, LayerMode, PaintTarget};
 use crate::edit::editor::selection::{SelectionCombineMode, SelectionOp};
 use crate::edit::editor::view::ImageViewport;
 use crate::edit::editor::{
@@ -321,7 +321,7 @@ fn e75_core_editor_adjustment_baking_groups_clipping_p3_fixed_roundtrip() {
         s,
         vec![
             Step::Paint {
-                target_layer: Some(px_layer_id),
+                target: PaintTarget::Layer(px_layer_id),
                 actions: vec![pen_stroke_json([20, 180, 230, 220], &[(4, 4), (24, 18)])],
             },
             Step::SetLayerBlend {
@@ -527,7 +527,7 @@ fn e75_core_geometry_barrier_crop_and_mask_erase_roundtrip() {
     let _ = env.ok_step(
         s,
         vec![Step::Paint {
-            target_layer: Some(px_id),
+            target: PaintTarget::Layer(px_id),
             actions: vec![pen_stroke_json([255, 80, 40, 255], &[(2, 2), (16, 10)])],
         }],
     );
@@ -782,7 +782,7 @@ fn e75_core_library_export_layered_psd_mixed_and_has_layered_items() {
         s,
         vec![
             Step::Paint {
-                target_layer: Some(r_px.created[0]),
+                target: PaintTarget::Layer(r_px.created[0]),
                 actions: vec![pen_stroke_json([250, 50, 90, 220], &[(3, 3), (20, 16)])],
             },
             Step::AddAdjustmentLayer {
@@ -985,7 +985,7 @@ fn e75_core_c1a_concurrent_bulk_waits_cooperatively_without_false_limit() {
         s,
         vec![
             Step::Paint {
-                target_layer: Some(r_px.created[0]),
+                target: PaintTarget::Layer(r_px.created[0]),
                 actions: vec![pen_stroke_json([240, 80, 30, 230], &[(4, 4), (56, 40)])],
             },
             Step::AddAdjustmentLayer {
@@ -1224,7 +1224,7 @@ fn e75_core_c2_grouped_standalone_barriers_preserve_exact_pixels() {
     let _ = env.ok_step(
         s,
         vec![Step::Paint {
-            target_layer: Some(r_top.created[0]),
+            target: PaintTarget::Layer(r_top.created[0]),
             actions: vec![pen_stroke_json([20, 230, 120, 255], &[(1, 1), (3, 3)])],
         }],
     );
@@ -1546,11 +1546,11 @@ fn e75_core_m4_merge_undo_redo_offset_group_hidden_and_busy_recovery() {
         s,
         vec![
             Step::Paint {
-                target_layer: Some(r_p1.created[0]),
+                target: PaintTarget::Layer(r_p1.created[0]),
                 actions: vec![pen_stroke_json([220, 60, 40, 230], &[(2, 2), (16, 12)])],
             },
             Step::Paint {
-                target_layer: Some(r_p2.created[0]),
+                target: PaintTarget::Layer(r_p2.created[0]),
                 actions: vec![pen_stroke_json([40, 120, 240, 210], &[(8, 4), (24, 18)])],
             },
         ],
@@ -1575,7 +1575,7 @@ fn e75_core_m4_merge_undo_redo_offset_group_hidden_and_busy_recovery() {
     let _ = env.ok_step(
         s,
         vec![Step::Paint {
-            target_layer: Some(r_gchild.created[0]),
+            target: PaintTarget::Layer(r_gchild.created[0]),
             actions: vec![pen_stroke_json([245, 210, 30, 255], &[(4, 4), (12, 12)])],
         }],
     );
@@ -1610,7 +1610,7 @@ fn e75_core_m4_merge_undo_redo_offset_group_hidden_and_busy_recovery() {
         s,
         vec![
             Step::Paint {
-                target_layer: Some(r_clip.created[0]),
+                target: PaintTarget::Layer(r_clip.created[0]),
                 actions: vec![pen_stroke_json([200, 30, 220, 255], &[(6, 4), (20, 18)])],
             },
             Step::SetLayerClipped {
@@ -1651,7 +1651,7 @@ fn e75_core_m4_merge_undo_redo_offset_group_hidden_and_busy_recovery() {
     let _ = env.ok_step(
         s,
         vec![Step::Paint {
-            target_layer: Some(r_hid_child.created[0]),
+            target: PaintTarget::Layer(r_hid_child.created[0]),
             actions: vec![pen_stroke_json([10, 10, 10, 255], &[(0, 0), (30, 22)])],
         }],
     );

@@ -7,6 +7,7 @@ use kura_engine::geom::IPoint;
 use kura_engine::ops::image::resize::{ResizeFilter, ResizeParams};
 use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
 use kura_engine::session::Snapshot;
+use kura_engine::value::PixelFormat;
 use kura_engine::{Plan, Shape};
 
 use super::{ChainTarget, LayerInterpolation, LayerKind, LayerMode, LayerSummary, LayerTree};
@@ -60,7 +61,7 @@ pub(in crate::edit) struct ParsedLayer {
     /// 枝末尾の有効・排他 `image.resize` ノード ID と補間種別。
     pub(in crate::edit) resize_node: Option<NodeId>,
     pub(super) interpolation: Option<LayerInterpolation>,
-    /// 画素レイヤー枝末尾の有効・排他 `paint.actions` ノード ID。
+    /// 画素・画像レイヤー枝末尾の有効・排他 `paint.actions` ノード ID。
     pub(super) paint_node: Option<NodeId>,
     /// 枝の根にある固定素材（または追加主入力）スロット ID。
     pub(super) fixed_input: Option<InputId>,
@@ -84,7 +85,13 @@ pub(in crate::edit) struct ParsedChain {
 /// 文書全体の内部解析結果。
 #[derive(Debug, Clone)]
 pub(in crate::edit) struct ParsedTree {
+    /// 親背骨の真の根（`Input(0)`・展開済み `image.blank`・平坦化済み固定素材等）。`root_paint_node` とは厳密分離する。
     pub(in crate::edit) root_input: PortRef,
+    /// 真の根 `root_input` の直後に接続された単一入力 `paint.actions`（有効・無効を問わず吸収。M23 段 4）。
+    /// 背景の上に調整レイヤーや通過グループがあると `consumers >= 2` になるため排他条件は課さない。
+    pub(in crate::edit) root_paint_node: Option<NodeId>,
+    /// `root_paint_node` が有効（`enabled == true`）か。`root_paint_node` が `None` のときは `false`。
+    pub(in crate::edit) root_paint_enabled: bool,
     pub(in crate::edit) layers: Vec<ParsedLayer>,
     pub(super) by_id: BTreeMap<NodeId, usize>,
     pub(super) chains: BTreeMap<ChainTargetKey, ParsedChain>,
@@ -109,6 +116,17 @@ impl From<ChainTarget> for ChainTargetKey {
 }
 
 impl ParsedTree {
+    /// 背景の視覚的な実効出口ポート（`export_psd` 向け）：
+    /// `root_paint_node` が有効ならその出力、無効化または不在なら真の根 `root_input` を返す。
+    pub(in crate::edit) fn root_effective_entry(&self) -> PortRef {
+        if self.root_paint_enabled {
+            self.root_paint_node
+                .map_or(self.root_input, |id| PortRef::Node { id })
+        } else {
+            self.root_input
+        }
+    }
+
     pub(in crate::edit) fn layer(&self, id: NodeId) -> Option<&ParsedLayer> {
         self.by_id.get(&id).map(|&i| &self.layers[i])
     }
@@ -226,8 +244,16 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
         }
     }
 
-    // Root の起点（入力 0 連鎖をたどって着いた Input、または 0 入力ノード）を特定
+    // Root の真の起点（入力 0 連鎖をたどって着いた Input、または 0 入力ノード）と、
+    // その直後に接続された単一入力 `paint.actions`（有効・無効を問わず背景へ吸収）を特定。
+    // `ChainTarget::Root.entry` は有効・無効によらず常に `root_paint_node` 出口とし、無効化時の偽調整行化・MergeDown 破壊を防ぐ。
     let root_input = find_root_entry(&by_id, out_spec.from, g.nodes.len())?;
+    let (root_paint_node, root_paint_enabled) =
+        match detect_root_paint_node(&by_id, root_input, out_spec.from, g.nodes.len()) {
+            Some((id, enabled)) => (Some(id), enabled),
+            None => (None, false),
+        };
+    let root_chain_entry = root_paint_node.map_or(root_input, |id| PortRef::Node { id });
 
     let mut ctx = ParseCx {
         by_id: &by_id,
@@ -240,7 +266,7 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
     };
     ctx.parse_chain(
         ChainTarget::Root,
-        root_input,
+        root_chain_entry,
         out_spec.from,
         ChainExit::Output(output),
         None,
@@ -249,6 +275,8 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
 
     Some(ParsedTree {
         root_input,
+        root_paint_node,
+        root_paint_enabled,
         layers: ctx.layers,
         by_id: ctx.layer_index,
         chains: ctx.chains,
@@ -278,9 +306,10 @@ pub(crate) fn build_layer_tree(
         .layers
         .iter()
         .map(|l| {
-            // バウンディングボックス用の等倍寸法：画素／画像／分離グループは枝出力、その他は代表ノード出力
+            // バウンディングボックス用の等倍寸法および枝出力画素形式：画素／画像／分離グループは枝出力、その他は代表ノード出力
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
             let dims = port_exact_dims(plan, shapes, dim_port);
+            let format = port_pixel_format(plan, shapes, dim_port).and_then(pixel_format_name);
             LayerSummary {
                 id: l.id,
                 kind: l.kind,
@@ -298,6 +327,7 @@ pub(crate) fn build_layer_tree(
                 offset: l.offset,
                 width: dims.map(|(w, _)| w),
                 height: dims.map(|(_, h)| h),
+                format,
                 op_node: l.op_node,
                 op_name: l.op_name.clone(),
                 mask_node: l.mask_port.and_then(|p| match p {
@@ -314,11 +344,39 @@ pub(crate) fn build_layer_tree(
         })
         .collect();
 
+    let root_fmt = port_pixel_format(plan, shapes, parsed.root_input);
+    let root_has_alpha = root_fmt.is_some_and(PixelFormat::has_alpha);
+    let root_format = root_fmt.and_then(pixel_format_name);
+
     Some(LayerTree {
         root_input: parsed.root_input,
+        root_paint_node: parsed.root_paint_node,
+        root_has_alpha,
+        root_format,
         canvas,
         layers,
     })
+}
+
+fn port_pixel_format(
+    plan: &Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    port: PortRef,
+) -> Option<PixelFormat> {
+    let shape = match port {
+        PortRef::Node { id } => plan.node_shape(id),
+        PortRef::Input { id } => shapes.get(&id).copied(),
+    };
+    match shape {
+        Some(Shape::Image { fmt, .. } | Shape::Frames { fmt, .. }) => Some(fmt),
+        _ => None,
+    }
+}
+
+fn pixel_format_name(fmt: PixelFormat) -> Option<String> {
+    serde_json::to_value(fmt)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
 }
 
 fn port_exact_dims(
@@ -353,6 +411,37 @@ fn find_root_entry(
                 }
             }
         }
+    }
+    None
+}
+
+/// 真の根 `root_input` の直後に接続された単一入力 `paint.actions` を有効・無効を問わず検出する（M23 段 4）。
+/// 背景の上に調整レイヤーや通過グループがあると `consumers >= 2` になるため排他条件は課さず、
+/// 無効化時も独立調整行へ分裂させないため `(id, n.enabled)` を返す。
+fn detect_root_paint_node(
+    by_id: &BTreeMap<NodeId, &Node>,
+    root_input: PortRef,
+    exit: PortRef,
+    max_nodes: usize,
+) -> Option<(NodeId, bool)> {
+    let mut cur = exit;
+    let mut seen = BTreeSet::new();
+    for _ in 0..=max_nodes {
+        if cur == root_input {
+            return None;
+        }
+        let PortRef::Node { id } = cur else {
+            return None;
+        };
+        if !seen.insert(id) {
+            return None;
+        }
+        let n = by_id.get(&id)?;
+        let prev = *n.inputs.first()?;
+        if prev == root_input {
+            return (n.op == "paint.actions" && n.inputs.len() == 1).then_some((id, n.enabled));
+        }
+        cur = prev;
     }
     None
 }
@@ -869,11 +958,12 @@ impl<'a> ParseCx<'a> {
             };
         }
 
-        // 画像レイヤー（固定素材または追加主入力）
+        // 画像レイヤー（固定素材または追加主入力。M23 段 4 で非破壊描画 paint_node を保持）
         BranchInfo {
             kind: LayerKind::Image,
             resize_node,
             interpolation,
+            paint_node,
             fixed_input: input_root,
             ..BranchInfo::default()
         }

@@ -365,6 +365,55 @@ fn examples() -> Vec<(&'static str, bool, Graph, Vec<InputGen>)> {
                 seed: 31,
             }],
         ),
+        // `paint.actions` v2 の柔らかい筆・柔らかい消しゴム（純整数・M23 段 1）
+        (
+            "paint-actions-v2-soft-stroke",
+            true,
+            chain(&[(
+                "paint.actions",
+                2,
+                json!({
+                    "actions": [
+                        {
+                            "type": "softStroke",
+                            "tool": "brush",
+                            "color": { "rgba": [240, 100, 50, 255] },
+                            "blend": "multiply",
+                            "brush": { "shape": "circle", "size": 9, "hardness": 50, "spacing": 25 },
+                            "flow": 70,
+                            "opacity": 85,
+                            "frame": 0,
+                            "points": kura_engine::paint::FixedPointList(vec![
+                                kura_engine::geom::IPoint { x: 512, y: 512 },
+                                kura_engine::geom::IPoint { x: 5120, y: 3584 },
+                            ]).pack(),
+                        },
+                        {
+                            "type": "softStroke",
+                            "tool": "eraser",
+                            "color": null,
+                            "blend": "normal",
+                            "brush": { "shape": "square", "size": 5, "hardness": 100, "spacing": 30 },
+                            "flow": 100,
+                            "opacity": 60,
+                            "frame": 0,
+                            "points": kura_engine::paint::FixedPointList(vec![
+                                kura_engine::geom::IPoint { x: 2048, y: 1536 },
+                                kura_engine::geom::IPoint { x: 3584, y: 2048 },
+                            ]).pack(),
+                        },
+                    ]
+                }),
+                11,
+                true,
+            )]),
+            vec![InputGen::Noise {
+                w: 28,
+                h: 20,
+                fmt: PixelFormat::Rgba8,
+                seed: 32,
+            }],
+        ),
     ]
 }
 

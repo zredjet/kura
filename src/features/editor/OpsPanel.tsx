@@ -64,6 +64,7 @@ const NO_RESET_OPS: ReadonlySet<string> = new Set([
   'image.crop',
   'image.canvas',
   'image.resize',
+  'paint.actions',
   'audio.trim',
   'audio.set_loop',
 ]);

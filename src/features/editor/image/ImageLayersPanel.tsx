@@ -19,6 +19,7 @@ import { ClipArrowIcon } from '../../../components/icons/ClipArrowIcon';
 import { EyeIcon } from '../../../components/icons/EyeIcon';
 import { EyeOffIcon } from '../../../components/icons/EyeOffIcon';
 import { FolderIcon } from '../../../components/icons/FolderIcon';
+import { ImageIcon } from '../../../components/icons/ImageIcon';
 import { LockIcon } from '../../../components/icons/LockIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
@@ -68,7 +69,7 @@ import {
   useImageStore,
 } from './imageStore';
 import { LayerThumbnail } from './LayerThumbnail';
-import { findLayer } from './layerTransform';
+import { findLayer, isLayerDocument } from './layerTransform';
 import {
   BLEND_MODE_GROUPS,
   blendModeLabel,
@@ -1041,6 +1042,7 @@ export function ImageLayersPanel() {
   const selection = useImageStore((s) => s.selection);
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const selectedLayerIds = useImageStore((s) => s.selectedLayerIds);
+  const backgroundSelected = useImageStore((s) => s.backgroundSelected);
   const collapsedGroups = useImageStore((s) => s.collapsedLayerGroups);
   const floating = useImageStore((s) => s.floatingEditor);
 
@@ -1268,6 +1270,16 @@ export function ImageLayersPanel() {
   }, []);
 
   const canGroupMulti = selectedLayerIds.length >= 2 && canGroupLayers(layers, selectedLayerIds);
+  const showBackgroundRow = isLayerDocument(layers);
+  const rootPaintDisabled =
+    layers?.rootPaintNode !== null &&
+    layers?.rootPaintNode !== undefined &&
+    doc.nodes[layers.rootPaintNode]?.enabled === false;
+  const bgMeta = rootPaintDisabled
+    ? t.layers.backgroundPaintDisabledMeta
+    : layers?.rootHasAlpha
+      ? t.layers.backgroundMetaAlpha
+      : t.layers.backgroundMetaOpaque;
 
   return (
     <div className={styles.panelPane}>
@@ -1281,7 +1293,7 @@ export function ImageLayersPanel() {
         onStartRename={onStartRename}
       />
 
-      {rows.length === 0 ? (
+      {rows.length === 0 && !showBackgroundRow ? (
         <div className={styles.layerListEmpty}>
           <p className={styles.opsEmpty}>{t.layers.empty}</p>
         </div>
@@ -1314,6 +1326,41 @@ export function ImageLayersPanel() {
               />
             );
           })}
+          {showBackgroundRow && (
+            <li
+              className={`${styles.layerItem} ${styles.layerBgItem}`}
+              data-layer-background="true"
+              data-selected={selectedLayerId === null ? 'true' : undefined}
+            >
+              <div className={styles.layerRow}>
+                <span
+                  className={`${styles.layerThumb} ${styles.layerBgThumb}`}
+                  data-opaque={!layers?.rootHasAlpha ? 'true' : undefined}
+                  aria-hidden="true"
+                >
+                  <ImageIcon size={14} strokeWidth={1.9} />
+                </span>
+                <button
+                  type="button"
+                  className={styles.layerMainBtn}
+                  data-layer-background-btn=""
+                  aria-pressed={selectedLayerId === null}
+                  aria-label={t.layers.backgroundSelectLabel}
+                  onClick={() => selectLayer(null)}
+                >
+                  <span className={styles.layerBgNameRow}>
+                    <span className={styles.layerName}>{t.layers.backgroundName}</span>
+                    {!layers?.rootHasAlpha && (
+                      <span className={styles.layerBgTag} data-tone="warn">
+                        {t.layers.backgroundOpaqueTag}
+                      </span>
+                    )}
+                  </span>
+                  <span className={styles.layerMeta}>{bgMeta}</span>
+                </button>
+              </div>
+            </li>
+          )}
         </ol>
       )}
 
@@ -1332,7 +1379,11 @@ export function ImageLayersPanel() {
           type="button"
           className={styles.miniActionBtn}
           disabled={!open}
-          onClick={() => openAddImageLayerPicker(insertTargetAboveLayer(layers, selectedLayerId))}
+          onClick={() =>
+            openAddImageLayerPicker(
+              insertTargetAboveLayer(layers, selectedLayerId, backgroundSelected),
+            )
+          }
         >
           <PlusIcon size={11} strokeWidth={2.2} />
           <span>{t.layers.addImageBarBtn}</span>

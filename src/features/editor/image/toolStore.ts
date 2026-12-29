@@ -1,5 +1,6 @@
 /**
- * エディタの道具の設定（道具・選択道具の組記憶・筆・色・最近の 8 色。M12 決定 5・M21 段 5）。
+ * エディタの道具の設定（道具・左レール 7 組の直近記憶・筆・柔らかい筆・グラデーション・修正設定・色・最近の 8 色。
+ * M12 決定 5・M21 段 5・M22 段 5・M23 段 5）。
  *
  * 見た目の設定なので localStorage に置く（読めない・書けないときは既定のまま。ライブラリのデータは置かない）。
  * パレットの番号（スポイトで拾った `index`）は画像ごとに意味が違うので、localStorage には置かず（RGBA だけ）、エディタを
@@ -13,7 +14,13 @@ import type {
   EditSelectionCombineDto,
   EditSelectionConnectivityDto,
 } from '../../../ipc/edit';
-import type { BrushShape } from '../../../lib/paint';
+import {
+  type BrushShape,
+  type GradientKind,
+  type GradientStop,
+  SOFT_BLEND_MODES,
+  type SoftBlendMode,
+} from '../../../lib/paint';
 import type { Blend, PaintColor } from './stroke';
 
 /** 選択範囲の道具（M21 段 5）。 */
@@ -46,9 +53,92 @@ export const SELECTION_TOOL_GROUPS: Readonly<Record<SelectionToolGroup, readonly
     colorBrush: ['selectWand', 'selectColorRange', 'selectBrush'],
   };
 
+/** ブラシ組の道具（M23 段 5）。 */
+export type BrushGroupTool = 'softBrush' | 'pen';
+/** 塗り・グラデーション組の道具（M23 段 5）。 */
+export type PaintFillGroupTool = 'fill' | 'gradient';
+/** 修復・スタンプ組の道具（M23 段 5）。 */
+export type HealStampGroupTool = 'spotHeal' | 'healBrush' | 'cloneStamp';
+/** 修正ブラシ組の道具（M23 段 5）。 */
+export type RetouchGroupTool = 'smudge' | 'blur' | 'sharpen' | 'dodge' | 'burn' | 'sponge';
+/** 修復・スタンプ・修正の 9 道具。 */
+export type AnyRetouchTool = HealStampGroupTool | RetouchGroupTool;
+
+export const BRUSH_GROUP_TOOLS: readonly BrushGroupTool[] = ['softBrush', 'pen'];
+export const PAINT_FILL_GROUP_TOOLS: readonly PaintFillGroupTool[] = ['fill', 'gradient'];
+export const HEAL_STAMP_GROUP_TOOLS: readonly HealStampGroupTool[] = [
+  'spotHeal',
+  'healBrush',
+  'cloneStamp',
+];
+export const RETOUCH_TEXTURE_TOOLS: readonly RetouchGroupTool[] = ['smudge', 'blur', 'sharpen'];
+export const RETOUCH_TONE_TOOLS: readonly RetouchGroupTool[] = ['dodge', 'burn', 'sponge'];
+export const RETOUCH_GROUP_TOOLS: readonly RetouchGroupTool[] = [
+  ...RETOUCH_TEXTURE_TOOLS,
+  ...RETOUCH_TONE_TOOLS,
+];
+export const ALL_RETOUCH_TOOLS: readonly AnyRetouchTool[] = [
+  ...HEAL_STAMP_GROUP_TOOLS,
+  ...RETOUCH_GROUP_TOOLS,
+];
+
+/** 左ツールレールの全 7 組（選択 3 組＋M23 4 組）。 */
+export type ToolRailGroup = SelectionToolGroup | 'brush' | 'paintFill' | 'healStamp' | 'retouch';
+
+export const TOOL_RAIL_GROUPS: Readonly<Record<ToolRailGroup, readonly EditorTool[]>> = {
+  shape: SELECTION_TOOL_GROUPS.shape,
+  path: SELECTION_TOOL_GROUPS.path,
+  colorBrush: SELECTION_TOOL_GROUPS.colorBrush,
+  brush: BRUSH_GROUP_TOOLS,
+  paintFill: PAINT_FILL_GROUP_TOOLS,
+  healStamp: HEAL_STAMP_GROUP_TOOLS,
+  retouch: RETOUCH_GROUP_TOOLS,
+};
+
+/** 道具（切り抜きは段 5b。切り抜きの枠は開き直したら戻らないので、保存した設定からは戻さない）。 */
+export type EditorTool =
+  | 'move'
+  | 'hand'
+  | 'crop'
+  | SelectionTool
+  | BrushGroupTool
+  | 'eraser'
+  | PaintFillGroupTool
+  | HealStampGroupTool
+  | RetouchGroupTool
+  | 'eyedropper';
+
+export const EDITOR_TOOLS: readonly EditorTool[] = [
+  'move',
+  'hand',
+  'crop',
+  ...SELECTION_TOOLS,
+  ...BRUSH_GROUP_TOOLS,
+  'eraser',
+  ...PAINT_FILL_GROUP_TOOLS,
+  ...HEAL_STAMP_GROUP_TOOLS,
+  ...RETOUCH_GROUP_TOOLS,
+  'eyedropper',
+];
+
 /** 道具が選択道具か。 */
 export function isSelectionTool(tool: EditorTool): tool is SelectionTool {
   return (SELECTION_TOOLS as readonly string[]).includes(tool);
+}
+
+/** 道具が修復・スタンプ・修正ブラシの 9 道具か。 */
+export function isRetouchTool(tool: EditorTool): tool is AnyRetouchTool {
+  return (ALL_RETOUCH_TOOLS as readonly string[]).includes(tool);
+}
+
+/** `Indexed8` 画像で使えない道具（柔らかい筆・グラデーション・修復／修正 9 種）か。 */
+export function isIndexed8UnsupportedTool(tool: EditorTool): boolean {
+  return tool === 'softBrush' || tool === 'gradient' || isRetouchTool(tool);
+}
+
+/** 複数フレーム画像（`ValueKind::Frames`）で使えない道具（移動・選択 7 種・修復／修正 9 種）か。 */
+export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
+  return tool === 'move' || isSelectionTool(tool) || isRetouchTool(tool);
 }
 
 /** 選択道具が属する組（選択道具でなければ null）。 */
@@ -61,6 +151,17 @@ export function groupOfSelectionTool(tool: EditorTool): SelectionToolGroup | nul
   return null;
 }
 
+/** 道具が属する左ツールレールの組（単体ボタンなら null）。 */
+export function groupOfTool(tool: EditorTool): ToolRailGroup | null {
+  const sel = groupOfSelectionTool(tool);
+  if (sel) return sel;
+  if (tool === 'softBrush' || tool === 'pen') return 'brush';
+  if (tool === 'fill' || tool === 'gradient') return 'paintFill';
+  if (tool === 'spotHeal' || tool === 'healBrush' || tool === 'cloneStamp') return 'healStamp';
+  if ((RETOUCH_GROUP_TOOLS as readonly string[]).includes(tool)) return 'retouch';
+  return null;
+}
+
 /** 組の中の次の道具へ回す（⇧M・⇧L・⇧W）。 */
 export function nextToolInGroup(group: SelectionToolGroup, current: SelectionTool): SelectionTool {
   const list = SELECTION_TOOL_GROUPS[group];
@@ -68,20 +169,16 @@ export function nextToolInGroup(group: SelectionToolGroup, current: SelectionToo
   return list[(i + 1) % list.length] ?? list[0]!;
 }
 
-/** 道具（切り抜きは段 5b。切り抜きの枠は開き直したら戻らないので、保存した設定からは戻さない）。 */
-export type EditorTool =
-  'move' | 'hand' | 'crop' | SelectionTool | 'pen' | 'eraser' | 'fill' | 'eyedropper';
+/** 消しゴムのモード（柔らかい／ドット絵）。 */
+export type EraserMode = 'soft' | 'pixel';
+/** 覆い焼き・焼き込みの輝度帯域。 */
+export type ToneRange = 'shadows' | 'midtones' | 'highlights';
+/** スポンジのモード。 */
+export type SpongeMode = 'saturate' | 'desaturate';
 
-export const EDITOR_TOOLS: readonly EditorTool[] = [
-  'move',
-  'hand',
-  'crop',
-  ...SELECTION_TOOLS,
-  'pen',
-  'eraser',
-  'fill',
-  'eyedropper',
-];
+export const GRADIENT_KINDS: readonly GradientKind[] = ['linear', 'radial', 'angular'];
+export const TONE_RANGES: readonly ToneRange[] = ['shadows', 'midtones', 'highlights'];
+export const SPONGE_MODES: readonly SpongeMode[] = ['saturate', 'desaturate'];
 
 /** レイヤー拡大縮小の補間選択肢（M22 段 5）。 */
 export const LAYER_INTERPOLATIONS: readonly EditLayerInterpolationDto[] = [
@@ -103,16 +200,79 @@ export type SelectBrushMode = 'add' | 'subtract';
 
 /** 最近の色の数。 */
 export const RECENT_COLORS = 8;
-/** 筆の大きさの範囲（エンジンの `Brush.size`）。 */
+/** ドット絵ペン／選択筆の大きさの範囲（エンジンの `Brush.size`）。 */
 export const BRUSH_MIN = 1;
 export const BRUSH_MAX = 255;
+/** 柔らかい筆・修正ブラシの大きさの範囲（エンジンの `SoftBrush.size`）。 */
+export const SOFT_BRUSH_MIN = 1;
+export const SOFT_BRUSH_MAX = 512;
+export const SOFT_HARDNESS_MIN = 0;
+export const SOFT_HARDNESS_MAX = 100;
+export const SOFT_SPACING_MIN = 1;
+export const SOFT_SPACING_MAX = 500;
+export const SOFT_FLOW_MIN = 1;
+export const SOFT_FLOW_MAX = 100;
+export const SOFT_OPACITY_MIN = 1;
+export const SOFT_OPACITY_MAX = 100;
+export const SOFT_STABILIZER_MIN = 0;
+export const SOFT_STABILIZER_MAX = 100;
+export const GRADIENT_MIN_STOPS = 2;
+export const GRADIENT_MAX_STOPS = 32;
 
 const STORAGE_KEY = 'kura.editor.tools';
+
+/**
+ * M23 柔らかい筆・修正ブラシの適応サイズ刻み（docs/design.md §6・承認モック ImageBrushRetouch.html）：
+ * `1..10: ±1, 10..30: ±2, 30..100: ±5, 100..250: ±10, 250..512: ±25`（`1..=512` クランプ）。
+ */
+export function adaptiveBrushStep(size: number, dir: -1 | 1): number {
+  const s = clampInt(size, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX);
+  let step: number;
+  if (dir > 0) {
+    if (s < 10) step = 1;
+    else if (s < 30) step = 2;
+    else if (s < 100) step = 5;
+    else if (s < 250) step = 10;
+    else step = 25;
+  } else {
+    if (s <= 10) step = 1;
+    else if (s <= 30) step = 2;
+    else if (s <= 100) step = 5;
+    else if (s <= 250) step = 10;
+    else step = 25;
+  }
+  return clampInt(s + dir * step, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX);
+}
+
+/** M23 柔らかい筆・柔らかい消しゴム・修復／スタンプ・修正 6 種か（`[`/`]` 適応刻み・`⇧[`/`⇧]` 硬さ ±10%）。 */
+export function isM23SoftBrushTool(tool: EditorTool, eraserMode: EraserMode): boolean {
+  return (
+    tool === 'softBrush' || (tool === 'eraser' && eraserMode === 'soft') || isRetouchTool(tool)
+  );
+}
+
+/** ドット絵ペン・ドット消しゴム・筆で選ぶか（`[`/`]` ±1・`⇧[`/`⇧]` ±10）。 */
+export function isPixelBrushTool(tool: EditorTool, eraserMode: EraserMode): boolean {
+  return tool === 'pen' || (tool === 'eraser' && eraserMode === 'pixel') || tool === 'selectBrush';
+}
+
+/** 実寸ブラシ輪郭カーソルを出す道具か。 */
+export function isBrushCursorTool(tool: EditorTool, eraserMode: EraserMode): boolean {
+  return isM23SoftBrushTool(tool, eraserMode) || isPixelBrushTool(tool, eraserMode);
+}
 
 export interface SelectionGroupMemory {
   shape: 'selectRect' | 'selectEllipse';
   path: 'selectLasso' | 'selectPolygon';
   colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush';
+}
+
+/** M23 で新設した 4 組の直近記憶。 */
+export interface ToolGroupMemory {
+  brush: BrushGroupTool;
+  paintFill: PaintFillGroupTool;
+  healStamp: HealStampGroupTool;
+  retouch: RetouchGroupTool;
 }
 
 export interface ToolSettings {
@@ -128,8 +288,10 @@ export interface ToolSettings {
   contiguous: boolean;
   color: PaintColor;
   recent: PaintColor[];
-  /** 左ツールレールの各組で最後に選んだ選択道具。 */
+  /** 左ツールレールの選択 3 組で最後に選んだ道具。 */
   selectionGroups: SelectionGroupMemory;
+  /** 左ツールレールの M23 4 組で最後に選んだ道具。 */
+  toolGroups: ToolGroupMemory;
   /** 選択範囲の組み合わせモード（既定：新規選択）。 */
   selectionCombine: EditSelectionCombineDto;
   /** 図形・パス選択のアンチエイリアス。 */
@@ -154,10 +316,56 @@ export interface ToolSettings {
   transformAspectLock: boolean;
   /** 移動ツールの軸平行拡大縮小で使う既定の補間（自動／滑らか／最近傍）。 */
   transformInterpolation: EditLayerInterpolationDto;
+  /** 消しゴムの種類（柔らかい／ドット。`Indexed8` では自動でドット扱い）。 */
+  eraserMode: EraserMode;
+  /** 柔らかい筆・修正ブラシの形（円／四角）。 */
+  softShape: BrushShape;
+  /** 柔らかい筆・修正ブラシの大きさ（1〜512 px）。 */
+  softSize: number;
+  /** 柔らかい筆・修正ブラシの硬さ（0〜100%）。 */
+  softHardness: number;
+  /** 柔らかい筆・修正ブラシの間隔（1〜500%）。 */
+  softSpacing: number;
+  /** 柔らかい筆・柔らかい消しゴムの流量（1〜100%）。 */
+  softFlow: number;
+  /** 柔らかい筆・柔らかい消しゴムの不透明度（1〜100%）。 */
+  softOpacity: number;
+  /** Pulled String 手ぶれ補正のひも長（0〜100 px）。 */
+  softStabilizer: number;
+  /** 柔らかい筆の合成モード（整数 15 種）。 */
+  softBlend: SoftBlendMode;
+  /** グラデーションの種類（線形／円形／角度）。 */
+  gradientKind: GradientKind;
+  /** グラデーションのカラーストップ（2〜32 個、`pos: 0..=65535` 昇順）。 */
+  gradientStops: GradientStop[];
+  /** グラデーションの不透明度（1〜100%）。 */
+  gradientOpacity: number;
+  /** グラデーションの合成モード（整数 15 種）。 */
+  gradientBlend: SoftBlendMode;
+  /** グラデーションの 64×64 ブルーノイズディザ ON/OFF（既定 ON）。 */
+  gradientDither: boolean;
+  /** 指先・ぼかし・シャープの強さ（1〜100%）。 */
+  retouchStrength: number;
+  /** 覆い焼き・焼き込みの対象輝度帯域。 */
+  dodgeBurnRange: ToneRange;
+  /** 覆い焼き・焼き込みの露光量（1〜100%）。 */
+  dodgeBurnExposure: number;
+  /** スポンジのモード（彩度を上げる／下げる）。 */
+  spongeMode: SpongeMode;
+  /** スポンジの流量（1〜100%）。 */
+  spongeFlow: number;
+  /** コピースタンプの位置合わせ ON/OFF。 */
+  cloneAligned: boolean;
+  /** コピースタンプの流量（1〜100%）。 */
+  cloneFlow: number;
+  /** コピースタンプの合成モード（整数 15 種）。 */
+  cloneBlend: SoftBlendMode;
 }
 
 interface ToolState extends ToolSettings {
   setTool: (tool: EditorTool) => void;
+  /** 画像の種別（ドット絵判定・`Indexed8`）に応じてブラシ組の既定を切り替える。 */
+  applyDefaultBrushForImage: (pixelArt: boolean, format: string | null) => void;
   setShape: (shape: BrushShape) => void;
   setSize: (size: number) => void;
   stepSize: (delta: number) => void;
@@ -180,6 +388,30 @@ interface ToolState extends ToolSettings {
   stepSelectBrushSize: (delta: number) => void;
   setTransformAspectLock: (on: boolean) => void;
   setTransformInterpolation: (interpolation: EditLayerInterpolationDto) => void;
+  setEraserMode: (mode: EraserMode) => void;
+  setSoftShape: (shape: BrushShape) => void;
+  setSoftSize: (size: number) => void;
+  stepSoftSize: (dir: -1 | 1) => void;
+  setSoftHardness: (hardness: number) => void;
+  stepSoftHardness: (delta: number) => void;
+  setSoftSpacing: (spacing: number) => void;
+  setSoftFlow: (flow: number) => void;
+  setSoftOpacity: (opacity: number) => void;
+  setSoftStabilizer: (px: number) => void;
+  setSoftBlend: (blend: SoftBlendMode) => void;
+  setGradientKind: (kind: GradientKind) => void;
+  setGradientStops: (stops: readonly GradientStop[]) => void;
+  setGradientOpacity: (opacity: number) => void;
+  setGradientBlend: (blend: SoftBlendMode) => void;
+  setGradientDither: (on: boolean) => void;
+  setRetouchStrength: (strength: number) => void;
+  setDodgeBurnRange: (range: ToneRange) => void;
+  setDodgeBurnExposure: (exposure: number) => void;
+  setSpongeMode: (mode: SpongeMode) => void;
+  setSpongeFlow: (flow: number) => void;
+  setCloneAligned: (aligned: boolean) => void;
+  setCloneFlow: (flow: number) => void;
+  setCloneBlend: (blend: SoftBlendMode) => void;
   /** 描いた色を最近の色の先頭に置く（同じ色は 1 つ）。 */
   rememberColor: (color: PaintColor) => void;
   /** 色と最近の色からパレットの番号を捨てる（別の画像を開くとき）。 */
@@ -192,8 +424,24 @@ export const DEFAULT_SELECTION_GROUPS: SelectionGroupMemory = {
   colorBrush: 'selectWand',
 };
 
+export const DEFAULT_TOOL_GROUPS: ToolGroupMemory = {
+  brush: 'softBrush',
+  paintFill: 'fill',
+  healStamp: 'spotHeal',
+  retouch: 'smudge',
+};
+
+export function defaultGradientStops(
+  fg: readonly [number, number, number, number] = [0, 0, 0, 255],
+): GradientStop[] {
+  return [
+    { pos: 0, color: [fg[0], fg[1], fg[2], 255] },
+    { pos: 65_535, color: [fg[0], fg[1], fg[2], 0] },
+  ];
+}
+
 export const DEFAULT_TOOLS: ToolSettings = {
-  tool: 'pen',
+  tool: 'softBrush',
   shape: 'square',
   size: 1,
   pixelPerfect: false,
@@ -204,6 +452,7 @@ export const DEFAULT_TOOLS: ToolSettings = {
   color: { rgba: [0, 0, 0, 255], index: null },
   recent: [],
   selectionGroups: { ...DEFAULT_SELECTION_GROUPS },
+  toolGroups: { ...DEFAULT_TOOL_GROUPS },
   selectionCombine: 'replace',
   selectionAntialias: true,
   wandTolerance: 32,
@@ -216,6 +465,28 @@ export const DEFAULT_TOOLS: ToolSettings = {
   selectBrushSize: 24,
   transformAspectLock: true,
   transformInterpolation: 'auto',
+  eraserMode: 'soft',
+  softShape: 'circle',
+  softSize: 24,
+  softHardness: 80,
+  softSpacing: 15,
+  softFlow: 100,
+  softOpacity: 100,
+  softStabilizer: 0,
+  softBlend: 'normal',
+  gradientKind: 'linear',
+  gradientStops: defaultGradientStops(),
+  gradientOpacity: 100,
+  gradientBlend: 'normal',
+  gradientDither: true,
+  retouchStrength: 50,
+  dodgeBurnRange: 'midtones',
+  dodgeBurnExposure: 50,
+  spongeMode: 'saturate',
+  spongeFlow: 50,
+  cloneAligned: true,
+  cloneFlow: 100,
+  cloneBlend: 'normal',
 };
 
 function clampInt(v: number, lo: number, hi: number): number {
@@ -234,6 +505,23 @@ export function normalizeColor(value: unknown): PaintColor | null {
   const [r, g, b, a] = v.rgba.map(byte) as [number, number, number, number];
   const index = typeof v.index === 'number' ? clampInt(v.index, 0, 255) : null;
   return { rgba: [r, g, b, a], index };
+}
+
+/** グラデーションのストップ列を検証・整列する（2〜32 個、`pos: 0..=65535` 非減少順）。 */
+export function normalizeGradientStops(value: unknown): GradientStop[] {
+  if (!Array.isArray(value)) return defaultGradientStops();
+  const parsed: GradientStop[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as { pos?: unknown; color?: unknown };
+    if (typeof item.pos !== 'number' || !Number.isFinite(item.pos)) continue;
+    if (!Array.isArray(item.color) || item.color.length !== 4) continue;
+    const [r, g, b, a] = item.color.map(byte) as [number, number, number, number];
+    parsed.push({ pos: clampInt(item.pos, 0, 65_535), color: [r, g, b, a] });
+    if (parsed.length >= GRADIENT_MAX_STOPS) break;
+  }
+  if (parsed.length < GRADIENT_MIN_STOPS) return defaultGradientStops();
+  return parsed.sort((a, b) => a.pos - b.pos);
 }
 
 /** 同じ色か（RGBA と番号）。 */
@@ -277,8 +565,31 @@ function parseSelectionGroups(raw: unknown): SelectionGroupMemory {
   };
 }
 
-/** 組記憶を `tool` に合わせて更新する。 */
-function rememberGroupTool(groups: SelectionGroupMemory, tool: EditorTool): SelectionGroupMemory {
+function parseToolGroups(raw: unknown): ToolGroupMemory {
+  const d = DEFAULT_TOOL_GROUPS;
+  if (!raw || typeof raw !== 'object') return { ...d };
+  const r = raw as Partial<Record<keyof ToolGroupMemory, unknown>>;
+  return {
+    brush: BRUSH_GROUP_TOOLS.includes(r.brush as BrushGroupTool)
+      ? (r.brush as BrushGroupTool)
+      : d.brush,
+    paintFill: PAINT_FILL_GROUP_TOOLS.includes(r.paintFill as PaintFillGroupTool)
+      ? (r.paintFill as PaintFillGroupTool)
+      : d.paintFill,
+    healStamp: HEAL_STAMP_GROUP_TOOLS.includes(r.healStamp as HealStampGroupTool)
+      ? (r.healStamp as HealStampGroupTool)
+      : d.healStamp,
+    retouch: RETOUCH_GROUP_TOOLS.includes(r.retouch as RetouchGroupTool)
+      ? (r.retouch as RetouchGroupTool)
+      : d.retouch,
+  };
+}
+
+/** 選択 3 組の記憶を `tool` に合わせて更新する。 */
+function rememberSelectionGroupTool(
+  groups: SelectionGroupMemory,
+  tool: EditorTool,
+): SelectionGroupMemory {
   if (tool === 'selectRect' || tool === 'selectEllipse') {
     return groups.shape === tool ? groups : { ...groups, shape: tool };
   }
@@ -289,6 +600,28 @@ function rememberGroupTool(groups: SelectionGroupMemory, tool: EditorTool): Sele
     return groups.colorBrush === tool ? groups : { ...groups, colorBrush: tool };
   }
   return groups;
+}
+
+/** M23 4 組の記憶を `tool` に合わせて更新する。 */
+function rememberToolGroup(groups: ToolGroupMemory, tool: EditorTool): ToolGroupMemory {
+  if (tool === 'softBrush' || tool === 'pen') {
+    return groups.brush === tool ? groups : { ...groups, brush: tool };
+  }
+  if (tool === 'fill' || tool === 'gradient') {
+    return groups.paintFill === tool ? groups : { ...groups, paintFill: tool };
+  }
+  if (tool === 'spotHeal' || tool === 'healBrush' || tool === 'cloneStamp') {
+    return groups.healStamp === tool ? groups : { ...groups, healStamp: tool };
+  }
+  if ((RETOUCH_GROUP_TOOLS as readonly string[]).includes(tool)) {
+    const rt = tool as RetouchGroupTool;
+    return groups.retouch === rt ? groups : { ...groups, retouch: rt };
+  }
+  return groups;
+}
+
+function isSoftBlendMode(v: unknown): v is SoftBlendMode {
+  return SOFT_BLEND_MODES.includes(v as SoftBlendMode);
 }
 
 /** 保存した設定を読む（項目ごとに確かめ、だめなものは既定）。 */
@@ -307,7 +640,8 @@ export function parseSettings(text: string | null): ToolSettings {
     EDITOR_TOOLS.includes(r.tool as EditorTool) && r.tool !== 'crop'
       ? (r.tool as EditorTool)
       : d.tool;
-  const selectionGroups = rememberGroupTool(parseSelectionGroups(r.selectionGroups), tool);
+  const selectionGroups = rememberSelectionGroupTool(parseSelectionGroups(r.selectionGroups), tool);
+  const toolGroups = rememberToolGroup(parseToolGroups(r.toolGroups), tool);
   return {
     tool,
     shape: r.shape === 'circle' || r.shape === 'square' ? r.shape : d.shape,
@@ -326,6 +660,7 @@ export function parseSettings(text: string | null): ToolSettings {
         ).slice(0, RECENT_COLORS)
       : d.recent,
     selectionGroups,
+    toolGroups,
     selectionCombine: SELECTION_COMBINE_MODES.includes(
       r.selectionCombine as EditSelectionCombineDto,
     )
@@ -367,6 +702,62 @@ export function parseSettings(text: string | null): ToolSettings {
     )
       ? (r.transformInterpolation as EditLayerInterpolationDto)
       : d.transformInterpolation,
+    eraserMode: r.eraserMode === 'soft' || r.eraserMode === 'pixel' ? r.eraserMode : d.eraserMode,
+    softShape: r.softShape === 'circle' || r.softShape === 'square' ? r.softShape : d.softShape,
+    softSize:
+      typeof r.softSize === 'number'
+        ? clampInt(r.softSize, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX)
+        : d.softSize,
+    softHardness:
+      typeof r.softHardness === 'number'
+        ? clampInt(r.softHardness, SOFT_HARDNESS_MIN, SOFT_HARDNESS_MAX)
+        : d.softHardness,
+    softSpacing:
+      typeof r.softSpacing === 'number'
+        ? clampInt(r.softSpacing, SOFT_SPACING_MIN, SOFT_SPACING_MAX)
+        : d.softSpacing,
+    softFlow:
+      typeof r.softFlow === 'number'
+        ? clampInt(r.softFlow, SOFT_FLOW_MIN, SOFT_FLOW_MAX)
+        : d.softFlow,
+    softOpacity:
+      typeof r.softOpacity === 'number'
+        ? clampInt(r.softOpacity, SOFT_OPACITY_MIN, SOFT_OPACITY_MAX)
+        : d.softOpacity,
+    softStabilizer:
+      typeof r.softStabilizer === 'number'
+        ? clampInt(r.softStabilizer, SOFT_STABILIZER_MIN, SOFT_STABILIZER_MAX)
+        : d.softStabilizer,
+    softBlend: isSoftBlendMode(r.softBlend) ? r.softBlend : d.softBlend,
+    gradientKind: GRADIENT_KINDS.includes(r.gradientKind as GradientKind)
+      ? (r.gradientKind as GradientKind)
+      : d.gradientKind,
+    gradientStops:
+      r.gradientStops !== undefined ? normalizeGradientStops(r.gradientStops) : d.gradientStops,
+    gradientOpacity:
+      typeof r.gradientOpacity === 'number'
+        ? clampInt(r.gradientOpacity, SOFT_OPACITY_MIN, SOFT_OPACITY_MAX)
+        : d.gradientOpacity,
+    gradientBlend: isSoftBlendMode(r.gradientBlend) ? r.gradientBlend : d.gradientBlend,
+    gradientDither: typeof r.gradientDither === 'boolean' ? r.gradientDither : d.gradientDither,
+    retouchStrength:
+      typeof r.retouchStrength === 'number'
+        ? clampInt(r.retouchStrength, 1, 100)
+        : d.retouchStrength,
+    dodgeBurnRange: TONE_RANGES.includes(r.dodgeBurnRange as ToneRange)
+      ? (r.dodgeBurnRange as ToneRange)
+      : d.dodgeBurnRange,
+    dodgeBurnExposure:
+      typeof r.dodgeBurnExposure === 'number'
+        ? clampInt(r.dodgeBurnExposure, 1, 100)
+        : d.dodgeBurnExposure,
+    spongeMode: SPONGE_MODES.includes(r.spongeMode as SpongeMode)
+      ? (r.spongeMode as SpongeMode)
+      : d.spongeMode,
+    spongeFlow: typeof r.spongeFlow === 'number' ? clampInt(r.spongeFlow, 1, 100) : d.spongeFlow,
+    cloneAligned: typeof r.cloneAligned === 'boolean' ? r.cloneAligned : d.cloneAligned,
+    cloneFlow: typeof r.cloneFlow === 'number' ? clampInt(r.cloneFlow, 1, 100) : d.cloneFlow,
+    cloneBlend: isSoftBlendMode(r.cloneBlend) ? r.cloneBlend : d.cloneBlend,
   };
 }
 
@@ -393,6 +784,7 @@ function save(s: ToolSettings): void {
       color: withoutIndex(s.color),
       recent: recentWithoutIndex(s.recent),
       selectionGroups: { ...s.selectionGroups },
+      toolGroups: { ...s.toolGroups },
       selectionCombine: s.selectionCombine,
       selectionAntialias: s.selectionAntialias,
       wandTolerance: s.wandTolerance,
@@ -405,6 +797,31 @@ function save(s: ToolSettings): void {
       selectBrushSize: s.selectBrushSize,
       transformAspectLock: s.transformAspectLock,
       transformInterpolation: s.transformInterpolation,
+      eraserMode: s.eraserMode,
+      softShape: s.softShape,
+      softSize: s.softSize,
+      softHardness: s.softHardness,
+      softSpacing: s.softSpacing,
+      softFlow: s.softFlow,
+      softOpacity: s.softOpacity,
+      softStabilizer: s.softStabilizer,
+      softBlend: s.softBlend,
+      gradientKind: s.gradientKind,
+      gradientStops: s.gradientStops.map((st) => ({
+        pos: st.pos,
+        color: [st.color[0], st.color[1], st.color[2], st.color[3]],
+      })),
+      gradientOpacity: s.gradientOpacity,
+      gradientBlend: s.gradientBlend,
+      gradientDither: s.gradientDither,
+      retouchStrength: s.retouchStrength,
+      dodgeBurnRange: s.dodgeBurnRange,
+      dodgeBurnExposure: s.dodgeBurnExposure,
+      spongeMode: s.spongeMode,
+      spongeFlow: s.spongeFlow,
+      cloneAligned: s.cloneAligned,
+      cloneFlow: s.cloneFlow,
+      cloneBlend: s.cloneBlend,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
   } catch {
@@ -422,8 +839,26 @@ export const useToolStore = create<ToolState>((set, get) => {
     setTool: (tool) =>
       update({
         tool,
-        selectionGroups: rememberGroupTool(get().selectionGroups, tool),
+        selectionGroups: rememberSelectionGroupTool(get().selectionGroups, tool),
+        toolGroups: rememberToolGroup(get().toolGroups, tool),
       }),
+    applyDefaultBrushForImage: (pixelArt, format) => {
+      const indexed = format === 'indexed8';
+      const defaultBrush: BrushGroupTool = pixelArt || indexed ? 'pen' : 'softBrush';
+      const cur = get();
+      const nextToolGroups: ToolGroupMemory = {
+        ...cur.toolGroups,
+        brush: defaultBrush,
+        ...(indexed && cur.toolGroups.paintFill === 'gradient' ? { paintFill: 'fill' } : {}),
+      };
+      let nextTool = cur.tool;
+      if (indexed && isIndexed8UnsupportedTool(cur.tool)) {
+        nextTool = 'pen';
+      } else if (cur.tool === 'softBrush' || cur.tool === 'pen') {
+        nextTool = defaultBrush;
+      }
+      update({ tool: nextTool, toolGroups: nextToolGroups });
+    },
     setShape: (shape) => update({ shape }),
     setSize: (size) => update({ size: clampInt(size, BRUSH_MIN, BRUSH_MAX) }),
     stepSize: (delta) => update({ size: clampInt(get().size + delta, BRUSH_MIN, BRUSH_MAX) }),
@@ -450,6 +885,44 @@ export const useToolStore = create<ToolState>((set, get) => {
       update({ selectBrushSize: clampInt(get().selectBrushSize + delta, BRUSH_MIN, BRUSH_MAX) }),
     setTransformAspectLock: (transformAspectLock) => update({ transformAspectLock }),
     setTransformInterpolation: (transformInterpolation) => update({ transformInterpolation }),
+    setEraserMode: (eraserMode) => update({ eraserMode }),
+    setSoftShape: (softShape) => update({ softShape }),
+    setSoftSize: (softSize) =>
+      update({ softSize: clampInt(softSize, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX) }),
+    stepSoftSize: (dir) => update({ softSize: adaptiveBrushStep(get().softSize, dir) }),
+    setSoftHardness: (softHardness) =>
+      update({ softHardness: clampInt(softHardness, SOFT_HARDNESS_MIN, SOFT_HARDNESS_MAX) }),
+    stepSoftHardness: (delta) =>
+      update({
+        softHardness: clampInt(get().softHardness + delta, SOFT_HARDNESS_MIN, SOFT_HARDNESS_MAX),
+      }),
+    setSoftSpacing: (softSpacing) =>
+      update({ softSpacing: clampInt(softSpacing, SOFT_SPACING_MIN, SOFT_SPACING_MAX) }),
+    setSoftFlow: (softFlow) =>
+      update({ softFlow: clampInt(softFlow, SOFT_FLOW_MIN, SOFT_FLOW_MAX) }),
+    setSoftOpacity: (softOpacity) =>
+      update({ softOpacity: clampInt(softOpacity, SOFT_OPACITY_MIN, SOFT_OPACITY_MAX) }),
+    setSoftStabilizer: (softStabilizer) =>
+      update({
+        softStabilizer: clampInt(softStabilizer, SOFT_STABILIZER_MIN, SOFT_STABILIZER_MAX),
+      }),
+    setSoftBlend: (softBlend) => update({ softBlend }),
+    setGradientKind: (gradientKind) => update({ gradientKind }),
+    setGradientStops: (stops) => update({ gradientStops: normalizeGradientStops(stops) }),
+    setGradientOpacity: (gradientOpacity) =>
+      update({ gradientOpacity: clampInt(gradientOpacity, SOFT_OPACITY_MIN, SOFT_OPACITY_MAX) }),
+    setGradientBlend: (gradientBlend) => update({ gradientBlend }),
+    setGradientDither: (gradientDither) => update({ gradientDither }),
+    setRetouchStrength: (retouchStrength) =>
+      update({ retouchStrength: clampInt(retouchStrength, 1, 100) }),
+    setDodgeBurnRange: (dodgeBurnRange) => update({ dodgeBurnRange }),
+    setDodgeBurnExposure: (dodgeBurnExposure) =>
+      update({ dodgeBurnExposure: clampInt(dodgeBurnExposure, 1, 100) }),
+    setSpongeMode: (spongeMode) => update({ spongeMode }),
+    setSpongeFlow: (spongeFlow) => update({ spongeFlow: clampInt(spongeFlow, 1, 100) }),
+    setCloneAligned: (cloneAligned) => update({ cloneAligned }),
+    setCloneFlow: (cloneFlow) => update({ cloneFlow: clampInt(cloneFlow, 1, 100) }),
+    setCloneBlend: (cloneBlend) => update({ cloneBlend }),
     rememberColor: (color) => update({ recent: pushRecent(get().recent, color) }),
     forgetPaletteIndexes: () => {
       const { color, recent } = get();
