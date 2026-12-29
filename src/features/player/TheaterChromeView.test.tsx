@@ -133,6 +133,7 @@ const QUEUE: Queue = {
   groups: [],
   groupIndex: [],
   seed: '1a2b3c4d',
+  granularity: 'file',
   startIndex: 0,
   startPositionMs: 0,
   totalMs: 16_000,

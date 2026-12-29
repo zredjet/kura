@@ -13,3 +13,6 @@ src/ipc/bindings.ts
 src/styles/tokens.css
 # 第三者のクレートの写し（手を入れない。third_party/*/KURA.md）
 third_party/
+# ファズ（cargo-fuzz）とローカル作業用メモ
+fuzz/
+*.local

@@ -1,8 +1,10 @@
-# CI（ADR-142・ADR-209・ADR-211・ADR-212・ADR-214）。
-# - push・PR では最低限だけ（ubuntu の 1 本）：整形、ゴールデンの追記だけの検査、エンジンの依存に SIMD の feature がないこと、
-#   kura-engine・kura-core・vorbis-tables の clippy（kura-core がテストを含めて Linux でもビルドできること）、
-#   ターゲットをまたいで同じ値になるはずのゴールデン（整数の操作・解析、コーデックの書くバイト列（Ogg Vorbis を含む）、
-#   3D の描画、作り直しの見本集）。ほかのテストは手元の /verify が回す。
+# CI（ADR-142・ADR-209・ADR-211・ADR-212・ADR-214・ADR-276）。
+# - push・PR では ubuntu の 2 本を並列で回す：
+#   - 最低限（Rust）：整形、ゴールデンの追記だけの検査、エンジンの依存に SIMD の feature がないこと、
+#     kura-engine が specta なしでもビルドできること、kura-engine・kura-core・vorbis-tables の clippy（kura-core がテストを含めて Linux でもビルドできること）、
+#     ターゲットをまたいで同じ値になるはずのゴールデン（整数の操作・解析、コーデックの書くバイト列（Ogg Vorbis を含む）、
+#     3D の描画、作り直しの見本集）。ほかのテストは手元の /verify が回す。
+#   - フロント：整形・lint・型チェック・テスト・vite build（licenses:check は about.toml が macOS 専用のため /verify で確認）。
 # - 全部のテストは手で起こすときだけ（Actions の「Run workflow」か `gh workflow run ci.yml --ref <ブランチ>`）：ubuntu で
 #   kura-engine・kura-core・vorbis-tables、macOS で Swift ヘルパーを含むクレートと、ffmpeg の段の実物のテスト（Homebrew の ffmpeg）。
 #   Linux・macOS とも、同じ分け方の 4 つの段に分けて並べて回す（ADR-212・ADR-214）。
@@ -30,12 +32,11 @@ env:
   CARGO_TERM_COLOR: always
   # 全部のテストの 1 段目（Linux・macOS とも）で回す kura-engine の suite のモジュール（`<ファイル名>::`）。2 段目は同じものを
   # `--skip` して残りを回す。libtest の絞り込みと `--skip` は同じ「名前に含む」で決まるので、2 つの段はちょうど裏表になり、
-  # 漏れも重なりもない（新しいモジュールは 2 段目に入る。`view::` は `preview::` にも含まれる）。手元で CI の macOS と同じ
-  # 3 スレッドで測ると、この 6 つで 141 秒、残りの 46 で 99 秒。CI では 2 段目が重く出る（audio_props を入れる前の 5 つで
-  # macOS 268 秒・残り 353 秒）ので、手元の比より 1 段目を重くしてある（2026-11-22。ADR-212・ADR-214）。偏ったら
-  # CI の段の時間を見て入れ替える
+  # 漏れも重なりもない（新しいモジュールは 2 段目に入る）。
+  # opt-level=2（ADR-275）後の手元 3 スレッド再計測で、5 トークンの部分一致の重なりなし（93 件 / 588 件・50.9% / 49.1%）に
+  # 再配分した（2026-12-29。ADR-212・ADR-214・ADR-276）。偏ったら CI の段の時間を見て入れ替える
   SUITE_HEAVY: >-
-    encode_stream:: decode_stream:: audio_region:: view:: preview:: audio_props::
+    fuzz_smoke:: audio_props:: audio_region:: encode_stream:: cache::
 
 jobs:
   minimal:
@@ -59,11 +60,38 @@ jobs:
         run: scripts/check-goldens-append-only.sh "${{ github.event.pull_request.base.sha || github.event.before }}"
       - name: エンジンの依存に SIMD の feature がない
         run: scripts/check-engine-features.sh
+      - name: kura-engine が specta なしでもビルドできる
+        run: cargo check -p kura-engine --no-default-features --all-targets
       - run: cargo clippy -p kura-engine -p kura-core -p vorbis-tables --all-targets -- -D warnings
       - name: ターゲットをまたぐゴールデン
         run: >-
           cargo test -p kura-engine
           --test golden --test codec_golden --test analysis_golden --test model_golden --test replay
+
+  frontend:
+    name: フロント（整形・lint・型・テスト・ビルド。ubuntu）
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # テストが止まったときに 6 時間の既定まで待たない
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '12.18.0'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run format:check
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+      - run: pnpm test
+      # pnpm run build は typecheck を再実行するため vite build を直接呼ぶ。
+      # pnpm run licenses:check は about.toml が aarch64-apple-darwin 専用のため Linux では回さず、
+      # macOS の /verify で確認する（scripts/third-party-licenses.test.mjs は pnpm test 内で実行される）
+      - run: pnpm exec vite build
 
   linux:
     name: 全部（Linux ${{ matrix.part }}）
@@ -112,6 +140,9 @@ jobs:
       - name: エンジンの依存に SIMD の feature がない
         if: matrix.key == 'rest'
         run: scripts/check-engine-features.sh
+      - name: kura-engine が specta なしでもビルドできる
+        if: matrix.key == 'rest'
+        run: cargo check -p kura-engine --no-default-features --all-targets
       - name: エンジンの結合テスト（重いもの）
         if: matrix.key == 'suite-heavy'
         run: |
@@ -140,7 +171,7 @@ jobs:
           done < <(sed -n 's|^path = "tests/\(.*\)\.rs"$|\1|p' crates/kura-engine/Cargo.toml)
           cargo test -p vorbis-tables
           cargo test -p kura-engine --lib "${tests[@]}"
-          cargo test -p kura-engine --doc
+          # kura-engine に doctest がない（0 件）ので --doc は回さない
 
   measure:
     name: 測り（Linux x86_64）

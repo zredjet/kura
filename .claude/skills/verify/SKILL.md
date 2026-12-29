@@ -3,18 +3,31 @@ name: verify
 description: Rust とフロントの整形・lint・型チェック・テストをまとめて実行し、結果を要約する。作業の完了前、コミット前、「チェックして」と頼まれたときに使う。
 ---
 
-次の順に実行し、失敗したら直してから次へ進む。直せない失敗は原因と対処案を報告する。
+用途に応じて 2 段階で使い分ける。失敗したら直してから次へ進む。直せない失敗は原因と対処案を報告する。
 
-1. `cargo fmt --all -- --check`（失敗したら `cargo fmt --all` を実行して再確認）
-2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo test --workspace`
-4. `pnpm run format:check`（失敗したら `pnpm run format`）
-5. `pnpm run lint`
-6. `pnpm run typecheck`
-7. `pnpm test`
-8. `pnpm run licenses:check`（失敗したら `pnpm run licenses` で `THIRD_PARTY_LICENSES.md` を作り直す。cargo-about がなければ `cargo install --locked cargo-about`）
+## 1. 開発中の軽量確認（Quick Dev Check）
 
-macOS 以外の環境で `kura-mac` や `src-tauri` がビルドできない場合は、`cargo test -p kura-core` と `cargo test -p kura-devtools` だけ実行し、その旨を明記する。
+編集中のフィードバック用。変更した範囲に絞って素早く回す。
+
+- Rust: 変更したクレート限定の `cargo check -p <crate>` / `cargo test -p <crate>`
+- Front: `pnpm run typecheck`（インクリメンタル約 1 秒）と変更関連の `pnpm exec vitest run <file>`
+
+## 2. コミット・PR 前のフル確認（Full `/verify` — 必須）
+
+**Track A (Rust)** と **Track B (Frontend)** を並列で実行する（ツールの並列呼び出し、またはシェルのバックグラウンド実行＋`wait`）。実行前に `BEFORE=$(git hash-object src/ipc/bindings.ts)` で現在の内容を記録しておく。
+
+- **Track A (Rust)**:
+  - `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+  - `cargo fmt` が失敗したら `cargo fmt --all` を実行して再確認する。
+  - macOS 以外の環境で `kura-mac` や `src-tauri` がビルドできない場合は、`kura-engine`・`kura-core`・`vorbis-tables` のテストに切り替え、その旨を明記する。
+- **Track B (Frontend)**:
+  - `pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm test && pnpm run licenses:check`
+  - `format:check` が失敗したら `pnpm run format`、`licenses:check` は macOS 専用（`about.toml`）のため非 macOS では省略する。失敗時は `pnpm run licenses` で `THIRD_PARTY_LICENSES.md` を作り直す（`cargo-about` がなければ `cargo install --locked cargo-about`）。
+  - 各コマンドは互いに独立なので、必要に応じ Track B 内でも並列化してよい。
+
+**合流後ガード（必須）**: 両トラック終了後に `AFTER=$(git hash-object src/ipc/bindings.ts)` を取り、`[ "$BEFORE" != "$AFTER" ]` の場合のみ `pnpm run typecheck && pnpm test` を再実行して鮮度を保証する（`export_bindings()` は同じディレクトリの一時ファイルからの `rename` で原子的に置き換えるので、並列実行中でも途中までの内容は読まれない）。
+
+任意メンテ: ローカルの `target/` 肥大化を防ぐため、ときどき `cargo sweep --time 7` で古い成果物を掃除してよい。
 
 最後に次の形で 5 行以内に報告する：
 
