@@ -912,7 +912,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
         ] {
             let budget = MemoryBudget::new(total_budget);
             budget.set_reserved(reserved).unwrap();
-            // エディタ実運用（kura-core/src/edit/editor/mod.rs:2239）と同じ：
+            // エディタ実運用（kura-core/src/edit/editor/open.rs の finish_open）と同じ：
             // 入力（主入力＋固定素材）を register_external し、CacheLease::open(&budget, &mut cache, reserved) で開く
             let mut cache = NodeCache::new(0);
             let mut ext = cache.register_external(&photo);
