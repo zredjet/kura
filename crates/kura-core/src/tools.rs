@@ -251,18 +251,321 @@ pub enum StreamEnd {
     Stopped,
     /// `stall` のあいだ何も出力しなかったので止めた。
     Stalled,
+    /// プロセスが終わったあとも、グループの外の子孫がパイプを開いたまま残ったので見捨てて戻った。
+    Lingering,
+}
+
+/// `run_streaming`・`terminate_group` で SIGTERM のあと SIGKILL まで待つ時間（docs/architecture.md §5）。
+const STREAM_TERM_GRACE: Duration = Duration::from_secs(5);
+/// `run_streaming` で親プロセスが終わったあともパイプを開いたままの子孫が残っているときに、SIGKILL まで待つ時間。
+const STREAM_EXIT_GRACE: Duration = Duration::from_secs(2);
+/// `run_streaming`・`terminate_group` で SIGKILL のあとパイプの閉じを待つ上限（または SIGKILL 起動失敗時の再試行上限）。
+const STREAM_LINGER_GRACE: Duration = Duration::from_secs(2);
+/// `run_streaming` の行の受け渡しの列の容量（読み手が先に進みすぎるのを抑える）。
+const STREAM_QUEUE: usize = 256;
+/// `terminate_group` で親の終了を確認する間隔。
+const GROUP_POLL_TICK: Duration = Duration::from_millis(50);
+/// 親未回収のまま送った 1 回目の SIGKILL の瞬間に `fork()` 中だった子孫が取りこぼされた場合、
+/// 親を回収する前にもう 1 回だけ SIGKILL を送るまでの待機時間。
+const REKILL_INTERVAL: Duration = Duration::from_millis(150);
+/// 親プロセス終了後にパイプから読み切る最大バイト数の目安（OS パイプバッファ＋`STREAM_QUEUE` の残量を
+/// 十分に上回る値）。これを超えてもパイプが EOF に達しない場合は異常な残存出力として打ち切る。
+const POST_EXIT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// 親プロセス終了後にパイプから読み切る最大行数の目安（短い行の高速スパムで `on_line` が数百万回
+/// 回り続けるのを防ぐ）。これを超えてもパイプが EOF に達しない場合は異常な残存出力として打ち切る。
+const POST_EXIT_MAX_LINES: usize = 16_384;
+
+/// `run_streaming_with` の各種猶予時間。
+#[derive(Debug, Clone, Copy)]
+struct StreamGrace {
+    term: Duration,
+    exit: Duration,
+    linger: Duration,
+}
+
+impl StreamGrace {
+    const DEFAULT: Self = Self {
+        term: STREAM_TERM_GRACE,
+        exit: STREAM_EXIT_GRACE,
+        linger: STREAM_LINGER_GRACE,
+    };
+}
+
+/// `run_streaming` の子プロセス・チャネル・プロセスグループの Drop ガード。
+///
+/// - 停止・エラー・`on_line` panic 経路では、親を回収（reap）する前にグループへのシグナル送信を完結させ、
+///   親を回収した後は二度と `-pid` にシグナルを送らない（PGID 再利用レース防止）。
+/// - 親が先に自然終了して回収されたあと、猶予を過ぎてもパイプを握り続ける子孫が残った異常時
+///   （[`finish_after_exit`]）のみ、`run_binary` と同じくグループへ最大 1 回だけ SIGKILL を送る。
+struct StreamReaper<'a> {
+    pid: u32,
+    child: Option<Child>,
+    rx: Option<mpsc::Receiver<(String, bool)>>,
+    rx_open: bool,
+    group_killed: bool,
+    disarmed: bool,
+    open: &'a OpenCount,
+    wake: &'a Wake,
+    signal: &'a dyn Fn(u32, &str) -> bool,
+}
+
+impl<'a> StreamReaper<'a> {
+    fn new(
+        child: Child,
+        rx: mpsc::Receiver<(String, bool)>,
+        open: &'a OpenCount,
+        wake: &'a Wake,
+        signal: &'a dyn Fn(u32, &str) -> bool,
+    ) -> Self {
+        let pid = child.id();
+        Self {
+            pid,
+            child: Some(child),
+            rx: Some(rx),
+            rx_open: true,
+            group_killed: false,
+            disarmed: false,
+            open,
+            wake,
+            signal,
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(None);
+        };
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.child = None;
+        }
+        Ok(status)
+    }
+
+    fn try_reap(&mut self) -> bool {
+        if self.child.is_none() {
+            return true;
+        }
+        matches!(self.try_wait(), Ok(Some(_)))
+    }
+
+    /// グループへ SIGKILL を 1 回だけ送る（`kill` を起動できなかったときは送ったことにせず false を返す）。
+    fn kill_group_once(&mut self) -> bool {
+        if self.group_killed {
+            return true;
+        }
+        let sent = (self.signal)(self.pid, "-KILL");
+        if sent {
+            self.group_killed = true;
+        }
+        sent
+    }
+
+    /// 親がまだ未回収なら直接 kill して回収する。
+    fn kill_and_wait_child(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    fn recv_timeout(&mut self, step: Duration) -> Result<(String, bool), mpsc::RecvTimeoutError> {
+        if !self.rx_open {
+            return Err(mpsc::RecvTimeoutError::Disconnected);
+        }
+        let Some(rx) = self.rx.as_ref() else {
+            self.rx_open = false;
+            return Err(mpsc::RecvTimeoutError::Disconnected);
+        };
+        let res = rx.recv_timeout(step);
+        if matches!(res, Err(mpsc::RecvTimeoutError::Disconnected)) {
+            self.rx_open = false;
+        }
+        res
+    }
+
+    /// 停止後や打ち切り後に `tx.send()` が詰まらないよう、`on_line` を呼ばずに `rx` を空読み破棄しつつ
+    /// 最大 `step` 待つ。連続出力中でも 1 回の呼び出しが `step` ごとに区切られるため、外側ループの
+    /// 外部コマンド起動（`/bin/kill` 等）が無スロットルで連打されない。
+    fn discard_rx_for(&mut self, step: Duration) {
+        if !self.rx_open {
+            if !step.is_zero() {
+                std::thread::sleep(step);
+            }
+            return;
+        }
+        let until = Instant::now() + step;
+        loop {
+            let now = Instant::now();
+            if now >= until {
+                break;
+            }
+            match self.recv_timeout(until.saturating_duration_since(now)) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    /// 親終了後に `stop()` で打ち切った際、`rx` に残っていた出力を `on_line` を呼ばずに短く空読み破棄する。
+    /// 子孫ゼロの正常プロセスが `tx.send()` で詰まっていただけならここでパイプが EOF（`open == 0`）になり、
+    /// 回収済み PGID への不要な SIGKILL を防げる。
+    fn discard_buffered_after_exit(&mut self) {
+        if !self.rx_open || self.open.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let until = Instant::now() + Duration::from_millis(50);
+        let mut discarded_lines = 0usize;
+        let mut discarded_bytes = 0usize;
+        while self.open.load(Ordering::SeqCst) > 0 {
+            let now = Instant::now();
+            if now >= until
+                || discarded_lines >= POST_EXIT_MAX_LINES
+                || discarded_bytes >= POST_EXIT_MAX_BYTES
+            {
+                break;
+            }
+            let step = WATCH_TICK.min(until.saturating_duration_since(now));
+            match self.recv_timeout(step) {
+                Ok((line, _)) => {
+                    discarded_lines += 1;
+                    discarded_bytes = discarded_bytes.saturating_add(line.len() + 1);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    /// パイプがすべて閉じたあと（`open == 0`）、チャネルに残っている行を `on_line` へ渡す。
+    /// 途中で `stop()` が true になったら即座に打ち切り、以後は `on_line` を呼ばない。
+    fn drain_rx_after_close(
+        &mut self,
+        on_line: &mut dyn FnMut(&str, bool),
+        stop: &dyn Fn() -> bool,
+        stopped: &mut bool,
+    ) {
+        if !self.rx_open {
+            return;
+        }
+        loop {
+            if stop() {
+                *stopped = true;
+                return;
+            }
+            let Some(rx) = self.rx.as_ref() else {
+                self.rx_open = false;
+                return;
+            };
+            match rx.try_recv() {
+                Ok((line, is_err)) => on_line(&line, is_err),
+                Err(mpsc::TryRecvError::Empty) => {
+                    // `open == 0` の直後、読み手スレッドが `drop(guard)` と `drop(tx)` の間にある一瞬がありうる。
+                    match rx.recv_timeout(Duration::from_millis(5)) {
+                        Ok((line, is_err)) => on_line(&line, is_err),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            self.rx_open = false;
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.rx_open = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for StreamReaper<'_> {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        // 先に rx を落として tx.send() で詰まった読み手を即座に解除する（OS read_until 待ちの
+        // 読み手はパイプが閉じるまで open > 0 のまま残るため、fork レース検知は維持される）。
+        drop(self.rx.take());
+        let Some(mut c) = self.child.take() else {
+            // 親は既に回収済み。PGID 再利用レースを防ぐため一切シグナルを送らない。
+            return;
+        };
+        // 親はまだ未回収（生存中またはゾンビ）なので PID / PGID は 100% 保護されている。
+        // 1 回目の SIGKILL の瞬間に fork() 中だった孫を取りこぼさないよう、親を回収する前に
+        // パイプ閉鎖を短く待ち、開いたままならもう 1 回だけ SIGKILL を送ってから親を回収する。
+        let mut sent = self.group_killed || (self.signal)(self.pid, "-KILL");
+        if sent {
+            self.group_killed = true;
+        }
+        let deadline = Instant::now() + REKILL_INTERVAL;
+        let mut seen = self.wake.current();
+        while self.open.load(Ordering::SeqCst) > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                let _ = (self.signal)(self.pid, "-KILL");
+                break;
+            }
+            seen = self.wake.wait(
+                seen,
+                WATCH_TICK.min(deadline.saturating_duration_since(now)),
+            );
+            if !sent && self.open.load(Ordering::SeqCst) > 0 {
+                sent = (self.signal)(self.pid, "-KILL");
+                if sent {
+                    self.group_killed = true;
+                }
+            }
+        }
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 }
 
 /// 外部コマンドを動かし、標準出力・標準エラー出力を 1 行ずつ `on_line(行, 標準エラーか)` に渡す。
 /// `stop` が true を返すか、`stall` のあいだ出力がなければ、プロセスグループごと SIGTERM で止め、
-/// 5 秒たっても終わらなければ SIGKILL にする（docs/architecture.md §5）。
+/// 5 秒たっても親や同じグループの子孫が終わらなければ SIGKILL にする（docs/architecture.md §5）。
+/// 親が終わったあとも同じグループの子孫がパイプを開いたまま残っている場合は SIGKILL で片付け、
+/// グループの外に逃げた子孫（`setsid` など）が SIGKILL 後もパイプを開いたまま残るときや、
+/// 親終了後の出力が安全上限を超えて打ち切ったときは [`StreamEnd::Lingering`] を返す。
 pub fn run_streaming(
     command: &mut Command,
     on_line: &mut dyn FnMut(&str, bool),
     stop: &dyn Fn() -> bool,
     stall: Duration,
 ) -> std::io::Result<StreamEnd> {
-    let mut child = spawn(
+    run_streaming_with(
+        command,
+        on_line,
+        stop,
+        stall,
+        StreamGrace::DEFAULT,
+        &signal_group,
+    )
+}
+
+fn run_streaming_with(
+    command: &mut Command,
+    on_line: &mut dyn FnMut(&str, bool),
+    stop: &dyn Fn() -> bool,
+    stall: Duration,
+    grace: StreamGrace,
+    signal: &dyn Fn(u32, &str) -> bool,
+) -> std::io::Result<StreamEnd> {
+    if stop() {
+        return Ok(StreamEnd::Stopped);
+    }
+
+    let mut child = spawn_retrying(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -270,91 +573,387 @@ pub fn run_streaming(
             // 子プロセス（yt-dlp が呼ぶ ffmpeg など）もまとめて止められるように、新しいグループにする
             .process_group(0),
     )?;
-    let (tx, rx) = mpsc::channel::<(String, bool)>();
-    let mut readers = Vec::new();
-    if let Some(out) = child.stdout.take() {
-        readers.push(read_lines(out, false, tx.clone()));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let open: OpenCount = Arc::new(AtomicUsize::new(0));
+    let wake = Arc::new(Wake::default());
+    let (tx, rx) = mpsc::sync_channel::<(String, bool)>(STREAM_QUEUE);
+    let mut reaper = StreamReaper::new(child, rx, &open, &wake, signal);
+
+    if let Some(out) = stdout {
+        spawn_line_reader(
+            "kura-stream-stdout",
+            out,
+            false,
+            tx.clone(),
+            OpenGuard::new(&open, &wake),
+        )?;
     }
-    if let Some(err) = child.stderr.take() {
-        readers.push(read_lines(err, true, tx.clone()));
+    if let Some(err) = stderr {
+        spawn_line_reader(
+            "kura-stream-stderr",
+            err,
+            true,
+            tx.clone(),
+            OpenGuard::new(&open, &wake),
+        )?;
     }
     drop(tx);
 
     let mut last_output = Instant::now();
+    let mut last_poll = Instant::now();
     let end = loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok((line, is_err)) => {
-                last_output = Instant::now();
-                on_line(&line, is_err);
-                continue;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            // 出力を閉じたあと、終わるまでの短いあいだ
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
+        // 連続出力中でも stop() が飢餓にならないよう、1 行処理するたびに必ず確認する
         if stop() {
-            terminate_group(&mut child);
+            stop_streaming_group(&mut reaper, grace);
             break StreamEnd::Stopped;
         }
-        if let Some(status) = child.try_wait()? {
-            break StreamEnd::Exited(status);
+        let mut got_line = false;
+        if reaper.rx_open {
+            match reaper.recv_timeout(WATCH_TICK) {
+                Ok((line, is_err)) => {
+                    on_line(&line, is_err);
+                    // `run_binary` と同じく `on_line` 完了後に無出力時計を更新する
+                    last_output = Instant::now();
+                    got_line = true;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            }
+        } else {
+            std::thread::sleep(WATCH_TICK);
         }
-        if last_output.elapsed() > stall {
-            terminate_group(&mut child);
-            break StreamEnd::Stalled;
+        if stop() {
+            stop_streaming_group(&mut reaper, grace);
+            break StreamEnd::Stopped;
+        }
+        // 連続高速出力中でも WATCH_TICK ごとに親の終了を確認する（親終了後も孫が連続出力し続ける場合の飢餓防止）
+        if !got_line || last_poll.elapsed() >= WATCH_TICK {
+            last_poll = Instant::now();
+            if let Some(status) = reaper.try_wait()? {
+                break finish_after_exit(status, &mut reaper, on_line, stop, grace);
+            }
+            if last_output.elapsed() > stall {
+                stop_streaming_group(&mut reaper, grace);
+                break StreamEnd::Stalled;
+            }
         }
     };
-    // 終わったあとに残っている行を読み切る
-    for reader in readers {
-        let _ = reader.join();
-    }
-    while let Ok((line, is_err)) = rx.try_recv() {
-        on_line(&line, is_err);
-    }
+    reaper.disarm();
     Ok(end)
 }
 
-fn read_lines(
+fn spawn_line_reader(
+    name: &str,
     pipe: impl std::io::Read + Send + 'static,
     is_err: bool,
-    tx: mpsc::Sender<(String, bool)>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(pipe);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf);
-                    // 進捗を \r で上書きするツールもあるので、最後の部分だけ渡す
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    let line = line.rsplit('\r').next().unwrap_or(line);
-                    if tx.send((line.to_string(), is_err)).is_err() {
-                        break;
-                    }
+    tx: mpsc::SyncSender<(String, bool)>,
+    guard: OpenGuard,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            read_lines_into(pipe, is_err, &tx);
+            // パイプは read_lines_into で閉じ済み。先に数を減らして Wake を起こしてから送信口を落とす
+            // （受信側が Disconnected を見た時点で open == 0 が成り立つ）。
+            drop(guard);
+            drop(tx);
+        })
+        .map(drop)
+}
+
+fn read_lines_into(pipe: impl std::io::Read, is_err: bool, tx: &mpsc::SyncSender<(String, bool)>) {
+    let mut reader = BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf);
+                // 進捗を \r で上書きするツールもあるので、最後の部分だけ渡す
+                let line = line.trim_end_matches(['\n', '\r']);
+                let line = line.rsplit('\r').next().unwrap_or(line);
+                if tx.send((line.to_string(), is_err)).is_err() {
+                    break;
                 }
             }
         }
-    })
+    }
+}
+
+/// 実行中のプロセスグループを止める（SIGTERM → `grace.term` 後に SIGKILL → 親回収・パイプ閉鎖確認）。
+///
+/// 対象は標準出力／標準エラーのパイプを継承している子孫および親プロセス（親が先に自力終了し、
+/// かつパイプも閉じた場合は PGID 再利用レース防止のため追加シグナルは送らない）。
+/// - パイプが開いている間（`open > 0`）は親を回収しないことで、Linux・macOS ともに PGID 再利用レースを防ぐ。
+/// - 猶予満了時にまだパイプが開いているか親が生きていれば、親を回収する**前**に SIGKILL を送る
+///   （1 回目の SIGKILL の瞬間の `fork()` レースに備え、親未回収のまま `REKILL_INTERVAL` 後にもう 1 回だけ
+///   SIGKILL を送り、その後で親を回収する）。
+/// - 停止後は `on_line` を一切呼ばず、`rx` は空読み破棄のみ行う。
+fn stop_streaming_group(reaper: &mut StreamReaper<'_>, grace: StreamGrace) {
+    let pid = reaper.pid();
+    let mut term_sent = false;
+    let term_deadline = Instant::now() + grace.term;
+
+    // 第 1 段：SIGTERM のあと grace.term（5 秒）まで、親未回収のまま終了を待つ。
+    loop {
+        if reaper.open.load(Ordering::SeqCst) == 0 && reaper.try_reap() {
+            return;
+        }
+        if !term_sent {
+            term_sent = (reaper.signal)(pid, "-TERM");
+        }
+        let now = Instant::now();
+        if now >= term_deadline {
+            break;
+        }
+        let step = WATCH_TICK.min(term_deadline.saturating_duration_since(now));
+        reaper.discard_rx_for(step);
+    }
+
+    // 猶予満了の直前に完了していれば SIGKILL は送らない
+    if reaper.open.load(Ordering::SeqCst) == 0 && reaper.try_reap() {
+        return;
+    }
+
+    // 第 2 段：ここに到達した時点で親は必ず未回収（PGID は 100% 保護されている）。
+    let linger_deadline = Instant::now() + grace.linger;
+    let mut first_kill_at: Option<Instant> = None;
+    let mut rekilled = false;
+    loop {
+        if first_kill_at.is_none() {
+            if reaper.open.load(Ordering::SeqCst) == 0 && reaper.try_reap() {
+                return;
+            }
+            if reaper.kill_group_once() {
+                first_kill_at = Some(Instant::now());
+            }
+        } else {
+            if reaper.open.load(Ordering::SeqCst) == 0 {
+                reaper.kill_and_wait_child();
+                return;
+            }
+            // 1 回目の SIGKILL の瞬間に fork() 中だった孫が残っている場合に備え、
+            // 親が未回収のうちに REKILL_INTERVAL 後にもう 1 回だけ SIGKILL を送り、その後で親を回収する。
+            if !rekilled && first_kill_at.is_some_and(|t| t.elapsed() >= REKILL_INTERVAL) {
+                let _ = (reaper.signal)(pid, "-KILL");
+                rekilled = true;
+                reaper.kill_and_wait_child();
+            }
+        }
+        let now = Instant::now();
+        if now >= linger_deadline {
+            break;
+        }
+        let step = WATCH_TICK.min(linger_deadline.saturating_duration_since(now));
+        reaper.discard_rx_for(step);
+    }
+
+    // 万一まだ親が未回収なら直接 kill して回収する（以後はシグナルを送らない）
+    reaper.kill_and_wait_child();
+    if reaper.open.load(Ordering::SeqCst) > 0 {
+        tracing::warn!(
+            pid,
+            "停止後もパイプが開いたままのため、出力の読み取りを切り離しました"
+        );
+    }
+}
+
+/// 親プロセスが自力で終了したあとの後始末。
+///
+/// - 残りの出力を `on_line` へ読み切る。`on_line` の実行時間（SQLite 書き込み待ち等）は
+///   `grace.exit` に数えないため、出力が多い正常終了プロセスを誤って `Lingering` にしない。
+/// - `stop()` が true になったら以後は `on_line` を一切呼ばず、残バッファを短く空読み破棄して
+///   `tx.send()` 詰まりだけの正常プロセスへ不要な SIGKILL を撃つのを防ぐ。
+/// - 親終了後に `POST_EXIT_MAX_BYTES` または `POST_EXIT_MAX_LINES` を超えて出力が続く場合は、
+///   未処理行を捨てたまま正常終了扱いしないよう `StreamEnd::Lingering`（停止時は `Stopped`）とする。
+/// - 親終了後もパイプが開いたまま残っている場合は、`run_binary` と同じくグループへ SIGKILL を
+///   最大 1 回だけ送り、`grace.linger` までパイプ閉鎖を待つ。
+fn finish_after_exit(
+    status: ExitStatus,
+    reaper: &mut StreamReaper<'_>,
+    on_line: &mut dyn FnMut(&str, bool),
+    stop: &dyn Fn() -> bool,
+    grace: StreamGrace,
+) -> StreamEnd {
+    let mut waited = Duration::ZERO;
+    let mut post_exit_bytes = 0usize;
+    let mut post_exit_lines = 0usize;
+    let mut stopped = false;
+    let mut truncated = false;
+
+    // 第 1 段：残りの出力を読み切る（on_line の実行時間は waited に数えない）。
+    loop {
+        if stop() {
+            stopped = true;
+            break;
+        }
+        if reaper.open.load(Ordering::SeqCst) == 0 {
+            reaper.drain_rx_after_close(on_line, stop, &mut stopped);
+            return if stopped {
+                StreamEnd::Stopped
+            } else {
+                StreamEnd::Exited(status)
+            };
+        }
+        if post_exit_bytes >= POST_EXIT_MAX_BYTES || post_exit_lines >= POST_EXIT_MAX_LINES {
+            truncated = true;
+            break;
+        }
+        if waited >= grace.exit {
+            break;
+        }
+        let step = WATCH_TICK.min(grace.exit.saturating_sub(waited));
+        if reaper.rx_open {
+            let t0 = Instant::now();
+            match reaper.recv_timeout(step) {
+                Ok((line, is_err)) => {
+                    waited += t0.elapsed();
+                    post_exit_lines += 1;
+                    post_exit_bytes = post_exit_bytes.saturating_add(line.len() + 1);
+                    on_line(&line, is_err);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    waited += t0.elapsed();
+                }
+            }
+        } else {
+            let t0 = Instant::now();
+            std::thread::sleep(step);
+            waited += t0.elapsed();
+        }
+    }
+
+    if stopped {
+        // stop() 成立時点で tx.send() 詰まりだけが残っていた正常プロセスに対して
+        // 不要な SIGKILL を撃たないよう、on_line を呼ばずに残バッファを短く空読み破棄する。
+        reaper.discard_buffered_after_exit();
+    }
+
+    // すでにパイプがすべて閉じていれば SIGKILL を送らず即戻る
+    if reaper.open.load(Ordering::SeqCst) == 0 {
+        if !stopped && !truncated {
+            reaper.drain_rx_after_close(on_line, stop, &mut stopped);
+        }
+        return if stopped {
+            StreamEnd::Stopped
+        } else if truncated {
+            StreamEnd::Lingering
+        } else {
+            StreamEnd::Exited(status)
+        };
+    }
+
+    // 第 2 段：親終了後もパイプが開いたまま。`run_binary` と同じくグループへの SIGKILL は最大 1 回だけ
+    // （起動失敗時のみ grace.linger のあいだ再試行）。以後は on_line を呼ばず空読み破棄のみ行う。
+    let linger_deadline = Instant::now() + grace.linger;
+    let mut kill_sent = false;
+    loop {
+        if !stopped && stop() {
+            stopped = true;
+        }
+        if !kill_sent {
+            if reaper.open.load(Ordering::SeqCst) == 0 {
+                return if stopped {
+                    StreamEnd::Stopped
+                } else if truncated {
+                    StreamEnd::Lingering
+                } else {
+                    StreamEnd::Exited(status)
+                };
+            }
+            kill_sent = reaper.kill_group_once();
+        }
+        if kill_sent && reaper.open.load(Ordering::SeqCst) == 0 {
+            return if stopped {
+                StreamEnd::Stopped
+            } else if truncated {
+                StreamEnd::Lingering
+            } else {
+                StreamEnd::Exited(status)
+            };
+        }
+        let now = Instant::now();
+        if now >= linger_deadline {
+            break;
+        }
+        let step = WATCH_TICK.min(linger_deadline.saturating_duration_since(now));
+        reaper.discard_rx_for(step);
+    }
+
+    tracing::warn!(
+        pid = reaper.pid(),
+        "終了後もパイプが開いたままのため、出力の読み取りを切り離しました"
+    );
+    if stopped {
+        StreamEnd::Stopped
+    } else {
+        StreamEnd::Lingering
+    }
 }
 
 /// プロセスグループに SIGTERM を送り、5 秒待っても終わらなければ SIGKILL にする
 /// （`process_group(0)` で起動したものに使う）。
+///
+/// 親プロセスが生存中のグループを対象とする。入口ですでに親が終了・回収済み、または SIGTERM 後に
+/// 親が自力終了して回収された場合は、PGID 再利用レースを防ぐため追加のシグナルを送らず即戻る。
 pub fn terminate_group(child: &mut Child) {
+    terminate_group_with(child, STREAM_TERM_GRACE, STREAM_LINGER_GRACE, &signal_group);
+}
+
+fn terminate_group_with(
+    child: &mut Child,
+    term_grace: Duration,
+    linger_grace: Duration,
+    signal: &dyn Fn(u32, &str) -> bool,
+) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        // すでに終了・回収済み。PGID が別プロセスに再利用されている恐れがあるためシグナルは送らない。
+        return;
+    }
+
     let pid = child.id();
-    let _ = signal_group(pid, "-TERM");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
+    let mut term_sent = false;
+    let term_deadline = Instant::now() + term_grace;
+    loop {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        if !term_sent {
+            term_sent = signal(pid, "-TERM");
+        }
+        let now = Instant::now();
+        if now >= term_deadline {
+            break;
+        }
+        std::thread::sleep(GROUP_POLL_TICK.min(term_deadline.saturating_duration_since(now)));
     }
-    let _ = signal_group(pid, "-KILL");
+
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+
+    // ここに到達した時点で親は未回収（PGID は 100% 保護されている）。
+    // 親を回収する前にグループへ SIGKILL を送る（起動失敗時のみ linger_grace まで再試行）。
+    let linger_deadline = Instant::now() + linger_grace;
+    let mut kill_sent = false;
+    while !kill_sent {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        kill_sent = signal(pid, "-KILL");
+        if kill_sent {
+            break;
+        }
+        let now = Instant::now();
+        if now >= linger_deadline {
+            break;
+        }
+        std::thread::sleep(WATCH_TICK.min(linger_deadline.saturating_duration_since(now)));
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -362,18 +961,21 @@ pub fn terminate_group(child: &mut Child) {
 /// `kill` の場所（PATH に頼らない。Linux の一部は /usr/bin にだけある）。
 const KILL_PATHS: [&str; 2] = ["/bin/kill", "/usr/bin/kill"];
 
+fn kill_exe() -> &'static Path {
+    KILL_PATHS
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .unwrap_or(Path::new("kill"))
+}
+
 /// プロセスグループ `pid`（`process_group(0)` で起動したものの pid）にシグナル（`-TERM`・`-KILL`）を送る。
 /// `unsafe` を使わないため、`kill` のコマンドを絶対パスで呼ぶ。`kill` を起動できたかを返す（グループがもうなくて
 /// `kill` が失敗で終わったときも真。偽は資源が尽きたなどで起動できず、シグナルが届いていないとき）。
 pub fn signal_group(pid: u32, sig: &str) -> bool {
     let group = format!("-{pid}");
-    let exe = KILL_PATHS
-        .iter()
-        .map(Path::new)
-        .find(|p| p.is_file())
-        .unwrap_or(Path::new("kill"));
     status(
-        Command::new(exe)
+        Command::new(kill_exe())
             .args([sig, "--", &group])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -597,6 +1199,13 @@ struct Wake {
 }
 
 impl Wake {
+    fn current(&self) -> u64 {
+        *self
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn notify(&self) {
         *self
             .generation
@@ -1420,6 +2029,614 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(end, StreamEnd::Stalled));
+    }
+
+    /// 親が SIGTERM で先に終了し、同じグループの孫が SIGTERM を無視してパイプを握り続けても、
+    /// パイプが開いている間は親を回収せず PGID を保ったまま猶予後に SIGKILL を送り、
+    /// 孫の終了とパイプ閉鎖を待ってから戻る。
+    #[test]
+    fn streaming_kills_a_grandchild_that_ignores_term_after_parent_exits() {
+        let d = tempfile::tempdir().unwrap();
+        let mark = sleep_mark(51);
+        let s = script(
+            d.path(),
+            "stubborn-grandchild",
+            &format!("(trap '' TERM; printf 'ready\\n'; {mark}) &\nsleep 30"),
+        );
+        let flag = AtomicBool::new(false);
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(400),
+            exit: Duration::from_millis(400),
+            linger: Duration::from_secs(2),
+        };
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| {
+                if line == "ready" {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let (terms, kills) = sig.counts();
+        assert_eq!(terms, 1);
+        assert!(kills >= 1, "SIGKILL が送られていません: {kills}");
+        assert!(gone(&mark));
+    }
+
+    /// 親・孫とも標準出力・標準エラーを /dev/null へ閉じたまま SIGTERM を無視しても、
+    /// 親を未回収のまま猶予後にグループごと SIGKILL して止める。
+    #[test]
+    fn streaming_kills_a_stubborn_process_that_closed_pipes() {
+        let d = tempfile::tempdir().unwrap();
+        let mark = sleep_mark(52);
+        let ready = d.path().join("ready");
+        let s = script(
+            d.path(),
+            "quiet-stubborn",
+            &format!(
+                "trap '' TERM\n\
+                 echo ready\n\
+                 exec >/dev/null 2>&1\n\
+                 (trap '' TERM; : > '{}'; {mark}) &\n\
+                 sleep 30",
+                ready.display(),
+            ),
+        );
+        let flag = AtomicBool::new(false);
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(400),
+            exit: Duration::from_millis(400),
+            linger: Duration::from_secs(2),
+        };
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| {
+                if line == "ready" {
+                    let wait = Instant::now();
+                    while !ready.is_file() && wait.elapsed() < Duration::from_secs(10) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let (terms, kills) = sig.counts();
+        assert_eq!(terms, 1);
+        assert!(kills >= 1, "SIGKILL が送られていません: {kills}");
+        assert!(gone(&mark));
+    }
+
+    /// 200ms 未満の短い間隔で連続して出力が続いても、`stop()` が飢餓にならず即座に止まる。
+    #[test]
+    fn streaming_stop_is_not_starved_by_continuous_output() {
+        let d = tempfile::tempdir().unwrap();
+        let s = script(
+            d.path(),
+            "noisy",
+            "while true; do echo tick; sleep 0.01; done",
+        );
+        let flag = AtomicBool::new(false);
+        let mut count = 0usize;
+        let started = Instant::now();
+        let end = run_streaming(
+            Command::new(SH).arg(&s),
+            &mut |_, _| {
+                count += 1;
+                if count >= 5 {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert_eq!(count, 5);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// `stop()` 成立後に、SIGTERM を無視して出力し続けるプロセスがあっても、
+    /// `on_line` は二度と呼ばれず、`rx` の空読み破棄のみで猶予後に停止する。
+    #[test]
+    fn streaming_does_not_call_on_line_after_stop() {
+        let d = tempfile::tempdir().unwrap();
+        let s = script(
+            d.path(),
+            "noisy-stubborn",
+            "trap '' TERM\ni=0\nwhile true; do echo \"n-$i\"; i=$((i+1)); sleep 0.01; done",
+        );
+        let flag = AtomicBool::new(false);
+        let mut count = 0usize;
+        let grace = StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(300),
+            linger: Duration::from_secs(2),
+        };
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |_, _| {
+                assert!(
+                    !flag.load(Ordering::SeqCst),
+                    "stop() 成立後に on_line が呼ばれました"
+                );
+                count += 1;
+                if count == 3 {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+            grace,
+            &signal_group,
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert_eq!(count, 3);
+    }
+
+    /// 親が `STREAM_QUEUE`（256 行）を超える出力を出してすぐ正常終了し、`on_line` が重く
+    /// `grace.exit` より長くかかっても、偽の `Lingering` にせず全行を渡して `Exited(0)` で戻る。
+    #[test]
+    fn streaming_slow_consumer_after_exit_is_not_lingering() {
+        let d = tempfile::tempdir().unwrap();
+        let total = 320usize;
+        let s = script(
+            d.path(),
+            "burst-320",
+            &format!(
+                "i=0; while [ $i -lt {total} ]; do echo \"line-$i\"; i=$((i+1)); done; exit 0"
+            ),
+        );
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(300),
+            linger: Duration::from_secs(2),
+        };
+        let mut lines = Vec::new();
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| {
+                std::thread::sleep(Duration::from_millis(10));
+                lines.push(line.to_string());
+            },
+            &|| false,
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(
+            matches!(end, StreamEnd::Exited(ref s) if s.success()),
+            "{end:?}"
+        );
+        assert_eq!(lines.len(), total);
+        assert_eq!(lines.first().map(String::as_str), Some("line-0"));
+        assert_eq!(lines.last().map(String::as_str), Some("line-319"));
+        assert!(
+            started.elapsed() >= Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(sig.counts(), (0, 0));
+    }
+
+    /// 親が終了したあとも孫が `WATCH_TICK`（20ms）未満の間隔で連続出力し続けても、
+    /// メインループの `try_wait()` が飢餓にならず親終了を検知し、孫を止めて戻る。
+    #[test]
+    fn streaming_detects_parent_exit_during_continuous_grandchild_output() {
+        let d = tempfile::tempdir().unwrap();
+        let s = script(
+            d.path(),
+            "chatty-orphan",
+            "(while true; do echo spam; sleep 0.005; done) &\necho parent-done\nexit 0",
+        );
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(300),
+            linger: Duration::from_secs(2),
+        };
+        let mut saw_parent_done = false;
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| {
+                if line == "parent-done" {
+                    saw_parent_done = true;
+                }
+            },
+            &|| false,
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(
+            matches!(end, StreamEnd::Exited(ref s) if s.success()),
+            "{end:?}"
+        );
+        assert!(saw_parent_done);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let (terms, kills) = sig.counts();
+        assert_eq!(terms, 0);
+        assert_eq!(kills, 1);
+    }
+
+    /// 親が `STREAM_QUEUE`（256 行）を超える出力を出してすでに正常終了した直後に `stop()` が立っても、
+    /// `tx.send()` で詰まっていた残バッファを空読み破棄してパイプ閉鎖を確認するため、回収済み PGID へ
+    /// 不要な SIGKILL を誤射せず、かつ `stop()` 後に `on_line` を呼ばずに `Stopped` で戻る。
+    #[test]
+    fn streaming_stop_after_normal_exit_drains_without_sigkill() {
+        let d = tempfile::tempdir().unwrap();
+        let s = script(
+            d.path(),
+            "burst-stop",
+            "i=0; while [ $i -lt 320 ]; do echo \"line-$i\"; i=$((i+1)); done; exit 0",
+        );
+        let flag = AtomicBool::new(false);
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(300),
+            linger: Duration::from_secs(2),
+        };
+        let mut count = 0usize;
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |_, _| {
+                assert!(
+                    !flag.load(Ordering::SeqCst),
+                    "stop() 成立後に on_line が呼ばれました"
+                );
+                // 親が先に exit 0 → メインループの try_wait() で回収され、finish_after_exit へ
+                // 入った状態で stop() を立てる（257 行目の tx.send() 詰まりで open == 1 の状態）
+                std::thread::sleep(Duration::from_millis(15));
+                count += 1;
+                if count == 5 {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert_eq!(count, 5);
+        assert_eq!(sig.counts(), (0, 0));
+    }
+
+    /// 親終了後に孫が短い行を無制限に高速スパムしても、`POST_EXIT_MAX_LINES` で即打ち切り、
+    /// グループへ SIGKILL を送ったうえで（行欠落を隠して `Exited` にせず）`Lingering` を返す。
+    #[test]
+    fn streaming_caps_post_exit_line_spam_as_lingering() {
+        let d = tempfile::tempdir().unwrap();
+        let s = script(
+            d.path(),
+            "line-spam-orphan",
+            "(while true; do echo x; done) &\necho parent-done\nexit 0",
+        );
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(300),
+            // 長めの exit 猶予を与え、grace.exit ではなく POST_EXIT_MAX_LINES で打ち切られることを確かめる
+            exit: Duration::from_secs(5),
+            linger: Duration::from_secs(2),
+        };
+        let mut count = 0usize;
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |_, _| count += 1,
+            &|| false,
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Lingering), "{end:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "POST_EXIT_MAX_LINES での打ち切りが遅すぎます: {:?}",
+            started.elapsed()
+        );
+        assert!(count >= POST_EXIT_MAX_LINES, "行数 {count}");
+        assert_eq!(sig.counts(), (0, 1));
+    }
+
+    /// 親が通常終了したあとも同じグループの孫がパイプを握っているとき、猶予後に SIGKILL で片付けて
+    /// 終了を返す（孫は残らない）。
+    #[test]
+    fn streaming_kills_a_grandchild_holding_pipe_after_normal_exit() {
+        let d = tempfile::tempdir().unwrap();
+        let mark = sleep_mark(53);
+        let ready = d.path().join("ready");
+        let s = script(
+            d.path(),
+            "orphan-after-exit",
+            &format!(
+                "(: > '{}'; {mark}) &\n\
+                 while [ ! -f '{}' ]; do sleep 0.01; done\n\
+                 echo done\n\
+                 exit 0",
+                ready.display(),
+                ready.display()
+            ),
+        );
+        let sig = Signals::default();
+        let grace = StreamGrace {
+            term: Duration::from_millis(400),
+            exit: Duration::from_millis(400),
+            linger: Duration::from_secs(2),
+        };
+        let mut lines = Vec::new();
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| lines.push(line.to_string()),
+            &|| false,
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(
+            matches!(end, StreamEnd::Exited(ref s) if s.success()),
+            "{end:?}"
+        );
+        assert!(lines.iter().any(|l| l == "done"), "{lines:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(sig.counts(), (0, 1));
+        assert!(gone(&mark));
+    }
+
+    /// グループ外へ逃げた子孫（setsid）がパイプを握ったまま残っても、上限で読み取りを切り離して戻る。
+    /// 通常終了時は `Lingering`（SIGKILL は最大 1 回）、停止時は `Stopped`。
+    #[test]
+    fn streaming_abandons_an_escaped_descendant_without_hanging() {
+        let d = tempfile::tempdir().unwrap();
+        let grace = StreamGrace {
+            term: Duration::from_millis(400),
+            exit: Duration::from_millis(400),
+            linger: Duration::from_millis(400),
+        };
+
+        // 1. 通常終了後にグループ外の子孫が残る → Lingering（SIGKILL は最大 1 回）
+        let (s, pidfile) = escaping_tool(d.path(), "stream-escape-exit", "echo done");
+        let sig = Signals::default();
+        let mut lines = Vec::new();
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| lines.push(line.to_string()),
+            &|| false,
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        kill_escaped(&pidfile);
+        assert!(matches!(end, StreamEnd::Lingering), "{end:?}");
+        assert!(lines.iter().any(|l| l == "done"), "{lines:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(sig.counts(), (0, 1));
+
+        // 2. 親が生きている間に stop() → Stopped（term + linger の上限で戻る）
+        let (s, pidfile) = escaping_tool(d.path(), "stream-escape-stop", "echo ready; sleep 30");
+        let flag = AtomicBool::new(false);
+        let sig = Signals::default();
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| {
+                if line == "ready" {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        kill_escaped(&pidfile);
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let (terms, kills) = sig.counts();
+        assert_eq!(terms, 1);
+        assert!((1..=2).contains(&kills), "想定外の SIGKILL 回数: {kills}");
+    }
+
+    /// `run_streaming` でグループへの SIGKILL が 1 度送れなくても、次の刻みで送り直して止める。
+    #[test]
+    fn streaming_retries_a_kill_that_could_not_be_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let s = script(
+            d.path(),
+            "stream-drop-kill",
+            "trap '' TERM\necho ready\nsleep 30",
+        );
+        let flag = AtomicBool::new(false);
+        let sig = Signals {
+            drop_kills: 1,
+            ..Signals::default()
+        };
+        let grace = StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(300),
+            linger: Duration::from_secs(2),
+        };
+        let started = Instant::now();
+        let end = run_streaming_with(
+            Command::new(SH).arg(&s),
+            &mut |line, _| {
+                if line == "ready" {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            },
+            &|| flag.load(Ordering::SeqCst),
+            ROOMY,
+            grace,
+            &|pid, s| sig.send(pid, s),
+        )
+        .unwrap();
+        assert!(matches!(end, StreamEnd::Stopped), "{end:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let (terms, kills) = sig.counts();
+        assert_eq!(terms, 1);
+        assert!(kills >= 2, "SIGKILL の再送が起きていません: {kills}");
+    }
+
+    /// `on_line` が panic しても Drop ガードが親未回収のうちに子と孫をグループごと SIGKILL して回収する。
+    #[test]
+    fn streaming_cleans_up_the_process_group_when_on_line_panics() {
+        let d = tempfile::tempdir().unwrap();
+        let mark1 = sleep_mark(54);
+        let mark2 = sleep_mark(55);
+        let ready = d.path().join("ready");
+        let s = script(
+            d.path(),
+            "panic-cleanup",
+            &format!(
+                "(trap '' TERM; : > '{}'; {mark1}) &\n\
+                 while [ ! -f '{}' ]; do sleep 0.01; done\n\
+                 echo boom\n\
+                 {mark2}",
+                ready.display(),
+                ready.display()
+            ),
+        );
+        let started = Instant::now();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_streaming(
+                Command::new(SH).arg(&s),
+                &mut |line, _| {
+                    if line == "boom" {
+                        panic!("on_line が落ちた");
+                    }
+                },
+                &|| false,
+                ROOMY,
+            )
+        }));
+        assert!(r.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(gone(&mark1) && gone(&mark2));
+    }
+
+    /// `terminate_group` は SIGTERM を無視する親と孫を、親の回収前に SIGKILL でまとめて止める。
+    /// 入口ですでに終了・回収済みの子には PGID 再利用レース防止のため一切シグナルを送らない。
+    #[test]
+    fn terminate_group_kills_stubborn_parent_and_grandchild_and_skips_reaped() {
+        let d = tempfile::tempdir().unwrap();
+        let mark = sleep_mark(56);
+        let ready = d.path().join("ready");
+        let s = script(
+            d.path(),
+            "term-group-stubborn",
+            &format!(
+                "trap '' TERM\n\
+                 (trap '' TERM; : > '{}'; {mark}) >/dev/null 2>&1 &\n\
+                 sleep 30",
+                ready.display()
+            ),
+        );
+        let mut child = spawn_retrying(
+            Command::new(SH)
+                .arg(&s)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0),
+        )
+        .unwrap();
+        let wait_ready = Instant::now();
+        while !ready.is_file() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let sig = Signals::default();
+        let started = Instant::now();
+        terminate_group_with(
+            &mut child,
+            Duration::from_millis(400),
+            Duration::from_secs(2),
+            &|pid, s| sig.send(pid, s),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(sig.counts(), (1, 1));
+        assert!(gone(&mark));
+
+        // すでに終了・回収済みの子に対してはシグナルを送らない（PGID 再利用レース防止）
+        let sig_after = Signals::default();
+        terminate_group_with(
+            &mut child,
+            Duration::from_millis(400),
+            Duration::from_secs(2),
+            &|pid, s| sig_after.send(pid, s),
+        );
+        assert_eq!(sig_after.counts(), (0, 0));
     }
 
     /// 偽の道具（シェルのスクリプト）を書く。動かすときは [`SH`] に読ませる（[`sh`]）。

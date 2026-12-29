@@ -198,6 +198,13 @@ impl JobHandler for DownloadHandler {
                     STALL.as_secs() / 60
                 )));
             }
+            StreamEnd::Lingering => {
+                // グループ外の子プロセスがまだ生きている可能性があるため、書きかけのファイルを取り込まず失敗にする
+                return Err(CoreError::Tool(format!(
+                    "{} の終了後も子プロセスが残ったため中断しました",
+                    tool.command()
+                )));
+            }
             StreamEnd::Exited(status) => status,
         };
         if input.redownload {
