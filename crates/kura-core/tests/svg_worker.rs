@@ -97,7 +97,8 @@ const CASES: &[(&str, &[u8])] = &[
 /// 木を作る段で止まる形（確認の S3：同じ offset の stop の 2 乗。docs/editing.md §9.5・ADR-164 (4)。
 /// S1 の太い線は依存の最適化が効くと確保の上限が時間の上限より先に発火するため、確保が少なく時間の上限に届く S3 を使う）。
 fn slow_shape_svg() -> String {
-    let mut s = String::from(
+    let mut s = String::with_capacity(300_000 * 19 + 200);
+    s.push_str(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><linearGradient id="g">"#,
     );
     for _ in 0..300_000 {
@@ -715,7 +716,7 @@ fn an_orphaned_worker_exits_on_its_own() {
         let _ = child.wait();
     }
     let status = status.expect("子が自分で終わらない");
-    assert!(!status.success(), "{status:?}");
+    assert_eq!(status.code(), Some(75), "{status:?}");
     assert!(
         took >= svg_worker::SELF_GRACE && took < Duration::from_secs(10),
         "{took:?}"

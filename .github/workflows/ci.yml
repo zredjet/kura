@@ -61,7 +61,7 @@ jobs:
       - name: エンジンの依存に SIMD の feature がない
         run: scripts/check-engine-features.sh
       - name: kura-engine が specta なしでもビルドできる
-        run: cargo check -p kura-engine --no-default-features
+        run: cargo check -p kura-engine --no-default-features --all-targets
       - run: cargo clippy -p kura-engine -p kura-core -p vorbis-tables --all-targets -- -D warnings
       - name: ターゲットをまたぐゴールデン
         run: >-
@@ -142,7 +142,7 @@ jobs:
         run: scripts/check-engine-features.sh
       - name: kura-engine が specta なしでもビルドできる
         if: matrix.key == 'rest'
-        run: cargo check -p kura-engine --no-default-features
+        run: cargo check -p kura-engine --no-default-features --all-targets
       - name: エンジンの結合テスト（重いもの）
         if: matrix.key == 'suite-heavy'
         run: |

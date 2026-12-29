@@ -312,10 +312,20 @@ fn export_bindings(builder: &Builder<tauri::Wry>) -> Result<(), BindingsError> {
 /// 内容が変わったときだけ `target` と同じディレクトリに一時ファイルを作って `rename` で
 /// 原子的に置き換える（別ファイルシステム間の `EXDEV` を避ける）。
 fn write_if_changed(target: &Path, rendered: &str) -> std::io::Result<bool> {
-    let current = std::fs::read_to_string(target).unwrap_or_default();
-    if current == rendered {
-        return Ok(false);
+    match std::fs::read_to_string(target) {
+        Ok(current) if current == rendered => return Ok(false),
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
+    replace_atomically(target, rendered)?;
+    Ok(true)
+}
+
+#[cfg(any(debug_assertions, test))]
+/// `target` と同じディレクトリに一時ファイルを作って `rename` で原子的に置き換える。
+/// 書き込みや `rename` に失敗したら一時ファイルを消す。
+fn replace_atomically(target: &Path, rendered: &str) -> std::io::Result<()> {
     let parent = target.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -337,7 +347,7 @@ fn write_if_changed(target: &Path, rendered: &str) -> std::io::Result<bool> {
         let _ = std::fs::remove_file(&staged);
         return Err(err);
     }
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(any(debug_assertions, test))]
@@ -449,13 +459,11 @@ mod tests {
     }
 
     /// `write_if_changed` は内容が変わったときだけ同じディレクトリの `.tmp` から原子的に置き換え、
-    /// 一時ファイルを残さない。
+    /// 失敗時も含めて一時ファイルを残さない。
     #[test]
     fn write_if_changed_replaces_atomically_without_leaving_temp_files() {
-        let dir = std::env::temp_dir().join(format!("kura-bindings-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("bindings.ts");
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("bindings.ts");
 
         assert!(super::write_if_changed(&target, "v1").unwrap());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "v1");
@@ -463,12 +471,24 @@ mod tests {
         assert!(super::write_if_changed(&target, "v2").unwrap());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "v2");
 
-        let entries: Vec<_> = std::fs::read_dir(&dir)
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["bindings.ts"]);
-        std::fs::remove_dir_all(&dir).unwrap();
+
+        // `read_to_string` のエラー（NotFound 以外）もそのまま返し、一時ファイルを残さない。
+        // また `rename` が失敗する場合（置き換え先がディレクトリ）も `.tmp-*` を消す
+        let fail_dir = tempfile::tempdir().unwrap();
+        let blocked = fail_dir.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(super::write_if_changed(&blocked, "v3").is_err());
+        assert!(super::replace_atomically(&blocked, "v3").is_err());
+        let fail_entries: Vec<_> = std::fs::read_dir(fail_dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(fail_entries, vec!["blocked"]);
     }
 
     /// 型定義に、引数の記述の印（`origin`・`binds`）と新しい引数の種類（余白・キャンバスの長さ）が出る（M14 段 1）。

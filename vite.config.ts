@@ -5,6 +5,8 @@ const BASE_TEST_EXCLUDE = [...configDefaults.exclude, '.claude/**'];
 
 // DOM・ブラウザ API（document / window / KeyboardEvent / requestAnimationFrame）に依存する `.test.ts`。
 // `node` と `jsdom` の 2 プロジェクトで同一配列を exclude / include して重複・漏れゼロを保証する。
+// 注意: `.test.ts` に `// @vitest-environment jsdom` を書かないこと（`node` 側の `setupFiles: []` が使われる）。
+// DOM が要るテストは `JSDOM_TS_TESTS` へ追加するか `.test.tsx` にして `setupFiles` を読み込む。
 const JSDOM_TS_TESTS = [
   'src/app/appMenu.test.ts',
   'src/app/appearance.test.ts',

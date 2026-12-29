@@ -14,7 +14,6 @@ export default defineConfig([
     'docs',
     '.claude',
     'fuzz',
-    'notes.local',
     '**/*.local',
     'third_party',
     'src/ipc/bindings.ts',
