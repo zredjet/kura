@@ -129,7 +129,8 @@ const sources = Object.entries(
     !/\.test\.tsx?$/.test(path) &&
     path !== '/src/ipc/bindings.ts' &&
     path !== '/src/ipc/kinds.ts' &&
-    path !== '/src/i18n/ja.ts',
+    path !== '/src/i18n/ja.ts' &&
+    !path.startsWith('/src/i18n/ja/'),
 );
 
 /** 種類の並び・型・ラベルを画面ごとに書き直している形。 */

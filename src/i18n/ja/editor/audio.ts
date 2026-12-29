@@ -1,0 +1,261 @@
+/** 音声エディタ（M13）の文言。 */
+export const editorAudio = {
+  label: '音声エディタ',
+  wave: '編集中の音声の波形',
+  waveOf: (title: string) => `編集中の音声の波形：${title}`,
+  toolNames: { select: '選択', trim: '切り詰め', fade: 'フェード', loop: 'ループ' },
+  toolKeys: { select: 'S', trim: 'T', fade: 'F', loop: 'R' },
+  /** 上部の一行「48 kHz · 24 ビット · ステレオ · 3:12.500」（ビットは非可逆の形式では出さない）。 */
+  meta: (rate: string, bits: string | null, channels: string, duration: string) =>
+    [rate, bits, channels, duration].filter(Boolean).join(' · '),
+  // 再生
+  transport: '再生',
+  play: '再生',
+  stop: '止める',
+  toStart: '先頭へ',
+  loopAudition: 'ループを試聴',
+  loopAuditionStop: '試聴を止める',
+  abLabel: '聞き比べ',
+  abSource: '元',
+  abEdited: '編集後',
+  position: (now: string, total: string) => `${now} / ${total}`,
+  rateUnsupported: (n: string) => `このサンプルレート（${n} Hz）は再生できません`,
+  abUnavailable: '元との対応が分からないので聞き比べられません',
+  bypassUnavailable: 'この操作は外して聞けません',
+  /** 音量を合わせて聞く（M17 段 6）。 */
+  match: '音量を合わせて聞く',
+  matchMeasuring: 'ラウドネスを計っています…',
+  matchEven: '音量はそろっています',
+  matchUnmeasured: '計れない音（無音など）があるので合わせていません',
+  matchLowered: (who: string, db: string) => `${who}を ${db} 下げています`,
+  matchWho: { source: '元', edited: '編集後', audition: '外した音' },
+  playFailed: (reason: string) => `再生できませんでした：${reason}`,
+  pcmUnavailable: '音の標本を取れませんでした',
+  noLoop: 'ループ点がありません',
+  // 切り詰め
+  trimHint: '端をドラッグして範囲を決め、↵ で切り詰めます',
+  trimCancel: 'やめる（esc）',
+  trimConfirm: '切り詰める（↵）',
+  trimWaiting: '切り詰める前の音声を表示しています…',
+  trimUseParams:
+    'この切り詰めの後ろに時間を変える操作があるので、枠では直せません。右の欄で範囲を直してください',
+  start: '始め',
+  end: '終わり',
+  // フェード・ループ
+  fadeIn: 'フェードイン',
+  fadeOut: 'フェードアウト',
+  curve: '曲線',
+  loopClear: 'ループ点を消す',
+  snapZero: 'ゼロ交差に吸着',
+  // 選択
+  selectionToTrim: '選択の範囲に切り詰める',
+  selectionToLoop: '選択をループにする',
+  /** 下のカプセルのボタンに出す短い文（読み上げ・ツールチップは上の長い文）。 */
+  selectionToTrimShort: '切り詰める',
+  selectionToLoopShort: 'ループにする',
+  fadeHint: '上の角の三角をドラッグして長さを決めます',
+  loopHint: '目盛りの旗をドラッグしてループの区間を決めます',
+  // 時刻と状況
+  samples: (n: string) => `${n} 標本`,
+  width: (time: string) => `表示 ${time}`,
+  cursorAt: (time: string, samples: string) => `${time}（${samples} 標本）`,
+  selectionAt: (from: string, to: string, length: string) => `${from} – ${to}（${length}）`,
+  peaksPending: '波形を更新しています…',
+  /** 長い音声の流し解きの間（M17 段 3。表示は前の内容のまま、新しい音に替わるまでの進み）。 */
+  solving: (percent: string) => `変更を反映しています… ${percent}`,
+  peaksBuilding: '波形を作っています…',
+  timeField: (label: string) => `${label}（分:秒.ミリ秒）`,
+  badTime: '「1:02.345」の形で入れてください',
+  // ラウドネス
+  loudnessTitle: 'ラウドネス',
+  measuring: '計っています…',
+  target: '目標',
+  targets: [
+    { value: -23, label: '−23 LUFS（放送）' },
+    { value: -24, label: '−24 LUFS' },
+    { value: -16, label: '−16 LUFS' },
+    { value: -14, label: '−14 LUFS（配信）' },
+  ],
+  diff: (d: string) => `目標との差 ${d} LU`,
+  normalizeTarget: '正規化の目標',
+  alignToTarget: 'この目標にそろえる',
+  measureFailed: (m: string) => `ラウドネスを計れませんでした：${m}`,
+  // 失うもの
+  losses: '保存で失うもの',
+  lossLoop: (fmt: string) => `${fmt} ではループ点を保存できません`,
+  lossMarkers: (fmt: string) => `${fmt} ではマーカーを保存できません`,
+  lossLossy: (fmt: string) => `${fmt} は非可逆なので、保存すると音がわずかに変わります`,
+  lossBits: (fmt: string) => `${fmt} では 16 ビットより細かい標本を保存できません`,
+  // 形式を選ぶシートの文言は画像と共通（ja.editor の formatUnavailableTitle など）
+  // 素材の設定
+  assetSettingsCheckAudio:
+    '長さが変わりました。試聴のループが新しい長さに合っているか確かめてください',
+  /** チャンネルの段の左上の印（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
+  channelLabel: (i: number, channels: number) =>
+    channels <= 1 ? '' : i === 0 ? 'L' : i === 1 ? 'R' : String(i + 1),
+  zoomIn: '拡大（⌘+）',
+  zoomOut: '縮小（⌘−）',
+  viewWidth: '表示の幅',
+  /** 右パネルの位相の欄の下の一言（直線位相のとき。M17 段 7）。`time` は「0.34 秒」「11 ミリ秒」。 */
+  eqPhase: {
+    ringing: (time: string) =>
+      `直線位相：音の前に最大 ${time}の揺れ（前のリンギング）が出ることがあります。遅れは補っています`,
+    capped: '長さの上限に届いたので、低い帯の形が目標から少しずれます',
+    seconds: (s: string) => `${s} 秒`,
+    millis: (ms: number) => `${ms} ミリ秒`,
+  },
+  // スペクトルの面（M17 段 5）
+  faces: '表示',
+  faceNames: { wave: '波形', spectrum: 'スペクトル', spectrogram: 'スペクトログラム' },
+  faceKeys: { wave: '⌘1', spectrum: '⌘2', spectrogram: '⌘3' },
+  // スペクトログラムの面（M17 段 8）
+  spectrogram: {
+    /** 面の読み上げ（`title` はアイテムの名前）。 */
+    of: (title: string) => `${title}のスペクトログラム`,
+    face: 'スペクトログラム',
+    /** 左下：見えている所のタイルを作っている間。 */
+    building: (percent: string) => `スペクトログラムを作っています… ${percent}`,
+    /** 面の右上の札。 */
+    port: '見る所',
+    portOutput: '出力',
+    portSide: { input: '前', output: '後' },
+    portOf: (name: string, side: 'input' | 'output') =>
+      `${name}の${side === 'input' ? '前' : '後'}`,
+    /** 同じ操作が 2 つ以上あるときの名前（「イコライザ 2」。`n` が 0 なら番号を付けない）。 */
+    nodeName: (name: string, n: number) => (n > 0 ? `${name} ${n}` : name),
+    channels: 'チャンネル',
+    split: 'チャンネルを分ける',
+    floor: '下限',
+    floorValue: (v: number) => `下限 ${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
+    floorChoice: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
+    /** 色の凡例（「−90」［色の帯］「0 dB」）。 */
+    legendLow: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)}`,
+    legendHigh: '0 dB',
+    legendLabel: (v: number) => `色の凡例：${v < 0 ? '−' : ''}${Math.abs(v)} dB から 0 dB`,
+    /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
+    freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
+  },
+  // ダイナミクス（M18 段 5）
+  dynamics: {
+    /** 波形の段の右上の札（圧縮量の重ね）。 */
+    grLabel: '圧縮量',
+    /** 札に添える（どの段にも系列の最も深い量を描くとき）。 */
+    grLabelWith: (note: 'midSide' | 'channels') =>
+      `圧縮量（${note === 'midSide' ? 'M/S の深いほう' : 'チャンネルの深いほう'}）`,
+    /** 重ねの目盛り（「−6」）。 */
+    grTick: (db: number) => `−${db}`,
+    /** 見えている範囲の最も深い所の吹き出し（`db` は「4.9」、`time` は時刻）。 */
+    grDeepest: (db: string) => `圧縮量 最大 −${db} dB`,
+    grVisible: '（見えている範囲）',
+    /** 負の数は「−」（dB の値。小数 1 桁）。 */
+    db: (v: number) =>
+      !Number.isFinite(v)
+        ? v < 0
+          ? '−∞'
+          : '∞'
+        : `${v < -0.05 ? '−' : ''}${Math.abs(v).toFixed(1)}`,
+    // 伝達の曲線（右パネル）
+    curveInput: '入力（dB）',
+    curveOutput: '出力',
+    curveCompress: (threshold: string, ratio: string, knee: string) =>
+      `伝達の曲線：しきい値 ${threshold} dB、比 ${ratio}、ニー ${knee} dB`,
+    curveLimit: (ceiling: string, gain: string) =>
+      `伝達の曲線：上限 ${ceiling} dBTP、入力の利得 ${gain} dB`,
+    // メーター（再生位置、止まっていればカーソル）
+    meters: 'メーター',
+    meterInput: '入力',
+    meterOutput: '出力',
+    meterGr: '圧縮量',
+    meterNone: '—',
+    meterLabel: (input: string, output: string, gr: string) =>
+      `入力 ${input} dB、出力 ${output} dB、圧縮量 ${gr} dB`,
+    // サイドチェーン（コンプレッサーの検出の経路のフィルタ）
+    sidechainNone: 'なし',
+    sidechainSummary: (parts: string[]) => parts.join(' · '),
+    sidechainEdit: 'スペクトルで直す',
+    sidechainLegend: 'サイドチェーン（コンプレッサー）',
+  },
+  spectrum: {
+    face: 'スペクトルの面',
+    /** 左下：アナライザが出しているもの。 */
+    analyzerPlaying: 'アナライザ：再生位置',
+    analyzerAverage: 'アナライザ：選択の平均',
+    analyzerCursor: 'アナライザ：カーソルの位置',
+    measuring: '平均を計っています…',
+    /** 右下：周波数の範囲。 */
+    freqRange: (lo: string, hi: string) => `${lo} – ${hi}`,
+    legend: { post: '後', pre: '前', hold: '最大の保持', output: '出力', input: '入力' },
+    legendLabel: '凡例',
+    settings: '表示の設定',
+    /** 今の値を出したボタンの読み上げ（「チャンネル：和」）。 */
+    valueLabel: (name: string, value: string) => `${name}：${value}`,
+    fall: '落ちる速さ',
+    fallValue: (v: number) => `${v} dB/s`,
+    tilt: '傾きの補正',
+    tiltValue: (v: number) => (v === 0 ? 'なし' : `${v} dB/oct`),
+    channel: 'チャンネル',
+    channelNames: { sum: '和', mid: 'M', side: 'S' },
+    channelIndex: (i: number, channels: number) =>
+      channels === 2 ? (i === 0 ? 'L' : 'R') : `チャンネル ${i + 1}`,
+    range: 'スペクトルの範囲',
+    rangeValue: (v: number) => `${v} dB`,
+    eqScale: 'イコライザの目盛り',
+    eqScaleValue: (v: number) => `±${v} dB`,
+    resetHold: '最大の保持を消す',
+    // イコライザの点（右クリックのメニュー・ホバーの吹き出し）
+    bandMenu: 'バンド',
+    bandType: '型',
+    bandTypes: {
+      bell: 'ベル',
+      lowShelf: 'ローシェルフ',
+      highShelf: 'ハイシェルフ',
+      lowCut: 'ローカット',
+      highCut: 'ハイカット',
+      notch: 'ノッチ',
+      bandPass: 'バンドパス',
+      tilt: 'チルト',
+    },
+    bandChannel: 'チャンネル',
+    bandChannels: { all: 'すべて', left: 'L', right: 'R', mid: 'M', side: 'S' },
+    bandOn: 'オンにする',
+    bandOff: 'オフにする',
+    /** ホバーの吹き出し。 */
+    hoverNote: (name: string, cents: number) =>
+      `${name} ${cents > 0 ? '+' : cents < 0 ? '−' : '±'}${Math.abs(cents)} セント`,
+    hoverSpec: (db: string) => `スペクトル ${db}`,
+    hoverCurve: (db: string) => `曲線 ${db}`,
+    // バンドの表（右パネル）・カプセルの下の段
+    bands: 'バンドの表',
+    bandCount: (n: number, on: number) => `${n} バンドのうち ${on} が有効`,
+    bandReading: (n: number, detail: string) =>
+      detail ? `バンド ${n}` + '　' + detail : `バンド ${n}`,
+    bandEnabled: (n: number) => `バンド ${n} を有効にする`,
+    addBand: 'バンドを足す',
+    bandsFull: (n: number) => `バンドは ${n} までです`,
+    removeBand: 'バンドを消す',
+    freq: '周波数（Hz）',
+    gain: '利得（dB）',
+    slope: '傾き',
+    slopeValue: (v: number) => `${v} dB/oct`,
+    off: 'オフ',
+    // 動くバンド（ダイナミック EQ。M18 段 4。ベル・シェルフだけ）
+    dynamic: 'ダイナミック',
+    dynamicSwitch: '入力の大きさで利得を動かす',
+    dynamicLinear: '直線位相では動かせません（最小位相にすると動かせます）',
+    dynamicThreshold: 'しきい値（dB）',
+    dynamicRange: '動く幅（dB。負は下げる）',
+    dynamicAttack: 'アタック（ms）',
+    dynamicRelease: 'リリース（ms）',
+    dynamicRatio: '比',
+    noBand: 'バンドを選んでいません',
+    usage:
+      '空きをダブルクリックでベルを足し、山からドラッグで作ります。Q を押している間は選んだバンドだけを鳴らします。外して聞いても文書は変えません',
+    /** 試聴だけの重ね（M17 段 6）。 */
+    bypass: '一時的に外して聞く',
+    bypassPreparing: (percent: string) => `外した音を用意しています… ${percent}`,
+    bypassPreparingSpoken: '外した音を用意しています。用意できるまでは外していない音を鳴らします',
+    solo: 'ソロで聞く',
+    soloHint: 'このバンドの帯だけを鳴らします（面で Q を押している間も）',
+    soloSpectrumOnly: 'スペクトルの面で使えます（⌘2）',
+  },
+} as const;
