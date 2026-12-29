@@ -1199,7 +1199,12 @@ fn superseded_renders_are_reported() {
     let mut guard = editor.lock_state();
     let st = guard.as_mut().unwrap();
     let applied = editor
-        .apply_steps(&env.env(), st, vec![flip("horizontal")])
+        .apply_steps(
+            &env.env(),
+            st,
+            vec![flip("horizontal")],
+            &ImageViewport::whole(),
+        )
         .unwrap();
     assert_eq!(applied.1, None);
     // 前回の表示があると継ぎはぎで描くので、確実に描くところを通すよう前回の表示を捨てる
@@ -3035,7 +3040,12 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
         ed.latest.supersede(t_new.generation());
         assert!(t_old.canceled());
         let (_created, rej) = ed
-            .apply_steps(&env.env(), st, vec![Step::AutoAdjust { node: levels_id }])
+            .apply_steps(
+                &env.env(),
+                st,
+                vec![Step::AutoAdjust { node: levels_id }],
+                &ImageViewport::whole(),
+            )
             .unwrap();
         assert!(
             rej.is_none(),
@@ -5248,6 +5258,303 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
         panic!("NodeInput(levels) should succeed");
     };
     assert_eq!(cmp_levels.level, 1);
+
+    close(&env.engine, s);
+}
+
+/// M21 段 3：`Step::ApplyPreset` がマスク付き調整ダイヤモンドを含む枝分かれ文書に対して
+/// 背骨単位の途中位置（`at = 1`・`at = 2`）へ DAG プリセット・結び付け付きプリセットを正しく挿入でき、
+/// `KeepBase` 出力形式保持・全 `entry_ports` 張り替え・1 手 Undo・座標変化後 `Moved` 拒否・範囲外拒否を満たすこと。
+#[test]
+fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
+    use kura_engine::doc::{InputId, Node, NodeId, PortRef};
+    use kura_engine::recipe::{Binding, Recipe, RecipeKind, SettingKey, Source as BindSource};
+    use kura_engine::session::{SubgraphNode, SubgraphPort, SubgraphSplice};
+
+    let env = Env::new();
+    let id = add_item(&env.lib, &sprite_png(64, 64, 19), 64, 64);
+    env.lib
+        .db()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO asset_settings (item_id, pivot_x, pivot_y, updated_at) VALUES (?1, 14.0, 22.0, 1)",
+                params![id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 1. マスク付き調整 DAG プリセット（出力 To("webp")）
+    let mut dag_preset_g = Graph::new_single();
+    dag_preset_g.nodes = vec![
+        Node {
+            id: NodeId(1),
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.5 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 1,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(2),
+            op: "mask.color_range".into(),
+            v: 1,
+            params: json!({ "color": [128, 128, 128], "tolerance": 80, "softness": 10 }),
+            inputs: vec![PortRef::Input { id: InputId(0) }],
+            seed: 2,
+            enabled: true,
+        },
+        Node {
+            id: NodeId(3),
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "opacity": 0.7 }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: NodeId(1) },
+                PortRef::Node { id: NodeId(2) },
+            ],
+            seed: 3,
+            enabled: true,
+        },
+    ];
+    dag_preset_g.outputs[0].from = PortRef::Node { id: NodeId(3) };
+    dag_preset_g.outputs[0].format = FormatChoice::To {
+        format: "webp".into(),
+        options: json!({}),
+    };
+    dag_preset_g.next_id = 4;
+    let dag_preset = Recipe {
+        name: "マスク露出".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: dag_preset_g,
+        bindings: Vec::new(),
+    };
+    let dag_preset_id = env
+        .lib
+        .db()
+        .write(move |tx| super::super::recipes::insert(tx, &dag_preset, 1))
+        .unwrap();
+
+    // 2. ピボット結び付け付きプリセット
+    let mut bound_g = Graph::new_single();
+    let pv_node = bound_g
+        .push_linear(
+            "meta.set_pivot",
+            1,
+            json!({ "pivot": { "x": 0, "y": 0 } }),
+            1,
+        )
+        .unwrap();
+    let bound_recipe = Recipe {
+        name: "ピボット適用".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: bound_g,
+        bindings: vec![Binding {
+            node: pv_node,
+            param: "pivot".into(),
+            part: None,
+            from: BindSource::Setting {
+                key: SettingKey::Pivot,
+            },
+        }],
+    };
+    let bound_id = env
+        .lib
+        .db()
+        .write(move |tx| super::super::recipes::insert(tx, &bound_recipe, 2))
+        .unwrap();
+
+    // エディタを開いて背骨 [exp, D1(blend: tone, shape), flip] + 出力形式 To("png") を構築
+    let opened = env.open(id);
+    let s = &opened.session;
+    let s1 = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.15 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let exp = s1.created[0];
+    let s2 = env.step(
+        s,
+        vec![Step::Commit {
+            edit: Edit::InsertSubgraph {
+                nodes: vec![
+                    SubgraphNode {
+                        op: "adjust.tone".into(),
+                        v: 1,
+                        params: json!({ "contrast": 20.0 }),
+                        inputs: vec![SubgraphPort::Node { id: exp }],
+                        seed: None,
+                        enabled: true,
+                    },
+                    SubgraphNode {
+                        op: "mask.shape".into(),
+                        v: 1,
+                        params: json!({
+                            "kind": "rect",
+                            "rect": { "x": 1024, "y": 1024, "w": 8192, "h": 8192 },
+                            "antialias": true,
+                            "format": "gray8"
+                        }),
+                        inputs: vec![SubgraphPort::Node { id: exp }],
+                        seed: None,
+                        enabled: true,
+                    },
+                    SubgraphNode {
+                        op: "layer.blend".into(),
+                        v: 1,
+                        params: json!({ "mode": "normal", "opacity": 0.8 }),
+                        inputs: vec![
+                            SubgraphPort::Node { id: exp },
+                            SubgraphPort::New { index: 0 },
+                            SubgraphPort::New { index: 1 },
+                        ],
+                        seed: None,
+                        enabled: true,
+                    },
+                ],
+                splice: Some(SubgraphSplice::Output {
+                    output: OutputId(0),
+                    new_index: 2,
+                }),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let d1_blend = s2.created[0];
+    let d1_tone = NodeId(d1_blend.0 - 2);
+    let d1_shape = NodeId(d1_blend.0 - 1);
+    let s3 = env.step(
+        s,
+        vec![
+            Step::Commit {
+                edit: Edit::AddNode {
+                    at: 2,
+                    op: "image.flip".into(),
+                    v: 1,
+                    params: json!({ "axis": "horizontal" }),
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::Commit {
+                edit: Edit::SetOutput {
+                    output: OutputId(0),
+                    format: FormatChoice::To {
+                        format: "png".into(),
+                        options: json!({}),
+                    },
+                    quantize: None,
+                    expand: kura_engine::doc::Expand::One,
+                },
+                mode: CommitMode::Step,
+            },
+        ],
+    );
+    let flip = s3.created[0];
+    let before_graph = head_graph(&env.env(), s).unwrap();
+
+    // A. 背骨添字 at = 1（exp と D1 の間）へ DAG プリセットを途中挿入
+    let applied = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: dag_preset_id,
+            at: 1,
+        }],
+    );
+    assert!(applied.rejected.is_none(), "{:?}", applied.rejected);
+    assert_eq!(applied.created.len(), 3);
+    let preset_out = PortRef::Node {
+        id: applied.created[2],
+    };
+    let after_dag = head_graph(&env.env(), s).unwrap();
+    for nid in [d1_tone, d1_shape, d1_blend] {
+        let n = after_dag.nodes.iter().find(|x| x.id == nid).unwrap();
+        assert_eq!(
+            n.inputs[0], preset_out,
+            "D1 の入口ノード {nid:?} が挿入された DAG プリセット出力へ張り替わること"
+        );
+    }
+    assert_eq!(
+        after_dag.outputs[0].format,
+        FormatChoice::To {
+            format: "png".into(),
+            options: json!({}),
+        },
+        "KeepBase で出力形式 png を保つこと"
+    );
+    // 1 手 Undo で元へ
+    let undone = env.step(s, vec![Step::Undo]);
+    assert!(undone.rejected.is_none());
+    assert_eq!(head_graph(&env.env(), s).unwrap(), before_graph);
+
+    // B. 背骨添字 at = 2（D1 の直後・flip の前）へピボット結び付け付きプリセットを挿入：
+    //    D1 は SpaceMap::Identity なので成功し、pivot = (14, 22) が書かれ、flip が新ノードを読む
+    let bound_ok = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: bound_id,
+            at: 2,
+        }],
+    );
+    assert!(bound_ok.rejected.is_none(), "{:?}", bound_ok.rejected);
+    assert_eq!(bound_ok.created.len(), 1);
+    let pv_id = bound_ok.created[0];
+    let after_bound = head_graph(&env.env(), s).unwrap();
+    assert_eq!(
+        after_bound
+            .nodes
+            .iter()
+            .find(|n| n.id == pv_id)
+            .unwrap()
+            .params,
+        json!({ "pivot": { "x": 14, "y": 22 } })
+    );
+    assert_eq!(
+        after_bound
+            .nodes
+            .iter()
+            .find(|n| n.id == flip)
+            .unwrap()
+            .inputs[0],
+        PortRef::Node { id: pv_id }
+    );
+
+    // C. 背骨添字 at = 4（flip の後ろ）へピボット結び付け付きプリセット → SpaceMap::Affine 変化後なので拒否
+    let bound_moved = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: bound_id,
+            at: 4,
+        }],
+    );
+    assert!(
+        bound_moved.rejected.is_some(),
+        "flip 後へのピボット結び付けは拒否されること"
+    );
+
+    // D. 背骨長（4）を超える at = 5 は範囲外拒否
+    let oob = env.step(
+        s,
+        vec![Step::ApplyPreset {
+            recipe_id: dag_preset_id,
+            at: 5,
+        }],
+    );
+    assert!(oob.rejected.is_some());
 
     close(&env.engine, s);
 }

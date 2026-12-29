@@ -41,6 +41,17 @@ describe('道具の設定', () => {
         contiguous: false,
         color: { rgba: [300, -1, 10.6, 255], index: 3 },
         recent: [{ rgba: [1, 2, 3, 4] }, 'bad', { rgba: [1] }],
+        selectionGroups: { shape: 'selectEllipse', path: 'bad', colorBrush: 'selectBrush' },
+        selectionCombine: 'subtract',
+        selectionAntialias: false,
+        wandTolerance: 500,
+        wandConnectivity: 'eight',
+        wandContiguous: false,
+        colorRangeTolerance: -10,
+        colorRangeSoftness: 40,
+        selectBrushMode: 'subtract',
+        selectBrushShape: 'square',
+        selectBrushSize: 0,
       }),
     );
     expect(s).toEqual({
@@ -55,12 +66,37 @@ describe('道具の設定', () => {
       // パレットの番号は画像ごとなので、保存したものがあっても読まない
       color: { rgba: [255, 0, 11, 255], index: null },
       recent: [{ rgba: [1, 2, 3, 4], index: null }],
+      selectionGroups: {
+        shape: 'selectEllipse',
+        path: 'selectLasso',
+        colorBrush: 'selectBrush',
+      },
+      selectionCombine: 'subtract',
+      selectionAntialias: false,
+      wandTolerance: 255,
+      wandConnectivity: 'eight',
+      wandContiguous: false,
+      colorRangeTolerance: 0,
+      colorRangeSoftness: 40,
+      selectBrushMode: 'subtract',
+      selectBrushShape: 'square',
+      selectBrushSize: 1,
     });
     expect(normalizeColor({ rgba: 'x' })).toBeNull();
     expect(normalizeColor({ rgba: [1, 2, 3, 4], index: 3 })).toEqual({
       rgba: [1, 2, 3, 4],
       index: 3,
     });
+  });
+
+  it('選択道具を選ぶとその組の直近記憶も更新し、選択筆の大きさを 1〜255 に収める', () => {
+    useToolStore.setState({ ...DEFAULT_TOOLS });
+    useToolStore.getState().setTool('selectPolygon');
+    expect(useToolStore.getState().selectionGroups.path).toBe('selectPolygon');
+    useToolStore.getState().stepSelectBrushSize(500);
+    expect(useToolStore.getState().selectBrushSize).toBe(255);
+    useToolStore.getState().stepSelectBrushSize(-999);
+    expect(useToolStore.getState().selectBrushSize).toBe(1);
   });
 
   it('パレットの番号は localStorage に書かず、別の画像を開くときに捨てる', () => {

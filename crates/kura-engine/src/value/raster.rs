@@ -49,12 +49,24 @@ fn is_all_zero(buf: &[u8]) -> bool {
     chunks.iter().all(|c| u64::from_ne_bytes(*c) == 0) && rem.iter().all(|&b| b == 0)
 }
 
-/// タイル生成の結果（[`Raster::from_tile_choices`] 用。M20 段 1）。
+/// 別の [`Raster`] からゼロコピーで共有するタイル（[`Raster::share_tile`] で得る。M21 段 1）。
+#[derive(Debug, Clone)]
+pub struct SharedTile {
+    tile: Tile,
+    w: u32,
+    h: u32,
+    fmt: PixelFormat,
+    palette: Option<Arc<Palette>>,
+}
+
+/// タイル生成の結果（[`Raster::from_tile_choices`] 用。M20 段 1・M21 段 1）。
 pub enum TileChoice {
     /// 全バイト 0 の疎タイル（ヒープ確保なし）。
     Zero,
     /// 共有元の画像（`share`）の同じタイル `(tx, ty)` をゼロコピーでそのまま共有する。
     Share,
+    /// 別の画像から [`Raster::share_tile`] で取り出したタイルをゼロコピーで共有する。
+    ShareTile(SharedTile),
     /// 計算したバイト列（全バイト 0 なら自動的に `Tile::Zero` として格納する）。
     Data(Vec<u8>),
 }
@@ -264,6 +276,26 @@ impl Raster {
         {
             self.tiles[i] = Tile::Zero;
         }
+    }
+
+    /// タイル (tx, ty) を別の [`Raster`] とゼロコピー共有するための持ち手を返す（M21 段 1）。
+    /// 無効なタイルだった場合は読んだことを記録してエラーを返す。
+    pub fn share_tile(&self, tx: u32, ty: u32) -> Result<SharedTile, EngineError> {
+        if tx >= self.tiles_x() || ty >= self.tiles_y() {
+            return Err(EngineError::Internal("タイルの位置が範囲の外です".into()));
+        }
+        let idx = (ty * self.tiles_x() + tx) as usize;
+        if self.touch(idx) {
+            return Err(hole_error());
+        }
+        let rect = self.tile_rect(tx, ty);
+        Ok(SharedTile {
+            tile: self.tiles[idx].clone(),
+            w: rect.w,
+            h: rect.h,
+            fmt: self.fmt,
+            palette: self.palette.clone(),
+        })
     }
 
     /// タイル (tx, ty) が全バイト 0 の疎タイルなら true（範囲外・無効なタイルは false。M20 段 1）。
@@ -639,6 +671,14 @@ impl Raster {
                         return Err(hole_error());
                     }
                     Ok(s.tiles[idx].clone())
+                }
+                TileChoice::ShareTile(st) => {
+                    if st.w != rect.w || st.h != rect.h || st.fmt != fmt || st.palette != palette {
+                        return Err(EngineError::Internal(
+                            "共有タイルの大きさ・形式・パレットが合いません".into(),
+                        ));
+                    }
+                    Ok(st.tile)
                 }
                 TileChoice::Data(buf) => {
                     let want = rect.w as usize * rect.h as usize * bpp;

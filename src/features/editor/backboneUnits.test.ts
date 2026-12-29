@@ -1,0 +1,306 @@
+import { describe, expect, it } from 'vitest';
+
+import type { EditImageNodeInfoDto, EditNodeDto, OutputSpec, PortRef } from '../../ipc/edit';
+import { recipeRows } from '../recipes/recipeModel';
+import {
+  backboneRepIds,
+  findUnitForNode,
+  hasDownstreamGeometry,
+  insertionBackboneIndex,
+  parseBackboneUnits,
+  unclaimedNodeIds,
+  unitDisplayName,
+  unitSummary,
+} from './backboneUnits';
+import type { EditorDoc } from './editorStore';
+import { findFirstWidenNode, insertFormatAt } from './image/formatWiden';
+import { opName } from './opsCatalog';
+
+function mkNode(
+  id: number,
+  op: string,
+  inputs: PortRef[],
+  params: Record<string, unknown> = {},
+  enabled = true,
+): EditNodeDto {
+  return { id, op, v: 1, enabled, inputs, params, log: null } as EditNodeDto;
+}
+
+function mkDoc(nodes: EditNodeDto[], outFrom: PortRef): EditorDoc {
+  return {
+    order: nodes.map((n) => n.id),
+    nodes: Object.fromEntries(nodes.map((n) => [n.id, n])),
+    outputs: [
+      { id: 0, from: outFrom, format: { type: 'keep' }, expand: { type: 'one' } },
+    ] as unknown as OutputSpec[],
+  };
+}
+
+/** `Input(0)` → `mask.shape(1)` → `mask.refine(2)` ＋ `adjust.exposure(3)` → `layer.blend(4)` の標準マスク付き調整文書。 */
+function maskedExposureDoc(opacity = 1): EditorDoc {
+  return mkDoc(
+    [
+      mkNode(1, 'mask.shape', [{ from: 'input', id: 0 }], { kind: 'rect' }),
+      mkNode(2, 'mask.refine', [{ from: 'node', id: 1 }], { morph: 0, feather: 4, invert: false }),
+      mkNode(3, 'adjust.exposure', [{ from: 'input', id: 0 }], { ev: 1.2 }),
+      mkNode(
+        4,
+        'layer.blend',
+        [
+          { from: 'input', id: 0 },
+          { from: 'node', id: 3 },
+          { from: 'node', id: 2 },
+        ],
+        { mode: 'normal', opacity, offset: { x: 0, y: 0 } },
+      ),
+    ],
+    { from: 'node', id: 4 },
+  );
+}
+
+describe('backboneUnits（背骨単位の構造認識）', () => {
+  it('標準のマスク付き調整ダイヤモンドを 1 単位に集約する', () => {
+    const doc = maskedExposureDoc(0.75);
+    const units = parseBackboneUnits(doc);
+
+    expect(units).toHaveLength(1);
+    const u = units[0]!;
+    expect(u).toEqual({
+      index: 0,
+      repId: 4,
+      kind: 'maskedAdjust',
+      primaryId: 3,
+      blendId: 4,
+      maskPortNodeId: 2,
+      refineId: 2,
+      memberIds: [1, 2, 3, 4],
+      hasMask: true,
+    });
+    expect(unitDisplayName(u, doc)).toBe(opName('adjust.exposure'));
+    expect(unitSummary(u, doc)).toContain('75%');
+    expect(unclaimedNodeIds(doc, units)).toEqual([]);
+    expect(findUnitForNode(units, 1)?.repId).toBe(4);
+    expect(findUnitForNode(units, 3)?.repId).toBe(4);
+    expect(findUnitForNode(units, 4)?.repId).toBe(4);
+  });
+
+  it('不透明度が 100% のときは要約末尾に % を付けない', () => {
+    const doc = maskedExposureDoc(1);
+    const units = parseBackboneUnits(doc);
+    expect(unitSummary(units[0]!, doc)).not.toContain('%');
+  });
+
+  it('線形・マスク付き調整・mask.fill・mask.erase が混在しても背骨単位インデックスが Rust と一致する', () => {
+    const doc = mkDoc(
+      [
+        mkNode(1, 'image.flip', [{ from: 'input', id: 0 }], { axis: 'horizontal' }),
+        // マスク付き調整（露出）
+        mkNode(2, 'mask.shape', [{ from: 'node', id: 1 }], { kind: 'ellipse' }),
+        mkNode(3, 'mask.paint', [{ from: 'node', id: 2 }], { actions: [] }),
+        mkNode(4, 'mask.refine', [{ from: 'node', id: 3 }], { morph: 2, feather: 0, invert: true }),
+        mkNode(5, 'adjust.exposure', [{ from: 'node', id: 1 }], { ev: 0.5 }),
+        mkNode(
+          6,
+          'layer.blend',
+          [
+            { from: 'node', id: 1 },
+            { from: 'node', id: 5 },
+            { from: 'node', id: 4 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 } },
+        ),
+        // mask.fill
+        mkNode(7, 'mask.shape', [{ from: 'node', id: 6 }], { kind: 'rect' }),
+        mkNode(8, 'mask.refine', [{ from: 'node', id: 7 }], {
+          morph: 0,
+          feather: 0,
+          invert: false,
+        }),
+        mkNode(
+          9,
+          'mask.fill',
+          [
+            { from: 'node', id: 6 },
+            { from: 'node', id: 8 },
+          ],
+          { color: [255, 0, 0, 255], opacity: 0.8, blend: 'over' },
+        ),
+        // mask.erase
+        mkNode(10, 'mask.shape', [{ from: 'node', id: 9 }], { kind: 'rect' }),
+        mkNode(
+          11,
+          'mask.erase',
+          [
+            { from: 'node', id: 9 },
+            { from: 'node', id: 10 },
+          ],
+          { opacity: 1 },
+        ),
+      ],
+      { from: 'node', id: 11 },
+    );
+
+    const units = parseBackboneUnits(doc);
+    expect(units.map((u) => [u.index, u.repId, u.kind, u.primaryId, u.refineId])).toEqual([
+      [0, 1, 'plain', 1, null],
+      [1, 6, 'maskedAdjust', 5, 4],
+      [2, 9, 'maskFill', 9, 8],
+      [3, 11, 'maskErase', 11, null],
+    ]);
+    expect(backboneRepIds(units)).toEqual([1, 6, 9, 11]);
+    expect(insertionBackboneIndex(units, null)).toBe(4);
+    expect(insertionBackboneIndex(units, 5)).toBe(2);
+    expect(insertionBackboneIndex(units, 6)).toBe(2);
+    expect(insertionBackboneIndex(units, 9)).toBe(3);
+    expect(unclaimedNodeIds(doc, units)).toEqual([]);
+  });
+
+  it('非ゼロ offset の layer.blend や固定素材合成はマスク付き調整と誤認せず plain として扱う', () => {
+    const offsetBlend = mkDoc(
+      [
+        mkNode(1, 'mask.shape', [{ from: 'input', id: 0 }]),
+        mkNode(2, 'adjust.exposure', [{ from: 'input', id: 0 }]),
+        mkNode(
+          3,
+          'layer.blend',
+          [
+            { from: 'input', id: 0 },
+            { from: 'node', id: 2 },
+            { from: 'node', id: 1 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 10, y: 0 } },
+        ),
+      ],
+      { from: 'node', id: 3 },
+    );
+    const uOffset = parseBackboneUnits(offsetBlend);
+    expect(uOffset).toHaveLength(1);
+    expect(uOffset[0]?.kind).toBe('plain');
+    expect(uOffset[0]?.hasMask).toBe(false);
+
+    const fixedBlend = mkDoc(
+      [
+        mkNode(
+          1,
+          'layer.blend',
+          [
+            { from: 'input', id: 0 },
+            { from: 'input', id: 1 },
+          ],
+          { mode: 'normal', opacity: 0.5, offset: { x: 0, y: 0 } },
+        ),
+      ],
+      { from: 'node', id: 1 },
+    );
+    const uFixed = parseBackboneUnits(fixedBlend);
+    expect(uFixed).toHaveLength(1);
+    expect(uFixed[0]?.kind).toBe('plain');
+    expect(uFixed[0]?.hasMask).toBe(false);
+  });
+
+  it('共有参照されたマスク枝はプライベート単位として誤集約せず unclaimedNodeIds で取りこぼさない', () => {
+    const doc = mkDoc(
+      [
+        mkNode(1, 'mask.shape', [{ from: 'input', id: 0 }]),
+        mkNode(2, 'adjust.exposure', [{ from: 'input', id: 0 }]),
+        mkNode(
+          3,
+          'layer.blend',
+          [
+            { from: 'input', id: 0 },
+            { from: 'node', id: 2 },
+            { from: 'node', id: 1 },
+          ],
+          { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 } },
+        ),
+        // 別の下流ノードも node 1 を共有参照している
+        mkNode(
+          4,
+          'mask.fill',
+          [
+            { from: 'node', id: 3 },
+            { from: 'node', id: 1 },
+          ],
+          { color: [0, 0, 0, 255], opacity: 1, blend: 'over' },
+        ),
+      ],
+      { from: 'node', id: 4 },
+    );
+    const units = parseBackboneUnits(doc);
+    expect(units.map((u) => [u.repId, u.kind])).toEqual([
+      [3, 'plain'],
+      [4, 'plain'],
+    ]);
+    expect(unclaimedNodeIds(doc, units)).toEqual([1, 2]);
+  });
+
+  it('inputs 未設定の旧線形モック文書でも線形単位へ安全にフォールバックする', () => {
+    const legacyDoc = {
+      order: [1, 2],
+      nodes: {
+        1: { id: 1, op: 'image.flip', v: 1, enabled: true, params: {} },
+        2: { id: 2, op: 'adjust.exposure', v: 1, enabled: true, params: {} },
+      },
+      outputs: [{ from: { from: 'input' as const, id: 0 } }],
+    };
+    const units = parseBackboneUnits(legacyDoc);
+    expect(units.map((u) => [u.index, u.repId, u.kind])).toEqual([
+      [0, 1, 'plain'],
+      [1, 2, 'plain'],
+    ]);
+  });
+
+  it('hasDownstreamGeometry は有効な幾何・スプライト操作だけを下流幾何として検出する', () => {
+    const doc = mkDoc(
+      [
+        mkNode(1, 'adjust.exposure', [{ from: 'input', id: 0 }]),
+        mkNode(2, 'image.crop', [{ from: 'node', id: 1 }], {}, false), // 無効
+        mkNode(3, 'adjust.tone', [{ from: 'node', id: 2 }]),
+        mkNode(4, 'image.resize', [{ from: 'node', id: 3 }]), // 有効
+      ],
+      { from: 'node', id: 4 },
+    );
+    const units = parseBackboneUnits(doc);
+    expect(hasDownstreamGeometry(units, doc, 0)).toBe(true);
+    expect(hasDownstreamGeometry(units, doc, 3)).toBe(true);
+    expect(hasDownstreamGeometry(units, doc, 4)).toBe(false);
+
+    // node 4 を無効にすれば幾何操作なし
+    doc.nodes[4] = { ...doc.nodes[4]!, enabled: false };
+    expect(hasDownstreamGeometry(units, doc, 0)).toBe(false);
+  });
+
+  it('formatWiden はマスク付き調整ダイヤモンドで代表 blendId と outFormat を正しく返す', () => {
+    const doc = maskedExposureDoc();
+    const viewNodes: EditImageNodeInfoDto[] = [
+      { id: 1, inFormat: 'gray8', outFormat: 'gray8', mappableFromOutput: true },
+      { id: 2, inFormat: 'gray8', outFormat: 'gray8', mappableFromOutput: true },
+      { id: 3, inFormat: 'gray8', outFormat: 'rgb8', mappableFromOutput: true },
+      { id: 4, inFormat: 'gray8', outFormat: 'rgb8', mappableFromOutput: true },
+    ];
+    const widen = findFirstWidenNode(doc, viewNodes);
+    expect(widen).toEqual({
+      nodeId: 4,
+      inFormat: 'gray8',
+      outFormat: 'rgb8',
+      kind: 'grayToRgb',
+    });
+    // selected が調整本体 (3) でも代表 (4) の outFormat を拾う
+    expect(insertFormatAt(3, 'gray8', viewNodes, doc)).toBe('rgb8');
+  });
+
+  it('recipeRows は outputs を渡すとマスク付き調整を 1 行に集約し masked=true を付ける', () => {
+    const doc = maskedExposureDoc(0.6);
+    const nodes = doc.order.map((id) => doc.nodes[id]!);
+    const rows = recipeRows(nodes, [], doc.outputs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 4,
+      op: 'adjust.exposure',
+      name: opName('adjust.exposure'),
+      enabled: true,
+      masked: true,
+    });
+    expect(rows[0]?.summary).toContain('60%');
+  });
+});

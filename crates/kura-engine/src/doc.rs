@@ -4,6 +4,8 @@
 //! - 文書は常に「元」に対する累積で持つ（§4.2）。
 //! - 保存は JSON。種（u64）は JS で精度が落ちないよう 10 進の文字列にする。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::digest::{Digest, hash_canonical};
@@ -524,6 +526,429 @@ pub fn migrate_with(
     Ok(value)
 }
 
+/// 出力ポート順・入力ポート順の決定的反復後行 DFS トポロジ順（元の添字列）を返す。
+/// 循環参照や存在しないノード参照があれば `BadGraph` を返す。
+pub(crate) fn topo_dfs_indices(
+    nodes: &[(NodeId, &[PortRef])],
+    outputs: &[OutputSpec],
+) -> Result<Vec<usize>, EngineError> {
+    let bad =
+        |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    let n = nodes.len();
+    let index_of: BTreeMap<NodeId, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
+    // 0: 未訪問, 1: スタック上（展開中）, 2: 排出済み
+    let mut state = vec![0u8; n];
+    let mut order = Vec::with_capacity(n);
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let visit_root = |root: usize,
+                      state: &mut [u8],
+                      order: &mut Vec<usize>,
+                      stack: &mut Vec<(usize, usize)>|
+     -> Result<(), EngineError> {
+        if state[root] != 0 {
+            return Ok(());
+        }
+        state[root] = 1;
+        stack.push((root, 0));
+        while let Some((idx, dep_pos)) = stack.last_mut() {
+            let cur = *idx;
+            let inputs = nodes[cur].1;
+            if *dep_pos < inputs.len() {
+                let port = inputs[*dep_pos];
+                *dep_pos += 1;
+                if let PortRef::Node { id: dep_id } = port {
+                    let Some(&dep_idx) = index_of.get(&dep_id) else {
+                        return Err(bad(format!(
+                            "ノード {} が存在しないノード {} を参照しています",
+                            nodes[cur].0.0, dep_id.0
+                        )));
+                    };
+                    match state[dep_idx] {
+                        0 => {
+                            state[dep_idx] = 1;
+                            stack.push((dep_idx, 0));
+                        }
+                        1 => {
+                            return Err(bad(format!(
+                                "ノード {} の接続に循環参照があります",
+                                nodes[cur].0.0
+                            )));
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                state[cur] = 2;
+                order.push(cur);
+                stack.pop();
+            }
+        }
+        Ok(())
+    };
+    for out in outputs {
+        if let PortRef::Node { id } = out.from {
+            let Some(&root) = index_of.get(&id) else {
+                return Err(bad(format!(
+                    "出力 {} が存在しないノード {} を参照しています",
+                    out.id.0, id.0
+                )));
+            };
+            visit_root(root, &mut state, &mut order, &mut stack)?;
+        }
+    }
+    for i in 0..n {
+        visit_root(i, &mut state, &mut order, &mut stack)?;
+    }
+    Ok(order)
+}
+
+/// 背骨単位（`BackboneUnit`）の代表になりうる合流操作か（docs/editing.md §21.4）。
+pub(crate) fn is_unit_merge_op(op: &str) -> bool {
+    matches!(op, "layer.blend" | "mask.fill" | "mask.erase")
+}
+
+/// 背骨（出力 0 から各ノードの入力 0 をたどる主鎖）上の 1 つの編集単位（docs/editing.md §21.4）。
+#[derive(Debug, Clone)]
+pub(crate) struct BackboneUnit {
+    /// 直前の背骨ポート（先頭単位は背骨の起点入力、それ以外は直前の背骨ノード）。
+    pub prev: PortRef,
+    /// `{rep} ∪ P(rep)`（代表ノードと、他単位・出力から共有されないプライベート枝ノード群）。
+    pub nodes: BTreeSet<NodeId>,
+    /// `nodes` に属するノードのうち `prev` を読む全 `(node_id, port_index)`（常に `(rep, 0)` を含む）。
+    pub entry_ports: Vec<(NodeId, usize)>,
+}
+
+/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力に着く主鎖）を
+/// `(起点の文書の入力ポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
+pub(crate) fn backbone_chain_refs(
+    inputs: &[InputSlot],
+    nodes: &[(NodeId, &str, &[PortRef])],
+    outputs: &[OutputSpec],
+) -> Result<(PortRef, Vec<NodeId>), EngineError> {
+    let not_backbone = || {
+        EngineError::Invalid(Issues::one(Issue::error(
+            IssueCode::BadGraph,
+            "出力 0 から入力 0 をたどって文書の入力に着かない文書には、背骨の構造の手を当てられません",
+        )))
+    };
+    let out0 = outputs.first().ok_or_else(not_backbone)?;
+    let by_id: BTreeMap<NodeId, &[PortRef]> = nodes.iter().map(|&(id, _, ins)| (id, ins)).collect();
+    let mut at = out0.from;
+    let mut chain = Vec::new();
+    for _ in 0..=nodes.len() {
+        match at {
+            PortRef::Input { id } => {
+                if !inputs.iter().any(|s| s.id == id) {
+                    return Err(not_backbone());
+                }
+                chain.reverse();
+                return Ok((at, chain));
+            }
+            PortRef::Node { id } => {
+                let Some(ins) = by_id.get(&id) else {
+                    return Err(not_backbone());
+                };
+                let Some(&first_in) = ins.first() else {
+                    return Err(not_backbone());
+                };
+                chain.push(id);
+                at = first_in;
+            }
+        }
+    }
+    Err(not_backbone())
+}
+
+/// 背骨の `idx` 番目（`chain[idx]`）の `BackboneUnit` を抽出・検証する（docs/editing.md §21.4）。
+///
+/// - 代表ノード `R = chain[idx]` が通常操作（`!is_unit_merge_op`）なら `{R}` 単独・`entry_ports = [(R, 0)]`。
+/// - `R` が合流操作（`layer.blend`・`mask.fill`・`mask.erase`）なら、`R.inputs[1..]` から `prev` で止めて
+///   上流へたどったプライベート枝 `P(R)` が、他の背骨ノード・古い背骨境界（`idx > 0` の `source` 含む）を
+///   直接参照せず、単位外のノードや出力からも共有参照されていないことを検証し、`{R} ∪ P(R)` と全 `prev` 参照ポート群を返す。
+pub(crate) fn backbone_unit_refs(
+    nodes: &[(NodeId, &str, &[PortRef])],
+    outputs: &[OutputSpec],
+    source: PortRef,
+    chain: &[NodeId],
+    idx: usize,
+) -> Result<BackboneUnit, EngineError> {
+    let bad =
+        |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    let Some(&rep) = chain.get(idx) else {
+        return Err(bad("背骨の添字が範囲の外です".into()));
+    };
+    let prev = if idx == 0 {
+        source
+    } else {
+        PortRef::Node { id: chain[idx - 1] }
+    };
+    let index: BTreeMap<NodeId, (&str, &[PortRef])> =
+        nodes.iter().map(|&(id, op, ins)| (id, (op, ins))).collect();
+    let Some(&(rep_op, rep_inputs)) = index.get(&rep) else {
+        return Err(bad(format!("ノード {} が文書にありません", rep.0)));
+    };
+    if !is_unit_merge_op(rep_op) {
+        return Ok(BackboneUnit {
+            prev,
+            nodes: BTreeSet::from([rep]),
+            entry_ports: vec![(rep, 0)],
+        });
+    }
+
+    let backbone_set: BTreeSet<NodeId> = chain.iter().copied().collect();
+    let mut private: BTreeSet<NodeId> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = Vec::new();
+
+    let visit_port = |port: PortRef,
+                      private: &mut BTreeSet<NodeId>,
+                      stack: &mut Vec<NodeId>|
+     -> Result<(), EngineError> {
+        if port == prev {
+            return Ok(());
+        }
+        if idx > 0 && port == source {
+            return Err(bad(format!(
+                "ノード {} の枝が先頭の入力を直接跨いでいるため、背骨の単位として扱えません",
+                rep.0
+            )));
+        }
+        if let PortRef::Node { id } = port {
+            if backbone_set.contains(&id) {
+                return Err(bad(format!(
+                    "ノード {} の枝が別の背骨ノード {} を参照しているため、背骨の単位として扱えません",
+                    rep.0, id.0
+                )));
+            }
+            if !index.contains_key(&id) {
+                return Err(bad(format!(
+                    "ノード {} の枝が存在しないノード {} を参照しています",
+                    rep.0, id.0
+                )));
+            }
+            if private.insert(id) {
+                stack.push(id);
+            }
+        }
+        Ok(())
+    };
+
+    for &port in rep_inputs.iter().skip(1) {
+        visit_port(port, &mut private, &mut stack)?;
+    }
+    while let Some(cur_id) = stack.pop() {
+        if let Some(&(_, ins)) = index.get(&cur_id) {
+            for &port in ins {
+                visit_port(port, &mut private, &mut stack)?;
+            }
+        }
+    }
+
+    let mut unit_nodes = private.clone();
+    unit_nodes.insert(rep);
+
+    // プライベート枝が単位外ノードや出力から共有参照されていないことを検証
+    if !private.is_empty() {
+        for &(nid, _, ins) in nodes {
+            if unit_nodes.contains(&nid) {
+                continue;
+            }
+            if ins
+                .iter()
+                .any(|p| matches!(*p, PortRef::Node { id } if private.contains(&id)))
+            {
+                return Err(bad(format!(
+                    "ノード {} の枝が他のノード {} から共有参照されているため、背骨の単位として扱えません",
+                    rep.0, nid.0
+                )));
+            }
+        }
+        for out in outputs {
+            if matches!(out.from, PortRef::Node { id } if private.contains(&id)) {
+                return Err(bad(format!(
+                    "ノード {} の枝が出力 {} から直接参照されているため、背骨の単位として扱えません",
+                    rep.0, out.id.0
+                )));
+            }
+        }
+    }
+
+    let mut entry_ports = Vec::new();
+    for &nid in &unit_nodes {
+        if let Some(&(_, ins)) = index.get(&nid) {
+            for (k, &p) in ins.iter().enumerate() {
+                if p == prev {
+                    entry_ports.push((nid, k));
+                }
+            }
+        }
+    }
+
+    Ok(BackboneUnit {
+        prev,
+        nodes: unit_nodes,
+        entry_ports,
+    })
+}
+
+/// 背骨代表ノード `rep` への単位外からの参照が、直後単位の `entry_ports`（または末尾なら `outputs[0]`）
+/// だけに限られていることを検証する。他の枝・2 つ目以降の入力・他の出力から共有参照されていれば `BadGraph`。
+pub(crate) fn check_exclusive_backbone_consumer(
+    nodes: &[(NodeId, &str, &[PortRef])],
+    outputs: &[OutputSpec],
+    unit_nodes: &BTreeSet<NodeId>,
+    rep: NodeId,
+    succ_entry_ports: Option<&[(NodeId, usize)]>,
+) -> Result<(), EngineError> {
+    let target = PortRef::Node { id: rep };
+    let allowed: BTreeSet<(NodeId, usize)> = succ_entry_ports
+        .map(|ps| ps.iter().copied().collect())
+        .unwrap_or_default();
+    let read_elsewhere = nodes.iter().any(|&(nid, _, ins)| {
+        !unit_nodes.contains(&nid)
+            && ins
+                .iter()
+                .enumerate()
+                .any(|(k, &p)| p == target && !allowed.contains(&(nid, k)))
+    }) || outputs
+        .iter()
+        .enumerate()
+        .any(|(oi, o)| o.from == target && !(oi == 0 && succ_entry_ports.is_none()));
+    if read_elsewhere {
+        return Err(EngineError::Invalid(Issues::one(Issue::error(
+            IssueCode::BadGraph,
+            format!(
+                "ノード {} は、ほかの枝・2 つ目からの入力・ほかの出力から参照されているため操作できません",
+                rep.0
+            ),
+        ))));
+    }
+    Ok(())
+}
+
+/// 背骨添字 `at`（`0..backbone.len()`）の途中境界で、`base_port` の全消費先が直後 `BackboneUnit` の
+/// `entry_ports` と完全一致すること（単一出力・直後単位の健全性・他枝／孤立ノード／別出力への非共有）を検証し、
+/// 挿入起点となる `base_port` を返す（`SubgraphSplice::ReplaceConsumers` による安全な 1 手途中挿入用。M21 段 4）。
+pub fn check_backbone_insert_exclusive(graph: &Graph, at: usize) -> Result<PortRef, EngineError> {
+    let bad =
+        |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    if graph.outputs.len() != 1 {
+        return Err(bad("途中挿入できる文書は出力が 1 つだけです".into()));
+    }
+    let refs: Vec<(NodeId, &str, &[PortRef])> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id, n.op.as_str(), n.inputs.as_slice()))
+        .collect();
+    let (source, chain) = backbone_chain_refs(&graph.inputs, &refs, &graph.outputs)?;
+    if at >= chain.len() {
+        return Err(bad("途中挿入の位置が背骨の範囲の外です".into()));
+    }
+    let succ_unit = backbone_unit_refs(&refs, &graph.outputs, source, &chain, at)?;
+    let base_port = succ_unit.prev;
+    let allowed: BTreeSet<(NodeId, usize)> = succ_unit.entry_ports.iter().copied().collect();
+    let read_elsewhere = refs.iter().any(|&(nid, _, ins)| {
+        ins.iter()
+            .enumerate()
+            .any(|(k, &p)| p == base_port && !allowed.contains(&(nid, k)))
+    }) || graph.outputs.iter().any(|o| o.from == base_port);
+    if read_elsewhere {
+        return Err(bad(
+            "この挿入位置は他の枝や出力からも参照されているため、途中へ選択範囲を当てられません（末尾へ追加してください）"
+                .into(),
+        ));
+    }
+    Ok(base_port)
+}
+
+/// 文書 `base` の背骨添字 `at`（`0..=backbone.len()`）の直前までの前置サブグラフを切り出す（M21 段 3）。
+///
+/// - プリセット適用（`Step::ApplyPreset`）で結び付け前の空間・時刻変化を確かめるために使う。
+/// - `at < backbone.len()` では直後単位が有効な `BackboneUnit` であることも検証する。
+/// - `next_id` は `base.next_id` を保ち、出力 0 は `Keep`・量子化なし・`Expand::One` に揃える。
+pub fn backbone_prefix(base: &Graph, at: usize) -> Result<Graph, EngineError> {
+    let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    let [head] = base.outputs.as_slice() else {
+        return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
+    };
+    let refs: Vec<(NodeId, &str, &[PortRef])> = base
+        .nodes
+        .iter()
+        .map(|n| (n.id, n.op.as_str(), n.inputs.as_slice()))
+        .collect();
+    let (source, chain) = backbone_chain_refs(&base.inputs, &refs, &base.outputs)?;
+    if at > chain.len() {
+        return Err(bad("挿入位置が背骨の範囲の外です"));
+    }
+    if at < chain.len() {
+        backbone_unit_refs(&refs, &base.outputs, source, &chain, at)?;
+    }
+    let attach = if at == 0 {
+        source
+    } else {
+        PortRef::Node { id: chain[at - 1] }
+    };
+    let mut keep: BTreeSet<NodeId> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = Vec::new();
+    if let PortRef::Node { id } = attach {
+        keep.insert(id);
+        stack.push(id);
+    }
+    let by_id: BTreeMap<NodeId, &Node> = base.nodes.iter().map(|n| (n.id, n)).collect();
+    while let Some(id) = stack.pop() {
+        if let Some(n) = by_id.get(&id) {
+            for &r in &n.inputs {
+                if let PortRef::Node { id: dep } = r
+                    && keep.insert(dep)
+                {
+                    stack.push(dep);
+                }
+            }
+        }
+    }
+    let nodes: Vec<Node> = base
+        .nodes
+        .iter()
+        .filter(|n| keep.contains(&n.id))
+        .cloned()
+        .collect();
+    let mut used_inputs: BTreeSet<InputId> = BTreeSet::new();
+    for n in &nodes {
+        for &r in &n.inputs {
+            if let PortRef::Input { id } = r {
+                used_inputs.insert(id);
+            }
+        }
+    }
+    if let PortRef::Input { id } = attach {
+        used_inputs.insert(id);
+    }
+    let inputs: Vec<InputSlot> = base
+        .inputs
+        .iter()
+        .filter(|s| s.role == InputRole::Primary || used_inputs.contains(&s.id))
+        .cloned()
+        .collect();
+    Ok(Graph {
+        schema: base.schema,
+        rules: base.rules,
+        inputs,
+        nodes,
+        outputs: vec![OutputSpec {
+            id: head.id,
+            from: attach,
+            format: FormatChoice::Keep,
+            quantize: None,
+            expand: Expand::One,
+        }],
+        next_id: base.next_id,
+        working_color_space: base.working_color_space,
+    })
+}
+
 /// レシピ継ぎ足し時の出力形式の扱い（[`compose_at`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeOutput {
@@ -544,14 +969,14 @@ pub enum ComposeOutput {
 /// - 継いだ文書の正規の JSON が `MAX_DOC_BYTES` を超えれば `Limit`（保存できず読めなくなる文書をつながない）。
 /// - 結合的：`compose(compose(a, r1), r2) == compose(a, compose(r1, r2))`（E49）。
 pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
-    compose_at(base, recipe, base.nodes.len(), ComposeOutput::FollowRecipe).map(|(g, _)| g)
+    compose_tail(base, recipe, ComposeOutput::FollowRecipe).map(|(g, _)| g)
 }
 
-/// 文書 `base` の `at` 番目（`0..=base.nodes.len()`）に、1 入力 1 出力のレシピ `recipe` を継ぎ足す（M19 段 7）。
+/// 文書 `base` の背骨単位列の `at` 番目（`0..=backbone.len()`）の境界に、1 入力 1 出力のレシピ `recipe` を継ぎ足す（M19 段 7・M21 段 3）。
 ///
-/// - `at == base.nodes.len()` は末尾への継ぎ足し（[`compose`] と同じく非線形な `base` も受け入れる）。
-/// - `at < base.nodes.len()` の途中挿入は、`base` が線形の鎖（各ノードの入力 0 が直前のノード、先頭は主入力、出力 0 が末尾）で
-///   あることを確かめ、挿入後に `base.nodes[at]` の入力 0 をレシピ出力へ付け替える。
+/// - `at == backbone.len()` は末尾への継ぎ足し（`compose` と同じく末尾へ追記する）。
+/// - `at < backbone.len()` の途中挿入は、直後の背骨単位 `backbone[at]` が有効な `BackboneUnit` であることを確かめ、
+///   その単位の全入口ポート（`entry_ports`）をレシピ出力へ一括張り替えして決定的 DFS 後行順に整列する。
 /// - 戻り値は合成後の文書と、挿入されたレシピノードの新しい ID 列（元のレシピ順）。
 pub fn compose_at(
     base: &Graph,
@@ -560,15 +985,95 @@ pub fn compose_at(
     output: ComposeOutput,
 ) -> Result<(Graph, Vec<NodeId>), EngineError> {
     let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    validate_compose_pair(base, recipe, output)?;
+    let refs: Vec<(NodeId, &str, &[PortRef])> = base
+        .nodes
+        .iter()
+        .map(|n| (n.id, n.op.as_str(), n.inputs.as_slice()))
+        .collect();
+    let (source, chain) = backbone_chain_refs(&base.inputs, &refs, &base.outputs)?;
+    if at > chain.len() {
+        return Err(bad("挿入位置が背骨の範囲の外です"));
+    }
+    if at == chain.len() {
+        return compose_tail(base, recipe, output);
+    }
+    let succ_unit = backbone_unit_refs(&refs, &base.outputs, source, &chain, at)?;
+    let attach = succ_unit.prev;
+    let [slot] = recipe.inputs.as_slice() else {
+        return Err(bad("レシピの入力は 1 つだけです"));
+    };
+    let [head] = base.outputs.as_slice() else {
+        return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
+    };
+    let [tail] = recipe.outputs.as_slice() else {
+        return Err(bad("レシピの出力は 1 つだけです"));
+    };
+    let (shifted, inserted, recipe_out, next_id) =
+        shift_recipe_nodes(base.next_id, recipe, slot.id, attach, tail.from)?;
+
+    let rewire_set: BTreeSet<(NodeId, usize)> = succ_unit.entry_ports.into_iter().collect();
+    let mut nodes: Vec<Node> = Vec::with_capacity(base.nodes.len() + shifted.len());
+    for n in &base.nodes {
+        let mut cloned = n.clone();
+        for (k, port) in cloned.inputs.iter_mut().enumerate() {
+            if rewire_set.contains(&(cloned.id, k)) {
+                *port = recipe_out;
+            }
+        }
+        nodes.push(cloned);
+    }
+    nodes.extend(shifted);
+
+    let outputs = vec![composed_output_spec(head, tail, head.from, output)];
+    let order = {
+        let specs: Vec<(NodeId, &[PortRef])> =
+            nodes.iter().map(|n| (n.id, n.inputs.as_slice())).collect();
+        topo_dfs_indices(&specs, &outputs)?
+    };
+    let mut slots: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
+    let ordered: Vec<Node> = order.into_iter().filter_map(|i| slots[i].take()).collect();
+    finish_composed(base, ordered, outputs, next_id, inserted)
+}
+
+/// 末尾への継ぎ足し（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
+fn compose_tail(
+    base: &Graph,
+    recipe: &Graph,
+    output: ComposeOutput,
+) -> Result<(Graph, Vec<NodeId>), EngineError> {
+    let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    validate_compose_pair(base, recipe, output)?;
+    let [slot] = recipe.inputs.as_slice() else {
+        return Err(bad("レシピの入力は 1 つだけです"));
+    };
+    let [head] = base.outputs.as_slice() else {
+        return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
+    };
+    let [tail] = recipe.outputs.as_slice() else {
+        return Err(bad("レシピの出力は 1 つだけです"));
+    };
+    let (shifted, inserted, recipe_out, next_id) =
+        shift_recipe_nodes(base.next_id, recipe, slot.id, head.from, tail.from)?;
+    let mut nodes = Vec::with_capacity(base.nodes.len() + shifted.len());
+    nodes.extend_from_slice(&base.nodes);
+    nodes.extend(shifted);
+    let outputs = vec![composed_output_spec(head, tail, recipe_out, output)];
+    finish_composed(base, nodes, outputs, next_id, inserted)
+}
+
+fn validate_compose_pair(
+    base: &Graph,
+    recipe: &Graph,
+    output: ComposeOutput,
+) -> Result<(), EngineError> {
+    let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
     if base.schema != SCHEMA || recipe.schema != SCHEMA {
         return Err(bad("今のスキーマに移してからつなぎます"));
     }
     // 1 つの文書は 1 つの規則で描くので、規則の版の違う文書はつなげない
     if base.rules != recipe.rules {
         return Err(bad("規則の版の違う文書はつなげません"));
-    }
-    if at > base.nodes.len() {
-        return Err(bad("挿入位置がノードの範囲の外です"));
     }
     let [slot] = recipe.inputs.as_slice() else {
         return Err(bad("レシピの入力は 1 つだけです"));
@@ -594,36 +1099,17 @@ pub fn compose_at(
     if tail.format == FormatChoice::Keep && tail.quantize.is_some() {
         return Err(bad("形式を決めない出力に量子化は付けられません"));
     }
-    let is_tail = at == base.nodes.len();
-    let attach = if is_tail {
-        head.from
-    } else {
-        // 途中挿入は線形の鎖（`Edit::AddNode` と同じ条件）に限定して前後の接続を一意に保つ
-        let primary = base
-            .inputs
-            .iter()
-            .find(|i| i.role == InputRole::Primary)
-            .ok_or_else(|| bad("つなぐ先の文書に主入力がありません"))?
-            .id;
-        let mut expected = PortRef::Input { id: primary };
-        for n in &base.nodes {
-            if n.inputs.first().copied() != Some(expected) {
-                return Err(bad("途中に足せるのは線形の文書だけです"));
-            }
-            expected = PortRef::Node { id: n.id };
-        }
-        if head.from != expected {
-            return Err(bad("途中に足せるのは線形の文書だけです"));
-        }
-        if at == 0 {
-            PortRef::Input { id: primary }
-        } else {
-            PortRef::Node {
-                id: base.nodes[at - 1].id,
-            }
-        }
-    };
-    let offset = base.next_id;
+    Ok(())
+}
+
+fn shift_recipe_nodes(
+    offset: u32,
+    recipe: &Graph,
+    recipe_input_id: InputId,
+    attach: PortRef,
+    tail_from: PortRef,
+) -> Result<(Vec<Node>, Vec<NodeId>, PortRef, u32), EngineError> {
+    let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
     let shift = |id: NodeId| {
         id.0.checked_add(offset)
             .filter(|&v| v < MAX_USER_NODE_ID)
@@ -632,14 +1118,13 @@ pub fn compose_at(
     };
     let remap = |r: PortRef| -> Result<PortRef, EngineError> {
         match r {
-            PortRef::Input { id } if id == slot.id => Ok(attach),
+            PortRef::Input { id } if id == recipe_input_id => Ok(attach),
             PortRef::Input { .. } => Err(bad("レシピがない入力を参照しています")),
             PortRef::Node { id } => Ok(PortRef::Node { id: shift(id)? }),
         }
     };
     let mut inserted = Vec::with_capacity(recipe.nodes.len());
-    let mut nodes = Vec::with_capacity(base.nodes.len() + recipe.nodes.len());
-    nodes.extend_from_slice(&base.nodes[..at]);
+    let mut shifted = Vec::with_capacity(recipe.nodes.len());
     for n in &recipe.nodes {
         let inputs = n
             .inputs
@@ -648,24 +1133,26 @@ pub fn compose_at(
             .collect::<Result<Vec<_>, _>>()?;
         let new_id = shift(n.id)?;
         inserted.push(new_id);
-        nodes.push(Node {
+        shifted.push(Node {
             id: new_id,
             inputs,
             ..n.clone()
         });
     }
-    let recipe_out = remap(tail.from)?;
-    if !is_tail {
-        for (idx, n) in base.nodes[at..].iter().enumerate() {
-            let mut cloned = n.clone();
-            if idx == 0
-                && let Some(first) = cloned.inputs.first_mut()
-            {
-                *first = recipe_out;
-            }
-            nodes.push(cloned);
-        }
-    }
+    let recipe_out = remap(tail_from)?;
+    let next_id = offset
+        .checked_add(recipe.next_id)
+        .filter(|&v| v <= MAX_USER_NODE_ID)
+        .ok_or_else(|| bad("ノードの ID を使い切りました"))?;
+    Ok((shifted, inserted, recipe_out, next_id))
+}
+
+fn composed_output_spec(
+    head: &OutputSpec,
+    tail: &OutputSpec,
+    from: PortRef,
+    output: ComposeOutput,
+) -> OutputSpec {
     // 「元と同じ」は頭の出力の形式・設定・量子化（KeepBase は常に base の形式・量子化・展開を保つ）
     let (format, quantize, expand) = match output {
         ComposeOutput::KeepBase => (head.format.clone(), head.quantize, head.expand.clone()),
@@ -675,17 +1162,22 @@ pub fn compose_at(
         },
     };
     // 出力の ID は頭のもの（エディタで頭を開いて同じ操作を足した文書と同じにする。レシピの出力の ID によらない）
-    let outputs = vec![OutputSpec {
+    OutputSpec {
         id: head.id,
-        from: if is_tail { recipe_out } else { head.from },
+        from,
         format,
         quantize,
         expand,
-    }];
-    let next_id = offset
-        .checked_add(recipe.next_id)
-        .filter(|&v| v <= MAX_USER_NODE_ID)
-        .ok_or_else(|| bad("ノードの ID を使い切りました"))?;
+    }
+}
+
+fn finish_composed(
+    base: &Graph,
+    nodes: Vec<Node>,
+    outputs: Vec<OutputSpec>,
+    next_id: u32,
+    inserted: Vec<NodeId>,
+) -> Result<(Graph, Vec<NodeId>), EngineError> {
     let g = Graph {
         schema: SCHEMA,
         rules: base.rules,
@@ -1208,11 +1700,48 @@ mod tests {
         // 範囲外
         assert!(compose_at(&base, &recipe, 3, ComposeOutput::KeepBase).is_err());
 
-        // 非線形文書の途中挿入は拒否、末尾追記は許容
-        let mut branch = base.clone();
-        branch.nodes[1].inputs = vec![PortRef::Input { id: InputId(0) }];
-        assert!(compose_at(&branch, &recipe, 1, ComposeOutput::KeepBase).is_err());
-        assert!(compose_at(&branch, &recipe, 2, ComposeOutput::FollowRecipe).is_ok());
+        // 非 BackboneUnit（共有枝を持つダイヤモンド）直前への途中挿入は拒否、末尾 compose は許容
+        let mut shared = Graph::new_single();
+        shared
+            .push_linear("adjust.exposure", 1, json!({ "ev": 0.1 }), 1)
+            .unwrap();
+        shared.nodes.push(Node {
+            id: NodeId(2),
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 8, "height": 8, "format": "gray8" }),
+            inputs: Vec::new(),
+            seed: 2,
+            enabled: true,
+        });
+        shared.nodes.push(Node {
+            id: NodeId(3),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 0.5 }),
+            inputs: vec![
+                PortRef::Node { id: NodeId(1) },
+                PortRef::Node { id: NodeId(2) },
+            ],
+            seed: 3,
+            enabled: true,
+        });
+        shared.nodes.push(Node {
+            id: NodeId(4),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 0.5 }),
+            inputs: vec![
+                PortRef::Node { id: NodeId(3) },
+                PortRef::Node { id: NodeId(2) },
+            ],
+            seed: 4,
+            enabled: true,
+        });
+        shared.outputs[0].from = PortRef::Node { id: NodeId(4) };
+        shared.next_id = 5;
+        assert!(compose_at(&shared, &recipe, 1, ComposeOutput::KeepBase).is_err());
+        assert!(compose(&shared, &recipe).is_ok());
     }
 
     /// `compose_at(..., KeepBase)` は `base` の `Expand::PerElement` を保持し、逆にレシピ側の `PerElement` を混入させない。

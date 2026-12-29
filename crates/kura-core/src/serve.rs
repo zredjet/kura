@@ -92,6 +92,24 @@ pub enum Route {
         ty: u32,
         png: bool,
     },
+    /// 画像エディタの選択範囲マスクタイル（M21 段 4）：`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`。
+    /// 生 `Gray8`（1 辺 256、最大 64 KiB）。`generation` は単調増加の世代で中身は不変（immutable）。
+    EditSelection {
+        session: String,
+        generation: u64,
+        level: u8,
+        tx: u32,
+        ty: u32,
+    },
+    /// 画像エディタの確定済みマスク枝タイル（M21 段 4・段 6）：`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`。
+    /// `key` はマスクポートの出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。生 `Gray8`・不変（immutable）。
+    EditMask {
+        session: String,
+        key: String,
+        level: u8,
+        tx: u32,
+        ty: u32,
+    },
     /// 音声のエディタの出力の PCM（M13 段 4）：公開した今か直前の rev の、出力のフレーム `[start, end)`（`start < end`）。
     EditPcm {
         session: String,
@@ -161,6 +179,8 @@ impl Route {
                 | Self::Wave { .. }
                 | Self::Edit { .. }
                 | Self::EditCompare { .. }
+                | Self::EditSelection { .. }
+                | Self::EditMask { .. }
                 | Self::EditPeaks { .. }
                 | Self::EditSpec { .. }
                 | Self::EditDyn { .. }
@@ -177,6 +197,8 @@ impl Route {
             | Self::Wave { .. }
             | Self::Edit { .. }
             | Self::EditCompare { .. }
+            | Self::EditSelection { .. }
+            | Self::EditMask { .. }
             | Self::EditPeaks { .. }
             | Self::EditSpec { .. }
             | Self::EditDyn { .. } => Some(IMMUTABLE),
@@ -272,6 +294,44 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
             key: key.to_string(),
             bin,
             tile,
+        });
+    }
+    if second == "selection" {
+        let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
+        let generation = canonical(parts.next()?).filter(|&g| g >= 1)?;
+        let level = u8::try_from(canonical(parts.next()?)?)
+            .ok()
+            .filter(|l| *l <= MAX_LEVEL)?;
+        let tx = u32::try_from(canonical(parts.next()?)?).ok()?;
+        let ty = u32::try_from(canonical(parts.next()?)?).ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return Some(Route::EditSelection {
+            session,
+            generation,
+            level,
+            tx,
+            ty,
+        });
+    }
+    if second == "mask" {
+        let key = parts.next().filter(|k| is_audition_id(k))?.to_string();
+        let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
+        let level = u8::try_from(canonical(parts.next()?)?)
+            .ok()
+            .filter(|l| *l <= MAX_LEVEL)?;
+        let tx = u32::try_from(canonical(parts.next()?)?).ok()?;
+        let ty = u32::try_from(canonical(parts.next()?)?).ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return Some(Route::EditMask {
+            session,
+            key,
+            level,
+            tx,
+            ty,
         });
     }
     if second == "compare" {
@@ -429,6 +489,8 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         | Route::Wave { .. }
         | Route::Edit { .. }
         | Route::EditCompare { .. }
+        | Route::EditSelection { .. }
+        | Route::EditMask { .. }
         | Route::EditPcm { .. }
         | Route::EditInputPcm { .. }
         | Route::EditAuditionPcm { .. }
@@ -677,6 +739,11 @@ mod tests {
             ("/edit/0af/3/0/0/1/2".to_string(), immutable),
             (
                 "/edit/0af/compare/0123456789abcdef/1/0/2/3.png".to_string(),
+                immutable,
+            ),
+            ("/edit/0af/selection/1/2/0/3".to_string(), immutable),
+            (
+                "/edit/0af/mask/0123456789abcdef/1/2/3".to_string(),
                 immutable,
             ),
             ("/edit/0af/3/pcm/0-65536".to_string(), Some("no-store")),
@@ -1087,5 +1154,55 @@ mod tests {
         std::fs::write(&path, b"jpg").unwrap();
         assert_eq!(resolve(&layout, &thumb), Some(path.clone()));
         assert_eq!(content_type(&path), "image/jpeg");
+    }
+
+    #[test]
+    fn parses_edit_selection_and_mask_routes() {
+        assert_eq!(
+            parse_route("/edit/3fa9c0de/selection/12/2/0/3"),
+            Some(Route::EditSelection {
+                session: "3fa9c0de".into(),
+                generation: 12,
+                level: 2,
+                tx: 0,
+                ty: 3,
+            })
+        );
+        assert_eq!(
+            parse_route("/edit/3fa9c0de/selection/1/0/0/0"),
+            Some(Route::EditSelection {
+                session: "3fa9c0de".into(),
+                generation: 1,
+                level: 0,
+                tx: 0,
+                ty: 0,
+            })
+        );
+        assert_eq!(
+            parse_route("/edit/3fa9c0de/mask/0123456789abcdef/3/1/2"),
+            Some(Route::EditMask {
+                session: "3fa9c0de".into(),
+                key: "0123456789abcdef".into(),
+                level: 3,
+                tx: 1,
+                ty: 2,
+            })
+        );
+        for bad in [
+            "/edit/3fa9c0de/selection/0/0/0/0",          // 世代は 1 以上
+            "/edit/3fa9c0de/selection/01/0/0/0",         // 先頭ゼロ
+            "/edit/3fa9c0de/selection/1/00/0/0",         // 段の先頭ゼロ
+            "/edit/3fa9c0de/selection/1/4/0/0",          // 段は 3 まで
+            "/edit/3fa9c0de/selection/1/0/0/0.png",      // 拡張子不可
+            "/edit/3fa9c0de/selection/1/0/0",            // 足りない
+            "/edit/3fa9c0de/selection/1/0/0/0/0",        // 多い
+            "/edit/3fa9c0de/mask/0123456789abcde/0/0/0", // 鍵は 16 桁
+            "/edit/3fa9c0de/mask/0123456789ABCDEF/0/0/0",
+            "/edit/3fa9c0de/mask/0123456789abcdef/4/0/0",
+            "/edit/3fa9c0de/mask/0123456789abcdef/0/01/0",
+            "/edit/3fa9c0de/mask/0123456789abcdef/0/0/0.png",
+        ] {
+            assert_eq!(parse_route(bad), None, "{bad}");
+        }
     }
 }

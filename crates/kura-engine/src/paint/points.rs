@@ -8,11 +8,22 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::geom::{IPoint, coord_ok};
+use crate::geom::{IPoint, coord_ok, fixed_coord_ok};
+
+/// `mask.shape` のパスのサブパス数の上限（M21 段 1）。
+pub const MAX_PATH_SUBPATHS: usize = 1_024;
+
+/// `mask.shape` のパスの総頂点数の上限（M21 段 1）。
+pub const MAX_PATH_VERTICES: usize = 262_144;
 
 /// 点の列（画素の整数座標）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PointList(pub Vec<IPoint>);
+
+/// 固定小数点（単位 `1/256 px`）の点の列（`mask.shape` のサブパス。M21 段 1）。
+/// 詰め方は [`PointList`] と同じ zigzag LEB128 ＋ base64url（`=` なし）で、座標範囲は `±2^31 · 256` まで。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FixedPointList(pub Vec<IPoint>);
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -83,53 +94,78 @@ fn unbase64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn pack_points(points: &[IPoint]) -> String {
+    let mut bytes = Vec::with_capacity(points.len() * 2);
+    let mut prev = IPoint { x: 0, y: 0 };
+    for (i, p) in points.iter().enumerate() {
+        let (dx, dy) = if i == 0 {
+            (p.x, p.y)
+        } else {
+            (p.x.wrapping_sub(prev.x), p.y.wrapping_sub(prev.y))
+        };
+        put_varint(zigzag(dx), &mut bytes);
+        put_varint(zigzag(dy), &mut bytes);
+        prev = *p;
+    }
+    base64(&bytes)
+}
+
+fn unpack_points(
+    text: &str,
+    coord_check: fn(i64) -> bool,
+    max_len: Option<usize>,
+) -> Result<Vec<IPoint>, String> {
+    if let Some(limit) = max_len {
+        // 1 点（i64 × 2）の正規 zigzag varint は最大 20 バイト。base64url 無パディング文字数上限で
+        // `unbase64` による巨大バッファ確保の前に拒否する。
+        let max_bytes = limit.saturating_mul(20);
+        let max_chars = max_bytes.saturating_mul(4).div_ceil(3);
+        if text.len() > max_chars {
+            return Err(format!("点の列が上限（{limit} 点）を超えています"));
+        }
+    }
+    let bytes = unbase64(text).ok_or("点の列の文字列が正しくありません")?;
+    let mut at = 0;
+    let mut points = Vec::new();
+    let mut prev = IPoint { x: 0, y: 0 };
+    while at < bytes.len() {
+        if let Some(limit) = max_len
+            && points.len() >= limit
+        {
+            return Err(format!("点の数が上限（{limit}）を超えています"));
+        }
+        let dx = get_varint(&bytes, &mut at).ok_or("点の列が途中で切れています")?;
+        let dy = get_varint(&bytes, &mut at).ok_or("点の列が途中で切れています")?;
+        let (dx, dy) = (unzigzag(dx), unzigzag(dy));
+        let p = if points.is_empty() {
+            IPoint { x: dx, y: dy }
+        } else {
+            IPoint {
+                x: prev.x.checked_add(dx).ok_or("点の座標があふれます")?,
+                y: prev.y.checked_add(dy).ok_or("点の座標があふれます")?,
+            }
+        };
+        if !coord_check(p.x) || !coord_check(p.y) {
+            return Err("点の座標が範囲の外です".into());
+        }
+        points.push(p);
+        prev = p;
+    }
+    if pack_points(&points) != text {
+        return Err("点の列の書き方が正規の形ではありません".into());
+    }
+    Ok(points)
+}
+
 impl PointList {
     /// 詰めた文字列。
     pub fn pack(&self) -> String {
-        let mut bytes = Vec::with_capacity(self.0.len() * 2);
-        let mut prev = IPoint { x: 0, y: 0 };
-        for (i, p) in self.0.iter().enumerate() {
-            let (dx, dy) = if i == 0 {
-                (p.x, p.y)
-            } else {
-                (p.x - prev.x, p.y - prev.y)
-            };
-            put_varint(zigzag(dx), &mut bytes);
-            put_varint(zigzag(dy), &mut bytes);
-            prev = *p;
-        }
-        base64(&bytes)
+        pack_points(&self.0)
     }
 
     /// 詰めた文字列から読む。正規の書き方でない・座標が範囲の外なら理由を返す。
     pub fn unpack(text: &str) -> Result<Self, String> {
-        let bytes = unbase64(text).ok_or("点の列の文字列が正しくありません")?;
-        let mut at = 0;
-        let mut points = Vec::new();
-        let mut prev = IPoint { x: 0, y: 0 };
-        while at < bytes.len() {
-            let dx = get_varint(&bytes, &mut at).ok_or("点の列が途中で切れています")?;
-            let dy = get_varint(&bytes, &mut at).ok_or("点の列が途中で切れています")?;
-            let (dx, dy) = (unzigzag(dx), unzigzag(dy));
-            let p = if points.is_empty() {
-                IPoint { x: dx, y: dy }
-            } else {
-                IPoint {
-                    x: prev.x.checked_add(dx).ok_or("点の座標があふれます")?,
-                    y: prev.y.checked_add(dy).ok_or("点の座標があふれます")?,
-                }
-            };
-            if !coord_ok(p.x) || !coord_ok(p.y) {
-                return Err("点の座標が範囲の外です".into());
-            }
-            points.push(p);
-            prev = p;
-        }
-        let list = Self(points);
-        if list.pack() != text {
-            return Err("点の列の書き方が正規の形ではありません".into());
-        }
-        Ok(list)
+        unpack_points(text, coord_ok, None).map(Self)
     }
 }
 
@@ -140,6 +176,31 @@ impl Serialize for PointList {
 }
 
 impl<'de> Deserialize<'de> for PointList {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        Self::unpack(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+impl FixedPointList {
+    /// 詰めた文字列。
+    pub fn pack(&self) -> String {
+        pack_points(&self.0)
+    }
+
+    /// 詰めた文字列から読む。正規の書き方でない・座標が `±2^31 · 256` の外・上限超過なら理由を返す。
+    pub fn unpack(text: &str) -> Result<Self, String> {
+        unpack_points(text, fixed_coord_ok, Some(MAX_PATH_VERTICES)).map(Self)
+    }
+}
+
+impl Serialize for FixedPointList {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.pack())
+    }
+}
+
+impl<'de> Deserialize<'de> for FixedPointList {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
         Self::unpack(&text).map_err(serde::de::Error::custom)
@@ -188,5 +249,34 @@ mod tests {
             prop_assert_eq!(PointList::unpack(&text).unwrap(), list);
             prop_assert!(text.bytes().all(|b| ALPHABET.contains(&b)));
         }
+
+        #[test]
+        fn fixed_round_trips(v in proptest::collection::vec((-crate::geom::FIXED_COORD_LIMIT..=crate::geom::FIXED_COORD_LIMIT, -crate::geom::FIXED_COORD_LIMIT..=crate::geom::FIXED_COORD_LIMIT), 0..40)) {
+            let list = FixedPointList(v.into_iter().map(|(x, y)| IPoint { x, y }).collect());
+            let text = list.pack();
+            prop_assert_eq!(FixedPointList::unpack(&text).unwrap(), list);
+            prop_assert!(text.bytes().all(|b| ALPHABET.contains(&b)));
+        }
+    }
+
+    #[test]
+    fn fixed_point_list_rejects_out_of_range_and_non_canonical() {
+        let lim = crate::geom::FIXED_COORD_LIMIT;
+        let ok = FixedPointList(vec![IPoint { x: -lim, y: lim }, IPoint { x: lim, y: -lim }]);
+        assert_eq!(FixedPointList::unpack(&ok.pack()).unwrap(), ok);
+        let oob = FixedPointList(vec![IPoint { x: lim + 1, y: 0 }]);
+        assert!(FixedPointList::unpack(&oob.pack()).is_err());
+        assert!(FixedPointList::unpack(&base64(&[0x80, 0x00, 0x00])).is_err());
+        assert!(FixedPointList::unpack("AAB").is_err());
+        // 上限超過（MAX_PATH_VERTICES + 1 点）はデシリアライズ段階で拒否
+        let too_many = FixedPointList(vec![IPoint { x: 0, y: 0 }; MAX_PATH_VERTICES + 1]);
+        assert!(FixedPointList::unpack(&too_many.pack()).is_err());
+        // base64 デコード前の上限文字数チェック（巨大文字列を即拒否）
+        let max_chars = MAX_PATH_VERTICES
+            .saturating_mul(20)
+            .saturating_mul(4)
+            .div_ceil(3);
+        let oversized = "A".repeat(max_chars + 1);
+        assert!(FixedPointList::unpack(&oversized).is_err());
     }
 }

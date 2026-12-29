@@ -993,6 +993,7 @@ mod tests {
             .chain(heavy_image_cases())
             .chain(heavy_rotate_cases())
             .chain(heavy_multilayer_cases())
+            .chain(heavy_mask_cases())
             .find(|c| c.name == name)
             .unwrap();
         let pool = rayon::ThreadPoolBuilder::new()
@@ -1151,6 +1152,333 @@ mod tests {
     #[ignore = "重い（--release で --ignored を付けて回す）"]
     fn photo_24mp_multilayer_stays_within_the_estimate() {
         run_peak_cases(&heavy_multilayer_cases());
+    }
+
+    /// M21（docs/editing.md §21.2・§21.7）：24MP 写真へのマスク構成 3 ケース
+    /// 1. `jpeg-24mp-mask-refine-jpeg`：`mask.shape(ellipse)` → `mask.paint` → `mask.refine(morph=25, feather=20)` → `layer.blend`
+    /// 2. `jpeg-24mp-mask-wand-fill-jpeg`：`mask.wand(contiguous=true)` → `mask.refine(morph=10, feather=12)` → マスク付き `adjust.curves`（`layer.blend`）＋`mask.color_range` → `mask.fill`
+    /// 3. `jpeg-24mp-mask-erase-png`：`mask.wand(contiguous=false)` ＋ `mask.shape(path)` → `mask.combine(add)` → `mask.erase`（自動 RGBA8 昇格・PNG 出力）
+    fn heavy_mask_cases() -> Vec<Case> {
+        use kura_engine::doc::{Node, NodeId, PortRef};
+        use kura_engine::geom::IPoint;
+        use kura_engine::paint::{FixedPointList, PointList};
+        vec![
+            Case {
+                name: "jpeg-24mp-mask-refine-jpeg",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 21,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    let mut g = Graph::new_single();
+                    let mut add = |op: &str, params: serde_json::Value, inputs: Vec<PortRef>| {
+                        let id = NodeId(g.next_id);
+                        g.next_id += 1;
+                        g.nodes.push(Node {
+                            id,
+                            op: op.into(),
+                            v: 1,
+                            params,
+                            inputs,
+                            seed: 0,
+                            enabled: true,
+                        });
+                        id
+                    };
+                    let adj = add(
+                        "adjust.exposure",
+                        json!({ "ev": 0.65 }),
+                        vec![PortRef::Input { id: InputId(0) }],
+                    );
+                    let shp = add(
+                        "mask.shape",
+                        json!({
+                            "kind": "ellipse",
+                            "rect": { "x": 1500 * 256, "y": 1000 * 256, "w": 1800 * 256, "h": 1400 * 256 },
+                            "antialias": true,
+                            "format": "gray8"
+                        }),
+                        vec![PortRef::Input { id: InputId(0) }],
+                    );
+                    let pnt = add(
+                        "mask.paint",
+                        json!({
+                            "actions": [{
+                                "mode": "add",
+                                "value": 255,
+                                "brush": { "shape": "circle", "size": 81 },
+                                "points": PointList(vec![IPoint { x: 1600, y: 1200 }, IPoint { x: 2400, y: 1800 }]),
+                            }]
+                        }),
+                        vec![PortRef::Node { id: shp }],
+                    );
+                    let rfn = add(
+                        "mask.refine",
+                        json!({ "morph": 25, "feather": 20.0, "invert": false }),
+                        vec![PortRef::Node { id: pnt }],
+                    );
+                    let blend = add(
+                        "layer.blend",
+                        json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 } }),
+                        vec![
+                            PortRef::Input { id: InputId(0) },
+                            PortRef::Node { id: adj },
+                            PortRef::Node { id: rfn },
+                        ],
+                    );
+                    g.outputs[0].from = PortRef::Node { id: blend };
+                    g
+                },
+                format_out: "jpeg",
+                opts: || json!({ "quality": 90 }),
+            },
+            Case {
+                name: "jpeg-24mp-mask-wand-fill-jpeg",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 7,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    let mut g = Graph::new_single();
+                    let mut add = |op: &str, params: serde_json::Value, inputs: Vec<PortRef>| {
+                        let id = NodeId(g.next_id);
+                        g.next_id += 1;
+                        g.nodes.push(Node {
+                            id,
+                            op: op.into(),
+                            v: 1,
+                            params,
+                            inputs,
+                            seed: 0,
+                            enabled: true,
+                        });
+                        id
+                    };
+                    let curves = add(
+                        "adjust.curves",
+                        json!({ "master": [[0.0, 0.0], [0.25, 0.21], [0.75, 0.82], [1.0, 1.0]] }),
+                        vec![PortRef::Input { id: InputId(0) }],
+                    );
+                    let wand = add(
+                        "mask.wand",
+                        json!({
+                            "at": { "x": 3000, "y": 2000 },
+                            "tolerance": 45,
+                            "connectivity": "four",
+                            "contiguous": true,
+                            "format": "gray8"
+                        }),
+                        vec![PortRef::Input { id: InputId(0) }],
+                    );
+                    let rfn = add(
+                        "mask.refine",
+                        json!({ "morph": 10, "feather": 12.0, "invert": false }),
+                        vec![PortRef::Node { id: wand }],
+                    );
+                    let blend = add(
+                        "layer.blend",
+                        json!({ "mode": "normal", "opacity": 0.9, "offset": { "x": 0, "y": 0 } }),
+                        vec![
+                            PortRef::Input { id: InputId(0) },
+                            PortRef::Node { id: curves },
+                            PortRef::Node { id: rfn },
+                        ],
+                    );
+                    let cr = add(
+                        "mask.color_range",
+                        json!({ "color": [110, 140, 180], "tolerance": 36, "softness": 16, "format": "gray8" }),
+                        vec![PortRef::Node { id: blend }],
+                    );
+                    let fill = add(
+                        "mask.fill",
+                        json!({ "color": [230, 150, 70, 200], "opacity": 0.65, "blend": "over" }),
+                        vec![PortRef::Node { id: blend }, PortRef::Node { id: cr }],
+                    );
+                    g.outputs[0].from = PortRef::Node { id: fill };
+                    g
+                },
+                format_out: "jpeg",
+                opts: || json!({ "quality": 90 }),
+            },
+            Case {
+                name: "jpeg-24mp-mask-erase-png",
+                input: Input::Encoded {
+                    value: || {
+                        InputGen::Photo {
+                            w: 6000,
+                            h: 4000,
+                            seed: 22,
+                        }
+                        .generate()
+                        .unwrap()
+                    },
+                    write_opts: || json!({ "quality": 90 }),
+                },
+                format_in: "jpeg",
+                graph: || {
+                    let mut g = Graph::new_single();
+                    let mut add = |op: &str, params: serde_json::Value, inputs: Vec<PortRef>| {
+                        let id = NodeId(g.next_id);
+                        g.next_id += 1;
+                        g.nodes.push(Node {
+                            id,
+                            op: op.into(),
+                            v: 1,
+                            params,
+                            inputs,
+                            seed: 0,
+                            enabled: true,
+                        });
+                        id
+                    };
+                    let wand = add(
+                        "mask.wand",
+                        json!({
+                            "at": { "x": 3000, "y": 2000 },
+                            "tolerance": 32,
+                            "connectivity": "four",
+                            "contiguous": false,
+                            "format": "gray8"
+                        }),
+                        vec![PortRef::Input { id: InputId(0) }],
+                    );
+                    let poly = FixedPointList(vec![
+                        IPoint {
+                            x: 800 * 256,
+                            y: 600 * 256,
+                        },
+                        IPoint {
+                            x: 4200 * 256,
+                            y: 900 * 256,
+                        },
+                        IPoint {
+                            x: 3800 * 256,
+                            y: 3200 * 256,
+                        },
+                        IPoint {
+                            x: 1100 * 256,
+                            y: 2900 * 256,
+                        },
+                    ]);
+                    let shp = add(
+                        "mask.shape",
+                        json!({
+                            "kind": "path",
+                            "path": [poly],
+                            "fillRule": "nonzero",
+                            "antialias": true,
+                            "format": "gray8"
+                        }),
+                        vec![PortRef::Input { id: InputId(0) }],
+                    );
+                    let comb = add(
+                        "mask.combine",
+                        json!({ "mode": "add" }),
+                        vec![PortRef::Node { id: wand }, PortRef::Node { id: shp }],
+                    );
+                    let erase = add(
+                        "mask.erase",
+                        json!({ "opacity": 0.85 }),
+                        vec![
+                            PortRef::Input { id: InputId(0) },
+                            PortRef::Node { id: comb },
+                        ],
+                    );
+                    g.outputs[0].from = PortRef::Node { id: erase };
+                    g
+                },
+                format_out: "png",
+                opts: || json!({ "compression": "fast" }),
+            },
+        ]
+    }
+
+    /// M21（docs/editing.md §21.2・§21.7）：24MP 写真へのマスク構成 3 ケース（`mask.refine`・`mask.wand`＋`mask.fill`・
+    /// `mask.combine`＋`mask.erase`）の通しピークが見積もり × 1.25 ＋ 4 MiB・予算 4 GiB 以下であり、
+    /// 狭予算 128 MiB では落ちずに `EngineError::Limit` で安全拒否されることを確かめる。
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn photo_24mp_mask_stage1_stays_within_the_estimate() {
+        const GIB: u64 = 1 << 30;
+        let cases = heavy_mask_cases();
+        // 各ケースが見積もり 4 GiB 以内かつ狭予算 128 MiB で Limit 拒否されることを検証
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new().unwrap();
+        let codecs = CodecSet::pinned();
+        let narrow = std::sync::Arc::new(kura_engine::budget::MemoryBudget::new(128 * MIB));
+        for case in &cases {
+            let file = dir.path().join(format!("{}.{}", case.name, case.format_in));
+            std::fs::write(&file, case.input.bytes(case.format_in)).unwrap();
+            let est = estimate(case, &file);
+            assert!(
+                est.peak <= 4 * GIB,
+                "{}: 見積もり {:.1} MiB が 4 GiB を超えています",
+                case.name,
+                mib(est.peak)
+            );
+            let (shape, _) = codecs
+                .shape_path(
+                    &file,
+                    case.format_in,
+                    &DecodeOptions::default(),
+                    engine.limits(),
+                )
+                .unwrap();
+            let plan = engine
+                .compile(&(case.graph)(), &BTreeMap::from([(InputId(0), shape)]))
+                .unwrap();
+            let opts = (case.opts)();
+            let len = std::fs::metadata(&file).unwrap().len();
+            let spec = EstimateSpec::new(TASKS as u64)
+                .digests(true)
+                .input(
+                    InputId(0),
+                    Source::Decode {
+                        codecs: &codecs,
+                        format: case.format_in,
+                    },
+                )
+                .input_len(InputId(0), len)
+                .output(
+                    OutputId(0),
+                    Sink::Encode {
+                        codecs: &codecs,
+                        format: case.format_out,
+                        opts: &opts,
+                    },
+                );
+            let denied = engine.admit(
+                &plan,
+                &spec,
+                &narrow,
+                kura_engine::budget::Class::Bulk,
+                &NoMonitor,
+            );
+            assert!(
+                matches!(denied, Err(kura_engine::EngineError::Limit(_))),
+                "{}: 狭予算 128 MiB で Limit 拒否されませんでした: {denied:?}",
+                case.name
+            );
+        }
+        run_peak_cases(&cases);
     }
 
     /// M20 段 8：作業色空間 Display P3（広色域 Adobe RGB 主入力＋sRGB `InputRole::Fixed` 固定素材 2 枚）＋

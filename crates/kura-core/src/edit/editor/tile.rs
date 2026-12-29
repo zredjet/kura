@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use kura_engine::geom::IRect;
 use kura_engine::imaging::convert::for_each_rgba8_key;
+use kura_engine::imaging::pixels::down16;
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
 use kura_engine::{EngineError, NoMonitor, Value};
 
@@ -51,6 +52,26 @@ pub struct CompareTileRequest<'a> {
     pub tx: u32,
     pub ty: u32,
     pub format: TileFormat,
+}
+
+/// 選択範囲マスクタイルの要求（M21 段 4。`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionTileRequest<'a> {
+    pub session: &'a str,
+    pub generation: u64,
+    pub level: u8,
+    pub tx: u32,
+    pub ty: u32,
+}
+
+/// 確定済みマスク枝タイルの要求（M21 段 4・段 6。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaskTileRequest<'a> {
+    pub session: &'a str,
+    pub key: &'a str,
+    pub level: u8,
+    pub tx: u32,
+    pub ty: u32,
 }
 
 /// タイルを返せない理由。
@@ -213,6 +234,106 @@ pub fn serve_compare(
     serve_value(
         engine, &editor, &value, req.frame, req.tx, req.ty, req.format,
     )
+}
+
+/// マスク値（`Gray8` または `Gray16`）から 1 タイルを `Gray8` 生バイト列（最大 256×256 = 64 KiB）として読む。
+/// 範囲外・無効・`Tile::Zero`・全画素 0 のタイルは 404（[`TileError::NotFound`]）を返す。
+fn tile_mask_gray8(
+    value: &kura_engine::render::region::PartialValue,
+    tx: u32,
+    ty: u32,
+) -> Result<Vec<u8>, TileError> {
+    let missing = || TileError::NotFound(format!("マスクタイル {tx},{ty}"));
+    let rect = value.frame_rect(0).ok_or_else(missing)?;
+    let valid = value.valid(0).ok_or_else(missing)?;
+    if !valid.contains(tx, ty) || value.is_zero_tile(0, tx, ty) {
+        return Err(missing());
+    }
+    let r = tile_rect(rect.w, rect.h, tx, ty).ok_or_else(missing)?;
+    let bytes = value
+        .tile(0, tx, ty)
+        .map_err(|e| TileError::Failed(e.to_string()))?;
+    let n = (r.w as usize)
+        .checked_mul(r.h as usize)
+        .ok_or_else(|| TileError::Failed("タイルが大きすぎます".into()))?;
+    let fmt = value.format().unwrap_or(PixelFormat::Gray8);
+    match fmt {
+        PixelFormat::Gray8 => {
+            if bytes.len() != n {
+                return Err(TileError::Failed(format!(
+                    "マスクタイルの大きさが合いません（{} バイト。{n} バイトのはず）",
+                    bytes.len()
+                )));
+            }
+            if bytes.iter().all(|&b| b == 0) {
+                return Err(missing());
+            }
+            Ok(bytes.to_vec())
+        }
+        PixelFormat::Gray16 => {
+            let need = n
+                .checked_mul(2)
+                .ok_or_else(|| TileError::Failed("タイルが大きすぎます".into()))?;
+            if bytes.len() != need {
+                return Err(TileError::Failed(format!(
+                    "16 ビットマスクタイルの大きさが合いません（{} バイト。{need} バイトのはず）",
+                    bytes.len()
+                )));
+            }
+            let mut out = Vec::new();
+            out.try_reserve_exact(n)
+                .map_err(|_| TileError::Failed("マスクタイルを確保できません".into()))?;
+            let mut any = false;
+            for px in bytes.as_chunks::<2>().0 {
+                let v = down16(u32::from(u16::from_le_bytes(*px))) as u8;
+                if v > 0 {
+                    any = true;
+                }
+                out.push(v);
+            }
+            if !any {
+                return Err(missing());
+            }
+            Ok(out)
+        }
+        other => Err(TileError::Failed(format!(
+            "マスクの形式が Gray8/Gray16 ではありません: {other:?}"
+        ))),
+    }
+}
+
+/// 選択範囲マスクのタイルを返す（M21 段 4。`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`）。
+/// 描いている途中の錠（`Editor::state`）を待たず、公開置き場（`Published`）だけから生 `Gray8` を返す。
+pub fn serve_selection(
+    engine: &EngineServices,
+    req: &SelectionTileRequest<'_>,
+) -> Result<Vec<u8>, TileError> {
+    let editor = engine
+        .editor_for(req.session)
+        .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
+    let value = editor
+        .published_selection_value(req.generation, req.level)
+        .ok_or_else(|| {
+            TileError::NotFound(format!(
+                "選択範囲 世代 {}・段 {}",
+                req.generation, req.level
+            ))
+        })?;
+    tile_mask_gray8(&value, req.tx, req.ty)
+}
+
+/// 確定済みマスク枝プレビューのタイルを返す（M21 段 4・段 6。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+pub fn serve_mask(
+    engine: &EngineServices,
+    req: &MaskTileRequest<'_>,
+) -> Result<Vec<u8>, TileError> {
+    let editor = engine
+        .editor_for(req.session)
+        .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
+    let value = editor
+        .published_mask_value(req.key, req.level)
+        .ok_or_else(|| TileError::NotFound(format!("マスク {}・段 {}", req.key, req.level)))?;
+    tile_mask_gray8(&value, req.tx, req.ty)
 }
 
 #[cfg(test)]

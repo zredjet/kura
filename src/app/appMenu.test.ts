@@ -38,6 +38,7 @@ import {
 } from './appMenu';
 import { editorSelectAll } from '../features/editor/editorKeys';
 import { useEditorStore } from '../features/editor/editorStore';
+import { useImageStore } from '../features/editor/image/imageStore';
 import { isReplayed } from '../lib/keys';
 
 vi.mock('../features/library/pixelArtMenu', async (importOriginal) => ({
@@ -527,7 +528,8 @@ describe('selectAllCommand', () => {
 describe('取り消す・やり直す（M12。エディタの中だけエディタへ）', () => {
   afterEach(() => {
     document.body.innerHTML = '';
-    useEditorStore.setState({ phase: 'closed', status: null });
+    useEditorStore.setState({ phase: 'closed', kind: null, status: null });
+    useImageStore.setState({ selection: null });
   });
 
   it('入力欄の中は文字の取り消し（execCommand）で、キーは送らない', () => {
@@ -595,6 +597,63 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
       expect(historyMenuState(el)).toEqual({ undo: true, redo: false });
     }
     useEditorStore.setState({ status: null });
+    expect(historyMenuState(document.body)).toEqual({ undo: false, redo: false });
+  });
+
+  it('画像エディタでは文書未編集（status.canUndo=false）でも選択範囲履歴があれば取り消す／やり直すを押せる（M21 段 5）', () => {
+    useEditorStore.setState({
+      phase: 'open',
+      kind: 'image',
+      status: {
+        rev: 0,
+        head: 0,
+        provisional: false,
+        canUndo: false,
+        canRedo: false,
+        dirty: false,
+        saving: null,
+        needsReopen: false,
+      },
+    });
+    useImageStore.setState({
+      selection: {
+        active: true,
+        provisional: false,
+        gen: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 32,
+        width: 64,
+        height: 32,
+        tile: 256,
+        bounds: { x: 0, y: 0, w: 16, h: 16 },
+        tiles: [[0, 0]],
+        empty: false,
+        refine: { morph: 0, feather: null, invert: false },
+        canUndo: true,
+        canRedo: false,
+        unifiedCanUndo: true,
+        unifiedCanRedo: false,
+      },
+    });
+    expect(historyMenuState(document.body)).toEqual({ undo: true, redo: false });
+
+    // Redo のみある選択履歴
+    useImageStore.setState({
+      selection: {
+        ...useImageStore.getState().selection!,
+        active: false,
+        empty: true,
+        canUndo: false,
+        canRedo: true,
+        unifiedCanUndo: false,
+        unifiedCanRedo: true,
+      },
+    });
+    expect(historyMenuState(document.body)).toEqual({ undo: false, redo: true });
+
+    // 音声エディタでは画像選択履歴を参照しない
+    useEditorStore.setState({ kind: 'audio' });
     expect(historyMenuState(document.body)).toEqual({ undo: false, redo: false });
   });
 

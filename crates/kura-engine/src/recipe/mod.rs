@@ -9,7 +9,7 @@
 mod bind;
 mod file;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,8 @@ pub use bind::{BindError, BoundValue, Facts, Instance, PivotFact, bound_json};
 pub use file::{LoadedRecipe, RecipeNote, bindings_from_json, bindings_json};
 
 use crate::doc::{
-    self, DecodeOptions, Expand, FormatChoice, Graph, InputRole, Node, NodeId, PortRef,
+    self, DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, InputSlot, Node, NodeId,
+    PortRef,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::limits::Limits;
@@ -251,13 +252,14 @@ impl Recipe {
         Ok(Self { graph, ..recipe })
     }
 
-    /// エディタの文書からレシピを作る（段 7 の「レシピとして保存…」）。種類は `Each`。
-    /// 1. `keep` が偽のノードを外す。外したノードを指していた入力・出力は、そのノードの入力 0 に付け替える（続けて外した
-    ///    ノードは順にたどる）。入力 0 のないノードは外せない（`BadGraph`）。型の合わない外し方はここでは断らず、見本での
-    ///    `instantiate` と compile が指摘する。
-    /// 2. ノードの ID を文書の順に 1, 2, … と付け直し、`next_id` を n + 1 にする（結び付けも付け直す。種はそのまま）。
-    /// 3. `with_format` が偽なら出力を `Keep`・量子化なしにする（真なら文書の出力の形式・量子化をそのまま）。
-    /// 4. [`Recipe::new`] を通す。外すノードへの結び付けは断る（`BadParams`）。
+    /// エディタの文書からレシピを作る（段 7 の「レシピとして保存…」・M21 段 3 の DAG 未到達剪定）。種類は `Each`。
+    /// 1. `keep` が偽のノードを外す。入力 0 があるノードは、指していた入力・出力をその入力 0 へ付け替える（続けて外した
+    ///    ノードは順にたどる）。0 入力ノードは未到達なら安全に剪定し、出力から到達可能なまま参照が残るときだけ `BadGraph` で断る。
+    /// 2. 出力から逆向きに到達できない孤立ノード（外した合流ノードのプライベート調整・マスク枝や 0 入力 `image.blank`）と
+    ///    未使用の非主入力（外した固定素材など）を自動剪定する。
+    /// 3. 残ったノードの ID を文書の順に 1, 2, … と付け直し、`next_id` を n + 1 にする（結び付けも付け直す。種はそのまま）。
+    /// 4. `with_format` が偽なら出力を `Keep`・量子化なしにする（真なら文書の出力の形式・量子化をそのまま）。
+    /// 5. [`Recipe::new`] を通す。外す・剪定されるノードへの結び付けは断る（`BadParams`）。
     pub fn from_doc(
         name: String,
         description: String,
@@ -268,6 +270,8 @@ impl Recipe {
     ) -> Result<Self, EngineError> {
         // 外したノードの ID → 付け替える先（外していないノードの、付け直す前の参照）
         let mut replaced: BTreeMap<NodeId, PortRef> = BTreeMap::new();
+        // 外した 0 入力ノード（出力から到達可能なまま残るときだけ BadGraph で断る）
+        let mut removed_zero: BTreeSet<NodeId> = BTreeSet::new();
         let follow = |r: PortRef, replaced: &BTreeMap<NodeId, PortRef>| match r {
             PortRef::Node { id } => replaced.get(&id).copied().unwrap_or(r),
             other => other,
@@ -278,15 +282,11 @@ impl Recipe {
                 let mut n = node.clone();
                 n.inputs = n.inputs.iter().map(|r| follow(*r, &replaced)).collect();
                 kept.push(n);
-            } else {
-                let Some(first) = node.inputs.first() else {
-                    return Err(EngineError::Invalid(Issues::one(
-                        Issue::error(IssueCode::BadGraph, "入力のないノードは外せません")
-                            .at(node.id),
-                    )));
-                };
+            } else if let Some(first) = node.inputs.first() {
                 let to = follow(*first, &replaced);
                 replaced.insert(node.id, to);
+            } else {
+                removed_zero.insert(node.id);
             }
         }
         let mut outputs = doc.outputs.clone();
@@ -297,6 +297,59 @@ impl Recipe {
                 out.quantize = None;
             }
         }
+        // 出力から逆向きに到達可能なノードだけを残して孤立枝を自動剪定する
+        let kept_by_id: BTreeMap<NodeId, &Node> = kept.iter().map(|n| (n.id, n)).collect();
+        let mut reachable: BTreeSet<NodeId> = BTreeSet::new();
+        let mut stack: Vec<NodeId> = Vec::new();
+        let visit_port = |r: PortRef,
+                          reachable: &mut BTreeSet<NodeId>,
+                          stack: &mut Vec<NodeId>|
+         -> Result<(), EngineError> {
+            if let PortRef::Node { id } = r {
+                if removed_zero.contains(&id) {
+                    return Err(EngineError::Invalid(Issues::one(
+                        Issue::error(IssueCode::BadGraph, "入力のないノードは外せません").at(id),
+                    )));
+                }
+                if kept_by_id.contains_key(&id) && reachable.insert(id) {
+                    stack.push(id);
+                }
+            }
+            Ok(())
+        };
+        for out in &outputs {
+            visit_port(out.from, &mut reachable, &mut stack)?;
+        }
+        while let Some(id) = stack.pop() {
+            if let Some(n) = kept_by_id.get(&id) {
+                for &r in &n.inputs {
+                    visit_port(r, &mut reachable, &mut stack)?;
+                }
+            }
+        }
+        kept.retain(|n| reachable.contains(&n.id));
+
+        // 残ったノード・出力から参照されない非 Primary 入力（外した固定素材など）を剪定する
+        let mut used_inputs: BTreeSet<InputId> = BTreeSet::new();
+        for n in &kept {
+            for &r in &n.inputs {
+                if let PortRef::Input { id } = r {
+                    used_inputs.insert(id);
+                }
+            }
+        }
+        for out in &outputs {
+            if let PortRef::Input { id } = out.from {
+                used_inputs.insert(id);
+            }
+        }
+        let inputs: Vec<InputSlot> = doc
+            .inputs
+            .iter()
+            .filter(|s| s.role == InputRole::Primary || used_inputs.contains(&s.id))
+            .cloned()
+            .collect();
+
         // 文書の順に 1, 2, … と付け直す
         let renumber: BTreeMap<NodeId, NodeId> = kept
             .iter()
@@ -333,7 +386,7 @@ impl Recipe {
         let graph = Graph {
             schema: doc.schema,
             rules: doc.rules,
-            inputs: doc.inputs.clone(),
+            inputs,
             next_id: kept.len() as u32 + 1,
             nodes: kept,
             outputs,

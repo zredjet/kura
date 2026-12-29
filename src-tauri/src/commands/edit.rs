@@ -23,15 +23,20 @@ use kura_core::edit::editor::{
     self, AudioLength, AudioSourceInfo, AudioViewInfo, AudioViewport, ChangedSpans, ChangedTiles,
     CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo, EditorEnv,
     EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping, ImageCompareView,
-    ImageNodeInfo, ImageViewInfo, ImageViewport, NodeSummary, OpenRequest, Opened, Problem,
-    ProblemCode, Rejected, Sampled, SaveMode, SaveStarted, SourceInfo, Status, Step, StepOutcome,
-    UnmanagedColorProfile, VersionSummary, ViewInfo, ViewOutcome, Viewport,
+    ImageNodeInfo, ImageViewInfo, ImageViewport, MaskViewInfo, MaskViewOutcome, NodeSummary,
+    OpenRequest, Opened, Problem, ProblemCode, Rejected, Sampled, SaveMode, SaveStarted,
+    SelectionCombineMode, SelectionOp, SelectionOpOutcome, SelectionRefineSummary,
+    SelectionSummary, SourceInfo, Status, Step, StepOutcome, UnmanagedColorProfile, VersionSummary,
+    ViewInfo, ViewOutcome, Viewport,
 };
 use kura_core::edit::save::{PendingSave, PendingSaveMode, pending_saves};
 use kura_engine::Issue;
-use kura_engine::doc::{FormatChoice, NodeId, OutputSpec};
-use kura_engine::geom::IRect;
+use kura_engine::doc::{FormatChoice, NodeId, OutputSpec, PortRef};
+use kura_engine::geom::{FixedRect, IPoint, IRect};
 use kura_engine::op::OpDescriptor;
+use kura_engine::ops::mask::fill::MaskFillBlend;
+use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
+use kura_engine::paint::{Connectivity, FixedPointList};
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::specta_types::JsonValue;
 use serde::{Deserialize, Serialize};
@@ -426,6 +431,64 @@ pub enum EditStepDto {
         recipe_id: i64,
         at: u32,
     },
+    /// 選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。
+    ApplySelectionAdjust {
+        op: String,
+        v: u16,
+        #[specta(type = JsonValue)]
+        params: serde_json::Value,
+        #[serde(default)]
+        at: Option<u32>,
+    },
+    /// 選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手で挿入。M21 段 4）。
+    ApplySelectionFill {
+        color: [u8; 4],
+        opacity: f64,
+        #[serde(default)]
+        blend: EditMaskFillBlendDto,
+        #[serde(default)]
+        at: Option<u32>,
+    },
+    /// 選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手で挿入。M21 段 4）。
+    ApplySelectionErase {
+        opacity: f64,
+        #[serde(default)]
+        at: Option<u32>,
+    },
+    /// 選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。
+    ApplySelectionCrop,
+    /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。
+    PaintNodeMask {
+        node: u32,
+        #[specta(type = Vec<JsonValue>)]
+        actions: Vec<serde_json::Value>,
+    },
+    /// マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。
+    RemoveNodeMask {
+        node: u32,
+    },
+    /// 選択範囲と文書の統合取り消し（M21 段 4）。
+    UnifiedUndo,
+    /// 選択範囲と文書の統合やり直し（M21 段 4）。
+    UnifiedRedo,
+}
+
+/// 選択範囲を塗る合成方法（`mask.fill` の `blend`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditMaskFillBlendDto {
+    #[default]
+    Over,
+    Replace,
+}
+
+impl From<EditMaskFillBlendDto> for MaskFillBlend {
+    fn from(b: EditMaskFillBlendDto) -> Self {
+        match b {
+            EditMaskFillBlendDto::Over => Self::Over,
+            EditMaskFillBlendDto::Replace => Self::Replace,
+        }
+    }
 }
 
 /// 音声のハンドル（どれも表示している出力のフレーム）。
@@ -513,6 +576,35 @@ impl From<EditStepDto> for Step {
                 recipe_id,
                 at: usize::try_from(at).unwrap_or(usize::MAX),
             },
+            EditStepDto::ApplySelectionAdjust { op, v, params, at } => Self::ApplySelectionAdjust {
+                op,
+                v,
+                params,
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+            },
+            EditStepDto::ApplySelectionFill {
+                color,
+                opacity,
+                blend,
+                at,
+            } => Self::ApplySelectionFill {
+                color,
+                opacity,
+                blend: blend.into(),
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+            },
+            EditStepDto::ApplySelectionErase { opacity, at } => Self::ApplySelectionErase {
+                opacity,
+                at: at.map(|i| usize::try_from(i).unwrap_or(usize::MAX)),
+            },
+            EditStepDto::ApplySelectionCrop => Self::ApplySelectionCrop,
+            EditStepDto::PaintNodeMask { node, actions } => Self::PaintNodeMask {
+                node: NodeId(node),
+                actions,
+            },
+            EditStepDto::RemoveNodeMask { node } => Self::RemoveNodeMask { node: NodeId(node) },
+            EditStepDto::UnifiedUndo => Self::UnifiedUndo,
+            EditStepDto::UnifiedRedo => Self::UnifiedRedo,
         }
     }
 }
@@ -589,6 +681,8 @@ pub struct EditNodeDto {
     pub op: String,
     pub v: u16,
     pub enabled: bool,
+    /// 入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。
+    pub inputs: Vec<PortRef>,
     /// 正規の形の引数（追記だけの配列は `[]`。要素の数は `log`）。
     #[specta(type = JsonValue)]
     pub params: serde_json::Value,
@@ -602,6 +696,7 @@ impl From<NodeSummary> for EditNodeDto {
             op: n.op,
             v: n.v,
             enabled: n.enabled,
+            inputs: n.inputs,
             params: n.params,
             log: n.log.map(|l| EditLogDto {
                 field: l.field,
@@ -1651,6 +1746,78 @@ impl From<Rejected> for EditRejectedDto {
     }
 }
 
+/// 選択範囲の末尾 `mask.refine` 設定（M21 段 4）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSelectionRefineDto {
+    pub morph: i32,
+    pub feather: f64,
+    pub invert: bool,
+}
+
+impl From<SelectionRefineSummary> for EditSelectionRefineDto {
+    fn from(r: SelectionRefineSummary) -> Self {
+        Self {
+            morph: r.morph,
+            feather: r.feather,
+            invert: r.invert,
+        }
+    }
+}
+
+/// 画面状態の選択範囲の要約（M21 段 4。タイルは `/edit/{session}/selection/{gen}/{level}/{tx}/{ty}` で取得する）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSelectionDto {
+    pub active: bool,
+    pub provisional: bool,
+    #[serde(rename = "gen")]
+    pub generation: u64,
+    pub level: u8,
+    pub full_width: u64,
+    pub full_height: u64,
+    pub width: u64,
+    pub height: u64,
+    pub tile: u32,
+    pub bounds: Option<EditRectDto>,
+    pub tiles: Vec<[u32; 2]>,
+    pub empty: bool,
+    pub refine: EditSelectionRefineDto,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub unified_can_undo: bool,
+    pub unified_can_redo: bool,
+}
+
+impl From<SelectionSummary> for EditSelectionDto {
+    fn from(s: SelectionSummary) -> Self {
+        Self {
+            active: s.active,
+            provisional: s.provisional,
+            generation: s.generation,
+            level: s.level,
+            full_width: s.full.0,
+            full_height: s.full.1,
+            width: s.canvas.0,
+            height: s.canvas.1,
+            tile: s.tile,
+            bounds: s.bounds.map(|r| EditRectDto {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+            }),
+            tiles: s.tiles,
+            empty: s.empty,
+            refine: s.refine.into(),
+            can_undo: s.can_undo,
+            can_redo: s.can_redo,
+            unified_can_undo: s.unified_can_undo,
+            unified_can_redo: s.unified_can_redo,
+        }
+    }
+}
+
 /// 手（と表示）の結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct EditStepResultDto {
@@ -1662,6 +1829,8 @@ pub struct EditStepResultDto {
     pub view: EditViewOutcomeDto,
     /// 知らせ（保存が終わった・失敗した、など）。
     pub notices: Vec<String>,
+    /// 1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は null。M21 段 4）。
+    pub selection: Option<EditSelectionDto>,
 }
 
 impl From<StepOutcome> for EditStepResultDto {
@@ -1673,6 +1842,7 @@ impl From<StepOutcome> for EditStepResultDto {
             doc: o.doc.into(),
             view: o.view.into(),
             notices: o.notices,
+            selection: o.selection.map(Into::into),
         }
     }
 }
@@ -2235,6 +2405,380 @@ pub async fn edit_compare_view(
         let env = EditorEnv::of(&lib)?;
         let vp: ImageViewport = viewport.into();
         Ok(editor::compare_view(&env, &session, &vp, target.into())?.into())
+    })
+    .await
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 選択範囲の組み合わせモード（M21 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditSelectionCombineDto {
+    #[default]
+    Replace,
+    Add,
+    Subtract,
+    Intersect,
+}
+
+impl From<EditSelectionCombineDto> for SelectionCombineMode {
+    fn from(c: EditSelectionCombineDto) -> Self {
+        match c {
+            EditSelectionCombineDto::Replace => Self::Replace,
+            EditSelectionCombineDto::Add => Self::Add,
+            EditSelectionCombineDto::Subtract => Self::Subtract,
+            EditSelectionCombineDto::Intersect => Self::Intersect,
+        }
+    }
+}
+
+/// 選択図形の種類（M21 段 4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditSelectionShapeKindDto {
+    Empty,
+    Rect,
+    Ellipse,
+    Path,
+}
+
+impl From<EditSelectionShapeKindDto> for ShapeKind {
+    fn from(k: EditSelectionShapeKindDto) -> Self {
+        match k {
+            EditSelectionShapeKindDto::Empty => Self::Empty,
+            EditSelectionShapeKindDto::Rect => Self::Rect,
+            EditSelectionShapeKindDto::Ellipse => Self::Ellipse,
+            EditSelectionShapeKindDto::Path => Self::Path,
+        }
+    }
+}
+
+/// パスの塗りつぶし規則（M21 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditSelectionFillRuleDto {
+    #[default]
+    Nonzero,
+    Evenodd,
+}
+
+impl From<EditSelectionFillRuleDto> for FillRule {
+    fn from(r: EditSelectionFillRuleDto) -> Self {
+        match r {
+            EditSelectionFillRuleDto::Nonzero => Self::Nonzero,
+            EditSelectionFillRuleDto::Evenodd => Self::Evenodd,
+        }
+    }
+}
+
+/// 自動選択の連結種別（M21 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EditSelectionConnectivityDto {
+    #[default]
+    Four,
+    Eight,
+}
+
+impl From<EditSelectionConnectivityDto> for Connectivity {
+    fn from(c: EditSelectionConnectivityDto) -> Self {
+        match c {
+            EditSelectionConnectivityDto::Four => Self::Four,
+            EditSelectionConnectivityDto::Eight => Self::Eight,
+        }
+    }
+}
+
+/// `1/256 px` 単位の固定小数点矩形（M21 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct EditFixedRectDto {
+    pub x: i64,
+    pub y: i64,
+    pub w: u64,
+    pub h: u64,
+}
+
+/// 整数点（M21 段 4）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct EditPointDto {
+    pub x: i64,
+    pub y: i64,
+}
+
+/// 選択範囲への操作（`edit_selection_op`。M21 段 4。`EditSession` を一切変更しない）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum EditSelectionOpDto {
+    Shape {
+        kind: EditSelectionShapeKindDto,
+        #[serde(default)]
+        rect: EditFixedRectDto,
+        /// 閉じたサブパス列（各点は `1/256 px` 単位の `[x, y]`）。
+        #[serde(default)]
+        path: Vec<Vec<[i64; 2]>>,
+        #[serde(default)]
+        fill_rule: EditSelectionFillRuleDto,
+        #[serde(default = "default_true")]
+        antialias: bool,
+        #[serde(default)]
+        combine: EditSelectionCombineDto,
+        #[serde(default)]
+        preview: bool,
+    },
+    Wand {
+        at: EditPointDto,
+        tolerance: u8,
+        #[serde(default)]
+        connectivity: EditSelectionConnectivityDto,
+        #[serde(default = "default_true")]
+        contiguous: bool,
+        #[serde(default)]
+        combine: EditSelectionCombineDto,
+        #[serde(default)]
+        preview: bool,
+    },
+    ColorRange {
+        color: [u8; 3],
+        tolerance: u8,
+        softness: u8,
+        #[serde(default)]
+        combine: EditSelectionCombineDto,
+        #[serde(default)]
+        preview: bool,
+    },
+    Paint {
+        #[specta(type = Vec<JsonValue>)]
+        actions: Vec<serde_json::Value>,
+    },
+    Refine {
+        morph: i32,
+        feather: f64,
+        invert: bool,
+        #[serde(default)]
+        preview: bool,
+    },
+    CommitPreview,
+    CancelPreview,
+    SelectAll,
+    Invert,
+    Clear,
+    Undo,
+    Redo,
+    LoadFromNode {
+        node: u32,
+        #[serde(default)]
+        combine: EditSelectionCombineDto,
+    },
+    View,
+}
+
+impl From<EditSelectionOpDto> for SelectionOp {
+    fn from(op: EditSelectionOpDto) -> Self {
+        match op {
+            EditSelectionOpDto::Shape {
+                kind,
+                rect,
+                path,
+                fill_rule,
+                antialias,
+                combine,
+                preview,
+            } => Self::Shape {
+                kind: kind.into(),
+                rect: FixedRect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                },
+                path: path
+                    .into_iter()
+                    .map(|sub| {
+                        FixedPointList(sub.into_iter().map(|[x, y]| IPoint { x, y }).collect())
+                    })
+                    .collect(),
+                fill_rule: fill_rule.into(),
+                antialias,
+                combine: combine.into(),
+                preview,
+            },
+            EditSelectionOpDto::Wand {
+                at,
+                tolerance,
+                connectivity,
+                contiguous,
+                combine,
+                preview,
+            } => Self::Wand {
+                at: IPoint { x: at.x, y: at.y },
+                tolerance,
+                connectivity: connectivity.into(),
+                contiguous,
+                combine: combine.into(),
+                preview,
+            },
+            EditSelectionOpDto::ColorRange {
+                color,
+                tolerance,
+                softness,
+                combine,
+                preview,
+            } => Self::ColorRange {
+                color,
+                tolerance,
+                softness,
+                combine: combine.into(),
+                preview,
+            },
+            EditSelectionOpDto::Paint { actions } => Self::Paint { actions },
+            EditSelectionOpDto::Refine {
+                morph,
+                feather,
+                invert,
+                preview,
+            } => Self::Refine {
+                morph,
+                feather,
+                invert,
+                preview,
+            },
+            EditSelectionOpDto::CommitPreview => Self::CommitPreview,
+            EditSelectionOpDto::CancelPreview => Self::CancelPreview,
+            EditSelectionOpDto::SelectAll => Self::SelectAll,
+            EditSelectionOpDto::Invert => Self::Invert,
+            EditSelectionOpDto::Clear => Self::Clear,
+            EditSelectionOpDto::Undo => Self::Undo,
+            EditSelectionOpDto::Redo => Self::Redo,
+            EditSelectionOpDto::LoadFromNode { node, combine } => Self::LoadFromNode {
+                node: NodeId(node),
+                combine: combine.into(),
+            },
+            EditSelectionOpDto::View => Self::View,
+        }
+    }
+}
+
+/// `edit_selection_op` の結果（M21 段 4）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditSelectionResultDto {
+    Shown { selection: Box<EditSelectionDto> },
+    Superseded,
+    Failed { problem: EditProblemDto },
+}
+
+impl From<SelectionOpOutcome> for EditSelectionResultDto {
+    fn from(o: SelectionOpOutcome) -> Self {
+        match o {
+            SelectionOpOutcome::Shown(s) => Self::Shown {
+                selection: Box::new((*s).into()),
+            },
+            SelectionOpOutcome::Superseded => Self::Superseded,
+            SelectionOpOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
+/// 画像エディタの選択範囲を操作してマスクタイルを配信可能にする（M21 段 4。`EditSession` は変更しない）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_selection_op(
+    state: State<'_, AppState>,
+    session: String,
+    op: EditSelectionOpDto,
+    viewport: EditImageViewportDto,
+) -> Result<EditSelectionResultDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp: ImageViewport = viewport.into();
+        Ok(editor::selection_op(&env, &session, op.into(), &vp)?.into())
+    })
+    .await
+}
+
+/// 確定済みマスク枝プレビューの情報（M21 段 4・段 6。タイルは `/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditMaskViewDto {
+    pub key: String,
+    pub rev: u64,
+    pub node: u32,
+    pub level: u8,
+    pub full_width: u64,
+    pub full_height: u64,
+    pub width: u64,
+    pub height: u64,
+    pub tile: u32,
+    pub tiles: Vec<[u32; 2]>,
+    pub empty: bool,
+    pub ms: f64,
+}
+
+impl From<MaskViewInfo> for EditMaskViewDto {
+    fn from(v: MaskViewInfo) -> Self {
+        Self {
+            key: v.key,
+            rev: v.rev,
+            node: v.node.0,
+            level: v.level,
+            full_width: v.full.0,
+            full_height: v.full.1,
+            width: v.canvas.0,
+            height: v.canvas.1,
+            tile: v.tile,
+            tiles: v.tiles,
+            empty: v.empty,
+            ms: v.ms,
+        }
+    }
+}
+
+/// `edit_mask_view` の結果（M21 段 4・段 6）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMaskViewResultDto {
+    Shown { view: Box<EditMaskViewDto> },
+    Superseded,
+    Failed { problem: EditProblemDto },
+}
+
+impl From<MaskViewOutcome> for EditMaskViewResultDto {
+    fn from(o: MaskViewOutcome) -> Self {
+        match o {
+            MaskViewOutcome::Shown(v) => Self::Shown {
+                view: Box::new((*v).into()),
+            },
+            MaskViewOutcome::Superseded => Self::Superseded,
+            MaskViewOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
+/// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝を評価してタイル配信可能にする（M21 段 4・段 6）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_mask_view(
+    state: State<'_, AppState>,
+    session: String,
+    node: u32,
+    viewport: EditImageViewportDto,
+) -> Result<EditMaskViewResultDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp: ImageViewport = viewport.into();
+        Ok(editor::mask_view(&env, &session, NodeId(node), &vp)?.into())
     })
     .await
 }
@@ -3005,6 +3549,7 @@ mod tests {
                 ms: 1.5,
             }))),
             notices: Vec::new(),
+            selection: None,
         };
         // 開いた結果は元のファイルの形式を持つ（`originalFormat`。画素の形式 `source.format` とは別）
         let opened = serde_json::to_value(EditOpenedDto::from(Opened {
@@ -3407,5 +3952,131 @@ mod tests {
             json!({ "key": "format", "values": ["indexed8"] })
         );
         assert!(ops.iter().any(|o| o.id == "paint.actions"));
+    }
+
+    /// M21 段 4：選択操作 DTO・適用 `EditStepDto`・`EditNodeDto.inputs`・`EditSelectionDto` の JSON 形。
+    #[test]
+    fn selection_dtos_and_new_steps_deserialize_and_serialize() {
+        let ops: Vec<EditSelectionOpDto> = serde_json::from_value(json!([
+            {
+                "type": "shape",
+                "kind": "rect",
+                "rect": { "x": 256, "y": 512, "w": 2560, "h": 1280 },
+                "combine": "add"
+            },
+            {
+                "type": "shape",
+                "kind": "path",
+                "path": [[[0, 0], [2560, 0], [1280, 2560]]],
+                "fillRule": "evenodd",
+                "antialias": false
+            },
+            {
+                "type": "wand",
+                "at": { "x": 10, "y": 20 },
+                "tolerance": 32,
+                "connectivity": "eight",
+                "contiguous": false
+            },
+            {
+                "type": "colorRange",
+                "color": [10, 20, 30],
+                "tolerance": 24,
+                "softness": 12
+            },
+            { "type": "refine", "morph": -3, "feather": 2.5, "invert": true, "preview": true },
+            { "type": "commitPreview" },
+            { "type": "cancelPreview" },
+            { "type": "selectAll" },
+            { "type": "invert" },
+            { "type": "clear" },
+            { "type": "undo" },
+            { "type": "redo" },
+            { "type": "loadFromNode", "node": 5, "combine": "intersect" },
+            { "type": "view" }
+        ]))
+        .unwrap();
+        assert_eq!(ops.len(), 14);
+        assert!(matches!(
+            SelectionOp::from(ops[4].clone()),
+            SelectionOp::Refine {
+                morph: -3,
+                invert: true,
+                preview: true,
+                ..
+            }
+        ));
+
+        let steps: Vec<EditStepDto> = serde_json::from_value(json!([
+            { "type": "applySelectionAdjust", "op": "adjust.exposure", "v": 1, "params": { "ev": 0.5 }, "at": 0 },
+            { "type": "applySelectionFill", "color": [255, 0, 0, 255], "opacity": 0.8, "blend": "replace" },
+            { "type": "applySelectionErase", "opacity": 1.0 },
+            { "type": "applySelectionCrop" },
+            { "type": "paintNodeMask", "node": 4, "actions": [] },
+            { "type": "removeNodeMask", "node": 4 },
+            { "type": "unifiedUndo" },
+            { "type": "unifiedRedo" }
+        ]))
+        .unwrap();
+        assert_eq!(steps.len(), 8);
+        assert!(matches!(
+            Step::from(steps[0].clone()),
+            Step::ApplySelectionAdjust { at: Some(0), .. }
+        ));
+        assert!(matches!(Step::from(steps[6].clone()), Step::UnifiedUndo));
+
+        let node_json = serde_json::to_value(EditNodeDto::from(NodeSummary {
+            id: NodeId(3),
+            op: "layer.blend".into(),
+            v: 1,
+            enabled: true,
+            inputs: vec![
+                PortRef::Input {
+                    id: kura_engine::doc::InputId(0),
+                },
+                PortRef::Node { id: NodeId(2) },
+                PortRef::Node { id: NodeId(1) },
+            ],
+            params: json!({}),
+            log: None,
+        }))
+        .unwrap();
+        assert_eq!(
+            node_json["inputs"],
+            json!([
+                { "from": "input", "id": 0 },
+                { "from": "node", "id": 2 },
+                { "from": "node", "id": 1 }
+            ])
+        );
+
+        let sel_json = serde_json::to_value(EditSelectionResultDto::from(
+            SelectionOpOutcome::Shown(Box::new(SelectionSummary {
+                active: true,
+                provisional: false,
+                generation: 7,
+                level: 2,
+                full: (6000, 4000),
+                canvas: (1500, 1000),
+                tile: 256,
+                bounds: Some(IRect::new(10, 20, 300, 400)),
+                tiles: vec![[0, 0], [1, 0]],
+                empty: false,
+                refine: SelectionRefineSummary {
+                    morph: 2,
+                    feather: 4.5,
+                    invert: false,
+                },
+                can_undo: true,
+                can_redo: false,
+                unified_can_undo: true,
+                unified_can_redo: false,
+            })),
+        ))
+        .unwrap();
+        assert_eq!(sel_json["type"], json!("shown"));
+        assert_eq!(sel_json["selection"]["gen"], json!(7));
+        assert_eq!(sel_json["selection"]["fullWidth"], json!(6000));
+        assert_eq!(sel_json["selection"]["unifiedCanUndo"], json!(true));
     }
 }

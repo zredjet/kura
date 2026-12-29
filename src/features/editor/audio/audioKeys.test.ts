@@ -131,9 +131,10 @@ describe('音声エディタのキー', () => {
     expect(store.selectAllAudio).toHaveBeenCalledTimes(1);
     expect(editorSelectAll()).toBe(true);
     expect(store.selectAllAudio).toHaveBeenCalledTimes(2);
-    // 画像のエディタ・閉じているときは種類が受けない
+    // 画像のエディタでは音声の selectAllAudio を呼ばず画像側が受け、閉じているときは受けない（M21 段 5）
     useEditorStore.setState({ kind: 'image' });
-    expect(editorSelectAll()).toBe(false);
+    expect(editorSelectAll()).toBe(true);
+    expect(store.selectAllAudio).toHaveBeenCalledTimes(2);
     useEditorStore.setState({ phase: 'closed', kind: null });
     expect(editorSelectAll()).toBe(false);
   });

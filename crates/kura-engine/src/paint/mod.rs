@@ -33,9 +33,9 @@ use crate::monitor::Monitor;
 use crate::value::{PixelFormat, Raster, Value};
 
 pub use fill::Connectivity;
-pub use list::ActionList;
+pub use list::{ActionList, ChunkedList};
 pub use mask::Mask;
-pub use points::PointList;
+pub use points::{FixedPointList, MAX_PATH_SUBPATHS, MAX_PATH_VERTICES, PointList};
 pub use stroke::{Brush, BrushShape};
 
 /// 道具。

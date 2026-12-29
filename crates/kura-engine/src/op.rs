@@ -86,6 +86,12 @@ pub enum ParamKind {
     /// チャンネルミキサーの出力の行 1 つ（`{r, g, b, constant}`。% で、r・g・b は −200〜200、constant は −100〜100。4 つとも
     /// 欠かせない。M19 段 2。`ops::adjust::channel_mixer`）。
     MixerRow,
+    /// 固定小数点（単位 `1/256 px`）の矩形（`{x, y, w, h}`。座標は `±2^31·256`、大きさは `0..=2^31·256`。M21 段 1。`mask.shape`）。
+    FixedRect,
+    /// 固定小数点（単位 `1/256 px`）の閉じたサブパス列（`FixedPointList` 文字列の配列。最大 1,024 サブパス・総頂点 262,144。M21 段 1。`mask.shape`）。
+    FixedPath,
+    /// マスク筆の追記動作の列（`[{mode, value, brush, points}, …]`。追記で増える。M21 段 1。`mask.paint`）。
+    MaskStrokes,
 }
 
 /// 引数の単位。
@@ -225,13 +231,13 @@ impl ParamSchema {
         self.params.iter().find(|p| p.key == key)
     }
 
-    /// 追記だけの配列の引数（[`ParamKind::Strokes`]）の名前（段 10。セッションと実行器が、追記した分だけを読み・指紋を
-    /// 求め直し・差分で当てる）。ない、または 2 つ以上あれば `None`（差分の口を使わない）。
+    /// 追記だけの配列の引数（[`ParamKind::Strokes`]・[`ParamKind::MaskStrokes`]）の名前（段 10・M21 段 1。
+    /// セッションと実行器が、追記した分だけを読み・指紋を求め直し・差分で当てる）。ない、または 2 つ以上あれば `None`（差分の口を使わない）。
     pub fn append_field(&self) -> Option<&'static str> {
         let mut found = self
             .params
             .iter()
-            .filter(|p| matches!(p.kind, ParamKind::Strokes));
+            .filter(|p| matches!(p.kind, ParamKind::Strokes | ParamKind::MaskStrokes));
         let first = found.next()?;
         found.next().is_none().then_some(first.key)
     }
@@ -313,6 +319,23 @@ impl ParamSchema {
                 ParamKind::Curve => crate::ops::adjust::curves::out_of_range(v),
                 // チャンネルミキサーの行（M19 段 2）：読める形のときだけ範囲を見る
                 ParamKind::MixerRow => crate::ops::adjust::channel_mixer::out_of_range(v),
+                // 固定小数点矩形（M21 段 1）：座標は ±2^31·256、大きさは 0..=2^31·256
+                ParamKind::FixedRect => {
+                    ["x", "y"].iter().any(|k| {
+                        v.get(k).is_some_and(|n| match n.as_i64() {
+                            Some(val) => !crate::geom::fixed_coord_ok(val),
+                            None => n.is_u64(),
+                        })
+                    }) || ["w", "h"].iter().any(|k| {
+                        v.get(k)
+                            .and_then(serde_json::Value::as_u64)
+                            .is_some_and(|n| !crate::geom::fixed_len_ok(n))
+                    })
+                }
+                // 固定小数点パス（M21 段 1）：サブパス数上限 1,024
+                ParamKind::FixedPath => v
+                    .as_array()
+                    .is_some_and(|a| a.len() > crate::paint::MAX_PATH_SUBPATHS),
                 _ => false,
             };
             if bad {
@@ -355,7 +378,7 @@ impl ParamSchema {
                 ParamKind::Enum { .. } => v.is_string(),
                 ParamKind::EqBands { .. } => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),
-                ParamKind::Curve => v.is_array(),
+                ParamKind::Curve | ParamKind::FixedPath | ParamKind::MaskStrokes => v.is_array(),
                 _ => v.is_object(),
             };
             if !typed {

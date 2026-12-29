@@ -132,7 +132,7 @@ fn round_div(n: u64, d: u64) -> u64 {
 
 /// 不透明度（`0.0..=1.0`）の整数化：`⌊opacity * 65535 + 0.5⌋ ∈ [0, 65535]`。
 #[inline]
-fn opacity_u16(opacity: f64) -> u64 {
+pub(crate) fn opacity_u16(opacity: f64) -> u64 {
     ((opacity * 65_535.0 + 0.5) as u64).min(65_535)
 }
 
@@ -171,7 +171,7 @@ fn active_area(p: &BlendParams, inputs: &[Shape]) -> Area {
 /// 1 画素の通常合成（docs/editing.md §20.1 凍結整数式・Straight Alpha）。
 /// `b`・`t` は出力深さ（8bit: `0..=255`, 16bit: `0..=65535`）に揃えた `[r, g, b, a]`（グレーは `r == g == b`）。
 #[inline]
-fn blend_normal(b: [u32; 4], t: [u32; 4], o: u64, m: u64, max: u64) -> [u32; 4] {
+pub(crate) fn blend_normal(b: [u32; 4], t: [u32; 4], o: u64, m: u64, max: u64) -> [u32; 4] {
     const D: u64 = 65_535;
     let a_s = if o == D && m == D {
         u64::from(t[3])
@@ -270,7 +270,7 @@ fn u16_le(px: &[u8], ch: usize) -> u32 {
 
 /// 1 画素を読み、必要なら 8→16 ビットへ広げて `[r, g, b, a]` を返す。
 #[inline]
-fn read_pixel_at_depth(
+pub(crate) fn read_pixel_at_depth(
     fmt: PixelFormat,
     palette: Option<&[[u8; 4]]>,
     px: &[u8],
@@ -357,7 +357,7 @@ fn read_out_pixel(fmt: PixelFormat, px: &[u8]) -> [u32; 4] {
 
 /// 出力形式（`Indexed8` 以外）の 1 画素を書く。
 #[inline]
-fn write_out_pixel(fmt: PixelFormat, c: [u32; 4], out: &mut [u8]) {
+pub(crate) fn write_out_pixel(fmt: PixelFormat, c: [u32; 4], out: &mut [u8]) {
     match fmt {
         PixelFormat::Gray8 => out[0] = c[0] as u8,
         PixelFormat::GrayA8 => {
@@ -398,7 +398,7 @@ fn write_out_pixel(fmt: PixelFormat, c: [u32; 4], out: &mut [u8]) {
 }
 
 /// タイル 1 枚の `base` 画素を出力形式へ広げて `buf` に書く。
-fn copy_base_tile(
+pub(crate) fn copy_base_tile(
     base_fmt: PixelFormat,
     base_pal: Option<&[[u8; 4]]>,
     base_tile: &[u8],

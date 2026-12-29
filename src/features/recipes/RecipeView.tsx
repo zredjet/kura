@@ -62,7 +62,7 @@ export function RecipeView({ id }: { id: number }) {
   const failed = loaded?.key === key && loaded.recipe === null;
 
   const rows = useMemo(
-    () => (recipe ? recipeRows(recipe.graph.nodes, recipe.bindings) : []),
+    () => (recipe ? recipeRows(recipe.graph.nodes, recipe.bindings, recipe.graph.outputs) : []),
     [recipe],
   );
 
@@ -163,6 +163,9 @@ export function RecipeView({ id }: { id: number }) {
               <span className={styles.opBody}>
                 <span className={styles.opLine}>
                   <span className={styles.opName}>{row.name}</span>
+                  {row.masked && (
+                    <span className={styles.badge}>{ja.editor.selection.maskedTag}</span>
+                  )}
                   {row.summary && <span className={styles.opSummary}>{row.summary}</span>}
                   {!row.enabled && <span className={styles.badge}>{t.disabled}</span>}
                 </span>

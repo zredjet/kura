@@ -195,7 +195,7 @@ pub enum Judge {
     Budget,
 }
 
-/// 目標（NFR-11〜17・19〜28。requirements.md と editing.md §16・§18.9・§19.9・§20.8）。
+/// 目標（NFR-11〜17・19〜28。requirements.md と editing.md §16・§18.9・§19.9・§20.8・§21.7〜§21.8）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     /// NFR の番号（11〜17・19〜28）。

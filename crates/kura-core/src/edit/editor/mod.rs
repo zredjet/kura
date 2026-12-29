@@ -29,6 +29,9 @@ mod autosave;
 pub mod formats;
 pub mod histogram;
 mod image_tools;
+pub mod selection;
+#[cfg(test)]
+mod selection_tests;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -51,7 +54,9 @@ use kura_engine::render::cache::{FingerprintedInput, NodeCache};
 use kura_engine::render::estimate::{CacheLease, CacheProbe, EstimateSpec, Source};
 use kura_engine::render::region::PartialValue;
 use kura_engine::render::view::{View, ViewRequest};
-use kura_engine::session::{CommitMode, Edit, EditSession, HistoryLimits, Rev, Snapshot};
+use kura_engine::session::{
+    CommitMode, Committed, Edit, EditSession, HistoryLimits, Rev, Snapshot,
+};
 use kura_engine::{Digest, Engine, EngineError, Graph, Issue, Issues, Monitor, Plan, Shape, Value};
 use rusqlite::Connection;
 use serde_json::Value as Json;
@@ -59,7 +64,14 @@ use serde_json::Value as Json;
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
 pub use image_tools::{compare_view, detect_horizon};
-pub use tile::{CompareTileRequest, TileError, TileFormat, TileRequest};
+pub use selection::{
+    MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
+    SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, mask_view,
+    selection_op,
+};
+pub use tile::{
+    CompareTileRequest, MaskTileRequest, SelectionTileRequest, TileError, TileFormat, TileRequest,
+};
 pub use view::{
     AudioViewport, ChangedTiles, CompareViewOutcome, DisplayColorSpace, DocDelta, FrameInfo,
     ImageCompare, ImageCompareMapping, ImageCompareView, ImageNodeInfo, ImageViewInfo,
@@ -283,6 +295,40 @@ pub enum Step {
         recipe_id: i64,
         at: usize,
     },
+    /// 選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。
+    ApplySelectionAdjust {
+        op: String,
+        v: u16,
+        params: Json,
+        at: Option<usize>,
+    },
+    /// 選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手挿入。M21 段 4）。
+    ApplySelectionFill {
+        color: [u8; 4],
+        opacity: f64,
+        blend: kura_engine::ops::mask::fill::MaskFillBlend,
+        at: Option<usize>,
+    },
+    /// 選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手挿入。M21 段 4）。
+    ApplySelectionErase {
+        opacity: f64,
+        at: Option<usize>,
+    },
+    /// 選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、非矩形・ぼかし・反転ありは反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。
+    ApplySelectionCrop,
+    /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。
+    PaintNodeMask {
+        node: NodeId,
+        actions: Vec<Json>,
+    },
+    /// マスク付き調整ダイヤモンド（`layer.blend`）からマスクと合成ノードを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。
+    RemoveNodeMask {
+        node: NodeId,
+    },
+    /// 選択範囲と文書の統合取り消し（M21 段 4。`docs/editing.md` §21.5）。
+    UnifiedUndo,
+    /// 選択範囲と文書の統合やり直し（M21 段 4。`docs/editing.md` §21.5）。
+    UnifiedRedo,
 }
 
 /// エディタの状態（どの結果にも付ける）。
@@ -335,6 +381,8 @@ pub struct StepOutcome {
     pub view: ViewOutcome,
     /// 知らせ（保存が終わった・失敗した・予算を待っている保存のためにキャッシュを空にした、など）。
     pub notices: Vec<String>,
+    /// 1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は None。M21 段 4）。
+    pub selection: Option<SelectionSummary>,
 }
 
 /// 下書きの有無。
@@ -534,6 +582,11 @@ struct Published {
     /// 公開した今と直前の比較表示の値（M19 段 7。`(key, level, view)`。`/edit/{s}/compare/{key}/{level}/…` が読む）。
     compare_now: Option<(String, u8, View)>,
     compare_before: Option<(String, u8, View)>,
+    /// 公開した今と直前の選択範囲マスク（M21 段 4。`/edit/{s}/selection/{gen}/{level}/{tx}/{ty}` が読む）。
+    selection_now: Option<selection::PublishedSelection>,
+    selection_before: Option<selection::PublishedSelection>,
+    /// 公開した確定済みマスク枝プレビューの LRU（M21 段 4・段 6。`/edit/{s}/mask/{key}/{level}/{tx}/{ty}` が読む）。
+    masks: Vec<selection::PublishedMask>,
 }
 
 /// エディタのセッション中に保持する固定の素材（M20 段 7。Undo・Redo やノード削除で一時的に文書から外れても
@@ -574,8 +627,14 @@ struct State {
     plans: Vec<(Rev, Plan)>,
     /// 前回の表示（`render_view` の前の値）。
     view: Option<View>,
+    /// `view` を描いた時点の `rev`（`Dim::AtMost` の実寸判定で古い `view` を読まないため）。
+    view_rev: Option<Rev>,
+    /// 段 0 描画で確定した出力 0 の実寸 LRU（`Dim::AtMost` 文書で Undo 後の選択復元や `Superseded` 保護に使う。M21 段 4）。
+    resolved_sizes: Vec<(Rev, (u64, u64))>,
     /// 前回の比較表示（同じ `(key, level)` のパン時に継ぎはぎするため通常 `view` と別に保持。M19 段 7）。
     compare_view: Option<(String, u8, View)>,
+    /// セッション外の選択範囲状態と統合 `⌘Z` タイムライン（M21 段 4）。
+    selection: selection::SelectionState,
     /// 前にフロントへ返した文書とその番号。
     reported: (Snapshot, Rev),
     base: Base,
@@ -623,6 +682,25 @@ fn shapes_for_snapshot(
 }
 
 impl State {
+    /// 段 0 描画で確定した `rev` の等倍出力寸法を覚える（最大 64 件 LRU）。
+    pub(super) fn remember_resolved_size(&mut self, rev: Rev, size: (u64, u64)) {
+        const RESOLVED_SIZE_LRU: usize = 64;
+        self.resolved_sizes.retain(|(r, _)| *r != rev);
+        self.resolved_sizes.push((rev, size));
+        while self.resolved_sizes.len() > RESOLVED_SIZE_LRU {
+            self.resolved_sizes.remove(0);
+        }
+    }
+
+    /// `rev` で段 0 描画により確定した等倍出力寸法を引く。
+    pub(super) fn resolved_size(&self, rev: Rev) -> Option<(u64, u64)> {
+        self.resolved_sizes
+            .iter()
+            .rev()
+            .find(|(r, _)| *r == rev)
+            .map(|(_, s)| *s)
+    }
+
     /// スナップショット `snap` の入力集合に一致する形マップ。
     pub(super) fn shapes_for(&self, snap: &Snapshot) -> BTreeMap<InputId, Shape> {
         shapes_for_snapshot(&self.fixed_pool, &self.shapes, snap)
@@ -742,6 +820,10 @@ pub struct Editor {
     latest: Arc<Latest>,
     /// 比較表示専用の世代管理（通常の `latest` を supersede せず、比較要求どうしだけ間引く。M19 段 7）。
     compare_latest: Arc<Latest>,
+    /// 選択範囲操作専用の世代管理（通常の `latest` を supersede せず、選択プレビュー要求どうしだけ間引く。M21 段 4）。
+    selection_latest: Arc<Latest>,
+    /// 確定マスク枝プレビュー用の世代管理（M21 段 4・段 6）。
+    mask_latest: Arc<Latest>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -968,6 +1050,131 @@ impl Editor {
             .cloned()
     }
 
+    /// 公開中の選択範囲・確定マスクのうち `Origin::Scaled`（`exact()` が None）の常駐バイトを `lease.extra` へ反映する（画像のみ）。
+    fn sync_published_mask_extra(&self, st: &mut State) {
+        if st.audio.is_some() {
+            return;
+        }
+        let extra = {
+            let p = self.lock_published();
+            let sel = [p.selection_now.as_ref(), p.selection_before.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|s| s.value.exact().is_none())
+                .map(|s| s.value.resident_bytes())
+                .fold(0u64, u64::saturating_add);
+            let masks = p
+                .masks
+                .iter()
+                .filter(|m| m.value.exact().is_none())
+                .map(|m| m.bytes)
+                .fold(0u64, u64::saturating_add);
+            sel.saturating_add(masks)
+        };
+        st.lease.set_extra(extra);
+    }
+
+    /// 選択範囲マスクを公開する（今のものは直前になる。通常の `now`/`before` には触らない）。
+    /// `exact()` 値は `st.cache.register_external` / `unregister_external`、`Scaled` 値は `lease.extra` で対話予算へ計上する。
+    fn publish_selection(&self, st: &mut State, next: selection::PublishedSelection) {
+        let next_exact = next.value.exact().cloned();
+        let evicted = {
+            let mut p = self.lock_published();
+            let old_before = p.selection_before.take();
+            p.selection_before = p.selection_now.take();
+            p.selection_now = Some(next);
+            old_before
+        };
+        if let Some(v) = next_exact.as_ref() {
+            st.cache.register_external(v);
+        }
+        if let Some(old) = evicted
+            && let Some(v) = old.value.exact()
+        {
+            st.cache.unregister_external(v);
+        }
+        self.sync_published_mask_extra(st);
+        settle(st);
+    }
+
+    /// 公開した選択範囲マスクを片付ける（選択解除・寸法変更・適用後）。
+    fn clear_published_selection(&self, st: &mut State) {
+        let (now, before) = {
+            let mut p = self.lock_published();
+            (p.selection_now.take(), p.selection_before.take())
+        };
+        for item in [now, before].into_iter().flatten() {
+            if let Some(v) = item.value.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        self.sync_published_mask_extra(st);
+        settle(st);
+    }
+
+    /// 公開した今か直前の選択範囲マスクのうち `(generation, level)` が一致する値（配信用。描画の錠を待たない）。
+    pub fn published_selection_value(&self, generation: u64, level: u8) -> Option<PartialValue> {
+        let p = self.lock_published();
+        [p.selection_now.as_ref(), p.selection_before.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|s| s.generation == generation && s.level == level)
+            .map(|s| s.value.clone())
+    }
+
+    /// 確定済みマスク枝プレビューを公開 LRU へ追加する（段 6 用。同一 `(node, level)` は置換し、件数・32 MiB 上限で古いものから追い出す）。
+    fn publish_mask(&self, st: &mut State, item: selection::PublishedMask) {
+        let new_exact = item.value.exact().cloned();
+        let mut evicted: Vec<PartialValue> = Vec::new();
+        {
+            let mut p = self.lock_published();
+            let mut i = 0;
+            while i < p.masks.len() {
+                let m = &p.masks[i];
+                if (m.key == item.key && m.level == item.level)
+                    || (m.node == item.node && m.level == item.level)
+                {
+                    evicted.push(p.masks.remove(i).value);
+                } else {
+                    i += 1;
+                }
+            }
+            p.masks.push(item);
+            let mut total_bytes: u64 = p
+                .masks
+                .iter()
+                .map(|m| m.bytes)
+                .fold(0u64, u64::saturating_add);
+            while p.masks.len() > selection::PUBLISHED_MASK_LRU
+                || (p.masks.len() > 1 && total_bytes > selection::PUBLISHED_MASK_MAX_BYTES)
+            {
+                let removed = p.masks.remove(0);
+                total_bytes = total_bytes.saturating_sub(removed.bytes);
+                evicted.push(removed.value);
+            }
+        }
+        if let Some(v) = new_exact.as_ref() {
+            st.cache.register_external(v);
+        }
+        for old in evicted {
+            if let Some(v) = old.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        self.sync_published_mask_extra(st);
+        settle(st);
+    }
+
+    /// 公開した確定済みマスク枝プレビューのうち `(key, level)` が一致する値（配信用。描画の錠を待たない）。
+    pub fn published_mask_value(&self, key: &str, level: u8) -> Option<PartialValue> {
+        let p = self.lock_published();
+        p.masks
+            .iter()
+            .rev()
+            .find(|m| m.key == key && m.level == level)
+            .map(|m| m.value.clone())
+    }
+
     /// 閉じる：中止 → 保存に貸していた入力を引き上げる → キャッシュを空に → 確保を落とす → 取り置きを 0（このエディタが取り
     /// 置きの持ち主のときだけ。閉じ終わる前に開いた次のエディタの取り置きは消さない）。待っている下書きを置いてから下書きの
     /// スレッドを止める。2 回目からは何もしない。
@@ -1131,8 +1338,37 @@ impl Editor {
         if !parked {
             return;
         }
+        // まずキャッシュ本体が空でも保持されている公開マスク LRU・直前選択マスクを解放して予算へ返す（C2）
+        let (evicted_masks, evicted_sel_before, sel_now_exact) = {
+            let mut p = self.lock_published();
+            let masks = std::mem::take(&mut p.masks);
+            let sel_before = p.selection_before.take();
+            let sel_now = p
+                .selection_now
+                .as_ref()
+                .and_then(|s| s.value.exact().cloned());
+            (masks, sel_before, sel_now)
+        };
+        let freed_pub_masks = !evicted_masks.is_empty() || evicted_sel_before.is_some();
+        for m in &evicted_masks {
+            if let Some(v) = m.value.exact() {
+                st.cache.unregister_external(v);
+            }
+        }
+        if let Some(sel) = &evicted_sel_before
+            && let Some(v) = sel.value.exact()
+        {
+            st.cache.unregister_external(v);
+        }
+        if freed_pub_masks {
+            self.sync_published_mask_extra(st);
+            settle(st);
+        }
         let mut inputs_only = NodeCache::new(u64::MAX);
         st.register_all_externals(&mut inputs_only);
+        if let Some(v) = sel_now_exact.as_ref() {
+            inputs_only.register_external(v);
+        }
         // 握る計画の結果（古い計画の道。M17 段 3。空にしても入れ直す）も、空にしたあとに残る分に数える（駐車している間、
         // 手ごとに空にし直さない）
         if let Some(h) = st.audio.as_ref().and_then(|a| a.held.as_ref()) {
@@ -1168,9 +1404,13 @@ impl Editor {
                 st.cache.register_external(&inp.value);
             }
         }
+        if let Some(v) = sel_now_exact.as_ref() {
+            st.cache.register_external(v);
+        }
         // 握る計画の結果（古い計画の道。M17 段 3）と試聴が握る結果（M17 段 6）は入れ直す
         self.rehold(st);
         self.rehold_audition(st);
+        self.sync_published_mask_extra(st);
         if let Err(err) = st.lease.settle(&mut st.cache) {
             tracing::warn!(%err, "エディタの確保を戻せませんでした");
         }
@@ -1201,11 +1441,13 @@ impl Editor {
             ));
         }
         let head = st.session.head_rev();
-        let (created, rejected) = self.apply_steps(env, st, steps)?;
+        let ivp = vp.image();
+        let (created, rejected) = self.apply_steps(env, st, steps, &ivp)?;
         if st.session.head_rev() != head {
             self.schedule_draft(st);
         }
         let view = self.render(st, vp, &ticket)?;
+        let selection = selection::sync_after_step(self, st, &ivp);
         Ok(StepOutcome {
             status: Self::status(st),
             created,
@@ -1213,11 +1455,12 @@ impl Editor {
             doc: Self::report_doc(st),
             view,
             notices,
+            selection,
         })
     }
 
     /// 手を順に当てる（断った手で止める。それより前の手は残る）。`Step::AutoAdjust`・`Step::WhiteBalancePick`・
-    /// `Step::ApplyPreset` はプール外での予算確保・DB 読込が必要なためプール外で制御し、ほかの手はプレビューのプールの中で当てる。
+    /// `Step::ApplyPreset`・選択適用系はプール外での予算確保・DB 読込が必要なためプール外で制御し、ほかの手はプレビューのプールの中で当てる。
     /// プール外の手には `Latest` の `ticket` ではなく `self.cancel` を渡し、新しい要求による `supersede` で
     /// 手自体が消えることを防ぐ（表示の描画だけ `self.render` で `Superseded` になる）。
     fn apply_steps(
@@ -1225,41 +1468,103 @@ impl Editor {
         env: &EditorEnv<'_>,
         st: &mut State,
         steps: Vec<Step>,
+        ivp: &ImageViewport,
     ) -> Result<(Vec<NodeId>, Option<Rejected>), EditorError> {
         let mut created = Vec::new();
         for (index, step) in steps.into_iter().enumerate() {
-            let r: Result<Vec<NodeId>, EditorError> = match step {
-                Step::AutoAdjust { node } => {
+            let before_head = st.session.head_rev();
+            enum TrackKind {
+                None,
+                DirectUndo,
+                DirectRedo,
+            }
+            let (r, track): (Result<Vec<NodeId>, EditorError>, TrackKind) = match step {
+                Step::AutoAdjust { node } => (
                     histogram::auto_adjust_step(self, st, node, self.cancel.as_ref())
-                        .map(|opt| opt.into_iter().collect())
-                }
+                        .map(|opt| opt.into_iter().collect()),
+                    TrackKind::None,
+                ),
                 Step::WhiteBalancePick {
                     node,
                     frame,
                     x,
                     y,
                     in_node_space,
-                } => image_tools::white_balance_pick_step(
-                    self,
-                    st,
-                    node,
-                    frame,
-                    x,
-                    y,
-                    in_node_space,
-                    self.cancel.as_ref(),
+                } => (
+                    image_tools::white_balance_pick_step(
+                        self,
+                        st,
+                        node,
+                        frame,
+                        x,
+                        y,
+                        in_node_space,
+                        self.cancel.as_ref(),
+                    ),
+                    TrackKind::None,
                 ),
-                Step::ApplyPreset { recipe_id, at } => {
-                    image_tools::apply_preset_step(env, self, st, recipe_id, at)
+                Step::ApplyPreset { recipe_id, at } => (
+                    image_tools::apply_preset_step(env, self, st, recipe_id, at),
+                    TrackKind::None,
+                ),
+                Step::ApplySelectionAdjust { op, v, params, at } => (
+                    selection::apply_selection_adjust(self, st, op, v, params, at),
+                    TrackKind::None,
+                ),
+                Step::ApplySelectionFill {
+                    color,
+                    opacity,
+                    blend,
+                    at,
+                } => (
+                    selection::apply_selection_fill(self, st, color, opacity, blend, at),
+                    TrackKind::None,
+                ),
+                Step::ApplySelectionErase { opacity, at } => (
+                    selection::apply_selection_erase(self, st, opacity, at),
+                    TrackKind::None,
+                ),
+                Step::ApplySelectionCrop => (
+                    selection::apply_selection_crop(self, st, self.cancel.as_ref()),
+                    TrackKind::None,
+                ),
+                Step::PaintNodeMask { node, actions } => (
+                    selection::paint_node_mask(self, st, node, actions),
+                    TrackKind::None,
+                ),
+                Step::RemoveNodeMask { node } => {
+                    (selection::remove_node_mask(self, st, node), TrackKind::None)
                 }
-                other => self
-                    .runtime
-                    .preview(|e| apply_one_step(e, st, other))
-                    .map(|opt| opt.into_iter().collect())
-                    .map_err(|err| EditorError::from_engine("手を当てられません", err)),
+                Step::UnifiedUndo => (selection::unified_undo(self, st, ivp), TrackKind::None),
+                Step::UnifiedRedo => (selection::unified_redo(self, st, ivp), TrackKind::None),
+                other => {
+                    let kind = match &other {
+                        Step::Undo => TrackKind::DirectUndo,
+                        Step::Redo => TrackKind::DirectRedo,
+                        _ => TrackKind::None,
+                    };
+                    (
+                        self.runtime
+                            .preview(|e| apply_one_step(e, st, other))
+                            .map(|opt| opt.into_iter().collect())
+                            .map_err(|err| EditorError::from_engine("手を当てられません", err)),
+                        kind,
+                    )
+                }
             };
             match r {
-                Ok(ids) => created.extend(ids),
+                Ok(ids) => {
+                    match track {
+                        TrackKind::None => {}
+                        TrackKind::DirectUndo => {
+                            selection::on_direct_doc_undo(self, st, before_head, ivp);
+                        }
+                        TrackKind::DirectRedo => {
+                            selection::on_direct_doc_redo(self, st, before_head);
+                        }
+                    }
+                    created.extend(ids);
+                }
                 Err(EditorError::Canceled) => return Err(EditorError::Canceled),
                 Err(err) => {
                     if let Err(issues) = self.runtime.preview(|e| ensure_plan(e, st)) {
@@ -1357,7 +1662,7 @@ impl Editor {
                     format: format_name(value),
                     color_space: display_color_space(value.format(), icc_slice),
                     unmanaged_color_profile: unmanaged_color_profile(icc_slice),
-                    nodes: image_tools::build_node_infos(&st.plan, st.output),
+                    nodes: image_tools::build_node_infos(&st.plan, st.session.current(), st.output),
                     tile: TILE,
                     changed: changed_tiles(&vr.changed),
                     meta_changed: vr.meta_changed,
@@ -1366,7 +1671,13 @@ impl Editor {
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 };
                 self.publish(rev, info.level, vr.view.clone());
+                if info.level == 0
+                    && let Some(r) = vr.view.value().frame_rect(0)
+                {
+                    st.remember_resolved_size(st.session.rev(), (u64::from(r.w), u64::from(r.h)));
+                }
                 st.view = Some(vr.view);
+                st.view_rev = Some(st.session.rev());
                 Ok(ViewOutcome::Shown(ViewInfo::Image(Box::new(info))))
             }
             Err(e) if matches!(e.root(), EngineError::Canceled) => {
@@ -1477,23 +1788,39 @@ fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineE
 }
 
 /// 確かめてから確定する（仮の値で計画を作れたら、その仮の値を確定する。`commit` と同じ手・同じまとめ方）。
+/// 統合タイムラインの記録は呼び出し側で行う（通常の文書変更は [`commit_doc_checked`] を使う）。
 fn commit_checked(
     e: &Engine,
     st: &mut State,
     edit: Edit,
     mode: CommitMode,
-) -> Result<Option<NodeId>, EngineError> {
+) -> Result<Committed, EngineError> {
     preview_checked(e, st, edit)?;
     let c = st.session.commit_preview(mode)?;
     // まとめて前の手に戻ったときは、その手の計画（覚えていなければ作る）
     ensure_plan(e, st).map_err(EngineError::Invalid)?;
-    Ok(c.created)
+    Ok(c)
 }
 
-/// 描画の動作を 1 手にする手（[`Step::Paint`]）：末尾が有効な `paint.actions` ならそこへ追記、ほかなら末尾に足す。
+/// 確かめてから確定し、`Committed` の正確な結果（`merged` / `noop` / 消滅）を統合タイムラインへ記録する。
+fn commit_doc_checked(
+    e: &Engine,
+    st: &mut State,
+    edit: Edit,
+    mode: CommitMode,
+) -> Result<Committed, EngineError> {
+    let before_head = st.session.head_rev();
+    let c = commit_checked(e, st, edit, mode)?;
+    selection::record_doc_commit(st, before_head, c);
+    Ok(c)
+}
+
+/// 描画の動作を 1 手にする手（[`Step::Paint`]）：背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す。
 pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edit, EngineError> {
     const OP: &str = "paint.actions";
-    if let Some(last) = head.nodes().last()
+    let chain = head.backbone_chain()?;
+    if let Some(&last_id) = chain.last()
+        && let Some(last) = head.node(last_id)
         && last.op == OP
         && last.enabled
     {
@@ -1508,7 +1835,7 @@ pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edi
         .current_version(OP)
         .ok_or_else(|| EngineError::Internal(format!("{OP} がありません")))?;
     Ok(Edit::AddNode {
-        at: head.node_count(),
+        at: chain.len(),
         op: OP.into(),
         v,
         params: serde_json::json!({ "actions": actions }),
@@ -1522,18 +1849,21 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
     match step {
         Step::Commit { edit, mode } => {
             let explicit_cs = matches!(edit, Edit::SetWorkingColorSpace { .. });
-            let created = commit_checked(e, st, edit, mode)?;
+            let c = commit_doc_checked(e, st, edit, mode)?;
             if explicit_cs {
                 st.explicit_color_space = true;
             }
-            Ok(created)
+            Ok(c.created)
         }
         Step::Preview { edit } => preview_checked(e, st, edit).map(|()| None),
-        Step::CommitPreview { mode } => st.session.commit_preview(mode).and_then(|c| {
-            ensure_plan(e, st)
-                .map_err(EngineError::Invalid)
-                .map(|()| c.created)
-        }),
+        Step::CommitPreview { mode } => {
+            let before_head = st.session.head_rev();
+            st.session.commit_preview(mode).and_then(|c| {
+                ensure_plan(e, st).map_err(EngineError::Invalid)?;
+                selection::record_doc_commit(st, before_head, c);
+                Ok(c.created)
+            })
+        }
         Step::CancelPreview => {
             st.session.cancel_preview();
             ensure_plan(e, st)
@@ -1557,7 +1887,8 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
             Ok(None)
         }
         Step::Paint { actions } => paint_edit(e, st.session.head(), actions)
-            .and_then(|edit| commit_checked(e, st, edit, CommitMode::Step)),
+            .and_then(|edit| commit_doc_checked(e, st, edit, CommitMode::Step))
+            .map(|c| c.created),
         Step::Handle { handle, node, mode } => {
             let chain = handle_chain(e, st, &handle, node);
             if let Some(err) = audio::solve::handle_blocked(st, &chain) {
@@ -1592,17 +1923,27 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
                         match mode {
                             audio::handles::HandleMode::Preview => Ok(None),
                             audio::handles::HandleMode::Commit(m) => {
+                                let before_head = st.session.head_rev();
                                 let c = st.session.commit_preview(m)?;
                                 ensure_plan(e, st).map_err(EngineError::Invalid)?;
+                                selection::record_doc_commit(st, before_head, c);
                                 Ok(c.created)
                             }
                         }
                     })
             }
         }
-        Step::AutoAdjust { .. } | Step::WhiteBalancePick { .. } | Step::ApplyPreset { .. } => {
-            Err(EngineError::Internal("この手はプール外で処理します".into()))
-        }
+        Step::AutoAdjust { .. }
+        | Step::WhiteBalancePick { .. }
+        | Step::ApplyPreset { .. }
+        | Step::ApplySelectionAdjust { .. }
+        | Step::ApplySelectionFill { .. }
+        | Step::ApplySelectionErase { .. }
+        | Step::ApplySelectionCrop
+        | Step::PaintNodeMask { .. }
+        | Step::RemoveNodeMask { .. }
+        | Step::UnifiedUndo
+        | Step::UnifiedRedo => Err(EngineError::Internal("この手はプール外で処理します".into())),
     }
 }
 
@@ -1810,7 +2151,7 @@ pub fn save(
             };
             editor
                 .runtime
-                .preview(|e| commit_checked(e, st, edit, CommitMode::Step))
+                .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step))
                 .map_err(|e| EditorError::from_engine("出力の形式を変えられません", e))?;
         }
     }
@@ -2154,7 +2495,7 @@ pub fn add_fixed_input(
     let head_before = st.session.head_rev();
     let commit_res = editor
         .runtime
-        .preview(|e| commit_checked(e, st, edit, CommitMode::Step));
+        .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step));
     if let Err(err) = commit_res {
         if inserted_into_pool && let Some(removed) = st.fixed_pool.remove(&key) {
             st.cache.unregister_external(&removed.input.value);
@@ -2488,6 +2829,8 @@ fn open_inner(
         services: Arc::downgrade(env.engine),
         latest: Latest::new(),
         compare_latest: Latest::new(),
+        selection_latest: Latest::new(),
+        mask_latest: Latest::new(),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
@@ -2747,7 +3090,10 @@ fn finish_open(
         plan,
         plan_rev: rev,
         view: None,
+        view_rev: None,
+        resolved_sizes: Vec::new(),
         compare_view: None,
+        selection: selection::SelectionState::new(),
         reported,
         base: parts.base,
         pixel_art: parts.pixel_art,
@@ -2766,6 +3112,7 @@ fn finish_open(
     }
     let ticket = editor.latest.issue(editor.cancel.clone());
     let view = editor.render(&mut st, vp, &ticket);
+    let selection = selection::sync_after_step(editor, &mut st, &vp.image());
     let full = doc_delta(None, st.session.current());
     let status = Editor::status(&st);
     lend_audio_input(editor, &parts, &st);
@@ -2788,6 +3135,7 @@ fn finish_open(
             doc: full,
             view,
             notices: read.warnings,
+            selection,
         },
     ))
 }

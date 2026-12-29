@@ -1526,6 +1526,17 @@ impl PartialValue {
         Ok(px.tile(tx, ty))
     }
 
+    /// タイルが疎なゼロタイル（`Tile::Zero`）なら true（範囲外・穴・画像以外は false）。
+    pub fn is_zero_tile(&self, frame: u32, tx: u32, ty: u32) -> bool {
+        let Ok(px) = self.raster(frame) else {
+            return false;
+        };
+        if tx >= px.tiles_x() || ty >= px.tiles_y() || px.is_hole(tx, ty) {
+            return false;
+        }
+        px.is_zero_tile(tx, ty)
+    }
+
     /// 矩形（フレームの画像の座標）の画素を、行を詰めて `out` に写す。無効なタイルに掛かれば誤り。
     pub fn read_rect(&self, frame: u32, rect: IRect, out: &mut [u8]) -> Result<(), EngineError> {
         self.raster(frame)?.read_rect(rect, out)

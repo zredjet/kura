@@ -26,6 +26,8 @@ export { canEdit };
 export interface EditorKindUi {
   /** 表示の面（キャンバス・波形）。舞台の先頭。 */
   Stage: ComponentType;
+  /** 左端の縦ツールレール（画像エディタ。M21 案 1C）。なければ出さない。 */
+  Rail?: ComponentType;
   /** 上部の道具のカプセル（名前と「情報」の間）。 */
   Tools: ComponentType;
   /** 上部の名前の下の一行（「64 × 64 · PNG · 未保存」）。 */

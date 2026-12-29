@@ -75,6 +75,7 @@ function openState() {
           op: 'paint.actions',
           v: 1,
           enabled: true,
+          inputs: [],
           params: { actions: [] },
           log: { field: 'actions', count: 4 },
         },

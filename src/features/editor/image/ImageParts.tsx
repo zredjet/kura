@@ -7,45 +7,44 @@ import {
   useMemo,
 } from 'react';
 
-import { BucketIcon } from '../../../components/icons/BucketIcon';
-import { CropIcon } from '../../../components/icons/CropIcon';
-import { EraserIcon } from '../../../components/icons/EraserIcon';
-import { EyedropperIcon } from '../../../components/icons/EyedropperIcon';
-import { HandIcon } from '../../../components/icons/HandIcon';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
-import { PenIcon } from '../../../components/icons/PenIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { ja } from '../../../i18n/ja';
 import { formatCount } from '../../../lib/format';
+import {
+  type BackboneUnit,
+  hasDownstreamGeometry,
+  insertionBackboneIndex,
+  parseBackboneUnits,
+} from '../backboneUnits';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { OpsPanel, type ParamFieldOverrides } from '../OpsPanel';
 import { findFirstWidenNode, insertFormatAt, predictAddWiden } from './formatWiden';
 import { formatOfExt } from './imageFormats';
-import { editorZoom, selectTool, startCompare, stopCompare, useImageStore } from './imageStore';
+import { ImageMaskPane, OpacityRow } from './ImageMaskPane';
+import {
+  applySelectionAdjust,
+  editorZoom,
+  isMultiFrameImage,
+  startCompare,
+  stopCompare,
+  useImageStore,
+} from './imageStore';
+import { MaskThumbnail } from './MaskThumbnail';
 import { PresetPopover } from './PresetPopover';
-import { EDITOR_TOOLS, type EditorTool, useToolStore } from './toolStore';
-import { formatCanBeTransparent, zoomPercent } from './viewMath';
+import { zoomPercent } from './viewMath';
 import { HistogramBox } from './widgets/HistogramBox';
 import { hasImageCustomBody, ImageOpBody } from './widgets/ImageOpBody';
 
 /*
  * 画像エディタの殻に置く部品（design.md §3.1「画像エディタ」。M13 の段 6a で `Editor.tsx` から分けた）：
- * 上部の道具カプセル＋比較ホールドカプセル（M19 段 7）、名前の下の一行、左下の座標・右下の倍率、
- * 右パネルの「操作」（案 A：上部出力ヒストグラム・プリセット・6 種専用部品・形式拡張バッジ）。
- * キャンバスは `EditorCanvas`、下のカプセルは `ToolSettings`。
+ * 上部中央の比較ホールドカプセル（M19 段 7・M21 案 1C で道具は左縦レール `ImageToolRail` へ移設）、
+ * 名前の下の一行、左下の座標・右下の倍率、右パネルの「操作」（案 A：上部出力ヒストグラム・プリセット・6 種専用部品・
+ * 形式拡張バッジ）。キャンバスは `EditorCanvas`、下のカプセルは `ToolSettings`。
  */
 
 const t = ja.editor;
-
-const TOOL_ICONS: Record<EditorTool, ReactNode> = {
-  hand: <HandIcon size={16} />,
-  crop: <CropIcon size={16} />,
-  pen: <PenIcon size={16} />,
-  eraser: <EraserIcon size={16} />,
-  fill: <BucketIcon size={16} />,
-  eyedropper: <EyedropperIcon size={16} />,
-};
 
 /** 画素形式の表示名（`image.convert` の列挙表記を再利用）。 */
 function pixelFormatLabel(fmt: string): string {
@@ -132,44 +131,20 @@ function CompareHoldButton({
   );
 }
 
-/** 上部の道具のカプセル＋比較ホールドカプセル（［元 \］・［操作の前 ⇧\］）。 */
+/** 上部中央の比較ホールドカプセル（［元 \］・［操作の前 ⇧\］。M21 案 1C で道具は左縦レールへ移設）。 */
 export function ImageTools() {
-  const temporary = useImageStore((s) => s.temporary);
-  const format = useImageStore((s) => s.view?.format ?? null);
   const crop = useImageStore((s) => s.crop);
   const compare = useImageStore((s) => s.compare);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const open = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
   const hasSelected = useEditorStore((s) => s.selected !== null && s.doc.nodes[s.selected] != null);
-  const tool = useToolStore((s) => s.tool);
-  const shown = temporary ?? tool;
   // C4: WB スポイト待機中は比較ボタンを無効化し、ノード入力比較と衝突させない
   const compareBaseDisabled = !open || crop !== null || wbPick !== null;
   const activeHold = compare && compare.source !== 'wbPick' ? compare.mode : null;
 
   return (
     <div className={styles.topToolsWrap}>
-      <div className={styles.tools} role="group" aria-label={t.tools}>
-        {EDITOR_TOOLS.map((id) => {
-          const label = t.withKey(t.toolNames[id], t.toolKeys[id]);
-          const unavailable = id === 'eraser' && format !== null && !formatCanBeTransparent(format);
-          return (
-            <button
-              key={id}
-              type="button"
-              className={styles.tool}
-              aria-label={label}
-              title={unavailable ? t.eraserUnavailable : label}
-              aria-pressed={shown === id}
-              disabled={!open || unavailable}
-              onClick={() => selectTool(id)}
-            >
-              {TOOL_ICONS[id]}
-            </button>
-          );
-        })}
-      </div>
       <div className={styles.compareBar} role="group" aria-label={t.compare.group}>
         <CompareHoldButton
           mode="original"
@@ -254,6 +229,8 @@ export function ImageStatus() {
 }
 
 const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
+  // mask.fill / mask.erase の不透明度は「調整」タブ下端・マスクタブとも 0..100% の OpacityRow へ統一する
+  hidden: (op, key) => (op === 'mask.fill' || op === 'mask.erase') && key === 'opacity',
   hasCustomBody: hasImageCustomBody,
   customBody: ImageOpBody,
 };
@@ -265,16 +242,22 @@ const IMAGE_PARAM_FIELDS: ParamFieldOverrides = {
  * - 6 種の専用調整・回転部品を差し込み、形式拡張バッジ・注記を `view.nodes` から厳密に表示する。
  */
 export function ImageOps() {
-  const w = useImageStore((s) => s.view?.fullWidth ?? null);
-  const h = useImageStore((s) => s.view?.fullHeight ?? null);
-  const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
-  const hasUnmanaged = useImageStore((s) => s.view?.unmanagedColorProfile != null);
-  const unmanagedName = useImageStore((s) => s.view?.unmanagedColorProfile?.name ?? null);
-  const viewFormat = useImageStore((s) => s.view?.format ?? null);
-  const viewNodes = useImageStore((s) => s.view?.nodes);
+  const view = useImageStore((s) => s.view);
+  const w = view?.fullWidth ?? null;
+  const h = view?.fullHeight ?? null;
+  const colorSpace = view?.colorSpace ?? 'srgb';
+  const hasUnmanaged = view?.unmanagedColorProfile != null;
+  const unmanagedName = view?.unmanagedColorProfile?.name ?? null;
+  const viewFormat = view?.format ?? null;
+  const viewNodes = view?.nodes;
+  const selection = useImageStore((s) => s.selection);
   const doc = useEditorStore((s) => s.doc);
+  const source = useEditorStore((s) => s.source);
   const selected = useEditorStore((s) => s.selected);
   const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+
+  const hasActiveSelection =
+    !isMultiFrameImage(view, source) && Boolean(selection?.active && !selection.empty);
 
   const size = useMemo(() => (w !== null && h !== null ? { w, h } : null), [w, h]);
   const extraWarnings = useMemo(
@@ -283,9 +266,45 @@ export function ImageOps() {
   );
   const firstWiden = useMemo(() => findFirstWidenNode(doc, viewNodes), [doc, viewNodes]);
   const insertFmt = useMemo(
-    () => insertFormatAt(selected, viewFormat, viewNodes),
-    [selected, viewFormat, viewNodes],
+    () => insertFormatAt(selected, viewFormat, viewNodes, doc),
+    [selected, viewFormat, viewNodes, doc],
   );
+
+  const onAddWithSelection = useCallback((opId: string) => {
+    const st = useEditorStore.getState();
+    const curUnits = parseBackboneUnits(st.doc);
+    const insertIdx = insertionBackboneIndex(curUnits, st.selected);
+    const at =
+      insertIdx < curUnits.length && !hasDownstreamGeometry(curUnits, st.doc, insertIdx)
+        ? insertIdx
+        : null;
+    applySelectionAdjust(opId, at);
+  }, []);
+
+  const renderMaskThumb = useCallback(
+    (unit: BackboneUnit) => (
+      <MaskThumbnail nodeId={unit.repId} variant="row" className={styles.maskThumbCanvas} />
+    ),
+    [],
+  );
+
+  const renderMaskPane = useCallback(
+    (unit: BackboneUnit) => <ImageMaskPane key={unit.repId} unit={unit} />,
+    [],
+  );
+
+  const renderAdjustFooter = useCallback((unit: BackboneUnit) => {
+    if (unit.kind === 'maskedAdjust' && unit.blendId !== null) {
+      return <OpacityRow nodeId={unit.blendId} footer />;
+    }
+    if (unit.kind === 'maskFill') {
+      return <OpacityRow nodeId={unit.repId} footer />;
+    }
+    if (unit.kind === 'maskErase') {
+      return <OpacityRow nodeId={unit.repId} />;
+    }
+    return null;
+  }, []);
 
   const addOpBadge = useCallback(
     (opId: string): string | null => {
@@ -329,8 +348,13 @@ export function ImageOps() {
       top={<HistogramBox />}
       headerActions={!isRecipeMode ? <PresetPopover /> : undefined}
       addOpBadge={addOpBadge}
+      hasActiveSelection={hasActiveSelection}
+      onAddWithSelection={onAddWithSelection}
       nodeBadge={nodeBadge}
       nodeNote={nodeNote}
+      renderMaskThumb={renderMaskThumb}
+      renderMaskPane={renderMaskPane}
+      renderAdjustFooter={renderAdjustFooter}
     />
   );
 }

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] [--runs 3] [--e4 20] [--quick]
-//!                           [--audio | --adjust] [--json <file>] [--markdown <file|->] [--keep]
+//!                           [--audio | --adjust | --mask] [--json <file>] [--markdown <file|->] [--keep]
 //! ```
 //!
 //! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ絵・同じ PNG の設定 `bulk_png`）を `--work`
@@ -51,7 +51,7 @@ use super::{Recorder, Report, Row, Verdict};
 use crate::bench_edit::{load1, loadavg};
 
 const USAGE: &str = "使い方: kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] \
-                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust] [--json <file>] [--markdown <file|->] [--keep]";
+                     [--runs 3] [--e4 20] [--quick] [--audio | --adjust | --mask] [--json <file>] [--markdown <file|->] [--keep]";
 
 /// NFR-14 の目標（ミリ秒）。
 const NFR14_MS: f64 = 5000.0;
@@ -174,6 +174,111 @@ pub(crate) fn write_adjust_inputs(src: &Path, n: usize, quick: bool) -> Result<(
     Ok(())
 }
 
+/// M21 マスク DAG レシピの名前（M21 段 7）。
+pub(crate) const MASK_RECIPE_NAME: &str = "M21 色域マスク調整＋塗り＋消し";
+
+/// M21 マスク DAG レシピ（異サイズ画像へそのまま適用できる `Origin::Free` な `mask.color_range` を用い、
+/// マスク付き調整ダイヤモンド［`layer.blend`＋`adjust.exposure`＋`mask.refine`］→ `mask.fill` → `mask.erase` を通す）。
+pub(crate) fn mask_recipe_doc() -> Result<Graph, String> {
+    use kura_engine::doc::{InputId, Node, NodeId, PortRef};
+    let mut g = Graph::new_single();
+    let mut add = |op: &str, params: J, inputs: Vec<PortRef>, seed: u64| -> NodeId {
+        let id = NodeId(g.next_id);
+        g.next_id += 1;
+        g.nodes.push(Node {
+            id,
+            op: op.into(),
+            v: 1,
+            params,
+            inputs,
+            seed,
+            enabled: true,
+        });
+        id
+    };
+    let in0 = PortRef::Input { id: InputId(0) };
+    let exp = add("adjust.exposure", json!({ "ev": 0.4 }), vec![in0], 1);
+    let cr1 = add(
+        "mask.color_range",
+        json!({ "color": [110, 140, 180], "tolerance": 36, "softness": 16, "format": "gray8" }),
+        vec![in0],
+        2,
+    );
+    let rfn1 = add(
+        "mask.refine",
+        json!({ "morph": 2, "feather": 3.0, "invert": false }),
+        vec![PortRef::Node { id: cr1 }],
+        3,
+    );
+    let blend = add(
+        "layer.blend",
+        json!({ "mode": "normal", "opacity": 0.85, "offset": { "x": 0, "y": 0 } }),
+        vec![in0, PortRef::Node { id: exp }, PortRef::Node { id: rfn1 }],
+        4,
+    );
+    let p1 = PortRef::Node { id: blend };
+    let cr2 = add(
+        "mask.color_range",
+        json!({ "color": [200, 150, 90], "tolerance": 32, "softness": 12, "format": "gray8" }),
+        vec![p1],
+        5,
+    );
+    let fill = add(
+        "mask.fill",
+        json!({ "color": [220, 110, 50, 200], "opacity": 0.6, "blend": "over" }),
+        vec![p1, PortRef::Node { id: cr2 }],
+        6,
+    );
+    let p2 = PortRef::Node { id: fill };
+    let cr3 = add(
+        "mask.color_range",
+        json!({ "color": [40, 50, 60], "tolerance": 28, "softness": 8, "format": "gray8" }),
+        vec![p2],
+        7,
+    );
+    let erase = add(
+        "mask.erase",
+        json!({ "opacity": 0.5 }),
+        vec![p2, PortRef::Node { id: cr3 }],
+        8,
+    );
+    g.outputs[0].from = PortRef::Node { id: erase };
+    Ok(g)
+}
+
+/// M21 マスク入力の名前。
+pub(crate) fn mask_input_name(i: usize) -> String {
+    format!("masked-{i:04}.png")
+}
+
+/// M21 マスク入力の PNG を書く（異サイズ 3 通りを巡回し、種を変えて中身を別にする）。
+pub(crate) fn write_mask_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
+    use kura_engine::testgen::InputGen;
+    std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
+    let codecs = crate::app_codecs(src);
+    let dims: [(u32, u32); 3] = if quick {
+        [(96, 64), (80, 72), (112, 80)]
+    } else {
+        [(640, 480), (480, 360), (512, 384)]
+    };
+    let opts = json!({ "compression": "fast" });
+    for i in 0..n {
+        let (w, h) = dims[i % dims.len()];
+        let v = InputGen::Photo {
+            w,
+            h,
+            seed: 210 + i as u64,
+        }
+        .generate()
+        .map_err(|e| e.to_string())?;
+        let (bytes, _) = codecs
+            .encode_bytes(&v, "png", &opts, &NoMonitor)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(src.join(mask_input_name(i)), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 音声の入力の名前。
 pub(crate) fn voice_name(i: usize) -> String {
     format!("voice-{i:04}.wav")
@@ -209,6 +314,8 @@ struct Opts {
     audio: bool,
     /// 入力を合成写真 JPEG にし、M19 調整・効果・回転・自動補正のレシピを当てる（M19 段 8）。
     adjust: bool,
+    /// 入力を異サイズ合成写真 PNG にし、M21 マスク調整＋塗り＋消しの DAG レシピを当てる（M21 段 7）。
+    mask: bool,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
     keep: bool,
@@ -225,6 +332,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         quick: false,
         audio: false,
         adjust: false,
+        mask: false,
         json: None,
         markdown: None,
         keep: false,
@@ -246,6 +354,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--quick" => o.quick = true,
             "--audio" => o.audio = true,
             "--adjust" => o.adjust = true,
+            "--mask" => o.mask = true,
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
@@ -255,9 +364,10 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     if o.work.is_none() {
         return Err(USAGE.into());
     }
-    if o.audio && o.adjust {
+    let modes = usize::from(o.audio) + usize::from(o.adjust) + usize::from(o.mask);
+    if modes > 1 {
         return Err(format!(
-            "--audio と --adjust は同時に指定できません\n{USAGE}"
+            "--audio・--adjust・--mask は同時に指定できません\n{USAGE}"
         ));
     }
     if o.quick {
@@ -516,6 +626,9 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
     } else if opts.adjust {
         write_adjust_inputs(&src, opts.items, opts.quick)?;
         ("jpg", ADJUST_RECIPE_NAME, photo_name)
+    } else if opts.mask {
+        write_mask_inputs(&src, opts.items, opts.quick)?;
+        ("png", MASK_RECIPE_NAME, mask_input_name)
     } else {
         write_inputs(&src, opts.items)?;
         ("png", RECIPE_NAME, sprite_name)
@@ -524,11 +637,13 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         dyn_recipe_doc()?
     } else if opts.adjust {
         adjust_recipe_doc()?
+    } else if opts.mask {
+        mask_recipe_doc()?
     } else {
         bulk_doc().map_err(|e| e.to_string())?
     };
-    // 音声と M19 調整の一括の時間は記録だけ（目標なし）
-    let goal = (!opts.audio && !opts.adjust).then_some(NFR14_MS);
+    // 音声・M19 調整・M21 マスクの一括の時間は記録だけ（目標なし）
+    let goal = (!opts.audio && !opts.adjust && !opts.mask).then_some(NFR14_MS);
     let env = super::env_json(json!({
         "bench": "batch",
         "items": opts.items,
@@ -550,6 +665,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         ("batch-audio-overwrite", "batch-audio-save-as")
     } else if opts.adjust {
         ("batch-adjust-overwrite", "batch-adjust-save-as")
+    } else if opts.mask {
+        ("batch-mask-overwrite", "batch-mask-save-as")
     } else {
         ("batch-overwrite", "batch-save-as")
     };
@@ -745,6 +862,8 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
             "bench batch --audio（音声の一括加工のジョブの通し：コンプ → リミッター。start_batch → Done の知らせ。E4 のアプリの道）"
         } else if opts.adjust {
             "bench batch --adjust（M19 画像調整・効果・回転・自動補正の一括加工のジョブの通し。start_batch → Done の知らせ。E4 のアプリの道）"
+        } else if opts.mask {
+            "bench batch --mask（M21 異サイズ画像への色域マスク付き調整＋塗り＋消し DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
         } else {
             "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）"
         },
@@ -801,7 +920,9 @@ mod tests {
         assert!(parse(&args("--work w --items 0")).is_err());
         assert!(parse(&args("--work w --bogus")).is_err());
         assert!(parse(&args("--work w --audio --adjust")).is_err());
+        assert!(parse(&args("--work w --adjust --mask")).is_err());
         assert!(parse(&args("--work w --adjust")).unwrap().adjust);
+        assert!(parse(&args("--work w --mask")).unwrap().mask);
     }
 
     /// 極小の大きさで通しで回す（debug。取り込み・別名と上書きの一括・後のジョブ・エディタで保存した結果との照らし）。
@@ -902,6 +1023,37 @@ mod tests {
         let over = rows
             .iter()
             .find(|r| r["case"] == "batch-adjust-overwrite" && r["metric"] == "job")
+            .unwrap();
+        assert_ne!(over["verdict"], "fail", "{over}");
+    }
+
+    /// M21 マスク DAG レシピ（M21 段 7）：異サイズ合成写真 PNG 6 件に色域マスク付き調整＋塗り＋消しレシピを
+    /// 一括適用し、エディタ保存とバイト一致（E4）する。時間は記録だけ（判定しない）。
+    #[test]
+    fn quick_mask_run_applies_m21_recipe_and_matches_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("r.json");
+        let a = vec![
+            "--work".to_string(),
+            dir.path().join("w").display().to_string(),
+            "--quick".into(),
+            "--mask".into(),
+            "--items".into(),
+            "6".into(),
+            "--json".into(),
+            out.display().to_string(),
+        ];
+        run(&a).unwrap();
+        let j: J = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let rows = j["rows"].as_array().unwrap();
+        for case in ["batch-mask-save-as", "batch-mask-overwrite", "e4-editor"] {
+            assert!(rows.iter().any(|r| r["case"] == case), "{case}");
+        }
+        let e4 = rows.iter().find(|r| r["case"] == "e4-editor").unwrap();
+        assert_eq!(e4["verdict"], "pass", "{e4}");
+        let over = rows
+            .iter()
+            .find(|r| r["case"] == "batch-mask-overwrite" && r["metric"] == "job")
             .unwrap();
         assert_ne!(over["verdict"], "fail", "{over}");
     }

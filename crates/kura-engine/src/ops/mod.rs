@@ -10,6 +10,7 @@ pub mod color;
 pub mod filter;
 pub mod image;
 pub mod layer;
+pub mod mask;
 pub mod meta;
 pub mod paint;
 pub mod palette;
@@ -65,6 +66,14 @@ register_ops! {
         filter::vignette::Vignette,
         filter::noise::Noise,
         layer::blend::Blend,
+        mask::shape::MaskShape,
+        mask::paint::MaskPaint,
+        mask::combine::MaskCombine,
+        mask::refine::MaskRefine,
+        mask::wand::MaskWand,
+        mask::color_range::MaskColorRange,
+        mask::fill::MaskFill,
+        mask::erase::MaskErase,
         color::convert::Convert,
         sprite::split_grid::SplitGrid,
         sprite::pack_grid::PackGrid,
@@ -140,6 +149,10 @@ mod tests {
                 "image.convert",
                 "image.resize",
                 "image.rotate",
+                "mask.paint",
+                "mask.refine",
+                "mask.shape",
+                "mask.wand",
                 "paint.actions",
             ]
         );

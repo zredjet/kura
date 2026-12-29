@@ -7,7 +7,7 @@ import { ja } from '../../i18n/ja';
 import { isImeKey } from '../../lib/ime';
 import styles from './Editor.module.css';
 import { addOp, useEditorStore } from './editorStore';
-import { addableOps, type OpCategory, opName } from './opsCatalog';
+import { addableOps, maskableAdjustOps, type OpCategory, opName } from './opsCatalog';
 
 const t = ja.editor;
 
@@ -44,13 +44,29 @@ function clampPopoverPos(anchor: DOMRect): { left: number; top: number } {
  * - 画像エディタでは調整・効果を先頭に並べ、挿入位置の画素形式に応じて `RGB へ` / `RGBA へ` の事前バッジを添える。
  * - 描画（`paint.actions`）はキャンバス道具で足すため一覧に出さない。
  */
-export function AddOpPopover({ opBadge }: { opBadge?: (opId: string) => string | null }) {
+export function AddOpPopover({
+  opBadge,
+  hasActiveSelection = false,
+  onAddWithSelection,
+}: {
+  opBadge?: (opId: string) => string | null;
+  /** いま画面に空でない選択範囲があるか（画像エディタのみ true）。 */
+  hasActiveSelection?: boolean;
+  /** 選択範囲をマスクとして操作を追加するハンドラ。 */
+  onAddWithSelection?: (opId: string) => void;
+}) {
   const openEditor = useEditorStore((s) => s.phase === 'open');
   const kind = useEditorStore((s) => s.kind);
   const [open, setOpen] = useState(false);
+  const [useSelectionMask, setUseSelectionMask] = useState(true);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const maskableIds = useMemo(
+    () => new Set(maskableAdjustOps().flatMap((g) => g.ops.map((o) => o.id))),
+    [],
+  );
+  const showMaskBanner = kind === 'image' && hasActiveSelection && onAddWithSelection !== undefined;
 
   const groups = useMemo(() => {
     const raw = (kind ? addableOps(kind) : [])
@@ -120,7 +136,13 @@ export function AddOpPopover({ opBadge }: { opBadge?: (opId: string) => string |
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => {
+            const next = !v;
+            if (next) setUseSelectionMask(true);
+            return next;
+          });
+        }}
       >
         <PlusIcon size={14} strokeWidth={2} />
         <span>{t.addOp}</span>
@@ -132,10 +154,23 @@ export function AddOpPopover({ opBadge }: { opBadge?: (opId: string) => string |
             ref={popRef}
             className={styles.addOpPopover}
             data-popover="true"
+            data-has-banner={showMaskBanner || undefined}
             role="dialog"
             aria-label={t.addOpMenu}
             style={{ left: pos.left, top: pos.top }}
           >
+            {showMaskBanner && (
+              <div className={styles.addOpMaskBanner}>
+                <label className={styles.addOpMaskCheck}>
+                  <input
+                    type="checkbox"
+                    checked={useSelectionMask}
+                    onChange={(e) => setUseSelectionMask(e.target.checked)}
+                  />
+                  <span>{t.selection.addWithSelectionLabel}</span>
+                </label>
+              </div>
+            )}
             <div className={styles.addOpCats} role="tablist" aria-label={t.addOpMenu}>
               {groups.map((g) => {
                 const selected = g.category === effectiveCategory;
@@ -158,6 +193,7 @@ export function AddOpPopover({ opBadge }: { opBadge?: (opId: string) => string |
             <div className={styles.addOpItems} role="menu" aria-label={t.addOpMenu}>
               {activeGroup?.ops.map((op) => {
                 const badge = opBadge?.(op.id) ?? null;
+                const withMask = showMaskBanner && useSelectionMask && maskableIds.has(op.id);
                 return (
                   <button
                     key={op.id}
@@ -165,11 +201,15 @@ export function AddOpPopover({ opBadge }: { opBadge?: (opId: string) => string |
                     role="menuitem"
                     className={styles.addOpItemBtn}
                     onClick={() => {
-                      addOp(op.id);
+                      if (withMask) onAddWithSelection(op.id);
+                      else addOp(op.id);
                       setOpen(false);
                     }}
                   >
                     <span className={styles.addOpItemLabel}>{opName(op.id)}</span>
+                    {withMask && (
+                      <span className={styles.addOpMaskTag}>{t.selection.addWithSelectionTag}</span>
+                    )}
                     {badge && <span className={styles.opWidenBadge}>{badge}</span>}
                   </button>
                 );

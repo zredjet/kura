@@ -33,7 +33,7 @@ use kura_engine::value::PixelFormat;
 use kura_engine::{Dim, EngineError, Monitor, Plan, Shape, Value};
 
 use super::{
-    Editor, EditorEnv, EditorError, ProblemCode, State, commit_checked, editor_of, settle,
+    Editor, EditorEnv, EditorError, ProblemCode, State, commit_doc_checked, editor_of, settle,
 };
 
 /// 表示用ヒストグラムで要求する最小長辺（docs/editing.md §19.3）。
@@ -592,7 +592,10 @@ pub(super) fn auto_adjust_step(
             .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?;
         return editor
             .runtime
-            .preview(|e| commit_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step))
+            .preview(|e| {
+                commit_doc_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step)
+            })
+            .map(|c| c.created)
             .map_err(|e| EditorError::from_engine("手を当てられません", e));
     }
 
@@ -676,7 +679,8 @@ pub(super) fn auto_adjust_step(
     };
     editor
         .runtime
-        .preview(|e| commit_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step))
+        .preview(|e| commit_doc_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step))
+        .map(|c| c.created)
         .map_err(|e| EditorError::from_engine("手を当てられません", e))
 }
 

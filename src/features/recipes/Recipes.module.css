@@ -130,6 +130,18 @@
   flex: none;
 }
 
+.checkBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
 .checkSummary {
   flex: 1;
   min-width: 0;

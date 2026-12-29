@@ -8,6 +8,7 @@ pub mod eq_args;
 pub mod limiter;
 pub mod m19_args;
 pub mod m20_args;
+pub mod m21_args;
 pub mod platform;
 pub mod preview;
 pub mod region;
@@ -19,6 +20,7 @@ pub use dyn_args::{fuzz_dyn_args, fuzz_dyn_args_with};
 pub use eq_args::{fuzz_eq_args, fuzz_eq_args_with};
 pub use m19_args::fuzz_m19_args;
 pub use m20_args::fuzz_m20_args;
+pub use m21_args::fuzz_m21_args;
 pub use platform::{FakePlatformDecoder, FakePlatformEncoder};
 pub use source::SyntheticSource;
 

@@ -310,6 +310,95 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
     for (name, params, makes) in blend_extra {
         out.push((blend_op.clone(), name.to_string(), params, makes));
     }
+    // M21 段 1：mask.shape / mask.combine / mask.refine のタイル境界・異サイズ・morph+feather 併用境界
+    let find_op = |id: &str| {
+        engine
+            .registry()
+            .all()
+            .into_iter()
+            .find(|o| o.id() == id && o.version() == 1)
+            .unwrap()
+    };
+    let mask_extra: Vec<(&str, &str, serde_json::Value, Vec<InputGen>)> = vec![
+        (
+            "mask.shape",
+            "境界 mask.shape 楕円タイル跨ぎ",
+            json!({
+                "kind": "ellipse",
+                "rect": { "x": 180 * 256 + 13, "y": 180 * 256 + 7, "w": 200 * 256 + 5, "h": 150 * 256 + 11 },
+                "antialias": true,
+                "format": "gray8"
+            }),
+            vec![noise(513, 360, PixelFormat::Rgb8, 61)],
+        ),
+        (
+            "mask.combine",
+            "境界 mask.combine 異サイズタイル跨ぎ",
+            json!({ "mode": "intersect" }),
+            vec![
+                noise(513, 300, PixelFormat::Gray8, 62),
+                noise(280, 270, PixelFormat::Gray16, 63),
+            ],
+        ),
+        (
+            "mask.refine",
+            "境界 mask.refine morph+feather タイル跨ぎ",
+            json!({ "morph": 15, "feather": 12.0, "invert": true }),
+            vec![noise(513, 300, PixelFormat::Gray8, 64)],
+        ),
+        (
+            "mask.refine",
+            "境界 mask.refine 収縮のみ Gray16",
+            json!({ "morph": -9, "feather": 0.0, "invert": false }),
+            vec![noise(300, 270, PixelFormat::Gray16, 65)],
+        ),
+        // M21 段 2：mask.color_range / mask.fill / mask.erase のタイル跨ぎ・異サイズ・形式昇格・恒等境界
+        (
+            "mask.color_range",
+            "境界 mask.color_range タイル跨ぎ Rgba16",
+            json!({ "color": [120, 80, 200], "tolerance": 30, "softness": 40, "format": "gray16" }),
+            vec![noise(513, 300, PixelFormat::Rgba16, 66)],
+        ),
+        (
+            "mask.fill",
+            "境界 mask.fill replace 異サイズマスク昇格",
+            json!({ "color": [220, 60, 40, 128], "opacity": 0.7, "blend": "replace" }),
+            vec![
+                noise(513, 300, PixelFormat::Rgb8, 67),
+                noise(280, 270, PixelFormat::Gray8, 68),
+            ],
+        ),
+        (
+            "mask.fill",
+            "境界 mask.fill over 恒等 opacity 0",
+            json!({ "color": [255, 0, 0, 255], "opacity": 0.0, "blend": "over" }),
+            vec![
+                noise(300, 270, PixelFormat::Indexed8, 69),
+                noise(300, 270, PixelFormat::Gray8, 70),
+            ],
+        ),
+        (
+            "mask.erase",
+            "境界 mask.erase 不透明自動昇格 異サイズマスク",
+            json!({ "opacity": 0.8 }),
+            vec![
+                noise(513, 300, PixelFormat::Rgb8, 71),
+                noise(280, 270, PixelFormat::Gray16, 72),
+            ],
+        ),
+        (
+            "mask.erase",
+            "境界 mask.erase 恒等 opacity 0",
+            json!({ "opacity": 0.0 }),
+            vec![
+                noise(300, 270, PixelFormat::Gray8, 73),
+                noise(300, 270, PixelFormat::Gray8, 74),
+            ],
+        ),
+    ];
+    for (id, name, params, makes) in mask_extra {
+        out.push((find_op(id), name.to_string(), params, makes));
+    }
     out
 }
 
@@ -1597,6 +1686,12 @@ fn region_declarations_match_the_implementation() {
             "image.rotate",
             "image.rotate90",
             "layer.blend",
+            "mask.color_range",
+            "mask.combine",
+            "mask.erase",
+            "mask.fill",
+            "mask.refine",
+            "mask.shape",
             "meta.anchor_pivot",
             "meta.set_grid",
             "meta.set_pivot",

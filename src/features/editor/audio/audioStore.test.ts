@@ -150,6 +150,7 @@ function result(v: EditAudioView, over: Partial<EditStepResultDto> = {}): EditSt
     doc: { base: 1, order: [], nodes: [], outputs: null },
     view: { type: 'shown', view: v },
     notices: [],
+    selection: null,
     ...over,
   };
 }
@@ -666,7 +667,15 @@ describe('フェードの曲線', () => {
     nodes: Object.fromEntries(
       nodes.map((n) => [
         n.id,
-        { id: n.id, op: 'audio.fade', v: 1, enabled: n.enabled, params: {}, log: null },
+        {
+          id: n.id,
+          op: 'audio.fade',
+          v: 1,
+          enabled: n.enabled,
+          inputs: [],
+          params: {},
+          log: null,
+        },
       ]),
     ),
     outputs: [],

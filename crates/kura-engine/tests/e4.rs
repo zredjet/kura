@@ -2396,3 +2396,256 @@ fn editor_path_matches_batch_path_on_branching_dag_edits() {
     }
     assert!(total_checked >= 180 && total_encoded >= 20);
 }
+
+/// M21 段 3（E4・E71）：マスク付き調整ダイヤモンド・`mask.fill`・`mask.erase` の `BackboneUnit` 編集
+/// （`AddNode`/`MoveNode`/`RemoveNode`/`SetParam`/`Undo`/`Redo`）で、エディタ経路（`compile_snapshot`＋
+/// `render_cached`・キャッシュ上限 0 / 64 KiB / 16 MiB・3 スレッド）と一括経路（正規 JSON 往復 →
+/// `load`/`compile`/`render`・1 / 16 スレッド）の計画・警告・出力ダイジェスト・PNG バイト列が全手で一致する。
+#[test]
+fn editor_path_matches_batch_path_on_m21_backbone_unit_edits() {
+    let editor_engine = Engine::new().unwrap();
+    let batch_engine = Engine::new().unwrap();
+    let codecs = CodecSet::pinned();
+    let editor_pool = pool(3);
+    let batch_pools = [pool(1), pool(16)];
+
+    let primary = Input::new(&InputGen::Noise {
+        w: 48,
+        h: 36,
+        fmt: PixelFormat::Rgba8,
+        seed: 2103,
+    });
+    let shapes = primary.shapes();
+    let fin_in = primary.fingerprinted();
+    let plain_in = primary.plain();
+
+    let mut r = determinism::rng(0x0021_e403);
+    let mut total_checked = 0usize;
+    let mut total_encoded = 0usize;
+
+    for &cap in &[0u64, 64 << 10, 16 << 20] {
+        let mut g0 = Graph::new_single();
+        g0.push_linear("adjust.exposure", 1, json!({ "ev": 0.15 }), 1)
+            .unwrap();
+        let mut sess = EditSession::open(
+            &editor_engine,
+            &g0,
+            primary.source,
+            HistoryLimits::default(),
+        )
+        .unwrap();
+        let mut cache = NodeCache::new(cap);
+        let mut prev_plan: Option<Plan> = None;
+
+        for step in 0..45 {
+            let head_g = sess.head().to_graph();
+            // 背骨を出力 0 から入力 0 で収集
+            let mut backbone = Vec::new();
+            let mut at = head_g.outputs[0].from;
+            while let PortRef::Node { id } = at {
+                backbone.push(id);
+                let Some(n) = head_g.nodes.iter().find(|x| x.id == id) else {
+                    break;
+                };
+                at = n.inputs[0];
+            }
+            backbone.reverse();
+            let base = head_g.outputs[0].from;
+            let base_sg = match base {
+                PortRef::Input { id } => SubgraphPort::Input { id },
+                PortRef::Node { id } => SubgraphPort::Node { id },
+            };
+
+            match below(&mut r, 10) {
+                // マスク付き調整ダイヤモンド挿入
+                0..=1 if backbone.len() < 5 => {
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::InsertSubgraph {
+                            nodes: vec![
+                                SubgraphNode {
+                                    op: "adjust.tone".into(),
+                                    v: 1,
+                                    params: json!({ "contrast": 20.0 }),
+                                    inputs: vec![base_sg],
+                                    seed: None,
+                                    enabled: true,
+                                },
+                                SubgraphNode {
+                                    op: "mask.shape".into(),
+                                    v: 1,
+                                    params: json!({
+                                        "kind": "rect",
+                                        "rect": { "x": 1024, "y": 1024, "w": 6144, "h": 4096 },
+                                        "antialias": true,
+                                        "format": "gray8"
+                                    }),
+                                    inputs: vec![base_sg],
+                                    seed: None,
+                                    enabled: true,
+                                },
+                                SubgraphNode {
+                                    op: "mask.refine".into(),
+                                    v: 1,
+                                    params: json!({ "morph": 0, "feather": 1.0, "invert": false }),
+                                    inputs: vec![SubgraphPort::New { index: 1 }],
+                                    seed: None,
+                                    enabled: true,
+                                },
+                                SubgraphNode {
+                                    op: "layer.blend".into(),
+                                    v: 1,
+                                    params: json!({ "mode": "normal", "opacity": 0.8 }),
+                                    inputs: vec![
+                                        base_sg,
+                                        SubgraphPort::New { index: 0 },
+                                        SubgraphPort::New { index: 2 },
+                                    ],
+                                    seed: None,
+                                    enabled: true,
+                                },
+                            ],
+                            splice: Some(SubgraphSplice::Output {
+                                output: OutputId(0),
+                                new_index: 3,
+                            }),
+                        },
+                        CommitMode::Step,
+                    );
+                }
+                // mask.fill / mask.erase 単位挿入
+                2 if backbone.len() < 5 => {
+                    let is_fill = chance(&mut r, 50);
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::InsertSubgraph {
+                            nodes: vec![
+                                SubgraphNode {
+                                    op: "mask.color_range".into(),
+                                    v: 1,
+                                    params: json!({ "color": [128, 128, 128], "tolerance": 60, "softness": 10 }),
+                                    inputs: vec![base_sg],
+                                    seed: None,
+                                    enabled: true,
+                                },
+                                if is_fill {
+                                    SubgraphNode {
+                                        op: "mask.fill".into(),
+                                        v: 1,
+                                        params: json!({ "color": [220, 80, 40, 200], "opacity": 0.6, "blend": "over" }),
+                                        inputs: vec![base_sg, SubgraphPort::New { index: 0 }],
+                                        seed: None,
+                                        enabled: true,
+                                    }
+                                } else {
+                                    SubgraphNode {
+                                        op: "mask.erase".into(),
+                                        v: 1,
+                                        params: json!({ "opacity": 0.5 }),
+                                        inputs: vec![base_sg, SubgraphPort::New { index: 0 }],
+                                        seed: None,
+                                        enabled: true,
+                                    }
+                                },
+                            ],
+                            splice: Some(SubgraphSplice::Output {
+                                output: OutputId(0),
+                                new_index: 1,
+                            }),
+                        },
+                        CommitMode::Step,
+                    );
+                }
+                // 背骨の任意境界へ AddNode
+                3..=4 if backbone.len() < 6 => {
+                    let pos = below(&mut r, backbone.len() as u64 + 1) as usize;
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::AddNode {
+                            at: pos,
+                            op: "adjust.exposure".into(),
+                            v: 1,
+                            params: json!({ "ev": -0.2 + 0.1 * (below(&mut r, 5) as f64) }),
+                            seed: None,
+                            extra_inputs: Vec::new(),
+                        },
+                        CommitMode::Step,
+                    );
+                }
+                // 背骨単位の MoveNode
+                5..=6 if backbone.len() >= 2 => {
+                    let id = backbone[below(&mut r, backbone.len() as u64) as usize];
+                    let to = below(&mut r, backbone.len() as u64) as usize;
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::MoveNode { node: id, to },
+                        CommitMode::Step,
+                    );
+                }
+                // 背骨単位の RemoveNode（プライベート枝ごと一括削除）
+                7 if backbone.len() >= 2 => {
+                    let id = backbone[below(&mut r, backbone.len() as u64) as usize];
+                    let _ = sess.commit(
+                        &editor_engine,
+                        Edit::RemoveNode { node: id },
+                        CommitMode::Step,
+                    );
+                }
+                8 => {
+                    let _ = sess.undo();
+                }
+                _ => {
+                    let _ = sess.redo();
+                }
+            }
+
+            let snap = sess.current().clone();
+            let ctx = format!("m21 cap={cap} step={step}");
+            let inc = editor_engine.compile_snapshot(&snap, &shapes, prev_plan.as_ref());
+            let bytes = snap.to_canonical_json().unwrap();
+            let loaded = batch_engine.load(&bytes).unwrap();
+            let full = batch_engine.compile(&loaded, &shapes);
+            assert_same_plan(&inc, &full, &ctx);
+
+            let plan_ed = inc.unwrap();
+            let plan_ba = full.unwrap();
+            let got = editor_pool
+                .install(|| {
+                    editor_engine.render_cached(
+                        &plan_ed,
+                        &fin_in,
+                        &mut cache,
+                        &RenderOptions {
+                            digests: true,
+                            focus: snap.nodes().last().map(|n| n.id),
+                            verify_hits: step % 3 == 0,
+                        },
+                        &NoMonitor,
+                    )
+                })
+                .unwrap();
+            let want = batch_pools[step % batch_pools.len()]
+                .install(|| batch_engine.render(&plan_ba, &plain_in, &NoMonitor))
+                .unwrap();
+            assert_eq!(got.warnings, want.warnings, "{ctx}: 警告一致");
+            assert_eq!(
+                got.outputs[0].digest.unwrap(),
+                want.outputs[0].digest,
+                "{ctx}: ダイジェスト一致"
+            );
+            if step % 9 == 0 {
+                let b_ed = codecs
+                    .encode_bytes(&got.outputs[0].value, "png", &json!({}), &NoMonitor)
+                    .unwrap();
+                let b_ba = codecs
+                    .encode_bytes(&want.outputs[0].value, "png", &json!({}), &NoMonitor)
+                    .unwrap();
+                assert_eq!(b_ed, b_ba, "{ctx}: PNG バイト一致");
+                total_encoded += 1;
+            }
+            prev_plan = Some(plan_ed);
+            total_checked += 1;
+        }
+    }
+    assert!(total_checked >= 135 && total_encoded >= 15);
+}

@@ -4,9 +4,11 @@ import {
   animUrl,
   editAuditionPcmUrl,
   editInputPcmUrl,
+  editMaskTileUrl,
   editPcmUrl,
   editDynUrl,
   editPeaksUrl,
+  editSelectionTileUrl,
   editSpecUrl,
   editTileUrl,
   fileUrl,
@@ -174,6 +176,21 @@ describe('URL', () => {
     ['ab', '0123456789abcdef0123456789abcdef', 256, 1.5],
   ])('圧縮量のタイルの指定 %s/%s/%s/%s は断る', (session, key, bin, tile) => {
     expect(() => editDynUrl(session, key, bin, tile)).toThrow(RangeError);
+  });
+
+  it('選択範囲と確定マスクのタイル（M21 段 4）', () => {
+    expect(editSelectionTileUrl('0a1b', 7, 2, 1, 3)).toBe(
+      'kura://localhost/edit/0a1b/selection/7/2/1/3',
+    );
+    expect(editMaskTileUrl('0a1b', '0123456789abcdef', 0, 2, 4)).toBe(
+      'kura://localhost/edit/0a1b/mask/0123456789abcdef/0/2/4',
+    );
+    expect(() => editSelectionTileUrl('AB', 1, 0, 0, 0)).toThrow(RangeError);
+    expect(() => editSelectionTileUrl('0a1b', 0, 0, 0, 0)).toThrow(RangeError);
+    expect(() => editSelectionTileUrl('0a1b', -1, 0, 0, 0)).toThrow(RangeError);
+    expect(() => editSelectionTileUrl('0a1b', 1, 4, 0, 0)).toThrow(RangeError);
+    expect(() => editMaskTileUrl('0a1b', '0123', 0, 0, 0)).toThrow(RangeError);
+    expect(() => editMaskTileUrl('0a1b', '0123456789abcdef', 4, 0, 0)).toThrow(RangeError);
   });
 
   it('サムネイルがあるのは ready と stale（作り直すまで今の絵を出す）', () => {

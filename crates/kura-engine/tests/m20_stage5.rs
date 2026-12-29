@@ -572,7 +572,41 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     sess.redo().unwrap();
     assert_eq!(sess.head().to_canonical_json().unwrap(), diamond_json);
 
-    // ダイヤモンド分岐点 spine_exp の保護：RemoveNode も blend より後ろへの MoveNode も BadGraph で拒否
+    // 非 BackboneUnit 共有分岐点 spine_exp の保護（M21 §21.4 で単一 BackboneUnit は一般化済み、
+    // 複数レイヤーから共有される分岐点は従来どおり RemoveNode も MoveNode も BadGraph で無汚染拒否）
+    sess.commit(
+        &engine,
+        Edit::InsertSubgraph {
+            nodes: vec![
+                SubgraphNode {
+                    op: "adjust.exposure".into(),
+                    v: 1,
+                    params: json!({ "ev": -0.1 }),
+                    inputs: vec![SubgraphPort::Node { id: spine_exp }],
+                    seed: Some(150),
+                    enabled: true,
+                },
+                SubgraphNode {
+                    op: "layer.blend".into(),
+                    v: 1,
+                    params: json!({ "mode": "normal", "opacity": 0.4 }),
+                    inputs: vec![
+                        SubgraphPort::Node { id: tail_flip },
+                        SubgraphPort::New { index: 0 },
+                    ],
+                    seed: Some(151),
+                    enabled: true,
+                },
+            ],
+            splice: Some(SubgraphSplice::Output {
+                output: OutputId(0),
+                new_index: 1,
+            }),
+        },
+        CommitMode::Step,
+    )
+    .unwrap();
+    let shared_json = sess.head().to_canonical_json().unwrap();
     let err_rm = sess
         .commit(
             &engine,
@@ -592,6 +626,8 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
         )
         .unwrap_err();
     assert_eq!(invalid_code(&err_mv), Some(IssueCode::BadGraph));
+    assert_eq!(sess.head().to_canonical_json().unwrap(), shared_json);
+    sess.undo().unwrap();
     assert_eq!(sess.head().to_canonical_json().unwrap(), diamond_json);
 
     // RemoveSubgraph でダイヤモンド（blend + tone + mask_paint + mask_blank）を 1 手で削除：

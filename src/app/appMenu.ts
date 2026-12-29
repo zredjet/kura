@@ -15,6 +15,7 @@ import {
 import { AUDIO_FACES, type AudioFace, useAudioStore } from '../features/editor/audio/audioStore';
 import { editorSelectAll } from '../features/editor/editorKeys';
 import { canSaveEditor, useEditorStore } from '../features/editor/editorStore';
+import { useImageStore } from '../features/editor/image/imageStore';
 import { EDITOR_KINDS, type EditorKind } from '../features/editor/kindTraits';
 import {
   applyPixelArtToSelection,
@@ -510,14 +511,19 @@ export interface HistoryState {
 
 /**
  * 「取り消す」「やり直す」を押せるか：エディタの外・入力欄の中は押せる（文字の取り消し）。エディタの中は、取り消せる・
- * やり直せる手があるときだけ（Rust の `status.canUndo`・`canRedo`）。
+ * やり直せる手があるときだけ（Rust の `status.canUndo`・`canRedo`、および画像エディタでは選択範囲履歴の
+ * `selection.unifiedCanUndo` / `canUndo` も含む：M21 段 5）。
  */
 export function historyMenuState(target: Element | null = document.activeElement): HistoryState {
   const s = useEditorStore.getState();
   if (s.phase === 'closed' || isTextTarget(target)) {
     return { undo: true, redo: true };
   }
-  return { undo: s.status?.canUndo ?? false, redo: s.status?.canRedo ?? false };
+  const sel = s.kind === 'image' ? useImageStore.getState().selection : null;
+  return {
+    undo: Boolean(s.status?.canUndo || sel?.unifiedCanUndo || sel?.canUndo),
+    redo: Boolean(s.status?.canRedo || sel?.unifiedCanRedo || sel?.canRedo),
+  };
 }
 
 /** 「取り消す」「やり直す」を今の状態に合わせる関数を作る（変わっていなければ何もしない）。 */
@@ -794,6 +800,12 @@ export async function installAppMenu(): Promise<void> {
         void save.save.setEnabled(nowCanSave);
       }
       if (now.phase !== before.phase || now.status !== before.status) {
+        syncHistory();
+      }
+    });
+    // 画像エディタ：文書未編集でも選択範囲の履歴が変わったら「取り消す」「やり直す」を同期する（M21 段 5）
+    useImageStore.subscribe((now, before) => {
+      if (now.selection !== before.selection) {
         syncHistory();
       }
     });
