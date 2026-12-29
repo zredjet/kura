@@ -2,7 +2,7 @@
 //! （このクレートの bin）と、止まる・落ちる・壊れた返事を書く偽の働き手（`/bin/sh`）。
 //!
 //! - 成功の値・形・読み取りの記録・エラーが、プロセスの中の固定の段と同じ（パスでも読み口でも）。
-//! - 時間の上限で止める（木を作る段で止まる S1 の形・描く段で止まる S4 の形・何も返さない子）。
+//! - 時間の上限で止める（木を作る段で止まる S3 の形・描く段で止まる S7 の形・何も返さない子）。
 //! - 見張りの中止で止める。子が落ちた・壊れた返事は `Decode`。大きすぎる入力は子を起こさずに断る。
 //! - 確保の上限（ADR-164 (4)）：見積もりを通ったまま確保が膨らむ形は、子が上限で断って `Decode`（メモリ）。大きな値と層は、
 //!   描く前に上限を広げて読める（値はプロセスの中と同じ）。
@@ -94,11 +94,31 @@ const CASES: &[(&str, &[u8])] = &[
     ("svgz", b"\x1f\x8b\x08\x00"),
 ];
 
-/// 木を作る段で止まる形（確認の S1 の 2 区間。release で 2.6 秒、debug はもっと遅い）。
-const SLOW_SHAPE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><g transform="translate(1e9)"><path d="m 30.2,100.5 c 20.1,-30.4 60.2,-30.4 80.3,0 s 60.2,30.4 80.3,0" fill="none" stroke="#000" stroke-width="1e7" transform="rotate(-12.5)"/></g></svg>"##;
+/// 木を作る段で止まる形（確認の S3：同じ offset の stop の 2 乗。docs/editing.md §9.5・ADR-164 (4)。
+/// S1 の太い線は依存の最適化が効くと確保の上限が時間の上限より先に発火するため、確保が少なく時間の上限に届く S3 を使う）。
+fn slow_shape_svg() -> String {
+    let mut s = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><linearGradient id="g">"#,
+    );
+    for _ in 0..300_000 {
+        s.push_str(r#"<stop offset=".5"/>"#);
+    }
+    s.push_str(r#"</linearGradient></defs><rect width="100" height="100" fill="url(#g)"/></svg>"#);
+    s
+}
 
-/// 形は速いが描く段で止まる形（確認の S4 の 1 本。release で 8.9 秒）。
-const SLOW_DECODE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><path d="M0 5 C300 0 700 10 1000 5" stroke="black" stroke-width="3" stroke-linecap="round" stroke-dasharray="0.0005 0.000501" fill="none"/></svg>"##;
+/// 形は速いが描く段で止まる形（確認の S7：feTurbulence フィルタを重ねて描く。docs/editing.md §9.5・ADR-164 (4)。
+/// S4 の細かい破線は依存の最適化が効くと確保の上限が時間の上限より先に発火するため、確保が少なく時間の上限に届く S7 を使う）。
+fn slow_decode_svg() -> String {
+    let mut s = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><defs><filter id="f" x="0" y="0" width="100%" height="100%"><feTurbulence baseFrequency="0.05" numOctaves="10"/></filter></defs>"#,
+    );
+    for _ in 0..20 {
+        s.push_str(r#"<rect width="1000" height="1000" filter="url(#f)"/>"#);
+    }
+    s.push_str("</svg>");
+    s
+}
 
 /// 木を作る段で、見積もりを通ったまま確保が膨らむ形（確認の S2 の小さい版）：stop の多いグラデーション（単位は
 /// objectBoundingBox）を塗った図形を use で並べると、usvg は図形ごとに stop を写して木に持つ（stop 1 個 12 バイト）。
@@ -218,8 +238,10 @@ fn values_stamps_and_errors_match_the_in_process_decoder() {
 fn slow_svgs_are_stopped_at_the_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let (opts, limits) = (DecodeOptions::default(), Limits::default());
-    let slow_shape = write(dir.path(), "s1.svg", SLOW_SHAPE.as_bytes());
-    let slow_decode = write(dir.path(), "s4.svg", SLOW_DECODE.as_bytes());
+    let slow_shape_body = slow_shape_svg();
+    let slow_decode_body = slow_decode_svg();
+    let slow_shape = write(dir.path(), "s3.svg", slow_shape_body.as_bytes());
+    let slow_decode = write(dir.path(), "s7.svg", slow_decode_body.as_bytes());
     // ビルドしたばかりの実行ファイルの最初の起動（重い環境で 1 秒を超えることがある）を、時間を測る前に済ませる
     let warm = set_with(worker(), generous());
     assert!(
@@ -241,14 +263,14 @@ fn slow_svgs_are_stopped_at_the_deadline() {
     let t = Instant::now();
     timed(
         set.shape_path(&slow_shape, "svg", &opts, &limits).map(drop),
-        "S1 の形",
+        "S3 の形",
         t,
     );
     let t = Instant::now();
     timed(
         set.decode_path(&slow_decode, "svg", &opts, &limits, &NoMonitor)
             .map(drop),
-        "S4 の値",
+        "S7 の値",
         t,
     );
     // 形は答える（描く段だけが遅い）
@@ -654,7 +676,8 @@ fn an_orphaned_worker_exits_on_its_own() {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     let dir = tempfile::tempdir().unwrap();
-    let path = write(dir.path(), "s1.svg", SLOW_SHAPE.as_bytes());
+    let slow_shape_body = slow_shape_svg();
+    let path = write(dir.path(), "s3.svg", slow_shape_body.as_bytes());
     let mut request = Vec::new();
     svg_worker::wire::write_request(
         &mut request,

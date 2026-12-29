@@ -26,8 +26,11 @@ autotests = false
 #   中身を変えるとテストの凍結した値が合わなくなり、エンコーダの版を上げる）
 # serde_json は固定しない：正規の JSON は自前で書き（digest.rs）、読み込みは float_roundtrip で正しく丸めるので、結果は版によらない。
 [features]
-# エディタとの境界の型（手 `Edit`・引数の記述・操作のカタログ・文書・指摘）に specta::Type を付けて TS に出す（src-tauri が
-# 有効にする。specta はこの feature の中だけで使う。docs/editing.md §3、ADR-134）。結果には効かない
+# ワークスペース全体のビルド（src-tauri が specta を有効にする）と単体 `-p kura-engine` / `-p kura-core` で feature 解決を
+# そろえ、切替ごとの全再コンパイルを防ぐため既定で有効にする（ADR-275）。specta はこの feature の中だけで使い（ADR-134）、
+# `--no-default-features`（および fuzz）では無効にできる。結果には効かない
+default = ["specta"]
+# エディタとの境界の型（手 `Edit`・引数の記述・操作のカタログ・文書・指摘）に specta::Type を付けて TS に出す（docs/editing.md §3）
 specta = ["dep:specta"]
 
 [dependencies]
