@@ -13,6 +13,10 @@ export default defineConfig([
     'crates',
     'docs',
     '.claude',
+    'fuzz',
+    'notes.local',
+    '**/*.local',
+    'third_party',
     'src/ipc/bindings.ts',
   ]),
   {
