@@ -1,0 +1,217 @@
+//! 出力形式・PSD 書き出し・ML マスク生成 DTO（M13 / M22 / M26）。
+
+use kura_core::edit::editor::formats::EditFormats;
+use kura_core::edit::editor::{self, MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome};
+use kura_core::ml_worker::MlGenerator;
+use kura_engine::doc::NodeId;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use super::output_dto::{EditProblemDto, EditStepResultDto};
+use super::selection_dto::EditSelectionDto;
+
+/// 書ける形式 1 つ（形式の表の行。M13 段 4C）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditWritableFormatDto {
+    /// 形式の ID（`edit_save` の `format: { type: "to", format }` に渡す）。
+    pub format: String,
+    /// 代表の拡張子。
+    pub ext: String,
+    /// 今の環境（今のコーデックの組）で、今の出力の形を書けるか（MP3 は ffmpeg がなければ偽）。
+    pub available: bool,
+    /// 書けない理由が道具のないことなら、その道具（`"ffmpeg"`：外部の道具に頼る形式で、書き手が今の組にない）。書き手は
+    /// あるが今の出力の形（レート・チャンネル数・大きさ）が合わない・書けるときは null。
+    pub missing_tool: Option<String>,
+    /// 形式の表の保存できるもの：可逆・ループ点・マーカー・16 ビットより細かい標本。
+    pub lossless: bool,
+    pub loop_points: bool,
+    pub markers: bool,
+    pub high_bit_depth: bool,
+}
+
+/// 書ける形式の一覧（形式の表の順で、アイテムの種類の行すべて）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditFormatsDto {
+    pub formats: Vec<EditWritableFormatDto>,
+    /// 今の出力の形式（Rust が解いた形式：「元と同じ」は元の形式（アイテムの今の拡張子ではない）、ほかはその形式）。保存が
+    /// `FormatUnavailable` で断られた直後なら、断った形式。
+    pub current: String,
+    /// 今の出力の形式に書けないときに保存が使う形式（音声は Ogg Vorbis、書けなければ WAV。画像は PNG）。書ければ null。
+    pub fallback: Option<String>,
+}
+
+impl From<EditFormats> for EditFormatsDto {
+    fn from(f: EditFormats) -> Self {
+        Self {
+            formats: f
+                .formats
+                .into_iter()
+                .map(|w| EditWritableFormatDto {
+                    format: w.format,
+                    ext: w.ext,
+                    available: w.available,
+                    missing_tool: w.missing_tool.map(str::to_string),
+                    lossless: w.caps.lossless,
+                    loop_points: w.caps.loop_points,
+                    markers: w.caps.markers,
+                    high_bit_depth: w.caps.high_bit_depth,
+                })
+                .collect(),
+            current: f.current,
+            fallback: f.fallback,
+        }
+    }
+}
+
+/// エディタからのレイヤー付き PSD 書き出し結果（M22 段 4。docs/editing.md §22.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditPsdExportedDto {
+    /// 書き出し先のファイルパス。
+    pub path: String,
+    /// 書き出した PSD ファイルのバイト長。
+    pub size_bytes: u64,
+    /// 出力キャンバスの幅（px）。
+    pub width: u32,
+    /// 出力キャンバスの高さ（px）。
+    pub height: u32,
+    /// チャンネルビット深度（`8` または `16`）。
+    pub depth: u16,
+    /// 書き出した PSD レイヤーレコード数（グループ開始／終了区切りを含む）。
+    pub layer_count: u32,
+}
+
+impl From<editor::PsdExportResult> for EditPsdExportedDto {
+    fn from(r: editor::PsdExportResult) -> Self {
+        Self {
+            path: r.path.to_string_lossy().into_owned(),
+            size_bytes: r.size_bytes,
+            width: r.width,
+            height: r.height,
+            depth: r.depth,
+            layer_count: r.layer_count,
+        }
+    }
+}
+
+/// ML マスク生成器識別子（`edit_ml_select`。M26 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum EditMlGeneratorDto {
+    /// 被写体マスク（Apple Vision `VNGenerateForegroundInstanceMaskRequest`）。
+    #[serde(rename = "vision.foreground/1")]
+    Foreground,
+    /// 人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。
+    #[serde(rename = "vision.person/1")]
+    Person,
+}
+
+impl From<EditMlGeneratorDto> for MlGenerator {
+    fn from(g: EditMlGeneratorDto) -> Self {
+        match g {
+            EditMlGeneratorDto::Foreground => Self::Foreground,
+            EditMlGeneratorDto::Person => Self::Person,
+        }
+    }
+}
+
+/// 非破壊「背景を削除」（`edit_ml_remove_background`）の対象（M26 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMlRemoveBgTargetDto {
+    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。
+    Background,
+    /// 指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。
+    Layer {
+        /// 対象レイヤーのノード ID。
+        node: u32,
+    },
+}
+
+impl From<EditMlRemoveBgTargetDto> for MlRemoveBgTarget {
+    fn from(t: EditMlRemoveBgTargetDto) -> Self {
+        match t {
+            EditMlRemoveBgTargetDto::Background => Self::Background,
+            EditMlRemoveBgTargetDto::Layer { node } => Self::Layer(NodeId(node)),
+        }
+    }
+}
+
+/// `edit_ml_select` の戻り値（M26 段 3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMlSelectOutcomeDto {
+    /// マスクを適用して選択範囲を更新した。
+    Applied {
+        /// 更新後の画面選択要約。
+        selection: Box<EditSelectionDto>,
+    },
+    /// 被写体／人物が見つからなかった（文書・選択・台帳は無変更）。
+    Empty {
+        /// 利用者向けの日本語案内文。
+        message: String,
+    },
+    /// 利用者操作またはセッション閉鎖により中止した。
+    Canceled,
+    /// 待機中に文書や選択範囲が変わったため未登録のまま破棄した。
+    Superseded,
+    /// 検証・予算・働き手エラー。
+    Failed {
+        /// エラー詳細。
+        problem: EditProblemDto,
+    },
+}
+
+impl From<MlSelectOutcome> for EditMlSelectOutcomeDto {
+    fn from(o: MlSelectOutcome) -> Self {
+        match o {
+            MlSelectOutcome::Applied(s) => Self::Applied {
+                selection: Box::new((*s).into()),
+            },
+            MlSelectOutcome::Empty { message } => Self::Empty { message },
+            MlSelectOutcome::Canceled => Self::Canceled,
+            MlSelectOutcome::Superseded => Self::Superseded,
+            MlSelectOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
+
+/// `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditMlStepOutcomeDto {
+    /// マスクを 1 手で適用し、最新の表示・文書差分を返した。
+    Applied {
+        /// 1 手適用後のステップ結果。
+        result: Box<EditStepResultDto>,
+    },
+    /// 被写体／人物が見つからなかった（文書・台帳は無変更）。
+    Empty {
+        /// 利用者向けの日本語案内文。
+        message: String,
+    },
+    /// 利用者操作またはセッション閉鎖により中止した。
+    Canceled,
+    /// 待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。
+    Superseded,
+    /// 検証・予算・働き手エラー。
+    Failed {
+        /// エラー詳細。
+        problem: EditProblemDto,
+    },
+}
+
+impl From<MlStepOutcome> for EditMlStepOutcomeDto {
+    fn from(o: MlStepOutcome) -> Self {
+        match o {
+            MlStepOutcome::Applied(r) => Self::Applied {
+                result: Box::new((*r).into()),
+            },
+            MlStepOutcome::Empty { message } => Self::Empty { message },
+            MlStepOutcome::Canceled => Self::Canceled,
+            MlStepOutcome::Superseded => Self::Superseded,
+            MlStepOutcome::Failed(p) => Self::Failed { problem: p.into() },
+        }
+    }
+}
