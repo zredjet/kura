@@ -15,7 +15,12 @@ import {
 import { AUDIO_FACES, type AudioFace, useAudioStore } from '../features/editor/audio/audioStore';
 import { editorSelectAll } from '../features/editor/editorKeys';
 import { canSaveEditor, useEditorStore } from '../features/editor/editorStore';
-import { isMultiFrameImage, useImageStore } from '../features/editor/image/imageStore';
+import {
+  isMultiFrameImage,
+  resolveCurrentRemoveBackgroundTarget,
+  runMlRemoveBackground,
+  useImageStore,
+} from '../features/editor/image/imageStore';
 import { EDITOR_KINDS, type EditorKind } from '../features/editor/kindTraits';
 import {
   applyPixelArtToSelection,
@@ -50,7 +55,7 @@ export interface KeySpec {
 }
 
 /** メニューから呼ぶ、キーではない操作。 */
-export type MenuCommandId = 'newPlaylist' | 'collapseUnits' | 'settings';
+export type MenuCommandId = 'newPlaylist' | 'collapseUnits' | 'settings' | 'removeBackground';
 
 /** メニューの項目を押したときにすること。 */
 export type MenuAction =
@@ -429,6 +434,11 @@ export function imageLayerMenuItems(run: RunMenuAction): MenuItems {
     keyItem(run, t.toggleClipLayer, { key: 'g', code: 'KeyG', meta: true, alt: true }),
     { item: 'Separator' },
     keyItem(run, t.freeTransform, { key: 't', code: 'KeyT', ...META }),
+    { item: 'Separator' },
+    {
+      text: t.removeBackground,
+      action: () => run({ kind: 'command', id: 'removeBackground' }),
+    },
   ];
 }
 
@@ -583,6 +593,9 @@ export function historyMenuState(target: Element | null = document.activeElement
   if (s.phase === 'closed' || isTextTarget(target)) {
     return { undo: true, redo: true };
   }
+  if (s.mlBusy) {
+    return { undo: false, redo: false };
+  }
   const sel = s.kind === 'image' ? useImageStore.getState().selection : null;
   return {
     undo: Boolean(s.status?.canUndo || sel?.unifiedCanUndo || sel?.canUndo),
@@ -656,6 +669,10 @@ export function runMenuAction(action: MenuAction): void {
     // ライブラリでいきなり出る（M11 の確かめ F1）
     if (useLibraryStore.getState().status === 'open') {
       useSettingsStore.getState().show();
+    }
+  } else if (action.id === 'removeBackground') {
+    if (isImageLayerMenuActive()) {
+      void runMlRemoveBackground();
     }
   }
 }
@@ -833,6 +850,29 @@ export async function installAppMenu(): Promise<void> {
     const newFolderItem = libraryFile[1];
     const libraryItems = await toMenuObjects(libraryItemsMenuItems(run, pixelArt));
     const imageLayerItems = await toMenuObjects(imageLayerMenuItems(run));
+    const removeBgItem = imageLayerItems[imageLayerItems.length - 1];
+    const removeBgMenuItem = removeBgItem instanceof MenuItem ? removeBgItem : null;
+    const otherLayerMenuItems = imageLayerItems
+      .slice(0, -1)
+      .filter((item): item is MenuItem => item instanceof MenuItem);
+    let lastRemoveBgEnabled: boolean | null = null;
+    let lastOtherLayerEnabled: boolean | null = null;
+    const syncLayerMenuItems = () => {
+      const active = isImageLayerMenuActive();
+      const busy = useEditorStore.getState().mlBusy || useImageStore.getState().mlBusy !== null;
+      const otherEnabled = active && !busy;
+      if (otherEnabled !== lastOtherLayerEnabled) {
+        lastOtherLayerEnabled = otherEnabled;
+        for (const item of otherLayerMenuItems) {
+          void item.setEnabled(otherEnabled);
+        }
+      }
+      if (!removeBgMenuItem) return;
+      const removeBgEnabled = active && resolveCurrentRemoveBackgroundTarget().ok;
+      if (removeBgEnabled === lastRemoveBgEnabled) return;
+      lastRemoveBgEnabled = removeBgEnabled;
+      void removeBgMenuItem.setEnabled(removeBgEnabled);
+    };
     const fileMenu = await Submenu.new({ text: ja.appMenu.file, items: libraryFile });
     const viewMenu = await Submenu.new({ text: ja.appMenu.view, items: libraryView });
     const itemsMenu = await Submenu.new({ text: ja.appMenu.items, items: libraryItems });
@@ -842,6 +882,7 @@ export async function installAppMenu(): Promise<void> {
     await menu.setAsAppMenu();
     const syncHistory = historySyncer(history);
     syncHistory();
+    syncLayerMenuItems();
     // エディタを開いている間は表示・ファイル・項目（レイヤー）メニューを動的に差し替える
     let shownKind: EditorKind | null = null;
     let shownLayerMenu = false;
@@ -896,6 +937,7 @@ export async function installAppMenu(): Promise<void> {
     };
     const syncLayerMenu = () => {
       swapLayerMenu(isImageLayerMenuActive());
+      syncLayerMenuItems();
     };
     /** 表示メニューに出す種類（閉じていればライブラリ）。 */
     const viewKind = (s: { phase: string; kind: EditorKind | null }) =>
@@ -906,29 +948,46 @@ export async function installAppMenu(): Promise<void> {
       if (viewKind(now) !== viewKind(before)) {
         swapView(viewKind(now));
       }
-      if (now.phase !== before.phase || now.kind !== before.kind || now.source !== before.source) {
+      if (
+        now.phase !== before.phase ||
+        now.kind !== before.kind ||
+        now.source !== before.source ||
+        now.doc !== before.doc ||
+        now.mlBusy !== before.mlBusy
+      ) {
         syncLayerMenu();
       }
       // 見本で編集（レシピのモード）では別名で保存を出さず、保存はレシピを保存のシート（M14 段 7）
-      const saveAsOk = (st: typeof now) => st.phase === 'open' && !st.recipe;
+      const saveAsOk = (st: typeof now) => st.phase === 'open' && !st.recipe && !st.mlBusy;
       if (saveAsOk(now) !== saveAsOk(before)) {
         void save.saveAs.setEnabled(saveAsOk(now));
       }
-      const nowCanSave = now.recipe ? now.phase === 'open' && !now.sheet : canSaveEditor(now);
+      const nowCanSave = now.recipe
+        ? now.phase === 'open' && !now.sheet && !now.mlBusy
+        : canSaveEditor(now);
       if (nowCanSave !== canSave) {
         canSave = nowCanSave;
         void save.save.setEnabled(nowCanSave);
       }
-      if (now.phase !== before.phase || now.status !== before.status) {
+      if (
+        now.phase !== before.phase ||
+        now.status !== before.status ||
+        now.mlBusy !== before.mlBusy
+      ) {
         syncHistory();
       }
     });
-    // 画像エディタ：選択範囲履歴同期・複数フレーム判定変化によるレイヤーメニュー同期
+    // 画像エディタ：選択範囲履歴同期・複数フレーム判定／対象レイヤー変化によるレイヤーメニュー同期
     useImageStore.subscribe((now, before) => {
       if (now.selection !== before.selection) {
         syncHistory();
       }
-      if (now.view !== before.view) {
+      if (
+        now.view !== before.view ||
+        now.selectedLayerId !== before.selectedLayerId ||
+        now.compare !== before.compare ||
+        now.mlBusy !== before.mlBusy
+      ) {
         syncLayerMenu();
       }
     });

@@ -124,6 +124,7 @@ pub fn save_in(
     let root = parts.root;
     let db = library.db();
     let _gate = library.ingest_exclusive();
+    let pinned = library.pinned_blobs_snapshot();
     enum Tx1Out {
         Done,
         Announced {
@@ -174,6 +175,7 @@ pub fn save_in(
         if removed.is_empty() {
             Ok(Vec::new())
         } else {
+            super::ml_assets::delete_unreferenced_in_tx(tx, &removed, &pinned)?;
             ledger::release(tx, &removed)
         }
     }) {
@@ -381,6 +383,7 @@ pub fn discard(db: &Db, item_id: i64) -> Result<bool> {
 pub fn discard_in(library: &Library, item_id: i64) -> Result<bool> {
     let db = library.db();
     let _gate = library.ingest_exclusive();
+    let pinned = library.pinned_blobs_snapshot();
     enum Tx1Out {
         Done(bool),
         Announced(Vec<[u8; 32]>, Vec<i64>),
@@ -429,6 +432,8 @@ pub fn discard_in(library: &Library, item_id: i64) -> Result<bool> {
         let released = if hashes.is_empty() {
             Vec::new()
         } else {
+            // M26 段 3: 下書き破棄で参照ゼロになった未ピン `edit_ml_assets` 行を `ledger::release` より先に削除する
+            super::ml_assets::delete_unreferenced_in_tx(tx, &hashes, &pinned)?;
             ledger::release(tx, &hashes)?
         };
         Ok((n > 0, released))

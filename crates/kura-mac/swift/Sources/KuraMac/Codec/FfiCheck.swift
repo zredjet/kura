@@ -57,4 +57,13 @@ private func checkFfiSignatures() {
 
     let detectHorizon = HeaderSignature(kura_detect_horizon)
     detectHorizon.check(kuraDetectHorizon)
+
+    let mlMaskRun = HeaderSignature(kura_ml_mask_run)
+    mlMaskRun.check(kuraMlMaskRun)
+    let mlMaskCopy = HeaderSignature(kura_ml_mask_copy)
+    mlMaskCopy.check(kuraMlMaskCopy)
+    let mlMaskClose = HeaderSignature(kura_ml_mask_close)
+    mlMaskClose.check(kuraMlMaskClose)
+    let mlEnvInfo = HeaderSignature(kura_ml_env_info)
+    mlEnvInfo.check(kuraMlEnvInfo)
 }

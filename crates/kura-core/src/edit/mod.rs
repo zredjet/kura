@@ -17,6 +17,7 @@ mod fixed_tests;
 pub mod gc;
 #[cfg(test)]
 mod gc_tests;
+pub mod ml_assets;
 pub mod recipes;
 pub mod retire;
 #[cfg(test)]

@@ -2429,3 +2429,123 @@ fn fixed_inputs_0018_adds_column_and_tables_and_keeps_everything_else() {
     assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM edit_job_blobs"), 0);
     assert!(violations(&conn).unwrap().is_empty());
 }
+
+const V19: usize = 19;
+
+/// 0019：ML 固定素材由来台帳 `edit_ml_assets` と構造指紋子表 `edit_ml_asset_keys`（M26 段 2・E91）：
+/// 既存の行・索引・トリガ・FTS を一切壊さず、2 表・2 索引を Plain DDL で足す。
+/// `edit_ml_assets.blob_id` は非一意かつ ON DELETE なし（REFERRERS 7 表目）、
+/// `edit_ml_asset_keys.asset_id` は `edit_ml_assets(id)` へ CASCADE し、全ホットパスが索引検索になる。
+#[test]
+fn ml_assets_0019_adds_tables_indexes_and_keeps_everything_else() {
+    let mut conn = filled_v6();
+    migrate_until(&mut conn, V19 - 1).unwrap();
+    crate::db::testing::fill_v14(&conn);
+    assert_eq!(MIGRATIONS[V19 - 1].name, "0019_ml_assets");
+    assert_eq!(MIGRATIONS[V19 - 1].kind, Kind::Plain);
+    let only = columns(&conn);
+    let before = snapshot_cols(&conn, &only);
+    migrate_until(&mut conn, V19).unwrap();
+    let after = snapshot_cols(&conn, &only);
+    for (key, value) in &before {
+        assert_eq!(after.get(key), Some(value), "{key} が変わった");
+    }
+    let added: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    assert_eq!(
+        added,
+        vec![
+            "index idx_edit_ml_asset_keys_key",
+            "index idx_edit_ml_assets_blob",
+            "index sqlite_autoindex_edit_ml_assets_1",
+            "table edit_ml_asset_keys",
+            "table edit_ml_assets",
+        ]
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+    // 外部キーの検査
+    for (table, want) in [
+        ("edit_ml_assets", vec!["blob_id → blobs.id NO ACTION"]),
+        (
+            "edit_ml_asset_keys",
+            vec!["asset_id → edit_ml_assets.id CASCADE"],
+        ),
+    ] {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT f.\"from\" || ' → ' || f.\"table\" || '.' || f.\"to\" || ' ' || f.on_delete
+                   FROM pragma_foreign_key_list('{table}') f ORDER BY f.\"from\""
+            ))
+            .unwrap();
+        let fks: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(fks, want, "{table}");
+    }
+    // 新規問い合わせがすべて索引検索であること（EXPLAIN QUERY PLAN）
+    for (sql, index) in [
+        (
+            "SELECT id, blob_id FROM edit_ml_assets
+              WHERE input_digest = x'01' AND generator = 'vision.foreground/1' AND params_json = '{}'",
+            "sqlite_autoindex_edit_ml_assets_1",
+        ),
+        (
+            "SELECT 1 FROM edit_ml_assets WHERE blob_id = 1",
+            "idx_edit_ml_assets_blob",
+        ),
+        (
+            "SELECT asset_id FROM edit_ml_asset_keys WHERE input_key = x'01'",
+            "idx_edit_ml_asset_keys_key",
+        ),
+        (
+            "SELECT input_key FROM edit_ml_asset_keys WHERE asset_id = 1",
+            "PRIMARY KEY",
+        ),
+    ] {
+        let plan = crate::db::query_plan(&conn, sql);
+        assert!(plan.contains(index), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN"), "{sql}\n{plan}");
+    }
+    // blob_id 非一意（異入力から同一マスク PNG）、参照中 blobs 削除不可、親削除で子表 CASCADE 掃除
+    let blob_id: i64 = one(&conn, "SELECT id FROM blobs WHERE hash = x'04'");
+    conn.execute(
+        "INSERT INTO edit_ml_assets (blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+         VALUES (?1, 'vision.foreground/1', '{}', x'11', 'macOS 26', 'Apple Vision', 1)",
+        [blob_id],
+    )
+    .unwrap();
+    let asset_a = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO edit_ml_assets (blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+         VALUES (?1, 'vision.person/1', '{}', x'22', 'macOS 26', 'Apple Vision', 2)",
+        [blob_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO edit_ml_asset_keys (asset_id, input_key) VALUES (?1, x'aa'), (?1, x'bb')",
+        [asset_a],
+    )
+    .unwrap();
+    // UNIQUE(input_digest, generator, params_json) 重複拒否
+    assert!(
+        conn.execute(
+            "INSERT INTO edit_ml_assets (blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+             VALUES (?1, 'vision.foreground/1', '{}', x'11', 'macOS 26', 'Apple Vision', 3)",
+            [blob_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM blobs WHERE id = ?1", [blob_id])
+            .is_err()
+    );
+    conn.execute("DELETE FROM edit_ml_assets WHERE id = ?1", [asset_a])
+        .unwrap();
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM edit_ml_asset_keys"),
+        0
+    );
+    conn.execute("DELETE FROM edit_ml_assets", []).unwrap();
+    assert!(violations(&conn).unwrap().is_empty());
+}

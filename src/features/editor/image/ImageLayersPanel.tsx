@@ -24,12 +24,18 @@ import { LockIcon } from '../../../components/icons/LockIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
+import { RemoveBgIcon } from '../../../components/icons/RemoveBgIcon';
 import { ShapeRoundedRectIcon } from '../../../components/icons/ShapeRoundedRectIcon';
 import { SlidersIcon } from '../../../components/icons/SlidersIcon';
 import { TextToolIcon } from '../../../components/icons/TextToolIcon';
 import { UnlockIcon } from '../../../components/icons/UnlockIcon';
 import { WarningIcon } from '../../../components/icons/WarningIcon';
-import { type MenuEntry, openMenuAt, openMenuBelow } from '../../../components/Menu/menuStore';
+import {
+  type MenuEntry,
+  openMenuAt,
+  openMenuBelow,
+  useMenuStore,
+} from '../../../components/Menu/menuStore';
 import { ja } from '../../../i18n/ja';
 import type { EditLayerModeDto, EditLayerSummaryDto, EditLayerTreeDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
@@ -61,6 +67,8 @@ import {
   previewLayerBlend,
   removeLayerMask,
   removeSelectedLayer,
+  resolveRemoveBackgroundTarget,
+  runMlRemoveBackground,
   sealLayerBlend,
   selectLayer,
   selectLayerWithModifiers,
@@ -121,19 +129,53 @@ function clampPopoverPos(anchor: DOMRect): { left: number; top: number } {
 /** レイヤーの右クリック・上部 `…` 共通コンテキストメニューを組む。 */
 function buildLayerContextMenu(args: {
   layers: EditLayerTreeDto | null | undefined;
+  doc: EditorDoc;
   layer: EditLayerSummaryDto | null;
   selectedIds: readonly number[];
   hasActiveSelection: boolean;
   isRecipeMode: boolean;
+  open: boolean;
+  mlBusy: boolean;
+  compareHold: boolean;
+  multiFrame: boolean;
   onStartRename: (id: number) => void;
 }): MenuEntry[] {
-  const { layers, layer, selectedIds, hasActiveSelection, isRecipeMode, onStartRename } = args;
+  const {
+    layers,
+    doc,
+    layer,
+    selectedIds,
+    hasActiveSelection,
+    isRecipeMode,
+    open,
+    mlBusy,
+    compareHold,
+    multiFrame,
+    onStartRename,
+  } = args;
   const cm = t.layers.contextMenu;
+  const removeBg = resolveRemoveBackgroundTarget({
+    open,
+    mlBusy,
+    compareHold,
+    multiFrame,
+    layers,
+    doc,
+    selectedLayer: layer,
+  });
   if (!layer) {
     return [
       {
+        label: cm.removeBackground,
+        disabled: !removeBg.ok,
+        onSelect: () => {
+          if (removeBg.ok) void runMlRemoveBackground(removeBg.target);
+        },
+      },
+      'separator',
+      {
         label: cm.flatten,
-        disabled: !canFlattenLayers(layers, isRecipeMode),
+        disabled: mlBusy || !canFlattenLayers(layers, isRecipeMode),
         onSelect: () => flattenAllLayers(),
       },
     ];
@@ -235,6 +277,13 @@ function buildLayerContextMenu(args: {
       onSelect: () => removeLayerMask(layer.id),
     });
   }
+  entries.push({
+    label: cm.removeBackground,
+    disabled: !removeBg.ok,
+    onSelect: () => {
+      if (removeBg.ok) void runMlRemoveBackground(removeBg.target);
+    },
+  });
   entries.push(
     'separator',
     {
@@ -482,32 +531,49 @@ function LayerOpacityControl({
   );
 }
 
-/** 上部合成バー：合成モード 20 種（グループ時は `通過` 含む）＋クイック操作 4 種＋不透明度。 */
+/** 上部合成バー：合成モード 20 種（グループ時は `通過` 含む）＋クイック操作 4 種＋不透明度＋専用［背景を削除］クイック行。 */
 function LayerBlendBar({
   layers,
+  doc,
   selectedLayer,
   selectedIds,
   hasActiveSelection,
   isRecipeMode,
   open,
+  mlBusy,
+  compareHold,
+  multiFrame,
   onStartRename,
 }: {
   layers: EditLayerTreeDto | null | undefined;
+  doc: EditorDoc;
   selectedLayer: EditLayerSummaryDto | null;
   selectedIds: readonly number[];
   hasActiveSelection: boolean;
   isRecipeMode: boolean;
   open: boolean;
+  mlBusy: boolean;
+  compareHold: boolean;
+  multiFrame: boolean;
   onStartRename: (id: number) => void;
 }) {
   const floating = useImageStore((s) => s.floatingEditor);
   const directLocked = selectedLayer?.locked ?? false;
   const effectiveLocked = isLayerEffectivelyLocked(layers, selectedLayer);
-  const controlDisabled = !open || !selectedLayer || effectiveLocked;
+  const controlDisabled = !open || mlBusy || !selectedLayer || effectiveLocked;
   const isGroup = selectedLayer !== null && isGroupLayer(selectedLayer);
-  const canClip = open && canToggleClip(layers, selectedLayer);
+  const canClip = open && !mlBusy && canToggleClip(layers, selectedLayer);
   const maskEditActive =
     selectedLayer !== null && floating?.layerId === selectedLayer.id && floating.tab === 'mask';
+  const removeBg = resolveRemoveBackgroundTarget({
+    open,
+    mlBusy,
+    compareHold,
+    multiFrame,
+    layers,
+    doc,
+    selectedLayer,
+  });
 
   return (
     <div className={styles.layerBlendBar}>
@@ -553,7 +619,9 @@ function LayerBlendBar({
             aria-label={selectedLayer?.hasMask ? t.layers.maskQuickEdit : t.layers.maskQuickAdd}
             title={selectedLayer?.hasMask ? t.layers.maskQuickEdit : t.layers.maskQuickAdd}
             aria-pressed={maskEditActive}
-            disabled={!open || !selectedLayer || (!selectedLayer.hasMask && effectiveLocked)}
+            disabled={
+              !open || mlBusy || !selectedLayer || (!selectedLayer.hasMask && effectiveLocked)
+            }
             onClick={(e) => {
               if (!selectedLayer) return;
               if (selectedLayer.hasMask) {
@@ -577,7 +645,7 @@ function LayerBlendBar({
             aria-label={t.layers.lockToggle}
             title={t.layers.lockToggle}
             aria-pressed={directLocked}
-            disabled={!open || !selectedLayer}
+            disabled={!open || mlBusy || !selectedLayer}
             onClick={() => {
               if (selectedLayer) setLayerMeta(selectedLayer.id, { locked: !selectedLayer.locked });
             }}
@@ -594,17 +662,22 @@ function LayerBlendBar({
             aria-label={t.layers.moreMenu}
             title={t.layers.moreMenu}
             aria-haspopup="menu"
-            disabled={!open}
+            disabled={!open || mlBusy}
             onClick={(e) =>
               openMenuBelow(
                 e.currentTarget,
                 t.layers.moreMenu,
                 buildLayerContextMenu({
                   layers,
+                  doc,
                   layer: selectedLayer,
                   selectedIds,
                   hasActiveSelection,
                   isRecipeMode,
+                  open,
+                  mlBusy,
+                  compareHold,
+                  multiFrame,
                   onStartRename,
                 }),
               )
@@ -615,6 +688,30 @@ function LayerBlendBar({
         </div>
       </div>
       <LayerOpacityControl layer={selectedLayer} disabled={controlDisabled} />
+      <div className={styles.blendQuickRow}>
+        <button
+          type="button"
+          className={styles.removeBgQuickBtn}
+          data-remove-bg-quick="true"
+          data-applied={removeBg.ok && removeBg.applied ? 'true' : 'false'}
+          disabled={!removeBg.ok}
+          title={
+            removeBg.ok
+              ? removeBg.applied
+                ? t.ml.removeBgReapplyTitle
+                : t.ml.removeBgMenuItem
+              : removeBg.reason
+          }
+          onClick={() => {
+            if (removeBg.ok) void runMlRemoveBackground(removeBg.target);
+          }}
+        >
+          <RemoveBgIcon size={13} strokeWidth={1.9} />
+          <span>
+            {removeBg.ok && removeBg.applied ? t.ml.removeBgAppliedBtn : t.ml.removeBgBtn}
+          </span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -687,6 +784,11 @@ function AddAdjustLayerPopover({
   hasActiveSelection: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled);
+    if (disabled && open) setOpen(false);
+  }
   const [attachSelection, setAttachSelection] = useState(true);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -863,6 +965,7 @@ const LayerRow = memo(function LayerRow({
   isDragged,
   dropKind,
   floatingTab,
+  mlBusy,
   onSelect,
   onStartRename,
   onCommitRename,
@@ -879,6 +982,7 @@ const LayerRow = memo(function LayerRow({
   isDragged: boolean;
   dropKind: 'before' | 'after' | 'into' | null;
   floatingTab: FloatingEditorTab | null;
+  mlBusy: boolean;
   onSelect: (id: number, e: ReactMouseEvent<HTMLButtonElement>) => void;
   onStartRename: (id: number) => void;
   onCommitRename: (id: number, nextName: string) => void;
@@ -931,6 +1035,7 @@ const LayerRow = memo(function LayerRow({
             className={styles.groupChevBtn}
             aria-label={t.layers.toggleGroupFold(displayName, !collapsed)}
             aria-expanded={!collapsed}
+            disabled={mlBusy}
             onClick={(e) => {
               e.stopPropagation();
               toggleLayerGroupCollapsed(layer.id);
@@ -955,7 +1060,7 @@ const LayerRow = memo(function LayerRow({
             data-kind="text"
             aria-label={t.text.editLayerOnCanvas(displayName)}
             title={t.text.editLayerOnCanvas(displayName)}
-            disabled={effectiveLocked}
+            disabled={mlBusy || effectiveLocked}
             onClick={(e) => {
               e.stopPropagation();
               startInlineTextEditForLayer(layer.id);
@@ -974,6 +1079,7 @@ const LayerRow = memo(function LayerRow({
             data-kind="shape"
             aria-label={t.vectorShape.editLayerInPanel(displayName)}
             title={t.vectorShape.editLayerInPanel(displayName)}
+            disabled={mlBusy}
             onClick={(e) => {
               e.stopPropagation();
               if (floatingTab === 'shape') closeFloatingEditor();
@@ -997,8 +1103,18 @@ const LayerRow = memo(function LayerRow({
             type="button"
             className={styles.maskThumbBtn}
             data-active={floatingTab === 'mask' ? 'true' : undefined}
-            aria-label={t.layers.openMaskEdit(displayName)}
-            title={t.layers.openMaskEdit(displayName)}
+            data-stale={layer.mlMaskStale ? 'true' : undefined}
+            aria-label={
+              layer.mlMaskStale
+                ? `${t.layers.openMaskEdit(displayName)}（${t.ml.staleTitle}）`
+                : t.layers.openMaskEdit(displayName)
+            }
+            title={
+              layer.mlMaskStale
+                ? `${t.layers.openMaskEdit(displayName)}（${t.ml.staleTitle}）`
+                : t.layers.openMaskEdit(displayName)
+            }
+            disabled={mlBusy}
             onClick={(e) => {
               e.stopPropagation();
               if (floatingTab === 'mask') closeFloatingEditor();
@@ -1021,6 +1137,7 @@ const LayerRow = memo(function LayerRow({
             className={styles.layerMainBtn}
             data-layer-main=""
             aria-pressed={selected}
+            disabled={mlBusy}
             onClick={(e) => {
               if (shouldSuppressClick(layer.id)) return;
               onSelect(layer.id, e);
@@ -1056,6 +1173,7 @@ const LayerRow = memo(function LayerRow({
               aria-label={t.text.fxBadgeLabel(displayName)}
               title={t.text.fxBadgeLabel(displayName)}
               aria-pressed={floatingTab === 'effects'}
+              disabled={mlBusy}
               onClick={(e) => {
                 e.stopPropagation();
                 if (floatingTab === 'effects') closeFloatingEditor();
@@ -1072,6 +1190,7 @@ const LayerRow = memo(function LayerRow({
               aria-label={t.layers.openEdit(displayName)}
               title={t.layers.openEdit(displayName)}
               aria-pressed={floatingTab !== null}
+              disabled={mlBusy}
               onClick={(e) => {
                 e.stopPropagation();
                 if (floatingTab !== null) {
@@ -1090,6 +1209,7 @@ const LayerRow = memo(function LayerRow({
               className={styles.rowMiniBtn}
               aria-label={t.layers.unlockLayer(displayName)}
               title={t.layers.unlockLayer(displayName)}
+              disabled={mlBusy}
               onClick={(e) => {
                 e.stopPropagation();
                 setLayerMeta(layer.id, { locked: false });
@@ -1104,6 +1224,7 @@ const LayerRow = memo(function LayerRow({
             aria-label={t.layers.toggleVisible(displayName, layer.visible)}
             title={t.layers.toggleVisible(displayName, layer.visible)}
             aria-pressed={layer.visible}
+            disabled={mlBusy}
             onClick={(e) => {
               e.stopPropagation();
               setLayerVisible(layer.id, !layer.visible);
@@ -1142,10 +1263,13 @@ export function ImageLayersPanel() {
   const backgroundSelected = useImageStore((s) => s.backgroundSelected);
   const collapsedGroups = useImageStore((s) => s.collapsedLayerGroups);
   const floating = useImageStore((s) => s.floatingEditor);
+  const compare = useImageStore((s) => s.compare);
+  const mlBusy = useImageStore((s) => s.mlBusy !== null);
 
   const layers = view?.layers;
-  const hasActiveSelection =
-    !isMultiFrameImage(view, source) && Boolean(selection?.active && !selection.empty);
+  const multiFrame = isMultiFrameImage(view, source);
+  const compareHold = compare !== null && compare.source !== 'wbPick';
+  const hasActiveSelection = !multiFrame && Boolean(selection?.active && !selection.empty);
   const collapsedSet = useMemo(() => new Set(collapsedGroups), [collapsedGroups]);
   const rows = useMemo(
     () => buildVisibleLayerRows(layers, collapsedSet, doc),
@@ -1178,15 +1302,28 @@ export function ImageLayersPanel() {
     [],
   );
 
+  useEffect(() => {
+    if (!mlBusy) return;
+    cleanupDrag.current?.();
+    useMenuStore.getState().close();
+  }, [mlBusy]);
+
+  const [prevMlBusy, setPrevMlBusy] = useState(mlBusy);
+  if (mlBusy !== prevMlBusy) {
+    setPrevMlBusy(mlBusy);
+    if (mlBusy && renamingId !== null) setRenamingId(null);
+  }
+
   // 編集中レイヤーが削除されたらリネーム状態を解除
   const activeRenamingId =
-    renamingId !== null && findLayer(layers, renamingId) !== null ? renamingId : null;
+    !mlBusy && renamingId !== null && findLayer(layers, renamingId) !== null ? renamingId : null;
 
   const onSelectRow = useCallback((id: number, e: ReactMouseEvent<HTMLButtonElement>) => {
     selectLayerWithModifiers(id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey });
   }, []);
 
   const onStartRename = useCallback((id: number) => {
+    if (useImageStore.getState().mlBusy !== null) return;
     selectLayer(id, { openAdjust: false });
     setRenamingId(id);
   }, []);
@@ -1218,6 +1355,8 @@ export function ImageLayersPanel() {
       e.preventDefault();
       e.stopPropagation();
       const s = useImageStore.getState();
+      if (s.mlBusy !== null) return;
+      const es = useEditorStore.getState();
       const ids = s.selectedLayerIds.includes(layer.id) ? s.selectedLayerIds : [layer.id];
       if (!s.selectedLayerIds.includes(layer.id)) {
         selectLayer(layer.id, { openAdjust: false });
@@ -1228,10 +1367,45 @@ export function ImageLayersPanel() {
         t.layers.moreMenu,
         buildLayerContextMenu({
           layers: s.view?.layers,
+          doc: es.doc,
           layer,
           selectedIds: ids,
           hasActiveSelection,
           isRecipeMode,
+          open: es.phase === 'open',
+          mlBusy: false,
+          compareHold: s.compare !== null && s.compare.source !== 'wbPick',
+          multiFrame: isMultiFrameImage(s.view, es.source),
+          onStartRename,
+        }),
+      );
+    },
+    [hasActiveSelection, isRecipeMode, onStartRename],
+  );
+
+  const onOpenBackgroundContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLLIElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const s = useImageStore.getState();
+      if (s.mlBusy !== null) return;
+      const es = useEditorStore.getState();
+      selectLayer(null);
+      openMenuAt(
+        e.clientX,
+        e.clientY,
+        t.layers.moreMenu,
+        buildLayerContextMenu({
+          layers: s.view?.layers,
+          doc: es.doc,
+          layer: null,
+          selectedIds: [],
+          hasActiveSelection,
+          isRecipeMode,
+          open: es.phase === 'open',
+          mlBusy: false,
+          compareHold: s.compare !== null && s.compare.source !== 'wbPick',
+          multiFrame: isMultiFrameImage(s.view, es.source),
           onStartRename,
         }),
       );
@@ -1248,6 +1422,7 @@ export function ImageLayersPanel() {
   }, []);
 
   const onPointerDownDrag = useCallback((id: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (useImageStore.getState().mlBusy !== null) return;
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
     if (!target) return;
@@ -1385,11 +1560,15 @@ export function ImageLayersPanel() {
     <div className={styles.panelPane}>
       <LayerBlendBar
         layers={layers}
+        doc={doc}
         selectedLayer={selectedLayer}
         selectedIds={selectedLayerIds}
         hasActiveSelection={hasActiveSelection}
         isRecipeMode={isRecipeMode}
         open={open}
+        mlBusy={mlBusy}
+        compareHold={compareHold}
+        multiFrame={multiFrame}
         onStartRename={onStartRename}
       />
 
@@ -1416,6 +1595,7 @@ export function ImageLayersPanel() {
                 isDragged={dragState?.id === row.layer.id}
                 dropKind={dropKind}
                 floatingTab={floatingTab}
+                mlBusy={mlBusy}
                 onSelect={onSelectRow}
                 onStartRename={onStartRename}
                 onCommitRename={onCommitRename}
@@ -1431,6 +1611,7 @@ export function ImageLayersPanel() {
               className={`${styles.layerItem} ${styles.layerBgItem}`}
               data-layer-background="true"
               data-selected={selectedLayerId === null ? 'true' : undefined}
+              onContextMenu={onOpenBackgroundContextMenu}
             >
               <div className={styles.layerRow}>
                 <span
@@ -1446,6 +1627,7 @@ export function ImageLayersPanel() {
                   data-layer-background-btn=""
                   aria-pressed={selectedLayerId === null}
                   aria-label={t.layers.backgroundSelectLabel}
+                  disabled={mlBusy}
                   onClick={() => selectLayer(null)}
                 >
                   <span className={styles.layerBgNameRow}>
@@ -1478,17 +1660,17 @@ export function ImageLayersPanel() {
         <button
           type="button"
           className={styles.miniActionBtn}
-          disabled={!open}
+          disabled={!open || mlBusy}
           onClick={() => addPixelLayer()}
         >
           <PlusIcon size={11} strokeWidth={2.2} />
           <span>{t.layers.addPixelBtn}</span>
         </button>
-        <AddAdjustLayerPopover disabled={!open} hasActiveSelection={hasActiveSelection} />
+        <AddAdjustLayerPopover disabled={!open || mlBusy} hasActiveSelection={hasActiveSelection} />
         <button
           type="button"
           className={styles.miniActionBtn}
-          disabled={!open}
+          disabled={!open || mlBusy}
           onClick={() =>
             openAddImageLayerPicker(
               insertTargetAboveLayer(layers, selectedLayerId, backgroundSelected),
@@ -1501,7 +1683,7 @@ export function ImageLayersPanel() {
         <button
           type="button"
           className={styles.miniActionBtn}
-          disabled={!open}
+          disabled={!open || mlBusy}
           onClick={() => {
             if (canGroupMulti) groupSelectedLayers(selectedLayerIds);
             else addGroupLayer();
@@ -1516,7 +1698,7 @@ export function ImageLayersPanel() {
           data-add-fx-btn="true"
           aria-label={t.layers.addEffectsBtnLabel}
           title={t.layers.addEffectsBtnLabel}
-          disabled={!open}
+          disabled={!open || mlBusy}
           onClick={() => openLayerEffectsForSelected()}
         >
           <span>{t.layers.addEffectsBtn}</span>
@@ -1524,7 +1706,14 @@ export function ImageLayersPanel() {
       </div>
 
       <div className={styles.opsBottom}>
-        <FormatOutputRow />
+        <fieldset
+          disabled={mlBusy}
+          inert={mlBusy || undefined}
+          className={styles.lockedFieldset}
+          aria-disabled={mlBusy || undefined}
+        >
+          <FormatOutputRow />
+        </fieldset>
       </div>
     </div>
   );

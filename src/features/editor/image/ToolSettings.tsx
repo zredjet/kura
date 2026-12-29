@@ -85,6 +85,7 @@ import {
   previewLayerText,
   previewSelectionRefine,
   resolveTextLayerFontSlots,
+  runMlSelect,
   sealLayerShape,
   sealLayerText,
   sealLayerTransform,
@@ -115,6 +116,7 @@ import {
 import { ensureLibraryFonts, useFontCatalogStore } from './fontCatalog';
 import { FontPickerPopover } from './FontPickerPopover';
 import { LiquifyDetailPopover } from './LiquifyDetailPopover';
+import { MlQuickPopover } from './MlQuickPopover';
 import { PenDetailPopover } from './PenDetailPopover';
 import { PerspectiveDetailPopover } from './PerspectiveDetailPopover';
 import { ShapeDetailPopover } from './ShapeDetailPopover';
@@ -889,8 +891,13 @@ function MaskOverlayToggle() {
 }
 
 /** 選択アクション帯の［調整・効果 ▾］ポップオーバー（同サイズ 1 入力の調整・効果のみ）。 */
-function SelectionAdjustPopover() {
+function SelectionAdjustPopover({ disabled = false }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled);
+    if (disabled && open) setOpen(false);
+  }
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -949,8 +956,9 @@ function SelectionAdjustPopover() {
         className={`${styles.capBtn} ${styles.capBtnAccent}`}
         aria-haspopup="menu"
         aria-expanded={open}
+        disabled={disabled}
         title={t.selection.applyAdjustTitle}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => !disabled && setOpen((v) => !v)}
       >
         <span>{t.selection.applyAdjust}</span>
         <ChevronDownIcon size={12} strokeWidth={2.2} />
@@ -1010,9 +1018,14 @@ function SelectionAdjustPopover() {
 }
 
 /** 選択アクション帯の［整える ▾］ポップオーバー（境界のぼかし 0..250・広げる／狭める -100..100 のライブプレビュー）。 */
-function SelectionRefinePopover() {
+function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
   const refine = useImageStore((s) => s.selection?.refine);
   const [open, setOpen] = useState(false);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled);
+    if (disabled && open) setOpen(false);
+  }
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const [feather, setFeather] = useState(0);
   const [morph, setMorph] = useState(0);
@@ -1039,6 +1052,10 @@ function SelectionRefinePopover() {
     previewedRef.current = false;
     setOpen(true);
   };
+
+  useEffect(() => {
+    if (disabled) previewedRef.current = false;
+  }, [disabled]);
 
   useEffect(
     () => () => {
@@ -1113,8 +1130,9 @@ function SelectionRefinePopover() {
         className={styles.capBtn}
         aria-haspopup="dialog"
         aria-expanded={open}
+        disabled={disabled}
         title={t.selection.refineTitle}
-        onClick={() => (open ? closeAndCancel(false) : openPopover())}
+        onClick={() => !disabled && (open ? closeAndCancel(false) : openPopover())}
       >
         <span>{t.selection.refine}</span>
         <ChevronDownIcon size={12} strokeWidth={2.2} />
@@ -1249,17 +1267,18 @@ function SelectionRefinePopover() {
 }
 
 /** 案 2A 上段：選択範囲がある間だけ出すアクション帯（1280pt `nowrap`）。 */
-function SelectionActionRow() {
+function SelectionActionRow({ disabled = false }: { disabled?: boolean }) {
   return (
     <div
       className={`${styles.capsuleRow} ${styles.actionRow}`}
       role="group"
       aria-label={t.selection.actionsLabel}
     >
-      <SelectionAdjustPopover />
+      <SelectionAdjustPopover disabled={disabled} />
       <button
         type="button"
         className={styles.capBtn}
+        disabled={disabled}
         title={t.selection.applyFillTitle}
         onClick={() => {
           applySelectionFill();
@@ -1270,6 +1289,7 @@ function SelectionActionRow() {
       <button
         type="button"
         className={styles.capBtn}
+        disabled={disabled}
         title={t.selection.applyEraseTitle}
         onClick={() => {
           applySelectionErase();
@@ -1280,6 +1300,7 @@ function SelectionActionRow() {
       <button
         type="button"
         className={styles.capBtn}
+        disabled={disabled}
         title={t.selection.applyCropTitle}
         onClick={() => {
           applySelectionCrop();
@@ -1290,6 +1311,7 @@ function SelectionActionRow() {
       <button
         type="button"
         className={styles.capBtn}
+        disabled={disabled}
         title={t.selection.applyTransformTitle}
         onClick={() => {
           startSelectionPixelsTransform();
@@ -1298,10 +1320,11 @@ function SelectionActionRow() {
         {t.selection.applyTransform}
       </button>
       <span className={styles.capDivider} aria-hidden="true" />
-      <SelectionRefinePopover />
+      <SelectionRefinePopover disabled={disabled} />
       <button
         type="button"
         className={styles.capBtn}
+        disabled={disabled}
         aria-label={t.selection.invertLabel}
         title={t.selection.invertLabel}
         onClick={invertSelection}
@@ -1311,6 +1334,7 @@ function SelectionActionRow() {
       <button
         type="button"
         className={styles.capBtn}
+        disabled={disabled}
         aria-label={t.selection.clearLabel}
         title={t.selection.clearLabel}
         onClick={clearSelection}
@@ -1318,6 +1342,47 @@ function SelectionActionRow() {
         {t.selection.clear}
       </button>
     </div>
+  );
+}
+
+/** 被写体・人物選択（M26 段 4）の下部カプセル設定：組み合わせ 4 択＋［被写体を選択］＋［人物を選択］。 */
+function SelectSubjectGroup({ disabled }: { disabled: boolean }) {
+  const combineFromClick = (e: {
+    shiftKey: boolean;
+    altKey: boolean;
+  }): EditSelectionCombineDto | undefined => {
+    if (e.shiftKey && e.altKey) return 'intersect';
+    if (e.shiftKey) return 'add';
+    if (e.altKey) return 'subtract';
+    return undefined;
+  };
+  return (
+    <>
+      <SelectionCombineGroup />
+      <span className={styles.capDivider} aria-hidden="true" />
+      <button
+        type="button"
+        className={`${styles.capBtn} ${styles.capBtnPrimary}`}
+        data-ml-select-subject="true"
+        disabled={disabled}
+        onClick={(e) => {
+          void runMlSelect('vision.foreground/1', combineFromClick(e));
+        }}
+      >
+        {t.ml.selectSubjectBtn}
+      </button>
+      <button
+        type="button"
+        className={styles.capBtn}
+        data-ml-select-person="true"
+        disabled={disabled}
+        onClick={(e) => {
+          void runMlSelect('vision.person/1', combineFromClick(e));
+        }}
+      >
+        {t.ml.selectPersonBtn}
+      </button>
+    </>
   );
 }
 
@@ -2718,6 +2783,7 @@ export function ToolSettings() {
   const textEdit = useImageStore((s) => s.textEdit);
   const penCreateDraft = useImageStore((s) => s.penCreateDraft);
   const compare = useImageStore((s) => s.compare);
+  const mlBusy = useImageStore((s) => s.mlBusy !== null);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const selection = useImageStore((s) => s.selection);
@@ -2792,17 +2858,6 @@ export function ToolSettings() {
     penCreateActive,
   ]);
 
-  const shapeHint =
-    tool === 'selectRect'
-      ? t.selection.rectHint
-      : tool === 'selectEllipse'
-        ? t.selection.ellipseHint
-        : tool === 'selectLasso'
-          ? t.selection.lassoHint
-          : tool === 'selectPolygon'
-            ? t.selection.polygonHint
-            : null;
-
   const syncIfNonInput = (target: EventTarget | null, host: HTMLElement | null) => {
     if (target instanceof Element && target.closest('input, textarea, select') !== null) return;
     syncStageFocus(host);
@@ -2820,237 +2875,248 @@ export function ToolSettings() {
       }}
       onClickCapture={(e) => syncIfNonInput(e.target, e.currentTarget)}
     >
-      {showActionRow && <SelectionActionRow />}
+      {showActionRow && <SelectionActionRow disabled={mlBusy || compareHold} />}
       <div className={styles.capsuleRow}>
-        {wbPick ? (
-          <>
-            <FrameGroup />
-            <span className={styles.hint}>
-              {wbPick.inNodeSpace ? t.whiteBalance.pickingNodeInput : t.whiteBalance.picking}
-            </span>
-            <button
-              type="button"
-              className={styles.pill}
-              onClick={() => void cancelWhiteBalancePick()}
-            >
-              {t.whiteBalance.cancelPick}
-            </button>
-          </>
-        ) : maskPaintMode ? (
-          <>
-            <SelectBrushGroup />
-            <span className={styles.capDivider} aria-hidden="true" />
-            <MaskOverlayToneButton />
-            <button
-              type="button"
-              className={`${styles.pill} ${styles.pillPrimary}`}
-              onClick={() => stopMaskPaintMode()}
-            >
-              {t.selection.paintMaskDone}
-            </button>
-          </>
-        ) : freeTransform ? (
-          <>
-            <FreeTransformGroup />
-            {showOverlayToggle && (
-              <>
-                <span className={styles.capDivider} aria-hidden="true" />
-                <MaskOverlayToggle />
-              </>
-            )}
-          </>
-        ) : perspective ? (
-          <PerspectiveGroup />
-        ) : (
-          <>
-            {tool !== 'crop' && <FrameGroup />}
-            {tool === 'move' && <MoveGroup />}
-            {tool === 'crop' && <CropGroup />}
-            {tool === 'liquify' && <LiquifyGroup />}
+        <fieldset
+          className={styles.capsuleInlineFieldset}
+          disabled={mlBusy}
+          inert={mlBusy || undefined}
+          aria-disabled={mlBusy || undefined}
+        >
+          {wbPick ? (
+            <>
+              <FrameGroup />
+              <span className={styles.hint}>
+                {wbPick.inNodeSpace ? t.whiteBalance.pickingNodeInput : t.whiteBalance.picking}
+              </span>
+              <button
+                type="button"
+                className={styles.pill}
+                onClick={() => void cancelWhiteBalancePick()}
+              >
+                {t.whiteBalance.cancelPick}
+              </button>
+            </>
+          ) : maskPaintMode ? (
+            <>
+              <SelectBrushGroup />
+              <span className={styles.capDivider} aria-hidden="true" />
+              <MaskOverlayToneButton />
+              <button
+                type="button"
+                className={`${styles.pill} ${styles.pillPrimary}`}
+                onClick={() => stopMaskPaintMode()}
+              >
+                {t.selection.paintMaskDone}
+              </button>
+            </>
+          ) : freeTransform ? (
+            <>
+              <FreeTransformGroup />
+              {showOverlayToggle && (
+                <>
+                  <span className={styles.capDivider} aria-hidden="true" />
+                  <MaskOverlayToggle />
+                </>
+              )}
+            </>
+          ) : perspective ? (
+            <PerspectiveGroup />
+          ) : (
+            <>
+              {tool !== 'crop' && <FrameGroup />}
+              {tool === 'move' && <MoveGroup />}
+              {tool === 'crop' && <CropGroup />}
+              {tool === 'liquify' && <LiquifyGroup />}
 
-            {(tool === 'selectRect' ||
-              tool === 'selectEllipse' ||
-              tool === 'selectLasso' ||
-              tool === 'selectPolygon') && (
-              <>
-                <SelectionCombineGroup />
-                <label className={styles.switchLabel}>
-                  <Switch checked={selectionAntialias} onChange={tools.setSelectionAntialias} />
-                  {t.selection.antialias}
-                </label>
-                {shapeHint && <span className={styles.hint}>{shapeHint}</span>}
-              </>
-            )}
+              {(tool === 'selectRect' ||
+                tool === 'selectEllipse' ||
+                tool === 'selectLasso' ||
+                tool === 'selectPolygon') && (
+                <>
+                  <SelectionCombineGroup />
+                  <label className={styles.switchLabel}>
+                    <Switch checked={selectionAntialias} onChange={tools.setSelectionAntialias} />
+                    {t.selection.antialias}
+                  </label>
+                  <MlQuickPopover disabled={mlBusy || compareHold || multiFrame} />
+                </>
+              )}
 
-            {tool === 'selectWand' && (
-              <>
-                <SelectionCombineGroup />
-                <NumberField
-                  label={t.tolerance}
-                  value={indexed ? 0 : wandTolerance}
-                  min={0}
-                  max={255}
-                  disabled={indexed}
-                  onChange={tools.setWandTolerance}
-                />
-                <Segmented
-                  label={t.connectivity}
-                  value={wandConnectivity}
-                  options={[
-                    { value: 'four', label: t.four },
-                    { value: 'eight', label: t.eight },
-                  ]}
-                  onChange={tools.setWandConnectivity}
-                />
-                <label className={styles.switchLabel} title={t.contiguous}>
-                  <Switch
-                    checked={wandContiguous}
-                    aria-label={t.contiguous}
-                    onChange={tools.setWandContiguous}
-                  />
-                  {t.selection.contiguousShort}
-                </label>
-                {indexed && <span className={styles.hint}>{t.selection.wandIndexedHint}</span>}
-              </>
-            )}
+              {tool === 'selectSubject' && (
+                <SelectSubjectGroup disabled={mlBusy || compareHold || multiFrame} />
+              )}
 
-            {tool === 'selectColorRange' && (
-              <>
-                <SelectionCombineGroup />
-                {colorRangeColor ? (
-                  <span
-                    className={styles.colorChip}
-                    role="img"
-                    style={{
-                      backgroundColor: cssColor(
-                        [colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255],
-                        colorSpace,
-                      ),
-                    }}
-                    title={t.selection.baseColorLabel(
-                      toHex([colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255]),
-                    )}
-                    aria-label={t.selection.baseColorLabel(
-                      toHex([colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255]),
-                    )}
-                  />
-                ) : (
-                  <span className={styles.hint}>{t.selection.colorRangeHint}</span>
-                )}
-                <NumberField
-                  label={t.tolerance}
-                  value={colorRangeTolerance}
-                  min={0}
-                  max={255}
-                  onChange={(v) => {
-                    tools.setColorRangeTolerance(v);
-                    void updateColorRangeSliders(
-                      v,
-                      useToolStore.getState().colorRangeSoftness,
-                      true,
-                    );
-                  }}
-                  onSeal={() => {
-                    const st = useToolStore.getState();
-                    void updateColorRangeSliders(
-                      st.colorRangeTolerance,
-                      st.colorRangeSoftness,
-                      false,
-                    );
-                  }}
-                />
-                <NumberField
-                  label={t.selection.softness}
-                  value={colorRangeSoftness}
-                  min={0}
-                  max={255}
-                  onChange={(v) => {
-                    tools.setColorRangeSoftness(v);
-                    void updateColorRangeSliders(
-                      useToolStore.getState().colorRangeTolerance,
-                      v,
-                      true,
-                    );
-                  }}
-                  onSeal={() => {
-                    const st = useToolStore.getState();
-                    void updateColorRangeSliders(
-                      st.colorRangeTolerance,
-                      st.colorRangeSoftness,
-                      false,
-                    );
-                  }}
-                />
-              </>
-            )}
-
-            {tool === 'selectBrush' && <SelectBrushGroup />}
-
-            {tool === 'softBrush' && <SoftBrushGroup />}
-            {tool === 'pen' && <BrushGroup />}
-            {tool === 'eraser' && <EraserGroup indexed={indexed} />}
-            {tool === 'pen' && !indexed && (
-              <Segmented
-                label={t.blend}
-                value={blend}
-                options={[
-                  { value: 'over', label: t.blendOver },
-                  { value: 'replace', label: t.blendReplace },
-                ]}
-                onChange={tools.setBlend}
-              />
-            )}
-            {tool === 'gradient' && <GradientGroup />}
-            {(tool === 'spotHeal' || tool === 'healBrush') && <HealGroup tool={tool} />}
-            {tool === 'cloneStamp' && <CloneStampGroup />}
-            {(tool === 'smudge' || tool === 'blur' || tool === 'sharpen') && (
-              <TextureRetouchGroup tool={tool} />
-            )}
-            {(tool === 'dodge' || tool === 'burn') && <ToneRetouchGroup tool={tool} />}
-            {tool === 'sponge' && <SpongeGroup />}
-            {tool === 'text' && <TextGroup compareDisabled={compareHold} />}
-            {isShapeTool(tool) && <VectorShapeGroup tool={tool} compareDisabled={compareHold} />}
-            {tool === 'vectorPen' && <VectorPenGroup compareDisabled={compareHold} />}
-            {tool === 'fill' && (
-              <>
-                {!indexed && (
+              {tool === 'selectWand' && (
+                <>
+                  <SelectionCombineGroup />
                   <NumberField
                     label={t.tolerance}
-                    value={tolerance}
+                    value={indexed ? 0 : wandTolerance}
                     min={0}
                     max={255}
-                    onChange={tools.setTolerance}
+                    disabled={indexed}
+                    onChange={tools.setWandTolerance}
                   />
-                )}
+                  <Segmented
+                    label={t.connectivity}
+                    value={wandConnectivity}
+                    options={[
+                      { value: 'four', label: t.four },
+                      { value: 'eight', label: t.eight },
+                    ]}
+                    onChange={tools.setWandConnectivity}
+                  />
+                  <label className={styles.switchLabel} title={t.contiguous}>
+                    <Switch
+                      checked={wandContiguous}
+                      aria-label={t.contiguous}
+                      onChange={tools.setWandContiguous}
+                    />
+                    {t.selection.contiguousShort}
+                  </label>
+                  {indexed && <span className={styles.hint}>{t.selection.wandIndexedHint}</span>}
+                </>
+              )}
+
+              {tool === 'selectColorRange' && (
+                <>
+                  <SelectionCombineGroup />
+                  {colorRangeColor ? (
+                    <span
+                      className={styles.colorChip}
+                      role="img"
+                      style={{
+                        backgroundColor: cssColor(
+                          [colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255],
+                          colorSpace,
+                        ),
+                      }}
+                      title={t.selection.baseColorLabel(
+                        toHex([colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255]),
+                      )}
+                      aria-label={t.selection.baseColorLabel(
+                        toHex([colorRangeColor[0], colorRangeColor[1], colorRangeColor[2], 255]),
+                      )}
+                    />
+                  ) : (
+                    <span className={styles.hint}>{t.selection.colorRangeHint}</span>
+                  )}
+                  <NumberField
+                    label={t.tolerance}
+                    value={colorRangeTolerance}
+                    min={0}
+                    max={255}
+                    onChange={(v) => {
+                      tools.setColorRangeTolerance(v);
+                      void updateColorRangeSliders(
+                        v,
+                        useToolStore.getState().colorRangeSoftness,
+                        true,
+                      );
+                    }}
+                    onSeal={() => {
+                      const st = useToolStore.getState();
+                      void updateColorRangeSliders(
+                        st.colorRangeTolerance,
+                        st.colorRangeSoftness,
+                        false,
+                      );
+                    }}
+                  />
+                  <NumberField
+                    label={t.selection.softness}
+                    value={colorRangeSoftness}
+                    min={0}
+                    max={255}
+                    onChange={(v) => {
+                      tools.setColorRangeSoftness(v);
+                      void updateColorRangeSliders(
+                        useToolStore.getState().colorRangeTolerance,
+                        v,
+                        true,
+                      );
+                    }}
+                    onSeal={() => {
+                      const st = useToolStore.getState();
+                      void updateColorRangeSliders(
+                        st.colorRangeTolerance,
+                        st.colorRangeSoftness,
+                        false,
+                      );
+                    }}
+                  />
+                </>
+              )}
+
+              {tool === 'selectBrush' && <SelectBrushGroup />}
+
+              {tool === 'softBrush' && <SoftBrushGroup />}
+              {tool === 'pen' && <BrushGroup />}
+              {tool === 'eraser' && <EraserGroup indexed={indexed} />}
+              {tool === 'pen' && !indexed && (
                 <Segmented
-                  label={t.connectivity}
-                  value={connectivity}
+                  label={t.blend}
+                  value={blend}
                   options={[
-                    { value: 'four', label: t.four },
-                    { value: 'eight', label: t.eight },
+                    { value: 'over', label: t.blendOver },
+                    { value: 'replace', label: t.blendReplace },
                   ]}
-                  onChange={tools.setConnectivity}
+                  onChange={tools.setBlend}
                 />
-                <label className={styles.switchLabel}>
-                  <Switch checked={contiguous} onChange={tools.setContiguous} />
-                  {t.contiguous}
-                </label>
-              </>
-            )}
-            {(tool === 'pen' || tool === 'fill' || tool === 'eyedropper') && <ColorGroup />}
-            {tool === 'eyedropper' && <span className={styles.hint}>{t.eyedropperHint}</span>}
-            {tool === 'hand' && <span className={styles.hint}>{t.handHint}</span>}
-            {indexed && (tool === 'pen' || tool === 'fill') && (
-              <span className={styles.hint}>{t.indexedHint}</span>
-            )}
-            {showOverlayToggle && (
-              <>
-                <span className={styles.capDivider} aria-hidden="true" />
-                <MaskOverlayToggle />
-              </>
-            )}
-          </>
-        )}
+              )}
+              {tool === 'gradient' && <GradientGroup />}
+              {(tool === 'spotHeal' || tool === 'healBrush') && <HealGroup tool={tool} />}
+              {tool === 'cloneStamp' && <CloneStampGroup />}
+              {(tool === 'smudge' || tool === 'blur' || tool === 'sharpen') && (
+                <TextureRetouchGroup tool={tool} />
+              )}
+              {(tool === 'dodge' || tool === 'burn') && <ToneRetouchGroup tool={tool} />}
+              {tool === 'sponge' && <SpongeGroup />}
+              {tool === 'text' && <TextGroup compareDisabled={compareHold} />}
+              {isShapeTool(tool) && <VectorShapeGroup tool={tool} compareDisabled={compareHold} />}
+              {tool === 'vectorPen' && <VectorPenGroup compareDisabled={compareHold} />}
+              {tool === 'fill' && (
+                <>
+                  {!indexed && (
+                    <NumberField
+                      label={t.tolerance}
+                      value={tolerance}
+                      min={0}
+                      max={255}
+                      onChange={tools.setTolerance}
+                    />
+                  )}
+                  <Segmented
+                    label={t.connectivity}
+                    value={connectivity}
+                    options={[
+                      { value: 'four', label: t.four },
+                      { value: 'eight', label: t.eight },
+                    ]}
+                    onChange={tools.setConnectivity}
+                  />
+                  <label className={styles.switchLabel}>
+                    <Switch checked={contiguous} onChange={tools.setContiguous} />
+                    {t.contiguous}
+                  </label>
+                </>
+              )}
+              {(tool === 'pen' || tool === 'fill' || tool === 'eyedropper') && <ColorGroup />}
+              {tool === 'eyedropper' && <span className={styles.hint}>{t.eyedropperHint}</span>}
+              {tool === 'hand' && <span className={styles.hint}>{t.handHint}</span>}
+              {indexed && (tool === 'pen' || tool === 'fill') && (
+                <span className={styles.hint}>{t.indexedHint}</span>
+              )}
+              {showOverlayToggle && (
+                <>
+                  <span className={styles.capDivider} aria-hidden="true" />
+                  <MaskOverlayToggle />
+                </>
+              )}
+            </>
+          )}
+        </fieldset>
       </div>
     </div>
   );

@@ -37,6 +37,12 @@ impl EngineFactory for MacEngineFactory {
     fn horizon_detector(&self) -> Option<std::sync::Arc<dyn kura_core::edit::HorizonDetector>> {
         Some(std::sync::Arc::new(kura_mac::MacHorizonDetector))
     }
+
+    fn ml_mask_provider(&self) -> Option<std::sync::Arc<dyn kura_core::ml_worker::MlMaskProvider>> {
+        Some(std::sync::Arc::new(
+            kura_core::ml_worker::ProcessMlMaskProvider::own_exe(kura_mac::current_executable),
+        ))
+    }
 }
 
 #[cfg(test)]

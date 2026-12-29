@@ -109,6 +109,16 @@ export function layerMetaSummary(layer: EditLayerSummaryDto, doc: EditorDoc): st
       parts.push(`${Math.round(parsed.fontSize)}px`);
     }
   }
+  if (layer.hasMask && layer.mlMaskGenerator) {
+    const origin =
+      layer.mlMaskGenerator === 'vision.foreground/1'
+        ? t.ml.originForeground
+        : layer.mlMaskGenerator === 'vision.person/1'
+          ? t.ml.originPerson
+          : null;
+    if (origin) parts.push(origin);
+    if (layer.mlMaskStale) parts.push(t.ml.staleTag);
+  }
   return parts.join(' · ');
 }
 

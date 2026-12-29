@@ -116,6 +116,11 @@ pub struct RevertRecord {
     pub rebuilt: bool,
 }
 
+/// `#[serde(skip_serializing_if)]` 用の偽判定補助。
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// 版の記録（`item_versions.record` の JSON）。知らない項目は読み捨てる（新しい Kura が足した項目）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,6 +148,11 @@ pub struct VersionRecord {
     /// 読んだ値 `recipe::bound_json`）。版の文書は具体的な値だけを持ち、読んだ値はここに残す（ADR-190 (3)）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<serde_json::Value>,
+    /// 保存時に `image.blank` 下地へ `Primary` 入力・`working_color_space` から出力 `ImageMeta`
+    /// （Display P3 ICC・EXIF・DPI・同寸格子等）を補完して符号化した版か（M26 段 3。M22〜M25 既存 PSD 版との
+    /// `verify_version`/`Revert` 1 バイト後方互換維持用）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub output_meta_resolved: bool,
 }
 
 impl VersionRecord {
@@ -157,6 +167,7 @@ impl VersionRecord {
             warnings: Vec::new(),
             revert: None,
             batch: None,
+            output_meta_resolved: false,
         }
     }
 }

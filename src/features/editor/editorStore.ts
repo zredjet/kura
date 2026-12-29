@@ -253,6 +253,8 @@ export interface EditorState {
   layerImportWarnings: EditLayerImportWarningDto[];
   /** エディタからのレイヤー付き PSD 書き出し実行状態（M22 段 6）。 */
   psdExport: { running: boolean; path: string | null; cancelRequested?: boolean } | null;
+  /** 機械学習の選択・背景削除・マスク作り直しを実行中か（M26 段 4。競合操作抑止用）。 */
+  mlBusy: boolean;
 }
 
 const EMPTY_DOC: EditorDoc = { order: [], nodes: {}, outputs: [] };
@@ -284,6 +286,7 @@ function closedState(panel: EditorPanel, openId: number): EditorState {
     layersUnfolded: false,
     layerImportWarnings: [],
     psdExport: null,
+    mlBusy: false,
   };
 }
 
@@ -385,6 +388,14 @@ export interface EditorAdapterContext<Tag = unknown> {
   pushedCount(): number;
   /** アダプタ側の保留状態変化に合わせて `pendingSteps` を即時再同期する（`finishingRetouch` 遷移用）。 */
   syncPending(): void;
+  /** 機械学習の推論実行状態を核ストアへ同期する（保存・ショートカット・右パネルの競合抑止用。M26 段 4）。 */
+  setMlBusy(busy: boolean): void;
+  /** キュー外 IPC（`edit_ml_remove_background` / `edit_ml_regenerate_mask`）が返した確定ステップ結果を核ストア・アダプタへ一括反映する。 */
+  applyExternalResult(
+    result: EditStepResultDto,
+    viewport: EditViewportDto,
+    options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
+  ): void;
 }
 
 /** 種類ごとのアダプタの作り方。 */
@@ -452,11 +463,11 @@ export function originalFormatOf(
  */
 export function canSaveEditor(
   s: Pick<EditorState, 'phase' | 'save' | 'status' | 'pendingSteps' | 'doc' | 'item'> &
-    Partial<Pick<EditorState, 'originalFormat' | 'recipe'>>,
+    Partial<Pick<EditorState, 'originalFormat' | 'recipe' | 'mlBusy'>>,
 ): boolean {
   // レシピの見本はアイテムに保存しない（⌘S・保存はレシピを保存のシート）
   if (s.recipe) return false;
-  if (s.phase !== 'open' || s.save || !s.status) return false;
+  if (s.phase !== 'open' || s.save || !s.status || s.mlBusy) return false;
   if (s.status.dirty || s.pendingSteps) return true;
   const formats = formatsFor(s.item);
   if (!formats) return false;
@@ -670,6 +681,28 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
       const pending = pendingOf(rt);
       if (useEditorStore.getState().pendingSteps !== pending) {
         useEditorStore.setState({ pendingSteps: pending });
+      }
+    },
+    setMlBusy: (busy) => {
+      if (!live()) return;
+      if (useEditorStore.getState().mlBusy !== busy) {
+        useEditorStore.setState({ mlBusy: busy });
+      }
+    },
+    applyExternalResult: (result, viewport, options = {}) => {
+      const rt = live();
+      if (!rt) return;
+      const seq = rt.queue?.nextExternalSeq() ?? 0;
+      if (rt.queue && !rt.queue.busy) rt.queue.assumeSent(viewport);
+      if (options.selectCreated) {
+        rt.selectCreated = true;
+        rt.selectCreatedOp = options.selectCreatedOp ?? null;
+      }
+      applyResult(rt, result, seq, viewport, true, rt.queue?.pushedCount ?? null);
+      // 作成ノードが空だった場合に後続の通常ステップへ selectCreated が漏れないよう確実に消費する
+      if (options.selectCreated) {
+        rt.selectCreated = false;
+        rt.selectCreatedOp = null;
       }
     },
   };
@@ -990,7 +1023,7 @@ function queueSteps(
 /** 手を送る（開いていなければ false）。先にアダプタの片付け（切り抜きの途中なら、切り抜きをやめて仮の値を捨てる）。 */
 function pushSteps(steps: QueuedStep<unknown>[], options: StepSendOptions = {}): boolean {
   const rt = runtime;
-  if (!rt?.queue) return false;
+  if (!rt?.queue || useEditorStore.getState().mlBusy) return false;
   rt.adapter.beforeSteps?.();
   queueSteps(rt, steps, options);
   return true;
@@ -1002,7 +1035,7 @@ export function pushEditorSteps(
   options: { selectCreated?: boolean } = {},
 ): boolean {
   const rt = runtime;
-  if (!rt?.queue || steps.length === 0) return false;
+  if (!rt?.queue || steps.length === 0 || useEditorStore.getState().mlBusy) return false;
   return pushSteps(
     steps.map((step) => ({ step })),
     options,
@@ -1042,7 +1075,7 @@ export function applyEditorStatus(status: EditStatusDto, delta: EditDocDeltaDto 
  */
 export function editorUndo(): void {
   const rt = runtime;
-  if (!rt || rt.adapter.busy?.()) return;
+  if (!rt || useEditorStore.getState().mlBusy || rt.adapter.busy?.()) return;
   const step: EditStepDto = rt.adapter.unifiedHistory ? { type: 'unifiedUndo' } : { type: 'undo' };
   pushSteps([{ step }]);
 }
@@ -1050,7 +1083,7 @@ export function editorUndo(): void {
 /** やり直す（⇧⌘Z）。 */
 export function editorRedo(): void {
   const rt = runtime;
-  if (!rt || rt.adapter.busy?.()) return;
+  if (!rt || useEditorStore.getState().mlBusy || rt.adapter.busy?.()) return;
   const step: EditStepDto = rt.adapter.unifiedHistory ? { type: 'unifiedRedo' } : { type: 'redo' };
   pushSteps([{ step }]);
 }
@@ -1083,8 +1116,8 @@ export function setNodeEnabled(id: number, enabled: boolean): void {
 
 /** 操作を消す（背骨単位代表ノードを渡しプライベート枝ごと 1 手回収。選んでいたら次・前の単位を選ぶ）。 */
 export function removeNode(id: number): void {
-  const { doc, selected } = useEditorStore.getState();
-  if (!doc.order.includes(id)) return;
+  const { doc, selected, mlBusy } = useEditorStore.getState();
+  if (mlBusy || !doc.order.includes(id)) return;
   const units = parseBackboneUnits(doc);
   const unit = findUnitForNode(units, id);
   const targetId = unit?.repId ?? id;
@@ -1237,7 +1270,7 @@ export function setOutputFormat(format: FormatChoice): void {
 /** プリセットとして保存…（右パネルのプリセット下部。調整・効果を既定選択、出力形式はオフ。M19 段 7）。 */
 export function openSavePreset(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
   useEditorStore.setState({
     sheet: { kind: 'saveRecipe', closeAfter: null, presetDefaults: true },
   });
@@ -1247,14 +1280,14 @@ export function openSavePreset(): void {
 export function toggleEditorInfo(): void {
   const s = useEditorStore.getState();
   // レシピの見本は見本のアイテムの情報を出さない
-  if (s.recipe) return;
+  if (s.recipe || s.mlBusy) return;
   useEditorStore.setState({ panel: s.panel === 'info' ? 'ops' : 'info' });
 }
 
 /** 合成済み 1 枚画像として開き直す（未対応 PSD 要素バナーから。M22 段 6）。 */
 export function reopenFlattenedLayers(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || !s.item || s.sheet || s.recipe) return;
+  if (s.phase !== 'open' || !s.item || s.sheet || s.recipe || s.mlBusy) return;
   if (hasUnsavedChanges(s)) {
     useEditorStore.setState({ sheet: { kind: 'reopenFlattened' } });
     return;

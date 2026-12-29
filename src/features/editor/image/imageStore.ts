@@ -18,6 +18,7 @@ import { create } from 'zustand';
 import { ja } from '../../../i18n/ja';
 import { getAsset } from '../../../ipc/asset';
 import {
+  cancelMlEdit,
   compareViewEdit,
   type EditChainTargetDto,
   type EditColorSpaceDto,
@@ -34,6 +35,8 @@ import {
   type EditLayerTreeDto,
   type EditLiquifyEdgeDto,
   type EditMaskViewDto,
+  type EditMlGeneratorDto,
+  type EditMlRemoveBgTargetDto,
   type EditOutsideFillDto,
   type EditPaintTargetDto,
   type EditPerspectiveModeDto,
@@ -49,6 +52,9 @@ import {
   type EditWarpFilterDto,
   histogramEdit,
   maskViewEdit,
+  mlRegenerateMaskEdit,
+  mlRemoveBackgroundEdit,
+  mlSelectEdit,
   sampleEdit,
   selectionOpEdit,
 } from '../../../ipc/edit';
@@ -71,6 +77,7 @@ import {
   type EditorAdapterFactory,
   type EditorDoc,
   useEditorStore,
+  whenEditorSettled,
 } from '../editorStore';
 import { defaultParams, opName, opSpec, paramsOf } from '../opsCatalog';
 import { addSteps, commitStep } from '../paramSend';
@@ -609,6 +616,29 @@ export interface VectorPenHandleDraft {
   part: 'anchor' | 'handleIn' | 'handleOut';
 }
 
+/** 機械学習推論中の処理種別（M26 段 4）。 */
+export type MlBusyKind =
+  'selectForeground' | 'selectPerson' | 'removeBackground' | 'regenerateMask';
+
+/** 機械学習推論中の状態（進捗ピル表示・`Esc` 中止・競合操作抑止に使う。M26 段 4）。 */
+export interface MlBusyState {
+  kind: MlBusyKind;
+  seq: number;
+  session: string;
+  canceling: boolean;
+}
+
+/** キャンバス上の控えめな案内トースト（未検出・エラー等。L4 編集面・カプセル非重畳。M26 段 4）。 */
+export interface StageToastState {
+  id: number;
+  message: string;
+  tone: 'info' | 'warn';
+}
+
+/** 非破壊「背景を削除」の対象解決と無効理由（Rust `ml_remove_background` と 1:1 一致）。 */
+export type RemoveBackgroundDecision =
+  { ok: true; target: EditMlRemoveBgTargetDto; applied: boolean } | { ok: false; reason: string };
+
 /** レイヤー種別と状態に応じて案 L4 編集面で利用できるタブ一覧を返す（M25 段 5）。 */
 export function availableFloatingTabs(layer: EditLayerSummaryDto): FloatingEditorTab[] {
   if (layer.kind === 'text') {
@@ -725,6 +755,10 @@ export interface ImageEditorState {
   penHandleDraft: VectorPenHandleDraft | null;
   /** ベクターペン（`P`）で選択中のアンカー点（M25 段 6）。 */
   penSelection: VectorPenSelection | null;
+  /** 機械学習の選択・背景削除・マスク作り直し実行中状態（M26 段 4）。 */
+  mlBusy: MlBusyState | null;
+  /** キャンバス上の案内トースト（未検出・エラー等。L4・カプセル非重畳。M26 段 4）。 */
+  stageToast: StageToastState | null;
 }
 
 function initialState(pixelArt: boolean): ImageEditorState {
@@ -778,6 +812,8 @@ function initialState(pixelArt: boolean): ImageEditorState {
     penCreateDraft: null,
     penHandleDraft: null,
     penSelection: null,
+    mlBusy: null,
+    stageToast: null,
   };
 }
 
@@ -1189,6 +1225,14 @@ interface ImageRuntime {
   effectsQueuedDirect: boolean;
   /** L4 効果欄で未封印の `merge` があるか。 */
   effectsMergePending: boolean;
+  /** 機械学習推論の単調通し番号（遅延応答・再オープン後の旧応答破棄用。M26 段 4）。 */
+  mlSeq: number;
+  /** 利用者が明示キャンセルした ML 推論の通し番号。 */
+  mlCanceledSeq: number;
+  /** 現在実行中の ML 推論が紐づくセッション（閉鎖・切替時の `edit_cancel_ml` 用）。 */
+  activeMlSession: string | null;
+  /** ステージトーストの自動消去タイマー。 */
+  stageToastTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /** 未送信の待機プレビューを破棄し、予約済み旧ランナーを世代無効化する（C3・R2-M2）。 */
@@ -1425,6 +1469,10 @@ function createImageAdapter(
     effectsHasPreviewed: false,
     effectsQueuedDirect: false,
     effectsMergePending: false,
+    mlSeq: 0,
+    mlCanceledSeq: 0,
+    activeMlSession: null,
+    stageToastTimer: null,
   };
   current = img;
   // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で L4 編集面／確定マスク筆編集／覆い表示を確実に解除する
@@ -2384,6 +2432,7 @@ function createImageAdapter(
       return count;
     },
     busy: () =>
+      useImageStore.getState().mlBusy !== null ||
       controller.drawing ||
       useImageStore.getState().gradientDraft !== null ||
       img.activeRetouch !== null ||
@@ -2479,6 +2528,16 @@ function createImageAdapter(
       clearOutputHistTimer();
       clearNodeHistTimer();
       nodeHistInFlight = null;
+      if (img.stageToastTimer) {
+        clearTimeout(img.stageToastTimer);
+        img.stageToastTimer = null;
+      }
+      img.mlSeq++;
+      const activeMlSess = img.activeMlSession;
+      img.activeMlSession = null;
+      if (activeMlSess !== null) {
+        void cancelMlEdit(activeMlSess).catch(() => undefined);
+      }
       controller.dispose();
       if (current === img) current = null;
       if (!closing) return;
@@ -2509,7 +2568,14 @@ export const IMAGE_ADAPTER: EditorAdapterFactory<ImageStepTag> = {
 export function startCrop(): void {
   const img = opened();
   const s = useEditorStore.getState();
-  if (!img || s.phase !== 'open' || useImageStore.getState().crop) return;
+  if (
+    !img ||
+    s.phase !== 'open' ||
+    useImageStore.getState().crop ||
+    useImageStore.getState().mlBusy
+  ) {
+    return;
+  }
   if (useImageStore.getState().freeTransform) cancelFreeTransform();
   if (useImageStore.getState().perspective) cancelPerspective();
   if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
@@ -2671,6 +2737,7 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
 /** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形・進行中描画／グラデをやめる）。 */
 export function selectTool(tool: EditorTool): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   const multiFrame = isMultiFrameImage(s.view, es.source);
   const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
@@ -2831,6 +2898,7 @@ export function activatePaintFillGroup(cycle: boolean): void {
 export function activateHealGroup(cycle: boolean): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return;
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.brush.framesRetouchUnavailable);
     return;
@@ -2855,6 +2923,7 @@ export function activateHealGroup(cycle: boolean): void {
 export function activateVectorShapeTool(cycle: boolean): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return;
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.text.vectorFramesUnavailable);
     return;
@@ -2871,6 +2940,7 @@ export function activateVectorShapeTool(cycle: boolean): void {
 export function activateRetouchSubgroup(subgroup: 'texture' | 'tone', cycle: boolean): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return;
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.brush.framesRetouchUnavailable);
     return;
@@ -2900,6 +2970,7 @@ export function activateRetouchSubgroup(subgroup: 'texture' | 'tone', cycle: boo
 /** 左ツールレールの選択組を選ぶ（`cycle` が真なら組内の次の道具へ回す：⇧M・⇧L・⇧W）。 */
 export function activateSelectionToolGroup(group: SelectionToolGroup, cycle: boolean): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.selection.framesUnavailable);
@@ -2975,7 +3046,7 @@ function isPreviewSelectionOp(op: EditSelectionOpDto): boolean {
  */
 export async function runSelectionOp(op: EditSelectionOpDto): Promise<EditSelectionDto | null> {
   const img = opened();
-  if (!img) return null;
+  if (!img || useImageStore.getState().mlBusy !== null) return null;
   if (isMultiFrameImage(useImageStore.getState().view, useEditorStore.getState().source)) {
     return null;
   }
@@ -3269,6 +3340,7 @@ export function cancelSelectionRefine(): Promise<EditSelectionDto | null> {
 export function selectAllImage(): boolean {
   const es = useEditorStore.getState();
   if (es.phase !== 'open') return false;
+  if (useImageStore.getState().mlBusy !== null) return true;
   if (useImageStore.getState().textEdit !== null) {
     const input =
       typeof document !== 'undefined'
@@ -3292,7 +3364,7 @@ export function selectAllImage(): boolean {
 /** 選択範囲を反転する（⇧⌘I）。 */
 export function invertSelection(): void {
   const es = useEditorStore.getState();
-  if (es.phase !== 'open') return;
+  if (es.phase !== 'open' || useImageStore.getState().mlBusy !== null) return;
   if (isMultiFrameImage(useImageStore.getState().view, es.source)) return;
   useImageStore.setState({ selectionDraft: null });
   void runSelectionOp({ type: 'invert' });
@@ -3300,6 +3372,7 @@ export function invertSelection(): void {
 
 /** 選択範囲を解除する（⌘D・Esc）。 */
 export function clearSelection(): void {
+  if (useImageStore.getState().mlBusy !== null) return;
   useImageStore.setState({ selectionDraft: null, colorRangeLive: false });
   if (!useImageStore.getState().selection?.active) return;
   void runSelectionOp({ type: 'clear' });
@@ -3428,6 +3501,7 @@ export async function requestNodeMaskOverlay(repId: number): Promise<EditMaskVie
 /** 確定済みマスク付き操作のキャンバス覆い表示を切り替える（`［キャンバスに覆いを表示］`）。 */
 export function toggleNodeMaskOverlay(repId: number): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) return;
   if (s.nodeMaskOverlay?.node === repId) {
@@ -3456,6 +3530,7 @@ export function clearNodeMaskOverlay(): void {
 /** 確定済みマスクの筆編集モード（`［筆で直す］`）を開始する。自動でキャンバス覆い表示を ON にする。 */
 export function startMaskPaintMode(repId: number): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.selection.framesUnavailable);
@@ -3563,6 +3638,7 @@ export async function startCompare(
   source: ImageCompareState['source'] = 'pointer',
   explicitNode?: number,
 ): Promise<void> {
+  if (useImageStore.getState().mlBusy !== null) return;
   const img = opened();
   const session = img?.ctx.session();
   if (!img || !session) return;
@@ -3646,6 +3722,7 @@ export function stopCompare(): void {
 
 /** グレー点スポイトを切り替える。下流が逆写像不能なときは自動でノード入力の比較表示を開く。 */
 export function toggleWhiteBalancePick(nodeId: number): void {
+  if (useImageStore.getState().mlBusy !== null) return;
   const currentPick = useImageStore.getState().whiteBalancePick;
   if (currentPick?.node === nodeId) {
     cancelWhiteBalancePick();
@@ -3817,7 +3894,7 @@ function strokeSpec(
 /** 筆を描き始める（⇧ なら、最後に描いた筆の終わりからの直線）。 */
 export function strokeStart(p: Point, shift: boolean): boolean {
   const img = opened();
-  if (!img) return false;
+  if (!img || useImageStore.getState().mlBusy !== null) return false;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const tool = useToolStore.getState().tool === 'eraser' ? 'eraser' : 'pen';
@@ -3932,7 +4009,7 @@ export function strokeEnd(): void {
  */
 export function softStrokeStart(fixedPt: Point, shift: boolean): boolean {
   const img = opened();
-  if (!img) return false;
+  if (!img || useImageStore.getState().mlBusy !== null) return false;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const tools = useToolStore.getState();
@@ -4396,7 +4473,7 @@ function handleRetouchError(
 /** 修正ブラシ 5 種（7 UI 道具）のストリーミングドラッグを開始し、初回チャンク（`skipFirst: false`）を送る。 */
 export function retouchStreamStart(tool: StreamingRetouchTool, fixedPt: Point): boolean {
   const img = opened();
-  if (!img) return false;
+  if (!img || useImageStore.getState().mlBusy !== null) return false;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) {
@@ -4588,7 +4665,7 @@ export function cancelRetouchStream(): boolean {
 /** 修復ブラシ（スポット修復 `J`／修復ブラシ `⇧J`）の 60fps 赤マスク仮描画を開始する（非ストリーミング単一確定）。 */
 export function healStrokeStart(fixedPt: Point): boolean {
   const img = opened();
-  if (!img) return false;
+  if (!img || useImageStore.getState().mlBusy !== null) return false;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const tools = useToolStore.getState();
@@ -4663,7 +4740,7 @@ export function healStrokeMove(fixedPoints: readonly Point[]): void {
 /** グラデーションのドラッグ仮描画を始める（`startFixed` は `1/256 px` 固定小数点。M23 段 5）。 */
 export function gradientStart(startFixed: Point): boolean {
   const img = opened();
-  if (!img) return false;
+  if (!img || useImageStore.getState().mlBusy !== null) return false;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
@@ -4759,7 +4836,7 @@ export function cancelGradientDrag(): boolean {
 /** 塗りつぶす（仮描きしない。画像の外は何もしない）。 */
 export function fillAt(p: Point): void {
   const img = opened();
-  if (!img || !img.controller.contains(p)) return;
+  if (!img || useImageStore.getState().mlBusy !== null || !img.controller.contains(p)) return;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   const decision = resolvePaintTarget(s.view?.layers, es.doc, s.selectedLayerId);
@@ -4929,6 +5006,7 @@ function flushTransformPreview(img: ImageRuntime): void {
 export function selectLayer(id: number | null, options: { openAdjust?: boolean } = {}): void {
   const openAdjust = options.openAdjust ?? true;
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const prev = s.selectedLayerId;
   const nextIds = id !== null ? [id] : [];
   const sameMulti =
@@ -5052,6 +5130,7 @@ export function selectLayerWithModifiers(
   mods: { meta?: boolean; shift?: boolean },
 ): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   let nextPrimary: number | null = null;
   let nextIds: number[] | null = null;
@@ -5136,6 +5215,7 @@ export function selectLayerWithModifiers(
 /** 右パネルの `［レイヤー｜操作］` タブを切り替える（M22 段 6）。 */
 export function setImageRightTab(tab: ImageRightTab): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   if (tab === 'layers' && isMultiFrameImage(s.view, useEditorStore.getState().source)) return;
   if (s.rightTab === tab) return;
   if (tab === 'ops') {
@@ -5158,6 +5238,7 @@ export function toggleLayerGroupCollapsed(groupId: number): void {
 /** 案 L4 フローティング・ガラス編集面を開く（文字／図形／調整／効果／マスク対応。M25 段 5）。 */
 export function openFloatingEditor(layerId: number, tab: FloatingEditorTab): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) return;
   const layer = findLayer(s.view?.layers, layerId);
@@ -5224,6 +5305,7 @@ export function openFloatingEditor(layerId: number, tab: FloatingEditorTab): voi
 /** 案 L4 フローティング編集面の内部タブを切り替える（M25 段 5 多タブ対応）。 */
 export function setFloatingEditorTab(tab: FloatingEditorTab): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const cur = s.floatingEditor;
   if (!cur || cur.tab === tab) return;
   const layer = findLayer(s.view?.layers, cur.layerId);
@@ -5258,7 +5340,7 @@ export function setFloatingEditorTab(tab: FloatingEditorTab): void {
 /** 案 L4 フローティング・ガラス編集面を閉じ、連動するマスク筆編集・覆い表示・未確定文字プレビューも確実に終了する。 */
 export function closeFloatingEditor(): boolean {
   const s = useImageStore.getState();
-  if (s.floatingEditor === null) return false;
+  if (s.floatingEditor === null || s.mlBusy !== null) return false;
   if (s.maskPaintMode) stopMaskPaintMode();
   if (s.nodeMaskOverlay) clearNodeMaskOverlay();
   if (s.textEdit === null) {
@@ -6798,6 +6880,7 @@ function buildLayerFreeTransformSession(
 
 /** 自由変形（`mode = 'free'`）またはワープ（`mode = 'warp'`）を現在の選択レイヤー／背景／背骨で開始する。 */
 export function startFreeTransform(mode: FreeTransformMode = 'free'): boolean {
+  if (useImageStore.getState().mlBusy !== null) return false;
   const cur = useImageStore.getState().freeTransform;
   if (cur && cur.target.kind === 'layer') {
     if (cur.mode === mode) return true;
@@ -7851,7 +7934,7 @@ export function startPerspective(explicitNodeId?: number): boolean {
   const es = useEditorStore.getState();
   const s = useImageStore.getState();
   const view = s.view;
-  if (!img || es.phase !== 'open' || !view) return false;
+  if (!img || es.phase !== 'open' || !view || s.mlBusy !== null) return false;
   if (isMultiFrameImage(view, es.source)) {
     notify(t.transform.perspectiveFramesUnavailable);
     return false;
@@ -8446,7 +8529,7 @@ function liquifyBlockMessage(reason: LiquifyTargetBlockReason): string {
 /** ゆがみ（Y）のストリーミングドラッグを開始し、初回チャンク（`skipFirst: false`）を送出する。 */
 export function liquifyStreamStart(fixedPt: Point): boolean {
   const img = opened();
-  if (!img) return false;
+  if (!img || useImageStore.getState().mlBusy !== null) return false;
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) {
@@ -9986,6 +10069,7 @@ export function removeLayerEffectsFromLayer(layerId: number): boolean {
 /** レイヤーパネル下部 `.addBar` の `［fx］` ボタン押下時のハンドラ（対象外種別は案内トースト表示）。 */
 export function openLayerEffectsForSelected(): void {
   const s = useImageStore.getState();
+  if (s.mlBusy !== null) return;
   const es = useEditorStore.getState();
   if (isMultiFrameImage(s.view, es.source)) return;
   const layer = findLayer(s.view?.layers, s.selectedLayerId);
@@ -9998,4 +10082,380 @@ export function openLayerEffectsForSelected(): void {
     return;
   }
   openFloatingEditor(layer.id, 'effects');
+}
+
+// ===== M26 機械学習：被写体・人物選択、非破壊「背景を削除」、マスク作り直し（段 4） =====
+
+let stageToastSeq = 0;
+const STAGE_TOAST_MS = 4500;
+
+/** キャンバス上の案内トーストを表示する（未検出・エラー等。L4・カプセル非重畳）。 */
+export function showStageToast(message: string, tone: 'info' | 'warn' = 'info'): void {
+  const img = live();
+  if (img?.stageToastTimer) {
+    clearTimeout(img.stageToastTimer);
+    img.stageToastTimer = null;
+  }
+  const id = ++stageToastSeq;
+  useImageStore.setState({ stageToast: { id, message, tone } });
+  if (img) {
+    img.stageToastTimer = setTimeout(() => {
+      img.stageToastTimer = null;
+      if (useImageStore.getState().stageToast?.id === id) {
+        useImageStore.setState({ stageToast: null });
+      }
+    }, STAGE_TOAST_MS);
+  }
+}
+
+/** キャンバス上の案内トーストを閉じる。 */
+export function dismissStageToast(): void {
+  const img = live();
+  if (img?.stageToastTimer) {
+    clearTimeout(img.stageToastTimer);
+    img.stageToastTimer = null;
+  }
+  if (useImageStore.getState().stageToast !== null) {
+    useImageStore.setState({ stageToast: null });
+  }
+}
+
+/** ルート入力がすでに透明 `image.blank` へ昇格済み（または PSD 透明土台）か。 */
+export function isBlankRootDocument(
+  layers: EditLayerTreeDto | null | undefined,
+  doc: EditorDoc,
+): boolean {
+  const root = layers?.rootInput;
+  if (!root || root.from !== 'node') return false;
+  return doc.nodes[root.id]?.op === 'image.blank';
+}
+
+/** ML マスク生成元の利用者向け日本語ラベル（該当外なら null）。 */
+export function mlMaskOriginLabel(generator: string | null | undefined): string | null {
+  if (generator === 'vision.foreground/1') return t.ml.originForeground;
+  if (generator === 'vision.person/1') return t.ml.originPerson;
+  return null;
+}
+
+/** 非破壊「背景を削除」の実行対象と無効理由を Rust `ml_remove_background` と 1:1 で判定する。 */
+export function resolveRemoveBackgroundTarget(args: {
+  open: boolean;
+  mlBusy: boolean;
+  compareHold: boolean;
+  multiFrame: boolean;
+  layers: EditLayerTreeDto | null | undefined;
+  doc: EditorDoc;
+  selectedLayer: EditLayerSummaryDto | null;
+}): RemoveBackgroundDecision {
+  const r = t.ml.disabledReasons;
+  if (!args.open) return { ok: false, reason: r.notOpen };
+  if (args.mlBusy) return { ok: false, reason: r.busy };
+  if (args.compareHold) return { ok: false, reason: r.compare };
+  if (args.multiFrame) return { ok: false, reason: r.multiFrame };
+  const layer = args.selectedLayer;
+  if (!layer) {
+    if (isBlankRootDocument(args.layers, args.doc)) {
+      return { ok: false, reason: r.blankRoot };
+    }
+    return { ok: true, target: { type: 'background' }, applied: false };
+  }
+  if (args.layers && isEffectivelyLocked(args.layers, layer)) {
+    return { ok: false, reason: r.locked };
+  }
+  if (layer.locked) return { ok: false, reason: r.locked };
+  if (args.doc.nodes[layer.id]?.meta?.role === 'selectionTransform') {
+    return { ok: false, reason: r.selectionTransform };
+  }
+  if (layer.kind === 'adjustment') return { ok: false, reason: r.adjustment };
+  if (layer.kind === 'passThroughGroup') return { ok: false, reason: r.passThroughGroup };
+  if (layer.kind === 'text') return { ok: false, reason: r.text };
+  if (layer.kind === 'shape') return { ok: false, reason: r.shape };
+  const applied = Boolean(layer.hasMask && layer.mlMaskGenerator === 'vision.foreground/1');
+  return { ok: true, target: { type: 'layer', node: layer.id }, applied };
+}
+
+/** 現在のエディタ状態から非破壊「背景を削除」の対象可否を解決する。 */
+export function resolveCurrentRemoveBackgroundTarget(): RemoveBackgroundDecision {
+  const es = useEditorStore.getState();
+  const s = useImageStore.getState();
+  const layers = s.view?.layers;
+  const selectedLayer = findLayer(layers, s.selectedLayerId);
+  return resolveRemoveBackgroundTarget({
+    open: es.phase === 'open',
+    mlBusy: s.mlBusy !== null || es.mlBusy,
+    compareHold: s.compare !== null && s.compare.source !== 'wbPick',
+    multiFrame: isMultiFrameImage(s.view, es.source),
+    layers,
+    doc: es.doc,
+    selectedLayer,
+  });
+}
+
+/** ML 推論開始前の未確定ドラフト確定・仮プレビュー掃除（失敗・競合時は false）。 */
+function prepareForMlOperation(img: ImageRuntime): boolean {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return false;
+  if (s.compare !== null && s.compare.source !== 'wbPick') return false;
+  if (img.finishingRetouch !== null) return false;
+  if (s.textEdit !== null && !commitTextEdit()) return false;
+  if (s.penCreateDraft !== null) commitPenCreateDraft();
+  if (s.crop) cancelCrop();
+  if (s.freeTransform) cancelFreeTransform();
+  if (s.perspective) cancelPerspective();
+  if (s.whiteBalancePick) cancelWhiteBalancePick();
+  if (s.maskPaintMode) stopMaskPaintMode();
+  if (s.selectionDraft) useImageStore.setState({ selectionDraft: null });
+  if (s.textDragBox) useImageStore.setState({ textDragBox: null });
+  if (s.shapeCreateDraft) useImageStore.setState({ shapeCreateDraft: null });
+  if (s.shapeHandleDraft) cancelShapeHandleDrag();
+  if (s.penHandleDraft) cancelPenHandleDrag();
+  strokeCancel();
+  cancelGradientDrag();
+  cancelRetouchStream();
+  cancelLiquifyStream();
+  cancelLayerTransformDrag();
+  sealLayerTransform();
+  cancelLayerBlend();
+  sealLayerBlend();
+  cancelLayerTextPreview();
+  sealLayerText();
+  cancelLayerShapePreview();
+  sealLayerShape();
+  cancelLayerEffectsPreview();
+  sealLayerEffects();
+  if (s.selection?.provisional || s.colorRangeLive) {
+    if (s.colorRangeLive) useImageStore.setState({ colorRangeLive: false });
+    void cancelSelectionRefine();
+  }
+  dismissStageToast();
+  return true;
+}
+
+function beginMl(img: ImageRuntime, kind: MlBusyKind, session: string): number {
+  const seq = ++img.mlSeq;
+  img.activeMlSession = session;
+  useImageStore.setState({ mlBusy: { kind, seq, session, canceling: false } });
+  img.ctx.setMlBusy(true);
+  return seq;
+}
+
+function endMl(img: ImageRuntime, seq: number): void {
+  if (img.mlSeq !== seq) return;
+  img.activeMlSession = null;
+  if (useImageStore.getState().mlBusy?.seq === seq) {
+    useImageStore.setState({ mlBusy: null });
+  }
+  img.ctx.setMlBusy(false);
+}
+
+/** 機械学習で被写体または人物を選択範囲として生成する（`edit_ml_select`）。 */
+export async function runMlSelect(
+  generator: EditMlGeneratorDto,
+  combineOverride?: EditSelectionCombineDto,
+): Promise<EditSelectionDto | null> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return null;
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return null;
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.selection.framesUnavailable);
+    return null;
+  }
+  if (!prepareForMlOperation(img)) return null;
+  const combine = combineOverride ?? useToolStore.getState().selectionCombine;
+  const kind: MlBusyKind = generator === 'vision.person/1' ? 'selectPerson' : 'selectForeground';
+  const seq = beginMl(img, kind, session);
+  try {
+    await whenEditorSettled();
+    if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return null;
+    return await enqueueSerial(
+      img,
+      async () => {
+        if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return null;
+        const vp = img.controller.viewport();
+        const res = await mlSelectEdit(session, generator, combine, vp);
+        if (live() !== img || img.mlSeq !== seq) return null;
+        if (res.type === 'applied') {
+          img.lastSelectionScale = vp.scale;
+          useImageStore.setState({ selection: res.selection, colorRangeLive: false });
+          return res.selection;
+        }
+        if (res.type === 'empty') {
+          const fallback = generator === 'vision.person/1' ? t.ml.emptyPerson : t.ml.emptySubject;
+          showStageToast(res.message || fallback, 'info');
+          return null;
+        }
+        if (res.type === 'canceled' || res.type === 'superseded') {
+          return null;
+        }
+        showStageToast(res.problem.message, 'warn');
+        return null;
+      },
+      true,
+    );
+  } catch (error) {
+    if (live() === img && img.mlSeq === seq) {
+      showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+    }
+    return null;
+  } finally {
+    endMl(img, seq);
+  }
+}
+
+/** 機械学習で背景を非破壊マスクとして 1 手で削除する（`edit_ml_remove_background`）。 */
+export async function runMlRemoveBackground(
+  explicitTarget?: EditMlRemoveBgTargetDto,
+): Promise<boolean> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return false;
+  const es = useEditorStore.getState();
+  const s = useImageStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return false;
+  const layers = s.view?.layers;
+  if (explicitTarget?.type === 'layer' && findLayer(layers, explicitTarget.node) === null) {
+    return false;
+  }
+  const decision = explicitTarget
+    ? resolveRemoveBackgroundTarget({
+        open: es.phase === 'open',
+        mlBusy: s.mlBusy !== null || es.mlBusy,
+        compareHold: s.compare !== null && s.compare.source !== 'wbPick',
+        multiFrame: isMultiFrameImage(s.view, es.source),
+        layers,
+        doc: es.doc,
+        selectedLayer:
+          explicitTarget.type === 'layer' ? findLayer(layers, explicitTarget.node) : null,
+      })
+    : resolveCurrentRemoveBackgroundTarget();
+  if (!decision.ok) {
+    showStageToast(decision.reason, 'warn');
+    return false;
+  }
+  const target = decision.target;
+  if (!prepareForMlOperation(img)) return false;
+  const seq = beginMl(img, 'removeBackground', session);
+  try {
+    await whenEditorSettled();
+    if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+    return await enqueueSerial(
+      img,
+      async () => {
+        if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+        const vp = img.controller.viewport();
+        const res = await mlRemoveBackgroundEdit(session, target, vp);
+        if (live() !== img || img.mlSeq !== seq) return false;
+        if (res.type === 'applied') {
+          if (target.type === 'layer') {
+            useImageStore.setState({
+              rightTab: 'layers',
+              selectedLayerId: target.node,
+              selectedLayerIds: [target.node],
+              backgroundSelected: false,
+            });
+            img.ctx.applyExternalResult(res.result, vp);
+          } else {
+            useImageStore.setState({ rightTab: 'layers' });
+            img.ctx.applyExternalResult(res.result, vp, { selectCreated: true });
+          }
+          return true;
+        }
+        if (res.type === 'empty') {
+          showStageToast(res.message || t.ml.emptySubject, 'info');
+          return false;
+        }
+        if (res.type === 'canceled' || res.type === 'superseded') {
+          return false;
+        }
+        showStageToast(res.problem.message, 'warn');
+        return false;
+      },
+      true,
+    );
+  } catch (error) {
+    if (live() === img && img.mlSeq === seq) {
+      showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+    }
+    return false;
+  } finally {
+    endMl(img, seq);
+  }
+}
+
+/** 上流変更で古くなった ML マスクを同じ生成器で 1 手で作り直す（`edit_ml_regenerate_mask`）。 */
+export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return false;
+  const es = useEditorStore.getState();
+  const s = useImageStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return false;
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.selection.framesUnavailable);
+    return false;
+  }
+  const layers = s.view?.layers;
+  const layer = findLayer(layers, layerId);
+  if (!layer || !layer.hasMask) return false;
+  if (layer.locked || (layers && isEffectivelyLocked(layers, layer))) {
+    showStageToast(t.ml.disabledReasons.locked, 'warn');
+    return false;
+  }
+  if (!prepareForMlOperation(img)) return false;
+  const seq = beginMl(img, 'regenerateMask', session);
+  try {
+    await whenEditorSettled();
+    if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+    return await enqueueSerial(
+      img,
+      async () => {
+        if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+        const vp = img.controller.viewport();
+        const res = await mlRegenerateMaskEdit(session, layerId, vp);
+        if (live() !== img || img.mlSeq !== seq) return false;
+        if (res.type === 'applied') {
+          img.ctx.applyExternalResult(res.result, vp);
+          return true;
+        }
+        if (res.type === 'empty') {
+          const fallback =
+            layer.mlMaskGenerator === 'vision.person/1' ? t.ml.emptyPerson : t.ml.emptySubject;
+          showStageToast(res.message || fallback, 'info');
+          return false;
+        }
+        if (res.type === 'canceled' || res.type === 'superseded') {
+          return false;
+        }
+        showStageToast(res.problem.message, 'warn');
+        return false;
+      },
+      true,
+    );
+  } catch (error) {
+    if (live() === img && img.mlSeq === seq) {
+      showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+    }
+    return false;
+  } finally {
+    endMl(img, seq);
+  }
+}
+
+/** 実行中の ML 推論を中止する（`［中止］` ボタン・`Esc` キー）。実行中でなければ false。 */
+export function cancelMlOperation(): boolean {
+  const busy = useImageStore.getState().mlBusy;
+  if (!busy) return false;
+  const img = live();
+  if (img) {
+    img.mlCanceledSeq = busy.seq;
+  }
+  if (!busy.canceling) {
+    useImageStore.setState({ mlBusy: { ...busy, canceling: true } });
+    void cancelMlEdit(busy.session).catch(() => undefined);
+  }
+  return true;
 }

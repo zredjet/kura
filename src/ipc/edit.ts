@@ -58,6 +58,10 @@ import {
   type EditMaskViewResultDto,
   type EditMeasureTargetDto,
   type EditMarkerDto,
+  type EditMlGeneratorDto,
+  type EditMlRemoveBgTargetDto,
+  type EditMlSelectOutcomeDto,
+  type EditMlStepOutcomeDto_Serialize,
   type EditNodeDto,
   type EditOpenedDto_Serialize,
   type EditOutsideFillDto,
@@ -183,6 +187,9 @@ export type {
   EditMaskViewResultDto,
   EditMeasureTargetDto,
   EditMarkerDto,
+  EditMlGeneratorDto,
+  EditMlRemoveBgTargetDto,
+  EditMlSelectOutcomeDto,
   EditNodeDto,
   EditOutsideFillDto,
   EditPaintTargetDto,
@@ -264,6 +271,8 @@ export type EditDto = Edit_Deserialize;
 export type EditOpenedDto = EditOpenedDto_Serialize;
 /** 手と表示の結果（Rust が返す形）。 */
 export type EditStepResultDto = EditStepResultDto_Serialize;
+/** ML 非破壊背景削除／マスク作り直しの結果（Rust が返す形。M26 段 3）。 */
+export type EditMlStepOutcomeDto = EditMlStepOutcomeDto_Serialize;
 /** 文書の差分（Rust が返す形）。 */
 export type EditDocDeltaDto = EditDocDeltaDto_Serialize;
 /** 保存を積んだ結果（Rust が返す形）。 */
@@ -334,6 +343,47 @@ export function selectionOpEdit(
   viewport: EditImageViewportDto,
 ): Promise<EditSelectionResultDto> {
   return unwrap(commands.editSelectionOp(session, op, viewport));
+}
+
+/**
+ * 機械学習で被写体・人物を選択範囲として生成する（M26 段 3。`EditSession` は変更しない）。
+ */
+export function mlSelectEdit(
+  session: string,
+  generator: EditMlGeneratorDto,
+  combine: EditSelectionCombineDto,
+  viewport: EditImageViewportDto,
+): Promise<EditMlSelectOutcomeDto> {
+  return unwrap(commands.editMlSelect(session, generator, combine, viewport));
+}
+
+/**
+ * 機械学習で背景を非破壊マスクとして 1 手で削除する（M26 段 3）。
+ */
+export function mlRemoveBackgroundEdit(
+  session: string,
+  target: EditMlRemoveBgTargetDto,
+  viewport: EditImageViewportDto,
+): Promise<EditMlStepOutcomeDto> {
+  return unwrap(commands.editMlRemoveBackground(session, target, viewport));
+}
+
+/**
+ * 上流変更で古くなった ML 由来マスクを同じ生成器で 1 手で作り直す（M26 段 3）。
+ */
+export function mlRegenerateMaskEdit(
+  session: string,
+  layer: number,
+  viewport: EditImageViewportDto,
+): Promise<EditMlStepOutcomeDto> {
+  return unwrap(commands.editMlRegenerateMask(session, layer, viewport));
+}
+
+/**
+ * 実行中の機械学習マスク生成を中止する（実行中でなければ false。M26 段 3）。
+ */
+export function cancelMlEdit(session: string): Promise<boolean> {
+  return unwrap(commands.editCancelMl(session));
 }
 
 /**

@@ -59,6 +59,11 @@ pub trait EngineFactory: Send + Sync {
     fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
         None
     }
+    /// 別プロセス働き手 `--kura-ml-worker` を駆動する ML マスク生成器（M26 段 3。`src-tauri` は `ProcessMlMaskProvider::own_exe`）。
+    /// 既定は `None`（OS 非依存テスト・既定ファクトリ用）。
+    fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
+        None
+    }
 }
 
 /// 水平線検出の提案結果（`image.rotate` の時計回り正の補正角［度］と信頼度 `0.0..=1.0`）。
@@ -126,6 +131,8 @@ pub struct EngineServices {
     closing: CancelFlag,
     /// 水平線検出器（ファクトリから遅延取得。M19 段 7）。
     horizon: OnceLock<Option<Arc<dyn HorizonDetector>>>,
+    /// ML マスク生成プロバイダ（ファクトリから遅延取得。M26 段 3）。
+    ml_provider: OnceLock<Option<Arc<dyn crate::ml_worker::MlMaskProvider>>>,
     /// テストの割り込み（保存の流れの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証の直し）。
     #[cfg(test)]
     hook: Mutex<Option<crate::edit::save::Hook>>,
@@ -185,6 +192,7 @@ impl EngineServices {
             lent: Mutex::new(BTreeMap::new()),
             closing: CancelFlag::default(),
             horizon: OnceLock::new(),
+            ml_provider: OnceLock::new(),
             #[cfg(test)]
             hook: Mutex::new(None),
         }
@@ -194,6 +202,13 @@ impl EngineServices {
     pub fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
         self.horizon
             .get_or_init(|| self.factory.horizon_detector())
+            .clone()
+    }
+
+    /// ML マスク生成プロバイダ（環境が提供していなければ `None`。M26 段 3）。
+    pub fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
+        self.ml_provider
+            .get_or_init(|| self.factory.ml_mask_provider())
             .clone()
     }
 
@@ -449,6 +464,8 @@ pub(crate) mod fake {
         codecs: Option<Arc<Mutex<CodecSet>>>,
         /// 予算（None は 64 MiB）。
         budget: Option<u64>,
+        /// テスト用 ML マスクプロバイダ（M26 段 3）。
+        ml_provider: Option<Arc<dyn crate::ml_worker::MlMaskProvider>>,
     }
 
     impl FakeEngineFactory {
@@ -463,6 +480,15 @@ pub(crate) mod fake {
         /// 予算を `bytes` にする（既定は 64 MiB。長い ogg の保存など）。
         pub fn with_budget(mut self, bytes: u64) -> Self {
             self.budget = Some(bytes);
+            self
+        }
+
+        /// テスト用 ML マスクプロバイダを注入する（M26 段 3）。
+        pub fn with_ml_provider(
+            mut self,
+            provider: Arc<dyn crate::ml_worker::MlMaskProvider>,
+        ) -> Self {
+            self.ml_provider = Some(provider);
             self
         }
 
@@ -498,6 +524,10 @@ pub(crate) mod fake {
                 Some(set) => set.lock().unwrap().clone(),
                 None => CodecSet::pinned(),
             }
+        }
+
+        fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
+            self.ml_provider.clone()
         }
     }
 }

@@ -1053,6 +1053,8 @@ describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー
       send: vi.fn(() => true),
       pushedCount: () => 0,
       syncPending: vi.fn(),
+      setMlBusy: vi.fn(),
+      applyExternalResult: vi.fn(),
     };
     const item = makeItem(99);
     const adapter = IMAGE_ADAPTER.create(item, fakeCtx);

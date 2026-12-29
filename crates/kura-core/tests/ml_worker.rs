@@ -1,0 +1,540 @@
+//! 別プロセス ML 働き手（`--kura-ml-worker`）の実サブプロセス結合テスト（M26 段 2・E91）。
+//!
+//! Linux CI・macOS 共通で `kura-ml-worker` バイナリを実起動し、正常推論（前景・人物リサイズ）・
+//! 未検出・同時実行 1 本 `Busy` 拒否・実行中 `SIGKILL` 中止・タイムアウト・異常終了・破損応答・
+//! ビルド印不一致・`AllocMeter` 超過・`staging/ml-*` 掃除および `edit::ml_assets` 連携を検証する。
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use kura_core::edit::ml_assets::{self, NewMlAsset};
+use kura_core::library::{Library, check_files, clean_staging, ledger};
+use kura_core::ml_worker::{
+    MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
+    ProcessMlMaskProvider, WORKER_ARG, WorkerCommand,
+};
+use kura_engine::codec::CodecSet;
+use kura_engine::doc::DecodeOptions;
+use kura_engine::value::{PixelFormat, Value};
+use kura_engine::{Limits, Monitor, NoMonitor};
+
+fn worker_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_kura-ml-worker")
+}
+
+fn provider_with_args(args: &[&str]) -> ProcessMlMaskProvider {
+    ProcessMlMaskProvider::new(WorkerCommand::new(worker_bin(), args.iter().copied()))
+}
+
+/// 左半分暗・右半分明の乗算済み `Rgba8` テスト画像。
+fn half_bright_rgba(w: u32, h: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            let v = if x >= w / 2 { 220u8 } else { 20u8 };
+            buf[off] = v;
+            buf[off + 1] = v;
+            buf[off + 2] = v;
+            buf[off + 3] = 255;
+        }
+    }
+    buf
+}
+
+/// 途中で中止フラグを立てられるテスト用 `Monitor`。
+struct FlagMonitor {
+    canceled: Arc<AtomicBool>,
+}
+
+impl Monitor for FlagMonitor {
+    fn canceled(&self) -> bool {
+        self.canceled.load(Ordering::Acquire)
+    }
+
+    fn progress(&self, _done: u64, _total: u64) {}
+}
+
+/// E91: 前景等倍・人物半解像度リサイズ → 決定的 `Gray8` PNG 出力・2 回実行 1 バイト一致・
+/// 台帳登録＋掃除後 `staging/` 空＆`unreferenced == 0`。
+#[test]
+fn subprocess_foreground_and_person_produce_deterministic_gray8_png_and_clean_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::create(&dir.path().join("L")).unwrap();
+    let staging = lib.layout().staging_dir();
+    let provider = provider_with_args(&[WORKER_ARG]);
+    let (w, h) = (32u32, 24u32);
+    let rgba = half_bright_rgba(w, h);
+
+    for generator in [MlGenerator::Foreground, MlGenerator::Person] {
+        let make_req = || MlMaskRequest {
+            generator,
+            color_space: MlColorSpace::DisplayP3,
+            width: w,
+            height: h,
+            rgba_premultiplied: rgba.clone(),
+            staging_dir: staging.clone(),
+        };
+        let MlMaskOutcome::Generated(a) = provider.generate_mask(make_req(), &NoMonitor).unwrap()
+        else {
+            panic!("expected generated mask for {generator:?}");
+        };
+        let MlMaskOutcome::Generated(b) = provider.generate_mask(make_req(), &NoMonitor).unwrap()
+        else {
+            panic!("expected generated mask on 2nd run for {generator:?}");
+        };
+        // 決定的 png-kura-enc/1 による 1 バイト完全一致
+        assert_eq!(a.png_bytes, b.png_bytes);
+        assert_eq!((a.width, a.height), (w, h));
+        assert!(a.non_zero_pixels > 0);
+        assert_eq!(a.os_version, "test-os 1.0");
+        assert_eq!(a.compute_device, "synthetic-cpu");
+
+        // エンジン固定デコーダで Gray8 復号できること
+        let (val, _) = CodecSet::pinned()
+            .decode(
+                &mut std::io::Cursor::new(a.png_bytes.as_slice()),
+                "png",
+                &DecodeOptions::default(),
+                &Limits::default(),
+                &NoMonitor,
+            )
+            .unwrap();
+        let Value::Image(img) = val else {
+            panic!("image expected");
+        };
+        assert_eq!(img.px.format(), PixelFormat::Gray8);
+        assert_eq!((img.px.width(), img.px.height()), (w, h));
+
+        // 台帳登録 → 掃除で 0 件へ戻る
+        let hit = ml_assets::register_png(
+            &lib,
+            &a.png_bytes,
+            &NewMlAsset {
+                generator: generator.as_str(),
+                params_json: "{}",
+                input_digest: [0x33u8; 32],
+                input_key: [0x44u8; 32],
+                os_version: &a.os_version,
+                compute_device: &a.compute_device,
+            },
+        )
+        .unwrap();
+        drop(hit);
+    }
+
+    // staging/ 配下に ml-* 一時フォルダが残っていないこと
+    let leftover: Vec<_> = std::fs::read_dir(&staging)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "staging に残骸があります: {leftover:?}"
+    );
+
+    let rep = ml_assets::sweep_unreferenced(&lib).unwrap();
+    assert_eq!(rep.removed_rows, 2);
+    assert_eq!(lib.db().read(ledger::unreferenced).unwrap(), 0);
+    assert_eq!(
+        lib.db().read(ml_assets::unreferenced_asset_count).unwrap(),
+        0
+    );
+    assert_eq!(check_files(lib.db(), lib.layout()).unwrap(), (0, 0));
+}
+
+/// E91: 未検出（Empty）はエラーにならず、staging 残骸も残さない。
+#[test]
+fn subprocess_empty_returns_empty_and_leaves_no_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let provider = provider_with_args(&[WORKER_ARG, "--fault=empty"]);
+    let rgba = half_bright_rgba(16, 16);
+    let req = MlMaskRequest {
+        generator: MlGenerator::Foreground,
+        color_space: MlColorSpace::Srgb,
+        width: 16,
+        height: 16,
+        rgba_premultiplied: rgba,
+        staging_dir: staging.clone(),
+    };
+    let out = provider.generate_mask(req, &NoMonitor).unwrap();
+    assert_eq!(out, MlMaskOutcome::Empty);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+}
+
+/// E91: 同時実行 1 本上限（重複要求は `Busy` で即拒否）＋実行中キャンセル（`SIGKILL` 即終了・staging 掃除）。
+#[test]
+fn subprocess_concurrent_busy_and_cancel_sigkill_cleans_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let provider = Arc::new(provider_with_args(&[WORKER_ARG, "--fault=sleep"]));
+    let rgba = Arc::new(half_bright_rgba(16, 16));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+
+    let p1 = Arc::clone(&provider);
+    let r1 = Arc::clone(&rgba);
+    let s1 = staging.clone();
+    let f1 = Arc::clone(&cancel_flag);
+    let handle = std::thread::spawn(move || {
+        let req = MlMaskRequest {
+            generator: MlGenerator::Foreground,
+            color_space: MlColorSpace::Srgb,
+            width: 16,
+            height: 16,
+            rgba_premultiplied: (*r1).clone(),
+            staging_dir: s1,
+        };
+        p1.generate_mask(req, &FlagMonitor { canceled: f1 })
+    });
+
+    // 1 本目が起動して busy=true になるまで少し待つ
+    let wait_start = Instant::now();
+    while !provider.is_busy() && wait_start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(provider.is_busy(), "1 本目が実行中になるはず");
+
+    // 重複要求は即 Busy 拒否
+    let req2 = MlMaskRequest {
+        generator: MlGenerator::Person,
+        color_space: MlColorSpace::Srgb,
+        width: 16,
+        height: 16,
+        rgba_premultiplied: (*rgba).clone(),
+        staging_dir: staging.clone(),
+    };
+    let err2 = provider.generate_mask(req2, &NoMonitor).unwrap_err();
+    assert!(matches!(err2, MlWorkerError::Busy(_)), "{err2:?}");
+
+    // 1 本目を中止 → 15 秒待たずに即 SIGKILL されて Canceled を返す
+    let cancel_at = Instant::now();
+    cancel_flag.store(true, Ordering::Release);
+    let res1 = handle.join().unwrap();
+    assert!(matches!(res1, Err(MlWorkerError::Canceled)), "{res1:?}");
+    assert!(
+        cancel_at.elapsed() < Duration::from_secs(3),
+        "SIGKILL 中止が遅すぎます: {:?}",
+        cancel_at.elapsed()
+    );
+    assert!(!provider.is_busy());
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+}
+
+/// E91: タイムアウト・クラッシュ・破損応答・ビルド印不一致・`AllocMeter` 上限超過の異常系をすべて検証。
+#[test]
+fn subprocess_handles_timeout_crash_corrupt_foreign_and_alloc_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let rgba = half_bright_rgba(16, 16);
+    let make_req = || MlMaskRequest {
+        generator: MlGenerator::Foreground,
+        color_space: MlColorSpace::Srgb,
+        width: 16,
+        height: 16,
+        rgba_premultiplied: rgba.clone(),
+        staging_dir: staging.clone(),
+    };
+
+    // 1. タイムアウト（300ms 上限で 15 秒 sleep 子を SIGKILL）
+    let p_timeout = provider_with_args(&[WORKER_ARG, "--fault=sleep"])
+        .with_deadline(Duration::from_millis(300));
+    let started = Instant::now();
+    let err = p_timeout.generate_mask(make_req(), &NoMonitor).unwrap_err();
+    assert!(matches!(err, MlWorkerError::Timeout(_)), "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // 2. 子クラッシュ（abort）
+    let p_crash = provider_with_args(&[WORKER_ARG, "--fault=crash"]);
+    let err = p_crash.generate_mask(make_req(), &NoMonitor).unwrap_err();
+    assert!(matches!(err, MlWorkerError::Failed(_)), "{err:?}");
+
+    // 3. 破損応答
+    let p_corrupt = provider_with_args(&[WORKER_ARG, "--fault=corrupt"]);
+    let err = p_corrupt.generate_mask(make_req(), &NoMonitor).unwrap_err();
+    assert!(matches!(err, MlWorkerError::Failed(_)), "{err:?}");
+
+    // 4. ビルド印不一致（Unavailable）
+    let p_foreign = provider_with_args(&[WORKER_ARG, "--fault=wrong-stamp"]);
+    let err = p_foreign.generate_mask(make_req(), &NoMonitor).unwrap_err();
+    assert!(matches!(err, MlWorkerError::Unavailable(_)), "{err:?}");
+
+    // 5. AllocMeter 確保上限超過（MemoryLimit）
+    let p_oom = provider_with_args(&[WORKER_ARG, "--fault=alloc-bomb"]);
+    let err = p_oom.generate_mask(make_req(), &NoMonitor).unwrap_err();
+    assert!(matches!(err, MlWorkerError::MemoryLimit(_)), "{err:?}");
+
+    // 6. 実行ファイル不在（Unavailable）
+    let p_missing = ProcessMlMaskProvider::new(WorkerCommand::new(
+        "/nonexistent/kura-ml-worker",
+        [WORKER_ARG],
+    ));
+    let err = p_missing.generate_mask(make_req(), &NoMonitor).unwrap_err();
+    assert!(matches!(err, MlWorkerError::Unavailable(_)), "{err:?}");
+
+    // 全異常終了経路で staging/ 残骸 0 件
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+    // 7. 親強制終了を模した staging/ml-* 残骸が次回起動時の `library::integrity::clean_staging` で回収されること
+    let lib = Library::create(&dir.path().join("L2")).unwrap();
+    let orphan_dir = lib.layout().staging_dir().join("ml-99999-1");
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    std::fs::write(orphan_dir.join("input.raw"), b"leftover").unwrap();
+    let removed = clean_staging(lib.layout(), &[]).unwrap();
+    assert_eq!(removed, 1);
+    assert!(!orphan_dir.exists());
+}
+
+/// E94（M26 段 5）：連続異常注入耐久テスト（SIGKILL 中止・タイムアウト・クラッシュ・破損応答・
+/// ビルド印不一致・`AllocMeter` 超過・未検出・重複 `Busy` 拒否を連続反復しても
+/// ゾンビ／一時ファイル／台帳／busy 状態が一切汚れず、直後の正常推論が 1 バイト一致すること）
+/// および親強制終了模擬からの起動時回復検証。
+#[test]
+fn e94_worker_fault_endurance_and_parent_crash_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::create(&dir.path().join("L_ENDURANCE")).unwrap();
+    let staging = lib.layout().staging_dir();
+    let rgba = half_bright_rgba(24, 24);
+    let make_req = |generator: MlGenerator| MlMaskRequest {
+        generator,
+        color_space: MlColorSpace::Srgb,
+        width: 24,
+        height: 24,
+        rgba_premultiplied: rgba.clone(),
+        staging_dir: staging.clone(),
+    };
+
+    // 正常ベースラインを取得
+    let good = provider_with_args(&[WORKER_ARG]);
+    let MlMaskOutcome::Generated(baseline_fg) = good
+        .generate_mask(make_req(MlGenerator::Foreground), &NoMonitor)
+        .unwrap()
+    else {
+        panic!("expected baseline foreground mask");
+    };
+    let MlMaskOutcome::Generated(baseline_person) = good
+        .generate_mask(make_req(MlGenerator::Person), &NoMonitor)
+        .unwrap()
+    else {
+        panic!("expected baseline person mask");
+    };
+
+    // 3 ラウンド × 6 異常系（計 18 連続異常）を同一 staging 上で反復
+    let p_sleep_cancel = Arc::new(provider_with_args(&[WORKER_ARG, "--fault=sleep"]));
+    let p_timeout = provider_with_args(&[WORKER_ARG, "--fault=sleep"])
+        .with_deadline(Duration::from_millis(300));
+    let p_crash = provider_with_args(&[WORKER_ARG, "--fault=crash"]);
+    let p_corrupt = provider_with_args(&[WORKER_ARG, "--fault=corrupt"]);
+    let p_foreign = provider_with_args(&[WORKER_ARG, "--fault=wrong-stamp"]);
+    let p_oom = provider_with_args(&[WORKER_ARG, "--fault=alloc-bomb"]);
+    let p_empty = provider_with_args(&[WORKER_ARG, "--fault=empty"]);
+
+    for round in 0..3 {
+        // 1. 実行中 SIGKILL 中止 + 同時 Busy 拒否
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let p_bg = Arc::clone(&p_sleep_cancel);
+        let req_bg = make_req(MlGenerator::Foreground);
+        let f_bg = Arc::clone(&cancel_flag);
+        let handle =
+            std::thread::spawn(move || p_bg.generate_mask(req_bg, &FlagMonitor { canceled: f_bg }));
+        let wait_t = Instant::now();
+        while !p_sleep_cancel.is_busy() && wait_t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p_sleep_cancel.is_busy(), "round {round}: busy expected");
+        assert!(matches!(
+            p_sleep_cancel.generate_mask(make_req(MlGenerator::Person), &NoMonitor),
+            Err(MlWorkerError::Busy(_))
+        ));
+        cancel_flag.store(true, Ordering::Release);
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(MlWorkerError::Canceled)
+        ));
+        assert!(!p_sleep_cancel.is_busy());
+
+        // 2. タイムアウト・クラッシュ・破損・異スタンプ・AllocMeter・未検出
+        assert!(matches!(
+            p_timeout.generate_mask(make_req(MlGenerator::Foreground), &NoMonitor),
+            Err(MlWorkerError::Timeout(_))
+        ));
+        assert!(matches!(
+            p_crash.generate_mask(make_req(MlGenerator::Foreground), &NoMonitor),
+            Err(MlWorkerError::Failed(_))
+        ));
+        assert!(matches!(
+            p_corrupt.generate_mask(make_req(MlGenerator::Person), &NoMonitor),
+            Err(MlWorkerError::Failed(_))
+        ));
+        assert!(matches!(
+            p_foreign.generate_mask(make_req(MlGenerator::Foreground), &NoMonitor),
+            Err(MlWorkerError::Unavailable(_))
+        ));
+        assert!(matches!(
+            p_oom.generate_mask(make_req(MlGenerator::Foreground), &NoMonitor),
+            Err(MlWorkerError::MemoryLimit(_))
+        ));
+        assert_eq!(
+            p_empty
+                .generate_mask(make_req(MlGenerator::Person), &NoMonitor)
+                .unwrap(),
+            MlMaskOutcome::Empty
+        );
+
+        // 各ラウンド直後に staging/ 残骸が 0 件であること
+        assert_eq!(
+            std::fs::read_dir(&staging).unwrap().count(),
+            0,
+            "round {round} 後に staging 残骸あり"
+        );
+    }
+
+    // 18 連続異常の直後でも正常推論が 1 バイト完全一致すること
+    let MlMaskOutcome::Generated(after_fg) = good
+        .generate_mask(make_req(MlGenerator::Foreground), &NoMonitor)
+        .unwrap()
+    else {
+        panic!("expected foreground mask after fault endurance");
+    };
+    let MlMaskOutcome::Generated(after_person) = good
+        .generate_mask(make_req(MlGenerator::Person), &NoMonitor)
+        .unwrap()
+    else {
+        panic!("expected person mask after fault endurance");
+    };
+    assert_eq!(after_fg.png_bytes, baseline_fg.png_bytes);
+    assert_eq!(after_person.png_bytes, baseline_person.png_bytes);
+
+    // 親プロセス強制終了模擬：複数 staging/ml-* 残骸＋未参照 edit_ml_assets 行を残す
+    for i in 1..=3 {
+        let orphan = staging.join(format!("ml-88888-{i}"));
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("input.raw"), vec![0xAAu8; 64]).unwrap();
+        std::fs::write(orphan.join("output.png"), b"partial").unwrap();
+    }
+    let pin1 = ml_assets::register_png(
+        &lib,
+        &baseline_fg.png_bytes,
+        &NewMlAsset {
+            generator: MlGenerator::Foreground.as_str(),
+            params_json: "{}",
+            input_digest: [0x11; 32],
+            input_key: [0x21; 32],
+            os_version: &baseline_fg.os_version,
+            compute_device: &baseline_fg.compute_device,
+        },
+    )
+    .unwrap();
+    let pin2 = ml_assets::register_png(
+        &lib,
+        &baseline_person.png_bytes,
+        &NewMlAsset {
+            generator: MlGenerator::Person.as_str(),
+            params_json: "{}",
+            input_digest: [0x12; 32],
+            input_key: [0x22; 32],
+            os_version: &baseline_person.os_version,
+            compute_device: &baseline_person.compute_device,
+        },
+    )
+    .unwrap();
+    // 親クラッシュでピン消滅・参照未登録のまま残った状態を再現
+    drop(pin1);
+    drop(pin2);
+    assert_eq!(
+        lib.db().read(ml_assets::unreferenced_asset_count).unwrap(),
+        2
+    );
+
+    // 再起動クリーンアップ：clean_staging + sweep_unreferenced で 0 残骸・完全整合へ回復
+    let removed_dirs = clean_staging(lib.layout(), &[]).unwrap();
+    assert_eq!(removed_dirs, 3);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+    let sweep = ml_assets::sweep_unreferenced(&lib).unwrap();
+    assert_eq!(sweep.removed_rows, 2);
+    assert_eq!(
+        lib.db().read(ml_assets::unreferenced_asset_count).unwrap(),
+        0
+    );
+    assert_eq!(lib.db().read(ledger::unreferenced).unwrap(), 0);
+    assert_eq!(check_files(lib.db(), lib.layout()).unwrap(), (0, 0));
+}
+
+/// E94（M26 段 5）：`ml_wire` 構造化ファズの常時 CI スモーク（全シード＋決定的擬似乱数変異 2,000 回）。
+#[test]
+fn e94_ml_wire_fuzz_smoke() {
+    use kura_core::ml_worker::fuzz::{fuzz_ml_wire, ml_wire_seeds};
+
+    let seeds = ml_wire_seeds();
+    assert!(!seeds.is_empty());
+    for seed in &seeds {
+        fuzz_ml_wire(seed);
+    }
+
+    // ハーメティック性検証：実在ファイル／書き込み可能パスを含む正当 RequestHead を経路 3 へ流しても
+    // ホスト FS へ一切読み書きしないこと（output.png が作られないこと）
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let real_in = dir.path().join("host_in.raw");
+        let real_out = dir.path().join("host_out.png");
+        std::fs::write(&real_in, [255u8; 4 * 4 * 4]).unwrap();
+        let req = kura_core::ml_worker::wire::RequestHead {
+            protocol: kura_core::ml_worker::wire::PROTOCOL_VERSION,
+            stamp: r#"{"protocol":1,"core":"0.3.0","engine":"0.3.0","profile":"fuzz"}"#.into(),
+            generator: "vision.foreground/1".into(),
+            params: serde_json::json!({}),
+            width: 4,
+            height: 4,
+            color_space: MlColorSpace::Srgb,
+            input_path: real_in.to_string_lossy().into_owned(),
+            output_path: real_out.to_string_lossy().into_owned(),
+            deadline_ms: 30_000,
+        };
+        let mut framed = vec![3u8];
+        kura_core::ml_worker::wire::write_request(&mut framed, &req).unwrap();
+        fuzz_ml_wire(&framed);
+        assert!(
+            !real_out.exists(),
+            "fuzz 経路 3 がホスト FS へ出力を書いています"
+        );
+    }
+
+    // 決定的 xorshift64* でシード変異および生バイト列を 2,000 回流して無パニック・不変条件を常時検査
+    let mut state: u64 = 0x51A7_E940_2026_1226;
+    let mut next_u64 = || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    for i in 0..2_000usize {
+        let mut buf = seeds[i % seeds.len()].clone();
+        let mut_ops = (next_u64() % 5) as usize + 1;
+        for _ in 0..mut_ops {
+            let op = next_u64() % 4;
+            match op {
+                0 if !buf.is_empty() => {
+                    let idx = (next_u64() as usize) % buf.len();
+                    buf[idx] ^= (next_u64() & 0xFF) as u8;
+                }
+                1 => {
+                    let byte = (next_u64() & 0xFF) as u8;
+                    buf.push(byte);
+                }
+                2 if buf.len() > 1 => {
+                    let new_len = ((next_u64() as usize) % buf.len()).max(1);
+                    buf.truncate(new_len);
+                }
+                _ => {
+                    let len = ((next_u64() as usize) % 96) + 1;
+                    buf.clear();
+                    for _ in 0..len {
+                        buf.push((next_u64() & 0xFF) as u8);
+                    }
+                }
+            }
+        }
+        fuzz_ml_wire(&buf);
+    }
+}

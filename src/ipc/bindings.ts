@@ -205,6 +205,14 @@ export const commands = {
 	editExportPsd: (session: string, path: string) => typedError<EditPsdExportedDto, AppError>(__TAURI_INVOKE("edit_export_psd", { session, path })),
 	/**  実行中のエディタ PSD 書き出しを中止する（M22 段 4）。 */
 	editCancelExportPsd: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_export_psd", { session })),
+	/**  静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3）。 */
+	editMlSelect: (session: string, generator: EditMlGeneratorDto, combine: EditSelectionCombineDto, viewport: EditImageViewportDto) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_select", { session, generator, combine, viewport })),
+	/**  背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。 */
+	editMlRemoveBackground: (session: string, target: EditMlRemoveBgTargetDto, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport })),
+	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。 */
+	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport })),
+	/**  実行中の ML 働き手推論を中止する（M26 段 3）。 */
+	editCancelMl: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_ml", { session })),
 	/**  アイテムの版の一覧（版の順。まだ保存していなければ空）。 */
 	editVersions: (itemId: number) => typedError<EditVersionDto[], AppError>(__TAURI_INVOKE("edit_versions", { itemId })),
 	/**  終わっていない保存のジョブ（古い順。エディタを閉じたあとのカプセル・開き直したエディタの保存のボタン。ADR-189）。 */
@@ -2015,6 +2023,10 @@ export type EditLayerSummaryDto = {
 	shapeOrigin?: [number, number] | null,
 	/**  枝に 1 つ以上の有効な下流変形が付いているか（M25 段 4）。 */
 	hasDownstreamTransform?: boolean,
+	/**  単一 ML 根を持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。M26 段 3）。 */
+	mlMaskGenerator?: string | null,
+	/**  単一 ML 根の由来 `input_key` と現入力が食い違っているか（M26 段 3）。 */
+	mlMaskStale?: boolean,
 };
 
 /**  レイヤーサムネイルの情報（M22 段 2。タイルは `/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。 */
@@ -2127,6 +2139,82 @@ export type EditMeasureTargetDto =
 "input" | 
 /**  外して聞く音（`auditionId`。外して聞いていなければ invalid）。 */
 "audition";
+
+/**  ML マスク生成器識別子（`edit_ml_select`。M26 段 3）。 */
+export type EditMlGeneratorDto = 
+/**  被写体マスク（Apple Vision `VNGenerateForegroundInstanceMaskRequest`）。 */
+"vision.foreground/1" | 
+/**  人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。 */
+"vision.person/1";
+
+/**  非破壊「背景を削除」（`edit_ml_remove_background`）の対象（M26 段 3）。 */
+export type EditMlRemoveBgTargetDto = 
+/**  キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。 */
+{ type: "background" } | 
+/**  指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。 */
+{ type: "layer"; 
+/**  対象レイヤーのノード ID。 */
+node: number };
+
+/**  `edit_ml_select` の戻り値（M26 段 3）。 */
+export type EditMlSelectOutcomeDto = 
+/**  マスクを適用して選択範囲を更新した。 */
+{ type: "applied"; 
+/**  更新後の画面選択要約。 */
+selection: EditSelectionDto } | 
+/**  被写体／人物が見つからなかった（文書・選択・台帳は無変更）。 */
+{ type: "empty"; 
+/**  利用者向けの日本語案内文。 */
+message: string } | 
+/**  利用者操作またはセッション閉鎖により中止した。 */
+{ type: "canceled" } | 
+/**  待機中に文書や選択範囲が変わったため未登録のまま破棄した。 */
+{ type: "superseded" } | 
+/**  検証・予算・働き手エラー。 */
+{ type: "failed"; 
+/**  エラー詳細。 */
+problem: EditProblemDto };
+
+/**  `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。 */
+export type EditMlStepOutcomeDto = EditMlStepOutcomeDto_Serialize | EditMlStepOutcomeDto_Deserialize;
+
+/**  `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。 */
+export type EditMlStepOutcomeDto_Deserialize = 
+/**  マスクを 1 手で適用し、最新の表示・文書差分を返した。 */
+({ type: "applied"; 
+/**  1 手適用後のステップ結果。 */
+result: EditStepResultDto_Deserialize }) & { message?: never; problem?: never } | 
+/**  被写体／人物が見つからなかった（文書・台帳は無変更）。 */
+({ type: "empty"; 
+/**  利用者向けの日本語案内文。 */
+message: string }) & { problem?: never; result?: never } | 
+/**  利用者操作またはセッション閉鎖により中止した。 */
+({ type: "canceled" }) & { message?: never; problem?: never; result?: never } | 
+/**  待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。 */
+({ type: "superseded" }) & { message?: never; problem?: never; result?: never } | 
+/**  検証・予算・働き手エラー。 */
+({ type: "failed"; 
+/**  エラー詳細。 */
+problem: EditProblemDto }) & { message?: never; result?: never };
+
+/**  `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。 */
+export type EditMlStepOutcomeDto_Serialize = 
+/**  マスクを 1 手で適用し、最新の表示・文書差分を返した。 */
+({ type: "applied"; 
+/**  1 手適用後のステップ結果。 */
+result: EditStepResultDto_Serialize }) & { message?: never; problem?: never } | 
+/**  被写体／人物が見つからなかった（文書・台帳は無変更）。 */
+({ type: "empty"; 
+/**  利用者向けの日本語案内文。 */
+message: string }) & { problem?: never; result?: never } | 
+/**  利用者操作またはセッション閉鎖により中止した。 */
+({ type: "canceled" }) & { message?: never; problem?: never; result?: never } | 
+/**  待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。 */
+({ type: "superseded" }) & { message?: never; problem?: never; result?: never } | 
+/**  検証・予算・働き手エラー。 */
+({ type: "failed"; 
+/**  エラー詳細。 */
+problem: EditProblemDto }) & { message?: never; result?: never };
 
 /**  ノードの要約。 */
 export type EditNodeDto = EditNodeDto_Serialize | EditNodeDto_Deserialize;

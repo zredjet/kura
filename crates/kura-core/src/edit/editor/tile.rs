@@ -11,14 +11,16 @@
 
 use std::sync::Arc;
 
+use kura_engine::doc::WorkingColorSpace;
 use kura_engine::geom::IRect;
+use kura_engine::imaging::color::standard_icc;
 use kura_engine::imaging::convert::for_each_rgba8_key;
 use kura_engine::imaging::pixels::down16;
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
 use kura_engine::{EngineError, NoMonitor, Value};
 
 use super::TILE;
-use super::view::{DisplayColorSpace, display_color_space};
+use super::view::{DisplayColorSpace, display_color_space_with_working};
 use crate::edit::EngineServices;
 
 /// タイルの中身の形。
@@ -165,15 +167,17 @@ fn tile_rect(w: u32, h: u32, tx: u32, ty: u32) -> Option<IRect> {
 }
 
 /// 表示の値から 1 タイルを RGBA8 または PNG（Display P3 のときは `iCCP` 埋め込み）へ符号化する共通本体。
+/// `working == Some(WorkingColorSpace::DisplayP3)` かつ `icc == None` の RGB 系出力（`image.blank` 根等）では
+/// `standard_icc(DisplayP3)` へフォールバックする（docs/editing.md §26.4）。
 fn serve_value(
     engine: &EngineServices,
     editor: &super::Editor,
     value: &kura_engine::render::region::PartialValue,
-    frame: u32,
-    tx: u32,
-    ty: u32,
+    working: Option<WorkingColorSpace>,
+    coord: (u32, u32, u32),
     format: TileFormat,
 ) -> Result<Vec<u8>, TileError> {
+    let (frame, tx, ty) = coord;
     let (w, h, rgba) = tile_rgba(value, frame, tx, ty)?;
     match format {
         TileFormat::Rgba => Ok(rgba),
@@ -183,11 +187,16 @@ fn serve_value(
                 .ok_or_else(|| TileError::Unavailable("実行の場がありません".into()))?;
             let codecs = editor.codecs();
             let icc_arc = value.image_meta().and_then(|m| m.icc.clone());
-            let tile_icc =
-                (display_color_space(value.format(), icc_arc.as_deref().map(Vec::as_slice))
-                    == DisplayColorSpace::DisplayP3)
-                    .then_some(icc_arc)
-                    .flatten();
+            let tile_icc = if display_color_space_with_working(
+                value.format(),
+                icc_arc.as_deref().map(Vec::as_slice),
+                working,
+            ) == DisplayColorSpace::DisplayP3
+            {
+                Some(icc_arc.unwrap_or_else(|| standard_icc(WorkingColorSpace::DisplayP3.into())))
+            } else {
+                None
+            };
             runtime
                 .preview(|_| -> Result<Vec<u8>, EngineError> {
                     let px = Raster::from_rows(w, h, PixelFormat::Rgba8, None, &rgba)?;
@@ -217,11 +226,16 @@ pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, 
     let editor = engine
         .editor_for(req.session)
         .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
-    let value = editor
-        .published_value(req.rev, req.level)
+    let (value, working) = editor
+        .published_value_with_wcs(req.rev, req.level)
         .ok_or_else(|| TileError::NotFound(format!("rev {}・段 {} の表示", req.rev, req.level)))?;
     serve_value(
-        engine, &editor, &value, req.frame, req.tx, req.ty, req.format,
+        engine,
+        &editor,
+        &value,
+        working,
+        (req.frame, req.tx, req.ty),
+        req.format,
     )
 }
 
@@ -233,8 +247,8 @@ pub fn serve_compare(
     let editor = engine
         .editor_for(req.session)
         .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
-    let value = editor
-        .published_compare_tile(req.key, req.level, req.frame, req.tx, req.ty)
+    let (value, working) = editor
+        .published_compare_tile_with_wcs(req.key, req.level, req.frame, req.tx, req.ty)
         .ok_or_else(|| {
             TileError::NotFound(format!(
                 "比較 {}・段 {}・タイル {},{} の表示",
@@ -242,7 +256,12 @@ pub fn serve_compare(
             ))
         })?;
     serve_value(
-        engine, &editor, &value, req.frame, req.tx, req.ty, req.format,
+        engine,
+        &editor,
+        &value,
+        working,
+        (req.frame, req.tx, req.ty),
+        req.format,
     )
 }
 

@@ -1022,6 +1022,7 @@ export function OpsPanel({
 }) {
   const doc = useEditorStore((s) => s.doc);
   const selected = useEditorStore((s) => s.selected);
+  const mlBusy = useEditorStore((s) => s.mlBusy);
   const units = useMemo(() => parseBackboneUnits(doc), [doc]);
   const hasSelection = findUnitForNode(units, selected) !== null;
   const hasOps = units.length > 0;
@@ -1033,39 +1034,67 @@ export function OpsPanel({
         <div className={styles.opsHead}>
           <h2 className={styles.panelTitle}>{t.opsTitle}</h2>
           {hasSelection && (
-            <button type="button" className={styles.collapseAll} onClick={() => selectNode(null)}>
+            <button
+              type="button"
+              className={styles.collapseAll}
+              disabled={mlBusy}
+              onClick={() => selectNode(null)}
+            >
               {t.collapseAll}
             </button>
           )}
         </div>
         <div className={styles.stackActions}>
-          <AddOpPopover
-            opBadge={addOpBadge}
-            hasActiveSelection={hasActiveSelection}
-            onAddWithSelection={onAddWithSelection}
-          />
-          {headerActions}
+          <fieldset
+            disabled={mlBusy}
+            inert={mlBusy || undefined}
+            className={styles.stackActionsFieldset}
+            aria-disabled={mlBusy || undefined}
+          >
+            <AddOpPopover
+              opBadge={addOpBadge}
+              hasActiveSelection={hasActiveSelection}
+              onAddWithSelection={onAddWithSelection}
+            />
+            {headerActions}
+          </fieldset>
         </div>
       </div>
 
       <div className={styles.opsScroll}>
-        <OpStack
-          units={units}
-          size={size}
-          time={time}
-          fields={fields}
-          colorSpace={colorSpace}
-          nodeBadge={nodeBadge}
-          nodeNote={nodeNote}
-          renderMaskThumb={renderMaskThumb}
-          renderMaskPane={renderMaskPane}
-          renderAdjustFooter={renderAdjustFooter}
-        />
+        <fieldset
+          disabled={mlBusy}
+          inert={mlBusy || undefined}
+          className={styles.lockedFieldset}
+          aria-disabled={mlBusy || undefined}
+        >
+          <OpStack
+            units={units}
+            size={size}
+            time={time}
+            fields={fields}
+            colorSpace={colorSpace}
+            nodeBadge={nodeBadge}
+            nodeNote={nodeNote}
+            renderMaskThumb={renderMaskThumb}
+            renderMaskPane={renderMaskPane}
+            renderAdjustFooter={renderAdjustFooter}
+          />
+        </fieldset>
         {hasOps && !hasSelection && <p className={styles.opsHint}>{t.opsHint}</p>}
         <Warnings extraWarnings={extraWarnings} />
       </div>
 
-      <div className={styles.opsBottom}>{output ?? <FormatOutputRow />}</div>
+      <div className={styles.opsBottom}>
+        <fieldset
+          disabled={mlBusy}
+          inert={mlBusy || undefined}
+          className={styles.lockedFieldset}
+          aria-disabled={mlBusy || undefined}
+        >
+          {output ?? <FormatOutputRow />}
+        </fieldset>
+      </div>
     </div>
   );
 }

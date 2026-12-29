@@ -145,6 +145,31 @@ unsafe extern "C" {
         err: *mut u8,
         err_cap: i64,
     ) -> i32;
+
+    fn kura_ml_mask_run(
+        kind: i32,
+        color_space: i32,
+        rgba: *const u8,
+        len: i64,
+        width: i64,
+        height: i64,
+        row_bytes: i64,
+        out_w: *mut u32,
+        out_h: *mut u32,
+        out_found: *mut i32,
+        status: *mut i32,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> *mut c_void;
+    fn kura_ml_mask_copy(
+        handle: *mut c_void,
+        buf: *mut u8,
+        len: i64,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> i32;
+    fn kura_ml_mask_close(handle: *mut c_void);
+    fn kura_ml_env_info(os_buf: *mut u8, os_cap: i64, dev_buf: *mut u8, dev_cap: i64) -> i32;
 }
 
 /// エラーの文言を受け取る領域の大きさ。
@@ -645,6 +670,122 @@ pub(crate) fn detect_horizon_rgba8(
     }
 }
 
+/// Swift の ML マスクハンドルを確実に 1 度だけ閉じる RAII ラッパー。
+struct SwiftMlMask(NonNull<c_void>);
+
+impl Drop for SwiftMlMask {
+    fn drop(&mut self) {
+        // SAFETY: `kura_ml_mask_run` が返した有効なハンドルを Drop で 1 度だけ閉じる。
+        unsafe { kura_ml_mask_close(self.0.as_ptr()) };
+    }
+}
+
+/// 乗算済み `Rgba8` から Apple Vision で前景（`kind = 1`）または人物（`kind = 2`）の
+/// `Gray8` マスク `(width, height, pixels)` を生成する。未検出・全 0 のときは `Ok(None)`。
+pub(crate) fn ml_segment_mask(
+    kind: i32,
+    color_space: i32,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Option<(u32, u32, Vec<u8>)>, BackendError> {
+    let w_i64 = i64::from(width);
+    let h_i64 = i64::from(height);
+    let stride = w_i64
+        .checked_mul(4)
+        .ok_or_else(|| BackendError::Invalid("行幅があふれました".into()))?;
+    let expected = stride
+        .checked_mul(h_i64)
+        .ok_or_else(|| BackendError::Invalid("画素数があふれました".into()))?;
+    let len = i64::try_from(rgba.len())
+        .map_err(|_| BackendError::Invalid("入力バッファ長が不正です".into()))?;
+    if len < expected || width == 0 || height == 0 {
+        return Err(BackendError::Invalid(
+            "ML マスク生成の入力バッファが不足しています".into(),
+        ));
+    }
+
+    let mut out_w = 0_u32;
+    let mut out_h = 0_u32;
+    let mut found = 0_i32;
+    let mut status = 0_i32;
+    let mut err = ErrBuf::new();
+    // SAFETY: rgba は len バイト読める（expected 以上）。出力 4 変数はスタック上の有効な領域、
+    // err は err.cap() バイト書ける。Swift は呼び出し中のみ読み書きし、成功かつ非空のときのみ
+    // `Unmanaged.passRetained` したハンドルを返す。
+    let ptr = unsafe {
+        kura_ml_mask_run(
+            kind,
+            color_space,
+            rgba.as_ptr(),
+            len,
+            w_i64,
+            h_i64,
+            stride,
+            &raw mut out_w,
+            &raw mut out_h,
+            &raw mut found,
+            &raw mut status,
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    let handle = NonNull::new(ptr).map(SwiftMlMask);
+    err.check(status)?;
+    if found == 0 {
+        return Ok(None);
+    }
+    let Some(handle) = handle else {
+        return Err(BackendError::Failed(
+            "ML マスクハンドルが返されませんでした".into(),
+        ));
+    };
+    let byte_len_u64 = u64::from(out_w).saturating_mul(u64::from(out_h));
+    let byte_len = usize::try_from(byte_len_u64)
+        .map_err(|_| BackendError::Limit("出力マスクサイズが扱えません".into()))?;
+    let byte_len_i64 = i64::try_from(byte_len)
+        .map_err(|_| BackendError::Limit("出力マスクサイズが扱えません".into()))?;
+    let mut pixels = kura_engine::codec::try_vec(byte_len, 0u8)
+        .map_err(|e| BackendError::Limit(format!("出力マスク領域を確保できません: {e}")))?;
+    let mut copy_err = ErrBuf::new();
+    // SAFETY: handle は生きている `MlMaskHandle`、`pixels` は `byte_len` バイト書き込み可能、
+    // `copy_err` は `copy_err.cap()` バイト書き込み可能。
+    let copy_status = unsafe {
+        kura_ml_mask_copy(
+            handle.0.as_ptr(),
+            pixels.as_mut_ptr(),
+            byte_len_i64,
+            copy_err.ptr(),
+            copy_err.cap(),
+        )
+    };
+    copy_err.check(copy_status)?;
+    drop(handle);
+    Ok(Some((out_w, out_h, pixels)))
+}
+
+/// ML 実行環境の `(os_version, compute_device)` を取得する。
+pub(crate) fn ml_env_info() -> (String, String) {
+    let mut os_buf = [0u8; 128];
+    let mut dev_buf = [0u8; 128];
+    // SAFETY: 両バッファは 128 バイト書き込み可能。Swift は NUL 終端 UTF-8 を書く。
+    let _ = unsafe {
+        kura_ml_env_info(
+            os_buf.as_mut_ptr(),
+            os_buf.len() as i64,
+            dev_buf.as_mut_ptr(),
+            dev_buf.len() as i64,
+        )
+    };
+    let os = CStr::from_bytes_until_nul(&os_buf)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "macOS".into());
+    let dev = CStr::from_bytes_until_nul(&dev_buf)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "Apple Vision".into());
+    (os, dev)
+}
+
 #[cfg(test)]
 mod tests {
     use kura_engine::codec::platform::CHANNEL_MASKS;
@@ -856,6 +997,24 @@ mod tests {
         h.copy(&mut out).unwrap();
         assert_eq!(&out[4..8], b"ftyp");
         drop(h);
+
+        // ML マスク生成（不正 kind・不正色空間・バッファ長不足を拒否しハンドルを漏らさない）
+        assert!(matches!(
+            ml_segment_mask(99, 0, &[0u8; 16], 2, 2),
+            Err(BackendError::Invalid(_))
+        ));
+        assert!(matches!(
+            ml_segment_mask(1, 9, &[0u8; 16], 2, 2),
+            Err(BackendError::Invalid(_))
+        ));
+        assert!(matches!(
+            ml_segment_mask(1, 0, &[0u8; 4], 2, 2),
+            Err(BackendError::Invalid(_))
+        ));
+        let (os_ver, dev) = ml_env_info();
+        assert!(os_ver.starts_with("macOS "), "{os_ver}");
+        assert_eq!(dev, "Apple Vision");
+
         assert_eq!(stats().0, live);
     }
 }

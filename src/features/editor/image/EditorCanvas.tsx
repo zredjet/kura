@@ -1,6 +1,7 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 
 import { CloseIcon } from '../../../components/icons/CloseIcon';
+import { InfoIcon } from '../../../components/icons/InfoIcon';
 import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
 import { ja } from '../../../i18n/ja';
@@ -27,6 +28,7 @@ import {
   buildDefaultShapeParams,
   cancelGradientDrag,
   cancelLiquifyStream,
+  cancelMlOperation,
   cancelPenCreateDraft,
   cancelRetouchStream,
   cancelShapeCreateDraft,
@@ -40,6 +42,7 @@ import {
   commitSelectionPolygon,
   commitSelectionRect,
   commitTextEdit,
+  dismissStageToast,
   draftShapeRect,
   editorController,
   fillAt,
@@ -264,6 +267,7 @@ export function EditorCanvas() {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const checkerRef = useRef<HTMLDivElement>(null);
+  const bannerStackRef = useRef<HTMLDivElement>(null);
   const openId = useEditorStore((s) => s.openId);
   const item = useEditorStore((s) => s.item);
   const ready = useImageStore((s) => s.ready);
@@ -274,6 +278,8 @@ export function EditorCanvas() {
   const retouchStreaming = useImageStore((s) => s.retouchStreaming);
   const liquifyStreaming = useImageStore((s) => s.liquifyStreaming);
   const compare = useImageStore((s) => s.compare);
+  const mlBusy = useImageStore((s) => s.mlBusy);
+  const stageToast = useImageStore((s) => s.stageToast);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const colorSpace = useImageStore((s) => s.view?.colorSpace ?? 'srgb');
@@ -326,6 +332,17 @@ export function EditorCanvas() {
   const [panning, setPanning] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [warningsExpanded, setWarningsExpanded] = useState(false);
+  const [narrowStage, setNarrowStage] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 1120 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => setNarrowStage(window.innerWidth <= 1120);
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
 
   const detachStreamBlur = () => {
     streamBlurCleanup.current?.();
@@ -527,6 +544,7 @@ export function EditorCanvas() {
     // macOS WebKit は <canvas> クリックで右パネルからフォーカスを戻さないため、⌫ 優先順位⑤用に舞台へ同期する
     hostRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
     const imgState = useImageStore.getState();
+    if (imgState.mlBusy !== null) return;
     const activeWbPick = imgState.whiteBalancePick;
     const activeMaskPaint = imgState.maskPaintMode;
     const activeCompare = imgState.compare;
@@ -1365,17 +1383,19 @@ export function EditorCanvas() {
     (maskPaintMode !== null ||
       (isBrushCursorTool(shown, effectiveEraserMode) &&
         (shown !== 'eraser' || canUseEraser(view, selectedLayerId))));
-  const cursor = panning
-    ? 'grabbing'
-    : temporary === 'hand' || (compare !== null && !wbPick)
-      ? 'hand'
-      : wbPick
-        ? 'eyedropper'
-        : brushRingActive
-          ? 'brush'
-          : maskPaintMode
-            ? 'selectBrush'
-            : shown;
+  const cursor = mlBusy
+    ? 'progress'
+    : panning
+      ? 'grabbing'
+      : temporary === 'hand' || (compare !== null && !wbPick)
+        ? 'hand'
+        : wbPick
+          ? 'eyedropper'
+          : brushRingActive
+            ? 'brush'
+            : maskPaintMode
+              ? 'selectBrush'
+              : shown;
 
   const bannerText = wbPick
     ? wbPick.inNodeSpace
@@ -1405,11 +1425,71 @@ export function EditorCanvas() {
     !isMultiFrameImage(view, source) &&
     findLayer(view?.layers, floatingEditor.layerId) !== null;
 
+  const topPlacedToast = stageToast !== null && narrowStage && floatingOpen;
   const hasAnyBanner =
+    mlBusy !== null ||
+    topPlacedToast ||
     bannerText !== null ||
     maskPaintMode !== null ||
     Boolean(psdExport?.running) ||
     layerImportWarnings.length > 0;
+
+  // 狭窓（≤ 1120px）で上部バナー／進捗ピル／トーストと L4 フローティング編集面が共存するとき、
+  // `--floating-top-dodge` で L4 の上端を押し下げて物理非衝突を保つ（.floatingEditor 子孫セレクタ 0 件）。
+  useLayoutEffect(() => {
+    const stage = hostRef.current?.closest<HTMLElement>('[data-editor-stage]');
+    const stack = bannerStackRef.current;
+    if (!stage) return;
+    if (!narrowStage || !floatingOpen || !hasAnyBanner || !stack) {
+      stage.style.removeProperty('--floating-top-dodge');
+      return;
+    }
+    const syncTopDodge = () => {
+      const sRect = stage.getBoundingClientRect();
+      const bRect = stack.getBoundingClientRect();
+      if (sRect.height <= 0 || bRect.height <= 0) {
+        stage.style.setProperty('--floating-top-dodge', '100px');
+        return;
+      }
+      const dodgeTop = Math.max(56, Math.ceil(bRect.bottom - sRect.top + 8));
+      stage.style.setProperty('--floating-top-dodge', `${dodgeTop}px`);
+    };
+    syncTopDodge();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncTopDodge) : null;
+    ro?.observe(stack);
+    ro?.observe(stage);
+    window.addEventListener('resize', syncTopDodge);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncTopDodge);
+      stage.style.removeProperty('--floating-top-dodge');
+    };
+  }, [narrowStage, floatingOpen, hasAnyBanner, mlBusy, stageToast, warningsExpanded]);
+
+  const toastCard = stageToast ? (
+    <div
+      className={styles.stageToast}
+      data-stage-toast="true"
+      data-tone={stageToast.tone}
+      data-placement={topPlacedToast ? 'top' : 'bottom'}
+      data-floating-open={floatingOpen ? 'true' : undefined}
+      role={stageToast.tone === 'warn' ? 'alert' : 'status'}
+      aria-live={stageToast.tone === 'warn' ? 'assertive' : 'polite'}
+    >
+      <span className={styles.stageToastIcon} aria-hidden="true">
+        {stageToast.tone === 'warn' ? <WarningIcon size={14} /> : <InfoIcon size={14} />}
+      </span>
+      <span className={styles.stageToastText}>{stageToast.message}</span>
+      <button
+        type="button"
+        className={styles.bannerCloseBtn}
+        aria-label={t.ml.dismissToast}
+        onClick={() => dismissStageToast()}
+      >
+        <CloseIcon size={12} strokeWidth={2.2} />
+      </button>
+    </div>
+  ) : null;
 
   return (
     <div ref={hostRef} className={styles.canvasHost} data-cursor={cursor}>
@@ -1423,6 +1503,7 @@ export function EditorCanvas() {
         data-drawing={drawing || retouchStreaming || liquifyStreaming || undefined}
         onPointerDown={onPointerDown}
         onDoubleClick={() => {
+          if (useImageStore.getState().mlBusy !== null) return;
           const curTool = useToolStore.getState().tool;
           if (
             curTool === 'selectPolygon' &&
@@ -1507,9 +1588,45 @@ export function EditorCanvas() {
       <RotateGuideOverlay />
       {hasAnyBanner && (
         <div
+          ref={bannerStackRef}
           className={styles.stageBannerStack}
           data-floating-open={floatingOpen ? 'true' : undefined}
         >
+          {mlBusy && (
+            <div
+              className={styles.progressPill}
+              data-ml-progress="true"
+              role="status"
+              aria-live="polite"
+            >
+              <svg
+                className={styles.mlSpinner}
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx={8} cy={8} r={5.5} opacity={0.24} />
+                <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" />
+              </svg>
+              <span className={styles.progressText}>{t.ml.running[mlBusy.kind]}</span>
+              <button
+                type="button"
+                className={styles.progressCancelBtn}
+                aria-label={t.ml.cancelLabel}
+                disabled={mlBusy.canceling}
+                onClick={() => cancelMlOperation()}
+              >
+                <span>{t.ml.cancelBtn}</span>
+                <span className={styles.capKbd} aria-hidden="true">
+                  {t.ml.cancelKey}
+                </span>
+              </button>
+            </div>
+          )}
+          {topPlacedToast && toastCard}
           {bannerText ? (
             <p className={styles.compareBanner} role="status">
               {bannerText}
@@ -1583,6 +1700,14 @@ export function EditorCanvas() {
               )}
             </div>
           )}
+        </div>
+      )}
+      {stageToast && !topPlacedToast && (
+        <div
+          className={styles.stageToastWrap}
+          data-floating-open={floatingOpen ? 'true' : undefined}
+        >
+          {toastCard}
         </div>
       )}
       {/* 自由変形・ワープのハンドル／制御格子オーバーレイ（M24 段 5） */}

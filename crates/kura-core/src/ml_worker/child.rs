@@ -1,0 +1,546 @@
+//! 別プロセス ML 働き手（子の側。OS 非依存）：
+//! 1. 要求ヘッダのビルド印・寸法・パスを検証し、`AllocMeter` 上限を設定する。
+//! 2. `inputPath` の厳密バイト長（`w * h * 4`）と非シンボリックリンクを確認して `Rgba8` を読む。
+//! 3. [`MlBackend`] で推論を実行した **直後に `input_buf` を明示 `drop()`** してピーク確保を抑える。
+//! 4. 必要なら凍結純整数双線形リサイズで厳密等倍 `Gray8` 化し、全画素 0 なら `Empty` を返す。
+//! 5. `CodecSet::pinned().encode_bytes`（`png-kura-enc/1`）で決定的に PNG 符号化し、
+//!    `create_new(true)`（POSIX `O_CREAT | O_EXCL`：シンボリックリンク非追従・`0600`）で `outputPath` へ書き出す。
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use kura_engine::NoMonitor;
+use kura_engine::codec::{CodecSet, try_vec};
+use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
+
+use super::resize::resize_gray8_bilinear;
+use super::wire::{
+    self, MAX_DIM, MAX_PIXELS, ReplyHead, ReplyStatus, RequestError, RequestHead, WireErrorCode,
+};
+use super::{MEMORY_LIMIT, MlBackend, MlBackendError, MlGenerator, alloc_limit_bytes};
+use crate::codec_ext::svg_worker::AllocMeter;
+
+/// 読んだ要求（失敗なら理由）を処理し、標準出力 `output` へ応答フレームを書き出す。
+pub fn serve_request(
+    backend: &dyn MlBackend,
+    stamp: &str,
+    request: Result<RequestHead, RequestError>,
+    meter: Option<&AllocMeter>,
+    metered: bool,
+    output: &mut dyn Write,
+) -> std::io::Result<()> {
+    let req = match request {
+        Ok(r) => r,
+        Err(RequestError::Foreign(msg)) => {
+            return wire::write_error(output, stamp, WireErrorCode::Foreign, msg);
+        }
+        Err(RequestError::Broken(msg)) => {
+            return wire::write_error(
+                output,
+                stamp,
+                WireErrorCode::Internal,
+                format!("ML 働き手への要求が壊れています: {msg}"),
+            );
+        }
+    };
+    if !metered {
+        return wire::write_error(
+            output,
+            stamp,
+            WireErrorCode::Internal,
+            "ML 働き手の確保器が確保を数えていません（上限なしでは実行しません）",
+        );
+    }
+
+    let started = Instant::now();
+    let meta = backend.env_meta();
+    match execute(backend, &req, meter) {
+        Ok(ExecOutcome::Generated { non_zero_pixels }) => wire::write_reply(
+            output,
+            &ReplyHead {
+                stamp: stamp.to_string(),
+                status: ReplyStatus::Ok,
+                width: req.width,
+                height: req.height,
+                non_zero_pixels,
+                os_version: meta.os_version,
+                compute_device: meta.compute_device,
+                elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                error_code: None,
+                message: None,
+            },
+        ),
+        Ok(ExecOutcome::Empty) => wire::write_reply(
+            output,
+            &ReplyHead {
+                stamp: stamp.to_string(),
+                status: ReplyStatus::Empty,
+                width: 0,
+                height: 0,
+                non_zero_pixels: 0,
+                os_version: meta.os_version,
+                compute_device: meta.compute_device,
+                elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                error_code: None,
+                message: None,
+            },
+        ),
+        Err((code, msg)) => {
+            let (code, msg) = if meter.is_some_and(|m| m.refused() > 0) {
+                (WireErrorCode::MemoryLimit, MEMORY_LIMIT.to_string())
+            } else {
+                (code, msg)
+            };
+            wire::write_error(output, stamp, code, msg)
+        }
+    }
+}
+
+/// バイトストリーム対（テスト用：インプロセス往復検証向け）で 1 要求を処理する。
+pub fn serve_with(
+    backend: &dyn MlBackend,
+    stamp: &str,
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+) -> std::io::Result<()> {
+    let req = wire::read_request(input, stamp);
+    serve_request(backend, stamp, req, None, true, output)
+}
+
+enum ExecOutcome {
+    Generated { non_zero_pixels: u64 },
+    Empty,
+}
+
+fn execute(
+    backend: &dyn MlBackend,
+    req: &RequestHead,
+    meter: Option<&AllocMeter>,
+) -> Result<ExecOutcome, (WireErrorCode, String)> {
+    let generator = MlGenerator::parse(&req.generator).ok_or_else(|| {
+        (
+            WireErrorCode::Unsupported,
+            format!("未対応の ML 生成器です: {}", req.generator),
+        )
+    })?;
+    if !req.params.is_object() {
+        return Err((
+            WireErrorCode::Invalid,
+            "ML パラメータは JSON オブジェクトである必要があります".into(),
+        ));
+    }
+    if req.width == 0 || req.height == 0 || req.width > MAX_DIM || req.height > MAX_DIM {
+        return Err((
+            WireErrorCode::Invalid,
+            format!("画像寸法 {}×{} が対応範囲外です", req.width, req.height),
+        ));
+    }
+    let pixels = u64::from(req.width).saturating_mul(u64::from(req.height));
+    if pixels > MAX_PIXELS {
+        return Err((
+            WireErrorCode::Limit,
+            format!("画像画素数 {pixels} が上限（{MAX_PIXELS}）を超えています"),
+        ));
+    }
+    let expected_input_bytes = pixels.saturating_mul(4);
+    let expected_input_len = usize::try_from(expected_input_bytes).map_err(|_| {
+        (
+            WireErrorCode::Limit,
+            "入力画素バッファの大きさが扱えません".into(),
+        )
+    })?;
+
+    let input_path = Path::new(&req.input_path);
+    let output_path = Path::new(&req.output_path);
+    if !input_path.is_absolute() || !output_path.is_absolute() {
+        return Err((
+            WireErrorCode::Invalid,
+            "入出力パスは絶対パスである必要があります".into(),
+        ));
+    }
+    validate_input_path(input_path, expected_input_bytes)?;
+    validate_output_parent(output_path)?;
+
+    // 入力読込の前に AllocMeter 上限を `max(input_bytes + w*h, w*h*3) + 64 MiB` へ引き上げる
+    if let Some(m) = meter {
+        m.set_limit(
+            m.used()
+                .saturating_add(alloc_limit_bytes(req.width, req.height)),
+        );
+    }
+
+    // 入力 Rgba8 生バイト列を読み込む
+    let mut input_buf = try_vec(expected_input_len, 0u8)
+        .map_err(|e| (WireErrorCode::MemoryLimit, format!("{MEMORY_LIMIT}: {e}")))?;
+    {
+        let mut f = fs::File::open(input_path)
+            .map_err(|e| (WireErrorCode::Io, format!("入力ファイルを開けません: {e}")))?;
+        let meta = f.metadata().map_err(|e| {
+            (
+                WireErrorCode::Io,
+                format!("入力ファイル情報を読めません: {e}"),
+            )
+        })?;
+        if !meta.file_type().is_file() {
+            return Err((
+                WireErrorCode::Invalid,
+                "開いた入力ファイルが通常ファイルではありません".into(),
+            ));
+        }
+        if meta.len() != expected_input_bytes {
+            return Err((
+                WireErrorCode::Invalid,
+                format!(
+                    "入力ファイルのバイト長が一致しません（期待 {expected_input_bytes}、実測 {}）",
+                    meta.len()
+                ),
+            ));
+        }
+        f.read_exact(&mut input_buf)
+            .map_err(|e| (WireErrorCode::Io, format!("入力ファイルを読めません: {e}")))?;
+    }
+
+    // バックエンドで推論を実行
+    let raw_opt = backend
+        .run(
+            generator,
+            req.color_space,
+            &input_buf,
+            req.width,
+            req.height,
+        )
+        .map_err(map_backend_error)?;
+
+    // ピークメモリ抑制のため、推論完了直後に 96 MiB 級の入力バッファを明示解放する
+    drop(input_buf);
+
+    let Some(super::RawMask {
+        width: raw_w,
+        height: raw_h,
+        pixels: raw_pixels,
+    }) = raw_opt
+    else {
+        return Ok(ExecOutcome::Empty);
+    };
+
+    // 必要なら凍結純整数双線形リサイズで厳密等倍 Gray8 へ揃え、元バッファを即解放する
+    let mask_pixels = if raw_w == req.width && raw_h == req.height {
+        let expected_mask = usize::try_from(pixels).map_err(|_| {
+            (
+                WireErrorCode::Limit,
+                "出力マスクの大きさが扱えません".into(),
+            )
+        })?;
+        if raw_pixels.len() != expected_mask {
+            return Err((
+                WireErrorCode::Failed,
+                format!(
+                    "推論出力マスクのバイト長が寸法と一致しません（期待 {expected_mask}、実測 {}）",
+                    raw_pixels.len()
+                ),
+            ));
+        }
+        raw_pixels
+    } else {
+        let resized = resize_gray8_bilinear(&raw_pixels, raw_w, raw_h, req.width, req.height)
+            .map_err(|e| (WireErrorCode::Failed, e))?;
+        drop(raw_pixels);
+        resized
+    };
+
+    let non_zero_pixels = mask_pixels.iter().filter(|&&b| b != 0).count() as u64;
+    if non_zero_pixels == 0 {
+        return Ok(ExecOutcome::Empty);
+    }
+
+    // `CodecSet::pinned().encode_bytes`（png-kura-enc/1）で決定的に Gray8 PNG 符号化
+    let raster = Raster::from_rows(
+        req.width,
+        req.height,
+        PixelFormat::Gray8,
+        None,
+        &mask_pixels,
+    )
+    .map_err(|e| {
+        (
+            WireErrorCode::Failed,
+            format!("マスク Raster を組めません: {e}"),
+        )
+    })?;
+    drop(mask_pixels);
+    let val = Value::Image(Arc::new(Image {
+        px: raster,
+        meta: ImageMeta::default(),
+    }));
+    let (png_bytes, _encoded_stamp) = CodecSet::pinned()
+        .encode_bytes(&val, "png", &serde_json::json!({}), &NoMonitor)
+        .map_err(|e| {
+            (
+                WireErrorCode::Failed,
+                format!("マスク PNG を符号化できません: {e}"),
+            )
+        })?;
+    drop(val);
+
+    // POSIX `O_CREAT | O_EXCL`（`create_new(true)`）は既存ファイルとシンボリックリンク（壊れリンク含む）を必ず拒否する
+    let mut out_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output_path)
+        .map_err(|e| {
+            (
+                WireErrorCode::Io,
+                format!("出力マスクファイルを作成できません: {e}"),
+            )
+        })?;
+    out_file.write_all(&png_bytes).map_err(|e| {
+        (
+            WireErrorCode::Io,
+            format!("出力マスクファイルを書き込めません: {e}"),
+        )
+    })?;
+    out_file.flush().map_err(|e| {
+        (
+            WireErrorCode::Io,
+            format!("出力マスクファイルをフラッシュできません: {e}"),
+        )
+    })?;
+
+    Ok(ExecOutcome::Generated { non_zero_pixels })
+}
+
+fn validate_input_path(path: &Path, expected_len: u64) -> Result<(), (WireErrorCode, String)> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        (
+            WireErrorCode::Io,
+            format!("入力ファイルのメタデータを読めません: {e}"),
+        )
+    })?;
+    if !meta.file_type().is_file() {
+        return Err((
+            WireErrorCode::Invalid,
+            "入力ファイルが通常ファイルではありません（シンボリックリンク不可）".into(),
+        ));
+    }
+    if meta.len() != expected_len {
+        return Err((
+            WireErrorCode::Invalid,
+            format!(
+                "入力ファイルのバイト長が寸法と一致しません（期待 {expected_len}、実測 {}）",
+                meta.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_output_parent(output_path: &Path) -> Result<(), (WireErrorCode, String)> {
+    let parent = output_path.parent().ok_or_else(|| {
+        (
+            WireErrorCode::Invalid,
+            "出力ファイルに親フォルダがありません".into(),
+        )
+    })?;
+    let pmeta = fs::symlink_metadata(parent).map_err(|e| {
+        (
+            WireErrorCode::Io,
+            format!("出力先親フォルダを確認できません: {e}"),
+        )
+    })?;
+    if !pmeta.file_type().is_dir() {
+        return Err((
+            WireErrorCode::Invalid,
+            "出力先親フォルダが通常ディレクトリではありません（シンボリックリンク不可）".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn map_backend_error(e: MlBackendError) -> (WireErrorCode, String) {
+    match e {
+        MlBackendError::Unsupported(m) => (WireErrorCode::Unsupported, m),
+        MlBackendError::Invalid(m) => (WireErrorCode::Invalid, m),
+        MlBackendError::Limit(m) => (WireErrorCode::Limit, m),
+        MlBackendError::Failed(m) => (WireErrorCode::Failed, m),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ml_worker::{MlBackendMeta, MlColorSpace, RawMask};
+    use kura_engine::Limits;
+    use kura_engine::doc::DecodeOptions;
+
+    struct FakeBackend {
+        mode: &'static str,
+    }
+
+    impl MlBackend for FakeBackend {
+        fn env_meta(&self) -> MlBackendMeta {
+            MlBackendMeta {
+                os_version: "test-os".into(),
+                compute_device: "test-device".into(),
+            }
+        }
+
+        fn run(
+            &self,
+            _generator: MlGenerator,
+            _color_space: MlColorSpace,
+            _rgba: &[u8],
+            width: u32,
+            height: u32,
+        ) -> Result<Option<RawMask>, MlBackendError> {
+            match self.mode {
+                "empty" => Ok(None),
+                "all_zero" => Ok(Some(RawMask {
+                    width,
+                    height,
+                    pixels: vec![0u8; (width * height) as usize],
+                })),
+                "half_size" => {
+                    let mw = (width / 2).max(1);
+                    let mh = (height / 2).max(1);
+                    let mut px = vec![0u8; (mw * mh) as usize];
+                    for y in 0..mh {
+                        for x in 0..mw {
+                            px[(y * mw + x) as usize] = if x >= mw / 2 { 255 } else { 0 };
+                        }
+                    }
+                    Ok(Some(RawMask {
+                        width: mw,
+                        height: mh,
+                        pixels: px,
+                    }))
+                }
+                _ => Ok(Some(RawMask {
+                    width,
+                    height,
+                    pixels: vec![200u8; (width * height) as usize],
+                })),
+            }
+        }
+    }
+
+    #[test]
+    fn child_encodes_deterministic_gray8_png_and_handles_empty_and_symlink_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_path = dir.path().join("input.raw");
+        let out_path = dir.path().join("output.png");
+        let (w, h) = (16u32, 12u32);
+        fs::write(&in_path, vec![128u8; (w * h * 4) as usize]).unwrap();
+
+        let stamp = crate::ml_worker::build_stamp();
+        let req = RequestHead {
+            protocol: wire::PROTOCOL_VERSION,
+            stamp: stamp.clone(),
+            generator: MlGenerator::Person.as_str().into(),
+            params: serde_json::json!({}),
+            width: w,
+            height: h,
+            color_space: MlColorSpace::Srgb,
+            input_path: in_path.to_string_lossy().into_owned(),
+            output_path: out_path.to_string_lossy().into_owned(),
+            deadline_ms: 5_000,
+        };
+        let mut req_bytes = Vec::new();
+        wire::write_request(&mut req_bytes, &req).unwrap();
+
+        // 1. half_size 出力を純整数リサイズ → 決定的 Gray8 PNG 出力
+        let mut out_bytes = Vec::new();
+        serve_with(
+            &FakeBackend { mode: "half_size" },
+            &stamp,
+            &mut req_bytes.as_slice(),
+            &mut out_bytes,
+        )
+        .unwrap();
+        let mut r = wire::ReplyReader::new(&stamp);
+        r.push(&out_bytes).unwrap();
+        let reply = r.finish().unwrap();
+        assert_eq!(reply.status, ReplyStatus::Ok);
+        assert_eq!((reply.width, reply.height), (w, h));
+        assert!(reply.non_zero_pixels > 0);
+        let png = fs::read(&out_path).unwrap();
+        let (decoded, _) = CodecSet::pinned()
+            .decode(
+                &mut std::io::Cursor::new(png.as_slice()),
+                "png",
+                &DecodeOptions::default(),
+                &Limits::default(),
+                &NoMonitor,
+            )
+            .unwrap();
+        let Value::Image(img) = decoded else {
+            panic!("expected image");
+        };
+        assert_eq!(img.px.format(), PixelFormat::Gray8);
+        assert_eq!((img.px.width(), img.px.height()), (w, h));
+
+        // 2. 既存 output.png 上書き拒否（O_CREAT | O_EXCL）
+        let mut out_dup = Vec::new();
+        serve_with(
+            &FakeBackend { mode: "ok" },
+            &stamp,
+            &mut req_bytes.as_slice(),
+            &mut out_dup,
+        )
+        .unwrap();
+        let mut r = wire::ReplyReader::new(&stamp);
+        r.push(&out_dup).unwrap();
+        let dup_reply = r.finish().unwrap();
+        assert_eq!(dup_reply.status, ReplyStatus::Error);
+        assert_eq!(dup_reply.error_code, Some(WireErrorCode::Io));
+
+        // 3. シンボリックリンク出力拒否（壊れリンク含む）
+        let sym_out = dir.path().join("sym_out.png");
+        std::os::unix::fs::symlink(dir.path().join("target.png"), &sym_out).unwrap();
+        let req_sym = RequestHead {
+            output_path: sym_out.to_string_lossy().into_owned(),
+            ..req.clone()
+        };
+        let mut req_sym_bytes = Vec::new();
+        wire::write_request(&mut req_sym_bytes, &req_sym).unwrap();
+        let mut out_sym = Vec::new();
+        serve_with(
+            &FakeBackend { mode: "ok" },
+            &stamp,
+            &mut req_sym_bytes.as_slice(),
+            &mut out_sym,
+        )
+        .unwrap();
+        let mut r = wire::ReplyReader::new(&stamp);
+        r.push(&out_sym).unwrap();
+        let sym_reply = r.finish().unwrap();
+        assert_eq!(sym_reply.status, ReplyStatus::Error);
+        assert!(!dir.path().join("target.png").exists());
+
+        // 4. 全画素 0 マスクは Empty として扱い、出力ファイルを作らない
+        let empty_out = dir.path().join("empty.png");
+        let req_empty = RequestHead {
+            output_path: empty_out.to_string_lossy().into_owned(),
+            ..req
+        };
+        let mut req_empty_bytes = Vec::new();
+        wire::write_request(&mut req_empty_bytes, &req_empty).unwrap();
+        let mut out_empty = Vec::new();
+        serve_with(
+            &FakeBackend { mode: "all_zero" },
+            &stamp,
+            &mut req_empty_bytes.as_slice(),
+            &mut out_empty,
+        )
+        .unwrap();
+        let mut r = wire::ReplyReader::new(&stamp);
+        r.push(&out_empty).unwrap();
+        let empty_reply = r.finish().unwrap();
+        assert_eq!(empty_reply.status, ReplyStatus::Empty);
+        assert!(!empty_out.exists());
+    }
+}

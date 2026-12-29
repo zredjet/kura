@@ -148,13 +148,15 @@ export function ImageTools() {
   const penCreateDraft = useImageStore((s) => s.penCreateDraft);
   const penHandleDraft = useImageStore((s) => s.penHandleDraft);
   const compare = useImageStore((s) => s.compare);
+  const mlBusy = useImageStore((s) => s.mlBusy !== null);
   const wbPick = useImageStore((s) => s.whiteBalancePick);
   const open = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
   const hasSelected = useEditorStore((s) => s.selected !== null && s.doc.nodes[s.selected] != null);
-  // C4 / M24 / M25: 切り抜き・自由変形／ワープ・遠近の補正・ゆがみ中・インライン文字／図形／ベクターペン編集中・WB スポイト待機中は比較ボタンを無効化する
+  // C4 / M24 / M25 / M26: 切り抜き・自由変形／ワープ・遠近の補正・ゆがみ中・インライン文字／図形／ベクターペン編集中・WB スポイト待機中・ML 推論中は比較ボタンを無効化する
   const compareBaseDisabled =
     !open ||
+    mlBusy ||
     crop !== null ||
     freeTransform !== null ||
     perspective !== null ||
@@ -277,6 +279,7 @@ export function ImageOps() {
   const tabsId = useId();
   const layersTabRef = useRef<HTMLButtonElement>(null);
   const opsTabRef = useRef<HTMLButtonElement>(null);
+  const layersTabDisabled = useImageStore((s) => s.mlBusy !== null);
 
   const multiFrame = isMultiFrameImage(view, source);
   const hasActiveSelection = !multiFrame && Boolean(selection?.active && !selection.empty);
@@ -417,6 +420,7 @@ export function ImageOps() {
   const panelId = `${tabsId}-panel`;
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (useImageStore.getState().mlBusy !== null) return;
     let next: 'layers' | 'ops' | null = null;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       next = rightTab === 'layers' ? 'ops' : 'layers';
@@ -452,6 +456,7 @@ export function ImageOps() {
             aria-selected={rightTab === 'layers'}
             aria-controls={panelId}
             tabIndex={rightTab === 'layers' ? 0 : -1}
+            disabled={layersTabDisabled}
             data-key-owner="true"
             onClick={() => setImageRightTab('layers')}
             onKeyDown={onTabKeyDown}
@@ -467,6 +472,7 @@ export function ImageOps() {
             aria-selected={rightTab === 'ops'}
             aria-controls={panelId}
             tabIndex={rightTab === 'ops' ? 0 : -1}
+            disabled={layersTabDisabled}
             data-key-owner="true"
             onClick={() => setImageRightTab('ops')}
             onKeyDown={onTabKeyDown}

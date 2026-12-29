@@ -188,6 +188,10 @@ pub struct LayerSummary {
     pub shape_origin: Option<[i64; 2]>,
     /// 枝に 1 つ以上の有効な下流変形（`resize` / `transform` / `warp` / `liquify`）が付いているか（M25 段 4）。
     pub has_downstream_transform: bool,
+    /// 単一 ML 根を持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。対象外なら None。M26 段 3）。
+    pub ml_mask_generator: Option<String>,
+    /// 単一 ML 根の由来 `input_key` と現入力が食い違っているか（`ml_mask_generator` が None なら常に false。M26 段 3）。
+    pub ml_mask_stale: bool,
 }
 
 /// 文書全体のレイヤー木要約（[`super::view::ImageViewInfo::layers`]）。

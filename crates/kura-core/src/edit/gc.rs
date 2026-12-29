@@ -48,6 +48,10 @@ pub const GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// 保存のジョブがあれば残す：どちらも根として残した部品が、あとで孤立しうるので）。
 pub const PARTS_KEY: &str = "gc.parts";
 
+/// 未参照の ML 固定素材（`edit_ml_assets`）が残っているかもしれない印を置く settings のキー（M26 段 2）。
+/// `BlobPin` でスキップした未参照行が 1 件でも残る間は消さずに維持する。
+pub const ML_ASSETS_KEY: &str = "gc.ml_assets";
+
 /// 1 回の問い合わせで読む候補の数。
 const BATCH: usize = 16;
 
@@ -139,6 +143,9 @@ pub fn due(conn: &Connection, cutoff: i64) -> Result<bool> {
     if parts_marked(conn)? {
         return Ok(true);
     }
+    if ml_assets_marked(conn)? {
+        return Ok(true);
+    }
     let mut jb = conn.prepare_cached(
         "SELECT EXISTS (
             SELECT 1 FROM edit_job_blobs jb
@@ -176,6 +183,23 @@ pub fn mark_parts(conn: &Connection) -> Result<()> {
 /// 文書の部品の印があるか。
 pub fn parts_marked(conn: &Connection) -> Result<bool> {
     Ok(crate::settings::get::<bool>(conn, PARTS_KEY)?.unwrap_or(false))
+}
+
+/// 未参照の ML 固定素材があるかもしれない印を置く（呼び手のトランザクションの中で）。
+pub fn mark_ml_assets(conn: &Connection) -> Result<()> {
+    crate::settings::set(conn, ML_ASSETS_KEY, &true)
+}
+
+/// 未参照の ML 固定素材の印を消す（`BlobPin` でスキップした未参照行が 0 件のときだけ呼ぶ）。
+pub(crate) fn clear_ml_assets_mark(conn: &Connection) -> Result<()> {
+    conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?
+        .execute([ML_ASSETS_KEY])?;
+    Ok(())
+}
+
+/// 未参照の ML 固定素材の印があるか。
+pub fn ml_assets_marked(conn: &Connection) -> Result<bool> {
+    Ok(crate::settings::get::<bool>(conn, ML_ASSETS_KEY)?.unwrap_or(false))
 }
 
 /// 候補があれば GC を積む（`enqueue` は `JobManager::ensure_queued` か `JobContext::ensure_queued` を呼ぶ口）。積んだら true。
@@ -295,16 +319,17 @@ struct Cursor {
     id: i64,
 }
 
-/// 台帳の行 `blob_id`（中身 `hash`）を、ほかの hold の版・アイテムの今・アンカー・固定素材（版・下書き・保存ジョブ）が
-/// 参照しているか（6 つとも索引で引く：`sqlite_autoindex_items_1`・`idx_item_versions_file_blob`・`idx_edit_anchors_blob`・
-/// `idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・`idx_edit_job_blobs_blob`）。照合が一致したあと、門の中で見る
+/// 台帳の行 `blob_id`（中身 `hash`）を、ほかの hold の版・アイテムの今・アンカー・固定素材（版・下書き・保存ジョブ・ML 由来台帳）が
+/// 参照しているか（7 つとも索引で引く：`sqlite_autoindex_items_1`・`idx_item_versions_file_blob`・`idx_edit_anchors_blob`・
+/// `idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・`idx_edit_job_blobs_blob`・`idx_edit_ml_assets_blob`）。照合が一致したあと、門の中で見る
 /// （共有していれば released にするだけで、ファイルは消さない）。
 const SHARED: &str = "EXISTS (SELECT 1 FROM items i WHERE i.hash = ?2)
      OR EXISTS (SELECT 1 FROM item_versions w WHERE w.file_blob_id = ?1 AND w.file_state = 'hold')
      OR EXISTS (SELECT 1 FROM edit_anchors a WHERE a.blob_id = ?1)
      OR EXISTS (SELECT 1 FROM item_version_inputs n WHERE n.blob_id = ?1)
      OR EXISTS (SELECT 1 FROM edit_draft_blobs d WHERE d.blob_id = ?1)
-     OR EXISTS (SELECT 1 FROM edit_job_blobs j WHERE j.blob_id = ?1)";
+     OR EXISTS (SELECT 1 FROM edit_job_blobs j WHERE j.blob_id = ?1)
+     OR EXISTS (SELECT 1 FROM edit_ml_assets m WHERE m.blob_id = ?1)";
 
 /// 上限 `cutoff` までに置き換えた消し待ちの版を、カーソル `after` の次から置き換えの古い順に `limit` 個（部分索引
 /// `idx_item_versions_waiting` で引く）。共有しているかはここでは見ない（どの候補も照合してから、門の中で [`SHARED`] を見る）。
@@ -482,6 +507,9 @@ struct GcState {
     deferred: u64,
     /// 片付けたアンカー。
     anchors: u64,
+    /// 片付けた ML 固定素材由来行（M26 段 2）。
+    #[serde(default)]
+    ml_assets: u64,
     /// 片付けた文書の部品。
     parts: u64,
     /// 消した台帳の行（実ファイル）。
@@ -663,6 +691,10 @@ impl JobHandler for GcHandler {
                 return Ok(end);
             }
             self.sweep_job_blobs(ctx, &mut st)?;
+            if let Some(end) = interrupted(ctx, &st) {
+                return Ok(end);
+            }
+            self.sweep_ml_assets(ctx, &mut st)?;
             if let Some(end) = interrupted(ctx, &st) {
                 return Ok(end);
             }
@@ -945,6 +977,20 @@ impl GcHandler {
         }
         Ok(())
     }
+
+    /// 永続表から参照されず `BlobPin` も付いていない ML 固定素材（`edit_ml_assets`）を掃除する（M26 段 2）。
+    fn sweep_ml_assets(&self, ctx: &JobContext, st: &mut GcState) -> Result<()> {
+        let report = super::ml_assets::sweep_unreferenced(ctx.library())?;
+        st.ml_assets += report.removed_rows;
+        st.files += report.released_blobs;
+        if report.removed_rows > 0 {
+            ctx.log(&format!(
+                "未参照の ML 固定素材を {} 件片付けました（解放ファイル {}）",
+                report.removed_rows, report.released_blobs
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1043,6 +1089,7 @@ mod tests {
             "idx_item_version_inputs_blob",
             "idx_edit_draft_blobs_blob",
             "idx_edit_job_blobs_blob",
+            "idx_edit_ml_assets_blob",
         ] {
             assert!(plan.contains(index), "{index}: {plan}");
         }

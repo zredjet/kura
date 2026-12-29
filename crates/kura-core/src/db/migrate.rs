@@ -120,6 +120,10 @@ pub const MIGRATIONS: &[Migration] = &[
         "0018_fixed_inputs",
         include_str!("../../migrations/0018_fixed_inputs.sql"),
     ),
+    plain(
+        "0019_ml_assets",
+        include_str!("../../migrations/0019_ml_assets.sql"),
+    ),
 ];
 
 /// 当てたマイグレーション 1 つ。

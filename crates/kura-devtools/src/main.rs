@@ -105,6 +105,10 @@ fn main() -> ExitCode {
     if svg_worker::is_worker_invocation() {
         return svg_worker::serve(&kura_mac::pinned_options(), ALLOC.meter());
     }
+    // ML の働き手として起動された（`--kura-ml-worker`。M26 段 2・ADR-272）
+    if kura_core::ml_worker::is_worker_invocation() {
+        return kura_core::ml_worker::serve(&kura_mac::VisionMlBackend, ALLOC.meter());
+    }
     let restart_failed = with_app_malloc();
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)

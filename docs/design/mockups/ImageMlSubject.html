@@ -1,0 +1,4088 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>画像エディタ M26（被写体・人物の選択と非破壊「背景を削除」）画面モックアップ — Kura</title>
+    <style>
+      /*
+       * docs/design/tokens.css のフォールバック写し（単体ファイルで開いても崩れないように。
+       * 直後の <link href="../tokens.css"> が正本として優先されます）。
+       */
+      :root {
+        --font-ui:
+          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Hiragino Sans',
+          'Hiragino Kaku Gothic ProN', sans-serif;
+        --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
+
+        --text-2xs: 10px;
+        --text-xs: 11px;
+        --text-sm: 12px;
+        --text-md: 13px;
+        --text-lg: 14px;
+        --text-xl: 15px;
+        --text-2xl: 17px;
+        --text-3xl: 20px;
+
+        --weight-regular: 400;
+        --weight-semibold: 600;
+        --weight-bold: 700;
+        --leading-tight: 1.35;
+        --leading-body: 1.55;
+
+        --bg-window: #121214;
+        --bg-theater: #08080a;
+        --bg-media: #0b0b0d;
+        --bg-input: rgba(0, 0, 0, 0.22);
+
+        --glass-panel: rgba(38, 38, 43, 0.86);
+        --glass-capsule: rgba(44, 44, 50, 0.84);
+        --glass-dialog: rgba(40, 40, 46, 0.94);
+        --glass-blur: blur(28px) saturate(150%);
+        --glass-blur-strong: blur(32px) saturate(160%);
+        --scrim: rgba(6, 6, 8, 0.56);
+
+        --fill-1: rgba(255, 255, 255, 0.05);
+        --fill-2: rgba(255, 255, 255, 0.07);
+        --fill-3: rgba(255, 255, 255, 0.1);
+        --fill-selected: rgba(255, 255, 255, 0.11);
+        --fill-pressed: rgba(255, 255, 255, 0.16);
+        --fill-track: rgba(255, 255, 255, 0.14);
+
+        --stroke-1: rgba(255, 255, 255, 0.07);
+        --stroke-2: rgba(255, 255, 255, 0.08);
+        --stroke-3: rgba(255, 255, 255, 0.12);
+        --stroke-kbd: rgba(255, 255, 255, 0.16);
+        --stroke-dashed: rgba(255, 255, 255, 0.3);
+
+        --text-primary: #f4f4f6;
+        --text-secondary: #c2c2ca;
+        --text-tertiary: #a3a3ac;
+        --text-on-media: #ffffff;
+
+        --accent: #ff7a45;
+        --on-accent: #1c0e07;
+
+        --warning: #f2c14e;
+        --danger-text: #ff9a8a;
+
+        --folder-blue: #6fb1ff;
+        --folder-violet: #c49bff;
+        --folder-amber: #ffb35c;
+        --folder-teal: #5fd4c4;
+
+        --checker-a: #2a2a2f;
+        --checker-b: #1e1e22;
+        --checker-size: 16px;
+
+        --hist-r: #e85b5b;
+        --hist-r-fill: rgba(232, 91, 91, 0.3);
+        --hist-g: #58c27d;
+        --hist-g-fill: rgba(88, 194, 125, 0.28);
+        --hist-b: #5a9bff;
+        --hist-b-fill: rgba(90, 155, 255, 0.3);
+        --hist-y: color-mix(in srgb, var(--text-secondary) 78%, transparent);
+        --hist-y-fill: color-mix(in srgb, var(--text-secondary) 24%, transparent);
+        --hist-bg: color-mix(in srgb, var(--text-secondary) 16%, transparent);
+
+        --guide-line: rgba(255, 255, 255, 0.45);
+        --guide-line-subtle: rgba(255, 255, 255, 0.18);
+
+        --selection-stroke-light: #ffffff;
+        --selection-stroke-dark: #0b0b0d;
+        --mask-overlay: rgba(232, 76, 76, 0.42);
+        --mask-overlay-scrim: rgba(8, 8, 10, 0.58);
+
+        --radius-xs: 5px;
+        --radius-sm: 7px;
+        --radius-md: 8px;
+        --radius-lg: 12px;
+        --radius-xl: 16px;
+        --radius-2xl: 22px;
+        --radius-pill: 999px;
+
+        --space-0-5: 2px;
+        --space-1: 4px;
+        --space-1-5: 6px;
+        --space-2: 8px;
+        --space-2-5: 10px;
+        --space-3: 12px;
+        --space-3-5: 14px;
+        --space-4: 16px;
+        --space-5: 20px;
+        --space-6: 24px;
+
+        --h-toolbar: 36px;
+        --h-chip: 28px;
+        --h-sidebar-row: 32px;
+        --h-list-row: 52px;
+        --h-button: 34px;
+        --h-button-lg: 38px;
+        --h-switch: 20px;
+        --w-sidebar: 248px;
+        --w-inspector: 300px;
+        --w-queue: 340px;
+
+        --shadow-panel: 0 10px 30px rgba(0, 0, 0, 0.32);
+        --shadow-capsule: 0 12px 32px rgba(0, 0, 0, 0.45);
+        --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.55);
+        --shadow-media: 0 30px 80px rgba(0, 0, 0, 0.5);
+
+        --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent);
+
+        --dur-fast: 120ms;
+        --dur-base: 180ms;
+        --dur-fade: 300ms;
+        --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+
+      :root[data-reduce-transparency='true'] {
+        --glass-panel: #26262b;
+        --glass-capsule: #2c2c32;
+        --glass-dialog: #28282e;
+        --glass-blur: none;
+        --glass-blur-strong: none;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        :root {
+          --dur-fast: 0ms;
+          --dur-base: 0ms;
+        }
+      }
+    </style>
+    <link rel="stylesheet" href="../tokens.css" />
+    <style>
+      /*
+       * 画像エディタ M26（機械学習：被写体・人物選択と非破壊「背景を削除」・案 U-A）確認モックアップ。
+       * 左ツールレール 12 枠 462px（案 R-A1）不変、枠 5「色・筆選択」組へ「被写体・人物選択」を追加。
+       * 実アプリ src/features/editor/Editor.module.css および ImageLayersPanel.tsx の 1:1 寸法・余白・トークンに揃えています。
+       */
+      :root {
+        --tl-close: #ff5f57;
+        --tl-min: #febc2e;
+        --tl-zoom: #28c840;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: var(--space-4) var(--space-5) var(--space-6);
+        background: var(--bg-window);
+        color: var(--text-primary);
+        font-family: var(--font-ui);
+        font-size: var(--text-md);
+        line-height: var(--leading-tight);
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        border: 0;
+        background: none;
+        padding: 0;
+        cursor: default;
+      }
+
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      [tabindex='0']:focus-visible {
+        outline: none;
+        box-shadow: var(--focus-ring);
+      }
+
+      /* ===== モック外側の検証バー ===== */
+      .docHeader {
+        max-width: 1320px;
+        margin: 0 auto var(--space-2-5);
+      }
+
+      .docHeader h1 {
+        margin: 0 0 var(--space-1);
+        font-size: var(--text-3xl);
+        font-weight: var(--weight-bold);
+      }
+
+      .lead {
+        margin: 0;
+        font-size: var(--text-sm);
+        color: var(--text-secondary);
+        line-height: var(--leading-body);
+      }
+
+      .docToolbar {
+        max-width: 1320px;
+        margin: 0 auto var(--space-2-5);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-lg);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+      }
+
+      .docGroup {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .docGroupLabel {
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+        font-weight: var(--weight-semibold);
+        margin-right: var(--space-1);
+      }
+
+      .docSep {
+        width: 1px;
+        height: 20px;
+        background: var(--stroke-2);
+        margin: 0 var(--space-1);
+      }
+
+      .docBtn {
+        height: 26px;
+        padding: 0 var(--space-2-5);
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--stroke-2);
+        background: var(--fill-1);
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        white-space: nowrap;
+      }
+
+      .docBtn:hover {
+        background: var(--fill-3);
+        color: var(--text-primary);
+      }
+
+      .docBtn[aria-pressed='true'] {
+        background: var(--fill-pressed);
+        border-color: var(--accent);
+        color: var(--text-primary);
+        font-weight: var(--weight-semibold);
+      }
+
+      .docToggle {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1-5);
+        height: 26px;
+        padding: 0 var(--space-2-5);
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--stroke-2);
+        background: var(--fill-1);
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+        white-space: nowrap;
+      }
+
+      .docToggle input {
+        margin: 0;
+        accent-color: var(--accent);
+      }
+
+      .specBar {
+        max-width: 1320px;
+        margin: 0 auto var(--space-2-5);
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-md);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-1);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-3);
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .specPill {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        padding: 2px var(--space-2);
+        border-radius: var(--radius-pill);
+        background: var(--fill-2);
+        border: 1px solid var(--stroke-2);
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+      }
+
+      .specPill.ok {
+        border-color: color-mix(in srgb, var(--folder-teal) 55%, transparent);
+        color: var(--folder-teal);
+      }
+
+      .specPill.warn {
+        border-color: color-mix(in srgb, var(--warning) 60%, transparent);
+        color: var(--warning);
+      }
+
+      .auditReport {
+        max-width: 1320px;
+        margin: 0 auto var(--space-3);
+        padding: var(--space-3);
+        border-radius: var(--radius-lg);
+        background: var(--bg-media);
+        border: 1px solid var(--stroke-3);
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+        line-height: 1.5;
+        color: var(--text-secondary);
+        white-space: pre-wrap;
+      }
+
+      /* ===== 模擬ウィンドウ枠 ===== */
+      .windowWrap {
+        display: flex;
+        justify-content: center;
+      }
+
+      .window {
+        width: 1280px;
+        height: 800px;
+        border-radius: var(--radius-xl);
+        overflow: hidden;
+        background: var(--bg-theater);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-dialog);
+        display: flex;
+        flex-direction: column;
+      }
+
+      .window.narrow {
+        width: 960px;
+        height: 600px;
+      }
+
+      .trafficLights {
+        display: inline-flex;
+        gap: 7px;
+        margin-right: var(--space-1);
+      }
+
+      .window.narrow .trafficLights,
+      .window.narrow .dirtyDot {
+        display: none;
+      }
+
+      .tl {
+        width: 11px;
+        height: 11px;
+        border-radius: var(--radius-pill);
+      }
+      .tl.close {
+        background: var(--tl-close);
+      }
+      .tl.min {
+        background: var(--tl-min);
+      }
+      .tl.zoom {
+        background: var(--tl-zoom);
+      }
+
+      /* ===== 画像エディタ本体（Editor.module.css 1:1 準拠） ===== */
+      .editorShell {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: var(--space-2-5);
+        display: flex;
+        gap: var(--space-2-5);
+        background: var(--bg-theater);
+      }
+
+      .stage {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        border-radius: var(--radius-xl);
+        background: var(--bg-media);
+        overflow: hidden;
+        --capsule-dodge-bottom: 68px;
+        --editor-capsule-dodge-bottom: 72px;
+      }
+
+      .window.narrow .stage {
+        --capsule-dodge-bottom: 116px;
+        --editor-capsule-dodge-bottom: 116px;
+      }
+
+      /* 上部バー */
+      .topbar {
+        position: absolute;
+        top: var(--space-3);
+        left: var(--space-3);
+        right: var(--space-3);
+        z-index: 7;
+        height: 36px;
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        pointer-events: none;
+      }
+
+      .topbar > * {
+        pointer-events: auto;
+      }
+
+      .roundBtn {
+        width: 34px;
+        height: 34px;
+        border-radius: var(--radius-pill);
+        background: var(--fill-3);
+        border: 1px solid var(--stroke-2);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-primary);
+      }
+
+      .roundBtn:hover {
+        background: var(--fill-pressed);
+      }
+
+      .fileMeta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+
+      .fileTitleRow {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1-5);
+      }
+
+      .fileTitle {
+        font-size: var(--text-md);
+        font-weight: var(--weight-semibold);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .dirtyDot {
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+        white-space: nowrap;
+      }
+
+      .fileSub {
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .compareHold {
+        margin: 0 auto;
+        height: 30px;
+        padding: 2px;
+        border-radius: var(--radius-pill);
+        background: var(--glass-capsule);
+        backdrop-filter: var(--glass-blur);
+        -webkit-backdrop-filter: var(--glass-blur);
+        border: 1px solid var(--stroke-2);
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+      }
+
+      .holdBtn {
+        height: 24px;
+        padding: 0 var(--space-2-5);
+        border-radius: var(--radius-pill);
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        white-space: nowrap;
+      }
+
+      .holdBtn:hover {
+        background: var(--fill-2);
+        color: var(--text-primary);
+      }
+
+      .kbd {
+        font-family: var(--font-mono);
+        font-size: var(--text-2xs);
+        padding: 0 4px;
+        border-radius: 4px;
+        border: 1px solid var(--stroke-kbd);
+        color: var(--text-tertiary);
+        line-height: 1.4;
+      }
+
+      .topRight {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1-5);
+      }
+
+      .pillBtn {
+        height: 34px;
+        padding: 0 var(--space-3);
+        border-radius: var(--radius-pill);
+        background: var(--fill-3);
+        border: 1px solid var(--stroke-2);
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        white-space: nowrap;
+      }
+
+      .pillBtn:hover {
+        background: var(--fill-pressed);
+      }
+
+      .saveGroup {
+        display: inline-flex;
+        align-items: center;
+        height: 34px;
+        border-radius: var(--radius-pill);
+        background: var(--accent);
+        color: var(--on-accent);
+        font-weight: var(--weight-semibold);
+        font-size: var(--text-sm);
+        overflow: hidden;
+      }
+
+      .saveMain {
+        height: 100%;
+        padding: 0 var(--space-3);
+        color: var(--on-accent);
+      }
+
+      .saveMenu {
+        height: 100%;
+        width: 26px;
+        border-left: 1px solid color-mix(in srgb, var(--on-accent) 18%, transparent);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--on-accent);
+      }
+
+      /* 推論中ガラス進捗ピル（M26 新設：キャンバス上部中央、topbar 直下） */
+      .progressPill {
+        position: absolute;
+        top: 56px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 9;
+        height: 36px;
+        padding: 0 var(--space-2) 0 var(--space-3);
+        border-radius: var(--radius-pill);
+        background: var(--glass-capsule);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-capsule);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        white-space: nowrap;
+        max-width: calc(100% - 140px);
+      }
+
+      .spinner {
+        width: 15px;
+        height: 15px;
+        flex: none;
+        color: var(--accent);
+        animation: kuraSpin 0.9s linear infinite;
+      }
+
+      @keyframes kuraSpin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation: none;
+        }
+      }
+
+      .progressText {
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+      }
+
+      .progressCancelBtn {
+        height: 24px;
+        padding: 0 var(--space-2);
+        border-radius: var(--radius-pill);
+        background: var(--fill-2);
+        border: 1px solid var(--stroke-3);
+        color: var(--text-primary);
+        font-size: var(--text-xs);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .progressCancelBtn:hover {
+        background: var(--fill-pressed);
+      }
+
+      /* ステージトースト（L4・カプセル・レールと非重畳配置） */
+      .stageToast {
+        position: absolute;
+        left: 50%;
+        bottom: var(--editor-capsule-dodge-bottom, 72px);
+        transform: translateX(-50%);
+        z-index: 10;
+        min-height: 32px;
+        padding: var(--space-1-5) var(--space-2-5) var(--space-1-5) var(--space-3);
+        border-radius: var(--radius-pill);
+        background: var(--glass-dialog);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-capsule);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+        white-space: nowrap;
+        max-width: calc(100% - 140px);
+      }
+
+      .stageToastText {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .stageToastIcon {
+        color: var(--warning);
+        display: inline-flex;
+        flex: none;
+      }
+
+      .stageToast[data-tone='info'] .stageToastIcon {
+        color: var(--folder-teal);
+      }
+
+      .toastDismissBtn {
+        width: 20px;
+        height: 20px;
+        flex: none;
+        border-radius: var(--radius-pill);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-tertiary);
+      }
+
+      .toastDismissBtn:hover {
+        background: var(--fill-3);
+        color: var(--text-primary);
+      }
+
+      /* ===== 左端縦ガラスツールレール（12 枠 462px・案 R-A1 不変・Editor.module.css 1:1） ===== */
+      .toolRail {
+        position: absolute;
+        left: var(--space-3);
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 8;
+        width: 44px;
+        padding: var(--space-1);
+        border-radius: var(--radius-2xl);
+        background: var(--glass-capsule);
+        backdrop-filter: var(--glass-blur);
+        -webkit-backdrop-filter: var(--glass-blur);
+        border: 1px solid var(--stroke-2);
+        box-shadow: var(--shadow-capsule);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--space-0-5);
+      }
+
+      .railBtn {
+        position: relative;
+        width: 34px;
+        height: 34px;
+        border-radius: var(--radius-lg);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-primary);
+      }
+
+      .railBtn:hover {
+        background: var(--fill-3);
+      }
+
+      .railBtn[aria-pressed='true'] {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+
+      .railGroupMark {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        width: 0;
+        height: 0;
+        border-left: 4px solid transparent;
+        border-bottom: 4px solid currentColor;
+        opacity: 0.72;
+      }
+
+      .railSep {
+        width: 22px;
+        height: 1px;
+        background: var(--stroke-2);
+        margin: 4px 0;
+      }
+
+      /* 左レール組フライアウト（枠 5 色・筆選択：実測 getBoundingClientRect 基準で配置） */
+      .railFlyout {
+        position: absolute;
+        left: 64px;
+        top: 196px;
+        z-index: 12;
+        width: 204px;
+        padding: var(--space-1-5);
+        border-radius: var(--radius-lg);
+        background: var(--glass-dialog);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-dialog);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .flyoutItem {
+        height: 30px;
+        padding: 0 var(--space-2);
+        border-radius: var(--radius-sm);
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+        white-space: nowrap;
+      }
+
+      .flyoutItem:hover:not(:disabled) {
+        background: var(--fill-2);
+      }
+
+      .flyoutItem:disabled {
+        opacity: 0.42;
+      }
+
+      .flyoutItem[aria-checked='true'] {
+        background: var(--fill-selected);
+        color: var(--accent);
+        font-weight: var(--weight-semibold);
+      }
+
+      .flyoutKey {
+        margin-left: auto;
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+      }
+
+      .flyoutSep {
+        height: 1px;
+        background: var(--stroke-2);
+        margin: var(--space-1) var(--space-1-5);
+      }
+
+      /* ===== キャンバス領域 ===== */
+      .canvasViewport {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 68px 34px 128px 72px;
+      }
+
+      .canvasFrame {
+        position: relative;
+        width: 520px;
+        height: 360px;
+        border-radius: var(--radius-xs);
+        overflow: hidden;
+        box-shadow: var(--shadow-media);
+        border: 1px solid var(--stroke-2);
+        background-image:
+          linear-gradient(45deg, var(--checker-a) 25%, transparent 25%),
+          linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%),
+          linear-gradient(45deg, transparent 75%, var(--checker-a) 75%),
+          linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%);
+        background-color: var(--checker-b);
+        background-size: var(--checker-size) var(--checker-size);
+        background-position:
+          0 0,
+          0 calc(var(--checker-size) / 2),
+          calc(var(--checker-size) / 2) calc(var(--checker-size) / -2),
+          calc(var(--checker-size) / -2) 0;
+      }
+
+      .window.narrow .canvasFrame {
+        width: 390px;
+        height: 270px;
+      }
+
+      .photoSvg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .antsDash {
+        stroke-dasharray: 6 4;
+        animation: kuraAnts 0.65s linear infinite;
+      }
+
+      @keyframes kuraAnts {
+        to {
+          stroke-dashoffset: -10;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .antsDash {
+          animation: none;
+        }
+      }
+
+      /* 左下座標・右下倍率（Editor.module.css 1:1 準拠） */
+      .coords {
+        position: absolute;
+        left: var(--space-4);
+        bottom: var(--space-4);
+        z-index: 6;
+        padding: var(--space-1) var(--space-2-5);
+        border-radius: var(--radius-pill);
+        background: var(--scrim);
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+        font-variant-numeric: tabular-nums;
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2-5);
+        white-space: nowrap;
+        pointer-events: none;
+      }
+
+      .coordsReduced {
+        color: var(--text-tertiary);
+      }
+
+      .zoom {
+        position: absolute;
+        right: var(--space-4);
+        bottom: var(--space-4);
+        z-index: 6;
+        padding: var(--space-0-5);
+        border-radius: var(--radius-pill);
+        background: var(--scrim);
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+        font-variant-numeric: tabular-nums;
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        white-space: nowrap;
+      }
+
+      .zoomValue {
+        min-width: 44px;
+        text-align: center;
+      }
+
+      .zoomBtn {
+        width: 22px;
+        height: 22px;
+        border-radius: var(--radius-pill);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* ===== 下部ガラスカプセル（Editor.module.css 1:1 実寸） ===== */
+      .capsule {
+        position: absolute;
+        left: 50%;
+        bottom: var(--space-5);
+        transform: translateX(-50%);
+        z-index: 9;
+        width: max-content;
+        max-width: calc(100% - 332px);
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-2xl);
+        background: var(--glass-capsule);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-capsule);
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--space-1-5);
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+        white-space: nowrap;
+      }
+
+      .window.narrow .capsule {
+        bottom: 54px;
+        left: calc(50% + 22px);
+        max-width: calc(100% - 88px);
+        border-radius: var(--radius-xl);
+      }
+
+      .capsuleRow {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: center;
+        justify-content: center;
+        gap: var(--space-2);
+        min-height: 30px;
+        min-width: 0;
+      }
+
+      .selActionBar {
+        padding-bottom: var(--space-1-5);
+        border-bottom: 1px solid var(--stroke-1);
+        gap: var(--space-1-5);
+      }
+
+      .selActionBar .capBtn {
+        padding: 0 var(--space-2);
+      }
+
+      .window.narrow .capsuleRow {
+        flex-wrap: wrap;
+        row-gap: var(--space-1);
+      }
+
+      .capDivider {
+        width: 1px;
+        height: 18px;
+        background: var(--stroke-2);
+        flex: none;
+      }
+
+      .seg {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px;
+        border-radius: var(--radius-pill);
+        background: var(--fill-2);
+        gap: 2px;
+      }
+
+      .segIconBtn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 26px;
+        height: 22px;
+        padding: 0 var(--space-1-5);
+        border-radius: var(--radius-pill);
+        color: var(--text-secondary);
+      }
+
+      .segIconBtn:hover {
+        color: var(--text-primary);
+      }
+
+      .segIconBtn[aria-pressed='true'] {
+        background: var(--fill-pressed);
+        color: var(--text-primary);
+      }
+
+      .capBtn {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        gap: var(--space-1);
+        height: 26px;
+        padding: 0 var(--space-2-5);
+        border-radius: var(--radius-pill);
+        background: var(--fill-2);
+        border: 1px solid var(--stroke-2);
+        color: var(--text-primary);
+        font-size: var(--text-xs);
+        font-weight: var(--weight-semibold);
+        white-space: nowrap;
+      }
+
+      .capBtn:hover:not(:disabled) {
+        background: var(--fill-3);
+      }
+
+      .capBtn.primary {
+        background: var(--accent);
+        border-color: transparent;
+        color: var(--on-accent);
+        font-weight: var(--weight-semibold);
+      }
+
+      .capBtn.primary:hover:not(:disabled) {
+        filter: brightness(1.06);
+      }
+
+      .capBtn[aria-pressed='true'],
+      .capBtn[aria-expanded='true'] {
+        background: var(--fill-pressed);
+        border-color: var(--accent);
+      }
+
+      .capBtn:disabled {
+        opacity: 0.45;
+      }
+
+      .switchLabel {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1-5);
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .switchTrack {
+        width: 30px;
+        height: 18px;
+        border-radius: var(--radius-pill);
+        background: var(--fill-track);
+        padding: 2px;
+        display: inline-flex;
+        align-items: center;
+        flex: none;
+        transition: background var(--dur-fast) var(--ease-out);
+      }
+
+      .switchTrack[data-checked='true'] {
+        background: var(--accent);
+        justify-content: flex-end;
+      }
+
+      .switchKnob {
+        width: 14px;
+        height: 14px;
+        border-radius: var(--radius-pill);
+        background: var(--text-on-media);
+      }
+
+      .overlayWrap {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .overlayToneBtn {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--stroke-2);
+        background: var(--fill-2);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .overlayToneBtn:hover {
+        background: var(--fill-3);
+      }
+
+      .overlayToneBtn[aria-pressed='true'] {
+        border-color: var(--accent);
+      }
+
+      .toneDot {
+        width: 10px;
+        height: 10px;
+        border-radius: var(--radius-pill);
+        background: var(--mask-overlay);
+        border: 1px solid var(--stroke-3);
+      }
+
+      .toneDot.scrim {
+        background: var(--mask-overlay-scrim);
+      }
+
+      /* カプセル上ポップオーバー（［被写体 ▾］／［整える ▾］：トリガー基準配置＋狭窓クランプ） */
+      .capPopover {
+        position: absolute;
+        left: 64px;
+        bottom: var(--editor-capsule-dodge-bottom, 74px);
+        z-index: 12;
+        min-width: 232px;
+        max-width: 268px;
+        padding: var(--space-2-5);
+        border-radius: var(--radius-lg);
+        background: var(--glass-dialog);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-dialog);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+        overflow-y: auto;
+      }
+
+      .capPopTitle {
+        margin: 0;
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+        font-weight: var(--weight-semibold);
+        padding: 0 var(--space-1);
+      }
+
+      .refineFooter {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-1-5);
+        padding-top: var(--space-1-5);
+        border-top: 1px solid var(--stroke-1);
+      }
+
+      .refineFooterActions {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .resetLinkBtn {
+        height: 24px;
+        padding: 0 var(--space-1-5);
+        border-radius: var(--radius-sm);
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+      }
+
+      .resetLinkBtn:hover {
+        background: var(--fill-2);
+        color: var(--text-primary);
+      }
+
+      /* ===== 案 L4：フローティング・ガラス編集面（幅 300px・疎結合 LayerEditorBody） ===== */
+      .floatingEditor {
+        position: absolute;
+        top: 56px;
+        right: var(--space-3);
+        bottom: var(--capsule-dodge-bottom, 68px);
+        z-index: 8;
+        width: var(--w-inspector);
+        max-height: calc(100% - 56px - var(--capsule-dodge-bottom, 68px));
+        border-radius: var(--radius-xl);
+        background: var(--glass-panel);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-panel);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      .layerEditorInner {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        height: 100%;
+      }
+
+      .floatHead {
+        flex: none;
+        padding: var(--space-2-5) var(--space-3);
+        border-bottom: 1px solid var(--stroke-1);
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .floatTitleWrap {
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+
+      .floatEyebrow {
+        display: block;
+        font-size: var(--text-2xs);
+        color: var(--text-tertiary);
+        letter-spacing: 0.03em;
+      }
+
+      .floatTitle {
+        margin: 0;
+        font-size: var(--text-md);
+        font-weight: var(--weight-semibold);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .floatCloseBtn {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--radius-pill);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-secondary);
+      }
+
+      .floatCloseBtn:hover {
+        background: var(--fill-2);
+        color: var(--text-primary);
+      }
+
+      .floatBody {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: var(--space-2-5) var(--space-3);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2-5);
+      }
+
+      .floatPane {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2-5);
+      }
+
+      .segFull {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        padding: 2px;
+        border-radius: var(--radius-md);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+        gap: 2px;
+      }
+
+      .segFullBtn {
+        height: 26px;
+        border-radius: var(--radius-sm);
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+      }
+
+      .segFullBtn[aria-selected='true'] {
+        background: var(--fill-pressed);
+        color: var(--text-primary);
+        font-weight: var(--weight-semibold);
+      }
+
+      /* L4 マスクタブ（ImageMaskPane 準拠＋M26 ML 由来チップ＆作り直しカード） */
+      .maskPreviewRow {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2-5);
+      }
+
+      .maskLargeThumb {
+        width: 96px;
+        height: 64px;
+        flex: none;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--stroke-3);
+        background: var(--bg-media);
+        overflow: hidden;
+      }
+
+      .maskPreviewMeta {
+        min-width: 0;
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--space-1-5);
+      }
+
+      .mlOriginChip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px var(--space-2);
+        border-radius: var(--radius-pill);
+        background: color-mix(in srgb, var(--folder-teal) 16%, transparent);
+        border: 1px solid color-mix(in srgb, var(--folder-teal) 40%, transparent);
+        color: var(--folder-teal);
+        font-size: var(--text-2xs);
+        font-weight: var(--weight-semibold);
+      }
+
+      .maskPreviewDesc {
+        margin: 0;
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+        line-height: var(--leading-body);
+      }
+
+      /* M26 上流変更時の明示［マスクを作り直す］カード */
+      .staleCard {
+        padding: var(--space-2-5);
+        border-radius: var(--radius-md);
+        background: color-mix(in srgb, var(--warning) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--warning) 36%, transparent);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+      }
+
+      .staleHead {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-1-5);
+        font-size: var(--text-xs);
+        color: var(--text-primary);
+        line-height: var(--leading-body);
+      }
+
+      .staleIcon {
+        color: var(--warning);
+        flex: none;
+        margin-top: 2px;
+      }
+
+      .staleSub {
+        display: block;
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+      }
+
+      .regenBtn {
+        height: 28px;
+        padding: 0 var(--space-2-5);
+        border-radius: var(--radius-sm);
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: var(--text-xs);
+        font-weight: var(--weight-semibold);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--space-1);
+      }
+
+      .regenBtn:hover:not(:disabled) {
+        filter: brightness(1.06);
+      }
+
+      .regenBtn:disabled {
+        opacity: 0.45;
+      }
+
+      .paramRow {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+      }
+
+      .paramTop {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: var(--text-xs);
+      }
+
+      .paramLabel {
+        color: var(--text-secondary);
+      }
+
+      .paramVal {
+        font-family: var(--font-mono);
+        color: var(--text-primary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .paramSlider {
+        width: 100%;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+
+      .refineSwitchRow {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        font-size: var(--text-xs);
+      }
+
+      .maskActions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-1-5);
+        padding-top: var(--space-1);
+        border-top: 1px solid var(--stroke-1);
+      }
+
+      .smallBtn {
+        height: 26px;
+        padding: 0 var(--space-2);
+        border-radius: var(--radius-sm);
+        background: var(--fill-2);
+        border: 1px solid var(--stroke-2);
+        color: var(--text-primary);
+        font-size: var(--text-xs);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        white-space: nowrap;
+      }
+
+      .smallBtn:hover:not(:disabled) {
+        background: var(--fill-3);
+      }
+
+      .smallBtn[aria-pressed='true'] {
+        border-color: var(--accent);
+        background: var(--fill-pressed);
+      }
+
+      .smallBtnDanger {
+        color: var(--danger-text);
+      }
+
+      .fullWidthBtn {
+        width: 100%;
+      }
+
+      /* ===== 右ガラスパネル（幅 340px：上部スリムヒストグラム＋［レイヤー｜操作］） ===== */
+      .panel {
+        position: relative;
+        flex: none;
+        width: var(--w-queue);
+        border-radius: var(--radius-xl);
+        background: var(--glass-panel);
+        backdrop-filter: var(--glass-blur);
+        -webkit-backdrop-filter: var(--glass-blur);
+        border: 1px solid var(--stroke-2);
+        box-shadow: var(--shadow-panel);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      /* 上部スリム出力ヒストグラム（HistogramBox 1:1 復元） */
+      .panelHistWrap {
+        flex: none;
+        padding: var(--space-2) var(--space-3) 0;
+      }
+
+      .histBox {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1-5);
+        padding: var(--space-1-5) var(--space-2);
+        border-radius: var(--radius-lg);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+      }
+
+      .histHead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-1-5);
+      }
+
+      .histToggle {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        height: 22px;
+        padding: 0 var(--space-1);
+        border-radius: var(--radius-sm);
+        font-size: var(--text-xs);
+        font-weight: var(--weight-semibold);
+        color: var(--text-secondary);
+      }
+
+      .histToggle:hover {
+        color: var(--text-primary);
+        background: var(--fill-2);
+      }
+
+      .histSeg {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: var(--radius-sm);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-1);
+        gap: 2px;
+      }
+
+      .histSegBtn {
+        height: 18px;
+        padding: 0 var(--space-1-5);
+        border-radius: 4px;
+        font-size: var(--text-2xs);
+        color: var(--text-tertiary);
+      }
+
+      .histSegBtn[aria-pressed='true'] {
+        background: var(--fill-pressed);
+        color: var(--text-primary);
+        font-weight: var(--weight-semibold);
+      }
+
+      .histBody {
+        position: relative;
+        height: 48px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-input);
+        border: 1px solid var(--stroke-2);
+        overflow: hidden;
+      }
+
+      .histSvg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .histClip {
+        position: absolute;
+        top: 3px;
+        padding: 1px 5px;
+        border-radius: var(--radius-xs);
+        background: var(--scrim);
+        font-size: var(--text-2xs);
+        font-family: var(--font-mono);
+        color: var(--text-tertiary);
+        pointer-events: none;
+      }
+
+      .histClip.left {
+        left: 4px;
+      }
+
+      .histClip.right {
+        right: 4px;
+      }
+
+      .panelTabs {
+        flex: none;
+        padding: var(--space-2) var(--space-3);
+        border-bottom: 1px solid var(--stroke-1);
+      }
+
+      .panelPane {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      .layerBlendBar {
+        flex: none;
+        padding: var(--space-2) var(--space-3);
+        border-bottom: 1px solid var(--stroke-1);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1-5);
+      }
+
+      .blendTopRow {
+        display: flex;
+        align-items: center;
+        gap: var(--space-1-5);
+      }
+
+      .blendSelect {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 28px;
+        padding: 0 var(--space-2);
+        border-radius: var(--radius-md);
+        background: var(--bg-input);
+        border: 1px solid var(--stroke-3);
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+      }
+
+      .blendSelect:disabled {
+        opacity: 0.45;
+      }
+
+      /* ImageLayersPanel.tsx:536-615 の .blendActionGroup（26px × 4 = 110px）忠実復元 */
+      .blendActionGroup {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-0-5);
+        flex-shrink: 0;
+      }
+
+      .iconBtnSm {
+        width: 26px;
+        height: 26px;
+        border-radius: var(--radius-sm);
+        color: var(--text-secondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .iconBtnSm:hover:not(:disabled) {
+        background: var(--fill-3);
+        color: var(--text-primary);
+      }
+
+      .iconBtnSm[aria-pressed='true'],
+      .iconBtnSm[aria-expanded='true'] {
+        background: var(--fill-pressed);
+        color: var(--accent);
+      }
+
+      .iconBtnSm:disabled {
+        opacity: 0.35;
+      }
+
+      /* 不透明度スライダー直下の専用クイック行（［背景を削除］） */
+      .blendQuickRow {
+        display: flex;
+        align-items: center;
+        gap: var(--space-1-5);
+        padding-top: var(--space-0-5);
+      }
+
+      .removeBgQuickBtn {
+        flex: 1 1 auto;
+        height: 26px;
+        padding: 0 var(--space-2-5);
+        border-radius: var(--radius-sm);
+        background: var(--fill-2);
+        border: 1px solid var(--stroke-3);
+        color: var(--text-primary);
+        font-size: var(--text-xs);
+        font-weight: var(--weight-semibold);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--space-1-5);
+        white-space: nowrap;
+      }
+
+      .removeBgQuickBtn:hover:not(:disabled) {
+        background: var(--fill-3);
+        border-color: var(--accent);
+      }
+
+      .removeBgQuickBtn:disabled {
+        opacity: 0.42;
+      }
+
+      .removeBgQuickBtn[data-applied='true'] {
+        color: var(--folder-teal);
+        border-color: color-mix(in srgb, var(--folder-teal) 45%, transparent);
+      }
+
+      .layerList {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        list-style: none;
+        margin: 0;
+        padding: var(--space-1-5) var(--space-2);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+      }
+
+      .layerItem {
+        border-radius: var(--radius-md);
+        border: 1px solid transparent;
+        background: var(--fill-1);
+      }
+
+      .layerItem[data-selected='true'] {
+        background: var(--fill-selected);
+        border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+      }
+
+      .layerRow {
+        min-height: 44px;
+        padding: var(--space-1-5) var(--space-2);
+        display: flex;
+        align-items: center;
+        gap: var(--space-1-5);
+      }
+
+      .layerThumb {
+        width: 32px;
+        height: 24px;
+        flex: none;
+        border-radius: 4px;
+        border: 1px solid var(--stroke-3);
+        background: var(--bg-media);
+        overflow: hidden;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .maskThumbBtn {
+        width: 24px;
+        height: 18px;
+        flex: none;
+        border-radius: 3px;
+        border: 1px solid var(--stroke-3);
+        background: var(--bg-media);
+        overflow: hidden;
+        padding: 0;
+      }
+
+      .maskThumbBtn[data-active='true'] {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent);
+      }
+
+      .maskThumbBtn[data-stale='true'] {
+        border-color: var(--warning);
+      }
+
+      .layerMainBtn {
+        min-width: 0;
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        text-align: left;
+      }
+
+      .layerNameRow {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        max-width: 100%;
+      }
+
+      .layerName {
+        font-size: var(--text-sm);
+        font-weight: var(--weight-semibold);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .layerTag {
+        font-size: var(--text-2xs);
+        padding: 0 5px;
+        border-radius: var(--radius-pill);
+        background: var(--fill-2);
+        color: var(--text-tertiary);
+        white-space: nowrap;
+      }
+
+      .layerTag.stale {
+        background: color-mix(in srgb, var(--warning) 18%, transparent);
+        color: var(--warning);
+      }
+
+      .layerTag.ml {
+        background: color-mix(in srgb, var(--folder-teal) 16%, transparent);
+        color: var(--folder-teal);
+      }
+
+      .layerMeta {
+        font-size: var(--text-2xs);
+        color: var(--text-tertiary);
+      }
+
+      .rowMiniBtn {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--radius-sm);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-secondary);
+      }
+
+      .rowMiniBtn:hover {
+        background: var(--fill-2);
+        color: var(--text-primary);
+      }
+
+      /* 操作タブ簡易一覧（パネルタブ切替確認用） */
+      .opsListPane {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: var(--space-2) var(--space-3);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+      }
+
+      .opsCard {
+        padding: var(--space-2) var(--space-2-5);
+        border-radius: var(--radius-md);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+      }
+
+      .opsCardTitle {
+        font-size: var(--text-sm);
+        font-weight: var(--weight-semibold);
+        color: var(--text-primary);
+      }
+
+      .opsCardSub {
+        font-size: var(--text-xs);
+        color: var(--text-tertiary);
+      }
+
+      /* 右クリック／⋯ メニュー（トリガー基準配置・パネル内クランプ） */
+      .contextMenu {
+        position: absolute;
+        right: var(--space-3);
+        top: 162px;
+        z-index: 12;
+        width: 220px;
+        padding: var(--space-1-5);
+        border-radius: var(--radius-lg);
+        background: var(--glass-dialog);
+        backdrop-filter: var(--glass-blur-strong);
+        -webkit-backdrop-filter: var(--glass-blur-strong);
+        border: 1px solid var(--stroke-3);
+        box-shadow: var(--shadow-dialog);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .layerAddBar {
+        flex: none;
+        padding: var(--space-1-5) var(--space-2-5);
+        border-top: 1px solid var(--stroke-1);
+        display: grid;
+        grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1.25fr) 32px;
+        gap: var(--space-1);
+      }
+
+      .miniActionBtn {
+        height: 26px;
+        border-radius: var(--radius-sm);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+
+      .miniActionBtn:hover {
+        background: var(--fill-2);
+        color: var(--text-primary);
+      }
+
+      .opsBottom {
+        flex: none;
+        padding: var(--space-2) var(--space-3);
+        border-top: 1px solid var(--stroke-1);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+      }
+
+      .formatPill {
+        padding: 2px var(--space-2);
+        border-radius: var(--radius-sm);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+        color: var(--text-primary);
+      }
+
+      .notesGrid {
+        max-width: 1320px;
+        margin: var(--space-4) auto 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--space-3);
+      }
+
+      .noteCard {
+        padding: var(--space-3);
+        border-radius: var(--radius-lg);
+        background: var(--fill-1);
+        border: 1px solid var(--stroke-2);
+      }
+
+      .noteCard h2 {
+        margin: 0 0 var(--space-1-5);
+        font-size: var(--text-md);
+      }
+
+      .noteCard p {
+        margin: 0;
+        font-size: var(--text-sm);
+        color: var(--text-secondary);
+        line-height: var(--leading-body);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="docHeader">
+      <h1>M26 画像エディタ確認モック — 被写体・人物の選択と非破壊「背景を削除」（案 U-A）</h1>
+      <p class="lead">
+        ADR-272（D1〜D5）に基づき、左ツールレール 12 枠 462px（案 R-A1）を維持したまま、①
+        枠 5「色・筆選択」組＋下部カプセルからの被写体・人物選択（他選択ツールの <code>［被写体 ▾］</code>
+        時は <code>アンチエイリアス</code> のみ残し <code>shapeHint</code> 省略で <code>≤ 540px</code>）、②
+        右パネル上部スリムヒストグラム＋<code>.blendActionGroup</code> 4 ボタンを維持した不透明度直下
+        <code>［背景を削除］</code> クイック行（透明 <code>image.blank</code> ＋最下層
+        <code>LayerKind::Image</code> 1 手昇格）、③ 別プロセス <code>--kura-ml-worker</code> 推論中の進捗＆
+        <code>［中止］(Esc)</code>、④ 上流編集後の L4 <code>マスク</code> タブ
+        <code>［マスクを作り直す］</code>、⑤ 未検出トーストを実寸（<code>1280×800</code>・<code>960×600</code>）で確認できます。
+      </p>
+    </header>
+
+    <section class="docToolbar" aria-label="モックアップ検証切替">
+      <div class="docGroup" role="group" aria-label="シナリオ切替">
+        <span class="docGroupLabel">シナリオ</span>
+        <button type="button" class="docBtn" data-scenario="select" aria-pressed="true">
+          ① 被写体・人物を選択
+        </button>
+        <button type="button" class="docBtn" data-scenario="removeBg" aria-pressed="false">
+          ② 非破壊「背景を削除」
+        </button>
+        <button type="button" class="docBtn" data-scenario="running" aria-pressed="false">
+          ③ 推論中＋中止
+        </button>
+        <button type="button" class="docBtn" data-scenario="stale" aria-pressed="false">
+          ④ 上流変更→作り直し
+        </button>
+        <button type="button" class="docBtn" data-scenario="empty" aria-pressed="false">
+          ⑤ 未検出トースト
+        </button>
+      </div>
+      <span class="docSep" aria-hidden="true"></span>
+      <div class="docGroup" role="group" aria-label="窓サイズ">
+        <span class="docGroupLabel">窓</span>
+        <button type="button" class="docBtn" data-viewport="1280" aria-pressed="true">1280×800</button>
+        <button type="button" class="docBtn" data-viewport="960" aria-pressed="false">960×600</button>
+      </div>
+      <span class="docSep" aria-hidden="true"></span>
+      <div class="docGroup" role="group" aria-label="表示状態">
+        <label class="docToggle">
+          <input type="checkbox" id="chkFloat" />
+          L4 編集面
+        </label>
+        <label class="docToggle">
+          <input type="checkbox" id="chkMaskOverlay" />
+          覆い表示 (Q)
+        </label>
+        <label class="docToggle">
+          <input type="checkbox" id="chkRectTool" />
+          矩形選択カプセル
+        </label>
+        <label class="docToggle">
+          <input type="checkbox" id="chkReduceTrans" />
+          透明度を下げる
+        </label>
+        <button type="button" class="docBtn" id="btnRunAudit">自動レイアウト検査</button>
+      </div>
+    </section>
+
+    <div class="specBar" id="specBar" aria-live="polite">
+      <span>実測:</span>
+      <span class="specPill" id="pillRail">左レール: —</span>
+      <span class="specPill" id="pillCap">カプセル幅: —</span>
+      <span class="specPill" id="pillStatus">衝突: —</span>
+      <span id="specSummary">シナリオや窓幅を切り替えて実寸と操作感を確認できます。</span>
+    </div>
+
+    <pre class="auditReport" id="auditReport" hidden></pre>
+
+    <div class="windowWrap">
+      <div class="window" id="appWindow" role="application" aria-label="Kura 画像エディタ模擬画面">
+        <div class="editorShell">
+          <!-- ===== キャンバスステージ ===== -->
+          <div class="stage" id="editorStage">
+            <!-- 上部バー -->
+            <div class="topbar" id="editorTopbar">
+              <div class="trafficLights" aria-hidden="true">
+                <span class="tl close"></span>
+                <span class="tl min"></span>
+                <span class="tl zoom"></span>
+              </div>
+              <button type="button" class="roundBtn" aria-label="ライブラリへ戻る">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10 3.5L5.5 8L10 12.5" />
+                </svg>
+              </button>
+              <div class="fileMeta">
+                <div class="fileTitleRow">
+                  <span class="fileTitle" id="docTitle">portrait_kamakura.jpg</span>
+                  <span class="dirtyDot" id="dirtyDot">● 未保存</span>
+                </div>
+                <span class="fileSub" id="docSub">6000 × 4000 · JPEG · Display P3</span>
+              </div>
+
+              <div class="compareHold" role="group" aria-label="比較ホールド">
+                <button type="button" class="holdBtn">
+                  <span>元</span>
+                  <span class="kbd">\</span>
+                </button>
+                <button type="button" class="holdBtn">
+                  <span>操作の前</span>
+                  <span class="kbd">⇧\</span>
+                </button>
+              </div>
+
+              <div class="topRight">
+                <button type="button" class="pillBtn">情報</button>
+                <div class="saveGroup">
+                  <button type="button" class="saveMain">保存</button>
+                  <button type="button" class="saveMenu" aria-label="保存メニュー">
+                    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 4.5L6 7.5L9 4.5" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 推論中進捗ピル（M26 新設） -->
+            <div class="progressPill" id="progressPill" role="status" aria-live="polite" hidden>
+              <svg class="spinner" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.5" opacity="0.24" />
+                <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" />
+              </svg>
+              <span class="progressText" id="progressText">被写体を検出しています…</span>
+              <button type="button" class="progressCancelBtn" id="btnCancelMl">
+                <span>中止</span>
+                <span class="kbd">Esc</span>
+              </button>
+            </div>
+
+            <!-- 左端縦ガラスツールレール（12 枠 462px 案 R-A1 不変・角丸 12px・stroke-width 1.9） -->
+            <nav class="toolRail" id="toolRail" aria-label="画像編集ツール">
+              <!-- 1. 移動・変形・ナビ組 -->
+              <button type="button" class="railBtn" id="railMove" aria-label="移動・変形・ナビ組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3.5 2.5L12.5 8L8.2 9.2L6.8 13.5L3.5 2.5Z" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 2. 切り抜き・遠近組 -->
+              <button type="button" class="railBtn" aria-label="切り抜き・遠近組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 2V11.5H14M2 4.5H11.5V14" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <span class="railSep" aria-hidden="true"></span>
+              <!-- 3. 図形選択 -->
+              <button type="button" class="railBtn" id="railSelShape" aria-label="図形選択組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-dasharray="2.5 2" aria-hidden="true">
+                  <rect x="2.5" y="3.5" width="11" height="9" rx="1" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 4. パス選択 -->
+              <button type="button" class="railBtn" aria-label="パス選択組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                  <ellipse cx="8" cy="7" rx="5.5" ry="4" />
+                  <path d="M7 11C6 12.5 7 14 9 14" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 5. 色・筆・被写体選択組 -->
+              <button type="button" class="railBtn" id="railSelColor" aria-label="色・筆・被写体選択組" aria-pressed="true" aria-haspopup="menu" aria-expanded="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 2.2V4.2M8 11.8V13.8M2.2 8H4.2M11.8 8H13.8" />
+                  <circle cx="8" cy="6.4" r="2.2" />
+                  <path d="M4.8 12.6C5.4 10.7 6.6 9.8 8 9.8C9.4 9.8 10.6 10.7 11.2 12.6" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <span class="railSep" aria-hidden="true"></span>
+              <!-- 6. ブラシ組 -->
+              <button type="button" class="railBtn" aria-label="ブラシ組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12.5 3.5L6.5 9.5M4.5 11.5C3.5 11.5 2.5 12.2 2.5 13.5C4.2 13.5 5.8 13.2 6.5 11.5C6.8 10.7 6.5 9.8 5.8 9.5C5.1 9.2 4.5 10.2 4.5 11.5Z" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 7. 消しゴム -->
+              <button type="button" class="railBtn" aria-label="消しゴム" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 13H13.5M3.2 9.8L8.8 4.2C9.4 3.6 10.4 3.6 11 4.2L12.8 6C13.4 6.6 13.4 7.6 12.8 8.2L8 13H5.2L3.2 11C2.6 10.4 2.6 10.4 3.2 9.8Z" />
+                </svg>
+              </button>
+              <!-- 8. 塗り・グラデ組 -->
+              <button type="button" class="railBtn" aria-label="塗り・グラデーション組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 8.5L8.5 3L13 7.5L7.5 13L3 8.5Z" />
+                  <path d="M12.5 10.5C13.3 11.5 13.3 12.5 12.5 13C11.7 12.5 11.7 11.5 12.5 10.5Z" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 9. 修正・修復組 -->
+              <button type="button" class="railBtn" aria-label="修正・修復組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2.5" y="5.5" width="11" height="5" rx="2.5" transform="rotate(-45 8 8)" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 10. 文字 -->
+              <button type="button" class="railBtn" aria-label="文字ツール" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                  <path d="M3.5 3.5H12.5M8 3.5V13" />
+                </svg>
+              </button>
+              <!-- 11. 図形・パス組 -->
+              <button type="button" class="railBtn" aria-label="図形・パス組" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                  <rect x="2.5" y="3" width="11" height="10" rx="2.5" />
+                </svg>
+                <span class="railGroupMark" aria-hidden="true"></span>
+              </button>
+              <!-- 12. スポイト -->
+              <button type="button" class="railBtn" aria-label="スポイト" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10.8 2.8L13.2 5.2L11.5 6.9L9.1 4.5L10.8 2.8ZM9.6 5L4 10.6L3 13L5.4 12L11 6.4" />
+                </svg>
+              </button>
+            </nav>
+
+            <!-- 枠 5 色・筆・被写体選択組フライアウト -->
+            <div class="railFlyout" id="railFlyout" role="menu" aria-label="色・筆・被写体選択" hidden>
+              <button type="button" class="flyoutItem" role="menuitemradio" aria-checked="false" data-pick-tool="wand">
+                <span>自動選択</span>
+                <span class="flyoutKey">W</span>
+              </button>
+              <button type="button" class="flyoutItem" role="menuitemradio" aria-checked="false" data-pick-tool="colorRange">
+                <span>色域選択</span>
+                <span class="flyoutKey">⇧W</span>
+              </button>
+              <button type="button" class="flyoutItem" role="menuitemradio" aria-checked="false" data-pick-tool="selectBrush">
+                <span>筆で選ぶ</span>
+                <span class="flyoutKey">⇧W</span>
+              </button>
+              <div class="flyoutSep" role="separator"></div>
+              <button type="button" class="flyoutItem" role="menuitemradio" aria-checked="true" data-pick-tool="selectSubject">
+                <span>被写体・人物選択</span>
+                <span class="flyoutKey">⇧W</span>
+              </button>
+            </div>
+
+            <!-- 模擬キャンバス写真 -->
+            <div class="canvasViewport">
+              <div class="canvasFrame" id="canvasFrame">
+                <svg class="photoSvg" viewBox="0 0 520 360" role="img" aria-label="編集中の写真プレビュー">
+                  <defs>
+                    <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#355786" />
+                      <stop offset="52%" stop-color="#7ca4c8" />
+                      <stop offset="100%" stop-color="#d7b69a" />
+                    </linearGradient>
+                    <linearGradient id="seaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#2c4e6c" />
+                      <stop offset="100%" stop-color="#192a3d" />
+                    </linearGradient>
+                    <linearGradient id="coatGrad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#e39d6d" />
+                      <stop offset="100%" stop-color="#9e5334" />
+                    </linearGradient>
+                    <linearGradient id="altBackdrop" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#243140" />
+                      <stop offset="100%" stop-color="#402b36" />
+                    </linearGradient>
+                    <!-- 人物＋犬（前景被写体）シルエットパス -->
+                    <g id="subjectPaths">
+                      <!-- 人物 -->
+                      <circle cx="215" cy="116" r="32" />
+                      <path d="M148 340 C150 232 168 172 215 172 C262 172 282 232 286 340 Z" />
+                      <!-- 前景の小犬（被写体には含まれ、人物のみ選択では除外） -->
+                      <ellipse cx="352" cy="272" rx="46" ry="34" />
+                      <circle cx="384" cy="232" r="22" />
+                      <polygon points="368,215 376,192 387,213" />
+                      <polygon points="392,213 404,196 405,220" />
+                      <rect x="318" y="294" width="16" height="44" rx="7" />
+                      <rect x="366" y="294" width="16" height="44" rx="7" />
+                    </g>
+                    <g id="personPaths">
+                      <circle cx="215" cy="116" r="32" />
+                      <path d="M148 340 C150 232 168 172 215 172 C262 172 282 232 286 340 Z" />
+                    </g>
+                    <mask id="cutoutMask">
+                      <rect width="520" height="360" fill="#000000" />
+                      <use href="#subjectPaths" fill="#ffffff" id="cutoutMaskUse" />
+                    </mask>
+                    <mask id="overlayHoleSubject">
+                      <rect width="520" height="360" fill="#ffffff" />
+                      <use href="#subjectPaths" fill="#000000" />
+                    </mask>
+                    <mask id="overlayHoleSubjectInv">
+                      <rect width="520" height="360" fill="#000000" />
+                      <use href="#subjectPaths" fill="#ffffff" />
+                    </mask>
+                    <mask id="overlayHolePerson">
+                      <rect width="520" height="360" fill="#ffffff" />
+                      <use href="#personPaths" fill="#000000" />
+                    </mask>
+                    <mask id="overlayHolePersonInv">
+                      <rect width="520" height="360" fill="#000000" />
+                      <use href="#personPaths" fill="#ffffff" />
+                    </mask>
+                    <filter id="cutoutShadow" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="4" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.58" />
+                    </filter>
+                  </defs>
+
+                  <!-- 任意の別背景レイヤー（背景削除デモ用） -->
+                  <rect id="svgAltBackdrop" width="520" height="360" fill="url(#altBackdrop)" hidden />
+
+                  <!-- 背景の風景（背景削除時はマスクで非破壊透過） -->
+                  <g id="svgSceneGroup">
+                    <rect width="520" height="220" fill="url(#skyGrad)" />
+                    <circle cx="424" cy="72" r="24" fill="#fbe2b4" opacity="0.86" />
+                    <path d="M0 198 Q120 156 260 184 T520 174 L520 220 L0 220 Z" fill="#4f6478" opacity="0.72" />
+                    <rect y="214" width="520" height="146" fill="url(#seaGrad)" />
+                    <path d="M24 252 H112 M180 278 H292 M360 248 H482" stroke="#b7d2ea" stroke-width="2" opacity="0.28" stroke-linecap="round" />
+
+                    <!-- 人物＋犬（シナリオ ⑤ 空風景では非表示） -->
+                    <g id="svgSubjects">
+                      <!-- 人物 -->
+                      <circle cx="215" cy="116" r="32" fill="#e5c2a8" />
+                      <path d="M185 110 C186 80 244 80 245 110 C236 96 198 96 185 110 Z" fill="#2c2426" />
+                      <path d="M148 340 C150 232 168 172 215 172 C262 172 282 232 286 340 Z" fill="url(#coatGrad)" />
+                      <path d="M196 174 L215 212 L234 174" fill="#f3ebe2" />
+                      <!-- 前景の小犬 -->
+                      <ellipse cx="352" cy="272" rx="46" ry="34" fill="#d9b282" />
+                      <circle cx="384" cy="232" r="22" fill="#d9b282" />
+                      <polygon points="368,215 376,192 387,213" fill="#b48352" />
+                      <polygon points="392,213 404,196 405,220" fill="#b48352" />
+                      <circle cx="390" cy="229" r="2.6" fill="#231c18" />
+                      <circle cx="399" cy="236" r="3" fill="#231c18" />
+                      <rect x="318" y="294" width="16" height="44" rx="7" fill="#c79b68" />
+                      <rect x="366" y="294" width="16" height="44" rx="7" fill="#c79b68" />
+                    </g>
+                  </g>
+
+                  <!-- 覆い表示（Q） -->
+                  <rect id="svgMaskOverlay" width="520" height="360" fill="var(--mask-overlay)" mask="url(#overlayHoleSubject)" hidden />
+
+                  <!-- 反転時の外周点線 -->
+                  <g id="svgAntsBorder" fill="none" stroke-width="1.8" hidden>
+                    <rect x="1.5" y="1.5" width="517" height="357" stroke="var(--selection-stroke-dark)" />
+                    <rect x="1.5" y="1.5" width="517" height="357" stroke="var(--selection-stroke-light)" class="antsDash" />
+                  </g>
+
+                  <!-- 選択範囲の動く点線（被写体） -->
+                  <g id="svgAntsSubject" fill="none" stroke-width="1.8" hidden>
+                    <g stroke="var(--selection-stroke-dark)">
+                      <use href="#subjectPaths" />
+                    </g>
+                    <g stroke="var(--selection-stroke-light)" class="antsDash">
+                      <use href="#subjectPaths" />
+                    </g>
+                  </g>
+
+                  <!-- 選択範囲の動く点線（人物のみ） -->
+                  <g id="svgAntsPerson" fill="none" stroke-width="1.8" hidden>
+                    <g stroke="var(--selection-stroke-dark)">
+                      <use href="#personPaths" />
+                    </g>
+                    <g stroke="var(--selection-stroke-light)" class="antsDash">
+                      <use href="#personPaths" />
+                    </g>
+                  </g>
+                </svg>
+              </div>
+            </div>
+
+            <!-- 左下ステータス・右下倍率 -->
+            <div class="coords" id="editorCoords">
+              <span>x 2,418 · y 1,640</span>
+              <span class="coordsReduced">縮小して表示中</span>
+            </div>
+            <div class="zoom" id="editorZoom">
+              <button type="button" class="zoomBtn" aria-label="縮小">−</button>
+              <span class="zoomValue">25%</span>
+              <button type="button" class="zoomBtn" aria-label="拡大">＋</button>
+            </div>
+
+            <!-- ステージトースト -->
+            <div class="stageToast" id="stageToast" role="status" aria-live="polite" hidden>
+              <span class="stageToastIcon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="8" cy="8" r="6.2" />
+                  <path d="M8 5V8.4M8 11H8.01" />
+                </svg>
+              </span>
+              <span class="stageToastText" id="stageToastText">人物が見つかりませんでした</span>
+              <button type="button" class="toastDismissBtn" id="btnDismissToast" aria-label="通知を閉じる">
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <path d="M3 3L9 9M9 3L3 9" />
+                </svg>
+              </button>
+            </div>
+
+            <!-- カプセル上ポップオーバー：［被写体 ▾］（他選択ツールから 1 クリック起動） -->
+            <div class="capPopover" id="mlQuickPopover" role="menu" aria-label="被写体・背景の自動選択" hidden>
+              <p class="capPopTitle">被写体・背景の自動選択</p>
+              <button type="button" class="flyoutItem" role="menuitem" id="popRunSubject">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 2.2V4.2M8 11.8V13.8M2.2 8H4.2M11.8 8H13.8" />
+                  <circle cx="8" cy="8" r="2.6" />
+                </svg>
+                <span>被写体を選択</span>
+              </button>
+              <button type="button" class="flyoutItem" role="menuitem" id="popRunPerson">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="5.2" r="2.3" />
+                  <path d="M3.8 13C4.4 10.6 6 9.5 8 9.5C10 9.5 11.6 10.6 12.2 13" />
+                </svg>
+                <span>人物を選択</span>
+              </button>
+              <div class="flyoutSep" role="separator"></div>
+              <button type="button" class="flyoutItem" role="menuitem" id="popRunRemoveBg">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+                  <path d="M5.5 11.5C6.1 9.5 7 8.8 8 8.8C9 8.8 9.9 9.5 10.5 11.5" />
+                  <circle cx="8" cy="6.2" r="1.5" />
+                </svg>
+                <span>背景を削除（非破壊マスク）</span>
+              </button>
+            </div>
+
+            <!-- カプセル上ポップオーバー：［整える ▾］（実アプリ M21/M24 1:1 復元） -->
+            <div class="capPopover" id="refinePopover" role="dialog" aria-label="選択範囲を整える" hidden>
+              <p class="capPopTitle">選択範囲を整える</p>
+              <div class="paramRow">
+                <div class="paramTop">
+                  <label class="paramLabel" for="rngSelFeather">境界のぼかし</label>
+                  <span class="paramVal" id="valSelFeather">0.0 px</span>
+                </div>
+                <input class="paramSlider" id="rngSelFeather" type="range" min="0" max="250" step="0.5" value="0" />
+              </div>
+              <div class="paramRow">
+                <div class="paramTop">
+                  <label class="paramLabel" for="rngSelMorph">広げる／狭める</label>
+                  <span class="paramVal" id="valSelMorph">0 px</span>
+                </div>
+                <input class="paramSlider" id="rngSelMorph" type="range" min="-100" max="100" step="1" value="0" />
+              </div>
+              <div class="refineSwitchRow">
+                <span class="paramLabel">反転</span>
+                <button type="button" class="switchTrack" id="btnSelRefineInvert" role="switch" aria-checked="false" aria-label="選択範囲を反転" data-checked="false">
+                  <span class="switchKnob"></span>
+                </button>
+              </div>
+              <button type="button" class="smallBtn fullWidthBtn" id="btnSelRefineTransform">
+                選択範囲を変形
+              </button>
+              <div class="refineFooter">
+                <button type="button" class="resetLinkBtn" id="btnSelRefineReset">リセット</button>
+                <span class="refineFooterActions">
+                  <button type="button" class="capBtn" id="btnSelRefineCancel">やめる</button>
+                  <button type="button" class="capBtn primary" id="btnSelRefineApply">適用</button>
+                </span>
+              </div>
+            </div>
+
+            <!-- 下部ガラスカプセル（Editor.module.css 1:1 実寸 2 段構成） -->
+            <div class="capsule" id="editorCapsule">
+              <!-- 上段：選択アクション帯（SelectionActionRow 1:1） -->
+              <div class="capsuleRow selActionBar" id="selActionBar" role="group" aria-label="選択範囲の操作">
+                <button type="button" class="capBtn">調整・効果 ▾</button>
+                <button type="button" class="capBtn">塗る</button>
+                <button type="button" class="capBtn">消す</button>
+                <button type="button" class="capBtn">切り抜く</button>
+                <button type="button" class="capBtn">変形</button>
+                <span class="capDivider" aria-hidden="true"></span>
+                <button type="button" class="capBtn" id="btnSelRefine" aria-haspopup="dialog" aria-expanded="false">
+                  整える ▾
+                </button>
+                <button type="button" class="capBtn" id="btnSelInvert" aria-pressed="false" aria-label="選択範囲を反転">
+                  反転
+                </button>
+                <button type="button" class="capBtn" id="btnSelClear" aria-label="選択範囲を解除">解除</button>
+              </div>
+
+              <!-- 下段：道具設定行（被写体・人物選択 or 矩形／他選択） -->
+              <div class="capsuleRow" id="capsuleRow">
+                <!-- 組み合わせ 4 択 -->
+                <div class="seg" role="group" aria-label="選択の組み合わせ">
+                  <button type="button" class="segIconBtn" data-combine="replace" aria-label="新規選択" title="新規" aria-pressed="true">
+                    <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+                      <rect x="2.5" y="2.5" width="9" height="9" rx="1.5" />
+                    </svg>
+                  </button>
+                  <button type="button" class="segIconBtn" data-combine="add" aria-label="選択に足す" title="足す (⇧)" aria-pressed="false">
+                    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <rect x="2" y="2" width="6.5" height="6.5" rx="1" fill="currentColor" />
+                      <rect x="5.5" y="5.5" width="6.5" height="6.5" rx="1" fill="currentColor" />
+                    </svg>
+                  </button>
+                  <button type="button" class="segIconBtn" data-combine="subtract" aria-label="選択から引く" title="引く (⌥)" aria-pressed="false">
+                    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <rect x="2" y="2" width="6.5" height="6.5" rx="1" fill="currentColor" />
+                      <rect x="5.5" y="5.5" width="6.5" height="6.5" rx="1" />
+                    </svg>
+                  </button>
+                  <button type="button" class="segIconBtn" data-combine="intersect" aria-label="重なりを選択" title="重なり (⇧⌥)" aria-pressed="false">
+                    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                      <rect x="2" y="2" width="6.5" height="6.5" rx="1" />
+                      <rect x="5.5" y="5.5" width="6.5" height="6.5" rx="1" />
+                      <rect x="5.5" y="5.5" width="3" height="3" fill="currentColor" stroke="none" />
+                    </svg>
+                  </button>
+                </div>
+
+                <!-- 被写体・人物選択ツール時 -->
+                <span class="capDivider" id="divMlBtns" aria-hidden="true"></span>
+                <button type="button" class="capBtn primary" id="btnSelectSubject">
+                  <span>被写体を選択</span>
+                </button>
+                <button type="button" class="capBtn" id="btnSelectPerson">
+                  <span>人物を選択</span>
+                </button>
+
+                <!-- 矩形選択・他選択ツール時（アンチエイリアス＋［被写体 ▾］、shapeHint 省略で ≤ 540px） -->
+                <label class="switchLabel" id="rectAaWrap" hidden>
+                  <button type="button" class="switchTrack" id="btnRectAa" role="switch" aria-checked="true" aria-label="アンチエイリアス" data-checked="true">
+                    <span class="switchKnob"></span>
+                  </button>
+                  <span>アンチエイリアス</span>
+                </label>
+                <button type="button" class="capBtn" id="btnQuickMlPop" aria-haspopup="menu" aria-expanded="false" hidden>
+                  <span>被写体 ▾</span>
+                </button>
+
+                <!-- 右端 MaskOverlayToggle（MaskOverlayIcon 14px + 覆い + Q + 色調） -->
+                <span class="capDivider" id="divOverlay" aria-hidden="true"></span>
+                <div class="overlayWrap" id="overlayWrap">
+                  <button type="button" class="capBtn" id="btnOverlayToggle" aria-pressed="false" aria-label="マスクの覆い表示を切替">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="4" y="4" width="16" height="16" rx="2.5" />
+                      <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity="0.28" />
+                    </svg>
+                    <span>覆い</span>
+                    <span class="kbd">Q</span>
+                  </button>
+                  <button type="button" class="overlayToneBtn" id="btnOverlayTone" aria-pressed="false" aria-label="覆いの色調切替" title="赤／暗幕を切替">
+                    <span class="toneDot" id="toneDot"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ===== 案 L4 フローティング・ガラス編集面（疎結合 LayerEditorBody） ===== -->
+            <aside class="floatingEditor" id="floatingEditor" aria-label="レイヤー詳細編集" hidden>
+              <div class="layerEditorInner" data-layer-editor-body="">
+                <header class="floatHead">
+                  <div class="floatTitleWrap">
+                    <span class="floatEyebrow" id="floatEyebrow">マスク</span>
+                    <h3 class="floatTitle">背景（切り抜き）</h3>
+                  </div>
+                  <button type="button" class="floatCloseBtn" id="btnCloseFloat" aria-label="編集面を閉じる">
+                    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                      <path d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5" />
+                    </svg>
+                  </button>
+                </header>
+                <div class="floatBody">
+                  <div class="segFull" id="floatTabList" role="tablist" aria-label="レイヤー編集タブ">
+                    <button
+                      type="button"
+                      class="segFullBtn"
+                      id="ftabEffects"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="paneEffects"
+                      tabindex="-1"
+                      data-ftab="effects"
+                    >
+                      効果
+                    </button>
+                    <button
+                      type="button"
+                      class="segFullBtn"
+                      id="ftabMask"
+                      role="tab"
+                      aria-selected="true"
+                      aria-controls="paneMask"
+                      tabindex="0"
+                      data-ftab="mask"
+                    >
+                      マスク
+                    </button>
+                  </div>
+
+                  <!-- マスクタブ本体 -->
+                  <div class="floatPane" id="paneMask" role="tabpanel" aria-labelledby="ftabMask">
+                    <div class="maskPreviewRow">
+                      <div class="maskLargeThumb" role="img" aria-label="背景のマスクサムネイル">
+                        <svg viewBox="0 0 520 360" width="96" height="64" aria-hidden="true">
+                          <rect width="520" height="360" fill="#000000" />
+                          <use href="#subjectPaths" fill="#ffffff" id="largeMaskThumbUse" />
+                        </svg>
+                      </div>
+                      <div class="maskPreviewMeta">
+                        <span class="mlOriginChip" id="mlOriginChip">被写体マスク</span>
+                        <p class="maskPreviewDesc">白＝表示 · 黒＝隠す</p>
+                        <button type="button" class="smallBtn" id="btnFloatOverlay" aria-pressed="false">
+                          キャンバスに覆いを表示
+                        </button>
+                      </div>
+                    </div>
+
+                    <!-- 上流変更時のみ表示する明示［マスクを作り直す］カード -->
+                    <div class="staleCard" id="staleCard" hidden>
+                      <div class="staleHead">
+                        <span class="staleIcon" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M8 2.4L14 13H2L8 2.4Z" />
+                            <path d="M8 6.4V9.4M8 11.4H8.01" />
+                          </svg>
+                        </span>
+                        <div>
+                          元の画像が変更されています
+                          <span class="staleSub">自動では再計算せず、元のマスクのまま表示しています。</span>
+                        </div>
+                      </div>
+                      <button type="button" class="regenBtn" id="btnRegenerateMask">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M13 8A5 5 0 1 1 11.4 4.3M13 2.8V5.6H10.2" />
+                        </svg>
+                        <span>マスクを作り直す</span>
+                      </button>
+                    </div>
+
+                    <div class="paramRow">
+                      <div class="paramTop">
+                        <label class="paramLabel" for="rngMaskOpacity">不透明度</label>
+                        <span class="paramVal" id="valMaskOpacity">100%</span>
+                      </div>
+                      <input class="paramSlider" id="rngMaskOpacity" type="range" min="0" max="100" step="1" value="100" />
+                    </div>
+                    <div class="paramRow">
+                      <div class="paramTop">
+                        <label class="paramLabel" for="rngMaskFeather">境界のぼかし</label>
+                        <span class="paramVal" id="valMaskFeather">0.0 px</span>
+                      </div>
+                      <input class="paramSlider" id="rngMaskFeather" type="range" min="0" max="250" step="0.5" value="0" />
+                    </div>
+                    <div class="paramRow">
+                      <div class="paramTop">
+                        <label class="paramLabel" for="rngMaskMorph">広げる／狭める</label>
+                        <span class="paramVal" id="valMaskMorph">0 px</span>
+                      </div>
+                      <input class="paramSlider" id="rngMaskMorph" type="range" min="-100" max="100" step="1" value="0" />
+                    </div>
+                    <div class="refineSwitchRow">
+                      <span class="paramLabel">マスクを反転</span>
+                      <button type="button" class="switchTrack" id="btnMaskInvert" role="switch" aria-checked="false" aria-label="マスクを反転" data-checked="false">
+                        <span class="switchKnob"></span>
+                      </button>
+                    </div>
+
+                    <div class="maskActions">
+                      <button type="button" class="smallBtn" id="btnLoadToSel">選択範囲に戻す</button>
+                      <button type="button" class="smallBtn">筆で直す</button>
+                      <button type="button" class="smallBtn">マスクを変形</button>
+                      <button type="button" class="smallBtn smallBtnDanger" id="btnRemoveMask">
+                        マスクを外す
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 効果タブ（切り抜き輪郭へ fx を掛ける場合は分離グループ ⌘G を利用） -->
+                  <div class="floatPane" id="paneEffects" role="tabpanel" aria-labelledby="ftabEffects" hidden>
+                    <p class="maskPreviewDesc">
+                      切り抜き輪郭にドロップシャドウや境界線を掛けるときは、グループ（⌘G）にまとめて効果を重ねます。
+                    </p>
+                    <div class="refineSwitchRow">
+                      <span class="paramLabel">グループ（⌘G）にドロップシャドウ</span>
+                      <button type="button" class="switchTrack" id="btnToggleShadow" role="switch" aria-checked="false" aria-label="グループにドロップシャドウを適用" data-checked="false">
+                        <span class="switchKnob"></span>
+                      </button>
+                    </div>
+                    <div class="refineSwitchRow">
+                      <span class="paramLabel">下層に暗い背景を追加（プレビュー）</span>
+                      <button type="button" class="switchTrack" id="btnToggleBackdrop" role="switch" aria-checked="false" aria-label="下層に暗い背景を追加" data-checked="false">
+                        <span class="switchKnob"></span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+
+          <!-- ===== 右ガラスパネル（幅 340px：上部スリムヒストグラム＋［レイヤー｜操作］） ===== -->
+          <aside class="panel" id="rightPanel" aria-label="レイヤーと操作パネル">
+            <!-- 上部スリム出力ヒストグラム（HistogramBox 忠実復元） -->
+            <div class="panelHistWrap">
+              <section class="histBox" aria-label="出力ヒストグラム">
+                <div class="histHead">
+                  <button type="button" class="histToggle" id="btnHistToggle" aria-expanded="true" aria-label="ヒストグラムを開閉">
+                    <svg id="histChevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 4.5L6 7.5L9 4.5" />
+                    </svg>
+                    <span>ヒストグラム</span>
+                  </button>
+                  <div class="histSeg" id="histModeGroup" role="group" aria-label="ヒストグラム表示">
+                    <button type="button" class="histSegBtn" data-hist-mode="rgb" aria-pressed="true">RGB</button>
+                    <button type="button" class="histSegBtn" data-hist-mode="luma" aria-pressed="false">輝度</button>
+                  </div>
+                </div>
+                <div class="histBody" id="histBody">
+                  <svg class="histSvg" id="histSvgRgb" viewBox="0 0 280 48" preserveAspectRatio="none" role="img" aria-label="RGB 出力ヒストグラム">
+                    <path d="M0 48 L0 42 C24 38 44 26 70 18 C96 10 120 20 152 24 C188 29 224 14 252 28 L280 42 L280 48 Z" fill="var(--hist-r-fill)" stroke="var(--hist-r)" stroke-width="1.2" />
+                    <path d="M0 48 L0 44 C28 34 56 22 88 15 C118 8 144 26 176 20 C208 14 236 22 262 34 L280 45 L280 48 Z" fill="var(--hist-g-fill)" stroke="var(--hist-g)" stroke-width="1.2" />
+                    <path d="M0 48 L0 40 C30 28 60 12 94 22 C126 31 158 18 192 12 C220 7 248 26 280 40 L280 48 Z" fill="var(--hist-b-fill)" stroke="var(--hist-b)" stroke-width="1.2" />
+                  </svg>
+                  <svg class="histSvg" id="histSvgLuma" viewBox="0 0 280 48" preserveAspectRatio="none" role="img" aria-label="輝度出力ヒストグラム" hidden>
+                    <path d="M0 48 L0 42 C28 32 54 18 86 14 C120 10 148 22 184 18 C216 14 246 24 280 42 L280 48 Z" fill="var(--hist-y-fill)" stroke="var(--hist-y)" stroke-width="1.4" />
+                  </svg>
+                  <span class="histClip left">0.0%</span>
+                  <span class="histClip right">0.2%</span>
+                </div>
+              </section>
+            </div>
+
+            <div class="panelTabs">
+              <div class="segFull" id="panelTabList" role="tablist" aria-label="右パネル切替">
+                <button
+                  type="button"
+                  class="segFullBtn"
+                  id="tabLayers"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="panelLayersPane"
+                  tabindex="0"
+                  data-ptab="layers"
+                >
+                  レイヤー
+                </button>
+                <button
+                  type="button"
+                  class="segFullBtn"
+                  id="tabOps"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panelOpsPane"
+                  tabindex="-1"
+                  data-ptab="ops"
+                >
+                  操作
+                </button>
+              </div>
+            </div>
+
+            <!-- レイヤータブパネル -->
+            <div class="panelPane" id="panelLayersPane" role="tabpanel" aria-labelledby="tabLayers">
+              <!-- 合成モード＋既存 4 アイコンボタン（.blendActionGroup 110px）＋不透明度＋専用［背景を削除］クイック行 -->
+              <div class="layerBlendBar">
+                <div class="blendTopRow">
+                  <select class="blendSelect" id="selBlendMode" aria-label="合成モード">
+                    <option value="normal" selected>通常</option>
+                    <option value="multiply">乗算</option>
+                    <option value="screen">スクリーン</option>
+                    <option value="overlay">オーバーレイ</option>
+                  </select>
+                  <div class="blendActionGroup" role="group" aria-label="レイヤー補助操作">
+                    <button type="button" class="iconBtnSm" id="btnLayerClip" aria-label="下のレイヤーでクリッピング" title="下のレイヤーでクリッピング (⌥⌘G)" aria-pressed="false">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 3V10.5H12" />
+                        <path d="M9.5 8L12 10.5L9.5 13" />
+                      </svg>
+                    </button>
+                    <button type="button" class="iconBtnSm" id="btnLayerMaskQuick" aria-label="マスクを追加または編集" title="マスクを追加・編集" aria-pressed="false">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="4" y="4" width="16" height="16" rx="2.5" />
+                        <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity="0.28" />
+                      </svg>
+                    </button>
+                    <button type="button" class="iconBtnSm" id="btnLayerLock" aria-label="レイヤーをロック" title="ロック切替" aria-pressed="false">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+                        <path id="lockShackle" d="M5.5 7V4.8A2.5 2.5 0 0 1 10.3 3.9" />
+                      </svg>
+                    </button>
+                    <button type="button" class="iconBtnSm" id="btnLayerMoreMenu" aria-label="その他のレイヤー操作" title="その他の操作" aria-haspopup="menu" aria-expanded="false">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <circle cx="3.5" cy="8" r="1.2" />
+                        <circle cx="8" cy="8" r="1.2" />
+                        <circle cx="12.5" cy="8" r="1.2" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="paramRow">
+                  <div class="paramTop">
+                    <label class="paramLabel" for="rngLayerOpacity">不透明度</label>
+                    <span class="paramVal" id="valLayerOpacity">100%</span>
+                  </div>
+                  <input class="paramSlider" id="rngLayerOpacity" type="range" min="0" max="100" step="1" value="100" />
+                </div>
+                <div class="blendQuickRow">
+                  <button type="button" class="removeBgQuickBtn" id="btnRemoveBgQuick" data-applied="false">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+                      <path d="M5.5 11.5C6.1 9.5 7 8.8 8 8.8C9 8.8 9.9 9.5 10.5 11.5" />
+                      <circle cx="8" cy="6.2" r="1.5" />
+                    </svg>
+                    <span id="lblRemoveBgQuick">背景を削除</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- レイヤー一覧 -->
+              <ol class="layerList" id="layerList" aria-label="レイヤー一覧">
+                <!-- 上層調整レイヤー（上流編集デモ用） -->
+                <li class="layerItem" id="rowAdjust" data-selected="false">
+                  <div class="layerRow">
+                    <span class="layerThumb" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <circle cx="8" cy="8" r="5" />
+                        <path d="M8 3V13" />
+                      </svg>
+                    </span>
+                    <button type="button" class="layerMainBtn">
+                      <span class="layerName">露出 +0.4 EV</span>
+                      <span class="layerMeta">調整 · 通常 100%</span>
+                    </button>
+                    <button type="button" class="rowMiniBtn" aria-label="表示切替">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <path d="M1.8 8C3.2 5.2 5.4 3.8 8 3.8C10.6 3.8 12.8 5.2 14.2 8C12.8 10.8 10.6 12.2 8 12.2C5.4 12.2 3.2 10.8 1.8 8Z" />
+                        <circle cx="8" cy="8" r="2" />
+                      </svg>
+                    </button>
+                  </div>
+                </li>
+
+                <!-- 背景／昇格済み背景切り抜きレイヤー -->
+                <li class="layerItem" id="rowBackground" data-selected="true">
+                  <div class="layerRow">
+                    <span class="layerThumb" aria-hidden="true">
+                      <svg viewBox="0 0 520 360" width="32" height="24">
+                        <rect width="520" height="360" fill="#355786" />
+                        <use href="#subjectPaths" fill="#e39d6d" />
+                      </svg>
+                    </span>
+                    <button type="button" class="maskThumbBtn" id="btnRowMaskThumb" aria-label="背景のマスクを編集" data-active="false" data-stale="false" hidden>
+                      <svg viewBox="0 0 520 360" width="24" height="18" aria-hidden="true">
+                        <rect width="520" height="360" fill="#000000" />
+                        <use href="#subjectPaths" fill="#ffffff" />
+                      </svg>
+                    </button>
+                    <button type="button" class="layerMainBtn" id="btnSelectBgRow">
+                      <span class="layerNameRow">
+                        <span class="layerName" id="bgRowName">背景</span>
+                        <span class="layerTag" id="bgRowTag">不透明</span>
+                      </span>
+                      <span class="layerMeta" id="bgRowMeta">元の写真 · 6000 × 4000</span>
+                    </button>
+                    <button type="button" class="rowMiniBtn" id="btnOpenRowMenu" aria-label="レイヤーメニュー" title="レイヤーの操作メニュー" aria-haspopup="menu" aria-expanded="false">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <circle cx="8" cy="3.5" r="1.2" />
+                        <circle cx="8" cy="8" r="1.2" />
+                        <circle cx="8" cy="12.5" r="1.2" />
+                      </svg>
+                    </button>
+                  </div>
+                </li>
+              </ol>
+
+              <!-- 下部固定 5 列追加バー（M25 不変） -->
+              <div class="layerAddBar" role="group" aria-label="レイヤーを追加">
+                <button type="button" class="miniActionBtn">+ 画素</button>
+                <button type="button" class="miniActionBtn">+ 調整 ▾</button>
+                <button type="button" class="miniActionBtn">+ 画像…</button>
+                <button type="button" class="miniActionBtn">+ グループ</button>
+                <button type="button" class="miniActionBtn" aria-label="レイヤー効果">fx</button>
+              </div>
+            </div>
+
+            <!-- 操作タブパネル（タブ切替検証用） -->
+            <div class="panelPane" id="panelOpsPane" role="tabpanel" aria-labelledby="tabOps" hidden>
+              <div class="opsListPane">
+                <div class="opsCard">
+                  <span class="opsCardTitle">露出</span>
+                  <span class="opsCardSub">+0.4 EV · 有効</span>
+                </div>
+                <div class="opsCard" id="opsCardBgMask" hidden>
+                  <span class="opsCardTitle">背景の切り抜きマスク</span>
+                  <span class="opsCardSub" id="opsCardBgMaskSub">被写体マスク · 非破壊で適用中</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- レイヤー右クリック／⋯ メニュー -->
+            <div class="contextMenu" id="layerContextMenu" role="menu" aria-label="レイヤーの操作" hidden>
+              <button type="button" class="flyoutItem" role="menuitem" id="ctxRemoveBg">
+                <span>背景を削除（非破壊マスク）</span>
+              </button>
+              <button type="button" class="flyoutItem" role="menuitem" id="ctxOpenMask">
+                <span>マスクを編集…</span>
+              </button>
+              <div class="flyoutSep" role="separator"></div>
+              <button type="button" class="flyoutItem" role="menuitem" id="ctxDuplicate">
+                <span>レイヤーを複製</span>
+                <span class="flyoutKey">⌘J</span>
+              </button>
+              <button type="button" class="flyoutItem" role="menuitem" id="ctxEffects">
+                <span>レイヤー効果を編集…</span>
+              </button>
+            </div>
+
+            <div class="opsBottom">
+              <span>出力の形式</span>
+              <span class="formatPill" id="formatPill">元と同じ（JPEG）</span>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <section class="notesGrid" aria-label="M26 設計要点">
+      <article class="noteCard">
+        <h2>決定性・台帳（ADR-249 (3) / ADR-272）</h2>
+        <p>
+          Vision で得たマスクは <code>CodecSet::pinned().encode_bytes</code> 相当の <code>Gray8</code> PNG として
+          <code>blobs</code>＋<code>edit_ml_assets</code>（<code>REFERRERS</code> 7 表目）＋多対一子表
+          <code>edit_ml_asset_keys</code> へ保存。文書 JSON は <code>InputRole::Fixed &#123; hash &#125;</code>
+          のみ参照し、OS 版・装置名は一切入れないため別環境でも 1 ビット完全一致します。
+        </p>
+      </article>
+      <article class="noteCard">
+        <h2>別プロセス隔離（--kura-ml-worker）</h2>
+        <p>
+          24MP <code>Rgba8</code> は <code>staging/ml-*/</code> 一時ファイル経由（同時最大 1 本・起動時
+          <code>library::integrity::clean_staging</code> 回収）で受け渡し、推論終了と同時にプロセスを終了して
+          Vision／ANE メモリを OS へ 100% 返却します。<code>［中止］</code>／<code>Esc</code> はプロセスグループごと即
+          <code>SIGKILL</code> して文書無汚染を保ちます。
+        </p>
+      </article>
+      <article class="noteCard">
+        <h2>非破壊切り抜き＆明示の作り直し</h2>
+        <p>
+          「背景を削除」は元画像を壊さず透明 <code>image.blank</code> ＋最下層 <code>LayerKind::Image</code>＋ML
+          マスクへ 1 手昇格（<code>⌘Z</code> 1 手復帰、通常保存・GC 照合でも ICC/EXIF 継承）。上流編集時も自動再計算せず、L4
+          <code>マスク</code> タブの <code>［マスクを作り直す］</code> 押下時のみ根の <code>Fixed</code> を 1 手差し替えます。
+        </p>
+      </article>
+    </section>
+
+    <script>
+      (() => {
+        const appWindow = document.getElementById('appWindow');
+        const editorStage = document.getElementById('editorStage');
+        const editorTopbar = document.getElementById('editorTopbar');
+        const toolRail = document.getElementById('toolRail');
+        const railSelColor = document.getElementById('railSelColor');
+        const railFlyout = document.getElementById('railFlyout');
+        const progressPill = document.getElementById('progressPill');
+        const progressText = document.getElementById('progressText');
+        const stageToast = document.getElementById('stageToast');
+        const stageToastText = document.getElementById('stageToastText');
+        const editorCoords = document.getElementById('editorCoords');
+        const editorZoom = document.getElementById('editorZoom');
+        const editorCapsule = document.getElementById('editorCapsule');
+        const selActionBar = document.getElementById('selActionBar');
+        const capsuleRow = document.getElementById('capsuleRow');
+        const floatingEditor = document.getElementById('floatingEditor');
+        const rightPanel = document.getElementById('rightPanel');
+        const mlQuickPopover = document.getElementById('mlQuickPopover');
+        const refinePopover = document.getElementById('refinePopover');
+        const layerContextMenu = document.getElementById('layerContextMenu');
+        const auditReport = document.getElementById('auditReport');
+
+        const svgSceneGroup = document.getElementById('svgSceneGroup');
+        const svgSubjects = document.getElementById('svgSubjects');
+        const svgAltBackdrop = document.getElementById('svgAltBackdrop');
+        const svgMaskOverlay = document.getElementById('svgMaskOverlay');
+        const svgAntsSubject = document.getElementById('svgAntsSubject');
+        const svgAntsPerson = document.getElementById('svgAntsPerson');
+        const svgAntsBorder = document.getElementById('svgAntsBorder');
+
+        const state = {
+          scenario: 'select', // 'select' | 'removeBg' | 'running' | 'stale' | 'empty'
+          viewport: 1280, // 1280 | 960
+          mlKind: 'subject', // 'subject' | 'person'
+          selColorTool: 'selectSubject', // 'wand' | 'colorRange' | 'selectBrush' | 'selectSubject'
+          combine: 'replace',
+          rectTool: false,
+          showFloat: false,
+          floatTab: 'mask', // 'mask' | 'effects'
+          rightTab: 'layers', // 'layers' | 'ops'
+          histOpen: true,
+          histMode: 'rgb', // 'rgb' | 'luma'
+          layerOpacity: 100,
+          layerClipped: false,
+          layerLocked: false,
+          showMaskOverlay: false,
+          overlayTone: 'red', // 'red' | 'scrim'
+          hasSelection: true,
+          selectionInverted: false,
+          bgRemoved: false,
+          maskStale: false,
+          shadowOn: false,
+          backdropOn: false,
+          openPopover: null, // null | 'flyout' | 'mlQuick' | 'refine' | 'ctx'
+          ctxAnchorId: 'btnLayerMoreMenu',
+          toastMsg: null,
+          toastTone: 'warn',
+          runningLabel: '被写体を検出しています…',
+        };
+
+        let runningTimer = null;
+
+        function clearRunningTimer() {
+          if (runningTimer !== null) {
+            window.clearTimeout(runningTimer);
+            runningTimer = null;
+          }
+        }
+
+        function applyScenarioPreset(sc) {
+          clearRunningTimer();
+          state.scenario = sc;
+          state.openPopover = null;
+          state.toastMsg = null;
+          state.selColorTool = 'selectSubject';
+          state.selectionInverted = false;
+          state.layerLocked = false;
+          if (sc === 'select') {
+            state.hasSelection = true;
+            state.bgRemoved = false;
+            state.maskStale = false;
+            state.showFloat = false;
+            state.mlKind = 'subject';
+          } else if (sc === 'removeBg') {
+            state.hasSelection = false;
+            state.bgRemoved = true;
+            state.maskStale = false;
+            state.showFloat = true;
+            state.floatTab = 'mask';
+            state.mlKind = 'subject';
+          } else if (sc === 'running') {
+            state.hasSelection = false;
+            state.bgRemoved = false;
+            state.maskStale = false;
+            state.showFloat = false;
+            state.runningLabel = '被写体を検出しています…';
+          } else if (sc === 'stale') {
+            state.hasSelection = false;
+            state.bgRemoved = true;
+            state.maskStale = true;
+            state.showFloat = true;
+            state.floatTab = 'mask';
+            state.mlKind = 'subject';
+          } else if (sc === 'empty') {
+            state.hasSelection = false;
+            state.bgRemoved = false;
+            state.maskStale = false;
+            state.showFloat = false;
+            state.mlKind = 'person';
+            state.toastMsg = '人物が見つかりませんでした';
+            state.toastTone = 'warn';
+          }
+          syncUI();
+        }
+
+        function positionOverlayElements() {
+          const st = editorStage.getBoundingClientRect();
+          const tb = editorTopbar.getBoundingClientRect();
+          const rail = toolRail.getBoundingClientRect();
+          const cap = editorCapsule.getBoundingClientRect();
+          const railRightInStage = Math.ceil(rail.right - st.left);
+          const tbBottomInStage = Math.ceil(tb.bottom - st.top);
+          const capTopInStage = Math.floor(cap.top - st.top);
+
+          // カプセル実高に基づく退避量
+          const dodge = Math.ceil(st.bottom - cap.top + 10);
+          editorStage.style.setProperty('--capsule-dodge-bottom', `${dodge}px`);
+          editorStage.style.setProperty('--editor-capsule-dodge-bottom', `${dodge}px`);
+
+          // 狭窓 960×600 でワイドなカプセルポップオーバーが開く間は L4 を一時退避し、閉じたら自動復帰
+          const yieldForNarrowCapPop =
+            state.viewport === 960 &&
+            (state.openPopover === 'mlQuick' || state.openPopover === 'refine');
+          floatingEditor.hidden = !state.showFloat || yieldForNarrowCapPop;
+
+          const floatVisible = !floatingEditor.hidden;
+          const floatLeftInStage = floatVisible ? Math.floor(st.width - 12 - 300) : Math.floor(st.width - 12);
+
+          // 進捗ピル＆トースト＆L4 上端の非重畳配置
+          let floatTop = 56;
+          if (!progressPill.hidden) {
+            progressPill.style.top = `${floatTop}px`;
+            if (floatVisible && state.viewport === 1280) {
+              const availCenter = (railRightInStage + 8 + (floatLeftInStage - 8)) / 2;
+              progressPill.style.left = `${Math.round(availCenter)}px`;
+              progressPill.style.maxWidth = `${Math.max(220, floatLeftInStage - railRightInStage - 24)}px`;
+            } else if (floatVisible && state.viewport === 960) {
+              progressPill.style.left = 'calc(50% + 22px)';
+              progressPill.style.maxWidth = 'calc(100% - 88px)';
+              floatTop = Math.ceil(progressPill.getBoundingClientRect().bottom - st.top) + 8;
+            } else {
+              progressPill.style.left = state.viewport === 960 ? 'calc(50% + 22px)' : '50%';
+              progressPill.style.maxWidth = state.viewport === 960 ? 'calc(100% - 88px)' : 'calc(100% - 140px)';
+            }
+          } else {
+            progressPill.style.left = '50%';
+          }
+
+          if (!stageToast.hidden) {
+            if (floatVisible && state.viewport === 1280) {
+              // 1280×800 で L4 表示中：左レールと L4 の間の有効キャンバス中央・カプセル上に配置
+              const corridorW = floatLeftInStage - railRightInStage - 20;
+              const availCenter = railRightInStage + 10 + corridorW / 2;
+              stageToast.style.top = '';
+              stageToast.style.bottom = `${dodge}px`;
+              stageToast.style.left = `${Math.round(availCenter)}px`;
+              stageToast.style.maxWidth = `${Math.max(200, Math.floor(corridorW))}px`;
+            } else if (floatVisible && state.viewport === 960) {
+              // 960×600 で L4 表示中：キャンバス上部中央（topbar 直下）へ退避し L4 上端を押し下げ
+              stageToast.style.bottom = 'auto';
+              stageToast.style.top = `${floatTop}px`;
+              stageToast.style.left = 'calc(50% + 22px)';
+              stageToast.style.maxWidth = 'calc(100% - 88px)';
+              floatTop = Math.ceil(stageToast.getBoundingClientRect().bottom - st.top) + 8;
+            } else {
+              stageToast.style.top = '';
+              stageToast.style.bottom = `${dodge}px`;
+              stageToast.style.left = state.viewport === 960 ? 'calc(50% + 22px)' : '50%';
+              stageToast.style.maxWidth = state.viewport === 960 ? 'calc(100% - 88px)' : 'calc(100% - 140px)';
+            }
+          }
+
+          floatingEditor.style.top = `${floatTop}px`;
+          floatingEditor.style.maxHeight = `calc(100% - ${floatTop}px - ${dodge}px)`;
+
+          // 左レール組フライアウト：#railSelColor の実測 rect 基準＋ステージ内クランプ
+          if (!railFlyout.hidden) {
+            const btnR = railSelColor.getBoundingClientRect();
+            const flyR = railFlyout.getBoundingClientRect();
+            const leftPx = railRightInStage + 8;
+            const rawTop = Math.round(btnR.top - st.top - 8);
+            const minTop = tbBottomInStage + 8;
+            const maxTop = Math.max(minTop, Math.floor(st.height - flyR.height - 12));
+            const clampedTop = Math.max(minTop, Math.min(maxTop, rawTop));
+            railFlyout.style.left = `${leftPx}px`;
+            railFlyout.style.top = `${clampedTop}px`;
+          }
+
+          // カプセル上ポップオーバー（［被写体 ▾］／［整える ▾］）：トリガー基準配置＋L4・レール・上端クランプ
+          for (const [popEl, trigId] of [
+            [mlQuickPopover, 'btnQuickMlPop'],
+            [refinePopover, 'btnSelRefine'],
+          ]) {
+            if (popEl.hidden) continue;
+            const trigEl = document.getElementById(trigId);
+            const minTop = Math.max(tbBottomInStage + 8, floatTop);
+            const availH = Math.max(140, capTopInStage - 10 - minTop);
+            popEl.style.bottom = `${dodge}px`;
+            popEl.style.maxHeight = `${availH}px`;
+            const popW = popEl.offsetWidth || 240;
+            const minLeft = railRightInStage + 8;
+            const maxRight = floatVisible ? floatLeftInStage - 8 : Math.floor(st.width - 12);
+            let desiredLeft = (minLeft + maxRight) / 2 - popW / 2;
+            if (trigEl && !trigEl.hidden) {
+              const tr = trigEl.getBoundingClientRect();
+              if (tr.width > 0) {
+                desiredLeft = tr.left + tr.width / 2 - st.left - popW / 2;
+              }
+            }
+            const clampedLeft = Math.round(Math.max(minLeft, Math.min(maxRight - popW, desiredLeft)));
+            popEl.style.left = `${clampedLeft}px`;
+          }
+
+          // 右パネル内コンテキストメニュー：トリガー基準配置＋パネル内クランプ
+          if (!layerContextMenu.hidden) {
+            const rp = rightPanel.getBoundingClientRect();
+            const anchor = document.getElementById(state.ctxAnchorId);
+            const cmH = layerContextMenu.offsetHeight || 156;
+            let rawTop = 162;
+            if (anchor) {
+              const ar = anchor.getBoundingClientRect();
+              if (ar.height > 0) {
+                rawTop = Math.round(ar.bottom - rp.top + 4);
+              }
+            }
+            const maxTop = Math.max(12, Math.floor(rp.height - cmH - 12));
+            layerContextMenu.style.top = `${Math.max(12, Math.min(maxTop, rawTop))}px`;
+          }
+        }
+
+        function syncUI() {
+          appWindow.classList.toggle('narrow', state.viewport === 960);
+
+          document.querySelectorAll('[data-scenario]').forEach((b) => {
+            b.setAttribute('aria-pressed', String(b.dataset.scenario === state.scenario));
+          });
+          document.querySelectorAll('[data-viewport]').forEach((b) => {
+            b.setAttribute('aria-pressed', String(Number(b.dataset.viewport) === state.viewport));
+          });
+          document.getElementById('chkFloat').checked = state.showFloat;
+          document.getElementById('chkMaskOverlay').checked = state.showMaskOverlay;
+          document.getElementById('chkRectTool').checked = state.rectTool;
+
+          // 左レール選択状態＋フライアウト項目状態
+          document.getElementById('railSelShape').setAttribute('aria-pressed', String(state.rectTool));
+          railSelColor.setAttribute('aria-pressed', String(!state.rectTool));
+          railSelColor.setAttribute('aria-expanded', String(state.openPopover === 'flyout'));
+          document.querySelectorAll('[data-pick-tool]').forEach((item) => {
+            item.setAttribute(
+              'aria-checked',
+              String(!state.rectTool && item.dataset.pickTool === state.selColorTool),
+            );
+          });
+
+          // タイトル・形式
+          const isEmpty = state.scenario === 'empty';
+          document.getElementById('docTitle').textContent = isEmpty
+            ? 'horizon_sky.jpg'
+            : 'portrait_kamakura.jpg';
+          document.getElementById('docSub').textContent = state.bgRemoved
+            ? '6000 × 4000 · PNG（透過あり） · Display P3'
+            : '6000 × 4000 · JPEG · Display P3';
+          document.getElementById('formatPill').textContent = state.bgRemoved
+            ? 'PNG（アルファを保持）'
+            : '元と同じ（JPEG）';
+
+          // キャンバス描画
+          svgSubjects.hidden = isEmpty;
+          svgAltBackdrop.hidden = !(state.bgRemoved && state.backdropOn);
+          svgSceneGroup.style.opacity = String(state.layerOpacity / 100);
+          if (state.bgRemoved) {
+            svgSceneGroup.setAttribute('mask', 'url(#cutoutMask)');
+            if (state.shadowOn) {
+              svgSceneGroup.setAttribute('filter', 'url(#cutoutShadow)');
+            } else {
+              svgSceneGroup.removeAttribute('filter');
+            }
+          } else {
+            svgSceneGroup.removeAttribute('mask');
+            svgSceneGroup.removeAttribute('filter');
+          }
+
+          const hasVisibleSel = state.hasSelection && !isEmpty;
+          svgAntsSubject.hidden = !(hasVisibleSel && state.mlKind === 'subject');
+          svgAntsPerson.hidden = !(hasVisibleSel && state.mlKind === 'person');
+          svgAntsBorder.hidden = !(hasVisibleSel && state.selectionInverted);
+
+          const overlayVisible = state.showMaskOverlay && (state.hasSelection || state.bgRemoved) && !isEmpty;
+          svgMaskOverlay.hidden = !overlayVisible;
+          if (overlayVisible) {
+            const isPersonSel = state.mlKind === 'person' && state.hasSelection;
+            const holeId = isPersonSel
+              ? state.selectionInverted
+                ? 'overlayHolePersonInv'
+                : 'overlayHolePerson'
+              : state.selectionInverted && state.hasSelection
+                ? 'overlayHoleSubjectInv'
+                : 'overlayHoleSubject';
+            svgMaskOverlay.setAttribute('mask', `url(#${holeId})`);
+            svgMaskOverlay.setAttribute(
+              'fill',
+              state.overlayTone === 'red' ? 'var(--mask-overlay)' : 'var(--mask-overlay-scrim)',
+            );
+          }
+
+          // 推論中ピル
+          const isRunning = state.scenario === 'running';
+          progressPill.hidden = !isRunning;
+          progressText.textContent = state.runningLabel;
+
+          // 下部カプセル（上段アクション帯＋下段道具設定）
+          const compactQuickMode = state.rectTool || state.selColorTool !== 'selectSubject';
+          selActionBar.hidden = !state.hasSelection;
+          document.getElementById('btnSelRefine').setAttribute(
+            'aria-expanded',
+            String(state.openPopover === 'refine'),
+          );
+          document.getElementById('btnSelInvert').setAttribute('aria-pressed', String(state.selectionInverted));
+          const btnSelRefineInvert = document.getElementById('btnSelRefineInvert');
+          btnSelRefineInvert.setAttribute('aria-checked', String(state.selectionInverted));
+          btnSelRefineInvert.dataset.checked = String(state.selectionInverted);
+
+          document.getElementById('divMlBtns').hidden = compactQuickMode;
+          document.getElementById('btnSelectSubject').hidden = compactQuickMode;
+          document.getElementById('btnSelectPerson').hidden = compactQuickMode;
+          document.getElementById('rectAaWrap').hidden = !compactQuickMode;
+          document.getElementById('btnQuickMlPop').hidden = !compactQuickMode;
+          document.getElementById('btnQuickMlPop').setAttribute(
+            'aria-expanded',
+            String(state.openPopover === 'mlQuick'),
+          );
+
+          const mlDisabled = isRunning;
+          const removeBgDisabled = isRunning || state.layerLocked;
+          document.getElementById('btnSelectSubject').disabled = mlDisabled;
+          document.getElementById('btnSelectPerson').disabled = mlDisabled;
+          document.getElementById('btnQuickMlPop').disabled = mlDisabled;
+          document.getElementById('btnRemoveBgQuick').disabled = removeBgDisabled;
+          document.getElementById('ctxRemoveBg').disabled = removeBgDisabled;
+          document.getElementById('btnRegenerateMask').disabled = removeBgDisabled;
+
+          document.querySelectorAll('[data-combine]').forEach((b) => {
+            b.setAttribute('aria-pressed', String(b.dataset.combine === state.combine));
+          });
+
+          const btnOverlayToggle = document.getElementById('btnOverlayToggle');
+          btnOverlayToggle.setAttribute('aria-pressed', String(state.showMaskOverlay));
+          document.getElementById('btnOverlayTone').setAttribute(
+            'aria-pressed',
+            String(state.overlayTone === 'scrim'),
+          );
+          document.getElementById('toneDot').classList.toggle('scrim', state.overlayTone === 'scrim');
+
+          // ヒストグラム
+          document.getElementById('btnHistToggle').setAttribute('aria-expanded', String(state.histOpen));
+          document.getElementById('histModeGroup').hidden = !state.histOpen;
+          document.getElementById('histBody').hidden = !state.histOpen;
+          document.getElementById('histChevron').style.transform = state.histOpen ? '' : 'rotate(-90deg)';
+          document.querySelectorAll('[data-hist-mode]').forEach((b) => {
+            b.setAttribute('aria-pressed', String(b.dataset.histMode === state.histMode));
+          });
+          document.getElementById('histSvgRgb').hidden = state.histMode !== 'rgb';
+          document.getElementById('histSvgLuma').hidden = state.histMode !== 'luma';
+
+          // 右パネルタブ（tablist / tabpanel）
+          document.querySelectorAll('[data-ptab]').forEach((b) => {
+            const active = b.dataset.ptab === state.rightTab;
+            b.setAttribute('aria-selected', String(active));
+            b.tabIndex = active ? 0 : -1;
+          });
+          document.getElementById('panelLayersPane').hidden = state.rightTab !== 'layers';
+          document.getElementById('panelOpsPane').hidden = state.rightTab !== 'ops';
+          document.getElementById('opsCardBgMask').hidden = !state.bgRemoved;
+          document.getElementById('opsCardBgMaskSub').textContent = state.maskStale
+            ? '被写体マスク · 元の画像が変更されています'
+            : '被写体マスク · 非破壊で適用中';
+
+          // 右パネル .blendActionGroup & 不透明度
+          document.getElementById('btnLayerClip').setAttribute('aria-pressed', String(state.layerClipped));
+          document.getElementById('btnLayerMaskQuick').setAttribute(
+            'aria-pressed',
+            String(state.showFloat && state.floatTab === 'mask'),
+          );
+          document.getElementById('btnLayerLock').setAttribute('aria-pressed', String(state.layerLocked));
+          document.getElementById('lockShackle').setAttribute(
+            'd',
+            state.layerLocked ? 'M5.5 7V5A2.5 2.5 0 0 1 10.5 5V7' : 'M5.5 7V4.8A2.5 2.5 0 0 1 10.3 3.9',
+          );
+          document.getElementById('btnLayerMoreMenu').setAttribute(
+            'aria-expanded',
+            String(state.openPopover === 'ctx' && state.ctxAnchorId === 'btnLayerMoreMenu'),
+          );
+          document.getElementById('btnOpenRowMenu').setAttribute(
+            'aria-expanded',
+            String(state.openPopover === 'ctx' && state.ctxAnchorId === 'btnOpenRowMenu'),
+          );
+          document.getElementById('selBlendMode').disabled = state.layerLocked;
+          document.getElementById('rngLayerOpacity').disabled = state.layerLocked;
+          document.getElementById('rngLayerOpacity').value = String(state.layerOpacity);
+          document.getElementById('valLayerOpacity').textContent = `${state.layerOpacity}%`;
+
+          // L4 フローティング編集面タブ
+          document.querySelectorAll('[data-ftab]').forEach((b) => {
+            const active = b.dataset.ftab === state.floatTab;
+            b.setAttribute('aria-selected', String(active));
+            b.tabIndex = active ? 0 : -1;
+          });
+          document.getElementById('floatEyebrow').textContent = state.floatTab === 'mask' ? 'マスク' : '効果';
+          document.getElementById('paneMask').hidden = state.floatTab !== 'mask';
+          document.getElementById('paneEffects').hidden = state.floatTab !== 'effects';
+          document.getElementById('mlOriginChip').textContent =
+            state.mlKind === 'person' ? '人物マスク' : '被写体マスク';
+          document.getElementById('staleCard').hidden = !state.maskStale;
+          document.getElementById('btnFloatOverlay').setAttribute('aria-pressed', String(state.showMaskOverlay));
+
+          // 右パネルの背景行状態
+          const btnRowMaskThumb = document.getElementById('btnRowMaskThumb');
+          btnRowMaskThumb.hidden = !state.bgRemoved;
+          btnRowMaskThumb.setAttribute('data-active', String(state.showFloat && state.floatTab === 'mask'));
+          btnRowMaskThumb.setAttribute('data-stale', String(state.maskStale));
+
+          const bgRowTag = document.getElementById('bgRowTag');
+          const bgRowMeta = document.getElementById('bgRowMeta');
+          if (state.bgRemoved) {
+            bgRowTag.textContent = state.maskStale ? '要作り直し' : '被写体マスク';
+            bgRowTag.className = `layerTag ${state.maskStale ? 'stale' : 'ml'}`;
+            bgRowMeta.textContent = state.maskStale
+              ? '画像レイヤー · 元の画像が変更されました'
+              : '画像レイヤー · 非破壊マスク適用済み';
+            document.getElementById('btnRemoveBgQuick').setAttribute('data-applied', 'true');
+            document.getElementById('lblRemoveBgQuick').textContent = '背景を削除済み';
+          } else {
+            bgRowTag.textContent = '不透明';
+            bgRowTag.className = 'layerTag';
+            bgRowMeta.textContent = '元の写真 · 6000 × 4000';
+            document.getElementById('btnRemoveBgQuick').setAttribute('data-applied', 'false');
+            document.getElementById('lblRemoveBgQuick').textContent = '背景を削除';
+          }
+
+          // ポップオーバー＆トースト可視化
+          railFlyout.hidden = state.openPopover !== 'flyout';
+          mlQuickPopover.hidden = state.openPopover !== 'mlQuick';
+          refinePopover.hidden = state.openPopover !== 'refine';
+          layerContextMenu.hidden = state.openPopover !== 'ctx';
+
+          stageToast.hidden = !state.toastMsg;
+          if (state.toastMsg) {
+            stageToast.setAttribute('data-tone', state.toastTone);
+            stageToastText.textContent = state.toastMsg;
+          }
+
+          // 全オーバーレイの実測配置・クランプ・非重畳計算
+          positionOverlayElements();
+          updateSpecBar();
+        }
+
+        function rectsOverlap(a, b, pad = 0) {
+          return !(
+            a.right <= b.left + pad ||
+            a.left >= b.right - pad ||
+            a.bottom <= b.top + pad ||
+            a.top >= b.bottom - pad
+          );
+        }
+
+        function measureLayout() {
+          const st = editorStage.getBoundingClientRect();
+          const tb = editorTopbar.getBoundingClientRect();
+          const rail = toolRail.getBoundingClientRect();
+          const cap = editorCapsule.getBoundingClientRect();
+          const row = capsuleRow.getBoundingClientRect();
+          const coords = editorCoords.getBoundingClientRect();
+          const zoom = editorZoom.getBoundingClientRect();
+
+          const winW = Math.round(appWindow.getBoundingClientRect().width);
+          const winH = Math.round(appWindow.getBoundingClientRect().height);
+          const railH = Math.round(rail.height);
+          const topGap = Math.round(rail.top - tb.bottom);
+          const botGap = Math.round(coords.top - rail.bottom);
+          const capW = Math.round(cap.width);
+          const rowW = Math.round(row.width);
+          const issues = [];
+
+          const expectH = state.viewport === 1280 ? 800 : 600;
+          if (winW !== state.viewport || winH !== expectH) {
+            issues.push(`win=${winW}x${winH}(expected ${state.viewport}x${expectH})`);
+          }
+          if (railH !== 462) issues.push(`railH=${railH}(expected 462)`);
+          if (topGap < 8) issues.push(`railTopGap=${topGap}`);
+          if (botGap < 8) issues.push(`railBotGap=${botGap}`);
+
+          if (state.viewport === 1280) {
+            if (capW > 578) issues.push(`capW=${capW}>578`);
+            if (rowW > 540) issues.push(`rowW=${rowW}>540`);
+          }
+          if (capsuleRow.scrollWidth > capsuleRow.clientWidth + 1) {
+            issues.push(`rowOverflow=${capsuleRow.scrollWidth}>${capsuleRow.clientWidth}`);
+          }
+          if (!selActionBar.hidden && selActionBar.scrollWidth > selActionBar.clientWidth + 1) {
+            issues.push(`selBarOverflow=${selActionBar.scrollWidth}>${selActionBar.clientWidth}`);
+          }
+          if (cap.left < st.left + 4 || cap.right > st.right - 4) {
+            issues.push('capsuleOutOfStage');
+          }
+          if (rectsOverlap(cap, coords, 1)) issues.push('capsuleOverlapsCoords');
+          if (rectsOverlap(cap, zoom, 1)) issues.push('capsuleOverlapsZoom');
+          if (rectsOverlap(cap, rail, 1)) issues.push('capsuleOverlapsRail');
+
+          // 右パネル：.blendSelect が潰れないこと・レイヤー一覧高さを確保できること
+          if (state.rightTab === 'layers') {
+            const blendW = Math.round(document.getElementById('selBlendMode').getBoundingClientRect().width);
+            const listH = Math.round(document.getElementById('layerList').getBoundingClientRect().height);
+            if (blendW < 120) issues.push(`blendSelectNarrow=${blendW}<120`);
+            if (listH < 80) issues.push(`layerListShort=${listH}<80`);
+          }
+
+          const fl = !floatingEditor.hidden ? floatingEditor.getBoundingClientRect() : null;
+          if (fl) {
+            if (rectsOverlap(fl, cap, 1)) issues.push('L4OverlapsCapsule');
+            if (rectsOverlap(fl, tb, 1)) issues.push('L4OverlapsTopbar');
+            if (fl.bottom > st.bottom - 4) issues.push('L4OutOfStageBottom');
+          }
+
+          if (!progressPill.hidden) {
+            const pr = progressPill.getBoundingClientRect();
+            if (rectsOverlap(pr, tb, 1)) issues.push('progressOverlapsTopbar');
+            if (rectsOverlap(pr, rail, 1)) issues.push('progressOverlapsRail');
+            if (rectsOverlap(pr, cap, 1)) issues.push('progressOverlapsCapsule');
+            if (fl && rectsOverlap(pr, fl, 1)) issues.push('progressOverlapsL4');
+          }
+
+          if (!stageToast.hidden) {
+            const tr = stageToast.getBoundingClientRect();
+            if (tr.left < st.left + 4 || tr.right > st.right - 4 || tr.top < st.top + 4 || tr.bottom > st.bottom - 4) {
+              issues.push('toastOutOfStage');
+            }
+            if (rectsOverlap(tr, cap, 1)) issues.push('toastOverlapsCapsule');
+            if (rectsOverlap(tr, coords, 1)) issues.push('toastOverlapsCoords');
+            if (rectsOverlap(tr, zoom, 1)) issues.push('toastOverlapsZoom');
+            if (rectsOverlap(tr, rail, 1)) issues.push('toastOverlapsRail');
+            if (rectsOverlap(tr, tb, 1)) issues.push('toastOverlapsTopbar');
+            if (fl && rectsOverlap(tr, fl, 1)) issues.push('toastOverlapsL4');
+          }
+
+          for (const [el, name] of [
+            [railFlyout, 'railFlyout'],
+            [mlQuickPopover, 'mlQuickPopover'],
+            [refinePopover, 'refinePopover'],
+          ]) {
+            if (!el.hidden) {
+              const r = el.getBoundingClientRect();
+              if (r.left < st.left || r.right > st.right || r.top < st.top || r.bottom > st.bottom) {
+                issues.push(`${name}OutOfStage`);
+              }
+              if (rectsOverlap(r, tb, 1)) issues.push(`${name}OverlapsTopbar`);
+              if (rectsOverlap(r, cap, 1)) issues.push(`${name}OverlapsCapsule`);
+              if (fl && rectsOverlap(r, fl, 1)) issues.push(`${name}OverlapsL4`);
+            }
+          }
+
+          if (!layerContextMenu.hidden) {
+            const rp = rightPanel.getBoundingClientRect();
+            const cm = layerContextMenu.getBoundingClientRect();
+            if (cm.left < rp.left || cm.right > rp.right || cm.top < rp.top || cm.bottom > rp.bottom) {
+              issues.push('ctxMenuOutOfPanel');
+            }
+          }
+
+          return { railH, topGap, botGap, capW, rowW, issues };
+        }
+
+        function auditAccessibility() {
+          const issues = [];
+          document.querySelectorAll('button').forEach((b, i) => {
+            if (b.getAttribute('type') !== 'button') issues.push(`button[${i}] missing type=button`);
+            if (b.querySelector('button, a, input, select')) issues.push(`nested interactive in button[${i}]`);
+            const text = (b.textContent || '').trim();
+            if (!text && !b.getAttribute('aria-label')) issues.push(`icon button[${i}] missing aria-label`);
+          });
+          document.querySelectorAll('input, select').forEach((el, i) => {
+            const id = el.getAttribute('id');
+            const hasFor = id && document.querySelector(`label[for="${id}"]`);
+            const inLabel = el.closest('label');
+            if (!hasFor && !inLabel && !el.getAttribute('aria-label')) {
+              issues.push(`field[${i}] missing label`);
+            }
+          });
+          document.querySelectorAll('[role="tab"]').forEach((tab, i) => {
+            const tid = tab.getAttribute('id');
+            const ctrl = tab.getAttribute('aria-controls');
+            if (!tid) issues.push(`tab[${i}] missing id`);
+            if (!ctrl) {
+              issues.push(`tab[${i}] missing aria-controls`);
+            } else {
+              const panel = document.getElementById(ctrl);
+              if (!panel || panel.getAttribute('role') !== 'tabpanel') {
+                issues.push(`tab[${i}] invalid tabpanel #${ctrl}`);
+              } else if (panel.getAttribute('aria-labelledby') !== tid) {
+                issues.push(`tabpanel #${ctrl} missing matching aria-labelledby`);
+              }
+            }
+          });
+          // アプリ画面内に内部技術語が混入していないこと（M2 / 3bbd79f4-Minor 2）
+          const uiText = appWindow.textContent || '';
+          for (const forbidden of ['mask.refine', 'Vision', '固定素材', 'InputRole', 'LayerKind']) {
+            if (uiText.includes(forbidden)) {
+              issues.push(`uiJargon:${forbidden}`);
+            }
+          }
+          return issues;
+        }
+
+        function updateSpecBar() {
+          const m = measureLayout();
+          const pillRail = document.getElementById('pillRail');
+          const pillCap = document.getElementById('pillCap');
+          const pillStatus = document.getElementById('pillStatus');
+          pillRail.textContent = `左レール: ${m.railH}px (上+${m.topGap} / 下+${m.botGap})`;
+          pillRail.className = `specPill ${m.railH === 462 && m.topGap >= 8 && m.botGap >= 8 ? 'ok' : 'warn'}`;
+          pillCap.textContent = `カプセル: ${m.capW}px（下段 ${m.rowW}px）`;
+          pillCap.className = `specPill ${state.viewport === 960 || (m.capW <= 578 && m.rowW <= 540) ? 'ok' : 'warn'}`;
+          pillStatus.textContent = m.issues.length === 0 ? '衝突: 0 件（PASS）' : `異常: ${m.issues.join(', ')}`;
+          pillStatus.className = `specPill ${m.issues.length === 0 ? 'ok' : 'warn'}`;
+        }
+
+        function runLayoutAudit() {
+          const saved = { ...state };
+          const lines = [];
+          let totalIssues = 0;
+
+          // 1. 5 シナリオ × 2 解像度 × L4 ON/OFF × 覆い Q ON/OFF = 40 ケース
+          const scenarios = ['select', 'removeBg', 'running', 'stale', 'empty'];
+          for (const vp of [1280, 960]) {
+            for (const sc of scenarios) {
+              for (const showFloat of [false, true]) {
+                for (const showMask of [false, true]) {
+                  applyScenarioPreset(sc);
+                  state.viewport = vp;
+                  state.rectTool = false;
+                  state.showFloat = showFloat;
+                  state.showMaskOverlay = showMask;
+                  syncUI();
+                  const m = measureLayout();
+                  totalIssues += m.issues.length;
+                  lines.push(
+                    `[${vp}×${vp === 1280 ? 800 : 600} L4=${showFloat ? 'ON ' : 'OFF'} Q=${showMask ? 'ON ' : 'OFF'}] ${sc.padEnd(11)} | rail=${m.railH}px top=+${m.topGap}px bot=+${m.botGap}px cap=${String(m.capW).padStart(3)}px row=${String(m.rowW).padStart(3)}px | ${m.issues.length === 0 ? 'PASS' : 'FAIL: ' + m.issues.join(', ')}`,
+                  );
+                }
+              }
+            }
+          }
+
+          // 2. L4=ON × トースト同時表示（1段／2段カプセル × 2 解像度 = 4 ケース）
+          const toastL4Cases = [
+            { sc: 'removeBg', toast: '非破壊マスクで背景を削除しました（⌘Z で戻せます）', label: 'L4+toast:1row' },
+            { sc: 'select', toast: '被写体を選択しました', label: 'L4+toast:2row' },
+          ];
+          for (const vp of [1280, 960]) {
+            for (const c of toastL4Cases) {
+              applyScenarioPreset(c.sc);
+              state.viewport = vp;
+              state.showFloat = true;
+              state.toastMsg = c.toast;
+              state.toastTone = 'info';
+              syncUI();
+              const m = measureLayout();
+              totalIssues += m.issues.length;
+              lines.push(
+                `[${vp}×${vp === 1280 ? 800 : 600} L4=ON  TOAST] ${c.label.padEnd(13)} | rail=${m.railH}px cap=${String(m.capW).padStart(3)}px row=${String(m.rowW).padStart(3)}px | ${m.issues.length === 0 ? 'PASS' : 'FAIL: ' + m.issues.join(', ')}`,
+              );
+            }
+          }
+
+          // 3. 矩形選択カプセル＆全ポップオーバー × L4 OFF/ON × 2 解像度 = 20 ケース
+          const popCases = [
+            { sc: 'select', rect: true, pop: null, label: 'rect+2tier' },
+            { sc: 'select', rect: true, pop: 'mlQuick', label: 'pop:mlQuick' },
+            { sc: 'select', rect: false, pop: 'refine', label: 'pop:refine' },
+            { sc: 'select', rect: false, pop: 'flyout', label: 'rail:selColor' },
+            { sc: 'removeBg', rect: false, pop: 'ctx', label: 'panel:ctxMenu' },
+          ];
+          for (const vp of [1280, 960]) {
+            for (const showFloat of [false, true]) {
+              for (const c of popCases) {
+                applyScenarioPreset(c.sc);
+                state.viewport = vp;
+                state.rectTool = c.rect;
+                state.showFloat = showFloat;
+                state.showMaskOverlay = true;
+                state.openPopover = c.pop;
+                state.ctxAnchorId = 'btnLayerMoreMenu';
+                syncUI();
+                const m = measureLayout();
+                totalIssues += m.issues.length;
+                lines.push(
+                  `[${vp}×${vp === 1280 ? 800 : 600} L4=${showFloat ? 'ON ' : 'OFF'} POP  ] ${c.label.padEnd(13)} | rail=${m.railH}px cap=${String(m.capW).padStart(3)}px row=${String(m.rowW).padStart(3)}px | ${m.issues.length === 0 ? 'PASS' : 'FAIL: ' + m.issues.join(', ')}`,
+                );
+              }
+            }
+          }
+
+          // 4. A11y ＆ UI 技術語混入検査
+          const a11yIssues = auditAccessibility();
+          totalIssues += a11yIssues.length;
+          lines.push(
+            `[A11Y & COPY CHECK] tabs,labels,ui | ${a11yIssues.length === 0 ? 'PASS (0 issues)' : 'FAIL: ' + a11yIssues.join(', ')}`,
+          );
+
+          Object.assign(state, saved);
+          syncUI();
+
+          auditReport.hidden = false;
+          auditReport.textContent =
+            `全 ${lines.length} 項目（状態 40＋L4×トースト 4＋L4×ポップオーバー＆矩形 20＋A11y/文言 1）自動検証結果（異常合計: ${totalIssues} 件）\n` +
+            lines.join('\n');
+          return { totalIssues, count: lines.length, lines };
+        }
+        window.runLayoutAudit = runLayoutAudit;
+        window.__runM26LayoutAudit = runLayoutAudit;
+
+        // ===== インタラクティブ操作結線 =====
+        document.querySelectorAll('[data-scenario]').forEach((b) => {
+          b.addEventListener('click', () => applyScenarioPreset(b.dataset.scenario));
+        });
+        document.querySelectorAll('[data-viewport]').forEach((b) => {
+          b.addEventListener('click', () => {
+            state.viewport = Number(b.dataset.viewport);
+            syncUI();
+          });
+        });
+        document.getElementById('chkFloat').addEventListener('change', (e) => {
+          state.showFloat = e.target.checked;
+          syncUI();
+        });
+        document.getElementById('chkMaskOverlay').addEventListener('change', (e) => {
+          state.showMaskOverlay = e.target.checked;
+          syncUI();
+        });
+        document.getElementById('chkRectTool').addEventListener('change', (e) => {
+          state.rectTool = e.target.checked;
+          state.openPopover = null;
+          syncUI();
+        });
+        document.getElementById('chkReduceTrans').addEventListener('change', (e) => {
+          document.documentElement.dataset.reduceTransparency = String(e.target.checked);
+        });
+        document.getElementById('btnRunAudit').addEventListener('click', () => runLayoutAudit());
+
+        document.querySelectorAll('[data-combine]').forEach((b) => {
+          b.addEventListener('click', () => {
+            state.combine = b.dataset.combine;
+            syncUI();
+          });
+        });
+
+        function triggerMlSelect(kind) {
+          clearRunningTimer();
+          state.openPopover = null;
+          state.mlKind = kind;
+          state.scenario = 'running';
+          state.runningLabel = kind === 'person' ? '人物を検出しています…' : '被写体を検出しています…';
+          state.toastMsg = null;
+          syncUI();
+          runningTimer = window.setTimeout(() => {
+            runningTimer = null;
+            state.scenario = 'select';
+            state.hasSelection = true;
+            state.selectionInverted = false;
+            state.toastMsg = kind === 'person' ? '人物を選択しました' : '被写体を選択しました';
+            state.toastTone = 'info';
+            syncUI();
+          }, 550);
+        }
+
+        function triggerRemoveBackground() {
+          if (state.layerLocked) return;
+          clearRunningTimer();
+          state.openPopover = null;
+          state.scenario = 'running';
+          state.runningLabel = '背景を削除しています…';
+          state.toastMsg = null;
+          syncUI();
+          runningTimer = window.setTimeout(() => {
+            runningTimer = null;
+            state.scenario = 'removeBg';
+            state.bgRemoved = true;
+            state.hasSelection = false;
+            state.maskStale = false;
+            state.showFloat = true;
+            state.floatTab = 'mask';
+            state.toastMsg = '非破壊マスクで背景を削除しました（⌘Z で戻せます）';
+            state.toastTone = 'info';
+            syncUI();
+          }, 550);
+        }
+
+        document.getElementById('btnSelectSubject').addEventListener('click', () => triggerMlSelect('subject'));
+        document.getElementById('btnSelectPerson').addEventListener('click', () => triggerMlSelect('person'));
+        document.getElementById('popRunSubject').addEventListener('click', () => triggerMlSelect('subject'));
+        document.getElementById('popRunPerson').addEventListener('click', () => triggerMlSelect('person'));
+        document.getElementById('popRunRemoveBg').addEventListener('click', () => triggerRemoveBackground());
+        document.getElementById('btnRemoveBgQuick').addEventListener('click', () => triggerRemoveBackground());
+        document.getElementById('ctxRemoveBg').addEventListener('click', () => triggerRemoveBackground());
+
+        document.getElementById('btnCancelMl').addEventListener('click', () => {
+          clearRunningTimer();
+          state.scenario = state.bgRemoved ? 'removeBg' : 'select';
+          state.toastMsg = '処理を中止しました（文書は変更されていません）';
+          state.toastTone = 'warn';
+          syncUI();
+        });
+
+        document.getElementById('btnRegenerateMask').addEventListener('click', () => {
+          if (state.layerLocked) return;
+          clearRunningTimer();
+          state.scenario = 'running';
+          state.runningLabel = 'マスクを作り直しています…';
+          syncUI();
+          runningTimer = window.setTimeout(() => {
+            runningTimer = null;
+            state.scenario = 'removeBg';
+            state.bgRemoved = true;
+            state.maskStale = false;
+            state.showFloat = true;
+            state.floatTab = 'mask';
+            state.toastMsg = '今の画像に合わせてマスクを作り直しました（⌘Z で戻せます）';
+            state.toastTone = 'info';
+            syncUI();
+          }, 550);
+        });
+
+        document.getElementById('btnRemoveMask').addEventListener('click', () => {
+          state.bgRemoved = false;
+          state.maskStale = false;
+          state.showFloat = false;
+          state.scenario = 'select';
+          state.hasSelection = false;
+          state.toastMsg = 'マスクを外して元の背景に戻しました';
+          state.toastTone = 'info';
+          syncUI();
+        });
+
+        document.getElementById('btnLoadToSel').addEventListener('click', () => {
+          state.hasSelection = true;
+          state.selectionInverted = false;
+          state.toastMsg = 'マスクを選択範囲に読み込みました';
+          state.toastTone = 'info';
+          syncUI();
+        });
+
+        document.getElementById('btnSelInvert').addEventListener('click', () => {
+          state.selectionInverted = !state.selectionInverted;
+          state.toastMsg = state.selectionInverted
+            ? '選択範囲を反転しました'
+            : '選択範囲の反転を戻しました';
+          state.toastTone = 'info';
+          syncUI();
+        });
+
+        document.getElementById('btnSelRefineInvert').addEventListener('click', () => {
+          state.selectionInverted = !state.selectionInverted;
+          syncUI();
+        });
+
+        document.getElementById('btnSelRefineTransform').addEventListener('click', () => {
+          state.openPopover = null;
+          state.toastMsg = '選択範囲の変形モードを開始しました';
+          state.toastTone = 'info';
+          syncUI();
+        });
+
+        document.getElementById('btnSelRefineReset').addEventListener('click', () => {
+          document.getElementById('rngSelFeather').value = '0';
+          document.getElementById('valSelFeather').textContent = '0.0 px';
+          document.getElementById('rngSelMorph').value = '0';
+          document.getElementById('valSelMorph').textContent = '0 px';
+          state.selectionInverted = false;
+          syncUI();
+        });
+
+        document.getElementById('btnSelRefineCancel').addEventListener('click', () => {
+          state.openPopover = null;
+          syncUI();
+        });
+
+        document.getElementById('btnSelRefineApply').addEventListener('click', () => {
+          state.openPopover = null;
+          state.toastMsg = '選択範囲の調整を適用しました';
+          state.toastTone = 'info';
+          syncUI();
+        });
+
+        document.getElementById('btnSelClear').addEventListener('click', () => {
+          state.hasSelection = false;
+          state.selectionInverted = false;
+          state.openPopover = null;
+          syncUI();
+        });
+        document.getElementById('btnSelRefine').addEventListener('click', () => {
+          state.openPopover = state.openPopover === 'refine' ? null : 'refine';
+          syncUI();
+        });
+        document.getElementById('btnQuickMlPop').addEventListener('click', () => {
+          state.openPopover = state.openPopover === 'mlQuick' ? null : 'mlQuick';
+          syncUI();
+        });
+        railSelColor.addEventListener('click', () => {
+          state.rectTool = false;
+          state.openPopover = state.openPopover === 'flyout' ? null : 'flyout';
+          syncUI();
+        });
+        document.querySelectorAll('[data-pick-tool]').forEach((item) => {
+          item.addEventListener('click', () => {
+            state.rectTool = false;
+            state.selColorTool = item.dataset.pickTool;
+            state.openPopover = null;
+            syncUI();
+          });
+        });
+        document.getElementById('railSelShape').addEventListener('click', () => {
+          state.rectTool = true;
+          state.openPopover = null;
+          syncUI();
+        });
+
+        // 右パネル補助ボタン＆ヒストグラム
+        document.getElementById('btnHistToggle').addEventListener('click', () => {
+          state.histOpen = !state.histOpen;
+          syncUI();
+        });
+        document.querySelectorAll('[data-hist-mode]').forEach((b) => {
+          b.addEventListener('click', () => {
+            state.histMode = b.dataset.histMode;
+            syncUI();
+          });
+        });
+        document.getElementById('btnLayerClip').addEventListener('click', () => {
+          state.layerClipped = !state.layerClipped;
+          syncUI();
+        });
+        document.getElementById('btnLayerMaskQuick').addEventListener('click', () => {
+          if (state.bgRemoved) {
+            state.showFloat = !(state.showFloat && state.floatTab === 'mask');
+            state.floatTab = 'mask';
+            syncUI();
+          } else {
+            triggerRemoveBackground();
+          }
+        });
+        document.getElementById('btnLayerLock').addEventListener('click', () => {
+          state.layerLocked = !state.layerLocked;
+          syncUI();
+        });
+        document.getElementById('btnLayerMoreMenu').addEventListener('click', () => {
+          const same = state.openPopover === 'ctx' && state.ctxAnchorId === 'btnLayerMoreMenu';
+          state.ctxAnchorId = 'btnLayerMoreMenu';
+          state.openPopover = same ? null : 'ctx';
+          syncUI();
+        });
+        document.getElementById('btnOpenRowMenu').addEventListener('click', () => {
+          const same = state.openPopover === 'ctx' && state.ctxAnchorId === 'btnOpenRowMenu';
+          state.ctxAnchorId = 'btnOpenRowMenu';
+          state.openPopover = same ? null : 'ctx';
+          syncUI();
+        });
+        document.getElementById('ctxOpenMask').addEventListener('click', () => {
+          state.openPopover = null;
+          state.bgRemoved = true;
+          state.showFloat = true;
+          state.floatTab = 'mask';
+          syncUI();
+        });
+        document.getElementById('ctxDuplicate').addEventListener('click', () => {
+          state.openPopover = null;
+          syncUI();
+        });
+        document.getElementById('ctxEffects').addEventListener('click', () => {
+          state.openPopover = null;
+          state.showFloat = true;
+          state.floatTab = 'effects';
+          syncUI();
+        });
+
+        document.getElementById('btnRowMaskThumb').addEventListener('click', () => {
+          state.showFloat = !(state.showFloat && state.floatTab === 'mask');
+          state.floatTab = 'mask';
+          syncUI();
+        });
+        document.getElementById('btnCloseFloat').addEventListener('click', () => {
+          state.showFloat = false;
+          syncUI();
+        });
+        document.getElementById('btnOverlayToggle').addEventListener('click', () => {
+          state.showMaskOverlay = !state.showMaskOverlay;
+          syncUI();
+        });
+        document.getElementById('btnFloatOverlay').addEventListener('click', () => {
+          state.showMaskOverlay = !state.showMaskOverlay;
+          syncUI();
+        });
+        document.getElementById('btnOverlayTone').addEventListener('click', () => {
+          state.overlayTone = state.overlayTone === 'red' ? 'scrim' : 'red';
+          syncUI();
+        });
+        document.getElementById('btnDismissToast').addEventListener('click', () => {
+          state.toastMsg = null;
+          syncUI();
+        });
+
+        // タブリスト共通結線（クリック＋ArrowLeft/ArrowRight/Home/End）
+        function bindTablist(listId, attr, getVal, setVal) {
+          const list = document.getElementById(listId);
+          const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+          tabs.forEach((tab) => {
+            tab.addEventListener('click', () => {
+              setVal(tab.dataset[attr]);
+              syncUI();
+            });
+            tab.addEventListener('keydown', (e) => {
+              const cur = tabs.findIndex((t) => t.dataset[attr] === getVal());
+              let next = -1;
+              if (e.key === 'ArrowRight') next = (cur + 1) % tabs.length;
+              else if (e.key === 'ArrowLeft') next = (cur - 1 + tabs.length) % tabs.length;
+              else if (e.key === 'Home') next = 0;
+              else if (e.key === 'End') next = tabs.length - 1;
+              if (next < 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setVal(tabs[next].dataset[attr]);
+              syncUI();
+              tabs[next].focus();
+            });
+          });
+        }
+        bindTablist(
+          'panelTabList',
+          'ptab',
+          () => state.rightTab,
+          (v) => {
+            state.rightTab = v;
+            state.openPopover = null;
+          },
+        );
+        bindTablist(
+          'floatTabList',
+          'ftab',
+          () => state.floatTab,
+          (v) => {
+            state.floatTab = v;
+          },
+        );
+
+        document.getElementById('btnToggleShadow').addEventListener('click', (e) => {
+          state.shadowOn = !state.shadowOn;
+          e.currentTarget.setAttribute('aria-checked', String(state.shadowOn));
+          e.currentTarget.dataset.checked = String(state.shadowOn);
+          syncUI();
+        });
+        document.getElementById('btnToggleBackdrop').addEventListener('click', (e) => {
+          state.backdropOn = !state.backdropOn;
+          e.currentTarget.setAttribute('aria-checked', String(state.backdropOn));
+          e.currentTarget.dataset.checked = String(state.backdropOn);
+          syncUI();
+        });
+        document.getElementById('btnMaskInvert').addEventListener('click', (e) => {
+          const next = e.currentTarget.getAttribute('aria-checked') !== 'true';
+          e.currentTarget.setAttribute('aria-checked', String(next));
+          e.currentTarget.dataset.checked = String(next);
+        });
+        document.getElementById('btnRectAa').addEventListener('click', (e) => {
+          const next = e.currentTarget.getAttribute('aria-checked') !== 'true';
+          e.currentTarget.setAttribute('aria-checked', String(next));
+          e.currentTarget.dataset.checked = String(next);
+        });
+
+        // レイヤー不透明度スライダー結線
+        document.getElementById('rngLayerOpacity').addEventListener('input', (e) => {
+          state.layerOpacity = Number(e.target.value);
+          document.getElementById('valLayerOpacity').textContent = `${state.layerOpacity}%`;
+          svgSceneGroup.style.opacity = String(state.layerOpacity / 100);
+        });
+
+        // マスク・選択調整スライダー結線（小数 1 桁 / 整数書式統一）
+        for (const [rngId, valId, fmt] of [
+          ['rngMaskOpacity', 'valMaskOpacity', (v) => `${Math.round(v)}%`],
+          ['rngMaskFeather', 'valMaskFeather', (v) => `${v.toFixed(1)} px`],
+          ['rngMaskMorph', 'valMaskMorph', (v) => `${Math.round(v)} px`],
+          ['rngSelFeather', 'valSelFeather', (v) => `${v.toFixed(1)} px`],
+          ['rngSelMorph', 'valSelMorph', (v) => `${Math.round(v)} px`],
+        ]) {
+          document.getElementById(rngId).addEventListener('input', (e) => {
+            document.getElementById(valId).textContent = fmt(Number(e.target.value));
+          });
+        }
+
+        // 外側クリックで開いているポップオーバー／コンテキストメニューを閉じる
+        document.addEventListener('pointerdown', (e) => {
+          if (!state.openPopover) return;
+          const target = e.target;
+          if (!(target instanceof Node)) return;
+          const keepNodes = [
+            railFlyout,
+            railSelColor,
+            mlQuickPopover,
+            document.getElementById('btnQuickMlPop'),
+            refinePopover,
+            document.getElementById('btnSelRefine'),
+            layerContextMenu,
+            document.getElementById('btnLayerMoreMenu'),
+            document.getElementById('btnOpenRowMenu'),
+          ];
+          if (keepNodes.some((n) => n && n.contains(target))) return;
+          state.openPopover = null;
+          syncUI();
+        });
+
+        window.addEventListener('keydown', (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Escape') {
+            if (state.openPopover) {
+              state.openPopover = null;
+              syncUI();
+              return;
+            }
+            if (state.scenario === 'running') {
+              document.getElementById('btnCancelMl').click();
+              return;
+            }
+          }
+          const target = e.target;
+          const isEditable =
+            target instanceof HTMLInputElement ||
+            target instanceof HTMLSelectElement ||
+            target instanceof HTMLTextAreaElement ||
+            (target instanceof HTMLElement && target.isContentEditable);
+          if (!isEditable && e.key.toLowerCase() === 'q' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            state.showMaskOverlay = !state.showMaskOverlay;
+            syncUI();
+          }
+        });
+
+        syncUI();
+        if (new URLSearchParams(window.location.search).get('audit') === '1') {
+          runLayoutAudit();
+        }
+      })();
+    </script>
+  </body>
+</html>
