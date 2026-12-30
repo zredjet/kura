@@ -339,6 +339,11 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                         reply.output_kind
                     )));
                 }
+                if reply.bbox.is_some() {
+                    return Err(MlWorkerError::Failed(
+                        "MaskGray8 応答に予期しない bbox が含まれています".into(),
+                    ));
+                }
                 if reply.width != width || reply.height != height {
                     return Err(MlWorkerError::Failed(format!(
                         "ML 働き手の出力寸法 {}×{} が入力 {width}×{height} と一致しません",

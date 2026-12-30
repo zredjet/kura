@@ -115,7 +115,8 @@ impl ModelManifest {
             .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes))
     }
 
-    /// ソート済み `(rel_path, sha256, size_bytes)` の決定的な SHA-256 ダイジェスト（64 桁 16 進）。
+    /// ソート済み `(rel_path, sha256, size_bytes)` に加え `format`・`bundles`（`compiled_name`,
+    /// `source_mlpackage`, `compute_units`）を含めた決定的な SHA-256 ダイジェスト（64 桁 16 進）。
     /// 将来マニフェストを更新した際、別ディレクトリへクリーンに世代分離する。
     pub fn manifest_digest(&self) -> String {
         let mut entries: Vec<(&str, &str, u64)> = self
@@ -125,12 +126,42 @@ impl ModelManifest {
             .collect();
         entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
 
+        let mut bundles: Vec<(&str, &str, &str)> = self
+            .bundles
+            .iter()
+            .map(|b| {
+                (
+                    b.compiled_name,
+                    b.source_mlpackage.unwrap_or(""),
+                    b.compute_units,
+                )
+            })
+            .collect();
+        bundles.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let format_tag = match self.format {
+            ModelPackageFormat::MlPackageCompile => "mlpackage_compile",
+            ModelPackageFormat::PrecompiledMlModelC => "precompiled_mlmodelc",
+        };
+
         let mut h = Sha256::new();
         h.update(self.id.id().as_bytes());
         h.update(b"\n");
         h.update(self.commit_sha.as_bytes());
         h.update(b"\n");
+        h.update(format_tag.as_bytes());
+        h.update(b"\n");
+        for (compiled, src, cu) in bundles {
+            h.update(b"B\t");
+            h.update(compiled.as_bytes());
+            h.update(b"\t");
+            h.update(src.as_bytes());
+            h.update(b"\t");
+            h.update(cu.as_bytes());
+            h.update(b"\n");
+        }
         for (rel, sha, size) in entries {
+            h.update(b"F\t");
             h.update(rel.as_bytes());
             h.update(b"\t");
             h.update(sha.as_bytes());
@@ -417,5 +448,20 @@ mod tests {
         }
         assert!(manifest(MlModelId::BiRefNet).license_notice.is_some());
         assert_eq!(MlModelId::parse("unknown/1"), None);
+
+        // format や compute_units の変更が manifest_digest に反映されること（L10）
+        let base = LAMA_MANIFEST;
+        let mut diff_fmt = base;
+        diff_fmt.format = ModelPackageFormat::PrecompiledMlModelC;
+        assert_ne!(base.manifest_digest(), diff_fmt.manifest_digest());
+
+        const ALT_BUNDLES: &[CompiledBundleSpec] = &[CompiledBundleSpec {
+            source_mlpackage: Some("LaMa512.mlpackage"),
+            compiled_name: "LaMa512.mlmodelc",
+            compute_units: "cpuOnly",
+        }];
+        let mut diff_cu = base;
+        diff_cu.bundles = ALT_BUNDLES;
+        assert_ne!(base.manifest_digest(), diff_cu.manifest_digest());
     }
 }

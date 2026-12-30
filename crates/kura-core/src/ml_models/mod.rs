@@ -13,7 +13,8 @@ pub mod transport;
 
 pub use manager::{
     CompiledArtifactReceipt, InstallSource, InstalledReceipt, MlModelManager, MlModelStatus,
-    ModelDownloadReservation, ModelInferenceLease, ModelProgress, ModelProgressPhase,
+    ModelDownloadReservation, ModelErrorAction, ModelInferenceLease, ModelLastError, ModelProgress,
+    ModelProgressPhase,
 };
 pub use manifest::{
     CompiledBundleSpec, MlModelId, ModelFileSpec, ModelManifest, ModelPackageFormat, all_manifests,

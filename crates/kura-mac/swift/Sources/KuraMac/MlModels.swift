@@ -77,7 +77,7 @@ public func kuraMlCompileModel(
                 moved = true
                 return kuraOK
             } catch {
-                try? FileManager.default.removeItem(at: dstURL)
+                // 既存の dstURL を誤って削除しない（自前の一時出力 compiledURL のみ defer で掃除）
                 writeError(
                     "コンパイル済みモデルの配置に失敗しました: \(error.localizedDescription)",
                     err,
@@ -163,13 +163,25 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
         lock.unlock()
     }
 
-    func cancelIfRequested() {
-        guard canceled(cancelFn, cancelCtx) else { return }
-        lock.lock()
-        if failure == nil {
-            failure = CodecFailure.canceled
+    private func isCanceledLocked() -> Bool {
+        if finished {
+            return false
         }
-        let currentTask = task
+        return canceled(cancelFn, cancelCtx)
+    }
+
+    func pollCancel() {
+        lock.lock()
+        if finished || failure != nil {
+            lock.unlock()
+            return
+        }
+        let shouldCancel = canceled(cancelFn, cancelCtx)
+        var currentTask: URLSessionDataTask?
+        if shouldCancel {
+            setFailureLocked(CodecFailure.canceled)
+            currentTask = task
+        }
         lock.unlock()
         currentTask?.cancel()
     }
@@ -177,8 +189,8 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
     func waitForCompletion() -> CodecFailure? {
         done.wait()
         lock.lock()
+        closeFileLocked(sync: failure == nil)
         let result = failure
-        closeFileLocked(sync: result == nil)
         lock.unlock()
         return result
     }
@@ -190,12 +202,28 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
     }
 
     private func closeFileLocked(sync: Bool) {
-        if fd >= 0 {
-            if sync {
-                _ = Darwin.fsync(fd)
+        guard fd >= 0 else { return }
+        let currentFd = fd
+        fd = -1
+        if sync {
+            while Darwin.fsync(currentFd) != 0 {
+                let code = errno
+                if code == EINTR {
+                    continue
+                }
+                setFailureLocked(
+                    CodecFailure.failed("ダウンロードファイルの永続化（fsync）に失敗しました（errno=\(code)）")
+                )
+                break
             }
-            _ = Darwin.close(fd)
-            fd = -1
+        }
+        if Darwin.close(currentFd) != 0 {
+            let code = errno
+            if sync {
+                setFailureLocked(
+                    CodecFailure.failed("ダウンロードファイルのクローズに失敗しました（errno=\(code)）")
+                )
+            }
         }
     }
 
@@ -213,16 +241,18 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        if canceled(cancelFn, cancelCtx) {
-            lock.lock()
+        lock.lock()
+        if isCanceledLocked() {
             setFailureLocked(CodecFailure.canceled)
             lock.unlock()
             completionHandler(nil)
             return
         }
+        lock.unlock()
         guard let nextURL = request.url,
               nextURL.scheme?.lowercased() == "https",
-              nextURL.host != nil
+              let host = nextURL.host,
+              !host.isEmpty
         else {
             lock.lock()
             setFailureLocked(CodecFailure.invalid("HTTPS 以外へのリダイレクトは許可されていません"))
@@ -230,7 +260,11 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        var sanitized = request
+        sanitized.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        sanitized.httpShouldHandleCookies = false
+        sanitized.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        completionHandler(sanitized)
     }
 
     func urlSession(
@@ -239,13 +273,14 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        if canceled(cancelFn, cancelCtx) {
-            lock.lock()
+        lock.lock()
+        if isCanceledLocked() {
             setFailureLocked(CodecFailure.canceled)
             lock.unlock()
             completionHandler(.cancel)
             return
         }
+        lock.unlock()
         guard let http = response as? HTTPURLResponse else {
             lock.lock()
             setFailureLocked(CodecFailure.failed("HTTP 応答を受け取れませんでした"))
@@ -281,15 +316,14 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
         dataTask: URLSessionDataTask,
         didReceive data: Data
     ) {
-        if canceled(cancelFn, cancelCtx) {
-            lock.lock()
+        let chunkLen = Int64(data.count)
+        lock.lock()
+        if isCanceledLocked() {
             setFailureLocked(CodecFailure.canceled)
             lock.unlock()
             dataTask.cancel()
             return
         }
-        let chunkLen = Int64(data.count)
-        lock.lock()
         if failure != nil || fd < 0 {
             lock.unlock()
             dataTask.cancel()
@@ -320,12 +354,14 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
         var emit: (Int64, Int64)?
         lock.lock()
         received = nextTotal
-        let deltaBytes = received - lastReportedBytes
-        let deltaNs = nowNs >= lastReportedNs ? (nowNs - lastReportedNs) : progressThrottleNs
-        if deltaBytes >= progressThrottleBytes || deltaNs >= progressThrottleNs || received == expectedTotal {
-            lastReportedBytes = received
-            lastReportedNs = nowNs
-            emit = (received, expectedTotal)
+        if !finished {
+            let deltaBytes = received - lastReportedBytes
+            let deltaNs = nowNs >= lastReportedNs ? (nowNs - lastReportedNs) : progressThrottleNs
+            if deltaBytes >= progressThrottleBytes || deltaNs >= progressThrottleNs || received == expectedTotal {
+                lastReportedBytes = received
+                lastReportedNs = nowNs
+                emit = (received, expectedTotal)
+            }
         }
         lock.unlock()
 
@@ -344,7 +380,7 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
         if let error {
             let nsErr = error as NSError
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                if canceled(cancelFn, cancelCtx) {
+                if isCanceledLocked() {
                     setFailureLocked(CodecFailure.canceled)
                 } else {
                     setFailureLocked(CodecFailure.failed("ダウンロードが中断されました"))
@@ -354,19 +390,27 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDataDelegate, @un
                     CodecFailure.failed("ネットワーク通信に失敗しました: \(error.localizedDescription)")
                 )
             }
-        } else if failure == nil {
-            if received != lastReportedBytes {
-                lastReportedBytes = received
-                finalProgress = (received, expectedTotal)
-            }
         }
         closeFileLocked(sync: failure == nil)
-        signalDoneLocked()
+        if failure == nil && received != lastReportedBytes {
+            lastReportedBytes = received
+            finalProgress = (received, expectedTotal)
+        }
+        if finalProgress == nil {
+            signalDoneLocked()
+            lock.unlock()
+            return
+        }
         lock.unlock()
 
+        // 完了バリア発火前に必ず最終進捗コールバックを同期完了させ、progressCtx の UAF を防ぐ
         if let (got, total) = finalProgress, let progress {
             progress(progressCtx, got, total)
         }
+
+        lock.lock()
+        signalDoneLocked()
+        lock.unlock()
     }
 }
 
@@ -392,7 +436,8 @@ public func kuraMlDownloadFile(
         let destPath = String(cString: destPathPtr)
         guard let parsedURL = URL(string: urlStr),
               parsedURL.scheme?.lowercased() == "https",
-              parsedURL.host != nil
+              let host = parsedURL.host,
+              !host.isEmpty
         else {
             writeError("ダウンロードは HTTPS URL のみ許可されています", err, errCap)
             return kuraInvalid
@@ -420,7 +465,7 @@ public func kuraMlDownloadFile(
         config.httpShouldSetCookies = false
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 300
+        config.timeoutIntervalForResource = 3600
         config.waitsForConnectivity = false
 
         let delegateQueue = OperationQueue()
@@ -439,28 +484,38 @@ public func kuraMlDownloadFile(
         var request = URLRequest(url: parsedURL)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.httpShouldHandleCookies = false
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let task = session.dataTask(with: request)
         delegate.attach(task: task)
 
         // ネットワーク待機中でも 50ms 以内に中止を反映するタイマー
         let timerQueue = DispatchQueue(label: "dev.kura.ml-model-download-cancel")
+        let timerDone = DispatchSemaphore(value: 0)
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
         timer.setEventHandler {
-            delegate.cancelIfRequested()
+            delegate.pollCancel()
+        }
+        timer.setCancelHandler {
+            timerDone.signal()
         }
         timer.resume()
 
         task.resume()
         let failure = delegate.waitForCompletion()
 
+        // 実行中のキャンセルタイマーおよび URLSession デリゲートキューの完了を同期待機してから返却する
         timer.cancel()
+        timerDone.wait()
+        timerQueue.sync {}
         if let failure {
             session.invalidateAndCancel()
+            delegateQueue.waitUntilAllOperationsAreFinished()
             _ = Darwin.unlink(destPath)
             return report(failure, err, errCap)
         }
         session.finishTasksAndInvalidate()
+        delegateQueue.waitUntilAllOperationsAreFinished()
         return kuraOK
     }
 }

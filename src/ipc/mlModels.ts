@@ -8,6 +8,8 @@ import {
   commands,
   events,
   type MlModelEntryDto,
+  type MlModelErrorActionDto,
+  type MlModelErrorDto,
   type MlModelProgressEvent,
   type MlModelProgressPhaseDto,
   type MlModelsSnapshotDto,
@@ -18,6 +20,8 @@ import { unwrap } from './result';
 export type {
   BuiltinVisionStatusDto,
   MlModelEntryDto,
+  MlModelErrorActionDto,
+  MlModelErrorDto,
   MlModelProgressEvent,
   MlModelProgressPhaseDto,
   MlModelsSnapshotDto,
@@ -29,17 +33,17 @@ export function listMlModels(): Promise<MlModelsSnapshotDto> {
   return unwrap(commands.mlModelsList());
 }
 
-/** 指定 Core ML モデルのダウンロードをバックグラウンドで開始する（進捗は `onMlModelProgress`）。 */
-export function downloadMlModel(modelId: string): Promise<null> {
+/** 指定 Core ML モデルのダウンロードをバックグラウンドで開始し、割り当てた `runId` を返す。 */
+export function downloadMlModel(modelId: string): Promise<number> {
   return unwrap(commands.mlModelsDownload(modelId));
 }
 
-/** 進行中の Core ML モデルダウンロードを中止する。 */
-export function cancelMlModel(modelId: string): Promise<null> {
+/** 進行中の Core ML モデル操作を中止する。実際に進行中の操作があれば `true`。 */
+export function cancelMlModel(modelId: string): Promise<boolean> {
   return unwrap(commands.mlModelsCancel(modelId));
 }
 
-/** オフラインのローカルフォルダから Core ML モデルを検証・導入する。 */
+/** オフラインのローカルフォルダから Core ML モデルを厳密 SHA-256 検証・導入する。 */
 export function importLocalMlModel(modelId: string, path: string): Promise<MlModelEntryDto> {
   return unwrap(commands.mlModelsImportLocal(modelId, path));
 }
@@ -49,7 +53,7 @@ export function deleteMlModel(modelId: string): Promise<null> {
   return unwrap(commands.mlModelsDelete(modelId));
 }
 
-/** Core ML モデルのダウンロード／検証／コンパイル進捗イベント（`ml-model-progress`）を購読する。 */
+/** Core ML モデルのダウンロード／ローカル読込／削除の進捗・終端イベント（`ml-model-progress`）を購読する。 */
 export function onMlModelProgress(
   handler: (event: MlModelProgressEvent) => void,
 ): Promise<() => void> {

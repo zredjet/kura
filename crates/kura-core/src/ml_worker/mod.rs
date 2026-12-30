@@ -113,6 +113,11 @@ impl MlGenerator {
             Self::BiRefNet => Some(crate::ml_models::MlModelId::BiRefNet),
         }
     }
+
+    /// 現行ビルドで推論ランナーが実装済みか（M32b-1 時点では Vision 2 種のみ、Core ML は M32b-2..4 で有効化）。
+    pub const fn is_implemented(self) -> bool {
+        matches!(self, Self::Foreground | Self::Person)
+    }
 }
 
 /// 働き手へ渡す乗算済み `Rgba8` 入力画像の色空間。
@@ -264,6 +269,12 @@ pub enum MlWorkerError {
 
 /// 親側（`kura-core` エディタ・テスト）が ML マスク生成を依頼する OS 非依存トレイト。
 pub trait MlMaskProvider: Send + Sync {
+    /// 指定生成器をこのプロバイダが実行できるか（既定では [`MlGenerator::is_implemented`]）。
+    /// バッチ・エディタがデコードやワーカー起動の前に未実装生成器を早期スキップするために使う。
+    fn supports(&self, generator: MlGenerator) -> bool {
+        generator.is_implemented()
+    }
+
     /// 要求に従い、等倍の決定的 `Gray8` マスク PNG を生成する。
     fn generate_mask(
         &self,
@@ -379,17 +390,23 @@ mod tests {
     fn generator_round_trips() {
         use crate::ml_models::MlModelId;
 
-        for (generator, expected_coreml, expected_model) in [
-            (MlGenerator::Foreground, false, None),
-            (MlGenerator::Person, false, None),
-            (MlGenerator::Lama, true, Some(MlModelId::Lama)),
-            (MlGenerator::Sam2, true, Some(MlModelId::Sam2)),
-            (MlGenerator::BiRefNet, true, Some(MlModelId::BiRefNet)),
+        for (generator, expected_coreml, expected_model, expected_impl) in [
+            (MlGenerator::Foreground, false, None, true),
+            (MlGenerator::Person, false, None, true),
+            (MlGenerator::Lama, true, Some(MlModelId::Lama), false),
+            (MlGenerator::Sam2, true, Some(MlModelId::Sam2), false),
+            (
+                MlGenerator::BiRefNet,
+                true,
+                Some(MlModelId::BiRefNet),
+                false,
+            ),
         ] {
             assert_eq!(generator.id(), generator.as_str());
             assert_eq!(MlGenerator::parse(generator.as_str()), Some(generator));
             assert_eq!(generator.is_coreml(), expected_coreml);
             assert_eq!(generator.requires_model_id(), expected_model);
+            assert_eq!(generator.is_implemented(), expected_impl);
         }
         assert_eq!(MlGenerator::parse("unknown/1"), None);
     }

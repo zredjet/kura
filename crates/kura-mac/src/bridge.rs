@@ -836,7 +836,7 @@ extern "C" fn cancel_atomic_trampoline(ctx: *mut c_void) -> bool {
 }
 
 struct ProgressCtx<'a> {
-    cb: &'a mut dyn FnMut(u64, u64),
+    cb: &'a mut (dyn FnMut(u64, u64) + Send),
     last_received: u64,
 }
 
@@ -845,9 +845,9 @@ extern "C" fn progress_trampoline(ctx: *mut c_void, received: i64, total: i64) {
     if ctx.is_null() {
         return;
     }
-    // SAFETY: `ctx` は `ml_download_file` がスタック上で渡した `&mut ProgressCtx` で、
+    // SAFETY: `ctx` は `ml_download_file` がスタック上で渡した `&mut ProgressCtx`（内部閉包は `Send`）で、
     // Swift の `URLSession` 直列委譲キュー（`maxConcurrentOperationCount = 1`）から順次のみ呼ばれ、
-    // 呼び出し完了前に必ず終了する。
+    // Swift 側は最終進捗完了およびキュー停止同期を終えてから `kura_ml_download_file` を返却する。
     let state: &mut ProgressCtx<'_> = unsafe { &mut *ctx.cast::<ProgressCtx<'_>>() };
     let got = u64::try_from(received).unwrap_or(0);
     let tot = u64::try_from(total).unwrap_or(0);
@@ -860,7 +860,7 @@ pub(crate) fn ml_download_file(
     url: &str,
     dest: &Path,
     max_bytes: u64,
-    on_progress: &mut dyn FnMut(u64, u64),
+    on_progress: &mut (dyn FnMut(u64, u64) + Send),
     cancel: &AtomicBool,
 ) -> Result<u64, BackendError> {
     if let Err(msg) = check_abi() {

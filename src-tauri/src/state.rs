@@ -70,10 +70,13 @@ impl AppState {
     }
 
     fn build_ml_models(config_path: &Path) -> Arc<MlModelManager> {
-        let models_dir = config_path
+        let base_dir = config_path
             .parent()
-            .map(|p| p.join("models"))
-            .unwrap_or_else(|| PathBuf::from("models"));
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/tmp")));
+        let raw_models_dir = base_dir.join("models");
+        let models_dir = std::path::absolute(&raw_models_dir).unwrap_or(raw_models_dir);
         let manager = Arc::new(MlModelManager::new(
             models_dir,
             Arc::new(kura_mac::MacModelDownloader),

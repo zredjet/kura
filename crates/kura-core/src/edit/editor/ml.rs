@@ -961,6 +961,15 @@ pub fn ml_select(
     combine: SelectionCombineMode,
     vp: &ImageViewport,
 ) -> Result<MlSelectOutcome, EditorError> {
+    if !generator.is_implemented() {
+        return Ok(MlSelectOutcome::Failed(
+            EditorError::Unavailable(format!(
+                "この版では生成器 {} に対応していません",
+                generator.as_str()
+            ))
+            .problem(),
+        ));
+    }
     let editor = editor_of(env, session)?;
     let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
         Ok(ok) => ok,
@@ -2004,7 +2013,8 @@ pub fn ml_regenerate_mask(
             }
             Err(e) => return Ok(MlStepOutcome::Failed(EditorError::from(e).problem())),
         };
-        let Some(generator) = MlGenerator::parse(&resolved_gen) else {
+        let Some(generator) = MlGenerator::parse(&resolved_gen).filter(|g| g.is_implemented())
+        else {
             return Ok(MlStepOutcome::Failed(
                 EditorError::Unavailable(format!(
                     "この版では生成器 {resolved_gen} のマスクを作り直せません"

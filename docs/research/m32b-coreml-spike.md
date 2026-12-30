@@ -1,4 +1,4 @@
-# M32b 実機 Core ML ベンチマーク・スパイク報告（2026-12-30）
+# M32b 実機 Core ML ベンチマーク・スパイク報告（2026-12-31）
 
 ADR-288 の根拠。M32b-1 着手前に実機 Apple Silicon 上で 3 モデル群（LaMa 修復・SAM 2.1 クリック選択・BiRefNet 高品質切り抜き）のパーミッシブライセンス候補を取得・コンパイル・`MLModelDescription` 検査・実推論ベンチマーク・`env -i` 互換検証まで実施した記録。
 
@@ -15,11 +15,11 @@ ADR-288 の根拠。M32b-1 着手前に実機 Apple Silicon 上で 3 モデル�
 
 | モデル ID | 採用候補（ピン留めコミット） | ライセンス | ダウンロード容量 | `.mlmodelc` 容量 | 固定 `MLComputeUnits` | 判定 |
 |---|---|---|---:|---:|---|---|
-| `coreml.lama/1` | `heypatkay/solume-big-lama-coreml` @ `c4358e4356b4c576a7fbfaabf27b5ffd5d9d7758`（`lama/LaMa512.mlpackage`） | Apache-2.0 | 103.4 MB | 99 MB | **`.cpuAndGPU`** | **採用**（ウォームロード 127.8 ms・推論 53.8 ms・ピーク RSS 244.0 MB・修復 L1 0.0026） |
-| `coreml.sam2/1` | `apple/coreml-sam2.1-tiny` @ `39ae0a8a83e5e6cd196e804bf7cccc5f8171f306`（ImageEncoder / PromptEncoder / MaskDecoder の 3 パッケージ） | Apache-2.0 | 79.6 MB | 76 MB | ImageEncoder: **`.cpuAndNeuralEngine`**<br>Prompt / MaskDecoder: **`.cpuOnly`**（または `.cpuAndGPU`） | **採用**（Apple 公式。ImageEncoder 120 ms / 74.6 MB RSS、新鮮子プロセス 1 クリック E2E **119〜147 ms**） |
-| `coreml.birefnet/1` | `Thuul/birefnet-lite-coreml` @ `4b516d95f0034632196f7068caad47a8f8bc8e6a`（precompiled `birefnet-lite.mlmodelc`） | MIT（データセット注記あり） | 99.0 MB | 99 MB | **`.cpuAndGPU`** | **採用**（ウォームロード 86.1 ms・推論 73.3 ms・ピーク RSS 239.5 MB・precompiled のため初回コンパイル不要） |
+| `coreml.lama/1` | `heypatkay/solume-big-lama-coreml` @ `c4358e4356b4c576a7fbfaabf27b5ffd5d9d7758`（`lama/LaMa512.mlpackage`） | Apache-2.0 | 103.4 MB | 約 99 MiB（103.8 MB） | **`.cpuAndGPU`** | **採用**（ウォームロード 127.8 ms・推論 53.8 ms・ピーク RSS 244.0 MB・修復 L1 0.0026） |
+| `coreml.sam2/1` | `apple/coreml-sam2.1-tiny` @ `39ae0a8a83e5e6cd196e804bf7cccc5f8171f306`（ImageEncoder / PromptEncoder / MaskDecoder の 3 パッケージ） | Apache-2.0 | 79.6 MB | 約 76 MiB（79.6 MB） | ImageEncoder: **`.cpuAndNeuralEngine`**<br>Prompt / MaskDecoder: **`.cpuOnly`**（または `.cpuAndGPU`） | **採用**（Apple 公式。ImageEncoder 120 ms / 74.6 MB RSS、新鮮子プロセス 1 クリック E2E **119〜147 ms**） |
+| `coreml.birefnet/1` | `Thuul/birefnet-lite-coreml` @ `4b516d95f0034632196f7068caad47a8f8bc8e6a`（precompiled `birefnet-lite.mlmodelc`） | MIT（データセット注記あり） | 99.0 MB | 約 94.5 MiB（99.0 MB） | **`.cpuAndGPU`** | **採用**（ウォームロード 86.1 ms・推論 73.3 ms・ピーク RSS 239.5 MB・precompiled のため初回コンパイル不要） |
 
-採用 3 モデルの導入後合計ディスク占有量は **約 273 MB**。
+採用 3 モデルのダウンロード元合計は **282.1 MB（269.0 MiB）**、コンパイル後の合計ディスク占有量は **約 270 MiB（282.4 MB、実機コンパイル後 273〜282 MB 目安）**。
 
 ### 却下した候補と理由
 

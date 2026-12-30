@@ -683,13 +683,16 @@ export const commands = {
 	/**  ビルトイン Vision と全 Core ML モデルの一覧・導入状態・合計容量を返す。 */
 	mlModelsList: () => typedError<MlModelsSnapshotDto, AppError>(__TAURI_INVOKE("ml_models_list")),
 	/**
-	 *  指定 Core ML モデルのダウンロードをバックグラウンドスレッドで開始する。
-	 *  進捗と完了／中止／失敗は `ml-model-progress` イベントで通知する。
+	 *  指定 Core ML モデルのダウンロードをバックグラウンドスレッドで開始し、割り当てた `runId` を返す。
+	 *  進捗と完了／中止／失敗は同一 `runId` 付きで `ml-model-progress` イベントへ通知する。
 	 */
-	mlModelsDownload: (modelId: string) => typedError<null, AppError>(__TAURI_INVOKE("ml_models_download", { modelId })),
-	/**  進行中の Core ML モデルダウンロードを中止する。 */
-	mlModelsCancel: (modelId: string) => typedError<null, AppError>(__TAURI_INVOKE("ml_models_cancel", { modelId })),
-	/**  オフラインのローカルフォルダから Core ML モデルを検証・導入して更新後のモデル情報を返す。 */
+	mlModelsDownload: (modelId: string) => typedError<number, AppError>(__TAURI_INVOKE("ml_models_download", { modelId })),
+	/**  進行中の Core ML モデル操作へ中止フラグを立てる。実際に進行中の操作があれば `true`。 */
+	mlModelsCancel: (modelId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("ml_models_cancel", { modelId })),
+	/**
+	 *  オフラインのローカルフォルダから Core ML モデルを厳密 SHA-256 検証・導入して更新後のモデル情報を返す。
+	 *  進行中・終端の状態は `ml-model-progress` イベントへも通知し、タブ再オープン時の固着を防ぐ。
+	 */
 	mlModelsImportLocal: (modelId: string, path: string) => typedError<MlModelEntryDto, AppError>(__TAURI_INVOKE("ml_models_import_local", { modelId, path })),
 	/**  導入済み Core ML モデルを削除する（ダウンロード中・推論中は `Busy` を返す）。 */
 	mlModelsDelete: (modelId: string) => typedError<null, AppError>(__TAURI_INVOKE("ml_models_delete", { modelId })),
@@ -4298,10 +4301,22 @@ export type MlModelEntryDto = {
 	downloadBytes: number,
 	estimatedDiskBytes: number,
 	status: MlModelStatusDto,
+	lastError: MlModelErrorDto | null,
 };
 
-/**  Core ML モデルのダウンロード／検証／コンパイル進捗イベント（イベント名 `ml-model-progress`）。 */
+/**  直近失敗した操作種別（オフライン操作の失敗から再ダウンロードを起動させないために区別する）。 */
+export type MlModelErrorActionDto = "download" | "import" | "delete";
+
+/**  直近失敗の記録（タブ再オープン時も取りこぼさず復元する）。 */
+export type MlModelErrorDto = {
+	runId: number,
+	action: MlModelErrorActionDto,
+	message: string,
+};
+
+/**  Core ML モデルのダウンロード／ローカル読込／削除の進捗・終端イベント（イベント名 `ml-model-progress`）。 */
 export type MlModelProgressEvent = {
+	runId: number,
 	modelId: string,
 	phase: MlModelProgressPhaseDto,
 	bytesDownloaded: number,
@@ -4314,7 +4329,7 @@ export type MlModelProgressEvent = {
 export type MlModelProgressPhaseDto = "downloading" | "verifying" | "compiling" | "completed" | "canceled" | "failed";
 
 /**  Core ML モデルの導入状態。 */
-export type MlModelStatusDto = { state: "notInstalled" } | { state: "downloading"; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "compiling"; step: string } | { state: "ready"; sizeBytes: number; manifestDigest: string; installedAt: number; source: string } | { state: "corrupt"; reason: string };
+export type MlModelStatusDto = { state: "notInstalled" } | { state: "downloading"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "verifying"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "compiling"; runId: number; step: string } | { state: "ready"; sizeBytes: number; manifestDigest: string; installedAt: number; source: string } | { state: "corrupt"; reason: string };
 
 /**  設定画面「AIモデル」タブへ返す一覧スナップショット。 */
 export type MlModelsSnapshotDto = {
@@ -4322,6 +4337,7 @@ export type MlModelsSnapshotDto = {
 	models: MlModelEntryDto[],
 	totalInstalledBytes: number,
 	modelsDir: string,
+	modelsDirExists: boolean,
 };
 
 /**  アニメーションの詳細（最大 128 件）。 */

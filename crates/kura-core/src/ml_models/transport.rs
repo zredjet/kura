@@ -62,7 +62,7 @@ pub trait ModelDownloader: Send + Sync {
         url: &str,
         dest: &Path,
         expected_bytes: u64,
-        on_progress: &mut dyn FnMut(u64, u64),
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
         cancel: &AtomicBool,
     ) -> Result<DownloadResult, ModelError>;
 }
@@ -87,7 +87,7 @@ impl ModelDownloader for NoopModelDownloader {
         _url: &str,
         _dest: &Path,
         _expected_bytes: u64,
-        _on_progress: &mut dyn FnMut(u64, u64),
+        _on_progress: &mut (dyn FnMut(u64, u64) + Send),
         _cancel: &AtomicBool,
     ) -> Result<DownloadResult, ModelError> {
         Err(ModelError::Unsupported(

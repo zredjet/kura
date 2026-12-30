@@ -24,14 +24,15 @@ vi.mock('../../components/Overlay/overlayStore', () => ({
 }));
 vi.mock('../../ipc/mlModels', () => ({
   listMlModels: vi.fn(),
-  downloadMlModel: vi.fn(async () => null),
-  cancelMlModel: vi.fn(async () => null),
+  downloadMlModel: vi.fn(async () => 1),
+  cancelMlModel: vi.fn(async () => true),
   importLocalMlModel: vi.fn(),
   deleteMlModel: vi.fn(async () => null),
   onMlModelProgress: vi.fn(),
 }));
 
 const tm = ja.settings.models;
+const ts = ja.settings;
 
 function sampleSnapshot(overrides?: Partial<MlModelsSnapshotDto>): MlModelsSnapshotDto {
   return {
@@ -52,6 +53,7 @@ function sampleSnapshot(overrides?: Partial<MlModelsSnapshotDto>): MlModelsSnaps
         downloadBytes: 103_392_693,
         estimatedDiskBytes: 103_809_024,
         status: { state: 'notInstalled' },
+        lastError: null,
       },
       {
         id: 'coreml.sam2/1',
@@ -70,6 +72,7 @@ function sampleSnapshot(overrides?: Partial<MlModelsSnapshotDto>): MlModelsSnaps
           installedAt: 1_700_000_000_000,
           source: 'download',
         },
+        lastError: null,
       },
       {
         id: 'coreml.birefnet/1',
@@ -83,10 +86,12 @@ function sampleSnapshot(overrides?: Partial<MlModelsSnapshotDto>): MlModelsSnaps
         downloadBytes: 99_048_178,
         estimatedDiskBytes: 99_048_178,
         status: { state: 'corrupt', reason: 'installed.json が見つかりません' },
+        lastError: null,
       },
     ],
     totalInstalledBytes: 79_500_000,
     modelsDir: '/Users/me/Library/Application Support/dev.kura.Kura/models',
+    modelsDirExists: true,
     ...overrides,
   };
 }
@@ -98,6 +103,8 @@ describe('ModelsTab', () => {
     vi.clearAllMocks();
     emitProgress = null;
     vi.mocked(listMlModels).mockResolvedValue(sampleSnapshot());
+    vi.mocked(downloadMlModel).mockResolvedValue(10);
+    vi.mocked(cancelMlModel).mockResolvedValue(true);
     vi.mocked(onMlModelProgress).mockImplementation(async (handler) => {
       emitProgress = handler;
       return () => {
@@ -106,7 +113,7 @@ describe('ModelsTab', () => {
     });
   });
 
-  it('プライバシーバナー・Apple Vision 行・3 モデルカード・BiRefNet 注記・保存先を表示する', async () => {
+  it('プライバシーバナー・Apple Vision 行・3 モデルカード・BiRefNet 注記・破損時の削除ボタン・保存先を表示する', async () => {
     render(<ModelsTab />);
     expect(screen.getByRole('note', { name: tm.privacyTitle })).toBeInTheDocument();
     expect(await screen.findByText('Apple Vision（被写体・人物選択）')).toBeInTheDocument();
@@ -126,12 +133,20 @@ describe('ModelsTab', () => {
     ).toBeInTheDocument();
     expect(within(birefCard).getByText('installed.json が見つかりません')).toBeInTheDocument();
     expect(within(birefCard).getByRole('button', { name: tm.reinstall })).toBeInTheDocument();
+    expect(within(birefCard).getByRole('button', { name: tm.delete })).toBeInTheDocument();
     expect(
       screen.getByText('~/Library/Application Support/dev.kura.Kura/models'),
     ).toBeInTheDocument();
   });
 
-  it('ダウンロード開始 → 進捗イベント（ダウンロード中→コンパイル中→完了）でスナップショットを再取得する', async () => {
+  it('modelsDirExists が false のとき「Finder で表示」を無効化する', async () => {
+    vi.mocked(listMlModels).mockResolvedValueOnce(sampleSnapshot({ modelsDirExists: false }));
+    render(<ModelsTab />);
+    await screen.findByRole('article', { name: 'LaMa 修復' });
+    expect(screen.getByRole('button', { name: ts.reveal })).toBeDisabled();
+  });
+
+  it('ダウンロード開始 → 進捗（確定→不定検証/コンパイルで aria-valuenow 省略→完了）でスナップショットを再取得する', async () => {
     render(<ModelsTab />);
     const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
     fireEvent.click(within(lamaCard).getByRole('button', { name: tm.download }));
@@ -139,6 +154,7 @@ describe('ModelsTab', () => {
 
     act(() => {
       emitProgress?.({
+        runId: 10,
         modelId: 'coreml.lama/1',
         phase: 'downloading',
         bytesDownloaded: 50_000_000,
@@ -152,6 +168,21 @@ describe('ModelsTab', () => {
 
     act(() => {
       emitProgress?.({
+        runId: 10,
+        modelId: 'coreml.lama/1',
+        phase: 'verifying',
+        bytesDownloaded: 100_000_000,
+        totalBytes: 100_000_000,
+        currentFile: 'LaMa512.mlpackage/Data/com.apple.CoreML/weights/weight.bin',
+        message: null,
+      });
+    });
+    // 不定進捗（verifying / compiling）では aria-valuenow を省略する
+    expect(within(lamaCard).getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+
+    act(() => {
+      emitProgress?.({
+        runId: 10,
         modelId: 'coreml.lama/1',
         phase: 'compiling',
         bytesDownloaded: 100_000_000,
@@ -160,6 +191,7 @@ describe('ModelsTab', () => {
         message: 'LaMa512.mlmodelc をコンパイル中…',
       });
     });
+    expect(within(lamaCard).getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
     expect(within(lamaCard).getByText('LaMa512.mlmodelc をコンパイル中…')).toBeInTheDocument();
 
     const updated = sampleSnapshot();
@@ -176,6 +208,7 @@ describe('ModelsTab', () => {
 
     act(() => {
       emitProgress?.({
+        runId: 10,
         modelId: 'coreml.lama/1',
         phase: 'completed',
         bytesDownloaded: 100_000_000,
@@ -188,7 +221,250 @@ describe('ModelsTab', () => {
     await waitFor(() => expect(within(lamaCard).getByText(tm.statusReady)).toBeInTheDocument());
   });
 
-  it('ダウンロード中にキャンセルを押すと ml_models_cancel を呼ぶ', async () => {
+  it('高速 failed イベントが downloadMlModel 解決より先着しても 0% 固着せずエラー表示になる', async () => {
+    let resolveDownload!: (runId: number) => void;
+    vi.mocked(downloadMlModel).mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+
+    render(<ModelsTab />);
+    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
+    fireEvent.click(within(lamaCard).getByRole('button', { name: tm.download }));
+    await waitFor(() => expect(downloadMlModel).toHaveBeenCalledTimes(1));
+
+    // IPC の解決より先に同一 runId=25 の failed イベントが到着するレース
+    act(() => {
+      emitProgress?.({
+        runId: 25,
+        modelId: 'coreml.lama/1',
+        phase: 'failed',
+        bytesDownloaded: 0,
+        totalBytes: 100,
+        currentFile: null,
+        message: 'ネットワーク到達不能',
+      });
+    });
+    await act(async () => {
+      resolveDownload(25);
+    });
+
+    expect(within(lamaCard).queryByRole('progressbar')).not.toBeInTheDocument();
+    const alert = await within(lamaCard).findByRole('alert');
+    expect(alert).toHaveTextContent('ネットワーク到達不能');
+    expect(within(alert).getByRole('button', { name: tm.retryDownload })).toBeInTheDocument();
+  });
+
+  it('古い runId の進捗イベントと順序逆転した古い reload() 応答を無視する', async () => {
+    render(<ModelsTab />);
+    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
+
+    // runId=20 が完了済みの状態を作る
+    act(() => {
+      emitProgress?.({
+        runId: 20,
+        modelId: 'coreml.lama/1',
+        phase: 'completed',
+        bytesDownloaded: 100,
+        totalBytes: 100,
+        currentFile: null,
+        message: null,
+      });
+    });
+
+    // 古い runId=19 の遅延 downloading イベントは無視される
+    act(() => {
+      emitProgress?.({
+        runId: 19,
+        modelId: 'coreml.lama/1',
+        phase: 'downloading',
+        bytesDownloaded: 10,
+        totalBytes: 100,
+        currentFile: 'stale.bin',
+        message: null,
+      });
+    });
+    expect(within(lamaCard).queryByRole('progressbar')).not.toBeInTheDocument();
+
+    // 順序逆転した reload()（古い応答が後から返る）が最新状態を上書きしない
+    let resolveOld!: (s: MlModelsSnapshotDto) => void;
+    let resolveNew!: (s: MlModelsSnapshotDto) => void;
+    vi.mocked(listMlModels)
+      .mockImplementationOnce(
+        () =>
+          new Promise<MlModelsSnapshotDto>((r) => {
+            resolveOld = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<MlModelsSnapshotDto>((r) => {
+            resolveNew = r;
+          }),
+      );
+
+    // 2 回連続の終端イベントで 2 つの reload を走らせる
+    act(() => {
+      emitProgress?.({
+        runId: 21,
+        modelId: 'coreml.lama/1',
+        phase: 'completed',
+        bytesDownloaded: 100,
+        totalBytes: 100,
+        currentFile: null,
+        message: null,
+      });
+    });
+    act(() => {
+      emitProgress?.({
+        runId: 22,
+        modelId: 'coreml.lama/1',
+        phase: 'completed',
+        bytesDownloaded: 100,
+        totalBytes: 100,
+        currentFile: null,
+        message: null,
+      });
+    });
+
+    const newerSnap = sampleSnapshot();
+    const newerLama = newerSnap.models[0];
+    if (!newerLama) throw new Error('missing lama');
+    newerLama.status = {
+      state: 'ready',
+      sizeBytes: 103_000_000,
+      manifestDigest: 'newnew',
+      installedAt: 1_700_000_009_000,
+      source: 'download',
+    };
+    const olderSnap = sampleSnapshot(); // LaMa は notInstalled のまま
+
+    await act(async () => {
+      resolveNew(newerSnap);
+    });
+    await waitFor(() => expect(within(lamaCard).getByText(tm.statusReady)).toBeInTheDocument());
+
+    await act(async () => {
+      resolveOld(olderSnap);
+    });
+    // 古い応答で notInstalled に戻されないこと
+    expect(within(lamaCard).getByText(tm.statusReady)).toBeInTheDocument();
+  });
+
+  it('ローカル読込・削除失敗後の再試行ボタンはオフライン操作のみ再実行し downloadMlModel を呼ばない', async () => {
+    vi.mocked(pickModelFolder).mockResolvedValueOnce('/Users/me/bad_folder');
+    vi.mocked(importLocalMlModel).mockRejectedValueOnce(new Error('SHA-256 が一致しません'));
+
+    render(<ModelsTab />);
+    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
+    fireEvent.click(within(lamaCard).getByRole('button', { name: tm.importLocal }));
+
+    const importAlert = await within(lamaCard).findByRole('alert');
+    expect(importAlert).toHaveTextContent('SHA-256 が一致しません');
+    const retryImportBtn = within(importAlert).getByRole('button', { name: tm.retryImport });
+    vi.mocked(pickModelFolder).mockResolvedValueOnce(null);
+    fireEvent.click(retryImportBtn);
+    await waitFor(() => expect(pickModelFolder).toHaveBeenCalledTimes(2));
+    expect(downloadMlModel).not.toHaveBeenCalled();
+
+    // 削除失敗時も再試行は削除のみ実行し、downloadMlModel を絶対に呼ばない
+    const samCard = screen.getByRole('article', { name: 'SAM 2.1 クリック選択' });
+    vi.mocked(deleteMlModel).mockRejectedValueOnce(new Error('推論で使用中です'));
+    fireEvent.click(within(samCard).getByRole('button', { name: tm.delete }));
+
+    const delAlert = await within(samCard).findByRole('alert');
+    expect(delAlert).toHaveTextContent('推論で使用中です');
+    const retryDelBtn = within(delAlert).getByRole('button', { name: tm.retryDelete });
+    vi.mocked(askConfirm).mockResolvedValueOnce(false);
+    fireEvent.click(retryDelBtn);
+    await waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(2));
+    expect(downloadMlModel).not.toHaveBeenCalled();
+  });
+
+  it('タブ切替（アンマウント→再マウント）を跨ぐローカル読込完了イベントでコンパイル中固着が解消される', async () => {
+    const compilingSnap = sampleSnapshot();
+    const lamaEntry = compilingSnap.models[0];
+    if (!lamaEntry) throw new Error('missing lama');
+    lamaEntry.status = { state: 'compiling', runId: 50, step: 'ローカルモデルを検証中…' };
+    vi.mocked(listMlModels).mockResolvedValueOnce(compilingSnap);
+
+    const { unmount } = render(<ModelsTab />);
+    const lamaCard1 = await screen.findByRole('article', { name: 'LaMa 修復' });
+    expect(within(lamaCard1).getByText(tm.statusCompiling)).toBeInTheDocument();
+    unmount();
+
+    // 再マウント時もバックエンドはまだ compiling だが、直後に completed イベントが届いて Ready に遷移する
+    vi.mocked(listMlModels).mockResolvedValueOnce(compilingSnap);
+    render(<ModelsTab />);
+    const lamaCard2 = await screen.findByRole('article', { name: 'LaMa 修復' });
+    expect(within(lamaCard2).getByText(tm.statusCompiling)).toBeInTheDocument();
+
+    const readySnap = sampleSnapshot();
+    const readyLama = readySnap.models[0];
+    if (!readyLama) throw new Error('missing lama');
+    readyLama.status = {
+      state: 'ready',
+      sizeBytes: 99_000_000,
+      manifestDigest: 'abcd',
+      installedAt: 1_700_000_005_000,
+      source: 'local_import',
+    };
+    vi.mocked(listMlModels).mockResolvedValueOnce(readySnap);
+
+    act(() => {
+      emitProgress?.({
+        runId: 50,
+        modelId: 'coreml.lama/1',
+        phase: 'completed',
+        bytesDownloaded: 100,
+        totalBytes: 100,
+        currentFile: null,
+        message: null,
+      });
+    });
+
+    await waitFor(() => expect(within(lamaCard2).getByText(tm.statusReady)).toBeInTheDocument());
+    expect(within(lamaCard2).getByText(tm.sourceLocal)).toBeInTheDocument();
+  });
+
+  it('二重クリックでもフォルダピッカーおよびダウンロード開始は 1 回のみ呼ばれる', async () => {
+    let resolvePick!: (p: string | null) => void;
+    vi.mocked(pickModelFolder).mockImplementationOnce(
+      () =>
+        new Promise<string | null>((r) => {
+          resolvePick = r;
+        }),
+    );
+
+    render(<ModelsTab />);
+    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
+    const importBtn = within(lamaCard).getByRole('button', { name: tm.importLocal });
+    fireEvent.click(importBtn);
+    fireEvent.click(importBtn);
+    expect(pickModelFolder).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePick(null);
+    });
+
+    let resolveDl!: (runId: number) => void;
+    vi.mocked(downloadMlModel).mockImplementationOnce(
+      () =>
+        new Promise<number>((r) => {
+          resolveDl = r;
+        }),
+    );
+    const dlBtn = within(lamaCard).getByRole('button', { name: tm.download });
+    fireEvent.click(dlBtn);
+    fireEvent.click(dlBtn);
+    expect(downloadMlModel).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveDl(31);
+    });
+  });
+
+  it('ダウンロード中にキャンセルを押すとキャンセル中表示を維持し、終端で解除される', async () => {
     render(<ModelsTab />);
     const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
     fireEvent.click(within(lamaCard).getByRole('button', { name: tm.download }));
@@ -197,6 +473,22 @@ describe('ModelsTab', () => {
     const cancelBtn = await within(lamaCard).findByRole('button', { name: tm.cancel });
     fireEvent.click(cancelBtn);
     await waitFor(() => expect(cancelMlModel).toHaveBeenCalledWith('coreml.lama/1'));
+    expect(within(lamaCard).getByRole('button', { name: tm.canceling })).toBeDisabled();
+
+    act(() => {
+      emitProgress?.({
+        runId: 10,
+        modelId: 'coreml.lama/1',
+        phase: 'canceled',
+        bytesDownloaded: 0,
+        totalBytes: 100,
+        currentFile: null,
+        message: 'キャンセルしました',
+      });
+    });
+    await waitFor(() =>
+      expect(within(lamaCard).getByRole('button', { name: tm.download })).toBeInTheDocument(),
+    );
   });
 
   it('ローカルから読み込みでフォルダを選び ml_models_import_local を呼ぶ', async () => {
@@ -244,28 +536,5 @@ describe('ModelsTab', () => {
     vi.mocked(askConfirm).mockResolvedValueOnce(true);
     fireEvent.click(within(samCard).getByRole('button', { name: tm.delete }));
     await waitFor(() => expect(deleteMlModel).toHaveBeenCalledWith('coreml.sam2/1'));
-  });
-
-  it('ダウンロード失敗イベントでエラーバナーと再試行ボタンを表示する', async () => {
-    render(<ModelsTab />);
-    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
-    fireEvent.click(within(lamaCard).getByRole('button', { name: tm.download }));
-    await waitFor(() => expect(downloadMlModel).toHaveBeenCalledTimes(1));
-
-    act(() => {
-      emitProgress?.({
-        modelId: 'coreml.lama/1',
-        phase: 'failed',
-        bytesDownloaded: 0,
-        totalBytes: 100,
-        currentFile: null,
-        message: 'SHA-256 が一致しません',
-      });
-    });
-
-    const alert = await within(lamaCard).findByRole('alert');
-    expect(alert).toHaveTextContent('SHA-256 が一致しません');
-    fireEvent.click(within(alert).getByRole('button', { name: tm.retry }));
-    await waitFor(() => expect(downloadMlModel).toHaveBeenCalledTimes(2));
   });
 });

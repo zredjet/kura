@@ -180,8 +180,11 @@ void kura_ml_mask_close(void *handle);
 int32_t kura_ml_env_info(uint8_t *os_buf, int64_t os_cap, uint8_t *dev_buf, int64_t dev_cap);
 
 /// Core ML `.mlpackage` ディレクトリを `.mlmodelc` へコンパイルして dst_mlmodelc へ配置する。
+/// dst_mlmodelc が既に存在する場合は KURA_INVALID を返し既存ディレクトリを変更しない。
 int32_t kura_ml_compile_model(const char *src_mlpackage, const char *dst_mlmodelc, uint8_t *err, int64_t err_cap);
 /// HTTPS URL から dest_path（新規排他ファイル・0600・最大 max_bytes バイト）へストリーミング取得する。
+/// 寿命契約：progress（直列キューから順次呼出・Send 必須）と cancel（タイマー／デリゲートから呼出・Sync 必須）は
+/// 本関数の返却前に必ず全呼び出しと完了同期を終えるため、呼び出し側は同期返却後に両コンテキストを解放できる。
 int32_t kura_ml_download_file(const char *url, const char *dest_path, int64_t max_bytes, kura_progress_fn progress,
                               void *progress_ctx, kura_cancel_fn cancel, void *cancel_ctx, uint8_t *err,
                               int64_t err_cap);

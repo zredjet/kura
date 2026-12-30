@@ -132,6 +132,18 @@ fn execute(
             format!("未対応の ML 生成器です: {}", req.generator),
         )
     })?;
+    if !generator.is_implemented() {
+        return Err((
+            WireErrorCode::Unsupported,
+            format!("ML 生成器 {} はこのビルドでは未実装です", req.generator),
+        ));
+    }
+    if req.output_kind != MlOutputKind::MaskGray8 {
+        return Err((
+            WireErrorCode::Unsupported,
+            format!("出力種別 {:?} はこのビルドでは未対応です", req.output_kind),
+        ));
+    }
     if !req.params.is_object() {
         return Err((
             WireErrorCode::Invalid,
@@ -177,12 +189,6 @@ fn execute(
     }
     if let Some(embedding_dir) = req.embedding_dir.as_deref() {
         validate_optional_dir(Path::new(embedding_dir), "埋め込みディレクトリ")?;
-    }
-    if req.output_kind != MlOutputKind::MaskGray8 {
-        return Err((
-            WireErrorCode::Unsupported,
-            format!("出力種別 {:?} はこのビルドでは未対応です", req.output_kind),
-        ));
     }
 
     // 入力読込の前に AllocMeter 上限を `max(input_bytes + w*h, w*h*3) + 64 MiB` へ引き上げる
