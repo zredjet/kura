@@ -203,10 +203,9 @@ describe('useDownloadsStore.resetForLibrary と世代ガード', () => {
     // 同時多重発行は起きず 1 本目の完了を待つ
     expect(listDownloads).toHaveBeenCalledTimes(1);
 
-    // 1 本目が返ると飢餓せず即座に状態へ反映され、追従の 2 本目が 1 回だけ走る
+    // 1 本目が返ると呼び出し元の Promise も飢餓せず即座に解決し、追従の 2 本目が 1 回だけ走る
     resolveFirst([job(10, 'running')]);
-    await Promise.resolve();
-    await Promise.resolve();
+    await loading;
     expect(useDownloadsStore.getState()).toMatchObject({
       jobs: [expect.objectContaining({ id: 10, state: 'running' })],
       loaded: true,
@@ -214,8 +213,23 @@ describe('useDownloadsStore.resetForLibrary と世代ガード', () => {
     expect(listDownloads).toHaveBeenCalledTimes(2);
 
     resolveSecond([job(100, 'queued'), job(99, 'queued'), job(10, 'running')]);
-    await loading;
+    await Promise.resolve();
+    await Promise.resolve();
     expect(useDownloadsStore.getState().jobs.map((j) => j.id)).toEqual([100, 99, 10]);
+  });
+
+  it('失敗した load() 中に pendingReload が立っていても無限スピンせず 1 回で止まる', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let rejectFirst: (err: Error) => void = () => undefined;
+    vi.mocked(listDownloads).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (rejectFirst = reject)),
+    );
+    const loading = useDownloadsStore.getState().load();
+    void useDownloadsStore.getState().load();
+    rejectFirst(new Error('失敗'));
+    await loading;
+    expect(listDownloads).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it('後続の load() が失敗しても先に成功した一覧・loaded を壊さない', async () => {
@@ -233,21 +247,23 @@ describe('useDownloadsStore.resetForLibrary と世代ガード', () => {
     warn.mockRestore();
   });
 
-  it('進行中の load() の間に届いたライブ done イベントを古いスナップショットで巻き戻さない', async () => {
+  it('進行中の load() の間に届いたライブ done イベントや既存終了状態を古い running 行で巻き戻さない', async () => {
     let resolveList: (jobs: DownloadJobDto[]) => void = () => undefined;
     vi.mocked(listDownloads).mockImplementationOnce(
       () => new Promise((resolve) => (resolveList = resolve)),
     );
+    useDownloadsStore.setState({ jobs: [job(2, 'done')], loaded: true });
     const loading = useDownloadsStore.getState().load();
 
-    // listDownloads 待機中に job 1 の進捗→完了イベントが届く
+    // listDownloads 待機中に job 1 の進捗→完了イベント（＋遅着 running）が届く
     useDownloadsStore.getState().apply(event(1, { state: 'running', progress: 0.8 }));
     useDownloadsStore
       .getState()
       .apply(event(1, { state: 'done', progress: null, resultJson: '{"title":"完了タイトル"}' }));
+    useDownloadsStore.getState().apply(event(1, { state: 'running', progress: 0.9 }));
 
-    // listDownloads が古い running 行を返してもライブイベントを重ねて保持する
-    resolveList([job(1, 'running')]);
+    // listDownloads が古い running 行を返しても終了済み状態（done）を巻き戻さない
+    resolveList([job(1, 'running'), job(2, 'running')]);
     await loading;
     expect(useDownloadsStore.getState().jobs[0]).toMatchObject({
       id: 1,
@@ -255,5 +271,6 @@ describe('useDownloadsStore.resetForLibrary と世代ガード', () => {
       progress: 0.8,
       title: '完了タイトル',
     });
+    expect(useDownloadsStore.getState().jobs[1]).toMatchObject({ id: 2, state: 'done' });
   });
 });

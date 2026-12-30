@@ -45,6 +45,7 @@ const timers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastRead = new Map<number, number>();
 const seenSaved = new Map<number, Set<number>>();
 let epoch = 0;
+let loadSeq = 0;
 let eventSeq = 0;
 const eventSeqById = new Map<number, number>();
 
@@ -128,15 +129,17 @@ export const useBatchJobsStore = create<BatchJobsState>((set, get) => ({
   dismiss: (id) => set((s) => ({ dismissed: { ...s.dismissed, [id]: true } })),
   load: async () => {
     const mine = epoch;
+    const myLoad = ++loadSeq;
     const seenAtStart = new Map(eventSeqById);
     try {
       const jobs = await listJobs({ kinds: ['batch'], states: ['queued', 'running', 'paused'] });
-      if (mine !== epoch) return;
+      if (mine !== epoch || myLoad !== loadSeq) return;
       for (const job of jobs) {
-        // listJobs の待機中にライブイベントが届いたジョブは古い DB スナップショットで上書きしない
+        // listJobs の待機中にライブイベントが届いたジョブ・既に終了済みのジョブは古い DB スナップショットで上書きしない
         if (eventSeqById.get(job.id) !== seenAtStart.get(job.id)) continue;
+        const previous = get().jobs[job.id];
+        if (previous && isFinished(previous.state)) continue;
         const ev = progressFromJob(job);
-        const previous = get().jobs[ev.id];
         const next: BatchJob = {
           id: ev.id,
           state: ev.state,
@@ -148,12 +151,13 @@ export const useBatchJobsStore = create<BatchJobsState>((set, get) => ({
         scheduleRead(ev.id, !previous || previous.state !== ev.state);
       }
     } catch (error) {
-      if (mine !== epoch) return;
+      if (mine !== epoch || myLoad !== loadSeq) return;
       console.warn('一括のジョブを読めませんでした', error);
     }
   },
   clear: () => {
     epoch++;
+    loadSeq++;
     eventSeqById.clear();
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();

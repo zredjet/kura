@@ -568,5 +568,12 @@ describe('ライブラリ切り替え時のリセットと世代ガード（rese
       state: 'paused',
       progress: 0.5,
     });
+
+    // すでに終了済み（done）のジョブに対して後続 load() が古い running 行を返しても巻き戻さない
+    vi.mocked(listJobs).mockResolvedValueOnce([
+      jobDto({ id: 10, kind: 'import', state: 'running', progress: 0.1 }),
+    ]);
+    await useJobsStore.getState().load();
+    expect(useJobsStore.getState().imports[10]).toMatchObject({ state: 'done', progress: 1 });
   });
 });

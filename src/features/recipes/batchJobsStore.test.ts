@@ -127,4 +127,25 @@ describe('batchJobsStore ライブラリ切替・スナップショット整合�
       progress: 0.5,
     });
   });
+
+  it('同一セッション内で重複した load() のうち古い応答は破棄され、新しい応答を上書きしない', async () => {
+    let resolveFirst: (jobs: JobDto[]) => void = () => undefined;
+    let resolveSecond: (jobs: JobDto[]) => void = () => undefined;
+    vi.mocked(listJobs)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)));
+
+    const first = useBatchJobsStore.getState().load();
+    const second = useBatchJobsStore.getState().load();
+
+    resolveSecond([batchDto({ id: 20, state: 'paused', progress: 0.8 })]);
+    await second;
+    resolveFirst([batchDto({ id: 20, state: 'running', progress: 0.1 })]);
+    await first;
+
+    expect(useBatchJobsStore.getState().jobs[20]).toMatchObject({
+      state: 'paused',
+      progress: 0.8,
+    });
+  });
 });

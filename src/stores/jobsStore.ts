@@ -238,10 +238,21 @@ export const useJobsStore = create<JobsState>((set, get) => ({
         let changed = false;
         const imports = { ...state.imports };
         for (const job of jobs) {
-          // listJobs の待機中にライブイベントが届いたジョブは古い DB スナップショットで上書きしない（done → running の逆戻り防止）
+          // listJobs の待機中にライブイベントが届いたジョブ・既に終了済みのジョブは古い DB スナップショットで上書きしない（done → running の逆戻り防止）
           if (importEventSeqById.get(job.id) !== seenAtStart.get(job.id)) continue;
+          const previous = imports[job.id];
+          if (
+            previous &&
+            (previous.state === 'done' ||
+              previous.state === 'failed' ||
+              previous.state === 'canceled') &&
+            job.state !== 'done' &&
+            job.state !== 'failed' &&
+            job.state !== 'canceled'
+          ) {
+            continue;
+          }
           const ev = progressFromJob(job);
-          const previous = imports[ev.id];
           imports[ev.id] = {
             ...ev,
             progress: ev.progress ?? previous?.progress ?? null,

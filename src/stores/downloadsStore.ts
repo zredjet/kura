@@ -9,6 +9,8 @@ export type DownloadTab = 'all' | 'active' | 'done' | 'failed';
 
 /** 動いている・待っている状態。 */
 const ACTIVE = new Set(['running', 'queued', 'paused']);
+/** 終了済みの状態（古いスナップショットや遅着の実行中イベントで巻き戻さない）。 */
+const TERMINAL = new Set<JobProgress['state']>(['done', 'failed', 'canceled']);
 
 /** ジョブの結果（kura-core の DownloadResult。camelCase）。 */
 interface DownloadResultJson {
@@ -108,15 +110,14 @@ let pendingReload = false;
 let liveEventSeq = 0;
 const recentLiveEvents: Array<{ seq: number; event: JobProgress }> = [];
 
-/** `startSeq` より後に届いたライブイベントを取得済み一覧へ重ねる。 */
+/** `startSeq` より後に届いたライブイベントを取得済み一覧へ重ねる（終了済み状態から実行中への巻き戻しは防ぐ）。 */
 function reconcileWithLiveEvents(
   jobs: readonly DownloadJobDto[],
+  currentJobs: readonly DownloadJobDto[],
   startSeq: number,
 ): DownloadJobDto[] {
+  const currentById = new Map<number, DownloadJobDto>(currentJobs.map((j) => [j.id, j]));
   const newer = recentLiveEvents.filter((entry) => entry.seq > startSeq);
-  if (newer.length === 0) {
-    return [...jobs];
-  }
   const byId = new Map<number, JobProgress[]>();
   for (const { event } of newer) {
     const list = byId.get(event.id);
@@ -124,10 +125,14 @@ function reconcileWithLiveEvents(
     else byId.set(event.id, [event]);
   }
   return jobs.map((dto) => {
+    const current = currentById.get(dto.id);
+    let merged = current && TERMINAL.has(current.state) && !TERMINAL.has(dto.state) ? current : dto;
     const events = byId.get(dto.id);
-    if (!events) return dto;
-    let merged = dto;
+    if (!events) return merged;
     for (const ev of events) {
+      if (TERMINAL.has(merged.state) && !TERMINAL.has(ev.state)) {
+        continue;
+      }
       merged = mergeEvent(merged, ev);
     }
     return merged;
@@ -158,32 +163,30 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
       return inFlightLoad;
     }
     const mine = libraryEpoch;
+    const startSeq = liveEventSeq;
+    let succeeded = false;
     const task = (async () => {
       try {
-        do {
-          pendingReload = false;
-          const startSeq = liveEventSeq;
-          // 前周以前のイベントを整理
-          while (recentLiveEvents.length > 0 && recentLiveEvents[0]!.seq <= startSeq) {
-            recentLiveEvents.shift();
-          }
-          try {
-            const jobs = await listDownloads();
-            if (mine !== libraryEpoch) {
-              return;
-            }
-            set({ jobs: reconcileWithLiveEvents(jobs, startSeq), loaded: true });
-          } catch (error) {
-            if (mine !== libraryEpoch) {
-              return;
-            }
-            console.warn('ダウンロードの一覧を読めませんでした', error);
-          }
-        } while (pendingReload && mine === libraryEpoch);
+        const jobs = await listDownloads();
+        if (mine !== libraryEpoch) {
+          return;
+        }
+        succeeded = true;
+        set({ jobs: reconcileWithLiveEvents(jobs, get().jobs, startSeq), loaded: true });
+      } catch (error) {
+        if (mine !== libraryEpoch) {
+          return;
+        }
+        console.warn('ダウンロードの一覧を読めませんでした', error);
       } finally {
         if (mine === libraryEpoch) {
           inFlightLoad = null;
           recentLiveEvents.length = 0;
+          const shouldFollowUp = pendingReload && succeeded;
+          pendingReload = false;
+          if (shouldFollowUp) {
+            void get().load();
+          }
         }
       }
     })();
