@@ -107,10 +107,10 @@ pnpm tauri dev
 | ファズ | [`fuzz/README.md`](fuzz/README.md)（`cargo +nightly fuzz …`） |
 
 開発は [Claude Code](https://claude.com/claude-code) で進めています。プロジェクトの指示は [`CLAUDE.md`](CLAUDE.md)、ファイルの種類ごとのルールと手順は [`.claude/`](.claude) にあります。
-上の確かめをまとめて回すのは `/verify`（Claude Code のスキル）で、手元で 6 分ほどです。
+上の確かめをまとめて回すのは `/verify`（Claude Code のスキル）で、手元で 10〜11 分ほどです。
 作業は [`docs/roadmap.md`](docs/roadmap.md) のマイルストーン単位で進めています。M0〜M26 まで実装しています（M11 の表示、M19 の Display P3 の実写真見え方は利用者確認が残っています）。
 
-CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は、push と PR では Ubuntu で最低限（整形、ゴールデンの追記だけの検査、エンジンの依存の feature 検査、`kura-engine` の `specta` なしビルド検査、lint、Linux と macOS で同じ値になるはずのゴールデン）とフロントの検証（整形・lint・型チェック・テスト・`vite build`）を並べて回します（ADR-276）。全部のテスト（Ubuntu と macOS）は、Actions から手で起こしたときに回します（ADR-209。Linux・macOS とも 4 つに分けて並べて回す。ADR-212・ADR-214）。
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は、push と PR では Ubuntu で最低限（整形、ゴールデンの追記だけの検査、エンジンの依存の feature 検査、`kura-engine` の `specta` なしビルド検査、lint、Linux と macOS で同じ値になるはずのゴールデン）とフロントの検証（整形・lint・型チェック・テスト・`vite build`）を並べて回します（ADR-276）。全部の Rust テスト（Ubuntu と macOS）は、Actions から手で起こしたときに回します（ADR-209。Linux・macOS とも 4 つに分けて並べて回す。ADR-212・ADR-214。`src-tauri` のテストは手元の `/verify` で回し、フロントの検証は push と PR の `frontend` ジョブで回す）。
 
 ### リポジトリ構成
 
