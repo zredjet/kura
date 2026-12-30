@@ -389,6 +389,9 @@ pub struct EditLayerSummaryDto {
     pub op_name: Option<String>,
     pub mask_node: Option<u32>,
     pub has_mask: bool,
+    /// マスク枝が下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。
+    #[specta(optional)]
+    pub mask_reads_prev_pixels: bool,
     pub resize_node: Option<u32>,
     pub interpolation: Option<EditLayerInterpolationDto>,
     /// 枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
@@ -468,6 +471,7 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             op_name: l.op_name,
             mask_node: l.mask_node.map(|n| n.0),
             has_mask: l.has_mask,
+            mask_reads_prev_pixels: l.mask_reads_prev_pixels,
             resize_node: l.resize_node.map(|n| n.0),
             interpolation: l.interpolation.map(Into::into),
             transform_node: l.transform_node.map(|n| n.0),

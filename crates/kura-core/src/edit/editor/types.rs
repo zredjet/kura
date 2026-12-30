@@ -477,6 +477,10 @@ pub enum Step {
     RemoveLayerEffects {
         layer: NodeId,
     },
+    /// マスク付きレイヤーを 1 手で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。
+    WrapMaskedLayerForEffects {
+        layer: NodeId,
+    },
 }
 
 /// エディタの状態（どの結果にも付ける）。

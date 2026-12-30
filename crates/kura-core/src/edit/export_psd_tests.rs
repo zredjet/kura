@@ -1740,3 +1740,166 @@ fn e75_core_m4_merge_undo_redo_offset_group_hidden_and_busy_recovery() {
     close(&env.engine, &op_re.session);
     assert_consistent(&env.lib);
 }
+
+#[test]
+fn m27_2_resolve_output_meta_inherits_spatial_meta_for_identity_wrapped_group() {
+    use crate::edit::export_psd::resolve_save_output_meta;
+    use kura_engine::doc::{
+        Graph, InputId, InputRole, LayerRole, Node, NodeId, NodeMeta, OutputId, OutputSpec, PortRef,
+    };
+    use kura_engine::geom::IPoint;
+    use kura_engine::value::{Grid, Image, ImageMeta, PixelFormat, Raster, Value};
+
+    let make_meta_img = |w: u32, h: u32, grid: Option<Grid>, pivot: Option<IPoint>| {
+        let px = Raster::from_rows(
+            w,
+            h,
+            PixelFormat::Rgba8,
+            None,
+            &vec![200u8; (w * h * 4) as usize],
+        )
+        .unwrap();
+        Image {
+            px,
+            meta: ImageMeta {
+                grid,
+                pivot,
+                ..ImageMeta::default()
+            },
+        }
+    };
+    let grid = Grid {
+        cell_w: 8,
+        cell_h: 8,
+        offset_x: 0,
+        offset_y: 0,
+        gap_x: 0,
+        gap_y: 0,
+    };
+    let pivot = IPoint { x: 8, y: 8 };
+    let primary_img = Arc::new(make_meta_img(16, 16, Some(grid), Some(pivot)));
+    let out_val = Value::Image(Arc::new(make_meta_img(16, 16, None, None)));
+
+    let build_graph = |fx: Option<bool>| Graph {
+        schema: kura_engine::doc::SCHEMA,
+        rules: kura_engine::doc::RULES,
+        next_id: 10,
+        inputs: vec![kura_engine::doc::InputSlot {
+            id: InputId(0),
+            role: InputRole::Primary,
+            decode: DecodeOptions::default(),
+        }],
+        nodes: {
+            let mut nodes = vec![
+                Node {
+                    id: NodeId(1),
+                    op: "image.blank".into(),
+                    v: 1,
+                    params: json!({ "width": 16, "height": 16, "format": "rgba8", "color": [0, 0, 0, 0] }),
+                    inputs: Vec::new(),
+                    seed: 1,
+                    enabled: true,
+                    meta: None,
+                },
+                Node {
+                    id: NodeId(2),
+                    op: "image.blank".into(),
+                    v: 1,
+                    params: json!({ "width": 16, "height": 16, "format": "rgba8", "color": [0, 0, 0, 0] }),
+                    inputs: Vec::new(),
+                    seed: 2,
+                    enabled: true,
+                    meta: None,
+                },
+                Node {
+                    id: NodeId(3),
+                    op: "layer.blend".into(),
+                    v: 2,
+                    params: json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+                    inputs: vec![
+                        PortRef::Node { id: NodeId(2) },
+                        PortRef::Input { id: InputId(0) },
+                    ],
+                    seed: 3,
+                    enabled: true,
+                    meta: Some(NodeMeta {
+                        name: None,
+                        locked: false,
+                        role: Some(LayerRole::Image),
+                    }),
+                },
+            ];
+            let group_top = if let Some(enabled) = fx {
+                nodes.push(Node {
+                    id: NodeId(4),
+                    op: "layer.effects".into(),
+                    v: 1,
+                    params: json!({
+                        "stroke": null,
+                        "dropShadow": null,
+                        "outerGlow": null,
+                        "innerGlow": { "enabled": true, "color": [255, 255, 255, 255], "opacity": 80, "blur": 4, "choke": 0 }
+                    }),
+                    inputs: vec![PortRef::Node { id: NodeId(3) }],
+                    seed: 4,
+                    enabled,
+                    meta: None,
+                });
+                PortRef::Node { id: NodeId(4) }
+            } else {
+                PortRef::Node { id: NodeId(3) }
+            };
+            nodes.push(Node {
+                id: NodeId(5),
+                op: "layer.blend".into(),
+                v: 2,
+                params: json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
+                inputs: vec![PortRef::Node { id: NodeId(1) }, group_top],
+                seed: 5,
+                enabled: true,
+                meta: Some(NodeMeta { name: None, locked: false, role: Some(LayerRole::IsolatedGroup) }),
+            });
+            nodes
+        },
+        outputs: vec![OutputSpec {
+            id: OutputId(0),
+            from: PortRef::Node { id: NodeId(5) },
+            format: kura_engine::doc::FormatChoice::Keep,
+            quantize: None,
+            expand: kura_engine::doc::Expand::One,
+        }],
+        working_color_space: None,
+    };
+
+    let rt = crate::edit::EngineRuntime::new(&crate::edit::RuntimeConfig::default()).unwrap();
+    let shapes =
+        std::collections::BTreeMap::from([(InputId(0), Value::Image(primary_img.clone()).shape())]);
+    let inputs = std::collections::BTreeMap::from([(
+        InputId(0),
+        kura_engine::render::InputValue {
+            value: Value::Image(primary_img),
+            source: kura_engine::Digest([1; 32]),
+        },
+    )]);
+
+    // 効果なし & 無効効果：grid / pivot を継承
+    for fx in [None, Some(false)] {
+        let g = build_graph(fx);
+        let plan = rt.preview(|e| e.compile(&g, &shapes)).unwrap();
+        let resolved = resolve_save_output_meta(&g, &plan, OutputId(0), &inputs, &out_val)
+            .expect("恒等単一子分離グループなら空間メタデータを継承すること");
+        let Value::Image(img) = resolved else {
+            panic!("Value::Image のはず");
+        };
+        assert_eq!(img.meta.grid, Some(grid), "fx={fx:?}");
+        assert_eq!(img.meta.pivot, Some(pivot), "fx={fx:?}");
+    }
+
+    // 有効効果（pad==0 の innerGlow のみでも）：継承しない
+    let g_fx = build_graph(Some(true));
+    let plan_fx = rt.preview(|e| e.compile(&g_fx, &shapes)).unwrap();
+    assert!(
+        resolve_save_output_meta(&g_fx, &plan_fx, OutputId(0), &inputs, &out_val).is_none(),
+        "有効な layer.effects 付き分離グループでは空間メタデータを継承しないこと"
+    );
+}

@@ -35,8 +35,9 @@ use super::histogram::{admit_err, compile_port_plan, plan_inputs};
 use super::layers::LayerKind;
 use super::layers::ops::splice_after_root_preamble;
 use super::layers::tree::{
-    SingleMlMaskRoot, compute_ml_input_key, inspect_single_ml_mask_root, layer_ml_input_spec,
-    parse_graph, prune_unreachable, resolve_port_image_dims_and_fmt,
+    SingleMlMaskRoot, compute_ml_input_key, inspect_single_ml_mask_root,
+    is_enclosing_isolated_group_blank, layer_ml_input_spec, parse_graph, prune_unreachable,
+    resolve_port_image_dims_and_fmt,
 };
 use super::selection::{
     self, SelectionCombineMode, SelectionSummary, apply_fixed_mask_selection,
@@ -1253,9 +1254,15 @@ fn verify_remove_bg_still_fresh(
             {
                 return false;
             }
-            let Some((in_port, body_offset, prev_dims)) =
-                layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-            else {
+            let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+                &g,
+                &parsed,
+                &head_plan,
+                &head_shapes,
+                &head_inputs,
+                &limits,
+                layer,
+            ) else {
                 return false;
             };
             let Some(fp) = fps.port(in_port) else {
@@ -1430,9 +1437,15 @@ pub fn ml_remove_background(
                         ));
                     }
                 }
-                let Some((in_port, body_offset, prev_dims)) =
-                    layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-                else {
+                let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+                    &g,
+                    &parsed,
+                    &head_plan,
+                    &head_shapes,
+                    &head_inputs,
+                    &limits,
+                    layer,
+                ) else {
                     return Ok(MlStepOutcome::Failed(
                         invalid_err("対象レイヤーの入力を解決できません").problem(),
                     ));
@@ -1803,9 +1816,15 @@ fn verify_regenerate_still_fresh(
         return false;
     };
     let limits = editor.runtime.preview(|e| e.limits().clone());
-    let Some((in_port, body_offset, prev_dims)) =
-        layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-    else {
+    let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+        &g,
+        &parsed,
+        &head_plan,
+        &head_shapes,
+        &head_inputs,
+        &limits,
+        layer,
+    ) else {
         return false;
     };
     let Some(fp) = fps.port(in_port) else {
@@ -1895,13 +1914,34 @@ pub fn ml_regenerate_mask(
             }
         };
         let limits = editor.runtime.preview(|e| e.limits().clone());
-        let Some((in_port, body_offset, prev_dims)) =
-            layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-        else {
+        let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+            &g,
+            &parsed,
+            &head_plan,
+            &head_shapes,
+            &head_inputs,
+            &limits,
+            layer,
+        ) else {
             return Ok(MlStepOutcome::Failed(
                 invalid_err("対象レイヤーの入力を解決できません").problem(),
             ));
         };
+        if matches!(
+            layer.kind,
+            LayerKind::Adjustment
+                | LayerKind::PassThroughGroup
+                | LayerKind::Text
+                | LayerKind::Shape
+        ) && is_enclosing_isolated_group_blank(&parsed, layer_id, in_port)
+        {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err(
+                    "親の分離グループが移動・変形されているため、下地画像を参照できずマスクを作り直せません",
+                )
+                .problem(),
+            ));
+        }
         let Some(fp) = fps.port(in_port) else {
             return Ok(MlStepOutcome::Failed(
                 EditorError::Failed("対象レイヤーの指紋がありません".into()).problem(),

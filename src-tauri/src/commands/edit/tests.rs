@@ -1349,6 +1349,10 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
         {
             "type": "removeLayerEffects",
             "layer": 10
+        },
+        {
+            "type": "wrapMaskedLayerForEffects",
+            "layer": 10
         }
     ]))
     .unwrap();
@@ -1405,6 +1409,10 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
         converted[6],
         Step::RemoveLayerEffects { layer: NodeId(10) }
     ));
+    assert!(matches!(
+        converted[7],
+        Step::WrapMaskedLayerForEffects { layer: NodeId(10) }
+    ));
 
     // LayerSummary -> EditLayerSummaryDto の新規 M25 フィールドと EditLayerKindDto::{Text, Shape}
     assert_eq!(
@@ -1437,6 +1445,7 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
         op_name: None,
         mask_node: None,
         has_mask: false,
+        mask_reads_prev_pixels: false,
         resize_node: None,
         interpolation: None,
         transform_node: None,

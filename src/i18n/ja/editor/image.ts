@@ -879,6 +879,26 @@ export const editorImage = {
     choke: 'チョーク',
     removeAllBtn: '効果をすべて外す',
     toggleEffectLabel: (name: string) => `${name}のオン／オフ`,
+    wrapMaskedSilhouetteBtn: '切り抜きシルエットに効果を適用',
+    maskedSilhouetteHint:
+      'マスクで切り抜いた輪郭にドロップシャドウ・境界線・光彩を掛けるため、分離グループへ 1 手（⌘Z で戻せます）で包みます。',
+    maskedSilhouetteCaveat:
+      '効果が付いている間はグループ解除の前に効果をすべて外す必要があり、PSD 書出時はグループが統合されます。',
+    maskedSilhouetteGroupReadyNote:
+      'マスク切り抜きシルエット用の分離グループです（下から効果をオンにしてください）',
+    maskedSilhouetteActiveNote:
+      'マスク切り抜きシルエットに適用中（グループ解除には先に効果をすべて外してください）',
+    maskedSilhouetteGroupDisabledNote:
+      'マスク切り抜きシルエット用の効果が無効です（グループ解除には先に効果をすべて外してください）',
+    maskedSilhouetteIneligible: {
+      clipped:
+        'クリッピング中のレイヤーは分離グループで包めません（先にクリッピングを解除してください）',
+      clippedBase:
+        'クリッピングの基底レイヤーは分離グループで包めません（先にクリップ子を解除してください）',
+      depthLimit: 'レイヤーの入れ子が上限に達しているため、分離グループで包めません',
+      maskReadsPrevPixels:
+        '下地の画素を参照するマスク（自動選択・色域選択）は分離グループで包めません',
+    },
   },
   guides: {
     buttonLabel: '定規・ガイド・スナップ',

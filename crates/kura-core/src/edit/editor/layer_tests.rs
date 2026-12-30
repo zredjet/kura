@@ -3643,3 +3643,1495 @@ fn m23_stage3_retouch_on_offset_pixel_layer_shifts_points_and_prev_dab_but_not_d
     discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+fn m27_2_fx_shadow_stroke_json() -> serde_json::Value {
+    json!({
+        "stroke": {
+            "enabled": true,
+            "width": 4,
+            "position": "outside",
+            "color": [20, 40, 220, 255],
+            "opacity": 100
+        },
+        "dropShadow": {
+            "enabled": true,
+            "color": [0, 0, 0, 255],
+            "opacity": 80,
+            "offsetX": 4,
+            "offsetY": 6,
+            "blur": 6,
+            "spread": 1
+        },
+        "outerGlow": null,
+        "innerGlow": null
+    })
+}
+
+fn m27_2_add_centered_rect_mask(
+    env: &LayerEnv,
+    sid: &str,
+    layer: NodeId,
+    x: i64,
+    y: i64,
+    w: u64,
+    h: u64,
+) -> NodeId {
+    let out = env.ok_step(
+        sid,
+        vec![Step::AddLayerMask {
+            layer,
+            init: LayerMaskInit::RevealAll,
+        }],
+    );
+    let refine_id = find_layer(image_view(&out).layers.as_ref().unwrap(), layer)
+        .mask_node
+        .expect("mask.refine があるはず");
+    let head = editor_of(&env.env(), sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let shape_id = head
+        .nodes
+        .iter()
+        .find(|n| n.id == refine_id)
+        .and_then(|n| match n.inputs.first() {
+            Some(PortRef::Node { id }) => Some(*id),
+            _ => None,
+        })
+        .expect("mask.shape があるはず");
+    env.ok_step(
+        sid,
+        vec![Step::Commit {
+            edit: Edit::SetParams {
+                node: shape_id,
+                params: json!({
+                    "kind": "rect",
+                    "rect": { "x": x * 256, "y": y * 256, "w": w * 256, "h": h * 256 },
+                    "path": [],
+                    "fillRule": "nonzero",
+                    "antialias": false,
+                    "format": "gray8",
+                }),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    shape_id
+}
+
+#[test]
+fn m27_2_wrap_masked_layer_for_effects_visual_proof_and_undo_redo() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(160, 120, [0, 0, 0, 0], None),
+        160,
+        120,
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(160, 120, [220, 40, 40, 255], None),
+        160,
+        120,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. 全面赤画像レイヤー＋中央矩形マスク（50..110, 35..85）＋境界線・ドロップシャドウ
+    let add_out = env.ok_step(
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: fg_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("切り抜き".into()),
+            offset: None,
+        }],
+    );
+    let lid = add_out.created[0];
+    m27_2_add_centered_rect_mask(&env, &sid, lid, 50, 35, 60, 50);
+    let fx_params = m27_2_fx_shadow_stroke_json();
+    let pre_fx_out = env.ok_step(
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: lid,
+            params: fx_params.clone(),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let pre_tree = image_view(&pre_fx_out).layers.clone().unwrap();
+    let pre_layer = find_layer(&pre_tree, lid).clone();
+    let fx_id = pre_layer.effects_node.expect("layer.effects があるはず");
+    let expected_pad = pre_layer.effects_pad.expect("effects_pad があるはず");
+    assert_eq!(
+        pre_layer.offset,
+        IPoint {
+            x: -i64::from(expected_pad[0]),
+            y: -i64::from(expected_pad[1]),
+        }
+    );
+
+    // BEFORE: マスクが効果を切るため、マスク切り抜き外の画素は透明 (alpha == 0)
+    assert_eq!(env.sample_rgba(&sid, 80, 60), [220, 40, 40, 255]);
+    assert_eq!(
+        env.sample_rgba(&sid, 47, 60)[3],
+        0,
+        "包む前は外側境界線も切られる"
+    );
+    assert_eq!(
+        env.sample_rgba(&sid, 113, 60)[3],
+        0,
+        "包む前は右境界線も切られる"
+    );
+    assert_eq!(
+        env.sample_rgba(&sid, 80, 90)[3],
+        0,
+        "包む前は下側影も切られる"
+    );
+
+    let pre_pixels = env.render_full_rgba(&sid, 160, 120);
+    let pre_node_count = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph()
+        .nodes
+        .len();
+
+    // 2. 1 手で分離グループへ包む
+    let wrap_out = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+    assert_eq!(wrap_out.created.len(), 1);
+    let gid = wrap_out.created[0];
+    let post_tree = image_view(&wrap_out).layers.clone().unwrap();
+    assert_eq!(post_tree.layers.len(), 2);
+    let group = find_layer(&post_tree, gid);
+    let inner = find_layer(&post_tree, lid);
+    assert_eq!(group.kind, LayerKind::IsolatedGroup);
+    assert_eq!(group.name.as_deref(), Some("切り抜き（効果）"));
+    assert_eq!(group.effects_node, Some(fx_id));
+    assert!(group.effects_enabled);
+    assert_eq!(group.effects_pad, Some(expected_pad));
+    assert_eq!(
+        group.offset,
+        IPoint {
+            x: -i64::from(expected_pad[0]),
+            y: -i64::from(expected_pad[1]),
+        }
+    );
+    assert_eq!(inner.parent, Some(gid));
+    assert_eq!(inner.chain, ChainTarget::Group(gid));
+    assert_eq!(inner.effects_node, None);
+    assert!(inner.has_mask);
+    assert_eq!(inner.offset, IPoint { x: 0, y: 0 });
+    assert_eq!(inner.mode, LayerMode::Blend(LayerBlendMode::Normal));
+    assert_eq!(inner.opacity, 1.0);
+    assert!(inner.visible);
+
+    // AFTER: マスク切り抜き外の境界線・影が alpha > 0 で描画される
+    assert_eq!(env.sample_rgba(&sid, 80, 60), [220, 40, 40, 255]);
+    assert!(
+        env.sample_rgba(&sid, 47, 60)[3] > 0,
+        "包んだ後は左側境界線が描画される"
+    );
+    assert!(
+        env.sample_rgba(&sid, 113, 60)[3] > 0,
+        "包んだ後は右側境界線が描画される"
+    );
+    assert!(
+        env.sample_rgba(&sid, 80, 90)[3] > 0,
+        "包んだ後は下側ドロップシャドウが描画される"
+    );
+    let post_pixels = env.render_full_rgba(&sid, 160, 120);
+
+    // 効果付き分離グループは解除を拒否する（structure.rs:928）
+    let ungroup_rej = env.step(&sid, vec![Step::UngroupLayer { layer: gid }]);
+    assert!(ungroup_rej.rejected.is_some());
+
+    // 3. 単一 Undo でグラフ・属性・効果・全画素が完全復元される
+    let undo_out = env.ok_step(&sid, vec![Step::Undo]);
+    let undo_tree = image_view(&undo_out).layers.clone().unwrap();
+    assert_eq!(undo_tree.layers.len(), pre_tree.layers.len());
+    let undo_layer = find_layer(&undo_tree, lid);
+    assert_eq!(undo_layer.parent, None);
+    assert_eq!(undo_layer.chain, ChainTarget::Root);
+    assert_eq!(undo_layer.effects_node, Some(fx_id));
+    assert_eq!(undo_layer.effects_pad, Some(expected_pad));
+    assert_eq!(undo_layer.offset, pre_layer.offset);
+    assert!(undo_layer.has_mask);
+    let undo_node_count = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph()
+        .nodes
+        .len();
+    assert_eq!(undo_node_count, pre_node_count);
+    assert_eq!(env.render_full_rgba(&sid, 160, 120), pre_pixels);
+
+    // 4. Redo で分離グループ＋シルエット効果の全画素が完全再現される
+    let redo_out = env.ok_step(&sid, vec![Step::Redo]);
+    let redo_tree = image_view(&redo_out).layers.clone().unwrap();
+    assert_eq!(find_layer(&redo_tree, gid).effects_node, Some(fx_id));
+    assert_eq!(env.render_full_rgba(&sid, 160, 120), post_pixels);
+
+    // 効果を外すとグループ解除が通る
+    env.ok_step(&sid, vec![Step::RemoveLayerEffects { layer: gid }]);
+    let ungrouped = env.ok_step(&sid, vec![Step::UngroupLayer { layer: gid }]);
+    let ug_tree = image_view(&ungrouped).layers.clone().unwrap();
+    assert_eq!(ug_tree.layers.len(), 1);
+    assert_eq!(find_layer(&ug_tree, lid).chain, ChainTarget::Root);
+
+    // 5. 効果なしのマスク付きレイヤー → 包んだ後に外側グループへ効果を掛けてもシルエット描画される
+    let nofx_wrap = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+    let gid2 = nofx_wrap.created[0];
+    let nofx_tree = image_view(&nofx_wrap).layers.clone().unwrap();
+    let g2 = find_layer(&nofx_tree, gid2);
+    assert_eq!(g2.effects_node, None);
+    assert_eq!(g2.offset, IPoint { x: 0, y: 0 });
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: gid2,
+            params: fx_params,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    assert!(env.sample_rgba(&sid, 47, 60)[3] > 0);
+    assert!(env.sample_rgba(&sid, 80, 90)[3] > 0);
+
+    // 6. 無効化された layer.effects を持つマスク付きレイヤー → enabled == false のまま外殻へ移設
+    env.ok_step(&sid, vec![Step::Undo]);
+    env.ok_step(&sid, vec![Step::Undo]);
+    let fx_add = env.ok_step(
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: lid,
+            params: m27_2_fx_shadow_stroke_json(),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let dis_fx_id = find_layer(image_view(&fx_add).layers.as_ref().unwrap(), lid)
+        .effects_node
+        .unwrap();
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerVisible {
+            layer: dis_fx_id,
+            visible: false,
+        }],
+    );
+    let dis_wrap = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+    let gid3 = dis_wrap.created[0];
+    let g3 = find_layer(image_view(&dis_wrap).layers.as_ref().unwrap(), gid3);
+    assert_eq!(g3.effects_node, Some(dis_fx_id));
+    assert!(!g3.effects_enabled);
+    assert_eq!(g3.offset, IPoint { x: 0, y: 0 });
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerVisible {
+            layer: dis_fx_id,
+            visible: true,
+        }],
+    );
+    assert!(env.sample_rgba(&sid, 47, 60)[3] > 0);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_wrap_masked_layer_preserves_blend_opacity_visible_and_guards() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(120, 90, [255, 255, 255, 255], None),
+        120,
+        90,
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(80, 60, [200, 60, 60, 255], None),
+        80,
+        60,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. Multiply / 0.5 / visible=false / 非ゼロ body_offset=(12, 8)＋長名＋効果付き
+    let long_name = "あ".repeat(128);
+    let add_out = env.ok_step(
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: fg_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some(long_name),
+            offset: Some(IPoint { x: 12, y: 8 }),
+        }],
+    );
+    let lid = add_out.created[0];
+    m27_2_add_centered_rect_mask(&env, &sid, lid, 20, 15, 40, 30);
+    env.ok_step(
+        &sid,
+        vec![
+            Step::SetLayerBlend {
+                layer: lid,
+                mode: Some(LayerMode::Blend(LayerBlendMode::Multiply)),
+                opacity: Some(0.5),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+            Step::SetLayerVisible {
+                layer: lid,
+                visible: false,
+            },
+        ],
+    );
+    let fx_out = env.ok_step(
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: lid,
+            params: m27_2_fx_shadow_stroke_json(),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let pad = find_layer(image_view(&fx_out).layers.as_ref().unwrap(), lid)
+        .effects_pad
+        .unwrap();
+    let wrap_out = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+    let gid = wrap_out.created[0];
+    let tree = image_view(&wrap_out).layers.clone().unwrap();
+    let group = find_layer(&tree, gid);
+    let inner = find_layer(&tree, lid);
+    assert_eq!(group.mode, LayerMode::Blend(LayerBlendMode::Multiply));
+    assert!((group.opacity - 0.5).abs() < 1e-6);
+    assert!(!group.visible);
+    assert_eq!(
+        group.offset,
+        IPoint {
+            x: -i64::from(pad[0]),
+            y: -i64::from(pad[1]),
+        }
+    );
+    let gname = group.name.as_deref().unwrap();
+    assert!(gname.ends_with("（効果）"));
+    assert!(gname.chars().count() <= kura_engine::doc::MAX_NODE_META_NAME_CHARS);
+    assert!(gname.len() <= kura_engine::doc::MAX_NODE_META_NAME_BYTES);
+
+    assert_eq!(inner.mode, LayerMode::Blend(LayerBlendMode::Normal));
+    assert!((inner.opacity - 1.0).abs() < 1e-6);
+    assert!(inner.visible);
+    assert_eq!(inner.offset, IPoint { x: 12, y: 8 });
+    assert!(inner.has_mask);
+
+    // 二重ラップ拒否（すでに分離グループの単独子）
+    let dbl_rej = env.step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+    assert!(
+        dbl_rej
+            .rejected
+            .as_ref()
+            .is_some_and(|r| r.problem.message.contains("すでに分離グループ")),
+        "{:?}",
+        dbl_rej.rejected
+    );
+
+    // Undo で Multiply / 0.5 / visible=false / offset が内側に戻る
+    let undo_out = env.ok_step(&sid, vec![Step::Undo]);
+    let undo_inner = find_layer(image_view(&undo_out).layers.as_ref().unwrap(), lid);
+    assert_eq!(undo_inner.mode, LayerMode::Blend(LayerBlendMode::Multiply));
+    assert!((undo_inner.opacity - 0.5).abs() < 1e-6);
+    assert!(!undo_inner.visible);
+    assert_eq!(
+        undo_inner.offset,
+        IPoint {
+            x: 12 - i64::from(pad[0]),
+            y: 8 - i64::from(pad[1]),
+        }
+    );
+
+    // 2. 適格性ガード：マスクなし / 調整 / 分離グループ / 通過グループ / ロック / clipped / clippedBase
+    let plain_out = env.ok_step(
+        &sid,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: None,
+        }],
+    );
+    let plain_id = plain_out.created[0];
+    let rej_unmasked = env.step(
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: plain_id }],
+    );
+    assert!(rej_unmasked.rejected.is_some());
+
+    let adj_out = env.ok_step(
+        &sid,
+        vec![Step::AddAdjustmentLayer {
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.2 }),
+            target: ChainTarget::Root,
+            at: None,
+            name: None,
+            attach_selection: false,
+        }],
+    );
+    let adj_id = adj_out.created[0];
+    env.ok_step(
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: adj_id,
+            init: LayerMaskInit::RevealAll,
+        }],
+    );
+    assert!(
+        env.step(
+            &sid,
+            vec![Step::WrapMaskedLayerForEffects { layer: adj_id }]
+        )
+        .rejected
+        .is_some()
+    );
+
+    for pass_through in [false, true] {
+        let g_out = env.ok_step(
+            &sid,
+            vec![Step::AddGroupLayer {
+                target: ChainTarget::Root,
+                at: None,
+                pass_through,
+                name: None,
+            }],
+        );
+        let group_id = g_out.created[0];
+        env.ok_step(
+            &sid,
+            vec![Step::AddLayerMask {
+                layer: group_id,
+                init: LayerMaskInit::RevealAll,
+            }],
+        );
+        assert!(
+            env.step(
+                &sid,
+                vec![Step::WrapMaskedLayerForEffects { layer: group_id }],
+            )
+            .rejected
+            .is_some()
+        );
+    }
+
+    // clipped / clippedBase（両方マスク付き）を拒否
+    let base_out = env.ok_step(
+        &sid,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: None,
+        }],
+    );
+    let base_id = base_out.created[0];
+    let child_out = env.ok_step(
+        &sid,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Clip(base_id),
+            at: None,
+            name: None,
+        }],
+    );
+    let clip_child_id = child_out.created[0];
+    env.ok_step(
+        &sid,
+        vec![
+            Step::AddLayerMask {
+                layer: base_id,
+                init: LayerMaskInit::RevealAll,
+            },
+            Step::AddLayerMask {
+                layer: clip_child_id,
+                init: LayerMaskInit::RevealAll,
+            },
+        ],
+    );
+    assert!(
+        env.step(
+            &sid,
+            vec![Step::WrapMaskedLayerForEffects { layer: base_id }],
+        )
+        .rejected
+        .is_some()
+    );
+    assert!(
+        env.step(
+            &sid,
+            vec![Step::WrapMaskedLayerForEffects {
+                layer: clip_child_id,
+            }],
+        )
+        .rejected
+        .is_some()
+    );
+
+    // ロック済みマスクレイヤーを拒否
+    let lock_out = env.ok_step(
+        &sid,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Root,
+            at: None,
+            name: None,
+        }],
+    );
+    let lock_id = lock_out.created[0];
+    env.ok_step(
+        &sid,
+        vec![
+            Step::AddLayerMask {
+                layer: lock_id,
+                init: LayerMaskInit::RevealAll,
+            },
+            Step::SetLayerMeta {
+                layer: lock_id,
+                name: None,
+                locked: Some(true),
+            },
+        ],
+    );
+    assert!(
+        env.step(
+            &sid,
+            vec![Step::WrapMaskedLayerForEffects { layer: lock_id }],
+        )
+        .rejected
+        .is_some()
+    );
+
+    // 3. 兄弟が 2 つ以上ある分離グループ内のマスク付きレイヤーはラップ許可
+    let iso_out = env.ok_step(
+        &sid,
+        vec![Step::AddGroupLayer {
+            target: ChainTarget::Root,
+            at: None,
+            pass_through: false,
+            name: None,
+        }],
+    );
+    let iso_id = iso_out.created[0];
+    let sib1_out = env.ok_step(
+        &sid,
+        vec![Step::AddPixelLayer {
+            target: ChainTarget::Group(iso_id),
+            at: None,
+            name: None,
+        }],
+    );
+    let sib1 = sib1_out.created[0];
+    env.ok_step(
+        &sid,
+        vec![
+            Step::AddPixelLayer {
+                target: ChainTarget::Group(iso_id),
+                at: None,
+                name: None,
+            },
+            Step::AddLayerMask {
+                layer: sib1,
+                init: LayerMaskInit::RevealAll,
+            },
+        ],
+    );
+    let sib_wrap = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: sib1 }]);
+    let new_gid = sib_wrap.created[0];
+    let sib_tree = image_view(&sib_wrap).layers.as_ref().unwrap();
+    assert_eq!(find_layer(sib_tree, new_gid).parent, Some(iso_id));
+    assert_eq!(find_layer(sib_tree, sib1).parent, Some(new_gid));
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_wrap_masked_layer_psd_export_parity() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(120, 90, [0, 0, 0, 0], None),
+        120,
+        90,
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(120, 90, [220, 40, 40, 255], None),
+        120,
+        90,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    let add_out = env.ok_step(
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: fg_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("影対象".into()),
+            offset: None,
+        }],
+    );
+    let lid = add_out.created[0];
+    m27_2_add_centered_rect_mask(&env, &sid, lid, 35, 25, 50, 40);
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: lid,
+            params: m27_2_fx_shadow_stroke_json(),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+
+    let psd_path = env._dir.path().join("wrapped_silhouette_fx.psd");
+    let exported = export_psd(&env.env(), &sid, &psd_path).unwrap();
+    assert!(exported.size_bytes > 0);
+    let psd_bytes = std::fs::read(&psd_path).unwrap();
+    let info = kura_engine::codec::psd::inspect_layers(
+        &mut std::io::Cursor::new(&psd_bytes),
+        &kura_engine::Limits::default(),
+    )
+    .unwrap()
+    .expect("書き出した PSD はレイヤー文書");
+    assert_eq!(info.width, 120);
+    assert_eq!(info.height, 90);
+    assert!(!info.nodes.is_empty());
+
+    // 1 ビット往復一致確認：書き出した PSD を開き直して画素が完全一致することを確認
+    let expected_rgba = env.render_full_rgba(&sid, 120, 90);
+    let psd_hash = *blake3::hash(&psd_bytes).as_bytes();
+    let psd_content_path = env.lib.layout().content_path(&psd_hash, "psd");
+    std::fs::create_dir_all(psd_content_path.parent().unwrap()).unwrap();
+    std::fs::write(&psd_content_path, &psd_bytes).unwrap();
+    let psd_size = psd_bytes.len() as i64;
+    let psd_item_id = env
+        .lib
+        .db()
+        .write(move |tx| {
+            crate::library::ledger::register(tx, &psd_hash, "psd", psd_size as u64, 1)?;
+            tx.execute(
+                "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
+                                    source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
+                 VALUES (?1, 'psd', 'image', 'image/vnd.adobe.photoshop', ?2, 120, 90, 'psd', 'wrapped.psd', '/src/wrapped.psd', 'local', 1, 1,
+                         'ready', 'not_needed', 'ready')",
+                params![&psd_hash[..], psd_size],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .unwrap();
+    close(&env.engine, &sid);
+    let reopened = env.open(psd_item_id);
+    assert!(reopened.layers_unfolded);
+    assert_eq!(
+        env.render_full_rgba(&reopened.session, 120, 90),
+        expected_rgba,
+        "PSD 書き出し往復は 1 ビット完全一致"
+    );
+    close(&env.engine, &reopened.session);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_wrap_masked_layer_24mp_memory_and_latency() {
+    // FakeEngineFactory::default() は 64 MiB 固定のため、デスクトップ既定相当の 1 GiB 予算（NFR-17）で確認する。
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
+    let factory = FakeEngineFactory::default().with_budget(1024 * 1024 * 1024);
+    let engine = Arc::new(EngineServices::new(
+        Arc::new(factory),
+        lib.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let sink: EventSink = Arc::new(|_| {});
+    let jobs = JobManager::new(
+        lib.clone(),
+        vec![(JobKind::Edit, Arc::new(EditHandler::new(engine.clone())))],
+        sink,
+    )
+    .unwrap();
+    jobs.start().unwrap();
+    let env = LayerEnv {
+        _dir: dir,
+        lib,
+        jobs,
+        engine,
+    };
+    let w = 6000u32;
+    let h = 4000u32;
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(w, h, [0, 0, 0, 0], None),
+        i64::from(w),
+        i64::from(h),
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(w, h, [220, 40, 40, 255], None),
+        i64::from(w),
+        i64::from(h),
+    );
+    let preview_vp = Viewport::Image(view::ImageViewport {
+        frame: 0,
+        rect: Some(kura_engine::geom::IRect::new(0, 0, w, h)),
+        scale: 1280.0 / 6000.0,
+        interacting: false,
+        focus: None,
+    });
+    let opened = open(
+        &env.env(),
+        &OpenRequest {
+            item_id: bg_id,
+            viewport: preview_vp.clone(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    let sid = opened.session.clone();
+
+    let add_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: fg_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("24MP".into()),
+            offset: None,
+        }],
+        &preview_vp,
+    )
+    .unwrap();
+    assert_eq!(add_out.rejected, None);
+    let lid = add_out.created[0];
+    let mask_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: lid,
+            init: LayerMaskInit::RevealAll,
+        }],
+        &preview_vp,
+    )
+    .unwrap();
+    assert_eq!(mask_out.rejected, None);
+    let refine_id = find_layer(image_view(&mask_out).layers.as_ref().unwrap(), lid)
+        .mask_node
+        .unwrap();
+    let head = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let shape_id = head
+        .nodes
+        .iter()
+        .find(|n| n.id == refine_id)
+        .and_then(|n| match n.inputs.first() {
+            Some(PortRef::Node { id }) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let setup_out = step(
+        &env.env(),
+        &sid,
+        vec![
+            Step::Commit {
+                edit: Edit::SetParams {
+                    node: shape_id,
+                    params: json!({
+                        "kind": "rect",
+                        "rect": { "x": 2000 * 256, "y": 1000 * 256, "w": 2000 * 256, "h": 2000 * 256 },
+                        "path": [],
+                        "fillRule": "nonzero",
+                        "antialias": false,
+                        "format": "gray8",
+                    }),
+                },
+                mode: CommitMode::Step,
+            },
+            Step::SetLayerEffects {
+                layer: lid,
+                params: m27_2_fx_shadow_stroke_json(),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+        ],
+        &preview_vp,
+    )
+    .unwrap();
+    assert_eq!(setup_out.rejected, None);
+    let expected_pad = find_layer(image_view(&setup_out).layers.as_ref().unwrap(), lid)
+        .effects_pad
+        .expect("24MP テスト前に effects_pad があるはず");
+    assert!(expected_pad.iter().any(|&p| p > 0));
+
+    let ed = editor_of(&env.env(), &sid).unwrap();
+    let budget = ed.runtime.budget();
+    let t0 = std::time::Instant::now();
+    let wrap_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: lid }],
+        &preview_vp,
+    )
+    .unwrap();
+    let wrap_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(wrap_out.rejected, None);
+    let gid = wrap_out.created[0];
+    let wrapped_group = find_layer(image_view(&wrap_out).layers.as_ref().unwrap(), gid);
+    assert!(wrapped_group.effects_enabled);
+    assert_eq!(wrapped_group.effects_pad, Some(expected_pad));
+    let shown = matches!(wrap_out.view, ViewOutcome::Shown(_));
+    assert!(
+        shown,
+        "24MP プレビュー描画が成功すること: {:?}",
+        wrap_out.view
+    );
+
+    let t1 = std::time::Instant::now();
+    let view_out = view(&env.env(), &sid, &preview_vp).unwrap();
+    let view_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    assert!(matches!(view_out.view, ViewOutcome::Shown(_)));
+
+    let used_bytes = budget.used().unwrap();
+    let total_bytes = budget.total();
+    let usage = budget.usage().unwrap();
+    println!(
+        "24MP M27-2: wrap+preview={wrap_ms:.2}ms view_warm={view_ms:.2}ms budget_used={used_bytes}B budget_total={total_bytes}B usage={usage:?}"
+    );
+    assert!(used_bytes <= total_bytes);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_rejects_pixel_dependent_masks_and_sets_dto_flag() {
+    use kura_engine::paint::fill::Connectivity;
+    use selection::{SelectionCombineMode, SelectionOp, selection_op};
+
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(64, 48, [30, 110, 220, 255], None),
+        64,
+        48,
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(64, 48, [220, 40, 40, 255], None),
+        64,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. mask.wand マスク付きレイヤー → mask_reads_prev_pixels == true & 拒否
+    let l_wand = env
+        .ok_step(
+            &sid,
+            vec![Step::AddImageLayer {
+                item_id: fg_id,
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("wand".into()),
+                offset: None,
+            }],
+        )
+        .created[0];
+    let ivp = view::ImageViewport::whole();
+    let _ = selection_op(
+        &env.env(),
+        &sid,
+        SelectionOp::Wand {
+            at: IPoint { x: 10, y: 10 },
+            tolerance: 10,
+            connectivity: Connectivity::Four,
+            contiguous: true,
+            combine: SelectionCombineMode::Replace,
+            preview: false,
+        },
+        &ivp,
+    )
+    .unwrap();
+    let wand_mask_out = env.ok_step(
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: l_wand,
+            init: LayerMaskInit::FromSelection,
+        }],
+    );
+    assert!(
+        find_layer(image_view(&wand_mask_out).layers.as_ref().unwrap(), l_wand)
+            .mask_reads_prev_pixels
+    );
+    let rej_wand = env.step(
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: l_wand }],
+    );
+    assert!(
+        rej_wand
+            .rejected
+            .as_ref()
+            .is_some_and(|r| r.problem.message.contains("下地の画素を参照するマスク")),
+        "{:?}",
+        rej_wand.rejected
+    );
+
+    // 2. 下地の l_wand の上にある通常 mask.shape レイヤーは誤陽性なし（false & ラップ可）
+    let l_upper = env
+        .ok_step(
+            &sid,
+            vec![Step::AddImageLayer {
+                item_id: fg_id,
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("upper".into()),
+                offset: None,
+            }],
+        )
+        .created[0];
+    let upper_mask_out = env.ok_step(
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: l_upper,
+            init: LayerMaskInit::RevealAll,
+        }],
+    );
+    assert!(
+        !find_layer(
+            image_view(&upper_mask_out).layers.as_ref().unwrap(),
+            l_upper
+        )
+        .mask_reads_prev_pixels
+    );
+    env.ok_step(
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: l_upper }],
+    );
+
+    // 3. mask.color_range（反転＋合成＋筆追記）マスク付きレイヤー → mask_reads_prev_pixels == true & 拒否
+    let l_cr = env
+        .ok_step(
+            &sid,
+            vec![Step::AddImageLayer {
+                item_id: fg_id,
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("cr".into()),
+                offset: None,
+            }],
+        )
+        .created[0];
+    let _ = selection_op(
+        &env.env(),
+        &sid,
+        SelectionOp::ColorRange {
+            color: [30, 110, 220],
+            tolerance: 10,
+            softness: 0,
+            combine: SelectionCombineMode::Replace,
+            preview: false,
+        },
+        &ivp,
+    )
+    .unwrap();
+    let _ = selection_op(&env.env(), &sid, SelectionOp::Invert, &ivp).unwrap();
+    let _ = selection_op(
+        &env.env(),
+        &sid,
+        SelectionOp::Shape {
+            kind: ShapeKind::Rect,
+            rect: FixedRect {
+                x: 0,
+                y: 0,
+                w: 8 * 256,
+                h: 8 * 256,
+            },
+            path: Vec::new(),
+            fill_rule: FillRule::Nonzero,
+            antialias: false,
+            combine: SelectionCombineMode::Add,
+            preview: false,
+        },
+        &ivp,
+    )
+    .unwrap();
+    let cr_mask_out = env.ok_step(
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: l_cr,
+            init: LayerMaskInit::FromSelection,
+        }],
+    );
+    let painted_out = env.ok_step(
+        &sid,
+        vec![Step::PaintNodeMask {
+            node: l_cr,
+            actions: vec![
+                serde_json::to_value(MaskPaintAction {
+                    mode: MaskPaintMode::Add,
+                    value: 255,
+                    brush: Brush {
+                        shape: BrushShape::Circle,
+                        size: 3,
+                    },
+                    points: PointList(vec![IPoint { x: 5, y: 5 }]),
+                })
+                .unwrap(),
+            ],
+        }],
+    );
+    assert!(
+        find_layer(image_view(&cr_mask_out).layers.as_ref().unwrap(), l_cr).mask_reads_prev_pixels
+    );
+    assert!(
+        find_layer(image_view(&painted_out).layers.as_ref().unwrap(), l_cr).mask_reads_prev_pixels
+    );
+    let rej_cr = env.step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: l_cr }]);
+    assert!(
+        rej_cr
+            .rejected
+            .as_ref()
+            .is_some_and(|r| r.problem.message.contains("下地の画素を参照するマスク")),
+        "{:?}",
+        rej_cr.rejected
+    );
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_downstream_crop_resize_and_trim_alpha_use_prev_dims() {
+    for (label, post_op, post_params, expected_out_w, expected_out_h) in [
+        (
+            "crop",
+            "image.crop",
+            json!({ "rect": { "x": 0, "y": 0, "w": 40, "h": 30 } }),
+            40i64,
+            30i64,
+        ),
+        (
+            "resize",
+            "image.resize",
+            json!({ "width": { "px": 50 }, "height": { "px": 40 }, "filter": "bilinear" }),
+            50i64,
+            40i64,
+        ),
+        (
+            "trim_alpha",
+            "image.trim_alpha",
+            json!({ "threshold": 0, "mode": "union" }),
+            60i64,
+            50i64,
+        ),
+    ] {
+        let env = LayerEnv::new();
+        let bg_id = add_png_item(
+            &env.lib,
+            &solid_rgba8_png(100, 80, [0, 0, 0, 0], None),
+            100,
+            80,
+        );
+        let fg_id = add_png_item(
+            &env.lib,
+            &solid_rgba8_png(100, 80, [220, 40, 40, 255], None),
+            100,
+            80,
+        );
+        let opened = env.open(bg_id);
+        let sid = opened.session.clone();
+
+        let lid = env
+            .ok_step(
+                &sid,
+                vec![Step::AddImageLayer {
+                    item_id: fg_id,
+                    target: ChainTarget::Root,
+                    at: None,
+                    name: Some(label.into()),
+                    offset: None,
+                }],
+            )
+            .created[0];
+        // 切り抜き外領域（crop 40x30 の外 x=60..80, y=50..70）にマスクを置く
+        m27_2_add_centered_rect_mask(&env, &sid, lid, 20, 15, 60, 50);
+
+        env.ok_step(
+            &sid,
+            vec![Step::Commit {
+                edit: Edit::AddNode {
+                    at: 1,
+                    op: post_op.into(),
+                    v: 1,
+                    params: post_params,
+                    seed: None,
+                    extra_inputs: Vec::new(),
+                },
+                mode: CommitMode::Step,
+            }],
+        );
+
+        let pre_w = expected_out_w;
+        let pre_h = expected_out_h;
+        let pre_pixels = env.render_full_rgba(&sid, pre_w, pre_h);
+        if label == "trim_alpha" {
+            assert!(
+                sample(&env.env(), &sid, 0, 60, 0).unwrap().is_none(),
+                "trim_alpha 後は実寸 60×50 に切り詰められているはず"
+            );
+        }
+
+        let wrap_out = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+        let gid = wrap_out.created[0];
+        let g = editor_of(&env.env(), &sid)
+            .unwrap()
+            .lock_state()
+            .as_ref()
+            .unwrap()
+            .session
+            .head()
+            .to_graph();
+        let group_node = g.nodes.iter().find(|n| n.id == gid).unwrap();
+        let inner_node = g.nodes.iter().find(|n| n.id == lid).unwrap();
+        let PortRef::Node { id: g0_id } = inner_node.inputs[0] else {
+            panic!("{label}: inner.inputs[0] は g0 のはず");
+        };
+        let g0_node = g.nodes.iter().find(|n| n.id == g0_id).unwrap();
+        assert_eq!(g0_node.op, "image.blank", "{label}");
+        assert_eq!(
+            g0_node.params["width"],
+            json!(100),
+            "{label}: g0 幅は layer.prev 実寸"
+        );
+        assert_eq!(
+            g0_node.params["height"],
+            json!(80),
+            "{label}: g0 高さは layer.prev 実寸"
+        );
+        assert_eq!(group_node.inputs[1], PortRef::Node { id: lid });
+        assert_eq!(
+            env.render_full_rgba(&sid, pre_w, pre_h),
+            pre_pixels,
+            "{label}: 効果なしラップ前後で全画素一致"
+        );
+
+        close(&env.engine, &sid);
+        discard_draft(&env.env(), bg_id).unwrap();
+        assert_consistent(&env.lib);
+    }
+}
+
+#[test]
+fn m27_2_in_place_wrap_preserves_downstream_transform_order() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(80, 60, [0, 0, 0, 0], None),
+        80,
+        60,
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(80, 60, [220, 40, 40, 255], None),
+        80,
+        60,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    let lid = env
+        .ok_step(
+            &sid,
+            vec![Step::AddImageLayer {
+                item_id: fg_id,
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("bottom".into()),
+                offset: None,
+            }],
+        )
+        .created[0];
+    m27_2_add_centered_rect_mask(&env, &sid, lid, 20, 15, 30, 20);
+
+    let xform_out = env.ok_step(
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 1,
+                op: "image.transform".into(),
+                v: 1,
+                params: json!({
+                    "corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+                    "canvas": "keep",
+                    "outside": "transparent",
+                    "filter": "nearest"
+                }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+    );
+    let xform_id = xform_out.created[0];
+    let pre_pixels = env.render_full_rgba(&sid, 80, 60);
+
+    let wrap_out = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
+    let gid = wrap_out.created[0];
+    let g = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let xform_node = g.nodes.iter().find(|n| n.id == xform_id).unwrap();
+    assert_eq!(
+        xform_node.inputs[0],
+        PortRef::Node { id: gid },
+        "下流 image.transform(Keep) がラップ後も gid の下流に残ること"
+    );
+    assert_eq!(g.outputs[0].from, PortRef::Node { id: xform_id });
+    assert_eq!(env.render_full_rgba(&sid, 80, 60), pre_pixels);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_ungroup_restores_group_attrs_onto_sole_default_child() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(80, 60, [255, 255, 255, 255], None),
+        80,
+        60,
+    );
+    let fg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(80, 60, [200, 60, 60, 255], None),
+        80,
+        60,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    let lid = env
+        .ok_step(
+            &sid,
+            vec![Step::AddImageLayer {
+                item_id: fg_id,
+                target: ChainTarget::Root,
+                at: None,
+                name: Some("roundtrip".into()),
+                offset: None,
+            }],
+        )
+        .created[0];
+    m27_2_add_centered_rect_mask(&env, &sid, lid, 20, 15, 40, 30);
+    env.ok_step(
+        &sid,
+        vec![
+            Step::SetLayerBlend {
+                layer: lid,
+                mode: Some(LayerMode::Blend(LayerBlendMode::Multiply)),
+                opacity: Some(0.5),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+            Step::SetLayerVisible {
+                layer: lid,
+                visible: false,
+            },
+            Step::SetLayerEffects {
+                layer: lid,
+                params: m27_2_fx_shadow_stroke_json(),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+        ],
+    );
+
+    let gid = env
+        .ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }])
+        .created[0];
+    env.ok_step(&sid, vec![Step::RemoveLayerEffects { layer: gid }]);
+    let ug_out = env.ok_step(&sid, vec![Step::UngroupLayer { layer: gid }]);
+    let restored = find_layer(image_view(&ug_out).layers.as_ref().unwrap(), lid);
+    assert_eq!(restored.mode, LayerMode::Blend(LayerBlendMode::Multiply));
+    assert!((restored.opacity - 0.5).abs() < 1e-6);
+    assert!(!restored.visible);
+    assert_eq!(restored.parent, None);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn m27_2_ungroup_skips_restore_for_selection_transform_and_locked_child() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(64, 48, [255, 255, 255, 255], None),
+        64,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. ロックされた単一子（Normal / 1.0 / visible = true）を Multiply 分離グループで包んで解除しても、
+    //    ロック済み子の合成モード・不透明度・可視状態は変更しない
+    let gid_locked = env
+        .ok_step(
+            &sid,
+            vec![Step::AddGroupLayer {
+                target: ChainTarget::Root,
+                at: None,
+                pass_through: false,
+                name: Some("locked_wrap".into()),
+            }],
+        )
+        .created[0];
+    let locked_child = env
+        .ok_step(
+            &sid,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Group(gid_locked),
+                at: None,
+                name: Some("locked_child".into()),
+            }],
+        )
+        .created[0];
+    env.ok_step(
+        &sid,
+        vec![
+            Step::SetLayerMeta {
+                layer: locked_child,
+                name: None,
+                locked: Some(true),
+            },
+            Step::SetLayerBlend {
+                layer: gid_locked,
+                mode: Some(LayerMode::Blend(LayerBlendMode::Multiply)),
+                opacity: Some(0.4),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+        ],
+    );
+    let ug_locked = env.ok_step(&sid, vec![Step::UngroupLayer { layer: gid_locked }]);
+    let child_after = find_layer(
+        image_view(&ug_locked).layers.as_ref().unwrap(),
+        locked_child,
+    );
+    assert_eq!(child_after.mode, LayerMode::Blend(LayerBlendMode::Normal));
+    assert!((child_after.opacity - 1.0).abs() < 1e-6);
+    assert!(child_after.visible);
+    assert!(child_after.locked);
+
+    // 2. SelectionTransform（composite = "mix"）を単独子に持つ Multiply 分離グループの解除が
+    //    Blend::infer 違反を起こさず成功し、SelectionTransform の mix / Normal / 1.0 を保つ
+    let gid_st = env
+        .ok_step(
+            &sid,
+            vec![Step::AddGroupLayer {
+                target: ChainTarget::Root,
+                at: None,
+                pass_through: false,
+                name: Some("st_wrap".into()),
+            }],
+        )
+        .created[0];
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerBlend {
+            layer: gid_st,
+            mode: Some(LayerMode::Blend(LayerBlendMode::Multiply)),
+            opacity: Some(0.5),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let mut g = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let g_node = g.nodes.iter().find(|n| n.id == gid_st).unwrap().clone();
+    let g0_port = g_node.inputs[1];
+    let st_id = NodeId(g.next_id);
+    g.next_id += 1;
+    g.nodes.push(kura_engine::doc::Node {
+        id: st_id,
+        op: "layer.blend".into(),
+        v: 2,
+        params: json!({
+            "mode": "normal",
+            "opacity": 1.0,
+            "offset": { "x": 0, "y": 0 },
+            "composite": "mix"
+        }),
+        inputs: vec![g0_port, g0_port],
+        seed: u64::from(st_id.0),
+        enabled: true,
+        meta: Some(kura_engine::doc::NodeMeta {
+            name: None,
+            locked: false,
+            role: Some(kura_engine::doc::LayerRole::SelectionTransform),
+        }),
+    });
+    if let Some(gn) = g.nodes.iter_mut().find(|n| n.id == gid_st) {
+        gn.inputs[1] = PortRef::Node { id: st_id };
+    }
+    g.sort_dfs().unwrap();
+    env.ok_step(
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::Replace { graph: g },
+            mode: CommitMode::Step,
+        }],
+    );
+    env.ok_step(&sid, vec![Step::UngroupLayer { layer: gid_st }]);
+    let after_g = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let st_node = after_g.nodes.iter().find(|n| n.id == st_id).unwrap();
+    assert_eq!(st_node.params["mode"], json!("normal"));
+    assert_eq!(st_node.params["opacity"].as_f64(), Some(1.0));
+    assert_eq!(st_node.params["composite"], json!("mix"));
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}

@@ -45,6 +45,7 @@ export type ImageStepTag =
   | { kind: 'textPreview'; gen: number; gateId?: number }
   | { kind: 'shapePreview'; gen: number; gateId?: number }
   | { kind: 'effectsPreview'; gen: number; gateId?: number }
+  | { kind: 'wrapMaskedForEffects'; layerId: number; tab: FloatingEditorTab; gateId?: number }
   | { kind: 'deferredGate'; gateId: number };
 
 interface DeferredStepBatch {
@@ -259,6 +260,10 @@ export interface ImageRuntime {
   effectsQueuedDirect: boolean;
   /** L4 効果欄で未封印の `merge` があるか。 */
   effectsMergePending: boolean;
+  /** 実行中・送信待ちの `wrapMaskedLayerForEffects`（同一レイヤーの連打抑止用。M27-2）。 */
+  wrapInFlight: { layerId: number; reqSeq: number | null } | null;
+  /** `sent(req)` で記録した飛行中 `wrapMaskedLayerForEffects` のタブ遷移要求（`req.seq -> { layerId, tab }`。M27-2）。 */
+  wrapFlyingBySeq: Map<number, { layerId: number; tab: FloatingEditorTab }>;
   /** 機械学習推論の単調通し番号（遅延応答・再オープン後の旧応答破棄用。M26 段 4）。 */
   mlSeq: number;
   /** 利用者が明示キャンセルした ML 推論の通し番号。 */

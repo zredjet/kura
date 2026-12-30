@@ -336,6 +336,8 @@ export interface EditorAdapter<Tag = unknown> {
   ): void;
   /** 表示できなかった・要求が通らなかった。 */
   onFailed(seq: number): void;
+  /** 表示が新しい要求に取って代わられた（当てた手は残る）。 */
+  onSuperseded?(seq: number): void;
   /** 結果を受け終えた（`doc` は差分を当てたあとの文書）。 */
   settle(doc: EditorDoc): void;
   /** 手を送る前（切り抜きの途中ならやめる）。`EditorAdapterContext.send` では呼ばない。 */
@@ -964,6 +966,7 @@ function applyResult(
     patch.warnings = outcome.view.warnings;
     if (s.failure?.kind !== 'open') patch.failure = null;
   } else if (outcome.type === 'superseded') {
+    rt.adapter.onSuperseded?.(seq);
     // 当てた手は残る。新しい要求の結果を待つ（出していなければ表示を頼み直す）
     rt.superseded++;
     if (rt.superseded <= SUPERSEDED_RETRIES) rt.queue?.view(rt.adapter.viewport(), true);
