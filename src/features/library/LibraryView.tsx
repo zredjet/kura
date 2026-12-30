@@ -146,36 +146,34 @@ export function LibraryView() {
   const isFontFilter = singleKind(filter) === 'font';
   const hasViewItems = (list?.ids.length ?? 0) > 0;
   let allCachedFonts = false;
-  if (list && list.ids.length > 0 && !isFontFilter) {
-    let sawFont = false;
-    let mixed = false;
+  if (list && list.ids.length >= 2 && !isFontFilter) {
+    let sawFonts = 0;
+    let valid = true;
     const limit = Math.min(list.ids.length, 50);
     for (let i = 0; i < limit; i += 1) {
       const id = list.ids[i];
       if (id === undefined || isUnitEntry(id)) {
-        mixed = true;
+        valid = false;
         break;
       }
       const item = getCached(id);
-      if (!item) continue;
-      if (item.kind !== 'font') {
-        mixed = true;
+      if (!item || item.kind !== 'font') {
+        valid = false;
         break;
       }
-      sawFont = true;
+      sawFonts += 1;
     }
-    allCachedFonts = sawFont && !mixed;
+    allCachedFonts = valid && sawFonts >= 2;
   }
   const canCompareFonts =
     view.kind !== 'trash' &&
     (fontSelection.canCompareSelection || (isFontFilter && hasViewItems) || allCachedFonts);
   const compareFonts = () => {
-    const target = fontSelection.canCompareSelection
-      ? selection.ids
-      : list
-        ? Array.from(list.ids)
-        : [];
-    void useFontCompareStore.getState().openCompare(target);
+    if (fontSelection.canCompareSelection) {
+      void useFontCompareStore.getState().openCompare(selection.ids);
+    } else {
+      void useFontCompareStore.getState().openCompareCurrentView();
+    }
   };
 
   return (

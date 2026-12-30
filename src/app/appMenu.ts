@@ -665,6 +665,8 @@ export function runMenuAction(action: MenuAction): void {
   const overlayOpen =
     typeof document !== 'undefined' &&
     document.querySelector('[data-triage], [data-font-compare]') !== null;
+  const fontCompareOpen =
+    typeof document !== 'undefined' && document.querySelector('[data-font-compare]') !== null;
   if (action.kind === 'selectAll') {
     selectAllCommand();
   } else if (action.kind === 'history') {
@@ -676,9 +678,13 @@ export function runMenuAction(action: MenuAction): void {
       applyPixelArtToSelection(action.choice);
     }
   } else if (action.id === 'newPlaylist') {
-    void createPlaylistInteractive();
+    if (!fontCompareOpen) {
+      void createPlaylistInteractive();
+    }
   } else if (action.id === 'collapseUnits') {
-    useViewStore.getState().toggleCollapseUnits();
+    if (!fontCompareOpen) {
+      useViewStore.getState().toggleCollapseUnits();
+    }
   } else if (action.id === 'settings') {
     // 設定のシートは LibraryScreen の中にある。初回の画面で開いた印を立てると、見えないまま残って次に開いた
     // ライブラリでいきなり出る（M11 の確かめ F1）

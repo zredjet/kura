@@ -26,8 +26,10 @@ function deferred(): Deferred {
 interface FakeFace {
   family: string;
   url: string;
+  descriptors?: FontFaceDescriptors;
   loadDeferred: Deferred;
   added: boolean;
+  settled: boolean;
   addCount: number;
   removeCount: number;
   events: string[];
@@ -37,29 +39,54 @@ function createFakeBackend() {
   const faces = new Map<string, FakeFace>();
   const events: string[] = [];
   const loadedSet = new Set<string>();
+  let inflight = 0;
   let peakActive = 0;
+  let peakCombined = 0;
 
   const backend: FontFaceBackend = {
-    create(family, url) {
+    create(family, url, descriptors) {
       const loadDeferred = deferred();
       const record: FakeFace = {
         family,
         url,
+        descriptors,
         loadDeferred,
         added: false,
+        settled: false,
         addCount: 0,
         removeCount: 0,
         events,
       };
       faces.set(family, record);
       return {
-        load: () => loadDeferred.promise,
+        load: () => {
+          inflight += 1;
+          const combined = loadedSet.size + inflight;
+          if (combined > peakCombined) {
+            peakCombined = combined;
+          }
+          return loadDeferred.promise.then(
+            () => {
+              record.settled = true;
+              inflight -= 1;
+            },
+            (err: unknown) => {
+              record.settled = true;
+              inflight -= 1;
+              throw err;
+            },
+          );
+        },
         add: () => {
           record.added = true;
           record.addCount += 1;
           loadedSet.add(family);
           if (loadedSet.size > peakActive) {
             peakActive = loadedSet.size;
+          }
+          const combined = loadedSet.size + inflight;
+          if (combined > peakCombined) {
+            peakCombined = combined;
           }
           events.push(`add:${family}`);
         },
@@ -80,7 +107,9 @@ function createFakeBackend() {
     faces,
     events,
     loadedSet,
+    getInflight: () => inflight,
     getPeakActive: () => peakActive,
+    getPeakCombined: () => peakCombined,
   };
 }
 
@@ -89,7 +118,6 @@ describe('FontFacePool', () => {
     const fake = createFakeBackend();
     const pool = new FontFacePool({ backend: fake.backend });
 
-    // 先に 40 件を読み込んで完了させる（1..10 は非表示、11..40 は表示中）
     for (let id = 1; id <= MAX_ACTIVE_FONT_FACES; id += 1) {
       pool.setVisible(id, id > 10);
       pool.request(id, `hash-${id}`, 1);
@@ -103,7 +131,6 @@ describe('FontFacePool', () => {
     // 1..10 のうち 1 を参照して LRU 末尾に回す → 最初に追い出されるのは 2 になる
     pool.request(1, 'hash-1', 1);
 
-    // 41..65 を追加要求・解決（すべて非表示・表示混在）
     for (let id = 41; id <= 65; id += 1) {
       pool.setVisible(id, true);
       pool.request(id, `hash-${id}`, 1);
@@ -115,38 +142,81 @@ describe('FontFacePool', () => {
     }
 
     expect(fake.getPeakActive()).toBe(MAX_ACTIVE_FONT_FACES);
-    // 非表示のまま最古だった id=2 は追い出され、delete が呼ばれている
+    expect(fake.getPeakCombined()).toBe(MAX_ACTIVE_FONT_FACES);
     expect(fake.faces.get(compareFontFamily(1, 2))!.removeCount).toBe(1);
     expect(fake.loadedSet.has(compareFontFamily(1, 2))).toBe(false);
-    // 直前に add されたものより先に delete が記録されている
     const delete2Idx = fake.events.indexOf(`delete:${compareFontFamily(1, 2)}`);
     const add41Idx = fake.events.indexOf(`add:${compareFontFamily(1, 41)}`);
     expect(delete2Idx).toBeGreaterThanOrEqual(0);
     expect(add41Idx).toBeGreaterThan(delete2Idx);
   });
 
-  it('すべて表示中でも 40 件を超えて登録しない', async () => {
+  it('65 件を未完了のまま同時要求しても (登録済み + 未完了 load()) を厳格に 40 件以内に制限し、順次起動する', async () => {
     const fake = createFakeBackend();
     const pool = new FontFacePool({ backend: fake.backend });
+    pool.setSession(2);
 
-    for (let id = 1; id <= 55; id += 1) {
+    for (let id = 1; id <= 65; id += 1) {
       pool.setVisible(id, true);
       pool.request(id, `hash-${id}`, 2);
+    }
+    expect(fake.getInflight()).toBe(MAX_ACTIVE_FONT_FACES);
+    expect(pool.getInflightCount()).toBe(MAX_ACTIVE_FONT_FACES);
+    expect(fake.faces.size).toBe(MAX_ACTIVE_FONT_FACES);
+    expect(fake.getPeakCombined()).toBe(MAX_ACTIVE_FONT_FACES);
+
+    // 1..40 を解決すると全件可視のまま登録され、表示中同士のスラッシングは起きない
+    for (let id = 1; id <= 40; id += 1) {
       fake.faces.get(compareFontFamily(2, id))!.loadDeferred.resolve();
     }
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
 
+    expect(fake.getPeakCombined()).toBeLessThanOrEqual(MAX_ACTIVE_FONT_FACES);
+    expect(fake.getPeakActive()).toBeLessThanOrEqual(MAX_ACTIVE_FONT_FACES);
     expect(pool.getActiveCount()).toBe(MAX_ACTIVE_FONT_FACES);
-    expect(fake.loadedSet.size).toBe(MAX_ACTIVE_FONT_FACES);
-    expect(fake.getPeakActive()).toBe(MAX_ACTIVE_FONT_FACES);
+    expect(pool.getInflightCount()).toBe(0);
+    expect(fake.faces.size).toBe(MAX_ACTIVE_FONT_FACES);
+    // id=1 が非表示になった瞬間に待機キューから次が 1 件起動される
+    pool.setVisible(1, false);
+    expect(fake.faces.size).toBe(MAX_ACTIVE_FONT_FACES + 1);
+    expect(fake.getPeakCombined()).toBeLessThanOrEqual(MAX_ACTIVE_FONT_FACES);
+  });
+
+  it('全枠が未完了でも 1 件失敗した瞬間に待機キューから次を起動し、weight descriptor を渡す', async () => {
+    const fake = createFakeBackend();
+    const pool = new FontFacePool({ backend: fake.backend });
+
+    for (let id = 1; id <= 41; id += 1) {
+      pool.setVisible(id, true);
+      pool.request(id, `hash-${id}`, 3);
+    }
+    expect(fake.getInflight()).toBe(40);
+    expect(fake.faces.has(compareFontFamily(3, 41))).toBe(false);
+    expect(fake.faces.get(compareFontFamily(3, 1))?.descriptors).toEqual({ weight: '100 900' });
+
+    fake.faces.get(compareFontFamily(3, 1))!.loadDeferred.reject(new Error('boom'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pool.getState(1).status).toBe('error');
+    expect(fake.faces.has(compareFontFamily(3, 41))).toBe(true);
+    expect(fake.getPeakCombined()).toBeLessThanOrEqual(MAX_ACTIVE_FONT_FACES);
+
+    // 再試行すると failed から外れて再要求される
+    pool.retry(1, 'hash-1', 3);
+    fake.faces.get(compareFontFamily(3, 41))!.loadDeferred.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fake.getPeakActive()).toBeLessThanOrEqual(MAX_ACTIVE_FONT_FACES);
   });
 
   it('追い出し後・disposeAll 後・セッション変更後に解決／失敗した load() はリークしない', async () => {
     const fake = createFakeBackend();
     const pool = new FontFacePool({ backend: fake.backend });
 
-    // 追い出し後の遅延解決・遅延失敗
     pool.request(1, 'h1', 1);
     pool.request(2, 'h2', 1);
     pool.remove(1);
@@ -161,7 +231,6 @@ describe('FontFacePool', () => {
     expect(fake.loadedSet.size).toBe(0);
     expect(pool.getActiveCount()).toBe(0);
 
-    // disposeAll 後の遅延解決
     pool.request(3, 'h3', 1);
     pool.request(4, 'h4', 1);
     fake.faces.get(compareFontFamily(1, 3))!.loadDeferred.resolve();
@@ -180,7 +249,6 @@ describe('FontFacePool', () => {
     expect(fake.faces.get(compareFontFamily(1, 4))!.addCount).toBe(0);
     expect(fake.loadedSet.size).toBe(0);
 
-    // セッション連番変更時も既存フェイスが全削除される
     pool.request(5, 'h5', 1);
     fake.faces.get(compareFontFamily(1, 5))!.loadDeferred.resolve();
     await Promise.resolve();
@@ -196,9 +264,9 @@ describe('FontFacePool', () => {
     const fake = createFakeBackend();
     const seenUrls: string[] = [];
     const trackingBackend: FontFaceBackend = {
-      create(family, url) {
+      create(family, url, descriptors) {
         seenUrls.push(url);
-        return fake.backend.create(family, url);
+        return fake.backend.create(family, url, descriptors);
       },
     };
     const pool = new FontFacePool({ backend: trackingBackend });
@@ -211,7 +279,6 @@ describe('FontFacePool', () => {
     expect(compareFontFamily(3, 10)).not.toBe(compareFontFamily(3, 20));
     expect(compareFontFamily(3, 10)).not.toBe(compareFontFamily(4, 10));
 
-    // blob: / data: は拒否され error 状態になる（add されない）
     const blobPool = new FontFacePool({
       backend: trackingBackend,
       urlForHash: (hash) => (hash === 'b' ? 'blob:null/123' : 'data:font/ttf;base64,AAAA'),
@@ -223,7 +290,7 @@ describe('FontFacePool', () => {
     expect(seenUrls).toHaveLength(2);
   });
 
-  it('1 件の読み込み失敗は他カードへ影響せず、40 件枠を消費しない', async () => {
+  it('1 件の読み込み失敗は他カードへ影響せず、retry() で回復できる', async () => {
     const fake = createFakeBackend();
     const pool = new FontFacePool({ backend: fake.backend });
 
@@ -236,14 +303,12 @@ describe('FontFacePool', () => {
     expect(pool.getTrackedCount()).toBe(0);
     expect(pool.getActiveCount()).toBe(0);
 
-    for (let id = 2; id <= 41; id += 1) {
-      pool.request(id, `ok-${id}`, 1);
-      fake.faces.get(compareFontFamily(1, id))!.loadDeferred.resolve();
-    }
+    // 再試行で成功させる
+    pool.retry(1, 'bad', 1);
+    fake.faces.get(compareFontFamily(1, 1))!.loadDeferred.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    expect(pool.getActiveCount()).toBe(40);
-    expect(pool.getState(2).status).toBe('ready');
-    expect(pool.getState(1).status).toBe('error');
+    expect(pool.getState(1).status).toBe('ready');
+    expect(pool.getActiveCount()).toBe(1);
   });
 });

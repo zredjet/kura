@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { Button } from '../../../components/Button/Button';
 import { MediaImage, type MediaSource } from '../../../components/MediaImage/MediaImage';
@@ -8,14 +8,14 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { FolderIcon } from '../../../components/icons/FolderIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { ja } from '../../../i18n/ja';
-import { getItems, isUnitEntry, selectionInfo, unitIdOf } from '../../../ipc/items';
+import { isUnitEntry, selectionInfo, unitIdOf } from '../../../ipc/items';
 import { tagLabel } from '../../../ipc/tags';
 import { formatCount } from '../../../lib/format';
 import { getCached, getCachedUnit } from '../../../stores/itemCache';
 import { useViewStore } from '../../../stores/viewStore';
 import { CreditSection } from '../../credits/CreditSection';
 import { useFontCompareStore } from '../../fontCompare/fontCompareStore';
-import { inspectFontSelection } from '../../fontCompare/fontMetadata';
+import { inspectFontSelection, probeHasTwoFonts } from '../../fontCompare/fontMetadata';
 import { TagChips } from '../../tags/TagChips';
 import { TagField } from '../../tags/TagField';
 import { splitTags } from '../../tags/splitTags';
@@ -55,28 +55,35 @@ export function MultiInspector({ entries }: { entries: number[] }) {
   const trash = useViewStore((s) => s.view.kind === 'trash');
   const data = useLoaded(`multi-${key}`, async () => {
     const ids = await expandEntries(entries);
-    const info = await selectionInfo(ids);
-    const uncached = ids.filter((id) => getCached(id) === undefined);
-    const fetched = new Map<number, string>();
-    if (uncached.length > 0) {
-      try {
-        for (let i = 0; i < uncached.length; i += 200) {
-          const rows = await getItems(uncached.slice(i, i + 200));
-          for (const row of rows) {
-            fetched.set(row.id, row.kind);
-          }
-        }
-      } catch {
-        // 未キャッシュ項目の種別照会に失敗してもインスペクタ本体は継続表示する
-      }
-    }
-    const fontIds = ids.filter((id) => (getCached(id)?.kind ?? fetched.get(id)) === 'font');
-    return { ids, info, fontIds };
+    return { ids, info: await selectionInfo(ids) };
   });
-  const fontIds = useMemo(
-    () => (data ? data.fontIds : inspectFontSelection(entries).cachedFontIds),
-    [data, entries],
+  const syncCanCompare = useMemo(
+    () => !trash && inspectFontSelection(entries).canCompareSelection,
+    [trash, entries],
   );
+  const [probedCompare, setProbedCompare] = useState<{ key: string; value: boolean } | null>(null);
+  useEffect(() => {
+    if (trash || syncCanCompare) {
+      return;
+    }
+    const signal = { cancelled: false };
+    void probeHasTwoFonts(entries, signal)
+      .then((value) => {
+        if (!signal.cancelled) {
+          setProbedCompare({ key, value });
+        }
+      })
+      .catch(() => {
+        if (!signal.cancelled) {
+          setProbedCompare({ key, value: false });
+        }
+      });
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [key, entries, trash, syncCanCompare]);
+  const canCompareFonts =
+    !trash && (syncCanCompare || (probedCompare?.key === key && probedCompare.value));
   const { full, partial } = useMemo(
     () => (data ? splitTags(data.info.tags, data.info.count) : { full: [], partial: [] }),
     [data],
@@ -116,10 +123,10 @@ export function MultiInspector({ entries }: { entries: number[] }) {
           />
         )}
         {data && data.info.rating === null && <p className={styles.sub}>{t.mixed}</p>}
-        {!trash && fontIds.length >= 2 && (
+        {!trash && canCompareFonts && (
           <Button
             size="sm"
-            onClick={() => void useFontCompareStore.getState().openCompare(fontIds)}
+            onClick={() => void useFontCompareStore.getState().openCompare(entries)}
           >
             {ja.fontCompare.entryLabel}
           </Button>

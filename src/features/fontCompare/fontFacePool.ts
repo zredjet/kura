@@ -1,11 +1,15 @@
 /**
  * フォント比較ビュー用の `FontFace` LRU プール（M29-1。NFR-07 / ADR-281）。
  *
- * - 同時に `document.fonts` へ登録（または読み込み中）できる `FontFace` は最大 `MAX_ACTIVE_FONT_FACES`（40 件）。
- * - 上限を超える場合は、非表示（`visible` 外）かつ最も古く使われた `FontFace` を優先的に追い出し、
- *   必ず `document.fonts.delete(face)` を呼んでから新しい書体を登録する。
- * - 追い出し・画面閉鎖・ライブラリ切替の世代トークンを保持し、遅延解決／失敗した `face.load()` は
- *   絶対に `document.fonts` に残さない（リーク防止）。
+ * - `document.fonts` 登録済み件数と未完了の `face.load()` 同時実行数の **合計** を
+ *   厳格に `MAX_ACTIVE_FONT_FACES`（40 件）以内に抑える。
+ * - 上限超過時は非表示（`visible` 外）かつ最古の登録済み `FontFace` を優先的に追い出し、
+ *   `document.fonts.delete(face)` を呼んでから新規ロードを開始する。全枠が未完了 `load()` で
+ *   埋まっている場合は `pending` キューで待機させ、1 件完了・失敗するごとに順次起動する。
+ * - `new FontFace(family, url, { weight: '100 900' })` を指定し、WebKit の二重ボールド／
+ *   疑似ボールドを抑止する（CSS 側でも `font-synthesis: none` を併用）。
+ * - 追い出し・閉鎖・ライブラリ切替の世代トークンで、遅延解決／失敗した古い `load()` は
+ *   絶対に `document.fonts` へ残さない。
  * - URL は `fileUrl(hash)`（`kura://localhost/file/{hash}`）のみを許可し、`blob:` / `data:` を拒否する。
  */
 
@@ -28,7 +32,7 @@ export interface FontFaceHandle {
 }
 
 export interface FontFaceBackend {
-  create(family: string, url: string): FontFaceHandle;
+  create(family: string, url: string, descriptors?: FontFaceDescriptors): FontFaceHandle;
 }
 
 const IDLE_STATE: FontFaceEntryState = Object.freeze({
@@ -36,6 +40,10 @@ const IDLE_STATE: FontFaceEntryState = Object.freeze({
   family: null,
   error: null,
 });
+
+const FONT_FACE_DESCRIPTORS: FontFaceDescriptors = {
+  weight: '100 900',
+};
 
 /** セッション連番とアイテム ID から衝突しない CSS `font-family` 名を生成する。 */
 export function compareFontFamily(sessionSeq: number, itemId: number): string {
@@ -46,11 +54,11 @@ export function compareFontFamily(sessionSeq: number, itemId: number): string {
 
 /** ブラウザ既定の `FontFace` + `document.fonts` バックエンド。 */
 export const browserFontFaceBackend: FontFaceBackend = {
-  create(family, url) {
+  create(family, url, descriptors) {
     if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) {
       throw new Error('FontFace API is unavailable');
     }
-    const face = new FontFace(family, `url("${url}")`);
+    const face = new FontFace(family, `url("${url}")`, descriptors);
     let added = false;
     return {
       async load() {
@@ -88,6 +96,12 @@ interface PoolRecord {
   error: string | null;
 }
 
+interface PendingEntry {
+  itemId: number;
+  hash: string;
+  sessionSeq: number;
+}
+
 type Listener = () => void;
 
 export interface FontFacePoolOptions {
@@ -97,7 +111,7 @@ export interface FontFacePoolOptions {
 }
 
 /**
- * 厳格な上限 40 件の LRU `FontFace` プール。
+ * 厳格な上限 40 件（登録済み＋未完了 `load()` 同時実行数）の LRU `FontFace` プール。
  * JS の `Map` 挿入順を LRU 順（先頭＝最古、末尾＝最新）として利用する。
  */
 export class FontFacePool {
@@ -106,8 +120,10 @@ export class FontFacePool {
   private readonly urlForHash: (hash: string) => string;
   private readonly active = new Map<number, PoolRecord>();
   private readonly failed = new Map<number, PoolRecord>();
+  private readonly pending = new Map<number, PendingEntry>();
   private readonly visible = new Set<number>();
   private readonly listeners = new Set<Listener>();
+  private inflightCount = 0;
   private generation = 0;
   private nextToken = 0;
   private sessionSeq = 0;
@@ -153,6 +169,11 @@ export class FontFacePool {
     return count;
   }
 
+  /** 現在未完了の `face.load()` 同時実行数（追い出し後の遅延完了待ちを含む）。 */
+  getInflightCount(): number {
+    return this.inflightCount;
+  }
+
   /** 追跡中（`loading` + `ready`）の件数。常に `<= maxFaces`。 */
   getTrackedCount(): number {
     return this.active.size;
@@ -165,8 +186,17 @@ export class FontFacePool {
       if (rec) {
         this.touch(rec);
       }
+      const queued = this.pending.get(itemId);
+      if (queued) {
+        this.pending.delete(itemId);
+        this.pending.set(itemId, queued);
+      }
     } else {
       this.visible.delete(itemId);
+      this.pending.delete(itemId);
+      if (this.pending.size > 0) {
+        this.drainPending();
+      }
     }
   }
 
@@ -211,15 +241,159 @@ export class FontFacePool {
       return;
     }
 
-    // 新規登録前に追跡上限（maxFaces）未満へ追い出す
-    this.evictIfNeeded(this.maxFaces - 1, false);
+    if (!this.ensureBudgetForNewLoad()) {
+      this.enqueuePending(itemId, hash, sessionSeq);
+      return;
+    }
 
+    this.startLoad(itemId, hash, sessionSeq, url);
+  }
+
+  /** 読み込み失敗状態の書体を再試行する。 */
+  retry(itemId: number, hash: string, sessionSeq: number = this.sessionSeq): void {
+    this.failed.delete(itemId);
+    this.pending.delete(itemId);
+    this.emit();
+    this.request(itemId, hash, sessionSeq);
+  }
+
+  /** 指定アイテムをプール・`document.fonts` から即座に取り除く。 */
+  remove(itemId: number): void {
+    this.visible.delete(itemId);
+    this.pending.delete(itemId);
+    let changed = this.failed.delete(itemId);
+    const rec = this.active.get(itemId);
+    if (rec) {
+      this.deleteActiveRecord(rec);
+      changed = true;
+    }
+    if (changed) {
+      this.emit();
+    }
+  }
+
+  /** 管理下の全 `FontFace` を同期的に `document.fonts` から削除し、進行中ロードも無効化する。 */
+  disposeAll(): void {
+    this.generation += 1;
+    const hadAny =
+      this.active.size > 0 ||
+      this.failed.size > 0 ||
+      this.pending.size > 0 ||
+      this.visible.size > 0;
+    for (const rec of this.active.values()) {
+      this.safeRemove(rec.handle);
+      rec.added = false;
+    }
+    this.active.clear();
+    this.failed.clear();
+    this.pending.clear();
+    this.visible.clear();
+    if (hadAny) {
+      this.emit();
+    }
+  }
+
+  /** 登録済み＋未完了 `load()` が上限未満になるよう、登録済み LRU のみ追い出して空きを作る。 */
+  private ensureBudgetForNewLoad(): boolean {
+    const budgetUsed = () => this.getActiveCount() + this.inflightCount;
+    while (budgetUsed() >= this.maxFaces || this.active.size >= this.maxFaces) {
+      const victim = this.pickEvictionVictim(true);
+      if (!victim) {
+        return false;
+      }
+      this.deleteActiveRecord(victim);
+    }
+    return true;
+  }
+
+  /** 待機キューの自動起動では非表示の登録済みのみ追い出す（表示中同士の無限スラッシング防止）。 */
+  private ensureBudgetForPendingLoad(): boolean {
+    const budgetUsed = () => this.getActiveCount() + this.inflightCount;
+    while (budgetUsed() >= this.maxFaces || this.active.size >= this.maxFaces) {
+      const victim = this.pickNonVisibleReadyVictim();
+      if (!victim) {
+        return false;
+      }
+      this.deleteActiveRecord(victim);
+    }
+    return true;
+  }
+
+  private enqueuePending(itemId: number, hash: string, sessionSeq: number): void {
+    this.pending.delete(itemId);
+    this.pending.set(itemId, { itemId, hash, sessionSeq });
+    while (this.pending.size > this.maxFaces) {
+      let victimId: number | null = null;
+      for (const id of this.pending.keys()) {
+        if (!this.visible.has(id)) {
+          victimId = id;
+          break;
+        }
+      }
+      if (victimId === null) {
+        victimId = this.pending.keys().next().value ?? null;
+      }
+      if (victimId === null) break;
+      this.pending.delete(victimId);
+    }
+  }
+
+  private drainPending(): void {
+    while (this.pending.size > 0) {
+      if (!this.ensureBudgetForPendingLoad()) {
+        return;
+      }
+      // 可視中を優先し、なければ最新の待機エントリを起動する
+      let nextId: number | null = null;
+      const keys = Array.from(this.pending.keys());
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const id = keys[i];
+        if (id !== undefined && this.visible.has(id)) {
+          nextId = id;
+          break;
+        }
+      }
+      if (nextId === null) {
+        nextId = keys[keys.length - 1] ?? null;
+      }
+      if (nextId === null) {
+        return;
+      }
+      const entry = this.pending.get(nextId);
+      this.pending.delete(nextId);
+      if (!entry || entry.sessionSeq !== this.sessionSeq) {
+        continue;
+      }
+      if (this.active.has(entry.itemId) || this.failed.has(entry.itemId)) {
+        continue;
+      }
+      const url = this.urlForHash(entry.hash);
+      if (!isAllowedFontUrl(url)) {
+        this.failed.set(entry.itemId, {
+          itemId: entry.itemId,
+          hash: entry.hash,
+          family: compareFontFamily(entry.sessionSeq, entry.itemId),
+          token: ++this.nextToken,
+          handle: null,
+          status: 'error',
+          added: false,
+          error: 'Unsupported font URL scheme',
+        });
+        this.emit();
+        continue;
+      }
+      this.startLoad(entry.itemId, entry.hash, entry.sessionSeq, url);
+    }
+  }
+
+  private startLoad(itemId: number, hash: string, sessionSeq: number, url: string): void {
+    this.pending.delete(itemId);
     const family = compareFontFamily(sessionSeq, itemId);
     const token = ++this.nextToken;
     const reqGen = this.generation;
     let handle: FontFaceHandle;
     try {
-      handle = this.backend.create(family, url);
+      handle = this.backend.create(family, url, FONT_FACE_DESCRIPTORS);
     } catch (error: unknown) {
       this.failed.set(itemId, {
         itemId,
@@ -246,12 +420,14 @@ export class FontFacePool {
       error: null,
     };
     this.active.set(itemId, rec);
+    this.inflightCount += 1;
     this.emit();
 
     let loadPromise: Promise<void>;
     try {
       loadPromise = handle.load();
     } catch (error: unknown) {
+      this.inflightCount = Math.max(0, this.inflightCount - 1);
       this.active.delete(itemId);
       this.safeRemove(handle);
       this.failed.set(itemId, {
@@ -262,18 +438,21 @@ export class FontFacePool {
         error: error instanceof Error ? error.message : String(error),
       });
       this.emit();
+      this.drainPending();
       return;
     }
 
     loadPromise.then(
       () => {
+        this.inflightCount = Math.max(0, this.inflightCount - 1);
         const current = this.active.get(itemId);
         if (this.generation !== reqGen || !current || current.token !== token) {
           this.safeRemove(handle);
+          this.drainPending();
           return;
         }
         // document.fonts 登録直前にも必ず上限を厳守する
-        this.evictIfNeeded(this.maxFaces - 1, true, itemId);
+        this.evictReadyToFit(this.maxFaces - 1, itemId);
         try {
           handle.add();
         } catch (error: unknown) {
@@ -287,17 +466,21 @@ export class FontFacePool {
             error: error instanceof Error ? error.message : String(error),
           });
           this.emit();
+          this.drainPending();
           return;
         }
         current.added = true;
         current.status = 'ready';
         this.touch(current);
         this.emit();
+        this.drainPending();
       },
       (error: unknown) => {
+        this.inflightCount = Math.max(0, this.inflightCount - 1);
         const current = this.active.get(itemId);
         this.safeRemove(handle);
         if (this.generation !== reqGen || !current || current.token !== token) {
+          this.drainPending();
           return;
         }
         this.active.delete(itemId);
@@ -309,38 +492,9 @@ export class FontFacePool {
           error: error instanceof Error ? error.message : String(error),
         });
         this.emit();
+        this.drainPending();
       },
     );
-  }
-
-  /** 指定アイテムをプール・`document.fonts` から即座に取り除く。 */
-  remove(itemId: number): void {
-    this.visible.delete(itemId);
-    let changed = this.failed.delete(itemId);
-    const rec = this.active.get(itemId);
-    if (rec) {
-      this.deleteActiveRecord(rec);
-      changed = true;
-    }
-    if (changed) {
-      this.emit();
-    }
-  }
-
-  /** 管理下の全 `FontFace` を同期的に `document.fonts` から削除し、進行中ロードも無効化する。 */
-  disposeAll(): void {
-    this.generation += 1;
-    const hadAny = this.active.size > 0 || this.failed.size > 0 || this.visible.size > 0;
-    for (const rec of this.active.values()) {
-      this.safeRemove(rec.handle);
-      rec.added = false;
-    }
-    this.active.clear();
-    this.failed.clear();
-    this.visible.clear();
-    if (hadAny) {
-      this.emit();
-    }
   }
 
   private touch(rec: PoolRecord): void {
@@ -366,28 +520,41 @@ export class FontFacePool {
     }
   }
 
-  private evictIfNeeded(targetMax: number, readyOnly: boolean, skipItemId?: number): void {
-    const count = () => (readyOnly ? this.getActiveCount() : this.active.size);
-    while (count() > Math.max(0, targetMax)) {
-      let victim: PoolRecord | null = null;
-      // 第 1 優先：非表示かつ最古（LRU）
+  private pickNonVisibleReadyVictim(skipItemId?: number): PoolRecord | null {
+    for (const rec of this.active.values()) {
+      if (rec.itemId === skipItemId || !rec.added) continue;
+      if (!this.visible.has(rec.itemId)) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  private pickEvictionVictim(readyOnly: boolean, skipItemId?: number): PoolRecord | null {
+    // 第 1 優先：非表示かつ最古（LRU）
+    if (readyOnly) {
+      const nonVisible = this.pickNonVisibleReadyVictim(skipItemId);
+      if (nonVisible) return nonVisible;
+    } else {
       for (const rec of this.active.values()) {
         if (rec.itemId === skipItemId) continue;
-        if (readyOnly && !rec.added) continue;
         if (!this.visible.has(rec.itemId)) {
-          victim = rec;
-          break;
+          return rec;
         }
       }
-      // 第 2 優先：全て表示中なら最古（LRU）を強制追い出しして上限を死守
-      if (!victim) {
-        for (const rec of this.active.values()) {
-          if (rec.itemId === skipItemId) continue;
-          if (readyOnly && !rec.added) continue;
-          victim = rec;
-          break;
-        }
-      }
+    }
+    // 第 2 優先：全て表示中なら最古（LRU）を強制追い出しして上限を死守
+    for (const rec of this.active.values()) {
+      if (rec.itemId === skipItemId) continue;
+      if (readyOnly && !rec.added) continue;
+      return rec;
+    }
+    return null;
+  }
+
+  private evictReadyToFit(targetMax: number, skipItemId?: number): void {
+    while (this.getActiveCount() > Math.max(0, targetMax)) {
+      const victim = this.pickEvictionVictim(true, skipItemId);
       if (!victim) {
         break;
       }

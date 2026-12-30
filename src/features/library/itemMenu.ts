@@ -84,7 +84,7 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
       onSelect: () => state.openUnit(unitIdOf(only)),
     });
   }
-  if (entries.length >= 2 && inspectFontSelection(entries).canCompareSelection) {
+  if (inspectFontSelection(entries).canCompareSelection) {
     out.push({
       label: ja.fontCompare.entryLabel,
       onSelect: () => void useFontCompareStore.getState().openCompare(entries),

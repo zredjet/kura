@@ -6,9 +6,12 @@ import { canEdit } from '../editor/editorKinds';
 import { quickLookSeekTarget } from '../library/quickLookMedia';
 import { useTriageStore } from './triageStore';
 
-/** 上位ダイアログ・メニュー・エディタがトリアージの上に開いているか。 */
+/** 上位ダイアログ・メニュー・エディタ・フォント比較がトリアージの上に開いているか。 */
 function isOverlaidByModal(): boolean {
-  return document.querySelector('[data-sheet], [role="menu"], [data-editor]') !== null;
+  return (
+    document.querySelector('[data-sheet], [role="menu"], [data-editor], [data-font-compare]') !==
+    null
+  );
 }
 
 /**

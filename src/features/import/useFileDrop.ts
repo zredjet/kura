@@ -25,7 +25,12 @@ export type DropPayload =
   | { type: 'drop'; paths: string[] }
   | { type: 'leave' };
 
-/** ドラッグ＆ドロップのイベントを取り込みの状態に反映する。シートを開いている間と、Kura から出したドラッグは受け付けない。 */
+/** ドラッグ＆ドロップ・⌘O 取り込みを遮断すべきオーバーレイが開いているか。 */
+function isImportBlocked(): boolean {
+  return typeof document !== 'undefined' && document.querySelector('[data-font-compare]') !== null;
+}
+
+/** ドラッグ＆ドロップのイベントを取り込みの状態に反映する。シート・フォント比較を開いている間と、Kura から出したドラッグは受け付けない。 */
 export function handleDragDrop(payload: DropPayload): void {
   const store = useImportStore.getState();
   // Kura から出したドラッグ（一時置き場のファイル）が戻ってきたら取り込まない（M15 段 5）
@@ -35,7 +40,7 @@ export function handleDragDrop(payload: DropPayload): void {
     }
     return;
   }
-  if (store.phase !== 'idle') {
+  if (store.phase !== 'idle' || isImportBlocked()) {
     if (store.dragging) {
       store.setDragging(false);
     }
@@ -89,10 +94,13 @@ export function useFileDrop(): void {
 
 /** ファイルを選んで取り込みシートを開く（⌘O・取り込みボタン）。 */
 export async function pickAndImport(): Promise<void> {
-  if (useImportStore.getState().phase !== 'idle') {
+  if (useImportStore.getState().phase !== 'idle' || isImportBlocked()) {
     return;
   }
   const paths = await pickImportFiles(ja.import.pickTitle, ja.import.pickFilter);
+  if (isImportBlocked()) {
+    return;
+  }
   await useImportStore.getState().begin(paths);
 }
 
@@ -100,7 +108,14 @@ export async function pickAndImport(): Promise<void> {
 export function useImportShortcut(): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'o') {
+      if (
+        !isImportBlocked() &&
+        e.metaKey &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        e.key.toLowerCase() === 'o'
+      ) {
         e.preventDefault();
         pickAndImport().catch((error: unknown) =>
           console.warn('ファイルを選べませんでした', error),

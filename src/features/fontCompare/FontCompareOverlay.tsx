@@ -1,3 +1,4 @@
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { Button } from '../../components/Button/Button';
@@ -6,6 +7,7 @@ import { SearchIcon } from '../../components/icons/SearchIcon';
 import { ja } from '../../i18n/ja';
 import { formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
+import { isReplayed } from '../../lib/keys';
 import { getCached, useItemCacheVersion } from '../../stores/itemCache';
 import { FontCompareCard } from './FontCompareCard';
 import {
@@ -27,11 +29,34 @@ const FEATURE_KEYS: readonly (keyof FontFeatures)[] = ['liga', 'tnum', 'palt'];
 
 const SORT_KEYS: readonly FontCompareSort[] = ['selected', 'name', 'rating', 'size'];
 
+const ROW_GAP_PX = 12;
+const FALLBACK_VISIBLE_ITEMS = 20;
+
+const IDLE_FACE_STATE = Object.freeze({
+  status: 'idle' as const,
+  family: null,
+  error: null,
+});
+
+function collectTabStops(root: HTMLElement): {
+  inside: HTMLElement[];
+  noticeButtons: HTMLElement[];
+  all: HTMLElement[];
+} {
+  const inside = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+  const noticeButtons = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-notice] button:not(:disabled)'),
+  );
+  return { inside, noticeButtons, all: [...inside, ...noticeButtons] };
+}
+
 /**
  * フォント比較ビュー（M29-1）。
  * - `data-font-compare="true"` / `z-index: 17`（Theater 15 / Editor 16 の上、Dialog 20 / Notice 30 / Menu 40 の下）。
- * - `FontFace` は `fontFacePool` で最大 40 件 LRU 仮想化し、閉鎖・切替・アンマウント時に全件解放する。
- * - `Escape` は上位シート・メニュー・ポップオーバー表示中は奪わず、`Tab` / `Shift+Tab` は内側で循環させる。
+ * - `@tanstack/react-virtual` でカード行（1 列／2 列）を仮想スクロール化し、可視行＋小さなオーバースキャンのみ
+ *   DOM マウント・`getItemDetail` 取得・`FontFacePool` ロードを行う。
+ * - `Escape` は検索欄クリア・入力欄 blur・上位オーバーレイ譲渡を正しく扱い、
+ *   `Tab` / `Shift+Tab` は `[data-notice]` の「元に戻す」ボタンも含めて循環させる。
  */
 export function FontCompareOverlay() {
   const open = useFontCompareStore((s) => s.open);
@@ -57,6 +82,7 @@ export function FontCompareOverlay() {
 
   const closeCompare = useFontCompareStore((s) => s.closeCompare);
   const removeItem = useFontCompareStore((s) => s.removeItem);
+  const requestDetails = useFontCompareStore((s) => s.requestDetails);
   const setSampleText = useFontCompareStore((s) => s.setSampleText);
   const applyPreset = useFontCompareStore((s) => s.applyPreset);
   const setFontSize = useFontCompareStore((s) => s.setFontSize);
@@ -82,8 +108,7 @@ export function FontCompareOverlay() {
   const scrollRef = useRef<HTMLElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
-  const cardElementsRef = useRef(new Map<number, HTMLElement>());
-  const observerRef = useRef<IntersectionObserver | null>(null);
+  const prevVisibleSetRef = useRef(new Set<number>());
 
   // 開いた時点のフォーカス元を記憶し、閉じたら返す（TriageOverlay / Dialog と同じ流儀）
   useEffect(() => {
@@ -115,28 +140,47 @@ export function FontCompareOverlay() {
     };
   }, []);
 
-  // キーボード制御：フォーカストラップ＋Escape（上位ダイアログ・メニュー・ポップオーバー優先）
+  // キーボード制御：フォーカストラップ（通知 Undo 含む）＋入力保護付き Escape
   useEffect(() => {
     if (!open) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isReplayed(e) || isImeKey(e)) {
+        return;
+      }
       const overlaid =
-        document.querySelector('[data-sheet], [role="menu"], [data-popover]') !== null;
+        document.querySelector(
+          '[data-sheet], [role="menu"], [data-popover], [data-editor], [data-triage]',
+        ) !== null;
       if (overlaid) {
         return;
       }
       if (e.key === 'Tab') {
         const root = rootRef.current;
         if (root) {
-          const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
-          const first = items[0];
-          const last = items[items.length - 1];
+          const { inside, noticeButtons, all } = collectTabStops(root);
+          const first = all[0];
+          const last = all[all.length - 1];
+          const lastInside = inside[inside.length - 1];
+          const firstNotice = noticeButtons[0];
           if (first && last) {
             const active = document.activeElement;
-            if (!root.contains(active)) {
+            const insideAny = active instanceof Node && all.includes(active as HTMLElement);
+            if (!insideAny && !root.contains(active)) {
               e.preventDefault();
               (e.shiftKey ? last : first).focus();
+              return;
+            }
+            // オーバーレイ末尾 ⇔ 可視トースト「元に戻す」を確実に橋渡しする
+            if (!e.shiftKey && firstNotice && active === lastInside) {
+              e.preventDefault();
+              firstNotice.focus();
+              return;
+            }
+            if (e.shiftKey && firstNotice && lastInside && active === firstNotice) {
+              e.preventDefault();
+              lastInside.focus();
               return;
             }
             if (e.shiftKey && (active === first || active === root)) {
@@ -153,7 +197,30 @@ export function FontCompareOverlay() {
         }
         return;
       }
-      if (e.key === 'Escape' && !isImeKey(e)) {
+      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target;
+        if (target instanceof HTMLInputElement && target.type === 'search') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (useFontCompareStore.getState().filterQuery !== '') {
+            useFontCompareStore.getState().setFilterQuery('');
+          } else {
+            target.blur();
+            rootRef.current?.focus({ preventScroll: true });
+          }
+          return;
+        }
+        if (
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          target instanceof HTMLInputElement
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          target.blur();
+          rootRef.current?.focus({ preventScroll: true });
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         closeCompare();
@@ -163,35 +230,33 @@ export function FontCompareOverlay() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, closeCompare]);
 
-  const hashByIdRef = useRef(new Map<number, string>());
-  const sessionSeqRef = useRef(sessionSeq);
-  useEffect(() => {
-    sessionSeqRef.current = sessionSeq;
-  }, [sessionSeq]);
-
+  // 絞り込み・並び替えはサマリ情報ベースで O(N) 処理する（未取得 details の JSON パースを全件へ広げない）
   const displayedIds = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
     const orderIndex = new Map<number, number>();
     itemIds.forEach((id, idx) => orderIndex.set(id, idx));
 
-    const filtered = itemIds.filter((id) => {
-      if (!q) return true;
-      const detail = details[id];
-      const item = detail?.item ?? summaries[id] ?? getCached(id);
-      if (!item) return false;
-      const meta = parseFontMetadata(detail?.codecInfo ?? null, item.ext);
-      const haystack = [
-        item.title,
-        item.ext,
-        meta.family ?? '',
-        meta.style ?? '',
-        meta.fullName ?? '',
-        meta.postscriptName ?? '',
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
-    });
+    const filtered = !q
+      ? itemIds
+      : itemIds.filter((id) => {
+          const detail = details[id];
+          const item = detail?.item ?? summaries[id] ?? getCached(id);
+          if (!item) return false;
+          if (item.title.toLowerCase().includes(q) || item.ext.toLowerCase().includes(q)) {
+            return true;
+          }
+          if (!detail) return false;
+          const meta = parseFontMetadata(detail.codecInfo, item.ext);
+          const haystack = [
+            meta.family ?? '',
+            meta.style ?? '',
+            meta.fullName ?? '',
+            meta.postscriptName ?? '',
+          ]
+            .join(' ')
+            .toLowerCase();
+          return haystack.includes(q);
+        });
 
     if (sortBy === 'selected') {
       return filtered;
@@ -199,8 +264,8 @@ export function FontCompareOverlay() {
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
-      const ia = details[a]?.item ?? summaries[a] ?? getCached(a);
-      const ib = details[b]?.item ?? summaries[b] ?? getCached(b);
+      const ia = summaries[a] ?? details[a]?.item ?? getCached(a);
+      const ib = summaries[b] ?? details[b]?.item ?? getCached(b);
       if (sortBy === 'name') {
         const cmp = (ia?.title ?? '').localeCompare(ib?.title ?? '', 'ja');
         return cmp !== 0 ? cmp : (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0);
@@ -215,86 +280,104 @@ export function FontCompareOverlay() {
     return sorted;
   }, [itemIds, summaries, details, filterQuery, sortBy]);
 
+  const rowCount = Math.ceil(displayedIds.length / columns);
+  const estimateRowHeight = Math.max(180, Math.round(fontSize * lineHeight * 2 + 120)) + ROW_GAP_PX;
+
+  // React Compiler は使っていないので、メモ化できない API の警告は当てはまらない
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => estimateRowHeight,
+    overscan: 2,
+  });
+
   useEffect(() => {
-    const next = new Map<number, string>();
-    for (const id of itemIds) {
-      const hash = details[id]?.item.hash ?? summaries[id]?.hash ?? getCached(id)?.hash;
-      if (hash) {
-        next.set(id, hash);
+    virtualizer.measure();
+  }, [columns, fontSize, lineHeight, displayedIds.length, virtualizer]);
+
+  const virtualRows = virtualizer.getVirtualItems();
+
+  // jsdom などスクロールコンテナの高さが 0 で virtualRows が空になる環境では先頭ウィンドウのみ描画する
+  const renderedRowIndices = useMemo(() => {
+    if (virtualRows.length > 0) {
+      return virtualRows.map((vr) => ({
+        index: vr.index,
+        start: vr.start,
+        virtual: true,
+      }));
+    }
+    const fallbackRows = Math.min(rowCount, Math.ceil(FALLBACK_VISIBLE_ITEMS / columns));
+    return Array.from({ length: fallbackRows }, (_, index) => ({
+      index,
+      start: index * estimateRowHeight,
+      virtual: false,
+    }));
+  }, [virtualRows, rowCount, columns, estimateRowHeight]);
+
+  const visibleItemIds = useMemo(() => {
+    const out: number[] = [];
+    for (const row of renderedRowIndices) {
+      const base = row.index * columns;
+      for (let col = 0; col < columns; col += 1) {
+        const id = displayedIds[base + col];
+        if (id !== undefined) {
+          out.push(id);
+        }
       }
     }
-    hashByIdRef.current = next;
-  }, [itemIds, summaries, details]);
+    return out;
+  }, [renderedRowIndices, columns, displayedIds]);
 
-  // IntersectionObserver で可視範囲付近のフォントだけロード（非対応環境は先頭 40 件へフォールバック）
+  // 可視範囲のみ ItemDetail を遅延取得し、FontFacePool の可視集合とロード要求を同期する
   useEffect(() => {
     if (!open || phase !== 'ready') {
-      observerRef.current?.disconnect();
-      observerRef.current = null;
+      for (const prevId of prevVisibleSetRef.current) {
+        fontFacePool.setVisible(prevId, false);
+      }
+      prevVisibleSetRef.current.clear();
       return;
     }
 
-    if (typeof IntersectionObserver === 'undefined') {
-      const windowIds = displayedIds.slice(0, MAX_ACTIVE_FONT_FACES);
-      const windowSet = new Set(windowIds);
-      for (const id of itemIds) {
-        fontFacePool.setVisible(id, windowSet.has(id));
+    const nextVisibleSet = new Set(visibleItemIds);
+    for (const prevId of prevVisibleSetRef.current) {
+      if (!nextVisibleSet.has(prevId)) {
+        fontFacePool.setVisible(prevId, false);
       }
-      for (const id of windowIds) {
-        const hash = hashByIdRef.current.get(id);
-        if (hash) {
-          fontFacePool.request(id, hash, sessionSeqRef.current);
-        }
+    }
+    for (const id of visibleItemIds) {
+      fontFacePool.setVisible(id, true);
+      const hash = summaries[id]?.hash ?? details[id]?.item.hash ?? getCached(id)?.hash;
+      if (hash) {
+        fontFacePool.request(id, hash, sessionSeq);
       }
-      return;
     }
+    prevVisibleSetRef.current = nextVisibleSet;
+    requestDetails(visibleItemIds);
+  }, [open, phase, visibleItemIds, summaries, details, sessionSeq, requestDetails]);
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const raw = (entry.target as HTMLElement).dataset.fontCard;
-          const id = raw ? Number(raw) : Number.NaN;
-          if (!Number.isFinite(id)) continue;
-          fontFacePool.setVisible(id, entry.isIntersecting);
-          if (entry.isIntersecting) {
-            const hash = hashByIdRef.current.get(id);
-            if (hash) {
-              fontFacePool.request(id, hash, sessionSeqRef.current);
-            }
-          }
-        }
-      },
-      {
-        root: scrollRef.current,
-        rootMargin: '200px 0px',
-        threshold: 0.01,
-      },
-    );
-    observerRef.current = observer;
+  const handleRate = useCallback(
+    (targetId: number, next: number) => {
+      void rateItem(targetId, next);
+    },
+    [rateItem],
+  );
 
-    for (const el of cardElementsRef.current.values()) {
-      observer.observe(el);
-    }
+  const handleRemove = useCallback(
+    (targetId: number) => {
+      removeItem(targetId);
+    },
+    [removeItem],
+  );
 
-    return () => {
-      observer.disconnect();
-      if (observerRef.current === observer) {
-        observerRef.current = null;
-      }
-    };
-  }, [open, phase, displayedIds, itemIds]);
-
-  const observeCard = useCallback((itemId: number, el: HTMLElement | null) => {
-    const prev = cardElementsRef.current.get(itemId);
-    if (prev && observerRef.current) {
-      observerRef.current.unobserve(prev);
-    }
-    if (el) {
-      cardElementsRef.current.set(itemId, el);
-      observerRef.current?.observe(el);
-    } else {
-      cardElementsRef.current.delete(itemId);
-      fontFacePool.setVisible(itemId, false);
+  const handleRetry = useCallback((targetId: number) => {
+    const state = useFontCompareStore.getState();
+    const hash =
+      state.summaries[targetId]?.hash ??
+      state.details[targetId]?.item.hash ??
+      getCached(targetId)?.hash;
+    if (hash) {
+      fontFacePool.retry(targetId, hash, state.sessionSeq);
     }
   }, []);
 
@@ -307,6 +390,9 @@ export function FontCompareOverlay() {
     filterQuery.trim() !== ''
       ? t.countFiltered(formatCount(displayedIds.length), formatCount(itemIds.length))
       : t.count(formatCount(itemIds.length));
+
+  const useAbsoluteVirtual = virtualRows.length > 0;
+  const totalHeight = virtualizer.getTotalSize();
 
   return (
     <div
@@ -546,27 +632,54 @@ export function FontCompareOverlay() {
         )}
 
         {phase === 'ready' && displayedIds.length > 0 && (
-          <div className={columns === 2 ? styles.gridTwo : styles.gridOne}>
-            {displayedIds.map((id) => (
-              <FontCompareCard
-                key={id}
-                itemId={id}
-                summary={summaries[id] ?? getCached(id)}
-                detail={details[id]}
-                faceState={faceSnapshot[id] ?? { status: 'idle', family: null, error: null }}
-                sampleText={sampleText}
-                fontSize={fontSize}
-                fontWeight={fontWeight}
-                lineHeight={lineHeight}
-                letterSpacing={letterSpacing}
-                features={features}
-                cardSurface={cardSurface}
-                ratingBusy={Boolean(ratingBusy[id])}
-                onRate={(targetId, next) => void rateItem(targetId, next)}
-                onRemove={removeItem}
-                observeCard={observeCard}
-              />
-            ))}
+          <div
+            className={useAbsoluteVirtual ? styles.virtualCanvas : styles.gridOne}
+            style={useAbsoluteVirtual ? { height: `${totalHeight}px` } : undefined}
+          >
+            {renderedRowIndices.map((row) => {
+              const base = row.index * columns;
+              const rowIds: number[] = [];
+              for (let col = 0; col < columns; col += 1) {
+                const id = displayedIds[base + col];
+                if (id !== undefined) {
+                  rowIds.push(id);
+                }
+              }
+              return (
+                <div
+                  key={row.index}
+                  data-index={row.index}
+                  ref={useAbsoluteVirtual ? virtualizer.measureElement : undefined}
+                  className={useAbsoluteVirtual ? styles.virtualRow : undefined}
+                  style={
+                    useAbsoluteVirtual ? { transform: `translateY(${row.start}px)` } : undefined
+                  }
+                >
+                  <div className={columns === 2 ? styles.gridTwo : styles.gridOne}>
+                    {rowIds.map((id) => (
+                      <FontCompareCard
+                        key={id}
+                        itemId={id}
+                        summary={summaries[id] ?? getCached(id)}
+                        detail={details[id]}
+                        faceState={faceSnapshot[id] ?? IDLE_FACE_STATE}
+                        sampleText={sampleText}
+                        fontSize={fontSize}
+                        fontWeight={fontWeight}
+                        lineHeight={lineHeight}
+                        letterSpacing={letterSpacing}
+                        features={features}
+                        cardSurface={cardSurface}
+                        ratingBusy={Boolean(ratingBusy[id])}
+                        onRate={handleRate}
+                        onRemove={handleRemove}
+                        onRetry={handleRetry}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </main>

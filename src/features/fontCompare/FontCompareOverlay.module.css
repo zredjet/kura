@@ -279,6 +279,19 @@
   padding: var(--space-4) var(--space-4) calc(var(--space-6) * 4);
 }
 
+.virtualCanvas {
+  position: relative;
+  width: 100%;
+}
+
+.virtualRow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  padding-bottom: var(--space-3);
+}
+
 .gridOne {
   display: flex;
   flex-direction: column;
@@ -416,6 +429,8 @@
 .previewText {
   white-space: pre-wrap;
   word-break: break-word;
+  font-synthesis: none;
+  font-synthesis-weight: none;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -429,6 +444,28 @@
   font-size: var(--text-sm);
   color: inherit;
   opacity: 0.72;
+}
+
+.errorRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.retryButton {
+  height: 28px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  border: 1px solid var(--stroke-3);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.retryButton:hover {
+  background: var(--fill-3);
 }
 
 .previewState[data-error='true'] {
@@ -485,6 +522,7 @@
 .presetButton:focus-visible,
 .featureToggle:focus-visible,
 .removeButton:focus-visible,
+.retryButton:focus-visible,
 .closeButton:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);

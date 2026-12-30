@@ -829,14 +829,17 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
     expect(applyPixelArtToSelection).toHaveBeenCalledWith('yes');
   });
 
-  it('フォント比較ビュー表示中は背景選択へのピクセルアート切替を抑止する（M29-1）', () => {
+  it('フォント比較ビュー表示中は背景選択へのピクセルアート切替・折りたたみ切替・新規プレイリストを抑止する（M29-1）', () => {
     vi.mocked(applyPixelArtToSelection).mockClear();
+    const beforeCollapse = useViewStore.getState().collapseUnits;
     const compare = document.createElement('div');
     compare.setAttribute('data-font-compare', 'true');
     document.body.append(compare);
     try {
       runMenuAction({ kind: 'pixelArt', choice: 'yes' });
+      runMenuAction({ kind: 'command', id: 'collapseUnits' });
       expect(applyPixelArtToSelection).not.toHaveBeenCalled();
+      expect(useViewStore.getState().collapseUnits).toBe(beforeCollapse);
     } finally {
       compare.remove();
     }

@@ -8,7 +8,7 @@ export function Notice() {
   const serial = useNoticeStore((s) => s.serial);
   const clear = useNoticeStore((s) => s.clear);
   return (
-    <div className={styles.region} role="status" aria-live="polite">
+    <div className={styles.region} role="status" aria-live="polite" data-notice="true">
       {message && (
         <p key={serial} className={styles.notice}>
           {message}

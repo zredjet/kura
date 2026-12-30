@@ -1,9 +1,12 @@
 /**
  * フォント比較ビュー（M29-1）のストア。
- * - 開始時にユニット展開・フォント種別フィルタ・ゴミ箱除外を安全に行う。
- * - `ItemDetail` は同時実行数上限付きで遅延取得し、`openSeq` / `sessionSeq` で古い応答を破棄する。
- * - 評価更新は `sessionId` を明示して書き込み、ADR-117 の単発トースト「元に戻す」（現行値照合付き）を提供する。
- * - 閉じる／ライブラリ切替時には `fontFacePool.disposeAll()` を同期的に呼んで `document.fonts` を全解放する。
+ * - 選択比較（`openCompare`）はユニット展開・フォント種別フィルタを行い、
+ *   現在ビュー全体比較（`openCompareCurrentView`）は現在の検索条件を維持した `collapseUnits: false`
+ *   クエリでフィルタ外メンバーの混入を防ぐ。
+ * - `ItemDetail` は可視範囲分だけ `requestDetails` で遅延取得し、同時実行数上限とバッチ反映で O(visible) に抑える。
+ * - 評価更新・Undo は項目別ロックトークンで直列化し、`ratingVersions` で遅延 `getItemDetail` による
+ *   古い評価の上書きを防止する。同一ライブラリ内（`sessionSeq` 一致）なら閉じて再オープン後でも状態を同期する。
+ * - Triage との相互排他・`requestCloseEditor()` 前後の `status === 'open'` 検証・`onLibraryReset` 全解放を備える。
  */
 
 import { create } from 'zustand';
@@ -14,6 +17,7 @@ import {
   getItems,
   type ItemDetailDto,
   type ItemSummaryDto,
+  queryIds,
   updateItems,
 } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
@@ -26,6 +30,7 @@ import { useViewStore } from '../../stores/viewStore';
 import { requestCloseEditor } from '../editor/editorSave';
 import { useEditorStore } from '../editor/editorStore';
 import { expandEntries } from '../library/actions';
+import { joinClauses } from '../search/clauses';
 import { FontFacePool } from './fontFacePool';
 import type { FontFeatures } from './fontMetadata';
 
@@ -53,8 +58,37 @@ export const DEFAULT_FONT_FEATURES: FontFeatures = {
 /** 共有 `FontFace` プール（閉じるとき・ライブラリ切替時に全解放する）。 */
 export const fontFacePool = new FontFacePool();
 
+let closeTriageCallback: (() => void) | null = null;
+
+/** 循環依存を避けつつ Triage オーバーレイを閉じるコールバックを登録する。 */
+export function registerTriageCloser(closer: () => void): void {
+  closeTriageCallback = closer;
+}
+
 let nextUndoToken = 0;
 let activeUndoToken: number | null = null;
+let nextBusyToken = 0;
+const itemBusyTokens = new Map<number, number>();
+const ratingVersions = new Map<number, number>();
+
+// 可視範囲のみ遅延取得するためのバッチ管理（ストア外に置き毎件 O(N) コピーを避ける）
+const requestedDetailIds = new Set<number>();
+const detailQueue: number[] = [];
+let activeDetailWorkers = 0;
+let pendingDetailFlush: Array<{ id: number; detail: ItemDetailDto }> = [];
+let pendingDetailErrorFlush: Array<{ id: number; error: string }> = [];
+let pendingDetailTrashedIds: number[] = [];
+let flushScheduled = false;
+let detailContext: { openSeq: number; sessionSeq: number } = { openSeq: 0, sessionSeq: 0 };
+
+function resetDetailScheduler(): void {
+  requestedDetailIds.clear();
+  detailQueue.length = 0;
+  pendingDetailFlush = [];
+  pendingDetailErrorFlush = [];
+  pendingDetailTrashedIds = [];
+  flushScheduled = false;
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -64,6 +98,11 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function canOpenInCurrentLibrary(): boolean {
+  const lib = useLibraryStore.getState();
+  return lib.status === 'open' && !lib.switching;
+}
+
 export interface FontCompareState {
   open: boolean;
   phase: FontComparePhase;
@@ -71,7 +110,6 @@ export interface FontCompareState {
   itemIds: number[];
   summaries: Record<number, ItemSummaryDto>;
   details: Record<number, ItemDetailDto>;
-  detailLoading: Record<number, boolean>;
   detailErrors: Record<number, string>;
   ratingBusy: Record<number, boolean>;
 
@@ -93,6 +131,8 @@ export interface FontCompareState {
   sessionId: number | null;
 
   openCompare: (entries: readonly number[]) => Promise<void>;
+  openCompareCurrentView: () => Promise<void>;
+  requestDetails: (ids: readonly number[]) => void;
   closeCompare: () => void;
   resetForLibrary: () => void;
   removeItem: (itemId: number) => void;
@@ -131,7 +171,6 @@ const INITIAL_SESSION = {
   itemIds: [] as number[],
   summaries: {} as Record<number, ItemSummaryDto>,
   details: {} as Record<number, ItemDetailDto>,
-  detailLoading: {} as Record<number, boolean>,
   detailErrors: {} as Record<number, string>,
   ratingBusy: {} as Record<number, boolean>,
   dirty: false,
@@ -154,6 +193,45 @@ function isActive(
   );
 }
 
+function acquireItemLock(
+  itemId: number,
+  set: (
+    partial: Partial<FontCompareState> | ((s: FontCompareState) => Partial<FontCompareState>),
+  ) => void,
+  shouldSetUiBusy: boolean,
+): number | null {
+  if (itemBusyTokens.has(itemId)) {
+    return null;
+  }
+  const token = ++nextBusyToken;
+  itemBusyTokens.set(itemId, token);
+  if (shouldSetUiBusy) {
+    set((s) => ({ ratingBusy: { ...s.ratingBusy, [itemId]: true } }));
+  }
+  return token;
+}
+
+function releaseItemLock(
+  itemId: number,
+  token: number,
+  set: (
+    partial: Partial<FontCompareState> | ((s: FontCompareState) => Partial<FontCompareState>),
+  ) => void,
+): void {
+  if (itemBusyTokens.get(itemId) !== token) {
+    return;
+  }
+  itemBusyTokens.delete(itemId);
+  set((s) => {
+    if (!s.ratingBusy[itemId]) {
+      return s;
+    }
+    const nextBusy = { ...s.ratingBusy };
+    delete nextBusy[itemId];
+    return { ratingBusy: nextBusy };
+  });
+}
+
 function syncAfterRating(itemId: number, closedAfterWrite: boolean): void {
   invalidateItems([itemId]);
   invalidateUnits();
@@ -166,21 +244,60 @@ function syncAfterRating(itemId: number, closedAfterWrite: boolean): void {
   }
 }
 
+/** 同一ライブラリ内の比較ビュー（閉じて再オープン後も含む）に評価結果を反映し `dirty` を立てる。 */
+function applyCommittedRating(
+  get: () => FontCompareState,
+  set: (
+    partial: Partial<FontCompareState> | ((s: FontCompareState) => Partial<FontCompareState>),
+  ) => void,
+  sessionSeq: number,
+  itemId: number,
+  rating: number,
+): void {
+  const s = get();
+  if (!s.open || s.sessionSeq !== sessionSeq) {
+    return;
+  }
+  set((cur) => {
+    if (!cur.open || cur.sessionSeq !== sessionSeq) {
+      return cur;
+    }
+    const curDetail = cur.details[itemId];
+    const curSummary = cur.summaries[itemId];
+    return {
+      dirty: true,
+      summaries: curSummary
+        ? { ...cur.summaries, [itemId]: { ...curSummary, rating } }
+        : cur.summaries,
+      details: curDetail
+        ? {
+            ...cur.details,
+            [itemId]: { ...curDetail, item: { ...curDetail.item, rating } },
+          }
+        : cur.details,
+    };
+  });
+}
+
 /** 展開済み ID 列から `kind === 'font'` のアイテムだけを元順序・重複なしで取り出す。 */
-async function resolveFontItems(
-  entries: readonly number[],
+async function resolveFontItemsFromIds(
+  ids: readonly number[],
   get: () => FontCompareState,
   openSeq: number,
   sessionSeq: number,
 ): Promise<{ fontIds: number[]; summaries: Record<number, ItemSummaryDto> } | null> {
-  const expanded = await expandEntries(entries);
-  if (!isActive(get, openSeq, sessionSeq)) {
-    return null;
+  const uniqueIds: number[] = [];
+  const seen = new Set<number>();
+  for (const id of ids) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
   }
 
   const summaryMap = new Map<number, ItemSummaryDto>();
   const uncached: number[] = [];
-  for (const id of expanded) {
+  for (const id of uniqueIds) {
     const cached = getCached(id);
     if (cached) {
       summaryMap.set(id, cached);
@@ -202,7 +319,7 @@ async function resolveFontItems(
 
   const fontIds: number[] = [];
   const summaries: Record<number, ItemSummaryDto> = {};
-  for (const id of expanded) {
+  for (const id of uniqueIds) {
     const item = summaryMap.get(id);
     if (item && item.kind === 'font') {
       fontIds.push(id);
@@ -212,88 +329,162 @@ async function resolveFontItems(
   return { fontIds, summaries };
 }
 
-/** 比較対象の詳細情報を同時実行数上限付きで段階的に読み込む（ゴミ箱入りは除外）。 */
-async function loadDetailsBatched(
-  ids: readonly number[],
+function scheduleDetailFlush(
   get: () => FontCompareState,
   set: (
     partial: Partial<FontCompareState> | ((s: FontCompareState) => Partial<FontCompareState>),
   ) => void,
   openSeq: number,
   sessionSeq: number,
-): Promise<void> {
-  const queue = [...ids];
-  const workerCount = Math.min(DETAIL_CONCURRENCY, queue.length);
+): void {
+  if (flushScheduled) {
+    return;
+  }
+  flushScheduled = true;
+  queueMicrotask(() => {
+    flushScheduled = false;
+    if (!isActive(get, openSeq, sessionSeq)) {
+      pendingDetailFlush = [];
+      pendingDetailErrorFlush = [];
+      pendingDetailTrashedIds = [];
+      return;
+    }
+    const readyBatch = pendingDetailFlush;
+    const errorBatch = pendingDetailErrorFlush;
+    const trashedBatch = pendingDetailTrashedIds;
+    pendingDetailFlush = [];
+    pendingDetailErrorFlush = [];
+    pendingDetailTrashedIds = [];
 
-  const worker = async () => {
-    while (queue.length > 0) {
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      const id = queue.shift();
-      if (id === undefined) {
-        return;
-      }
-      if (!get().itemIds.includes(id)) {
-        continue;
-      }
-      set((s) => ({
-        detailLoading: { ...s.detailLoading, [id]: true },
-      }));
-      try {
-        const detail = await getItemDetail(id);
-        if (!isActive(get, openSeq, sessionSeq)) {
-          return;
+    if (readyBatch.length === 0 && errorBatch.length === 0 && trashedBatch.length === 0) {
+      return;
+    }
+
+    set((s) => {
+      let nextIds = s.itemIds;
+      let nextSummaries = s.summaries;
+      let nextDetails = s.details;
+      let nextErrors = s.detailErrors;
+
+      if (trashedBatch.length > 0) {
+        const trashedSet = new Set(trashedBatch);
+        nextIds = s.itemIds.filter((id) => !trashedSet.has(id));
+        nextSummaries = { ...s.summaries };
+        for (const id of trashedBatch) {
+          delete nextSummaries[id];
+          fontFacePool.remove(id);
         }
-        if (!get().itemIds.includes(id)) {
-          continue;
+      }
+
+      if (readyBatch.length > 0) {
+        nextDetails = { ...s.details };
+        if (nextSummaries === s.summaries) {
+          nextSummaries = { ...s.summaries };
+        }
+        let errorsCopied = false;
+        for (const { id, detail } of readyBatch) {
+          if (!nextIds.includes(id)) continue;
+          nextDetails[id] = detail;
+          nextSummaries[id] = detail.item;
+          if (nextErrors[id] !== undefined) {
+            if (!errorsCopied) {
+              nextErrors = { ...nextErrors };
+              errorsCopied = true;
+            }
+            delete nextErrors[id];
+          }
+        }
+      }
+
+      if (errorBatch.length > 0) {
+        if (nextErrors === s.detailErrors) {
+          nextErrors = { ...s.detailErrors };
+        }
+        for (const { id, error } of errorBatch) {
+          if (nextIds.includes(id)) {
+            nextErrors[id] = error;
+          }
+        }
+      }
+
+      return {
+        itemIds: nextIds,
+        summaries: nextSummaries,
+        details: nextDetails,
+        detailErrors: nextErrors,
+        phase: nextIds.length === 0 ? 'empty' : s.phase,
+      };
+    });
+  });
+}
+
+function pumpDetailQueue(
+  get: () => FontCompareState,
+  set: (
+    partial: Partial<FontCompareState> | ((s: FontCompareState) => Partial<FontCompareState>),
+  ) => void,
+): void {
+  const { openSeq, sessionSeq } = detailContext;
+  while (activeDetailWorkers < DETAIL_CONCURRENCY && detailQueue.length > 0) {
+    if (!isActive(get, openSeq, sessionSeq)) {
+      resetDetailScheduler();
+      return;
+    }
+    const id = detailQueue.shift();
+    if (id === undefined) {
+      return;
+    }
+    if (!get().itemIds.includes(id)) {
+      continue;
+    }
+    const reqOpenSeq = openSeq;
+    const reqSessionSeq = sessionSeq;
+    const reqRatingVersion = ratingVersions.get(id) ?? 0;
+    activeDetailWorkers += 1;
+
+    getItemDetail(id)
+      .then((detail) => {
+        if (
+          !isActive(get, reqOpenSeq, reqSessionSeq) ||
+          detailContext.openSeq !== reqOpenSeq ||
+          detailContext.sessionSeq !== reqSessionSeq
+        ) {
+          return;
         }
         if (detail.trashedAt !== null || detail.item.kind !== 'font') {
-          fontFacePool.remove(id);
-          set((s) => {
-            const nextIds = s.itemIds.filter((itemId) => itemId !== id);
-            const nextSummaries = { ...s.summaries };
-            delete nextSummaries[id];
-            const nextLoading = { ...s.detailLoading };
-            delete nextLoading[id];
-            return {
-              itemIds: nextIds,
-              summaries: nextSummaries,
-              detailLoading: nextLoading,
-              phase: nextIds.length === 0 ? 'empty' : s.phase,
-            };
-          });
-          continue;
+          pendingDetailTrashedIds.push(id);
+        } else {
+          // 遅延到着した詳細がローカルで確定済みの新しい評価を巻き戻さないようにする
+          const curRatingVersion = ratingVersions.get(id) ?? 0;
+          const safeDetail =
+            curRatingVersion !== reqRatingVersion
+              ? (() => {
+                  const cur = get();
+                  const latestRating =
+                    cur.details[id]?.item.rating ?? cur.summaries[id]?.rating ?? detail.item.rating;
+                  return { ...detail, item: { ...detail.item, rating: latestRating } };
+                })()
+              : detail;
+          pendingDetailFlush.push({ id, detail: safeDetail });
         }
-        set((s) => {
-          const nextLoading = { ...s.detailLoading };
-          delete nextLoading[id];
-          const nextErrors = { ...s.detailErrors };
-          delete nextErrors[id];
-          return {
-            summaries: { ...s.summaries, [id]: detail.item },
-            details: { ...s.details, [id]: detail },
-            detailLoading: nextLoading,
-            detailErrors: nextErrors,
-          };
-        });
-      } catch (error: unknown) {
-        if (!isActive(get, openSeq, sessionSeq)) {
+        scheduleDetailFlush(get, set, reqOpenSeq, reqSessionSeq);
+      })
+      .catch((error: unknown) => {
+        if (
+          !isActive(get, reqOpenSeq, reqSessionSeq) ||
+          detailContext.openSeq !== reqOpenSeq ||
+          detailContext.sessionSeq !== reqSessionSeq
+        ) {
           return;
         }
-        set((s) => {
-          const nextLoading = { ...s.detailLoading };
-          delete nextLoading[id];
-          return {
-            detailLoading: nextLoading,
-            detailErrors: { ...s.detailErrors, [id]: messageOf(error) },
-          };
-        });
-      }
-    }
-  };
-
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        pendingDetailErrorFlush.push({ id, error: messageOf(error) });
+        scheduleDetailFlush(get, set, reqOpenSeq, reqSessionSeq);
+      })
+      .finally(() => {
+        activeDetailWorkers = Math.max(0, activeDetailWorkers - 1);
+        pumpDetailQueue(get, set);
+      });
+  }
 }
 
 async function runRatingUndo(
@@ -304,7 +495,6 @@ async function runRatingUndo(
   opts: {
     sessionSeq: number;
     sessionId: number | null;
-    openSeq: number;
     itemId: number;
     expectedRating: number;
     prevRating: number;
@@ -313,12 +503,13 @@ async function runRatingUndo(
   if (activeUndoToken !== null || useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
     return;
   }
-  const myToken = ++nextUndoToken;
-  activeUndoToken = myToken;
-  const sameOpen = () => isActive(get, opts.openSeq, opts.sessionSeq);
-  if (sameOpen()) {
-    set((s) => ({ ratingBusy: { ...s.ratingBusy, [opts.itemId]: true } }));
+  const sameSessionOpen = () => get().open && get().sessionSeq === opts.sessionSeq;
+  const lockToken = acquireItemLock(opts.itemId, set, sameSessionOpen());
+  if (lockToken === null) {
+    return;
   }
+  const myUndoToken = ++nextUndoToken;
+  activeUndoToken = myUndoToken;
   try {
     const latest = await getItemDetail(opts.itemId);
     if (useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
@@ -332,45 +523,92 @@ async function runRatingUndo(
     if (useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
       return;
     }
-    const active = sameOpen();
+    ratingVersions.set(opts.itemId, (ratingVersions.get(opts.itemId) ?? 0) + 1);
+    applyCommittedRating(get, set, opts.sessionSeq, opts.itemId, opts.prevRating);
     syncAfterRating(opts.itemId, !get().open);
-    if (active) {
-      set((s) => {
-        const curDetail = s.details[opts.itemId];
-        const curSummary = s.summaries[opts.itemId];
-        return {
-          dirty: true,
-          summaries: curSummary
-            ? { ...s.summaries, [opts.itemId]: { ...curSummary, rating: opts.prevRating } }
-            : s.summaries,
-          details: curDetail
-            ? {
-                ...s.details,
-                [opts.itemId]: {
-                  ...curDetail,
-                  item: { ...curDetail.item, rating: opts.prevRating },
-                },
-              }
-            : s.details,
-        };
-      });
-    }
     notify(ja.fontCompare.noticeRated(opts.prevRating));
   } catch (error: unknown) {
     if (useLibraryStore.getState().sessionSeq === opts.sessionSeq) {
       notify(ja.common.failed(messageOf(error)));
     }
   } finally {
-    if (activeUndoToken === myToken) {
+    if (activeUndoToken === myUndoToken) {
       activeUndoToken = null;
     }
-    if (sameOpen()) {
-      set((s) => {
-        const nextBusy = { ...s.ratingBusy };
-        delete nextBusy[opts.itemId];
-        return { ratingBusy: nextBusy };
-      });
+    releaseItemLock(opts.itemId, lockToken, set);
+  }
+}
+
+async function beginOpenSession(
+  get: () => FontCompareState,
+  set: (
+    partial: Partial<FontCompareState> | ((s: FontCompareState) => Partial<FontCompareState>),
+  ) => void,
+  resolveIds: (openSeq: number, sessionSeq: number) => Promise<number[] | null>,
+): Promise<void> {
+  if (!canOpenInCurrentLibrary()) {
+    return;
+  }
+  if (useEditorStore.getState().phase !== 'closed') {
+    const closed = await requestCloseEditor();
+    if (!closed || !canOpenInCurrentLibrary()) {
+      return;
     }
+  }
+  const viewStore = useViewStore.getState();
+  if (viewStore.view.kind === 'trash') {
+    return;
+  }
+  // Triage と相互排他にし、QuickLook も閉じる
+  closeTriageCallback?.();
+  if (viewStore.quickLook) {
+    viewStore.setQuickLook(false);
+  }
+
+  const prev = get();
+  const openSeq = prev.openSeq + 1;
+  const sessionSeq = useLibraryStore.getState().sessionSeq;
+  const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+  resetDetailScheduler();
+  detailContext = { openSeq, sessionSeq };
+  fontFacePool.disposeAll();
+  fontFacePool.setSession(sessionSeq);
+
+  set({
+    open: true,
+    phase: 'loading',
+    error: null,
+    itemIds: [],
+    summaries: {},
+    details: {},
+    detailErrors: {},
+    ratingBusy: {},
+    dirty: false,
+    filterQuery: '',
+    openSeq,
+    sessionSeq,
+    sessionId,
+  });
+
+  try {
+    const ids = await resolveIds(openSeq, sessionSeq);
+    if (ids === null || !isActive(get, openSeq, sessionSeq)) {
+      return;
+    }
+    const resolved = await resolveFontItemsFromIds(ids, get, openSeq, sessionSeq);
+    if (resolved === null || !isActive(get, openSeq, sessionSeq)) {
+      return;
+    }
+    if (resolved.fontIds.length === 0) {
+      set({ phase: 'empty', itemIds: [], summaries: {} });
+      return;
+    }
+    set({ phase: 'ready', itemIds: resolved.fontIds, summaries: resolved.summaries });
+  } catch (error: unknown) {
+    if (!isActive(get, openSeq, sessionSeq)) {
+      return;
+    }
+    set({ phase: 'error', error: messageOf(error) });
   }
 }
 
@@ -379,64 +617,44 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
   ...INITIAL_TYPOGRAPHY,
 
   openCompare: async (entries) => {
-    const lib = useLibraryStore.getState();
-    if (lib.switching) {
-      return;
-    }
-    if (useEditorStore.getState().phase !== 'closed') {
-      const closed = await requestCloseEditor();
-      if (!closed || useLibraryStore.getState().switching) {
-        return;
-      }
-    }
-    const viewStore = useViewStore.getState();
-    if (viewStore.view.kind === 'trash') {
-      return;
-    }
-    if (viewStore.quickLook) {
-      viewStore.setQuickLook(false);
-    }
-
-    const prev = get();
-    const openSeq = prev.openSeq + 1;
-    const sessionSeq = useLibraryStore.getState().sessionSeq;
-    const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
-    fontFacePool.disposeAll();
-    fontFacePool.setSession(sessionSeq);
-
-    set({
-      open: true,
-      phase: 'loading',
-      error: null,
-      itemIds: [],
-      summaries: {},
-      details: {},
-      detailLoading: {},
-      detailErrors: {},
-      ratingBusy: {},
-      dirty: false,
-      filterQuery: '',
-      openSeq,
-      sessionSeq,
-      sessionId,
+    await beginOpenSession(get, set, async (openSeq, sessionSeq) => {
+      const expanded = await expandEntries(entries);
+      return isActive(get, openSeq, sessionSeq) ? expanded : null;
     });
+  },
 
-    try {
-      const resolved = await resolveFontItems(entries, get, openSeq, sessionSeq);
-      if (resolved === null || !isActive(get, openSeq, sessionSeq)) {
-        return;
+  openCompareCurrentView: async () => {
+    const { view, filter, sort } = useViewStore.getState();
+    const query = joinClauses(filter);
+    await beginOpenSession(get, set, async (openSeq, sessionSeq) => {
+      // 折りたたみユニットがあっても現在の検索フィルタを厳守するため collapseUnits: false で再照会する
+      const result = await queryIds(view, { collapseUnits: false, query, sort });
+      return isActive(get, openSeq, sessionSeq) ? Array.from(result.ids) : null;
+    });
+  },
+
+  requestDetails: (ids) => {
+    const s = get();
+    if (!s.open || s.phase !== 'ready') {
+      return;
+    }
+    if (detailContext.openSeq !== s.openSeq || detailContext.sessionSeq !== s.sessionSeq) {
+      return;
+    }
+    let enqueued = false;
+    for (const id of ids) {
+      if (s.details[id] !== undefined || requestedDetailIds.has(id)) {
+        continue;
       }
-      if (resolved.fontIds.length === 0) {
-        set({ phase: 'empty', itemIds: [], summaries: {} });
-        return;
+      if (!s.itemIds.includes(id)) {
+        continue;
       }
-      set({ phase: 'ready', itemIds: resolved.fontIds, summaries: resolved.summaries });
-      void loadDetailsBatched(resolved.fontIds, get, set, openSeq, sessionSeq);
-    } catch (error: unknown) {
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      set({ phase: 'error', error: messageOf(error) });
+      requestedDetailIds.add(id);
+      detailQueue.push(id);
+      enqueued = true;
+    }
+    if (enqueued) {
+      pumpDetailQueue(get, set);
     }
   },
 
@@ -446,6 +664,8 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
       return;
     }
     const wasDirty = state.dirty;
+    resetDetailScheduler();
+    detailContext = { openSeq: state.openSeq + 1, sessionSeq: state.sessionSeq };
     fontFacePool.disposeAll();
     set({
       ...INITIAL_SESSION,
@@ -461,6 +681,10 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
   resetForLibrary: () => {
     const state = get();
     activeUndoToken = null;
+    itemBusyTokens.clear();
+    ratingVersions.clear();
+    resetDetailScheduler();
+    detailContext = { openSeq: state.openSeq + 1, sessionSeq: 0 };
     fontFacePool.disposeAll();
     set({
       ...INITIAL_SESSION,
@@ -482,14 +706,11 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
     delete nextDetails[itemId];
     const nextErrors = { ...state.detailErrors };
     delete nextErrors[itemId];
-    const nextLoading = { ...state.detailLoading };
-    delete nextLoading[itemId];
     set({
       itemIds: nextIds,
       summaries: nextSummaries,
       details: nextDetails,
       detailErrors: nextErrors,
-      detailLoading: nextLoading,
       phase: nextIds.length === 0 ? 'empty' : state.phase,
     });
   },
@@ -518,7 +739,7 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
 
   rateItem: async (itemId, rating) => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || state.ratingBusy[itemId]) {
+    if (!state.open || state.phase !== 'ready') {
       return;
     }
     const detail = state.details[itemId];
@@ -530,14 +751,18 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
     if (rating === prevRating) {
       return;
     }
-    const { openSeq, sessionSeq, sessionId } = state;
-    set((s) => ({ ratingBusy: { ...s.ratingBusy, [itemId]: true } }));
+    const lockToken = acquireItemLock(itemId, set, true);
+    if (lockToken === null) {
+      return;
+    }
+    const { sessionSeq, sessionId } = state;
     try {
       await updateItems([itemId], { rating }, sessionId);
       if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
         return;
       }
-      const active = isActive(get, openSeq, sessionSeq);
+      ratingVersions.set(itemId, (ratingVersions.get(itemId) ?? 0) + 1);
+      applyCommittedRating(get, set, sessionSeq, itemId, rating);
       syncAfterRating(itemId, !get().open);
       notify(ja.fontCompare.noticeRated(rating), {
         label: ja.fontCompare.undo,
@@ -545,44 +770,18 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
           void runRatingUndo(get, set, {
             sessionSeq,
             sessionId,
-            openSeq,
             itemId,
             expectedRating: rating,
             prevRating,
           });
         },
       });
-      if (!active) {
-        return;
-      }
-      set((s) => {
-        const curDetail = s.details[itemId];
-        const curSummary = s.summaries[itemId];
-        return {
-          dirty: true,
-          summaries: curSummary
-            ? { ...s.summaries, [itemId]: { ...curSummary, rating } }
-            : s.summaries,
-          details: curDetail
-            ? {
-                ...s.details,
-                [itemId]: { ...curDetail, item: { ...curDetail.item, rating } },
-              }
-            : s.details,
-        };
-      });
     } catch (error: unknown) {
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
         notify(ja.common.failed(messageOf(error)));
       }
     } finally {
-      if (isActive(get, openSeq, sessionSeq)) {
-        set((s) => {
-          const nextBusy = { ...s.ratingBusy };
-          delete nextBusy[itemId];
-          return { ratingBusy: nextBusy };
-        });
-      }
+      releaseItemLock(itemId, lockToken, set);
     }
   },
 }));
