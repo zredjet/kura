@@ -55,6 +55,8 @@ interface SidebarState {
   clear: () => void;
 }
 
+/** ライブラリ切り替えの世代（前のライブラリの進行中 load() 応答を捨てる）。 */
+let epoch = 0;
 let loading: Promise<void> | null = null;
 let again = false;
 
@@ -66,12 +68,13 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   expanded: loadExpanded(),
   editing: null,
   load: () => {
-    // 読み込み中に呼ばれたら、終わってからもう一度だけ読む
+    // 同一世代で読み込み中に呼ばれたら、終わってからもう一度だけ読む
     if (loading) {
       again = true;
       return loading;
     }
-    loading = (async () => {
+    const mine = epoch;
+    const task = (async () => {
       try {
         const [counts, folders, smart, playlists] = await Promise.all([
           libraryCounts(),
@@ -79,18 +82,23 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
           smartFolders(true),
           listPlaylists(),
         ]);
+        if (mine !== epoch) return;
         set({ counts, folders, smartFolders: smart, playlists });
       } catch (error) {
+        if (mine !== epoch) return;
         console.warn('サイドバーの内容を読めませんでした', error);
       } finally {
-        loading = null;
-        if (again) {
-          again = false;
-          void get().load();
+        if (mine === epoch) {
+          loading = null;
+          if (again) {
+            again = false;
+            void get().load();
+          }
         }
       }
     })();
-    return loading;
+    loading = task;
+    return task;
   },
   setExpanded: (id, open) => {
     const expanded = { ...get().expanded };
@@ -103,5 +111,10 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     saveExpanded(expanded);
   },
   setEditing: (editing) => set({ editing }),
-  clear: () => set({ counts: null, folders: [], smartFolders: [], playlists: [], editing: null }),
+  clear: () => {
+    epoch += 1;
+    loading = null;
+    again = false;
+    set({ counts: null, folders: [], smartFolders: [], playlists: [], editing: null });
+  },
 }));

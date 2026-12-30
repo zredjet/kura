@@ -32,16 +32,16 @@ pub async fn library_check_location(
 #[specta::specta]
 pub async fn library_create(app: AppHandle, path: String) -> Result<LibraryInfoDto, AppError> {
     blocking(move || {
-        let sink = event_sink(app.clone());
         let state = app.state::<AppState>();
         let services = state.services(&app);
-        let session = state.replace_session(
+        let app_for_sink = app.clone();
+        let (session_id, session) = state.replace_session(
             LibraryTarget::Create(Path::new(&path)),
-            sink,
+            move |id| event_sink(app_for_sink, id),
             services,
             true,
         )?;
-        Ok(session.info()?.into())
+        Ok(LibraryInfoDto::from_info(session.info()?, session_id))
     })
     .await
 }
@@ -53,13 +53,17 @@ pub async fn library_create(app: AppHandle, path: String) -> Result<LibraryInfoD
 #[specta::specta]
 pub async fn library_open(app: AppHandle, path: String) -> Result<LibraryInfoDto, AppError> {
     blocking(move || {
-        let sink = event_sink(app.clone());
         let state = app.state::<AppState>();
         let services = state.services(&app);
-        let session =
-            state.replace_session(LibraryTarget::Open(Path::new(&path)), sink, services, true)?;
+        let app_for_sink = app.clone();
+        let (session_id, session) = state.replace_session(
+            LibraryTarget::Open(Path::new(&path)),
+            move |id| event_sink(app_for_sink, id),
+            services,
+            true,
+        )?;
         log_opened(&session, "ライブラリを開きました");
-        Ok(session.info()?.into())
+        Ok(LibraryInfoDto::from_info(session.info()?, session_id))
     })
     .await
 }
@@ -81,9 +85,9 @@ pub async fn library_restore(app: AppHandle) -> Result<LibraryRestoreDto, AppErr
         }
         let last = state.last_library();
         let last_path = last.as_ref().map(|p| p.to_string_lossy().into_owned());
-        if let Some(session) = state.current() {
+        if let Some((session_id, session)) = state.current_with_id() {
             return Ok(LibraryRestoreDto {
-                info: Some(session.info()?.into()),
+                info: Some(LibraryInfoDto::from_info(session.info()?, session_id)),
                 last_path,
                 error: None,
             });
@@ -109,13 +113,18 @@ fn restore_from(
     remember: bool,
 ) -> Result<LibraryRestoreDto, AppError> {
     let last_path = Some(path.to_string_lossy().into_owned());
-    let sink = event_sink(app.clone());
     let services = state.services(app);
-    match state.replace_session_locked(LibraryTarget::Open(&path), sink, services, remember) {
-        Ok(session) => {
+    let app_for_sink = app.clone();
+    match state.replace_session_locked(
+        LibraryTarget::Open(&path),
+        move |id| event_sink(app_for_sink, id),
+        services,
+        remember,
+    ) {
+        Ok((session_id, session)) => {
             log_opened(&session, "起動から前回のライブラリを開くまで");
             Ok(LibraryRestoreDto {
-                info: Some(session.info()?.into()),
+                info: Some(LibraryInfoDto::from_info(session.info()?, session_id)),
                 last_path,
                 error: None,
             })
@@ -149,8 +158,8 @@ fn log_opened(session: &LibrarySession, what: &str) {
 #[tauri::command]
 #[specta::specta]
 pub async fn library_info(state: State<'_, AppState>) -> Result<LibraryInfoDto, AppError> {
-    let session = state.session()?;
-    blocking(move || Ok(session.info()?.into())).await
+    let (session_id, session) = state.session_with_id()?;
+    blocking(move || Ok(LibraryInfoDto::from_info(session.info()?, session_id))).await
 }
 
 /// DB のバックアップの一覧（新しい順。FR-SYS-03）。

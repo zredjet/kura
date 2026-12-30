@@ -58,7 +58,7 @@ import {
   useImageStore,
 } from './imageStore';
 import { LayerEditorBody } from './LayerEditorBody';
-import { ShapeOverlay } from './ShapeOverlay';
+import { computePreviewBadgePosition, ShapeOverlay } from './ShapeOverlay';
 import {
   computeCreateBox,
   formatDashInput,
@@ -404,6 +404,10 @@ function setIdentityViewport(el: Element | null, w = 800, h = 600): void {
     Object.defineProperty(ctrl, 'transform', {
       configurable: true,
       get: () => ({ zoom: 1, ox: 0, oy: 0 }),
+    });
+    Object.defineProperty(ctrl, 'stageSize', {
+      configurable: true,
+      get: () => ({ w, h }),
     });
     vi.spyOn(ctrl, 'imagePoint').mockImplementation((lx, ly) => [Math.floor(lx), Math.floor(ly)]);
     vi.spyOn(ctrl, 'contains').mockReturnValue(true);
@@ -2590,5 +2594,59 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
       node: 10,
     });
     expect(textStep?.type === 'addTextLayer' && textStep.anchor).toEqual({ x: 150, y: 120 });
+  });
+
+  it('ShapeOverlay 作成プレビューの寸法バッジ：上部ツールバー帯は下側反転し、左右ステージ端へクランプされる', async () => {
+    // 1. 純粋関数ユニット検証（通常・上部反転・左右端クランプ）
+    expect(computePreviewBadgePosition(250, 200, 280, 800, 600)).toEqual({
+      left: 250,
+      top: 188,
+      below: false,
+    });
+    expect(computePreviewBadgePosition(250, 20, 80, 800, 600)).toEqual({
+      left: 250,
+      top: 92,
+      below: true,
+    });
+    expect(computePreviewBadgePosition(10, 15, 20, 800, 600)).toEqual({
+      left: 48,
+      top: 56,
+      below: true,
+    });
+    expect(computePreviewBadgePosition(790, 200, 260, 800, 600)).toEqual({
+      left: 752,
+      top: 188,
+      below: false,
+    });
+
+    // 2. 実コンポーネント描画（EditorCanvas 上で上部バー付近・右端付近をドラッグ作成）
+    const bg = makeLayer(10, { kind: 'pixel', name: 'レイヤー 1' });
+    await openWith([bg]);
+    const view = render(<EditorCanvas />);
+    const host = view.container.querySelector('[data-cursor]') as HTMLElement;
+    const canvas = view.container.querySelector('canvas') as HTMLCanvasElement;
+    setIdentityViewport(host);
+
+    // 上部ツールバー直下（y=16..56）・左端寄り（x=4..24）で矩形ドラッグ → below 反転＆左端クランプ
+    act(() => selectTool('shapeRect'));
+    fireEvent.pointerDown(canvas, { pointerId: 10, button: 0, clientX: 4, clientY: 16 });
+    fireEvent.pointerMove(canvas, { pointerId: 10, clientX: 24, clientY: 56 });
+    const rectBadge = view.container.querySelector('[data-shape-create-badge]') as HTMLElement;
+    expect(rectBadge).toBeTruthy();
+    expect(rectBadge.getAttribute('data-shape-create-badge')).toBe('below');
+    expect(Number.parseInt(rectBadge.style.left, 10)).toBe(48);
+    expect(Number.parseInt(rectBadge.style.top, 10)).toBeGreaterThanOrEqual(56);
+    fireEvent.pointerCancel(canvas, { pointerId: 10 });
+
+    // 右端寄り（x=780..796, y=200..260）で直線ドラッグ → above かつ右端クランプ（<= 752）
+    act(() => selectTool('shapeLine'));
+    fireEvent.pointerDown(canvas, { pointerId: 11, button: 0, clientX: 780, clientY: 200 });
+    fireEvent.pointerMove(canvas, { pointerId: 11, clientX: 796, clientY: 260 });
+    const lineBadge = view.container.querySelector('[data-shape-create-badge]') as HTMLElement;
+    expect(lineBadge).toBeTruthy();
+    expect(lineBadge.getAttribute('data-shape-create-badge')).toBe('above');
+    expect(Number.parseInt(lineBadge.style.left, 10)).toBe(752);
+    expect(Number.parseInt(lineBadge.style.top, 10)).toBe(188);
+    fireEvent.pointerCancel(canvas, { pointerId: 11 });
   });
 });

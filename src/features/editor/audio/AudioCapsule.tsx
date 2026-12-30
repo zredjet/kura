@@ -52,18 +52,14 @@ export function AudioToolSwitch() {
   const tool = useAudioStore((s) => s.tool);
   const open = useEditorStore((s) => s.phase === 'open');
   return (
-    <div
-      className={`${editorStyles.tools} ${styles.toolSwitch}`}
-      role="group"
-      aria-label={ja.editor.tools}
-    >
+    <div className={styles.toolSwitch} role="group" aria-label={ja.editor.tools}>
       {AUDIO_TOOLS.map((id) => {
         const label = ja.editor.withKey(t.toolNames[id], t.toolKeys[id]);
         return (
           <button
             key={id}
             type="button"
-            className={editorStyles.tool}
+            className={styles.tool}
             aria-label={label}
             title={label}
             aria-pressed={tool === id}

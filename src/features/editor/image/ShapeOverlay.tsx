@@ -44,6 +44,46 @@ import { type Rect, screenToImage, toScreen } from './viewMath';
 
 const t = ja.editor;
 
+/** 上部ツールバー（.top: y = 12..48px）＋上側バッジ高さを避けるしきい値（px）。 */
+const BADGE_TOP_CLEARANCE = 72;
+/** 下側反転時でも上部バー（48px）の下に収める最小 top（px）。 */
+const BADGE_BELOW_MIN_TOP = 56;
+/** バッジ左右はみ出し防止の水平余白（px）。 */
+const BADGE_EDGE_MARGIN = 48;
+/** 図形とバッジの縦オフセット（px）。 */
+const BADGE_GAP = 12;
+
+/**
+ * 図形作成プレビューの寸法バッジ位置を計算する。
+ * 上側配置が `.top` ツールバー帯（`< 72px`）へ掛かる場合は図形の下側（`below: true`）へ反転し、
+ * 水平方向はステージ幅の左右余白内に収めてクリッピングを防ぐ。
+ */
+export function computePreviewBadgePosition(
+  anchorX: number,
+  topY: number,
+  bottomY: number,
+  stageWidth: number,
+  stageHeight: number,
+): { left: number; top: number; below: boolean } {
+  const margin = stageWidth > 0 ? Math.min(BADGE_EDGE_MARGIN, stageWidth / 2) : BADGE_EDGE_MARGIN;
+  const clampedLeft =
+    stageWidth > 0
+      ? Math.min(stageWidth - margin, Math.max(margin, anchorX))
+      : Math.max(margin, anchorX);
+  const aboveTop = topY - BADGE_GAP;
+  if (aboveTop < BADGE_TOP_CLEARANCE) {
+    const rawBelow = Math.max(BADGE_BELOW_MIN_TOP, bottomY + BADGE_GAP);
+    const clampedBelow =
+      stageHeight > 0
+        ? Math.min(Math.max(BADGE_BELOW_MIN_TOP, stageHeight - 32), rawBelow)
+        : rawBelow;
+    return { left: Math.round(clampedLeft), top: Math.round(clampedBelow), below: true };
+  }
+  const clampedAbove =
+    stageHeight > 0 ? Math.min(Math.max(BADGE_TOP_CLEARANCE, stageHeight - 8), aboveTop) : aboveTop;
+  return { left: Math.round(clampedLeft), top: Math.round(clampedAbove), below: false };
+}
+
 type ShapeHandleKind = 'move' | TransformHandle | 'radius' | 'innerRatio' | 'p1' | 'p2';
 
 interface ShapeGrab {
@@ -188,6 +228,7 @@ export function ShapeOverlay() {
 
   // 1. ドラッグ新規作成プレビュー
   if (shapeCreateDraft !== null) {
+    const { w: stageW, h: stageH } = controller.stageSize;
     const kind = shapeToolToKind(shapeCreateDraft.tool);
     if (kind === 'line' || kind === 'arrow') {
       const end = shapeCreateDraft.shift
@@ -208,8 +249,20 @@ export function ShapeOverlay() {
       const len = Math.round(
         Math.hypot(end.x - shapeCreateDraft.startX, end.y - shapeCreateDraft.startY),
       );
+      const badge = computePreviewBadgePosition(
+        (p1.x + p2.x) / 2,
+        Math.min(p1.y, p2.y),
+        Math.max(p1.y, p2.y),
+        stageW,
+        stageH,
+      );
       return (
-        <div className={styles.vectorOverlay} data-shape-create-preview="true" aria-hidden="true">
+        <div
+          ref={layerRef}
+          className={styles.vectorOverlay}
+          data-shape-create-preview="true"
+          aria-hidden="true"
+        >
           <svg className={styles.vectorSvg}>
             <line
               x1={p1.x}
@@ -222,11 +275,11 @@ export function ShapeOverlay() {
             />
           </svg>
           <span
-            className={styles.transformBadge}
-            style={{
-              left: Math.round((p1.x + p2.x) / 2),
-              top: Math.round(Math.min(p1.y, p2.y) - 24),
-            }}
+            className={
+              badge.below ? `${styles.ftLiveBadge} ${styles.ftLiveBadgeBelow}` : styles.ftLiveBadge
+            }
+            data-shape-create-badge={badge.below ? 'below' : 'above'}
+            style={{ left: badge.left, top: badge.top }}
           >
             {formatCount(len)} px
           </span>
@@ -244,8 +297,20 @@ export function ShapeOverlay() {
     );
     const box = toScreen(tr, boxImg);
     const rx = Math.min(shapeCornerRadius * tr.zoom, box.w / 2, box.h / 2);
+    const badge = computePreviewBadgePosition(
+      box.x + box.w / 2,
+      box.y,
+      box.y + box.h,
+      stageW,
+      stageH,
+    );
     return (
-      <div className={styles.vectorOverlay} data-shape-create-preview="true" aria-hidden="true">
+      <div
+        ref={layerRef}
+        className={styles.vectorOverlay}
+        data-shape-create-preview="true"
+        aria-hidden="true"
+      >
         <svg className={styles.vectorSvg}>
           {kind === 'rect' && (
             <rect
@@ -320,8 +385,11 @@ export function ShapeOverlay() {
           )}
         </svg>
         <span
-          className={styles.transformBadge}
-          style={{ left: Math.round(box.x), top: Math.round(box.y - 24) }}
+          className={
+            badge.below ? `${styles.ftLiveBadge} ${styles.ftLiveBadgeBelow}` : styles.ftLiveBadge
+          }
+          data-shape-create-badge={badge.below ? 'below' : 'above'}
+          style={{ left: badge.left, top: badge.top }}
         >
           {formatCount(boxImg.w)} × {formatCount(boxImg.h)}
         </span>

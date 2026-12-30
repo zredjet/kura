@@ -1,4 +1,4 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect } from 'react';
+import { Fragment, type KeyboardEvent, type ReactNode } from 'react';
 
 import glass from '../../components/glass/glass.module.css';
 import { AllItemsIcon } from '../../components/icons/AllItemsIcon';
@@ -77,10 +77,6 @@ export function Sidebar() {
     !otherScreen && view.kind === 'all' && filter.length === 1 && filter[0] === CAPTURE_FILTER;
   // プレイリスト・ダウンロードを開いているあいだは、ライブラリ・フォルダの行を選んでいる表示にしない
   const current = otherScreen ? null : view.kind === 'unit' ? parent : view;
-
-  useEffect(() => {
-    void useSidebarStore.getState().load();
-  }, []);
 
   // ↑↓ で行をたどり、たどった先を開く（Finder のサイドバーと同じ）
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {

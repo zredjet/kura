@@ -43,10 +43,11 @@ export function onJobProgress(handler: (event: JobProgress) => void): Promise<()
   return events.jobProgress.listen((e) => handler(e.payload));
 }
 
-/** 一覧の 1 件を進捗イベントの形にする。 */
-export function progressFromJob(job: JobDto): JobProgress {
+/** 一覧の 1 件を進捗イベントの形にする（DB スナップショット由来は `sessionId = 0`）。 */
+export function progressFromJob(job: JobDto, sessionId = 0): JobProgress {
   return {
     id: job.id,
+    sessionId,
     kind: job.kind,
     state: job.state,
     progress: job.progress,

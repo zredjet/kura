@@ -41,6 +41,7 @@ beforeEach(() => {
     path: DEFAULT,
     itemCount: 0,
     integrity: null,
+    sessionId: 1,
   });
 });
 

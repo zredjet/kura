@@ -10,6 +10,7 @@ import { type BatchResultDto, batchResult } from '../../ipc/batch';
 import { type JobProgress, listJobs, progressFromJob } from '../../ipc/jobs';
 import { invalidateItems } from '../../stores/itemCache';
 import { reloadList } from '../../stores/jobsStore';
+import { onLibraryReset } from '../../stores/libraryReset';
 
 /** 結果を読み直す間隔の下限（ms）。 */
 const RESULT_REFRESH_MS = 1000;
@@ -44,6 +45,9 @@ const timers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastRead = new Map<number, number>();
 const seenSaved = new Map<number, Set<number>>();
 let epoch = 0;
+let loadSeq = 0;
+let eventSeq = 0;
+const eventSeqById = new Map<number, number>();
 
 /** 結果から、まだ読み直していない当てたアイテムを取り出す（別名は作ったアイテム）。 */
 export function freshlySaved(job: number, result: BatchResultDto): number[] {
@@ -78,6 +82,7 @@ async function readResult(id: number): Promise<void> {
       return job ? { jobs: { ...s.jobs, [id]: { ...job, result } } } : s;
     });
   } catch (error) {
+    if (mine !== epoch) return;
     console.warn('一括の結果を読めませんでした', error);
   }
 }
@@ -109,6 +114,7 @@ export const useBatchJobsStore = create<BatchJobsState>((set, get) => ({
   dismissed: {},
   apply: (event) => {
     if (event.kind !== 'batch') return;
+    eventSeqById.set(event.id, ++eventSeq);
     const previous = get().jobs[event.id];
     const next: BatchJob = {
       id: event.id,
@@ -122,16 +128,37 @@ export const useBatchJobsStore = create<BatchJobsState>((set, get) => ({
   },
   dismiss: (id) => set((s) => ({ dismissed: { ...s.dismissed, [id]: true } })),
   load: async () => {
+    const mine = epoch;
+    const myLoad = ++loadSeq;
+    const seenAtStart = new Map(eventSeqById);
     try {
       const jobs = await listJobs({ kinds: ['batch'], states: ['queued', 'running', 'paused'] });
-      const apply = get().apply;
-      for (const job of jobs) apply(progressFromJob(job));
+      if (mine !== epoch || myLoad !== loadSeq) return;
+      for (const job of jobs) {
+        // listJobs の待機中にライブイベントが届いたジョブ・既に終了済みのジョブは古い DB スナップショットで上書きしない
+        if (eventSeqById.get(job.id) !== seenAtStart.get(job.id)) continue;
+        const previous = get().jobs[job.id];
+        if (previous && isFinished(previous.state)) continue;
+        const ev = progressFromJob(job);
+        const next: BatchJob = {
+          id: ev.id,
+          state: ev.state,
+          progress: ev.progress ?? previous?.progress ?? null,
+          message: ev.message ?? previous?.message ?? null,
+          result: previous?.result ?? null,
+        };
+        set((s) => ({ jobs: { ...s.jobs, [ev.id]: next } }));
+        scheduleRead(ev.id, !previous || previous.state !== ev.state);
+      }
     } catch (error) {
+      if (mine !== epoch || myLoad !== loadSeq) return;
       console.warn('一括のジョブを読めませんでした', error);
     }
   },
   clear: () => {
     epoch++;
+    loadSeq++;
+    eventSeqById.clear();
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     lastRead.clear();
@@ -139,6 +166,11 @@ export const useBatchJobsStore = create<BatchJobsState>((set, get) => ({
     set({ jobs: {}, dismissed: {} });
   },
 }));
+
+// ライブラリ切り替え・切り替え失敗で前のライブラリが閉じた直後に、一括ジョブと 1s タイマーも即座に破棄する
+onLibraryReset(() => {
+  useBatchJobsStore.getState().clear();
+});
 
 /** カプセルに出す一括（消していないもの。古い順）。 */
 export function shownBatches(state: Pick<BatchJobsState, 'jobs' | 'dismissed'>): BatchJob[] {

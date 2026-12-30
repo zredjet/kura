@@ -123,14 +123,45 @@
   color: var(--text-secondary);
 }
 
-/* 道具の切り替え（画像の上部の道具のカプセルと同じボタンを、カプセルの段に詰める） */
+/* 道具の切り替え（高さ 28px の丸ボタンを、カプセルの段に詰める。オンは --fill-pressed） */
 .toolSwitch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0-5);
   height: auto;
   padding: var(--space-0-5);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--fill-3);
 }
 
-.toolSwitch > button {
+.tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  color: var(--text-primary);
+}
+
+.tool:hover:not(:disabled):not([aria-pressed='true']) {
+  background: var(--fill-3);
+}
+
+.tool[aria-pressed='true'] {
+  background: var(--fill-pressed);
+  color: var(--text-on-media);
+}
+
+.tool:disabled {
+  opacity: 0.4;
+}
+
+.tool:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 .toolFields {

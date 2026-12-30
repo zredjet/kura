@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { listPendingSaves } from '../ipc/edit';
-import { type JobProgress, onJobProgress } from '../ipc/jobs';
+import { type JobDto, type JobProgress, listJobs, onJobProgress } from '../ipc/jobs';
+import { useDownloadsStore } from './downloadsStore';
 import { refreshAnalyzing, refreshThumbnails } from './itemCache';
 import {
   onAnyJob,
@@ -15,9 +16,11 @@ import {
   startJobEvents,
   useJobsStore,
 } from './jobsStore';
+import { useLibraryStore } from './libraryStore';
 
 vi.mock('../ipc/jobs', async (original) => ({
   ...(await original<typeof import('../ipc/jobs')>()),
+  listJobs: vi.fn(async () => []),
   onJobProgress: vi.fn(async () => () => undefined),
 }));
 
@@ -35,6 +38,7 @@ vi.mock('./itemCache', async (original) => ({
 function event(over: Partial<JobProgress>): JobProgress {
   return {
     id: 1,
+    sessionId: 1,
     kind: 'import',
     state: 'running',
     progress: null,
@@ -44,8 +48,16 @@ function event(over: Partial<JobProgress>): JobProgress {
   };
 }
 
+const openLib = (sessionId = 1) =>
+  useLibraryStore.setState({
+    status: 'open',
+    info: { name: 'L', path: '/L.kuralib', itemCount: 0, integrity: null, sessionId },
+  });
+
 beforeEach(() => {
-  useJobsStore.setState({ imports: {}, dismissed: {}, saves: {}, endedSaves: {} });
+  useJobsStore.getState().resetForLibrary();
+  vi.mocked(listJobs).mockReset();
+  vi.mocked(listJobs).mockResolvedValue([]);
   vi.mocked(listPendingSaves).mockReset();
   vi.mocked(listPendingSaves).mockResolvedValue([]);
 });
@@ -103,13 +115,14 @@ describe('reactToJob', () => {
 
 describe('onAnyJob', () => {
   it('進捗イベントをほかの画面（画像エディタの保存）へ回し、外したら回さない', async () => {
+    openLib(1);
     const stop = startJobEvents();
-    const handler = vi.mocked(onJobProgress).mock.calls[0]?.[0];
+    const handler = vi.mocked(onJobProgress).mock.calls.at(-1)?.[0];
     const seen: JobProgress[] = [];
     const off = onAnyJob((e) => seen.push(e));
-    handler?.(event({ id: 9, kind: 'edit', state: 'done' }));
+    handler?.(event({ id: 9, sessionId: 1, kind: 'edit', state: 'done' }));
     off();
-    handler?.(event({ id: 10, kind: 'edit', state: 'done' }));
+    handler?.(event({ id: 10, sessionId: 1, kind: 'edit', state: 'done' }));
     expect(seen.map((e) => e.id)).toEqual([9]);
     stop();
   });
@@ -337,5 +350,230 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     expect(saves()).toEqual({});
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe('ライブラリ切り替え時のリセットと世代ガード（resetForLibrary）', () => {
+  function jobDto(over: Partial<JobDto> = {}): JobDto {
+    return {
+      id: 1,
+      kind: 'import',
+      state: 'running',
+      progress: 0.25,
+      message: '取り込み中',
+      resultJson: null,
+      errorCode: null,
+      createdAt: 0,
+      startedAt: 0,
+      finishedAt: null,
+      ...over,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(refreshAnalyzing).mockClear();
+    vi.mocked(refreshThumbnails).mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('resetForLibrary は前のライブラリの imports・dismissed・saves・endedSaves と予約タイマーをすべて捨てる', () => {
+    const store = useJobsStore.getState();
+    store.apply(event({ id: 1, kind: 'import', state: 'running', progress: 0.5 }));
+    store.dismiss(1);
+    store.trackSave({
+      id: 1,
+      itemId: 7,
+      itemTitle: 'libA',
+      mode: 'overwrite',
+      newTitle: null,
+      state: 'running',
+      progress: 0.3,
+      message: null,
+    });
+    store.apply(event({ id: 2, kind: 'edit', state: 'done' }));
+    reactToJob(event({ id: 3, kind: 'analyze' }));
+    reactToJob(event({ id: 4, kind: 'thumbnail' }));
+
+    // 400ms 経過時点（thumbnail 500ms / save 1000ms 発火前）でライブラリ B へ切り替え、同じ ID=1 の保存を積む
+    vi.advanceTimersByTime(400);
+    useJobsStore.getState().resetForLibrary();
+
+    expect(useJobsStore.getState()).toMatchObject({
+      imports: {},
+      dismissed: {},
+      saves: {},
+      endedSaves: {},
+    });
+
+    useJobsStore.getState().trackSave({
+      id: 1,
+      itemId: 99,
+      itemTitle: 'libB',
+      mode: 'overwrite',
+      newTitle: null,
+      state: 'running',
+      progress: 0.1,
+      message: null,
+    });
+
+    // ライブラリ A の予約時刻（1000ms 経過）を過ぎても、A のタイマーは発火しない
+    vi.advanceTimersByTime(600);
+    expect(useJobsStore.getState().saves[1]?.shown).toBe(false);
+    expect(refreshAnalyzing).not.toHaveBeenCalled();
+    expect(refreshThumbnails).not.toHaveBeenCalled();
+
+    // ライブラリ B の 1 秒経過（+400ms）で初めて shown になる
+    vi.advanceTimersByTime(400);
+    expect(useJobsStore.getState().saves[1]?.shown).toBe(true);
+  });
+
+  it('ライブラリ A の遅い load() が resetForLibrary() やライブラリ B の load() の後に返っても破棄される', async () => {
+    let resolveA: (jobs: JobDto[]) => void = () => undefined;
+    vi.mocked(listJobs).mockImplementationOnce(
+      () => new Promise<JobDto[]>((resolve) => (resolveA = resolve)),
+    );
+    const loadingA = useJobsStore.getState().load();
+
+    // ライブラリ B へ切り替え、B の load() を先に完了させる
+    useJobsStore.getState().resetForLibrary();
+    vi.mocked(listJobs).mockResolvedValueOnce([
+      jobDto({ id: 20, kind: 'export', state: 'paused', message: 'B の書き出し' }),
+    ]);
+    await useJobsStore.getState().load();
+    expect(Object.keys(useJobsStore.getState().imports)).toEqual(['20']);
+
+    // 遅れて届いたライブラリ A の応答は破棄され、B の状態を壊さない
+    resolveA([jobDto({ id: 10, kind: 'import', state: 'running', message: 'A の取り込み' })]);
+    await loadingA;
+    expect(useJobsStore.getState().imports[10]).toBeUndefined();
+    expect(useJobsStore.getState().imports[20]).toMatchObject({
+      id: 20,
+      kind: 'export',
+      message: 'B の書き出し',
+    });
+
+    // 次の切り替え先でまだ load() を呼んでいない状態でも、古い応答は破棄される
+    let resolveB2: (jobs: JobDto[]) => void = () => undefined;
+    vi.mocked(listJobs).mockImplementationOnce(
+      () => new Promise<JobDto[]>((resolve) => (resolveB2 = resolve)),
+    );
+    const loadingB2 = useJobsStore.getState().load();
+    useJobsStore.getState().resetForLibrary();
+    resolveB2([jobDto({ id: 30, kind: 'import', state: 'running' })]);
+    await loadingB2;
+    expect(useJobsStore.getState().imports).toEqual({});
+  });
+
+  it('ライブラリ A の遅い readSaves() も resetForLibrary() 後に返ったら破棄される', async () => {
+    let resolveSavesA: (list: Awaited<ReturnType<typeof listPendingSaves>>) => void = () =>
+      undefined;
+    vi.mocked(listPendingSaves).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveSavesA = resolve)),
+    );
+    const readingA = useJobsStore.getState().readSaves();
+
+    useJobsStore.getState().resetForLibrary();
+    resolveSavesA([
+      {
+        job: 41,
+        itemId: 7,
+        itemTitle: 'libA',
+        mode: { type: 'overwrite' },
+        state: 'paused',
+        progress: null,
+        message: null,
+      },
+    ]);
+    await expect(readingA).resolves.toBe(false);
+    expect(useJobsStore.getState().saves).toEqual({});
+  });
+
+  it('startJobEvents は stop() 後に届いた遅着イベントを無視する', () => {
+    openLib(1);
+    const stop = startJobEvents();
+    const handler = vi.mocked(onJobProgress).mock.calls.at(-1)?.[0];
+    const seen: JobProgress[] = [];
+    const off = onAnyJob((e) => seen.push(e));
+    stop();
+    handler?.(event({ id: 77, sessionId: 1, kind: 'import', state: 'running' }));
+    expect(useJobsStore.getState().imports[77]).toBeUndefined();
+    expect(seen).toEqual([]);
+    off();
+  });
+
+  it('startJobEvents は未オープン状態や sessionId 不一致の遅着イベントを全ストア・リスナーへ通さず破棄する', () => {
+    useDownloadsStore.getState().resetForLibrary();
+    const stop = startJobEvents();
+    const handler = vi.mocked(onJobProgress).mock.calls.at(-1)?.[0];
+    const seen: JobProgress[] = [];
+    const off = onAnyJob((e) => seen.push(e));
+
+    // 1. status !== 'open' のときは破棄
+    useLibraryStore.setState({ status: 'none', info: null });
+    handler?.(event({ id: 50, sessionId: 1, kind: 'import', state: 'running' }));
+    handler?.(event({ id: 51, sessionId: 1, kind: 'thumbnail', state: 'running' }));
+    expect(useJobsStore.getState().imports).toEqual({});
+    expect(seen).toEqual([]);
+
+    // 2. ライブラリ B（sessionId: 2）が開いているときにライブラリ A（sessionId: 1）のイベントが届いても破棄
+    openLib(2);
+    handler?.(event({ id: 52, sessionId: 1, kind: 'import', state: 'running' }));
+    handler?.(event({ id: 53, sessionId: 1, kind: 'download', state: 'running' }));
+    handler?.(event({ id: 54, sessionId: 1, kind: 'analyze', state: 'running' }));
+    vi.advanceTimersByTime(1500);
+    expect(useJobsStore.getState().imports[52]).toBeUndefined();
+    expect(refreshAnalyzing).not.toHaveBeenCalled();
+    expect(refreshThumbnails).not.toHaveBeenCalled();
+    expect(seen).toEqual([]);
+
+    // 3. 現在のセッション（sessionId: 2）のイベントは正常に反映される
+    handler?.(event({ id: 55, sessionId: 2, kind: 'import', state: 'running', progress: 0.6 }));
+    expect(useJobsStore.getState().imports[55]).toMatchObject({ state: 'running', progress: 0.6 });
+    expect(seen.map((e) => e.id)).toEqual([55]);
+
+    off();
+    stop();
+  });
+
+  it('進行中の load() の間に届いたライブ done イベントを古い running スナップショットで上書きしない', async () => {
+    let resolveList: (jobs: JobDto[]) => void = () => undefined;
+    vi.mocked(listJobs).mockImplementationOnce(
+      () => new Promise<JobDto[]>((resolve) => (resolveList = resolve)),
+    );
+    const loading = useJobsStore.getState().load();
+
+    // listJobs 待機中に job 10 の完了イベントが届く
+    useJobsStore
+      .getState()
+      .apply(event({ id: 10, kind: 'import', state: 'done', progress: 1, message: '完了' }));
+
+    // listJobs が古い running 行（job 10）と未受信の paused 行（job 11）を返す
+    resolveList([
+      jobDto({ id: 10, kind: 'import', state: 'running', progress: 0.2, message: '古い状態' }),
+      jobDto({ id: 11, kind: 'export', state: 'paused', progress: 0.5, message: '一時停止' }),
+    ]);
+    await loading;
+
+    expect(useJobsStore.getState().imports[10]).toMatchObject({
+      state: 'done',
+      progress: 1,
+      message: '完了',
+    });
+    expect(useJobsStore.getState().imports[11]).toMatchObject({
+      kind: 'export',
+      state: 'paused',
+      progress: 0.5,
+    });
+
+    // すでに終了済み（done）のジョブに対して後続 load() が古い running 行を返しても巻き戻さない
+    vi.mocked(listJobs).mockResolvedValueOnce([
+      jobDto({ id: 10, kind: 'import', state: 'running', progress: 0.1 }),
+    ]);
+    await useJobsStore.getState().load();
+    expect(useJobsStore.getState().imports[10]).toMatchObject({ state: 'done', progress: 1 });
   });
 });

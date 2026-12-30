@@ -15,6 +15,7 @@ import {
 } from '../ipc/library';
 import { isIpcError } from '../ipc/result';
 import { clearItems } from './itemCache';
+import { notifyLibraryReset } from './libraryReset';
 import { notify } from './noticeStore';
 import { useSettingsStore } from './settingsStore';
 import { useSidebarStore } from './sidebarStore';
@@ -26,6 +27,11 @@ type Status = 'loading' | 'none' | 'open';
 interface LibraryState {
   status: Status;
   info: LibraryInfoDto | null;
+  /**
+   * ライブラリをコミット（restore / open / create）するたびに単調増加する連番。
+   * 同一パスの開き直しでも必ず増えるため、`libraryPath` だけでは検知できない再オープンを捕捉できる。
+   */
+  sessionSeq: number;
   /** 前回のライブラリが見つからなかったときの場所。 */
   missingPath: string | null;
   /**
@@ -56,14 +62,19 @@ let restoring: Promise<void> | null = null;
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   status: 'loading',
   info: null,
+  sessionSeq: 0,
   missingPath: null,
   restoreError: null,
   list: null,
   loadList: async () => {
+    const seq = get().sessionSeq;
     const { view, collapseUnits, filter, sort } = useViewStore.getState();
     try {
       const list = await queryIds(view, { collapseUnits, query: joinClauses(filter), sort });
-      // 読んでいるあいだに一覧・条件・並び順を変えていたら捨てる
+      // 読んでいるあいだにライブラリを替えたか、一覧・条件・並び順を変えていたら捨てる
+      if (get().sessionSeq !== seq || get().status !== 'open') {
+        return;
+      }
       const now = useViewStore.getState();
       if (
         now.view !== view ||
@@ -76,6 +87,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({ list });
       now.setSelection(prune(now.selection, list.ids));
     } catch (error) {
+      if (get().sessionSeq !== seq || get().status !== 'open') {
+        return;
+      }
       if (isIpcError(error, 'NotFound')) {
         // 開いていたフォルダ・ユニット・スマートフォルダがなくなったら「すべて」に戻る
         useViewStore.getState().setView({ kind: 'all' });
@@ -109,7 +123,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     try {
       const info = await createLibrary(path);
       resetForLibrary();
-      set({ status: 'open', info, missingPath: null, restoreError: null, list: null });
+      set((s) => ({
+        status: 'open',
+        info,
+        sessionSeq: s.sessionSeq + 1,
+        missingPath: null,
+        restoreError: null,
+        list: null,
+      }));
     } catch (error) {
       if (switching) {
         await followFailedSwitch(set, path, error);
@@ -123,7 +144,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     try {
       const info = await openLibrary(path);
       resetForLibrary();
-      set({ status: 'open', info, missingPath: null, restoreError: null, list: null });
+      set((s) => ({
+        status: 'open',
+        info,
+        sessionSeq: s.sessionSeq + 1,
+        missingPath: null,
+        restoreError: null,
+        list: null,
+      }));
     } catch (error) {
       if (switching) {
         await followFailedSwitch(set, path, error);
@@ -134,22 +162,53 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
   refresh: async () => {
+    const start = get();
+    if (start.status === 'none') {
+      return;
+    }
+    const seq = start.sessionSeq;
+    const expectedPath = start.info?.path;
+    const expectedSessionId = start.info?.sessionId;
     try {
-      set({ info: await libraryInfo() });
+      const next = await libraryInfo();
+      const now = get();
+      if (
+        now.status === 'none' ||
+        now.sessionSeq !== seq ||
+        (expectedPath !== undefined &&
+          (now.info?.path !== expectedPath || next.path !== expectedPath)) ||
+        (expectedSessionId !== undefined && next.sessionId !== expectedSessionId)
+      ) {
+        return;
+      }
+      set({ info: next });
     } catch (error) {
+      const now = get();
+      if (now.status === 'none' || now.sessionSeq !== seq) {
+        return;
+      }
       console.warn('ライブラリの概要を読めませんでした', error);
     }
   },
 }));
 
 /** 前回のライブラリを開く（`restore` の中身）。 */
-async function restoreOnce(set: (state: Partial<LibraryState>) => void): Promise<void> {
+async function restoreOnce(
+  set: (partial: Partial<LibraryState> | ((state: LibraryState) => Partial<LibraryState>)) => void,
+): Promise<void> {
   // 開く途中で DB を新しい版にするときの知らせを落とさないよう、受け取りを始めてから開く
   await watchUpgrades();
   try {
     const result = await restoreLibrary();
     if (result.info) {
-      set({ status: 'open', info: result.info, missingPath: null, restoreError: null });
+      const info = result.info;
+      set((s) => ({
+        status: 'open',
+        info,
+        sessionSeq: s.sessionSeq + 1,
+        missingPath: null,
+        restoreError: null,
+      }));
     } else if (result.error) {
       set({
         status: 'none',
@@ -210,11 +269,12 @@ function appErrorOf(error: unknown): AppError {
   return { code: 'Internal', message: error instanceof Error ? error.message : String(error) };
 }
 
-/** ライブラリを切り替えたときに、前のライブラリの表示・フォントキャッシュを捨てる。 */
+/** ライブラリを切り替えたときに、前のライブラリの表示・フォントキャッシュ・ジョブ状態を捨てる。 */
 function resetForLibrary(): void {
   clearItems();
   resetFontCatalog();
   useToolStore.getState().setTextFont(null, 0);
   useSidebarStore.getState().clear();
+  notifyLibraryReset();
   useViewStore.getState().setView({ kind: 'all' });
 }

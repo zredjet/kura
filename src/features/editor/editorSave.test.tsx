@@ -288,6 +288,7 @@ function event(
 ) {
   return {
     id: 9,
+    sessionId: 1,
     kind: 'edit' as const,
     state,
     progress: null,
