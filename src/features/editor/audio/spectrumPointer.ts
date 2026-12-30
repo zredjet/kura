@@ -16,6 +16,7 @@ import {
   addEqNode,
   eqInputRate,
   eqTargetParams,
+  isAudioEditBusy,
   sealEq,
   sendEqBands,
   setAudioDragging,
@@ -92,6 +93,7 @@ function dragged(d: Drag, x: number, y: number): EqBand {
 export const SPECTRUM_POINTER = {
   /** 押した（手を始めたら真）。 */
   down(e: { altKey: boolean }, x: number, y: number): boolean {
+    if (isAudioEditBusy()) return false;
     const c = spectrumController();
     if (!c) return false;
     sealEq();
@@ -144,6 +146,7 @@ export const SPECTRUM_POINTER = {
   },
 
   move(e: { altKey: boolean }, x: number, y: number): void {
+    if (isAudioEditBusy()) return;
     const d = drag;
     if (!d) return;
     if (!d.moved && Math.hypot(x - d.start.x, y - d.start.y) < MOVE_PX) return;
@@ -172,6 +175,10 @@ export const SPECTRUM_POINTER = {
     const d = drag;
     drag = null;
     if (!d) return;
+    if (isAudioEditBusy()) {
+      if (d.moved) setAudioDragging(false);
+      return;
+    }
     if (!d.moved) {
       // 山を押しただけ：何もしない（点を押しただけなら選んだだけ）
       return;
@@ -195,6 +202,7 @@ export const SPECTRUM_POINTER = {
 
   /** ダブルクリック：空きにベル、点ならバンドを消す。 */
   doubleClick(x: number, y: number): void {
+    if (isAudioEditBusy()) return;
     const c = spectrumController();
     if (!c) return;
     const target = eqTargetParams();
@@ -218,6 +226,7 @@ export const SPECTRUM_POINTER = {
 
   /** ホイール：選んだ点の上なら Q（手にしたら真）。 */
   wheel(dy: number, x: number, y: number): boolean {
+    if (isAudioEditBusy()) return false;
     const c = spectrumController();
     const target = eqTargetParams();
     const sel = useAudioStore.getState().eqBand;
@@ -234,6 +243,7 @@ export const SPECTRUM_POINTER = {
 
   /** 右クリック：点なら型・チャンネル（サイドチェーンはなし）・オン／オフのメニュー（開いたら真）。 */
   contextMenu(clientX: number, clientY: number, x: number, y: number): boolean {
+    if (isAudioEditBusy()) return false;
     const c = spectrumController();
     const target = eqTargetParams();
     if (!c || !target) return false;

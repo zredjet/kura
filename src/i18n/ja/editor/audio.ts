@@ -53,6 +53,15 @@ export const editorAudio = {
   /** 下のカプセルのボタンに出す短い文（読み上げ・ツールチップは上の長い文）。 */
   selectionToTrimShort: '切り詰める',
   selectionToLoopShort: 'ループにする',
+  autoTrimSilence: '無音を自動トリム',
+  autoTrimSilenceBusy: '無音を解析中…',
+  autoTrimLessThan1Ms: '1 ms 未満',
+  autoTrimMillis: (ms: number) => `${ms} ms`,
+  autoTrimSeconds: (sec: string) => `${sec} 秒`,
+  autoTrimApplied: (trimmed: string) => `前後の無音を ${trimmed} 自動トリムしました`,
+  autoTrimAllSilent: '全体が無音のためトリムできませんでした',
+  autoTrimNoChange: '前後に削る無音が見つかりませんでした',
+  autoTrimFailed: (reason: string) => `無音の自動トリムに失敗しました：${reason}`,
   fadeHint: '上の角の三角をドラッグして長さを決めます',
   loopHint: '目盛りの旗をドラッグしてループの区間を決めます',
   // 時刻と状況

@@ -278,7 +278,7 @@ pub(super) fn recipe_sample(
     env: &EditorEnv<'_>,
     runtime: &EngineRuntime,
     id: i64,
-) -> Result<(RecipeSample, Graph), EditorError> {
+) -> Result<(RecipeSample, Graph, kura_engine::recipe::Recipe), EditorError> {
     let stored = recipes::get(env.library.db(), runtime, id).map_err(|e| match e {
         CoreError::NotFound(m) => EditorError::NotFound(m),
         e => e.into(),
@@ -302,7 +302,8 @@ pub(super) fn recipe_sample(
         .map_err(|e| EditorError::from_engine("レシピを見本につなげません", e))?;
     let bindings = recipe
         .bindings
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|mut b| {
             b.node = NodeId(
                 b.node
@@ -321,12 +322,13 @@ pub(super) fn recipe_sample(
     Ok((
         RecipeSample {
             id,
-            name: recipe.name,
-            description: recipe.description,
+            name: recipe.name.clone(),
+            description: recipe.description.clone(),
             bindings,
             with_format,
         },
         graph,
+        recipe,
     ))
 }
 

@@ -27,6 +27,7 @@ export const jaLibrary = {
     addPlaylist: 'プレイリストを追加',
     playlistName: 'プレイリストの名前',
     recipes: 'レシピ',
+    starterRecipes: 'スターター集',
     importRecipe: 'レシピをファイルから読み込む',
     recipeName: 'レシピの名前',
     projects: 'プロジェクト',

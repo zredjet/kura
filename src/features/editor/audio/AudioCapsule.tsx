@@ -14,6 +14,7 @@ import styles from './Audio.module.css';
 import {
   AUDIO_TOOLS,
   type AudioTool,
+  autoTrimSilence,
   cancelTrim,
   setSelection,
   toggleBypass,
@@ -51,6 +52,7 @@ const TOOL_ICONS: Record<AudioTool, ReactNode> = {
 export function AudioToolSwitch() {
   const tool = useAudioStore((s) => s.tool);
   const open = useEditorStore((s) => s.phase === 'open');
+  const editBusy = useAudioEditBusy();
   return (
     <div className={styles.toolSwitch} role="group" aria-label={ja.editor.tools}>
       {AUDIO_TOOLS.map((id) => {
@@ -63,7 +65,7 @@ export function AudioToolSwitch() {
             aria-label={label}
             title={label}
             aria-pressed={tool === id}
-            disabled={!open}
+            disabled={!open || editBusy}
             onClick={() => selectAudioTool(id)}
           >
             {TOOL_ICONS[id]}
@@ -74,10 +76,43 @@ export function AudioToolSwitch() {
   );
 }
 
-/** 選択：始め・終わり、［選択の範囲に切り詰める］［選択をループにする］。 */
+/** 音声エディタ全体の排他処理中か（無音自動トリム走査中など）。 */
+function useAudioEditBusy(): boolean {
+  const mlBusy = useEditorStore((s) => s.mlBusy);
+  const autoTrimBusy = useAudioStore((s) => s.autoTrimBusy);
+  return mlBusy || autoTrimBusy;
+}
+
+/** 無音自動トリムボタンの実行可否・処理中状態（M27 段 3）。 */
+function useAutoTrimSilenceState(): { disabled: boolean; busy: boolean } {
+  const open = useEditorStore((s) => s.phase === 'open');
+  const saving = useEditorStore((s) => s.status?.saving != null);
+  const needsReopen = useEditorStore((s) => s.status?.needsReopen === true);
+  const pendingSteps = useEditorStore((s) => s.pendingSteps);
+  const mlBusy = useEditorStore((s) => s.mlBusy);
+  const frames = useAudioStore((s) => s.view?.frames ?? 0);
+  const solving = useAudioStore((s) => s.view?.solving ?? null);
+  const busy = useAudioStore((s) => s.autoTrimBusy);
+  return {
+    busy,
+    disabled:
+      !open ||
+      saving ||
+      needsReopen ||
+      pendingSteps ||
+      mlBusy ||
+      busy ||
+      frames <= 0 ||
+      solving !== null,
+  };
+}
+
+/** 選択：始め・終わり、［選択の範囲に切り詰める］［選択をループにする］［無音を自動トリム］。 */
 function SelectFields({ rate, frames }: { rate: number; frames: number }) {
   const sel = useAudioStore((s) => s.selection);
   const has = sel !== null && sel.end > sel.start;
+  const editBusy = useAudioEditBusy();
+  const autoTrim = useAutoTrimSilenceState();
   return (
     <>
       <TimeField
@@ -85,6 +120,7 @@ function SelectFields({ rate, frames }: { rate: number; frames: number }) {
         frames={sel?.start ?? null}
         rate={rate}
         max={frames}
+        disabled={editBusy}
         onValue={(f) => setSelection({ start: f, end: Math.max(f + 1, sel?.end ?? frames) })}
       />
       <TimeField
@@ -92,6 +128,7 @@ function SelectFields({ rate, frames }: { rate: number; frames: number }) {
         frames={sel?.end ?? null}
         rate={rate}
         max={frames}
+        disabled={editBusy}
         onValue={(f) => setSelection({ start: Math.min(f - 1, sel?.start ?? 0), end: f })}
       />
       <button
@@ -99,7 +136,7 @@ function SelectFields({ rate, frames }: { rate: number; frames: number }) {
         className={editorStyles.pill}
         aria-label={t.selectionToTrim}
         title={t.selectionToTrim}
-        disabled={!has}
+        disabled={!has || editBusy}
         onClick={selectionToTrim}
       >
         {t.selectionToTrimShort}
@@ -109,18 +146,28 @@ function SelectFields({ rate, frames }: { rate: number; frames: number }) {
         className={editorStyles.pill}
         aria-label={t.selectionToLoop}
         title={t.selectionToLoop}
-        disabled={!has}
+        disabled={!has || editBusy}
         onClick={selectionToLoop}
       >
         {t.selectionToLoopShort}
+      </button>
+      <button
+        type="button"
+        className={editorStyles.pill}
+        disabled={autoTrim.disabled}
+        onClick={() => void autoTrimSilence()}
+      >
+        {autoTrim.busy ? t.autoTrimSilenceBusy : t.autoTrimSilence}
       </button>
     </>
   );
 }
 
-/** 切り詰め：始め・終わり、使い方の一言、「やめる（esc）」「切り詰める（↵）」。 */
+/** 切り詰め：始め・終わり、使い方の一言、「やめる（esc）」「切り詰める（↵）」「無音を自動トリム」。 */
 function TrimFields({ rate }: { rate: number }) {
   const trim = useAudioStore((s) => s.trim);
+  const editBusy = useAudioEditBusy();
+  const autoTrim = useAutoTrimSilenceState();
   if (!trim) return null;
   const b = trim.bounds;
   return (
@@ -132,6 +179,7 @@ function TrimFields({ rate }: { rate: number }) {
             frames={trim.start}
             rate={rate}
             max={b - 1}
+            disabled={editBusy}
             onValue={(f) => setTrimFrame(f, trim.end)}
           />
           <TimeField
@@ -140,20 +188,29 @@ function TrimFields({ rate }: { rate: number }) {
             rate={rate}
             min={1}
             max={b}
+            disabled={editBusy}
             onValue={(f) => setTrimFrame(trim.start, f)}
           />
         </>
       )}
-      <button type="button" className={editorStyles.pill} onClick={cancelTrim}>
+      <button type="button" className={editorStyles.pill} disabled={editBusy} onClick={cancelTrim}>
         {t.trimCancel}
       </button>
       <button
         type="button"
         className={`${editorStyles.pill} ${editorStyles.pillPrimary}`}
-        disabled={b === null}
+        disabled={b === null || editBusy}
         onClick={confirmTrim}
       >
         {t.trimConfirm}
+      </button>
+      <button
+        type="button"
+        className={editorStyles.pill}
+        disabled={b === null || autoTrim.disabled}
+        onClick={() => void autoTrimSilence()}
+      >
+        {autoTrim.busy ? t.autoTrimSilenceBusy : t.autoTrimSilence}
       </button>
       <span className={styles.toolHint}>{b === null ? t.trimWaiting : t.trimHint}</span>
     </>
@@ -165,6 +222,7 @@ function FadeFields({ rate, frames }: { rate: number; frames: number }) {
   // 手元の値・表示の結果が変わるたびに長さを読み直す
   useAudioStore((s) => s.local);
   useAudioStore((s) => s.view?.nodes);
+  const editBusy = useAudioEditBusy();
   const lengths = fadeLengths();
   const node = useEditorStore((s) => targetNode(s.doc, s.selected, 'audio.fade'));
   const curve = useEditorStore((s) => {
@@ -180,6 +238,7 @@ function FadeFields({ rate, frames }: { rate: number; frames: number }) {
         frames={lengths.fadeIn}
         rate={rate}
         max={frames}
+        disabled={editBusy}
         onValue={(f) => setFade('in', f)}
         onSeal={sealHandle}
       />
@@ -188,13 +247,14 @@ function FadeFields({ rate, frames }: { rate: number; frames: number }) {
         frames={lengths.fadeOut}
         rate={rate}
         max={frames}
+        disabled={editBusy}
         onValue={(f) => setFade('out', frames - f)}
         onSeal={sealHandle}
       />
       <Segmented
         label={t.curve}
         value={curve}
-        disabled={node === null}
+        disabled={node === null || editBusy}
         options={['linear', 'equalPower'].map((v) => ({
           value: v,
           label: fadeOps?.values?.curve?.[v] ?? v,
@@ -216,6 +276,7 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
     s.local && 'loop' in s.local ? (s.local.loop ?? null) : (s.view?.loop ?? null),
   );
   const snap = useAudioStore((s) => s.snapZero);
+  const editBusy = useAudioEditBusy();
   return (
     <>
       <TimeField
@@ -223,6 +284,7 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
         frames={loop?.start ?? null}
         rate={rate}
         max={frames - 1}
+        disabled={editBusy}
         onValue={(f) => setLoop({ start: f, end: Math.max(f + 1, loop?.end ?? frames) })}
         onSeal={sealHandle}
       />
@@ -232,14 +294,20 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
         rate={rate}
         min={1}
         max={frames}
+        disabled={editBusy}
         onValue={(f) => setLoop({ start: Math.min(f - 1, loop?.start ?? 0), end: f })}
         onSeal={sealHandle}
       />
-      <button type="button" className={editorStyles.pill} disabled={!loop} onClick={clearLoop}>
+      <button
+        type="button"
+        className={editorStyles.pill}
+        disabled={!loop || editBusy}
+        onClick={clearLoop}
+      >
         {t.loopClear}
       </button>
       <label className={editorStyles.switchLabel}>
-        <Switch checked={snap} onChange={setSnapZero} />
+        <Switch checked={snap} disabled={editBusy} onChange={setSnapZero} />
         {t.snapZero}
       </label>
       {!loop && <span className={styles.toolHint}>{t.loopHint}</span>}
@@ -259,6 +327,7 @@ function SpectrumFields() {
   // 面が直すバンドの列（サイドチェーンは外して聞かない。M18 段 5）
   const { node, sidechain } = useSpectrumEdit();
   const bypass = useAudioStore((s) => s.bypass);
+  const editBusy = useAudioEditBusy();
   const audition = useAudioStore((s) => s.view?.audition ?? null);
   // 外した音を用意している間（長い音声の流し解き。それまでは外していない音を鳴らす）
   const preparing =
@@ -276,6 +345,7 @@ function SpectrumFields() {
           type="button"
           className={editorStyles.pill}
           aria-pressed={bypass !== null}
+          disabled={editBusy}
           onClick={toggleBypass}
         >
           {ts.bypass}

@@ -4,7 +4,10 @@ use kura_core::edit::editor::audio::handles::{AudioNodeView, Marks};
 use kura_core::edit::editor::audio::measure::{LoudnessState, LoudnessValues};
 use kura_core::edit::editor::audio::peaks::PeaksInfo;
 use kura_core::edit::editor::audio::timeline::SourcePiece;
-use kura_core::edit::editor::{AudioLength, AudioSourceInfo, AudioViewInfo, ChangedSpans};
+use kura_core::edit::editor::{
+    AudioLength, AudioSourceInfo, AudioViewInfo, AutoTrimSilenceOutcome, AutoTrimSilenceParams,
+    ChangedSpans,
+};
 use kura_engine::Issue;
 use kura_engine::doc::NodeId;
 use kura_engine::specta_types::JsonValue;
@@ -12,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::input_dto::EditSpanDto;
+use super::output_dto::{EditStatusDto, EditStepResultDto};
 
 /// 音声の表示の要求。区間はどれも出力のフレーム。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1086,4 +1090,88 @@ pub struct EditEqCurveRequestDto {
     pub channels: u16,
     /// 点の数（2〜2,048）。
     pub points: u32,
+}
+
+/// 音声エディタの無音自動トリムの頼み（M27 段 3）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditAudioAutoTrimSilenceRequestDto {
+    /// 無音とみなす閾値（dBFS、−120.0〜0.0。省略時は −60.0 dBFS）。
+    #[serde(default)]
+    pub threshold_db: Option<f64>,
+    /// 削る対象とみなす最小無音長（ミリ秒。省略時は 0 ms）。
+    #[serde(default)]
+    pub min_ms: Option<u32>,
+    /// 音の前後へ残す余白（ミリ秒。省略時は 0 ms）。
+    #[serde(default)]
+    pub pad_ms: Option<u32>,
+}
+
+impl From<EditAudioAutoTrimSilenceRequestDto> for AutoTrimSilenceParams {
+    fn from(r: EditAudioAutoTrimSilenceRequestDto) -> Self {
+        Self {
+            threshold_db: r.threshold_db,
+            min_ms: r.min_ms,
+            pad_ms: r.pad_ms,
+        }
+    }
+}
+
+/// 音声エディタの無音自動トリムの結果（M27 段 3）。
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EditAudioAutoTrimSilenceOutcomeDto {
+    /// 前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。
+    Applied {
+        start: u64,
+        end: u64,
+        original_frames: u64,
+        trimmed_frames: u64,
+        rate: u32,
+        result: Box<EditStepResultDto>,
+    },
+    /// 全体が無音のためトリムできなかった（文書・履歴は無変更）。
+    AllSilent {
+        status: EditStatusDto,
+        notices: Vec<String>,
+    },
+    /// 前後に削る無音が見つからなかった（文書・履歴は無変更）。
+    NoChange {
+        status: EditStatusDto,
+        notices: Vec<String>,
+    },
+}
+
+impl From<AutoTrimSilenceOutcome> for EditAudioAutoTrimSilenceOutcomeDto {
+    fn from(o: AutoTrimSilenceOutcome) -> Self {
+        match o {
+            AutoTrimSilenceOutcome::Applied {
+                start,
+                end,
+                original_frames,
+                trimmed_frames,
+                rate,
+                result,
+            } => Self::Applied {
+                start,
+                end,
+                original_frames,
+                trimmed_frames,
+                rate,
+                result: Box::new((*result).into()),
+            },
+            AutoTrimSilenceOutcome::AllSilent { status, notices } => Self::AllSilent {
+                status: status.into(),
+                notices,
+            },
+            AutoTrimSilenceOutcome::NoChange { status, notices } => Self::NoChange {
+                status: status.into(),
+                notices,
+            },
+        }
+    }
 }

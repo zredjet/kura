@@ -22,6 +22,7 @@
 
 import { isReplayed } from '../../../lib/keys';
 import type { EditorKindKeys } from '../editorKeys';
+import { useEditorStore } from '../editorStore';
 import {
   type AudioTool,
   audioFit,
@@ -83,6 +84,7 @@ function meta(e: KeyboardEvent, key: string): boolean {
 
 /** ⌘・⌃ のないキー。 */
 function down(e: KeyboardEvent, key: string): boolean | null {
+  if (useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy) return true;
   // メニューが押したことにした文字のキー・Space（「タグを追加（T）」「クイックルック（Space）」など、ライブラリ向けの
   // 項目）は道具・再生に回さない（画像のエディタと同じく何も起きない。ライブラリのキーは [data-editor] で止まる）
   if (key.length === 1 && isReplayed(e)) return false;
@@ -139,6 +141,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
  * 選択を外す（どれもなければ核が閉じる）。
  */
 function escape(): boolean {
+  if (useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy) return true;
   if (cancelCurveDrag()) return true;
   if (SPECTRUM_POINTER.cancel()) return true;
   if (cancelAudioDrag()) return true;

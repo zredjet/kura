@@ -40,6 +40,7 @@ import { bumpRevision } from '../stores/revisionStore';
 import { closeResult } from '../features/recipes/resultStore';
 import { MergeSheet } from '../features/recipes/MergeSheet';
 import { RecipeView } from '../features/recipes/RecipeView';
+import { StarterRecipesView } from '../features/recipes/StarterRecipesView';
 import { LibraryUpgrade } from '../features/welcome/LibraryUpgrade';
 import { Welcome } from '../features/welcome/Welcome';
 import { closePlayer, loadPlayerPrefs, watchFullscreen } from '../features/player/playerActions';
@@ -105,6 +106,7 @@ function LibraryScreen() {
   const downloads = useViewStore((s) => s.downloads);
   const tags = useViewStore((s) => s.tags);
   const recipe = useViewStore((s) => s.recipe);
+  const starterRecipes = useViewStore((s) => s.starterRecipes);
   const sidebarVisible = useViewStore((s) => s.sidebar);
   // ライブラリを替えたら再生をやめ、画像エディタを閉じる（Rust もライブラリを閉じる前にエディタを閉じる）
   const sessionSeq = useLibraryStore((s) => s.sessionSeq);
@@ -164,6 +166,8 @@ function LibraryScreen() {
           <DownloadsView />
         ) : tags ? (
           <TagsView />
+        ) : starterRecipes ? (
+          <StarterRecipesView />
         ) : recipe !== null ? (
           <RecipeView key={recipe} id={recipe} />
         ) : playlist !== null ? (

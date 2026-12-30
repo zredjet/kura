@@ -83,6 +83,10 @@ use kura_engine::{Digest, EngineError, Plan, Shape};
 use rusqlite::Connection;
 use serde_json::Value as Json;
 
+pub use audio::auto_trim::{
+    AutoTrimSilenceOutcome, AutoTrimSilenceParams, DEFAULT_AUTO_TRIM_THRESHOLD_DB,
+    MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, auto_trim_silence,
+};
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use fixed_pool::{add_fixed_input, add_fixed_item, prune_fixed_pool};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};
@@ -260,6 +264,98 @@ struct ActivePaintStream {
     created: Option<NodeId>,
 }
 
+/// 見本編集（[`open_recipe`]）でバインディングを実解決して差し替えた引数の記録（ADR-200 無編集ラウンドトリップ復元用）。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SampleBoundLiteral {
+    /// エディタ文書上のノード ID（`offset` 適用済み）。
+    pub(super) node: NodeId,
+    /// ノードの操作 ID（別ノード誤一致防止）。
+    pub(super) op: String,
+    /// 引数名。
+    pub(super) param: String,
+    /// 区間の片方（`start` / `end`）か引数全体（`None`）。
+    pub(super) part: Option<kura_engine::recipe::RangePart>,
+    /// レシピに元から入っていた見本リテラル値（未指定だった場合は `None`）。
+    pub(super) original: Option<Json>,
+    /// 見本アイテムへバインディング解決して書き込んだ値。
+    pub(super) instantiated: Json,
+}
+
+/// ノードの `params` から `(param, part)` の値を読む。
+pub(super) fn read_param_value<'a>(
+    params: &'a Json,
+    param: &str,
+    part: Option<kura_engine::recipe::RangePart>,
+) -> Option<&'a Json> {
+    let v = params.get(param)?;
+    match part {
+        None => Some(v),
+        Some(p) => v.get(p.key()),
+    }
+}
+
+/// ノードの `params` の `(param, part)` を `value`（`None` ならキー削除）へ戻す。
+fn restore_param_value(
+    params: &mut Json,
+    param: &str,
+    part: Option<kura_engine::recipe::RangePart>,
+    value: Option<Json>,
+) {
+    match part {
+        None => {
+            if let Some(obj) = params.as_object_mut() {
+                match value {
+                    Some(v) => {
+                        obj.insert(param.to_string(), v);
+                    }
+                    None => {
+                        obj.remove(param);
+                    }
+                }
+            }
+        }
+        Some(p) => {
+            if let Some(range) = params.get_mut(param).and_then(Json::as_object_mut) {
+                match value {
+                    Some(v) => {
+                        range.insert(p.key().to_string(), v);
+                    }
+                    None => {
+                        range.remove(p.key());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 見本編集でバインディング解決した引数のうち、保存後もそのバインディングが残っており
+/// かつ利用者が手動変更していない（現在値が `instantiated` のまま）項目だけを元の見本リテラルへ復元する。
+fn restore_untouched_sample_bindings(
+    graph: &mut kura_engine::Graph,
+    records: &[SampleBoundLiteral],
+    bindings: &[kura_engine::recipe::Binding],
+) {
+    for rec in records {
+        let still_bound = bindings
+            .iter()
+            .any(|b| b.node == rec.node && b.param == rec.param && b.part == rec.part);
+        if !still_bound {
+            continue;
+        }
+        let Some(node) = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == rec.node && n.op == rec.op)
+        else {
+            continue;
+        };
+        if read_param_value(&node.params, &rec.param, rec.part) == Some(&rec.instantiated) {
+            restore_param_value(&mut node.params, &rec.param, rec.part, rec.original.clone());
+        }
+    }
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
@@ -313,6 +409,8 @@ struct State {
     needs_reopen: bool,
     /// 音声のエディタの状態（画像は None）。
     audio: Option<audio::AudioState>,
+    /// レシピ見本編集でバインディング解決により差し替えた見本リテラルの記録（ADR-200 無編集ラウンドトリップ復元用）。
+    sample_bound_literals: Vec<SampleBoundLiteral>,
     /// 表示用ヒストグラムのキャッシュ（出力指紋 × 段 × フレーム → 結果。古い順）。
     histograms: Vec<(
         (kura_engine::render::cache::Fingerprint, u8, u32),
@@ -1051,6 +1149,21 @@ pub fn head_graph(env: &EditorEnv<'_>, session: &str) -> Result<kura_engine::Gra
     let guard = editor.lock_state();
     let st = guard.as_ref().ok_or(EditorError::NoSession)?;
     Ok(st.session.head().to_graph())
+}
+
+/// レシピ保存用の頭の文書：見本編集でバインディング解決した引数のうち、保存後も `bindings` に残っており
+/// かつ利用者が手動変更していない項目を元の見本リテラルへ復元して返す（ADR-200 無編集ラウンドトリップ維持）。
+pub fn head_graph_for_recipe(
+    env: &EditorEnv<'_>,
+    session: &str,
+    bindings: &[kura_engine::recipe::Binding],
+) -> Result<kura_engine::Graph, EditorError> {
+    let editor = editor_of(env, session)?;
+    let guard = editor.lock_state();
+    let st = guard.as_ref().ok_or(EditorError::NoSession)?;
+    let mut graph = st.session.head().to_graph();
+    restore_untouched_sample_bindings(&mut graph, &st.sample_bound_literals, bindings);
+    Ok(graph)
 }
 
 /// エディタを閉じる（セッションが今のものでなければ何もしない）。

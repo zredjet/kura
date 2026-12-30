@@ -69,7 +69,8 @@ export function Sidebar() {
   const downloadsOpen = useViewStore((s) => s.downloads);
   const tagsOpen = useViewStore((s) => s.tags);
   const recipeOpen = useViewStore((s) => s.recipe !== null);
-  const otherScreen = playlistOpen || downloadsOpen || tagsOpen || recipeOpen;
+  const starterRecipesOpen = useViewStore((s) => s.starterRecipes);
+  const otherScreen = playlistOpen || downloadsOpen || tagsOpen || recipeOpen || starterRecipesOpen;
   const activeDownloads = useDownloadsStore(selectActiveCount);
   const filter = useViewStore((s) => s.filter);
   // 「キャプチャ」はすべての一覧をキャプチャで絞り込んだもの

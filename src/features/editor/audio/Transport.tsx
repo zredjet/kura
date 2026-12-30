@@ -81,6 +81,9 @@ const MATCH_STATUS_ID = 'kura-loudness-match-status';
  */
 export function Transport() {
   const open = useEditorStore((s) => s.phase === 'open');
+  const mlBusy = useEditorStore((s) => s.mlBusy);
+  const autoTrimBusy = useAudioStore((s) => s.autoTrimBusy);
+  const editBusy = mlBusy || autoTrimBusy;
   const play = useAudioStore((s) => s.play);
   const ab = useAudioStore((s) => s.ab);
   const canCompare = useAudioStore((s) => s.view?.sourceMap != null && s.source !== null);
@@ -98,7 +101,7 @@ export function Transport() {
         className={editorStyles.iconButton}
         aria-label={t.toStart}
         title={t.toStart}
-        disabled={!open}
+        disabled={!open || editBusy}
         onClick={playheadToStart}
       >
         <SkipBackIcon size={14} />
@@ -109,7 +112,7 @@ export function Transport() {
         aria-label={playing ? t.stop : t.play}
         title={ja.editor.withKey(playing ? t.stop : t.play, 'Space')}
         aria-pressed={playing && !looping}
-        disabled={!open}
+        disabled={!open || editBusy}
         onClick={togglePlay}
       >
         {playing ? <StopIcon size={14} /> : <PlayIcon size={14} />}
@@ -120,7 +123,7 @@ export function Transport() {
         aria-label={looping ? t.loopAuditionStop : t.loopAudition}
         title={ja.editor.withKey(looping ? t.loopAuditionStop : t.loopAudition, 'L')}
         aria-pressed={looping}
-        disabled={!open || !hasLoop}
+        disabled={!open || !hasLoop || editBusy}
         onClick={toggleLoopAudition}
       >
         <RepeatIcon size={14} />
@@ -129,7 +132,7 @@ export function Transport() {
         <Segmented<PlaySource>
           label={t.abLabel}
           value={ab}
-          disabled={!open || !canCompare}
+          disabled={!open || !canCompare || editBusy}
           options={[
             { value: 'source', label: t.abSource },
             { value: 'edited', label: t.abEdited },
@@ -147,7 +150,7 @@ export function Transport() {
         aria-pressed={matchOn}
         aria-describedby={status ? MATCH_STATUS_ID : undefined}
         title={status ? `${t.match}：${status}` : t.match}
-        disabled={!open}
+        disabled={!open || editBusy}
         onClick={toggleLoudnessMatch}
       >
         <LoudnessMatchIcon size={14} />

@@ -64,8 +64,14 @@ function total(): number {
   return state().view?.frames ?? 0;
 }
 
+/** エディタ全体または無音自動トリムの排他処理中か。 */
+function isEditBusy(): boolean {
+  return useEditorStore.getState().mlBusy || state().autoTrimBusy;
+}
+
 /** 手を送る（開いていなければ false）。 */
 function send(steps: EditStepDto[], selectCreated = false): boolean {
+  if (isEditBusy()) return false;
   return pushEditorSteps(steps, { selectCreated });
 }
 
@@ -81,6 +87,7 @@ function nowPos(): number {
  * フェード・ループを選んだら、波形に戻して替える（M17 段 5・8。キーとカプセルのボタンは同じ道を通る）。
  */
 export function selectAudioTool(tool: AudioTool): void {
+  if (isEditBusy()) return;
   if (tool !== 'select' && state().face !== 'wave') {
     setAudioFace('wave');
     // ドラッグの途中で替えられなかった：道具も替えない
@@ -98,6 +105,7 @@ export function selectAudioTool(tool: AudioTool): void {
 
 /** 切り詰めの道具を始める（`trim.ts` の決め方）。 */
 export function startTrim(): void {
+  if (isEditBusy()) return;
   const rt = openedAudio();
   const s = state();
   const editor = useEditorStore.getState();
@@ -115,6 +123,7 @@ export function startTrim(): void {
 
 /** 切り詰めを確定する（↵）。新しく足す枠が全体のままなら何も足さない。 */
 export function confirmTrim(): void {
+  if (isEditBusy()) return;
   const trim = state().trim;
   if (!trim || trim.bounds === null) return;
   const { steps, create } = confirmTrimSteps(trim);
@@ -126,6 +135,7 @@ export function confirmTrim(): void {
 
 /** 枠を替える（ドラッグ・数の欄。入力の中の整数に収める）。 */
 export function setTrimFrame(start: number, end: number): void {
+  if (isEditBusy()) return;
   const trim = state().trim;
   if (!trim || trim.bounds === null) return;
   const next = clampTrim(start, end, trim.bounds);
@@ -201,6 +211,7 @@ export function setSnapZero(on: boolean): void {
 
 /** I（始め）・O（終わり）：今の道具の始め・終わりを今の位置にする。 */
 export function setInOut(which: 'in' | 'out'): void {
+  if (isEditBusy()) return;
   const s = state();
   if (!s.view) return;
   const loop = overlayOf(s).loop;
@@ -379,6 +390,7 @@ function finishFade(d: Extract<Drag, { kind: 'fade' }>, canceled: boolean): void
 /** 波形の面のポインタ（道具ごとに振り分ける）。 */
 export const AUDIO_POINTER: WavePointer = {
   down(e, x, y) {
+    if (isEditBusy()) return false;
     const c = audioController();
     const s = state();
     if (!c || !s.view || !openedAudio()) return false;

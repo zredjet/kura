@@ -4,6 +4,7 @@ import { InlineName } from '../../components/InlineName/InlineName';
 import { type MenuEntry, openMenuAt, openMenuBelow } from '../../components/Menu/menuStore';
 import { ImportIcon } from '../../components/icons/ImportIcon';
 import { RecipeIcon } from '../../components/icons/RecipeIcon';
+import { SparkleIcon } from '../../components/icons/SparkleIcon';
 import { ja } from '../../i18n/ja';
 import type { RecipeSummaryDto } from '../../ipc/recipes';
 import { useViewStore } from '../../stores/viewStore';
@@ -55,6 +56,8 @@ export function RecipeList() {
   const setRenaming = useRecipeStore((s) => s.setRenaming);
   const current = useViewStore((s) => s.recipe);
   const openRecipe = useViewStore((s) => s.openRecipe);
+  const starterRecipesOpen = useViewStore((s) => s.starterRecipes);
+  const openStarterRecipes = useViewStore((s) => s.openStarterRecipes);
   const dropTarget = useDragStore((s) => s.target);
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, recipe: RecipeSummaryDto) => {
@@ -111,6 +114,21 @@ export function RecipeList() {
           <ImportIcon size={14} strokeWidth={2} />
         </button>
       </div>
+      <button
+        type="button"
+        className={styles.row}
+        aria-current={starterRecipesOpen ? 'page' : undefined}
+        {...{ [ROW_ATTR]: '' }}
+        onClick={(e) => {
+          e.currentTarget.focus();
+          if (!starterRecipesOpen) openStarterRecipes();
+        }}
+      >
+        <span className={styles.rowIcon}>
+          <SparkleIcon size={16} strokeWidth={1.8} />
+        </span>
+        <span className={styles.rowLabel}>{ja.sidebar.starterRecipes}</span>
+      </button>
       {recipes.map((recipe) => {
         const selected = current === recipe.id;
         if (renaming === recipe.id) {

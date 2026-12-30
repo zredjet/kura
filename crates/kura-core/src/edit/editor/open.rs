@@ -21,8 +21,9 @@ use super::save_ops::{recipe_sample, version_graph_fresh};
 use super::view::{doc_delta, format_name, shape_size};
 use super::{
     AudioSourceInfo, DraftInfo, Editor, EditorEnv, EditorError, EphemeralBlobOrigin, LoadedFixed,
-    LoadedPrimary, OpenRequest, Opened, Published, SourceInfo, State, StepOutcome, Viewport, audio,
-    draft_interval, layers, selection, session_id, source,
+    LoadedPrimary, OpenRequest, Opened, Published, SampleBoundLiteral, SourceInfo, State,
+    StepOutcome, Viewport, audio, draft_interval, layers, read_param_value, selection, session_id,
+    source,
 };
 use crate::import::{MediaKind, format_id};
 use crate::library::{hex, ledger};
@@ -102,7 +103,7 @@ fn open_inner(
         opened: false,
     };
     let (mut graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
-        (Some((_, graph)), _, _) => (
+        (Some((_, graph, _)), _, _) => (
             graph.clone(),
             Base {
                 hash: head.hash,
@@ -279,6 +280,14 @@ fn open_inner(
             false
         });
 
+    let recipe_bind = match &recipe {
+        Some((_, _, recipe_def)) if !recipe_def.bindings.is_empty() => {
+            let asset_facts = db.read(|c| crate::edit::batch::facts_of(c, item_id))?;
+            Some((recipe_def.clone(), asset_facts))
+        }
+        _ => None,
+    };
+
     // ここからは閉じる・ほかを開く・開く途中の中止（`cancel_open`）で止まる（エディタを置き場に入れてから読む）
     let codecs = env.engine.codecs();
     let editor = Arc::new(Editor {
@@ -355,6 +364,7 @@ fn open_inner(
                 .then(|| layout.peaks_path(&crate::library::hex(&original.hash))),
             work_pcm: (head.kind == MediaKind::Audio).then(|| env.engine.work_pcm().clone()),
             fixed_inputs: fixed_parts,
+            recipe_bind,
         },
         &req.viewport,
     );
@@ -368,7 +378,7 @@ fn open_inner(
             pixel_art,
             draft: info,
             outcome,
-            recipe: recipe.map(|(sample, _)| sample),
+            recipe: recipe.map(|(sample, _, _)| sample),
             layers_unfolded,
             layer_import_warnings,
         }),
@@ -420,6 +430,8 @@ struct OpenParts {
     work_pcm: Option<Arc<crate::edit::work_pcm::WorkPcmStore>>,
     /// 既存の文書（保存版・下書き）に含まれる固定の素材（M20 段 7）。
     fixed_inputs: Vec<OpenFixedPart>,
+    /// レシピ見本モードで結び付けを解決するためのレシピ定義と見本アイテムの素材設定。
+    recipe_bind: Option<(kura_engine::recipe::Recipe, kura_engine::recipe::Facts)>,
 }
 
 /// 開くときに読み込む固定の素材 1 件分。
@@ -433,6 +445,115 @@ struct OpenFixedPart {
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
     /// 下書き再開時点で `edit_draft_blobs` 専有の一時固定 PNG ブロブか。
     ephemeral: bool,
+}
+
+/// 見本編集でバインディング解決に成功した項目の `(original, instantiated)` 対を記録する。
+fn build_bound_records(
+    composed: &Graph,
+    bound: &[kura_engine::recipe::BoundValue],
+) -> Vec<SampleBoundLiteral> {
+    bound
+        .iter()
+        .map(|bv| {
+            let original = composed
+                .nodes
+                .iter()
+                .find(|n| n.id == bv.node && n.op == bv.op)
+                .and_then(|n| read_param_value(&n.params, &bv.param, bv.part).cloned());
+            SampleBoundLiteral {
+                node: bv.node,
+                op: bv.op.clone(),
+                param: bv.param.clone(),
+                part: bv.part,
+                original,
+                instantiated: bv.value.clone(),
+            }
+        })
+        .collect()
+}
+
+/// 見本編集（[`open_recipe`]）でレシピのバインディングを解決する。
+///
+/// - まず全バインディングで `Engine::instantiate` を試行し、全件成功すればその結果と
+///   元の見本リテラル記録を返す（一括実行と 1 ビット一致）。
+/// - 見本依存の `BindError`（`Missing` / `Moved` / `OutOfRange` / `NoLength` / `NotAudio`）で
+///   失敗した場合は、エラーにせず解決可能なバインディングのサブセットのみを選択的に適用し、
+///   見本に当てられない項目だけは元の見本リテラル既定値のまま残す。
+fn resolve_sample_bindings(
+    engine: &kura_engine::Engine,
+    composed: &Graph,
+    recipe: &kura_engine::recipe::Recipe,
+    shapes: &BTreeMap<InputId, Shape>,
+    facts: &kura_engine::recipe::Facts,
+) -> (Graph, Vec<SampleBoundLiteral>) {
+    use kura_engine::recipe::{BindError, Binding, Recipe};
+
+    let base_single = Graph::new_single();
+    match engine.instantiate(&base_single, recipe, shapes, facts) {
+        Ok(inst) => {
+            let records = build_bound_records(composed, &inst.bound);
+            return (inst.graph, records);
+        }
+        Err(
+            BindError::Missing { .. }
+            | BindError::Moved { .. }
+            | BindError::OutOfRange { .. }
+            | BindError::NoLength { .. }
+            | BindError::NotAudio { .. },
+        ) => {}
+        Err(_) => return (composed.clone(), Vec::new()),
+    }
+
+    // 選択的解決：ノード順（同ノード複数バインディングはまず組で試し、駄目なら 1 件ずつ試す）で
+    // この見本アイテムへ適用できるバインディングだけを集める。
+    let mut accepted: Vec<Binding> = Vec::new();
+    let probe = |bindings: Vec<Binding>| Recipe {
+        name: recipe.name.clone(),
+        description: recipe.description.clone(),
+        kind: recipe.kind,
+        graph: recipe.graph.clone(),
+        bindings,
+    };
+    for rnode in &recipe.graph.nodes {
+        let mine: Vec<Binding> = recipe
+            .bindings
+            .iter()
+            .filter(|b| b.node == rnode.id)
+            .cloned()
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let mut with_group = accepted.clone();
+        with_group.extend(mine.iter().cloned());
+        if engine
+            .instantiate(&base_single, &probe(with_group), shapes, facts)
+            .is_ok()
+        {
+            accepted.extend(mine);
+        } else if mine.len() > 1 {
+            for b in mine {
+                let mut with_one = accepted.clone();
+                with_one.push(b.clone());
+                if engine
+                    .instantiate(&base_single, &probe(with_one), shapes, facts)
+                    .is_ok()
+                {
+                    accepted.push(b);
+                }
+            }
+        }
+    }
+    if accepted.is_empty() {
+        return (composed.clone(), Vec::new());
+    }
+    match engine.instantiate(&base_single, &probe(accepted), shapes, facts) {
+        Ok(inst) => {
+            let records = build_bound_records(composed, &inst.bound);
+            (inst.graph, records)
+        }
+        Err(_) => (composed.clone(), Vec::new()),
+    }
 }
 
 /// ブロブが `edit_draft_blobs` 以外の永続・ジョブ参照元（`items`・`item_versions`・`item_version_inputs`・
@@ -616,6 +737,15 @@ fn finish_open(
             DocRole::Selection => {}
         }
     }
+    let sample_bound_literals = if let Some((ref recipe_def, ref recipe_facts)) = parts.recipe_bind
+    {
+        let (resolved_graph, records) = runtime
+            .preview(|e| resolve_sample_bindings(e, &graph, recipe_def, &shapes, recipe_facts));
+        graph = resolved_graph;
+        records
+    } else {
+        Vec::new()
+    };
     let (session, plan) = runtime.preview(|e| {
         let mut session =
             EditSession::open(e, &graph, Digest(parts.base.hash), HistoryLimits::default())
@@ -757,6 +887,7 @@ fn finish_open(
         saving: None,
         needs_reopen: false,
         audio: audio_state,
+        sample_bound_literals,
         histograms: Vec::new(),
     };
     if let (Some(a), Some(input)) = (&st.audio, st.inputs.get(&InputId(0))) {

@@ -6,6 +6,8 @@ import {
   type RecipeImportedDto,
   type RecipeNote,
   type RecipeSummaryDto,
+  type StarterMediaKindDto,
+  type StarterRecipeMetaDto,
 } from './bindings';
 import { unwrap } from './result';
 
@@ -14,7 +16,13 @@ export type RecipeDto = RecipeDto_Serialize;
 /** 作る・差し替えるときに渡す結び付け。 */
 export type RecipeBinding = Binding_Deserialize;
 
-export type { RecipeImportedDto, RecipeNote, RecipeSummaryDto };
+export type {
+  RecipeImportedDto,
+  RecipeNote,
+  RecipeSummaryDto,
+  StarterMediaKindDto,
+  StarterRecipeMetaDto,
+};
 
 /** レシピの一覧（サイドバーの並びの順）。 */
 export function listRecipes(): Promise<RecipeSummaryDto[]> {
@@ -91,4 +99,14 @@ export function exportRecipe(id: number, path: string): Promise<null> {
 /** `.kurarecipe` を読み込んで足す（開くダイアログで選んだ絶対パス）。旧版の操作を含めば `notes` に印。 */
 export function importRecipe(path: string): Promise<RecipeImportedDto> {
   return unwrap(commands.recipeImport(path));
+}
+
+/** 組み込みスターターレシピの一覧（静的・読み取り専用。M27 段 3）。 */
+export function listStarterRecipes(): Promise<StarterRecipeMetaDto[]> {
+  return unwrap(commands.recipesListStarters());
+}
+
+/** 組み込みスターターレシピを `sessionId` のライブラリへ追加し、追加後の要約を返す（M27 段 3）。 */
+export function importStarterRecipe(id: string, sessionId: number): Promise<RecipeSummaryDto> {
+  return unwrap(commands.recipesImportStarter(id, sessionId));
 }

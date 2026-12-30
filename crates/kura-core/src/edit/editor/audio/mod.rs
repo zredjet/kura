@@ -15,6 +15,9 @@
 pub mod audition;
 #[cfg(test)]
 mod audition_tests;
+pub mod auto_trim;
+#[cfg(test)]
+mod auto_trim_tests;
 pub mod dynamics;
 #[cfg(test)]
 mod dynamics_tests;

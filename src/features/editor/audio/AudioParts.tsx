@@ -62,12 +62,16 @@ const FACES: readonly AudioFace[] = AUDIO_FACES;
 export function AudioTopTools() {
   const face = useAudioStore((s) => s.face);
   const open = useEditorStore((s) => s.phase === 'open');
+  const mlBusy = useEditorStore((s) => s.mlBusy);
+  const autoTrimBusy = useAudioStore((s) => s.autoTrimBusy);
+  const editBusy = mlBusy || autoTrimBusy;
   if (!open) return null;
   return (
     <div className={styles.faceSwitch}>
       <Segmented
         label={t.faces}
         value={face}
+        disabled={editBusy}
         options={FACES.map((f) => ({
           value: f,
           label: t.faceNames[f],
