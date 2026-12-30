@@ -2646,26 +2646,15 @@ fn decode_patch_png(
         .map_err(|e| EditorError::from_engine("修復パッチ PNG を読み込めません", e))
 }
 
-fn load_cached_patch_hit(
+fn finalize_cached_patch_hit(
     editor: &Editor,
-    key: &PatchCacheKey,
+    hit: MlAssetHit,
+    bbox: [u32; 4],
     mon: &CombinedCancel,
-) -> Result<Option<ResolvedPatch>, EditorError> {
-    let Some(hit) = ml_assets::lookup_cached_verified_format(
-        &editor.library,
-        &key.input_digest,
-        MlGenerator::Lama.as_str(),
-        &key.params_json,
-        &key.lookup_input_key,
-        Some((key.bbox[2], key.bbox[3])),
-        MlAssetFormat::Rgba8,
-    )?
-    else {
-        return Ok(None);
-    };
+) -> Result<ResolvedPatch, EditorError> {
     if mon.canceled() {
         discard_unused_pin(&editor.library, hit.pin);
-        return Ok(Some(ResolvedPatch::Canceled));
+        return Ok(ResolvedPatch::Canceled);
     }
     let path = editor
         .library
@@ -2680,8 +2669,8 @@ fn load_cached_patch_hit(
             )));
         }
     };
-    let patch_bytes = u64::from(key.bbox[2])
-        .saturating_mul(u64::from(key.bbox[3]))
+    let patch_bytes = u64::from(bbox[2])
+        .saturating_mul(u64::from(bbox[3]))
         .saturating_mul(4);
     let hit_budget = patch_bytes.saturating_add(png_len);
     let lease = match acquire_ml_budget(editor, hit_budget) {
@@ -2707,18 +2696,18 @@ fn load_cached_patch_hit(
             drop(lease);
             discard_unused_pin(&editor.library, hit.pin);
             if matches!(err, EditorError::Canceled) || mon.canceled() {
-                return Ok(Some(ResolvedPatch::Canceled));
+                return Ok(ResolvedPatch::Canceled);
             }
             return Err(err);
         }
     };
-    Ok(Some(ResolvedPatch::Ready(Box::new(ResolvedPatchReady {
+    Ok(ResolvedPatch::Ready(Box::new(ResolvedPatchReady {
         hit,
-        bbox: key.bbox,
+        bbox,
         decoded_val,
         decoded_stamp,
         lease,
-    }))))
+    })))
 }
 
 /// Phase 2〜3（`State` 錠非保持下）共通：正規キャッシュ照合（ヒット時は `Arbiter`・モデル確認スキップ）
@@ -2745,9 +2734,19 @@ where
         return Ok(ResolvedPatch::Superseded);
     }
 
-    // 1. キャッシュ照合（ヒット時は Arbiter・ワーカー・モデル導入確認をすべてスキップ）
-    if let Some(hit_res) = load_cached_patch_hit(editor, &key, mon)? {
-        return Ok(hit_res);
+    // 1. キャッシュ照合（ヒット時は元画像・マスクを即解放してから予算取得・復号し、Arbiter もスキップ）
+    if let Some(hit) = ml_assets::lookup_cached_verified_format(
+        &editor.library,
+        &key.input_digest,
+        MlGenerator::Lama.as_str(),
+        &key.params_json,
+        &key.lookup_input_key,
+        Some((key.bbox[2], key.bbox[3])),
+        MlAssetFormat::Rgba8,
+    )? {
+        drop(base_img);
+        drop(mask_src);
+        return finalize_cached_patch_hit(editor, hit, key.bbox, mon);
     }
 
     // 2. キャッシュミス：統一ロック順（MlArbiter → MemoryBudget）。この時点でリース保持なし！
@@ -2923,6 +2922,11 @@ pub fn ml_inpaint_with_op(
             return Ok(MlStepOutcome::Failed(
                 EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
                     .problem(),
+            ));
+        }
+        if editor.recipe.is_some() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("レシピ見本モードでは内容に応じた修復を実行できません").problem(),
             ));
         }
         if st.session.is_provisional() {
@@ -3144,6 +3148,7 @@ pub fn ml_inpaint_with_op(
                                     saved_expr,
                                     snap_full,
                                 );
+                                st.remember_resolved_size(st.session.rev(), snap_full);
                                 if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
                                     redundant_pins.push(old);
                                 }
@@ -3357,6 +3362,11 @@ pub fn ml_regenerate_patch_with_op(
             return Ok(MlStepOutcome::Failed(
                 EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
                     .problem(),
+            ));
+        }
+        if editor.recipe.is_some() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("レシピ見本モードでは内容に応じた修復を実行できません").problem(),
             ));
         }
         if st.session.is_provisional() {
@@ -3578,6 +3588,7 @@ pub fn ml_regenerate_patch_with_op(
     };
 
     // Phase 2〜3: State 錠の外でキャッシュ照合・Arbiter 取得・推論・復号・台帳登録
+    let base_dims = (u64::from(patch_key.width), u64::from(patch_key.height));
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
     let resolved = match resolve_patch_miss(
@@ -3653,6 +3664,7 @@ pub fn ml_regenerate_patch_with_op(
                     match cancel_res {
                         Ok(()) => {
                             drop(lease);
+                            st.remember_resolved_size(st.session.rev(), base_dims);
                             if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
                                 redundant_pins.push(old);
                             }
@@ -3690,6 +3702,7 @@ pub fn ml_regenerate_patch_with_op(
                                 &editor, st, layer_id, new_hash, bbox,
                             ) {
                                 Ok(()) => {
+                                    st.remember_resolved_size(st.session.rev(), base_dims);
                                     if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
                                         redundant_pins.push(old);
                                     }

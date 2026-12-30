@@ -78,30 +78,29 @@ private func validateNonOverlapping3DStrides(
     let sc = strides[1]
     let sy = strides[2]
     let sx = strides[3]
-    guard sc > 0, sy > 0, sx > 0 else { return nil }
+    guard sc >= 0, sy >= 0, sx >= 0 else { return nil }
 
-    // 3 軸 `(len, stride)` を stride 昇順に並べ、各軸が前軸の占有範囲と重ならないことを検証
+    // 非単一軸（len > 1）のみを stride 昇順に並べ、正確な占有スパンで非重複を検証する
+    // （単一チャネル channels == 1 の sc == 0 やタイト最終行のパディング無し終端を誤拒否しない）
     var axes: [(len: Int, stride: Int)] = [
         (channels, sc),
         (height, sy),
         (width, sx),
-    ]
+    ].filter { $0.len > 1 }
     axes.sort { $0.stride < $1.stride }
-    var required = 1
+    var span = 1
     for axis in axes {
-        guard axis.stride >= required else { return nil }
-        guard let next = mulChecked(axis.len, axis.stride) else { return nil }
-        required = next
+        guard axis.stride > 0, axis.stride >= span else { return nil }
+        guard let offsetSpan = mulChecked(axis.len - 1, axis.stride),
+              let nextSpan = addChecked(offsetSpan, span)
+        else {
+            return nil
+        }
+        span = nextSpan
     }
 
     // 物理バッファ長（バイト数）に対して最大参照バイト終端が収まることを検証
-    guard let maxC = mulChecked(channels - 1, sc),
-          let maxY = mulChecked(height - 1, sy),
-          let maxX = mulChecked(width - 1, sx),
-          let maxCY = addChecked(maxC, maxY),
-          let maxIdx = addChecked(maxCY, maxX),
-          let elemSpan = addChecked(maxIdx, 1),
-          let neededBytes = mulChecked(elemSpan, elemSize),
+    guard let neededBytes = mulChecked(span, elemSize),
           neededBytes <= byteCount
     else {
         return nil
@@ -271,11 +270,11 @@ func fillInputArray(
                     guard v.isFinite else {
                         throw CodecFailure.invalid("LaMa512 の入力 \(label) に無効な数値（NaN/Inf）が含まれています")
                     }
-                    rawBuf.storeBytes(
-                        of: min(max(v, 0.0), 1.0),
-                        toByteOffset: (dstRow + x * sx) * elemSize,
-                        as: Float.self
-                    )
+                    var clamped = min(max(v, 0.0), 1.0)
+                    let byteOff = (dstRow + x * sx) * elemSize
+                    withUnsafeBytes(of: &clamped) { bytes in
+                        rawBuf[byteOff..<(byteOff + elemSize)].copyBytes(from: bytes)
+                    }
                     x += 1
                 }
                 y += 1

@@ -584,7 +584,12 @@ pub fn register_png_with_dims(
         db.read(|c| find_by_key(c, &meta.input_digest, meta.generator, meta.params_json))?
     {
         let existing_path = library.layout().content_path(&existing.hash, &existing.ext);
-        match validate_asset_file(&existing_path, &existing.hash, None, expected_format) {
+        match validate_asset_file(
+            &existing_path,
+            &existing.hash,
+            expected_dims,
+            expected_format,
+        ) {
             Ok(()) => {
                 if existing.hash != hash {
                     pin = library.pin_blob(existing.hash);

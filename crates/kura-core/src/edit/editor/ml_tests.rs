@@ -4369,10 +4369,10 @@ fn ml_inpaint_isolated_group_identity_and_moved_rejection() {
 #[test]
 fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
     let env = M26Env::new(FakeMode::DistinctByGenerator);
-    let (w, h) = (48u32, 36u32);
+    let (w, h) = (320u32, 240u32);
     let mut rows = vec![0u8; (w * h * 4) as usize];
-    for y in 4..32 {
-        for x in 6..42 {
+    for y in 16..224 {
+        for x in 16..304 {
             let off = ((y * w + x) * 4) as usize;
             rows[off] = 80;
             rows[off + 1] = 160;
@@ -4394,7 +4394,7 @@ fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
     let sid = opened.session;
 
     // image.trim_alpha を入れて Dim::AtMost 文書にする
-    let _ = step(
+    let trim_out = step(
         &env.env(),
         &sid,
         vec![Step::Commit {
@@ -4402,7 +4402,7 @@ fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
                 at: 0,
                 op: "image.trim_alpha".into(),
                 v: 1,
-                params: json!({}),
+                params: json!({ "threshold": 0, "mode": "union" }),
                 seed: None,
                 extra_inputs: Vec::new(),
             },
@@ -4411,6 +4411,8 @@ fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
         &full_vp(),
     )
     .unwrap();
+    assert_eq!(trim_out.rejected, None);
+    assert_eq!(image_view_of(&trim_out).canvas, (288, 208));
 
     // provisional 中は ml_inpaint / ml_regenerate_patch ともに Conflict 拒否
     select_rect(&env, &sid, 4, 4, 8, 8);
@@ -4436,14 +4438,22 @@ fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
     }
     let _ = step(&env.env(), &sid, vec![Step::CancelPreview], &full_vp()).unwrap();
 
-    // Dim::AtMost 確定文書での ml_inpaint → ml_patch_generator 保持 → ml_regenerate_patch 成功
+    // Dim::AtMost 確定文書での ml_inpaint → 縮小表示 (level > 0) でも ml_patch_generator 保持
+    let downscaled_vp = Viewport::Image(ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.25,
+        interacting: true,
+        focus: None,
+    });
     select_rect(&env, &sid, 4, 4, 10, 8);
-    let MlStepOutcome::Applied(inpainted) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap()
+    let MlStepOutcome::Applied(inpainted) = ml_inpaint(&env.env(), &sid, &downscaled_vp).unwrap()
     else {
         panic!("expected Applied on Dim::AtMost");
     };
     let patch_id = inpainted.created[0];
-    let p_summary = image_view_of(&inpainted)
+    let inpainted_view = image_view_of(&inpainted);
+    let p_summary = inpainted_view
         .layers
         .as_ref()
         .unwrap()
@@ -4455,11 +4465,63 @@ fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
         p_summary.ml_patch_generator.as_deref(),
         Some("coreml.lama/1")
     );
-    let MlStepOutcome::Applied(_) =
-        ml_regenerate_patch(&env.env(), &sid, patch_id, &full_vp()).unwrap()
+    assert!(!p_summary.ml_patch_stale);
+    // `view_level` は `Dim::AtMost` を常に level 0 として扱う（`view.rs` 規約）ため、
+    // `step.rs` が描画後・`build_layer_tree` 前に `remember_resolved_size` していることで
+    // 新規 `rev` 初回表示でも `ml_patch_generator`／`ml_patch_stale` が欠落しないことを下で検証する。
+    assert_eq!(inpainted_view.level, 0);
+
+    // さらに `resolved_sizes` が空の状態から `st.remember_resolved_size` を経由しても保持されることを確認するため、
+    // 上流 adjust.exposure 追加（新規 `rev`）直後の初回表示で `ml_patch_generator` 保持＋`ml_patch_stale == true` を検証
+    let exposed = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.5 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &downscaled_vp,
+    )
+    .unwrap();
+    let exposed_layer = image_view_of(&exposed)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_id)
+        .unwrap();
+    assert_eq!(
+        exposed_layer.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(exposed_layer.ml_patch_stale);
+
+    let MlStepOutcome::Applied(regen_dim) =
+        ml_regenerate_patch(&env.env(), &sid, patch_id, &downscaled_vp).unwrap()
     else {
         panic!("expected Applied regenerate on Dim::AtMost");
     };
+    let regen_layer = image_view_of(&regen_dim)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_id)
+        .unwrap();
+    assert_eq!(
+        regen_layer.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(!regen_layer.ml_patch_stale);
 
     // provisional 中の ml_regenerate_patch も Conflict 拒否
     let _ = step(
@@ -4667,5 +4729,83 @@ fn ml_inpaint_op_id_cancel_isolation() {
 
     close(&env.engine, &sid);
     discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_and_regenerate_patch_rejected_in_recipe_mode() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(32, 24, [40, 80, 120, 255], "recipe-guard");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.25 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let g = head_graph(&env.env(), &sid).unwrap();
+    let keep: Vec<NodeId> = g.nodes.iter().map(|n| n.id).collect();
+    let runtime = env.engine.runtime().unwrap();
+    let recipe_id = recipes::create_from_editor(
+        env.lib.db(),
+        runtime,
+        "修復拒否テスト",
+        "",
+        EditorPick {
+            graph: &g,
+            keep: &keep,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+
+    let sample = open_recipe(
+        &env.env(),
+        &OpenRequest {
+            item_id,
+            viewport: full_vp(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+        recipe_id,
+    )
+    .unwrap();
+    let calls_before = env.provider.patch_calls();
+    select_rect(&env, &sample.session, 4, 4, 8, 8);
+    match ml_inpaint(&env.env(), &sample.session, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert!(
+            p.message.contains("レシピ見本モード"),
+            "unexpected: {}",
+            p.message
+        ),
+        other => panic!("expected recipe mode rejection for inpaint, got {other:?}"),
+    }
+    match ml_regenerate_patch(&env.env(), &sample.session, NodeId(10), &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert!(
+            p.message.contains("レシピ見本モード"),
+            "unexpected: {}",
+            p.message
+        ),
+        other => panic!("expected recipe mode rejection for regenerate, got {other:?}"),
+    }
+    assert_eq!(env.provider.patch_calls(), calls_before);
+
+    close(&env.engine, &sample.session);
     assert_consistent(&env.lib);
 }

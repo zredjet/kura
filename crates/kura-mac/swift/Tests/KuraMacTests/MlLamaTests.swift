@@ -133,4 +133,41 @@ final class MlLamaTests: XCTestCase {
         // パディング領域が書き換えられていないこと
         XCTAssertEqual(ptr[512], 0.0, accuracy: 0.0001)
     }
+
+    func testSingleChannelZeroChannelStrideAndTightLastRow() throws {
+        // 1. 単一チャネル（mask [1,1,512,512]）で sc == 0 を受理し、非整列コピーでも安全に書き込める
+        let maskStorage = NSMutableData(length: lamaSize * lamaSize * MemoryLayout<Float>.size)!
+        let maskArr = try MLMultiArray(
+            dataPointer: maskStorage.mutableBytes,
+            shape: [1, 1, NSNumber(value: lamaSize), NSNumber(value: lamaSize)],
+            dataType: .float32,
+            strides: [NSNumber(value: lamaSize * lamaSize), 0, NSNumber(value: lamaSize), 1],
+            deallocator: { _ in withExtendedLifetime(maskStorage) {} }
+        )
+        let maskSrc = [Float](repeating: 1.0, count: lamaSize * lamaSize)
+        try withExtendedLifetime(maskStorage) {
+            try maskSrc.withUnsafeBufferPointer { bp in
+                guard let base = bp.baseAddress else {
+                    XCTFail("expected buffer")
+                    return
+                }
+                try fillInputArray(maskArr, channels: 1, src: base, label: "test-mask-sc0")
+            }
+        }
+        let maskPtr = maskStorage.bytes.assumingMemoryBound(to: Float.self)
+        XCTAssertEqual(maskPtr[0], 1.0, accuracy: 0.0001)
+        XCTAssertEqual(maskPtr[lamaSize * lamaSize - 1], 1.0, accuracy: 0.0001)
+
+        // 2. タイト最終行（sy = 544, sc = 511*544 + 512 = 278496）を誤拒否せず正確に読み出せる
+        let sy = 544
+        let sc = 511 * sy + lamaSize
+        XCTAssertEqual(sc, 278_496)
+        let (tightArr, tightStorage) = try makePaddedFloat16Array(sy: sy, sc: sc, fillValue: Float16(0.6))
+        let tightOut = try withExtendedLifetime(tightStorage) {
+            try extractValidatedChwResult(from: tightArr)
+        }
+        XCTAssertEqual(tightOut.count, 3 * lamaSize * lamaSize)
+        XCTAssertEqual(tightOut[0], 0.6, accuracy: 0.002)
+        XCTAssertEqual(tightOut[tightOut.count - 1], 0.6, accuracy: 0.002)
+    }
 }
