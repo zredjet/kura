@@ -188,6 +188,20 @@ describe('handleLibraryKey（⌘E：編集…。M12）', () => {
     expect(press({ key: '1', code: 'Digit1', metaKey: true })).toBe(false);
     expect(press({ key: 'e', code: 'KeyE', metaKey: true })).toBe(false);
   });
+
+  it('トリアージを開いている間は、裏のライブラリキー（⌘A・矢印・単一キー・Space）を受けない', () => {
+    const triage = document.createElement('div');
+    triage.setAttribute('data-triage', 'true');
+    document.body.append(triage);
+    expect(selectAllEntries(document.body)).toBe(false);
+    expect(press({ key: 'a', code: 'KeyA', metaKey: true })).toBe(false);
+    expect(press({ key: 'ArrowRight' })).toBe(false);
+    expect(press({ key: ' ' })).toBe(false);
+    expect(press({ key: '4', code: 'Digit4' })).toBe(false);
+    expect(press({ key: 't', code: 'KeyT' })).toBe(false);
+    expect(press({ key: 'f', code: 'KeyF' })).toBe(false);
+    expect(press({ key: 'Escape' })).toBe(false);
+  });
 });
 
 // ⌘⇧E：書き出す…（M9）。ゴミ箱の中では出さない（M15 段 3 の検証の直し。項目のメニューと同じ）

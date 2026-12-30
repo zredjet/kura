@@ -32,6 +32,24 @@ describe('clauses', () => {
       field: 'folder',
       value: '写真/2026 旅行',
     });
+    expect(clauseParts('folder:none')).toMatchObject({
+      negated: false,
+      field: 'folder',
+      op: ':',
+      value: 'none',
+    });
+    expect(clauseParts('フォルダ:なし')).toMatchObject({
+      negated: false,
+      field: 'folder',
+      op: ':',
+      value: 'なし',
+    });
+    expect(clauseParts('-folder:none')).toMatchObject({
+      negated: true,
+      field: 'folder',
+      op: ':',
+      value: 'none',
+    });
     // 名前空間付きタグ・語・かっこはフィールドではない
     expect(clauseParts('作者:もりの').field).toBeNull();
     expect(clauseParts('夕景')).toMatchObject({ field: null, value: '夕景', negated: false });

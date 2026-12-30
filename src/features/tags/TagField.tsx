@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useId, useState } from 'react';
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 
 import { ja } from '../../i18n/ja';
 import { suggestTags, tagLabel, type TagRefDto, type TagSuggestionDto } from '../../ipc/tags';
@@ -19,6 +19,10 @@ interface TagFieldProps {
   existingOnly?: boolean;
   /** T キーでここに移るための印。 */
   focusKey?: string;
+  /** マウント直後に入力欄へフォーカスを移す（トリアージのポップオーバー用）。 */
+  focusOnMount?: boolean;
+  /** Esc で閉じるコールバック（指定時は入力内容があっても即座に呼び出す）。 */
+  onCancel?: () => void;
 }
 
 /**
@@ -32,12 +36,21 @@ export function TagField({
   exclude,
   existingOnly = false,
   focusKey,
+  focusOnMount = false,
+  onCancel,
 }: TagFieldProps) {
   const listId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<TagSuggestionDto[]>([]);
   const [active, setActive] = useState(-1);
+
+  useEffect(() => {
+    if (focusOnMount) {
+      inputRef.current?.focus();
+    }
+  }, [focusOnMount]);
 
   useEffect(() => {
     if (!open) {
@@ -94,7 +107,10 @@ export function TagField({
         commit(typed, null);
       }
     } else if (e.key === 'Escape') {
-      if (text) {
+      if (onCancel) {
+        e.preventDefault();
+        onCancel();
+      } else if (text) {
         e.preventDefault();
         setText('');
       } else {
@@ -107,6 +123,7 @@ export function TagField({
   return (
     <div className={styles.field}>
       <input
+        ref={inputRef}
         className={styles.input}
         value={text}
         placeholder={placeholder}

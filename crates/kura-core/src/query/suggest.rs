@@ -240,7 +240,34 @@ fn values(
                 .map(|n| folders::path_of(&tree, n.id).join("/"))
                 .collect();
             paths.sort();
-            paths.into_iter().map(|p| (p, None)).collect()
+            let mut items: Vec<(String, String, Option<i64>)> = Vec::with_capacity(paths.len() + 1);
+            items.push(("なし".to_string(), format!("{prefix}なし"), None));
+            for p in paths {
+                let insert_value = if p == "なし" || p.eq_ignore_ascii_case("none") {
+                    format!("\"{}\"", p.replace('"', ""))
+                } else {
+                    quote_if_needed(&p)
+                };
+                items.push((p, format!("{prefix}{insert_value}"), None));
+            }
+            let mut seen_inserts = Vec::new();
+            return Ok(items
+                .into_iter()
+                .filter(|(label, _, _)| lower.is_empty() || label.to_lowercase().contains(&lower))
+                .filter(|(_, insert, _)| {
+                    let is_new = !seen_inserts.contains(insert);
+                    if is_new {
+                        seen_inserts.push(insert.clone());
+                    }
+                    is_new
+                })
+                .take(limit)
+                .map(|(label, insert, count)| {
+                    let mut s = Suggestion::new(SuggestionKind::Value, insert, prefix, label);
+                    s.count = count;
+                    s
+                })
+                .collect());
         }
         FieldKind::Unit => {
             let mut list = fixed(&["あり", "なし"]);
@@ -383,6 +410,22 @@ mod tests {
                 SuggestionKind::Value,
                 "フォルダ:\"写真/2026 旅行\"".to_string()
             )]
+        );
+        // フォルダ:なし の候補と、実在する「なし」「none」フォルダの引用符エスケープ
+        conn.execute_batch(
+            "INSERT INTO folders (id, parent_id, name, pos, created_at) VALUES (3, NULL, 'なし', 2, 0), (4, NULL, 'none', 3, 0);",
+        )
+        .unwrap();
+        assert_eq!(
+            inserts(&conn, "フォルダ:な"),
+            vec![
+                (SuggestionKind::Value, "フォルダ:なし".to_string()),
+                (SuggestionKind::Value, "フォルダ:\"なし\"".to_string()),
+            ]
+        );
+        assert_eq!(
+            inserts(&conn, "folder:no"),
+            vec![(SuggestionKind::Value, "folder:\"none\"".to_string())]
         );
         assert_eq!(
             inserts(&conn, "-ユニット:鎌"),

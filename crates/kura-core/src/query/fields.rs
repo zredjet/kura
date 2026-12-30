@@ -1,8 +1,8 @@
 //! フィールド（docs/search-query.md §3）の名前と値の読み取り。
 
 use super::ast::{
-    AlphaSpec, AttributionSpec, CivilDate, DateSpec, FieldCond, KindValue, LicenseSpec, Op,
-    Orientation, PlayedSpec, UnitSpec,
+    AlphaSpec, AttributionSpec, CivilDate, DateSpec, FieldCond, FolderSpec, KindValue, LicenseSpec,
+    Op, Orientation, PlayedSpec, UnitSpec,
 };
 
 /// フィールドの種類（§3 の表の行）。
@@ -153,8 +153,14 @@ pub(crate) fn find_field(name: &str) -> Option<&'static FieldDef> {
         .find(|f| f.names.iter().any(|n| *n == name || *n == lower))
 }
 
-/// 値を読む。失敗したら理由を返す（位置は呼ぶ側が値の範囲にする）。
-pub(crate) fn build(def: &FieldDef, op: Op, value: &str) -> Result<FieldCond, String> {
+/// 値を読む。`is_quoted` が真なら引用符で囲まれたリテラルとして扱い、`folder:"none"` のような実フォルダ名を保つ。
+/// 失敗したら理由を返す（位置は呼ぶ側が値の範囲にする）。
+pub(crate) fn build(
+    def: &FieldDef,
+    op: Op,
+    value: &str,
+    is_quoted: bool,
+) -> Result<FieldCond, String> {
     let label = def.label;
     let only_equality = |op: Op| -> Result<(), String> {
         if op.is_comparison() {
@@ -222,16 +228,27 @@ pub(crate) fn build(def: &FieldDef, op: Op, value: &str) -> Result<FieldCond, St
         },
         FieldKind::Folder => {
             only_equality(op)?;
-            let path: Vec<String> = value
-                .split('/')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            if path.is_empty() {
-                return Err("フォルダのパスを入力してください（例：写真/2026 旅行）".into());
+            let trimmed = value.trim();
+            if !is_quoted && (trimmed == "なし" || trimmed.eq_ignore_ascii_case("none")) {
+                FieldCond::Folder {
+                    op,
+                    value: FolderSpec::None,
+                }
+            } else {
+                let path: Vec<String> = value
+                    .split('/')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if path.is_empty() {
+                    return Err("フォルダのパスを入力してください（例：写真/2026 旅行）".into());
+                }
+                FieldCond::Folder {
+                    op,
+                    value: FolderSpec::Path(path),
+                }
             }
-            FieldCond::Folder { op, value: path }
         }
         FieldKind::Unit => {
             only_equality(op)?;

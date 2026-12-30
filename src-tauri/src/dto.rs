@@ -8,7 +8,7 @@ use kura_core::folders::{FolderNode, FolderPatch};
 use kura_core::import::{DuplicatePolicy, ImportOptions, ImportPreview, MediaKind, ScanRoot};
 use kura_core::items::{
     FolderRef, ItemDetail, ItemPatch, ItemSort, ItemSummary, KindCounts, LibraryCounts,
-    SelectionInfo, SortKey, TagRef, UnitRef,
+    SelectionInfo, SortKey, TagRef, TriageScope, TriageSnapshot, UnitRef,
 };
 use kura_core::jobs::{JobEvent, JobFilter, JobKind, JobRecord, JobState};
 use kura_core::library::{
@@ -929,6 +929,46 @@ pub enum ItemViewDto {
     Project {
         id: i64,
     },
+}
+
+/// トリアージ（未整理の仕分け）の絞り込みプリセット（M28-1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TriageScopeDto {
+    Unsorted,
+    Untagged,
+    Unrated,
+    Unfoldered,
+}
+
+impl From<TriageScopeDto> for TriageScope {
+    fn from(scope: TriageScopeDto) -> Self {
+        match scope {
+            TriageScopeDto::Unsorted => TriageScope::Unsorted,
+            TriageScopeDto::Untagged => TriageScope::Untagged,
+            TriageScopeDto::Unrated => TriageScope::Unrated,
+            TriageScopeDto::Unfoldered => TriageScope::Unfoldered,
+        }
+    }
+}
+
+/// トリアージのキューのスナップショット結果（M28-1）。
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TriageSnapshotDto {
+    pub ids: Vec<i64>,
+    pub total: u64,
+    pub truncated: bool,
+}
+
+impl From<TriageSnapshot> for TriageSnapshotDto {
+    fn from(snapshot: TriageSnapshot) -> Self {
+        Self {
+            ids: snapshot.ids,
+            total: snapshot.total,
+            truncated: snapshot.truncated,
+        }
+    }
 }
 
 /// 並び順（`items_query_ids` の引数、プレイリストの並び順）。

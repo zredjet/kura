@@ -305,6 +305,14 @@ fn fields_compare_values() {
         ("再生回数>=2", &[2, 5]),
         ("フォルダ:写真", &[1, 6, 7]),
         ("フォルダ=写真", &[6]),
+        ("フォルダ:なし", &[2, 3, 4, 5]),
+        ("folder:none", &[2, 3, 4, 5]),
+        ("folder:NONE", &[2, 3, 4, 5]),
+        ("folder=none", &[2, 3, 4, 5]),
+        ("folder!=none", &[1, 6, 7]),
+        ("-フォルダ:なし", &[1, 6, 7]),
+        ("フォルダ:\"なし\"", &[]),
+        ("folder:\"none\"", &[]),
         ("フォルダ:ない", &[]),
         ("-フォルダ:写真", &[2, 3, 4, 5]),
         ("ユニット:鎌倉", &[2, 3]),
@@ -328,6 +336,29 @@ fn fields_compare_values() {
     for (query, expected) in cases {
         assert_eq!(ids(&conn, query), *expected, "{query}");
     }
+}
+
+#[test]
+fn folder_none_respects_literal_folder_names_none_and_nashi() {
+    let conn = library();
+    conn.execute_batch(
+        "INSERT INTO folders (id, parent_id, name, pos, created_at) VALUES (3, NULL, 'なし', 2, 0), (4, NULL, 'none', 3, 0);
+         INSERT INTO item_folders (folder_id, item_id) VALUES (3, 2), (4, 3);",
+    )
+    .unwrap();
+    // どのフォルダにも入っていないのは 4, 5（2 は実フォルダ「なし」、3 は実フォルダ「none」にある）
+    assert_eq!(ids(&conn, "フォルダ:なし"), vec![4, 5]);
+    assert_eq!(ids(&conn, "folder:none"), vec![4, 5]);
+    assert_eq!(ids(&conn, "folder:NONE"), vec![4, 5]);
+    assert_eq!(ids(&conn, "folder!=none"), vec![1, 2, 3, 6, 7]);
+    assert_eq!(ids(&conn, "-フォルダ:なし"), vec![1, 2, 3, 6, 7]);
+    // 引用符付きは実フォルダ「なし」「none」に一致する
+    assert_eq!(ids(&conn, "フォルダ:\"なし\""), vec![2]);
+    assert_eq!(ids(&conn, "フォルダ=\"なし\""), vec![2]);
+    assert_eq!(ids(&conn, "folder:\"none\""), vec![3]);
+    assert_eq!(ids(&conn, "folder=\"none\""), vec![3]);
+    // 未整理（フォルダなし | タグなし | 評価:0）の OR も機能する
+    assert_eq!(ids(&conn, "folder:none | タグ数:0 | 評価:0"), vec![4, 5, 7]);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use super::smart::{UnitCond, UnitFacts, unit_matches};
 use super::store::{NewEntry, Playlist};
 use crate::Result;
 use crate::items::{ItemQuery, ItemSort, ItemView, SortKey, query_ids};
-use crate::query::ast::{Expr, FieldCond, Op};
+use crate::query::ast::{Expr, FieldCond, FolderSpec, Op};
 use crate::query::{DbResolver, QueryContext, Resolver, compile};
 use crate::random::rng;
 use crate::text::natural_cmp;
@@ -278,20 +278,23 @@ pub fn to_unit_cond(conn: &Connection, expr: &Expr, ctx: &QueryContext) -> Resul
             | FieldCond::Url { .. }
             | FieldCond::Note { .. }
             | FieldCond::Unit { .. } => UnitCond::Field(field.clone()),
-            FieldCond::Folder { op, value } => {
-                let folders: HashSet<i64> = resolver
-                    .folders(value, *op != Op::Eq)?
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                let items = items_in_folders(conn, &folders)?;
-                let cond = UnitCond::Folder { folders, items };
-                if *op == Op::Ne {
-                    UnitCond::Not(Box::new(cond))
-                } else {
-                    cond
+            FieldCond::Folder { op, value } => match value {
+                FolderSpec::None => UnitCond::AnyMember(matching_items(conn, expr, ctx)?),
+                FolderSpec::Path(path) => {
+                    let folders: HashSet<i64> = resolver
+                        .folders(path, *op != Op::Eq)?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
+                    let items = items_in_folders(conn, &folders)?;
+                    let cond = UnitCond::Folder { folders, items };
+                    if *op == Op::Ne {
+                        UnitCond::Not(Box::new(cond))
+                    } else {
+                        cond
+                    }
                 }
-            }
+            },
             // §4.2 にない項目（撮影日・向き・取得元・幅・高さ・タグの数）はメンバーのどれかで判定する
             _ => UnitCond::AnyMember(matching_items(conn, expr, ctx)?),
         },

@@ -37,6 +37,8 @@ interface ToolbarProps {
   /** 並び順のボタンの文字（null なら並び順を切り替えない一覧）。 */
   sortLabel: string | null;
   onSortMenu: (anchor: HTMLElement) => void;
+  /** 未整理トリアージ（仕分けモード）を開く（null なら出さない）。 */
+  onStartTriage?: (() => void) | null;
   /** 表示形式（⌘1〜⌘3）。 */
   layout: LayoutMode;
   onLayout: (layout: LayoutMode) => void;
@@ -64,6 +66,7 @@ export function Toolbar({
   onClearSearch,
   sortLabel,
   onSortMenu,
+  onStartTriage = null,
   layout,
   onLayout,
   viewMenu = null,
@@ -163,6 +166,17 @@ export function Toolbar({
         <Button size="sm" onClick={onEmptyTrash}>
           {ja.library.emptyTrash}
         </Button>
+      )}
+      {onStartTriage && (
+        <button
+          type="button"
+          className={styles.pillButton}
+          aria-label={ja.triage.toolbarButtonTitle}
+          title={ja.triage.toolbarButtonTitle}
+          onClick={onStartTriage}
+        >
+          {ja.triage.toolbarButton}
+        </button>
       )}
       {canCollapse && (
         <button

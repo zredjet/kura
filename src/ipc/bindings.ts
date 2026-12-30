@@ -230,6 +230,11 @@ export const commands = {
 	editDraftDiscard: (itemId: number) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_draft_discard", { itemId })),
 	/**  サイドバーの「ライブラリ」の件数。 */
 	libraryCounts: () => typedError<LibraryCountsDto, AppError>(__TAURI_INVOKE("library_counts")),
+	/**
+	 *  トリアージ（未整理の仕分け）のキューを原子的にスナップショット取得する（M28-1）。
+	 *  `session_id` が現在のライブラリセッションと一致しない場合は `Conflict` を返す。
+	 */
+	triageSnapshot: (sessionId: number, scope: TriageScopeDto, limit: number | null) => typedError<TriageSnapshotDto, AppError>(__TAURI_INVOKE("triage_snapshot", { sessionId, scope, limit })),
 	/**  複数選択のインスペクタに出す集計（評価・メモ・タグ・フォルダ）。 */
 	itemsSelectionInfo: (ids: number[]) => typedError<SelectionInfoDto, AppError>(__TAURI_INVOKE("items_selection_info", { ids })),
 	/**  タイトル（1 件のとき）・評価・メモを変える。 */
@@ -5050,6 +5055,16 @@ export type TrashEmptiedDto = {
 	items: number,
 	bytes: number,
 	failed: number,
+};
+
+/**  トリアージ（未整理の仕分け）の絞り込みプリセット（M28-1）。 */
+export type TriageScopeDto = "unsorted" | "untagged" | "unrated" | "unfoldered";
+
+/**  トリアージのキューのスナップショット結果（M28-1）。 */
+export type TriageSnapshotDto = {
+	ids: number[],
+	total: number,
+	truncated: boolean,
 };
 
 /**  引数の単位。 */

@@ -564,6 +564,90 @@ fn build_list(rows: &[ListRow], grouped: bool, utc_offset_minutes: i32) -> IdLis
     list
 }
 
+/// トリアージ（未整理の仕分け）の絞り込みプリセット（M28-1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriageScope {
+    /// 未整理すべて（フォルダ未所属・タグなし・未評価のいずれか）。
+    Unsorted,
+    /// タグが 1 つもないもの。
+    Untagged,
+    /// 評価が 0（未評価）のもの。
+    Unrated,
+    /// どのフォルダにも入っていないもの。
+    Unfoldered,
+}
+
+/// トリアージのキューのスナップショット上限（10 万件規模でも IPC 応答を有界に保つ）。
+pub const TRIAGE_SNAPSHOT_LIMIT: usize = 5_000;
+
+/// トリアージのキューのスナップショット結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageSnapshot {
+    /// 取り込み順（新しい順：`imported_at DESC, id DESC`）のアイテム ID 列（最大 `limit` 件）。
+    pub ids: Vec<i64>,
+    /// 条件に一致する総件数（`limit` を超える場合も正確な値）。
+    pub total: u64,
+    /// `limit` で切り捨てられたか。
+    pub truncated: bool,
+}
+
+/// トリアージのキューを単一 SQL 文で原子的にスナップショット取得する（ゴミ箱の項目は除外）。
+pub fn triage_snapshot(
+    conn: &Connection,
+    scope: TriageScope,
+    limit: usize,
+) -> Result<TriageSnapshot> {
+    let pred = match scope {
+        TriageScope::Unsorted => {
+            "(NOT EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id = i.id) \
+              OR NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id) \
+              OR i.rating = 0)"
+        }
+        TriageScope::Untagged => "NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)",
+        TriageScope::Unrated => "i.rating = 0",
+        TriageScope::Unfoldered => {
+            "NOT EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id = i.id)"
+        }
+    };
+    let bounded = limit.min(TRIAGE_SNAPSHOT_LIMIT);
+    if bounded == 0 {
+        let total_raw: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM items i WHERE i.trashed_at IS NULL AND {pred}"),
+            [],
+            |r| r.get(0),
+        )?;
+        let total = u64::try_from(total_raw).unwrap_or(0);
+        return Ok(TriageSnapshot {
+            ids: Vec::new(),
+            total,
+            truncated: total > 0,
+        });
+    }
+    let limit_i64 = i64::try_from(bounded).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT i.id, count(*) OVER () FROM items i \
+         WHERE i.trashed_at IS NULL AND {pred} \
+         ORDER BY i.imported_at DESC, i.id DESC \
+         LIMIT ?1"
+    ))?;
+    let mut ids = Vec::new();
+    let mut total: u64 = 0;
+    let rows = stmt.query_map([limit_i64], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    for row in rows {
+        let (id, count) = row?;
+        ids.push(id);
+        total = u64::try_from(count).unwrap_or(0);
+    }
+    let truncated = total > u64::try_from(ids.len()).unwrap_or(0);
+    Ok(TriageSnapshot {
+        ids,
+        total,
+        truncated,
+    })
+}
+
 /// サイドバーの「ライブラリ」の件数。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LibraryCounts {
@@ -2298,5 +2382,60 @@ mod tests {
         assert_eq!(only("種類:フォント").total(), 2);
         assert_eq!(only("種類:3D").model, 1);
         assert_eq!(only("-種類:フォント,3D").total(), 3);
+    }
+
+    #[test]
+    fn triage_snapshot_filters_orders_and_bounds_cleanly() {
+        let conn = library();
+        // id 1: 評価 5, タグあり, フォルダあり（整理済み）
+        // id 2: 評価 4, タグなし, フォルダあり
+        // id 3: 評価 0, タグなし, フォルダあり
+        // id 4: 評価 0, タグなし, フォルダなし
+        // id 5: 評価 5, タグなし, フォルダなし
+        // id 6: ゴミ箱（除外）
+        conn.execute_batch(
+            "UPDATE items SET rating = 5 WHERE id IN (1, 5);
+             UPDATE items SET rating = 4 WHERE id = 2;
+             UPDATE items SET trashed_at = 999 WHERE id = 6;",
+        )
+        .unwrap();
+        let all_unsorted = triage_snapshot(&conn, TriageScope::Unsorted, 100).unwrap();
+        assert_eq!(all_unsorted.ids, vec![5, 4, 3, 2]);
+        assert_eq!(all_unsorted.total, 4);
+        assert!(!all_unsorted.truncated);
+
+        let untagged = triage_snapshot(&conn, TriageScope::Untagged, 100).unwrap();
+        assert_eq!(untagged.ids, vec![5, 4, 3, 2]);
+        assert_eq!(untagged.total, 4);
+
+        let unrated = triage_snapshot(&conn, TriageScope::Unrated, 100).unwrap();
+        assert_eq!(unrated.ids, vec![4, 3]);
+        assert_eq!(unrated.total, 2);
+
+        let unfoldered = triage_snapshot(&conn, TriageScope::Unfoldered, 100).unwrap();
+        assert_eq!(unfoldered.ids, vec![5, 4]);
+        assert_eq!(unfoldered.total, 2);
+
+        // 上限で切り捨てても total は正確な総件数
+        let capped = triage_snapshot(&conn, TriageScope::Unsorted, 2).unwrap();
+        assert_eq!(capped.ids, vec![5, 4]);
+        assert_eq!(capped.total, 4);
+        assert!(capped.truncated);
+
+        let zero = triage_snapshot(&conn, TriageScope::Unsorted, 0).unwrap();
+        assert!(zero.ids.is_empty());
+        assert_eq!(zero.total, 4);
+        assert!(zero.truncated);
+
+        // すべて整理済みにすれば空
+        conn.execute(
+            "UPDATE items SET trashed_at = 999 WHERE id IN (2, 3, 4, 5)",
+            [],
+        )
+        .unwrap();
+        let empty = triage_snapshot(&conn, TriageScope::Unsorted, 100).unwrap();
+        assert!(empty.ids.is_empty());
+        assert_eq!(empty.total, 0);
+        assert!(!empty.truncated);
     }
 }

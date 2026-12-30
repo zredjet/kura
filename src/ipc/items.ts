@@ -12,6 +12,8 @@ import {
   type LibraryCountsDto,
   type SelectionInfoDto,
   type TrashEmptiedDto,
+  type TriageScopeDto,
+  type TriageSnapshotDto,
 } from './bindings';
 import { IpcError, unwrap } from './result';
 
@@ -24,6 +26,8 @@ export type {
   LibraryCountsDto,
   SelectionInfoDto,
   TrashEmptiedDto,
+  TriageScopeDto,
+  TriageSnapshotDto,
 };
 
 /** 一覧でユニットを表す ID の印（`LIST_FLAG | unitId`。docs/architecture.md §3）。 */
@@ -166,6 +170,15 @@ export function getItemDetail(id: number): Promise<ItemDetailDto> {
 /** サイドバーの「ライブラリ」の件数。 */
 export function libraryCounts(): Promise<LibraryCountsDto> {
   return unwrap(commands.libraryCounts());
+}
+
+/** トリアージ（未整理の仕分け）のキューを原子的にスナップショット取得する。 */
+export function triageSnapshot(
+  sessionId: number,
+  scope: TriageScopeDto,
+  limit: number | null = null,
+): Promise<TriageSnapshotDto> {
+  return unwrap(commands.triageSnapshot(sessionId, scope, limit));
 }
 
 /** 複数選択のインスペクタに出す集計。 */

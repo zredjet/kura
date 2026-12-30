@@ -18,6 +18,7 @@ import { pickAndImport } from '../import/useFileDrop';
 import { projectMenu, renameProjectWithPrompt } from '../projects/projectActions';
 import { useProjectStore } from '../projects/projectStore';
 import { joinClauses } from '../search/clauses';
+import { useTriageStore, type TriagePreset } from '../triage/triageStore';
 import { emptyTrashWithConfirm } from './actions';
 import { FilterBar } from './FilterBar';
 import { Grid } from './Grid';
@@ -124,6 +125,19 @@ export function LibraryView() {
   }
   const viewProject = view.kind === 'project' ? projects.find((p) => p.id === view.id) : undefined;
 
+  const startTriage = () => {
+    const ids = list ? Array.from(list.ids) : [];
+    let preset: TriagePreset = 'unsorted';
+    if (filter.length > 0 || ['folder', 'smart', 'project', 'unit', 'recent'].includes(view.kind)) {
+      preset = 'current';
+    } else if (view.kind === 'untagged') {
+      preset = 'untagged';
+    } else if (view.kind === 'unsorted') {
+      preset = 'unfoldered';
+    }
+    void useTriageStore.getState().openTriage(preset, ids);
+  };
+
   return (
     <>
       <Toolbar
@@ -153,6 +167,7 @@ export function LibraryView() {
         onClearSearch={() => setFilter([])}
         sortLabel={sortable ? ja.sort.keys[sort.key] : null}
         onSortMenu={sortMenu}
+        onStartTriage={view.kind !== 'trash' ? startTriage : null}
         layout={layout}
         onLayout={setLayout}
         viewMenu={

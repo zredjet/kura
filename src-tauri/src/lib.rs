@@ -108,6 +108,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::edit::edit_pending_saves,
             commands::edit::edit_draft_discard,
             commands::items::library_counts,
+            commands::items::triage_snapshot,
             commands::items::items_selection_info,
             commands::items::items_update,
             commands::items::entries_update,

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use kura_core::entries::{self, EntryPatch};
 use kura_core::items::{
-    self, ItemPatch, ItemQuery, ItemView, detail, query_ids, recent_since, summaries,
+    self, ItemPatch, ItemQuery, ItemView, TRIAGE_SNAPSHOT_LIMIT, detail, query_ids, recent_since,
+    summaries, triage_snapshot as core_triage_snapshot,
 };
 use kura_core::query::{QueryContext, parse};
 use kura_core::time::now_ms;
@@ -14,7 +15,8 @@ use tauri::ipc::Response;
 use super::blocking;
 use crate::dto::{
     EntriesUpdatedDto, EntryPatchDto, ItemDetailDto, ItemPatchDto, ItemSortDto, ItemSummaryDto,
-    ItemViewDto, LibraryCountsDto, SelectionInfoDto, TrashEmptiedDto,
+    ItemViewDto, LibraryCountsDto, SelectionInfoDto, TrashEmptiedDto, TriageScopeDto,
+    TriageSnapshotDto,
 };
 use crate::error::{AppError, AppErrorCode};
 use crate::state::AppState;
@@ -121,6 +123,31 @@ pub async fn items_get(
 pub async fn item_detail(state: State<'_, AppState>, id: i64) -> Result<ItemDetailDto, AppError> {
     let session = state.session()?;
     blocking(move || Ok(session.library().db().read(|conn| detail(conn, id))?.into())).await
+}
+
+/// トリアージ（未整理の仕分け）のキューを原子的にスナップショット取得する（M28-1）。
+/// `session_id` が現在のライブラリセッションと一致しない場合は `Conflict` を返す。
+#[tauri::command]
+#[specta::specta]
+pub async fn triage_snapshot(
+    state: State<'_, AppState>,
+    session_id: u64,
+    scope: TriageScopeDto,
+    limit: Option<u32>,
+) -> Result<TriageSnapshotDto, AppError> {
+    let session = session_matching(&state, session_id)?;
+    let bounded = limit
+        .map(|n| usize::try_from(n).unwrap_or(TRIAGE_SNAPSHOT_LIMIT))
+        .unwrap_or(TRIAGE_SNAPSHOT_LIMIT)
+        .min(TRIAGE_SNAPSHOT_LIMIT);
+    blocking(move || {
+        Ok(session
+            .library()
+            .db()
+            .read(|conn| core_triage_snapshot(conn, scope.into(), bounded))?
+            .into())
+    })
+    .await
 }
 
 /// サイドバーの「ライブラリ」の件数。
@@ -247,4 +274,66 @@ pub async fn items_selection_info(
             .into())
     })
     .await
+}
+
+/// トリアージのスナップショットの `session_id` を検証して返す（テストしやすいよう分離）。
+fn session_matching(
+    state: &AppState,
+    session_id: u64,
+) -> Result<std::sync::Arc<kura_core::library::LibrarySession>, AppError> {
+    let (current_id, session) = state.session_with_id()?;
+    if current_id != session_id {
+        return Err(AppError::new(
+            AppErrorCode::Conflict,
+            "ライブラリが切り替わったためトリアージの一覧を取得できませんでした",
+        ));
+    }
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::LibraryTarget;
+    use kura_core::library::Services;
+    use kura_core::media::NoBackend;
+    use std::sync::Arc;
+
+    #[test]
+    fn triage_snapshot_rejects_mismatched_library_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        assert_eq!(
+            session_matching(&state, 1).err().unwrap().code,
+            AppErrorCode::NotFound
+        );
+        let (id_a, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        assert!(session_matching(&state, id_a).is_ok());
+        assert_eq!(
+            session_matching(&state, id_a + 1).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        assert_ne!(id_a, id_b);
+        assert_eq!(
+            session_matching(&state, id_a).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+        assert!(session_matching(&state, id_b).is_ok());
+    }
 }

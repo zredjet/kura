@@ -162,15 +162,79 @@ fn example_folder_path() {
         ok("フォルダ:\"写真/2026 旅行\""),
         field(FieldCond::Folder {
             op: Op::Has,
-            value: vec!["写真".into(), "2026 旅行".into()]
+            value: FolderSpec::Path(vec!["写真".into(), "2026 旅行".into()]),
         })
     );
     assert_eq!(
         ok("フォルダ:写真/2026"),
         field(FieldCond::Folder {
             op: Op::Has,
-            value: vec!["写真".into(), "2026".into()]
+            value: FolderSpec::Path(vec!["写真".into(), "2026".into()]),
         })
+    );
+}
+
+#[test]
+fn folder_none_and_quoted_literal_folder_names() {
+    for input in ["フォルダ:なし", "folder:none", "folder:NONE", "FOLDER:None"] {
+        assert_eq!(
+            ok(input),
+            field(FieldCond::Folder {
+                op: Op::Has,
+                value: FolderSpec::None,
+            }),
+            "{input}"
+        );
+    }
+    assert_eq!(
+        ok("フォルダ=なし"),
+        field(FieldCond::Folder {
+            op: Op::Eq,
+            value: FolderSpec::None,
+        })
+    );
+    assert_eq!(
+        ok("folder!=none"),
+        field(FieldCond::Folder {
+            op: Op::Ne,
+            value: FolderSpec::None,
+        })
+    );
+    // 引用符で囲んだ "none" / "なし" は実フォルダ名のまま保持する
+    for (input, op, expected) in [
+        ("folder:\"none\"", Op::Has, vec!["none".into()]),
+        ("folder:\"NONE\"", Op::Has, vec!["NONE".into()]),
+        ("フォルダ:\"なし\"", Op::Has, vec!["なし".into()]),
+        ("フォルダ＝”なし”", Op::Eq, vec!["なし".into()]),
+        ("folder:a/none", Op::Has, vec!["a".into(), "none".into()]),
+    ] {
+        assert_eq!(
+            ok(input),
+            field(FieldCond::Folder {
+                op,
+                value: FolderSpec::Path(expected),
+            }),
+            "{input}"
+        );
+    }
+    // 大小の比較は引き続き拒否
+    assert!(err_of("folder>none").1.contains("大小"));
+    // JSON の往復（None は "none"、Path は既存の文字列配列互換）
+    let none_expr = ok("folder:none");
+    assert_eq!(
+        serde_json::to_string(&none_expr).unwrap(),
+        r#"{"field":"folder","op":"has","value":"none"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Expr>(r#"{"field":"folder","op":"has","value":"none"}"#).unwrap(),
+        none_expr
+    );
+    let legacy_json = r#"{"field":"folder","op":"has","value":["写真","2026 旅行"]}"#;
+    let path_expr = ok("フォルダ:\"写真/2026 旅行\"");
+    assert_eq!(serde_json::to_string(&path_expr).unwrap(), legacy_json);
+    assert_eq!(
+        serde_json::from_str::<Expr>(legacy_json).unwrap(),
+        path_expr
     );
 }
 
@@ -441,7 +505,7 @@ fn parses_field_values() {
         c("フォルダ=写真"),
         FieldCond::Folder {
             op: Op::Eq,
-            value: vec!["写真".into()]
+            value: FolderSpec::Path(vec!["写真".into()]),
         }
     );
     assert_eq!(

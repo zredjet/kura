@@ -9,8 +9,8 @@ use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
 use super::ast::{
-    CivilDate, DateSpec, Expr, FieldCond, KindValue, LicenseSpec, Op, Orientation, PlayedSpec,
-    TagTerm, UnitSpec,
+    CivilDate, DateSpec, Expr, FieldCond, FolderSpec, KindValue, LicenseSpec, Op, Orientation,
+    PlayedSpec, TagTerm, UnitSpec,
 };
 use crate::text::nfc;
 use crate::time::days_from_civil;
@@ -450,18 +450,28 @@ impl Compiler<'_> {
                 }),
                 PlayedSpec::Date(spec) => self.date("i.last_played_at", *op, spec, out),
             },
-            FieldCond::Folder { op, value } => {
-                let sql = match self.resolver.folders(value, *op != Op::Eq)? {
-                    Some(ids) if !ids.is_empty() => {
-                        let marks = placeholders(out, &ids);
-                        format!(
-                            "EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id = i.id AND f.folder_id IN ({marks}))"
-                        )
+            FieldCond::Folder { op, value } => match value {
+                FolderSpec::None => {
+                    let exists = "EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id = i.id)";
+                    if *op == Op::Ne {
+                        out.sql.push_str(exists);
+                    } else {
+                        out.sql.push_str(&format!("NOT {exists}"));
                     }
-                    _ => "0".to_string(),
-                };
-                self.negate_if(*op, sql, out);
-            }
+                }
+                FolderSpec::Path(path) => {
+                    let sql = match self.resolver.folders(path, *op != Op::Eq)? {
+                        Some(ids) if !ids.is_empty() => {
+                            let marks = placeholders(out, &ids);
+                            format!(
+                                "EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id = i.id AND f.folder_id IN ({marks}))"
+                            )
+                        }
+                        _ => "0".to_string(),
+                    };
+                    self.negate_if(*op, sql, out);
+                }
+            },
             FieldCond::Unit { op, value } => {
                 let (spec, negate) = match value {
                     UnitSpec::None => (&UnitSpec::Any, *op != Op::Ne),
