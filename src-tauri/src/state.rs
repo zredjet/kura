@@ -139,11 +139,12 @@ impl AppState {
         self.config.lock().map(|c| c.theme).unwrap_or_default()
     }
 
-    /// アプリのテーマ設定を変えて保存する。
+    /// アプリのテーマ設定を変えて保存する（変化がなければ `config::save` を呼ばない）。
     pub fn set_theme(&self, theme: ThemePreference) -> Result<ThemePreference, AppError> {
-        self.update_config(|c| {
+        self.update_config_if_changed(|c| {
+            let changed = c.theme != theme;
             c.theme = theme;
-            c.theme
+            (changed, c.theme)
         })
     }
 
@@ -182,14 +183,20 @@ impl AppState {
                 || config::same_library_path_lexical(s.library().layout().root(), path)
         });
         let clear_last = !is_active || !exists;
+        let last_snapshot = self.last_library();
         let last_matches = clear_last
-            && self
-                .last_library()
+            && last_snapshot
                 .as_deref()
                 .is_some_and(|last| config::same_library_path(last, &normalized));
         let entries = self.update_config_if_changed(|c| {
-            let changed =
-                c.remove_recent_library_normalized(&normalized, path, clear_last, last_matches);
+            let effective_last_matches =
+                last_matches && c.last_library.as_deref() == last_snapshot.as_deref();
+            let changed = c.remove_recent_library_normalized(
+                &normalized,
+                path,
+                clear_last,
+                effective_last_matches,
+            );
             (changed, c.recent_libraries.clone())
         })?;
         Ok(self.build_recent_dtos(entries))
@@ -731,10 +738,15 @@ mod tests {
             "ディスク保存に失敗したらメモリ状態も巻き戻ったまま"
         );
 
-        // 2. 変更なしの pin / remove（no-op）では app.json を書き出さない
+        // 2. 変更なしの set_theme / pin / remove（no-op）では app.json を書き出さない
         let cfg_path = dir.path().join("noop-app.json");
         let state = AppState::with_engine(cfg_path.clone(), Arc::new(Counting::default()));
         assert!(!cfg_path.exists());
+        assert_eq!(
+            state.set_theme(ThemePreference::Dark).unwrap(),
+            ThemePreference::Dark
+        );
+        assert!(!cfg_path.exists(), "同一テーマ設定は no-op で保存を飛ばす");
         assert!(
             state
                 .set_recent_library_pinned(Path::new("/nope.kuralib"), true)

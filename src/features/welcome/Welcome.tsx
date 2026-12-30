@@ -136,10 +136,11 @@ export function Welcome() {
 
   const openRecent = (entry: RecentLibraryDto) => {
     if (!entry.exists) {
-      // 不在表示でもドライブ再接続後に復帰していないか再確認してから判定する
+      // 不在表示でもドライブ再接続後に復帰していないか、pin/remove と直列化した最新状態で再確認する
       const seq = ++reqSeqRef.current;
-      void listRecentLibraries()
-        .then((latest) => {
+      mutationChainRef.current = mutationChainRef.current
+        .then(async () => {
+          const latest = await listRecentLibraries();
           if (!aliveRef.current) return;
           if (seq === reqSeqRef.current) {
             setRecentLibraries(latest);

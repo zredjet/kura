@@ -209,6 +209,7 @@ export class PlaybackController {
 
   /** 再生を終え、今のスロットの再生報告の完了を待つ（ライブラリ切替直前の安全な終了用）。 */
   flushAndClose(): Promise<void> {
+    this.enterToken += 1;
     const reported = this.leave();
     this.stopAll();
     this.queue = null;

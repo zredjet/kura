@@ -152,7 +152,11 @@ pub fn clean_path(path: &Path) -> PathBuf {
         out.push(part.as_os_str());
     }
     if out.as_os_str().is_empty() {
-        path.to_path_buf()
+        if path.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            PathBuf::from(".")
+        }
     } else {
         out
     }
@@ -596,7 +600,7 @@ pub fn load(path: &Path) -> AppConfig {
     config
 }
 
-/// 書く（一時ファイルに書いてから置き換える）。
+/// 書く（一時ファイルに書いてから置き換える。置き換え失敗時は `.tmp` を掃除する）。
 pub fn save(path: &Path, config: &AppConfig) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -604,7 +608,11 @@ pub fn save(path: &Path, config: &AppConfig) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, text)?;
-    std::fs::rename(&temp, path)
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -773,6 +781,18 @@ mod tests {
         assert_eq!(
             clean_path(Path::new("../sub/./nested/../Alpha.kuralib")),
             PathBuf::from("../sub/Alpha.kuralib")
+        );
+        assert_eq!(clean_path(Path::new("a/..")), PathBuf::from("."));
+        assert_eq!(clean_path(Path::new("")), PathBuf::new());
+
+        // save() の rename 失敗時は残骸 .json.tmp を掃除する
+        let bad_dir = tempfile::tempdir().unwrap();
+        let target_is_dir = bad_dir.path().join("app.json");
+        std::fs::create_dir(&target_is_dir).unwrap();
+        assert!(save(&target_is_dir, &AppConfig::default()).is_err());
+        assert!(
+            !target_is_dir.with_extension("json.tmp").exists(),
+            "rename 失敗時に .json.tmp が残らない"
         );
 
         // load() は symlink に対して canonicalize() を呼ばず字句のまま保持する（ネットワークボリューム詰まり防止）

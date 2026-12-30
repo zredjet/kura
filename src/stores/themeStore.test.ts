@@ -183,6 +183,56 @@ describe('useThemeStore.setTheme とシステムテーマ監視・競合防御',
     warn.mockRestore();
   });
 
+  it('連続 setTheme は直列化され、1 件目成功→2 件目失敗時は 1 件目の確定値（最新 committedPreference）へロールバックする', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mm = mockMatchMedia(true);
+    try {
+      const root = document.createElement('html');
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+
+      const p1 = useThemeStore.getState().setTheme('light', {
+        root,
+        persist: (pref) => {
+          order.push(`start:${pref}`);
+          return new Promise<void>((resolve) => {
+            releaseFirst = () => {
+              order.push(`done:${pref}`);
+              resolve();
+            };
+          });
+        },
+      });
+      const p2 = useThemeStore.getState().setTheme('system', {
+        root,
+        persist: async (pref) => {
+          order.push(`start:${pref}`);
+          throw new Error('second failed');
+        },
+      });
+
+      // 1 件目が終わるまで 2 件目の persist は開始しない（直列化）
+      await Promise.resolve();
+      expect(order).toEqual(['start:light']);
+
+      releaseFirst();
+      await Promise.all([p1, p2]);
+
+      expect(order).toEqual(['start:light', 'done:light', 'start:system']);
+      // 2 件目失敗時は最初の dark ではなく 1 件目の確定値 light へ戻る
+      expect(useThemeStore.getState()).toMatchObject({
+        preference: 'light',
+        resolved: 'light',
+      });
+      expect(root.dataset.theme).toBe('light');
+      expect(root.dataset.themePref).toBe('light');
+      expect(useNoticeStore.getState().message).toBe(ja.common.failed('second failed'));
+    } finally {
+      mm.restore();
+      warn.mockRestore();
+    }
+  });
+
   it('遅延した syncAppearance() 応答は、取得中に行われた新しい setTheme() や保存中状態を上書きしない', async () => {
     const root = document.createElement('html');
     let resolveFetch!: (v: {

@@ -146,6 +146,8 @@ export interface ThemeState {
 let setThemeSeq = 0;
 /** 進行中の `appearance_set_theme` 保存件数。 */
 let inFlightSaves = 0;
+/** `appearance_set_theme` 保存 IPC の直列化チェーン（実行順とディスク書込順の一致を保証）。 */
+let persistChain: Promise<void> = Promise.resolve();
 /** 最後に確定（起動時ハイドレートまたは保存成功）したテーマ設定（保存失敗時のロールバック先）。 */
 let committedPreference: ThemePreference = readInitialThemePreference();
 
@@ -159,10 +161,11 @@ export function isThemeSaveInFlight(): boolean {
   return inFlightSaves > 0;
 }
 
-/** テスト用に内部世代・確定済みテーマをリセットする。 */
+/** テスト用に内部世代・確定済みテーマ・直列化チェーンをリセットする。 */
 export function resetThemeTrackingForTest(pref: ThemePreference = 'dark'): void {
   setThemeSeq = 0;
   inFlightSaves = 0;
+  persistChain = Promise.resolve();
   committedPreference = pref;
 }
 
@@ -186,10 +189,8 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   setTheme: async (preference, options) => {
     const validPref: ThemePreference = isThemePreference(preference) ? preference : 'dark';
     const root = options?.root !== undefined ? options.root : defaultRoot();
-    const prevState = get();
-    const rollbackPref = inFlightSaves === 0 ? prevState.preference : committedPreference;
     if (inFlightSaves === 0) {
-      committedPreference = prevState.preference;
+      committedPreference = get().preference;
     }
     const nextResolved = resolveTheme(validPref, readSystemDark());
     const seq = ++setThemeSeq;
@@ -205,26 +206,29 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       return;
     }
     inFlightSaves += 1;
-    try {
-      await persist(validPref);
-      if (seq === setThemeSeq) {
+    const run = persistChain.then(async () => {
+      try {
+        await persist(validPref);
         committedPreference = validPref;
+      } catch (error) {
+        if (seq === setThemeSeq) {
+          const rollbackPref = committedPreference;
+          const rollbackResolved = resolveTheme(rollbackPref, readSystemDark());
+          applyThemeToRoot(root, rollbackResolved, rollbackPref);
+          set((s) => ({
+            preference: rollbackPref,
+            resolved: rollbackResolved,
+            themeRevision: s.resolved !== rollbackResolved ? s.themeRevision + 1 : s.themeRevision,
+          }));
+          console.warn('テーマ設定を保存できませんでした', error);
+          notify(ja.common.failed(messageOf(error)));
+        }
+      } finally {
+        inFlightSaves = Math.max(0, inFlightSaves - 1);
       }
-    } catch (error) {
-      if (seq === setThemeSeq) {
-        const rollbackResolved = resolveTheme(rollbackPref, readSystemDark());
-        applyThemeToRoot(root, rollbackResolved, rollbackPref);
-        set((s) => ({
-          preference: rollbackPref,
-          resolved: rollbackResolved,
-          themeRevision: s.resolved !== rollbackResolved ? s.themeRevision + 1 : s.themeRevision,
-        }));
-        console.warn('テーマ設定を保存できませんでした', error);
-        notify(ja.common.failed(messageOf(error)));
-      }
-    } finally {
-      inFlightSaves = Math.max(0, inFlightSaves - 1);
-    }
+    });
+    persistChain = run;
+    await run;
   },
   setCanvasBg: (bg, root = defaultRoot()) => {
     if (!isCanvasBg(bg)) return;

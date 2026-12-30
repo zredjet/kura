@@ -17,6 +17,8 @@ import { useViewStore } from '../../stores/viewStore';
 import { answerUnsaved } from '../editor/editorSave';
 import { useEditorStore } from '../editor/editorStore';
 import { handleLibraryKey } from '../library/useLibraryKeys';
+import { usePlayerStore } from '../player/playerStore';
+import { useTriageStore } from '../triage/triageStore';
 import { createNew, LibrarySwitcher, openOther, switchToLibrary } from './LibrarySwitcher';
 
 vi.mock('@tauri-apps/api/path', () => ({
@@ -291,6 +293,37 @@ describe('LibrarySwitcher ポップオーバーとマルチライブラリ切替
         expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull(),
       );
       useSearchStore.setState({ open: false });
+
+      // エディタ・トリアージ・シアターが開いたときも自動で閉じる
+      fireEvent.click(trigger);
+      expect(
+        await screen.findByRole('dialog', { name: ja.sidebar.switchMenu }),
+      ).toBeInTheDocument();
+      useEditorStore.setState({ phase: 'open' });
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull(),
+      );
+      useEditorStore.setState({ phase: 'closed' });
+
+      fireEvent.click(trigger);
+      expect(
+        await screen.findByRole('dialog', { name: ja.sidebar.switchMenu }),
+      ).toBeInTheDocument();
+      useTriageStore.setState({ open: true });
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull(),
+      );
+      useTriageStore.setState({ open: false });
+
+      fireEvent.click(trigger);
+      expect(
+        await screen.findByRole('dialog', { name: ja.sidebar.switchMenu }),
+      ).toBeInTheDocument();
+      usePlayerStore.setState({ active: true, mode: 'theater' });
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull(),
+      );
+      usePlayerStore.setState({ active: false, mode: 'mini' });
     } finally {
       window.removeEventListener('keydown', onLibKey);
     }

@@ -171,10 +171,14 @@ export function playEntries(entries: number[], title: string): Promise<void> {
 
 /** 今のキューを作り直す：シャッフルの切り替え（S）・並べ直す。今のアイテム（のユニット）を先頭にする。 */
 export async function rebuildQueue(change: { shuffle?: boolean; reseed?: boolean }): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
   const { source, queue, snapshot } = usePlayerStore.getState();
   if (!source || !queue || !instance) {
     return;
   }
+  const sessionId = activeSessionId ?? useLibraryStore.getState().info?.sessionId ?? null;
   const shuffle = change.shuffle ?? isShuffled(queue);
   try {
     const next = await playQueue(source, {
@@ -183,11 +187,25 @@ export async function rebuildQueue(change: { shuffle?: boolean; reseed?: boolean
       reseed: change.reseed ?? false,
       startItem: snapshot.itemId,
     });
+    if (
+      useLibraryStore.getState().switching ||
+      !instance ||
+      !usePlayerStore.getState().active ||
+      (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId)
+    ) {
+      return;
+    }
     if (next.itemIds.length === 0) {
       return;
     }
+    activeSessionId = sessionId;
     usePlayerStore.getState().replaceQueue(next, shuffle);
-    instance.start(next, next.startIndex, change.shuffle === undefined ? 0 : snapshot.positionMs);
+    instance.start(
+      next,
+      next.startIndex,
+      change.shuffle === undefined ? 0 : snapshot.positionMs,
+      sessionId,
+    );
     if (next.playlist) {
       // プレイリストのシャッフル・シードが変わったので、開いている画面を読み直す
       bumpRevision();
@@ -199,13 +217,17 @@ export async function rebuildQueue(change: { shuffle?: boolean; reseed?: boolean
 
 /** 全体を繰り返すとき、キューの終わりで：シャッフルでシードを固定していなければ新しいシードで作り直す（§5.2）。 */
 async function wrapAround(): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
   const { source, queue } = usePlayerStore.getState();
   if (!source || !queue || !instance) {
     return;
   }
+  const sessionId = activeSessionId ?? useLibraryStore.getState().info?.sessionId ?? null;
   const reseed = isShuffled(queue) && !queue.playlist?.seedLocked;
   if (!reseed) {
-    instance.start(queue, 0);
+    instance.start(queue, 0, 0, sessionId);
     return;
   }
   try {
@@ -213,8 +235,17 @@ async function wrapAround(): Promise<void> {
       reseed: true,
       shuffle: queue.playlist ? null : true,
     });
+    if (
+      useLibraryStore.getState().switching ||
+      !instance ||
+      !usePlayerStore.getState().active ||
+      (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId)
+    ) {
+      return;
+    }
+    activeSessionId = sessionId;
     usePlayerStore.getState().replaceQueue(next, true);
-    instance.start(next, 0);
+    instance.start(next, 0, 0, sessionId);
   } catch (error) {
     fail(error);
   }

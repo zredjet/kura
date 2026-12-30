@@ -28,6 +28,9 @@ import { notify } from '../../stores/noticeStore';
 import { useSearchStore } from '../../stores/searchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { requestCloseEditor } from '../editor/editorSave';
+import { useEditorStore } from '../editor/editorStore';
+import { usePlayerStore } from '../player/playerStore';
+import { useTriageStore } from '../triage/triageStore';
 import popStyles from './LibrarySwitcher.module.css';
 import styles from './Sidebar.module.css';
 
@@ -224,7 +227,7 @@ export function LibrarySwitcher() {
     setPos(positionBelow(triggerRef.current.getBoundingClientRect()));
   }, [open]);
 
-  // ⌘K・設定シート・モーダル確認が開いたらポップオーバーを閉じる
+  // ⌘K・設定シート・モーダル確認・エディタ・トリアージ・シアターが開いたらポップオーバーを閉じる
   useEffect(() => {
     if (!open) return;
     const unsubs = [
@@ -236,6 +239,15 @@ export function LibrarySwitcher() {
       }),
       useOverlayStore.subscribe((s) => {
         if (s.overlay !== null) close(false);
+      }),
+      useEditorStore.subscribe((s) => {
+        if (s.phase !== 'closed') close(false);
+      }),
+      useTriageStore.subscribe((s) => {
+        if (s.open) close(false);
+      }),
+      usePlayerStore.subscribe((s) => {
+        if (s.active && s.mode === 'theater') close(false);
       }),
     ];
     return () => unsubs.forEach((u) => u());
@@ -359,10 +371,11 @@ export function LibrarySwitcher() {
       return;
     }
     if (!entry.exists) {
-      // 外付けドライブ再接続などで復帰していないか最新状態を再検証してから判定する
+      // 外付けドライブ再接続などで復帰していないか、pin/remove と直列化した最新状態で再検証する
       const seq = ++reqSeqRef.current;
-      void listRecentLibraries()
-        .then((latest) => {
+      mutationChainRef.current = mutationChainRef.current
+        .then(async () => {
+          const latest = await listRecentLibraries();
           if (!aliveRef.current) return;
           if (seq === reqSeqRef.current) {
             setEntries(latest);
@@ -394,9 +407,7 @@ export function LibrarySwitcher() {
     enqueueMutation(
       () => removeRecentLibrary(entry.path),
       () => {
-        if (missingSelected?.path === entry.path) {
-          setMissingSelected(null);
-        }
+        setMissingSelected((cur) => (cur?.path === entry.path ? null : cur));
       },
     );
   };

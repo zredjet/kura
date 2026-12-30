@@ -811,5 +811,32 @@ describe('シーク（ADR-230）', () => {
     await advance(0);
     expect(controller.item(1)).toBeUndefined();
     expect(reportCalls).toHaveLength(1);
+
+    // 3. flushAndClose() も enterToken を進めて未完了 fetchItems の一時的 begin() を抑止する
+    let resolveDuringClose!: (rows: ItemSummaryDto[]) => void;
+    const controller2 = new PlaybackController({
+      clock: {
+        now: () => Date.now(),
+        setTimeout: (fn, ms) => Number(globalThis.setTimeout(fn, ms)),
+        clearTimeout: (id) => globalThis.clearTimeout(id),
+      },
+      createMedia: () => new FakeMedia() as unknown as MediaPort,
+      fetchItems: vi.fn(
+        () =>
+          new Promise<ItemSummaryDto[]>((resolve) => {
+            resolveDuringClose = resolve;
+          }),
+      ),
+      report: vi.fn(async () => true),
+      requestProxies: vi.fn(async () => undefined),
+      playUrl: (hash) => `kura://file/${hash}`,
+      preloadImage: vi.fn(),
+    });
+    controller2.start(queueOf([1], [5000]), 0, 0, 50);
+    await controller2.flushAndClose();
+    resolveDuringClose([item(1, 'image', { title: 'late-item' })]);
+    await advance(0);
+    expect(controller2.snapshot().playing).toBe(false);
+    expect(controller2.snapshot().phase).toBe('loading');
   });
 });
