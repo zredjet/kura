@@ -16,6 +16,8 @@ import { savePlayState, updatePlaylist } from '../../ipc/playlists';
 import { type FrameWatch, watchFrames } from '../../lib/frameProbe';
 import { DEFAULT_FRAME_MS } from '../../lib/frameRate';
 import type { SeekTarget } from '../../lib/seekKeys';
+import { onBeforeLibrarySwitch, onLibraryReset } from '../../stores/libraryReset';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
@@ -32,6 +34,7 @@ const KEEP_IMAGES = 4;
 const STATE_SAVE_MS = 5000;
 
 let instance: PlaybackController | null = null;
+let activeSessionId: number | null = null;
 const decoded: HTMLImageElement[] = [];
 
 /** 再生のコントローラ（アプリに 1 つ）。 */
@@ -43,7 +46,7 @@ export function playerController(): PlaybackController {
     clock: realClock,
     createMedia: (kind) => document.createElement(kind),
     fetchItems: getItems,
-    report: reportPlayback,
+    report: (report, sessionId) => reportPlayback(report, sessionId),
     requestProxies,
     // 作り直したプロキシは別の URL にして、前の失敗を読み直さないようにする
     playUrl: (hash, attempt) => (attempt > 0 ? `${playUrl(hash)}?a=${attempt}` : playUrl(hash)),
@@ -128,19 +131,30 @@ export async function startPlayback(
   title: string,
   request: Partial<PlayRequestDto> = {},
 ): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
+  const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
   try {
     const queue = await playQueue(source, request);
+    if (
+      useLibraryStore.getState().switching ||
+      (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId)
+    ) {
+      return;
+    }
     if (queue.itemIds.length === 0) {
       notify(ja.player.nothingToPlay);
       return;
     }
     const controller = playerController();
     const shuffle = request.shuffle ?? source.kind === 'view';
+    activeSessionId = sessionId;
     usePlayerStore.getState().open(queue, queue.playlist?.name ?? title, source, shuffle);
     controller.resetImageOverride();
     controller.setRepeat((queue.playlist?.repeatMode as RepeatMode | undefined) ?? 'off');
     applyPrefs(controller, usePlayerStore.getState().prefs);
-    controller.start(queue, queue.startIndex, queue.startPositionMs);
+    controller.start(queue, queue.startIndex, queue.startPositionMs, sessionId);
     lastSaved = { index: -1, at: 0 };
   } catch (error) {
     fail(error);
@@ -157,10 +171,14 @@ export function playEntries(entries: number[], title: string): Promise<void> {
 
 /** 今のキューを作り直す：シャッフルの切り替え（S）・並べ直す。今のアイテム（のユニット）を先頭にする。 */
 export async function rebuildQueue(change: { shuffle?: boolean; reseed?: boolean }): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
   const { source, queue, snapshot } = usePlayerStore.getState();
   if (!source || !queue || !instance) {
     return;
   }
+  const sessionId = activeSessionId ?? useLibraryStore.getState().info?.sessionId ?? null;
   const shuffle = change.shuffle ?? isShuffled(queue);
   try {
     const next = await playQueue(source, {
@@ -169,11 +187,25 @@ export async function rebuildQueue(change: { shuffle?: boolean; reseed?: boolean
       reseed: change.reseed ?? false,
       startItem: snapshot.itemId,
     });
+    if (
+      useLibraryStore.getState().switching ||
+      !instance ||
+      !usePlayerStore.getState().active ||
+      (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId)
+    ) {
+      return;
+    }
     if (next.itemIds.length === 0) {
       return;
     }
+    activeSessionId = sessionId;
     usePlayerStore.getState().replaceQueue(next, shuffle);
-    instance.start(next, next.startIndex, change.shuffle === undefined ? 0 : snapshot.positionMs);
+    instance.start(
+      next,
+      next.startIndex,
+      change.shuffle === undefined ? 0 : snapshot.positionMs,
+      sessionId,
+    );
     if (next.playlist) {
       // プレイリストのシャッフル・シードが変わったので、開いている画面を読み直す
       bumpRevision();
@@ -185,13 +217,17 @@ export async function rebuildQueue(change: { shuffle?: boolean; reseed?: boolean
 
 /** 全体を繰り返すとき、キューの終わりで：シャッフルでシードを固定していなければ新しいシードで作り直す（§5.2）。 */
 async function wrapAround(): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
   const { source, queue } = usePlayerStore.getState();
   if (!source || !queue || !instance) {
     return;
   }
+  const sessionId = activeSessionId ?? useLibraryStore.getState().info?.sessionId ?? null;
   const reseed = isShuffled(queue) && !queue.playlist?.seedLocked;
   if (!reseed) {
-    instance.start(queue, 0);
+    instance.start(queue, 0, 0, sessionId);
     return;
   }
   try {
@@ -199,8 +235,17 @@ async function wrapAround(): Promise<void> {
       reseed: true,
       shuffle: queue.playlist ? null : true,
     });
+    if (
+      useLibraryStore.getState().switching ||
+      !instance ||
+      !usePlayerStore.getState().active ||
+      (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId)
+    ) {
+      return;
+    }
+    activeSessionId = sessionId;
     usePlayerStore.getState().replaceQueue(next, true);
-    instance.start(next, 0);
+    instance.start(next, 0, 0, sessionId);
   } catch (error) {
     fail(error);
   }
@@ -253,7 +298,11 @@ let lastSaved = { index: -1, at: 0 };
  * プレイリストを再生しているあいだ、スロットが変わったときと 5 秒ごとに位置を保存する。終わりまで再生したら消す。
  * `force` なら間隔に関係なく保存する（閉じるとき）。保存したときはその完了を返す。
  */
-function keepPlayState(snapshot: PlayerSnapshot, force = false): Promise<unknown> | undefined {
+function keepPlayState(
+  snapshot: PlayerSnapshot,
+  force = false,
+  sessionId: number | null = activeSessionId,
+): Promise<unknown> | undefined {
   const queue = usePlayerStore.getState().queue;
   const playlistId = queue?.playlist?.id;
   if (!queue || playlistId === undefined || snapshot.itemId === null) {
@@ -264,7 +313,7 @@ function keepPlayState(snapshot: PlayerSnapshot, force = false): Promise<unknown
       return undefined;
     }
     lastSaved = { index: -2, at: Date.now() };
-    return savePlayState(playlistId, null).catch(() => undefined);
+    return savePlayState(playlistId, null, sessionId).catch(() => undefined);
   }
   const now = Date.now();
   const changed = snapshot.index !== lastSaved.index;
@@ -272,25 +321,62 @@ function keepPlayState(snapshot: PlayerSnapshot, force = false): Promise<unknown
     return undefined;
   }
   lastSaved = { index: snapshot.index, at: now };
-  return savePlayState(playlistId, {
-    seed: queue.seed,
-    slotIndex: snapshot.index,
-    itemId: snapshot.itemId,
-    positionMs: Math.round(snapshot.positionMs),
-  }).catch(() => undefined);
+  return savePlayState(
+    playlistId,
+    {
+      seed: queue.seed,
+      slotIndex: snapshot.index,
+      itemId: snapshot.itemId,
+      positionMs: Math.round(snapshot.positionMs),
+    },
+    sessionId,
+  ).catch(() => undefined);
 }
 
 /** 再生を終える（プレイリストなら今の位置を保存しておく）。 */
 export function closePlayer(): void {
-  const saved = instance ? keepPlayState(instance.snapshot(), true) : undefined;
+  const sessionId = activeSessionId;
+  const saved = instance ? keepPlayState(instance.snapshot(), true, sessionId) : undefined;
   instance?.close();
+  activeSessionId = null;
   usePlayerStore.getState().close();
   // 保存が済んでから、サイドバーの件数・プレイリストの「続きから」を読み直す
   void Promise.resolve(saved).then(() => {
+    if (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId) {
+      return;
+    }
     bumpRevision();
     void useSidebarStore.getState().load();
   });
 }
+
+// ライブラリ切替前（Rust が旧ライブラリのままの間）に旧ライブラリの再生位置・履歴をフラッシュして安全停止する
+onBeforeLibrarySwitch(async () => {
+  const sessionId = activeSessionId ?? useLibraryStore.getState().info?.sessionId ?? null;
+  const tasks: Promise<unknown>[] = [];
+  if (instance) {
+    const saved = keepPlayState(instance.snapshot(), true, sessionId);
+    if (saved) {
+      tasks.push(saved);
+    }
+    tasks.push(instance.flushAndClose());
+  }
+  await Promise.all(tasks);
+  instance?.resetForLibrary();
+  decoded.length = 0;
+  activeSessionId = null;
+  lastSaved = { index: -1, at: 0 };
+  usePlayerStore.getState().close();
+});
+
+// ライブラリ切替後・切替失敗フォールバック時は再生記録を送らず、セッション固有キャッシュを完全破棄して閉じる
+onLibraryReset(() => {
+  instance?.resetForLibrary();
+  decoded.length = 0;
+  activeSessionId = null;
+  lastSaved = { index: -1, at: 0 };
+  usePlayerStore.getState().close();
+});
 
 /** 今のアイテムを外部プレイヤーで開く。 */
 export async function openCurrentExternally(): Promise<void> {

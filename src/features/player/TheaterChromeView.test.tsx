@@ -459,4 +459,40 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     expect(document.activeElement).toBe(stage);
     expect(behindClick).not.toHaveBeenCalled();
   });
+
+  it('シアター外枠は既定ダーク（data-surface="dark"）を保ち、画像表示時のみキャンバス背景ピッカーとステージを出し、展開中は Escape/単一キーを遮断する（M28-2）', () => {
+    const { container, unmount } = render(<Theater />);
+    const theater = container.querySelector('[data-theater]') as HTMLElement;
+    expect(theater).toHaveAttribute('data-surface', 'dark');
+    expect(container.querySelector('[data-canvas-stage="true"]')).not.toBeNull();
+    const trigger = container.querySelector('[data-canvas-bg-trigger="true"]') as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+
+    // ピッカーを展開するとポータルも data-surface="dark" になり、H/Space/ArrowRight/Escape がシアターへ漏れない
+    fireEvent.click(trigger);
+    const pop = screen.getByRole('dialog', { name: ja.appearance.canvasBg });
+    expect(pop).toHaveAttribute('data-surface', 'dark');
+    fireEvent.keyDown(window, { key: 'h', code: 'KeyH', cancelable: true });
+    fireEvent.keyDown(window, { key: ' ', cancelable: true });
+    fireEvent.keyDown(window, { key: 'ArrowRight', cancelable: true });
+    expect(usePlayerStore.getState().chromeHidden).toBe(false);
+    expect(controller.togglePlay).not.toHaveBeenCalled();
+    expect(controller.next).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
+    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(usePlayerStore.getState().mode).toBe('theater');
+    unmount();
+
+    controller.item.mockReturnValue(AUDIO);
+    setupTheater({
+      snapshot: {
+        ...usePlayerStore.getState().snapshot,
+        kind: 'audio',
+        itemId: 20,
+      },
+    });
+    const audioView = render(<Theater />);
+    expect(audioView.container.querySelector('[data-canvas-bg-trigger="true"]')).toBeNull();
+  });
 });

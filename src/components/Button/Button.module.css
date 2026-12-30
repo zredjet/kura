@@ -26,7 +26,7 @@
 }
 
 .primary:not(:disabled):hover {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 .secondary {

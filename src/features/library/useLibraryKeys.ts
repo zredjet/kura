@@ -42,26 +42,32 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
-/** シート（ダイアログ）・メニュー・シアター・画像エディタ・トリアージが開いているか。 */
+/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・画像エディタ・トリアージが開いているか。 */
 function isBlocked(): boolean {
   return (
     document.querySelector(
-      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage]',
+      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-popover]',
     ) !== null
   );
 }
 
 /**
- * ライブラリのキー操作を受け付けるか（取り込みのシート・入力欄・ダイアログ・メニュー・シアター・画像エディタ・
- * トリアージの上では受け付けない）。クイックルックを開いている間は、スライダー（シークバー・音量）の上でも、
- * その部品が使うキー（矢印・Home・End）のほかは受ける（Space で閉じる・esc・シークのキー。ADR-230）。
+ * ライブラリのキー操作を受け付けるか（取り込みのシート・ライブラリ切替中・入力欄・ダイアログ・メニュー・
+ * ポップオーバー・シアター・画像エディタ・トリアージの上では受け付けない）。クイックルックを開いている間は、
+ * スライダー（シークバー・音量）の上でも、その部品が使うキー（矢印・Home・End）のほかは受ける（Space で閉じる・
+ * esc・シークのキー。ADR-230）。
  */
 function acceptsKeys(target: EventTarget | null, key?: string): boolean {
   const typing =
     key !== undefined && useViewStore.getState().quickLook
       ? isTextEntry(target) || controlOwnsKey(target, key)
       : isTyping(target);
-  return useImportStore.getState().phase === 'idle' && !typing && !isBlocked();
+  return (
+    useImportStore.getState().phase === 'idle' &&
+    !useLibraryStore.getState().switching &&
+    !typing &&
+    !isBlocked()
+  );
 }
 
 /** ライブラリの一覧画面が表示されているか（プレイリスト・ダウンロード・タグ・レシピ・スターター集は除外）。 */

@@ -1,16 +1,25 @@
+import { homeDir } from '@tauri-apps/api/path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../i18n/ja';
-import { checkLocation, createLibrary, openLibrary } from '../../ipc/library';
+import { pickExistingLibrary } from '../../ipc/dialogs';
+import {
+  checkLocation,
+  createLibrary,
+  listRecentLibraries,
+  openLibrary,
+  pinRecentLibrary,
+  removeRecentLibrary,
+} from '../../ipc/library';
 import { IpcError } from '../../ipc/result';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { Welcome } from './Welcome';
 
 vi.mock('@tauri-apps/api/path', () => ({
-  homeDir: async () => '/Users/me',
-  pictureDir: async () => '/Users/me/Pictures',
-  join: async (...parts: string[]) => parts.join('/'),
+  homeDir: vi.fn(async () => '/Users/me'),
+  pictureDir: vi.fn(async () => '/Users/me/Pictures'),
+  join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }));
 vi.mock('../../ipc/dialogs', () => ({
   pickNewLibraryLocation: vi.fn(
@@ -24,13 +33,24 @@ vi.mock('../../ipc/library', () => ({
   openLibrary: vi.fn(),
   restoreLibrary: vi.fn(),
   libraryInfo: vi.fn(),
+  listRecentLibraries: vi.fn(async () => []),
+  pinRecentLibrary: vi.fn(async () => []),
+  removeRecentLibrary: vi.fn(async () => []),
   onLibraryUpgrade: vi.fn(async () => () => {}),
 }));
 
 const DEFAULT = '/Users/me/Pictures/Kura Library.kuralib';
 
 beforeEach(() => {
-  useLibraryStore.setState({ status: 'none', info: null, missingPath: null, restoreError: null });
+  vi.clearAllMocks();
+  useLibraryStore.setState({
+    status: 'none',
+    info: null,
+    missingPath: null,
+    restoreError: null,
+    switching: false,
+  });
+  vi.mocked(listRecentLibraries).mockResolvedValue([]);
   vi.mocked(checkLocation).mockImplementation(async (path) => ({
     path: path.endsWith('.kuralib') ? path : `${path}.kuralib`,
     status: 'new',
@@ -145,5 +165,124 @@ describe('Welcome（ほかのアプリが開いているライブラリ。M12）
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(ja.libraryOpen.failure.LibraryInUse);
     expect(alert).toHaveTextContent(ja.libraryOpen.inUseDetail);
+  });
+});
+
+describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
+  it('最近のライブラリを一覧表示し、1 クリックで開く／ピン留め／削除／不在通知ができる', async () => {
+    const recents = [
+      {
+        path: '/Users/me/Work.kuralib',
+        name: 'Work',
+        lastOpenedAt: 200,
+        pinned: true,
+        exists: true,
+        active: false,
+      },
+      {
+        path: '/Volumes/Missing/Old.kuralib',
+        name: 'Old',
+        lastOpenedAt: 100,
+        pinned: false,
+        exists: false,
+        active: false,
+      },
+    ];
+    vi.mocked(listRecentLibraries).mockResolvedValueOnce(recents);
+    vi.mocked(pinRecentLibrary).mockResolvedValueOnce([
+      { ...recents[0]!, pinned: false },
+      recents[1]!,
+    ]);
+    vi.mocked(removeRecentLibrary).mockResolvedValueOnce([{ ...recents[0]!, pinned: false }]);
+    vi.mocked(openLibrary).mockResolvedValueOnce({
+      name: 'Work',
+      path: '/Users/me/Work.kuralib',
+      itemCount: 4,
+      integrity: null,
+      sessionId: 2,
+    });
+
+    render(<Welcome />);
+    expect(await screen.findByText('Work')).toBeInTheDocument();
+    expect(screen.getByText('~/Work.kuralib')).toBeInTheDocument();
+    expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
+
+    // 不在ライブラリをクリックすると最新状態を再確認し、依然不在なら openLibrary を呼ばず通知を出す
+    vi.mocked(listRecentLibraries).mockResolvedValueOnce(recents);
+    fireEvent.click(screen.getByText('Old').closest('button')!);
+    expect(await screen.findByRole('alert')).toHaveTextContent(ja.welcome.missingNotice('Old'));
+    expect(openLibrary).not.toHaveBeenCalled();
+
+    // ピン解除・履歴削除
+    fireEvent.click(screen.getByRole('button', { name: ja.welcome.unpin('Work') }));
+    await waitFor(() =>
+      expect(pinRecentLibrary).toHaveBeenCalledWith('/Users/me/Work.kuralib', false),
+    );
+    fireEvent.click(screen.getByRole('button', { name: ja.welcome.removeRecent('Old') }));
+    await waitFor(() =>
+      expect(removeRecentLibrary).toHaveBeenCalledWith('/Volumes/Missing/Old.kuralib'),
+    );
+    await waitFor(() => expect(screen.queryByText('Old')).toBeNull());
+
+    // 実在するライブラリを 1 クリックで開く
+    fireEvent.click(screen.getByText('Work').closest('button')!);
+    await waitFor(() => expect(openLibrary).toHaveBeenCalledWith('/Users/me/Work.kuralib'));
+    expect(useLibraryStore.getState().status).toBe('open');
+  });
+
+  it('homeDir 取得に失敗しても履歴一覧を表示し、window focus で再取得・復帰した履歴をそのまま開ける', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(homeDir).mockRejectedValueOnce(new Error('home unavailable'));
+    const offline = [
+      {
+        path: '/Volumes/SSD/Photo.kuralib',
+        name: 'Photo',
+        lastOpenedAt: 300,
+        pinned: false,
+        exists: false,
+        active: false,
+      },
+    ];
+    const online = [{ ...offline[0]!, exists: true }];
+    vi.mocked(listRecentLibraries).mockResolvedValueOnce(offline).mockResolvedValueOnce(online);
+    vi.mocked(openLibrary).mockResolvedValueOnce({
+      name: 'Photo',
+      path: '/Volumes/SSD/Photo.kuralib',
+      itemCount: 1,
+      integrity: null,
+      sessionId: 9,
+    });
+
+    try {
+      render(<Welcome />);
+      expect(await screen.findByText('Photo')).toBeInTheDocument();
+      expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
+
+      // ウィンドウ復帰（focus）で最新状態を再取得し、不在バッジが消える
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByText(ja.welcome.missingBadge)).toBeNull());
+
+      fireEvent.click(screen.getByText('Photo').closest('button')!);
+      await waitFor(() => expect(openLibrary).toHaveBeenCalledWith('/Volumes/SSD/Photo.kuralib'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('openExisting は共有切替ロックで二重起動を抑止する', async () => {
+    let resolvePick!: (path: string | null) => void;
+    vi.mocked(pickExistingLibrary).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePick = resolve;
+        }),
+    );
+
+    render(<Welcome />);
+    const btn = screen.getByRole('button', { name: ja.welcome.openExisting });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    await waitFor(() => expect(pickExistingLibrary).toHaveBeenCalledTimes(1));
+    resolvePick(null);
   });
 });

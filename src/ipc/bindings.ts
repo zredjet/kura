@@ -5,8 +5,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	/**  OS の表示設定を返す。AppKit を呼ぶので同期コマンド（メインスレッドで実行）にしている。 */
+	/**  OS の表示設定とテーマ設定を返す。AppKit を呼ぶので同期コマンド（メインスレッドで実行）にしている。 */
 	appearanceGet: () => typedError<Appearance, AppError>(__TAURI_INVOKE("appearance_get")),
+	/**  アプリのテーマ設定を保存し、ネイティブの main ウィンドウのテーマと背景色を即時反映する。 */
+	appearanceSetTheme: (theme: ThemePreference) => typedError<AppearanceTheme, AppError>(__TAURI_INVOKE("appearance_set_theme", { theme })),
 	/**  フロントで測った結果（JSON の文字列）をログに書く。 */
 	benchReport: (name: string, result: string) => typedError<null, AppError>(__TAURI_INVOKE("bench_report", { name, result })),
 	/**  ライブラリを置く場所を確かめる（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
@@ -27,6 +29,12 @@ export const commands = {
 	libraryRestore: () => typedError<LibraryRestoreDto, AppError>(__TAURI_INVOKE("library_restore")),
 	/**  開いているライブラリの概要。 */
 	libraryInfo: () => typedError<LibraryInfoDto, AppError>(__TAURI_INVOKE("library_info")),
+	/**  最近開いたライブラリの一覧（ピン留め優先・最終オープン降順。存在確認・アクティブ判定付き。FR-SYS-04）。 */
+	libraryRecentList: () => typedError<RecentLibraryDto[], AppError>(__TAURI_INVOKE("library_recent_list")),
+	/**  最近開いたライブラリのピン留め状態を切り替える（FR-SYS-04）。 */
+	libraryRecentPin: (path: string, pinned: boolean) => typedError<RecentLibraryDto[], AppError>(__TAURI_INVOKE("library_recent_pin", { path, pinned })),
+	/**  最近開いたライブラリの一覧から指定パスを削除する（FR-SYS-04）。 */
+	libraryRecentRemove: (path: string) => typedError<RecentLibraryDto[], AppError>(__TAURI_INVOKE("library_recent_remove", { path })),
 	/**  DB のバックアップの一覧（新しい順。FR-SYS-03）。 */
 	backupsList: () => typedError<BackupDto[], AppError>(__TAURI_INVOKE("backups_list")),
 	/**  いまのバックアップを作る（古いものは新しい 7 個を残して消す）。 */
@@ -257,8 +265,11 @@ export const commands = {
 	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 	 */
 	itemsRestore: (ids: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("items_restore", { ids, sessionId })),
-	/**  ゴミ箱を空にする（実ファイルも消す。確認はフロントで行う）。 */
-	trashEmpty: () => typedError<TrashEmptiedDto, AppError>(__TAURI_INVOKE("trash_empty")),
+	/**
+	 *  ゴミ箱を空にする（実ファイルも消す。確認はフロントで行う）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	trashEmpty: (sessionId: number | null) => typedError<TrashEmptiedDto, AppError>(__TAURI_INVOKE("trash_empty", { sessionId })),
 	/**  ジョブを新しい順に一覧する。 */
 	jobsList: (filter: {
 	kinds?: JobKindDto[],
@@ -348,8 +359,11 @@ export const commands = {
 	folderUpdate: (id: number, patch: FolderPatchDto) => typedError<null, AppError>(__TAURI_INVOKE("folder_update", { id, patch })),
 	/**  フォルダを `parent_id` の下の `before_id` の前（なければ最後）へ移す。 */
 	folderMove: (id: number, parentId: number | null, beforeId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("folder_move", { id, parentId, beforeId })),
-	/**  フォルダと中のフォルダを消す（アイテムは残る）。消したフォルダの数を返す。 */
-	folderDelete: (id: number) => typedError<number, AppError>(__TAURI_INVOKE("folder_delete", { id })),
+	/**
+	 *  フォルダと中のフォルダを消す（アイテムは残る）。消したフォルダの数を返す。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	folderDelete: (id: number, sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("folder_delete", { id, sessionId })),
 	/**
 	 *  アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。
 	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
@@ -418,8 +432,11 @@ export const commands = {
 	 *  - 一覧：⌘K の ⇧↵（結果をランダム再生）。既定でシャッフル。
 	 */
 	playQueue: (source: PlaySourceDto, request: PlayRequestDto, utcOffsetMinutes: number) => typedError<PlayQueueDto, AppError>(__TAURI_INVOKE("play_queue", { source, request, utcOffsetMinutes })),
-	/**  スロットを離れたときの報告。再生済みなら記録して true。 */
-	playbackReport: (report: PlayReportDto) => typedError<boolean, AppError>(__TAURI_INVOKE("playback_report", { report })),
+	/**
+	 *  スロットを離れたときの報告。再生済みなら記録して true。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	playbackReport: (report: PlayReportDto, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("playback_report", { report, sessionId })),
 	/**  再生キューの今と次のアイテムのプロキシを先に作る。`force` なら、元のまま再生できなかったものを作り直す。 */
 	proxyRequest: (ids: number[], force: boolean) => typedError<null, AppError>(__TAURI_INVOKE("proxy_request", { ids, force })),
 	/**  選んだアイテムを先に解析する（まだ解析していないものがあれば解析のジョブを積む）。解析を待つものがあれば true。 */
@@ -460,13 +477,16 @@ export const commands = {
 	playlistRestoreEntries: (id: number, entries: EntryDto[]) => typedError<null, AppError>(__TAURI_INVOKE("playlist_restore_entries", { id, entries })),
 	/**  スマートの並びを作り直す（新しいシード。「作り直す」）。 */
 	playlistRegenerate: (id: number, utcOffsetMinutes: number) => typedError<null, AppError>(__TAURI_INVOKE("playlist_regenerate", { id, utcOffsetMinutes })),
-	/**  再開の位置を保存する（§6.5）。`state` が null なら消す（最後まで再生した）。 */
+	/**
+	 *  再開の位置を保存する（§6.5）。`state` が null なら消す（最後まで再生した）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
 	playlistSaveState: (id: number, playState: {
 	seed: string,
 	slotIndex: number,
 	itemId: number | null,
 	positionMs: number,
-} | null) => typedError<null, AppError>(__TAURI_INVOKE("playlist_save_state", { id, playState })),
+} | null, sessionId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("playlist_save_state", { id, playState, sessionId })),
 	/**  ライセンスの一覧（並びの順。既定の行が先。付けた件数つき）。 */
 	licensesList: () => typedError<LicenseDto[], AppError>(__TAURI_INVOKE("licenses_list")),
 	/**  利用者のライセンスを足す（並びの最後）。ID を返す。同じ名前（大文字小文字を問わない）があれば Conflict。 */
@@ -725,10 +745,17 @@ export type AppErrorCode = "NotFound" | "InvalidQuery" | "Invalid" | "ToolMissin
  */
 "SavePending";
 
-/**  OS の表示設定。 */
+/**  OS の表示設定とアプリのテーマ設定。 */
 export type Appearance = {
 	/**  「透明度を下げる」がオンか。オンならガラスを不透明な面に置き換える。 */
 	reduceTransparency: boolean,
+	/**  アプリのテーマ設定（システム・ダーク・ライト）。 */
+	theme: ThemePreference,
+};
+
+/**  テーマ設定の更新結果。 */
+export type AppearanceTheme = {
+	theme: ThemePreference,
 };
 
 /**  取得済みの記録の状態（設定画面。ADR-95）。 */
@@ -4673,6 +4700,16 @@ export type QuerySymbolDto = {
 /**  区間の片方。 */
 export type RangePart = "start" | "end";
 
+/**  最近開いたライブラリの 1 件（FR-SYS-04）。 */
+export type RecentLibraryDto = {
+	path: string,
+	name: string,
+	lastOpenedAt: number,
+	pinned: boolean,
+	exists: boolean,
+	active: boolean,
+};
+
 /**  1 件のレシピ（文書・結び付け・旧版の印）。 */
 export type RecipeDto = RecipeDto_Serialize | RecipeDto_Deserialize;
 
@@ -5037,6 +5074,9 @@ export type TagSuggestionDto = {
 	/**  別名で一致したときの別名。 */
 	alias: string | null,
 };
+
+/**  アプリ全体のテーマ設定。既存のダーク基調利用者に配慮し、既定は `Dark`。 */
+export type ThemePreference = "system" | "dark" | "light";
 
 /**  秒を数える基準。 */
 export type TimeAnchor = 

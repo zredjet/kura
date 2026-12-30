@@ -5,6 +5,7 @@ import { ja } from '../../i18n/ja';
 import { libraryCacheUsage } from '../../ipc/library';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { DEFAULT_CANVAS_BG, useThemeStore } from '../../stores/themeStore';
 import { useViewStore } from '../../stores/viewStore';
 import { updatePlayerPrefs } from '../player/playerActions';
 import { DEFAULT_PREFS, usePlayerStore } from '../player/playerStore';
@@ -43,8 +44,17 @@ const t = ja.settings;
 
 describe('SettingsSheet', () => {
   beforeEach(() => {
+    localStorage.clear();
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.canvasBg;
     useSettingsStore.setState({ open: true, tab: 'general' });
     useViewStore.setState({ collapseUnits: false });
+    useThemeStore.setState({
+      preference: 'dark',
+      resolved: 'dark',
+      canvasBg: DEFAULT_CANVAS_BG,
+      themeRevision: 0,
+    });
   });
 
   it('閉じているときは何も出さない', () => {
@@ -75,6 +85,25 @@ describe('SettingsSheet', () => {
     expect(screen.getByText(ja.asset.sfxHint)).toBeInTheDocument();
     fireEvent.click(sfx);
     expect(updatePlayerPrefs).toHaveBeenCalledWith({ sfxAudition: false });
+  });
+
+  it('一般：外観セクションでテーマ（システム／ダーク／ライト）と 7 種キャンバス背景を切り替えられる（M28-2）', () => {
+    render(<SettingsSheet />);
+    const ap = ja.appearance;
+    expect(screen.getByRole('heading', { name: ap.section })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: ap.themes.light }));
+    expect(useThemeStore.getState().preference).toBe('light');
+    expect(useThemeStore.getState().resolved).toBe('light');
+    expect(document.documentElement.dataset.theme).toBe('light');
+
+    fireEvent.click(screen.getByRole('button', { name: ap.themes.dark }));
+    expect(useThemeStore.getState().preference).toBe('dark');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+
+    fireEvent.click(screen.getByRole('radio', { name: ap.canvasBgOptions.white }));
+    expect(useThemeStore.getState().canvasBg).toBe('white');
+    expect(document.documentElement.dataset.canvasBg).toBe('white');
   });
 
   it('ダウンロード：外部ツールの欄と、取得済みの記録の件数', async () => {

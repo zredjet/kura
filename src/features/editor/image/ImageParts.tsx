@@ -9,6 +9,7 @@ import {
   useRef,
 } from 'react';
 
+import { CanvasBgPicker } from '../../../components/CanvasBgPicker/CanvasBgPicker';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { ja } from '../../../i18n/ja';
@@ -194,6 +195,7 @@ export function ImageTools() {
         />
       </div>
       <GuidesSnapPopover disabled={!open || mlBusy} />
+      <CanvasBgPicker variant="popover" surface="scrim" disabled={!open || mlBusy} />
     </div>
   );
 }

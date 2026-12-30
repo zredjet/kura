@@ -26,7 +26,7 @@
 
 .button[aria-pressed='true'] {
   background: var(--fill-pressed);
-  color: var(--text-on-media);
+  color: var(--text-primary);
   font-weight: var(--weight-semibold);
 }
 

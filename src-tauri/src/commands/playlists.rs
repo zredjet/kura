@@ -9,6 +9,7 @@ use kura_core::time::now_ms;
 use tauri::State;
 
 use super::blocking;
+use super::items::session_for;
 use crate::dto::{
     AddSourceDto, AddedDto, EntryDto, GranularityDto, PlayStateDto, PlaylistContentsDto,
     PlaylistDto, PlaylistKindDto, PlaylistPatchDto, PlaylistSummaryDto, seed_from_string,
@@ -294,34 +295,79 @@ pub async fn playlist_regenerate(
 }
 
 /// 再開の位置を保存する（§6.5）。`state` が null なら消す（最後まで再生した）。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
 pub async fn playlist_save_state(
     state: State<'_, AppState>,
     id: i64,
     play_state: Option<PlayStateDto>,
+    session_id: Option<u64>,
 ) -> Result<(), AppError> {
-    let session = state.session()?;
-    blocking(move || {
-        let Some(s) = play_state else {
-            return Ok(session
-                .library()
-                .db()
-                .write(move |tx| store::clear_state(tx, id))?);
-        };
-        let seed = seed_from_string(&s.seed)
-            .ok_or_else(|| AppError::new(AppErrorCode::Invalid, "シードが読めません"))?;
-        let saved = PlayState {
-            seed,
-            slot_index: s.slot_index,
-            item_id: s.item_id,
-            position_ms: s.position_ms,
-            updated_at: now_ms(),
-        };
-        Ok(session
+    let session = session_for(&state, session_id)?;
+    blocking(move || save_play_state_for_session(&session, id, play_state)).await
+}
+
+fn save_play_state_for_session(
+    session: &kura_core::library::LibrarySession,
+    id: i64,
+    play_state: Option<PlayStateDto>,
+) -> Result<(), AppError> {
+    let Some(s) = play_state else {
+        return Ok(session
             .library()
             .db()
-            .write(move |tx| store::save_state(tx, id, &saved))?)
-    })
-    .await
+            .write(move |tx| store::clear_state(tx, id))?);
+    };
+    let seed = seed_from_string(&s.seed)
+        .ok_or_else(|| AppError::new(AppErrorCode::Invalid, "シードが読めません"))?;
+    let saved = PlayState {
+        seed,
+        slot_index: s.slot_index,
+        item_id: s.item_id,
+        position_ms: s.position_ms,
+        updated_at: now_ms(),
+    };
+    Ok(session
+        .library()
+        .db()
+        .write(move |tx| store::save_state(tx, id, &saved))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use kura_core::library::Services;
+    use kura_core::media::NoBackend;
+
+    use super::*;
+    use crate::state::LibraryTarget;
+
+    #[test]
+    fn playlist_save_state_rejects_mismatched_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+
+        let err = session_for(&state, Some(id_a)).err().unwrap();
+        assert_eq!(err.code, AppErrorCode::Conflict);
+        let session_b = session_for(&state, Some(id_b)).unwrap();
+        assert!(save_play_state_for_session(&session_b, 999, None).is_ok());
+    }
 }

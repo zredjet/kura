@@ -31,9 +31,9 @@ export function moveFolder(
   return unwrap(commands.folderMove(id, parentId, beforeId));
 }
 
-/** フォルダと中のフォルダを消す（アイテムは残る）。 */
-export function deleteFolder(id: number): Promise<number> {
-  return unwrap(commands.folderDelete(id));
+/** フォルダと中のフォルダを消す（アイテムは残る）。`sessionId` 指定時は別ライブラリへの誤削除を拒否する。 */
+export function deleteFolder(id: number, sessionId: number | null = null): Promise<number> {
+  return unwrap(commands.folderDelete(id, sessionId));
 }
 
 /** アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。 */

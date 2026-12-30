@@ -16,6 +16,7 @@ import { audioAsset, imageAsset, summary, withAuditionLoop } from '../asset/test
 import { type AssetData, useAssetData } from '../asset/useAssetData';
 import { selectOne } from './selection';
 import { QuickLook } from './QuickLook';
+import { useLibraryKeys } from './useLibraryKeys';
 
 vi.mock('../../stores/itemCache', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../stores/itemCache')>()),
@@ -214,5 +215,47 @@ describe('QuickLook の再生の操作', () => {
   it('画像・フォントではカプセルを出さない', () => {
     show(summary());
     expect(screen.queryByRole('group', { name: ja.quickLook.controls })).toBeNull();
+  });
+
+  it('画像では 7 種キャンバス背景ピッカーとキャンバス背景ステージを出し、展開中は QuickLook の Escape/Space を遮断する（M28-2）', () => {
+    function QuickLookWithKeys() {
+      useLibraryKeys();
+      return <QuickLook />;
+    }
+    const item = summary();
+    vi.mocked(getCached).mockImplementation((id) => (id === item.id ? item : undefined));
+    vi.mocked(useAssetData).mockReturnValue({
+      asset: null,
+      anim: { status: 'none' },
+      reload: vi.fn(),
+    });
+    useLibraryStore.setState({
+      status: 'open',
+      switching: false,
+      list: { ids: Uint32Array.from([item.id]), aspects: new Uint16Array(1), groups: [] },
+    });
+    useViewStore.setState({ quickLook: true, selection: selectOne(item.id) });
+    const imgView = render(<QuickLookWithKeys />);
+
+    expect(imgView.container.querySelector('[data-canvas-stage="true"]')).not.toBeNull();
+    const trigger = imgView.container.querySelector(
+      '[data-canvas-bg-trigger="true"]',
+    ) as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+
+    fireEvent.click(trigger);
+    const pop = screen.getByRole('dialog', { name: ja.appearance.canvasBg });
+    expect(pop).toHaveAttribute('data-surface', 'dark');
+    fireEvent.keyDown(window, { key: ' ', cancelable: true });
+    expect(useViewStore.getState().quickLook).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
+    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(useViewStore.getState().quickLook).toBe(true);
+    imgView.unmount();
+
+    const audioView = show(summary({ id: 2, hash: 'cd'.repeat(32), kind: 'audio' }), {
+      asset: audioAsset(),
+    });
+    expect(audioView.container.querySelector('[data-canvas-bg-trigger="true"]')).toBeNull();
   });
 });

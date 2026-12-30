@@ -4,6 +4,7 @@ import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { type MenuEntry, openMenuBelow } from '../../../components/Menu/menuStore';
 import { ja } from '../../../i18n/ja';
 import type { EditAudioNodeDto } from '../../../ipc/edit';
+import { useThemeStore } from '../../../stores/themeStore';
 import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
 import {
@@ -79,8 +80,14 @@ function SpectroCanvas() {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(host);
+    const unsubTheme = useThemeStore.subscribe((st, prev) => {
+      if (st.themeRevision === prev.themeRevision) return;
+      const next = resolveSpectroColors(host);
+      controller.setColors(next.stops, next.background);
+    });
     window.addEventListener('resize', measure);
     return () => {
+      unsubTheme();
       observer.disconnect();
       window.removeEventListener('resize', measure);
       controller.detach();

@@ -42,6 +42,20 @@
   gap: var(--space-4);
 }
 
+.appearanceRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.appearanceRow:first-of-type {
+  padding-top: var(--space-1);
+  border-top: 0;
+}
+
 .label {
   display: flex;
   flex-direction: column;

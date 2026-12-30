@@ -107,8 +107,8 @@ export interface ControllerDeps {
   createMedia: (kind: TimedKind) => MediaPort;
   /** アイテムの概要を取る。 */
   fetchItems: (ids: number[]) => Promise<ItemSummaryDto[]>;
-  /** 再生の報告。再生済みとして記録したら true。 */
-  report: (report: SlotReport) => Promise<boolean>;
+  /** 再生の報告。再生済みとして記録したら true。`sessionId` で別ライブラリへの誤記録を防ぐ。 */
+  report: (report: SlotReport, sessionId: number | null) => Promise<boolean>;
   /** プロキシを先に作ってもらう。 */
   requestProxies: (ids: number[], force: boolean) => Promise<unknown>;
   /** 再生用の URL。`attempt` は作り直したプロキシを読み直すための印。 */

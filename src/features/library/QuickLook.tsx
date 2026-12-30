@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 
+import { CanvasBgPicker } from '../../components/CanvasBgPicker/CanvasBgPicker';
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { CloseIcon } from '../../components/icons/CloseIcon';
@@ -88,7 +89,13 @@ export function QuickLook() {
   };
 
   return (
-    <div className={styles.overlay} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div
+      className={styles.overlay}
+      data-surface="dark"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+    >
       <header className={styles.header}>
         <h2 id={titleId} className={styles.title}>
           {item?.title ?? ''}
@@ -96,6 +103,7 @@ export function QuickLook() {
         <span className={styles.position}>
           {t.position(formatCount(index + 1), formatCount(ids.length))}
         </span>
+        {item?.kind === 'image' && <CanvasBgPicker variant="popover" compact />}
         {item && canEdit(item) && !trashView && (
           // 画像エディタ（M12）：画像 1 件のときだけ。閉じるとクイックルックに戻る
           <button
@@ -117,7 +125,7 @@ export function QuickLook() {
         </button>
       </header>
 
-      <div className={styles.stage}>
+      <div className={styles.stage} data-canvas-stage={item?.kind === 'image' ? 'true' : undefined}>
         {asset && anim && (
           <QuickLookAnim key={`${anim.hash}:${anim.rev}`} asset={asset} anim={anim} />
         )}

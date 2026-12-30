@@ -61,8 +61,22 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** 操作を実行し、失敗したら知らせる。 */
+function currentSessionId(): number | null {
+  return useLibraryStore.getState().info?.sessionId ?? null;
+}
+
+function isStaleSession(sessionId: number | null): boolean {
+  if (useLibraryStore.getState().switching) {
+    return true;
+  }
+  return sessionId !== null && currentSessionId() !== sessionId;
+}
+
+/** 操作を実行し、失敗したら知らせる。ライブラリ切替中（switching）は抑止する。 */
 export async function attempt(action: () => Promise<void>): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
   try {
     await action();
   } catch (error) {
@@ -75,7 +89,11 @@ export async function attempt(action: () => Promise<void>): Promise<void> {
 async function refresh(
   items: readonly number[],
   listIn: readonly ViewKind[] | 'always',
+  sessionId: number | null = null,
 ): Promise<void> {
+  if (isStaleSession(sessionId)) {
+    return;
+  }
   invalidateItems(items);
   invalidateUnits();
   bumpRevision();
@@ -121,11 +139,15 @@ function updateWith(
     if (entries.length === 0) {
       return;
     }
-    const done = await updateEntries(entries, patch);
+    const sessionId = currentSessionId();
+    const done = await updateEntries(entries, patch, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     if (done.members > 0) {
       notify(ja.notice.appliedToMembers(formatCount(done.members)));
     }
-    await refresh(done.itemIds, listIn);
+    await refresh(done.itemIds, listIn, sessionId);
   });
 }
 
@@ -137,8 +159,9 @@ export function setRating(entries: readonly number[], rating: number): Promise<v
 /** タイトルを変える（1 件）。 */
 export function setTitle(id: number, title: string): Promise<void> {
   return attempt(async () => {
-    await updateItems([id], { title });
-    await refresh([id], []);
+    const sessionId = currentSessionId();
+    await updateItems([id], { title }, sessionId);
+    await refresh([id], [], sessionId);
   });
 }
 
@@ -161,32 +184,41 @@ export function changeTags(
 /** ゴミ箱に入れる。 */
 export function trashEntries(entries: readonly number[]): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const ids = await expandEntries(entries);
-    if (ids.length === 0) {
+    if (ids.length === 0 || isStaleSession(sessionId)) {
       return;
     }
-    const n = await trashItems(ids);
+    const n = await trashItems(ids, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     notify(ja.notice.trashed(formatCount(n)));
-    await refresh(ids, 'always');
+    await refresh(ids, 'always', sessionId);
   });
 }
 
 /** ゴミ箱から戻す。 */
 export function restoreEntries(entries: readonly number[]): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const ids = entries.filter((id) => !isUnitEntry(id));
     if (ids.length === 0) {
       return;
     }
-    const n = await restoreItems(ids);
+    const n = await restoreItems(ids, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     notify(ja.notice.restored(formatCount(n)));
-    await refresh(ids, 'always');
+    await refresh(ids, 'always', sessionId);
   });
 }
 
 /** 確認してからゴミ箱を空にする。 */
 export function emptyTrashWithConfirm(): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const count = useSidebarStore.getState().counts?.trash ?? 0;
     if (count === 0) {
       return;
@@ -196,17 +228,20 @@ export function emptyTrashWithConfirm(): Promise<void> {
       message: ja.library.emptyTrashMessage(formatCount(count)),
       confirm: ja.library.emptyTrashConfirm,
     });
-    if (!ok) {
+    if (!ok || isStaleSession(sessionId)) {
       return;
     }
-    const result = await emptyTrash();
+    const result = await emptyTrash(sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     notify(
       result.failed > 0
         ? ja.notice.emptiedWithFailures(formatCount(result.items), formatCount(result.failed))
         : ja.notice.emptied(formatCount(result.items)),
     );
     useViewStore.getState().select(null);
-    await refresh([], 'always');
+    await refresh([], 'always', sessionId);
   });
 }
 
@@ -260,13 +295,17 @@ function folderName(id: number): string {
 /** アイテムをフォルダに入れる。 */
 export function addToFolder(entries: readonly number[], folderId: number): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const ids = await expandEntries(entries);
-    if (ids.length === 0) {
+    if (ids.length === 0 || isStaleSession(sessionId)) {
       return;
     }
-    await setItemFolders(ids, [folderId], []);
+    await setItemFolders(ids, [folderId], [], sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     notify(ja.notice.addedToFolder(formatCount(ids.length), folderName(folderId)));
-    await refresh(ids, ['unsorted', 'folder']);
+    await refresh(ids, ['unsorted', 'folder'], sessionId);
   });
 }
 
@@ -276,6 +315,7 @@ export function pickFolderFor(entries: readonly number[]): Promise<void> {
     if (entries.length === 0) {
       return;
     }
+    const sessionId = currentSessionId();
     const folders = useSidebarStore.getState().folders;
     const picked = await askPick<number | string>({
       title: ja.picker.folderTitle,
@@ -283,11 +323,16 @@ export function pickFolderFor(entries: readonly number[]): Promise<void> {
       empty: ja.picker.noFolder,
       search: (q) => Promise.resolve(folderOptions(folders, q, { create: true })),
     });
-    if (!picked) {
+    if (!picked || isStaleSession(sessionId)) {
       return;
     }
     const folderId =
-      typeof picked.value === 'number' ? picked.value : await createFolder(null, picked.value);
+      typeof picked.value === 'number'
+        ? picked.value
+        : await createFolder(null, picked.value, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     if (typeof picked.value === 'string') {
       await useSidebarStore.getState().load();
     }
@@ -298,41 +343,50 @@ export function pickFolderFor(entries: readonly number[]): Promise<void> {
 /** 開いているフォルダ（と中のフォルダ）から外す（フォルダを開いているときの ⌫）。 */
 export function removeFromViewedFolder(entries: readonly number[]): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const view = useViewStore.getState().view;
     if (view.kind !== 'folder') {
       return;
     }
     const ids = await expandEntries(entries);
-    if (ids.length === 0) {
+    if (ids.length === 0 || isStaleSession(sessionId)) {
       return;
     }
     const folders = [...descendantsOf(useSidebarStore.getState().folders, view.id)];
-    await setItemFolders(ids, [], folders);
+    await setItemFolders(ids, [], folders, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     notify(ja.notice.removedFromFolder(formatCount(ids.length), folderName(view.id)));
-    await refresh(ids, 'always');
+    await refresh(ids, 'always', sessionId);
   });
 }
 
 /** フォルダから外す（インスペクタのフォルダの ×）。 */
 export function removeFromFolder(entries: readonly number[], folderId: number): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const ids = await expandEntries(entries);
-    if (ids.length === 0) {
+    if (ids.length === 0 || isStaleSession(sessionId)) {
       return;
     }
-    await setItemFolders(ids, [], [folderId]);
-    await refresh(ids, ['unsorted', 'folder']);
+    await setItemFolders(ids, [], [folderId], sessionId);
+    await refresh(ids, ['unsorted', 'folder'], sessionId);
   });
 }
 
 /** 新しいフォルダを作る（親を開いておく）。 */
 export function createFolderNamed(parentId: number | null, name: string): Promise<void> {
   return attempt(async () => {
-    await createFolder(parentId, name);
+    const sessionId = currentSessionId();
+    await createFolder(parentId, name, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     if (parentId !== null) {
       useSidebarStore.getState().setExpanded(parentId, true);
     }
-    await refresh([], []);
+    await refresh([], [], sessionId);
   });
 }
 
@@ -395,21 +449,25 @@ export function pickFolderDestination(folder: FolderNodeDto): Promise<void> {
 /** 確認してからフォルダを消す（中のアイテムは残る）。 */
 export function deleteFolderWithConfirm(folder: FolderNodeDto): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const removed = descendantsOf(useSidebarStore.getState().folders, folder.id);
     const ok = await askConfirm({
       title: ja.folderMenu.deleteTitle,
       message: ja.folderMenu.deleteMessage(folder.name, removed.size - 1),
       confirm: ja.folderMenu.deleteConfirm,
     });
-    if (!ok) {
+    if (!ok || isStaleSession(sessionId)) {
       return;
     }
-    await deleteFolder(folder.id);
+    await deleteFolder(folder.id, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     const view = useViewStore.getState().view;
     if (view.kind === 'folder' && removed.has(view.id)) {
       useViewStore.getState().setView({ kind: 'all' });
     }
-    await refresh([], ['unsorted']);
+    await refresh([], ['unsorted'], sessionId);
   });
 }
 

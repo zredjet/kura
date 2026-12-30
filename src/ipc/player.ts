@@ -60,9 +60,12 @@ export interface PlayReport {
   playlistId: number | null;
 }
 
-/** スロットを離れたときに報告する。 */
-export function reportPlayback(report: PlayReport): Promise<boolean> {
-  return unwrap(commands.playbackReport(report));
+/** スロットを離れたときに報告する。`sessionId` 指定時は別ライブラリへの誤記録を Rust 側で拒否する。 */
+export function reportPlayback(
+  report: PlayReport,
+  sessionId: number | null = null,
+): Promise<boolean> {
+  return unwrap(commands.playbackReport(report, sessionId));
 }
 
 /** プロキシを先に作ってもらう。`force` なら、元のまま再生できなかったものを作り直す。 */

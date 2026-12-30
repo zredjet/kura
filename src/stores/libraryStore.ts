@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { cancelOverlay } from '../components/Overlay/overlayStore';
 import { resetFontCatalog } from '../features/editor/image/fontCatalog';
 import { useToolStore } from '../features/editor/image/toolStore';
 import { prune } from '../features/library/selection';
@@ -15,7 +16,7 @@ import {
 } from '../ipc/library';
 import { isIpcError } from '../ipc/result';
 import { clearItems } from './itemCache';
-import { notifyLibraryReset } from './libraryReset';
+import { notifyBeforeLibrarySwitch, notifyLibraryReset } from './libraryReset';
 import { notify } from './noticeStore';
 import { useSettingsStore } from './settingsStore';
 import { useSidebarStore } from './sidebarStore';
@@ -39,6 +40,8 @@ interface LibraryState {
    * バックアップの失敗・新しい版にできない、など。M11）。
    */
   restoreError: { path: string | null; error: AppError } | null;
+  /** ライブラリの開く／作成／切り替え処理が進行中か（二重起動防止）。 */
+  switching: boolean;
   /** 一覧（ID・縦横比・日付のグループ）。 */
   list: IdList | null;
   /** 一覧を読み直す。 */
@@ -52,6 +55,8 @@ interface LibraryState {
   create: (path: string) => Promise<void>;
   /** 既存のライブラリを開く（失敗は呼び出し側へ。開いていたライブラリから開くのに失敗したときは `create` と同じ）。 */
   open: (path: string) => Promise<void>;
+  /** Welcome 画面上でメニューバー等からの切替失敗を表示するためのエラー設定。 */
+  setRestoreError: (error: { path: string | null; error: AppError } | null) => void;
   /** 件数などを読み直す。 */
   refresh: () => Promise<void>;
 }
@@ -65,6 +70,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   sessionSeq: 0,
   missingPath: null,
   restoreError: null,
+  switching: false,
   list: null,
   loadList: async () => {
     const seq = get().sessionSeq;
@@ -119,8 +125,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return restoring;
   },
   create: async (path) => {
-    const switching = get().status === 'open';
+    if (get().switching) {
+      return;
+    }
+    const switchingFromOpen = get().status === 'open';
+    set({ switching: true });
     try {
+      cancelOverlay();
+      if (switchingFromOpen) {
+        await notifyBeforeLibrarySwitch();
+      }
       const info = await createLibrary(path);
       resetForLibrary();
       set((s) => ({
@@ -132,16 +146,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         list: null,
       }));
     } catch (error) {
-      if (switching) {
+      if (switchingFromOpen) {
         await followFailedSwitch(set, path, error);
       }
       throw error;
+    } finally {
+      set({ switching: false });
     }
   },
   open: async (path) => {
-    const switching = get().status === 'open';
+    if (get().switching) {
+      return;
+    }
+    const switchingFromOpen = get().status === 'open';
+    set({ switching: true });
     await watchUpgrades();
     try {
+      cancelOverlay();
+      if (switchingFromOpen) {
+        await notifyBeforeLibrarySwitch();
+      }
       const info = await openLibrary(path);
       resetForLibrary();
       set((s) => ({
@@ -153,14 +177,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         list: null,
       }));
     } catch (error) {
-      if (switching) {
+      if (switchingFromOpen) {
         await followFailedSwitch(set, path, error);
       }
       throw error;
     } finally {
       settleUpgrade();
+      set({ switching: false });
     }
   },
+  setRestoreError: (restoreError) => set({ restoreError }),
   refresh: async () => {
     const start = get();
     if (start.status === 'none') {
@@ -269,8 +295,10 @@ function appErrorOf(error: unknown): AppError {
   return { code: 'Internal', message: error instanceof Error ? error.message : String(error) };
 }
 
-/** ライブラリを切り替えたときに、前のライブラリの表示・フォントキャッシュ・ジョブ状態を捨てる。 */
+/** ライブラリを切り替えたときに、前のライブラリの表示・確認ダイアログ・設定シート・フォントキャッシュ・ジョブ状態を捨てる。 */
 function resetForLibrary(): void {
+  cancelOverlay();
+  useSettingsStore.getState().close();
   clearItems();
   resetFontCatalog();
   useToolStore.getState().setTextFont(null, 0);

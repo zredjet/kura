@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 
+import { useThemeStore } from '../../../stores/themeStore';
 import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import { editorController, type ImageEditorState, useImageStore } from './imageStore';
@@ -213,6 +214,12 @@ export function SelectionOverlay() {
       paint();
     });
 
+    const unsubTheme = useThemeStore.subscribe((st, prev) => {
+      if (st.themeRevision === prev.themeRevision) return;
+      colorsRef.current = null;
+      paint();
+    });
+
     const observer = new ResizeObserver(() => {
       sizeCanvas();
       syncCache();
@@ -244,6 +251,7 @@ export function SelectionOverlay() {
       }
       unsubStore();
       unsubController();
+      unsubTheme();
       observer.disconnect();
       mq?.removeEventListener?.('change', onMotionChange);
       cache.clear();

@@ -255,21 +255,28 @@ pub async fn items_restore(
 }
 
 /// ゴミ箱を空にする（実ファイルも消す。確認はフロントで行う）。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
-pub async fn trash_empty(state: State<'_, AppState>) -> Result<TrashEmptiedDto, AppError> {
-    let session = state.session()?;
-    blocking(move || {
-        let result = session.library().empty_trash()?;
-        tracing::info!(
-            items = result.items,
-            bytes = result.bytes,
-            failed = result.failed,
-            "ゴミ箱を空にしました"
-        );
-        Ok(result.into())
-    })
-    .await
+pub async fn trash_empty(
+    state: State<'_, AppState>,
+    session_id: Option<u64>,
+) -> Result<TrashEmptiedDto, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || empty_trash_for_session(&session)).await
+}
+
+fn empty_trash_for_session(
+    session: &kura_core::library::LibrarySession,
+) -> Result<TrashEmptiedDto, AppError> {
+    let result = session.library().empty_trash()?;
+    tracing::info!(
+        items = result.items,
+        bytes = result.bytes,
+        failed = result.failed,
+        "ゴミ箱を空にしました"
+    );
+    Ok(result.into())
 }
 
 /// 複数選択のインスペクタに出す集計（評価・メモ・タグ・フォルダ）。
@@ -371,5 +378,34 @@ mod tests {
         );
         assert!(session_matching(&state, id_b).is_ok());
         assert!(session_for(&state, Some(id_b)).is_ok());
+    }
+
+    #[test]
+    fn trash_empty_rejects_mismatched_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+
+        let err = session_for(&state, Some(id_a)).err().unwrap();
+        assert_eq!(err.code, AppErrorCode::Conflict);
+
+        let session_b = session_for(&state, Some(id_b)).unwrap();
+        let emptied = empty_trash_for_session(&session_b).unwrap();
+        assert_eq!(emptied.items, 0);
     }
 }

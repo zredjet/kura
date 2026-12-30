@@ -13,7 +13,7 @@
   display: flex;
   gap: var(--space-2-5);
   padding: var(--space-2-5);
-  background: var(--bg-theater);
+  background: var(--bg-editor-frame);
 }
 
 .stage {
@@ -24,6 +24,29 @@
   overflow: hidden;
   background: var(--bg-media);
   outline: none;
+}
+
+/* 画像エディタの舞台は 7 種キャンバス背景に追従する（音声エディタは --bg-media のまま） */
+.stage[data-canvas-stage='true'] {
+  background-color: var(--canvas-bg-color);
+  background-image: var(--canvas-bg-image);
+  background-size: var(--canvas-bg-size);
+}
+
+/* 明るいキャンバス背景（white / light-gray / checker-light）でも上部操作が読める暗幕グラデーション */
+.topShade {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--space-6) * 4);
+  background: linear-gradient(var(--scrim-hover) 0%, var(--scrim) 50%, transparent 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.stage[data-rulers-visible='true'] .topShade {
+  height: calc(var(--space-6) * 5);
 }
 
 /* キャンバスの区域は開いたときにフォーカスを受けるが、区域いっぱいの輪は出さない（道具のキーを受けるための置き場所） */
@@ -101,13 +124,14 @@
   cursor: text;
 }
 
-/* 市松模様（design.md §4）：画像の見えている矩形に置き、模様は面に固定（位置は CanvasController が決める） */
+/* 市松模様（design.md §4）：画像の見えている矩形に置き、7 種キャンバス背景に追従する（位置は CanvasController が決める） */
 
 .checker {
   position: absolute;
-  background-color: var(--checker-a);
-  background-image: repeating-conic-gradient(var(--checker-b) 0 25%, transparent 0 50%);
-  background-size: var(--checker-size) var(--checker-size);
+  background-color: var(--canvas-bg-color);
+  background-image: var(--canvas-bg-image);
+  background-size: var(--canvas-bg-size);
+  box-shadow: 0 0 0 1px var(--guide-line-subtle);
   pointer-events: none;
 }
 
@@ -146,9 +170,48 @@
   top: var(--space-3);
   left: calc(var(--space-6) * 3 + var(--space-1));
   right: var(--space-3);
+  z-index: 6;
   display: flex;
   align-items: center;
   gap: var(--space-3);
+}
+
+.stage[data-canvas-stage='true'] .round,
+.stage[data-canvas-stage='true'] .segments,
+.stage[data-canvas-stage='true'] .compareBar {
+  border-color: var(--stroke-on-scrim);
+  background: var(--scrim);
+  color: var(--text-on-media);
+}
+
+.stage[data-canvas-stage='true'] .round:hover {
+  background: var(--scrim-hover);
+}
+
+.stage[data-canvas-stage='true'] .segment,
+.stage[data-canvas-stage='true'] .cmpBtn {
+  color: var(--text-on-media);
+}
+
+.stage[data-canvas-stage='true'] .heading {
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2-5);
+  border: 1px solid var(--stroke-on-scrim);
+  border-radius: var(--radius-lg);
+  background: var(--scrim);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  margin-right: auto;
+}
+
+.stage[data-canvas-stage='true'] .title {
+  color: var(--text-on-media);
+}
+
+.stage[data-canvas-stage='true'] .meta,
+.stage[data-canvas-stage='true'] .unsaved {
+  color: var(--text-on-scrim-secondary);
 }
 
 .stage[data-rulers-visible='true'] .top {
@@ -254,6 +317,11 @@
 
 .segment[aria-pressed='true'] {
   background: var(--fill-pressed);
+  color: var(--text-primary);
+}
+
+.stage[data-canvas-stage='true'] .segment[aria-pressed='true'] {
+  background: var(--scrim-hover);
   color: var(--text-on-media);
 }
 
@@ -354,7 +422,7 @@
 }
 
 .capBtnPrimary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 .capBtn:disabled {
@@ -473,7 +541,7 @@
   border-radius: var(--radius-pill);
   background: var(--scrim);
   font-size: var(--text-xs);
-  color: var(--text-secondary);
+  color: var(--text-on-media);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -487,7 +555,7 @@
 }
 
 .reduced {
-  color: var(--text-tertiary);
+  color: var(--text-on-scrim-secondary);
 }
 
 .zoom {
@@ -501,7 +569,11 @@
   border-radius: var(--radius-pill);
   background: var(--scrim);
   font-size: var(--text-xs);
-  color: var(--text-secondary);
+  color: var(--text-on-media);
+}
+
+.zoom .iconButton {
+  color: var(--text-on-media);
 }
 
 .zoomValue {
@@ -521,7 +593,7 @@
   border-radius: var(--radius-pill);
   background: var(--scrim);
   font-size: var(--text-sm);
-  color: var(--text-secondary);
+  color: var(--text-on-media);
 }
 
 .failure {
@@ -593,7 +665,7 @@
 }
 
 .pillPrimary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 /* ===== 右パネル（340px のガラス） ===== */
@@ -782,7 +854,7 @@
 
 .paramGroup > .iconButton[aria-pressed='true'] {
   background: var(--fill-pressed);
-  color: var(--text-on-media);
+  color: var(--text-primary);
 }
 
 .paramGrid {
@@ -900,7 +972,7 @@
 
 .saveButton:not(:disabled):hover,
 .saveMore:not(:disabled):hover {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 .saveButton:disabled,
@@ -1558,7 +1630,7 @@
 .segButton[aria-selected='true'],
 .segButton[aria-pressed='true'] {
   background: var(--fill-pressed);
-  color: var(--text-on-media);
+  color: var(--text-primary);
   font-weight: var(--weight-semibold);
 }
 

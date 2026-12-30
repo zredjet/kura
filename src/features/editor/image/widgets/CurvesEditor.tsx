@@ -12,6 +12,7 @@ import {
 import { TrashIcon } from '../../../../components/icons/TrashIcon';
 import { ja } from '../../../../i18n/ja';
 import type { EditNodeDto, JsonValue } from '../../../../ipc/edit';
+import { useThemeStore } from '../../../../stores/themeStore';
 import { sendParam } from '../../editorStore';
 import { paramsOf } from '../../opsCatalog';
 import { NumberInput } from '../../ParamFields';
@@ -63,6 +64,7 @@ const HIT_RADIUS_PX = 12;
 export function CurvesEditor({ node }: { node: EditNodeDto }) {
   const [channel, setChannel] = useState<CurveChannel>('master');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const themeRevision = useThemeStore((s) => s.themeRevision);
   const viewRev = useImageStore((s) => s.view?.rev);
   const frame = useImageStore((s) => s.frame);
   const nodeHist = useImageStore((s) =>
@@ -147,7 +149,7 @@ export function CurvesEditor({ node }: { node: EditNodeDto }) {
     if (curveColor) ctx.strokeStyle = curveColor;
     ctx.lineWidth = 2;
     ctx.stroke();
-  }, [points, nodeHist, channel]);
+  }, [points, nodeHist, channel, themeRevision]);
 
   // ===== ドラッグ状態（paramSend.ts の cancelParamDrag に統合） =====
   const dragRef = useRef<{

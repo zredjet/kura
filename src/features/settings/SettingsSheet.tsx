@@ -2,6 +2,7 @@ import { homeDir } from '@tauri-apps/api/path';
 import { useCallback, useEffect, useId, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
+import { CanvasBgPicker } from '../../components/CanvasBgPicker/CanvasBgPicker';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { askConfirm } from '../../components/Overlay/overlayStore';
 import { Segmented } from '../../components/Segmented/Segmented';
@@ -30,6 +31,7 @@ import { formatBytes, formatCount, tildePath } from '../../lib/format';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { type SettingsTab, useSettingsStore } from '../../stores/settingsStore';
+import { type ThemePreference, useThemeStore } from '../../stores/themeStore';
 import { useViewStore } from '../../stores/viewStore';
 import { LicensesTab } from '../credits/LicensesTab';
 import { ToolsPanel } from '../downloads/ToolsPanel';
@@ -55,6 +57,9 @@ export function SettingsSheet() {
   const tab = useSettingsStore((s) => s.tab);
   const setTab = useSettingsStore((s) => s.setTab);
   const close = useSettingsStore((s) => s.close);
+  const sessionSeq = useLibraryStore((s) => s.sessionSeq);
+  const libraryPath = useLibraryStore((s) => s.info?.path ?? '');
+  const libraryKey = `${sessionSeq}:${libraryPath}`;
   const id = useId();
   if (!open) {
     return null;
@@ -75,7 +80,7 @@ export function SettingsSheet() {
       </div>
       <div className={styles.body}>
         {tab === 'general' && <GeneralTab />}
-        {tab === 'library' && <LibraryTab />}
+        {tab === 'library' && <LibraryTab key={libraryKey} libraryKey={libraryKey} />}
         {tab === 'downloads' && <DownloadsTab />}
         {tab === 'licenses' && <LicensesTab />}
       </div>
@@ -88,8 +93,11 @@ export function SettingsSheet() {
   );
 }
 
-/** 一般：画像の表示時間・ユニットをまとめて表示。 */
+/** 一般：外観（テーマ・キャンバス背景）・画像の表示時間・ユニットをまとめて表示・効果音。 */
 function GeneralTab() {
+  const theme = useThemeStore((s) => s.preference);
+  const setTheme = useThemeStore((s) => s.setTheme);
+  const canvasBg = useThemeStore((s) => s.canvasBg);
   const imageMs = usePlayerStore((s) => s.prefs.imageDurationMs);
   const sfxAudition = usePlayerStore((s) => s.prefs.sfxAudition);
   const collapseUnits = useViewStore((s) => s.collapseUnits);
@@ -98,8 +106,37 @@ function GeneralTab() {
   const options = (IMAGE_SECONDS.includes(seconds) ? IMAGE_SECONDS : [...IMAGE_SECONDS, seconds])
     .sort((a, b) => a - b)
     .map((s) => ({ value: String(s), label: t.seconds(s) }));
+  const themeOptions: { value: ThemePreference; label: string }[] = [
+    { value: 'system', label: ja.appearance.themes.system },
+    { value: 'dark', label: ja.appearance.themes.dark },
+    { value: 'light', label: ja.appearance.themes.light },
+  ];
   return (
     <>
+      <section className={styles.group} aria-label={ja.appearance.section}>
+        <h3 className={styles.groupTitle}>{ja.appearance.section}</h3>
+        <div className={styles.appearanceRow}>
+          <span className={styles.label}>
+            {ja.appearance.theme}
+            <span className={styles.hint}>{ja.appearance.themeHint}</span>
+          </span>
+          <Segmented
+            label={ja.appearance.theme}
+            value={theme}
+            options={themeOptions}
+            onChange={(next) => void setTheme(next)}
+          />
+        </div>
+        <div className={styles.appearanceRow}>
+          <span className={styles.label}>
+            {ja.appearance.canvasBg}
+            <span className={styles.hint}>
+              {ja.appearance.canvasBgOptions[canvasBg]} · {ja.appearance.canvasBgHint}
+            </span>
+          </span>
+          <CanvasBgPicker variant="inline" />
+        </div>
+      </section>
       <div className={styles.row}>
         <span className={styles.label}>
           {t.imageDuration}
@@ -139,7 +176,7 @@ function GeneralTab() {
 }
 
 /** ライブラリ：場所・容量・整合性チェック・バックアップ。 */
-function LibraryTab() {
+function LibraryTab({ libraryKey }: { libraryKey: string }) {
   const info = useLibraryStore((s) => s.info);
   const [home, setHome] = useState<string | null>(null);
   const [usage, setUsage] = useState<LibraryUsageDto | null>(null);
@@ -208,7 +245,7 @@ function LibraryTab() {
         <dl className={styles.facts}>
           <dt>{t.libraryBytes}</dt>
           <dd>{usage ? formatBytes(usage.libraryBytes) : '—'}</dd>
-          <CacheUsage />
+          <CacheUsage key={libraryKey} />
           <dt>{t.diskFree}</dt>
           <dd>
             {usage?.volumeAvailableBytes != null && usage.volumeTotalBytes != null

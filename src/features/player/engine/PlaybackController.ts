@@ -85,6 +85,8 @@ export class PlaybackController {
   private ticker: number | null = null;
   private pollTimer: number | null = null;
   private enterToken = 0;
+  private sessionToken = 0;
+  private librarySessionId: number | null = null;
   private readonly listeners = new Set<(snapshot: PlayerSnapshot) => void>();
   private readonly recordedListeners = new Set<(itemId: number) => void>();
 
@@ -175,9 +177,15 @@ export class PlaybackController {
   }
 
   /** キューを読み込んで `index` から（`positionMs` の位置から）再生する。 */
-  start(queue: Queue, index = 0, positionMs = 0): void {
+  start(
+    queue: Queue,
+    index = 0,
+    positionMs = 0,
+    sessionId: number | null = this.librarySessionId,
+  ): void {
     this.leave();
     this.stopAll();
+    this.librarySessionId = sessionId;
     this.queue = queue;
     this.playing = true;
     this.startTicker();
@@ -196,12 +204,45 @@ export class PlaybackController {
 
   /** 再生を終える（今のスロットを報告して、すべて止める）。 */
   close(): void {
-    this.leave();
+    void this.flushAndClose();
+  }
+
+  /** 再生を終え、今のスロットの再生報告の完了を待つ（ライブラリ切替直前の安全な終了用）。 */
+  flushAndClose(): Promise<void> {
+    this.enterToken += 1;
+    const reported = this.leave();
     this.stopAll();
     this.queue = null;
     this.playing = false;
     this.phase = 'loading';
     this.stopTicker();
+    this.emit();
+    return reported ?? Promise.resolve();
+  }
+
+  /**
+   * ライブラリ切替後のサイレント終了：再生報告を送らず、全セッション固有キャッシュ（items / attempts /
+   * forced / preloadedImages）をクリアし、進行中の fetchItems / poll を無効化する。
+   */
+  resetForLibrary(): void {
+    this.sessionToken += 1;
+    this.enterToken += 1;
+    this.playedMs = 0;
+    this.completed = false;
+    this.stopAll();
+    this.stopTicker();
+    this.items.clear();
+    this.attempts.clear();
+    this.forced.clear();
+    this.preloadedImages.length = 0;
+    this.queue = null;
+    this.librarySessionId = null;
+    this.index = 0;
+    this.positionMs = 0;
+    this.durationMs = null;
+    this.imageOverride = null;
+    this.playing = false;
+    this.phase = 'loading';
     this.emit();
   }
 
@@ -445,17 +486,21 @@ export class PlaybackController {
       this.begin(token);
       return;
     }
+    const sessionGen = this.sessionToken;
     this.emit();
     void this.deps
       .fetchItems(missing)
       .then((rows) => {
+        if (sessionGen !== this.sessionToken) {
+          return;
+        }
         for (const row of rows) {
           this.items.set(row.id, row);
         }
       })
       .catch((error: unknown) => console.warn('再生する項目の情報を取れませんでした', error))
       .finally(() => {
-        if (token === this.enterToken) {
+        if (token === this.enterToken && sessionGen === this.sessionToken) {
           this.begin(token);
         }
       });
@@ -513,12 +558,12 @@ export class PlaybackController {
     }
   }
 
-  /** 今のスロットを離れる：再生した時間を報告する（判定は Rust）。 */
-  private leave(): void {
+  /** 今のスロットを離れる：再生した時間を報告する（判定は Rust）。報告の完了 Promise を返す。 */
+  private leave(): Promise<void> | undefined {
     const queue = this.queue;
     const itemId = queue?.itemIds[this.index];
     if (!queue || itemId === undefined || (this.playedMs <= 0 && !this.completed)) {
-      return;
+      return undefined;
     }
     const unitId = queue.unitIds[this.index] ?? null;
     const item = this.items.get(itemId);
@@ -538,12 +583,14 @@ export class PlaybackController {
           ? null
           : Math.round(this.durationMs ?? item?.durationMs ?? 0) || null,
     };
+    const sessionId = this.librarySessionId;
+    const sessionGen = this.sessionToken;
     this.playedMs = 0;
     this.completed = false;
-    void this.deps
-      .report(report)
+    return this.deps
+      .report(report, sessionId)
       .then((recorded) => {
-        if (recorded) {
+        if (recorded && sessionGen === this.sessionToken) {
           this.recordedListeners.forEach((fn) => fn(itemId));
         }
       })

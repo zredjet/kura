@@ -66,11 +66,13 @@ export function Editor() {
         ref={stageRef}
         className={styles.stage}
         data-editor-stage=""
+        data-canvas-stage={kind === 'image' ? 'true' : undefined}
         data-rulers-visible={kind === 'image' && rulersVisible ? 'true' : undefined}
         aria-label={kind === 'audio' ? t.audio.wave : t.canvas}
         tabIndex={-1}
       >
         <ui.Stage />
+        {kind === 'image' && <div className={styles.topShade} aria-hidden="true" />}
         <TopBar ui={ui} />
         {ui.Rail && <ui.Rail />}
         {phase === 'open' && ui.Floating && <ui.Floating />}
