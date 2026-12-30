@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kura_core::ml_models::{
-    MlModelId, MlModelManager, MlModelStatus, ModelError, ModelErrorAction, ModelLastError,
+    MlModelId, MlModelManager, MlModelStatus, ModelActionKind, ModelError, ModelLastError,
     ModelManifest, ModelProgress, ModelProgressPhase, all_manifests, manifest,
 };
 use serde::{Deserialize, Serialize};
@@ -31,21 +31,21 @@ pub struct BuiltinVisionStatusDto {
     pub summary: String,
 }
 
-/// 直近失敗した操作種別（オフライン操作の失敗から再ダウンロードを起動させないために区別する）。
+/// モデル操作種別（進捗・終端イベントおよび直近エラーの分類に使用し、オフライン操作から再ダウンロードを起動させない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub enum MlModelErrorActionDto {
+pub enum MlModelActionKindDto {
     Download,
     Import,
     Delete,
 }
 
-impl From<ModelErrorAction> for MlModelErrorActionDto {
-    fn from(action: ModelErrorAction) -> Self {
+impl From<ModelActionKind> for MlModelActionKindDto {
+    fn from(action: ModelActionKind) -> Self {
         match action {
-            ModelErrorAction::Download => Self::Download,
-            ModelErrorAction::Import => Self::Import,
-            ModelErrorAction::Delete => Self::Delete,
+            ModelActionKind::Download => Self::Download,
+            ModelActionKind::Import => Self::Import,
+            ModelActionKind::Delete => Self::Delete,
         }
     }
 }
@@ -55,7 +55,7 @@ impl From<ModelErrorAction> for MlModelErrorActionDto {
 #[serde(rename_all = "camelCase")]
 pub struct MlModelErrorDto {
     pub run_id: u64,
-    pub action: MlModelErrorActionDto,
+    pub action: MlModelActionKindDto,
     pub message: String,
 }
 
@@ -208,6 +208,7 @@ impl From<ModelProgressPhase> for MlModelProgressPhaseDto {
 #[tauri_specta(event_name = "ml-model-progress")]
 pub struct MlModelProgressEvent {
     pub run_id: u64,
+    pub action: MlModelActionKindDto,
     pub model_id: String,
     pub phase: MlModelProgressPhaseDto,
     pub bytes_downloaded: u64,
@@ -220,6 +221,7 @@ impl From<ModelProgress> for MlModelProgressEvent {
     fn from(p: ModelProgress) -> Self {
         Self {
             run_id: p.run_id,
+            action: p.action.into(),
             model_id: p.model_id.id().to_string(),
             phase: p.phase.into(),
             bytes_downloaded: p.bytes_downloaded,
@@ -479,7 +481,7 @@ mod tests {
         let entry = entry_dto(&manager, manifest(MlModelId::Lama));
         assert_eq!(entry.status, MlModelStatusDto::NotInstalled);
         let last_err = entry.last_error.expect("last_error should be recorded");
-        assert_eq!(last_err.action, MlModelErrorActionDto::Import);
+        assert_eq!(last_err.action, MlModelActionKindDto::Import);
         assert!(last_err.run_id > 0);
         // models_dir が作成済みなので models_dir_exists は true
         assert!(snapshot_dto(&manager).models_dir_exists);
@@ -489,6 +491,7 @@ mod tests {
     fn progress_event_serializes_in_camel_case_with_run_id() {
         let ev = MlModelProgressEvent::from(ModelProgress {
             run_id: 42,
+            action: ModelActionKind::Download,
             model_id: MlModelId::Lama,
             phase: ModelProgressPhase::Downloading,
             bytes_downloaded: 50,
@@ -501,6 +504,7 @@ mod tests {
             val,
             serde_json::json!({
                 "runId": 42,
+                "action": "download",
                 "modelId": "coreml.lama/1",
                 "phase": "downloading",
                 "bytesDownloaded": 50,

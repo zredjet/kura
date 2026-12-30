@@ -99,10 +99,10 @@ impl InstallSource {
     }
 }
 
-/// 直近失敗した操作種別（フロントの再試行導線をオフライン遵守で分岐するために使う）。
+/// モデル操作の種別（進捗・終端イベントおよび直近エラーの分類に使用し、オフライン操作から再ダウンロードを起動させない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ModelErrorAction {
+pub enum ModelActionKind {
     Download,
     Import,
     Delete,
@@ -112,7 +112,7 @@ pub enum ModelErrorAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelLastError {
     pub run_id: u64,
-    pub action: ModelErrorAction,
+    pub action: ModelActionKind,
     pub message: String,
 }
 
@@ -183,6 +183,7 @@ pub enum ModelProgressPhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelProgress {
     pub run_id: u64,
+    pub action: ModelActionKind,
     pub model_id: MlModelId,
     pub phase: ModelProgressPhase,
     pub bytes_downloaded: u64,
@@ -759,8 +760,14 @@ impl MlModelManager {
                 run_id,
             };
             let res = self.execute_download_manifest_body(m, run_id, &cancel, &mut on_progress);
-            self.record_terminal_error(id, run_id, ModelErrorAction::Download, &res);
-            let term = build_terminal_event(id, run_id, m.total_download_bytes(), &res);
+            self.record_terminal_error(id, run_id, ModelActionKind::Download, &res);
+            let term = build_terminal_event(
+                id,
+                run_id,
+                ModelActionKind::Download,
+                m.total_download_bytes(),
+                &res,
+            );
             (res, term)
         };
         // ActiveGuard を解放してから終端イベントを通知し、受信直後の status()/reserve_download() 競合を防ぐ
@@ -816,8 +823,14 @@ impl MlModelManager {
                 run_id,
             };
             let res = self.execute_download_manifest_body(m, run_id, &cancel, &mut on_progress);
-            self.record_terminal_error(id, run_id, ModelErrorAction::Download, &res);
-            let term = build_terminal_event(id, run_id, m.total_download_bytes(), &res);
+            self.record_terminal_error(id, run_id, ModelActionKind::Download, &res);
+            let term = build_terminal_event(
+                id,
+                run_id,
+                ModelActionKind::Download,
+                m.total_download_bytes(),
+                &res,
+            );
             (res, term)
         };
         on_progress(terminal);
@@ -964,8 +977,11 @@ impl MlModelManager {
                             m,
                             &src_stage,
                             &out_stage,
-                            run_id,
-                            &cancel,
+                            RunCtx {
+                                run_id,
+                                action: ModelActionKind::Import,
+                                cancel: &cancel,
+                            },
                             &mut on_progress,
                         )?;
                         let _ = remove_path_no_follow(&src_stage);
@@ -982,8 +998,8 @@ impl MlModelManager {
                 let _ = remove_path_no_follow(&staging_root);
                 Ok(receipt)
             })();
-            self.record_terminal_error(id, run_id, ModelErrorAction::Import, &res);
-            let term = build_terminal_event(id, run_id, total_bytes, &res);
+            self.record_terminal_error(id, run_id, ModelActionKind::Import, &res);
+            let term = build_terminal_event(id, run_id, ModelActionKind::Import, total_bytes, &res);
             (res, term)
         };
         on_progress(terminal);
@@ -1074,10 +1090,11 @@ impl MlModelManager {
                     Err(e) => Err(ModelError::Io(e)),
                 }
             })();
-            self.record_terminal_error(id, run_id, ModelErrorAction::Delete, &res);
+            self.record_terminal_error(id, run_id, ModelActionKind::Delete, &res);
             let term = match &res {
                 Ok(()) => ModelProgress {
                     run_id,
+                    action: ModelActionKind::Delete,
                     model_id: id,
                     phase: ModelProgressPhase::Completed,
                     bytes_downloaded: 0,
@@ -1087,6 +1104,7 @@ impl MlModelManager {
                 },
                 Err(err) => ModelProgress {
                     run_id,
+                    action: ModelActionKind::Delete,
                     model_id: id,
                     phase: ModelProgressPhase::Failed,
                     bytes_downloaded: 0,
@@ -1149,6 +1167,7 @@ impl MlModelManager {
             );
             on_progress(ModelProgress {
                 run_id,
+                action: ModelActionKind::Download,
                 model_id: id,
                 phase: ModelProgressPhase::Downloading,
                 bytes_downloaded: completed_bytes,
@@ -1172,6 +1191,7 @@ impl MlModelManager {
                     );
                     on_progress(ModelProgress {
                         run_id,
+                        action: ModelActionKind::Download,
                         model_id: id,
                         phase: ModelProgressPhase::Downloading,
                         bytes_downloaded: current_total,
@@ -1232,6 +1252,7 @@ impl MlModelManager {
             );
             on_progress(ModelProgress {
                 run_id,
+                action: ModelActionKind::Download,
                 model_id: id,
                 phase: ModelProgressPhase::Verifying,
                 bytes_downloaded: verified_bytes,
@@ -1260,8 +1281,11 @@ impl MlModelManager {
                     m,
                     &src_stage,
                     &out_stage,
-                    run_id,
-                    cancel,
+                    RunCtx {
+                        run_id,
+                        action: ModelActionKind::Download,
+                        cancel,
+                    },
                     on_progress,
                 )?;
                 // コンパイル完了後、中間 .mlpackage ソースを即削除してディスク消費を抑える
@@ -1316,6 +1340,7 @@ impl MlModelManager {
             );
             on_progress(ModelProgress {
                 run_id,
+                action: ModelActionKind::Import,
                 model_id: m.id,
                 phase: ModelProgressPhase::Verifying,
                 bytes_downloaded: verified_bytes,
@@ -1366,8 +1391,7 @@ impl MlModelManager {
         m: &ModelManifest,
         src_stage: &Path,
         out_stage: &Path,
-        run_id: u64,
-        cancel: &AtomicBool,
+        ctx: RunCtx<'_>,
         on_progress: &mut F,
     ) -> Result<(), ModelError>
     where
@@ -1375,7 +1399,7 @@ impl MlModelManager {
     {
         let total_bytes = m.total_download_bytes();
         for (idx, bundle) in m.bundles.iter().enumerate() {
-            if cancel.load(Ordering::Acquire) {
+            if ctx.cancel.load(Ordering::Acquire) {
                 return Err(ModelError::Canceled);
             }
             let src_name = bundle.source_mlpackage.ok_or_else(|| {
@@ -1394,9 +1418,14 @@ impl MlModelManager {
             } else {
                 format!("{} をコンパイル中…", bundle.compiled_name)
             };
-            self.update_active_phase(m.id, run_id, ActivePhase::Compiling { step: step.clone() });
+            self.update_active_phase(
+                m.id,
+                ctx.run_id,
+                ActivePhase::Compiling { step: step.clone() },
+            );
             on_progress(ModelProgress {
-                run_id,
+                run_id: ctx.run_id,
+                action: ctx.action,
                 model_id: m.id,
                 phase: ModelProgressPhase::Compiling,
                 bytes_downloaded: total_bytes,
@@ -1409,7 +1438,7 @@ impl MlModelManager {
             let dst_c = safe_join_rel(out_stage, bundle.compiled_name)?;
             self.compiler.compile_mlpackage(&src_pkg, &dst_c)?;
             // コンパイル中にキャンセルが入っていれば即座に中止してステージングを破棄する（H2/M3）
-            if cancel.load(Ordering::Acquire) {
+            if ctx.cancel.load(Ordering::Acquire) {
                 return Err(ModelError::Canceled);
             }
             ensure_no_symlinks_under(&dst_c)?;
@@ -1673,7 +1702,7 @@ impl MlModelManager {
         &self,
         id: MlModelId,
         run_id: u64,
-        action: ModelErrorAction,
+        action: ModelActionKind,
         res: &Result<T, ModelError>,
     ) {
         let mut st = self.lock_state();
@@ -1695,15 +1724,24 @@ impl MlModelManager {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RunCtx<'a> {
+    run_id: u64,
+    action: ModelActionKind,
+    cancel: &'a AtomicBool,
+}
+
 fn build_terminal_event<T>(
     id: MlModelId,
     run_id: u64,
+    action: ModelActionKind,
     total_bytes: u64,
     res: &Result<T, ModelError>,
 ) -> ModelProgress {
     match res {
         Ok(_) => ModelProgress {
             run_id,
+            action,
             model_id: id,
             phase: ModelProgressPhase::Completed,
             bytes_downloaded: total_bytes,
@@ -1713,6 +1751,7 @@ fn build_terminal_event<T>(
         },
         Err(ModelError::Canceled) => ModelProgress {
             run_id,
+            action,
             model_id: id,
             phase: ModelProgressPhase::Canceled,
             bytes_downloaded: 0,
@@ -1722,6 +1761,7 @@ fn build_terminal_event<T>(
         },
         Err(err) => ModelProgress {
             run_id,
+            action,
             model_id: id,
             phase: ModelProgressPhase::Failed,
             bytes_downloaded: 0,

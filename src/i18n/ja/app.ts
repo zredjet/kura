@@ -312,6 +312,7 @@ export const jaApp = {
       imported: (name: string) => `「${name}」をローカルから読み込みました`,
       downloadCompleted: (name: string) => `「${name}」の導入が完了しました`,
       downloadCanceled: (name: string) => `「${name}」のダウンロードをキャンセルしました`,
+      importCanceled: (name: string) => `「${name}」のローカル読み込みをキャンセルしました`,
       downloadingPercent: (percent: number, done: string, total: string) =>
         `ダウンロード中 ${percent}%（${done} / ${total}）`,
       verifyingLabel: 'SHA-256 を検証中…',

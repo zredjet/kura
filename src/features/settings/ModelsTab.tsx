@@ -12,8 +12,8 @@ import {
   downloadMlModel,
   importLocalMlModel,
   listMlModels,
+  type MlModelActionKindDto,
   type MlModelEntryDto,
-  type MlModelErrorActionDto,
   type MlModelProgressEvent,
   type MlModelsSnapshotDto,
   onMlModelProgress,
@@ -26,7 +26,7 @@ const ts = ja.settings;
 const tm = ja.settings.models;
 
 type BusyAction = 'starting' | 'canceling' | 'importing' | 'deleting';
-type UiErrorAction = MlModelErrorActionDto | 'cancel';
+type UiErrorAction = MlModelActionKindDto | 'cancel';
 type UiError = {
   action: UiErrorAction;
   message: string;
@@ -135,10 +135,14 @@ export function ModelsTab() {
         let changed = false;
         const copy = { ...prev };
         for (const m of next.models) {
+          const cur = copy[m.id];
+          const term = terminalRunIdRef.current[m.id] ?? 0;
           if (m.lastError) {
-            const cur = copy[m.id];
-            const term = terminalRunIdRef.current[m.id] ?? 0;
-            if ((!cur || (cur.runId ?? 0) < m.lastError.runId) && m.lastError.runId >= term) {
+            const shouldAdopt =
+              !cur ||
+              (cur.runId ?? 0) < m.lastError.runId ||
+              (cur.runId === m.lastError.runId && cur.action !== m.lastError.action);
+            if (shouldAdopt && m.lastError.runId >= term) {
               copy[m.id] = {
                 action: m.lastError.action,
                 message: m.lastError.message,
@@ -146,6 +150,10 @@ export function ModelsTab() {
               };
               changed = true;
             }
+          } else if (cur && cur.runId !== undefined) {
+            // バックエンド側で直近エラーが解消済み（lastError === null）なら古い runId 紐づきエラーを消す
+            delete copy[m.id];
+            changed = true;
           }
         }
         return changed ? copy : prev;
@@ -233,16 +241,26 @@ export function ModelsTab() {
           return copy;
         });
         if (!localAction) {
-          notify(tm.downloadCompleted(name));
+          if (ev.action === 'download') {
+            notify(tm.downloadCompleted(name));
+          } else if (ev.action === 'import') {
+            notify(tm.imported(name));
+          } else if (ev.action === 'delete') {
+            notify(tm.deleted(name));
+          }
         }
       } else if (ev.phase === 'canceled') {
-        notify(tm.downloadCanceled(name));
+        if (ev.action === 'import') {
+          notify(tm.importCanceled(name));
+        } else if (ev.action === 'download') {
+          notify(tm.downloadCanceled(name));
+        }
       } else if (ev.phase === 'failed') {
         const msg = ev.message ?? ja.common.failed(name);
         setErrorsById((prev) => ({
           ...prev,
           [ev.modelId]: {
-            action: localAction ?? 'download',
+            action: ev.action,
             message: msg,
             runId: ev.runId,
           },
@@ -324,6 +342,7 @@ export function ModelsTab() {
           ...prev,
           [model.id]: {
             runId,
+            action: 'download',
             modelId: model.id,
             phase: 'downloading',
             bytesDownloaded: 0,
@@ -426,10 +445,17 @@ export function ModelsTab() {
         if (!mountedRef.current) {
           return;
         }
-        setErrorsById((prev) => ({
-          ...prev,
-          [model.id]: { action: 'import', message: errorMessage(error) },
-        }));
+        const msg = errorMessage(error);
+        setErrorsById((prev) => {
+          const cur = prev[model.id];
+          if (cur && cur.action === 'import' && cur.runId !== undefined) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [model.id]: { action: 'import', message: msg },
+          };
+        });
       } finally {
         delete localAwaitActionRef.current[model.id];
         if (mountedRef.current) {
@@ -470,10 +496,17 @@ export function ModelsTab() {
         if (!mountedRef.current) {
           return;
         }
-        setErrorsById((prev) => ({
-          ...prev,
-          [model.id]: { action: 'delete', message: errorMessage(error) },
-        }));
+        const msg = errorMessage(error);
+        setErrorsById((prev) => {
+          const cur = prev[model.id];
+          if (cur && cur.action === 'delete' && cur.runId !== undefined) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [model.id]: { action: 'delete', message: msg },
+          };
+        });
       } finally {
         delete localAwaitActionRef.current[model.id];
         if (mountedRef.current) {

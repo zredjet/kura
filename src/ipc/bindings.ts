@@ -4289,6 +4289,9 @@ export type MlInputSlot_Serialize = {
 	decode: DecodeOptions_Serialize,
 };
 
+/**  モデル操作種別（進捗・終端イベントおよび直近エラーの分類に使用し、オフライン操作から再ダウンロードを起動させない）。 */
+export type MlModelActionKindDto = "download" | "import" | "delete";
+
 /**  1 つの Core ML モデルのメタデータと現在状態。 */
 export type MlModelEntryDto = {
 	id: string,
@@ -4304,19 +4307,17 @@ export type MlModelEntryDto = {
 	lastError: MlModelErrorDto | null,
 };
 
-/**  直近失敗した操作種別（オフライン操作の失敗から再ダウンロードを起動させないために区別する）。 */
-export type MlModelErrorActionDto = "download" | "import" | "delete";
-
 /**  直近失敗の記録（タブ再オープン時も取りこぼさず復元する）。 */
 export type MlModelErrorDto = {
 	runId: number,
-	action: MlModelErrorActionDto,
+	action: MlModelActionKindDto,
 	message: string,
 };
 
 /**  Core ML モデルのダウンロード／ローカル読込／削除の進捗・終端イベント（イベント名 `ml-model-progress`）。 */
 export type MlModelProgressEvent = {
 	runId: number,
+	action: MlModelActionKindDto,
 	modelId: string,
 	phase: MlModelProgressPhaseDto,
 	bytesDownloaded: number,

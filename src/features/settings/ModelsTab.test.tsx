@@ -15,10 +15,12 @@ import {
   onMlModelProgress,
 } from '../../ipc/mlModels';
 import { ModelsTab } from './ModelsTab';
+import { notify } from '../../stores/noticeStore';
 
 vi.mock('@tauri-apps/api/path', () => ({ homeDir: async () => '/Users/me' }));
 vi.mock('../../ipc/library', () => ({ revealPath: vi.fn(async () => null) }));
 vi.mock('../../ipc/dialogs', () => ({ pickModelFolder: vi.fn(async () => null) }));
+vi.mock('../../stores/noticeStore', () => ({ notify: vi.fn() }));
 vi.mock('../../components/Overlay/overlayStore', () => ({
   askConfirm: vi.fn(async () => true),
 }));
@@ -155,6 +157,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 10,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'downloading',
         bytesDownloaded: 50_000_000,
@@ -169,6 +172,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 10,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'verifying',
         bytesDownloaded: 100_000_000,
@@ -183,6 +187,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 10,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'compiling',
         bytesDownloaded: 100_000_000,
@@ -209,6 +214,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 10,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'completed',
         bytesDownloaded: 100_000_000,
@@ -230,6 +236,18 @@ describe('ModelsTab', () => {
         }),
     );
 
+    const failedSnap = sampleSnapshot();
+    const failedLama = failedSnap.models[0];
+    if (!failedLama) throw new Error('missing sample lama entry');
+    failedLama.lastError = {
+      runId: 25,
+      action: 'download',
+      message: 'ネットワーク到達不能',
+    };
+    vi.mocked(listMlModels)
+      .mockResolvedValueOnce(sampleSnapshot())
+      .mockResolvedValueOnce(failedSnap);
+
     render(<ModelsTab />);
     const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
     fireEvent.click(within(lamaCard).getByRole('button', { name: tm.download }));
@@ -239,6 +257,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 25,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'failed',
         bytesDownloaded: 0,
@@ -265,6 +284,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 20,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'completed',
         bytesDownloaded: 100,
@@ -278,6 +298,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 19,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'downloading',
         bytesDownloaded: 10,
@@ -309,6 +330,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 21,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'completed',
         bytesDownloaded: 100,
@@ -320,6 +342,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 22,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'completed',
         bytesDownloaded: 100,
@@ -416,6 +439,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 50,
+        action: 'import',
         modelId: 'coreml.lama/1',
         phase: 'completed',
         bytesDownloaded: 100,
@@ -427,6 +451,76 @@ describe('ModelsTab', () => {
 
     await waitFor(() => expect(within(lamaCard2).getByText(tm.statusReady)).toBeInTheDocument());
     expect(within(lamaCard2).getByText(tm.sourceLocal)).toBeInTheDocument();
+    expect(notify).toHaveBeenCalledWith(tm.imported('LaMa 修復'));
+  });
+
+  it('ローカル読込進行中のアンマウント→再マウント後に failed イベント＋lastError を受けても再ダウンロードを出さずローカル再読込を表示し、delete 完了でダウンロード完了文言を出さない', async () => {
+    const compilingSnap = sampleSnapshot();
+    const lamaCompiling = compilingSnap.models[0];
+    if (!lamaCompiling) throw new Error('missing lama');
+    lamaCompiling.status = { state: 'compiling', runId: 60, step: 'ローカルモデルを検証中…' };
+
+    vi.mocked(listMlModels).mockResolvedValueOnce(compilingSnap);
+    const { unmount } = render(<ModelsTab />);
+    await screen.findByRole('article', { name: 'LaMa 修復' });
+    unmount();
+
+    // 再マウント後、ローカル読込失敗の failed イベント＋reload の lastError(action: 'import') を受信
+    const failedSnap = sampleSnapshot();
+    const lamaFailed = failedSnap.models[0];
+    if (!lamaFailed) throw new Error('missing lama');
+    lamaFailed.lastError = {
+      runId: 60,
+      action: 'import',
+      message: 'ローカルファイルの SHA-256 が一致しません',
+    };
+    vi.mocked(listMlModels).mockResolvedValueOnce(compilingSnap).mockResolvedValueOnce(failedSnap);
+
+    render(<ModelsTab />);
+    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
+
+    act(() => {
+      emitProgress?.({
+        runId: 60,
+        action: 'import',
+        modelId: 'coreml.lama/1',
+        phase: 'failed',
+        bytesDownloaded: 0,
+        totalBytes: 100,
+        currentFile: null,
+        message: 'ローカルファイルの SHA-256 が一致しません',
+      });
+    });
+
+    const alert = await within(lamaCard).findByRole('alert');
+    expect(alert).toHaveTextContent('ローカルファイルの SHA-256 が一致しません');
+    // オフライン操作失敗から「再ダウンロード」は一瞬たりとも表示されないこと
+    expect(within(alert).queryByRole('button', { name: tm.retryDownload })).not.toBeInTheDocument();
+    const retryImport = within(alert).getByRole('button', { name: tm.retryImport });
+    vi.mocked(pickModelFolder).mockResolvedValueOnce(null);
+    fireEvent.click(retryImport);
+    await waitFor(() => expect(pickModelFolder).toHaveBeenCalledTimes(1));
+    expect(downloadMlModel).not.toHaveBeenCalled();
+
+    // バックエンドの delete 完了イベントで「導入が完了しました」ではなく「削除しました」を通知し、
+    // reload() で lastError === null になれば古いエラー表示も消える
+    vi.mocked(notify).mockClear();
+    vi.mocked(listMlModels).mockResolvedValueOnce(sampleSnapshot());
+    act(() => {
+      emitProgress?.({
+        runId: 61,
+        action: 'delete',
+        modelId: 'coreml.sam2/1',
+        phase: 'completed',
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        currentFile: null,
+        message: null,
+      });
+    });
+    expect(notify).toHaveBeenCalledWith(tm.deleted('SAM 2.1 クリック選択'));
+    expect(notify).not.toHaveBeenCalledWith(tm.downloadCompleted('SAM 2.1 クリック選択'));
+    await waitFor(() => expect(within(lamaCard).queryByRole('alert')).not.toBeInTheDocument());
   });
 
   it('二重クリックでもフォルダピッカーおよびダウンロード開始は 1 回のみ呼ばれる', async () => {
@@ -478,6 +572,7 @@ describe('ModelsTab', () => {
     act(() => {
       emitProgress?.({
         runId: 10,
+        action: 'download',
         modelId: 'coreml.lama/1',
         phase: 'canceled',
         bytesDownloaded: 0,

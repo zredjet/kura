@@ -7,8 +7,8 @@ import {
   type BuiltinVisionStatusDto,
   commands,
   events,
+  type MlModelActionKindDto,
   type MlModelEntryDto,
-  type MlModelErrorActionDto,
   type MlModelErrorDto,
   type MlModelProgressEvent,
   type MlModelProgressPhaseDto,
@@ -19,8 +19,8 @@ import { unwrap } from './result';
 
 export type {
   BuiltinVisionStatusDto,
+  MlModelActionKindDto,
   MlModelEntryDto,
-  MlModelErrorActionDto,
   MlModelErrorDto,
   MlModelProgressEvent,
   MlModelProgressPhaseDto,
