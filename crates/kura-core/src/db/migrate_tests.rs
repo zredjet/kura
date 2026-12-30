@@ -2668,3 +2668,119 @@ fn project_sync_links_0020_adds_table_indexes_and_keeps_everything_else() {
     );
     assert!(violations(&conn).unwrap().is_empty());
 }
+
+const V21: usize = 21;
+
+/// 0021：知覚ハッシュ表 `blob_phashes`・却下ペア表 `near_dup_dismissed`・`jobs_kind` の `'phash'` 拡張（M30・ADR-285）。
+#[test]
+fn perceptual_hashes_0021_adds_tables_and_widens_jobs_kind() {
+    let mut conn = filled_v6();
+    migrate_until(&mut conn, V21 - 1).unwrap();
+    crate::db::testing::fill_v14(&conn);
+    assert_eq!(MIGRATIONS[V21 - 1].name, "0021_perceptual_hashes");
+    assert_eq!(MIGRATIONS[V21 - 1].kind, Kind::Plain);
+    let err = |conn: &Connection, kind: &str| {
+        conn.execute(
+            "INSERT INTO jobs (kind, state, input_json, created_at) VALUES (?1, 'queued', '{}', 1)",
+            [kind],
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert!(err(&conn, "phash").contains("jobs_kind"), "当てる前は断る");
+
+    let only = columns(&conn);
+    let before = snapshot_cols(&conn, &only);
+    migrate_until(&mut conn, V21).unwrap();
+    let after = snapshot_cols(&conn, &only);
+    for (key, value) in &before {
+        assert_eq!(after.get(key), Some(value), "{key} が変わった");
+    }
+    let added: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    assert_eq!(
+        added,
+        vec![
+            "index idx_near_dup_dismissed_b",
+            "index sqlite_autoindex_near_dup_dismissed_1",
+            "table blob_phashes",
+            "table near_dup_dismissed",
+        ]
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+
+    // 13 種すべての jobs_kind を受け付け、未知の値は jobs_kind CHECK で拒否する
+    for kind in [
+        "import",
+        "thumbnail",
+        "proxy",
+        "download",
+        "capture",
+        "export",
+        "analyze",
+        "edit",
+        "gc",
+        "batch",
+        "project",
+        "retire",
+        "phash",
+    ] {
+        conn.execute(
+            "INSERT INTO jobs (kind, state, input_json, created_at) VALUES (?1, 'queued', '{}', 1)",
+            [kind],
+        )
+        .unwrap();
+    }
+    assert!(err(&conn, "unknown").contains("jobs_kind"));
+
+    // blobs(id) ON DELETE CASCADE と near_dup_dismissed_order CHECK (blob_a < blob_b)
+    // 既存の items/media_facts から参照されない専用 blob を 2 件挿入して検証する
+    let ha = vec![0xAAu8; 32];
+    let hb = vec![0xBBu8; 32];
+    conn.execute(
+        "INSERT INTO blobs (hash, ext, size_bytes, created_at) VALUES (?1, 'png', 10, 1)",
+        [&ha],
+    )
+    .unwrap();
+    let ba = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO blobs (hash, ext, size_bytes, created_at) VALUES (?1, 'png', 10, 1)",
+        [&hb],
+    )
+    .unwrap();
+    let bb = conn.last_insert_rowid();
+    assert!(ba < bb);
+    conn.execute(
+        "INSERT INTO blob_phashes (blob_id, algo_ver, thumb_gen, dhash64, phash64, alpha_hash64, luma_var, flags, computed_at)
+         VALUES (?1, 1, 'rev0:png:1:1', 1, 2, 3, 0.1, 0, 1)",
+        [ba],
+    )
+    .unwrap();
+    // 逆順は CHECK 制約で拒否
+    assert!(
+        conn.execute(
+            "INSERT INTO near_dup_dismissed (blob_a, blob_b, dismissed_at) VALUES (?1, ?2, 1)",
+            [bb, ba],
+        )
+        .is_err()
+    );
+    conn.execute(
+        "INSERT INTO near_dup_dismissed (blob_a, blob_b, dismissed_at) VALUES (?1, ?2, 1)",
+        [ba, bb],
+    )
+    .unwrap();
+    // 親 blob 削除で両方とも CASCADE される
+    conn.execute("DELETE FROM blobs WHERE id = ?1", [ba])
+        .unwrap();
+    assert_eq!(
+        one::<i64>(
+            &conn,
+            &format!("SELECT count(*) FROM blob_phashes WHERE blob_id = {ba}")
+        ),
+        0
+    );
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM near_dup_dismissed"),
+        0
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+}

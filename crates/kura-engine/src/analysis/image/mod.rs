@@ -19,6 +19,7 @@ pub mod alpha;
 pub mod colors;
 pub mod histogram;
 pub mod opaque_bounds;
+pub mod perceptual;
 pub mod pixel_scale;
 pub mod sprite_grid;
 

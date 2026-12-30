@@ -17,6 +17,7 @@ pub mod import;
 pub mod items;
 pub mod jobs;
 pub mod library;
+pub mod near_dup;
 pub mod player;
 pub mod playlists;
 pub mod projects;

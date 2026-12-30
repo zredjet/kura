@@ -16,6 +16,7 @@ import { formatCount } from '../../lib/format';
 import { selectActiveCount, useDownloadsStore } from '../../stores/downloadsStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
 import { useViewStore } from '../../stores/viewStore';
+import { useNearDupStore } from '../nearDup/nearDupStore';
 import { useTriageStore } from '../triage/triageStore';
 import { FolderTree } from './FolderTree';
 import { LibrarySwitcher } from './LibrarySwitcher';
@@ -168,6 +169,20 @@ export function Sidebar() {
                         <UnsortedIcon size={16} strokeWidth={1.8} />
                       </span>
                       <span className={styles.rowLabel}>{ja.triage.sidebarEntry}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.row}
+                      {...{ [ROW_ATTR]: '', [ACTION_ATTR]: 'true' }}
+                      onClick={(e) => {
+                        e.currentTarget.focus();
+                        void useNearDupStore.getState().openNearDup();
+                      }}
+                    >
+                      <span className={styles.rowIcon}>
+                        <AllItemsIcon size={16} strokeWidth={1.8} />
+                      </span>
+                      <span className={styles.rowLabel}>{ja.nearDup.sidebarEntry}</span>
                     </button>
                   </>
                 )}

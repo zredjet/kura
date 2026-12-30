@@ -101,6 +101,7 @@ Kura Library.kuralib/
 | `0018_fixed_inputs` | 固定の素材（`InputRole::Fixed`）の参照保護（M20 段 7。docs/editing.md §20.7、ADR-260）：版の入力 `item_version_inputs` に台帳 `blobs(id)` への外部キー `blob_id` と索引 `idx_item_version_inputs_blob` を足し（既存行はすべて `primary` のため NULL のまま、表の書き換えなし）、未保存の下書き `edit_draft_blobs`（`item_id` は `edit_drafts(item_id)` へ CASCADE、`blob_id` は ON DELETE なし）と保存ジョブ `edit_job_blobs`（`job_id` は外部キーなし、`blob_id` は ON DELETE なし）および各 `blob_id` 索引を足す。3 表すべてを `library::ledger::REFERRERS` へ登録。Plain（合成 10 万件 `--history` で **0.42〜0.43 ms**。照合の差 0。`bench migrate --runs 3`、2026-12-20） |
 | `0019_ml_assets` | 機械学習で生成した固定素材の由来台帳 `edit_ml_assets` と構造指紋子表 `edit_ml_asset_keys`（M26 段 2。docs/editing.md §26.3、ADR-272）：`edit_ml_assets` は `blob_id`（`blobs(id)` への ON DELETE なし外部キー、`library::ledger::REFERRERS` 7 表目へ登録。異入力から同一マスク PNG が生成された場合に衝突しないよう `blob_id` は非一意）・`generator`・`params_json`・`input_digest`（32B）・`os_version`・`compute_device`・`created_at` と `UNIQUE(input_digest, generator, params_json)`・`idx_edit_ml_assets_blob` を持ち、同一 `input_digest` へ複数の構造指紋 `input_key`（別文書・別レイヤー）がキャッシュヒットしても互いに `stale` 化しないよう `edit_ml_asset_keys(asset_id REFERENCES edit_ml_assets(id) ON DELETE CASCADE, input_key BLOB(32), PRIMARY KEY(asset_id, input_key)) WITHOUT ROWID` と `idx_edit_ml_asset_keys_key(input_key, asset_id)` へ 1 対多分離する。新しい表だけなので Plain（表の書き換えなし。合成 10 万件 `--history` で **0.18〜0.20 ms**。照合の差 0・FK 違反 0・`fts`/`quick_check` ok。`bench migrate --runs 3`、2026-12-25） |
 | `0020_project_sync_links` | プロジェクト同期所有権の永続リンク `project_sync_links`（M31a。§4「プロジェクトと使った記録（M15）」、ADR-284）：照らし直しで消える `project_files` やハッシュ一致のみとは分離し、Kura が書き出したファイル（`ownership = 'export'`）と利用者が明示採用したファイル（`ownership = 'adopted'`）を `(project_id, rel_path)` 一意で永続管理する。`expected_dest_hash`・`dest_ext`・`convert_settings_json`・`source_hash_at_sync`・`missing_since`（消失墓石。再出現で NULL 復帰）を持ち、`projects(id)` と `items(id)` へ `ON DELETE CASCADE`（`blobs` は直接参照しないため `ledger::REFERRERS` は 7 系統のまま）、索引は `idx_project_sync_links_project`・`idx_project_sync_links_item`。新しい表と索引だけなので Plain |
+| `0021_perceptual_hashes` | 知覚ハッシュ類似画像検出 `blob_phashes`・`near_dup_dismissed` と `jobs_kind` CHECK 拡張（M30。ADR-285）：`blob_phashes`（`algo_ver`・`thumb_gen`・`dhash64`・`phash64`・`alpha_hash64`・`luma_var`・`flags`・`computed_at`）と `near_dup_dismissed`（`CHECK (blob_a < blob_b)`、`idx_near_dup_dismissed_b`）はいずれも `blobs(id) ON DELETE CASCADE` のため `ledger::REFERRERS` は 7 系統のまま。`jobs_kind` 名前付き CHECK 制約に `'phash'` を追加し 13 種に拡張（表作り直しなし、Plain） |
 
 ```sql
 -- ===== 実ファイルの台帳（0007。files/ab/cd/<hash>.<ext> 1 つに 1 行）=====
@@ -872,6 +873,28 @@ CREATE TABLE project_sync_links (
 CREATE INDEX idx_project_sync_links_project ON project_sync_links(project_id);
 CREATE INDEX idx_project_sync_links_item ON project_sync_links(item_id);
 
+-- ===== 知覚ハッシュ・却下ペア（0021。M30。ADR-285）=====
+CREATE TABLE blob_phashes (
+  blob_id      INTEGER PRIMARY KEY REFERENCES blobs(id) ON DELETE CASCADE,
+  algo_ver     INTEGER NOT NULL,
+  thumb_gen    TEXT    NOT NULL,
+  dhash64      INTEGER NOT NULL,
+  phash64      INTEGER NOT NULL,
+  alpha_hash64 INTEGER NOT NULL,
+  luma_var     REAL    NOT NULL,
+  flags        INTEGER NOT NULL,
+  computed_at  INTEGER NOT NULL
+);
+
+CREATE TABLE near_dup_dismissed (
+  blob_a       INTEGER NOT NULL REFERENCES blobs(id) ON DELETE CASCADE,
+  blob_b       INTEGER NOT NULL REFERENCES blobs(id) ON DELETE CASCADE,
+  dismissed_at INTEGER NOT NULL,
+  PRIMARY KEY (blob_a, blob_b),
+  CONSTRAINT near_dup_dismissed_order CHECK (blob_a < blob_b)
+);
+CREATE INDEX idx_near_dup_dismissed_b ON near_dup_dismissed(blob_b);
+
 -- ===== 全文検索（外部コンテンツ FTS5、trigram）=====
 CREATE VIRTUAL TABLE items_fts USING fts5(
   title, original_name, note, source_url,
@@ -1433,6 +1456,7 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
 - **書き出したファイル** `export_files`（0016。段 3 の検証の直し・利用者の決定）：書き出しが新しく置いた・置き換えたファイルを、正規化した絶対パスを鍵に `INSERT … ON CONFLICT(path) DO UPDATE` で記録する（大文字小文字を直したら古いパスの行を消す）。書き出し先に同じ名前のファイルがあれば、実際の名前（大文字小文字を問わず探す）の行を主キーで引き、記録が同じアイテムで、この回のジョブでなく、大きさ・更新時刻・中身が記録と同じときだけ置き換える（取り込み元のファイル・利用者が直したファイル・ほかのアイテムとして書いたファイルは置き換えない）。ユニットのフォルダは、同じ名前のフォルダの中（`path > 'フォルダ/' AND path < 'フォルダ0'`。主キーの範囲）にそのユニットのアイテムの記録があれば使い直す。消えたファイルの記録は残る（同じ名前の新しいファイルは中身が記録と違うので置き換えない）。
 - **持ち出しの既定** `projects.settings`（段 3）：`project::settings` が `export::ExportPreset::from_json` で読む（`'{}'`・読めないものはエンジンの既定：godot は snake_case、unity は PascalCase、folder はそのまま。形式は「変えない（書けない形式は変える）」、JSON は添えない）。`set_settings` は名前のテンプレートと形式を確かめてから書く。
 - **プロジェクト同期所有権リンク** `project_sync_links`（0020。M31a。ADR-284）：`ExportHandler` が登録済みプロジェクト配下（`project::within` の `(dev, ino)` 照合）へ新規作成・置換したファイル、または `export_files` の `item_id`・`hash`・サイズ・mtime が完全一致する既存 Kura 書き出しのみ `ownership = 'export'` で自動 upsert する（未管理の既存ファイルとハッシュが偶然一致しても所有権を奪わず、実書込なしの `same` 分岐では既存の `'adopted'` を `'export'` へ上書きしない。`(id, root, created_at)` 一致も検証）。読み取り専用の `project_sync_status` は `WHERE project_id = ?1`（`idx_project_sync_links_project` / `sqlite_autoindex_project_sync_links_1`）と `project_files`（主キー `(project_id, path)`）を引き、DB ロック外で各セグメントの `symlink_metadata` ＋ `O_NOFOLLOW | O_NONBLOCK` ＋ `fstat (dev, ino)` 照合により実ファイルをハッシュして `UpToDate` / `OutdatedCopy` / `OutdatedConvert` / `ExternalConflict`（`source_changed` 併記）/ `MissingOnDisk`（`missing_since` 墓石を 6 条件 CAS＋ルート存在再確認で保持・再出現で NULL クリア。行は削除しない）/ `Unreadable` と未管理一致 `UnownedMatch` へ分類する。利用者の明示採用 `adopt_sync_link`（DB のみ、insert-only `ownership = 'adopted'`、ディスク内容の `current`/`original`/`version`/`output` 由来検証［`idx_item_versions_output` / `item_outputs` 主キー利用］＋由来別 `source_hash_at_sync` 設定・既存所有行は `Conflict`）・解除 `unlink_sync_link`（DB のみ）も `sqlite_autoindex_project_sync_links_1` を使い、M30 重複整理警告向け `linked_project_counts` は `idx_project_sync_links_item` で `COUNT(DISTINCT project_id)` を引く（全クエリが索引検索、テーブルスキャンなし）。
+- **知覚ハッシュ類似画像検出** `blob_phashes`・`near_dup_dismissed`（0021。M30。ADR-285）：`JobKind::Phash` は正規 `_s` サムネイル（`thumbs/ab/<hash>_s.{png,jpg}`）のみを入力に `CodecSet::pinned()` でデコードし、`thumb_gen`（`rev{max_thumb_rev}:{ext}:{len}:{mtime_ns}`）と `algo_ver` で世代管理する。両表とも `blobs(id) ON DELETE CASCADE` のため `ledger::REFERRERS` には加えず、孤立 blob 解放時に自動整理される。`near_dup_keep_best_trash_rest` は単一トランザクションで非ゴミ箱検証・タグ／フォルダ非破壊マージ（`INSERT OR IGNORE`）・異なる非空 `item_credits` 競合時の明示選択強制（未選択またはグループ外は `Conflict`）・M31a `linked_project_counts` 集計・ソフトゴミ箱移動を行う。
 
 ### 退役する読み手の移し替え（M16 段 5。`crates/kura-core/src/edit/retire.rs`・`edit/save/retire.rs`。docs/editing.md §9.4、ADR-222）
 

@@ -5,6 +5,7 @@ use kura_core::unit::{self, UnitKind, UnitPatch};
 use tauri::State;
 
 use super::blocking;
+use super::items::session_for;
 use crate::dto::{
     UnitDetailDto, UnitFolderDto, UnitKindDto, UnitPatchDto, UnitRefDto, UnitSummaryDto,
 };
@@ -81,8 +82,9 @@ pub async fn unit_create_set(
     state: State<'_, AppState>,
     name: String,
     item_ids: Vec<i64>,
+    session_id: Option<u64>,
 ) -> Result<i64, AppError> {
-    let session = state.session()?;
+    let session = session_for(&state, session_id)?;
     blocking(move || {
         let now = now_ms();
         Ok(session

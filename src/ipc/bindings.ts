@@ -403,7 +403,7 @@ export const commands = {
 	/**  ユニットを選ぶ一覧（名前に `filter` を含むもの、更新の新しい順）。 */
 	unitsList: (filter: string, kind: "set" | "folder" | null, limit: number) => typedError<UnitRefDto[], AppError>(__TAURI_INVOKE("units_list", { filter, kind, limit })),
 	/**  選んだアイテムを set ユニットにまとめる（渡した順が並び順）。作ったユニットの ID を返す。 */
-	unitCreateSet: (name: string, itemIds: number[]) => typedError<number, AppError>(__TAURI_INVOKE("unit_create_set", { name, itemIds })),
+	unitCreateSet: (name: string, itemIds: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("unit_create_set", { name, itemIds, sessionId })),
 	/**  フォルダを参照する folder ユニットを作る。作ったユニットの ID を返す。 */
 	unitCreateFolder: (name: string, folders: UnitFolderDto[]) => typedError<number, AppError>(__TAURI_INVOKE("unit_create_folder", { name, folders })),
 	/**  ユニットの設定を変える。 */
@@ -553,6 +553,16 @@ export const commands = {
 	projectUnusedScan: (projectId: number, sessionId: number | null, scanToken: number | null) => typedError<ProjectUnusedReportDto, AppError>(__TAURI_INVOKE("project_unused_scan", { projectId, sessionId, scanToken })),
 	/**  実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（`session_id` ＋任意 `scan_token` でスコープ隔離。M31a）。 */
 	projectUnusedCancel: (sessionId: number | null, scanToken: number | null) => typedError<null, AppError>(__TAURI_INVOKE("project_unused_cancel", { sessionId, scanToken })),
+	/**  類似解析バックフィルの状況を返す。 */
+	nearDupStatus: (sessionId: number | null) => typedError<NearDupStatusDto, AppError>(__TAURI_INVOKE("near_dup_status", { sessionId })),
+	/**  知覚ハッシュ計算のバックフィルジョブを積む（すでに待機中・実行中なら false）。 */
+	nearDupStartBackfill: (sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("near_dup_start_backfill", { sessionId })),
+	/**  類似画像および完全一致グループを検索して返す。 */
+	nearDupGroups: (threshold: number, includeLowVar: boolean, limit: number, sessionId: number | null) => typedError<NearDupGroupsDto, AppError>(__TAURI_INVOKE("near_dup_groups", { threshold, includeLowVar, limit, sessionId })),
+	/**  グループ内の全 blob ペアを「類似ではない」として記録する。 */
+	nearDupDismiss: (blobIds: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("near_dup_dismiss", { blobIds, sessionId })),
+	/**  1 件を残して残りをゴミ箱へ移し、タグ・フォルダを非破壊マージし、明示選択クレジットを適用する。 */
+	nearDupKeepBestTrashRest: (keepItemId: number, trashItemIds: number[], creditSourceItemId: number | null, sessionId: number | null) => typedError<NearDupCleanupResultDto, AppError>(__TAURI_INVOKE("near_dup_keep_best_trash_rest", { keepItemId, trashItemIds, creditSourceItemId, sessionId })),
 	/**  レシピの一覧（並びの順）。 */
 	recipesList: () => typedError<RecipeSummaryDto[], AppError>(__TAURI_INVOKE("recipes_list")),
 	/**  1 件のレシピ。 */
@@ -3863,7 +3873,9 @@ export type JobKindDto = "import" | "thumbnail" | "proxy" | "download" | "captur
 /**  プロジェクトの照らし直し（M15 段 2）。 */
 "project" | 
 /**  退役する読み手の記録をアンカーへ移す（M16 段 5）。 */
-"retire";
+"retire" | 
+/**  知覚ハッシュ計算のバックフィル（M30）。 */
+"phash";
 
 /**  ジョブの進捗（イベント `job://progress`）。 */
 export type JobProgress = {
@@ -4236,6 +4248,73 @@ export type NameRuleDto = {
 
 /**  名前の書き方。 */
 export type NameStyleDto = "keep" | "snake" | "kebab" | "pascal" | "camel";
+
+/**  「最良を残してゴミ箱へ」の結果。 */
+export type NearDupCleanupResultDto = {
+	keptItemId: number,
+	trashedIds: number[],
+	mergedTags: number,
+	mergedFolders: number,
+	projectLinkedTrashedCount: number,
+};
+
+/**  類似整理 UI 向けのクレジット要約。 */
+export type NearDupCreditDto = {
+	licenseId: number | null,
+	licenseName: string | null,
+	author: string | null,
+	work: string | null,
+	url: string | null,
+	credit: string | null,
+};
+
+/**  類似／完全一致グループ。 */
+export type NearDupGroupDto = {
+	groupKey: string,
+	items: NearDupItemDto[],
+	blobIds: number[],
+	distance: number,
+	exactDuplicate: boolean,
+	suggestedBest: number,
+	hasCreditConflict: boolean,
+};
+
+/**  類似グループ検索結果。 */
+export type NearDupGroupsDto = {
+	threshold: number,
+	includeLowVar: boolean,
+	totalGroups: number,
+	truncated: boolean,
+	groups: NearDupGroupDto[],
+};
+
+/**  類似グループ内の 1 アイテム。 */
+export type NearDupItemDto = {
+	itemId: number,
+	blobId: number,
+	hash: string,
+	title: string,
+	originalName: string,
+	ext: string,
+	width: number | null,
+	height: number | null,
+	sizeBytes: number | null,
+	rating: number,
+	thumbRev: number,
+	importedAt: number | null,
+	unitId: number | null,
+	projectLinkCount: number,
+	credit: NearDupCreditDto | null,
+};
+
+/**  類似解析バックフィルの状況。 */
+export type NearDupStatusDto = {
+	totalEligible: number,
+	hashedCount: number,
+	staleCount: number,
+	pendingCount: number,
+	jobRunning: boolean,
+};
 
 /**  操作 1 つ。 */
 export type Node = Node_Serialize | Node_Deserialize;

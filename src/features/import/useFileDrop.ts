@@ -27,7 +27,10 @@ export type DropPayload =
 
 /** ドラッグ＆ドロップ・⌘O 取り込みを遮断すべきオーバーレイが開いているか。 */
 function isImportBlocked(): boolean {
-  return typeof document !== 'undefined' && document.querySelector('[data-font-compare]') !== null;
+  return (
+    typeof document !== 'undefined' &&
+    document.querySelector('[data-font-compare], [data-near-dup]') !== null
+  );
 }
 
 /** ドラッグ＆ドロップのイベントを取り込みの状態に反映する。シート・フォント比較を開いている間と、Kura から出したドラッグは受け付けない。 */

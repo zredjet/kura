@@ -2,11 +2,11 @@ import { useEffect } from 'react';
 
 import { useViewStore } from '../../stores/viewStore';
 
-/** シート・メニュー・シアター・画像エディタ・トリアージ・フォント比較が開いているか（そのあいだは画面を替えない）。 */
+/** シート・メニュー・シアター・画像エディタ・トリアージ・フォント比較・類似整理が開いているか（そのあいだは画面を替えない）。 */
 function isBlocked(): boolean {
   return (
     document.querySelector(
-      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare]',
+      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare], [data-near-dup]',
     ) !== null
   );
 }

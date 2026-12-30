@@ -43,11 +43,13 @@ pub enum JobKind {
     Project,
     /// 退役する読み手の記録をアンカーへ移す（M16 段 5。`edit::retire`。1 本ずつ。GC と同じ相手と GC に譲る）。
     Retire,
+    /// 知覚ハッシュのバックフィル（M30。`near_dup::job`。1 本ずつ。取り込み・サムネイル・編集・解析等に譲る）。
+    Phash,
 }
 
 impl JobKind {
     /// すべての種類（テストと一覧用）。
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Import,
         Self::Thumbnail,
         Self::Proxy,
@@ -60,6 +62,7 @@ impl JobKind {
         Self::Batch,
         Self::Project,
         Self::Retire,
+        Self::Phash,
     ];
 
     /// DB に保存する名前。
@@ -77,6 +80,7 @@ impl JobKind {
             Self::Batch => "batch",
             Self::Project => "project",
             Self::Retire => "retire",
+            Self::Phash => "phash",
         }
     }
 
@@ -95,6 +99,7 @@ impl JobKind {
             "batch" => Self::Batch,
             "project" => Self::Project,
             "retire" => Self::Retire,
+            "phash" => Self::Phash,
             _ => return None,
         })
     }
@@ -115,7 +120,8 @@ impl JobKind {
             | Self::Gc
             | Self::Batch
             | Self::Project
-            | Self::Retire => 1,
+            | Self::Retire
+            | Self::Phash => 1,
         }
     }
 
@@ -156,6 +162,17 @@ impl JobKind {
                 Self::Batch,
                 Self::Gc,
             ],
+            // 知覚ハッシュ計算はバックグラウンド整理用なので、取り込み・サムネイル・編集・解析・書き出し等に譲る（M30）
+            Self::Phash => &[
+                Self::Import,
+                Self::Thumbnail,
+                Self::Edit,
+                Self::Analyze,
+                Self::Export,
+                Self::Download,
+                Self::Capture,
+                Self::Batch,
+            ],
             Self::Import
             | Self::Thumbnail
             | Self::Proxy
@@ -181,7 +198,8 @@ impl JobKind {
             | Self::Gc
             | Self::Batch
             | Self::Project
-            | Self::Retire => false,
+            | Self::Retire
+            | Self::Phash => false,
         }
     }
 }
@@ -263,7 +281,8 @@ mod tests {
             | JobKind::Gc
             | JobKind::Batch
             | JobKind::Project
-            | JobKind::Retire => JobKind::ALL.contains(&kind),
+            | JobKind::Retire
+            | JobKind::Phash => JobKind::ALL.contains(&kind),
         }
     }
 
@@ -278,6 +297,7 @@ mod tests {
         assert_eq!(JobKind::parse("gc"), Some(JobKind::Gc));
         assert_eq!(JobKind::parse("batch"), Some(JobKind::Batch));
         assert_eq!(JobKind::parse("retire"), Some(JobKind::Retire));
+        assert_eq!(JobKind::parse("phash"), Some(JobKind::Phash));
         assert_eq!(JobKind::parse("merge"), None);
         for state in [
             JobState::Queued,
@@ -302,6 +322,7 @@ mod tests {
         assert_eq!(JobKind::Batch.concurrency(), 1);
         assert_eq!(JobKind::Project.concurrency(), 1);
         assert_eq!(JobKind::Retire.concurrency(), 1);
+        assert_eq!(JobKind::Phash.concurrency(), 1);
     }
 
     /// 譲る相手の表（解析は取り込み・サムネイル・保存に、GC は取り込み・サムネイル・保存・解析・書き出し・ダウンロード・
@@ -356,6 +377,19 @@ mod tests {
                         JobKind::Capture,
                         JobKind::Batch,
                         JobKind::Gc,
+                    ][..]
+                ),
+                (
+                    JobKind::Phash,
+                    &[
+                        JobKind::Import,
+                        JobKind::Thumbnail,
+                        JobKind::Edit,
+                        JobKind::Analyze,
+                        JobKind::Export,
+                        JobKind::Download,
+                        JobKind::Capture,
+                        JobKind::Batch,
                     ][..]
                 ),
             ]

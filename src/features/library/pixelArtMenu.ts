@@ -7,6 +7,7 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useViewStore } from '../../stores/viewStore';
 import { useFontCompareStore } from '../fontCompare/fontCompareStore';
+import { useNearDupStore } from '../nearDup/nearDupStore';
 import { useTriageStore } from '../triage/triageStore';
 import { attempt } from './actions';
 
@@ -91,13 +92,14 @@ export function pixelArtMenu(entries: readonly number[]): MenuSubmenu | null {
   };
 }
 
-/** メニューバーの対象：一覧で選んでいるもの（ゴミ箱・トリアージ・フォント比較表示中は使わない）。 */
+/** メニューバーの対象：一覧で選んでいるもの（ゴミ箱・トリアージ・フォント比較・類似整理表示中は使わない）。 */
 function selectionTarget(): PixelArtTarget | null {
   if (
     useTriageStore.getState().open ||
     useFontCompareStore.getState().open ||
+    useNearDupStore.getState().open ||
     (typeof document !== 'undefined' &&
-      document.querySelector('[data-triage], [data-font-compare]') !== null)
+      document.querySelector('[data-triage], [data-font-compare], [data-near-dup]') !== null)
   ) {
     return null;
   }

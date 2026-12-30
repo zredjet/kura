@@ -128,6 +128,10 @@ pub const MIGRATIONS: &[Migration] = &[
         "0020_project_sync_links",
         include_str!("../../migrations/0020_project_sync_links.sql"),
     ),
+    plain(
+        "0021_perceptual_hashes",
+        include_str!("../../migrations/0021_perceptual_hashes.sql"),
+    ),
 ];
 
 /// 当てたマイグレーション 1 つ。

@@ -32,6 +32,7 @@ import { selectAllEntries } from '../features/library/useLibraryKeys';
 import { createPlaylistInteractive } from '../features/playlists/playlistActions';
 import { createNew, openOther } from '../features/sidebar/LibrarySwitcher';
 import { useFontCompareStore } from '../features/fontCompare/fontCompareStore';
+import { useNearDupStore } from '../features/nearDup/nearDupStore';
 import { useTriageStore } from '../features/triage/triageStore';
 import { ja } from '../i18n/ja';
 import type { AssetChoiceDto } from '../ipc/asset';
@@ -664,9 +665,10 @@ export function replayKey(spec: KeySpec, target: Element | null = document.activ
 export function runMenuAction(action: MenuAction): void {
   const overlayOpen =
     typeof document !== 'undefined' &&
-    document.querySelector('[data-triage], [data-font-compare]') !== null;
-  const fontCompareOpen =
-    typeof document !== 'undefined' && document.querySelector('[data-font-compare]') !== null;
+    document.querySelector('[data-triage], [data-font-compare], [data-near-dup]') !== null;
+  const blockListMenus =
+    typeof document !== 'undefined' &&
+    document.querySelector('[data-font-compare], [data-near-dup]') !== null;
   if (action.kind === 'selectAll') {
     selectAllCommand();
   } else if (action.kind === 'history') {
@@ -678,11 +680,11 @@ export function runMenuAction(action: MenuAction): void {
       applyPixelArtToSelection(action.choice);
     }
   } else if (action.id === 'newPlaylist') {
-    if (!fontCompareOpen) {
+    if (!blockListMenus) {
       void createPlaylistInteractive();
     }
   } else if (action.id === 'collapseUnits') {
-    if (!fontCompareOpen) {
+    if (!blockListMenus) {
       useViewStore.getState().toggleCollapseUnits();
     }
   } else if (action.id === 'settings') {
@@ -1040,6 +1042,11 @@ export async function installAppMenu(): Promise<void> {
       }
     });
     useFontCompareStore.subscribe((now, before) => {
+      if (now.open !== before.open) {
+        schedulePixelArt();
+      }
+    });
+    useNearDupStore.subscribe((now, before) => {
       if (now.open !== before.open) {
         schedulePixelArt();
       }

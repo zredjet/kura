@@ -25,6 +25,7 @@ import { audioRuntime } from '../asset/audioRuntime';
 import { stopAudition } from '../asset/auditionStore';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import { registerTriageCloser, useFontCompareStore } from '../fontCompare/fontCompareStore';
+import { closeNearDupIfOpen } from '../nearDup/nearDupStore';
 import { expandEntries } from '../library/actions';
 import { isLibraryListVisible } from '../library/useLibraryKeys';
 import { playerController } from '../player/playerActions';
@@ -562,6 +563,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
 
   openTriage: async (requestedPreset = 'unsorted', currentIds) => {
     useFontCompareStore.getState().closeCompare();
+    closeNearDupIfOpen();
     useViewStore.getState().setQuickLook(false);
     // 背景の再生系（MiniPlayer・ループ試聴・効果音）を停止してから開く
     const player = usePlayerStore.getState();
