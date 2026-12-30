@@ -225,7 +225,7 @@ pub(super) fn check_binding(reg: &Registry, graph: &Graph, b: &Binding, issues: 
 }
 
 /// ポート `from` へ到達する上流ノードだけを取り出した一時文書（DAG の兄弟枝や後置ノードの未解決引数に影響されず compile できる）。
-fn prefix_for(g: &Graph, from: PortRef) -> Graph {
+pub(super) fn prefix_for(g: &Graph, from: PortRef) -> Graph {
     let mut keep: BTreeSet<NodeId> = BTreeSet::new();
     let mut stack: Vec<NodeId> = Vec::new();
     if let PortRef::Node { id } = from {
@@ -373,12 +373,13 @@ impl Engine {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
-        let (effective_recipe, aux_map, all_shapes) =
+        let (effective_recipe, aux_map, all_shapes, trim_offset) =
             prepare_materialized_inputs(base, recipe, inputs, materialized_ml, pre_results)?;
         let g = doc::compose_with_inputs(base, &effective_recipe.graph, &aux_map)
             .map_err(BindError::Recipe)?;
         self.check_composed_ml_space(base, recipe, &g, &all_shapes, materialized_ml)?;
         self.resolve_bindings(g, base.next_id, &effective_recipe, &all_shapes, facts)
+            .map_err(|e| unshift_bind_error(e, trim_offset))
     }
 
     /// レシピを `base` の背骨単位添字 `at`（`0..=backbone.len()`）へ差し込み、結び付けを解決する（M21 段 3）。
@@ -424,17 +425,20 @@ impl Engine {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
-        let (effective_recipe, aux_map, all_shapes) =
+        let (effective_recipe, aux_map, all_shapes, trim_offset) =
             prepare_materialized_inputs(base, recipe, inputs, materialized_ml, pre_results)?;
         let (g, inserted) =
             doc::compose_at_with_inputs(base, &effective_recipe.graph, at, output, &aux_map)
                 .map_err(BindError::Recipe)?;
         self.check_composed_ml_space(base, recipe, &g, &all_shapes, materialized_ml)?;
-        let inst = self.resolve_bindings(g, base.next_id, &effective_recipe, &all_shapes, facts)?;
+        let inst = self
+            .resolve_bindings(g, base.next_id, &effective_recipe, &all_shapes, facts)
+            .map_err(|e| unshift_bind_error(e, trim_offset))?;
         Ok((inst, inserted))
     }
 
-    /// 合成後の文書で、ML スロット使用位置から主入力までの `SpaceMap` が恒等であることを検査する（M32a）。
+    /// 合成後の文書で、各 ML スロットを個別に検査し、主入力からコンシューマの非 ML 入力ポートまでの
+    /// `SpaceMap` が恒等であることを強制する（コンパイル失敗時も fail-open しない。M32a）。
     fn check_composed_ml_space(
         &self,
         base: &Graph,
@@ -443,7 +447,7 @@ impl Engine {
         all_shapes: &BTreeMap<InputId, Shape>,
         materialized_ml: &[MaterializedMl],
     ) -> Result<(), BindError> {
-        if recipe.ml_inputs.is_empty() || all_shapes.is_empty() {
+        if recipe.ml_inputs.is_empty() {
             return Ok(());
         }
         let mut ml_ids = BTreeSet::new();
@@ -454,8 +458,8 @@ impl Engine {
                 }
             }
         }
+        let mut space_issues = Issues::none();
         if let Ok(plan) = self.compile(g, all_shapes) {
-            let mut space_issues = Issues::none();
             super::check_ml_space_identity_with_plan(
                 g,
                 &ml_ids,
@@ -463,9 +467,18 @@ impl Engine {
                 Some(base.next_id),
                 &mut space_issues,
             );
-            if space_issues.has_errors() {
-                return Err(BindError::Recipe(EngineError::Invalid(space_issues)));
-            }
+        } else {
+            super::check_ml_space_identity_by_prefix(
+                self,
+                g,
+                &ml_ids,
+                all_shapes,
+                Some(base.next_id),
+                &mut space_issues,
+            );
+        }
+        if space_issues.has_errors() {
+            return Err(BindError::Recipe(EngineError::Invalid(space_issues)));
         }
         Ok(())
     }
@@ -750,6 +763,7 @@ fn prepare_materialized_inputs(
         Recipe,
         BTreeMap<InputId, (InputRole, DecodeOptions)>,
         BTreeMap<InputId, Shape>,
+        u32,
     ),
     BindError,
 > {
@@ -824,6 +838,7 @@ fn prepare_materialized_inputs(
     }
 
     let mut effective_recipe = recipe.clone();
+    let mut added_trim_offset = 0u32;
     if !pre_results.is_empty() {
         let has_silence = recipe
             .pre_steps
@@ -867,13 +882,59 @@ fn prepare_materialized_inputs(
                                 .ok_or_else(|| bad("ノードの ID を使い切りました".into()))?,
                         );
                     }
+                    added_trim_offset = added_trim_offset
+                        .checked_add(trim_offset)
+                        .ok_or_else(|| bad("ノードの ID を使い切りました".into()))?;
                     trim_applied = true;
                 }
             }
         }
     }
 
-    Ok((effective_recipe, aux_map, all_shapes))
+    Ok((effective_recipe, aux_map, all_shapes, added_trim_offset))
+}
+
+/// `AudioTrim` 前置により一時的にシフトした [`BindError`] 内のレシピ `NodeId` を元 ID へ戻す（M32a）。
+fn unshift_bind_error(err: BindError, trim_offset: u32) -> BindError {
+    if trim_offset == 0 {
+        return err;
+    }
+    let unshift = |id: NodeId| NodeId(id.0.saturating_sub(trim_offset));
+    match err {
+        BindError::Missing { node, param, key } => BindError::Missing {
+            node: unshift(node),
+            param,
+            key,
+        },
+        BindError::Moved { node, param, by } => BindError::Moved {
+            node: unshift(node),
+            param,
+            by: if by.0 >= trim_offset {
+                NodeId(by.0 - trim_offset)
+            } else {
+                // 前置された合成 audio.trim ノードが原因
+                NodeId(0)
+            },
+        },
+        BindError::NoLength { node, param } => BindError::NoLength {
+            node: unshift(node),
+            param,
+        },
+        BindError::NotAudio { node, param } => BindError::NotAudio {
+            node: unshift(node),
+            param,
+        },
+        BindError::OutOfRange {
+            node,
+            param,
+            issues,
+        } => BindError::OutOfRange {
+            node: unshift(node),
+            param,
+            issues,
+        },
+        other => other,
+    }
 }
 
 /// 値を JSON にする。

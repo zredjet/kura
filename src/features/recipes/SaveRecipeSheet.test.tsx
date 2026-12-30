@@ -40,9 +40,9 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     useAudioStore.setState({ view: null });
   });
 
-  it('Vision ML マスクを持つレイヤーを含めると ML バッジを表示し、既定でチェック対象にする', () => {
+  it('本番構造の背景削除（mask.refine(Input(1)) → layer.blend）を既定チェックし ML バッジを表示する', () => {
     const blank: EditNodeDto = {
-      id: 1,
+      id: 2,
       op: 'image.blank',
       v: 1,
       enabled: true,
@@ -50,15 +50,24 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
       params: { width: 64, height: 64, color: [0, 0, 0, 0] },
       log: null,
     } as EditNodeDto;
+    const refine: EditNodeDto = {
+      id: 1,
+      op: 'mask.refine',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 1 }],
+      params: { morph: 0, feather: 0, invert: false },
+      log: null,
+    } as unknown as EditNodeDto;
     const blend: EditNodeDto = {
-      id: 2,
+      id: 3,
       op: 'layer.blend',
       v: 1,
       enabled: true,
       inputs: [
-        { from: 'node', id: 1 },
+        { from: 'node', id: 2 },
         { from: 'input', id: 0 },
-        { from: 'input', id: 1 },
+        { from: 'node', id: 1 },
       ],
       params: { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
       log: null,
@@ -70,12 +79,12 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
       kind: 'image',
       source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
       doc: {
-        order: [1, 2],
-        nodes: { 1: blank, 2: blend },
+        order: [2, 1, 3],
+        nodes: { 2: blank, 1: refine, 3: blend },
         outputs: [
           {
             id: 0,
-            from: { from: 'node', id: 2 },
+            from: { from: 'node', id: 3 },
             format: { type: 'to', format: 'png', options: {} },
             expand: { type: 'one' },
           },
@@ -100,7 +109,7 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
         layers: {
           layers: [
             {
-              id: 2,
+              id: 3,
               name: '背景',
               kind: 'image',
               visible: true,
@@ -113,9 +122,9 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
               parentId: null,
               depth: 0,
               hasMask: true,
-              maskRef: { node: 2, port: 2 },
+              maskRef: { node: 3, port: 2 },
               mlMaskGenerator: 'vision.foreground/1',
-              fixedInput: 1,
+              fixedInput: null,
               effectsCount: 0,
               text: null,
               shape: null,
@@ -135,6 +144,94 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     render(<SaveRecipeSheet closeAfter={null} />);
     expect(screen.getByText(ja.saveRecipe.mlIncludedBadge)).toBeInTheDocument();
     expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
+  });
+
+  it('配置画像レイヤー（fixedInput !== null）に ML マスクが付いた場合は既定で除外する', () => {
+    const placed: EditNodeDto = {
+      id: 1,
+      op: 'layer.blend',
+      v: 1,
+      enabled: true,
+      inputs: [
+        { from: 'input', id: 0 },
+        { from: 'input', id: 2 },
+        { from: 'input', id: 1 },
+      ],
+      params: { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
+      log: null,
+    } as unknown as EditNodeDto;
+
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-placed-ml',
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [1],
+        nodes: { 1: placed },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 1 },
+            format: { type: 'keep' },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+    useImageStore.setState({
+      view: {
+        rev: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 64,
+        frames: [],
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
+        fallback: null,
+        nodes: [],
+        layers: {
+          layers: [
+            {
+              id: 1,
+              name: '配置画像',
+              kind: 'image',
+              visible: true,
+              opacity: 1,
+              mode: 'normal',
+              composite: 'over',
+              offset: { x: 0, y: 0 },
+              locked: false,
+              effectivelyLocked: false,
+              parentId: null,
+              depth: 0,
+              hasMask: true,
+              maskRef: { node: 1, port: 2 },
+              mlMaskGenerator: 'vision.foreground/1',
+              fixedInput: 2,
+              effectsCount: 0,
+              text: null,
+              shape: null,
+              adjustOp: null,
+              blendClipped: false,
+              hasSelection: false,
+              isolated: false,
+              expanded: true,
+              childCount: 0,
+            },
+          ],
+          canvas: { width: 64, height: 64 },
+        },
+      } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>,
+    });
+
+    render(<SaveRecipeSheet closeAfter={null} />);
+    expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
   });
 
   it('音声ドキュメントでは無音自動トリムのチェックを出して preSteps を保存し、操作 0 件＋形式指定でも保存できる', async () => {
@@ -470,5 +567,75 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     await Promise.resolve();
     // 新セッションのシートを旧セッションの完了で勝手に閉じない
     expect(useEditorStore.getState().sheet).toEqual({ kind: 'saveRecipe', closeAfter: null });
+  });
+
+  it('同セッションで rev のみ変わった場合に早期 return しても保存ボタンが固着しない（L2）', async () => {
+    let resolveCreate!: (id: number) => void;
+    vi.mocked(createRecipe).mockImplementationOnce(
+      () => new Promise<number>((resolve) => (resolveCreate = resolve)),
+    );
+    const flip: EditNodeDto = {
+      id: 1,
+      op: 'image.flip',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 0 }],
+      params: { axis: 'horizontal' },
+      log: null,
+    } as unknown as EditNodeDto;
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-same',
+      status: {
+        rev: 1,
+        head: 1,
+        provisional: false,
+        canUndo: true,
+        canRedo: false,
+        dirty: true,
+        saving: 0,
+        needsReopen: false,
+      },
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [1],
+        nodes: { 1: flip },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 1 },
+            format: { type: 'keep' },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      sheet: { kind: 'saveRecipe', closeAfter: null },
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+
+    render(<SaveRecipeSheet closeAfter={null} />);
+    fireEvent.change(screen.getByLabelText(ja.saveRecipe.name), { target: { value: '反転' } });
+    const saveBtn = screen.getByRole('button', { name: ja.saveRecipe.save });
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toBeDisabled();
+
+    // 同セッションのまま rev だけ進む
+    useEditorStore.setState({
+      status: {
+        rev: 2,
+        head: 2,
+        provisional: false,
+        canUndo: true,
+        canRedo: false,
+        dirty: true,
+        saving: 0,
+        needsReopen: false,
+      },
+    });
+    resolveCreate(303);
+    await waitFor(() => expect(saveBtn).toBeEnabled());
   });
 });

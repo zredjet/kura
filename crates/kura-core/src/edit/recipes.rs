@@ -499,6 +499,13 @@ fn rewrite_ml_background_cutouts(
             .get("color")
             .and_then(|v| v.as_array())
             .is_some_and(|arr| arr.len() == 4 && arr.iter().all(|x| x.as_u64() == Some(0)));
+        if !is_transparent_blank {
+            continue;
+        }
+        let mask_port = node.inputs[2];
+        if !mask_reaches_ml(mask_port) {
+            continue;
+        }
         let mode_normal = node
             .params
             .get("mode")
@@ -515,12 +522,11 @@ fn rewrite_ml_background_cutouts(
             v.get("x").and_then(|x| x.as_i64()).unwrap_or(0) == 0
                 && v.get("y").and_then(|y| y.as_i64()).unwrap_or(0) == 0
         });
-        if !is_transparent_blank || !mode_normal || !comp_over || !zero_offset {
-            continue;
-        }
-        let mask_port = node.inputs[2];
-        if !mask_reaches_ml(mask_port) {
-            continue;
+        if !mode_normal || !comp_over || !zero_offset {
+            return Err(CoreError::Invalid(
+                "ブレンドモードが通常以外・合成が over 以外・オフセット非ゼロの背景削除レイヤーはレシピに保存できません"
+                    .into(),
+            ));
         }
         let Some(invert_id) = next_id
             .checked_add(0)
@@ -623,13 +629,28 @@ type MlReplacementList = (
     std::collections::BTreeSet<InputId>,
 );
 
-/// エディタ文書内の `edit_ml_assets` 由来固定素材入力を、一意な記号 [`MlInputSlot`] 置換表へ自動抽出する。
-fn extract_ml_replacements(db: &Db, graph: &Graph) -> Result<MlReplacementList> {
+/// `keep` で保持するノードから直接参照される `edit_ml_assets` 由来固定素材入力のみを、
+/// 一意な記号 [`MlInputSlot`] 置換表へ自動抽出する（未チェックの配置・曖昧 ML レイヤーで保存全体を失敗させない。M32a）。
+fn extract_ml_replacements(db: &Db, graph: &Graph, keep: &[NodeId]) -> Result<MlReplacementList> {
+    let keep_set: std::collections::BTreeSet<NodeId> = keep.iter().copied().collect();
+    let referenced_inputs: std::collections::BTreeSet<InputId> = graph
+        .nodes
+        .iter()
+        .filter(|n| keep_set.contains(&n.id))
+        .flat_map(|n| n.inputs.iter())
+        .filter_map(|p| match *p {
+            PortRef::Input { id } => Some(id),
+            PortRef::Node { .. } => None,
+        })
+        .collect();
     let mut replacements = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
     let mut used_names = std::collections::BTreeSet::new();
     db.read(|c| {
         for slot in &graph.inputs {
+            if !referenced_inputs.contains(&slot.id) {
+                continue;
+            }
             let InputRole::Fixed { hash } = slot.role else {
                 continue;
             };
@@ -671,7 +692,7 @@ fn from_editor(
     description: String,
     pick: EditorPick<'_>,
 ) -> Result<Recipe> {
-    let (ml_replacements, ml_ids) = extract_ml_replacements(db, pick.graph)?;
+    let (ml_replacements, ml_ids) = extract_ml_replacements(db, pick.graph, pick.keep)?;
     let (rewritten_graph, rewritten_keep) =
         rewrite_ml_background_cutouts(pick.graph, pick.keep, &ml_ids)?;
     let recipe = Recipe::from_doc_with_extensions(
@@ -1726,5 +1747,126 @@ mod tests {
             )
             .is_err()
         );
+
+        // H3: 未チェックの配置 ML レイヤー（非空 params_json）が文書内にあっても、
+        //     keep = &[exposure_id] だけを選べばエラーにならず schema: 1 レシピとして成功すること
+        let exp_id = NodeId(2);
+        let mut g_mixed = g_param.clone();
+        g_mixed.nodes.push(Node {
+            id: exp_id,
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.5 }),
+            inputs: vec![PortRef::Node { id: NodeId(1) }],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g_mixed.next_id = 3;
+        g_mixed.outputs[0].from = PortRef::Node { id: exp_id };
+        let exp_recipe_id = create_from_editor(
+            env.lib.db(),
+            &rt,
+            "露出のみ",
+            "",
+            EditorPick {
+                graph: &g_mixed,
+                keep: &[exp_id],
+                with_format: true,
+                bindings: Vec::new(),
+                pre_steps: Vec::new(),
+            },
+        )
+        .unwrap();
+        let exp_stored = get(env.lib.db(), &rt, exp_recipe_id).unwrap();
+        assert!(exp_stored.recipe.ml_inputs.is_empty());
+        assert_eq!(exp_stored.recipe.graph.nodes.len(), 1);
+        assert_eq!(exp_stored.recipe.graph.nodes[0].op, "adjust.exposure");
+
+        // L4: 背景削除 layer.blend が非 normal モードまたは非ゼロ offset を持つ場合は拒否すること
+        let mask_png3 = {
+            use kura_engine::NoMonitor;
+            use kura_engine::codec::CodecSet;
+            use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
+            use std::sync::Arc;
+
+            let px = Raster::from_rows(1, 1, PixelFormat::Gray8, None, &[180]).unwrap();
+            let val = Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }));
+            CodecSet::pinned()
+                .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+                .unwrap()
+                .0
+        };
+        let hit4 = register_png(
+            &env.lib,
+            &mask_png3,
+            &NewMlAsset {
+                generator: "vision.foreground/1",
+                params_json: "{}",
+                input_digest: [0x37; 32],
+                input_key: [0x38; 32],
+                os_version: "macOS 26",
+                compute_device: "Apple Vision",
+            },
+        )
+        .unwrap();
+        let mask_hash4 = kura_engine::Digest(hit4.record.hash);
+        drop(hit4);
+        for bad_params in [
+            json!({ "mode": "multiply", "composite": "over", "opacity": 1.0, "offset": { "x": 0, "y": 0 } }),
+            json!({ "mode": "normal", "composite": "over", "opacity": 1.0, "offset": { "x": 4, "y": 0 } }),
+        ] {
+            let mut g_bad = Graph::new_single();
+            g_bad.inputs.push(InputSlot {
+                id: InputId(1),
+                role: InputRole::Fixed { hash: mask_hash4 },
+                decode: kura_engine::doc::DecodeOptions::default(),
+            });
+            g_bad.nodes.push(Node {
+                id: NodeId(1),
+                op: "image.blank".into(),
+                v: 1,
+                params: json!({ "width": 64, "height": 64, "color": [0, 0, 0, 0] }),
+                inputs: Vec::new(),
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g_bad.nodes.push(Node {
+                id: NodeId(2),
+                op: "layer.blend".into(),
+                v: 1,
+                params: bad_params,
+                inputs: vec![
+                    PortRef::Node { id: NodeId(1) },
+                    PortRef::Input { id: InputId(0) },
+                    PortRef::Input { id: InputId(1) },
+                ],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g_bad.next_id = 3;
+            g_bad.outputs[0].from = PortRef::Node { id: NodeId(2) };
+            assert!(
+                create_from_editor(
+                    env.lib.db(),
+                    &rt,
+                    "不正ブレンド",
+                    "",
+                    EditorPick {
+                        graph: &g_bad,
+                        keep: &[NodeId(1), NodeId(2)],
+                        with_format: true,
+                        bindings: Vec::new(),
+                        pre_steps: Vec::new(),
+                    },
+                )
+                .is_err()
+            );
+        }
     }
 }

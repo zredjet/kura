@@ -824,15 +824,22 @@ mod tests {
         assert_eq!(*order.lock().unwrap(), vec!["interactive", "bulk"]);
     }
 
-    /// M32a tri-review #9：待機中の `mon.canceled()` が panic しても mutex を握っていないため自己デッドロックしない。
+    /// M32a tri-review #9 / L1：1 回目の `mon.canceled()` は通過させ、待機ループ内の 2 回目（`WaiterGuard` 生存中）で
+    /// panic しても mutex を握っていないため自己デッドロックせず待機列も正常回収される。
     #[test]
     fn ml_arbiter_canceled_panic_does_not_deadlock() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         use kura_engine::NoMonitor;
 
-        struct PanicMon;
-        impl Monitor for PanicMon {
+        struct SecondCallPanicMon(AtomicUsize);
+        impl Monitor for SecondCallPanicMon {
             fn canceled(&self) -> bool {
-                panic!("boom in canceled");
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                if n >= 1 {
+                    panic!("boom in wait loop canceled");
+                }
+                false
             }
         }
 
@@ -842,7 +849,7 @@ mod tests {
 
         let a = arbiter.clone();
         let panicked = std::thread::spawn(move || {
-            let _ = a.acquire(MlPriority::Bulk, &PanicMon);
+            let _ = a.acquire(MlPriority::Bulk, &SecondCallPanicMon(AtomicUsize::new(0)));
         })
         .join();
         assert!(panicked.is_err());
@@ -850,5 +857,8 @@ mod tests {
         drop(holder);
         let next = arbiter.acquire(MlPriority::Interactive, &NoMonitor);
         assert!(next.is_ok(), "panic 後に再取得できること");
+        // WaiterGuard アンワインドで残骸が消えているため、直後の Bulk も即座に取得可能
+        drop(next);
+        assert!(arbiter.acquire(MlPriority::Bulk, &NoMonitor).is_ok());
     }
 }

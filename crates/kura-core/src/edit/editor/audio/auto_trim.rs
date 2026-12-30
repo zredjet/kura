@@ -216,7 +216,7 @@ pub(crate) fn scan_silence_bulk(
         }
         let next = pos.saturating_add(window_frames).min(total_frames);
         let spans = Spans::one(pos, next);
-        let spec = EstimateSpec::new(0)
+        let spec = EstimateSpec::new(runtime.bulk_threads() as u64)
             .all_inputs(
                 plan,
                 Source::Lazy {

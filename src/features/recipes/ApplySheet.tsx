@@ -65,7 +65,7 @@ function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
       {precheck.unchecked.length > 0 && (
         <section className={styles.field}>
           <h3 className={styles.sectionTitle}>
-            {t.unchecked(formatCount(precheck.unchecked.reduce((n, g) => n + g.items.length, 0)))}
+            {t.unchecked(formatCount(new Set(precheck.unchecked.flatMap((g) => g.items)).size))}
           </h3>
           <SkipGroups groups={precheck.unchecked} />
         </section>

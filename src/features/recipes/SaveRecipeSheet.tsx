@@ -159,25 +159,34 @@ export function SaveRecipeSheet({
     () => (memberIds: readonly number[]) => memberIds.some((id) => mlLayerGenerators.has(id)),
     [mlLayerGenerators],
   );
+  const isFixedLayer = useMemo(
+    () => (memberIds: readonly number[]) => memberIds.some((id) => fixedLayerIds.has(id)),
+    [fixedLayerIds],
+  );
   const hasFixedInput = useMemo(
-    () => (memberIds: readonly number[]) =>
-      memberIds.some((id) => {
-        if (mlLayerGenerators.has(id)) return false;
-        if (fixedLayerIds.has(id)) return true;
+    () => (it: (typeof saveItems)[number]) => {
+      if (isFixedLayer(it.memberIds)) return true;
+      const isPureMlUnit = isMlLayerUnit(it.memberIds);
+      return it.memberIds.some((id) => {
         const n = doc.nodes[id];
-        return n && Array.isArray(n.inputs)
-          ? n.inputs.some((p) => p.from === 'input' && p.id > 0)
-          : false;
-      }),
-    [doc.nodes, fixedLayerIds, mlLayerGenerators],
+        if (!n || !Array.isArray(n.inputs)) return false;
+        if (isPureMlUnit && (n.op.startsWith('mask.') || id === it.key)) {
+          // 非 ML 固定入力を持たない ML ユニット内の mask.* ノードまたは layer.blend マスクポート（>= 2）の Input(>0) は ML 置換対象
+          const skipFrom = id === it.key && n.op === 'layer.blend' ? 2 : 0;
+          return n.inputs.some((p, idx) => idx < skipFrom && p.from === 'input' && p.id > 0);
+        }
+        return n.inputs.some((p) => p.from === 'input' && p.id > 0);
+      });
+    },
+    [doc.nodes, isFixedLayer, isMlLayerUnit],
   );
   const isLayerExcluded = useMemo(
     () => (it: (typeof saveItems)[number]) => {
-      if (hasFixedInput(it.memberIds)) return true;
-      if (isMlLayerUnit(it.memberIds)) return false;
-      return it.primaryOp === 'image.blank' || it.primaryOp === 'layer.blend';
+      if (isFixedLayer(it.memberIds)) return true;
+      if (isMlLayerUnit(it.memberIds)) return hasFixedInput(it);
+      return hasFixedInput(it) || it.primaryOp === 'image.blank' || it.primaryOp === 'layer.blend';
     },
-    [hasFixedInput, isMlLayerUnit],
+    [hasFixedInput, isFixedLayer, isMlLayerUnit],
   );
   const isDefaultIncluded = (it: (typeof saveItems)[number]): boolean =>
     isPresetMode && hasAdjustOrFilter
@@ -324,6 +333,7 @@ export function SaveRecipeSheet({
         await replaceRecipe(recipe.id, pick);
         const cur = useEditorStore.getState();
         if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) {
+          if (cur.session === capturedSession) setBusy(false);
           void useRecipeStore.getState().load();
           return;
         }
@@ -332,6 +342,7 @@ export function SaveRecipeSheet({
         await createRecipe(trimmed, description, pick);
         const cur = useEditorStore.getState();
         if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) {
+          if (cur.session === capturedSession) setBusy(false);
           void useRecipeStore.getState().load();
           return;
         }
@@ -350,7 +361,11 @@ export function SaveRecipeSheet({
       );
     } catch (e) {
       const cur = useEditorStore.getState();
-      if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) return;
+      if (cur.session !== capturedSession) return;
+      if ((cur.status?.rev ?? null) !== capturedRev) {
+        setBusy(false);
+        return;
+      }
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }

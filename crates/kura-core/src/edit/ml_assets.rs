@@ -195,9 +195,98 @@ pub fn lookup_cached(
     )
 }
 
-/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・`Gray8` 形式・（指定時は）寸法 `(w, h)` を検証する。
-/// 欠落・破損・形式/寸法不一致を検知した場合は古いキャッシュ行（`edit_ml_assets`）を無効化して `Ok(None)` を返し、
-/// 呼び出し側の再推論へフォールバックさせる（M32a）。
+/// 実ファイルの存在・BLAKE3 ダイジェスト・`Gray8` PNG 形式・（指定時は）寸法 `(w, h)` を検証する。
+fn validate_mask_file(
+    path: &Path,
+    expected_hash: &[u8; 32],
+    expected_dims: Option<(u32, u32)>,
+) -> std::result::Result<(), &'static str> {
+    if !path.is_file() {
+        return Err("file_missing");
+    }
+    let bytes = std::fs::read(path).map_err(|_| "read_failed")?;
+    if *blake3::hash(&bytes).as_bytes() != *expected_hash {
+        return Err("hash_mismatch");
+    }
+    let shape_ok = kura_engine::codec::CodecSet::pinned()
+        .shape_path(
+            path,
+            "png",
+            &kura_engine::doc::DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+        )
+        .is_ok_and(|(shape, _)| match shape {
+            kura_engine::Shape::Image {
+                w: kura_engine::Dim::Exact(w),
+                h: kura_engine::Dim::Exact(h),
+                fmt: kura_engine::value::PixelFormat::Gray8,
+            } => expected_dims.is_none_or(|(ew, eh)| w == u64::from(ew) && h == u64::from(eh)),
+            _ => false,
+        });
+    if !shape_ok {
+        return Err("shape_or_format_mismatch");
+    }
+    Ok(())
+}
+
+/// 破損・不一致の `edit_ml_assets` 行を排他 `ingest_exclusive()` 下で削除し、他表参照・ピン保護がなければ
+/// 2 相 `PendingKind::Delete` → `ledger::release` → `ledger::remove_files` で孤児 `blobs` と実ファイルを回収する。
+fn invalidate_corrupt_asset(
+    library: &Library,
+    asset_id: i64,
+    hash: [u8; 32],
+    ext: String,
+    reason: &'static str,
+) -> Result<()> {
+    tracing::warn!(
+        asset_id,
+        reason,
+        "破損・不一致の ML キャッシュ行を無効化します"
+    );
+    let _excl = library.ingest_exclusive();
+    let pinned = library.pinned_blobs_snapshot();
+    let db = library.db();
+    let ext_for_announce = ext.clone();
+    let pending_id = db.write(move |tx| {
+        ledger::announce(
+            tx,
+            &hash,
+            &ext_for_announce,
+            ledger::PendingKind::Delete,
+            None,
+            now_ms(),
+        )
+    })?;
+    let is_pinned = pinned.contains(&hash);
+    let released = match db.write(move |tx| {
+        tx.prepare_cached("DELETE FROM edit_ml_assets WHERE id = ?1")?
+            .execute([asset_id])?;
+        gc::mark_ml_assets(tx)?;
+        let rel = if is_pinned {
+            Vec::new()
+        } else {
+            ledger::release(tx, &[hash])?
+        };
+        if rel.is_empty() {
+            ledger::clear_pending(tx, &[pending_id])?;
+        }
+        Ok(rel)
+    }) {
+        Ok(rel) => rel,
+        Err(err) => {
+            let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
+            return Err(err);
+        }
+    };
+    if !released.is_empty() && ledger::remove_files(library.layout(), &released) == 0 {
+        let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
+    }
+    Ok(())
+}
+
+/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・`Gray8` 形式・（指定時は）寸法 `(w, h)` を常に検証する。
+/// 欠落・破損・形式/寸法不一致を検知した場合は共有 `ingest_guard` を解放後に排他 `invalidate_corrupt_asset` で
+/// 古いキャッシュ行と孤児ブロブ・破損ファイルを回収し、`Ok(None)` を返して再推論へフォールバックさせる（M32a）。
 pub fn lookup_cached_verified(
     library: &Library,
     input_digest: &[u8; 32],
@@ -206,67 +295,21 @@ pub fn lookup_cached_verified(
     input_key: &[u8; 32],
     expected_dims: Option<(u32, u32)>,
 ) -> Result<Option<MlAssetHit>> {
-    let _ingest = library.ingest_guard();
+    let ingest = library.ingest_guard();
     let Some(record) = library
         .db()
         .read(|c| find_by_key(c, input_digest, generator, params_json))?
     else {
         return Ok(None);
     };
-    let path = library.layout().content_path(&record.hash, &record.ext);
-    let invalidate = |reason: &str| -> Result<Option<MlAssetHit>> {
-        tracing::warn!(
-            asset_id = record.id,
-            reason,
-            "破損・不一致の ML キャッシュ行を無効化します"
-        );
-        let asset_id = record.id;
-        library.db().write(move |tx| {
-            tx.prepare_cached("DELETE FROM edit_ml_assets WHERE id = ?1")?
-                .execute([asset_id])?;
-            gc::mark_ml_assets(tx)?;
-            Ok(())
-        })?;
-        Ok(None)
-    };
-    if !path.is_file() {
-        return invalidate("file_missing");
-    }
     // Pin-before-validate: `ingest_guard` 保持中にピンを立ててから実ファイル整合性を検証する
     let pin = library.pin_blob(record.hash);
-    if let Some(dims) = expected_dims {
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => {
-                drop(pin);
-                return invalidate("read_failed");
-            }
-        };
-        if *blake3::hash(&bytes).as_bytes() != record.hash {
-            drop(pin);
-            return invalidate("hash_mismatch");
-        }
-        let shape_ok = kura_engine::codec::CodecSet::pinned()
-            .shape_path(
-                &path,
-                "png",
-                &kura_engine::doc::DecodeOptions::default(),
-                &kura_engine::Limits::default(),
-            )
-            .is_ok_and(|(shape, _)| {
-                matches!(
-                    shape,
-                    kura_engine::Shape::Image {
-                        w: kura_engine::Dim::Exact(w),
-                        h: kura_engine::Dim::Exact(h),
-                        fmt: kura_engine::value::PixelFormat::Gray8,
-                    } if w == u64::from(dims.0) && h == u64::from(dims.1)
-                )
-            });
-        if !shape_ok {
-            drop(pin);
-            return invalidate("shape_or_format_mismatch");
-        }
+    let path = library.layout().content_path(&record.hash, &record.ext);
+    if let Err(reason) = validate_mask_file(&path, &record.hash, expected_dims) {
+        drop(pin);
+        drop(ingest);
+        invalidate_corrupt_asset(library, record.id, record.hash, record.ext, reason)?;
+        return Ok(None);
     }
     let asset_id = record.id;
     let key = *input_key;
@@ -277,6 +320,92 @@ pub fn lookup_cached_verified(
         .execute(params![asset_id, &key[..]])?;
         Ok(())
     })?;
+    Ok(Some(MlAssetHit {
+        record,
+        pin,
+        cached: true,
+    }))
+}
+
+/// 構造指紋 `input_key`（`idx_edit_ml_asset_keys_key`）で既存キャッシュを引き、BLAKE3・`Gray8`・寸法を検証して返す（M32a）。
+/// デコード前のゼロコスト・キャッシュヒット照合に使う。
+pub fn lookup_cached_by_input_key(
+    library: &Library,
+    input_key: &[u8; 32],
+    generator: &str,
+    params_json: &str,
+    expected_dims: Option<(u32, u32)>,
+) -> Result<Option<MlAssetHit>> {
+    let ingest = library.ingest_guard();
+    let found = library.db().read(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT a.id, a.blob_id, b.hash, b.ext, b.size_bytes,
+                    a.generator, a.params_json, a.input_digest,
+                    a.os_version, a.compute_device, a.created_at
+               FROM edit_ml_asset_keys k
+               JOIN edit_ml_assets a ON a.id = k.asset_id
+               JOIN blobs b ON b.id = a.blob_id
+              WHERE k.input_key = ?1 AND a.generator = ?2 AND a.params_json = ?3
+              LIMIT 1",
+        )?;
+        let row = stmt
+            .query_row(params![&input_key[..], generator, params_json], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Vec<u8>>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, i64>(10)?,
+                ))
+            })
+            .optional()?;
+        let Some((
+            id,
+            blob_id,
+            hash,
+            ext,
+            size_bytes,
+            generator,
+            params_json,
+            input_digest,
+            os_version,
+            compute_device,
+            created_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(MlAssetRecord {
+            id,
+            blob_id,
+            hash: to_hash32(&hash, "blobs.hash")?,
+            ext,
+            size_bytes,
+            generator,
+            params_json,
+            input_digest: to_hash32(&input_digest, "edit_ml_assets.input_digest")?,
+            os_version,
+            compute_device,
+            created_at,
+        }))
+    })?;
+    let Some(record) = found else {
+        return Ok(None);
+    };
+    let pin = library.pin_blob(record.hash);
+    let path = library.layout().content_path(&record.hash, &record.ext);
+    if let Err(reason) = validate_mask_file(&path, &record.hash, expected_dims) {
+        drop(pin);
+        drop(ingest);
+        invalidate_corrupt_asset(library, record.id, record.hash, record.ext, reason)?;
+        return Ok(None);
+    }
     Ok(Some(MlAssetHit {
         record,
         pin,
@@ -333,13 +462,15 @@ pub fn register_png(
     let mut pin = library.pin_blob(hash);
     let db = library.db();
 
-    // 3. 既に同一キャッシュキーが登録済みならファイルを置かずに再利用
+    // 3. 既に同一キャッシュキーが登録済みで実ファイルも健全ならファイルを置かずに再利用
     if let Some(existing) =
         db.read(|c| find_by_key(c, &meta.input_digest, meta.generator, meta.params_json))?
-        && library
-            .layout()
-            .content_path(&existing.hash, &existing.ext)
-            .is_file()
+        && validate_mask_file(
+            &library.layout().content_path(&existing.hash, &existing.ext),
+            &existing.hash,
+            None,
+        )
+        .is_ok()
     {
         if existing.hash != hash {
             pin = library.pin_blob(existing.hash);
@@ -375,9 +506,24 @@ pub fn register_png(
         )
     })?;
 
-    // 5. staging → files/ へ配置。失敗時は `final_path` を決して削除しない
+    // 5. staging → files/ へ配置。既存 CAS ファイルが破損（BLAKE3 不一致）していれば正常 staged で原子的に自己修復する。
     let final_path = library.layout().content_path(&hash, &use_ext);
-    let placed = match place(&staged, &final_path) {
+    let placed_res =
+        if final_path.exists() && crate::import::place::hash_file(&final_path).ok() != Some(hash) {
+            tracing::warn!(
+                ?final_path,
+                "破損した既存 ML CAS ファイルを再推論結果で原子的に置換します"
+            );
+            if let Some(parent) = final_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&staged.path, &final_path)
+                .map(|()| Placed::New)
+                .map_err(Into::into)
+        } else {
+            place(&staged, &final_path)
+        };
+    let placed = match placed_res {
         Ok(p) => p,
         Err(err) => {
             let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
@@ -841,7 +987,22 @@ mod tests {
     #[test]
     fn register_cache_multi_keys_pin_and_sweep_e91() {
         let (_dir, lib) = test_lib();
-        let png_a = b"\x89PNG\r\n\x1a\nmask-bytes-alpha";
+        let px = kura_engine::value::Raster::from_rows(
+            2,
+            2,
+            kura_engine::value::PixelFormat::Gray8,
+            None,
+            &[0, 255, 255, 0],
+        )
+        .unwrap();
+        let val = kura_engine::Value::Image(Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        let png_a = kura_engine::codec::CodecSet::pinned()
+            .encode_bytes(&val, "png", &serde_json::json!({}), &kura_engine::NoMonitor)
+            .unwrap()
+            .0;
         let digest_1 = [0x11u8; 32];
         let digest_2 = [0x22u8; 32];
         let key_layer_a = [0xA1u8; 32];
@@ -851,7 +1012,7 @@ mod tests {
         // 1. 新規登録（Pin-before-commit、gc.ml_assets 印が立つ）
         let hit1 = register_png(
             &lib,
-            png_a,
+            &png_a,
             &meta("vision.foreground/1", "{}", digest_1, key_layer_a),
         )
         .unwrap();
@@ -887,7 +1048,7 @@ mod tests {
         //    resolve_generator が新鮮一致 → 記憶 → (created_at DESC, id DESC) の順で決定的解決する
         let hit3 = register_png(
             &lib,
-            png_a,
+            &png_a,
             &meta("vision.person/1", "{}", digest_2, key_layer_b),
         )
         .unwrap();

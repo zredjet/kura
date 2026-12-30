@@ -6208,6 +6208,250 @@ fn ml_batch_matches_editor_input_key_and_invalidates_corrupt_cache() {
         2,
         "破損キャッシュ PNG は無効化され再推論が走ること"
     );
+    let state_b = env_row_state(&env, job2.id, item_b);
+    assert!(
+        matches!(state_b.as_str(), "saved" | "existing"),
+        "同一ハッシュ再推論でも破損 CAS が自己修復され item_b が saved/existing になること: {state_b}"
+    );
+    let repaired_bytes = std::fs::read(&mask_path).unwrap();
+    assert_eq!(
+        *blake3::hash(&repaired_bytes).as_bytes(),
+        h,
+        "同一ハッシュの破損 CAS ファイルが正常バイトで原子的置換されること"
+    );
+    assert!(
+        CodecSet::pinned()
+            .shape_path(
+                &mask_path,
+                "png",
+                &DecodeOptions::default(),
+                &kura_engine::Limits::default(),
+            )
+            .is_ok_and(|(s, _)| matches!(
+                s,
+                Shape::Image {
+                    fmt: PixelFormat::Gray8,
+                    ..
+                }
+            )),
+        "修復後の CAS ファイルが有効な Gray8 PNG であること"
+    );
+    assert_consistent(&env.lib);
+
+    // C2: expected_dims == None の lookup_cached も未参照の破損ファイルを検出・完全回収し
+    // unreferenced == 0 と整合性（assert_consistent）を保つこと
+    let fresh_mask = {
+        let px = kura_engine::value::Raster::from_rows(
+            2,
+            2,
+            PixelFormat::Gray8,
+            None,
+            &[10, 200, 200, 10],
+        )
+        .unwrap();
+        let val = Value::Image(Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0
+    };
+    let orphan_hit = super::ml_assets::register_png(
+        &env.lib,
+        &fresh_mask,
+        &super::ml_assets::NewMlAsset {
+            generator: "vision.foreground/1",
+            params_json: "{}",
+            input_digest: [0x77; 32],
+            input_key: [0x88; 32],
+            os_version: "test",
+            compute_device: "fake",
+        },
+    )
+    .unwrap();
+    let orphan_hash = orphan_hit.record.hash;
+    let orphan_ext = orphan_hit.record.ext.clone();
+    drop(orphan_hit);
+    let orphan_path = env.lib.layout().content_path(&orphan_hash, &orphan_ext);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&orphan_path, std::fs::Permissions::from_mode(0o644));
+    }
+    std::fs::write(&orphan_path, b"corrupt-again").unwrap();
+    let hit_none = super::ml_assets::lookup_cached(
+        &env.lib,
+        &[0x77; 32],
+        "vision.foreground/1",
+        "{}",
+        &[0x99; 32],
+    )
+    .unwrap();
+    assert!(
+        hit_none.is_none(),
+        "expected_dims == None でも破損 PNG を検出すること"
+    );
+    assert!(
+        !orphan_path.exists(),
+        "未参照の破損キャッシュファイルが完全に回収されること"
+    );
+    assert_eq!(
+        env.lib
+            .db()
+            .read(crate::library::ledger::unreferenced)
+            .unwrap(),
+        0
+    );
+    assert_consistent(&env.lib);
+}
+
+/// M32a re-review C1：
+/// `MemoryBudget = 64 MiB` で Editor を開いた状態（`reserved = 32 MiB`）で、
+/// `need > 32 MiB` の Batch ML を起動しつつ開いている Editor から `ml_remove_background` を実行しても
+/// デッドロックせず Editor 側が完了し、Editor クローズ後に Batch 側も `saved` で完了すること。
+#[test]
+fn ml_batch_open_editor_reserved_budget_no_deadlock() {
+    let (provider, _) = FakeBatchMlProvider::fixed_box();
+    // 予算 70 MiB（Editor 開放時は reserved = 35 MiB）。
+    // 2048×2048 RGBA8（16 MiB）は ML 確保量 9*4M = 36 MiB（> 35 MiB reserved）かつ
+    // トリムなし mask.erase の保存ピークが 70 MiB 以下に収まる。
+    let env = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), Some(70 << 20));
+    let rt = env.engine.runtime().unwrap().clone();
+    let mut g = Graph::new_single();
+    let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
+    g.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed { hash: slot_digest },
+        decode: DecodeOptions::default(),
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    // ML 後段で小さく切り出し、PNG 書き出し作業領域が予算 70 MiB を超えないようにする
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(2),
+        op: "image.crop".into(),
+        v: 1,
+        params: json!({ "rect": { "x": 0, "y": 0, "w": 64, "h": 64 } }),
+        inputs: vec![kura_engine::doc::PortRef::Node { id: NodeId(1) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.next_id = 3;
+    g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(2) };
+    let recipe = kura_engine::recipe::Recipe {
+        name: "ML 消し（予算）".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: g,
+        bindings: Vec::new(),
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "vision.foreground/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let rec_id = env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &recipe, 1))
+        .unwrap();
+
+    // Editor 用小さい画像（64×64）
+    let (ed_item, _) = env.png(401);
+    // Batch 用大きい単色画像（2048×2048 RGBA8: 1 枚 16 MiB → ML 確保量 >= 36 MiB > reserved 35 MiB）
+    let big_png = {
+        let px = kura_engine::value::Raster::from_rows(
+            2048,
+            2048,
+            PixelFormat::Rgba8,
+            None,
+            &vec![200u8; 2048 * 2048 * 4],
+        )
+        .unwrap();
+        let val = Value::Image(Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0
+    };
+    let (big_item, _) = add_item(&env.lib, &big_png, "png", "大きい画像");
+
+    let eenv = super::editor::EditorEnv {
+        library: &env.lib,
+        jobs: &env.jobs,
+        engine: &env.engine,
+    };
+    let opened = super::editor::open(
+        &eenv,
+        &super::editor::OpenRequest {
+            item_id: ed_item,
+            viewport: super::editor::Viewport::whole(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    // Editor が開いているので reserved = 35 MiB
+    assert_eq!(rt.budget().usage().unwrap().reserved, 35 << 20);
+
+    // Batch ML（need > 35 MiB）を起動：try_acquire 失敗で ml_slot を手放して budget 待機に入る
+    let jid = env.start(rec_id, &[big_item], BatchMode::Overwrite, false);
+    std::thread::sleep(Duration::from_millis(120));
+
+    // Editor から ml_remove_background を実行 → デッドロックせず即完了すること
+    let ed_out = super::editor::ml_remove_background(
+        &eenv,
+        &opened.session,
+        super::editor::MlRemoveBgTarget::Background,
+        &super::editor::Viewport::whole(),
+    )
+    .unwrap();
+    assert!(
+        matches!(ed_out, super::editor::MlStepOutcome::Applied { .. }),
+        "Editor ML がデッドロックせず完了すること: {ed_out:?}"
+    );
+
+    // Editor を閉じると Batch が再確保して完了すること
+    super::editor::close(&env.engine, &opened.session);
+    assert!(env.jobs.wait_idle(Duration::from_secs(30)));
+    let j = env.jobs.get(jid).unwrap();
+    assert_done(&j);
+    let err_msgs: Vec<(i64, String, Option<String>, Option<String>)> = env
+        .lib
+        .db()
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT item_id, state, code, message FROM batch_items WHERE job_id = ?1",
+            )?;
+            let rows = st.query_map([jid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .unwrap();
+    assert_eq!(
+        env_row_state(&env, jid, big_item),
+        "saved",
+        "rows: {err_msgs:?}"
+    );
+    assert_consistent(&env.lib);
 }
 
 /// M32a tri-review #10：
@@ -6385,6 +6629,81 @@ fn ml_batch_precheck_existing_fixed_mask_over_64mp_and_audio_notes() {
         predicted(&p_huge)[&huge_item],
         ("skipped".into(), Some("NotApplicable".into())),
         "p_huge={p_huge:#?}"
+    );
+    // M2: 実バッチ実行でも 64MP 超画像はデコードせずに NotApplicable でスキップすること
+    let huge_job = env.run(ml_rec.id, &[huge_item], BatchMode::Overwrite);
+    assert_done(&huge_job);
+    assert_eq!(
+        outcomes(&env, huge_job.id)[&huge_item],
+        ("skipped".into(), Some("NotApplicable".into()))
+    );
+
+    // H1: binding なし ML レシピでも前段 image.crop がバッチ実行時に拒否されること
+    let mut bad_crop_g = Graph::new_single();
+    let slot_d = kura_engine::recipe::ml_slot_digest("subject_mask");
+    bad_crop_g.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed { hash: slot_d },
+        decode: DecodeOptions::default(),
+    });
+    bad_crop_g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "image.crop".into(),
+        v: 1,
+        params: json!({ "rect": { "x": 100, "y": 100, "w": 64, "h": 64 } }),
+        inputs: vec![kura_engine::doc::PortRef::Input { id: InputId(0) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    bad_crop_g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(2),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Node { id: NodeId(1) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    bad_crop_g.next_id = 3;
+    bad_crop_g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(2) };
+    let bad_crop_r = kura_engine::recipe::Recipe {
+        name: "crop前段".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: bad_crop_g,
+        bindings: Vec::new(),
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "vision.foreground/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let bad_crop_id = env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &bad_crop_r, 3))
+        .unwrap();
+    let bad_res = super::batch::start_batch(
+        env.lib.db(),
+        &env.jobs,
+        &env.engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(bad_crop_id),
+            items: vec![edited],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    );
+    assert!(
+        bad_res.is_err(),
+        "crop 前段 ML レシピは積む前に拒否されること"
     );
 
     // 3. 上書き＋AudioTrimSilence＋loop_range → Loss::Settings

@@ -1111,27 +1111,143 @@ impl Engine {
     }
 }
 
-/// 記号 ML スロットが合流するすべてのノードについて、主入力からその非 ML 入力ポートまでの `SpaceMap` が
+/// 記号 ML スロットが合流するすべてのノードについて、主入力から各非 ML 入力ポートまでの `SpaceMap` が
 /// 恒等であることを検証する（M32a。前段に幾何変換があると、バッチ推論マスクと座標系がずれるため拒否）。
+/// ML コンシューマごとに上流 `prefix_for` を個別検証し、コンパイル失敗時も fail-open しない。
 pub(crate) fn check_ml_space_identity(engine: &Engine, recipe: &Recipe, issues: &mut Issues) {
     let ml_ids: BTreeSet<InputId> = recipe.ml_slot_map().keys().copied().collect();
     if ml_ids.is_empty() {
         return;
     }
-    let dummy = Shape::Image {
+    let dummy64 = Shape::Image {
         w: crate::shape::Dim::Exact(64),
         h: crate::shape::Dim::Exact(64),
         fmt: PixelFormat::Rgba8,
     };
-    let shapes = recipe.precheck_shapes(&dummy);
-    let Ok(plan) = engine.compile(&recipe.graph, &shapes) else {
-        return;
-    };
-    check_ml_space_identity_with_plan(&recipe.graph, &ml_ids, &plan, None, issues);
+    let shapes = recipe.precheck_shapes(&dummy64);
+    check_ml_space_identity_by_prefix(engine, &recipe.graph, &ml_ids, &shapes, None, issues);
 }
 
-/// 任意のグラフ（`base` に合成後も含む）と計画上で、`ml_ids` を消費する合流ノードの主入力側鎖に
-/// 非恒等な `SpaceMap`（`offset` 以降のノード）が含まれていないか検証する。
+/// 各 ML スロットを個別に検査し、上流ブランチ `prefix_for(graph, inp)` をコンパイルして `SpaceMap::Identity`
+/// を検証する。`64×64` で失敗した場合は `4096×4096` で再試行し、それでも検証不能なら fail-closed で拒否する。
+pub(crate) fn check_ml_space_identity_by_prefix(
+    engine: &Engine,
+    graph: &Graph,
+    ml_ids: &BTreeSet<InputId>,
+    shapes: &BTreeMap<InputId, Shape>,
+    min_node_id: Option<u32>,
+    issues: &mut Issues,
+) {
+    if ml_ids.is_empty() {
+        return;
+    }
+    let by_id: BTreeMap<NodeId, &Node> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+    let primary_ids: BTreeSet<InputId> = graph
+        .inputs
+        .iter()
+        .filter(|s| s.role == InputRole::Primary)
+        .map(|s| s.id)
+        .collect();
+    let reaches = |start: PortRef, target: InputId| -> bool {
+        let mut stack = vec![start];
+        let mut seen = BTreeSet::new();
+        while let Some(port) = stack.pop() {
+            match port {
+                PortRef::Input { id } if id == target => return true,
+                PortRef::Node { id } if seen.insert(id) => {
+                    if let Some(n) = by_id.get(&id) {
+                        stack.extend(n.inputs.iter().copied());
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    };
+    let reaches_any = |start: PortRef, targets: &BTreeSet<InputId>| -> bool {
+        targets.iter().any(|&t| reaches(start, t))
+    };
+    let mut reported: BTreeSet<NodeId> = BTreeSet::new();
+    for &ml_id in ml_ids {
+        for node in &graph.nodes {
+            if min_node_id.is_some_and(|m| node.id.0 < m) {
+                continue;
+            }
+            if !node.inputs.iter().any(|&p| reaches(p, ml_id)) {
+                continue;
+            }
+            for &inp in &node.inputs {
+                // 他 ML スロット経由でも、この `ml_id` 自身を含まず主入力へ到達する上流はすべて検査する
+                if reaches(inp, ml_id) || !reaches_any(inp, &primary_ids) {
+                    continue;
+                }
+                let prefix = bind::prefix_for(graph, inp);
+                let plan = engine.compile(&prefix, shapes).or_else(|_| {
+                    let mut large = shapes.clone();
+                    for slot in &prefix.inputs {
+                        if matches!(slot.role, InputRole::Primary) || ml_ids.contains(&slot.id) {
+                            let fmt = if ml_ids.contains(&slot.id) {
+                                PixelFormat::Gray8
+                            } else {
+                                PixelFormat::Rgba8
+                            };
+                            large.insert(
+                                slot.id,
+                                Shape::Image {
+                                    w: crate::shape::Dim::Exact(4_096),
+                                    h: crate::shape::Dim::Exact(4_096),
+                                    fmt,
+                                },
+                            );
+                        }
+                    }
+                    engine.compile(&prefix, &large)
+                });
+                let Ok(sub_plan) = plan else {
+                    // 既に上流ノード自身に別エラーが記録されている場合は二重報告しない
+                    let has_upstream_err = issues.0.iter().any(|i| {
+                        i.severity == crate::error::Severity::Error
+                            && i.node
+                                .is_some_and(|nid| prefix.nodes.iter().any(|pn| pn.id == nid))
+                    });
+                    if !has_upstream_err && reported.insert(node.id) {
+                        issues.push(
+                            Issue::error(
+                                IssueCode::BadGraph,
+                                "ML マスク入力の上流ブランチの座標系を検証できませんでした（幾何変換がないか確認してください）",
+                            )
+                            .at(node.id),
+                        );
+                    }
+                    continue;
+                };
+                let sub_ids: BTreeSet<NodeId> = prefix
+                    .nodes
+                    .iter()
+                    .filter(|n| min_node_id.is_none_or(|m| n.id.0 >= m))
+                    .map(|n| n.id)
+                    .collect();
+                let maps = sub_plan.nodes_maps(&sub_ids);
+                if sub_ids.iter().any(|id| {
+                    maps.get(id)
+                        .is_none_or(|(space, _)| *space != crate::mapping::SpaceMap::Identity)
+                }) && reported.insert(node.id)
+                {
+                    issues.push(
+                        Issue::error(
+                            IssueCode::BadGraph,
+                            "ML マスク入力より前に幾何変換（反転・切り抜き・リサイズ等）は置けません",
+                        )
+                        .at(node.id),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 任意のグラフ（`base` に合成後も含む）と計画上で、各 ML スロットを個別に検査し、
+/// それを消費する合流ノードの非 ML 入力ポート（主入力到達）に非恒等な `SpaceMap` が含まれていないか検証する。
 pub(crate) fn check_ml_space_identity_with_plan(
     graph: &Graph,
     ml_ids: &BTreeSet<InputId>,
@@ -1149,69 +1265,66 @@ pub(crate) fn check_ml_space_identity_with_plan(
         .filter(|s| s.role == InputRole::Primary)
         .map(|s| s.id)
         .collect();
-    let reaches = |start: PortRef, targets: &BTreeSet<InputId>| -> bool {
+    let reaches = |start: PortRef, target: InputId| -> bool {
         let mut stack = vec![start];
         let mut seen = BTreeSet::new();
         while let Some(port) = stack.pop() {
             match port {
-                PortRef::Input { id } => {
-                    if targets.contains(&id) {
-                        return true;
+                PortRef::Input { id } if id == target => return true,
+                PortRef::Node { id } if seen.insert(id) => {
+                    if let Some(n) = by_id.get(&id) {
+                        stack.extend(n.inputs.iter().copied());
                     }
                 }
-                PortRef::Node { id } => {
-                    if seen.insert(id)
-                        && let Some(n) = by_id.get(&id)
-                    {
-                        for &inp in &n.inputs {
-                            stack.push(inp);
-                        }
-                    }
-                }
+                _ => {}
             }
         }
         false
     };
+    let reaches_any = |start: PortRef, targets: &BTreeSet<InputId>| -> bool {
+        targets.iter().any(|&t| reaches(start, t))
+    };
     let all_ids: BTreeSet<NodeId> = graph.nodes.iter().map(|n| n.id).collect();
     let maps = plan.nodes_maps(&all_ids);
     let mut reported: BTreeSet<NodeId> = BTreeSet::new();
-    for node in &graph.nodes {
-        if min_node_id.is_some_and(|m| node.id.0 < m) {
-            continue;
-        }
-        let has_ml_branch = node.inputs.iter().any(|&p| reaches(p, ml_ids));
-        if !has_ml_branch {
-            continue;
-        }
-        for &inp in &node.inputs {
-            if reaches(inp, ml_ids) || !reaches(inp, &primary_ids) {
+    for &ml_id in ml_ids {
+        for node in &graph.nodes {
+            if min_node_id.is_some_and(|m| node.id.0 < m) {
                 continue;
             }
-            // 主入力からこの非 ML 入力ポートへ至る全ノードが SpaceMap::Identity であることを確認
-            let mut stack = vec![inp];
-            let mut seen = BTreeSet::new();
-            while let Some(port) = stack.pop() {
-                let PortRef::Node { id } = port else {
-                    continue;
-                };
-                if min_node_id.is_some_and(|m| id.0 < m) || !seen.insert(id) {
+            if !node.inputs.iter().any(|&p| reaches(p, ml_id)) {
+                continue;
+            }
+            for &inp in &node.inputs {
+                // 各 ML スロットを個別に判定するため、`ML_A → image.flip → ML_B` の間の幾何変換も検出する
+                if reaches(inp, ml_id) || !reaches_any(inp, &primary_ids) {
                     continue;
                 }
-                if let Some((space, _)) = maps.get(&id)
-                    && *space != crate::mapping::SpaceMap::Identity
-                    && reported.insert(node.id)
-                {
-                    issues.push(
-                        Issue::error(
-                            IssueCode::BadGraph,
-                            "ML マスク入力より前に幾何変換（反転・切り抜き・リサイズ等）は置けません",
-                        )
-                        .at(node.id),
-                    );
-                }
-                if let Some(n) = by_id.get(&id) {
-                    for &up in &n.inputs {
-                        stack.push(up);
+                let mut stack = vec![inp];
+                let mut seen = BTreeSet::new();
+                while let Some(port) = stack.pop() {
+                    let PortRef::Node { id } = port else {
+                        continue;
+                    };
+                    if min_node_id.is_some_and(|m| id.0 < m) || !seen.insert(id) {
+                        continue;
+                    }
+                    let non_identity = maps
+                        .get(&id)
+                        .is_none_or(|(space, _)| *space != crate::mapping::SpaceMap::Identity);
+                    if non_identity && reported.insert(node.id) {
+                        issues.push(
+                            Issue::error(
+                                IssueCode::BadGraph,
+                                "ML マスク入力より前に幾何変換（反転・切り抜き・リサイズ等）は置けません",
+                            )
+                            .at(node.id),
+                        );
+                    }
+                    if let Some(n) = by_id.get(&id) {
+                        for &up in &n.inputs {
+                            stack.push(up);
+                        }
                     }
                 }
             }

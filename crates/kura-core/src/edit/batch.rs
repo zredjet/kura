@@ -460,12 +460,12 @@ pub fn pending_batch(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
 
 /// 終わっていない（と `since` 以後に失敗・中止した）一括のジョブの入力が指すレシピの文書の根（GC の部品の片付けが残す。
 /// `save::gc_roots` が足す）。
-type HeadImage = (
-    Arc<kura_engine::value::Image>,
-    [u8; 32],
-    [u8; 32],
-    kura_engine::budget::Lease,
-);
+enum HeadRender {
+    Ready(Arc<kura_engine::value::Image>, [u8; 32], [u8; 32]),
+    NeedMoreBudget(u64),
+    Stop(JobEnd),
+}
+type HeadInputSpecs = (Vec<MultiInputSpec>, Vec<(InputId, [u8; 32])>);
 type PreStepOutput = (Vec<MaterializedPreStep>, Vec<serde_json::Value>);
 
 pub(crate) fn roots_of_input(input_json: &str) -> Option<Digest> {
@@ -1490,8 +1490,15 @@ impl BatchHandler {
                 })
                 .map_err(bind_skip)
         };
-        if recipe.bindings.is_empty() {
+        if recipe.bindings.is_empty() && !recipe.has_ml_inputs() {
             return instantiate(&BTreeMap::new()).map(Flow::Go);
+        }
+        if recipe.bindings.is_empty() && recipe.has_ml_inputs() {
+            let head_shapes = self.read_head_header_shapes(unit, runtime, item, head_doc)?;
+            return match head_shapes {
+                Flow::Go(shapes) => instantiate(&shapes).map(Flow::Go),
+                Flow::Stop(end) => Ok(Flow::Stop(end)),
+            };
         }
         let read = match self.input_shape(unit, item, head_doc) {
             Ok(Flow::Go(read)) => read,
@@ -1567,8 +1574,9 @@ impl BatchHandler {
         Ok(Flow::Go((materialized_ml, pre_results, pre_record)))
     }
 
-    /// 記号 ML スロットを「キャッシュ照合（Arbiter/予算なし）→ `MlArbiter(Bulk)` → 単一原子的 `MemoryBudget`」
-    /// の統一順序で実体化する（Editor との AB-BA デッドロック解消・保持区間短縮。M32a）。
+    /// 記号 ML スロットを「ヘッダのみ検証＋キャッシュ照合（デコード・Arbiter・予算ゼロ）
+    /// → デッドロック不能 `MlArbiter(Bulk)` + 非ブロッキング `try_acquire` → 単一回アンカー準拠レンダリング・単一 RGBA」
+    /// の順で実体化する（C1 / H1 / M1 / M2 解消。M32a）。
     #[allow(clippy::too_many_arguments)]
     fn materialize_ml_inputs(
         &self,
@@ -1588,38 +1596,143 @@ impl BatchHandler {
             ));
         }
         let library = unit.ctx.library();
+        let db = library.db();
+        let codecs = self.engine.codecs();
+        let limits = runtime.bulk(|e| e.limits().clone());
         let mon = UnitMonitor(unit);
-        // 1. まず Arbiter / ML 予算を一切持たずに頭文書を描画し、寸法・色空間・Editor 共通 input_key を取得する。
-        let (img, input_digest, input_key, head_lease) =
-            match self.render_head_image(unit, runtime, item, head_doc, 0)? {
-                Flow::Go(quad) => quad,
-                Flow::Stop(end) => return Ok(Flow::Stop(end)),
+
+        // 1. ヘッダのみで形状・64MP 上限・推定メモリを取得し、DB 記録があればデコードゼロでキャッシュ照合する。
+        let (specs, slot_hashes) = self.build_head_input_specs(library, item, head_doc)?;
+        let mut header_shapes = BTreeMap::new();
+        let mut est_spec = EstimateSpec::new(runtime.bulk_threads() as u64).digests(true);
+        let mut file_groups: BTreeMap<std::path::PathBuf, u64> = BTreeMap::new();
+        for spec in &specs {
+            let (shape, src_path, source) = match &spec.anchor {
+                Some(a) => {
+                    let ap = library.layout().content_path(&a.hash, &a.ext);
+                    match File::open(&ap)
+                        .map_err(EngineError::from)
+                        .and_then(|f| anchor::shape(&mut BufReader::new(f), &limits))
+                    {
+                        Ok(s) => (
+                            s,
+                            ap,
+                            kura_engine::render::estimate::Source::Decoder {
+                                decoder: &anchor::AnchorDecoder,
+                                format: anchor::FORMAT,
+                            },
+                        ),
+                        Err(_) => {
+                            let s = runtime
+                                .bulk(|_| {
+                                    codecs.shape_path_monitored(
+                                        &spec.original,
+                                        &spec.format,
+                                        &spec.opts,
+                                        &limits,
+                                        &mon,
+                                    )
+                                })
+                                .map_err(|e| failed(from_engine("元を読めません", e)))?
+                                .0;
+                            (
+                                s,
+                                spec.original.clone(),
+                                kura_engine::render::estimate::Source::Decode {
+                                    codecs: &codecs,
+                                    format: &spec.format,
+                                },
+                            )
+                        }
+                    }
+                }
+                None => {
+                    let s = runtime
+                        .bulk(|_| {
+                            codecs.shape_path_monitored(
+                                &spec.original,
+                                &spec.format,
+                                &spec.opts,
+                                &limits,
+                                &mon,
+                            )
+                        })
+                        .map_err(|e| {
+                            if matches!(e.root(), EngineError::Canceled) {
+                                CoreError::Canceled
+                            } else {
+                                from_engine("元を読めません", e)
+                            }
+                        });
+                    let s = match s {
+                        Ok((shape, _)) => shape,
+                        Err(CoreError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+                        Err(e) => return Err(failed(e)),
+                    };
+                    (
+                        s,
+                        spec.original.clone(),
+                        kura_engine::render::estimate::Source::Decode {
+                            codecs: &codecs,
+                            format: &spec.format,
+                        },
+                    )
+                }
             };
-        let w = img.px.width();
-        let h = img.px.height();
-        let pixels = u64::from(w).saturating_mul(u64::from(h));
-        if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM || pixels > MAX_PIXELS {
+            header_shapes.insert(spec.id, shape);
+            let next_g = file_groups.len() as u64;
+            let group = *file_groups.entry(src_path.clone()).or_insert(next_g);
+            let len = std::fs::metadata(&src_path).map_or(0, |m| m.len());
+            est_spec = est_spec
+                .input(spec.id, source)
+                .input_len(spec.id, len)
+                .input_file_group(spec.id, group);
+        }
+        let head_plan = runtime
+            .bulk(|e| e.compile(head_doc, &header_shapes))
+            .map_err(|issues| {
+                Skip::skipped("NotApplicable", format!("文書を描けません：{issues}"))
+            })?;
+        let out_shape = head_plan
+            .output_shapes()
+            .first()
+            .map(|(_, s)| *s)
+            .ok_or_else(|| failed(CoreError::Invalid("文書に出力がありません".into())))?;
+        let Shape::Image {
+            w: Dim::Exact(w64),
+            h: Dim::Exact(h64),
+            ..
+        } = out_shape
+        else {
             return Err(Skip::skipped(
                 "NotApplicable",
-                format!("ML マスク処理の対応寸法外です（{w}×{h} px）"),
+                "ML マスク処理は 1 枚の静止画だけに適用できます".into(),
+            ));
+        };
+        let pixels = w64.saturating_mul(h64);
+        if w64 == 0
+            || h64 == 0
+            || w64 > u64::from(MAX_DIM)
+            || h64 > u64::from(MAX_DIM)
+            || pixels > MAX_PIXELS
+        {
+            return Err(Skip::skipped(
+                "NotApplicable",
+                format!("ML マスク処理の対応寸法外です（{w64}×{h64} px）"),
             ));
         }
-        let color_space = resolve_ml_color_space(head_doc.working_color_space, &img);
-        // 入力画像と head_lease を即解放して、キャッシュ照合・Arbiter 待機中に MemoryBudget を一切保持しない。
-        drop(img);
-        drop(head_lease);
-
+        let w = w64 as u32;
+        let h = h64 as u32;
         let mask_shape = Shape::Image {
-            w: Dim::Exact(w as u64),
-            h: Dim::Exact(h as u64),
+            w: Dim::Exact(w64),
+            h: Dim::Exact(h64),
             fmt: kura_engine::value::PixelFormat::Gray8,
         };
+
         let mut results: Vec<Option<MaterializedMl>> = vec![None; recipe.ml_inputs.len()];
         let mut params_list: Vec<String> = Vec::with_capacity(recipe.ml_inputs.len());
         let mut missed: Vec<usize> = Vec::new();
-
-        // 2. キャッシュ照合（Arbiter/ML 予算なし。BLAKE3・Gray8・(w, h) 検証付きで破損キャッシュを無効化）
-        for (idx, slot) in recipe.ml_inputs.iter().enumerate() {
+        for slot in &recipe.ml_inputs {
             let params_str = String::from_utf8(
                 kura_engine::digest::canonical_within(
                     &slot.params_json,
@@ -1628,11 +1741,254 @@ impl BatchHandler {
                 .map_err(|e| failed(from_engine("ML スロット引数を正規化できません", e)))?,
             )
             .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
+            params_list.push(params_str);
+        }
+
+        // DB 記録（アンカーまたは前版の item_version_inputs）から全入力の value_digest が分かればデコードゼロで照合
+        let recorded_fps: BTreeMap<InputId, [u8; 32]> = {
+            let mut map = BTreeMap::new();
+            for spec in &specs {
+                if let Some(rec) = &spec.recorded {
+                    map.insert(spec.id, rec.decoded.value_digest.0);
+                }
+            }
+            if map.len() < specs.len()
+                && head.version > 0
+                && let Ok(Some(ver_id)) = db.read(|c| {
+                    Ok(c.prepare_cached(
+                        "SELECT id FROM item_versions WHERE item_id = ?1 AND version = ?2",
+                    )?
+                    .query_row(params![item, head.version], |r| r.get::<_, i64>(0))
+                    .optional()?)
+                })
+                && let Ok(rows) = db.read(|c| {
+                    let mut stmt = c.prepare_cached(
+                        "SELECT input, value_digest FROM item_version_inputs WHERE version_id = ?1",
+                    )?;
+                    let list = stmt.query_map([ver_id], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+                    })?;
+                    Ok(list.collect::<std::result::Result<Vec<_>, _>>()?)
+                })
+            {
+                for (inp_id, vd) in rows {
+                    if let (Ok(id_u16), Ok(hash)) =
+                        (u16::try_from(inp_id), <[u8; 32]>::try_from(vd.as_slice()))
+                    {
+                        map.entry(InputId(id_u16)).or_insert(hash);
+                    }
+                }
+            }
+            map
+        };
+        let header_input_key = if recorded_fps.len() == specs.len()
+            && let Some(out_def) = head_doc.outputs.first()
+        {
+            let mut fp_inputs = BTreeMap::new();
+            for ((id, src_hash), _) in slot_hashes.iter().zip(&specs) {
+                if let (Some(vd), Some(sh)) = (recorded_fps.get(id), header_shapes.get(id)) {
+                    let _ = sh;
+                    fp_inputs.insert(
+                        *id,
+                        kura_engine::render::cache::FingerprintedInput {
+                            value: kura_engine::Value::Image(Arc::new(kura_engine::value::Image {
+                                px: kura_engine::value::Raster::from_rows(
+                                    1,
+                                    1,
+                                    kura_engine::value::PixelFormat::Gray8,
+                                    None,
+                                    &[0],
+                                )
+                                .map_err(|e| failed(from_engine("指紋計算に失敗しました", e)))?,
+                                meta: kura_engine::value::ImageMeta::default(),
+                            })),
+                            source: Digest(*src_hash),
+                            fingerprint: Fingerprint(Digest(*vd)),
+                        },
+                    );
+                }
+            }
+            if fp_inputs.len() == specs.len() {
+                runtime
+                    .bulk(|e| e.fingerprints(&head_plan, &fp_inputs))
+                    .ok()
+                    .and_then(|fps| fps.port(out_def.from))
+                    .map(|port_fp| compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, (w64, h64)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        for (idx, slot) in recipe.ml_inputs.iter().enumerate() {
+            if let Some(hk) = header_input_key
+                && let Some(hit) = ml_assets::lookup_cached_by_input_key(
+                    library,
+                    &hk,
+                    &slot.generator,
+                    &params_list[idx],
+                    Some((w, h)),
+                )
+                .map_err(failed)?
+            {
+                let hash = hit.record.hash;
+                row_pins.pin_hit(hit).map_err(failed)?;
+                results[idx] = Some(MaterializedMl {
+                    slot: slot.slot.clone(),
+                    hash: Digest(hash),
+                    shape: mask_shape,
+                });
+                continue;
+            }
+            missed.push(idx);
+        }
+        if missed.is_empty() {
+            let out = results
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| failed(CoreError::Invalid("ML 結果が欠けています".into())))?;
+            return Ok(Flow::Go(out));
+        }
+
+        // 未キャッシュのスロットに対して生成器・プロバイダを事前検証する
+        for &idx in &missed {
+            let slot = &recipe.ml_inputs[idx];
+            if MlGenerator::parse(&slot.generator).is_none() {
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!("この環境は ML 生成器 {} に対応していません", slot.generator),
+                ));
+            }
+        }
+        let Some(provider) = self.engine.ml_mask_provider() else {
+            return Err(Skip::skipped(
+                "Unavailable",
+                "この環境では機械学習のマスク生成に対応していません".into(),
+            ));
+        };
+
+        let est = runtime
+            .bulk(|e| e.estimate(&head_plan, &est_spec, None))
+            .map_err(|e| failed(from_engine("ML 入力のメモリを見積もれません", e)))?;
+        let extra_bytes = pixels.saturating_mul(4).saturating_add(pixels);
+        let mut need = est
+            .peak
+            .max(out_shape.value_bytes().saturating_add(extra_bytes));
+        if need > runtime.budget().total() {
+            return Err(failed(CoreError::TooLarge(
+                "ML 推論に必要なメモリが予算の上限を超えています".into(),
+            )));
+        }
+
+        // 2. デッドロック不能ループ（C1）：`ml_slot` を持ったままブロッキング `budget.acquire` しない。
+        //    `try_acquire` 失敗時は必ず `ml_slot` を手放してから `budget.acquire` で待機し直す。
+        let (ml_slot, lease, img, input_digest, input_key) = loop {
+            let ml_slot = match self.engine.ml_arbiter().acquire(MlPriority::Bulk, &mon) {
+                Ok(guard) => guard,
+                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
+            };
+            if let Some(hk) = header_input_key {
+                let mut still_missed = Vec::new();
+                for idx in missed.iter().copied() {
+                    if results[idx].is_some() {
+                        continue;
+                    }
+                    let slot = &recipe.ml_inputs[idx];
+                    if let Some(hit) = ml_assets::lookup_cached_by_input_key(
+                        library,
+                        &hk,
+                        &slot.generator,
+                        &params_list[idx],
+                        Some((w, h)),
+                    )
+                    .map_err(failed)?
+                    {
+                        let hash = hit.record.hash;
+                        row_pins.pin_hit(hit).map_err(failed)?;
+                        results[idx] = Some(MaterializedMl {
+                            slot: slot.slot.clone(),
+                            hash: Digest(hash),
+                            shape: mask_shape,
+                        });
+                    } else {
+                        still_missed.push(idx);
+                    }
+                }
+                missed = still_missed;
+                if missed.is_empty() {
+                    drop(ml_slot);
+                    let out = results
+                        .into_iter()
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| {
+                            failed(CoreError::Invalid("ML 結果が欠けています".into()))
+                        })?;
+                    return Ok(Flow::Go(out));
+                }
+            }
+            let lease = match runtime.budget().try_acquire(need, Class::Bulk) {
+                Ok(Some(l)) => l,
+                Ok(None) => {
+                    // 開いている Editor がいつでも MlArbiter(Interactive) を取れるよう先に手放す
+                    drop(ml_slot);
+                    let probe = match runtime.budget().acquire(need, Class::Bulk, &mon) {
+                        Ok(p) => p,
+                        Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                            return Ok(Flow::Stop(JobEnd::Paused));
+                        }
+                        Err(e) => {
+                            return Err(failed(from_engine("ML 入力のメモリを確保できません", e)));
+                        }
+                    };
+                    drop(probe);
+                    continue;
+                }
+                Err(e) => return Err(failed(from_engine("ML 入力のメモリを確保できません", e))),
+            };
+
+            match self.render_head_image_with_lease(
+                unit,
+                runtime,
+                head_doc,
+                &specs,
+                &slot_hashes,
+                extra_bytes,
+                lease.bytes(),
+            )? {
+                HeadRender::Ready(img, input_digest, input_key) => {
+                    break (ml_slot, lease, img, input_digest, input_key);
+                }
+                HeadRender::NeedMoreBudget(new_need) => {
+                    drop(lease);
+                    drop(ml_slot);
+                    if new_need > runtime.budget().total() {
+                        return Err(failed(CoreError::TooLarge(
+                            "ML 推論に必要なメモリが予算の上限を超えています".into(),
+                        )));
+                    }
+                    need = new_need;
+                }
+                HeadRender::Stop(end) => return Ok(Flow::Stop(end)),
+            }
+        };
+
+        if img.px.width() != w || img.px.height() != h {
+            return Err(failed(CoreError::Conflict(
+                "ML 推論中に頭画像の寸法が変わりました".into(),
+            )));
+        }
+
+        // 3. デコード済み `input_digest` / `input_key` でキャッシュ再照合（tEXt 違い同一画素の再利用）
+        let mut still_missed = Vec::new();
+        for idx in missed {
+            let slot = &recipe.ml_inputs[idx];
             if let Some(hit) = ml_assets::lookup_cached_verified(
                 library,
                 &input_digest,
                 &slot.generator,
-                &params_str,
+                &params_list[idx],
                 &input_key,
                 Some((w, h)),
             )
@@ -1646,69 +2002,50 @@ impl BatchHandler {
                     shape: mask_shape,
                 });
             } else {
-                missed.push(idx);
+                still_missed.push(idx);
             }
-            params_list.push(params_str);
+        }
+        if still_missed.is_empty() {
+            drop(img);
+            drop(ml_slot);
+            drop(lease);
+            let out = results
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| failed(CoreError::Invalid("ML 結果が欠けています".into())))?;
+            return Ok(Flow::Go(out));
         }
 
-        // 3. キャッシュミスしたスロットのみ統一順「MlArbiter(Bulk) → 単一原子的 MemoryBudget」で推論
-        let extra_bytes = pixels.saturating_mul(4).saturating_add(pixels);
-        for idx in missed {
+        // 4. 単一回 RGBA 変換 → 元画像即解放 → 全未ヒットスロット推論 → 直後に `ml_slot` 解放
+        let color_space = resolve_ml_color_space(head_doc.working_color_space, &img);
+        let mut rgba_base = Some(
+            image_to_premultiplied_rgba8(&img)
+                .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
+        );
+        drop(img);
+        let mut generated_list = Vec::with_capacity(still_missed.len());
+        let last_pos = still_missed.len() - 1;
+        for (pos, idx) in still_missed.into_iter().enumerate() {
             let slot = &recipe.ml_inputs[idx];
-            let params_str = &params_list[idx];
             let Some(generator) = MlGenerator::parse(&slot.generator) else {
+                drop(ml_slot);
                 return Err(Skip::skipped(
                     "Unsupported",
                     format!("この環境は ML 生成器 {} に対応していません", slot.generator),
                 ));
             };
-            let Some(provider) = self.engine.ml_mask_provider() else {
-                return Err(Skip::skipped(
-                    "Unavailable",
-                    "この環境では機械学習のマスク生成に対応していません".into(),
-                ));
+            let rgba_premultiplied = if pos == last_pos {
+                rgba_base.take().ok_or_else(|| {
+                    failed(CoreError::Invalid("ML RGBA バッファがありません".into()))
+                })?
+            } else {
+                rgba_base
+                    .as_ref()
+                    .ok_or_else(|| {
+                        failed(CoreError::Invalid("ML RGBA バッファがありません".into()))
+                    })?
+                    .clone()
             };
-            let ml_slot = match self.engine.ml_arbiter().acquire(MlPriority::Bulk, &mon) {
-                Ok(guard) => guard,
-                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
-                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
-            };
-            // 待機中に別ワーカーや Editor が同じマスクをキャッシュ済みなら再推論を省く
-            if let Some(hit) = ml_assets::lookup_cached_verified(
-                library,
-                &input_digest,
-                &slot.generator,
-                params_str,
-                &input_key,
-                Some((w, h)),
-            )
-            .map_err(failed)?
-            {
-                drop(ml_slot);
-                let hash = hit.record.hash;
-                row_pins.pin_hit(hit).map_err(failed)?;
-                results[idx] = Some(MaterializedMl {
-                    slot: slot.slot.clone(),
-                    hash: Digest(hash),
-                    shape: mask_shape,
-                });
-                continue;
-            }
-            // 多入力デコード・描画中間領域・保持画像・RGBA・推論マスクを単一 lease で一括確保する
-            let (img, digest2, key2, lease) =
-                match self.render_head_image(unit, runtime, item, head_doc, extra_bytes)? {
-                    Flow::Go(quad) => quad,
-                    Flow::Stop(end) => return Ok(Flow::Stop(end)),
-                };
-            if img.px.width() != w || img.px.height() != h || digest2 != input_digest {
-                return Err(failed(CoreError::Conflict(
-                    "ML 推論中に頭画像の内容が変わりました".into(),
-                )));
-            }
-            let rgba_premultiplied = image_to_premultiplied_rgba8(&img)
-                .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
-            // 変換直後に保持画像を解放して実メモリピークを抑える（lease は推論完了まで維持）
-            drop(img);
             let req = MlMaskRequest {
                 generator,
                 color_space,
@@ -1717,12 +2054,10 @@ impl BatchHandler {
                 rgba_premultiplied,
                 staging_dir: library.layout().staging_dir(),
             };
-            let generated_res = provider.generate_mask(req, &mon);
-            // 推論完了直後に Arbiter 枠を解放し、登録・ピン処理へ跨がせない
-            drop(ml_slot);
-            let generated = match generated_res {
-                Ok(MlMaskOutcome::Generated(g)) => g,
+            match provider.generate_mask(req, &mon) {
+                Ok(MlMaskOutcome::Generated(g)) => generated_list.push((idx, generator, g)),
                 Ok(MlMaskOutcome::Empty) => {
+                    drop(ml_slot);
                     return Err(Skip::skipped(
                         "NotApplicable",
                         match generator {
@@ -1731,25 +2066,47 @@ impl BatchHandler {
                         },
                     ));
                 }
-                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
-                Err(MlWorkerError::Unsupported(m)) => return Err(Skip::skipped("Unsupported", m)),
-                Err(MlWorkerError::Unavailable(m)) => return Err(Skip::skipped("Unavailable", m)),
-                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
-            };
+                Err(MlWorkerError::Canceled) => {
+                    drop(ml_slot);
+                    return Ok(Flow::Stop(JobEnd::Paused));
+                }
+                Err(MlWorkerError::Unsupported(m)) => {
+                    drop(ml_slot);
+                    return Err(Skip::skipped("Unsupported", m));
+                }
+                Err(MlWorkerError::Unavailable(m)) => {
+                    drop(ml_slot);
+                    return Err(Skip::skipped("Unavailable", m));
+                }
+                Err(err) => {
+                    drop(ml_slot);
+                    return Err(Skip::failed(&CoreError::Invalid(err.to_string())));
+                }
+            }
+        }
+        // 全推論完了直後に Arbiter 枠を解放し、登録・ピン処理を跨がない
+        drop(ml_slot);
+
+        let mut registered = Vec::with_capacity(generated_list.len());
+        for (idx, generator, generated) in generated_list {
             let hit = ml_assets::register_png(
                 library,
                 &generated.png_bytes,
                 &NewMlAsset {
                     generator: generator.as_str(),
-                    params_json: params_str,
-                    input_digest: digest2,
-                    input_key: key2,
+                    params_json: &params_list[idx],
+                    input_digest,
+                    input_key,
                     os_version: &generated.os_version,
                     compute_device: &generated.compute_device,
                 },
             )
             .map_err(failed)?;
-            drop(lease);
+            registered.push((idx, hit));
+        }
+        drop(lease);
+        for (idx, hit) in registered {
+            let slot = &recipe.ml_inputs[idx];
             let hash = hit.record.hash;
             row_pins.pin_hit(hit).map_err(failed)?;
             results[idx] = Some(MaterializedMl {
@@ -1759,33 +2116,22 @@ impl BatchHandler {
             });
         }
 
-        let mut out = Vec::with_capacity(results.len());
-        for item_res in results {
-            out.push(
-                item_res
-                    .ok_or_else(|| failed(CoreError::Invalid("ML 結果が欠けています".into())))?,
-            );
-        }
+        let out = results
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| failed(CoreError::Invalid("ML 結果が欠けています".into())))?;
         Ok(Flow::Go(out))
     }
 
-    /// ML 推論入力のため、編集済みの頭文書 `head_doc` をアンカー準拠の複数入力読み（`save::read::read_multi_inputs`）
-    /// と単一の原子的 `MemoryBudget` 確保（`extra_bytes` を合算）で描画し、保持画像・`input_digest`・
-    /// Editor 共通 `input_key`・生存管理 `Lease` を返す（M32a）。
-    fn render_head_image(
+    /// `head_doc` の全入力スロット（主入力＋既存 `Fixed`＋アンカー情報）を解決する。
+    fn build_head_input_specs(
         &self,
-        unit: &BatchUnit<'_>,
-        runtime: &EngineRuntime,
+        library: &Library,
         item: i64,
         head_doc: &Graph,
-        extra_bytes: u64,
-    ) -> std::result::Result<Flow<HeadImage>, Skip> {
+    ) -> std::result::Result<HeadInputSpecs, Skip> {
         let failed = |e: CoreError| Skip::failed(&e);
-        let library = unit.ctx.library();
         let db = library.db();
-        let codecs = self.engine.codecs();
-        let limits = runtime.bulk(|e| e.limits().clone());
-        let mon = UnitMonitor(unit);
         let original = db
             .read(|c| versions::original(c, item))
             .map_err(failed)?
@@ -1869,7 +2215,89 @@ impl BatchHandler {
                 }
             }
         }
+        Ok((specs, slot_hashes))
+    }
+
+    /// `head_doc` の全入力スロットの実形状をヘッダのみで読む（`bind` での空間検証用。H1）。
+    fn read_head_header_shapes(
+        &self,
+        unit: &BatchUnit<'_>,
+        runtime: &EngineRuntime,
+        item: i64,
+        head_doc: &Graph,
+    ) -> std::result::Result<Flow<BTreeMap<InputId, Shape>>, Skip> {
+        let failed = |e: CoreError| Skip::failed(&e);
+        let library = unit.ctx.library();
+        let codecs = self.engine.codecs();
+        let limits = runtime.bulk(|e| e.limits().clone());
+        let mon = UnitMonitor(unit);
+        let (specs, _) = self.build_head_input_specs(library, item, head_doc)?;
+        let mut shapes = BTreeMap::new();
+        for spec in &specs {
+            let shape = if let Some(a) = &spec.anchor {
+                let ap = library.layout().content_path(&a.hash, &a.ext);
+                File::open(&ap)
+                    .map_err(EngineError::from)
+                    .and_then(|f| anchor::shape(&mut BufReader::new(f), &limits))
+                    .or_else(|_| {
+                        runtime
+                            .bulk(|_| {
+                                codecs.shape_path_monitored(
+                                    &spec.original,
+                                    &spec.format,
+                                    &spec.opts,
+                                    &limits,
+                                    &mon,
+                                )
+                            })
+                            .map(|(s, _)| s)
+                    })
+            } else {
+                runtime
+                    .bulk(|_| {
+                        codecs.shape_path_monitored(
+                            &spec.original,
+                            &spec.format,
+                            &spec.opts,
+                            &limits,
+                            &mon,
+                        )
+                    })
+                    .map(|(s, _)| s)
+            };
+            match shape {
+                Ok(s) => {
+                    shapes.insert(spec.id, s);
+                }
+                Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                    return Ok(Flow::Stop(JobEnd::Paused));
+                }
+                Err(e) => return Err(failed(from_engine("元を読めません", e))),
+            }
+        }
+        Ok(Flow::Go(shapes))
+    }
+
+    /// 既に取得済みの `lease`（`held_bytes`）のもとで `head_doc` を 1 回だけアンカー準拠レンダリングする。
+    /// アンカーフォールバック等で必要量が増えた場合は `HeadRender::NeedMoreBudget` を返す。
+    #[allow(clippy::too_many_arguments)]
+    fn render_head_image_with_lease(
+        &self,
+        unit: &BatchUnit<'_>,
+        runtime: &EngineRuntime,
+        head_doc: &Graph,
+        specs: &[MultiInputSpec],
+        slot_hashes: &[(InputId, [u8; 32])],
+        extra_bytes: u64,
+        held_bytes: u64,
+    ) -> std::result::Result<HeadRender, Skip> {
+        let failed = |e: CoreError| Skip::failed(&e);
+        let library = unit.ctx.library();
+        let codecs = self.engine.codecs();
+        let limits = runtime.bulk(|e| e.limits().clone());
+        let mon = UnitMonitor(unit);
         let mut warnings = Vec::new();
+        let mut need_more: Option<u64> = None;
         let read = match read_multi_inputs(
             unit,
             runtime,
@@ -1877,7 +2305,7 @@ impl BatchHandler {
             library.layout(),
             &limits,
             &mon,
-            &specs,
+            specs,
             "ML 入力画像を読めません",
             true,
             &mut warnings,
@@ -1890,7 +2318,7 @@ impl BatchHandler {
                     .first()
                     .map(|(_, s)| *s)
                     .ok_or_else(|| CoreError::Invalid("文書に出力がありません".into()))?;
-                let mut est_spec = EstimateSpec::new(0).digests(true);
+                let mut est_spec = EstimateSpec::new(runtime.bulk_threads() as u64).digests(true);
                 let mut file_groups: BTreeMap<std::path::PathBuf, u64> = BTreeMap::new();
                 for (id, ms, how) in planned {
                     let path = how.path(&ms.original);
@@ -1905,36 +2333,36 @@ impl BatchHandler {
                 let est = runtime
                     .bulk(|e| e.estimate(&plan, &est_spec, None))
                     .map_err(|e| from_engine("ML 入力のメモリを見積もれません", e))?;
-                let out_bytes = out_shape.value_bytes();
-                let need = est.peak.max(out_bytes.saturating_add(extra_bytes));
-                let lease = runtime
-                    .budget()
-                    .acquire(need, Class::Bulk, &mon)
-                    .map_err(|e| {
-                        if matches!(e.root(), EngineError::Canceled) {
-                            CoreError::Canceled
-                        } else {
-                            from_engine("ML 入力のメモリを確保できません", e)
-                        }
-                    })?;
-                Ok(Flow::Go((plan, lease)))
+                let need = est
+                    .peak
+                    .max(out_shape.value_bytes().saturating_add(extra_bytes));
+                if need > held_bytes {
+                    need_more = Some(need);
+                    return Err(CoreError::Canceled);
+                }
+                Ok(Flow::Go(plan))
             },
         ) {
             Ok(Flow::Go(MultiRead::Read { inputs, prep })) => (inputs, prep),
             Ok(Flow::Go(MultiRead::Unavailable(m) | MultiRead::Mismatch(m))) => {
                 return Err(failed(CoreError::Mismatch(m)));
             }
-            Ok(Flow::Stop(end)) => return Ok(Flow::Stop(end)),
-            Err(CoreError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+            Ok(Flow::Stop(end)) => return Ok(HeadRender::Stop(end)),
+            Err(CoreError::Canceled) => {
+                if let Some(n) = need_more {
+                    return Ok(HeadRender::NeedMoreBudget(n));
+                }
+                return Ok(HeadRender::Stop(JobEnd::Paused));
+            }
             Err(e @ CoreError::Unfit(_)) => {
                 return Err(Skip::skipped("NotApplicable", e.to_string()));
             }
             Err(e) => return Err(failed(e)),
         };
-        let (decoded_inputs, (plan, lease)) = read;
+        let (decoded_inputs, plan) = read;
         let mut values = BTreeMap::new();
         let mut fp_inputs = BTreeMap::new();
-        for ((id, src_hash), decoded) in slot_hashes.into_iter().zip(decoded_inputs) {
+        for ((id, src_hash), decoded) in slot_hashes.iter().copied().zip(decoded_inputs) {
             let source = Digest(src_hash);
             let fp = Fingerprint::of_decoded(&decoded.decoded);
             values.insert(
@@ -1966,7 +2394,7 @@ impl BatchHandler {
         let rendered = match runtime.bulk(|e| e.render(&plan, &values, &mon)) {
             Ok(r) => r,
             Err(e) if matches!(e.root(), EngineError::Canceled) => {
-                return Ok(Flow::Stop(JobEnd::Paused));
+                return Ok(HeadRender::Stop(JobEnd::Paused));
             }
             Err(e) => return Err(failed(from_engine("ML 入力用の画像を描けません", e))),
         };
@@ -1989,7 +2417,7 @@ impl BatchHandler {
             IPoint { x: 0, y: 0 },
             (u64::from(img.px.width()), u64::from(img.px.height())),
         );
-        Ok(Flow::Go((img, digest.0, input_key, lease)))
+        Ok(HeadRender::Ready(img, digest.0, input_key))
     }
 
     /// 事前解析ステップ（`AudioTrimSilence`）を有界ストリーミング解析で実行する（60 分級でも全量 RAM 展開なし）。
