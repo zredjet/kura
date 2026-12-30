@@ -1445,6 +1445,7 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
         op_name: None,
         mask_node: None,
         has_mask: false,
+        mask_reads_prev_pixels: false,
         resize_node: None,
         interpolation: None,
         transform_node: None,

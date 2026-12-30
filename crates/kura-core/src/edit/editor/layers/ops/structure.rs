@@ -7,20 +7,25 @@ use kura_engine::doc::{
     Node, NodeId, NodeMeta, PortRef, WorkingColorSpace,
 };
 use kura_engine::geom::{IPoint, coord_ok};
+use kura_engine::imaging::pixels::is_16;
 use kura_engine::ops::layer::blend::{LayerBlendMode, LayerComposite};
 use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::value::PixelFormat;
-use kura_engine::{Digest, EngineError, Value};
+use kura_engine::{Digest, EngineError, Shape, Value};
 use serde_json::Value as Json;
 
-use super::super::tree::{LayerUnit, extract_unit, parse_graph, prune_unreachable};
+use super::super::tree::{
+    LayerUnit, extract_unit, mask_port_reads_prev_pixels, parse_graph, prune_unreachable,
+    resolve_port_image_dims_and_fmt,
+};
 use super::super::{ChainTarget, LayerKind, LayerMode};
 use super::graph::{
     alloc_node_id, attach_unit, blank_params_json, blend_params_json, canvas_blank_spec,
     check_target_depth, collapse_clipped_base_if_empty, commit_graph_replace, detach_unit,
-    ensure_clipped_base, invalid, neutral_input_port, promote_standalone_to_blend, push_node,
-    rewire_entry_ports, set_blend_composite, validate_target_for_insert,
+    ensure_clipped_base, head_plan_for, invalid, neutral_input_port, parse_blend_params,
+    promote_standalone_to_blend, push_node, rewire_entry_ports, set_blend_composite,
+    validate_target_for_insert,
 };
 use super::transform::{
     apply_offset_delta_to_group_children, ensure_downstream_identity_for_insert,
@@ -630,13 +635,32 @@ fn append_effects_group_suffix(base: &str) -> String {
 
 /// `Step::WrapMaskedLayerForEffects`：マスク付きレイヤーを 1 Undo 手で分離グループへ包み、
 /// 合成モード・不透明度・可視状態および既存の排他 `layer.effects`（`effects_pad` 補償込み）を外殻へ移す（M27-2）。
+/// 下流鎖の一時短縮再解析を避け、`layer.prev` 寸法から透明下地 `g0` を作ってその場で `gid` へ差し替える。
 pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
     editor: &Editor,
     st: &mut State,
     layer_id: NodeId,
 ) -> Result<Vec<NodeId>, EditorError> {
-    let (w, h, fmt) = canvas_blank_spec(st)?;
-    let mut g = st.session.head().to_graph();
+    if st.audio.is_some() {
+        return Err(invalid("音声のエディタではレイヤー操作を使えません"));
+    }
+    let out_shape = st
+        .plan
+        .output_shapes()
+        .into_iter()
+        .find(|(id, _)| *id == st.output)
+        .map(|(_, s)| s)
+        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
+    if !matches!(out_shape, Shape::Image { .. }) {
+        return Err(invalid("レイヤー操作は 1 枚の画像にだけ使えます"));
+    }
+
+    let head = st.session.head().clone();
+    let (head_plan, head_shapes) = head_plan_for(editor, st, &head)?;
+    let head_inputs = st.fingerprinted_inputs_for(&head);
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+
+    let mut g = head.to_graph();
     let parsed = parse_graph(&g, st.output)
         .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
     let layer = parsed
@@ -683,6 +707,11 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
             "マスクのないレイヤーには通常の効果をそのまま使えます",
         ));
     }
+    if mask_port_reads_prev_pixels(&g, layer.prev, layer.mask_port) {
+        return Err(invalid(
+            "下地の画素を参照するマスク（自動選択・色域選択）は分離グループで包めません",
+        ));
+    }
     if let ChainTarget::Group(parent_id) = layer.chain
         && let Some(parent) = parsed.layer(parent_id)
         && parent.kind == LayerKind::IsolatedGroup
@@ -694,6 +723,25 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
     }
 
     check_target_depth(&parsed, layer.chain, parsed.subtree_height(layer_id) + 1)?;
+
+    let (prev_w, prev_h, prev_fmt) = resolve_port_image_dims_and_fmt(
+        &g,
+        &head_plan,
+        &head_shapes,
+        &head_inputs,
+        &limits,
+        layer.prev,
+    )
+    .ok_or_else(|| invalid("下地の大きさを確定できないため分離グループで包めません"))?;
+    let w = u32::try_from(prev_w)
+        .map_err(|_| EditorError::TooLarge("下地の幅が大きすぎます".into()))?;
+    let h = u32::try_from(prev_h)
+        .map_err(|_| EditorError::TooLarge("下地の高さが大きすぎます".into()))?;
+    let fmt = if is_16(prev_fmt) {
+        PixelFormat::Rgba16
+    } else {
+        PixelFormat::Rgba8
+    };
 
     let outer_mode = match layer.mode {
         LayerMode::Blend(m) => m,
@@ -737,10 +785,35 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
         .unwrap_or_else(|| default_layer_base_name(layer.kind));
     let group_name = append_effects_group_suffix(base_name);
 
-    // 1. 対象レイヤーを親鎖から切り離し（内部共有参照の検証もここで完了）
-    let (inner_unit, parent_chain, insert_idx) = detach_unit(&mut g, st.output, layer_id)?;
+    // 1. 内部ノードの共有参照を検証し、`layer.prev` と全外部接続先（ノード・出力）を事前捕捉
+    let inner_unit = extract_unit(&g, &parsed, &layer)?;
+    let orig_prev = layer.prev;
+    let target_port = PortRef::Node { id: layer_id };
+    let node_consumers: Vec<(NodeId, usize)> = g
+        .nodes
+        .iter()
+        .filter(|n| !inner_unit.nodes.contains(&n.id))
+        .flat_map(|n| {
+            n.inputs
+                .iter()
+                .enumerate()
+                .filter(|&(_, &p)| p == target_port)
+                .map(move |(port_idx, _)| (n.id, port_idx))
+        })
+        .collect();
+    let output_consumers: Vec<kura_engine::doc::OutputId> = g
+        .outputs
+        .iter()
+        .filter(|o| o.from == target_port)
+        .map(|o| o.id)
+        .collect();
+    if node_consumers.is_empty() && output_consumers.is_empty() {
+        return Err(EditorError::Failed(
+            "対象レイヤーの下流接続先がありません".into(),
+        ));
+    }
 
-    // 2. 外殻の分離グループ用透明下地 `image.blank` を作成し、内側レイヤーの入口を接続
+    // 2. 外殻分離グループ用の透明下地 `g0`（`layer.prev` 実寸・ビット深度一致）を作り内側入口を接続
     let g0 = push_node(
         &mut g,
         "image.blank",
@@ -791,13 +864,12 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
         (PortRef::Node { id: layer_id }, IPoint { x: 0, y: 0 })
     };
 
-    // 4. 外側 `IsolatedGroup` を作成し、元の合成モード・不透明度・可視状態を引き継ぐ
-    let dummy_prev = neutral_input_port(&g);
+    // 4. 外側 `IsolatedGroup` を作成し、その場で `orig_prev` → `gid` → 全下流接続先へ差し替える
     let gid = push_node(
         &mut g,
         "layer.blend",
         2,
-        vec![dummy_prev, group_top],
+        vec![orig_prev, group_top],
         blend_params_json(
             outer_mode,
             layer.opacity,
@@ -816,25 +888,19 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
         gn.enabled = false;
     }
 
-    let mut group_nodes = inner_unit.nodes;
-    group_nodes.insert(g0);
-    group_nodes.insert(gid);
-    if let Some((fx_id, _, _)) = fx_info {
-        group_nodes.insert(fx_id);
+    let group_port = PortRef::Node { id: gid };
+    for (cid, port_idx) in node_consumers {
+        if let Some(n) = g.nodes.iter_mut().find(|n| n.id == cid)
+            && let Some(slot) = n.inputs.get_mut(port_idx)
+        {
+            *slot = group_port;
+        }
     }
-    let group_unit = LayerUnit {
-        rep: gid,
-        prev: dummy_prev,
-        nodes: group_nodes,
-        entry_ports: vec![(gid, 0)],
-    };
-    attach_unit(
-        &mut g,
-        st.output,
-        parent_chain,
-        Some(insert_idx),
-        &group_unit,
-    )?;
+    for oid in output_consumers {
+        if let Some(o) = g.outputs.iter_mut().find(|o| o.id == oid) {
+            o.from = group_port;
+        }
+    }
 
     commit_graph_replace(editor, st, g, vec![gid])
 }
@@ -1194,6 +1260,28 @@ pub(in crate::edit::editor) fn ungroup_layer(
         apply_offset_delta_to_group_children(&mut g, st.output, group_id, group.offset)?;
     }
 
+    // 単一子分離グループで、その子が既定合成（Normal / 1.0 / visible = true）なら、
+    // グループの合成モード・不透明度・可視状態を子へ復元する（Wrap → 効果削除 → Ungroup の無損失往復）。
+    let restore_group_attrs = if group.kind == LayerKind::IsolatedGroup && child_ids.len() == 1 {
+        parsed.layer(child_ids[0]).and_then(|child| {
+            if !child.standalone
+                && child.mode == LayerMode::Blend(LayerBlendMode::Normal)
+                && (child.opacity - 1.0).abs() < 1e-12
+                && child.visible
+                && let LayerMode::Blend(g_mode) = group.mode
+                && (g_mode != LayerBlendMode::Normal
+                    || (group.opacity - 1.0).abs() >= 1e-12
+                    || !group.visible)
+            {
+                Some((g_mode, group.opacity, group.visible))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     // 親がクリッピング鎖のとき、直接子に単独ノードの調整・効果レイヤーが含まれていれば
     // `layer.blend(composite = "atop")` 包みへ昇格してから展開する
     let mut effective_child_ids = Vec::with_capacity(child_ids.len());
@@ -1239,6 +1327,17 @@ pub(in crate::edit::editor) fn ungroup_layer(
         && detached_children.is_empty()
     {
         collapse_clipped_base_if_empty(&mut g, st.output, base_id)?;
+    }
+
+    if let Some((g_mode, g_opacity, g_visible)) = restore_group_attrs
+        && let Some(&sole_id) = effective_child_ids.first()
+        && let Some(child_node) = g.nodes.iter_mut().find(|n| n.id == sole_id)
+        && child_node.op == "layer.blend"
+    {
+        let bp = parse_blend_params(child_node)?;
+        child_node.v = 2;
+        child_node.params = blend_params_json(g_mode, g_opacity, bp.offset, bp.composite)?;
+        child_node.enabled = g_visible;
     }
 
     commit_graph_replace(editor, st, g, effective_child_ids)

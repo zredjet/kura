@@ -3478,3 +3478,165 @@ fn m27_2_wrap_masked_ml_layer_preserves_provenance_and_freshness() {
     discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+#[test]
+fn m27_2_wrap_masked_text_layer_preserves_freshness_and_regenerates() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (bg_id, _) = env.add_solid_rgb_png(64, 64, [100, 150, 200], "bg");
+    let (font_id, _) = env.add_blob_item(
+        &preset_bytes(FontPreset::Standard),
+        "ttf",
+        MediaKind::Font,
+        "latin",
+    );
+    let opened = env.open_img(bg_id);
+    let sid = opened.session.clone();
+
+    // 文字レイヤー追加前に背景全体で ml_select することで、文字レイヤーの初期 prev（背景）と一致する fresh マスクを作る
+    let _ = ml_select(
+        &env.env(),
+        &sid,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    let text_lid = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddTextLayer {
+            font_item_id: font_id,
+            fallback_font_item_ids: Vec::new(),
+            params: serde_json::to_value(TextRenderParams {
+                text: "A".into(),
+                font_size: 20.0,
+                ..TextRenderParams::default()
+            })
+            .unwrap(),
+            anchor: IPoint { x: 8, y: 8 },
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("文字".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+    let attached = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: text_lid,
+            init: LayerMaskInit::FromSelection,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let pre = image_view_of(&attached)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == text_lid)
+        .unwrap();
+    assert_eq!(
+        pre.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(!pre.ml_mask_stale);
+
+    let wrap_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: text_lid }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(wrap_out.rejected, None);
+    let gid = wrap_out.created[0];
+    let inner = image_view_of(&wrap_out)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == text_lid)
+        .unwrap();
+    assert_eq!(inner.parent, Some(gid));
+    assert_eq!(
+        inner.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(
+        !inner.ml_mask_stale,
+        "恒等分離グループに包んだ文字レイヤーは親越しの下地 prev で fresh を維持する"
+    );
+
+    // 外側グループへ効果を追加して outer offset != (0, 0)（body_offset == (0, 0)）にしても fresh を維持
+    let fx_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: gid,
+            params: json!({
+                "stroke": {
+                    "enabled": true,
+                    "width": 2,
+                    "position": "outside",
+                    "color": [20, 40, 220, 255],
+                    "opacity": 100
+                },
+                "dropShadow": {
+                    "enabled": true,
+                    "color": [0, 0, 0, 255],
+                    "opacity": 60,
+                    "offsetX": 2,
+                    "offsetY": 3,
+                    "blur": 4,
+                    "spread": 0
+                },
+                "outerGlow": null,
+                "innerGlow": null
+            }),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(fx_out.rejected, None);
+    let inner_after_fx = image_view_of(&fx_out)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == text_lid)
+        .unwrap();
+    assert!(!inner_after_fx.ml_mask_stale);
+
+    // 作り直し（ml_regenerate_mask）が透明 g0 上で Empty にならず Applied で成功すること
+    let regen = ml_regenerate_mask(&env.env(), &sid, text_lid, &full_vp()).unwrap();
+    match regen {
+        MlStepOutcome::Applied(r) => {
+            let after_regen = image_view_of(&r)
+                .layers
+                .as_ref()
+                .unwrap()
+                .layers
+                .iter()
+                .find(|l| l.id == text_lid)
+                .unwrap();
+            assert_eq!(
+                after_regen.ml_mask_generator.as_deref(),
+                Some("vision.foreground/1")
+            );
+            assert!(!after_regen.ml_mask_stale);
+        }
+        other => panic!("expected Applied on wrapped text layer regenerate, got {other:?}"),
+    }
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}

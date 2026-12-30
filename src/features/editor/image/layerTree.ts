@@ -55,9 +55,18 @@ export function isGroupLayer(layer: Pick<EditLayerSummaryDto, 'kind'>): boolean 
 /** マスク切り抜きシルエット効果（M27-2）の UI 状態。 */
 export type MaskedSilhouetteEffectsState =
   | { kind: 'eligible' }
-  | { kind: 'wrappedGroup' }
+  | { kind: 'wrappedGroupReady' }
+  | { kind: 'wrappedGroupActive' }
+  | { kind: 'wrappedGroupDisabled' }
   | { kind: 'alreadyWrappedChild' }
-  | { kind: 'ineligibleMasked'; reason: 'clipped' | 'clippedBase' | 'depthLimit' };
+  | {
+      kind: 'ineligibleMasked';
+      reason: 'clipped' | 'clippedBase' | 'depthLimit' | 'maskReadsPrevPixels';
+    };
+
+function isWrappableSilhouetteKind(kind: EditLayerSummaryDto['kind']): boolean {
+  return kind === 'pixel' || kind === 'image' || kind === 'text' || kind === 'shape';
+}
 
 /**
  * レイヤーツリーと対象レイヤーから、効果タブに出す「切り抜きシルエット効果」案内状態を判定する。
@@ -68,10 +77,21 @@ export function maskedSilhouetteEffectsState(
   layer: EditLayerSummaryDto,
 ): MaskedSilhouetteEffectsState | null {
   if (layer.kind === 'isolatedGroup') {
-    if (!layers) return null;
+    if (!layers || layer.hasMask) return null;
     const children = chainItemsOf(layers, { type: 'group', node: layer.id });
-    if (children.length === 1 && children[0]?.hasMask) {
-      return { kind: 'wrappedGroup' };
+    const sole = children.length === 1 ? children[0] : undefined;
+    if (
+      sole &&
+      isWrappableSilhouetteKind(sole.kind) &&
+      !sole.standalone &&
+      !sole.clipped &&
+      !sole.clippedBase &&
+      sole.hasMask
+    ) {
+      if (layer.effectsNode == null) return { kind: 'wrappedGroupReady' };
+      return layer.effectsEnabled
+        ? { kind: 'wrappedGroupActive' }
+        : { kind: 'wrappedGroupDisabled' };
     }
     return null;
   }
@@ -85,8 +105,12 @@ export function maskedSilhouetteEffectsState(
   if (layer.clippedBase) {
     return { kind: 'ineligibleMasked', reason: 'clippedBase' };
   }
+  if (layer.maskReadsPrevPixels) {
+    return { kind: 'ineligibleMasked', reason: 'maskReadsPrevPixels' };
+  }
   const chain = layer.chain;
-  if (chain.type === 'group' && layers) {
+  if (chain.type === 'group') {
+    if (!layers) return null;
     const parent = layers.layers.find((l) => l.id === chain.node);
     if (
       parent?.kind === 'isolatedGroup' &&

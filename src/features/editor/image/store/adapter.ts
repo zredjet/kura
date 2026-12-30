@@ -235,6 +235,7 @@ function createImageAdapter(
     effectsHasPreviewed: false,
     effectsQueuedDirect: false,
     effectsMergePending: false,
+    wrapInFlight: null,
     mlSeq: 0,
     mlCanceledSeq: 0,
     activeMlSession: null,
@@ -387,6 +388,17 @@ function createImageAdapter(
         img.blendPreviewInFlight = true;
         img.blendPreviewFlyingSeq = req.seq;
       }
+      if (
+        img.wrapInFlight &&
+        img.wrapInFlight.reqSeq === null &&
+        req.steps.some(
+          (s) =>
+            s.step.type === 'wrapMaskedLayerForEffects' &&
+            s.step.layer === img.wrapInFlight?.layerId,
+        )
+      ) {
+        img.wrapInFlight = { ...img.wrapInFlight, reqSeq: req.seq };
+      }
     },
     onRejected(seq, index) {
       controller.onRejected(seq, index);
@@ -426,6 +438,15 @@ function createImageAdapter(
         img.effectsPreviewInFlight = false;
         img.effectsPreviewFlyingSeq = null;
         flushEffectsPreview(img);
+      }
+      if (!isRetouchGateActive(img)) {
+        img.openFloatingOnCreated = null;
+      }
+      if (
+        img.wrapInFlight &&
+        (img.wrapInFlight.reqSeq === null || seq >= img.wrapInFlight.reqSeq)
+      ) {
+        img.wrapInFlight = null;
       }
       const perspUGen = img.perspectiveUnwarpedFlyingBySeq.get(seq);
       if (perspUGen !== undefined) {
@@ -835,6 +856,12 @@ function createImageAdapter(
         img.effectsPreviewFlyingSeq = null;
         flushEffectsPreview(img);
       }
+      if (
+        img.wrapInFlight &&
+        (img.wrapInFlight.reqSeq === null || seq >= img.wrapInFlight.reqSeq)
+      ) {
+        img.wrapInFlight = null;
+      }
       const perspUGen = img.perspectiveUnwarpedFlyingBySeq.get(seq);
       if (perspUGen !== undefined) {
         img.perspectiveUnwarpedFlyingBySeq.delete(seq);
@@ -860,6 +887,17 @@ function createImageAdapter(
         if (curPending && finished.commitSeq === img.transformCommitSeq) {
           useImageStore.setState({ pendingTransformRect: null });
         }
+      }
+    },
+    onSuperseded(seq) {
+      if (!isRetouchGateActive(img)) {
+        img.openFloatingOnCreated = null;
+      }
+      if (
+        img.wrapInFlight &&
+        (img.wrapInFlight.reqSeq === null || seq >= img.wrapInFlight.reqSeq)
+      ) {
+        img.wrapInFlight = null;
       }
     },
     settle(doc) {
@@ -931,6 +969,13 @@ function createImageAdapter(
         img.effectsPreviewInFlight = false;
         img.effectsPreviewFlyingSeq = null;
         flushEffectsPreview(img);
+      }
+      if (
+        img.wrapInFlight &&
+        img.wrapInFlight.reqSeq !== null &&
+        img.lastResultSeq >= img.wrapInFlight.reqSeq
+      ) {
+        img.wrapInFlight = null;
       }
       if (img.retouchFlyingBySeq.size > 0) {
         const doneSeqs: number[] = [];
@@ -1285,6 +1330,7 @@ function createImageAdapter(
       img.effectsHasPreviewed = false;
       img.effectsQueuedDirect = false;
       img.effectsMergePending = false;
+      img.wrapInFlight = null;
       img.openFloatingOnCreated = null;
       img.pendingPaintTarget = null;
       img.pendingGradientTarget = null;

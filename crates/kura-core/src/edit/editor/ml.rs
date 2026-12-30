@@ -1253,9 +1253,15 @@ fn verify_remove_bg_still_fresh(
             {
                 return false;
             }
-            let Some((in_port, body_offset, prev_dims)) =
-                layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-            else {
+            let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+                &g,
+                &parsed,
+                &head_plan,
+                &head_shapes,
+                &head_inputs,
+                &limits,
+                layer,
+            ) else {
                 return false;
             };
             let Some(fp) = fps.port(in_port) else {
@@ -1430,9 +1436,15 @@ pub fn ml_remove_background(
                         ));
                     }
                 }
-                let Some((in_port, body_offset, prev_dims)) =
-                    layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-                else {
+                let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+                    &g,
+                    &parsed,
+                    &head_plan,
+                    &head_shapes,
+                    &head_inputs,
+                    &limits,
+                    layer,
+                ) else {
                     return Ok(MlStepOutcome::Failed(
                         invalid_err("対象レイヤーの入力を解決できません").problem(),
                     ));
@@ -1803,9 +1815,15 @@ fn verify_regenerate_still_fresh(
         return false;
     };
     let limits = editor.runtime.preview(|e| e.limits().clone());
-    let Some((in_port, body_offset, prev_dims)) =
-        layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-    else {
+    let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+        &g,
+        &parsed,
+        &head_plan,
+        &head_shapes,
+        &head_inputs,
+        &limits,
+        layer,
+    ) else {
         return false;
     };
     let Some(fp) = fps.port(in_port) else {
@@ -1895,9 +1913,15 @@ pub fn ml_regenerate_mask(
             }
         };
         let limits = editor.runtime.preview(|e| e.limits().clone());
-        let Some((in_port, body_offset, prev_dims)) =
-            layer_ml_input_spec(&g, &head_plan, &head_shapes, &head_inputs, &limits, layer)
-        else {
+        let Some((in_port, body_offset, prev_dims)) = layer_ml_input_spec(
+            &g,
+            &parsed,
+            &head_plan,
+            &head_shapes,
+            &head_inputs,
+            &limits,
+            layer,
+        ) else {
             return Ok(MlStepOutcome::Failed(
                 invalid_err("対象レイヤーの入力を解決できません").problem(),
             ));

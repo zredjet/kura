@@ -736,7 +736,12 @@ export function wrapMaskedLayerForEffects(layerId: number): boolean {
   const img = opened();
   const es = useEditorStore.getState();
   if (!img || es.phase !== 'open') return false;
-  const s = useImageStore.getState();
+  let s = useImageStore.getState();
+  if (s.mlBusy !== null || isMultiFrameImage(s.view, es.source)) return false;
+  if (img.wrapInFlight?.layerId === layerId) return false;
+  if (s.textEdit && !imageLifecycle().commitTextEdit()) return false;
+  if (s.penCreateDraft) imageLifecycle().commitPenCreateDraft();
+  s = useImageStore.getState();
   const layer = findLayer(s.view?.layers, layerId);
   if (!layer) return false;
   if (s.view?.layers && isEffectivelyLocked(s.view.layers, layer)) {
@@ -745,14 +750,18 @@ export function wrapMaskedLayerForEffects(layerId: number): boolean {
   }
   const state = maskedSilhouetteEffectsState(s.view?.layers, layer);
   if (state?.kind !== 'eligible') return false;
-  clearEffectsPreviewRuntime(img, false);
+  if (s.maskPaintMode?.node === layer.id) imageLifecycle().stopMaskPaintMode();
+  if (s.nodeMaskOverlay?.node === layer.id) imageLifecycle().clearNodeMaskOverlay();
+  cancelLayerEffectsPreview();
   sealLayerEffects();
+  img.wrapInFlight = { layerId: layer.id, reqSeq: null };
   img.openFloatingOnCreated = 'effects';
   const ok = img.ctx.push([{ step: { type: 'wrapMaskedLayerForEffects', layer: layer.id } }], {
     selectCreated: true,
   });
   if (!ok) {
     img.openFloatingOnCreated = null;
+    img.wrapInFlight = null;
   }
   return ok;
 }

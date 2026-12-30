@@ -139,9 +139,31 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
           </button>
         </div>
       )}
-      {silhouetteState?.kind === 'wrappedGroup' && (
-        <div className={styles.textNoticeBox} role="status" data-silhouette-fx-state="wrappedGroup">
+      {silhouetteState?.kind === 'wrappedGroupReady' && (
+        <div
+          className={styles.textNoticeBox}
+          role="status"
+          data-silhouette-fx-state="wrappedGroupReady"
+        >
+          {t.effects.maskedSilhouetteGroupReadyNote}
+        </div>
+      )}
+      {silhouetteState?.kind === 'wrappedGroupActive' && (
+        <div
+          className={styles.textNoticeBox}
+          role="status"
+          data-silhouette-fx-state="wrappedGroupActive"
+        >
           {t.effects.maskedSilhouetteActiveNote}
+        </div>
+      )}
+      {silhouetteState?.kind === 'wrappedGroupDisabled' && (
+        <div
+          className={styles.textNoticeBox}
+          role="status"
+          data-silhouette-fx-state="wrappedGroupDisabled"
+        >
+          {t.effects.maskedSilhouetteGroupDisabledNote}
         </div>
       )}
       {silhouetteState?.kind === 'ineligibleMasked' && (

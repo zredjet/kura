@@ -1990,6 +1990,8 @@ export type EditLayerSummaryDto = {
 	opName: string | null,
 	maskNode: number | null,
 	hasMask: boolean,
+	/**  マスク枝が下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。 */
+	maskReadsPrevPixels?: boolean,
 	resizeNode: number | null,
 	interpolation: EditLayerInterpolationDto | null,
 	/**  枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。 */

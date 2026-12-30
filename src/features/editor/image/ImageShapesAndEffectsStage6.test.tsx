@@ -1385,10 +1385,24 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
       expect(useImageStore.getState().floatingEditor).toEqual({ layerId: 50, tab: 'effects' });
     });
 
-    // 2. Case B: すでに単一マスク子を包む分離グループ → ボタンなし・案内ノート表示
+    // 2. Case B: 単一マスク子を包む分離グループ → 効果なし / 有効 / 無効の 3 状態で適切な案内ノート
     view.rerender(<ImageEffectsPane layer={wrappedGroup} />);
     expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.getByText(t.effects.maskedSilhouetteGroupReadyNote)).toBeTruthy();
+
+    view.rerender(
+      <ImageEffectsPane layer={{ ...wrappedGroup, effectsNode: 70, effectsEnabled: true }} />,
+    );
     expect(screen.getByText(t.effects.maskedSilhouetteActiveNote)).toBeTruthy();
+
+    view.rerender(
+      <ImageEffectsPane layer={{ ...wrappedGroup, effectsNode: 70, effectsEnabled: false }} />,
+    );
+    expect(screen.getByText(t.effects.maskedSilhouetteGroupDisabledNote)).toBeTruthy();
+
+    // グループ自身にもマスクがある場合は Case B ではない
+    view.rerender(<ImageEffectsPane layer={{ ...wrappedGroup, hasMask: true }} />);
+    expect(view.container.querySelector('[data-silhouette-fx-state]')).toBeNull();
 
     // 3. すでに分離グループの単独子であるマスク付きレイヤー → ボタンなし・Case B ノートなし
     view.rerender(<ImageEffectsPane layer={wrappedChild} />);
@@ -1403,7 +1417,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     expect(screen.queryByText(t.effects.maskedSilhouetteActiveNote)).toBeNull();
     expect(view.container.querySelector('[data-silhouette-fx-state]')).toBeNull();
 
-    // 5. Case C: clipped / clippedBase なマスク付きレイヤー → ボタンなし・理由ノート表示
+    // 5. Case C: clipped / clippedBase / maskReadsPrevPixels なマスク付きレイヤー → ボタンなし・理由ノート表示
     const clippedMasked = makeLayer(17, {
       kind: 'pixel',
       hasMask: true,
@@ -1416,7 +1430,12 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
       hasMask: true,
       clippedBase: true,
     });
-    await openWith([baseMasked, clippedMasked]);
+    const prevPixelMasked = makeLayer(18, {
+      kind: 'pixel',
+      hasMask: true,
+      maskReadsPrevPixels: true,
+    });
+    await openWith([baseMasked, clippedMasked, prevPixelMasked]);
     view.rerender(<ImageEffectsPane layer={clippedMasked} />);
     expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
     expect(screen.getByText(t.effects.maskedSilhouetteIneligible.clipped)).toBeTruthy();
@@ -1424,6 +1443,10 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     view.rerender(<ImageEffectsPane layer={baseMasked} />);
     expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
     expect(screen.getByText(t.effects.maskedSilhouetteIneligible.clippedBase)).toBeTruthy();
+
+    view.rerender(<ImageEffectsPane layer={prevPixelMasked} />);
+    expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.getByText(t.effects.maskedSilhouetteIneligible.maskReadsPrevPixels)).toBeTruthy();
 
     // 6. 兄弟が 2 つ以上ある分離グループ内のマスク付きレイヤー → 適格（ボタンあり）
     const outerIso = makeLayer(60, { kind: 'isolatedGroup' });
@@ -1444,6 +1467,88 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     await openWith([outerIso, sibA, sibB]);
     view.rerender(<ImageEffectsPane layer={sibA} />);
     expect(screen.getByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeTruthy();
+
+    // 7. active な効果プレビュー中にラップすると cancelPreview が送られ、連打を抑止し、reject 時は openFloatingOnCreated を漏らさない
+    const retryLayer = makeLayer(71, { kind: 'pixel', hasMask: true, effectsNode: 72 });
+    const retryFxNode = makeEffectsNode(
+      72,
+      parseLayerEffectsParams({ stroke: { ...DEFAULT_STROKE_EFFECT, enabled: true, width: 3 } }),
+      true,
+    );
+    await openWith([retryLayer], [retryFxNode]);
+    view.rerender(<ImageEffectsPane layer={retryLayer} />);
+    vi.mocked(stepEdit).mockClear();
+    let releaseWrap!: () => void;
+    const wrapGate = new Promise<void>((resolve) => {
+      releaseWrap = resolve;
+    });
+    vi.mocked(stepEdit).mockImplementation(async (_session, steps) => {
+      if (steps.some((s) => s.type === 'wrapMaskedLayerForEffects')) {
+        await wrapGate;
+        return {
+          status: makeStatus({ rev: 2, head: 2 }),
+          doc: { base: 1, order: [], nodes: [], outputs: [] },
+          created: [],
+          rejected: { index: 0, problem: { code: 'Invalid', message: '拒否テスト', issues: [] } },
+          notices: [],
+          view: { type: 'shown', view: makeView(makeTree([retryLayer]), { rev: 2 }) },
+          selection: null,
+        };
+      }
+      if (steps.some((s) => s.type === 'addPixelLayer')) {
+        const added = makeLayer(88, { kind: 'pixel', hasMask: false });
+        return {
+          status: makeStatus({ rev: 3, head: 3, dirty: true, canUndo: true }),
+          doc: { base: 1, order: [], nodes: [], outputs: [] },
+          created: [88],
+          rejected: null,
+          notices: [],
+          view: { type: 'shown', view: makeView(makeTree([retryLayer, added]), { rev: 3 }) },
+          selection: null,
+        };
+      }
+      return {
+        status: makeStatus({ rev: 1, head: 1 }),
+        doc: { base: 1, order: [], nodes: [], outputs: [] },
+        created: [],
+        rejected: null,
+        notices: [],
+        view: { type: 'shown', view: makeView(makeTree([retryLayer])) },
+        selection: null,
+      };
+    });
+
+    previewLayerEffects(
+      retryLayer.id,
+      parseLayerEffectsParams({ stroke: { ...DEFAULT_STROKE_EFFECT, enabled: true, width: 8 } }),
+    );
+    await waitFor(() =>
+      expect(
+        sentSteps().some((s) => s.type === 'setLayerEffects' && s.commitMode === 'preview'),
+      ).toBe(true),
+    );
+    const retryBtn = screen.getByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn });
+    fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    await waitFor(() =>
+      expect(sentSteps().filter((s) => s.type === 'wrapMaskedLayerForEffects')).toHaveLength(1),
+    );
+    await waitFor(() => expect(sentSteps().some((s) => s.type === 'cancelPreview')).toBe(true));
+    releaseWrap();
+    await waitFor(() => expect(useNoticeStore.getState().message).toBe('拒否テスト'));
+
+    // 後続の無関係な新規画素レイヤー追加で 'effects' タブが誤って乗っ取られないこと
+    act(() => {
+      useImageStore.setState({ floatingEditor: null });
+    });
+    const imgCtx = useEditorStore.getState();
+    expect(imgCtx.phase).toBe('open');
+    await act(async () => {
+      const mod = await import('./imageStore');
+      mod.addPixelLayer();
+    });
+    await waitFor(() => expect(useImageStore.getState().selectedLayerId).toBe(88));
+    expect(useImageStore.getState().floatingEditor).toBeNull();
   });
 
   it('ImageLayersPanel：fx バッジ（有効／無効薄表示）・.addBar ［fx］ボタン対応／非対応・調整は［調整｜マスク］厳守・図形サムネクリックで図形タブ', async () => {

@@ -150,6 +150,8 @@ pub struct LayerSummary {
     pub mask_node: Option<NodeId>,
     /// マスク入力ポートを持つか。
     pub has_mask: bool,
+    /// マスク枝が下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。
+    pub mask_reads_prev_pixels: bool,
     /// 枝末尾の `image.resize` ノード ID（あれば Some）。
     pub resize_node: Option<NodeId>,
     /// 枝末尾の `image.resize` の補間種別（あれば Some）。

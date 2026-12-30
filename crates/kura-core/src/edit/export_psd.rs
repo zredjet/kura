@@ -734,6 +734,12 @@ fn can_inherit_spatial_meta(
         return false;
     };
     let limit = graph.nodes.len().saturating_add(1);
+    let mut unwrap_group = bg_node
+        .meta
+        .as_ref()
+        .and_then(|m| m.role)
+        .is_some_and(|r| r == kura_engine::doc::LayerRole::IsolatedGroup)
+        && bg_node.inputs.len() == 2;
     for _ in 0..limit {
         match cur {
             PortRef::Input { id } => return id == primary_id,
@@ -742,7 +748,27 @@ fn can_inherit_spatial_meta(
                     return false;
                 };
                 if node.enabled {
+                    if unwrap_group && node.op == "layer.effects" {
+                        return false;
+                    }
                     if node.op == "layer.blend" {
+                        // 恒等な単一子分離グループ（変形・マスク・有効効果なし、offset=(0,0)）なら内側へ降りる（M27-2）
+                        if unwrap_group
+                            && let Ok(inner_bp) =
+                                serde_json::from_value::<BlendParams>(node.params.clone())
+                            && inner_bp.composite == LayerComposite::Over
+                            && inner_bp.offset == (IPoint { x: 0, y: 0 })
+                            && let Some(&in0) = node.inputs.first()
+                            && is_transparent_blank_node(in0, &by_id)
+                            && let Some(&in1) = node.inputs.get(1)
+                        {
+                            unwrap_group =
+                                node.meta.as_ref().and_then(|m| m.role).is_some_and(|r| {
+                                    r == kura_engine::doc::LayerRole::IsolatedGroup
+                                }) && node.inputs.len() == 2;
+                            cur = in1;
+                            continue;
+                        }
                         return false;
                     }
                     if !matches!(plan.node_maps(id), Some((SpaceMap::Identity, _))) {
