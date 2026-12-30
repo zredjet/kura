@@ -6,6 +6,7 @@ import { ja } from '../../i18n/ja';
 import { type AnimDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
 import { useLibraryStore } from '../../stores/libraryStore';
+import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useViewStore } from '../../stores/viewStore';
 import { usePngSequenceStore } from '../export/pngSequenceStore';
@@ -29,6 +30,9 @@ vi.mock('../../ipc/asset', () => ({
 }));
 vi.mock('../../stores/revisionStore', () => ({
   bumpRevision: vi.fn(),
+}));
+vi.mock('../../stores/noticeStore', () => ({
+  notify: vi.fn(),
 }));
 
 function loader(ok = true) {
@@ -252,6 +256,103 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
 
       unmount();
       useViewStore.setState({ quickLook: false });
+    });
+
+    it('anim_tag 永続化は直列化・最新値へ合流し、確定時に再生位置をコマ 0 へ戻さず、失敗時はロールバックする（M29-2 回帰）', async () => {
+      const deferred = <T,>() => {
+        let resolve!: (v: T) => void;
+        let reject!: (e: unknown) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      };
+      const multiTagAnim: AnimDto = {
+        ...TAG_ANIM,
+        frameCount: 6,
+        durations: [100, 100, 100, 100, 100, 100],
+        tags: [
+          { name: 'walk', from: 0, to: 1, direction: 'forward', repeat: 0 },
+          { name: 'jump', from: 2, to: 3, direction: 'forward', repeat: 0 },
+          { name: 'idle', from: 4, to: 5, direction: 'forward', repeat: 0 },
+        ],
+      };
+
+      const d1 = deferred<number>();
+      const d2 = deferred<number>();
+      vi.mocked(setAssetSettings).mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+
+      const load = vi.fn(async () => ({}) as CanvasImageSource);
+      const draw = vi.fn();
+      const { rerender, unmount } = render(
+        <QuickLookAnim
+          asset={imageAsset({ itemId: 11 })}
+          anim={multiTagAnim}
+          load={load}
+          draw={draw}
+          reducedMotion
+        />,
+      );
+
+      const select = screen.getByRole('combobox', { name: ja.asset.tag });
+      // walk 送信中に jump → idle へ連続変更すると直列化され、中間の jump は合流されて idle だけ送られる
+      fireEvent.change(select, { target: { value: 'walk' } });
+      fireEvent.change(select, { target: { value: 'jump' } });
+      fireEvent.change(select, { target: { value: 'idle' } });
+      expect(setAssetSettings).toHaveBeenCalledTimes(1);
+      expect(setAssetSettings).toHaveBeenCalledWith([11], { animTag: 'walk' }, 42);
+
+      // 既に idle の 2 コマ目（step 1 = 6 / 6）へ進めておく
+      fireEvent.click(screen.getByRole('button', { name: ja.asset.nextFrame }));
+      expect(screen.getByText('6 / 6')).toBeInTheDocument();
+
+      // 1 件目完了 → 合流済みの idle が送信され、まだ bumpRevision は呼ばれない
+      await act(async () => {
+        d1.resolve(1);
+      });
+      expect(setAssetSettings).toHaveBeenCalledTimes(2);
+      expect(setAssetSettings).toHaveBeenLastCalledWith([11], { animTag: 'idle' }, 42);
+      expect(bumpRevision).not.toHaveBeenCalled();
+
+      // 2 件目完了 → bumpRevision が 1 回だけ呼ばれる
+      await act(async () => {
+        d2.resolve(1);
+      });
+      await waitFor(() => expect(bumpRevision).toHaveBeenCalledTimes(1));
+
+      // 保存反映で外部 initialTag が 'idle' へ変わっても、現在の再生位置（6 / 6）はコマ 0 へ戻らない
+      rerender(
+        <QuickLookAnim
+          asset={imageAsset({
+            itemId: 11,
+            settings: { ...imageAsset().settings, animTag: 'idle' },
+          })}
+          anim={multiTagAnim}
+          load={load}
+          draw={draw}
+          reducedMotion
+        />,
+      );
+      expect(select).toHaveValue('idle');
+      expect(screen.getByText('6 / 6')).toBeInTheDocument();
+
+      // 保存失敗時はエラー通知し、永続化済みの 'idle' へロールバックする
+      vi.mocked(setAssetSettings).mockRejectedValueOnce(new Error('保存失敗'));
+      fireEvent.change(select, { target: { value: 'walk' } });
+      expect(select).toHaveValue('walk');
+      await waitFor(() => expect(notify).toHaveBeenCalled());
+      await waitFor(() => expect(select).toHaveValue('idle'));
+
+      // アンマウント後の遅着成功では bumpRevision を呼ばない
+      const d3 = deferred<number>();
+      vi.mocked(setAssetSettings).mockReturnValueOnce(d3.promise);
+      fireEvent.change(select, { target: { value: 'walk' } });
+      unmount();
+      await act(async () => {
+        d3.resolve(1);
+      });
+      expect(bumpRevision).toHaveBeenCalledTimes(1);
     });
   });
 });

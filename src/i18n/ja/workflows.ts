@@ -80,8 +80,11 @@ export const jaWorkflows = {
     loading: '素材の情報を読み込んでいます…',
     loadFailed: (reason: string) => `素材の情報を読み込めませんでした：${reason}`,
     modeAnimated: (frames: string) => `アニメーション（${frames} コマ）`,
+    modeAnimatedUnknown: 'アニメーション',
     modeGrid: (w: string, h: string, cells: string) =>
       `スプライトシート格子（${w} × ${h} · ${cells} セル）`,
+    animTagsUnavailable:
+      'プレビュー帯の上限などによりタグ一覧を取得できなかったため、全フレーム書き出しになります',
     dest: '書き出し先',
     choose: '選ぶ…',
     noDest: 'まだ選んでいません',
@@ -106,6 +109,10 @@ export const jaWorkflows = {
     previewRange: (first: string, last: string, count: string) =>
       `${first} 〜 ${last}（${count} ファイル）`,
     previewSingle: (only: string) => `${only}（1 ファイル）`,
+    previewRangeMax: (first: string, last: string, maxCount: string) =>
+      `${first} 〜 ${last}（最大 ${maxCount} 枚・完全透明セルは書き出し時に除外）`,
+    previewSingleMax: (only: string) => `${only}（最大 1 枚・完全透明セルは書き出し時に除外）`,
+    previewUnknownCount: (first: string) => `${first} 〜（枚数は書き出し時に確定）`,
     previewSidecar: (file: string) => `＋ ${file}`,
     previewSubfolder: (dir: string) => `${dir}/`,
     previewEmpty: '書き出せるフレームがありません',

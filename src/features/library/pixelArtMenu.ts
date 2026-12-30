@@ -3,6 +3,7 @@ import { ja } from '../../i18n/ja';
 import { type AssetChoiceDto, setAssetSettings } from '../../ipc/asset';
 import { isUnitEntry } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useViewStore } from '../../stores/viewStore';
 import { useFontCompareStore } from '../fontCompare/fontCompareStore';
@@ -62,7 +63,8 @@ function pixelArtTarget(entries: readonly number[]): PixelArtTarget | null {
 /** 設定を変えて、タイル（とユニットの表紙・インスペクタ）を読み直す。 */
 async function apply(ids: number[], choice: AssetChoiceDto): Promise<void> {
   await attempt(async () => {
-    await setAssetSettings(ids, { pixelArt: choice });
+    const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+    await setAssetSettings(ids, { pixelArt: choice }, sessionId);
     invalidateItems(ids);
     invalidateUnits();
     bumpRevision();

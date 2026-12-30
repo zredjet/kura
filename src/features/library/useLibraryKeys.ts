@@ -210,8 +210,7 @@ export function handleLibraryKey(e: KeyboardEvent): boolean {
       }
       if (action.kind === 'frame') {
         const animTarget = quickLookAnimTarget();
-        if (animTarget !== null) {
-          animTarget.step(action.dir);
+        if (animTarget !== null && animTarget.step(action.dir)) {
           return true;
         }
       }

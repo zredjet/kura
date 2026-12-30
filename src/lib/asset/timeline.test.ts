@@ -63,16 +63,25 @@ describe('アニメのコマの並び', () => {
     expect(sequence(6, tag('pingPongReverse'))).toEqual([4, 3, 2, 1, 2, 3]);
   });
 
-  it('1 コマ・2 コマのピンポン', () => {
+  it('1 コマ・2 コマのピンポン（Rust expand_tag_frames と共有ベクタ）', () => {
     expect(sequence(6, tag('pingPong', 2, 2))).toEqual([2]);
     expect(sequence(6, tag('pingPong', 2, 3))).toEqual([2, 3]);
+    expect(sequence(6, tag('pingPongReverse', 2, 2))).toEqual([2]);
     expect(sequence(6, tag('pingPongReverse', 2, 3))).toEqual([3, 2]);
   });
 
-  it('タグの範囲はコマの数で切る・逆向きの範囲・範囲の外は先頭のコマ', () => {
+  it('タグの範囲は [0, frameCount - 1] へクランプ（summarizeTag・pngSequencePreview・Rust と一致）', () => {
     expect(sequence(3, tag('forward', 1, 9))).toEqual([1, 2]);
+    expect(sequence(3, tag('forward', 9, 1))).toEqual([1, 2]);
     expect(sequence(6, tag('forward', 4, 1))).toEqual([1, 2, 3, 4]);
-    expect(sequence(3, tag('forward', 7, 9))).toEqual([0]);
+    expect(sequence(3, tag('forward', 7, 9))).toEqual([2]);
+    expect(summarizeTag([100, 100, 100], tag('forward', 7, 9))).toEqual({
+      fromFrame: 3,
+      toFrame: 3,
+      stepCount: 1,
+      direction: 'forward',
+      durationMs: 100,
+    });
     expect(sequence(0)).toEqual([]);
     expect(sequence(0, tag('pingPong'))).toEqual([]);
   });
@@ -151,6 +160,18 @@ describe('コマの長さと時間軸', () => {
     expect(clampAnimDelta(120)).toBe(120);
     expect(clampAnimDelta(-10)).toBe(0);
     expect(clampAnimDelta(Number.NaN)).toBe(0);
+  });
+
+  it('12 FPS 3 コマ境界（83.33333333333333ms）で丸め誤差による前コマ逆戻りが起きない（M29-2 回帰）', () => {
+    const tr12 = track([100, 100, 100], undefined, { fixedFps: 12 });
+    const step1Start = startOfStep(tr12, 1);
+    const step2Start = startOfStep(tr12, 2);
+    expect(frameAt(tr12, step1Start)).toEqual({ frame: 1, step: 1 });
+    expect(frameAt(tr12, step2Start)).toEqual({ frame: 2, step: 2 });
+    // 同じトラック／速度変更へリベースしても step 1 のまま逆戻りしない
+    const tr24 = track([100, 100, 100], undefined, { fixedFps: 24 });
+    const rebased = rebaseElapsed(tr12, step1Start, tr24);
+    expect(frameAt(tr24, rebased)).toEqual({ frame: 1, step: 1 });
   });
 
   it('タグの要約（1 始まり範囲・方向・1 周合計時間）を正しく計算する', () => {

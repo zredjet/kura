@@ -6,7 +6,7 @@ import { Segmented } from '../../components/Segmented/Segmented';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
 import { ja } from '../../i18n/ja';
-import { type AnimDto, type AssetDto, getAnim, getAsset } from '../../ipc/asset';
+import { type AnimDto, type AnimTagDto, type AssetDto, getAnim, getAsset } from '../../ipc/asset';
 import { pickExportFolder } from '../../ipc/dialogs';
 import {
   exportPngSequence,
@@ -16,16 +16,20 @@ import {
 } from '../../ipc/export';
 import { getItemDetail } from '../../ipc/items';
 import { revealPath } from '../../ipc/library';
+import { isIpcError } from '../../ipc/result';
 import { summarizeTag } from '../../lib/asset/timeline';
 import { formatCount } from '../../lib/format';
+import { useItemCacheVersion } from '../../stores/itemCache';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
+import { useRevisionStore } from '../../stores/revisionStore';
 import { formatTagDuration } from '../asset/AnimPlayer';
 import styles from './Export.module.css';
 import {
   defaultPrefixOf,
   gridTotalCells,
   MAX_SEQUENCE_FRAMES,
+  parseCodecAnimInfo,
   previewPngSequence,
 } from './pngSequencePreview';
 import { closePngSequenceDialog, usePngSequenceStore } from './pngSequenceStore';
@@ -73,6 +77,25 @@ interface LoadedItem {
   title: string;
   asset: AssetDto;
   anim: AnimDto | null;
+  fallbackFrameCount: number | null;
+  fallbackDurations: number[];
+  fallbackTags: AnimTagDto[];
+  animTagsUnavailable: boolean;
+}
+
+async function fetchAnimWithBusyRetry(itemId: number): Promise<AnimDto | null> {
+  try {
+    return await getAnim(itemId);
+  } catch (error: unknown) {
+    if (isIpcError(error, 'Busy')) {
+      try {
+        return await getAnim(itemId);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
 }
 
 function SequenceDialog({
@@ -86,6 +109,9 @@ function SequenceDialog({
 }) {
   const titleId = useId();
   const sessionSeq = useLibraryStore((s) => s.sessionSeq);
+  const cacheVersion = useItemCacheVersion((s) => s.version);
+  const revision = useRevisionStore((s) => s.revision);
+  const initializedRef = useRef(false);
 
   const [loaded, setLoaded] = useState<LoadedItem | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -117,7 +143,8 @@ function SequenceDialog({
     }
   }, [sessionSeq, mountSessionSeq]);
 
-  // アイテム詳細・素材情報・アニメタグ情報を読み込む（key に itemId/initialTag を含めているため初回のみ初期値 null）
+  // アイテム詳細・素材情報・アニメタグ情報を読み込む。
+  // 表示中に格子やタグ設定が更新された場合も cacheVersion / revision の変化でプレビューを自動追従させる。
   useEffect(() => {
     let alive = true;
     const seq = useLibraryStore.getState().sessionSeq;
@@ -125,26 +152,64 @@ function SequenceDialog({
       .then(async ([detail, asset]) => {
         if (!alive || useLibraryStore.getState().sessionSeq !== seq) return;
         let anim: AnimDto | null = null;
+        let animTagsUnavailable = false;
+        let fallbackFrameCount: number | null = null;
+        let fallbackDurations: number[] = [];
+        let fallbackTags: AnimTagDto[] = [];
+
         if (asset.settings.grid === null && asset.effective.animated) {
-          try {
-            anim = await getAnim(itemId);
-          } catch {
-            // プレビュー帯が TooLarge でもフレーム自体の連番書き出しは可能
-            anim = null;
+          anim = await fetchAnimWithBusyRetry(itemId);
+          if (!alive || useLibraryStore.getState().sessionSeq !== seq) return;
+          if (anim === null) {
+            const codecFallback = parseCodecAnimInfo(detail.codecInfo);
+            if (codecFallback) {
+              fallbackFrameCount = codecFallback.frameCount;
+              fallbackDurations = codecFallback.durations;
+              fallbackTags = codecFallback.tags;
+            }
+            if (fallbackTags.length === 0) {
+              animTagsUnavailable = true;
+            }
           }
         }
         if (!alive || useLibraryStore.getState().sessionSeq !== seq) return;
-        setLoaded({ title: detail.item.title, asset, anim });
-        setPrefix(defaultPrefixOf(detail.item.title));
-        const candidateTag = initialTag ?? asset.settings.animTag;
-        if (
-          asset.settings.grid === null &&
-          candidateTag &&
-          anim?.tags.some((x) => x.name === candidateTag)
-        ) {
-          setScopeKey(`tag:${candidateTag}`);
+
+        const resolvedTags = anim?.tags ?? fallbackTags;
+        setLoaded({
+          title: detail.item.title,
+          asset,
+          anim,
+          fallbackFrameCount,
+          fallbackDurations,
+          fallbackTags,
+          animTagsUnavailable,
+        });
+        setLoadError(null);
+
+        if (!initializedRef.current) {
+          initializedRef.current = true;
+          setPrefix(defaultPrefixOf(detail.item.title, detail.item.ext));
+          const candidateTag = initialTag ?? asset.settings.animTag;
+          if (
+            asset.settings.grid === null &&
+            candidateTag &&
+            resolvedTags.some((x) => x.name === candidateTag)
+          ) {
+            setScopeKey(`tag:${candidateTag}`);
+          } else {
+            setScopeKey('allFrames');
+          }
         } else {
-          setScopeKey('allFrames');
+          // 既に開いている間の更新：入力中の prefix 等は保ち、無効になった scopeKey だけ安全に戻す
+          setScopeKey((prev) => {
+            if (asset.settings.grid !== null) return 'allFrames';
+            if (prev === 'allTags' && resolvedTags.length === 0) return 'allFrames';
+            if (prev.startsWith('tag:')) {
+              const name = prev.slice('tag:'.length);
+              if (!resolvedTags.some((x) => x.name === name)) return 'allFrames';
+            }
+            return prev;
+          });
         }
       })
       .catch((error: unknown) => {
@@ -154,18 +219,23 @@ function SequenceDialog({
     return () => {
       alive = false;
     };
-  }, [itemId, initialTag]);
+  }, [itemId, initialTag, cacheVersion, revision]);
 
   const sourceMode: 'animated' | 'grid' = loaded?.asset.settings.grid ? 'grid' : 'animated';
-  const tags = useMemo(() => loaded?.anim?.tags ?? [], [loaded]);
-  const durations = useMemo(() => loaded?.anim?.durations ?? [], [loaded]);
+  const tags = useMemo(() => loaded?.anim?.tags ?? loaded?.fallbackTags ?? [], [loaded]);
+  const durations = useMemo(
+    () => loaded?.anim?.durations ?? loaded?.fallbackDurations ?? [],
+    [loaded],
+  );
 
   const frameCount = useMemo(() => {
     if (!loaded) return 0;
     if (sourceMode === 'grid') {
       return gridTotalCells(loaded.asset.width, loaded.asset.height, loaded.asset.settings.grid);
     }
-    return loaded.anim?.frameCount ?? loaded.asset.effective.frameCount ?? 0;
+    return (
+      loaded.anim?.frameCount ?? loaded.fallbackFrameCount ?? loaded.asset.effective.frameCount ?? 0
+    );
   }, [loaded, sourceMode]);
 
   const scope: SequenceScopeDto = useMemo(() => {
@@ -220,6 +290,14 @@ function SequenceDialog({
     ],
   );
 
+  // プレビュー帯上限（TooLarge）かつ解析未完了等でフレーム数不明でも、実効値がアニメなら全フレーム書き出しを許可する
+  const canExportUnknownCount =
+    loaded !== null &&
+    sourceMode === 'animated' &&
+    loaded.asset.effective.animated &&
+    scope.type === 'allFrames' &&
+    frameCount === 0;
+
   const chooseDest = async () => {
     const picked = await pickExportFolder(t.pickTitle);
     if (!picked || !aliveRef.current) return;
@@ -234,7 +312,15 @@ function SequenceDialog({
   };
 
   const handleStart = async () => {
-    if (!loaded || !destDir || busy || preview.frameCount === 0 || preview.exceedsCap) return;
+    if (
+      !loaded ||
+      !destDir ||
+      busy ||
+      (!canExportUnknownCount && preview.frameCount === 0) ||
+      preview.exceedsCap
+    ) {
+      return;
+    }
     const seq = useLibraryStore.getState().sessionSeq;
     const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
     if (seq !== mountSessionSeq) {
@@ -294,7 +380,7 @@ function SequenceDialog({
       const g = loaded.asset.settings.grid;
       return t.modeGrid(formatCount(g.cellW), formatCount(g.cellH), formatCount(frameCount));
     }
-    return t.modeAnimated(formatCount(frameCount));
+    return frameCount > 0 ? t.modeAnimated(formatCount(frameCount)) : t.modeAnimatedUnknown;
   }, [loaded, sourceMode, frameCount]);
 
   return (
@@ -384,6 +470,11 @@ function SequenceDialog({
                       }}
                     />
                   </div>
+                  {loaded.animTagsUnavailable && (
+                    <p className={styles.hint} data-testid="png-seq-tags-unavailable">
+                      {t.animTagsUnavailable}
+                    </p>
+                  )}
                   {scope.type !== 'allFrames' && (
                     <div className={styles.row}>
                       <span className={styles.rowLabel}>{t.tagOrder}</span>
@@ -444,18 +535,30 @@ function SequenceDialog({
                 )}
                 {preview.firstFile && preview.lastFile ? (
                   <span className={styles.seqPreviewLine}>
-                    {preview.frameCount === 1
-                      ? t.previewSingle(preview.firstFile)
-                      : t.previewRange(
-                          preview.firstFile,
-                          preview.lastFile,
-                          formatCount(preview.frameCount),
-                        )}
+                    {sourceMode === 'grid' && skipEmptyCells
+                      ? preview.frameCount === 1
+                        ? t.previewSingleMax(preview.firstFile)
+                        : t.previewRangeMax(
+                            preview.firstFile,
+                            preview.lastFile,
+                            formatCount(preview.frameCount),
+                          )
+                      : preview.frameCount === 1
+                        ? t.previewSingle(preview.firstFile)
+                        : t.previewRange(
+                            preview.firstFile,
+                            preview.lastFile,
+                            formatCount(preview.frameCount),
+                          )}
+                  </span>
+                ) : canExportUnknownCount ? (
+                  <span className={styles.seqPreviewLine}>
+                    {t.previewUnknownCount(`${preview.prefix}_${'1'.padStart(digits, '0')}.png`)}
                   </span>
                 ) : (
                   <span className={styles.hint}>{t.previewEmpty}</span>
                 )}
-                {preview.sidecarFile && preview.frameCount > 0 && (
+                {preview.sidecarFile && (preview.frameCount > 0 || canExportUnknownCount) && (
                   <span className={styles.seqPreviewLine}>
                     {t.previewSidecar(preview.sidecarFile)}
                   </span>
@@ -491,7 +594,7 @@ function SequenceDialog({
             !loaded ||
             !destDir ||
             loadError !== null ||
-            preview.frameCount === 0 ||
+            (!canExportUnknownCount && preview.frameCount === 0) ||
             preview.exceedsCap
           }
           onClick={() => void handleStart()}

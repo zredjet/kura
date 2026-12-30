@@ -7,6 +7,7 @@ import { type AssetDto, type AssetGridDto, setAssetSettings } from '../../ipc/as
 import { fileUrl } from '../../ipc/media';
 import { type Cell, gridCells, MAX_FRAMES } from '../../lib/asset/timeline';
 import { formatCount } from '../../lib/format';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { AnimPlayer, type AnimClock, type DrawFrame, gridSource, loadImage } from './AnimPlayer';
 import styles from './Asset.module.css';
@@ -248,7 +249,8 @@ export function GridSheet({
   const save = (patch: Parameters<typeof setAssetSettings>[1]) => {
     setSaving(true);
     setFailure(null);
-    setAssetSettings([asset.itemId], patch).then(
+    const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+    setAssetSettings([asset.itemId], patch, sessionId).then(
       () => {
         setSaving(false);
         onSaved();

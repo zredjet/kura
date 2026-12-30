@@ -4,11 +4,13 @@
 //!
 //! - **ファイル名サニタイズ**：セグメント単位で禁止文字・制御文字・`..`・先頭/末尾ドットと空白を除去し、
 //!   UTF-8 文字境界で長さを制限し、衝突するタグ名（`a/b` と `a_b`、APFS の大小文字差など）を `_2` 以降で一意化する。
-//! - **境界と上限**：書き出し先が実ディレクトリ（シンボリックリンク不可・ライブラリ外）であること、全出力先が
-//!   `out_dir` の直接の子ファイルであることを検証し、[`MAX_SEQUENCE_FRAMES`] と `MemoryBudget` で過大な展開を遮断する。
-//! - **衝突検知と 2 相コミット＋ロールバック**：1 バイトも書く前に全出力先を確定・衝突確認し、
-//!   ドット始まりの一時ファイル（`.kura-seq-*.part`）へ全件書き出してからリネームで確定する。
-//!   途中で失敗した場合は一時ファイルと新規作成した出力先だけをすべて削除し、既存のユーザーファイルは消さない。
+//! - **境界と上限**：書き出し先が実ディレクトリ（シンボリックリンク不可・ライブラリ外。サブフォルダ含む）であること、
+//!   全出力先が `out_dir` の直接の子ファイルであることを検証し、[`MAX_SEQUENCE_FRAMES`] と `MemoryBudget`
+//!   （シェイプ検査の段階を含む）で過大な展開を遮断する。
+//! - **ストリーミング書き出し・衝突検知・原子的ロールバック**：1 バイトも書く前に全出力先を確定・衝突確認し、
+//!   Phase 1 では 1 コマ／1 セルずつ一時ファイル（`.kura-seq-*.part`）へ PNG エンコードして即座に `Raster` を解放する。
+//!   Phase 2 では `overwrite == false` に `hard_link`（非置換・TOCTOU 排除）、`overwrite == true` に `.kura-seq-*.bak`
+//!   退避＋置換を用い、途中失敗時は新規作成ファイルを削除し退避ファイルを元のパスへ完全復元する。
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -24,7 +26,7 @@ use kura_engine::geom::{IPoint, IRect, Size};
 use kura_engine::imaging::bounds::opaque_bounds;
 use kura_engine::imaging::convert::to_rgba8_rows;
 use kura_engine::imaging::pixels::{is_16, read_rgba};
-use kura_engine::ops::sprite::split_grid::cell_rects;
+use kura_engine::ops::sprite::split_grid::cells_on_axis;
 use kura_engine::value::{
     AnimTag, Frame, Frames, Image, ImageMeta, PixelFormat, Raster, TagDirection, Value,
 };
@@ -519,7 +521,9 @@ fn frame_to_canvas_raster(frame: &Frame, canvas: Size) -> Result<Raster> {
             let rgba = read_rgba(fmt, frame.px.palette().map(|p| p.colors.as_slice()), src_px)
                 .map_err(map_engine_err)?;
             for (ch_i, v) in rgba.into_iter().enumerate() {
-                dst_px[ch_i * 2..ch_i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+                let sample = u16::try_from(v)
+                    .map_err(|_| CoreError::Invalid(format!("16 ビット画素値が範囲外です: {v}")))?;
+                dst_px[ch_i * 2..ch_i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
             }
         }
         blit_bytes(&mut out, cw, (ox, oy), &rgba16_src, fw, (fw, fh), 8)?;
@@ -537,23 +541,101 @@ fn frame_to_canvas_raster(frame: &Frame, canvas: Size) -> Result<Raster> {
     Raster::from_rows(canvas.w, canvas.h, PixelFormat::Rgba8, None, &out).map_err(map_engine_err)
 }
 
-/// 書き出し用に抽出した 1 フレーム。
-struct ExtractedFrame {
-    file_name: String,
-    raster: Raster,
-    duration_ms: u32,
-    source_frame: u32,
-    rect: Option<IRect>,
+/// 書き出し予定の 1 フレームの軽量記述（`Raster` は Phase 1 で 1 枚ずつ生成・即解放する）。
+enum FrameSource {
+    Animated { src_idx: usize },
+    Grid { src_idx: usize, rect: IRect },
 }
 
-/// 書き出し全体の組み立て結果。
+impl FrameSource {
+    fn source_frame(&self) -> u32 {
+        let idx = match *self {
+            Self::Animated { src_idx } | Self::Grid { src_idx, .. } => src_idx,
+        };
+        u32::try_from(idx).unwrap_or(u32::MAX)
+    }
+
+    fn rect(&self) -> Option<IRect> {
+        match *self {
+            Self::Animated { .. } => None,
+            Self::Grid { rect, .. } => Some(rect),
+        }
+    }
+}
+
+struct PlannedFrame {
+    file_name: String,
+    source: FrameSource,
+    duration_ms: u32,
+}
+
+/// 書き出し全体の軽量計画（画素データを保持しない）。
 struct SequencePlan {
     width: u32,
     height: u32,
     meta: ImageMeta,
-    frames: Vec<ExtractedFrame>,
+    frames: Vec<PlannedFrame>,
     tags: Vec<SidecarTag>,
     skipped_empty_count: u32,
+}
+
+/// Phase 1 で 1 フレームずつ画素を取り出すための元データ参照。
+enum RasterSource<'a> {
+    Animated(&'a Frames),
+    Grid(Raster),
+}
+
+impl RasterSource<'_> {
+    fn extract(&self, source: &FrameSource) -> Result<Raster> {
+        match (self, source) {
+            (Self::Animated(fr), FrameSource::Animated { src_idx }) => {
+                frame_to_canvas_raster(&fr.frames()[*src_idx], fr.canvas())
+            }
+            (Self::Grid(src_px), FrameSource::Grid { rect, .. }) => slice_grid_cell(src_px, *rect),
+            _ => Err(CoreError::Invalid(
+                "書き出し元データの種類が一致しません".into(),
+            )),
+        }
+    }
+}
+
+fn slice_grid_cell(src_px: &Raster, rect: IRect) -> Result<Raster> {
+    src_px
+        .derive(rect.w, rect.h, &NoMonitor, |tile, out| {
+            src_px.read_rect(
+                IRect::new(rect.x + tile.x, rect.y + tile.y, tile.w, tile.h),
+                out,
+            )
+        })
+        .map_err(map_engine_err)
+}
+
+/// 格子セルの矩形を行優先で最大 `limit`（上限 [`MAX_SEQUENCE_FRAMES`]）件だけ生成する。
+/// 全セル配列を先に確保しないため、`4096×4096` の `1×1` 格子＋`count: Some(1)` でもメモリを浪費しない。
+fn take_grid_rects(grid: &GridSetting, w: u32, h: u32, limit: usize) -> Vec<IRect> {
+    let g = grid.engine_grid();
+    let nx = cells_on_axis(u64::from(w), g.offset_x, g.cell_w, g.gap_x);
+    let ny = cells_on_axis(u64::from(h), g.offset_y, g.cell_h, g.gap_y);
+    let (px, py) = (
+        i64::from(g.cell_w) + i64::from(g.gap_x),
+        i64::from(g.cell_h) + i64::from(g.gap_y),
+    );
+    let cap = limit.min(MAX_SEQUENCE_FRAMES);
+    let mut out = Vec::with_capacity(cap);
+    'rows: for y in 0..ny as i64 {
+        for x in 0..nx as i64 {
+            if out.len() >= cap {
+                break 'rows;
+            }
+            out.push(IRect::new(
+                i64::from(g.offset_x) + x * px,
+                i64::from(g.offset_y) + y * py,
+                g.cell_w,
+                g.cell_h,
+            ));
+        }
+    }
+    out
 }
 
 fn single_frame_meta(base: &ImageMeta) -> ImageMeta {
@@ -590,7 +672,7 @@ fn build_animated_plan(
     }
     let canvas = fr.canvas();
     let frame_meta = single_frame_meta(&fr.meta);
-    let mut extracted = Vec::new();
+    let mut planned = Vec::new();
     let mut sidecar_tags = Vec::new();
 
     match scope {
@@ -600,14 +682,12 @@ fn build_animated_plan(
                     "書き出すフレーム数（{total_src}）が上限（{MAX_SEQUENCE_FRAMES}）を超えています"
                 )));
             }
+            planned.reserve(total_src);
             for (i, frame) in fr.frames().iter().enumerate() {
-                let raster = frame_to_canvas_raster(frame, canvas)?;
-                extracted.push(ExtractedFrame {
+                planned.push(PlannedFrame {
                     file_name: format_frame_filename(prefix, None, i + 1, digits),
-                    raster,
+                    source: FrameSource::Animated { src_idx: i },
                     duration_ms: effective_duration_ms(frame.duration_ms),
-                    source_frame: u32::try_from(i).unwrap_or(u32::MAX),
-                    rect: None,
                 });
             }
             let max_idx = u32::try_from(total_src.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -642,21 +722,19 @@ fn build_animated_plan(
                 )));
             }
             let tag_seg = sanitize_segment(&tag.name, "tag", MAX_SEGMENT_BYTES);
+            planned.reserve(indices.len());
             for (i, src_idx) in indices.iter().copied().enumerate() {
                 let frame = &fr.frames()[src_idx];
-                let raster = frame_to_canvas_raster(frame, canvas)?;
-                extracted.push(ExtractedFrame {
+                planned.push(PlannedFrame {
                     file_name: format_frame_filename(prefix, Some(&tag_seg), i + 1, digits),
-                    raster,
+                    source: FrameSource::Animated { src_idx },
                     duration_ms: effective_duration_ms(frame.duration_ms),
-                    source_frame: u32::try_from(src_idx).unwrap_or(u32::MAX),
-                    rect: None,
                 });
             }
             sidecar_tags.push(SidecarTag {
                 name: tag.name.clone(),
                 from: 0,
-                to: u32::try_from(extracted.len() - 1).unwrap_or(u32::MAX),
+                to: u32::try_from(planned.len() - 1).unwrap_or(u32::MAX),
                 direction: match tag_order {
                     TagFrameOrder::ExpandDirection => TagDirection::Forward,
                     TagFrameOrder::SourceOrder => tag.direction,
@@ -689,24 +767,22 @@ fn build_animated_plan(
             if planned_total == 0 {
                 return Err(CoreError::Invalid("書き出すフレームがありません".into()));
             }
+            planned.reserve(planned_total);
             for (tag, seg, indices) in per_tag {
-                let start_idx = extracted.len();
+                let start_idx = planned.len();
                 for (local_i, src_idx) in indices.iter().copied().enumerate() {
                     let frame = &fr.frames()[src_idx];
-                    let raster = frame_to_canvas_raster(frame, canvas)?;
-                    extracted.push(ExtractedFrame {
+                    planned.push(PlannedFrame {
                         file_name: format_frame_filename(prefix, Some(seg), local_i + 1, digits),
-                        raster,
+                        source: FrameSource::Animated { src_idx },
                         duration_ms: effective_duration_ms(frame.duration_ms),
-                        source_frame: u32::try_from(src_idx).unwrap_or(u32::MAX),
-                        rect: None,
                     });
                 }
                 if !indices.is_empty() {
                     sidecar_tags.push(SidecarTag {
                         name: tag.name.clone(),
                         from: u32::try_from(start_idx).unwrap_or(u32::MAX),
-                        to: u32::try_from(extracted.len() - 1).unwrap_or(u32::MAX),
+                        to: u32::try_from(planned.len() - 1).unwrap_or(u32::MAX),
                         direction: match tag_order {
                             TagFrameOrder::ExpandDirection => TagDirection::Forward,
                             TagFrameOrder::SourceOrder => tag.direction,
@@ -721,7 +797,7 @@ fn build_animated_plan(
         width: canvas.w,
         height: canvas.h,
         meta: frame_meta,
-        frames: extracted,
+        frames: planned,
         tags: sidecar_tags,
         skipped_empty_count: 0,
     })
@@ -734,7 +810,7 @@ fn build_grid_plan(
     prefix: &str,
     digits: u8,
     skip_empty_cells: bool,
-) -> Result<SequencePlan> {
+) -> Result<(SequencePlan, Raster)> {
     let (src_px, src_meta) = match value {
         Value::Image(img) => (img.px.clone(), img.meta.clone()),
         Value::Frames(fr) => (
@@ -759,53 +835,49 @@ fn build_grid_plan(
         )));
     }
 
-    let mut rects = cell_rects(&grid.engine_grid(), w, h);
-    rects.truncate(limit as usize);
+    let rects = take_grid_rects(grid, w, h, limit as usize);
     let duration_ms = effective_duration_ms(frame_ms.unwrap_or(0));
-    let mut extracted = Vec::with_capacity(rects.len());
+    let mut planned = Vec::with_capacity(rects.len());
     let mut skipped_empty_count: u32 = 0;
 
     for (src_idx, rect) in rects.into_iter().enumerate() {
-        let cell_px = src_px
-            .derive(rect.w, rect.h, &NoMonitor, |tile, out| {
-                src_px.read_rect(
-                    IRect::new(rect.x + tile.x, rect.y + tile.y, tile.w, tile.h),
-                    out,
-                )
-            })
-            .map_err(map_engine_err)?;
-        if skip_empty_cells
-            && opaque_bounds(&cell_px, 0, &NoMonitor)
+        if skip_empty_cells {
+            // 1 セルだけ切り出して透明判定し、即座にドロップしてメモリ消費を抑える
+            let cell_px = slice_grid_cell(&src_px, rect)?;
+            let is_empty = opaque_bounds(&cell_px, 0, &NoMonitor)
                 .map_err(map_engine_err)?
-                .is_none()
-        {
-            skipped_empty_count = skipped_empty_count.saturating_add(1);
-            continue;
+                .is_none();
+            drop(cell_px);
+            if is_empty {
+                skipped_empty_count = skipped_empty_count.saturating_add(1);
+                continue;
+            }
         }
-        let out_idx = extracted.len() + 1;
-        extracted.push(ExtractedFrame {
+        let out_idx = planned.len() + 1;
+        planned.push(PlannedFrame {
             file_name: format_frame_filename(prefix, None, out_idx, digits),
-            raster: cell_px,
+            source: FrameSource::Grid { src_idx, rect },
             duration_ms,
-            source_frame: u32::try_from(src_idx).unwrap_or(u32::MAX),
-            rect: Some(rect),
         });
     }
 
-    if extracted.is_empty() {
+    if planned.is_empty() {
         return Err(CoreError::Invalid(
             "すべてのセルが透明のため書き出すフレームがありません".into(),
         ));
     }
 
-    Ok(SequencePlan {
-        width: grid.cell_w,
-        height: grid.cell_h,
-        meta: single_frame_meta(&src_meta),
-        frames: extracted,
-        tags: Vec::new(),
-        skipped_empty_count,
-    })
+    Ok((
+        SequencePlan {
+            width: grid.cell_w,
+            height: grid.cell_h,
+            meta: single_frame_meta(&src_meta),
+            frames: planned,
+            tags: Vec::new(),
+            skipped_empty_count,
+        },
+        src_px,
+    ))
 }
 
 /// 書き出し前の形から上限とメモリ見積もりを確かめる（デコード前に極端な格子を遮断する）。
@@ -913,9 +985,16 @@ fn resolve_dest_dir(
     }
     let dest_canon = std::fs::canonicalize(dest_dir)
         .map_err(|_| CoreError::Invalid("書き出し先のフォルダが見つかりません".into()))?;
-    if let Some(root) = library_root
-        && let Ok(root_canon) = std::fs::canonicalize(root)
-        && dest_canon.starts_with(&root_canon)
+    let root_canon = match library_root {
+        Some(root) => Some(std::fs::canonicalize(root).map_err(|err| {
+            CoreError::Invalid(format!(
+                "ライブラリの場所を確認できないため書き出せません: {err}"
+            ))
+        })?),
+        None => None,
+    };
+    if let Some(ref rc) = root_canon
+        && dest_canon.starts_with(rc)
     {
         return Err(CoreError::Invalid(
             "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
@@ -942,9 +1021,28 @@ fn resolve_dest_dir(
                     "書き出し先に同名のファイルがすでにあります: {prefix}"
                 )));
             }
-            Ok((sub, false))
+            let sub_canon = std::fs::canonicalize(&sub).map_err(|_| {
+                CoreError::Invalid("書き出し先のサブフォルダを確認できません".into())
+            })?;
+            if let Some(ref rc) = root_canon
+                && sub_canon.starts_with(rc)
+            {
+                return Err(CoreError::Invalid(
+                    "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
+                ));
+            }
+            Ok((sub_canon, false))
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((sub, true)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(ref rc) = root_canon
+                && sub.starts_with(rc)
+            {
+                return Err(CoreError::Invalid(
+                    "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
+                ));
+            }
+            Ok((sub, true))
+        }
         Err(err) => Err(CoreError::Io(err)),
     }
 }
@@ -953,7 +1051,6 @@ fn resolve_dest_dir(
 struct PlannedTarget {
     file_name: String,
     path: PathBuf,
-    preexisting: bool,
 }
 
 /// 出力ファイル一覧を事前検証する（直接子チェック・内部重複禁止・シンボリックリンク拒否・衝突検査）。
@@ -982,7 +1079,7 @@ fn preflight_targets(
                 "書き出し先がフォルダの外に出ます: {file_name}"
             )));
         }
-        let preexisting = if out_dir_exists {
+        if out_dir_exists {
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
@@ -1000,18 +1097,14 @@ fn preflight_targets(
                             "書き出し先に同名のファイルがすでにあります: {file_name}"
                         )));
                     }
-                    true
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(CoreError::Io(err)),
             }
-        } else {
-            false
-        };
+        }
         targets.push(PlannedTarget {
             file_name: file_name.clone(),
             path,
-            preexisting,
         });
     }
     Ok(targets)
@@ -1025,7 +1118,7 @@ pub(crate) enum CommitPhase {
     Commit(usize),
 }
 
-fn compute_fps(frames: &[ExtractedFrame]) -> f64 {
+fn compute_fps(frames: &[PlannedFrame]) -> f64 {
     if frames.is_empty() {
         return 0.0;
     }
@@ -1042,15 +1135,18 @@ fn build_sidecar(source_name: &str, plan: &SequencePlan) -> SequenceSidecar {
         .frames
         .iter()
         .enumerate()
-        .map(|(i, f)| SidecarFrame {
-            index: u32::try_from(i).unwrap_or(u32::MAX),
-            file: f.file_name.clone(),
-            duration_ms: f.duration_ms,
-            source_frame: f.source_frame,
-            x: f.rect.and_then(|r| u32::try_from(r.x).ok()),
-            y: f.rect.and_then(|r| u32::try_from(r.y).ok()),
-            w: f.rect.map(|r| r.w),
-            h: f.rect.map(|r| r.h),
+        .map(|(i, f)| {
+            let rect = f.source.rect();
+            SidecarFrame {
+                index: u32::try_from(i).unwrap_or(u32::MAX),
+                file: f.file_name.clone(),
+                duration_ms: f.duration_ms,
+                source_frame: f.source.source_frame(),
+                x: rect.and_then(|r| u32::try_from(r.x).ok()),
+                y: rect.and_then(|r| u32::try_from(r.y).ok()),
+                w: rect.map(|r| r.w),
+                h: rect.map(|r| r.h),
+            }
         })
         .collect();
     SequenceSidecar {
@@ -1065,11 +1161,14 @@ fn build_sidecar(source_name: &str, plan: &SequencePlan) -> SequenceSidecar {
     }
 }
 
-fn write_temp_file(out_dir: &Path, idx: usize, bytes: &[u8]) -> Result<PathBuf> {
+fn unique_dot_path(out_dir: &Path, idx: usize, ext: &str) -> PathBuf {
     let pid = std::process::id();
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_name = format!(".kura-seq-{pid}-{seq}-{idx}.part");
-    let temp_path = out_dir.join(temp_name);
+    out_dir.join(format!(".kura-seq-{pid}-{seq}-{idx}.{ext}"))
+}
+
+fn write_temp_file(out_dir: &Path, idx: usize, bytes: &[u8]) -> Result<PathBuf> {
+    let temp_path = unique_dot_path(out_dir, idx, "part");
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1082,6 +1181,76 @@ fn write_temp_file(out_dir: &Path, idx: usize, bytes: &[u8]) -> Result<PathBuf> 
     Ok(temp_path)
 }
 
+fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(
+        err.raw_os_error(),
+        Some(libc_enotsup) if libc_enotsup == 45 || libc_enotsup == 78 || libc_enotsup == 95
+    ) {
+        return true;
+    }
+    false
+}
+
+fn classify_existing_conflict(target: &PlannedTarget) -> CoreError {
+    match std::fs::symlink_metadata(&target.path) {
+        Ok(meta) if meta.file_type().is_symlink() => CoreError::Invalid(format!(
+            "シンボリックリンクには書き出せません: {}",
+            target.file_name
+        )),
+        Ok(meta) if !meta.file_type().is_file() => CoreError::Invalid(format!(
+            "同名のフォルダがすでにあります: {}",
+            target.file_name
+        )),
+        _ => CoreError::Conflict(format!(
+            "書き出し先に同名のファイルがすでにあります: {}",
+            target.file_name
+        )),
+    }
+}
+
+/// 既存ファイルやシンボリックリンクを決して置換せずに一時ファイルを本番パスへ確定する（TOCTOU 排除）。
+/// 成功時は `temp_path` を削除済み、失敗時は `temp_path` を残したまま返す。
+fn commit_non_replacing(temp_path: &Path, target: &PlannedTarget) -> Result<()> {
+    match std::fs::hard_link(temp_path, &target.path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(temp_path);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(classify_existing_conflict(target))
+        }
+        Err(err) if is_hard_link_unsupported(&err) => {
+            // exFAT / FAT32 等 hard_link 非対応ボリューム向けフォールバック（O_CREAT|O_EXCL で非置換保証）
+            let mut src = std::fs::File::open(temp_path)?;
+            let mut dst = match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target.path)
+            {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(classify_existing_conflict(target));
+                }
+                Err(e) => return Err(CoreError::Io(e)),
+            };
+            if let Err(copy_err) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.flush()) {
+                drop(dst);
+                let _ = std::fs::remove_file(&target.path);
+                return Err(CoreError::Io(copy_err));
+            }
+            drop(src);
+            drop(dst);
+            let _ = std::fs::remove_file(temp_path);
+            Ok(())
+        }
+        Err(err) => Err(CoreError::Io(err)),
+    }
+}
+
 struct WriteOptions<'a> {
     out_dir: &'a Path,
     need_create_subfolder: bool,
@@ -1091,10 +1260,12 @@ struct WriteOptions<'a> {
     write_json_sidecar: bool,
 }
 
-/// ステージングと 2 相コミットを実行する。途中で失敗した場合は全一時ファイルと新規作成ファイルのみロールバックする。
+/// ストリーミングステージングと 2 相原子的コミットを実行する。
+/// 途中失敗時は残余 `.part` と新規作成ファイルを削除し、退避済み `.bak` を元のパスへ完全復元する。
 fn write_plan_atomically(
     opts: &WriteOptions<'_>,
     plan: SequencePlan,
+    raster_source: &RasterSource<'_>,
     codecs: &CodecSet,
     mut hook: Option<&mut dyn FnMut(CommitPhase) -> Result<()>>,
 ) -> Result<PngSequenceResult> {
@@ -1126,7 +1297,7 @@ fn write_plan_atomically(
         false
     };
 
-    // Phase 1: すべての PNG と JSON をドット始まり一時ファイルへ書き出す
+    // Phase 1: 1 フレーム／1 セルずつ PNG エンコードして一時ファイルへ書き出し、直後に Raster を解放する
     let mut staged: Vec<(PathBuf, PlannedTarget)> = Vec::with_capacity(targets.len());
     let mut target_iter = targets.into_iter();
     let frame_count = u32::try_from(plan.frames.len()).unwrap_or(u32::MAX);
@@ -1138,8 +1309,9 @@ fn write_plan_atomically(
             if let Some(h) = hook.as_deref_mut() {
                 h(CommitPhase::Stage(idx))?;
             }
+            let raster = raster_source.extract(&frame.source)?;
             let image = Value::Image(Arc::new(Image {
-                px: frame.raster,
+                px: raster,
                 meta: frame_meta.clone(),
             }));
             let (png_bytes, _) = codecs
@@ -1178,48 +1350,53 @@ fn write_plan_atomically(
         return Err(err);
     }
 
-    // Phase 2: 一時ファイルを本番名へ原子的にリネームする（失敗時は新規ファイルと残余一時ファイルをロールバック）
+    // Phase 2: 非置換コミット（overwrite=false）または .bak 退避付き置換（overwrite=true）
     let mut newly_created: Vec<PathBuf> = Vec::new();
+    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut temp_consumed: Vec<bool> = vec![false; staged.len()];
     let mut written_files: Vec<String> = Vec::with_capacity(staged.len());
     let mut sidecar_path: Option<PathBuf> = None;
-    let mut committed_count: usize = 0;
 
     let commit_result: Result<()> = (|| {
         for (idx, (temp_path, target)) in staged.iter().enumerate() {
             if let Some(h) = hook.as_deref_mut() {
                 h(CommitPhase::Commit(idx))?;
             }
-            // TOCTOU 対策：リネーム直前にもシンボリックリンクと非上書き衝突を再確認する
-            match std::fs::symlink_metadata(&target.path) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        return Err(CoreError::Invalid(format!(
-                            "シンボリックリンクには書き出せません: {}",
-                            target.file_name
-                        )));
+
+            if !overwrite {
+                commit_non_replacing(temp_path, target)?;
+                temp_consumed[idx] = true;
+                newly_created.push(target.path.clone());
+            } else {
+                match std::fs::symlink_metadata(&target.path) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(CoreError::Invalid(format!(
+                                "シンボリックリンクには書き出せません: {}",
+                                target.file_name
+                            )));
+                        }
+                        if !meta.file_type().is_file() {
+                            return Err(CoreError::Invalid(format!(
+                                "同名のフォルダがすでにあります: {}",
+                                target.file_name
+                            )));
+                        }
+                        let bak_path = unique_dot_path(out_dir, idx, "bak");
+                        std::fs::rename(&target.path, &bak_path)?;
+                        backups.push((bak_path, target.path.clone()));
+                        std::fs::rename(temp_path, &target.path)?;
+                        temp_consumed[idx] = true;
                     }
-                    if !meta.file_type().is_file() {
-                        return Err(CoreError::Invalid(format!(
-                            "同名のフォルダがすでにあります: {}",
-                            target.file_name
-                        )));
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        commit_non_replacing(temp_path, target)?;
+                        temp_consumed[idx] = true;
+                        newly_created.push(target.path.clone());
                     }
-                    if !overwrite {
-                        return Err(CoreError::Conflict(format!(
-                            "書き出し先に同名のファイルがすでにあります: {}",
-                            target.file_name
-                        )));
-                    }
+                    Err(err) => return Err(CoreError::Io(err)),
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(CoreError::Io(err)),
             }
 
-            std::fs::rename(temp_path, &target.path)?;
-            committed_count = idx + 1;
-            if !target.preexisting {
-                newly_created.push(target.path.clone());
-            }
             if sidecar_name.as_deref() == Some(target.file_name.as_str()) {
                 sidecar_path = Some(target.path.clone());
             } else {
@@ -1230,16 +1407,26 @@ fn write_plan_atomically(
     })();
 
     if let Err(err) = commit_result {
-        for (temp, _) in &staged[committed_count..] {
-            let _ = std::fs::remove_file(temp);
+        for (idx, (temp, _)) in staged.iter().enumerate() {
+            if !temp_consumed[idx] {
+                let _ = std::fs::remove_file(temp);
+            }
         }
         for path in newly_created.iter().rev() {
             let _ = std::fs::remove_file(path);
+        }
+        for (bak, orig) in backups.iter().rev() {
+            let _ = std::fs::rename(bak, orig);
         }
         if created_subfolder {
             let _ = std::fs::remove_dir(out_dir);
         }
         return Err(err);
+    }
+
+    // 全件コミット完了後にのみ退避ファイルを削除する
+    for (bak, _) in &backups {
+        let _ = std::fs::remove_file(bak);
     }
 
     Ok(PngSequenceResult {
@@ -1315,9 +1502,37 @@ pub(crate) fn export_item_with_hook(
     let runtime = engine.runtime()?;
     let codecs = engine.codecs();
     let (opts, limits) = (DecodeOptions::default(), Limits::default());
-    let (shape, _) = runtime
-        .preview(|_| codecs.shape_path(&source, format, &opts, &limits))
-        .map_err(map_engine_err)?;
+    // シェイプ検査の段ごとに作業メモリを予算予約してからヘッダ／メタ情報を読む
+    let mut shape_lease: Option<Lease> = None;
+    let mut shape_budget_err: Option<CoreError> = None;
+    let shape_read = runtime.preview(|_| {
+        codecs.shape_path_staged(
+            &source,
+            format,
+            &opts,
+            &limits,
+            &NoMonitor,
+            None,
+            &mut |stage| {
+                shape_lease = None;
+                match acquire_budget(runtime.budget(), stage.shape_bytes) {
+                    Ok(lease) => {
+                        shape_lease = Some(lease);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        shape_budget_err = Some(err);
+                        Err(EngineError::Canceled)
+                    }
+                }
+            },
+        )
+    });
+    drop(shape_lease);
+    if let Some(err) = shape_budget_err {
+        return Err(err);
+    }
+    let (shape, _) = shape_read.map_err(map_engine_err)?;
     precheck_shape(&shape, &request.mode, item.grid.as_ref())?;
 
     let need = estimate_memory(
@@ -1361,11 +1576,12 @@ pub(crate) fn export_value_with_hook(
     codecs: &CodecSet,
     hook: Option<&mut dyn FnMut(CommitPhase) -> Result<()>>,
 ) -> Result<PngSequenceResult> {
-    let plan = match &request.mode {
+    let (plan, raster_source) = match &request.mode {
         PngSequenceMode::Animated { scope, tag_order } => match value {
-            Value::Frames(fr) => {
-                build_animated_plan(fr, prefix, request.digits, scope, *tag_order)?
-            }
+            Value::Frames(fr) => (
+                build_animated_plan(fr, prefix, request.digits, scope, *tag_order)?,
+                RasterSource::Animated(fr),
+            ),
             Value::Image(_) => {
                 return Err(CoreError::Invalid(
                     "アニメーションではない静止画です".into(),
@@ -1377,14 +1593,15 @@ pub(crate) fn export_value_with_hook(
         },
         PngSequenceMode::Grid { skip_empty_cells } => {
             let grid = grid.ok_or_else(|| CoreError::Invalid("格子が設定されていません".into()))?;
-            build_grid_plan(
+            let (plan, src_px) = build_grid_plan(
                 value,
                 grid,
                 frame_ms,
                 prefix,
                 request.digits,
                 *skip_empty_cells,
-            )?
+            )?;
+            (plan, RasterSource::Grid(src_px))
         }
     };
 
@@ -1398,6 +1615,7 @@ pub(crate) fn export_value_with_hook(
             write_json_sidecar: request.write_json_sidecar,
         },
         plan,
+        &raster_source,
         codecs,
         hook,
     )
@@ -2159,9 +2377,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, CoreError::Io(_)));
-        assert!(
-            pre_existing.exists(),
-            "既存のユーザーファイルはロールバックで削除しない"
+        assert_eq!(
+            std::fs::read(&pre_existing).unwrap(),
+            b"EXISTING_V1",
+            "既存のユーザーファイルは .bak から元のバイト内容そのまま完全復元される"
         );
         assert!(
             !dir_commit_fail.path().join("hero_0002.png").exists(),
@@ -2171,11 +2390,381 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(remaining, vec!["hero_0001.png"], "一時ファイルも残らない");
+        assert_eq!(
+            remaining,
+            vec!["hero_0001.png"],
+            "一時ファイル・退避ファイルも残らない"
+        );
+
+        // 4. overwrite == false でコミット直前に別プロセスが同名ファイルを作成した TOCTOU 競合：
+        //    hard_link により既存ファイルは一切置換されず、新規作成済み hero_0001.png と .part もロールバックされる
+        let dir_toctou = tempfile::tempdir().unwrap();
+        let raced_path = dir_toctou.path().join("hero_0002.png");
+        let raced_clone = raced_path.clone();
+        let mut toctou_hook = |phase: CommitPhase| {
+            if phase == CommitPhase::Commit(1) {
+                std::fs::write(&raced_clone, b"RACED_USER_FILE").unwrap();
+            }
+            Ok(())
+        };
+        let err = export_value_with_hook(
+            &val,
+            "hero.aseprite",
+            None,
+            None,
+            dir_toctou.path(),
+            false,
+            "hero",
+            &req,
+            &codecs,
+            Some(&mut toctou_hook),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Conflict(m) if m.contains("hero_0002.png")),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&raced_path).unwrap(), b"RACED_USER_FILE");
+        let remaining_toctou: Vec<String> = std::fs::read_dir(dir_toctou.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            remaining_toctou,
+            vec!["hero_0002.png"],
+            "競合ファイル以外の作成済みファイル・一時ファイルはすべてロールバックされる"
+        );
+
+        // 5. 新規サブフォルダ作成＋コミット途中失敗：作成した空サブフォルダもロールバックで削除される
+        let dir_sub_parent = tempfile::tempdir().unwrap();
+        let sub_path = dir_sub_parent.path().join("fresh_sub");
+        let mut req_sub = req.clone();
+        req_sub.create_subfolder = true;
+        let mut sub_fail_hook = |phase: CommitPhase| {
+            if phase == CommitPhase::Commit(1) {
+                return Err(CoreError::Io(std::io::Error::other("simulated failure")));
+            }
+            Ok(())
+        };
+        let err = export_value_with_hook(
+            &val,
+            "hero.aseprite",
+            None,
+            None,
+            &sub_path,
+            true,
+            "fresh_sub",
+            &req_sub,
+            &codecs,
+            Some(&mut sub_fail_hook),
+        )
+        .unwrap_err();
+        assert!(matches!(err, CoreError::Io(_)));
+        assert!(
+            !sub_path.exists(),
+            "途中失敗時は新規作成したサブフォルダもロールバックで削除される"
+        );
     }
 
     #[test]
-    fn rejects_symlink_destination_and_symlink_target_and_library_root() {
+    fn sub_canvas_pixel_formats_never_panic_and_preserve_values() {
+        let codecs = CodecSet::pinned();
+        let canvas = Size { w: 4, h: 4 };
+        let offset = IPoint { x: 1, y: 1 };
+
+        // 1. Gray16 sub-canvas（以前は u32 の 4 バイトを 2 バイトスライスへコピーして確定パニックしていた）
+        let gray16_px = Raster::from_rows(
+            2,
+            2,
+            PixelFormat::Gray16,
+            None,
+            &[
+                0x34, 0x12, 0x78, 0x56, // (0,0)=0x1234, (1,0)=0x5678
+                0xbc, 0x9a, 0xff, 0xff, // (0,1)=0x9abc, (1,1)=0xffff
+            ],
+        )
+        .unwrap();
+        let gray16_out = frame_to_canvas_raster(
+            &Frame {
+                px: gray16_px,
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(gray16_out.format(), PixelFormat::Rgba16);
+        let rows = gray16_out.to_rows().unwrap();
+        let px_at = |x: usize, y: usize| -> [u16; 4] {
+            let i = (y * 4 + x) * 8;
+            [
+                u16::from_le_bytes([rows[i], rows[i + 1]]),
+                u16::from_le_bytes([rows[i + 2], rows[i + 3]]),
+                u16::from_le_bytes([rows[i + 4], rows[i + 5]]),
+                u16::from_le_bytes([rows[i + 6], rows[i + 7]]),
+            ]
+        };
+        assert_eq!(px_at(0, 0), [0, 0, 0, 0], "キャンバス余白は完全透明");
+        assert_eq!(px_at(1, 1), [0x1234, 0x1234, 0x1234, 0xffff]);
+        assert_eq!(px_at(2, 2), [0xffff, 0xffff, 0xffff, 0xffff]);
+
+        // 2. Rgb16 sub-canvas
+        let rgb16_px = Raster::from_rows(
+            1,
+            1,
+            PixelFormat::Rgb16,
+            None,
+            &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+        )
+        .unwrap();
+        let rgb16_out = frame_to_canvas_raster(
+            &Frame {
+                px: rgb16_px,
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(rgb16_out.format(), PixelFormat::Rgba16);
+        let rows = rgb16_out.to_rows().unwrap();
+        let i = (4 + 1) * 8;
+        assert_eq!(
+            [
+                u16::from_le_bytes([rows[i], rows[i + 1]]),
+                u16::from_le_bytes([rows[i + 2], rows[i + 3]]),
+                u16::from_le_bytes([rows[i + 4], rows[i + 5]]),
+                u16::from_le_bytes([rows[i + 6], rows[i + 7]]),
+            ],
+            [0x2211, 0x4433, 0x6655, 0xffff]
+        );
+        // PNG エンコードも通ること
+        let img = Value::Image(Arc::new(Image {
+            px: rgb16_out,
+            meta: ImageMeta::default(),
+        }));
+        codecs
+            .encode_bytes(&img, "png", &serde_json::json!({}), &NoMonitor)
+            .unwrap();
+
+        // 3. Gray8 sub-canvas → Rgba8
+        let gray8_out = frame_to_canvas_raster(
+            &Frame {
+                px: Raster::from_rows(1, 1, PixelFormat::Gray8, None, &[0x80]).unwrap(),
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(gray8_out.format(), PixelFormat::Rgba8);
+        let r = gray8_out.to_rows().unwrap();
+        assert_eq!(&r[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&r[(4 + 1) * 4..(4 + 1) * 4 + 4], &[0x80, 0x80, 0x80, 0xff]);
+
+        // 4. Rgb8 sub-canvas → Rgba8
+        let rgb8_out = frame_to_canvas_raster(
+            &Frame {
+                px: Raster::from_rows(1, 1, PixelFormat::Rgb8, None, &[10, 20, 30]).unwrap(),
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(rgb8_out.format(), PixelFormat::Rgba8);
+        let r = rgb8_out.to_rows().unwrap();
+        assert_eq!(&r[(4 + 1) * 4..(4 + 1) * 4 + 4], &[10, 20, 30, 255]);
+
+        // 5. GrayA8 sub-canvas → GrayA8 維持
+        let graya8_out = frame_to_canvas_raster(
+            &Frame {
+                px: Raster::from_rows(1, 1, PixelFormat::GrayA8, None, &[200, 128]).unwrap(),
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(graya8_out.format(), PixelFormat::GrayA8);
+        let r = graya8_out.to_rows().unwrap();
+        assert_eq!(&r[0..2], &[0, 0]);
+        assert_eq!(&r[(4 + 1) * 2..(4 + 1) * 2 + 2], &[200, 128]);
+
+        // 6. Indexed8（透明パレットあり）→ Indexed8 維持、余白は透明パレット番号で埋まる
+        let pal_trans = Palette {
+            colors: vec![[255, 0, 0, 255], [0, 0, 0, 0]],
+        };
+        let idx_trans_out = frame_to_canvas_raster(
+            &Frame {
+                px: Raster::from_rows(1, 1, PixelFormat::Indexed8, Some(pal_trans), &[0]).unwrap(),
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(idx_trans_out.format(), PixelFormat::Indexed8);
+        let r = idx_trans_out.to_rows().unwrap();
+        assert_eq!(r[0], 1, "余白は透明エントリ 1");
+        assert_eq!(r[4 + 1], 0, "オフセット位置は赤エントリ 0");
+
+        // 7. Indexed8（透明パレットなし）→ Rgba8 昇格、余白は完全透明
+        let pal_opaque = Palette {
+            colors: vec![[255, 10, 20, 255]],
+        };
+        let idx_opaque_out = frame_to_canvas_raster(
+            &Frame {
+                px: Raster::from_rows(1, 1, PixelFormat::Indexed8, Some(pal_opaque), &[0]).unwrap(),
+                duration_ms: 100,
+                offset,
+            },
+            canvas,
+        )
+        .unwrap();
+        assert_eq!(idx_opaque_out.format(), PixelFormat::Rgba8);
+        let r = idx_opaque_out.to_rows().unwrap();
+        assert_eq!(&r[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&r[(4 + 1) * 4..(4 + 1) * 4 + 4], &[255, 10, 20, 255]);
+    }
+
+    #[test]
+    fn huge_grid_with_count_one_avoids_massive_rect_allocation_and_budget_is_enforced() {
+        // 4096×4096 の 1×1 格子＋count: Some(1) でも 1 件だけ即座に生成される（全 16M セル配列を確保しない）
+        let grid = GridSetting {
+            cell_w: 1,
+            cell_h: 1,
+            offset_x: 0,
+            offset_y: 0,
+            gap_x: 0,
+            gap_y: 0,
+            count: Some(1),
+        };
+        let rects = take_grid_rects(&grid, 4_096, 4_096, 1);
+        assert_eq!(rects, vec![IRect::new(0, 0, 1, 1)]);
+
+        // ゴミ箱アイテム拒否と、タグ 0 件時の AllTags 拒否、PingPong 1/2 コマ・範囲外クランプ共有ベクタ
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::create(&dir.path().join("TrashLib.kuralib")).unwrap();
+        let engine = make_engine(128 << 20);
+        let trashed_item = SequenceItem {
+            item_id: 1,
+            hash: "00".repeat(32),
+            ext: "png".into(),
+            kind: MediaKind::Image,
+            source_name: "t.png".into(),
+            trashed: true,
+            grid: None,
+            frame_ms: None,
+        };
+        let req = base_req(
+            dir.path().to_path_buf(),
+            PngSequenceMode::Animated {
+                scope: SequenceScope::AllFrames,
+                tag_order: TagFrameOrder::ExpandDirection,
+            },
+        );
+        let err =
+            export_item_with_hook(lib.layout(), &engine, &trashed_item, &req, None).unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // タグ 0 件のアニメに AllTags → Invalid
+        let no_tags = Value::Frames(Arc::new(
+            Frames::new(
+                vec![Frame {
+                    px: solid_rgba(4, 4, [1, 2, 3, 255]),
+                    duration_ms: 100,
+                    offset: IPoint { x: 0, y: 0 },
+                }],
+                Size { w: 4, h: 4 },
+                ImageMeta::default(),
+                0,
+            )
+            .unwrap(),
+        ));
+        let req_all_tags = base_req(
+            dir.path().to_path_buf(),
+            PngSequenceMode::Animated {
+                scope: SequenceScope::AllTags,
+                tag_order: TagFrameOrder::ExpandDirection,
+            },
+        );
+        let err = export_value_with_hook(
+            &no_tags,
+            "notags.aseprite",
+            None,
+            None,
+            dir.path(),
+            false,
+            "notags",
+            &req_all_tags,
+            &CodecSet::pinned(),
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // 共有タグ展開・範囲外クランプベクタ（timeline.ts / pngSequencePreview.ts と一致）
+        let t = |dir: TagDirection, from: u32, to: u32| AnimTag {
+            name: "t".into(),
+            from,
+            to,
+            direction: dir,
+            repeat: 0,
+        };
+        assert_eq!(
+            expand_tag_frames(
+                6,
+                &t(TagDirection::PingPong, 2, 2),
+                TagFrameOrder::ExpandDirection
+            ),
+            vec![2]
+        );
+        assert_eq!(
+            expand_tag_frames(
+                6,
+                &t(TagDirection::PingPong, 2, 3),
+                TagFrameOrder::ExpandDirection
+            ),
+            vec![2, 3]
+        );
+        assert_eq!(
+            expand_tag_frames(
+                6,
+                &t(TagDirection::PingPongReverse, 2, 2),
+                TagFrameOrder::ExpandDirection
+            ),
+            vec![2]
+        );
+        assert_eq!(
+            expand_tag_frames(
+                6,
+                &t(TagDirection::PingPongReverse, 2, 3),
+                TagFrameOrder::ExpandDirection
+            ),
+            vec![3, 2]
+        );
+        assert_eq!(
+            expand_tag_frames(
+                3,
+                &t(TagDirection::Forward, 7, 9),
+                TagFrameOrder::ExpandDirection
+            ),
+            vec![2]
+        );
+        assert_eq!(
+            expand_tag_frames(
+                3,
+                &t(TagDirection::Forward, 9, 1),
+                TagFrameOrder::ExpandDirection
+            ),
+            vec![1, 2]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_destination_and_symlink_target_and_subfolder_library_bypass() {
         let dir = tempfile::tempdir().unwrap();
         let real_dest = dir.path().join("real");
         std::fs::create_dir(&real_dest).unwrap();
@@ -2202,6 +2791,30 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         let err = resolve_dest_dir(&inside, Some(lib.layout().root()), "hero", false).unwrap_err();
         assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // サブフォルダ経由のライブラリ内書込バイパスを拒否（書き出し先＝ライブラリ親、接頭辞＝ライブラリ名、サブフォルダ ON）
+        let err = resolve_dest_dir(dir.path(), Some(lib.layout().root()), "My.kuralib", true)
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // サブフォルダがライブラリへのシンボリックリンクでも拒否
+        let sym_sub = real_dest.join("lib_alias");
+        std::os::unix::fs::symlink(&lib_dir, &sym_sub).unwrap();
+        let err =
+            resolve_dest_dir(&real_dest, Some(lib.layout().root()), "lib_alias", true).unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // library_root の canonicalize が失敗するときは fail-closed で拒否
+        let missing_root = dir.path().join("nonexistent.kuralib");
+        let err = resolve_dest_dir(&real_dest, Some(&missing_root), "hero", false).unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn library_end_to_end_grid_sequence_export_and_budget_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib_dir = dir.path().join("My.kuralib");
+        let lib = Library::create(&lib_dir).unwrap();
 
         // フル統合：ライブラリに PNG を置き、格子設定して export_png_sequence でサブフォルダへ書き出す
         let engine = make_engine(128 << 20);
@@ -2245,6 +2858,8 @@ mod tests {
             })
             .unwrap();
 
+        // 極端に小さい予算（1 バイト）はシェイプ／デコード予算検査で TooLarge 拒否される
+        let tiny_engine = make_engine(1);
         let out_root = dir.path().join("export-out");
         std::fs::create_dir(&out_root).unwrap();
         let req = PngSequenceRequest {
@@ -2259,6 +2874,19 @@ mod tests {
                 skip_empty_cells: false,
             },
         };
+        let budget_err = lib
+            .db()
+            .read(|conn| export_png_sequence(conn, lib.layout(), &tiny_engine, &req))
+            .unwrap_err();
+        assert!(
+            matches!(budget_err, CoreError::TooLarge(_)),
+            "{budget_err:?}"
+        );
+        assert!(
+            !out_root.join("hero_run").exists(),
+            "予算超過時はサブフォルダも作成しない"
+        );
+
         let res = lib
             .db()
             .read(|conn| export_png_sequence(conn, lib.layout(), &engine, &req))

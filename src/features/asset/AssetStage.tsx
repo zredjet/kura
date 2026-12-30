@@ -4,6 +4,7 @@ import { ja } from '../../i18n/ja';
 import { type AnimDto, type AssetDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
 import { isIpcError } from '../../ipc/result';
+import { onLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
@@ -110,33 +111,129 @@ export function FontSpecimen({
   );
 }
 
+interface AnimTagWriteEntry {
+  tagName: string | null;
+  sessionId: number | null;
+  onSettled: () => void;
+  onSuccess: () => void;
+  onRollback: () => void;
+}
+
+interface AnimTagWriteQueue {
+  inFlight: boolean;
+  pending: AnimTagWriteEntry | null;
+}
+
+/** `(sessionSeq, itemId)` ごとに `anim_tag` 永続化を直列化し、進行中の連続変更を最新 1 件へ合流させる。 */
+const animTagQueues = new Map<string, AnimTagWriteQueue>();
+
+onLibraryReset(() => {
+  animTagQueues.clear();
+});
+
+function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagWriteEntry): void {
+  const key = `${sessionSeq}:${itemId}`;
+  let queue = animTagQueues.get(key);
+  if (!queue) {
+    queue = { inFlight: false, pending: null };
+    animTagQueues.set(key, queue);
+  }
+  if (queue.inFlight) {
+    queue.pending = entry;
+    return;
+  }
+
+  const run = (current: AnimTagWriteEntry) => {
+    queue.inFlight = true;
+    setAssetSettings([itemId], { animTag: current.tagName ?? '' }, current.sessionId).then(
+      () => {
+        if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+          animTagQueues.delete(key);
+          return;
+        }
+        const next = queue.pending;
+        if (next) {
+          queue.pending = null;
+          run(next);
+          return;
+        }
+        animTagQueues.delete(key);
+        current.onSettled();
+        current.onSuccess();
+      },
+      (error: unknown) => {
+        if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+          animTagQueues.delete(key);
+          return;
+        }
+        const next = queue.pending;
+        if (next) {
+          // 既に新しい選択が積まれているので失敗した古い要求のロールバックは行わず次を確定する
+          queue.pending = null;
+          run(next);
+          return;
+        }
+        animTagQueues.delete(key);
+        current.onSettled();
+        if (!isIpcError(error, 'Conflict')) {
+          notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+        }
+        current.onRollback();
+      },
+    );
+  };
+
+  run(entry);
+}
+
 /**
- * 選択した Aseprite タグを `asset_settings.anim_tag` へ永続化し、他ペイン（インスペクタ⇔クイックルック）へ
- * 同期するフック。`sessionId` 付き書き込みと `sessionSeq` ガードでライブラリ切替時の誤書込を防ぐ。
+ * 選択した Aseprite タグを `asset_settings.anim_tag` へ直列永続化し、他ペイン（インスペクタ⇔クイックルック）へ
+ * 同期するフック。進行中の連続変更は最新値 1 件へ合流し、保存失敗時は永続化済みタグへロールバックする。
  */
-function usePersistAnimTag(itemId: number): (tagName: string | null) => void {
-  const writeSeq = useRef(0);
-  return useCallback(
+function usePersistAnimTag(itemId: number): {
+  onTagChange: (tagName: string | null) => void;
+  saving: boolean;
+  syncVersion: number;
+} {
+  const [saving, setSaving] = useState(false);
+  const [syncVersion, setSyncVersion] = useState(0);
+  const activeItemRef = useRef<number | null>(itemId);
+  useEffect(() => {
+    activeItemRef.current = itemId;
+    return () => {
+      activeItemRef.current = null;
+    };
+  }, [itemId]);
+
+  const onTagChange = useCallback(
     (tagName: string | null) => {
-      const turn = ++writeSeq.current;
       const { sessionSeq, info } = useLibraryStore.getState();
       const sessionId = info?.sessionId ?? null;
-      setAssetSettings([itemId], { animTag: tagName ?? '' }, sessionId).then(
-        () => {
-          if (useLibraryStore.getState().sessionSeq !== sessionSeq) return;
-          if (writeSeq.current !== turn) return;
-          bumpRevision();
+      setSaving(true);
+      enqueueAnimTagWrite(sessionSeq, itemId, {
+        tagName,
+        sessionId,
+        onSettled: () => {
+          if (activeItemRef.current === itemId) {
+            setSaving(false);
+          }
         },
-        (error: unknown) => {
-          if (useLibraryStore.getState().sessionSeq !== sessionSeq) return;
-          if (isIpcError(error, 'Conflict')) return;
-          if (writeSeq.current !== turn) return;
-          notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+        onSuccess: () => {
+          if (activeItemRef.current === itemId) {
+            bumpRevision();
+          }
         },
-      );
+        onRollback: () => {
+          if (activeItemRef.current === itemId) {
+            setSyncVersion((v) => v + 1);
+          }
+        },
+      });
     },
     [itemId],
   );
+
+  return { onTagChange, saving, syncVersion };
 }
 
 /** アニメのプレビュー（インスペクタの 220px の枠と、その下の操作の行）。 */
@@ -149,7 +246,7 @@ export function AnimStage({
   anim: AnimDto;
   canExport?: boolean;
 }) {
-  const onTagChange = usePersistAnimTag(asset.itemId);
+  const { onTagChange, saving, syncVersion } = usePersistAnimTag(asset.itemId);
   const onExportSequence = canExport
     ? (activeTag: string | null) => openPngSequenceDialog(asset.itemId, activeTag)
     : undefined;
@@ -161,6 +258,8 @@ export function AnimStage({
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
         initialTag={asset.settings.animTag}
+        syncVersion={syncVersion}
+        ignoreExternalTagSync={saving}
         onTagChange={onTagChange}
         onExportSequence={onExportSequence}
       />
@@ -186,7 +285,7 @@ export function QuickLookAnim({
   registerQuickLookKeys?: boolean;
   canExport?: boolean;
 } & AnimPlayerHooks) {
-  const onTagChange = usePersistAnimTag(asset.itemId);
+  const { onTagChange, saving, syncVersion } = usePersistAnimTag(asset.itemId);
   const onExportSequence = canExport
     ? (activeTag: string | null) => openPngSequenceDialog(asset.itemId, activeTag)
     : undefined;
@@ -197,6 +296,8 @@ export function QuickLookAnim({
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
         initialTag={asset.settings.animTag}
+        syncVersion={syncVersion}
+        ignoreExternalTagSync={saving}
         onTagChange={onTagChange}
         onExportSequence={onExportSequence}
         registerQuickLookKeys={registerQuickLookKeys}

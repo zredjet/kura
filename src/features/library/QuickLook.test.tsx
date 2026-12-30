@@ -9,6 +9,7 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { useViewStore } from '../../stores/viewStore';
 import { useFontFace } from '../asset/AssetStage';
 import { useEditorStore } from '../editor/editorStore';
+import { closePngSequenceDialog, openPngSequenceDialog } from '../export/pngSequenceStore';
 import { updatePlayerPrefs } from '../player/playerActions';
 import { usePlayerStore } from '../player/playerStore';
 import { ja } from '../../i18n/ja';
@@ -257,5 +258,22 @@ describe('QuickLook の再生の操作', () => {
       asset: audioAsset(),
     });
     expect(audioView.container.querySelector('[data-canvas-bg-trigger="true"]')).toBeNull();
+  });
+
+  it('連番 PNG 書き出しダイアログを開いている間は QuickLook を非表示にしてダイアログが裏に隠れないようにし、閉じると復帰する（M29-2）', () => {
+    const item = summary({ id: 1, ext: 'aseprite', animated: true, frameCount: 8 });
+    show(item, { asset: imageAsset(), anim: { status: 'ready', anim: ANIM } });
+    expect(screen.getByTestId('anim')).toBeInTheDocument();
+
+    act(() => {
+      openPngSequenceDialog(1, 'walk');
+    });
+    expect(screen.queryByTestId('anim')).toBeNull();
+    expect(useViewStore.getState().quickLook).toBe(true);
+
+    act(() => {
+      closePngSequenceDialog();
+    });
+    expect(screen.getByTestId('anim')).toBeInTheDocument();
   });
 });

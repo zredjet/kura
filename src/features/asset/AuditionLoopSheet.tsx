@@ -5,6 +5,7 @@ import { Dialog } from '../../components/Dialog/Dialog';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { ja } from '../../i18n/ja';
 import { type AssetDto, type AssetSettingsPatchDto, setAssetSettings } from '../../ipc/asset';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { TimeField } from '../editor/audio/TimeField';
 import { timeText } from '../editor/audio/timeText';
 import styles from './Asset.module.css';
@@ -103,7 +104,8 @@ export function AuditionLoopSheet({
   const save = (patch: AssetSettingsPatchDto) => {
     setSaving(true);
     setFailure(null);
-    setAssetSettings([asset.itemId], patch).then(
+    const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+    setAssetSettings([asset.itemId], patch, sessionId).then(
       () => {
         setSaving(false);
         onSaved();

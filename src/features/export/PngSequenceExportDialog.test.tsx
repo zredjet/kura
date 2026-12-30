@@ -9,15 +9,24 @@ import { exportPngSequence, type PngSequenceExportResultDto } from '../../ipc/ex
 import { getItemDetail, type ItemSummaryDto, unitEntry } from '../../ipc/items';
 import { revealPath } from '../../ipc/library';
 import { IpcError } from '../../ipc/result';
-import { getCached } from '../../stores/itemCache';
+import { getCached, invalidateItems } from '../../stores/itemCache';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
+import { bumpRevision } from '../../stores/revisionStore';
 import { useViewStore } from '../../stores/viewStore';
 import { imageAsset, summary } from '../asset/testAssets';
+import { QuickLook } from '../library/QuickLook';
 import { itemMenu } from '../library/itemMenu';
-import { EMPTY_SELECTION } from '../library/selection';
+import { EMPTY_SELECTION, selectOne } from '../library/selection';
 import { PngSequenceExportDialog } from './PngSequenceExportDialog';
-import { deduplicateTagSegments, previewPngSequence, sanitizeSegment } from './pngSequencePreview';
+import {
+  deduplicateTagSegments,
+  defaultPrefixOf,
+  parseCodecAnimInfo,
+  previewPngSequence,
+  sanitizeSegment,
+  tagExportFrameCount,
+} from './pngSequencePreview';
 import {
   closePngSequenceDialog,
   openPngSequenceDialog,
@@ -48,6 +57,7 @@ vi.mock('../../stores/itemCache', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../stores/itemCache')>()),
   getCached: vi.fn(),
   getCachedUnit: vi.fn(),
+  requestItems: vi.fn(),
 }));
 
 const t = ja.pngSequence;
@@ -67,11 +77,11 @@ const SAMPLE_ANIM: AnimDto = {
   ],
 };
 
-function makeDetail(item: ItemSummaryDto) {
+function makeDetail(item: ItemSummaryDto, codecInfo: string | null = null) {
   return {
     item,
     mime: 'image/png',
-    codecInfo: null,
+    codecInfo,
     originalName: `${item.title}.${item.ext}`,
     originalPath: null,
     note: null,
@@ -122,6 +132,35 @@ describe('pngSequencePreview（ファイル名サニタイズとプレビュー�
       'Walk',
       'walk_2',
     ]);
+  });
+
+  it('defaultPrefixOf は末尾拡張子だけ除去してドット入りタイトルを保持し、タグ計算は Rust と一致する', () => {
+    expect(defaultPrefixOf('hero.walk', 'aseprite')).toBe('hero.walk');
+    expect(defaultPrefixOf('hero.walk.aseprite', 'aseprite')).toBe('hero.walk');
+    expect(defaultPrefixOf('hero.walk.ASEPRITE', 'aseprite')).toBe('hero.walk');
+    expect(defaultPrefixOf('tiles.png', 'png')).toBe('tiles');
+    // 1 コマ・2 コマの pingPong / pingPongReverse と範囲外クランプ共有ベクタ
+    const mk = (direction: AnimDto['tags'][number]['direction'], from: number, to: number) => ({
+      name: 't',
+      from,
+      to,
+      direction,
+      repeat: 0,
+    });
+    expect(tagExportFrameCount(6, mk('pingPong', 2, 2), 'expandDirection')).toBe(1);
+    expect(tagExportFrameCount(6, mk('pingPong', 2, 3), 'expandDirection')).toBe(2);
+    expect(tagExportFrameCount(6, mk('pingPongReverse', 2, 2), 'expandDirection')).toBe(1);
+    expect(tagExportFrameCount(6, mk('pingPongReverse', 2, 3), 'expandDirection')).toBe(2);
+    expect(tagExportFrameCount(3, mk('forward', 7, 9), 'expandDirection')).toBe(1);
+    expect(
+      parseCodecAnimInfo(
+        '{"frameCount":12,"tags":[{"name":"run","from":0,"to":3,"direction":"forward"}]}',
+      ),
+    ).toEqual({
+      frameCount: 12,
+      durations: [],
+      tags: [{ name: 'run', from: 0, to: 3, direction: 'forward', repeat: 0 }],
+    });
   });
 
   it('タグ展開・元フレーム順・全タグ・上限超過を正しく見積もる', () => {
@@ -297,6 +336,10 @@ describe('PngSequenceExportDialog', () => {
     const skipSwitch = screen.getByRole('switch', { name: t.skipEmptyCells });
     fireEvent.click(skipSwitch);
     expect(screen.queryByRole('combobox', { name: t.scope })).toBeNull();
+    // skipEmptyCells 有効時はプレビューに「最大 N 枚・完全透明セルは書き出し時に除外」の上限注記が出る
+    expect(screen.getByTestId('png-seq-preview')).toHaveTextContent(
+      t.previewRangeMax('tiles_0001.png', 'tiles_0008.png', '8'),
+    );
 
     fireEvent.click(screen.getByRole('button', { name: t.choose }));
     await waitFor(() => expect(screen.getByText('/Users/me/out')).toBeInTheDocument());
@@ -358,6 +401,134 @@ describe('PngSequenceExportDialog', () => {
       });
     });
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('QuickLook と同時マウントしてもダイアログ表示中は QuickLook が隠れて前面操作でき、閉じると復帰する（M29-2 回帰）', async () => {
+    const item = summary({ id: 40, title: 'hero.walk', ext: 'aseprite', animated: true });
+    vi.mocked(getCached).mockImplementation((id) => (id === 40 ? item : undefined));
+    vi.mocked(getItemDetail).mockResolvedValue(makeDetail(item));
+    vi.mocked(getAsset).mockResolvedValue(imageAsset({ itemId: 40, ext: 'aseprite' }));
+    vi.mocked(getAnim).mockResolvedValue(SAMPLE_ANIM);
+
+    useLibraryStore.setState({
+      list: { ids: Uint32Array.from([40]), aspects: new Uint16Array(1), groups: [] },
+    });
+    useViewStore.setState({ quickLook: true, selection: selectOne(40) });
+
+    render(
+      <>
+        <QuickLook />
+        <PngSequenceExportDialog />
+      </>,
+    );
+
+    // 最初は QuickLook ダイアログが表示されている
+    expect(screen.getByRole('dialog', { name: 'hero.walk' })).toBeInTheDocument();
+
+    // 連番 PNG 書き出しダイアログを開くと QuickLook が隠れ、書き出しダイアログだけが表示される
+    act(() => {
+      openPngSequenceDialog(40, 'walk');
+    });
+    expect(screen.queryByRole('dialog', { name: 'hero.walk' })).toBeNull();
+    expect(await screen.findByRole('dialog', { name: t.title })).toBeInTheDocument();
+    // ドット入りタイトル 'hero.walk' が 'hero' に潰れず保持される
+    await waitFor(() => expect(screen.getByDisplayValue('hero.walk')).toBeInTheDocument());
+
+    // 閉じると QuickLook が復帰する
+    fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+    expect(screen.queryByRole('dialog', { name: t.title })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'hero.walk' })).toBeInTheDocument();
+  });
+
+  it('表示中の格子変更を検知してプレビューを自動更新し、getAnim の Busy 再試行と TooLarge フォールバックに対応する', async () => {
+    // 1. 表示中の格子更新でプレビューが自動追従（入力済み prefix は保持）
+    const gridItem = summary({ id: 50, title: 'sheet', ext: 'png', animated: true });
+    const grid4 = imageAsset({
+      itemId: 50,
+      width: 32,
+      height: 32,
+      settings: {
+        ...imageAsset().settings,
+        grid: {
+          cellW: 16,
+          cellH: 16,
+          offsetX: 0,
+          offsetY: 0,
+          gapX: 0,
+          gapY: 0,
+          count: null,
+        },
+      },
+      effective: { pixelArt: true, animated: true, frameCount: 4 },
+    });
+    const grid16 = imageAsset({
+      ...grid4,
+      settings: {
+        ...grid4.settings,
+        grid: { ...grid4.settings.grid!, cellW: 8, cellH: 8 },
+      },
+      effective: { pixelArt: true, animated: true, frameCount: 16 },
+    });
+    vi.mocked(getItemDetail).mockResolvedValue(makeDetail(gridItem));
+    vi.mocked(getAsset).mockResolvedValueOnce(grid4).mockResolvedValueOnce(grid16);
+
+    openPngSequenceDialog(50);
+    const { unmount } = render(<PngSequenceExportDialog />);
+    await waitFor(() =>
+      expect(screen.getByTestId('png-seq-preview')).toHaveTextContent('sheet_0004.png'),
+    );
+    fireEvent.change(screen.getByLabelText(t.prefix), { target: { value: 'custom_pref' } });
+
+    act(() => {
+      invalidateItems([50]);
+      bumpRevision();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('png-seq-preview')).toHaveTextContent('custom_pref_0016.png'),
+    );
+    unmount();
+    closePngSequenceDialog();
+
+    // 2. getAnim の Busy は 1 回再試行してタグを取得する
+    const animItem = summary({ id: 51, title: 'big', ext: 'aseprite', animated: true });
+    vi.mocked(getItemDetail).mockResolvedValue(makeDetail(animItem));
+    vi.mocked(getAsset).mockResolvedValue(imageAsset({ itemId: 51, ext: 'aseprite' }));
+    vi.mocked(getAnim)
+      .mockRejectedValueOnce(new IpcError({ code: 'Busy', message: 'busy' }))
+      .mockResolvedValueOnce(SAMPLE_ANIM);
+
+    openPngSequenceDialog(51);
+    const v2 = render(<PngSequenceExportDialog />);
+    await waitFor(() => expect(getAnim).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('option', { name: /walk/ })).toBeInTheDocument();
+    v2.unmount();
+    closePngSequenceDialog();
+
+    // 3. getAnim が TooLarge かつ effective.frameCount が null でも、注意表示＋書き出しボタン有効を維持する
+    const hugeItem = summary({ id: 52, title: 'huge', ext: 'aseprite', animated: true });
+    vi.mocked(getItemDetail).mockResolvedValue(makeDetail(hugeItem));
+    vi.mocked(getAsset).mockResolvedValue(
+      imageAsset({
+        itemId: 52,
+        ext: 'aseprite',
+        effective: { pixelArt: true, animated: true, frameCount: null },
+      }),
+    );
+    vi.mocked(getAnim).mockRejectedValueOnce(
+      new IpcError({ code: 'TooLarge', message: 'too large' }),
+    );
+    vi.mocked(pickExportFolder).mockResolvedValue('/Users/me/out');
+
+    openPngSequenceDialog(52);
+    render(<PngSequenceExportDialog />);
+    expect(await screen.findByTestId('png-seq-tags-unavailable')).toHaveTextContent(
+      t.animTagsUnavailable,
+    );
+    expect(screen.getByTestId('png-seq-preview')).toHaveTextContent(
+      t.previewUnknownCount('huge_0001.png'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: t.choose }));
+    await waitFor(() => expect(screen.getByRole('button', { name: t.start })).toBeEnabled());
   });
 });
 

@@ -56,10 +56,14 @@ describe('格子のシート', () => {
     fireEvent.change(screen.getByLabelText(t.count), { target: { value: '6' } });
     fireEvent.change(screen.getByLabelText(t.frameMs), { target: { value: '120' } });
     fireEvent.click(screen.getByRole('button', { name: ja.common.save }));
-    expect(setAssetSettings).toHaveBeenCalledWith([1], {
-      grid: { set: { ...GRID, count: 6 } },
-      frameMs: 120,
-    });
+    expect(setAssetSettings).toHaveBeenCalledWith(
+      [1],
+      {
+        grid: { set: { ...GRID, count: 6 } },
+        frameMs: 120,
+      },
+      null,
+    );
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onSaved).toHaveBeenCalled();
     // 格子がないときは「格子を外す」を出さない
@@ -102,10 +106,14 @@ describe('格子のシート', () => {
     expect(setAssetSettings).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: ja.common.save }));
-    expect(setAssetSettings).toHaveBeenCalledWith([1], {
-      grid: { set: estimate },
-      frameMs: 120,
-    });
+    expect(setAssetSettings).toHaveBeenCalledWith(
+      [1],
+      {
+        grid: { set: estimate },
+        frameMs: 120,
+      },
+      null,
+    );
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
@@ -152,6 +160,6 @@ describe('格子のシート', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(t.gridTooMany('8'));
     expect(screen.getByRole('button', { name: ja.common.save })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: t.gridClear }));
-    expect(setAssetSettings).toHaveBeenCalledWith([1], { grid: 'clear' });
+    expect(setAssetSettings).toHaveBeenCalledWith([1], { grid: 'clear' }, null);
   });
 });

@@ -54,13 +54,14 @@ export interface TagSummary {
 
 /**
  * 1 周分のコマの番号の列。ピンポンは端を重ねない（1..4 なら 1 2 3 4 3 2 → 1 …）。
- * タグの範囲はコマの数で切り、逆向きの範囲は入れ替える。範囲がコマの外なら先頭のコマだけ。
+ * タグの範囲は `[0, frameCount - 1]` へクランプし、逆向きの範囲は入れ替える（`summarizeTag`・
+ * `pngSequencePreview.ts`・Rust `expand_tag_frames` と完全一致）。
  */
 export function sequence(frameCount: number, tag?: AnimTag): number[] {
   if (!(frameCount > 0)) return [];
-  const lo = tag ? Math.max(0, Math.min(tag.from, tag.to)) : 0;
-  const hi = tag ? Math.min(frameCount - 1, Math.max(tag.from, tag.to)) : frameCount - 1;
-  if (lo > hi) return [0];
+  const last = frameCount - 1;
+  const lo = tag ? Math.max(0, Math.min(tag.from, tag.to, last)) : 0;
+  const hi = tag ? Math.max(0, Math.min(last, Math.max(tag.from, tag.to))) : last;
   const up: number[] = [];
   for (let i = lo; i <= hi; i++) up.push(i);
   const down = [...up].reverse();
@@ -131,6 +132,20 @@ export function stepDurationAt(tr: Track, step: number): number {
 }
 
 /**
+ * 経過時間を `[0, period)` へ正規化する。
+ * 既に非負の剰余へ不要な `+ period` を行わないことで、`1000 / 12` 等の小数 FPS で
+ * 浮動小数丸め誤差により直前ステップへ逆戻りする境界バグを防ぐ。
+ */
+export function wrapTime(elapsedMs: number, period: number): number {
+  if (!(period > 0) || !Number.isFinite(elapsedMs)) return 0;
+  if (elapsedMs >= 0 && elapsedMs < period) return elapsedMs;
+  const rem = elapsedMs % period;
+  if (rem >= 0) return rem === 0 ? 0 : rem;
+  const wrapped = rem + period;
+  return wrapped >= period ? 0 : wrapped;
+}
+
+/**
  * 速度倍率や固定 FPS を切り替えたときに、現在のステップ内経過率（fraction）を保ったまま
  * 新しいトラック上の経過時間へリベースする（再生位置が前後にジャンプしない）。
  */
@@ -144,7 +159,7 @@ export function rebaseElapsed(oldTrack: Track, oldElapsedMs: number, newTrack: T
   ) {
     return 0;
   }
-  const wrapped = ((oldElapsedMs % oldTrack.period) + oldTrack.period) % oldTrack.period;
+  const wrapped = wrapTime(oldElapsedMs, oldTrack.period);
   const { step } = frameAt(oldTrack, wrapped);
   const oldStart = oldTrack.starts[step] ?? 0;
   const oldDur = stepDurationAt(oldTrack, step);
@@ -158,8 +173,9 @@ export function rebaseElapsed(oldTrack: Track, oldElapsedMs: number, newTrack: T
 /** タグの表示用サマリー（1 始まり範囲・方向・1 周合計時間）。 */
 export function summarizeTag(durations: readonly number[], tag: AnimTag): TagSummary {
   const count = durations.length;
-  const lo = count > 0 ? Math.max(0, Math.min(tag.from, tag.to, count - 1)) : 0;
-  const hi = count > 0 ? Math.min(count - 1, Math.max(tag.from, tag.to)) : 0;
+  const last = count - 1;
+  const lo = count > 0 ? Math.max(0, Math.min(tag.from, tag.to, last)) : 0;
+  const hi = count > 0 ? Math.max(0, Math.min(last, Math.max(tag.from, tag.to))) : 0;
   const tr = track(durations, tag);
   return {
     fromFrame: count > 0 ? lo + 1 : 0,
@@ -175,7 +191,7 @@ export function frameAt(tr: Track, elapsedMs: number): { frame: number; step: nu
   if (tr.steps.length === 0 || !(tr.period > 0) || !Number.isFinite(elapsedMs)) {
     return { frame: tr.steps[0] ?? 0, step: 0 };
   }
-  const t = ((elapsedMs % tr.period) + tr.period) % tr.period;
+  const t = wrapTime(elapsedMs, tr.period);
   // starts[step] <= t となる最大の step（二分探索）
   let lo = 0;
   let hi = tr.starts.length - 1;

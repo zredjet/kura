@@ -141,7 +141,7 @@ describe('素材の欄で始めた試聴の持ち主（本物の試聴の状態�
       const asset = withAuditionLoop(audioAsset(), 44_100, 88_200);
       vi.mocked(getAsset).mockResolvedValue(audioAsset());
       await saveFromSheet(asset, ja.asset.fromStart, ja.asset.auditionLoopFile);
-      expect(setAssetSettings).toHaveBeenCalledWith([asset.itemId], { loopRange: 'clear' });
+      expect(setAssetSettings).toHaveBeenCalledWith([asset.itemId], { loopRange: 'clear' }, null);
       expect(fake.audition.startProbed).toHaveBeenCalledTimes(2);
       expect(fake.audition.startProbed).toHaveBeenLastCalledWith(
         asset.hash,

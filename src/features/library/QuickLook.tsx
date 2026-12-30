@@ -18,6 +18,7 @@ import { useViewStore } from '../../stores/viewStore';
 import { FontSpecimen, QuickLookAnim, useFontFace } from '../asset/AssetStage';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import { useEditorStore } from '../editor/editorStore';
+import { usePngSequenceStore } from '../export/pngSequenceStore';
 import { useAssetData } from '../asset/useAssetData';
 import { loopOf } from '../asset/useLoopRange';
 import { WaveformView } from '../asset/WaveformView';
@@ -36,7 +37,8 @@ const t = ja.quickLook;
 export function QuickLook() {
   const shown = useViewStore((s) => s.quickLook);
   const editing = useEditorStore((s) => s.phase !== 'closed');
-  const open = shown && !editing;
+  const pngDialogOpen = usePngSequenceStore((s) => s.itemId !== null);
+  const open = shown && !editing && !pngDialogOpen;
   const selectedId = useViewStore((s) => s.selection.focus);
   const select = useViewStore((s) => s.select);
   const setQuickLook = useViewStore((s) => s.setQuickLook);

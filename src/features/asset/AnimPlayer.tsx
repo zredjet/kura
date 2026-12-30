@@ -34,10 +34,11 @@ import {
   stripCell,
   summarizeTag,
   track,
+  wrapTime,
 } from '../../lib/asset/timeline';
 import { formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
-import { isTextEntry } from '../../lib/keys';
+import { controlOwnsKey, isTextEntry } from '../../lib/keys';
 import { registerQuickLookAnim } from '../library/quickLookMedia';
 import styles from './Asset.module.css';
 import { secondsText } from './describe';
@@ -196,6 +197,10 @@ interface AnimPlayerProps {
   alpha: AlphaKind | null;
   /** 初めに選ぶタグ（素材の設定の animTag）。外部更新にも追従する。 */
   initialTag?: string | null;
+  /** 永続化失敗時のロールバックなど、同一 `initialTag` でも強制再同期したいときに増やす版番号。 */
+  syncVersion?: number;
+  /** タグ永続化が進行中の間、古い外部 `initialTag` で楽観表示を上書きしないためのガード。 */
+  ignoreExternalTagSync?: boolean;
   /** タグ選択が変わったときの永続化コールバック（null は「すべてのコマ」）。 */
   onTagChange?: (tagName: string | null) => void;
   /** 連番 PNG 書き出しダイアログを開くコールバック（現在のアクティブタグを渡す）。 */
@@ -227,6 +232,8 @@ export function AnimPlayer({
   pixelArt,
   alpha,
   initialTag = null,
+  syncVersion = 0,
+  ignoreExternalTagSync = false,
   onTagChange,
   onExportSequence,
   registerQuickLookKeys = false,
@@ -255,30 +262,51 @@ export function AnimPlayer({
   const [speed, setSpeed] = useState<number>(1);
   const [fpsMode, setFpsMode] = useState<FpsMode>('source');
   const [presetFps, setPresetFps] = useState<number>(12);
+  /** 確定済みのカスタム FPS（編集中の一時的な不正入力では維持される）。 */
+  const [customFps, setCustomFps] = useState<number>(12);
   const [customFpsText, setCustomFpsText] = useState<string>('12');
   const [playing, setPlaying] = useState(!reducedMotion);
   const [step, setStep] = useState(0);
   /** 経過時間のアキュムレータ：現在のトラック上経過時間（elapsed）と前回更新時刻（lastNow）。 */
   const clockRef = useRef({ elapsed: 0, lastNow: clock.now() });
 
-  // 外部（クイックルック⇔インスペクタ間同期など）で initialTag が更新されたら追従する
-  const prevInitialTag = useRef(initialTag);
+  const tagNameRef = useRef(tagName);
+  useLayoutEffect(() => {
+    tagNameRef.current = tagName;
+  });
+
+  // 外部（クイックルック⇔インスペクタ間同期・保存失敗ロールバック）で initialTag / syncVersion が変わったら追従する。
+  // 既に同じタグを表示中（自ペインの保存確定など）の場合は再生位置をコマ 0 へ戻さない。
+  const prevSync = useRef({ initialTag, syncVersion });
   useEffect(() => {
-    if (prevInitialTag.current === initialTag) return;
-    prevInitialTag.current = initialTag;
+    if (ignoreExternalTagSync) return;
+    if (
+      prevSync.current.initialTag === initialTag &&
+      prevSync.current.syncVersion === syncVersion
+    ) {
+      return;
+    }
+    prevSync.current = { initialTag, syncVersion };
     const resolved =
       initialTag !== null && source.tags.some((x) => x.name === initialTag) ? initialTag : null;
+    const currentResolved =
+      tagNameRef.current !== null && source.tags.some((x) => x.name === tagNameRef.current)
+        ? tagNameRef.current
+        : null;
+    if (resolved === currentResolved) {
+      return;
+    }
     setTagName(resolved);
     clockRef.current = { elapsed: 0, lastNow: clock.now() };
     setStep(0);
-  }, [initialTag, source.tags, clock]);
+  }, [initialTag, syncVersion, ignoreExternalTagSync, source.tags, clock]);
 
   // 永続化されていたタグがファイルに存在しなくなった場合は安全に「すべてのコマ」へフォールバックする
   const tag = tagName !== null ? source.tags.find((x) => x.name === tagName) : undefined;
   const effectiveTagName = tag?.name ?? null;
 
   const fixedFps: number | null =
-    fpsMode === 'source' ? null : fpsMode === 'preset' ? presetFps : parseCustomFps(customFpsText);
+    fpsMode === 'source' ? null : fpsMode === 'preset' ? presetFps : customFps;
 
   const tr = useMemo(
     () => track(source.durations, tag, { speed, fixedFps }),
@@ -345,8 +373,7 @@ export function AnimPlayer({
       const dt = clampAnimDelta(now - clockRef.current.lastNow);
       clockRef.current.lastNow = now;
       if (tr.period > 0) {
-        clockRef.current.elapsed =
-          (((clockRef.current.elapsed + dt) % tr.period) + tr.period) % tr.period;
+        clockRef.current.elapsed = wrapTime(clockRef.current.elapsed + dt, tr.period);
       } else {
         clockRef.current.elapsed = 0;
       }
@@ -399,10 +426,10 @@ export function AnimPlayer({
     }
   }, []);
 
-  const stepBy = useCallback((delta: number) => {
+  const stepBy = useCallback((delta: number): boolean => {
     const live = liveRef.current;
     const n = live.tr.steps.length;
-    if (n === 0) return;
+    if (n < 2) return false;
     const now = live.clock.now();
     let curStep = live.step;
     if (live.moving) {
@@ -413,6 +440,7 @@ export function AnimPlayer({
     clockRef.current = { elapsed: startOfStep(live.tr, next), lastNow: now };
     setPlaying(false);
     setStep(next);
+    return true;
   }, []);
 
   const scrubTo = useCallback((nextStep: number) => {
@@ -458,8 +486,8 @@ export function AnimPlayer({
       return;
     }
     if (value === 'custom') {
-      const parsed = parseCustomFps(customFpsText);
-      applyTimingRebase(speed, parsed);
+      applyTimingRebase(speed, customFps);
+      setCustomFpsText(String(customFps));
       setFpsMode('custom');
       return;
     }
@@ -475,6 +503,13 @@ export function AnimPlayer({
     const parsed = parseCustomFps(raw);
     if (parsed !== null) {
       applyTimingRebase(speed, parsed);
+      setCustomFps(parsed);
+    }
+  };
+
+  const commitCustomFpsOnBlur = () => {
+    if (parseCustomFps(customFpsText) === null) {
+      setCustomFpsText(String(customFps));
     }
   };
 
@@ -489,11 +524,11 @@ export function AnimPlayer({
   const handleControlsKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     controls?.onKeyDown?.(e);
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    if (isImeKey(e.nativeEvent) || isTextEntry(e.target)) return;
+    if (isImeKey(e.nativeEvent) || isTextEntry(e.target) || controlOwnsKey(e.target, e.key)) return;
     if (e.key === ',' || e.key === '.') {
-      if (tr.steps.length < 2) return;
-      e.preventDefault();
-      stepBy(e.key === ',' ? -1 : 1);
+      if (stepBy(e.key === ',' ? -1 : 1)) {
+        e.preventDefault();
+      }
     }
   };
 
@@ -677,10 +712,11 @@ export function AnimPlayer({
                     className={styles.customFpsInput}
                     min={MIN_CUSTOM_FPS}
                     max={MAX_CUSTOM_FPS}
-                    step={1}
+                    step="any"
                     value={customFpsText}
                     aria-label={t.fpsCustomInput}
                     onChange={(e) => changeCustomFps(e.target.value)}
+                    onBlur={commitCustomFpsOnBlur}
                   />
                 )}
               </>

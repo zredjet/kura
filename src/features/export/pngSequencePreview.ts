@@ -102,12 +102,90 @@ export function deduplicateTagSegments(
   return out;
 }
 
-/** アイテムのタイトルや元ファイル名から既定の接頭辞を作る（拡張子があれば落とす）。 */
-export function defaultPrefixOf(title: string): string {
+/**
+ * アイテムのタイトルや元ファイル名から既定の接頭辞を作る。
+ * インポート時に拡張子は既に剥がされているため、末尾が `.${ext}`（大小不問）のときだけ除去し、
+ * `hero.walk` のようなドット入りタイトルはそのまま保持する。
+ */
+export function defaultPrefixOf(title: string, ext?: string | null): string {
   const trimmed = title.trim();
-  const dot = trimmed.lastIndexOf('.');
-  const stem = dot > 0 ? trimmed.slice(0, dot) : trimmed;
+  const cleanExt = ext ? ext.replace(/^\.+/, '').trim() : '';
+  let stem = trimmed;
+  if (cleanExt !== '') {
+    const suffix = `.${cleanExt.toLowerCase()}`;
+    if (trimmed.length > suffix.length && trimmed.toLowerCase().endsWith(suffix)) {
+      stem = trimmed.slice(0, trimmed.length - suffix.length);
+    }
+  }
   return sanitizeSegment(stem, 'frame');
+}
+
+const VALID_TAG_DIRECTIONS = new Set(['forward', 'reverse', 'pingPong', 'pingPongReverse']);
+
+export interface CodecAnimFallback {
+  frameCount: number | null;
+  durations: number[];
+  tags: AnimTagDto[];
+}
+
+/**
+ * `getAnim` がプレビュー帯上限（TooLarge）等で失敗した際のフォールバックとして、
+ * `detail.codecInfo` JSON にタグやフレーム数が含まれていれば安全に読み取る。
+ */
+export function parseCodecAnimInfo(codecInfo: string | null | undefined): CodecAnimFallback | null {
+  if (!codecInfo) return null;
+  try {
+    const parsed: unknown = JSON.parse(codecInfo);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    const src =
+      obj.anim && typeof obj.anim === 'object' ? (obj.anim as Record<string, unknown>) : obj;
+
+    const rawFrameCount = src.frameCount ?? src.frame_count;
+    const frameCount =
+      typeof rawFrameCount === 'number' && Number.isFinite(rawFrameCount) && rawFrameCount > 0
+        ? Math.trunc(rawFrameCount)
+        : null;
+
+    const durations = Array.isArray(src.durations)
+      ? src.durations.filter((d): d is number => typeof d === 'number' && Number.isFinite(d))
+      : [];
+
+    const tags: AnimTagDto[] = [];
+    if (Array.isArray(src.tags)) {
+      for (const entry of src.tags) {
+        if (!entry || typeof entry !== 'object') continue;
+        const t = entry as Record<string, unknown>;
+        if (
+          typeof t.name === 'string' &&
+          typeof t.from === 'number' &&
+          Number.isFinite(t.from) &&
+          typeof t.to === 'number' &&
+          Number.isFinite(t.to) &&
+          typeof t.direction === 'string' &&
+          VALID_TAG_DIRECTIONS.has(t.direction)
+        ) {
+          tags.push({
+            name: t.name,
+            from: Math.max(0, Math.trunc(t.from)),
+            to: Math.max(0, Math.trunc(t.to)),
+            direction: t.direction as AnimTagDto['direction'],
+            repeat:
+              typeof t.repeat === 'number' && Number.isFinite(t.repeat)
+                ? Math.max(0, Math.trunc(t.repeat))
+                : 0,
+          });
+        }
+      }
+    }
+
+    if (frameCount === null && tags.length === 0 && durations.length === 0) {
+      return null;
+    }
+    return { frameCount, durations, tags };
+  } catch {
+    return null;
+  }
 }
 
 /** タグの書き出しフレーム数（方向展開あり／元フレーム順）。 */
@@ -117,8 +195,9 @@ export function tagExportFrameCount(
   order: TagFrameOrderDto,
 ): number {
   if (frameCount <= 0) return 0;
-  const lo = Math.max(0, Math.min(tag.from, tag.to, frameCount - 1));
-  const hi = Math.min(frameCount - 1, Math.max(tag.from, tag.to));
+  const last = frameCount - 1;
+  const lo = Math.max(0, Math.min(tag.from, tag.to, last));
+  const hi = Math.max(0, Math.min(last, Math.max(tag.from, tag.to)));
   const span = hi - lo + 1;
   if (order === 'sourceOrder') return span;
   if (tag.direction === 'pingPong' || tag.direction === 'pingPongReverse') {

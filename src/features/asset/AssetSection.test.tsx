@@ -94,7 +94,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
       'true',
     );
     fireEvent.click(screen.getByRole('button', { name: t.pixelChoices.no }));
-    expect(setAssetSettings).toHaveBeenCalledWith([1], { pixelArt: 'no' });
+    expect(setAssetSettings).toHaveBeenCalledWith([1], { pixelArt: 'no' }, null);
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(invalidateItems).toHaveBeenCalledWith([1]);
     expect(group).toBeInTheDocument();
@@ -108,7 +108,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
       'true',
     );
     fireEvent.click(screen.getByRole('button', { name: t.pixelChoices.auto }));
-    expect(setAssetSettings).toHaveBeenCalledWith([1], { pixelArt: 'auto' });
+    expect(setAssetSettings).toHaveBeenCalledWith([1], { pixelArt: 'auto' }, null);
   });
 
   it('大きすぎて帯を作れないものは理由を添える', () => {
@@ -166,9 +166,13 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     expect(container.contains(sheet)).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: t.auditionLoopCustom }));
     fireEvent.click(screen.getByRole('button', { name: ja.common.save }));
-    expect(setAssetSettings).toHaveBeenCalledWith([2], {
-      loopRange: { set: { start: 185_220, end: 4_057_200 } },
-    });
+    expect(setAssetSettings).toHaveBeenCalledWith(
+      [2],
+      {
+        loopRange: { set: { start: 185_220, end: 4_057_200 } },
+      },
+      null,
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // 欄を読み直し、ほかの画面（シアターの波形）にも知らせる
     expect(reload).toHaveBeenCalled();

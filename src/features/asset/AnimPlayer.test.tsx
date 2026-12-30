@@ -485,5 +485,71 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
       fireEvent.click(screen.getByRole('button', { name: t.exportSequence }));
       expect(onExportSequence).toHaveBeenCalledWith('bounce');
     });
+
+    it('カスタム FPS 編集中に空文字や範囲外（0・121）を打っても直前の有効 FPS を維持し、blur で復元する', async () => {
+      const c = fakeClock();
+      const r = recorder();
+      player({ clock: c.clock, draw: r.draw });
+      await waitFor(() => expect(c.pending()).toBe(1));
+      act(() => c.advance(0));
+
+      const fpsSelect = screen.getByRole('combobox', { name: t.fps });
+      fireEvent.change(fpsSelect, { target: { value: 'custom' } });
+      const customInput = screen.getByRole('spinbutton', { name: t.fpsCustomInput });
+      expect(screen.getByText('83 ms')).toBeInTheDocument();
+
+      // 24 fps へ確定（42 ms）
+      fireEvent.change(customInput, { target: { value: '24' } });
+      expect(screen.getByText('42 ms')).toBeInTheDocument();
+
+      // 空文字・0・121 の編集中も元データ（100 ms）へ落ちず 24 fps（42 ms）を維持する
+      for (const draft of ['', '0', '121']) {
+        fireEvent.change(customInput, { target: { value: draft } });
+        expect(screen.getByText('42 ms')).toBeInTheDocument();
+      }
+      // blur で確定済みの 24 へ表示を戻す
+      fireEvent.blur(customInput);
+      expect(customInput).toHaveValue(24);
+      expect(screen.getByText('42 ms')).toBeInTheDocument();
+    });
+
+    it('`<select>` 上の , / . はネイティブ操作へ譲り、1 コマタグでは , / . を消費しない', async () => {
+      const c = fakeClock();
+      const r = recorder();
+      const singleFrameAnim: AnimDto = {
+        ...ANIM,
+        tags: [...ANIM.tags, { name: 'still', from: 2, to: 2, direction: 'forward', repeat: 0 }],
+      };
+      render(
+        <AnimPlayer
+          source={stripSource(singleFrameAnim)}
+          pixelArt={false}
+          alpha={null}
+          load={load}
+          clock={c.clock}
+          draw={r.draw}
+          reducedMotion={false}
+          dpr={1}
+        />,
+      );
+      await waitFor(() => expect(c.pending()).toBe(1));
+      act(() => c.advance(0));
+      expect(screen.getByText('1 / 8')).toBeInTheDocument();
+
+      // `<select>` 上で `.` を押してもコマ送り・一時停止を奪わない
+      const tagSelect = screen.getByRole('combobox', { name: t.tag });
+      const selectEv = new KeyboardEvent('keydown', { key: '.', bubbles: true, cancelable: true });
+      tagSelect.dispatchEvent(selectEv);
+      expect(selectEv.defaultPrevented).toBe(false);
+      expect(c.pending()).toBe(1);
+
+      // 1 コマタグ（still）選択中はツールバー上で `.` を押してもイベントを消費しない
+      fireEvent.change(tagSelect, { target: { value: 'still' } });
+      expect(screen.getByText('3 / 8')).toBeInTheDocument();
+      const toolbar = screen.getByRole('toolbar', { name: t.anim });
+      const singleEv = new KeyboardEvent('keydown', { key: '.', bubbles: true, cancelable: true });
+      toolbar.dispatchEvent(singleEv);
+      expect(singleEv.defaultPrevented).toBe(false);
+    });
   });
 });

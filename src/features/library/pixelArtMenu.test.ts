@@ -5,6 +5,7 @@ import { ja } from '../../i18n/ja';
 import { setAssetSettings } from '../../ipc/asset';
 import { type ItemSummaryDto, unitEntry } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { useViewStore } from '../../stores/viewStore';
 import { useTriageStore } from '../triage/triageStore';
@@ -98,7 +99,7 @@ describe('ドット絵として表示 ▸', () => {
     expect(menu?.label).toBe(t.pixelArt);
     menu?.submenu[1]?.onSelect();
     await vi.waitFor(() => expect(invalidateItems).toHaveBeenCalled());
-    expect(setAssetSettings).toHaveBeenCalledWith([1, 3], { pixelArt: 'yes' });
+    expect(setAssetSettings).toHaveBeenCalledWith([1, 3], { pixelArt: 'yes' }, null);
     expect(invalidateItems).toHaveBeenCalledWith([1, 3]);
     expect(invalidateUnits).toHaveBeenCalled();
 
@@ -170,7 +171,7 @@ describe('メニューバーの「項目 › ドット絵として表示 ▸」'
     select([3, 2, 1]);
     applyPixelArtToSelection('no');
     await vi.waitFor(() => expect(invalidateItems).toHaveBeenCalled());
-    expect(setAssetSettings).toHaveBeenCalledWith([3, 1], { pixelArt: 'no' });
+    expect(setAssetSettings).toHaveBeenCalledWith([3, 1], { pixelArt: 'no' }, null);
     expect(invalidateItems).toHaveBeenCalledWith([3, 1]);
     expect(invalidateUnits).toHaveBeenCalled();
   });
@@ -192,9 +193,14 @@ describe('メニューバーの「項目 › ドット絵として表示 ▸」'
     select([1, 2, 77, unitEntry(5)]);
     expect(pixelArtMenuState()).toEqual({ enabled: true, current: null });
     expect(pixelArtMenu([1, 2, 77])?.submenu.map((c) => c.checked)).toEqual([false, false, false]);
+    useLibraryStore.setState({
+      status: 'open',
+      info: { name: 'L', path: '/L.kuralib', itemCount: 2, integrity: null, sessionId: 88 },
+    });
     applyPixelArtToSelection('yes');
     await vi.waitFor(() => expect(invalidateItems).toHaveBeenCalled());
-    // 画像でないものは Rust の item_asset_settings_set が飛ばす
-    expect(setAssetSettings).toHaveBeenCalledWith([1, 77], { pixelArt: 'yes' });
+    // 画像でないものは Rust の item_asset_settings_set が飛ばす。開いているライブラリの sessionId も転送する
+    expect(setAssetSettings).toHaveBeenCalledWith([1, 77], { pixelArt: 'yes' }, 88);
+    useLibraryStore.setState({ info: null });
   });
 });

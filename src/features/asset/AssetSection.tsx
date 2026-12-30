@@ -16,6 +16,7 @@ import {
 import type { ItemSummaryDto } from '../../ipc/items';
 import { planAudition } from '../../lib/asset/audition';
 import { invalidateItems } from '../../stores/itemCache';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { openPngSequenceDialog } from '../export/pngSequenceStore';
@@ -97,7 +98,8 @@ function ImageRows({ data, onChanged }: { data: AssetData; onChanged: () => void
   if (!asset) return null;
   const image = asset.facts?.image;
   const choose = (value: AssetChoiceDto) => {
-    setAssetSettings([asset.itemId], { pixelArt: value }).then(() => {
+    const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+    setAssetSettings([asset.itemId], { pixelArt: value }, sessionId).then(() => {
       invalidateItems([asset.itemId]);
       onChanged();
     }, fail);
