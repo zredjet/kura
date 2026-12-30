@@ -485,7 +485,8 @@ mod tests {
                 "0016_export_files",
                 "0017_retire_job",
                 "0018_fixed_inputs",
-                "0019_ml_assets"
+                "0019_ml_assets",
+                "0020_project_sync_links"
             ]
         );
         // 当てたあとの WAL は空

@@ -1,13 +1,44 @@
 import {
   commands,
+  type DynamicLoadWarningDto,
+  type DynamicRootAssetDto,
   type EngineDto,
   type ExportPresetDto,
   type ItemProjectDto,
   type ProjectDto,
+  type ProjectSyncLinkDto,
+  type ProjectSyncLinkStatusDto,
+  type ProjectSyncStatusDto,
+  type ProjectUnownedMatchDto,
+  type ProjectUnusedReportDto,
+  type ScanCoverageDto,
+  type SyncDriftStateDto,
+  type SyncOwnershipDto,
+  type SyncSummaryDto,
+  type UnusedCandidateDto,
+  type UnusedScanStatusDto,
 } from './bindings';
 import { unwrap } from './result';
 
-export type { EngineDto, ExportPresetDto, ItemProjectDto, ProjectDto };
+export type {
+  DynamicLoadWarningDto,
+  DynamicRootAssetDto,
+  EngineDto,
+  ExportPresetDto,
+  ItemProjectDto,
+  ProjectDto,
+  ProjectSyncLinkDto,
+  ProjectSyncLinkStatusDto,
+  ProjectSyncStatusDto,
+  ProjectUnownedMatchDto,
+  ProjectUnusedReportDto,
+  ScanCoverageDto,
+  SyncDriftStateDto,
+  SyncOwnershipDto,
+  SyncSummaryDto,
+  UnusedCandidateDto,
+  UnusedScanStatusDto,
+};
 
 /** `path`（書き出し先などのフォルダ）を中に含むプロジェクト（なければ null。M15 段 6）。 */
 export function projectForDest(path: string): Promise<ProjectDto | null> {
@@ -65,4 +96,39 @@ export function projectSettings(id: number): Promise<ExportPresetDto> {
 /** プロジェクトの持ち出しの既定を書く。 */
 export function setProjectSettings(id: number, preset: ExportPresetDto): Promise<null> {
   return unwrap(commands.projectSettingsSet(id, preset));
+}
+
+/** プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。 */
+export function projectSyncStatus(
+  projectId: number,
+  sessionId: number | null = null,
+): Promise<ProjectSyncStatusDto> {
+  return unwrap(commands.projectSyncStatus(projectId, sessionId));
+}
+
+/** 未管理の一致ファイルを同期所有権へ DB のみで明示採用する（M31a）。 */
+export function projectSyncAdopt(
+  projectId: number,
+  relPath: string,
+  itemId: number,
+  sessionId: number | null = null,
+): Promise<ProjectSyncLinkDto> {
+  return unwrap(commands.projectSyncAdopt(projectId, relPath, itemId, sessionId));
+}
+
+/** 同期所有権リンクを DB から解除する（ファイルには触れない。M31a）。 */
+export function projectSyncUnlink(
+  projectId: number,
+  relPath: string,
+  sessionId: number | null = null,
+): Promise<boolean> {
+  return unwrap(commands.projectSyncUnlink(projectId, relPath, sessionId));
+}
+
+/** プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界。M31a）。 */
+export function projectUnusedScan(
+  projectId: number,
+  sessionId: number | null = null,
+): Promise<ProjectUnusedReportDto> {
+  return unwrap(commands.projectUnusedScan(projectId, sessionId));
 }

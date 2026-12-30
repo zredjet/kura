@@ -44,6 +44,8 @@ interface ToolbarProps {
   /** 表示形式（⌘1〜⌘3）。 */
   layout: LayoutMode;
   onLayout: (layout: LayoutMode) => void;
+  /** プロジェクトの同期状況・未使用素材シートを開く（null なら出さない。M31a）。 */
+  onOpenProjectSync?: (() => void) | null;
   /** 見出しの横の「…」（プロジェクトの一覧の操作。M15 段 6）。null なら出さない。 */
   viewMenu?: { label: string; open: (anchor: HTMLElement) => void } | null;
 }
@@ -70,6 +72,7 @@ export function Toolbar({
   onSortMenu,
   onStartTriage = null,
   onCompareFonts = null,
+  onOpenProjectSync = null,
   layout,
   onLayout,
   viewMenu = null,
@@ -169,6 +172,17 @@ export function Toolbar({
         <Button size="sm" onClick={onEmptyTrash}>
           {ja.library.emptyTrash}
         </Button>
+      )}
+      {onOpenProjectSync && (
+        <button
+          type="button"
+          className={styles.pillButton}
+          aria-label={ja.projects.syncToolbarTitle}
+          title={ja.projects.syncToolbarTitle}
+          onClick={onOpenProjectSync}
+        >
+          {ja.projects.syncToolbar}
+        </button>
       )}
       {onCompareFonts && (
         <button

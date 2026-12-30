@@ -17,6 +17,7 @@ import { bumpRevision } from '../../stores/revisionStore';
 import { useViewStore } from '../../stores/viewStore';
 import { openCreditsSheet } from '../credits/creditsSheetStore';
 import { openPresetSheet } from './presetSheetStore';
+import { openProjectSyncSheet } from './projectSyncStore';
 import { useProjectStore } from './projectStore';
 
 const t = ja.projects;
@@ -143,6 +144,10 @@ export function projectMenu(project: ProjectDto, rename: () => void): MenuEntry[
           onSelect: () => void toggleDragOutTarget(project),
         },
     { label: t.settings, onSelect: () => openPresetSheet(project.id) },
+    {
+      label: t.syncMenu,
+      onSelect: () => openProjectSyncSheet(project.id),
+    },
     {
       label: t.credits,
       onSelect: () => openCreditsSheet({ type: 'project', id: project.id }, project.name),

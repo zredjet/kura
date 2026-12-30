@@ -183,6 +183,11 @@ impl JobHandler for ExportHandler {
         }
         // 書いたファイルの記録の鍵にする、書き出し先の正規化したパス
         let dest_c = std::fs::canonicalize(&input.dest)?;
+        let target_project = library
+            .db()
+            .read(crate::project::list)
+            .ok()
+            .and_then(|projects| crate::project::containing(&projects, &dest_c).cloned());
         let mut groups = library.db().read(|conn| resolve(conn, &input.entries))?;
         // ユニットのフォルダにも書き方と ASCII を当てる（テンプレートは当てない。空になれば unit-<ID>）
         for group in &mut groups {
@@ -251,6 +256,7 @@ impl JobHandler for ExportHandler {
                         writable: writable_ref,
                         state: &state,
                         cursor,
+                        target_project: target_project.as_ref(),
                     };
                     let dir_c = match &rel {
                         Some(folder) => dest_c.join(folder),
@@ -448,6 +454,8 @@ struct One<'a> {
     /// 読む前の印に書く今の途中経過。
     state: &'a ExportResult,
     cursor: usize,
+    /// 書き出し先が登録済みプロジェクト配下であればそのプロジェクト（同期所有権の自動記録用。M31a）。
+    target_project: Option<&'a crate::project::Project>,
 }
 
 /// 1 件を書き出した結果。
@@ -691,13 +699,71 @@ fn actual_name(dir: &Path, name: &str) -> String {
     name.to_string()
 }
 
+/// [`place_recorded`] の配置結果。
+struct Placed {
+    name: String,
+    replaced: bool,
+    /// Kura が新規作成・置換、または既存の Kura 書き出し記録どおりの一致として所有権を持つか。
+    /// 未管理の既存ファイル（`export_files` 記録なしで同一ハッシュ）は取り込み元保護のため `false`。
+    owned_by_export: bool,
+    /// 大文字小文字を直したときの旧ファイル名。
+    old_name: Option<String>,
+}
+
+/// 同期リンク自動記録に必要な 1 件分のメタデータ。
+struct SyncWriteInfo<'a> {
+    item_id: i64,
+    expected_dest_hash: [u8; 32],
+    dest_ext: &'a str,
+    convert_settings_json: Option<String>,
+    source_hash_at_sync: [u8; 32],
+}
+
+/// 登録済みプロジェクト配下へ Kura が書き出したファイルを `project_sync_links` へ自動記録する（M31a）。
+fn record_sync_link_if_in_project(
+    library: &Library,
+    project: Option<&crate::project::Project>,
+    dir_c: &Path,
+    placed: &Placed,
+    info: SyncWriteInfo<'_>,
+) -> Result<()> {
+    if !placed.owned_by_export {
+        return Ok(());
+    }
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let root = Path::new(&project.root);
+    let Some(rel_path) = crate::project::relative_within(root, &dir_c.join(&placed.name)) else {
+        return Ok(());
+    };
+    let old_rel_path = placed
+        .old_name
+        .as_deref()
+        .and_then(|old| crate::project::relative_within(root, &dir_c.join(old)));
+    let input = crate::project::sync_status::ExportLinkInput {
+        project_id: project.id,
+        rel_path,
+        old_rel_path,
+        item_id: info.item_id,
+        expected_dest_hash: info.expected_dest_hash,
+        dest_ext: info.dest_ext.to_ascii_lowercase(),
+        convert_settings_json: info.convert_settings_json,
+        source_hash_at_sync: info.source_hash_at_sync,
+    };
+    library.db().write(move |tx| {
+        crate::project::sync_status::upsert_export_sync_link(tx, &input, now_ms())?;
+        Ok(())
+    })
+}
+
 /// `src` を置く。同じ名前のファイルがあれば：
 /// - 中身が書く中身と同じなら書かない（時刻を変えず、エンジンが読み直さない。大文字小文字だけ違えば名前を直す）。
 /// - Kura がこのアイテムとして書いた記録どおりのまま（大きさ・更新時刻・中身が記録と同じで、この回に書いたものでない）なら置き換える。
 /// - ほか（取り込み元のファイル・利用者が直したファイル・ほかのアイテムとして書いたファイル・読めないファイル）は壊さず番号を付ける。
 ///
-/// 書いたファイル（新しく置いた・置き換えた）は記録する。一時ファイルは書くと決めてから作る。(名前, 置き換えたか)。
-fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<(String, bool)> {
+/// 書いたファイル（新しく置いた・置き換えた）は記録する。一時ファイルは書くと決めてから作る。
+fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
     let temp = cx.dir.join(cx.temp_name);
     let mut temp_ready = false;
     let make_temp = |ready: &mut bool| -> Result<()> {
@@ -731,13 +797,22 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<(String, b
                     let same =
                         meta.len() == cx.size && hash_file(&real).is_ok_and(|h| h == cx.hash);
                     if same {
-                        if actual != candidate {
+                        let owned = record.as_ref().is_some_and(|r| r.item_id == cx.item_id);
+                        let old_name = if actual != candidate {
                             std::fs::rename(&real, &dst)?;
                             if record.is_some() {
                                 write_record(cx, &candidate, Some(&actual))?;
                             }
-                        }
-                        return Ok((candidate, true));
+                            Some(actual)
+                        } else {
+                            None
+                        };
+                        return Ok(Placed {
+                            name: candidate,
+                            replaced: true,
+                            owned_by_export: owned,
+                            old_name,
+                        });
                     }
                     let ours = record.as_ref().is_some_and(|r| {
                         r.item_id == cx.item_id
@@ -750,11 +825,19 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<(String, b
                         make_temp(&mut temp_ready)?;
                         std::fs::rename(&temp, &real)?;
                         temp_ready = false;
-                        if actual != candidate {
+                        let old_name = if actual != candidate {
                             std::fs::rename(&real, &dst)?;
-                        }
-                        write_record(cx, &candidate, Some(&actual))?;
-                        return Ok((candidate, true));
+                            Some(actual)
+                        } else {
+                            None
+                        };
+                        write_record(cx, &candidate, old_name.as_deref())?;
+                        return Ok(Placed {
+                            name: candidate,
+                            replaced: true,
+                            owned_by_export: true,
+                            old_name,
+                        });
                     }
                     continue;
                 }
@@ -767,7 +850,12 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<(String, b
             match std::fs::hard_link(&temp, &dst) {
                 Ok(()) => {
                     write_record(cx, &candidate, None)?;
-                    return Ok((candidate, false));
+                    return Ok(Placed {
+                        name: candidate,
+                        replaced: false,
+                        owned_by_export: true,
+                        old_name: None,
+                    });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => {
@@ -778,7 +866,12 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<(String, b
                     std::fs::rename(&temp, &dst)?;
                     temp_ready = false;
                     write_record(cx, &candidate, None)?;
-                    return Ok((candidate, false));
+                    return Ok(Placed {
+                        name: candidate,
+                        replaced: false,
+                        owned_by_export: true,
+                        old_name: None,
+                    });
                 }
             }
         }
@@ -846,10 +939,23 @@ impl ExportHandler {
                     }
                 };
                 let name = rule_name(&one.options.name, &parts, &row.ext);
-                let (name, replaced) = place_recorded(&place(row.hash, size), &src, &name)?;
+                let placed = place_recorded(&place(row.hash, size), &src, &name)?;
+                record_sync_link_if_in_project(
+                    library,
+                    one.target_project,
+                    dir_c,
+                    &placed,
+                    SyncWriteInfo {
+                        item_id: one.item_id,
+                        expected_dest_hash: row.hash,
+                        dest_ext: &row.ext,
+                        convert_settings_json: None,
+                        source_hash_at_sync: row.hash,
+                    },
+                )?;
                 Ok(Done {
-                    name,
-                    replaced,
+                    name: placed.name,
+                    replaced: placed.replaced,
                     ..Done::default()
                 })
             }
@@ -859,6 +965,12 @@ impl ExportHandler {
                     state: one.state,
                     cursor: one.cursor,
                 };
+                let convert_json = Some(serde_json::to_string(
+                    &crate::project::sync_status::SyncConvertSettings {
+                        format: format.clone(),
+                        options: serde_json::json!({}),
+                    },
+                )?);
                 if format == "psd" {
                     let staged = match crate::edit::export_psd::export_item_to_psd_staged(
                         self.engine.as_ref(),
@@ -878,12 +990,25 @@ impl ExportHandler {
                     let name = rule_name(&one.options.name, &parts, ext);
                     let placed = place_recorded(&place(hash, size), staged.part(), &name);
                     drop(staged);
-                    let (name, replaced) = placed?;
+                    let placed = placed?;
                     record_output(library, one.item_id, &row, hash, ext, size)?;
+                    record_sync_link_if_in_project(
+                        library,
+                        one.target_project,
+                        dir_c,
+                        &placed,
+                        SyncWriteInfo {
+                            item_id: one.item_id,
+                            expected_dest_hash: hash,
+                            dest_ext: ext,
+                            convert_settings_json: convert_json,
+                            source_hash_at_sync: row.hash,
+                        },
+                    )?;
                     return Ok(Done {
-                        name,
+                        name: placed.name,
                         converted: true,
-                        replaced,
+                        replaced: placed.replaced,
                         ..Done::default()
                     });
                 }
@@ -908,13 +1033,26 @@ impl ExportHandler {
                 let placed = place_recorded(&place(hash, size), written.part(), &name);
                 // staging は落として消す（置いたものは書き出し先の写し）
                 drop(written);
-                let (name, replaced) = placed?;
+                let placed = placed?;
                 // 形式を変えた出力の中身を記録する（照らし直しが一致させる。今と同じ中身なら要らない）
                 record_output(library, one.item_id, &row, hash, &ext, size)?;
+                record_sync_link_if_in_project(
+                    library,
+                    one.target_project,
+                    dir_c,
+                    &placed,
+                    SyncWriteInfo {
+                        item_id: one.item_id,
+                        expected_dest_hash: hash,
+                        dest_ext: &ext,
+                        convert_settings_json: convert_json,
+                        source_hash_at_sync: row.hash,
+                    },
+                )?;
                 Ok(Done {
-                    name,
+                    name: placed.name,
                     converted: true,
-                    replaced,
+                    replaced: placed.replaced,
                     ..Done::default()
                 })
             }

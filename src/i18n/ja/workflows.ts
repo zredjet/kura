@@ -13,6 +13,9 @@ export const jaWorkflows = {
     unsetTarget: '持ち出し先から外す',
     settings: '持ち出しの設定…',
     credits: 'クレジットの一覧…',
+    syncMenu: '同期状況・未使用素材…',
+    syncToolbar: '同期・未使用',
+    syncToolbarTitle: 'プロジェクトの同期状況と未使用素材を確認する',
     scan: '照らし直す',
     relocate: '場所を選び直す…',
     reveal: 'Finder で表示',
@@ -130,6 +133,81 @@ export const jaWorkflows = {
     hint: 'ドラッグアウトと、このプロジェクトの中への書き出しで使う名前と形式です',
     save: '保存',
     saved: '持ち出しの設定を保存しました',
+  },
+  /** プロジェクト同期状況・未使用素材シート（M31a。読み取り専用）。 */
+  projectSync: {
+    title: (name: string) => `「${name}」の同期状況・未使用素材`,
+    tabLabel: '表示の切り替え',
+    tabSync: '同期状況',
+    tabUnused: '未使用素材の検出',
+    refresh: '再確認',
+    refreshing: '確認中…',
+    close: '閉じる',
+    rootMissing:
+      'プロジェクトのフォルダが見つからないため、ディスク上のファイルを確認できません。外付けドライブの接続や場所の選び直しを確認してください。',
+    summary: {
+      upToDate: '最新',
+      outdatedCopy: '更新あり（コピー）',
+      outdatedConvert: '更新あり（変換）',
+      externalConflict: '外部変更の競合',
+      missingOnDisk: 'ファイル消失',
+      unownedMatches: '未管理の一致（読み取り専用）',
+    },
+    ownership: {
+      export: '書き出し済み',
+      adopted: '採用済み',
+    },
+    linksHeading: '同期リンク済みファイル',
+    linksEmpty:
+      '同期リンク済みのファイルはまだありません。このプロジェクトへ書き出すか、下の未管理の一致から明示的に採用すると管理対象になります。',
+    sourceAlsoChanged: 'Kura 側の元アイテムも更新されています',
+    itemTrashed: 'ゴミ箱',
+    missingSince: (when: string) => `${when} から見つかりません`,
+    reveal: 'Finder で表示',
+    unlink: 'リンク解除',
+    unlinked: (path: string) => `「${path}」の同期リンクを解除しました`,
+    unownedHeading: '未管理の一致（読み取り専用）',
+    unownedHint: 'ハッシュ一致のみ（取り込み元保護のため自動上書き対象外）',
+    unownedEmpty: '未管理の一致ファイルはありません',
+    adopt: '同期対象に採用',
+    adoptConfirmTitle: '同期対象に採用しますか？',
+    adoptConfirmMessage: (path: string, title: string) =>
+      `「${path}」をアイテム「${title}」の同期対象として Kura のデータベースに記録します。現在ディスク上のファイルには一切触れず、今後の M31b 再同期の対象として管理できるようになります。`,
+    adoptConfirmButton: '同期対象に採用',
+    adopted: (path: string) => `「${path}」を同期対象に採用しました`,
+    matchedKinds: {
+      current: '現在の中身と一致',
+      original: '元ファイルと一致',
+      version: '過去の版と一致',
+      output: '書き出し出力と一致',
+    } as Record<string, string>,
+    readOnlyFooter:
+      '一括再同期の実行は次フェーズ（M31b）で提供予定です。現在は差分確認と所有権管理（読み取り専用）を行います。',
+    unused: {
+      scanButton: '未使用素材をスキャン',
+      rescanButton: 'もう一度スキャン',
+      scanning: '参照をスキャンしています…',
+      idleHint:
+        'ボタンを押したときだけプロジェクト内のシーン・スクリプト・メタデータを読み取り専用で走査し、参照されていない素材候補を検出します。',
+      coverageSummary: (scanned: string) => `参照ファイル ${scanned} 件を確認済み`,
+      abortedBinaryTitle: 'バイナリ形式の Unity プロジェクトのためスキャンを中止しました',
+      abortedBinaryMode: (mode: number) =>
+        `検出された m_SerializationMode: ${mode}（Force Text = 2 のみ対応）`,
+      unsupportedEngineTitle: '未使用素材スキャン非対応のプロジェクトです',
+      incompleteTitle: '一部のファイルを読み切れなかったため、結果が不完全です',
+      incompleteDetail: (unreadable: string, large: string, truncated: boolean) =>
+        `読込不可 ${unreadable} 件・上限超過スキップ ${large} 件${truncated ? '・件数／容量上限で打ち切り' : ''}`,
+      unreferencedHeading: '未参照候補',
+      unreferencedDisclaimer:
+        '静的参照スキャンに基づく候補です。スクリプトからの動的ロード等で参照されている場合があるため、Kura から削除は行いません。Finder で内容を確認してください。',
+      unreferencedEmpty: '未参照候補はありませんでした',
+      dynamicRootsHeading: '動的ロード領域（Resources / StreamingAssets）',
+      dynamicRootsEmpty: '動的ロード領域に該当する素材はありません',
+      dynamicWarningsHeading: '動的ロード呼び出し警告',
+      dynamicWarningsEmpty: '動的ロード呼び出しは検出されませんでした',
+      dynamicWarningsTruncated: '警告が上限件数に達したため一部を省略しています',
+      unlinkedItem: 'ライブラリ未登録',
+    },
   },
   /** インスペクタのクレジットの欄（M15 段 6）。 */
   credit: {

@@ -2549,3 +2549,122 @@ fn ml_assets_0019_adds_tables_indexes_and_keeps_everything_else() {
     conn.execute("DELETE FROM edit_ml_assets", []).unwrap();
     assert!(violations(&conn).unwrap().is_empty());
 }
+
+const V20: usize = 20;
+
+/// 0020：プロジェクト同期所有権リンク `project_sync_links`（M31a・ADR-284）：
+/// 既存の行・索引・トリガ・FTS を一切壊さず、1 表・2 索引（＋UNIQUE 自動索引）を Plain DDL で足す。
+/// `project_id → projects.id CASCADE`・`item_id → items.id CASCADE`、`ownership` CHECK、
+/// `UNIQUE(project_id, rel_path)`、および全クエリの索引検索を確かめる。
+#[test]
+fn project_sync_links_0020_adds_table_indexes_and_keeps_everything_else() {
+    let mut conn = filled_v6();
+    migrate_until(&mut conn, V20 - 1).unwrap();
+    crate::db::testing::fill_v14(&conn);
+    assert_eq!(MIGRATIONS[V20 - 1].name, "0020_project_sync_links");
+    assert_eq!(MIGRATIONS[V20 - 1].kind, Kind::Plain);
+    let only = columns(&conn);
+    let before = snapshot_cols(&conn, &only);
+    migrate_until(&mut conn, V20).unwrap();
+    let after = snapshot_cols(&conn, &only);
+    for (key, value) in &before {
+        assert_eq!(after.get(key), Some(value), "{key} が変わった");
+    }
+    let added: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    assert_eq!(
+        added,
+        vec![
+            "index idx_project_sync_links_item",
+            "index idx_project_sync_links_project",
+            "index sqlite_autoindex_project_sync_links_1",
+            "table project_sync_links",
+        ]
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+
+    // 外部キーの検査
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.\"from\" || ' → ' || f.\"table\" || '.' || f.\"to\" || ' ' || f.on_delete
+               FROM pragma_foreign_key_list('project_sync_links') f ORDER BY f.\"from\"",
+        )
+        .unwrap();
+    let fks: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        fks,
+        vec![
+            "item_id → items.id CASCADE",
+            "project_id → projects.id CASCADE",
+        ]
+    );
+
+    // 新規問い合わせがすべて索引検索であること（EXPLAIN QUERY PLAN）
+    for (sql, index) in [
+        (
+            "SELECT id, rel_path, item_id FROM project_sync_links WHERE project_id = 1",
+            "project_sync_links",
+        ),
+        (
+            "SELECT id FROM project_sync_links WHERE project_id = 1 AND rel_path = 'a.png'",
+            "sqlite_autoindex_project_sync_links_1",
+        ),
+        (
+            "SELECT COUNT(DISTINCT project_id) FROM project_sync_links WHERE item_id = 1",
+            "idx_project_sync_links_item",
+        ),
+    ] {
+        let plan = crate::db::query_plan(&conn, sql);
+        assert!(plan.contains(index), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN"), "{sql}\n{plan}");
+    }
+
+    // ownership CHECK・UNIQUE(project_id, rel_path)・projects/items CASCADE の検査
+    conn.execute(
+        "INSERT INTO projects (name, root, engine, settings, pos, missing, created_at, updated_at)
+         VALUES ('Game', '/tmp/m31a-game', 'godot', '{}', 1.0, 0, 1, 1)",
+        [],
+    )
+    .unwrap();
+    let proj_id = conn.last_insert_rowid();
+    let item_id: i64 = one(&conn, "SELECT id FROM items LIMIT 1");
+    let h = vec![0x11u8; 32];
+    // 不正 ownership は拒否
+    assert!(
+        conn.execute(
+            "INSERT INTO project_sync_links
+             (project_id, rel_path, item_id, ownership, expected_dest_hash, dest_ext, source_hash_at_sync, created_at, updated_at)
+             VALUES (?1, 'sprites/hero.png', ?2, 'invalid', ?3, 'png', ?3, 1, 1)",
+            rusqlite::params![proj_id, item_id, h],
+        )
+        .is_err()
+    );
+    conn.execute(
+        "INSERT INTO project_sync_links
+         (project_id, rel_path, item_id, ownership, expected_dest_hash, dest_ext, source_hash_at_sync, created_at, updated_at)
+         VALUES (?1, 'sprites/hero.png', ?2, 'export', ?3, 'png', ?3, 1, 1)",
+        rusqlite::params![proj_id, item_id, h],
+    )
+    .unwrap();
+    // UNIQUE(project_id, rel_path) 重複拒否
+    assert!(
+        conn.execute(
+            "INSERT INTO project_sync_links
+             (project_id, rel_path, item_id, ownership, expected_dest_hash, dest_ext, source_hash_at_sync, created_at, updated_at)
+             VALUES (?1, 'sprites/hero.png', ?2, 'adopted', ?3, 'png', ?3, 2, 2)",
+            rusqlite::params![proj_id, item_id, h],
+        )
+        .is_err()
+    );
+    // プロジェクト削除で CASCADE
+    conn.execute("DELETE FROM projects WHERE id = ?1", [proj_id])
+        .unwrap();
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM project_sync_links"),
+        0
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+}

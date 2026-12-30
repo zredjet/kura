@@ -639,3 +639,13 @@ DB マイグレーション（`0001..0019`）・新規依存（`Cargo.toml` / `p
 - [x] M29-3（#11 Part 3 3D `.glb` Option B+ 対話回転ビューア＆メッシュ／材質詳細）：OS 非依存 `kura-engine::model` の詳細検査（`inspect_glb_details`）・`KMSH` v1 バイナリパック（`build_interactive_mesh_pack`）・ソフトウェア回転カメラ（`ViewDir::Orbit`）、`/model/{hash}/mesh`（`INTERACTIVE_MODEL_LIMITS` 超過 `413`・`MemoryBudget` 保護）＆`/model/{hash}/orbit`・`item_model_details_get`、依存なしカスタム WebGL2 ビューア（生 RGBA8 `texImage2D`・GPU 資源完全解放・自動 Option A フォールバック・「ソフトウェア描画」バッジ）・インスペクタ＆クイックルック統合・メッシュ／材質／アニメーション詳細セクション
 
 **完了条件**：DB マイグレーション・新規依存・既存ゴールデン無変更かつ CSP `FORBIDDEN_SOURCES`（`blob:` / `data:` / `'unsafe-eval'` ゼロ）・`NFR-07` 予算内・`kura-engine --no-default-features` ビルド維持のまま、フォント比較・スプライト再生強化＆連番 PNG 書き出し・3D `.glb` 対話回転＆詳細表示が全テスト緑で動作する
+
+---
+
+## M31a　読み取り専用プロジェクト同期所有権・未使用素材参照スキャン基盤
+
+`CLAUDE.md` の元ファイル保護原則（プロジェクト内ファイルへの一切の書き込み・改名・削除禁止）と `NFR-18` 高速走査（`project/walk.rs` 非接触）・`kura-engine`／依存／既存マイグレーション `0001..0019` 非接触を厳守したまま、永続同期所有権と独立有界未使用素材スキャナーの土台を構築するマイルストーン（ADR-284。原子的再同期の実行は M31b）。
+
+- [x] M31a（#3 Part 1 同期所有権 `project_sync_links`・ドリフト評価・有界未使用素材スキャナー）：append-only Plain マイグレーション `0020_project_sync_links.sql`（`projects(id)` / `items(id)` `ON DELETE CASCADE`・`idx_project_sync_links_project`・`idx_project_sync_links_item`・`ledger::REFERRERS` 7 系統不変）、`ExportHandler` の `(dev, ino)` 判定による登録済みプロジェクト配下書き出し自動記録（コピー＆変換、未管理既存ファイルは保護）、`project/sync_status.rs`（各セグメント `symlink_metadata` ＋ `O_NOFOLLOW` ＋ `fstat (dev, ino)` 検証、5 種ドリフト分類 `UpToDate` / `OutdatedCopy` / `OutdatedConvert` / `ExternalConflict`［`source_changed` 併記］/ `MissingOnDisk`［`missing_since` 墓石保持・再出現クリア］＋未管理一致 `UnownedMatch` 読み取り専用分離、DB のみ明示採用 `adopt_sync_link`・解除 `unlink_sync_link`、M30 向け `linked_project_counts`）、`walk.rs` 非接触の独立有界スキャナー `project/unused.rs`（4 MiB/ファイル・50,000 ファイル・256 MiB 総量上限・中断フラグ・`ScanCoverage` 網羅率、Godot 4 `res://` / `.uid`＆`.import` `uid://` / 相対参照 / 動的ロード警告 / `addons/` 動的領域、Unity `ProjectSettings/EditorSettings.asset` `m_SerializationMode == 2` 最優先ゲート［非 2 は即時 `AbortedBinarySerialization` 中断］＋`.meta` GUID 照合＋`Resources`/`StreamingAssets` 動的領域＋`.cs` 動的ロード警告）、`session_id` 照合付き 4 IPC（`project_sync_status` / `project_sync_adopt` / `project_sync_unlink` / `project_unused_scan`）と読み取り専用フロントシート `ProjectSyncSheet`（`sessionId` / `sessionSeq` / 単調 `reqSeq` / `onLibraryReset` 防護・オンデマンドスキャン・削除ボタンなし）
+
+**完了条件**：既存マイグレーション `0001..0019`・`project/walk.rs`・`kura-engine`・依存・`tokens.css` 非接触かつプロジェクト配下ファイル完全読み取り専用のまま、`0020_project_sync_links` 移行・書き出し自動所有権記録・全ドリフト分類・明示採用／解除・Godot 4／Unity（Force Text 照合＆非テキスト即時中断）未使用スキャン・IPC セッション隔離・フロント UI が全テスト緑で動作する

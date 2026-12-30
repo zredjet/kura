@@ -695,3 +695,104 @@ fn converting_without_an_engine_fails_that_item() {
     assert_eq!((result.exported, result.failed), (1, 1));
     assert_eq!(names_in(&dest), ["photo.webp"]);
 }
+
+#[test]
+fn exporting_into_registered_project_auto_records_sync_links_for_copy_and_convert() {
+    use crate::export::formats::FormatTarget;
+    use crate::project::sync_status::{SyncDriftState, SyncOwnership, project_sync_status};
+
+    let env = Env::with_engine();
+    let png_bytes = sprite_png();
+    let copy_item = env.item("hero.png", "png", b"hero-copy-png-bytes");
+    let conv_item = env.item("boss.png", "png", &png_bytes);
+    let pre_existing_item = env.item("existing.png", "png", b"already-on-disk");
+
+    let game = env.dest("game");
+    std::fs::write(game.join("project.godot"), b"").unwrap();
+    let art_dir = game.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    // 取り込み元と同じ未管理の既存ファイル（export_files 未登録）を先に置く
+    std::fs::write(art_dir.join("existing.png"), b"already-on-disk").unwrap();
+
+    let project = {
+        let existing = env.library.db().read(crate::project::list).unwrap();
+        let (root, engine) =
+            crate::project::prepare_root(&game, env.library.layout().root(), &existing, None)
+                .unwrap();
+        env.library
+            .db()
+            .write(move |tx| crate::project::add(tx, &root, engine, None, 1))
+            .unwrap()
+    };
+
+    // シンボリックリンク経由の書き出し先でも (dev, ino) でプロジェクト内と判定して自動記録する
+    let art_link = env.dir.path().join("art-symlink");
+    std::os::unix::fs::symlink(&art_dir, &art_link).unwrap();
+
+    // 1. コピー書き出し（options.project 未指定でもプロジェクト配下なら自動記録、未管理既存は保護）
+    let copy_opts = ExportOptions {
+        manifest: false,
+        ..ExportOptions::default()
+    };
+    let (state, result) = env.run_with(&art_link, vec![copy_item, pre_existing_item], copy_opts);
+    assert_eq!(state, JobState::Done);
+    assert_eq!(result.exported, 2);
+
+    // 2. 形式変換書き出し（PNG → WebP）
+    let mut conv_opts =
+        crate::export::ExportPreset::for_engine(crate::project::Engine::Godot).options(project);
+    conv_opts.image = FormatTarget::To {
+        format: "webp".into(),
+    };
+    let (state, result) = env.run_with(&art_dir, vec![conv_item], conv_opts);
+    assert_eq!(state, JobState::Done);
+    assert_eq!((result.exported, result.converted), (1, 1));
+    assert!(env.jobs.wait_idle(WAIT));
+
+    let status = env
+        .library
+        .db()
+        .read(move |c| project_sync_status(c, project))
+        .unwrap();
+    assert_eq!(status.links.len(), 2);
+
+    let hero = status
+        .links
+        .iter()
+        .find(|l| l.rel_path == "art/hero.png")
+        .unwrap();
+    assert_eq!(hero.item_id, copy_item);
+    assert_eq!(hero.ownership, SyncOwnership::Export);
+    assert_eq!(hero.dest_ext, "png");
+    assert_eq!(hero.convert_settings_json, None);
+    assert_eq!(hero.state, SyncDriftState::UpToDate);
+
+    let boss = status
+        .links
+        .iter()
+        .find(|l| l.rel_path == "art/boss.webp")
+        .unwrap();
+    assert_eq!(boss.item_id, conv_item);
+    assert_eq!(boss.ownership, SyncOwnership::Export);
+    assert_eq!(boss.dest_ext, "webp");
+    assert!(
+        boss.convert_settings_json
+            .as_deref()
+            .is_some_and(|j| j.contains("\"webp\""))
+    );
+    assert_eq!(boss.state, SyncDriftState::UpToDate);
+
+    // 取り込み元保護：未管理の既存ファイルは project_sync_links に勝手に入らず UnownedMatch に留まる
+    assert!(
+        !status
+            .links
+            .iter()
+            .any(|l| l.rel_path == "art/existing.png")
+    );
+    assert!(
+        status
+            .unowned_matches
+            .iter()
+            .any(|u| u.rel_path == "art/existing.png" && u.item_id == pre_existing_item)
+    );
+}

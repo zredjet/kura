@@ -3,10 +3,20 @@
 //! `kura_core::project`。
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
+use kura_core::project::sync_status::{
+    ProjectSyncStatus, SyncDriftState, SyncLink, SyncLinkStatus, SyncOwnership, SyncSummary,
+    UnownedMatch, adopt_sync_link_db, project_sync_status_db, unlink_sync_link,
+};
+use kura_core::project::unused::{
+    DynamicLoadWarning, DynamicRootAsset, ProjectUnusedReport, ScanCoverage, UnusedCandidate,
+    UnusedScanStatus, scan_project_unused_db,
+};
 use kura_core::project::{self, Engine, ItemUse, Project};
 
 use super::export::ExportPresetDto;
+use super::items::session_for;
 use kura_core::time::now_ms;
 use serde::Serialize;
 use specta::Type;
@@ -303,4 +313,560 @@ pub async fn project_settings_set(
             .write(move |tx| project::set_settings(tx, id, &preset, now))?)
     })
     .await
+}
+
+// ===== M31a：読み取り専用プロジェクト同期所有権・未使用素材参照スキャン =====
+
+/// 同期リンクの所有権種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncOwnershipDto {
+    Export,
+    Adopted,
+}
+
+impl From<SyncOwnership> for SyncOwnershipDto {
+    fn from(o: SyncOwnership) -> Self {
+        match o {
+            SyncOwnership::Export => Self::Export,
+            SyncOwnership::Adopted => Self::Adopted,
+        }
+    }
+}
+
+/// 同期リンクのドリフト状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncDriftStateDto {
+    UpToDate,
+    OutdatedCopy,
+    OutdatedConvert,
+    ExternalConflict,
+    MissingOnDisk,
+}
+
+impl From<SyncDriftState> for SyncDriftStateDto {
+    fn from(s: SyncDriftState) -> Self {
+        match s {
+            SyncDriftState::UpToDate => Self::UpToDate,
+            SyncDriftState::OutdatedCopy => Self::OutdatedCopy,
+            SyncDriftState::OutdatedConvert => Self::OutdatedConvert,
+            SyncDriftState::ExternalConflict => Self::ExternalConflict,
+            SyncDriftState::MissingOnDisk => Self::MissingOnDisk,
+        }
+    }
+}
+
+/// 同期状況の件数サマリー。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSummaryDto {
+    pub up_to_date: u32,
+    pub outdated_copy: u32,
+    pub outdated_convert: u32,
+    pub external_conflict: u32,
+    pub missing_on_disk: u32,
+    pub unowned_matches: u32,
+}
+
+impl From<SyncSummary> for SyncSummaryDto {
+    fn from(s: SyncSummary) -> Self {
+        Self {
+            up_to_date: s.up_to_date,
+            outdated_copy: s.outdated_copy,
+            outdated_convert: s.outdated_convert,
+            external_conflict: s.external_conflict,
+            missing_on_disk: s.missing_on_disk,
+            unowned_matches: s.unowned_matches,
+        }
+    }
+}
+
+/// 採用・作成された永続同期リンク 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncLinkDto {
+    pub id: i64,
+    pub project_id: i64,
+    pub rel_path: String,
+    pub item_id: i64,
+    pub item_title: String,
+    pub item_ext: String,
+    pub item_trashed: bool,
+    pub ownership: SyncOwnershipDto,
+    pub dest_ext: String,
+    pub convert_settings_json: Option<String>,
+    pub missing_since: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<SyncLink> for ProjectSyncLinkDto {
+    fn from(l: SyncLink) -> Self {
+        Self {
+            id: l.id,
+            project_id: l.project_id,
+            rel_path: l.rel_path,
+            item_id: l.item_id,
+            item_title: l.item_title,
+            item_ext: l.item_ext,
+            item_trashed: l.item_trashed,
+            ownership: l.ownership.into(),
+            dest_ext: l.dest_ext,
+            convert_settings_json: l.convert_settings_json,
+            missing_since: l.missing_since,
+            created_at: l.created_at,
+            updated_at: l.updated_at,
+        }
+    }
+}
+
+/// 評価済みの所有済み同期リンク 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncLinkStatusDto {
+    pub id: i64,
+    pub project_id: i64,
+    pub rel_path: String,
+    pub item_id: i64,
+    pub item_title: String,
+    pub item_ext: String,
+    pub item_trashed: bool,
+    pub ownership: SyncOwnershipDto,
+    pub state: SyncDriftStateDto,
+    pub source_changed: bool,
+    pub dest_ext: String,
+    pub convert_settings_json: Option<String>,
+    pub missing_since: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<SyncLinkStatus> for ProjectSyncLinkStatusDto {
+    fn from(l: SyncLinkStatus) -> Self {
+        Self {
+            id: l.id,
+            project_id: l.project_id,
+            rel_path: l.rel_path,
+            item_id: l.item_id,
+            item_title: l.item_title,
+            item_ext: l.item_ext,
+            item_trashed: l.item_trashed,
+            ownership: l.ownership.into(),
+            state: l.state.into(),
+            source_changed: l.source_changed,
+            dest_ext: l.dest_ext,
+            convert_settings_json: l.convert_settings_json,
+            missing_since: l.missing_since,
+            created_at: l.created_at,
+            updated_at: l.updated_at,
+        }
+    }
+}
+
+/// 未管理のハッシュ一致候補 1 件（厳密に読み取り専用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUnownedMatchDto {
+    pub rel_path: String,
+    pub item_id: i64,
+    pub item_title: String,
+    pub item_ext: String,
+    pub matched: String,
+    pub size_bytes: i64,
+}
+
+impl From<UnownedMatch> for ProjectUnownedMatchDto {
+    fn from(u: UnownedMatch) -> Self {
+        Self {
+            rel_path: u.rel_path,
+            item_id: u.item_id,
+            item_title: u.item_title,
+            item_ext: u.item_ext,
+            matched: u.matched,
+            size_bytes: u.size_bytes,
+        }
+    }
+}
+
+/// プロジェクトの同期状況・ドリフト評価結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncStatusDto {
+    pub project_id: i64,
+    pub project_root: String,
+    pub root_missing: bool,
+    pub summary: SyncSummaryDto,
+    pub links: Vec<ProjectSyncLinkStatusDto>,
+    pub unowned_matches: Vec<ProjectUnownedMatchDto>,
+}
+
+impl From<ProjectSyncStatus> for ProjectSyncStatusDto {
+    fn from(s: ProjectSyncStatus) -> Self {
+        Self {
+            project_id: s.project_id,
+            project_root: s.project_root,
+            root_missing: s.root_missing,
+            summary: s.summary.into(),
+            links: s.links.into_iter().map(Into::into).collect(),
+            unowned_matches: s.unowned_matches.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// 未使用素材スキャンの完了状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnusedScanStatusDto {
+    Completed,
+    AbortedBinarySerialization,
+    UnsupportedEngine,
+    RootMissing,
+}
+
+impl From<UnusedScanStatus> for UnusedScanStatusDto {
+    fn from(s: UnusedScanStatus) -> Self {
+        match s {
+            UnusedScanStatus::Completed => Self::Completed,
+            UnusedScanStatus::AbortedBinarySerialization => Self::AbortedBinarySerialization,
+            UnusedScanStatus::UnsupportedEngine => Self::UnsupportedEngine,
+            UnusedScanStatus::RootMissing => Self::RootMissing,
+        }
+    }
+}
+
+/// 未使用素材スキャンの網羅率情報。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCoverageDto {
+    pub scanned_files: u64,
+    pub unreadable_files: u64,
+    pub skipped_large_files: u64,
+    pub truncated: bool,
+    pub complete: bool,
+}
+
+impl From<ScanCoverage> for ScanCoverageDto {
+    fn from(c: ScanCoverage) -> Self {
+        Self {
+            scanned_files: c.scanned_files,
+            unreadable_files: c.unreadable_files,
+            skipped_large_files: c.skipped_large_files,
+            truncated: c.truncated,
+            complete: c.complete,
+        }
+    }
+}
+
+/// 未参照候補の素材 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedCandidateDto {
+    pub rel_path: String,
+    pub item_id: Option<i64>,
+    pub item_title: Option<String>,
+    pub size_bytes: u64,
+}
+
+impl From<UnusedCandidate> for UnusedCandidateDto {
+    fn from(c: UnusedCandidate) -> Self {
+        Self {
+            rel_path: c.rel_path,
+            item_id: c.item_id,
+            item_title: c.item_title,
+            size_bytes: c.size_bytes,
+        }
+    }
+}
+
+/// 動的ロード領域配下の素材 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicRootAssetDto {
+    pub rel_path: String,
+    pub item_id: Option<i64>,
+    pub item_title: Option<String>,
+    pub size_bytes: u64,
+    pub reason: String,
+}
+
+impl From<DynamicRootAsset> for DynamicRootAssetDto {
+    fn from(d: DynamicRootAsset) -> Self {
+        Self {
+            rel_path: d.rel_path,
+            item_id: d.item_id,
+            item_title: d.item_title,
+            size_bytes: d.size_bytes,
+            reason: d.reason,
+        }
+    }
+}
+
+/// 動的ロード呼び出し警告 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicLoadWarningDto {
+    pub rel_path: String,
+    pub line: u32,
+    pub kind: String,
+    pub snippet: String,
+}
+
+impl From<DynamicLoadWarning> for DynamicLoadWarningDto {
+    fn from(w: DynamicLoadWarning) -> Self {
+        Self {
+            rel_path: w.rel_path,
+            line: w.line,
+            kind: w.kind,
+            snippet: w.snippet,
+        }
+    }
+}
+
+/// 未使用素材参照スキャンの結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUnusedReportDto {
+    pub project_id: i64,
+    pub project_root: String,
+    pub engine: EngineDto,
+    pub status: UnusedScanStatusDto,
+    pub serialization_mode: Option<i32>,
+    pub status_reason: Option<String>,
+    pub unreferenced_candidates: Vec<UnusedCandidateDto>,
+    pub dynamic_roots: Vec<DynamicRootAssetDto>,
+    pub dynamic_load_warnings: Vec<DynamicLoadWarningDto>,
+    pub dynamic_load_warnings_truncated: bool,
+    pub coverage: ScanCoverageDto,
+}
+
+impl From<ProjectUnusedReport> for ProjectUnusedReportDto {
+    fn from(r: ProjectUnusedReport) -> Self {
+        Self {
+            project_id: r.project_id,
+            project_root: r.project_root,
+            engine: r.engine.into(),
+            status: r.status.into(),
+            serialization_mode: r.serialization_mode,
+            status_reason: r.status_reason,
+            unreferenced_candidates: r
+                .unreferenced_candidates
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            dynamic_roots: r.dynamic_roots.into_iter().map(Into::into).collect(),
+            dynamic_load_warnings: r
+                .dynamic_load_warnings
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            dynamic_load_warnings_truncated: r.dynamic_load_warnings_truncated,
+            coverage: r.coverage.into(),
+        }
+    }
+}
+
+/// プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_sync_status(
+    state: State<'_, AppState>,
+    project_id: i64,
+    session_id: Option<u64>,
+) -> Result<ProjectSyncStatusDto, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || Ok(project_sync_status_db(session.library().db(), project_id)?.into())).await
+}
+
+/// 未管理の一致ファイルを同期所有権（`ownership = 'adopted'`）へ DB のみで明示採用する（M31a）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_sync_adopt(
+    state: State<'_, AppState>,
+    project_id: i64,
+    rel_path: String,
+    item_id: i64,
+    session_id: Option<u64>,
+) -> Result<ProjectSyncLinkDto, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || {
+        Ok(adopt_sync_link_db(session.library().db(), project_id, &rel_path, item_id)?.into())
+    })
+    .await
+}
+
+/// 同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_sync_unlink(
+    state: State<'_, AppState>,
+    project_id: i64,
+    rel_path: String,
+    session_id: Option<u64>,
+) -> Result<bool, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || {
+        Ok(session
+            .library()
+            .db()
+            .write(move |tx| unlink_sync_link(tx, project_id, &rel_path))?)
+    })
+    .await
+}
+
+/// プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界。M31a）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_unused_scan(
+    state: State<'_, AppState>,
+    project_id: i64,
+    session_id: Option<u64>,
+) -> Result<ProjectUnusedReportDto, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || {
+        let cancel = AtomicBool::new(false);
+        Ok(scan_project_unused_db(session.library().db(), project_id, &cancel)?.into())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::AppErrorCode;
+    use crate::state::LibraryTarget;
+    use kura_core::library::Services;
+    use kura_core::media::NoBackend;
+    use std::sync::Arc;
+
+    fn run_status(
+        state: &AppState,
+        project_id: i64,
+        session_id: Option<u64>,
+    ) -> Result<ProjectSyncStatusDto, AppError> {
+        let session = session_for(state, session_id)?;
+        Ok(project_sync_status_db(session.library().db(), project_id)?.into())
+    }
+
+    fn run_adopt(
+        state: &AppState,
+        project_id: i64,
+        rel_path: &str,
+        item_id: i64,
+        session_id: Option<u64>,
+    ) -> Result<ProjectSyncLinkDto, AppError> {
+        let session = session_for(state, session_id)?;
+        Ok(adopt_sync_link_db(session.library().db(), project_id, rel_path, item_id)?.into())
+    }
+
+    fn run_unlink(
+        state: &AppState,
+        project_id: i64,
+        rel_path: &str,
+        session_id: Option<u64>,
+    ) -> Result<bool, AppError> {
+        let session = session_for(state, session_id)?;
+        let rel = rel_path.to_string();
+        Ok(session
+            .library()
+            .db()
+            .write(move |tx| unlink_sync_link(tx, project_id, &rel))?)
+    }
+
+    fn run_unused(
+        state: &AppState,
+        project_id: i64,
+        session_id: Option<u64>,
+    ) -> Result<ProjectUnusedReportDto, AppError> {
+        let session = session_for(state, session_id)?;
+        let cancel = AtomicBool::new(false);
+        Ok(scan_project_unused_db(session.library().db(), project_id, &cancel)?.into())
+    }
+
+    #[test]
+    fn sync_and_unused_commands_round_trip_and_reject_mismatched_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, session_a) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+
+        let game = dir.path().join("godot-game");
+        std::fs::create_dir_all(game.join("sprites")).unwrap();
+        std::fs::write(game.join("project.godot"), b"[application]\n").unwrap();
+        std::fs::write(game.join("sprites/hero.png"), b"hero-bytes").unwrap();
+        let game_c = std::fs::canonicalize(&game).unwrap();
+
+        let hash = kura_core::import::hash_file(&game.join("sprites/hero.png")).unwrap();
+        let hex_hash = kura_core::library::hex(&hash);
+        let (project_id, item_id) = session_a
+            .library()
+            .db()
+            .write(move |tx| {
+                let pid = project::add(tx, game_c.to_str().unwrap(), Engine::Godot, None, 1)?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, imported_at, updated_at)
+                         VALUES (X'{hex_hash}', 'png', 'image', 10, 'Hero', 'hero.png', 1, 1)"
+                    ),
+                    [],
+                )?;
+                let iid = tx.last_insert_rowid();
+                Ok((pid, iid))
+            })
+            .unwrap();
+
+        // 一致する session_id で 4 コマンドすべて正常往復
+        let adopted =
+            run_adopt(&state, project_id, "sprites/hero.png", item_id, Some(id_a)).unwrap();
+        assert_eq!(adopted.ownership, SyncOwnershipDto::Adopted);
+        assert_eq!(adopted.rel_path, "sprites/hero.png");
+
+        let status = run_status(&state, project_id, Some(id_a)).unwrap();
+        assert_eq!(status.summary.up_to_date, 1);
+        assert_eq!(status.links.len(), 1);
+
+        let unused = run_unused(&state, project_id, Some(id_a)).unwrap();
+        assert_eq!(unused.status, UnusedScanStatusDto::Completed);
+        assert_eq!(unused.unreferenced_candidates.len(), 1);
+
+        assert!(run_unlink(&state, project_id, "sprites/hero.png", Some(id_a)).unwrap());
+
+        // ライブラリ切替後は旧 session_id を 4 コマンドすべて Conflict で拒否する
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        assert_ne!(id_a, id_b);
+        assert_eq!(
+            run_status(&state, project_id, Some(id_a)).unwrap_err().code,
+            AppErrorCode::Conflict
+        );
+        assert_eq!(
+            run_adopt(&state, project_id, "sprites/hero.png", item_id, Some(id_a))
+                .unwrap_err()
+                .code,
+            AppErrorCode::Conflict
+        );
+        assert_eq!(
+            run_unlink(&state, project_id, "sprites/hero.png", Some(id_a))
+                .unwrap_err()
+                .code,
+            AppErrorCode::Conflict
+        );
+        assert_eq!(
+            run_unused(&state, project_id, Some(id_a)).unwrap_err().code,
+            AppErrorCode::Conflict
+        );
+        state.close();
+    }
 }

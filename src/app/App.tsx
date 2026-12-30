@@ -36,6 +36,8 @@ import { PngSequenceExportDialog } from '../features/export/PngSequenceExportDia
 import { closePngSequenceDialog } from '../features/export/pngSequenceStore';
 import { PresetSheet } from '../features/projects/PresetSheet';
 import { closePresetSheet } from '../features/projects/presetSheetStore';
+import { ProjectSyncSheet } from '../features/projects/ProjectSyncSheet';
+import { closeProjectSyncSheet } from '../features/projects/projectSyncStore';
 import { useProjectStore } from '../features/projects/projectStore';
 import { useLicenseStore } from '../features/credits/licenseStore';
 import { bumpRevision } from '../stores/revisionStore';
@@ -138,6 +140,7 @@ function LibraryScreen() {
     useProjectStore.getState().clear();
     useLicenseStore.getState().clear();
     closePresetSheet();
+    closeProjectSyncSheet();
     closeCreditsSheet();
     closeExportSheet();
     closePngSequenceDialog();
@@ -192,6 +195,7 @@ function LibraryScreen() {
       <ExportSheet />
       <PngSequenceExportDialog />
       <PresetSheet />
+      <ProjectSyncSheet />
       <CreditsSheet />
       <DropOverlay />
       <TagDialog />
