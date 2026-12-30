@@ -588,6 +588,15 @@ impl MlModelManager {
         self: &Arc<Self>,
         id: MlModelId,
     ) -> Result<ModelInferenceLease, ModelError> {
+        self.acquire_inference_lease_cancellable(id, None)
+    }
+
+    /// キャンセル監視付きで推論用の保護リースを取得する（起動後初回 SHA-256 検証中も即時中止可）。
+    pub fn acquire_inference_lease_cancellable(
+        self: &Arc<Self>,
+        id: MlModelId,
+        mon: Option<&dyn kura_engine::Monitor>,
+    ) -> Result<ModelInferenceLease, ModelError> {
         let cached_gen = {
             let mut st = self.lock_state();
             if st.active.contains_key(&id) {
@@ -637,7 +646,7 @@ impl MlModelManager {
         };
 
         if cached_gen.as_deref() != Some(gen_key.as_str()) {
-            self.verify_installed_deep(id)?;
+            self.verify_installed_deep_manifest_mon(manifest(id), mon)?;
             let mut st = self.lock_state();
             st.verified_generations.insert(id, gen_key);
         }
@@ -659,13 +668,24 @@ impl MlModelManager {
         &self,
         m: &ModelManifest,
     ) -> Result<InstalledReceipt, ModelError> {
+        self.verify_installed_deep_manifest_mon(m, None)
+    }
+
+    fn verify_installed_deep_manifest_mon(
+        &self,
+        m: &ModelManifest,
+        mon: Option<&dyn kura_engine::Monitor>,
+    ) -> Result<InstalledReceipt, ModelError> {
         let target = self.install_target_dir(m);
         let receipt =
             read_and_validate_receipt(&self.models_dir, &target, m).map_err(ModelError::Corrupt)?;
         for art in &receipt.compiled_artifacts {
+            if mon.is_some_and(|m| m.canceled()) {
+                return Err(ModelError::Canceled);
+            }
             let bundle_dir = safe_join_rel(&target, &art.name)?;
             ensure_no_symlinks_under(&bundle_dir)?;
-            let actual = hash_directory_tree_cancellable(&bundle_dir, None)?;
+            let actual = hash_directory_tree_mon(&bundle_dir, None, mon)?;
             if actual != art.sha256 {
                 return Err(ModelError::Corrupt(format!(
                     "{} の整合性ダイジェストが一致しません",
@@ -675,9 +695,12 @@ impl MlModelManager {
         }
         if m.format == ModelPackageFormat::PrecompiledMlModelC {
             for f in m.files {
+                if mon.is_some_and(|m| m.canceled()) {
+                    return Err(ModelError::Canceled);
+                }
                 let fp = safe_join_rel(&target, f.rel_path)?;
                 check_no_symlinks_between(&target, &fp).map_err(ModelError::Corrupt)?;
-                let actual = sha256_file_bounded(&fp, f.size_bytes, None)?;
+                let actual = sha256_file_bounded_mon(&fp, f.size_bytes, None, mon)?;
                 if actual != f.sha256 {
                     return Err(ModelError::Corrupt(format!(
                         "{} の SHA-256 がマニフェストと一致しません",
@@ -1810,12 +1833,21 @@ fn sha256_file_bounded(
     expected_len: u64,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, ModelError> {
+    sha256_file_bounded_mon(path, expected_len, cancel, None)
+}
+
+fn sha256_file_bounded_mon(
+    path: &Path,
+    expected_len: u64,
+    cancel: Option<&AtomicBool>,
+    mon: Option<&dyn kura_engine::Monitor>,
+) -> Result<String, ModelError> {
     let mut file = open_regular_nofollow(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 << 10];
     let mut total = 0u64;
     loop {
-        if is_canceled(cancel) {
+        if is_canceled(cancel) || mon.is_some_and(|m| m.canceled()) {
             return Err(ModelError::Canceled);
         }
         let n = file.read(&mut buf)?;
@@ -2129,9 +2161,17 @@ fn hash_directory_tree_cancellable(
     root: &Path,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, ModelError> {
+    hash_directory_tree_mon(root, cancel, None)
+}
+
+fn hash_directory_tree_mon(
+    root: &Path,
+    cancel: Option<&AtomicBool>,
+    mon: Option<&dyn kura_engine::Monitor>,
+) -> Result<String, ModelError> {
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for entry in WalkDir::new(root).follow_links(false) {
-        if is_canceled(cancel) {
+        if is_canceled(cancel) || mon.is_some_and(|m| m.canceled()) {
             return Err(ModelError::Canceled);
         }
         let entry = entry.map_err(|e| ModelError::Corrupt(format!("ディレクトリ走査失敗: {e}")))?;
@@ -2155,7 +2195,7 @@ fn hash_directory_tree_cancellable(
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 << 10];
     for (rel, path) in files {
-        if is_canceled(cancel) {
+        if is_canceled(cancel) || mon.is_some_and(|m| m.canceled()) {
             return Err(ModelError::Canceled);
         }
         let mut f = open_regular_nofollow(&path)?;
@@ -2163,7 +2203,7 @@ fn hash_directory_tree_cancellable(
         let mut fh = Sha256::new();
         let mut read_bytes = 0u64;
         loop {
-            if is_canceled(cancel) {
+            if is_canceled(cancel) || mon.is_some_and(|m| m.canceled()) {
                 return Err(ModelError::Canceled);
             }
             let n = f.read(&mut buf)?;

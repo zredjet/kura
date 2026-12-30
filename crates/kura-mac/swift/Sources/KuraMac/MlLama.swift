@@ -63,168 +63,225 @@ private func decodeFloat16Bits(_ bits: UInt16) -> Float {
     return Float(bitPattern: sign | (e32 << 23) | (frac << 13))
 }
 
-/// 4 次元 `MLMultiArray` 形状のストライド（要素単位）を安全に取り出す。
-private func extract4DStrides(_ array: MLMultiArray) -> (Int, Int, Int, Int)? {
-    let shape = array.shape
-    let strides = array.strides
-    guard shape.count == 4, strides.count == 4 else { return nil }
-    let s0 = strides[0].intValue
-    let s1 = strides[1].intValue
-    let s2 = strides[2].intValue
-    let s3 = strides[3].intValue
-    guard s0 >= 0, s1 >= 0, s2 >= 0, s3 >= 0 else { return nil }
-    return (s0, s1, s2, s3)
+/// 4 次元 `MLMultiArray` 形状のストライド（要素単位）を検証し、正かつ非重複かを返す。
+private func validateNonOverlapping3DStrides(
+    channels: Int,
+    height: Int,
+    width: Int,
+    strides: [Int],
+    elemSize: Int,
+    byteCount: Int
+) -> (Int, Int, Int)? {
+    guard strides.count == 4, channels > 0, height > 0, width > 0, elemSize > 0 else {
+        return nil
+    }
+    let sc = strides[1]
+    let sy = strides[2]
+    let sx = strides[3]
+    guard sc > 0, sy > 0, sx > 0 else { return nil }
+
+    // 3 軸 `(len, stride)` を stride 昇順に並べ、各軸が前軸の占有範囲と重ならないことを検証
+    var axes: [(len: Int, stride: Int)] = [
+        (channels, sc),
+        (height, sy),
+        (width, sx),
+    ]
+    axes.sort { $0.stride < $1.stride }
+    var required = 1
+    for axis in axes {
+        guard axis.stride >= required else { return nil }
+        guard let next = mulChecked(axis.len, axis.stride) else { return nil }
+        required = next
+    }
+
+    // 物理バッファ長（バイト数）に対して最大参照バイト終端が収まることを検証
+    guard let maxC = mulChecked(channels - 1, sc),
+          let maxY = mulChecked(height - 1, sy),
+          let maxX = mulChecked(width - 1, sx),
+          let maxCY = addChecked(maxC, maxY),
+          let maxIdx = addChecked(maxCY, maxX),
+          let elemSpan = addChecked(maxIdx, 1),
+          let neededBytes = mulChecked(elemSpan, elemSize),
+          neededBytes <= byteCount
+    else {
+        return nil
+    }
+    return (sc, sy, sx)
 }
 
 /// 出力 `MLMultiArray`（`[1, 3, 512, 512]`、`Float16` / `Float32` / `Double`）から
 /// CHW `Float32` 配列を読み出し、全要素の `isFinite` 検証と `[0.0, 1.0]` クランプを行う。
-private func extractValidatedChwResult(from array: MLMultiArray) throws -> [Float] {
+/// スコープ付き `withUnsafeBytes` と `loadUnaligned` を用い、パディング付き stride でも安全に読み出す。
+func extractValidatedChwResult(from array: MLMultiArray) throws -> [Float] {
     let shape = array.shape
     guard shape.count == 4,
           shape[0].intValue == 1,
           shape[1].intValue == 3,
           shape[2].intValue == lamaSize,
-          shape[3].intValue == lamaSize,
-          let (_, sc, sy, sx) = extract4DStrides(array)
+          shape[3].intValue == lamaSize
     else {
         throw CodecFailure.failed("LaMa512 の出力テンソル形状が想定（[1, 3, 512, 512]）と一致しません")
     }
-
-    // 最大参照インデックスが要素数内に収まることを事前検証
-    guard let maxC = mulChecked(2, sc),
-          let maxY = mulChecked(lamaSize - 1, sy),
-          let maxX = mulChecked(lamaSize - 1, sx),
-          let maxCY = addChecked(maxC, maxY),
-          let maxIdx = addChecked(maxCY, maxX),
-          maxIdx < array.count
-    else {
-        throw CodecFailure.failed("LaMa512 の出力テンソルストライドが不正です")
-    }
-
-    var out = [Float](repeating: 0.0, count: lamaRgbLen)
-    let rawPtr = array.dataPointer
+    let strides = array.strides.map { $0.intValue }
     let dataType = array.dataType
 
-    switch dataType {
-    case .float16:
-        let typed = rawPtr.assumingMemoryBound(to: UInt16.self)
-        var c = 0
-        while c < 3 {
-            let srcC = c * sc
-            let dstC = c * lamaPlaneLen
-            var y = 0
-            while y < lamaSize {
-                let srcRow = srcC + y * sy
-                let dstRow = dstC + y * lamaSize
-                var x = 0
-                while x < lamaSize {
-                    let v = decodeFloat16Bits(typed[srcRow + x * sx])
-                    guard v.isFinite else {
-                        throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
-                    }
-                    out[dstRow + x] = min(max(v, 0.0), 1.0)
-                    x += 1
-                }
-                y += 1
-            }
-            c += 1
+    return try array.withUnsafeBytes { rawBuf in
+        let elemSize: Int
+        switch dataType {
+        case .float16: elemSize = MemoryLayout<UInt16>.size
+        case .float32: elemSize = MemoryLayout<Float>.size
+        case .double: elemSize = MemoryLayout<Double>.size
+        default:
+            throw CodecFailure.unsupported("未対応の LaMa512 出力データ型です（\(dataType.rawValue)）")
         }
-    case .float32:
-        let typed = rawPtr.assumingMemoryBound(to: Float.self)
-        var c = 0
-        while c < 3 {
-            let srcC = c * sc
-            let dstC = c * lamaPlaneLen
-            var y = 0
-            while y < lamaSize {
-                let srcRow = srcC + y * sy
-                let dstRow = dstC + y * lamaSize
-                var x = 0
-                while x < lamaSize {
-                    let v = typed[srcRow + x * sx]
-                    guard v.isFinite else {
-                        throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
-                    }
-                    out[dstRow + x] = min(max(v, 0.0), 1.0)
-                    x += 1
-                }
-                y += 1
-            }
-            c += 1
-        }
-    case .double:
-        let typed = rawPtr.assumingMemoryBound(to: Double.self)
-        var c = 0
-        while c < 3 {
-            let srcC = c * sc
-            let dstC = c * lamaPlaneLen
-            var y = 0
-            while y < lamaSize {
-                let srcRow = srcC + y * sy
-                let dstRow = dstC + y * lamaSize
-                var x = 0
-                while x < lamaSize {
-                    let vd = typed[srcRow + x * sx]
-                    guard vd.isFinite else {
-                        throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
-                    }
-                    let v = Float(vd)
-                    guard v.isFinite else {
-                        throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
-                    }
-                    out[dstRow + x] = min(max(v, 0.0), 1.0)
-                    x += 1
-                }
-                y += 1
-            }
-            c += 1
-        }
-    default:
-        throw CodecFailure.unsupported("未対応の LaMa512 出力データ型です（\(dataType.rawValue)）")
-    }
 
-    return out
+        guard let (sc, sy, sx) = validateNonOverlapping3DStrides(
+            channels: 3,
+            height: lamaSize,
+            width: lamaSize,
+            strides: strides,
+            elemSize: elemSize,
+            byteCount: rawBuf.count
+        ) else {
+            throw CodecFailure.failed("LaMa512 の出力テンソルストライドまたはバッファ長が不正です")
+        }
+
+        var out = [Float](repeating: 0.0, count: lamaRgbLen)
+        switch dataType {
+        case .float16:
+            var c = 0
+            while c < 3 {
+                let srcC = c * sc
+                let dstC = c * lamaPlaneLen
+                var y = 0
+                while y < lamaSize {
+                    let srcRow = srcC + y * sy
+                    let dstRow = dstC + y * lamaSize
+                    var x = 0
+                    while x < lamaSize {
+                        let bits = rawBuf.loadUnaligned(
+                            fromByteOffset: (srcRow + x * sx) * elemSize,
+                            as: UInt16.self
+                        )
+                        let v = decodeFloat16Bits(bits)
+                        guard v.isFinite else {
+                            throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
+                        }
+                        out[dstRow + x] = min(max(v, 0.0), 1.0)
+                        x += 1
+                    }
+                    y += 1
+                }
+                c += 1
+            }
+        case .float32:
+            var c = 0
+            while c < 3 {
+                let srcC = c * sc
+                let dstC = c * lamaPlaneLen
+                var y = 0
+                while y < lamaSize {
+                    let srcRow = srcC + y * sy
+                    let dstRow = dstC + y * lamaSize
+                    var x = 0
+                    while x < lamaSize {
+                        let v = rawBuf.loadUnaligned(
+                            fromByteOffset: (srcRow + x * sx) * elemSize,
+                            as: Float.self
+                        )
+                        guard v.isFinite else {
+                            throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
+                        }
+                        out[dstRow + x] = min(max(v, 0.0), 1.0)
+                        x += 1
+                    }
+                    y += 1
+                }
+                c += 1
+            }
+        case .double:
+            var c = 0
+            while c < 3 {
+                let srcC = c * sc
+                let dstC = c * lamaPlaneLen
+                var y = 0
+                while y < lamaSize {
+                    let srcRow = srcC + y * sy
+                    let dstRow = dstC + y * lamaSize
+                    var x = 0
+                    while x < lamaSize {
+                        let vd = rawBuf.loadUnaligned(
+                            fromByteOffset: (srcRow + x * sx) * elemSize,
+                            as: Double.self
+                        )
+                        guard vd.isFinite else {
+                            throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
+                        }
+                        let v = Float(vd)
+                        guard v.isFinite else {
+                            throw CodecFailure.failed("LaMa512 の推論結果に無効な数値（NaN/Inf）が含まれています")
+                        }
+                        out[dstRow + x] = min(max(v, 0.0), 1.0)
+                        x += 1
+                    }
+                    y += 1
+                }
+                c += 1
+            }
+        default:
+            throw CodecFailure.unsupported("未対応の LaMa512 出力データ型です（\(dataType.rawValue)）")
+        }
+        return out
+    }
 }
 
-/// 入力配列（要素数検証済み）を `MLMultiArray` のストライドへ安全に書き込む。
-private func fillInputArray(
+/// 入力配列（要素数検証済み）を `MLMultiArray` の実ストライドへスコープ付き API で安全に書き込む。
+func fillInputArray(
     _ array: MLMultiArray,
     channels: Int,
     src: UnsafePointer<Float>,
     label: String
 ) throws {
-    guard array.dataType == .float32,
-          let (_, sc, sy, sx) = extract4DStrides(array),
-          let maxC = mulChecked(channels - 1, sc),
-          let maxY = mulChecked(lamaSize - 1, sy),
-          let maxX = mulChecked(lamaSize - 1, sx),
-          let maxCY = addChecked(maxC, maxY),
-          let maxIdx = addChecked(maxCY, maxX),
-          maxIdx < array.count
-    else {
-        throw CodecFailure.failed("LaMa512 の入力 \(label) テンソルストライドが不正です")
+    guard array.dataType == .float32 else {
+        throw CodecFailure.failed("LaMa512 の入力 \(label) テンソル型が不正です")
     }
-    let dst = array.dataPointer.assumingMemoryBound(to: Float.self)
-    var c = 0
-    while c < channels {
-        let srcC = c * lamaPlaneLen
-        let dstC = c * sc
-        var y = 0
-        while y < lamaSize {
-            let srcRow = srcC + y * lamaSize
-            let dstRow = dstC + y * sy
-            var x = 0
-            while x < lamaSize {
-                let v = src[srcRow + x]
-                guard v.isFinite else {
-                    throw CodecFailure.invalid("LaMa512 の入力 \(label) に無効な数値（NaN/Inf）が含まれています")
-                }
-                dst[dstRow + x * sx] = min(max(v, 0.0), 1.0)
-                x += 1
-            }
-            y += 1
+    let elemSize = MemoryLayout<Float>.size
+    try array.withUnsafeMutableBytes { rawBuf, strides in
+        guard let (sc, sy, sx) = validateNonOverlapping3DStrides(
+            channels: channels,
+            height: lamaSize,
+            width: lamaSize,
+            strides: strides,
+            elemSize: elemSize,
+            byteCount: rawBuf.count
+        ) else {
+            throw CodecFailure.failed("LaMa512 の入力 \(label) テンソルストライドまたはバッファ長が不正です")
         }
-        c += 1
+        var c = 0
+        while c < channels {
+            let srcC = c * lamaPlaneLen
+            let dstC = c * sc
+            var y = 0
+            while y < lamaSize {
+                let srcRow = srcC + y * lamaSize
+                let dstRow = dstC + y * sy
+                var x = 0
+                while x < lamaSize {
+                    let v = src[srcRow + x]
+                    guard v.isFinite else {
+                        throw CodecFailure.invalid("LaMa512 の入力 \(label) に無効な数値（NaN/Inf）が含まれています")
+                    }
+                    rawBuf.storeBytes(
+                        of: min(max(v, 0.0), 1.0),
+                        toByteOffset: (dstRow + x * sx) * elemSize,
+                        as: Float.self
+                    )
+                    x += 1
+                }
+                y += 1
+            }
+            c += 1
+        }
     }
 }
 
@@ -263,12 +320,14 @@ public func kuraMlLamaRun(
 
         let modelDir = String(cString: modelDirPtr)
         guard !modelDir.isEmpty, modelDir.hasPrefix("/"), isRealLamaDirectory(modelDir) else {
+            status.pointee = kuraMismatch
             writeError("LaMa512 のモデルディレクトリが不正です", err, errCap)
             return nil
         }
         let bundleURL = URL(fileURLWithPath: modelDir, isDirectory: true)
             .appendingPathComponent(lamaBundleName, isDirectory: true)
         guard isRealLamaDirectory(bundleURL.path) else {
+            status.pointee = kuraMismatch
             writeError("LaMa512.mlmodelc ディレクトリが見つからないか不正です", err, errCap)
             return nil
         }
@@ -289,7 +348,13 @@ public func kuraMlLamaRun(
                 // 重要：`.cpuAndNeuralEngine` は ANE 上でマゼンタ色の破損修復を起こすため禁止し、`.cpuAndGPU` に厳密固定する。
                 let config = MLModelConfiguration()
                 config.computeUnits = .cpuAndGPU
-                let model = try MLModel(contentsOf: bundleURL, configuration: config)
+                let model: MLModel
+                do {
+                    model = try MLModel(contentsOf: bundleURL, configuration: config)
+                } catch {
+                    // モデル欠落・破損の読込失敗は `kuraMismatch` で構造化し、Rust 側で `ModelUnavailable { corrupt: true }` へ写像する
+                    throw CodecFailure.mismatch("Core ML LaMa512 モデルを読み込めません: \(error.localizedDescription)")
+                }
                 let provider = try MLDictionaryFeatureProvider(dictionary: [
                     "image": MLFeatureValue(multiArray: imageArray),
                     "mask": MLFeatureValue(multiArray: maskArray),

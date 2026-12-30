@@ -100,13 +100,24 @@ pub fn compute_inpaint_bbox(mask: &[u8], width: u32, height: u32) -> Option<[u32
     Some([bx, by, bw, bh])
 }
 
-/// `edit_ml_assets` キャッシュキー用の正規 `params_json`（キーは辞書順固定）。
+/// `edit_ml_assets` キャッシュキー用の正規 `params_json`（キーは辞書順固定、`serde_json` 経由で安全直列化）。
 pub fn inpaint_params_json(bbox: [u32; 4], mask_digest: &[u8; 32], model_sha256: &str) -> String {
-    let [bx, by, bw, bh] = bbox;
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct InpaintParams<'a> {
+        bbox: [u32; 4],
+        mask_digest: &'a str,
+        model_sha256: &'a str,
+        preprocess_version: u32,
+    }
     let mask_hex = blake3::Hash::from(*mask_digest).to_hex();
-    format!(
-        "{{\"bbox\":[{bx},{by},{bw},{bh}],\"maskDigest\":\"{mask_hex}\",\"modelSha256\":\"{model_sha256}\",\"preprocessVersion\":{INPAINT_PREPROCESS_VERSION}}}"
-    )
+    let payload = InpaintParams {
+        bbox,
+        mask_digest: mask_hex.as_str(),
+        model_sha256,
+        preprocess_version: INPAINT_PREPROCESS_VERSION,
+    };
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 fn validate_canvas(
@@ -249,72 +260,202 @@ pub fn prepare_lama_inputs(
             }
         }
     }
-    let mask_chw = dilate_binary_mask_512(&mask_raw, LAMA_MASK_DILATE_RADIUS)?;
+    let mut mask_chw = dilate_binary_mask_512(&mask_raw, LAMA_MASK_DILATE_RADIUS)?;
     drop(mask_raw);
 
-    // 2. クロップ RGB を 512×512 ストレート RGB [0,1] CHW へアルファ重み付き双線形リサイズ
+    // 2. クロップ RGB を 512×512 ストレート RGB [0,1] CHW へ変換：
+    //    - 縮小軸は面積（ボックス）平均、拡大軸は双線形補間を使う。
+    //    - 対象マスク内 (`mask > 0`) および完全透過画素 (`a == 0`) は RGB サンプリングから必ず除外し、
+    //      対象色の漏れや透過背景からの黒滲みをゼロにする。
+    //    - 周囲に有効な非マスク不透明画素が 1 つもないセルは `mask_chw = 1.0`（穴扱い）へ昇格する。
     let mut image_chw = try_vec(LAMA_RGB_LEN, 0.0_f32)
         .map_err(|e| format!("LaMa 入力画像領域を確保できません: {e}"))?;
-    let bw_last = (bw - 1) as f64;
-    let bh_last = (bh - 1) as f64;
-    let mut x_taps: Vec<(usize, usize, f64)> = Vec::new();
-    x_taps
-        .try_reserve_exact(s)
-        .map_err(|e| format!("X タップ表を確保できません: {e}"))?;
-    for x in 0..s {
-        let sx = (((x as f64 + 0.5) * bw_f / s_f) - 0.5).clamp(0.0, bw_last);
-        let x0 = sx.floor() as usize;
-        let x1 = (x0 + 1).min(bw as usize - 1);
-        let fx = sx - x0 as f64;
-        x_taps.push((x0, x1, fx));
-    }
+    let mut has_valid_context = false;
 
-    for y in 0..s {
-        let sy = (((y as f64 + 0.5) * bh_f / s_f) - 0.5).clamp(0.0, bh_last);
-        let y0 = sy.floor() as usize;
-        let y1 = (y0 + 1).min(bh as usize - 1);
-        let fy = sy - y0 as f64;
-        let wy0 = 1.0 - fy;
-        let wy1 = fy;
-        let row0 = (by as usize + y0) * w_usize + bx as usize;
-        let row1 = (by as usize + y1) * w_usize + bx as usize;
-
-        for (x, &(x0, x1, fx)) in x_taps.iter().enumerate() {
-            let idx = y * s + x;
-            // 穴（mask == 1.0）の入力 RGB は 0.0 にして元オブジェクト色の漏れを防ぐ
-            if mask_chw[idx] > 0.0 {
-                continue;
+    if downscale_x || downscale_y {
+        let mut x_ranges: Vec<(usize, usize)> = Vec::new();
+        x_ranges
+            .try_reserve_exact(s)
+            .map_err(|e| format!("X 面積平均範囲表を確保できません: {e}"))?;
+        let mut x_taps: Vec<(usize, usize, f64)> = Vec::new();
+        if !downscale_x {
+            let bw_last = (bw - 1) as f64;
+            x_taps
+                .try_reserve_exact(s)
+                .map_err(|e| format!("X タップ表を確保できません: {e}"))?;
+            for x in 0..s {
+                let sx = (((x as f64 + 0.5) * bw_f / s_f) - 0.5).clamp(0.0, bw_last);
+                let x0 = sx.floor() as usize;
+                let x1 = (x0 + 1).min(bw as usize - 1);
+                let fx = sx - x0 as f64;
+                x_taps.push((x0, x1, fx));
+                x_ranges.push((x0, (x1 + 1).min(bw as usize)));
             }
-            let wx0 = 1.0 - fx;
-            let wx1 = fx;
-            let coords = [
-                (row0 + x0, wx0 * wy0),
-                (row0 + x1, wx1 * wy0),
-                (row1 + x0, wx0 * wy1),
-                (row1 + x1, wx1 * wy1),
-            ];
-            let mut sum_w = 0.0_f64;
-            let mut sum_r = 0.0_f64;
-            let mut sum_g = 0.0_f64;
-            let mut sum_b = 0.0_f64;
-            for (p_idx, w_geom) in coords {
-                let off = p_idx * 4;
-                let a = f64::from(rgba_straight[off + 3]) / 255.0;
-                if a <= 0.0 {
-                    continue;
-                }
-                let w_eff = w_geom * a;
-                sum_w += w_eff;
-                sum_r += w_eff * (f64::from(rgba_straight[off]) / 255.0);
-                sum_g += w_eff * (f64::from(rgba_straight[off + 1]) / 255.0);
-                sum_b += w_eff * (f64::from(rgba_straight[off + 2]) / 255.0);
-            }
-            if sum_w > 0.0 {
-                image_chw[idx] = (sum_r / sum_w).clamp(0.0, 1.0) as f32;
-                image_chw[LAMA_PLANE_LEN + idx] = (sum_g / sum_w).clamp(0.0, 1.0) as f32;
-                image_chw[2 * LAMA_PLANE_LEN + idx] = (sum_b / sum_w).clamp(0.0, 1.0) as f32;
+        } else {
+            for x in 0..s {
+                let a = (u64::from(x as u32) * u64::from(bw) / u64::from(LAMA_SIZE)) as usize;
+                let b = ((u64::from(x as u32 + 1) * u64::from(bw)).div_ceil(u64::from(LAMA_SIZE)))
+                    .min(u64::from(bw)) as usize;
+                x_ranges.push((a, b.max(a + 1).min(bw as usize)));
             }
         }
+
+        let bh_last = (bh - 1) as f64;
+        for y in 0..s {
+            let (sy0, sy1, y_pair) = if downscale_y {
+                let a = (u64::from(y as u32) * u64::from(bh) / u64::from(LAMA_SIZE)) as usize;
+                let b = ((u64::from(y as u32 + 1) * u64::from(bh)).div_ceil(u64::from(LAMA_SIZE)))
+                    .min(u64::from(bh)) as usize;
+                (a, b.max(a + 1).min(bh as usize), None)
+            } else {
+                let sy = (((y as f64 + 0.5) * bh_f / s_f) - 0.5).clamp(0.0, bh_last);
+                let y0 = sy.floor() as usize;
+                let y1 = (y0 + 1).min(bh as usize - 1);
+                let fy = sy - y0 as f64;
+                (y0, (y1 + 1).min(bh as usize), Some((y0, y1, fy)))
+            };
+
+            for x in 0..s {
+                let idx = y * s + x;
+                if mask_chw[idx] > 0.0 {
+                    continue;
+                }
+                let mut sum_w = 0.0_f64;
+                let mut sum_r = 0.0_f64;
+                let mut sum_g = 0.0_f64;
+                let mut sum_b = 0.0_f64;
+                let (sx0, sx1) = x_ranges[x];
+                for py in sy0..sy1 {
+                    let wy = match y_pair {
+                        Some((y0, y1, fy)) => {
+                            if y0 == y1 {
+                                1.0
+                            } else if py == y0 {
+                                1.0 - fy
+                            } else {
+                                fy
+                            }
+                        }
+                        None => 1.0,
+                    };
+                    let row = (by as usize + py) * w_usize + bx as usize;
+                    for px in sx0..sx1 {
+                        let p_idx = row + px;
+                        if mask[p_idx] > 0 {
+                            continue;
+                        }
+                        let off = p_idx * 4;
+                        let a = f64::from(rgba_straight[off + 3]) / 255.0;
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        let wx = if downscale_x {
+                            1.0
+                        } else {
+                            let (x0, x1, fx) = x_taps[x];
+                            if x0 == x1 {
+                                1.0
+                            } else if px == x0 {
+                                1.0 - fx
+                            } else {
+                                fx
+                            }
+                        };
+                        let w_eff = wx * wy * a;
+                        sum_w += w_eff;
+                        sum_r += w_eff * (f64::from(rgba_straight[off]) / 255.0);
+                        sum_g += w_eff * (f64::from(rgba_straight[off + 1]) / 255.0);
+                        sum_b += w_eff * (f64::from(rgba_straight[off + 2]) / 255.0);
+                    }
+                }
+                if sum_w > 0.0 {
+                    has_valid_context = true;
+                    image_chw[idx] = (sum_r / sum_w).clamp(0.0, 1.0) as f32;
+                    image_chw[LAMA_PLANE_LEN + idx] = (sum_g / sum_w).clamp(0.0, 1.0) as f32;
+                    image_chw[2 * LAMA_PLANE_LEN + idx] = (sum_b / sum_w).clamp(0.0, 1.0) as f32;
+                } else {
+                    // 非マスクかつ不透明な周囲画素が皆無 → 黒ではなく穴として LaMa へ委ねる
+                    mask_chw[idx] = 1.0;
+                }
+            }
+        }
+    } else {
+        let bw_last = (bw - 1) as f64;
+        let bh_last = (bh - 1) as f64;
+        let mut x_taps: Vec<(usize, usize, f64)> = Vec::new();
+        x_taps
+            .try_reserve_exact(s)
+            .map_err(|e| format!("X タップ表を確保できません: {e}"))?;
+        for x in 0..s {
+            let sx = (((x as f64 + 0.5) * bw_f / s_f) - 0.5).clamp(0.0, bw_last);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(bw as usize - 1);
+            let fx = sx - x0 as f64;
+            x_taps.push((x0, x1, fx));
+        }
+
+        for y in 0..s {
+            let sy = (((y as f64 + 0.5) * bh_f / s_f) - 0.5).clamp(0.0, bh_last);
+            let y0 = sy.floor() as usize;
+            let y1 = (y0 + 1).min(bh as usize - 1);
+            let fy = sy - y0 as f64;
+            let wy0 = 1.0 - fy;
+            let wy1 = fy;
+            let row0 = (by as usize + y0) * w_usize + bx as usize;
+            let row1 = (by as usize + y1) * w_usize + bx as usize;
+
+            for (x, &(x0, x1, fx)) in x_taps.iter().enumerate() {
+                let idx = y * s + x;
+                // 穴（mask == 1.0）の入力 RGB は 0.0 にして元オブジェクト色の漏れを防ぐ
+                if mask_chw[idx] > 0.0 {
+                    continue;
+                }
+                let wx0 = 1.0 - fx;
+                let wx1 = fx;
+                let coords = [
+                    (row0 + x0, wx0 * wy0),
+                    (row0 + x1, wx1 * wy0),
+                    (row1 + x0, wx0 * wy1),
+                    (row1 + x1, wx1 * wy1),
+                ];
+                let mut sum_w = 0.0_f64;
+                let mut sum_r = 0.0_f64;
+                let mut sum_g = 0.0_f64;
+                let mut sum_b = 0.0_f64;
+                for (p_idx, w_geom) in coords {
+                    // 対象マスク画素は絶対に背景色へ混ぜない（小領域の対象色漏れ根絶）
+                    if mask[p_idx] > 0 {
+                        continue;
+                    }
+                    let off = p_idx * 4;
+                    let a = f64::from(rgba_straight[off + 3]) / 255.0;
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let w_eff = w_geom * a;
+                    sum_w += w_eff;
+                    sum_r += w_eff * (f64::from(rgba_straight[off]) / 255.0);
+                    sum_g += w_eff * (f64::from(rgba_straight[off + 1]) / 255.0);
+                    sum_b += w_eff * (f64::from(rgba_straight[off + 2]) / 255.0);
+                }
+                if sum_w > 0.0 {
+                    has_valid_context = true;
+                    image_chw[idx] = (sum_r / sum_w).clamp(0.0, 1.0) as f32;
+                    image_chw[LAMA_PLANE_LEN + idx] = (sum_g / sum_w).clamp(0.0, 1.0) as f32;
+                    image_chw[2 * LAMA_PLANE_LEN + idx] = (sum_b / sum_w).clamp(0.0, 1.0) as f32;
+                } else {
+                    // 完全透過背景やマスク直隣接で有効画素がない場合は穴扱いにして黒滲みを防ぐ
+                    mask_chw[idx] = 1.0;
+                }
+            }
+        }
+    }
+
+    if !has_valid_context {
+        return Err(
+            "修復の参照元となる不透明な周囲の画素がありません（全面選択または全透明の画像では修復できません）"
+                .into(),
+        );
     }
 
     Ok((image_chw, mask_chw))
@@ -661,5 +802,142 @@ mod tests {
         let out_bytes = out_img.px.to_rows().unwrap();
         // 全画素で [200, 200, 200, 255] と 1 ビット完全一致（暗縁ゼロ・非マスク不変）
         assert_eq!(out_bytes, base_px);
+    }
+
+    #[test]
+    fn prepare_lama_inputs_excludes_masked_color_on_small_and_downscaled_crops() {
+        for (w, h) in [(64u32, 64u32), (32u32, 32u32), (4000u32, 32u32)] {
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            let mut mask = vec![0u8; (w * h) as usize];
+            let hole_x0 = w / 4;
+            let hole_x1 = (w / 2).max(hole_x0 + 2);
+            let hole_y0 = h / 4;
+            let hole_y1 = (h / 2).max(hole_y0 + 2);
+            for y in 0..h {
+                for x in 0..w {
+                    let idx = (y * w + x) as usize;
+                    let off = idx * 4;
+                    if (hole_x0..hole_x1).contains(&x) && (hole_y0..hole_y1).contains(&y) {
+                        // 鮮やかな赤（マスク対象色）
+                        rgba[off] = 255;
+                        rgba[off + 1] = 0;
+                        rgba[off + 2] = 0;
+                        rgba[off + 3] = 255;
+                        mask[idx] = 255;
+                    } else {
+                        // 鮮やかな青緑（非マスク背景）
+                        rgba[off] = 0;
+                        rgba[off + 1] = 160;
+                        rgba[off + 2] = 220;
+                        rgba[off + 3] = 255;
+                    }
+                }
+            }
+            let bbox = compute_inpaint_bbox(&mask, w, h).unwrap();
+            let (image_chw, mask_chw) = prepare_lama_inputs(&rgba, &mask, w, h, bbox).unwrap();
+            let mut seen_ctx = 0usize;
+            for i in 0..LAMA_PLANE_LEN {
+                if mask_chw[i] == 0.0 {
+                    seen_ctx += 1;
+                    let r = image_chw[i];
+                    let g = image_chw[LAMA_PLANE_LEN + i];
+                    let b = image_chw[2 * LAMA_PLANE_LEN + i];
+                    assert!(
+                        r < 1e-4
+                            && (g - 160.0 / 255.0).abs() < 0.02
+                            && (b - 220.0 / 255.0).abs() < 0.02,
+                        "サイズ {w}×{h} の非マスク画素 {i} へ赤対象色が漏れました: ({r}, {g}, {b})"
+                    );
+                }
+            }
+            assert!(seen_ctx > 0, "有効な非マスク文脈が 0 でした（{w}×{h}）");
+        }
+
+        // 縮小軸（4000×32）の面積平均確認：左右端が黒/白の交互ストライプのとき平均約 0.5 になること
+        let (w, h) = (4000u32, 32u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let mut mask = vec![0u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) as usize;
+                let off = idx * 4;
+                let v = if x % 2 == 0 { 0u8 } else { 255u8 };
+                rgba[off] = v;
+                rgba[off + 1] = v;
+                rgba[off + 2] = v;
+                rgba[off + 3] = 255;
+            }
+        }
+        // 左右両端をマスクして全幅（4000px > 512px）クロップにさせ、面積平均を確実に通す
+        mask[(16 * w) as usize] = 255;
+        mask[(16 * w + 3999) as usize] = 255;
+        let bbox = compute_inpaint_bbox(&mask, w, h).unwrap();
+        assert_eq!(bbox[2], 4000);
+        let (image_chw, mask_chw) = prepare_lama_inputs(&rgba, &mask, w, h, bbox).unwrap();
+        let idx = 16 * LAMA_SIZE as usize + 100;
+        assert_eq!(mask_chw[idx], 0.0);
+        assert!(
+            (image_chw[idx] - 0.5).abs() < 0.1,
+            "面積平均が効いておらず 0/1 点サンプリングになっています: {}",
+            image_chw[idx]
+        );
+    }
+
+    #[test]
+    fn prepare_lama_inputs_treats_transparent_neighbors_as_holes_without_black_bleed() {
+        let (w, h) = (64u32, 64u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let mut mask = vec![0u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) as usize;
+                let off = idx * 4;
+                if x < 24 {
+                    // 完全透明・黒 RGB（黒滲み源）
+                    rgba[off + 3] = 0;
+                } else {
+                    rgba[off] = 240;
+                    rgba[off + 1] = 240;
+                    rgba[off + 2] = 240;
+                    rgba[off + 3] = 255;
+                }
+            }
+        }
+        mask[(32 * w + 40) as usize] = 255;
+        let bbox = compute_inpaint_bbox(&mask, w, h).unwrap();
+        let (image_chw, mask_chw) = prepare_lama_inputs(&rgba, &mask, w, h, bbox).unwrap();
+        for i in 0..LAMA_PLANE_LEN {
+            if mask_chw[i] == 0.0 {
+                assert!(
+                    image_chw[i] > 0.9,
+                    "透明黒背景が非マスク画素 {i} へ滲みました: {}",
+                    image_chw[i]
+                );
+            }
+        }
+        // 完全透明側（x = 0, y = 32）は黒ではなく穴扱い（mask_chw == 1.0）
+        assert_eq!(mask_chw[32 * LAMA_SIZE as usize], 1.0);
+    }
+
+    #[test]
+    fn prepare_lama_inputs_rejects_zero_valid_context() {
+        // 1. 全面選択
+        let (w, h) = (16u32, 16u32);
+        let rgba = vec![200u8; (w * h * 4) as usize];
+        let full_mask = vec![255u8; (w * h) as usize];
+        let bbox = compute_inpaint_bbox(&full_mask, w, h).unwrap();
+        assert!(prepare_lama_inputs(&rgba, &full_mask, w, h, bbox).is_err());
+
+        // 2. 全透明画像
+        let clear_rgba = vec![0u8; (w * h * 4) as usize];
+        let mut small_mask = vec![0u8; (w * h) as usize];
+        small_mask[0] = 255;
+        assert!(prepare_lama_inputs(&clear_rgba, &small_mask, w, h, bbox).is_err());
+
+        // 3. 1×1 全面選択
+        let one_rgba = [100u8, 120, 140, 255];
+        let one_mask = [255u8];
+        let one_bbox = compute_inpaint_bbox(&one_mask, 1, 1).unwrap();
+        assert!(prepare_lama_inputs(&one_rgba, &one_mask, 1, 1, one_bbox).is_err());
     }
 }

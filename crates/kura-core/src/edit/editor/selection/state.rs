@@ -103,6 +103,11 @@ impl SelectionState {
         self.change_seq
     }
 
+    #[cfg(test)]
+    pub(in crate::edit::editor) fn timeline_undo_len(&self) -> usize {
+        self.timeline_undo.len()
+    }
+
     /// 選択状態に変更が入ったことを記録する。
     pub(in crate::edit::editor) fn bump_change_seq(&mut self) {
         self.change_seq = self.change_seq.saturating_add(1);
@@ -266,7 +271,7 @@ pub(super) fn auto_clear_for_size_change(editor: &Editor, st: &mut State) {
 
 /// 現在の出力 0 の 1 枚画像としての等倍実寸の確定状態（M2：`Dim::AtMost` の未描画 `rev` を区別する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ImageSizeStatus {
+pub(in crate::edit::editor) enum ImageSizeStatus {
     /// 音声・フレーム列・出力欠損など 1 枚画像ではない。
     NotSingleImage,
     /// `Dim::Exact`、または `resolved_sizes` / 現行段 0 `st.view` で実寸が確定している。
@@ -275,7 +280,7 @@ pub(super) enum ImageSizeStatus {
     UnresolvedAtMost((u64, u64)),
 }
 
-pub(super) fn image_size_status(st: &State) -> ImageSizeStatus {
+pub(in crate::edit::editor) fn image_size_status(st: &State) -> ImageSizeStatus {
     let Some(shape) = st
         .plan
         .output_shapes()

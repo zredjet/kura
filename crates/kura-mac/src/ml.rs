@@ -23,6 +23,19 @@ fn map_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBackendEr
     }
 }
 
+#[cfg(target_os = "macos")]
+fn map_lama_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBackendError {
+    match e {
+        kura_engine::codec::platform::BackendError::Mismatch(m) => {
+            MlBackendError::ModelUnavailable {
+                corrupt: true,
+                message: m,
+            }
+        }
+        other => map_backend_err(other),
+    }
+}
+
 /// Apple Vision（`VNGenerateForegroundInstanceMaskRequest` / `VNGeneratePersonSegmentationRequest`）と
 /// Core ML LaMa512（`.cpuAndGPU` 固定）を駆動する [`MlBackend`] 実装。別プロセス働き手 `--kura-ml-worker` 内でのみ実行する。
 #[derive(Debug, Clone, Copy, Default)]
@@ -131,6 +144,13 @@ impl MlBackend for VisionMlBackend {
             else {
                 return Ok(None);
             };
+            let bundle_dir = model_dir.join(kura_core::ml_worker::inpaint::LAMA_BUNDLE_NAME);
+            if !bundle_dir.is_dir() {
+                return Err(MlBackendError::ModelUnavailable {
+                    corrupt: true,
+                    message: "LaMa512.mlmodelc が見つからないか破損しています".into(),
+                });
+            }
             let (image_chw, mask_chw) = kura_core::ml_worker::inpaint::prepare_lama_inputs(
                 rgba_straight,
                 mask_gray8,
@@ -140,7 +160,7 @@ impl MlBackend for VisionMlBackend {
             )
             .map_err(MlBackendError::Invalid)?;
             let rgb_chw = crate::bridge::ml_lama_run(model_dir, &image_chw, &mask_chw)
-                .map_err(map_backend_err)?;
+                .map_err(map_lama_backend_err)?;
             let rgba_patch = kura_core::ml_worker::inpaint::compose_lama_patch(
                 &rgb_chw, mask_gray8, width, height, bbox,
             )

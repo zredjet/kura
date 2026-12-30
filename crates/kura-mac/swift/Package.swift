@@ -18,5 +18,11 @@ let package = Package(
             // AVFoundation の非同期 API を同期の C 関数から待つため、Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "KuraMacTests",
+            dependencies: ["KuraMac"],
+            path: "Tests/KuraMacTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

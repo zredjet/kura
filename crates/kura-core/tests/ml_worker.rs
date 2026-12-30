@@ -758,10 +758,127 @@ fn subprocess_patch_rejects_bad_bbox_and_maps_model_unavailable() {
 
     // 3. 子の範囲外 bbox 応答は親検証で拒否
     let ok_mgr = install_fake_lama_bundle(&dir.path().join("ok-models"));
-    let p_bad_bbox = provider_with_args(&[WORKER_ARG, "--fault=bad-bbox"]).with_ml_models(ok_mgr);
+    let p_bad_bbox =
+        provider_with_args(&[WORKER_ARG, "--fault=bad-bbox"]).with_ml_models(Arc::clone(&ok_mgr));
     let err = p_bad_bbox
         .generate_patch(make_req(), &NoMonitor)
         .unwrap_err();
     assert!(matches!(err, MlWorkerError::Failed(_)), "{err:?}");
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+    // 4. 正しい bbox ヘッダに別寸法 (1×1) PNG を返す異常応答は実 PNG 寸法検証で拒否
+    let p_bad_dims =
+        provider_with_args(&[WORKER_ARG, "--fault=bad-png-dims"]).with_ml_models(ok_mgr);
+    let err = p_bad_dims
+        .generate_patch(make_req(), &NoMonitor)
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::Failed(ref m) if m.contains("実形状")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+}
+
+#[test]
+fn child_model_unavailable_emits_structured_corrupt_flag_and_lease_cancels() {
+    use kura_core::ml_worker::wire::{
+        MlOutputKind, REPLY_MAGIC, ReplyHead, ReplyStatus, RequestHead, WireErrorCode,
+    };
+    use kura_core::ml_worker::{MlBackend, MlBackendError, MlBackendMeta, RawMask, RawPatch};
+
+    struct UnavailableBackend {
+        corrupt: bool,
+    }
+
+    impl MlBackend for UnavailableBackend {
+        fn env_meta(&self) -> MlBackendMeta {
+            MlBackendMeta {
+                os_version: "test-os".into(),
+                compute_device: "test-dev".into(),
+            }
+        }
+        fn run(
+            &self,
+            _generator: MlGenerator,
+            _color_space: MlColorSpace,
+            _rgba: &[u8],
+            _width: u32,
+            _height: u32,
+        ) -> Result<Option<RawMask>, MlBackendError> {
+            Ok(None)
+        }
+        fn run_patch(
+            &self,
+            _generator: MlGenerator,
+            _color_space: MlColorSpace,
+            _rgba_straight: &[u8],
+            _mask_gray8: &[u8],
+            _width: u32,
+            _height: u32,
+            _model_dir: &std::path::Path,
+        ) -> Result<Option<RawPatch>, MlBackendError> {
+            Err(MlBackendError::ModelUnavailable {
+                corrupt: self.corrupt,
+                message: "モデル読込失敗（構造化テスト）".into(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_path = dir.path().join("in.raw");
+    let mask_path = dir.path().join("mask.raw");
+    let out_path = dir.path().join("out.png");
+    let model_dir = dir.path().join("model");
+    std::fs::create_dir_all(model_dir.join("LaMa512.mlmodelc")).unwrap();
+    std::fs::write(&in_path, vec![128u8; 4 * 4 * 4]).unwrap();
+    std::fs::write(&mask_path, vec![255u8; 4 * 4]).unwrap();
+
+    let stamp = kura_core::ml_worker::build_stamp();
+    for corrupt in [false, true] {
+        let req = RequestHead {
+            protocol: kura_core::ml_worker::wire::PROTOCOL_VERSION,
+            stamp: stamp.clone(),
+            generator: MlGenerator::Lama.as_str().into(),
+            params: serde_json::json!({}),
+            width: 4,
+            height: 4,
+            color_space: MlColorSpace::Srgb,
+            input_path: in_path.to_string_lossy().into_owned(),
+            output_path: out_path.to_string_lossy().into_owned(),
+            deadline_ms: 30_000,
+            output_kind: MlOutputKind::PatchRgba8,
+            model_dir: Some(model_dir.to_string_lossy().into_owned()),
+            mask_path: Some(mask_path.to_string_lossy().into_owned()),
+            embedding_dir: None,
+        };
+        let mut reply_buf = Vec::new();
+        let meter = kura_core::ml_worker::AllocMeter::new();
+        kura_core::ml_worker::child::serve_request(
+            &UnavailableBackend { corrupt },
+            &stamp,
+            Ok(req),
+            Some(&meter),
+            true,
+            &mut reply_buf,
+        )
+        .unwrap();
+        assert_eq!(&reply_buf[..8], &REPLY_MAGIC);
+        let len = u32::from_le_bytes(reply_buf[8..12].try_into().unwrap()) as usize;
+        let reply: ReplyHead = serde_json::from_slice(&reply_buf[12..12 + len]).unwrap();
+        assert_eq!(reply.status, ReplyStatus::Error);
+        assert_eq!(reply.error_code, Some(WireErrorCode::ModelUnavailable));
+        assert_eq!(reply.model_corrupt, Some(corrupt));
+        assert!(!out_path.exists());
+    }
+
+    // 初回 SHA-256 検証中のキャンセル応答
+    let mgr = install_fake_lama_bundle(&dir.path().join("cancel-models"));
+    let pre_canceled = FlagMonitor {
+        canceled: Arc::new(AtomicBool::new(true)),
+    };
+    let err = match mgr.acquire_inference_lease_cancellable(MlModelId::Lama, Some(&pre_canceled)) {
+        Ok(_) => panic!("expected ModelError::Canceled"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, ModelError::Canceled), "{err:?}");
 }

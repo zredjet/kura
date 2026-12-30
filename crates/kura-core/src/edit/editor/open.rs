@@ -307,7 +307,7 @@ fn open_inner(
         mask_latest: Latest::new(),
         layer_thumb_latest: Latest::new(),
         psd_export_cancel: Mutex::new(None),
-        ml_cancel: Mutex::new(None),
+        ml_cancel: Mutex::new(super::ml::MlCancelSlot::default()),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),

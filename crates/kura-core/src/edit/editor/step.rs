@@ -698,6 +698,7 @@ impl Editor {
                 let icc_slice = icc.map(Vec::as_slice);
                 let wcs = st.session.current().working_color_space();
                 let limits = self.runtime.preview(|e| e.limits().clone());
+                let resolved_output_size = st.resolved_size(st.session.rev());
                 let info = ImageViewInfo {
                     rev,
                     level: vr.level(),
@@ -722,6 +723,7 @@ impl Editor {
                             remembered_generators: &st.ml_remembered_generators,
                             remembered_hash_generators: &st.ml_remembered_hash_generators,
                             meta_cache: &mut st.ml_meta_cache,
+                            resolved_output_size,
                         }),
                     ),
                     space_reset: st.plan.has_space_reset(st.output),

@@ -304,6 +304,7 @@ export const editorImage = {
     inpaintTitle: '選択範囲を周囲の絵柄になじませて非破壊レイヤーで修復',
     inpaintDisabledNoSelection: '先に修復したい範囲を選択してください',
     inpaintDisabledMultiFrame: '複数コマの画像では内容に応じて修復できません',
+    inpaintDisabledRecipeMode: 'レシピ見本モードでは内容に応じた修復を実行できません',
     running: {
       selectForeground: '被写体を検出しています…',
       selectPerson: '人物を検出しています…',
@@ -319,6 +320,9 @@ export const editorImage = {
     emptyPerson: '人物が見つかりませんでした',
     emptyInpaint: '修復できる選択範囲がありません',
     failed: (reason: string) => `自動検出できませんでした：${reason}`,
+    inpaintFailed: (reason: string) => `修復できませんでした：${reason}`,
+    regeneratePatchFailed: (reason: string) => `修復を作り直せませんでした：${reason}`,
+    patchLocked: 'ロックされた修復レイヤーは作り直せません',
     originForeground: '被写体マスク',
     originPerson: '人物マスク',
     originLama: 'AI 修復',

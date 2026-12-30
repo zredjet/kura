@@ -40,10 +40,10 @@ pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 pub const SELF_GRACE: Duration = Duration::from_secs(2);
 
 /// 確保上限超過時のエラー文言。
-pub const MEMORY_LIMIT: &str = "ML マスク生成でメモリの上限を超えました";
+pub const MEMORY_LIMIT: &str = "AI 処理でメモリの上限を超えました";
 
 /// タイムアウト超過時のエラー文言。
-pub const TIME_LIMIT: &str = "ML マスク生成に時間がかかりすぎます";
+pub const TIME_LIMIT: &str = "AI 処理に時間がかかりすぎます";
 
 /// 子が自発終了するときの終了コード（EX_TEMPFAIL）。
 const SELF_DEADLINE_EXIT: i32 = 75;
@@ -166,6 +166,9 @@ pub enum MlBackendError {
     /// 未対応環境・未対応生成器。
     #[error("{0}")]
     Unsupported(String),
+    /// 必要な Core ML モデルが未導入・欠損または破損している。
+    #[error("{message}")]
+    ModelUnavailable { corrupt: bool, message: String },
     /// 不正な入力。
     #[error("{0}")]
     Invalid(String),

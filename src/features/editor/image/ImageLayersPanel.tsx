@@ -581,18 +581,21 @@ function LayerBlendBar({
     doc,
     selectedLayer,
   });
-  const inpaintDisabled = !open || mlBusy || compareHold || multiFrame || !hasActiveSelection;
+  const inpaintDisabled =
+    !open || mlBusy || compareHold || multiFrame || isRecipeMode || !hasActiveSelection;
   const inpaintTitle = !open
     ? t.ml.disabledReasons.notOpen
     : mlBusy
       ? t.ml.disabledReasons.busy
       : compareHold
         ? t.ml.disabledReasons.compare
-        : multiFrame
-          ? t.ml.inpaintDisabledMultiFrame
-          : !hasActiveSelection
-            ? t.ml.inpaintDisabledNoSelection
-            : t.ml.inpaintTitle;
+        : isRecipeMode
+          ? t.ml.inpaintDisabledRecipeMode
+          : multiFrame
+            ? t.ml.inpaintDisabledMultiFrame
+            : !hasActiveSelection
+              ? t.ml.inpaintDisabledNoSelection
+              : t.ml.inpaintTitle;
 
   return (
     <div className={styles.layerBlendBar}>
@@ -1001,6 +1004,7 @@ const LayerRow = memo(function LayerRow({
   floatingTab,
   mlBusy,
   compareHold,
+  isRecipeMode,
   onSelect,
   onStartRename,
   onCommitRename,
@@ -1019,6 +1023,7 @@ const LayerRow = memo(function LayerRow({
   floatingTab: FloatingEditorTab | null;
   mlBusy: boolean;
   compareHold: boolean;
+  isRecipeMode: boolean;
   onSelect: (id: number, e: ReactMouseEvent<HTMLButtonElement>) => void;
   onStartRename: (id: number) => void;
   onCommitRename: (id: number, nextName: string) => void;
@@ -1032,14 +1037,16 @@ const LayerRow = memo(function LayerRow({
   const metaLine = layerMetaSummary(layer, doc);
   const patchOriginLabel = mlPatchOriginLabel(layer.mlPatchGenerator);
   const patchStale = Boolean(patchOriginLabel && layer.mlPatchStale);
-  const patchRegenDisabled = effectiveLocked || mlBusy || compareHold;
+  const patchRegenDisabled = effectiveLocked || mlBusy || compareHold || isRecipeMode;
   const patchRegenReason = effectiveLocked
-    ? t.ml.disabledReasons.locked
+    ? t.ml.patchLocked
     : mlBusy
       ? t.ml.disabledReasons.busy
       : compareHold
         ? t.ml.disabledReasons.compare
-        : undefined;
+        : isRecipeMode
+          ? t.ml.inpaintDisabledRecipeMode
+          : undefined;
   const canOpenEdit =
     layer.opNode !== null || layer.hasMask || layer.kind === 'text' || layer.kind === 'shape';
   const defaultEditTab: FloatingEditorTab =
@@ -1686,6 +1693,7 @@ export function ImageLayersPanel() {
                 floatingTab={floatingTab}
                 mlBusy={mlBusy}
                 compareHold={compareHold}
+                isRecipeMode={isRecipeMode}
                 onSelect={onSelectRow}
                 onStartRename={onStartRename}
                 onCommitRename={onCommitRename}

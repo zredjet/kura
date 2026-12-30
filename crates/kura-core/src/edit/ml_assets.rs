@@ -221,10 +221,12 @@ impl MlAssetFormat {
     }
 }
 
-/// 登録時に 1 回だけ PNG バイト列を完全復号し、期待画素形式（`Gray8` / `Rgba8`）と整合することを検証する。
+/// 登録時に 1 回だけ PNG バイト列を完全復号し、期待画素形式（`Gray8` / `Rgba8`）および
+/// 指定時は期待寸法 `(w, h)` と整合することを検証する。
 fn validate_png_bytes_for_registration(
     png_bytes: &[u8],
     expected_format: MlAssetFormat,
+    expected_dims: Option<(u32, u32)>,
 ) -> Result<()> {
     let (value, _) = kura_engine::codec::CodecSet::pinned()
         .decode(
@@ -236,14 +238,25 @@ fn validate_png_bytes_for_registration(
         )
         .map_err(|e| CoreError::Invalid(format!("不正な ML 固定素材 PNG は登録できません: {e}")))?;
     match value {
-        kura_engine::Value::Image(img) if img.px.format() == expected_format.pixel_format() => {
+        kura_engine::Value::Image(img) => {
+            if img.px.format() != expected_format.pixel_format() {
+                return Err(CoreError::Invalid(format!(
+                    "ML 固定素材 PNG の画素形式が一致しません（期待 {:?}、実測 {:?}）",
+                    expected_format.pixel_format(),
+                    img.px.format()
+                )));
+            }
+            if let Some((ew, eh)) = expected_dims
+                && (img.px.width() != ew || img.px.height() != eh)
+            {
+                return Err(CoreError::Invalid(format!(
+                    "ML 固定素材 PNG の寸法が一致しません（期待 {ew}×{eh}、実測 {}×{}）",
+                    img.px.width(),
+                    img.px.height()
+                )));
+            }
             Ok(())
         }
-        kura_engine::Value::Image(img) => Err(CoreError::Invalid(format!(
-            "ML 固定素材 PNG の画素形式が一致しません（期待 {:?}、実測 {:?}）",
-            expected_format.pixel_format(),
-            img.px.format()
-        ))),
         _ => Err(CoreError::Invalid(
             "ML 固定素材 PNG が画像として復号できません".into(),
         )),
@@ -515,14 +528,24 @@ pub fn register_png(
     png_bytes: &[u8],
     meta: &NewMlAsset<'_>,
 ) -> Result<MlAssetHit> {
+    register_png_with_dims(library, png_bytes, meta, None)
+}
+
+/// [`register_png`] に加えて期待寸法 `(w, h)` を登録前検証する（M32b-2 修復パッチ用）。
+pub fn register_png_with_dims(
+    library: &Library,
+    png_bytes: &[u8],
+    meta: &NewMlAsset<'_>,
+    expected_dims: Option<(u32, u32)>,
+) -> Result<MlAssetHit> {
     if png_bytes.is_empty() {
         return Err(CoreError::Invalid(
             "空の ML マスク PNG は登録できません".into(),
         ));
     }
     let expected_format = MlAssetFormat::for_generator(meta.generator);
-    // 登録時に 1 回だけ完全 PNG 復号＋画素形式検証を行い、不正な素材を台帳へ入れない
-    validate_png_bytes_for_registration(png_bytes, expected_format)?;
+    // 登録時に 1 回だけ完全 PNG 復号＋画素形式・寸法検証を行い、不正な素材を台帳へ入れない
+    validate_png_bytes_for_registration(png_bytes, expected_format, expected_dims)?;
 
     let size_i64 = i64::try_from(png_bytes.len())
         .map_err(|_| CoreError::Invalid("ML マスク PNG の大きさが上限を超えています".into()))?;

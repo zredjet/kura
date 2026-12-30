@@ -64,7 +64,7 @@
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--folder-teal) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--folder-teal) 40%, transparent);
-  color: var(--folder-teal);
+  color: var(--text-primary);
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
 }
@@ -115,7 +115,7 @@
 }
 
 .regenBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 .regenBtn:disabled {
@@ -378,8 +378,13 @@
   justify-content: center;
   gap: var(--space-1);
   white-space: nowrap;
+}
+
+.removeBgQuickBtn > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .removeBgQuickBtn:hover:not(:disabled) {

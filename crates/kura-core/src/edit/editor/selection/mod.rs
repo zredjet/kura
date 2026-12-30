@@ -40,8 +40,8 @@ pub(super) use mask_view::{
     ensure_downstream_identity_including,
 };
 pub(super) use state::{
-    PUBLISHED_MASK_LRU, PUBLISHED_MASK_MAX_BYTES, PublishedMask, PublishedSelection,
-    SelectionState, require_single_image,
+    ImageSizeStatus, PUBLISHED_MASK_LRU, PUBLISHED_MASK_MAX_BYTES, PublishedMask,
+    PublishedSelection, SelectionState, image_size_status, require_single_image,
 };
 pub(super) use timeline::{
     on_direct_doc_redo, on_direct_doc_undo, record_doc_commit, sync_after_step, unified_redo,

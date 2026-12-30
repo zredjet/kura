@@ -435,6 +435,10 @@ export async function runMlInpaint(): Promise<boolean> {
   const es = useEditorStore.getState();
   const s = useImageStore.getState();
   if (s.mlBusy !== null || es.mlBusy) return false;
+  if (es.recipe !== null) {
+    showStageToast(t.ml.inpaintDisabledRecipeMode, 'info');
+    return false;
+  }
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.ml.inpaintDisabledMultiFrame);
     return false;
@@ -453,7 +457,7 @@ export async function runMlInpaint(): Promise<boolean> {
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
         const vp = img.controller.viewport();
-        const res = await mlInpaintEdit(session, vp);
+        const res = await mlInpaintEdit(session, vp, seq);
         if (live() !== img || img.mlSeq !== seq) return false;
         if (res.type === 'applied') {
           useImageStore.setState({ rightTab: 'layers' });
@@ -477,7 +481,10 @@ export async function runMlInpaint(): Promise<boolean> {
       if (isIpcError(error, 'ModelUnavailable')) {
         showMlProblemToast(error.code, error.message);
       } else {
-        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+        showStageToast(
+          t.ml.inpaintFailed(isIpcError(error) ? error.message : String(error)),
+          'warn',
+        );
       }
     }
     return false;
@@ -494,6 +501,10 @@ export async function runMlRegeneratePatch(layerId: number): Promise<boolean> {
   const es = useEditorStore.getState();
   const s = useImageStore.getState();
   if (s.mlBusy !== null || es.mlBusy) return false;
+  if (es.recipe !== null) {
+    showStageToast(t.ml.inpaintDisabledRecipeMode, 'info');
+    return false;
+  }
   if (isMultiFrameImage(s.view, es.source)) {
     notify(t.ml.inpaintDisabledMultiFrame);
     return false;
@@ -502,7 +513,7 @@ export async function runMlRegeneratePatch(layerId: number): Promise<boolean> {
   const layer = findLayer(layers, layerId);
   if (!layer || layer.mlPatchGenerator !== 'coreml.lama/1') return false;
   if (layer.locked || (layers && isEffectivelyLocked(layers, layer))) {
-    showStageToast(t.ml.disabledReasons.locked, 'warn');
+    showStageToast(t.ml.patchLocked, 'warn');
     return false;
   }
   if (!prepareForMlOperation(img)) return false;
@@ -515,7 +526,7 @@ export async function runMlRegeneratePatch(layerId: number): Promise<boolean> {
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
         const vp = img.controller.viewport();
-        const res = await mlRegeneratePatchEdit(session, layerId, vp);
+        const res = await mlRegeneratePatchEdit(session, layerId, vp, seq);
         if (live() !== img || img.mlSeq !== seq) return false;
         if (res.type === 'applied') {
           img.ctx.applyExternalResult(res.result, vp);
@@ -538,7 +549,10 @@ export async function runMlRegeneratePatch(layerId: number): Promise<boolean> {
       if (isIpcError(error, 'ModelUnavailable')) {
         showMlProblemToast(error.code, error.message);
       } else {
-        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+        showStageToast(
+          t.ml.regeneratePatchFailed(isIpcError(error) ? error.message : String(error)),
+          'warn',
+        );
       }
     }
     return false;
@@ -557,7 +571,11 @@ export function cancelMlOperation(): boolean {
   }
   if (!busy.canceling) {
     useImageStore.setState({ mlBusy: { ...busy, canceling: true } });
-    void cancelMlEdit(busy.session).catch(() => undefined);
+    if (busy.kind === 'inpaint' || busy.kind === 'regeneratePatch') {
+      void cancelMlEdit(busy.session, busy.seq).catch(() => undefined);
+    } else {
+      void cancelMlEdit(busy.session).catch(() => undefined);
+    }
   }
   return true;
 }

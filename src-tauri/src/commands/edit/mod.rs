@@ -564,12 +564,13 @@ pub async fn edit_ml_inpaint(
     state: State<'_, AppState>,
     session: String,
     viewport: EditImageViewportDto,
+    op_id: Option<u64>,
 ) -> Result<EditMlStepOutcomeDto, AppError> {
     let lib = state.session()?;
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let vp = Viewport::Image(viewport.into());
-        Ok(editor::ml_inpaint(&env, &session, &vp)?.into())
+        Ok(editor::ml_inpaint_with_op(&env, &session, &vp, op_id)?.into())
     })
     .await
 }
@@ -582,20 +583,25 @@ pub async fn edit_ml_regenerate_patch(
     session: String,
     layer: u32,
     viewport: EditImageViewportDto,
+    op_id: Option<u64>,
 ) -> Result<EditMlStepOutcomeDto, AppError> {
     let lib = state.session()?;
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let vp = Viewport::Image(viewport.into());
-        Ok(editor::ml_regenerate_patch(&env, &session, NodeId(layer), &vp)?.into())
+        Ok(editor::ml_regenerate_patch_with_op(&env, &session, NodeId(layer), &vp, op_id)?.into())
     })
     .await
 }
 
-/// 実行中の ML 働き手推論を中止する（M26 段 3）。
+/// 実行中の ML 働き手推論を中止する（M26 段 3）。`op_id` 指定時は一致操作のみ中止する。
 #[tauri::command]
 #[specta::specta]
-pub async fn edit_cancel_ml(state: State<'_, AppState>, session: String) -> Result<bool, AppError> {
+pub async fn edit_cancel_ml(
+    state: State<'_, AppState>,
+    session: String,
+    op_id: Option<u64>,
+) -> Result<bool, AppError> {
     let Some(lib) = state.current() else {
         return Ok(false);
     };
@@ -603,7 +609,7 @@ pub async fn edit_cancel_ml(state: State<'_, AppState>, session: String) -> Resu
         let Ok(env) = EditorEnv::of(&lib) else {
             return Ok(false);
         };
-        Ok(editor::cancel_ml(&env, &session))
+        Ok(editor::cancel_ml_op(&env, &session, op_id))
     })
     .await
 }

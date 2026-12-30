@@ -598,7 +598,10 @@ pub(in crate::edit::editor) fn is_enclosing_isolated_group_blank(
 
 /// 恒等な分離グループ（`body_offset == (0, 0)`・枝変形なし）の `g0`（`image.blank`）直下に置かれた
 /// 文字・図形・調整レイヤー等について、親グループ越しに元の下地キャンバス `prev` ポートを解決する（M27-2）。
-fn resolve_effective_ml_prev(parsed: &ParsedTree, layer: &ParsedLayer) -> PortRef {
+pub(in crate::edit::editor) fn resolve_effective_ml_prev(
+    parsed: &ParsedTree,
+    layer: &ParsedLayer,
+) -> PortRef {
     let mut cur = layer;
     let mut hops = 0usize;
     while hops <= parsed.layers.len() {
@@ -655,6 +658,44 @@ pub(in crate::edit::editor) fn layer_ml_input_spec(
     }
 }
 
+/// 修復パッチレイヤー（`coreml.lama/1`）のベースポート解決エラー（M32b-2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::edit::editor) enum PatchBaseError {
+    /// クリッピング鎖・単独ノード・選択変形など非対応構成。
+    UnsupportedStructure,
+    /// 移動・変形された分離グループ内の透明下地 `g0` を参照している。
+    BlankEnclosingGroup,
+    /// ベース寸法を解決できない（`Dim::AtMost` 未描画など）。
+    UnresolvedDims,
+}
+
+/// 修復パッチレイヤーのベースポート・配置オフセット・ベース寸法を解決する共通ヘルパー（M32b-2）。
+/// `tree.rs` の鮮度判定と `ml_regenerate_patch` の双方で同一規則を共有する。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::edit::editor) fn resolve_patch_base_spec(
+    g: &Graph,
+    parsed: &ParsedTree,
+    plan: &Plan,
+    shapes: &BTreeMap<InputId, Shape>,
+    inputs: &BTreeMap<InputId, FingerprintedInput>,
+    limits: &Limits,
+    layer: &ParsedLayer,
+    fallback_dims: Option<(u64, u64)>,
+) -> Result<(PortRef, IPoint, (u64, u64)), PatchBaseError> {
+    if layer.selection_transform || layer.clipped || layer.clipped_base || layer.standalone {
+        return Err(PatchBaseError::UnsupportedStructure);
+    }
+    let effective_prev = resolve_effective_ml_prev(parsed, layer);
+    if is_enclosing_isolated_group_blank(parsed, layer.id, effective_prev) {
+        return Err(PatchBaseError::BlankEnclosingGroup);
+    }
+    let dims = resolve_port_image_dims_and_fmt(g, plan, shapes, inputs, limits, effective_prev)
+        .map(|(w, h, _)| (w, h))
+        .or(fallback_dims)
+        .ok_or(PatchBaseError::UnresolvedDims)?;
+    Ok((effective_prev, layer.offset, dims))
+}
+
 /// `build_layer_tree` の O(1) ML 由来・鮮度キャッシュの鍵（M26 段 3）。
 pub(in crate::edit::editor) type MlMetaCacheKey = (NodeId, Digest, [u8; 32], Option<String>);
 
@@ -668,6 +709,8 @@ pub(in crate::edit::editor) struct MlLayerMetaCtx<'a> {
     pub(in crate::edit::editor) remembered_generators: &'a BTreeMap<NodeId, String>,
     pub(in crate::edit::editor) remembered_hash_generators: &'a BTreeMap<Digest, String>,
     pub(in crate::edit::editor) meta_cache: &'a mut MlMetaCache,
+    /// `Dim::AtMost`（`image.trim_alpha` 等）出力の確定済み等倍寸法。
+    pub(in crate::edit::editor) resolved_output_size: Option<(u64, u64)>,
 }
 
 /// 公開用の [`LayerTree`] を `Plan`・入力形・読み込み済み入力・`Limits`・`Snapshot` から組む（画像ビュー情報に載せる用）。
@@ -810,12 +853,20 @@ pub(in crate::edit::editor) fn build_layer_tree(
             let (ml_patch_generator, ml_patch_stale) =
                 match (patch_origin, &fingerprints, &mut ml_ctx) {
                     (Some(origin), Some(fps), Some(ctx)) => {
-                        if let Some((pw, ph, _)) = resolve_port_image_dims_and_fmt(
-                            &g, plan, shapes, inputs, limits, l.prev,
-                        ) && let Some(base_fp) = fps.port(l.prev)
+                        let resolved_spec = resolve_patch_base_spec(
+                            &g,
+                            &parsed,
+                            plan,
+                            shapes,
+                            inputs,
+                            limits,
+                            l,
+                            ctx.resolved_output_size,
+                        );
+                        if let Ok((base_port, patch_offset, (pw, ph))) = resolved_spec
+                            && let Some(base_fp) = fps.port(base_port)
                         {
-                            let input_key =
-                                compute_ml_input_key(base_fp, IPoint { x: 0, y: 0 }, (pw, ph));
+                            let input_key = compute_ml_input_key(base_fp, patch_offset, (pw, ph));
                             let lama_tag = Some("coreml.lama/1".to_string());
                             let cache_key = (l.id, origin.hash, input_key, lama_tag);
                             if let Some(cached) = ctx.meta_cache.get(&cache_key) {

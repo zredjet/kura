@@ -84,6 +84,7 @@ enum FaultMode {
     WrongStamp,
     AllocBomb,
     BadBbox,
+    BadPngDims,
 }
 
 /// 決定的合成マスクを返す OS 非依存テスト用バックエンド。
@@ -123,7 +124,11 @@ impl MlBackend for SyntheticMlBackend {
                     .map_err(|e| MlBackendError::Failed(format!("確保失敗: {e}")))?;
                 return Ok(None);
             }
-            FaultMode::None | FaultMode::Corrupt | FaultMode::WrongStamp | FaultMode::BadBbox => {}
+            FaultMode::None
+            | FaultMode::Corrupt
+            | FaultMode::WrongStamp
+            | FaultMode::BadBbox
+            | FaultMode::BadPngDims => {}
         }
 
         // 入力の赤チャンネルが 128 以上の画素を被写体として決定的マスクを生成する。
@@ -231,7 +236,10 @@ impl MlBackend for SyntheticMlBackend {
                     rgba_straight: vec![255u8; 4 * 4 * 4],
                 }));
             }
-            FaultMode::None | FaultMode::Corrupt | FaultMode::WrongStamp => {}
+            FaultMode::None
+            | FaultMode::Corrupt
+            | FaultMode::WrongStamp
+            | FaultMode::BadPngDims => {}
         }
 
         let Some(bbox) = inpaint::compute_inpaint_bbox(mask_gray8, width, height) else {
@@ -301,8 +309,65 @@ fn main() -> ExitCode {
         Some("--fault=wrong-stamp") => FaultMode::WrongStamp,
         Some("--fault=alloc-bomb") => FaultMode::AllocBomb,
         Some("--fault=bad-bbox") => FaultMode::BadBbox,
+        Some("--fault=bad-png-dims") => FaultMode::BadPngDims,
         Some(_) => return ExitCode::from(64),
     };
+    if fault == FaultMode::BadPngDims {
+        let mut stdin = std::io::stdin().lock();
+        let req = match ml_worker::wire::read_request(&mut stdin, &ml_worker::build_stamp()) {
+            Ok(r) => r,
+            Err(_) => return ExitCode::from(65),
+        };
+        let px = match kura_engine::value::Raster::from_rows(
+            1,
+            1,
+            kura_engine::value::PixelFormat::Rgba8,
+            None,
+            &[10u8, 20, 30, 255],
+        ) {
+            Ok(r) => r,
+            Err(_) => return ExitCode::from(66),
+        };
+        let val = kura_engine::Value::Image(std::sync::Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        let png = match kura_engine::codec::CodecSet::pinned().encode_bytes(
+            &val,
+            "png",
+            &serde_json::json!({}),
+            &kura_engine::monitor::NoMonitor,
+        ) {
+            Ok((b, _)) => b,
+            Err(_) => return ExitCode::from(67),
+        };
+        if std::fs::write(&req.output_path, &png).is_err() {
+            return ExitCode::from(68);
+        }
+        let bw = req.width.clamp(1, 8);
+        let bh = req.height.clamp(1, 8);
+        let reply = ml_worker::wire::ReplyHead {
+            stamp: ml_worker::build_stamp(),
+            status: ml_worker::wire::ReplyStatus::Ok,
+            width: bw,
+            height: bh,
+            non_zero_pixels: 1,
+            os_version: "test-os 1.0".into(),
+            compute_device: "synthetic-lama".into(),
+            elapsed_ms: 1,
+            output_kind: ml_worker::wire::MlOutputKind::PatchRgba8,
+            bbox: Some([0, 0, bw, bh]),
+            model_corrupt: None,
+            error_code: None,
+            message: None,
+        };
+        let mut stdout = std::io::stdout().lock();
+        if ml_worker::wire::write_reply(&mut stdout, &reply).is_err() {
+            return ExitCode::from(69);
+        }
+        let _ = stdout.flush();
+        return ExitCode::SUCCESS;
+    }
     if fault == FaultMode::Corrupt {
         // 要求を受け取るふりをして壊れたバイト列を標準出力へ書いて終了する
         let _ = std::io::stdout().write_all(b"KURAMLW<\x05\x00\x00\x00{bad!");

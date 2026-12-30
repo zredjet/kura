@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use kura_engine::Monitor;
+use kura_engine::codec::CodecSet;
+use kura_engine::doc::DecodeOptions;
+use kura_engine::value::PixelFormat;
+use kura_engine::{Limits, Monitor, Shape};
 
 use super::inpaint::validate_patch_bbox;
 use super::wire::{
@@ -34,8 +37,11 @@ use crate::tools::{self, Budget, RunError, RunOutcome, Stopped};
 /// 呼び出しごとの一時ディレクトリ連番。
 static WORK_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// 出力 PNG ファイルの絶対上限（64MP 1ch 無圧縮相当 + ヘッダ余裕 128 MiB）。
-const MAX_OUTPUT_PNG_BYTES: u64 = 128 << 20;
+/// マスク出力 PNG ファイルの絶対上限（64MP 1ch 無圧縮相当 + ヘッダ余裕 128 MiB）。
+const MAX_MASK_OUTPUT_PNG_BYTES: u64 = 128 << 20;
+
+/// 修復パッチ出力 PNG ファイルの絶対上限（64MP Rgba8 無圧縮相当 256 MiB + ヘッダ余裕 = 320 MiB）。
+const MAX_PATCH_OUTPUT_PNG_BYTES: u64 = 320 << 20;
 
 /// 同時実行 1 本上限を守る RAII ガード。
 struct BusyGuard {
@@ -256,7 +262,7 @@ fn map_wire_error(reply: ReplyHead, model_id: Option<MlModelId>) -> MlWorkerErro
         Some(WireErrorCode::Unsupported) => MlWorkerError::Unsupported(msg),
         Some(WireErrorCode::ModelUnavailable) => MlWorkerError::ModelUnavailable {
             model_id: model_id.map(|m| m.id().to_string()).unwrap_or_default(),
-            corrupt: msg.contains("破損"),
+            corrupt: reply.model_corrupt.unwrap_or(false),
             message: msg,
         },
         Some(WireErrorCode::Invalid) => MlWorkerError::Invalid(msg),
@@ -274,13 +280,16 @@ fn map_model_lease_error(model_id: MlModelId, err: ModelError) -> MlWorkerError 
             corrupt: false,
             message,
         },
-        ModelError::Corrupt(message) | ModelError::DigestMismatch { file: message, .. } => {
-            MlWorkerError::ModelUnavailable {
-                model_id: model_id.id().to_string(),
-                corrupt: true,
-                message,
-            }
-        }
+        ModelError::Corrupt(message) => MlWorkerError::ModelUnavailable {
+            model_id: model_id.id().to_string(),
+            corrupt: true,
+            message,
+        },
+        ref d @ ModelError::DigestMismatch { .. } => MlWorkerError::ModelUnavailable {
+            model_id: model_id.id().to_string(),
+            corrupt: true,
+            message: d.to_string(),
+        },
         ModelError::Busy(m) => MlWorkerError::Busy(m),
         ModelError::Canceled => MlWorkerError::Canceled,
         ModelError::Unsupported(m) => MlWorkerError::Unsupported(m),
@@ -302,7 +311,11 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), MlWorkerError> {
     Ok(())
 }
 
-fn read_validated_output_png(output_path: &Path, label: &str) -> Result<Vec<u8>, MlWorkerError> {
+fn read_validated_output_png(
+    output_path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, MlWorkerError> {
     let meta = fs::symlink_metadata(output_path)
         .map_err(|e| MlWorkerError::Failed(format!("出力{label}ファイルが見つかりません: {e}")))?;
     if !meta.file_type().is_file() {
@@ -310,7 +323,7 @@ fn read_validated_output_png(output_path: &Path, label: &str) -> Result<Vec<u8>,
             "出力{label}ファイルが通常ファイルではありません"
         )));
     }
-    if meta.len() == 0 || meta.len() > MAX_OUTPUT_PNG_BYTES {
+    if meta.len() == 0 || meta.len() > max_bytes {
         return Err(MlWorkerError::Failed(format!(
             "出力{label} PNG の大きさ（{} バイト）が範囲外です",
             meta.len()
@@ -324,22 +337,59 @@ fn read_validated_output_png(output_path: &Path, label: &str) -> Result<Vec<u8>,
             "開いた出力{label}ファイルが通常ファイルではありません"
         )));
     }
-    if fmeta.len() == 0 || fmeta.len() > MAX_OUTPUT_PNG_BYTES {
+    if fmeta.len() == 0 || fmeta.len() > max_bytes {
         return Err(MlWorkerError::Failed(format!(
             "開いた出力{label} PNG の大きさ（{} バイト）が範囲外です",
             fmeta.len()
         )));
     }
     let mut png_bytes = Vec::new();
-    f.take(MAX_OUTPUT_PNG_BYTES.saturating_add(1))
+    f.take(max_bytes.saturating_add(1))
         .read_to_end(&mut png_bytes)?;
-    if png_bytes.is_empty() || (png_bytes.len() as u64) > MAX_OUTPUT_PNG_BYTES {
+    if png_bytes.is_empty() || (png_bytes.len() as u64) > max_bytes {
         return Err(MlWorkerError::Failed(format!(
             "出力{label} PNG の大きさ（{} バイト）が範囲外です",
             png_bytes.len()
         )));
     }
     Ok(png_bytes)
+}
+
+/// 出力 PNG バイト列の実ヘッダ形状（寸法・画素形式）と `non_zero_pixels` 範囲をヘッダ宣言値へ厳密照合する。
+fn verify_output_png_shape(
+    png_bytes: &[u8],
+    expected_w: u32,
+    expected_h: u32,
+    expected_format: PixelFormat,
+    non_zero_pixels: u64,
+    label: &str,
+) -> Result<(), MlWorkerError> {
+    let total_pixels = u64::from(expected_w).saturating_mul(u64::from(expected_h));
+    if non_zero_pixels == 0 || non_zero_pixels > total_pixels {
+        return Err(MlWorkerError::Failed(format!(
+            "出力{label}の非ゼロ画素数 {non_zero_pixels} が範囲（1..={total_pixels}）外です"
+        )));
+    }
+    let (shape, _) = CodecSet::pinned()
+        .shape(
+            &mut std::io::Cursor::new(png_bytes),
+            "png",
+            &DecodeOptions::default(),
+            &Limits::default(),
+        )
+        .map_err(|e| MlWorkerError::Failed(format!("出力{label} PNG のヘッダを読めません: {e}")))?;
+    match shape {
+        Shape::Image { w, h, fmt }
+            if w.exact() == Some(u64::from(expected_w))
+                && h.exact() == Some(u64::from(expected_h))
+                && fmt == expected_format =>
+        {
+            Ok(())
+        }
+        other => Err(MlWorkerError::Failed(format!(
+            "出力{label} PNG の実形状（{other:?}）が期待（{expected_w}×{expected_h} {expected_format:?}）と一致しません"
+        ))),
+    }
 }
 
 fn validate_dims(width: u32, height: u32) -> Result<u64, MlWorkerError> {
@@ -461,7 +511,16 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                 if reply.non_zero_pixels == 0 {
                     return Ok(MlMaskOutcome::Empty);
                 }
-                let png_bytes = read_validated_output_png(&output_path, "マスク")?;
+                let png_bytes =
+                    read_validated_output_png(&output_path, MAX_MASK_OUTPUT_PNG_BYTES, "マスク")?;
+                verify_output_png_shape(
+                    &png_bytes,
+                    reply.width,
+                    reply.height,
+                    PixelFormat::Gray8,
+                    reply.non_zero_pixels,
+                    "マスク",
+                )?;
                 Ok(MlMaskOutcome::Generated(MlGeneratedMask {
                     png_bytes,
                     width: reply.width,
@@ -521,16 +580,20 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             ));
         };
 
-        // 推論中はモデル削除／置換を排他するため、子プロセス完了までリースを保持し続ける
-        let model_lease = ml_models
-            .acquire_inference_lease(MlModelId::Lama)
-            .map_err(|e| map_model_lease_error(MlModelId::Lama, e))?;
-
+        // 同時実行 1 本上限（重複要求はリース検証より先に Busy で即拒否）
         let Some(_busy_guard) = BusyGuard::try_acquire(&self.busy) else {
             return Err(MlWorkerError::Busy(
                 "ほかの ML 処理が実行中です。完了するか中止してからやり直してください".into(),
             ));
         };
+
+        // 推論中はモデル削除／置換を排他するため、子プロセス完了までリースを保持し続ける（初回 SHA-256 検証中も中止即応）
+        let model_lease = ml_models
+            .acquire_inference_lease_cancellable(MlModelId::Lama, Some(mon))
+            .map_err(|e| map_model_lease_error(MlModelId::Lama, e))?;
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
 
         let (work_dir, _dir_guard) = self.create_work_dir(&staging_dir)?;
         let input_path = work_dir.join("input.raw");
@@ -607,7 +670,19 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                 if reply.non_zero_pixels == 0 {
                     return Ok(MlPatchOutcome::Empty);
                 }
-                let png_bytes = read_validated_output_png(&output_path, "修復パッチ")?;
+                let png_bytes = read_validated_output_png(
+                    &output_path,
+                    MAX_PATCH_OUTPUT_PNG_BYTES,
+                    "修復パッチ",
+                )?;
+                verify_output_png_shape(
+                    &png_bytes,
+                    reply.width,
+                    reply.height,
+                    PixelFormat::Rgba8,
+                    reply.non_zero_pixels,
+                    "修復パッチ",
+                )?;
                 Ok(MlPatchOutcome::Generated(MlGeneratedPatch {
                     png_bytes,
                     bbox,

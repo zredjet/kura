@@ -21,6 +21,7 @@ import type { ItemSummaryDto } from '../../../ipc/items';
 import { IpcError } from '../../../ipc/result';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { SaveRecipeSheet } from '../../recipes/SaveRecipeSheet';
+import { SettingsSheet } from '../../settings/SettingsSheet';
 import { openEditor } from '../editorKinds';
 import { closeEditor, useEditorStore } from '../editorStore';
 import { EditorCanvas } from './EditorCanvas';
@@ -356,9 +357,9 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     expect(useImageStore.getState().mlBusy?.kind).toBe('inpaint');
     expect(t.ml.running.inpaint).toContain('修復');
 
-    // 実行中の中止ボタン操作が editCancelMl を呼ぶ
+    // 実行中の中止ボタン操作が editCancelMl を opId 付きで呼ぶ
     expect(cancelMlOperation()).toBe(true);
-    expect(cancelMlEdit).toHaveBeenCalledWith('sess-lama');
+    expect(cancelMlEdit).toHaveBeenCalledWith('sess-lama', expect.any(Number));
 
     const patchNode: EditNodeDto = {
       id: 10,
@@ -391,10 +392,15 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     expect(useImageStore.getState().selection).toBeNull();
   });
 
-  it('ModelUnavailable（outcome と IPC 例外の両方）で「AIモデル設定を開く」ボタンを押すと設定画面 models タブが開く', async () => {
+  it('ModelUnavailable（outcome と IPC 例外の両方）で「AIモデル設定を開く」ボタンを押すと設定画面 models タブが開き Escape で設定だけ閉じる', async () => {
     vi.mocked(openEdit).mockResolvedValue(makeOpened({ selection: makeSelection(true) }));
     await openEditor(makeItem());
-    render(<EditorCanvas />);
+    render(
+      <>
+        <EditorCanvas />
+        <SettingsSheet />
+      </>,
+    );
 
     // 1. MlStepOutcome::Failed { code: 'ModelUnavailable' }
     vi.mocked(mlInpaintEdit).mockResolvedValueOnce({
@@ -413,6 +419,12 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     expect(useSettingsStore.getState().open).toBe(true);
     expect(useSettingsStore.getState().tab).toBe('models');
     expect(useImageStore.getState().stageToast).toBeNull();
+    // Escape で設定ダイアログのみ閉じ、エディタセッションは開いたまま維持する
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => {
+      expect(useSettingsStore.getState().open).toBe(false);
+    });
+    expect(useEditorStore.getState().phase).toBe('open');
 
     // 2. IpcError(ModelUnavailable)
     useSettingsStore.setState({ open: false, tab: 'general' });
@@ -449,7 +461,9 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     await openEditor(makeItem());
     render(<ImageLayersPanel />);
 
-    expect(layerMetaSummary(patchLayer, useEditorStore.getState().doc)).toContain(t.ml.originLama);
+    expect(layerMetaSummary(patchLayer, useEditorStore.getState().doc)).not.toContain(
+      t.ml.originLama,
+    );
     expect(layerMetaSummary(patchLayer, useEditorStore.getState().doc)).toContain(t.ml.staleTag);
     expect(screen.getByText(t.ml.originLama)).toBeInTheDocument();
 
@@ -464,7 +478,12 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     });
     fireEvent.click(regenBtn);
     await waitFor(() => {
-      expect(mlRegeneratePatchEdit).toHaveBeenCalledWith('sess-lama', 10, expect.anything());
+      expect(mlRegeneratePatchEdit).toHaveBeenCalledWith(
+        'sess-lama',
+        10,
+        expect.anything(),
+        expect.any(Number),
+      );
     });
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: t.ml.regeneratePatchBtn })).toBeNull();
@@ -528,6 +547,103 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     });
     render(<SaveRecipeSheet closeAfter={null} />);
     expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
+  });
+
+  it('ロック済み修復レイヤー・失敗文言・レシピ見本モード（修復ボタン無効＋既定チェック除外）の回帰', async () => {
+    const lockedPatch = makeLayer({
+      id: 10,
+      locked: true,
+      mlPatchGenerator: 'coreml.lama/1',
+      mlPatchStale: true,
+    });
+    const patchNode: EditNodeDto = {
+      id: 10,
+      op: 'layer.blend',
+      v: 2,
+      params: { mode: 'normal', opacity: 1, offset: { x: 0, y: 0 }, composite: 'over' },
+      inputs: [
+        { from: 'input', id: 0 },
+        { from: 'input', id: 1 },
+      ],
+      enabled: true,
+      log: null,
+      meta: { name: '修復', role: 'pixel' },
+    };
+    vi.mocked(openEdit).mockResolvedValue(
+      makeOpened({
+        layers: makeTree([lockedPatch]),
+        nodes: [patchNode],
+        selection: makeSelection(true),
+      }),
+    );
+    await openEditor(makeItem());
+    const { rerender } = render(
+      <>
+        <ImageLayersPanel />
+        <ToolSettings />
+      </>,
+    );
+
+    const regenBtn = screen.getByRole('button', { name: t.ml.regeneratePatchBtn });
+    expect(regenBtn).toBeDisabled();
+    expect(regenBtn).toHaveAttribute('title', t.ml.patchLocked);
+    await act(async () => {
+      expect(await runMlRegeneratePatch(10)).toBe(false);
+    });
+    expect(useImageStore.getState().stageToast?.message).toBe(t.ml.patchLocked);
+
+    // 修復専用エラー文言（inpaintFailed / regeneratePatchFailed）
+    vi.mocked(mlInpaintEdit).mockRejectedValueOnce(new Error('timeout'));
+    await act(async () => {
+      expect(await runMlInpaint()).toBe(false);
+    });
+    expect(useImageStore.getState().stageToast?.message).toBe(t.ml.inpaintFailed('Error: timeout'));
+
+    // ロック解除後に regeneratePatchFailed 文言を検証
+    act(() => {
+      useImageStore.setState({
+        view: makeView(makeTree([makeLayer({ id: 10, locked: false, mlPatchStale: true })])),
+      });
+    });
+    vi.mocked(mlRegeneratePatchEdit).mockRejectedValueOnce(new Error('worker boom'));
+    await act(async () => {
+      expect(await runMlRegeneratePatch(10)).toBe(false);
+    });
+    expect(useImageStore.getState().stageToast?.message).toBe(
+      t.ml.regeneratePatchFailed('Error: worker boom'),
+    );
+
+    // レシピ見本モード：ボタン無効＋理由ツールチップ＋SaveRecipeSheet 既定チェック除外
+    act(() => {
+      useEditorStore.setState({
+        recipe: {
+          id: 7,
+          name: '見本レシピ',
+          description: '',
+          bindings: [],
+          preSteps: [],
+          savedHead: 1,
+          savedFormat: null,
+          withFormat: false,
+        },
+      });
+    });
+    rerender(
+      <>
+        <ImageLayersPanel />
+        <ToolSettings />
+      </>,
+    );
+    const quickBtn = document.querySelector('[data-ml-inpaint-quick="true"]');
+    expect(quickBtn).toBeDisabled();
+    expect(quickBtn).toHaveAttribute('title', t.ml.inpaintDisabledRecipeMode);
+    const actionBar = screen.getByRole('group', { name: t.selection.actionsLabel });
+    const barBtn = within(actionBar).getByRole('button', { name: t.ml.inpaintBtn });
+    expect(barBtn).toBeDisabled();
+    expect(barBtn).toHaveAttribute('title', t.ml.inpaintDisabledRecipeMode);
+
+    render(<SaveRecipeSheet closeAfter={null} />);
     expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
   });
 });
