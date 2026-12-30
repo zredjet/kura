@@ -24,6 +24,7 @@ import {
   type SoftBlendMode,
 } from '../../../lib/paint';
 import type { LiquifySubtool, LiquifyTwirlDir } from './liquifyStream';
+import type { RulerUnit, SnapLayerBox, SnapTargets } from './snap';
 import type { Blend, PaintColor } from './stroke';
 import {
   normalizeDashArray,
@@ -368,6 +369,27 @@ export const SOFT_STABILIZER_MAX = 100;
 export const GRADIENT_MIN_STOPS = 2;
 export const GRADIENT_MAX_STOPS = 32;
 
+/** 定規の単位選択肢（M27-1）。 */
+export const RULER_UNITS: readonly RulerUnit[] = ['px', 'percent'];
+/** 他レイヤースナップの矩形基準選択肢（M27-1）。 */
+export const SNAP_LAYER_BOXES: readonly SnapLayerBox[] = ['body', 'visual'];
+export const SNAP_THRESHOLD_MIN = 2;
+export const SNAP_THRESHOLD_MAX = 24;
+export const SNAP_THRESHOLD_DEFAULT = 8;
+export const GRID_SIZE_MIN = 2;
+export const GRID_SIZE_MAX = 512;
+export const GRID_SIZE_DEFAULT = 16;
+
+export type { RulerUnit, SnapLayerBox, SnapTargets };
+
+export const DEFAULT_SNAP_TARGETS: SnapTargets = {
+  edges: true,
+  center: true,
+  grid: true,
+  guides: true,
+  layers: true,
+};
+
 const STORAGE_KEY = 'kura.editor.tools';
 
 /**
@@ -603,6 +625,24 @@ export interface ToolSettings {
   shapeArrowEndHead: boolean;
   /** ベクターパスの既定塗り規則。 */
   shapeFillRule: VectorFillRule;
+  /** 定規を表示するか（⌘R。既定 OFF。M27-1）。 */
+  rulersVisible: boolean;
+  /** ガイド線を表示するか（既定 ON。M27-1）。 */
+  guidesVisible: boolean;
+  /** キャンバスグリッドを表示するか（既定 OFF。M27-1）。 */
+  gridVisible: boolean;
+  /** キャンバスグリッド間隔（`2..=512` px、既定 16。M27-1）。 */
+  gridSize: number;
+  /** スナップを有効にするか（既定 ON。ドラッグ中の ⌘ で一時解除。M27-1）。 */
+  snapEnabled: boolean;
+  /** スナップ対象（端・中心・グリッド・ガイド・他レイヤー。既定すべて ON。M27-1）。 */
+  snapTargets: SnapTargets;
+  /** 定規の表示単位（`px` / `percent`、既定 `'px'`。M27-1）。 */
+  rulerUnit: RulerUnit;
+  /** スナップ吸着しきい値（画面 CSS px、`2..=24`、既定 8。M27-1）。 */
+  snapThresholdPx: number;
+  /** 他レイヤーのスナップ基準矩形（`body`: 本体 / `visual`: 効果込み、既定 `'body'`。M27-1）。 */
+  snapLayerBox: SnapLayerBox;
 }
 
 interface ToolState extends ToolSettings {
@@ -700,6 +740,17 @@ interface ToolState extends ToolSettings {
   setShapeArrowStartHead: (on: boolean) => void;
   setShapeArrowEndHead: (on: boolean) => void;
   setShapeFillRule: (rule: VectorFillRule) => void;
+  setRulersVisible: (visible: boolean) => void;
+  toggleRulersVisible: () => void;
+  setGuidesVisible: (visible: boolean) => void;
+  setGridVisible: (visible: boolean) => void;
+  setGridSize: (size: number) => void;
+  setSnapEnabled: (enabled: boolean) => void;
+  setSnapTarget: (key: keyof SnapTargets, enabled: boolean) => void;
+  setSnapTargets: (patch: Partial<SnapTargets>) => void;
+  setRulerUnit: (unit: RulerUnit) => void;
+  setSnapThresholdPx: (px: number) => void;
+  setSnapLayerBox: (box: SnapLayerBox) => void;
   /** 描いた色を最近の色の先頭に置く（同じ色は 1 つ）。 */
   rememberColor: (color: PaintColor) => void;
   /** 色と最近の色からパレットの番号を捨てる（別の画像を開くとき）。 */
@@ -822,6 +873,15 @@ export const DEFAULT_TOOLS: ToolSettings = {
   shapeArrowStartHead: false,
   shapeArrowEndHead: true,
   shapeFillRule: 'nonZero',
+  rulersVisible: false,
+  guidesVisible: true,
+  gridVisible: false,
+  gridSize: GRID_SIZE_DEFAULT,
+  snapEnabled: true,
+  snapTargets: { ...DEFAULT_SNAP_TARGETS },
+  rulerUnit: 'px',
+  snapThresholdPx: SNAP_THRESHOLD_DEFAULT,
+  snapLayerBox: 'body',
 };
 
 function clampInt(v: number, lo: number, hi: number): number {
@@ -983,6 +1043,19 @@ function rememberToolGroup(groups: ToolGroupMemory, tool: EditorTool): ToolGroup
 
 function isSoftBlendMode(v: unknown): v is SoftBlendMode {
   return SOFT_BLEND_MODES.includes(v as SoftBlendMode);
+}
+
+function parseSnapTargets(raw: unknown): SnapTargets {
+  const d = DEFAULT_SNAP_TARGETS;
+  if (!raw || typeof raw !== 'object') return { ...d };
+  const r = raw as Partial<Record<keyof SnapTargets, unknown>>;
+  return {
+    edges: typeof r.edges === 'boolean' ? r.edges : d.edges,
+    center: typeof r.center === 'boolean' ? r.center : d.center,
+    grid: typeof r.grid === 'boolean' ? r.grid : d.grid,
+    guides: typeof r.guides === 'boolean' ? r.guides : d.guides,
+    layers: typeof r.layers === 'boolean' ? r.layers : d.layers,
+  };
 }
 
 /** 保存した設定を読む（項目ごとに確かめ、だめなものは既定）。 */
@@ -1271,6 +1344,25 @@ export function parseSettings(text: string | null): ToolSettings {
     shapeFillRule: VECTOR_FILL_RULES.includes(r.shapeFillRule as VectorFillRule)
       ? (r.shapeFillRule as VectorFillRule)
       : d.shapeFillRule,
+    rulersVisible: typeof r.rulersVisible === 'boolean' ? r.rulersVisible : d.rulersVisible,
+    guidesVisible: typeof r.guidesVisible === 'boolean' ? r.guidesVisible : d.guidesVisible,
+    gridVisible: typeof r.gridVisible === 'boolean' ? r.gridVisible : d.gridVisible,
+    gridSize:
+      typeof r.gridSize === 'number'
+        ? clampInt(r.gridSize, GRID_SIZE_MIN, GRID_SIZE_MAX)
+        : d.gridSize,
+    snapEnabled: typeof r.snapEnabled === 'boolean' ? r.snapEnabled : d.snapEnabled,
+    snapTargets: parseSnapTargets(r.snapTargets),
+    rulerUnit: RULER_UNITS.includes(r.rulerUnit as RulerUnit)
+      ? (r.rulerUnit as RulerUnit)
+      : d.rulerUnit,
+    snapThresholdPx:
+      typeof r.snapThresholdPx === 'number'
+        ? clampInt(r.snapThresholdPx, SNAP_THRESHOLD_MIN, SNAP_THRESHOLD_MAX)
+        : d.snapThresholdPx,
+    snapLayerBox: SNAP_LAYER_BOXES.includes(r.snapLayerBox as SnapLayerBox)
+      ? (r.snapLayerBox as SnapLayerBox)
+      : d.snapLayerBox,
   };
 }
 
@@ -1381,6 +1473,15 @@ function save(s: ToolSettings): void {
       shapeArrowStartHead: s.shapeArrowStartHead,
       shapeArrowEndHead: s.shapeArrowEndHead,
       shapeFillRule: s.shapeFillRule,
+      rulersVisible: s.rulersVisible,
+      guidesVisible: s.guidesVisible,
+      gridVisible: s.gridVisible,
+      gridSize: s.gridSize,
+      snapEnabled: s.snapEnabled,
+      snapTargets: { ...s.snapTargets },
+      rulerUnit: s.rulerUnit,
+      snapThresholdPx: s.snapThresholdPx,
+      snapLayerBox: s.snapLayerBox,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
   } catch {
@@ -1613,6 +1714,22 @@ export const useToolStore = create<ToolState>((set, get) => {
     setShapeArrowStartHead: (shapeArrowStartHead) => update({ shapeArrowStartHead }),
     setShapeArrowEndHead: (shapeArrowEndHead) => update({ shapeArrowEndHead }),
     setShapeFillRule: (shapeFillRule) => update({ shapeFillRule }),
+    setRulersVisible: (rulersVisible) => update({ rulersVisible }),
+    toggleRulersVisible: () => update({ rulersVisible: !get().rulersVisible }),
+    setGuidesVisible: (guidesVisible) => update({ guidesVisible }),
+    setGridVisible: (gridVisible) => update({ gridVisible }),
+    setGridSize: (gridSize) =>
+      update({ gridSize: clampInt(gridSize, GRID_SIZE_MIN, GRID_SIZE_MAX) }),
+    setSnapEnabled: (snapEnabled) => update({ snapEnabled }),
+    setSnapTarget: (key, enabled) =>
+      update({ snapTargets: { ...get().snapTargets, [key]: enabled } }),
+    setSnapTargets: (patch) => update({ snapTargets: { ...get().snapTargets, ...patch } }),
+    setRulerUnit: (rulerUnit) => update({ rulerUnit }),
+    setSnapThresholdPx: (snapThresholdPx) =>
+      update({
+        snapThresholdPx: clampInt(snapThresholdPx, SNAP_THRESHOLD_MIN, SNAP_THRESHOLD_MAX),
+      }),
+    setSnapLayerBox: (snapLayerBox) => update({ snapLayerBox }),
     rememberColor: (color) => update({ recent: pushRecent(get().recent, color) }),
     forgetPaletteIndexes: () => {
       const { color, recent } = get();

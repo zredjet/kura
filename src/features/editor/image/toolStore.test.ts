@@ -150,4 +150,84 @@ describe('道具の設定', () => {
       parseSettings(JSON.stringify({ transformInterpolation: 'lanczos99' })).transformInterpolation,
     ).toBe('auto');
   });
+
+  it('M27-1：定規・ガイド・グリッド・スナップ設定の既定値・保存復元・範囲クランプを検証する', () => {
+    expect(DEFAULT_TOOLS.rulersVisible).toBe(false);
+    expect(DEFAULT_TOOLS.guidesVisible).toBe(true);
+    expect(DEFAULT_TOOLS.gridVisible).toBe(false);
+    expect(DEFAULT_TOOLS.gridSize).toBe(16);
+    expect(DEFAULT_TOOLS.snapEnabled).toBe(true);
+    expect(DEFAULT_TOOLS.snapTargets).toEqual({
+      edges: true,
+      center: true,
+      grid: true,
+      guides: true,
+      layers: true,
+    });
+    expect(DEFAULT_TOOLS.rulerUnit).toBe('px');
+    expect(DEFAULT_TOOLS.snapThresholdPx).toBe(8);
+    expect(DEFAULT_TOOLS.snapLayerBox).toBe('body');
+
+    useToolStore.setState({ ...DEFAULT_TOOLS });
+    const st = useToolStore.getState();
+    st.setRulersVisible(true);
+    st.setGuidesVisible(false);
+    st.setGridVisible(true);
+    st.setGridSize(32);
+    st.setSnapEnabled(false);
+    st.setSnapTarget('layers', false);
+    st.setRulerUnit('percent');
+    st.setSnapThresholdPx(14);
+    st.setSnapLayerBox('visual');
+
+    const saved = window.localStorage.getItem('kura.editor.tools');
+    const parsed = parseSettings(saved);
+    expect(parsed.rulersVisible).toBe(true);
+    expect(parsed.guidesVisible).toBe(false);
+    expect(parsed.gridVisible).toBe(true);
+    expect(parsed.gridSize).toBe(32);
+    expect(parsed.snapEnabled).toBe(false);
+    expect(parsed.snapTargets).toEqual({
+      edges: true,
+      center: true,
+      grid: true,
+      guides: true,
+      layers: false,
+    });
+    expect(parsed.rulerUnit).toBe('percent');
+    expect(parsed.snapThresholdPx).toBe(14);
+    expect(parsed.snapLayerBox).toBe('visual');
+
+    // 不正値と範囲外は既定値／クランプへフォールバックする
+    const bad = parseSettings(
+      JSON.stringify({
+        rulersVisible: 'yes',
+        guidesVisible: 0,
+        gridSize: 9999,
+        snapThresholdPx: 0,
+        rulerUnit: 'cm',
+        snapLayerBox: 'margin',
+        snapTargets: { edges: false, center: 'bad', layers: 1 },
+      }),
+    );
+    expect(bad.rulersVisible).toBe(false);
+    expect(bad.guidesVisible).toBe(true);
+    expect(bad.gridSize).toBe(512);
+    expect(bad.snapThresholdPx).toBe(2);
+    expect(bad.rulerUnit).toBe('px');
+    expect(bad.snapLayerBox).toBe('body');
+    expect(bad.snapTargets).toEqual({
+      edges: false,
+      center: true,
+      grid: true,
+      guides: true,
+      layers: true,
+    });
+
+    // 24 上限クランプ・トグル
+    useToolStore.getState().setSnapThresholdPx(99);
+    expect(useToolStore.getState().snapThresholdPx).toBe(24);
+    useToolStore.getState().toggleRulersVisible();
+    expect(useToolStore.getState().rulersVisible).toBe(false);
+  });
 });

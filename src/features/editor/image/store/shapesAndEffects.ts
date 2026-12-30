@@ -199,7 +199,7 @@ export function setShapeCreateDraft(draft: ShapeCreateDraft | null): void {
 /** 図形 7 種ツールのドラッグ作成プレビューをキャンセルする。 */
 export function cancelShapeCreateDraft(): boolean {
   if (useImageStore.getState().shapeCreateDraft === null) return false;
-  useImageStore.setState({ shapeCreateDraft: null });
+  useImageStore.setState({ shapeCreateDraft: null, activeSnapLines: [] });
   return true;
 }
 
@@ -226,7 +226,7 @@ export function addShapeLayerFromDrag(params: ShapeRenderParams, anchor: EditPoi
     at: ins.at,
     name: null,
   };
-  useImageStore.setState({ shapeCreateDraft: null });
+  useImageStore.setState({ shapeCreateDraft: null, activeSnapLines: [] });
   img.openFloatingOnCreated = 'shape';
   return img.ctx.push([{ step }], { selectCreated: true });
 }
@@ -239,7 +239,7 @@ export function setShapeHandleDraft(draft: ShapeHandleDraft | null): void {
 /** 既存図形レイヤーのキャンバス上ハンドルドラッグをロールバックし `cancelPreview` する。 */
 export function cancelShapeHandleDrag(): boolean {
   if (useImageStore.getState().shapeHandleDraft === null) return false;
-  useImageStore.setState({ shapeHandleDraft: null });
+  useImageStore.setState({ shapeHandleDraft: null, activeSnapLines: [] });
   cancelLayerShapePreview();
   return true;
 }

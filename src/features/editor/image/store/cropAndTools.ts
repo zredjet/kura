@@ -296,6 +296,9 @@ export function selectTool(tool: EditorTool): void {
   if (useImageStore.getState().sourcePickMode) {
     useImageStore.setState({ sourcePickMode: false });
   }
+  if (useImageStore.getState().activeSnapLines.length > 0) {
+    useImageStore.setState({ activeSnapLines: [] });
+  }
   if (tool === 'freeTransform') {
     startFreeTransform('free');
     return;

@@ -41,6 +41,7 @@ import {
   layerBodyOffset,
 } from '../layerTransform';
 import type { ShapeRenderParams } from '../shapeParams';
+import type { EditorGuide, SnapGuideLine } from '../snap';
 import type { TextRenderParams } from '../textParams';
 import type { BrushGroupTool, EditorTool, SelectBrushMode, ShapeTool } from '../toolStore';
 import { fitZoom, formatCanBeTransparent, type Rect } from '../viewMath';
@@ -595,6 +596,10 @@ export interface ImageEditorState {
   mlBusy: MlBusyState | null;
   /** キャンバス上の案内トースト（未検出・エラー等。L4・カプセル非重畳。M26 段 4）。 */
   stageToast: StageToastState | null;
+  /** セッションローカルのガイド線一覧（開く・閉じるで初期化。M27-1）。 */
+  guides: EditorGuide[];
+  /** ドラッグ中のライブスナップ補助線（ポインタ離し／中止／ツール切替で即消去。M27-1）。 */
+  activeSnapLines: SnapGuideLine[];
 }
 
 export function initialState(pixelArt: boolean): ImageEditorState {
@@ -650,6 +655,8 @@ export function initialState(pixelArt: boolean): ImageEditorState {
     penSelection: null,
     mlBusy: null,
     stageToast: null,
+    guides: [],
+    activeSnapLines: [],
   };
 }
 

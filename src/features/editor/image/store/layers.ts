@@ -911,7 +911,11 @@ export function commitLayerTransformDrag(
 ): void {
   const img = live();
   if (!img) {
-    useImageStore.setState({ transformDraft: null, pendingTransformRect: null });
+    useImageStore.setState({
+      transformDraft: null,
+      pendingTransformRect: null,
+      activeSnapLines: [],
+    });
     return;
   }
   img.transformPreviewGen++;
@@ -921,7 +925,7 @@ export function commitLayerTransformDrag(
   const hadPreview = img.transformHasPreviewed;
   img.transformHasPreviewed = false;
   if (finalStep === null) {
-    useImageStore.setState({ transformDraft: null });
+    useImageStore.setState({ transformDraft: null, activeSnapLines: [] });
     if (hadPreview) img.ctx.send([{ step: { type: 'cancelPreview' } }]);
     return;
   }
@@ -930,6 +934,7 @@ export function commitLayerTransformDrag(
   const layerId = finalStep.type === 'setLayerTransform' ? finalStep.layer : null;
   useImageStore.setState({
     transformDraft: null,
+    activeSnapLines: [],
     pendingTransformRect:
       layerId !== null && finalRect !== null
         ? { layerId, seq: commitSeq, rect: { ...finalRect } }
@@ -949,7 +954,9 @@ export function cancelLayerTransformDrag(): boolean {
     ? img.transformHasPreviewed || img.pendingTransformPreview !== null
     : false;
   if (!hadDraft && !hadPreview) return false;
-  if (hadDraft) useImageStore.setState({ transformDraft: null });
+  if (hadDraft || useImageStore.getState().activeSnapLines.length > 0) {
+    useImageStore.setState({ transformDraft: null, activeSnapLines: [] });
+  }
   if (img) {
     img.transformPreviewGen++;
     img.pendingTransformPreview = null;

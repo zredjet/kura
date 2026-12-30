@@ -1148,6 +1148,9 @@ function createImageAdapter(
       if (useImageStore.getState().gradientDraft !== null) {
         cancelGradientDrag();
       }
+      if (useImageStore.getState().activeSnapLines.length > 0) {
+        useImageStore.setState({ activeSnapLines: [] });
+      }
       // 未完了のアクティブドラッグのみ破棄する（既に pointerup 済みの finishingRetouch は FIFO 保留ゲートで順序確定させる。R2-M1）
       if (img.activeRetouch !== null) {
         cancelRetouchStream();

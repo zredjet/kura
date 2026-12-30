@@ -313,4 +313,17 @@ export {
   toggleMaskOverlay,
   toggleMaskOverlayTone,
 } from './store/cropAndTools';
+export {
+  addGuide,
+  clearActiveSnapLines,
+  clearGuides,
+  type EditorGuide,
+  isSnapBypassed,
+  moveGuide,
+  removeGuide,
+  resolveActiveSnapContext,
+  setActiveSnapLines,
+  type SnapAxis,
+  type SnapGuideLine,
+} from './store/guides';
 export { IMAGE_ADAPTER } from './store/adapter';

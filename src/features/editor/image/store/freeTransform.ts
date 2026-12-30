@@ -493,6 +493,9 @@ export function beginFreeTransformDrag(): void {
 /** ハンドル／制御点ドラッグ終了（確定モード自体は維持し、ライブバッジのみ消す）。 */
 export function endFreeTransformDrag(): void {
   const ft = useImageStore.getState().freeTransform;
+  if (useImageStore.getState().activeSnapLines.length > 0) {
+    useImageStore.setState({ activeSnapLines: [] });
+  }
   if (!ft) return;
   if (ft.dragSnapshot === null && ft.liveBadge === null) return;
   useImageStore.setState({
@@ -515,7 +518,7 @@ export function cancelFreeTransformDrag(): boolean {
     dragSnapshot: null,
     liveBadge: null,
   };
-  useImageStore.setState({ freeTransform: restored });
+  useImageStore.setState({ freeTransform: restored, activeSnapLines: [] });
   dispatchFreeTransformPreview(restored);
   return true;
 }
@@ -791,7 +794,7 @@ export function confirmFreeTransform(): boolean {
   }
 
   // セッション終了（覆い復元・道具復帰・プレビュー世代更新）
-  const patch: Partial<ImageEditorState> = { freeTransform: null };
+  const patch: Partial<ImageEditorState> = { freeTransform: null, activeSnapLines: [] };
   if (
     ft.target.kind === 'nodeMask' &&
     !ft.target.hadNodeOverlay &&
@@ -837,7 +840,7 @@ export function cancelFreeTransform(): boolean {
     : false;
   if (!ft && !hadRuntime) return false;
 
-  const patch: Partial<ImageEditorState> = { freeTransform: null };
+  const patch: Partial<ImageEditorState> = { freeTransform: null, activeSnapLines: [] };
   if (
     ft &&
     ft.target.kind === 'nodeMask' &&

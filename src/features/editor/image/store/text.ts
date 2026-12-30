@@ -438,6 +438,9 @@ export function previewTextBoxDrag(nextExtent: number): void {
  */
 export function commitTextBoxDrag(): void {
   const cur = useImageStore.getState().textEdit;
+  if (useImageStore.getState().activeSnapLines.length > 0) {
+    useImageStore.setState({ activeSnapLines: [] });
+  }
   if (!cur?.boxDragSnapshot) return;
   useImageStore.setState({
     textEdit: { ...cur, boxDragSnapshot: null },
@@ -454,7 +457,7 @@ export function cancelTextBoxDrag(): boolean {
     params: { ...cur.params, boxExtent: prevExtent },
     boxDragSnapshot: null,
   };
-  useImageStore.setState({ textEdit: restored });
+  useImageStore.setState({ textEdit: restored, activeSnapLines: [] });
   if (!restored.isNew && restored.layerId !== null) {
     dispatchInlineTextPreview(restored);
   }
@@ -546,7 +549,7 @@ export function cancelTextEdit(): boolean {
     return false;
   }
   textEditSessionToken++;
-  useImageStore.setState({ textEdit: null, textDragBox: null });
+  useImageStore.setState({ textEdit: null, textDragBox: null, activeSnapLines: [] });
   if (img && !cur.isNew) {
     clearTextPreviewRuntime(img, true);
     img.ctx.syncPending();
