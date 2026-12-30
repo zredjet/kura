@@ -627,3 +627,15 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 - [x] M28-2（#12 マルチライブラリ切替 `FR-SYS-04`＋ライトモード＆7 種キャンバス背景）：`app.json` フィールド単位フォールバック・`recent_libraries`（重複排除・`last_library` 自動シード・ピン留め優先・上限 20 件）・`library_recent_*`／`appearance_set_theme` IPC・`WebviewWindowBuilder::initialization_script`（CSP 準拠・フラッシュ防止）＆`WindowEvent::ThemeChanged` 背景同期、`LibrarySwitcher` ポップオーバー・`Welcome` 履歴一覧・全切替入口の統一未保存エディタ確認＆進行中ロック、`:root[data-theme="light"]`（WCAG AA `#C84712`・黒アルファ・シアター外枠暗色維持）・7 種キャンバス背景スウォッチ（設定／画像エディタ／クイックルック／シアター）＆全 Canvas2D リアクティブ再描画
 
 **完了条件**：`kura-engine`・DB スキーマ・ゴールデン無変更かつ CSP `default-src 'self'` 維持のまま、未整理トリアージ・マルチライブラリ 1 クリック切替（ピン留め・欠落案内・未保存ガード）・システム／ダーク／ライト切替・7 種キャンバス背景＆Canvas2D 即時再描画が全テスト緑で動作する
+
+---
+
+## M29　フォント比較・スプライト強化・3D 対話ビューア（DB マイグレーション非接触）
+
+DB マイグレーション（`0001..0019`）・新規依存（`Cargo.toml` / `package.json`）・既存ゴールデン・厳格 CSP（`blob:` / `data:` / `'unsafe-eval'` 禁止）を守ったまま、フォント・スプライト・3D `.glb` の素材閲覧と書き出し体験を強化するマイルストーン（ADR-281・ADR-282・ADR-283）。
+
+- [x] M29-1（#11 Part 1 フォント比較ビュー）：`FontFace` 40 件 LRU 仮想化プール（`NFR-07`）・`.ttc` / `.otc` 先頭書体バッジ＆理由ツールチップ・インライン評価（`sessionId` 照合＋ADR-117 単発 Undo）・`data-font-compare="true"` 排他隔離（PR #45）
+- [x] M29-2（#11 Part 2 Aseprite・スプライト再生強化＋連番 PNG 書き出し）：`AnimPlayer` 時間軸リベース（速度倍率／固定 FPS／カスタム FPS）・`,` / `.` 独立コマ送り・`anim_tag` 永続化＆ペイン同期・ストリーミング原子的連番 PNG＋JSON サイドカー書き出し（`export_png_sequence`）（PR #46）
+- [x] M29-3（#11 Part 3 3D `.glb` Option B+ 対話回転ビューア＆メッシュ／材質詳細）：OS 非依存 `kura-engine::model` の詳細検査（`inspect_glb_details`）・`KMSH` v1 バイナリパック（`build_interactive_mesh_pack`）・ソフトウェア回転カメラ（`ViewDir::Orbit`）、`/model/{hash}/mesh`（`INTERACTIVE_MODEL_LIMITS` 超過 `413`・`MemoryBudget` 保護）＆`/model/{hash}/orbit`・`item_model_details_get`、依存なしカスタム WebGL2 ビューア（生 RGBA8 `texImage2D`・GPU 資源完全解放・自動 Option A フォールバック・「ソフトウェア描画」バッジ）・インスペクタ＆クイックルック統合・メッシュ／材質／アニメーション詳細セクション
+
+**完了条件**：DB マイグレーション・新規依存・既存ゴールデン無変更かつ CSP `FORBIDDEN_SOURCES`（`blob:` / `data:` / `'unsafe-eval'` ゼロ）・`NFR-07` 予算内・`kura-engine --no-default-features` ビルド維持のまま、フォント比較・スプライト再生強化＆連番 PNG 書き出し・3D `.glb` 対話回転＆詳細表示が全テスト緑で動作する

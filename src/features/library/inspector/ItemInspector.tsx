@@ -64,7 +64,10 @@ export function ItemInspector({
   // 素材の欄（M11）：アニメ・フォントの見本はプレビューの枠を置き換える
   const assetData = useAssetData(id);
   const canExport = editable && detail !== null && detail.trashedAt === null;
-  const assetStage = useAssetStage(assetData, undefined, { canExport });
+  const assetStage = useAssetStage(assetData, undefined, {
+    canExport,
+    title: detail?.item.title,
+  });
 
   if (!detail) {
     return null;

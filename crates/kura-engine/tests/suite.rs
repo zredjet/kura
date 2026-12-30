@@ -74,6 +74,7 @@ pub mod m25_stage2;
 pub mod m25_stage3;
 pub mod m25_stage7;
 pub mod model;
+pub mod model_interactive;
 pub mod ogg_vorbis;
 pub mod paint_vectors;
 pub mod param_origin;

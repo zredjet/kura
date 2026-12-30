@@ -376,3 +376,30 @@ export function editDynUrl(session: string, key: string, bin: number, tile: numb
   }
   return `${BASE}/edit/${session}/dyn/${key}/${bin}/${tile}`;
 }
+
+/** 64 桁の小文字 16 進ハッシュ（Rust の `serve::is_hash`）。 */
+const HASH_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * 3D モデルの対話表示バイナリパック（M29-3：`KMSH` v1）。上限超過時はサーバーが 413 を返す。
+ */
+export function modelMeshUrl(hash: string): string {
+  if (!HASH_HEX.test(hash)) {
+    throw new RangeError(`3D モデルのハッシュが正しくありません：${hash}`);
+  }
+  return `${BASE}/model/${hash}/mesh`;
+}
+
+/**
+ * 3D モデルのソフトウェア回転描画 PNG（M29-3：Option A フォールバック）。
+ * `yaw` は [-180, 180]、`pitch` は [-85, 85] に丸め、`width` は [128, 768]（既定 512）に収める。
+ */
+export function modelOrbitUrl(hash: string, yaw: number, pitch: number, width = 512): string {
+  if (!HASH_HEX.test(hash)) {
+    throw new RangeError(`3D モデルのハッシュが正しくありません：${hash}`);
+  }
+  const y = Number.isFinite(yaw) ? Math.max(-180, Math.min(180, Math.round(yaw))) : 30;
+  const p = Number.isFinite(pitch) ? Math.max(-85, Math.min(85, Math.round(pitch))) : 20;
+  const w = Number.isFinite(width) ? Math.max(128, Math.min(768, Math.round(width))) : 512;
+  return `${BASE}/model/${hash}/orbit?yaw=${y}&pitch=${p}&w=${w}`;
+}

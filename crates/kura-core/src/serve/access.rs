@@ -149,7 +149,7 @@ pub fn response_headers(app: &AppOrigin) -> Vec<(&'static str, &str)> {
         ("Access-Control-Allow-Origin", app.as_str()),
         (
             "Access-Control-Expose-Headers",
-            "Content-Range, Accept-Ranges, Content-Length",
+            "Content-Range, Accept-Ranges, Content-Length, X-Kura-Mesh-Version",
         ),
         // 文書として開かれてもスクリプトを動かさない（kura:// の SVG。<img>・fetch などには効かない）
         ("Content-Security-Policy", "sandbox"),
@@ -444,7 +444,7 @@ mod tests {
             assert_eq!(get("Access-Control-Allow-Origin"), Some(app.as_str()));
             assert_eq!(
                 get("Access-Control-Expose-Headers"),
-                Some("Content-Range, Accept-Ranges, Content-Length")
+                Some("Content-Range, Accept-Ranges, Content-Length, X-Kura-Mesh-Version")
             );
             assert_eq!(get("Content-Security-Policy"), Some("sandbox"));
             assert_eq!(get("X-Content-Type-Options"), Some("nosniff"));

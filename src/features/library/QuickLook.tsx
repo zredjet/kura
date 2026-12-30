@@ -16,6 +16,7 @@ import { getCached, requestItems, useItemCacheVersion } from '../../stores/itemC
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useViewStore } from '../../stores/viewStore';
 import { FontSpecimen, QuickLookAnim, useFontFace } from '../asset/AssetStage';
+import { ModelViewer } from '../asset/model/ModelViewer';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import { useEditorStore } from '../editor/editorStore';
 import { usePngSequenceStore } from '../export/pngSequenceStore';
@@ -105,7 +106,10 @@ export function QuickLook() {
         <span className={styles.position}>
           {t.position(formatCount(index + 1), formatCount(ids.length))}
         </span>
-        {item?.kind === 'image' && <CanvasBgPicker variant="popover" compact />}
+        {(item?.kind === 'image' ||
+          (item?.kind === 'model' && item.ext.toLowerCase() === 'glb')) && (
+          <CanvasBgPicker variant="popover" compact />
+        )}
         {item && canEdit(item) && !trashView && (
           // 画像エディタ（M12）：画像 1 件のときだけ。閉じるとクイックルックに戻る
           <button
@@ -127,7 +131,14 @@ export function QuickLook() {
         </button>
       </header>
 
-      <div className={styles.stage} data-canvas-stage={item?.kind === 'image' ? 'true' : undefined}>
+      <div
+        className={styles.stage}
+        data-canvas-stage={
+          item?.kind === 'image' || (item?.kind === 'model' && item.ext.toLowerCase() === 'glb')
+            ? 'true'
+            : undefined
+        }
+      >
         {asset && anim && (
           <QuickLookAnim
             key={`${asset.itemId}:${anim.hash}:${anim.rev}`}
@@ -187,17 +198,29 @@ export function QuickLook() {
             centered
           />
         )}
-        {/* フォント（見本を読めるまで）・3D：描いたサムネイル（フォントは字の形を mask にする）。なければ種類の絵 */}
-        {item && !isPlayable(item.kind) && !(item.kind === 'font' && specimen) && (
-          <MediaImage
-            key={item.id}
-            source={item}
-            size="l"
-            fit="contain"
-            className={styles.asset}
-            fallback={<KindArt kind={item.kind} className={styles.kindArt} />}
+        {item?.kind === 'model' && item.ext.toLowerCase() === 'glb' && (
+          <ModelViewer
+            key={`${item.id}:${item.hash}`}
+            hash={item.hash}
+            title={item.title}
+            size="quickLook"
+            unsupported={asset?.model?.unsupported}
           />
         )}
+        {/* フォント（見本を読めるまで）・glb 以外の 3D：描いたサムネイル（フォントは字の形を mask にする）。なければ種類の絵 */}
+        {item &&
+          !isPlayable(item.kind) &&
+          !(item.kind === 'font' && specimen) &&
+          !(item.kind === 'model' && item.ext.toLowerCase() === 'glb') && (
+            <MediaImage
+              key={item.id}
+              source={item}
+              size="l"
+              fit="contain"
+              className={styles.asset}
+              fallback={<KindArt kind={item.kind} className={styles.kindArt} />}
+            />
+          )}
       </div>
 
       {item && hasDuration(item.kind) && media && (

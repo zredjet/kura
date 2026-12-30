@@ -50,6 +50,7 @@ import {
   unsupportedText,
 } from './describe';
 import { GridSheet } from './GridSheet';
+import { ModelDetailsSection } from './model/ModelDetailsSection';
 import type { AssetData } from './useAssetData';
 import { loopOf, settingLoopOf, settingLoopTooLong } from './useLoopRange';
 import { WaveformView } from './WaveformView';
@@ -402,6 +403,9 @@ export function AssetSection({
           <WarningIcon size={12} />
           {unsupported}
         </p>
+      )}
+      {asset.kind === 'model' && asset.ext.toLowerCase() === 'glb' && (
+        <ModelDetailsSection key={asset.itemId} itemId={asset.itemId} />
       )}
       {asset.kind === 'audio' &&
         (audition ? (

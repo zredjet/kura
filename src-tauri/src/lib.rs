@@ -83,6 +83,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::asset::item_asset_get,
             commands::asset::item_asset_settings_set,
             commands::asset::item_anim_get,
+            commands::asset::item_model_details_get,
             commands::edit::edit_open,
             commands::edit::edit_open_recipe,
             commands::edit::edit_step,

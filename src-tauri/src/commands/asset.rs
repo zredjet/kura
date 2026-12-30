@@ -8,6 +8,7 @@
 //! DTO はほかの班の dto.rs の変更とぶつからないよう、このファイルに置く（名前は `Asset`・`Anim` で始める）。
 
 use kura_core::asset::anim::{AnimError, AnimInfo, AnimTag, TagDirection, request_of};
+use kura_core::asset::model::ModelServeError;
 use kura_core::asset::{
     self, Alpha, AnalysisState, AssetInfo, AssetSettings, Change, GridSetting, Pivot, SettingsPatch,
 };
@@ -601,6 +602,189 @@ pub async fn item_anim_get(state: State<'_, AppState>, item_id: i64) -> Result<A
     .await
 }
 
+// ===== 3D モデルの詳細（M29-3） =====
+
+/// メッシュの詳細（最大 128 件）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMeshDetailDto {
+    pub name: Option<String>,
+    pub primitives: u32,
+    pub vertices: u64,
+    pub triangles: u64,
+}
+
+/// 材質の詳細（最大 128 件）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMaterialDetailDto {
+    pub name: Option<String>,
+    pub base_color_factor: [f32; 4],
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    pub emissive_factor: [f32; 3],
+    pub alpha_mode: String,
+    pub double_sided: bool,
+    pub has_base_color_texture: bool,
+    pub has_normal_texture: bool,
+    pub has_metallic_roughness_texture: bool,
+}
+
+/// アニメーションの詳細（最大 128 件）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelAnimationDetailDto {
+    pub name: Option<String>,
+    pub channels: u32,
+    pub samplers: u32,
+}
+
+/// 3D モデル（glb）のオンデマンド詳細情報（DB マイグレーション不要）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDetailsDto {
+    pub vertices: u64,
+    pub triangles: u64,
+    pub meshes: u32,
+    pub primitives: u64,
+    pub materials: u32,
+    pub textures: u32,
+    pub images: u32,
+    pub nodes: u32,
+    pub animations: u32,
+    pub skins: u32,
+    pub bounds_min: Option<[f32; 3]>,
+    pub bounds_max: Option<[f32; 3]>,
+    pub has_normals: bool,
+    pub has_uvs: bool,
+    pub has_vertex_colors: bool,
+    pub mesh_list: Vec<ModelMeshDetailDto>,
+    pub meshes_truncated: bool,
+    pub material_list: Vec<ModelMaterialDetailDto>,
+    pub materials_truncated: bool,
+    pub animation_list: Vec<ModelAnimationDetailDto>,
+    pub animations_truncated: bool,
+    pub extensions_used: Vec<String>,
+    pub extensions_required: Vec<String>,
+    pub unsupported: Vec<String>,
+    pub interactive_eligible: bool,
+    pub fallback_reason: Option<String>,
+}
+
+impl From<kura_core::asset::model::ModelDetails> for ModelDetailsDto {
+    fn from(d: kura_core::asset::model::ModelDetails) -> Self {
+        Self {
+            vertices: d.vertices,
+            triangles: d.triangles,
+            meshes: d.meshes,
+            primitives: d.primitives,
+            materials: d.materials,
+            textures: d.textures,
+            images: d.images,
+            nodes: d.nodes,
+            animations: d.animations,
+            skins: d.skins,
+            bounds_min: d.bounds_min,
+            bounds_max: d.bounds_max,
+            has_normals: d.has_normals,
+            has_uvs: d.has_uvs,
+            has_vertex_colors: d.has_vertex_colors,
+            mesh_list: d
+                .mesh_list
+                .into_iter()
+                .map(|m| ModelMeshDetailDto {
+                    name: m.name,
+                    primitives: m.primitives,
+                    vertices: m.vertices,
+                    triangles: m.triangles,
+                })
+                .collect(),
+            meshes_truncated: d.meshes_truncated,
+            material_list: d
+                .material_list
+                .into_iter()
+                .map(|m| ModelMaterialDetailDto {
+                    name: m.name,
+                    base_color_factor: m.base_color_factor,
+                    metallic_factor: m.metallic_factor,
+                    roughness_factor: m.roughness_factor,
+                    emissive_factor: m.emissive_factor,
+                    alpha_mode: m.alpha_mode,
+                    double_sided: m.double_sided,
+                    has_base_color_texture: m.has_base_color_texture,
+                    has_normal_texture: m.has_normal_texture,
+                    has_metallic_roughness_texture: m.has_metallic_roughness_texture,
+                })
+                .collect(),
+            materials_truncated: d.materials_truncated,
+            animation_list: d
+                .animation_list
+                .into_iter()
+                .map(|a| ModelAnimationDetailDto {
+                    name: a.name,
+                    channels: a.channels,
+                    samplers: a.samplers,
+                })
+                .collect(),
+            animations_truncated: d.animations_truncated,
+            extensions_used: d.extensions_used,
+            extensions_required: d.extensions_required,
+            unsupported: d.unsupported,
+            interactive_eligible: d.interactive_eligible,
+            fallback_reason: d.fallback_reason,
+        }
+    }
+}
+
+impl From<ModelServeError> for AppError {
+    fn from(err: ModelServeError) -> Self {
+        let code = match &err {
+            ModelServeError::NotFound(_) => AppErrorCode::NotFound,
+            ModelServeError::Unsupported(_) => AppErrorCode::Invalid,
+            ModelServeError::TooLarge(_) => AppErrorCode::TooLarge,
+            ModelServeError::Busy(_) => AppErrorCode::Busy,
+            ModelServeError::Unavailable(_) | ModelServeError::Failed(_) => AppErrorCode::Internal,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+/// 3D モデル（glb）のメッシュ・材質・アニメーション・拡張機能の詳細をオンデマンドで取得する。
+/// `session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
+#[tauri::command]
+#[specta::specta]
+pub async fn item_model_details_get(
+    state: State<'_, AppState>,
+    item_id: i64,
+    session_id: Option<u64>,
+) -> Result<ModelDetailsDto, AppError> {
+    let session = super::items::session_for(&state, session_id)?;
+    blocking(move || {
+        let engine = session
+            .engine()
+            .cloned()
+            .ok_or_else(|| AppError::internal("このライブラリではエンジンを使えません"))?;
+        let req = session
+            .library()
+            .db()
+            .read(|conn| request_of(conn, item_id))?;
+        if req.kind != kura_core::import::MediaKind::Model {
+            return Err(AppError::new(
+                AppErrorCode::Invalid,
+                "3D モデルではありません",
+            ));
+        }
+        let details = kura_core::asset::model::inspect_details(
+            &engine,
+            session.library().layout(),
+            &req.hash,
+            &req.ext,
+        )?;
+        Ok(details.into())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,6 +954,99 @@ mod tests {
             )
             .unwrap();
         assert_ne!(id_a, id_b);
+        let err = super::super::items::session_for(&state, Some(id_a))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, AppErrorCode::Conflict);
+        state.close();
+    }
+
+    #[test]
+    fn model_details_dto_and_session_mismatch_rejected() {
+        use crate::state::LibraryTarget;
+        use kura_core::edit::{EngineFactory, RuntimeConfig};
+        use kura_core::library::Services;
+        use kura_core::media::NoBackend;
+        use std::path::Path;
+        use std::sync::Arc;
+
+        struct Factory;
+        impl EngineFactory for Factory {
+            fn runtime_config(&self) -> RuntimeConfig {
+                RuntimeConfig {
+                    cores: Some(2),
+                    budget: Some(128 << 20),
+                    ..RuntimeConfig::default()
+                }
+            }
+            fn codecs(&self, _work_dir: &Path) -> kura_core::edit::CodecSet {
+                kura_core::edit::CodecSet::pinned()
+            }
+        }
+
+        let factory: Arc<dyn EngineFactory> = Arc::new(Factory);
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::with_engine(dir.path().join("app.json"), factory.clone());
+        let (id_a, session_a) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)).with_engine(factory.clone()),
+                false,
+            )
+            .unwrap();
+        let hex_hash = "4444444444444444444444444444444444444444444444444444444444444444";
+        let raw_hash = kura_core::library::parse_hex32(hex_hash).unwrap();
+        let cube = kura_engine::model::sample_glbs()
+            .unwrap()
+            .into_iter()
+            .find(|(n, _)| *n == "cube")
+            .unwrap()
+            .1;
+        let path = session_a.library().layout().content_path(&raw_hash, "glb");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &cube).unwrap();
+        let cube_len = cube.len() as i64;
+        session_a
+            .library()
+            .db()
+            .write(move |tx| {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO items (id, hash, ext, kind, size_bytes, title, original_name, imported_at, updated_at)
+                         VALUES (1, X'{hex_hash}', 'glb', 'model', {cube_len}, 'Cube', 'cube.glb', 1, 1)"
+                    ),
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let sess = super::super::items::session_for(&state, Some(id_a)).unwrap();
+        let engine = sess.engine().unwrap();
+        let req = sess.library().db().read(|c| request_of(c, 1)).unwrap();
+        let dto: ModelDetailsDto = kura_core::asset::model::inspect_details(
+            engine,
+            sess.library().layout(),
+            &req.hash,
+            &req.ext,
+        )
+        .unwrap()
+        .into();
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["vertices"], 24);
+        assert_eq!(json["triangles"], 12);
+        assert_eq!(json["interactiveEligible"], true);
+        assert_eq!(json["materials"], 6);
+
+        let (_id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
         let err = super::super::items::session_for(&state, Some(id_a))
             .err()
             .unwrap();

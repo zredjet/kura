@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
-use kura_core::asset::{pcm, wave};
+use kura_core::asset::{model as model_asset, pcm, wave};
 use kura_core::edit::EngineServices;
 use kura_core::edit::editor::audio::peaks as edit_audio_peaks;
 use kura_core::edit::editor::audio::serve as edit_audio;
@@ -22,8 +22,8 @@ use kura_core::edit::editor::{
 };
 use kura_core::library::Layout;
 use kura_core::serve::{
-    ALLOWED_METHODS, Admit, AppOrigin, RangeRequest, Route, admit, content_type, parse_range,
-    parse_route, pcm_source, preflight_headers, resolve, response_headers,
+    ALLOWED_METHODS, Admit, AppOrigin, RangeRequest, Route, admit, content_type, parse_orbit_query,
+    parse_range, parse_route, pcm_source, preflight_headers, resolve, response_headers,
 };
 use tauri::http::{HeaderName, HeaderValue, Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager};
@@ -100,6 +100,7 @@ pub fn respond(
     let served = session.as_ref().map(|s| Served {
         layout: s.library().layout(),
         engine: s.engine(),
+        db: Some(s.library().db()),
     });
     let response = reply(served.as_ref(), request, origin, head);
     tracing::debug!(
@@ -120,10 +121,11 @@ pub fn respond(
     response
 }
 
-/// 開いているライブラリのうち、kura:// が使うもの（ファイルの置き場所と、試聴の PCM を読むエンジン）。
+/// 開いているライブラリのうち、kura:// が使うもの（ファイルの置き場所・エンジン・DB）。
 struct Served<'a> {
     layout: &'a Layout,
     engine: Option<&'a Arc<EngineServices>>,
+    db: Option<&'a kura_core::db::Db>,
 }
 
 /// ライブラリ（開いていなければ None で 503）から答え、main への応答のヘッダを付ける。
@@ -133,7 +135,13 @@ fn reply(
     origin: &AppOrigin,
     head: bool,
 ) -> Response<Vec<u8>> {
-    let mut response = answer(served, request.uri().path(), range_of(request), head);
+    let mut response = answer(
+        served,
+        request.uri().path(),
+        request.uri().query(),
+        range_of(request),
+        head,
+    );
     decorate(&mut response, origin);
     response
 }
@@ -149,6 +157,7 @@ fn range_of(request: &Request<Vec<u8>>) -> Option<&str> {
 fn answer(
     served: Option<&Served<'_>>,
     path: &str,
+    query: Option<&str>,
     range: Option<&str>,
     head: bool,
 ) -> Response<Vec<u8>> {
@@ -163,6 +172,12 @@ fn answer(
     }
     if let Route::Wave { hash, version } = &route {
         return wave_response(served, hash, *version, route.cache_control(), head);
+    }
+    if let Route::ModelMesh { hash } = &route {
+        return model_mesh_response(served, hash, route.cache_control(), head);
+    }
+    if let Route::ModelOrbit { hash } = &route {
+        return model_orbit_response(served, hash, query, route.cache_control(), head);
     }
     if let Route::EditPcm {
         session,
@@ -481,6 +496,72 @@ fn wave_response(
     bytes_response(body, "image/png", cache_control, head)
 }
 
+fn ensure_registered_model(served: &Served<'_>, hash: &str) -> bool {
+    let Some(db) = served.db else {
+        return false;
+    };
+    db.read(|conn| Ok(kura_core::serve::is_registered_model_hash(conn, hash)))
+        .unwrap_or(false)
+}
+
+/// 3D モデルの対話表示バイナリパック（`/model/{hash}/mesh`：`KMSH` v1）。上限超過は 413。
+fn model_mesh_response(
+    served: &Served<'_>,
+    hash: &str,
+    cache_control: Option<&str>,
+    head: bool,
+) -> Response<Vec<u8>> {
+    if !ensure_registered_model(served, hash) {
+        return empty(StatusCode::NOT_FOUND);
+    }
+    let Some(engine) = served.engine else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let body = match model_asset::serve_mesh(engine, served.layout, hash) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::debug!(%err, hash, "kura:// の 3D メッシュパックを返せません");
+            let code =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return empty(code);
+        }
+    };
+    let mut response = bytes_response(body, "application/octet-stream", cache_control, head);
+    insert(
+        &mut response,
+        "X-Kura-Mesh-Version",
+        &model_asset::MESH_VERSION.to_string(),
+    );
+    response
+}
+
+/// 3D モデルのソフトウェア回転描画 PNG（`/model/{hash}/orbit?yaw=...&pitch=...&w=...`）。
+fn model_orbit_response(
+    served: &Served<'_>,
+    hash: &str,
+    query: Option<&str>,
+    cache_control: Option<&str>,
+    head: bool,
+) -> Response<Vec<u8>> {
+    if !ensure_registered_model(served, hash) {
+        return empty(StatusCode::NOT_FOUND);
+    }
+    let Some(engine) = served.engine else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let (yaw, pitch, width) = parse_orbit_query(query);
+    let body = match model_asset::serve_orbit(engine, served.layout, hash, yaw, pitch, width) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::debug!(%err, hash, yaw, pitch, width, "kura:// の 3D 回転画像を返せません");
+            let code =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return empty(code);
+        }
+    };
+    bytes_response(body, "image/png", cache_control, head)
+}
+
 /// エディタの表示のタイル（RGBA8 の行か PNG）をその場で作って返す（Range は見ない）。表示した今か直前の rev・段の有効な
 /// タイルでなければ 404、エンジンがなければ 503。中身は (セッション, rev, 段, フレーム, タイル) で決まるので immutable。
 fn edit_response(
@@ -738,7 +819,7 @@ mod tests {
         );
         assert_eq!(
             header_of(r, "access-control-expose-headers").as_deref(),
-            Some("Content-Range, Accept-Ranges, Content-Length"),
+            Some("Content-Range, Accept-Ranges, Content-Length, X-Kura-Mesh-Version"),
             "{what}"
         );
         assert_eq!(
@@ -828,8 +909,15 @@ mod tests {
         let served = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
-        let r = answer(Some(&served), &format!("/thumb/{HASH}/s"), None, false);
+        let r = answer(
+            Some(&served),
+            &format!("/thumb/{HASH}/s"),
+            None,
+            None,
+            false,
+        );
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(header_of(&r, "content-type").as_deref(), Some("image/jpeg"));
         assert_eq!(header_of(&r, "cache-control").as_deref(), IMMUTABLE);
@@ -888,6 +976,7 @@ mod tests {
             let served = layout.map(|layout| Served {
                 layout,
                 engine: None,
+                db: None,
             });
             let r = reply(served.as_ref(), &req, &origin, false);
             assert_eq!(r.status(), status, "{what}");
@@ -902,6 +991,7 @@ mod tests {
         let served = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let r = reply(Some(&served), &request("GET", &file, &[]), &origin, false);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -962,10 +1052,12 @@ mod tests {
         let with = Served {
             layout: &layout,
             engine: Some(&engine),
+            db: None,
         };
         let without = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let audio = place_wav(&layout);
         let get = |served: &Served<'_>, path: String| {
@@ -1066,10 +1158,12 @@ mod tests {
         let with = Served {
             layout: &layout,
             engine: Some(&engine),
+            db: None,
         };
         let without = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -1216,6 +1310,7 @@ mod tests {
         let with = Served {
             layout: session.library().layout(),
             engine: session.engine(),
+            db: Some(session.library().db()),
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -1254,6 +1349,7 @@ mod tests {
         let without = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         for (what, served, path, status) in [
             (
@@ -1400,6 +1496,7 @@ mod tests {
         let with = Served {
             layout: session.library().layout(),
             engine: session.engine(),
+            db: Some(session.library().db()),
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -1493,6 +1590,7 @@ mod tests {
         let no_engine = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         assert_eq!(
             get(&no_engine, format!("/edit/{s}/spec/{key}/sum/0/0")).status(),
@@ -1509,6 +1607,7 @@ mod tests {
         let without = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         for (what, served, path, status) in [
             (
@@ -1663,6 +1762,7 @@ mod tests {
         let served = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         for origin in [
             release(),
@@ -1809,10 +1909,12 @@ mod tests {
         let with = Served {
             layout: session.library().layout(),
             engine: session.engine(),
+            db: Some(session.library().db()),
         };
         let without = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -2020,6 +2122,211 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(get(&with, layer_path).status(), StatusCode::NOT_FOUND);
+        session.close();
+    }
+
+    #[test]
+    fn serves_model_mesh_and_orbit_with_limits_and_origin_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = kura_core::library::Services::new(Arc::new(kura_core::media::NoBackend))
+            .with_engine(Arc::new(Factory));
+        let session = kura_core::library::LibrarySession::create(
+            &dir.path().join("L"),
+            Arc::new(|_| {}),
+            services,
+        )
+        .unwrap();
+        let layout = session.library().layout();
+        let db = session.library().db();
+        let origin = release();
+        let with = Served {
+            layout,
+            engine: session.engine(),
+            db: Some(db),
+        };
+
+        let cube_hash = "1111111111111111111111111111111111111111111111111111111111111111";
+        let big_hash = "2222222222222222222222222222222222222222222222222222222222222222";
+        let missing_hash = "3333333333333333333333333333333333333333333333333333333333333333";
+        let orphan_hash = "4444444444444444444444444444444444444444444444444444444444444444";
+
+        let cube_bytes = kura_engine::model::sample_glbs()
+            .unwrap()
+            .into_iter()
+            .find(|(n, _)| *n == "cube")
+            .unwrap()
+            .1;
+        let cube_path =
+            layout.content_path(&kura_core::library::parse_hex32(cube_hash).unwrap(), "glb");
+        std::fs::create_dir_all(cube_path.parent().unwrap()).unwrap();
+        std::fs::write(&cube_path, &cube_bytes).unwrap();
+
+        // 非 glb ファイル（DB 上は model 登録して 415 経路を検証）
+        let mp4_path = layout.content_path(&kura_core::library::parse_hex32(HASH).unwrap(), "mp4");
+        std::fs::create_dir_all(mp4_path.parent().unwrap()).unwrap();
+        std::fs::write(&mp4_path, b"0123456789").unwrap();
+
+        // 未登録・孤立 glb ファイル（ディスクにあっても DB 未登録なら 404）
+        let orphan_path = layout.content_path(
+            &kura_core::library::parse_hex32(orphan_hash).unwrap(),
+            "glb",
+        );
+        std::fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
+        std::fs::write(&orphan_path, &cube_bytes).unwrap();
+
+        // 250,000 超の頂点数を宣言する軽量 glb（413 を確認。メモリ確保しない）
+        let over_json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 260_000, "type": "VEC3" }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 12 }],
+            "buffers": [{ "byteLength": 12 }]
+        });
+        let over_bytes = kura_engine::model::glb_bytes(&over_json, &[0u8; 12]);
+        let big_path =
+            layout.content_path(&kura_core::library::parse_hex32(big_hash).unwrap(), "glb");
+        std::fs::create_dir_all(big_path.parent().unwrap()).unwrap();
+        std::fs::write(&big_path, &over_bytes).unwrap();
+
+        // DB に model アイテムとして登録（orphan_hash は登録しない）
+        let insert_sql = format!(
+            "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, imported_at, updated_at) VALUES
+               (X'{cube_hash}', 'glb', 'model', {}, 'cube', 'cube.glb', 1, 1),
+               (X'{big_hash}', 'glb', 'model', {}, 'big', 'big.glb', 1, 1),
+               (X'{HASH}', 'mp4', 'model', 10, 'bad', 'bad.mp4', 1, 1);",
+            cube_bytes.len(),
+            over_bytes.len(),
+        );
+        db.write(move |conn| {
+            conn.execute_batch(&insert_sql)?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 外部 Origin は gate() で 403
+        let bad_origin = gate(
+            MAIN_WEBVIEW,
+            &request(
+                "GET",
+                &format!("/model/{cube_hash}/mesh"),
+                &[("Origin", "https://evil.example")],
+            ),
+            &origin,
+        );
+        let Gate::Done(denied) = bad_origin else {
+            panic!("foreign origin must be rejected");
+        };
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        // /model/{hash}/mesh 200 + X-Kura-Mesh-Version: 1 + HEAD
+        let mesh_ok = reply(
+            Some(&with),
+            &request("GET", &format!("/model/{cube_hash}/mesh"), &[]),
+            &origin,
+            false,
+        );
+        assert_eq!(mesh_ok.status(), StatusCode::OK);
+        assert_eq!(
+            header_of(&mesh_ok, "content-type").as_deref(),
+            Some("application/octet-stream")
+        );
+        assert_eq!(
+            header_of(&mesh_ok, "x-kura-mesh-version").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            header_of(&mesh_ok, "cache-control").as_deref(),
+            Some("private, max-age=300")
+        );
+        assert_eq!(&mesh_ok.body()[..4], b"KMSH");
+        assert_decorated(&mesh_ok, &origin, "model mesh 200");
+
+        let mesh_head = reply(
+            Some(&with),
+            &request("HEAD", &format!("/model/{cube_hash}/mesh"), &[]),
+            &origin,
+            true,
+        );
+        assert_eq!(mesh_head.status(), StatusCode::OK);
+        assert!(mesh_head.body().is_empty());
+        assert_eq!(
+            header_of(&mesh_head, "content-length"),
+            Some(mesh_ok.body().len().to_string())
+        );
+
+        // 413（上限超過）・404（未存在・孤立未登録）・415（glb 以外）
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{big_hash}/mesh"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{missing_hash}/mesh"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{orphan_hash}/mesh"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{orphan_hash}/orbit"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{HASH}/mesh"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+
+        // /model/{hash}/orbit 200 PNG + クエリ丸め & クランプ
+        let orbit_ok = reply(
+            Some(&with),
+            &request(
+                "GET",
+                &format!("/model/{cube_hash}/orbit?yaw=45&pitch=999&w=50"),
+                &[],
+            ),
+            &origin,
+            false,
+        );
+        assert_eq!(orbit_ok.status(), StatusCode::OK);
+        assert_eq!(
+            header_of(&orbit_ok, "content-type").as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(&orbit_ok.body()[..8], b"\x89PNG\r\n\x1a\n");
+        assert_decorated(&orbit_ok, &origin, "model orbit 200");
         session.close();
     }
 }

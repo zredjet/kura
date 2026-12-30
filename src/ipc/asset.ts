@@ -13,6 +13,10 @@ import {
   type AssetImageFactsDto,
   type AssetModelDto,
   type AssetSettingsPatchDto,
+  type ModelAnimationDetailDto,
+  type ModelDetailsDto,
+  type ModelMaterialDetailDto,
+  type ModelMeshDetailDto,
   ANALYSIS_ERROR_CODES,
   commands,
 } from './bindings';
@@ -38,6 +42,10 @@ export type {
   AssetImageFactsDto,
   AssetModelDto,
   AssetSettingsPatchDto,
+  ModelAnimationDetailDto,
+  ModelDetailsDto,
+  ModelMaterialDetailDto,
+  ModelMeshDetailDto,
 };
 
 /** 素材の欄の中身（解析の事実・設定・実効値・フォントと 3D の情報。DB だけを読む）。 */
@@ -61,6 +69,14 @@ export function setAssetSettings(
 /** アニメの帯の情報（その場で帯を作る。大きすぎれば `TooLarge`、混んでいれば `Busy`）。 */
 export function getAnim(itemId: number): Promise<AnimDto> {
   return unwrap(commands.itemAnimGet(itemId));
+}
+
+/** 3D モデル（glb）のメッシュ・材質・アニメーション・拡張機能の詳細（オンデマンド取得）。 */
+export function getModelDetails(
+  itemId: number,
+  sessionId: number | null = null,
+): Promise<ModelDetailsDto> {
+  return unwrap(commands.itemModelDetailsGet(itemId, sessionId));
 }
 
 /** まだ解析していないものを先に解析する（待つものがあれば true）。 */
