@@ -100,6 +100,7 @@ Kura Library.kuralib/
 | `0017_retire_job` | 退役する読み手の記録をアンカーへ移すジョブ（M16 段 5。§4「退役する読み手の移し替え（M16）」、docs/editing.md §9.4、ADR-222）：`jobs_kind` に `retire` を足す（名前付きの CHECK の入れ替えだけ。表・列・索引は足さない。移したアンカーは `edit_anchors` の行で、鍵の `options_digest` を別のドメインにする）。Plain（合成 10 万件 `--history` で 0.60〜0.61 ms。照合の差 0。`bench migrate --runs 3`、2026-11-23） |
 | `0018_fixed_inputs` | 固定の素材（`InputRole::Fixed`）の参照保護（M20 段 7。docs/editing.md §20.7、ADR-260）：版の入力 `item_version_inputs` に台帳 `blobs(id)` への外部キー `blob_id` と索引 `idx_item_version_inputs_blob` を足し（既存行はすべて `primary` のため NULL のまま、表の書き換えなし）、未保存の下書き `edit_draft_blobs`（`item_id` は `edit_drafts(item_id)` へ CASCADE、`blob_id` は ON DELETE なし）と保存ジョブ `edit_job_blobs`（`job_id` は外部キーなし、`blob_id` は ON DELETE なし）および各 `blob_id` 索引を足す。3 表すべてを `library::ledger::REFERRERS` へ登録。Plain（合成 10 万件 `--history` で **0.42〜0.43 ms**。照合の差 0。`bench migrate --runs 3`、2026-12-20） |
 | `0019_ml_assets` | 機械学習で生成した固定素材の由来台帳 `edit_ml_assets` と構造指紋子表 `edit_ml_asset_keys`（M26 段 2。docs/editing.md §26.3、ADR-272）：`edit_ml_assets` は `blob_id`（`blobs(id)` への ON DELETE なし外部キー、`library::ledger::REFERRERS` 7 表目へ登録。異入力から同一マスク PNG が生成された場合に衝突しないよう `blob_id` は非一意）・`generator`・`params_json`・`input_digest`（32B）・`os_version`・`compute_device`・`created_at` と `UNIQUE(input_digest, generator, params_json)`・`idx_edit_ml_assets_blob` を持ち、同一 `input_digest` へ複数の構造指紋 `input_key`（別文書・別レイヤー）がキャッシュヒットしても互いに `stale` 化しないよう `edit_ml_asset_keys(asset_id REFERENCES edit_ml_assets(id) ON DELETE CASCADE, input_key BLOB(32), PRIMARY KEY(asset_id, input_key)) WITHOUT ROWID` と `idx_edit_ml_asset_keys_key(input_key, asset_id)` へ 1 対多分離する。新しい表だけなので Plain（表の書き換えなし。合成 10 万件 `--history` で **0.18〜0.20 ms**。照合の差 0・FK 違反 0・`fts`/`quick_check` ok。`bench migrate --runs 3`、2026-12-25） |
+| `0020_project_sync_links` | プロジェクト同期所有権の永続リンク `project_sync_links`（M31a。§4「プロジェクトと使った記録（M15）」、ADR-284）：照らし直しで消える `project_files` やハッシュ一致のみとは分離し、Kura が書き出したファイル（`ownership = 'export'`）と利用者が明示採用したファイル（`ownership = 'adopted'`）を `(project_id, rel_path)` 一意で永続管理する。`expected_dest_hash`・`dest_ext`・`convert_settings_json`・`source_hash_at_sync`・`missing_since`（消失墓石。再出現で NULL 復帰）を持ち、`projects(id)` と `items(id)` へ `ON DELETE CASCADE`（`blobs` は直接参照しないため `ledger::REFERRERS` は 7 系統のまま）、索引は `idx_project_sync_links_project`・`idx_project_sync_links_item`。新しい表と索引だけなので Plain |
 
 ```sql
 -- ===== 実ファイルの台帳（0007。files/ab/cd/<hash>.<ext> 1 つに 1 行）=====
@@ -852,6 +853,25 @@ CREATE TABLE export_files (
 ) WITHOUT ROWID;
 CREATE INDEX idx_export_files_item ON export_files(item_id);
 
+-- ===== プロジェクト同期所有権リンク（0020。M31a。ADR-284）=====
+CREATE TABLE project_sync_links (
+  id                    INTEGER PRIMARY KEY,
+  project_id            INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  rel_path              TEXT    NOT NULL,                -- プロジェクトルートからの正規化 POSIX 相対パス（/ 区切り）
+  item_id               INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  ownership             TEXT    NOT NULL CONSTRAINT project_sync_links_ownership CHECK (ownership IN ('export', 'adopted')),
+  expected_dest_hash    BLOB    NOT NULL,                -- 配置時の実ファイル BLAKE3 32 バイト
+  dest_ext              TEXT    NOT NULL,                -- 出力ファイル拡張子（小文字）
+  convert_settings_json TEXT,                            -- NULL=コピー、非NULL=変換設定 JSON（{"format":...,"options":...}）
+  source_hash_at_sync   BLOB    NOT NULL,                -- 同期時点の items.hash（32 バイト）
+  missing_since         INTEGER,                         -- 消失を初めて検知した Unix ms 墓石（再出現で NULL 復帰）
+  created_at            INTEGER NOT NULL,
+  updated_at            INTEGER NOT NULL,
+  UNIQUE(project_id, rel_path)
+);
+CREATE INDEX idx_project_sync_links_project ON project_sync_links(project_id);
+CREATE INDEX idx_project_sync_links_item ON project_sync_links(item_id);
+
 -- ===== 全文検索（外部コンテンツ FTS5、trigram）=====
 CREATE VIRTUAL TABLE items_fts USING fts5(
   title, original_name, note, source_url,
@@ -1412,6 +1432,7 @@ C（版に戻す・下書き・不変条件）と、段 3（GC・ゴミ箱を空
 - **持ち出し先のプロジェクト**（段 5。ADR-207）：設定 `project.dragout` にプロジェクトの ID を置く（`export::dragout::set_target`。ないプロジェクトは断り、null は行を消す）。`dragout::target` は、置いた ID のプロジェクトが `projects` に主キーであればそれ、なければ（選んでいない）`SELECT id FROM projects LIMIT 2` が 1 行だけならそれを使う。`project::remove` は、外すプロジェクトが選んだものなら同じトランザクションで設定の行を消す（`projects.id` は AUTOINCREMENT でなく、最大の ID を外すと次の登録が同じ ID になるので、残すと次の登録を選んだことになる。段 5 の検証の直し）。ドラッグアウトの名前と形式はそのプロジェクトの持ち出しの既定（なければ名前も形式もそのまま）。
 - **書き出したファイル** `export_files`（0016。段 3 の検証の直し・利用者の決定）：書き出しが新しく置いた・置き換えたファイルを、正規化した絶対パスを鍵に `INSERT … ON CONFLICT(path) DO UPDATE` で記録する（大文字小文字を直したら古いパスの行を消す）。書き出し先に同じ名前のファイルがあれば、実際の名前（大文字小文字を問わず探す）の行を主キーで引き、記録が同じアイテムで、この回のジョブでなく、大きさ・更新時刻・中身が記録と同じときだけ置き換える（取り込み元のファイル・利用者が直したファイル・ほかのアイテムとして書いたファイルは置き換えない）。ユニットのフォルダは、同じ名前のフォルダの中（`path > 'フォルダ/' AND path < 'フォルダ0'`。主キーの範囲）にそのユニットのアイテムの記録があれば使い直す。消えたファイルの記録は残る（同じ名前の新しいファイルは中身が記録と違うので置き換えない）。
 - **持ち出しの既定** `projects.settings`（段 3）：`project::settings` が `export::ExportPreset::from_json` で読む（`'{}'`・読めないものはエンジンの既定：godot は snake_case、unity は PascalCase、folder はそのまま。形式は「変えない（書けない形式は変える）」、JSON は添えない）。`set_settings` は名前のテンプレートと形式を確かめてから書く。
+- **プロジェクト同期所有権リンク** `project_sync_links`（0020。M31a。ADR-284）：`ExportHandler` が登録済みプロジェクト配下（`project::within` の `(dev, ino)` 照合）へ新規作成・置換したファイル、または `export_files` の `item_id`・`hash`・サイズ・mtime が完全一致する既存 Kura 書き出しのみ `ownership = 'export'` で自動 upsert する（未管理の既存ファイルとハッシュが偶然一致しても所有権を奪わず、実書込なしの `same` 分岐では既存の `'adopted'` を `'export'` へ上書きしない。`(id, root, created_at)` 一致も検証）。読み取り専用の `project_sync_status` は `WHERE project_id = ?1`（`idx_project_sync_links_project` / `sqlite_autoindex_project_sync_links_1`）と `project_files`（主キー `(project_id, path)`）を引き、DB ロック外で各セグメントの `symlink_metadata` ＋ `O_NOFOLLOW | O_NONBLOCK` ＋ `fstat (dev, ino)` 照合により実ファイルをハッシュして `UpToDate` / `OutdatedCopy` / `OutdatedConvert` / `ExternalConflict`（`source_changed` 併記）/ `MissingOnDisk`（`missing_since` 墓石を 6 条件 CAS＋ルート存在再確認で保持・再出現で NULL クリア。行は削除しない）/ `Unreadable` と未管理一致 `UnownedMatch` へ分類する。利用者の明示採用 `adopt_sync_link`（DB のみ、insert-only `ownership = 'adopted'`、ディスク内容の `current`/`original`/`version`/`output` 由来検証［`idx_item_versions_output` / `item_outputs` 主キー利用］＋由来別 `source_hash_at_sync` 設定・既存所有行は `Conflict`）・解除 `unlink_sync_link`（DB のみ）も `sqlite_autoindex_project_sync_links_1` を使い、M30 重複整理警告向け `linked_project_counts` は `idx_project_sync_links_item` で `COUNT(DISTINCT project_id)` を引く（全クエリが索引検索、テーブルスキャンなし）。
 
 ### 退役する読み手の移し替え（M16 段 5。`crates/kura-core/src/edit/retire.rs`・`edit/save/retire.rs`。docs/editing.md §9.4、ADR-222）
 

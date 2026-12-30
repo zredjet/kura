@@ -2,6 +2,7 @@
 //! まとめる。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -106,6 +107,8 @@ pub struct LibrarySession {
     startup: Mutex<Option<JoinHandle<()>>>,
     /// ドラッグアウトの係（M15 段 5。閉じると作るのをやめ、一時置き場を消す）。
     dragout: DragOuts,
+    /// セッションを閉じ始めた印（M31a：オンデマンド同期・未使用スキャン等を即座に中断する）。
+    closing: Arc<AtomicBool>,
 }
 
 impl LibrarySession {
@@ -316,6 +319,7 @@ impl LibrarySession {
             backup,
             startup: Mutex::new(Some(startup)),
             dragout,
+            closing: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -337,6 +341,11 @@ impl LibrarySession {
     /// ドラッグアウトの係（M15 段 5）。
     pub fn dragout(&self) -> &DragOuts {
         &self.dragout
+    }
+
+    /// このセッションが閉じ始めたかを伝えるフラグ（`close` の最初に true になる）。
+    pub fn closing_flag(&self) -> Arc<AtomicBool> {
+        self.closing.clone()
     }
 
     /// 外部ツールの場所が変わった：エンジンのコーデックの組を、次に使うときに作り直す（ffmpeg を探し直す）。解析のジョブを
@@ -436,6 +445,7 @@ impl LibrarySession {
     /// 閉じる。実行中のジョブは次回の起動で再開する。最後に DB を閉じてライブラリのロックを放す（`Arc` で握られた
     /// ライブラリが残っても、開き直し・ほかのアプリが当たらない）。
     pub fn close(&self) {
+        self.closing.store(true, Ordering::Release);
         // ドラッグアウトの用意をやめ、一時置き場（staging/dragout）を消す（描いている途中ならエンジンを止める前に。M15 段 5）
         self.dragout.close();
         // ライブラリの開いている間だけ有効な中止の印を立てる（試聴の /pcm の作業用のファイル作りを止める。M13 段 7）。

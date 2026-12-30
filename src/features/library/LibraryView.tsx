@@ -19,6 +19,7 @@ import { ImportProgress } from '../import/ImportProgress';
 import { MiniPlayer, useMiniPlayerVisible } from '../player/MiniPlayer';
 import { pickAndImport } from '../import/useFileDrop';
 import { projectMenu, renameProjectWithPrompt } from '../projects/projectActions';
+import { openProjectSyncSheet } from '../projects/projectSyncStore';
 import { useProjectStore } from '../projects/projectStore';
 import { joinClauses, singleKind } from '../search/clauses';
 import { useTriageStore, type TriagePreset } from '../triage/triageStore';
@@ -207,6 +208,7 @@ export function LibraryView() {
         onSortMenu={sortMenu}
         onStartTriage={view.kind !== 'trash' ? startTriage : null}
         onCompareFonts={canCompareFonts ? compareFonts : null}
+        onOpenProjectSync={viewProject ? () => openProjectSyncSheet(viewProject.id) : null}
         layout={layout}
         onLayout={setLayout}
         viewMenu={

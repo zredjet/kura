@@ -543,6 +543,16 @@ export const commands = {
 	projectSettings: (id: number) => typedError<ExportPresetDto, AppError>(__TAURI_INVOKE("project_settings", { id })),
 	/**  プロジェクトの持ち出しの既定を書く（名前のテンプレートと形式を確かめる）。 */
 	projectSettingsSet: (id: number, preset: ExportPresetDto) => typedError<null, AppError>(__TAURI_INVOKE("project_settings_set", { id, preset })),
+	/**  プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。 */
+	projectSyncStatus: (projectId: number, sessionId: number | null) => typedError<ProjectSyncStatusDto, AppError>(__TAURI_INVOKE("project_sync_status", { projectId, sessionId })),
+	/**  未管理の一致ファイルを同期所有権（`ownership = 'adopted'`）へ DB のみで明示採用する（M31a）。 */
+	projectSyncAdopt: (projectId: number, relPath: string, itemId: number, sessionId: number | null) => typedError<ProjectSyncLinkDto, AppError>(__TAURI_INVOKE("project_sync_adopt", { projectId, relPath, itemId, sessionId })),
+	/**  同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。 */
+	projectSyncUnlink: (projectId: number, relPath: string, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("project_sync_unlink", { projectId, relPath, sessionId })),
+	/**  プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。 */
+	projectUnusedScan: (projectId: number, sessionId: number | null, scanToken: number | null) => typedError<ProjectUnusedReportDto, AppError>(__TAURI_INVOKE("project_unused_scan", { projectId, sessionId, scanToken })),
+	/**  実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（`session_id` ＋任意 `scan_token` でスコープ隔離。M31a）。 */
+	projectUnusedCancel: (sessionId: number | null, scanToken: number | null) => typedError<null, AppError>(__TAURI_INVOKE("project_unused_cancel", { sessionId, scanToken })),
 	/**  レシピの一覧（並びの順）。 */
 	recipesList: () => typedError<RecipeSummaryDto[], AppError>(__TAURI_INVOKE("recipes_list")),
 	/**  1 件のレシピ。 */
@@ -1469,6 +1479,23 @@ export type DragOutTargetDto = {
 
 /**  重複の扱い。 */
 export type DuplicatePolicyDto = "addMemberships" | "ignore";
+
+/**  動的ロード呼び出し警告 1 件。 */
+export type DynamicLoadWarningDto = {
+	relPath: string,
+	line: number,
+	kind: string,
+	snippet: string,
+};
+
+/**  動的ロード領域配下の素材 1 件。 */
+export type DynamicRootAssetDto = {
+	relPath: string,
+	itemId: number | null,
+	itemTitle: string | null,
+	sizeBytes: number,
+	reason: string,
+};
 
 /**
  *  文書への変更 1 つ。JSON（エディタとの通信。M12）では `type` で種類を分ける（`{"type":"appendItems","node":3,…}`。
@@ -4727,6 +4754,78 @@ export type ProjectDto = {
 	updatedAt: number,
 };
 
+/**  採用・作成された永続同期リンク 1 件。 */
+export type ProjectSyncLinkDto = {
+	id: number,
+	projectId: number,
+	relPath: string,
+	itemId: number,
+	itemTitle: string,
+	itemExt: string,
+	itemTrashed: boolean,
+	ownership: SyncOwnershipDto,
+	destExt: string,
+	convertSettingsJson: string | null,
+	missingSince: number | null,
+	createdAt: number,
+	updatedAt: number,
+};
+
+/**  評価済みの所有済み同期リンク 1 件。 */
+export type ProjectSyncLinkStatusDto = {
+	id: number,
+	projectId: number,
+	relPath: string,
+	itemId: number,
+	itemTitle: string,
+	itemExt: string,
+	itemTrashed: boolean,
+	ownership: SyncOwnershipDto,
+	state: SyncDriftStateDto,
+	sourceChanged: boolean,
+	destExt: string,
+	convertSettingsJson: string | null,
+	missingSince: number | null,
+	createdAt: number,
+	updatedAt: number,
+};
+
+/**  プロジェクトの同期状況・ドリフト評価結果。 */
+export type ProjectSyncStatusDto = {
+	projectId: number,
+	projectRoot: string,
+	rootMissing: boolean,
+	summary: SyncSummaryDto,
+	links: ProjectSyncLinkStatusDto[],
+	unownedMatches: ProjectUnownedMatchDto[],
+};
+
+/**  未管理のハッシュ一致候補 1 件（厳密に読み取り専用）。 */
+export type ProjectUnownedMatchDto = {
+	relPath: string,
+	itemId: number,
+	itemTitle: string,
+	itemExt: string,
+	matched: string,
+	sizeBytes: number,
+};
+
+/**  未使用素材参照スキャンの結果。 */
+export type ProjectUnusedReportDto = {
+	projectId: number,
+	projectRoot: string,
+	engine: EngineDto,
+	status: UnusedScanStatusDto,
+	serializationMode: number | null,
+	statusReason: string | null,
+	unreferencedCandidates: UnusedCandidateDto[],
+	unresolvedAssets: UnresolvedAssetDto[],
+	dynamicRoots: DynamicRootAssetDto[],
+	dynamicLoadWarnings: DynamicLoadWarningDto[],
+	dynamicLoadWarningsTruncated: boolean,
+	coverage: ScanCoverageDto,
+};
+
 /**  画質（`best` / `1080` / `720` / `480`）。 */
 export type QualityDto = "best" | "1080" | "720" | "480";
 
@@ -4887,6 +4986,16 @@ export type RecipeSummaryDto = {
 export type RepeatModeDto = "off" | "all" | "one";
 
 export type RuleMatchDto = "all" | "any";
+
+/**  未使用素材スキャンの網羅率情報。 */
+export type ScanCoverageDto = {
+	scannedFiles: number,
+	unreadableFiles: number,
+	skippedLargeFiles: number,
+	unscannedReferences: number,
+	truncated: boolean,
+	complete: boolean,
+};
 
 /**  ドロップされたもの。 */
 export type ScanRootDto = {
@@ -5095,6 +5204,23 @@ export type SupportEntryDto = {
 	/**  ffprobe のコーデック名。 */
 	codec: string,
 	playable: boolean,
+};
+
+/**  同期リンクのドリフト状態。 */
+export type SyncDriftStateDto = "upToDate" | "outdatedCopy" | "outdatedConvert" | "externalConflict" | "missingOnDisk" | "unreadable";
+
+/**  同期リンクの所有権種別。 */
+export type SyncOwnershipDto = "export" | "adopted";
+
+/**  同期状況の件数サマリー。 */
+export type SyncSummaryDto = {
+	upToDate: number,
+	outdatedCopy: number,
+	outdatedConvert: number,
+	externalConflict: number,
+	missingOnDisk: number,
+	unreadable: number,
+	unownedMatches: number,
 };
 
 /**  OS にインストールされたシステムフォント 1 書体の DTO（`fonts_list_system`）。 */
@@ -5306,6 +5432,26 @@ export type UnitSummaryDto = {
 	createdAt: number,
 	lastPlayedAt: number | null,
 };
+
+/**  `.meta` 欠落・破損等により参照判定できない素材 1 件。 */
+export type UnresolvedAssetDto = {
+	relPath: string,
+	itemId: number | null,
+	itemTitle: string | null,
+	sizeBytes: number,
+	reason: string,
+};
+
+/**  未参照候補の素材 1 件。 */
+export type UnusedCandidateDto = {
+	relPath: string,
+	itemId: number | null,
+	itemTitle: string | null,
+	sizeBytes: number,
+};
+
+/**  未使用素材スキャンの完了状態。 */
+export type UnusedScanStatusDto = "completed" | "abortedBinarySerialization" | "unsupportedEngine" | "rootMissing";
 
 /**  値の種類。 */
 export type ValueKind = "image" | "frames" | "audio" | 

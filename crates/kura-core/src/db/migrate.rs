@@ -124,6 +124,10 @@ pub const MIGRATIONS: &[Migration] = &[
         "0019_ml_assets",
         include_str!("../../migrations/0019_ml_assets.sql"),
     ),
+    plain(
+        "0020_project_sync_links",
+        include_str!("../../migrations/0020_project_sync_links.sql"),
+    ),
 ];
 
 /// 当てたマイグレーション 1 つ。

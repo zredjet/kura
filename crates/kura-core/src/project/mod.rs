@@ -5,6 +5,8 @@
 //! あるもの」（ADR-202 (4)）。フォルダが見つからなければ記録を残して `missing` にする（段 2 の決定 4）。
 
 pub mod scan;
+pub mod sync_status;
+pub mod unused;
 pub mod walk;
 
 use std::path::{Path, PathBuf};
@@ -137,6 +139,48 @@ pub fn within(outer: &Path, inner: &Path) -> bool {
         Some(id) => inner.ancestors().any(|a| identity(a) == Some(id)),
         None => false,
     }
+}
+
+/// `inner` が `outer` の厳密な配下であれば、正規化した POSIX 相対パス（`/` 区切り）を返す。
+/// APFS の大文字小文字差・ファームリンク・親シンボリックリンク経由でも `(dev, ino)` 照合で相対パスを解決する。
+pub fn relative_within(outer: &Path, inner: &Path) -> Option<String> {
+    if !within(outer, inner) {
+        return None;
+    }
+    if let Ok(rel) = inner.strip_prefix(outer) {
+        let mut parts = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::Normal(os) => parts.push(os.to_str()?.to_string()),
+                _ => return None,
+            }
+        }
+        if !parts.is_empty() {
+            let joined = parts.join("/");
+            if sync_status::validate_rel_path(&joined).is_ok() {
+                return Some(joined);
+            }
+        }
+        return None;
+    }
+    let outer_id = identity(outer)?;
+    let mut parts = Vec::new();
+    let mut cur = inner;
+    loop {
+        if identity(cur) == Some(outer_id) {
+            break;
+        }
+        let name = cur.file_name()?.to_str()?.to_string();
+        parts.push(name);
+        cur = cur.parent()?;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    let joined = parts.join("/");
+    sync_status::validate_rel_path(&joined).ok()?;
+    Some(joined)
 }
 
 /// 登録するフォルダを確かめて正規化する（ファイルシステムを見るので、DB の書き手の外で呼ぶ）：あるフォルダで、パスが UTF-8 で、

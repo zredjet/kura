@@ -163,7 +163,9 @@ pub(crate) fn fill_latest(conn: &Connection) {
          INSERT INTO edit_ml_assets (id, blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
            SELECT 1, id, 'vision.foreground/1', '{}', x'01', 'macOS 26', 'Apple Vision', 98
              FROM blobs WHERE hash = x'04';
-         INSERT INTO edit_ml_asset_keys (asset_id, input_key) VALUES (1, x'02');",
+         INSERT INTO edit_ml_asset_keys (asset_id, input_key) VALUES (1, x'02');
+         INSERT INTO project_sync_links (project_id, rel_path, item_id, ownership, expected_dest_hash, dest_ext, convert_settings_json, source_hash_at_sync, missing_since, created_at, updated_at)
+           VALUES (1, 'art/a.png', 1, 'export', x'01', 'png', NULL, x'01', NULL, 98, 98);",
     )
     .unwrap();
 }
