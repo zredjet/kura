@@ -9,6 +9,7 @@ use std::sync::Arc;
 use kura_core::edit::EngineRuntime;
 use kura_core::edit::editor::{self, EditorEnv};
 use kura_core::edit::recipes::{self, EditorPick, RecipeSummary, StoredRecipe};
+use kura_core::edit::starter_recipes::{self, StarterMediaKind, StarterRecipeMeta};
 use kura_core::library::LibrarySession;
 use kura_core::time::now_ms;
 use kura_engine::Graph;
@@ -98,6 +99,48 @@ impl From<StoredRecipe> for RecipeDto {
 pub struct RecipeImportedDto {
     pub id: i64,
     pub notes: Vec<RecipeNote>,
+}
+
+/// 組み込みスターターレシピの対象メディア種別（M27 段 3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum StarterMediaKindDto {
+    Image,
+    Audio,
+}
+
+impl From<StarterMediaKind> for StarterMediaKindDto {
+    fn from(k: StarterMediaKind) -> Self {
+        match k {
+            StarterMediaKind::Image => Self::Image,
+            StarterMediaKind::Audio => Self::Audio,
+        }
+    }
+}
+
+/// 組み込みスターターレシピの一覧 1 件（M27 段 3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StarterRecipeMetaDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub media_kind: StarterMediaKindDto,
+    pub ops_summary: String,
+    pub note: Option<String>,
+}
+
+impl From<StarterRecipeMeta> for StarterRecipeMetaDto {
+    fn from(m: StarterRecipeMeta) -> Self {
+        Self {
+            id: m.id.to_string(),
+            name: m.name.to_string(),
+            description: m.description.to_string(),
+            media_kind: m.media_kind.into(),
+            ops_summary: m.ops_summary.to_string(),
+            note: m.note.map(str::to_string),
+        }
+    }
 }
 
 /// このライブラリのエンジンの実行の場（エンジンを使わないライブラリなら断る）。
@@ -411,6 +454,31 @@ pub async fn recipe_import(
         let runtime = runtime_of(&session)?;
         let (id, notes) = recipes::import(session.library().db(), &runtime, &raw)?;
         Ok(RecipeImportedDto { id, notes })
+    })
+    .await
+}
+
+/// 組み込みスターターレシピの一覧（静的・読み取り専用。M27 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn recipes_list_starters() -> Result<Vec<StarterRecipeMetaDto>, AppError> {
+    Ok(starter_recipes::list_starters()
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// 組み込みスターターレシピ `id` をマイレシピへ追加し、追加後の要約を返す（M27 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn recipes_import_starter(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RecipeSummaryDto, AppError> {
+    let session = state.session()?;
+    blocking(move || {
+        let runtime = runtime_of(&session)?;
+        Ok(starter_recipes::import_starter(session.library().db(), &runtime, &id)?.into())
     })
     .await
 }

@@ -12,6 +12,8 @@ import {
   EDIT_OPS,
   EQ_LIMITS,
   type CommitMode,
+  type EditAudioAutoTrimSilenceOutcomeDto_Serialize,
+  type EditAudioAutoTrimSilenceRequestDto,
   type EditAudioLengthDto,
   type EditAudioMarksDto,
   type EditAudioNodeDto,
@@ -142,6 +144,7 @@ export const EDIT_CATALOG: readonly OpDescriptor[] = EDIT_OPS as unknown as read
 
 export type {
   CommitMode,
+  EditAudioAutoTrimSilenceRequestDto,
   EditEqCurveDto,
   EditEqFirDto,
   EditFixedRectDto,
@@ -271,6 +274,8 @@ export type EditDto = Edit_Deserialize;
 export type EditOpenedDto = EditOpenedDto_Serialize;
 /** 手と表示の結果（Rust が返す形）。 */
 export type EditStepResultDto = EditStepResultDto_Serialize;
+/** 音声無音自動トリムの結果（Rust が返す形。M27 段 3）。 */
+export type EditAudioAutoTrimSilenceOutcomeDto = EditAudioAutoTrimSilenceOutcomeDto_Serialize;
 /** ML 非破壊背景削除／マスク作り直しの結果（Rust が返す形。M26 段 3）。 */
 export type EditMlStepOutcomeDto = EditMlStepOutcomeDto_Serialize;
 /** 文書の差分（Rust が返す形）。 */
@@ -446,6 +451,18 @@ export function detectHorizonEdit(
  */
 export function snapEdit(session: string, frame: number, radius: number): Promise<EditSnapDto> {
   return unwrap(commands.editSnap(session, frame, radius));
+}
+
+/**
+ * 音声エディタの 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 を流し、
+ * 前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する。
+ */
+export function autoTrimAudioSilenceEdit(
+  session: string,
+  viewport: EditViewportDto,
+  request: EditAudioAutoTrimSilenceRequestDto | null = null,
+): Promise<EditAudioAutoTrimSilenceOutcomeDto> {
+  return unwrap(commands.editAudioAutoTrimSilence(session, request, viewport));
 }
 
 /**

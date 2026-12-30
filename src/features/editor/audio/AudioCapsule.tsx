@@ -14,6 +14,7 @@ import styles from './Audio.module.css';
 import {
   AUDIO_TOOLS,
   type AudioTool,
+  autoTrimSilence,
   cancelTrim,
   setSelection,
   toggleBypass,
@@ -74,10 +75,35 @@ export function AudioToolSwitch() {
   );
 }
 
-/** 選択：始め・終わり、［選択の範囲に切り詰める］［選択をループにする］。 */
+/** 無音自動トリムボタンの実行可否・処理中状態（M27 段 3）。 */
+function useAutoTrimSilenceState(): { disabled: boolean; busy: boolean } {
+  const open = useEditorStore((s) => s.phase === 'open');
+  const saving = useEditorStore((s) => s.status?.saving != null);
+  const needsReopen = useEditorStore((s) => s.status?.needsReopen === true);
+  const pendingSteps = useEditorStore((s) => s.pendingSteps);
+  const mlBusy = useEditorStore((s) => s.mlBusy);
+  const frames = useAudioStore((s) => s.view?.frames ?? 0);
+  const solving = useAudioStore((s) => s.view?.solving ?? null);
+  const busy = useAudioStore((s) => s.autoTrimBusy);
+  return {
+    busy,
+    disabled:
+      !open ||
+      saving ||
+      needsReopen ||
+      pendingSteps ||
+      mlBusy ||
+      busy ||
+      frames <= 0 ||
+      solving !== null,
+  };
+}
+
+/** 選択：始め・終わり、［選択の範囲に切り詰める］［選択をループにする］［無音を自動トリム］。 */
 function SelectFields({ rate, frames }: { rate: number; frames: number }) {
   const sel = useAudioStore((s) => s.selection);
   const has = sel !== null && sel.end > sel.start;
+  const autoTrim = useAutoTrimSilenceState();
   return (
     <>
       <TimeField
@@ -114,13 +140,22 @@ function SelectFields({ rate, frames }: { rate: number; frames: number }) {
       >
         {t.selectionToLoopShort}
       </button>
+      <button
+        type="button"
+        className={editorStyles.pill}
+        disabled={autoTrim.disabled}
+        onClick={() => void autoTrimSilence()}
+      >
+        {autoTrim.busy ? t.autoTrimSilenceBusy : t.autoTrimSilence}
+      </button>
     </>
   );
 }
 
-/** 切り詰め：始め・終わり、使い方の一言、「やめる（esc）」「切り詰める（↵）」。 */
+/** 切り詰め：始め・終わり、使い方の一言、「やめる（esc）」「切り詰める（↵）」「無音を自動トリム」。 */
 function TrimFields({ rate }: { rate: number }) {
   const trim = useAudioStore((s) => s.trim);
+  const autoTrim = useAutoTrimSilenceState();
   if (!trim) return null;
   const b = trim.bounds;
   return (
@@ -154,6 +189,14 @@ function TrimFields({ rate }: { rate: number }) {
         onClick={confirmTrim}
       >
         {t.trimConfirm}
+      </button>
+      <button
+        type="button"
+        className={editorStyles.pill}
+        disabled={b === null || autoTrim.disabled}
+        onClick={() => void autoTrimSilence()}
+      >
+        {autoTrim.busy ? t.autoTrimSilenceBusy : t.autoTrimSilence}
       </button>
       <span className={styles.toolHint}>{b === null ? t.trimWaiting : t.trimHint}</span>
     </>

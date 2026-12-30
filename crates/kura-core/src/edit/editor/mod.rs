@@ -83,6 +83,10 @@ use kura_engine::{Digest, EngineError, Plan, Shape};
 use rusqlite::Connection;
 use serde_json::Value as Json;
 
+pub use audio::auto_trim::{
+    AutoTrimSilenceOutcome, AutoTrimSilenceParams, DEFAULT_AUTO_TRIM_THRESHOLD_DB,
+    MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, auto_trim_silence,
+};
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use fixed_pool::{add_fixed_input, add_fixed_item, prune_fixed_pool};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};

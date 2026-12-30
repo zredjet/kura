@@ -31,6 +31,7 @@ mod save_tests;
 #[cfg(test)]
 mod save_unit_tests;
 pub mod services;
+pub mod starter_recipes;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;

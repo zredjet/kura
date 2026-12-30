@@ -151,6 +151,15 @@ export const commands = {
 	 *  止めない（表示の外なら区間だけを描いて読む）。
 	 */
 	editSnap: (session: string, frame: number, radius: number) => typedError<EditSnapDto, AppError>(__TAURI_INVOKE("edit_snap", { session, frame, radius })),
+	/**  音声のエディタ：現在の出力へ流れの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する（M27 段 3）。 */
+	editAudioAutoTrimSilence: (session: string, request: {
+	/**  無音とみなす閾値（dBFS、−120.0〜0.0。省略時は −60.0 dBFS）。 */
+	thresholdDb?: number | null,
+	/**  削る対象とみなす最小無音長（ミリ秒。省略時は 0 ms）。 */
+	minMs?: number | null,
+	/**  音の前後へ残す余白（ミリ秒。省略時は 0 ms）。 */
+	padMs?: number | null,
+} | null, viewport: EditViewportDto) => typedError<EditAudioAutoTrimSilenceOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_audio_auto_trim_silence", { session, request, viewport })),
 	/**
 	 *  イコライザの曲線（M17 段 2。docs/editing.md §18.5）：`audio.eq` の引数とレート・チャンネルの数で、`points` 点（2〜2,048）の
 	 *  対数の格子のバンドごと・合成の利得と係数を返す。描かず、セッションも描画の錠も待たない（ドラッグの間に点・曲線を毎回の
@@ -504,6 +513,10 @@ export const commands = {
 	recipeExport: (id: number, path: string) => typedError<null, AppError>(__TAURI_INVOKE("recipe_export", { id, path })),
 	/**  `.kurarecipe`（開くダイアログで選んだ絶対パス）を読み込んで足す。通常のファイルだけを、4 MiB まで読む。 */
 	recipeImport: (path: string) => typedError<RecipeImportedDto, AppError>(__TAURI_INVOKE("recipe_import", { path })),
+	/**  組み込みスターターレシピの一覧（静的・読み取り専用。M27 段 3）。 */
+	recipesListStarters: () => typedError<StarterRecipeMetaDto[], AppError>(__TAURI_INVOKE("recipes_list_starters")),
+	/**  組み込みスターターレシピ `id` をマイレシピへ追加し、追加後の要約を返す（M27 段 3）。 */
+	recipesImportStarter: (id: string) => typedError<RecipeSummaryDto, AppError>(__TAURI_INVOKE("recipes_import_starter", { id })),
 	/**
 	 *  事前チェック（描かずに、当てられるか・出力の形・失うもの・見積もり・飛ばす理由）。進みは `batch://precheck`（`token`）。
 	 *  `batch_precheck_cancel` で止めると code `Conflict`（kura-core の Canceled）。同じ `token` の事前チェックが動いていれば Busy。
@@ -1397,6 +1410,37 @@ export type DuplicatePolicyDto = "addMemberships" | "ignore";
  *  項目は camelCase、種は 10 進の文字列）。
  */
 export type Edit = Edit_Serialize | Edit_Deserialize;
+
+/**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
+export type EditAudioAutoTrimSilenceOutcomeDto = EditAudioAutoTrimSilenceOutcomeDto_Serialize | EditAudioAutoTrimSilenceOutcomeDto_Deserialize;
+
+/**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
+export type EditAudioAutoTrimSilenceOutcomeDto_Deserialize = 
+/**  前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。 */
+{ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Deserialize } | 
+/**  全体が無音のためトリムできなかった（文書・履歴は無変更）。 */
+({ type: "allSilent" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
+/**  前後に削る無音が見つからなかった（文書・履歴は無変更）。 */
+({ type: "noChange" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
+
+/**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
+export type EditAudioAutoTrimSilenceOutcomeDto_Serialize = 
+/**  前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。 */
+{ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Serialize } | 
+/**  全体が無音のためトリムできなかった（文書・履歴は無変更）。 */
+({ type: "allSilent" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
+/**  前後に削る無音が見つからなかった（文書・履歴は無変更）。 */
+({ type: "noChange" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
+
+/**  音声エディタの無音自動トリムの頼み（M27 段 3）。 */
+export type EditAudioAutoTrimSilenceRequestDto = {
+	/**  無音とみなす閾値（dBFS、−120.0〜0.0。省略時は −60.0 dBFS）。 */
+	thresholdDb?: number | null,
+	/**  削る対象とみなす最小無音長（ミリ秒。省略時は 0 ms）。 */
+	minMs?: number | null,
+	/**  音の前後へ残す余白（ミリ秒。省略時は 0 ms）。 */
+	padMs?: number | null,
+};
 
 /**  音声の長さ（フレームと標本化周波数）。 */
 export type EditAudioLengthDto = {
@@ -4804,6 +4848,19 @@ export type Source =
  *  `{"type":"time","ms":2000,"anchor":"start"}`。
  */
 { type: "time"; ms: number; anchor: TimeAnchor };
+
+/**  組み込みスターターレシピの対象メディア種別（M27 段 3）。 */
+export type StarterMediaKindDto = "image" | "audio";
+
+/**  組み込みスターターレシピの一覧 1 件（M27 段 3）。 */
+export type StarterRecipeMetaDto = {
+	id: string,
+	name: string,
+	description: string,
+	mediaKind: StarterMediaKindDto,
+	opsSummary: string,
+	note: string | null,
+};
 
 /**  `Edit::InsertSubgraph` で追加する新規ノード 1 つの仕様。 */
 export type SubgraphNode = SubgraphNode_Serialize | SubgraphNode_Deserialize;

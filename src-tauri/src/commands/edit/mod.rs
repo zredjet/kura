@@ -22,13 +22,13 @@ mod step_dto;
 
 #[allow(unused_imports)]
 pub use audio_dto::{
-    EditAudioLengthDto, EditAudioLengthsDto, EditAudioMarksDto, EditAudioNodeDto,
-    EditAudioSourceDto, EditAudioViewDto, EditAudioViewportDto, EditAuditionDto,
-    EditAuditionPhaseDto, EditAuditionRequestDto, EditDbRangeDto, EditDynamicsDto,
-    EditDynamicsRequestDto, EditEqBandCurveDto, EditEqCurveDto, EditEqCurveRequestDto,
-    EditEqFirDto, EditLoudnessDto, EditLoudnessStateDto, EditMarkerDto, EditMeasureTargetDto,
-    EditPeaksInfoDto, EditSeriesSignalDto, EditSeriesSlotDto, EditSnapDto, EditSourcePieceDto,
-    EditSpecAverageDto, EditSpecAveragePhaseDto, EditSpecAverageRequestDto,
+    EditAudioAutoTrimSilenceOutcomeDto, EditAudioAutoTrimSilenceRequestDto, EditAudioLengthDto,
+    EditAudioLengthsDto, EditAudioMarksDto, EditAudioNodeDto, EditAudioSourceDto, EditAudioViewDto,
+    EditAudioViewportDto, EditAuditionDto, EditAuditionPhaseDto, EditAuditionRequestDto,
+    EditDbRangeDto, EditDynamicsDto, EditDynamicsRequestDto, EditEqBandCurveDto, EditEqCurveDto,
+    EditEqCurveRequestDto, EditEqFirDto, EditLoudnessDto, EditLoudnessStateDto, EditMarkerDto,
+    EditMeasureTargetDto, EditPeaksInfoDto, EditSeriesSignalDto, EditSeriesSlotDto, EditSnapDto,
+    EditSourcePieceDto, EditSpecAverageDto, EditSpecAveragePhaseDto, EditSpecAverageRequestDto,
     EditSpecAverageStatusDto, EditSpecChannelDto, EditSpecPortDto, EditSpecRequestDto,
     EditSpecSideDto, EditSpectroChannelsDto, EditSpectroDto, EditSpectroRequestDto,
 };
@@ -357,6 +357,24 @@ pub async fn edit_snap(
             frame: s.frame,
             found: s.found,
         })
+    })
+    .await
+}
+
+/// 音声のエディタ：現在の出力へ流れの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する（M27 段 3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_audio_auto_trim_silence(
+    state: State<'_, AppState>,
+    session: String,
+    request: Option<EditAudioAutoTrimSilenceRequestDto>,
+    viewport: EditViewportDto,
+) -> Result<EditAudioAutoTrimSilenceOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let params = request.unwrap_or_default().into();
+        Ok(editor::auto_trim_silence(&env, &session, params, &viewport.into())?.into())
     })
     .await
 }

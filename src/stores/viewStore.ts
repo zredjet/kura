@@ -94,6 +94,8 @@ interface ViewState extends Saved {
   tags: boolean;
   /** レシピの画面を開いていればその ID（一覧の代わりに出す。M14 段 7）。 */
   recipe: number | null;
+  /** 組み込みスターターレシピ集の画面を開いているか（一覧の代わりに出す。M27 段 3）。 */
+  starterRecipes: boolean;
   /** ユニットを開いているときの戻り先。 */
   parent: ListView | null;
   /** 検索の条件（チップの列。docs/search-query.md）。一覧を切り替えると外す（ADR-53）。 */
@@ -112,6 +114,8 @@ interface ViewState extends Saved {
   openTags: () => void;
   /** レシピの画面を開く。 */
   openRecipe: (id: number) => void;
+  /** スターターレシピ集の画面を開く（M27 段 3）。 */
+  openStarterRecipes: () => void;
   /** ユニットの中を開く（戻り先は今の一覧）。 */
   openUnit: (unitId: number) => void;
   /** ユニットの中から戻る。 */
@@ -138,6 +142,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
   downloads: false,
   tags: false,
   recipe: null,
+  starterRecipes: false,
   parent: null,
   filter: [],
   parentFilter: [],
@@ -150,6 +155,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
       downloads: false,
       tags: false,
       recipe: null,
+      starterRecipes: false,
       parent: null,
       filter: [],
       parentFilter: [],
@@ -162,6 +168,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
       downloads: false,
       tags: false,
       recipe: null,
+      starterRecipes: false,
       selection: EMPTY_SELECTION,
       quickLook: false,
     }),
@@ -171,6 +178,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
       playlist: null,
       tags: false,
       recipe: null,
+      starterRecipes: false,
       selection: EMPTY_SELECTION,
       quickLook: false,
     }),
@@ -180,12 +188,24 @@ export const useViewStore = create<ViewState>((set, get) => ({
       downloads: false,
       playlist: null,
       recipe: null,
+      starterRecipes: false,
       selection: EMPTY_SELECTION,
       quickLook: false,
     }),
   openRecipe: (id) =>
     set({
       recipe: id,
+      starterRecipes: false,
+      tags: false,
+      downloads: false,
+      playlist: null,
+      selection: EMPTY_SELECTION,
+      quickLook: false,
+    }),
+  openStarterRecipes: () =>
+    set({
+      starterRecipes: true,
+      recipe: null,
       tags: false,
       downloads: false,
       playlist: null,
@@ -201,6 +221,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
       downloads: false,
       tags: false,
       recipe: null,
+      starterRecipes: false,
       parent: fromUnit ? parent : view,
       filter: [],
       parentFilter: fromUnit ? parentFilter : filter,
