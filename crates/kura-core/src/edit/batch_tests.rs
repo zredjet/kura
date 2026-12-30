@@ -6787,3 +6787,190 @@ fn ml_batch_precheck_existing_fixed_mask_over_64mp_and_audio_notes() {
         "両方の note が保持されること: {codes:?}"
     );
 }
+
+/// 独立再レビュー最終修正 Medium 回帰テスト：
+/// 既存 `Fixed` 入力（`InputId(1)`）を持つ編集済み `head_doc`（`version = 1`）に対し、
+/// `ml_inputs` と非空 `bindings`（`SettingKey::Grid`）の両方を持つレシピが
+/// `precheck` で `apply` に入り、実バッチ実行でも `InputId(1)` 欠落でスキップされず `saved` になること。
+#[test]
+fn ml_batch_with_bindings_on_edited_head_with_fixed_input_saves() {
+    let (provider, calls) = FakeBatchMlProvider::fixed_box();
+    let env = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), None);
+
+    // 16×16 RGBA8 画像と既存 Gray8 Fixed マスク
+    let png = {
+        let px = kura_engine::value::Raster::from_rows(
+            16,
+            16,
+            PixelFormat::Rgba8,
+            None,
+            &vec![200u8; 16 * 16 * 4],
+        )
+        .unwrap();
+        let val = Value::Image(Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0
+    };
+    let (edited, _) = add_item(&env.lib, &png, "png", "編集済み画像");
+    // Editor 経由で本物の ML 背景削除版（version = 1, InputId(1) = Fixed マスク）を保存する
+    let eenv = super::editor::EditorEnv {
+        library: &env.lib,
+        jobs: &env.jobs,
+        engine: &env.engine,
+    };
+    let opened = super::editor::open(
+        &eenv,
+        &super::editor::OpenRequest {
+            item_id: edited,
+            viewport: super::editor::Viewport::whole(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    let ed_out = super::editor::ml_remove_background(
+        &eenv,
+        &opened.session,
+        super::editor::MlRemoveBgTarget::Background,
+        &super::editor::Viewport::whole(),
+    )
+    .unwrap();
+    assert!(matches!(
+        ed_out,
+        super::editor::MlStepOutcome::Applied { .. }
+    ));
+    let save_started = super::editor::save(
+        &eenv,
+        &opened.session,
+        super::editor::SaveMode::Overwrite,
+        None,
+    )
+    .unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    assert_done(&env.jobs.get(save_started.job).unwrap());
+    super::editor::close(eenv.engine, &opened.session);
+    assert!(head(&env.lib, edited).version >= 1);
+
+    env.lib
+        .db()
+        .write(move |tx| {
+            let now = crate::time::now_ms();
+            crate::asset::set_settings(
+                tx,
+                &[edited],
+                &crate::asset::SettingsPatch {
+                    grid: Some(crate::asset::Change::Set(crate::asset::GridSetting {
+                        cell_w: 8,
+                        cell_h: 8,
+                        offset_x: 0,
+                        offset_y: 0,
+                        gap_x: 0,
+                        gap_y: 0,
+                        count: None,
+                    })),
+                    ..Default::default()
+                },
+                now,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // ml_inputs（subject_mask）＋ 非空 bindings（SettingKey::Grid）のレシピ
+    let mut g = Graph::new_single();
+    let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
+    g.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed { hash: slot_digest },
+        decode: DecodeOptions::default(),
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(2),
+        op: "sprite.split_grid".into(),
+        v: 1,
+        params: json!({
+            "grid": { "cellW": 8, "cellH": 8, "offsetX": 0, "offsetY": 0, "gapX": 0, "gapY": 0 },
+            "durationMs": 100,
+            "skipEmpty": false
+        }),
+        inputs: vec![kura_engine::doc::PortRef::Node { id: NodeId(1) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(3),
+        op: "sprite.pack_grid".into(),
+        v: 1,
+        params: json!({ "columns": 1, "gapX": 0, "gapY": 0, "fill": null }),
+        inputs: vec![kura_engine::doc::PortRef::Node { id: NodeId(2) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.next_id = 4;
+    g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(3) };
+    let recipe = kura_engine::recipe::Recipe {
+        name: "ML＋グリッド".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: g,
+        bindings: vec![Binding {
+            node: NodeId(2),
+            param: "grid".into(),
+            part: None,
+            from: Source::Setting {
+                key: SettingKey::Grid,
+            },
+        }],
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "vision.foreground/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let rec_id = env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &recipe, 2))
+        .unwrap();
+
+    let p = precheck_of(
+        &env,
+        RecipeSource::Recipe(rec_id),
+        &[edited],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(
+        p.apply,
+        vec![edited],
+        "precheck で apply に入ること: {p:#?}"
+    );
+
+    let job = env.run(rec_id, &[edited], BatchMode::Overwrite);
+    assert_done(&job);
+    assert_eq!(env_row_state(&env, job.id, edited), "saved");
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+    assert_consistent(&env.lib);
+}

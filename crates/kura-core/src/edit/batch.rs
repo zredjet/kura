@@ -1493,7 +1493,7 @@ impl BatchHandler {
         if recipe.bindings.is_empty() && !recipe.has_ml_inputs() {
             return instantiate(&BTreeMap::new()).map(Flow::Go);
         }
-        if recipe.bindings.is_empty() && recipe.has_ml_inputs() {
+        if recipe.has_ml_inputs() {
             let head_shapes = self.read_head_header_shapes(unit, runtime, item, head_doc)?;
             return match head_shapes {
                 Flow::Go(shapes) => instantiate(&shapes).map(Flow::Go),
@@ -1633,8 +1633,18 @@ impl BatchHandler {
                                         &mon,
                                     )
                                 })
-                                .map_err(|e| failed(from_engine("元を読めません", e)))?
-                                .0;
+                                .map_err(|e| {
+                                    if matches!(e.root(), EngineError::Canceled) {
+                                        CoreError::Canceled
+                                    } else {
+                                        from_engine("元を読めません", e)
+                                    }
+                                });
+                            let s = match s {
+                                Ok((shape, _)) => shape,
+                                Err(CoreError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+                                Err(e) => return Err(failed(e)),
+                            };
                             (
                                 s,
                                 spec.original.clone(),
