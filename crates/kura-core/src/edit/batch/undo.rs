@@ -318,7 +318,7 @@ impl BatchHandler {
         match self.saver.revert_reuse(unit, item, base, to, &record) {
             Ok(Reverted::Committed(c)) => Ok(Outcome::Done { saved: c.saved }),
             Ok(Reverted::Rebuild(plan)) => match self.saver.prepare_rebuild(unit, *plan) {
-                Ok(Flow::Go(w)) => Ok(Outcome::Ready(task, Box::new(w))),
+                Ok(Flow::Go(w)) => Ok(Outcome::Ready(task, Box::new(w), Vec::new())),
                 // 作り直しの途中で止めた（一時停止なら作業用の PCM を残しうる。鍵を渡して、中止のときに捨てる）
                 Ok(Flow::Stop(_)) => Ok(Outcome::Stopped(kept(to))),
                 Err(e) => classify(e),

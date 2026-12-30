@@ -136,6 +136,10 @@ pub const MIGRATIONS: &[Migration] = &[
         "0022_project_sync_intents",
         include_str!("../../migrations/0022_project_sync_intents.sql"),
     ),
+    plain(
+        "0023_recipe_ml_inputs",
+        include_str!("../../migrations/0023_recipe_ml_inputs.sql"),
+    ),
 ];
 
 /// 当てたマイグレーション 1 つ。

@@ -13,8 +13,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Binding, MAX_BINDINGS, MAX_BINDINGS_BYTES, MAX_RECIPE_BYTES, RECIPE_SCHEMA, Recipe, RecipeKind,
-    Requirement, check_text, sort_bindings,
+    Binding, MAX_BINDINGS, MAX_BINDINGS_BYTES, MAX_ML_INPUTS, MAX_ML_INPUTS_BYTES, MAX_PRE_STEPS,
+    MAX_PRE_STEPS_BYTES, MAX_RECIPE_BYTES, MlInputSlot, PreAnalysisStep, Recipe, RecipeKind,
+    Requirement, canonicalize_ml_inputs, check_text, sort_bindings,
 };
 use crate::digest::{Digest, canonical_len_within, canonical_within, hash_canonical};
 use crate::doc::{self, Graph, NodeId, SchemaStep};
@@ -24,7 +25,22 @@ use crate::op::OpStatus;
 use crate::render::Engine;
 
 /// 封筒のスキーマの移行の表：`RECIPE_STEPS[i]` はスキーマ `i + 1` を `i + 2` へ移す。上げたら 1 つ足す（消さない）。
-const RECIPE_STEPS: &[SchemaStep] = &[];
+const RECIPE_STEPS: &[SchemaStep] = &[recipe_1_to_2];
+
+/// 1 → 2：`mlInputs` / `preSteps` を既定の空配列で補う（スキーマ 1 ファイルへの混入は拒否）。
+fn recipe_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+    let Some(map) = value.as_object_mut() else {
+        return Err(bad_graph("レシピがオブジェクトではありません"));
+    };
+    if map.contains_key("mlInputs") || map.contains_key("preSteps") {
+        return Err(bad_graph(
+            "schema 1 のレシピに mlInputs / preSteps は含められません",
+        ));
+    }
+    map.insert("mlInputs".into(), serde_json::Value::Array(Vec::new()));
+    map.insert("preSteps".into(), serde_json::Value::Array(Vec::new()));
+    Ok(value)
+}
 
 /// 読み込んだレシピと、今の版でない操作の印。
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +61,7 @@ pub struct RecipeNote {
     pub status: OpStatus,
 }
 
-/// 書く形（封筒）。
+/// 書く形（封筒）。`ml_inputs` と `pre_steps` が空のときは旧互換のため `schema: 1` で書き出し、両項目を省略する。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileOut<'a> {
@@ -57,6 +73,10 @@ struct FileOut<'a> {
     requires: Vec<Requirement>,
     graph: &'a Graph,
     bindings: Vec<Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ml_inputs: Vec<MlInputSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pre_steps: Vec<PreAnalysisStep>,
 }
 
 /// 読む形（封筒。文書は `doc::load_value` で読むので JSON のまま受ける）。
@@ -75,6 +95,10 @@ struct FileIn {
     graph: serde_json::Value,
     #[serde(default)]
     bindings: Vec<Binding>,
+    #[serde(default)]
+    ml_inputs: Vec<MlInputSlot>,
+    #[serde(default)]
+    pre_steps: Vec<PreAnalysisStep>,
 }
 
 fn bad_graph(message: impl Into<String>) -> EngineError {
@@ -92,19 +116,28 @@ fn too_large(e: EngineError) -> EngineError {
 }
 
 impl Recipe {
-    /// 書く形（`requires` は求め直し、`bindings` は並べる）。
+    /// 書く形（`requires` は求め直し、`bindings` と `ml_inputs` は並べる。`ml_inputs`/`pre_steps` が空なら `schema: 1`）。
     fn file_form(&self) -> FileOut<'_> {
         let mut bindings = self.bindings.clone();
         sort_bindings(&mut bindings);
+        let mut ml_inputs = self.ml_inputs.clone();
+        ml_inputs.sort_by(|a, b| a.slot.cmp(&b.slot));
+        let schema = if self.is_v2() {
+            super::RECIPE_SCHEMA
+        } else {
+            1
+        };
         FileOut {
             kura: "recipe",
-            schema: RECIPE_SCHEMA,
+            schema,
             name: &self.name,
             description: &self.description,
             kind: self.kind,
             requires: self.requires(),
             graph: &self.graph,
             bindings,
+            ml_inputs,
+            pre_steps: self.pre_steps.clone(),
         }
     }
 
@@ -154,13 +187,13 @@ impl Engine {
             .get("schema")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| bad_graph("レシピの schema がありません"))?;
-        if schema > u64::from(RECIPE_SCHEMA) {
+        if schema > u64::from(super::RECIPE_SCHEMA) {
             return Err(EngineError::Invalid(Issues::one(Issue::error(
                 IssueCode::SchemaTooNew,
                 format!("この版の Kura より新しいレシピです（schema {schema}）"),
             ))));
         }
-        let value = doc::migrate_with(value, schema as u32, RECIPE_SCHEMA, RECIPE_STEPS)?;
+        let value = doc::migrate_with(value, schema as u32, super::RECIPE_SCHEMA, RECIPE_STEPS)?;
         // 4：封筒の型と名前・説明
         let file: FileIn = serde_json::from_value(value)
             .map_err(|e| bad_graph(format!("レシピの形が正しくありません: {e}")))?;
@@ -171,17 +204,33 @@ impl Engine {
                 file.bindings.len()
             )));
         }
+        if file.ml_inputs.len() > MAX_ML_INPUTS {
+            return Err(bad_graph(format!(
+                "ML 入力スロットが多すぎます（{} 個。上限 {MAX_ML_INPUTS}）",
+                file.ml_inputs.len()
+            )));
+        }
+        if file.pre_steps.len() > MAX_PRE_STEPS {
+            return Err(bad_graph(format!(
+                "事前解析ステップが多すぎます（{} 個。上限 {MAX_PRE_STEPS}）",
+                file.pre_steps.len()
+            )));
+        }
         // 5：文書（スキーマの確かめと移行・型・大きさ）と、封筒の全体の正規の形の長さ・深さ（膨らむ数・深い入れ子）。文書は
         // `Recipe::new` と同じく保存の形に往復させて持つ（引数の 16.0・-0 を 16・0 にし、書いて読み直したレシピと等しくする）
         let graph = doc::load(&doc::load_value(file.graph)?.to_canonical_json()?)?;
         let mut bindings = file.bindings;
         sort_bindings(&mut bindings);
+        let mut ml_inputs = file.ml_inputs;
+        canonicalize_ml_inputs(&mut ml_inputs)?;
         let recipe = Recipe {
             name: file.name,
             description: file.description,
             kind: file.kind,
             graph,
             bindings,
+            ml_inputs,
+            pre_steps: file.pre_steps,
         };
         recipe.file_len()?;
         // 6・7：登録表と形
@@ -227,5 +276,68 @@ pub fn bindings_from_json(raw: &[u8]) -> Result<Vec<Binding>, EngineError> {
         )));
     }
     sort_bindings(&mut list);
+    Ok(list)
+}
+
+/// 記号 ML 入力スロットの正規の JSON（kura-core が DB の `edit_recipes.ml_inputs` 列に置く）。
+pub fn ml_inputs_json(list: &[MlInputSlot]) -> Result<Vec<u8>, EngineError> {
+    if list.len() > MAX_ML_INPUTS {
+        return Err(EngineError::Limit(format!(
+            "ML 入力スロットが多すぎます（{} 個。上限 {MAX_ML_INPUTS}）",
+            list.len()
+        )));
+    }
+    let mut sorted = list.to_vec();
+    canonicalize_ml_inputs(&mut sorted)?;
+    canonical_within(&sorted, MAX_ML_INPUTS_BYTES)
+}
+
+/// DB の列から記号 ML 入力スロットを読む（[`ml_inputs_json`] の逆）。
+pub fn ml_inputs_from_json(raw: &[u8]) -> Result<Vec<MlInputSlot>, EngineError> {
+    if raw.len() > MAX_ML_INPUTS_BYTES {
+        return Err(EngineError::Limit(format!(
+            "ML 入力スロットが大きすぎます（{} バイト。上限 {MAX_ML_INPUTS_BYTES}）",
+            raw.len()
+        )));
+    }
+    let mut list: Vec<MlInputSlot> = serde_json::from_slice(raw)
+        .map_err(|e| bad_graph(format!("ML 入力スロットが読めません: {e}")))?;
+    if list.len() > MAX_ML_INPUTS {
+        return Err(EngineError::Limit(format!(
+            "ML 入力スロットが多すぎます（{} 個。上限 {MAX_ML_INPUTS}）",
+            list.len()
+        )));
+    }
+    canonicalize_ml_inputs(&mut list)?;
+    Ok(list)
+}
+
+/// 事前解析ステップの正規の JSON（kura-core が DB の `edit_recipes.pre_steps` 列に置く）。
+pub fn pre_steps_json(list: &[PreAnalysisStep]) -> Result<Vec<u8>, EngineError> {
+    if list.len() > MAX_PRE_STEPS {
+        return Err(EngineError::Limit(format!(
+            "事前解析ステップが多すぎます（{} 個。上限 {MAX_PRE_STEPS}）",
+            list.len()
+        )));
+    }
+    canonical_within(&list, MAX_PRE_STEPS_BYTES)
+}
+
+/// DB の列から事前解析ステップを読む（[`pre_steps_json`] の逆）。
+pub fn pre_steps_from_json(raw: &[u8]) -> Result<Vec<PreAnalysisStep>, EngineError> {
+    if raw.len() > MAX_PRE_STEPS_BYTES {
+        return Err(EngineError::Limit(format!(
+            "事前解析ステップが大きすぎます（{} バイト。上限 {MAX_PRE_STEPS_BYTES}）",
+            raw.len()
+        )));
+    }
+    let list: Vec<PreAnalysisStep> = serde_json::from_slice(raw)
+        .map_err(|e| bad_graph(format!("事前解析ステップが読めません: {e}")))?;
+    if list.len() > MAX_PRE_STEPS {
+        return Err(EngineError::Limit(format!(
+            "事前解析ステップが多すぎます（{} 個。上限 {MAX_PRE_STEPS}）",
+            list.len()
+        )));
+    }
     Ok(list)
 }

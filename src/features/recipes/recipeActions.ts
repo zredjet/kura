@@ -21,7 +21,7 @@ import { notify } from '../../stores/noticeStore';
 import { useViewStore } from '../../stores/viewStore';
 import { requestCloseEditor } from '../editor/editorSave';
 import { openEditor } from '../editor/editorKinds';
-import { recipeMedia, type RecipeMedia } from './recipeModel';
+import { outputFormat, recipeMedia, type RecipeMedia } from './recipeModel';
 import { useRecipeStore } from './recipeStore';
 
 const t = ja.recipes;
@@ -150,7 +150,10 @@ export async function editRecipeWithSample(recipeId: number): Promise<void> {
       notify(t.problem(recipe.problem));
       return;
     }
-    media = recipeMedia(recipe.graph.nodes.map((n) => n.op));
+    media = recipeMedia(
+      recipe.graph.nodes.map((n) => n.op),
+      { preSteps: recipe.preSteps, format: outputFormat(recipe.graph.outputs) },
+    );
   } catch (error) {
     fail(error);
     return;

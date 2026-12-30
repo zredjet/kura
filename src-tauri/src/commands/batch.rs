@@ -498,7 +498,7 @@ pub struct BatchGroupDto {
 }
 
 /// 一括の結果（結果のシート）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchResultDto {
     pub job: i64,
@@ -506,6 +506,10 @@ pub struct BatchResultDto {
     pub action: BatchActionDto,
     /// 当てたレシピの名前（元に戻す一括は null）。
     pub recipe: Option<String>,
+    /// 積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。
+    pub ml_inputs: Vec<kura_engine::recipe::MlInputSlot>,
+    /// 積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。
+    pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
     pub include_drafts: bool,
     pub total: i64,
     pub groups: Vec<BatchGroupDto>,
@@ -526,6 +530,8 @@ impl From<BatchResult> for BatchResultDto {
             state: r.state.into(),
             action: r.action.into(),
             recipe: r.recipe,
+            ml_inputs: r.ml_inputs,
+            pre_steps: r.pre_steps,
             include_drafts: r.include_drafts,
             total: r.total,
             groups: r

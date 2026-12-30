@@ -477,7 +477,7 @@ pub(in crate::edit::editor) fn inspect_single_ml_mask_root(
 }
 
 /// 構造指紋 `input_key`（32 バイト）を、対象入力ポートの等倍構造指紋＋配置 `(body_offset, prev_dims)` から決定的に算出する（docs/editing.md §26.3）。
-pub(in crate::edit::editor) fn compute_ml_input_key(
+pub(crate) fn compute_ml_input_key(
     port_fp: Fingerprint,
     body_offset: IPoint,
     prev_dims: (u64, u64),

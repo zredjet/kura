@@ -811,6 +811,8 @@ pub struct EditRecipeDto {
     pub bindings: Vec<kura_engine::recipe::Binding>,
     /// レシピが出力の形式を決めている（「元と同じ」でない）。
     pub with_format: bool,
+    /// レシピの事前解析ステップ（M32a）。
+    pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
 }
 
 impl From<editor::RecipeSample> for EditRecipeDto {
@@ -821,6 +823,7 @@ impl From<editor::RecipeSample> for EditRecipeDto {
             description: r.description,
             bindings: r.bindings,
             with_format: r.with_format,
+            pre_steps: r.pre_steps,
         }
     }
 }

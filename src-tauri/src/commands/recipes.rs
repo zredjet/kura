@@ -14,7 +14,9 @@ use kura_core::library::LibrarySession;
 use kura_core::time::now_ms;
 use kura_engine::Graph;
 use kura_engine::doc::NodeId;
-use kura_engine::recipe::{Binding, MAX_RECIPE_BYTES, RecipeKind, RecipeNote};
+use kura_engine::recipe::{
+    Binding, MAX_RECIPE_BYTES, MlInputSlot, PreAnalysisStep, RecipeKind, RecipeNote,
+};
 use serde::Serialize;
 use specta::Type;
 use tauri::State;
@@ -37,6 +39,10 @@ pub struct RecipeSummaryDto {
     pub ops: Vec<String>,
     /// 結び付けの数。
     pub bindings: i64,
+    /// 記号 ML 入力スロット（`schema: 2`。なければ空）。
+    pub ml_inputs: Vec<MlInputSlot>,
+    /// 事前解析ステップ（`schema: 2`。なければ空）。
+    pub pre_steps: Vec<PreAnalysisStep>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -51,13 +57,15 @@ impl From<RecipeSummary> for RecipeSummaryDto {
             nodes: r.nodes,
             ops: r.ops,
             bindings: r.bindings,
+            ml_inputs: r.ml_inputs,
+            pre_steps: r.pre_steps,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
     }
 }
 
-/// 1 件のレシピ（文書・結び付け・旧版の印）。
+/// 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeDto {
@@ -68,6 +76,10 @@ pub struct RecipeDto {
     /// 見本の値の文書（今のスキーマ）。
     pub graph: Graph,
     pub bindings: Vec<Binding>,
+    /// 記号 ML 入力スロット（`schema: 2`。なければ空）。
+    pub ml_inputs: Vec<MlInputSlot>,
+    /// 事前解析ステップ（`schema: 2`。なければ空）。
+    pub pre_steps: Vec<PreAnalysisStep>,
     /// 今の版でない操作のノード（旧版・移す版・退役した版）。
     pub notes: Vec<RecipeNote>,
     /// 今の Kura では当てられない理由（あれば当てる画面は断る）。
@@ -85,6 +97,8 @@ impl From<StoredRecipe> for RecipeDto {
             kind: s.recipe.kind,
             graph: s.recipe.graph,
             bindings: s.recipe.bindings,
+            ml_inputs: s.recipe.ml_inputs,
+            pre_steps: s.recipe.pre_steps,
             notes: s.notes,
             problem: s.problem,
             created_at: s.created_at,
@@ -118,8 +132,8 @@ impl From<StarterMediaKind> for StarterMediaKindDto {
     }
 }
 
-/// 組み込みスターターレシピの一覧 1 件（M27 段 3）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+/// 組み込みスターターレシピの一覧 1 件（M27 段 3・M32a）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StarterRecipeMetaDto {
     pub id: String,
@@ -128,6 +142,8 @@ pub struct StarterRecipeMetaDto {
     pub media_kind: StarterMediaKindDto,
     pub ops_summary: String,
     pub note: Option<String>,
+    pub ml_inputs: Vec<MlInputSlot>,
+    pub pre_steps: Vec<PreAnalysisStep>,
 }
 
 impl From<StarterRecipeMeta> for StarterRecipeMetaDto {
@@ -139,6 +155,8 @@ impl From<StarterRecipeMeta> for StarterRecipeMetaDto {
             media_kind: m.media_kind.into(),
             ops_summary: m.ops_summary.to_string(),
             note: m.note.map(str::to_string),
+            ml_inputs: m.ml_inputs,
+            pre_steps: m.pre_steps,
         }
     }
 }
@@ -162,6 +180,7 @@ fn with_editor_pick<T>(
     keep: &[NodeId],
     with_format: bool,
     bindings: Vec<Binding>,
+    pre_steps: Vec<PreAnalysisStep>,
     f: impl FnOnce(EditorPick<'_>) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
     let env = EditorEnv::of(session)?;
@@ -171,6 +190,7 @@ fn with_editor_pick<T>(
         keep,
         with_format,
         bindings,
+        pre_steps,
     })
 }
 
@@ -207,6 +227,7 @@ pub async fn recipe_get(state: State<'_, AppState>, id: i64) -> Result<RecipeDto
 /// 結び付けはエディタの文書のノードで指す）。ID を返す。
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn recipe_create(
     state: State<'_, AppState>,
     session: String,
@@ -215,24 +236,33 @@ pub async fn recipe_create(
     keep: Vec<NodeId>,
     with_format: bool,
     bindings: Vec<Binding>,
+    pre_steps: Vec<PreAnalysisStep>,
 ) -> Result<i64, AppError> {
     let lib = state.session()?;
     blocking(move || {
         let runtime = runtime_of(&lib)?;
-        with_editor_pick(&lib, &session, &keep, with_format, bindings, |pick| {
-            Ok(recipes::create_from_editor(
-                lib.library().db(),
-                &runtime,
-                &name,
-                &description,
-                pick,
-            )?)
-        })
+        with_editor_pick(
+            &lib,
+            &session,
+            &keep,
+            with_format,
+            bindings,
+            pre_steps,
+            |pick| {
+                Ok(recipes::create_from_editor(
+                    lib.library().db(),
+                    &runtime,
+                    &name,
+                    &description,
+                    pick,
+                )?)
+            },
+        )
     })
     .await
 }
 
-/// レシピ `id` の中身（文書と結び付け）を、エディタ（`session`）の頭の文書から作り直して差し替える（ID・名前・説明・並びは
+/// レシピ `id` の中身（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の頭の文書から作り直して差し替える（ID・名前・説明・並びは
 /// そのまま。見本で編集の保存）。
 #[tauri::command]
 #[specta::specta]
@@ -243,18 +273,27 @@ pub async fn recipe_replace(
     keep: Vec<NodeId>,
     with_format: bool,
     bindings: Vec<Binding>,
+    pre_steps: Vec<PreAnalysisStep>,
 ) -> Result<(), AppError> {
     let lib = state.session()?;
     blocking(move || {
         let runtime = runtime_of(&lib)?;
-        with_editor_pick(&lib, &session, &keep, with_format, bindings, |pick| {
-            Ok(recipes::replace_from_editor(
-                lib.library().db(),
-                &runtime,
-                id,
-                pick,
-            )?)
-        })
+        with_editor_pick(
+            &lib,
+            &session,
+            &keep,
+            with_format,
+            bindings,
+            pre_steps,
+            |pick| {
+                Ok(recipes::replace_from_editor(
+                    lib.library().db(),
+                    &runtime,
+                    id,
+                    pick,
+                )?)
+            },
+        )
     })
     .await
 }

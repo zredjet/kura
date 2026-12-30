@@ -26,6 +26,7 @@ import {
   bindingsFrom,
   bindSlots,
   choicesOf,
+  DEFAULT_AUDIO_TRIM_PRE_STEP,
   defaultRecipeName,
   defaultSeconds,
   EXCLUDED_BY_DEFAULT,
@@ -147,23 +148,45 @@ export function SaveRecipeSheet({
       new Set((imageLayers?.layers ?? []).filter((l) => l.fixedInput !== null).map((l) => l.id)),
     [imageLayers],
   );
+  const mlLayerGenerators = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const l of imageLayers?.layers ?? []) {
+      if (l.mlMaskGenerator) map.set(l.id, l.mlMaskGenerator);
+    }
+    return map;
+  }, [imageLayers]);
+  const isMlLayerUnit = useMemo(
+    () => (memberIds: readonly number[]) => memberIds.some((id) => mlLayerGenerators.has(id)),
+    [mlLayerGenerators],
+  );
+  const isFixedLayer = useMemo(
+    () => (memberIds: readonly number[]) => memberIds.some((id) => fixedLayerIds.has(id)),
+    [fixedLayerIds],
+  );
   const hasFixedInput = useMemo(
-    () => (memberIds: readonly number[]) =>
-      memberIds.some((id) => {
-        if (fixedLayerIds.has(id)) return true;
+    () => (it: (typeof saveItems)[number]) => {
+      if (isFixedLayer(it.memberIds)) return true;
+      const isPureMlUnit = isMlLayerUnit(it.memberIds);
+      return it.memberIds.some((id) => {
         const n = doc.nodes[id];
-        return n && Array.isArray(n.inputs)
-          ? n.inputs.some((p) => p.from === 'input' && p.id > 0)
-          : false;
-      }),
-    [doc.nodes, fixedLayerIds],
+        if (!n || !Array.isArray(n.inputs)) return false;
+        if (isPureMlUnit && (n.op.startsWith('mask.') || id === it.key)) {
+          // 非 ML 固定入力を持たない ML ユニット内の mask.* ノードまたは layer.blend マスクポート（>= 2）の Input(>0) は ML 置換対象
+          const skipFrom = id === it.key && n.op === 'layer.blend' ? 2 : 0;
+          return n.inputs.some((p, idx) => idx < skipFrom && p.from === 'input' && p.id > 0);
+        }
+        return n.inputs.some((p) => p.from === 'input' && p.id > 0);
+      });
+    },
+    [doc.nodes, isFixedLayer, isMlLayerUnit],
   );
   const isLayerExcluded = useMemo(
-    () => (it: (typeof saveItems)[number]) =>
-      hasFixedInput(it.memberIds) ||
-      it.primaryOp === 'image.blank' ||
-      it.primaryOp === 'layer.blend',
-    [hasFixedInput],
+    () => (it: (typeof saveItems)[number]) => {
+      if (isFixedLayer(it.memberIds)) return true;
+      if (isMlLayerUnit(it.memberIds)) return hasFixedInput(it);
+      return hasFixedInput(it) || it.primaryOp === 'image.blank' || it.primaryOp === 'layer.blend';
+    },
+    [hasFixedInput, isFixedLayer, isMlLayerUnit],
   );
   const isDefaultIncluded = (it: (typeof saveItems)[number]): boolean =>
     isPresetMode && hasAdjustOrFilter
@@ -216,6 +239,25 @@ export function SaveRecipeSheet({
     const n = audioNodes?.find((x) => x.id === node);
     return { rate: n?.inRate ?? sourceRate, length: n?.inFrames ?? null };
   };
+  const isAudioDoc = sourceRate !== null;
+  const existingSilenceStep = useMemo(
+    () => recipe?.preSteps?.find((p) => p.type === 'audioTrimSilence') ?? null,
+    [recipe?.preSteps],
+  );
+  const effectiveSilenceStep = existingSilenceStep ?? DEFAULT_AUDIO_TRIM_PRE_STEP;
+  const [audioTrimSilence, setAudioTrimSilence] = useState(() => existingSilenceStep !== null);
+  const keptMlGenerators = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const id of keep) {
+      const gen = mlLayerGenerators.get(id);
+      if (gen && !seen.has(gen)) {
+        seen.add(gen);
+        out.push(gen);
+      }
+    }
+    return out;
+  }, [keep, mlLayerGenerators]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -259,7 +301,9 @@ export function SaveRecipeSheet({
 
   const submit = async () => {
     if (busy || !session) return;
-    if (keep.length === 0) {
+    const preSteps = isAudioDoc && audioTrimSilence ? [effectiveSilenceStep] : [];
+    const hasAudioPreOnly = preSteps.length > 0 && withFormat && format !== null;
+    if (keep.length === 0 && !hasAudioPreOnly) {
       setError(t.noOps);
       return;
     }
@@ -273,29 +317,55 @@ export function SaveRecipeSheet({
       setError(t.secondsInvalid(invalid));
       return;
     }
+    const capturedSession = session;
+    const capturedRev = useEditorStore.getState().status?.rev ?? null;
     const pick = {
-      session,
+      session: capturedSession,
       keep: doc.order.filter((id) => keep.includes(id)),
       withFormat: withFormat && format !== null,
       bindings,
+      preSteps,
     };
     setBusy(true);
     setError(null);
     try {
       if (recipe) {
         await replaceRecipe(recipe.id, pick);
+        const cur = useEditorStore.getState();
+        if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) {
+          if (cur.session === capturedSession) setBusy(false);
+          void useRecipeStore.getState().load();
+          return;
+        }
         notify(ja.recipes.replaced(recipe.name));
       } else {
         await createRecipe(trimmed, description, pick);
+        const cur = useEditorStore.getState();
+        if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) {
+          if (cur.session === capturedSession) setBusy(false);
+          void useRecipeStore.getState().load();
+          return;
+        }
         notify(ja.recipes.saved(trimmed));
       }
       void useRecipeStore.getState().load();
-      recipeSaved(closeAfter, {
-        bindings,
-        withFormat: pick.withFormat,
-        format,
-      });
+      recipeSaved(
+        closeAfter,
+        {
+          bindings,
+          withFormat: pick.withFormat,
+          preSteps: pick.preSteps,
+          format,
+        },
+        capturedSession,
+      );
     } catch (e) {
+      const cur = useEditorStore.getState();
+      if (cur.session !== capturedSession) return;
+      if ((cur.status?.rev ?? null) !== capturedRev) {
+        setBusy(false);
+        return;
+      }
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
@@ -373,7 +443,30 @@ export function SaveRecipeSheet({
             {!sample && hasFixedLayers && <p className={styles.note}>{t.fixedLayersNote}</p>}
             {!sample && excluded && <p className={styles.note}>{t.paintOff}</p>}
             {!sample && disabled && <p className={styles.note}>{t.disabledOff}</p>}
+            {keptMlGenerators.length > 0 && (
+              <div className={styles.metaBadges}>
+                <span className={styles.featureBadge}>{t.mlIncludedBadge}</span>
+                {keptMlGenerators.map((gen) => (
+                  <span key={gen} className={styles.featureBadge}>
+                    {ja.recipes.mlBadge(gen)}
+                  </span>
+                ))}
+              </div>
+            )}
           </section>
+          {isAudioDoc && (
+            <label className={styles.check}>
+              <input
+                type="checkbox"
+                checked={audioTrimSilence}
+                onChange={(e) => setAudioTrimSilence(e.target.checked)}
+              />
+              <span className={styles.checkName}>
+                {t.audioTrimSilence(effectiveSilenceStep.thresholdDb, effectiveSilenceStep.padMs)}
+              </span>
+              <span className={styles.checkSummary}>{t.audioTrimSilenceHint}</span>
+            </label>
+          )}
           {format !== null && (
             <div className={styles.switchRow}>
               <span className={styles.switchText}>

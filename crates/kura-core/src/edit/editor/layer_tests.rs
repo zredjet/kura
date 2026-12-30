@@ -1539,6 +1539,8 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
         kind: kura_engine::recipe::RecipeKind::Each,
         graph: kura_engine::Graph::new_single(),
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let recipe_id = env
         .lib

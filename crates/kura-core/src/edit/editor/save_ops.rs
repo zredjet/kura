@@ -296,6 +296,12 @@ pub(super) fn recipe_sample(
             "まとめて 1 つにするレシピは見本で編集できません".into(),
         ));
     }
+    if recipe.has_ml_inputs() {
+        return Err(invalid(
+            "ML ステップを含むレシピは見本で編集できません（複製またはバッチ適用してください）"
+                .into(),
+        ));
+    }
     let base = Graph::new_single();
     let offset = base.next_id;
     let graph = kura_engine::doc::compose(&base, &recipe.graph)
@@ -326,6 +332,7 @@ pub(super) fn recipe_sample(
             description: recipe.description.clone(),
             bindings,
             with_format,
+            pre_steps: recipe.pre_steps.clone(),
         },
         graph,
         recipe,

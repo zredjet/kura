@@ -155,6 +155,7 @@ const RECIPE = {
   description: '',
   bindings: [{ node: 4, param: 'grid', from: { type: 'setting' as const, key: 'grid' as const } }],
   withFormat: false,
+  preSteps: [],
 };
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -260,6 +261,7 @@ describe('レシピとして保存のシート', () => {
       keep: [2, 4],
       withFormat: false,
       bindings: [{ node: 4, param: 'grid', part: null, from: { type: 'setting', key: 'grid' } }],
+      preSteps: [],
     });
     expect(useEditorStore.getState().sheet).toBeNull();
   });
@@ -282,6 +284,7 @@ describe('レシピとして保存のシート', () => {
       keep: [2, 3, 4],
       withFormat: false,
       bindings: [{ node: 4, param: 'grid', part: null, from: { type: 'setting', key: 'grid' } }],
+      preSteps: [],
     });
     // 保存したら、次のシートは保存した結び付けから始める（2 回目の保存で 1 回目の選びが戻らない）
     expect(useEditorStore.getState().recipe?.bindings).toEqual([

@@ -1146,6 +1146,8 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
         kind: RecipeKind::Each,
         graph: preset_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let preset_id = env
         .lib

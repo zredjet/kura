@@ -39,10 +39,13 @@ const loop: RecipeNodeLike = {
 const trim: RecipeNodeLike = { id: 6, op: 'audio.trim', v: 1, params: { start: 22050, end: null } };
 
 describe('recipeModel', () => {
-  it('音声の操作があれば音声のレシピ', () => {
+  it('音声の操作または preSteps / 音声出力形式があれば音声のレシピ', () => {
     expect(recipeMedia(['image.flip', 'meta.set_grid'])).toBe('image');
     expect(recipeMedia(['audio.trim'])).toBe('audio');
     expect(recipeMedia([])).toBe('image');
+    expect(recipeMedia([], { preSteps: [{ type: 'audioTrimSilence' }] })).toBe('audio');
+    expect(recipeMedia([], { format: 'ogg' })).toBe('audio');
+    expect(recipeMedia([], { format: 'png' })).toBe('image');
   });
 
   it('含める操作の既定は、作るときは無効・描画・パレットの置き換えを外し、見本で編集では全部含める', () => {

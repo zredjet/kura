@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use kura_engine::budget::{Class, Lease, MemoryBudget};
 use kura_engine::codec::anchor;
 use kura_engine::codec::formats::{AlphaCaps, MetaCaps, format_by_id};
-use kura_engine::doc::{FormatChoice, Graph, InputId, OutputId};
-use kura_engine::recipe::{BindError, Recipe, RecipeNote, bound_json};
+use kura_engine::doc::{FormatChoice, Graph, InputId, InputRole, OutputId};
+use kura_engine::recipe::{BindError, PreAnalysisStep, Recipe, RecipeNote, bound_json};
 use kura_engine::render::estimate::{EstimateSpec, Sink, Source};
 use kura_engine::value::PixelFormat;
 use kura_engine::{Dim, EngineError, Monitor, Shape};
@@ -265,8 +265,8 @@ struct Applies {
     bytes: Bytes,
     peak: u64,
     bound: Option<serde_json::Value>,
-    /// 当てる側に数えるが、確かめきれなかったこと（終わりからの秒の長さ）。
-    note: Option<(&'static str, String)>,
+    /// 当てる側に数えるが、確かめきれなかったこと（複数可：無音トリム・終わりからの秒・ML 推論）。
+    notes: Vec<(&'static str, String)>,
 }
 
 /// 頼み `req` の事前チェック（モジュールの説明）。レシピに当てられない理由がある・N → 1 のレシピ・元に戻した一括の写しは
@@ -599,7 +599,7 @@ impl Precheck {
                 if a.composed {
                     self.composed.push(item);
                 }
-                if let Some((code, message)) = &a.note {
+                for (code, message) in &a.notes {
                     push_group(&mut self.unchecked, "pending", code, message.clone(), item);
                 }
                 self.disk.new_bytes = self.disk.new_bytes.saturating_add(a.bytes.new);
@@ -806,12 +806,158 @@ impl OneCx<'_> {
             .map(|a| a.facts.is_some_and(|f| f.audio.has_loop == Some(true)))
             .unwrap_or(false);
         let busy = "メモリが空いていないので、当てるときに確かめます";
-        let mut note: Option<(&'static str, String)> = None;
-        let (graph, bound, read, compile_shape) = if self.recipe.bindings.is_empty() {
-            let instance = match self
-                .runtime
-                .bulk(|e| e.instantiate(&head_doc, self.recipe, &BTreeMap::new(), &facts))
+        let has_audio_trim = self
+            .recipe
+            .pre_steps
+            .iter()
+            .any(|s| matches!(s, PreAnalysisStep::AudioTrimSilence { .. }));
+        let mut notes: Vec<(&'static str, String)> = Vec::new();
+        if has_audio_trim {
+            notes.push((
+                "AudioTrimSilence",
+                "無音の自動トリム範囲は、当てるときに解析して決めます".into(),
+            ));
+        }
+        // 記号 ML 入力スロットがある場合、事前チェックでは head_doc の既存 Fixed 実形状を含めた
+        // コンパイル後出力形状から Recipe::precheck_shapes でプレースホルダ Gray8 形へ展開する。
+        let (graph, bound, read, compile_shapes) = if self.recipe.has_ml_inputs() {
+            let read = match self.read(item, &head_doc)? {
+                Read::Go(read) => read,
+                Read::Denied => return unchecked("Busy", busy),
+                Read::Failed(e) => return Ok(Verdict::Skip(Skip::failed(&e))),
+            };
+            let head_shapes = match self.head_input_shapes(&head_doc, read.shape) {
+                Ok(s) => s,
+                Err(skip) => return Ok(Verdict::Skip(skip)),
+            };
+            let primary_out_shape = if head.version > 0 {
+                let head_plan = match self.runtime.bulk(|e| e.compile(&head_doc, &head_shapes)) {
+                    Ok(p) => p,
+                    Err(issues) => {
+                        return Ok(Verdict::Skip(Skip::skipped(
+                            "NotApplicable",
+                            format!("文書を描けません：{issues}"),
+                        )));
+                    }
+                };
+                match head_plan.output_shapes().first().map(|(_, s)| *s) {
+                    Some(s) => s,
+                    None => {
+                        return Ok(Verdict::Skip(Skip::failed(&CoreError::Invalid(
+                            "文書に出力がありません".into(),
+                        ))));
+                    }
+                }
+            } else {
+                read.shape
+            };
+            let Shape::Image { w, h, .. } = primary_out_shape else {
+                return Ok(Verdict::Skip(Skip::skipped(
+                    "NotApplicable",
+                    "ML マスク処理は 1 枚の静止画だけに適用できます".into(),
+                )));
+            };
+            let (Some(w_px), Some(h_px)) = (exact(w), exact(h)) else {
+                return Ok(Verdict::Skip(Skip::skipped(
+                    "NotApplicable",
+                    "ML マスク処理の寸法が確定していません".into(),
+                )));
+            };
+            let max_dim = u64::from(crate::ml_worker::wire::MAX_DIM);
+            let max_pixels = crate::ml_worker::wire::MAX_PIXELS;
+            if w_px == 0
+                || h_px == 0
+                || w_px > max_dim
+                || h_px > max_dim
+                || w_px.saturating_mul(h_px) > max_pixels
             {
+                return Ok(Verdict::Skip(Skip::skipped(
+                    "NotApplicable",
+                    format!("ML マスク処理の対応寸法外です（{w_px}×{h_px} px）"),
+                )));
+            }
+            let recipe_shapes = self.recipe.precheck_shapes(&primary_out_shape);
+            let ml_map = self.recipe.ml_slot_map();
+            let fallback_mask = Shape::Image {
+                w,
+                h,
+                fmt: PixelFormat::Gray8,
+            };
+            let placeholder_ml: Vec<kura_engine::recipe::MaterializedMl> = self
+                .recipe
+                .ml_inputs
+                .iter()
+                .map(|m| {
+                    let shape = ml_map
+                        .iter()
+                        .find(|(_, spec)| spec.slot == m.slot)
+                        .and_then(|(id, _)| recipe_shapes.get(id).copied())
+                        .unwrap_or(fallback_mask);
+                    kura_engine::recipe::MaterializedMl {
+                        slot: m.slot.clone(),
+                        hash: kura_engine::recipe::ml_slot_digest(&m.slot),
+                        shape,
+                    }
+                })
+                .collect();
+            let instance = match self.runtime.bulk(|e| {
+                e.instantiate_with_inputs(
+                    &head_doc,
+                    self.recipe,
+                    &head_shapes,
+                    &facts,
+                    &placeholder_ml,
+                    &[],
+                )
+            }) {
+                Ok(inst) => inst,
+                Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
+            };
+            let mut shapes = BTreeMap::new();
+            for slot in &instance.graph.inputs {
+                if let Some(sh) = head_shapes.get(&slot.id) {
+                    shapes.insert(slot.id, *sh);
+                    continue;
+                }
+                match slot.role {
+                    InputRole::Primary => {
+                        shapes.insert(slot.id, read.shape);
+                    }
+                    InputRole::Fixed { hash } => {
+                        if let Some(m) = placeholder_ml.iter().find(|m| m.hash == hash) {
+                            shapes.insert(slot.id, m.shape);
+                        } else {
+                            return Ok(Verdict::Skip(Skip::failed(&CoreError::NotFound(
+                                "固定の素材の形状を取得できません".into(),
+                            ))));
+                        }
+                    }
+                    InputRole::Selection => {}
+                }
+            }
+            let bound = bound_json(&instance.bound)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
+            notes.push((
+                "MlInference",
+                "ML マスクは実行時に各画像へ自動推論（キャッシュ再利用あり）します".into(),
+            ));
+            (instance.graph, bound, read, shapes)
+        } else if self.recipe.bindings.is_empty() {
+            let instance = match self.runtime.bulk(|e| {
+                if self.recipe.has_pre_steps() {
+                    e.instantiate_with_inputs(
+                        &head_doc,
+                        self.recipe,
+                        &BTreeMap::new(),
+                        &facts,
+                        &[],
+                        &[],
+                    )
+                } else {
+                    e.instantiate(&head_doc, self.recipe, &BTreeMap::new(), &facts)
+                }
+            }) {
                 Ok(instance) => instance,
                 Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
             };
@@ -830,7 +976,12 @@ impl OneCx<'_> {
                 Read::Failed(e) => return Ok(Verdict::Skip(Skip::failed(&e))),
             };
             let shape = read.shape;
-            (instance.graph, None, read, shape)
+            (
+                instance.graph,
+                None,
+                read,
+                BTreeMap::from([(InputId(0), shape)]),
+            )
         } else {
             let read = match self.read(item, &head_doc)? {
                 Read::Go(read) => read,
@@ -838,24 +989,37 @@ impl OneCx<'_> {
                 Read::Failed(e) => return Ok(Verdict::Skip(Skip::failed(&e))),
             };
             let shapes = BTreeMap::from([(InputId(0), read.shape)]);
-            let (instance, shape) = match self
-                .runtime
-                .bulk(|e| e.instantiate(&head_doc, self.recipe, &shapes, &facts))
-            {
+            let (instance, shape) = match self.runtime.bulk(|e| {
+                if self.recipe.has_pre_steps() {
+                    e.instantiate_with_inputs(&head_doc, self.recipe, &shapes, &facts, &[], &[])
+                } else {
+                    e.instantiate(&head_doc, self.recipe, &shapes, &facts)
+                }
+            }) {
                 Ok(instance) => (instance, read.shape),
                 Err(BindError::NoLength { .. }) if read.stage.is_some() => {
                     // 当てるときは流して数えた長さで結び付ける。ここでは見出しの上限の長さで、形式・書き手・失うもの・
                     // 見積もりを確かめる（結び付けた値と長さは当てるときに決まる）
-                    note = Some((
+                    notes.push((
                         "NoLength",
                         "終わりからの秒は、当てるときに元の長さを数えて決めます".into(),
                     ));
                     let upper = upper_bound(read.shape);
                     let shapes = BTreeMap::from([(InputId(0), upper)]);
-                    match self
-                        .runtime
-                        .bulk(|e| e.instantiate(&head_doc, self.recipe, &shapes, &facts))
-                    {
+                    match self.runtime.bulk(|e| {
+                        if self.recipe.has_pre_steps() {
+                            e.instantiate_with_inputs(
+                                &head_doc,
+                                self.recipe,
+                                &shapes,
+                                &facts,
+                                &[],
+                                &[],
+                            )
+                        } else {
+                            e.instantiate(&head_doc, self.recipe, &shapes, &facts)
+                        }
+                    }) {
                         Ok(instance) => (instance, upper),
                         Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
                     }
@@ -865,10 +1029,16 @@ impl OneCx<'_> {
             let bound = bound_json(&instance.bound)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
-            (instance.graph, bound, read, shape)
+            (
+                instance.graph,
+                bound,
+                read,
+                BTreeMap::from([(InputId(0), shape)]),
+            )
         };
         let mut graph = graph;
-        let shapes = BTreeMap::from([(InputId(0), compile_shape)]);
+        let shapes = compile_shapes;
+        let compile_shape = shapes.get(&InputId(0)).copied().unwrap_or(read.shape);
         // 出力の形と形式（保存の段 0〜2 と同じ確かめ。別名は代わりの形式も。一括と同じ順）
         let mut fallback = false;
         let (plan, out_shape, out_format, enc_opts) =
@@ -925,7 +1095,7 @@ impl OneCx<'_> {
                 _,
                 _,
                 Some(ms),
-            ) if rate > 0 && note.is_none() => {
+            ) if rate > 0 && !notes.iter().any(|(c, _)| *c == "NoLength") => {
                 let out_ms = u128::from(n) * 1000 / u128::from(rate);
                 out_ms.abs_diff(u128::try_from(ms).unwrap_or(0)) > 1
             }
@@ -949,7 +1119,10 @@ impl OneCx<'_> {
             .into_iter()
             .map(|l| (l, out_format.clone()))
             .collect();
-        if !self.save_as && (resized || space_reset) && has_settings {
+        let trim_moves_loop = has_audio_trim
+            && matches!(out_shape, Shape::Audio { .. })
+            && facts.loop_range.is_some();
+        if !self.save_as && ((resized || space_reset) && has_settings || trim_moves_loop) {
             losses.push((Loss::Settings, String::new()));
         }
         // 見積もり（メモリ。保存と同じ式で、予算の全体を超えるなら当てるときに失敗する）
@@ -1060,8 +1233,75 @@ impl OneCx<'_> {
             bytes: Bytes { new, replaced },
             peak,
             bound,
-            note,
+            notes,
         })))
+    }
+
+    /// `head_doc` の全入力スロット（既存 `InputRole::Fixed` の Gray8 マスク等を含む）の実形状を読む。
+    fn head_input_shapes(
+        &self,
+        head_doc: &Graph,
+        primary_shape: Shape,
+    ) -> std::result::Result<BTreeMap<InputId, Shape>, Skip> {
+        let db = self.library.db();
+        let codecs = self.engine.codecs();
+        let limits = self.runtime.bulk(|e| e.limits().clone());
+        let mon = CancelMon(self.canceled);
+        let mut out = BTreeMap::new();
+        for slot in &head_doc.inputs {
+            match slot.role {
+                InputRole::Primary => {
+                    out.insert(slot.id, primary_shape);
+                }
+                InputRole::Fixed { hash } => {
+                    let (_, ext, _) = db
+                        .read(|c| crate::library::ledger::blob_of(c, &hash.0))
+                        .map_err(|e| Skip::failed(&e))?
+                        .ok_or_else(|| {
+                            Skip::failed(&CoreError::NotFound("固定の素材が見つかりません".into()))
+                        })?;
+                    let fmt = format_id(&ext).ok_or_else(|| {
+                        Skip::skipped("NotApplicable", format!("固定の形式（{ext}）を読めません"))
+                    })?;
+                    let opt_digest = crate::edit::anchors::options_digest(&slot.decode)
+                        .map_err(|e| Skip::failed(&e))?;
+                    let shape = if let Some(a) = db
+                        .read(|c| crate::edit::anchors::find(c, &hash.0, &opt_digest))
+                        .map_err(|e| Skip::failed(&e))?
+                    {
+                        let ap = self.library.layout().content_path(&a.hash, &a.ext);
+                        std::fs::File::open(&ap)
+                            .map_err(EngineError::from)
+                            .and_then(|f| anchor::shape(&mut std::io::BufReader::new(f), &limits))
+                            .or_else(|_| {
+                                let p = self.library.layout().content_path(&hash.0, &ext);
+                                codecs
+                                    .shape_path_monitored(&p, fmt, &slot.decode, &limits, &mon)
+                                    .map(|(s, _)| s)
+                            })
+                    } else {
+                        let p = self.library.layout().content_path(&hash.0, &ext);
+                        codecs
+                            .shape_path_monitored(&p, fmt, &slot.decode, &limits, &mon)
+                            .map(|(s, _)| s)
+                    }
+                    .map_err(|e| {
+                        Skip::failed(&crate::edit::from_engine(
+                            "固定の素材の大きさを読めません",
+                            e,
+                        ))
+                    })?;
+                    out.insert(slot.id, shape);
+                }
+                InputRole::Selection => {
+                    return Err(Skip::skipped(
+                        "NotApplicable",
+                        "選択入力には ML マスクを適用できません".into(),
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// 入力 0 の形を読む（一括と同じ読み方。予算は対話の枠で待たず、空いていなければ Denied。全体を超えるなら Failed）。

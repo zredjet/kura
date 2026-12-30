@@ -41,10 +41,34 @@ export interface RecipeNodeLike {
   enabled?: boolean;
 }
 
-/** 操作の列から、画像のレシピか音声のレシピか。 */
-export function recipeMedia(ops: readonly string[]): RecipeMedia {
-  return ops.some((op) => op.startsWith('audio.')) ? 'audio' : 'image';
+const AUDIO_FORMATS = new Set(['wav', 'flac', 'ogg', 'mp3', 'aac', 'm4a', 'aiff']);
+
+/** 操作の列（と任意の事前解析ステップ・出力形式）から、画像のレシピか音声のレシピか。 */
+export function recipeMedia(
+  ops: readonly string[],
+  meta?: {
+    preSteps?: readonly { type: string }[];
+    format?: string | null;
+  },
+): RecipeMedia {
+  if (ops.some((op) => op.startsWith('audio.'))) return 'audio';
+  if (meta?.preSteps?.some((p) => p.type === 'audioTrimSilence')) return 'audio';
+  if (meta?.format && AUDIO_FORMATS.has(meta.format)) return 'audio';
+  return 'image';
 }
+
+/** 記号 ML 生成器識別子の表示バッジ文言（M32a）。 */
+export function mlGeneratorLabel(generator: string): string {
+  return t.mlBadge(generator);
+}
+
+/** 音声レシピへ追加する既定の無音自動トリム事前解析ステップ（-60 dBFS / 最小 100 ms / 余白 10 ms）。 */
+export const DEFAULT_AUDIO_TRIM_PRE_STEP = {
+  type: 'audioTrimSilence' as const,
+  thresholdDb: -60,
+  minSilenceMs: 100,
+  padMs: 10,
+};
 
 /** 形式の ID の表示名（PNG など）。 */
 export function formatLabel(format: string): string {

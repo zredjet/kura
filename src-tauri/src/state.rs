@@ -476,22 +476,33 @@ mod tests {
         }
     }
 
-    /// 1 つ前の版（最後のマイグレーション 0022 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
+    /// 1 つ前の版（最後のマイグレーション 0023 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
     /// 最後のものに替える）。
     fn library_before_last_migration(root: &Path) {
         let library = kura_core::library::Library::create(root).unwrap();
         let before = kura_core::db::MIGRATIONS.len() - 1;
         assert_eq!(
             kura_core::db::MIGRATIONS[before].name,
-            "0022_project_sync_intents",
+            "0023_recipe_ml_inputs",
             "取り消すマイグレーションを最後のものに替える"
         );
         library
             .db()
             .write(move |tx| {
-                // 0022 を取り消す：追加した project_sync_intents 表を落とす
+                // 0023 を取り消す：edit_recipes の列を落とし、edit_job_blobs を (job_id, blob_id) の形へ戻す
                 tx.execute_batch(&format!(
-                    "DROP TABLE project_sync_intents;
+                    "ALTER TABLE edit_recipes DROP COLUMN pre_steps;
+                     ALTER TABLE edit_recipes DROP COLUMN ml_inputs;
+                     CREATE TABLE edit_job_blobs_old (
+                       job_id  INTEGER NOT NULL,
+                       blob_id INTEGER NOT NULL REFERENCES blobs(id),
+                       PRIMARY KEY (job_id, blob_id)
+                     ) WITHOUT ROWID;
+                     INSERT OR IGNORE INTO edit_job_blobs_old (job_id, blob_id)
+                       SELECT job_id, blob_id FROM edit_job_blobs;
+                     DROP TABLE edit_job_blobs;
+                     ALTER TABLE edit_job_blobs_old RENAME TO edit_job_blobs;
+                     CREATE INDEX idx_edit_job_blobs_blob ON edit_job_blobs(blob_id);
                      PRAGMA user_version = {before};"
                 ))?;
                 Ok(())

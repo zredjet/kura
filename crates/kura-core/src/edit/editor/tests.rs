@@ -2338,6 +2338,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
                     key: SettingKey::Grid,
                 },
             }],
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2412,6 +2413,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
             keep: &keep,
             with_format: info.with_format,
             bindings: info.bindings.clone(),
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2469,6 +2471,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
             keep: &keep,
             with_format: false,
             bindings: Vec::new(),
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2540,6 +2543,74 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         matches!(pending, EditorError::SavePending { job: j } if j == job),
         "{pending:?}"
     );
+
+    // M32a：ML 入力スロット付きレシピは見本で開かず Invalid を返す。pre_steps 付き音声レシピは見本へ引き継ぐ。
+    let rt = env.engine.runtime().unwrap().clone();
+    let ml_starter =
+        crate::edit::starter_recipes::import_starter(env.lib.db(), &rt, "subject-cutout-trim-png")
+            .unwrap();
+    let ml_err = open_recipe(&env.env(), &req(id), ml_starter.id).unwrap_err();
+    assert!(
+        matches!(ml_err, EditorError::Invalid { .. }),
+        "ML レシピは見本編集不可: {ml_err:?}"
+    );
+    let audio_starter =
+        crate::edit::starter_recipes::import_starter(env.lib.db(), &rt, "audio-trim-lufs14-ogg")
+            .unwrap();
+    let audio_item = add_wav(&env.lib, 16_000, 16_000);
+    let audio_sample = open_recipe(&env.env(), &req(audio_item), audio_starter.id).unwrap();
+    assert_eq!(
+        audio_sample.recipe.unwrap().pre_steps.len(),
+        1,
+        "pre_steps が見本編集へ引き継がれる"
+    );
+
+    // M32a tri-review #8：pre_steps ＋ 時間結び付け（10 ms）のレシピを 96 kHz 見本で開くと 960 フレームに解決される。
+    let mut trim_g = kura_engine::doc::Graph::new_single();
+    trim_g
+        .push_linear("audio.trim", 1, json!({ "start": 480, "end": null }), 0)
+        .unwrap();
+    let trim_recipe = kura_engine::recipe::Recipe {
+        name: "無音トリム＋10ms開始".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: trim_g,
+        bindings: vec![kura_engine::recipe::Binding {
+            node: NodeId(1),
+            param: "start".into(),
+            part: None,
+            from: kura_engine::recipe::Source::Time {
+                ms: 10,
+                anchor: kura_engine::recipe::TimeAnchor::Start,
+            },
+        }],
+        ml_inputs: Vec::new(),
+        pre_steps: vec![kura_engine::recipe::PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    };
+    let trim_id = env
+        .lib
+        .db()
+        .write(move |tx| crate::edit::recipes::insert(tx, &trim_recipe, 10))
+        .unwrap();
+    let wav96 = add_wav(&env.lib, 96_000, 96_000);
+    let opened96 = open_recipe(&env.env(), &req(wav96), trim_id).unwrap();
+    let trim_node = opened96
+        .outcome
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.op == "audio.trim")
+        .unwrap();
+    assert_eq!(
+        trim_node.params["start"],
+        json!(960),
+        "96 kHz 見本で 10 ms = 960 フレームへ解決されること"
+    );
+    close(&env.engine, &opened96.session);
 }
 
 /// M19 段 5：［自動］（`Step::AutoAdjust`）が `adjust.levels` / `adjust.white_balance` の入力 0 を等倍で解析して
@@ -4230,6 +4301,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
         kind: RecipeKind::Each,
         graph: preset_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let preset_id = env
         .lib
@@ -4260,6 +4333,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
                 key: SettingKey::Pivot,
             },
         }],
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let bound_id = env
         .lib
@@ -4278,6 +4353,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
         kind: RecipeKind::Each,
         graph: aud_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let aud_id = env
         .lib
@@ -4423,6 +4500,27 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
         "レシピ見本モードでは ApplyPreset を拒否すること"
     );
     close(&env.engine, &sample_opened.session);
+
+    // M32a tri-review #11：apply_preset は schema: 2（ml_inputs / pre_steps 付き）レシピを明示エラーで拒否する
+    let v2_ml = crate::edit::starter_recipes::import_starter(
+        env.lib.db(),
+        &env.engine.runtime().unwrap().clone(),
+        "subject-cutout-trim-png",
+    )
+    .unwrap();
+    let opened_v2 = env.open(id);
+    let v2_rej = env.step(
+        &opened_v2.session,
+        vec![Step::ApplyPreset {
+            recipe_id: v2_ml.id,
+            at: 0,
+        }],
+    );
+    assert!(
+        v2_rej.rejected.is_some(),
+        "ML 入力付き v2 レシピはプリセット適用を拒否すること"
+    );
+    close(&env.engine, &opened_v2.session);
 }
 
 /// M19 段 7 修正（Major 2）：`detect_horizon` の極小画像（`7×7`）・細長バナー（`4000×12`）・`trim_alpha` 後 `< 8px` は
@@ -4883,6 +4981,8 @@ fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
                 key: SettingKey::Pivot,
             },
         }],
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let bound_id = env
         .lib
@@ -5368,6 +5468,8 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
         kind: RecipeKind::Each,
         graph: dag_preset_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let dag_preset_id = env
         .lib
@@ -5398,6 +5500,8 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
                 key: SettingKey::Pivot,
             },
         }],
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let bound_id = env
         .lib

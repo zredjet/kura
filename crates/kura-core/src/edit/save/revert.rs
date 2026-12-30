@@ -347,6 +347,7 @@ impl Saver {
         Ok(Flow::Go(Written {
             p: Prepared {
                 job,
+                row_ord: ctx.row_ord(),
                 version_job: ctx.version_job(),
                 mode: Mode::Revert,
                 item_id,

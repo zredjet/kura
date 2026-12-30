@@ -51,6 +51,7 @@ use super::{
 };
 use crate::edit::anchors;
 use crate::edit::ml_assets::{self, MlAssetHit, NewMlAsset};
+use crate::edit::services::{MlArbiter, MlPriority};
 use crate::library::BlobPin;
 use crate::ml_worker::{
     MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
@@ -275,7 +276,10 @@ enum ResolvedMask {
 }
 
 /// 作業色空間と画像の ICC から働き手へ渡す [`MlColorSpace`] を決める（docs/editing.md §26.1）。
-fn resolve_ml_color_space(working: Option<WorkingColorSpace>, img: &Image) -> MlColorSpace {
+pub(crate) fn resolve_ml_color_space(
+    working: Option<WorkingColorSpace>,
+    img: &Image,
+) -> MlColorSpace {
     match working {
         Some(WorkingColorSpace::DisplayP3) => MlColorSpace::DisplayP3,
         Some(WorkingColorSpace::Srgb) => MlColorSpace::Srgb,
@@ -403,7 +407,7 @@ fn render_port_level0(
 
 /// 任意の 9 画素形式 [`Image`] を、Swift／Apple Vision 受け渡し用の乗算済み `Rgba8`
 /// （行詰め `w * h * 4` バイト、`r' = round(r * a / 255)`）へ変換する（docs/editing.md §26.1）。
-fn image_to_premultiplied_rgba8(img: &Image) -> Result<Vec<u8>, EditorError> {
+pub(crate) fn image_to_premultiplied_rgba8(img: &Image) -> Result<Vec<u8>, EditorError> {
     let w = img.px.width();
     let h = img.px.height();
     let total = usize::try_from(u64::from(w) * u64::from(h) * 4)
@@ -630,6 +634,7 @@ fn decode_mask_png(
 ///    必要なら `(canvas_w, canvas_h)` 埋込 → `pre_register_check()` で登録前競合検査 → `ml_assets::register_png` → 復号。
 fn resolve_or_generate_mask<F>(
     editor: &Editor,
+    arbiter: &MlArbiter,
     provider: Option<Arc<dyn MlMaskProvider>>,
     generator: MlGenerator,
     prepared: PreparedMlInput,
@@ -649,13 +654,14 @@ where
         return Ok(ResolvedMask::Superseded);
     }
 
-    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State 錠は非保持）
-    if let Some(hit) = ml_assets::lookup_cached(
+    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State 錠・Arbiter・ML 予算は非保持。実ファイル整合性も検証）
+    if let Some(hit) = ml_assets::lookup_cached_verified(
         &editor.library,
         &prepared.input_digest,
         generator.as_str(),
         &prepared.params_json,
         &prepared.input_key,
+        Some((prepared.canvas_w, prepared.canvas_h)),
     )? {
         if mon.canceled() {
             drop(hit.pin);
@@ -705,12 +711,23 @@ where
         })));
     }
 
-    // 2. キャッシュミス：働き手提供元と親側 NFR-17 ピーク枠を確保してから起動する
+    // 2. キャッシュミス：統一ロック順（MlArbiter → MemoryBudget）で取得し、AB-BA デッドロックを防ぐ（M32a）。
     let Some(provider) = provider else {
         return Err(EditorError::Unavailable(
             "この環境では機械学習のマスク生成に対応していません".into(),
         ));
     };
+    let ml_slot = match arbiter.acquire(MlPriority::Interactive, mon) {
+        Ok(guard) => guard,
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
+        Err(err) => return Err(worker_err_to_editor(err)),
+    };
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
     let needs_embed = prepared.body_offset != IPoint { x: 0, y: 0 }
         || prepared.target_w != prepared.canvas_w
         || prepared.target_h != prepared.canvas_h;
@@ -754,7 +771,10 @@ where
         rgba_premultiplied,
         staging_dir: editor.library.layout().staging_dir(),
     };
-    let generated = match provider.generate_mask(req, mon) {
+    let generated_res = provider.generate_mask(req, mon);
+    // 推論完了直後に Arbiter 枠を解放し、埋込・復号・台帳登録を跨いで排他枠を保持しない
+    drop(ml_slot);
+    let generated = match generated_res {
         Ok(MlMaskOutcome::Generated(g)) => g,
         Ok(MlMaskOutcome::Empty) => return Ok(ResolvedMask::Empty),
         Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
@@ -1056,18 +1076,26 @@ pub fn ml_select(
 
     // Phase 2〜3: State 錠の外でキャッシュ照合・ワーカー推論・台帳登録を実行
     let provider = env.engine.ml_mask_provider();
-    let resolved =
-        match resolve_or_generate_mask(&editor, provider, generator, prepared, &mon, || {
+    let arbiter = env.engine.ml_arbiter();
+    let resolved = match resolve_or_generate_mask(
+        &editor,
+        arbiter,
+        provider,
+        generator,
+        prepared,
+        &mon,
+        || {
             let guard = editor.lock_state();
             let Some(st) = guard.as_ref() else {
                 return Ok(false);
             };
             Ok(check_select_fresh(st))
-        }) {
-            Ok(r) => r,
-            Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
-            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
-        };
+        },
+    ) {
+        Ok(r) => r,
+        Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
+        Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+    };
 
     let (hit, decoded_val, decoded_stamp, lease) = match resolved {
         ResolvedMask::Ready(ready) => (
@@ -1562,8 +1590,15 @@ pub fn ml_remove_background(
 
     // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
     let provider = env.engine.ml_mask_provider();
-    let resolved =
-        match resolve_or_generate_mask(&editor, provider, generator, prepared, &mon, || {
+    let arbiter = env.engine.ml_arbiter();
+    let resolved = match resolve_or_generate_mask(
+        &editor,
+        arbiter,
+        provider,
+        generator,
+        prepared,
+        &mon,
+        || {
             let guard = editor.lock_state();
             let Some(st) = guard.as_ref() else {
                 return Ok(false);
@@ -1575,11 +1610,12 @@ pub fn ml_remove_background(
                 snap_head_rev,
                 &verify,
             ))
-        }) {
-            Ok(r) => r,
-            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
-            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
-        };
+        },
+    ) {
+        Ok(r) => r,
+        Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+        Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+    };
 
     let (hit, decoded_val, decoded_stamp, lease) = match resolved {
         ResolvedMask::Ready(ready) => (
@@ -2044,8 +2080,15 @@ pub fn ml_regenerate_mask(
 
     // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
     let provider = env.engine.ml_mask_provider();
-    let resolved =
-        match resolve_or_generate_mask(&editor, provider, generator, prepared, &mon, || {
+    let arbiter = env.engine.ml_arbiter();
+    let resolved = match resolve_or_generate_mask(
+        &editor,
+        arbiter,
+        provider,
+        generator,
+        prepared,
+        &mon,
+        || {
             let guard = editor.lock_state();
             let Some(st) = guard.as_ref() else {
                 return Ok(false);
@@ -2057,11 +2100,12 @@ pub fn ml_regenerate_mask(
                 snap_head_rev,
                 &verify,
             ))
-        }) {
-            Ok(r) => r,
-            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
-            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
-        };
+        },
+    ) {
+        Ok(r) => r,
+        Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+        Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+    };
 
     let (hit, decoded_val, decoded_stamp, lease) = match resolved {
         ResolvedMask::Ready(ready) => (

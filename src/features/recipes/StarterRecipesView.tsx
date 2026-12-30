@@ -177,6 +177,22 @@ export function StarterRecipesView() {
                       </span>
                     </div>
                     <p className={styles.cardDesc}>{starter.description}</p>
+                    {(starter.mlInputs.length > 0 || starter.preSteps.length > 0) && (
+                      <div className={styles.metaBadges}>
+                        {starter.mlInputs.map((m) => (
+                          <span key={m.slot} className={styles.featureBadge}>
+                            {ja.recipes.mlBadge(m.generator)}
+                          </span>
+                        ))}
+                        {starter.preSteps.map((p, idx) =>
+                          p.type === 'audioTrimSilence' ? (
+                            <span key={`pre-${idx}`} className={styles.featureBadge}>
+                              {ja.recipes.preStepSilenceBadge}
+                            </span>
+                          ) : null,
+                        )}
+                      </div>
+                    )}
                     <p className={styles.opsLine}>{starter.opsSummary}</p>
                     {starter.note && <p className={styles.note}>{starter.note}</p>}
                   </div>

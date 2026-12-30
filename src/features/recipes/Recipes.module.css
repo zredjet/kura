@@ -152,6 +152,25 @@
   color: var(--text-tertiary);
 }
 
+.metaBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.featureBadge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--stroke-2);
+  background: var(--fill-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
 /* アイテムごとに決める値 */
 .bindList {
   display: flex;

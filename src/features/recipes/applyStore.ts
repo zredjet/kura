@@ -20,7 +20,7 @@ import {
   startBatch,
 } from '../../ipc/batch';
 import { isUnitEntry, queryIds, unitIdOf } from '../../ipc/items';
-import { getRecipe } from '../../ipc/recipes';
+import { getRecipe, type MlInputSlot, type PreAnalysisStep } from '../../ipc/recipes';
 import { notify } from '../../stores/noticeStore';
 
 export type ApplyMode = 'overwrite' | 'saveAs';
@@ -29,6 +29,10 @@ interface ApplyState {
   phase: 'closed' | 'preparing' | 'checking' | 'ready' | 'error';
   source: RecipeSourceDto | null;
   recipeName: string;
+  /** レシピの記号 ML 入力スロット（`schema: 2`。確認画面バッジ用。M32a）。 */
+  mlInputs: MlInputSlot[];
+  /** レシピの事前解析ステップ（`schema: 2`。確認画面バッジ用。M32a）。 */
+  preSteps: PreAnalysisStep[];
   /** 結果のシートの［もう一度当てる］から開いた。 */
   retry: boolean;
   /** 当てるアイテム（選んだ順。ユニットは中のアイテムに広げたもの）。 */
@@ -55,6 +59,8 @@ const CLOSED: Omit<ApplyState, never> = {
   phase: 'closed',
   source: null,
   recipeName: '',
+  mlInputs: [],
+  preSteps: [],
   retry: false,
   items: [],
   hadUnits: false,
@@ -209,13 +215,21 @@ export async function openApply(
     nameTemplate: options.nameTemplate ?? DEFAULT_SAVE_AS_NAME,
   });
   try {
-    const [name, expanded] = await Promise.all([
+    const [meta, expanded] = await Promise.all([
       source.type === 'recipe'
         ? getRecipe(source.id).then((r) => {
             if (r.problem) throw new Error(ja.recipes.problem(r.problem));
-            return r.name;
+            return {
+              name: r.name,
+              mlInputs: r.mlInputs,
+              preSteps: r.preSteps,
+            };
           })
-        : batchResult(source.job).then((r) => r.recipe ?? ja.batch.unnamed),
+        : batchResult(source.job).then((r) => ({
+            name: r.recipe ?? ja.batch.unnamed,
+            mlInputs: r.mlInputs,
+            preSteps: r.preSteps,
+          })),
       expandEntries(entries),
     ]);
     if (mine !== opened) return;
@@ -225,7 +239,9 @@ export async function openApply(
       return;
     }
     useApplyStore.setState({
-      recipeName: name,
+      recipeName: meta.name,
+      mlInputs: meta.mlInputs,
+      preSteps: meta.preSteps,
       items: expanded.items,
       hadUnits: expanded.hadUnits,
     });

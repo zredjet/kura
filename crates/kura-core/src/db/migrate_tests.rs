@@ -2924,3 +2924,85 @@ fn project_sync_intents_0022_adds_table_index_and_keeps_everything_else() {
     );
     assert!(violations(&conn).unwrap().is_empty());
 }
+
+// ===== 0023（Plain）：ML バッチレシピ拡張（RECIPE_SCHEMA 2）と行スコープ固定素材ピン（M32a） =====
+
+const V23: usize = 23;
+
+#[test]
+fn recipe_ml_inputs_and_row_scoped_job_blobs_preserve_existing_rows() {
+    let mut conn = filled_v6();
+    migrate_until(&mut conn, V23 - 1).unwrap();
+    crate::db::testing::fill_v14(&conn);
+    conn.execute_batch(
+        "INSERT INTO edit_job_blobs (job_id, blob_id)
+           SELECT 9, id FROM blobs WHERE hash = x'04';",
+    )
+    .unwrap();
+    assert_eq!(MIGRATIONS[V23 - 1].name, "0023_recipe_ml_inputs");
+    assert_eq!(MIGRATIONS[V23 - 1].kind, Kind::Plain);
+
+    let before_recipes: (i64, String) = conn
+        .query_row("SELECT id, name FROM edit_recipes WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let before_blob_id: i64 = one(&conn, "SELECT blob_id FROM edit_job_blobs WHERE job_id = 9");
+
+    migrate_until(&mut conn, V23).unwrap();
+    assert!(violations(&conn).unwrap().is_empty());
+
+    // 既存 edit_recipes 行は維持され、ml_inputs / pre_steps は NULL
+    let recipe_row: (i64, String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT id, name, ml_inputs, pre_steps FROM edit_recipes WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(recipe_row, (before_recipes.0, before_recipes.1, None, None));
+
+    // 既存 edit_job_blobs 行は row_ord = -1 へ移行される
+    let job_blob_row: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT job_id, row_ord, blob_id FROM edit_job_blobs WHERE job_id = 9",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(job_blob_row, (9, -1, before_blob_id));
+
+    // 行スコープ複合 PK (job_id, row_ord, blob_id)：同一 (job_id, blob_id) を別 row_ord に同時保持できる
+    conn.execute(
+        "INSERT INTO edit_job_blobs (job_id, row_ord, blob_id) VALUES (10, 0, ?1), (10, 1, ?1)",
+        [before_blob_id],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO edit_job_blobs (job_id, row_ord, blob_id) VALUES (10, 0, ?1)",
+            [before_blob_id],
+        )
+        .is_err(),
+        "同一 (job_id, row_ord, blob_id) の重複は拒否"
+    );
+    // row_ord = 0 の削除は row_ord = 1 に影響しない
+    conn.execute(
+        "DELETE FROM edit_job_blobs WHERE job_id = 10 AND row_ord = 0",
+        [],
+    )
+    .unwrap();
+    let remaining: Vec<(i64, i64)> = conn
+        .prepare("SELECT row_ord, blob_id FROM edit_job_blobs WHERE job_id = 10 ORDER BY row_ord")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(remaining, vec![(1, before_blob_id)]);
+
+    // 逆引き索引 idx_edit_job_blobs_blob が使われる
+    let plan = crate::db::query_plan(&conn, "SELECT job_id FROM edit_job_blobs WHERE blob_id = 1");
+    assert!(plan.contains("idx_edit_job_blobs_blob"), "{plan}");
+    assert!(!plan.contains("SCAN"), "{plan}");
+}

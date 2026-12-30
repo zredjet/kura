@@ -103,6 +103,7 @@ Kura Library.kuralib/
 | `0020_project_sync_links` | プロジェクト同期所有権の永続リンク `project_sync_links`（M31a。§4「プロジェクトと使った記録（M15）」、ADR-284）：照らし直しで消える `project_files` やハッシュ一致のみとは分離し、Kura が書き出したファイル（`ownership = 'export'`）と利用者が明示採用したファイル（`ownership = 'adopted'`）を `(project_id, rel_path)` 一意で永続管理する。`expected_dest_hash`・`dest_ext`・`convert_settings_json`・`source_hash_at_sync`・`missing_since`（消失墓石。再出現で NULL 復帰）を持ち、`projects(id)` と `items(id)` へ `ON DELETE CASCADE`（`blobs` は直接参照しないため `ledger::REFERRERS` は 7 系統のまま）、索引は `idx_project_sync_links_project`・`idx_project_sync_links_item`。新しい表と索引だけなので Plain |
 | `0021_perceptual_hashes` | 知覚ハッシュ類似画像検出 `blob_phashes`・`near_dup_dismissed` と `jobs_kind` CHECK 拡張（M30。ADR-285）：`blob_phashes`（`algo_ver`・`thumb_gen`・`dhash64`・`phash64`・`alpha_hash64`・`luma_var`・`flags`・`computed_at`）と `near_dup_dismissed`（`CHECK (blob_a < blob_b)`、`idx_near_dup_dismissed_b`）はいずれも `blobs(id) ON DELETE CASCADE` のため `ledger::REFERRERS` は 7 系統のまま。`jobs_kind` 名前付き CHECK 制約に `'phash'` を追加し 13 種に拡張（表作り直しなし、Plain） |
 | `0022_project_sync_intents` | 所有済みプロジェクト同期リンクの原子的再同期インテント `project_sync_intents`（M31b。§4「プロジェクトと使った記録（M15）」、ADR-286）：一時ファイル作成前の `'staging'` 段階から `(project_id, rel_path)` 一意のインテント行（`link_id`・`expected_root`・`item_id`・`phase`［`staging`/`committing` CHECK］・`job_id`・`prev_expected_dest_hash`・`new_expected_dest_hash`・`new_source_hash`・ドット始まり一時ファイル名 `temp_name`・`created_at`）を `ON CONFLICT DO NOTHING` で永続化し、書込・`sync_all()` 後に `'committing'` へ遷移してから置換する。アプリ異常終了・強制終了後の起動時 `reconcile_sync_intents` で `expected_root == projects.root` 検証のうえ `.kura-sync-*.part` の片付けと rename 後／rename 前の安全なコミット／ロールバックを行う。`projects(id)`・`project_sync_links(id)`・`items(id)` へ `ON DELETE CASCADE`（`blobs` は直接参照しないため `ledger::REFERRERS` は 7 系統のまま）、索引は `idx_project_sync_intents_project`。新しい表と索引だけなので Plain |
+| `0023_recipe_ml_inputs` | ML バッチレシピ拡張（`RECIPE_SCHEMA 2`）と行スコープ固定素材ピン（M32a。docs/editing.md §4.3・§26、ADR-287）：`edit_recipes` に NULL 許容の `ml_inputs TEXT` / `pre_steps TEXT` 列を追加し（既存行は NULL のまま）、`edit_job_blobs` に `row_ord INTEGER NOT NULL DEFAULT -1`（単発保存ジョブは既定 `-1`、一括加工ジョブは `batch_items.ord >= 0`）を加えて `PRIMARY KEY (job_id, row_ord, blob_id)` へ再構築（`idx_edit_job_blobs_blob` 再作成）。行 `k` のコミット時に行 `k+1` の実体化 ML ブロブピンを解放しない行スコープ所有権とし、`blobs` 台帳への参照表は `edit_job_blobs` のままのため `ledger::REFERRERS` は 7 系統で不変。被参照のない表のため Plain |
 
 ```sql
 -- ===== 実ファイルの台帳（0007。files/ab/cd/<hash>.<ext> 1 つに 1 行）=====
@@ -690,11 +691,12 @@ CREATE TABLE edit_draft_blobs (
 ) WITHOUT ROWID;
 CREATE INDEX idx_edit_draft_blobs_blob ON edit_draft_blobs(blob_id);
 
--- ===== 保存ジョブが参照する固定素材（0018。M20 段 7。実行中・待機中・7 日以内失敗/中止の保存ジョブが指す固定素材ブロブを保護。REFERRERS）=====
+-- ===== 保存ジョブが参照する固定素材（0018／0023 拡張。M20 段 7・M32a。行スコープ row_ord：単発保存は -1、一括加工は batch_items.ord >= 0。REFERRERS）=====
 CREATE TABLE edit_job_blobs (
-  job_id  INTEGER NOT NULL,                          -- 保存ジョブ（jobs を参照される表にしないため外部キーなし）
+  job_id  INTEGER NOT NULL,                          -- 保存／一括ジョブ（jobs を参照される表にしないため外部キーなし）
+  row_ord INTEGER NOT NULL DEFAULT -1,               -- 0023：行スコープ所有権（行 k 解放時に行 k+1 を保護）
   blob_id INTEGER NOT NULL REFERENCES blobs(id),     -- ON DELETE なし（REFERRERS）
-  PRIMARY KEY (job_id, blob_id)
+  PRIMARY KEY (job_id, row_ord, blob_id)
 ) WITHOUT ROWID;
 CREATE INDEX idx_edit_job_blobs_blob ON edit_job_blobs(blob_id);
 
@@ -731,7 +733,7 @@ CREATE TABLE ledger_pending (                      -- 索引なし（実行中�
   created_at  INTEGER NOT NULL
 );
 
--- ===== レシピ（0012。M14。docs/editing.md §4.3。§4「一括加工（M14）」）=====
+-- ===== レシピ（0012／0023 拡張。M14・M32a。docs/editing.md §4.3・§26。§4「一括加工（M14）」）=====
 CREATE TABLE edit_recipes (
   id           INTEGER PRIMARY KEY,
   name         TEXT    NOT NULL,                     -- 1〜256 バイト・制御文字なし（recipe::check_text。前後の空白を除いて NFC）。重なってよい
@@ -739,6 +741,8 @@ CREATE TABLE edit_recipes (
   kind         TEXT    NOT NULL CONSTRAINT edit_recipes_kind CHECK (kind IN ('each','merge')),
   doc_id       INTEGER NOT NULL REFERENCES edit_objects(id),   -- 文書の根の部品（部品の片付けの根）
   bindings     TEXT    NOT NULL DEFAULT '[]',        -- 結び付け（recipe::bindings_json の正規の JSON。64 個・64 KiB まで）
+  ml_inputs    TEXT,                                 -- 0023：記号 ML 入力スロット（recipe::ml_inputs_json。NULL は拡張なし）
+  pre_steps    TEXT,                                 -- 0023：事前解析ステップ（recipe::pre_steps_json。NULL は拡張なし）
   pos          REAL    NOT NULL,                     -- サイドバーの並び（プレイリストと同じ）
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL

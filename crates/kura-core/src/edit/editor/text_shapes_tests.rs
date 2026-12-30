@@ -2143,6 +2143,7 @@ fn e89_8_recipe_e4_shape_effects_different_size_batch_and_text_fixed_rejection()
             keep: &keep_ids,
             with_format: false,
             bindings: Vec::new(),
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();

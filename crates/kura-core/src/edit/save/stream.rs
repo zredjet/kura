@@ -78,16 +78,16 @@ pub(super) fn path_opener(path: &Path) -> Opener {
 }
 
 /// 流して読む入力（遅延の値と、その読み取りの記録）。
-pub(super) struct StreamInput {
+pub(crate) struct StreamInput {
     pub value: Value,
     pub decoded: DecodeStamp,
-    pub anchor: AnchorUse,
+    pub(super) anchor: AnchorUse,
     /// 源の LRU の上限（見積もりの `Source::Lazy`）。
     pub resident: u64,
 }
 
 /// パスの重みで進み具合を数えるもの（段の間の文言と割合）。
-pub(super) struct Passes<'a> {
+pub(crate) struct Passes<'a> {
     ctx: &'a dyn UnitCx,
     total: f64,
     done: f64,
@@ -102,7 +102,7 @@ pub(super) struct Passes<'a> {
 
 impl<'a> Passes<'a> {
     /// 重みの和 `total` で始める（`send` が真なら `cx` のジョブに知らせる）。
-    pub(super) fn new(cx: &StreamCx<'a>, total: f64, send: bool) -> Self {
+    pub(crate) fn new(cx: &StreamCx<'a>, total: f64, send: bool) -> Self {
         Self {
             ctx: cx.ctx,
             total: total.max(1e-9),
@@ -383,7 +383,7 @@ pub(crate) fn verify_bytes(shape: &Shape, tasks: u64, resident: u64) -> u64 {
 }
 
 /// 流して読むのに使うもの（1 つのジョブの間は同じ）。
-pub(super) struct StreamCx<'a> {
+pub(crate) struct StreamCx<'a> {
     pub ctx: &'a dyn UnitCx,
     pub runtime: &'a EngineRuntime,
     pub codecs: &'a CodecSet,
@@ -689,7 +689,7 @@ fn read_source(
 /// 何を読むか：段の順（アンカーがまだない保存）か、記録の読み取り `decoded` に合う入力（アンカーがある保存・版に戻す作り直し・
 /// GC の照合。`platform` が偽なら、記録のデコーダが OS のものなら読まない）。
 #[derive(Clone, Copy)]
-pub(super) enum Want<'a> {
+pub(crate) enum Want<'a> {
     Any,
     Recorded {
         decoded: &'a DecodeStamp,
@@ -699,7 +699,7 @@ pub(super) enum Want<'a> {
 
 /// 段 1 の結果：読めた・今は読めない（記録のデコーダがない・OS のデコーダでしか読めない）・記録と違う。
 #[allow(clippy::large_enum_variant)] // 1 回の読みで 1 度だけ返して、すぐ取り出す（`read::RecordedRead` と同じ）
-pub(super) enum StreamRead {
+pub(crate) enum StreamRead {
     Read(StreamInput),
     Unavailable(String),
     Mismatch(String),
@@ -707,7 +707,7 @@ pub(super) enum StreamRead {
 
 impl StreamRead {
     /// 保存・版に戻すの扱い：読めない・違うはどちらも Mismatch（docs/editing.md §14「作り直しの照合の決まり」）。
-    pub(super) fn or_mismatch(self) -> Result<StreamInput> {
+    pub(crate) fn or_mismatch(self) -> Result<StreamInput> {
         match self {
             Self::Read(input) => Ok(input),
             Self::Unavailable(why) | Self::Mismatch(why) => Err(CoreError::Mismatch(why)),
@@ -719,7 +719,7 @@ impl StreamRead {
 /// 直して値を記録と照らす（知らせを `warnings` に足す。`read::read_recorded_input` と同じ分かれ方）。段の順なら元を段の順に
 /// 読む。作業用の PCM を作ったら `slot` に入れる（呼び手が一時停止のときに残す印を立てる）。`cant` は何ができないかの言葉。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn read_input(
+pub(crate) fn read_input(
     cx: &StreamCx<'_>,
     found: Option<Anchor>,
     want: Want<'_>,
