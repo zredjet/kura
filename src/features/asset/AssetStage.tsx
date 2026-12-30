@@ -122,12 +122,24 @@ interface AnimTagWriteEntry {
 interface AnimTagWriteQueue {
   inFlight: boolean;
   pending: AnimTagWriteEntry | null;
+  /** キューがアイドルへ戻る際に漏れなく解放する全待機コールバック（2 ペイン同時合流時の saving 固着防止）。 */
+  settledListeners: Array<() => void>;
 }
 
 /** `(sessionSeq, itemId)` ごとに `anim_tag` 永続化を直列化し、進行中の連続変更を最新 1 件へ合流させる。 */
 const animTagQueues = new Map<string, AnimTagWriteQueue>();
 
+function flushSettled(queue: AnimTagWriteQueue): void {
+  const listeners = queue.settledListeners.splice(0);
+  for (const fn of listeners) {
+    fn();
+  }
+}
+
 onLibraryReset(() => {
+  for (const queue of animTagQueues.values()) {
+    flushSettled(queue);
+  }
   animTagQueues.clear();
 });
 
@@ -135,9 +147,10 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
   const key = `${sessionSeq}:${itemId}`;
   let queue = animTagQueues.get(key);
   if (!queue) {
-    queue = { inFlight: false, pending: null };
+    queue = { inFlight: false, pending: null, settledListeners: [] };
     animTagQueues.set(key, queue);
   }
+  queue.settledListeners.push(entry.onSettled);
   if (queue.inFlight) {
     queue.pending = entry;
     return;
@@ -149,6 +162,7 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
       () => {
         if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
           animTagQueues.delete(key);
+          flushSettled(queue);
           return;
         }
         const next = queue.pending;
@@ -158,12 +172,13 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
           return;
         }
         animTagQueues.delete(key);
-        current.onSettled();
+        flushSettled(queue);
         current.onSuccess();
       },
       (error: unknown) => {
         if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
           animTagQueues.delete(key);
+          flushSettled(queue);
           return;
         }
         const next = queue.pending;
@@ -174,7 +189,7 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
           return;
         }
         animTagQueues.delete(key);
-        current.onSettled();
+        flushSettled(queue);
         if (!isIpcError(error, 'Conflict')) {
           notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
         }
@@ -195,7 +210,7 @@ function usePersistAnimTag(itemId: number): {
   saving: boolean;
   syncVersion: number;
 } {
-  const [saving, setSaving] = useState(false);
+  const [savingItemId, setSavingItemId] = useState<number | null>(null);
   const [syncVersion, setSyncVersion] = useState(0);
   const activeItemRef = useRef<number | null>(itemId);
   useEffect(() => {
@@ -209,19 +224,16 @@ function usePersistAnimTag(itemId: number): {
     (tagName: string | null) => {
       const { sessionSeq, info } = useLibraryStore.getState();
       const sessionId = info?.sessionId ?? null;
-      setSaving(true);
+      setSavingItemId(itemId);
       enqueueAnimTagWrite(sessionSeq, itemId, {
         tagName,
         sessionId,
         onSettled: () => {
-          if (activeItemRef.current === itemId) {
-            setSaving(false);
-          }
+          setSavingItemId((prev) => (prev === itemId ? null : prev));
         },
         onSuccess: () => {
-          if (activeItemRef.current === itemId) {
-            bumpRevision();
-          }
+          // sessionSeq 一致確認済みなので、遷移／アンマウント後も他ペイン同期のため必ず bumpRevision する
+          bumpRevision();
         },
         onRollback: () => {
           if (activeItemRef.current === itemId) {
@@ -233,7 +245,7 @@ function usePersistAnimTag(itemId: number): {
     [itemId],
   );
 
-  return { onTagChange, saving, syncVersion };
+  return { onTagChange, saving: savingItemId === itemId, syncVersion };
 }
 
 /** アニメのプレビュー（インスペクタの 220px の枠と、その下の操作の行）。 */
@@ -253,7 +265,7 @@ export function AnimStage({
   return (
     <div className={styles.stage}>
       <AnimPlayer
-        key={`${anim.hash}:${anim.rev}`}
+        key={`${asset.itemId}:${anim.hash}:${anim.rev}`}
         source={stripSource(anim)}
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
@@ -292,6 +304,7 @@ export function QuickLookAnim({
   return (
     <div className={styles.fillStage}>
       <AnimPlayer
+        key={`${asset.itemId}:${anim.hash}:${anim.rev}`}
         source={stripSource(anim)}
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}

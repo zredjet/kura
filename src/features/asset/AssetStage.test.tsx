@@ -344,7 +344,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
       await waitFor(() => expect(notify).toHaveBeenCalled());
       await waitFor(() => expect(select).toHaveValue('idle'));
 
-      // アンマウント後の遅着成功では bumpRevision を呼ばない
+      // 同一セッションのままアンマウント後に遅着成功した場合は他ペイン同期のため bumpRevision が呼ばれる
       const d3 = deferred<number>();
       vi.mocked(setAssetSettings).mockReturnValueOnce(d3.promise);
       fireEvent.change(select, { target: { value: 'walk' } });
@@ -352,7 +352,154 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
       await act(async () => {
         d3.resolve(1);
       });
-      expect(bumpRevision).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(bumpRevision).toHaveBeenCalledTimes(2));
+
+      // 別セッションへ切り替わった後の遅着成功では bumpRevision を呼ばない
+      const d4 = deferred<number>();
+      vi.mocked(setAssetSettings).mockReturnValueOnce(d4.promise);
+      const vStale = render(
+        <QuickLookAnim
+          asset={imageAsset({ itemId: 11 })}
+          anim={multiTagAnim}
+          load={load}
+          draw={draw}
+          reducedMotion
+        />,
+      );
+      fireEvent.change(screen.getByRole('combobox', { name: ja.asset.tag }), {
+        target: { value: 'walk' },
+      });
+      useLibraryStore.setState({ sessionSeq: 6 });
+      await act(async () => {
+        d4.resolve(1);
+      });
+      expect(bumpRevision).toHaveBeenCalledTimes(2);
+      vStale.unmount();
+    });
+
+    it('2 ペイン同時書込合流時に両方の saving が解除され、同一ハッシュ別 itemId 移動で状態を引き継がない（M29-2 再レビュー回帰）', async () => {
+      const deferred = <T,>() => {
+        let resolve!: (v: T) => void;
+        const promise = new Promise<T>((res) => {
+          resolve = res;
+        });
+        return { promise, resolve };
+      };
+      const multiTagAnim: AnimDto = {
+        ...TAG_ANIM,
+        frameCount: 6,
+        durations: [100, 100, 100, 100, 100, 100],
+        tags: [
+          { name: 'walk', from: 0, to: 1, direction: 'forward', repeat: 0 },
+          { name: 'jump', from: 2, to: 3, direction: 'forward', repeat: 0 },
+          { name: 'idle', from: 4, to: 5, direction: 'forward', repeat: 0 },
+        ],
+      };
+
+      const d1 = deferred<number>();
+      const d2 = deferred<number>();
+      vi.mocked(setAssetSettings).mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+
+      const load = vi.fn(async () => ({}) as CanvasImageSource);
+      const draw = vi.fn();
+      const baseAsset = imageAsset({ itemId: 21 });
+      const { rerender, unmount } = render(
+        <>
+          <div data-testid="pane-a">
+            <QuickLookAnim
+              asset={baseAsset}
+              anim={multiTagAnim}
+              load={load}
+              draw={draw}
+              reducedMotion
+            />
+          </div>
+          <div data-testid="pane-b">
+            <QuickLookAnim
+              asset={baseAsset}
+              anim={multiTagAnim}
+              load={load}
+              draw={draw}
+              reducedMotion
+            />
+          </div>
+        </>,
+      );
+
+      const [selectA, selectB] = screen.getAllByRole('combobox', { name: ja.asset.tag });
+      // ペイン A が walk 送信中にペイン B が idle を合流させる
+      fireEvent.change(selectA!, { target: { value: 'walk' } });
+      fireEvent.change(selectB!, { target: { value: 'idle' } });
+
+      await act(async () => {
+        d1.resolve(1);
+      });
+      await act(async () => {
+        d2.resolve(1);
+      });
+
+      // キュー完了後、ペイン A の saving も確実に解除されており、外部 initialTag='jump' への同期を受け付ける
+      const jumpAsset = imageAsset({
+        itemId: 21,
+        settings: { ...imageAsset().settings, animTag: 'jump' },
+      });
+      rerender(
+        <>
+          <div data-testid="pane-a">
+            <QuickLookAnim
+              asset={jumpAsset}
+              anim={multiTagAnim}
+              load={load}
+              draw={draw}
+              reducedMotion
+            />
+          </div>
+          <div data-testid="pane-b">
+            <QuickLookAnim
+              asset={jumpAsset}
+              anim={multiTagAnim}
+              load={load}
+              draw={draw}
+              reducedMotion
+            />
+          </div>
+        </>,
+      );
+      await waitFor(() => expect(selectA).toHaveValue('jump'));
+      expect(selectB).toHaveValue('jump');
+      unmount();
+
+      // 同一ハッシュ・同一 rev の別 itemId（21 -> 22）へ移動しても前のタグ・コマ位置を引き継がない
+      const vSwitch = render(
+        <QuickLookAnim
+          asset={imageAsset({
+            itemId: 21,
+            settings: { ...imageAsset().settings, animTag: 'walk' },
+          })}
+          anim={multiTagAnim}
+          load={load}
+          draw={draw}
+          reducedMotion
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: ja.asset.nextFrame }));
+      expect(screen.getByText('2 / 6')).toBeInTheDocument();
+
+      vSwitch.rerender(
+        <QuickLookAnim
+          asset={imageAsset({
+            itemId: 22,
+            settings: { ...imageAsset().settings, animTag: 'idle' },
+          })}
+          anim={multiTagAnim}
+          load={load}
+          draw={draw}
+          reducedMotion
+        />,
+      );
+      expect(screen.getByRole('combobox', { name: ja.asset.tag })).toHaveValue('idle');
+      expect(screen.getByText('5 / 6')).toBeInTheDocument();
+      vSwitch.unmount();
     });
   });
 });

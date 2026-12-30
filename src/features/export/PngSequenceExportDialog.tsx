@@ -44,12 +44,20 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** `getAnim` の `Busy` 再試行バックオフ既定値（ms）。 */
+export const BUSY_RETRY_DELAY_MS = 250;
+
 /**
  * 連番 PNG 書き出しダイアログ（M29-2）。
  * アニメーション画像（Aseprite / GIF / WebP / APNG）または格子設定済みスプライトシートを、
  * 1 コマずつの可逆 PNG＋任意 JSON サイドカーとして書き出す。
  */
-export function PngSequenceExportDialog() {
+export function PngSequenceExportDialog({
+  busyRetryDelayMs = BUSY_RETRY_DELAY_MS,
+}: {
+  /** テストで `Busy` バックオフを短縮するための上書き（省けば 250ms）。 */
+  busyRetryDelayMs?: number;
+} = {}) {
   const itemId = usePngSequenceStore((s) => s.itemId);
   const initialTag = usePngSequenceStore((s) => s.initialTag);
   const openedSessionSeq = usePngSequenceStore((s) => s.openedSessionSeq);
@@ -69,6 +77,7 @@ export function PngSequenceExportDialog() {
       itemId={itemId}
       initialTag={initialTag}
       mountSessionSeq={openedSessionSeq ?? sessionSeq}
+      busyRetryDelayMs={busyRetryDelayMs}
     />
   );
 }
@@ -83,11 +92,33 @@ interface LoadedItem {
   animTagsUnavailable: boolean;
 }
 
-async function fetchAnimWithBusyRetry(itemId: number): Promise<AnimDto | null> {
+function waitCancellable(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (ms <= 0) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchAnimWithBusyRetry(
+  itemId: number,
+  signal: AbortSignal,
+  delayMs: number,
+): Promise<AnimDto | null> {
   try {
     return await getAnim(itemId);
   } catch (error: unknown) {
     if (isIpcError(error, 'Busy')) {
+      const ok = await waitCancellable(delayMs, signal);
+      if (!ok) return null;
       try {
         return await getAnim(itemId);
       } catch {
@@ -102,10 +133,12 @@ function SequenceDialog({
   itemId,
   initialTag,
   mountSessionSeq,
+  busyRetryDelayMs,
 }: {
   itemId: number;
   initialTag: string | null;
   mountSessionSeq: number;
+  busyRetryDelayMs: number;
 }) {
   const titleId = useId();
   const sessionSeq = useLibraryStore((s) => s.sessionSeq);
@@ -147,6 +180,7 @@ function SequenceDialog({
   // 表示中に格子やタグ設定が更新された場合も cacheVersion / revision の変化でプレビューを自動追従させる。
   useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
     const seq = useLibraryStore.getState().sessionSeq;
     Promise.all([getItemDetail(itemId), getAsset(itemId)])
       .then(async ([detail, asset]) => {
@@ -158,7 +192,7 @@ function SequenceDialog({
         let fallbackTags: AnimTagDto[] = [];
 
         if (asset.settings.grid === null && asset.effective.animated) {
-          anim = await fetchAnimWithBusyRetry(itemId);
+          anim = await fetchAnimWithBusyRetry(itemId, controller.signal, busyRetryDelayMs);
           if (!alive || useLibraryStore.getState().sessionSeq !== seq) return;
           if (anim === null) {
             const codecFallback = parseCodecAnimInfo(detail.codecInfo);
@@ -218,8 +252,9 @@ function SequenceDialog({
       });
     return () => {
       alive = false;
+      controller.abort();
     };
-  }, [itemId, initialTag, cacheVersion, revision]);
+  }, [itemId, initialTag, cacheVersion, revision, busyRetryDelayMs]);
 
   const sourceMode: 'animated' | 'grid' = loaded?.asset.settings.grid ? 'grid' : 'animated';
   const tags = useMemo(() => loaded?.anim?.tags ?? loaded?.fallbackTags ?? [], [loaded]);
@@ -593,7 +628,7 @@ function SequenceDialog({
             busy ||
             !loaded ||
             !destDir ||
-            loadError !== null ||
+            (loadError !== null && loaded === null) ||
             (!canExportUnknownCount && preview.frameCount === 0) ||
             preview.exceedsCap
           }

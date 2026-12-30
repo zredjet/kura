@@ -489,7 +489,7 @@ describe('PngSequenceExportDialog', () => {
     unmount();
     closePngSequenceDialog();
 
-    // 2. getAnim の Busy は 1 回再試行してタグを取得する
+    // 2. getAnim の Busy はキャンセル可能バックオフ後に 1 回再試行してタグを取得し、閉じる時は再試行をキャンセルする
     const animItem = summary({ id: 51, title: 'big', ext: 'aseprite', animated: true });
     vi.mocked(getItemDetail).mockResolvedValue(makeDetail(animItem));
     vi.mocked(getAsset).mockResolvedValue(imageAsset({ itemId: 51, ext: 'aseprite' }));
@@ -498,29 +498,43 @@ describe('PngSequenceExportDialog', () => {
       .mockResolvedValueOnce(SAMPLE_ANIM);
 
     openPngSequenceDialog(51);
-    const v2 = render(<PngSequenceExportDialog />);
+    const v2 = render(<PngSequenceExportDialog busyRetryDelayMs={10} />);
     await waitFor(() => expect(getAnim).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('option', { name: /walk/ })).toBeInTheDocument();
     v2.unmount();
     closePngSequenceDialog();
 
-    // 3. getAnim が TooLarge かつ effective.frameCount が null でも、注意表示＋書き出しボタン有効を維持する
+    // バックオフ待機中にアンマウントしたら 2 回目の getAnim は呼ばれない
+    vi.mocked(getAnim).mockClear();
+    vi.mocked(getAnim).mockRejectedValueOnce(new IpcError({ code: 'Busy', message: 'busy' }));
+    openPngSequenceDialog(51);
+    const vCancel = render(<PngSequenceExportDialog busyRetryDelayMs={250} />);
+    await waitFor(() => expect(getAnim).toHaveBeenCalledTimes(1));
+    vCancel.unmount();
+    closePngSequenceDialog();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(getAnim).toHaveBeenCalledTimes(1);
+
+    // 3. getAnim が TooLarge かつ effective.frameCount が null でも、注意表示＋書き出しボタン有効を維持し、
+    //    背景リフレッシュが一時失敗しても読み込み済みなら書き出しボタンを無効化しない
     const hugeItem = summary({ id: 52, title: 'huge', ext: 'aseprite', animated: true });
     vi.mocked(getItemDetail).mockResolvedValue(makeDetail(hugeItem));
-    vi.mocked(getAsset).mockResolvedValue(
-      imageAsset({
-        itemId: 52,
-        ext: 'aseprite',
-        effective: { pixelArt: true, animated: true, frameCount: null },
-      }),
-    );
+    vi.mocked(getAsset)
+      .mockResolvedValueOnce(
+        imageAsset({
+          itemId: 52,
+          ext: 'aseprite',
+          effective: { pixelArt: true, animated: true, frameCount: null },
+        }),
+      )
+      .mockRejectedValueOnce(new Error('temporary refresh error'));
     vi.mocked(getAnim).mockRejectedValueOnce(
       new IpcError({ code: 'TooLarge', message: 'too large' }),
     );
     vi.mocked(pickExportFolder).mockResolvedValue('/Users/me/out');
 
     openPngSequenceDialog(52);
-    render(<PngSequenceExportDialog />);
+    render(<PngSequenceExportDialog busyRetryDelayMs={0} />);
     expect(await screen.findByTestId('png-seq-tags-unavailable')).toHaveTextContent(
       t.animTagsUnavailable,
     );
@@ -529,6 +543,13 @@ describe('PngSequenceExportDialog', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: t.choose }));
     await waitFor(() => expect(screen.getByRole('button', { name: t.start })).toBeEnabled());
+
+    // 背景リフレッシュが失敗しても既存 loaded があれば書き出しボタンは無効化されない
+    act(() => {
+      bumpRevision();
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('temporary refresh error');
+    expect(screen.getByRole('button', { name: t.start })).toBeEnabled();
   });
 });
 

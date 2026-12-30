@@ -130,7 +130,7 @@ export function QuickLook() {
       <div className={styles.stage} data-canvas-stage={item?.kind === 'image' ? 'true' : undefined}>
         {asset && anim && (
           <QuickLookAnim
-            key={`${anim.hash}:${anim.rev}`}
+            key={`${asset.itemId}:${anim.hash}:${anim.rev}`}
             asset={asset}
             anim={anim}
             registerQuickLookKeys

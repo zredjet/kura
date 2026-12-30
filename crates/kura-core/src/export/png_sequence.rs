@@ -511,22 +511,30 @@ fn frame_to_canvas_raster(frame: &Frame, canvas: Size) -> Result<Raster> {
         let mut out = try_zeroed(len)?;
         let src_rows = frame.px.to_rows().map_err(map_engine_err)?;
         let bpp = fmt.bytes_per_pixel();
-        let mut rgba16_src = try_zeroed(
-            fw.checked_mul(fh)
-                .and_then(|p| p.checked_mul(8))
-                .ok_or_else(|| CoreError::TooLarge("フレームが大きすぎます".into()))?,
-        )?;
-        let (dst_pixels, _) = rgba16_src.as_chunks_mut::<8>();
-        for (src_px, dst_px) in src_rows.chunks_exact(bpp).zip(dst_pixels.iter_mut()) {
-            let rgba = read_rgba(fmt, frame.px.palette().map(|p| p.colors.as_slice()), src_px)
-                .map_err(map_engine_err)?;
-            for (ch_i, v) in rgba.into_iter().enumerate() {
-                let sample = u16::try_from(v)
-                    .map_err(|_| CoreError::Invalid(format!("16 ビット画素値が範囲外です: {v}")))?;
-                dst_px[ch_i * 2..ch_i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
+        let palette = frame.px.palette().map(|p| p.colors.as_slice());
+        let src_row_bytes = fw
+            .checked_mul(bpp)
+            .ok_or_else(|| CoreError::TooLarge("フレームが大きすぎます".into()))?;
+        for y in 0..fh {
+            let src_off = y * src_row_bytes;
+            let src_row = src_rows
+                .get(src_off..src_off + src_row_bytes)
+                .ok_or_else(|| CoreError::Invalid("フレームの画素範囲が不正です".into()))?;
+            let dst_off = ((oy + y) * cw + ox) * 8;
+            let dst_row = out.get_mut(dst_off..dst_off + fw * 8).ok_or_else(|| {
+                CoreError::Invalid("フレームがキャンバスからはみ出しています".into())
+            })?;
+            let (dst_pixels, _) = dst_row.as_chunks_mut::<8>();
+            for (src_px, dst_px) in src_row.chunks_exact(bpp).zip(dst_pixels.iter_mut()) {
+                let rgba = read_rgba(fmt, palette, src_px).map_err(map_engine_err)?;
+                for (ch_i, v) in rgba.into_iter().enumerate() {
+                    let sample = u16::try_from(v).map_err(|_| {
+                        CoreError::Invalid(format!("16 ビット画素値が範囲外です: {v}"))
+                    })?;
+                    dst_px[ch_i * 2..ch_i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
+                }
             }
         }
-        blit_bytes(&mut out, cw, (ox, oy), &rgba16_src, fw, (fw, fh), 8)?;
         return Raster::from_rows(canvas.w, canvas.h, PixelFormat::Rgba16, None, &out)
             .map_err(map_engine_err);
     }
@@ -933,11 +941,17 @@ fn precheck_shape(shape: &Shape, mode: &PngSequenceMode, grid: Option<&GridSetti
 fn estimate_memory(shape: &Shape, decode_work: u64) -> u64 {
     let value = shape.value_bytes();
     let frame_work = match shape {
-        Shape::Image { w, h, fmt } | Shape::Frames { w, h, fmt, .. } => w
-            .max()
-            .saturating_mul(h.max())
-            .saturating_mul((fmt.bytes_per_pixel() as u64).max(4))
-            .saturating_mul(4),
+        Shape::Image { w, h, fmt } | Shape::Frames { w, h, fmt, .. } => {
+            let work_bpp: u64 = if is_16(*fmt) {
+                8
+            } else {
+                (fmt.bytes_per_pixel() as u64).max(4)
+            };
+            w.max()
+                .saturating_mul(h.max())
+                .saturating_mul(work_bpp)
+                .saturating_mul(4)
+        }
         Shape::Audio { .. } | Shape::Font { .. } => 0,
     };
     value
@@ -994,7 +1008,7 @@ fn resolve_dest_dir(
         None => None,
     };
     if let Some(ref rc) = root_canon
-        && dest_canon.starts_with(rc)
+        && crate::project::within(rc, &dest_canon)
     {
         return Err(CoreError::Invalid(
             "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
@@ -1025,7 +1039,7 @@ fn resolve_dest_dir(
                 CoreError::Invalid("書き出し先のサブフォルダを確認できません".into())
             })?;
             if let Some(ref rc) = root_canon
-                && sub_canon.starts_with(rc)
+                && crate::project::within(rc, &sub_canon)
             {
                 return Err(CoreError::Invalid(
                     "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
@@ -1034,12 +1048,19 @@ fn resolve_dest_dir(
             Ok((sub_canon, false))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(ref rc) = root_canon
-                && sub.starts_with(rc)
-            {
-                return Err(CoreError::Invalid(
-                    "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
-                ));
+            if let Some(ref rc) = root_canon {
+                let same_parent_and_case_match = rc.parent().is_some_and(|rp| {
+                    crate::project::within(rp, &dest_canon)
+                        && crate::project::within(&dest_canon, rp)
+                }) && rc
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(prefix));
+                if crate::project::within(rc, &sub) || same_parent_and_case_match {
+                    return Err(CoreError::Invalid(
+                        "ライブラリの中には書き出せません。ほかのフォルダを選んでください".into(),
+                    ));
+                }
             }
             Ok((sub, true))
         }
@@ -1185,11 +1206,14 @@ fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
     if err.kind() == std::io::ErrorKind::Unsupported {
         return true;
     }
-    #[cfg(unix)]
-    if matches!(
-        err.raw_os_error(),
-        Some(libc_enotsup) if libc_enotsup == 45 || libc_enotsup == 78 || libc_enotsup == 95
-    ) {
+    #[cfg(target_os = "macos")]
+    if matches!(err.raw_os_error(), Some(45 | 78 | 102)) {
+        // ENOTSUP (45) | ENOSYS (78) | EOPNOTSUPP (102)
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(err.raw_os_error(), Some(1 | 38 | 95)) {
+        // EPERM (1) | ENOSYS (38) | EOPNOTSUPP (95)
         return true;
     }
     false
@@ -1415,11 +1439,24 @@ fn write_plan_atomically(
         for path in newly_created.iter().rev() {
             let _ = std::fs::remove_file(path);
         }
+        let mut restore_failures: Vec<String> = Vec::new();
         for (bak, orig) in backups.iter().rev() {
-            let _ = std::fs::rename(bak, orig);
+            if let Err(restore_err) = std::fs::rename(bak, orig) {
+                restore_failures.push(format!(
+                    "{} -> {}: {restore_err}",
+                    bak.display(),
+                    orig.display()
+                ));
+            }
         }
         if created_subfolder {
             let _ = std::fs::remove_dir(out_dir);
+        }
+        if !restore_failures.is_empty() {
+            return Err(CoreError::Io(std::io::Error::other(format!(
+                "{err}（さらにロールバック復元にも失敗: {}）",
+                restore_failures.join("; ")
+            ))));
         }
         return Err(err);
     }
@@ -2796,6 +2833,36 @@ mod tests {
         let err = resolve_dest_dir(dir.path(), Some(lib.layout().root()), "My.kuralib", true)
             .unwrap_err();
         assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // APFS 大文字小文字非区別でのライブラリ内包バイパスを (dev, ino) 比較と大小無視判定で確実に拒否する
+        let lower_lib_dest = dir.path().join("my.kuralib");
+        if lower_lib_dest.exists() {
+            // macOS APFS 等の大小非区別 FS では小文字パスが同じ inode のライブラリを指すため直接指定も拒否
+            let err = resolve_dest_dir(&lower_lib_dest, Some(lib.layout().root()), "hero", false)
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+        }
+        // 書き出し先＝親ディレクトリ＋接頭辞＝"my.kuralib"＋サブフォルダ ON は FS によらず常に拒否
+        let err = resolve_dest_dir(dir.path(), Some(lib.layout().root()), "my.kuralib", true)
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+
+        // 16-bit 形式のメモリ見積もりが 8 bytes/px で計上されること
+        let gray16_shape = Shape::Image {
+            w: Dim::Exact(64),
+            h: Dim::Exact(64),
+            fmt: PixelFormat::Gray16,
+        };
+        let gray8_shape = Shape::Image {
+            w: Dim::Exact(64),
+            h: Dim::Exact(64),
+            fmt: PixelFormat::Gray8,
+        };
+        assert!(
+            estimate_memory(&gray16_shape, 0) > estimate_memory(&gray8_shape, 0),
+            "16-bit 形式は Rgba16 展開分（8 B/px）を見積もる"
+        );
+        assert!(estimate_memory(&gray16_shape, 0) >= 64 * 64 * 8 * 4);
 
         // サブフォルダがライブラリへのシンボリックリンクでも拒否
         let sym_sub = real_dest.join("lib_alias");
