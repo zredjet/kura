@@ -66,4 +66,9 @@ private func checkFfiSignatures() {
     mlMaskClose.check(kuraMlMaskClose)
     let mlEnvInfo = HeaderSignature(kura_ml_env_info)
     mlEnvInfo.check(kuraMlEnvInfo)
+
+    let mlCompileModel = HeaderSignature(kura_ml_compile_model)
+    mlCompileModel.check(kuraMlCompileModel)
+    let mlDownloadFile = HeaderSignature(kura_ml_download_file)
+    mlDownloadFile.check(kuraMlDownloadFile)
 }

@@ -13,6 +13,23 @@ import { SettingsSheet } from './SettingsSheet';
 
 vi.mock('../player/playerActions', () => ({ updatePlayerPrefs: vi.fn() }));
 vi.mock('../downloads/ToolsPanel', () => ({ ToolsPanel: () => <div>外部ツールの欄</div> }));
+vi.mock('../../ipc/mlModels', () => ({
+  listMlModels: vi.fn(async () => ({
+    vision: {
+      available: true,
+      displayName: 'Apple Vision（被写体・人物選択）',
+      summary: 'OS 標準フレームワークを使用（追加ダウンロード不要・0 MB）',
+    },
+    models: [],
+    totalInstalledBytes: 0,
+    modelsDir: '/Users/me/Library/Application Support/dev.kura.Kura/models',
+  })),
+  downloadMlModel: vi.fn(async () => null),
+  cancelMlModel: vi.fn(async () => null),
+  importLocalMlModel: vi.fn(),
+  deleteMlModel: vi.fn(async () => null),
+  onMlModelProgress: vi.fn(async () => () => undefined),
+}));
 vi.mock('../../ipc/downloads', () => ({
   downloadArchives: vi.fn(async () => [{ tool: 'ytDlp', entries: 12, sizeBytes: 300 }]),
   clearDownloadArchive: vi.fn(async () => null),
@@ -111,6 +128,13 @@ describe('SettingsSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: t.tabs.downloads }));
     expect(screen.getByText('外部ツールの欄')).toBeInTheDocument();
     expect(await screen.findByText(t.archiveEntries('12'))).toBeInTheDocument();
+  });
+
+  it('AIモデル：タブ切替でプライバシー案内と Apple Vision 行を表示する（M32b-1）', async () => {
+    render(<SettingsSheet />);
+    fireEvent.click(screen.getByRole('button', { name: t.tabs.models }));
+    expect(screen.getByRole('note', { name: t.models.privacyTitle })).toBeInTheDocument();
+    expect(await screen.findByText('Apple Vision（被写体・人物選択）')).toBeInTheDocument();
   });
 
   it('ライブラリ：容量に、サムネイル・波形・アニメのキャッシュを別の行で出す（数えている間はそう出す）', async () => {

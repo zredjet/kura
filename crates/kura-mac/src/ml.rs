@@ -44,6 +44,12 @@ impl MlBackend for VisionMlBackend {
             let kind = match generator {
                 MlGenerator::Foreground => 1,
                 MlGenerator::Person => 2,
+                MlGenerator::Lama | MlGenerator::Sam2 | MlGenerator::BiRefNet => {
+                    return Err(MlBackendError::Unsupported(format!(
+                        "Core ML 生成器 {} の推論は未対応です",
+                        generator.as_str()
+                    )));
+                }
             };
             let cs = match color_space {
                 MlColorSpace::Srgb => 0,
@@ -219,6 +225,10 @@ mod tests {
             input_path: in_path.to_string_lossy().into_owned(),
             output_path: out_path.to_string_lossy().into_owned(),
             deadline_ms: 15_000,
+            output_kind: kura_core::ml_worker::wire::MlOutputKind::MaskGray8,
+            model_dir: None,
+            mask_path: None,
+            embedding_dir: None,
         };
         let mut req_buf = Vec::new();
         kura_core::ml_worker::wire::write_request(&mut req_buf, &req).unwrap();

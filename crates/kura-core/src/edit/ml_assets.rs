@@ -195,11 +195,38 @@ pub fn lookup_cached(
     )
 }
 
-/// 実ファイルの存在・BLAKE3 ダイジェスト・`Gray8` PNG 形式・（指定時は）寸法 `(w, h)` を検証する。
-fn validate_mask_file(
+/// ML 固定素材 PNG に期待する画素形式（M32b-1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlAssetFormat {
+    /// マスク素材（Vision・SAM 2.1・BiRefNet）。
+    Gray8,
+    /// 修復パッチ素材（LaMa、M32b-2）。
+    Rgba8,
+}
+
+impl MlAssetFormat {
+    /// 生成器識別子に対応する既定の固定素材フォーマット。
+    pub fn for_generator(generator: &str) -> Self {
+        match generator {
+            "coreml.lama/1" => Self::Rgba8,
+            _ => Self::Gray8,
+        }
+    }
+
+    const fn pixel_format(self) -> kura_engine::value::PixelFormat {
+        match self {
+            Self::Gray8 => kura_engine::value::PixelFormat::Gray8,
+            Self::Rgba8 => kura_engine::value::PixelFormat::Rgba8,
+        }
+    }
+}
+
+/// 実ファイルの存在・BLAKE3 ダイジェスト・PNG 復号・画素形式（`Gray8` / `Rgba8`）・（指定時は）寸法 `(w, h)` を検証する。
+pub(crate) fn validate_asset_file(
     path: &Path,
     expected_hash: &[u8; 32],
     expected_dims: Option<(u32, u32)>,
+    expected_format: MlAssetFormat,
 ) -> std::result::Result<(), &'static str> {
     if !path.is_file() {
         return Err("file_missing");
@@ -208,22 +235,23 @@ fn validate_mask_file(
     if *blake3::hash(&bytes).as_bytes() != *expected_hash {
         return Err("hash_mismatch");
     }
-    let shape_ok = kura_engine::codec::CodecSet::pinned()
-        .shape_path(
-            path,
+    let decoded_ok = kura_engine::codec::CodecSet::pinned()
+        .decode(
+            &mut std::io::Cursor::new(bytes.as_slice()),
             "png",
             &kura_engine::doc::DecodeOptions::default(),
             &kura_engine::Limits::default(),
+            &kura_engine::NoMonitor,
         )
-        .is_ok_and(|(shape, _)| match shape {
-            kura_engine::Shape::Image {
-                w: kura_engine::Dim::Exact(w),
-                h: kura_engine::Dim::Exact(h),
-                fmt: kura_engine::value::PixelFormat::Gray8,
-            } => expected_dims.is_none_or(|(ew, eh)| w == u64::from(ew) && h == u64::from(eh)),
+        .is_ok_and(|(value, _)| match value {
+            kura_engine::Value::Image(img) => {
+                img.px.format() == expected_format.pixel_format()
+                    && expected_dims
+                        .is_none_or(|(ew, eh)| img.px.width() == ew && img.px.height() == eh)
+            }
             _ => false,
         });
-    if !shape_ok {
+    if !decoded_ok {
         return Err("shape_or_format_mismatch");
     }
     Ok(())
@@ -284,9 +312,10 @@ fn invalidate_corrupt_asset(
     Ok(())
 }
 
-/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・`Gray8` 形式・（指定時は）寸法 `(w, h)` を常に検証する。
+/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・期待画素形式（`Gray8` / `Rgba8`）・
+/// （指定時は）寸法 `(w, h)` を常に検証する。
 /// 欠落・破損・形式/寸法不一致を検知した場合は共有 `ingest_guard` を解放後に排他 `invalidate_corrupt_asset` で
-/// 古いキャッシュ行と孤児ブロブ・破損ファイルを回収し、`Ok(None)` を返して再推論へフォールバックさせる（M32a）。
+/// 古いキャッシュ行と孤児ブロブ・破損ファイルを回収し、`Ok(None)` を返して再推論へフォールバックさせる（M32a・M32b-1）。
 pub fn lookup_cached_verified(
     library: &Library,
     input_digest: &[u8; 32],
@@ -294,6 +323,27 @@ pub fn lookup_cached_verified(
     params_json: &str,
     input_key: &[u8; 32],
     expected_dims: Option<(u32, u32)>,
+) -> Result<Option<MlAssetHit>> {
+    lookup_cached_verified_format(
+        library,
+        input_digest,
+        generator,
+        params_json,
+        input_key,
+        expected_dims,
+        MlAssetFormat::for_generator(generator),
+    )
+}
+
+/// 画素形式を明示指定して検証付きキャッシュ照合を行う（M32b-1）。
+pub fn lookup_cached_verified_format(
+    library: &Library,
+    input_digest: &[u8; 32],
+    generator: &str,
+    params_json: &str,
+    input_key: &[u8; 32],
+    expected_dims: Option<(u32, u32)>,
+    expected_format: MlAssetFormat,
 ) -> Result<Option<MlAssetHit>> {
     let ingest = library.ingest_guard();
     let Some(record) = library
@@ -305,7 +355,7 @@ pub fn lookup_cached_verified(
     // Pin-before-validate: `ingest_guard` 保持中にピンを立ててから実ファイル整合性を検証する
     let pin = library.pin_blob(record.hash);
     let path = library.layout().content_path(&record.hash, &record.ext);
-    if let Err(reason) = validate_mask_file(&path, &record.hash, expected_dims) {
+    if let Err(reason) = validate_asset_file(&path, &record.hash, expected_dims, expected_format) {
         drop(pin);
         drop(ingest);
         invalidate_corrupt_asset(library, record.id, record.hash, record.ext, reason)?;
@@ -400,7 +450,12 @@ pub fn lookup_cached_by_input_key(
     };
     let pin = library.pin_blob(record.hash);
     let path = library.layout().content_path(&record.hash, &record.ext);
-    if let Err(reason) = validate_mask_file(&path, &record.hash, expected_dims) {
+    if let Err(reason) = validate_asset_file(
+        &path,
+        &record.hash,
+        expected_dims,
+        MlAssetFormat::for_generator(&record.generator),
+    ) {
         drop(pin);
         drop(ingest);
         invalidate_corrupt_asset(library, record.id, record.hash, record.ext, reason)?;
@@ -465,10 +520,11 @@ pub fn register_png(
     // 3. 既に同一キャッシュキーが登録済みで実ファイルも健全ならファイルを置かずに再利用
     if let Some(existing) =
         db.read(|c| find_by_key(c, &meta.input_digest, meta.generator, meta.params_json))?
-        && validate_mask_file(
+        && validate_asset_file(
             &library.layout().content_path(&existing.hash, &existing.ext),
             &existing.hash,
             None,
+            MlAssetFormat::for_generator(meta.generator),
         )
         .is_ok()
     {
@@ -1457,6 +1513,120 @@ mod tests {
         assert_eq!(
             (rep.missing_files, rep.orphan_files, rep.unreferenced_blobs),
             (0, 0, 0)
+        );
+    }
+
+    /// M32b-1：`validate_asset_file` が `Gray8`（マスク）と `Rgba8`（LaMa 修復パッチ）を厳密に区別し、
+    /// 形式不一致・寸法不一致・破損 PNG を検知してキャッシュ行を自己修復（無効化）すること。
+    #[test]
+    fn validate_asset_file_distinguishes_gray8_and_rgba8_and_heals_mismatches() {
+        let (_dir, lib) = test_lib();
+        let make_png = |fmt: kura_engine::value::PixelFormat, w: u32, h: u32, bytes: &[u8]| {
+            let px = kura_engine::value::Raster::from_rows(w, h, fmt, None, bytes).unwrap();
+            let val = kura_engine::Value::Image(Arc::new(kura_engine::value::Image {
+                px,
+                meta: kura_engine::value::ImageMeta::default(),
+            }));
+            kura_engine::codec::CodecSet::pinned()
+                .encode_bytes(&val, "png", &serde_json::json!({}), &kura_engine::NoMonitor)
+                .unwrap()
+                .0
+        };
+
+        let gray_png = make_png(
+            kura_engine::value::PixelFormat::Gray8,
+            4,
+            3,
+            &[255u8; 4 * 3],
+        );
+        let rgba_png = make_png(
+            kura_engine::value::PixelFormat::Rgba8,
+            4,
+            3,
+            &[200u8; 4 * 3 * 4],
+        );
+
+        let hit_rgba = register_png(
+            &lib,
+            &rgba_png,
+            &meta("coreml.lama/1", "{}", [0x31; 32], [0x41; 32]),
+        )
+        .unwrap();
+        let ok_rgba = lookup_cached_verified(
+            &lib,
+            &[0x31; 32],
+            "coreml.lama/1",
+            "{}",
+            &[0x41; 32],
+            Some((4, 3)),
+        )
+        .unwrap();
+        assert!(ok_rgba.is_some());
+        drop(ok_rgba);
+        drop(hit_rgba);
+
+        let wrong_fmt = register_png(
+            &lib,
+            &gray_png,
+            &meta("coreml.lama/1", "{}", [0x32; 32], [0x42; 32]),
+        )
+        .unwrap();
+        drop(wrong_fmt);
+        let healed = lookup_cached_verified(
+            &lib,
+            &[0x32; 32],
+            "coreml.lama/1",
+            "{}",
+            &[0x42; 32],
+            Some((4, 3)),
+        )
+        .unwrap();
+        assert!(
+            healed.is_none(),
+            "Gray8 を Rgba8 期待で引いたら無効化されるべき"
+        );
+
+        let wrong_mask = register_png(
+            &lib,
+            &rgba_png,
+            &meta("vision.foreground/1", "{}", [0x33; 32], [0x43; 32]),
+        )
+        .unwrap();
+        drop(wrong_mask);
+        let healed_mask = lookup_cached_verified(
+            &lib,
+            &[0x33; 32],
+            "vision.foreground/1",
+            "{}",
+            &[0x43; 32],
+            Some((4, 3)),
+        )
+        .unwrap();
+        assert!(
+            healed_mask.is_none(),
+            "Rgba8 を Gray8 期待で引いたら無効化されるべき"
+        );
+
+        let bogus_png = b"\x89PNG\r\n\x1a\nnot-a-valid-png-body";
+        let bogus_hit = register_png(
+            &lib,
+            bogus_png,
+            &meta("coreml.birefnet/1", "{}", [0x34; 32], [0x44; 32]),
+        )
+        .unwrap();
+        drop(bogus_hit);
+        let healed_bogus = lookup_cached_verified(
+            &lib,
+            &[0x34; 32],
+            "coreml.birefnet/1",
+            "{}",
+            &[0x44; 32],
+            None,
+        )
+        .unwrap();
+        assert!(
+            healed_bogus.is_none(),
+            "破損 PNG は復号検証で無効化されるべき"
         );
     }
 }

@@ -199,8 +199,10 @@ fn acquire_ml_slot(editor: &Editor) -> Result<(MlCancelGuard<'_>, CombinedCancel
 
 fn empty_message(generator: MlGenerator) -> String {
     match generator {
-        MlGenerator::Foreground => "被写体が見つかりませんでした".into(),
+        MlGenerator::Foreground | MlGenerator::BiRefNet => "被写体が見つかりませんでした".into(),
         MlGenerator::Person => "人物が見つかりませんでした".into(),
+        MlGenerator::Lama => "修復対象が見つかりませんでした".into(),
+        MlGenerator::Sam2 => "選択対象が見つかりませんでした".into(),
     }
 }
 

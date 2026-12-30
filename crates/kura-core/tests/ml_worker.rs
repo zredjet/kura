@@ -481,7 +481,7 @@ fn e94_ml_wire_fuzz_smoke() {
         std::fs::write(&real_in, [255u8; 4 * 4 * 4]).unwrap();
         let req = kura_core::ml_worker::wire::RequestHead {
             protocol: kura_core::ml_worker::wire::PROTOCOL_VERSION,
-            stamp: r#"{"protocol":1,"core":"0.3.0","engine":"0.3.0","profile":"fuzz"}"#.into(),
+            stamp: r#"{"protocol":2,"core":"0.3.0","engine":"0.3.0","profile":"fuzz"}"#.into(),
             generator: "vision.foreground/1".into(),
             params: serde_json::json!({}),
             width: 4,
@@ -490,6 +490,10 @@ fn e94_ml_wire_fuzz_smoke() {
             input_path: real_in.to_string_lossy().into_owned(),
             output_path: real_out.to_string_lossy().into_owned(),
             deadline_ms: 30_000,
+            output_kind: kura_core::ml_worker::wire::MlOutputKind::MaskGray8,
+            model_dir: None,
+            mask_path: None,
+            embedding_dir: None,
         };
         let mut framed = vec![3u8];
         kura_core::ml_worker::wire::write_request(&mut framed, &req).unwrap();

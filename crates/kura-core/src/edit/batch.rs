@@ -2071,8 +2071,13 @@ impl BatchHandler {
                     return Err(Skip::skipped(
                         "NotApplicable",
                         match generator {
-                            MlGenerator::Foreground => "被写体が見つかりませんでした".into(),
+                            MlGenerator::Foreground | MlGenerator::BiRefNet => {
+                                "被写体が見つかりませんでした".into()
+                            }
                             MlGenerator::Person => "人物が見つかりませんでした".into(),
+                            MlGenerator::Lama | MlGenerator::Sam2 => {
+                                "対象が見つかりませんでした".into()
+                            }
                         },
                     ));
                 }

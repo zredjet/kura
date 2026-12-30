@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use super::MlColorSpace;
 
-/// プロトコル版（形を変えたら上げる）。
-pub const PROTOCOL_VERSION: u32 = 1;
+/// プロトコル版（形を変えたら上げる。M32b-1 で 1 → 2 へ拡張）。
+pub const PROTOCOL_VERSION: u32 = 2;
 /// 親→子の先頭マジック。
 pub const REQUEST_MAGIC: [u8; 8] = *b"KURAMLW>";
 /// 子→親の先頭マジック。
@@ -28,15 +28,34 @@ pub const MAX_PIXELS: u64 = 64_000_000;
 /// 固定先頭長（マジック 8B + JSON 長 4B）。
 const LEAD: usize = 12;
 
-/// 親→子の要求 JSON ヘッダ（docs/editing.md §26.2）。
+/// 働き手との入出力形式種別（M32b-1 ワイヤプロトコル v2）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MlOutputKind {
+    /// 等倍の `Gray8` マスク PNG（Vision・SAM 2.1・BiRefNet）。
+    #[default]
+    MaskGray8,
+    /// クロップ領域の `Rgba8` 修復パッチ PNG（LaMa、`bbox` 座標付き）。
+    PatchRgba8,
+    /// `staging/` へ書き出す 8 MiB 埋め込みテンソル群（SAM 2.1 ImageEncoder）。
+    Embedding,
+}
+
+impl MlOutputKind {
+    const fn is_default(&self) -> bool {
+        matches!(self, Self::MaskGray8)
+    }
+}
+
+/// 親→子の要求 JSON ヘッダ（docs/editing.md §26.2、M32b-1 v2 拡張）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestHead {
-    /// プロトコル版（常に `1`）。
+    /// プロトコル版（常に `2`）。
     pub protocol: u32,
     /// 親のビルド印（[`super::build_stamp`]）。
     pub stamp: String,
-    /// 生成器識別子（例：`"vision.foreground/1"`、`"vision.person/1"`）。
+    /// 生成器識別子（例：`"vision.foreground/1"`、`"vision.person/1"`、`"coreml.lama/1"` 等）。
     pub generator: String,
     /// 生成器パラメータ（現在 `{}`）。
     pub params: serde_json::Value,
@@ -48,10 +67,22 @@ pub struct RequestHead {
     pub color_space: MlColorSpace,
     /// 入力生画素ファイル `input.raw` の絶対パス。
     pub input_path: String,
-    /// 出力 `Gray8` PNG ファイル `output.png` の絶対パス（子が排他新規作成）。
+    /// 出力ファイル `output.png` の絶対パス（子が排他新規作成）。
     pub output_path: String,
     /// 親のタイムアウト（ミリ秒。子は `deadlineMs + SELF_GRACE` で自発終了する）。
     pub deadline_ms: u64,
+    /// 期待する出力種別（省略時は `maskGray8`）。
+    #[serde(default, skip_serializing_if = "MlOutputKind::is_default")]
+    pub output_kind: MlOutputKind,
+    /// 導入済み Core ML モデルディレクトリ（`<app_support>/models/...` 内の絶対非シンボリックリンクパス）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_dir: Option<String>,
+    /// 補助入力 `Gray8` 生マスクファイルの絶対パス（M32b-2 LaMa 修復用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_path: Option<String>,
+    /// 埋め込みキャッシュ用 `staging/` ディレクトリの絶対パス（M32b-3 SAM 2.1 用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_dir: Option<String>,
 }
 
 /// 子→親の応答状態。
@@ -88,7 +119,7 @@ pub enum WireErrorCode {
     Internal,
 }
 
-/// 子→親の応答 JSON ヘッダ（docs/editing.md §26.2）。
+/// 子→親の応答 JSON ヘッダ（docs/editing.md §26.2、M32b-1 v2 拡張）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplyHead {
@@ -96,9 +127,9 @@ pub struct ReplyHead {
     pub stamp: String,
     /// 応答状態（`"ok"` / `"empty"` / `"error"`）。
     pub status: ReplyStatus,
-    /// 出力マスクの幅（`Empty` / `Error` 時は `0`）。
+    /// 出力マスク・パッチの幅（`Empty` / `Error` 時は `0`）。
     pub width: u32,
-    /// 出力マスクの高さ（`Empty` / `Error` 時は `0`）。
+    /// 出力マスク・パッチの高さ（`Empty` / `Error` 時は `0`）。
     pub height: u32,
     /// マスク内の非ゼロ画素数（`Ok` 時は 1 以上）。
     pub non_zero_pixels: u64,
@@ -108,6 +139,12 @@ pub struct ReplyHead {
     pub compute_device: String,
     /// 子側での処理時間（ミリ秒）。
     pub elapsed_ms: u64,
+    /// 出力種別（省略時は `maskGray8`）。
+    #[serde(default, skip_serializing_if = "MlOutputKind::is_default")]
+    pub output_kind: MlOutputKind,
+    /// 修復パッチ出力時の元画像上の矩形 `[x, y, w, h]`（M32b-2 LaMa 用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[u32; 4]>,
     /// `status == Error` 時のエラー種別。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<WireErrorCode>,
@@ -198,6 +235,8 @@ pub fn write_error(
             os_version: String::new(),
             compute_device: String::new(),
             elapsed_ms: 0,
+            output_kind: MlOutputKind::MaskGray8,
+            bbox: None,
             error_code: Some(code),
             message: Some(message.into()),
         },
@@ -353,24 +392,54 @@ mod tests {
             input_path: "/tmp/in.raw".into(),
             output_path: "/tmp/out.png".into(),
             deadline_ms: 30_000,
+            output_kind: MlOutputKind::MaskGray8,
+            model_dir: None,
+            mask_path: None,
+            embedding_dir: None,
         }
     }
 
     #[test]
     fn request_and_reply_round_trip_and_detect_foreign_build() {
-        let stamp = r#"{"protocol":1,"core":"0.3.0"}"#;
+        let stamp = r#"{"protocol":2,"core":"0.3.0"}"#;
         let req = sample_req(stamp);
         let mut buf = Vec::new();
         write_request(&mut buf, &req).unwrap();
         let decoded = read_request(&mut buf.as_slice(), stamp).unwrap();
         assert_eq!(decoded, req);
+        // Vision v2 要求は既定フィールドを省略してコンパクトに送る
+        let json_str = std::str::from_utf8(&buf[LEAD..]).unwrap();
+        assert!(!json_str.contains("outputKind"), "{json_str}");
+        assert!(!json_str.contains("modelDir"), "{json_str}");
+
+        // 旧プロトコル v1 は先行プローブで Foreign を返す
+        let mut v1_req = req.clone();
+        v1_req.protocol = 1;
+        let mut v1_buf = Vec::new();
+        write_request(&mut v1_buf, &v1_req).unwrap();
+        let v1_err = read_request(&mut v1_buf.as_slice(), stamp).unwrap_err();
+        assert!(matches!(v1_err, RequestError::Foreign(_)), "{v1_err:?}");
 
         // 別スタンプは Foreign
         let err =
-            read_request(&mut buf.as_slice(), r#"{"protocol":1,"core":"9.9.9"}"#).unwrap_err();
+            read_request(&mut buf.as_slice(), r#"{"protocol":2,"core":"9.9.9"}"#).unwrap_err();
         assert!(matches!(err, RequestError::Foreign(_)), "{err:?}");
 
-        // 応答往復と余分バイト拒否
+        // Core ML v2 拡張フィールド付き往復
+        let v2_req = RequestHead {
+            generator: "coreml.lama/1".into(),
+            output_kind: MlOutputKind::PatchRgba8,
+            model_dir: Some("/Users/me/Library/Application Support/dev.kura.Kura/models/coreml-lama-1/abcdef0123456789".into()),
+            mask_path: Some("/tmp/mask.raw".into()),
+            embedding_dir: Some("/tmp/emb".into()),
+            ..req
+        };
+        let mut v2_buf = Vec::new();
+        write_request(&mut v2_buf, &v2_req).unwrap();
+        let v2_decoded = read_request(&mut v2_buf.as_slice(), stamp).unwrap();
+        assert_eq!(v2_decoded, v2_req);
+
+        // 応答往復と余分バイト拒否（bbox 付き含む）
         let reply = ReplyHead {
             stamp: stamp.into(),
             status: ReplyStatus::Ok,
@@ -380,6 +449,8 @@ mod tests {
             os_version: "macOS 26.2".into(),
             compute_device: "Apple Vision".into(),
             elapsed_ms: 12,
+            output_kind: MlOutputKind::PatchRgba8,
+            bbox: Some([10, 20, 64, 48]),
             error_code: None,
             message: None,
         };

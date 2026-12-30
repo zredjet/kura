@@ -176,6 +176,12 @@ impl MlBackend for SyntheticMlBackend {
                     }))
                 }
             }
+            MlGenerator::Lama | MlGenerator::Sam2 | MlGenerator::BiRefNet => {
+                Err(MlBackendError::Unsupported(format!(
+                    "Core ML 生成器 {} はテスト働き手で未対応です",
+                    generator.as_str()
+                )))
+            }
         }
     }
 }
@@ -205,7 +211,7 @@ fn main() -> ExitCode {
     if fault == FaultMode::WrongStamp {
         return ml_worker::serve_with_stamp(
             &backend,
-            r#"{"protocol":1,"core":"0.0.0-foreign"}"#,
+            r#"{"protocol":2,"core":"0.0.0-foreign"}"#,
             &ALLOC.meter,
         );
     }

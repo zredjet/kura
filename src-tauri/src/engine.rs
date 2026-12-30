@@ -2,15 +2,35 @@
 //! ライブラリごとの `EngineServices` を作る（中身は最初に使うときに作る）。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use kura_core::codec_ext::svg_worker::{self, WorkerCommand};
 use kura_core::edit::{CodecSet, EngineFactory, RuntimeConfig};
+use kura_core::ml_models::MlModelManager;
 
 /// 物理メモリは kura-mac の `physical_memory`、コーデックの組は固定の段（SVG の文字はシステムのフォントを mmap して渡す）→
 /// macOS（ImageIO・AudioToolbox）→ ffmpeg（設定で指定した場所を含めて探す）。SVG は、アプリ自身を `--kura-svg-worker` 付きで
 /// 起動した別のプロセスで読み、時間の上限で止める（決定 23。`main.rs` が働き手の入口）。働き手の実行ファイルは起動のたびに
 /// kura-mac の `current_executable`（今の場所。動いているアプリを移す・改名しても追う）で求める。
-pub struct MacEngineFactory;
+#[derive(Default)]
+pub struct MacEngineFactory {
+    ml_models: Option<Arc<MlModelManager>>,
+}
+
+impl MacEngineFactory {
+    /// Core ML モデル管理主体を持たない既定ファクトリ（テスト用）。
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self { ml_models: None }
+    }
+
+    /// Core ML モデル管理主体を紐付けたファクトリを作る（M32b-1）。
+    pub fn with_ml_models(ml_models: Arc<MlModelManager>) -> Self {
+        Self {
+            ml_models: Some(ml_models),
+        }
+    }
+}
 
 impl EngineFactory for MacEngineFactory {
     fn runtime_config(&self) -> RuntimeConfig {
@@ -43,6 +63,10 @@ impl EngineFactory for MacEngineFactory {
             kura_core::ml_worker::ProcessMlMaskProvider::own_exe(kura_mac::current_executable),
         ))
     }
+
+    fn ml_model_manager(&self) -> Option<Arc<MlModelManager>> {
+        self.ml_models.clone()
+    }
 }
 
 #[cfg(test)]
@@ -66,11 +90,12 @@ mod tests {
     /// 予算の元は物理メモリ、コーデックの組は macOS の段まで持つ。
     #[test]
     fn the_mac_factory_uses_physical_memory_and_platform_codecs() {
-        let config = MacEngineFactory.runtime_config();
+        let factory = MacEngineFactory::new();
+        let config = factory.runtime_config();
         assert_eq!(config.physical_memory, kura_mac::physical_memory());
         assert!(config.physical_memory.is_some());
         let dir = tempfile::tempdir().unwrap();
-        let codecs = MacEngineFactory.codecs(&dir.path().join("engine"));
+        let codecs = factory.codecs(&dir.path().join("engine"));
         let heic = codecs
             .capabilities()
             .into_iter()

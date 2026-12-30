@@ -267,13 +267,19 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::fonts::fonts_list_system,
             commands::fonts::fonts_import_system,
             commands::fonts::fonts_list_library,
+            commands::ml_models::ml_models_list,
+            commands::ml_models::ml_models_download,
+            commands::ml_models::ml_models_cancel,
+            commands::ml_models::ml_models_import_local,
+            commands::ml_models::ml_models_delete,
         ])
         .events(collect_events![
             dto::JobProgress,
             dto::LoginShotEvent,
             dto::LibraryUpgradeEvent,
             commands::batch::BatchPrecheckProgress,
-            commands::dragout::DragOutEnded
+            commands::dragout::DragOutEnded,
+            commands::ml_models::MlModelProgressEvent
         ])
         // ジョブの結果（resultJson）を読むための型
         .typ::<dto::ImportResultDto>()
@@ -462,6 +468,8 @@ pub fn run() -> ExitCode {
                     if let Some(state) = handle.try_state::<AppState>() {
                         // ログイン用の Chrome も閉じる（DevTools のポートを開いたままにしない。ADR-111）
                         state.close_login();
+                        // 進行中の AI モデルダウンロードを中止する（M32b-1）
+                        state.cancel_ml_downloads();
                         state.close();
                     }
                 }

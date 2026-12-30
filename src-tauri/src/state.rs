@@ -10,6 +10,7 @@ use kura_core::library::{
     EventSink, LibraryLock, LibrarySession, Services, UpgradeEvent, UpgradeHooks, is_library,
     upgrade::UpgradeNotifyFn,
 };
+use kura_core::ml_models::MlModelManager;
 use kura_core::playback::PlaybackSupport;
 
 use crate::config::{self, AppConfig, DownloadPrefs, PlayerPrefs, RecentLibrary, ThemePreference};
@@ -44,6 +45,8 @@ pub struct AppState {
     login: Arc<Mutex<Option<LoginBrowser>>>,
     /// エンジンの部品を作る口。ライブラリを開くたびに渡し、ライブラリごとの部品を作らせる。
     engine: Arc<dyn EngineFactory>,
+    /// Core ML モデルの管理主体（`<app_support>/models`、M32b-1）。
+    ml_models: Arc<MlModelManager>,
     /// ライブラリを開く・作る・戻すのを 1 つずつにする鍵（同じライブラリを並んで開くと、新しい版にする前のバックアップが
     /// ぶつかって両方失敗する。起動の restore と開く操作が重なっても、2 回目は当て終えた版を開く）。
     opening: Mutex<()>,
@@ -52,11 +55,45 @@ pub struct AppState {
 impl AppState {
     /// 設定ファイルの場所を受け取って作る（エンジンの部品は macOS の実装で作る）。
     pub fn new(config_path: PathBuf) -> Self {
-        Self::with_engine(config_path, Arc::new(crate::engine::MacEngineFactory))
+        let ml_models = Self::build_ml_models(&config_path);
+        let engine = Arc::new(crate::engine::MacEngineFactory::with_ml_models(Arc::clone(
+            &ml_models,
+        )));
+        Self::with_engine_and_models(config_path, engine, ml_models)
     }
 
-    /// 設定ファイルの場所と、エンジンの部品を作る口から作る。
+    /// 設定ファイルの場所と、エンジンの部品を作る口から作る（テスト用）。
+    #[cfg(test)]
     pub fn with_engine(config_path: PathBuf, engine: Arc<dyn EngineFactory>) -> Self {
+        let ml_models = Self::build_ml_models(&config_path);
+        Self::with_engine_and_models(config_path, engine, ml_models)
+    }
+
+    fn build_ml_models(config_path: &Path) -> Arc<MlModelManager> {
+        let models_dir = config_path
+            .parent()
+            .map(|p| p.join("models"))
+            .unwrap_or_else(|| PathBuf::from("models"));
+        let manager = Arc::new(MlModelManager::new(
+            models_dir,
+            Arc::new(kura_mac::MacModelDownloader),
+            Arc::new(kura_mac::MacModelCompiler),
+        ));
+        let cleaned = manager.cleanup_stale_staging();
+        if cleaned > 0 {
+            tracing::info!(
+                cleaned,
+                "中断された AI モデルの一時作業フォルダを掃除しました"
+            );
+        }
+        manager
+    }
+
+    fn with_engine_and_models(
+        config_path: PathBuf,
+        engine: Arc<dyn EngineFactory>,
+        ml_models: Arc<MlModelManager>,
+    ) -> Self {
         let config = config::load(&config_path);
         kura_core::tools::set_overrides(config.tools.clone());
         Self {
@@ -67,8 +104,19 @@ impl AppState {
             support: RwLock::new(None),
             login: Arc::new(Mutex::new(None)),
             engine,
+            ml_models,
             opening: Mutex::new(()),
         }
+    }
+
+    /// Core ML モデルの管理主体（M32b-1）。
+    pub fn ml_models(&self) -> &Arc<MlModelManager> {
+        &self.ml_models
+    }
+
+    /// 進行中の AI モデルダウンロードをすべて中止する（アプリ終了時用）。
+    pub fn cancel_ml_downloads(&self) {
+        self.ml_models.cancel_all();
     }
 
     /// ライブラリを開く・作る・戻す間持つ鍵（[`AppState::replace_session`] は自分で取る。restore のように「開いているか」を

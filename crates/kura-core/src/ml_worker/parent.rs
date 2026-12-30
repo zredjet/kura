@@ -18,8 +18,8 @@ use std::time::Duration;
 use kura_engine::Monitor;
 
 use super::wire::{
-    self, MAX_DIM, MAX_PIXELS, PROTOCOL_VERSION, ReplyError, ReplyReader, ReplyStatus, RequestHead,
-    WireErrorCode,
+    self, MAX_DIM, MAX_PIXELS, MlOutputKind, PROTOCOL_VERSION, ReplyError, ReplyReader,
+    ReplyStatus, RequestHead, WireErrorCode,
 };
 use super::{
     DEFAULT_DEADLINE, MEMORY_LIMIT, MlGeneratedMask, MlMaskOutcome, MlMaskProvider, MlMaskRequest,
@@ -214,6 +214,10 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             input_path: input_path_str,
             output_path: output_path_str,
             deadline_ms: u64::try_from(self.deadline.as_millis()).unwrap_or(u64::MAX),
+            output_kind: MlOutputKind::MaskGray8,
+            model_dir: None,
+            mask_path: None,
+            embedding_dir: None,
         };
         let mut req_frame = Vec::new();
         wire::write_request(&mut req_frame, &head)?;
@@ -329,6 +333,12 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                 })
             }
             ReplyStatus::Ok => {
+                if reply.output_kind != MlOutputKind::MaskGray8 {
+                    return Err(MlWorkerError::Failed(format!(
+                        "ML 働き手の出力種別 {:?} が期待（MaskGray8）と一致しません",
+                        reply.output_kind
+                    )));
+                }
                 if reply.width != width || reply.height != height {
                     return Err(MlWorkerError::Failed(format!(
                         "ML 働き手の出力寸法 {}×{} が入力 {width}×{height} と一致しません",

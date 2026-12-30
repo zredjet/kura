@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /// ABI の版。
-#define KURA_FFI_ABI 3u
+#define KURA_FFI_ABI 4u
 
 /// 状態の番号。
 #define KURA_OK 0
@@ -43,6 +43,8 @@
 
 /// 中止を尋ねる（真なら中止）。
 typedef bool (*kura_cancel_fn)(void *ctx);
+/// 進捗を知らせる（受信済みバイト数、総バイト数［不明時は -1］）。
+typedef void (*kura_progress_fn)(void *ctx, int64_t received, int64_t total);
 
 /// 画素のアルファの扱い（kura_image_info.alpha・kura_image_frame.alpha）。
 #define KURA_ALPHA_NONE 0
@@ -176,5 +178,12 @@ int32_t kura_ml_mask_copy(void *handle, uint8_t *buf, int64_t len, uint8_t *err,
 void kura_ml_mask_close(void *handle);
 /// ML 実行環境の OS 版と装置情報を UTF-8 NUL 終端で書く。
 int32_t kura_ml_env_info(uint8_t *os_buf, int64_t os_cap, uint8_t *dev_buf, int64_t dev_cap);
+
+/// Core ML `.mlpackage` ディレクトリを `.mlmodelc` へコンパイルして dst_mlmodelc へ配置する。
+int32_t kura_ml_compile_model(const char *src_mlpackage, const char *dst_mlmodelc, uint8_t *err, int64_t err_cap);
+/// HTTPS URL から dest_path（新規排他ファイル・0600・最大 max_bytes バイト）へストリーミング取得する。
+int32_t kura_ml_download_file(const char *url, const char *dest_path, int64_t max_bytes, kura_progress_fn progress,
+                              void *progress_ctx, kura_cancel_fn cancel, void *cancel_ctx, uint8_t *err,
+                              int64_t err_cap);
 
 #endif

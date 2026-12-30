@@ -8,7 +8,7 @@
 use std::mem::{offset_of, size_of};
 
 /// ABI の版（`KURA_FFI_ABI` と同じ値）。
-pub(crate) const ABI: u32 = 3;
+pub(crate) const ABI: u32 = 4;
 
 /// アルファの扱い（`KURA_ALPHA_*`）。
 pub(crate) const ALPHA_NONE: i32 = 0;
@@ -169,6 +169,7 @@ mod tests {
             "float" => "f32",
             "double" => "f64",
             "kura_cancel_fn" => "Option<CancelFn>",
+            "kura_progress_fn" => "Option<ProgressFn>",
             "kura_image_info" => "ImageInfoC",
             "kura_image_frame" => "ImageFrameC",
             "kura_audio_info" => "AudioInfoC",
@@ -287,7 +288,7 @@ mod tests {
     #[test]
     fn bridge_declarations_match_the_header() {
         let (h, b) = (header_functions(), bridge_functions());
-        assert_eq!(h.len(), 23, "{:?}", h.keys());
+        assert_eq!(h.len(), 25, "{:?}", h.keys());
         assert_eq!(
             h.keys().collect::<Vec<_>>(),
             b.keys().collect::<Vec<_>>(),
@@ -308,6 +309,7 @@ mod tests {
             ("const float *const *", "*const*constf32"),
             ("const kura_aac_settings *", "*constAacSettingsC"),
             ("kura_cancel_fn", "Option<CancelFn>"),
+            ("kura_progress_fn", "Option<ProgressFn>"),
             ("int64_t", "i64"),
         ] {
             assert_eq!(c_to_rust(c), rust, "{c}");

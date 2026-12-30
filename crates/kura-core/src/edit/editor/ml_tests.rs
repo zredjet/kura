@@ -178,6 +178,12 @@ impl MlMaskProvider for FakeMlProvider {
                     (h * 3 / 4).max(h / 4 + 1),
                 ),
                 MlGenerator::Person => (0, (w / 2).max(1), 0, (h / 2).max(1)),
+                MlGenerator::Lama | MlGenerator::Sam2 | MlGenerator::BiRefNet => (
+                    w / 3,
+                    (w * 2 / 3).max(w / 3 + 1),
+                    h / 3,
+                    (h * 2 / 3).max(h / 3 + 1),
+                ),
             },
             FakeMode::IdenticalAcrossGenerators => (
                 w / 4,
