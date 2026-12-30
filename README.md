@@ -3,7 +3,7 @@
 画像・音楽・動画をひとつのライブラリで管理し、種類を混ぜたプレイリストで再生する、個人用の macOS アプリです。
 ゲームなどに使う素材（ドット絵・スプライト・効果音・フォント・3D モデル）の置き場も兼ねていて、画像・音声の編集、
 レシピでの一括加工、ライセンスとクレジットの記録、Godot・Unity のプロジェクトへの持ち出しまでを 1 つのアプリで行います。
-Tauri 2（Rust）と React / TypeScript で作っています。名前の「Kura」は仮称です。今の版は 0.3.0 です。
+Tauri 2（Rust）と React / TypeScript で作っています。名前の「Kura」は仮称です。今の版は 0.4.0 です。
 
 ![ライブラリ画面：ジャスティファイ表示のグリッドと、タグ・フォルダ・取得元・メモを表示するインスペクタ](docs/images/library.jpg)
 
@@ -88,7 +88,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-配布用のビルドは `pnpm tauri build` です。`target/release/bundle/macos/Kura.app` と `target/release/bundle/dmg/Kura_0.3.0_aarch64.dmg` ができます。
+配布用のビルドは `pnpm tauri build` です。`target/release/bundle/macos/Kura.app` と `target/release/bundle/dmg/Kura_0.4.0_aarch64.dmg` ができます。
 署名はアドホック署名だけで、公証はしていません。自分の Mac でビルドしたものは `/Applications` にコピーすればそのまま開けますが、ほかの Mac に渡すと Gatekeeper に止められます（システム設定 › プライバシーとセキュリティの「このまま開く」で開けます）。
 
 ## 開発
@@ -110,7 +110,7 @@ pnpm tauri dev
 上の確かめをまとめて回すのは `/verify`（Claude Code のスキル）で、手元で 6 分ほどです。
 作業は [`docs/roadmap.md`](docs/roadmap.md) のマイルストーン単位で進めています。M0〜M26 まで実装しています（M11 の表示、M19 の Display P3 の実写真見え方は利用者確認が残っています）。
 
-CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は、push と PR では Ubuntu で最低限（整形、lint、ゴールデンの追記だけの検査、Linux と macOS で同じ値になるはずのゴールデン）だけを回します。全部のテスト（Ubuntu と macOS）は、Actions から手で起こしたときに回します（ADR-209。Linux・macOS とも 4 つに分けて並べて回す。ADR-212・ADR-214）。
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は、push と PR では Ubuntu で最低限（整形、ゴールデンの追記だけの検査、エンジンの依存の feature 検査、`kura-engine` の `specta` なしビルド検査、lint、Linux と macOS で同じ値になるはずのゴールデン）とフロントの検証（整形・lint・型チェック・テスト・`vite build`）を並べて回します（ADR-276）。全部のテスト（Ubuntu と macOS）は、Actions から手で起こしたときに回します（ADR-209。Linux・macOS とも 4 つに分けて並べて回す。ADR-212・ADR-214）。
 
 ### リポジトリ構成
 
