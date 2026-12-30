@@ -5,6 +5,7 @@
 //! あるもの」（ADR-202 (4)）。フォルダが見つからなければ記録を残して `missing` にする（段 2 の決定 4）。
 
 pub mod scan;
+pub mod sync_apply;
 pub mod sync_status;
 pub mod unused;
 pub mod walk;

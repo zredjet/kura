@@ -2784,3 +2784,117 @@ fn perceptual_hashes_0021_adds_tables_and_widens_jobs_kind() {
     );
     assert!(violations(&conn).unwrap().is_empty());
 }
+
+const V22: usize = 22;
+
+/// 0022：プロジェクト原子的再同期の事前インテント表 `project_sync_intents`（M31b・ADR-286）。
+/// 既存の行・索引・トリガ・FTS を一切壊さず、1 表・1 索引（＋UNIQUE 自動索引）を Plain DDL で足す。
+/// `project_id → projects.id CASCADE`・`link_id → project_sync_links.id CASCADE`・`item_id → items.id CASCADE`、
+/// `UNIQUE(project_id, rel_path)`、および索引検索を確かめる。
+#[test]
+fn project_sync_intents_0022_adds_table_index_and_keeps_everything_else() {
+    let mut conn = filled_v6();
+    migrate_until(&mut conn, V22 - 1).unwrap();
+    crate::db::testing::fill_v14(&conn);
+    assert_eq!(MIGRATIONS[V22 - 1].name, "0022_project_sync_intents");
+    assert_eq!(MIGRATIONS[V22 - 1].kind, Kind::Plain);
+
+    let only = columns(&conn);
+    let before = snapshot_cols(&conn, &only);
+    migrate_until(&mut conn, V22).unwrap();
+    let after = snapshot_cols(&conn, &only);
+    for (key, value) in &before {
+        assert_eq!(after.get(key), Some(value), "{key} が変わった");
+    }
+    let added: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    assert_eq!(
+        added,
+        vec![
+            "index idx_project_sync_intents_project",
+            "index sqlite_autoindex_project_sync_intents_1",
+            "table project_sync_intents",
+        ]
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+
+    // 外部キーの検査（blobs への FK はないため ledger::REFERRERS 不変）
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.\"from\" || ' → ' || f.\"table\" || '.' || f.\"to\" || ' ' || f.on_delete
+               FROM pragma_foreign_key_list('project_sync_intents') f ORDER BY f.\"from\"",
+        )
+        .unwrap();
+    let fks: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        fks,
+        vec![
+            "item_id → items.id CASCADE",
+            "link_id → project_sync_links.id CASCADE",
+            "project_id → projects.id CASCADE",
+        ]
+    );
+
+    // 索引検索の確認
+    for (sql, index) in [
+        (
+            "SELECT id, rel_path, temp_name FROM project_sync_intents WHERE project_id = 1",
+            "project_sync_intents",
+        ),
+        (
+            "SELECT id FROM project_sync_intents WHERE project_id = 1 AND rel_path = 'a.png'",
+            "sqlite_autoindex_project_sync_intents_1",
+        ),
+    ] {
+        let plan = crate::db::query_plan(&conn, sql);
+        assert!(plan.contains(index), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN"), "{sql}\n{plan}");
+    }
+
+    // UNIQUE(project_id, rel_path) 重複拒否と project_sync_links 削除時の CASCADE
+    conn.execute(
+        "INSERT INTO projects (name, root, engine, settings, pos, missing, created_at, updated_at)
+         VALUES ('Game', '/tmp/m31b-game', 'godot', '{}', 1.0, 0, 1, 1)",
+        [],
+    )
+    .unwrap();
+    let proj_id = conn.last_insert_rowid();
+    let item_id: i64 = one(&conn, "SELECT id FROM items LIMIT 1");
+    let h1 = vec![0x11u8; 32];
+    let h2 = vec![0x22u8; 32];
+    conn.execute(
+        "INSERT INTO project_sync_links
+         (project_id, rel_path, item_id, ownership, expected_dest_hash, dest_ext, source_hash_at_sync, created_at, updated_at)
+         VALUES (?1, 'sprites/hero.png', ?2, 'export', ?3, 'png', ?3, 1, 1)",
+        rusqlite::params![proj_id, item_id, h1],
+    )
+    .unwrap();
+    let link_id = conn.last_insert_rowid();
+
+    conn.execute(
+        "INSERT INTO project_sync_intents
+         (project_id, link_id, rel_path, item_id, prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
+         VALUES (?1, ?2, 'sprites/hero.png', ?3, ?4, ?5, ?5, '.kura-sync-1.part', 10)",
+        rusqlite::params![proj_id, link_id, item_id, h1, h2],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO project_sync_intents
+             (project_id, link_id, rel_path, item_id, prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
+             VALUES (?1, ?2, 'sprites/hero.png', ?3, ?4, ?5, ?5, '.kura-sync-2.part', 11)",
+            rusqlite::params![proj_id, link_id, item_id, h1, h2],
+        )
+        .is_err()
+    );
+    conn.execute("DELETE FROM project_sync_links WHERE id = ?1", [link_id])
+        .unwrap();
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM project_sync_intents"),
+        0
+    );
+    assert!(violations(&conn).unwrap().is_empty());
+}

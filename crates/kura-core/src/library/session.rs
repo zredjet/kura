@@ -168,6 +168,19 @@ impl LibrarySession {
         if settled > 0 {
             tracing::info!(settled, "台帳の予告を片付けました");
         }
+        // プロジェクト原子的再同期の未完了インテント復旧（M31b。外付けドライブ未接続等は非致命で保留）
+        match crate::project::sync_apply::reconcile_sync_intents(library.db()) {
+            Ok(report) if report.touched_any() => {
+                tracing::info!(
+                    ?report,
+                    "プロジェクト再同期の未完了インテントを復旧しました"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(%err, "プロジェクト再同期の未完了インテント復旧に失敗しました");
+            }
+        }
         let proxy = Arc::new(ProxyShared::default());
         let analysis = Arc::new(AnalyzeShared::default());
         let mut handlers: Vec<(JobKind, Arc<dyn crate::jobs::JobHandler>)> = vec![
@@ -191,10 +204,10 @@ impl LibrarySession {
                 JobKind::Export,
                 Arc::new(ExportHandler::new(engine.clone())),
             ),
-            // 登録したプロジェクトの照らし直し（M15 段 2。エンジンの部品は要らない）
+            // 登録したプロジェクトの照らし直し・原子的再同期（M15 段 2・M31b。変換再同期用にエンジンを渡す）
             (
                 JobKind::Project,
-                Arc::new(crate::project::scan::ProjectHandler),
+                Arc::new(crate::project::scan::ProjectHandler::new(engine.clone())),
             ),
             // 知覚ハッシュ計算のバックフィル（M30。エンジンがあれば予算を確保してデコードする）
             (

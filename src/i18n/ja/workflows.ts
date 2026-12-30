@@ -173,7 +173,7 @@ export const jaWorkflows = {
     adopt: '同期対象に採用',
     adoptConfirmTitle: '同期対象に採用しますか？',
     adoptConfirmMessage: (path: string, title: string) =>
-      `「${path}」をアイテム「${title}」の同期対象として Kura のデータベースに記録します。現在ディスク上のファイルには一切触れず、今後の M31b 再同期の対象として管理できるようになります。`,
+      `「${path}」をアイテム「${title}」の同期対象として Kura のデータベースに記録します。現在ディスク上のファイルには一切触れず、所有済みリンクとして再同期の対象に管理できるようになります。`,
     adoptConfirmButton: '同期対象に採用',
     adopted: (path: string) => `「${path}」を同期対象に採用しました`,
     matchedKinds: {
@@ -182,8 +182,54 @@ export const jaWorkflows = {
       version: '過去の版と一致',
       output: '書き出し出力と一致',
     } as Record<string, string>,
-    readOnlyFooter:
-      '一括再同期の実行は次フェーズ（M31b）で提供予定です。現在は差分確認と所有権管理（読み取り専用）を行います。',
+    safetyFooter:
+      '.meta / .import / .uid は変更せず、所有済みリンクのみ原子的に再同期します。未管理の一致ファイルは自動上書きの対象外です。',
+    batchResyncButton: (count: string) => `更新ありを一括再同期（${count} 件）`,
+    resync: '再同期',
+    overwriteResync: '上書き再同期…',
+    recreateResync: '再作成…',
+    trashedCannotSync: 'ゴミ箱の中のアイテムは再同期できません',
+    cancel: 'キャンセル',
+    dismissSummary: '結果を閉じる',
+    batchConfirmTitle: '更新ありのファイルを一括再同期',
+    batchConfirmBody: (count: string) =>
+      `所有済みリンクのうち更新がある ${count} 件を原子的に再同期します。`,
+    batchConfirmSafety:
+      '.meta / .import / .uid サイドカーは変更せず、未管理の一致ファイルや外部変更の競合・消失ファイルは対象から除外します。',
+    batchConfirmMore: (count: string) => `ほか ${count} 件`,
+    batchConfirmButton: (count: string) => `${count} 件を再同期`,
+    conflictConfirmTitle: '外部変更されたファイルを上書き再同期しますか？',
+    conflictConfirmBody: (path: string, title: string) =>
+      `「${path}」はディスク上で外部変更されています。Kura のアイテム「${title}」の最新内容で原子的に上書きすると、ディスク上の外部変更は失われます。`,
+    conflictConfirmSourceChanged: 'Kura 側の元アイテムも同期時点から更新されています。',
+    conflictConfirmSafety: '.meta / .import / .uid サイドカーファイルは変更しません。',
+    conflictConfirmButton: '上書き再同期する',
+    missingConfirmTitle: '消失したファイルを再作成しますか？',
+    missingConfirmBody: (path: string, title: string) =>
+      `「${path}」はディスク上に見つかりません。Kura のアイテム「${title}」から元の相対パスへファイルを原子的に再作成します。`,
+    missingConfirmSafety:
+      '欠落した親フォルダはプロジェクト内に限り再作成し、.meta / .import / .uid サイドカーは変更しません。',
+    missingConfirmButton: '再作成する',
+    resyncQueued: '再同期ジョブを待機しています…',
+    resyncRunning: '再同期を実行しています…',
+    resyncResultHeading: '再同期の結果',
+    resyncResultApplied: (n: string) => `適用 ${n} 件`,
+    resyncResultUpToDate: (n: string) => `最新 ${n} 件`,
+    resyncResultSkippedConflict: (n: string) => `競合スキップ ${n} 件`,
+    resyncResultSkippedMissing: (n: string) => `消失スキップ ${n} 件`,
+    resyncResultSkippedUnowned: (n: string) => `未管理スキップ ${n} 件`,
+    resyncResultFailed: (n: string) => `失敗 ${n} 件`,
+    resyncDoneToast: (summary: string) => `再同期を完了しました（${summary}）`,
+    resyncCanceledToast: 'プロジェクトの再同期を中止しました',
+    resyncFailedToast: (msg: string) => `プロジェクトの再同期に失敗しました：${msg}`,
+    outcomeLabels: {
+      applied: '再同期済み',
+      alreadyUpToDate: '最新',
+      skippedConflict: '競合スキップ',
+      skippedMissing: '消失スキップ',
+      skippedUnowned: '未管理スキップ',
+      failed: '失敗',
+    } as Record<string, string>,
     unused: {
       scanButton: '未使用素材をスキャン',
       rescanButton: 'もう一度スキャン',

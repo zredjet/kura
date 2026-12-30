@@ -39,7 +39,7 @@ impl Env {
             library.clone(),
             vec![(
                 JobKind::Project,
-                Arc::new(ProjectHandler) as Arc<dyn JobHandler>,
+                Arc::new(ProjectHandler::default()) as Arc<dyn JobHandler>,
             )],
             sink,
         )

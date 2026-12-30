@@ -7,6 +7,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use kura_core::jobs::{JobKind, JobState};
+use kura_core::project::sync_apply::{
+    ProjectJobInput, SyncApplyQueued, SyncApplyResult, SyncApplyTarget, SyncTargetDetail,
+    SyncTargetOutcome, parse_project_job_input, queue_sync_apply,
+};
 use kura_core::project::sync_status::{
     ProjectSyncStatus, SyncDriftState, SyncLink, SyncLinkStatus, SyncOwnership, SyncSummary,
     UnownedMatch, adopt_sync_link_db, project_sync_status_db_cancellable, unlink_sync_link,
@@ -19,8 +24,9 @@ use kura_core::project::{self, Engine, ItemUse, Project};
 
 use super::export::ExportPresetDto;
 use super::items::session_for;
+use crate::dto::JobStateDto;
 use kura_core::time::now_ms;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
@@ -495,6 +501,111 @@ impl From<UnownedMatch> for ProjectUnownedMatchDto {
     }
 }
 
+/// 再同期対象 1 件の指定（M31b）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncApplyTargetDto {
+    pub rel_path: String,
+    #[serde(default)]
+    pub allow_conflict_overwrite: bool,
+}
+
+impl From<ProjectSyncApplyTargetDto> for SyncApplyTarget {
+    fn from(t: ProjectSyncApplyTargetDto) -> Self {
+        Self {
+            rel_path: t.rel_path,
+            allow_conflict_overwrite: t.allow_conflict_overwrite,
+        }
+    }
+}
+
+/// プロジェクト原子的再同期の開始要求（M31b）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncApplyRequestDto {
+    pub project_id: i64,
+    pub targets: Vec<ProjectSyncApplyTargetDto>,
+}
+
+/// 再同期ジョブのキュー登録結果（M31b）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncApplyQueuedDto {
+    pub job_id: i64,
+    pub target_count: u32,
+}
+
+impl From<SyncApplyQueued> for ProjectSyncApplyQueuedDto {
+    fn from(q: SyncApplyQueued) -> Self {
+        Self {
+            job_id: q.job_id,
+            target_count: q.target_count,
+        }
+    }
+}
+
+/// 対象 1 件の再同期結果ステータス（M31b）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectSyncTargetOutcomeDto {
+    Applied,
+    AlreadyUpToDate,
+    SkippedConflict,
+    SkippedMissing,
+    SkippedUnowned,
+    Failed,
+}
+
+impl From<SyncTargetOutcome> for ProjectSyncTargetOutcomeDto {
+    fn from(o: SyncTargetOutcome) -> Self {
+        match o {
+            SyncTargetOutcome::Applied => Self::Applied,
+            SyncTargetOutcome::AlreadyUpToDate => Self::AlreadyUpToDate,
+            SyncTargetOutcome::SkippedConflict => Self::SkippedConflict,
+            SyncTargetOutcome::SkippedMissing => Self::SkippedMissing,
+            SyncTargetOutcome::SkippedUnowned => Self::SkippedUnowned,
+            SyncTargetOutcome::Failed => Self::Failed,
+        }
+    }
+}
+
+/// 対象 1 件の再同期詳細（M31b）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncTargetDetailDto {
+    pub rel_path: String,
+    pub outcome: ProjectSyncTargetOutcomeDto,
+    pub reason: Option<String>,
+}
+
+impl From<SyncTargetDetail> for ProjectSyncTargetDetailDto {
+    fn from(d: SyncTargetDetail) -> Self {
+        Self {
+            rel_path: d.rel_path,
+            outcome: d.outcome.into(),
+            reason: d.reason,
+        }
+    }
+}
+
+/// 再同期ジョブの完了・中断サマリー（M31b）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSyncApplySummaryDto {
+    pub job_id: i64,
+    pub project_id: i64,
+    pub state: JobStateDto,
+    pub total: u32,
+    pub applied: u32,
+    pub already_up_to_date: u32,
+    pub skipped_conflict: u32,
+    pub skipped_missing: u32,
+    pub skipped_unowned: u32,
+    pub failed: u32,
+    pub message: Option<String>,
+    pub details: Vec<ProjectSyncTargetDetailDto>,
+}
+
 /// プロジェクトの同期状況・ドリフト評価結果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -888,6 +999,108 @@ fn exec_unused_cancel(
     Ok(())
 }
 
+/// 本番 IPC と単体テストで共有する `project_sync_apply` 実処理（M31b）。
+fn exec_sync_apply(
+    session: &kura_core::library::LibrarySession,
+    request: ProjectSyncApplyRequestDto,
+) -> Result<ProjectSyncApplyQueuedDto, AppError> {
+    let targets: Vec<SyncApplyTarget> = request.targets.into_iter().map(Into::into).collect();
+    Ok(queue_sync_apply(
+        session.library().db(),
+        session.jobs(),
+        request.project_id,
+        targets,
+    )?
+    .into())
+}
+
+/// 本番 IPC と単体テストで共有する `project_sync_last_result` 実処理（M31b）。
+fn exec_sync_last_result(
+    session: &kura_core::library::LibrarySession,
+    project_id: i64,
+    job_id: i64,
+) -> Result<Option<ProjectSyncApplySummaryDto>, AppError> {
+    let record = match session.jobs().get(job_id) {
+        Ok(r) => r,
+        Err(kura_core::CoreError::NotFound(_)) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if record.kind != JobKind::Project {
+        return Ok(None);
+    }
+    let Ok(ProjectJobInput::SyncApply(input)) = parse_project_job_input(&record.input_json) else {
+        return Ok(None);
+    };
+    if input.project_id != project_id {
+        return Ok(None);
+    }
+    let state_dto: JobStateDto = record.state.into();
+    match record.result_json.as_deref() {
+        Some(raw) => {
+            let parsed: SyncApplyResult = serde_json::from_str(raw).map_err(|err| {
+                AppError::internal(format!("再同期結果の JSON を解釈できませんでした: {err}"))
+            })?;
+            Ok(Some(ProjectSyncApplySummaryDto {
+                job_id,
+                project_id,
+                state: state_dto,
+                total: parsed.total,
+                applied: parsed.applied,
+                already_up_to_date: parsed.already_up_to_date,
+                skipped_conflict: parsed.skipped_conflict,
+                skipped_missing: parsed.skipped_missing,
+                skipped_unowned: parsed.skipped_unowned,
+                failed: parsed.failed,
+                message: record.message,
+                details: parsed.details.into_iter().map(Into::into).collect(),
+            }))
+        }
+        None if record.state == JobState::Failed => {
+            let total = u32::try_from(input.targets.len()).unwrap_or(u32::MAX);
+            Ok(Some(ProjectSyncApplySummaryDto {
+                job_id,
+                project_id,
+                state: state_dto,
+                total,
+                applied: 0,
+                already_up_to_date: 0,
+                skipped_conflict: 0,
+                skipped_missing: 0,
+                skipped_unowned: 0,
+                failed: total,
+                message: record.message,
+                details: Vec::new(),
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+/// 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む（M31b）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_sync_apply(
+    state: State<'_, AppState>,
+    request: ProjectSyncApplyRequestDto,
+    session_id: Option<u64>,
+) -> Result<ProjectSyncApplyQueuedDto, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || exec_sync_apply(&session, request)).await
+}
+
+/// 完了・中断したプロジェクト再同期ジョブの構造化サマリーを取得する（M31b）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_sync_last_result(
+    state: State<'_, AppState>,
+    project_id: i64,
+    job_id: i64,
+    session_id: Option<u64>,
+) -> Result<Option<ProjectSyncApplySummaryDto>, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || exec_sync_last_result(&session, project_id, job_id)).await
+}
+
 /// プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。
 #[tauri::command]
 #[specta::specta]
@@ -1075,6 +1288,157 @@ mod tests {
                 .code,
             AppErrorCode::Conflict
         );
+        assert_eq!(
+            session_for(&state, Some(id_a)).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+        state.close();
+    }
+
+    #[test]
+    fn sync_apply_and_last_result_round_trip_and_reject_unowned_or_stale_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, session_a) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        session_a.wait_ready();
+
+        let game = dir.path().join("godot-game");
+        std::fs::create_dir_all(game.join("sprites")).unwrap();
+        std::fs::write(game.join("project.godot"), b"[application]\n").unwrap();
+        std::fs::write(game.join("sprites/hero.png"), b"hero-v1").unwrap();
+        std::fs::write(game.join("sprites/hero.png.import"), b"uid://hero\n").unwrap();
+        std::fs::write(game.join("sprites/unowned.png"), b"unowned-file").unwrap();
+        let game_c = std::fs::canonicalize(&game).unwrap();
+
+        let tmp_v2 = dir.path().join("hero-v2.png");
+        std::fs::write(&tmp_v2, b"hero-v2").unwrap();
+        let h_v1 = kura_core::import::hash_file(&game.join("sprites/hero.png")).unwrap();
+        let h_v2 = kura_core::import::hash_file(&tmp_v2).unwrap();
+        let blob_v1 = session_a.library().layout().content_path(&h_v1, "png");
+        std::fs::create_dir_all(blob_v1.parent().unwrap()).unwrap();
+        std::fs::write(&blob_v1, b"hero-v1").unwrap();
+        let blob_v2 = session_a.library().layout().content_path(&h_v2, "png");
+        std::fs::create_dir_all(blob_v2.parent().unwrap()).unwrap();
+        std::fs::write(&blob_v2, b"hero-v2").unwrap();
+
+        let hex_v1 = kura_core::library::hex(&h_v1);
+        let (project_id, item_id) = session_a
+            .library()
+            .db()
+            .write(move |tx| {
+                let pid = project::add(tx, game_c.to_str().unwrap(), Engine::Godot, None, 1)?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, imported_at, updated_at)
+                         VALUES (X'{hex_v1}', 'png', 'image', 7, 'Hero', 'hero.png', 1, 1)"
+                    ),
+                    [],
+                )?;
+                let iid = tx.last_insert_rowid();
+                Ok((pid, iid))
+            })
+            .unwrap();
+
+        let s_ok = session_for(&state, Some(id_a)).unwrap();
+        exec_sync_adopt(&s_ok, project_id, "sprites/hero.png", item_id).unwrap();
+
+        // 未管理ターゲットは即座に Conflict で拒否されディスク無傷
+        let err_unowned = exec_sync_apply(
+            &s_ok,
+            ProjectSyncApplyRequestDto {
+                project_id,
+                targets: vec![ProjectSyncApplyTargetDto {
+                    rel_path: "sprites/unowned.png".into(),
+                    allow_conflict_overwrite: true,
+                }],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err_unowned.code, AppErrorCode::Conflict);
+        assert_eq!(
+            std::fs::read(game.join("sprites/unowned.png")).unwrap(),
+            b"unowned-file"
+        );
+
+        // アイテムを v2 へ更新して原子的再同期を実行
+        let hex_v2 = kura_core::library::hex(&h_v2);
+        session_a
+            .library()
+            .db()
+            .write(move |tx| {
+                tx.execute(
+                    &format!(
+                        "UPDATE items SET hash = X'{hex_v2}', size_bytes = 7, updated_at = 2 WHERE id = ?1"
+                    ),
+                    [item_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let queued = exec_sync_apply(
+            &s_ok,
+            ProjectSyncApplyRequestDto {
+                project_id,
+                targets: vec![ProjectSyncApplyTargetDto {
+                    rel_path: "sprites/hero.png".into(),
+                    allow_conflict_overwrite: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(queued.target_count, 1);
+        assert!(
+            session_a
+                .jobs()
+                .wait_idle(std::time::Duration::from_secs(30))
+        );
+
+        let summary = exec_sync_last_result(&s_ok, project_id, queued.job_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.job_id, queued.job_id);
+        assert_eq!(summary.project_id, project_id);
+        assert_eq!(summary.state, JobStateDto::Done);
+        assert_eq!(summary.applied, 1);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.details.len(), 1);
+        assert_eq!(
+            summary.details[0].outcome,
+            ProjectSyncTargetOutcomeDto::Applied
+        );
+        assert_eq!(
+            std::fs::read(game.join("sprites/hero.png")).unwrap(),
+            b"hero-v2"
+        );
+        assert_eq!(
+            std::fs::read(game.join("sprites/hero.png.import")).unwrap(),
+            b"uid://hero\n"
+        );
+
+        // 別 project_id に対する問い合わせは None
+        assert!(
+            exec_sync_last_result(&s_ok, project_id + 999, queued.job_id)
+                .unwrap()
+                .is_none()
+        );
+
+        // セッション切替後は旧 session_id を Conflict 拒否
+        let (_id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
         assert_eq!(
             session_for(&state, Some(id_a)).err().unwrap().code,
             AppErrorCode::Conflict

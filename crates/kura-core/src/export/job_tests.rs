@@ -45,12 +45,13 @@ impl Env {
         });
         let mut handlers: Vec<(JobKind, Arc<dyn JobHandler>)> = vec![(
             JobKind::Export,
-            Arc::new(ExportHandler::new(services)) as Arc<dyn JobHandler>,
+            Arc::new(ExportHandler::new(services.clone())) as Arc<dyn JobHandler>,
         )];
         if engine {
             handlers.push((
                 JobKind::Project,
-                Arc::new(crate::project::scan::ProjectHandler) as Arc<dyn JobHandler>,
+                Arc::new(crate::project::scan::ProjectHandler::new(services))
+                    as Arc<dyn JobHandler>,
             ));
         }
         let jobs = JobManager::new(library.clone(), handlers, sink).unwrap();

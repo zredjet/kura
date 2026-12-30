@@ -395,14 +395,19 @@ fn hash_opened_file(
     Ok(Some(*hasher.finalize().as_bytes()))
 }
 
-fn parse_hash32(bytes: Vec<u8>, label: &str) -> Result<[u8; 32]> {
+pub(crate) fn parse_hash32(bytes: Vec<u8>, label: &str) -> Result<[u8; 32]> {
     bytes
         .try_into()
         .map_err(|_| CoreError::Invalid(format!("{label} のハッシュが 32 バイトではありません")))
 }
 
 /// プロジェクト行が `(id, root, created_at)` のすべてで同一か確かめる（`project/scan.rs::alive` と統一）。
-fn project_alive(conn: &Connection, id: i64, root: &str, created_at: i64) -> Result<bool> {
+pub(crate) fn project_alive(
+    conn: &Connection,
+    id: i64,
+    root: &str,
+    created_at: i64,
+) -> Result<bool> {
     Ok(conn
         .prepare_cached("SELECT 1 FROM projects WHERE id = ?1 AND root = ?2 AND created_at = ?3")?
         .query_row(params![id, root, created_at], |_| Ok(()))
@@ -919,7 +924,7 @@ pub fn project_sync_status_db_cancellable(
     Ok(status)
 }
 
-fn ext_of_rel_path(rel_path: &str) -> String {
+pub(crate) fn ext_of_rel_path(rel_path: &str) -> String {
     let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
     name.rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())

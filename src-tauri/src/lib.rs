@@ -229,6 +229,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::projects::project_sync_status,
             commands::projects::project_sync_adopt,
             commands::projects::project_sync_unlink,
+            commands::projects::project_sync_apply,
+            commands::projects::project_sync_last_result,
             commands::projects::project_unused_scan,
             commands::projects::project_unused_cancel,
             commands::near_dup::near_dup_status,

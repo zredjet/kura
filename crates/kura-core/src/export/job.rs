@@ -522,21 +522,21 @@ impl UnitCx for ExportUnit<'_> {
     }
 }
 
-/// アイテムの行（書き出しに使う列）。
-pub(super) struct ItemRow {
-    pub(super) hash: [u8; 32],
-    pub(super) ext: String,
-    pub(super) kind: MediaKind,
-    pub(super) original_name: String,
-    pub(super) title: String,
-    pub(super) width: Option<i64>,
-    pub(super) height: Option<i64>,
+/// アイテムの行（書き出し・再同期に使う列）。
+pub(crate) struct ItemRow {
+    pub(crate) hash: [u8; 32],
+    pub(crate) ext: String,
+    pub(crate) kind: MediaKind,
+    pub(crate) original_name: String,
+    pub(crate) title: String,
+    pub(crate) width: Option<i64>,
+    pub(crate) height: Option<i64>,
     /// 主なコーデック（codec_info。m4a の可逆を見分ける）。
-    pub(super) codec: Option<String>,
-    pub(super) trashed: bool,
+    pub(crate) codec: Option<String>,
+    pub(crate) trashed: bool,
 }
 
-pub(super) fn item_row(library: &Library, item_id: i64) -> Result<ItemRow> {
+pub(crate) fn item_row(library: &Library, item_id: i64) -> Result<ItemRow> {
     type Row = (
         Vec<u8>,
         String,
@@ -1081,13 +1081,34 @@ impl ExportHandler {
 
 /// 形式を変えて描く（保存の準備の段に、元＋頭の文書を出力の形式だけ変えて渡す。版を足さず、アンカーも作らない。
 /// staging に書いた出力を返し、落とすと消える）。エンジンがなければ Unsupported。`interactive` なら予算を対話の枠で
-/// 待たずに確保し、足りなければ断る（ドラッグアウト）。書き出しのジョブは一括の枠で待つ。
+/// 待たずに確保し、足りなければ断る（ドラッグアウト）。書き出し・再同期のジョブは一括の枠で待つ。
 pub(super) fn render_converted(
     engine: Option<&Arc<EngineServices>>,
     unit: &dyn UnitCx,
     item_id: i64,
     row: &ItemRow,
     format: &str,
+    interactive: bool,
+) -> Result<Flow<crate::edit::save::Written>> {
+    render_converted_with_options(
+        engine,
+        unit,
+        item_id,
+        row,
+        format,
+        &serde_json::json!({}),
+        interactive,
+    )
+}
+
+/// 変換オプション付きで形式を変えて描く（M31b 再同期と書き出しで共有。`MemoryBudget` の管理下で実行する）。
+pub(crate) fn render_converted_with_options(
+    engine: Option<&Arc<EngineServices>>,
+    unit: &dyn UnitCx,
+    item_id: i64,
+    row: &ItemRow,
+    format: &str,
+    options: &serde_json::Value,
     interactive: bool,
 ) -> Result<Flow<crate::edit::save::Written>> {
     let engine = engine.cloned().ok_or_else(|| {
@@ -1106,7 +1127,11 @@ pub(super) fn render_converted(
     if let Some(out) = graph.outputs.first_mut() {
         out.format = kura_engine::doc::FormatChoice::To {
             format: format.to_string(),
-            options: serde_json::json!({}),
+            options: if options.is_object() {
+                options.clone()
+            } else {
+                serde_json::json!({})
+            },
         };
     }
     Saver::new(engine).prepare_graph(
@@ -1127,7 +1152,7 @@ pub(super) fn render_converted(
 }
 
 /// 形式を変えた出力の中身を `item_outputs` に記録する（照らし直しが一致させる。今と同じ中身なら書かない）。
-pub(super) fn record_output(
+pub(crate) fn record_output(
     library: &Library,
     item_id: i64,
     row: &ItemRow,

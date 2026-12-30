@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Engine, absolute, walk};
 use crate::Result;
+use crate::edit::services::EngineServices;
 use crate::import::store::{OwnerRole, find_owner};
 use crate::jobs::{Control, JobContext, JobEnd, JobHandler};
 use crate::time::now_ms;
@@ -73,9 +75,65 @@ pub fn match_hash(conn: &Connection, hash: &[u8; 32]) -> Result<Option<(i64, &'s
     Ok(output.map(|id| (id, "output")))
 }
 
-/// 照らし直しのジョブの処理。
-#[derive(Debug, Default)]
-pub struct ProjectHandler;
+/// 登録したプロジェクトのジョブ処理（`kind = 'project'`：照らし直し `Scan` と原子的再同期 `SyncApply` を同一直列キューで処理）。
+#[derive(Default)]
+pub struct ProjectHandler {
+    engine: Option<Arc<EngineServices>>,
+}
+
+impl std::fmt::Debug for ProjectHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectHandler")
+            .field("engine", &self.engine.is_some())
+            .finish()
+    }
+}
+
+impl ProjectHandler {
+    /// エンジンの部品（変換再同期用。照らし直しのみなら `None`）で作る。
+    pub fn new(engine: Option<Arc<EngineServices>>) -> Self {
+        Self { engine }
+    }
+
+    fn run_scan(&self, ctx: &JobContext) -> Result<JobEnd> {
+        let ids: Vec<i64> = ctx
+            .library()
+            .db()
+            .read(super::list)?
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        // ハッシュは専用の小さなプールで（大域のプールをふさがない）。作れなければ 1 つずつ
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(
+                std::thread::available_parallelism()
+                    .map_or(1, |n| n.get())
+                    .clamp(1, HASH_THREADS),
+            )
+            .thread_name(|i| format!("kura-project-{i}"))
+            .build()
+            .ok();
+        let mut result = ScanResult::default();
+        for (k, id) in ids.iter().enumerate() {
+            if let Some(end) = interrupt(ctx) {
+                return Ok(end);
+            }
+            if let Step::Stopped(end) =
+                scan_one(ctx, pool.as_ref(), *id, (k, ids.len()), &mut result)?
+            {
+                return Ok(end);
+            }
+        }
+        let message = format!(
+            "{} 件のプロジェクトを照らしました（ファイル {}・一致 {}）",
+            result.projects, result.files, result.matched
+        );
+        Ok(JobEnd::Done {
+            result_json: serde_json::to_string(&result)?,
+            message: Some(message),
+        })
+    }
+}
 
 /// 止める指示（一時停止・中止・譲る）があれば、その終わり方。
 fn interrupt(ctx: &JobContext) -> Option<JobEnd> {
@@ -437,41 +495,11 @@ fn scan_one(
 
 impl JobHandler for ProjectHandler {
     fn run(&self, ctx: &JobContext) -> Result<JobEnd> {
-        let ids: Vec<i64> = ctx
-            .library()
-            .db()
-            .read(super::list)?
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
-        // ハッシュは専用の小さなプールで（大域のプールをふさがない）。作れなければ 1 つずつ
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(
-                std::thread::available_parallelism()
-                    .map_or(1, |n| n.get())
-                    .clamp(1, HASH_THREADS),
-            )
-            .thread_name(|i| format!("kura-project-{i}"))
-            .build()
-            .ok();
-        let mut result = ScanResult::default();
-        for (k, id) in ids.iter().enumerate() {
-            if let Some(end) = interrupt(ctx) {
-                return Ok(end);
-            }
-            if let Step::Stopped(end) =
-                scan_one(ctx, pool.as_ref(), *id, (k, ids.len()), &mut result)?
-            {
-                return Ok(end);
+        match super::sync_apply::parse_project_job_input(ctx.input())? {
+            super::sync_apply::ProjectJobInput::Scan => self.run_scan(ctx),
+            super::sync_apply::ProjectJobInput::SyncApply(input) => {
+                super::sync_apply::run_sync_apply(ctx, self.engine.as_ref(), input)
             }
         }
-        let message = format!(
-            "{} 件のプロジェクトを照らしました（ファイル {}・一致 {}）",
-            result.projects, result.files, result.matched
-        );
-        Ok(JobEnd::Done {
-            result_json: serde_json::to_string(&result)?,
-            message: Some(message),
-        })
     }
 }

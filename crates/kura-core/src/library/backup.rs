@@ -487,7 +487,8 @@ mod tests {
                 "0018_fixed_inputs",
                 "0019_ml_assets",
                 "0020_project_sync_links",
-                "0021_perceptual_hashes"
+                "0021_perceptual_hashes",
+                "0022_project_sync_intents"
             ]
         );
         // 当てたあとの WAL は空
