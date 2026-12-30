@@ -7,7 +7,7 @@ import { notify } from '../../../../stores/noticeStore';
 import { useEditorStore } from '../../editorStore';
 import { type LayerEffectsParams, serializeLayerEffectsParams } from '../effectsParams';
 import { findLayer, hasVectorCanvasTransform, isEffectivelyLocked } from '../layerTransform';
-import { insertTargetAboveLayer } from '../layerTree';
+import { insertTargetAboveLayer, maskedSilhouetteEffectsState } from '../layerTree';
 import {
   cloneShapeRenderParams,
   parseShapeRenderParams,
@@ -726,6 +726,35 @@ export function removeLayerEffectsFromLayer(layerId: number): boolean {
   clearEffectsPreviewRuntime(img, false);
   sealLayerEffects();
   return img.ctx.push([{ step: { type: 'removeLayerEffects', layer: layer.id } }]);
+}
+
+/**
+ * マスク付きレイヤーを 1 手 Undo で分離グループへ包み、作成された外殻グループを選択して
+ * 効果タブのフォーカスを維持する（`Step::WrapMaskedLayerForEffects`）。
+ */
+export function wrapMaskedLayerForEffects(layerId: number): boolean {
+  const img = opened();
+  const es = useEditorStore.getState();
+  if (!img || es.phase !== 'open') return false;
+  const s = useImageStore.getState();
+  const layer = findLayer(s.view?.layers, layerId);
+  if (!layer) return false;
+  if (s.view?.layers && isEffectivelyLocked(s.view.layers, layer)) {
+    notify(t.effects.lockedBlocked);
+    return false;
+  }
+  const state = maskedSilhouetteEffectsState(s.view?.layers, layer);
+  if (state?.kind !== 'eligible') return false;
+  clearEffectsPreviewRuntime(img, false);
+  sealLayerEffects();
+  img.openFloatingOnCreated = 'effects';
+  const ok = img.ctx.push([{ step: { type: 'wrapMaskedLayerForEffects', layer: layer.id } }], {
+    selectCreated: true,
+  });
+  if (!ok) {
+    img.openFloatingOnCreated = null;
+  }
+  return ok;
 }
 
 /** レイヤーパネル下部 `.addBar` の `［fx］` ボタン押下時のハンドラ（対象外種別は案内トースト表示）。 */

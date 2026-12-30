@@ -1327,6 +1327,125 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     expect(view.container.querySelector('fieldset')?.disabled).toBe(true);
   });
 
+  it('M27-2 ImageEffectsPane：マスク切り抜きシルエット効果の 1 クリック自動化・状態表示・ガード', async () => {
+    // 1. Case A: 適格なマスク付きレイヤー → ボタン表示・押下で wrapMaskedLayerForEffects 送出 → 新規分離グループ選択＆効果タブ維持
+    const maskedLayer = makeLayer(15, {
+      kind: 'pixel',
+      name: '切り抜き',
+      hasMask: true,
+      maskNode: 40,
+      effectsNode: null,
+    });
+    const wrappedGroup = makeLayer(50, {
+      kind: 'isolatedGroup',
+      name: '切り抜き（効果）',
+      parent: null,
+      chain: { type: 'root' },
+      indexInChain: 0,
+      hasMask: false,
+      effectsNode: null,
+    });
+    const wrappedChild = makeLayer(15, {
+      kind: 'pixel',
+      name: '切り抜き',
+      parent: 50,
+      chain: { type: 'group', node: 50 },
+      indexInChain: 0,
+      hasMask: true,
+      maskNode: 40,
+      effectsNode: null,
+    });
+    await openWith([maskedLayer]);
+    vi.mocked(stepEdit).mockImplementationOnce(async (_session, steps) => {
+      expect(steps).toEqual([{ type: 'wrapMaskedLayerForEffects', layer: 15 }]);
+      return {
+        status: makeStatus({ rev: 2, head: 2, dirty: true, canUndo: true }),
+        doc: { base: 1, order: [], nodes: [], outputs: [] },
+        created: [50],
+        rejected: null,
+        notices: [],
+        view: {
+          type: 'shown',
+          view: makeView(makeTree([wrappedGroup, wrappedChild]), { rev: 2 }),
+        },
+        selection: null,
+      };
+    });
+
+    const view = render(<ImageEffectsPane layer={maskedLayer} />);
+    const wrapBtn = screen.getByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn });
+    expect(wrapBtn).toBeTruthy();
+    expect(screen.getByText(t.effects.maskedSilhouetteHint)).toBeTruthy();
+    expect(screen.getByText(t.effects.maskedSilhouetteCaveat)).toBeTruthy();
+    expect(isDocStep({ type: 'wrapMaskedLayerForEffects', layer: 15 })).toBe(true);
+
+    fireEvent.click(wrapBtn);
+    await waitFor(() => {
+      expect(useImageStore.getState().selectedLayerId).toBe(50);
+      expect(useImageStore.getState().floatingEditor).toEqual({ layerId: 50, tab: 'effects' });
+    });
+
+    // 2. Case B: すでに単一マスク子を包む分離グループ → ボタンなし・案内ノート表示
+    view.rerender(<ImageEffectsPane layer={wrappedGroup} />);
+    expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.getByText(t.effects.maskedSilhouetteActiveNote)).toBeTruthy();
+
+    // 3. すでに分離グループの単独子であるマスク付きレイヤー → ボタンなし・Case B ノートなし
+    view.rerender(<ImageEffectsPane layer={wrappedChild} />);
+    expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.queryByText(t.effects.maskedSilhouetteActiveNote)).toBeNull();
+
+    // 4. マスクなしレイヤー → ボタンも案内もなし
+    const unmasked = makeLayer(16, { kind: 'pixel', hasMask: false });
+    await openWith([unmasked]);
+    view.rerender(<ImageEffectsPane layer={unmasked} />);
+    expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.queryByText(t.effects.maskedSilhouetteActiveNote)).toBeNull();
+    expect(view.container.querySelector('[data-silhouette-fx-state]')).toBeNull();
+
+    // 5. Case C: clipped / clippedBase なマスク付きレイヤー → ボタンなし・理由ノート表示
+    const clippedMasked = makeLayer(17, {
+      kind: 'pixel',
+      hasMask: true,
+      clipped: true,
+      chain: { type: 'clip', node: 16 },
+      parent: 16,
+    });
+    const baseMasked = makeLayer(16, {
+      kind: 'pixel',
+      hasMask: true,
+      clippedBase: true,
+    });
+    await openWith([baseMasked, clippedMasked]);
+    view.rerender(<ImageEffectsPane layer={clippedMasked} />);
+    expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.getByText(t.effects.maskedSilhouetteIneligible.clipped)).toBeTruthy();
+
+    view.rerender(<ImageEffectsPane layer={baseMasked} />);
+    expect(screen.queryByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeNull();
+    expect(screen.getByText(t.effects.maskedSilhouetteIneligible.clippedBase)).toBeTruthy();
+
+    // 6. 兄弟が 2 つ以上ある分離グループ内のマスク付きレイヤー → 適格（ボタンあり）
+    const outerIso = makeLayer(60, { kind: 'isolatedGroup' });
+    const sibA = makeLayer(61, {
+      kind: 'pixel',
+      hasMask: true,
+      parent: 60,
+      chain: { type: 'group', node: 60 },
+      indexInChain: 0,
+    });
+    const sibB = makeLayer(62, {
+      kind: 'pixel',
+      hasMask: false,
+      parent: 60,
+      chain: { type: 'group', node: 60 },
+      indexInChain: 1,
+    });
+    await openWith([outerIso, sibA, sibB]);
+    view.rerender(<ImageEffectsPane layer={sibA} />);
+    expect(screen.getByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn })).toBeTruthy();
+  });
+
   it('ImageLayersPanel：fx バッジ（有効／無効薄表示）・.addBar ［fx］ボタン対応／非対応・調整は［調整｜マスク］厳守・図形サムネクリックで図形タブ', async () => {
     const shapeParams = parseShapeRenderParams({
       shape: { kind: 'rect', width: 100, height: 80 },

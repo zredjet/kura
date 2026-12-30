@@ -260,6 +260,7 @@ export {
   startPenNewSubpathOnLayer,
   togglePenSubpathClosed,
   updatePenCreateDraft,
+  wrapMaskedLayerForEffects,
 } from './store/shapesAndEffects';
 export {
   beginFreeTransformDrag,

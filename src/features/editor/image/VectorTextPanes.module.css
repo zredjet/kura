@@ -506,3 +506,28 @@
   padding-top: var(--space-1);
   border-top: 1px solid var(--stroke-1);
 }
+
+.silhouetteCallout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 8%, var(--fill-1));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--stroke-2));
+}
+
+.silhouetteCalloutText {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+
+.silhouetteCalloutNote {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  line-height: var(--leading-tight);
+}

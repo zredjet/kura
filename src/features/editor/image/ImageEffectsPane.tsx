@@ -37,8 +37,9 @@ import {
   removeLayerEffectsFromLayer,
   sealLayerEffects,
   useImageStore,
+  wrapMaskedLayerForEffects,
 } from './imageStore';
-import { isLayerEffectivelyLocked } from './layerTree';
+import { isLayerEffectivelyLocked, maskedSilhouetteEffectsState } from './layerTree';
 import { TextRangeSlider } from './TextRangeSlider';
 import { useToolStore } from './toolStore';
 
@@ -94,6 +95,10 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
   const effectsNode = layer.effectsNode != null ? (doc.nodes[layer.effectsNode] ?? null) : null;
   const nodeDisabled = effectsNode !== null && !effectsNode.enabled;
   const params = useMemo(() => parseLayerEffectsParams(effectsNode?.params), [effectsNode?.params]);
+  const silhouetteState = useMemo(
+    () => maskedSilhouetteEffectsState(view?.layers, layer),
+    [view?.layers, layer],
+  );
 
   const applyEffects = (
     next: LayerEffectsParams,
@@ -118,6 +123,34 @@ export function ImageEffectsPane({ layer, disabled = false }: ImageEffectsPanePr
       {nodeDisabled && (
         <div className={styles.textNoticeBox} role="status">
           {t.effects.disabledNodeNote}
+        </div>
+      )}
+      {silhouetteState?.kind === 'eligible' && (
+        <div className={styles.silhouetteCallout} data-silhouette-fx-state="eligible">
+          <p className={styles.silhouetteCalloutText}>{t.effects.maskedSilhouetteHint}</p>
+          <p className={styles.silhouetteCalloutNote}>{t.effects.maskedSilhouetteCaveat}</p>
+          <button
+            type="button"
+            className={editorStyles.capBtn}
+            disabled={isDisabled}
+            onClick={() => wrapMaskedLayerForEffects(layer.id)}
+          >
+            {t.effects.wrapMaskedSilhouetteBtn}
+          </button>
+        </div>
+      )}
+      {silhouetteState?.kind === 'wrappedGroup' && (
+        <div className={styles.textNoticeBox} role="status" data-silhouette-fx-state="wrappedGroup">
+          {t.effects.maskedSilhouetteActiveNote}
+        </div>
+      )}
+      {silhouetteState?.kind === 'ineligibleMasked' && (
+        <div
+          className={styles.textNoticeBox}
+          role="status"
+          data-silhouette-fx-state="ineligibleMasked"
+        >
+          {t.effects.maskedSilhouetteIneligible[silhouetteState.reason]}
         </div>
       )}
 
