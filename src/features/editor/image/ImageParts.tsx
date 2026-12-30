@@ -25,6 +25,7 @@ import { useEditorStore } from '../editorStore';
 import { OpsPanel } from '../OpsPanel';
 import { findFirstWidenNode, insertFormatAt, predictAddWiden } from './formatWiden';
 import { formatOfExt } from './imageFormats';
+import { GuidesSnapPopover } from './GuidesSnapPopover';
 import { ImageLayersPanel } from './ImageLayersPanel';
 import { ImageMaskPane, OpacityRow } from './ImageMaskPane';
 import {
@@ -192,6 +193,7 @@ export function ImageTools() {
           pressed={activeHold === 'beforeOp'}
         />
       </div>
+      <GuidesSnapPopover disabled={!open || mlBusy} />
     </div>
   );
 }

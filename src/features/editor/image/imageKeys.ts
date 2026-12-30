@@ -21,6 +21,7 @@
  * | [ ] / ⇧[ ⇧]（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突） | M23 柔らかい筆・修正・ゆがみ：適応刻み＆硬さ ±10%／ドットペン・ドット消しゴム・筆で選ぶ：±1／±10／非ブラシ：無反応 |
  * | ← → | 前・次のコマ（アニメの画像） |
  * | ⌘0・⌘1・⌘+・⌘− | 全体を表示・100%・拡大・縮小（表示メニューの項目もこのキー） |
+ * | ⌘R | 定規の表示切替 |
  * | ⌫ | ① 文字入力 → ② 多角形 1 点戻し → ③ `data-key-owner` → ④ 右パネル内フォーカス時は操作削除 → ⑤ キャンバス＆選択あり時は選択範囲を消す |
  * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／変形・遠近ドラッグ 1 段ロールバック → 描画・修正・ゆがみストリーミング中止 → WB・切り抜き・自由変形・ワープ・遠近の補正 → L4 編集面 → 選択範囲解除 → 閉じる |
  */
@@ -244,6 +245,10 @@ function meta(e: KeyboardEvent, key: string): boolean {
   }
   if (!e.shiftKey && (e.code === 'KeyT' || key === 't')) {
     if (es.phase === 'open') startFreeTransformFromShortcut();
+    return true;
+  }
+  if (!e.shiftKey && (e.code === 'KeyR' || key === 'r')) {
+    if (es.phase === 'open') useToolStore.getState().toggleRulersVisible();
     return true;
   }
 

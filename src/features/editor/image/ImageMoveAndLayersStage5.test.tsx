@@ -717,6 +717,8 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
     });
     const tree = makeTree([imgLayer, ptGroup, ptChildA, ptChildB]);
     await openLayeredEditor(tree);
+    // M27-1 スナップ既定 ON：純粋な拡大縮小・PassThroughGroup 移動量を検証するため一時 OFF
+    useToolStore.getState().setSnapEnabled(false);
     selectTool('move');
     selectLayer(11);
     const ctrl = editorController()!;
@@ -1770,6 +1772,8 @@ describe('M22 段 5：AddImageLayerSheet ピッカー・検索・確定・シー
     // TransformOverlay ドラッグ：+10px 右・+5px 下 → 本体 (70, 45) → blend.offset = (50, 30)
     await closeEditor();
     await openLayeredEditor(tree);
+    // M27-1 スナップ既定 ON：effectsPad 座標変換の純粋移動量を検証するため一時 OFF
+    useToolStore.getState().setSnapEnabled(false);
     selectTool('move');
     vi.mocked(stepEdit)
       .mockReset()

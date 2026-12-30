@@ -21,7 +21,9 @@ import { BrushCursorOverlay } from './BrushCursorOverlay';
 import { CropOverlay } from './CropOverlay';
 import { FreeTransformOverlay } from './FreeTransformOverlay';
 import { GradientOverlay } from './GradientOverlay';
+import { GuidesOverlay } from './GuidesOverlay';
 import { PerspectiveOverlay } from './PerspectiveOverlay';
+import { RulersOverlay } from './RulersOverlay';
 import { findLayer } from './layerTransform';
 import { insertTargetAboveLayer, layerDisplayName } from './layerTree';
 import {
@@ -34,6 +36,7 @@ import {
   cancelRetouchStream,
   cancelShapeCreateDraft,
   canUseEraser,
+  clearActiveSnapLines,
   clearSelection,
   commitNodeMaskBrush,
   commitPenCreateDraft,
@@ -54,16 +57,19 @@ import {
   healStrokeStart,
   hitTestTextLayer,
   isMultiFrameImage,
+  isSnapBypassed,
   liquifyStreamEnd,
   liquifyStreamMove,
   liquifyStreamStart,
   pickColorRangeAt,
   pickWhiteBalanceAt,
+  resolveActiveSnapContext,
   retouchStreamEnd,
   retouchStreamMove,
   retouchStreamStart,
   runSelectionWand,
   sampleAt,
+  setActiveSnapLines,
   setEditorPointer,
   setRetouchSource,
   setSelectionDraft,
@@ -94,6 +100,7 @@ import {
   shapeToolToKind,
   snapAngle45,
 } from './shapeParams';
+import { snapPoint } from './snap';
 import { TextInlineOverlay } from './TextInlineOverlay';
 import { TransformOverlay } from './TransformOverlay';
 import {
@@ -361,10 +368,12 @@ export function EditorCanvas() {
       if (textPress.current !== null) {
         textPress.current = null;
         setTextDragBox(null);
+        clearActiveSnapLines();
       }
       if (shapeCreate.current !== null) {
         shapeCreate.current = null;
         cancelShapeCreateDraft();
+        clearActiveSnapLines();
       }
       if (penPointDrag.current !== null) {
         penPointDrag.current = null;
@@ -442,10 +451,12 @@ export function EditorCanvas() {
       if (textPress.current !== null) {
         textPress.current = null;
         setTextDragBox(null);
+        clearActiveSnapLines();
       }
       if (shapeCreate.current !== null) {
         shapeCreate.current = null;
         setShapeCreateDraft(null);
+        clearActiveSnapLines();
       }
       if (penPointDrag.current !== null) {
         penPointDrag.current = null;
@@ -754,13 +765,26 @@ export function EditorCanvas() {
       if (isMultiFrameImage(imgState.view, useEditorStore.getState().source)) return;
       const pt = imageFloatOf(e);
       if (!pt) return;
+      const zoomNow = editorController()?.transform.zoom ?? 1;
+      const startCtx = resolveActiveSnapContext({
+        bypass: isSnapBypassed(e),
+        zoom: zoomNow,
+      });
+      const snappedStart = startCtx
+        ? snapPoint({
+            x: pt[0],
+            y: pt[1],
+            candidates: startCtx.candidates,
+            thresholdImagePx: startCtx.thresholdImagePx,
+          })
+        : null;
       shapeCreate.current = {
         pointerId: e.pointerId,
         tool: now,
         startScreenX: e.clientX,
         startScreenY: e.clientY,
-        startImgX: pt[0],
-        startImgY: pt[1],
+        startImgX: snappedStart ? snappedStart.x : pt[0],
+        startImgY: snappedStart ? snappedStart.y : pt[1],
         dragged: false,
       };
       attachStreamBlur();
@@ -986,11 +1010,36 @@ export function EditorCanvas() {
       if (tp.dragged) {
         const pt = imageFloatOf(e);
         if (pt) {
+          const snapCtx = resolveActiveSnapContext({
+            bypass: isSnapBypassed(e),
+            zoom: controller.transform.zoom,
+          });
+          let curX = pt[0];
+          let curY = pt[1];
+          if (snapCtx) {
+            const res = snapPoint({
+              x: pt[0],
+              y: pt[1],
+              candidates: snapCtx.candidates,
+              thresholdImagePx: snapCtx.thresholdImagePx,
+              spanRect: {
+                x: Math.min(tp.startImgX, pt[0]),
+                y: Math.min(tp.startImgY, pt[1]),
+                w: Math.abs(pt[0] - tp.startImgX),
+                h: Math.abs(pt[1] - tp.startImgY),
+              },
+            });
+            curX = res.x;
+            curY = res.y;
+            setActiveSnapLines(res.lines);
+          } else {
+            clearActiveSnapLines();
+          }
           setTextDragBox({
             startX: tp.startImgX,
             startY: tp.startImgY,
-            curX: pt[0],
-            curY: pt[1],
+            curX,
+            curY,
           });
         }
       }
@@ -1001,6 +1050,7 @@ export function EditorCanvas() {
       if (sc.dragged && useImageStore.getState().shapeCreateDraft === null) {
         shapeCreate.current = null;
         detachStreamBlur();
+        clearActiveSnapLines();
         return;
       }
       const dist = Math.hypot(e.clientX - sc.startScreenX, e.clientY - sc.startScreenY);
@@ -1010,12 +1060,41 @@ export function EditorCanvas() {
       if (sc.dragged) {
         const pt = imageFloatOf(e);
         if (pt) {
+          const kind = shapeToolToKind(sc.tool);
+          const isLineAngleLock = (kind === 'line' || kind === 'arrow') && e.shiftKey;
+          const snapCtx = isLineAngleLock
+            ? null
+            : resolveActiveSnapContext({
+                bypass: isSnapBypassed(e),
+                zoom: controller.transform.zoom,
+              });
+          let curX = pt[0];
+          let curY = pt[1];
+          if (snapCtx) {
+            const res = snapPoint({
+              x: pt[0],
+              y: pt[1],
+              candidates: snapCtx.candidates,
+              thresholdImagePx: snapCtx.thresholdImagePx,
+              spanRect: {
+                x: Math.min(sc.startImgX, pt[0]),
+                y: Math.min(sc.startImgY, pt[1]),
+                w: Math.abs(pt[0] - sc.startImgX),
+                h: Math.abs(pt[1] - sc.startImgY),
+              },
+            });
+            curX = res.x;
+            curY = res.y;
+            setActiveSnapLines(res.lines);
+          } else {
+            clearActiveSnapLines();
+          }
           setShapeCreateDraft({
             tool: sc.tool,
             startX: sc.startImgX,
             startY: sc.startImgY,
-            curX: pt[0],
-            curY: pt[1],
+            curX,
+            curY,
             shift: e.shiftKey,
             alt: e.altKey,
           });
@@ -1195,16 +1274,32 @@ export function EditorCanvas() {
       textPress.current = null;
       detachStreamBlur();
       setTextDragBox(null);
+      clearActiveSnapLines();
       if (canceled) return;
+      const zoomNow = editorController()?.transform.zoom ?? 1;
       if (tp.dragged) {
-        const pt = imageFloatOf(e) ?? [tp.startImgX, tp.startImgY];
+        const rawPt = imageFloatOf(e) ?? [tp.startImgX, tp.startImgY];
+        const snapCtx = resolveActiveSnapContext({
+          bypass: isSnapBypassed(e),
+          zoom: zoomNow,
+        });
+        const snappedEnd = snapCtx
+          ? snapPoint({
+              x: rawPt[0],
+              y: rawPt[1],
+              candidates: snapCtx.candidates,
+              thresholdImagePx: snapCtx.thresholdImagePx,
+            })
+          : null;
+        const endX = snappedEnd ? snappedEnd.x : rawPt[0];
+        const endY = snappedEnd ? snappedEnd.y : rawPt[1];
         const writingMode = useToolStore.getState().textWritingMode;
-        const x0 = Math.min(tp.startImgX, pt[0]);
-        const y0 = Math.min(tp.startImgY, pt[1]);
+        const x0 = Math.min(tp.startImgX, endX);
+        const y0 = Math.min(tp.startImgY, endY);
         const rawExtent =
           writingMode === 'vertical'
-            ? Math.abs(pt[1] - tp.startImgY)
-            : Math.abs(pt[0] - tp.startImgX);
+            ? Math.abs(endY - tp.startImgY)
+            : Math.abs(endX - tp.startImgX);
         startNewInlineTextEdit(
           { x: Math.round(x0), y: Math.round(y0) },
           'box',
@@ -1215,8 +1310,23 @@ export function EditorCanvas() {
         if (hit) {
           startInlineTextEditForLayer(hit.id);
         } else {
+          const snapCtx = resolveActiveSnapContext({
+            bypass: isSnapBypassed(e),
+            zoom: zoomNow,
+          });
+          const snappedPt = snapCtx
+            ? snapPoint({
+                x: tp.startImgX,
+                y: tp.startImgY,
+                candidates: snapCtx.candidates,
+                thresholdImagePx: snapCtx.thresholdImagePx,
+              })
+            : null;
           startNewInlineTextEdit(
-            { x: Math.round(tp.startImgX), y: Math.round(tp.startImgY) },
+            {
+              x: Math.round(snappedPt ? snappedPt.x : tp.startImgX),
+              y: Math.round(snappedPt ? snappedPt.y : tp.startImgY),
+            },
             'point',
           );
         }
@@ -1229,9 +1339,26 @@ export function EditorCanvas() {
       detachStreamBlur();
       const activeDraft = useImageStore.getState().shapeCreateDraft;
       setShapeCreateDraft(null);
+      clearActiveSnapLines();
       if (canceled || !sc.dragged || activeDraft === null) return;
-      const pt = imageFloatOf(e) ?? [sc.startImgX, sc.startImgY];
+      const rawPt = imageFloatOf(e) ?? [sc.startImgX, sc.startImgY];
       const kind = shapeToolToKind(sc.tool);
+      const isLineAngleLock = (kind === 'line' || kind === 'arrow') && e.shiftKey;
+      const snapCtx = isLineAngleLock
+        ? null
+        : resolveActiveSnapContext({
+            bypass: isSnapBypassed(e),
+            zoom: editorController()?.transform.zoom ?? 1,
+          });
+      const snappedEnd = snapCtx
+        ? snapPoint({
+            x: rawPt[0],
+            y: rawPt[1],
+            candidates: snapCtx.candidates,
+            thresholdImagePx: snapCtx.thresholdImagePx,
+          })
+        : null;
+      const pt: [number, number] = snappedEnd ? [snappedEnd.x, snappedEnd.y] : rawPt;
       const tools = useToolStore.getState();
       if (kind === 'line' || kind === 'arrow') {
         const end = e.shiftKey
@@ -1493,7 +1620,18 @@ export function EditorCanvas() {
   ) : null;
 
   return (
-    <div ref={hostRef} className={editorStyles.canvasHost} data-cursor={cursor}>
+    <div
+      ref={hostRef}
+      className={editorStyles.canvasHost}
+      data-cursor={cursor}
+      onPointerMoveCapture={(e) => {
+        const p = hostLocalOf(e);
+        if (p) setCursorPos(p);
+      }}
+      onPointerLeave={() => {
+        setCursorPos(null);
+      }}
+    >
       <div ref={checkerRef} className={editorStyles.checker} hidden aria-hidden="true" />
       <canvas
         key={`${openId}:${colorSpace}`}
@@ -1587,6 +1725,8 @@ export function EditorCanvas() {
       <GradientOverlay />
       <BrushCursorOverlay pointer={cursorPos} panning={panning} />
       <RotateGuideOverlay />
+      <GuidesOverlay />
+      <RulersOverlay pointer={cursorPos} />
       {hasAnyBanner && (
         <div
           ref={bannerStackRef}

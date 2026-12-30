@@ -8,10 +8,14 @@ import { useEditorStore } from '../editorStore';
 import {
   beginLayerTransformDrag,
   cancelLayerTransformDrag,
+  clearActiveSnapLines,
   commitLayerTransformDrag,
   editorController,
   isMultiFrameImage,
+  isSnapBypassed,
   previewLayerTransformDrag,
+  resolveActiveSnapContext,
+  setActiveSnapLines,
   setEditorPointer,
   startInlineTextEditForLayer,
   useImageStore,
@@ -24,6 +28,7 @@ import {
   TRANSFORM_HANDLES,
   type TransformHandle,
 } from './layerTransform';
+import { snapRect, snapResizeRect } from './snap';
 import { useToolStore } from './toolStore';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
@@ -97,7 +102,10 @@ export function TransformOverlay() {
 
   // Escape・ツール切替等でストア側の transformDraft が消されたら、後続 pointerup での誤確定を防ぐため grab も即破棄
   useEffect(() => {
-    if (transformDraft === null) grabRef.current = null;
+    if (transformDraft === null) {
+      grabRef.current = null;
+      clearActiveSnapLines();
+    }
   }, [transformDraft]);
 
   // アンマウント・非表示遷移時に進行中のドラッグが残っていれば安全に cancelPreview
@@ -105,6 +113,7 @@ export function TransformOverlay() {
     if (!visible && grabRef.current !== null) {
       grabRef.current = null;
       cancelLayerTransformDrag();
+      clearActiveSnapLines();
     }
   }, [visible]);
 
@@ -114,6 +123,7 @@ export function TransformOverlay() {
         grabRef.current = null;
         cancelLayerTransformDrag();
       }
+      clearActiveSnapLines();
     },
     [],
   );
@@ -247,16 +257,57 @@ export function TransformOverlay() {
     const p = localImage(e);
     const dx = p.x - g.startX;
     const dy = p.y - g.startY;
+    const snapCtx = resolveActiveSnapContext({
+      bypass: isSnapBypassed(e),
+      zoom: controller.transform.zoom,
+      excludeLayerId: g.layerId,
+    });
     let nextRect: Rect;
     let nextDelta: { x: number; y: number };
     if (g.kind === 'move') {
       const moved = dragTransformMove(g.startRect, dx, dy, e.shiftKey);
-      nextRect = moved.rect;
-      nextDelta = moved.delta;
+      if (snapCtx) {
+        const axes = e.shiftKey
+          ? Math.abs(Math.round(dx)) >= Math.abs(Math.round(dy))
+            ? { x: true, y: false }
+            : { x: false, y: true }
+          : { x: true, y: true };
+        const res = snapRect({
+          rect: moved.rect,
+          candidates: snapCtx.candidates,
+          thresholdImagePx: snapCtx.thresholdImagePx,
+          axes,
+        });
+        const sx = Math.round(moved.rect.x + res.dx);
+        const sy = Math.round(moved.rect.y + res.dy);
+        nextRect = { ...moved.rect, x: sx, y: sy };
+        nextDelta = { x: sx - g.startRect.x, y: sy - g.startRect.y };
+        setActiveSnapLines(res.lines);
+      } else {
+        nextRect = moved.rect;
+        nextDelta = moved.delta;
+        clearActiveSnapLines();
+      }
     } else {
       const aspectLock = useToolStore.getState().transformAspectLock;
       const effectiveLock = aspectLock !== e.shiftKey;
-      nextRect = dragTransformResize(g.startRect, g.kind, dx, dy, effectiveLock, e.altKey);
+      if (snapCtx) {
+        const res = snapResizeRect({
+          startRect: g.startRect,
+          handle: g.kind,
+          dx,
+          dy,
+          lockAspect: effectiveLock,
+          fromCenter: e.altKey,
+          candidates: snapCtx.candidates,
+          thresholdImagePx: snapCtx.thresholdImagePx,
+        });
+        nextRect = res.rect;
+        setActiveSnapLines(res.lines);
+      } else {
+        nextRect = dragTransformResize(g.startRect, g.kind, dx, dy, effectiveLock, e.altKey);
+        clearActiveSnapLines();
+      }
       nextDelta = { x: nextRect.x - g.startRect.x, y: nextRect.y - g.startRect.y };
     }
     if (
@@ -284,6 +335,7 @@ export function TransformOverlay() {
     const g = grabRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     grabRef.current = null;
+    clearActiveSnapLines();
     if (useImageStore.getState().transformDraft === null) return;
     if (canceled) {
       cancelLayerTransformDrag();
@@ -332,6 +384,7 @@ export function TransformOverlay() {
           if (target.layer?.kind === 'text') {
             e.stopPropagation();
             grabRef.current = null;
+            clearActiveSnapLines();
             cancelLayerTransformDrag();
             startInlineTextEditForLayer(target.layer.id);
           }

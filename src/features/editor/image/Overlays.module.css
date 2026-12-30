@@ -927,3 +927,420 @@
     right: var(--space-3);
   }
 }
+
+/* ===== M27-1：定規・ガイド・グリッド・スナップ補助線・設定ポップオーバー ===== */
+
+.guidesLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.guidesSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.gridLine {
+  stroke: var(--guide-line-subtle);
+  stroke-width: 1;
+}
+
+.snapLine {
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.snapLineDashed {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.guideHitX,
+.guideHitY {
+  position: absolute;
+  pointer-events: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+}
+
+.guideHitX {
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  margin-left: -4.5px;
+  cursor: ew-resize;
+}
+
+.guideHitY {
+  left: 0;
+  right: 0;
+  height: 9px;
+  margin-top: -4.5px;
+  cursor: ns-resize;
+}
+
+.guideHitX[data-interactive='true'],
+.guideHitY[data-interactive='true'] {
+  pointer-events: auto;
+}
+
+.guideHitX:focus-visible,
+.guideHitY:focus-visible {
+  outline: none;
+}
+
+.guideLineX,
+.guideLineY {
+  position: absolute;
+  background: var(--cb-cyan);
+  pointer-events: none;
+}
+
+.guideLineX {
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+}
+
+.guideLineY {
+  left: 0;
+  right: 0;
+  top: 4px;
+  height: 1px;
+}
+
+.guideHitX:hover .guideLineX,
+.guideHitX:focus-visible .guideLineX,
+.guideHitX[data-dragging='true'] .guideLineX,
+.guideHitY:hover .guideLineY,
+.guideHitY:focus-visible .guideLineY,
+.guideHitY[data-dragging='true'] .guideLineY {
+  background: var(--accent);
+}
+
+.guideHitX[data-removing='true'] .guideLineX,
+.guideHitY[data-removing='true'] .guideLineY {
+  background: var(--danger-text);
+  opacity: 0.6;
+}
+
+.guideDraftLineX,
+.guideDraftLineY {
+  position: absolute;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.guideDraftLineX {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.guideDraftLineY {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+.guideDraftLineX[data-removing='true'],
+.guideDraftLineY[data-removing='true'] {
+  background: var(--danger-text);
+  opacity: 0.5;
+}
+
+.guideLiveBadge {
+  position: absolute;
+  z-index: 6;
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--scrim);
+  color: var(--text-on-media);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.guideLiveBadge[data-removing='true'] {
+  border-color: color-mix(in srgb, var(--danger-text) 55%, var(--stroke-3));
+  color: var(--danger-text);
+}
+
+.rulersLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  user-select: none;
+}
+
+.rulerCorner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--h-wave-ruler);
+  height: var(--h-wave-ruler);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--stroke-2);
+  border-bottom: 1px solid var(--stroke-2);
+  background: var(--glass-panel);
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.rulerCorner:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.rulerCorner:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.rulerTop {
+  position: absolute;
+  top: 0;
+  left: var(--h-wave-ruler);
+  right: 0;
+  height: var(--h-wave-ruler);
+  border-bottom: 1px solid var(--stroke-2);
+  background: var(--glass-panel);
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.rulerLeft {
+  position: absolute;
+  top: var(--h-wave-ruler);
+  left: 0;
+  bottom: 0;
+  width: var(--h-wave-ruler);
+  border-right: 1px solid var(--stroke-2);
+  background: var(--glass-panel);
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.rulerTop[data-disabled='true'],
+.rulerLeft[data-disabled='true'] {
+  cursor: default;
+}
+
+.rulerSvg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.rulerTick {
+  stroke: var(--stroke-3);
+  stroke-width: 1;
+}
+
+.rulerTickMajor {
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+}
+
+.rulerLabel {
+  fill: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.rulerCursor {
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.rulerGuideMark {
+  fill: var(--cb-cyan);
+}
+
+/* 定規・ガイド・スナップ設定トリガー＆ポップオーバー */
+
+.guidesTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: var(--h-toolbar);
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--fill-3);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.guidesTrigger:hover:not(:disabled) {
+  background: var(--fill-pressed);
+}
+
+.guidesTrigger[aria-expanded='true'],
+.guidesTrigger[data-active='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--stroke-3));
+  color: var(--text-on-media);
+}
+
+.guidesTrigger[data-active='true'] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--fill-3));
+}
+
+.guidesTrigger:disabled {
+  opacity: 0.4;
+}
+
+.guidesTrigger:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.guidesTriggerDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex: none;
+}
+
+.guidesPop {
+  position: fixed;
+  z-index: 40;
+  width: 288px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  box-shadow: var(--shadow-dialog);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  color: var(--text-primary);
+}
+
+.guidesPopSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--stroke-1);
+}
+
+.guidesPopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 26px;
+  font-size: var(--text-sm);
+}
+
+.guidesPopLabelGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.guidesPopMeta {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.guidesPopHint {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  line-height: var(--leading-tight);
+}
+
+.snapChipGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.snapChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-pill);
+  background: var(--fill-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.snapChip:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.snapChip[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--stroke-2));
+  background: color-mix(in srgb, var(--accent) 18%, var(--fill-2));
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.snapChip:disabled {
+  opacity: 0.4;
+}
+
+.snapChip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.guidesPopSubRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.guidesPopGridInput {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
