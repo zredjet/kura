@@ -2,10 +2,19 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../i18n/ja';
+import { listDownloads } from '../ipc/downloads';
 import { listPendingSaves } from '../ipc/edit';
+import { listJobs } from '../ipc/jobs';
 import { restoreLibrary } from '../ipc/library';
+import { useDownloadsStore } from '../stores/downloadsStore';
+import { useJobsStore } from '../stores/jobsStore';
 import { useLibraryStore } from '../stores/libraryStore';
 import { App } from './App';
+
+vi.mock(import('../ipc/downloads'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  listDownloads: vi.fn(async () => []),
+}));
 
 vi.mock(import('../ipc/edit'), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -98,13 +107,73 @@ describe('App（前回のライブラリを開けたとき）', () => {
     ).toBeInTheDocument();
   });
 
-  it('ライブラリを開いたら・替えたら、終わっていない保存を読む（カプセルから再開できる）', async () => {
+  it('ライブラリを開いたら・替えたら、終わっていない保存・ジョブ・ダウンロードをリセットして読み直す', async () => {
     vi.mocked(listPendingSaves).mockClear();
+    vi.mocked(listJobs).mockClear();
+    vi.mocked(listDownloads).mockClear();
     render(<App />);
     await screen.findByRole('navigation', { name: ja.sidebar.label });
     expect(listPendingSaves).toHaveBeenCalledTimes(1);
-    act(() => useLibraryStore.setState({ info: { ...info, path: '/Users/me/other.kuralib' } }));
+    expect(listDownloads).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(listJobs).mock.calls.filter(([filter]) => filter?.kinds?.includes('import')).length,
+    ).toBe(1);
+
+    // ライブラリ A のジョブ・ダウンロードが残っている状態でライブラリ B へ切り替える
+    act(() => {
+      useJobsStore.setState({
+        imports: {
+          1: {
+            id: 1,
+            kind: 'import',
+            state: 'running',
+            progress: 0.5,
+            message: 'A',
+            resultJson: null,
+          },
+        },
+        dismissed: { 1: true },
+      });
+      useDownloadsStore.setState({
+        jobs: [
+          {
+            id: 1,
+            state: 'running',
+            progress: 0.2,
+            message: null,
+            errorCode: null,
+            url: 'https://example.org/a',
+            kind: 'download',
+            siteLabel: 'YouTube',
+            toolLabel: 'yt-dlp',
+            ruleName: null,
+            audioOnly: false,
+            redownload: false,
+            title: null,
+            files: 0,
+            added: 0,
+            duplicates: 0,
+            skipped: 0,
+            tags: 0,
+            itemIds: [],
+            unitIds: [],
+            createdAt: 0,
+            finishedAt: null,
+          },
+        ],
+        loaded: true,
+      });
+      useLibraryStore.setState({ info: { ...info, path: '/Users/me/other.kuralib' } });
+    });
+
     await waitFor(() => expect(listPendingSaves).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listDownloads).toHaveBeenCalledTimes(2));
+    expect(
+      vi.mocked(listJobs).mock.calls.filter(([filter]) => filter?.kinds?.includes('import')).length,
+    ).toBe(2);
+    expect(useJobsStore.getState().imports).toEqual({});
+    expect(useJobsStore.getState().dismissed).toEqual({});
+    expect(useDownloadsStore.getState().jobs).toEqual([]);
   });
 
   it('サイドバーの先頭行とツールバーがウィンドウのドラッグ領域になっている', async () => {

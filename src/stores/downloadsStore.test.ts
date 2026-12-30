@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { DownloadJobDto } from '../ipc/downloads';
+import { type DownloadJobDto, listDownloads } from '../ipc/downloads';
 import type { JobProgress } from '../ipc/jobs';
 import { countJobs, filterJobs, mergeEvent, useDownloadsStore } from './downloadsStore';
+
+vi.mock('../ipc/downloads', async (original) => ({
+  ...(await original<typeof import('../ipc/downloads')>()),
+  listDownloads: vi.fn(async () => []),
+}));
 
 function job(
   id: number,
@@ -46,6 +51,12 @@ function event(id: number, patch: Partial<JobProgress>): JobProgress {
     ...patch,
   };
 }
+
+beforeEach(() => {
+  useDownloadsStore.getState().resetForLibrary();
+  vi.mocked(listDownloads).mockReset();
+  vi.mocked(listDownloads).mockResolvedValue([]);
+});
 
 describe('useDownloadsStore.apply', () => {
   it('follows download and capture jobs but not others', () => {
@@ -101,5 +112,77 @@ describe('filterJobs and countJobs', () => {
 
   it('counts the header numbers', () => {
     expect(countJobs(jobs, now)).toEqual({ active: 1, queued: 2, doneToday: 1, failed: 1 });
+  });
+});
+
+describe('useDownloadsStore.resetForLibrary と世代ガード', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('resetForLibrary は一覧・loaded を初期化し、待機中の遅延読み直しタイマーを解除する', () => {
+    useDownloadsStore.setState({ jobs: [job(1, 'running')], loaded: true });
+    // 未知のジョブイベントで 250ms 後の reloadTimer を予約させる
+    useDownloadsStore.getState().apply(event(99, { state: 'queued' }));
+
+    useDownloadsStore.getState().resetForLibrary();
+    expect(useDownloadsStore.getState()).toMatchObject({ jobs: [], loaded: false });
+
+    vi.advanceTimersByTime(500);
+    expect(listDownloads).not.toHaveBeenCalled();
+  });
+
+  it('ライブラリ A の遅い load() が resetForLibrary() やライブラリ B の load() の後に返っても破棄される', async () => {
+    let resolveA: (jobs: DownloadJobDto[]) => void = () => undefined;
+    vi.mocked(listDownloads).mockImplementationOnce(
+      () => new Promise<DownloadJobDto[]>((resolve) => (resolveA = resolve)),
+    );
+    const loadingA = useDownloadsStore.getState().load();
+
+    // ライブラリ B へ切り替え、B の load() を先に完了させる
+    useDownloadsStore.getState().resetForLibrary();
+    vi.mocked(listDownloads).mockResolvedValueOnce([job(20, 'done')]);
+    await useDownloadsStore.getState().load();
+    expect(useDownloadsStore.getState()).toMatchObject({
+      jobs: [expect.objectContaining({ id: 20 })],
+      loaded: true,
+    });
+
+    // 遅れて届いたライブラリ A の応答は破棄され、B の一覧を上書きしない
+    resolveA([job(10, 'running')]);
+    await loadingA;
+    expect(useDownloadsStore.getState().jobs.map((j) => j.id)).toEqual([20]);
+    expect(useDownloadsStore.getState().loaded).toBe(true);
+
+    // 切り替え後にまだ load() を呼んでいない状態でも、古い応答は破棄され loaded も false のまま
+    let resolveB2: (jobs: DownloadJobDto[]) => void = () => undefined;
+    vi.mocked(listDownloads).mockImplementationOnce(
+      () => new Promise<DownloadJobDto[]>((resolve) => (resolveB2 = resolve)),
+    );
+    const loadingB2 = useDownloadsStore.getState().load();
+    useDownloadsStore.getState().resetForLibrary();
+    resolveB2([job(30, 'queued')]);
+    await loadingB2;
+    expect(useDownloadsStore.getState()).toMatchObject({ jobs: [], loaded: false });
+  });
+
+  it('同一ライブラリ内では明示的な load() が挟まっても予約済みの遅延読み直しは失われない', async () => {
+    useDownloadsStore.setState({ jobs: [job(1, 'running')], loaded: true });
+    // 状態変化イベントで 250ms 後の reloadTimer を予約
+    useDownloadsStore.getState().apply(event(1, { state: 'done' }));
+    // タイマー発火前に明示的な load() が完了
+    vi.mocked(listDownloads).mockResolvedValueOnce([job(1, 'done')]);
+    await useDownloadsStore.getState().load();
+    expect(listDownloads).toHaveBeenCalledTimes(1);
+
+    // タイマー発火時にも同一ライブラリなので予定通り読み直す
+    vi.mocked(listDownloads).mockResolvedValueOnce([job(1, 'done'), job(2, 'queued')]);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(listDownloads).toHaveBeenCalledTimes(2);
+    expect(useDownloadsStore.getState().jobs.map((j) => j.id)).toEqual([1, 2]);
   });
 });

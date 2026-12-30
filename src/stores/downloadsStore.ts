@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import { type DownloadJobDto, listDownloads } from '../ipc/downloads';
 import type { JobProgress } from '../ipc/jobs';
+import { onLibraryReset } from './libraryReset';
 
 /** 一覧のタブ（Downloads.dc.html）。 */
 export type DownloadTab = 'all' | 'active' | 'done' | 'failed';
@@ -92,17 +93,26 @@ interface DownloadsState {
   load: () => Promise<void>;
   /** 進捗イベントを反映する（知らないジョブ・状態の変わり目は読み直す）。 */
   apply: (event: JobProgress) => void;
+  /** ライブラリを切り替えたときに、前のライブラリの一覧・読み直し予定・進行中の読み込み結果を捨てる。 */
+  resetForLibrary: () => void;
 }
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+/** ライブラリ切り替え・読み込みの世代（前のライブラリの遅延読み直し・応答を捨てる）。 */
+let libraryEpoch = 0;
+let loadEpoch = 0;
 
 /** 少し待ってから読み直す（続けて来たイベントは 1 回にまとめる）。 */
 function scheduleReload(): void {
   if (reloadTimer !== null) {
     return;
   }
+  const epoch = libraryEpoch;
   reloadTimer = setTimeout(() => {
     reloadTimer = null;
+    if (epoch !== libraryEpoch) {
+      return;
+    }
     void useDownloadsStore.getState().load();
   }, 250);
 }
@@ -111,9 +121,17 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
   jobs: [],
   loaded: false,
   load: async () => {
+    const epoch = ++loadEpoch;
     try {
-      set({ jobs: await listDownloads(), loaded: true });
+      const jobs = await listDownloads();
+      if (epoch !== loadEpoch) {
+        return;
+      }
+      set({ jobs, loaded: true });
     } catch (error) {
+      if (epoch !== loadEpoch) {
+        return;
+      }
       console.warn('ダウンロードの一覧を読めませんでした', error);
     }
   },
@@ -137,7 +155,21 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
       scheduleReload();
     }
   },
+  resetForLibrary: () => {
+    libraryEpoch += 1;
+    loadEpoch += 1;
+    if (reloadTimer !== null) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
+    set({ jobs: [], loaded: false });
+  },
 }));
+
+// ライブラリ切り替え・切り替え失敗で前のライブラリが閉じた直後に、ダウンロード状態と予約タイマーも即座に破棄する
+onLibraryReset(() => {
+  useDownloadsStore.getState().resetForLibrary();
+});
 
 /** サイドバーに出す数（取得中と待機中）。 */
 export function selectActiveCount(state: DownloadsState): number {

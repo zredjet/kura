@@ -122,11 +122,14 @@ export const useBatchJobsStore = create<BatchJobsState>((set, get) => ({
   },
   dismiss: (id) => set((s) => ({ dismissed: { ...s.dismissed, [id]: true } })),
   load: async () => {
+    const mine = epoch;
     try {
       const jobs = await listJobs({ kinds: ['batch'], states: ['queued', 'running', 'paused'] });
+      if (mine !== epoch) return;
       const apply = get().apply;
       for (const job of jobs) apply(progressFromJob(job));
     } catch (error) {
+      if (mine !== epoch) return;
       console.warn('一括のジョブを読めませんでした', error);
     }
   },

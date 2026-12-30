@@ -53,7 +53,8 @@ paths:
 - `items` の `hash`・`ext`・`size_bytes` は台帳 `blobs` の写し（0007 のトリガ `items_blob_bi`・`items_blob_bu` が載せ、食い違えば
   `items_blob_mismatch` で断る）。台帳の行を消すのは `library::ledger::release` だけ（どの表からも参照されない行だけを消す）。
   「参照」は `ledger::REFERRERS`（`items.hash`・`item_versions.file_blob_id`・`edit_anchors.blob_id`［M12］・
-  `item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・`edit_job_blobs.blob_id`［M20 段 7、0018］の 6 系統）で、`blobs` を ON DELETE
+  `item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・`edit_job_blobs.blob_id`［M20 段 7、0018］・
+  `edit_ml_assets.blob_id`［M26 段 2、0019］の 7 系統）で、`blobs` を ON DELETE
   CASCADE でなく参照する列を足したらここにも足す（`release_sees_every_table_that_references_the_ledger` が見張る）。items のトリガを
   通らないファイル（版の出力・アンカー）は `ledger::register` で載せる。台帳にまだない中身を `files/` に置く・台帳から外した
   中身を消すときは `Library::ingest_exclusive` を持つ。予告（`ledger::announce`）をコミットしてから置く・消す：台帳にない

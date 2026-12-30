@@ -98,8 +98,6 @@ function LibraryScreen() {
   useImportShortcut();
   useDownloadsShortcut();
   useEffect(() => {
-    void useJobsStore.getState().load();
-    void useDownloadsStore.getState().load();
     void loadPlayerPrefs();
   }, []);
   const playlist = useViewStore((s) => s.playlist);
@@ -110,14 +108,21 @@ function LibraryScreen() {
   // ライブラリを替えたら再生をやめ、画像エディタを閉じる（Rust もライブラリを閉じる前にエディタを閉じる）
   const libraryPath = useLibraryStore((s) => s.info?.path);
   useEffect(() => closePlayer, [libraryPath]);
-  // 終わっていない保存を読む（一時停止した保存はアプリを開き直しても残っている。カプセルから再開・中止できる）
+  // ライブラリを開いた・替えたら前のライブラリのジョブ・保存・ダウンロードを捨てて読み直す
+  // （一時停止した保存や終わっていない取り込み・書き出し・ダウンロードはアプリを開き直しても残っている）
   useEffect(() => {
-    void useJobsStore.getState().reloadSaves();
+    useJobsStore.getState().resetForLibrary();
+    useDownloadsStore.getState().resetForLibrary();
+    if (libraryPath) {
+      void useJobsStore.getState().load();
+      void useJobsStore.getState().reloadSaves();
+      void useDownloadsStore.getState().load();
+    }
   }, [libraryPath]);
   // 終わっていない一括を読む（一時停止した一括もアプリを開き直して残る）
   useEffect(() => {
     useBatchJobsStore.getState().clear();
-    void useBatchJobsStore.getState().load();
+    if (libraryPath) void useBatchJobsStore.getState().load();
     // 前のライブラリのレシピ・一括のシートは閉じる
     closeApply();
     closeMerge();

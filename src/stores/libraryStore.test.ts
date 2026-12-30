@@ -8,6 +8,8 @@ import {
   restoreLibrary,
 } from '../ipc/library';
 import { IpcError } from '../ipc/result';
+import { useDownloadsStore } from './downloadsStore';
+import { useJobsStore } from './jobsStore';
 import { useLibraryStore } from './libraryStore';
 import { useSettingsStore } from './settingsStore';
 import { receiveUpgrade, useUpgradeStore } from './upgradeStore';
@@ -122,6 +124,29 @@ describe('ライブラリを開く', () => {
     vi.mocked(openLibrary).mockResolvedValueOnce(info);
     await useLibraryStore.getState().open(info.path);
     expect(useLibraryStore.getState()).toMatchObject({ status: 'open', restoreError: null });
+  });
+
+  it('別ライブラリを開いたら jobsStore・downloadsStore の状態もリセットする', async () => {
+    useLibraryStore.setState({ status: 'open', info });
+    useJobsStore.setState({
+      imports: {
+        1: {
+          id: 1,
+          kind: 'import',
+          state: 'running',
+          progress: 0.4,
+          message: null,
+          resultJson: null,
+        },
+      },
+      dismissed: { 1: true },
+    });
+    useDownloadsStore.setState({ jobs: [], loaded: true });
+    vi.mocked(openLibrary).mockResolvedValueOnce({ ...info, path: '/other.kuralib' });
+    await useLibraryStore.getState().open('/other.kuralib');
+    expect(useJobsStore.getState().imports).toEqual({});
+    expect(useJobsStore.getState().dismissed).toEqual({});
+    expect(useDownloadsStore.getState()).toMatchObject({ jobs: [], loaded: false });
   });
 
   /** 開く IPC の中で「新しい版にし始めた」が届き、表示が出たことにする。 */

@@ -15,6 +15,7 @@ import {
 } from '../ipc/library';
 import { isIpcError } from '../ipc/result';
 import { clearItems } from './itemCache';
+import { notifyLibraryReset } from './libraryReset';
 import { notify } from './noticeStore';
 import { useSettingsStore } from './settingsStore';
 import { useSidebarStore } from './sidebarStore';
@@ -210,11 +211,12 @@ function appErrorOf(error: unknown): AppError {
   return { code: 'Internal', message: error instanceof Error ? error.message : String(error) };
 }
 
-/** ライブラリを切り替えたときに、前のライブラリの表示・フォントキャッシュを捨てる。 */
+/** ライブラリを切り替えたときに、前のライブラリの表示・フォントキャッシュ・ジョブ状態を捨てる。 */
 function resetForLibrary(): void {
   clearItems();
   resetFontCatalog();
   useToolStore.getState().setTextFont(null, 0);
   useSidebarStore.getState().clear();
+  notifyLibraryReset();
   useViewStore.getState().setView({ kind: 'all' });
 }
