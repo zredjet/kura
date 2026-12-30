@@ -10,7 +10,8 @@
 //! - `phash64`：`32×32` に縮小した輝度に決定的な 2D DCT-II（`crate::math::cos` で固定生成した係数表）を
 //!   適用し、左上 `8×8` のうち DC `(0, 0)` を除く 63 個の AC 係数について、昇順中央値（添字 31）より
 //!   厳密に大きい（`>`）係数をビット `0..63` に立てる（ビット 63 は常に 0。単色画像は `0u64`）。
-//! - `alpha_hash64`：`8×8` にボックス縮小したアルファ格子の 2D 占有ビットマップ（各セル平均が `>= 128` なら 1）。
+//! - `alpha_hash64`：`8×8` にボックス縮小したアルファ格子の 2D 占有ビットマップ（`alpha_var >= LOW_VAR_THRESHOLD` 時は
+//!   除算・丸めゼロの厳密整数比較 `acc > sum_a` で半透明・細線アイコンも分離、一様時は `acc >= 128 * w * h` で全透明/全不透明を区別）。
 //!   上下・左右半白や全面透過／不透明、RGB が単色 `#FFFFFF` の透過 UI アイコンでもシルエットを確実に区別する。
 //! - `luma_var`：`32×32` に縮小した `[0.0, 1.0]` 正規化輝度の分散（`f32`、単色は `0.0`）。
 //! - `flags`：`FLAG_LOW_VAR`（`luma_var < LOW_VAR_THRESHOLD && alpha_var < LOW_VAR_THRESHOLD`）・
@@ -173,6 +174,7 @@ pub fn compute_perceptual_hash(
     let mut sum_g = 0u128;
     let mut sum_b = 0u128;
     let mut has_alpha = false;
+    let mut sum_a = 0u128;
 
     let mut band_buf = vec![
         0u8;
@@ -217,6 +219,7 @@ pub fn compute_perceptual_hash(
                 sum_r += u128::from(r);
                 sum_g += u128::from(g);
                 sum_b += u128::from(b);
+                sum_a += u128::from(a);
                 // Rec.709 整数輝度（0..=2550000 のまま保ち、除算は最後に 1 回だけ行って精度を保つ）
                 let y_scaled =
                     2126u64 * u64::from(r) + 7152u64 * u64::from(g) + 722u64 * u64::from(b);
@@ -312,17 +315,8 @@ pub fn compute_perceptual_hash(
         }
     }
 
-    // 8×8 アルファ 2D 占有ビットマップ（各セル重み総和は厳密に w * h のため >= 128 * w * h で完全決定）
-    let area_p = (w as u128) * (h as u128);
-    let alpha_occ_threshold = 128u128 * area_p;
-    let mut alpha_hash64 = 0u64;
-    for (bit, &acc) in a_occ_acc.iter().enumerate() {
-        if acc >= alpha_occ_threshold {
-            alpha_hash64 |= 1u64 << (bit as u32);
-        }
-    }
-
     // 32×32 の輝度・アルファを [0.0, 1.0] の f64 へ正規化（1 回の除算）
+    let area_p = (w as u128) * (h as u128);
     let denom_p = (area_p * 2_550_000u128) as f64;
     let denom_a = (area_p * 255u128) as f64;
     let mut grid = [0.0f64; PHASH_SIZE * PHASH_SIZE];
@@ -361,6 +355,26 @@ pub fn compute_perceptual_hash(
         }
         (var_sum / ((PHASH_SIZE * PHASH_SIZE) as f64)) as f32
     };
+
+    // 8×8 アルファ 2D 占有ビットマップ（各セル重み総和は厳密に w * h）。
+    // 分散がある透過図形は厳密整数比較 `acc > sum_a`（セル平均 > 画像平均、除算・丸めゼロ）で
+    // 半透明（alpha < 128）や細線（2px）アイコンも分離し、一様なアルファは `acc >= 128 * w * h` で
+    // 全透明（0）と全不透明（u64::MAX）を区別する。
+    let mut alpha_hash64 = 0u64;
+    if alpha_var >= LOW_VAR_THRESHOLD {
+        for (bit, &acc) in a_occ_acc.iter().enumerate() {
+            if acc > sum_a {
+                alpha_hash64 |= 1u64 << (bit as u32);
+            }
+        }
+    } else {
+        let alpha_occ_threshold = 128u128 * area_p;
+        for (bit, &acc) in a_occ_acc.iter().enumerate() {
+            if acc >= alpha_occ_threshold {
+                alpha_hash64 |= 1u64 << (bit as u32);
+            }
+        }
+    }
 
     // 直流成分（mean）を先に引くことで桁落ち誤差を抑える。
     // 整数累積値で全セル一致する場合は厳密に 0.0 とし、単色画像で常に phash64 == 0 を保証する。
@@ -582,6 +596,34 @@ mod tests {
         let hr = compute_perceptual_hash(&right_half, 64, 64, false).unwrap();
         assert_eq!(hamming(hl.alpha_hash64, hr.alpha_hash64), 64);
         assert_eq!(hamming(hl.alpha_hash64, hf.alpha_hash64), 32);
+
+        // 半透明（alpha < 128）でもセル平均 > 画像平均の厳密整数比較により 64 ビット差で分離
+        let semi_top = make_rgba8(64, 64, |_, y| [255, 255, 255, if y < 32 { 100 } else { 0 }]);
+        let semi_bot = make_rgba8(64, 64, |_, y| {
+            [255, 255, 255, if y >= 32 { 100 } else { 0 }]
+        });
+        let hst = compute_perceptual_hash(&semi_top, 64, 64, false).unwrap();
+        let hsb = compute_perceptual_hash(&semi_bot, 64, 64, false).unwrap();
+        assert_eq!(hst.flags & FLAG_LOW_VAR, 0);
+        assert_eq!(hsb.flags & FLAG_LOW_VAR, 0);
+        assert_eq!(hamming(hst.alpha_hash64, hsb.alpha_hash64), 64);
+
+        // 2px 細線白アイコン（y=16..18 vs y=48..50）も 0 衝突せず >= 16 ビット差で分離
+        let line_top = make_rgba8(64, 64, |_, y| {
+            [255, 255, 255, if (16..18).contains(&y) { 255 } else { 0 }]
+        });
+        let line_bot = make_rgba8(64, 64, |_, y| {
+            [255, 255, 255, if (48..50).contains(&y) { 255 } else { 0 }]
+        });
+        let hlt = compute_perceptual_hash(&line_top, 64, 64, false).unwrap();
+        let hlb = compute_perceptual_hash(&line_bot, 64, 64, false).unwrap();
+        assert_eq!(hlt.flags & FLAG_LOW_VAR, 0);
+        assert_eq!(hlb.flags & FLAG_LOW_VAR, 0);
+        assert!(
+            hamming(hlt.alpha_hash64, hlb.alpha_hash64) >= 16,
+            "thin line alpha_hash distance was {}",
+            hamming(hlt.alpha_hash64, hlb.alpha_hash64)
+        );
     }
 
     #[test]

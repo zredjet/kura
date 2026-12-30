@@ -370,6 +370,7 @@ impl MihIndex {
             }
         }
 
+        let mut rejected_root_pairs = HashSet::<(usize, usize)>::new();
         for i in 0..n {
             if exact_skip[i] {
                 continue;
@@ -396,14 +397,19 @@ impl MihIndex {
                         if ra == rb {
                             continue;
                         }
-                        // 推移的却下ペア検査：統合で両成分間に却下ペアが生じるなら合体をスキップ
+                        // 推移的却下ペア検査：統合で両成分間に却下ペアが生じるなら合体をスキップ（拒否済みルート対をメモ化）
                         if !comp_dismissed[ra].is_empty() && !comp_dismissed[rb].is_empty() {
+                            let rpair = (ra.min(rb), ra.max(rb));
+                            if rejected_root_pairs.contains(&rpair) {
+                                continue;
+                            }
                             let conflicts = comp_dismissed[ra].iter().any(|&xa| {
                                 comp_dismissed[rb]
                                     .iter()
                                     .any(|&xb| dismissed.contains(&pair_key(xa, xb)))
                             });
                             if conflicts {
+                                rejected_root_pairs.insert(rpair);
                                 continue;
                             }
                         }
@@ -759,6 +765,33 @@ mod tests {
             flags: FLAG_LOW_VAR,
         };
         let index = MihIndex::build([(1, red), (2, blue)], true);
+        assert!(index.clusters(6, &HashSet::new(), 50).is_empty());
+    }
+
+    #[test]
+    fn thin_line_white_icons_do_not_merge_in_mih() {
+        use kura_engine::analysis::image::perceptual::compute_perceptual_hash;
+        use kura_engine::value::{PixelFormat, Raster};
+
+        let make = |y0: u32, y1: u32| {
+            let mut buf = vec![0u8; 64 * 64 * 4];
+            for y in y0..y1 {
+                for x in 0..64 {
+                    let i = ((y * 64 + x) * 4) as usize;
+                    buf[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+            let r = Raster::from_rows(64, 64, PixelFormat::Rgba8, None, &buf).unwrap();
+            let ph = compute_perceptual_hash(&r, 64, 64, false).unwrap();
+            Entry {
+                dhash64: ph.dhash64,
+                phash64: ph.phash64,
+                alpha_hash64: ph.alpha_hash64,
+                luma_var: ph.luma_var,
+                flags: ph.flags,
+            }
+        };
+        let index = MihIndex::build([(1, make(16, 18)), (2, make(48, 50))], false);
         assert!(index.clusters(6, &HashSet::new(), 50).is_empty());
     }
 }

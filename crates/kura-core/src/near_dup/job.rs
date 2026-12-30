@@ -153,25 +153,17 @@ fn compute_for_thumb(
         .shape(&mut cursor, fmt, &DecodeOptions::default(), &limits)
         .map_err(|e| CoreError::Unsupported(e.to_string()))?;
     let codec_work = codecs.decode_work_bytes(fmt, &shape);
-    let (w, h, est_bytes) = match shape {
-        Shape::Image { w, h, .. } => {
-            let max_w = u32::try_from(w.max()).unwrap_or(u32::MAX);
-            let max_h = u32::try_from(h.max()).unwrap_or(u32::MAX);
-            let px_est = w.max().saturating_mul(h.max()).saturating_mul(8);
-            (max_w, max_h, px_est.saturating_add(codec_work).max(len))
-        }
-        Shape::Frames { w, h, count, .. } => {
-            let max_w = u32::try_from(w.max()).unwrap_or(u32::MAX);
-            let max_h = u32::try_from(h.max()).unwrap_or(u32::MAX);
-            let px_est = w
-                .max()
-                .saturating_mul(h.max())
-                .saturating_mul(count.max().max(2))
-                .saturating_mul(4);
-            (max_w, max_h, px_est.saturating_add(codec_work).max(len))
-        }
+    let (w, h) = match shape {
+        Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (
+            u32::try_from(w.max()).unwrap_or(u32::MAX),
+            u32::try_from(h.max()).unwrap_or(u32::MAX),
+        ),
         Shape::Audio { .. } | Shape::Font { .. } => return Ok(None),
     };
+    let est_bytes = shape
+        .value_bytes()
+        .saturating_add(codec_work)
+        .saturating_add(bytes.len() as u64);
     if w == 0 || h == 0 || w > MAX_THUMB_SIDE || h > MAX_THUMB_SIDE {
         return Err(CoreError::TooLarge(format!(
             "サムネイル寸法が範囲外です（{w}×{h}）"
@@ -245,27 +237,50 @@ pub(crate) const CANDIDATE_QUERY: &str = "SELECT i.blob_id, b.hash, i.width, i.h
       ORDER BY i.blob_id ASC
       LIMIT ?2";
 
+pub(crate) const SINGLE_BLOB_CANDIDATE_QUERY: &str =
+    "SELECT i.blob_id, b.hash, MAX(i.width), MAX(i.height), MAX(i.thumb_rev),
+            COALESCE(MAX(mf.frame_count), 1), MAX(bp.algo_ver), MAX(bp.thumb_gen)
+       FROM items i INDEXED BY idx_items_blob
+       JOIN blobs b ON b.id = i.blob_id
+       LEFT JOIN media_facts mf ON mf.blob_id = i.blob_id
+       LEFT JOIN blob_phashes bp ON bp.blob_id = i.blob_id
+      WHERE i.blob_id = ?1
+        AND i.trashed_at IS NULL
+        AND i.kind = 'image'
+        AND i.thumb_state IN ('ready', 'stale')";
+
+#[cfg(test)]
+pub(crate) fn load_candidates_count(
+    conn: &Connection,
+    after_blob_id: i64,
+    limit: usize,
+) -> Result<usize> {
+    Ok(load_candidates(conn, after_blob_id, limit)?.len())
+}
+
+fn row_to_candidate(r: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
+    let hash_vec: Vec<u8> = r.get(1)?;
+    let hash: [u8; 32] = hash_vec.try_into().map_err(|_| {
+        rusqlite::Error::InvalidColumnType(1, "hash".into(), rusqlite::types::Type::Blob)
+    })?;
+    let w: Option<i64> = r.get(2)?;
+    let h: Option<i64> = r.get(3)?;
+    let algo_ver: Option<i64> = r.get(6)?;
+    Ok(Candidate {
+        blob_id: r.get(0)?,
+        hash,
+        source_w: u32::try_from(w.unwrap_or(0).max(0)).unwrap_or(0),
+        source_h: u32::try_from(h.unwrap_or(0).max(0)).unwrap_or(0),
+        thumb_rev: r.get(4)?,
+        animated: r.get::<_, i64>(5)? > 1,
+        existing_algo_ver: algo_ver.and_then(|v| u32::try_from(v).ok()),
+        existing_thumb_gen: r.get(7)?,
+    })
+}
+
 fn load_candidates(conn: &Connection, after_blob_id: i64, limit: usize) -> Result<Vec<Candidate>> {
     let mut stmt = conn.prepare_cached(CANDIDATE_QUERY)?;
-    let rows = stmt.query_map(params![after_blob_id, limit as i64], |r| {
-        let hash_vec: Vec<u8> = r.get(1)?;
-        let hash: [u8; 32] = hash_vec.try_into().map_err(|_| {
-            rusqlite::Error::InvalidColumnType(1, "hash".into(), rusqlite::types::Type::Blob)
-        })?;
-        let w: Option<i64> = r.get(2)?;
-        let h: Option<i64> = r.get(3)?;
-        let algo_ver: Option<i64> = r.get(6)?;
-        Ok(Candidate {
-            blob_id: r.get(0)?,
-            hash,
-            source_w: u32::try_from(w.unwrap_or(0).max(0)).unwrap_or(0),
-            source_h: u32::try_from(h.unwrap_or(0).max(0)).unwrap_or(0),
-            thumb_rev: r.get(4)?,
-            animated: r.get::<_, i64>(5)? > 1,
-            existing_algo_ver: algo_ver.and_then(|v| u32::try_from(v).ok()),
-            existing_thumb_gen: r.get(7)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![after_blob_id, limit as i64], row_to_candidate)?;
     let raw: Vec<Candidate> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
     let hit_limit = raw.len() == limit;
     let mut grouped: Vec<Candidate> = Vec::with_capacity(raw.len());
@@ -281,8 +296,13 @@ fn load_candidates(conn: &Connection, after_blob_id: i64, limit: usize) -> Resul
         }
         grouped.push(row);
     }
-    // ページ境界で同一 blob_id が分断されないよう、満杯時は末尾グループを次バッチへ回す（2 件以上ある場合）
-    if hit_limit && grouped.len() > 1 {
+    // 同一 blob_id がページ上限いっぱいに続いた場合は単一集約クエリで全件を畳み込む（切捨てループ防止）
+    if hit_limit && grouped.len() == 1 {
+        let blob_id = grouped[0].blob_id;
+        let mut agg = conn.prepare_cached(SINGLE_BLOB_CANDIDATE_QUERY)?;
+        grouped[0] = agg.query_row([blob_id], row_to_candidate)?;
+    } else if hit_limit && grouped.len() > 1 {
+        // ページ境界で同一 blob_id が分断されないよう、満杯時は末尾グループを次バッチへ回す
         grouped.pop();
     }
     Ok(grouped)

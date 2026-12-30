@@ -586,14 +586,24 @@ fn build_groups_result(
     }
 
     let mut groups = Vec::with_capacity(clusters.len());
+    let mut dropped_groups = 0u32;
     for cluster in clusters {
+        let orig_len = cluster.blob_ids.len();
+        // 2 回の短い read のあいだに消えた／ゴミ箱へ移った blob_id を除外して整合を保つ
+        let live_blob_ids: Vec<i64> = cluster
+            .blob_ids
+            .into_iter()
+            .filter(|bid| by_blob.contains_key(bid))
+            .collect();
+        let vanished = orig_len.saturating_sub(live_blob_ids.len());
         let mut items = Vec::new();
-        for &bid in &cluster.blob_ids {
+        for &bid in &live_blob_ids {
             if let Some(list) = by_blob.get(&bid) {
                 items.extend(list.iter().cloned());
             }
         }
         if items.len() < 2 {
+            dropped_groups = dropped_groups.saturating_add(1);
             continue;
         }
         let suggested_best = pick_suggested_best(&items);
@@ -602,26 +612,26 @@ fn build_groups_result(
                 .cmp(&(a.item_id == suggested_best))
                 .then(a.item_id.cmp(&b.item_id))
         });
-        let exact_duplicate = cluster.blob_ids.len() == 1;
+        let exact_duplicate = live_blob_ids.len() == 1;
         let group_key = if exact_duplicate {
-            format!("blob:{}", cluster.blob_ids[0])
+            format!("blob:{}", live_blob_ids[0])
         } else {
             format!(
                 "phash:{}",
-                cluster
-                    .blob_ids
+                live_blob_ids
                     .iter()
                     .map(i64::to_string)
                     .collect::<Vec<_>>()
                     .join(",")
             )
         };
+        let total_blob_count = cluster.total_blob_count.saturating_sub(vanished);
         let conflict = has_credit_conflict(&items);
         groups.push(NearDupGroup {
             group_key,
             items,
-            blob_ids: cluster.blob_ids,
-            total_blob_count: u32::try_from(cluster.total_blob_count).unwrap_or(u32::MAX),
+            blob_ids: live_blob_ids,
+            total_blob_count: u32::try_from(total_blob_count).unwrap_or(u32::MAX),
             truncated_blobs: cluster.truncated_blobs,
             distance: cluster.max_distance,
             exact_duplicate,
@@ -633,7 +643,7 @@ fn build_groups_result(
     Ok(NearDupGroupsResult {
         threshold,
         include_low_var,
-        total_groups,
+        total_groups: total_groups.saturating_sub(dropped_groups),
         truncated,
         groups,
     })
@@ -936,7 +946,12 @@ pub fn keep_best_trash_rest(
         ));
     }
 
+    let keep_has_source_url = source_urls
+        .get(&keep_item_id)
+        .and_then(|u| u.as_deref())
+        .is_some_and(|s| !s.trim().is_empty());
     let mut credit_changed = false;
+    let mut clear_keep_source_url = false;
     if distinct_non_empty.len() >= 2 {
         let Some(src) = credit_source_item_id else {
             return Err(CoreError::Conflict(
@@ -947,8 +962,13 @@ pub fn keep_best_trash_rest(
         if src != keep_item_id {
             let chosen = effective_by_item.get(&src).cloned().unwrap_or_default();
             let current = read_item_credit(conn, keep_item_id)?;
+            let needs_clear = chosen.url.is_none() && keep_has_source_url;
             if chosen != current {
                 write_item_credit(conn, keep_item_id, &chosen, now)?;
+                credit_changed = true;
+            }
+            if needs_clear {
+                clear_keep_source_url = true;
                 credit_changed = true;
             }
         }
@@ -965,12 +985,20 @@ pub fn keep_best_trash_rest(
                 .get(&keep_item_id)
                 .cloned()
                 .unwrap_or_default();
-            // keep 自体が既に同じ実効クレジットを持っているなら上書き不要（ドナー転送時のみ明示 URL 書き込み）
+            let needs_clear = chosen.url.is_none() && keep_has_source_url;
+            // keep 自体が既に同じ実効クレジットを持っているなら上書き不要（ドナー転送時のみ明示 URL 書き込み／誤融合クリア）
             if chosen != current_eff || (current.is_empty() && !chosen.is_empty()) {
                 write_item_credit(conn, keep_item_id, &chosen, now)?;
                 credit_changed = true;
+                if needs_clear {
+                    clear_keep_source_url = true;
+                }
             }
         }
+    }
+    if clear_keep_source_url {
+        conn.prepare_cached("UPDATE items SET source_url = NULL, updated_at = ?2 WHERE id = ?1")?
+            .execute(params![keep_item_id, now])?;
     }
 
     // 3. タグ・フォルダの非破壊マージ（INSERT OR IGNORE）
@@ -1255,6 +1283,83 @@ mod tests {
         let err_empty =
             keep_best_trash_rest(&conn, a, &[b, c], &expected, Some(c), 10).unwrap_err();
         assert!(matches!(err_empty, CoreError::Conflict(_)));
+
+        // ドナー実効 URL が None のクレジットを転写するとき、keep_item_id の source_url が誤融合しない
+        let (k, bk, _) = insert_blob_and_item(&conn, 44, "png", 512, 512, 1000, 1);
+        let (d, bd, _) = insert_blob_and_item(&conn, 45, "png", 512, 512, 1000, 1);
+        conn.execute(
+            "UPDATE items SET source_url = 'https://keep-only.example' WHERE id = ?1",
+            [k],
+        )
+        .unwrap();
+        set_credit(
+            &conn,
+            &[d],
+            &CreditPatch {
+                license: Some(Some(by)),
+                author: Some(Some("DonorNoUrl".into())),
+                ..CreditPatch::default()
+            },
+            1,
+        )
+        .unwrap();
+        keep_best_trash_rest(&conn, k, &[d], &[(k, bk), (d, bd)], Some(d), 20).unwrap();
+        let eff_url: Option<String> = conn
+            .query_row(
+                "SELECT coalesce(ic.url, i.source_url)
+                   FROM items i
+                   LEFT JOIN item_credits ic ON ic.item_id = i.id
+                  WHERE i.id = ?1",
+                [k],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            eff_url, None,
+            "keep.source_url が誤ってドナーのクレジットへ融合しない"
+        );
+    }
+
+    #[test]
+    fn build_groups_result_filters_vanished_blobs_between_reads() {
+        let conn = test_conn();
+        let (a1, b1, _) = insert_blob_and_item(&conn, 61, "png", 512, 512, 1000, 1);
+        let (a2, b2, _) = insert_blob_and_item(&conn, 62, "png", 512, 512, 1000, 1);
+        let vanished_blob = 999_999i64;
+
+        let clusters = vec![
+            BlobCluster {
+                blob_ids: vec![b1, b2, vanished_blob],
+                max_distance: 2,
+                total_blob_count: 3,
+                truncated_blobs: false,
+            },
+            BlobCluster {
+                blob_ids: vec![b1, vanished_blob],
+                max_distance: 1,
+                total_blob_count: 2,
+                truncated_blobs: false,
+            },
+        ];
+        let res = build_groups_result(
+            &conn,
+            clusters,
+            &[b1, b2, vanished_blob],
+            6,
+            false,
+            2,
+            false,
+        )
+        .unwrap();
+        assert_eq!(res.groups.len(), 1);
+        assert_eq!(res.total_groups, 1);
+        let g = &res.groups[0];
+        assert_eq!(g.blob_ids, vec![b1, b2]);
+        assert_eq!(g.total_blob_count, 2);
+        assert!(!g.exact_duplicate);
+        assert_eq!(g.group_key, format!("phash:{b1},{b2}"));
+        let item_ids: HashSet<i64> = g.items.iter().map(|i| i.item_id).collect();
+        assert_eq!(item_ids, HashSet::from([a1, a2]));
     }
 
     #[test]
@@ -1360,6 +1465,24 @@ mod tests {
         // find_groups_db も 2 回の短い read で正常に動く
         let res = find_groups_db(lib.db(), 6, false, 100).unwrap();
         assert!(res.groups.is_empty());
+
+        // SINGLE_BLOB_CANDIDATE_QUERY（limit 満杯単一 blob 集約経路）も idx_items_blob で動く
+        lib.db()
+            .read(|conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    job::SINGLE_BLOB_CANDIDATE_QUERY
+                ))?;
+                let plan = stmt
+                    .query_map(params![blob_id], |r| r.get::<_, String>(3))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+                    .join(" / ");
+                assert!(plan.contains("idx_items_blob"), "{plan}");
+                let n = job::load_candidates_count(conn, 0, 1)?;
+                assert_eq!(n, 1);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

@@ -341,7 +341,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
       return;
     }
     if (event.state === 'running') {
-      const wasRunning = s.status?.jobRunning === true;
+      const wasRunning = s.status?.jobRunning === true || s.jobProgress !== null;
       set({
         jobProgress: { progress: event.progress, message: event.message },
         status: s.status ? { ...s.status, jobRunning: true } : s.status,
