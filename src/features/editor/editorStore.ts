@@ -181,6 +181,8 @@ export interface EditorFailure {
   message: string;
 }
 
+import type { PreAnalysisStep } from '../../ipc/recipes';
+
 /** レシピの見本のモード（M14 段 7。見本の元にレシピを継ぎ足して開いた。アイテムには保存しない）。 */
 export interface EditorRecipe {
   id: number;
@@ -190,6 +192,8 @@ export interface EditorRecipe {
   bindings: EditRecipeBinding[];
   /** レシピが出力の形式を決めている。 */
   withFormat: boolean;
+  /** レシピの事前解析ステップ（無音自動トリムなど。M32a）。 */
+  preSteps: PreAnalysisStep[];
   /** レシピに保存した頭の rev（開いたとき・レシピを保存したとき）。違えば保存していない変更がある。 */
   savedHead: number | null;
   /** 開いたとき・レシピを保存したときの文書の出力の形式（「元と同じ」は null。見本で形式を変えたかを見る）。 */
@@ -810,6 +814,7 @@ export async function openEditorAs<Tag>(
             description: opened.recipe.description,
             bindings: opened.recipe.bindings,
             withFormat: opened.recipe.withFormat,
+            preSteps: opened.recipe.preSteps,
             savedHead: opened.result.status.head,
             savedFormat: outputFormatOf(opened.result.doc.outputs),
           }

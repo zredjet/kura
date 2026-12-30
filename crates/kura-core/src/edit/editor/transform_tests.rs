@@ -1858,6 +1858,7 @@ fn e84_5_recipe_from_doc_all_four_transforms_and_selection_transform_e4_one_byte
             keep: &keep,
             with_format: false,
             bindings: Vec::new(),
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2333,6 +2334,7 @@ fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
                 keep: &keep,
                 with_format: false,
                 bindings: Vec::new(),
+                pre_steps: Vec::new(),
             },
         )
         .unwrap();

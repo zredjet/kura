@@ -8,9 +8,13 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use kura_engine::doc::{FormatChoice, Graph, NodeId};
+use kura_engine::doc::{
+    DecodeOptions, FormatChoice, Graph, InputId, InputRole, InputSlot, Node, NodeId, OutputId,
+    OutputSpec, PortRef,
+};
 use kura_engine::recipe::{
-    Binding, MAX_NAME_BYTES, Recipe, RecipeKind, SettingKey, Source, TimeAnchor,
+    Binding, MAX_NAME_BYTES, MlInputSlot, PreAnalysisStep, Recipe, RecipeKind, SettingKey, Source,
+    TimeAnchor, ml_slot_digest,
 };
 use serde_json::json;
 
@@ -36,7 +40,7 @@ impl StarterMediaKind {
 }
 
 /// 組み込みスターターレシピの一覧表示用メタデータ。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StarterRecipeMeta {
     pub id: &'static str,
     pub name: &'static str,
@@ -44,11 +48,33 @@ pub struct StarterRecipeMeta {
     pub media_kind: StarterMediaKind,
     pub ops_summary: &'static str,
     pub note: Option<&'static str>,
+    pub ml_inputs: Vec<MlInputSlot>,
+    pub pre_steps: Vec<PreAnalysisStep>,
 }
 
 struct StarterSpec {
-    meta: StarterRecipeMeta,
-    build: fn(&StarterRecipeMeta) -> Result<Recipe>,
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    media_kind: StarterMediaKind,
+    ops_summary: &'static str,
+    note: Option<&'static str>,
+    build: fn(&StarterSpec) -> Result<Recipe>,
+}
+
+impl StarterSpec {
+    fn to_meta(&self, recipe: Option<&Recipe>) -> StarterRecipeMeta {
+        StarterRecipeMeta {
+            id: self.id,
+            name: self.name,
+            description: self.description,
+            media_kind: self.media_kind,
+            ops_summary: self.ops_summary,
+            note: self.note,
+            ml_inputs: recipe.map(|r| r.ml_inputs.clone()).unwrap_or_default(),
+            pre_steps: recipe.map(|r| r.pre_steps.clone()).unwrap_or_default(),
+        }
+    }
 }
 
 fn push_op(g: &mut Graph, op: &str, v: u16, params: serde_json::Value) -> Result<()> {
@@ -57,7 +83,7 @@ fn push_op(g: &mut Graph, op: &str, v: u16, params: serde_json::Value) -> Result
     Ok(())
 }
 
-fn make_recipe(meta: &StarterRecipeMeta, graph: Graph, bindings: Vec<Binding>) -> Result<Recipe> {
+fn make_recipe(meta: &StarterSpec, graph: Graph, bindings: Vec<Binding>) -> Result<Recipe> {
     Recipe::new(
         meta.name.into(),
         meta.description.into(),
@@ -68,7 +94,7 @@ fn make_recipe(meta: &StarterRecipeMeta, graph: Graph, bindings: Vec<Binding>) -
     .map_err(|e| from_engine("組み込みスターターレシピを構築できません", e))
 }
 
-fn build_pixel_art_trim_4x(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_pixel_art_trim_4x(meta: &StarterSpec) -> Result<Recipe> {
     let mut g = Graph::new_single();
     push_op(
         &mut g,
@@ -89,7 +115,7 @@ fn build_pixel_art_trim_4x(meta: &StarterRecipeMeta) -> Result<Recipe> {
     make_recipe(meta, g, Vec::new())
 }
 
-fn build_lossless_webp(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_lossless_webp(meta: &StarterSpec) -> Result<Recipe> {
     let mut g = Graph::new_single();
     g.outputs[0].format = FormatChoice::To {
         format: "webp".into(),
@@ -98,7 +124,7 @@ fn build_lossless_webp(meta: &StarterRecipeMeta) -> Result<Recipe> {
     make_recipe(meta, g, Vec::new())
 }
 
-fn build_web_srgb_resize(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_web_srgb_resize(meta: &StarterSpec) -> Result<Recipe> {
     let mut g = Graph::new_single();
     push_op(&mut g, "color.convert", 1, json!({ "target": "srgb" }))?;
     push_op(
@@ -114,7 +140,7 @@ fn build_web_srgb_resize(meta: &StarterRecipeMeta) -> Result<Recipe> {
     make_recipe(meta, g, Vec::new())
 }
 
-fn build_sprite_grid_16(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_sprite_grid_16(meta: &StarterSpec) -> Result<Recipe> {
     // 画素寸法・余白を変えずに `meta.set_grid` のみを適用するため、外縁余白付きシートでも両端のコマが欠落しない。
     // 見本編集時（素材にグリッド未設定時）の既定値として 16×16 の具体的な格子を持たせつつ、
     // 一括適用・素材設定付き見本編集では `SettingKey::Grid` でアイテムのグリッド設定を自動適用する。
@@ -148,7 +174,7 @@ fn build_sprite_grid_16(meta: &StarterRecipeMeta) -> Result<Recipe> {
     )
 }
 
-fn build_photo_auto_adjust(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_photo_auto_adjust(meta: &StarterSpec) -> Result<Recipe> {
     let mut g = Graph::new_single();
     push_op(
         &mut g,
@@ -165,7 +191,7 @@ fn build_photo_auto_adjust(meta: &StarterRecipeMeta) -> Result<Recipe> {
     make_recipe(meta, g, Vec::new())
 }
 
-fn build_audio_lufs14_ogg(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_audio_lufs14_ogg(meta: &StarterSpec) -> Result<Recipe> {
     let mut g = Graph::new_single();
     push_op(
         &mut g,
@@ -192,7 +218,7 @@ fn build_audio_lufs14_ogg(meta: &StarterRecipeMeta) -> Result<Recipe> {
     make_recipe(meta, g, Vec::new())
 }
 
-fn build_sfx_fade_inout(meta: &StarterRecipeMeta) -> Result<Recipe> {
+fn build_sfx_fade_inout(meta: &StarterSpec) -> Result<Recipe> {
     let mut g = Graph::new_single();
     push_op(
         &mut g,
@@ -231,97 +257,229 @@ fn build_sfx_fade_inout(meta: &StarterRecipeMeta) -> Result<Recipe> {
     )
 }
 
+fn build_subject_cutout_trim_png(meta: &StarterSpec) -> Result<Recipe> {
+    let slot_name = "subject_mask";
+    let mask_input_id = InputId(1);
+    let g = Graph {
+        schema: kura_engine::doc::SCHEMA,
+        rules: kura_engine::doc::RULES,
+        inputs: vec![
+            InputSlot {
+                id: InputId(0),
+                role: InputRole::Primary,
+                decode: DecodeOptions::default(),
+            },
+            InputSlot {
+                id: mask_input_id,
+                role: InputRole::Fixed {
+                    hash: ml_slot_digest(slot_name),
+                },
+                decode: DecodeOptions::default(),
+            },
+        ],
+        nodes: vec![
+            Node {
+                id: NodeId(1),
+                op: "mask.refine".into(),
+                v: 1,
+                params: json!({ "morph": 0, "feather": 0.0, "invert": true }),
+                inputs: vec![PortRef::Input { id: mask_input_id }],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            },
+            Node {
+                id: NodeId(2),
+                op: "mask.erase".into(),
+                v: 1,
+                params: json!({ "opacity": 1.0 }),
+                inputs: vec![
+                    PortRef::Input { id: InputId(0) },
+                    PortRef::Node { id: NodeId(1) },
+                ],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            },
+            Node {
+                id: NodeId(3),
+                op: "image.trim_alpha".into(),
+                v: 1,
+                params: json!({ "threshold": 0, "mode": "union" }),
+                inputs: vec![PortRef::Node { id: NodeId(2) }],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            },
+        ],
+        outputs: vec![OutputSpec {
+            id: OutputId(0),
+            from: PortRef::Node { id: NodeId(3) },
+            format: FormatChoice::To {
+                format: "png".into(),
+                options: json!({}),
+            },
+            quantize: None,
+            expand: kura_engine::doc::Expand::One,
+        }],
+        next_id: 4,
+        working_color_space: None,
+    };
+    let ml_inputs = vec![MlInputSlot {
+        slot: slot_name.into(),
+        generator: "vision.foreground/1".into(),
+        params_json: json!({}),
+        decode: DecodeOptions::default(),
+    }];
+    Recipe::new_with_extensions(
+        meta.name.into(),
+        meta.description.into(),
+        RecipeKind::Each,
+        g,
+        Vec::new(),
+        ml_inputs,
+        Vec::new(),
+    )
+    .map_err(|e| from_engine("組み込みスターターレシピを構築できません", e))
+}
+
+fn build_audio_trim_lufs14_ogg(meta: &StarterSpec) -> Result<Recipe> {
+    let mut g = Graph::new_single();
+    push_op(
+        &mut g,
+        "audio.normalize",
+        1,
+        json!({ "target": -14.0, "peakLimit": null }),
+    )?;
+    push_op(
+        &mut g,
+        "audio.limit",
+        1,
+        json!({
+            "ceilingDb": -1.0,
+            "inputGainDb": 0.0,
+            "lookaheadMs": 5.0,
+            "releaseMs": 100.0,
+            "link": 100.0
+        }),
+    )?;
+    g.outputs[0].format = FormatChoice::To {
+        format: "ogg".into(),
+        options: json!({ "quality": 5 }),
+    };
+    Recipe::new_with_extensions(
+        meta.name.into(),
+        meta.description.into(),
+        RecipeKind::Each,
+        g,
+        Vec::new(),
+        Vec::new(),
+        vec![PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    )
+    .map_err(|e| from_engine("組み込みスターターレシピを構築できません", e))
+}
+
 const STARTERS: &[StarterSpec] = &[
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "pixel-art-trim-4x",
-            name: "透明余白トリム＋ドット絵 4 倍拡大",
-            description: "周囲の透明な余白を自動で切り落とし、最近傍補間（Nearest）で縦横 4 倍にくっきり拡大します。",
-            media_kind: StarterMediaKind::Image,
-            ops_summary: "余白トリム → リサイズ 4×（最近傍）",
-            note: Some(
-                "静止画およびアニメーション（全コマ共通の余白統合）に対応。インデックスカラー（Indexed8）はパレットを保持します。",
-            ),
-        },
+        id: "pixel-art-trim-4x",
+        name: "透明余白トリム＋ドット絵 4 倍拡大",
+        description: "周囲の透明な余白を自動で切り落とし、最近傍補間（Nearest）で縦横 4 倍にくっきり拡大します。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "余白トリム → リサイズ 4×（最近傍）",
+        note: Some(
+            "静止画およびアニメーション（全コマ共通の余白統合）に対応。インデックスカラー（Indexed8）はパレットを保持します。",
+        ),
         build: build_pixel_art_trim_4x,
     },
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "lossless-webp",
-            name: "可逆 WebP 変換",
-            description: "画素を劣化させずに可逆 WebP（VP8L）形式で書き出します。容量を抑えつつ PNG 品質を保ちたいときに使います。",
-            media_kind: StarterMediaKind::Image,
-            ops_summary: "出力形式：WebP（可逆 VP8L）",
-            note: Some(
-                "静止画・8bit（RGBA8 / RGB8 / Gray8 / GrayA8 / Indexed8）・16,384 px 以下が対象です。Indexed8 は画素可逆のまま RGBA8 へ展開されます（パレット情報は保持されません）。16bit 画像・アニメーション・16,384 px 超には書き出せません。",
-            ),
-        },
+        id: "lossless-webp",
+        name: "可逆 WebP 変換",
+        description: "画素を劣化させずに可逆 WebP（VP8L）形式で書き出します。容量を抑えつつ PNG 品質を保ちたいときに使います。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "出力形式：WebP（可逆 VP8L）",
+        note: Some(
+            "静止画・8bit（RGBA8 / RGB8 / Gray8 / GrayA8 / Indexed8）・16,384 px 以下が対象です。Indexed8 は画素可逆のまま RGBA8 へ展開されます（パレット情報は保持されません）。16bit 画像・アニメーション・16,384 px 超には書き出せません。",
+        ),
         build: build_lossless_webp,
     },
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "web-srgb-resize",
-            name: "sRGB Web リサイズ（幅 1920px）",
-            description: "Display P3 などの広色域画像を標準 sRGB 色空間へ変換し、アスペクト比を維持したまま幅 1920px 固定（Lanczos3）でリサイズします。",
-            media_kind: StarterMediaKind::Image,
-            ops_summary: "色空間変換（sRGB） → リサイズ（幅 1920px・Lanczos3）",
-            note: Some(
-                "幅 1920px 固定（高さ自動・アスペクト比維持）でリサイズします。幅 1920px 未満の小さい画像も幅 1920px へ拡大されます。",
-            ),
-        },
+        id: "web-srgb-resize",
+        name: "sRGB Web リサイズ（幅 1920px）",
+        description: "Display P3 などの広色域画像を標準 sRGB 色空間へ変換し、アスペクト比を維持したまま幅 1920px 固定（Lanczos3）でリサイズします。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "色空間変換（sRGB） → リサイズ（幅 1920px・Lanczos3）",
+        note: Some(
+            "幅 1920px 固定（高さ自動・アスペクト比維持）でリサイズします。幅 1920px 未満の小さい画像も幅 1920px へ拡大されます。",
+        ),
         build: build_web_srgb_resize,
     },
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "sprite-grid-16",
-            name: "スプライトシート格子設定（16×16）",
-            description: "素材のグリッド設定を読み込んでスプライトシートへ埋め込みます（見本編集時の既定は 16×16 px）。画素サイズを変えないため、外縁余白付きシートでも端のコマを落としません。",
-            media_kind: StarterMediaKind::Image,
-            ops_summary: "グリッド設定（素材設定・既定 16×16）",
-            note: Some(
-                "一括適用時は対象アイテムの「グリッド」設定が必要です（未設定のアイテムはエラー）。画素を切り抜かないため、offset=(0,0) の余白付きシートでも全コマがそのまま保持されます。",
-            ),
-        },
+        id: "sprite-grid-16",
+        name: "スプライトシート格子設定（16×16）",
+        description: "素材のグリッド設定を読み込んでスプライトシートへ埋め込みます（見本編集時の既定は 16×16 px）。画素サイズを変えないため、外縁余白付きシートでも端のコマを落としません。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "グリッド設定（素材設定・既定 16×16）",
+        note: Some(
+            "一括適用時は対象アイテムの「グリッド」設定が必要です（未設定のアイテムはエラー）。画素を切り抜かないため、offset=(0,0) の余白付きシートでも全コマがそのまま保持されます。",
+        ),
         build: build_sprite_grid_16,
     },
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "photo-auto-adjust",
-            name: "写真の自動補正（自動レベル＋自動 WB）",
-            description: "ヒストグラムから黒点・白点を自動で最適化し、色かぶりを抑える自動ホワイトバランスを適用します。",
-            media_kind: StarterMediaKind::Image,
-            ops_summary: "自動レベル → 自動ホワイトバランス",
-            note: Some(
-                "1 枚の静止画が対象です（アニメーションや複数コマ素材には適用できません）。",
-            ),
-        },
+        id: "photo-auto-adjust",
+        name: "写真の自動補正（自動レベル＋自動 WB）",
+        description: "ヒストグラムから黒点・白点を自動で最適化し、色かぶりを抑える自動ホワイトバランスを適用します。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "自動レベル → 自動ホワイトバランス",
+        note: Some("1 枚の静止画が対象です（アニメーションや複数コマ素材には適用できません）。"),
         build: build_photo_auto_adjust,
     },
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "audio-lufs14-ogg",
-            name: "LUFS 正規化（−14 LUFS）＋リミッター＋Ogg 出力",
-            description: "BS.1770 積分ラウドネスを −14 LUFS へ正規化し、符号化前でトゥルーピークを −1 dBTP 以下へ抑えて Ogg Vorbis 形式で書き出します。",
-            media_kind: StarterMediaKind::Audio,
-            ops_summary: "ラウドネス正規化（−14 LUFS） → リミッター（−1 dBTP） → Ogg 出力",
-            note: Some(
-                "無音・約 400 ms 未満・3,363 Hz 以下・非有限値を含む音声では正規化のみ警告付きで素通しされます（後段のリミッターは動作します）。非可逆 Vorbis 符号化により復号後のピークが −1 dBTP をわずかに上回る場合があります（8〜192 kHz・1〜8 ch 対応）。",
-            ),
-        },
+        id: "audio-lufs14-ogg",
+        name: "LUFS 正規化（−14 LUFS）＋リミッター＋Ogg 出力",
+        description: "BS.1770 積分ラウドネスを −14 LUFS へ正規化し、符号化前でトゥルーピークを −1 dBTP 以下へ抑えて Ogg Vorbis 形式で書き出します。",
+        media_kind: StarterMediaKind::Audio,
+        ops_summary: "ラウドネス正規化（−14 LUFS） → リミッター（−1 dBTP） → Ogg 出力",
+        note: Some(
+            "無音・約 400 ms 未満・3,363 Hz 以下・非有限値を含む音声では正規化のみ警告付きで素通しされます（後段のリミッターは動作します）。非可逆 Vorbis 符号化により復号後のピークが −1 dBTP をわずかに上回る場合があります（8〜192 kHz・1〜8 ch 対応）。",
+        ),
         build: build_audio_lufs14_ogg,
     },
     StarterSpec {
-        meta: StarterRecipeMeta {
-            id: "sfx-fade-inout",
-            name: "効果音フェードイン／アウト",
-            description: "効果音の冒頭（10 ms）と末尾（30 ms）に等パワー曲線のフェードを掛け、クリックノイズを防ぎます。",
-            media_kind: StarterMediaKind::Audio,
-            ops_summary: "フェード（IN 10 ms / OUT 30 ms・等パワー）",
-            note: Some(
-                "サンプルレートに応じてミリ秒からフレーム数を自動換算します。長さ 30 ms 未満の極短音声には適用できません。",
-            ),
-        },
+        id: "sfx-fade-inout",
+        name: "効果音フェードイン／アウト",
+        description: "効果音の冒頭（10 ms）と末尾（30 ms）に等パワー曲線のフェードを掛け、クリックノイズを防ぎます。",
+        media_kind: StarterMediaKind::Audio,
+        ops_summary: "フェード（IN 10 ms / OUT 30 ms・等パワー）",
+        note: Some(
+            "サンプルレートに応じてミリ秒からフレーム数を自動換算します。長さ 30 ms 未満の極短音声には適用できません。",
+        ),
         build: build_sfx_fade_inout,
+    },
+    StarterSpec {
+        id: "subject-cutout-trim-png",
+        name: "被写体切り抜き＋透明余白トリム（PNG）",
+        description: "Apple Vision で被写体マスクを自動生成して背景を透明化し、周囲の透明余白を切り落として可逆 PNG で書き出します。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "ML: 被写体切り抜き（Vision） → 余白トリム → PNG 出力",
+        note: Some(
+            "実行時に各静止画へ ML 推論を行います（同じ入力のマスクはキャッシュ再利用）。任意寸法の画像に対応し、被写体が見つからない画像やアニメーションはスキップされます。",
+        ),
+        build: build_subject_cutout_trim_png,
+    },
+    StarterSpec {
+        id: "audio-trim-lufs14-ogg",
+        name: "無音トリム＋ラウドネス正規化＋Ogg 書き出し",
+        description: "有界ストリーミング解析で前後の無音を自動トリム（−60 dBFS / 最小 100 ms / 余白 10 ms）し、−14 LUFS 正規化と −1 dBTP リミッターを通して Ogg Vorbis（q5）で書き出します。",
+        media_kind: StarterMediaKind::Audio,
+        ops_summary: "事前解析: 無音自動トリム → ラウドネス正規化（−14 LUFS） → リミッター（−1 dBTP） → Ogg 出力",
+        note: Some(
+            "全体が無音の音声はスキップされ、削る無音がない音声はそのまま正規化・書き出しへ進みます。長尺音声も有界メモリでストリーミング処理されます。",
+        ),
+        build: build_audio_trim_lufs14_ogg,
     },
 ];
 
@@ -332,11 +490,11 @@ fn cached_json_table() -> &'static [(&'static str, String)] {
         STARTERS
             .iter()
             .filter_map(|spec| {
-                let recipe = match (spec.build)(&spec.meta) {
+                let recipe = match (spec.build)(spec) {
                     Ok(r) => r,
                     Err(err) => {
                         tracing::error!(
-                            id = spec.meta.id,
+                            id = spec.id,
                             %err,
                             "組み込みスターターレシピの構築に失敗しました"
                         );
@@ -347,7 +505,7 @@ fn cached_json_table() -> &'static [(&'static str, String)] {
                     Ok(b) => b,
                     Err(err) => {
                         tracing::error!(
-                            id = spec.meta.id,
+                            id = spec.id,
                             %err,
                             "組み込みスターターレシピの書き出しに失敗しました"
                         );
@@ -355,10 +513,10 @@ fn cached_json_table() -> &'static [(&'static str, String)] {
                     }
                 };
                 match String::from_utf8(bytes) {
-                    Ok(text) => Some((spec.meta.id, text)),
+                    Ok(text) => Some((spec.id, text)),
                     Err(err) => {
                         tracing::error!(
-                            id = spec.meta.id,
+                            id = spec.id,
                             %err,
                             "組み込みスターターレシピ JSON の UTF-8 変換に失敗しました"
                         );
@@ -371,15 +529,21 @@ fn cached_json_table() -> &'static [(&'static str, String)] {
 }
 
 fn find_spec(id: &str) -> Option<&'static StarterSpec> {
-    STARTERS.iter().find(|s| s.meta.id == id)
+    STARTERS.iter().find(|s| s.id == id)
 }
 
 /// 組み込みスターターレシピの一覧を返す（静的・読み取り専用）。
 pub fn list_starters() -> Vec<StarterRecipeMeta> {
-    STARTERS.iter().map(|s| s.meta.clone()).collect()
+    STARTERS
+        .iter()
+        .map(|s| {
+            let built = (s.build)(s).ok();
+            s.to_meta(built.as_ref())
+        })
+        .collect()
 }
 
-/// 指定 ID の組み込みスターターレシピの正規 `.kurarecipe` JSON（`RECIPE_SCHEMA = 1`）を返す。
+/// 指定 ID の組み込みスターターレシピの正規 `.kurarecipe` JSON（既存 7 種は `schema: 1`、M32a 2 種は `schema: 2`）を返す。
 pub fn starter_json(id: &str) -> Option<&'static str> {
     cached_json_table()
         .iter()
@@ -415,7 +579,7 @@ pub fn import_starter(db: &Db, runtime: &EngineRuntime, id: &str) -> Result<Reci
         find_spec(id).ok_or_else(|| CoreError::NotFound(format!("スターターレシピ {id}")))?;
     let raw_bytes: Vec<u8> = match starter_json(id) {
         Some(json) => json.as_bytes().to_vec(),
-        None => (spec.build)(&spec.meta)?
+        None => (spec.build)(spec)?
             .to_file()
             .map_err(|e| from_engine("スターターレシピを書き出せません", e))?,
     };
@@ -423,7 +587,7 @@ pub fn import_starter(db: &Db, runtime: &EngineRuntime, id: &str) -> Result<Reci
         .preview(|e| e.load_recipe(&raw_bytes))
         .map_err(|e| from_engine("スターターレシピを読み込めません", e))?;
     let base_recipe = loaded.recipe;
-    let base_name = spec.meta.name;
+    let base_name = spec.name;
 
     db.write(move |tx| {
         let existing: HashSet<String> = recipes::list(tx)?.into_iter().map(|r| r.name).collect();
@@ -531,14 +695,24 @@ mod tests {
         assert!(env.lib.db().read(recipes::list).unwrap().is_empty());
 
         let starters = list_starters();
-        assert_eq!(starters.len(), 7);
+        assert_eq!(starters.len(), 9);
 
         let engine = Engine::new().unwrap();
+        let v2_ids = ["subject-cutout-trim-png", "audio-trim-lufs14-ogg"];
         for meta in &starters {
             let raw = starter_json(meta.id).expect("starter_json exists");
             let v: serde_json::Value = serde_json::from_str(raw).unwrap();
             assert_eq!(v["kura"], "recipe");
-            assert_eq!(v["schema"], u64::from(RECIPE_SCHEMA));
+            let expect_schema = if v2_ids.contains(&meta.id) {
+                u64::from(RECIPE_SCHEMA)
+            } else {
+                1u64
+            };
+            assert_eq!(v["schema"], expect_schema, "starter {}", meta.id);
+            if expect_schema == 1 {
+                assert!(v.get("mlInputs").is_none(), "{}", meta.id);
+                assert!(v.get("preSteps").is_none(), "{}", meta.id);
+            }
             let loaded = engine.load_recipe(raw.as_bytes()).unwrap();
             assert!(
                 loaded.notes.is_empty(),
@@ -1493,6 +1667,7 @@ mod tests {
                 keep: &keep,
                 with_format: info.with_format,
                 bindings: info.bindings.clone(),
+                pre_steps: info.pre_steps.clone(),
             },
         )
         .unwrap();
@@ -1523,6 +1698,7 @@ mod tests {
                 keep: &keep_u,
                 with_format: false,
                 bindings: Vec::new(),
+                pre_steps: Vec::new(),
             },
         )
         .unwrap();
@@ -1580,6 +1756,7 @@ mod tests {
                 keep: &keep_e,
                 with_format: edit_info.with_format,
                 bindings: edit_info.bindings.clone(),
+                pre_steps: edit_info.pre_steps.clone(),
             },
         )
         .unwrap();
@@ -1647,6 +1824,7 @@ mod tests {
                     keep: &keep_a,
                     with_format: ainfo.with_format,
                     bindings: ainfo.bindings.clone(),
+                    pre_steps: ainfo.pre_steps.clone(),
                 },
             )
             .unwrap();
@@ -1685,6 +1863,7 @@ mod tests {
                         keep: &keep_p,
                         with_format: ainfo.with_format,
                         bindings: ainfo.bindings.clone(),
+                        pre_steps: ainfo.pre_steps.clone(),
                     },
                 )
                 .unwrap();
@@ -1787,6 +1966,7 @@ mod tests {
                 keep: &keep_oor,
                 with_format: oor_info.with_format,
                 bindings: oor_info.bindings.clone(),
+                pre_steps: oor_info.pre_steps.clone(),
             },
         )
         .unwrap();
@@ -1898,6 +2078,7 @@ mod tests {
                 keep: &keep_m,
                 with_format: m_info.with_format,
                 bindings: m_info.bindings.clone(),
+                pre_steps: m_info.pre_steps.clone(),
             },
         )
         .unwrap();

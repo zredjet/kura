@@ -142,6 +142,8 @@ function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
 export function ApplySheet() {
   const phase = useApplyStore((s) => s.phase);
   const recipeName = useApplyStore((s) => s.recipeName);
+  const mlInputs = useApplyStore((s) => s.mlInputs);
+  const preSteps = useApplyStore((s) => s.preSteps);
   const retry = useApplyStore((s) => s.retry);
   const mode = useApplyStore((s) => s.mode);
   const nameTemplate = useApplyStore((s) => s.nameTemplate);
@@ -204,6 +206,26 @@ export function ApplySheet() {
             </div>
           )}
           {hadUnits && <p className={styles.note}>{t.units}</p>}
+          {(mlInputs.length > 0 || preSteps.length > 0) && (
+            <div className={styles.field}>
+              <div className={styles.metaBadges}>
+                {mlInputs.map((m) => (
+                  <span key={m.slot} className={styles.featureBadge}>
+                    {ja.recipes.mlBadge(m.generator)}
+                  </span>
+                ))}
+                {preSteps.map((p, idx) =>
+                  p.type === 'audioTrimSilence' ? (
+                    <span key={`pre-${idx}`} className={styles.featureBadge}>
+                      {ja.recipes.preStepSilenceBadge}
+                    </span>
+                  ) : null,
+                )}
+              </div>
+              {mlInputs.length > 0 && <p className={styles.note}>{t.mlNote}</p>}
+              {preSteps.length > 0 && <p className={styles.note}>{t.preStepSilenceNote}</p>}
+            </div>
+          )}
           {phase === 'preparing' && (
             <div className={styles.checking} role="status">
               <span>{t.preparing}</span>

@@ -6,12 +6,14 @@
 //! 一覧は表を走査する（プレイリストと同じ）。名前・説明は前後の空白を除いて NFC にし、エンジンの決まり（`recipe::check_text`）で
 //! 確かめる。
 
-use kura_engine::doc::{Graph, NodeId};
+use kura_engine::doc::{Graph, InputId, InputRole, Node, NodeId, PortRef};
 use kura_engine::recipe::{
-    Binding, MAX_NAME_BYTES, Recipe, RecipeKind, RecipeNote, bindings_from_json, bindings_json,
-    check_text,
+    Binding, MAX_NAME_BYTES, MlInputSlot, PreAnalysisStep, Recipe, RecipeKind, RecipeNote,
+    SUPPORTED_ML_GENERATORS, bindings_from_json, bindings_json, check_text, ml_inputs_from_json,
+    ml_inputs_json, pre_steps_from_json, pre_steps_json,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::json;
 
 use super::{EngineRuntime, from_engine, gc, store};
 use crate::db::Db;
@@ -32,6 +34,10 @@ pub struct RecipeSummary {
     pub ops: Vec<String>,
     /// 結び付けの数。
     pub bindings: i64,
+    /// 記号 ML 入力スロット（`schema: 2`。なければ空）。
+    pub ml_inputs: Vec<MlInputSlot>,
+    /// 事前解析ステップ（`schema: 2`。なければ空）。
+    pub pre_steps: Vec<PreAnalysisStep>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -89,7 +95,8 @@ pub fn copy_name(name: &str) -> String {
 /// 1 クエリで結合し、`BLOB` の `body` を `CAST(o.body AS TEXT)` してから `$.op` を取り出す（N+1 なし）。
 pub fn list(conn: &Connection) -> Result<Vec<RecipeSummary>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT r.id, r.name, r.description, r.kind, json_array_length(r.bindings), r.created_at, r.updated_at,
+        "SELECT r.id, r.name, r.description, r.kind, json_array_length(r.bindings),
+                r.ml_inputs, r.pre_steps, r.created_at, r.updated_at,
                 (SELECT count(*) FROM edit_edges e WHERE e.parent_id = r.doc_id)
            FROM edit_recipes r ORDER BY r.pos, r.id",
     )?;
@@ -100,15 +107,28 @@ pub fn list(conn: &Connection) -> Result<Vec<RecipeSummary>> {
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, i64>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, i64>(6)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
             r.get::<_, i64>(7)?,
+            r.get::<_, i64>(8)?,
+            r.get::<_, i64>(9)?,
         ))
     })?;
     let mut out = Vec::new();
     let mut index = std::collections::BTreeMap::new();
     for row in rows {
-        let (id, name, description, kind, bindings, created_at, updated_at, nodes) = row?;
+        let (
+            id,
+            name,
+            description,
+            kind,
+            bindings,
+            ml_inputs_raw,
+            pre_steps_raw,
+            created_at,
+            updated_at,
+            nodes,
+        ) = row?;
         index.insert(id, out.len());
         out.push(RecipeSummary {
             id,
@@ -118,6 +138,8 @@ pub fn list(conn: &Connection) -> Result<Vec<RecipeSummary>> {
             nodes,
             ops: Vec::new(),
             bindings,
+            ml_inputs: parse_ml_inputs(ml_inputs_raw.as_deref())?,
+            pre_steps: parse_pre_steps(pre_steps_raw.as_deref())?,
             created_at,
             updated_at,
         });
@@ -145,13 +167,15 @@ pub fn list(conn: &Connection) -> Result<Vec<RecipeSummary>> {
     Ok(out)
 }
 
-/// 行（名前・説明・種類・文書・結び付け・日時）。
+/// 行（名前・説明・種類・文書・結び付け・ML 入力・事前解析・日時）。
 struct Row {
     name: String,
     description: String,
     kind: RecipeKind,
     doc_id: i64,
     bindings: String,
+    ml_inputs: Option<String>,
+    pre_steps: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -159,7 +183,8 @@ struct Row {
 fn row(conn: &Connection, id: i64) -> Result<Row> {
     let found = conn
         .prepare_cached(
-            "SELECT name, description, kind, doc_id, bindings, created_at, updated_at FROM edit_recipes WHERE id = ?1",
+            "SELECT name, description, kind, doc_id, bindings, ml_inputs, pre_steps, created_at, updated_at
+               FROM edit_recipes WHERE id = ?1",
         )?
         .query_row([id], |r| {
             Ok((
@@ -168,12 +193,14 @@ fn row(conn: &Connection, id: i64) -> Result<Row> {
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
             ))
         })
         .optional()?;
-    let (name, description, kind, doc_id, bindings, created_at, updated_at) =
+    let (name, description, kind, doc_id, bindings, ml_inputs, pre_steps, created_at, updated_at) =
         found.ok_or_else(|| CoreError::NotFound(format!("レシピ {id}")))?;
     Ok(Row {
         name,
@@ -181,9 +208,49 @@ fn row(conn: &Connection, id: i64) -> Result<Row> {
         kind: kind_of(&kind)?,
         doc_id,
         bindings,
+        ml_inputs,
+        pre_steps,
         created_at,
         updated_at,
     })
+}
+
+fn parse_ml_inputs(raw: Option<&str>) -> Result<Vec<MlInputSlot>> {
+    match raw {
+        None | Some("") => Ok(Vec::new()),
+        Some(s) => ml_inputs_from_json(s.as_bytes())
+            .map_err(|e| from_engine("レシピの ML 入力スロットを読めません", e)),
+    }
+}
+
+fn parse_pre_steps(raw: Option<&str>) -> Result<Vec<PreAnalysisStep>> {
+    match raw {
+        None | Some("") => Ok(Vec::new()),
+        Some(s) => pre_steps_from_json(s.as_bytes())
+            .map_err(|e| from_engine("レシピの事前解析ステップを読めません", e)),
+    }
+}
+
+fn ml_inputs_text(list: &[MlInputSlot]) -> Result<Option<String>> {
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let bytes =
+        ml_inputs_json(list).map_err(|e| from_engine("レシピの ML 入力スロットを書けません", e))?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|e| CoreError::Invalid(format!("ML 入力スロットが UTF-8 ではありません: {e}")))
+}
+
+fn pre_steps_text(list: &[PreAnalysisStep]) -> Result<Option<String>> {
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let bytes =
+        pre_steps_json(list).map_err(|e| from_engine("レシピの事前解析ステップを書けません", e))?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|e| CoreError::Invalid(format!("事前解析ステップが UTF-8 ではありません: {e}")))
 }
 
 /// レシピ `id` が、読んだとき（`stored`・文書の根 `doc`）から変わっていないか（一括を積むトランザクションの中で照らす。読んで
@@ -203,7 +270,15 @@ pub(crate) fn unchanged(
     }
     let bindings = bindings_from_json(now.bindings.as_bytes())
         .map_err(|e| from_engine("レシピの結び付けを読めません", e))?;
-    Ok(bindings == stored.recipe.bindings)
+    if bindings != stored.recipe.bindings {
+        return Ok(false);
+    }
+    let ml_inputs = parse_ml_inputs(now.ml_inputs.as_deref())?;
+    if ml_inputs != stored.recipe.ml_inputs {
+        return Ok(false);
+    }
+    let pre_steps = parse_pre_steps(now.pre_steps.as_deref())?;
+    Ok(pre_steps == stored.recipe.pre_steps)
 }
 
 /// レシピの文書の根のダイジェスト（一括のジョブの入力に写す）。
@@ -234,12 +309,16 @@ pub fn get(db: &Db, runtime: &EngineRuntime, id: i64) -> Result<StoredRecipe> {
         kura_engine::doc::load(&bytes).map_err(|e| from_engine("レシピの文書を読めません", e))?;
     let bindings = bindings_from_json(row.bindings.as_bytes())
         .map_err(|e| from_engine("レシピの結び付けを読めません", e))?;
+    let ml_inputs = parse_ml_inputs(row.ml_inputs.as_deref())?;
+    let pre_steps = parse_pre_steps(row.pre_steps.as_deref())?;
     let recipe = Recipe {
         name: row.name,
         description: row.description,
         kind: row.kind,
         graph,
         bindings,
+        ml_inputs,
+        pre_steps,
     };
     let (notes, problem) = match runtime.preview(|e| e.check_recipe(&recipe)) {
         Ok(notes) => (notes, None),
@@ -274,9 +353,11 @@ fn put_graph(tx: &Connection, graph: &Graph, now: i64) -> Result<i64> {
 pub fn insert(tx: &Connection, recipe: &Recipe, now: i64) -> Result<i64> {
     let doc_id = put_graph(tx, &recipe.graph, now)?;
     let bindings = bindings_text(&recipe.bindings)?;
+    let ml_inputs = ml_inputs_text(&recipe.ml_inputs)?;
+    let pre_steps = pre_steps_text(&recipe.pre_steps)?;
     tx.prepare_cached(
-        "INSERT INTO edit_recipes (name, description, kind, doc_id, bindings, pos, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(pos), 0) + 1 FROM edit_recipes), ?6, ?6)",
+        "INSERT INTO edit_recipes (name, description, kind, doc_id, bindings, ml_inputs, pre_steps, pos, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT coalesce(max(pos), 0) + 1 FROM edit_recipes), ?8, ?8)",
     )?
     .execute(params![
         recipe.name,
@@ -284,6 +365,8 @@ pub fn insert(tx: &Connection, recipe: &Recipe, now: i64) -> Result<i64> {
         kind_str(recipe.kind),
         doc_id,
         bindings,
+        ml_inputs,
+        pre_steps,
         now
     ])?;
     Ok(tx.last_insert_rowid())
@@ -300,23 +383,256 @@ pub struct EditorPick<'a> {
     pub with_format: bool,
     /// 結び付け（`graph` のノードで指す。レシピのノードの ID に付け直す）。
     pub bindings: Vec<Binding>,
+    /// 事前解析ステップ（音声レシピの無音自動トリムなど。M32a）。
+    pub pre_steps: Vec<PreAnalysisStep>,
 }
 
-/// エディタの文書から作るレシピ（`Recipe::from_doc`）。当てる前と同じ確かめ（`check_recipe`）を通す。
+/// 固定素材ハッシュが `edit_ml_assets` に由来行を持つ場合、最新の対応生成器識別子を返す。
+fn lookup_ml_generator(conn: &Connection, hash: &[u8; 32]) -> Result<Option<String>> {
+    let found: Option<String> = conn
+        .prepare_cached(
+            "SELECT a.generator
+               FROM blobs b
+               JOIN edit_ml_assets a ON a.blob_id = b.id
+              WHERE b.hash = ?1
+              ORDER BY a.created_at DESC, a.id DESC
+              LIMIT 1",
+        )?
+        .query_row([&hash[..]], |r| r.get(0))
+        .optional()?;
+    Ok(found.filter(|g| SUPPORTED_ML_GENERATORS.contains(&g.as_str())))
+}
+
+/// `ml_remove_background` が生成する `image.blank(color=[0,0,0,0]) + layer.blend(blank, src, mask_chain)` パターンを、
+/// 任意の画像寸法で劣化なく動作する `mask_chain → mask.refine(invert:true) → mask.erase(src, mask, opacity)` へ書き換える。
+/// 戻り値は書き換え後の `(graph, keep)`。
+fn rewrite_ml_background_cutouts(
+    graph: &Graph,
+    keep: &[NodeId],
+    ml_input_ids: &std::collections::BTreeSet<InputId>,
+) -> (Graph, Vec<NodeId>) {
+    if ml_input_ids.is_empty() {
+        return (graph.clone(), keep.to_vec());
+    }
+    let mut g = graph.clone();
+    let mut next_keep = keep.to_vec();
+    let mut next_id = g.next_id;
+    let by_id: std::collections::BTreeMap<NodeId, Node> =
+        g.nodes.iter().map(|n| (n.id, n.clone())).collect();
+    let mask_reaches_ml = |start: PortRef| -> bool {
+        let mut stack = vec![start];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(port) = stack.pop() {
+            match port {
+                PortRef::Input { id } => {
+                    if ml_input_ids.contains(&id) {
+                        return true;
+                    }
+                }
+                PortRef::Node { id } => {
+                    if seen.insert(id)
+                        && let Some(n) = by_id.get(&id)
+                    {
+                        for &inp in &n.inputs {
+                            stack.push(inp);
+                        }
+                    }
+                }
+            }
+        }
+        false
+    };
+    let mut replacements: Vec<(NodeId, NodeId, Vec<Node>)> = Vec::new();
+    for node in &g.nodes {
+        if !next_keep.contains(&node.id) || node.op != "layer.blend" || node.inputs.len() != 3 {
+            continue;
+        }
+        let PortRef::Node { id: blank_id } = node.inputs[0] else {
+            continue;
+        };
+        let Some(blank) = by_id.get(&blank_id) else {
+            continue;
+        };
+        if blank.op != "image.blank" || !blank.inputs.is_empty() {
+            continue;
+        }
+        let is_transparent_blank = blank
+            .params
+            .get("color")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| arr.len() == 4 && arr.iter().all(|x| x.as_u64() == Some(0)));
+        let mode_normal = node
+            .params
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("normal")
+            == "normal";
+        let comp_over = node
+            .params
+            .get("composite")
+            .and_then(|v| v.as_str())
+            .unwrap_or("over")
+            == "over";
+        let zero_offset = node.params.get("offset").is_none_or(|v| {
+            v.get("x").and_then(|x| x.as_i64()).unwrap_or(0) == 0
+                && v.get("y").and_then(|y| y.as_i64()).unwrap_or(0) == 0
+        });
+        if !is_transparent_blank || !mode_normal || !comp_over || !zero_offset {
+            continue;
+        }
+        let mask_port = node.inputs[2];
+        if !mask_reaches_ml(mask_port) {
+            continue;
+        }
+        let Some(invert_id) = next_id
+            .checked_add(0)
+            .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
+            .map(NodeId)
+        else {
+            continue;
+        };
+        let Some(erase_id) = next_id
+            .checked_add(1)
+            .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
+            .map(NodeId)
+        else {
+            continue;
+        };
+        next_id += 2;
+        let opacity = node
+            .params
+            .get("opacity")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
+        let invert_node = Node {
+            id: invert_id,
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 0, "feather": 0.0, "invert": true }),
+            inputs: vec![mask_port],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        };
+        let erase_node = Node {
+            id: erase_id,
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": opacity }),
+            inputs: vec![node.inputs[1], PortRef::Node { id: invert_id }],
+            seed: node.seed,
+            enabled: node.enabled,
+            meta: None,
+        };
+        replacements.push((node.id, erase_id, vec![invert_node, erase_node]));
+    }
+    if replacements.is_empty() {
+        return (graph.clone(), keep.to_vec());
+    }
+    let mut port_remap = std::collections::BTreeMap::new();
+    let mut old_ids = std::collections::BTreeSet::new();
+    let mut new_nodes = Vec::new();
+    for n in g.nodes.drain(..) {
+        if let Some((_, erase_id, added)) = replacements.iter().find(|(old, _, _)| *old == n.id) {
+            port_remap.insert(n.id, *erase_id);
+            old_ids.insert(n.id);
+            new_nodes.extend(added.iter().cloned());
+        } else {
+            new_nodes.push(n);
+        }
+    }
+    for n in &mut new_nodes {
+        for p in &mut n.inputs {
+            if let PortRef::Node { id } = *p
+                && let Some(&to) = port_remap.get(&id)
+            {
+                *p = PortRef::Node { id: to };
+            }
+        }
+    }
+    for out in &mut g.outputs {
+        if let PortRef::Node { id } = out.from
+            && let Some(&to) = port_remap.get(&id)
+        {
+            out.from = PortRef::Node { id: to };
+        }
+    }
+    g.nodes = new_nodes;
+    g.next_id = next_id;
+    next_keep.retain(|id| !old_ids.contains(id));
+    for (_, _, added) in &replacements {
+        for n in added {
+            next_keep.push(n.id);
+        }
+    }
+    (g, next_keep)
+}
+
+type MlReplacementList = (
+    Vec<(InputId, MlInputSlot)>,
+    std::collections::BTreeSet<InputId>,
+);
+
+/// エディタ文書内の `edit_ml_assets` 由来固定素材入力を、一意な記号 [`MlInputSlot`] 置換表へ自動抽出する。
+fn extract_ml_replacements(db: &Db, graph: &Graph) -> Result<MlReplacementList> {
+    let mut replacements = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut used_names = std::collections::BTreeSet::new();
+    db.read(|c| {
+        for slot in &graph.inputs {
+            let InputRole::Fixed { hash } = slot.role else {
+                continue;
+            };
+            let Some(generator) = lookup_ml_generator(c, &hash.0)? else {
+                continue;
+            };
+            let base = match generator.as_str() {
+                "vision.foreground/1" => "subject_mask",
+                "vision.person/1" => "person_mask",
+                _ => "ml_mask",
+            };
+            let mut name = base.to_string();
+            let mut n = 2usize;
+            while !used_names.insert(name.clone()) {
+                name = format!("{base}_{n}");
+                n += 1;
+            }
+            replacements.push((
+                slot.id,
+                MlInputSlot {
+                    slot: name,
+                    generator,
+                    params_json: json!({}),
+                    decode: slot.decode.clone(),
+                },
+            ));
+            ids.insert(slot.id);
+        }
+        Ok(())
+    })?;
+    Ok((replacements, ids))
+}
+
+/// エディタの文書から作るレシピ（`Recipe::from_doc_with_extensions`）。当てる前と同じ確かめ（`check_recipe`）を通す。
 fn from_editor(
+    db: &Db,
     runtime: &EngineRuntime,
     name: String,
     description: String,
     pick: EditorPick<'_>,
 ) -> Result<Recipe> {
-    let keep = pick.keep;
-    let recipe = Recipe::from_doc(
+    let (ml_replacements, ml_ids) = extract_ml_replacements(db, pick.graph)?;
+    let (rewritten_graph, rewritten_keep) =
+        rewrite_ml_background_cutouts(pick.graph, pick.keep, &ml_ids);
+    let recipe = Recipe::from_doc_with_extensions(
         name,
         description,
-        pick.graph,
-        &|n| keep.contains(&n.id),
+        &rewritten_graph,
+        &|n| rewritten_keep.contains(&n.id),
         pick.with_format,
         pick.bindings,
+        &ml_replacements,
+        pick.pre_steps,
     )
     .map_err(|e| from_engine("レシピにできません", e))?;
     runtime
@@ -334,11 +650,11 @@ pub fn create_from_editor(
     pick: EditorPick<'_>,
 ) -> Result<i64> {
     let (name, description) = normalize(name, description)?;
-    let recipe = from_editor(runtime, name, description, pick)?;
+    let recipe = from_editor(db, runtime, name, description, pick)?;
     db.write(move |tx| insert(tx, &recipe, now_ms()))
 }
 
-/// レシピ `id` の中身（文書と結び付け）を、エディタの文書から作り直して差し替える（ID・名前・説明・並びはそのまま。段 7 の
+/// レシピ `id` の中身（文書・結び付け・ML 入力・事前解析）を、エディタの文書から作り直して差し替える（ID・名前・説明・並びはそのまま。段 7 の
 /// 見本で編集）。動いている一括はジョブの入力の写しを使うので変わらない。古い文書の部品が孤立しうるので、GC の部品の印を置く。
 pub fn replace_from_editor(
     db: &Db,
@@ -347,16 +663,28 @@ pub fn replace_from_editor(
     pick: EditorPick<'_>,
 ) -> Result<()> {
     let row = db.read(|c| row(c, id))?;
-    let recipe = from_editor(runtime, row.name, row.description, pick)?;
+    let recipe = from_editor(db, runtime, row.name, row.description, pick)?;
     db.write(move |tx| {
         let now = now_ms();
         let doc_id = put_graph(tx, &recipe.graph, now)?;
         let bindings = bindings_text(&recipe.bindings)?;
+        let ml_inputs = ml_inputs_text(&recipe.ml_inputs)?;
+        let pre_steps = pre_steps_text(&recipe.pre_steps)?;
         let n = tx
             .prepare_cached(
-                "UPDATE edit_recipes SET kind = ?2, doc_id = ?3, bindings = ?4, updated_at = ?5 WHERE id = ?1",
+                "UPDATE edit_recipes
+                    SET kind = ?2, doc_id = ?3, bindings = ?4, ml_inputs = ?5, pre_steps = ?6, updated_at = ?7
+                  WHERE id = ?1",
             )?
-            .execute(params![id, kind_str(recipe.kind), doc_id, bindings, now])?;
+            .execute(params![
+                id,
+                kind_str(recipe.kind),
+                doc_id,
+                bindings,
+                ml_inputs,
+                pre_steps,
+                now
+            ])?;
         if n != 1 {
             return Err(CoreError::NotFound(format!("レシピ {id}")));
         }
@@ -439,8 +767,8 @@ pub fn duplicate(tx: &Connection, id: i64, now: i64) -> Result<i64> {
     let row = row(tx, id)?;
     let new_pos = pos_after(tx, id)?;
     tx.prepare_cached(
-        "INSERT INTO edit_recipes (name, description, kind, doc_id, bindings, pos, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        "INSERT INTO edit_recipes (name, description, kind, doc_id, bindings, ml_inputs, pre_steps, pos, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
     )?
     .execute(params![
         copy_name(&row.name),
@@ -448,6 +776,8 @@ pub fn duplicate(tx: &Connection, id: i64, now: i64) -> Result<i64> {
         kind_str(row.kind),
         row.doc_id,
         row.bindings,
+        row.ml_inputs,
+        row.pre_steps,
         new_pos,
         now
     ])?;
@@ -524,6 +854,7 @@ mod tests {
                 keep: &keep,
                 with_format: false,
                 bindings: Vec::new(),
+                pre_steps: Vec::new(),
             },
         )
         .unwrap()
@@ -564,6 +895,7 @@ mod tests {
                 keep: &keep,
                 with_format: false,
                 bindings: vec![binding.clone()],
+                pre_steps: Vec::new(),
             },
         )
         .unwrap();
@@ -748,6 +1080,7 @@ mod tests {
                 keep: &keep,
                 with_format: false,
                 bindings: vec![grid.clone()],
+                pre_steps: Vec::new(),
             },
         )
         .unwrap();
@@ -787,6 +1120,7 @@ mod tests {
                     keep: &keep,
                     with_format: false,
                     bindings: Vec::new(),
+                    pre_steps: Vec::new(),
                 },
             )
             .unwrap_err(),
@@ -807,6 +1141,8 @@ mod tests {
             kind: RecipeKind::Each,
             graph: g,
             bindings: Vec::new(),
+            ml_inputs: Vec::new(),
+            pre_steps: Vec::new(),
         };
         let id = env
             .lib
@@ -853,6 +1189,8 @@ mod tests {
             kind: RecipeKind::Each,
             graph: g,
             bindings: Vec::new(),
+            ml_inputs: Vec::new(),
+            pre_steps: Vec::new(),
         };
         let id = env
             .lib
@@ -893,5 +1231,227 @@ mod tests {
                 .any(|line| line.contains("SEARCH o USING INTEGER PRIMARY KEY (rowid=?)")),
             "edit_objects が rowid 索引を使っていません: {plan:?}"
         );
+    }
+
+    /// M32a：`ml_inputs` / `pre_steps` 付きレシピの CRUD・複製・書き出し／読み込み・差し替え・`unchanged` と、
+    /// `ml_remove_background` の `image.blank + layer.blend` からの自動抽出・サイズ非依存書き換えを検証する。
+    #[test]
+    fn schema_v2_ml_and_pre_steps_round_trip_and_editor_extraction() {
+        use kura_engine::doc::{FormatChoice, InputSlot};
+        use kura_engine::recipe::PreAnalysisStep;
+
+        use crate::edit::ml_assets::{NewMlAsset, register_png};
+
+        let env = Env::new();
+        let rt = runtime(&env);
+
+        // 1. 1×1 Gray8 マスクを edit_ml_assets へ登録し、ml_remove_background と同じグラフを組み立てる
+        let mask_png = {
+            use kura_engine::NoMonitor;
+            use kura_engine::codec::CodecSet;
+            use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
+            use std::sync::Arc;
+
+            let px = Raster::from_rows(1, 1, PixelFormat::Gray8, None, &[255]).unwrap();
+            let val = Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }));
+            CodecSet::pinned()
+                .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+                .unwrap()
+                .0
+        };
+        let hit = register_png(
+            &env.lib,
+            &mask_png,
+            &NewMlAsset {
+                generator: "vision.foreground/1",
+                params_json: "{}",
+                input_digest: [0x11; 32],
+                input_key: [0x22; 32],
+                os_version: "macOS 26",
+                compute_device: "Apple Vision",
+            },
+        )
+        .unwrap();
+        let mask_hash = kura_engine::Digest(hit.record.hash);
+        drop(hit);
+
+        let mut g = Graph::new_single();
+        g.inputs.push(InputSlot {
+            id: InputId(1),
+            role: InputRole::Fixed { hash: mask_hash },
+            decode: kura_engine::doc::DecodeOptions::default(),
+        });
+        let blank = NodeId(1);
+        g.nodes.push(Node {
+            id: blank,
+            op: "image.blank".into(),
+            v: 1,
+            params: json!({ "width": 64, "height": 64, "color": [0, 0, 0, 0] }),
+            inputs: Vec::new(),
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        let refine = NodeId(2);
+        g.nodes.push(Node {
+            id: refine,
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 0, "feather": 0.0, "invert": false }),
+            inputs: vec![PortRef::Input { id: InputId(1) }],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        let blend = NodeId(3);
+        g.nodes.push(Node {
+            id: blend,
+            op: "layer.blend".into(),
+            v: 1,
+            params: json!({ "mode": "normal", "composite": "over", "opacity": 1.0, "offset": { "x": 0, "y": 0 } }),
+            inputs: vec![
+                PortRef::Node { id: blank },
+                PortRef::Input { id: InputId(0) },
+                PortRef::Node { id: refine },
+            ],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.next_id = 4;
+        g.outputs[0].from = PortRef::Node { id: blend };
+        g.outputs[0].format = FormatChoice::To {
+            format: "png".into(),
+            options: json!({}),
+        };
+
+        let ml_id = create_from_editor(
+            env.lib.db(),
+            &rt,
+            "背景切り抜き",
+            "ML 自動抽出",
+            EditorPick {
+                graph: &g,
+                keep: &[blank, refine, blend],
+                with_format: true,
+                bindings: Vec::new(),
+                pre_steps: Vec::new(),
+            },
+        )
+        .unwrap();
+        let stored = get(env.lib.db(), &rt, ml_id).unwrap();
+        assert!(stored.problem.is_none());
+        assert_eq!(stored.recipe.ml_inputs.len(), 1);
+        assert_eq!(stored.recipe.ml_inputs[0].generator, "vision.foreground/1");
+        assert!(
+            stored
+                .recipe
+                .graph
+                .nodes
+                .iter()
+                .all(|n| n.op != "image.blank" && n.op != "layer.blend"),
+            "image.blank + layer.blend はサイズ非依存の mask.refine(invert)+mask.erase へ書き換わる"
+        );
+        assert!(
+            stored
+                .recipe
+                .graph
+                .nodes
+                .iter()
+                .any(|n| n.op == "mask.erase")
+        );
+        // list() / duplicate() / export() / import() / unchanged()
+        let summaries = env.lib.db().read(list).unwrap();
+        assert_eq!(summaries[0].ml_inputs.len(), 1);
+        let root_digest = env.lib.db().read(|c| doc_root(c, ml_id)).unwrap();
+        assert!(
+            env.lib
+                .db()
+                .read(|c| unchanged(c, ml_id, &stored, &root_digest))
+                .unwrap()
+        );
+        let dup_id = env
+            .lib
+            .db()
+            .write(move |tx| duplicate(tx, ml_id, 99))
+            .unwrap();
+        let dup = get(env.lib.db(), &rt, dup_id).unwrap();
+        assert_eq!(dup.recipe.ml_inputs, stored.recipe.ml_inputs);
+        let exported = export(env.lib.db(), &rt, ml_id).unwrap();
+        let exported_json: serde_json::Value = serde_json::from_slice(&exported).unwrap();
+        assert_eq!(exported_json["schema"], json!(2));
+        let (imported_id, _) = import(env.lib.db(), &rt, &exported).unwrap();
+        let imported = get(env.lib.db(), &rt, imported_id).unwrap();
+        assert_eq!(imported.recipe.ml_inputs, stored.recipe.ml_inputs);
+
+        // 2. pre_steps 付き音声レシピの CRUD・差し替え・unchanged 変化検知
+        let mut ag = Graph::new_single();
+        ag.push_linear(
+            "audio.normalize",
+            1,
+            json!({ "target": -14.0, "peakLimit": null }),
+            0,
+        )
+        .unwrap();
+        ag.outputs[0].format = FormatChoice::To {
+            format: "ogg".into(),
+            options: json!({ "quality": 5 }),
+        };
+        let pre = vec![PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }];
+        let audio_id = create_from_editor(
+            env.lib.db(),
+            &rt,
+            "無音トリム正規化",
+            "",
+            EditorPick {
+                graph: &ag,
+                keep: &[NodeId(1)],
+                with_format: true,
+                bindings: Vec::new(),
+                pre_steps: pre.clone(),
+            },
+        )
+        .unwrap();
+        let audio_stored = get(env.lib.db(), &rt, audio_id).unwrap();
+        let audio_root = env.lib.db().read(|c| doc_root(c, audio_id)).unwrap();
+        assert_eq!(audio_stored.recipe.pre_steps, pre);
+        assert!(
+            env.lib
+                .db()
+                .read(|c| unchanged(c, audio_id, &audio_stored, &audio_root))
+                .unwrap()
+        );
+        // pre_steps を外して差し替えると unchanged() は false になる
+        replace_from_editor(
+            env.lib.db(),
+            &rt,
+            audio_id,
+            EditorPick {
+                graph: &ag,
+                keep: &[NodeId(1)],
+                with_format: true,
+                bindings: Vec::new(),
+                pre_steps: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert!(
+            !env.lib
+                .db()
+                .read(|c| unchanged(c, audio_id, &audio_stored, &audio_root))
+                .unwrap()
+        );
+        // 拡張なしへ戻したレシピの書き出しは schema: 1 互換に戻る
+        let plain_bytes = export(env.lib.db(), &rt, audio_id).unwrap();
+        let plain_json: serde_json::Value = serde_json::from_slice(&plain_bytes).unwrap();
+        assert_eq!(plain_json["schema"], json!(1));
+        assert!(plain_json.get("preSteps").is_none());
     }
 }

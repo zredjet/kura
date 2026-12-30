@@ -582,19 +582,19 @@ export const commands = {
 	/**  1 件を残して残りをゴミ箱へ移し、タグ・フォルダを非破壊マージし、明示選択クレジットを適用する。 */
 	nearDupKeepBestTrashRest: (keepItemId: number, trashItemIds: number[], expectedBlobs: ExpectedBlobDto[], creditSourceItemId: number | null, sessionId: number | null) => typedError<NearDupCleanupResultDto, AppError>(__TAURI_INVOKE("near_dup_keep_best_trash_rest", { keepItemId, trashItemIds, expectedBlobs, creditSourceItemId, sessionId })),
 	/**  レシピの一覧（並びの順）。 */
-	recipesList: () => typedError<RecipeSummaryDto[], AppError>(__TAURI_INVOKE("recipes_list")),
+	recipesList: () => typedError<RecipeSummaryDto_Serialize[], AppError>(__TAURI_INVOKE("recipes_list")),
 	/**  1 件のレシピ。 */
 	recipeGet: (id: number) => typedError<RecipeDto_Serialize, AppError>(__TAURI_INVOKE("recipe_get", { id })),
 	/**
 	 *  エディタ（`session`）の頭の文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
 	 *  結び付けはエディタの文書のノードで指す）。ID を返す。
 	 */
-	recipeCreate: (session: string, name: string, description: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[]) => typedError<number, AppError>(__TAURI_INVOKE("recipe_create", { session, name, description, keep, withFormat, bindings })),
+	recipeCreate: (session: string, name: string, description: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[], preSteps: PreAnalysisStep[]) => typedError<number, AppError>(__TAURI_INVOKE("recipe_create", { session, name, description, keep, withFormat, bindings, preSteps })),
 	/**
-	 *  レシピ `id` の中身（文書と結び付け）を、エディタ（`session`）の頭の文書から作り直して差し替える（ID・名前・説明・並びは
+	 *  レシピ `id` の中身（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の頭の文書から作り直して差し替える（ID・名前・説明・並びは
 	 *  そのまま。見本で編集の保存）。
 	 */
-	recipeReplace: (id: number, session: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[]) => typedError<null, AppError>(__TAURI_INVOKE("recipe_replace", { id, session, keep, withFormat, bindings })),
+	recipeReplace: (id: number, session: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[], preSteps: PreAnalysisStep[]) => typedError<null, AppError>(__TAURI_INVOKE("recipe_replace", { id, session, keep, withFormat, bindings, preSteps })),
 	/**  名前を変える（前後の空白を除き NFC にする。1〜256 バイト、制御文字なし。重なってよい）。 */
 	recipeRename: (id: number, name: string) => typedError<null, AppError>(__TAURI_INVOKE("recipe_rename", { id, name })),
 	/**  説明を変える（空でよい。4,096 バイトまで、改行・タブのほかの制御文字なし）。 */
@@ -610,9 +610,9 @@ export const commands = {
 	/**  `.kurarecipe`（開くダイアログで選んだ絶対パス）を読み込んで足す。通常のファイルだけを、4 MiB まで読む。 */
 	recipeImport: (path: string) => typedError<RecipeImportedDto, AppError>(__TAURI_INVOKE("recipe_import", { path })),
 	/**  組み込みスターターレシピの一覧（静的・読み取り専用。M27 段 3）。 */
-	recipesListStarters: () => typedError<StarterRecipeMetaDto[], AppError>(__TAURI_INVOKE("recipes_list_starters")),
+	recipesListStarters: () => typedError<StarterRecipeMetaDto_Serialize[], AppError>(__TAURI_INVOKE("recipes_list_starters")),
 	/**  組み込みスターターレシピ `id` を `session_id` のライブラリへ追加し、追加後の要約を返す（M27 段 3）。 */
-	recipesImportStarter: (id: string, sessionId: number) => typedError<RecipeSummaryDto, AppError>(__TAURI_INVOKE("recipes_import_starter", { id, sessionId })),
+	recipesImportStarter: (id: string, sessionId: number) => typedError<RecipeSummaryDto_Serialize, AppError>(__TAURI_INVOKE("recipes_import_starter", { id, sessionId })),
 	/**
 	 *  事前チェック（描かずに、当てられるか・出力の形・失うもの・見積もり・飛ばす理由）。進みは `batch://precheck`（`token`）。
 	 *  `batch_precheck_cancel` で止めると code `Conflict`（kura-core の Canceled）。同じ `token` の事前チェックが動いていれば Busy。
@@ -2582,6 +2582,8 @@ export type EditRecipeDto_Deserialize = {
 	bindings: Binding_Deserialize[],
 	/**  レシピが出力の形式を決めている（「元と同じ」でない）。 */
 	withFormat: boolean,
+	/**  レシピの事前解析ステップ（M32a）。 */
+	preSteps: PreAnalysisStep[],
 };
 
 /**
@@ -2596,6 +2598,8 @@ export type EditRecipeDto_Serialize = {
 	bindings: Binding_Serialize[],
 	/**  レシピが出力の形式を決めている（「元と同じ」でない）。 */
 	withFormat: boolean,
+	/**  レシピの事前解析ステップ（M32a）。 */
+	preSteps: PreAnalysisStep[],
 };
 
 /**  矩形（等倍のキャンバスの座標）。 */
@@ -4203,6 +4207,33 @@ export type MetaAccess =
 /**  操作が自分で書く（格子・ループ点を設定する操作）。 */
 "write";
 
+/**  レシピが宣言する記号 ML 入力スロット（`schema: 2`。実行時に実推論・キャッシュ解決して `Fixed` 入力へ置換する）。 */
+export type MlInputSlot = MlInputSlot_Serialize | MlInputSlot_Deserialize;
+
+/**  レシピが宣言する記号 ML 入力スロット（`schema: 2`。実行時に実推論・キャッシュ解決して `Fixed` 入力へ置換する）。 */
+export type MlInputSlot_Deserialize = {
+	/**  レシピ内で一意なスロット識別子（ASCII `[a-z0-9][a-z0-9_-]*`、1〜64 バイト）。 */
+	slot: string,
+	/**  ML 生成器識別子（例：`"vision.foreground/1"`, `"vision.person/1"`, 将来の `"coreml.birefnet/1"`）。 */
+	generator: string,
+	/**  正規化した生成器引数 JSON オブジェクト（既定 `{}`）。 */
+	paramsJson?: JsonValue,
+	/**  実体化後の `InputSlot` に保持するデコード設定。 */
+	decode?: DecodeOptions_Deserialize,
+};
+
+/**  レシピが宣言する記号 ML 入力スロット（`schema: 2`。実行時に実推論・キャッシュ解決して `Fixed` 入力へ置換する）。 */
+export type MlInputSlot_Serialize = {
+	/**  レシピ内で一意なスロット識別子（ASCII `[a-z0-9][a-z0-9_-]*`、1〜64 バイト）。 */
+	slot: string,
+	/**  ML 生成器識別子（例：`"vision.foreground/1"`, `"vision.person/1"`, 将来の `"coreml.birefnet/1"`）。 */
+	generator: string,
+	/**  正規化した生成器引数 JSON オブジェクト（既定 `{}`）。 */
+	paramsJson: JsonValue,
+	/**  実体化後の `InputSlot` に保持するデコード設定。 */
+	decode: DecodeOptions_Serialize,
+};
+
 /**  アニメーションの詳細（最大 128 件）。 */
 export type ModelAnimationDetailDto = {
 	name: string | null,
@@ -4815,6 +4846,14 @@ export type PortSpec = {
 	optional: boolean,
 };
 
+/**  音声レシピ等の実行前に有界ストリーミング解析を行って具体ノードを前置する事前解析ステップ（`schema: 2`）。 */
+export type PreAnalysisStep = 
+/**
+ *  `audio.silence` v1 の有界ストリーミング走査で前後無音を検出し、削る区間がある場合のみ
+ *  具体的な `Dim::Exact` の `audio.trim { start, end }` をレシピ本体の前に挿む。
+ */
+{ type: "audioTrimSilence"; thresholdDb: number | null; minSilenceMs: number; padMs: number };
+
 /**  理由ごとの群。 */
 export type PrecheckGroupDto = {
 	/**  `skipped`・`failed`（当てるときの行の状態）。確かめられなかったものは `pending`。 */
@@ -5064,10 +5103,10 @@ export type RecentLibraryDto = {
 	active: boolean,
 };
 
-/**  1 件のレシピ（文書・結び付け・旧版の印）。 */
+/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
 export type RecipeDto = RecipeDto_Serialize | RecipeDto_Deserialize;
 
-/**  1 件のレシピ（文書・結び付け・旧版の印）。 */
+/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
 export type RecipeDto_Deserialize = {
 	id: number,
 	name: string,
@@ -5076,6 +5115,10 @@ export type RecipeDto_Deserialize = {
 	/**  見本の値の文書（今のスキーマ）。 */
 	graph: Graph_Deserialize,
 	bindings: Binding_Deserialize[],
+	/**  記号 ML 入力スロット（`schema: 2`。なければ空）。 */
+	mlInputs: MlInputSlot_Deserialize[],
+	/**  事前解析ステップ（`schema: 2`。なければ空）。 */
+	preSteps: PreAnalysisStep[],
 	/**  今の版でない操作のノード（旧版・移す版・退役した版）。 */
 	notes: RecipeNote[],
 	/**  今の Kura では当てられない理由（あれば当てる画面は断る）。 */
@@ -5084,7 +5127,7 @@ export type RecipeDto_Deserialize = {
 	updatedAt: number,
 };
 
-/**  1 件のレシピ（文書・結び付け・旧版の印）。 */
+/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
 export type RecipeDto_Serialize = {
 	id: number,
 	name: string,
@@ -5093,6 +5136,10 @@ export type RecipeDto_Serialize = {
 	/**  見本の値の文書（今のスキーマ）。 */
 	graph: Graph_Serialize,
 	bindings: Binding_Serialize[],
+	/**  記号 ML 入力スロット（`schema: 2`。なければ空）。 */
+	mlInputs: MlInputSlot_Serialize[],
+	/**  事前解析ステップ（`schema: 2`。なければ空）。 */
+	preSteps: PreAnalysisStep[],
 	/**  今の版でない操作のノード（旧版・移す版・退役した版）。 */
 	notes: RecipeNote[],
 	/**  今の Kura では当てられない理由（あれば当てる画面は断る）。 */
@@ -5130,7 +5177,10 @@ export type RecipeSourceDto =
 { type: "job"; job: number };
 
 /**  一覧の 1 行（サイドバーの節・レシピの画面の見出し）。 */
-export type RecipeSummaryDto = {
+export type RecipeSummaryDto = RecipeSummaryDto_Serialize | RecipeSummaryDto_Deserialize;
+
+/**  一覧の 1 行（サイドバーの節・レシピの画面の見出し）。 */
+export type RecipeSummaryDto_Deserialize = {
 	id: number,
 	name: string,
 	description: string,
@@ -5141,6 +5191,30 @@ export type RecipeSummaryDto = {
 	ops: string[],
 	/**  結び付けの数。 */
 	bindings: number,
+	/**  記号 ML 入力スロット（`schema: 2`。なければ空）。 */
+	mlInputs: MlInputSlot_Deserialize[],
+	/**  事前解析ステップ（`schema: 2`。なければ空）。 */
+	preSteps: PreAnalysisStep[],
+	createdAt: number,
+	updatedAt: number,
+};
+
+/**  一覧の 1 行（サイドバーの節・レシピの画面の見出し）。 */
+export type RecipeSummaryDto_Serialize = {
+	id: number,
+	name: string,
+	description: string,
+	kind: RecipeKind,
+	/**  操作（ノード）の数。 */
+	nodes: number,
+	/**  文書の順の操作 ID 列（プリセット種別判定・操作列プレビュー用。M19 段 7）。 */
+	ops: string[],
+	/**  結び付けの数。 */
+	bindings: number,
+	/**  記号 ML 入力スロット（`schema: 2`。なければ空）。 */
+	mlInputs: MlInputSlot_Serialize[],
+	/**  事前解析ステップ（`schema: 2`。なければ空）。 */
+	preSteps: PreAnalysisStep[],
 	createdAt: number,
 	updatedAt: number,
 };
@@ -5284,14 +5358,31 @@ export type Source =
 /**  組み込みスターターレシピの対象メディア種別（M27 段 3）。 */
 export type StarterMediaKindDto = "image" | "audio";
 
-/**  組み込みスターターレシピの一覧 1 件（M27 段 3）。 */
-export type StarterRecipeMetaDto = {
+/**  組み込みスターターレシピの一覧 1 件（M27 段 3・M32a）。 */
+export type StarterRecipeMetaDto = StarterRecipeMetaDto_Serialize | StarterRecipeMetaDto_Deserialize;
+
+/**  組み込みスターターレシピの一覧 1 件（M27 段 3・M32a）。 */
+export type StarterRecipeMetaDto_Deserialize = {
 	id: string,
 	name: string,
 	description: string,
 	mediaKind: StarterMediaKindDto,
 	opsSummary: string,
 	note: string | null,
+	mlInputs: MlInputSlot_Deserialize[],
+	preSteps: PreAnalysisStep[],
+};
+
+/**  組み込みスターターレシピの一覧 1 件（M27 段 3・M32a）。 */
+export type StarterRecipeMetaDto_Serialize = {
+	id: string,
+	name: string,
+	description: string,
+	mediaKind: StarterMediaKindDto,
+	opsSummary: string,
+	note: string | null,
+	mlInputs: MlInputSlot_Serialize[],
+	preSteps: PreAnalysisStep[],
 };
 
 /**  `Edit::InsertSubgraph` で追加する新規ノード 1 つの仕様。 */

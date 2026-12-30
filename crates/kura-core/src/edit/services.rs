@@ -19,10 +19,10 @@
 //!   ごとに作り直す）。試聴の `/pcm` の作業用のファイル作りなど、ジョブでないその場の用意が見張りに使い、閉じたら止まる
 //!   （作りかけの `.part` は消える）。エディタの開く途中の中止（`editor::cancel_open`・`close_editor`）とは別の道。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use kura_engine::codec::DecodeStamp;
 use kura_engine::monitor::CancelFlag;
@@ -133,6 +133,8 @@ pub struct EngineServices {
     horizon: OnceLock<Option<Arc<dyn HorizonDetector>>>,
     /// ML マスク生成プロバイダ（ファクトリから遅延取得。M26 段 3）。
     ml_provider: OnceLock<Option<Arc<dyn crate::ml_worker::MlMaskProvider>>>,
+    /// アプリ全体で ML 推論の実行枠（同時 1 本）を優先度付きで調停するキュー（M32a）。
+    ml_arbiter: Arc<MlArbiter>,
     /// テストの割り込み（保存の流れの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証の直し）。
     #[cfg(test)]
     hook: Mutex<Option<crate::edit::save::Hook>>,
@@ -193,6 +195,7 @@ impl EngineServices {
             closing: CancelFlag::default(),
             horizon: OnceLock::new(),
             ml_provider: OnceLock::new(),
+            ml_arbiter: Arc::new(MlArbiter::new()),
             #[cfg(test)]
             hook: Mutex::new(None),
         }
@@ -210,6 +213,11 @@ impl EngineServices {
         self.ml_provider
             .get_or_init(|| self.factory.ml_mask_provider())
             .clone()
+    }
+
+    /// アプリ全体の ML 推論優先度調停キュー（Editor = `Interactive`、Batch = `Bulk`。M32a）。
+    pub fn ml_arbiter(&self) -> &Arc<MlArbiter> {
+        &self.ml_arbiter
     }
 
     /// ライブラリを閉じる・切り替える：中止の印（[`EngineServices::closing`]）を立てる。試聴の `/pcm` の作業用のファイル作り
@@ -448,6 +456,146 @@ impl Drop for EngineServices {
     }
 }
 
+/// ML 推論キューの優先レーン（M32a。ADR-287）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlPriority {
+    /// エディタ（対話操作）。待機中の `Bulk` 要求を追い越す（実行中の推論は強制中断せず完了を待つ）。
+    Interactive,
+    /// 一括加工（バッチ実体化）。実行中および待機中の `Interactive` の後ろでキャンセル可能に待機する。
+    Bulk,
+}
+
+#[derive(Default)]
+struct MlQueueState {
+    active: bool,
+    next_ticket: u64,
+    interactive: VecDeque<u64>,
+    bulk: VecDeque<u64>,
+}
+
+/// アプリ全体で ML 推論実行枠（同時 1 本）を 2 レーン優先度付きで直列化する調停キュー（M32a）。
+pub struct MlArbiter {
+    state: Mutex<MlQueueState>,
+    cv: Condvar,
+}
+
+impl Default for MlArbiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MlArbiter {
+    /// 新しい調停キューを作る。
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(MlQueueState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// 優先度 `priority` の実行枠を取得する。待機中に `mon.canceled()` が真になった場合は
+    /// 即座に待機列から離脱して [`crate::ml_worker::MlWorkerError::Canceled`] を返す。
+    pub fn acquire(
+        &self,
+        priority: MlPriority,
+        mon: &dyn Monitor,
+    ) -> std::result::Result<MlSlotGuard<'_>, crate::ml_worker::MlWorkerError> {
+        struct WaiterGuard<'a> {
+            arbiter: &'a MlArbiter,
+            priority: MlPriority,
+            ticket: u64,
+            armed: bool,
+        }
+        impl Drop for WaiterGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut st = self
+                    .arbiter
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let q = match self.priority {
+                    MlPriority::Interactive => &mut st.interactive,
+                    MlPriority::Bulk => &mut st.bulk,
+                };
+                if let Some(pos) = q.iter().position(|&t| t == self.ticket) {
+                    q.remove(pos);
+                }
+                self.arbiter.cv.notify_all();
+            }
+        }
+
+        if mon.canceled() {
+            return Err(crate::ml_worker::MlWorkerError::Canceled);
+        }
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let ticket = st.next_ticket;
+        st.next_ticket = st.next_ticket.wrapping_add(1);
+        match priority {
+            MlPriority::Interactive => st.interactive.push_back(ticket),
+            MlPriority::Bulk => st.bulk.push_back(ticket),
+        }
+        let mut waiter = WaiterGuard {
+            arbiter: self,
+            priority,
+            ticket,
+            armed: true,
+        };
+        loop {
+            if mon.canceled() {
+                drop(st);
+                drop(waiter);
+                return Err(crate::ml_worker::MlWorkerError::Canceled);
+            }
+            let ready = !st.active
+                && match priority {
+                    MlPriority::Interactive => st.interactive.front() == Some(&ticket),
+                    MlPriority::Bulk => {
+                        st.interactive.is_empty() && st.bulk.front() == Some(&ticket)
+                    }
+                };
+            if ready {
+                match priority {
+                    MlPriority::Interactive => {
+                        st.interactive.pop_front();
+                    }
+                    MlPriority::Bulk => {
+                        st.bulk.pop_front();
+                    }
+                }
+                st.active = true;
+                waiter.armed = false;
+                return Ok(MlSlotGuard { arbiter: self });
+            }
+            let (next_st, _) = self
+                .cv
+                .wait_timeout(st, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner());
+            st = next_st;
+        }
+    }
+}
+
+/// [`MlArbiter::acquire`] で取得した排他実行枠（ドロップ時に待機スレッドを起こす）。
+pub struct MlSlotGuard<'a> {
+    arbiter: &'a MlArbiter,
+}
+
+impl Drop for MlSlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self
+            .arbiter
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        st.active = false;
+        self.arbiter.cv.notify_all();
+    }
+}
+
 /// テスト用の偽のファクトリ（Linux でも回る：固定の段だけの組と、小さな実行の場）。
 #[cfg(test)]
 pub(crate) mod fake {
@@ -597,5 +745,81 @@ mod tests {
             }
         });
         assert_eq!((factory.runtimes(), factory.codec_builds()), (1, 1));
+    }
+
+    /// M32a：優先調停キュー `MlArbiter` は `Interactive` を待機中の `Bulk` より先に通し、
+    /// `Bulk` は `Busy` で即失敗せず待機し、中止印が立ったら速やかに `Canceled` を返す。
+    #[test]
+    fn ml_arbiter_prioritizes_interactive_and_cancels_waiting_bulk() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        use kura_engine::NoMonitor;
+
+        struct FlagMon<'a>(&'a AtomicBool);
+        impl Monitor for FlagMon<'_> {
+            fn canceled(&self) -> bool {
+                self.0.load(Ordering::Acquire)
+            }
+        }
+
+        let (_, services) = services();
+        let arbiter = services.ml_arbiter();
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let bulk_waiting = Arc::new(AtomicBool::new(false));
+        let interactive_waiting = Arc::new(AtomicBool::new(false));
+
+        let holder = arbiter.acquire(MlPriority::Bulk, &NoMonitor).unwrap();
+
+        let a1 = arbiter.clone();
+        let o1 = order.clone();
+        let bw = bulk_waiting.clone();
+        let t_bulk = std::thread::spawn(move || {
+            bw.store(true, Ordering::Release);
+            let _g = a1.acquire(MlPriority::Bulk, &NoMonitor).unwrap();
+            o1.lock().unwrap().push("bulk");
+        });
+        while !bulk_waiting.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+
+        let a2 = arbiter.clone();
+        let o2 = order.clone();
+        let iw = interactive_waiting.clone();
+        let t_inter = std::thread::spawn(move || {
+            iw.store(true, Ordering::Release);
+            let _g = a2.acquire(MlPriority::Interactive, &NoMonitor).unwrap();
+            o2.lock().unwrap().push("interactive");
+        });
+        while !interactive_waiting.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+
+        // もう 1 つの Bulk は待機中に中止印を立てると即座に Canceled で抜ける
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let a3 = arbiter.clone();
+        let cf = cancel_flag.clone();
+        let t_cancel =
+            std::thread::spawn(move || a3.acquire(MlPriority::Bulk, &FlagMon(&cf)).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(20));
+        let cancel_start = Instant::now();
+        cancel_flag.store(true, Ordering::Release);
+        let cancel_res = t_cancel.join().unwrap();
+        assert!(matches!(
+            cancel_res,
+            Err(crate::ml_worker::MlWorkerError::Canceled)
+        ));
+        assert!(
+            cancel_start.elapsed() < Duration::from_secs(2),
+            "キャンセル応答が遅すぎる"
+        );
+
+        // 保持枠を解放すると Interactive が待機中 Bulk より先に実行される
+        drop(holder);
+        t_inter.join().unwrap();
+        t_bulk.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), vec!["interactive", "bulk"]);
     }
 }

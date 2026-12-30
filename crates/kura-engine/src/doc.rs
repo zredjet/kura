@@ -1174,7 +1174,19 @@ pub fn retain_used_inputs(inputs: &[InputSlot], used: &BTreeSet<InputId>) -> Vec
 /// - 継いだ文書の正規の JSON が `MAX_DOC_BYTES` を超えれば `Limit`（保存できず読めなくなる文書をつながない）。
 /// - 結合的：`compose(compose(a, r1), r2) == compose(a, compose(r1, r2))`（E49）。
 pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
-    compose_tail(base, recipe, ComposeOutput::FollowRecipe).map(|(g, _)| g)
+    compose_tail(base, recipe, ComposeOutput::FollowRecipe, &BTreeMap::new()).map(|(g, _)| g)
+}
+
+/// 補助入力（ML 固定素材など）付きのレシピを `base` の出力 0 の後ろへ継ぎ足す（M32a）。
+/// - `base` の既存入力 ID はそのまま保ち、`aux_inputs` の各補助スロットへ `max(base.inputs.id) + 1` 以降の
+///   衝突しない新しい `InputId` を割り当てる。
+/// - レシピ内のすべての補助入力参照を割り当て後の `InputId` へ張り替える。
+pub fn compose_with_inputs(
+    base: &Graph,
+    recipe: &Graph,
+    aux_inputs: &BTreeMap<InputId, (InputRole, DecodeOptions)>,
+) -> Result<Graph, EngineError> {
+    compose_tail(base, recipe, ComposeOutput::FollowRecipe, aux_inputs).map(|(g, _)| g)
 }
 
 /// 文書 `base` の背骨単位列の `at` 番目（`0..=backbone.len()`）の境界に、1 入力 1 出力のレシピ `recipe` を継ぎ足す（M19 段 7・M21 段 3）。
@@ -1189,8 +1201,19 @@ pub fn compose_at(
     at: usize,
     output: ComposeOutput,
 ) -> Result<(Graph, Vec<NodeId>), EngineError> {
+    compose_at_with_inputs(base, recipe, at, output, &BTreeMap::new())
+}
+
+/// 補助入力（ML 固定素材など）付きのレシピを `base` の背骨単位添字 `at` へ差し込む（M32a）。
+pub fn compose_at_with_inputs(
+    base: &Graph,
+    recipe: &Graph,
+    at: usize,
+    output: ComposeOutput,
+    aux_inputs: &BTreeMap<InputId, (InputRole, DecodeOptions)>,
+) -> Result<(Graph, Vec<NodeId>), EngineError> {
     let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
-    validate_compose_pair(base, recipe, output)?;
+    let primary_slot = validate_compose_pair(base, recipe, output, aux_inputs)?;
     let refs: Vec<(NodeId, &str, &[PortRef])> = base
         .nodes
         .iter()
@@ -1201,21 +1224,25 @@ pub fn compose_at(
         return Err(bad("挿入位置が背骨の範囲の外です"));
     }
     if at == chain.len() {
-        return compose_tail(base, recipe, output);
+        return compose_tail(base, recipe, output, aux_inputs);
     }
     let succ_unit = backbone_unit_refs(&refs, &base.outputs, source, &chain, at)?;
     let attach = succ_unit.prev;
-    let [slot] = recipe.inputs.as_slice() else {
-        return Err(bad("レシピの入力は 1 つだけです"));
-    };
     let [head] = base.outputs.as_slice() else {
         return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
     };
     let [tail] = recipe.outputs.as_slice() else {
         return Err(bad("レシピの出力は 1 つだけです"));
     };
-    let (shifted, inserted, recipe_out, next_id) =
-        shift_recipe_nodes(base.next_id, recipe, slot.id, attach, tail.from)?;
+    let (inputs, aux_remap) = allocate_aux_inputs(&base.inputs, aux_inputs)?;
+    let (shifted, inserted, recipe_out, next_id) = shift_recipe_nodes(
+        base.next_id,
+        recipe,
+        primary_slot.id,
+        attach,
+        &aux_remap,
+        tail.from,
+    )?;
 
     let rewire_set: BTreeSet<(NodeId, usize)> = succ_unit.entry_ports.into_iter().collect();
     let mut nodes: Vec<Node> = Vec::with_capacity(base.nodes.len() + shifted.len());
@@ -1238,7 +1265,7 @@ pub fn compose_at(
     };
     let mut slots: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
     let ordered: Vec<Node> = order.into_iter().filter_map(|i| slots[i].take()).collect();
-    finish_composed(base, ordered, outputs, next_id, inserted)
+    finish_composed(base, inputs, ordered, outputs, next_id, inserted)
 }
 
 /// 末尾への継ぎ足し（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
@@ -1246,32 +1273,38 @@ fn compose_tail(
     base: &Graph,
     recipe: &Graph,
     output: ComposeOutput,
+    aux_inputs: &BTreeMap<InputId, (InputRole, DecodeOptions)>,
 ) -> Result<(Graph, Vec<NodeId>), EngineError> {
     let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
-    validate_compose_pair(base, recipe, output)?;
-    let [slot] = recipe.inputs.as_slice() else {
-        return Err(bad("レシピの入力は 1 つだけです"));
-    };
+    let primary_slot = validate_compose_pair(base, recipe, output, aux_inputs)?;
     let [head] = base.outputs.as_slice() else {
         return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
     };
     let [tail] = recipe.outputs.as_slice() else {
         return Err(bad("レシピの出力は 1 つだけです"));
     };
-    let (shifted, inserted, recipe_out, next_id) =
-        shift_recipe_nodes(base.next_id, recipe, slot.id, head.from, tail.from)?;
+    let (inputs, aux_remap) = allocate_aux_inputs(&base.inputs, aux_inputs)?;
+    let (shifted, inserted, recipe_out, next_id) = shift_recipe_nodes(
+        base.next_id,
+        recipe,
+        primary_slot.id,
+        head.from,
+        &aux_remap,
+        tail.from,
+    )?;
     let mut nodes = Vec::with_capacity(base.nodes.len() + shifted.len());
     nodes.extend_from_slice(&base.nodes);
     nodes.extend(shifted);
     let outputs = vec![composed_output_spec(head, tail, recipe_out, output)];
-    finish_composed(base, nodes, outputs, next_id, inserted)
+    finish_composed(base, inputs, nodes, outputs, next_id, inserted)
 }
 
-fn validate_compose_pair(
+fn validate_compose_pair<'a>(
     base: &Graph,
-    recipe: &Graph,
+    recipe: &'a Graph,
     output: ComposeOutput,
-) -> Result<(), EngineError> {
+    aux_inputs: &BTreeMap<InputId, (InputRole, DecodeOptions)>,
+) -> Result<&'a InputSlot, EngineError> {
     let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
     if base.schema != SCHEMA || recipe.schema != SCHEMA {
         return Err(bad("今のスキーマに移してからつなぎます"));
@@ -1280,14 +1313,34 @@ fn validate_compose_pair(
     if base.rules != recipe.rules {
         return Err(bad("規則の版の違う文書はつなげません"));
     }
-    let [slot] = recipe.inputs.as_slice() else {
-        return Err(bad("レシピの入力は 1 つだけです"));
-    };
-    if slot.role != InputRole::Primary {
-        return Err(bad("レシピの入力は対象（Primary）です"));
+    let mut primary: Option<&InputSlot> = None;
+    let mut aux_ids = BTreeSet::new();
+    for slot in &recipe.inputs {
+        match slot.role {
+            InputRole::Primary => {
+                if primary.replace(slot).is_some() {
+                    return Err(bad("レシピの主入力（Primary）は 1 つだけです"));
+                }
+            }
+            InputRole::Fixed { .. } => {
+                if !aux_inputs.contains_key(&slot.id) {
+                    return Err(bad("レシピの補助入力が実体化されていません"));
+                }
+                aux_ids.insert(slot.id);
+            }
+            InputRole::Selection => {
+                return Err(bad("レシピの入力は対象（Primary）です"));
+            }
+        }
     }
-    if slot.decode != DecodeOptions::default() {
+    let Some(primary) = primary else {
+        return Err(bad("レシピの主入力（Primary）がありません"));
+    };
+    if primary.decode != DecodeOptions::default() {
         return Err(bad("レシピの入力の読み方は既定のものだけです"));
+    }
+    if aux_ids.len() != aux_inputs.len() {
+        return Err(bad("レシピに存在しない補助入力が渡されました"));
     }
     let [head] = base.outputs.as_slice() else {
         return Err(bad("つなぐ先の文書の出力は 1 つだけです"));
@@ -1304,7 +1357,38 @@ fn validate_compose_pair(
     if tail.format == FormatChoice::Keep && tail.quantize.is_some() {
         return Err(bad("形式を決めない出力に量子化は付けられません"));
     }
-    Ok(())
+    Ok(primary)
+}
+
+fn allocate_aux_inputs(
+    base_inputs: &[InputSlot],
+    aux_inputs: &BTreeMap<InputId, (InputRole, DecodeOptions)>,
+) -> Result<(Vec<InputSlot>, BTreeMap<InputId, PortRef>), EngineError> {
+    let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
+    let mut inputs = base_inputs.to_vec();
+    let mut remap = BTreeMap::new();
+    if aux_inputs.is_empty() {
+        return Ok((inputs, remap));
+    }
+    let mut next_id = base_inputs
+        .iter()
+        .map(|s| s.id.0)
+        .max()
+        .map_or(Some(0u16), |m| m.checked_add(1))
+        .ok_or_else(|| bad("入力の ID を使い切りました"))?;
+    for (recipe_id, (role, decode)) in aux_inputs {
+        let new_id = InputId(next_id);
+        next_id = next_id
+            .checked_add(1)
+            .ok_or_else(|| bad("入力の ID を使い切りました"))?;
+        inputs.push(InputSlot {
+            id: new_id,
+            role: role.clone(),
+            decode: decode.clone(),
+        });
+        remap.insert(*recipe_id, PortRef::Input { id: new_id });
+    }
+    Ok((inputs, remap))
 }
 
 fn shift_recipe_nodes(
@@ -1312,6 +1396,7 @@ fn shift_recipe_nodes(
     recipe: &Graph,
     recipe_input_id: InputId,
     attach: PortRef,
+    aux_remap: &BTreeMap<InputId, PortRef>,
     tail_from: PortRef,
 ) -> Result<(Vec<Node>, Vec<NodeId>, PortRef, u32), EngineError> {
     let bad = |msg: &str| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
@@ -1324,7 +1409,10 @@ fn shift_recipe_nodes(
     let remap = |r: PortRef| -> Result<PortRef, EngineError> {
         match r {
             PortRef::Input { id } if id == recipe_input_id => Ok(attach),
-            PortRef::Input { .. } => Err(bad("レシピがない入力を参照しています")),
+            PortRef::Input { id } => aux_remap
+                .get(&id)
+                .copied()
+                .ok_or_else(|| bad("レシピがない入力を参照しています")),
             PortRef::Node { id } => Ok(PortRef::Node { id: shift(id)? }),
         }
     };
@@ -1378,6 +1466,7 @@ fn composed_output_spec(
 
 fn finish_composed(
     base: &Graph,
+    inputs: Vec<InputSlot>,
     nodes: Vec<Node>,
     outputs: Vec<OutputSpec>,
     next_id: u32,
@@ -1386,7 +1475,7 @@ fn finish_composed(
     let g = Graph {
         schema: SCHEMA,
         rules: base.rules,
-        inputs: base.inputs.clone(),
+        inputs,
         nodes,
         outputs,
         next_id,

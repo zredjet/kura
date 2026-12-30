@@ -40,20 +40,26 @@ use kura_engine::audio::stream::StreamEnd;
 use kura_engine::budget::Class;
 use kura_engine::codec::stream::{DecodeInfo, DecodeSink};
 use kura_engine::codec::{Tier, anchor};
-use kura_engine::doc::{DecodeOptions, FormatChoice, Graph, InputId};
+use kura_engine::doc::{DecodeOptions, FormatChoice, Graph, InputId, InputRole};
 use kura_engine::ops::audio::set_loop::FrameRange;
 use kura_engine::ops::util::GridParam;
-use kura_engine::recipe::{BindError, Binding, Facts, PivotFact, Recipe, RecipeKind, bound_json};
-use kura_engine::{Digest, Dim, EngineError, Monitor, Shape};
+use kura_engine::recipe::{
+    BindError, Binding, Facts, MaterializedMl, MaterializedPreStep, MlInputSlot, PivotFact,
+    PreAnalysisStep, Recipe, RecipeKind, bound_json,
+};
+use kura_engine::{Digest, Dim, EngineError, Monitor, Shape, Value};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::editor::audio::auto_trim::{self, TrimDecision};
+use super::editor::ml::{image_to_premultiplied_rgba8, resolve_ml_color_space};
+use super::ml_assets::{self, MlAssetHit, NewMlAsset};
 use super::save::{
-    Base, Committed, Flow, GraphExtra, Mode, Record, Saver, UnitCx, UnitMonitor, Written,
-    pending_edit_job, work_keys,
+    Base, Committed, Flow, GraphExtra, Mode, Record, Saver, StreamCx, StreamPasses, StreamWant,
+    UnitCx, UnitMonitor, Written, pending_edit_job, read_stream_input, work_keys,
 };
-use super::services::Durability;
+use super::services::{Durability, MlPriority};
 use super::work_pcm::WorkKey;
 use super::{
     EngineRuntime, EngineServices, anchors, drafts, from_engine, gc, recipes, store, versions,
@@ -61,7 +67,8 @@ use super::{
 use crate::db::Db;
 use crate::import::{MediaKind, format_id};
 use crate::jobs::{Control, JobContext, JobEnd, JobHandler, JobId, JobKind, JobManager};
-use crate::library::Library;
+use crate::library::{BlobPin, Library, ledger};
+use crate::ml_worker::{MlGenerator, MlMaskOutcome, MlMaskRequest, MlWorkerError};
 use crate::text::nfc;
 use crate::time::now_ms;
 use crate::{CoreError, Result};
@@ -76,8 +83,13 @@ pub use precheck::{Precheck, PrecheckCx, precheck, precheck_merge};
 pub use results::{BatchAction, BatchResult, BatchRow, result, rows};
 pub use undo::start_undo;
 
-/// ジョブの入力の形の版。
+/// ジョブの入力の形の版（v1 は既存互換、v2 は `mlInputs` / `preSteps` 付きレシピ。M32a）。
 const INPUT_V: u32 = 1;
+const INPUT_V_EXTENDED: u32 = 2;
+
+fn is_supported_input_v(v: u32) -> bool {
+    v == INPUT_V || v == INPUT_V_EXTENDED
+}
 /// 区切りの同期を取るまとまりの件数（ADR-190 (2) の「数十件ごと」。ADR-193）。
 pub(crate) const GROUP_ITEMS: usize = 32;
 /// 区切りの同期を取るまとまりの時間（件数に届かなくても、書き終えた分をこれだけ待たせない）。
@@ -137,6 +149,10 @@ struct RecipeInput {
     name: String,
     #[serde(default)]
     bindings: Vec<Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ml_inputs: Vec<MlInputSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pre_steps: Vec<PreAnalysisStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -253,7 +269,7 @@ fn input_of(db: &Db, job: JobId) -> Result<BatchInput> {
         )));
     }
     let input: BatchInput = serde_json::from_str(&input_json)?;
-    if input.v != INPUT_V {
+    if !is_supported_input_v(input.v) {
         return Err(CoreError::Invalid(format!(
             "一括のジョブの入力の版 {} を知りません",
             input.v
@@ -262,7 +278,7 @@ fn input_of(db: &Db, job: JobId) -> Result<BatchInput> {
     Ok(input)
 }
 
-/// 一括の入力のレシピの写しを読む（文書の根から文書を読み、名前と結び付けを付ける）。文書の根がもうなければ NotFound。
+/// 一括の入力のレシピの写しを読む（文書の根から文書を読み、名前と結び付け・ML 入力・事前解析を付ける）。文書の根がもうなければ NotFound。
 fn load_copy(db: &Db, copy: &RecipeInput) -> Result<Recipe> {
     let doc = copy.doc;
     let doc_id = db
@@ -277,6 +293,8 @@ fn load_copy(db: &Db, copy: &RecipeInput) -> Result<Recipe> {
         kind: RecipeKind::Each,
         graph,
         bindings: copy.bindings.clone(),
+        ml_inputs: copy.ml_inputs.clone(),
+        pre_steps: copy.pre_steps.clone(),
     })
 }
 
@@ -325,12 +343,19 @@ pub fn start_batch(
     if items.is_empty() {
         return Err(CoreError::Invalid("当てるアイテムがありません".into()));
     }
+    let input_v = if recipe.is_v2() {
+        INPUT_V_EXTENDED
+    } else {
+        INPUT_V
+    };
     let input = BatchInput {
-        v: INPUT_V,
+        v: input_v,
         recipe: Some(RecipeInput {
             doc,
             name: recipe.name,
             bindings: recipe.bindings,
+            ml_inputs: recipe.ml_inputs,
+            pre_steps: recipe.pre_steps,
         }),
         mode,
         include_drafts: req.include_drafts,
@@ -429,6 +454,9 @@ pub fn pending_batch(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
 
 /// 終わっていない（と `since` 以後に失敗・中止した）一括のジョブの入力が指すレシピの文書の根（GC の部品の片付けが残す。
 /// `save::gc_roots` が足す）。
+type HeadImage = (Arc<kura_engine::value::Image>, [u8; 32]);
+type PreStepOutput = (Vec<MaterializedPreStep>, Vec<serde_json::Value>);
+
 pub(crate) fn roots_of_input(input_json: &str) -> Option<Digest> {
     serde_json::from_str::<BatchInput>(input_json)
         .ok()
@@ -570,6 +598,10 @@ impl UnitCx for BatchUnit<'_> {
         None
     }
 
+    fn row_ord(&self) -> i64 {
+        self.ord
+    }
+
     fn tag(&self) -> String {
         format!("{}-{}", self.ctx.id(), self.ord)
     }
@@ -594,8 +626,8 @@ struct Task {
 
 /// 働き手の結果。
 enum Outcome {
-    /// 書き終えた（コミットを待つ）。
-    Ready(Task, Box<Written>),
+    /// 書き終えた（コミットを待つ。行スコープの ML ブロブピンをコミット完了・中止まで保持）。
+    Ready(Task, Box<Written>, Vec<BlobPin>),
     /// 働き手がそのままコミットした（元に戻す一括の、ファイルを書かない戻し・ゴミ箱へ。行は同じトランザクションで書いた）。
     /// 中身が変わったならその種類（後のジョブを積む）。
     Done { saved: Option<MediaKind> },
@@ -641,7 +673,7 @@ struct Applied {
 impl JobHandler for BatchHandler {
     fn run(&self, ctx: &JobContext) -> Result<JobEnd> {
         let input: BatchInput = serde_json::from_str(ctx.input())?;
-        if input.v != INPUT_V {
+        if !is_supported_input_v(input.v) {
             return Err(CoreError::Invalid(format!(
                 "一括のジョブの入力の版 {} を知りません",
                 input.v
@@ -962,7 +994,7 @@ impl BatchHandler {
             }
             drop(out_tx);
             let mut in_flight = 0usize;
-            let mut ready: Vec<(Task, Box<Written>)> = Vec::new();
+            let mut ready: Vec<(Task, Box<Written>, Vec<BlobPin>)> = Vec::new();
             let mut group_since: Option<Instant> = None;
             let mut stop: Option<Stop> = None;
             // 働き手がそのままコミットした分の後のジョブ（まとまりごとに積む）
@@ -971,8 +1003,11 @@ impl BatchHandler {
                 let next = observe(ctx, stop);
                 if next == Some(Stop::Canceled) && stop != Some(Stop::Canceled) {
                     // 中止を見たらすぐ残りの行を canceled にする（このあと落ちても、開き直した一括が残りを当てない）。書き
-                    // 終えた分は落とす
-                    ready.clear();
+                    // 終えた分は落とし、行スコープの ML ブロブピンも解放する
+                    for (t, w, pins) in ready.drain(..) {
+                        drop(w);
+                        release_batch_row_blobs(ctx.library(), job, t.ord, pins);
+                    }
                     group_since = None;
                     let now = now_ms();
                     if let Err(e) = db.write(move |tx| cancel_rows(tx, job, now)) {
@@ -1029,12 +1064,13 @@ impl BatchHandler {
                     Ok(outcome) => {
                         in_flight = in_flight.saturating_sub(1);
                         match outcome {
-                            Outcome::Ready(task, written) => {
+                            Outcome::Ready(task, written, pins) => {
                                 if canceled {
                                     drop(written);
+                                    release_batch_row_blobs(ctx.library(), job, task.ord, pins);
                                 } else {
                                     group_since.get_or_insert_with(Instant::now);
-                                    ready.push((task, written));
+                                    ready.push((task, written, pins));
                                 }
                             }
                             Outcome::Finished {
@@ -1077,7 +1113,11 @@ impl BatchHandler {
             if !follow.is_empty() {
                 queue_follow_ups(ctx, &follow);
             }
-            // 誤りで抜けたときも、準備の途中の働き手をすぐ止める（書き終えたものは受けずに落とす）
+            // 誤りで抜けたときも、準備の途中の働き手をすぐ止める（書き終えたものと行ピンも片付ける）
+            for (t, w, pins) in ready.drain(..) {
+                drop(w);
+                release_batch_row_blobs(ctx.library(), job, t.ord, pins);
+            }
             yielding.store(true, Ordering::Release);
             drop(task_tx);
             result.map(|()| stop.unwrap_or(Stop::Finished))
@@ -1098,7 +1138,7 @@ impl BatchHandler {
         &self,
         ctx: &JobContext,
         plan: &Plan,
-        group: Vec<(Task, Box<Written>)>,
+        group: Vec<(Task, Box<Written>, Vec<BlobPin>)>,
         durability: &dyn Durability,
         yielding: &AtomicBool,
         done: &mut i64,
@@ -1107,7 +1147,7 @@ impl BatchHandler {
         let db = ctx.library().db();
         let job = ctx.id();
         // 区切りの同期（書き終えた中身をドライブのキャッシュから流してから、それを指す行をコミットする）
-        if let Some((_, w)) = group.first() {
+        if let Some((_, w, _)) = group.first() {
             File::open(w.part())
                 .and_then(|f| durability.barrier(&f))
                 .map_err(|e| {
@@ -1119,9 +1159,11 @@ impl BatchHandler {
         let save_as = matches!(plan.mode, ModeInput::SaveAs { .. });
         let mut retry = Vec::new();
         let mut saved: Vec<MediaKind> = Vec::new();
-        for (task, written) in group {
+        for (task, written, pins) in group {
             if ctx.control() == Control::Cancel {
-                break;
+                drop(written);
+                release_batch_row_blobs(ctx.library(), job, task.ord, pins);
+                continue;
             }
             let unit = BatchUnit {
                 ctx,
@@ -1150,6 +1192,8 @@ impl BatchHandler {
                 Ok(Committed {
                     saved: Some(kind), ..
                 }) => {
+                    // Saver::commit が (job_id, row_ord) のみを DB から解放済み（他行のピンは無傷）
+                    drop(pins);
                     saved.push(kind);
                     *commits += 1;
                     *done += 1;
@@ -1159,11 +1203,13 @@ impl BatchHandler {
                     message,
                     ..
                 }) => {
-                    // 同じ中身のアイテムがある（版を足さない・作らない）
+                    // 同じ中身のアイテムがある（版を足さない・作らない。finish_existing が該当行のみ解放済み）
+                    drop(pins);
                     finish_row(db, job, task.ord, "existing", "Existing", &message)?;
                     *done += 1;
                 }
                 Err(CoreError::Conflict(why)) if task.attempt == 0 => {
+                    release_batch_row_blobs(ctx.library(), job, task.ord, pins);
                     ctx.log(&format!(
                         "アイテム {} は土台が変わったので、読み直してやり直します：{why}",
                         task.item_id
@@ -1174,8 +1220,10 @@ impl BatchHandler {
                     #[cfg(test)]
                     if self.crash_now(*commits).is_some() {
                         // テストの強制終了：後始末をせずに戻る
+                        drop(pins);
                         return Err(e);
                     }
+                    release_batch_row_blobs(ctx.library(), job, task.ord, pins);
                     let state = if matches!(e, CoreError::Conflict(_)) {
                         "skipped"
                     } else {
@@ -1243,7 +1291,33 @@ impl BatchHandler {
         let head_doc = head_doc(db, &runtime, item, head.version).map_err(failed)?;
         let stopped = || Outcome::Stopped(kept_keys(db, item, &head_doc));
         let facts = db.read(|c| facts_of(c, item)).map_err(failed)?;
-        let instance = match self.bind(unit, &runtime, &applied.recipe, item, &head_doc, &facts)? {
+        let mut row_pins = RowPinGuard::new(ctx.library(), ctx.id(), task.ord);
+        let (materialized_ml, pre_results, pre_record) = if applied.recipe.is_v2() {
+            match self.materialize_extensions(
+                unit,
+                &runtime,
+                &applied.recipe,
+                item,
+                &head,
+                &head_doc,
+                &mut row_pins,
+            )? {
+                Flow::Go(done) => done,
+                Flow::Stop(_) => return Ok(stopped()),
+            }
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        let instance = match self.bind(
+            unit,
+            &runtime,
+            &applied.recipe,
+            item,
+            &head_doc,
+            &facts,
+            &materialized_ml,
+            &pre_results,
+        )? {
             Flow::Go(instance) => instance,
             Flow::Stop(_) => return Ok(stopped()),
         };
@@ -1252,11 +1326,16 @@ impl BatchHandler {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(serde_json::Value::Null);
-        let record = json!({
+        let mut record = json!({
             "job": ctx.id(),
             "recipe": { "name": applied.recipe.name, "digest": applied.digest },
             "bound": bound,
         });
+        if !pre_record.is_empty()
+            && let Some(obj) = record.as_object_mut()
+        {
+            obj.insert("preSteps".into(), serde_json::Value::Array(pre_record));
+        }
         // 3. 準備
         let names = match &plan.mode {
             ModeInput::Overwrite | ModeInput::Undo { .. } | ModeInput::Merge { .. } => None,
@@ -1314,7 +1393,7 @@ impl BatchHandler {
             other => other,
         };
         match prepared {
-            Ok(Flow::Go(w)) => Ok(Outcome::Ready(task, Box::new(w))),
+            Ok(Flow::Go(w)) => Ok(Outcome::Ready(task, Box::new(w), row_pins.disarm())),
             Ok(Flow::Stop(_)) => Ok(stopped()),
             // 書けない形式（上書き。別名は代わりの形式でも書けない）
             Err(CoreError::Unwritable(why)) => Err(Skip::skipped("FormatUnavailable", why)),
@@ -1329,9 +1408,10 @@ impl BatchHandler {
         }
     }
 
-    /// 継ぎ足して結び付ける（`Engine::instantiate`。一括のプールで）。結び付けがあれば、保存が読むのと同じ入力の形を読む
-    /// （[`Self::input_shape`]）。終わりからの秒で、見出しの長さが上限しか分からない（MP3・AAC）なら、形を読めた段で流して
-    /// 数えた長さで結び付け直す（エディタがデコードした値の長さで結び付けるのと同じ値にする）。
+    /// 継ぎ足して結び付ける（`Engine::instantiate` / `instantiate_with_inputs`。一括のプールで）。結び付けがあれば、
+    /// 保存が読むのと同じ入力の形を読む（[`Self::input_shape`]）。終わりからの秒で、見出しの長さが上限しか分からない
+    /// （MP3・AAC）なら、形を読めた段で流して数えた長さで結び付け直す。
+    #[allow(clippy::too_many_arguments)]
     fn bind(
         &self,
         unit: &BatchUnit<'_>,
@@ -1340,10 +1420,25 @@ impl BatchHandler {
         item: i64,
         head_doc: &Graph,
         facts: &Facts,
+        materialized_ml: &[MaterializedMl],
+        pre_results: &[MaterializedPreStep],
     ) -> std::result::Result<Flow<kura_engine::recipe::Instance>, Skip> {
         let instantiate = |shapes: &BTreeMap<InputId, Shape>| {
             runtime
-                .bulk(|e| e.instantiate(head_doc, recipe, shapes, facts))
+                .bulk(|e| {
+                    if recipe.is_v2() {
+                        e.instantiate_with_inputs(
+                            head_doc,
+                            recipe,
+                            shapes,
+                            facts,
+                            materialized_ml,
+                            pre_results,
+                        )
+                    } else {
+                        e.instantiate(head_doc, recipe, shapes, facts)
+                    }
+                })
                 .map_err(bind_skip)
         };
         if recipe.bindings.is_empty() {
@@ -1355,7 +1450,20 @@ impl BatchHandler {
             Err(e) => return Err(Skip::failed(&e)),
         };
         let shapes = BTreeMap::from([(InputId(0), read.shape)]);
-        match runtime.bulk(|e| e.instantiate(head_doc, recipe, &shapes, facts)) {
+        match runtime.bulk(|e| {
+            if recipe.is_v2() {
+                e.instantiate_with_inputs(
+                    head_doc,
+                    recipe,
+                    &shapes,
+                    facts,
+                    materialized_ml,
+                    pre_results,
+                )
+            } else {
+                e.instantiate(head_doc, recipe, &shapes, facts)
+            }
+        }) {
             Err(BindError::NoLength { .. }) if read.stage.is_some() => {
                 let exact = match self.count_frames(unit, &read) {
                     Ok(Flow::Go(shape)) => shape,
@@ -1366,6 +1474,564 @@ impl BatchHandler {
             }
             other => other.map(Flow::Go).map_err(bind_skip),
         }
+    }
+
+    /// `schema: 2` レシピの外部実体化段階（M32a。ML 推論・キャッシュ解決および `audio.silence` 有界ストリーミング解析）。
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn materialize_extensions(
+        &self,
+        unit: &BatchUnit<'_>,
+        runtime: &EngineRuntime,
+        recipe: &Recipe,
+        item: i64,
+        head: &versions::Head,
+        head_doc: &Graph,
+        row_pins: &mut RowPinGuard<'_>,
+    ) -> std::result::Result<
+        Flow<(
+            Vec<MaterializedMl>,
+            Vec<MaterializedPreStep>,
+            Vec<serde_json::Value>,
+        )>,
+        Skip,
+    > {
+        let mut materialized_ml = Vec::new();
+        let mut pre_results = Vec::new();
+        let mut pre_record = Vec::new();
+        if !recipe.ml_inputs.is_empty() {
+            match self
+                .materialize_ml_inputs(unit, runtime, recipe, item, head, head_doc, row_pins)?
+            {
+                Flow::Go(list) => materialized_ml = list,
+                Flow::Stop(end) => return Ok(Flow::Stop(end)),
+            }
+        }
+        if !recipe.pre_steps.is_empty() {
+            match self.materialize_pre_steps(unit, runtime, recipe, item, head, head_doc)? {
+                Flow::Go((results, records)) => {
+                    pre_results = results;
+                    pre_record = records;
+                }
+                Flow::Stop(end) => return Ok(Flow::Stop(end)),
+            }
+        }
+        Ok(Flow::Go((materialized_ml, pre_results, pre_record)))
+    }
+
+    /// 記号 ML スロットを優先度キュー（`MlPriority::Bulk`）・`edit_ml_assets` キャッシュ・別プロセス働き手で実体化する。
+    #[allow(clippy::too_many_arguments)]
+    fn materialize_ml_inputs(
+        &self,
+        unit: &BatchUnit<'_>,
+        runtime: &EngineRuntime,
+        recipe: &Recipe,
+        item: i64,
+        head: &versions::Head,
+        head_doc: &Graph,
+        row_pins: &mut RowPinGuard<'_>,
+    ) -> std::result::Result<Flow<Vec<MaterializedMl>>, Skip> {
+        let failed = |e: CoreError| Skip::failed(&e);
+        if head.kind != MediaKind::Image {
+            return Err(Skip::skipped(
+                "NotApplicable",
+                "ML マスク処理は画像だけに適用できます".into(),
+            ));
+        }
+        let library = unit.ctx.library();
+        let mon = UnitMonitor(unit);
+        let (img, input_digest) = match self.render_head_image(unit, runtime, item, head_doc)? {
+            Flow::Go(pair) => pair,
+            Flow::Stop(end) => return Ok(Flow::Stop(end)),
+        };
+        let w = img.px.width();
+        let h = img.px.height();
+        if w == 0 || h == 0 || u64::from(w) > 16_384 || u64::from(h) > 16_384 {
+            return Err(Skip::skipped(
+                "NotApplicable",
+                format!("ML マスク処理の対応寸法外です（{w}×{h} px）"),
+            ));
+        }
+        let color_space = resolve_ml_color_space(head_doc.working_color_space, &img);
+        let input_key = kura_engine::digest::hash_canonical(
+            "kura-ml-batch-key-v1",
+            &(Digest(input_digest), w, h),
+        )
+        .map_err(|e| failed(from_engine("ML 入力の指紋を計算できません", e)))?
+        .0;
+        let mut rgba_cache: Option<Vec<u8>> = None;
+        let mut out = Vec::with_capacity(recipe.ml_inputs.len());
+        let mask_shape = Shape::Image {
+            w: Dim::Exact(w as u64),
+            h: Dim::Exact(h as u64),
+            fmt: kura_engine::value::PixelFormat::Gray8,
+        };
+
+        for slot in &recipe.ml_inputs {
+            // 優先調停キュー（Batch = Bulk）。Editor の対話要求が待機中なら譲り、cancel/pause で即離脱する。
+            let _ml_slot = match self.engine.ml_arbiter().acquire(MlPriority::Bulk, &mon) {
+                Ok(guard) => guard,
+                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
+            };
+            let params_str = String::from_utf8(
+                kura_engine::digest::canonical_within(
+                    &slot.params_json,
+                    kura_engine::recipe::MAX_ML_PARAMS_BYTES,
+                )
+                .map_err(|e| failed(from_engine("ML スロット引数を正規化できません", e)))?,
+            )
+            .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
+
+            // 1. edit_ml_assets キャッシュ再利用（同入力・生成器・引数ならワーカー起動 0 回）
+            if let Some(hit) = ml_assets::lookup_cached(
+                library,
+                &input_digest,
+                &slot.generator,
+                &params_str,
+                &input_key,
+            )
+            .map_err(failed)?
+            {
+                let hash = hit.record.hash;
+                row_pins.pin_hit(hit).map_err(failed)?;
+                out.push(MaterializedMl {
+                    slot: slot.slot.clone(),
+                    hash: Digest(hash),
+                    shape: mask_shape,
+                });
+                continue;
+            }
+
+            // 2. キャッシュミス：働き手で推論して edit_ml_assets + CAS へ永続登録し、行スコープピンを保持
+            let Some(generator) = MlGenerator::parse(&slot.generator) else {
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!("この環境は ML 生成器 {} に対応していません", slot.generator),
+                ));
+            };
+            let Some(provider) = self.engine.ml_mask_provider() else {
+                return Err(Skip::skipped(
+                    "Unavailable",
+                    "この環境では機械学習のマスク生成に対応していません".into(),
+                ));
+            };
+            let pixels = u64::from(w).saturating_mul(u64::from(h));
+            let peak_bytes = pixels.saturating_mul(4).saturating_add(pixels);
+            let _lease = match runtime.budget().acquire(peak_bytes, Class::Bulk, &mon) {
+                Ok(lease) => lease,
+                Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                    return Ok(Flow::Stop(JobEnd::Paused));
+                }
+                Err(e) => return Err(failed(from_engine("ML 推論のメモリを確保できません", e))),
+            };
+            let rgba_premultiplied = match &rgba_cache {
+                Some(cached) => cached.clone(),
+                None => {
+                    let bytes = image_to_premultiplied_rgba8(&img)
+                        .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
+                    if recipe.ml_inputs.len() > 1 {
+                        rgba_cache = Some(bytes.clone());
+                    }
+                    bytes
+                }
+            };
+            let req = MlMaskRequest {
+                generator,
+                color_space,
+                width: w,
+                height: h,
+                rgba_premultiplied,
+                staging_dir: library.layout().staging_dir(),
+            };
+            let generated = match provider.generate_mask(req, &mon) {
+                Ok(MlMaskOutcome::Generated(g)) => g,
+                Ok(MlMaskOutcome::Empty) => {
+                    return Err(Skip::skipped(
+                        "NotApplicable",
+                        match generator {
+                            MlGenerator::Foreground => "被写体が見つかりませんでした".into(),
+                            MlGenerator::Person => "人物が見つかりませんでした".into(),
+                        },
+                    ));
+                }
+                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+                Err(MlWorkerError::Unsupported(m)) => return Err(Skip::skipped("Unsupported", m)),
+                Err(MlWorkerError::Unavailable(m)) => return Err(Skip::skipped("Unavailable", m)),
+                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
+            };
+            let hit = ml_assets::register_png(
+                library,
+                &generated.png_bytes,
+                &NewMlAsset {
+                    generator: generator.as_str(),
+                    params_json: &params_str,
+                    input_digest,
+                    input_key,
+                    os_version: &generated.os_version,
+                    compute_device: &generated.compute_device,
+                },
+            )
+            .map_err(failed)?;
+            let hash = hit.record.hash;
+            row_pins.pin_hit(hit).map_err(failed)?;
+            out.push(MaterializedMl {
+                slot: slot.slot.clone(),
+                hash: Digest(hash),
+                shape: mask_shape,
+            });
+        }
+        drop(rgba_cache);
+        drop(img);
+        Ok(Flow::Go(out))
+    }
+
+    /// ML 推論入力のため、編集済みの頭文書 `head_doc` を等倍の静止画 `Arc<Image>` として描画する。
+    fn render_head_image(
+        &self,
+        unit: &BatchUnit<'_>,
+        runtime: &EngineRuntime,
+        item: i64,
+        head_doc: &Graph,
+    ) -> std::result::Result<Flow<HeadImage>, Skip> {
+        let failed = |e: CoreError| Skip::failed(&e);
+        let library = unit.ctx.library();
+        let db = library.db();
+        let codecs = self.engine.codecs();
+        let limits = runtime.bulk(|e| e.limits().clone());
+        let mon = UnitMonitor(unit);
+        let original = db
+            .read(|c| versions::original(c, item))
+            .map_err(failed)?
+            .ok_or_else(|| Skip::skipped("Gone", "アイテムがありません".into()))?;
+        let mut values = BTreeMap::new();
+        let mut shapes = BTreeMap::new();
+        let mut _leases = Vec::new();
+        for slot in &head_doc.inputs {
+            let (hash, ext) = match slot.role {
+                InputRole::Primary => (original.hash, original.ext.clone()),
+                InputRole::Fixed { hash } => {
+                    let (_, ext, _) = db
+                        .read(|c| ledger::blob_of(c, &hash.0))
+                        .map_err(failed)?
+                        .ok_or_else(|| {
+                            failed(CoreError::NotFound("固定の素材が見つかりません".into()))
+                        })?;
+                    (hash.0, ext)
+                }
+                InputRole::Selection => {
+                    return Err(Skip::skipped(
+                        "NotApplicable",
+                        "選択入力には ML マスクを適用できません".into(),
+                    ));
+                }
+            };
+            let format = format_id(&ext).ok_or_else(|| {
+                Skip::skipped("NotApplicable", format!("元の形式（{ext}）を読めません"))
+            })?;
+            let path = library.layout().content_path(&hash, &ext);
+            let read = match staged_shape(
+                &self.engine,
+                path.clone(),
+                format,
+                slot.decode.clone(),
+                &JobShape {
+                    unit,
+                    mon: UnitMonitor(unit),
+                    runtime,
+                },
+            ) {
+                Ok(Flow::Go(r)) => r,
+                Ok(Flow::Stop(end)) => return Ok(Flow::Stop(end)),
+                Err(e) => return Err(failed(e)),
+            };
+            let value_bytes = read.shape.value_bytes();
+            let lease = match runtime.budget().acquire(value_bytes, Class::Bulk, &mon) {
+                Ok(l) => l,
+                Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                    return Ok(Flow::Stop(JobEnd::Paused));
+                }
+                Err(e) => return Err(failed(from_engine("画像を読むメモリを確保できません", e))),
+            };
+            if read.platform {
+                unit.mark(DECODING, 0.0, "元を読んでいます")
+                    .map_err(failed)?;
+            }
+            let decoded =
+                runtime.bulk(|_| codecs.decode_path(&path, format, &slot.decode, &limits, &mon));
+            if read.platform {
+                unit.mark(DECODED, 0.0, "元を読みました").map_err(failed)?;
+            }
+            let (val, _) = match decoded {
+                Ok(pair) => pair,
+                Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                    return Ok(Flow::Stop(JobEnd::Paused));
+                }
+                Err(e) => return Err(failed(from_engine("元を読めません", e))),
+            };
+            let digest = val
+                .digest()
+                .map_err(|e| failed(from_engine("入力画像の指紋を計算できません", e)))?;
+            shapes.insert(slot.id, val.shape());
+            values.insert(
+                slot.id,
+                kura_engine::render::InputValue {
+                    value: val,
+                    source: digest,
+                },
+            );
+            _leases.push(lease);
+        }
+        let plan = runtime
+            .bulk(|e| e.compile(head_doc, &shapes))
+            .map_err(|issues| {
+                Skip::skipped("NotApplicable", format!("文書を描けません：{issues}"))
+            })?;
+        let rendered = match runtime.bulk(|e| e.render(&plan, &values, &mon)) {
+            Ok(r) => r,
+            Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                return Ok(Flow::Stop(JobEnd::Paused));
+            }
+            Err(e) => return Err(failed(from_engine("ML 入力用の画像を描けません", e))),
+        };
+        let Some(out) = rendered.outputs.into_iter().next() else {
+            return Err(failed(CoreError::Invalid("文書に出力がありません".into())));
+        };
+        let digest = out
+            .value
+            .digest()
+            .map_err(|e| failed(from_engine("入力画像の指紋を計算できません", e)))?;
+        let Value::Image(img) = out.value else {
+            return Err(Skip::skipped(
+                "NotApplicable",
+                "ML マスク処理は 1 枚の静止画だけに適用できます".into(),
+            ));
+        };
+        Ok(Flow::Go((img, digest.0)))
+    }
+
+    /// 事前解析ステップ（`AudioTrimSilence`）を有界ストリーミング解析で実行する（60 分級でも全量 RAM 展開なし）。
+    fn materialize_pre_steps(
+        &self,
+        unit: &BatchUnit<'_>,
+        runtime: &EngineRuntime,
+        recipe: &Recipe,
+        item: i64,
+        head: &versions::Head,
+        head_doc: &Graph,
+    ) -> std::result::Result<Flow<PreStepOutput>, Skip> {
+        let failed = |e: CoreError| Skip::failed(&e);
+        let mut results = Vec::new();
+        let mut records = Vec::new();
+        for step in &recipe.pre_steps {
+            match *step {
+                PreAnalysisStep::AudioTrimSilence {
+                    threshold_db,
+                    min_silence_ms,
+                    pad_ms,
+                } => {
+                    if head.kind != MediaKind::Audio {
+                        return Err(Skip::skipped(
+                            "NotApplicable",
+                            "無音自動トリムは音声だけに適用できます".into(),
+                        ));
+                    }
+                    let library = unit.ctx.library();
+                    let db = library.db();
+                    let codecs = self.engine.codecs();
+                    let limits = runtime.bulk(|e| e.limits().clone());
+                    let mon = UnitMonitor(unit);
+                    let original = db
+                        .read(|c| versions::original(c, item))
+                        .map_err(failed)?
+                        .ok_or_else(|| Skip::skipped("Gone", "アイテムがありません".into()))?;
+                    let format = format_id(&original.ext).ok_or_else(|| {
+                        Skip::skipped(
+                            "NotApplicable",
+                            format!("元の形式（{}）を読めません", original.ext),
+                        )
+                    })?;
+                    let opts = head_doc
+                        .inputs
+                        .first()
+                        .map(|s| s.decode.clone())
+                        .unwrap_or_default();
+                    let options_digest = anchors::options_digest(&opts).map_err(failed)?;
+                    let found = db
+                        .read(|c| anchors::find(c, &original.hash, &options_digest))
+                        .map_err(failed)?;
+                    let original_path =
+                        library.layout().content_path(&original.hash, &original.ext);
+                    let scx = StreamCx {
+                        ctx: unit,
+                        runtime,
+                        codecs: &codecs,
+                        engine: &self.engine,
+                        layout: library.layout(),
+                        original: &original_path,
+                        original_hash: original.hash,
+                        format,
+                        opts: &opts,
+                        limits: &limits,
+                        mon: &mon,
+                        class: Class::Bulk,
+                    };
+                    let mut passes = StreamPasses::new(&scx, 1.0, false);
+                    let mut warnings = Vec::new();
+                    let mut work = None;
+                    let want = match &found {
+                        Some(a) => StreamWant::Recorded {
+                            decoded: &a.decoded,
+                            platform: true,
+                        },
+                        None => StreamWant::Any,
+                    };
+                    let stream_in = match read_stream_input(
+                        &scx,
+                        found.clone(),
+                        want,
+                        "無音を解析できません",
+                        &mut warnings,
+                        &mut passes,
+                        &mut work,
+                    )
+                    .map_err(failed)?
+                    {
+                        Flow::Go(r) => r.or_mismatch().map_err(failed)?,
+                        Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                    };
+                    let _resident =
+                        match runtime
+                            .budget()
+                            .acquire(stream_in.resident, Class::Bulk, &mon)
+                        {
+                            Ok(l) => l,
+                            Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                                return Ok(Flow::Stop(JobEnd::Paused));
+                            }
+                            Err(e) => {
+                                return Err(failed(from_engine(
+                                    "無音解析のメモリを確保できません",
+                                    e,
+                                )));
+                            }
+                        };
+                    let in_shape = stream_in.value.shape();
+                    let Shape::Audio {
+                        rate,
+                        frames: Dim::Exact(total_frames),
+                        ..
+                    } = in_shape
+                    else {
+                        return Err(Skip::skipped(
+                            "NotApplicable",
+                            "長さの確定しない音声には無音自動トリムを使えません".into(),
+                        ));
+                    };
+                    let shapes = BTreeMap::from([(InputId(0), in_shape)]);
+                    let plan =
+                        runtime
+                            .bulk(|e| e.compile(head_doc, &shapes))
+                            .map_err(|issues| {
+                                Skip::skipped(
+                                    "NotApplicable",
+                                    format!("音声を計画できません：{issues}"),
+                                )
+                            })?;
+                    let out_id = head_doc
+                        .outputs
+                        .first()
+                        .map_or(kura_engine::doc::OutputId(0), |o| o.id);
+                    let out_shape = plan
+                        .output_shapes()
+                        .into_iter()
+                        .find(|(id, _)| *id == out_id)
+                        .map(|(_, s)| s)
+                        .ok_or_else(|| {
+                            failed(CoreError::Invalid("文書に出力がありません".into()))
+                        })?;
+                    let Shape::Audio {
+                        rate: out_rate,
+                        frames: Dim::Exact(out_frames),
+                        ..
+                    } = out_shape
+                    else {
+                        let _ = rate;
+                        let _ = total_frames;
+                        return Err(Skip::skipped(
+                            "NotApplicable",
+                            "長さの確定しない音声には無音自動トリムを使えません".into(),
+                        ));
+                    };
+                    let src_fp =
+                        kura_engine::render::cache::Fingerprint::of_decoded(&stream_in.decoded);
+                    let inputs = BTreeMap::from([(
+                        InputId(0),
+                        kura_engine::render::cache::FingerprintedInput {
+                            value: stream_in.value,
+                            source: Digest(original.hash),
+                            fingerprint: src_fp,
+                        },
+                    )]);
+                    let mut cache = kura_engine::render::cache::NodeCache::new(0);
+                    let decision = match auto_trim::scan_silence_bulk(
+                        runtime,
+                        &plan,
+                        &inputs,
+                        &mut cache,
+                        out_id,
+                        &out_shape,
+                        out_rate,
+                        out_frames,
+                        threshold_db,
+                        min_silence_ms,
+                        pad_ms,
+                        &mon,
+                    ) {
+                        Ok(d) => d,
+                        Err(e) if matches!(e.root(), EngineError::Canceled) => {
+                            return Ok(Flow::Stop(JobEnd::Paused));
+                        }
+                        Err(e) => return Err(failed(from_engine("無音を解析できません", e))),
+                    };
+                    drop(inputs);
+                    drop(cache);
+                    drop(_resident);
+                    drop(work);
+                    match decision {
+                        TrimDecision::AllSilent => {
+                            return Err(Skip::skipped(
+                                "AllSilent",
+                                "全体が無音のためトリムできませんでした".into(),
+                            ));
+                        }
+                        TrimDecision::NoChange => {
+                            results.push(MaterializedPreStep::AudioTrimNoChange);
+                            records.push(json!({
+                                "type": "audioTrimSilence",
+                                "status": "noChange",
+                                "thresholdDb": threshold_db,
+                                "minSilenceMs": min_silence_ms,
+                                "padMs": pad_ms,
+                            }));
+                        }
+                        TrimDecision::Trim { start, end } => {
+                            results.push(MaterializedPreStep::AudioTrim { start, end });
+                            records.push(json!({
+                                "type": "audioTrimSilence",
+                                "status": "trimmed",
+                                "start": start,
+                                "end": end,
+                                "originalFrames": out_frames,
+                                "thresholdDb": threshold_db,
+                                "minSilenceMs": min_silence_ms,
+                                "padMs": pad_ms,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Flow::Go((results, records)))
     }
 
     /// 結び付けのための入力 0 の形（保存が読むのと同じもの。[`read_input_shape`]）：段ごとに一括の枠で予算を待ち、OS の段なら
@@ -1807,6 +2473,133 @@ pub fn save_as_names(template: &str, title: &str) -> (String, String) {
     };
     let stem = name.replace(['/', '\0'], "_");
     (name, stem)
+}
+
+/// 1 件のバッチ行（`(job_id, row_ord)`）が実体化した ML ブロブの二重ピン（インメモリ `BlobPin` ＋ DB `edit_job_blobs`）。
+/// `disarm()` されないままスコープを抜けた場合（skip / failed / retry / stop / panic）は自動で該当行スコープのピンだけを解放する。
+struct RowPinGuard<'a> {
+    library: &'a Library,
+    job: JobId,
+    ord: i64,
+    pins: Vec<BlobPin>,
+    armed: bool,
+}
+
+impl<'a> RowPinGuard<'a> {
+    fn new(library: &'a Library, job: JobId, ord: i64) -> Self {
+        Self {
+            library,
+            job,
+            ord,
+            pins: Vec::new(),
+            armed: false,
+        }
+    }
+
+    fn pin_hit(&mut self, hit: MlAssetHit) -> Result<()> {
+        let job = self.job;
+        let ord = self.ord;
+        let blob_id = hit.record.blob_id;
+        // ロック順: ingest なし・BlobPin 保持中 → Db::write()
+        self.library.db().write(move |tx| {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO edit_job_blobs (job_id, row_ord, blob_id) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![job, ord, blob_id])?;
+            Ok(())
+        })?;
+        self.pins.push(hit.pin);
+        self.armed = true;
+        Ok(())
+    }
+
+    fn disarm(mut self) -> Vec<BlobPin> {
+        self.armed = false;
+        std::mem::take(&mut self.pins)
+    }
+}
+
+impl Drop for RowPinGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let pins = std::mem::take(&mut self.pins);
+            release_batch_row_blobs(self.library, self.job, self.ord, pins);
+        }
+    }
+}
+
+/// 一括加工ジョブの特定行 `(job_id, row_ord)` の固定素材ピンを解放し、他表から参照されず未ピンとなった
+/// `edit_ml_assets` 行とブロブを安全に片付ける（他行 `row_ord != ord` のピンには一切触れない）。
+fn release_batch_row_blobs(library: &Library, job: JobId, ord: i64, pins: Vec<BlobPin>) {
+    if pins.is_empty() {
+        return;
+    }
+    let db = library.db();
+    let _gate = library.ingest_exclusive();
+    let hashes_res = db.read(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT b.hash, b.ext FROM edit_job_blobs jb
+               JOIN blobs b ON b.id = jb.blob_id
+              WHERE jb.job_id = ?1 AND jb.row_ord = ?2",
+        )?;
+        let rows = stmt.query_map(params![job, ord], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (hash, ext) = row?;
+            if let Ok(h) = <[u8; 32]>::try_from(hash.as_slice()) {
+                out.push((h, ext));
+            }
+        }
+        Ok(out)
+    });
+    let Ok(rows) = hashes_res else {
+        drop(pins);
+        return;
+    };
+    if rows.is_empty() {
+        drop(pins);
+        return;
+    }
+    let hashes: Vec<[u8; 32]> = rows.iter().map(|(h, _)| *h).collect();
+    // 自分の行ピンを先に外してから、他セッション・他行のピン状態スナップショットを採取する
+    drop(pins);
+    let pinned = library.pinned_blobs_snapshot();
+    let pending_ids = match db.write(move |tx| {
+        let now = now_ms();
+        let mut ids = Vec::with_capacity(rows.len());
+        for (hash, ext) in &rows {
+            ids.push(ledger::announce(
+                tx,
+                hash,
+                ext,
+                ledger::PendingKind::Delete,
+                Some(job),
+                now,
+            )?);
+        }
+        Ok(ids)
+    }) {
+        Ok(ids) => ids,
+        Err(_) => return,
+    };
+    let pending_clone = pending_ids.clone();
+    let released = match db.write(move |tx| {
+        tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = ?2")?
+            .execute(params![job, ord])?;
+        super::ml_assets::delete_unreferenced_in_tx(tx, &hashes, &pinned)?;
+        ledger::release(tx, &hashes)
+    }) {
+        Ok(r) => r,
+        Err(_) => {
+            let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_clone).map(|_| ()));
+            return;
+        }
+    };
+    if ledger::remove_files(library.layout(), &released) == 0 && !pending_ids.is_empty() {
+        let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_ids).map(|_| ()));
+    }
 }
 
 /// まとまりのコミットのあとに、後のジョブを積む（中身が変わったのでサムネイル、画像・音声は解析、音声はプロキシ）。積めなくても

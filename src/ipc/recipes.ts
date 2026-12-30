@@ -1,7 +1,9 @@
 import {
   type Binding_Deserialize,
   commands,
+  type MlInputSlot_Serialize,
   type NodeId,
+  type PreAnalysisStep,
   type RecipeDto_Serialize,
   type RecipeImportedDto,
   type RecipeNote,
@@ -11,10 +13,16 @@ import {
 } from './bindings';
 import { unwrap } from './result';
 
-/** 1 件のレシピ（文書・結び付け・旧版の印）。 */
+/** 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
 export type RecipeDto = RecipeDto_Serialize;
 /** 作る・差し替えるときに渡す結び付け。 */
 export type RecipeBinding = Binding_Deserialize;
+/** 記号 ML 入力スロット（`schema: 2`）。 */
+export type MlInputSlot = MlInputSlot_Serialize;
+/** 事前解析ステップ（読み取り・入力共用）。 */
+export type { PreAnalysisStep };
+/** 作る・差し替えるときに渡す事前解析ステップ。 */
+export type PreAnalysisStepInput = PreAnalysisStep;
 
 export type {
   RecipeImportedDto,
@@ -34,7 +42,7 @@ export function getRecipe(id: number): Promise<RecipeDto> {
   return unwrap(commands.recipeGet(id));
 }
 
-/** エディタで選んだもの（含めるノード・出力の形式を含めるか・結び付け）。 */
+/** エディタで選んだもの（含めるノード・出力の形式を含めるか・結び付け・事前解析ステップ）。 */
 export interface RecipePick {
   /** エディタのセッション。 */
   session: string;
@@ -43,6 +51,8 @@ export interface RecipePick {
   /** 出力の形式を含めるか（偽なら「元と同じ」）。 */
   withFormat: boolean;
   bindings: RecipeBinding[];
+  /** 事前解析ステップ（音声の無音自動トリムなど。M32a）。 */
+  preSteps?: PreAnalysisStepInput[];
 }
 
 /** エディタの頭の文書からレシピを作る（レシピとして保存…）。ID を返す。 */
@@ -55,6 +65,7 @@ export function createRecipe(name: string, description: string, pick: RecipePick
       pick.keep,
       pick.withFormat,
       pick.bindings,
+      pick.preSteps ?? [],
     ),
   );
 }
@@ -62,7 +73,14 @@ export function createRecipe(name: string, description: string, pick: RecipePick
 /** レシピの中身をエディタの頭の文書から作り直して差し替える（見本で編集の保存。ID・名前・説明・並びはそのまま）。 */
 export function replaceRecipe(id: number, pick: RecipePick): Promise<null> {
   return unwrap(
-    commands.recipeReplace(id, pick.session, pick.keep, pick.withFormat, pick.bindings),
+    commands.recipeReplace(
+      id,
+      pick.session,
+      pick.keep,
+      pick.withFormat,
+      pick.bindings,
+      pick.preSteps ?? [],
+    ),
   );
 }
 

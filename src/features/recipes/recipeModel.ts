@@ -46,6 +46,19 @@ export function recipeMedia(ops: readonly string[]): RecipeMedia {
   return ops.some((op) => op.startsWith('audio.')) ? 'audio' : 'image';
 }
 
+/** 記号 ML 生成器識別子の表示バッジ文言（M32a）。 */
+export function mlGeneratorLabel(generator: string): string {
+  return t.mlBadge(generator);
+}
+
+/** 音声レシピへ追加する既定の無音自動トリム事前解析ステップ（-60 dBFS / 最小 100 ms / 余白 10 ms）。 */
+export const DEFAULT_AUDIO_TRIM_PRE_STEP = {
+  type: 'audioTrimSilence' as const,
+  thresholdDb: -60,
+  minSilenceMs: 100,
+  padMs: 10,
+};
+
 /** 形式の ID の表示名（PNG など）。 */
 export function formatLabel(format: string): string {
   return (ja.editor.formats as Record<string, string>)[format] ?? format.toUpperCase();

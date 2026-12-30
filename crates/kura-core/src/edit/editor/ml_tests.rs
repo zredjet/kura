@@ -2307,11 +2307,12 @@ fn e92_10_psd_user_mask_roundtrip_and_recipe_schema_1_refusal() {
     assert_eq!(corner_before[3], 0);
     assert_eq!(center_before, [180, 70, 210, 255]);
 
-    // 1. レシピ RECIPE_SCHEMA 1 は固定素材（ML マスク）を理由付き拒否する
+    // 1. M32a（ADR-287。ADR-272 D4 を置換）：ML 固定素材を含む背景削除文書は記号 MlInputSlot を自動抽出し、
+    //    サイズ非依存の mask.refine(invert:true) → mask.erase へ書き換えて schema 2 レシピとして保存できる。
     let g_head = head_graph(&env.env(), &s).unwrap();
     let keep_ids: Vec<NodeId> = g_head.nodes.iter().map(|n| n.id).collect();
     let runtime = env.engine.runtime().unwrap();
-    let recipe_err = recipes::create_from_editor(
+    let recipe_id = recipes::create_from_editor(
         env.lib.db(),
         runtime,
         "ML入りレシピ",
@@ -2321,11 +2322,21 @@ fn e92_10_psd_user_mask_roundtrip_and_recipe_schema_1_refusal() {
             keep: &keep_ids,
             with_format: false,
             bindings: Vec::new(),
+            pre_steps: Vec::new(),
         },
+    )
+    .expect("M32a: ML 固定素材を含む文書は記号 MlInputSlot を抽出してレシピ化できる");
+    let saved_ml_recipe = recipes::get(env.lib.db(), runtime, recipe_id).unwrap();
+    assert_eq!(saved_ml_recipe.recipe.ml_inputs.len(), 1);
+    assert_eq!(
+        saved_ml_recipe.recipe.ml_inputs[0].generator,
+        "vision.foreground/1"
     );
+    let saved_json = String::from_utf8(saved_ml_recipe.recipe.to_file().unwrap()).unwrap();
+    assert!(saved_json.contains(r#""schema":2"#), "{saved_json}");
     assert!(
-        recipe_err.is_err(),
-        "ML 固定素材を含む文書はレシピ化を拒否する"
+        !saved_json.contains("image.blank"),
+        "サイズ固定の image.blank を残さず mask.refine(invert:true) → mask.erase へ書き換える: {saved_json}"
     );
 
     // 2. PSD 書き出し → -2 ユーザーマスク格納確認 → 再取り込み＆展開表示で画素 1 ビット一致

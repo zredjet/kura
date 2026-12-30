@@ -26,6 +26,7 @@ import {
   bindingsFrom,
   bindSlots,
   choicesOf,
+  DEFAULT_AUDIO_TRIM_PRE_STEP,
   defaultRecipeName,
   defaultSeconds,
   EXCLUDED_BY_DEFAULT,
@@ -147,23 +148,39 @@ export function SaveRecipeSheet({
       new Set((imageLayers?.layers ?? []).filter((l) => l.fixedInput !== null).map((l) => l.id)),
     [imageLayers],
   );
+  const mlLayerGenerators = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const l of imageLayers?.layers ?? []) {
+      if (l.mlMaskGenerator) map.set(l.id, l.mlMaskGenerator);
+    }
+    return map;
+  }, [imageLayers]);
+  const isMlLayerUnit = useMemo(
+    () => (memberIds: readonly number[]) => memberIds.some((id) => mlLayerGenerators.has(id)),
+    [mlLayerGenerators],
+  );
   const hasFixedInput = useMemo(
     () => (memberIds: readonly number[]) =>
       memberIds.some((id) => {
+        if (mlLayerGenerators.has(id)) return false;
         if (fixedLayerIds.has(id)) return true;
         const n = doc.nodes[id];
         return n && Array.isArray(n.inputs)
           ? n.inputs.some((p) => p.from === 'input' && p.id > 0)
           : false;
       }),
-    [doc.nodes, fixedLayerIds],
+    [doc.nodes, fixedLayerIds, mlLayerGenerators],
   );
   const isLayerExcluded = useMemo(
-    () => (it: (typeof saveItems)[number]) =>
-      hasFixedInput(it.memberIds) ||
-      it.primaryOp === 'image.blank' ||
-      it.primaryOp === 'layer.blend',
-    [hasFixedInput],
+    () => (it: (typeof saveItems)[number]) => {
+      if (isMlLayerUnit(it.memberIds)) return false;
+      return (
+        hasFixedInput(it.memberIds) ||
+        it.primaryOp === 'image.blank' ||
+        it.primaryOp === 'layer.blend'
+      );
+    },
+    [hasFixedInput, isMlLayerUnit],
   );
   const isDefaultIncluded = (it: (typeof saveItems)[number]): boolean =>
     isPresetMode && hasAdjustOrFilter
@@ -216,6 +233,22 @@ export function SaveRecipeSheet({
     const n = audioNodes?.find((x) => x.id === node);
     return { rate: n?.inRate ?? sourceRate, length: n?.inFrames ?? null };
   };
+  const isAudioDoc = sourceRate !== null;
+  const [audioTrimSilence, setAudioTrimSilence] = useState(
+    () => recipe?.preSteps?.some((p) => p.type === 'audioTrimSilence') ?? false,
+  );
+  const keptMlGenerators = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const id of keep) {
+      const gen = mlLayerGenerators.get(id);
+      if (gen && !seen.has(gen)) {
+        seen.add(gen);
+        out.push(gen);
+      }
+    }
+    return out;
+  }, [keep, mlLayerGenerators]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -259,7 +292,9 @@ export function SaveRecipeSheet({
 
   const submit = async () => {
     if (busy || !session) return;
-    if (keep.length === 0) {
+    const preSteps = isAudioDoc && audioTrimSilence ? [DEFAULT_AUDIO_TRIM_PRE_STEP] : [];
+    const hasAudioPreOnly = preSteps.length > 0 && withFormat && format !== null;
+    if (keep.length === 0 && !hasAudioPreOnly) {
       setError(t.noOps);
       return;
     }
@@ -278,6 +313,7 @@ export function SaveRecipeSheet({
       keep: doc.order.filter((id) => keep.includes(id)),
       withFormat: withFormat && format !== null,
       bindings,
+      preSteps,
     };
     setBusy(true);
     setError(null);
@@ -293,6 +329,7 @@ export function SaveRecipeSheet({
       recipeSaved(closeAfter, {
         bindings,
         withFormat: pick.withFormat,
+        preSteps: pick.preSteps,
         format,
       });
     } catch (e) {
@@ -373,7 +410,28 @@ export function SaveRecipeSheet({
             {!sample && hasFixedLayers && <p className={styles.note}>{t.fixedLayersNote}</p>}
             {!sample && excluded && <p className={styles.note}>{t.paintOff}</p>}
             {!sample && disabled && <p className={styles.note}>{t.disabledOff}</p>}
+            {keptMlGenerators.length > 0 && (
+              <div className={styles.metaBadges}>
+                <span className={styles.featureBadge}>{t.mlIncludedBadge}</span>
+                {keptMlGenerators.map((gen) => (
+                  <span key={gen} className={styles.featureBadge}>
+                    {ja.recipes.mlBadge(gen)}
+                  </span>
+                ))}
+              </div>
+            )}
           </section>
+          {isAudioDoc && (
+            <label className={styles.check}>
+              <input
+                type="checkbox"
+                checked={audioTrimSilence}
+                onChange={(e) => setAudioTrimSilence(e.target.checked)}
+              />
+              <span className={styles.checkName}>{t.audioTrimSilence}</span>
+              <span className={styles.checkSummary}>{t.audioTrimSilenceHint}</span>
+            </label>
+          )}
           {format !== null && (
             <div className={styles.switchRow}>
               <span className={styles.switchText}>

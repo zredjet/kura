@@ -92,6 +92,8 @@ export function RecipeView({ id }: { id: number }) {
       });
   };
 
+  const hasMlInputs = recipe.mlInputs.length > 0;
+  const hasPreSteps = recipe.preSteps.length > 0;
   return (
     <div className={styles.view}>
       <header className={styles.head}>
@@ -108,7 +110,7 @@ export function RecipeView({ id }: { id: number }) {
         <div className={styles.buttons}>
           <Button
             variant="primary"
-            disabled={recipe.kind !== 'each' || recipe.problem !== null}
+            disabled={recipe.kind !== 'each' || recipe.problem !== null || hasMlInputs}
             onClick={() => void editRecipeWithSample(recipe.id)}
           >
             {t.editWithSample}
@@ -142,6 +144,23 @@ export function RecipeView({ id }: { id: number }) {
           </p>
         )}
         {recipe.notes.length > 0 && <p className={styles.notice}>{t.notes}</p>}
+        {(hasMlInputs || hasPreSteps) && (
+          <div className={styles.metaBadges}>
+            {recipe.mlInputs.map((m) => (
+              <span key={m.slot} className={styles.featureBadge}>
+                {t.mlBadge(m.generator)}
+              </span>
+            ))}
+            {recipe.preSteps.map((p, idx) =>
+              p.type === 'audioTrimSilence' ? (
+                <span key={`pre-${idx}`} className={styles.featureBadge}>
+                  {t.preStepSilenceBadge}
+                </span>
+              ) : null,
+            )}
+          </div>
+        )}
+        {hasMlInputs && <p className={styles.notice}>{t.editWithSampleMlNote}</p>}
         <div className={styles.field}>
           <label htmlFor={descId} className={styles.label}>
             {t.description}

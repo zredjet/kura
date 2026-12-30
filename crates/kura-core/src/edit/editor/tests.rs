@@ -2338,6 +2338,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
                     key: SettingKey::Grid,
                 },
             }],
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2412,6 +2413,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
             keep: &keep,
             with_format: info.with_format,
             bindings: info.bindings.clone(),
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2469,6 +2471,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
             keep: &keep,
             with_format: false,
             bindings: Vec::new(),
+            pre_steps: Vec::new(),
         },
     )
     .unwrap();
@@ -2539,6 +2542,27 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
     assert!(
         matches!(pending, EditorError::SavePending { job: j } if j == job),
         "{pending:?}"
+    );
+
+    // M32a：ML 入力スロット付きレシピは見本で開かず Invalid を返す。pre_steps 付き音声レシピは見本へ引き継ぐ。
+    let rt = env.engine.runtime().unwrap().clone();
+    let ml_starter =
+        crate::edit::starter_recipes::import_starter(env.lib.db(), &rt, "subject-cutout-trim-png")
+            .unwrap();
+    let ml_err = open_recipe(&env.env(), &req(id), ml_starter.id).unwrap_err();
+    assert!(
+        matches!(ml_err, EditorError::Invalid { .. }),
+        "ML レシピは見本編集不可: {ml_err:?}"
+    );
+    let audio_starter =
+        crate::edit::starter_recipes::import_starter(env.lib.db(), &rt, "audio-trim-lufs14-ogg")
+            .unwrap();
+    let audio_item = add_wav(&env.lib, 16_000, 16_000);
+    let audio_sample = open_recipe(&env.env(), &req(audio_item), audio_starter.id).unwrap();
+    assert_eq!(
+        audio_sample.recipe.unwrap().pre_steps.len(),
+        1,
+        "pre_steps が見本編集へ引き継がれる"
     );
 }
 
@@ -4230,6 +4254,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
         kind: RecipeKind::Each,
         graph: preset_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let preset_id = env
         .lib
@@ -4260,6 +4286,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
                 key: SettingKey::Pivot,
             },
         }],
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let bound_id = env
         .lib
@@ -4278,6 +4306,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
         kind: RecipeKind::Each,
         graph: aud_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let aud_id = env
         .lib
@@ -4883,6 +4913,8 @@ fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
                 key: SettingKey::Pivot,
             },
         }],
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let bound_id = env
         .lib
@@ -5368,6 +5400,8 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
         kind: RecipeKind::Each,
         graph: dag_preset_g,
         bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let dag_preset_id = env
         .lib
@@ -5398,6 +5432,8 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
                 key: SettingKey::Pivot,
             },
         }],
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
     };
     let bound_id = env
         .lib

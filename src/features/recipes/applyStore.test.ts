@@ -26,7 +26,13 @@ vi.mock('../../ipc/batch', () => ({
   batchResult: vi.fn(async () => ({ recipe: '写しのレシピ' })),
 }));
 vi.mock('../../ipc/recipes', () => ({
-  getRecipe: vi.fn(async (id: number) => ({ id, name: 'ドット絵 4 倍', problem: null })),
+  getRecipe: vi.fn(async (id: number) => ({
+    id,
+    name: 'ドット絵 4 倍',
+    problem: null,
+    mlInputs: [],
+    preSteps: [],
+  })),
 }));
 vi.mock('../../ipc/items', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../ipc/items')>();

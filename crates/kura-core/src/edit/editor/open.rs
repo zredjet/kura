@@ -513,6 +513,8 @@ fn resolve_sample_bindings(
         kind: recipe.kind,
         graph: recipe.graph.clone(),
         bindings,
+        ml_inputs: recipe.ml_inputs.clone(),
+        pre_steps: recipe.pre_steps.clone(),
     };
     for rnode in &recipe.graph.nodes {
         let mine: Vec<Binding> = recipe

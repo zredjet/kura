@@ -627,6 +627,8 @@ pub struct RecipeSample {
     pub bindings: Vec<kura_engine::recipe::Binding>,
     /// レシピが出力の形式を決めている（「元と同じ」でない）。
     pub with_format: bool,
+    /// レシピの事前解析ステップ（M32a。見本で編集の保存時に引き継ぐ）。
+    pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
 }
 
 /// 保存の向き。

@@ -979,7 +979,10 @@ pub(crate) use retire::{After, Promote, commit_retired, link_inputs, promote_rec
 pub use revert::Verdict;
 pub(crate) use revert::{Reverted, verify_version};
 /// 流して書くか・源の LRU・照らしの量（一括の事前チェックが保存と同じ見積もりにする。M14 段 5）。
-pub(crate) use stream::{applies as streams, lru_bytes, verify_bytes};
+pub(crate) use stream::{
+    Passes as StreamPasses, StreamCx, Want as StreamWant, applies as streams, lru_bytes,
+    read_input as read_stream_input, verify_bytes,
+};
 pub(crate) use unit::{Committed, JobUnit, Record, UnitCx, UnitMonitor};
 
 /// このジョブの staging のファイル（落とすと消す。置いたものは改名で消えている）。
@@ -1088,6 +1091,8 @@ struct PreparedInput {
 #[derive(Debug, Clone)]
 struct Prepared {
     job: i64,
+    /// `edit_job_blobs` の行スコープ識別子（単発保存は `-1`、一括加工は `batch_items.ord >= 0`）。
+    row_ord: i64,
     /// 版に書く持ち主（`UnitCx::version_job`。一括は None）。
     version_job: Option<i64>,
     mode: Mode,
@@ -2169,6 +2174,7 @@ impl Saver {
         Ok(Flow::Go(Written {
             p: Prepared {
                 job,
+                row_ord: ctx.row_ord(),
                 version_job: ctx.version_job(),
                 mode,
                 item_id,
@@ -2405,6 +2411,7 @@ impl Saver {
         Ok(Flow::Go(Written {
             p: Prepared {
                 job,
+                row_ord: ctx.row_ord(),
                 version_job: ctx.version_job(),
                 mode: d.mode,
                 item_id: d.item_id,
@@ -2487,7 +2494,14 @@ impl Saver {
                 });
                 // 版を足さずに done になる保存（SaveAs の既存一致など）：このジョブの固定素材参照解放と
                 // 途中経過の committed 記録を同一トランザクションで行い、直後の強制終了でも冪等に再開できるようにする
-                finish_existing(library, job, p.version_job.is_some(), &outcome, &message)?;
+                finish_existing(
+                    library,
+                    job,
+                    p.row_ord,
+                    p.version_job.is_some(),
+                    &outcome,
+                    &message,
+                )?;
                 drop(gate);
                 drop(staging);
                 ctx.log(&message);
@@ -2777,7 +2791,7 @@ fn announce(tx: &Connection, p: &Prepared, now: i64) -> Result<Tx1> {
     // トランザクション 2 で外れる edit_job_blobs と settle_after_save の edit_draft_blobs を 'delete' 予告しておく
     let mut delete_announced = Vec::new();
     let mut delete_seen: BTreeSet<[u8; 32]> = BTreeSet::new();
-    for (hash, ext) in job_blobs(tx, p.job)? {
+    for (hash, ext) in job_blobs(tx, p.job, p.row_ord)? {
         if delete_seen.insert(hash) {
             delete_announced.push(ledger::announce(
                 tx,
@@ -2811,14 +2825,14 @@ fn announce(tx: &Connection, p: &Prepared, now: i64) -> Result<Tx1> {
     }))
 }
 
-/// 保存ジョブ `job` が `edit_job_blobs` に持つ `(hash, ext)` 一覧。
-fn job_blobs(conn: &Connection, job: i64) -> Result<Vec<([u8; 32], String)>> {
+/// 保存ジョブ `job`（行スコープ `row_ord`：単発保存は `-1`、一括は `ord >= 0`）が `edit_job_blobs` に持つ `(hash, ext)` 一覧。
+fn job_blobs(conn: &Connection, job: i64, row_ord: i64) -> Result<Vec<([u8; 32], String)>> {
     let mut stmt = conn.prepare_cached(
         "SELECT b.hash, b.ext FROM edit_job_blobs jb
            JOIN blobs b ON b.id = jb.blob_id
-          WHERE jb.job_id = ?1",
+          WHERE jb.job_id = ?1 AND jb.row_ord = ?2",
     )?;
-    let rows = stmt.query_map([job], |r| {
+    let rows = stmt.query_map(params![job, row_ord], |r| {
         Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
     })?;
     let mut out = Vec::new();
@@ -2866,13 +2880,14 @@ fn place_files(layout: &Layout, p: &Prepared, go: &Go) -> Result<()> {
 fn finish_existing(
     library: &crate::library::Library,
     job: i64,
+    row_ord: i64,
     record_partial: bool,
     outcome: &serde_json::Value,
     message: &str,
 ) -> Result<()> {
     let db = library.db();
     let layout = library.layout();
-    let rows = db.read(|c| job_blobs(c, job))?;
+    let rows = db.read(|c| job_blobs(c, job, row_ord))?;
     if rows.is_empty() && !record_partial {
         return Ok(());
     }
@@ -2903,8 +2918,8 @@ fn finish_existing(
     let pinned = library.pinned_blobs_snapshot();
     let released = match db.write(move |tx| {
         if !hashes.is_empty() {
-            tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
-                .execute([job])?;
+            tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = ?2")?
+                .execute(params![job, row_ord])?;
         }
         let released = if hashes.is_empty() {
             Vec::new()
@@ -3203,10 +3218,13 @@ fn commit_overwrite(
         &anchor_ids,
         now,
     )?;
-    // 版の入力へ引き継いだので、保存ジョブ側の固定素材参照を消す（外れた候補があれば下書き分とまとめて解放）
-    let mut dropped: Vec<[u8; 32]> = job_blobs(tx, p.job)?.into_iter().map(|(h, _)| h).collect();
-    tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
-        .execute([p.job])?;
+    // 版の入力へ引き継いだので、保存ジョブ側（該当行スコープのみ）の固定素材参照を消す（外れた候補があれば下書き分とまとめて解放）
+    let mut dropped: Vec<[u8; 32]> = job_blobs(tx, p.job, p.row_ord)?
+        .into_iter()
+        .map(|(h, _)| h)
+        .collect();
+    tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = ?2")?
+        .execute(params![p.job, p.row_ord])?;
     // (k) 下書き：保存した文書と同じなら消し、このジョブのあとに置いた下書きは土台を新しい頭に付け替える
     dropped.extend(drafts::settle_after_save(
         tx,
@@ -3311,10 +3329,13 @@ fn commit_save_as(
         .ok_or_else(|| CoreError::NotFound(format!("保存する文書 {doc}")))?;
     let anchor_ids = anchor_rows(tx, p, go, now)?;
     let vid = add_head(tx, p, go, b, 1, 0, doc_id, &anchor_ids, now)?;
-    // 版の入力へ引き継いだので、保存ジョブ側の固定素材参照を消す（外れた候補があれば下書き分とまとめて解放）
-    let mut dropped: Vec<[u8; 32]> = job_blobs(tx, p.job)?.into_iter().map(|(h, _)| h).collect();
-    tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1")?
-        .execute([p.job])?;
+    // 版の入力へ引き継いだので、保存ジョブ側（該当行スコープのみ）の固定素材参照を消す（外れた候補があれば下書き分とまとめて解放）
+    let mut dropped: Vec<[u8; 32]> = job_blobs(tx, p.job, p.row_ord)?
+        .into_iter()
+        .map(|(h, _)| h)
+        .collect();
+    tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = ?2")?
+        .execute(params![p.job, p.row_ord])?;
     // A の下書き：保存した文書と同じなら消す（上書きと同じ規則。A の今は変わらないので、土台は A の頭のまま）
     dropped.extend(drafts::settle_after_save(
         tx,

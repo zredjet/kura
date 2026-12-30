@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use kura_engine::budget::{Class, Lease, MemoryBudget};
 use kura_engine::codec::anchor;
 use kura_engine::codec::formats::{AlphaCaps, MetaCaps, format_by_id};
-use kura_engine::doc::{FormatChoice, Graph, InputId, OutputId};
-use kura_engine::recipe::{BindError, Recipe, RecipeNote, bound_json};
+use kura_engine::doc::{FormatChoice, Graph, InputId, InputRole, OutputId};
+use kura_engine::recipe::{BindError, PreAnalysisStep, Recipe, RecipeNote, bound_json};
 use kura_engine::render::estimate::{EstimateSpec, Sink, Source};
 use kura_engine::value::PixelFormat;
 use kura_engine::{Dim, EngineError, Monitor, Shape};
@@ -807,11 +807,100 @@ impl OneCx<'_> {
             .unwrap_or(false);
         let busy = "メモリが空いていないので、当てるときに確かめます";
         let mut note: Option<(&'static str, String)> = None;
-        let (graph, bound, read, compile_shape) = if self.recipe.bindings.is_empty() {
-            let instance = match self
-                .runtime
-                .bulk(|e| e.instantiate(&head_doc, self.recipe, &BTreeMap::new(), &facts))
-            {
+        if self
+            .recipe
+            .pre_steps
+            .iter()
+            .any(|s| matches!(s, PreAnalysisStep::AudioTrimSilence { .. }))
+        {
+            note = Some((
+                "AudioTrimSilence",
+                "無音の自動トリム範囲は、当てるときに解析して決めます".into(),
+            ));
+        }
+        // 記号 ML 入力スロットがある場合、事前チェックでは主入力と同寸法の Gray8 プレースホルダ形へ展開して
+        // レシピの演算互換・出力形式・メモリ見積もりを検証する（実際の推論は実行時に行う）。
+        let (graph, bound, read, compile_shapes) = if self.recipe.has_ml_inputs() {
+            let read = match self.read(item, &head_doc)? {
+                Read::Go(read) => read,
+                Read::Denied => return unchecked("Busy", busy),
+                Read::Failed(e) => return Ok(Verdict::Skip(Skip::failed(&e))),
+            };
+            let Shape::Image { w, h, .. } = read.shape else {
+                return Ok(Verdict::Skip(Skip::skipped(
+                    "NotApplicable",
+                    "ML マスク処理は 1 枚の静止画だけに適用できます".into(),
+                )));
+            };
+            let mask_shape = Shape::Image {
+                w,
+                h,
+                fmt: PixelFormat::Gray8,
+            };
+            let placeholder_ml: Vec<kura_engine::recipe::MaterializedMl> = self
+                .recipe
+                .ml_inputs
+                .iter()
+                .map(|m| kura_engine::recipe::MaterializedMl {
+                    slot: m.slot.clone(),
+                    hash: kura_engine::recipe::ml_slot_digest(&m.slot),
+                    shape: mask_shape,
+                })
+                .collect();
+            let base_shapes = BTreeMap::from([(InputId(0), read.shape)]);
+            let instance = match self.runtime.bulk(|e| {
+                e.instantiate_with_inputs(
+                    &head_doc,
+                    self.recipe,
+                    &base_shapes,
+                    &facts,
+                    &placeholder_ml,
+                    &[],
+                )
+            }) {
+                Ok(inst) => inst,
+                Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
+            };
+            let mut shapes = BTreeMap::new();
+            for slot in &instance.graph.inputs {
+                match slot.role {
+                    InputRole::Primary => {
+                        shapes.insert(slot.id, read.shape);
+                    }
+                    InputRole::Fixed { hash } => {
+                        let is_ml = placeholder_ml.iter().any(|m| m.hash == hash);
+                        if is_ml {
+                            shapes.insert(slot.id, mask_shape);
+                        } else {
+                            shapes.insert(slot.id, read.shape);
+                        }
+                    }
+                    InputRole::Selection => {}
+                }
+            }
+            let bound = bound_json(&instance.bound)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
+            note = Some((
+                "MlInference",
+                "ML マスクは実行時に各画像へ自動推論（キャッシュ再利用あり）します".into(),
+            ));
+            (instance.graph, bound, read, shapes)
+        } else if self.recipe.bindings.is_empty() {
+            let instance = match self.runtime.bulk(|e| {
+                if self.recipe.has_pre_steps() {
+                    e.instantiate_with_inputs(
+                        &head_doc,
+                        self.recipe,
+                        &BTreeMap::new(),
+                        &facts,
+                        &[],
+                        &[],
+                    )
+                } else {
+                    e.instantiate(&head_doc, self.recipe, &BTreeMap::new(), &facts)
+                }
+            }) {
                 Ok(instance) => instance,
                 Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
             };
@@ -830,7 +919,12 @@ impl OneCx<'_> {
                 Read::Failed(e) => return Ok(Verdict::Skip(Skip::failed(&e))),
             };
             let shape = read.shape;
-            (instance.graph, None, read, shape)
+            (
+                instance.graph,
+                None,
+                read,
+                BTreeMap::from([(InputId(0), shape)]),
+            )
         } else {
             let read = match self.read(item, &head_doc)? {
                 Read::Go(read) => read,
@@ -838,10 +932,13 @@ impl OneCx<'_> {
                 Read::Failed(e) => return Ok(Verdict::Skip(Skip::failed(&e))),
             };
             let shapes = BTreeMap::from([(InputId(0), read.shape)]);
-            let (instance, shape) = match self
-                .runtime
-                .bulk(|e| e.instantiate(&head_doc, self.recipe, &shapes, &facts))
-            {
+            let (instance, shape) = match self.runtime.bulk(|e| {
+                if self.recipe.has_pre_steps() {
+                    e.instantiate_with_inputs(&head_doc, self.recipe, &shapes, &facts, &[], &[])
+                } else {
+                    e.instantiate(&head_doc, self.recipe, &shapes, &facts)
+                }
+            }) {
                 Ok(instance) => (instance, read.shape),
                 Err(BindError::NoLength { .. }) if read.stage.is_some() => {
                     // 当てるときは流して数えた長さで結び付ける。ここでは見出しの上限の長さで、形式・書き手・失うもの・
@@ -852,10 +949,20 @@ impl OneCx<'_> {
                     ));
                     let upper = upper_bound(read.shape);
                     let shapes = BTreeMap::from([(InputId(0), upper)]);
-                    match self
-                        .runtime
-                        .bulk(|e| e.instantiate(&head_doc, self.recipe, &shapes, &facts))
-                    {
+                    match self.runtime.bulk(|e| {
+                        if self.recipe.has_pre_steps() {
+                            e.instantiate_with_inputs(
+                                &head_doc,
+                                self.recipe,
+                                &shapes,
+                                &facts,
+                                &[],
+                                &[],
+                            )
+                        } else {
+                            e.instantiate(&head_doc, self.recipe, &shapes, &facts)
+                        }
+                    }) {
                         Ok(instance) => (instance, upper),
                         Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
                     }
@@ -865,10 +972,16 @@ impl OneCx<'_> {
             let bound = bound_json(&instance.bound)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
-            (instance.graph, bound, read, shape)
+            (
+                instance.graph,
+                bound,
+                read,
+                BTreeMap::from([(InputId(0), shape)]),
+            )
         };
         let mut graph = graph;
-        let shapes = BTreeMap::from([(InputId(0), compile_shape)]);
+        let shapes = compile_shapes;
+        let compile_shape = shapes.get(&InputId(0)).copied().unwrap_or(read.shape);
         // 出力の形と形式（保存の段 0〜2 と同じ確かめ。別名は代わりの形式も。一括と同じ順）
         let mut fallback = false;
         let (plan, out_shape, out_format, enc_opts) =

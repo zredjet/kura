@@ -646,6 +646,14 @@ export const jaWorkflows = {
     bound: (from: string) => `アイテムごとに決まる：${from}`,
     format: (format: string) => `出力：${format}`,
     formatKeep: '出力：元と同じ形式',
+    mlBadge: (generator: string) => {
+      if (generator === 'vision.foreground/1') return 'ML: 被写体切り抜き（Vision）';
+      if (generator === 'vision.person/1') return 'ML: 人物切り抜き（Vision）';
+      if (generator === 'coreml.birefnet/1') return 'ML: 被写体切り抜き（CoreML）';
+      return `ML: ${generator}`;
+    },
+    preStepSilenceBadge: '事前解析: 無音自動トリム',
+    editWithSampleMlNote: 'ML ステップを含むレシピは、複製または一括適用で利用できます',
     notes: '古い版の操作を含みます（そのまま当てられます）',
     problem: (reason: string) => `この Kura では当てられません：${reason}`,
     howToApply:
@@ -716,6 +724,10 @@ export const jaWorkflows = {
       'PSD／Aseprite から展開したレイヤー構造は汎用レシピにできません。調整・効果のみを選んで保存するか、通常の画像編集から作成してください',
     fixedLayersNote:
       '画像レイヤーや結合済みレイヤー（固定素材）はほかのアイテムへ汎用適用できないため、初めは外しています',
+    mlIncludedBadge: 'ML ステップを含む（実行時に各画像へ自動推論）',
+    audioTrimSilence: '書き出し前に無音を自動トリム（-60 dBFS / 余白 10 ms）',
+    audioTrimSilenceHint:
+      '各音声をストリーミング解析し、前後の無音だけを自動で切り落としてから残りの操作を当てます',
     noOps: '含める操作を 1 つ以上選んでください',
     withFormat: (format: string) => `出力を ${format} にする`,
     withFormatOff: '外すと、当てるアイテムと同じ形式で書きます',
@@ -794,6 +806,10 @@ export const jaWorkflows = {
     diskReplaced: (bytes: string) => `置き換える今のファイル ${bytes} は 7 日残してから片付けます`,
     memory: (peak: string) => `メモリは 1 件で最大 ${peak} ほど使います`,
     bound: 'アイテムごとに決まる値の例',
+    mlNote:
+      'ML ステップを含みます：実行時に各静止画へ自動推論します（同じ入力のマスクはキャッシュを再利用）。',
+    preStepSilenceNote:
+      '事前解析を含みます：実行時に各音声の前後無音をストリーミング解析して自動トリムします。',
     notes: '古い版の操作を含みます（そのまま当てられます）',
     selectInList: '一覧で選ぶ',
     more: (n: string) => `ほか ${n} 件`,
@@ -870,6 +886,9 @@ export const jaWorkflows = {
       Changed: 'そのあと変わった',
       Busy: '混んでいて確かめきれなかった',
       NoLength: '長さは当てるときに決まる',
+      AllSilent: '全体が無音のためトリム不可',
+      AudioTrimSilence: '無音範囲は実行時に解析して決めます',
+      MlInference: 'ML マスクは実行時に自動推論',
       TooLarge: '大きすぎる',
       Unsupported: '扱えない形式',
       Invalid: '中身が正しくない',

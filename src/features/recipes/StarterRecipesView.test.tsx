@@ -33,6 +33,8 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'image',
     opsSummary: '余白トリム → リサイズ 4×（最近傍）',
     note: '静止画およびアニメーション（全コマ共通の余白統合）に対応。',
+    mlInputs: [],
+    preSteps: [],
   },
   {
     id: 'lossless-webp',
@@ -41,6 +43,8 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'image',
     opsSummary: '出力形式：WebP（可逆 VP8L）',
     note: '静止画・8bit・16,384 px 以下が対象です。',
+    mlInputs: [],
+    preSteps: [],
   },
   {
     id: 'web-srgb-resize',
@@ -50,6 +54,8 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'image',
     opsSummary: '色空間変換（sRGB） → リサイズ（幅 1920px・Lanczos3）',
     note: '幅 1920px 固定（高さ自動・アスペクト比維持）でリサイズします。幅 1920px 未満の小さい画像も幅 1920px へ拡大されます。',
+    mlInputs: [],
+    preSteps: [],
   },
   {
     id: 'sprite-grid-16',
@@ -59,6 +65,8 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'image',
     opsSummary: 'グリッド設定（素材設定・既定 16×16）',
     note: '一括適用時は対象アイテムの「グリッド」設定が必要です（未設定のアイテムはエラー）。',
+    mlInputs: [],
+    preSteps: [],
   },
   {
     id: 'photo-auto-adjust',
@@ -67,6 +75,8 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'image',
     opsSummary: '自動レベル → 自動ホワイトバランス',
     note: '1 枚の静止画が対象です。',
+    mlInputs: [],
+    preSteps: [],
   },
   {
     id: 'audio-lufs14-ogg',
@@ -75,6 +85,8 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'audio',
     opsSummary: 'ラウドネス正規化（−14 LUFS） → リミッター（−1 dBTP） → Ogg 出力',
     note: '約 400 ms 未満の短い効果音や無音音声は警告付きでそのまま通過します。',
+    mlInputs: [],
+    preSteps: [],
   },
   {
     id: 'sfx-fade-inout',
@@ -83,6 +95,43 @@ const STARTERS: StarterRecipeMetaDto[] = [
     mediaKind: 'audio',
     opsSummary: 'フェード（IN 10 ms / OUT 30 ms・等パワー）',
     note: '長さ 30 ms 未満の極短音声には適用できません。',
+    mlInputs: [],
+    preSteps: [],
+  },
+  {
+    id: 'subject-cutout-trim-png',
+    name: '被写体切り抜き＋透明余白トリム（PNG）',
+    description: 'Apple Vision で被写体を切り抜き、透明余白を切り落として PNG で書き出します。',
+    mediaKind: 'image',
+    opsSummary: 'ML: 被写体切り抜き（Vision） → 余白トリム → PNG 出力',
+    note: '実行時に各静止画へ ML 推論を行います。',
+    mlInputs: [
+      {
+        slot: 'subject_mask',
+        generator: 'vision.foreground/1',
+        paramsJson: {},
+        decode: {},
+      },
+    ],
+    preSteps: [],
+  },
+  {
+    id: 'audio-trim-lufs14-ogg',
+    name: '無音トリム＋ラウドネス正規化＋Ogg 書き出し',
+    description:
+      '前後無音を自動トリムして −14 LUFS 正規化＋−1 dBTP リミッターで Ogg Vorbis 出力します。',
+    mediaKind: 'audio',
+    opsSummary: '事前解析: 無音自動トリム → ラウドネス正規化 → リミッター → Ogg 出力',
+    note: '全体が無音の音声はスキップされます。',
+    mlInputs: [],
+    preSteps: [
+      {
+        type: 'audioTrimSilence',
+        thresholdDb: -60,
+        minSilenceMs: 100,
+        padMs: 10,
+      },
+    ],
   },
 ];
 
@@ -95,6 +144,8 @@ function makeSummary(id: number, name: string): RecipeSummaryDto {
     nodes: 1,
     ops: ['image.trim_alpha'],
     bindings: 0,
+    mlInputs: [],
+    preSteps: [],
     createdAt: 1,
     updatedAt: 1,
   };
@@ -134,7 +185,7 @@ describe('StarterRecipesView とサイドバー導線', () => {
     useNoticeStore.setState({ message: null });
   });
 
-  it('マイレシピ 0 件でもサイドバーからスターター集を開け、全 7 件と注意書き・メディア絞り込みを表示する', async () => {
+  it('マイレシピ 0 件でもサイドバーからスターター集を開け、全 9 件（schema 2 の 2 件含む）とバッジ・注意書き・メディア絞り込みを表示する', async () => {
     render(<RecipeList />);
     const row = screen.getByRole('button', { name: ja.sidebar.starterRecipes });
     expect(row).toBeInTheDocument();
@@ -146,9 +197,9 @@ describe('StarterRecipesView とサイドバー導線', () => {
       expect(screen.getByText('可逆 WebP 変換')).toBeInTheDocument();
     });
 
-    // 空オンボーディング案内と全 7 件
+    // 空オンボーディング案内と全 9 件
     expect(screen.getByText(t.emptyHint)).toBeInTheDocument();
-    expect(screen.getByText(t.count('7'))).toBeInTheDocument();
+    expect(screen.getByText(t.count('9'))).toBeInTheDocument();
     for (const starter of STARTERS) {
       expect(screen.getByText(starter.name)).toBeInTheDocument();
       expect(screen.getByText(starter.opsSummary)).toBeInTheDocument();
@@ -156,16 +207,20 @@ describe('StarterRecipesView とサイドバー導線', () => {
         expect(screen.getByText(starter.note)).toBeInTheDocument();
       }
     }
+    expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
+    expect(screen.getByText(ja.recipes.preStepSilenceBadge)).toBeInTheDocument();
 
-    // 絞り込み（画像 5 件・音声 2 件・すべて 7 件）
+    // 絞り込み（画像 6 件・音声 3 件・すべて 9 件）
     const filterGroup = screen.getByRole('group', { name: t.filterLabel });
     fireEvent.click(within(filterGroup).getByRole('button', { name: t.filterAudio }));
     expect(screen.queryByText('可逆 WebP 変換')).toBeNull();
     expect(screen.getByText('LUFS 正規化（−14 LUFS）＋リミッター＋Ogg 出力')).toBeInTheDocument();
     expect(screen.getByText('効果音フェードイン／アウト')).toBeInTheDocument();
+    expect(screen.getByText('無音トリム＋ラウドネス正規化＋Ogg 書き出し')).toBeInTheDocument();
 
     fireEvent.click(within(filterGroup).getByRole('button', { name: t.filterImage }));
     expect(screen.getByText('可逆 WebP 変換')).toBeInTheDocument();
+    expect(screen.getByText('被写体切り抜き＋透明余白トリム（PNG）')).toBeInTheDocument();
     expect(screen.queryByText('効果音フェードイン／アウト')).toBeNull();
   });
 

@@ -39,6 +39,10 @@ pub(crate) trait UnitCx: Sync {
     fn version_job(&self) -> Option<i64> {
         Some(self.job())
     }
+    /// `edit_job_blobs` の行スコープ識別子（既定 `-1` は単発保存ジョブ、一括加工は `batch_items.ord >= 0`。M32a）。
+    fn row_ord(&self) -> i64 {
+        -1
+    }
     /// staging に書いたファイルを、置く前に同期する（電源断で台帳に中身のないファイルが載らないように）。既定は `sync_all`
     /// （macOS では F_FULLFSYNC。保存のジョブ）。一括は fsync だけにし、まとまりのコミットの前に区切りの同期を 1 回取る
     /// （`Durability`。ADR-190 (2)・ADR-193）。

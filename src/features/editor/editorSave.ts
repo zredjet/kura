@@ -621,18 +621,28 @@ export function openSaveRecipe(): void {
  */
 export function recipeSaved(
   closeAfter: AfterClose | null,
-  saved: { bindings: EditRecipeBinding[]; withFormat: boolean; format: string | null },
+  saved: {
+    bindings: EditRecipeBinding[];
+    withFormat: boolean;
+    format: string | null;
+    preSteps?: EditorState['recipe'] extends infer R
+      ? R extends { preSteps: infer P }
+        ? P
+        : never
+      : never;
+  },
 ): void {
   const s = useEditorStore.getState();
   useEditorStore.setState({
     sheet: null,
-    // 保存した結び付け・形式の選びを覚える（次に開く保存のシートはここから始める）
+    // 保存した結び付け・形式・事前解析の選びを覚える（次に開く保存のシートはここから始める）
     recipe: s.recipe
       ? {
           ...s.recipe,
           savedHead: s.status?.head ?? null,
           bindings: saved.bindings,
           withFormat: saved.withFormat,
+          preSteps: saved.preSteps ?? s.recipe.preSteps,
           savedFormat: saved.format,
         }
       : null,

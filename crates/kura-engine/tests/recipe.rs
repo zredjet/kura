@@ -17,8 +17,9 @@ use kura_engine::doc::{
 use kura_engine::geom::IPoint;
 use kura_engine::ops::util::GridParam;
 use kura_engine::recipe::{
-    BindError, Binding, Facts, MAX_BINDINGS, MAX_RECIPE_BYTES, PivotFact, RangePart, Recipe,
-    RecipeKind, Requirement, SettingKey, Source, TimeAnchor,
+    BindError, Binding, Facts, MAX_BINDINGS, MAX_RECIPE_BYTES, MaterializedMl, MaterializedPreStep,
+    MlInputSlot, PivotFact, PreAnalysisStep, RECIPE_SCHEMA, RangePart, Recipe, RecipeKind,
+    Requirement, SettingKey, Source, TimeAnchor, ml_slot_digest,
 };
 use kura_engine::render::cache::{FingerprintedInput, NodeCache, RenderOptions};
 use kura_engine::render::{Engine, InputValue};
@@ -559,8 +560,22 @@ fn each_stage_refuses_with_its_code() {
         ),
         (
             "新しすぎる schema",
-            edit(&sheet, &|v| v["schema"] = json!(2)),
+            edit(&sheet, &|v| v["schema"] = json!(RECIPE_SCHEMA + 1)),
             Want::Code(SchemaTooNew),
+        ),
+        (
+            "schema 1 に mlInputs は不可",
+            edit(&sheet, &|v| {
+                v["mlInputs"] = json!([]);
+            }),
+            Want::Code(BadGraph),
+        ),
+        (
+            "schema 1 に preSteps は不可",
+            edit(&sheet, &|v| {
+                v["preSteps"] = json!([]);
+            }),
+            Want::Code(BadGraph),
         ),
         (
             "新しすぎる schema は壊れているより先",
@@ -2729,4 +2744,460 @@ fn recipes_are_made_from_editor_documents() {
         role: InputRole::Primary,
         decode: DecodeOptions::default(),
     };
+}
+
+// ---------------------------------------------------------------------------------------------
+// M32a：RECIPE_SCHEMA 1 → 2・記号 ML スロット・事前解析ステップ・複数入力 compose / precheck
+// ---------------------------------------------------------------------------------------------
+
+fn push_node(
+    g: &mut Graph,
+    op: &str,
+    v: u16,
+    params: J,
+    inputs: Vec<PortRef>,
+    seed: u64,
+) -> NodeId {
+    let id = NodeId(g.next_id);
+    g.next_id += 1;
+    g.nodes.push(kura_engine::Node {
+        id,
+        op: op.into(),
+        v,
+        params,
+        inputs,
+        seed,
+        enabled: true,
+        meta: None,
+    });
+    id
+}
+
+fn ml_cutout_recipe(generator: &str) -> Recipe {
+    let slot_name = "subject_mask";
+    let slot_hash = ml_slot_digest(slot_name);
+    let mut g = Graph::new_single();
+    g.inputs.push(InputSlot {
+        id: InputId(1),
+        role: InputRole::Fixed { hash: slot_hash },
+        decode: DecodeOptions::default(),
+    });
+    let inv = push_node(
+        &mut g,
+        "mask.refine",
+        1,
+        json!({ "morph": 0, "feather": 0.0, "invert": true }),
+        vec![PortRef::Input { id: InputId(1) }],
+        0,
+    );
+    let erase = push_node(
+        &mut g,
+        "mask.erase",
+        1,
+        json!({ "opacity": 1.0 }),
+        vec![PortRef::Input { id: InputId(0) }, PortRef::Node { id: inv }],
+        0,
+    );
+    g.outputs[0].from = PortRef::Node { id: erase };
+    g.outputs[0].format = FormatChoice::To {
+        format: "png".into(),
+        options: json!({}),
+    };
+    Recipe::new_with_extensions(
+        "被写体切り抜き".into(),
+        String::new(),
+        RecipeKind::Each,
+        g,
+        Vec::new(),
+        vec![MlInputSlot {
+            slot: slot_name.into(),
+            generator: generator.into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+fn audio_trim_recipe() -> Recipe {
+    let mut g = chain(&[
+        (
+            "audio.normalize",
+            json!({ "target": -14.0, "peakLimit": null }),
+        ),
+        (
+            "audio.limit",
+            json!({
+                "ceilingDb": -1.0,
+                "inputGainDb": 0.0,
+                "lookaheadMs": 5.0,
+                "releaseMs": 100.0,
+                "link": 100.0
+            }),
+        ),
+    ]);
+    g.outputs[0].format = FormatChoice::To {
+        format: "ogg".into(),
+        options: json!({ "quality": 5 }),
+    };
+    Recipe::new_with_extensions(
+        "無音トリム＋正規化".into(),
+        String::new(),
+        RecipeKind::Each,
+        g,
+        Vec::new(),
+        Vec::new(),
+        vec![PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    )
+    .unwrap()
+}
+
+#[test]
+fn recipe_schema_1_to_2_compat_serialization_and_upgrade() {
+    let engine = Engine::new().unwrap();
+    // 拡張なしのレシピは互換のため schema: 1 で書き出し、mlInputs / preSteps キーを出さない
+    let plain = sheet_recipe();
+    assert!(!plain.is_v2());
+    let plain_bytes = plain.to_file().unwrap();
+    let plain_json: J = serde_json::from_slice(&plain_bytes).unwrap();
+    assert_eq!(plain_json["schema"], json!(1));
+    assert!(plain_json.get("mlInputs").is_none());
+    assert!(plain_json.get("preSteps").is_none());
+    // schema: 1 のファイルは 1 → 2 ステップでそのまま読み込める
+    let loaded_plain = engine.load_recipe(&plain_bytes).unwrap();
+    assert_eq!(loaded_plain.recipe.ml_inputs, Vec::new());
+    assert_eq!(loaded_plain.recipe.pre_steps, Vec::new());
+
+    // ml_inputs を持つレシピは schema: 2 で書き出し往復する（将来生成器 coreml.birefnet/1 も同一スキーマで受理）
+    for generator in [
+        "vision.foreground/1",
+        "vision.person/1",
+        "coreml.birefnet/1",
+    ] {
+        let ml = ml_cutout_recipe(generator);
+        assert!(ml.is_v2());
+        let encoded = ml.to_file().unwrap();
+        let ml_json: J = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(ml_json["schema"], json!(2));
+        assert_eq!(ml_json["mlInputs"][0]["generator"], json!(generator));
+        assert!(ml_json.get("preSteps").is_none());
+        let loaded = engine.load_recipe(&encoded).unwrap();
+        assert_eq!(loaded.recipe, ml);
+        assert!(engine.check_recipe(&loaded.recipe).unwrap().is_empty());
+    }
+
+    // pre_steps を持つ音声レシピも schema: 2 で書き出し往復する
+    let audio = audio_trim_recipe();
+    assert!(audio.is_v2());
+    let encoded = audio.to_file().unwrap();
+    let audio_json: J = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(audio_json["schema"], json!(2));
+    assert!(audio_json.get("mlInputs").is_none());
+    assert_eq!(audio_json["preSteps"][0]["type"], json!("audioTrimSilence"));
+    let loaded = engine.load_recipe(&encoded).unwrap();
+    assert_eq!(loaded.recipe, audio);
+    assert!(engine.check_recipe(&loaded.recipe).unwrap().is_empty());
+}
+
+#[test]
+fn recipe_v2_validation_rejects_invalid_ml_slots_fixed_and_pre_steps() {
+    // 1. 未知の生成器
+    let mut g = Graph::new_single();
+    let hash = ml_slot_digest("s");
+    g.inputs.push(InputSlot {
+        id: InputId(1),
+        role: InputRole::Fixed { hash },
+        decode: DecodeOptions::default(),
+    });
+    let inv = push_node(
+        &mut g,
+        "mask.refine",
+        1,
+        json!({ "morph": 0, "feather": 0.0, "invert": true }),
+        vec![PortRef::Input { id: InputId(1) }],
+        0,
+    );
+    let er = push_node(
+        &mut g,
+        "mask.erase",
+        1,
+        json!({ "opacity": 1.0 }),
+        vec![PortRef::Input { id: InputId(0) }, PortRef::Node { id: inv }],
+        0,
+    );
+    g.outputs[0].from = PortRef::Node { id: er };
+    let bad_gen = Recipe::new_with_extensions(
+        "bad".into(),
+        String::new(),
+        RecipeKind::Each,
+        g.clone(),
+        Vec::new(),
+        vec![MlInputSlot {
+            slot: "s".into(),
+            generator: "unknown.model/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        Vec::new(),
+    );
+    assert!(bad_gen.is_err());
+
+    // 2. 不正なスロット名（大文字始まり）
+    assert!(
+        Recipe::new_with_extensions(
+            "bad".into(),
+            String::new(),
+            RecipeKind::Each,
+            g.clone(),
+            Vec::new(),
+            vec![MlInputSlot {
+                slot: "Subject".into(),
+                generator: "vision.foreground/1".into(),
+                params_json: json!({}),
+                decode: DecodeOptions::default(),
+            }],
+            Vec::new(),
+        )
+        .is_err()
+    );
+
+    // 3. 宣言なしの一般 Fixed 素材（LUT/フォント等）は引き続き拒否
+    assert!(
+        Recipe::new_with_extensions(
+            "bad".into(),
+            String::new(),
+            RecipeKind::Each,
+            g.clone(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .is_err()
+    );
+
+    // 4. 孤立した未使用 ml_inputs スロットは拒否
+    assert!(
+        Recipe::new_with_extensions(
+            "bad".into(),
+            String::new(),
+            RecipeKind::Each,
+            chain(&[("image.flip", json!({ "axis": "horizontal" }))]),
+            Vec::new(),
+            vec![MlInputSlot {
+                slot: "unused".into(),
+                generator: "vision.foreground/1".into(),
+                params_json: json!({}),
+                decode: DecodeOptions::default(),
+            }],
+            Vec::new(),
+        )
+        .is_err()
+    );
+
+    // 5. AudioTrimSilence の範囲外閾値 / 非有限値 / 画像レシピへの指定 / ML との併用は拒否
+    let audio_g = chain(&[("audio.limit", json!({ "ceilingDb": -1.0 }))]);
+    for bad_db in [-95.0, -5.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            Recipe::new_with_extensions(
+                "bad".into(),
+                String::new(),
+                RecipeKind::Each,
+                audio_g.clone(),
+                Vec::new(),
+                Vec::new(),
+                vec![PreAnalysisStep::AudioTrimSilence {
+                    threshold_db: bad_db,
+                    min_silence_ms: 100,
+                    pad_ms: 10,
+                }],
+            )
+            .is_err(),
+            "threshold_db={bad_db} は拒否すべき"
+        );
+    }
+    assert!(
+        Recipe::new_with_extensions(
+            "bad".into(),
+            String::new(),
+            RecipeKind::Each,
+            chain(&[("image.flip", json!({ "axis": "horizontal" }))]),
+            Vec::new(),
+            Vec::new(),
+            vec![PreAnalysisStep::AudioTrimSilence {
+                threshold_db: -60.0,
+                min_silence_ms: 100,
+                pad_ms: 10,
+            }],
+        )
+        .is_err()
+    );
+    assert!(
+        Recipe::new_with_extensions(
+            "bad".into(),
+            String::new(),
+            RecipeKind::Each,
+            g,
+            Vec::new(),
+            vec![MlInputSlot {
+                slot: "s".into(),
+                generator: "vision.foreground/1".into(),
+                params_json: json!({}),
+                decode: DecodeOptions::default(),
+            }],
+            vec![PreAnalysisStep::AudioTrimSilence {
+                threshold_db: -60.0,
+                min_silence_ms: 100,
+                pad_ms: 10,
+            }],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn compose_with_inputs_allocates_collision_free_ids_and_precheck_shapes_match() {
+    let engine = Engine::new().unwrap();
+    // すでに InputId(0) と固定素材 InputId(1) を持つ頭文書へ ML スロット付きレシピを継ぎ足す
+    let mut head = Graph::new_single();
+    head.inputs.push(InputSlot {
+        id: InputId(1),
+        role: InputRole::Fixed {
+            hash: Digest([0xaa; 32]),
+        },
+        decode: DecodeOptions::default(),
+    });
+    let base_node = push_node(
+        &mut head,
+        "image.flip",
+        1,
+        json!({ "axis": "horizontal" }),
+        vec![PortRef::Input { id: InputId(0) }],
+        0,
+    );
+    head.outputs[0].from = PortRef::Node { id: base_node };
+
+    let recipe = ml_cutout_recipe("vision.foreground/1");
+    let primary_shape = Shape::Image {
+        w: Dim::Exact(8),
+        h: Dim::Exact(6),
+        fmt: PixelFormat::Rgba8,
+    };
+    // precheck_shapes は主入力と同じ寸法の Gray8 に ML スロットを展開する
+    let pre_shapes = recipe.precheck_shapes(&primary_shape);
+    assert_eq!(pre_shapes.get(&InputId(0)), Some(&primary_shape));
+    assert_eq!(
+        pre_shapes.get(&InputId(1)),
+        Some(&Shape::Image {
+            w: Dim::Exact(8),
+            h: Dim::Exact(6),
+            fmt: PixelFormat::Gray8,
+        })
+    );
+    engine.compile(&recipe.graph, &pre_shapes).unwrap();
+
+    // 実体化済み ML 入力を継ぎ足すと、頭文書の InputId(1) と衝突せず InputId(2) 以降へ割り当てられる
+    let mask_hash = Digest([0x55; 32]);
+    let mask_shape = Shape::Image {
+        w: Dim::Exact(8),
+        h: Dim::Exact(6),
+        fmt: PixelFormat::Gray8,
+    };
+    let inst = engine
+        .instantiate_with_inputs(
+            &head,
+            &recipe,
+            &BTreeMap::from([(InputId(0), primary_shape)]),
+            &Facts::default(),
+            &[MaterializedMl {
+                slot: "subject_mask".into(),
+                hash: mask_hash,
+                shape: mask_shape,
+            }],
+            &[],
+        )
+        .unwrap();
+    // 拡張ありレシピを旧 instantiate に渡すとエラー
+    assert!(
+        engine
+            .instantiate(
+                &head,
+                &recipe,
+                &BTreeMap::from([(InputId(0), primary_shape)]),
+                &Facts::default(),
+            )
+            .is_err()
+    );
+    let ml_slot = inst
+        .graph
+        .inputs
+        .iter()
+        .find(|s| s.role == InputRole::Fixed { hash: mask_hash })
+        .expect("materialized ML input slot");
+    assert!(
+        ml_slot.id.0 >= 2,
+        "expected fresh id >= 2, got {:?}",
+        ml_slot.id
+    );
+    let refine = inst
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.op == "mask.refine")
+        .unwrap();
+    assert_eq!(refine.inputs, vec![PortRef::Input { id: ml_slot.id }]);
+
+    // 音声事前解析ステップ AudioTrim はレシピ本体ノードの前に Dim::Exact の audio.trim を前置する
+    let audio_r = audio_trim_recipe();
+    let audio_shape = Shape::Audio {
+        rate: 48_000,
+        channels: 2,
+        frames: Dim::Exact(48_000),
+    };
+    let trimmed = engine
+        .instantiate_with_inputs(
+            &Graph::new_single(),
+            &audio_r,
+            &BTreeMap::from([(InputId(0), audio_shape)]),
+            &Facts::default(),
+            &[],
+            &[MaterializedPreStep::AudioTrim {
+                start: 4_800,
+                end: 43_200,
+            }],
+        )
+        .unwrap();
+    assert_eq!(trimmed.graph.nodes[0].op, "audio.trim");
+    assert_eq!(trimmed.graph.nodes[0].params["start"], json!(4_800));
+    assert_eq!(trimmed.graph.nodes[0].params["end"], json!(43_200));
+    assert_eq!(trimmed.graph.nodes[1].op, "audio.normalize");
+    let plan = engine
+        .compile(&trimmed.graph, &BTreeMap::from([(InputId(0), audio_shape)]))
+        .unwrap();
+    let out_shape = plan.output_shapes()[0].1;
+    assert_eq!(
+        out_shape,
+        Shape::Audio {
+            rate: 48_000,
+            channels: 2,
+            frames: Dim::Exact(38_400),
+        }
+    );
+
+    // NoChange のときは audio.trim を挿入しない
+    let untouched = engine
+        .instantiate_with_inputs(
+            &Graph::new_single(),
+            &audio_r,
+            &BTreeMap::from([(InputId(0), audio_shape)]),
+            &Facts::default(),
+            &[],
+            &[MaterializedPreStep::AudioTrimNoChange],
+        )
+        .unwrap();
+    assert_eq!(untouched.graph.nodes[0].op, "audio.normalize");
 }

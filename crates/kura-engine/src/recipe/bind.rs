@@ -16,12 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Binding, MAX_BINDINGS_BYTES, RangePart, Recipe, RecipeKind, SettingKey, Source, TimeAnchor,
+    Binding, MAX_BINDINGS_BYTES, PreAnalysisStep, RangePart, Recipe, RecipeKind, SettingKey,
+    Source, TimeAnchor, ml_slot_digest,
 };
 use crate::digest::{Digest, canonical_within, hash_canonical};
 use crate::doc::{
-    self, ComposeOutput, Expand, FormatChoice, Graph, InputId, Node, NodeId, OutputId, OutputSpec,
-    PortRef,
+    self, ComposeOutput, DecodeOptions, Expand, FormatChoice, Graph, InputId, InputRole, Node,
+    NodeId, OutputId, OutputSpec, PortRef,
 };
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::mapping::{SpaceMap, TimeMap};
@@ -319,9 +320,27 @@ fn floor_point(p: PivotFact) -> Option<(i64, i64)> {
     Some((one(p.x)?, one(p.y)?))
 }
 
+/// 実体化された記号 ML 入力（`kura-core` が推論またはキャッシュ解決して渡す）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterializedMl {
+    pub slot: String,
+    pub hash: Digest,
+    pub shape: Shape,
+}
+
+/// 事前解析ステップの実体化結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterializedPreStep {
+    /// 具体的な `Dim::Exact` な `audio.trim { start, end }` をレシピ本体の前に前置する。
+    AudioTrim { start: u64, end: u64 },
+    /// 削る前後無音がなかったためノードを追加しない。
+    AudioTrimNoChange,
+}
+
 impl Engine {
     /// レシピをアイテムに当てる（継ぎ足しと結び付け。モジュールの冒頭）。`inputs` は `base` の入力の形（kura-core が頭の
     /// 入力のヘッダから渡すもの）。結び付けのないレシピでは `compose` と同じ文書を返す（compile しない）。
+    /// `ml_inputs` や `pre_steps` を持つレシピは [`Engine::instantiate_with_inputs`] を使う。
     pub fn instantiate(
         &self,
         base: &Graph,
@@ -329,12 +348,36 @@ impl Engine {
         inputs: &BTreeMap<InputId, Shape>,
         facts: &Facts,
     ) -> Result<Instance, BindError> {
+        if recipe.is_v2() {
+            return Err(BindError::Recipe(EngineError::Invalid(Issues::one(
+                Issue::error(
+                    IssueCode::BadInput,
+                    "ML 入力や事前解析ステップを含むレシピは、先に実体化してから適用してください",
+                ),
+            ))));
+        }
+        self.instantiate_with_inputs(base, recipe, inputs, facts, &[], &[])
+    }
+
+    /// 実体化済みの記号 ML 入力・事前解析結果とともにレシピを `base` の末尾へ継ぎ足し、結び付けを解決する（M32a）。
+    pub fn instantiate_with_inputs(
+        &self,
+        base: &Graph,
+        recipe: &Recipe,
+        inputs: &BTreeMap<InputId, Shape>,
+        facts: &Facts,
+        materialized_ml: &[MaterializedMl],
+        pre_results: &[MaterializedPreStep],
+    ) -> Result<Instance, BindError> {
         if recipe.kind != RecipeKind::Each {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
-        let g = doc::compose(base, &recipe.graph).map_err(BindError::Recipe)?;
-        self.resolve_bindings(g, base.next_id, recipe, inputs, facts)
+        let (effective_base, aux_map, all_shapes) =
+            prepare_materialized_inputs(base, recipe, inputs, materialized_ml, pre_results)?;
+        let g = doc::compose_with_inputs(&effective_base, &recipe.graph, &aux_map)
+            .map_err(BindError::Recipe)?;
+        self.resolve_bindings(g, effective_base.next_id, recipe, &all_shapes, facts)
     }
 
     /// レシピを `base` の背骨単位添字 `at`（`0..=backbone.len()`）へ差し込み、結び付けを解決する（M21 段 3）。
@@ -352,13 +395,40 @@ impl Engine {
         inputs: &BTreeMap<InputId, Shape>,
         facts: &Facts,
     ) -> Result<(Instance, Vec<NodeId>), BindError> {
+        if recipe.is_v2() {
+            return Err(BindError::Recipe(EngineError::Invalid(Issues::one(
+                Issue::error(
+                    IssueCode::BadInput,
+                    "ML 入力や事前解析ステップを含むレシピは、先に実体化してから適用してください",
+                ),
+            ))));
+        }
+        self.instantiate_at_with_inputs(base, recipe, at, output, inputs, facts, &[], &[])
+    }
+
+    /// 実体化済みの記号 ML 入力・事前解析結果とともにレシピを `base` の背骨添字 `at` へ差し込む（M32a）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn instantiate_at_with_inputs(
+        &self,
+        base: &Graph,
+        recipe: &Recipe,
+        at: usize,
+        output: ComposeOutput,
+        inputs: &BTreeMap<InputId, Shape>,
+        facts: &Facts,
+        materialized_ml: &[MaterializedMl],
+        pre_results: &[MaterializedPreStep],
+    ) -> Result<(Instance, Vec<NodeId>), BindError> {
         if recipe.kind != RecipeKind::Each {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
+        let (effective_base, aux_map, all_shapes) =
+            prepare_materialized_inputs(base, recipe, inputs, materialized_ml, pre_results)?;
         let (g, inserted) =
-            doc::compose_at(base, &recipe.graph, at, output).map_err(BindError::Recipe)?;
-        let inst = self.resolve_bindings(g, base.next_id, recipe, inputs, facts)?;
+            doc::compose_at_with_inputs(&effective_base, &recipe.graph, at, output, &aux_map)
+                .map_err(BindError::Recipe)?;
+        let inst = self.resolve_bindings(g, effective_base.next_id, recipe, &all_shapes, facts)?;
         Ok((inst, inserted))
     }
 
@@ -620,6 +690,137 @@ fn moved(
         }),
         None => Ok(()),
     }
+}
+
+/// 実体化済みの記号 ML スロットと事前解析結果（`AudioTrim`）を検証し、合成前 `base`・補助入力表・
+/// 割り当て後 `InputId` の形マップを作る（M32a）。
+#[allow(clippy::type_complexity)]
+fn prepare_materialized_inputs(
+    base: &Graph,
+    recipe: &Recipe,
+    inputs: &BTreeMap<InputId, Shape>,
+    materialized_ml: &[MaterializedMl],
+    pre_results: &[MaterializedPreStep],
+) -> Result<
+    (
+        Graph,
+        BTreeMap<InputId, (InputRole, DecodeOptions)>,
+        BTreeMap<InputId, Shape>,
+    ),
+    BindError,
+> {
+    let bad = |msg: String| {
+        BindError::Recipe(EngineError::Invalid(Issues::one(Issue::error(
+            IssueCode::BadInput,
+            msg,
+        ))))
+    };
+    let mut by_slot: BTreeMap<&str, &MaterializedMl> = BTreeMap::new();
+    for m in materialized_ml {
+        if by_slot.insert(m.slot.as_str(), m).is_some() {
+            return Err(bad(format!(
+                "実体化 ML スロット {:?} が重複しています",
+                m.slot
+            )));
+        }
+    }
+    let mut aux_map: BTreeMap<InputId, (InputRole, DecodeOptions)> = BTreeMap::new();
+    let mut used_slots: BTreeSet<&str> = BTreeSet::new();
+    for ml in &recipe.ml_inputs {
+        let Some(&m) = by_slot.get(ml.slot.as_str()) else {
+            return Err(bad(format!(
+                "ML スロット {:?} が実体化されていません",
+                ml.slot
+            )));
+        };
+        used_slots.insert(ml.slot.as_str());
+        let want_digest = ml_slot_digest(&ml.slot);
+        let Some(slot) = recipe
+            .graph
+            .inputs
+            .iter()
+            .find(|s| matches!(s.role, InputRole::Fixed { hash } if hash == want_digest))
+        else {
+            return Err(bad(format!(
+                "ML スロット {:?} がレシピ文書に存在しません",
+                ml.slot
+            )));
+        };
+        aux_map.insert(
+            slot.id,
+            (InputRole::Fixed { hash: m.hash }, ml.decode.clone()),
+        );
+    }
+    if used_slots.len() != by_slot.len() {
+        return Err(bad(
+            "レシピに存在しない実体化 ML スロットが渡されました".into()
+        ));
+    }
+
+    let mut all_shapes = inputs.clone();
+    if !aux_map.is_empty() {
+        let mut next_id = base
+            .inputs
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(Some(0u16), |m| m.checked_add(1))
+            .ok_or_else(|| bad("入力の ID を使い切りました".into()))?;
+        for recipe_slot_id in aux_map.keys() {
+            let new_id = InputId(next_id);
+            next_id = next_id
+                .checked_add(1)
+                .ok_or_else(|| bad("入力の ID を使い切りました".into()))?;
+            if let Some(ml) = recipe.ml_slot_map().get(recipe_slot_id)
+                && let Some(&m) = by_slot.get(ml.slot.as_str())
+            {
+                all_shapes.insert(new_id, m.shape);
+            }
+        }
+    }
+
+    let mut effective_base = base.clone();
+    if !pre_results.is_empty() {
+        let has_silence = recipe
+            .pre_steps
+            .iter()
+            .any(|s| matches!(s, PreAnalysisStep::AudioTrimSilence { .. }));
+        if !has_silence {
+            return Err(bad(
+                "事前解析ステップのないレシピに実体化結果が渡されました".into(),
+            ));
+        }
+        let mut trim_applied = false;
+        for step in pre_results {
+            match *step {
+                MaterializedPreStep::AudioTrimNoChange => {}
+                MaterializedPreStep::AudioTrim { start, end } => {
+                    if trim_applied {
+                        return Err(bad("無音自動トリム結果が重複しています".into()));
+                    }
+                    if start >= end {
+                        return Err(bad(format!(
+                            "無音自動トリムの区間が不正です（start={start}, end={end}）"
+                        )));
+                    }
+                    let mut trim_graph = Graph::new_single();
+                    trim_graph
+                        .push_linear(
+                            "audio.trim",
+                            1,
+                            serde_json::json!({ "start": start, "end": end }),
+                            0,
+                        )
+                        .map_err(BindError::Recipe)?;
+                    effective_base =
+                        doc::compose(&effective_base, &trim_graph).map_err(BindError::Recipe)?;
+                    trim_applied = true;
+                }
+            }
+        }
+    }
+
+    Ok((effective_base, aux_map, all_shapes))
 }
 
 /// 値を JSON にする。

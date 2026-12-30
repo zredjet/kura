@@ -31,6 +31,8 @@ function recipe(id: number, kind: 'each' | 'merge' = 'each') {
     nodes: 1,
     ops: ['image.resize'],
     bindings: 0,
+    mlInputs: [],
+    preSteps: [],
     createdAt: 0,
     updatedAt: 0,
   };
