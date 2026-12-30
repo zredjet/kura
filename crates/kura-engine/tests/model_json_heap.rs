@@ -241,6 +241,16 @@ fn patterns(target: usize) -> Vec<(&'static str, String)> {
                 "A".repeat(target - 100)
             ),
         ),
+        (
+            "animations の 0 埋め",
+            fill(
+                &format!(r#"{asset},"animations":["#),
+                &|_| "0".into(),
+                "]}",
+                target,
+                (1 << 21) - 64,
+            ),
+        ),
         ("ノード 6 万の場面", {
             let n = 60_000;
             let nodes = (0..n)

@@ -12,6 +12,7 @@ import {
   KMSH_VERTEX_BYTES,
 } from './meshParser';
 import { ModelViewer } from './ModelViewer';
+import { FRAG_SOURCE } from './webglRenderer';
 
 const HASH = '01'.repeat(32);
 const HASH_B = '02'.repeat(32);
@@ -454,5 +455,42 @@ describe('ModelViewer', () => {
       'src',
       modelOrbitUrl(HASH, 90, 0, 384),
     );
+  });
+
+  it('修飾キー付き矢印ショートカットを奪わず、マウスドラッグでフォーカスを奪わない', async () => {
+    const { container } = render(<ModelViewer hash={HASH} title="Keys" />);
+    await waitFor(() => {
+      expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
+    });
+    const stage = screen.getByRole('application', { name: ja.asset.modelViewerLabel('Keys') });
+
+    for (const mod of [
+      { metaKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      const ev = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        bubbles: true,
+        cancelable: true,
+        ...mod,
+      });
+      stage.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+
+    const md = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+    stage.dispatchEvent(md);
+    expect(md.defaultPrevented).toBe(true);
+  });
+
+  it('FRAG_SOURCE の gl_FrontFacing 反転はフラット法線分岐に適用されない', () => {
+    const elseStart = FRAG_SOURCE.indexOf('} else {');
+    const flipIdx = FRAG_SOURCE.indexOf('if (!gl_FrontFacing)');
+    const closeIdx = FRAG_SOURCE.indexOf('vec3 V = normalize');
+    expect(elseStart).toBeGreaterThan(-1);
+    expect(flipIdx).toBeGreaterThan(elseStart);
+    expect(flipIdx).toBeLessThan(closeIdx);
   });
 });

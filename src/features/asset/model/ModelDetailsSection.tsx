@@ -171,7 +171,7 @@ function DetailsContent({ details }: { details: ModelDetailsDto }) {
         <p className={styles.note}>
           {details.interactiveEligible
             ? t.modelDetailsInteractiveOk
-            : details.fallbackReason === 'unsupported'
+            : details.fallbackReason === 'unsupported' || details.fallbackReason === 'no_geometry'
               ? t.modelDetailsInteractiveUnsupported(fallbackText)
               : t.modelDetailsInteractiveFallback(fallbackText)}
         </p>

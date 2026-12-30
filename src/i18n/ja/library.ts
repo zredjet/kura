@@ -580,7 +580,7 @@ export const jaLibrary = {
       too_many_vertices: '頂点数が対話表示の上限を超えているためソフトウェア描画で表示します',
       too_many_triangles: '三角形数が対話表示の上限を超えているためソフトウェア描画で表示します',
       too_many_textures: 'テクスチャ数が対話表示の上限を超えているためソフトウェア描画で表示します',
-      no_geometry: '描画可能なジオメトリがないためソフトウェア描画で表示します',
+      no_geometry: '描画可能なジオメトリがないため 3D プレビューを表示できません',
       payload_too_large:
         'メッシュデータが対話表示の上限を超えているためソフトウェア描画で表示します',
       webgl_unavailable: 'WebGL2 を利用できないためソフトウェア描画で表示します',

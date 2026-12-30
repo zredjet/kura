@@ -102,6 +102,29 @@
   pointer-events: auto;
 }
 
+.statusCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--stroke-on-scrim);
+  background: var(--scrim);
+  color: var(--text-on-media);
+}
+
+.retryButton {
+  border-color: var(--stroke-on-scrim);
+  background: var(--scrim);
+  color: var(--text-on-media);
+}
+
+.retryButton:hover {
+  background: var(--fill-3);
+  color: var(--text-on-media);
+}
+
 .unsupportedArt {
   width: 56px;
   height: 56px;

@@ -54,6 +54,14 @@ describe('キーの受け方の判定', () => {
     expect(controlOwnsKey(input('text'), 'ArrowLeft')).toBe(false);
     expect(controlOwnsKey(document.createElement('button'), ' ')).toBe(false);
     expect(controlOwnsKey(null, ' ')).toBe(false);
+    const app = document.createElement('div');
+    app.setAttribute('role', 'application');
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      expect(controlOwnsKey(app, key)).toBe(true);
+    }
+    for (const key of [' ', 'Escape', 'f', 'Home']) {
+      expect(controlOwnsKey(app, key)).toBe(false);
+    }
   });
 
   it('メニューが送ったキーの印', () => {

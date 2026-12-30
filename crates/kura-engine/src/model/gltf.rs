@@ -556,7 +556,7 @@ pub(crate) struct Root {
     pub textures: Vec<TextureDef>,
     pub images: Vec<ImageDef>,
     pub samplers: Vec<SamplerDef>,
-    pub animations: Vec<AnimationDef>,
+    pub animations: Animations,
     pub skins: Vec<IgnoredAny>,
     pub extensions_used: Names,
     pub extensions_required: Names,
@@ -768,6 +768,42 @@ fn opt_seq_len<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
         }
     }
     d.deserialize_any(V)
+}
+
+/// アニメーションの並び（最大 [`super::details::MAX_DETAIL_LIST`] 件だけ詳細を保持し、残りは `IgnoredAny` で
+/// 件数だけ数える。S3 の確保上限を守る）。
+#[derive(Debug, Default)]
+pub(crate) struct Animations {
+    pub count: u32,
+    pub head: Vec<AnimationDef>,
+}
+
+impl<'de> Deserialize<'de> for Animations {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Animations;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("アニメーションの配列")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Animations, A::Error> {
+                let mut count = 0u32;
+                let mut head = Vec::new();
+                while count < super::details::MAX_DETAIL_LIST as u32 {
+                    let Some(def) = seq.next_element::<AnimationDef>()? else {
+                        return Ok(Animations { count, head });
+                    };
+                    head.push(def);
+                    count = count.saturating_add(1);
+                }
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    count = count.saturating_add(1);
+                }
+                Ok(Animations { count, head })
+            }
+        }
+        d.deserialize_seq(V)
+    }
 }
 
 #[derive(Debug, Default)]

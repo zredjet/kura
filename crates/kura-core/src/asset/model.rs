@@ -384,6 +384,23 @@ pub fn serve_orbit(
             info.unsupported.join("・")
         )));
     }
+    if info.vertices > limits.max_vertices {
+        return Err(ModelServeError::TooLarge(format!(
+            "頂点が上限を超えています（{}）",
+            info.vertices
+        )));
+    }
+    if info.triangles > limits.max_triangles {
+        return Err(ModelServeError::TooLarge(format!(
+            "三角形が上限を超えています（{}）",
+            info.triangles
+        )));
+    }
+    if info.triangles == 0 || info.vertices == 0 {
+        return Err(ModelServeError::Unsupported(
+            "描ける三角形がありません".into(),
+        ));
+    }
     let opts = RenderOptions {
         size,
         samples,
@@ -586,6 +603,29 @@ mod tests {
                 .unwrap_err()
                 .status(),
             413
+        );
+
+        // 0 三角形かつ巨大スパース BIN（200 MiB）の glb は BIN 読込・予算確保前に 415 で即拒否
+        let zero_json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{ "primitives": [] }]
+        });
+        let mut zero_glb = kura_engine::model::glb_bytes(&zero_json, &[]);
+        zero_glb[8..12].copy_from_slice(&(sparse_len as u32).to_le_bytes());
+        let zero_hash = "7766554433221100776655443322110077665544332211007766554433221100";
+        let zero_path = layout.content_path(&parse_hex32(zero_hash).unwrap(), "glb");
+        std::fs::create_dir_all(zero_path.parent().unwrap()).unwrap();
+        let zf = std::fs::File::create(&zero_path).unwrap();
+        std::io::Write::write_all(&mut &zf, &zero_glb).unwrap();
+        zf.set_len(sparse_len).unwrap();
+        assert_eq!(
+            serve_orbit(&small_engine, &layout, zero_hash, 0, 0, 128)
+                .unwrap_err()
+                .status(),
+            415
         );
     }
 

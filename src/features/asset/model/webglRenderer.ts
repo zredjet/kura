@@ -104,7 +104,7 @@ void main() {
 }
 `;
 
-const FRAG_SOURCE = `#version 300 es
+export const FRAG_SOURCE = `#version 300 es
 precision highp float;
 
 in vec3 vWorldPos;
@@ -167,9 +167,9 @@ void main() {
   } else {
     float nLen = length(vWorldNormal);
     N = nLen > 1e-6 ? vWorldNormal / nLen : vec3(0.0, 1.0, 0.0);
-  }
-  if (!gl_FrontFacing) {
-    N = -N;
+    if (!gl_FrontFacing) {
+      N = -N;
+    }
   }
   vec3 V = normalize(uCameraPos - vWorldPos);
 

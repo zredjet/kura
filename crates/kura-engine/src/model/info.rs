@@ -124,7 +124,7 @@ pub(crate) fn info_of(root: &Root, limits: &ModelLimits) -> Result<ModelInfo, En
         materials: count(root.materials.len()),
         textures: count(root.textures.len()),
         images: count(root.images.len()),
-        animations: count(root.animations.len()),
+        animations: root.animations.count,
         skins: count(root.skins.len()),
         nodes: count(root.nodes.len()),
         generator: root.asset.generator.as_deref().map(str::to_string),

@@ -542,6 +542,7 @@ export function ModelViewer({
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (mode !== 'webgl' && mode !== 'software') return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     const step = 15;
     switch (e.key) {
       case 'ArrowLeft':
@@ -590,6 +591,7 @@ export function ModelViewer({
         tabIndex={mode === 'webgl' || mode === 'software' ? 0 : -1}
         aria-label={t.modelViewerLabel(title)}
         onKeyDown={handleKeyDown}
+        onMouseDown={(e) => e.preventDefault()}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -604,12 +606,18 @@ export function ModelViewer({
           data-testid="model-webgl-canvas"
         />
 
-        {mode === 'loading' && <div className={styles.statusOverlay}>{t.modelLoading}</div>}
+        {mode === 'loading' && (
+          <div className={styles.statusOverlay}>
+            <span className={styles.statusCard}>{t.modelLoading}</span>
+          </div>
+        )}
 
         {mode === 'unsupported' && (
           <div className={styles.statusOverlay} data-testid="model-unsupported-view">
-            <KindArt kind="model" className={styles.unsupportedArt} />
-            <p className={styles.unsupportedMessage}>{t.modelFallbackReasons.unsupported}</p>
+            <div className={styles.statusCard}>
+              <KindArt kind="model" className={styles.unsupportedArt} />
+              <p className={styles.unsupportedMessage}>{t.modelFallbackReasons.unsupported}</p>
+            </div>
           </div>
         )}
 
@@ -629,10 +637,16 @@ export function ModelViewer({
                 className={`${styles.statusOverlay} ${styles.statusOverlayInteractive}`}
                 data-testid="model-orbit-error"
               >
-                <span>{t.modelOrbitError}</span>
-                <button type="button" className={styles.chip} onClick={retryOrbit}>
-                  {t.modelRetry}
-                </button>
+                <div className={styles.statusCard}>
+                  <span>{t.modelOrbitError}</span>
+                  <button
+                    type="button"
+                    className={`${styles.chip} ${styles.retryButton}`}
+                    onClick={retryOrbit}
+                  >
+                    {t.modelRetry}
+                  </button>
+                </div>
               </div>
             )}
             {/* 次アングルの先読み（seq 一致時のみ反映して遅延応答の逆戻りを防ぐ） */}

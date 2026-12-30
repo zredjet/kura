@@ -312,9 +312,9 @@ pub fn inspect_glb_details_with_source_len(
         });
     }
 
-    let animations_truncated = root.animations.len() > MAX_DETAIL_LIST;
-    let mut animation_list = Vec::with_capacity(root.animations.len().min(MAX_DETAIL_LIST));
-    for a in root.animations.iter().take(MAX_DETAIL_LIST) {
+    let animations_truncated = (root.animations.count as usize) > MAX_DETAIL_LIST;
+    let mut animation_list = Vec::with_capacity(root.animations.head.len());
+    for a in &root.animations.head {
         animation_list.push(AnimationDetail {
             name: a.name.clone(),
             channels: a.channels,

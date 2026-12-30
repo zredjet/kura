@@ -58,13 +58,25 @@ const RANGE_KEYS: ReadonlySet<string> = new Set([
   'PageDown',
 ]);
 
+/** 対話ビューア（`role="application"`）が自分で使う裸の矢印キー。 */
+const ARROW_KEYS: ReadonlySet<string> = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+]);
+
 /**
  * フォーカスのある部品がこのキーを自分で使うか（シアター・クイックルックのキーで、部品に任せるキー。ADR-230）。
  * スライダーは位置を動かすキーだけ（Space・esc・文字のキーはシアターが受ける）、選択はすべて、チェックボックスは
- * Space、ラジオは Space と矢印、ボタン類の `<input>` は Space と Enter。文字を打つ欄は `isTextEntry` で見る。
+ * Space、ラジオは Space と矢印、ボタン類の `<input>` は Space と Enter、`role="application"`（3D ビューア）は
+ * 矢印キーだけ。文字を打つ欄は `isTextEntry` で見る。
  */
 export function controlOwnsKey(target: EventTarget | null, key: string): boolean {
   if (target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLElement && target.getAttribute('role') === 'application') {
+    return ARROW_KEYS.has(key);
+  }
   if (!(target instanceof HTMLInputElement)) return false;
   switch (target.type) {
     case 'range':

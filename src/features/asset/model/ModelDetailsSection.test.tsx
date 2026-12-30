@@ -149,4 +149,24 @@ describe('ModelDetailsSection', () => {
     expect(screen.getByText(ja.asset.none)).toBeInTheDocument();
     expect(screen.queryByText(/ソフトウェア描画/)).toBeNull();
   });
+
+  it('no_geometry でもソフトウェア描画と誤記せず非対応表示する', async () => {
+    vi.mocked(getModelDetails).mockResolvedValueOnce(
+      sampleDetails({
+        vertices: 0,
+        triangles: 0,
+        interactiveEligible: false,
+        fallbackReason: 'no_geometry',
+      }),
+    );
+    render(<ModelDetailsSection itemId={88} />);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          ja.asset.modelDetailsInteractiveUnsupported(ja.asset.modelFallbackReasons.no_geometry!),
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/ソフトウェア描画/)).toBeNull();
+  });
 });
