@@ -30,6 +30,13 @@
   background: var(--bg-media);
 }
 
+/* シアター内の画像キャンバス領域のみ 7 種背景スウォッチへ追従する（外枠は暗色を維持） */
+.stage[data-canvas-stage='true'] {
+  background-color: var(--canvas-bg-color);
+  background-image: var(--canvas-bg-image);
+  background-size: var(--canvas-bg-size);
+}
+
 .stage:focus-visible {
   box-shadow: none;
 }
@@ -111,14 +118,14 @@
   justify-content: center;
   width: 36px;
   height: 36px;
-  border: 1px solid var(--stroke-3);
+  border: 1px solid var(--stroke-on-scrim);
   border-radius: var(--radius-pill);
-  background: var(--fill-3);
-  color: var(--text-primary);
+  background: var(--scrim);
+  color: var(--text-on-media);
 }
 
 .back:hover {
-  background: var(--fill-pressed);
+  background: var(--scrim-hover);
 }
 
 /* 画像エディタを開く（M12。画像のときだけ） */
@@ -126,15 +133,15 @@
   flex: none;
   height: 36px;
   padding: 0 var(--space-3-5);
-  border: 1px solid var(--stroke-3);
+  border: 1px solid var(--stroke-on-scrim);
   border-radius: var(--radius-pill);
-  background: var(--fill-3);
-  color: var(--text-primary);
+  background: var(--scrim);
+  color: var(--text-on-media);
   font-size: var(--text-md);
 }
 
 .edit:hover {
-  background: var(--fill-pressed);
+  background: var(--scrim-hover);
 }
 
 .heading {
@@ -148,6 +155,7 @@
 .title {
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
+  color: var(--text-on-media);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -155,7 +163,7 @@
 
 .position {
   font-size: var(--text-sm);
-  color: var(--text-secondary);
+  color: var(--text-on-scrim-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -164,9 +172,9 @@
   flex: none;
   gap: var(--space-0-5);
   padding: 3px;
-  border: 1px solid var(--stroke-3);
+  border: 1px solid var(--stroke-on-scrim);
   border-radius: var(--radius-pill);
-  background: var(--fill-3);
+  background: var(--scrim);
 }
 
 .segment {

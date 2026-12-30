@@ -39,6 +39,8 @@ interface LibraryState {
    * バックアップの失敗・新しい版にできない、など。M11）。
    */
   restoreError: { path: string | null; error: AppError } | null;
+  /** ライブラリの開く／作成／切り替え処理が進行中か（二重起動防止）。 */
+  switching: boolean;
   /** 一覧（ID・縦横比・日付のグループ）。 */
   list: IdList | null;
   /** 一覧を読み直す。 */
@@ -65,6 +67,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   sessionSeq: 0,
   missingPath: null,
   restoreError: null,
+  switching: false,
   list: null,
   loadList: async () => {
     const seq = get().sessionSeq;
@@ -119,7 +122,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return restoring;
   },
   create: async (path) => {
-    const switching = get().status === 'open';
+    if (get().switching) {
+      return;
+    }
+    const switchingFromOpen = get().status === 'open';
+    set({ switching: true });
     try {
       const info = await createLibrary(path);
       resetForLibrary();
@@ -132,14 +139,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         list: null,
       }));
     } catch (error) {
-      if (switching) {
+      if (switchingFromOpen) {
         await followFailedSwitch(set, path, error);
       }
       throw error;
+    } finally {
+      set({ switching: false });
     }
   },
   open: async (path) => {
-    const switching = get().status === 'open';
+    if (get().switching) {
+      return;
+    }
+    const switchingFromOpen = get().status === 'open';
+    set({ switching: true });
     await watchUpgrades();
     try {
       const info = await openLibrary(path);
@@ -153,12 +166,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         list: null,
       }));
     } catch (error) {
-      if (switching) {
+      if (switchingFromOpen) {
         await followFailedSwitch(set, path, error);
       }
       throw error;
     } finally {
       settleUpgrade();
+      set({ switching: false });
     }
   },
   refresh: async () => {

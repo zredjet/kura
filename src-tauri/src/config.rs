@@ -1,10 +1,50 @@
 //! アプリ全体の設定（`~/Library/Application Support/<bundle id>/app.json`）。ライブラリごとの設定は DB の settings に置く。
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kura_core::download::{CookieSource, DownloadRule};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// ピン留めしていない「最近開いたライブラリ」の上限件数（FR-SYS-04）。
+pub const MAX_UNPINNED_RECENT_LIBRARIES: usize = 20;
+
+/// アプリ全体のテーマ設定。既存のダーク基調利用者に配慮し、既定は `Dark`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    System,
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemePreference {
+    /// フロントの属性や初期化スクリプトで使う小文字表現。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
+/// 最近開いたライブラリの 1 件（FR-SYS-04）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentLibrary {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub last_opened_at: i64,
+    #[serde(default)]
+    pub pinned: bool,
+}
 
 /// アプリ全体の設定。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +52,10 @@ use serde::{Deserialize, Serialize};
 pub struct AppConfig {
     /// 前回開いたライブラリ。
     pub last_library: Option<PathBuf>,
+    /// 最近開いたライブラリの一覧（ピン留め優先、最終オープン降順）。
+    pub recent_libraries: Vec<RecentLibrary>,
+    /// テーマの設定（システム・ダーク・ライト）。
+    pub theme: ThemePreference,
     /// 再生の設定。
     pub player: PlayerPrefs,
     /// 外部ツールの場所の指定（ツール名 → 実行ファイル）。指定がなければ Homebrew・PATH から探す。
@@ -72,19 +116,390 @@ impl PlayerPrefs {
     }
 }
 
-/// 読む。なければ、または壊れていれば既定値。
-pub fn load(path: &Path) -> AppConfig {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
-            tracing::warn!(%err, "アプリの設定を読めなかったので既定値を使います");
-            AppConfig::default()
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
-        Err(err) => {
-            tracing::warn!(%err, "アプリの設定を読めなかったので既定値を使います");
-            AppConfig::default()
+/// パスの冗長な区切り・末尾スラッシュ・`.` を取り除いた字句上の正規化を行う。
+pub fn clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
         }
     }
+    if out.as_os_str().is_empty() {
+        path.to_path_buf()
+    } else {
+        out
+    }
+}
+
+/// 存在する最も深い親まで `canonicalize` し、存在しない末尾要素は字句のまま結合して正規化パスを返す。
+/// ライブラリ削除後でも macOS の `/var` → `/private/var` 等を含めて同一パスを照合できる。
+pub fn normalize_recent_path(path: &Path) -> PathBuf {
+    let cleaned = clean_path(path);
+    if let Ok(canon) = std::fs::canonicalize(&cleaned) {
+        return canon;
+    }
+    let mut existing = cleaned.clone();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) if !parent.as_os_str().is_empty() => {
+                tail.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => return cleaned,
+        }
+    }
+    let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for name in tail.into_iter().rev() {
+        resolved.push(name);
+    }
+    resolved
+}
+
+/// 2 つのパスが同じライブラリを指すか（字句正規化または既存親の canonicalize 一致で判定）。
+pub fn same_library_path(a: &Path, b: &Path) -> bool {
+    clean_path(a) == clean_path(b) || normalize_recent_path(a) == normalize_recent_path(b)
+}
+
+/// パスからライブラリの表示名（`Library::name()` と同じ `.kuralib` を除いた stem）を得る。
+pub fn library_display_name(path: &Path) -> String {
+    let cleaned = clean_path(path);
+    cleaned
+        .file_stem()
+        .or_else(|| cleaned.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| cleaned.to_string_lossy().into_owned())
+}
+
+/// 現在の UNIX 時刻（ミリ秒）。
+pub fn unix_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+impl AppConfig {
+    /// `recent_libraries` の重複排除・`last_library` からの初回引き継ぎ・並び替え・上限切り詰めを行う。
+    pub fn normalize_recent_libraries(&mut self) {
+        let mut deduped: Vec<RecentLibrary> = Vec::with_capacity(self.recent_libraries.len());
+        for raw in std::mem::take(&mut self.recent_libraries) {
+            if raw.path.as_os_str().is_empty() {
+                continue;
+            }
+            let normalized = normalize_recent_path(&raw.path);
+            let name = if raw.name.trim().is_empty() {
+                library_display_name(&normalized)
+            } else {
+                raw.name
+            };
+            if let Some(existing) = deduped
+                .iter_mut()
+                .find(|entry| same_library_path(&entry.path, &normalized))
+            {
+                existing.pinned = existing.pinned || raw.pinned;
+                if raw.last_opened_at >= existing.last_opened_at {
+                    existing.last_opened_at = raw.last_opened_at;
+                    existing.path = normalized;
+                    existing.name = name;
+                }
+            } else {
+                deduped.push(RecentLibrary {
+                    path: normalized,
+                    name,
+                    last_opened_at: raw.last_opened_at,
+                    pinned: raw.pinned,
+                });
+            }
+        }
+
+        if deduped.is_empty()
+            && let Some(last) = self.last_library.as_ref()
+            && !last.as_os_str().is_empty()
+        {
+            let normalized = normalize_recent_path(last);
+            let name = library_display_name(&normalized);
+            deduped.push(RecentLibrary {
+                path: normalized,
+                name,
+                last_opened_at: 0,
+                pinned: false,
+            });
+        }
+
+        sort_and_cap_recent(&mut deduped);
+        self.recent_libraries = deduped;
+    }
+
+    /// ライブラリを開いた・作成したときに履歴へ追加または更新する（`pinned` を維持し、表示名と最終時刻を更新）。
+    pub fn upsert_recent_library(&mut self, path: &Path, opened_at: i64) {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let normalized = normalize_recent_path(path);
+        let name = library_display_name(&normalized);
+        if let Some(existing) = self
+            .recent_libraries
+            .iter_mut()
+            .find(|entry| same_library_path(&entry.path, &normalized))
+        {
+            existing.path = normalized;
+            existing.name = name;
+            existing.last_opened_at = opened_at;
+        } else {
+            self.recent_libraries.push(RecentLibrary {
+                path: normalized,
+                name,
+                last_opened_at: opened_at,
+                pinned: false,
+            });
+        }
+        self.normalize_recent_libraries();
+    }
+
+    /// 指定パスのピン留め状態を切り替える。該当項目があれば `true`。
+    pub fn set_recent_library_pinned(&mut self, path: &Path, pinned: bool) -> bool {
+        let Some(existing) = self
+            .recent_libraries
+            .iter_mut()
+            .find(|entry| same_library_path(&entry.path, path))
+        else {
+            return false;
+        };
+        existing.pinned = pinned;
+        sort_and_cap_recent(&mut self.recent_libraries);
+        true
+    }
+
+    /// 指定パスを履歴から削除する。`clear_last_if_matching` が真かつ `last_library` と一致すれば `last_library` も空にする。
+    pub fn remove_recent_library(&mut self, path: &Path, clear_last_if_matching: bool) -> bool {
+        let before = self.recent_libraries.len();
+        self.recent_libraries
+            .retain(|entry| !same_library_path(&entry.path, path));
+        if clear_last_if_matching
+            && self
+                .last_library
+                .as_deref()
+                .is_some_and(|last| same_library_path(last, path))
+        {
+            self.last_library = None;
+        }
+        self.recent_libraries.len() != before
+    }
+}
+
+/// ピン留め優先・最終オープン降順（同値は名前昇順・パス昇順）に整列し、非ピン留め項目のみ上限件数へ丸める。
+fn sort_and_cap_recent(entries: &mut Vec<RecentLibrary>) {
+    entries.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let mut unpinned_seen = 0usize;
+    entries.retain(|entry| {
+        if entry.pinned {
+            return true;
+        }
+        unpinned_seen += 1;
+        unpinned_seen <= MAX_UNPINNED_RECENT_LIBRARIES
+    });
+}
+
+/// フィールド単位のフォールバック付きデコード（未知値・破損値があっても他フィールドを失わない）。
+fn decode_field<T: DeserializeOwned + Default>(map: &Map<String, Value>, key: &str) -> T {
+    let Some(value) = map.get(key) else {
+        return T::default();
+    };
+    serde_json::from_value(value.clone()).unwrap_or_else(|err| {
+        tracing::warn!(field = key, %err, "アプリ設定の一部を読めなかったため既定値を使います");
+        T::default()
+    })
+}
+
+/// `player` をフィールド単位でデコードする（1 項目が壊れても音量など他の項目を保つ）。
+fn decode_player_prefs(map: &Map<String, Value>) -> PlayerPrefs {
+    let Some(value) = map.get("player") else {
+        return PlayerPrefs::default();
+    };
+    let Some(obj) = value.as_object() else {
+        tracing::warn!(
+            field = "player",
+            "アプリ設定の player が不正な形式のため既定値を使います"
+        );
+        return PlayerPrefs::default();
+    };
+    let defaults = PlayerPrefs::default();
+    let pick = |key: &str, fallback: Value| -> Value { obj.get(key).cloned().unwrap_or(fallback) };
+    let decode_or = |key: &str, fallback: Value| -> Value { pick(key, fallback) };
+    PlayerPrefs {
+        volume: serde_json::from_value(decode_or("volume", Value::from(defaults.volume)))
+            .unwrap_or_else(|err| {
+                tracing::warn!(field = "player.volume", %err, "既定値を使います");
+                defaults.volume
+            }),
+        bgm_through_images: serde_json::from_value(decode_or(
+            "bgmThroughImages",
+            Value::from(defaults.bgm_through_images),
+        ))
+        .unwrap_or_else(|err| {
+            tracing::warn!(field = "player.bgmThroughImages", %err, "既定値を使います");
+            defaults.bgm_through_images
+        }),
+        bgm_loop: serde_json::from_value(decode_or("bgmLoop", Value::from(defaults.bgm_loop)))
+            .unwrap_or_else(|err| {
+                tracing::warn!(field = "player.bgmLoop", %err, "既定値を使います");
+                defaults.bgm_loop
+            }),
+        image_duration_ms: serde_json::from_value(decode_or(
+            "imageDurationMs",
+            Value::from(defaults.image_duration_ms),
+        ))
+        .unwrap_or_else(|err| {
+            tracing::warn!(field = "player.imageDurationMs", %err, "既定値を使います");
+            defaults.image_duration_ms
+        }),
+        sfx_audition: serde_json::from_value(decode_or(
+            "sfxAudition",
+            Value::from(defaults.sfx_audition),
+        ))
+        .unwrap_or_else(|err| {
+            tracing::warn!(field = "player.sfxAudition", %err, "既定値を使います");
+            defaults.sfx_audition
+        }),
+    }
+}
+
+/// `tools` をエントリ単位でデコードする。
+fn decode_tools(map: &Map<String, Value>) -> BTreeMap<String, PathBuf> {
+    let Some(value) = map.get("tools") else {
+        return BTreeMap::new();
+    };
+    let Some(obj) = value.as_object() else {
+        tracing::warn!(
+            field = "tools",
+            "アプリ設定の tools が不正な形式のため既定値を使います"
+        );
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        match serde_json::from_value::<PathBuf>(v.clone()) {
+            Ok(path) => {
+                out.insert(k.clone(), path);
+            }
+            Err(err) => {
+                tracing::warn!(field = "tools", tool = k, %err, "不正なツール設定を飛ばします");
+            }
+        }
+    }
+    out
+}
+
+/// `download` をフィールド単位でデコードする。
+fn decode_download_prefs(map: &Map<String, Value>) -> DownloadPrefs {
+    let Some(value) = map.get("download") else {
+        return DownloadPrefs::default();
+    };
+    let Some(obj) = value.as_object() else {
+        tracing::warn!(
+            field = "download",
+            "アプリ設定の download が不正な形式のため既定値を使います"
+        );
+        return DownloadPrefs::default();
+    };
+    let cookies = decode_field::<CookieSource>(obj, "cookies");
+    let rules = match obj.get("rules") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match serde_json::from_value::<DownloadRule>(item.clone()) {
+                Ok(rule) => Some(rule),
+                Err(err) => {
+                    tracing::warn!(field = "download.rules", %err, "不正な取得規則を飛ばします");
+                    None
+                }
+            })
+            .collect(),
+        Some(_) => {
+            tracing::warn!(
+                field = "download.rules",
+                "アプリ設定の download.rules が配列ではないため既定値を使います"
+            );
+            Vec::new()
+        }
+    };
+    DownloadPrefs { cookies, rules }
+}
+
+/// `recentLibraries` を要素単位でデコードする（1 件壊れていても他の履歴を失わない）。
+fn decode_recent_libraries(map: &Map<String, Value>) -> Vec<RecentLibrary> {
+    let Some(value) = map.get("recentLibraries") else {
+        return Vec::new();
+    };
+    let Some(items) = value.as_array() else {
+        tracing::warn!(
+            field = "recentLibraries",
+            "アプリ設定の recentLibraries が配列ではないため既定値を使います"
+        );
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(
+            |item| match serde_json::from_value::<RecentLibrary>(item.clone()) {
+                Ok(entry) if !entry.path.as_os_str().is_empty() => Some(entry),
+                Ok(_) => None,
+                Err(err) => {
+                    tracing::warn!(
+                        field = "recentLibraries",
+                        %err,
+                        "不正な最近開いたライブラリ項目を飛ばします"
+                    );
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
+/// 読む。なければ、または JSON 自体が壊れていれば既定値。
+/// 個別フィールドの未知値や破損は、そのフィールドのみ既定値へフォールバックし他の有効な設定を保持する。
+pub fn load(path: &Path) -> AppConfig {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return AppConfig::default(),
+        Err(err) => {
+            tracing::warn!(%err, "アプリの設定を読めなかったので既定値を使います");
+            return AppConfig::default();
+        }
+    };
+    let root: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(err) => {
+            tracing::warn!(%err, "アプリの設定を読めなかったので既定値を使います");
+            return AppConfig::default();
+        }
+    };
+    let Some(map) = root.as_object() else {
+        tracing::warn!("アプリの設定がオブジェクトではないため既定値を使います");
+        return AppConfig::default();
+    };
+
+    let mut config = AppConfig {
+        last_library: decode_field::<Option<PathBuf>>(map, "lastLibrary"),
+        recent_libraries: decode_recent_libraries(map),
+        theme: decode_field::<ThemePreference>(map, "theme"),
+        player: decode_player_prefs(map),
+        tools: decode_tools(map),
+        download: decode_download_prefs(map),
+    };
+    config.normalize_recent_libraries();
+    config
 }
 
 /// 書く（一時ファイルに書いてから置き換える）。
@@ -108,8 +523,16 @@ mod tests {
         let path = dir.path().join("sub/app.json");
         assert_eq!(load(&path), AppConfig::default());
 
+        let lib_path = PathBuf::from("/Users/me/Pictures/Kura Library.kuralib");
         let config = AppConfig {
-            last_library: Some(PathBuf::from("/Users/me/Pictures/Kura Library.kuralib")),
+            last_library: Some(lib_path.clone()),
+            recent_libraries: vec![RecentLibrary {
+                path: lib_path,
+                name: "Kura Library".into(),
+                last_opened_at: 1_700_000_000_000,
+                pinned: true,
+            }],
+            theme: ThemePreference::Light,
             player: PlayerPrefs {
                 volume: 40,
                 bgm_loop: true,
@@ -124,12 +547,117 @@ mod tests {
         save(&path, &config).unwrap();
         assert_eq!(load(&path), config);
 
-        // M4 までの設定（player がない）も読める
+        // M4 までの設定（player・theme・recentLibraries がない）も読め、lastLibrary から履歴を引き継ぐ
         std::fs::write(&path, r#"{"lastLibrary": "/a.kuralib"}"#).unwrap();
-        assert_eq!(load(&path).player, PlayerPrefs::default());
+        let migrated = load(&path);
+        assert_eq!(migrated.player, PlayerPrefs::default());
+        assert_eq!(migrated.theme, ThemePreference::Dark);
+        assert_eq!(migrated.recent_libraries.len(), 1);
+        assert_eq!(
+            migrated.recent_libraries[0].path,
+            PathBuf::from("/a.kuralib")
+        );
+        assert_eq!(migrated.recent_libraries[0].name, "a");
+        assert!(!migrated.recent_libraries[0].pinned);
 
         std::fs::write(&path, "{ broken").unwrap();
         assert_eq!(load(&path), AppConfig::default());
+    }
+
+    #[test]
+    fn per_field_fallback_preserves_valid_fields_when_one_field_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "lastLibrary": "/Users/me/Main.kuralib",
+                "theme": "future-solarized",
+                "player": {
+                    "volume": 55,
+                    "bgmLoop": "not-a-bool",
+                    "sfxAudition": false
+                },
+                "recentLibraries": [
+                    {"path": "/Users/me/Main.kuralib", "name": "Main", "lastOpenedAt": 200, "pinned": true},
+                    {"broken": 123},
+                    {"path": "/Users/me/Sub.kuralib", "name": "Sub", "lastOpenedAt": 100, "pinned": false}
+                ],
+                "tools": {
+                    "ffmpeg": "/opt/homebrew/bin/ffmpeg",
+                    "broken": 42
+                },
+                "download": {
+                    "cookies": "unknownBrowser",
+                    "rules": ["bad-rule"]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let loaded = load(&path);
+        assert_eq!(
+            loaded.last_library,
+            Some(PathBuf::from("/Users/me/Main.kuralib")),
+            "壊れた theme があっても lastLibrary を消さない"
+        );
+        assert_eq!(loaded.theme, ThemePreference::Dark);
+        assert_eq!(loaded.player.volume, 55);
+        assert!(!loaded.player.bgm_loop);
+        assert!(!loaded.player.sfx_audition);
+        assert_eq!(loaded.recent_libraries.len(), 2);
+        assert_eq!(loaded.recent_libraries[0].name, "Main");
+        assert!(loaded.recent_libraries[0].pinned);
+        assert_eq!(loaded.recent_libraries[1].name, "Sub");
+        assert_eq!(
+            loaded.tools.get("ffmpeg"),
+            Some(&PathBuf::from("/opt/homebrew/bin/ffmpeg"))
+        );
+        assert!(!loaded.tools.contains_key("broken"));
+        assert_eq!(loaded.download.cookies, CookieSource::default());
+        assert!(loaded.download.rules.is_empty());
+    }
+
+    #[test]
+    fn recent_libraries_dedup_upsert_pin_remove_and_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib_a = dir.path().join("Alpha.kuralib");
+        std::fs::create_dir(&lib_a).unwrap();
+        let link_a = dir.path().join("AlphaLink.kuralib");
+        std::os::unix::fs::symlink(&lib_a, &link_a).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.upsert_recent_library(&lib_a, 100);
+        assert_eq!(cfg.recent_libraries.len(), 1);
+        assert_eq!(cfg.recent_libraries[0].name, "Alpha");
+        assert!(cfg.set_recent_library_pinned(&lib_a, true));
+        assert!(cfg.recent_libraries[0].pinned);
+
+        // シンボリックリンク経由で開き直しても重複せず pinned を維持する
+        cfg.upsert_recent_library(&link_a, 200);
+        assert_eq!(cfg.recent_libraries.len(), 1);
+        assert!(cfg.recent_libraries[0].pinned);
+        assert_eq!(cfg.recent_libraries[0].last_opened_at, 200);
+
+        // 非ピン留めは MAX_UNPINNED_RECENT_LIBRARIES (20) 件で打ち切り、ピン留めは全件保持
+        for i in 0..25 {
+            let p = PathBuf::from(format!("/tmp/kura-nonexistent-{i:02}.kuralib"));
+            cfg.upsert_recent_library(&p, 1000 + i as i64);
+        }
+        let pinned_count = cfg.recent_libraries.iter().filter(|e| e.pinned).count();
+        let unpinned_count = cfg.recent_libraries.iter().filter(|e| !e.pinned).count();
+        assert_eq!(pinned_count, 1);
+        assert_eq!(unpinned_count, MAX_UNPINNED_RECENT_LIBRARIES);
+        // ピン留めが先頭、その後は last_opened_at 降順
+        assert!(cfg.recent_libraries[0].pinned);
+        assert_eq!(cfg.recent_libraries[1].last_opened_at, 1024);
+        assert_eq!(cfg.recent_libraries.last().unwrap().last_opened_at, 1005);
+
+        // 削除（clear_last_if_matching 付き）
+        cfg.last_library = Some(lib_a.clone());
+        assert!(cfg.remove_recent_library(&link_a, true));
+        assert!(cfg.last_library.is_none());
+        assert!(!cfg.recent_libraries.iter().any(|e| e.pinned));
     }
 
     /// 効果音の即再生は既定でオン（決定 13）。M11 より前の設定（sfxAudition がない）も読め、オンになる。切れば保存される。

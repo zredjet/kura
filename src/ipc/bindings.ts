@@ -5,8 +5,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	/**  OS の表示設定を返す。AppKit を呼ぶので同期コマンド（メインスレッドで実行）にしている。 */
+	/**  OS の表示設定とテーマ設定を返す。AppKit を呼ぶので同期コマンド（メインスレッドで実行）にしている。 */
 	appearanceGet: () => typedError<Appearance, AppError>(__TAURI_INVOKE("appearance_get")),
+	/**  アプリのテーマ設定を保存し、ネイティブの main ウィンドウのテーマと背景色を即時反映する。 */
+	appearanceSetTheme: (theme: ThemePreference) => typedError<AppearanceTheme, AppError>(__TAURI_INVOKE("appearance_set_theme", { theme })),
 	/**  フロントで測った結果（JSON の文字列）をログに書く。 */
 	benchReport: (name: string, result: string) => typedError<null, AppError>(__TAURI_INVOKE("bench_report", { name, result })),
 	/**  ライブラリを置く場所を確かめる（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
@@ -27,6 +29,12 @@ export const commands = {
 	libraryRestore: () => typedError<LibraryRestoreDto, AppError>(__TAURI_INVOKE("library_restore")),
 	/**  開いているライブラリの概要。 */
 	libraryInfo: () => typedError<LibraryInfoDto, AppError>(__TAURI_INVOKE("library_info")),
+	/**  最近開いたライブラリの一覧（ピン留め優先・最終オープン降順。存在確認・アクティブ判定付き。FR-SYS-04）。 */
+	libraryRecentList: () => typedError<RecentLibraryDto[], AppError>(__TAURI_INVOKE("library_recent_list")),
+	/**  最近開いたライブラリのピン留め状態を切り替える（FR-SYS-04）。 */
+	libraryRecentPin: (path: string, pinned: boolean) => typedError<RecentLibraryDto[], AppError>(__TAURI_INVOKE("library_recent_pin", { path, pinned })),
+	/**  最近開いたライブラリの一覧から指定パスを削除する（FR-SYS-04）。 */
+	libraryRecentRemove: (path: string) => typedError<RecentLibraryDto[], AppError>(__TAURI_INVOKE("library_recent_remove", { path })),
 	/**  DB のバックアップの一覧（新しい順。FR-SYS-03）。 */
 	backupsList: () => typedError<BackupDto[], AppError>(__TAURI_INVOKE("backups_list")),
 	/**  いまのバックアップを作る（古いものは新しい 7 個を残して消す）。 */
@@ -725,10 +733,17 @@ export type AppErrorCode = "NotFound" | "InvalidQuery" | "Invalid" | "ToolMissin
  */
 "SavePending";
 
-/**  OS の表示設定。 */
+/**  OS の表示設定とアプリのテーマ設定。 */
 export type Appearance = {
 	/**  「透明度を下げる」がオンか。オンならガラスを不透明な面に置き換える。 */
 	reduceTransparency: boolean,
+	/**  アプリのテーマ設定（システム・ダーク・ライト）。 */
+	theme: ThemePreference,
+};
+
+/**  テーマ設定の更新結果。 */
+export type AppearanceTheme = {
+	theme: ThemePreference,
 };
 
 /**  取得済みの記録の状態（設定画面。ADR-95）。 */
@@ -4673,6 +4688,16 @@ export type QuerySymbolDto = {
 /**  区間の片方。 */
 export type RangePart = "start" | "end";
 
+/**  最近開いたライブラリの 1 件（FR-SYS-04）。 */
+export type RecentLibraryDto = {
+	path: string,
+	name: string,
+	lastOpenedAt: number,
+	pinned: boolean,
+	exists: boolean,
+	active: boolean,
+};
+
 /**  1 件のレシピ（文書・結び付け・旧版の印）。 */
 export type RecipeDto = RecipeDto_Serialize | RecipeDto_Deserialize;
 
@@ -5037,6 +5062,9 @@ export type TagSuggestionDto = {
 	/**  別名で一致したときの別名。 */
 	alias: string | null,
 };
+
+/**  アプリ全体のテーマ設定。既存のダーク基調利用者に配慮し、既定は `Dark`。 */
+export type ThemePreference = "system" | "dark" | "light";
 
 /**  秒を数える基準。 */
 export type TimeAnchor = 

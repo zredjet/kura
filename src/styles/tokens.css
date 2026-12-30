@@ -1,10 +1,13 @@
 /*
  * Kura デザイントークン
  * 実装時は src/styles/tokens.css にコピーして使う。値の正本はこのファイル。
- * 色はダーク基調のみ（v1）。ライトモードは v2 で検討。
+ * ダーク基調を既定とし、M28-2 でライトモード（:root[data-theme="light"]）および
+ * 7 種キャンバス背景（:root[data-canvas-bg="..."]）を追加（ADR-280）。
  */
 
 :root {
+  color-scheme: dark;
+
   /* ---- 書体 ---- */
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
@@ -28,7 +31,14 @@
 
   /* ---- 地の色 ---- */
   --bg-window: #121214;          /* ウィンドウ全体の地 */
-  --bg-theater: #08080A;         /* シアター表示の地 */
+  --bg-base: #121214;            /* ベース面（--bg-window と同値） */
+  --bg-elevated: #1C1C20;        /* 1 段浮いた面 */
+  --bg-surface: #18181B;         /* 補助面 */
+  --bg-sidebar: rgba(38, 38, 43, 0.86);
+  --bg-inspector: rgba(38, 38, 43, 0.86);
+  --bg-theater: #08080A;         /* シアター表示の外枠（ライトモードでも既定は暗色のまま） */
+  --bg-editor-frame: #08080A;    /* エディタ外枠 */
+  --bg-triage: #08080A;          /* トリアージ全画面の地 */
   --bg-media: #0B0B0D;           /* プレビュー枠の地 */
   --bg-input: rgba(0, 0, 0, 0.22);
 
@@ -38,7 +48,9 @@
   --glass-dialog: rgba(40, 40, 46, 0.94);     /* ⌘K パレット、シート */
   --glass-blur: blur(28px) saturate(150%);
   --glass-blur-strong: blur(32px) saturate(160%);
-  --scrim: rgba(6, 6, 8, 0.56);               /* ダイアログの背面 */
+  --scrim: rgba(6, 6, 8, 0.62);               /* ダイアログの背面・メディア上の暗幕 */
+  --scrim-hover: rgba(6, 6, 8, 0.78);
+  --stroke-on-scrim: rgba(255, 255, 255, 0.18);
 
   /* ---- 塗り（白の重ね）---- */
   --fill-1: rgba(255, 255, 255, 0.05);  /* 控えめなチップ、統計の箱 */
@@ -59,10 +71,15 @@
   --text-primary: #F4F4F6;
   --text-secondary: #C2C2CA;
   --text-tertiary: #A3A3AC;    /* 暗い地の上でも 4.5:1 以上 */
-  --text-on-media: #FFFFFF;    /* サムネイル上のバッジ */
+  --text-on-media: #FFFFFF;    /* サムネイル・暗幕上の文字 */
+  --text-on-scrim-secondary: rgba(255, 255, 255, 0.78);
 
   /* ---- アクセント（1 色のみ）---- */
   --accent: #FF7A45;           /* 柿色。選択リング、主ボタン、再生位置、オンのスイッチ */
+  --accent-hover: #FF9062;
+  --accent-active: #E86430;
+  --accent-soft: rgba(255, 122, 69, 0.16);
+  --accent-tint: rgba(255, 122, 69, 0.10);
   --on-accent: #1C0E07;        /* アクセントの上の文字 */
 
   /* ---- 状態色 ---- */
@@ -75,15 +92,29 @@
   --folder-amber: #FFB35C;
   --folder-teal: #5FD4C4;
 
-  /* ---- 素材の表示（M11）---- */
+  /* ---- 素材の表示（M11）・7 種キャンバス背景（M28-2）---- */
   --checker-a: #2A2A2F;        /* 透過の下地の市松模様：地（--bg-media より少し明るい無彩色） */
   --checker-b: #1E1E22;        /* 市松模様：マス */
   --checker-size: 16px;        /* 市松模様の 2×2 の一辺（1 マス 8px。画面に固定で、拡大率で変えない） */
+  --swatch-checker-dark-a: #2A2A2F;
+  --swatch-checker-dark-b: #1E1E22;
+  --swatch-checker-light-a: #E6E6EB;
+  --swatch-checker-light-b: #CFCFD6;
+  --swatch-dark: #1C1C20;
+  --swatch-gray: #7A7A82;
+  --swatch-light-gray: #D6D6DC;
+  --swatch-solid-dark: #000000;
+  --swatch-solid-light: #FFFFFF;
+  --canvas-bg-color: var(--swatch-checker-dark-a);
+  --canvas-bg-image: repeating-conic-gradient(var(--swatch-checker-dark-b) 0 25%, transparent 0 50%);
+  --canvas-bg-size: var(--checker-size) var(--checker-size);
   --loop-region: color-mix(in srgb, var(--accent) 22%, transparent);  /* 波形のループの区間 */
 
   /* ---- 音声エディタ（M13）---- */
   --wave-selection: color-mix(in srgb, var(--text-primary) 14%, transparent);  /* 波形の選択の地 */
   --wave-outside: rgba(6, 6, 8, 0.62);                                         /* 切り詰めの外の暗さ */
+  --wave-handle: var(--text-on-media);
+  --wave-spectro-text: var(--text-on-media);
   --h-wave-ruler: 20px;     /* 波形の目盛り */
   --h-wave-overview: 24px;  /* 波形の全体図 */
 
@@ -129,6 +160,7 @@
 
   --guide-line: rgba(255, 255, 255, 0.45);
   --guide-line-subtle: rgba(255, 255, 255, 0.18);
+  --guide-canvas-color: #52C7D4;
 
   /* ---- 選択範囲とマスク（M21 段 5） ---- */
   --selection-stroke-light: #FFFFFF;
@@ -187,13 +219,242 @@
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* ---- ライトモード（M28-2。ADR-280）---- */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-window: #F3F3F5;
+  --bg-base: #F3F3F5;
+  --bg-elevated: #FFFFFF;
+  --bg-surface: #E9E9EE;
+  --bg-sidebar: rgba(246, 246, 248, 0.88);
+  --bg-inspector: rgba(246, 246, 248, 0.88);
+  --bg-theater: #08080A;         /* シアターの外枠はライトモードでも暗色を維持 */
+  --bg-editor-frame: #E4E4EA;
+  --bg-triage: #F3F3F5;
+  --bg-media: #E6E6EB;
+  --bg-input: rgba(0, 0, 0, 0.05);
+
+  --glass-panel: rgba(247, 247, 249, 0.88);
+  --glass-capsule: rgba(250, 250, 252, 0.90);
+  --glass-dialog: rgba(252, 252, 254, 0.96);
+  --scrim: rgba(10, 10, 14, 0.62);
+  --scrim-hover: rgba(10, 10, 14, 0.78);
+  --stroke-on-scrim: rgba(255, 255, 255, 0.22);
+
+  /* 黒アルファの塗り・線 */
+  --fill-1: rgba(0, 0, 0, 0.04);
+  --fill-2: rgba(0, 0, 0, 0.06);
+  --fill-3: rgba(0, 0, 0, 0.10);
+  --fill-selected: rgba(0, 0, 0, 0.09);
+  --fill-pressed: rgba(0, 0, 0, 0.13);
+  --fill-track: rgba(0, 0, 0, 0.14);
+
+  --stroke-1: rgba(0, 0, 0, 0.08);
+  --stroke-2: rgba(0, 0, 0, 0.11);
+  --stroke-3: rgba(0, 0, 0, 0.16);
+  --stroke-kbd: rgba(0, 0, 0, 0.22);
+  --stroke-dashed: rgba(0, 0, 0, 0.30);
+
+  /* 文字色（WCAG AA 4.5:1 以上） */
+  --text-primary: #17171B;
+  --text-secondary: #484852;
+  --text-tertiary: #63636E;
+  --text-on-media: #FFFFFF;
+  --text-on-scrim-secondary: rgba(255, 255, 255, 0.82);
+
+  /* アクセント（WCAG AA 準拠の深い柿色 #C84712） */
+  --accent: #C84712;
+  --accent-hover: #B03D0E;
+  --accent-active: #96330A;
+  --accent-soft: rgba(200, 71, 18, 0.14);
+  --accent-tint: rgba(200, 71, 18, 0.08);
+  --on-accent: #FFFFFF;
+
+  --warning: #9A6700;
+  --danger-text: #C62828;
+
+  --folder-blue: #1E6FD9;
+  --folder-violet: #7C4DFF;
+  --folder-amber: #C46B00;
+  --folder-teal: #0E8A7A;
+
+  --checker-a: #E6E6EB;
+  --checker-b: #CFCFD6;
+
+  --wave-outside: rgba(18, 18, 24, 0.16);
+  --wave-handle: var(--text-primary);
+  --wave-spectro-text: var(--text-primary);
+
+  --spectro-0: var(--bg-media);
+  --spectro-1: #C8C8D2;
+  --spectro-2: #8E8E9B;
+  --spectro-3: #4E4E5A;
+  --spectro-4: #141418;
+
+  --hist-r: #D93838;
+  --hist-r-fill: rgba(217, 56, 56, 0.26);
+  --hist-g: #258A4B;
+  --hist-g-fill: rgba(37, 138, 75, 0.24);
+  --hist-b: #2A6CE0;
+  --hist-b-fill: rgba(42, 108, 224, 0.26);
+
+  --wb-cool: #2A6CE0;
+  --wb-warm: #C48200;
+  --wb-green: #258A4B;
+  --wb-magenta: #B83B92;
+
+  --cb-cyan: #0B8B9A;
+  --cb-red: #D93838;
+  --cb-yellow: #B59200;
+  --cb-blue: #2A6CE0;
+
+  --guide-line: rgba(0, 0, 0, 0.45);
+  --guide-line-subtle: rgba(0, 0, 0, 0.18);
+  --guide-canvas-color: #007A8C;
+
+  --shadow-panel: 0 8px 24px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-capsule: 0 10px 28px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-dialog: 0 20px 56px rgba(0, 0, 0, 0.20), 0 2px 6px rgba(0, 0, 0, 0.08);
+  --shadow-media: 0 18px 48px rgba(0, 0, 0, 0.18);
+
+  --ring-selected: inset 0 0 0 2.5px var(--accent), inset 0 0 0 5px rgba(255, 255, 255, 0.90);
+}
+
 /* 「透明度を下げる」：ガラスを不透明な面に置き換える */
 :root[data-reduce-transparency="true"] {
   --glass-panel: #26262B;
   --glass-capsule: #2C2C32;
   --glass-dialog: #28282E;
+  --bg-sidebar: #26262B;
+  --bg-inspector: #26262B;
   --glass-blur: none;
   --glass-blur-strong: none;
+}
+
+:root[data-theme="light"][data-reduce-transparency="true"] {
+  --glass-panel: #F5F5F7;
+  --glass-capsule: #FAFAFC;
+  --glass-dialog: #FFFFFF;
+  --bg-sidebar: #F5F5F7;
+  --bg-inspector: #F5F5F7;
+  --glass-blur: none;
+  --glass-blur-strong: none;
+}
+
+/* シアター・クイックルックの外枠はライトモードでも暗色を維持する */
+[data-surface="dark"] {
+  color-scheme: dark;
+  --bg-window: #121214;
+  --bg-base: #121214;
+  --bg-elevated: #1C1C20;
+  --bg-surface: #18181B;
+  --bg-theater: #08080A;
+  --bg-media: #0B0B0D;
+  --bg-input: rgba(0, 0, 0, 0.22);
+  --glass-panel: rgba(38, 38, 43, 0.86);
+  --glass-capsule: rgba(44, 44, 50, 0.84);
+  --glass-dialog: rgba(40, 40, 46, 0.94);
+  --fill-1: rgba(255, 255, 255, 0.05);
+  --fill-2: rgba(255, 255, 255, 0.07);
+  --fill-3: rgba(255, 255, 255, 0.10);
+  --fill-selected: rgba(255, 255, 255, 0.11);
+  --fill-pressed: rgba(255, 255, 255, 0.16);
+  --fill-track: rgba(255, 255, 255, 0.14);
+  --stroke-1: rgba(255, 255, 255, 0.07);
+  --stroke-2: rgba(255, 255, 255, 0.08);
+  --stroke-3: rgba(255, 255, 255, 0.12);
+  --stroke-kbd: rgba(255, 255, 255, 0.16);
+  --stroke-dashed: rgba(255, 255, 255, 0.30);
+  --text-primary: #F4F4F6;
+  --text-secondary: #C2C2CA;
+  --text-tertiary: #A3A3AC;
+  --text-on-media: #FFFFFF;
+  --accent: #FF7A45;
+  --accent-hover: #FF9062;
+  --accent-active: #E86430;
+  --accent-soft: rgba(255, 122, 69, 0.16);
+  --accent-tint: rgba(255, 122, 69, 0.10);
+  --on-accent: #1C0E07;
+  --warning: #F2C14E;
+  --danger-text: #FF9A8A;
+  --shadow-panel: 0 10px 30px rgba(0, 0, 0, 0.32);
+  --shadow-capsule: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-media: 0 30px 80px rgba(0, 0, 0, 0.50);
+  color: var(--text-primary);
+}
+
+:root[data-reduce-transparency="true"] [data-surface="dark"] {
+  --glass-panel: #26262B;
+  --glass-capsule: #2C2C32;
+  --glass-dialog: #28282E;
+  --glass-blur: none;
+  --glass-blur-strong: none;
+}
+
+/* ---- 7 種キャンバス背景（M28-2。ガイド・グリッド線の視認性も背景明度へ自動適合）---- */
+:root[data-canvas-bg="checker-dark"] {
+  --canvas-bg-color: var(--swatch-checker-dark-a);
+  --canvas-bg-image: repeating-conic-gradient(var(--swatch-checker-dark-b) 0 25%, transparent 0 50%);
+  --canvas-bg-size: var(--checker-size) var(--checker-size);
+  --guide-line: rgba(255, 255, 255, 0.45);
+  --guide-line-subtle: rgba(255, 255, 255, 0.18);
+  --guide-canvas-color: #52C7D4;
+}
+
+:root[data-canvas-bg="checker-light"] {
+  --canvas-bg-color: var(--swatch-checker-light-a);
+  --canvas-bg-image: repeating-conic-gradient(var(--swatch-checker-light-b) 0 25%, transparent 0 50%);
+  --canvas-bg-size: var(--checker-size) var(--checker-size);
+  --guide-line: rgba(0, 0, 0, 0.50);
+  --guide-line-subtle: rgba(0, 0, 0, 0.22);
+  --guide-canvas-color: #007A8C;
+}
+
+:root[data-canvas-bg="dark"] {
+  --canvas-bg-color: var(--swatch-dark);
+  --canvas-bg-image: none;
+  --canvas-bg-size: auto;
+  --guide-line: rgba(255, 255, 255, 0.45);
+  --guide-line-subtle: rgba(255, 255, 255, 0.18);
+  --guide-canvas-color: #52C7D4;
+}
+
+:root[data-canvas-bg="gray"] {
+  --canvas-bg-color: var(--swatch-gray);
+  --canvas-bg-image: none;
+  --canvas-bg-size: auto;
+  --guide-line: rgba(255, 255, 255, 0.55);
+  --guide-line-subtle: rgba(0, 0, 0, 0.26);
+  --guide-canvas-color: #004E5C;
+}
+
+:root[data-canvas-bg="light-gray"] {
+  --canvas-bg-color: var(--swatch-light-gray);
+  --canvas-bg-image: none;
+  --canvas-bg-size: auto;
+  --guide-line: rgba(0, 0, 0, 0.50);
+  --guide-line-subtle: rgba(0, 0, 0, 0.22);
+  --guide-canvas-color: #007A8C;
+}
+
+:root[data-canvas-bg="black"] {
+  --canvas-bg-color: var(--swatch-solid-dark);
+  --canvas-bg-image: none;
+  --canvas-bg-size: auto;
+  --guide-line: rgba(255, 255, 255, 0.45);
+  --guide-line-subtle: rgba(255, 255, 255, 0.22);
+  --guide-canvas-color: #52C7D4;
+}
+
+:root[data-canvas-bg="white"] {
+  --canvas-bg-color: var(--swatch-solid-light);
+  --canvas-bg-image: none;
+  --canvas-bg-size: auto;
+  --guide-line: rgba(0, 0, 0, 0.52);
+  --guide-line-subtle: rgba(0, 0, 0, 0.22);
+  --guide-canvas-color: #007A8C;
 }
 
 @media (prefers-reduced-motion: reduce) {

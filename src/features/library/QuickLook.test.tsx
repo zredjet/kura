@@ -215,4 +215,16 @@ describe('QuickLook の再生の操作', () => {
     show(summary());
     expect(screen.queryByRole('group', { name: ja.quickLook.controls })).toBeNull();
   });
+
+  it('画像では 7 種キャンバス背景ピッカーとキャンバス背景ステージを出し、音声では出さない（M28-2）', () => {
+    const imgView = show(summary());
+    expect(imgView.container.querySelector('[data-canvas-stage="true"]')).not.toBeNull();
+    expect(imgView.container.querySelector('[data-canvas-bg-trigger="true"]')).not.toBeNull();
+    imgView.unmount();
+
+    const audioView = show(summary({ id: 2, hash: 'cd'.repeat(32), kind: 'audio' }), {
+      asset: audioAsset(),
+    });
+    expect(audioView.container.querySelector('[data-canvas-bg-trigger="true"]')).toBeNull();
+  });
 });

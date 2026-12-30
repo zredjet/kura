@@ -1,0 +1,17 @@
+import { Icon, type IconProps } from './Icon';
+
+interface PinIconProps extends IconProps {
+  filled?: boolean;
+}
+
+/** ピン留め（最近開いたライブラリなど）。 */
+export function PinIcon({ filled = false, ...props }: PinIconProps) {
+  return (
+    <Icon {...props}>
+      <path
+        d="M15 4.5l4.5 4.5-1.5 1.5-1.2-.3-3.1 3.1.5 3.2-1.4 1.4-3.3-3.3-4.5 4.5-1-1 4.5-4.5-3.3-3.3 1.4-1.4 3.2.5 3.1-3.1-.3-1.2z"
+        fill={filled ? 'currentColor' : 'none'}
+      />
+    </Icon>
+  );
+}

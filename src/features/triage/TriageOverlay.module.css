@@ -6,7 +6,7 @@
   z-index: 17;
   display: flex;
   flex-direction: column;
-  background: var(--bg-theater);
+  background: var(--bg-triage);
   color: var(--text-primary);
   outline: none;
 }

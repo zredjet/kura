@@ -56,12 +56,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             commands::appearance::appearance_get,
+            commands::appearance::appearance_set_theme,
             commands::bench::bench_report,
             commands::library::library_check_location,
             commands::library::library_create,
             commands::library::library_open,
             commands::library::library_restore,
             commands::library::library_info,
+            commands::library::library_recent_list,
+            commands::library::library_recent_pin,
+            commands::library::library_recent_remove,
             commands::library::backups_list,
             commands::library::backup_now,
             commands::library::reveal_path,
@@ -419,16 +423,18 @@ pub fn run() -> ExitCode {
         .setup(move |app| {
             builder.mount_events(app);
             let config_path = app.path().app_config_dir()?.join("app.json");
-            app.manage(AppState::new(config_path));
+            let state = AppState::new(config_path);
+            let initial_theme = state.theme();
+            app.manage(state);
             // キャプチャ用の Google Chrome は PATH にないので、アプリの場所を既定にする
             if let Some(chrome) = kura_mac::find_chrome() {
                 kura_core::tools::set_default_location(kura_core::capture::CHROME_TOOL, chrome);
             }
             // フルスクリーンを抜けたあとも、キー（シアターの esc など）が WebView に届くように（ADR-128）
             kura_mac::keep_webview_focus_on_fullscreen();
-            // main の窓は tauri.conf.json では作らず（create: false）、移動の制限を付けてここで作る（§11）。
+            // main の窓は tauri.conf.json では作らず（create: false）、移動の制限とテーマ設定を付けてここで作る（§11）。
             // 状態を manage したあとなので、ページの最初の invoke から AppState がある
-            navigation::create_main_window(app, main_origin)?;
+            navigation::create_main_window(app, main_origin, initial_theme)?;
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "Kura を起動しました");
             Ok(())
         })

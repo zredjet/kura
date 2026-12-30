@@ -5,11 +5,11 @@
   -webkit-user-drag: none;
 }
 
-/* 透過と分かった画像の下地：<img> 自身の地に敷くので、透明な画素の下にだけ見える。マスは画面に固定（拡大率で変えない） */
+/* 透過と分かった画像の下地：<img> 自身の地に敷くので、透明な画素の下にだけ見える。7 種キャンバス背景に追従する */
 .media[data-checker] {
-  background-color: var(--checker-a);
-  background-image: repeating-conic-gradient(var(--checker-b) 0 25%, transparent 0 50%);
-  background-size: var(--checker-size) var(--checker-size);
+  background-color: var(--canvas-bg-color);
+  background-image: var(--canvas-bg-image);
+  background-size: var(--canvas-bg-size);
 }
 
 /* ドット絵を広げるときだけ最近傍（縮めるときは補間のまま） */

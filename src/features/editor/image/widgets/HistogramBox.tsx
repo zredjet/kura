@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDownIcon } from '../../../../components/icons/ChevronDownIcon';
 import { ChevronRightIcon } from '../../../../components/icons/ChevronRightIcon';
 import { ja } from '../../../../i18n/ja';
+import { useThemeStore } from '../../../../stores/themeStore';
 import { setHistogramOpen, useImageStore } from '../imageStore';
 import styles from './Widgets.module.css';
 import { drawHistogramCanvas } from './widgetUtils';
@@ -27,6 +28,7 @@ export function clipPercent(bins: number, count: number): { text: string; clippe
 export function HistogramBox() {
   const open = useImageStore((s) => s.histogramOpen);
   const hist = useImageStore((s) => s.histogram);
+  const themeRevision = useThemeStore((s) => s.themeRevision);
   const [mode, setMode] = useState<HistMode>('rgb');
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -35,7 +37,7 @@ export function HistogramBox() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     drawHistogramCanvas(canvas, hist, mode);
-  }, [open, hist, mode]);
+  }, [open, hist, mode, themeRevision]);
 
   const lowBins = !hist
     ? 0

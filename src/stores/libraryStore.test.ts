@@ -11,10 +11,12 @@ import {
 import { IpcError } from '../ipc/result';
 import { useDownloadsStore } from './downloadsStore';
 import { useJobsStore } from './jobsStore';
+import { onLibraryReset } from './libraryReset';
 import { useLibraryStore } from './libraryStore';
 import { useSettingsStore } from './settingsStore';
 import { useSidebarStore } from './sidebarStore';
 import { receiveUpgrade, useUpgradeStore } from './upgradeStore';
+import { useViewStore } from './viewStore';
 
 const order: string[] = [];
 
@@ -415,5 +417,42 @@ describe('開いているライブラリから別のライブラリを開く・�
     });
     expect(useLibraryStore.getState()).toMatchObject({ status: 'none', restoreError: null });
     expect(libraryInfo).not.toHaveBeenCalled();
+  });
+
+  it('切替中ロック（switching）で多重 open/create を防ぎ、切替完了時に QuickLook と onLibraryReset 購読者を閉じる（M28-2）', async () => {
+    useLibraryStore.setState({ status: 'open', info, switching: false });
+    useViewStore.setState({
+      selection: { ids: [1], anchor: 1, focus: 1 },
+      quickLook: true,
+    });
+    const resetSpy = vi.fn();
+    const unsub = onLibraryReset(resetSpy);
+    let resolveOpen!: (dto: typeof info) => void;
+    vi.mocked(openLibrary).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+
+    try {
+      const p1 = useLibraryStore.getState().open('/B.kuralib');
+      const p2 = useLibraryStore.getState().open('/C.kuralib');
+      const p3 = useLibraryStore.getState().create('/D.kuralib');
+      expect(useLibraryStore.getState().switching).toBe(true);
+
+      await new Promise((r) => setTimeout(r, 15));
+      expect(openLibrary).toHaveBeenCalledTimes(1);
+      expect(openLibrary).toHaveBeenCalledWith('/B.kuralib');
+      expect(createLibrary).not.toHaveBeenCalled();
+
+      resolveOpen({ ...info, name: 'B', path: '/B.kuralib', sessionId: 2 });
+      await Promise.all([p1, p2, p3]);
+      expect(useLibraryStore.getState().switching).toBe(false);
+      expect(useViewStore.getState().quickLook).toBe(false);
+      expect(resetSpy).toHaveBeenCalledOnce();
+    } finally {
+      unsub();
+    }
   });
 });

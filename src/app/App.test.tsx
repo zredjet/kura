@@ -30,6 +30,9 @@ vi.mock('../ipc/library', () => ({
   libraryInfo: vi.fn(),
   createLibrary: vi.fn(),
   openLibrary: vi.fn(),
+  listRecentLibraries: vi.fn(async () => []),
+  pinRecentLibrary: vi.fn(async () => []),
+  removeRecentLibrary: vi.fn(async () => []),
   checkLocation: vi.fn(async (path: string) => ({ path, status: 'new', syncService: null })),
   libraryUsage: vi.fn(async () => ({
     libraryBytes: 0,

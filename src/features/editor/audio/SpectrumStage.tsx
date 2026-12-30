@@ -5,6 +5,7 @@ import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { type MenuAction, openMenuBelow } from '../../../components/Menu/menuStore';
 import { ja } from '../../../i18n/ja';
 import type { EditSpecChannelDto } from '../../../ipc/edit';
+import { useThemeStore } from '../../../stores/themeStore';
 import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
 import {
@@ -292,8 +293,14 @@ export function SpectrumStage() {
     observer.observe(host);
     const capsule = host.closest('[data-editor]')?.querySelector('[data-editor-capsule]');
     if (capsule) observer.observe(capsule);
+    const unsubTheme = useThemeStore.subscribe((st, prev) => {
+      if (st.themeRevision === prev.themeRevision) return;
+      controller.colors = resolveSpectrumColors(host);
+      controller.invalidate();
+    });
     window.addEventListener('resize', measure);
     return () => {
+      unsubTheme();
       observer.disconnect();
       window.removeEventListener('resize', measure);
       controller.detach();

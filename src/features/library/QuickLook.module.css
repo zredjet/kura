@@ -45,6 +45,16 @@
   color: var(--text-primary);
 }
 
+.nav {
+  border: 1px solid var(--stroke-on-scrim);
+  background: var(--scrim);
+  color: var(--text-on-media);
+}
+
+.nav:not(:disabled):hover {
+  background: var(--scrim-hover);
+}
+
 .close {
   width: 32px;
   height: 32px;
@@ -64,8 +74,7 @@
   background: var(--fill-3);
 }
 
-.close:hover,
-.nav:not(:disabled):hover {
+.close:hover {
   background: var(--fill-3);
 }
 
@@ -76,6 +85,13 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-4) calc(var(--space-6) * 3) var(--space-6);
+}
+
+/* 画像表示中のみキャンバス領域が 7 種背景スウォッチへ追従する */
+.stage[data-canvas-stage='true'] {
+  background-color: var(--canvas-bg-color);
+  background-image: var(--canvas-bg-image);
+  background-size: var(--canvas-bg-size);
 }
 
 .media {

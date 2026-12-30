@@ -10,6 +10,7 @@ import {
   type LibraryRestoreDto,
   type LibraryUpgradeEvent,
   type LocationCheckDto,
+  type RecentLibraryDto,
 } from './bindings';
 import { unwrap } from './result';
 
@@ -23,6 +24,7 @@ export type {
   LibraryUpgradeEvent,
   LibraryUsageDto,
   LocationCheckDto,
+  RecentLibraryDto,
 };
 
 /** ライブラリを置く場所を確かめる（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
@@ -58,6 +60,21 @@ export function restoreLibrary(): Promise<LibraryRestoreDto> {
 /** 開いているライブラリの概要。 */
 export function libraryInfo(): Promise<LibraryInfoDto> {
   return unwrap(commands.libraryInfo());
+}
+
+/** 最近開いたライブラリの一覧（ピン留め優先・最終オープン降順。存在確認・アクティブ判定付き。FR-SYS-04）。 */
+export function listRecentLibraries(): Promise<RecentLibraryDto[]> {
+  return unwrap(commands.libraryRecentList());
+}
+
+/** 最近開いたライブラリのピン留め状態を切り替える（FR-SYS-04）。 */
+export function pinRecentLibrary(path: string, pinned: boolean): Promise<RecentLibraryDto[]> {
+  return unwrap(commands.libraryRecentPin(path, pinned));
+}
+
+/** 最近開いたライブラリの一覧から指定パスを削除する（FR-SYS-04）。 */
+export function removeRecentLibrary(path: string): Promise<RecentLibraryDto[]> {
+  return unwrap(commands.libraryRecentRemove(path));
 }
 
 /** DB のバックアップの一覧（新しい順）。 */

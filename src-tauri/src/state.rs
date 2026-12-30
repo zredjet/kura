@@ -12,7 +12,8 @@ use kura_core::library::{
 };
 use kura_core::playback::PlaybackSupport;
 
-use crate::config::{self, AppConfig, DownloadPrefs, PlayerPrefs};
+use crate::config::{self, AppConfig, DownloadPrefs, PlayerPrefs, RecentLibrary, ThemePreference};
+use crate::dto::RecentLibraryDto;
 use crate::error::{AppError, AppErrorCode};
 
 /// 開く・作るライブラリ（[`AppState::replace_session`]）。
@@ -131,6 +132,77 @@ impl AppState {
     /// 前回開いたライブラリ。
     pub fn last_library(&self) -> Option<PathBuf> {
         self.config.lock().ok().and_then(|c| c.last_library.clone())
+    }
+
+    /// アプリのテーマ設定。
+    pub fn theme(&self) -> ThemePreference {
+        self.config.lock().map(|c| c.theme).unwrap_or_default()
+    }
+
+    /// アプリのテーマ設定を変えて保存する。
+    pub fn set_theme(&self, theme: ThemePreference) -> Result<ThemePreference, AppError> {
+        self.update_config(|c| {
+            c.theme = theme;
+            c.theme
+        })
+    }
+
+    /// 最近開いたライブラリの一覧（存在確認と現在のアクティブ判定を付与）。
+    pub fn recent_libraries_dto(&self) -> Vec<RecentLibraryDto> {
+        let entries: Vec<RecentLibrary> = self
+            .config
+            .lock()
+            .map(|c| c.recent_libraries.clone())
+            .unwrap_or_default();
+        self.build_recent_dtos(entries)
+    }
+
+    /// 指定ライブラリのピン留め状態を変えて保存し、更新後の一覧を返す。
+    pub fn set_recent_library_pinned(
+        &self,
+        path: &Path,
+        pinned: bool,
+    ) -> Result<Vec<RecentLibraryDto>, AppError> {
+        let entries = self.update_config(|c| {
+            c.set_recent_library_pinned(path, pinned);
+            c.recent_libraries.clone()
+        })?;
+        Ok(self.build_recent_dtos(entries))
+    }
+
+    /// 指定ライブラリを最近開いた一覧から外して保存し、更新後の一覧を返す。
+    pub fn remove_recent_library(&self, path: &Path) -> Result<Vec<RecentLibraryDto>, AppError> {
+        let is_active = self
+            .current()
+            .is_some_and(|s| config::same_library_path(s.library().layout().root(), path));
+        let entries = self.update_config(|c| {
+            c.remove_recent_library(path, !is_active);
+            c.recent_libraries.clone()
+        })?;
+        Ok(self.build_recent_dtos(entries))
+    }
+
+    fn build_recent_dtos(&self, entries: Vec<RecentLibrary>) -> Vec<RecentLibraryDto> {
+        let active_root = self
+            .current()
+            .map(|s| s.library().layout().root().to_path_buf());
+        entries
+            .into_iter()
+            .map(|entry| {
+                let exists = is_library(&entry.path);
+                let active = active_root
+                    .as_deref()
+                    .is_some_and(|root| config::same_library_path(root, &entry.path));
+                RecentLibraryDto {
+                    path: entry.path.to_string_lossy().into_owned(),
+                    name: entry.name,
+                    last_opened_at: entry.last_opened_at,
+                    pinned: entry.pinned,
+                    exists,
+                    active,
+                }
+            })
+            .collect()
     }
 
     /// ライブラリを開く（作る）。前のライブラリは閉じ、`remember` なら場所を「前回のライブラリ」として保存する。開く・作る・
@@ -311,6 +383,7 @@ impl AppState {
             return;
         };
         config.last_library = Some(root.to_path_buf());
+        config.upsert_recent_library(root, config::unix_now_ms());
         if let Err(err) = config::save(&self.config_path, &config) {
             tracing::warn!(%err, "アプリの設定を保存できませんでした");
         }
@@ -520,6 +593,88 @@ mod tests {
         // 前のライブラリ（A）は閉じてロックが外れている（Arc を握っていても）
         drop(kura_core::library::Library::open(&a).unwrap());
         drop((first, reopened));
+        state.close();
+    }
+
+    #[test]
+    fn tracks_recent_libraries_pin_remove_exists_active_and_theme_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("app.json");
+        let a = dir.path().join("Alpha.kuralib");
+        let b = dir.path().join("Beta.kuralib");
+        let state = AppState::with_engine(cfg_path.clone(), Arc::new(Counting::default()));
+        let services = || Services::new(Arc::new(NoBackend));
+
+        // 既定テーマは Dark、変更すると app.json へ永続化される
+        assert_eq!(state.theme(), ThemePreference::Dark);
+        assert_eq!(
+            state.set_theme(ThemePreference::Light).unwrap(),
+            ThemePreference::Light
+        );
+        assert_eq!(config::load(&cfg_path).theme, ThemePreference::Light);
+        assert_eq!(
+            state.set_theme(ThemePreference::System).unwrap(),
+            ThemePreference::System
+        );
+        assert_eq!(config::load(&cfg_path).theme, ThemePreference::System);
+
+        // Alpha 作成 → Beta 作成で履歴が自動更新され、active/exists が正確に付く
+        let (_, s_a) = state
+            .replace_session(
+                LibraryTarget::Create(&a),
+                |_| Arc::new(|_| {}),
+                services(),
+                true,
+            )
+            .unwrap();
+        s_a.wait_ready();
+        let list = state.recent_libraries_dto();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Alpha");
+        assert!(list[0].active);
+        assert!(list[0].exists);
+        assert!(!list[0].pinned);
+
+        let (_, s_b) = state
+            .replace_session(
+                LibraryTarget::Create(&b),
+                |_| Arc::new(|_| {}),
+                services(),
+                true,
+            )
+            .unwrap();
+        s_b.wait_ready();
+        let list = state.recent_libraries_dto();
+        assert_eq!(list.len(), 2);
+        assert!(
+            list.iter()
+                .any(|e| e.name == "Beta" && e.active && e.exists)
+        );
+        assert!(
+            list.iter()
+                .any(|e| e.name == "Alpha" && !e.active && e.exists)
+        );
+
+        // ピン留めで Alpha が先頭へ移動し永続化される
+        let pinned = state.set_recent_library_pinned(&a, true).unwrap();
+        assert_eq!(pinned[0].name, "Alpha");
+        assert!(pinned[0].pinned);
+        assert!(config::load(&cfg_path).recent_libraries[0].pinned);
+
+        // Alpha のフォルダを消すと exists = false になり、削除で一覧から消える
+        std::fs::remove_dir_all(&a).unwrap();
+        let after_missing = state.recent_libraries_dto();
+        let alpha_missing = after_missing.iter().find(|e| e.name == "Alpha").unwrap();
+        assert!(!alpha_missing.exists);
+        assert!(!alpha_missing.active);
+
+        let after_remove = state.remove_recent_library(&a).unwrap();
+        assert_eq!(after_remove.len(), 1);
+        assert_eq!(after_remove[0].name, "Beta");
+        assert!(after_remove[0].active);
+        // Beta がアクティブなまま last_library も残っている
+        assert!(state.last_library().is_some());
+
         state.close();
     }
 }

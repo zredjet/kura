@@ -45,6 +45,18 @@ pub struct LibraryInfoDto {
     pub session_id: u64,
 }
 
+/// 最近開いたライブラリの 1 件（FR-SYS-04）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentLibraryDto {
+    pub path: String,
+    pub name: String,
+    pub last_opened_at: i64,
+    pub pinned: bool,
+    pub exists: bool,
+    pub active: bool,
+}
+
 impl LibraryInfoDto {
     /// セッション ID を付けて概要 DTO を組み立てる。
     pub fn from_info(info: LibraryInfo, session_id: u64) -> Self {

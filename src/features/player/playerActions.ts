@@ -16,6 +16,7 @@ import { savePlayState, updatePlaylist } from '../../ipc/playlists';
 import { type FrameWatch, watchFrames } from '../../lib/frameProbe';
 import { DEFAULT_FRAME_MS } from '../../lib/frameRate';
 import type { SeekTarget } from '../../lib/seekKeys';
+import { onLibraryReset } from '../../stores/libraryReset';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
@@ -291,6 +292,12 @@ export function closePlayer(): void {
     void useSidebarStore.getState().load();
   });
 }
+
+// ライブラリ切替時は旧 DB の再生位置を新ライブラリへ書き込まず、シアター・ミニプレーヤーを即座に閉じる
+onLibraryReset(() => {
+  instance?.close();
+  usePlayerStore.getState().close();
+});
 
 /** 今のアイテムを外部プレイヤーで開く。 */
 export async function openCurrentExternally(): Promise<void> {

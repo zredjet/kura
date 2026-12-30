@@ -11,6 +11,7 @@ import {
 
 import { ja } from '../../../../i18n/ja';
 import type { EditNodeDto, JsonValue } from '../../../../ipc/edit';
+import { useThemeStore } from '../../../../stores/themeStore';
 import { autoAdjustNode, sendParam, useEditorStore } from '../../editorStore';
 import { opName, paramsOf } from '../../opsCatalog';
 import { NumberInput } from '../../ParamFields';
@@ -142,6 +143,7 @@ function HandleTriangle() {
  */
 export function LevelsEditor({ node }: { node: EditNodeDto }) {
   const [channel, setChannel] = useState<LevelsChannelKey>('master');
+  const themeRevision = useThemeStore((s) => s.themeRevision);
   const open = useEditorStore((s) => s.phase === 'open');
   const sourceKind = useEditorStore((s) => s.source?.kind ?? null);
   const frameCount = useImageStore((s) => s.view?.frames.length ?? 0);
@@ -175,7 +177,7 @@ export function LevelsEditor({ node }: { node: EditNodeDto }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     drawHistogramCanvas(canvas, nodeHist, 'bg', channel);
-  }, [nodeHist, channel]);
+  }, [nodeHist, channel, themeRevision]);
 
   // ===== つまみドラッグ管理（paramSend.ts の cancelParamDrag に統合） =====
   const dragRef = useRef<{

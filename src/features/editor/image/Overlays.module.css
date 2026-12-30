@@ -1016,7 +1016,7 @@
 .guideLineX,
 .guideLineY {
   position: absolute;
-  background: var(--cb-cyan);
+  background: var(--guide-canvas-color);
   pointer-events: none;
 }
 
@@ -1213,7 +1213,7 @@
 }
 
 .rulerGuideMark {
-  fill: var(--cb-cyan);
+  fill: var(--guide-canvas-color);
 }
 
 /* 定規・ガイド・スナップ設定トリガー＆ポップオーバー */
@@ -1225,27 +1225,27 @@
   gap: var(--space-1);
   height: var(--h-toolbar);
   padding: 0 var(--space-2-5);
-  border: 1px solid var(--stroke-3);
+  border: 1px solid var(--stroke-on-scrim);
   border-radius: var(--radius-pill);
-  background: var(--fill-3);
-  color: var(--text-primary);
+  background: var(--scrim);
+  color: var(--text-on-media);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   white-space: nowrap;
 }
 
 .guidesTrigger:hover:not(:disabled) {
-  background: var(--fill-pressed);
+  background: var(--scrim-hover);
 }
 
 .guidesTrigger[aria-expanded='true'],
 .guidesTrigger[data-active='true'] {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--stroke-3));
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--stroke-on-scrim));
   color: var(--text-on-media);
 }
 
 .guidesTrigger[data-active='true'] {
-  background: color-mix(in srgb, var(--accent) 18%, var(--fill-3));
+  background: color-mix(in srgb, var(--accent) 24%, var(--scrim));
 }
 
 .guidesTrigger:disabled {

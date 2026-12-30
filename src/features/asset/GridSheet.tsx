@@ -7,6 +7,7 @@ import { type AssetDto, type AssetGridDto, setAssetSettings } from '../../ipc/as
 import { fileUrl } from '../../ipc/media';
 import { type Cell, gridCells, MAX_FRAMES } from '../../lib/asset/timeline';
 import { formatCount } from '../../lib/format';
+import { useThemeStore } from '../../stores/themeStore';
 import { AnimPlayer, type AnimClock, type DrawFrame, gridSource, loadImage } from './AnimPlayer';
 import styles from './Asset.module.css';
 
@@ -171,6 +172,7 @@ function GridOverlay({
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [image, setImage] = useState<CanvasImageSource | null>(null);
+  const themeRevision = useThemeStore((s) => s.themeRevision);
   useEffect(() => {
     let alive = true;
     load(url).then(
@@ -190,7 +192,7 @@ function GridOverlay({
     if (ref.current && image) {
       draw(ref.current, image, { w: width, h: height }, cells);
     }
-  }, [image, cells, draw, width, height, w, h]);
+  }, [image, cells, draw, width, height, w, h, themeRevision]);
   return (
     <canvas
       ref={ref}

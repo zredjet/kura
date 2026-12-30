@@ -1,6 +1,7 @@
 import { type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { ja } from '../../../i18n/ja';
+import { useThemeStore } from '../../../stores/themeStore';
 import { useEditorStore } from '../editorStore';
 import { wheelPixels, wheelZoomFactor } from '../image/viewMath';
 import styles from './Audio.module.css';
@@ -61,13 +62,13 @@ export function resolveWaveColors(host: HTMLElement): WaveColors {
     accent: read('--accent', d.accent),
     selection: read('--wave-selection', d.selection),
     outside: read('--wave-outside', d.outside),
-    handle: read('--text-on-media', d.handle),
+    handle: read('--wave-handle', d.handle),
     cursor: read('--text-primary', d.cursor),
     separator: read('--stroke-1', d.separator),
     label: read('--text-tertiary', d.label),
     overviewWindow: read('--fill-2', d.overviewWindow),
     overviewFrame: read('--text-secondary', d.overviewFrame),
-    mediaText: read('--text-on-media', d.mediaText),
+    mediaText: read('--wave-spectro-text', d.mediaText),
     grFill: read('--gr-fill', d.grFill),
     grTick: read('--stroke-3', d.grTick),
     markerRing: read('--bg-media', d.markerRing),
@@ -168,8 +169,14 @@ export function WaveStage({
       '[data-editor-capsule]',
     );
     if (capsule) observer.observe(capsule);
+    const unsubTheme = useThemeStore.subscribe((st, prev) => {
+      if (st.themeRevision === prev.themeRevision) return;
+      controller.colors = resolveWaveColors(host);
+      controller.invalidate();
+    });
     window.addEventListener('resize', measure);
     return () => {
+      unsubTheme();
       observer.disconnect();
       window.removeEventListener('resize', measure);
       controller.detach(canvas);

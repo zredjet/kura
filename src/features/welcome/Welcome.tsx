@@ -2,15 +2,25 @@ import { homeDir, join, pictureDir } from '@tauri-apps/api/path';
 import { useEffect, useId, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
+import { CloseIcon } from '../../components/icons/CloseIcon';
 import { FolderIcon } from '../../components/icons/FolderIcon';
 import { LibraryIcon } from '../../components/icons/LibraryIcon';
+import { PinIcon } from '../../components/icons/PinIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
 import { ja } from '../../i18n/ja';
 import { pickExistingLibrary, pickNewLibraryLocation } from '../../ipc/dialogs';
-import { checkLocation, type LocationCheckDto } from '../../ipc/library';
+import {
+  checkLocation,
+  listRecentLibraries,
+  type LocationCheckDto,
+  pinRecentLibrary,
+  type RecentLibraryDto,
+  removeRecentLibrary,
+} from '../../ipc/library';
 import { isIpcError } from '../../ipc/result';
 import { tildePath } from '../../lib/format';
 import { useLibraryStore } from '../../stores/libraryStore';
+import { requestCloseEditor } from '../editor/editorSave';
 import { type OpenFailure, openFailure, openFailureOf } from './openFailure';
 import styles from './Welcome.module.css';
 
@@ -38,6 +48,7 @@ export function Welcome() {
   const openLibrary = useLibraryStore((s) => s.open);
   const [home, setHome] = useState<string | null>(null);
   const [location, setLocation] = useState<LocationCheckDto | null>(null);
+  const [recentLibraries, setRecentLibraries] = useState<RecentLibraryDto[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<OpenFailure | null>(null);
   const titleId = useId();
@@ -45,11 +56,16 @@ export function Welcome() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [homePath, pictures] = await Promise.all([homeDir(), pictureDir()]);
+      const [homePath, pictures, recents] = await Promise.all([
+        homeDir(),
+        pictureDir(),
+        listRecentLibraries().catch(() => [] as RecentLibraryDto[]),
+      ]);
       const checked = await checkLocation(await join(pictures, t.defaultName));
       if (alive) {
         setHome(homePath);
         setLocation(checked);
+        setRecentLibraries(recents);
       }
     })().catch((err: unknown) => console.warn('既定の場所を決められませんでした', err));
     return () => {
@@ -68,15 +84,41 @@ export function Welcome() {
   };
 
   const run = async (action: () => Promise<void>, describe: (err: unknown) => OpenFailure) => {
+    if (busy) {
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
+      if (!(await requestCloseEditor('library'))) {
+        return;
+      }
       await action();
     } catch (err) {
       setError(describe(err));
     } finally {
       setBusy(false);
     }
+  };
+
+  const openRecent = (entry: RecentLibraryDto) => {
+    if (!entry.exists) {
+      setError({ title: t.missingNotice(entry.name), detail: '' });
+      return;
+    }
+    void run(() => openLibrary(entry.path), openFailureOf);
+  };
+
+  const togglePinRecent = (entry: RecentLibraryDto) => {
+    pinRecentLibrary(entry.path, !entry.pinned)
+      .then(setRecentLibraries)
+      .catch((err: unknown) => setError(openFailureOf(err)));
+  };
+
+  const removeRecent = (entry: RecentLibraryDto) => {
+    removeRecentLibrary(entry.path)
+      .then(setRecentLibraries)
+      .catch((err: unknown) => setError(openFailureOf(err)));
   };
 
   const createOrOpen = () => {
@@ -127,6 +169,62 @@ export function Welcome() {
           <p className={styles.notice} role="status">
             {t.missing(tildePath(missingPath, home))}
           </p>
+        )}
+
+        {recentLibraries.length > 0 && (
+          <div className={styles.block}>
+            <h2 className={styles.blockTitle}>{t.recentLibraries}</h2>
+            <ul className={styles.recentList}>
+              {recentLibraries.map((entry) => (
+                <li
+                  key={entry.path}
+                  className={styles.recentRow}
+                  data-missing={!entry.exists ? 'true' : undefined}
+                >
+                  <button
+                    type="button"
+                    className={styles.recentButton}
+                    disabled={busy}
+                    onClick={() => openRecent(entry)}
+                  >
+                    <span className={styles.recentTop}>
+                      <span className={styles.recentName}>{entry.name}</span>
+                      {!entry.exists && (
+                        <span className={styles.missingBadge}>{t.missingBadge}</span>
+                      )}
+                    </span>
+                    <span className={styles.recentPath} title={entry.path}>
+                      {tildePath(entry.path, home)}
+                    </span>
+                  </button>
+                  <div className={styles.recentActions}>
+                    <button
+                      type="button"
+                      className={styles.recentIconBtn}
+                      data-pinned={entry.pinned ? 'true' : undefined}
+                      aria-pressed={entry.pinned}
+                      aria-label={entry.pinned ? t.unpin(entry.name) : t.pin(entry.name)}
+                      title={entry.pinned ? t.unpin(entry.name) : t.pin(entry.name)}
+                      disabled={busy}
+                      onClick={() => togglePinRecent(entry)}
+                    >
+                      <PinIcon size={13} strokeWidth={1.9} filled={entry.pinned} />
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.recentIconBtn}
+                      aria-label={t.removeRecent(entry.name)}
+                      title={t.removeRecent(entry.name)}
+                      disabled={busy}
+                      onClick={() => removeRecent(entry)}
+                    >
+                      <CloseIcon size={13} strokeWidth={2} />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
 
         <div className={styles.block}>

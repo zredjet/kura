@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager, State};
 use super::blocking;
 use crate::dto::{
     BackupDto, IntegrityDto, LibraryCacheUsageDto, LibraryInfoDto, LibraryRestoreDto,
-    LibraryUsageDto, LocationCheckDto,
+    LibraryUsageDto, LocationCheckDto, RecentLibraryDto,
 };
 use crate::error::{AppError, AppErrorCode};
 use crate::state::{AppState, LibraryTarget, event_sink};
@@ -160,6 +160,46 @@ fn log_opened(session: &LibrarySession, what: &str) {
 pub async fn library_info(state: State<'_, AppState>) -> Result<LibraryInfoDto, AppError> {
     let (session_id, session) = state.session_with_id()?;
     blocking(move || Ok(LibraryInfoDto::from_info(session.info()?, session_id))).await
+}
+
+/// 最近開いたライブラリの一覧（ピン留め優先・最終オープン降順。存在確認・アクティブ判定付き。FR-SYS-04）。
+#[tauri::command]
+#[specta::specta]
+pub async fn library_recent_list(app: AppHandle) -> Result<Vec<RecentLibraryDto>, AppError> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        Ok(state.recent_libraries_dto())
+    })
+    .await
+}
+
+/// 最近開いたライブラリのピン留め状態を切り替える（FR-SYS-04）。
+#[tauri::command]
+#[specta::specta]
+pub async fn library_recent_pin(
+    app: AppHandle,
+    path: String,
+    pinned: bool,
+) -> Result<Vec<RecentLibraryDto>, AppError> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        state.set_recent_library_pinned(Path::new(&path), pinned)
+    })
+    .await
+}
+
+/// 最近開いたライブラリの一覧から指定パスを削除する（FR-SYS-04）。
+#[tauri::command]
+#[specta::specta]
+pub async fn library_recent_remove(
+    app: AppHandle,
+    path: String,
+) -> Result<Vec<RecentLibraryDto>, AppError> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        state.remove_recent_library(Path::new(&path))
+    })
+    .await
 }
 
 /// DB のバックアップの一覧（新しい順。FR-SYS-03）。

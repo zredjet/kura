@@ -30,6 +30,7 @@ import {
 } from '../features/library/pixelArtMenu';
 import { selectAllEntries } from '../features/library/useLibraryKeys';
 import { createPlaylistInteractive } from '../features/playlists/playlistActions';
+import { createNew, openOther } from '../features/sidebar/LibrarySwitcher';
 import { useTriageStore } from '../features/triage/triageStore';
 import { ja } from '../i18n/ja';
 import type { AssetChoiceDto } from '../ipc/asset';
@@ -56,7 +57,8 @@ export interface KeySpec {
 }
 
 /** メニューから呼ぶ、キーではない操作。 */
-export type MenuCommandId = 'newPlaylist' | 'collapseUnits' | 'settings' | 'removeBackground';
+export type MenuCommandId =
+  'newPlaylist' | 'collapseUnits' | 'settings' | 'removeBackground' | 'openLibrary' | 'newLibrary';
 
 /** メニューの項目を押したときにすること。 */
 export type MenuAction =
@@ -363,6 +365,9 @@ export function libraryFileItems(run: RunMenuAction, save: SaveItems): MenuItems
     { item: 'Separator' },
     keyItem(run, t.export, { key: 'e', code: 'KeyE', meta: true, shift: true }),
     { item: 'Separator' },
+    { text: t.openLibrary, action: () => run({ kind: 'command', id: 'openLibrary' }) },
+    { text: t.newLibrary, action: () => run({ kind: 'command', id: 'newLibrary' }) },
+    { item: 'Separator' },
     { item: 'CloseWindow', text: t.closeWindow },
   ];
 }
@@ -381,6 +386,9 @@ export function imageEditorFileItems(run: RunMenuAction, save: SaveItems): MenuI
     save.saveAs,
     { item: 'Separator' },
     keyItem(run, t.export, { key: 'e', code: 'KeyE', meta: true, shift: true }),
+    { item: 'Separator' },
+    { text: t.openLibrary, action: () => run({ kind: 'command', id: 'openLibrary' }) },
+    { text: t.newLibrary, action: () => run({ kind: 'command', id: 'newLibrary' }) },
     { item: 'Separator' },
     { item: 'CloseWindow', text: t.closeWindow },
   ];
@@ -679,6 +687,10 @@ export function runMenuAction(action: MenuAction): void {
     if (isImageLayerMenuActive()) {
       void runMlRemoveBackground();
     }
+  } else if (action.id === 'openLibrary') {
+    void openOther();
+  } else if (action.id === 'newLibrary') {
+    void createNew();
   }
 }
 

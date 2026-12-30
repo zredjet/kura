@@ -1,5 +1,6 @@
 import { type PointerEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
+import { CanvasBgPicker } from '../../components/CanvasBgPicker/CanvasBgPicker';
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { ExpandIcon } from '../../components/icons/ExpandIcon';
 import { EyeOffIcon } from '../../components/icons/EyeOffIcon';
@@ -76,7 +77,7 @@ function useControlsIdle(visible: boolean): {
           hovering: hover.hovering(),
           focusInControls:
             focused instanceof HTMLElement && focused.closest('[data-chrome]') !== null,
-          menuOpen: document.querySelector('[data-sheet], [role="menu"]') !== null,
+          menuOpen: document.querySelector('[data-sheet], [role="menu"], [data-popover]') !== null,
           typing: isTyping(focused),
           scrubbing: document.querySelector('[data-theater] [data-scrubbing]') !== null,
         });
@@ -154,6 +155,7 @@ export function Theater() {
   const fullscreen = usePlayerStore((s) => s.fullscreen);
   const chromeHidden = usePlayerStore((s) => s.chromeHidden);
   const setChromeHidden = usePlayerStore((s) => s.setChromeHidden);
+  const snapshotKind = usePlayerStore((s) => s.snapshot.kind);
   const visible = active && mode === 'theater';
   const stageRef = useRef<HTMLElement>(null);
   usePlayerKeys(visible);
@@ -224,6 +226,7 @@ export function Theater() {
   return (
     <div
       className={styles.theater}
+      data-surface="dark"
       hidden={!visible}
       data-theater={visible ? '' : undefined}
       data-fullscreen={fullscreen || undefined}
@@ -236,6 +239,7 @@ export function Theater() {
         tabIndex={-1}
         className={styles.stage}
         aria-label={t.label}
+        data-canvas-stage={snapshotKind === 'image' ? 'true' : undefined}
         data-idle={idle || undefined}
         data-chrome-hidden={chromeHidden || undefined}
         data-cursor-hidden={cursorHidden || undefined}
@@ -309,6 +313,7 @@ function TopBar({ chrome }: { chrome: ChromeProps }) {
             .join(' · ')}
         </span>
       </div>
+      {snapshot.kind === 'image' && <CanvasBgPicker variant="popover" surface="scrim" />}
       {editable && (
         <button
           type="button"

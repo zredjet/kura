@@ -1,0 +1,156 @@
+/* 7 種キャンバス背景スウォッチ選択部品（M28-2。色リテラル直書きゼロ、tokens.css のみ参照） */
+
+.swatches {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.swatch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--stroke-3);
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.swatch:hover:not(:disabled) {
+  transform: scale(1.08);
+}
+
+.swatch[aria-checked='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.swatch:focus-visible,
+.trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.swatch:disabled,
+.trigger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* スウォッチ 7 種の見た目（トークンのみ使用） */
+.swatchCheckerDark {
+  background-color: var(--swatch-checker-dark-a);
+  background-image: repeating-conic-gradient(var(--swatch-checker-dark-b) 0 25%, transparent 0 50%);
+  background-size: 8px 8px;
+}
+
+.swatchCheckerLight {
+  background-color: var(--swatch-checker-light-a);
+  background-image: repeating-conic-gradient(
+    var(--swatch-checker-light-b) 0 25%,
+    transparent 0 50%
+  );
+  background-size: 8px 8px;
+}
+
+.swatchDark {
+  background: var(--swatch-dark);
+}
+
+.swatchGray {
+  background: var(--swatch-gray);
+}
+
+.swatchLightGray {
+  background: var(--swatch-light-gray);
+}
+
+.swatchSolidDark {
+  background: var(--swatch-solid-dark);
+}
+
+.swatchSolidLight {
+  background: var(--swatch-solid-light);
+}
+
+/* ポップオーバー起動ボタン（エディタ上部・クイックルック・シアター用） */
+.trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: var(--h-toolbar);
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  color: var(--text-primary);
+}
+
+.trigger:hover:not(:disabled) {
+  background: var(--fill-3);
+}
+
+.trigger[data-surface='scrim'] {
+  border-color: var(--stroke-on-scrim);
+  background: var(--scrim);
+  color: var(--text-on-media);
+}
+
+.trigger[data-surface='scrim']:hover:not(:disabled) {
+  background: var(--scrim-hover);
+}
+
+.trigger[data-compact='true'] {
+  height: 32px;
+  padding: 0 var(--space-2);
+}
+
+.preview {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--stroke-on-scrim);
+}
+
+/* ガラスポップオーバー（QuickLook z-index:40 より上の 45 に配置） */
+.popover {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--stroke-3);
+  border-radius: var(--radius-lg);
+  background: var(--glass-dialog);
+  box-shadow: var(--shadow-dialog);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  color: var(--text-primary);
+}
+
+.popHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.popTitle {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+.popCurrent {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}

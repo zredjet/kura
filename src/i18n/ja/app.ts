@@ -30,6 +30,8 @@ export const jaApp = {
     newPlaylist: '新しいプレイリスト…',
     settings: '設定…',
     export: '書き出す…',
+    openLibrary: '別のライブラリを開く…',
+    newLibrary: '新しいライブラリを作る…',
     addTag: 'タグを追加',
     putInFolder: 'フォルダに入れる…',
     addToPlaylist: 'プレイリストに追加…',
@@ -170,6 +172,14 @@ export const jaApp = {
       `前回のライブラリが見つかりません（${path}）。外付けディスクの場合は、つないでから開き直してください。`,
     notALibrary: 'ライブラリが見つかりません。名前が「.kuralib」で終わるフォルダを選んでください。',
     failed: (message: string) => `ライブラリを開けませんでした：${message}`,
+    recentLibraries: '最近開いたライブラリ',
+    pinnedLibraries: 'ピン留め',
+    missingBadge: '見つかりません',
+    missingNotice: (name: string) =>
+      `ライブラリ「${name}」が見つかりません。移動または削除されたか、外付けディスクが外れている可能性があります。`,
+    pin: (name: string) => `「${name}」をピン留め`,
+    unpin: (name: string) => `「${name}」のピン留めを解除`,
+    removeRecent: (name: string) => `「${name}」を履歴から削除`,
   },
   /** ライブラリを開くときの DB の更新（M11 の決定 1。design.md §3.1）。 */
   libraryOpen: {
@@ -267,6 +277,29 @@ export const jaApp = {
     archiveClearMessage: (tool: string) =>
       `${tool} の取得済みの記録を消します。次に同じ URL を入れると、もう一度取得します。ライブラリのアイテムは消えません。`,
     archiveCleared: (tool: string) => `${tool} の取得済みの記録を消しました`,
+  },
+  appearance: {
+    section: '外観',
+    theme: 'テーマ',
+    themeHint: 'アプリ全体の色合いを切り替えます（シアターの外枠は暗色のまま保ちます）',
+    themes: {
+      system: 'システム',
+      dark: 'ダーク',
+      light: 'ライト',
+    },
+    canvasBg: 'キャンバスの背景',
+    canvasBgHint: '透過画像・画像エディタ・クイックルック・シアターの画像背景を選びます',
+    canvasBgLabel: 'キャンバスの背景を切り替え',
+    canvasBgTitle: '背景',
+    canvasBgOptions: {
+      'checker-dark': '市松（暗）',
+      'checker-light': '市松（明）',
+      dark: 'ダークグレー',
+      gray: 'ミドルグレー',
+      'light-gray': 'ライトグレー',
+      black: '黒',
+      white: '白',
+    },
   },
   usage: {
     label: 'ライブラリ容量',

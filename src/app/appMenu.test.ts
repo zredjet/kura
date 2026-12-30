@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { applyPixelArtToSelection } from '../features/library/pixelArtMenu';
 import { EMPTY_SELECTION } from '../features/library/selection';
+import { createNew, openOther } from '../features/sidebar/LibrarySwitcher';
 import { ja } from '../i18n/ja';
 import { useImportStore } from '../stores/importStore';
 import { useLibraryStore } from '../stores/libraryStore';
@@ -53,6 +54,10 @@ vi.mock('../features/library/pixelArtMenu', async (importOriginal) => ({
 vi.mock('../features/editor/editorKeys', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../features/editor/editorKeys')>()),
   editorSelectAll: vi.fn(() => false),
+}));
+vi.mock('../features/sidebar/LibrarySwitcher', () => ({
+  openOther: vi.fn(),
+  createNew: vi.fn(),
 }));
 
 type Item = MenuItemOptions | PredefinedMenuItemOptions | SubmenuOptions;
@@ -822,5 +827,30 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
     }
     runMenuAction({ kind: 'pixelArt', choice: 'yes' });
     expect(applyPixelArtToSelection).toHaveBeenCalledWith('yes');
+  });
+
+  it('ファイルメニューに「別のライブラリを開く…」「新しいライブラリを作る…」を置き、実行で切替ハンドラを呼ぶ（M28-2）', () => {
+    vi.mocked(openOther).mockClear();
+    vi.mocked(createNew).mockClear();
+    const run = vi.fn();
+    const save = saveItemOptions(run);
+    for (const fileItems of [libraryFileItems(run, save), imageEditorFileItems(run, save)]) {
+      const itemsList = fileItems as Item[];
+      const openItem = itemsList.find((i) => 'text' in i && i.text === ja.appMenu.openLibrary) as
+        MenuItemOptions | undefined;
+      const newItem = itemsList.find((i) => 'text' in i && i.text === ja.appMenu.newLibrary) as
+        MenuItemOptions | undefined;
+      expect(openItem).toBeDefined();
+      expect(newItem).toBeDefined();
+      openItem?.action?.('');
+      newItem?.action?.('');
+    }
+    expect(run).toHaveBeenCalledWith({ kind: 'command', id: 'openLibrary' });
+    expect(run).toHaveBeenCalledWith({ kind: 'command', id: 'newLibrary' });
+
+    runMenuAction({ kind: 'command', id: 'openLibrary' });
+    runMenuAction({ kind: 'command', id: 'newLibrary' });
+    expect(openOther).toHaveBeenCalledOnce();
+    expect(createNew).toHaveBeenCalledOnce();
   });
 });

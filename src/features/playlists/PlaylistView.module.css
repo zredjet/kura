@@ -284,7 +284,7 @@
 
 .toggleChip[aria-pressed='true'] {
   background: var(--fill-pressed);
-  color: var(--text-on-media);
+  color: var(--text-primary);
 }
 
 .numberInput,

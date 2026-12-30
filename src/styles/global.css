@@ -1,8 +1,4 @@
-/* アプリ全体の既定。値は tokens.css の変数だけを使う。 */
-
-:root {
-  color-scheme: dark;
-}
+/* アプリ全体の既定。値は tokens.css の変数だけを使う。color-scheme は tokens.css がテーマごとに切り替える。 */
 
 html,
 body {

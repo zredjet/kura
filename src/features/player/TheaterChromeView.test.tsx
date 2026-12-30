@@ -459,4 +459,24 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     expect(document.activeElement).toBe(stage);
     expect(behindClick).not.toHaveBeenCalled();
   });
+
+  it('シアター外枠は既定ダーク（data-surface="dark"）を保ち、画像表示時のみキャンバス背景ピッカーとステージを出す（M28-2）', () => {
+    const { container, unmount } = render(<Theater />);
+    const theater = container.querySelector('[data-theater]') as HTMLElement;
+    expect(theater).toHaveAttribute('data-surface', 'dark');
+    expect(container.querySelector('[data-canvas-stage="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-canvas-bg-trigger="true"]')).not.toBeNull();
+    unmount();
+
+    controller.item.mockReturnValue(AUDIO);
+    setupTheater({
+      snapshot: {
+        ...usePlayerStore.getState().snapshot,
+        kind: 'audio',
+        itemId: 20,
+      },
+    });
+    const audioView = render(<Theater />);
+    expect(audioView.container.querySelector('[data-canvas-bg-trigger="true"]')).toBeNull();
+  });
 });
