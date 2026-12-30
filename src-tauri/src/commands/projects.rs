@@ -2,6 +2,7 @@
 //! 名前・場所の選び直し・外す・照らし直しを積む・使っているアイテム・アイテムを使っているプロジェクト。ロジックは
 //! `kura_core::project`。
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -698,32 +699,76 @@ impl From<ProjectUnusedReport> for ProjectUnusedReportDto {
     }
 }
 
-/// 進行中のオンデマンド未使用素材スキャンの中断レジストリ。
-/// 新規スキャン開始または `project_unused_cancel` 呼出で前回のスキャンへ即座に中断フラグを立てる。
+const MAX_CANCELED_TOKENS: usize = 64;
+
+struct ActiveUnusedScan {
+    seq: u64,
+    client_token: Option<u64>,
+    flag: Arc<AtomicBool>,
+}
+
+/// 進行中のオンデマンド未使用素材スキャンの中断レジストリ（セッション ID ＋クライアントトークン単位で隔離）。
+/// ライブラリ A や旧操作の遅延キャンセルがライブラリ B や新規スキャンを誤中断しないようスコープする。
 #[derive(Default)]
 struct UnusedScanRegistry {
-    active: Option<(u64, Arc<AtomicBool>)>,
+    active_by_session: HashMap<u64, ActiveUnusedScan>,
+    /// `begin` 到達直前に届いたトークン指定キャンセルを取りこぼさないための有界記憶。
+    canceled_tokens: VecDeque<(u64, u64)>,
 }
 
 impl UnusedScanRegistry {
-    fn begin(&mut self, seq: u64) -> Arc<AtomicBool> {
-        if let Some((_, prev)) = self.active.take() {
-            prev.store(true, Ordering::Release);
+    fn begin(&mut self, session_id: u64, seq: u64, client_token: Option<u64>) -> Arc<AtomicBool> {
+        if let Some(prev) = self.active_by_session.remove(&session_id) {
+            prev.flag.store(true, Ordering::Release);
         }
-        let flag = Arc::new(AtomicBool::new(false));
-        self.active = Some((seq, flag.clone()));
+        let already_canceled = client_token.is_some_and(|tok| {
+            if let Some(pos) = self
+                .canceled_tokens
+                .iter()
+                .position(|&entry| entry == (session_id, tok))
+            {
+                self.canceled_tokens.remove(pos);
+                true
+            } else {
+                false
+            }
+        });
+        let flag = Arc::new(AtomicBool::new(already_canceled));
+        self.active_by_session.insert(
+            session_id,
+            ActiveUnusedScan {
+                seq,
+                client_token,
+                flag: flag.clone(),
+            },
+        );
         flag
     }
 
-    fn cancel_active(&mut self) {
-        if let Some((_, flag)) = &self.active {
-            flag.store(true, Ordering::Release);
+    fn cancel(&mut self, session_id: u64, client_token: Option<u64>) {
+        if let Some(active) = self.active_by_session.get(&session_id) {
+            if client_token.is_none() || active.client_token == client_token {
+                active.flag.store(true, Ordering::Release);
+            }
+            return;
+        }
+        if let Some(tok) = client_token
+            && !self.canceled_tokens.contains(&(session_id, tok))
+        {
+            if self.canceled_tokens.len() >= MAX_CANCELED_TOKENS {
+                self.canceled_tokens.pop_front();
+            }
+            self.canceled_tokens.push_back((session_id, tok));
         }
     }
 
-    fn finish(&mut self, seq: u64) {
-        if self.active.as_ref().is_some_and(|(id, _)| *id == seq) {
-            self.active = None;
+    fn finish(&mut self, session_id: u64, seq: u64) {
+        if self
+            .active_by_session
+            .get(&session_id)
+            .is_some_and(|active| active.seq == seq)
+        {
+            self.active_by_session.remove(&session_id);
         }
     }
 }
@@ -733,18 +778,23 @@ static UNUSED_SCANS: LazyLock<Mutex<UnusedScanRegistry>> =
     LazyLock::new(|| Mutex::new(UnusedScanRegistry::default()));
 
 struct UnusedScanGuard {
+    session_id: u64,
     seq: u64,
     flag: Arc<AtomicBool>,
 }
 
 impl UnusedScanGuard {
-    fn start() -> Self {
+    fn start(session_id: u64, client_token: Option<u64>) -> Self {
         let seq = UNUSED_SCAN_SEQ.fetch_add(1, Ordering::Relaxed);
         let flag = UNUSED_SCANS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .begin(seq);
-        Self { seq, flag }
+            .begin(session_id, seq, client_token);
+        Self {
+            session_id,
+            seq,
+            flag,
+        }
     }
 }
 
@@ -753,8 +803,25 @@ impl Drop for UnusedScanGuard {
         UNUSED_SCANS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .finish(self.seq);
+            .finish(self.session_id, self.seq);
     }
+}
+
+/// セッション ID を照合したうえで `(active_session_id, session)` を単一ロックで返す。
+fn session_with_id_for(
+    state: &AppState,
+    session_id: Option<u64>,
+) -> Result<(u64, Arc<kura_core::library::LibrarySession>), AppError> {
+    let (active_id, session) = state.session_with_id()?;
+    if let Some(expected) = session_id
+        && expected != active_id
+    {
+        return Err(AppError::new(
+            crate::error::AppErrorCode::Conflict,
+            "ライブラリが切り替わったため操作を中止しました",
+        ));
+    }
+    Ok((active_id, session))
 }
 
 /// 本番 IPC と単体テストで共有する `project_sync_status` 実処理。
@@ -807,12 +874,18 @@ fn exec_unused_scan(
     Ok(report.into())
 }
 
-/// 本番 IPC と単体テストで共有する `project_unused_cancel` 実処理。
-fn exec_unused_cancel() {
+/// 本番 IPC と単体テストで共有する `project_unused_cancel` 実処理（`session_id` 検証＋セッション／トークン隔離）。
+fn exec_unused_cancel(
+    state: &AppState,
+    session_id: Option<u64>,
+    scan_token: Option<u64>,
+) -> Result<(), AppError> {
+    let (active_id, _) = session_with_id_for(state, session_id)?;
     UNUSED_SCANS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .cancel_active();
+        .cancel(active_id, scan_token);
+    Ok(())
 }
 
 /// プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。
@@ -861,18 +934,22 @@ pub async fn project_unused_scan(
     state: State<'_, AppState>,
     project_id: i64,
     session_id: Option<u64>,
+    scan_token: Option<u64>,
 ) -> Result<ProjectUnusedReportDto, AppError> {
-    let session = session_for(&state, session_id)?;
-    let guard = UnusedScanGuard::start();
+    let (active_id, session) = session_with_id_for(&state, session_id)?;
+    let guard = UnusedScanGuard::start(active_id, scan_token);
     blocking(move || exec_unused_scan(&session, project_id, guard)).await
 }
 
-/// 実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（シート終了・プロジェクト切替・ライブラリ切替用。M31a）。
+/// 実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（`session_id` ＋任意 `scan_token` でスコープ隔離。M31a）。
 #[tauri::command]
 #[specta::specta]
-pub async fn project_unused_cancel() -> Result<(), AppError> {
-    exec_unused_cancel();
-    Ok(())
+pub async fn project_unused_cancel(
+    state: State<'_, AppState>,
+    session_id: Option<u64>,
+    scan_token: Option<u64>,
+) -> Result<(), AppError> {
+    exec_unused_cancel(&state, session_id, scan_token)
 }
 
 #[cfg(test)]
@@ -932,13 +1009,14 @@ mod tests {
         assert_eq!(status.summary.up_to_date, 1);
         assert_eq!(status.links.len(), 1);
 
-        let unused = exec_unused_scan(&s_ok, project_id, UnusedScanGuard::start()).unwrap();
+        let unused =
+            exec_unused_scan(&s_ok, project_id, UnusedScanGuard::start(id_a, Some(10))).unwrap();
         assert_eq!(unused.status, UnusedScanStatusDto::Completed);
         assert_eq!(unused.unreferenced_candidates.len(), 1);
 
-        // レジストリ中断（exec_unused_cancel）が実行中トークンへ即伝搬し、exec_unused_scan が即 Canceled で戻る
-        let canceled_guard = UnusedScanGuard::start();
-        exec_unused_cancel();
+        // レジストリ中断（exec_unused_cancel）が同一セッション・同一トークンへ即伝搬し、exec_unused_scan が即 Conflict で戻る
+        let canceled_guard = UnusedScanGuard::start(id_a, Some(11));
+        exec_unused_cancel(&state, Some(id_a), Some(11)).unwrap();
         assert!(canceled_guard.flag.load(Ordering::Acquire));
         assert_eq!(
             exec_unused_scan(&s_ok, project_id, canceled_guard)
@@ -947,18 +1025,27 @@ mod tests {
             AppErrorCode::Conflict
         );
 
-        // 新規スキャン開始が前回スキャンのトークンを自動中断することを確認
-        let guard1 = UnusedScanGuard::start();
-        let guard2 = UnusedScanGuard::start();
-        assert!(guard1.flag.load(Ordering::Acquire));
-        assert!(!guard2.flag.load(Ordering::Acquire));
-        drop(guard2);
-        drop(guard1);
+        // 旧トークンの遅延キャンセルは新しいスキャン（別トークン）を誤中断しない
+        let guard_new = UnusedScanGuard::start(id_a, Some(22));
+        exec_unused_cancel(&state, Some(id_a), Some(21)).unwrap();
+        assert!(!guard_new.flag.load(Ordering::Acquire));
+        // 新規スキャン開始が同一セッションの前回スキャンを自動中断する
+        let guard_newer = UnusedScanGuard::start(id_a, Some(23));
+        assert!(guard_new.flag.load(Ordering::Acquire));
+        assert!(!guard_newer.flag.load(Ordering::Acquire));
+        drop(guard_newer);
+        drop(guard_new);
+
+        // begin 到着前に届いたトークン指定キャンセルも取りこぼさない
+        exec_unused_cancel(&state, Some(id_a), Some(30)).unwrap();
+        let pre_canceled = UnusedScanGuard::start(id_a, Some(30));
+        assert!(pre_canceled.flag.load(Ordering::Acquire));
+        drop(pre_canceled);
 
         assert!(exec_sync_unlink(&s_ok, project_id, "sprites/hero.png".into()).unwrap());
 
         // セッション切替（旧セッション close）後は旧 session_id を Conflict で拒否し、
-        // 旧セッションの closing_flag 経由でも共有本番ハンドラが即中断する
+        // ライブラリ A の遅延キャンセルはライブラリ B の新規スキャンを絶対に中断しない
         let (id_b, _) = state
             .replace_session(
                 LibraryTarget::Create(&dir.path().join("lib-b")),
@@ -969,12 +1056,21 @@ mod tests {
             .unwrap();
         assert_ne!(id_a, id_b);
         assert!(session_a.closing_flag().load(Ordering::Acquire));
+        let guard_b = UnusedScanGuard::start(id_b, Some(1));
+        assert_eq!(
+            exec_unused_cancel(&state, Some(id_a), Some(1))
+                .unwrap_err()
+                .code,
+            AppErrorCode::Conflict
+        );
+        assert!(!guard_b.flag.load(Ordering::Acquire));
+        drop(guard_b);
         assert_eq!(
             exec_sync_status(&session_a, project_id).unwrap_err().code,
             AppErrorCode::Conflict
         );
         assert_eq!(
-            exec_unused_scan(&session_a, project_id, UnusedScanGuard::start())
+            exec_unused_scan(&session_a, project_id, UnusedScanGuard::start(id_a, None))
                 .unwrap_err()
                 .code,
             AppErrorCode::Conflict

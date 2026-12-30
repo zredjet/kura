@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { type ReactNode, useId, useRef } from 'react';
+import { type ReactNode, useEffect, useId, useRef } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
@@ -64,12 +64,14 @@ function VirtualRowList<T>({
   getItemKey,
   renderItem,
   ariaLabel,
+  resetKey,
 }: {
   items: readonly T[];
   estimateSize: number;
   getItemKey: (item: T, index: number) => string | number;
   renderItem: (item: T, index: number) => ReactNode;
   ariaLabel: string;
+  resetKey: unknown;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // React Compiler は使っていないので、メモ化できない API の警告は当てはまらない
@@ -90,6 +92,17 @@ function VirtualRowList<T>({
     gap: VIRTUAL_ROW_GAP,
     initialRect: { width: 680, height: VIRTUAL_MAX_HEIGHT },
   });
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+    virtualizer.scrollToOffset(0);
+  }, [resetKey, virtualizer]);
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [items, virtualizer]);
 
   const totalHeight = virtualizer.getTotalSize();
   const boxHeight = Math.min(Math.max(totalHeight, estimateSize), VIRTUAL_MAX_HEIGHT);
@@ -129,11 +142,12 @@ function VirtualRowList<T>({
 export function ProjectSyncSheet() {
   const projectId = useProjectSyncStore((s) => s.projectId);
   if (projectId === null) return null;
-  return <SheetContent projectId={projectId} />;
+  return <SheetContent key={projectId} projectId={projectId} />;
 }
 
 function SheetContent({ projectId }: { projectId: number }) {
   const titleId = useId();
+  const bodyRef = useRef<HTMLDivElement>(null);
   const project = useProjectStore((s) => s.list.find((p) => p.id === projectId));
   const tab = useProjectSyncStore((s) => s.tab);
   const setTab = useProjectSyncStore((s) => s.setTab);
@@ -152,6 +166,12 @@ function SheetContent({ projectId }: { projectId: number }) {
   const projectName = project?.name ?? ja.library.projectTitle;
   const projectRoot = syncStatus?.projectRoot ?? project?.root ?? '';
   const mutationBusy = busyPath !== null;
+
+  useEffect(() => {
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [tab]);
 
   const tabOptions: readonly { value: ProjectSyncTab; label: string }[] = [
     { value: 'sync', label: t.tabSync },
@@ -221,7 +241,7 @@ function SheetContent({ projectId }: { projectId: number }) {
         </div>
       </div>
 
-      <div className={styles.body}>
+      <div ref={bodyRef} className={styles.body}>
         {tab === 'sync' ? (
           <SyncStatusTab
             status={syncStatus}
@@ -358,6 +378,7 @@ function SyncStatusTab({
             estimateSize={VIRTUAL_LINK_ESTIMATE}
             getItemKey={(link) => link.id}
             ariaLabel={t.linksHeading}
+            resetKey={status.projectId}
             renderItem={(link) => (
               <OwnedLinkRow
                 link={link}
@@ -384,6 +405,7 @@ function SyncStatusTab({
             estimateSize={VIRTUAL_COMPACT_ESTIMATE}
             getItemKey={(match) => match.relPath}
             ariaLabel={t.unownedHeading}
+            resetKey={status.projectId}
             renderItem={(match) => (
               <div className={styles.row}>
                 <div className={styles.rowMain}>
@@ -589,6 +611,7 @@ function UnusedScanTab({
             estimateSize={VIRTUAL_COMPACT_ESTIMATE}
             getItemKey={(cand) => cand.relPath}
             ariaLabel={u.unreferencedHeading}
+            resetKey={report}
             renderItem={(cand) => (
               <div className={styles.row}>
                 <div className={styles.rowMain}>
@@ -626,6 +649,7 @@ function UnusedScanTab({
             estimateSize={VIRTUAL_LINK_ESTIMATE}
             getItemKey={(asset) => asset.relPath}
             ariaLabel={u.unresolvedHeading}
+            resetKey={report}
             renderItem={(asset) => (
               <div className={styles.row}>
                 <div className={styles.rowMain}>
@@ -669,6 +693,7 @@ function UnusedScanTab({
             estimateSize={VIRTUAL_LINK_ESTIMATE}
             getItemKey={(asset) => asset.relPath}
             ariaLabel={dynamicRootsHeading}
+            resetKey={report}
             renderItem={(asset) => (
               <div className={styles.row}>
                 <div className={styles.rowMain}>
@@ -713,6 +738,7 @@ function UnusedScanTab({
             estimateSize={VIRTUAL_WARNING_ESTIMATE}
             getItemKey={(warn, idx) => `${warn.relPath}:${warn.line}:${idx}`}
             ariaLabel={u.dynamicWarningsHeading}
+            resetKey={report}
             renderItem={(warn) => (
               <div className={styles.row}>
                 <div className={styles.rowMain}>

@@ -41,8 +41,10 @@ let syncReqSeq = 0;
 /** 変更操作（adopt / unlink）の直列化シーケンスと実行中トークン。 */
 let mutationSeq = 0;
 let activeMutationToken: number | null = null;
-/** オンデマンド未使用素材スキャン用シーケンス。 */
+/** オンデマンド未使用素材スキャン用シーケンスおよび実行中スコープ（sessionId + scanToken）。 */
 let unusedReqSeq = 0;
+let activeUnusedSessionId: number | null = null;
+let activeUnusedToken: number | null = null;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -59,8 +61,12 @@ function isSameSession(expectedSeq: number, expectedSessionId: number | null): b
 }
 
 function cancelRunningUnusedScan(wasLoading: boolean): void {
-  if (wasLoading) {
-    void projectUnusedCancel().catch(() => undefined);
+  const sessionId = activeUnusedSessionId;
+  const token = activeUnusedToken;
+  activeUnusedSessionId = null;
+  activeUnusedToken = null;
+  if (wasLoading && token !== null) {
+    void projectUnusedCancel(sessionId, token).catch(() => undefined);
   }
 }
 
@@ -233,9 +239,11 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
     if (projectId === null) return;
     const { sessionSeq, sessionId } = captureSession();
     const req = ++unusedReqSeq;
+    activeUnusedSessionId = sessionId;
+    activeUnusedToken = req;
     set({ unusedLoading: true, unusedError: null });
     try {
-      const report = await projectUnusedScan(projectId, sessionId);
+      const report = await projectUnusedScan(projectId, sessionId, req);
       if (
         !isSameSession(sessionSeq, sessionId) ||
         get().projectId !== projectId ||
@@ -253,6 +261,11 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
         return;
       }
       set({ unusedLoading: false, unusedError: messageOf(error) });
+    } finally {
+      if (activeUnusedToken === req) {
+        activeUnusedSessionId = null;
+        activeUnusedToken = null;
+      }
     }
   },
   reset: () => {

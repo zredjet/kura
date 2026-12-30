@@ -353,7 +353,8 @@ impl ReadBudget {
     }
 
     fn read_bounded(&mut self, root: &Path, rel_path: &str) -> Option<Vec<u8>> {
-        if self.coverage.scanned_files as usize >= self.limits.max_files
+        if self.coverage.truncated
+            || self.coverage.scanned_files as usize >= self.limits.max_files
             || self.total_bytes >= self.limits.max_total_bytes
         {
             self.coverage.truncated = true;
@@ -508,9 +509,14 @@ where
             continue;
         };
         if ft.is_symlink() {
-            // シンボリックリンクが参照ファイル・ディレクトリなら網羅率を不完全にする
-            if !name.starts_with('.') && (is_ref_name(&name) || !name.contains('.')) {
-                coverage.unscanned_references += 1;
+            // 非隠しシンボリックリンクが参照ファイル・ディレクトリ（ドット入りフォルダ名含む）・リンク切れなら網羅率を不完全にする
+            if !name.starts_with('.') {
+                let target_is_dir_or_unknown = std::fs::metadata(entry.path())
+                    .map(|m| m.is_dir())
+                    .unwrap_or(true);
+                if is_ref_name(&name) || target_is_dir_or_unknown {
+                    coverage.unscanned_references += 1;
+                }
             }
             continue;
         }
@@ -619,38 +625,148 @@ enum CommentStyle {
     CStyle,
 }
 
-/// 文字列リテラルを保護したままコメントのみ空白化して除去する（`\n` を保持し行番号を崩さない）。
+/// 文字列リテラルの種別（C# 逐語文字列・GDScript raw 文字列・複数行トリプルクォート対応）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StringKind {
+    /// 通常の単一行文字列（`"` / `'`、`\` エスケープあり）。
+    Normal(u8),
+    /// GDScript raw 単一行文字列（`r"..."` / `r'...'`、`\` はリテラル）。
+    Raw(u8),
+    /// C# 逐語文字列（`@"..."` / `$@"..."` / `@$"..."`、`\` はリテラル、`""` でエスケープ、複数行可）。
+    VerbatimCSharp,
+    /// 複数行トリプルクォート文字列（`"""..."""` / `'''...'''`、`raw` 時は `\` エスケープなし）。
+    Triple { quote: u8, raw: bool },
+}
+
+/// `bytes[i]` が `"` または `'` のとき、直前のプレフィックスと後続バイトから文字列リテラル種別と開始長を判定する。
+fn detect_string_open(bytes: &[u8], i: usize) -> Option<(StringKind, usize)> {
+    let ch = bytes[i];
+    if ch != b'"' && ch != b'\'' {
+        return None;
+    }
+    if ch == b'"' {
+        let is_verbatim = (i >= 1 && bytes[i - 1] == b'@')
+            || (i >= 2 && bytes[i - 2] == b'@' && bytes[i - 1] == b'$');
+        if is_verbatim {
+            return Some((StringKind::VerbatimCSharp, 1));
+        }
+    }
+    let is_gd_raw = i >= 1 && bytes[i - 1] == b'r' && (i == 1 || !is_ident_byte(bytes[i - 2]));
+    if i + 2 < bytes.len() && bytes[i + 1] == ch && bytes[i + 2] == ch {
+        return Some((
+            StringKind::Triple {
+                quote: ch,
+                raw: is_gd_raw,
+            },
+            3,
+        ));
+    }
+    if is_gd_raw {
+        Some((StringKind::Raw(ch), 1))
+    } else {
+        Some((StringKind::Normal(ch), 1))
+    }
+}
+
+/// 文字列リテラル内の現在位置 `i` から 1 ステップ進め、次の `(状態, 次の文字境界)` を返す。
+fn step_in_string(text: &str, i: usize, kind: StringKind) -> (Option<StringKind>, usize) {
+    let bytes = text.as_bytes();
+    let ch = bytes[i];
+    match kind {
+        StringKind::Normal(q) => {
+            if ch == b'\\' && i + 1 < bytes.len() {
+                (Some(kind), next_char_boundary(text, i + 1))
+            } else if ch == q || ch == b'\n' {
+                (None, i + 1)
+            } else {
+                (Some(kind), next_char_boundary(text, i))
+            }
+        }
+        StringKind::Raw(q) => {
+            if ch == q || ch == b'\n' {
+                (None, i + 1)
+            } else {
+                (Some(kind), next_char_boundary(text, i))
+            }
+        }
+        StringKind::VerbatimCSharp => {
+            if ch == b'"' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    (Some(kind), i + 2)
+                } else {
+                    (None, i + 1)
+                }
+            } else {
+                (Some(kind), next_char_boundary(text, i))
+            }
+        }
+        StringKind::Triple { quote, raw } => {
+            if !raw && ch == b'\\' && i + 1 < bytes.len() {
+                (Some(kind), next_char_boundary(text, i + 1))
+            } else if i + 2 < bytes.len()
+                && ch == quote
+                && bytes[i + 1] == quote
+                && bytes[i + 2] == quote
+            {
+                (None, i + 3)
+            } else {
+                (Some(kind), next_char_boundary(text, i))
+            }
+        }
+    }
+}
+
+/// 1 行ぶん走査した後の複数行文字列リテラル状態を返す（単一行文字列は行末で閉じる）。
+fn advance_string_state_for_line(
+    line: &str,
+    mut in_string: Option<StringKind>,
+) -> Option<StringKind> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(kind) = in_string {
+            let (next_state, next_i) = step_in_string(line, i, kind);
+            in_string = next_state;
+            i = next_i;
+            continue;
+        }
+        if let Some((kind, open_len)) = detect_string_open(bytes, i) {
+            in_string = Some(kind);
+            i += open_len;
+            continue;
+        }
+        i = next_char_boundary(line, i);
+    }
+    match in_string {
+        Some(StringKind::Normal(_) | StringKind::Raw(_)) => None,
+        other => other,
+    }
+}
+
+/// 文字列リテラル（C# `@"..."`・GDScript `r"..."`・`"""..."""` 含む）を保護したままコメントのみ除去する（`\n` を保持し行番号を崩さない）。
 fn strip_comments(text: &str, style: CommentStyle) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
-    let mut in_quote: Option<u8> = None;
+    let mut in_string: Option<StringKind> = None;
 
     while i < bytes.len() {
+        if let Some(kind) = in_string {
+            let (next_state, next_i) = step_in_string(text, i, kind);
+            out.push_str(&text[i..next_i]);
+            in_string = next_state;
+            i = next_i;
+            continue;
+        }
+
+        if let Some((kind, open_len)) = detect_string_open(bytes, i) {
+            in_string = Some(kind);
+            out.push_str(&text[i..i + open_len]);
+            i += open_len;
+            continue;
+        }
+
         let ch = bytes[i];
-        if let Some(q) = in_quote {
-            if ch == b'\\' && i + 1 < bytes.len() {
-                let end = next_char_boundary(text, i + 1);
-                out.push_str(&text[i..end]);
-                i = end;
-                continue;
-            }
-            if ch == q || ch == b'\n' {
-                in_quote = None;
-            }
-            let end = next_char_boundary(text, i);
-            out.push_str(&text[i..end]);
-            i = end;
-            continue;
-        }
-
-        if ch == b'"' || ch == b'\'' {
-            in_quote = Some(ch);
-            out.push(ch as char);
-            i += 1;
-            continue;
-        }
-
         match style {
             CommentStyle::Hash if ch == b'#' => {
                 while i < bytes.len() && bytes[i] != b'\n' {
@@ -720,34 +836,47 @@ fn extract_uids(text: &str, mut f: impl FnMut(String)) {
     }
 }
 
-/// 引用符状態を追跡しながら `res://...` を抽出する（`"*res://my scripts/auto.gd"` 等も途切れない）。
+/// 引用符状態（`@"..."`・`r"..."`・`"""..."""` 含む）を追跡しながら `res://...` を抽出する（`"*res://my scripts/auto.gd"` 等も途切れない）。
 fn extract_res_paths(text: &str, mut f: impl FnMut(String)) {
     let bytes = text.as_bytes();
     let mut i = 0;
-    let mut in_quote: Option<u8> = None;
+    let mut in_string: Option<StringKind> = None;
 
     while i < bytes.len() {
-        let c = bytes[i];
-        if let Some(q) = in_quote {
-            if c == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if c == q || c == b'\n' || c == b'\r' {
-                in_quote = None;
-                i += 1;
-                continue;
-            }
+        if let Some(kind) = in_string {
             if bytes[i..].starts_with(b"res://") {
                 let start = i + "res://".len();
                 let mut end = start;
-                while end < bytes.len()
-                    && bytes[end] != q
-                    && bytes[end] != b'\n'
-                    && bytes[end] != b'\r'
-                {
-                    if bytes[end] == b'\\' && end + 1 < bytes.len() {
-                        break;
+                while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' {
+                    let b = bytes[end];
+                    match kind {
+                        StringKind::Normal(q) => {
+                            if b == q || (b == b'\\' && end + 1 < bytes.len()) {
+                                break;
+                            }
+                        }
+                        StringKind::Raw(q) => {
+                            if b == q {
+                                break;
+                            }
+                        }
+                        StringKind::VerbatimCSharp => {
+                            if b == b'"' {
+                                break;
+                            }
+                        }
+                        StringKind::Triple { quote, raw } => {
+                            if (!raw && b == b'\\' && end + 1 < bytes.len())
+                                || b == b'"'
+                                || b == b'\''
+                                || (end + 2 < bytes.len()
+                                    && b == quote
+                                    && bytes[end + 1] == quote
+                                    && bytes[end + 2] == quote)
+                            {
+                                break;
+                            }
+                        }
                     }
                     end += 1;
                 }
@@ -756,16 +885,18 @@ fn extract_res_paths(text: &str, mut f: impl FnMut(String)) {
                 {
                     f(norm);
                 }
-                i = end;
+                i = end.max(start);
                 continue;
             }
-            i += 1;
+            let (next_state, next_i) = step_in_string(text, i, kind);
+            in_string = next_state;
+            i = next_i;
             continue;
         }
 
-        if c == b'"' || c == b'\'' {
-            in_quote = Some(c);
-            i += 1;
+        if let Some((kind, open_len)) = detect_string_open(bytes, i) {
+            in_string = Some(kind);
+            i += open_len;
             continue;
         }
 
@@ -792,7 +923,7 @@ fn extract_res_paths(text: &str, mut f: impl FnMut(String)) {
             i = end.max(start);
             continue;
         }
-        i += 1;
+        i = next_char_boundary(text, i);
     }
 }
 
@@ -901,23 +1032,21 @@ fn parse_godot_import(
 fn extract_first_call_arg(after_open_paren: &str) -> &str {
     let bytes = after_open_paren.as_bytes();
     let mut depth = 0i32;
-    let mut in_quote: Option<u8> = None;
+    let mut in_string: Option<StringKind> = None;
     let mut i = 0;
     while i < bytes.len() {
-        let c = bytes[i];
-        if let Some(q) = in_quote {
-            if c == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                in_quote = None;
-            }
-            i += 1;
+        if let Some(kind) = in_string {
+            let (next_state, next_i) = step_in_string(after_open_paren, i, kind);
+            in_string = next_state;
+            i = next_i;
             continue;
         }
-        match c {
-            b'"' | b'\'' => in_quote = Some(c),
+        if let Some((kind, open_len)) = detect_string_open(bytes, i) {
+            in_string = Some(kind);
+            i += open_len;
+            continue;
+        }
+        match bytes[i] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 if depth == 0 {
@@ -928,69 +1057,77 @@ fn extract_first_call_arg(after_open_paren: &str) -> &str {
             b',' if depth == 0 => return &after_open_paren[..i],
             _ => {}
         }
-        i += 1;
+        i = next_char_boundary(after_open_paren, i);
     }
     after_open_paren
 }
 
-/// 単一の純粋な文字列リテラルか（結合・format・補間文字列・変数は `false`）。
+/// 単一の純粋な文字列リテラルか（結合・format・補間文字列 `$`・変数は `false`）。
 fn is_pure_static_string_literal(arg: &str) -> bool {
     let s = arg.trim();
     if s.len() < 2 {
         return false;
     }
     let bytes = s.as_bytes();
-    let q = bytes[0];
-    if (q != b'"' && q != b'\'') || bytes[bytes.len() - 1] != q {
+    // 補間文字列（$"...", $@"...", @$"..."）は静的リテラルではない
+    if bytes[0] == b'$' || (bytes.len() >= 2 && bytes[0] == b'@' && bytes[1] == b'$') {
         return false;
     }
-    let mut i = 1;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == q {
+    // 開始クォート位置（`"..."`, `'...'`, `r"..."`, `@"..."`, `"""..."""` 等）
+    let quote_idx = if (bytes[0] == b'@' && bytes.get(1) == Some(&b'"'))
+        || (bytes[0] == b'r' && matches!(bytes.get(1), Some(b'"' | b'\'')))
+    {
+        1
+    } else if bytes[0] == b'"' || bytes[0] == b'\'' {
+        0
+    } else {
+        return false;
+    };
+    let Some((kind, open_len)) = detect_string_open(bytes, quote_idx) else {
+        return false;
+    };
+    let mut i = quote_idx + open_len;
+    let mut state = Some(kind);
+    while i < bytes.len() {
+        let Some(cur) = state else {
+            // リテラルが終端前に閉じた（`"a" + "b"` 等の結合式）
             return false;
-        }
-        i += 1;
+        };
+        let (next_state, next_i) = step_in_string(s, i, cur);
+        state = next_state;
+        i = next_i;
     }
-    true
+    state.is_none()
 }
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// `line` 内の文字列リテラル外の位置で `stem` の呼び出し（任意の C# ジェネリック `<...>` を許容）の
-/// 開始 `(` の直後の位置を列挙する。
-fn find_call_after_open_paren(
+/// `line` 内の文字列リテラル外の位置で `stem` の全呼び出し（任意の C# ジェネリック `<...>` を許容）の
+/// 開始 `(` の直後の位置をすべて列挙する。
+fn for_each_call_after_open_paren(
     line: &str,
     stem: &str,
     require_standalone: bool,
     allow_generic: bool,
-) -> Option<usize> {
+    mut in_string: Option<StringKind>,
+    mut on_match: impl FnMut(usize) -> bool,
+) {
     let bytes = line.as_bytes();
     let sbytes = stem.as_bytes();
-    let mut in_quote: Option<u8> = None;
     let mut i = 0;
 
     while i < bytes.len() {
-        let c = bytes[i];
-        if let Some(q) = in_quote {
-            if c == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                in_quote = None;
-            }
-            i += 1;
+        if let Some(kind) = in_string {
+            let (next_state, next_i) = step_in_string(line, i, kind);
+            in_string = next_state;
+            i = next_i;
             continue;
         }
-        if c == b'"' || c == b'\'' {
-            in_quote = Some(c);
-            i += 1;
+        if let Some((kind, open_len)) = detect_string_open(bytes, i) {
+            in_string = Some(kind);
+            i += open_len;
             continue;
         }
         if bytes[i..].starts_with(sbytes) {
@@ -1027,13 +1164,16 @@ fn find_call_after_open_paren(
                     }
                 }
                 if j < bytes.len() && bytes[j] == b'(' {
-                    return Some(j + 1);
+                    if !on_match(j + 1) {
+                        return;
+                    }
+                    i = j + 1;
+                    continue;
                 }
             }
         }
-        i += 1;
+        i = next_char_boundary(line, i);
     }
-    None
 }
 
 fn scan_godot_script_dynamic_loads(
@@ -1059,27 +1199,41 @@ fn scan_godot_script_dynamic_loads(
         ("load", true, false, false),
     ];
 
+    let mut line_string_state: Option<StringKind> = None;
     for (idx, (code_line, raw_line)) in stripped_text.lines().zip(raw_text.lines()).enumerate() {
+        let start_state = line_string_state;
+        line_string_state = advance_string_state_for_line(code_line, start_state);
         if code_line.trim().is_empty() {
             continue;
         }
-        for &(stem, require_standalone, allow_generic, always_warn) in patterns {
-            if let Some(arg_start) =
-                find_call_after_open_paren(code_line, stem, require_standalone, allow_generic)
-            {
-                let first_arg = extract_first_call_arg(&code_line[arg_start..]);
-                if always_warn || !is_pure_static_string_literal(first_arg) {
-                    push_warning(
-                        warnings,
-                        truncated,
-                        max_warnings,
-                        rel_path,
-                        idx + 1,
-                        stem,
-                        raw_line,
-                    );
-                    break;
-                }
+        'pat: for &(stem, require_standalone, allow_generic, always_warn) in patterns {
+            let mut warned = false;
+            for_each_call_after_open_paren(
+                code_line,
+                stem,
+                require_standalone,
+                allow_generic,
+                start_state,
+                |arg_start| {
+                    let first_arg = extract_first_call_arg(&code_line[arg_start..]);
+                    if always_warn || !is_pure_static_string_literal(first_arg) {
+                        push_warning(
+                            warnings,
+                            truncated,
+                            max_warnings,
+                            rel_path,
+                            idx + 1,
+                            stem,
+                            raw_line,
+                        );
+                        warned = true;
+                        return false;
+                    }
+                    true
+                },
+            );
+            if warned {
+                break 'pat;
             }
         }
     }
@@ -1144,6 +1298,10 @@ fn scan_godot(
             }
             continue;
         };
+        if bytes.contains(&0) {
+            budget.coverage.unscanned_references += 1;
+            continue;
+        }
         let raw_text = String::from_utf8_lossy(&bytes);
         let ext = ext_lower(rel_path).unwrap_or_default();
 
@@ -1346,7 +1504,7 @@ fn extract_unity_project_database_paths(text: &str, mut f: impl FnMut(String)) {
         while end < bytes.len()
             && !matches!(
                 bytes[end],
-                b'?' | b'#' | b'"' | b'\'' | b')' | b'>' | b'<' | b'\n' | b'\r'
+                b'?' | b'#' | b'&' | b'"' | b'\'' | b')' | b'>' | b'<' | b'\n' | b'\r'
             )
         {
             end += 1;
@@ -1396,34 +1554,31 @@ fn is_unity_dynamic_root(rel_path: &str) -> Option<&'static str> {
     None
 }
 
-/// `code_line` の文字列リテラル外で `needle` が出現するか検査する。
-fn contains_outside_quotes(code_line: &str, needle: &str) -> bool {
+/// `code_line` の文字列リテラル外（C# `@"..."` / `$@"..."` / `@$"..."` / 複数行文字列対応）で `needle` が出現するか検査する。
+fn contains_outside_quotes(
+    code_line: &str,
+    needle: &str,
+    mut in_string: Option<StringKind>,
+) -> bool {
     let bytes = code_line.as_bytes();
     let nbytes = needle.as_bytes();
-    let mut in_quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
-        let c = bytes[i];
-        if let Some(q) = in_quote {
-            if c == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                in_quote = None;
-            }
-            i += 1;
+        if let Some(kind) = in_string {
+            let (next_state, next_i) = step_in_string(code_line, i, kind);
+            in_string = next_state;
+            i = next_i;
             continue;
         }
-        if c == b'"' || c == b'\'' {
-            in_quote = Some(c);
-            i += 1;
+        if let Some((kind, open_len)) = detect_string_open(bytes, i) {
+            in_string = Some(kind);
+            i += open_len;
             continue;
         }
         if bytes[i..].starts_with(nbytes) {
             return true;
         }
-        i += 1;
+        i = next_char_boundary(code_line, i);
     }
     false
 }
@@ -1452,12 +1607,15 @@ fn scan_unity_cs_dynamic_loads(
         ("streamingAssetsPath", "StreamingAssets"),
         ("StreamingAssets", "StreamingAssets"),
     ];
+    let mut line_string_state: Option<StringKind> = None;
     for (idx, (code_line, raw_line)) in stripped_text.lines().zip(raw_text.lines()).enumerate() {
+        let start_state = line_string_state;
+        line_string_state = advance_string_state_for_line(code_line, start_state);
         if code_line.trim().is_empty() {
             continue;
         }
         for &(needle, kind) in patterns {
-            if contains_outside_quotes(code_line, needle) {
+            if contains_outside_quotes(code_line, needle, start_state) {
                 push_warning(
                     warnings,
                     truncated,
@@ -2200,5 +2358,142 @@ mod tests {
         let report = scan_project_unused(&conn, pid).unwrap();
         assert_eq!(report.status, UnusedScanStatus::UnsupportedEngine);
         assert!(report.unreferenced_candidates.is_empty());
+    }
+
+    #[test]
+    fn verbatim_raw_multiline_same_line_calls_symlink_dotdir_uxml_amp_and_godot_nul() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Godot：raw 文字列 r"..."・複数行 """..."""・同一行複数 load()・NUL 含有テキスト・ドット入りシンボリックリンクディレクトリ
+        let g_root = dir.path().join("godot_edge");
+        write_file(&g_root, "project.godot", b"[application]\n");
+        write_file(&g_root, "sprites/hero.png", b"hero");
+        write_file(&g_root, "sprites/after_raw.png", b"raw");
+        write_file(&g_root, "sprites/after_verbatim.png", b"verb");
+        write_file(&g_root, "sprites/orphan.png", b"orphan");
+        write_file(
+            &g_root,
+            "scripts/edge.gd",
+            b"extends Node\n\
+              const RAW_DIR = r\"C:\\assets\\\"\n\
+              const AFTER_RAW = \"res://sprites/after_raw.png\"\n\
+              const DOC = \"\"\"\n\
+              load(fake_in_multiline)\n\
+              # not a comment\n\
+              \"\"\"\n\
+              func run(dynamic_path):\n\
+                  var arr = [load(\"res://sprites/hero.png\"), load(dynamic_path)]\n\
+                  return arr\n",
+        );
+        write_file(
+            &g_root,
+            "scripts/EdgeCs.cs",
+            b"using Godot;\n\
+              public class EdgeCs {\n\
+                  string path = @\"C:\\assets\\\"; string res = \"res://sprites/after_verbatim.png\";\n\
+                  string escaped = @\"quote \"\"here\"\"\\\";\n\
+                  void Run(string p) { var a = GD.Load<Texture2D>(\"res://sprites/hero.png\"); var b = GD.Load<Texture2D>(p); }\n\
+              }\n",
+        );
+        // NUL バイトを含むテキスト拡張子ファイル → unscanned_references に計上
+        write_file(&g_root, "data/corrupt.json", b"{\"a\":\x00}");
+
+        // ドット入り非隠しシンボリックリンクディレクトリ（scenes.v2）→ unscanned_references に計上
+        #[cfg(unix)]
+        {
+            let ext_dir = dir.path().join("external_scenes");
+            std::fs::create_dir_all(&ext_dir).unwrap();
+            std::os::unix::fs::symlink(&ext_dir, g_root.join("scenes.v2")).unwrap();
+        }
+
+        let g_root_c = std::fs::canonicalize(&g_root).unwrap();
+        let conn = test_conn();
+        let g_pid = add_project(&conn, g_root_c.to_str().unwrap(), Engine::Godot, None, 1).unwrap();
+        let g_report = scan_project_unused(&conn, g_pid).unwrap();
+        assert_eq!(g_report.status, UnusedScanStatus::Completed);
+        // hero / after_raw / after_verbatim はすべて参照解決され、orphan のみ未参照
+        let g_unref: Vec<&str> = g_report
+            .unreferenced_candidates
+            .iter()
+            .map(|c| c.rel_path.as_str())
+            .collect();
+        assert_eq!(g_unref, vec!["sprites/orphan.png"]);
+        // 同一行の 2 番目の load(dynamic_path) と GD.Load<Texture2D>(p) のみ警告（複数行 """ 内は非警告）
+        let g_warn_kinds: Vec<(&str, &str)> = g_report
+            .dynamic_load_warnings
+            .iter()
+            .map(|w| (w.rel_path.as_str(), w.kind.as_str()))
+            .collect();
+        assert_eq!(
+            g_warn_kinds,
+            vec![
+                ("scripts/EdgeCs.cs", "GD.Load"),
+                ("scripts/edge.gd", "load"),
+            ]
+        );
+        // NUL 含有 .json（+ Unix の scenes.v2 symlink dir）で unscanned_references > 0 & complete == false
+        #[cfg(unix)]
+        assert!(g_report.coverage.unscanned_references >= 2);
+        #[cfg(not(unix))]
+        assert!(g_report.coverage.unscanned_references >= 1);
+        assert!(!g_report.coverage.complete);
+
+        // 2. Unity：C# @"..." / $@"..." / @$"..." 後ろの Resources.Load、複数行 @"..." 内の非警告、UXML &quot; 終端
+        let u_root = dir.path().join("unity_edge");
+        write_file(
+            &u_root,
+            "ProjectSettings/ProjectVersion.txt",
+            b"m_EditorVersion: 6000.0\n",
+        );
+        write_file(
+            &u_root,
+            "ProjectSettings/EditorSettings.asset",
+            b"%YAML 1.1\nEditorSettings:\n  m_SerializationMode: 2\n",
+        );
+        write_file(&u_root, "Assets/UI/xml_esc.png", b"img");
+        write_file(
+            &u_root,
+            "Assets/UI/xml_esc.png.meta",
+            b"fileFormatVersion: 2\nguid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        );
+        write_file(
+            &u_root,
+            "Assets/UI/Panel.uxml",
+            b"<ui:VisualElement style=\"background-image: url(&quot;project://database/Assets/UI/xml_esc.png&quot;);\" />\n",
+        );
+        write_file(
+            &u_root,
+            "Assets/Scripts/VerbatimLoader.cs",
+            b"using UnityEngine;\n\
+              public class VerbatimLoader {\n\
+                  string multi = @\"line1\n\
+              Resources.Load(\"\"ignored_multiline\"\");\n\
+              \";\n\
+                  void A() { var d = @\"C:\\assets\\\"; var x = Resources.Load<Sprite>(\"a\"); }\n\
+                  void B(string n) { var d = $@\"C:\\assets\\{n}\\\"; var y = Addressables.LoadAssetAsync<Sprite>(n); }\n\
+                  void C(string n) { var d = @$\"C:\\assets\\{n}\\\"; var z = AssetBundle.LoadFromFile(d); }\n\
+              }\n",
+        );
+
+        let u_root_c = std::fs::canonicalize(&u_root).unwrap();
+        let u_pid = add_project(&conn, u_root_c.to_str().unwrap(), Engine::Unity, None, 1).unwrap();
+        let u_report = scan_project_unused(&conn, u_pid).unwrap();
+        assert_eq!(u_report.status, UnusedScanStatus::Completed);
+        // &quot; で終端された project://database/Assets/UI/xml_esc.png が正しく参照解決される
+        assert!(u_report.unreferenced_candidates.is_empty());
+        // 複数行 @"..." 内は無視され、@"C:\assets\" / $@"..." / @$"..." の後ろの 3 呼び出しがすべて検出される
+        let u_warn_kinds: Vec<&str> = u_report
+            .dynamic_load_warnings
+            .iter()
+            .map(|w| w.kind.as_str())
+            .collect();
+        assert_eq!(
+            u_warn_kinds,
+            vec![
+                "Resources.Load",
+                "Addressables.LoadAsset",
+                "AssetBundle.LoadFrom",
+            ]
+        );
     }
 }

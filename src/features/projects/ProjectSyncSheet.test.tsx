@@ -378,7 +378,7 @@ describe('ProjectSyncSheet', () => {
       }),
     );
     fireEvent.click(screen.getByRole('button', { name: t.unused.scanButton }));
-    await waitFor(() => expect(projectUnusedScan).toHaveBeenCalledWith(7, 42));
+    await waitFor(() => expect(projectUnusedScan).toHaveBeenCalledWith(7, 42, expect.any(Number)));
 
     expect(await screen.findByText(t.unused.incompleteTitle)).toBeInTheDocument();
     expect(screen.getByText(t.unused.incompleteDetail('2', '1', '3', true))).toBeInTheDocument();
@@ -604,7 +604,9 @@ describe('ProjectSyncSheet', () => {
     expect(useProjectSyncStore.getState().syncLoading).toBe(true);
     expect(useProjectSyncStore.getState().unusedLoading).toBe(true);
 
-    // 1. ライブラリ切替（onLibraryReset）で即 projectUnusedCancel が呼ばれる
+    // 1. ライブラリ切替（onLibraryReset）で旧セッションの (sessionId, scanToken) 付き projectUnusedCancel が呼ばれる
+    const firstToken = vi.mocked(projectUnusedScan).mock.calls[0]?.[2];
+    expect(typeof firstToken).toBe('number');
     act(() => {
       useLibraryStore.setState((s) => ({
         ...s,
@@ -614,6 +616,7 @@ describe('ProjectSyncSheet', () => {
       notifyLibraryReset();
     });
     expect(projectUnusedCancel).toHaveBeenCalledTimes(1);
+    expect(projectUnusedCancel).toHaveBeenNthCalledWith(1, 42, firstToken);
 
     // 遅延して旧ライブラリの応答が返ってもすべて破棄され、状態が汚染されない
     resolveStatus(sampleStatus());
@@ -627,18 +630,34 @@ describe('ProjectSyncSheet', () => {
     expect(st.syncLoading).toBe(false);
     expect(st.unusedLoading).toBe(false);
 
-    // 2. シート閉鎖でも進行中の未使用スキャンへ projectUnusedCancel を送る
+    // 2. シート閉鎖でも進行中の未使用スキャンの (sessionId, scanToken) へ projectUnusedCancel を送る
     vi.mocked(projectUnusedScan).mockImplementationOnce(() => new Promise(() => {}));
     openProjectSyncSheet(7);
     void useProjectSyncStore.getState().runUnusedScan();
+    const secondToken = vi.mocked(projectUnusedScan).mock.calls[1]?.[2];
     closeProjectSyncSheet();
     expect(projectUnusedCancel).toHaveBeenCalledTimes(2);
+    expect(projectUnusedCancel).toHaveBeenNthCalledWith(2, 99, secondToken);
 
-    // 3. プロジェクト切替でも進行中の未使用スキャンへ projectUnusedCancel を送る
+    // 3. プロジェクト切替でも進行中の未使用スキャンの (sessionId, scanToken) へ projectUnusedCancel を送る
     vi.mocked(projectUnusedScan).mockImplementationOnce(() => new Promise(() => {}));
     openProjectSyncSheet(7);
     void useProjectSyncStore.getState().runUnusedScan();
+    const thirdToken = vi.mocked(projectUnusedScan).mock.calls[2]?.[2];
     openProjectSyncSheet(8);
     expect(projectUnusedCancel).toHaveBeenCalledTimes(3);
+    expect(projectUnusedCancel).toHaveBeenNthCalledWith(3, 99, thirdToken);
+  });
+
+  it('タブ切替で本文スクロールを先頭へ戻す', async () => {
+    openProjectSyncSheet(7);
+    const { container } = render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/hero.png');
+
+    const body = container.querySelector('[class*="body"]') as HTMLElement;
+    expect(body).not.toBeNull();
+    body.scrollTop = 180;
+    fireEvent.click(screen.getByRole('button', { name: t.tabUnused }));
+    await waitFor(() => expect(body.scrollTop).toBe(0));
   });
 });

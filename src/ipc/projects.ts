@@ -131,11 +131,15 @@ export function projectSyncUnlink(
 export function projectUnusedScan(
   projectId: number,
   sessionId: number | null = null,
+  scanToken: number | null = null,
 ): Promise<ProjectUnusedReportDto> {
-  return unwrap(commands.projectUnusedScan(projectId, sessionId));
+  return unwrap(commands.projectUnusedScan(projectId, sessionId, scanToken));
 }
 
-/** 実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（M31a）。 */
-export function projectUnusedCancel(): Promise<null> {
-  return unwrap(commands.projectUnusedCancel());
+/** 実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（`sessionId`＋`scanToken` でスコープ隔離。M31a）。 */
+export function projectUnusedCancel(
+  sessionId: number | null = null,
+  scanToken: number | null = null,
+): Promise<null> {
+  return unwrap(commands.projectUnusedCancel(sessionId, scanToken));
 }

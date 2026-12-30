@@ -550,9 +550,9 @@ export const commands = {
 	/**  同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。 */
 	projectSyncUnlink: (projectId: number, relPath: string, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("project_sync_unlink", { projectId, relPath, sessionId })),
 	/**  プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。 */
-	projectUnusedScan: (projectId: number, sessionId: number | null) => typedError<ProjectUnusedReportDto, AppError>(__TAURI_INVOKE("project_unused_scan", { projectId, sessionId })),
-	/**  実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（シート終了・プロジェクト切替・ライブラリ切替用。M31a）。 */
-	projectUnusedCancel: () => typedError<null, AppError>(__TAURI_INVOKE("project_unused_cancel")),
+	projectUnusedScan: (projectId: number, sessionId: number | null, scanToken: number | null) => typedError<ProjectUnusedReportDto, AppError>(__TAURI_INVOKE("project_unused_scan", { projectId, sessionId, scanToken })),
+	/**  実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（`session_id` ＋任意 `scan_token` でスコープ隔離。M31a）。 */
+	projectUnusedCancel: (sessionId: number | null, scanToken: number | null) => typedError<null, AppError>(__TAURI_INVOKE("project_unused_cancel", { sessionId, scanToken })),
 	/**  レシピの一覧（並びの順）。 */
 	recipesList: () => typedError<RecipeSummaryDto[], AppError>(__TAURI_INVOKE("recipes_list")),
 	/**  1 件のレシピ。 */

@@ -799,7 +799,7 @@ fn evaluate_snapshot(
 
     // 墓石反映直前にルート存在を再確認（走査中に外付けボリュームが外れた場合は墓石を破棄する）
     let mut root_missing = !root_ok;
-    if root_ok && !tombstones.is_empty() && !probe_project_root(root).unwrap_or(false) {
+    if root_ok && !tombstones.is_empty() && !probe_project_root(root)? {
         tombstones.clear();
         root_missing = true;
     }
@@ -897,17 +897,24 @@ pub fn project_sync_status_db_cancellable(
     }
     let now = now_ms();
     let snapshot = db.read(move |conn| load_sync_snapshot(conn, project_id))?;
-    let (status, tombstones, created_at) = evaluate_snapshot(snapshot, now, is_canceled)?;
+    let (mut status, tombstones, created_at) = evaluate_snapshot(snapshot, now, is_canceled)?;
     if !tombstones.is_empty() {
+        if is_canceled() {
+            return Err(CoreError::Canceled);
+        }
         let pid = status.project_id;
         let root_str = status.project_root.clone();
-        db.write(move |tx| {
-            // 書込直前にもルート存在を再確認（ハッシュ完了〜書込直前の取り外しにも対応）
-            if !probe_project_root(Path::new(&root_str)).unwrap_or(false) {
-                return Ok(());
+        let vanished = db.write(move |tx| {
+            // 書込直前にもルート存在を再確認（ハッシュ完了〜書込直前の取り外しにも対応し I/O エラーは伝播する）
+            if !probe_project_root(Path::new(&root_str))? {
+                return Ok(true);
             }
-            apply_tombstones(tx, pid, &root_str, created_at, &tombstones, now)
+            apply_tombstones(tx, pid, &root_str, created_at, &tombstones, now)?;
+            Ok(false)
         })?;
+        if vanished {
+            status.root_missing = true;
+        }
     }
     Ok(status)
 }
