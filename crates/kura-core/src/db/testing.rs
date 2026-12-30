@@ -165,7 +165,11 @@ pub(crate) fn fill_latest(conn: &Connection) {
              FROM blobs WHERE hash = x'04';
          INSERT INTO edit_ml_asset_keys (asset_id, input_key) VALUES (1, x'02');
          INSERT INTO project_sync_links (project_id, rel_path, item_id, ownership, expected_dest_hash, dest_ext, convert_settings_json, source_hash_at_sync, missing_since, created_at, updated_at)
-           VALUES (1, 'art/a.png', 1, 'export', x'01', 'png', NULL, x'01', NULL, 98, 98);",
+           VALUES (1, 'art/a.png', 1, 'export', x'01', 'png', NULL, x'01', NULL, 98, 98);
+         INSERT INTO blob_phashes (blob_id, algo_ver, thumb_gen, dhash64, phash64, alpha_hash64, luma_var, flags, computed_at)
+           SELECT id, 1, 'rev0:png:1:1', 0, 0, 0, 0.1, 0, 99 FROM blobs WHERE hash = x'04';
+         INSERT INTO near_dup_dismissed (blob_a, blob_b, dismissed_at)
+           SELECT a.id, b.id, 99 FROM blobs a, blobs b WHERE a.id < b.id ORDER BY a.id, b.id LIMIT 1;",
     )
     .unwrap();
 }

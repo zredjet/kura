@@ -476,7 +476,11 @@ export function deleteFolderWithConfirm(folder: FolderNodeDto): Promise<void> {
 /** 選んだものを set ユニットにまとめる（⌘G）。名前の初期値は先頭のアイテムの名前。 */
 export function groupEntries(entries: readonly number[]): Promise<void> {
   return attempt(async () => {
+    const sessionId = currentSessionId();
     const ids = await expandEntries(entries);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     const first = ids[0];
     if (first === undefined) {
       return;
@@ -487,12 +491,18 @@ export function groupEntries(entries: readonly number[]): Promise<void> {
       initial: getCached(first)?.title ?? '',
       confirm: ja.group.confirm,
     });
-    if (!name) {
+    if (isStaleSession(sessionId) || !name) {
       return;
     }
-    const unitId = await createSetUnit(name, ids);
+    const unitId = await createSetUnit(name, ids, sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     notify(ja.notice.grouped(name));
-    await refresh(ids, 'always');
+    await refresh(ids, 'always', sessionId);
+    if (isStaleSession(sessionId)) {
+      return;
+    }
     const view = useViewStore.getState();
     if (view.collapseUnits && view.view.kind !== 'unit') {
       view.setSelection(selectOne(unitEntry(unitId)));

@@ -476,22 +476,26 @@ mod tests {
         }
     }
 
-    /// 1 つ前の版（最後のマイグレーション 0020 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
+    /// 1 つ前の版（最後のマイグレーション 0021 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
     /// 最後のものに替える）。
     fn library_before_last_migration(root: &Path) {
         let library = kura_core::library::Library::create(root).unwrap();
         let before = kura_core::db::MIGRATIONS.len() - 1;
         assert_eq!(
             kura_core::db::MIGRATIONS[before].name,
-            "0020_project_sync_links",
+            "0021_perceptual_hashes",
             "取り消すマイグレーションを最後のものに替える"
         );
         library
             .db()
             .write(move |tx| {
-                // 0020 を取り消す：追加した表（索引は表削除で自動削除）を落とす
+                // 0021 を取り消す：追加した表を落とし、jobs_kind CHECK を 12 種に戻す
                 tx.execute_batch(&format!(
-                    "DROP TABLE project_sync_links;
+                    "DROP TABLE near_dup_dismissed;
+                     DROP TABLE blob_phashes;
+                     ALTER TABLE jobs DROP CONSTRAINT jobs_kind;
+                     ALTER TABLE jobs ADD CONSTRAINT jobs_kind
+                       CHECK (kind IN ('import','thumbnail','proxy','download','capture','export','analyze','edit','gc','batch','project','retire'));
                      PRAGMA user_version = {before};"
                 ))?;
                 Ok(())

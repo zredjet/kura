@@ -7,10 +7,17 @@ import { useViewStore } from '../../stores/viewStore';
 import { ACTION_ATTR, Sidebar } from './Sidebar';
 
 const mockOpenTriage = vi.fn(() => Promise.resolve());
+const mockOpenNearDup = vi.fn(() => Promise.resolve());
 
 vi.mock('../triage/triageStore', () => ({
   useTriageStore: {
     getState: () => ({ openTriage: mockOpenTriage }),
+  },
+}));
+
+vi.mock('../nearDup/nearDupStore', () => ({
+  useNearDupStore: {
+    getState: () => ({ openNearDup: mockOpenNearDup }),
   },
 }));
 
@@ -42,27 +49,40 @@ describe('Sidebar キーボード操作（M28-1）', () => {
     render(<Sidebar />);
     const tagsButton = screen.getByRole('button', { name: ja.sidebar.tags });
     const triageButton = screen.getByRole('button', { name: ja.triage.sidebarEntry });
+    const nearDupButton = screen.getByRole('button', { name: ja.nearDup.sidebarEntry });
     const randomButton = screen.getByRole('button', { name: ja.sidebar.random });
 
     expect(triageButton).toHaveAttribute(ACTION_ATTR, 'true');
+    expect(nearDupButton).toHaveAttribute(ACTION_ATTR, 'true');
 
     tagsButton.focus();
     fireEvent.keyDown(tagsButton, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(triageButton);
     expect(mockOpenTriage).not.toHaveBeenCalled();
 
-    // そのまま ↓ で次の行へ通過でき、トリアージは開かない
+    // そのまま ↓ で「類似画像を整理」→ 次の行へ通過でき、どちらも自動起動しない
     fireEvent.keyDown(triageButton, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(randomButton);
+    expect(document.activeElement).toBe(nearDupButton);
     expect(mockOpenTriage).not.toHaveBeenCalled();
+    expect(mockOpenNearDup).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(nearDupButton, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(randomButton);
+    expect(mockOpenNearDup).not.toHaveBeenCalled();
 
     // ↑ で戻っても開かない
     fireEvent.keyDown(randomButton, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nearDupButton);
+    expect(mockOpenNearDup).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(nearDupButton, { key: 'ArrowUp' });
     expect(document.activeElement).toBe(triageButton);
     expect(mockOpenTriage).not.toHaveBeenCalled();
 
     // クリック（Enter / Space 押下時と同じ）で起動する
     fireEvent.click(triageButton);
     expect(mockOpenTriage).toHaveBeenCalledWith('unsorted');
+    fireEvent.click(nearDupButton);
+    expect(mockOpenNearDup).toHaveBeenCalledTimes(1);
   });
 });

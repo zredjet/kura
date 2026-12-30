@@ -42,11 +42,11 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
-/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・画像エディタ・トリアージ・フォント比較が開いているか。 */
+/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・画像エディタ・トリアージ・フォント比較・類似整理が開いているか。 */
 function isBlocked(): boolean {
   return (
     document.querySelector(
-      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare], [data-popover]',
+      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare], [data-near-dup], [data-popover]',
     ) !== null
   );
 }

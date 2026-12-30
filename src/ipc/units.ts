@@ -40,8 +40,12 @@ export function listUnits(
 }
 
 /** アイテムを set ユニットにまとめる（渡した順が並び順）。 */
-export function createSetUnit(name: string, itemIds: number[]): Promise<number> {
-  return unwrap(commands.unitCreateSet(name, itemIds));
+export function createSetUnit(
+  name: string,
+  itemIds: number[],
+  sessionId: number | null = null,
+): Promise<number> {
+  return unwrap(commands.unitCreateSet(name, itemIds, sessionId));
 }
 
 /** フォルダを参照する folder ユニットを作る。 */

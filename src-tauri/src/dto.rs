@@ -494,6 +494,8 @@ pub enum JobKindDto {
     Project,
     /// 退役する読み手の記録をアンカーへ移す（M16 段 5）。
     Retire,
+    /// 知覚ハッシュ計算のバックフィル（M30）。
+    Phash,
 }
 
 impl From<JobKind> for JobKindDto {
@@ -511,6 +513,7 @@ impl From<JobKind> for JobKindDto {
             JobKind::Batch => Self::Batch,
             JobKind::Project => Self::Project,
             JobKind::Retire => Self::Retire,
+            JobKind::Phash => Self::Phash,
         }
     }
 }
@@ -530,6 +533,7 @@ impl From<JobKindDto> for JobKind {
             JobKindDto::Batch => Self::Batch,
             JobKindDto::Project => Self::Project,
             JobKindDto::Retire => Self::Retire,
+            JobKindDto::Phash => Self::Phash,
         }
     }
 }

@@ -31,6 +31,7 @@ import { requestCloseEditor } from '../editor/editorSave';
 import { useEditorStore } from '../editor/editorStore';
 import { usePlayerStore } from '../player/playerStore';
 import { useFontCompareStore } from '../fontCompare/fontCompareStore';
+import { useNearDupStore } from '../nearDup/nearDupStore';
 import { useTriageStore } from '../triage/triageStore';
 import popStyles from './LibrarySwitcher.module.css';
 import styles from './Sidebar.module.css';
@@ -248,6 +249,9 @@ export function LibrarySwitcher() {
         if (s.open) close(false);
       }),
       useFontCompareStore.subscribe((s) => {
+        if (s.open) close(false);
+      }),
+      useNearDupStore.subscribe((s) => {
         if (s.open) close(false);
       }),
       usePlayerStore.subscribe((s) => {

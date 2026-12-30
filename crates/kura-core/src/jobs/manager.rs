@@ -257,6 +257,34 @@ impl Inner {
         Ok(id)
     }
 
+    fn ensure_queued_if_idle(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
+        if !self.handlers.contains_key(&kind) {
+            return Ok(None);
+        }
+        let input = input_json.to_string();
+        let id = self.library.db().write(move |tx| {
+            if store::has_state(tx, kind, JobState::Queued)?
+                || store::has_state(tx, kind, JobState::Running)?
+                || (kind.keeps_pause() && store::has_state(tx, kind, JobState::Paused)?)
+            {
+                return Ok(None);
+            }
+            store::insert(tx, kind, &input, now_ms()).map(Some)
+        })?;
+        if let Some(id) = id {
+            (self.sink)(JobEvent {
+                id,
+                kind,
+                state: JobState::Queued,
+                progress: None,
+                message: None,
+                result_json: None,
+            });
+            self.wake.notify_all();
+        }
+        Ok(id)
+    }
+
     /// `kind` が譲る相手（登録されているものだけ）が、動いているか待ち行列にあるか。スケジューラは真の間 `kind` を取り出さず、
     /// 動いているジョブは `should_yield` で知る。待ち行列を読めなければ譲らない（止めない）。
     fn blocked(&self, kind: JobKind, sched: &Sched) -> bool {
@@ -402,6 +430,11 @@ impl JobManager {
             result_json: None,
         });
         self.inner.wake.notify_all();
+    }
+
+    /// `kind` のジョブが待ち行列にも実行中にもなければ積む（二重起動防止）。積んだら ID を返す。
+    pub fn ensure_queued_if_idle(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
+        self.inner.ensure_queued_if_idle(kind, input_json)
     }
 
     /// `kind` のジョブが待ち行列になければ積む。積んだら ID を返す。

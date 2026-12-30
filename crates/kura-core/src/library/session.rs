@@ -196,6 +196,11 @@ impl LibrarySession {
                 JobKind::Project,
                 Arc::new(crate::project::scan::ProjectHandler),
             ),
+            // 知覚ハッシュ計算のバックフィル（M30。エンジンがあれば予算を確保してデコードする）
+            (
+                JobKind::Phash,
+                Arc::new(crate::near_dup::PhashHandler::new(engine.clone())),
+            ),
             (
                 JobKind::Proxy,
                 Arc::new(ProxyHandler::new(ProxyTools::detect(), proxy.clone())),
@@ -385,6 +390,14 @@ impl LibrarySession {
             self.jobs.ensure_queued(JobKind::Analyze, "{}")?;
         }
         Ok(n)
+    }
+
+    /// 知覚ハッシュのバックフィルジョブを積む（すでに待機中・実行中なら false）。
+    pub fn start_phash_backfill(&self) -> Result<bool> {
+        Ok(self
+            .jobs
+            .ensure_queued_if_idle(JobKind::Phash, "{}")?
+            .is_some())
     }
 
     /// 再生可否の表を受け取る。前回と変わっていれば判定をやり直し、判定・作成を待つものがあればプロキシのジョブを積む。

@@ -32,6 +32,7 @@ import { useEditorStore } from '../editor/editorStore';
 import { expandEntries } from '../library/actions';
 import { joinClauses } from '../search/clauses';
 import { FontFacePool } from './fontFacePool';
+import { closeNearDupIfOpen } from '../nearDup/nearDupStore';
 import type { FontFeatures } from './fontMetadata';
 
 export type FontComparePhase = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
@@ -559,8 +560,9 @@ async function beginOpenSession(
   if (viewStore.view.kind === 'trash') {
     return;
   }
-  // Triage と相互排他にし、QuickLook も閉じる
+  // Triage・類似整理と相互排他にし、QuickLook も閉じる
   closeTriageCallback?.();
+  closeNearDupIfOpen();
   if (viewStore.quickLook) {
     viewStore.setQuickLook(false);
   }
