@@ -101,10 +101,15 @@ pub async fn folder_move(
 }
 
 /// フォルダと中のフォルダを消す（アイテムは残る）。消したフォルダの数を返す。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
-pub async fn folder_delete(state: State<'_, AppState>, id: i64) -> Result<u32, AppError> {
-    let session = state.session()?;
+pub async fn folder_delete(
+    state: State<'_, AppState>,
+    id: i64,
+    session_id: Option<u64>,
+) -> Result<u32, AppError> {
+    let session = session_for(&state, session_id)?;
     blocking(move || {
         let n = session
             .library()

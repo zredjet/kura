@@ -758,4 +758,58 @@ describe('シーク（ADR-230）', () => {
     await advance(TICK_MS);
     expect(h.last().index).toBe(1);
   });
+
+  it('ライブラリ切替: flushAndClose はセッション ID 付きで報告を待ち、resetForLibrary は無報告でキャッシュと遅延 fetchItems を破棄する（M28-2）', async () => {
+    const reportCalls: Array<{ report: SlotReport; sessionId: number | null }> = [];
+    let resolveDelayedFetch!: (rows: ItemSummaryDto[]) => void;
+    let fetchCount = 0;
+    const video = new FakeMedia();
+    const controller = new PlaybackController({
+      clock: {
+        now: () => Date.now(),
+        setTimeout: (fn, ms) => Number(globalThis.setTimeout(fn, ms)),
+        clearTimeout: (id) => globalThis.clearTimeout(id),
+      },
+      createMedia: () => new FakeMedia() as unknown as MediaPort,
+      fetchItems: vi.fn((ids: number[]) => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return Promise.resolve(ids.map((id) => item(id, 'image', { title: `libA-${id}` })));
+        }
+        return new Promise<ItemSummaryDto[]>((resolve) => {
+          resolveDelayedFetch = resolve;
+        });
+      }),
+      report: vi.fn(async (report, sessionId) => {
+        reportCalls.push({ report, sessionId });
+        return true;
+      }),
+      requestProxies: vi.fn(async () => undefined),
+      playUrl: (hash) => `kura://file/${hash}`,
+      preloadImage: vi.fn(),
+    });
+    controller.attachVideo(video as unknown as MediaPort);
+
+    // 1. セッション 42 で再生 → flushAndClose() は sessionId=42 を渡して報告する
+    controller.start(queueOf([1], [5000]), 0, 0, 42);
+    await advance(600);
+    expect(controller.item(1)?.title).toBe('libA-1');
+    await controller.flushAndClose();
+    expect(reportCalls).toHaveLength(1);
+    expect(reportCalls[0]?.sessionId).toBe(42);
+    expect(reportCalls[0]?.report.itemId).toBe(1);
+
+    // 2. resetForLibrary() は再生報告を送らずキャッシュを完全クリアし、旧 fetchItems の遅着も取り込まない
+    controller.resetForLibrary();
+    expect(controller.item(1)).toBeUndefined();
+    expect(reportCalls).toHaveLength(1);
+
+    controller.start(queueOf([1], [5000]), 0, 0, 43);
+    // fetchCount === 2 が未解決のまま別ライブラリへリセット
+    controller.resetForLibrary();
+    resolveDelayedFetch([item(1, 'image', { title: 'stale-libA-item' })]);
+    await advance(0);
+    expect(controller.item(1)).toBeUndefined();
+    expect(reportCalls).toHaveLength(1);
+  });
 });

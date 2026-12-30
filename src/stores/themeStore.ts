@@ -1,7 +1,9 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 
+import { ja } from '../i18n/ja';
 import { setAppearanceTheme, type ThemePreference } from '../ipc/appearance';
+import { notify } from './noticeStore';
 
 export type { ThemePreference };
 
@@ -72,9 +74,16 @@ function saveCanvasBg(bg: CanvasBg): void {
   }
 }
 
-function applyThemeToRoot(root: HTMLElement | null, resolved: ResolvedTheme): void {
+function applyThemeToRoot(
+  root: HTMLElement | null,
+  resolved: ResolvedTheme,
+  preference?: ThemePreference,
+): void {
   if (root) {
     root.dataset.theme = resolved;
+    if (preference !== undefined) {
+      root.dataset.themePref = preference;
+    }
   }
 }
 
@@ -88,17 +97,27 @@ function defaultRoot(): HTMLElement | null {
   return typeof document !== 'undefined' ? document.documentElement : null;
 }
 
-/** 初期化スクリプトが先に入れた `data-theme` があればそれに合わせて初期状態を揃える。 */
-function initialResolved(): ResolvedTheme {
-  const attr = defaultRoot()?.dataset.theme;
-  if (attr === 'light' || attr === 'dark') return attr;
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 初期化スクリプトが先に入れた `data-theme-pref` / `data-theme` から初期設定を読み取る。 */
+export function readInitialThemePreference(
+  root: HTMLElement | null = defaultRoot(),
+): ThemePreference {
+  const pref = root?.dataset.themePref;
+  if (isThemePreference(pref)) return pref;
+  const resolved = root?.dataset.theme;
+  if (resolved === 'light') return 'light';
   return 'dark';
 }
 
-function initialPreference(): ThemePreference {
-  const attr = defaultRoot()?.dataset.theme;
-  if (attr === 'light') return 'light';
-  return 'dark';
+/** 初期化スクリプトが先に入れた `data-theme` があればそれに合わせて初期解決値を揃える。 */
+function initialResolved(): ResolvedTheme {
+  const root = defaultRoot();
+  const attr = root?.dataset.theme;
+  if (attr === 'light' || attr === 'dark') return attr;
+  return resolveTheme(readInitialThemePreference(root), readSystemDark());
 }
 
 export interface ThemeState {
@@ -109,7 +128,7 @@ export interface ThemeState {
   themeRevision: number;
   /** Rust (`appearance_get`) から取得した設定を反映する。 */
   hydrateFromAppearance: (preference: ThemePreference, root?: HTMLElement | null) => void;
-  /** テーマを変更し、即時 DOM 反映と Rust 永続化・ネイティブ窓同期を行う。 */
+  /** テーマを変更し、即時 DOM 反映と Rust 永続化・ネイティブ窓同期を行う（保存失敗時は直前の確定状態へロールバックして通知）。 */
   setTheme: (
     preference: ThemePreference,
     options?: {
@@ -123,18 +142,40 @@ export interface ThemeState {
   syncSystemTheme: (systemDark: boolean, root?: HTMLElement | null) => void;
 }
 
-/** テーマ保存 IPC の古い応答による巻き戻しを防ぐ連番。 */
+/** テーマ変更操作の連番（遅延 `appearance_get` 上書き防止および古い保存応答の巻き戻し防止）。 */
 let setThemeSeq = 0;
+/** 進行中の `appearance_set_theme` 保存件数。 */
+let inFlightSaves = 0;
+/** 最後に確定（起動時ハイドレートまたは保存成功）したテーマ設定（保存失敗時のロールバック先）。 */
+let committedPreference: ThemePreference = readInitialThemePreference();
+
+/** 現在のテーマ変更世代番号を返す（`syncAppearance` の競合検出用）。 */
+export function themeMutationEpoch(): number {
+  return setThemeSeq;
+}
+
+/** テーマ設定の保存 IPC が進行中かどうかを返す（`syncAppearance` の競合検出用）。 */
+export function isThemeSaveInFlight(): boolean {
+  return inFlightSaves > 0;
+}
+
+/** テスト用に内部世代・確定済みテーマをリセットする。 */
+export function resetThemeTrackingForTest(pref: ThemePreference = 'dark'): void {
+  setThemeSeq = 0;
+  inFlightSaves = 0;
+  committedPreference = pref;
+}
 
 export const useThemeStore = create<ThemeState>((set, get) => ({
-  preference: initialPreference(),
+  preference: readInitialThemePreference(),
   resolved: initialResolved(),
   canvasBg: loadCanvasBg(),
   themeRevision: 0,
   hydrateFromAppearance: (preference, root = defaultRoot()) => {
     const validPref: ThemePreference = isThemePreference(preference) ? preference : 'dark';
     const nextResolved = resolveTheme(validPref, readSystemDark());
-    applyThemeToRoot(root, nextResolved);
+    committedPreference = validPref;
+    applyThemeToRoot(root, nextResolved, validPref);
     applyCanvasBgToRoot(root, get().canvasBg);
     set((s) => ({
       preference: validPref,
@@ -145,9 +186,14 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   setTheme: async (preference, options) => {
     const validPref: ThemePreference = isThemePreference(preference) ? preference : 'dark';
     const root = options?.root !== undefined ? options.root : defaultRoot();
+    const prevState = get();
+    const rollbackPref = inFlightSaves === 0 ? prevState.preference : committedPreference;
+    if (inFlightSaves === 0) {
+      committedPreference = prevState.preference;
+    }
     const nextResolved = resolveTheme(validPref, readSystemDark());
     const seq = ++setThemeSeq;
-    applyThemeToRoot(root, nextResolved);
+    applyThemeToRoot(root, nextResolved, validPref);
     set((s) => ({
       preference: validPref,
       resolved: nextResolved,
@@ -155,14 +201,29 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     }));
     const persist = options?.persist ?? (isTauri() ? setAppearanceTheme : undefined);
     if (!persist) {
+      committedPreference = validPref;
       return;
     }
+    inFlightSaves += 1;
     try {
       await persist(validPref);
+      if (seq === setThemeSeq) {
+        committedPreference = validPref;
+      }
     } catch (error) {
       if (seq === setThemeSeq) {
+        const rollbackResolved = resolveTheme(rollbackPref, readSystemDark());
+        applyThemeToRoot(root, rollbackResolved, rollbackPref);
+        set((s) => ({
+          preference: rollbackPref,
+          resolved: rollbackResolved,
+          themeRevision: s.resolved !== rollbackResolved ? s.themeRevision + 1 : s.themeRevision,
+        }));
         console.warn('テーマ設定を保存できませんでした', error);
+        notify(ja.common.failed(messageOf(error)));
       }
+    } finally {
+      inFlightSaves = Math.max(0, inFlightSaves - 1);
     }
   },
   setCanvasBg: (bg, root = defaultRoot()) => {
@@ -178,7 +239,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     const state = get();
     if (state.preference !== 'system') return;
     const nextResolved = resolveTheme('system', systemDark);
-    applyThemeToRoot(root, nextResolved);
+    applyThemeToRoot(root, nextResolved, 'system');
     if (state.resolved !== nextResolved) {
       set((s) => ({
         resolved: nextResolved,
@@ -194,7 +255,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
  */
 export function watchSystemTheme(root: HTMLElement | null = defaultRoot()): () => void {
   const st = useThemeStore.getState();
-  applyThemeToRoot(root, st.resolved);
+  applyThemeToRoot(root, st.resolved, st.preference);
   applyCanvasBgToRoot(root, st.canvasBg);
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return () => undefined;

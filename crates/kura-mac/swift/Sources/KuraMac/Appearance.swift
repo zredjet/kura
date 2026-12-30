@@ -5,3 +5,10 @@ import AppKit
 public func kuraReduceTransparency() -> Bool {
     NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
 }
+
+/// 現在の macOS 外観がダークモードなら true（main ウィンドウ構築前の初期背景色決定用・非ブロッキング）。
+@_cdecl("kura_system_is_dark")
+public func kuraSystemIsDark() -> Bool {
+    let appearance = NSApplication.shared.effectiveAppearance
+    return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+}

@@ -14,7 +14,7 @@ use kura_core::unit::LIST_FLAG;
 use tauri::{AppHandle, Manager, State};
 
 use super::blocking;
-use super::items::to_view;
+use super::items::{session_for, to_view};
 use crate::dto::{
     ExternalPlayerDto, PlayQueueDto, PlayReportDto, PlayRequestDto, PlaySourceDto, PlayerPrefsDto,
     SupportEntryDto, seed_from_string,
@@ -121,21 +121,27 @@ pub async fn play_queue(
 }
 
 /// スロットを離れたときの報告。再生済みなら記録して true。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
 pub async fn playback_report(
     state: State<'_, AppState>,
     report: PlayReportDto,
+    session_id: Option<u64>,
 ) -> Result<bool, AppError> {
-    let session = state.session()?;
-    blocking(move || {
-        let report = report.into();
-        Ok(session
-            .library()
-            .db()
-            .write(move |tx| record(tx, &report, now_ms()))?)
-    })
-    .await
+    let session = session_for(&state, session_id)?;
+    blocking(move || record_playback_for_session(&session, report)).await
+}
+
+fn record_playback_for_session(
+    session: &kura_core::library::LibrarySession,
+    report: PlayReportDto,
+) -> Result<bool, AppError> {
+    let report = report.into();
+    Ok(session
+        .library()
+        .db()
+        .write(move |tx| record(tx, &report, now_ms()))?)
 }
 
 /// 再生キューの今と次のアイテムのプロキシを先に作る。`force` なら、元のまま再生できなかったものを作り直す。
@@ -188,4 +194,42 @@ pub async fn player_prefs_set(
             .map(Into::into)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use kura_core::library::Services;
+    use kura_core::media::NoBackend;
+
+    use super::*;
+    use crate::state::LibraryTarget;
+
+    #[test]
+    fn playback_report_rejects_mismatched_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+
+        let err = session_for(&state, Some(id_a)).err().unwrap();
+        assert_eq!(err.code, AppErrorCode::Conflict);
+        assert!(session_for(&state, Some(id_b)).is_ok());
+        assert!(session_for(&state, None).is_ok());
+    }
 }

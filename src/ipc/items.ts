@@ -232,7 +232,7 @@ export function restoreItems(ids: number[], sessionId: number | null = null): Pr
   return unwrap(commands.itemsRestore(ids, sessionId));
 }
 
-/** ゴミ箱を空にする（実ファイルも消える）。 */
-export function emptyTrash(): Promise<TrashEmptiedDto> {
-  return unwrap(commands.trashEmpty());
+/** ゴミ箱を空にする（実ファイルも消える）。`sessionId` 指定時は別ライブラリへの誤実行を Rust 側で拒否する。 */
+export function emptyTrash(sessionId: number | null = null): Promise<TrashEmptiedDto> {
+  return unwrap(commands.trashEmpty(sessionId));
 }

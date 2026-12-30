@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { syncAppearance } from '../app/appearance';
+import { ja } from '../i18n/ja';
+import { useNoticeStore } from './noticeStore';
 import {
   CANVAS_BG_OPTIONS,
   CANVAS_BG_STORAGE_KEY,
@@ -8,6 +11,8 @@ import {
   isCanvasBg,
   isThemePreference,
   loadCanvasBg,
+  readInitialThemePreference,
+  resetThemeTrackingForTest,
   resolveTheme,
   useThemeStore,
   watchSystemTheme,
@@ -58,7 +63,10 @@ function mockMatchMedia(initialDark: boolean) {
 beforeEach(() => {
   localStorage.clear();
   delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.themePref;
   delete document.documentElement.dataset.canvasBg;
+  useNoticeStore.setState({ message: null, action: null });
+  resetThemeTrackingForTest('dark');
   useThemeStore.setState({
     preference: 'dark',
     resolved: 'dark',
@@ -84,20 +92,34 @@ describe('themeStore ヘルパー', () => {
     }
     expect(CANVAS_BG_OPTIONS).toHaveLength(7);
     expect(isCanvasBg('neon-pink')).toBe(false);
+    expect(isCanvasBg('constructor')).toBe(false);
+    expect(isCanvasBg('__proto__')).toBe(false);
     expect(isCanvasBg(null)).toBe(false);
+  });
+
+  it('readInitialThemePreference は data-theme-pref="system" を優先し、ライト OS でも明示 light と誤認しない', () => {
+    const root = document.createElement('html');
+    root.dataset.themePref = 'system';
+    root.dataset.theme = 'light';
+    expect(readInitialThemePreference(root)).toBe('system');
+
+    delete root.dataset.themePref;
+    expect(readInitialThemePreference(root)).toBe('light');
   });
 
   it('loadCanvasBg は localStorage の有効値を読み込み、不正値・未設定なら既定値へ戻す', () => {
     expect(loadCanvasBg()).toBe(DEFAULT_CANVAS_BG);
     localStorage.setItem(CANVAS_BG_STORAGE_KEY, 'light-gray');
     expect(loadCanvasBg()).toBe('light-gray');
+    localStorage.setItem(CANVAS_BG_STORAGE_KEY, 'constructor');
+    expect(loadCanvasBg()).toBe(DEFAULT_CANVAS_BG);
     localStorage.setItem(CANVAS_BG_STORAGE_KEY, 'invalid-key');
     expect(loadCanvasBg()).toBe(DEFAULT_CANVAS_BG);
   });
 });
 
-describe('useThemeStore.setTheme とシステムテーマ監視', () => {
-  it('dark / light / system を切り替えると data-theme・themeRevision・永続化が整合する', async () => {
+describe('useThemeStore.setTheme とシステムテーマ監視・競合防御', () => {
+  it('dark / light / system を切り替えると data-theme・data-theme-pref・themeRevision・永続化が整合する', async () => {
     const mm = mockMatchMedia(false);
     try {
       const root = document.createElement('html');
@@ -110,6 +132,7 @@ describe('useThemeStore.setTheme とシステムテーマ監視', () => {
         themeRevision: 1,
       });
       expect(root.dataset.theme).toBe('light');
+      expect(root.dataset.themePref).toBe('light');
       expect(persist).toHaveBeenCalledWith('light');
 
       // 同じ解決値（system + OS ライト = light）なら themeRevision は二重に増えない
@@ -119,6 +142,7 @@ describe('useThemeStore.setTheme とシステムテーマ監視', () => {
         resolved: 'light',
         themeRevision: 1,
       });
+      expect(root.dataset.themePref).toBe('system');
       expect(persist).toHaveBeenLastCalledWith('system');
 
       // dark へ戻すと resolved が変わるので themeRevision が単調増加する
@@ -134,18 +158,71 @@ describe('useThemeStore.setTheme とシステムテーマ監視', () => {
     }
   });
 
-  it('永続化に失敗しても例外を投げず表示は維持する', async () => {
+  it('永続化に失敗したら直前の確定状態へロールバックし themeRevision 更新と notify 通知を行う', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const root = document.createElement('html');
+    root.dataset.theme = 'dark';
+    root.dataset.themePref = 'dark';
+
     await expect(
       useThemeStore.getState().setTheme('light', {
         root,
         persist: () => Promise.reject(new Error('disk error')),
       }),
     ).resolves.toBeUndefined();
-    expect(root.dataset.theme).toBe('light');
+
+    expect(useThemeStore.getState()).toMatchObject({
+      preference: 'dark',
+      resolved: 'dark',
+      themeRevision: 2, // dark→light (+1) → rollback dark (+1)
+    });
+    expect(root.dataset.theme).toBe('dark');
+    expect(root.dataset.themePref).toBe('dark');
+    expect(useNoticeStore.getState().message).toBe(ja.common.failed('disk error'));
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+
+  it('遅延した syncAppearance() 応答は、取得中に行われた新しい setTheme() や保存中状態を上書きしない', async () => {
+    const root = document.createElement('html');
+    let resolveFetch!: (v: {
+      reduceTransparency: boolean;
+      theme: 'dark' | 'light' | 'system';
+    }) => void;
+    const delayedSync = syncAppearance(
+      root,
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    // appearance_get 待ちの間にユーザーがライトへ切り替える
+    let resolveSave!: () => void;
+    const savePromise = useThemeStore.getState().setTheme('light', {
+      root,
+      persist: () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        }),
+    });
+    expect(root.dataset.theme).toBe('light');
+
+    // 古い appearance_get（dark）が後から到着してもテーマは巻き戻らず、reduceTransparency のみ適用される
+    resolveFetch({ reduceTransparency: true, theme: 'dark' });
+    await delayedSync;
+    expect(root.dataset.reduceTransparency).toBe('true');
+    expect(useThemeStore.getState().preference).toBe('light');
+    expect(root.dataset.theme).toBe('light');
+
+    // 保存進行中に別発の syncAppearance が返っても上書きしない
+    await syncAppearance(root, () => Promise.resolve({ reduceTransparency: false, theme: 'dark' }));
+    expect(root.hasAttribute('data-reduce-transparency')).toBe(false);
+    expect(useThemeStore.getState().preference).toBe('light');
+    expect(root.dataset.theme).toBe('light');
+
+    resolveSave();
+    await savePromise;
   });
 
   it('watchSystemTheme は preference=system のときだけ matchMedia 変化に追従して themeRevision を進める', async () => {

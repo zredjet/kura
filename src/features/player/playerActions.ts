@@ -16,7 +16,8 @@ import { savePlayState, updatePlaylist } from '../../ipc/playlists';
 import { type FrameWatch, watchFrames } from '../../lib/frameProbe';
 import { DEFAULT_FRAME_MS } from '../../lib/frameRate';
 import type { SeekTarget } from '../../lib/seekKeys';
-import { onLibraryReset } from '../../stores/libraryReset';
+import { onBeforeLibrarySwitch, onLibraryReset } from '../../stores/libraryReset';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
@@ -33,6 +34,7 @@ const KEEP_IMAGES = 4;
 const STATE_SAVE_MS = 5000;
 
 let instance: PlaybackController | null = null;
+let activeSessionId: number | null = null;
 const decoded: HTMLImageElement[] = [];
 
 /** 再生のコントローラ（アプリに 1 つ）。 */
@@ -44,7 +46,7 @@ export function playerController(): PlaybackController {
     clock: realClock,
     createMedia: (kind) => document.createElement(kind),
     fetchItems: getItems,
-    report: reportPlayback,
+    report: (report, sessionId) => reportPlayback(report, sessionId),
     requestProxies,
     // 作り直したプロキシは別の URL にして、前の失敗を読み直さないようにする
     playUrl: (hash, attempt) => (attempt > 0 ? `${playUrl(hash)}?a=${attempt}` : playUrl(hash)),
@@ -129,19 +131,30 @@ export async function startPlayback(
   title: string,
   request: Partial<PlayRequestDto> = {},
 ): Promise<void> {
+  if (useLibraryStore.getState().switching) {
+    return;
+  }
+  const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
   try {
     const queue = await playQueue(source, request);
+    if (
+      useLibraryStore.getState().switching ||
+      (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId)
+    ) {
+      return;
+    }
     if (queue.itemIds.length === 0) {
       notify(ja.player.nothingToPlay);
       return;
     }
     const controller = playerController();
     const shuffle = request.shuffle ?? source.kind === 'view';
+    activeSessionId = sessionId;
     usePlayerStore.getState().open(queue, queue.playlist?.name ?? title, source, shuffle);
     controller.resetImageOverride();
     controller.setRepeat((queue.playlist?.repeatMode as RepeatMode | undefined) ?? 'off');
     applyPrefs(controller, usePlayerStore.getState().prefs);
-    controller.start(queue, queue.startIndex, queue.startPositionMs);
+    controller.start(queue, queue.startIndex, queue.startPositionMs, sessionId);
     lastSaved = { index: -1, at: 0 };
   } catch (error) {
     fail(error);
@@ -254,7 +267,11 @@ let lastSaved = { index: -1, at: 0 };
  * プレイリストを再生しているあいだ、スロットが変わったときと 5 秒ごとに位置を保存する。終わりまで再生したら消す。
  * `force` なら間隔に関係なく保存する（閉じるとき）。保存したときはその完了を返す。
  */
-function keepPlayState(snapshot: PlayerSnapshot, force = false): Promise<unknown> | undefined {
+function keepPlayState(
+  snapshot: PlayerSnapshot,
+  force = false,
+  sessionId: number | null = activeSessionId,
+): Promise<unknown> | undefined {
   const queue = usePlayerStore.getState().queue;
   const playlistId = queue?.playlist?.id;
   if (!queue || playlistId === undefined || snapshot.itemId === null) {
@@ -265,7 +282,7 @@ function keepPlayState(snapshot: PlayerSnapshot, force = false): Promise<unknown
       return undefined;
     }
     lastSaved = { index: -2, at: Date.now() };
-    return savePlayState(playlistId, null).catch(() => undefined);
+    return savePlayState(playlistId, null, sessionId).catch(() => undefined);
   }
   const now = Date.now();
   const changed = snapshot.index !== lastSaved.index;
@@ -273,29 +290,60 @@ function keepPlayState(snapshot: PlayerSnapshot, force = false): Promise<unknown
     return undefined;
   }
   lastSaved = { index: snapshot.index, at: now };
-  return savePlayState(playlistId, {
-    seed: queue.seed,
-    slotIndex: snapshot.index,
-    itemId: snapshot.itemId,
-    positionMs: Math.round(snapshot.positionMs),
-  }).catch(() => undefined);
+  return savePlayState(
+    playlistId,
+    {
+      seed: queue.seed,
+      slotIndex: snapshot.index,
+      itemId: snapshot.itemId,
+      positionMs: Math.round(snapshot.positionMs),
+    },
+    sessionId,
+  ).catch(() => undefined);
 }
 
 /** 再生を終える（プレイリストなら今の位置を保存しておく）。 */
 export function closePlayer(): void {
-  const saved = instance ? keepPlayState(instance.snapshot(), true) : undefined;
+  const sessionId = activeSessionId;
+  const saved = instance ? keepPlayState(instance.snapshot(), true, sessionId) : undefined;
   instance?.close();
+  activeSessionId = null;
   usePlayerStore.getState().close();
   // 保存が済んでから、サイドバーの件数・プレイリストの「続きから」を読み直す
   void Promise.resolve(saved).then(() => {
+    if (sessionId !== null && useLibraryStore.getState().info?.sessionId !== sessionId) {
+      return;
+    }
     bumpRevision();
     void useSidebarStore.getState().load();
   });
 }
 
-// ライブラリ切替時は旧 DB の再生位置を新ライブラリへ書き込まず、シアター・ミニプレーヤーを即座に閉じる
+// ライブラリ切替前（Rust が旧ライブラリのままの間）に旧ライブラリの再生位置・履歴をフラッシュして安全停止する
+onBeforeLibrarySwitch(async () => {
+  const sessionId = activeSessionId ?? useLibraryStore.getState().info?.sessionId ?? null;
+  const tasks: Promise<unknown>[] = [];
+  if (instance) {
+    const saved = keepPlayState(instance.snapshot(), true, sessionId);
+    if (saved) {
+      tasks.push(saved);
+    }
+    tasks.push(instance.flushAndClose());
+  }
+  await Promise.all(tasks);
+  instance?.resetForLibrary();
+  decoded.length = 0;
+  activeSessionId = null;
+  lastSaved = { index: -1, at: 0 };
+  usePlayerStore.getState().close();
+});
+
+// ライブラリ切替後・切替失敗フォールバック時は再生記録を送らず、セッション固有キャッシュを完全破棄して閉じる
 onLibraryReset(() => {
-  instance?.close();
+  instance?.resetForLibrary();
+  decoded.length = 0;
+  activeSessionId = null;
+  lastSaved = { index: -1, at: 0 };
   usePlayerStore.getState().close();
 });
 

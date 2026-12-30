@@ -265,8 +265,11 @@ export const commands = {
 	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 	 */
 	itemsRestore: (ids: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("items_restore", { ids, sessionId })),
-	/**  ゴミ箱を空にする（実ファイルも消す。確認はフロントで行う）。 */
-	trashEmpty: () => typedError<TrashEmptiedDto, AppError>(__TAURI_INVOKE("trash_empty")),
+	/**
+	 *  ゴミ箱を空にする（実ファイルも消す。確認はフロントで行う）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	trashEmpty: (sessionId: number | null) => typedError<TrashEmptiedDto, AppError>(__TAURI_INVOKE("trash_empty", { sessionId })),
 	/**  ジョブを新しい順に一覧する。 */
 	jobsList: (filter: {
 	kinds?: JobKindDto[],
@@ -356,8 +359,11 @@ export const commands = {
 	folderUpdate: (id: number, patch: FolderPatchDto) => typedError<null, AppError>(__TAURI_INVOKE("folder_update", { id, patch })),
 	/**  フォルダを `parent_id` の下の `before_id` の前（なければ最後）へ移す。 */
 	folderMove: (id: number, parentId: number | null, beforeId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("folder_move", { id, parentId, beforeId })),
-	/**  フォルダと中のフォルダを消す（アイテムは残る）。消したフォルダの数を返す。 */
-	folderDelete: (id: number) => typedError<number, AppError>(__TAURI_INVOKE("folder_delete", { id })),
+	/**
+	 *  フォルダと中のフォルダを消す（アイテムは残る）。消したフォルダの数を返す。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	folderDelete: (id: number, sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("folder_delete", { id, sessionId })),
 	/**
 	 *  アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。
 	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
@@ -426,8 +432,11 @@ export const commands = {
 	 *  - 一覧：⌘K の ⇧↵（結果をランダム再生）。既定でシャッフル。
 	 */
 	playQueue: (source: PlaySourceDto, request: PlayRequestDto, utcOffsetMinutes: number) => typedError<PlayQueueDto, AppError>(__TAURI_INVOKE("play_queue", { source, request, utcOffsetMinutes })),
-	/**  スロットを離れたときの報告。再生済みなら記録して true。 */
-	playbackReport: (report: PlayReportDto) => typedError<boolean, AppError>(__TAURI_INVOKE("playback_report", { report })),
+	/**
+	 *  スロットを離れたときの報告。再生済みなら記録して true。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	playbackReport: (report: PlayReportDto, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("playback_report", { report, sessionId })),
 	/**  再生キューの今と次のアイテムのプロキシを先に作る。`force` なら、元のまま再生できなかったものを作り直す。 */
 	proxyRequest: (ids: number[], force: boolean) => typedError<null, AppError>(__TAURI_INVOKE("proxy_request", { ids, force })),
 	/**  選んだアイテムを先に解析する（まだ解析していないものがあれば解析のジョブを積む）。解析を待つものがあれば true。 */
@@ -468,13 +477,16 @@ export const commands = {
 	playlistRestoreEntries: (id: number, entries: EntryDto[]) => typedError<null, AppError>(__TAURI_INVOKE("playlist_restore_entries", { id, entries })),
 	/**  スマートの並びを作り直す（新しいシード。「作り直す」）。 */
 	playlistRegenerate: (id: number, utcOffsetMinutes: number) => typedError<null, AppError>(__TAURI_INVOKE("playlist_regenerate", { id, utcOffsetMinutes })),
-	/**  再開の位置を保存する（§6.5）。`state` が null なら消す（最後まで再生した）。 */
+	/**
+	 *  再開の位置を保存する（§6.5）。`state` が null なら消す（最後まで再生した）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
 	playlistSaveState: (id: number, playState: {
 	seed: string,
 	slotIndex: number,
 	itemId: number | null,
 	positionMs: number,
-} | null) => typedError<null, AppError>(__TAURI_INVOKE("playlist_save_state", { id, playState })),
+} | null, sessionId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("playlist_save_state", { id, playState, sessionId })),
 	/**  ライセンスの一覧（並びの順。既定の行が先。付けた件数つき）。 */
 	licensesList: () => typedError<LicenseDto[], AppError>(__TAURI_INVOKE("licenses_list")),
 	/**  利用者のライセンスを足す（並びの最後）。ID を返す。同じ名前（大文字小文字を問わない）があれば Conflict。 */

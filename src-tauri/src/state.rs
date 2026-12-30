@@ -157,27 +157,40 @@ impl AppState {
         self.build_recent_dtos(entries)
     }
 
-    /// 指定ライブラリのピン留め状態を変えて保存し、更新後の一覧を返す。
+    /// 指定ライブラリのピン留め状態を変えて保存し、更新後の一覧を返す（変化がなければ `config::save` を呼ばない）。
     pub fn set_recent_library_pinned(
         &self,
         path: &Path,
         pinned: bool,
     ) -> Result<Vec<RecentLibraryDto>, AppError> {
-        let entries = self.update_config(|c| {
-            c.set_recent_library_pinned(path, pinned);
-            c.recent_libraries.clone()
+        let normalized = config::normalize_recent_path(path);
+        let entries = self.update_config_if_changed(|c| {
+            let changed = c.set_recent_library_pinned_normalized(&normalized, path, pinned);
+            (changed, c.recent_libraries.clone())
         })?;
         Ok(self.build_recent_dtos(entries))
     }
 
     /// 指定ライブラリを最近開いた一覧から外して保存し、更新後の一覧を返す。
+    /// 不在パスを削除する場合はアクティブ判定にかかわらず `last_library` もクリアし、変化がなければ保存を飛ばす。
     pub fn remove_recent_library(&self, path: &Path) -> Result<Vec<RecentLibraryDto>, AppError> {
-        let is_active = self
-            .current()
-            .is_some_and(|s| config::same_library_path(s.library().layout().root(), path));
-        let entries = self.update_config(|c| {
-            c.remove_recent_library(path, !is_active);
-            c.recent_libraries.clone()
+        let normalized = config::normalize_recent_path(path);
+        let exists = is_library(path) || is_library(&normalized);
+        let is_active = self.current().is_some_and(|s| {
+            let active_norm = config::normalize_recent_path(s.library().layout().root());
+            config::same_library_path_lexical(&active_norm, &normalized)
+                || config::same_library_path_lexical(s.library().layout().root(), path)
+        });
+        let clear_last = !is_active || !exists;
+        let last_matches = clear_last
+            && self
+                .last_library()
+                .as_deref()
+                .is_some_and(|last| config::same_library_path(last, &normalized));
+        let entries = self.update_config_if_changed(|c| {
+            let changed =
+                c.remove_recent_library_normalized(&normalized, path, clear_last, last_matches);
+            (changed, c.recent_libraries.clone())
         })?;
         Ok(self.build_recent_dtos(entries))
     }
@@ -186,13 +199,19 @@ impl AppState {
         let active_root = self
             .current()
             .map(|s| s.library().layout().root().to_path_buf());
+        let active_norm = active_root.as_deref().map(config::normalize_recent_path);
         entries
             .into_iter()
             .map(|entry| {
                 let exists = is_library(&entry.path);
-                let active = active_root
-                    .as_deref()
-                    .is_some_and(|root| config::same_library_path(root, &entry.path));
+                let active = match (active_root.as_deref(), active_norm.as_deref()) {
+                    (Some(raw_root), Some(norm_root)) => {
+                        config::same_library_path_lexical(raw_root, &entry.path)
+                            || config::same_library_path_lexical(norm_root, &entry.path)
+                            || config::same_library_path(norm_root, &entry.path)
+                    }
+                    _ => false,
+                };
                 RecentLibraryDto {
                     path: entry.path.to_string_lossy().into_owned(),
                     name: entry.name,
@@ -287,17 +306,13 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// 再生の設定を変えて保存する。
+    /// 再生の設定を変えて保存する（保存成功時のみメモリへ確定）。
     pub fn set_player_prefs(&self, prefs: PlayerPrefs) -> Result<PlayerPrefs, AppError> {
         let prefs = prefs.clamped();
-        let mut config = self
-            .config
-            .lock()
-            .map_err(|_| AppError::internal("設定を読めません"))?;
-        config.player = prefs.clone();
-        config::save(&self.config_path, &config)
-            .map_err(|err| AppError::internal(format!("設定を保存できませんでした: {err}")))?;
-        Ok(prefs)
+        self.update_config(|c| {
+            c.player = prefs.clone();
+            prefs.clone()
+        })
     }
 
     /// ダウンロードの設定。
@@ -344,15 +359,27 @@ impl AppState {
         Ok(())
     }
 
-    /// 設定を変えて保存する。
+    /// 設定を変えて保存する（ディスク保存に成功したときのみメモリ上の `AppConfig` へ確定する）。
     fn update_config<T>(&self, change: impl FnOnce(&mut AppConfig) -> T) -> Result<T, AppError> {
+        self.update_config_if_changed(|c| (true, change(c)))
+    }
+
+    /// 変更があったときだけディスクへ保存し、成功時のみメモリへ確定する（no-op 時は保存を飛ばす）。
+    fn update_config_if_changed<T>(
+        &self,
+        change: impl FnOnce(&mut AppConfig) -> (bool, T),
+    ) -> Result<T, AppError> {
         let mut config = self
             .config
             .lock()
             .map_err(|_| AppError::internal("設定を読めません"))?;
-        let out = change(&mut config);
-        config::save(&self.config_path, &config)
-            .map_err(|err| AppError::internal(format!("設定を保存できませんでした: {err}")))?;
+        let mut next = config.clone();
+        let (changed, out) = change(&mut next);
+        if changed {
+            config::save(&self.config_path, &next)
+                .map_err(|err| AppError::internal(format!("設定を保存できませんでした: {err}")))?;
+            *config = next;
+        }
         Ok(out)
     }
 
@@ -379,13 +406,18 @@ impl AppState {
     }
 
     fn remember(&self, root: &Path) {
+        let normalized = config::normalize_recent_path(root);
+        let now = config::unix_now_ms();
         let Ok(mut config) = self.config.lock() else {
             return;
         };
-        config.last_library = Some(root.to_path_buf());
-        config.upsert_recent_library(root, config::unix_now_ms());
-        if let Err(err) = config::save(&self.config_path, &config) {
+        let mut next = config.clone();
+        next.last_library = Some(root.to_path_buf());
+        next.upsert_recent_library_normalized(&normalized, root, now);
+        if let Err(err) = config::save(&self.config_path, &next) {
             tracing::warn!(%err, "アプリの設定を保存できませんでした");
+        } else {
+            *config = next;
         }
     }
 }
@@ -675,6 +707,49 @@ mod tests {
         // Beta がアクティブなまま last_library も残っている
         assert!(state.last_library().is_some());
 
+        // 不在パス削除時は is_active でも last_library が必ずクリアされる
+        std::fs::remove_dir_all(&b).unwrap();
+        let after_missing_active = state.remove_recent_library(&b).unwrap();
+        assert!(after_missing_active.is_empty());
+        assert!(state.last_library().is_none());
+
         state.close();
+    }
+
+    #[test]
+    fn config_save_failure_preserves_in_memory_state_and_noop_skips_save() {
+        // 1. config_path がディレクトリで save が必ず失敗するとき、メモリ上の theme 等は書き換わらない
+        let dir = tempfile::tempdir().unwrap();
+        let bad_cfg_path = dir.path().join("unwritable-dir");
+        std::fs::create_dir(&bad_cfg_path).unwrap();
+        let broken_state = AppState::with_engine(bad_cfg_path, Arc::new(Counting::default()));
+        assert_eq!(broken_state.theme(), ThemePreference::Dark);
+        assert!(broken_state.set_theme(ThemePreference::Light).is_err());
+        assert_eq!(
+            broken_state.theme(),
+            ThemePreference::Dark,
+            "ディスク保存に失敗したらメモリ状態も巻き戻ったまま"
+        );
+
+        // 2. 変更なしの pin / remove（no-op）では app.json を書き出さない
+        let cfg_path = dir.path().join("noop-app.json");
+        let state = AppState::with_engine(cfg_path.clone(), Arc::new(Counting::default()));
+        assert!(!cfg_path.exists());
+        assert!(
+            state
+                .set_recent_library_pinned(Path::new("/nope.kuralib"), true)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .remove_recent_library(Path::new("/nope.kuralib"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !cfg_path.exists(),
+            "no-op な pin / remove では config::save を呼ばない"
+        );
     }
 }

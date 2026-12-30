@@ -80,6 +80,7 @@ mod ffi {
 
     unsafe extern "C" {
         pub fn kura_reduce_transparency() -> bool;
+        pub fn kura_system_is_dark() -> bool;
         pub fn kura_video_thumbnails(
             path: *const c_char,
             at_sec: f64,
@@ -109,6 +110,19 @@ pub fn reduce_transparency() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         false
+    }
+}
+
+/// OS の外観がダークモードか（取得できる macOS のみ `Some(bool)`、それ以外は `None`）。
+pub fn system_is_dark() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: 引数を取らず bool を返すだけの Swift 関数（Appearance.swift）。
+        Some(unsafe { ffi::kura_system_is_dark() })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 

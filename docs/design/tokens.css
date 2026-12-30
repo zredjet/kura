@@ -376,6 +376,8 @@
   --accent-soft: rgba(255, 122, 69, 0.16);
   --accent-tint: rgba(255, 122, 69, 0.10);
   --on-accent: #1C0E07;
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent);
+  --loop-region: color-mix(in srgb, var(--accent) 22%, transparent);
   --warning: #F2C14E;
   --danger-text: #FF9A8A;
   --shadow-panel: 0 10px 30px rgba(0, 0, 0, 0.32);

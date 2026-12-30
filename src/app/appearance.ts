@@ -1,25 +1,41 @@
 import { getAppearance, type Appearance } from '../ipc/appearance';
-import { useThemeStore, watchSystemTheme } from '../stores/themeStore';
+import {
+  isThemeSaveInFlight,
+  themeMutationEpoch,
+  useThemeStore,
+  watchSystemTheme,
+} from '../stores/themeStore';
 
 /** 表示設定を `<html>` の属性に反映する。tokens.css が属性を見てガラスやテーマを切り替える。 */
-export function applyAppearance(root: HTMLElement, appearance: Appearance): void {
+export function applyAppearance(
+  root: HTMLElement,
+  appearance: Appearance,
+  options?: { skipTheme?: boolean },
+): void {
   if (appearance.reduceTransparency) {
     root.dataset.reduceTransparency = 'true';
   } else {
     delete root.dataset.reduceTransparency;
   }
-  if (appearance.theme) {
+  if (!options?.skipTheme && appearance.theme) {
     useThemeStore.getState().hydrateFromAppearance(appearance.theme, root);
   }
 }
 
-/** OS の表示設定を取得して反映する。Tauri の外（ブラウザでの確認など）では失敗を記録するだけ。 */
+/**
+ * OS の表示設定を取得して反映する。Tauri の外（ブラウザでの確認など）では失敗を記録するだけ。
+ * 取得中にユーザーが `setTheme` を実行したか保存が進行中の場合は、遅延応答によるテーマ巻き戻しを防ぐため
+ * テーマのハイドレートをスキップする（`reduceTransparency` は常に反映）。
+ */
 export async function syncAppearance(
   root: HTMLElement = document.documentElement,
   fetchAppearance: () => Promise<Appearance> = getAppearance,
 ): Promise<void> {
+  const epochBefore = themeMutationEpoch();
   try {
-    applyAppearance(root, await fetchAppearance());
+    const appearance = await fetchAppearance();
+    const skipTheme = isThemeSaveInFlight() || themeMutationEpoch() !== epochBefore;
+    applyAppearance(root, appearance, { skipTheme });
   } catch (error) {
     console.warn('表示設定を取得できませんでした', error);
   }

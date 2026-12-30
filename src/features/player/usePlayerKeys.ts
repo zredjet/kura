@@ -15,10 +15,12 @@ import {
 } from './playerActions';
 import { usePlayerStore } from './playerStore';
 
-/** シアターの上にダイアログ・メニュー・画像エディタ・トリアージが開いているか。 */
+/** シアターの上にダイアログ・メニュー・ポップオーバー・画像エディタ・トリアージが開いているか。 */
 function isBlocked(): boolean {
   return (
-    document.querySelector('[data-sheet], [role="menu"], [data-editor], [data-triage]') !== null
+    document.querySelector(
+      '[data-sheet], [role="menu"], [data-editor], [data-triage], [data-popover]',
+    ) !== null
   );
 }
 

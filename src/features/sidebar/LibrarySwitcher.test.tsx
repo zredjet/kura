@@ -12,9 +12,12 @@ import {
 } from '../../ipc/library';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
+import { useSearchStore } from '../../stores/searchStore';
+import { useViewStore } from '../../stores/viewStore';
 import { answerUnsaved } from '../editor/editorSave';
 import { useEditorStore } from '../editor/editorStore';
-import { LibrarySwitcher, switchToLibrary } from './LibrarySwitcher';
+import { handleLibraryKey } from '../library/useLibraryKeys';
+import { createNew, LibrarySwitcher, openOther, switchToLibrary } from './LibrarySwitcher';
 
 vi.mock('@tauri-apps/api/path', () => ({
   homeDir: vi.fn(async () => '/Users/me'),
@@ -156,7 +159,7 @@ describe('LibrarySwitcher ポップオーバーとマルチライブラリ切替
     expect(useEditorStore.getState().phase).toBe('closed');
   });
 
-  it('存在しないディレクトリを選ぶと open せず案内を出し、「履歴から削除」で取り除ける', async () => {
+  it('存在しないディレクトリを選ぶと再検証し、依然不在なら案内を出し、「履歴から削除」で取り除ける（復帰していればそのまま開く）', async () => {
     const afterRemove = RECENTS.filter((r) => r.name !== 'Gone');
     vi.mocked(removeRecentLibrary).mockResolvedValueOnce(afterRemove);
 
@@ -164,15 +167,29 @@ describe('LibrarySwitcher ポップオーバーとマルチライブラリ切替
     fireEvent.click(screen.getByRole('button', { name: ja.sidebar.switchLibrary('Alpha') }));
     await screen.findByText('Gone');
 
+    // 再検証しても依然不在なら案内を出す
+    vi.mocked(listRecentLibraries).mockResolvedValueOnce(RECENTS);
     fireEvent.click(screen.getByText('Gone').closest('button')!);
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      ja.sidebar.missingLibraryNotice('Gone'),
+    );
     expect(openSpy).not.toHaveBeenCalled();
-    expect(screen.getByRole('status')).toHaveTextContent(ja.sidebar.missingLibraryNotice('Gone'));
 
     fireEvent.click(screen.getByRole('button', { name: ja.sidebar.removeFromHistory }));
     await waitFor(() =>
       expect(removeRecentLibrary).toHaveBeenCalledWith('/Volumes/Offline/Gone.kuralib'),
     );
     await waitFor(() => expect(screen.queryByText('Gone')).toBeNull());
+
+    // 外付けドライブ再接続などで復帰していたらそのまま切り替える
+    vi.mocked(listRecentLibraries)
+      .mockResolvedValueOnce(RECENTS)
+      .mockResolvedValueOnce(RECENTS.map((r) => (r.name === 'Gone' ? { ...r, exists: true } : r)));
+    fireEvent.click(screen.getByRole('button', { name: ja.sidebar.switchLibrary('Alpha') }));
+    fireEvent.click(screen.getByRole('button', { name: ja.sidebar.switchLibrary('Alpha') }));
+    await screen.findByText('Gone');
+    fireEvent.click(screen.getByText('Gone').closest('button')!);
+    await waitFor(() => expect(openSpy).toHaveBeenCalledWith('/Volumes/Offline/Gone.kuralib'));
   });
 
   it('ピン留め切り替え・履歴からの削除・フッターの開く／新規作成が動く', async () => {
@@ -228,5 +245,116 @@ describe('LibrarySwitcher ポップオーバーとマルチライブラリ切替
     finish();
     await Promise.all([first, second]);
     expect(slowOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('フォーカス離脱・モーダル起動で閉じ、展開中はライブラリ単一キーと Escape を遮断する', async () => {
+    useViewStore.setState({ selection: { ids: [1], anchor: 1, focus: 1 }, quickLook: false });
+    const onLibKey = vi.fn((e: KeyboardEvent) => {
+      if (handleLibraryKey(e)) e.preventDefault();
+    });
+    window.addEventListener('keydown', onLibKey);
+    try {
+      render(
+        <div>
+          <LibrarySwitcher />
+          <button type="button">outside-btn</button>
+        </div>,
+      );
+      const trigger = screen.getByRole('button', { name: ja.sidebar.switchLibrary('Alpha') });
+      fireEvent.click(trigger);
+      const dialog = await screen.findByRole('dialog', { name: ja.sidebar.switchMenu });
+      await screen.findByText('Pinned');
+
+      // 展開中は Escape でポップオーバーだけ閉じ、ライブラリの選択は解除されない
+      fireEvent.keyDown(window, { key: ' ', cancelable: true });
+      expect(useViewStore.getState().quickLook).toBe(false);
+      fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
+      expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull();
+      expect(useViewStore.getState().selection.focus).toBe(1);
+
+      // 外側へフォーカスが移ったら（Tab 離脱）閉じる
+      fireEvent.click(trigger);
+      expect(
+        await screen.findByRole('dialog', { name: ja.sidebar.switchMenu }),
+      ).toBeInTheDocument();
+      expect(dialog).not.toBeNull();
+      fireEvent.focusIn(screen.getByRole('button', { name: 'outside-btn' }));
+      expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull();
+
+      // ⌘K 検索パレットが開いたら閉じる
+      fireEvent.click(trigger);
+      expect(
+        await screen.findByRole('dialog', { name: ja.sidebar.switchMenu }),
+      ).toBeInTheDocument();
+      useSearchStore.setState({ open: true });
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: ja.sidebar.switchMenu })).toBeNull(),
+      );
+      useSearchStore.setState({ open: false });
+    } finally {
+      window.removeEventListener('keydown', onLibKey);
+    }
+  });
+
+  it('pin / remove の応答が遅延・逆順になっても新しい状態を古い応答で上書きしない', async () => {
+    let resolvePin!: (list: RecentLibraryDto[]) => void;
+    let resolveRemove!: (list: RecentLibraryDto[]) => void;
+    vi.mocked(pinRecentLibrary).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePin = resolve;
+        }),
+    );
+    vi.mocked(removeRecentLibrary).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRemove = resolve;
+        }),
+    );
+
+    render(<LibrarySwitcher />);
+    fireEvent.click(screen.getByRole('button', { name: ja.sidebar.switchLibrary('Alpha') }));
+    await screen.findByText('Pinned');
+
+    // 先にピン解除、続いて削除を連続実行（直列化＋世代ガードで古いピン応答は捨てられる）
+    fireEvent.click(screen.getByRole('button', { name: ja.sidebar.unpinLibrary('Pinned') }));
+    fireEvent.click(screen.getByRole('button', { name: ja.sidebar.removeRecentLibrary('Gone') }));
+
+    await waitFor(() => expect(pinRecentLibrary).toHaveBeenCalledOnce());
+    resolvePin(RECENTS.map((r) => (r.name === 'Pinned' ? { ...r, pinned: false } : r)));
+    await waitFor(() => expect(removeRecentLibrary).toHaveBeenCalledOnce());
+    resolveRemove(RECENTS.filter((r) => r.name !== 'Gone').map((r) => ({ ...r, pinned: false })));
+
+    await waitFor(() => expect(screen.queryByText('Gone')).toBeNull());
+    expect(screen.queryByText(ja.sidebar.pinnedLibraries)).toBeNull();
+  });
+
+  it('初回画面（Welcome）からファイルメニュー経由で失敗したら restoreError へ反映する', async () => {
+    useLibraryStore.setState({ status: 'none', info: null, restoreError: null, switching: false });
+    vi.mocked(pickNewLibraryLocation).mockResolvedValueOnce('/Users/me/Busy');
+    vi.mocked(checkLocation).mockResolvedValueOnce({
+      path: '/Users/me/Busy.kuralib',
+      status: 'occupied',
+      syncService: null,
+    });
+
+    await createNew();
+    expect(useLibraryStore.getState().restoreError).toMatchObject({
+      path: '/Users/me/Busy.kuralib',
+      error: { message: ja.welcome.occupied },
+    });
+
+    useLibraryStore.setState({ restoreError: null });
+    vi.mocked(pickExistingLibrary).mockResolvedValueOnce('/Users/me/Bad.kuralib');
+    useLibraryStore.setState({
+      open: vi.fn(async () => {
+        throw new Error('開けません');
+      }),
+    });
+    await openOther();
+    expect(useLibraryStore.getState().restoreError).toMatchObject({
+      path: '/Users/me/Bad.kuralib',
+      error: { message: '開けません' },
+    });
   });
 });

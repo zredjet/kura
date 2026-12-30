@@ -92,6 +92,7 @@ export function CanvasBgPicker({
     if (disabled && open) setOpen(false);
   }
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 80, top: 56 });
+  const [darkPortal, setDarkPortal] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
@@ -103,18 +104,32 @@ export function CanvasBgPicker({
   useLayoutEffect(() => {
     if (!open || !btnRef.current) return;
     setPos(clampBelowAnchor(btnRef.current.getBoundingClientRect()));
+    setDarkPortal(btnRef.current.closest('[data-surface="dark"]') !== null);
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
+    // ポップオーバーを開いたら選択中スウォッチへフォーカスを移す
+    const pop = popRef.current;
+    const focusTarget =
+      pop?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ??
+      pop?.querySelector<HTMLButtonElement>('button');
+    focusTarget?.focus({ preventScroll: true });
+
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (popRef.current?.contains(target) || btnRef.current?.contains(target)) return;
       setOpen(false);
     };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popRef.current?.contains(target) || btnRef.current?.contains(target)) return;
+      setOpen(false);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isImeKey(e)) return;
+      if (e.defaultPrevented || isImeKey(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -125,10 +140,12 @@ export function CanvasBgPicker({
       if (btnRef.current) setPos(clampBelowAnchor(btnRef.current.getBoundingClientRect()));
     };
     window.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onResize);
     };
@@ -178,6 +195,7 @@ export function CanvasBgPicker({
             aria-label={t.canvasBg}
             data-popover="true"
             data-canvas-bg-popover="true"
+            data-surface={darkPortal ? 'dark' : undefined}
             style={{ left: pos.left, top: pos.top }}
           >
             <div className={styles.popHead}>

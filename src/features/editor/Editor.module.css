@@ -40,9 +40,13 @@
   left: 0;
   right: 0;
   height: calc(var(--space-6) * 4);
-  background: linear-gradient(var(--scrim), transparent);
+  background: linear-gradient(var(--scrim-hover) 0%, var(--scrim) 50%, transparent 100%);
   pointer-events: none;
   z-index: 1;
+}
+
+.stage[data-rulers-visible='true'] .topShade {
+  height: calc(var(--space-6) * 5);
 }
 
 /* キャンバスの区域は開いたときにフォーカスを受けるが、区域いっぱいの輪は出さない（道具のキーを受けるための置き場所） */
@@ -127,6 +131,7 @@
   background-color: var(--canvas-bg-color);
   background-image: var(--canvas-bg-image);
   background-size: var(--canvas-bg-size);
+  box-shadow: 0 0 0 1px var(--guide-line-subtle);
   pointer-events: none;
 }
 
@@ -186,6 +191,18 @@
 .stage[data-canvas-stage='true'] .segment,
 .stage[data-canvas-stage='true'] .cmpBtn {
   color: var(--text-on-media);
+}
+
+.stage[data-canvas-stage='true'] .heading {
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2-5);
+  border: 1px solid var(--stroke-on-scrim);
+  border-radius: var(--radius-lg);
+  background: var(--scrim);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  margin-right: auto;
 }
 
 .stage[data-canvas-stage='true'] .title {
@@ -405,7 +422,7 @@
 }
 
 .capBtnPrimary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 .capBtn:disabled {
@@ -648,7 +665,7 @@
 }
 
 .pillPrimary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 /* ===== 右パネル（340px のガラス） ===== */
@@ -955,7 +972,7 @@
 
 .saveButton:not(:disabled):hover,
 .saveMore:not(:disabled):hover {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-media));
+  background: var(--accent-hover);
 }
 
 .saveButton:disabled,

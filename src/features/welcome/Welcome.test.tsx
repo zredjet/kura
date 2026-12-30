@@ -1,7 +1,9 @@
+import { homeDir } from '@tauri-apps/api/path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../i18n/ja';
+import { pickExistingLibrary } from '../../ipc/dialogs';
 import {
   checkLocation,
   createLibrary,
@@ -15,9 +17,9 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { Welcome } from './Welcome';
 
 vi.mock('@tauri-apps/api/path', () => ({
-  homeDir: async () => '/Users/me',
-  pictureDir: async () => '/Users/me/Pictures',
-  join: async (...parts: string[]) => parts.join('/'),
+  homeDir: vi.fn(async () => '/Users/me'),
+  pictureDir: vi.fn(async () => '/Users/me/Pictures'),
+  join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }));
 vi.mock('../../ipc/dialogs', () => ({
   pickNewLibraryLocation: vi.fn(
@@ -205,10 +207,11 @@ describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
     expect(screen.getByText('~/Work.kuralib')).toBeInTheDocument();
     expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
 
-    // 不在ライブラリをクリックすると openLibrary は呼ばず通知を出す
+    // 不在ライブラリをクリックすると最新状態を再確認し、依然不在なら openLibrary を呼ばず通知を出す
+    vi.mocked(listRecentLibraries).mockResolvedValueOnce(recents);
     fireEvent.click(screen.getByText('Old').closest('button')!);
-    expect(openLibrary).not.toHaveBeenCalled();
     expect(await screen.findByRole('alert')).toHaveTextContent(ja.welcome.missingNotice('Old'));
+    expect(openLibrary).not.toHaveBeenCalled();
 
     // ピン解除・履歴削除
     fireEvent.click(screen.getByRole('button', { name: ja.welcome.unpin('Work') }));
@@ -225,5 +228,61 @@ describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
     fireEvent.click(screen.getByText('Work').closest('button')!);
     await waitFor(() => expect(openLibrary).toHaveBeenCalledWith('/Users/me/Work.kuralib'));
     expect(useLibraryStore.getState().status).toBe('open');
+  });
+
+  it('homeDir 取得に失敗しても履歴一覧を表示し、window focus で再取得・復帰した履歴をそのまま開ける', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(homeDir).mockRejectedValueOnce(new Error('home unavailable'));
+    const offline = [
+      {
+        path: '/Volumes/SSD/Photo.kuralib',
+        name: 'Photo',
+        lastOpenedAt: 300,
+        pinned: false,
+        exists: false,
+        active: false,
+      },
+    ];
+    const online = [{ ...offline[0]!, exists: true }];
+    vi.mocked(listRecentLibraries).mockResolvedValueOnce(offline).mockResolvedValueOnce(online);
+    vi.mocked(openLibrary).mockResolvedValueOnce({
+      name: 'Photo',
+      path: '/Volumes/SSD/Photo.kuralib',
+      itemCount: 1,
+      integrity: null,
+      sessionId: 9,
+    });
+
+    try {
+      render(<Welcome />);
+      expect(await screen.findByText('Photo')).toBeInTheDocument();
+      expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
+
+      // ウィンドウ復帰（focus）で最新状態を再取得し、不在バッジが消える
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByText(ja.welcome.missingBadge)).toBeNull());
+
+      fireEvent.click(screen.getByText('Photo').closest('button')!);
+      await waitFor(() => expect(openLibrary).toHaveBeenCalledWith('/Volumes/SSD/Photo.kuralib'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('openExisting は共有切替ロックで二重起動を抑止する', async () => {
+    let resolvePick!: (path: string | null) => void;
+    vi.mocked(pickExistingLibrary).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePick = resolve;
+        }),
+    );
+
+    render(<Welcome />);
+    const btn = screen.getByRole('button', { name: ja.welcome.openExisting });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    await waitFor(() => expect(pickExistingLibrary).toHaveBeenCalledTimes(1));
+    resolvePick(null);
   });
 });

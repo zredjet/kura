@@ -123,7 +123,11 @@ export function regeneratePlaylist(id: number): Promise<null> {
   return unwrap(commands.playlistRegenerate(id, utcOffsetMinutes()));
 }
 
-/** 再開の位置を保存する（null なら消す）。 */
-export function savePlayState(id: number, state: PlayStateDto | null): Promise<null> {
-  return unwrap(commands.playlistSaveState(id, state));
+/** 再開の位置を保存する（null なら消す）。`sessionId` 指定時は別ライブラリへの誤記録を Rust 側で拒否する。 */
+export function savePlayState(
+  id: number,
+  state: PlayStateDto | null,
+  sessionId: number | null = null,
+): Promise<null> {
+  return unwrap(commands.playlistSaveState(id, state, sessionId));
 }

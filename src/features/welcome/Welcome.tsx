@@ -1,5 +1,5 @@
 import { homeDir, join, pictureDir } from '@tauri-apps/api/path';
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { CloseIcon } from '../../components/icons/CloseIcon';
@@ -21,6 +21,7 @@ import { isIpcError } from '../../ipc/result';
 import { tildePath } from '../../lib/format';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { requestCloseEditor } from '../editor/editorSave';
+import { runWithSwitchLock } from '../sidebar/LibrarySwitcher';
 import { type OpenFailure, openFailure, openFailureOf } from './openFailure';
 import styles from './Welcome.module.css';
 
@@ -44,6 +45,7 @@ function Failure({ failure, path }: { failure: OpenFailure; path?: string | null
 export function Welcome() {
   const missingPath = useLibraryStore((s) => s.missingPath);
   const restoreError = useLibraryStore((s) => s.restoreError);
+  const switching = useLibraryStore((s) => s.switching);
   const createLibrary = useLibraryStore((s) => s.create);
   const openLibrary = useLibraryStore((s) => s.open);
   const [home, setHome] = useState<string | null>(null);
@@ -52,26 +54,56 @@ export function Welcome() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<OpenFailure | null>(null);
   const titleId = useId();
+  const aliveRef = useRef(true);
+  const reqSeqRef = useRef(0);
+  const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
 
+  const loadRecents = useCallback(() => {
+    const seq = ++reqSeqRef.current;
+    void listRecentLibraries()
+      .then((recents) => {
+        if (!aliveRef.current || seq !== reqSeqRef.current) return;
+        setRecentLibraries(recents);
+      })
+      .catch(() => {
+        // 履歴の取得に失敗しても新規作成・手動選択は継続できる
+      });
+  }, []);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  // 既定パスの決定は履歴取得と独立して実行（homeDir / pictureDir が失敗しても履歴は必ず表示する）
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [homePath, pictures, recents] = await Promise.all([
-        homeDir(),
-        pictureDir(),
-        listRecentLibraries().catch(() => [] as RecentLibraryDto[]),
-      ]);
+      const [homePath, pictures] = await Promise.all([homeDir(), pictureDir()]);
       const checked = await checkLocation(await join(pictures, t.defaultName));
       if (alive) {
         setHome(homePath);
         setLocation(checked);
-        setRecentLibraries(recents);
       }
     })().catch((err: unknown) => console.warn('既定の場所を決められませんでした', err));
     return () => {
       alive = false;
     };
   }, []);
+
+  // 初回表示とウィンドウ復帰時に最近使った一覧を再取得（外付けドライブ再接続時の exists 復帰を反映）
+  useEffect(() => {
+    loadRecents();
+    const onFocus = () => loadRecents();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadRecents]);
+
+  const disabled = busy || switching;
 
   const changeLocation = async () => {
     const picked = await pickNewLibraryLocation(
@@ -84,41 +116,72 @@ export function Welcome() {
   };
 
   const run = async (action: () => Promise<void>, describe: (err: unknown) => OpenFailure) => {
-    if (busy) {
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      if (!(await requestCloseEditor('library'))) {
-        return;
+    await runWithSwitchLock(async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        if (!(await requestCloseEditor('library'))) {
+          return;
+        }
+        await action();
+      } catch (err) {
+        setError(describe(err));
+      } finally {
+        if (aliveRef.current) {
+          setBusy(false);
+        }
       }
-      await action();
-    } catch (err) {
-      setError(describe(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const openRecent = (entry: RecentLibraryDto) => {
     if (!entry.exists) {
-      setError({ title: t.missingNotice(entry.name), detail: '' });
+      // 不在表示でもドライブ再接続後に復帰していないか再確認してから判定する
+      const seq = ++reqSeqRef.current;
+      void listRecentLibraries()
+        .then((latest) => {
+          if (!aliveRef.current) return;
+          if (seq === reqSeqRef.current) {
+            setRecentLibraries(latest);
+          }
+          const refreshed = latest.find((r) => r.path === entry.path);
+          if (refreshed?.exists) {
+            void run(() => openLibrary(refreshed.path), openFailureOf);
+          } else {
+            setError({ title: t.missingNotice(entry.name), detail: '' });
+          }
+        })
+        .catch(() => {
+          if (aliveRef.current) {
+            setError({ title: t.missingNotice(entry.name), detail: '' });
+          }
+        });
       return;
     }
     void run(() => openLibrary(entry.path), openFailureOf);
   };
 
+  const enqueueRecentMutation = (task: () => Promise<RecentLibraryDto[]>) => {
+    const seq = ++reqSeqRef.current;
+    mutationChainRef.current = mutationChainRef.current
+      .then(async () => {
+        const updated = await task();
+        if (!aliveRef.current || seq !== reqSeqRef.current) return;
+        setRecentLibraries(updated);
+      })
+      .catch((err: unknown) => {
+        if (aliveRef.current) {
+          setError(openFailureOf(err));
+        }
+      });
+  };
+
   const togglePinRecent = (entry: RecentLibraryDto) => {
-    pinRecentLibrary(entry.path, !entry.pinned)
-      .then(setRecentLibraries)
-      .catch((err: unknown) => setError(openFailureOf(err)));
+    enqueueRecentMutation(() => pinRecentLibrary(entry.path, !entry.pinned));
   };
 
   const removeRecent = (entry: RecentLibraryDto) => {
-    removeRecentLibrary(entry.path)
-      .then(setRecentLibraries)
-      .catch((err: unknown) => setError(openFailureOf(err)));
+    enqueueRecentMutation(() => removeRecentLibrary(entry.path));
   };
 
   const createOrOpen = () => {
@@ -135,14 +198,28 @@ export function Welcome() {
   };
 
   const openExisting = async () => {
-    const picked = await pickExistingLibrary(t.openTitle);
-    if (picked) {
-      await run(
-        () => openLibrary(picked),
-        (err) =>
+    await runWithSwitchLock(async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        const picked = await pickExistingLibrary(t.openTitle);
+        if (!picked) {
+          return;
+        }
+        if (!(await requestCloseEditor('library'))) {
+          return;
+        }
+        await openLibrary(picked);
+      } catch (err) {
+        setError(
           isIpcError(err, 'NotFound') ? { title: t.notALibrary, detail: '' } : openFailureOf(err),
-      );
-    }
+        );
+      } finally {
+        if (aliveRef.current) {
+          setBusy(false);
+        }
+      }
+    });
   };
 
   return (
@@ -184,7 +261,7 @@ export function Welcome() {
                   <button
                     type="button"
                     className={styles.recentButton}
-                    disabled={busy}
+                    disabled={disabled}
                     onClick={() => openRecent(entry)}
                   >
                     <span className={styles.recentTop}>
@@ -205,7 +282,7 @@ export function Welcome() {
                       aria-pressed={entry.pinned}
                       aria-label={entry.pinned ? t.unpin(entry.name) : t.pin(entry.name)}
                       title={entry.pinned ? t.unpin(entry.name) : t.pin(entry.name)}
-                      disabled={busy}
+                      disabled={disabled}
                       onClick={() => togglePinRecent(entry)}
                     >
                       <PinIcon size={13} strokeWidth={1.9} filled={entry.pinned} />
@@ -215,7 +292,7 @@ export function Welcome() {
                       className={styles.recentIconBtn}
                       aria-label={t.removeRecent(entry.name)}
                       title={t.removeRecent(entry.name)}
-                      disabled={busy}
+                      disabled={disabled}
                       onClick={() => removeRecent(entry)}
                     >
                       <CloseIcon size={13} strokeWidth={2} />
@@ -236,7 +313,7 @@ export function Welcome() {
             <span className={styles.path} title={location?.path}>
               {location ? tildePath(location.path, home) : '…'}
             </span>
-            <Button size="sm" onClick={() => void changeLocation()} disabled={busy}>
+            <Button size="sm" onClick={() => void changeLocation()} disabled={disabled}>
               {t.changeLocation}
             </Button>
           </div>
@@ -259,7 +336,7 @@ export function Welcome() {
             variant="primary"
             className={styles.primary}
             onClick={createOrOpen}
-            disabled={busy || !location || location.status === 'occupied'}
+            disabled={disabled || !location || location.status === 'occupied'}
           >
             {location?.status === 'existingLibrary' ? t.openThis : t.create}
           </Button>
@@ -267,7 +344,7 @@ export function Welcome() {
 
         <div className={styles.divider} />
 
-        <Button onClick={() => void openExisting()} disabled={busy}>
+        <Button onClick={() => void openExisting()} disabled={disabled}>
           {t.openExisting}
         </Button>
 

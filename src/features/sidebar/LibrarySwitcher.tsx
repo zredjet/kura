@@ -10,9 +10,11 @@ import { PinIcon } from '../../components/icons/PinIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
 import { UpDownIcon } from '../../components/icons/UpDownIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
+import { cancelOverlay, useOverlayStore } from '../../components/Overlay/overlayStore';
 import { ja } from '../../i18n/ja';
 import { pickExistingLibrary, pickNewLibraryLocation } from '../../ipc/dialogs';
 import {
+  type AppError,
   checkLocation,
   listRecentLibraries,
   pinRecentLibrary,
@@ -23,6 +25,8 @@ import { isIpcError } from '../../ipc/result';
 import { tildePath } from '../../lib/format';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
+import { useSearchStore } from '../../stores/searchStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { requestCloseEditor } from '../editor/editorSave';
 import popStyles from './LibrarySwitcher.module.css';
 import styles from './Sidebar.module.css';
@@ -31,11 +35,11 @@ const EDGE_GAP = 8;
 const POPOVER_GAP = 6;
 const POPOVER_W = 300;
 
-/** ライブラリ切替・作成・ダイアログ選択の多重起動を防ぐ進行中ロック。 */
+/** ライブラリ切替・作成・ダイアログ選択の多重起動を防ぐ進行中ロック（Welcome・Sidebar・設定・メニュー共有）。 */
 let switchInFlight = false;
 
-async function runWithSwitchLock(task: () => Promise<void>): Promise<void> {
-  if (switchInFlight) {
+export async function runWithSwitchLock(task: () => Promise<void>): Promise<void> {
+  if (switchInFlight || useLibraryStore.getState().switching) {
     return;
   }
   switchInFlight = true;
@@ -50,13 +54,40 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function toAppError(error: unknown, fallbackMessage?: string): AppError {
+  if (fallbackMessage !== undefined) {
+    return {
+      code: isIpcError(error) ? error.code : 'Invalid',
+      message: fallbackMessage,
+    };
+  }
+  if (isIpcError(error)) {
+    return { code: error.code, message: error.message };
+  }
+  return { code: 'Internal', message: messageOf(error) };
+}
+
 /**
- * 開く・作るのに失敗したことを知らせる。前のライブラリも閉じて初回の画面に戻ったときは、画面のカードが理由と場所を
- * 出すので知らせない（知らせの一行はライブラリの画面にしかない）。
+ * 開く・作るのに失敗したことを知らせる。
+ * - ライブラリ画面から開始して前のライブラリが開いたままなら知らせの一行（Notice）へ出す。
+ * - ライブラリ画面から開始して前のライブラリも閉じた場合は `followFailedSwitch` が `restoreError` を設定済みなので重ねない。
+ * - 初回画面（Welcome。`<Notice />` 未マウント）からメニュー経由で失敗した場合は `restoreError` へ反映してカード表示する。
  */
-function notifyUnlessClosed(message: string): void {
+function reportSwitchFailure(
+  startedOnWelcome: boolean,
+  path: string | null,
+  error: unknown,
+  overrideMessage?: string,
+): void {
+  if (startedOnWelcome) {
+    useLibraryStore.getState().setRestoreError({
+      path,
+      error: toAppError(error, overrideMessage),
+    });
+    return;
+  }
   if (useLibraryStore.getState().status === 'open') {
-    notify(message);
+    notify(overrideMessage ?? ja.welcome.failed(messageOf(error)));
   }
 }
 
@@ -66,16 +97,20 @@ function notifyUnlessClosed(message: string): void {
  */
 export async function switchToLibrary(path: string): Promise<void> {
   await runWithSwitchLock(async () => {
+    const startedOnWelcome = useLibraryStore.getState().status !== 'open';
     if (!(await requestCloseEditor('library'))) {
       return;
     }
+    cancelOverlay();
     try {
       await useLibraryStore.getState().open(path);
     } catch (error) {
-      notifyUnlessClosed(
-        isIpcError(error, 'NotFound')
-          ? ja.welcome.notALibrary
-          : ja.welcome.failed(messageOf(error)),
+      const notFound = isIpcError(error, 'NotFound');
+      reportSwitchFailure(
+        startedOnWelcome,
+        path,
+        error,
+        notFound ? ja.welcome.notALibrary : undefined,
       );
     }
   });
@@ -84,6 +119,7 @@ export async function switchToLibrary(path: string): Promise<void> {
 /** 別のライブラリを選んで開く（サイドバーの切り替え・設定画面・メニューバー）。 */
 export async function openOther(): Promise<void> {
   await runWithSwitchLock(async () => {
+    const startedOnWelcome = useLibraryStore.getState().status !== 'open';
     const picked = await pickExistingLibrary(ja.welcome.openTitle);
     if (!picked) {
       return;
@@ -92,13 +128,16 @@ export async function openOther(): Promise<void> {
     if (!(await requestCloseEditor('library'))) {
       return;
     }
+    cancelOverlay();
     try {
       await useLibraryStore.getState().open(picked);
     } catch (error) {
-      notifyUnlessClosed(
-        isIpcError(error, 'NotFound')
-          ? ja.welcome.notALibrary
-          : ja.welcome.failed(messageOf(error)),
+      const notFound = isIpcError(error, 'NotFound');
+      reportSwitchFailure(
+        startedOnWelcome,
+        picked,
+        error,
+        notFound ? ja.welcome.notALibrary : undefined,
       );
     }
   });
@@ -107,6 +146,7 @@ export async function openOther(): Promise<void> {
 /** 新しいライブラリを作って開く（サイドバーの切り替え・設定画面・メニューバー）。 */
 export async function createNew(): Promise<void> {
   await runWithSwitchLock(async () => {
+    const startedOnWelcome = useLibraryStore.getState().status !== 'open';
     const picked = await pickNewLibraryLocation(
       ja.welcome.newLocationTitle,
       ja.welcome.defaultName,
@@ -117,28 +157,30 @@ export async function createNew(): Promise<void> {
     try {
       const location = await checkLocation(picked);
       if (location.status === 'occupied') {
-        notify(ja.welcome.occupied);
+        reportSwitchFailure(startedOnWelcome, location.path, null, ja.welcome.occupied);
         return;
       }
       if (!(await requestCloseEditor('library'))) {
         return;
       }
+      cancelOverlay();
       const store = useLibraryStore.getState();
       await (location.status === 'existingLibrary'
         ? store.open(location.path)
         : store.create(location.path));
     } catch (error) {
-      notifyUnlessClosed(ja.welcome.failed(messageOf(error)));
+      reportSwitchFailure(startedOnWelcome, picked, error);
     }
   });
 }
 
-function positionBelow(anchor: DOMRect): { left: number; top: number } {
+function positionBelow(anchor: DOMRect): { left: number; top: number; maxHeight: number } {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const left = Math.max(EDGE_GAP, Math.min(anchor.left, vw - POPOVER_W - EDGE_GAP));
-  const top = Math.max(EDGE_GAP, Math.min(anchor.bottom + POPOVER_GAP, vh - 200));
-  return { left: Math.round(left), top: Math.round(top) };
+  const top = Math.max(EDGE_GAP, Math.min(anchor.bottom + POPOVER_GAP, vh - 180));
+  const maxHeight = Math.max(160, Math.floor(vh - top - EDGE_GAP));
+  return { left: Math.round(left), top: Math.round(top), maxHeight };
 }
 
 /** サイドバー上のマルチライブラリ切り替え（FR-SYS-04。ピン留め・履歴・存在確認・作成／開く）。 */
@@ -149,9 +191,25 @@ export function LibrarySwitcher() {
   const [entries, setEntries] = useState<RecentLibraryDto[]>([]);
   const [home, setHome] = useState<string | null>(null);
   const [missingSelected, setMissingSelected] = useState<RecentLibraryDto | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 12, top: 80 });
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 12,
+    top: 80,
+    maxHeight: 480,
+  });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const aliveRef = useRef(true);
+  /** list / pin / remove 応答の順序逆転を防ぐ単調世代番号。 */
+  const reqSeqRef = useRef(0);
+  /** pin / remove の直列化キュー。 */
+  const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const close = useCallback((restoreFocus: boolean) => {
     setOpen(false);
@@ -166,24 +224,51 @@ export function LibrarySwitcher() {
     setPos(positionBelow(triggerRef.current.getBoundingClientRect()));
   }, [open]);
 
+  // ⌘K・設定シート・モーダル確認が開いたらポップオーバーを閉じる
   useEffect(() => {
     if (!open) return;
-    let alive = true;
-    Promise.all([
-      listRecentLibraries().catch(() => [] as RecentLibraryDto[]),
-      homeDir().catch(() => null),
-    ]).then(([list, homePath]) => {
-      if (!alive) return;
-      setEntries(list);
-      setHome(homePath);
-    });
+    const unsubs = [
+      useSearchStore.subscribe((s) => {
+        if (s.open) close(false);
+      }),
+      useSettingsStore.subscribe((s) => {
+        if (s.open) close(false);
+      }),
+      useOverlayStore.subscribe((s) => {
+        if (s.overlay !== null) close(false);
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [open, close]);
+
+  useEffect(() => {
+    if (!open) return;
+    let effectAlive = true;
+    const seq = ++reqSeqRef.current;
+    listRecentLibraries()
+      .catch(() => [] as RecentLibraryDto[])
+      .then((list) => {
+        if (!effectAlive || !aliveRef.current || seq !== reqSeqRef.current) return;
+        setEntries(list);
+      });
+    homeDir()
+      .catch(() => null)
+      .then((homePath) => {
+        if (!effectAlive || !aliveRef.current) return;
+        setHome(homePath);
+      });
     return () => {
-      alive = false;
+      effectAlive = false;
     };
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
+    // ポップオーバーを開いたら内部へフォーカスを移す
+    const pop = popRef.current;
+    const firstItem = pop?.querySelector<HTMLButtonElement>('[data-switcher-item="true"]');
+    (firstItem ?? pop)?.focus({ preventScroll: true });
+
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -193,7 +278,17 @@ export function LibrarySwitcher() {
       setOpen(false);
       setMissingSelected(null);
     };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popRef.current?.contains(target) || triggerRef.current?.contains(target)) {
+        return;
+      }
+      setOpen(false);
+      setMissingSelected(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -201,10 +296,10 @@ export function LibrarySwitcher() {
         return;
       }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const pop = popRef.current;
-        if (!pop) return;
+        const currentPop = popRef.current;
+        if (!currentPop) return;
         const buttons = Array.from(
-          pop.querySelectorAll<HTMLButtonElement>('[data-switcher-item="true"]'),
+          currentPop.querySelectorAll<HTMLButtonElement>('[data-switcher-item="true"]'),
         );
         if (buttons.length === 0) return;
         const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -225,14 +320,35 @@ export function LibrarySwitcher() {
       }
     };
     window.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onResize);
     };
   }, [open, close]);
+
+  const enqueueMutation = (
+    task: () => Promise<RecentLibraryDto[]>,
+    onApplied?: (updated: RecentLibraryDto[]) => void,
+  ) => {
+    const seq = ++reqSeqRef.current;
+    mutationChainRef.current = mutationChainRef.current
+      .then(async () => {
+        const updated = await task();
+        if (!aliveRef.current || seq !== reqSeqRef.current) return;
+        setEntries(updated);
+        onApplied?.(updated);
+      })
+      .catch((err: unknown) => {
+        if (aliveRef.current) {
+          notify(ja.common.failed(messageOf(err)));
+        }
+      });
+  };
 
   const pinned = entries.filter((e) => e.pinned);
   const recent = entries.filter((e) => !e.pinned);
@@ -243,7 +359,27 @@ export function LibrarySwitcher() {
       return;
     }
     if (!entry.exists) {
-      setMissingSelected(entry);
+      // 外付けドライブ再接続などで復帰していないか最新状態を再検証してから判定する
+      const seq = ++reqSeqRef.current;
+      void listRecentLibraries()
+        .then((latest) => {
+          if (!aliveRef.current) return;
+          if (seq === reqSeqRef.current) {
+            setEntries(latest);
+          }
+          const refreshed = latest.find((r) => r.path === entry.path);
+          if (refreshed?.exists) {
+            close(false);
+            void switchToLibrary(refreshed.path);
+          } else {
+            setMissingSelected(refreshed ?? entry);
+          }
+        })
+        .catch(() => {
+          if (aliveRef.current) {
+            setMissingSelected(entry);
+          }
+        });
       return;
     }
     close(false);
@@ -251,22 +387,18 @@ export function LibrarySwitcher() {
   };
 
   const onTogglePin = (entry: RecentLibraryDto) => {
-    pinRecentLibrary(entry.path, !entry.pinned)
-      .then((updated) => {
-        setEntries(updated);
-      })
-      .catch((err: unknown) => notify(ja.common.failed(messageOf(err))));
+    enqueueMutation(() => pinRecentLibrary(entry.path, !entry.pinned));
   };
 
   const onRemove = (entry: RecentLibraryDto) => {
-    removeRecentLibrary(entry.path)
-      .then((updated) => {
-        setEntries(updated);
+    enqueueMutation(
+      () => removeRecentLibrary(entry.path),
+      () => {
         if (missingSelected?.path === entry.path) {
           setMissingSelected(null);
         }
-      })
-      .catch((err: unknown) => notify(ja.common.failed(messageOf(err))));
+      },
+    );
   };
 
   const renderRows = (list: readonly RecentLibraryDto[]) =>
@@ -354,11 +486,12 @@ export function LibrarySwitcher() {
         createPortal(
           <div
             ref={popRef}
+            tabIndex={-1}
             className={popStyles.popover}
             role="dialog"
             aria-label={ja.sidebar.switchMenu}
             data-popover="true"
-            style={{ left: pos.left, top: pos.top }}
+            style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
           >
             <div className={popStyles.listWrap}>
               {pinned.length > 0 && (

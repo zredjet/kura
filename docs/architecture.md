@@ -132,13 +132,13 @@
 | | `project_items(id)` → id[] / `item_projects(item)` → `ItemProjectDto[]` | プロジェクトで使っているアイテム（ID の順。クレジットの一覧の対象）・アイテムを使っているプロジェクト（`projectId`・`name`・`missing`・一致したファイルの `paths`） |
 | 編集 | `items_update(ids, patch)` | タイトル（1 件のときだけ）・評価・メモ（全件に同じ値）。メモの空文字は消す |
 | | `entries_update(itemIds, unitIds, { rating?, note?, addTags?, removeTags? })` → `{ itemIds, members }` | 選択（アイテムとユニット）に評価・メモ・タグをまとめて付け外しする。ユニットはユニット自体とメンバー全員に（docs/playlists.md §2.1）。1 つのトランザクション。返すのは変えたアイテム（重複なし）と、そのうちメンバーの数。タグの名前は「名前」か「名前空間:名前」（全角の「：」も可、NFC）で、なければ作り、別名なら正式タグに置き換える |
-| | `items_trash(ids)` / `items_restore(ids)` → 件数 / `trash_empty()` → `{ items, bytes, failed }` | ゴミ箱。空にするときは台帳の門（`Library::ingest_exclusive`。取り込みとはライブラリの 1 つの鍵で直列にする）を持って、(1) 消すアイテム（ゴミ箱の部分索引）と消しうる中身（アイテムの今・版が持つファイル・版の入力が使うアンカーのファイル）を `'delete'` で予告してコミット → (2) 行を消し、どの表からも参照されなくなった台帳の行を解放し（`ledger::release`）、編集したアイテムの版・アンカー・文書の部品も片付けてコミット（猶予中のファイル・元・アンカーも照合せずに消す。M12 の決定 6）→ (3) 解放した中身の実ファイルと派生のファイル（サムネイル・ジャケット・プロキシ・波形の段・アニメの帯。`Layout::derived_paths`）を消す → (4) 予告を行の ID で消す。途中で落ちても開くときの予告の照合（`ledger::settle_pending`）が片付ける（ADR-170 (6)、docs/data-model.md §4「保存と版（M12）」の「ゴミ箱を空にする処理」）。`failed` は消せなかったファイルの数 |
+| | `items_trash(ids, sessionId?)` / `items_restore(ids, sessionId?)` → 件数 / `trash_empty(sessionId?)` → `{ items, bytes, failed }` | ゴミ箱（`sessionId` 不一致時は `Conflict` で別ライブラリへの誤操作を拒否）。空にするときは台帳の門（`Library::ingest_exclusive`。取り込みとはライブラリの 1 つの鍵で直列にする）を持って、(1) 消すアイテム（ゴミ箱の部分索引）と消しうる中身（アイテムの今・版が持つファイル・版の入力が使うアンカーのファイル）を `'delete'` で予告してコミット → (2) 行を消し、どの表からも参照されなくなった台帳の行を解放し（`ledger::release`）、編集したアイテムの版・アンカー・文書の部品も片付けてコミット（猶予中のファイル・元・アンカーも照合せずに消す。M12 の決定 6）→ (3) 解放した中身の実ファイルと派生のファイル（サムネイル・ジャケット・プロキシ・波形の段・アニメの帯。`Layout::derived_paths`）を消す → (4) 予告を行の ID で消す。途中で落ちても開くときの予告の照合（`ledger::settle_pending`）が片付ける（ADR-170 (6)、docs/data-model.md §4「保存と版（M12）」の「ゴミ箱を空にする処理」）。`failed` は消せなかったファイルの数 |
 | タグ | `tags_suggest(prefix, limit)` → `{ tag, count, alias }[]` | 前方一致 → 部分一致、使われている数の多い順。「名前空間:名前」なら名前空間で絞る。別名でも一致する |
 | | `tag_resolve(name, sessionId?)` → `id \| null` | `ensure_tag` と同じ規則（別名 → 正式名）でタグ ID を読み取り専用解決する（`sessionId` 不一致時は `Conflict`） |
 | | `tag_detail(id)` / `tag_update(id, patch)` / `tag_merge(from, into)` / `tag_delete(id)` | 名前空間・名前・色・別名・親タグ（`aliases`・`parents` は置き換え、循環は不可）。統合すると `from` の名前は別名として残る |
 | フォルダ | `folders_tree(withCounts?)` | すべてのフォルダ（木はフロントで組む）。件数は子孫フォルダの分を含み、同じアイテムは 1 回（ADR-40）。参照する folder ユニットの ID も返す |
-| | `folder_create(parentId, name)` / `folder_update(id, { name?, color? })` / `folder_move(id, parentId, beforeId)` / `folder_delete(id)` | 同じ親の下で名前は重複不可（`Conflict`）、「/」は不可。自分の中へは移せない。削除は中のフォルダごと（アイテムは残る。参照がなくなった folder ユニットも消す） |
-| | `items_set_folders(itemIds, add, remove)` | フォルダへの所属の付け外し |
+| | `folder_create(parentId, name, sessionId?)` / `folder_update(id, { name?, color? })` / `folder_move(id, parentId, beforeId)` / `folder_delete(id, sessionId?)` | 同じ親の下で名前は重複不可（`Conflict`）、「/」は不可。自分の中へは移せない。削除は中のフォルダごと（アイテムは残る。参照がなくなった folder ユニットも消す）。`sessionId` 指定時は別ライブラリへの誤削除・誤作成を `Conflict` で拒否 |
+| | `items_set_folders(itemIds, add, remove, sessionId?)` | フォルダへの所属の付け外し（`sessionId` 不一致時は `Conflict`） |
 | ユニット | `unit_detail(id)` / `units_list(filter, kind?, limit)` | インスペクタ用の詳細、選ぶための一覧（更新の新しい順） |
 | | `unit_create_set(name, itemIds)` / `unit_create_folder(name, folders)` | set は渡した順＝manual、表紙は先頭。folder は名前順 |
 | | `unit_update(id, patch)` | 名前・表紙・並び順・逆順・ユニット内シャッフル・画像の表示時間（0 で既定）。folder は manual にできない。評価・メモ・タグは `entries_update` で（メンバーにも付ける） |
@@ -155,10 +155,10 @@
 | | `playlist_move(id, entryIds, before?)` / `playlist_remove(id, entryIds)` | 並べ替え（pos の中間値、差が 1e-9 未満なら振り直す）・削除 |
 | | `playlist_snapshot_to_files(id, entryIds?)` → 元のエントリ / `playlist_restore_entries(id, entries)` | 「ファイルに固定」（省けば全体）と、その取り消し（ADR-82） |
 | | `playlist_regenerate(id, utcOffsetMinutes)` | smart の並びを新しいシードで作り直す（「作り直す」。ADR-79） |
-| | `playlist_save_state(id, state?)` | 再開の位置（シード・スロット番号・アイテム・再生位置）を保存する。null で消す（§6.5、ADR-86） |
+| | `playlist_save_state(id, state?, sessionId?)` | 再開の位置（シード・スロット番号・アイテム・再生位置）を保存する。null で消す（§6.5、ADR-86）。`sessionId` 指定時は別ライブラリへの誤記録を `Conflict` で拒否 |
 | 再生 | `playback_support_set(entries)` | 起動時にフロントが `canPlayType` で作った「入れ物 × コーデック」の表（§8）。表が前回と変わっていれば、作り済み以外のプロキシの判定をやり直す |
 | | `play_queue(source, request, utcOffsetMinutes)` → `Queue` | 再生するキューを作る（M6 で `player_queue` を置き換え）。`source` は `playlist { id }`（その設定どおり。シード・smart の並びを保存する）、`selection { entries }`（アイテムと `0x8000_0000 \| unit_id` を並び順のまま。ユニットを含めばユニット単位）、`view { view, query, collapseUnits }`（⌘K の ⇧↵：開いている一覧の中で条件に合うもの）。`request` は `resume`・`shuffle`（S で切り替え）・`reseed`（並べ直す）・`startItem`（そのアイテムのユニットを先頭に）・`fromItem`（並びはそのままでそこから。キューにない種類（フォント・3D）なら、一覧でその行より後ろの最初に再生できるものから。ユニット単位のエントリの行と開いた中身の先頭のメンバーの行は、そのエントリの最初のスロットから。docs/playlists.md §1.1）・`fromEntry`（`fromItem` を押した一覧の行のエントリ。同じアイテムが複数のエントリにあっても、その行のエントリで探す。M11）・`seed`。`Queue` は Slot 列を列ごとの配列で持つ：`itemIds` / `unitIds` / `indexInUnit` / `unitLen` / `imageDurationMs`（音楽・動画は null）と、ユニット単位のときのまとまり `groups`・`groupIndex`、`seed`（16 進）・`startIndex`・`startPositionMs`・`totalMs`、プレイリストならその設定 `playlist`（ADR-84） |
-| | `playback_report({ itemId, unitId, unitStart, playlistId, playedMs, completed, durationMs })` → 記録したか | スロットを離れたときに送る。再生済みの判定（playlists.md §6.4）は Rust がし、再生済みなら `play_events` と回数・日時を更新する |
+| | `playback_report({ itemId, unitId, unitStart, playlistId, playedMs, completed, durationMs }, sessionId?)` → 記録したか | スロットを離れたときに送る。再生済みの判定（playlists.md §6.4）は Rust がし、再生済みなら `play_events` と回数・日時を更新する。`sessionId` 指定時は別ライブラリへの誤記録を `Conflict` で拒否 |
 | | `proxy_request(ids, force)` | 再生キューの今と次のプロキシを先に作ってもらう。`force` は元のまま再生できなかったものを作成待ちに戻す（§8） |
 | | `open_external(hash)` → `mpv` \| `quickTime` | 元のファイルを外部プレイヤーで開く（mpv があれば mpv） |
 | | `player_prefs_get()` / `player_prefs_set(prefs)` | 再生の設定（音量・画像の間も直前の音楽を流す・BGM をループ・画像の表示時間の既定値［1〜120 秒、ADR-274］・選んだ短い音声をすぐ鳴らす `sfxAudition`（M11。既定でオン。前の app.json にない場合もオン））。app.json に保存 |

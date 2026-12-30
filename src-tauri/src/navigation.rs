@@ -56,12 +56,13 @@ pub fn configure_main_window_config(
     config
 }
 
-/// 初回描画前に `<html>` へ `data-theme` と `data-canvas-bg` を同期適用する WKUserScript を生成する。
+/// 初回描画前に `<html>` へ `data-theme-pref`・`data-theme`・`data-canvas-bg` を同期適用する WKUserScript を生成する。
 /// `index.html` へインライン `<script>` を置かずにフラッシュを防止する（CSP 準拠）。
+/// `DocumentStart` で `documentElement` が未生成の場合も `DOMContentLoaded` で再適用し、`Set` で許可リスト判定する。
 pub fn theme_init_script(pref: ThemePreference) -> String {
     let pref_str = pref.as_str();
     format!(
-        r#"(function(){{var r=document.documentElement;var p="{pref_str}";var t=p==="system"?(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):p;r.dataset.theme=t;var a={{"checker-dark":1,"checker-light":1,"dark":1,"gray":1,"light-gray":1,"black":1,"white":1}};var b="checker-dark";try{{var s=window.localStorage.getItem("kura.canvasBg");if(s&&a[s])b=s;}}catch(_e){{}}r.dataset.canvasBg=b;}})();"#
+        r#"(function(){{var p="{pref_str}";var a=new Set(["checker-dark","checker-light","dark","gray","light-gray","black","white"]);function apply(){{var r=document.documentElement;if(!r)return false;var t=p==="system"?(typeof window.matchMedia==="function"?(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):"dark"):p;r.dataset.themePref=p;r.dataset.theme=t;var b="checker-dark";try{{var s=window.localStorage.getItem("kura.canvasBg");if(s&&a.has(s))b=s;}}catch(_e){{}}r.dataset.canvasBg=b;return true;}}if(!apply()){{document.addEventListener("DOMContentLoaded",apply,{{once:true}});}}}})();"#
     )
 }
 
@@ -94,7 +95,12 @@ pub fn create_main_window(
         .find(|w| w.label == MAIN_WEBVIEW)
         .cloned()
         .ok_or("tauri.conf.json に main の窓がありません")?;
-    let config = configure_main_window_config(raw_config, theme_pref, None);
+    let system_theme = if theme_pref == ThemePreference::System {
+        kura_mac::system_is_dark().map(|dark| if dark { Theme::Dark } else { Theme::Light })
+    } else {
+        None
+    };
+    let config = configure_main_window_config(raw_config, theme_pref, system_theme);
     let init_script = theme_init_script(theme_pref);
     let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
         .initialization_script(&init_script)
@@ -252,8 +258,22 @@ mod tests {
             let script = theme_init_script(pref);
             assert!(script.contains(&format!(r#"var p="{}""#, pref.as_str())));
             assert!(script.contains("prefers-color-scheme: dark"));
+            assert!(script.contains("dataset.themePref"));
             assert!(script.contains("dataset.theme"));
             assert!(script.contains("dataset.canvasBg"));
+            assert!(
+                script.contains("if(!r)return false") && script.contains("DOMContentLoaded"),
+                "DocumentStart で documentElement が null でも落ちないガードが必要"
+            );
+            assert!(
+                script.contains("new Set(") && script.contains("a.has(s)"),
+                "Object.prototype キー（constructor/__proto__）を拒否するため Set.has で検証する"
+            );
+            assert!(
+                script.contains(r#"typeof window.matchMedia==="function""#)
+                    && script.contains(r#":"dark"):p"#),
+                "matchMedia 非存在時は dark 既定に揃える"
+            );
             for bg in [
                 "checker-dark",
                 "checker-light",

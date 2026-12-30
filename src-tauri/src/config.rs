@@ -116,14 +116,40 @@ impl PlayerPrefs {
     }
 }
 
-/// パスの冗長な区切り・末尾スラッシュ・`.` を取り除いた字句上の正規化を行う。
+/// パスの冗長な区切り・末尾スラッシュ・`.`・`..` をファイルシステムへ触れずに字句上で正規化する。
 pub fn clean_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    let mut has_root = false;
     for comp in path.components() {
         match comp {
+            Component::Prefix(_) => {
+                parts.push(comp);
+            }
+            Component::RootDir => {
+                has_root = true;
+                parts.push(comp);
+            }
             Component::CurDir => {}
-            other => out.push(other.as_os_str()),
+            Component::Normal(_) => {
+                parts.push(comp);
+            }
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir) | Some(Component::Prefix(_)) => {
+                    // ルートより上への `..` は無視する（POSIX の `/.. == /`）
+                }
+                _ if has_root => {}
+                _ => {
+                    parts.push(Component::ParentDir);
+                }
+            },
         }
+    }
+    let mut out = PathBuf::new();
+    for part in parts {
+        out.push(part.as_os_str());
     }
     if out.as_os_str().is_empty() {
         path.to_path_buf()
@@ -133,7 +159,7 @@ pub fn clean_path(path: &Path) -> PathBuf {
 }
 
 /// 存在する最も深い親まで `canonicalize` し、存在しない末尾要素は字句のまま結合して正規化パスを返す。
-/// ライブラリ削除後でも macOS の `/var` → `/private/var` 等を含めて同一パスを照合できる。
+/// 起動時の `load()` や設定ロック内からは呼ばず、ライブラリを開く・作成・ピン留め・削除のタイミングでロック外から呼ぶ。
 pub fn normalize_recent_path(path: &Path) -> PathBuf {
     let cleaned = clean_path(path);
     if let Ok(canon) = std::fs::canonicalize(&cleaned) {
@@ -157,9 +183,14 @@ pub fn normalize_recent_path(path: &Path) -> PathBuf {
     resolved
 }
 
-/// 2 つのパスが同じライブラリを指すか（字句正規化または既存親の canonicalize 一致で判定）。
+/// ファイルシステムに触れず、字句正規化のみで 2 つのパスが同一か判定する。
+pub fn same_library_path_lexical(a: &Path, b: &Path) -> bool {
+    clean_path(a) == clean_path(b)
+}
+
+/// 2 つのパスが同じライブラリを指すか（字句正規化または既存親の canonicalize 一致で判定。ロック外で使用）。
 pub fn same_library_path(a: &Path, b: &Path) -> bool {
-    clean_path(a) == clean_path(b) || normalize_recent_path(a) == normalize_recent_path(b)
+    same_library_path_lexical(a, b) || normalize_recent_path(a) == normalize_recent_path(b)
 }
 
 /// パスからライブラリの表示名（`Library::name()` と同じ `.kuralib` を除いた stem）を得る。
@@ -183,32 +214,33 @@ pub fn unix_now_ms() -> i64 {
 }
 
 impl AppConfig {
-    /// `recent_libraries` の重複排除・`last_library` からの初回引き継ぎ・並び替え・上限切り詰めを行う。
+    /// `recent_libraries` の字句上の重複排除・`last_library` からの初回引き継ぎ・並び替え・上限切り詰めを行う。
+    /// `load()` 中にネットワークボリューム等で詰まらないよう、ファイルシステム（`canonicalize`）には一切触れない。
     pub fn normalize_recent_libraries(&mut self) {
         let mut deduped: Vec<RecentLibrary> = Vec::with_capacity(self.recent_libraries.len());
         for raw in std::mem::take(&mut self.recent_libraries) {
             if raw.path.as_os_str().is_empty() {
                 continue;
             }
-            let normalized = normalize_recent_path(&raw.path);
+            let cleaned = clean_path(&raw.path);
             let name = if raw.name.trim().is_empty() {
-                library_display_name(&normalized)
+                library_display_name(&cleaned)
             } else {
                 raw.name
             };
             if let Some(existing) = deduped
                 .iter_mut()
-                .find(|entry| same_library_path(&entry.path, &normalized))
+                .find(|entry| same_library_path_lexical(&entry.path, &cleaned))
             {
                 existing.pinned = existing.pinned || raw.pinned;
                 if raw.last_opened_at >= existing.last_opened_at {
                     existing.last_opened_at = raw.last_opened_at;
-                    existing.path = normalized;
+                    existing.path = cleaned;
                     existing.name = name;
                 }
             } else {
                 deduped.push(RecentLibrary {
-                    path: normalized,
+                    path: cleaned,
                     name,
                     last_opened_at: raw.last_opened_at,
                     pinned: raw.pinned,
@@ -220,10 +252,10 @@ impl AppConfig {
             && let Some(last) = self.last_library.as_ref()
             && !last.as_os_str().is_empty()
         {
-            let normalized = normalize_recent_path(last);
-            let name = library_display_name(&normalized);
+            let cleaned = clean_path(last);
+            let name = library_display_name(&cleaned);
             deduped.push(RecentLibrary {
-                path: normalized,
+                path: cleaned,
                 name,
                 last_opened_at: 0,
                 pinned: false,
@@ -234,60 +266,122 @@ impl AppConfig {
         self.recent_libraries = deduped;
     }
 
+    /// ロック外で正規化済みの `normalized` と元の `raw` を使って履歴を追加・更新する（ファイルシステム非接触）。
+    pub fn upsert_recent_library_normalized(
+        &mut self,
+        normalized: &Path,
+        raw: &Path,
+        opened_at: i64,
+    ) {
+        if normalized.as_os_str().is_empty() {
+            return;
+        }
+        let target = clean_path(normalized);
+        let raw_clean = clean_path(raw);
+        let name = library_display_name(&target);
+        let mut matched_pinned = false;
+        let mut retained: Vec<RecentLibrary> = Vec::with_capacity(self.recent_libraries.len() + 1);
+        for entry in std::mem::take(&mut self.recent_libraries) {
+            if same_library_path_lexical(&entry.path, &target)
+                || same_library_path_lexical(&entry.path, &raw_clean)
+            {
+                matched_pinned = matched_pinned || entry.pinned;
+            } else {
+                retained.push(entry);
+            }
+        }
+        retained.push(RecentLibrary {
+            path: target,
+            name,
+            last_opened_at: opened_at,
+            pinned: matched_pinned,
+        });
+        self.recent_libraries = retained;
+        self.normalize_recent_libraries();
+    }
+
     /// ライブラリを開いた・作成したときに履歴へ追加または更新する（`pinned` を維持し、表示名と最終時刻を更新）。
+    #[cfg(test)]
     pub fn upsert_recent_library(&mut self, path: &Path, opened_at: i64) {
         if path.as_os_str().is_empty() {
             return;
         }
         let normalized = normalize_recent_path(path);
-        let name = library_display_name(&normalized);
-        if let Some(existing) = self
-            .recent_libraries
-            .iter_mut()
-            .find(|entry| same_library_path(&entry.path, &normalized))
-        {
-            existing.path = normalized;
-            existing.name = name;
-            existing.last_opened_at = opened_at;
-        } else {
-            self.recent_libraries.push(RecentLibrary {
-                path: normalized,
-                name,
-                last_opened_at: opened_at,
-                pinned: false,
-            });
-        }
-        self.normalize_recent_libraries();
+        self.upsert_recent_library_normalized(&normalized, path, opened_at);
     }
 
-    /// 指定パスのピン留め状態を切り替える。該当項目があれば `true`。
-    pub fn set_recent_library_pinned(&mut self, path: &Path, pinned: bool) -> bool {
-        let Some(existing) = self
-            .recent_libraries
-            .iter_mut()
-            .find(|entry| same_library_path(&entry.path, path))
-        else {
+    /// ロック外で正規化済みのパスを使ってピン留め状態を切り替える。状態が実際に変わったときのみ `true`。
+    pub fn set_recent_library_pinned_normalized(
+        &mut self,
+        normalized: &Path,
+        raw: &Path,
+        pinned: bool,
+    ) -> bool {
+        let Some(existing) = self.recent_libraries.iter_mut().find(|entry| {
+            same_library_path_lexical(&entry.path, normalized)
+                || same_library_path_lexical(&entry.path, raw)
+        }) else {
             return false;
         };
+        if existing.pinned == pinned {
+            return false;
+        }
         existing.pinned = pinned;
         sort_and_cap_recent(&mut self.recent_libraries);
         true
     }
 
-    /// 指定パスを履歴から削除する。`clear_last_if_matching` が真かつ `last_library` と一致すれば `last_library` も空にする。
-    pub fn remove_recent_library(&mut self, path: &Path, clear_last_if_matching: bool) -> bool {
+    /// 指定パスのピン留め状態を切り替える。状態が実際に変わったときのみ `true`。
+    #[cfg(test)]
+    pub fn set_recent_library_pinned(&mut self, path: &Path, pinned: bool) -> bool {
+        let normalized = normalize_recent_path(path);
+        self.set_recent_library_pinned_normalized(&normalized, path, pinned)
+    }
+
+    /// ロック外で正規化済みのパスを使って履歴から削除する。履歴または `last_library` に変化があれば `true`。
+    /// `last_library_matches` はロック外で解決済みの `last_library` 一致結果（macOS の `/var` ↔ `/private/var` や symlink 含む）。
+    pub fn remove_recent_library_normalized(
+        &mut self,
+        normalized: &Path,
+        raw: &Path,
+        clear_last_if_matching: bool,
+        last_library_matches: bool,
+    ) -> bool {
         let before = self.recent_libraries.len();
-        self.recent_libraries
-            .retain(|entry| !same_library_path(&entry.path, path));
+        self.recent_libraries.retain(|entry| {
+            !same_library_path_lexical(&entry.path, normalized)
+                && !same_library_path_lexical(&entry.path, raw)
+        });
+        let removed_entry = self.recent_libraries.len() != before;
+        let mut cleared_last = false;
         if clear_last_if_matching
+            && self.last_library.as_deref().is_some_and(|last| {
+                last_library_matches
+                    || same_library_path_lexical(last, normalized)
+                    || same_library_path_lexical(last, raw)
+            })
+        {
+            self.last_library = None;
+            cleared_last = true;
+        }
+        removed_entry || cleared_last
+    }
+
+    /// 指定パスを履歴から削除する。`clear_last_if_matching` が真かつ `last_library` と一致すれば `last_library` も空にする。
+    #[cfg(test)]
+    pub fn remove_recent_library(&mut self, path: &Path, clear_last_if_matching: bool) -> bool {
+        let normalized = normalize_recent_path(path);
+        let last_matches = clear_last_if_matching
             && self
                 .last_library
                 .as_deref()
-                .is_some_and(|last| same_library_path(last, path))
-        {
-            self.last_library = None;
-        }
-        self.recent_libraries.len() != before
+                .is_some_and(|last| same_library_path(last, &normalized));
+        self.remove_recent_library_normalized(
+            &normalized,
+            path,
+            clear_last_if_matching,
+            last_matches,
+        )
     }
 }
 
@@ -655,9 +749,60 @@ mod tests {
 
         // 削除（clear_last_if_matching 付き）
         cfg.last_library = Some(lib_a.clone());
+        // 既に pinned=true なら no-op で false
+        assert!(!cfg.set_recent_library_pinned(&lib_a, true));
+        // 未登録パスのピン留めも false
+        assert!(!cfg.set_recent_library_pinned(Path::new("/nope.kuralib"), true));
         assert!(cfg.remove_recent_library(&link_a, true));
         assert!(cfg.last_library.is_none());
         assert!(!cfg.recent_libraries.iter().any(|e| e.pinned));
+        // 二重削除は false（no-op）
+        assert!(!cfg.remove_recent_library(&link_a, true));
+    }
+
+    #[test]
+    fn clean_path_normalizes_dot_and_dotdot_and_load_never_canonicalizes() {
+        assert_eq!(
+            clean_path(Path::new("/Users/me/Pictures/../Desktop/./Alpha.kuralib/")),
+            PathBuf::from("/Users/me/Desktop/Alpha.kuralib")
+        );
+        assert_eq!(
+            clean_path(Path::new("/../../Alpha.kuralib")),
+            PathBuf::from("/Alpha.kuralib")
+        );
+        assert_eq!(
+            clean_path(Path::new("../sub/./nested/../Alpha.kuralib")),
+            PathBuf::from("../sub/Alpha.kuralib")
+        );
+
+        // load() は symlink に対して canonicalize() を呼ばず字句のまま保持する（ネットワークボリューム詰まり防止）
+        let dir = tempfile::tempdir().unwrap();
+        let real_lib = dir.path().join("Real.kuralib");
+        std::fs::create_dir(&real_lib).unwrap();
+        let sym_lib = dir.path().join("Sym.kuralib");
+        std::os::unix::fs::symlink(&real_lib, &sym_lib).unwrap();
+
+        let cfg_path = dir.path().join("app.json");
+        let sym_with_dotdot = dir.path().join("sub/../Sym.kuralib");
+        let json = serde_json::json!({
+            "recentLibraries": [
+                {
+                    "path": sym_with_dotdot.to_string_lossy(),
+                    "name": "Sym",
+                    "lastOpenedAt": 100,
+                    "pinned": false
+                }
+            ]
+        });
+        std::fs::write(&cfg_path, serde_json::to_string(&json).unwrap()).unwrap();
+
+        let loaded = load(&cfg_path);
+        assert_eq!(loaded.recent_libraries.len(), 1);
+        assert_eq!(loaded.recent_libraries[0].path, clean_path(&sym_lib));
+        assert_ne!(
+            loaded.recent_libraries[0].path,
+            std::fs::canonicalize(&real_lib).unwrap()
+        );
     }
 
     /// 効果音の即再生は既定でオン（決定 13）。M11 より前の設定（sfxAudition がない）も読め、オンになる。切れば保存される。

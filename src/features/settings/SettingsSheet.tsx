@@ -57,6 +57,9 @@ export function SettingsSheet() {
   const tab = useSettingsStore((s) => s.tab);
   const setTab = useSettingsStore((s) => s.setTab);
   const close = useSettingsStore((s) => s.close);
+  const sessionSeq = useLibraryStore((s) => s.sessionSeq);
+  const libraryPath = useLibraryStore((s) => s.info?.path ?? '');
+  const libraryKey = `${sessionSeq}:${libraryPath}`;
   const id = useId();
   if (!open) {
     return null;
@@ -77,7 +80,7 @@ export function SettingsSheet() {
       </div>
       <div className={styles.body}>
         {tab === 'general' && <GeneralTab />}
-        {tab === 'library' && <LibraryTab />}
+        {tab === 'library' && <LibraryTab key={libraryKey} libraryKey={libraryKey} />}
         {tab === 'downloads' && <DownloadsTab />}
         {tab === 'licenses' && <LicensesTab />}
       </div>
@@ -173,7 +176,7 @@ function GeneralTab() {
 }
 
 /** ライブラリ：場所・容量・整合性チェック・バックアップ。 */
-function LibraryTab() {
+function LibraryTab({ libraryKey }: { libraryKey: string }) {
   const info = useLibraryStore((s) => s.info);
   const [home, setHome] = useState<string | null>(null);
   const [usage, setUsage] = useState<LibraryUsageDto | null>(null);
@@ -242,7 +245,7 @@ function LibraryTab() {
         <dl className={styles.facts}>
           <dt>{t.libraryBytes}</dt>
           <dd>{usage ? formatBytes(usage.libraryBytes) : '—'}</dd>
-          <CacheUsage />
+          <CacheUsage key={libraryKey} />
           <dt>{t.diskFree}</dt>
           <dd>
             {usage?.volumeAvailableBytes != null && usage.volumeTotalBytes != null
