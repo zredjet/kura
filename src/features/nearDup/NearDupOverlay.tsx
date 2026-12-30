@@ -1,17 +1,16 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { isTauri } from '@tauri-apps/api/core';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
 import { ja } from '../../i18n/ja';
-import { onJobProgress } from '../../ipc/jobs';
 import type { NearDupCreditDto, NearDupGroupDto, NearDupItemDto } from '../../ipc/nearDup';
 import { formatBytes, formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
 import { isReplayed } from '../../lib/keys';
+import { onAnyJob } from '../../stores/jobsStore';
 import { useFontCompareStore } from '../fontCompare/fontCompareStore';
 import { useTriageStore } from '../triage/triageStore';
 import {
@@ -72,14 +71,26 @@ function formatSize(sizeBytes: number | null): string {
   return sizeBytes !== null ? formatBytes(sizeBytes) : t.sizeUnknown;
 }
 
+function sharesSingleUnit(group: NearDupGroupDto): boolean {
+  if (group.items.length === 0) {
+    return false;
+  }
+  const first = group.items[0]!;
+  if (first.unitIds.length > 0) {
+    return first.unitIds.some((uid) => group.items.every((item) => item.unitIds.includes(uid)));
+  }
+  return first.unitId !== null && group.items.every((item) => item.unitId === first.unitId);
+}
+
 interface CleanupDialogProps {
   group: NearDupGroupDto;
   busy: boolean;
+  error: string | null;
   onCancel: () => void;
   onConfirm: (keepItemId: number, creditSourceItemId: number | null) => void;
 }
 
-function CleanupDialog({ group, busy, onCancel, onConfirm }: CleanupDialogProps) {
+function CleanupDialog({ group, busy, error, onCancel, onConfirm }: CleanupDialogProps) {
   const titleId = useId();
   const [keepItemId, setKeepItemId] = useState<number>(group.suggestedBest);
   const [creditSourceItemId, setCreditSourceItemId] = useState<number | null>(null);
@@ -88,11 +99,27 @@ function CleanupDialog({ group, busy, onCancel, onConfirm }: CleanupDialogProps)
     () => group.items.filter((item) => item.itemId !== keepItemId && item.projectLinkCount > 0),
     [group.items, keepItemId],
   );
+  const unitLinkedTrash = useMemo(
+    () => group.items.filter((item) => item.itemId !== keepItemId && item.unitIds.length > 0),
+    [group.items, keepItemId],
+  );
+  const creditItems = useMemo(
+    () => group.items.filter((item) => item.credit !== null),
+    [group.items],
+  );
 
   const canConfirm = !busy && (!group.hasCreditConflict || creditSourceItemId !== null);
 
   return (
-    <Dialog labelledBy={titleId} onClose={onCancel} size="md">
+    <Dialog
+      labelledBy={titleId}
+      onClose={() => {
+        if (!busy) {
+          onCancel();
+        }
+      }}
+      size="md"
+    >
       <h2 id={titleId} className={styles.dialogTitle}>
         {t.cleanupDialogTitle}
       </h2>
@@ -109,6 +136,7 @@ function CleanupDialog({ group, busy, onCancel, onConfirm }: CleanupDialogProps)
                 type="radio"
                 name="near-dup-keep"
                 checked={isKeep}
+                disabled={busy}
                 onChange={() => setKeepItemId(item.itemId)}
               />
               <label htmlFor={radioId} className={styles.radioInfo}>
@@ -145,12 +173,26 @@ function CleanupDialog({ group, busy, onCancel, onConfirm }: CleanupDialogProps)
         </div>
       )}
 
+      {unitLinkedTrash.length > 0 && (
+        <div className={styles.warningBox} role="alert">
+          <p className={styles.warningTitle}>{t.cleanupUnitWarningTitle}</p>
+          <p className={styles.warningBody}>
+            {t.cleanupUnitWarningBody(formatCount(unitLinkedTrash.length))}
+          </p>
+          <ul className={styles.warningList}>
+            {unitLinkedTrash.map((item) => (
+              <li key={item.itemId}>{item.title || item.originalName}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {group.hasCreditConflict && (
         <div className={styles.conflictBox} role="group" aria-label={t.cleanupCreditTitle}>
           <p className={styles.conflictTitle}>{t.cleanupCreditTitle}</p>
           <p className={styles.warningBody}>{t.cleanupCreditBody}</p>
           <div className={styles.radioList} role="radiogroup" aria-label={t.cleanupCreditTitle}>
-            {group.items.map((item) => {
+            {creditItems.map((item) => {
               const radioId = `${titleId}-credit-${item.itemId}`;
               return (
                 <div key={item.itemId} className={styles.radioRow}>
@@ -159,6 +201,7 @@ function CleanupDialog({ group, busy, onCancel, onConfirm }: CleanupDialogProps)
                     type="radio"
                     name="near-dup-credit"
                     checked={creditSourceItemId === item.itemId}
+                    disabled={busy}
                     onChange={() => setCreditSourceItemId(item.itemId)}
                   />
                   <label htmlFor={radioId} className={styles.radioInfo}>
@@ -172,6 +215,12 @@ function CleanupDialog({ group, busy, onCancel, onConfirm }: CleanupDialogProps)
           {creditSourceItemId === null && (
             <p className={styles.warningBody}>{t.cleanupCreditRequired}</p>
           )}
+        </div>
+      )}
+
+      {error !== null && (
+        <div className={styles.dialogErrorBanner} role="alert">
+          {error}
         </div>
       )}
 
@@ -201,21 +250,23 @@ export function NearDupOverlay() {
   const threshold = useNearDupStore((s) => s.threshold);
   const includeLowVar = useNearDupStore((s) => s.includeLowVar);
   const status = useNearDupStore((s) => s.status);
+  const jobProgress = useNearDupStore((s) => s.jobProgress);
   const groups = useNearDupStore((s) => s.groups);
   const totalGroups = useNearDupStore((s) => s.totalGroups);
   const truncated = useNearDupStore((s) => s.truncated);
   const loading = useNearDupStore((s) => s.loading);
   const busyGroupKey = useNearDupStore((s) => s.busyGroupKey);
-  const cleanupGroupKey = useNearDupStore((s) => s.cleanupGroupKey);
+  const cleanupGroupSnapshot = useNearDupStore((s) => s.cleanupGroupSnapshot);
+  const cleanupError = useNearDupStore((s) => s.cleanupError);
   const error = useNearDupStore((s) => s.error);
   const openSeq = useNearDupStore((s) => s.openSeq);
-  const sessionId = useNearDupStore((s) => s.sessionId);
 
   const closeNearDup = useNearDupStore((s) => s.closeNearDup);
   const setThreshold = useNearDupStore((s) => s.setThreshold);
   const setIncludeLowVar = useNearDupStore((s) => s.setIncludeLowVar);
   const refreshStatus = useNearDupStore((s) => s.refreshStatus);
   const loadGroups = useNearDupStore((s) => s.loadGroups);
+  const handlePhashJobEvent = useNearDupStore((s) => s.handlePhashJobEvent);
   const startBackfill = useNearDupStore((s) => s.startBackfill);
   const groupIntoSetUnit = useNearDupStore((s) => s.groupIntoSetUnit);
   const dismissGroup = useNearDupStore((s) => s.dismissGroup);
@@ -228,6 +279,7 @@ export function NearDupOverlay() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const prevResetKeyRef = useRef<string | null>(null);
 
   const virtualizer = useVirtualizer({
     count: open ? groups.length : 0,
@@ -267,60 +319,39 @@ export function NearDupOverlay() {
     };
   }, []);
 
-  // 再オープン・条件変更時にスクロール位置と仮想計測をリセット
+  // 再オープン・条件変更時にスクロール位置を戻し、行追加・高さ変化後も仮想計測をやり直す
+  useLayoutEffect(() => {
+    if (!open) {
+      prevResetKeyRef.current = null;
+      return;
+    }
+    const resetKey = `${openSeq}:${threshold}:${includeLowVar}`;
+    if (prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = 0;
+      }
+      virtualizer.scrollToOffset(0);
+    }
+    virtualizer.measure();
+    virtualizer.getVirtualItems();
+    const root = scrollRef.current;
+    if (root) {
+      for (const el of root.querySelectorAll<HTMLElement>('[data-index]')) {
+        virtualizer.measureElement(el);
+      }
+    }
+  }, [open, openSeq, threshold, includeLowVar, groups, virtualizer]);
+
+  // jobsStore の onAnyJob 経由で sessionId 隔離済みの phash 進捗を受ける（running 中は DB 全走査しない）
   useEffect(() => {
     if (!open) {
       return;
     }
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-    }
-    virtualizer.scrollToOffset(0);
-    virtualizer.measure();
-  }, [open, openSeq, threshold, includeLowVar, virtualizer]);
-
-  // job://progress（phash）をアクティブ sessionId に絞って購読し、進捗・完了を反映
-  useEffect(() => {
-    if (!open || !isTauri()) {
-      return;
-    }
-    let alive = true;
-    let unlisten: (() => void) | null = null;
-    onJobProgress((event) => {
-      if (!alive || event.kind !== 'phash') {
-        return;
-      }
-      if (sessionId !== null && event.sessionId !== 0 && event.sessionId !== sessionId) {
-        return;
-      }
-      if (event.state === 'done') {
-        void refreshStatus();
-        void loadGroups();
-      } else if (
-        event.state === 'running' ||
-        event.state === 'queued' ||
-        event.state === 'failed' ||
-        event.state === 'canceled' ||
-        event.state === 'paused'
-      ) {
-        void refreshStatus();
-      }
-    })
-      .then((fn) => {
-        if (alive) {
-          unlisten = fn;
-        } else {
-          fn();
-        }
-      })
-      .catch(() => {
-        // テスト・非 Tauri 環境では無視
-      });
-    return () => {
-      alive = false;
-      unlisten?.();
-    };
-  }, [open, sessionId, refreshStatus, loadGroups]);
+    return onAnyJob((event) => {
+      handlePhashJobEvent(event);
+    });
+  }, [open, handlePhashJobEvent]);
 
   // フォーカストラップ（通知 Undo 含む）＋上位オーバーレイに譲る Escape
   useEffect(() => {
@@ -365,6 +396,9 @@ export function NearDupOverlay() {
         } else if (e.shiftKey && (active === first || active === root)) {
           e.preventDefault();
           last.focus();
+        } else if (e.shiftKey && active === firstNotice && lastInside) {
+          e.preventDefault();
+          lastInside.focus();
         } else if (!e.shiftKey && active === last) {
           e.preventDefault();
           first.focus();
@@ -377,14 +411,6 @@ export function NearDupOverlay() {
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [open, closeNearDup]);
-
-  const cleanupGroup = useMemo(
-    () =>
-      cleanupGroupKey !== null
-        ? (groups.find((g) => g.groupKey === cleanupGroupKey) ?? null)
-        : null,
-    [groups, cleanupGroupKey],
-  );
 
   if (!open) {
     return null;
@@ -405,24 +431,28 @@ export function NearDupOverlay() {
           <h1 id={titleId} className={styles.title}>
             {t.title}
           </h1>
-          {status !== null && (
+          {(status !== null || jobProgress !== null) && (
             <span className={styles.statusPill}>
-              {t.statusProgress(formatCount(status.hashedCount), formatCount(status.totalEligible))}
-              {status.staleCount > 0 ? t.statusStale(formatCount(status.staleCount)) : ''}
-              {status.jobRunning ? ` · ${t.statusRunning}` : ''}
+              {status !== null
+                ? `${t.statusProgress(formatCount(status.hashedCount), formatCount(status.totalEligible))}${status.staleCount > 0 ? t.statusStale(formatCount(status.staleCount)) : ''}`
+                : ''}
+              {status?.jobRunning || jobProgress !== null
+                ? `${status !== null ? ' · ' : ''}${jobProgress?.message ? `${t.statusRunning} ${jobProgress.message}` : t.statusRunning}`
+                : ''}
             </span>
           )}
         </div>
         <div className={styles.headerRight}>
           <Button
             variant="primary"
-            disabled={status?.jobRunning === true}
+            disabled={status?.jobRunning === true || busyGroupKey !== null}
             onClick={() => void startBackfill()}
           >
             {t.startBackfill}
           </Button>
           <Button
             variant="secondary"
+            disabled={busyGroupKey !== null}
             onClick={() => {
               void refreshStatus();
               void loadGroups();
@@ -455,6 +485,7 @@ export function NearDupOverlay() {
                     : styles.segmentBtn
                 }
                 aria-pressed={threshold === value}
+                disabled={busyGroupKey !== null}
                 onClick={() => void setThreshold(value)}
               >
                 {THRESHOLD_LABELS[value]}
@@ -466,6 +497,7 @@ export function NearDupOverlay() {
           <input
             type="checkbox"
             checked={includeLowVar}
+            disabled={busyGroupKey !== null}
             onChange={(e) => void setIncludeLowVar(e.target.checked)}
           />
           {t.includeLowVar}
@@ -523,6 +555,14 @@ export function NearDupOverlay() {
                             ? t.exactDuplicate
                             : t.distanceBadge(formatCount(group.distance))}
                         </span>
+                        {group.truncatedBlobs && (
+                          <span className={`${styles.badge} ${styles.badgeWarn}`}>
+                            {t.truncatedBlobsBadge(
+                              formatCount(group.blobIds.length),
+                              formatCount(group.totalBlobCount),
+                            )}
+                          </span>
+                        )}
                         {group.hasCreditConflict && (
                           <span className={`${styles.badge} ${styles.badgeConflict}`}>
                             {t.creditConflictBadge}
@@ -532,7 +572,7 @@ export function NearDupOverlay() {
                       <div className={styles.groupActions}>
                         <Button
                           variant="primary"
-                          disabled={busyGroupKey !== null}
+                          disabled={busyGroupKey !== null || sharesSingleUnit(group)}
                           onClick={() => void groupIntoSetUnit(group.groupKey)}
                         >
                           {t.actionGroupUnit}
@@ -546,7 +586,11 @@ export function NearDupOverlay() {
                         </Button>
                         <Button
                           variant="secondary"
-                          disabled={busyGroupKey !== null || group.blobIds.length < 2}
+                          disabled={
+                            busyGroupKey !== null ||
+                            group.blobIds.length < 2 ||
+                            group.truncatedBlobs
+                          }
                           onClick={() => void dismissGroup(group.groupKey)}
                         >
                           {t.actionDismiss}
@@ -569,15 +613,16 @@ export function NearDupOverlay() {
                                 source={{
                                   hash: item.hash,
                                   kind: 'image',
-                                  thumbState: 'ready',
+                                  thumbState: item.thumbState,
                                   thumbRev: item.thumbRev,
-                                  alpha: null,
-                                  pixelArt: false,
+                                  alpha: item.alpha,
+                                  pixelArt: item.pixelArt,
                                 }}
                                 size="s"
                                 fit="contain"
                                 className={styles.thumbImg}
                                 loading="lazy"
+                                fallback={<span>{item.ext.toUpperCase()}</span>}
                               />
                             </div>
                             <div className={styles.itemTitle}>
@@ -616,14 +661,15 @@ export function NearDupOverlay() {
         )}
       </div>
 
-      {cleanupGroup && (
+      {cleanupGroupSnapshot && (
         <CleanupDialog
-          key={`${cleanupGroup.groupKey}-${openSeq}`}
-          group={cleanupGroup}
-          busy={busyGroupKey === cleanupGroup.groupKey}
+          key={`${cleanupGroupSnapshot.groupKey}-${openSeq}`}
+          group={cleanupGroupSnapshot}
+          busy={busyGroupKey === cleanupGroupSnapshot.groupKey}
+          error={cleanupError}
           onCancel={closeCleanupDialog}
           onConfirm={(keepItemId, creditSourceItemId) => {
-            void executeCleanup(cleanupGroup.groupKey, keepItemId, creditSourceItemId);
+            void executeCleanup(cleanupGroupSnapshot.groupKey, keepItemId, creditSourceItemId);
           }}
         />
       )}

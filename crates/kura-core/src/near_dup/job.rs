@@ -12,8 +12,7 @@
 //!   各 `_s` デコード前に確保し、有界バッチ（64 件）ごとに DB へ永続化して `yield` / `cancel` に応じる。
 
 use std::fs::{self, File};
-use std::io::Read;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
@@ -26,7 +25,7 @@ use kura_engine::doc::DecodeOptions;
 use kura_engine::{Limits, Monitor, Shape, Value};
 use rusqlite::{Connection, params};
 
-use super::hash_bits_to_i64;
+use super::{hash_bits_to_i64, is_fresh_phash};
 use crate::db::Db;
 use crate::edit::EngineServices;
 use crate::jobs::{Control, JobContext, JobEnd, JobHandler};
@@ -100,25 +99,6 @@ pub(crate) fn locate_small_thumb(
     None
 }
 
-/// `_s` ファイルの上限付き読み込み。
-fn read_bounded(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let len = file.metadata()?.len();
-    if len == 0 || len > MAX_THUMB_BYTES {
-        return Err(CoreError::TooLarge(format!(
-            "サムネイルの大きさが範囲外です（{len} バイト）"
-        )));
-    }
-    let mut buf = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-    file.take(MAX_THUMB_BYTES + 1).read_to_end(&mut buf)?;
-    if (buf.len() as u64) > MAX_THUMB_BYTES {
-        return Err(CoreError::TooLarge(
-            "サムネイルの大きさが上限を超えました".into(),
-        ));
-    }
-    Ok(buf)
-}
-
 fn format_id(format: ThumbFormat) -> &'static str {
     match format {
         ThumbFormat::Png => "png",
@@ -126,7 +106,7 @@ fn format_id(format: ThumbFormat) -> &'static str {
     }
 }
 
-/// `_s` サムネイル 1 枚をデコードして知覚ハッシュを求める（`MemoryBudget` 保護付き）。
+/// `_s` サムネイル 1 枚を 1 回だけ開き、サイズ検証・事前予算確保・デコードを経て知覚ハッシュを求める。
 fn compute_for_thumb(
     thumb: &SmallThumb,
     candidate: &Candidate,
@@ -134,31 +114,61 @@ fn compute_for_thumb(
     engine: Option<&EngineServices>,
     ctx: &JobContext,
 ) -> std::result::Result<Option<PerceptualHash>, CoreError> {
-    let bytes = read_bounded(&thumb.path)?;
+    let file = File::open(&thumb.path)?;
+    let len = file.metadata()?.len();
+    if len == 0 || len > MAX_THUMB_BYTES {
+        return Err(CoreError::TooLarge(format!(
+            "サムネイルの大きさが範囲外です（{len} バイト）"
+        )));
+    }
     let fmt = format_id(thumb.format);
     let limits = Limits::default();
     let mon = PhashMonitor(ctx);
+
+    // 読込前にも圧縮バイト分の予算を確保（エンジン利用時）
+    let read_lease: Option<Lease> = if let Some(services) = engine {
+        let runtime = services.runtime()?;
+        match runtime
+            .budget()
+            .acquire(len.max(1 << 20), Class::Bulk, &mon)
+        {
+            Ok(lease) => Some(lease),
+            Err(kura_engine::EngineError::Canceled) => return Ok(None),
+            Err(err) => return Err(CoreError::TooLarge(err.to_string())),
+        }
+    } else {
+        None
+    };
+
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(MAX_THUMB_BYTES + 1).read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > MAX_THUMB_BYTES {
+        return Err(CoreError::TooLarge(
+            "サムネイルの大きさが上限を超えました".into(),
+        ));
+    }
+
+    let mut cursor = std::io::Cursor::new(&bytes);
     let (shape, _) = codecs
-        .shape_path_monitored(&thumb.path, fmt, &DecodeOptions::default(), &limits, &mon)
+        .shape(&mut cursor, fmt, &DecodeOptions::default(), &limits)
         .map_err(|e| CoreError::Unsupported(e.to_string()))?;
+    let codec_work = codecs.decode_work_bytes(fmt, &shape);
     let (w, h, est_bytes) = match shape {
         Shape::Image { w, h, .. } => {
             let max_w = u32::try_from(w.max()).unwrap_or(u32::MAX);
             let max_h = u32::try_from(h.max()).unwrap_or(u32::MAX);
-            (
-                max_w,
-                max_h,
-                w.max().saturating_mul(h.max()).saturating_mul(8),
-            )
+            let px_est = w.max().saturating_mul(h.max()).saturating_mul(8);
+            (max_w, max_h, px_est.saturating_add(codec_work).max(len))
         }
-        Shape::Frames { w, h, .. } => {
+        Shape::Frames { w, h, count, .. } => {
             let max_w = u32::try_from(w.max()).unwrap_or(u32::MAX);
             let max_h = u32::try_from(h.max()).unwrap_or(u32::MAX);
-            (
-                max_w,
-                max_h,
-                w.max().saturating_mul(h.max()).saturating_mul(16),
-            )
+            let px_est = w
+                .max()
+                .saturating_mul(h.max())
+                .saturating_mul(count.max().max(2))
+                .saturating_mul(4);
+            (max_w, max_h, px_est.saturating_add(codec_work).max(len))
         }
         Shape::Audio { .. } | Shape::Font { .. } => return Ok(None),
     };
@@ -168,8 +178,9 @@ fn compute_for_thumb(
         )));
     }
 
-    // エンジンの実行環境があれば Class::Bulk のメモリ予算を必ず確保してからデコードする
-    let _lease: Option<Lease> = if let Some(services) = engine {
+    // 展開後の必要量で予算を確保し直す（デコード中の OOM を防ぐ）
+    drop(read_lease);
+    let _decode_lease: Option<Lease> = if let Some(services) = engine {
         let runtime = services.runtime()?;
         match runtime
             .budget()
@@ -187,7 +198,9 @@ fn compute_for_thumb(
         return Ok(None);
     }
 
-    let mut cursor = std::io::Cursor::new(&bytes);
+    cursor
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| CoreError::Invalid(e.to_string()))?;
     let (value, _) = codecs
         .decode(&mut cursor, fmt, &DecodeOptions::default(), &limits, &mon)
         .map_err(|e| CoreError::Invalid(e.to_string()))?;
@@ -218,48 +231,61 @@ fn compute_for_thumb(
     Ok(Some(ph))
 }
 
+/// `idx_items_blob` 索引を順走査して `TEMP B-TREE FOR GROUP BY` を回避し、Rust 側で連続する `blob_id` を畳み込む。
+pub(crate) const CANDIDATE_QUERY: &str = "SELECT i.blob_id, b.hash, i.width, i.height, i.thumb_rev,
+            COALESCE(mf.frame_count, 1), bp.algo_ver, bp.thumb_gen
+       FROM items i INDEXED BY idx_items_blob
+       JOIN blobs b ON b.id = i.blob_id
+       LEFT JOIN media_facts mf ON mf.blob_id = i.blob_id
+       LEFT JOIN blob_phashes bp ON bp.blob_id = i.blob_id
+      WHERE i.blob_id > ?1
+        AND i.trashed_at IS NULL
+        AND i.kind = 'image'
+        AND i.thumb_state IN ('ready', 'stale')
+      ORDER BY i.blob_id ASC
+      LIMIT ?2";
+
 fn load_candidates(conn: &Connection, after_blob_id: i64, limit: usize) -> Result<Vec<Candidate>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT i.blob_id, b.hash,
-                COALESCE(MAX(i.width), 0),
-                COALESCE(MAX(i.height), 0),
-                MAX(i.thumb_rev),
-                COALESCE(mf.has_loop, 0),
-                bp.algo_ver,
-                bp.thumb_gen
-           FROM items i
-           JOIN blobs b ON b.id = i.blob_id
-           LEFT JOIN media_facts mf ON mf.blob_id = i.blob_id
-           LEFT JOIN blob_phashes bp ON bp.blob_id = i.blob_id
-          WHERE i.trashed_at IS NULL
-            AND i.kind = 'image'
-            AND i.blob_id IS NOT NULL
-            AND i.blob_id > ?1
-            AND i.thumb_state IN ('ready', 'stale')
-          GROUP BY i.blob_id
-          ORDER BY i.blob_id ASC
-          LIMIT ?2",
-    )?;
+    let mut stmt = conn.prepare_cached(CANDIDATE_QUERY)?;
     let rows = stmt.query_map(params![after_blob_id, limit as i64], |r| {
         let hash_vec: Vec<u8> = r.get(1)?;
         let hash: [u8; 32] = hash_vec.try_into().map_err(|_| {
             rusqlite::Error::InvalidColumnType(1, "hash".into(), rusqlite::types::Type::Blob)
         })?;
-        let w: i64 = r.get(2)?;
-        let h: i64 = r.get(3)?;
+        let w: Option<i64> = r.get(2)?;
+        let h: Option<i64> = r.get(3)?;
         let algo_ver: Option<i64> = r.get(6)?;
         Ok(Candidate {
             blob_id: r.get(0)?,
             hash,
-            source_w: u32::try_from(w.max(0)).unwrap_or(0),
-            source_h: u32::try_from(h.max(0)).unwrap_or(0),
+            source_w: u32::try_from(w.unwrap_or(0).max(0)).unwrap_or(0),
+            source_h: u32::try_from(h.unwrap_or(0).max(0)).unwrap_or(0),
             thumb_rev: r.get(4)?,
-            animated: r.get::<_, i64>(5)? != 0,
+            animated: r.get::<_, i64>(5)? > 1,
             existing_algo_ver: algo_ver.and_then(|v| u32::try_from(v).ok()),
             existing_thumb_gen: r.get(7)?,
         })
     })?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    let raw: Vec<Candidate> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    let hit_limit = raw.len() == limit;
+    let mut grouped: Vec<Candidate> = Vec::with_capacity(raw.len());
+    for row in raw {
+        if let Some(last) = grouped.last_mut()
+            && last.blob_id == row.blob_id
+        {
+            last.source_w = last.source_w.max(row.source_w);
+            last.source_h = last.source_h.max(row.source_h);
+            last.thumb_rev = last.thumb_rev.max(row.thumb_rev);
+            last.animated |= row.animated;
+            continue;
+        }
+        grouped.push(row);
+    }
+    // ページ境界で同一 blob_id が分断されないよう、満杯時は末尾グループを次バッチへ回す（2 件以上ある場合）
+    if hit_limit && grouped.len() > 1 {
+        grouped.pop();
+    }
+    Ok(grouped)
 }
 
 fn count_eligible(db: &Db) -> Result<u64> {
@@ -267,9 +293,9 @@ fn count_eligible(db: &Db) -> Result<u64> {
         let n: i64 = conn.query_row(
             "SELECT COUNT(DISTINCT blob_id)
                FROM items
-              WHERE trashed_at IS NULL
+              WHERE blob_id IS NOT NULL
+                AND trashed_at IS NULL
                 AND kind = 'image'
-                AND blob_id IS NOT NULL
                 AND thumb_state IN ('ready', 'stale')",
             [],
             |r| r.get(0),
@@ -278,15 +304,22 @@ fn count_eligible(db: &Db) -> Result<u64> {
     })
 }
 
-fn persist_batch(db: &Db, rows: Vec<(i64, String, PerceptualHash)>, now: i64) -> Result<()> {
+/// 書込直前に `blobs(id, hash)` の一致を条件化し、途中削除・ID 再利用された blob を安全にスキップする。
+pub(crate) fn persist_batch(
+    db: &Db,
+    rows: Vec<(i64, [u8; 32], String, PerceptualHash)>,
+    now: i64,
+) -> Result<usize> {
     if rows.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     db.write(move |tx| {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO blob_phashes
                (blob_id, algo_ver, thumb_gen, dhash64, phash64, alpha_hash64, luma_var, flags, computed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             SELECT b.id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+               FROM blobs b
+              WHERE b.id = ?1 AND b.hash = ?2
              ON CONFLICT(blob_id) DO UPDATE SET
                algo_ver = excluded.algo_ver,
                thumb_gen = excluded.thumb_gen,
@@ -297,9 +330,11 @@ fn persist_batch(db: &Db, rows: Vec<(i64, String, PerceptualHash)>, now: i64) ->
                flags = excluded.flags,
                computed_at = excluded.computed_at",
         )?;
-        for (blob_id, thumb_gen, ph) in rows {
-            stmt.execute(params![
+        let mut written = 0usize;
+        for (blob_id, expected_hash, thumb_gen, ph) in rows {
+            let changed = stmt.execute(params![
                 blob_id,
+                &expected_hash[..],
                 i64::from(PERCEPTUAL_HASH_ALGO_VER),
                 thumb_gen,
                 hash_bits_to_i64(ph.dhash64),
@@ -309,8 +344,9 @@ fn persist_batch(db: &Db, rows: Vec<(i64, String, PerceptualHash)>, now: i64) ->
                 i64::from(ph.flags),
                 now
             ])?;
+            written += changed;
         }
-        Ok(())
+        Ok(written)
     })
 }
 
@@ -379,8 +415,11 @@ impl JobHandler for PhashHandler {
                     continue;
                 };
 
-                if candidate.existing_algo_ver == Some(PERCEPTUAL_HASH_ALGO_VER)
-                    && candidate.existing_thumb_gen.as_deref() == Some(thumb.thumb_gen.as_str())
+                if is_fresh_phash(
+                    candidate.existing_algo_ver.map(i64::from),
+                    candidate.existing_thumb_gen.as_deref(),
+                    candidate.thumb_rev,
+                ) && candidate.existing_thumb_gen.as_deref() == Some(thumb.thumb_gen.as_str())
                 {
                     reused += 1;
                     processed += 1;
@@ -389,7 +428,7 @@ impl JobHandler for PhashHandler {
 
                 match compute_for_thumb(&thumb, candidate, &codecs, self.engine.as_deref(), ctx) {
                     Ok(Some(ph)) => {
-                        to_write.push((candidate.blob_id, thumb.thumb_gen, ph));
+                        to_write.push((candidate.blob_id, candidate.hash, thumb.thumb_gen, ph));
                         computed += 1;
                         processed += 1;
                     }

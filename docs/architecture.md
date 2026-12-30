@@ -147,7 +147,7 @@
 | | `folder_create(parentId, name, sessionId?)` / `folder_update(id, { name?, color? })` / `folder_move(id, parentId, beforeId)` / `folder_delete(id, sessionId?)` | 同じ親の下で名前は重複不可（`Conflict`）、「/」は不可。自分の中へは移せない。削除は中のフォルダごと（アイテムは残る。参照がなくなった folder ユニットも消す）。`sessionId` 指定時は別ライブラリへの誤削除・誤作成を `Conflict` で拒否 |
 | | `items_set_folders(itemIds, add, remove, sessionId?)` | フォルダへの所属の付け外し（`sessionId` 不一致時は `Conflict`） |
 | ユニット | `unit_detail(id)` / `units_list(filter, kind?, limit)` | インスペクタ用の詳細、選ぶための一覧（更新の新しい順） |
-| | `unit_create_set(name, itemIds)` / `unit_create_folder(name, folders)` | set は渡した順＝manual、表紙は先頭。folder は名前順 |
+| | `unit_create_set(name, itemIds, sessionId?)` / `unit_create_folder(name, folders)` | set は渡した順＝manual、表紙は先頭（`sessionId` 不一致時は `Conflict`）。folder は名前順 |
 | | `unit_update(id, patch)` | 名前・表紙・並び順・逆順・ユニット内シャッフル・画像の表示時間（0 で既定）。folder は manual にできない。評価・メモ・タグは `entries_update` で（メンバーにも付ける） |
 | | `unit_add_items(id, itemIds)` / `unit_remove_items(id, itemIds)` / `unit_reorder(id, itemIds)` / `unit_set_folders(id, folders)` / `unit_delete(id)` | set のメンバーの追加・削除・並べ替え（並べ替えると manual になる）、folder の参照フォルダの置き換え、解除（アイテムは残る）。`docs/playlists.md` §2 |
 | スマートフォルダ | `smart_folders_list(withCounts?, utcOffsetMinutes)` / `smart_folder_save(name, query)` / `smart_folder_update(id, name?, query?)` / `smart_folder_delete(id)` | 条件は検索の文字列のまま保存（解析できない条件は保存しない）。件数は一致するアイテムの数 |

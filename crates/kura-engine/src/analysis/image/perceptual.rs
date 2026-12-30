@@ -5,13 +5,16 @@
 //! - エリア（ボックス）縮小：厳密な `u128` 整数重み付きの分離可能 2 段ボックス平均（横 → 縦）。
 //!   `mul_add` や OS libm に依存しないため、プラットフォーム間で丸め差が起きない。
 //! - `dhash64`：`9×8` に縮小した輝度の横勾配（`luma[y*9 + x] > luma[y*9 + x + 1]` をビット `y*8 + x`）。
+//!   ただし `FLAG_LOW_VAR`（輝度・アルファとも低分散）のときは、平均 RGB `(r, g, b)` をハミング距離保存の
+//!   温度計符号（各チャンネル 21 ビット＝計 63 ビット）として格納し、単色赤と単色青等の誤統合を防ぐ。
 //! - `phash64`：`32×32` に縮小した輝度に決定的な 2D DCT-II（`crate::math::cos` で固定生成した係数表）を
 //!   適用し、左上 `8×8` のうち DC `(0, 0)` を除く 63 個の AC 係数について、昇順中央値（添字 31）より
 //!   厳密に大きい（`>`）係数をビット `0..63` に立てる（ビット 63 は常に 0。単色画像は `0u64`）。
-//! - `alpha_hash64`：`9×8` に縮小したアルファ値の横勾配 dHash。RGB が単色 `#FFFFFF` の透過 UI アイコンでも
-//!   シルエットの違いを判別できる。
+//! - `alpha_hash64`：`8×8` にボックス縮小したアルファ格子の 2D 占有ビットマップ（各セル平均が `>= 128` なら 1）。
+//!   上下・左右半白や全面透過／不透明、RGB が単色 `#FFFFFF` の透過 UI アイコンでもシルエットを確実に区別する。
 //! - `luma_var`：`32×32` に縮小した `[0.0, 1.0]` 正規化輝度の分散（`f32`、単色は `0.0`）。
-//! - `flags`：`FLAG_LOW_VAR`（`luma_var < LOW_VAR_THRESHOLD`）・`FLAG_HAS_ALPHA`（いずれかの画素で `alpha < 255`）・
+//! - `flags`：`FLAG_LOW_VAR`（`luma_var < LOW_VAR_THRESHOLD && alpha_var < LOW_VAR_THRESHOLD`）・
+//!   `FLAG_HAS_ALPHA`（いずれかの画素で `alpha < 255`）・
 //!   `FLAG_TINY`（`source_w <= 16 || source_h <= 16`）・`FLAG_ANIMATED`（呼び出し元指定のマルチフレーム印）。
 
 use std::sync::OnceLock;
@@ -38,9 +41,27 @@ pub const LOW_VAR_THRESHOLD: f32 = 0.00015;
 
 const DHASH_W: usize = 9;
 const DHASH_H: usize = 8;
+const ALPHA_OCC_SIZE: usize = 8;
 const PHASH_SIZE: usize = 32;
 const DCT_LOW: usize = 8;
 const BAND_ROWS: usize = 64;
+
+/// 0..=255 の平均チャンネル値を 21 ビット温度計符号（ハミング距離が色差に比例）へ変換する。
+#[inline]
+fn thermometer21(value: u128) -> u64 {
+    let level = ((value.min(255) * 21) + 127) / 255;
+    if level == 0 {
+        0
+    } else {
+        (1u64 << (level as u32)) - 1
+    }
+}
+
+/// 平均 RGB を 63 ビットの温度計符号（R:0..21, G:21..42, B:42..63）へパックする。
+#[inline]
+fn solid_rgb_dhash(mean_r: u128, mean_g: u128, mean_b: u128) -> u64 {
+    thermometer21(mean_r) | (thermometer21(mean_g) << 21) | (thermometer21(mean_b) << 42)
+}
 
 /// 計算済みの知覚ハッシュ一式。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,8 +166,12 @@ pub fn compute_perceptual_hash(
     let palette = raster.palette().map(|p| p.colors.as_slice());
 
     let mut d_luma_acc = [0u128; DHASH_W * DHASH_H];
-    let mut d_alpha_acc = [0u128; DHASH_W * DHASH_H];
+    let mut a_occ_acc = [0u128; ALPHA_OCC_SIZE * ALPHA_OCC_SIZE];
     let mut p_luma_acc = [0u128; PHASH_SIZE * PHASH_SIZE];
+    let mut p_alpha_acc = [0u128; PHASH_SIZE * PHASH_SIZE];
+    let mut sum_r = 0u128;
+    let mut sum_g = 0u128;
+    let mut sum_b = 0u128;
     let mut has_alpha = false;
 
     let mut band_buf = vec![
@@ -162,6 +187,7 @@ pub fn compute_perceptual_hash(
 
     let sh_d = h as u128;
     let th_d = DHASH_H as u128;
+    let th_a = ALPHA_OCC_SIZE as u128;
     let sh_p = h as u128;
     let th_p = PHASH_SIZE as u128;
 
@@ -188,6 +214,9 @@ pub fn compute_perceptual_hash(
                 if a < 255 {
                     has_alpha = true;
                 }
+                sum_r += u128::from(r);
+                sum_g += u128::from(g);
+                sum_b += u128::from(b);
                 // Rec.709 整数輝度（0..=2550000 のまま保ち、除算は最後に 1 回だけ行って精度を保つ）
                 let y_scaled =
                     2126u64 * u64::from(r) + 7152u64 * u64::from(g) + 722u64 * u64::from(b);
@@ -195,7 +224,7 @@ pub fn compute_perceptual_hash(
                 row_alpha[x] = u64::from(a);
             }
 
-            // 縦方向のボックス重みを各行に対して厳密に割り振る（9×8）
+            // 縦方向のボックス重みを各行に対して厳密に割り振る（輝度 9×8）
             let mut pos = (y as u128) * th_d;
             let row_end = ((y + 1) as u128) * th_d;
             let mut ty = (pos / sh_d) as usize;
@@ -211,20 +240,35 @@ pub fn compute_perceptual_hash(
                     &mut d_luma_acc[base..base + DHASH_W],
                     ry,
                 );
-                add_horizontal_weighted(
-                    &row_alpha,
-                    w,
-                    DHASH_W,
-                    &mut d_alpha_acc[base..base + DHASH_W],
-                    ry,
-                );
                 pos = next;
                 if pos == t_end {
                     ty += 1;
                 }
             }
 
-            // 縦方向のボックス重み（32×32）
+            // 縦方向のボックス重み（アルファ 2D 占有 8×8）
+            let mut pos_a = (y as u128) * th_a;
+            let row_end_a = ((y + 1) as u128) * th_a;
+            let mut ty_a = (pos_a / sh_d) as usize;
+            while pos_a < row_end_a && ty_a < ALPHA_OCC_SIZE {
+                let t_end = ((ty_a + 1) as u128) * sh_d;
+                let next = if row_end_a < t_end { row_end_a } else { t_end };
+                let ry = next - pos_a;
+                let base = ty_a * ALPHA_OCC_SIZE;
+                add_horizontal_weighted(
+                    &row_alpha,
+                    w,
+                    ALPHA_OCC_SIZE,
+                    &mut a_occ_acc[base..base + ALPHA_OCC_SIZE],
+                    ry,
+                );
+                pos_a = next;
+                if pos_a == t_end {
+                    ty_a += 1;
+                }
+            }
+
+            // 縦方向のボックス重み（32×32：輝度 DCT ＆ アルファ分散）
             let mut pos_p = (y as u128) * th_p;
             let row_end_p = ((y + 1) as u128) * th_p;
             let mut ty_p = (pos_p / sh_p) as usize;
@@ -240,6 +284,13 @@ pub fn compute_perceptual_hash(
                     &mut p_luma_acc[base..base + PHASH_SIZE],
                     ry,
                 );
+                add_horizontal_weighted(
+                    &row_alpha,
+                    w,
+                    PHASH_SIZE,
+                    &mut p_alpha_acc[base..base + PHASH_SIZE],
+                    ry,
+                );
                 pos_p = next;
                 if pos_p == t_end {
                     ty_p += 1;
@@ -249,9 +300,8 @@ pub fn compute_perceptual_hash(
         y0 += rows;
     }
 
-    // 9×8 dHash（輝度とアルファ）は整数比較のみで厳密（正規化係数が全セル共通のため割り算不要）
+    // 9×8 輝度 dHash（整数比較のみ）
     let mut dhash64 = 0u64;
-    let mut alpha_hash64 = 0u64;
     for y in 0..DHASH_H {
         let base = y * DHASH_W;
         for x in 0..8 {
@@ -259,21 +309,33 @@ pub fn compute_perceptual_hash(
             if d_luma_acc[base + x] > d_luma_acc[base + x + 1] {
                 dhash64 |= 1u64 << bit;
             }
-            if d_alpha_acc[base + x] > d_alpha_acc[base + x + 1] {
-                alpha_hash64 |= 1u64 << bit;
-            }
         }
     }
 
-    // 32×32 の輝度を [0.0, 1.0] の f64 へ正規化（1 回の除算）
+    // 8×8 アルファ 2D 占有ビットマップ（各セル重み総和は厳密に w * h のため >= 128 * w * h で完全決定）
     let area_p = (w as u128) * (h as u128);
+    let alpha_occ_threshold = 128u128 * area_p;
+    let mut alpha_hash64 = 0u64;
+    for (bit, &acc) in a_occ_acc.iter().enumerate() {
+        if acc >= alpha_occ_threshold {
+            alpha_hash64 |= 1u64 << (bit as u32);
+        }
+    }
+
+    // 32×32 の輝度・アルファを [0.0, 1.0] の f64 へ正規化（1 回の除算）
     let denom_p = (area_p * 2_550_000u128) as f64;
+    let denom_a = (area_p * 255u128) as f64;
     let mut grid = [0.0f64; PHASH_SIZE * PHASH_SIZE];
+    let mut alpha_grid = [0.0f64; PHASH_SIZE * PHASH_SIZE];
     let mut sum = 0.0f64;
-    for (dst, &acc) in grid.iter_mut().zip(p_luma_acc.iter()) {
-        let v = (acc as f64) / denom_p;
-        *dst = v;
-        sum += v;
+    let mut alpha_sum = 0.0f64;
+    for (i, (&la, &aa)) in p_luma_acc.iter().zip(p_alpha_acc.iter()).enumerate() {
+        let lv = (la as f64) / denom_p;
+        grid[i] = lv;
+        sum += lv;
+        let av = (aa as f64) / denom_a;
+        alpha_grid[i] = av;
+        alpha_sum += av;
     }
     let all_flat = p_luma_acc.iter().all(|&v| v == p_luma_acc[0]);
     let mean = sum / ((PHASH_SIZE * PHASH_SIZE) as f64);
@@ -283,6 +345,18 @@ pub fn compute_perceptual_hash(
         let mut var_sum = 0.0f64;
         for &v in &grid {
             let d = v - mean;
+            var_sum += d * d;
+        }
+        (var_sum / ((PHASH_SIZE * PHASH_SIZE) as f64)) as f32
+    };
+    let all_alpha_flat = p_alpha_acc.iter().all(|&v| v == p_alpha_acc[0]);
+    let alpha_mean = alpha_sum / ((PHASH_SIZE * PHASH_SIZE) as f64);
+    let alpha_var = if all_alpha_flat {
+        0.0f32
+    } else {
+        let mut var_sum = 0.0f64;
+        for &v in &alpha_grid {
+            let d = v - alpha_mean;
             var_sum += d * d;
         }
         (var_sum / ((PHASH_SIZE * PHASH_SIZE) as f64)) as f32
@@ -343,8 +417,14 @@ pub fn compute_perceptual_hash(
     }
 
     let mut flags = 0u32;
-    if luma_var < LOW_VAR_THRESHOLD {
+    let low_var = luma_var < LOW_VAR_THRESHOLD && alpha_var < LOW_VAR_THRESHOLD;
+    if low_var {
         flags |= FLAG_LOW_VAR;
+        // 輝度・アルファとも一様な単色画像は平均 RGB の 63 ビット温度計符号を dhash64 に入れて色差を保存する
+        let mean_r = (sum_r + area_p / 2) / area_p;
+        let mean_g = (sum_g + area_p / 2) / area_p;
+        let mean_b = (sum_b + area_p / 2) / area_p;
+        dhash64 = solid_rgb_dhash(mean_r, mean_g, mean_b);
     }
     if has_alpha {
         flags |= FLAG_HAS_ALPHA;
@@ -466,50 +546,69 @@ mod tests {
 
     #[test]
     fn transparent_white_icons_are_separated_by_alpha_hash() {
-        // RGB は全面 #FFFFFF、アルファ形状だけ円 vs 左寄り縦帯＋四角（非対称）
-        let circle = make_rgba8(64, 64, |x, y| {
-            let dx = x as f64 - 31.5;
-            let dy = y as f64 - 31.5;
-            let a = if dx * dx + dy * dy <= 20.0 * 20.0 {
-                255
-            } else {
-                0
-            };
-            [255, 255, 255, a]
-        });
-        let arrow = make_rgba8(64, 64, |x, y| {
-            let in_bar = (6..24).contains(&x) && (6..58).contains(&y);
-            let in_tip = (38..58).contains(&x) && (18..46).contains(&y);
-            [255, 255, 255, if in_bar || in_tip { 255 } else { 0 }]
+        // RGB は全面 #FFFFFF、上半分不透明 vs 下半分不透明 → 2D 8×8 占有ビットマップが 64 ビット差（全面不透明とは 32 ビット差）
+        // かつアルファ分散が高いため FLAG_LOW_VAR は立たない（既定検索から漏れない）
+        let top_half = make_rgba8(64, 64, |_, y| [255, 255, 255, if y < 32 { 255 } else { 0 }]);
+        let bottom_half = make_rgba8(64, 64, |_, y| {
+            [255, 255, 255, if y >= 32 { 255 } else { 0 }]
         });
 
-        let hc = compute_perceptual_hash(&circle, 64, 64, false).unwrap();
-        let ha = compute_perceptual_hash(&arrow, 64, 64, false).unwrap();
-        assert_ne!(hc.flags & FLAG_HAS_ALPHA, 0);
-        assert_ne!(ha.flags & FLAG_HAS_ALPHA, 0);
-        assert_eq!(hc.dhash64, 0);
-        assert_eq!(ha.dhash64, 0);
-        assert_eq!(hc.phash64, 0);
-        assert_eq!(ha.phash64, 0);
-        assert!(
-            hamming(hc.alpha_hash64, ha.alpha_hash64) >= 10,
-            "白透過アイコンの alpha_hash64 距離が小さすぎる: {}",
-            hamming(hc.alpha_hash64, ha.alpha_hash64)
+        let ht = compute_perceptual_hash(&top_half, 64, 64, false).unwrap();
+        let hb = compute_perceptual_hash(&bottom_half, 64, 64, false).unwrap();
+        assert_ne!(ht.flags & FLAG_HAS_ALPHA, 0);
+        assert_ne!(hb.flags & FLAG_HAS_ALPHA, 0);
+        assert_eq!(
+            ht.flags & FLAG_LOW_VAR,
+            0,
+            "形のある白透過アイコンは低分散にしない"
         );
+        assert_eq!(
+            hb.flags & FLAG_LOW_VAR,
+            0,
+            "形のある白透過アイコンは低分散にしない"
+        );
+        assert_eq!(ht.phash64, 0);
+        assert_eq!(hb.phash64, 0);
+        assert_eq!(hamming(ht.alpha_hash64, hb.alpha_hash64), 64);
+        let full_opaque = make_rgba8(64, 64, |_, _| [255, 255, 255, 255]);
+        let hf = compute_perceptual_hash(&full_opaque, 64, 64, false).unwrap();
+        assert_eq!(hamming(ht.alpha_hash64, hf.alpha_hash64), 32);
+
+        let left_half = make_rgba8(64, 64, |x, _| [255, 255, 255, if x < 32 { 255 } else { 0 }]);
+        let right_half = make_rgba8(64, 64, |x, _| {
+            [255, 255, 255, if x >= 32 { 255 } else { 0 }]
+        });
+        let hl = compute_perceptual_hash(&left_half, 64, 64, false).unwrap();
+        let hr = compute_perceptual_hash(&right_half, 64, 64, false).unwrap();
+        assert_eq!(hamming(hl.alpha_hash64, hr.alpha_hash64), 64);
+        assert_eq!(hamming(hl.alpha_hash64, hf.alpha_hash64), 32);
     }
 
     #[test]
-    fn flat_image_sets_low_var_and_tiny_animated_flags() {
-        let flat = make_rgba8(16, 16, |_, _| [120, 120, 120, 255]);
-        let h = compute_perceptual_hash(&flat, 16, 16, true).unwrap();
-        assert_eq!(h.dhash64, 0);
-        assert_eq!(h.phash64, 0);
-        assert_eq!(h.alpha_hash64, 0);
-        assert_eq!(h.luma_var, 0.0);
-        assert_eq!(h.flags & FLAG_LOW_VAR, FLAG_LOW_VAR);
-        assert_eq!(h.flags & FLAG_TINY, FLAG_TINY);
-        assert_eq!(h.flags & FLAG_ANIMATED, FLAG_ANIMATED);
-        assert_eq!(h.flags & FLAG_HAS_ALPHA, 0);
+    fn flat_image_sets_low_var_and_distinguishes_solid_colors() {
+        let gray = make_rgba8(16, 16, |_, _| [120, 120, 120, 255]);
+        let hg = compute_perceptual_hash(&gray, 16, 16, true).unwrap();
+        assert_eq!(hg.phash64, 0);
+        assert_eq!(hg.alpha_hash64, u64::MAX);
+        assert_eq!(hg.luma_var, 0.0);
+        assert_eq!(hg.flags & FLAG_LOW_VAR, FLAG_LOW_VAR);
+        assert_eq!(hg.flags & FLAG_TINY, FLAG_TINY);
+        assert_eq!(hg.flags & FLAG_ANIMATED, FLAG_ANIMATED);
+        assert_eq!(hg.flags & FLAG_HAS_ALPHA, 0);
+
+        let red = make_rgba8(32, 32, |_, _| [255, 0, 0, 255]);
+        let near_red = make_rgba8(32, 32, |_, _| [250, 0, 0, 255]);
+        let blue = make_rgba8(32, 32, |_, _| [0, 0, 255, 255]);
+        let h_red = compute_perceptual_hash(&red, 32, 32, false).unwrap();
+        let h_near_red = compute_perceptual_hash(&near_red, 32, 32, false).unwrap();
+        let h_blue = compute_perceptual_hash(&blue, 32, 32, false).unwrap();
+        assert_eq!(hamming(h_red.dhash64, h_blue.dhash64), 42);
+        assert!(hamming(h_red.dhash64, h_near_red.dhash64) <= 1);
+        assert_eq!(h_red.alpha_hash64, u64::MAX);
+        let transparent = make_rgba8(32, 32, |_, _| [255, 0, 0, 0]);
+        let h_tr = compute_perceptual_hash(&transparent, 32, 32, false).unwrap();
+        assert_eq!(h_tr.alpha_hash64, 0);
+        assert_eq!(hamming(h_red.alpha_hash64, h_tr.alpha_hash64), 64);
     }
 
     #[test]

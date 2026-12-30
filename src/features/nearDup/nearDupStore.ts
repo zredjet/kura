@@ -9,6 +9,7 @@
 import { create } from 'zustand';
 
 import { ja } from '../../i18n/ja';
+import type { JobProgress } from '../../ipc/jobs';
 import {
   dismissNearDupGroup,
   getNearDupGroups,
@@ -53,17 +54,37 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function sharesSingleUnit(group: NearDupGroupDto): boolean {
+  if (group.items.length === 0) {
+    return false;
+  }
+  const first = group.items[0]!;
+  if (first.unitIds.length > 0) {
+    return first.unitIds.some((uid) => group.items.every((item) => item.unitIds.includes(uid)));
+  }
+  return first.unitId !== null && group.items.every((item) => item.unitId === first.unitId);
+}
+
+interface NearDupJobProgress {
+  progress: number | null;
+  message: string | null;
+}
+
 interface NearDupState {
   open: boolean;
   threshold: NearDupThreshold;
   includeLowVar: boolean;
   status: NearDupStatusDto | null;
+  jobProgress: NearDupJobProgress | null;
+  pendingDoneReload: boolean;
   groups: NearDupGroupDto[];
   totalGroups: number;
   truncated: boolean;
   loading: boolean;
   busyGroupKey: string | null;
   cleanupGroupKey: string | null;
+  cleanupGroupSnapshot: NearDupGroupDto | null;
+  cleanupError: string | null;
   error: string | null;
   dirty: boolean;
   openSeq: number;
@@ -79,6 +100,7 @@ interface NearDupState {
   setIncludeLowVar: (includeLowVar: boolean) => Promise<void>;
   refreshStatus: () => Promise<void>;
   loadGroups: () => Promise<void>;
+  handlePhashJobEvent: (event: JobProgress) => void;
   startBackfill: () => Promise<void>;
   groupIntoSetUnit: (groupKey: string) => Promise<void>;
   dismissGroup: (groupKey: string) => Promise<void>;
@@ -96,12 +118,16 @@ const INITIAL_STATE = {
   threshold: 6 as NearDupThreshold,
   includeLowVar: false,
   status: null as NearDupStatusDto | null,
+  jobProgress: null as NearDupJobProgress | null,
+  pendingDoneReload: false,
   groups: [] as NearDupGroupDto[],
   totalGroups: 0,
   truncated: false,
   loading: false,
   busyGroupKey: null as string | null,
   cleanupGroupKey: null as string | null,
+  cleanupGroupSnapshot: null as NearDupGroupDto | null,
+  cleanupError: null as string | null,
   error: null as string | null,
   dirty: false,
   openSeq: 0,
@@ -110,6 +136,36 @@ const INITIAL_STATE = {
   sessionSeq: 0,
   sessionId: null as number | null,
 };
+
+function flushPendingReload(
+  get: () => NearDupState,
+  set: (partial: Partial<NearDupState>) => void,
+) {
+  const s = get();
+  if (
+    !s.open ||
+    !s.pendingDoneReload ||
+    s.busyGroupKey !== null ||
+    s.cleanupGroupSnapshot !== null
+  ) {
+    return;
+  }
+  set({ pendingDoneReload: false });
+  void get().refreshStatus();
+  void get().loadGroups();
+}
+
+function invalidateAfterMutation(itemIds: number[], shouldReloadClosedView: boolean): void {
+  invalidateItems(itemIds);
+  // 複数ユニット（set / folder）所属の取りこぼしを避けるためユニット要約キャッシュは全体無効化する
+  invalidateUnits();
+  bumpRevision();
+  void useSidebarStore.getState().load();
+  if (shouldReloadClosedView) {
+    void useLibraryStore.getState().loadList();
+    void useLibraryStore.getState().refresh();
+  }
+}
 
 function isActive(
   get: () => NearDupState,
@@ -138,12 +194,16 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
     set({
       open: true,
       status: null,
+      jobProgress: null,
+      pendingDoneReload: false,
       groups: [],
       totalGroups: 0,
       truncated: false,
       loading: true,
       busyGroupKey: null,
       cleanupGroupKey: null,
+      cleanupGroupSnapshot: null,
+      cleanupError: null,
       error: null,
       dirty: false,
       openSeq,
@@ -161,7 +221,11 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
     const shouldReload = s.dirty && useLibraryStore.getState().sessionSeq === s.sessionSeq;
     set({
       open: false,
+      jobProgress: null,
+      pendingDoneReload: false,
       cleanupGroupKey: null,
+      cleanupGroupSnapshot: null,
+      cleanupError: null,
       busyGroupKey: null,
       error: null,
       loading: false,
@@ -186,17 +250,34 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
   },
 
   setThreshold: async (threshold) => {
-    if (get().threshold === threshold && get().groups.length > 0) {
+    const s = get();
+    if (s.busyGroupKey !== null) {
       return;
     }
-    set({ threshold, cleanupGroupKey: null });
+    if (s.threshold === threshold && s.groups.length > 0) {
+      return;
+    }
+    set({
+      threshold,
+      cleanupGroupKey: null,
+      cleanupGroupSnapshot: null,
+      cleanupError: null,
+    });
     if (get().open) {
       await get().loadGroups();
     }
   },
 
   setIncludeLowVar: async (includeLowVar) => {
-    set({ includeLowVar, cleanupGroupKey: null });
+    if (get().busyGroupKey !== null) {
+      return;
+    }
+    set({
+      includeLowVar,
+      cleanupGroupKey: null,
+      cleanupGroupSnapshot: null,
+      cleanupError: null,
+    });
     if (get().open) {
       await get().loadGroups();
     }
@@ -226,7 +307,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
 
   loadGroups: async () => {
     const s = get();
-    if (!s.open) {
+    if (!s.open || s.busyGroupKey !== null) {
       return;
     }
     const reqSeq = s.groupsReqSeq + 1;
@@ -248,6 +329,43 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
         return;
       }
       set({ loading: false, error: messageOf(error) });
+    }
+  },
+
+  handlePhashJobEvent: (event) => {
+    const s = get();
+    if (!s.open || event.kind !== 'phash') {
+      return;
+    }
+    if (s.sessionId !== null && event.sessionId !== 0 && event.sessionId !== s.sessionId) {
+      return;
+    }
+    if (event.state === 'running') {
+      const wasRunning = s.status?.jobRunning === true;
+      set({
+        jobProgress: { progress: event.progress, message: event.message },
+        status: s.status ? { ...s.status, jobRunning: true } : s.status,
+      });
+      // running 進捗中は DB 全走査を繰り返さず、実行状態へ遷移した初回のみ再取得する
+      if (!wasRunning) {
+        void get().refreshStatus();
+      }
+    } else if (event.state === 'done') {
+      set({ jobProgress: null });
+      if (s.busyGroupKey !== null || s.cleanupGroupSnapshot !== null) {
+        set({ pendingDoneReload: true });
+      } else {
+        void get().refreshStatus();
+        void get().loadGroups();
+      }
+    } else if (
+      event.state === 'queued' ||
+      event.state === 'paused' ||
+      event.state === 'failed' ||
+      event.state === 'canceled'
+    ) {
+      set({ jobProgress: null });
+      void get().refreshStatus();
     }
   },
 
@@ -275,7 +393,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
   groupIntoSetUnit: async (groupKey) => {
     const s = get();
     const group = s.groups.find((g) => g.groupKey === groupKey);
-    if (!group || s.busyGroupKey !== null) {
+    if (!group || s.busyGroupKey !== null || sharesSingleUnit(group)) {
       if (!group) {
         set({ error: ja.nearDup.noItemsError });
       }
@@ -285,45 +403,66 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
     const itemIds = group.items.map((item) => item.itemId);
     const first = group.items[0];
     const unitName = ja.nearDup.defaultUnitName(first?.title || first?.originalName || '');
-    set({ busyGroupKey: groupKey, error: null });
+    // 開始時に groupsReqSeq を進めて、先行していた遅延 loadGroups 応答による上書きを遮断する
+    set((prev) => ({
+      busyGroupKey: groupKey,
+      error: null,
+      loading: false,
+      groupsReqSeq: prev.groupsReqSeq + 1,
+    }));
     try {
       const unitId = await createSetUnit(unitName, itemIds, sessionId);
-      if (!isActive(get, openSeq, sessionSeq)) {
+      if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
         return;
       }
-      invalidateItems(itemIds);
-      invalidateUnits([unitId]);
-      bumpRevision();
+      const active = isActive(get, openSeq, sessionSeq);
+      // オーバーレイ閉鎖後に完了した場合でも、必ずキャッシュ無効化と裏の一覧更新を行う
+      invalidateAfterMutation(itemIds, !active);
+      if (!active) {
+        return;
+      }
       set((prev) => ({
         busyGroupKey: null,
         dirty: true,
+        groupsReqSeq: prev.groupsReqSeq + 1,
         groups: prev.groups.map((g) =>
           g.groupKey === groupKey
             ? {
                 ...g,
-                items: g.items.map((item) => ({ ...item, unitId })),
+                items: g.items.map((item) => ({
+                  ...item,
+                  unitId,
+                  unitIds: item.unitIds.includes(unitId) ? item.unitIds : [...item.unitIds, unitId],
+                })),
               }
             : g,
         ),
       }));
       notify(ja.nearDup.unitCreatedToast(formatCount(itemIds.length)));
+      flushPendingReload(get, set);
     } catch (error) {
       if (!isActive(get, openSeq, sessionSeq)) {
         return;
       }
       const msg = messageOf(error);
       set({ busyGroupKey: null, error: ja.nearDup.operationFailed(msg) });
+      flushPendingReload(get, set);
     }
   },
 
   dismissGroup: async (groupKey) => {
     const s = get();
     const group = s.groups.find((g) => g.groupKey === groupKey);
-    if (!group || s.busyGroupKey !== null) {
+    if (!group || s.busyGroupKey !== null || group.truncatedBlobs || group.blobIds.length < 2) {
       return;
     }
     const { openSeq, sessionSeq, sessionId } = s;
-    set({ busyGroupKey: groupKey, error: null });
+    set((prev) => ({
+      busyGroupKey: groupKey,
+      error: null,
+      loading: false,
+      groupsReqSeq: prev.groupsReqSeq + 1,
+    }));
     try {
       await dismissNearDupGroup(group.blobIds, sessionId);
       if (!isActive(get, openSeq, sessionSeq)) {
@@ -331,52 +470,92 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
       }
       set((prev) => ({
         busyGroupKey: null,
+        groupsReqSeq: prev.groupsReqSeq + 1,
         groups: prev.groups.filter((g) => g.groupKey !== groupKey),
         totalGroups: Math.max(0, prev.totalGroups - 1),
       }));
       notify(ja.nearDup.dismissedToast);
+      flushPendingReload(get, set);
     } catch (error) {
       if (!isActive(get, openSeq, sessionSeq)) {
         return;
       }
       set({ busyGroupKey: null, error: ja.nearDup.operationFailed(messageOf(error)) });
+      flushPendingReload(get, set);
     }
   },
 
   openCleanupDialog: (groupKey) => {
-    set({ cleanupGroupKey: groupKey, error: null });
+    const s = get();
+    const group = s.groups.find((g) => g.groupKey === groupKey) ?? null;
+    if (!group || s.busyGroupKey !== null) {
+      return;
+    }
+    set({
+      cleanupGroupKey: groupKey,
+      cleanupGroupSnapshot: group,
+      cleanupError: null,
+      error: null,
+    });
   },
 
   closeCleanupDialog: () => {
-    set({ cleanupGroupKey: null });
+    const s = get();
+    if (s.busyGroupKey !== null && s.busyGroupKey === s.cleanupGroupKey) {
+      return;
+    }
+    set({
+      cleanupGroupKey: null,
+      cleanupGroupSnapshot: null,
+      cleanupError: null,
+    });
+    flushPendingReload(get, set);
   },
 
   executeCleanup: async (groupKey, keepItemId, creditSourceItemId) => {
     const s = get();
-    const group = s.groups.find((g) => g.groupKey === groupKey);
+    const group =
+      (s.cleanupGroupSnapshot?.groupKey === groupKey ? s.cleanupGroupSnapshot : null) ??
+      s.groups.find((g) => g.groupKey === groupKey);
     if (!group || s.busyGroupKey !== null) {
       return false;
     }
     const trashItemIds = group.items.map((item) => item.itemId).filter((id) => id !== keepItemId);
+    const expectedBlobs = group.items.map((item) => ({
+      itemId: item.itemId,
+      blobId: item.blobId,
+    }));
     const { openSeq, sessionSeq, sessionId } = s;
-    set({ busyGroupKey: groupKey, error: null });
+    set((prev) => ({
+      busyGroupKey: groupKey,
+      cleanupError: null,
+      error: null,
+      loading: false,
+      groupsReqSeq: prev.groupsReqSeq + 1,
+    }));
     try {
-      const res = await keepBestTrashRest(keepItemId, trashItemIds, creditSourceItemId, sessionId);
-      if (!isActive(get, openSeq, sessionSeq)) {
+      const res = await keepBestTrashRest(
+        keepItemId,
+        trashItemIds,
+        expectedBlobs,
+        creditSourceItemId,
+        sessionId,
+      );
+      if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
         return false;
       }
-      invalidateItems([keepItemId, ...res.trashedIds]);
-      const affectedUnits = Array.from(
-        new Set(group.items.map((item) => item.unitId).filter((u): u is number => u !== null)),
-      );
-      if (affectedUnits.length > 0) {
-        invalidateUnits(affectedUnits);
+      const active = isActive(get, openSeq, sessionSeq);
+      invalidateAfterMutation([keepItemId, ...res.trashedIds], !active);
+      if (!active) {
+        return false;
       }
-      bumpRevision();
       set((prev) => ({
         busyGroupKey: null,
         cleanupGroupKey: null,
+        cleanupGroupSnapshot: null,
+        cleanupError: null,
         dirty: true,
+        groupsReqSeq: prev.groupsReqSeq + 1,
         groups: prev.groups.filter((g) => g.groupKey !== groupKey),
         totalGroups: Math.max(0, prev.totalGroups - 1),
       }));
@@ -387,12 +566,19 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
           formatCount(res.mergedFolders),
         ),
       );
+      flushPendingReload(get, set);
       return true;
     } catch (error) {
       if (!isActive(get, openSeq, sessionSeq)) {
         return false;
       }
-      set({ busyGroupKey: null, error: ja.nearDup.operationFailed(messageOf(error)) });
+      const msg = ja.nearDup.operationFailed(messageOf(error));
+      set((prev) => ({
+        busyGroupKey: null,
+        cleanupError: prev.cleanupGroupSnapshot !== null ? msg : null,
+        error: prev.cleanupGroupSnapshot !== null ? null : msg,
+      }));
+      flushPendingReload(get, set);
       return false;
     }
   },

@@ -11,10 +11,11 @@ use kura_core::near_dup::{
     NearDupStatus,
 };
 use kura_core::time::now_ms;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
+use super::asset::AssetAlphaDto;
 use super::blocking;
 use super::items::session_for;
 use crate::error::AppError;
@@ -68,6 +69,14 @@ impl From<NearDupCredit> for NearDupCreditDto {
     }
 }
 
+/// 整理確認時点の `(item_id, blob_id)` スナップショット（TOCTOU 検知用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedBlobDto {
+    pub item_id: i64,
+    pub blob_id: i64,
+}
+
 /// 類似グループ内の 1 アイテム。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -82,9 +91,13 @@ pub struct NearDupItemDto {
     pub height: Option<i64>,
     pub size_bytes: f64,
     pub rating: i64,
+    pub thumb_state: String,
     pub thumb_rev: i64,
+    pub alpha: Option<AssetAlphaDto>,
+    pub pixel_art: bool,
     pub imported_at: f64,
     pub unit_id: Option<i64>,
+    pub unit_ids: Vec<i64>,
     pub project_link_count: u32,
     pub credit: Option<NearDupCreditDto>,
 }
@@ -102,9 +115,13 @@ impl From<NearDupItem> for NearDupItemDto {
             height: i.height,
             size_bytes: i.size_bytes as f64,
             rating: i.rating,
+            thumb_state: i.thumb_state,
             thumb_rev: i.thumb_rev,
+            alpha: i.alpha.map(Into::into),
+            pixel_art: i.pixel_art,
             imported_at: i.imported_at as f64,
             unit_id: i.unit_id,
+            unit_ids: i.unit_ids,
             project_link_count: i.project_link_count,
             credit: i.credit.map(Into::into),
         }
@@ -118,6 +135,8 @@ pub struct NearDupGroupDto {
     pub group_key: String,
     pub items: Vec<NearDupItemDto>,
     pub blob_ids: Vec<i64>,
+    pub total_blob_count: u32,
+    pub truncated_blobs: bool,
     pub distance: u32,
     pub exact_duplicate: bool,
     pub suggested_best: i64,
@@ -130,6 +149,8 @@ impl From<NearDupGroup> for NearDupGroupDto {
             group_key: g.group_key,
             items: g.items.into_iter().map(Into::into).collect(),
             blob_ids: g.blob_ids,
+            total_blob_count: g.total_blob_count,
+            truncated_blobs: g.truncated_blobs,
             distance: g.distance,
             exact_duplicate: g.exact_duplicate,
             suggested_best: g.suggested_best,
@@ -198,11 +219,7 @@ pub(crate) fn exec_groups(
     include_low_var: bool,
     limit: u32,
 ) -> Result<NearDupGroupsDto, AppError> {
-    Ok(session
-        .library()
-        .db()
-        .read(|conn| near_dup::find_groups(conn, threshold, include_low_var, limit))?
-        .into())
+    Ok(near_dup::find_groups_db(session.library().db(), threshold, include_low_var, limit)?.into())
 }
 
 pub(crate) fn exec_dismiss(
@@ -220,9 +237,14 @@ pub(crate) fn exec_keep_best_trash_rest(
     session: &Arc<LibrarySession>,
     keep_item_id: i64,
     trash_item_ids: Vec<i64>,
+    expected_blobs: Vec<ExpectedBlobDto>,
     credit_source_item_id: Option<i64>,
 ) -> Result<NearDupCleanupResultDto, AppError> {
     let now = now_ms();
+    let expected: Vec<(i64, i64)> = expected_blobs
+        .into_iter()
+        .map(|e| (e.item_id, e.blob_id))
+        .collect();
     Ok(session
         .library()
         .db()
@@ -231,6 +253,7 @@ pub(crate) fn exec_keep_best_trash_rest(
                 tx,
                 keep_item_id,
                 &trash_item_ids,
+                &expected,
                 credit_source_item_id,
                 now,
             )
@@ -293,6 +316,7 @@ pub async fn near_dup_keep_best_trash_rest(
     state: State<'_, AppState>,
     keep_item_id: i64,
     trash_item_ids: Vec<i64>,
+    expected_blobs: Vec<ExpectedBlobDto>,
     credit_source_item_id: Option<i64>,
     session_id: Option<u64>,
 ) -> Result<NearDupCleanupResultDto, AppError> {
@@ -302,6 +326,7 @@ pub async fn near_dup_keep_best_trash_rest(
             &session,
             keep_item_id,
             trash_item_ids,
+            expected_blobs,
             credit_source_item_id,
         )
     })
@@ -422,15 +447,49 @@ mod tests {
             1
         );
 
+        let expected = vec![
+            ExpectedBlobDto {
+                item_id: i1,
+                blob_id: b1,
+            },
+            ExpectedBlobDto {
+                item_id: i2,
+                blob_id: b2,
+            },
+        ];
+
+        // TOCTOU: blob_id 不一致は Conflict
+        assert_eq!(
+            exec_keep_best_trash_rest(
+                &session_a,
+                i1,
+                vec![i2],
+                vec![
+                    ExpectedBlobDto {
+                        item_id: i1,
+                        blob_id: b1 + 99
+                    },
+                    ExpectedBlobDto {
+                        item_id: i2,
+                        blob_id: b2
+                    },
+                ],
+                Some(i2)
+            )
+            .unwrap_err()
+            .code,
+            AppErrorCode::Conflict
+        );
+
         // クレジット競合ありで未選択は Conflict
         assert_eq!(
-            exec_keep_best_trash_rest(&session_a, i1, vec![i2], None)
+            exec_keep_best_trash_rest(&session_a, i1, vec![i2], expected.clone(), None)
                 .unwrap_err()
                 .code,
             AppErrorCode::Conflict
         );
 
-        // 却下テスト（別セッション切替前に実行）
+        // 却下テスト（却下済みペアは cleanup も拒否される）
         assert_eq!(exec_dismiss(&session_a, vec![b1, b2]).unwrap(), 1);
         assert!(
             exec_groups(&session_a, 6, false, 100)
@@ -438,9 +497,23 @@ mod tests {
                 .groups
                 .is_empty()
         );
+        assert_eq!(
+            exec_keep_best_trash_rest(&session_a, i1, vec![i2], expected.clone(), Some(i2))
+                .unwrap_err()
+                .code,
+            AppErrorCode::Conflict
+        );
 
-        // 明示選択すれば cleanup が通り、project_linked_trashed_count が返る
-        let res = exec_keep_best_trash_rest(&session_a, i1, vec![i2], Some(i2)).unwrap();
+        // 却下を消して明示選択すれば cleanup が通り、project_linked_trashed_count が返る
+        session_a
+            .library()
+            .db()
+            .write(|tx| {
+                tx.execute("DELETE FROM near_dup_dismissed", [])?;
+                Ok(())
+            })
+            .unwrap();
+        let res = exec_keep_best_trash_rest(&session_a, i1, vec![i2], expected, Some(i2)).unwrap();
         assert_eq!(res.kept_item_id, i1);
         assert_eq!(res.project_linked_trashed_count, 1);
 

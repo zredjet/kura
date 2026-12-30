@@ -562,7 +562,7 @@ export const commands = {
 	/**  グループ内の全 blob ペアを「類似ではない」として記録する。 */
 	nearDupDismiss: (blobIds: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("near_dup_dismiss", { blobIds, sessionId })),
 	/**  1 件を残して残りをゴミ箱へ移し、タグ・フォルダを非破壊マージし、明示選択クレジットを適用する。 */
-	nearDupKeepBestTrashRest: (keepItemId: number, trashItemIds: number[], creditSourceItemId: number | null, sessionId: number | null) => typedError<NearDupCleanupResultDto, AppError>(__TAURI_INVOKE("near_dup_keep_best_trash_rest", { keepItemId, trashItemIds, creditSourceItemId, sessionId })),
+	nearDupKeepBestTrashRest: (keepItemId: number, trashItemIds: number[], expectedBlobs: ExpectedBlobDto[], creditSourceItemId: number | null, sessionId: number | null) => typedError<NearDupCleanupResultDto, AppError>(__TAURI_INVOKE("near_dup_keep_best_trash_rest", { keepItemId, trashItemIds, expectedBlobs, creditSourceItemId, sessionId })),
 	/**  レシピの一覧（並びの順）。 */
 	recipesList: () => typedError<RecipeSummaryDto[], AppError>(__TAURI_INVOKE("recipes_list")),
 	/**  1 件のレシピ。 */
@@ -3436,6 +3436,12 @@ export type Expand =
 /**  フレーム・クリップごとに 1 つ（例 `"{stem}_{index:03}"`）。 */
 { type: "perElement"; name: string };
 
+/**  整理確認時点の `(item_id, blob_id)` スナップショット（TOCTOU 検知用）。 */
+export type ExpectedBlobDto = {
+	itemId: number,
+	blobId: number,
+};
+
 /**  書き出しで選べる形式（形式の表の順。今の環境で書けるもの）。 */
 export type ExportFormatsDto = {
 	image: string[],
@@ -4273,6 +4279,8 @@ export type NearDupGroupDto = {
 	groupKey: string,
 	items: NearDupItemDto[],
 	blobIds: number[],
+	totalBlobCount: number,
+	truncatedBlobs: boolean,
 	distance: number,
 	exactDuplicate: boolean,
 	suggestedBest: number,
@@ -4300,9 +4308,13 @@ export type NearDupItemDto = {
 	height: number | null,
 	sizeBytes: number | null,
 	rating: number,
+	thumbState: string,
 	thumbRev: number,
+	alpha: AssetAlphaDto | null,
+	pixelArt: boolean,
 	importedAt: number | null,
 	unitId: number | null,
+	unitIds: number[],
 	projectLinkCount: number,
 	credit: NearDupCreditDto | null,
 };

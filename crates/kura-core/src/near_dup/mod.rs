@@ -12,12 +12,14 @@ use std::collections::{HashMap, HashSet};
 use kura_engine::analysis::image::perceptual::PERCEPTUAL_HASH_ALGO_VER;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::asset::{Alpha, effective_pixel_art};
 use crate::credits::item::ItemCredit;
+use crate::db::Db;
 use crate::error::{CoreError, Result};
 use crate::jobs::{JobKind, JobState};
 use crate::library::hex;
 use crate::project::sync_status::linked_project_counts;
-use mih::{Entry, MAX_THRESHOLD, MihIndex, pair_key};
+use mih::{BlobCluster, Entry, MAX_THRESHOLD, MihIndex, pair_key};
 
 pub use job::{PHASH_BATCH, PhashHandler};
 
@@ -71,16 +73,26 @@ pub struct NearDupCredit {
 }
 
 impl NearDupCredit {
-    fn from_row(credit: &ItemCredit, license_name: Option<String>) -> Option<Self> {
+    fn from_row(
+        credit: &ItemCredit,
+        source_url: Option<&str>,
+        license_name: Option<String>,
+    ) -> Option<Self> {
         if credit.is_empty() {
             return None;
         }
+        let effective_url = credit.url.clone().or_else(|| {
+            source_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
         Some(Self {
             license_id: credit.license_id,
             license_name,
             author: credit.author.clone(),
             work: credit.work.clone(),
-            url: credit.url.clone(),
+            url: effective_url,
             credit: credit.credit.clone(),
         })
     }
@@ -99,9 +111,13 @@ pub struct NearDupItem {
     pub height: Option<i64>,
     pub size_bytes: i64,
     pub rating: i64,
+    pub thumb_state: String,
     pub thumb_rev: i64,
+    pub alpha: Option<Alpha>,
+    pub pixel_art: bool,
     pub imported_at: i64,
     pub unit_id: Option<i64>,
+    pub unit_ids: Vec<i64>,
     pub project_link_count: u32,
     pub credit: Option<NearDupCredit>,
 }
@@ -112,6 +128,8 @@ pub struct NearDupGroup {
     pub group_key: String,
     pub items: Vec<NearDupItem>,
     pub blob_ids: Vec<i64>,
+    pub total_blob_count: u32,
+    pub truncated_blobs: bool,
     pub distance: u32,
     pub exact_duplicate: bool,
     pub suggested_best: i64,
@@ -144,6 +162,17 @@ fn thumb_gen_matches_rev(thumb_gen: &str, expected_rev: i64) -> bool {
     thumb_gen.starts_with(&prefix)
 }
 
+/// `status()`・`find_groups()`・`job.rs` で共有する知覚ハッシュ鮮度判定。
+#[inline]
+pub(crate) fn is_fresh_phash(
+    algo_ver: Option<i64>,
+    thumb_gen: Option<&str>,
+    expected_thumb_rev: i64,
+) -> bool {
+    algo_ver == Some(i64::from(PERCEPTUAL_HASH_ALGO_VER))
+        && thumb_gen.is_some_and(|tgen| thumb_gen_matches_rev(tgen, expected_thumb_rev))
+}
+
 /// 現在の類似解析バックフィル状況を返す（ディスク走査なし、SQL のみ）。
 pub fn status(conn: &Connection) -> Result<NearDupStatus> {
     let mut stmt = conn.prepare_cached(
@@ -171,10 +200,7 @@ pub fn status(conn: &Connection) -> Result<NearDupStatus> {
         let (thumb_rev, algo_ver, thumb_gen) = row?;
         total_eligible += 1;
         match (algo_ver, thumb_gen) {
-            (Some(ver), Some(tgen))
-                if ver == i64::from(PERCEPTUAL_HASH_ALGO_VER)
-                    && thumb_gen_matches_rev(&tgen, thumb_rev) =>
-            {
+            (ver, Some(tgen)) if is_fresh_phash(ver, Some(&tgen), thumb_rev) => {
                 hashed_count += 1;
             }
             (Some(_), Some(_)) => {
@@ -294,9 +320,12 @@ struct RawItem {
     height: Option<i64>,
     size_bytes: i64,
     rating: i64,
+    thumb_state: String,
     thumb_rev: i64,
+    alpha: Option<Alpha>,
+    pixel_art: bool,
     imported_at: i64,
-    unit_id: Option<i64>,
+    unit_ids: Vec<i64>,
     credit: Option<NearDupCredit>,
 }
 
@@ -307,14 +336,13 @@ fn load_items_for_blobs(conn: &Connection, blob_ids: &[i64]) -> Result<Vec<RawIt
     let mut out = Vec::new();
     let mut stmt = conn.prepare_cached(
         "SELECT i.id, i.blob_id, b.hash, i.title, i.original_name, i.ext,
-                i.width, i.height, i.size_bytes, i.rating, i.thumb_rev, i.imported_at,
-                (SELECT ui.unit_id FROM unit_items ui
-                   JOIN units u ON u.id = ui.unit_id
-                  WHERE ui.item_id = i.id AND u.kind = 'set'
-                  ORDER BY ui.unit_id ASC LIMIT 1),
+                i.width, i.height, i.size_bytes, i.rating, i.thumb_state, i.thumb_rev,
+                mf.alpha, mf.pixel_art, s.pixel_art, i.imported_at, i.source_url,
                 ic.license_id, l.name, ic.author, ic.work, ic.url, ic.credit
            FROM items i
            JOIN blobs b ON b.id = i.blob_id
+           LEFT JOIN media_facts mf ON mf.blob_id = i.blob_id
+           LEFT JOIN asset_settings s ON s.item_id = i.id
            LEFT JOIN item_credits ic ON ic.item_id = i.id
            LEFT JOIN licenses l ON l.id = ic.license_id
           WHERE i.trashed_at IS NULL
@@ -322,20 +350,31 @@ fn load_items_for_blobs(conn: &Connection, blob_ids: &[i64]) -> Result<Vec<RawIt
             AND i.blob_id = ?1
           ORDER BY i.id ASC",
     )?;
+    let mut unit_stmt = conn.prepare_cached(
+        "SELECT ui.unit_id
+           FROM unit_items ui
+           JOIN units u ON u.id = ui.unit_id
+          WHERE ui.item_id = ?1 AND u.kind = 'set'
+          ORDER BY ui.unit_id ASC",
+    )?;
     for &blob_id in blob_ids {
         let rows = stmt.query_map([blob_id], |r| {
             let hash_vec: Vec<u8> = r.get(2)?;
             let hash: [u8; 32] = hash_vec.try_into().map_err(|_| {
                 rusqlite::Error::InvalidColumnType(2, "hash".into(), rusqlite::types::Type::Blob)
             })?;
+            let alpha = r.get::<_, Option<i64>>(12)?.and_then(Alpha::from_code);
+            let auto_pixel = r.get::<_, Option<i64>>(13)?.map(|v| v != 0);
+            let setting_pixel = r.get::<_, Option<i64>>(14)?.map(|v| v != 0);
+            let source_url: Option<String> = r.get(16)?;
             let credit = ItemCredit {
-                license_id: r.get(13)?,
-                author: r.get(15)?,
-                work: r.get(16)?,
-                url: r.get(17)?,
-                credit: r.get(18)?,
+                license_id: r.get(17)?,
+                author: r.get(19)?,
+                work: r.get(20)?,
+                url: r.get(21)?,
+                credit: r.get(22)?,
             };
-            let license_name: Option<String> = r.get(14)?;
+            let license_name: Option<String> = r.get(18)?;
             Ok(RawItem {
                 item_id: r.get(0)?,
                 blob_id: r.get(1)?,
@@ -347,57 +386,63 @@ fn load_items_for_blobs(conn: &Connection, blob_ids: &[i64]) -> Result<Vec<RawIt
                 height: r.get(7)?,
                 size_bytes: r.get(8)?,
                 rating: r.get(9)?,
-                thumb_rev: r.get(10)?,
-                imported_at: r.get(11)?,
-                unit_id: r.get(12)?,
-                credit: NearDupCredit::from_row(&credit, license_name),
+                thumb_state: r.get(10)?,
+                thumb_rev: r.get(11)?,
+                alpha,
+                pixel_art: effective_pixel_art(setting_pixel, auto_pixel),
+                imported_at: r.get(15)?,
+                unit_ids: Vec::new(),
+                credit: NearDupCredit::from_row(&credit, source_url.as_deref(), license_name),
             })
         })?;
         for row in rows {
-            out.push(row?);
+            let mut item = row?;
+            let unit_rows = unit_stmt.query_map([item.item_id], |r| r.get::<_, i64>(0))?;
+            item.unit_ids = unit_rows.collect::<std::result::Result<Vec<_>, _>>()?;
+            out.push(item);
         }
     }
     Ok(out)
 }
 
-/// 類似画像および完全一致（同一 `blob_id`）グループを検索してメタ情報付きで返す。
-pub fn find_groups(
-    conn: &Connection,
-    threshold: u32,
-    include_low_var: bool,
-    limit: u32,
-) -> Result<NearDupGroupsResult> {
-    let threshold = threshold.min(MAX_THRESHOLD);
-    let limit = if limit == 0 {
-        DEFAULT_GROUP_LIMIT
-    } else {
-        (limit as usize).min(MAX_GROUP_LIMIT)
-    };
+/// MIH 探索の入力（DB リーダを解放した状態で CPU 計算するためのスナップショット）。
+struct GroupSearchInput {
+    hash_rows: Vec<(i64, Entry)>,
+    dismissed: HashSet<(i64, i64)>,
+    exact_only_blobs: Vec<i64>,
+}
 
-    // 1. 解析済みの非ゴミ箱画像 blob を取得
+fn load_group_search_input(conn: &Connection) -> Result<GroupSearchInput> {
+    // 1. 解析済みの非ゴミ箱画像 blob を取得し、status()・job.rs と共通の鮮度判定で陳腐化ハッシュを除外
     let mut hash_rows = Vec::new();
     {
         let mut stmt = conn.prepare_cached(
-            "SELECT bp.blob_id, bp.dhash64, bp.phash64, bp.alpha_hash64, bp.luma_var, bp.flags
-               FROM blob_phashes bp
-              WHERE bp.algo_ver = ?1
-                AND EXISTS (
-                  SELECT 1 FROM items i
-                   WHERE i.blob_id = bp.blob_id
-                     AND i.trashed_at IS NULL
-                     AND i.kind = 'image'
-                )
-              ORDER BY bp.blob_id ASC",
+            "SELECT i.blob_id, MAX(i.thumb_rev), bp.algo_ver, bp.thumb_gen,
+                    bp.dhash64, bp.phash64, bp.alpha_hash64, bp.luma_var, bp.flags
+               FROM items i
+               JOIN blob_phashes bp ON bp.blob_id = i.blob_id
+              WHERE i.trashed_at IS NULL
+                AND i.kind = 'image'
+                AND i.blob_id IS NOT NULL
+                AND i.thumb_state IN ('ready', 'stale')
+              GROUP BY i.blob_id
+              ORDER BY i.blob_id ASC",
         )?;
-        let rows = stmt.query_map([i64::from(PERCEPTUAL_HASH_ALGO_VER)], |r| {
+        let rows = stmt.query_map([], |r| {
             let blob_id: i64 = r.get(0)?;
-            let dhash64 = i64_to_hash_bits(r.get::<_, i64>(1)?);
-            let phash64 = i64_to_hash_bits(r.get::<_, i64>(2)?);
-            let alpha_hash64 = i64_to_hash_bits(r.get::<_, i64>(3)?);
-            let luma_var = r.get::<_, f64>(4)? as f32;
-            let flags = u32::try_from(r.get::<_, i64>(5)?.max(0)).unwrap_or(0);
+            let thumb_rev: i64 = r.get(1)?;
+            let algo_ver: Option<i64> = r.get(2)?;
+            let thumb_gen: Option<String> = r.get(3)?;
+            let dhash64 = i64_to_hash_bits(r.get::<_, i64>(4)?);
+            let phash64 = i64_to_hash_bits(r.get::<_, i64>(5)?);
+            let alpha_hash64 = i64_to_hash_bits(r.get::<_, i64>(6)?);
+            let luma_var = r.get::<_, f64>(7)? as f32;
+            let flags = u32::try_from(r.get::<_, i64>(8)?.max(0)).unwrap_or(0);
             Ok((
                 blob_id,
+                thumb_rev,
+                algo_ver,
+                thumb_gen,
                 Entry {
                     dhash64,
                     phash64,
@@ -408,7 +453,10 @@ pub fn find_groups(
             ))
         })?;
         for row in rows {
-            hash_rows.push(row?);
+            let (blob_id, thumb_rev, algo_ver, thumb_gen, entry) = row?;
+            if is_fresh_phash(algo_ver, thumb_gen.as_deref(), thumb_rev) {
+                hash_rows.push((blob_id, entry));
+            }
         }
     }
 
@@ -423,17 +471,7 @@ pub fn find_groups(
         }
     }
 
-    // 3. MIH クラスタリング（再現率 100%）
-    let index = MihIndex::build(hash_rows, include_low_var);
-    let mut clusters = index.clusters(threshold, &dismissed, MAX_CLUSTER_BLOBS);
-
-    // 4. 同一 blob_id を共有する完全一致アイテム群も必ず表示する（phash 未計算でも拾う）
-    let mut clustered_blobs = HashSet::new();
-    for c in &clusters {
-        for &bid in &c.blob_ids {
-            clustered_blobs.insert(bid);
-        }
-    }
+    // 3. 同一 blob_id を共有する完全一致アイテム群（万一存在すれば必ず提示）
     let mut exact_only_blobs = Vec::new();
     {
         let mut stmt = conn.prepare_cached(
@@ -448,20 +486,43 @@ pub fn find_groups(
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
         for row in rows {
-            let bid = row?;
-            if !clustered_blobs.contains(&bid) {
-                exact_only_blobs.push(bid);
-            }
+            exact_only_blobs.push(row?);
         }
     }
-    for bid in exact_only_blobs {
-        clusters.push(mih::BlobCluster {
-            blob_ids: vec![bid],
-            max_distance: 0,
-        });
+
+    Ok(GroupSearchInput {
+        hash_rows,
+        dismissed,
+        exact_only_blobs,
+    })
+}
+
+fn compute_clusters(
+    input: GroupSearchInput,
+    threshold: u32,
+    include_low_var: bool,
+    limit: usize,
+) -> (Vec<BlobCluster>, u32, bool, Vec<i64>) {
+    let index = MihIndex::build(input.hash_rows, include_low_var);
+    let mut clusters = index.clusters(threshold, &input.dismissed, MAX_CLUSTER_BLOBS);
+
+    let mut clustered_blobs = HashSet::new();
+    for c in &clusters {
+        for &bid in &c.blob_ids {
+            clustered_blobs.insert(bid);
+        }
+    }
+    for bid in input.exact_only_blobs {
+        if !clustered_blobs.contains(&bid) {
+            clusters.push(BlobCluster {
+                blob_ids: vec![bid],
+                max_distance: 0,
+                total_blob_count: 1,
+                truncated_blobs: false,
+            });
+        }
     }
 
-    // 完全一致（distance == 0, 1 blob）を先頭、続いて距離の小さい順
     clusters.sort_by(|a, b| {
         let a_exact = a.blob_ids.len() == 1;
         let b_exact = b.blob_ids.len() == 1;
@@ -475,20 +536,32 @@ pub fn find_groups(
     let truncated = clusters.len() > limit;
     clusters.truncate(limit);
 
-    // 5. 表示対象グループ分のみ詳細アイテム・M31a プロジェクト連携数を取得
     let mut all_blob_ids = Vec::new();
     for c in &clusters {
         all_blob_ids.extend_from_slice(&c.blob_ids);
     }
     all_blob_ids.sort_unstable();
     all_blob_ids.dedup();
-    let raw_items = load_items_for_blobs(conn, &all_blob_ids)?;
+    (clusters, total_groups, truncated, all_blob_ids)
+}
+
+fn build_groups_result(
+    conn: &Connection,
+    clusters: Vec<BlobCluster>,
+    all_blob_ids: &[i64],
+    threshold: u32,
+    include_low_var: bool,
+    total_groups: u32,
+    truncated: bool,
+) -> Result<NearDupGroupsResult> {
+    let raw_items = load_items_for_blobs(conn, all_blob_ids)?;
     let all_item_ids: Vec<i64> = raw_items.iter().map(|r| r.item_id).collect();
     let link_counts = linked_project_counts(conn, &all_item_ids)?;
 
     let mut by_blob: HashMap<i64, Vec<NearDupItem>> = HashMap::new();
     for r in raw_items {
         let project_link_count = link_counts.get(&r.item_id).copied().unwrap_or(0);
+        let unit_id = r.unit_ids.first().copied();
         by_blob.entry(r.blob_id).or_default().push(NearDupItem {
             item_id: r.item_id,
             blob_id: r.blob_id,
@@ -500,9 +573,13 @@ pub fn find_groups(
             height: r.height,
             size_bytes: r.size_bytes,
             rating: r.rating,
+            thumb_state: r.thumb_state,
             thumb_rev: r.thumb_rev,
+            alpha: r.alpha,
+            pixel_art: r.pixel_art,
             imported_at: r.imported_at,
-            unit_id: r.unit_id,
+            unit_id,
+            unit_ids: r.unit_ids,
             project_link_count,
             credit: r.credit,
         });
@@ -520,7 +597,6 @@ pub fn find_groups(
             continue;
         }
         let suggested_best = pick_suggested_best(&items);
-        // 推奨アイテムを先頭に置き、残りは item_id 昇順
         items.sort_by(|a, b| {
             (b.item_id == suggested_best)
                 .cmp(&(a.item_id == suggested_best))
@@ -545,6 +621,8 @@ pub fn find_groups(
             group_key,
             items,
             blob_ids: cluster.blob_ids,
+            total_blob_count: u32::try_from(cluster.total_blob_count).unwrap_or(u32::MAX),
+            truncated_blobs: cluster.truncated_blobs,
             distance: cluster.max_distance,
             exact_duplicate,
             suggested_best,
@@ -559,6 +637,62 @@ pub fn find_groups(
         truncated,
         groups,
     })
+}
+
+/// 類似画像グループを検索する（2 回の短い DB 読込に分割し、MIH 構築・探索中は DB リーダを保持しない）。
+pub fn find_groups_db(
+    db: &Db,
+    threshold: u32,
+    include_low_var: bool,
+    limit: u32,
+) -> Result<NearDupGroupsResult> {
+    let threshold = threshold.min(MAX_THRESHOLD);
+    let limit = if limit == 0 {
+        DEFAULT_GROUP_LIMIT
+    } else {
+        (limit as usize).min(MAX_GROUP_LIMIT)
+    };
+    let input = db.read(load_group_search_input)?;
+    let (clusters, total_groups, truncated, all_blob_ids) =
+        compute_clusters(input, threshold, include_low_var, limit);
+    db.read(|conn| {
+        build_groups_result(
+            conn,
+            clusters,
+            &all_blob_ids,
+            threshold,
+            include_low_var,
+            total_groups,
+            truncated,
+        )
+    })
+}
+
+/// 単一接続向けラッパー（主にテスト用）。
+pub fn find_groups(
+    conn: &Connection,
+    threshold: u32,
+    include_low_var: bool,
+    limit: u32,
+) -> Result<NearDupGroupsResult> {
+    let threshold = threshold.min(MAX_THRESHOLD);
+    let limit = if limit == 0 {
+        DEFAULT_GROUP_LIMIT
+    } else {
+        (limit as usize).min(MAX_GROUP_LIMIT)
+    };
+    let input = load_group_search_input(conn)?;
+    let (clusters, total_groups, truncated, all_blob_ids) =
+        compute_clusters(input, threshold, include_low_var, limit);
+    build_groups_result(
+        conn,
+        clusters,
+        &all_blob_ids,
+        threshold,
+        include_low_var,
+        total_groups,
+        truncated,
+    )
 }
 
 /// グループ内の全 blob ペア `(a < b)` を「類似ではない」として永続記録する。
@@ -652,14 +786,19 @@ fn write_item_credit(conn: &Connection, item_id: i64, credit: &ItemCredit, now: 
 /// 1 アイテムを残して残りをゴミ箱へ移す（単一トランザクション内で呼ぶ）。
 ///
 /// - `keep_item_id` および `trash_item_ids` がすべて存在・相異・非ゴミ箱であることを検証（不整合は `Conflict`）。
-/// - **クレジット競合ガード**：異なる非空 `item_credits` が 2 種類以上あるのに `credit_source_item_id` が
-///   未指定（またはグループ外）の場合は `Conflict` で拒否し、暗黙の上書き・損失を絶対に許さない。
+/// - **TOCTOU 検証**：`expected_blobs`（レビュー時点の `(item_id, blob_id)` 群）が現在の DB 状態と完全一致すること、
+///   および `keep` と `trash` 間に却下済みペア（`near_dup_dismissed`）がないことを検証する。
+/// - **実効クレジット競合ガード**：`coalesce(ic.url, i.source_url)` を含む実効クレジットで比較し、
+///   異なる非空クレジットが 2 種類以上あるのに `credit_source_item_id` が未指定（またはグループ外／空クレジット）の場合は
+///   `Conflict` で拒否する。他アイテムのクレジットを転写する際はドナーの実効 URL を `item_credits.url` へ明示記録し、
+///   `keep_item_id` の別 `source_url` への誤帰属を防ぐ。
 /// - タグとフォルダは `INSERT OR IGNORE` で `keep_item_id` へ非破壊マージする。
 /// - ゴミ箱へ移すアイテムの M31a プロジェクト連携件数を返却値に記録する。
 pub fn keep_best_trash_rest(
     conn: &Connection,
     keep_item_id: i64,
     trash_item_ids: &[i64],
+    expected_blobs: &[(i64, i64)],
     credit_source_item_id: Option<i64>,
     now: i64,
 ) -> Result<NearDupCleanupResult> {
@@ -687,27 +826,81 @@ pub fn keep_best_trash_rest(
     all_ids.push(keep_item_id);
     all_ids.extend_from_slice(trash_item_ids);
 
-    // 1. 全アイテムが存在し非ゴミ箱であることを確認
-    let mut check_item = conn.prepare_cached("SELECT trashed_at FROM items WHERE id = ?1")?;
+    // expected_blobs の完全一致（重複・過不足なし）を先に検証
+    if expected_blobs.len() != all_ids.len() {
+        return Err(CoreError::Conflict(
+            "整理対象の状態が変化しました。一覧を再読込してからもう一度試してください".into(),
+        ));
+    }
+    let mut expected_map = HashMap::with_capacity(expected_blobs.len());
+    for &(item_id, blob_id) in expected_blobs {
+        if !seen.contains(&item_id) || expected_map.insert(item_id, blob_id).is_some() {
+            return Err(CoreError::Conflict(
+                "整理対象の状態が変化しました。一覧を再読込してからもう一度試してください".into(),
+            ));
+        }
+    }
+
+    // 1. 全アイテムが存在・非ゴミ箱・blob_id 一致であることを確認し、実効 source_url も読む
+    let mut actual_blobs: HashMap<i64, i64> = HashMap::with_capacity(all_ids.len());
+    let mut source_urls: HashMap<i64, Option<String>> = HashMap::with_capacity(all_ids.len());
+    let mut check_item =
+        conn.prepare_cached("SELECT trashed_at, blob_id, source_url FROM items WHERE id = ?1")?;
     for &id in &all_ids {
-        let row: Option<Option<i64>> = check_item.query_row([id], |r| r.get(0)).optional()?;
+        let row: Option<(Option<i64>, Option<i64>, Option<String>)> = check_item
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
         match row {
             None => {
                 return Err(CoreError::Conflict(format!(
                     "アイテム {id} が見つかりません"
                 )));
             }
-            Some(Some(_)) => {
+            Some((Some(_), _, _)) => {
                 return Err(CoreError::Conflict(format!(
                     "アイテム {id} はすでにゴミ箱に入っています"
                 )));
             }
-            Some(None) => {}
+            Some((None, blob_id_opt, src_url)) => {
+                let actual = blob_id_opt.ok_or_else(|| {
+                    CoreError::Conflict(format!("アイテム {id} の台帳参照が見つかりません"))
+                })?;
+                if expected_map.get(&id).copied() != Some(actual) {
+                    return Err(CoreError::Conflict(format!(
+                        "アイテム {id} の内容が更新されています。再読込してからやり直してください"
+                    )));
+                }
+                actual_blobs.insert(id, actual);
+                source_urls.insert(id, src_url);
+            }
         }
     }
     drop(check_item);
 
-    // 2. クレジット競合検査と確定適用
+    // 却下済みペア（keep_blob, trash_blob）が混入していないか確認
+    let keep_blob = actual_blobs[&keep_item_id];
+    let mut dismissed_stmt = conn.prepare_cached(
+        "SELECT 1 FROM near_dup_dismissed WHERE blob_a = ?1 AND blob_b = ?2 LIMIT 1",
+    )?;
+    for &tid in trash_item_ids {
+        let trash_blob = actual_blobs[&tid];
+        if keep_blob == trash_blob {
+            continue;
+        }
+        let (ba, bb) = pair_key(keep_blob, trash_blob);
+        if dismissed_stmt
+            .query_row(params![ba, bb], |_| Ok(()))
+            .optional()?
+            .is_some()
+        {
+            return Err(CoreError::Conflict(
+                "「類似ではない」に記録されたペアが含まれています。一覧を再読込してください".into(),
+            ));
+        }
+    }
+    drop(dismissed_stmt);
+
+    // 2. 実効クレジット（coalesce(ic.url, i.source_url)）競合検査と確定適用
     if let Some(src) = credit_source_item_id
         && !all_ids.contains(&src)
     {
@@ -716,14 +909,31 @@ pub fn keep_best_trash_rest(
         ));
     }
 
-    let mut credits_by_item: HashMap<i64, ItemCredit> = HashMap::new();
+    let mut effective_by_item: HashMap<i64, ItemCredit> = HashMap::new();
     let mut distinct_non_empty: Vec<ItemCredit> = Vec::new();
     for &id in &all_ids {
-        let c = read_item_credit(conn, id)?;
+        let mut c = read_item_credit(conn, id)?;
+        if !c.is_empty() && c.url.is_none() {
+            c.url = source_urls
+                .get(&id)
+                .and_then(|u| u.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
         if !c.is_empty() && !distinct_non_empty.contains(&c) {
             distinct_non_empty.push(c.clone());
         }
-        credits_by_item.insert(id, c);
+        effective_by_item.insert(id, c);
+    }
+
+    if !distinct_non_empty.is_empty()
+        && let Some(src) = credit_source_item_id
+        && effective_by_item.get(&src).is_none_or(ItemCredit::is_empty)
+    {
+        return Err(CoreError::Conflict(
+            "クレジット未設定のアイテムはクレジット元として選択できません".into(),
+        ));
     }
 
     let mut credit_changed = false;
@@ -734,28 +944,32 @@ pub fn keep_best_trash_rest(
                     .into(),
             ));
         };
-        let chosen = credits_by_item.get(&src).cloned().unwrap_or_default();
-        let current = credits_by_item
-            .get(&keep_item_id)
-            .cloned()
-            .unwrap_or_default();
-        if chosen != current {
-            write_item_credit(conn, keep_item_id, &chosen, now)?;
-            credit_changed = true;
+        if src != keep_item_id {
+            let chosen = effective_by_item.get(&src).cloned().unwrap_or_default();
+            let current = read_item_credit(conn, keep_item_id)?;
+            if chosen != current {
+                write_item_credit(conn, keep_item_id, &chosen, now)?;
+                credit_changed = true;
+            }
         }
     } else if distinct_non_empty.len() == 1 {
-        let chosen = if let Some(src) = credit_source_item_id {
-            credits_by_item.get(&src).cloned().unwrap_or_default()
-        } else {
-            distinct_non_empty[0].clone()
-        };
-        let current = credits_by_item
-            .get(&keep_item_id)
-            .cloned()
-            .unwrap_or_default();
-        if chosen != current {
-            write_item_credit(conn, keep_item_id, &chosen, now)?;
-            credit_changed = true;
+        let chosen_src = credit_source_item_id;
+        if chosen_src != Some(keep_item_id) {
+            let chosen = if let Some(src) = chosen_src {
+                effective_by_item.get(&src).cloned().unwrap_or_default()
+            } else {
+                distinct_non_empty[0].clone()
+            };
+            let current = read_item_credit(conn, keep_item_id)?;
+            let current_eff = effective_by_item
+                .get(&keep_item_id)
+                .cloned()
+                .unwrap_or_default();
+            // keep 自体が既に同じ実効クレジットを持っているなら上書き不要（ドナー転送時のみ明示 URL 書き込み）
+            if chosen != current_eff || (current.is_empty() && !chosen.is_empty()) {
+                write_item_credit(conn, keep_item_id, &chosen, now)?;
+                credit_changed = true;
+            }
         }
     }
 
@@ -901,8 +1115,18 @@ mod tests {
     #[test]
     fn keep_best_trash_rest_merges_tags_folders_and_enforces_credit_choice() {
         let conn = test_conn();
-        let (item_a, _, _) = insert_blob_and_item(&conn, 1, "png", 1024, 1024, 5000, 3);
-        let (item_b, _, _) = insert_blob_and_item(&conn, 2, "jpg", 512, 512, 1000, 5);
+        let (item_a, blob_a, _) = insert_blob_and_item(&conn, 1, "png", 1024, 1024, 5000, 3);
+        let (item_b, blob_b, _) = insert_blob_and_item(&conn, 2, "jpg", 512, 512, 1000, 5);
+        conn.execute(
+            "UPDATE items SET source_url = 'https://a.example/item' WHERE id = ?1",
+            [item_a],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE items SET source_url = 'https://b.example/item' WHERE id = ?1",
+            [item_b],
+        )
+        .unwrap();
         conn.execute_batch(
             "INSERT INTO tags (id, namespace, name, created_at) VALUES (1, '', 'ui', 1), (2, '', 'icon', 1);
              INSERT INTO folders (id, parent_id, name, pos, created_at) VALUES (1, NULL, 'A', 1, 1), (2, NULL, 'B', 2, 1);
@@ -936,7 +1160,6 @@ mod tests {
         )
         .unwrap();
 
-        // プロジェクト連携を item_b に追加
         let proj = add_project(&conn, "/tmp/m30-proj", ProjectEngine::Godot, Some("G"), 1).unwrap();
         conn.execute(
             "INSERT INTO project_sync_links
@@ -946,25 +1169,39 @@ mod tests {
         )
         .unwrap();
 
+        let expected = [(item_a, blob_a), (item_b, blob_b)];
+
+        // TOCTOU: blob_id 不一致は必ず Conflict
+        let err_toctou = keep_best_trash_rest(
+            &conn,
+            item_a,
+            &[item_b],
+            &[(item_a, blob_a + 99), (item_b, blob_b)],
+            Some(item_b),
+            10,
+        )
+        .unwrap_err();
+        assert!(matches!(err_toctou, CoreError::Conflict(_)));
+
         // 競合があるのに credit_source_item_id = None なら必ず Conflict
-        let err = keep_best_trash_rest(&conn, item_a, &[item_b], None, 10).unwrap_err();
+        let err = keep_best_trash_rest(&conn, item_a, &[item_b], &expected, None, 10).unwrap_err();
         assert!(matches!(err, CoreError::Conflict(_)), "{err:?}");
         // グループ外 ID も拒否
-        let err2 = keep_best_trash_rest(&conn, item_a, &[item_b], Some(999), 10).unwrap_err();
+        let err2 =
+            keep_best_trash_rest(&conn, item_a, &[item_b], &expected, Some(999), 10).unwrap_err();
         assert!(matches!(err2, CoreError::Conflict(_)), "{err2:?}");
 
-        // ゴミ箱移動はまだ起きていない
-        let trashed_b: Option<i64> = conn
-            .query_row(
-                "SELECT trashed_at FROM items WHERE id = ?1",
-                [item_b],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(trashed_b, None);
+        // 却下済みペアを含む cleanup は Conflict
+        dismiss(&conn, &[blob_a, blob_b], 11).unwrap();
+        let err_dismissed =
+            keep_best_trash_rest(&conn, item_a, &[item_b], &expected, Some(item_b), 12)
+                .unwrap_err();
+        assert!(matches!(err_dismissed, CoreError::Conflict(_)));
+        conn.execute("DELETE FROM near_dup_dismissed", []).unwrap();
 
-        // 明示的に item_b のクレジットを選択して実行
-        let res = keep_best_trash_rest(&conn, item_a, &[item_b], Some(item_b), 20).unwrap();
+        // 明示的に item_b のクレジットを選択して実行 → ドナーの実効 source_url が item_credits.url に明示転写される
+        let res =
+            keep_best_trash_rest(&conn, item_a, &[item_b], &expected, Some(item_b), 20).unwrap();
         assert_eq!(res.kept_item_id, item_a);
         assert_eq!(res.trashed_ids, vec![item_b]);
         assert_eq!(res.merged_tags, 1);
@@ -974,26 +1211,57 @@ mod tests {
         let kept_credit = get_credit(&conn, item_a).unwrap();
         assert_eq!(kept_credit.author.as_deref(), Some("Bob"));
         assert_eq!(kept_credit.license_id, Some(mit));
+        assert_eq!(kept_credit.url.as_deref(), Some("https://b.example/item"));
 
         // すでにゴミ箱にあるアイテムの再指定は Conflict
-        let err3 = keep_best_trash_rest(&conn, item_a, &[item_b], Some(item_a), 30).unwrap_err();
+        let err3 = keep_best_trash_rest(&conn, item_a, &[item_b], &expected, Some(item_a), 30)
+            .unwrap_err();
         assert!(matches!(err3, CoreError::Conflict(_)));
     }
 
     #[test]
-    fn dismiss_and_exact_duplicate_grouping_work() {
+    fn effective_source_url_conflict_and_empty_credit_selection_are_enforced() {
         let conn = test_conn();
-        let (a1, b1, _) = insert_blob_and_item(&conn, 10, "png", 800, 600, 2000, 1);
-        // items_blob_id_ai トリガは INSERT 時に hash から blob_id を引くため、
-        // 既存データの共有 blob_id ケースは INSERT 後の UPDATE で再現する
-        let (a2, _, _) = insert_blob_and_item(&conn, 11, "png", 800, 600, 2000, 4);
+        let (a, ba, _) = insert_blob_and_item(&conn, 41, "png", 512, 512, 1000, 1);
+        let (b, bb, _) = insert_blob_and_item(&conn, 42, "png", 512, 512, 1000, 1);
+        let (c, bc, _) = insert_blob_and_item(&conn, 43, "png", 512, 512, 1000, 1);
+        let by = license_id(&conn, "cc-by-4.0");
         conn.execute(
-            "UPDATE items SET blob_id = ?1 WHERE id = ?2",
-            params![b1, a2],
+            "UPDATE items SET source_url = 'https://one.example' WHERE id = ?1",
+            [a],
         )
         .unwrap();
-        let (_, b2, _) = insert_blob_and_item(&conn, 20, "jpg", 400, 300, 500, 2);
+        conn.execute(
+            "UPDATE items SET source_url = 'https://two.example' WHERE id = ?1",
+            [b],
+        )
+        .unwrap();
+        // 両方とも同じ license/author だが source_url が違う → 実効 URL 競合！
+        set_credit(
+            &conn,
+            &[a, b],
+            &CreditPatch {
+                license: Some(Some(by)),
+                author: Some(Some("Same".into())),
+                ..CreditPatch::default()
+            },
+            1,
+        )
+        .unwrap();
+        let expected = [(a, ba), (b, bb), (c, bc)];
+        let err_url = keep_best_trash_rest(&conn, a, &[b, c], &expected, None, 10).unwrap_err();
+        assert!(matches!(err_url, CoreError::Conflict(_)));
+        // クレジット未設定の c をクレジット元に選ぶことも禁止
+        let err_empty =
+            keep_best_trash_rest(&conn, a, &[b, c], &expected, Some(c), 10).unwrap_err();
+        assert!(matches!(err_empty, CoreError::Conflict(_)));
+    }
 
+    #[test]
+    fn dismiss_and_stale_phash_exclusion_work() {
+        let conn = test_conn();
+        let (a1, b1, _) = insert_blob_and_item(&conn, 10, "png", 800, 600, 2000, 1);
+        let (a2, b2, _) = insert_blob_and_item(&conn, 20, "jpg", 400, 300, 500, 4);
         conn.execute(
             "INSERT INTO blob_phashes (blob_id, algo_ver, thumb_gen, dhash64, phash64, alpha_hash64, luma_var, flags, computed_at)
              VALUES (?1, 1, 'rev1:png:1:1', 123, 456, 0, 0.2, 0, 1),
@@ -1001,28 +1269,101 @@ mod tests {
             params![b1, b2],
         )
         .unwrap();
+        // unit_ids・thumb_state・alpha・pixel_art の伝搬も検証
+        conn.execute_batch(&format!(
+            "INSERT INTO units (id, kind, name, order_mode, created_at, updated_at) VALUES (1, 'set', 'U1', 'manual', 1, 1), (2, 'set', 'U2', 'manual', 1, 1);
+             INSERT INTO unit_items (unit_id, item_id, pos) VALUES (1, {a1}, 1), (2, {a1}, 1);
+             INSERT INTO media_facts (blob_id, state, facts_v, alpha, pixel_art, frame_count, analyzed_at) VALUES ({b1}, 'ok', 1, 2, 1, 4, 1);"
+        ))
+        .unwrap();
 
         let res = find_groups(&conn, 6, false, 100).unwrap();
         assert_eq!(res.groups.len(), 1);
-        assert_eq!(res.groups[0].items.len(), 3);
-        assert_eq!(
-            res.groups[0].suggested_best, a2,
-            "同解像度・同形式では高評価を優先"
-        );
-        assert!(!res.groups[0].exact_duplicate);
+        let g = &res.groups[0];
+        assert_eq!(g.total_blob_count, 2);
+        assert!(!g.truncated_blobs);
+        assert_eq!(g.suggested_best, a1, "同解像度では可逆形式 PNG を優先");
+        let item1 = g.items.iter().find(|i| i.item_id == a1).unwrap();
+        assert_eq!(item1.thumb_state, "ready");
+        assert_eq!(item1.alpha, Some(Alpha::Partial));
+        assert!(item1.pixel_art);
+        assert_eq!(item1.unit_ids, vec![1, 2]);
+        assert!(g.items.iter().any(|i| i.item_id == a2));
 
-        // 却下すると別 blob 同士は分離し、同一 blob の完全一致ペアだけ残る
+        // thumb_rev が上がると stale 扱いになり find_groups から除外される
+        conn.execute("UPDATE items SET thumb_rev = 2 WHERE id = ?1", [a1])
+            .unwrap();
+        assert!(find_groups(&conn, 6, false, 100).unwrap().groups.is_empty());
+        assert_eq!(status(&conn).unwrap().stale_count, 1);
+
+        // thumb_rev を戻し却下すると別 blob 同士は分離する
+        conn.execute("UPDATE items SET thumb_rev = 1 WHERE id = ?1", [a1])
+            .unwrap();
         assert_eq!(dismiss(&conn, &[b2, b1], 5).unwrap(), 1);
-        let res2 = find_groups(&conn, 6, false, 100).unwrap();
-        assert_eq!(res2.groups.len(), 1);
-        assert!(res2.groups[0].exact_duplicate);
-        assert_eq!(res2.groups[0].items.len(), 2);
-        let ids: Vec<i64> = res2.groups[0].items.iter().map(|i| i.item_id).collect();
-        assert!(ids.contains(&a1) && ids.contains(&a2));
+        assert!(find_groups(&conn, 6, false, 100).unwrap().groups.is_empty());
     }
 
     #[test]
-    fn phash_job_hashes_s_thumb_skips_missing_and_recomputes_on_thumb_gen_change() {
+    fn candidate_query_uses_idx_items_blob_without_temp_group_by_and_persist_skips_vanished_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::create(&dir.path().join("L.kuralib")).unwrap());
+        let (_id, blob_id, hash) = lib
+            .db()
+            .write(|tx| Ok(insert_blob_and_item(tx, 51, "png", 64, 64, 100, 0)))
+            .unwrap();
+        lib.db()
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO media_facts (blob_id, state, facts_v, frame_count, has_loop, analyzed_at)
+                     VALUES (?1, 'ok', 1, 3, 0, 1)",
+                    [blob_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        lib.db()
+            .read(|conn| {
+                let mut stmt =
+                    conn.prepare(&format!("EXPLAIN QUERY PLAN {}", job::CANDIDATE_QUERY))?;
+                let plan = stmt
+                    .query_map(params![0i64, 64i64], |r| r.get::<_, String>(3))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+                    .join(" / ");
+                assert!(plan.contains("idx_items_blob"), "{plan}");
+                assert!(!plan.contains("GROUP BY"), "{plan}");
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+                Ok(())
+            })
+            .unwrap();
+
+        // 存在しない／別ハッシュの blob が混ざっても有効な blob だけ書き込む
+        let sample = kura_engine::analysis::image::perceptual::PerceptualHash {
+            dhash64: 1,
+            phash64: 2,
+            alpha_hash64: 3,
+            luma_var: 0.2,
+            flags: 0,
+        };
+        let written = job::persist_batch(
+            lib.db(),
+            vec![
+                (blob_id, hash, "rev1:png:1:1".into(), sample),
+                (blob_id, [0xFE; 32], "rev1:png:1:1".into(), sample),
+                (999_999, [0xFD; 32], "rev1:png:1:1".into(), sample),
+            ],
+            10,
+        )
+        .unwrap();
+        assert_eq!(written, 1);
+
+        // find_groups_db も 2 回の短い read で正常に動く
+        let res = find_groups_db(lib.db(), 6, false, 100).unwrap();
+        assert!(res.groups.is_empty());
+    }
+
+    #[test]
+    fn phash_job_hashes_s_thumb_skips_missing_and_sets_animated_from_frame_count() {
         let dir = tempfile::tempdir().unwrap();
         let lib = Arc::new(Library::create(&dir.path().join("L.kuralib")).unwrap());
         let (id1, blob1, hash1) = lib
@@ -1032,6 +1373,17 @@ mod tests {
         let (_id2, blob2, _hash2) = lib
             .db()
             .write(|tx| Ok(insert_blob_and_item(tx, 32, "png", 64, 64, 100, 0)))
+            .unwrap();
+        // has_loop = 0 でも frame_count = 3 なら FLAG_ANIMATED が立つ
+        lib.db()
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO media_facts (blob_id, state, facts_v, frame_count, has_loop, analyzed_at)
+                     VALUES (?1, 'ok', 1, 3, 0, 1)",
+                    [blob1],
+                )?;
+                Ok(())
+            })
             .unwrap();
 
         let thumb1 = lib
@@ -1059,16 +1411,21 @@ mod tests {
         assert_eq!(st.hashed_count, 1, "blob2 の _s 欠落はスキップされる");
         assert_eq!(st.pending_count, 1);
 
-        let (gen1, ph1): (String, i64) = lib
+        let (gen1, ph1, flags1): (String, i64, i64) = lib
             .db()
             .read(|c| {
                 Ok(c.query_row(
-                    "SELECT thumb_gen, phash64 FROM blob_phashes WHERE blob_id = ?1",
+                    "SELECT thumb_gen, phash64, flags FROM blob_phashes WHERE blob_id = ?1",
                     [blob1],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?)
             })
             .unwrap();
+        assert_ne!(
+            flags1 & i64::from(kura_engine::analysis::image::perceptual::FLAG_ANIMATED),
+            0,
+            "frame_count > 1 で FLAG_ANIMATED が立つべき"
+        );
         let has_b2: i64 = lib
             .db()
             .read(|c| {

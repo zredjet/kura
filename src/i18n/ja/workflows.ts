@@ -920,6 +920,8 @@ export const jaWorkflows = {
     emptyHint: '未解析の画像がある場合は「類似解析を実行」を押してください。',
     truncatedNotice: (shown: string, total: string) =>
       `${total} グループ中、先頭 ${shown} グループを表示しています`,
+    truncatedBlobsBadge: (shown: string, total: string) =>
+      `先頭 ${shown} / ${total} 件を表示（一括却下不可）`,
     exactDuplicate: '完全一致',
     distanceBadge: (d: string) => `距離 ${d}`,
     recommended: '推奨',
@@ -943,6 +945,9 @@ export const jaWorkflows = {
     cleanupProjectWarningTitle: 'プロジェクト連携中のアイテムがゴミ箱に移動されます',
     cleanupProjectWarningBody: (count: string) =>
       `以下の ${count} 件は外部プロジェクトと同期リンクで連携されています。移動前に本当に整理してよいか確認してください。`,
+    cleanupUnitWarningTitle: 'ユニット所属中のアイテムがゴミ箱に移動されます',
+    cleanupUnitWarningBody: (count: string) =>
+      `以下の ${count} 件は既存ユニットに含まれています。移動前にユニット構成を確認してください。`,
     cleanupCreditTitle: 'クレジット情報の競合があります',
     cleanupCreditBody:
       '異なるクレジット情報が登録されているため自動統合しません。残すアイテムへ引き継ぐクレジット元を 1 つ選択してください。',

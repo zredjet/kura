@@ -698,9 +698,13 @@ export function runMenuAction(action: MenuAction): void {
       void runMlRemoveBackground();
     }
   } else if (action.id === 'openLibrary') {
-    void openOther();
+    if (useNearDupStore.getState().busyGroupKey === null) {
+      void openOther();
+    }
   } else if (action.id === 'newLibrary') {
-    void createNew();
+    if (useNearDupStore.getState().busyGroupKey === null) {
+      void createNew();
+    }
   }
 }
 

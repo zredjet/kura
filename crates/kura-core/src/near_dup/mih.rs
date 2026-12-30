@@ -229,6 +229,10 @@ pub fn pair_key(a: i64, b: i64) -> (i64, i64) {
 pub struct BlobCluster {
     pub blob_ids: Vec<i64>,
     pub max_distance: u32,
+    /// 切詰め前の実クラスタ件数。
+    pub total_blob_count: usize,
+    /// `max_cluster_blobs` により切詰められたか。
+    pub truncated_blobs: bool,
 }
 
 impl MihIndex {
@@ -308,10 +312,10 @@ impl MihIndex {
 
     /// 一致ペアを Union-Find で連結成分へまとめ、最小 `blob_id` 順で返す。
     ///
-    /// `include_low_var == true` などで完全同一ハッシュが大量に存在するバケットでも `O(N²)` を避けるため、
-    /// 先に `(phash64, dhash64, alpha_hash64, flags & FLAG_HAS_ALPHA)` が完全一致する群のうち
-    /// 未却下の隣接要素を高速統合し、代表要素だけを近傍探索する最適化は行わず、
-    /// 却下ペア尊重を崩さない範囲で重複チェックを抑える。
+    /// - 却下ペアに含まれない（`dismissed_blobs` 外の）完全同一 `(phash64, dhash64, alpha_hash64, flags & FLAG_HAS_ALPHA)`
+    ///   エントリは、`dismissed` が非空でも O(N) で代表要素へ統合し二乗爆発を防ぐ。
+    /// - 却下ペアの端点を含む成分同士の統合前には推移的却下違反（両成分にまたがる `dismissed` ペアの有無）を検査し、
+    ///   違反する統合はスキップして `{A, B, C}` のような再浮上を防ぐ。
     pub fn clusters(
         &self,
         threshold: u32,
@@ -326,24 +330,43 @@ impl MihIndex {
         let radii = band_radii(r);
         let mut dsu = DisjointSet::new(n);
         let mut comp_max_dist = vec![0u32; n];
-        // 完全同一の (phash, dhash, alpha_hash, has_alpha) が多数あるときの二乗爆発を抑える。
-        // 却下ペアがない高速経路のみ O(N) でつなぐ。
-        let mut exact_skip = vec![false; n];
-        if dismissed.is_empty() {
-            let mut first_exact = HashMap::<(u64, u64, u64, u32), u32>::new();
-            for (i, e) in self.entries.iter().enumerate() {
-                let sig = (
-                    e.phash64,
-                    e.dhash64,
-                    e.alpha_hash64,
-                    e.flags & FLAG_HAS_ALPHA,
-                );
-                if let Some(&rep) = first_exact.get(&sig) {
-                    dsu.union(rep, i as u32);
-                    exact_skip[i] = true;
+
+        let mut dismissed_blobs = HashSet::new();
+        for &(a, b) in dismissed {
+            dismissed_blobs.insert(a);
+            dismissed_blobs.insert(b);
+        }
+
+        // 各成分に含まれる dismissed_blobs 要素のみを保持（通常ほとんどの成分は空）
+        let mut comp_dismissed: Vec<Vec<i64>> = (0..n)
+            .map(|i| {
+                let bid = self.blob_ids[i];
+                if dismissed_blobs.contains(&bid) {
+                    vec![bid]
                 } else {
-                    first_exact.insert(sig, i as u32);
+                    Vec::new()
                 }
+            })
+            .collect();
+
+        // dismissed_blobs に含まれない完全同一ハッシュは、却下ありでも常に O(N) で代表要素へ折りたたむ
+        let mut exact_skip = vec![false; n];
+        let mut first_exact = HashMap::<(u64, u64, u64, u32), u32>::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if dismissed_blobs.contains(&self.blob_ids[i]) {
+                continue;
+            }
+            let sig = (
+                e.phash64,
+                e.dhash64,
+                e.alpha_hash64,
+                e.flags & FLAG_HAS_ALPHA,
+            );
+            if let Some(&rep) = first_exact.get(&sig) {
+                dsu.union(rep, i as u32);
+                exact_skip[i] = true;
+            } else {
+                first_exact.insert(sig, i as u32);
             }
         }
 
@@ -370,10 +393,35 @@ impl MihIndex {
                         }
                         let ra = dsu.find(i as u32) as usize;
                         let rb = dsu.find(j_u32) as usize;
+                        if ra == rb {
+                            continue;
+                        }
+                        // 推移的却下ペア検査：統合で両成分間に却下ペアが生じるなら合体をスキップ
+                        if !comp_dismissed[ra].is_empty() && !comp_dismissed[rb].is_empty() {
+                            let conflicts = comp_dismissed[ra].iter().any(|&xa| {
+                                comp_dismissed[rb]
+                                    .iter()
+                                    .any(|&xb| dismissed.contains(&pair_key(xa, xb)))
+                            });
+                            if conflicts {
+                                continue;
+                            }
+                        }
                         let prev = comp_max_dist[ra].max(comp_max_dist[rb]).max(dist);
+                        let mut da = std::mem::take(&mut comp_dismissed[ra]);
+                        let mut db = std::mem::take(&mut comp_dismissed[rb]);
                         dsu.union(ra as u32, rb as u32);
                         let nr = dsu.find(ra as u32) as usize;
                         comp_max_dist[nr] = prev;
+                        if !da.is_empty() || !db.is_empty() {
+                            if da.len() < db.len() {
+                                db.extend(da);
+                                comp_dismissed[nr] = db;
+                            } else {
+                                da.extend(db);
+                                comp_dismissed[nr] = da;
+                            }
+                        }
                     }
                 });
             }
@@ -392,12 +440,16 @@ impl MihIndex {
             }
             let mut blob_ids: Vec<i64> = members.iter().map(|&idx| self.blob_ids[idx]).collect();
             blob_ids.sort_unstable();
-            if max_cluster_blobs > 0 && blob_ids.len() > max_cluster_blobs {
+            let total_blob_count = blob_ids.len();
+            let truncated_blobs = max_cluster_blobs > 0 && total_blob_count > max_cluster_blobs;
+            if truncated_blobs {
                 blob_ids.truncate(max_cluster_blobs);
             }
             out.push(BlobCluster {
                 blob_ids,
                 max_distance: comp_max_dist[root as usize],
+                total_blob_count,
+                truncated_blobs,
             });
         }
         out.sort_by(|a, b| {
@@ -609,9 +661,9 @@ mod tests {
     }
 
     #[test]
-    fn identical_low_var_blobs_cluster_in_linear_time_when_included() {
-        let mut rows = Vec::with_capacity(2000);
-        for i in 0..2000 {
+    fn identical_low_var_blobs_cluster_in_linear_time_with_dismissed_pair() {
+        let mut rows = Vec::with_capacity(10_002);
+        for i in 0..10_000 {
             rows.push((
                 (i + 1) as i64,
                 Entry {
@@ -623,11 +675,90 @@ mod tests {
                 },
             ));
         }
+        // 無関係な 1 組だけ却下があっても 10,000 件の同一ハッシュは O(N) のまま高速統合される
+        rows.push((
+            20_001,
+            Entry {
+                dhash64: u64::MAX,
+                phash64: u64::MAX,
+                alpha_hash64: 0,
+                luma_var: 0.0,
+                flags: FLAG_LOW_VAR,
+            },
+        ));
+        rows.push((
+            20_002,
+            Entry {
+                dhash64: u64::MAX,
+                phash64: u64::MAX,
+                alpha_hash64: 0,
+                luma_var: 0.0,
+                flags: FLAG_LOW_VAR,
+            },
+        ));
+        let dismissed = HashSet::from([pair_key(20_001, 20_002)]);
         let started = Instant::now();
         let index = MihIndex::build(rows, true);
-        let clusters = index.clusters(6, &HashSet::new(), 50);
+        let clusters = index.clusters(6, &dismissed, 50);
         assert_eq!(clusters.len(), 1);
         assert_eq!(clusters[0].blob_ids.len(), 50);
+        assert_eq!(clusters[0].total_blob_count, 10_000);
+        assert!(clusters[0].truncated_blobs);
         assert!(started.elapsed().as_secs() < 2);
+    }
+
+    #[test]
+    fn transitive_dismissed_pair_is_never_merged_through_bridge() {
+        // A(1) と B(2) は却下済み。C(3) が A と B の両方に距離 1 で一致しても {A, B, C} は復活させない
+        let a = Entry {
+            dhash64: 0,
+            phash64: 0b00,
+            alpha_hash64: 0,
+            luma_var: 0.1,
+            flags: 0,
+        };
+        let b = Entry {
+            dhash64: 0,
+            phash64: 0b11,
+            alpha_hash64: 0,
+            luma_var: 0.1,
+            flags: 0,
+        };
+        let c = Entry {
+            dhash64: 0,
+            phash64: 0b01,
+            alpha_hash64: 0,
+            luma_var: 0.1,
+            flags: 0,
+        };
+        let dismissed = HashSet::from([pair_key(1, 2)]);
+        let index = MihIndex::build([(1, a), (2, b), (3, c)], false);
+        let clusters = index.clusters(6, &dismissed, 50);
+        for cluster in &clusters {
+            assert!(
+                !(cluster.blob_ids.contains(&1) && cluster.blob_ids.contains(&2)),
+                "却下済みペア (1, 2) が中継ノード経由で復活した: {cluster:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn solid_red_and_blue_stay_separate_even_when_low_var_included() {
+        let red = Entry {
+            dhash64: (1u64 << 21) - 1,
+            phash64: 0,
+            alpha_hash64: u64::MAX,
+            luma_var: 0.0,
+            flags: FLAG_LOW_VAR,
+        };
+        let blue = Entry {
+            dhash64: ((1u64 << 21) - 1) << 42,
+            phash64: 0,
+            alpha_hash64: u64::MAX,
+            luma_var: 0.0,
+            flags: FLAG_LOW_VAR,
+        };
+        let index = MihIndex::build([(1, red), (2, blue)], true);
+        assert!(index.clusters(6, &HashSet::new(), 50).is_empty());
     }
 }

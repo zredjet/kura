@@ -1,5 +1,6 @@
 import {
   commands,
+  type ExpectedBlobDto,
   type NearDupCleanupResultDto,
   type NearDupCreditDto,
   type NearDupGroupDto,
@@ -10,6 +11,7 @@ import {
 import { unwrap } from './result';
 
 export type {
+  ExpectedBlobDto,
   NearDupCleanupResultDto,
   NearDupCreditDto,
   NearDupGroupDto,
@@ -46,14 +48,21 @@ export function dismissNearDupGroup(
   return unwrap(commands.nearDupDismiss(blobIds, sessionId));
 }
 
-/** 最良の 1 件を残して残りをゴミ箱へ移す（タグ・フォルダ非破壊統合、クレジット競合時は明示選択必須）。 */
+/** 最良の 1 件を残して残りをゴミ箱へ移す（TOCTOU 検証・タグ/フォルダ非破壊統合・クレジット競合明示選択）。 */
 export function keepBestTrashRest(
   keepItemId: number,
   trashItemIds: number[],
+  expectedBlobs: ExpectedBlobDto[],
   creditSourceItemId: number | null,
   sessionId: number | null = null,
 ): Promise<NearDupCleanupResultDto> {
   return unwrap(
-    commands.nearDupKeepBestTrashRest(keepItemId, trashItemIds, creditSourceItemId, sessionId),
+    commands.nearDupKeepBestTrashRest(
+      keepItemId,
+      trashItemIds,
+      expectedBlobs,
+      creditSourceItemId,
+      sessionId,
+    ),
   );
 }

@@ -490,7 +490,8 @@ export function groupEntries(entries: readonly number[]): Promise<void> {
     if (!name) {
       return;
     }
-    const unitId = await createSetUnit(name, ids);
+    const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+    const unitId = await createSetUnit(name, ids, sessionId);
     notify(ja.notice.grouped(name));
     await refresh(ids, 'always');
     const view = useViewStore.getState();

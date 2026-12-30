@@ -45,6 +45,7 @@ import {
 import { editorSelectAll } from '../features/editor/editorKeys';
 import { useEditorStore } from '../features/editor/editorStore';
 import { useImageStore } from '../features/editor/image/imageStore';
+import { useNearDupStore } from '../features/nearDup/nearDupStore';
 import { isReplayed } from '../lib/keys';
 
 vi.mock('../features/library/pixelArtMenu', async (importOriginal) => ({
@@ -870,5 +871,18 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
     runMenuAction({ kind: 'command', id: 'newLibrary' });
     expect(openOther).toHaveBeenCalledOnce();
     expect(createNew).toHaveBeenCalledOnce();
+
+    // 類似画像整理の変更処理中はライブラリ切替を抑止する（M30）
+    vi.mocked(openOther).mockClear();
+    vi.mocked(createNew).mockClear();
+    useNearDupStore.setState({ busyGroupKey: 'phash:1,2' });
+    try {
+      runMenuAction({ kind: 'command', id: 'openLibrary' });
+      runMenuAction({ kind: 'command', id: 'newLibrary' });
+      expect(openOther).not.toHaveBeenCalled();
+      expect(createNew).not.toHaveBeenCalled();
+    } finally {
+      useNearDupStore.setState({ busyGroupKey: null });
+    }
   });
 });
