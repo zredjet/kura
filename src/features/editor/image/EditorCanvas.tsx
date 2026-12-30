@@ -1650,6 +1650,16 @@ export function EditorCanvas() {
         {stageToast.tone === 'warn' ? <WarningIcon size={14} /> : <InfoIcon size={14} />}
       </span>
       <span className={styles.stageToastText}>{stageToast.message}</span>
+      {stageToast.action && (
+        <button
+          type="button"
+          className={styles.stageToastActionBtn}
+          data-stage-toast-action="true"
+          onClick={() => stageToast.action?.onClick()}
+        >
+          {stageToast.action.label}
+        </button>
+      )}
       <button
         type="button"
         className={styles.bannerCloseBtn}

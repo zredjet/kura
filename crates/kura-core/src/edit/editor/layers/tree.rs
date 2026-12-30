@@ -402,6 +402,39 @@ pub(in crate::edit::editor) struct SingleMlMaskRoot {
     pub(in crate::edit::editor) consumer: (NodeId, usize),
 }
 
+/// ML 修復パッチレイヤー（`layer.blend` の `inputs[1]` が `InputRole::Fixed` かつ既定デコード）の解析結果（M32b-2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::edit::editor) struct MlPatchOrigin {
+    /// 修復パッチ固定素材のハッシュ（`edit_ml_assets` に `coreml.lama/1` として登録済みかは別途照合）。
+    pub(in crate::edit::editor) hash: Digest,
+    /// `inputs[1]` の入力スロット ID。
+    pub(in crate::edit::editor) input_id: InputId,
+}
+
+/// 対象レイヤーが直接 `layer.blend(prev, Fixed(hash), ...)` の修復パッチ形であるか検査する（M32b-2）。
+pub(in crate::edit::editor) fn inspect_ml_patch_origin(
+    g: &Graph,
+    layer: &ParsedLayer,
+) -> Option<MlPatchOrigin> {
+    if layer.selection_transform || layer.clipped_base || layer.standalone {
+        return None;
+    }
+    let owner = g.nodes.iter().find(|n| n.id == layer.id)?;
+    if owner.op != "layer.blend" || owner.inputs.len() < 2 {
+        return None;
+    }
+    let PortRef::Input { id } = owner.inputs[1] else {
+        return None;
+    };
+    let slot = g.inputs.iter().find(|s| s.id == id)?;
+    if let InputRole::Fixed { hash } = slot.role
+        && slot.decode == DecodeOptions::default()
+    {
+        return Some(MlPatchOrigin { hash, input_id: id });
+    }
+    None
+}
+
 /// 対象レイヤーのマスク鎖が「単一の `InputRole::Fixed`（既定デコード）→ 0 個以上の `mask.paint` →
 /// 任意の末尾 `mask.refine`」の線形排他鎖であるか検査し、該当すれば根と接続先を返す（docs/editing.md §26.4）。
 /// 複数 `Fixed` を混ぜた `mask.combine` や `image.transform`/`image.warp` を含む複合マスク鎖、`SelectionTransform` は `None`。
@@ -668,7 +701,14 @@ pub(in crate::edit::editor) fn build_layer_tree(
         .iter()
         .map(|l| inspect_single_ml_mask_root(&g, l))
         .collect();
-    let fingerprints = if single_ml_roots.iter().any(Option::is_some) {
+    let ml_patch_origins: Vec<Option<MlPatchOrigin>> = parsed
+        .layers
+        .iter()
+        .map(|l| inspect_ml_patch_origin(&g, l))
+        .collect();
+    let fingerprints = if single_ml_roots.iter().any(Option::is_some)
+        || ml_patch_origins.iter().any(Option::is_some)
+    {
         ml_ctx.as_ref().and_then(|ctx| {
             let plan_in = crate::edit::editor::histogram::plan_inputs(plan, inputs);
             ctx.runtime.preview(|e| e.fingerprints(plan, &plan_in)).ok()
@@ -681,7 +721,8 @@ pub(in crate::edit::editor) fn build_layer_tree(
         .layers
         .iter()
         .zip(single_ml_roots.iter())
-        .map(|(l, single_root)| {
+        .zip(ml_patch_origins.iter())
+        .map(|((l, single_root), patch_origin)| {
             // バウンディングボックス用の等倍寸法および枝出力画素形式：
             // 画素／画像／文字／図形／分離グループは枝出力（通常枝は効果適用後、ClippedBase は基底本体）、その他は代表ノード出力
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
@@ -749,8 +790,10 @@ pub(in crate::edit::editor) fn build_layer_tree(
                                 .ok()
                                 .flatten();
                             let pair = match resolved_ml {
-                                Some((generator, stale)) => (Some(generator), stale),
-                                None => (None, false),
+                                Some((generator, stale)) if generator != "coreml.lama/1" => {
+                                    (Some(generator), stale)
+                                }
+                                _ => (None, false),
                             };
                             if ctx.meta_cache.len() >= 256 {
                                 ctx.meta_cache.clear();
@@ -764,6 +807,50 @@ pub(in crate::edit::editor) fn build_layer_tree(
                 }
                 _ => (None, false),
             };
+            let (ml_patch_generator, ml_patch_stale) =
+                match (patch_origin, &fingerprints, &mut ml_ctx) {
+                    (Some(origin), Some(fps), Some(ctx)) => {
+                        if let Some((pw, ph, _)) = resolve_port_image_dims_and_fmt(
+                            &g, plan, shapes, inputs, limits, l.prev,
+                        ) && let Some(base_fp) = fps.port(l.prev)
+                        {
+                            let input_key =
+                                compute_ml_input_key(base_fp, IPoint { x: 0, y: 0 }, (pw, ph));
+                            let lama_tag = Some("coreml.lama/1".to_string());
+                            let cache_key = (l.id, origin.hash, input_key, lama_tag);
+                            if let Some(cached) = ctx.meta_cache.get(&cache_key) {
+                                cached.clone()
+                            } else {
+                                let resolved_patch = ctx
+                                    .db
+                                    .read(|c| {
+                                        crate::edit::ml_assets::resolve_generator_by_hash(
+                                            c,
+                                            &origin.hash.0,
+                                            &input_key,
+                                            Some("coreml.lama/1"),
+                                        )
+                                    })
+                                    .ok()
+                                    .flatten();
+                                let pair = match resolved_patch {
+                                    Some((generator, stale)) if generator == "coreml.lama/1" => {
+                                        (Some(generator), stale)
+                                    }
+                                    _ => (None, false),
+                                };
+                                if ctx.meta_cache.len() >= 256 {
+                                    ctx.meta_cache.clear();
+                                }
+                                ctx.meta_cache.insert(cache_key, pair.clone());
+                                pair
+                            }
+                        } else {
+                            (None, false)
+                        }
+                    }
+                    _ => (None, false),
+                };
             LayerSummary {
                 id: l.id,
                 kind: l.kind,
@@ -811,6 +898,8 @@ pub(in crate::edit::editor) fn build_layer_tree(
                 has_downstream_transform: l.has_branch_transform(),
                 ml_mask_generator,
                 ml_mask_stale,
+                ml_patch_generator,
+                ml_patch_stale,
             }
         })
         .collect();

@@ -97,8 +97,8 @@ pub use layers::{
     LayerTree, MAX_LAYER_DEPTH, PaintTarget, layer_thumb,
 };
 pub use ml::{
-    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, ml_regenerate_mask,
-    ml_remove_background, ml_select,
+    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, ml_inpaint, ml_regenerate_mask,
+    ml_regenerate_patch, ml_remove_background, ml_select,
 };
 pub use open::{open, open_recipe};
 pub use save_ops::{cancel_export_psd, discard_draft, export_psd, save};

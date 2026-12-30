@@ -442,6 +442,12 @@ pub struct EditLayerSummaryDto {
     /// 単一 ML 根の由来 `input_key` と現入力が食い違っているか（M26 段 3）。
     #[specta(optional)]
     pub ml_mask_stale: bool,
+    /// `coreml.lama/1` 修復パッチレイヤーの生成器識別子（M32b-2）。
+    #[specta(optional)]
+    pub ml_patch_generator: Option<String>,
+    /// 修復パッチの由来 `input_key` と現入力が食い違っているか（M32b-2）。
+    #[specta(optional)]
+    pub ml_patch_stale: bool,
 }
 
 impl From<LayerSummary> for EditLayerSummaryDto {
@@ -493,6 +499,8 @@ impl From<LayerSummary> for EditLayerSummaryDto {
             has_downstream_transform: l.has_downstream_transform,
             ml_mask_generator: l.ml_mask_generator,
             ml_mask_stale: l.ml_mask_stale,
+            ml_patch_generator: l.ml_patch_generator,
+            ml_patch_stale: l.ml_patch_stale,
         }
     }
 }
@@ -616,6 +624,7 @@ fn problem_code(c: ProblemCode) -> AppErrorCode {
         ProblemCode::TooLarge => AppErrorCode::TooLarge,
         ProblemCode::Busy => AppErrorCode::Busy,
         ProblemCode::ToolMissing => AppErrorCode::ToolMissing,
+        ProblemCode::ModelUnavailable => AppErrorCode::ModelUnavailable,
         ProblemCode::Conflict => AppErrorCode::Conflict,
         ProblemCode::Failed => AppErrorCode::Internal,
     }
@@ -945,6 +954,7 @@ impl From<EditorError> for AppError {
             EditorError::TooLarge(_) => AppErrorCode::TooLarge,
             EditorError::Busy(_) => AppErrorCode::Busy,
             EditorError::ToolMissing(_) => AppErrorCode::ToolMissing,
+            EditorError::ModelUnavailable { .. } => AppErrorCode::ModelUnavailable,
             EditorError::Conflict(_) | EditorError::Mismatch(_) | EditorError::Canceled => {
                 AppErrorCode::Conflict
             }

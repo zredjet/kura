@@ -39,6 +39,9 @@ pub enum ModelError {
     /// 導入済みモデルの破損・不整合。
     #[error("{0}")]
     Corrupt(String),
+    /// モデルが未導入。
+    #[error("{0}")]
+    NotInstalled(String),
     /// ファイル入出力エラー。
     #[error("入出力エラー: {0}")]
     Io(#[from] std::io::Error),

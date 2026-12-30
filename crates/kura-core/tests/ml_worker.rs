@@ -10,9 +10,14 @@ use std::time::{Duration, Instant};
 
 use kura_core::edit::ml_assets::{self, NewMlAsset};
 use kura_core::library::{Library, check_files, clean_staging, ledger};
+use kura_core::ml_models::{
+    CompiledArtifactReceipt, InstallSource, InstalledReceipt, MlModelId, MlModelManager,
+    ModelError, NoopModelCompiler, NoopModelDownloader, manifest as model_manifest, sha256_bytes,
+    sha256_hex,
+};
 use kura_core::ml_worker::{
-    MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
-    ProcessMlMaskProvider, WORKER_ARG, WorkerCommand,
+    MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlPatchOutcome,
+    MlPatchRequest, MlWorkerError, ProcessMlMaskProvider, WORKER_ARG, WorkerCommand,
 };
 use kura_engine::codec::CodecSet;
 use kura_engine::doc::DecodeOptions;
@@ -541,4 +546,222 @@ fn e94_ml_wire_fuzz_smoke() {
         }
         fuzz_ml_wire(&buf);
     }
+}
+
+/// テスト用に最小限の `LaMa512.mlmodelc` + `installed.json` を配置し、`MlModelStatus::Ready` を作る。
+#[allow(clippy::unwrap_used)]
+fn install_fake_lama_bundle(models_dir: &std::path::Path) -> Arc<MlModelManager> {
+    let m = model_manifest(MlModelId::Lama);
+    let digest = m.manifest_digest();
+    let short = &digest[..16];
+    let target = models_dir.join(MlModelId::Lama.slug()).join(short);
+    let bundle_dir = target.join("LaMa512.mlmodelc");
+    std::fs::create_dir_all(bundle_dir.join("weights")).unwrap();
+    let files: [(&str, &[u8]); 3] = [
+        ("coremldata.bin", b"coreml-meta"),
+        ("model.mil", b"program(1.3) {}"),
+        ("weights/weight.bin", b"lama-weights"),
+    ];
+    let mut tree_hasher = kura_core::ml_models::Sha256::new();
+    for (rel, body) in files {
+        std::fs::write(bundle_dir.join(rel), body).unwrap();
+        let fsha = sha256_hex(body);
+        tree_hasher.update(rel.as_bytes());
+        tree_hasher.update(b"\t");
+        tree_hasher.update(fsha.as_bytes());
+        tree_hasher.update(b"\t");
+        tree_hasher.update(body.len().to_string().as_bytes());
+        tree_hasher.update(b"\n");
+    }
+    let receipt = InstalledReceipt {
+        model_id: MlModelId::Lama.id().to_string(),
+        manifest_digest: digest,
+        installed_at: 1_700_000_000_000,
+        size_bytes: files.iter().map(|(_, b)| b.len() as u64).sum(),
+        source: InstallSource::LocalImport,
+        compiled_artifacts: vec![CompiledArtifactReceipt {
+            name: "LaMa512.mlmodelc".to_string(),
+            sha256: tree_hasher.finalize_hex(),
+        }],
+    };
+    std::fs::write(
+        target.join("installed.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    let _ = sha256_bytes;
+    Arc::new(MlModelManager::new(
+        models_dir.to_path_buf(),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ))
+}
+
+fn patch_test_inputs(w: u32, h: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let mut mask = vec![0u8; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            let in_hole = (12..20).contains(&x) && (8..16).contains(&y);
+            if in_hole {
+                rgba[off] = 240;
+                rgba[off + 1] = 10;
+                rgba[off + 2] = 10;
+                rgba[off + 3] = 255;
+                mask[(y * w + x) as usize] = 255;
+            } else {
+                rgba[off] = 60;
+                rgba[off + 1] = 140;
+                rgba[off + 2] = 210;
+                rgba[off + 3] = 255;
+            }
+        }
+    }
+    (rgba, mask)
+}
+
+#[test]
+fn subprocess_patch_lama_wire_v2_deterministic_and_lease_blocks_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let models_dir = dir.path().join("models");
+    let mgr = install_fake_lama_bundle(&models_dir);
+    let provider = provider_with_args(&[WORKER_ARG]).with_ml_models(Arc::clone(&mgr));
+    assert!(provider.supports(MlGenerator::Lama));
+    assert!(!provider.supports(MlGenerator::Sam2));
+    assert!(!provider.supports(MlGenerator::BiRefNet));
+
+    let (w, h) = (32u32, 24u32);
+    let (rgba, mask) = patch_test_inputs(w, h);
+    let make_req = || MlPatchRequest {
+        generator: MlGenerator::Lama,
+        color_space: MlColorSpace::Srgb,
+        width: w,
+        height: h,
+        rgba_straight: rgba.clone(),
+        mask_gray8: mask.clone(),
+        staging_dir: staging.clone(),
+    };
+    let MlPatchOutcome::Generated(a) = provider.generate_patch(make_req(), &NoMonitor).unwrap()
+    else {
+        panic!("expected generated patch");
+    };
+    let MlPatchOutcome::Generated(b) = provider.generate_patch(make_req(), &NoMonitor).unwrap()
+    else {
+        panic!("expected generated patch on 2nd run");
+    };
+    assert_eq!(a.png_bytes, b.png_bytes);
+    assert_eq!(a.bbox, [0, 0, w, h]);
+    assert_eq!((a.width, a.height), (w, h));
+    assert!(a.non_zero_pixels > 0);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+    // エンジン固定デコーダで Rgba8 復号でき、マスク外画素は [0, 0, 0, 0] でリークゼロ
+    let (val, _) = CodecSet::pinned()
+        .decode(
+            &mut std::io::Cursor::new(a.png_bytes.as_slice()),
+            "png",
+            &DecodeOptions::default(),
+            &Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let Value::Image(img) = val else {
+        panic!("expected image");
+    };
+    assert_eq!(img.px.format(), PixelFormat::Rgba8);
+    let rows = img.px.to_rows().unwrap();
+    for i in 0..mask.len() {
+        let p = &rows[i * 4..i * 4 + 4];
+        if mask[i] == 0 {
+            assert_eq!(p, &[0, 0, 0, 0]);
+        } else {
+            assert_eq!(p[3], 255);
+            assert!(
+                p[2] > p[0],
+                "masked pixel should use neighbor blue average: {p:?}"
+            );
+        }
+    }
+
+    // 推論実行中は ModelInferenceLease により delete() が Busy 拒否されること
+    let sleeper = Arc::new(
+        provider_with_args(&[WORKER_ARG, "--fault=sleep"]).with_ml_models(Arc::clone(&mgr)),
+    );
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let s1 = Arc::clone(&sleeper);
+    let f1 = Arc::clone(&cancel_flag);
+    let req_sleep = make_req();
+    let handle =
+        std::thread::spawn(move || s1.generate_patch(req_sleep, &FlagMonitor { canceled: f1 }));
+    let wait_start = Instant::now();
+    while !sleeper.is_busy() && wait_start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(sleeper.is_busy());
+    let del_err = mgr.delete(MlModelId::Lama).unwrap_err();
+    assert!(matches!(del_err, ModelError::Busy(_)), "{del_err:?}");
+
+    cancel_flag.store(true, Ordering::Release);
+    let res = handle.join().unwrap();
+    assert!(matches!(res, Err(MlWorkerError::Canceled)), "{res:?}");
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+}
+
+#[test]
+fn subprocess_patch_rejects_bad_bbox_and_maps_model_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let (w, h) = (32u32, 24u32);
+    let (rgba, mask) = patch_test_inputs(w, h);
+    let make_req = || MlPatchRequest {
+        generator: MlGenerator::Lama,
+        color_space: MlColorSpace::Srgb,
+        width: w,
+        height: h,
+        rgba_straight: rgba.clone(),
+        mask_gray8: mask.clone(),
+        staging_dir: staging.clone(),
+    };
+
+    // 1. 未導入モデルは ModelUnavailable { corrupt: false }
+    let missing_mgr = Arc::new(MlModelManager::new(
+        dir.path().join("missing-models"),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ));
+    let p_missing = provider_with_args(&[WORKER_ARG]).with_ml_models(missing_mgr);
+    let err = p_missing
+        .generate_patch(make_req(), &NoMonitor)
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::ModelUnavailable { corrupt: false, .. }),
+        "{err:?}"
+    );
+
+    // 2. 破損モデルは ModelUnavailable { corrupt: true }
+    let corrupt_dir = dir.path().join("corrupt-models");
+    let corrupt_mgr = install_fake_lama_bundle(&corrupt_dir);
+    let target_dir = corrupt_dir
+        .join(MlModelId::Lama.slug())
+        .join(&model_manifest(MlModelId::Lama).manifest_digest()[..16]);
+    std::fs::remove_file(target_dir.join("LaMa512.mlmodelc/weights/weight.bin")).unwrap();
+    let p_corrupt = provider_with_args(&[WORKER_ARG]).with_ml_models(corrupt_mgr);
+    let err = p_corrupt
+        .generate_patch(make_req(), &NoMonitor)
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::ModelUnavailable { corrupt: true, .. }),
+        "{err:?}"
+    );
+
+    // 3. 子の範囲外 bbox 応答は親検証で拒否
+    let ok_mgr = install_fake_lama_bundle(&dir.path().join("ok-models"));
+    let p_bad_bbox = provider_with_args(&[WORKER_ARG, "--fault=bad-bbox"]).with_ml_models(ok_mgr);
+    let err = p_bad_bbox
+        .generate_patch(make_req(), &NoMonitor)
+        .unwrap_err();
+    assert!(matches!(err, MlWorkerError::Failed(_)), "{err:?}");
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
 }

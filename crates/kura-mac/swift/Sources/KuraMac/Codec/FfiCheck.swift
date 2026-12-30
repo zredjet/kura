@@ -71,4 +71,11 @@ private func checkFfiSignatures() {
     mlCompileModel.check(kuraMlCompileModel)
     let mlDownloadFile = HeaderSignature(kura_ml_download_file)
     mlDownloadFile.check(kuraMlDownloadFile)
+
+    let mlLamaRun = HeaderSignature(kura_ml_lama_run)
+    mlLamaRun.check(kuraMlLamaRun)
+    let mlLamaCopy = HeaderSignature(kura_ml_lama_copy)
+    mlLamaCopy.check(kuraMlLamaCopy)
+    let mlLamaClose = HeaderSignature(kura_ml_lama_close)
+    mlLamaClose.check(kuraMlLamaClose)
 }

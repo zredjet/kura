@@ -195,6 +195,10 @@ pub struct LayerSummary {
     pub ml_mask_generator: Option<String>,
     /// 単一 ML 根の由来 `input_key` と現入力が食い違っているか（`ml_mask_generator` が None なら常に false。M26 段 3）。
     pub ml_mask_stale: bool,
+    /// `coreml.lama/1` 修復パッチレイヤーの生成器識別子（対象外なら None。M32b-2）。
+    pub ml_patch_generator: Option<String>,
+    /// 修復パッチの由来 `input_key`（ベース `prev` ポート）と現入力が食い違っているか（`ml_patch_generator` が None なら常に false。M32b-2）。
+    pub ml_patch_stale: bool,
 }
 
 /// 文書全体のレイヤー木要約（[`super::view::ImageViewInfo::layers`]）。

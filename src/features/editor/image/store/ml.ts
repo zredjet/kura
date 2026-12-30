@@ -10,12 +10,15 @@ import {
   type EditMlRemoveBgTargetDto,
   type EditSelectionCombineDto,
   type EditSelectionDto,
+  mlInpaintEdit,
   mlRegenerateMaskEdit,
+  mlRegeneratePatchEdit,
   mlRemoveBackgroundEdit,
   mlSelectEdit,
 } from '../../../../ipc/edit';
 import { isIpcError } from '../../../../ipc/result';
 import { notify } from '../../../../stores/noticeStore';
+import { useSettingsStore } from '../../../../stores/settingsStore';
 import { type EditorDoc, useEditorStore, whenEditorSettled } from '../../editorStore';
 import { findLayer, isEffectivelyLocked } from '../layerTransform';
 import { useToolStore } from '../toolStore';
@@ -29,6 +32,7 @@ import {
   isMultiFrameImage,
   type MlBusyKind,
   type RemoveBackgroundDecision,
+  type StageToastAction,
   t,
   useImageStore,
 } from './state';
@@ -38,24 +42,46 @@ import {
 let stageToastSeq = 0;
 
 const STAGE_TOAST_MS = 4500;
+const STAGE_TOAST_ACTION_MS = 10000;
 
 /** キャンバス上の案内トーストを表示する（未検出・エラー等。L4・カプセル非重畳）。 */
-export function showStageToast(message: string, tone: 'info' | 'warn' = 'info'): void {
+export function showStageToast(
+  message: string,
+  tone: 'info' | 'warn' = 'info',
+  action?: StageToastAction,
+): void {
   const img = live();
   if (img?.stageToastTimer) {
     clearTimeout(img.stageToastTimer);
     img.stageToastTimer = null;
   }
   const id = ++stageToastSeq;
-  useImageStore.setState({ stageToast: { id, message, tone } });
+  useImageStore.setState({ stageToast: { id, message, tone, ...(action ? { action } : {}) } });
   if (img) {
-    img.stageToastTimer = setTimeout(() => {
-      img.stageToastTimer = null;
-      if (useImageStore.getState().stageToast?.id === id) {
-        useImageStore.setState({ stageToast: null });
-      }
-    }, STAGE_TOAST_MS);
+    img.stageToastTimer = setTimeout(
+      () => {
+        img.stageToastTimer = null;
+        if (useImageStore.getState().stageToast?.id === id) {
+          useImageStore.setState({ stageToast: null });
+        }
+      },
+      action ? STAGE_TOAST_ACTION_MS : STAGE_TOAST_MS,
+    );
   }
+}
+
+function showMlProblemToast(code: string, message: string): void {
+  if (code === 'ModelUnavailable') {
+    showStageToast(message, 'warn', {
+      label: t.ml.openModelsSettings,
+      onClick: () => {
+        dismissStageToast();
+        useSettingsStore.getState().show('models');
+      },
+    });
+    return;
+  }
+  showStageToast(message, 'warn');
 }
 
 /** キャンバス上の案内トーストを閉じる。 */
@@ -84,6 +110,12 @@ export function isBlankRootDocument(
 export function mlMaskOriginLabel(generator: string | null | undefined): string | null {
   if (generator === 'vision.foreground/1') return t.ml.originForeground;
   if (generator === 'vision.person/1') return t.ml.originPerson;
+  return null;
+}
+
+/** ML 修復パッチ生成元の利用者向け日本語ラベル（該当外なら null）。 */
+export function mlPatchOriginLabel(generator: string | null | undefined): string | null {
+  if (generator === 'coreml.lama/1') return t.ml.originLama;
   return null;
 }
 
@@ -380,7 +412,7 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
         if (res.type === 'canceled' || res.type === 'superseded') {
           return false;
         }
-        showStageToast(res.problem.message, 'warn');
+        showMlProblemToast(res.problem.code, res.problem.message);
         return false;
       },
       true,
@@ -388,6 +420,126 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
   } catch (error) {
     if (live() === img && img.mlSeq === seq) {
       showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+    }
+    return false;
+  } finally {
+    endMl(img, seq);
+  }
+}
+
+/** 選択範囲を Core ML LaMa512 で内容に応じて修復し、非破壊パッチレイヤーを重ねる（`edit_ml_inpaint`）。 */
+export async function runMlInpaint(): Promise<boolean> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return false;
+  const es = useEditorStore.getState();
+  const s = useImageStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return false;
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.ml.inpaintDisabledMultiFrame);
+    return false;
+  }
+  if (!s.selection?.active) {
+    showStageToast(t.ml.inpaintDisabledNoSelection, 'info');
+    return false;
+  }
+  if (!prepareForMlOperation(img)) return false;
+  const seq = beginMl(img, 'inpaint', session);
+  try {
+    await whenEditorSettled();
+    if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+    return await enqueueSerial(
+      img,
+      async () => {
+        if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+        const vp = img.controller.viewport();
+        const res = await mlInpaintEdit(session, vp);
+        if (live() !== img || img.mlSeq !== seq) return false;
+        if (res.type === 'applied') {
+          useImageStore.setState({ rightTab: 'layers' });
+          img.ctx.applyExternalResult(res.result, vp, { selectCreated: true });
+          return true;
+        }
+        if (res.type === 'empty') {
+          showStageToast(res.message || t.ml.emptyInpaint, 'info');
+          return false;
+        }
+        if (res.type === 'canceled' || res.type === 'superseded') {
+          return false;
+        }
+        showMlProblemToast(res.problem.code, res.problem.message);
+        return false;
+      },
+      true,
+    );
+  } catch (error) {
+    if (live() === img && img.mlSeq === seq) {
+      if (isIpcError(error, 'ModelUnavailable')) {
+        showMlProblemToast(error.code, error.message);
+      } else {
+        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      }
+    }
+    return false;
+  } finally {
+    endMl(img, seq);
+  }
+}
+
+/** 上流変更で古くなった Core ML LaMa512 修復パッチを 1 手で作り直す（`edit_ml_regenerate_patch`）。 */
+export async function runMlRegeneratePatch(layerId: number): Promise<boolean> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return false;
+  const es = useEditorStore.getState();
+  const s = useImageStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return false;
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.ml.inpaintDisabledMultiFrame);
+    return false;
+  }
+  const layers = s.view?.layers;
+  const layer = findLayer(layers, layerId);
+  if (!layer || layer.mlPatchGenerator !== 'coreml.lama/1') return false;
+  if (layer.locked || (layers && isEffectivelyLocked(layers, layer))) {
+    showStageToast(t.ml.disabledReasons.locked, 'warn');
+    return false;
+  }
+  if (!prepareForMlOperation(img)) return false;
+  const seq = beginMl(img, 'regeneratePatch', session);
+  try {
+    await whenEditorSettled();
+    if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+    return await enqueueSerial(
+      img,
+      async () => {
+        if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
+        const vp = img.controller.viewport();
+        const res = await mlRegeneratePatchEdit(session, layerId, vp);
+        if (live() !== img || img.mlSeq !== seq) return false;
+        if (res.type === 'applied') {
+          img.ctx.applyExternalResult(res.result, vp);
+          return true;
+        }
+        if (res.type === 'empty') {
+          showStageToast(res.message || t.ml.emptyInpaint, 'info');
+          return false;
+        }
+        if (res.type === 'canceled' || res.type === 'superseded') {
+          return false;
+        }
+        showMlProblemToast(res.problem.code, res.problem.message);
+        return false;
+      },
+      true,
+    );
+  } catch (error) {
+    if (live() === img && img.mlSeq === seq) {
+      if (isIpcError(error, 'ModelUnavailable')) {
+        showMlProblemToast(error.code, error.message);
+      } else {
+        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      }
     }
     return false;
   } finally {

@@ -563,7 +563,7 @@ impl MlModelManager {
     pub fn resolve_installed(&self, id: MlModelId) -> Result<PathBuf, ModelError> {
         match self.status(id) {
             MlModelStatus::Ready { path, .. } => Ok(path),
-            MlModelStatus::NotInstalled => Err(ModelError::Invalid(format!(
+            MlModelStatus::NotInstalled => Err(ModelError::NotInstalled(format!(
                 "AI モデル {} は未導入です。設定の「AIモデル」から導入してください",
                 id.id()
             ))),
@@ -615,7 +615,7 @@ impl MlModelManager {
                 ..
             } => (path, format!("{manifest_digest}:{installed_at}")),
             MlModelStatus::NotInstalled => {
-                return Err(ModelError::Invalid(format!(
+                return Err(ModelError::NotInstalled(format!(
                     "AI モデル {} は未導入です",
                     id.id()
                 )));

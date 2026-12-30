@@ -38,6 +38,7 @@ import {
   clearSelection,
   invertSelection,
   previewSelectionRefine,
+  runMlInpaint,
   runMlSelect,
   startSelectionMaskTransform,
   startSelectionPixelsTransform,
@@ -585,6 +586,18 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       aria-label={t.selection.actionsLabel}
     >
       <SelectionAdjustPopover disabled={disabled} />
+      <button
+        type="button"
+        className={editorStyles.capBtn}
+        data-ml-inpaint-action="true"
+        disabled={disabled}
+        title={t.ml.inpaintTitle}
+        onClick={() => {
+          void runMlInpaint();
+        }}
+      >
+        {t.ml.inpaintBtn}
+      </button>
       <button
         type="button"
         className={editorStyles.capBtn}

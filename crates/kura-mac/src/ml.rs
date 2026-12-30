@@ -4,11 +4,27 @@
 //! 警告ゼロでビルドできる。
 
 use kura_core::ml_worker::{
-    MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask,
+    MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask, RawPatch,
 };
 
-/// Apple Vision（`VNGenerateForegroundInstanceMaskRequest` / `VNGeneratePersonSegmentationRequest`）を
-/// 駆動する [`MlBackend`] 実装。別プロセス働き手 `--kura-ml-worker` 内でのみ実行する。
+#[cfg(target_os = "macos")]
+fn map_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBackendError {
+    match e {
+        kura_engine::codec::platform::BackendError::Unsupported(m) => {
+            MlBackendError::Unsupported(m)
+        }
+        kura_engine::codec::platform::BackendError::Invalid(m) => MlBackendError::Invalid(m),
+        kura_engine::codec::platform::BackendError::Limit(m) => MlBackendError::Limit(m),
+        kura_engine::codec::platform::BackendError::Failed(m)
+        | kura_engine::codec::platform::BackendError::Mismatch(m) => MlBackendError::Failed(m),
+        kura_engine::codec::platform::BackendError::Canceled => {
+            MlBackendError::Failed("中止しました".into())
+        }
+    }
+}
+
+/// Apple Vision（`VNGenerateForegroundInstanceMaskRequest` / `VNGeneratePersonSegmentationRequest`）と
+/// Core ML LaMa512（`.cpuAndGPU` 固定）を駆動する [`MlBackend`] 実装。別プロセス働き手 `--kura-ml-worker` 内でのみ実行する。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VisionMlBackend;
 
@@ -28,6 +44,26 @@ impl MlBackend for VisionMlBackend {
                 os_version: String::new(),
                 compute_device: String::new(),
             }
+        }
+    }
+
+    fn env_meta_for(&self, generator: MlGenerator) -> MlBackendMeta {
+        #[cfg(target_os = "macos")]
+        {
+            let (os_version, dev) = crate::bridge::ml_env_info();
+            let compute_device = match generator {
+                MlGenerator::Lama => kura_core::ml_worker::inpaint::LAMA_COMPUTE_DEVICE.to_string(),
+                _ => dev,
+            };
+            MlBackendMeta {
+                os_version,
+                compute_device,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = generator;
+            self.env_meta()
         }
     }
 
@@ -55,26 +91,8 @@ impl MlBackend for VisionMlBackend {
                 MlColorSpace::Srgb => 0,
                 MlColorSpace::DisplayP3 => 1,
             };
-            let res = crate::bridge::ml_segment_mask(kind, cs, rgba, width, height).map_err(
-                |e| match e {
-                    kura_engine::codec::platform::BackendError::Unsupported(m) => {
-                        MlBackendError::Unsupported(m)
-                    }
-                    kura_engine::codec::platform::BackendError::Invalid(m) => {
-                        MlBackendError::Invalid(m)
-                    }
-                    kura_engine::codec::platform::BackendError::Limit(m) => {
-                        MlBackendError::Limit(m)
-                    }
-                    kura_engine::codec::platform::BackendError::Failed(m)
-                    | kura_engine::codec::platform::BackendError::Mismatch(m) => {
-                        MlBackendError::Failed(m)
-                    }
-                    kura_engine::codec::platform::BackendError::Canceled => {
-                        MlBackendError::Failed("中止しました".into())
-                    }
-                },
-            )?;
+            let res = crate::bridge::ml_segment_mask(kind, cs, rgba, width, height)
+                .map_err(map_backend_err)?;
             Ok(res.map(|(mw, mh, pixels)| RawMask {
                 width: mw,
                 height: mh,
@@ -86,6 +104,64 @@ impl MlBackend for VisionMlBackend {
             let _ = (generator, color_space, rgba, width, height);
             Err(MlBackendError::Unsupported(
                 "この環境では Apple Vision マスク生成を利用できません".into(),
+            ))
+        }
+    }
+
+    fn run_patch(
+        &self,
+        generator: MlGenerator,
+        _color_space: MlColorSpace,
+        rgba_straight: &[u8],
+        mask_gray8: &[u8],
+        width: u32,
+        height: u32,
+        model_dir: &std::path::Path,
+    ) -> Result<Option<RawPatch>, MlBackendError> {
+        #[cfg(target_os = "macos")]
+        {
+            if generator != MlGenerator::Lama {
+                return Err(MlBackendError::Unsupported(format!(
+                    "修復パッチ生成（{}）は未対応です",
+                    generator.as_str()
+                )));
+            }
+            let Some(bbox) =
+                kura_core::ml_worker::inpaint::compute_inpaint_bbox(mask_gray8, width, height)
+            else {
+                return Ok(None);
+            };
+            let (image_chw, mask_chw) = kura_core::ml_worker::inpaint::prepare_lama_inputs(
+                rgba_straight,
+                mask_gray8,
+                width,
+                height,
+                bbox,
+            )
+            .map_err(MlBackendError::Invalid)?;
+            let rgb_chw = crate::bridge::ml_lama_run(model_dir, &image_chw, &mask_chw)
+                .map_err(map_backend_err)?;
+            let rgba_patch = kura_core::ml_worker::inpaint::compose_lama_patch(
+                &rgb_chw, mask_gray8, width, height, bbox,
+            )
+            .map_err(MlBackendError::Failed)?;
+            Ok(Some(RawPatch {
+                bbox,
+                rgba_straight: rgba_patch,
+            }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (
+                generator,
+                rgba_straight,
+                mask_gray8,
+                width,
+                height,
+                model_dir,
+            );
+            Err(MlBackendError::Unsupported(
+                "この環境では Core ML 修復を利用できません".into(),
             ))
         }
     }
@@ -106,6 +182,177 @@ mod tests {
             .run(MlGenerator::Foreground, MlColorSpace::Srgb, &[0; 16], 2, 2)
             .unwrap_err();
         assert!(matches!(err, MlBackendError::Unsupported(_)));
+        let patch_err = backend
+            .run_patch(
+                MlGenerator::Lama,
+                MlColorSpace::Srgb,
+                &[0; 16],
+                &[0; 4],
+                2,
+                2,
+                std::path::Path::new("/nonexistent"),
+            )
+            .unwrap_err();
+        assert!(matches!(patch_err, MlBackendError::Unsupported(_)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lama_env_meta_and_invalid_paths_and_buffers() {
+        let backend = VisionMlBackend;
+        let meta = backend.env_meta_for(MlGenerator::Lama);
+        assert!(meta.os_version.starts_with("macOS "));
+        assert_eq!(
+            meta.compute_device,
+            kura_core::ml_worker::inpaint::LAMA_COMPUTE_DEVICE
+        );
+        // 空マスクはモデル読み込み前に Ok(None) を返すこと
+        let empty = backend
+            .run_patch(
+                MlGenerator::Lama,
+                MlColorSpace::Srgb,
+                &[0u8; 4 * 4 * 4],
+                &[0u8; 4 * 4],
+                4,
+                4,
+                std::path::Path::new("/nonexistent-model-dir"),
+            )
+            .unwrap();
+        assert!(empty.is_none());
+        // 不正バッファ長は Err
+        assert!(
+            backend
+                .run_patch(
+                    MlGenerator::Lama,
+                    MlColorSpace::Srgb,
+                    &[0u8; 8],
+                    &[255u8; 4],
+                    2,
+                    2,
+                    std::path::Path::new("/nonexistent-model-dir"),
+                )
+                .is_err()
+        );
+        // 存在しないモデルディレクトリは安全に Err を返す（パニックしない）
+        assert!(
+            backend
+                .run_patch(
+                    MlGenerator::Lama,
+                    MlColorSpace::Srgb,
+                    &vec![128u8; 8 * 8 * 4],
+                    &[255u8; 8 * 8],
+                    8,
+                    8,
+                    std::path::Path::new("/nonexistent-model-dir"),
+                )
+                .is_err()
+        );
+        // 未対応生成器は Unsupported
+        let err = backend
+            .run_patch(
+                MlGenerator::Foreground,
+                MlColorSpace::Srgb,
+                &[0u8; 4 * 4 * 4],
+                &[255u8; 4 * 4],
+                4,
+                4,
+                std::path::Path::new("/nonexistent-model-dir"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, MlBackendError::Unsupported(_)));
+    }
+
+    /// 実機 Core ML `LaMa512.mlmodelc`（`.cpuAndGPU` 固定）のスモークテスト。
+    /// `KURA_TEST_LAMA_MODEL_DIR` に `LaMa512.mlmodelc` を含むディレクトリを指定して `--ignored` 実行する。
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn lama_real_model_smoke_cpu_and_gpu() {
+        let dir_str = std::env::var("KURA_TEST_LAMA_MODEL_DIR")
+            .expect("KURA_TEST_LAMA_MODEL_DIR must point to directory containing LaMa512.mlmodelc");
+        let model_dir = std::path::Path::new(&dir_str);
+        assert!(
+            model_dir.join("LaMa512.mlmodelc").is_dir(),
+            "missing LaMa512.mlmodelc in {dir_str}"
+        );
+
+        let backend = VisionMlBackend;
+        let meta = backend.env_meta_for(MlGenerator::Lama);
+        assert!(meta.compute_device.contains("cpuAndGPU"));
+
+        // 640×480 の明るい空色背景に、中央へ赤い四角い不要物を描いた画像
+        let (w, h) = (640u32, 480u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let mut mask = vec![0u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                let in_obj = (280..360).contains(&x) && (200..280).contains(&y);
+                if in_obj {
+                    rgba[off] = 230;
+                    rgba[off + 1] = 20;
+                    rgba[off + 2] = 20;
+                    rgba[off + 3] = 255;
+                    mask[(y * w + x) as usize] = 255;
+                } else {
+                    rgba[off] = 100;
+                    rgba[off + 1] = 160;
+                    rgba[off + 2] = 220;
+                    rgba[off + 3] = 255;
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let patch = backend
+            .run_patch(
+                MlGenerator::Lama,
+                MlColorSpace::Srgb,
+                &rgba,
+                &mask,
+                w,
+                h,
+                model_dir,
+            )
+            .unwrap()
+            .expect("expected generated LaMa patch");
+        let elapsed = started.elapsed();
+        let [bx, by, bw, bh] = patch.bbox;
+        assert!(bw > 0 && bh > 0 && bx + bw <= w && by + bh <= h);
+        assert_eq!(patch.rgba_straight.len(), (bw * bh * 4) as usize);
+
+        // 非マスク画素は [0, 0, 0, 0] でリークゼロ、マスク内は赤い物体が背景の青系に近づくこと
+        let mut sum_r = 0u64;
+        let mut sum_g = 0u64;
+        let mut sum_b = 0u64;
+        let mut masked_count = 0u64;
+        for py in 0..bh {
+            for px in 0..bw {
+                let m = mask[((by + py) * w + (bx + px)) as usize];
+                let off = ((py * bw + px) * 4) as usize;
+                let p = &patch.rgba_straight[off..off + 4];
+                if m == 0 {
+                    assert_eq!(p, &[0, 0, 0, 0], "non-masked pixel leaked at ({px},{py})");
+                } else {
+                    assert_eq!(p[3], m);
+                    sum_r += u64::from(p[0]);
+                    sum_g += u64::from(p[1]);
+                    sum_b += u64::from(p[2]);
+                    masked_count += 1;
+                }
+            }
+        }
+        let avg_r = sum_r / masked_count;
+        let avg_g = sum_g / masked_count;
+        let avg_b = sum_b / masked_count;
+        eprintln!(
+            "LaMa512 smoke ok: bbox={:?}, elapsed={:?}, avg_rgb=({avg_r},{avg_g},{avg_b}), device={}",
+            patch.bbox, elapsed, meta.compute_device
+        );
+        // マゼンタ破損（高 R/B・低 G）や元の赤のまま（R >> B）になっていないこと
+        assert!(
+            avg_b > avg_r && avg_g > 80,
+            "LaMa output looks corrupted or unfilled: avg_rgb=({avg_r},{avg_g},{avg_b})"
+        );
     }
 
     #[cfg(target_os = "macos")]

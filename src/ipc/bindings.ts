@@ -238,6 +238,10 @@ export const commands = {
 	editMlRemoveBackground: (session: string, target: EditMlRemoveBgTargetDto, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport })),
 	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。 */
 	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport })),
+	/**  現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 手で追加する（M32b-2）。 */
+	editMlInpaint: (session: string, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_inpaint", { session, viewport })),
+	/**  既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 手で更新する（M32b-2）。 */
+	editMlRegeneratePatch: (session: string, layer: number, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_patch", { session, layer, viewport })),
 	/**  実行中の ML 働き手推論を中止する（M26 段 3）。 */
 	editCancelMl: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_ml", { session })),
 	/**  アイテムの版の一覧（版の順。まだ保存していなければ空）。 */
@@ -775,6 +779,8 @@ export type AppError = {
 
 /**  エラーの種類。フロントはこの値で分岐する（`docs/architecture.md` §3）。 */
 export type AppErrorCode = "NotFound" | "InvalidQuery" | "Invalid" | "ToolMissing" | 
+/**  必要な Core ML モデルが未導入または破損している（設定画面「AIモデル」へ誘導）。 */
+"ModelUnavailable" | 
 /**  外部ツールが失敗した。 */
 "ToolFailed" | "Io" | "Db" | "Conflict" | 
 /**  アプリ内部の想定外の失敗。 */
@@ -2248,6 +2254,10 @@ export type EditLayerSummaryDto = {
 	mlMaskGenerator?: string | null,
 	/**  単一 ML 根の由来 `input_key` と現入力が食い違っているか（M26 段 3）。 */
 	mlMaskStale?: boolean,
+	/**  `coreml.lama/1` 修復パッチレイヤーの生成器識別子（M32b-2）。 */
+	mlPatchGenerator?: string | null,
+	/**  修復パッチの由来 `input_key` と現入力が食い違っているか（M32b-2）。 */
+	mlPatchStale?: boolean,
 };
 
 /**  レイヤーサムネイルの情報（M22 段 2。タイルは `/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。 */

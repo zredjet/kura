@@ -385,6 +385,27 @@ export function mlRegenerateMaskEdit(
 }
 
 /**
+ * 選択範囲を Core ML LaMa512 で内容に応じて修復し、非破壊パッチレイヤーとして 1 手で重ねる（M32b-2）。
+ */
+export function mlInpaintEdit(
+  session: string,
+  viewport: EditImageViewportDto,
+): Promise<EditMlStepOutcomeDto> {
+  return unwrap(commands.editMlInpaint(session, viewport));
+}
+
+/**
+ * 上流変更で古くなった Core ML LaMa512 修復パッチを同じ領域から 1 手で作り直す（M32b-2）。
+ */
+export function mlRegeneratePatchEdit(
+  session: string,
+  layer: number,
+  viewport: EditImageViewportDto,
+): Promise<EditMlStepOutcomeDto> {
+  return unwrap(commands.editMlRegeneratePatch(session, layer, viewport));
+}
+
+/**
  * 実行中の機械学習マスク生成を中止する（実行中でなければ false。M26 段 3）。
  */
 export function cancelMlEdit(session: string): Promise<boolean> {

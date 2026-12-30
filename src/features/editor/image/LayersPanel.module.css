@@ -363,9 +363,10 @@
 }
 
 .removeBgQuickBtn {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
   height: 26px;
-  padding: 0 var(--space-2-5);
+  padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--fill-2);
   border: 1px solid var(--stroke-3);
@@ -375,8 +376,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1-5);
+  gap: var(--space-1);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .removeBgQuickBtn:hover:not(:disabled) {
@@ -603,6 +606,24 @@
 .layerMainBtn:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+
+.layerNameRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.mlRowChip {
+  flex: none;
+  align-self: center;
+  padding: 0 var(--space-1-5);
+  white-space: nowrap;
+}
+
+.layerPatchStaleCard {
+  margin: 0 var(--space-1-5) var(--space-1-5);
 }
 
 .layerName {

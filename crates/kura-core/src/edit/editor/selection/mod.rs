@@ -30,7 +30,9 @@ pub(super) use apply::{
     check_masked_adjust_op, expand_expr_into_graph, finish_selection_apply, paint_node_mask,
     port_to_subgraph, remove_node_mask,
 };
-pub(super) use eval::{apply_fixed_mask_selection, ensure_fixed_slot_in_graph};
+pub(super) use eval::{
+    apply_fixed_mask_selection, ensure_fixed_slot_in_graph, evaluate_selection_expr,
+};
 #[allow(unused_imports)]
 pub(super) use eval::{evaluate_and_publish_or_clear, scan_mask_tiles};
 pub(super) use mask_view::{

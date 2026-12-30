@@ -10,6 +10,8 @@ pub enum AppErrorCode {
     InvalidQuery,
     Invalid,
     ToolMissing,
+    /// 必要な Core ML モデルが未導入または破損している（設定画面「AIモデル」へ誘導）。
+    ModelUnavailable,
     /// 外部ツールが失敗した。
     ToolFailed,
     Io,

@@ -192,6 +192,25 @@ unsafe extern "C" {
         err: *mut u8,
         err_cap: i64,
     ) -> i32;
+
+    fn kura_ml_lama_run(
+        model_dir: *const c_char,
+        image_chw: *const f32,
+        image_len: i64,
+        mask_chw: *const f32,
+        mask_len: i64,
+        status: *mut i32,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> *mut c_void;
+    fn kura_ml_lama_copy(
+        handle: *mut c_void,
+        buf: *mut f32,
+        len: i64,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> i32;
+    fn kura_ml_lama_close(handle: *mut c_void);
 }
 
 /// エラーの文言を受け取る領域の大きさ。
@@ -899,6 +918,75 @@ pub(crate) fn ml_download_file(
         .map(|m| m.len())
         .unwrap_or(progress_state.last_received);
     Ok(written)
+}
+
+/// Swift の LaMa512 結果ハンドルを確実に 1 度だけ閉じる RAII ラッパー。
+struct SwiftMlLama(NonNull<c_void>);
+
+impl Drop for SwiftMlLama {
+    fn drop(&mut self) {
+        // SAFETY: `kura_ml_lama_run` が返した有効なハンドルを Drop で 1 度だけ閉じる。
+        unsafe { kura_ml_lama_close(self.0.as_ptr()) };
+    }
+}
+
+/// Core ML `LaMa512.mlmodelc`（`.cpuAndGPU` 厳密固定）で 512×512 修復推論を実行し、
+/// CHW `Float32` ストレート RGB `[0.0, 1.0]`（`3 * 512 * 512` 要素）を返す。
+pub(crate) fn ml_lama_run(
+    model_dir: &Path,
+    image_chw: &[f32],
+    mask_chw: &[f32],
+) -> Result<Vec<f32>, BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    let expected_rgb = kura_core::ml_worker::inpaint::LAMA_RGB_LEN;
+    let expected_mask = kura_core::ml_worker::inpaint::LAMA_PLANE_LEN;
+    if image_chw.len() != expected_rgb || mask_chw.len() != expected_mask {
+        return Err(BackendError::Invalid(format!(
+            "LaMa512 入力要素数が不正です（image={}, mask={}）",
+            image_chw.len(),
+            mask_chw.len()
+        )));
+    }
+    let model_dir_c = path_to_cstring(model_dir, "LaMa512 モデルディレクトリ")?;
+    let image_len = len_i64(image_chw.len())?;
+    let mask_len = len_i64(mask_chw.len())?;
+    let mut status = 0_i32;
+    let mut err = ErrBuf::new();
+    // SAFETY: `model_dir_c` は NUL 終端、`image_chw`・`mask_chw` は各要素数分だけ読み取り可能、
+    // `status` と `err` は書き込み可能。Swift は呼び出し中のみ読み書きする。
+    let ptr = unsafe {
+        kura_ml_lama_run(
+            model_dir_c.as_ptr(),
+            image_chw.as_ptr(),
+            image_len,
+            mask_chw.as_ptr(),
+            mask_len,
+            &raw mut status,
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    let handle = err.opened(ptr, status).map(SwiftMlLama)?;
+    let mut out = kura_engine::codec::try_vec(expected_rgb, 0.0_f32)
+        .map_err(|e| BackendError::Limit(format!("LaMa512 出力領域を確保できません: {e}")))?;
+    let out_len = len_i64(out.len())?;
+    let mut copy_err = ErrBuf::new();
+    // SAFETY: `handle` は生きている `MlLamaHandle`、`out` は `out_len` 要素分書き込み可能、
+    // `copy_err` は `copy_err.cap()` バイト書き込み可能。
+    let copy_status = unsafe {
+        kura_ml_lama_copy(
+            handle.0.as_ptr(),
+            out.as_mut_ptr(),
+            out_len,
+            copy_err.ptr(),
+            copy_err.cap(),
+        )
+    };
+    copy_err.check(copy_status)?;
+    drop(handle);
+    Ok(out)
 }
 
 fn path_to_cstring(path: &Path, label: &str) -> Result<CString, BackendError> {

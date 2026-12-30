@@ -105,6 +105,8 @@ pub enum WireErrorCode {
     Foreign,
     /// 未対応環境・未対応生成器。
     Unsupported,
+    /// 必要な Core ML モデルが未導入または破損している。
+    ModelUnavailable,
     /// 不正な入力・引数。
     Invalid,
     /// 上限超過。

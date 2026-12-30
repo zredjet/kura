@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /// ABI の版。
-#define KURA_FFI_ABI 4u
+#define KURA_FFI_ABI 5u
 
 /// 状態の番号。
 #define KURA_OK 0
@@ -188,5 +188,14 @@ int32_t kura_ml_compile_model(const char *src_mlpackage, const char *dst_mlmodel
 int32_t kura_ml_download_file(const char *url, const char *dest_path, int64_t max_bytes, kura_progress_fn progress,
                               void *progress_ctx, kura_cancel_fn cancel, void *cancel_ctx, uint8_t *err,
                               int64_t err_cap);
+
+/// Core ML LaMa512（.cpuAndGPU 厳密固定）で 512×512 ストレート RGB [0,1]（CHW Float32）とマスクを推論する。
+/// image_len / mask_len / len は float 要素数（3*512*512 / 512*512）。NaN/Inf 出力時は KURA_FAILED。
+void *kura_ml_lama_run(const char *model_dir, const float *image_chw, int64_t image_len, const float *mask_chw,
+                       int64_t mask_len, int32_t *status, uint8_t *err, int64_t err_cap);
+/// 生成済み LaMa512 結果ハンドルから len 要素（3*512*512）を buf へ写す。
+int32_t kura_ml_lama_copy(void *handle, float *buf, int64_t len, uint8_t *err, int64_t err_cap);
+/// LaMa512 結果ハンドルを閉じる（1 度だけ）。
+void kura_ml_lama_close(void *handle);
 
 #endif

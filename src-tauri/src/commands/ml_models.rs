@@ -244,6 +244,7 @@ fn parse_model_id(raw: &str) -> Result<MlModelId, AppError> {
 fn map_model_error(err: ModelError) -> AppError {
     let code = match &err {
         ModelError::Unsupported(_) | ModelError::Invalid(_) => AppErrorCode::Invalid,
+        ModelError::NotInstalled(_) => AppErrorCode::ModelUnavailable,
         ModelError::Busy(_) => AppErrorCode::Busy,
         ModelError::Canceled => AppErrorCode::Conflict,
         ModelError::Limit(_) => AppErrorCode::TooLarge,

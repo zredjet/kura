@@ -516,8 +516,8 @@ pub(in crate::edit::editor) fn scan_mask_tiles(
 }
 
 /// 選択式木の評価結果。
-pub(super) struct EvaluatedSelection {
-    pub(super) value: PartialValue,
+pub(in crate::edit::editor) struct EvaluatedSelection {
+    pub(in crate::edit::editor) value: PartialValue,
     pub(super) level: u8,
     pub(super) canvas: (u64, u64),
     pub(super) bounds: Option<IRect>,
@@ -526,7 +526,7 @@ pub(super) struct EvaluatedSelection {
 
 /// 選択式木 `expr` を指定段 `want_level` で評価する。
 /// 予算確保（`admit_preview`）は必ずプレビュープールの外で行い、`SeamLastGuard` で通常表示の継ぎ目を保護する。
-pub(super) fn evaluate_selection_expr(
+pub(in crate::edit::editor) fn evaluate_selection_expr(
     editor: &Editor,
     st: &mut State,
     expr: &SelectionExpr,

@@ -192,6 +192,10 @@ export function layerMetaSummary(layer: EditLayerSummaryDto, doc: EditorDoc): st
     if (origin) parts.push(origin);
     if (layer.mlMaskStale) parts.push(t.ml.staleTag);
   }
+  if (layer.mlPatchGenerator === 'coreml.lama/1') {
+    parts.push(t.ml.originLama);
+    if (layer.mlPatchStale) parts.push(t.ml.staleTag);
+  }
   return parts.join(' · ');
 }
 

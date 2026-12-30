@@ -22,11 +22,13 @@ use kura_engine::doc::{
 use kura_engine::geom::IPoint;
 use kura_engine::imaging::convert::for_each_rgba8_key;
 use kura_engine::imaging::icc;
+use kura_engine::imaging::pixels::down16;
 use kura_engine::ops::layer::blend::{BlendParams, LayerBlendMode, LayerComposite};
 use kura_engine::ops::mask::refine::RefineParams;
 use kura_engine::render::cache::{FingerprintedInput, RenderOptions};
 use kura_engine::render::estimate::{EstimateSpec, Source};
-use kura_engine::session::{CommitMode, Edit, Rev};
+use kura_engine::render::region::{PartialValue, VIEW_TILE};
+use kura_engine::session::{CommitMode, Committed, Edit, Rev};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
 use kura_engine::{Digest, EngineError, Monitor, Value};
 use serde_json::json;
@@ -35,13 +37,13 @@ use super::histogram::{admit_err, compile_port_plan, plan_inputs};
 use super::layers::LayerKind;
 use super::layers::ops::splice_after_root_preamble;
 use super::layers::tree::{
-    SingleMlMaskRoot, compute_ml_input_key, inspect_single_ml_mask_root,
-    is_enclosing_isolated_group_blank, layer_ml_input_spec, parse_graph, prune_unreachable,
-    resolve_port_image_dims_and_fmt,
+    MlPatchOrigin, SingleMlMaskRoot, compute_ml_input_key, inspect_ml_patch_origin,
+    inspect_single_ml_mask_root, is_enclosing_isolated_group_blank, layer_ml_input_spec,
+    parse_graph, prune_unreachable, resolve_port_image_dims_and_fmt,
 };
 use super::selection::{
     self, SelectionCombineMode, SelectionSummary, apply_fixed_mask_selection,
-    ensure_fixed_slot_in_graph, require_single_image,
+    ensure_fixed_slot_in_graph, evaluate_selection_expr, require_single_image,
 };
 use super::view::{ImageViewport, Viewport};
 use super::{
@@ -50,11 +52,13 @@ use super::{
     settle, sync_ml_pins,
 };
 use crate::edit::anchors;
-use crate::edit::ml_assets::{self, MlAssetHit, NewMlAsset};
+use crate::edit::ml_assets::{self, MlAssetFormat, MlAssetHit, NewMlAsset};
 use crate::edit::services::{MlArbiter, MlPriority};
 use crate::library::BlobPin;
+use crate::ml_models::{MlModelId, manifest};
 use crate::ml_worker::{
-    MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
+    MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlPatchOutcome,
+    MlPatchRequest, MlWorkerError, inpaint,
 };
 
 /// 推論対象として受理する最大辺（px。docs/editing.md §26.1）。
@@ -218,6 +222,15 @@ fn worker_err_to_editor(err: MlWorkerError) -> EditorError {
         MlWorkerError::Busy(m) => EditorError::Busy(m),
         MlWorkerError::Canceled => EditorError::Canceled,
         MlWorkerError::MemoryLimit(m) | MlWorkerError::Limit(m) => EditorError::TooLarge(m),
+        MlWorkerError::ModelUnavailable {
+            model_id,
+            corrupt,
+            message,
+        } => EditorError::ModelUnavailable {
+            model_id,
+            corrupt,
+            message,
+        },
         MlWorkerError::Unsupported(m)
         | MlWorkerError::Timeout(m)
         | MlWorkerError::Unavailable(m)
@@ -2013,7 +2026,8 @@ pub fn ml_regenerate_mask(
             }
             Err(e) => return Ok(MlStepOutcome::Failed(EditorError::from(e).problem())),
         };
-        let Some(generator) = MlGenerator::parse(&resolved_gen).filter(|g| g.is_implemented())
+        let Some(generator) = MlGenerator::parse(&resolved_gen)
+            .filter(|g| g.is_implemented() && *g != MlGenerator::Lama)
         else {
             return Ok(MlStepOutcome::Failed(
                 EditorError::Unavailable(format!(
@@ -2316,4 +2330,1168 @@ fn finish_ml_graph_step(
         notices,
         selection,
     })
+}
+
+// ===== M32b-2: Core ML LaMa512 内容に応じた修復（`coreml.lama/1`） =====
+
+/// 任意の 9 画素形式 [`Image`] を、Core ML LaMa512 受け渡し用のストレート `Rgba8`
+/// （行詰め `w * h * 4` バイト、`a == 0` は `[0, 0, 0, 0]`）へ変換する。
+pub(crate) fn image_to_straight_rgba8(img: &Image) -> Result<Vec<u8>, EditorError> {
+    let w = img.px.width();
+    let h = img.px.height();
+    let total = usize::try_from(u64::from(w) * u64::from(h) * 4)
+        .map_err(|_| EditorError::TooLarge("入力画像が大きすぎます".into()))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| EditorError::TooLarge("入力画像用のメモリを確保できません".into()))?;
+    out.resize(total, 0);
+    let fmt = img.px.format();
+    let palette = img.px.palette().map(|p| p.colors.as_slice());
+    let w_usize = w as usize;
+    for ty in 0..img.px.tiles_y() {
+        for tx in 0..img.px.tiles_x() {
+            let rect = img.px.tile_rect(tx, ty);
+            let bytes = img.px.tile(tx, ty);
+            let tw = rect.w as usize;
+            let ox = rect.x as usize;
+            let oy = rect.y as usize;
+            let mut idx = 0usize;
+            for_each_rgba8_key(fmt, palette, bytes, |key| {
+                let [r, g, b, a] = key.to_be_bytes();
+                let lx = idx % tw;
+                let ly = idx / tw;
+                idx += 1;
+                if a > 0 {
+                    let dst = ((oy + ly) * w_usize + (ox + lx)) * 4;
+                    out[dst] = r;
+                    out[dst + 1] = g;
+                    out[dst + 2] = b;
+                    out[dst + 3] = a;
+                }
+                true
+            })
+            .map_err(|e| EditorError::from_engine("入力画像を RGBA8 へ変換できません", e))?;
+        }
+    }
+    Ok(out)
+}
+
+/// 等倍評価済み選択マスク [`PartialValue`] を `(w, h)` 行詰め `Gray8` へラスタライズする。
+/// 全画素 0 のときは `Ok(None)` を返す。
+fn partial_mask_to_gray8(
+    pv: &PartialValue,
+    w: u32,
+    h: u32,
+) -> Result<Option<Vec<u8>>, EditorError> {
+    let total = usize::try_from(u64::from(w) * u64::from(h))
+        .map_err(|_| EditorError::TooLarge("選択マスクが大きすぎます".into()))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| EditorError::TooLarge("選択マスク用のメモリを確保できません".into()))?;
+    out.resize(total, 0);
+
+    let (Some(rect), Some(valid)) = (pv.frame_rect(0), pv.valid(0)) else {
+        return Ok(None);
+    };
+    let is_g16 = pv.format() == Some(PixelFormat::Gray16);
+    let w_usize = w as usize;
+    let mut non_zero = 0u64;
+
+    for ty in 0..valid.tiles_y() {
+        for tx in 0..valid.tiles_x() {
+            if !valid.contains(tx, ty) || pv.is_zero_tile(0, tx, ty) {
+                continue;
+            }
+            let Ok(bytes) = pv.tile(0, tx, ty) else {
+                continue;
+            };
+            let ox = tx.saturating_mul(VIEW_TILE);
+            let oy = ty.saturating_mul(VIEW_TILE);
+            if ox >= rect.w || oy >= rect.h {
+                continue;
+            }
+            let tw = VIEW_TILE.min(rect.w - ox);
+            let th = VIEW_TILE.min(rect.h - oy);
+            for ly in 0..th {
+                let dst_y = oy.saturating_add(ly);
+                if dst_y >= h {
+                    break;
+                }
+                let dst_row = (dst_y as usize) * w_usize;
+                for lx in 0..tw {
+                    let dst_x = ox.saturating_add(lx);
+                    if dst_x >= w {
+                        break;
+                    }
+                    let v = if is_g16 {
+                        let off = ((ly as usize) * (tw as usize) + (lx as usize)) * 2;
+                        if off + 1 >= bytes.len() {
+                            break;
+                        }
+                        down16(u32::from(u16::from_le_bytes([bytes[off], bytes[off + 1]]))) as u8
+                    } else {
+                        let off = (ly as usize) * (tw as usize) + (lx as usize);
+                        if off >= bytes.len() {
+                            break;
+                        }
+                        bytes[off]
+                    };
+                    if v > 0 {
+                        out[dst_row + (dst_x as usize)] = v;
+                        non_zero += 1;
+                    }
+                }
+            }
+        }
+    }
+    if non_zero == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(out))
+    }
+}
+
+/// 既存パッチ画像（ストレート `Rgba8` 等）のアルファチャンネルを `offset` 位置で
+/// `(canvas_w, canvas_h)` の `Gray8` マスクへ再構成する（`ml_regenerate_patch` 用）。
+fn patch_alpha_to_canvas_mask(
+    patch: &Image,
+    offset: IPoint,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Result<Option<Vec<u8>>, EditorError> {
+    let total = usize::try_from(u64::from(canvas_w) * u64::from(canvas_h))
+        .map_err(|_| EditorError::TooLarge("修復マスクが大きすぎます".into()))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| EditorError::TooLarge("修復マスク用のメモリを確保できません".into()))?;
+    out.resize(total, 0);
+
+    let fmt = patch.px.format();
+    let palette = patch.px.palette().map(|p| p.colors.as_slice());
+    let cw_i = i64::from(canvas_w);
+    let ch_i = i64::from(canvas_h);
+    let cw_u = canvas_w as usize;
+    let mut non_zero = 0u64;
+
+    for ty in 0..patch.px.tiles_y() {
+        for tx in 0..patch.px.tiles_x() {
+            let rect = patch.px.tile_rect(tx, ty);
+            let bytes = patch.px.tile(tx, ty);
+            let tw = rect.w as usize;
+            let mut idx = 0usize;
+            for_each_rgba8_key(fmt, palette, bytes, |key| {
+                let [_, _, _, a] = key.to_be_bytes();
+                let lx = (idx % tw) as i64;
+                let ly = (idx / tw) as i64;
+                idx += 1;
+                if a > 0 {
+                    let gx = offset.x.saturating_add(rect.x).saturating_add(lx);
+                    let gy = offset.y.saturating_add(rect.y).saturating_add(ly);
+                    if gx >= 0 && gx < cw_i && gy >= 0 && gy < ch_i {
+                        out[(gy as usize) * cw_u + (gx as usize)] = a;
+                        non_zero += 1;
+                    }
+                }
+                true
+            })
+            .map_err(|e| EditorError::from_engine("修復パッチのマスクを復元できません", e))?;
+        }
+    }
+    if non_zero == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(out))
+    }
+}
+
+struct PreparedPatchInput {
+    image: Arc<Image>,
+    mask_gray8: Vec<u8>,
+    input_digest: [u8; 32],
+    input_key: [u8; 32],
+    color_space: MlColorSpace,
+    width: u32,
+    height: u32,
+}
+
+struct ResolvedPatchReady {
+    hit: MlAssetHit,
+    bbox: [u32; 4],
+    decoded_val: Value,
+    decoded_stamp: kura_engine::codec::DecodeStamp,
+    lease: Lease,
+}
+
+enum ResolvedPatch {
+    Ready(Box<ResolvedPatchReady>),
+    Empty,
+    Canceled,
+    Superseded,
+}
+
+fn decode_patch_png(
+    editor: &Editor,
+    png_bytes: &[u8],
+    mon: &dyn Monitor,
+) -> Result<(Value, kura_engine::codec::DecodeStamp), EditorError> {
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    editor
+        .runtime
+        .preview(|_| {
+            editor.codecs.decode(
+                &mut Cursor::new(png_bytes),
+                "png",
+                &DecodeOptions::default(),
+                &limits,
+                mon,
+            )
+        })
+        .map_err(|e| EditorError::from_engine("修復パッチ PNG を読み込めません", e))
+}
+
+/// Phase 2〜3（`State` 錠非保持下）共通：正規キャッシュ照合 → ミス時は `MlArbiter → MemoryBudget` 順で
+/// `generate_patch` 実行 → 競合再検証 → 復号 → Pin-before-commit 台帳登録。
+fn resolve_or_generate_patch<F>(
+    editor: &Editor,
+    arbiter: &MlArbiter,
+    provider: Option<Arc<dyn MlMaskProvider>>,
+    prepared: PreparedPatchInput,
+    mon: &CombinedCancel,
+    pre_register_check: F,
+) -> Result<ResolvedPatch, EditorError>
+where
+    F: Fn() -> Result<bool, EditorError>,
+{
+    if mon.canceled() {
+        return Ok(ResolvedPatch::Canceled);
+    }
+    let Some(bbox) =
+        inpaint::compute_inpaint_bbox(&prepared.mask_gray8, prepared.width, prepared.height)
+    else {
+        return Ok(ResolvedPatch::Empty);
+    };
+    if !pre_register_check()? {
+        return Ok(ResolvedPatch::Superseded);
+    }
+
+    let mask_digest = *blake3::hash(&prepared.mask_gray8).as_bytes();
+    let model_sha256 = manifest::manifest(MlModelId::Lama).manifest_digest();
+    let params_json = inpaint::inpaint_params_json(bbox, &mask_digest, &model_sha256);
+
+    // 1. キャッシュ照合（ヒット時は Arbiter・ワーカー・モデル導入確認をすべてスキップ）
+    if let Some(hit) = ml_assets::lookup_cached_verified_format(
+        &editor.library,
+        &prepared.input_digest,
+        MlGenerator::Lama.as_str(),
+        &params_json,
+        &prepared.input_key,
+        Some((bbox[2], bbox[3])),
+        MlAssetFormat::Rgba8,
+    )? {
+        if mon.canceled() {
+            drop(hit.pin);
+            return Ok(ResolvedPatch::Canceled);
+        }
+        let patch_bytes = u64::from(bbox[2])
+            .saturating_mul(u64::from(bbox[3]))
+            .saturating_mul(4);
+        drop(prepared.image);
+        drop(prepared.mask_gray8);
+        let lease = match acquire_ml_budget(editor, patch_bytes) {
+            Ok(l) => l,
+            Err(err) => {
+                drop(hit.pin);
+                return Err(err);
+            }
+        };
+        let path = editor
+            .library
+            .layout()
+            .content_path(&hit.record.hash, &hit.record.ext);
+        let png_bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                drop(lease);
+                drop(hit.pin);
+                return Err(EditorError::Failed(format!(
+                    "キャッシュ済み修復パッチを読み込めません: {err}"
+                )));
+            }
+        };
+        let (decoded_val, decoded_stamp) = match decode_patch_png(editor, &png_bytes, mon) {
+            Ok(pair) => pair,
+            Err(err) => {
+                drop(lease);
+                drop(hit.pin);
+                if matches!(err, EditorError::Canceled) || mon.canceled() {
+                    return Ok(ResolvedPatch::Canceled);
+                }
+                return Err(err);
+            }
+        };
+        return Ok(ResolvedPatch::Ready(Box::new(ResolvedPatchReady {
+            hit,
+            bbox,
+            decoded_val,
+            decoded_stamp,
+            lease,
+        })));
+    }
+
+    // 2. キャッシュミス：統一ロック順（MlArbiter → MemoryBudget）
+    let Some(provider) = provider.filter(|p| p.supports(MlGenerator::Lama)) else {
+        return Err(EditorError::Unavailable(
+            "この環境では内容に応じた修復（LaMa512）を利用できません".into(),
+        ));
+    };
+    let ml_slot = match arbiter.acquire(MlPriority::Interactive, mon) {
+        Ok(guard) => guard,
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedPatch::Canceled),
+        Err(err) => return Err(worker_err_to_editor(err)),
+    };
+    if mon.canceled() {
+        return Ok(ResolvedPatch::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedPatch::Superseded);
+    }
+
+    let canvas_pixels = u64::from(prepared.width).saturating_mul(u64::from(prepared.height));
+    let patch_bytes = u64::from(bbox[2])
+        .saturating_mul(u64::from(bbox[3]))
+        .saturating_mul(4);
+    let peak_bytes = canvas_pixels.saturating_mul(5).saturating_add(patch_bytes);
+    let lease = acquire_ml_budget(editor, peak_bytes)?;
+
+    if mon.canceled() {
+        return Ok(ResolvedPatch::Canceled);
+    }
+    let rgba_straight = image_to_straight_rgba8(&prepared.image)?;
+    drop(prepared.image);
+    if mon.canceled() {
+        return Ok(ResolvedPatch::Canceled);
+    }
+
+    let req = MlPatchRequest {
+        generator: MlGenerator::Lama,
+        color_space: prepared.color_space,
+        width: prepared.width,
+        height: prepared.height,
+        rgba_straight,
+        mask_gray8: prepared.mask_gray8,
+        staging_dir: editor.library.layout().staging_dir(),
+    };
+    let generated_res = provider.generate_patch(req, mon);
+    // 推論完了直後に Arbiter 枠を解放
+    drop(ml_slot);
+    let generated = match generated_res {
+        Ok(MlPatchOutcome::Generated(g)) => g,
+        Ok(MlPatchOutcome::Empty) => return Ok(ResolvedPatch::Empty),
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedPatch::Canceled),
+        Err(err) => {
+            if mon.canceled() {
+                return Ok(ResolvedPatch::Canceled);
+            }
+            return Err(worker_err_to_editor(err));
+        }
+    };
+    if generated.bbox != bbox {
+        return Err(EditorError::Failed(format!(
+            "修復パッチ矩形 {:?} が期待矩形 {:?} と一致しません",
+            generated.bbox, bbox
+        )));
+    }
+    if mon.canceled() {
+        return Ok(ResolvedPatch::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedPatch::Superseded);
+    }
+
+    let (decoded_val, decoded_stamp) = match decode_patch_png(editor, &generated.png_bytes, mon) {
+        Ok(pair) => pair,
+        Err(err) if matches!(err, EditorError::Canceled) || mon.canceled() => {
+            return Ok(ResolvedPatch::Canceled);
+        }
+        Err(err) => return Err(err),
+    };
+    if mon.canceled() {
+        return Ok(ResolvedPatch::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedPatch::Superseded);
+    }
+
+    let hit = ml_assets::register_png(
+        &editor.library,
+        &generated.png_bytes,
+        &NewMlAsset {
+            generator: MlGenerator::Lama.as_str(),
+            params_json: &params_json,
+            input_digest: prepared.input_digest,
+            input_key: prepared.input_key,
+            os_version: &generated.os_version,
+            compute_device: &generated.compute_device,
+        },
+    )?;
+
+    #[cfg(test)]
+    fire_test_after_register_png_hook();
+
+    Ok(ResolvedPatch::Ready(Box::new(ResolvedPatchReady {
+        hit,
+        bbox,
+        decoded_val,
+        decoded_stamp,
+        lease,
+    })))
+}
+
+/// 現在の選択範囲を `coreml.lama/1` で内容に応じて修復し、`layer.blend` 修復パッチレイヤーを
+/// 1 手（Undo 1 手でレイヤー除去＋選択範囲復元）で追加する（`edit_ml_inpaint` の本体。M32b-2）。
+pub fn ml_inpaint(
+    env: &EditorEnv<'_>,
+    session: &str,
+    vp: &Viewport,
+) -> Result<MlStepOutcome, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+        Ok(ok) => ok,
+        Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
+    };
+
+    // Phase 1: 短時間だけ State 錠を取り、選択範囲の等倍ラスタ化と合成画像スナップショットを取得
+    let (prepared, saved_expr, snap_rev, snap_head_rev, snap_sel_seq, snap_full) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if mon.canceled() {
+            return Ok(MlStepOutcome::Canceled);
+        }
+        if st.audio.is_some() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("音声のエディタでは内容に応じた修復を使えません").problem(),
+            ));
+        }
+        if st.needs_reopen {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
+                    .problem(),
+            ));
+        }
+        let (full, _) = match require_single_image(st) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let (w32, h32) = match check_ml_dims(full.0, full.1, "キャンバス画像") {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let Some(expr) = st.selection.effective_expr().cloned() else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("修復したい範囲を選択してから実行してください").problem(),
+            ));
+        };
+        let eval = match evaluate_selection_expr(&editor, st, &expr, full, 0, &mon) {
+            Ok(ok) => ok,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let Some(mask_gray8) = (match partial_mask_to_gray8(&eval.value, w32, h32) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        }) else {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(MlGenerator::Lama),
+            });
+        };
+
+        let head = st.session.head().clone();
+        let out_port = match head.outputs().iter().find(|o| o.id == st.output) {
+            Some(o) => o.from,
+            None => {
+                return Ok(MlStepOutcome::Failed(
+                    EditorError::Failed("文書に出力がありません".into()).problem(),
+                ));
+            }
+        };
+        let (head_plan, _) = match compile_head_plan(&editor, st, &head) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let head_inputs = st.fingerprinted_inputs_for(&head);
+        let plan_in = plan_inputs(&head_plan, &head_inputs);
+        let fps = match editor
+            .runtime
+            .preview(|e| e.fingerprints(&head_plan, &plan_in))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(MlStepOutcome::Failed(
+                    EditorError::from_engine("出力指紋を計算できません", e).problem(),
+                ));
+            }
+        };
+        let Some(out_fp) = fps.port(out_port) else {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Failed("出力ポートの指紋がありません".into()).problem(),
+            ));
+        };
+        let (img, input_digest) = match render_port_level0(&editor, st, &head, out_port, &mon) {
+            Ok(ok) => ok,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        if img.px.width() != w32 || img.px.height() != h32 {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("選択範囲と画像の寸法が一致しないため修復を実行できません").problem(),
+            ));
+        }
+        let cs = resolve_ml_color_space(head.working_color_space(), &img);
+        let input_key = compute_ml_input_key(out_fp, IPoint { x: 0, y: 0 }, full);
+        (
+            PreparedPatchInput {
+                image: img,
+                mask_gray8,
+                input_digest,
+                input_key,
+                color_space: cs,
+                width: w32,
+                height: h32,
+            },
+            expr,
+            st.session.rev(),
+            st.session.head_rev(),
+            st.selection.change_seq(),
+            full,
+        )
+    };
+
+    let check_inpaint_fresh = |st: &State| -> bool {
+        if st.session.rev() != snap_rev
+            || st.session.head_rev() != snap_head_rev
+            || st.selection.change_seq() != snap_sel_seq
+            || st.needs_reopen
+        {
+            return false;
+        }
+        matches!(require_single_image(st), Ok((full, _)) if full == snap_full)
+    };
+
+    // Phase 2〜3: State 錠の外でキャッシュ照合・推論・復号・台帳登録
+    let provider = env.engine.ml_mask_provider();
+    let arbiter = env.engine.ml_arbiter();
+    let resolved =
+        match resolve_or_generate_patch(&editor, arbiter, provider, prepared, &mon, || {
+            let guard = editor.lock_state();
+            let Some(st) = guard.as_ref() else {
+                return Ok(false);
+            };
+            Ok(check_inpaint_fresh(st))
+        }) {
+            Ok(r) => r,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+
+    let (hit, bbox, decoded_val, decoded_stamp, lease) = match resolved {
+        ResolvedPatch::Ready(r) => (r.hit, r.bbox, r.decoded_val, r.decoded_stamp, r.lease),
+        ResolvedPatch::Empty => {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(MlGenerator::Lama),
+            });
+        }
+        ResolvedPatch::Canceled => return Ok(MlStepOutcome::Canceled),
+        ResolvedPatch::Superseded => return Ok(MlStepOutcome::Superseded),
+    };
+
+    // Phase 4: State 錠再取得 → 1 手で「修復」レイヤー追加＋選択解除 → 描画
+    let mut redundant_pins: Vec<BlobPin> = Vec::new();
+    let mut unused_pin: Option<BlobPin> = None;
+    let mut evicted_pins: Vec<BlobPin> = Vec::new();
+    let outcome = {
+        let mut guard = editor.lock_state();
+        if mon.canceled() {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        } else if let Some(st) = guard.as_mut() {
+            if !check_inpaint_fresh(st) {
+                drop(lease);
+                unused_pin = Some(hit.pin);
+                Ok(MlStepOutcome::Superseded)
+            } else {
+                let hash = Digest(hit.record.hash);
+                match ensure_mask_in_fixed_pool(
+                    &editor,
+                    st,
+                    hash,
+                    hit.record.blob_id,
+                    decoded_val,
+                    &decoded_stamp,
+                    lease,
+                ) {
+                    Ok((pool_key, inserted_into_pool)) => {
+                        match apply_inpaint_graph(&editor, st, hash, bbox) {
+                            Ok((committed, blend_id)) => {
+                                selection::finish_selection_apply(
+                                    &editor,
+                                    st,
+                                    snap_head_rev,
+                                    committed,
+                                    saved_expr,
+                                    snap_full,
+                                );
+                                if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                    redundant_pins.push(old);
+                                }
+                                st.had_ml_activity = true;
+                                st.ml_remembered_generators
+                                    .insert(blend_id, MlGenerator::Lama.as_str().to_string());
+                                st.ml_remembered_hash_generators
+                                    .insert(hash, MlGenerator::Lama.as_str().to_string());
+                                st.ml_meta_cache.clear();
+                                let ticket = editor.latest.issue(editor.cancel.clone());
+                                editor.latest.supersede(ticket.generation());
+                                let step_res = finish_ml_graph_step(
+                                    &editor,
+                                    env,
+                                    st,
+                                    vec![blend_id],
+                                    vp,
+                                    &ticket,
+                                );
+                                evicted_pins = sync_ml_pins(st);
+                                step_res.map(|step_out| MlStepOutcome::Applied(Box::new(step_out)))
+                            }
+                            Err(err) => {
+                                rollback_fixed_pool_insert(st, pool_key, inserted_into_pool);
+                                unused_pin = Some(hit.pin);
+                                Ok(MlStepOutcome::Failed(err.problem()))
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        unused_pin = Some(hit.pin);
+                        Ok(MlStepOutcome::Failed(err.problem()))
+                    }
+                }
+            }
+        } else {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        }
+    };
+    drop(redundant_pins);
+    if let Some(pin) = unused_pin {
+        discard_unused_pin(&editor.library, pin);
+    }
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    outcome
+}
+
+fn apply_inpaint_graph(
+    editor: &Editor,
+    st: &mut State,
+    patch_hash: Digest,
+    bbox: [u32; 4],
+) -> Result<(Committed, NodeId), EditorError> {
+    st.paint_stream = None;
+    let mut next_g = st.session.head().to_graph();
+    let prev_head = next_g
+        .outputs
+        .iter()
+        .find(|o| o.id == st.output)
+        .map(|o| o.from)
+        .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
+    let patch_slot_id = ensure_fixed_slot_in_graph(&mut next_g, patch_hash)?;
+    let blend_params = serde_json::to_value(BlendParams {
+        mode: LayerBlendMode::Normal,
+        composite: LayerComposite::Over,
+        opacity: 1.0,
+        offset: IPoint {
+            x: i64::from(bbox[0]),
+            y: i64::from(bbox[1]),
+        },
+    })
+    .map_err(|e| EditorError::Failed(format!("layer.blend の引数を直列化できません: {e}")))?;
+    let blend_id = push_node(
+        &mut next_g,
+        "layer.blend",
+        2,
+        vec![prev_head, PortRef::Input { id: patch_slot_id }],
+        blend_params,
+        Some(NodeMeta {
+            name: Some("修復".to_string()),
+            locked: false,
+            role: Some(LayerRole::Pixel),
+        }),
+    )?;
+    if let Some(out) = next_g.outputs.iter_mut().find(|o| o.id == st.output) {
+        out.from = PortRef::Node { id: blend_id };
+    }
+    prune_unreachable(&mut next_g, st.output);
+    next_g
+        .sort_dfs()
+        .map_err(|e| EditorError::from_engine("グラフを整列できません", e))?;
+    let committed = editor
+        .runtime
+        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: next_g }, CommitMode::Step))
+        .map_err(|e| EditorError::from_engine("修復レイヤーを追加できません", e))?;
+    Ok((committed, blend_id))
+}
+
+#[derive(Debug, Clone)]
+struct RegeneratePatchVerify {
+    layer_id: NodeId,
+    origin: MlPatchOrigin,
+    old_offset: IPoint,
+    old_dims: (u32, u32),
+    input_key: [u8; 32],
+}
+
+fn verify_regenerate_patch_still_fresh(
+    editor: &Editor,
+    st: &State,
+    snap_rev: Rev,
+    snap_head_rev: Rev,
+    verify: &RegeneratePatchVerify,
+) -> bool {
+    if st.session.rev() != snap_rev || st.session.head_rev() != snap_head_rev || st.needs_reopen {
+        return false;
+    }
+    let head = st.session.head();
+    let g = head.to_graph();
+    let Some(parsed) = parse_graph(&g, st.output) else {
+        return false;
+    };
+    let Some(layer) = parsed.layer(verify.layer_id) else {
+        return false;
+    };
+    if parsed.is_effectively_locked(verify.layer_id)
+        || layer.selection_transform
+        || layer.offset != verify.old_offset
+        || inspect_ml_patch_origin(&g, layer) != Some(verify.origin)
+    {
+        return false;
+    }
+    let Ok((head_plan, head_shapes)) = compile_head_plan(editor, st, head) else {
+        return false;
+    };
+    let head_inputs = st.fingerprinted_inputs_for(head);
+    let plan_in = plan_inputs(&head_plan, &head_inputs);
+    let Ok(fps) = editor
+        .runtime
+        .preview(|e| e.fingerprints(&head_plan, &plan_in))
+    else {
+        return false;
+    };
+    let limits = editor.runtime.preview(|e| e.limits().clone());
+    let Some((pw, ph, _)) = resolve_port_image_dims_and_fmt(
+        &g,
+        &head_plan,
+        &head_shapes,
+        &head_inputs,
+        &limits,
+        layer.prev,
+    ) else {
+        return false;
+    };
+    let Some(base_fp) = fps.port(layer.prev) else {
+        return false;
+    };
+    compute_ml_input_key(base_fp, IPoint { x: 0, y: 0 }, (pw, ph)) == verify.input_key
+}
+
+/// `coreml.lama/1` 修復パッチレイヤーを現在のベース画像（`layer.prev`）に対して再推論し、
+/// パッチのアルファチャンネルから復元したマスクを使って `inputs[1]` と `offset` のみを
+/// 1 手で差し替える（`edit_ml_regenerate_patch` の本体。M32b-2）。
+pub fn ml_regenerate_patch(
+    env: &EditorEnv<'_>,
+    session: &str,
+    layer_id: NodeId,
+    vp: &Viewport,
+) -> Result<MlStepOutcome, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+        Ok(ok) => ok,
+        Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
+    };
+
+    // Phase 1: 対象パッチレイヤー検証・既存アルファマスク復元・ベース画像描画
+    let (prepared, snap_rev, snap_head_rev, verify) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if mon.canceled() {
+            return Ok(MlStepOutcome::Canceled);
+        }
+        if st.audio.is_some() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("音声のエディタでは修復を作り直せません").problem(),
+            ));
+        }
+        if st.needs_reopen {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
+                    .problem(),
+            ));
+        }
+        if let Err(e) = require_single_image(st) {
+            return Ok(MlStepOutcome::Failed(e.problem()));
+        }
+        let head = st.session.head().clone();
+        let g = head.to_graph();
+        let Some(parsed) = parse_graph(&g, st.output) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("この文書のレイヤー構造を解析できません").problem(),
+            ));
+        };
+        let Some(layer) = parsed.layer(layer_id) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("対象の修復レイヤーが見つかりません").problem(),
+            ));
+        };
+        if parsed.is_effectively_locked(layer_id) {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("ロックされた修復レイヤーは作り直せません").problem(),
+            ));
+        }
+        if layer.selection_transform {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("選択範囲の変形レイヤーは作り直せません").problem(),
+            ));
+        }
+        let Some(origin) = inspect_ml_patch_origin(&g, layer) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("内容に応じた修復レイヤーではないため作り直せません").problem(),
+            ));
+        };
+        let (head_plan, head_shapes) = match compile_head_plan(&editor, st, &head) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let head_inputs = st.fingerprinted_inputs_for(&head);
+        let plan_in = plan_inputs(&head_plan, &head_inputs);
+        let fps = match editor
+            .runtime
+            .preview(|e| e.fingerprints(&head_plan, &plan_in))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(MlStepOutcome::Failed(
+                    EditorError::from_engine("構造指紋を計算できません", e).problem(),
+                ));
+            }
+        };
+        let limits = editor.runtime.preview(|e| e.limits().clone());
+        let Some((bw64, bh64, _)) = resolve_port_image_dims_and_fmt(
+            &g,
+            &head_plan,
+            &head_shapes,
+            &head_inputs,
+            &limits,
+            layer.prev,
+        ) else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("ベース画像の大きさを解決できません").problem(),
+            ));
+        };
+        let (bw, bh) = match check_ml_dims(bw64, bh64, "ベース画像") {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        let Some(base_fp) = fps.port(layer.prev) else {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Failed("ベースポートの指紋がありません".into()).problem(),
+            ));
+        };
+        let input_key = compute_ml_input_key(base_fp, IPoint { x: 0, y: 0 }, (bw64, bh64));
+        let resolved_gen = match editor.library.db().read(|c| {
+            ml_assets::resolve_generator_by_hash(
+                c,
+                &origin.hash.0,
+                &input_key,
+                Some(MlGenerator::Lama.as_str()),
+            )
+        }) {
+            Ok(Some((g_str, _))) => g_str,
+            Ok(None) => {
+                return Ok(MlStepOutcome::Failed(
+                    invalid_err("内容に応じた修復レイヤーではないため作り直せません").problem(),
+                ));
+            }
+            Err(e) => return Ok(MlStepOutcome::Failed(EditorError::from(e).problem())),
+        };
+        if resolved_gen != MlGenerator::Lama.as_str() {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("内容に応じた修復レイヤーではないため作り直せません").problem(),
+            ));
+        }
+
+        let default_opt = match anchors::options_digest(&DecodeOptions::default()) {
+            Ok(d) => d,
+            Err(e) => return Ok(MlStepOutcome::Failed(EditorError::from(e).problem())),
+        };
+        let Some(loaded_patch_val) = st
+            .fixed_pool
+            .get(&(origin.hash, default_opt))
+            .map(|f| f.input.value.clone())
+        else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("既存の修復パッチがセッションに読み込まれていません").problem(),
+            ));
+        };
+        let Value::Image(old_patch_img) = loaded_patch_val else {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("既存の修復パッチが画像ではありません").problem(),
+            ));
+        };
+        let old_dims = (old_patch_img.px.width(), old_patch_img.px.height());
+        let old_offset = layer.offset;
+        let Some(mask_gray8) = (match patch_alpha_to_canvas_mask(&old_patch_img, old_offset, bw, bh)
+        {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        }) else {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(MlGenerator::Lama),
+            });
+        };
+        drop(old_patch_img);
+
+        let (base_img, input_digest) =
+            match render_port_level0(&editor, st, &head, layer.prev, &mon) {
+                Ok(ok) => ok,
+                Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+                Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+            };
+        let (actual_bw, actual_bh) = match check_ml_dims(
+            u64::from(base_img.px.width()),
+            u64::from(base_img.px.height()),
+            "ベース画像",
+        ) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+        if actual_bw != bw || actual_bh != bh {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err("ベース画像の実寸が計画寸法と一致しないため修復を作り直せません")
+                    .problem(),
+            ));
+        }
+        let cs = resolve_ml_color_space(head.working_color_space(), &base_img);
+        (
+            PreparedPatchInput {
+                image: base_img,
+                mask_gray8,
+                input_digest,
+                input_key,
+                color_space: cs,
+                width: actual_bw,
+                height: actual_bh,
+            },
+            st.session.rev(),
+            st.session.head_rev(),
+            RegeneratePatchVerify {
+                layer_id,
+                origin,
+                old_offset,
+                old_dims,
+                input_key,
+            },
+        )
+    };
+
+    // Phase 2〜3: State 錠の外でキャッシュ照合・推論・復号・台帳登録
+    let provider = env.engine.ml_mask_provider();
+    let arbiter = env.engine.ml_arbiter();
+    let resolved =
+        match resolve_or_generate_patch(&editor, arbiter, provider, prepared, &mon, || {
+            let guard = editor.lock_state();
+            let Some(st) = guard.as_ref() else {
+                return Ok(false);
+            };
+            Ok(verify_regenerate_patch_still_fresh(
+                &editor,
+                st,
+                snap_rev,
+                snap_head_rev,
+                &verify,
+            ))
+        }) {
+            Ok(r) => r,
+            Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
+            Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
+        };
+
+    let (hit, bbox, decoded_val, decoded_stamp, lease) = match resolved {
+        ResolvedPatch::Ready(r) => (r.hit, r.bbox, r.decoded_val, r.decoded_stamp, r.lease),
+        ResolvedPatch::Empty => {
+            return Ok(MlStepOutcome::Empty {
+                message: empty_message(MlGenerator::Lama),
+            });
+        }
+        ResolvedPatch::Canceled => return Ok(MlStepOutcome::Canceled),
+        ResolvedPatch::Superseded => return Ok(MlStepOutcome::Superseded),
+    };
+
+    // Phase 4: State 錠再取得 → inputs[1] と offset のみ 1 手で差し替え → 描画
+    let mut redundant_pins: Vec<BlobPin> = Vec::new();
+    let mut unused_pin: Option<BlobPin> = None;
+    let mut evicted_pins: Vec<BlobPin> = Vec::new();
+    let outcome = {
+        let mut guard = editor.lock_state();
+        if mon.canceled() {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        } else if let Some(st) = guard.as_mut() {
+            if !verify_regenerate_patch_still_fresh(&editor, st, snap_rev, snap_head_rev, &verify) {
+                drop(lease);
+                unused_pin = Some(hit.pin);
+                Ok(MlStepOutcome::Superseded)
+            } else {
+                let new_hash = Digest(hit.record.hash);
+                let same_offset = verify.old_offset
+                    == IPoint {
+                        x: i64::from(bbox[0]),
+                        y: i64::from(bbox[1]),
+                    };
+                let same_dims = verify.old_dims == (bbox[2], bbox[3]);
+                if new_hash == verify.origin.hash && same_offset && same_dims {
+                    st.paint_stream = None;
+                    let cancel_res = if st.session.cancel_preview().is_some() {
+                        editor.runtime.preview(|e| ensure_plan(e, st)).map_err(|e| {
+                            EditorError::from_engine("計画を作れません", EngineError::Invalid(e))
+                        })
+                    } else {
+                        Ok(())
+                    };
+                    match cancel_res {
+                        Ok(()) => {
+                            drop(lease);
+                            if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                redundant_pins.push(old);
+                            }
+                            st.had_ml_activity = true;
+                            st.ml_remembered_generators
+                                .insert(layer_id, MlGenerator::Lama.as_str().to_string());
+                            st.ml_remembered_hash_generators
+                                .insert(new_hash, MlGenerator::Lama.as_str().to_string());
+                            st.ml_meta_cache.clear();
+                            let ticket = editor.latest.issue(editor.cancel.clone());
+                            editor.latest.supersede(ticket.generation());
+                            let step_res =
+                                finish_ml_graph_step(&editor, env, st, Vec::new(), vp, &ticket);
+                            evicted_pins = sync_ml_pins(st);
+                            step_res.map(|step_out| MlStepOutcome::Applied(Box::new(step_out)))
+                        }
+                        Err(err) => {
+                            drop(lease);
+                            unused_pin = Some(hit.pin);
+                            Ok(MlStepOutcome::Failed(err.problem()))
+                        }
+                    }
+                } else {
+                    match ensure_mask_in_fixed_pool(
+                        &editor,
+                        st,
+                        new_hash,
+                        hit.record.blob_id,
+                        decoded_val,
+                        &decoded_stamp,
+                        lease,
+                    ) {
+                        Ok((pool_key, inserted_into_pool)) => {
+                            match apply_regenerate_patch_graph(
+                                &editor, st, layer_id, new_hash, bbox,
+                            ) {
+                                Ok(()) => {
+                                    if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                        redundant_pins.push(old);
+                                    }
+                                    st.had_ml_activity = true;
+                                    st.ml_remembered_generators
+                                        .insert(layer_id, MlGenerator::Lama.as_str().to_string());
+                                    st.ml_remembered_hash_generators
+                                        .insert(new_hash, MlGenerator::Lama.as_str().to_string());
+                                    st.ml_meta_cache.clear();
+                                    let ticket = editor.latest.issue(editor.cancel.clone());
+                                    editor.latest.supersede(ticket.generation());
+                                    let step_res = finish_ml_graph_step(
+                                        &editor,
+                                        env,
+                                        st,
+                                        Vec::new(),
+                                        vp,
+                                        &ticket,
+                                    );
+                                    evicted_pins = sync_ml_pins(st);
+                                    step_res
+                                        .map(|step_out| MlStepOutcome::Applied(Box::new(step_out)))
+                                }
+                                Err(err) => {
+                                    rollback_fixed_pool_insert(st, pool_key, inserted_into_pool);
+                                    unused_pin = Some(hit.pin);
+                                    Ok(MlStepOutcome::Failed(err.problem()))
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            unused_pin = Some(hit.pin);
+                            Ok(MlStepOutcome::Failed(err.problem()))
+                        }
+                    }
+                }
+            }
+        } else {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlStepOutcome::Canceled)
+        }
+    };
+    drop(redundant_pins);
+    if let Some(pin) = unused_pin {
+        discard_unused_pin(&editor.library, pin);
+    }
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    outcome
+}
+
+fn apply_regenerate_patch_graph(
+    editor: &Editor,
+    st: &mut State,
+    layer_id: NodeId,
+    new_hash: Digest,
+    bbox: [u32; 4],
+) -> Result<(), EditorError> {
+    st.paint_stream = None;
+    let mut next_g = st.session.head().to_graph();
+    let new_slot_id = ensure_fixed_slot_in_graph(&mut next_g, new_hash)?;
+    let node = next_g
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == layer_id)
+        .ok_or_else(|| invalid_err("修復レイヤーのノードが見つかりません"))?;
+    if node.op != "layer.blend" || node.inputs.len() < 2 {
+        return Err(invalid_err("修復レイヤーの構成が不正です"));
+    }
+    node.inputs[1] = PortRef::Input { id: new_slot_id };
+    let mut params: BlendParams = serde_json::from_value(node.params.clone())
+        .map_err(|e| EditorError::Failed(format!("layer.blend の引数を読めません: {e}")))?;
+    params.offset = IPoint {
+        x: i64::from(bbox[0]),
+        y: i64::from(bbox[1]),
+    };
+    node.params = serde_json::to_value(params)
+        .map_err(|e| EditorError::Failed(format!("layer.blend の引数を直列化できません: {e}")))?;
+    prune_unreachable(&mut next_g, st.output);
+    next_g
+        .sort_dfs()
+        .map_err(|e| EditorError::from_engine("グラフを整列できません", e))?;
+    editor
+        .runtime
+        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: next_g }, CommitMode::Step))
+        .map_err(|e| EditorError::from_engine("修復を作り直せません", e))?;
+    Ok(())
 }

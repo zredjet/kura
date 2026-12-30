@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use kura_core::ml_worker::{
     self, AllocMeter, MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask,
-    WORKER_ARG,
+    RawPatch, WORKER_ARG, inpaint,
 };
 
 /// 確保の量を数える `System`（`kura-svg-worker` と同型）。
@@ -83,6 +83,7 @@ enum FaultMode {
     Corrupt,
     WrongStamp,
     AllocBomb,
+    BadBbox,
 }
 
 /// 決定的合成マスクを返す OS 非依存テスト用バックエンド。
@@ -122,7 +123,7 @@ impl MlBackend for SyntheticMlBackend {
                     .map_err(|e| MlBackendError::Failed(format!("確保失敗: {e}")))?;
                 return Ok(None);
             }
-            FaultMode::None | FaultMode::Corrupt | FaultMode::WrongStamp => {}
+            FaultMode::None | FaultMode::Corrupt | FaultMode::WrongStamp | FaultMode::BadBbox => {}
         }
 
         // 入力の赤チャンネルが 128 以上の画素を被写体として決定的マスクを生成する。
@@ -184,6 +185,106 @@ impl MlBackend for SyntheticMlBackend {
             }
         }
     }
+
+    fn env_meta_for(&self, generator: MlGenerator) -> MlBackendMeta {
+        match generator {
+            MlGenerator::Lama => MlBackendMeta {
+                os_version: "test-os 1.0".into(),
+                compute_device: "synthetic-lama".into(),
+            },
+            _ => self.env_meta(),
+        }
+    }
+
+    fn run_patch(
+        &self,
+        generator: MlGenerator,
+        _color_space: MlColorSpace,
+        rgba_straight: &[u8],
+        mask_gray8: &[u8],
+        width: u32,
+        height: u32,
+        _model_dir: &std::path::Path,
+    ) -> Result<Option<RawPatch>, MlBackendError> {
+        if generator != MlGenerator::Lama {
+            return Err(MlBackendError::Unsupported(format!(
+                "生成器 {} はパッチ生成に対応していません",
+                generator.as_str()
+            )));
+        }
+        match self.fault {
+            FaultMode::Empty => return Ok(None),
+            FaultMode::Sleep => {
+                std::thread::sleep(Duration::from_secs(15));
+                return Ok(None);
+            }
+            FaultMode::Crash => std::process::abort(),
+            FaultMode::AllocBomb => {
+                let mut huge: Vec<u8> = Vec::new();
+                huge.try_reserve_exact(256 << 20)
+                    .map_err(|e| MlBackendError::Failed(format!("確保失敗: {e}")))?;
+                return Ok(None);
+            }
+            FaultMode::BadBbox => {
+                return Ok(Some(RawPatch {
+                    bbox: [width, height, 4, 4],
+                    rgba_straight: vec![255u8; 4 * 4 * 4],
+                }));
+            }
+            FaultMode::None | FaultMode::Corrupt | FaultMode::WrongStamp => {}
+        }
+
+        let Some(bbox) = inpaint::compute_inpaint_bbox(mask_gray8, width, height) else {
+            return Ok(None);
+        };
+        let [bx, by, bw, bh] = bbox;
+        let w_usize = width as usize;
+
+        // bbox 内の非マスク画素の平均 RGB でマスク部を決定的に埋める
+        let (mut sum_r, mut sum_g, mut sum_b, mut count) = (0u64, 0u64, 0u64, 0u64);
+        for ly in 0..bh {
+            for lx in 0..bw {
+                let idx = (by as usize + ly as usize) * w_usize + (bx as usize + lx as usize);
+                if mask_gray8[idx] == 0 {
+                    let off = idx * 4;
+                    if rgba_straight[off + 3] > 0 {
+                        sum_r += u64::from(rgba_straight[off]);
+                        sum_g += u64::from(rgba_straight[off + 1]);
+                        sum_b += u64::from(rgba_straight[off + 2]);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        let avg = match count {
+            0 => [128, 128, 128],
+            n => [
+                ((sum_r + n / 2) / n) as u8,
+                ((sum_g + n / 2) / n) as u8,
+                ((sum_b + n / 2) / n) as u8,
+            ],
+        };
+
+        let mut out = vec![0u8; (bw as usize) * (bh as usize) * 4];
+        for ly in 0..bh {
+            for lx in 0..bw {
+                let idx = (by as usize + ly as usize) * w_usize + (bx as usize + lx as usize);
+                let a = mask_gray8[idx];
+                if a == 0 {
+                    continue;
+                }
+                let dst = ((ly as usize) * (bw as usize) + (lx as usize)) * 4;
+                out[dst] = avg[0];
+                out[dst + 1] = avg[1];
+                out[dst + 2] = avg[2];
+                out[dst + 3] = a;
+            }
+        }
+        Ok(Some(RawPatch {
+            bbox,
+            rgba_straight: out,
+        }))
+    }
 }
 
 fn main() -> ExitCode {
@@ -199,6 +300,7 @@ fn main() -> ExitCode {
         Some("--fault=corrupt") => FaultMode::Corrupt,
         Some("--fault=wrong-stamp") => FaultMode::WrongStamp,
         Some("--fault=alloc-bomb") => FaultMode::AllocBomb,
+        Some("--fault=bad-bbox") => FaultMode::BadBbox,
         Some(_) => return ExitCode::from(64),
     };
     if fault == FaultMode::Corrupt {
