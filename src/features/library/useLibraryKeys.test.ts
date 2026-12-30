@@ -7,7 +7,7 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { useViewStore } from '../../stores/viewStore';
 import { setVerticalNavigator } from './navigation';
 import { EMPTY_SELECTION, selectOne } from './selection';
-import { handleLibraryKey } from './useLibraryKeys';
+import { handleLibraryKey, selectAllEntries } from './useLibraryKeys';
 import { toggleAuditionKey } from '../asset/auditionStore';
 import { openEditor } from '../editor/editorKinds';
 import { exportEntries } from './exportActions';
@@ -304,5 +304,74 @@ describe('handleLibraryKey（クイックルックのシーク）', () => {
     expect(on({ key: 'Escape' })).toBe(true);
     expect(useViewStore.getState().quickLook).toBe(false);
     range.remove();
+  });
+});
+
+describe('⌘A / selectAllEntries の一覧以外画面ガード（M27 段 3 回帰）', () => {
+  beforeEach(() => {
+    useLibraryStore.setState({
+      status: 'open',
+      list: { ids: Uint32Array.from([10, 20, 30]), aspects: new Uint16Array(3), groups: [] },
+    });
+    useImportStore.setState({ phase: 'idle' });
+    useViewStore.setState({
+      selection: EMPTY_SELECTION,
+      playlist: null,
+      downloads: false,
+      tags: false,
+      recipe: null,
+      starterRecipes: false,
+      quickLook: false,
+    });
+  });
+
+  afterEach(() => {
+    useViewStore.setState({
+      selection: EMPTY_SELECTION,
+      playlist: null,
+      downloads: false,
+      tags: false,
+      recipe: null,
+      starterRecipes: false,
+    });
+  });
+
+  it('スターター集・タグ・レシピ等の表示中は ⌘A と selectAllEntries が裏の一覧を全選択しない', () => {
+    const blockedViews = [
+      { starterRecipes: true },
+      { tags: true },
+      { recipe: 5 },
+      { playlist: 2 },
+      { downloads: true },
+    ];
+    for (const patch of blockedViews) {
+      useViewStore.setState({
+        selection: EMPTY_SELECTION,
+        playlist: null,
+        downloads: false,
+        tags: false,
+        recipe: null,
+        starterRecipes: false,
+        ...patch,
+      });
+      expect(selectAllEntries(document.body)).toBe(false);
+      expect(press({ key: 'a', code: 'KeyA', metaKey: true })).toBe(false);
+      expect(useViewStore.getState().selection.ids).toEqual([]);
+    }
+
+    // 通常の一覧画面に戻れば全選択できる
+    useViewStore.setState({
+      selection: EMPTY_SELECTION,
+      playlist: null,
+      downloads: false,
+      tags: false,
+      recipe: null,
+      starterRecipes: false,
+    });
+    expect(selectAllEntries(document.body)).toBe(true);
+    expect(useViewStore.getState().selection.ids).toEqual([10, 20, 30]);
+    useViewStore.setState({ selection: EMPTY_SELECTION });
+    expect(press({ key: 'a', code: 'KeyA', metaKey: true })).toBe(true);
+    expect(useViewStore.getState().selection.ids).toEqual([10, 20, 30]);
   });
 });

@@ -515,8 +515,8 @@ export const commands = {
 	recipeImport: (path: string) => typedError<RecipeImportedDto, AppError>(__TAURI_INVOKE("recipe_import", { path })),
 	/**  組み込みスターターレシピの一覧（静的・読み取り専用。M27 段 3）。 */
 	recipesListStarters: () => typedError<StarterRecipeMetaDto[], AppError>(__TAURI_INVOKE("recipes_list_starters")),
-	/**  組み込みスターターレシピ `id` をマイレシピへ追加し、追加後の要約を返す（M27 段 3）。 */
-	recipesImportStarter: (id: string) => typedError<RecipeSummaryDto, AppError>(__TAURI_INVOKE("recipes_import_starter", { id })),
+	/**  組み込みスターターレシピ `id` を `session_id` のライブラリへ追加し、追加後の要約を返す（M27 段 3）。 */
+	recipesImportStarter: (id: string, sessionId: number) => typedError<RecipeSummaryDto, AppError>(__TAURI_INVOKE("recipes_import_starter", { id, sessionId })),
 	/**
 	 *  事前チェック（描かずに、当てられるか・出力の形・失うもの・見積もり・飛ばす理由）。進みは `batch://precheck`（`token`）。
 	 *  `batch_precheck_cancel` で止めると code `Conflict`（kura-core の Canceled）。同じ `token` の事前チェックが動いていれば Busy。
@@ -1417,20 +1417,20 @@ export type EditAudioAutoTrimSilenceOutcomeDto = EditAudioAutoTrimSilenceOutcome
 /**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
 export type EditAudioAutoTrimSilenceOutcomeDto_Deserialize = 
 /**  前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。 */
-{ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Deserialize } | 
+({ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Deserialize }) & { notices?: never; status?: never } | 
 /**  全体が無音のためトリムできなかった（文書・履歴は無変更）。 */
-({ type: "allSilent" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
+({ type: "allSilent"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
 /**  前後に削る無音が見つからなかった（文書・履歴は無変更）。 */
-({ type: "noChange" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
+({ type: "noChange"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
 
 /**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
 export type EditAudioAutoTrimSilenceOutcomeDto_Serialize = 
 /**  前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。 */
-{ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Serialize } | 
+({ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Serialize }) & { notices?: never; status?: never } | 
 /**  全体が無音のためトリムできなかった（文書・履歴は無変更）。 */
-({ type: "allSilent" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
+({ type: "allSilent"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
 /**  前後に削る無音が見つからなかった（文書・履歴は無変更）。 */
-({ type: "noChange" }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
+({ type: "noChange"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
 
 /**  音声エディタの無音自動トリムの頼み（M27 段 3）。 */
 export type EditAudioAutoTrimSilenceRequestDto = {

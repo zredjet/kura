@@ -468,14 +468,27 @@ pub async fn recipes_list_starters() -> Result<Vec<StarterRecipeMetaDto>, AppErr
         .collect())
 }
 
-/// 組み込みスターターレシピ `id` をマイレシピへ追加し、追加後の要約を返す（M27 段 3）。
+/// `session_id` が現在のライブラリセッションと一致することを検証してからセッションを返す。
+fn session_matching(state: &AppState, session_id: u64) -> Result<Arc<LibrarySession>, AppError> {
+    let (current_id, session) = state.session_with_id()?;
+    if current_id != session_id {
+        return Err(AppError::new(
+            AppErrorCode::Conflict,
+            "ライブラリが切り替わったためスターターレシピを追加できませんでした",
+        ));
+    }
+    Ok(session)
+}
+
+/// 組み込みスターターレシピ `id` を `session_id` のライブラリへ追加し、追加後の要約を返す（M27 段 3）。
 #[tauri::command]
 #[specta::specta]
 pub async fn recipes_import_starter(
     state: State<'_, AppState>,
     id: String,
+    session_id: u64,
 ) -> Result<RecipeSummaryDto, AppError> {
-    let session = state.session()?;
+    let session = session_matching(&state, session_id)?;
     blocking(move || {
         let runtime = runtime_of(&session)?;
         Ok(starter_recipes::import_starter(session.library().db(), &runtime, &id)?.into())
@@ -559,5 +572,78 @@ mod tests {
             read_limited(&fifo, 10).unwrap_err().code,
             AppErrorCode::Invalid
         );
+    }
+
+    /// 回帰（Codex H2）：`session_id` が現在のライブラリと一致しない場合は `Conflict` で拒否し、
+    /// 切替後の別ライブラリへスターターが書き込まれないこと。
+    #[test]
+    fn starter_import_rejects_mismatched_library_session_id() {
+        use crate::state::LibraryTarget;
+        use kura_core::edit::EngineFactory;
+        use kura_core::library::Services;
+        use kura_core::media::NoBackend;
+        use kura_engine::codec::CodecSet;
+
+        struct TestEngineFactory;
+        impl EngineFactory for TestEngineFactory {
+            fn runtime_config(&self) -> kura_core::edit::RuntimeConfig {
+                kura_core::edit::RuntimeConfig::default()
+            }
+
+            fn codecs(&self, _work_dir: &Path) -> CodecSet {
+                CodecSet::pinned()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let factory: Arc<dyn EngineFactory> = Arc::new(TestEngineFactory);
+        let state = AppState::with_engine(dir.path().join("app.json"), factory.clone());
+
+        // ライブラリが開かれていなければ NotFound
+        assert_eq!(
+            session_matching(&state, 1).err().unwrap().code,
+            AppErrorCode::NotFound
+        );
+
+        let (id_a, _sess_a) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("A")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)).with_engine(factory.clone()),
+                false,
+            )
+            .unwrap();
+        // 一致する session_id は通る
+        assert!(session_matching(&state, id_a).is_ok());
+        // 不正な session_id は Conflict
+        assert_eq!(
+            session_matching(&state, id_a + 1).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+
+        // ライブラリ B へ切り替えた後、旧 session_id (id_a) は Conflict で拒否される
+        let (id_b, sess_b) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("B")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)).with_engine(factory),
+                false,
+            )
+            .unwrap();
+        assert_ne!(id_a, id_b);
+        assert_eq!(
+            session_matching(&state, id_a).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+        assert!(session_matching(&state, id_b).is_ok());
+        assert!(
+            sess_b
+                .library()
+                .db()
+                .read(recipes::list)
+                .unwrap()
+                .is_empty()
+        );
+        state.close();
     }
 }

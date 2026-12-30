@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ja } from '../../../i18n/ja';
 import {
   autoTrimAudioSilenceEdit,
+  type EditAudioAutoTrimSilenceOutcomeDto,
   type EditAudioView,
   type EditStatusDto,
   type EditStepResultDto,
   measureEdit,
   openEdit,
+  saveEdit,
   stepEdit,
   viewEdit,
 } from '../../../ipc/edit';
@@ -18,9 +20,17 @@ import { ContextPool } from '../../../lib/assetAudio';
 import { useNoticeStore } from '../../../stores/noticeStore';
 import { fakeFactory } from '../../../test/fakeAudio';
 import { type AudioRuntime, setAudioRuntimeForTest } from '../../asset/audioRuntime';
-import { closeEditor, openEditorAs, useEditorStore } from '../editorStore';
+import { requestSave } from '../editorSave';
+import {
+  closeEditor,
+  editorUndo,
+  openEditorAs,
+  pushEditorSteps,
+  useEditorStore,
+} from '../editorStore';
 import { AudioCapsule } from './AudioCapsule';
 import { AUDIO_ADAPTER, autoTrimSilence, setAudioIoForTest, useAudioStore } from './audioStore';
+import { selectAudioTool, selectionToLoop, selectionToTrim } from './audioTools';
 import { audioView, fakeFetch } from './testAudioView';
 
 vi.mock('../../../ipc/edit', async (importOriginal) => ({
@@ -28,6 +38,7 @@ vi.mock('../../../ipc/edit', async (importOriginal) => ({
   openEdit: vi.fn(),
   stepEdit: vi.fn(),
   viewEdit: vi.fn(),
+  saveEdit: vi.fn(),
   closeEdit: vi.fn(async () => null),
   discardEditDraft: vi.fn(async () => true),
   measureEdit: vi.fn(),
@@ -95,11 +106,11 @@ function makeStepResult(
   };
 }
 
-async function openAudioEditor() {
+async function openAudioEditor(sessionId = S, item: ItemSummaryDto = ITEM) {
   const initialView = makeAudioView(TOTAL, 1);
   vi.mocked(openEdit).mockResolvedValue({
-    session: S,
-    itemId: ITEM.id,
+    session: sessionId,
+    itemId: item.id,
     baseVersion: 0,
     source: {
       kind: 'audio',
@@ -132,7 +143,7 @@ async function openAudioEditor() {
   vi.mocked(measureEdit).mockResolvedValue({ type: 'idle' });
   vi.mocked(stepEdit).mockResolvedValue(makeStepResult(initialView));
   vi.mocked(viewEdit).mockResolvedValue(makeStepResult(initialView));
-  await openEditorAs(AUDIO_ADAPTER, ITEM);
+  await openEditorAs(AUDIO_ADAPTER, item);
 }
 
 describe('音声エディタの 1 クリック無音自動トリム', () => {
@@ -253,22 +264,45 @@ describe('音声エディタの 1 クリック無音自動トリム', () => {
     expect(useEditorStore.getState().doc.order).toEqual([1]);
     expect(useNoticeStore.getState().message).toBe(a.autoTrimApplied('1.00 秒'));
 
-    // 2. AllSilent: 文書を変えず日本語メッセージを出す
-    vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({ type: 'allSilent' });
+    // 2. AllSilent: 文書を変えず status・sync_save 通知と日本語メッセージを出す
+    vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({
+      type: 'allSilent',
+      status: makeStatus({ rev: 2, head: 2, canUndo: true, dirty: false, saving: null }),
+      notices: [],
+    });
     await act(async () => {
       await autoTrimSilence();
     });
     expect(useNoticeStore.getState().message).toBe(a.autoTrimAllSilent);
     expect(useEditorStore.getState().doc.order).toEqual([1]);
 
-    // 3. NoChange: 文書を変えず日本語メッセージを出す
-    vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({ type: 'noChange' });
+    // 3. NoChange: 文書を変えず status・日本語メッセージを出す
+    vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({
+      type: 'noChange',
+      status: makeStatus({ rev: 2, head: 2, canUndo: true, dirty: false, saving: null }),
+      notices: [],
+    });
     await act(async () => {
       await autoTrimSilence();
     });
     expect(useNoticeStore.getState().message).toBe(a.autoTrimNoChange);
 
-    // 4. IPC 失敗: 失敗メッセージを出して busy を解除
+    // 4. 1 ms 未満の微小トリムは i18n の「1 ms 未満」で表示する
+    vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({
+      type: 'applied',
+      start: 10,
+      end: 47_990,
+      originalFrames: 48_000,
+      trimmedFrames: 20,
+      rate: 48_000,
+      result: makeStepResult(makeAudioView(47_980, 3)),
+    });
+    await act(async () => {
+      await autoTrimSilence();
+    });
+    expect(useNoticeStore.getState().message).toBe(a.autoTrimApplied(a.autoTrimLessThan1Ms));
+
+    // 5. IPC 失敗: 失敗メッセージを出して busy・mlBusy を解除
     vi.mocked(autoTrimAudioSilenceEdit).mockRejectedValueOnce(
       new IpcError({ code: 'Busy', message: '保存中です' }),
     );
@@ -276,6 +310,171 @@ describe('音声エディタの 1 クリック無音自動トリム', () => {
       await autoTrimSilence();
     });
     expect(useAudioStore.getState().autoTrimBusy).toBe(false);
+    expect(useEditorStore.getState().mlBusy).toBe(false);
     expect(useNoticeStore.getState().message).toBe(a.autoTrimFailed('保存中です'));
+  });
+
+  it('走査中は mlBusy ゲートで ⌘Z・ステップ・AudioCapsule 操作・保存をすべてブロックする', async () => {
+    await openAudioEditor();
+    act(() => {
+      useAudioStore.setState({ selection: { start: 1_000, end: 5_000 } });
+      useEditorStore.setState({
+        status: makeStatus({ rev: 2, head: 2, canUndo: true, dirty: true }),
+      });
+    });
+    render(<AudioCapsule />);
+
+    let resolveScan!: (v: EditAudioAutoTrimSilenceOutcomeDto) => void;
+    vi.mocked(autoTrimAudioSilenceEdit).mockReturnValueOnce(
+      new Promise<EditAudioAutoTrimSilenceOutcomeDto>((resolve) => {
+        resolveScan = resolve;
+      }),
+    );
+
+    const trimBtn = screen.getByRole('button', { name: a.selectionToTrim });
+    const loopBtn = screen.getByRole('button', { name: a.selectionToLoop });
+    expect(trimBtn).toBeEnabled();
+    expect(loopBtn).toBeEnabled();
+
+    let promise!: Promise<EditAudioAutoTrimSilenceOutcomeDto | null>;
+    act(() => {
+      promise = autoTrimSilence();
+    });
+    await waitFor(() => {
+      expect(autoTrimAudioSilenceEdit).toHaveBeenCalledTimes(1);
+    });
+
+    // 走査中：mlBusy と autoTrimBusy の双方が立ち、他操作はすべて無効・ブロックされる
+    expect(useEditorStore.getState().mlBusy).toBe(true);
+    expect(useAudioStore.getState().autoTrimBusy).toBe(true);
+    expect(trimBtn).toBeDisabled();
+    expect(loopBtn).toBeDisabled();
+
+    vi.mocked(stepEdit).mockClear();
+    vi.mocked(saveEdit).mockClear();
+    editorUndo();
+    expect(pushEditorSteps([{ type: 'undo' }])).toBe(false);
+    selectionToTrim();
+    selectionToLoop();
+    selectAudioTool('trim');
+    requestSave();
+    expect(useAudioStore.getState().tool).toBe('select');
+    expect(stepEdit).not.toHaveBeenCalled();
+    expect(saveEdit).not.toHaveBeenCalled();
+
+    // 走査完了後に排他ゲートが解除される
+    await act(async () => {
+      resolveScan({
+        type: 'noChange',
+        status: makeStatus({ rev: 2, head: 2, canUndo: true, dirty: true }),
+        notices: [],
+      });
+      await promise;
+    });
+    expect(useEditorStore.getState().mlBusy).toBe(false);
+    expect(useAudioStore.getState().autoTrimBusy).toBe(false);
+    expect(trimBtn).toBeEnabled();
+  });
+
+  it('セッション切替後に旧セッションの autoTrimSilence が遅延完了しても新セッションのビジー状態を解除しない', async () => {
+    await openAudioEditor('sess-A', ITEM);
+
+    let resolveA!: (v: EditAudioAutoTrimSilenceOutcomeDto) => void;
+    vi.mocked(autoTrimAudioSilenceEdit).mockReturnValueOnce(
+      new Promise<EditAudioAutoTrimSilenceOutcomeDto>((resolve) => {
+        resolveA = resolve;
+      }),
+    );
+
+    const promiseA = autoTrimSilence();
+    await waitFor(() => {
+      expect(autoTrimAudioSilenceEdit).toHaveBeenCalledWith('sess-A', expect.anything(), null);
+    });
+
+    // Session A の走査中に Session B へ切り替え、Session B でも autoTrimSilence を開始
+    const itemB = { ...ITEM, id: 10, title: 'voice2.wav' } as unknown as ItemSummaryDto;
+    await openAudioEditor('sess-B', itemB);
+
+    let resolveB!: (v: EditAudioAutoTrimSilenceOutcomeDto) => void;
+    vi.mocked(autoTrimAudioSilenceEdit).mockReturnValueOnce(
+      new Promise<EditAudioAutoTrimSilenceOutcomeDto>((resolve) => {
+        resolveB = resolve;
+      }),
+    );
+    const promiseB = autoTrimSilence();
+    await waitFor(() => {
+      expect(autoTrimAudioSilenceEdit).toHaveBeenCalledWith('sess-B', expect.anything(), null);
+    });
+    expect(useAudioStore.getState().autoTrimBusy).toBe(true);
+    expect(useEditorStore.getState().mlBusy).toBe(true);
+
+    // 旧 Session A が遅延解決しても Session B の autoTrimBusy / mlBusy を壊さず通知も出さない
+    useNoticeStore.setState({ message: null });
+    await act(async () => {
+      resolveA({
+        type: 'allSilent',
+        status: makeStatus(),
+        notices: ['古いセッションの通知'],
+      });
+      expect(await promiseA).toBeNull();
+    });
+    expect(useAudioStore.getState().autoTrimBusy).toBe(true);
+    expect(useEditorStore.getState().mlBusy).toBe(true);
+    expect(useNoticeStore.getState().message).toBeNull();
+
+    // Session B が完了して初めて解除される
+    await act(async () => {
+      resolveB({
+        type: 'noChange',
+        status: makeStatus(),
+        notices: [],
+      });
+      await promiseB;
+    });
+    expect(useAudioStore.getState().autoTrimBusy).toBe(false);
+    expect(useEditorStore.getState().mlBusy).toBe(false);
+  });
+
+  it('NoChange / AllSilent で sync_save 由来の notices と更新済み status を反映する', async () => {
+    await openAudioEditor();
+    const seen: string[] = [];
+    const unsub = useNoticeStore.subscribe((s) => {
+      if (s.message) seen.push(s.message);
+    });
+
+    try {
+      // 保存中だった status が sync_save で解消し、NoChange とともに返るケース
+      act(() => {
+        useEditorStore.setState({
+          status: makeStatus({ rev: 2, head: 2, dirty: true, saving: null }),
+        });
+      });
+      vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({
+        type: 'noChange',
+        status: makeStatus({ rev: 2, head: 2, dirty: false, saving: null }),
+        notices: ['保存しました'],
+      });
+      await act(async () => {
+        await autoTrimSilence();
+      });
+      expect(useEditorStore.getState().status?.dirty).toBe(false);
+      expect(seen).toContain('保存しました');
+      expect(seen).toContain(a.autoTrimNoChange);
+
+      seen.length = 0;
+      vi.mocked(autoTrimAudioSilenceEdit).mockResolvedValueOnce({
+        type: 'allSilent',
+        status: makeStatus({ rev: 3, head: 3, dirty: false, saving: null }),
+        notices: ['保存を中止しました'],
+      });
+      await act(async () => {
+        await autoTrimSilence();
+      });
+      expect(useEditorStore.getState().status?.rev).toBe(3);
+      expect(seen).toContain('保存を中止しました');
+      expect(seen).toContain(a.autoTrimAllSilent);
+    } finally {
+      unsub();
+    }
   });
 });

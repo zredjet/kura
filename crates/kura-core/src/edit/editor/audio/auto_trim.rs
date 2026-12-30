@@ -18,13 +18,13 @@ use kura_engine::audio::source::read_through;
 use kura_engine::audio::stream::{AudioSink, StreamEnd, StreamInfo};
 use kura_engine::render::estimate::{EstimateSpec, Source};
 use kura_engine::render::region::{Area, Spans};
-use kura_engine::session::{CommitMode, Edit};
+use kura_engine::session::{CommitMode, Edit, Rev};
 use kura_engine::value::{AUDIO_CHUNK, AudioMeta};
 use kura_engine::{EngineError, Monitor};
 
 use super::super::{
-    Editor, EditorEnv, EditorError, ProblemCode, StepOutcome, Viewport, commit_doc_checked,
-    editor_of, selection, settle,
+    AudioViewport, Editor, EditorEnv, EditorError, ProblemCode, State, Status, StepOutcome,
+    Viewport, commit_doc_checked, editor_of, selection, settle,
 };
 use super::audio_shape;
 use super::measure::MEASURE_WINDOW_CHUNKS;
@@ -66,9 +66,19 @@ pub enum AutoTrimSilenceOutcome {
         result: Box<StepOutcome>,
     },
     /// 全体が無音のためトリムできなかった（文書・履歴は無変更）。
-    AllSilent,
+    AllSilent {
+        /// `sync_save` 反映後の最新エディタ状態。
+        status: Status,
+        /// `sync_save` 等が発した通知（保存完了・失敗など）。
+        notices: Vec<String>,
+    },
     /// 前後に削る無音が見つからなかった（文書・履歴は無変更）。
-    NoChange,
+    NoChange {
+        /// `sync_save` 反映後の最新エディタ状態。
+        status: Status,
+        /// `sync_save` 等が発した通知（保存完了・失敗など）。
+        notices: Vec<String>,
+    },
 }
 
 /// ミリ秒をサンプルレート `rate`（Hz）のフレーム数へ変換する（偶数丸め、`u128` でオーバーフロー防止）。
@@ -156,6 +166,125 @@ impl AudioSink for SilenceFanFeed<'_> {
     }
 }
 
+/// トリム区間 `[start, end)` を適用した後の長さ `end - start` に合わせて 1 区間をずらし・丸める。
+fn shift_span(span: (u64, u64), start: u64, new_frames: u64) -> Option<(u64, u64)> {
+    let a = span.0.saturating_sub(start).min(new_frames);
+    let b = span.1.saturating_sub(start).min(new_frames);
+    (a < b).then_some((a, b))
+}
+
+/// 元の表示区間が削られた前後無音に完全に収まっていた場合のフォールバック区間（トリム後の先頭または末尾へ寄せる）。
+fn fallback_span_for(orig: (u64, u64), end: u64, new_frames: u64) -> Option<(u64, u64)> {
+    if new_frames == 0 {
+        return None;
+    }
+    let width = orig
+        .1
+        .saturating_sub(orig.0)
+        .max(AUDIO_CHUNK as u64)
+        .min(new_frames);
+    if orig.0 >= end {
+        Some((new_frames.saturating_sub(width), new_frames))
+    } else {
+        Some((0, width))
+    }
+}
+
+/// 長い音声の前後無音へズームしたままトリムしても空表示にならないよう、表示要求の区間をトリム後の座標へずらし・クランプする。
+pub(crate) fn clamp_viewport_for_trim(vp: &Viewport, start: u64, end: u64) -> Viewport {
+    let new_frames = end.saturating_sub(start);
+    let Viewport::Audio(avp) = vp else {
+        return vp.clone();
+    };
+    let mut spans: Vec<(u64, u64)> = avp
+        .spans
+        .iter()
+        .copied()
+        .filter_map(|s| shift_span(s, start, new_frames))
+        .collect();
+    if spans.is_empty()
+        && let Some(&first) = avp.spans.first()
+        && let Some(fb) = fallback_span_for(first, end, new_frames)
+    {
+        spans.push(fb);
+    }
+    let visible = avp.visible.and_then(|vis| {
+        shift_span(vis, start, new_frames).or_else(|| fallback_span_for(vis, end, new_frames))
+    });
+    let spec = avp
+        .spec
+        .iter()
+        .cloned()
+        .map(|mut req| {
+            let orig_first = req.spans.first().copied();
+            req.spans = req
+                .spans
+                .into_iter()
+                .filter_map(|s| shift_span(s, start, new_frames))
+                .collect();
+            if req.spans.is_empty()
+                && let Some(first) = orig_first
+                && let Some(fb) = fallback_span_for(first, end, new_frames)
+            {
+                req.spans.push(fb);
+            }
+            req
+        })
+        .collect();
+    let spectro = avp.spectro.clone().map(|mut req| {
+        req.anchor = req.anchor.map(|a| a.saturating_sub(start).min(new_frames));
+        req
+    });
+    let audition = avp.audition.clone().map(|mut req| {
+        let orig_first = req.spans.first().copied();
+        req.spans = req
+            .spans
+            .into_iter()
+            .filter_map(|s| shift_span(s, start, new_frames))
+            .collect();
+        if req.spans.is_empty()
+            && let Some(first) = orig_first
+            && let Some(fb) = fallback_span_for(first, end, new_frames)
+        {
+            req.spans.push(fb);
+        }
+        req
+    });
+    let dynamics = avp.dynamics.clone().map(|mut req| {
+        req.anchor = req.anchor.map(|a| a.saturating_sub(start).min(new_frames));
+        req
+    });
+    Viewport::Audio(AudioViewport {
+        visible,
+        spans,
+        interacting: avp.interacting,
+        focus: avp.focus,
+        work: avp.work,
+        spec,
+        spectro,
+        audition,
+        dynamics,
+    })
+}
+
+/// 走査窓の間や確定前の再ロック時に、編集状態が走査開始時から変わっていないことを検証する。
+fn ensure_scan_still_valid(st: &State, start_rev: Rev, start_head: Rev) -> Result<(), EditorError> {
+    if st.needs_reopen
+        || st.saving.is_some()
+        || st.audio.is_none()
+        || st.session.is_provisional()
+        || st.session.rev() != start_rev
+        || st.session.head_rev() != start_head
+        || st.plan_rev != start_rev
+        || st.audio.as_ref().is_some_and(|a| a.solve.is_some())
+    {
+        return Err(EditorError::Conflict(
+            "無音の解析中に編集状態が変わりました".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Editor {
     /// 現在の音声出力へ流れの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する。
     pub fn auto_trim_silence(
@@ -163,6 +292,27 @@ impl Editor {
         env: &EditorEnv<'_>,
         params: AutoTrimSilenceParams,
         vp: &Viewport,
+    ) -> Result<AutoTrimSilenceOutcome, EditorError> {
+        self.auto_trim_silence_inner(env, params, vp, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn auto_trim_silence_with_hook(
+        &self,
+        env: &EditorEnv<'_>,
+        params: AutoTrimSilenceParams,
+        vp: &Viewport,
+        on_window_yield: impl FnMut(u64),
+    ) -> Result<AutoTrimSilenceOutcome, EditorError> {
+        self.auto_trim_silence_inner(env, params, vp, on_window_yield)
+    }
+
+    fn auto_trim_silence_inner(
+        &self,
+        env: &EditorEnv<'_>,
+        params: AutoTrimSilenceParams,
+        vp: &Viewport,
+        mut on_window_yield: impl FnMut(u64),
     ) -> Result<AutoTrimSilenceOutcome, EditorError> {
         let threshold_db = params
             .threshold_db
@@ -180,62 +330,93 @@ impl Editor {
         let min_ms = params.min_ms.unwrap_or(0);
         let pad_ms = params.pad_ms.unwrap_or(0);
 
-        let mut guard = self.lock_state();
-        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
-
+        // 1. 初期検証とスナップショット取得。`sync_save` を消費してから静的検証でエラーに戻ると
+        //    保存完了・失敗通知を握り潰すため、`sync_save` より前に静的検証と上限チェックを済ませる。
         let mut notices = Vec::new();
-        self.sync_save(env, st, &mut notices);
-        if st.needs_reopen {
-            return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
-            ));
-        }
-        if st.saving.is_some() {
-            return Err(EditorError::Busy(
-                "保存中は無音の自動トリムを実行できません".into(),
-            ));
-        }
-        if st.audio.is_none() {
-            return Err(EditorError::Invalid {
-                message: "音声ではありません".into(),
-                issues: Vec::new(),
-            });
-        }
-        if st.session.is_provisional() {
-            return Err(EditorError::Conflict(
-                "確定していない操作があるため無音の自動トリムを実行できません".into(),
-            ));
-        }
-        if st.plan_rev != st.session.rev() {
-            return Err(EditorError::Invalid {
-                message: "今の文書の計画を作れません".into(),
-                issues: Vec::new(),
-            });
-        }
-        if st.audio.as_ref().is_some_and(|a| a.solve.is_some()) {
-            return Err(EditorError::Busy(
-                "解析を実行中のため、完了してから無音の自動トリムを実行してください".into(),
-            ));
-        }
+        let (start_rev, start_head, plan, output, full, rate, total_frames) = {
+            let mut guard = self.lock_state();
+            let st = guard.as_mut().ok_or(EditorError::NoSession)?;
 
-        let plan = st.plan.clone();
-        let full = plan
-            .output_shapes()
-            .into_iter()
-            .find(|(id, _)| *id == st.output)
-            .map(|(_, s)| s)
-            .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
-        let Some((rate, _channels, total_frames)) = audio_shape(&full) else {
-            return Err(EditorError::Invalid {
-                message: "長さの分からない音声には無音の自動トリムを使えません".into(),
-                issues: Vec::new(),
-            });
+            if st.needs_reopen {
+                return Err(EditorError::Conflict(
+                    "版に戻したので、エディタを開き直してください".into(),
+                ));
+            }
+            if st.audio.is_none() {
+                return Err(EditorError::Invalid {
+                    message: "音声ではありません".into(),
+                    issues: Vec::new(),
+                });
+            }
+            if st.session.is_provisional() {
+                return Err(EditorError::Conflict(
+                    "確定していない操作があるため無音の自動トリムを実行できません".into(),
+                ));
+            }
+            if st.plan_rev != st.session.rev() {
+                return Err(EditorError::Invalid {
+                    message: "今の文書の計画を作れません".into(),
+                    issues: Vec::new(),
+                });
+            }
+            if st.audio.as_ref().is_some_and(|a| a.solve.is_some()) {
+                return Err(EditorError::Busy(
+                    "解析を実行中のため、完了してから無音の自動トリムを実行してください".into(),
+                ));
+            }
+
+            let plan = st.plan.clone();
+            let output = st.output;
+            let full = plan
+                .output_shapes()
+                .into_iter()
+                .find(|(id, _)| *id == output)
+                .map(|(_, s)| s)
+                .ok_or_else(|| EditorError::Failed("文書に出力がありません".into()))?;
+            let Some((rate, _channels, total_frames)) = audio_shape(&full) else {
+                return Err(EditorError::Invalid {
+                    message: "長さの分からない音声には無音の自動トリムを使えません".into(),
+                    issues: Vec::new(),
+                });
+            };
+            if total_frames > 0
+                && let Err(msg) = self.runtime.preview(|e| e.limits().check(&full))
+            {
+                return Err(EditorError::TooLarge(format!(
+                    "無音を解析できません：{msg}"
+                )));
+            }
+
+            self.sync_save(env, st, &mut notices);
+            if st.needs_reopen {
+                return Err(EditorError::Conflict(
+                    "版に戻したので、エディタを開き直してください".into(),
+                ));
+            }
+            if st.saving.is_some() {
+                return Err(EditorError::Busy(
+                    "保存中は無音の自動トリムを実行できません".into(),
+                ));
+            }
+            if total_frames == 0 {
+                return Ok(AutoTrimSilenceOutcome::AllSilent {
+                    status: Self::status(st),
+                    notices,
+                });
+            }
+            (
+                st.session.rev(),
+                st.session.head_rev(),
+                plan,
+                output,
+                full,
+                rate,
+                total_frames,
+            )
         };
-        if total_frames == 0 {
-            return Ok(AutoTrimSilenceOutcome::AllSilent);
-        }
 
-        // 流れの `audio.silence` v1 を有界な窓（MEASURE_WINDOW_CHUNKS チャンク）で走査する。
+        // 2. 流れの `audio.silence` v1 を有界な窓（MEASURE_WINDOW_CHUNKS チャンク）で走査する。
+        //    各窓の間で `self.lock_state()` を解放し、長尺音声の走査中も他操作（状態確認・中止等）を飢餓させない。
         let req = AnalysisRequest {
             id: SilenceAnalysis::ID.into(),
             v: Some(SilenceAnalysis::VERSION),
@@ -255,51 +436,50 @@ impl Editor {
             }
             let next = pos.saturating_add(window_frames).min(total_frames);
             let spans = Spans::one(pos, next);
-            let spec = EstimateSpec::new(0)
-                .all_inputs(&plan, Source::Held)
-                .area(st.output, Area::samples(spans.clone()));
-            if let Err(err) = self.runtime.admit_preview(
-                &plan,
-                spec.clone(),
-                &st.inputs,
-                &mut st.cache,
-                &mut st.lease,
-            ) {
-                let problem = self.admit_problem(&plan, spec, st, err);
-                settle(st);
-                return Err(match problem.code {
-                    ProblemCode::TooLarge => EditorError::TooLarge(problem.message),
-                    _ => EditorError::Busy(problem.message),
+            {
+                let mut guard = self.lock_state();
+                let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+                ensure_scan_still_valid(st, start_rev, start_head)?;
+
+                let spec = EstimateSpec::new(0)
+                    .all_inputs(&plan, Source::Held)
+                    .area(output, Area::samples(spans.clone()));
+                if let Err(err) = self.runtime.admit_preview(
+                    &plan,
+                    spec.clone(),
+                    &st.inputs,
+                    &mut st.cache,
+                    &mut st.lease,
+                ) {
+                    let problem = self.admit_problem(&plan, spec, st, err);
+                    settle(st);
+                    return Err(match problem.code {
+                        ProblemCode::TooLarge => EditorError::TooLarge(problem.message),
+                        _ => EditorError::Busy(problem.message),
+                    });
+                }
+                let (inputs, cache) = (&st.inputs, &mut st.cache);
+                let mut feed = SilenceFanFeed {
+                    fan: &mut fan,
+                    meta: &mut meta,
+                };
+                let r = self.runtime.preview(|e| {
+                    read_through(|| {
+                        e.stream_audio(&plan, inputs, cache, output, Some(&spans), &mut feed, mon)
+                    })
                 });
-            }
-            let (inputs, cache) = (&st.inputs, &mut st.cache);
-            let mut feed = SilenceFanFeed {
-                fan: &mut fan,
-                meta: &mut meta,
-            };
-            let r = self.runtime.preview(|e| {
-                read_through(|| {
-                    e.stream_audio(
-                        &plan,
-                        inputs,
-                        cache,
-                        st.output,
-                        Some(&spans),
-                        &mut feed,
-                        mon,
-                    )
-                })
-            });
-            settle(st);
-            match r {
-                Ok(_) => pos = next,
-                Err(err) if matches!(err.root(), EngineError::Canceled) => {
-                    return Err(EditorError::Canceled);
-                }
-                Err(err) => {
-                    return Err(EditorError::from_engine("無音を解析できません", err));
+                settle(st);
+                match r {
+                    Ok(_) => pos = next,
+                    Err(err) if matches!(err.root(), EngineError::Canceled) => {
+                        return Err(EditorError::Canceled);
+                    }
+                    Err(err) => {
+                        return Err(EditorError::from_engine("無音を解析できません", err));
+                    }
                 }
             }
+            on_window_yield(pos);
         }
         fan.set_end(&StreamEnd {
             frames: total_frames,
@@ -320,9 +500,27 @@ impl Editor {
                 }
             })?;
 
-        let (start, end) = match decide_trim(&report, rate, min_ms, pad_ms) {
-            TrimDecision::AllSilent => return Ok(AutoTrimSilenceOutcome::AllSilent),
-            TrimDecision::NoChange => return Ok(AutoTrimSilenceOutcome::NoChange),
+        let decision = decide_trim(&report, rate, min_ms, pad_ms);
+
+        // 3. 再ロックして走査中に状態が変わっていないことを検証したうえで結果返却または 1 手確定を行う。
+        let mut guard = self.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        self.sync_save(env, st, &mut notices);
+        ensure_scan_still_valid(st, start_rev, start_head)?;
+
+        let (start, end) = match decision {
+            TrimDecision::AllSilent => {
+                return Ok(AutoTrimSilenceOutcome::AllSilent {
+                    status: Self::status(st),
+                    notices,
+                });
+            }
+            TrimDecision::NoChange => {
+                return Ok(AutoTrimSilenceOutcome::NoChange {
+                    status: Self::status(st),
+                    notices,
+                });
+            }
             TrimDecision::Trim { start, end } => (start, end),
         };
 
@@ -353,10 +551,12 @@ impl Editor {
         }
 
         // 確定後のみ描画世代を更新し、古い表示要求を追い抜く（AllSilent / NoChange では不要に止めない）。
+        // 末尾無音へズーム中だった場合でも空表示にならないよう、表示区間をトリム後の座標へ合わせて描画する。
+        let clamped_vp = clamp_viewport_for_trim(vp, start, end);
         let ticket = self.latest.issue(self.cancel.clone());
         self.latest.supersede(ticket.generation());
-        let view = self.render(st, vp, &ticket)?;
-        let selection = selection::sync_after_step(self, st, &vp.image());
+        let view = self.render(st, &clamped_vp, &ticket)?;
+        let selection = selection::sync_after_step(self, st, &clamped_vp.image());
         let trimmed_frames = total_frames.saturating_sub(end.saturating_sub(start));
         Ok(AutoTrimSilenceOutcome::Applied {
             start,

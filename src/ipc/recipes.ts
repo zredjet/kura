@@ -106,7 +106,7 @@ export function listStarterRecipes(): Promise<StarterRecipeMetaDto[]> {
   return unwrap(commands.recipesListStarters());
 }
 
-/** 組み込みスターターレシピをマイレシピへ追加し、追加後の要約を返す（M27 段 3）。 */
-export function importStarterRecipe(id: string): Promise<RecipeSummaryDto> {
-  return unwrap(commands.recipesImportStarter(id));
+/** 組み込みスターターレシピを `sessionId` のライブラリへ追加し、追加後の要約を返す（M27 段 3）。 */
+export function importStarterRecipe(id: string, sessionId: number): Promise<RecipeSummaryDto> {
+  return unwrap(commands.recipesImportStarter(id, sessionId));
 }

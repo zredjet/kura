@@ -45,6 +45,7 @@ import { stopAudition } from '../../asset/auditionStore';
 import { playerController } from '../../player/playerActions';
 import { usePlayerStore } from '../../player/playerStore';
 import {
+  applyEditorStatus,
   type EditorAdapter,
   type EditorAdapterContext,
   type EditorAdapterFactory,
@@ -477,6 +478,8 @@ interface AudioRuntime {
   lastView: EditAudioView | null;
   /** ドラッグの途中（取り消しを止める）。 */
   dragging: boolean;
+  /** 無音自動トリムの実行世代（セッション跨ぎ・遅延 finally 解除のガード用。M27 段 3）。 */
+  autoTrimSeq: number;
   unsubscribe: () => void;
   /** 音量を合わせて聞く（M17 段 6）：役ごとの最後に分かったラウドネス・頼んだ計り・鳴らす音ごとの倍率。 */
   match: MatchState;
@@ -1389,6 +1392,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     lastSentSeq: 0,
     lastView: null,
     dragging: false,
+    autoTrimSeq: 0,
     unsubscribe,
   };
   current = rt;
@@ -1543,7 +1547,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     beforeSteps() {
       if (useAudioStore.getState().trim) cancelTrim();
     },
-    busy: () => rt.dragging,
+    busy: () => rt.dragging || useAudioStore.getState().autoTrimBusy,
     newParams: (desc) => defaultParams(desc, null),
     dispose(closing) {
       checkHook?.detach?.(controller);
@@ -2195,16 +2199,24 @@ export function patchAudio(patch: Partial<AudioEditorState>): void {
   if (rt) patchState(rt, patch, true);
 }
 
-/** 削ったフレーム数を短い日本語の時間表記へ整える。 */
+/** 削ったフレーム数を短い日本語の時間表記へ整える（i18n 経由）。 */
 function formatTrimmedDuration(frames: number, rate: number): string {
-  const ms = rate > 0 ? Math.round((frames * 1000) / rate) : 0;
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} 秒`;
-  return `${ms} ms`;
+  if (frames <= 0 || rate <= 0) return t.autoTrimLessThan1Ms;
+  const exactMs = (frames * 1000) / rate;
+  if (exactMs < 1) return t.autoTrimLessThan1Ms;
+  const ms = Math.round(exactMs);
+  if (ms >= 1000) return t.autoTrimSeconds((ms / 1000).toFixed(2));
+  return t.autoTrimMillis(ms);
 }
 
 /**
  * 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 を流し、
  * 前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する。
+ *
+ * - `mlBusy`（エディタ全体排他ゲート）を `whenEditorSettled()` の前から完了まで保持し、
+ *   走査中の ⌘Z・⌘S・他操作との競合と `applyExternalResult` の先取り ack を防ぐ。
+ * - 単調増加トークン `rt.autoTrimSeq` と `live() === rt` でガードし、セッション切替後の
+ *   遅延完了が新しいセッションのビジー状態を解除しないようにする。
  */
 export async function autoTrimSilence(
   options: EditAudioAutoTrimSilenceRequestDto | null = null,
@@ -2219,6 +2231,7 @@ export async function autoTrimSilence(
     edState.kind !== 'audio' ||
     edState.status?.saving != null ||
     edState.status?.needsReopen ||
+    edState.status?.provisional ||
     edState.mlBusy
   ) {
     return null;
@@ -2226,42 +2239,59 @@ export async function autoTrimSilence(
   if (!audioState.view || audioState.view.frames <= 0 || audioState.view.solving !== null) {
     return null;
   }
+  // 切り詰め枠が開いていれば排他ゲートを立てる前にキャンセルステップを送っておく
   if (audioState.trim) cancelTrim();
   stopPlayback();
+
+  const seq = ++rt.autoTrimSeq;
   useAudioStore.setState({ autoTrimBusy: true });
+  rt.ctx.setMlBusy(true);
   try {
     await whenEditorSettled();
-    if (live() !== rt) return null;
+    if (live() !== rt || rt.autoTrimSeq !== seq) return null;
     const session = rt.ctx.session();
-    const afterSettle = useEditorStore.getState();
+    const afterEd = useEditorStore.getState();
+    const afterAudio = useAudioStore.getState();
     if (
       !session ||
-      afterSettle.phase !== 'open' ||
-      afterSettle.status?.saving != null ||
-      afterSettle.status?.needsReopen
+      afterEd.phase !== 'open' ||
+      afterEd.kind !== 'audio' ||
+      afterEd.status?.saving != null ||
+      afterEd.status?.needsReopen ||
+      afterEd.status?.provisional ||
+      !afterAudio.view ||
+      afterAudio.view.frames <= 0 ||
+      afterAudio.view.solving !== null
     ) {
       return null;
     }
     const vp = rt.controller.viewport();
     const outcome = await autoTrimAudioSilenceEdit(session, vp, options);
-    if (live() !== rt) return null;
+    if (live() !== rt || rt.autoTrimSeq !== seq) return null;
     if (outcome.type === 'applied') {
       rt.ctx.applyExternalResult(outcome.result, vp, { selectCreated: true });
       useAudioStore.setState({ selection: null, cursor: 0 });
       notify(t.autoTrimApplied(formatTrimmedDuration(outcome.trimmedFrames, outcome.rate)));
     } else if (outcome.type === 'allSilent') {
+      applyEditorStatus(outcome.status, null);
+      for (const msg of outcome.notices) notify(msg);
       notify(t.autoTrimAllSilent);
     } else {
+      applyEditorStatus(outcome.status, null);
+      for (const msg of outcome.notices) notify(msg);
       notify(t.autoTrimNoChange);
     }
     return outcome;
   } catch (error) {
-    if (live() !== rt) return null;
+    if (live() !== rt || rt.autoTrimSeq !== seq) return null;
     notify(t.autoTrimFailed(isIpcError(error) ? error.message : String(error)));
     return null;
   } finally {
-    if (useAudioStore.getState().autoTrimBusy) {
-      useAudioStore.setState({ autoTrimBusy: false });
+    if (live() === rt && rt.autoTrimSeq === seq) {
+      if (useAudioStore.getState().autoTrimBusy) {
+        useAudioStore.setState({ autoTrimBusy: false });
+      }
+      rt.ctx.setMlBusy(false);
     }
   }
 }

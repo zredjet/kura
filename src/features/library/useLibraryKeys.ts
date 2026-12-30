@@ -62,18 +62,29 @@ function acceptsKeys(target: EventTarget | null, key?: string): boolean {
   return useImportStore.getState().phase === 'idle' && !typing && !isBlocked();
 }
 
+/** ライブラリの一覧画面が表示されているか（プレイリスト・ダウンロード・タグ・レシピ・スターター集は除外）。 */
+function isLibraryListVisible(view: ReturnType<typeof useViewStore.getState>): boolean {
+  return (
+    view.playlist === null &&
+    !view.downloads &&
+    !view.tags &&
+    view.recipe === null &&
+    !view.starterRecipes
+  );
+}
+
 /**
  * 一覧のすべてを選ぶ。メニューの「すべてを選択」（⌘A）から呼ぶ。
- * 一覧が出ていないとき（ライブラリを開いていない・プレイリストやダウンロードを開いている）や、
+ * 一覧が出ていないとき（ライブラリを開いていない・プレイリストやダウンロード・タグ・レシピ・スターター集を開いている）や、
  * キー操作を受け付けないときは何もせず false。
  */
 export function selectAllEntries(target: EventTarget | null): boolean {
   const { status, list } = useLibraryStore.getState();
-  const { playlist, downloads } = useViewStore.getState();
-  if (status !== 'open' || playlist !== null || downloads || !acceptsKeys(target)) {
+  const view = useViewStore.getState();
+  if (status !== 'open' || !isLibraryListVisible(view) || !acceptsKeys(target)) {
     return false;
   }
-  useViewStore.getState().setSelection(selectAll(list?.ids ?? new Uint32Array()));
+  view.setSelection(selectAll(list?.ids ?? new Uint32Array()));
   return true;
 }
 
@@ -114,6 +125,9 @@ export function handleLibraryKey(e: KeyboardEvent): boolean {
       view.setThumbSize(view.thumbSize - 1);
     } else if (key === 'a' && !e.shiftKey) {
       // ふだんはメニューの「すべてを選択」が先に受ける（selectAllEntries）。ページに届いたときだけここ
+      if (!isLibraryListVisible(view)) {
+        return false;
+      }
       view.setSelection(selectAll(ids));
     } else if (key === 'Enter' && entries.length > 0 && kind !== 'trash') {
       playSelection(entries);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { ImageIcon } from '../../components/icons/ImageIcon';
@@ -14,6 +14,7 @@ import {
 } from '../../ipc/recipes';
 import { isIpcError } from '../../ipc/result';
 import { formatCount } from '../../lib/format';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { refreshRecipes } from './recipeActions';
 import { useRecipeStore } from './recipeStore';
@@ -30,27 +31,44 @@ type MediaFilter = 'all' | StarterMediaKindDto;
  */
 export function StarterRecipesView() {
   const myRecipesCount = useRecipeStore((s) => s.list.length);
+  const currentSessionSeq = useLibraryStore((s) => s.sessionSeq);
   const [starters, setStarters] = useState<StarterRecipeMetaDto[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [filter, setFilter] = useState<MediaFilter>('all');
-  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importing, setImporting] = useState<{ id: string; sessionSeq: number } | null>(null);
+  const aliveRef = useRef(true);
+  const importingRef = useRef<{ seq: number; sessionSeq: number } | null>(null);
+  const importSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
-  useEffect(() => {
-    let alive = true;
+  const fetchStarters = useCallback(() => {
+    const seq = ++loadSeqRef.current;
     listStarterRecipes()
       .then((list) => {
-        if (!alive) return;
+        if (!aliveRef.current || loadSeqRef.current !== seq) return;
         setStarters(list);
         setLoadFailed(false);
       })
       .catch(() => {
-        if (!alive) return;
+        if (!aliveRef.current || loadSeqRef.current !== seq) return;
         setLoadFailed(true);
       });
-    return () => {
-      alive = false;
-    };
   }, []);
+
+  const handleRetryLoad = useCallback(() => {
+    setLoadFailed(false);
+    fetchStarters();
+  }, [fetchStarters]);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    fetchStarters();
+    return () => {
+      aliveRef.current = false;
+    };
+  }, [fetchStarters]);
+
+  const activeImportingId = importing?.sessionSeq === currentSessionSeq ? importing.id : null;
 
   const visible = useMemo(() => {
     if (!starters) return [];
@@ -59,16 +77,49 @@ export function StarterRecipesView() {
   }, [starters, filter]);
 
   const handleImport = async (starter: StarterRecipeMetaDto) => {
-    if (importingId !== null) return;
-    setImportingId(starter.id);
+    const libState = useLibraryStore.getState();
+    const sessionId = libState.info?.sessionId;
+    const sessionSeq = libState.sessionSeq;
+    if (libState.status !== 'open' || sessionId == null) return;
+    if (importingRef.current?.sessionSeq === sessionSeq) return;
+
+    const reqSeq = ++importSeqRef.current;
+    importingRef.current = { seq: reqSeq, sessionSeq };
+    setImporting({ id: starter.id, sessionSeq });
     try {
-      const added = await importStarterRecipe(starter.id);
+      const added = await importStarterRecipe(starter.id, sessionId);
+      if (
+        !aliveRef.current ||
+        importSeqRef.current !== reqSeq ||
+        useLibraryStore.getState().sessionSeq !== sessionSeq
+      ) {
+        return;
+      }
       await refreshRecipes();
+      if (
+        !aliveRef.current ||
+        importSeqRef.current !== reqSeq ||
+        useLibraryStore.getState().sessionSeq !== sessionSeq
+      ) {
+        return;
+      }
       notify(t.added(added.name));
     } catch (error) {
+      if (
+        !aliveRef.current ||
+        importSeqRef.current !== reqSeq ||
+        useLibraryStore.getState().sessionSeq !== sessionSeq
+      ) {
+        return;
+      }
       notify(t.addFailed(isIpcError(error) ? error.message : String(error)));
     } finally {
-      setImportingId(null);
+      if (importingRef.current?.seq === reqSeq) {
+        importingRef.current = null;
+      }
+      if (aliveRef.current && importSeqRef.current === reqSeq) {
+        setImporting(null);
+      }
     }
   };
 
@@ -99,15 +150,18 @@ export function StarterRecipesView() {
         <p className={styles.intro}>{t.subtitle}</p>
         {myRecipesCount === 0 && <p className={styles.emptyHint}>{t.emptyHint}</p>}
         {loadFailed && (
-          <p className={styles.error} role="alert">
-            {t.loadFailed}
-          </p>
+          <div className={styles.error} role="alert">
+            <span>{t.loadFailed}</span>
+            <Button variant="secondary" size="sm" onClick={handleRetryLoad}>
+              {t.retry}
+            </Button>
+          </div>
         )}
         {visible.length > 0 && (
           <ul className={styles.grid}>
             {visible.map((starter) => {
               const isAudio = starter.mediaKind === 'audio';
-              const busy = importingId === starter.id;
+              const busy = activeImportingId === starter.id;
               return (
                 <li key={starter.id} className={styles.card}>
                   <div className={styles.cardBody}>
@@ -130,7 +184,7 @@ export function StarterRecipesView() {
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={importingId !== null}
+                      disabled={activeImportingId !== null}
                       onClick={() => void handleImport(starter)}
                     >
                       <PlusIcon size={14} strokeWidth={2} />

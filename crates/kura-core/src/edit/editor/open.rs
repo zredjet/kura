@@ -102,7 +102,7 @@ fn open_inner(
         opened: false,
     };
     let (mut graph, base, fresh_doc) = match (&recipe, req.from_draft, &draft) {
-        (Some((_, graph)), _, _) => (
+        (Some((_, graph, _)), _, _) => (
             graph.clone(),
             Base {
                 hash: head.hash,
@@ -279,6 +279,14 @@ fn open_inner(
             false
         });
 
+    let recipe_bind = match &recipe {
+        Some((_, _, recipe_def)) if !recipe_def.bindings.is_empty() => {
+            let asset_facts = db.read(|c| crate::edit::batch::facts_of(c, item_id))?;
+            Some((recipe_def.clone(), asset_facts))
+        }
+        _ => None,
+    };
+
     // ここからは閉じる・ほかを開く・開く途中の中止（`cancel_open`）で止まる（エディタを置き場に入れてから読む）
     let codecs = env.engine.codecs();
     let editor = Arc::new(Editor {
@@ -355,6 +363,7 @@ fn open_inner(
                 .then(|| layout.peaks_path(&crate::library::hex(&original.hash))),
             work_pcm: (head.kind == MediaKind::Audio).then(|| env.engine.work_pcm().clone()),
             fixed_inputs: fixed_parts,
+            recipe_bind,
         },
         &req.viewport,
     );
@@ -368,7 +377,7 @@ fn open_inner(
             pixel_art,
             draft: info,
             outcome,
-            recipe: recipe.map(|(sample, _)| sample),
+            recipe: recipe.map(|(sample, _, _)| sample),
             layers_unfolded,
             layer_import_warnings,
         }),
@@ -420,6 +429,8 @@ struct OpenParts {
     work_pcm: Option<Arc<crate::edit::work_pcm::WorkPcmStore>>,
     /// 既存の文書（保存版・下書き）に含まれる固定の素材（M20 段 7）。
     fixed_inputs: Vec<OpenFixedPart>,
+    /// レシピ見本モードで結び付けを解決するためのレシピ定義と見本アイテムの素材設定。
+    recipe_bind: Option<(kura_engine::recipe::Recipe, kura_engine::recipe::Facts)>,
 }
 
 /// 開くときに読み込む固定の素材 1 件分。
@@ -614,6 +625,32 @@ fn finish_open(
                 }
             }
             DocRole::Selection => {}
+        }
+    }
+    if let Some((ref recipe_def, ref recipe_facts)) = parts.recipe_bind {
+        let base_single = Graph::new_single();
+        match runtime.preview(|e| e.instantiate(&base_single, recipe_def, &shapes, recipe_facts)) {
+            Ok(inst) => {
+                graph = inst.graph;
+            }
+            // 見本アイテムに素材設定（格子・ピボット等）が無い場合や、見本編集で修正対象となる
+            // 座標移動済み結び付けの場合はレシピの見本既定値のまま開く
+            Err(
+                kura_engine::recipe::BindError::Missing { .. }
+                | kura_engine::recipe::BindError::Moved { .. },
+            ) => {}
+            Err(kura_engine::recipe::BindError::OutOfRange { issues, .. }) => {
+                return Err(EditorError::from_engine(
+                    "文書を描けません",
+                    EngineError::Invalid(issues),
+                ));
+            }
+            Err(err) => {
+                return Err(EditorError::Invalid {
+                    message: err.to_string(),
+                    issues: Vec::new(),
+                });
+            }
         }
     }
     let (session, plan) = runtime.preview(|e| {

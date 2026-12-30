@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::input_dto::EditSpanDto;
-use super::output_dto::EditStepResultDto;
+use super::output_dto::{EditStatusDto, EditStepResultDto};
 
 /// 音声の表示の要求。区間はどれも出力のフレーム。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1135,9 +1135,15 @@ pub enum EditAudioAutoTrimSilenceOutcomeDto {
         result: Box<EditStepResultDto>,
     },
     /// 全体が無音のためトリムできなかった（文書・履歴は無変更）。
-    AllSilent,
+    AllSilent {
+        status: EditStatusDto,
+        notices: Vec<String>,
+    },
     /// 前後に削る無音が見つからなかった（文書・履歴は無変更）。
-    NoChange,
+    NoChange {
+        status: EditStatusDto,
+        notices: Vec<String>,
+    },
 }
 
 impl From<AutoTrimSilenceOutcome> for EditAudioAutoTrimSilenceOutcomeDto {
@@ -1158,8 +1164,14 @@ impl From<AutoTrimSilenceOutcome> for EditAudioAutoTrimSilenceOutcomeDto {
                 rate,
                 result: Box::new((*result).into()),
             },
-            AutoTrimSilenceOutcome::AllSilent => Self::AllSilent,
-            AutoTrimSilenceOutcome::NoChange => Self::NoChange,
+            AutoTrimSilenceOutcome::AllSilent { status, notices } => Self::AllSilent {
+                status: status.into(),
+                notices,
+            },
+            AutoTrimSilenceOutcome::NoChange { status, notices } => Self::NoChange {
+                status: status.into(),
+                notices,
+            },
         }
     }
 }

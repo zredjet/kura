@@ -493,6 +493,7 @@ export const jaWorkflows = {
       added: (name: string) => `スターター「${name}」をマイレシピに追加しました`,
       addFailed: (reason: string) => `スターターを追加できませんでした：${reason}`,
       loadFailed: 'スターター集を読み込めませんでした',
+      retry: '再試行',
       emptyHint:
         'まだマイレシピがなくても、ここからすぐ使い始められます。追加後に「見本で編集…」から好みに合わせて調整できます。',
     },

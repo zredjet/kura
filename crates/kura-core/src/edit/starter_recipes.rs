@@ -2,7 +2,7 @@
 //!
 //! - 静的・読み取り専用の `RECIPE_SCHEMA = 1` テンプレートをコード内に保持し、DB 移行や空 DB への自動投入は行わない。
 //! - 各テンプレートは `Recipe::new` + `Recipe::to_file()` で正規の `.kurarecipe` JSON として構築し、
-//!   取り込みは既存の [`recipes::import`]（`Engine::load_recipe` 検証）を経由する。
+//!   取り込みは `Engine::load_recipe` 検証のうえ単一の書込トランザクション内で重複名採番・登録を原子的に行う。
 //! - 同じスターターを複数回取り込んだ場合は既存のレシピ名と重複しない連番（`… (2)`, `… (3)`）を付けて追加する。
 
 use std::collections::HashSet;
@@ -114,16 +114,25 @@ fn build_web_srgb_resize(meta: &StarterRecipeMeta) -> Result<Recipe> {
     make_recipe(meta, g, Vec::new())
 }
 
-fn build_sprite_trim_grid(meta: &StarterRecipeMeta) -> Result<Recipe> {
-    // `SettingKey::Grid` の結び付けは前置ノードがすべて `SpaceMap::Identity` である必要があるため、
-    // `meta.set_grid` を先に置き、後ろの `image.trim_alpha` が `SpaceMap::Affine` でグリッド原点を自動補正する。
+fn build_sprite_grid_16(meta: &StarterRecipeMeta) -> Result<Recipe> {
+    // 画素寸法・余白を変えずに `meta.set_grid` のみを適用するため、外縁余白付きシートでも両端のコマが欠落しない。
+    // 見本編集時（素材にグリッド未設定時）の既定値として 16×16 の具体的な格子を持たせつつ、
+    // 一括適用・素材設定付き見本編集では `SettingKey::Grid` でアイテムのグリッド設定を自動適用する。
     let mut g = Graph::new_single();
-    push_op(&mut g, "meta.set_grid", 1, json!({ "grid": null }))?;
     push_op(
         &mut g,
-        "image.trim_alpha",
+        "meta.set_grid",
         1,
-        json!({ "threshold": 0, "mode": "union" }),
+        json!({
+            "grid": {
+                "cellW": 16,
+                "cellH": 16,
+                "offsetX": 0,
+                "offsetY": 0,
+                "gapX": 0,
+                "gapY": 0
+            }
+        }),
     )?;
     make_recipe(
         meta,
@@ -244,7 +253,7 @@ const STARTERS: &[StarterSpec] = &[
             media_kind: StarterMediaKind::Image,
             ops_summary: "出力形式：WebP（可逆 VP8L）",
             note: Some(
-                "静止画・8bit（RGBA8 / RGB8 / Gray8 / Indexed8）・16,384 px 以下が対象です。16bit 画像・アニメーション・16,384 px 超には書き出せません。",
+                "静止画・8bit（RGBA8 / RGB8 / Gray8 / GrayA8 / Indexed8）・16,384 px 以下が対象です。Indexed8 は画素可逆のまま RGBA8 へ展開されます（パレット情報は保持されません）。16bit 画像・アニメーション・16,384 px 超には書き出せません。",
             ),
         },
         build: build_lossless_webp,
@@ -252,28 +261,28 @@ const STARTERS: &[StarterSpec] = &[
     StarterSpec {
         meta: StarterRecipeMeta {
             id: "web-srgb-resize",
-            name: "sRGB Web リサイズ（長辺 1920px）",
-            description: "Display P3 などの広色域画像を標準 sRGB 色空間へ変換し、縦横比を保って Lanczos3 で Web 向けにリサイズします。",
+            name: "sRGB Web リサイズ（幅 1920px）",
+            description: "Display P3 などの広色域画像を標準 sRGB 色空間へ変換し、アスペクト比を維持したまま幅 1920px 固定（Lanczos3）でリサイズします。",
             media_kind: StarterMediaKind::Image,
             ops_summary: "色空間変換（sRGB） → リサイズ（幅 1920px・Lanczos3）",
             note: Some(
-                "幅 1920px 基準（高さ自動）で縦横比を維持してリサイズします。縦長画像や 1920px 未満の画像にも幅 1920px が適用されます。",
+                "幅 1920px 固定（高さ自動・アスペクト比維持）でリサイズします。幅 1920px 未満の小さい画像も幅 1920px へ拡大されます。",
             ),
         },
         build: build_web_srgb_resize,
     },
     StarterSpec {
         meta: StarterRecipeMeta {
-            id: "sprite-trim-grid",
-            name: "スプライト余白トリム＋グリッド設定",
-            description: "素材のグリッド設定を読み込んで埋め込んだうえで透明な余白を切り落とし、切り抜き量に合わせてグリッド原点を自動補正します。",
+            id: "sprite-grid-16",
+            name: "スプライトシート格子設定（16×16）",
+            description: "素材のグリッド設定を読み込んでスプライトシートへ埋め込みます（見本編集時の既定は 16×16 px）。画素サイズを変えないため、外縁余白付きシートでも端のコマを落としません。",
             media_kind: StarterMediaKind::Image,
-            ops_summary: "グリッド設定（素材設定） → 余白トリム",
+            ops_summary: "グリッド設定（素材設定・既定 16×16）",
             note: Some(
-                "適用対象アイテムに「グリッド」設定が必要です。最初のセルが元画像内に収まる画像へ適用してください。",
+                "一括適用時は対象アイテムの「グリッド」設定が必要です（未設定のアイテムはエラー）。画素を切り抜かないため、offset=(0,0) の余白付きシートでも全コマがそのまま保持されます。",
             ),
         },
-        build: build_sprite_trim_grid,
+        build: build_sprite_grid_16,
     },
     StarterSpec {
         meta: StarterRecipeMeta {
@@ -292,11 +301,11 @@ const STARTERS: &[StarterSpec] = &[
         meta: StarterRecipeMeta {
             id: "audio-lufs14-ogg",
             name: "LUFS 正規化（−14 LUFS）＋リミッター＋Ogg 出力",
-            description: "BS.1770 積分ラウドネスを −14 LUFS へ正規化し、トゥルーピークを −1 dBTP 以下へ抑えて Ogg Vorbis 形式で書き出します。",
+            description: "BS.1770 積分ラウドネスを −14 LUFS へ正規化し、符号化前でトゥルーピークを −1 dBTP 以下へ抑えて Ogg Vorbis 形式で書き出します。",
             media_kind: StarterMediaKind::Audio,
             ops_summary: "ラウドネス正規化（−14 LUFS） → リミッター（−1 dBTP） → Ogg 出力",
             note: Some(
-                "約 400 ms 未満の短い効果音や無音音声はラウドネス計測不可のため警告付きでそのまま通過します。Ogg Vorbis は 8〜192 kHz・1〜8 ch に対応します。",
+                "無音・約 400 ms 未満・3,363 Hz 以下・非有限値を含む音声では正規化のみ警告付きで素通しされます（後段のリミッターは動作します）。非可逆 Vorbis 符号化により復号後のピークが −1 dBTP をわずかに上回る場合があります（8〜192 kHz・1〜8 ch 対応）。",
             ),
         },
         build: build_audio_lufs14_ogg,
@@ -323,10 +332,39 @@ fn cached_json_table() -> &'static [(&'static str, String)] {
         STARTERS
             .iter()
             .filter_map(|spec| {
-                let recipe = (spec.build)(&spec.meta).ok()?;
-                let bytes = recipe.to_file().ok()?;
-                let text = String::from_utf8(bytes).ok()?;
-                Some((spec.meta.id, text))
+                let recipe = match (spec.build)(&spec.meta) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        tracing::error!(
+                            id = spec.meta.id,
+                            %err,
+                            "組み込みスターターレシピの構築に失敗しました"
+                        );
+                        return None;
+                    }
+                };
+                let bytes = match recipe.to_file() {
+                    Ok(b) => b,
+                    Err(err) => {
+                        tracing::error!(
+                            id = spec.meta.id,
+                            %err,
+                            "組み込みスターターレシピの書き出しに失敗しました"
+                        );
+                        return None;
+                    }
+                };
+                match String::from_utf8(bytes) {
+                    Ok(text) => Some((spec.meta.id, text)),
+                    Err(err) => {
+                        tracing::error!(
+                            id = spec.meta.id,
+                            %err,
+                            "組み込みスターターレシピ JSON の UTF-8 変換に失敗しました"
+                        );
+                        None
+                    }
+                }
             })
             .collect()
     })
@@ -370,35 +408,38 @@ fn unique_name(base: &str, existing: &HashSet<String>) -> String {
     }
 }
 
-/// 組み込みスターターレシピ `id` を既存の [`recipes::import`] 経由でマイレシピへ追加し、追加後の要約を返す。
-/// 同名レシピが既に存在する場合は `… (2)`, `… (3)` のように重複しない名前を付ける。
+/// 組み込みスターターレシピ `id` を `Engine::load_recipe` 検証のうえ単一の書込トランザクションでマイレシピへ追加し、
+/// 追加後の要約を返す。同名レシピが既に存在する場合は `… (2)`, `… (3)` のように重複しない名前を原子的に採番する。
 pub fn import_starter(db: &Db, runtime: &EngineRuntime, id: &str) -> Result<RecipeSummary> {
     let spec =
         find_spec(id).ok_or_else(|| CoreError::NotFound(format!("スターターレシピ {id}")))?;
-    let existing: HashSet<String> = db
-        .read(recipes::list)?
-        .into_iter()
-        .map(|r| r.name)
-        .collect();
-    let name = unique_name(spec.meta.name, &existing);
-
-    let raw_bytes: Vec<u8> = if name == spec.meta.name
-        && let Some(json) = starter_json(id)
-    {
-        json.as_bytes().to_vec()
-    } else {
-        let mut recipe = (spec.build)(&spec.meta)?;
-        recipe.name = name;
-        recipe
+    let raw_bytes: Vec<u8> = match starter_json(id) {
+        Some(json) => json.as_bytes().to_vec(),
+        None => (spec.build)(&spec.meta)?
             .to_file()
-            .map_err(|e| from_engine("スターターレシピを書き出せません", e))?
+            .map_err(|e| from_engine("スターターレシピを書き出せません", e))?,
     };
+    let loaded = runtime
+        .preview(|e| e.load_recipe(&raw_bytes))
+        .map_err(|e| from_engine("スターターレシピを読み込めません", e))?;
+    let base_recipe = loaded.recipe;
+    let base_name = spec.meta.name;
 
-    let (new_id, _notes) = recipes::import(db, runtime, &raw_bytes)?;
-    db.read(recipes::list)?
-        .into_iter()
-        .find(|r| r.id == new_id)
-        .ok_or_else(|| CoreError::NotFound(format!("取り込んだレシピ {new_id}")))
+    db.write(move |tx| {
+        let existing: HashSet<String> = recipes::list(tx)?.into_iter().map(|r| r.name).collect();
+        let name = unique_name(base_name, &existing);
+        let (name, description) = recipes::normalize(&name, &base_recipe.description)?;
+        let recipe = Recipe {
+            name,
+            description,
+            ..base_recipe
+        };
+        let new_id = recipes::insert(tx, &recipe, crate::time::now_ms())?;
+        recipes::list(tx)?
+            .into_iter()
+            .find(|r| r.id == new_id)
+            .ok_or_else(|| CoreError::NotFound(format!("取り込んだレシピ {new_id}")))
+    })
 }
 
 #[cfg(test)]
@@ -702,46 +743,75 @@ mod tests {
     }
 
     #[test]
-    fn acceptance_sprite_trim_grid_binds_grid_and_translates_offset_after_trim() {
+    fn acceptance_sprite_grid_16_preserves_all_cells_on_padded_offset_zero_sheet() {
         let engine = Engine::new().unwrap();
         let recipe = engine
-            .load_recipe(starter_json("sprite-trim-grid").unwrap().as_bytes())
+            .load_recipe(starter_json("sprite-grid-16").unwrap().as_bytes())
             .unwrap()
             .recipe;
 
-        // 16x16 画像、周囲 4px 透明、中央 8x8 不透明。元グリッド offset=(4,4), cell=4x4 -> トリム後 8x8、offset=(0,0)
-        let sprite = padded_rgba8_image(16, 16, 4, [255, 200, 0, 255], None);
+        // 回帰：標準の offset=(0,0)・16px×4 コマ（幅 64px）で左右 2px の透明余白があるスプライトシート。
+        // 4 コマそれぞれに異なる色のドットを置き、両端のコマを含め 4 コマすべてが欠落せず保持されることを検証する。
+        let (w, h) = (64u32, 16u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let cell_colors = [
+            [255u8, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+        ];
+        for (cell_idx, color) in cell_colors.iter().enumerate() {
+            let x0 = (cell_idx as u32) * 16 + 2;
+            let x1 = (cell_idx as u32) * 16 + 14;
+            for y in 2..14 {
+                for x in x0..x1 {
+                    let idx = ((y * w + x) * 4) as usize;
+                    buf[idx..idx + 4].copy_from_slice(color);
+                }
+            }
+        }
+        let sheet = Value::Image(Arc::new(Image {
+            px: Raster::from_rows(w, h, PixelFormat::Rgba8, None, &buf).unwrap(),
+            meta: ImageMeta::default(),
+        }));
         let facts = Facts {
             grid: Some(GridParam {
-                cell_w: 4,
-                cell_h: 4,
-                offset_x: 4,
-                offset_y: 4,
+                cell_w: 16,
+                cell_h: 16,
+                offset_x: 0,
+                offset_y: 0,
                 gap_x: 0,
                 gap_y: 0,
             }),
             ..Facts::default()
         };
-        let out = render_recipe(&engine, &recipe, sprite.clone(), &facts);
+        let out = render_recipe(&engine, &recipe, sheet.clone(), &facts);
+        assert!(out.warnings.is_empty(), "warnings: {:?}", out.warnings);
         let Value::Image(img) = &out.outputs[0].value else {
             panic!("expected Image");
         };
-        assert_eq!((img.px.width(), img.px.height()), (8, 8));
+        assert_eq!((img.px.width(), img.px.height()), (64, 16));
+        let grid = img.meta.grid.expect("grid metadata preserved");
         assert_eq!(
-            img.meta.grid,
-            Some(Grid {
-                cell_w: 4,
-                cell_h: 4,
+            grid,
+            Grid {
+                cell_w: 16,
+                cell_h: 16,
                 offset_x: 0,
                 offset_y: 0,
                 gap_x: 0,
                 gap_y: 0,
-            })
+            }
         );
+        // 4 コマすべてがシート内に収まり、両端コマ（0 番目・3 番目）の画素も完全維持される
+        let cols = (img.px.width() - grid.offset_x + grid.gap_x) / (grid.cell_w + grid.gap_x);
+        assert_eq!(cols, 4, "4 コマすべてが維持されること");
+        assert_eq!(img.px.pixel(2, 2), Some(&cell_colors[0][..]));
+        assert_eq!(img.px.pixel(61, 13), Some(&cell_colors[3][..]));
 
-        // グリッド設定が無いアイテムは BindError::Missing で綺麗に拒否される
+        // グリッド設定が無いアイテムは一括（instantiate）では BindError::Missing で綺麗に拒否される
         let base = Graph::new_single();
-        let shapes = BTreeMap::from([(InputId(0), sprite.shape())]);
+        let shapes = BTreeMap::from([(InputId(0), sheet.shape())]);
         let err = engine
             .instantiate(&base, &recipe, &shapes, &Facts::default())
             .unwrap_err();
@@ -1060,5 +1130,276 @@ mod tests {
         let batch_val = batch_rendered.outputs[0].value.clone();
 
         assert_eq!(ed_val.digest().unwrap(), batch_val.digest().unwrap());
+    }
+
+    /// 回帰（Codex M4）：バインディング付きスターター（`sfx-fade-inout`・`sprite-grid-16`）の
+    /// 見本編集（`open_recipe`）と一括実行（`Engine::instantiate`）がビット単位で一致すること。
+    /// 特に 8 kHz / 100 ms（800 フレーム）音声では生パラメータ（480 / 1440）だとコンパイル失敗するが、
+    /// 見本編集時に `Source::Time` を解決して 80 / 240 フレームで成功・一致することを検証する。
+    #[test]
+    fn bound_starters_sample_edit_matches_batch_and_has_concrete_defaults() {
+        let env = Env::new();
+        let rt = runtime(&env);
+        let codecs = CodecSet::pinned();
+        let engine = Engine::new().unwrap();
+        let eenv = EditorEnv {
+            library: &env.lib,
+            jobs: &env.jobs,
+            engine: &env.engine,
+        };
+
+        // 1. sfx-fade-inout × 8 kHz / 100 ms（800 フレーム）音声
+        let fade_summary = import_starter(env.lib.db(), &rt, "sfx-fade-inout").unwrap();
+        let fade_stored = recipes::get(env.lib.db(), &rt, fade_summary.id).unwrap();
+        let short_8k = Value::Audio(Arc::new(
+            Audio::new(
+                8_000,
+                vec![Arc::new(vec![0.6f32; 800])],
+                AudioMeta::default(),
+            )
+            .unwrap(),
+        ));
+        let (wav_bytes, _) = codecs
+            .encode_bytes(&short_8k, "wav", &json!({}), &NoMonitor)
+            .unwrap();
+        let (audio_item, _) = add_item(&env.lib, &wav_bytes, "wav", "sfx_8k");
+        env.lib
+            .db()
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE items SET kind = 'audio' WHERE id = ?1",
+                    [audio_item],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let opened_audio = open_recipe(
+            &eenv,
+            &OpenRequest {
+                item_id: audio_item,
+                from_draft: false,
+                flatten_layers: false,
+                viewport: Viewport::audio_idle(),
+            },
+            fade_summary.id,
+        )
+        .unwrap();
+        let ed_audio = env.engine.editor_for(&opened_audio.session).unwrap();
+        let (ed_g, ed_out, ed_in, ed_sh) = ed_audio.snapshot_head_for_test();
+        assert_eq!(ed_g.nodes[0].params["fadeIn"], json!(80));
+        assert_eq!(ed_g.nodes[0].params["fadeOut"], json!(240));
+        let ed_plan = engine.compile(&ed_g, &ed_sh).unwrap();
+        let ed_val = engine
+            .render(&ed_plan, &ed_in, &NoMonitor)
+            .unwrap()
+            .outputs
+            .into_iter()
+            .find(|o| o.id == ed_out)
+            .unwrap()
+            .value;
+
+        let (dec_audio, _) = codecs
+            .decode(
+                &mut Cursor::new(&wav_bytes),
+                "wav",
+                &DecodeOptions::default(),
+                &Default::default(),
+                &NoMonitor,
+            )
+            .unwrap();
+        let b_shapes = BTreeMap::from([(InputId(0), dec_audio.shape())]);
+        let b_inst = engine
+            .instantiate(
+                &Graph::new_single(),
+                &fade_stored.recipe,
+                &b_shapes,
+                &Facts::default(),
+            )
+            .unwrap();
+        let b_plan = engine.compile(&b_inst.graph, &b_shapes).unwrap();
+        let b_val = engine
+            .render(
+                &b_plan,
+                &BTreeMap::from([(
+                    InputId(0),
+                    InputValue {
+                        value: dec_audio,
+                        source: Digest(*blake3::hash(&wav_bytes).as_bytes()),
+                    },
+                )]),
+                &NoMonitor,
+            )
+            .unwrap()
+            .outputs[0]
+            .value
+            .clone();
+        assert_eq!(ed_val.digest().unwrap(), b_val.digest().unwrap());
+
+        // 2. sprite-grid-16 × 素材のグリッド設定あり（32×32）-> 見本編集とバッチが完全一致
+        let grid_summary = import_starter(env.lib.db(), &rt, "sprite-grid-16").unwrap();
+        let grid_stored = recipes::get(env.lib.db(), &rt, grid_summary.id).unwrap();
+        let sheet_val = padded_rgba8_image(64, 32, 2, [40, 180, 220, 255], None);
+        let (png_bytes, _) = codecs
+            .encode_bytes(&sheet_val, "png", &json!({}), &NoMonitor)
+            .unwrap();
+        let (sheet_with_grid, _) = add_item(&env.lib, &png_bytes, "png", "sheet_with_grid");
+        env.lib
+            .db()
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE items SET width = 64, height = 32 WHERE id = ?1",
+                    [sheet_with_grid],
+                )?;
+                crate::asset::set_settings(
+                    tx,
+                    &[sheet_with_grid],
+                    &crate::asset::SettingsPatch {
+                        grid: Some(crate::asset::Change::Set(crate::asset::GridSetting {
+                            cell_w: 32,
+                            cell_h: 32,
+                            offset_x: 0,
+                            offset_y: 0,
+                            gap_x: 0,
+                            gap_y: 0,
+                            count: None,
+                        })),
+                        ..Default::default()
+                    },
+                    crate::time::now_ms(),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let ivp = Viewport::Image(ImageViewport {
+            scale: 1.0,
+            interacting: false,
+            rect: None,
+            frame: 0,
+            focus: None,
+        });
+        let opened_grid = open_recipe(
+            &eenv,
+            &OpenRequest {
+                item_id: sheet_with_grid,
+                from_draft: false,
+                flatten_layers: false,
+                viewport: ivp.clone(),
+            },
+            grid_summary.id,
+        )
+        .unwrap();
+        let ed_grid = env.engine.editor_for(&opened_grid.session).unwrap();
+        let (eg, eout, ein, esh) = ed_grid.snapshot_head_for_test();
+        assert_eq!(eg.nodes[0].params["grid"]["cellW"], json!(32));
+        assert_eq!(eg.nodes[0].params["grid"]["cellH"], json!(32));
+        let e_plan = engine.compile(&eg, &esh).unwrap();
+        let e_img = engine
+            .render(&e_plan, &ein, &NoMonitor)
+            .unwrap()
+            .outputs
+            .into_iter()
+            .find(|o| o.id == eout)
+            .unwrap()
+            .value;
+
+        let (dec_png, _) = codecs
+            .decode(
+                &mut Cursor::new(&png_bytes),
+                "png",
+                &DecodeOptions::default(),
+                &Default::default(),
+                &NoMonitor,
+            )
+            .unwrap();
+        let g_facts = env
+            .lib
+            .db()
+            .read(|c| crate::edit::batch::facts_of(c, sheet_with_grid))
+            .unwrap();
+        let g_shapes = BTreeMap::from([(InputId(0), dec_png.shape())]);
+        let g_inst = engine
+            .instantiate(
+                &Graph::new_single(),
+                &grid_stored.recipe,
+                &g_shapes,
+                &g_facts,
+            )
+            .unwrap();
+        let g_plan = engine.compile(&g_inst.graph, &g_shapes).unwrap();
+        let b_img = engine
+            .render(
+                &g_plan,
+                &BTreeMap::from([(
+                    InputId(0),
+                    InputValue {
+                        value: dec_png,
+                        source: Digest(*blake3::hash(&png_bytes).as_bytes()),
+                    },
+                )]),
+                &NoMonitor,
+            )
+            .unwrap()
+            .outputs[0]
+            .value
+            .clone();
+        assert_eq!(e_img.digest().unwrap(), b_img.digest().unwrap());
+
+        // 3. sprite-grid-16 × 素材のグリッド設定なし -> null ではなく具体的な 16×16 既定値で開ける
+        let sheet_no_grid_val = padded_rgba8_image(64, 32, 2, [220, 120, 40, 255], None);
+        let (png_bytes_no_grid, _) = codecs
+            .encode_bytes(&sheet_no_grid_val, "png", &json!({}), &NoMonitor)
+            .unwrap();
+        let (sheet_no_grid, _) = add_item(&env.lib, &png_bytes_no_grid, "png", "sheet_no_grid");
+        let opened_default = open_recipe(
+            &eenv,
+            &OpenRequest {
+                item_id: sheet_no_grid,
+                from_draft: false,
+                flatten_layers: false,
+                viewport: ivp,
+            },
+            grid_summary.id,
+        )
+        .unwrap();
+        let ed_def = env.engine.editor_for(&opened_default.session).unwrap();
+        let (dg, _, _, _) = ed_def.snapshot_head_for_test();
+        assert_eq!(dg.nodes[0].params["grid"]["cellW"], json!(16));
+        assert_eq!(dg.nodes[0].params["grid"]["cellH"], json!(16));
+    }
+
+    /// 回帰（Codex H2）：複数スレッドから同時に `import_starter` を呼んでも単一の書込トランザクションで
+    /// 原子的に重複名採番され、同名レシピが 2 件入る TOCTOU 競合が起きないこと。
+    #[test]
+    fn concurrent_import_starter_assigns_strictly_unique_names_atomically() {
+        let env = Env::new();
+        let rt = runtime(&env);
+        let threads = 6usize;
+        let barrier = std::sync::Barrier::new(threads);
+        let mut names: Vec<String> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let db = env.lib.db();
+                    let rt = rt.clone();
+                    let b = &barrier;
+                    s.spawn(move || {
+                        b.wait();
+                        import_starter(db, &rt, "lossless-webp").unwrap().name
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        names.sort();
+        let mut expected = vec![
+            "可逆 WebP 変換".to_string(),
+            "可逆 WebP 変換 (2)".to_string(),
+            "可逆 WebP 変換 (3)".to_string(),
+            "可逆 WebP 変換 (4)".to_string(),
+            "可逆 WebP 変換 (5)".to_string(),
+            "可逆 WebP 変換 (6)".to_string(),
+        ];
+        expected.sort();
+        assert_eq!(names, expected);
     }
 }

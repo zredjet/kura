@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../i18n/ja';
+import type { LibraryInfoDto } from '../../ipc/library';
 import {
   importStarterRecipe,
   listRecipes,
@@ -9,6 +10,7 @@ import {
   type RecipeSummaryDto,
   type StarterRecipeMetaDto,
 } from '../../ipc/recipes';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { useNoticeStore } from '../../stores/noticeStore';
 import { useViewStore } from '../../stores/viewStore';
 import { RecipeList } from '../sidebar/RecipeList';
@@ -42,19 +44,21 @@ const STARTERS: StarterRecipeMetaDto[] = [
   },
   {
     id: 'web-srgb-resize',
-    name: 'sRGB Web リサイズ（長辺 1920px）',
-    description: 'Display P3 などの広色域画像を標準 sRGB 色空間へ変換します。',
+    name: 'sRGB Web リサイズ（幅 1920px）',
+    description:
+      'Display P3 などの広色域画像を標準 sRGB 色空間へ変換し、アスペクト比を維持したまま幅 1920px 固定（Lanczos3）でリサイズします。',
     mediaKind: 'image',
     opsSummary: '色空間変換（sRGB） → リサイズ（幅 1920px・Lanczos3）',
-    note: '幅 1920px 基準（高さ自動）で縦横比を維持してリサイズします。',
+    note: '幅 1920px 固定（高さ自動・アスペクト比維持）でリサイズします。幅 1920px 未満の小さい画像も幅 1920px へ拡大されます。',
   },
   {
-    id: 'sprite-trim-grid',
-    name: 'スプライト余白トリム＋グリッド設定',
-    description: '素材のグリッド設定を読み込み、余白トリムに合わせて原点を補正します。',
+    id: 'sprite-grid-16',
+    name: 'スプライトシート格子設定（16×16）',
+    description:
+      '素材のグリッド設定を読み込んでスプライトシートへ埋め込みます（見本編集時の既定は 16×16 px）。',
     mediaKind: 'image',
-    opsSummary: 'グリッド設定（素材設定） → 余白トリム',
-    note: '適用対象アイテムに「グリッド」設定が必要です。',
+    opsSummary: 'グリッド設定（素材設定・既定 16×16）',
+    note: '一括適用時は対象アイテムの「グリッド」設定が必要です（未設定のアイテムはエラー）。',
   },
   {
     id: 'photo-auto-adjust',
@@ -96,11 +100,28 @@ function makeSummary(id: number, name: string): RecipeSummaryDto {
   };
 }
 
+function makeLibraryInfo(sessionId: number): LibraryInfoDto {
+  return {
+    path: `/tmp/lib-${sessionId}.kuralib`,
+    name: `Library ${sessionId}`,
+    sessionId,
+    itemCount: 0,
+    totalBytes: 0,
+    engineAvailable: true,
+    upgraded: false,
+  } as unknown as LibraryInfoDto;
+}
+
 const t = ja.recipes.starters;
 
 describe('StarterRecipesView とサイドバー導線', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useLibraryStore.setState({
+      status: 'open',
+      info: makeLibraryInfo(42),
+      sessionSeq: 1,
+    });
     useRecipeStore.setState({ list: [], renaming: null });
     useViewStore.setState({ recipe: null, starterRecipes: false });
     useNoticeStore.setState({ message: null });
@@ -160,10 +181,10 @@ describe('StarterRecipesView とサイドバー導線', () => {
     if (!card) throw new Error('card not found');
     const addBtn = within(card).getByRole('button', { name: t.add });
 
-    // 1 回目の取り込み
+    // 1 回目の取り込み（現在の sessionId = 42 を渡す）
     fireEvent.click(addBtn);
     await waitFor(() => {
-      expect(importStarterRecipe).toHaveBeenCalledWith('lossless-webp');
+      expect(importStarterRecipe).toHaveBeenCalledWith('lossless-webp', 42);
       expect(useRecipeStore.getState().list).toHaveLength(1);
     });
     expect(useNoticeStore.getState().message).toBe(t.added('可逆 WebP 変換'));
@@ -177,5 +198,101 @@ describe('StarterRecipesView とサイドバー導線', () => {
     });
     expect(useNoticeStore.getState().message).toBe(t.added('可逆 WebP 変換 (2)'));
     expect(useRecipeStore.getState().list[1]?.name).toBe('可逆 WebP 変換 (2)');
+  });
+
+  it('同期 ref ロックにより連打しても 1 回しか IPC を送らない', async () => {
+    let resolveImport!: (v: RecipeSummaryDto) => void;
+    vi.mocked(importStarterRecipe).mockReturnValueOnce(
+      new Promise<RecipeSummaryDto>((resolve) => {
+        resolveImport = resolve;
+      }),
+    );
+    const added = makeSummary(20, '可逆 WebP 変換');
+    vi.mocked(listRecipes).mockResolvedValueOnce([added]);
+
+    render(<StarterRecipesView />);
+    const cardTitle = await screen.findByText('可逆 WebP 変換');
+    const card = cardTitle.closest('li');
+    if (!card) throw new Error('card not found');
+    const addBtn = within(card).getByRole('button', { name: t.add });
+
+    // React の再描画を挟まず同期的に連続クリックしても 1 回のみ呼ばれる
+    fireEvent.click(addBtn);
+    fireEvent.click(addBtn);
+    fireEvent.click(addBtn);
+    expect(importStarterRecipe).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveImport(added);
+    });
+    await waitFor(() => {
+      expect(useRecipeStore.getState().list).toHaveLength(1);
+    });
+  });
+
+  it('ライブラリ切替後・アンマウント後の遅延解決では refreshRecipes も通知も行わない', async () => {
+    // 1. ライブラリ切替
+    let resolveSwitch!: (v: RecipeSummaryDto) => void;
+    vi.mocked(importStarterRecipe).mockReturnValueOnce(
+      new Promise<RecipeSummaryDto>((resolve) => {
+        resolveSwitch = resolve;
+      }),
+    );
+    const { unmount } = render(<StarterRecipesView />);
+    const cardTitle = await screen.findByText('可逆 WebP 変換');
+    const card = cardTitle.closest('li')!;
+    fireEvent.click(within(card).getByRole('button', { name: t.add }));
+    expect(importStarterRecipe).toHaveBeenCalledWith('lossless-webp', 42);
+
+    // 応答前にライブラリ B へ切替
+    act(() => {
+      useLibraryStore.setState({
+        status: 'open',
+        info: makeLibraryInfo(99),
+        sessionSeq: 2,
+      });
+    });
+
+    await act(async () => {
+      resolveSwitch(makeSummary(30, '可逆 WebP 変換'));
+      await Promise.resolve();
+    });
+    expect(listRecipes).not.toHaveBeenCalled();
+    expect(useNoticeStore.getState().message).toBeNull();
+
+    // 2. アンマウント後の遅延解決
+    let resolveUnmount!: (v: RecipeSummaryDto) => void;
+    vi.mocked(importStarterRecipe).mockReturnValueOnce(
+      new Promise<RecipeSummaryDto>((resolve) => {
+        resolveUnmount = resolve;
+      }),
+    );
+    fireEvent.click(within(card).getByRole('button', { name: t.add }));
+    expect(importStarterRecipe).toHaveBeenLastCalledWith('lossless-webp', 99);
+    unmount();
+
+    await act(async () => {
+      resolveUnmount(makeSummary(31, '可逆 WebP 変換'));
+      await Promise.resolve();
+    });
+    expect(listRecipes).not.toHaveBeenCalled();
+    expect(useNoticeStore.getState().message).toBeNull();
+  });
+
+  it('スターター一覧の読込失敗時にエラーと再試行ボタンを出し、再試行で読み込める', async () => {
+    vi.mocked(listStarterRecipes)
+      .mockRejectedValueOnce(new Error('load failed'))
+      .mockResolvedValueOnce(STARTERS);
+
+    render(<StarterRecipesView />);
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(t.loadFailed)).toBeInTheDocument();
+
+    fireEvent.click(within(alert).getByRole('button', { name: t.retry }));
+    await waitFor(() => {
+      expect(screen.getByText('可逆 WebP 変換')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(listStarterRecipes).toHaveBeenCalledTimes(2);
   });
 });

@@ -613,6 +613,6 @@ M19〜M26 は、画像エディタを Pixelmator Pro 相当の編集へ広げる
 
 - [x] M27-1（#4 定規・ガイド・スナップ）：画像エディタの定規・ガイド線・中央／端／ガイド吸着スナップ、定規表示時のバナー・座標オーバーレイ非衝突化（PR #40）
 - [x] M27-2（#6 マスク切り抜きシルエットへのレイヤー効果・Option B）：マスク付きレイヤーを分離グループへ 1 手原子包み込みしてグループ外側へ `layer.effects` を自動移設する `Step::WrapMaskedLayerForEffects` と `ImageEffectsPane` の 1 クリック案内コールアウト（PR #41）
-- [x] M27-3（#8 組み込みスターターレシピ集＋音声エディタ 1 クリック無音自動トリム）：静的 `RECIPE_SCHEMA = 1` スターター 7 種（`starter_recipes.rs`・`recipes_list_starters`／`recipes_import_starter`・サイドバー「レシピ → スターター集」画面・実行レベル受け入れ＆エディタ／一括 1 ビット決定性テスト）および流れの `audio.silence` v1 → `Dim::Exact` な `audio.trim` 1 手確定の `Editor::auto_trim_silence`（`edit_audio_auto_trim_silence`・音声カプセル［無音を自動トリム］ボタン・単一 ⌘Z 復元＆WAV／Ogg ストリーム保存検証）
+- [x] M27-3（#8 組み込みスターターレシピ集＋音声エディタ 1 クリック無音自動トリム）：静的 `RECIPE_SCHEMA = 1` スターター 7 種（`starter_recipes.rs`［`pixel-art-trim-4x`・`lossless-webp`・`web-srgb-resize`（幅 1920px）・`sprite-grid-16`（コマ欠落なしの 16×16 既定＋`SettingKey::Grid` 結び付け）・`photo-auto-adjust`・`audio-lufs14-ogg`・`sfx-fade-inout`］・セッション照合＆原子的重複名採番の `recipes_list_starters`／`recipes_import_starter`・見本編集時バインディング解決・サイドバー「レシピ → スターター集」画面）および窓間ロック解放＋事前上限検査＋トリム後表示スパン補正＋`sync_save` 通知保持＋エディタ排他ゲート（`mlBusy`）付きの `Editor::auto_trim_silence`（`edit_audio_auto_trim_silence`・音声カプセル［無音を自動トリム］ボタン・単一 ⌘Z 復元＆制限予算下遅延ストリーミング＆WAV／Ogg 保存検証）
 
 **完了条件**：`kura-engine`・DB スキーマ・ゴールデン無変更のまま、定規／ガイド／スナップ・マスク切り抜きシルエット効果・スターターレシピ 7 種・音声 1 クリック無音自動トリムが単一 ⌘Z と 1 ビット決定性を保って動作する
