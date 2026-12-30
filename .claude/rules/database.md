@@ -2,6 +2,7 @@
 paths:
   - "crates/kura-core/src/db/**"
   - "crates/kura-core/migrations/**"
+  - "crates/kura-core/src/library/ledger.rs"
 ---
 
 # データベースのルール

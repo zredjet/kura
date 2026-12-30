@@ -146,7 +146,7 @@
   color: var(--text-primary);
 }
 
-.tool:hover:not(:disabled) {
+.tool:hover:not(:disabled):not([aria-pressed='true']) {
   background: var(--fill-3);
 }
 

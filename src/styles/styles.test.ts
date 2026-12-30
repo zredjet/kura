@@ -9,9 +9,9 @@ const stylesheets = Object.entries(
   import.meta.glob<string>('/src/**/*.css', { query: '?raw', import: 'default', eager: true }),
 ).filter(([path]) => path !== '/src/styles/tokens.css');
 
-/** エディタ配下の全 TypeScript / TSX ファイル（CSS Modules 参照の静的検証用）。 */
-const editorSources = Object.entries(
-  import.meta.glob<string>('/src/features/editor/**/*.{ts,tsx}', {
+/** src 配下の全 TypeScript / TSX ファイル（CSS Modules 参照の静的検証用）。 */
+const tsSources = Object.entries(
+  import.meta.glob<string>('/src/**/*.{ts,tsx}', {
     query: '?raw',
     import: 'default',
     eager: true,
@@ -182,8 +182,17 @@ function findCssModuleLookups(
     if (clause?.name) {
       imports.set(clause.name.text, resolved);
     }
-    if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
-      imports.set(clause.namedBindings.name.text, resolved);
+    if (clause?.namedBindings) {
+      if (ts.isNamespaceImport(clause.namedBindings)) {
+        imports.set(clause.namedBindings.name.text, resolved);
+      } else if (ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          const importedName = el.propertyName?.text ?? el.name.text;
+          if (importedName === 'default') {
+            imports.set(el.name.text, resolved);
+          }
+        }
+      }
     }
   }
 
@@ -234,12 +243,15 @@ function findCssModuleLookups(
     }
 
     let nextShadowed = shadowed;
+    const addShadowed = (names: Set<string>) => {
+      if ([...names].some((n) => imports.has(n))) {
+        nextShadowed = new Set([...nextShadowed, ...names]);
+      }
+    };
     if (ts.isFunctionLike(node) && node.parameters.length > 0) {
       const added = new Set<string>();
       for (const param of node.parameters) collectBindingNames(param.name, added);
-      if ([...added].some((n) => imports.has(n))) {
-        nextShadowed = new Set([...shadowed, ...added]);
-      }
+      addShadowed(added);
     } else if (ts.isBlock(node)) {
       const added = new Set<string>();
       for (const stmt of node.statements) {
@@ -249,9 +261,21 @@ function findCssModuleLookups(
           }
         }
       }
-      if ([...added].some((n) => imports.has(n))) {
-        nextShadowed = new Set([...shadowed, ...added]);
+      addShadowed(added);
+    } else if (
+      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+      node.initializer &&
+      ts.isVariableDeclarationList(node.initializer)
+    ) {
+      const added = new Set<string>();
+      for (const decl of node.initializer.declarations) {
+        collectBindingNames(decl.name, added);
       }
+      addShadowed(added);
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+      const added = new Set<string>();
+      collectBindingNames(node.variableDeclaration.name, added);
+      addShadowed(added);
     }
 
     ts.forEachChild(node, (child) => visit(child, nextShadowed));
@@ -278,9 +302,9 @@ describe('デザイントークン', () => {
   });
 });
 
-describe('エディタの CSS Modules 参照整合性', () => {
-  it('src/features/editor 配下の全 CSS Modules クラス参照が対象 .module.css に定義されている', () => {
-    expect(editorSources.length).toBeGreaterThan(0);
+describe('CSS Modules 参照整合性', () => {
+  it('src 配下の全 CSS Modules クラス参照が対象 .module.css に定義されている', () => {
+    expect(tsSources.length).toBeGreaterThan(0);
     const classCache = new Map<string, Set<string>>();
     const classesOf = (cssPath: string): Set<string> | null => {
       const cached = classCache.get(cssPath);
@@ -296,7 +320,7 @@ describe('エディタの CSS Modules 参照整合性', () => {
     let checkedLookups = 0;
     const errors: string[] = [];
 
-    for (const [filePath, source] of editorSources) {
+    for (const [filePath, source] of tsSources) {
       if (!source.includes('.module.css')) continue;
       const { importCount, lookups } = findCssModuleLookups(filePath, source);
       checkedImports += importCount;
@@ -339,26 +363,34 @@ describe('エディタの CSS Modules 参照整合性', () => {
     expect(classes.has('globalOnly')).toBe(false);
   });
 
-  it('AST 参照抽出はドット・ブラケット・分割代入を拾い、文字列やシャドー変数を誤認しない', () => {
+  it('AST 参照抽出は各種 import・ドット・ブラケット・分割代入を拾い、文字列や for/catch 等のシャドー変数を誤認しない', () => {
     const { importCount, lookups } = findCssModuleLookups(
       '/src/features/editor/Sample.tsx',
       `
         import styles from './Editor.module.css';
-        import glass from '../../components/glass/glass.module.css';
+        import { default as defStyles } from './OpsPanel.module.css';
+        import * as nsStyles from '../../components/glass/glass.module.css';
         const { pill } = styles;
         const text = 'glass.module.css styles.inString';
         // styles.inComment
-        export function Sample() {
+        export function Sample(items: Array<{ local: string }>) {
           const helper = (styles: { local: string }) => styles.local;
-          return <div className={\`\${styles.capsule} \${glass['panel']} \${pill}\`}>{text}{helper({ local: '' })}</div>;
+          for (const defStyles of items) { void defStyles.local; }
+          try {
+            throw new Error();
+          } catch (nsStyles) {
+            void (nsStyles as { message?: string }).message;
+          }
+          return <div className={\`\${styles.capsule} \${defStyles.row} \${nsStyles['panel']} \${pill}\`}>{text}{helper({ local: '' })}</div>;
         }
       `,
     );
-    expect(importCount).toBe(2);
+    expect(importCount).toBe(3);
     expect(lookups.map((r) => `${r.alias}.${r.className}@${r.targetCss}`)).toEqual([
       'styles.pill@/src/features/editor/Editor.module.css',
       'styles.capsule@/src/features/editor/Editor.module.css',
-      'glass.panel@/src/components/glass/glass.module.css',
+      'defStyles.row@/src/features/editor/OpsPanel.module.css',
+      'nsStyles.panel@/src/components/glass/glass.module.css',
     ]);
   });
 });

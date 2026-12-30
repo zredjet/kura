@@ -520,6 +520,11 @@ export class CanvasController {
     return this.t;
   }
 
+  /** キャンバスの面の大きさ（CSS px。オーバーレイの端クランプに使う）。 */
+  get stageSize(): Size {
+    return this.stage;
+  }
+
   /** 変換・画像の大きさ・面の大きさが変わったら呼ぶものを足す（戻り値で外す。毎フレーム呼ぶことがある）。 */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
