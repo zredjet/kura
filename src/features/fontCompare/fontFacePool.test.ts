@@ -311,4 +311,64 @@ describe('FontFacePool', () => {
     expect(pool.getState(1).status).toBe('ready');
     expect(pool.getActiveCount()).toBe(1);
   });
+
+  it('40 件満杯＋pending がある状態で remove() または create() 失敗が起きると待機中の 41 件目を即起動する', async () => {
+    const fake = createFakeBackend();
+    const pool = new FontFacePool({ backend: fake.backend });
+    pool.setSession(7);
+
+    for (let id = 1; id <= 41; id += 1) {
+      pool.setVisible(id, true);
+      pool.request(id, `hash-${id}`, 7);
+    }
+    expect(fake.getInflight()).toBe(40);
+    expect(fake.faces.has(compareFontFamily(7, 41))).toBe(false);
+
+    // 1..40 が全件 ready（表示中）になっても 41 は待機中。remove(1) で空きを作ると 41 が即起動する
+    for (let id = 1; id <= 40; id += 1) {
+      fake.faces.get(compareFontFamily(7, id))!.loadDeferred.resolve();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pool.getActiveCount()).toBe(40);
+    expect(fake.faces.has(compareFontFamily(7, 41))).toBe(false);
+
+    pool.remove(1);
+    expect(fake.faces.has(compareFontFamily(7, 41))).toBe(true);
+    expect(fake.getPeakCombined()).toBeLessThanOrEqual(MAX_ACTIVE_FONT_FACES);
+
+    // backend.create() が同期 throw しても pending の次エントリが即起動される
+    const throwOnceFake = createFakeBackend();
+    let threw = false;
+    const poolThrow = new FontFacePool({
+      backend: {
+        create(family, url, descriptors) {
+          // drainPending は可視中の最新（42）から起動する
+          if (!threw && family === compareFontFamily(8, 42)) {
+            threw = true;
+            throw new Error('create failed');
+          }
+          return throwOnceFake.backend.create(family, url, descriptors);
+        },
+      },
+    });
+    poolThrow.setSession(8);
+    for (let id = 1; id <= 42; id += 1) {
+      poolThrow.setVisible(id, true);
+      poolThrow.request(id, `h-${id}`, 8);
+    }
+    for (let id = 1; id <= 40; id += 1) {
+      throwOnceFake.faces.get(compareFontFamily(8, id))!.loadDeferred.resolve();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    poolThrow.remove(1);
+    expect(threw).toBe(true);
+    expect(poolThrow.getState(42).status).toBe('error');
+    // 42 の create 失敗後、drainPending により 41 は待機せずに起動される
+    expect(throwOnceFake.faces.has(compareFontFamily(8, 41))).toBe(true);
+  });
 });

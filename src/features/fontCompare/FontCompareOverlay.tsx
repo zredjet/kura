@@ -1,5 +1,13 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { CloseIcon } from '../../components/icons/CloseIcon';
@@ -7,7 +15,7 @@ import { SearchIcon } from '../../components/icons/SearchIcon';
 import { ja } from '../../i18n/ja';
 import { formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
-import { isReplayed } from '../../lib/keys';
+import { isReplayed, isTextEntry } from '../../lib/keys';
 import { getCached, useItemCacheVersion } from '../../stores/itemCache';
 import { FontCompareCard } from './FontCompareCard';
 import {
@@ -66,6 +74,7 @@ export function FontCompareOverlay() {
   const summaries = useFontCompareStore((s) => s.summaries);
   const details = useFontCompareStore((s) => s.details);
   const ratingBusy = useFontCompareStore((s) => s.ratingBusy);
+  const openSeq = useFontCompareStore((s) => s.openSeq);
   const sessionSeq = useFontCompareStore((s) => s.sessionSeq);
 
   const sampleText = useFontCompareStore((s) => s.sampleText);
@@ -210,14 +219,12 @@ export function FontCompareOverlay() {
           }
           return;
         }
-        if (
-          target instanceof HTMLTextAreaElement ||
-          target instanceof HTMLSelectElement ||
-          target instanceof HTMLInputElement
-        ) {
+        if (isTextEntry(target) || target instanceof HTMLSelectElement) {
           e.preventDefault();
           e.stopPropagation();
-          target.blur();
+          if (target instanceof HTMLElement) {
+            target.blur();
+          }
           rootRef.current?.focus({ preventScroll: true });
           return;
         }
@@ -286,15 +293,59 @@ export function FontCompareOverlay() {
   // React Compiler は使っていないので、メモ化できない API の警告は当てはまらない
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
+    enabled: open,
     count: rowCount,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => estimateRowHeight,
     overscan: 2,
   });
 
-  useEffect(() => {
+  // 再オープン・検索・並び替え・列数切替時は先頭へ戻す
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+    const scroller = scrollRef.current;
+    if (scroller) {
+      if (typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: 0 });
+      } else {
+        scroller.scrollTop = 0;
+      }
+    }
+    virtualizer.scrollToOffset(0);
+  }, [open, openSeq, filterQuery, sortBy, columns, virtualizer]);
+
+  // 高さに影響する状態変化のたびに全行キャッシュを再計測し、マウント済み行の translateY 重なりを防ぐ
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
     virtualizer.measure();
-  }, [columns, fontSize, lineHeight, displayedIds.length, virtualizer]);
+    // measure() 直後は旧 flat キャッシュが残り delta===0 で itemSizeCache が空のままになり得るため、
+    // 先に getVirtualItems() で見積もりキャッシュを再構築してからマウント済み行を実測する
+    virtualizer.getVirtualItems();
+    const scroller = scrollRef.current;
+    if (!scroller) {
+      return;
+    }
+    for (const rowEl of scroller.querySelectorAll<HTMLElement>('[data-index]')) {
+      virtualizer.measureElement(rowEl);
+    }
+  }, [
+    open,
+    openSeq,
+    columns,
+    fontSize,
+    lineHeight,
+    letterSpacing,
+    fontWeight,
+    features,
+    sampleText,
+    sortBy,
+    displayedIds,
+    virtualizer,
+  ]);
 
   const virtualRows = virtualizer.getVirtualItems();
 
@@ -345,16 +396,17 @@ export function FontCompareOverlay() {
         fontFacePool.setVisible(prevId, false);
       }
     }
+    const state = useFontCompareStore.getState();
     for (const id of visibleItemIds) {
       fontFacePool.setVisible(id, true);
-      const hash = summaries[id]?.hash ?? details[id]?.item.hash ?? getCached(id)?.hash;
+      const hash = state.summaries[id]?.hash ?? state.details[id]?.item.hash ?? getCached(id)?.hash;
       if (hash) {
         fontFacePool.request(id, hash, sessionSeq);
       }
     }
     prevVisibleSetRef.current = nextVisibleSet;
     requestDetails(visibleItemIds);
-  }, [open, phase, visibleItemIds, summaries, details, sessionSeq, requestDetails]);
+  }, [open, openSeq, phase, visibleItemIds, sessionSeq, requestDetails]);
 
   const handleRate = useCallback(
     (targetId: number, next: number) => {

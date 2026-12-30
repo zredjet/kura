@@ -263,12 +263,16 @@ export class FontFacePool {
     this.pending.delete(itemId);
     let changed = this.failed.delete(itemId);
     const rec = this.active.get(itemId);
+    const freedActive = rec !== undefined;
     if (rec) {
       this.deleteActiveRecord(rec);
       changed = true;
     }
     if (changed) {
       this.emit();
+    }
+    if (freedActive && this.pending.size > 0) {
+      this.drainPending();
     }
   }
 
@@ -406,6 +410,9 @@ export class FontFacePool {
         error: error instanceof Error ? error.message : String(error),
       });
       this.emit();
+      if (this.pending.size > 0) {
+        this.drainPending();
+      }
       return;
     }
 

@@ -75,7 +75,7 @@ const ratingVersions = new Map<number, number>();
 const requestedDetailIds = new Set<number>();
 const detailQueue: number[] = [];
 let activeDetailWorkers = 0;
-let pendingDetailFlush: Array<{ id: number; detail: ItemDetailDto }> = [];
+let pendingDetailFlush: Array<{ id: number; detail: ItemDetailDto; reqRatingVersion: number }> = [];
 let pendingDetailErrorFlush: Array<{ id: number; error: string }> = [];
 let pendingDetailTrashedIds: number[] = [];
 let flushScheduled = false;
@@ -344,9 +344,11 @@ function scheduleDetailFlush(
   queueMicrotask(() => {
     flushScheduled = false;
     if (!isActive(get, openSeq, sessionSeq)) {
-      pendingDetailFlush = [];
-      pendingDetailErrorFlush = [];
-      pendingDetailTrashedIds = [];
+      if (detailContext.openSeq === openSeq && detailContext.sessionSeq === sessionSeq) {
+        pendingDetailFlush = [];
+        pendingDetailErrorFlush = [];
+        pendingDetailTrashedIds = [];
+      }
       return;
     }
     const readyBatch = pendingDetailFlush;
@@ -382,10 +384,19 @@ function scheduleDetailFlush(
           nextSummaries = { ...s.summaries };
         }
         let errorsCopied = false;
-        for (const { id, detail } of readyBatch) {
+        for (const { id, detail, reqRatingVersion } of readyBatch) {
           if (!nextIds.includes(id)) continue;
-          nextDetails[id] = detail;
-          nextSummaries[id] = detail.item;
+          // flush 時点でも再検証し、同一ターン競合で確定済みの最新評価を巻き戻さない
+          const safeDetail =
+            (ratingVersions.get(id) ?? 0) !== reqRatingVersion
+              ? (() => {
+                  const latestRating =
+                    s.details[id]?.item.rating ?? s.summaries[id]?.rating ?? detail.item.rating;
+                  return { ...detail, item: { ...detail.item, rating: latestRating } };
+                })()
+              : detail;
+          nextDetails[id] = safeDetail;
+          nextSummaries[id] = safeDetail.item;
           if (nextErrors[id] !== undefined) {
             if (!errorsCopied) {
               nextErrors = { ...nextErrors };
@@ -454,18 +465,7 @@ function pumpDetailQueue(
         if (detail.trashedAt !== null || detail.item.kind !== 'font') {
           pendingDetailTrashedIds.push(id);
         } else {
-          // 遅延到着した詳細がローカルで確定済みの新しい評価を巻き戻さないようにする
-          const curRatingVersion = ratingVersions.get(id) ?? 0;
-          const safeDetail =
-            curRatingVersion !== reqRatingVersion
-              ? (() => {
-                  const cur = get();
-                  const latestRating =
-                    cur.details[id]?.item.rating ?? cur.summaries[id]?.rating ?? detail.item.rating;
-                  return { ...detail, item: { ...detail.item, rating: latestRating } };
-                })()
-              : detail;
-          pendingDetailFlush.push({ id, detail: safeDetail });
+          pendingDetailFlush.push({ id, detail, reqRatingVersion });
         }
         scheduleDetailFlush(get, set, reqOpenSeq, reqSessionSeq);
       })

@@ -588,7 +588,7 @@ describe('FontCompareOverlay UI & Lifecycle', () => {
     }
   });
 
-  it('220 書体の仮想スクロールで可視範囲のみマウント・詳細取得する', async () => {
+  it('220 書体の仮想スクロール（offsetHeight 実測）：再オープン先頭復帰と removeItem / 1列→2列切替後の非重なり', async () => {
     const manyIds: number[] = [];
     for (let id = 1000; id < 1220; id += 1) {
       const f = makeFont(id, { title: `Bulk Font ${id}` });
@@ -596,6 +596,12 @@ describe('FontCompareOverlay UI & Lifecycle', () => {
       detailStore.set(id, makeDetail(f));
       manyIds.push(id);
     }
+    const rowHeightFor = (el: Element): number => {
+      const raw = el.getAttribute('data-index');
+      if (raw === null) return 0;
+      const idx = Number(raw);
+      return idx % 2 === 0 ? 320 : 200;
+    };
     const prevRect = Element.prototype.getBoundingClientRect;
     Element.prototype.getBoundingClientRect = function () {
       if (this.tagName === 'MAIN') {
@@ -611,15 +617,56 @@ describe('FontCompareOverlay UI & Lifecycle', () => {
           toJSON: () => ({}),
         } as DOMRect;
       }
+      if (this.hasAttribute('data-index')) {
+        const h = rowHeightFor(this);
+        return {
+          width: 960,
+          height: h,
+          top: 0,
+          left: 0,
+          right: 960,
+          bottom: h,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
       return prevRect.call(this);
     };
     const prevClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const prevOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
       configurable: true,
       get() {
         return this.tagName === 'MAIN' ? 600 : 0;
       },
     });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get() {
+        if (this.tagName === 'MAIN') return 600;
+        if (this.hasAttribute('data-index')) return rowHeightFor(this);
+        return 0;
+      },
+    });
+
+    const assertRowsNoOverlap = () => {
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('main [data-index]')).sort(
+        (a, b) => Number(a.dataset.index) - Number(b.dataset.index),
+      );
+      expect(rows.length).toBeGreaterThan(0);
+      const parseY = (el: HTMLElement) => {
+        const m = /translateY\(([-\d.]+)px\)/.exec(el.style.transform);
+        return m ? Number(m[1]) : Number.NaN;
+      };
+      for (let i = 1; i < rows.length; i += 1) {
+        const prev = rows[i - 1]!;
+        const curr = rows[i]!;
+        expect(parseY(curr)).toBeGreaterThanOrEqual(parseY(prev) + rowHeightFor(prev));
+      }
+      return rows;
+    };
+
     const env = installMockFontFace();
     try {
       render(<FontCompareOverlay />);
@@ -633,11 +680,36 @@ describe('FontCompareOverlay UI & Lifecycle', () => {
       expect(mountedCount).toBeLessThan(30);
       expect(vi.mocked(getItemDetail).mock.calls.length).toBeLessThan(30);
       expect(vi.mocked(getItemDetail)).not.toHaveBeenCalledWith(1200);
+      await waitFor(() => assertRowsNoOverlap());
+
+      // 複数行テキスト変更 → removeItem → 1列→2列切替でも translateY が重ならない
+      fireEvent.change(screen.getByLabelText(ja.fontCompare.sampleLabel), {
+        target: { value: '1行目\n2行目\n3行目\n4行目' },
+      });
+      act(() => useFontCompareStore.getState().removeItem(1000));
+      await waitFor(() => assertRowsNoOverlap());
+      fireEvent.click(screen.getByRole('button', { name: ja.fontCompare.columnsTwo }));
+      await waitFor(() => assertRowsNoOverlap());
+
+      // 下方へスクロール → 閉じる → 再オープンすると先頭行（1000）が translateY(0px) で描画される
+      const main = document.querySelector('main') as HTMLElement;
+      main.scrollTop = 2400;
+      fireEvent.scroll(main);
+      act(() => useFontCompareStore.getState().closeCompare());
+      await act(async () => {
+        await useFontCompareStore.getState().openCompare(manyIds);
+      });
+      await waitFor(() => expect(document.querySelector('[data-font-card="1000"]')).not.toBeNull());
+      const firstRow = document.querySelector('main [data-index="0"]') as HTMLElement;
+      expect(firstRow.style.transform).toBe('translateY(0px)');
     } finally {
       env.restore();
       Element.prototype.getBoundingClientRect = prevRect;
       if (prevClientHeight) {
         Object.defineProperty(HTMLElement.prototype, 'clientHeight', prevClientHeight);
+      }
+      if (prevOffsetHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetHeight', prevOffsetHeight);
       }
     }
   });
@@ -731,6 +803,51 @@ describe('FontCompareOverlay UI & Lifecycle', () => {
     vi.mocked(updateItems).mockImplementation(origUpdate);
   });
 
+  it('同一ターン競合（getItemDetail 解決直後に rateItem 解決 → マイクロタスク flush）でも最新評価が維持される', async () => {
+    let resolveDetail!: (d: ItemDetailDto) => void;
+    let resolveRate!: () => void;
+    const origDetail = vi.mocked(getItemDetail).getMockImplementation()!;
+    const origUpdate = vi.mocked(updateItems).getMockImplementation()!;
+
+    vi.mocked(getItemDetail).mockImplementation((id) => {
+      if (id === 1) {
+        return new Promise<ItemDetailDto>((res) => {
+          resolveDetail = res;
+        });
+      }
+      return origDetail(id);
+    });
+    vi.mocked(updateItems).mockImplementation(
+      async (ids: number[], patch: { rating?: number | null }) => {
+        await new Promise<void>((res) => {
+          resolveRate = res;
+        });
+        return origUpdate(ids, patch, 42);
+      },
+    );
+
+    try {
+      await act(async () => {
+        await useFontCompareStore.getState().openCompare([1, 2]);
+      });
+      act(() => useFontCompareStore.getState().requestDetails([1]));
+      const ratePromise = useFontCompareStore.getState().rateItem(1, 5);
+      // 同一ターンで getItemDetail(rating:2) → rateItem(rating:5) の順に解決させる
+      await act(async () => {
+        resolveDetail(makeDetail(makeFont(1, { title: 'Kura Sans', ext: 'otf', rating: 2 })));
+        resolveRate();
+        await ratePromise;
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(useFontCompareStore.getState().details[1]?.item.rating).toBe(5);
+      expect(useFontCompareStore.getState().summaries[1]?.rating).toBe(5);
+    } finally {
+      vi.mocked(getItemDetail).mockImplementation(origDetail);
+      vi.mocked(updateItems).mockImplementation(origUpdate);
+    }
+  });
+
   it('Escape 入力保護・[data-notice] Tab 到達・Triage 相互排他・背景操作遮断・editor 閉鎖後 status 検証', async () => {
     function DownloadsProbe() {
       useDownloadsShortcut();
@@ -768,6 +885,15 @@ describe('FontCompareOverlay UI & Lifecycle', () => {
     textarea.focus();
     fireEvent.keyDown(textarea, { key: 'Escape', cancelable: true });
     expect(useFontCompareStore.getState().open).toBe(true);
+
+    // スライダー（input[type="range"]）では Escape 1 回で閉じる
+    const sizeSlider = screen.getByLabelText(ja.fontCompare.sizeLabel);
+    sizeSlider.focus();
+    fireEvent.keyDown(sizeSlider, { key: 'Escape', cancelable: true });
+    await waitFor(() => expect(useFontCompareStore.getState().open).toBe(false));
+    await act(async () => {
+      await useFontCompareStore.getState().openCompare([1, 2]);
+    });
 
     // 通知 Undo ボタンに Tab で到達できる（再試行ボタン等の遅延描画後に末尾を取得する）
     act(() => notify('評価を変更しました', { label: ja.fontCompare.undo, run: () => {} }));
